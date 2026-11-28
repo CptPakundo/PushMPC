@@ -328,8 +328,8 @@ jobs:
           set -uo pipefail
           python -m venv "$RUNNER_TEMP/hud-venv"
           "$RUNNER_TEMP/hud-venv/bin/python" -m pip install --disable-pip-version-check -q numpy==1.26.4
-          HUD_SUMMARY="$GITHUB_STEP_SUMMARY" bash tests/hud-lock-run-engine.sh "./build/hud_harness --engine apple" "$RUNNER_TEMP/hud-out" "$RUNNER_TEMP/hud-venv/bin/python"
-          rc=$?
+          rc=0   # the step shell runs with -e: take the runner's exit code without stopping on it
+          HUD_SUMMARY="$GITHUB_STEP_SUMMARY" bash tests/hud-lock-run-engine.sh "./build/hud_harness --engine apple" "$RUNNER_TEMP/hud-out" "$RUNNER_TEMP/hud-venv/bin/python" || rc=$?
           if [ $rc -eq 3 ]; then
             echo "::notice title=HUD Lock on VideoToolbox (${{ matrix.os }})::not tested: $(sed -n 's/^ENGINE ran: //p' "$RUNNER_TEMP/hud-out/logo-on/harness.txt" | head -1 | cut -c1-600)"
             exit 0

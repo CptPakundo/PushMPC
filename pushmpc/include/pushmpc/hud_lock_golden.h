@@ -4,7 +4,7 @@
 // test checks the hash on its own compiler and CPU, so one chain covers all of them (a compiler that contracts the
 // rule's arithmetic differently shows here). Test-only; header-only C++17.
 #pragma once
-#include "pushmpc/hud_lock.h"
+#include "hud_lock.h"   // beside this header: no include path needed
 
 #include <cstdint>
 #include <cstring>

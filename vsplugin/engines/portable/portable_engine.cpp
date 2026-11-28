@@ -539,6 +539,21 @@ Calibration Calibrate(int width, int height, int bits, int threads, int quality)
     std::vector<uint8_t> sink(size_t(width) * size_t(height) * size_t(bps));
     for (size_t i = 0; i < out.p[0].px.size(); ++i) sink[i * size_t(bps)] = uint8_t(out.p[0].px[i]);
     cal.meMs = t1 - t0; cal.genMs = NowMs() - t1;
+    // HUD Lock (Auto and On; on by default): its update of a real frame, timed the same way and added to the per-pair cost,
+    // so Auto's multiplier leaves room for it (CI, 4 threads: about a fifth of the engine's time at 1080p)
+    {
+        hudlock::PlaneLock hl;
+        hl.Configure(pushmpc::hud::kAuto, unsigned(bits), true);
+        const int th = e.Threads();
+        auto par = [th](int rows, auto&& fn) { ParallelRows(rows, th, fn); };
+        const auto A = hudlock::Packed(pa.p[0].px.data(), pa.p[1].px.data(), pa.p[2].px.data(), width, pa.p[1].w);
+        const auto B = hudlock::Packed(pb.p[0].px.data(), pb.p[1].px.data(), pb.p[2].px.data(), width, pb.p[1].w);
+        hl.Real(A, A, width, height, true, par);
+        const double h0 = NowMs();
+        hl.Real(B, A, width, height, false, par);
+        cal.hudMs = NowMs() - h0;
+        cal.meMs += cal.hudMs;
+    }
     return cal;
 }
 

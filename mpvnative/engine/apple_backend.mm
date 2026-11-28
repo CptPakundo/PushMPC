@@ -63,7 +63,7 @@ public:
         m_eng.log = [this](const std::string& m) { if (log) log(("apple: " + m).c_str()); };
         std::string info;
         if (!m_eng.Configure(c, why, info)) { why = "apple engine: " + why; return false; }
-        pme::Log(std::string("HUD Lock: ") + pmvs::hudlock::ModeName(c.hudLock));
+        if (log) log((std::string("apple: HUD Lock: ") + pmvs::hudlock::ModeName(c.hudLock)).c_str());   // this dylib has no pme::Log
         m_k = std::max(1, m_eng.K());
         m_dedup = m_k > 1 && ParseBool(O(o, "dedup", ReadSetting("Dedup")), true);   // held frames (Dedup=0 / dedup=no: off)
         const size_t bps = m_bits > 8 ? 2 : 1;

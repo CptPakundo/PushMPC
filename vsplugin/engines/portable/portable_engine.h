@@ -109,7 +109,7 @@ void InterpolatePlanesRefined(const Picture& a, const Picture& b, const veyra::p
                               float t, int maxValue, Picture& out, int threads, veyra::portable::InterpolateSettings s = {}, RefineOptions o = {});
 
 // one motion estimation (both ways) and one generated frame on a synthetic picture of this size: the CPU budget Auto uses
-struct Calibration { double meMs = 0, genMs = 0; int threads = 1; };
+struct Calibration { double meMs = 0, genMs = 0, hudMs = 0; int threads = 1; };   // meMs includes hudMs (HUD Lock's update)
 Calibration Calibrate(int width, int height, int bits, int threads, int quality);
 
 } // namespace pmvs::portable

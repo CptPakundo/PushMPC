@@ -562,6 +562,7 @@ static void TestCalibrate()
 {
     const Calibration c = Calibrate(1920, 1080, 8, 0, 1);
     CHECK(c.meMs > 0 && c.genMs > 0, "calibration");
+    CHECK(c.hudMs > 0 && c.meMs > c.hudMs, "calibration counts HUD Lock's update (%.1f ms) in the per-pair cost", c.hudMs);
     const auto k = DecidePortableK(0, 23.976, 240, 1080, c.meMs, c.genMs);
     std::printf("  calibration 1080p 8-bit, %d threads: motion %.1f ms, one generated frame %.1f ms -> %s\n", c.threads, c.meMs, c.genMs, k.why.c_str());
     const Calibration c1 = Calibrate(1920, 1080, 8, 1, 1);
