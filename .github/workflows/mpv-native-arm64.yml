@@ -224,6 +224,8 @@ jobs:
             done
           done
           cp build-engine/out/pushmpc_engine.dll "$d/"
+          # the script that adds the filter and fixes interlaced / telecined input in front of it (pushmpc-native.ps1)
+          cp mpvnative/mpv/pushmpc-native.lua "$d/"
           # PushFlow through pmml: pmml_cli (Setup measures this PC's candidates with it) and pmml's graphs; ONNX Runtime and
           # the QNN EP come from Setup (pinned, fetched on the user's PC), the PushFlow models from the runtime
           cp build-engine/pmml/Release/pmml_cli.exe "$d/"

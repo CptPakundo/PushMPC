@@ -4,12 +4,15 @@
 //  2. replay of measured feature traces (content_trace.inc: window features measured on a labelled library, anonymised):
 //     the C++ classifier + tracker must make the same decisions as the reference implementation
 //  3. CombMeter: progressive vs woven fields; IntervalMeter: a "29.97" tag on a 24p body, a VFR switch
+//  4. InterlaceMeter (combing + the 2:3 pulldown cadence): telecine, 60i video, whole frames, a still picture
 #include <cstdio>
 #include <cmath>
 #include <random>
 #include <string>
 #include <vector>
 #include "pushmpc/content_detect.h"
+#include "pushmpc/interlace_verdict.h"
+#include "../../tests/comb_synth.h"
 
 using namespace pushmpc::content;
 static int g_fail = 0, g_pass = 0;
@@ -199,6 +202,53 @@ int main()
         Check(std::fabs(iv.fps() - 23.98) < 0.4, "interval: a 24p body (ms timestamps) measures 24 fps whatever the tag", std::to_string(iv.fps()));
         for (int i = 0; i < 64; ++i) { t += 1.0 / 29.97; iv.Push(t, false); }
         Check(std::fabs(iv.fps() - 29.97) < 0.3 && iv.changes() == 1, "interval: a 30p segment is re-measured once", std::to_string(iv.fps()));
+    }
+    {   // 4. InterlaceMeter (interlace_verdict.h: what the DirectShow filter and the Kodi add-on decide with): a diagonal
+        //    pan (tests/comb_synth.h) as 24p film carried as 60i by 2:3 pulldown (frames AA BB BC CD DD of the film frames
+        //    A..D, top field first), as 60i video (two moments per frame), as whole frames, and still
+        const int w = 720, h = 480;
+        std::vector<uint8_t> y(size_t(w) * h);
+        std::vector<uint16_t> y16(size_t(w) * h);
+        static const int top[5] = { 0, 1, 1, 2, 3 }, bot[5] = { 0, 1, 2, 3, 3 };
+        enum Kind { kFilm, kVideo, kWhole, kStill };
+        auto frame = [&](Kind k, int n) {
+            for (int r = 0; r < h; ++r) {
+                double t = n;
+                if (k == kFilm) t = (4 * (n / 5) + ((r & 1) ? bot[n % 5] : top[n % 5])) * 1.25;   // a film frame every 1.25 video frames
+                else if (k == kVideo) t = n + ((r & 1) ? 0.5 : 0.0);
+                else if (k == kStill) t = 0;
+                for (int c = 0; c < w; ++c) { const int v = pm_comb_synth_value(c, r, t); y[size_t(r) * w + c] = uint8_t(v); y16[size_t(r) * w + c] = uint16_t(v << 8); }
+            }
+        };
+        auto run = [&](Kind k, bool p010, CombMeter* alone, int limit) {   // limit: frames at most (a probe), then Finish
+            InterlaceMeter m;
+            for (int n = 0; n < limit && m.verdict() == InterlaceMeter::kMeasuring; ++n) {
+                frame(k, n);
+                if (p010) m.Push(y16.data(), w, w, h, 8); else m.Push(y.data(), w, w, h, 0);
+                if (alone) alone->Push(y.data(), w, w, h, 0);
+            }
+            m.Finish();
+            return m;
+        };
+        auto counts = [](const InterlaceMeter& m) {
+            return std::string(InterlaceVerdictName(m.verdict())) + ", combed " + std::to_string(m.combed()) + "/" + std::to_string(m.measured()) + ", cadence " +
+                   std::to_string(m.cadence().combed()) + "/" + std::to_string(m.cadence().measured()) + " on phases " + std::to_string(m.cadence().phase()) + "-" +
+                   std::to_string((m.cadence().phase() + 1) % 5) + ", after " + std::to_string(m.frames()) + " frames";
+        };
+        CombMeter alone;
+        InterlaceMeter m = run(kFilm, false, &alone, InterlaceMeter::kGiveUp);
+        Check(alone.verdict() == CombMeter::kProgressive, "telecine: the combing alone calls 2:3 pulldown progressive (the gap the cadence closes)", std::to_string(alone.combed()) + "/" + std::to_string(alone.measured()));
+        Check(m.verdict() == InterlaceMeter::kTelecine && m.cadence().topFieldFirst(), "telecine: 2:3 pulldown (8-bit) is telecine, top field first", counts(m));
+        m = run(kFilm, true, nullptr, InterlaceMeter::kGiveUp);
+        Check(m.verdict() == InterlaceMeter::kTelecine, "telecine: 2:3 pulldown in P010 words (the filter's 10-bit input) is telecine", counts(m));
+        m = run(kVideo, false, nullptr, InterlaceMeter::kGiveUp);
+        Check(m.verdict() == InterlaceMeter::kInterlaced, "telecine: 60i video stays interlaced (not telecine)", counts(m));
+        m = run(kWhole, false, nullptr, InterlaceMeter::kGiveUp);
+        Check(m.verdict() == InterlaceMeter::kProgressive && !m.still(), "telecine: whole frames stay progressive (frame generation goes on)", counts(m));
+        m = run(kStill, false, nullptr, InterlaceMeter::kGiveUp);
+        Check(m.verdict() == InterlaceMeter::kProgressive && m.still() && m.frames() == InterlaceMeter::kGiveUp, "telecine: a still picture gives up as progressive after kGiveUp frames", counts(m));
+        m = run(kVideo, false, nullptr, 30);   // a short probe: the combing decided, the cadence not yet
+        Check(m.verdict() == InterlaceMeter::kInterlaced, "telecine: a probe that ends early keeps the combing verdict (Finish)", counts(m));
     }
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

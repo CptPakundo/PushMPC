@@ -53,6 +53,7 @@
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/unlocks.h"            // T5b: vendor unlocks (off switches, self-test results)
 #include "pushmpc/content_detect.h"     // what the picture is (class per shot), interlacing and the frame interval, measured
+#include "pushmpc/interlace_verdict.h"  // interlacing and telecine (2:3 pulldown) on the same frames
 #include "pushmpc/content_model.h"      // the optional image model behind ContentDetect (pmml, its own thread)
 #include "resource.h"
 #include "version.h"
@@ -326,6 +327,7 @@ static std::mutex g_statusLock;
 // files this MPC-HC process found interlaced (CheckInterlace): their next connection is the source format
 static std::mutex g_ilLock;
 static std::set<std::wstring> g_interlacedFiles;
+static std::set<std::wstring> g_telecineFiles;     // measured telecine (2:3 pulldown): passed through, never LAV-deinterlaced
 static PageStatus g_page;
 static std::atomic<uint32_t> g_reloadSerial = 0;   // forced rebuild (debug)
 static std::atomic<uint32_t> g_settingsSerial = 0; // the page saved new settings: re-read them now
@@ -2066,8 +2068,9 @@ public:
             if (!m_lav) if (ComPtr<ILAVVideoSettings> l = UpstreamLav()) LavRecover(l.Get());   // a killed session's LAV settings back
 #endif
             const std::wstring f = SourceFile();
-            bool known = false;
-            { std::lock_guard<std::mutex> lk(g_ilLock); known = !f.empty() && g_interlacedFiles.count(f) != 0; }
+            bool known = false, film = false;
+            { std::lock_guard<std::mutex> lk(g_ilLock); known = !f.empty() && g_interlacedFiles.count(f) != 0; film = !f.empty() && g_telecineFiles.count(f) != 0; }
+            if (film) return std::wstring(L"film in a TV signal (2:3 pulldown measured on this file before): ") + pm::HostName() + L" shows it as it does without PushMPC";
             if (known && !LavDeinterlace() && m_typeInterlaced) return L"interlaced input (the decoder marks its frames interlaced)";
         }
         if (!HasHardwareAdapter()) return L"no DirectX 12 hardware adapter";
@@ -3048,7 +3051,7 @@ private:
     // and pushcore's held-frame share (the latest, not sticky). The show key only addresses the user's own choice.
     std::atomic<double> m_heldShare = -1.0;
     pushmpc::content::ContentDetector m_content;     // streaming thread only
-    pushmpc::content::CombMeter m_comb;              // streaming thread only
+    pushmpc::content::InterlaceMeter m_comb;         // streaming thread only (combing + 2:3 cadence)
 #if PM_HAVE_LAV
     ComPtr<ILAVVideoSettings> m_lav;                 // the decoder told to deinterlace (LavDeinterlace); restored at disconnect
     struct { LAVDeintMode mode; LAVSWDeintModes sw; LAVDeintOutput swOut; LAVHWDeintModes hwMode; LAVDeintOutput hwOut; } m_lavWas{};
@@ -5453,18 +5456,40 @@ void CPushMpcFilter::CheckInterlace(IMediaSample* pIn)
     if (il && m_typeInterlaced) m_ilCount++;
     BYTE* src = nullptr;
     if (FAILED(pIn->GetPointer(&src)) || !src || pIn->GetActualDataLength() < LONG(m_inStride * m_inH)) return;
-    using pushmpc::content::CombMeter;
-    const CombMeter::Verdict v = m_inP010 ? m_comb.Push(reinterpret_cast<const uint16_t*>(src), ptrdiff_t(m_inStride / 2), int(m_inW), int(m_inH), 8)
-                                          : m_comb.Push(src, ptrdiff_t(m_inStride), int(m_inW), int(m_inH), 0);
+    // and the 2:3 pulldown cadence on the same frames (interlace_verdict.h: telecined film combs 2 of 5 frames, which the
+    // combing alone calls progressive; the verdict waits for both)
+    using pushmpc::content::InterlaceMeter;
+    const InterlaceMeter::Verdict v = m_inP010 ? m_comb.Push(reinterpret_cast<const uint16_t*>(src), ptrdiff_t(m_inStride / 2), int(m_inW), int(m_inH), 8)
+                                               : m_comb.Push(src, ptrdiff_t(m_inStride), int(m_inW), int(m_inH), 0);
     // a still picture shows no combing whatever its fields: after ~10 s without enough motion it counts as progressive
-    if (v == CombMeter::kMeasuring && m_ilSeen < CombMeter::kGiveUp) return;
+    if (v == InterlaceMeter::kMeasuring && m_ilSeen < InterlaceMeter::kGiveUp) return;
     m_ilDecided = true;
-    if (v != CombMeter::kInterlaced) {
+    if (v != InterlaceMeter::kInterlaced && v != InterlaceMeter::kTelecine) {
         Log(std::format("progressive (measured): {} of {} moving frames combed{}; flags said {} of {} samples interlaced", m_comb.combed(), m_comb.measured(),
-                        v == CombMeter::kMeasuring ? " (too little motion to tell: treated as progressive)" : "", m_ilCount, m_ilSeen));
+                        v == InterlaceMeter::kMeasuring || m_comb.still() ? " (too little motion to tell: treated as progressive)" : "", m_ilCount, m_ilSeen));
         return;
     }
     const std::wstring file = SourceFile();
+    if (v == InterlaceMeter::kTelecine) {
+        // film carried in a TV signal: no frame generation from its combed pictures. The player shows the file as it
+        // does without PushMPC (its renderer's own deinterlacing, if any): the file is reopened as the source format
+        // (Eligibility: never through LAV's double-rate deinterlacer, which would make the film judder); without a
+        // reopen (PotPlayer) the source frames go on at the source rate. Remembered for this process, as interlaced
+        const auto& cd = m_comb.cadence();
+        if (!file.empty()) { std::lock_guard<std::mutex> lk(g_ilLock); g_telecineFiles.insert(file); }
+        const std::wstring why = std::format(L"film in a TV signal (2:3 pulldown measured: {} of {} moving frames combed, on phases {}-{} of the cycle of five, {})",
+                                             cd.combed(), cd.measured(), cd.phase(), (cd.phase() + 1) % 5, cd.topFieldFirst() ? L"top field first" : L"bottom field first");
+        LogW(L"telecine: " + why + L": no frame generation from its combed pictures");
+        m_veto.Bump();
+        const bool reopen = !file.empty() && pm::HostCanReopen(pm::HostPlayer());
+        const bool converting = m_mode == Mode::Warmup || m_mode == Mode::Active || m_mode == Mode::PassD3D;   // not the plain pass-through
+        if (m_mode == Mode::Warmup || m_mode == Mode::Active) {
+            CloseCore();
+            Fallback(why + (reopen ? std::wstring(L"; ") + pm::HostName() + L" reopens the file and shows it as it does without PushMPC" : std::wstring()));
+        }
+        if (converting && !(reopen && RequestReopen())) SetStatus(L"no PushFPS (the source frames at the source rate): " + why);
+        return;
+    }
     if (!file.empty()) { std::lock_guard<std::mutex> lk(g_ilLock); g_interlacedFiles.insert(file); }
     const std::wstring why = std::format(L"interlaced input (field combing measured on {} of {} moving frames)", m_comb.combed(), m_comb.measured());
     LogW(L"interlaced: " + why);
