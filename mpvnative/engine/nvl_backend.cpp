@@ -102,6 +102,8 @@ public:
         std::string overrides;
         for (const char* key : { "enable", "smoother", "sharper", "fg_quality", "sdr_to_hdr", "vsr_style", "target", "hdr_peak", "fg_method" })
             if (const std::string v = Opt(o, key); !v.empty() && LowerAscii(v) != "auto" && ApplyArg(s, key, v)) overrides += std::string(" ") + key + "=" + v;
+        // hud_lock: Auto is a value of its own (HUD Lock's default), so hud_lock=auto overrides an ini's On / Off
+        if (const std::string v = Opt(o, "hud_lock"); !v.empty() && ApplyArg(s, "hud_lock", v)) overrides += " hud_lock=" + v;
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
 
         // colour: FFmpeg's enums are H.273's codes (range: 1 limited, 2 full)
@@ -223,6 +225,7 @@ public:
             if (!w.engine->Drain(err)) { why = "nvidia: " + err; return false; }
             Log("nvidia: engine reused (warm): " + w.engine->Describe());
         }
+        Log("nvidia: " + w.engine->HudLogLine());
         m_eng = w.engine;
         m_token = ++w.next;
         w.owner = m_token;
@@ -284,6 +287,7 @@ public:
     // after the upload: flow, guard, the generated frames of the pair and the real frame, queued in output order
     int Generated(int parity, bool contiguous, CutDecision cut, bool gpuGuard)
     {
+        if (!m_eng->HudPair(contiguous, err)) return PMENG_ERROR;   // HUD Lock: this real frame's update (a pair, or it starts over)
         if (contiguous && m_k >= 2 && m_eng->HasFlow() && !m_eng->Flow(parity, err)) return PMENG_ERROR;
         if (gpuGuard && m_k >= 2 && !m_eng->Guard(parity, contiguous, err)) return PMENG_ERROR;
         if (contiguous && m_k >= 2) {
@@ -351,7 +355,8 @@ public:
         char b[256];
         std::snprintf(b, sizeof(b), "nvidia: %llu sources, %llu outputs (%llu generated), cut guard held %llu pairs",
                       (unsigned long long)m_seq, (unsigned long long)m_written, (unsigned long long)m_generated, (unsigned long long)m_cuts);
-        return b;
+        const std::string hud = m_eng ? m_eng->HudStatsLine() : std::string();
+        return hud.empty() ? std::string(b) : std::string(b) + "; " + hud;
     }
 
 private:

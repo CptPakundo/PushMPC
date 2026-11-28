@@ -7,6 +7,8 @@
 // given to the engine; when the next distinct frame comes (within the lookahead of 3: twos, threes, fours), the outputs
 // of the whole held span are made from that one pair at their own phases, so a held drawing moves smoothly over its
 // span. A longer run is a still: shown as it is, only its last interval moves. Dedup=0 / dedup=no turns it off.
+// HUD Lock (hud_lock=auto|on|off, the setting HudLock; default Auto): inside the portable engine (portable_engine.h).
+#include "hud_planes.h"   // first path to the rule: it sets how the rule compiles
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -66,12 +68,15 @@ public:
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
 
         const portable::Calibration cal = CalibrateCached(m_w, m_h, m_bits, s.threads, s.quality);
-        const PortableK pk = s.enable ? DecidePortableK(s.smoother, srcFps, displayHz, m_h, cal.meMs, cal.genMs, false, -1, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())))   // vrr_probe.h
+        const PortableK pk = s.enable ? DecidePortableK(s.smoother, srcFps, displayHz, m_h, portable::PairMs(cal, hudlock::Parse(Opt(o, "hud_lock", ReadSetting("HudLock"))) != pushmpc::hud::kOff), cal.genMs, false, -1, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())))   // vrr_probe.h
                                       : PortableK{ 1, 0, 0, "PushMPC is off (Enable = 0)" };
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
         m_dedup = m_k > 1 && ParseBool(Opt(o, "dedup", ReadSetting("Dedup")), true);
         portable::Config c; c.width = m_w; c.height = m_h; c.bits = m_bits; c.threads = s.threads; c.quality = s.quality;
+        c.hudLock = hudlock::Parse(Opt(o, "hud_lock", ReadSetting("HudLock")));
+        c.fullRange = st.range == 2;   // AVCOL_RANGE_JPEG
         if (!m_eng.Configure(c, why)) return false;
+        Log(std::string("HUD Lock: ") + hudlock::ModeName(c.hudLock));
         if (IsSemi(m_fmt)) {
             const size_t bps = m_bits > 8 ? 2 : 1;
             m_strideY = size_t(m_w) * bps; m_strideC = size_t((m_w + 1) / 2) * bps;
@@ -85,8 +90,8 @@ public:
         out.range = st.range; out.matrix = st.matrix; out.primaries = st.primaries; out.transfer = st.transfer;
         out.keep_dynamic_hdr = 1;
         std::snprintf(out.engine, sizeof(out.engine), "portable-cpu");
-        std::snprintf(out.description, sizeof(out.description), "PushFPS portable engine (CPU, %d threads, quality %s), %dx%d %d-bit; %s",
-                      m_eng.Threads(), s.quality ? "balanced" : "fast", m_w, m_h, m_bits, pk.why.c_str());
+        std::snprintf(out.description, sizeof(out.description), "PushFPS portable engine (CPU, %d threads, quality %s), %dx%d %d-bit, HUD Lock %s; %s",
+                      m_eng.Threads(), s.quality ? "balanced" : "fast", m_w, m_h, m_bits, hudlock::ModeName(c.hudLock), pk.why.c_str());
         return true;
     }
 
@@ -194,10 +199,13 @@ public:
     int Flush() override { m_q.clear(); m_eng.Forget(); m_pending.clear(); m_still = false; m_haveDistinct = false; return PMENG_OK; }
     std::string Stats() override
     {
-        char b[256];
+        char b[448];
         const auto& s = m_eng.Stat();
-        std::snprintf(b, sizeof(b), "portable-cpu: %llu sources (%llu repeats, Dedup %s), %llu outputs (%llu generated), %llu scene cuts; motion %.2f ms, each generated frame %.2f ms",
-                      (unsigned long long)m_seq, (unsigned long long)m_dups, m_dedup ? "on" : "off", (unsigned long long)m_written, (unsigned long long)m_generated, (unsigned long long)s.cuts, s.meMs, s.genMs);
+        const auto h = m_eng.Hud();
+        std::snprintf(b, sizeof(b), "portable-cpu: %llu sources (%llu repeats, Dedup %s), %llu outputs (%llu generated), %llu scene cuts; motion %.2f ms, each generated frame %.2f ms; "
+                      "HUD Lock %s state %u (locked %u max %u, moving %u; %llu composed; %.2f ms a real frame)",
+                      (unsigned long long)m_seq, (unsigned long long)m_dups, m_dedup ? "on" : "off", (unsigned long long)m_written, (unsigned long long)m_generated, (unsigned long long)s.cuts, s.meMs, s.genMs,
+                      hudlock::ModeName(h.mode), h.state, h.locked, h.maxLocked, h.moving, (unsigned long long)h.composed, h.updateMs);
         return b;
     }
 

@@ -240,7 +240,7 @@ public:
 
         // settings: registry, then the options (same words as the VapourSynth route's arguments)
         pm::Settings s = pm::LoadSettings();
-        static const char* keys[] = { "enable", "smoother", "sharper", "cleanup", "sdr_to_hdr", "deband", "fg_quality", "fg_method", "vrr", "upscaler", "target", "vsr_style", "cleanup_strength", "on_battery", "subtitle_hold",
+        static const char* keys[] = { "enable", "smoother", "sharper", "cleanup", "sdr_to_hdr", "deband", "fg_quality", "fg_method", "vrr", "upscaler", "target", "vsr_style", "cleanup_strength", "on_battery", "subtitle_hold", "hud_lock",
                                       "neural_rendering", "neural_rendering_strength" };
         std::string overrides;
         for (const char* k : keys)

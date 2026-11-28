@@ -25,10 +25,14 @@ typedef struct pm_engine_cfg {
     int threads;             /* 0 = hardware threads (at most 16) */
     int quality;             /* CPU engine: 0 fast, 1 balanced (the GPU engine always uses full-size vectors) */
     int engine;              /* PM_ENGINE_AUTO: the GPU engine (Vulkan) when a device answers, else the CPU engine */
+    int hud_lock;            /* HUD Lock (steady logos): PM_HUD_LOCK_AUTO (0, also when left unset), _ON, _OFF */
 } pm_engine_cfg;
 #define PM_ENGINE_AUTO 0
 #define PM_ENGINE_CPU 1
 #define PM_ENGINE_GPU 2
+#define PM_HUD_LOCK_AUTO 0
+#define PM_HUD_LOCK_ON 1
+#define PM_HUD_LOCK_OFF 2
 
 typedef struct pm_yuv {      /* read-only source planes */
     const uint8_t *data[3];
@@ -66,6 +70,8 @@ int pm_engine_decide(pm_engine *e, int smoother, double src_fps, double display_
 /* 1 = the player is full screen, 0 = windowed, -1 = unknown (before pm_engine_decide; Auto counts a window's composition) */
 void pm_engine_set_fullscreen(pm_engine *e, int fullscreen);
 const char *pm_engine_name(const pm_engine *e);
+/* the open log line of HUD Lock as the running engine has it: "HUD Lock: auto" / "on" / "off" (and why it does not run) */
+const char *pm_engine_hud(const pm_engine *e);
 
 int pm_engine_decide_k(int smoother, double src_fps, double display_hz, int width, int height, int bits, int threads,
                        int quality, char *why, size_t whysize);

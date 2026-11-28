@@ -29,3 +29,11 @@
 #include "tap.h"
 #define PMVS_HAVE_TAP_SPV 1
 #endif
+// HUD Lock (hudupdate, hudweight, hudcompose: pushmpc/include/pushmpc/hud_lock.h): made by glslang at build time until
+// checked in (CI's spv artifact); without them the lock is unavailable (Engine::Hud state 2)
+#if __has_include("hudupdate.h") && __has_include("hudweight.h") && __has_include("hudcompose.h")
+#include "hudupdate.h"
+#include "hudweight.h"
+#include "hudcompose.h"
+#define PMVS_HAVE_HUD_SPV 1
+#endif

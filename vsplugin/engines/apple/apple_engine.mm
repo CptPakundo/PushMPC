@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "../portable/hud_planes.h"   // HUD Lock (first path to the rule: it sets how the rule compiles)
 #include "apple_engine.h"
 #include "apple_metal.h"
 
@@ -377,6 +378,79 @@ struct Engine::Impl {
     Buf Src() const { return recover ? cur16 : cur; }       // the current real frame as the output stage sees it
     Buf PrevSrc() const { return recover ? prev16 : prev; }
 
+    // ---- HUD Lock: the CPU rule on the locked bi-planar buffers (source size, Src()'s format: CbCr interleaved)
+    hudlock::PlaneLock hud;
+    int hudBytes = 1;          // bytes per sample of Src() (1: '420v' / '420f'; 2: 'x420' / 'xf20', high-aligned words)
+    template <class T> static hudlock::Planes<T> HudIn(const BiView& v)
+    {
+        hudlock::Planes<T> p;
+        p.y = reinterpret_cast<const T*>(v.data[0]); p.u = reinterpret_cast<const T*>(v.data[1]); p.v = p.u + 1;
+        p.ys = size_t(v.stride[0]) / sizeof(T); p.cs = size_t(v.stride[1]) / sizeof(T); p.cstep = 2;
+        return p;
+    }
+    template <class T> static hudlock::OutPlanes<T> HudOut(const BiView& v)
+    {
+        hudlock::OutPlanes<T> p;
+        p.y = reinterpret_cast<T*>(v.data[0]); p.u = reinterpret_cast<T*>(v.data[1]); p.v = p.u + 1;
+        p.ys = size_t(v.stride[0]) / sizeof(T); p.cs = size_t(v.stride[1]) / sizeof(T); p.cstep = 2;
+        return p;
+    }
+    void HudStats()
+    {
+        const auto& h = hud.Stat();
+        stats.hudState = h.state; stats.hudLocked = h.locked; stats.hudMaxLocked = h.maxLocked; stats.hudMoving = h.moving;
+        stats.hudComposed = h.composed; stats.hudUpdateMs = h.updateMs; stats.hudComposeMs = h.composeMs;
+    }
+    // the real frame B (Src()) of the pair A (PrevSrc()) -> B; no A (the first frame, a seek): start over
+    void HudReal()
+    {
+        if (!hud.On() || !haveCur) return;
+        const Buf b = Src();
+        if (!b) return;
+        const bool reset = !havePrev || !PrevSrc();
+        Locked lb(b.ref, true);
+        std::unique_ptr<Locked> la;
+        if (!reset) la = std::make_unique<Locked>(PrevSrc().ref, true);
+        const BiView& bv = lb.v;
+        const BiView& av = reset ? lb.v : la->v;
+        if (!lb.Ok() || (la && !la->Ok()) || bv.bytes != hudBytes || av.bytes != hudBytes || av.width != bv.width || av.height != bv.height) return;
+        if (hudBytes == 2) hud.Real(HudIn<uint16_t>(bv), HudIn<uint16_t>(av), bv.width, bv.height, reset);
+        else hud.Real(HudIn<uint8_t>(bv), HudIn<uint8_t>(av), bv.width, bv.height, reset);
+        HudStats();
+    }
+    // a generated frame of the pair (source size, Src()'s format, our own buffer) from A
+    void HudCompose(const Buf& g)
+    {
+        if (!g || !hud.Composing()) return;
+        const Buf a = PrevSrc();
+        if (!a) return;
+        Locked lg(g.ref, false), la(a.ref, true);
+        if (!lg.Ok() || !la.Ok() || lg.v.bytes != hudBytes || la.v.bytes != hudBytes || lg.v.width != la.v.width || lg.v.height != la.v.height) return;
+        if (hudBytes == 2) {
+            hud.Compose(HudOut<uint16_t>(lg.v), HudIn<uint16_t>(la.v));
+            // 'x420' keeps 10 bits in the high bits: the composed words back on that grid
+            hudlock::QuantizeHigh(reinterpret_cast<uint16_t*>(lg.v.data[0]), size_t(lg.v.stride[0]) / 2, lg.v.width, lg.v.height, 6);
+            hudlock::QuantizeHigh(reinterpret_cast<uint16_t*>(lg.v.data[1]), size_t(lg.v.stride[1]) / 2, 2 * ChromaW(lg.v.width), ChromaH(lg.v.height), 6);
+        } else hud.Compose(HudOut<uint8_t>(lg.v), HudIn<uint8_t>(la.v));
+        HudStats();
+    }
+    // a copy of B to compose into (a slot that repeats B must not change B itself: it is the real frame, or the caller's)
+    Buf HudCopyOfSrc(std::string& err)
+    {
+        const Buf b = Src();
+        Buf c = recover ? recPool.Get() : srcPool.Get();
+        if (!b || !c) { err = "no buffer for HUD Lock's copy"; return Buf(); }
+        Tag(c.ref, colour);
+        Locked ls(b.ref, true), ld(c.ref, false);
+        if (!ls.Ok() || !ld.Ok() || ls.v.bytes != ld.v.bytes || ls.v.width != ld.v.width || ls.v.height != ld.v.height) { err = "HUD Lock's copy: buffers differ"; return Buf(); }
+        for (int p = 0; p < 2; ++p) {
+            const int rows = p ? ChromaH(ls.v.height) : ls.v.height;
+            const size_t bytes = size_t(p ? 2 * ChromaW(ls.v.width) : ls.v.width) * size_t(ls.v.bytes);
+            for (int y = 0; y < rows; ++y) std::memcpy(ld.v.data[p] + ptrdiff_t(y) * ld.v.stride[p], ls.v.data[p] + ptrdiff_t(y) * ls.v.stride[p], bytes);
+        }
+        return c;
+    }
+
     bool MakePools(std::string& err)
     {
         const int w = cfg.width, h = cfg.height;
@@ -663,6 +737,20 @@ struct Engine::Impl {
                 vt.clear();
             } else consecutiveErrors = 0;
         }
+        // HUD Lock: every interpolated phase from A, once the interpolator (and the recovery) is done, before super
+        // resolution; a slot that repeats B gets a composed copy of B (a slot that repeats A is A composed onto A: as it is)
+        Buf hudB, hudBOut;
+        if (hud.Composing()) {
+            for (const Buf& b : vt) HudCompose(b);
+            bool curSlot = false;
+            for (int j = 1; j < k; ++j) curSlot = curSlot || plan.slot[size_t(j - 1)] == kCur;
+            if (curSlot) {
+                std::string cerr;
+                hudB = HudCopyOfSrc(cerr);
+                if (hudB) HudCompose(hudB);
+                else Log(log, "apple: " + cerr + "; the slots that repeat B show B as it is");
+            }
+        }
         // super resolution in presentation order: each generated phase once, then the real frame
         std::vector<Buf> up(vt.size());
         if (srFactor) {
@@ -675,6 +763,7 @@ struct Engine::Impl {
                 up[i] = Upscale(vt[i], pts, t, lastCut, err, log);
                 if (!up[i]) return false;
             }
+            if (hudB) { hudBOut = Upscale(hudB, curPts, 1.0f, true, err, log); if (!hudBOut) return false; }
             curOut = Upscale(Src(), curPts, 1.0f, lastCut, err, log);
             if (!curOut) return false;
         }
@@ -682,7 +771,7 @@ struct Engine::Impl {
         for (int j = 1; j < k; ++j) {
             const int s = plan.slot[size_t(j - 1)];
             if (s == kPrev) out.push_back(srFactor ? prevOut : PrevSrc());
-            else if (s == kCur) out.push_back(srFactor ? curOut : Src());
+            else if (s == kCur) out.push_back(hudB ? (srFactor ? hudBOut : hudB) : (srFactor ? curOut : Src()));
             else { out.push_back(srFactor ? up[size_t(s)] : vt[size_t(s)]); ++stats.generated; }
         }
         return true;
@@ -1109,6 +1198,11 @@ bool Engine::Configure(const Config& c, std::string& err, std::string& info)
         if (d.srFactor) d.chain += Fmt(" + %s x%d (%dx%d -> %dx%d%s)", SrKindName(d.srKind), d.srFactor, w, h, d.outW, d.outH, d.editFlow ? ", shared optical flow" : "");
         d.chain += Fmt(", pixel format %s%s%s", FourCCText(d.fmt).c_str(), d.rgb ? (" via " + FourCCText(d.vtFmt)).c_str() : "", d.fmtLossy && !d.recover ? " (fewer bits than the source)" : "");
         if (d.ofmt != d.fmt) d.chain += ", output " + FourCCText(d.ofmt);
+        // HUD Lock on the buffers the output stage sees (Src(): the 10-bit recovery's when it is on)
+        d.hudBytes = FormatBytes(d.recover ? d.ofmt : d.fmt);
+        d.hud.Configure(d.cfg.k >= 2 ? c.hudLock : 0, d.hudBytes == 2 ? 16u : 8u, !d.colour.fullRange);
+        d.HudStats();
+        d.chain += Fmt(", HUD Lock %s", hudlock::ModeName(d.hud.Mode()));
         info = d.chain;
         if (!notes.empty()) info += " [" + joined() + "]";
         return true;
@@ -1126,6 +1220,7 @@ bool Step(Engine::Impl& d, int64_t pts, const Thumb& thumb, std::vector<Buf>& ou
     d.curPts = pts;
     d.curThumb = thumb;
     d.haveCur = true;
+    if (d.cfg.k >= 2) d.HudReal();   // HUD Lock learns from A -> B before any frame between them is made
     const double t0 = NowMs();
     if (d.havePrev && d.cfg.k >= 2) {
         havePair = true;
@@ -1158,7 +1253,7 @@ bool Engine::Process(const PlanarView& v, const Colour& colour, int64_t pts, boo
     @autoreleasepool {
         Impl& d = *m;
         havePair = false;
-        if (!d.colourSet) { d.colourSet = true; if (colour.fullRange != d.colour.fullRange) { d.colour = colour; d.FollowRange(colour.fullRange, log); } }
+        if (!d.colourSet) { d.colourSet = true; if (colour.fullRange != d.colour.fullRange) { d.colour = colour; d.FollowRange(colour.fullRange, log); d.hud.Configure(d.hud.Mode(), d.hudBytes == 2 ? 16u : 8u, !colour.fullRange); } }
         d.colour = colour;
         if (!contiguous) d.ResetPair();
         Shift(d);
@@ -1199,7 +1294,7 @@ bool Engine::ProcessBuffer(void* pixelBuffer, const Colour& colour, int64_t pts,
         CVPixelBufferRef in = static_cast<CVPixelBufferRef>(pixelBuffer);
         if (!in) { err = "no input buffer"; return false; }
         if (int(CVPixelBufferGetWidth(in)) != d.cfg.width || int(CVPixelBufferGetHeight(in)) != d.cfg.height) { err = "the input size changed"; return false; }
-        if (!d.colourSet) { d.colourSet = true; if (colour.fullRange != d.colour.fullRange) { d.colour = colour; d.FollowRange(colour.fullRange, log); } }
+        if (!d.colourSet) { d.colourSet = true; if (colour.fullRange != d.colour.fullRange) { d.colour = colour; d.FollowRange(colour.fullRange, log); d.hud.Configure(d.hud.Mode(), d.hudBytes == 2 ? 16u : 8u, !colour.fullRange); } }
         d.colour = colour;
         if (!contiguous) d.ResetPair();
         Shift(d);

@@ -123,14 +123,14 @@ bool OpenEngines(Engines& e, const std::string& want, Vk* vk, int w, int h, int 
             if (!vk || !vk->dev) { note(n, "no Vulkan device"); continue; }
             auto g = std::make_unique<GpuPipeline>();
             GpuRequest r;
-            r.w = w; r.h = h; r.outW = outW; r.outH = outH; r.upscaler = o.upscaler; r.hostOut = hostOut; r.bits = bits; r.pq = pq;
+            r.w = w; r.h = h; r.outW = outW; r.outH = outH; r.upscaler = o.upscaler; r.hostOut = hostOut; r.bits = bits; r.pq = pq; r.hudLock = o.hudLock;
             std::string d, ge;
             if (!g->Open(*vk, r, d, ge)) { note(n, ge); continue; }
             e.gpu = std::move(g); e.name = "gpu"; e.desc = d;
         } else {
             EngineRequest r;
             r.w = w; r.h = h; r.displayHz = hz; r.smoother = smoother; r.displayW = outW; r.displayH = outH;
-            r.bits = bits; r.pq = pq; r.hdrOut = hdrOut;
+            r.bits = bits; r.pq = pq; r.hdrOut = hdrOut; r.hudLock = o.hudLock;
             std::string he;
             auto eng = OpenHostEngine(n, r, he);
             if (!eng) { note(n, he); continue; }

@@ -95,6 +95,7 @@ struct PortableSettings {
     std::string target = "screen";   // UpscaleTarget: screen | 1440p | 4k | 5k
     int dedup = -1;       // Dedup: -1 Auto (on), 0 off, 1 on
     int subtitleHold = -1;   // SubtitleHold: -1 Auto (on in the portable engine), 0 off, 1 on
+    int hudLock = -1;        // HudLock (HUD Lock, "steady logos"): -1 Auto (composes only while a still overlay over a moving picture is found), 0 off, 1 on
     std::string motion = "auto";     // PortableMotion: auto (hybrid where NVIDIA optical flow is there, else the block matcher) | blocks | nvof | hybrid
 };
 inline int ParseQuality(const std::string& v, int def)
@@ -143,6 +144,7 @@ template <class Get> PortableSettings LoadPortableSettings(Get&& get)
     if (const std::string t = LowerAscii(TrimAscii(get("UpscaleTarget"))); !t.empty()) s.target = t;
     s.dedup = ParseTri(get("Dedup"), -1);
     s.subtitleHold = ParseTri(get("SubtitleHold"), -1);
+    s.hudLock = ParseTri(get("HudLock"), -1);
     if (const std::string m = LowerAscii(TrimAscii(get("PortableMotion"))); !m.empty()) s.motion = m;
     const int t = std::atoi(get("PortableThreads").c_str());
     s.threads = t > 0 && t <= 64 ? t : 0;

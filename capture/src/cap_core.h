@@ -133,6 +133,7 @@ struct Options {
     bool pick = false, list = false, portal = false, x11 = false, monitor = false;
     std::string engine = "auto"; // auto | gpu | cpu | ml | apple | nvl
     int smoother = -1;           // -1 = the setting (Smoother); 0 Auto, 1 off, 2..8
+    int hudLock = -1;            // --hud-lock: -1 = the setting (HudLock); 0 off, 1 on, 2 auto (pushmpc::hud::Mode)
     std::string upscaler;        // auto | nis | fsr | off ("" = the setting)
     bool fullscreen = false;
     double displayHz = 0;

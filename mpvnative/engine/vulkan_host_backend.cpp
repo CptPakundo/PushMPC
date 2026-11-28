@@ -20,6 +20,7 @@
 #include "engine.h"
 #include "gpu_backend.h"
 #include "gpu_engine.h"
+#include "hud_planes.h"   // pmvs::hudlock: HUD Lock's option values (the rule itself runs in the GPU engine)
 #include "platform.h"
 #include "vk_context.h"
 
@@ -55,6 +56,9 @@ public:
         const std::string mo = Opt(o, "motion", ReadSetting("PortableMotion"));
         c.nvofHybrid = mo.empty() || mo == "auto" || mo == "hybrid";
         c.blockMatcherOnly = mo != "nvof" && !c.nvofHybrid;
+        // HUD Lock (steady logos): option hud_lock (auto / on / off), else the HudLock setting; Auto by default
+        c.hudLock = pmvs::hudlock::Parse(Opt(o, "hud_lock"), pmvs::hudlock::FromTri(s.hudLock));
+        c.hudFullRange = st.range == 2;
         DeviceRequest req; req.device = Opt(o, "vulkan_device", "auto"); req.allowCpu = Opt(o, "vulkan_allow_cpu") == "1";
         // the held-drawing repair (region_repair.h, with Dedup on, which is the default): storage source slots, 14 of them
         const bool wantRepair = RegionRepairWanted(ParseBool(Opt(o, "dedup", ReadSetting("Dedup")), true)) && kDedupLookahead == 3;
@@ -83,6 +87,8 @@ public:
         std::snprintf(out.engine, sizeof(out.engine), "portable-vulkan");
         std::snprintf(out.description, sizeof(out.description), "PushFPS portable engine on %s (own device, frames in host memory), %dx%d %d-bit; %s; Dedup %s",
                       m_eng.Device().Describe().c_str(), m_w, m_h, m_bits, pk.why.c_str(), m_dedup ? "on" : "off");
+        std::snprintf(out.description + std::strlen(out.description), sizeof(out.description) - std::strlen(out.description), "; %s", m_eng.HudLine().c_str());
+        Log("vulkan-host: " + m_eng.HudLine());
         return true;
     }
 

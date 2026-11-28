@@ -32,6 +32,8 @@
 //   Deband           Auto | Off | On                 default Auto   (PushMPC's own deband pass, 8-bit SDR sources)
 //   DebandStrength   Low | Medium | High             default Medium
 //   SubtitleHold     Auto | Off | On                 default Auto   (PushFPS's Subtitle Hold: burned-in subtitles kept out of frame generation; Auto = kSubtitleHoldAuto)
+//   HudLock          Auto | Off | On                 default Auto   ("Steady logos", PushFPS's Live HUD Lock: still overlays such as channel logos, scores and tickers taken from
+//                                                                   the real frame in generated frames; Auto = composes only while a still overlay over a moving picture is found)
 //   Animation        Auto | Off | On                 default Auto   (cartoons and anime: held drawings re-timed, the animation tuning; Auto = when the picture is found to be animation)
 //   AnimationMode    Auto | Full | CameraOnly | Off  default Auto   (how drawn animation moves: Full = every part smooth at its own cadence; Camera only = pans and slides smooth, drawings
 //                                                                   pop as drawn; Off = plain frame generation. Auto = the show's own choice (HKCU\Software\PushMPC\Shows), else by its class)
@@ -96,6 +98,7 @@ struct Settings {
     int deband = kAuto;     // kAuto, kOff, 1 = on
     DebandStrength debandStrength = DebandStrength::Medium;
     int subtitleHold = kAuto;  // kAuto, kOff, 1 = on (PushFPS 4.5's Subtitle Hold, only while frame generation runs)
+    int hudLock = kAuto;       // kAuto, kOff, 1 = on: Live HUD Lock ("Steady logos", pushcore hudLock; only while frame generation runs)
     int animation = kAuto;     // kAuto, kOff, 1 = on: held-frame re-timing (pushcore heldFrames) and Auto's animation tuning
     int animMode = kAuto;      // kAuto, or PUSHCORE_ANIM_*: 0 Full, 1 Camera only, 2 Off (AnimationMode)
     int holdTransients = kAuto;   // kAuto, kOff, 1 = on
@@ -139,6 +142,17 @@ inline int SubtitleHoldValue(const Settings& s, bool gateSupported, bool autoAll
 {
     if (s.subtitleHold == kAuto) return gateSupported && autoAllowed ? 2 : (kSubtitleHoldAuto ? 1 : 0);
     return s.subtitleHold != kOff ? 1 : 0;
+}
+
+// Live HUD Lock (PushCoreSettings.hudLock: 0 off, 1 on, 2 Auto). Auto is the gated lock: it learns and counts on every
+// frame and composes only while a still overlay over a moving picture is found, so a picture with nothing to lock comes
+// out bit-identical to the lock off (intel-video 46170111855, WARP + PushFlow, the pre-registered rules: logo overlay
+// +32.28 dB, halo / background / whole 0.00, null 28/28 bit-identical, slow pan and start-move 0.00, Auto = On on the same
+// frames). Without the gate (a pushcore without PUSHCORE_FEATURE_HUD_LOCK) there is no lock at all.
+inline int HudLockValue(const Settings& s, bool supported)
+{
+    if (!supported || s.hudLock == kOff) return 0;
+    return s.hudLock == kAuto ? 2 : 1;
 }
 
 // ---- string forms (registry and the page)
@@ -240,6 +254,7 @@ inline Settings LoadSettings()
     s.deband = ParseOnOff(RegReadStr(k, L"Deband"), kAuto);
     const std::wstring ds = RegReadStr(k, L"DebandStrength");
     s.subtitleHold = ParseOnOff(RegReadStr(k, L"SubtitleHold"), kAuto);
+    s.hudLock = ParseOnOff(RegReadStr(k, L"HudLock"), kAuto);
     s.animation = ParseOnOff(RegReadStr(k, L"Animation"), kAuto);
     { const std::wstring am = RegReadStr(k, L"AnimationMode");
       s.animMode = _wcsicmp(am.c_str(), L"Full") == 0 ? 0 : (_wcsicmp(am.c_str(), L"CameraOnly") == 0 || _wcsicmp(am.c_str(), L"Camera only") == 0) ? 1 : _wcsicmp(am.c_str(), L"Off") == 0 ? 2 : kAuto; }
@@ -287,6 +302,7 @@ inline bool SaveSettings(const Settings& s)
     str(L"Deband", OnOffStr(s.deband));
     str(L"DebandStrength", DebandStrengthStr(s.debandStrength));
     str(L"SubtitleHold", OnOffStr(s.subtitleHold));
+    str(L"HudLock", OnOffStr(s.hudLock));
     str(L"Animation", OnOffStr(s.animation));
     str(L"AnimationMode", s.animMode == 0 ? L"Full" : s.animMode == 1 ? L"CameraOnly" : s.animMode == 2 ? L"Off" : L"Auto");
     str(L"HoldTransients", OnOffStr(s.holdTransients));

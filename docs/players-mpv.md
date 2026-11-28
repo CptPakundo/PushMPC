@@ -145,7 +145,7 @@ least 1.3 times its size.
 The filter reads PushMPC's own settings (the same as the MPC-HC filter's settings page). The script's `user-data` can
 override them for mpv alone, for example `...:user-data=[smoother=4,sharper=2]`. The keys are `smoother`, `sharper`,
 `neural_rendering` (`off` or `on`; the old name `cleanup` still works, and an old `auto` means off),
-`neural_rendering_strength` (`subtle`, `balanced`, `strong`), `sdr_to_hdr`, `deband`, `subtitle_hold`, `fg_quality`,
+`neural_rendering_strength` (`subtle`, `balanced`, `strong`), `sdr_to_hdr`, `deband`, `subtitle_hold`, `hud_lock`, `fg_quality`,
 `fg_method`, `vrr`, `upscaler`, `target`, `vsr_style`, `chroma`
 (`auto`/`444`/`420`) and `display_hdr`.
 
@@ -223,6 +223,9 @@ loaded in VapourSynth; otherwise `portable`. To choose yourself, add `backend=po
   stepping. The plugin looks two source frames ahead for this (`dedup=0` turns it off).
 - **Subtitle Hold (on by default in this engine):** burned-in subtitles stay sharp and in place while the picture behind
   them moves (PushFPS's rule; `subtitle_hold=0` turns it off). Soft subtitles are drawn by mpv afterwards anyway.
+- **Steady logos (`hud_lock`, Auto by default):** channel logos, scoreboards, tickers and other graphics that stay put are
+  taken from the real frame, so they stay sharp and still while the picture behind them moves. Auto steps in only while
+  it finds such a graphic; `hud_lock=on` always, `hud_lock=off` never.
 - **Upscaling (GPU engine):** to the screen when mpv passes its size (or `target=1440p|4K|5K`), with NVIDIA Image Scaling (NIS) by
   default or AMD FSR1 (`upscaler=fsr`); `upscaler=off` leaves scaling to mpv. Chroma is scaled bicubic.
 - The output keeps the source's format and colour (YUV 4:2:0, 8 or 10 bit, SDR or HDR). Without upscaling, real frames

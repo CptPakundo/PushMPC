@@ -66,6 +66,7 @@ public:
         if (!g.driver) { why = g.why; return false; }
         if (!g.runtime) { why = "NVIDIA's Video Effects runtime is not installed (" + g.runtimeWhy + ")"; return false; }
         Settings s = LoadSettings([](const char* n) { return pmvs::ReadSetting(n); });
+        s.hudLock = m_cfg.hudLock;   // HUD Lock: Kodi's own setting (hudlock)
         if (m_cfg.smoother == 1) s.smoother = 1;
         else if (m_cfg.smoother >= 2) s.smoother = std::clamp(m_cfg.smoother, 2, 8);
         s.sdrToHdr = -1;   // Kodi was told the stream's colour: no SDR-to-HDR conversion here
@@ -96,7 +97,7 @@ public:
         m_outH = ep.vsr ? ep.outH : m_cfg.height;
         m_guard.Configure(m_cfg.width, m_cfg.height);
         m_fmt.bits = m_cfg.bits; m_fmt.full = m_cfg.fullRange; m_fmt.matrix = m_cfg.matrix > 0 ? m_cfg.matrix : 1;
-        m_desc = "NVIDIA (" + g.name + "): " + m_e.Describe();
+        m_desc = "NVIDIA (" + g.name + "): " + m_e.Describe() + "; " + m_e.HudLogLine();   // the engine's HUD Lock as it runs (the caller logs the description)
         return true;
     }
     std::string Describe() const override { return m_desc; }
@@ -120,6 +121,9 @@ public:
                 return GuardLuma(c, v.bits, v.fmt.full);
             }, cont);
         if (!m_e.Upload(v, m_parity, err)) { m_have = false; return false; }
+        // HUD Lock: this real frame's update now, with the pair known here (Real may emit B before the pair's generated
+        // frames: without it the engine would take an unpaired emit for a fresh start)
+        if (!m_e.HudPair(cont, err)) { m_have = false; return false; }
         if (cont && m_k >= 2 && m_e.HasFlow() && !m_e.Flow(m_parity, err)) { m_have = false; return false; }
         if (gpuGuard && m_k >= 2 && !m_e.Guard(m_parity, cont, err)) { m_have = false; return false; }
         m_cut = gpuGuard ? false : cut.cut;   // the GPU guard holds A on the GPU by itself

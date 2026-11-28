@@ -1,14 +1,25 @@
 // The CUDA engine of the Linux NVIDIA backend (nvl_engine.h).
 #include "nvl_engine.h"
 #include "nvl_os.h"
+// HudSelfTestRun: the rule's golden sequence (pushmpc/include on the include path: nvl.cmake; the other builds of this
+// file go without the HUD Lock self-test)
+#if __has_include("pushmpc/hud_lock_golden.h")
+#include "pushmpc/hud_lock_golden.h"
+#define NVL_HUD_GOLDEN 1
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <vector>
 
 extern "C" const unsigned char nvl_kernels_fatbin[];
 extern "C" const unsigned long nvl_kernels_fatbin_size;
+#ifdef PMVS_NVL_HUD_EXACT
+// nvl_hudlock.cu built with --fmad=false (nvl.cmake): the HUD Lock kernels with the rule's exact arithmetic
+extern "C" const unsigned char nvl_hudlock_fatbin[];
+#endif
 
 namespace pmvs::nvl {
 
@@ -25,6 +36,23 @@ struct Ctx {   // push / pop the engine's context around every call (VapourSynth
     Ctx(CudaApi& c, CUcontext x) : cu(c), ok(c.cuCtxPushCurrent(x) == CUDA_SUCCESS) {}
     ~Ctx() { if (ok) { CUcontext p = nullptr; cu.cuCtxPopCurrent(&p); } }
 };
+// the module with the HUD Lock kernels: nvl_hudlock.fatbin (exact) when this build has it, else the kernels' module
+// `kernels` (not owned; owned = false), else nvl_kernels.fatbin loaded anew (owned)
+bool LoadHudModule(CudaApi& cu, CUmodule kernels, CUmodule& mod, bool& exact, bool& owned, std::string& why)
+{
+    mod = nullptr; exact = false; owned = false;
+#ifdef PMVS_NVL_HUD_EXACT
+    const CUresult r = cu.cuModuleLoadData(&mod, nvl_hudlock_fatbin);
+    if (r == CUDA_SUCCESS) { exact = true; owned = true; return true; }
+    mod = nullptr;
+    why = "nvl_hudlock.fatbin: CUDA " + cu.Error(r) + "; ";
+#endif
+    if (kernels) { mod = kernels; return true; }
+    const CUresult r2 = cu.cuModuleLoadData(&mod, nvl_kernels_fatbin);
+    if (r2 != CUDA_SUCCESS) { mod = nullptr; why += "cuModuleLoadData (PushMPC kernels): CUDA " + cu.Error(r2); return false; }
+    owned = true;
+    return true;
+}
 }
 
 GpuInfo ProbeGpu(int device, const std::string& runtimeDir)
@@ -88,6 +116,8 @@ Engine::~Engine()
         m_guard.Close();
         m_of.Close();
         for (auto& e : m_ev) if (e) m_cu->cuEventDestroy(e);
+        m_hud.Free();
+        if (m_hudModule) m_cu->cuModuleUnload(m_hudModule);
         if (m_module) m_cu->cuModuleUnload(m_module);
         if (m_stream) m_cu->cuStreamDestroy(m_stream);
     }
@@ -260,6 +290,20 @@ bool Engine::Open(const GpuInfo& gpu, const EngineConfig& cfg, std::string& err)
         else if (m_guard.Open(*m_cu, m_stream, uint32_t(ow), uint32_t(oh), m_enhTenBit, gerr)) what += std::string("cut guard: GPU (PushMPC's HLSL via Slang") + (m_of.Ready() ? ", with optical flow" : "") + "); ";
         else what += "cut guard: CPU (" + gerr + "); ";
     }
+    // HUD Lock (frame generation only): on the enhanced frames (output size, packed R'G'B'; PQ when the output is HDR)
+    m_hudWhy.clear();
+    if (p.k >= 2 && p.hudLock != hud::kOff) {
+        CUmodule mod = nullptr; bool exact = false, owned = false;
+        std::string herr;
+        if (LoadHudModule(*m_cu, m_module, mod, exact, owned, herr)) {
+            if (owned) m_hudModule = mod;
+            if (m_hud.Init(*m_cu, m_stream, mod, exact, p.hudLock, ow, oh, m_enhTenBit, m_outHdr ? 2u : 0u, herr))
+                what += std::string("HUD Lock ") + HudModeName(p.hudLock) + (exact ? "" : " (kernels with nvcc's contraction: nvl_hudlock.fatbin not in this build)") + "; ";
+            else m_hudWhy = herr;
+        } else m_hudWhy = herr;
+        if (!m_hudWhy.empty()) what += "HUD Lock off (" + m_hudWhy + "); ";
+    }
+    m_hudPending = false; m_hudReset = true;
     unsigned version = 0;
     m_vfx.GetVersion(&version);
     char b[160];
@@ -370,6 +414,10 @@ bool Engine::Convert(int parity, const CUdeviceptr srcPlanes[3], const size_t sr
         m.WidthInBytes = size_t(last.w) * 4; m.Height = size_t(last.h);
         if (!Cu(m_cu->cuMemcpy2DAsync(&m, m_stream), "cuMemcpy2DAsync (enhanced frame)", err)) return false;
     }
+    if (m_hud.Ready()) {   // its HUD Lock update waits for the pair it forms (or not): HudStep from Generate / Emit
+        if (m_hudPending) m_hudReset = true;   // the one before never got its update: no valid pair for this one
+        m_hudPending = true; m_hudParity = parity;
+    }
     return true;
 }
 
@@ -423,6 +471,7 @@ int Engine::Generate(int parity, int j, int k, bool newPair, std::string& err)
 {
     Ctx c(*m_cu, m_ctx);
     if (!c.ok) { err = "cuCtxPushCurrent failed"; return -1; }
+    if (!HudStep(true, err)) return -1;   // B's HUD Lock update before the frames between A and B are composed
     if (m_vfg) {
         // NVIDIA's sample (and PushFPS): both inputs are rebound for each NEW pair, even when the pointers are unchanged;
         // rebinding for every subframe would start a new pair inside the SDK
@@ -451,6 +500,21 @@ int Engine::Generate(int parity, int j, int k, bool newPair, std::string& err)
         if (!Launch(m_warp, unsigned(w), unsigned(h), args, err)) return -1;
         if (time) { if (!Cu(m_cu->cuEventRecord(m_ev[3], m_stream), "cuEventRecord", err)) return -1; m_evWarp = true; }
     } else { err = m_cfg.plan.nvof ? "the optical flow of this pair is missing" : "no frame generation is loaded"; return -1; }
+    if (m_hud.Composing()) {
+        // HUD Lock after every generation path: VFG or the warp above, and the cut guard's hold (resolved here, from the
+        // same flags ToSlot would take: A up to the pair's midpoint on any cut, after it A on a hard cut, B on a soft
+        // one), so the frame leaves as composed; held = A, the pair's older real frame
+        const Image& A = m_enh[1 - parity];
+        const Image& B = m_enh[parity];
+        CUdeviceptr f1 = 0, f2 = 0;
+        if (m_guard.Ready()) {
+            const unsigned par = unsigned(parity);
+            if (2 * j <= k) f1 = m_guard.AnyFlag(par);
+            else { f1 = m_guard.HardFlag(par); f2 = m_guard.SoftOnlyFlag(par); }
+        }
+        if (!m_hud.Compose(m_vfgOut.ptr, m_vfgOut.pitch, A.ptr, A.pitch, err, f1, f1 ? A.ptr : 0, A.pitch, f2, f2 ? B.ptr : 0, B.pitch)) return -1;
+        return ToSlot(m_vfgOut, err);
+    }
     if (m_guard.Ready()) {
         // Windows' holdOnCut: up to the pair's midpoint A on a hard or soft cut; after it A on a hard cut, B on a soft one
         const unsigned par = unsigned(parity);
@@ -513,6 +577,9 @@ int Engine::Emit(int parity, std::string& err)
 {
     Ctx c(*m_cu, m_ctx);
     if (!c.ok) { err = "cuCtxPushCurrent failed"; return -1; }
+    // HUD Lock: A held over a cut pair (parity is the older frame) means the pair exists; the real frame emitted with no
+    // pair before it (the first, after a seek) starts the state over. A held needs no compose: lerp(A, A) is A.
+    if (!HudStep(parity != m_hudParity, err)) return -1;
     return ToSlot(m_enh[parity], err);
 }
 
@@ -591,7 +658,237 @@ bool Engine::Drain(std::string& err)
     Ctx c(*m_cu, m_ctx);
     if (!Cu(m_cu->cuStreamSynchronize(m_stream), "cuStreamSynchronize", err)) return false;
     for (auto& s : m_slots) s.busy = false;
+    m_hudPending = false; m_hudReset = true;   // a seek: the next real frame starts the HUD Lock state over (the gate stays)
     return true;
 }
+
+// ------------------------------------------------------------------------------------------------------------ HUD Lock
+bool HudGpu::Init(CudaApi& cu, CUstream stream, CUmodule module, bool exact, int mode, int w, int h, bool tenBit, unsigned outputMode, std::string& err)
+{
+    Free();
+    CUfunction fu = nullptr, fw = nullptr, fc = nullptr;
+    CUresult r;
+    if ((r = cu.cuModuleGetFunction(&fu, module, "nvl_hud_update")) != CUDA_SUCCESS || (r = cu.cuModuleGetFunction(&fw, module, "nvl_hud_weight")) != CUDA_SUCCESS
+        || (r = cu.cuModuleGetFunction(&fc, module, "nvl_hud_compose")) != CUDA_SUCCESS) { err = "the HUD Lock kernels are not in this build's fatbin: CUDA " + cu.Error(r); return false; }
+    m_cu = &cu;   // from here Free() releases what was made
+    m_update = fu; m_weightFn = fw; m_compose = fc;
+    auto fail = [&](CUresult rr, const char* what) { err = std::string(what) + ": CUDA " + cu.Error(rr); Free(); return false; };
+    const size_t n = size_t(w) * size_t(h);
+    void* host = nullptr;
+    if ((r = cu.cuMemAlloc(&m_state, n * sizeof(HudCell))) != CUDA_SUCCESS) return fail(r, "cuMemAlloc (HUD Lock state)");
+    if ((r = cu.cuMemAlloc(&m_weight, n * sizeof(float))) != CUDA_SUCCESS) return fail(r, "cuMemAlloc (HUD Lock weights)");
+    if ((r = cu.cuMemAlloc(&m_count, 2 * sizeof(unsigned))) != CUDA_SUCCESS) return fail(r, "cuMemAlloc (HUD Lock count)");
+    if ((r = cu.cuMemHostAlloc(&host, 2 * sizeof(unsigned), CU_MEMHOSTALLOC_PORTABLE)) != CUDA_SUCCESS) return fail(r, "cuMemHostAlloc (HUD Lock count)");
+    m_host = static_cast<unsigned*>(host);
+    m_host[0] = m_host[1] = 0;
+    if ((r = cu.cuEventCreate(&m_countDone, CU_EVENT_DISABLE_TIMING)) != CUDA_SUCCESS) return fail(r, "cuEventCreate (HUD Lock count)");
+    m_stream = stream; m_exact = exact;
+    m_w = w; m_h = h; m_ten = tenBit; m_outputMode = outputMode;
+    m_gate = hud::AutoGate(mode); m_mode = mode;
+    m_cad.Restart();
+    return true;
+}
+
+void HudGpu::Free()
+{
+    if (m_cu) {
+        if (m_state) m_cu->cuMemFree(m_state);
+        if (m_weight) m_cu->cuMemFree(m_weight);
+        if (m_count) m_cu->cuMemFree(m_count);
+        if (m_host) m_cu->cuMemFreeHost(m_host);
+        if (m_countDone) m_cu->cuEventDestroy(m_countDone);
+    }
+    m_cu = nullptr; m_stream = nullptr; m_state = m_weight = m_count = 0; m_host = nullptr; m_countDone = nullptr;
+    m_update = m_weightFn = m_compose = nullptr;
+    m_gate = hud::AutoGate(hud::kOff); m_mode = hud::kOff;
+    m_cad.Restart();
+}
+
+void HudGpu::Restart() { m_cad.Restart(); m_gate.Reset(); }
+
+bool HudGpu::Launch(CUfunction f, void** args, std::string& err)
+{
+    const CUresult r = m_cu->cuLaunchKernel(f, (unsigned(m_w) + 15) / 16, (unsigned(m_h) + 15) / 16, 1, 16, 16, 1, 0, m_stream, args, nullptr);
+    if (r == CUDA_SUCCESS) return true;
+    err = "cuLaunchKernel (HUD Lock): CUDA " + m_cu->Error(r);
+    return false;
+}
+
+bool HudGpu::Update(CUdeviceptr cur, size_t curPitch, CUdeviceptr prev, size_t prevPitch, bool reset, std::string& err, bool allWeights)
+{
+    if (!Ready()) return true;
+    // hud::Lock::Update's order: the sample taken 4 real frames ago is summed (when the GPU has written it; nothing
+    // waits: else the sample before is summed once more, as PushHudLock), the proof mode follows from it, the state is
+    // updated, the weights built and this frame's count queued
+    const unsigned proof = m_cad.Begin(m_w, m_h, reset, [&](unsigned& locked, unsigned& moving) {
+        if (m_cu->cuEventQuery(m_countDone) == CUDA_SUCCESS) { locked = m_host[0]; moving = m_host[1]; }
+    });
+    const uint32_t* c = reinterpret_cast<const uint32_t*>(cur);
+    const uint32_t* p = reinterpret_cast<const uint32_t*>(prev);
+    unsigned cp = unsigned(curPitch), pp = unsigned(prevPitch), pr = proof;
+    int tb = m_ten ? 1 : 0, w = m_w, h = m_h, rs = reset ? 1 : 0;
+    HudCell* st = reinterpret_cast<HudCell*>(m_state);
+    void* ua[] = { &c, &cp, &p, &pp, &tb, &w, &h, &rs, &pr, &st };
+    if (!Launch(m_update, ua, err)) return false;
+    const bool counted = m_cad.CountNow(reset);
+    m_cad.End(counted);
+    m_gate.Poll(m_cad);   // pushcore's Auto gate, after every real frame's update
+    // the weights depend on the state alone: built when this frame is counted or composed from
+    if (!counted && !m_gate.Composing() && !allWeights) return true;
+    if (counted) {
+        const CUresult r = m_cu->cuMemsetD8Async(m_count, 0, 2 * sizeof(unsigned), m_stream);
+        if (r != CUDA_SUCCESS) { err = "cuMemsetD8Async (HUD Lock count): CUDA " + m_cu->Error(r); return false; }
+    }
+    const HudCell* cst = st;
+    unsigned mode = m_outputMode;
+    float* wt = reinterpret_cast<float*>(m_weight);
+    unsigned* cnt = counted ? reinterpret_cast<unsigned*>(m_count) : nullptr;
+    void* wa[] = { &cst, &w, &h, &mode, &wt, &cnt };
+    if (!Launch(m_weightFn, wa, err)) return false;
+    if (counted) {
+        CUresult r = m_cu->cuMemcpyDtoHAsync(m_host, m_count, 2 * sizeof(unsigned), m_stream);
+        if (r == CUDA_SUCCESS) r = m_cu->cuEventRecord(m_countDone, m_stream);
+        if (r != CUDA_SUCCESS) { err = "HUD Lock count readback: CUDA " + m_cu->Error(r); return false; }
+    }
+    return true;
+}
+
+bool HudGpu::Compose(CUdeviceptr dst, size_t dstPitch, CUdeviceptr held, size_t heldPitch, std::string& err,
+                     CUdeviceptr holdFlag, CUdeviceptr alt, size_t altPitch, CUdeviceptr holdFlag2, CUdeviceptr alt2, size_t alt2Pitch)
+{
+    if (!Ready()) return true;
+    uint32_t* d = reinterpret_cast<uint32_t*>(dst);
+    const uint32_t* a = reinterpret_cast<const uint32_t*>(held);
+    const float* wt = reinterpret_cast<const float*>(m_weight);
+    const uint32_t* f1 = reinterpret_cast<const uint32_t*>(holdFlag);
+    const uint32_t* a1 = reinterpret_cast<const uint32_t*>(alt);
+    const uint32_t* f2 = reinterpret_cast<const uint32_t*>(holdFlag2);
+    const uint32_t* a2 = reinterpret_cast<const uint32_t*>(alt2);
+    unsigned dp = unsigned(dstPitch), hp = unsigned(heldPitch), ap1 = unsigned(altPitch), ap2 = unsigned(alt2Pitch);
+    int tb = m_ten ? 1 : 0, w = m_w, h = m_h;
+    void* args[] = { &d, &dp, &tb, &w, &h, &wt, &a, &hp, &f1, &a1, &ap1, &f2, &a2, &ap2 };
+    return Launch(m_compose, args, err);
+}
+
+bool Engine::HudPair(bool paired, std::string& err)
+{
+    if (!m_hudPending) return true;
+    Ctx c(*m_cu, m_ctx);
+    if (!c.ok) { err = "cuCtxPushCurrent failed"; return false; }
+    return HudStep(paired, err);
+}
+
+// the real frame uploaded last (m_hudParity) against the one before it; paired: the two form a pair (else it starts over)
+bool Engine::HudStep(bool paired, std::string& err)
+{
+    if (!m_hudPending) return true;
+    m_hudPending = false;
+    const bool reset = !paired || m_hudReset;
+    m_hudReset = false;
+    const Image& b = m_enh[m_hudParity];
+    const Image& a = m_enh[1 - m_hudParity];
+    return m_hud.Update(b.ptr, b.pitch, a.ptr, a.pitch, reset, err);
+}
+
+#ifndef NVL_HUD_GOLDEN
+int HudSelfTestRun(const GpuInfo&, std::string& report, bool& exact)
+{
+    exact = false;
+    report = "HUD Lock self-test: not in this build (pushmpc/hud_lock_golden.h was not on the include path)";
+    return -1;
+}
+#else
+int HudSelfTestRun(const GpuInfo& g, std::string& report, bool& exact)
+{
+    namespace gd = pushmpc::hud::golden;
+    CudaApi& cu = Cuda();
+    std::string why;
+    exact = false;
+    if (!g.driver) { report = "no NVIDIA driver: " + g.why; return 0; }
+    if (!cu.Load(why)) { report = why; return 0; }
+    CUdevice dev = 0; CUcontext ctx = nullptr;
+    if (cu.cuDeviceGet(&dev, g.device) != CUDA_SUCCESS || cu.cuDevicePrimaryCtxRetain(&ctx, dev) != CUDA_SUCCESS) { report = "no CUDA context"; return 0; }
+    bool ok = false;
+    {
+        Ctx c(cu, ctx);
+        CUstream stream = nullptr; CUmodule mod = nullptr;
+        CUdeviceptr img[2] = {}, gen = 0;
+        HudGpu hg;
+        bool owned = false;
+        const size_t pitch = size_t(gd::kW) * 4, bytes = pitch * size_t(gd::kH), n = size_t(gd::kW) * gd::kH;
+        auto run = [&]() -> bool {
+            if (!c.ok || cu.cuStreamCreate(&stream, CU_STREAM_DEFAULT) != CUDA_SUCCESS) { report = "cuStreamCreate failed"; return false; }
+            if (!LoadHudModule(cu, nullptr, mod, exact, owned, why)) { report = why; return false; }
+            for (auto& i : img) if (cu.cuMemAlloc(&i, bytes) != CUDA_SUCCESS) { report = "cuMemAlloc failed"; return false; }
+            if (cu.cuMemAlloc(&gen, bytes) != CUDA_SUCCESS) { report = "cuMemAlloc failed"; return false; }
+            if (!hg.Init(cu, stream, mod, exact, hud::kAuto, gd::kW, gd::kH, false, 0, why)) { report = why; return false; }
+            std::vector<uint8_t> cur, genIn, genOut(bytes);
+            std::vector<HudCell> cells(n);
+            std::vector<float> wts(n), lw(n);
+            uint64_t hash = 1469598103934665603ull, stateBad = 0, weightBad = 0, byteBad = 0, countBad = 0, gateBad = 0, frames = 0;
+            hud::AutoGate refGate(hud::kAuto);
+            const auto script = gd::Script();
+            std::string err;
+            bool failed = false;
+            // the rule runs the sequence; per frame the kernels run the same step on the GPU and everything is compared
+            gd::Run([&](int k, const hud::Lock& lock, const std::vector<uint8_t>& composed, const std::vector<uint8_t>& held) {
+                if (failed) return;
+                const gd::Step& st = script[size_t(k)];
+                gd::Picture(st.shift, st.hud, st.drift, cur);
+                const int par = k & 1;
+                // B into img[par], A (the frame the rule composes from: the one before, on the first frame B itself) into img[1 - par]
+                if (cu.cuMemcpyHtoDAsync(img[par], cur.data(), bytes, stream) != CUDA_SUCCESS
+                    || cu.cuMemcpyHtoDAsync(img[1 - par], held.data(), bytes, stream) != CUDA_SUCCESS) { failed = true; report = "upload failed"; return; }
+                if (!hg.Update(img[par], pitch, img[1 - par], pitch, st.reset, err, true)) { failed = true; report = err; return; }
+                gd::Generated(k, genIn);
+                if (cu.cuMemcpyHtoDAsync(gen, genIn.data(), bytes, stream) != CUDA_SUCCESS) { failed = true; report = "upload failed"; return; }
+                // composed always (as the rule's run does), whatever the Auto gate says
+                if (!hg.Compose(gen, pitch, img[1 - par], pitch, err)) { failed = true; report = err; return; }
+                if (cu.cuStreamSynchronize(stream) != CUDA_SUCCESS || cu.cuMemcpyDtoH(cells.data(), hg.StateBuffer(), n * sizeof(HudCell)) != CUDA_SUCCESS
+                    || cu.cuMemcpyDtoH(wts.data(), hg.WeightBuffer(), n * sizeof(float)) != CUDA_SUCCESS || cu.cuMemcpyDtoH(genOut.data(), gen, bytes) != CUDA_SUCCESS) {
+                    failed = true; report = "the GPU failed (CUDA error)"; return;
+                }
+                std::fill(lw.begin(), lw.end(), 0.f);
+                for (const auto& e : lock.Weights()) lw[e.index] = e.weight;
+                for (int y = 0; y < gd::kH; ++y)
+                    for (int x = 0; x < gd::kW; ++x) {
+                        const size_t i = size_t(y) * gd::kW + size_t(x);
+                        const hud::State s = HudUnpack(cells[i]), r = lock.StateAt(x, y);
+                        stateBad += std::memcmp(&s.x, &r.x, 4) || std::memcmp(&s.y, &r.y, 4) || std::memcmp(&s.w, &r.w, 4) ? 1u : 0u;
+                        weightBad += std::memcmp(&wts[i], &lw[i], 4) ? 1u : 0u;
+                        gd::Fnv(hash, &s.x, 4); gd::Fnv(hash, &s.y, 4); gd::Fnv(hash, &s.w, 4);
+                    }
+                const HudCadence& cd = hg.Cadence();
+                countBad += cd.LockedPixels() != lock.LockedPixels() || cd.MovingPixels() != lock.MovingPixels() || cd.ProofMode() != lock.ProofMode() ? 1u : 0u;
+                refGate.Poll(lock);
+                gateBad += refGate.State() != hg.GateState() ? 1u : 0u;
+                const uint32_t counts[3] = { cd.LockedPixels(), cd.MovingPixels(), cd.ProofMode() };
+                gd::Fnv(hash, counts, sizeof counts);
+                for (size_t i = 0; i < bytes; ++i) byteBad += genOut[i] != composed[i] ? 1u : 0u;
+                gd::Fnv(hash, genOut.data(), genOut.size());
+                ++frames;
+            });
+            if (failed) return false;
+            char b[480];
+            std::snprintf(b, sizeof(b), "HUD Lock kernels (%s) vs the rule on %llu golden frames %dx%d: state mismatches %llu, weight mismatches %llu, composed byte mismatches %llu, "
+                          "count/proof mismatches %llu, Auto gate mismatches %llu; GPU hash 0x%016llx (rule 0x7b0ca81d6caf3215)",
+                          exact ? "exact, --fmad=false" : "nvl_kernels.fatbin's copy, nvcc's default contraction", (unsigned long long)frames, gd::kW, gd::kH,
+                          (unsigned long long)stateBad, (unsigned long long)weightBad, (unsigned long long)byteBad, (unsigned long long)countBad, (unsigned long long)gateBad,
+                          (unsigned long long)hash);
+            report = b;
+            return stateBad == 0 && weightBad == 0 && byteBad == 0 && countBad == 0 && gateBad == 0 && hash == 0x7b0ca81d6caf3215ull;
+        };
+        ok = run();
+        if (stream) cu.cuStreamSynchronize(stream);
+        hg.Free();
+        for (auto& i : img) if (i) cu.cuMemFree(i);
+        if (gen) cu.cuMemFree(gen);
+        if (mod && owned) cu.cuModuleUnload(mod);
+        if (stream) cu.cuStreamDestroy(stream);
+    }
+    cu.cuDevicePrimaryCtxRelease(dev);
+    return ok ? 1 : 0;
+}
+#endif   // NVL_HUD_GOLDEN
 
 } // namespace pmvs::nvl

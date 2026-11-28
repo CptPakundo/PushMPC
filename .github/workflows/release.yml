@@ -351,14 +351,15 @@ jobs:
           if [ -x build-capture/pushmpc-capture ]; then export PUSHMPC_CAPTURE_BIN=$PWD/build-capture/pushmpc-capture; else echo "::error title=capture mode::no pushmpc-capture for ${{ matrix.arch }}: the tarball would have no capture/"; exit 1; fi
           # the plugin with the portable GPU engine (Vulkan, pinned headers) and, on x86_64, the NVIDIA backend (prebuilt kernels);
           # the configure log must not say a backend is left out (a release without them is not a release)
-          nvl=''; [ "${{ matrix.arch }}" = x86_64 ] && nvl="-DPMVS_NVL_FATBIN=$PWD/nvl-kernels/nvl_kernels.fatbin -DPMVS_NVL_GUARD_DIR=$PWD/nvl-kernels"
+          nvl=''; [ "${{ matrix.arch }}" = x86_64 ] && nvl="-DPMVS_NVL_FATBIN=$PWD/nvl-kernels/nvl_kernels.fatbin -DPMVS_NVL_HUD_FATBIN=$PWD/nvl-kernels/nvl_hudlock.fatbin -DPMVS_NVL_GUARD_DIR=$PWD/nvl-kernels"
           cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON $nvl -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' 2>&1 | tee /tmp/configure.log
           if grep -E "the backend is not built|CPU engine only|no ncnn package|GPU cut guard.*CPU cut guard only|no slangc / prebuilt guard" /tmp/configure.log; then echo "::error::a backend of the Linux plugin is not built (see above)"; exit 1; fi
           if [ "${{ matrix.arch }}" = x86_64 ]; then grep -q "nvidia: GPU cut guard from the HLSL" /tmp/configure.log || { echo "::error::the NVIDIA backend's GPU cut guard is not built"; exit 1; }; fi
+          if [ "${{ matrix.arch }}" = x86_64 ]; then grep -q "nvidia: HUD Lock kernels without contraction" /tmp/configure.log || { echo "::error::the NVIDIA backend's exact HUD Lock kernels (nvl_hudlock.fatbin) are not built"; exit 1; }; fi
           # the hook's sidecar engines (manylinux_2_28: they load into any distro's mpv): PushFlow (pmml), and NVIDIA's on x86_64
-          nve=''; [ "${{ matrix.arch }}" = x86_64 ] && nve="-DPME_NVL_FATBIN=$PWD/nvl-kernels/nvl_kernels.fatbin -DPME_NVL_GUARD_DIR=$PWD/nvl-kernels"
+          nve=''; [ "${{ matrix.arch }}" = x86_64 ] && nve="-DPME_NVL_FATBIN=$PWD/nvl-kernels/nvl_kernels.fatbin -DPME_NVL_HUD_FATBIN=$PWD/nvl-kernels/nvl_hudlock.fatbin -DPME_NVL_GUARD_DIR=$PWD/nvl-kernels"
           cmake -S mpvnative/engine -B build-sidecars -DCMAKE_BUILD_TYPE=Release -DPME_VULKAN=OFF $nve -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_MODULE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' 2>&1 | tee /tmp/configure-sidecars.log
-          if grep -E "no PushFlow sidecar|no ncnn package" /tmp/configure-sidecars.log || { [ "${{ matrix.arch }}" = x86_64 ] && grep -E "no NVIDIA sidecar|GPU cut guard OFF" /tmp/configure-sidecars.log; }; then echo "::error::a sidecar engine of the native hook is not built (see above)"; exit 1; fi
+          if grep -E "no PushFlow sidecar|no ncnn package" /tmp/configure-sidecars.log || { [ "${{ matrix.arch }}" = x86_64 ] && grep -E "no NVIDIA sidecar|GPU cut guard OFF|HUD Lock exact kernels OFF" /tmp/configure-sidecars.log; }; then echo "::error::a sidecar engine of the native hook is not built (see above)"; exit 1; fi
           sc="pushmpc_engine_ml pmml_cli"; [ "${{ matrix.arch }}" = x86_64 ] && sc="$sc pushmpc_engine_nvl pme_nvvfx_selftest"
           cmake --build build-sidecars --target $sc --parallel
           ls -la build-sidecars/out

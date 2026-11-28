@@ -3047,6 +3047,7 @@ private:
     void ConvBegin(); void ConvEnd();
     uint32_t m_fgRun = PUSHCORE_FG_NONE, m_srRun = 0; bool m_cutGuardRun = false; std::wstring m_fgRunNote;   // what pushcore runs
     uint32_t m_subtitleState = 0, m_subtitlePixels = 0;   // PushFPS Subtitle Hold as pushcore reports it (PushCoreStats)
+    uint32_t m_hudState = 0, m_hudPixels = 0;             // Live HUD Lock ("Steady logos") as pushcore reports it (PushCoreStats)
     // Animation Auto from the picture only: ContentDetect's class (fed on the streaming thread from every input sample)
     // and pushcore's held-frame share (the latest, not sticky). The show key only addresses the user's own choice.
     std::atomic<double> m_heldShare = -1.0;
@@ -5071,6 +5072,7 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     // PushFPS 4.5's Subtitle Hold: only with frame generation (pushcore leaves it out of a graph without it anyway)
     p.subtitleHold = (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD) && p.multiplier > 1
         ? pm::SubtitleHoldValue(s, (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) != 0, pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off) : 0;
+    p.hudLock = (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) && p.multiplier > 1 ? pm::HudLockValue(s, true) : 0;   // "Steady logos"
     // held-frame re-timing (animation drawn on twos / threes): with frame generation, unless Animation is Off. pushcore
     // re-times only where it finds held frames, so it is on for every video (live action has none and is unchanged).
     p.heldFrames = (g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) && p.multiplier > 1 && s.enable && s.animation != pm::kOff ? (s.animation == pm::kAuto ? 1 : 2) : 0;
@@ -5082,7 +5084,7 @@ static bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b)
 {
     if (a.sr != b.sr || a.multiplier != b.multiplier || a.nr != b.nr || a.videoHdr != b.videoHdr) return false;
     if (a.videoHdr && a.videoHdrPeak != b.videoHdrPeak) return false;
-    if (a.multiplier > 1 && (a.cutGuard != b.cutGuard || a.subtitleHold != b.subtitleHold || a.heldFrames != b.heldFrames || a.animationMode != b.animationMode || a.holdFlags != b.holdFlags)) return false;
+    if (a.multiplier > 1 && (a.cutGuard != b.cutGuard || a.subtitleHold != b.subtitleHold || a.hudLock != b.hudLock || a.heldFrames != b.heldFrames || a.animationMode != b.animationMode || a.holdFlags != b.holdFlags)) return false;
     if (a.sr && (a.srQuality != b.srQuality || a.srTarget != b.srTarget || a.srFamily != b.srFamily || a.srMethod != b.srMethod)) return false;
     if (a.multiplier > 1 && (a.vfgQuality != b.vfgQuality || a.fgBackend != b.fgBackend || a.fgTier != b.fgTier || a.fgLite != b.fgLite)) return false;
     if (a.nr && (a.nrTone != b.nrTone || a.nrStructure != b.nrStructure)) return false;
@@ -5097,8 +5099,8 @@ static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
 }
 static std::wstring GraphKey(const PushCoreSettings& p)
 {
-    return std::format(L"{} {}x q{} t{} sr{} m{} L{} style{} nr{} hdr{} deband{} sub{} held{}", pm::FgMethodLabel(MethodOf(p.fgBackend)), p.multiplier, p.vfgQuality, p.fgTier,
-                       p.sr, p.srMethod, p.srQuality, p.srFamily, p.nr, p.videoHdr, p.deband ? int(p.debandStrength) : -1, p.subtitleHold, p.heldFrames);
+    return std::format(L"{} {}x q{} t{} sr{} m{} L{} style{} nr{} hdr{} deband{} sub{} hud{} held{}", pm::FgMethodLabel(MethodOf(p.fgBackend)), p.multiplier, p.vfgQuality, p.fgTier,
+                       p.sr, p.srMethod, p.srQuality, p.srFamily, p.nr, p.videoHdr, p.deband ? int(p.debandStrength) : -1, p.subtitleHold, p.hudLock, p.heldFrames);
 }
 void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 {
@@ -5648,6 +5650,7 @@ void CPushMpcFilter::AutoLoop()
                 const bool changed = st.fgBackend != m_fgRun;
                 m_fgRun = st.fgBackend; m_srRun = st.srMethod; m_cutGuardRun = st.cutGuardActive != 0; m_fgRunNote = Widen(st.fgNote);
                 if (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD) { m_subtitleState = st.subtitleHoldState; m_subtitlePixels = st.subtitleHoldPixels; }
+                if (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) { m_hudState = st.hudLockState; m_hudPixels = st.hudLockPixels; }
                 if ((g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) && st.heldActive && st.heldTested >= 96) {
                     // ~4 s of frames tested: the share of held drawings (the latest: ContentDetect's per-shot class with
                     // its hysteresis decides first; this is the fallback until it has decided)
@@ -5731,6 +5734,9 @@ void CPushMpcFilter::AutoLoop()
             if (applied.multiplier >= 2 && KnownFg(m_fgRun) && m_subtitleState)
                 running += m_subtitleState == 1 ? (m_subtitlePixels ? std::format(L", subtitle hold on ({} px held)", m_subtitlePixels) : std::wstring(L", subtitle hold on"))
                          : m_subtitleState == 2 ? std::wstring(L", subtitle hold unavailable") : std::wstring(L", subtitle hold not with this method");
+            if (applied.multiplier >= 2 && KnownFg(m_fgRun) && (m_hudState == 1 || m_hudState == 2 || m_hudState == 3))   // 4 = Auto, no still overlay found: nothing to say
+                running += m_hudState == 1 ? (m_hudPixels ? std::format(L", steady logos on ({} px)", m_hudPixels) : std::wstring(L", steady logos on"))
+                         : m_hudState == 2 ? std::wstring(L", steady logos unavailable") : std::wstring(L", steady logos not with this method");
             if (applied.multiplier >= 2 && m_fgRun <= PUSHCORE_FG_NVOF && applied.heldFrames)
                 running += c.animation ? L", animation: " + c.animNote : std::wstring(L", held frames re-timed");
             if (!m_fgRunNote.empty()) running += L" (" + m_fgRunNote + L")";
@@ -6087,6 +6093,7 @@ public:
         FillCombo(m_Dlg, IDC_PM_ANIM, { L"Auto", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_ANIMMODE, { L"Auto", L"Full", L"Camera only", L"Off" });
         FillCombo(m_Dlg, IDC_PM_SUBHOLD, { (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) && pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off ? L"Auto (on text)" : pm::kSubtitleHoldAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });
+        FillCombo(m_Dlg, IDC_PM_HUDLOCK, { (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) ? L"Auto (on logos)" : L"Auto (off)", L"Off", L"On" });
         // drop-down widths in dialog units (they scale with the font and the display's DPI, as the template does)
         for (int id : { IDC_PM_STYLE, IDC_PM_DEBAND, IDC_PM_DBSTR, IDC_PM_VRR }) SendDlgItemMessageW(m_Dlg, id, CB_SETDROPPEDWIDTH, Dlu(95), 0);
         for (int id : { IDC_PM_FGMETHOD, IDC_PM_UPSCALER, IDC_PM_HDRMETHOD }) SendDlgItemMessageW(m_Dlg, id, CB_SETDROPPEDWIDTH, Dlu(175), 0);
@@ -6306,6 +6313,7 @@ private:
         ComboSet(m_Dlg, IDC_PM_DEBAND, OnOffIdx(s.deband));
         ComboSet(m_Dlg, IDC_PM_DBSTR, int(s.debandStrength));
         ComboSet(m_Dlg, IDC_PM_SUBHOLD, OnOffIdx(s.subtitleHold));
+        ComboSet(m_Dlg, IDC_PM_HUDLOCK, OnOffIdx(s.hudLock));
         ComboSet(m_Dlg, IDC_PM_ANIM, OnOffIdx(s.animation));
         {   // the show playing now (its own choice), else the default for every show
             const std::wstring show = pm::CurrentShow();
@@ -6343,6 +6351,7 @@ private:
         s.deband = OnOffVal(ComboSel(m_Dlg, IDC_PM_DEBAND));
         s.debandStrength = pm::DebandStrength(std::clamp(ComboSel(m_Dlg, IDC_PM_DBSTR), 0, 2));
         s.subtitleHold = OnOffVal(ComboSel(m_Dlg, IDC_PM_SUBHOLD));
+        s.hudLock = OnOffVal(ComboSel(m_Dlg, IDC_PM_HUDLOCK));
         s.animation = OnOffVal(ComboSel(m_Dlg, IDC_PM_ANIM));
         {
             const int v = ComboSel(m_Dlg, IDC_PM_ANIMMODE) - 1;   // -1 Auto
@@ -6362,7 +6371,7 @@ private:
                         IDC_PM_STYLE_LBL, IDC_PM_STYLE, IDC_PM_DEBAND_LBL, IDC_PM_DEBAND, IDC_PM_DBSTR_LBL, IDC_PM_DBSTR, IDC_PM_DEBAND_NOW,
                         IDC_PM_FGMETHOD_LBL, IDC_PM_FGMETHOD, IDC_PM_VRR_LBL, IDC_PM_VRR, IDC_PM_UPSCALER_LBL, IDC_PM_UPSCALER, IDC_PM_CAPS_NOTE,
                         IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK,
-                        IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE,
+                        IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
                         IDC_PM_ANIM_LBL, IDC_PM_ANIM, IDC_PM_ANIM_NOTE, IDC_PM_ANIMMODE_LBL, IDC_PM_ANIMMODE, IDC_PM_ANIMMODE_NOTE })
             ShowWindow(GetDlgItem(m_Dlg, id), on ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_IMPORT), on && !m_pushFpsData.empty() ? SW_SHOW : SW_HIDE);

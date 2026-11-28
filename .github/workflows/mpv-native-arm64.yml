@@ -37,7 +37,7 @@ jobs:
         id: cache
         with:
           path: fatbin
-          key: nvl-fatbin-${{ hashFiles('vsplugin/engines/nvidia-linux/nvl_kernels.cu', 'vsplugin/engines/nvidia-linux/nvl_colour.h', 'vsplugin/engines/nvidia-linux/shaders/**', 'vsplugin/engines/nvidia-linux/nvl.cmake', 'scripts/slang-pin.json') }}
+          key: nvl-fatbin-${{ hashFiles('vsplugin/engines/nvidia-linux/nvl_kernels.cu', 'vsplugin/engines/nvidia-linux/nvl_colour.h', 'vsplugin/engines/nvidia-linux/nvl_hudlock.cu', 'vsplugin/engines/nvidia-linux/nvl_hudlock.h', 'vsplugin/engines/nvidia-linux/nvl_hudlock_kernels.cuh', 'pushmpc/include/pushmpc/hud_lock.h', 'vsplugin/engines/nvidia-linux/shaders/**', 'vsplugin/engines/nvidia-linux/nvl.cmake', 'scripts/slang-pin.json') }}
       - name: CUDA toolkit (nvcc, NVIDIA's apt repository; build time only) and Slang (pinned)
         if: steps.cache.outputs.cache-hit != 'true'
         timeout-minutes: 12
@@ -62,6 +62,8 @@ jobs:
           gc=$(sed -n 's/.*set(PMVS_CUDA_GENCODE "\([^"]*\)".*/\1/p' $n/nvl.cmake | tr ';' ' ')
           [ -n "$gc" ]
           "$NVCC" -fatbin -O3 -std=c++17 -I $n $gc -o fatbin/nvl_kernels.fatbin $n/nvl_kernels.cu
+          # HUD Lock's exact kernels: no multiply-add contraction (nvl.cmake's rule)
+          "$NVCC" -fatbin -O3 -std=c++17 --fmad=false -I $n $gc -o fatbin/nvl_hudlock.fatbin $n/nvl_hudlock.cu
           for g in sc fm; do
             src=$n/shaders/VfgShotChange.hlsl; [ $g = fm ] && src=$n/shaders/VfgFourierMellin.hlsl
             "$SLANG/bin/slangc" -lang slang "$src" -entry main -stage compute -target cuda -o "$RUNNER_TEMP/nvl_guard_$g.cu"
@@ -121,6 +123,7 @@ jobs:
           cmake -S mpvnative/engine -B build-engine -A ARM64 -DPME_FETCH_GPU_DEPS=ON "-DPME_GLSLANG=$g" "-DPME_NVL_FATBIN=$fb\nvl_kernels.fatbin" "-DPME_NVL_GUARD_DIR=$fb" "-DPMML_ORT_INCLUDE=$env:RUNNER_TEMP\pmml\ort-include" 2>&1 | Tee-Object -Variable cfg | Out-Host
           if ($LASTEXITCODE) { throw 'configure' }
           if (-not ($cfg -match 'the NVIDIA engine \(Windows on Arm\), GPU cut guard ON')) { throw 'the NVIDIA engine (with the GPU cut guard) is not in the build' }
+          if (-not ($cfg -match 'HUD Lock exact kernels ON')) { throw 'the exact HUD Lock kernels (nvl_hudlock.fatbin) are not in the build' }
           if ($cfg -match 'no Vulkan engine') { throw 'the portable GPU engine is not in the build' }
           if (-not ($cfg -match 'the ml engine \(PushFlow through pmml\)')) { throw 'the ml engine (PushFlow through pmml, QNN) is not in the build' }
           cmake --build build-engine --config Release --parallel

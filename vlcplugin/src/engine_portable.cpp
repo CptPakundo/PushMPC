@@ -57,6 +57,7 @@ struct pm_engine {
     std::string apName;
 #endif
     int width = 0, height = 0, bits = 8, threads = 0, quality = 1;
+    int hudLock = PM_HUD_LOCK_AUTO;   // pm_engine_cfg::hud_lock (HudMode: pushmpc::hud::Mode for the engines)
     pmvs::portable::Engine cpu;
 #ifdef PMVS_GPU
     std::unique_ptr<pmvs::gpu::Engine> g;
@@ -112,6 +113,9 @@ static void SetErr(char *err, size_t n, const std::string &s)
 {
     if (err && n) { std::snprintf(err, n, "%s", s.c_str()); }
 }
+// HUD Lock: pm_engine_cfg::hud_lock -> pushmpc::hud::Mode (0 off, 1 on, 2 Auto), and its name
+static int HudMode(int pm) { return pm == PM_HUD_LOCK_ON ? 1 : pm == PM_HUD_LOCK_OFF ? 0 : 2; }
+static const char *HudName(int pm) { return pm == PM_HUD_LOCK_ON ? "on" : pm == PM_HUD_LOCK_OFF ? "off" : "auto"; }
 
 #ifdef PMVS_GPU
 static bool OpenGpu(pm_engine *e, const pm_engine_cfg *cfg, std::string &why, bool repair = false)
@@ -129,6 +133,7 @@ static bool OpenGpu(pm_engine *e, const pm_engine_cfg *cfg, std::string &why, bo
     if (repair) c.sourceSlots = 14;
     c.blockMatcherOnly = false; c.nvofHybrid = true;   // Auto: NVIDIA optical flow as one more block-matcher candidate where
                                                      // the device has it (the release test matrix's best), else the block matcher
+    c.hudLock = HudMode(cfg->hud_lock);   // HUD Lock inside the GPU engine (every generated frame, after its generation path)
     pmvs::gpu::DeviceRequest req;
     if (const char *d = std::getenv("PUSHMPC_VK_DEVICE")) req.device = d;
     if (const char *a = std::getenv("PUSHMPC_VK_ALLOW_CPU")) req.allowCpu = a[0] == '1';
@@ -188,6 +193,7 @@ static pme::Backend *OpenApple(pm_engine *e, int smoother, double fps, double hz
     if (fps > 0) { st.fps_num = int32_t(fps * 1000 + 0.5); st.fps_den = 1000; }
     pme::Options o;
     o["smoother"] = smoother == 0 ? "auto" : std::to_string(smoother);
+    o["hud_lock"] = HudName(e->hudLock);   // HUD Lock in the apple engine (pme_apple options)
     if (hz > 0) o["display_fps"] = std::to_string(hz);
     std::memset(&out, 0, sizeof(out)); out.struct_size = sizeof(out);
     return fn(&st, &o, &out, &why, nullptr);
@@ -205,6 +211,7 @@ extern "C" pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t
     if (!e) { SetErr(err, errsize, "pm_engine: out of memory"); return nullptr; }
     e->width = cfg->width; e->height = cfg->height; e->bits = cfg->bits; e->threads = cfg->threads; e->quality = cfg->quality;
     e->engineReq = cfg->engine;
+    e->hudLock = cfg->hud_lock;
     std::string why;
 #ifdef PMVS_GPU
     if (cfg->engine != PM_ENGINE_CPU) {
@@ -217,6 +224,7 @@ extern "C" pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t
 #endif
     pmvs::portable::Config c;
     c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits; c.threads = cfg->threads; c.quality = cfg->quality;
+    c.hudLock = HudMode(cfg->hud_lock);   // HUD Lock in the CPU engine (portable::Config::hudLock)
     std::string cpuWhy;
     if (!e->cpu.Configure(c, cpuWhy)) { SetErr(err, errsize, cpuWhy); delete e; return nullptr; }
     return e;
@@ -424,6 +432,19 @@ extern "C" const char *pm_engine_name(const pm_engine *e)
     if (e->gpu) { s = "GPU engine (Vulkan) on " + e->device; return s.c_str(); }
 #endif
     s = "CPU engine, " + std::to_string(e->cpu.Threads()) + " threads";
+    return s.c_str();
+}
+
+extern "C" const char *pm_engine_hud(const pm_engine *e)
+{
+    static thread_local std::string s;
+    s = std::string("HUD Lock: ") + HudName(e ? e->hudLock : PM_HUD_LOCK_AUTO);
+#ifdef PM_APPLE_MODULE
+    if (e && e->ap) { s += " (apple engine)"; return s.c_str(); }
+#endif
+#ifdef PMVS_GPU
+    if (e && e->gpu && e->g) { s = e->g->HudLine(); return s.c_str(); }
+#endif
     return s.c_str();
 }
 
@@ -944,6 +965,7 @@ static void CpuRepair(pm_engine *e, int64_t q)
     if (!e->partReady) {
         pmvs::portable::Config c;
         c.width = e->width; c.height = e->height; c.bits = e->bits; c.threads = e->threads; c.quality = e->quality;
+        c.hudLock = 0;   // a repair part is not a pair of the stream: no HUD Lock
         std::string why;
         if (!e->part.Configure(c, why)) { e->repFailed++; e->repOn = false; return; }
         e->partReady = true;
@@ -1090,7 +1112,7 @@ extern "C" int pm_engine_set_repair(pm_engine *e, int on, char *why, size_t whys
         if (e->gpu && !apple) {
 #ifdef PMVS_REGION_REPAIR
             if (!e->g->RepairAvailable()) {   // the GPU engine again, with the repair's storage slots
-                const pm_engine_cfg c{ e->width, e->height, e->bits, e->threads, e->quality, e->engineReq };
+                const pm_engine_cfg c{ e->width, e->height, e->bits, e->threads, e->quality, e->engineReq, e->hudLock };
                 std::string w2;
 #ifdef PM_DMABUF
                 e->db.reset();

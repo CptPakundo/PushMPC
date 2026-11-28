@@ -24,6 +24,24 @@
 #include "portable_engine.h"
 #include "veyra/portable/Motion.h"
 #include "../../pushmpc/include/pushmpc/content_detect.h"   // PackedCellsRef / PackedClipRef: the reference for Engine::Tap
+// HUD Lock's rule and its golden chain: the reference for the engine's HUD Lock passes (no contraction, as the engine
+// and engines/portable/hud_planes.h include it)
+#if defined(__clang__)
+#pragma float_control(push)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__) && (defined(__aarch64__) || defined(__FMA__) || defined(__powerpc__))
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#define GPU_TEST_HUD_GCC 1
+#endif
+#include "../../pushmpc/include/pushmpc/hud_lock.h"
+#include "../../pushmpc/include/pushmpc/hud_lock_golden.h"
+#include "../../pushmpc/include/pushmpc/hud_scene.h"
+#if defined(__clang__)
+#pragma float_control(pop)
+#elif defined(GPU_TEST_HUD_GCC)
+#pragma GCC pop_options
+#endif
 
 using namespace pmvs;
 using namespace pmvs::gpu;
@@ -588,6 +606,246 @@ static void TestOpticalFlow()
     CHECK(double(good) >= 0.8 * double(f.vx.size()), "optical-flow field");
 }
 
+// ---- HUD Lock (Config::hudLock): the engine's Vulkan passes against the rule, pushmpc/include/pushmpc/hud_lock.h (its
+// YuvView / ComposeYuv form), on the same frames. Exact: every mismatch is counted and fails.
+namespace hudt {
+namespace ph = pushmpc::hud;
+// a value that is exactly a half -> its bits (the engine's state image holds these)
+static uint16_t HalfBits(float f)
+{
+    uint32_t b;
+    std::memcpy(&b, &f, 4);
+    const uint32_t s = (b >> 16) & 0x8000u, a = b & 0x7FFFFFFFu;
+    if (a >= 0x47800000u) return uint16_t(s | 0x7C00u | (a > 0x7F800000u ? 0x200u : 0u));
+    if (a < 0x38800000u) { float m; std::memcpy(&m, &a, 4); return uint16_t(s | uint32_t(m * 16777216.0f)); }
+    return uint16_t(s | (((a >> 23) - 112u) << 10) | ((a >> 13) & 0x3FFu));
+}
+// a moving textured picture (3, 0.75 px a frame) with, when logo, two still high-contrast overlays (top right, bottom left)
+static Pic HudFrame(int w, int h, int bits, int f, bool logo)
+{
+    Pic p = Make(w, h, bits, 3.0 * f, 0.75 * f);
+    if (!logo) return p;
+    const int s = bits - 8;
+    auto box = [&](int x0, int y0, int bw, int bh) {
+        for (int y = y0; y < std::min(h, y0 + bh); ++y)
+            for (int x = x0; x < std::min(w, x0 + bw); ++x) p.At(0, x, y) = uint16_t(((x / 3 + y / 4) % 2 ? 225 : 30) << s);
+        for (int y = y0 / 2; y < std::min(p.PH(1), (y0 + bh) / 2); ++y)
+            for (int x = x0 / 2; x < std::min(p.PW(1), (x0 + bw) / 2); ++x) { p.At(1, x, y) = uint16_t(100 << s); p.At(2, x, y) = uint16_t(170 << s); }
+    };
+    box(w - 100, 12, 80, 30);
+    box(20, h - 40, 120, 22);
+    return p;
+}
+static ph::YuvView<uint16_t> HudView(const Pic& p)
+{
+    ph::YuvView<uint16_t> v;
+    v.y = p.p[0].data(); v.u = p.p[1].data(); v.v = p.p[2].data();
+    v.ys = size_t(p.w); v.cs = size_t(p.PW(1)); v.bits = unsigned(p.bits); v.cx = v.cy = 1; v.limited = true;
+    return v;
+}
+struct Mismatch { size_t state = 0, weight = 0, counts = 0, composed = 0, outside = 0, pixels = 0, samples = 0; };
+// the rule's state (x, y, w as half bits) and weights against the engine's
+static void CompareRule(const ph::Lock& lock, const std::vector<float>& gw, const std::vector<uint16_t>& gs, int w, int h, Mismatch& mm)
+{
+    std::vector<float> cw(size_t(w) * size_t(h), 0.f);
+    for (const auto& e : lock.Weights()) cw[e.index] = e.weight;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const size_t i = size_t(y) * size_t(w) + size_t(x);
+            const ph::State& s = lock.StateAt(x, y);
+            if (HalfBits(s.x) != gs[i * 4] || HalfBits(s.y) != gs[i * 4 + 1] || HalfBits(s.w) != gs[i * 4 + 3]) ++mm.state;
+            uint32_t a, b;
+            std::memcpy(&a, &cw[i], 4); std::memcpy(&b, &gw[i], 4);
+            if (a != b) ++mm.weight;
+            ++mm.pixels;
+        }
+}
+static bool ToPic(const std::vector<uint8_t>& y, const std::vector<uint8_t>& u, const std::vector<uint8_t>& v, Pic& p)
+{
+    for (size_t k = 0; k < p.p[0].size(); ++k) p.p[0][k] = y[k];
+    for (size_t k = 0; k < p.p[1].size(); ++k) { p.p[1][k] = u[k]; p.p[2][k] = v[k]; }
+    return true;
+}
+}  // namespace hudt
+
+// the rule's golden chain on this compiler and CPU (the value the WARP run checks against PushFPS's D3D12 passes)
+static void TestHudGolden()
+{
+    const uint64_t h = pushmpc::hud::golden::Hash();
+    std::printf("  HUD Lock golden hash 0x%016llx (want 0x7b0ca81d6caf3215)\n", (unsigned long long)h);
+    CHECK(h == 0x7b0ca81d6caf3215ull, "HUD Lock golden hash 0x%016llx", (unsigned long long)h);
+}
+
+// the engine's update, weight, count and compose passes against hud::Lock: every pair's state and weights, the count
+// (one sample late), and the composed planes (the lock-off engine's frame through ComposeYuv) must be identical
+static void TestHudParity(int bits, int W, int H, int N)
+{
+    using namespace hudt;
+    Config c; c.width = W; c.height = H; c.bits = bits; c.quality = 1; c.blockMatcherOnly = true; c.hudLock = ph::kOn; c.hudWaitCount = true;
+    Config co = c; co.hudLock = ph::kOff;
+    Engine e, eo;
+    std::string err;
+    if (!MakeEngine(e, c, err) || !MakeEngine(eo, co, err)) { CHECK(false, "HUD Lock parity: configure: %s", err.c_str()); return; }
+    if (!e.Hud().available) { CHECK(false, "HUD Lock parity %d-bit: %s", bits, e.HudLine().c_str()); return; }
+    std::vector<Pic> fr;
+    for (int i = 0; i < N; ++i) fr.push_back(HudFrame(W, H, bits, i, true));
+    ph::Lock lock;
+    Mismatch mm;
+    unsigned maxLocked = 0;
+    size_t composedPx = 0;
+    int sa = -1, sao = -1, pr = -1, pro = -1;
+    for (int i = 0; i < N; ++i) {
+        const int sb = e.Upload(fr[size_t(i)].View(), err), sbo = eo.Upload(fr[size_t(i)].View(), err);
+        if (sb < 0 || sbo < 0) { CHECK(false, "HUD Lock parity: upload: %s", err.c_str()); return; }
+        if (i > 0) {
+            PairStats st;
+            const int p = e.Estimate(sa, sb, pr, st, err), po = eo.Estimate(sao, sbo, pro, st, err);
+            if (p < 0 || po < 0) { CHECK(false, "HUD Lock parity: pair: %s", err.c_str()); return; }
+            if (pr >= 0) e.ReleasePair(pr);
+            if (pro >= 0) eo.ReleasePair(pro);
+            pr = p; pro = po;
+            Pic g(W, H, bits), go(W, H, bits);
+            YuvOut o = g.Out(), oo = go.Out();
+            int out = -1, outo = -1;
+            uint64_t tk = 0, tko = 0;
+            if (!e.Generate(p, 0.5f, 0, out, tk, err) || !e.Wait(tk, err) || !eo.Generate(po, 0.5f, 0, outo, tko, err) || !eo.Wait(tko, err)) {
+                CHECK(false, "HUD Lock parity: generate: %s", err.c_str()); return;
+            }
+            e.Read(out, o); eo.Read(outo, oo);
+            g.FromBytes(); go.FromBytes();
+            // the rule on the same frames: Update(A, reset) at the start, then Update(B, A) per pair
+            if (i == 1) lock.Update(HudView(fr[0]), HudView(fr[0]), W, H, true);
+            lock.Update(HudView(fr[size_t(i)]), HudView(fr[size_t(i - 1)]), W, H, false);
+            std::vector<float> gw;
+            std::vector<uint16_t> gs;
+            if (!e.HudRead(gw, gs, err)) { CHECK(false, "HUD Lock parity: read: %s", err.c_str()); return; }
+            CompareRule(lock, gw, gs, W, H, mm);
+            const HudStats hs = e.Hud();
+            if (hs.locked != lock.LockedPixels() || hs.moving != lock.MovingPixels() || hs.samples != lock.CountSamples()) {
+                if (mm.counts < 4) std::printf("  HUD count pair %d: engine locked %u moving %u samples %llu, rule %u %u %llu\n", i, hs.locked, hs.moving,
+                                               (unsigned long long)hs.samples, lock.LockedPixels(), lock.MovingPixels(), (unsigned long long)lock.CountSamples());
+                ++mm.counts;
+            }
+            maxLocked = std::max(maxLocked, lock.LockedPixels());
+            // the composed frame: the lock-off engine's generated frame through the rule's ComposeYuv from A
+            Pic want = go;
+            const Pic& a = fr[size_t(i - 1)];
+            lock.ComposeYuv<uint16_t>(want.p[0].data(), want.p[1].data(), want.p[2].data(), size_t(W), size_t(want.PW(1)),
+                                      a.p[0].data(), a.p[1].data(), a.p[2].data(), size_t(W), size_t(a.PW(1)), 1, 1);
+            for (int pl = 0; pl < 3; ++pl)
+                for (size_t q = 0; q < want.p[pl].size(); ++q) {
+                    if (want.p[pl][q] != go.p[pl][q]) ++composedPx;
+                    if (g.p[pl][q] != want.p[pl][q]) { ++mm.composed; if (want.p[pl][q] == go.p[pl][q]) ++mm.outside; }
+                }
+            ++mm.samples;
+            e.ReleaseSlot(sa); eo.ReleaseSlot(sao);
+        }
+        sa = sb; sao = sbo;
+    }
+    const HudStats hs = e.Hud();
+    std::printf("  HUD Lock parity %d-bit %dx%d, %d frames: mismatches state %zu, weight %zu of %zu pixel-pairs; counts %zu of %zu pairs; composed samples %zu "
+                "(%zu where the rule leaves the frame as generated); %zu samples composed by the rule; locked max %u px; engine: %llu updates, %llu composed, %llu stale\n",
+                bits, W, H, N, mm.state, mm.weight, mm.pixels, mm.counts, mm.samples, mm.composed, mm.outside, composedPx, maxLocked,
+                (unsigned long long)hs.updates, (unsigned long long)hs.composed, (unsigned long long)hs.stale);
+    CHECK(mm.state == 0 && mm.weight == 0, "HUD Lock parity %d-bit: state %zu, weight %zu mismatches", bits, mm.state, mm.weight);
+    CHECK(mm.counts == 0, "HUD Lock parity %d-bit: count mismatches on %zu pairs", bits, mm.counts);
+    CHECK(mm.composed == 0, "HUD Lock parity %d-bit: %zu composed samples differ (%zu outside the rule's)", bits, mm.composed, mm.outside);
+    CHECK(maxLocked > 500 && composedPx > 0, "HUD Lock parity %d-bit: the overlays were locked (max %u px, %zu samples composed)", bits, maxLocked, composedPx);
+    CHECK(hs.stale == 0 && hs.composed == uint64_t(N - 1), "HUD Lock parity %d-bit: %llu stale, %llu composed", bits, (unsigned long long)hs.stale, (unsigned long long)hs.composed);
+}
+
+// off and Auto on the null scene (pushmpc/hud_scene.h: no overlay, a pan): every generated frame bit-identical to the lock
+// off, Auto ends counting without composing (state 4); and Off runs no lock at all
+static void TestHudNull()
+{
+    using namespace hudt;
+    const int W = 448, H = 256, N = 90;
+    pushmpc::hud::scene::HudScene sc;
+    sc.set("null"); sc.W = W; sc.H = H;
+    std::vector<Pic> fr;
+    std::vector<uint8_t> rgb, y, u, v;
+    for (int i = 0; i < N; ++i) { sc.rgb(double(i), rgb); pushmpc::hud::scene::RgbToI420(rgb, W, H, y, u, v); Pic p(W, H, 8); ToPic(y, u, v, p); fr.push_back(p); }
+    Config c; c.width = W; c.height = H; c.bits = 8; c.quality = 1; c.blockMatcherOnly = true; c.hudLock = ph::kAuto;
+    Config co = c; co.hudLock = ph::kOff;
+    Engine e, eo;
+    std::string err;
+    if (!MakeEngine(e, c, err) || !MakeEngine(eo, co, err)) { CHECK(false, "HUD Lock null: configure: %s", err.c_str()); return; }
+    CHECK(eo.Hud().state == 0 && !eo.Hud().available, "HUD Lock off: state %u", eo.Hud().state);
+    size_t differ = 0, frames = 0;
+    int sa = -1, sao = -1, pr = -1, pro = -1;
+    for (int i = 0; i < N; ++i) {
+        const int sb = e.Upload(fr[size_t(i)].View(), err), sbo = eo.Upload(fr[size_t(i)].View(), err);
+        if (sb < 0 || sbo < 0) { CHECK(false, "HUD Lock null: upload: %s", err.c_str()); return; }
+        if (i > 0) {
+            PairStats st;
+            const int p = e.Estimate(sa, sb, pr, st, err), po = eo.Estimate(sao, sbo, pro, st, err);
+            if (p < 0 || po < 0) { CHECK(false, "HUD Lock null: pair: %s", err.c_str()); return; }
+            if (pr >= 0) e.ReleasePair(pr);
+            if (pro >= 0) eo.ReleasePair(pro);
+            pr = p; pro = po;
+            for (float t : { 0.5f }) {
+                Pic g(W, H, 8), go(W, H, 8);
+                YuvOut o = g.Out(), oo = go.Out();
+                int out = -1, outo = -1;
+                uint64_t tk = 0, tko = 0;
+                if (!e.Generate(p, t, 0, out, tk, err) || !e.Wait(tk, err) || !eo.Generate(po, t, 0, outo, tko, err) || !eo.Wait(tko, err)) {
+                    CHECK(false, "HUD Lock null: generate: %s", err.c_str()); return;
+                }
+                e.Read(out, o); eo.Read(outo, oo);
+                for (int pl = 0; pl < 3; ++pl) differ += g.bytes[pl] == go.bytes[pl] ? 0 : 1;
+                ++frames;
+            }
+            e.ReleaseSlot(sa); eo.ReleaseSlot(sao);
+        }
+        sa = sb; sao = sbo;
+    }
+    const HudStats hs = e.Hud();
+    std::printf("  HUD Lock null scene, Auto: %zu of %zu generated frames differ from the lock off; state %u, locked max %u, moving %u, %llu updates\n", differ, frames,
+                hs.state, hs.maxLocked, hs.moving, (unsigned long long)hs.updates);
+    CHECK(differ == 0, "HUD Lock Auto on the null scene: %zu planes differ from the lock off", differ);
+    CHECK(hs.available && hs.state == 4 && hs.updates > 0, "HUD Lock Auto on the null scene: state %u (want 4), %llu updates", hs.state, (unsigned long long)hs.updates);
+}
+
+// through GpuBackend with Dedup (on twos, lookahead): pairs are estimated ahead of their outputs; every generated frame
+// must be composed with its own pair's state (stale 0), and the rule fed the distinct frames in order ends where the
+// engine ends
+static void TestHudBackend()
+{
+    using namespace hudt;
+    const int W = 320, H = 192, K = 2, N = 140;
+    Harness hs;
+    for (int i = 0; i < N; ++i) hs.src.push_back(HudFrame(W, H, 8, 2 * (i / 2), true));   // each drawing twice
+    Config c; c.width = W; c.height = H; c.bits = 8; c.hudLock = ph::kOn; c.hudWaitCount = true;
+    std::string err;
+    if (!hs.Init(K, true, false, c, err)) { CHECK(false, "HUD Lock backend: init: %s", err.c_str()); return; }
+    hs.be.hudLock = ph::kOn;
+    for (int64_t n = 0; n < int64_t(N - 4) * K; ++n) {
+        Pic o; int kind = 0;
+        if (!hs.Get(n, o, kind, err)) { CHECK(false, "HUD Lock backend: frame %lld: %s", (long long)n, err.c_str()); return; }
+    }
+    if (!hs.be.Flush(err)) { CHECK(false, "HUD Lock backend: flush: %s", err.c_str()); return; }
+    const HudStats st = hs.be.engine.Hud();
+    // the rule on the distinct frames (every other source frame), as many as the engine learned (its first update is the
+    // reset of the first frame)
+    ph::Lock lock;
+    const int learned = int(st.updates);
+    for (int k = 0; k < learned; ++k) {
+        if (k == 0) lock.Update(HudView(hs.src[0]), HudView(hs.src[0]), W, H, true);
+        else lock.Update(HudView(hs.src[size_t(2 * k)]), HudView(hs.src[size_t(2 * (k - 1))]), W, H, false);
+    }
+    std::vector<float> gw;
+    std::vector<uint16_t> gs;
+    Mismatch mm;
+    if (!hs.be.engine.HudRead(gw, gs, err)) { CHECK(false, "HUD Lock backend: read: %s", err.c_str()); return; }
+    CompareRule(lock, gw, gs, W, H, mm);
+    std::printf("  HUD Lock through the backend (Dedup, x%d): %llu updates, %llu composed, %llu stale, %llu duplicates; final state %zu / weight %zu mismatches; "
+                "locked %u (rule %u)\n", K, (unsigned long long)st.updates, (unsigned long long)st.composed, (unsigned long long)st.stale,
+                (unsigned long long)hs.be.stats.duplicates, mm.state, mm.weight, st.locked, lock.LockedPixels());
+    CHECK(st.stale == 0 && st.composed > 0, "HUD Lock backend: %llu generated frames composed with another pair's state (%llu composed)", (unsigned long long)st.stale, (unsigned long long)st.composed);
+    CHECK(learned > 50 && mm.state == 0 && mm.weight == 0, "HUD Lock backend: %d learned, state %zu / weight %zu mismatches against the rule", learned, mm.state, mm.weight);
+    CHECK(st.locked == lock.LockedPixels() && st.moving == lock.MovingPixels(), "HUD Lock backend: count %u / %u, rule %u / %u", st.locked, st.moving, lock.LockedPixels(), lock.MovingPixels());
+}
+
 static void Timings()
 {
     for (auto [w, h, bits, up, blocks] : { std::tuple{ 1920, 1080, 8, 0, 0 }, std::tuple{ 1920, 1080, 10, 1, 0 }, std::tuple{ 3840, 2160, 10, 0, 0 }, std::tuple{ 3840, 2160, 10, 0, 1 } }) {
@@ -642,6 +900,11 @@ int main(int argc, char** argv)
     TestRegionRepair(10);
     TestTap(8, 640, 360);
     TestTap(10, 720, 480);
+    TestHudGolden();
+    TestHudParity(8, 448, 256, 72);
+    TestHudParity(10, 333, 199, 64);   // odd size (the chroma's last column / row cover one luma pixel), 10-bit
+    TestHudNull();
+    TestHudBackend();
     if (timings) Timings();
     const uint64_t ve = ctx->ValidationErrors();
     CHECK(ve == 0, "validation errors: %llu", (unsigned long long)ve);

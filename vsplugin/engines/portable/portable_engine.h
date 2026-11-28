@@ -12,6 +12,9 @@
 //     HDR sources stay as they are. The candidates' error is taken from luma (PushFPS takes the mean of R, G, B; for a
 //     grey picture the two are identical, which portable_test checks bit for bit against the core).
 // The output is the source's own format (YUV 4:2:0, same bits, same colour): real frames are copied unchanged.
+// HUD Lock (hud_planes.h; the rule is pushmpc/include/pushmpc/hud_lock.h): Config::hudLock. Push updates it with each
+// pushed real frame B (the pair A -> B), Generate composes the generated frame from A once the interpolation is final
+// (Generate is the one way out of every generated frame: plain pairs, held spans, cut pairs). Off: no lock at all.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +24,9 @@
 #include "veyra/portable/Image.h"
 #include "veyra/portable/Interpolate.h"
 #include "veyra/portable/Motion.h"
+
+namespace pushmpc::hud { class Lock; }
+namespace pmvs::hudlock { class PlaneLock; }
 
 namespace pmvs::portable {
 
@@ -32,6 +38,15 @@ struct Config {
     int width = 0, height = 0, bits = 8;
     int threads = 0;   // interpolation threads; 0 = hardware threads (at most 16)
     int quality = 1;   // 0 fast (vectors from the quarter-size picture), 1 balanced (half size), as PushFPS
+    int hudLock = 2;   // HUD Lock: pushmpc::hud::Mode (0 off, 1 on, 2 auto)
+    bool fullRange = false;   // the samples' range (HUD Lock's scale only; the interpolation does not use it)
+};
+// HUD Lock's stats (pushcore's numbers): state 0 off, 1 composing, 4 Auto counting only; pixels at the last count
+struct HudStats {
+    int mode = 0;   // pushmpc::hud::Mode
+    unsigned state = 0, locked = 0, moving = 0, maxLocked = 0;
+    uint64_t updates = 0, composed = 0;
+    double updateMs = 0, composeMs = 0;   // running means: per real frame, per composed generated frame
 };
 struct Stats { uint64_t pushed = 0, pairs = 0, cuts = 0, generated = 0; double meMs = 0, genMs = 0; };   // ms: running means
 
@@ -55,9 +70,13 @@ public:
     void Generate(float t, const YuvOut& out);
     void Current(const YuvOut& out) const;          // the current real frame, unchanged
     const Stats& Stat() const { return m_stats; }
+    HudStats Hud() const;
+    const pushmpc::hud::Lock* HudRule() const;   // the rule's state (tests); null when HUD Lock is off
 
 private:
     void Write(const Picture& pic, const YuvOut& out) const;
+    void HudReal(bool reset);
+    void HudCompose(Picture& gen);
     Config m_cfg;
     int m_threads = 1;
     veyra::portable::MotionSettings m_ms;
@@ -65,6 +84,7 @@ private:
     bool m_haveCur = false, m_havePair = false, m_cut = false;
     veyra::portable::MotionField m_fwd, m_bwd;
     Stats m_stats;
+    std::shared_ptr<hudlock::PlaneLock> m_hud;   // HUD Lock (null when off)
 };
 
 // the planar interpolation on its own (portable_test compares it with veyra::portable::interpolate)
@@ -89,7 +109,9 @@ void InterpolatePlanesRefined(const Picture& a, const Picture& b, const veyra::p
                               float t, int maxValue, Picture& out, int threads, veyra::portable::InterpolateSettings s = {}, RefineOptions o = {});
 
 // one motion estimation (both ways) and one generated frame on a synthetic picture of this size: the CPU budget Auto uses
-struct Calibration { double meMs = 0, genMs = 0; int threads = 1; };
+struct Calibration { double meMs = 0, genMs = 0, hudMs = 0; int threads = 1; };   // meMs includes hudMs (HUD Lock's update)
 Calibration Calibrate(int width, int height, int bits, int threads, int quality);
+// the per-pair cost Auto plans with: HUD Lock's update only when the lock runs (it is off: nothing to leave room for)
+inline double PairMs(const Calibration& c, bool hudLock) { return hudLock ? c.meMs : c.meMs - c.hudMs; }
 
 } // namespace pmvs::portable

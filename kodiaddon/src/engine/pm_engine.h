@@ -24,7 +24,11 @@ typedef struct pm_engine_cfg {
     int width, height, bits; /* visible size; bits 8..16 */
     int threads;             /* 0 = hardware threads (at most 16) */
     int quality;             /* 0 fast, 1 balanced */
+    int hud_lock;            /* HUD Lock (steady logos): PM_HUD_LOCK_AUTO (0, also when left unset), _ON, _OFF */
 } pm_engine_cfg;
+#define PM_HUD_LOCK_AUTO 0
+#define PM_HUD_LOCK_ON 1
+#define PM_HUD_LOCK_OFF 2
 
 typedef struct pm_yuv {      /* read-only source planes */
     const uint8_t *data[3];

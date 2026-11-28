@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "hud_planes.h"   // HUD Lock's setting names (first path to the rule)
 #include "VapourSynth4.h"
 #include "apple_engine.h"
 #include "backend.h"
@@ -261,6 +262,7 @@ void AppleCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNo
     if (const std::string v = AArg(in, a, "smoother"); !v.empty()) { s.smoother = ParseSmoother(v, s.smoother); overrides += " smoother=" + v; }
     if (const std::string v = AArg(in, a, "apple_sr"); !v.empty()) { sr = v; overrides += " apple_sr=" + v; }
     if (const std::string v = AArg(in, a, "apple_fi"); !v.empty()) { fi = v; overrides += " apple_fi=" + v; }
+    if (const std::string v = AArg(in, a, "hud_lock"); !v.empty()) { s.hudLock = ParseTri(v, s.hudLock); overrides += " hud_lock=" + v; }
     if (sr.empty()) sr = "auto";
     if (fi.empty()) fi = "auto";
     Log("backend: " + why);
@@ -282,6 +284,7 @@ void AppleCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNo
     apple::Config c;
     c.width = vi->width; c.height = vi->height; c.bits = vi->format.bitsPerSample; c.k = ak.k; c.sr = sr; c.fi = fi; c.srcFps = srcFps;
     c.colour.fullRange = false;
+    c.hudLock = hudlock::FromTri(s.hudLock);
     apple::Colour base;   // the arguments (pushmpc.vpy passes mpv's colour), else BT.709 limited until the frames say otherwise
     {
         auto argI = [&](const char* k) { int e = 0; const int64_t v = a->mapGetInt(in, k, 0, &e); return e ? int64_t(-1) : v; };
@@ -310,6 +313,7 @@ void AppleCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNo
         return PortableCreate(in, out, core, a, node, why + "; the apple backend cannot run this (" + err + "): portable");
     }
     Log("apple: " + info);
+    Log(std::format("HUD Lock: {}", hudlock::ModeName(c.hudLock)));
     d->node = node = GuardUnknownLength(node, core, a);   // mpv's unknown-length source (eof_guard.h); not on the fallbacks above
     d->k = std::max(1, ak.k);
     d->vi = *vi;

@@ -21,6 +21,10 @@
 //                   generated frames get their 2 lost bits back on Metal (apple_nn.h RecoverTenBitPlane), in the same
 //                   command buffer as the VideoToolbox call. Frame-rate conversion (half float) stays the exact path.
 //   cuts            our thumbnail guard (apple_convert.h): a cut pair is never interpolated.
+//   HUD Lock        Config::hudLock (pushmpc::hud::Mode): the CPU rule (portable/hud_planes.h, pushmpc/hud_lock.h) on
+//                   the locked source-size buffers: updated with each pair's real frame B, composed into every generated
+//                   frame from A after the interpolator (and the 10-bit recovery) and before super resolution; a slot
+//                   that repeats B (a cut, a failed call) gets a composed copy of B, never B itself.
 //   real time       apple_convert.h Ladder: steps down (super resolution -> plain VTPixelTransfer scale, then fewer
 //                   phases, then none) when a pair keeps taking longer than the source frame interval.
 // Frames: VapourSynth planar YUV 4:2:0 8..16-bit in, the same format out (at the super-resolution size). Uploaded
@@ -69,11 +73,16 @@ struct Config {
     bool anime = false;            // content hint for Auto's upscaler order (ArtCNN first for anime)
     std::string modelDownload = "auto";   // the editing-grade super-resolution model: auto (background download) | never
     std::string tenBit = "auto";   // 10-bit recovery for an 8-bit-only interpolator: auto | off
+    int hudLock = 2;               // HUD Lock: pushmpc::hud::Mode (0 off, 1 on, 2 auto)
 };
 struct Stats {
     uint64_t pairs = 0, cuts = 0, generated = 0, vtCalls = 0, vtErrors = 0, fiErrors = 0, srErrors = 0, flowCalls = 0, flowErrors = 0, recovered = 0;
     double pairMs = 0; int ladder = 0;
     double benchFiMs = 0, benchSrMs = 0, benchFlowMs = 0;   // Configure's measurements (per call)
+    // HUD Lock: state 0 off, 1 composing, 4 Auto counting only; pixels at the last count; ms: running means
+    unsigned hudState = 0, hudLocked = 0, hudMaxLocked = 0, hudMoving = 0;
+    uint64_t hudComposed = 0;
+    double hudUpdateMs = 0, hudComposeMs = 0;
 };
 // the editing-grade super-resolution model (Apple's one-time download). status: -1 not available here, 0 download
 // required, 1 downloading, 2 ready. Download: starts it (asynchronous) and returns at once; wait > 0 waits up to that

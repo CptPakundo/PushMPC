@@ -28,6 +28,7 @@ struct EngineCfg {
     int smoother = 0;                  // 0 Auto, 1 off, 2..
     int matrix = 1;                    // H.273
     bool fullRange = false, hdr = false;
+    int hudLock = 2;                   // HUD Lock (steady logos): pushmpc::hud::Mode 0 off, 1 on, 2 Auto (setting "hudlock")
     int fullscreen = -1;               // Kodi's window covers its screen: 1 / 0 / -1 unknown (Auto: the window composition per shown frame)
     std::string animeModel;            // the anime upscaler before the engine (pmml model id; "" none; builds with pmml only)
     std::string animeAutoModel;        // Auto: the anime model (plain) to switch to once the picture is MEASURED as drawn animation

@@ -179,3 +179,23 @@ msgstr ""
 msgctxt "#30111"
 msgid "Anime upscaler (ArtCNN, CuNNy, AnimeSR)"
 msgstr ""
+
+msgctxt "#30045"
+msgid "Steady logos and on-screen graphics"
+msgstr ""
+
+msgctxt "#30046"
+msgid "Auto"
+msgstr ""
+
+msgctxt "#30047"
+msgid "On"
+msgstr ""
+
+msgctxt "#30048"
+msgid "Off"
+msgstr ""
+
+msgctxt "#30112"
+msgid "Channel logos, scoreboards and tickers that stand still are taken from the real frame in every generated frame, so they stay sharp and steady. Auto does this whenever such graphics are found over a moving picture."
+msgstr ""

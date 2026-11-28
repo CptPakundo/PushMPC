@@ -24,6 +24,7 @@ struct GpuRequest {
     bool hostOut = false;          // outputs read back into host memory (the dump, tests) instead of Export
     int bits = 8;                  // 8 (BT.709 SDR) or 10 (pq: an HDR capture, BT.2020 PQ): the engine's own 16-bit path
     bool pq = false;
+    int hudLock = -1;              // HUD Lock: pushmpc::hud::Mode (0 off, 1 on, 2 auto; --hud-lock); -1 = the setting (HudLock, default Auto)
 };
 
 class GpuPipeline {

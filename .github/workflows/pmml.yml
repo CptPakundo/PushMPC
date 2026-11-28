@@ -6,6 +6,9 @@
 #   linux    pmml with gcc on ubuntu-24.04: unit tests; ONNX Runtime CPU EP against the reference (>= 45 dB);
 #            ncnn on Mesa lavapipe (Vulkan on the CPU) against the reference; the plugin EPs (TensorRT-RTX,
 #            OpenVINO) and the MIGraphX flavor fetched by their pins and loaded (structure: no GPU here).
+#            HUD Lock on PushFlow: vsplugin's MlBackend (the held-drawing repair path, as the VapourSynth route runs it) on
+#            the CPU EP through the fidelity run (tests/hud-lock-run-engine.sh, the synthetic scenes of intel-video's
+#            "Live HUD Lock on WARP", scored by tests/hud-lock-score.py) and the lock's cost against the network's.
 #   arm      ubuntu-24.04-arm: build, unit tests, CPU EP against the reference.
 #   windows  MSVC on windows-2022: unit tests; CPU EP and DirectML on WARP against the reference; the plugin EPs
 #            (TensorRT-RTX, OpenVINO, QNN x64) fetched and loaded; pmml_cli auto end to end (every probe in its own
@@ -17,7 +20,8 @@ name: pmml
 
 on:
   push:
-    paths: ['pmml/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'vsplugin/engines/ml/**', 'vsplugin/src/ml_vs.cpp', 'vsplugin/src/backend.h']
+    paths: ['pmml/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'vsplugin/engines/ml/**', 'vsplugin/src/ml_vs.cpp', 'vsplugin/src/backend.h',
+            'vsplugin/engines/portable/hud_planes.h', 'vsplugin/tools/hud_harness.cpp', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*']
   workflow_dispatch:
     inputs:
       macos:
@@ -122,7 +126,7 @@ jobs:
   linux:
     needs: models
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -205,6 +209,34 @@ jobs:
           done
           grep -E "rebuild on|PMML_RUN" gpu-rebuild.log | sed 's/^PMML_RUN //' >> $GITHUB_STEP_SUMMARY
       - run: grep PMML_RUN run.log | sed 's/^PMML_RUN //' >> $GITHUB_STEP_SUMMARY || true
+      - name: HUD Lock fidelity on PushFlow (MlBackend, CPU EP; synthetic scenes scored against the ground truth)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: |
+          set -uo pipefail
+          cmake -S vsplugin -B build-hud -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE="$PWD/rt/ort/core/include" -DPUSHMPC_APPLE=OFF > build-hud.log 2>&1 || { tail -40 build-hud.log; exit 1; }
+          cmake --build build-hud --target hud_harness hud_lock_test --parallel > build-hud.log 2>&1 || { tail -60 build-hud.log; exit 1; }
+          build-hud/hud_lock_test | grep -E '^(HUD|FAIL|hud_lock_test)'
+          python3 -m venv "$RUNNER_TEMP/hud-venv"
+          "$RUNNER_TEMP/hud-venv/bin/python" -m pip install --disable-pip-version-check -q numpy==1.26.4
+          ml="build-hud/hud_harness --engine ml --ml-runtime rt --ml-models pmml-data/models --ml-graphs pmml-data/graphs --ml-backend ort:core:cpu:0 --ml-tier fast --ml-repair 1"
+          HUD_SUMMARY="$GITHUB_STEP_SUMMARY" bash tests/hud-lock-run-engine.sh "$ml" "$RUNNER_TEMP/hud-out" "$RUNNER_TEMP/hud-venv/bin/python"
+          rc=$?
+          [ $rc -eq 3 ] && echo "::error::HUD Lock fidelity: PushFlow did not run on the CPU EP (not tested)"
+          if [ $rc -ne 3 ]; then
+            for size in 448x256 1920x1080; do $ml --bench --size $size --multiplier 2 --frames 90 | tee -a "$RUNNER_TEMP/hud-out/cost.txt" || true; done
+            { echo "#### HUD Lock cost, PushFlow on the CPU EP ($(nproc) threads; network times here mean nothing for a GPU)"; echo; sed 's/^/    /' "$RUNNER_TEMP/hud-out/cost.txt"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hud-lock-ml
+          path: |
+            ${{ runner.temp }}/hud-out
+            !${{ runner.temp }}/hud-out/**/dump.raw
+          retention-days: 7
+          if-no-files-found: ignore
 
   arm:
     needs: models

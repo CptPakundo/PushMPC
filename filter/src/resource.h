@@ -59,6 +59,9 @@
 #define IDC_PM_ANIMMODE_LBL  1063
 #define IDC_PM_ANIMMODE      1064
 #define IDC_PM_ANIMMODE_NOTE 1065
+#define IDC_PM_HUDLOCK_LBL   1113
+#define IDC_PM_HUDLOCK       1114
+#define IDC_PM_HUDLOCK_NOTE  1115
 #define IDC_AB_DIAG          1106
 #define IDC_AB_DIAG_NOTE     1107
 #define IDC_AB_UPDATE        1108

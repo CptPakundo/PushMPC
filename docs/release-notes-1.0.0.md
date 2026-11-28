@@ -11,6 +11,8 @@ Built on PushFPS 4.5.8.
 - **Starts fast:** in MPC-HC, smooth motion begins a few seconds after you open a video, even
   the first one after starting the player. The sharpest upscaling joins a little later, without a pause.
 - **Clean scene cuts:** a new shot starts on its own frame, never a smeared blend.
+- **Steady logos:** channel logos, scoreboards, tickers and other graphics that stay put stay sharp and still while the
+  picture behind them moves. It is on by itself (Auto) and only steps in when it finds such a graphic, in every player.
 - **A sharper picture** with RTX Video Super Resolution, FSR or NIS.
 - **DLSS 5 Neural Rendering, if you want it:** on GeForce RTX cards, and on Radeon RX 7000 and 9000 through community
   builds, AI adds detail and texture. It changes the look of the picture and needs a lot of GPU power, so it is off
