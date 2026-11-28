@@ -38,6 +38,7 @@ struct PcConfig {
     int fpsNum = 24000, fpsDen = 1001;
     int matrix = 1, transfer = 1, primaries = 1, range = 1;   // H.273 codes; range 1 limited, 2 full
     int smoother = 0;                                         // 0 Auto (PushMPC's own setting), 1 off, 2..16
+    int hudLock = 0;                                          // Steady logos: 0 PushMPC's own HudLock setting, 1 on, 2 off (pm_pc_cfg.hud_lock)
     double displayHz = 0;
     bool warp = false;                                        // WARP adapter (CI with the stub core)
     // ABI 3 (an older bridge: ignored, the source size)

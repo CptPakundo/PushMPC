@@ -243,6 +243,7 @@ bool PushcoreRoute::Open(const PcConfig& c, std::string& why)
     pcc.core_dir = core.empty() ? nullptr : core.c_str();
     if (abi3) {
         pcc.struct_size = sizeof(pcc);
+        pcc.hud_lock = c.hudLock;   // a bridge older than this field reads only its own size
         pcc.sr = c.sr && c.outW > 0 && c.outH > 0 ? 1 : 0;
         pcc.out_width = uint32_t(std::max(0, c.outW)); pcc.out_height = uint32_t(std::max(0, c.outH));
         pcc.anime_model = c.animeModel >= 0 ? c.animeModel : PM_PC_ANIME_NONE;

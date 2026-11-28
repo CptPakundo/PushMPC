@@ -72,6 +72,9 @@ typedef struct pm_pc_cfg {
     int measure;                  /* zero copy: 1 = ContentDetect measures the textures pushed, on the GPU (the cells and
                                      nothing else are read back; the player's pictures are never read on the CPU); the
                                      class in pm_pc_info.measured_class, for the caller to hand back through pm_pc_update */
+    /* ---- appended (a struct_size that ends before it: 0) ---- */
+    int hud_lock;                 /* Steady logos (HUD Lock): 0 PushMPC's own HudLock setting (Auto unless changed), 1 on, 2 off
+                                     (pm_engine.h PM_HUD_LOCK_AUTO / _ON / _OFF: VLC's "auto" keeps the PushMPC setting) */
 } pm_pc_cfg;
 
 /* what runs (pm_pc_output) */

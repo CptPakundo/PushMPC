@@ -249,8 +249,10 @@ static bool ReadCfg(const pm_pc_cfg* in, pm_pc_cfg& out, std::string& e)
     if (in->abi == 2) {
         memcpy(&out, in, offsetof(pm_pc_cfg, struct_size));
     } else {
-        if (in->struct_size < sizeof(pm_pc_cfg)) { e = std::format("pm_pushcore: ABI {} with a {}-byte configuration (at least {})", in->abi, in->struct_size, sizeof(pm_pc_cfg)); return false; }
-        memcpy(&out, in, sizeof(pm_pc_cfg));
+        // ABI 3 as first shipped ends at measure; fields appended after it (hud_lock) are read when the caller has them
+        constexpr size_t kAbi3 = offsetof(pm_pc_cfg, hud_lock);
+        if (in->struct_size < kAbi3) { e = std::format("pm_pushcore: ABI {} with a {}-byte configuration (at least {})", in->abi, in->struct_size, kAbi3); return false; }
+        memcpy(&out, in, std::min<size_t>(in->struct_size, sizeof(pm_pc_cfg)));
     }
     out.abi = PM_PC_ABI; out.struct_size = sizeof(pm_pc_cfg);
     if (in->abi == 2) {
@@ -426,6 +428,7 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
     s = pm::LoadSettings();
     if (cfg->smoother == 1) s.smoother = pm::kOff;
     else if (cfg->smoother >= 2) s.smoother = std::clamp(cfg->smoother, 2, std::max(2, pm::VfgCeiling()));   // the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8)
+    if (cfg->hud_lock == 1) s.hudLock = 1; else if (cfg->hud_lock == 2) s.hudLock = pm::kOff;   // 0: the PushMPC setting
     s.cleanUp = pm::kOff; s.sdrToHdr = pm::kOff;
     pm::Gpu& g = pc->g;
     g.available = 0; g.hardware = 0; g.family = pm::kFamUnknown;

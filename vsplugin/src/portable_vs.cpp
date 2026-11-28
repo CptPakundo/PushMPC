@@ -504,7 +504,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
     const portable::Calibration cal = CalibrateCached(w, h, bits, s.threads, cpuQuality);
-    const PortableK pk = DecidePortableK(s.smoother, srcFps, displayHz, h, cal.meMs, cal.genMs, false, -1, VrrActive(int(PArgI(in, a, "display_fs", -1))));
+    const PortableK pk = DecidePortableK(s.smoother, srcFps, displayHz, h, portable::PairMs(cal, s.hudLock != 0), cal.genMs, false, -1, VrrActive(int(PArgI(in, a, "display_fs", -1))));
     Log(std::format("portable: {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz{}; {} threads, quality {}; settings from {}{}", w, h, bits, vi->fpsNum, vi->fpsDen,
         vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)", cal.threads, cpuQuality ? "balanced" : "fast",
 #ifdef _WIN32

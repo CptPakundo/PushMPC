@@ -1018,6 +1018,7 @@ private:
         c.primaries = m_prim == AVCOL_PRI_BT2020 || (m_prim == AVCOL_PRI_UNSPECIFIED && c.matrix == 9) ? 9 : 1;
         c.range = p->color_range == AVCOL_RANGE_JPEG ? 2 : 1;
         c.smoother = m_settings.smoother;   // 0 Auto (PushMPC's Smoother setting), 1 off, 2..16: pushcore clamps it and reports its k
+        c.hudLock = m_settings.hudLock;     // Steady logos: 0 Auto (PushMPC's HudLock setting), 1 on, 2 off
         c.displayHz = hz;
         c.warp = std::getenv("PUSHMPC_KODI_WARP") != nullptr;
         c.sr = sr; c.outW = plan.outW; c.outH = plan.outH;

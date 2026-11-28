@@ -303,9 +303,10 @@ Also on the page: **Turn on G-SYNC for MPC-HC** (see below), **Import my PushFPS
 and **Write a frame log** (only turn it on when asked for one in a bug report).
 
 **Steady logos in every player.** It works wherever PushMPC makes new frames, and is Auto everywhere unless you change it:
-MPC-HC, MPC-BE, PotPlayer and the Windows versions of mpv, VLC and Kodi use the setting above; mpv and VapourSynth scripts take `hud_lock`
-(`auto`, `on`, `off`); in VLC on Linux and Mac it is the PushMPC filter's **Steady logos and on-screen graphics**
-(`--pushmpc-hud-lock`); in Kodi on Linux and Mac it is **Steady logos and on-screen graphics** in the add-on's settings; capture mode takes `--hud-lock auto|on|off`; on Linux and Mac the shared setting is `HudLock` in
+MPC-HC, MPC-BE, PotPlayer and the Windows versions of mpv, VLC and Kodi use the setting above (VLC's and Kodi's own
+On or Off, below, overrides it there); mpv and VapourSynth scripts take `hud_lock`
+(`auto`, `on`, `off`); in VLC it is the PushMPC filter's **Steady logos and on-screen graphics**
+(`--pushmpc-hud-lock`); in Kodi it is **Steady logos and on-screen graphics** in the add-on's settings; capture mode takes `--hud-lock auto|on|off`; on Linux and Mac the shared setting is `HudLock` in
 `~/.config/pushmpc/settings.ini`. It does not run with Intel XeSS frame generation or Intel VPL frame interpolation.
 
 ## HDR, scene cuts and G-SYNC

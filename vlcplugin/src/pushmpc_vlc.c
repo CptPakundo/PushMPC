@@ -2469,6 +2469,7 @@ static int Open(vlc_object_t *obj)
             if (zhz <= 0) zhz = pm_display_hz();
             pm_pc_cfg pcc;
             FillPcc(&pcc, v, v->i_chroma == VLC_CODEC_D3D11_OPAQUE_10B ? 10 : 8, smoother, zhz, OptInt(f, CFG "warp", 0) ? 1 : 0);
+            pcc.hud_lock = HudLockMode(VLC_OBJECT(f));   /* Steady logos: VLC's auto keeps the PushMPC setting */
             pcc.fullscreen = var_InheritBool(f, "fullscreen") ? 1 : 0;   /* Auto: the renderer's share per shown frame, G-SYNC fullscreen-only */
             pcc.measure = OptInt(f, CFG "content", 1) ? 1 : 0;   /* ContentDetect on VLC's textures, on the GPU (in the bridge) */
             int pk = 1;
@@ -2554,6 +2555,7 @@ static int Open(vlc_object_t *obj)
     if (!sys->hw && !sys->zc && !PM_CVPX_ON(sys) && (engine == 0 || engine == 2)) {   /* pushcore first (Windows, PushMPC's core installed); else the portable engines */
         pm_pc_cfg pcc;
         FillPcc(&pcc, v, bits, smoother, hz, OptInt(f, CFG "warp", 0) ? 1 : 0);
+        pcc.hud_lock = HudLockMode(VLC_OBJECT(f));   /* Steady logos: VLC's auto keeps the PushMPC setting */
         pcc.fullscreen = var_InheritBool(f, "fullscreen") ? 1 : 0;   /* Auto: the renderer's share per shown frame, G-SYNC fullscreen-only */
         int pk = 1;
         char err[300] = "";

@@ -76,7 +76,9 @@ PM_HUD_HD float PmTrunc(float v) {   // toward zero
 // float -> half -> float, rounded toward zero: what the D3D12 state texture (R16G16B16A16_FLOAT) keeps. Measured on WARP
 // (intel-video 46179186482, the "hud ref" check): with round-to-nearest-even the rule matched the passes' counts on all
 // 382 frames but 29 composed frames differed (up to 13 code values, exactly the frames where the weight ramps); with
-// truncation it reproduces those differences one for one, so the passes' float -> half store truncates.
+// truncation it reproduces those differences one for one, so the passes' float -> half store truncates on WARP (the
+// adapter CI can run). A hardware GPU may round its store to nearest instead; on the check's sequence the two roundings differed only in
+// the frames in which a weight ramps between 0 and 1 (up to 13 code values there), with the same counts.
 PM_HUD_HD float RoundHalf(float f) {
     uint32_t b;
 #if defined(__CUDA_ARCH__)
