@@ -664,8 +664,9 @@ bool Engine::HudRead(std::vector<float>& weights, std::vector<uint16_t>& state, 
     Impl& I = *m;
     if (!I.hud.on) { err = "HUD Lock is not running"; return false; }
     const size_t n = size_t(I.cfg.width) * size_t(I.cfg.height);
+    const size_t at = (n * 4 + 7) & ~size_t(7);   // the state's offset: a multiple of its 8-byte texel (odd sizes)
     Buffer st;
-    if (!I.ctx->CreateBuffer(VkDeviceSize(n) * 12, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, st, err)) return false;
+    if (!I.ctx->CreateBuffer(VkDeviceSize(at + n * 8), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, st, err)) return false;
     bool ok = true;
     Impl::Job& j = I.Begin(err, ok);
     if (!ok) { I.ctx->Destroy(st); return false; }
@@ -673,7 +674,7 @@ bool Engine::HudRead(std::vector<float>& weights, std::vector<uint16_t>& state, 
     r.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     r.imageExtent = { uint32_t(I.cfg.width), uint32_t(I.cfg.height), 1 };
     vkCmdCopyImageToBuffer(j.cb, I.hud.weight.img, VK_IMAGE_LAYOUT_GENERAL, st.buf, 1, &r);
-    r.bufferOffset = VkDeviceSize(n) * 4;
+    r.bufferOffset = VkDeviceSize(at);
     vkCmdCopyImageToBuffer(j.cb, I.hud.state.img, VK_IMAGE_LAYOUT_GENERAL, st.buf, 1, &r);
     const uint64_t v = I.Submit(j, err);
     ok = v && I.WaitValue(v, err);
@@ -681,7 +682,7 @@ bool Engine::HudRead(std::vector<float>& weights, std::vector<uint16_t>& state, 
         const uint8_t* p = static_cast<const uint8_t*>(st.map);
         weights.resize(n); state.resize(n * 4);
         std::memcpy(weights.data(), p, n * 4);
-        std::memcpy(state.data(), p + n * 4, n * 8);
+        std::memcpy(state.data(), p + at, n * 8);
     }
     I.ctx->Destroy(st);
     return ok;
