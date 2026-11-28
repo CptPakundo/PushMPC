@@ -8,8 +8,11 @@ set -euo pipefail
 P=$1; ENGINE=$2; S=$3; OUT=$4
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 pin() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]][sys.argv[3]])" "$ROOT/mpvnative/pins.json" "$1" "$2"; }
-A=$S/AppDir; rm -rf "$A"; mkdir -p "$A/usr/bin" "$A/usr/lib" "$A/usr/share/applications" "$OUT"
+A=$S/AppDir; rm -rf "$A"; mkdir -p "$A/usr/bin" "$A/usr/lib" "$A/usr/share/applications" "$A/usr/share/pushmpc" "$OUT"
 cp "$P/bin/mpv" "$A/usr/bin/"
+# the script that adds the filter with the display's rate and fixes interlaced / telecined input in front of it
+# (mpv's double-rate deinterlacer; field matching and decimation), as in PushMPC's mpv for Windows; AppRun loads it
+cp "$ROOT/mpvnative/mpv/pushmpc-native.lua" "$A/usr/share/pushmpc/"
 cp -P "$P"/lib/lib{avcodec,avdevice,avfilter,avformat,avutil,swresample,swscale,postproc,placebo}*.so* "$A/usr/lib/" 2>/dev/null || true
 cp "$ENGINE" "$A/usr/lib/"
 exclude='^(libc|libm|libdl|libpthread|librt|libresolv|libutil|ld-linux.*|libGL.*|libEGL.*|libGLX.*|libGLdispatch|libOpenGL|libvulkan|libdrm.*|libgbm|libX.*|libxcb.*|libxkbcommon.*|libwayland.*|libasound|libpulse.*|libpipewire.*|libjack.*|libgcc_s|libstdc\+\+|libdbus.*|libsystemd|libudev|libexpat|libz)\.so'
@@ -25,7 +28,8 @@ cat > "$A/AppRun" <<'RUN'
 #!/bin/sh
 HERE=$(dirname "$(readlink -f "$0")")
 export PUSHMPC_ENGINE="${PUSHMPC_ENGINE:-$HERE/usr/lib/libpushmpc_engine.so}"
-exec "$HERE/usr/bin/mpv" "$@"
+# pushmpc-native.lua adds @pushmpc to each file (none when the command line or mpv.conf sets a pushmpc filter itself)
+exec "$HERE/usr/bin/mpv" "--script=$HERE/usr/share/pushmpc/pushmpc-native.lua" "$@"
 RUN
 chmod +x "$A/AppRun"
 cat > "$A/pushmpc-mpv.desktop" <<'DESK'

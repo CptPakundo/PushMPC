@@ -262,7 +262,9 @@ sh ~/.local/share/pushmpc/setup.sh uninstall # puts every changed file back
 ```
 
 `setup.sh` sets up every player it finds and picks the best settings for your graphics card. For your distribution's
-mpv it uses PushMPC's own connection when that works with your mpv, and the VapourSynth filter otherwise. On NVIDIA RTX,
+mpv it uses PushMPC's own connection when that works with your mpv, and the VapourSynth filter otherwise. Both handle
+interlaced video and film in a TV signal as PushMPC's own mpv does: mpv's deinterlacer, or the film put back into its
+24 frames, before the in-between frames are made. On NVIDIA RTX,
 Intel and AMD graphics cards it also downloads a faster version of PushFlow, PushMPC's AI frame generation
 (about 300 MB; `--no-pmml` skips it). It only asks before downloads that need your yes: mpv from Flathub, and
 NVIDIA's video effects (their licence). `--yes` says yes to both.

@@ -29,4 +29,11 @@ mpv --no-config --script="$H/pushmpc_hook.so" --script-opts=pushmpc-vf=smoother=
     --video-sync=display-resample --ao=null --script="$HERE/../tests/sync.lua" "$T/clip12.mkv" > "$T/hook-sync.log" 2>&1
 grep "pushmpc-ci" "$T/hook-sync.log" | tee "$T/sync.txt"
 grep -q "after-seek: estimated-vf-fps=9[56]\." "$T/sync.txt" || fails=$((fails + 1))
+# interlaced and telecined input: pushmpc-native.lua next to the hook (pushmpc-owner=hook, as pushmpc-native.sh installs
+# it) puts mpv's deinterlacer or field matching + decimation in front, the hook adds its filter again
+if sh "$HERE/../tests/judge-interlace.sh" make "$T/il"; then
+    sh "$HERE/../tests/judge-interlace.sh" judge "$T/il" "hook-$(mpv --version | head -1 | cut -d' ' -f2)" mpv --no-config --script="$H/pushmpc_hook.so" \
+        --script="$HERE/../mpv/pushmpc-native.lua" --script-opts=pushmpc-vf=smoother=2,pushmpc-owner=hook --video-sync=display-resample \
+        --interpolation=no --hr-seek-framedrop=no || fails=$((fails + 1))
+else echo "interlaced checks: the clips could not be made"; fails=$((fails + 1)); fi
 [ "$fails" = 0 ] && echo "hook: all checks passed" || { echo "hook: $fails check(s) failed"; tail -20 "$T/hook.log"; exit 1; }

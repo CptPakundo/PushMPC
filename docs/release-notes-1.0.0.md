@@ -44,8 +44,11 @@ Windows may say "Windows protected your PC" because Setup isn't code-signed yet.
 - MPC-HC with a GeForce RTX 50 card has had the most testing on real hardware; the other players and cards are checked
   automatically on every build.
 - Interlaced video: in mpv and VLC, PushMPC deinterlaces it (and puts film carried in a TV signal back into its
-  24 frames) before making it smoother. In MPC-HC, MPC-BE, PotPlayer, and VLC with hardware decoding kept on the GPU,
-  it plays without PushMPC. When saving a video with mpv (`--o`), PushMPC does not recognise it.
+  24 frames) before making it smoother, in PushMPC's own mpv and your Linux distribution's mpv too. In MPC-HC,
+  MPC-BE, PotPlayer, Kodi, and VLC with hardware decoding kept on the GPU, it plays without PushMPC. The same goes for
+  film carried in a TV signal in MPC-HC, MPC-BE, PotPlayer and Kodi: PushMPC recognises it and lets the player show it
+  as usual. When saving a video with mpv (`--o`), PushMPC does not recognise it; in a VapourSynth script of your own
+  (vspipe), interlaced video and film in a TV signal pass through unchanged.
 - Capture mode (for players PushMPC can't plug into) is a preview. It is a little behind the sound and can't show
   copy-protected video.
 - Mac support is a preview.

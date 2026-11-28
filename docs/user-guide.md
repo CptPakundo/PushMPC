@@ -331,8 +331,14 @@ half-pictures from different moments in each frame) or film carried in a TV sign
 says about itself. Interlaced video is turned into whole frames, one for each half-picture, and frame generation runs
 on those: in mpv with mpv's own deinterlacer (your deinterlace setting comes back at the end of the file), in VLC with
 PushMPC's own deinterlacer. Film in a TV signal is put back into its original 24 frames in mpv and VLC, exactly as it
-was filmed; if the film pattern breaks (a video section, an edit), PushMPC deinterlaces from there. In MPC-HC, MPC-BE
-and PotPlayer, and in VLC with hardware decoding kept on the GPU, PushMPC steps aside and the player deinterlaces as before. A fixed
+was filmed; if the film pattern breaks (a video section, an edit), PushMPC deinterlaces from there. This includes
+PushMPC's own mpv and, on Linux, your distribution's mpv with the built-in route Setup
+installs. In a VapourSynth script you run yourself (for example with vspipe to save a video), interlaced video and
+film in a TV signal pass through unchanged. In MPC-HC, MPC-BE, PotPlayer and Kodi, and in VLC with hardware
+decoding kept on the GPU, PushMPC steps aside on interlaced video and the player deinterlaces as before. Film in a TV signal is recognised there too, and
+those players show it just as they do without PushMPC: no smoother motion, but no in-between frames made from
+half-mixed pictures either. In MPC-HC, MPC-BE and PotPlayer this happens after the first second or two of the video,
+once PushMPC has measured it (MPC-HC and MPC-BE reopen the file for that). A fixed
 Smoother keeps the frame rate it gives: 4x on 30 interlaced frames a second is still 120 frames a second.
 
 **Picture and sound stay in sync.** Every frame, real or generated, keeps its own timestamp. After a seek, the first

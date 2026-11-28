@@ -56,6 +56,8 @@ if [ -n "${PUSHMPC_MPVNATIVE_DIR:-}" ] && [ -f "$PUSHMPC_MPVNATIVE_DIR/pushmpc_h
     for x in pushmpc-nvvfx-selftest pmml_cli; do [ -f "$PUSHMPC_MPVNATIVE_DIR/$x" ] && install -m 755 "$PUSHMPC_MPVNATIVE_DIR/$x" "$d/mpvnative/$x"; done
     [ -f "$PUSHMPC_MPVNATIVE_DIR/SOURCES.txt" ] && cp "$PUSHMPC_MPVNATIVE_DIR/SOURCES.txt" "$d/mpvnative/"
     install -m 755 mpvnative/install/pushmpc-native.sh "$d/mpvnative/pushmpc-native.sh"
+    # the fix for interlaced / telecined input in front of the hook's filter (pushmpc-native.sh loads it next to the hook)
+    install -m 644 mpvnative/mpv/pushmpc-native.lua "$d/mpvnative/pushmpc-native.lua"
 fi
 # optional: Plex (Flathub) through LD_PRELOAD (PUSHMPC_PLEX_DIR: pushmpc_preload.so and pushmpc-plex-selftest) with its
 # installer and pushmpc-apps-linux.sh (Snap Plex, Flathub Stremio / Jellyfin Desktop, Stremio 4, Emby Theater: it
