@@ -12,8 +12,8 @@ import sys
 import urllib.request
 import zipfile
 
-ZIP_URL = "https://github.com/DosukaSOL/PushFPS/releases/download/v4.5.8/PushFPS-4.5.8-win64.zip"
-ZIP_SHA = "7f0cbf48ac92bab7ea4569a2f628a447df3092562dedaa0fc597974bd0f27f13"
+ZIP_URL = "https://github.com/DosukaSOL/PushFPS/releases/download/v4.5.9/PushFPS-4.5.9-win64.zip"
+ZIP_SHA = "0e9036eccd8c3fab9335e8bf9b39a579a619a0f6b4d0a833666674da4df28968"
 
 
 def sha(p: pathlib.Path) -> str:
