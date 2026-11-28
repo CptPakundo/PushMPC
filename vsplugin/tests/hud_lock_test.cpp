@@ -1,5 +1,5 @@
 // hud_lock_test: HUD Lock on the CPU engines (no GPU, every OS; CI: vsplugin-portable on windows / ubuntu / macos,
-// apple on macOS, capture's build). The port contract's unit test (C:\pm\track-hud-lock.md, "Port contract"):
+// apple on macOS, capture's build). What every port checks:
 //  1. the rule on this compiler and CPU: pushmpc::hud::golden::Hash() == 0x2906f4d1c4ed5706 (the MSVC x64 value that
 //     the WARP run ties to the D3D12 passes);
 //  2. the adapter every CPU engine calls (hud_planes.h) against hud::Lock itself, and its forms against each other:
