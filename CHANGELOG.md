@@ -65,9 +65,8 @@ Built on PushFPS 4.5.8 and Veyra 2.2.1.
 - Setup isn't code-signed yet, so Windows SmartScreen warns the first time.
 - MPC-HC with a GeForce RTX 50 card has had the most testing on real hardware. The other players and cards are checked
   automatically on every build, but not all of them on real hardware yet.
-- Interlaced video: in VLC with hardware decoding kept on the GPU (the default on Linux and with Direct3D 11 on
-  Windows), and in MPC-HC or MPC-BE with a decoder other than LAV Video, PushMPC still steps aside and the player
-  deinterlaces as before. Film in a TV signal is restored to 24 frames in mpv only; VLC deinterlaces it instead.
+- Interlaced video: in MPC-HC, MPC-BE and PotPlayer, and in VLC with hardware decoding kept on the GPU (the default
+  on Linux and with Direct3D 11 on Windows), PushMPC still steps aside and the player deinterlaces as before.
 - In mpv, deinterlacing or restoring film starts a few seconds into the file, once the picture is measured, and not
   when saving a video with mpv (`--o`).
 - Capture mode is a little behind the sound (set the player's audio delay to about +80 ms) and can't show
