@@ -397,6 +397,20 @@ jobs:
               if ($state -ne $want) { Write-Host "::error::HUD Lock Auto on the $sc scene ended in state $state (want $want)"; $fail++ }
             }
             if ((Invoke-Score 'all') -ne 0) { Write-Host "::error::the HUD Lock scorer failed"; $fail++ }
+            # Control, informational (not the verdict, nothing fails on it): the tables above score Auto from source 112
+            # and On / Off from 56, so their Auto row is not comparable with the others. Here On and Off run as long as
+            # Auto and the same scorer reads all three from 112 (its floor and rules stay undecided: no repeats here).
+            $null = Invoke-Hud 'logo-on-long' ($fgAuto + @('--scene', 'logo', '--hudlock', '1'))
+            $null = Invoke-Hud 'logo-off-long' ($fgAuto + @('--scene', 'logo', '--hudlock', '0'))
+            $ctl = "$env:RUNNER_TEMP\hud-control"
+            New-Item -ItemType Directory -Force "$ctl\gt-logo", "$ctl\logo-on", "$ctl\logo-off", "$ctl\logo-auto" | Out-Null
+            Copy-Item "$out\gt-logo\dump.raw", "$out\gt-logo\mask.raw" "$ctl\gt-logo"
+            Copy-Item "$out\logo-on-long\dump.raw" "$ctl\logo-on"; Copy-Item "$out\logo-off-long\dump.raw" "$ctl\logo-off"; Copy-Item "$out\logo-auto\dump.raw" "$ctl\logo-auto"
+            "CONTROL (logo, Auto / On / Off over the same frames from source 112; informational)"
+            & "$venv\Scripts\python.exe" -I repo/tests/hud-lock-score.py --root $ctl --mult 2 --json "$out\hud-lock-control.json" | ForEach-Object { "CONTROL $_" } | Out-Host
+            $same = (Get-FileHash "$out\logo-on-long\dump.raw").Hash -eq (Get-FileHash "$out\logo-auto\dump.raw").Hash
+            "CONTROL logo-auto dump bit-identical to logo-on-long: $same"
+            "| control (informational): logo Auto output bit-identical to On over the same frames (source >= 112) | $same |" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           }
           if ($fail) { exit 1 }
           exit 0

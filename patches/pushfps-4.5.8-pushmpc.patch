@@ -1018,17 +1018,19 @@ index da6efc1..c7277b8 100644
                  }
          }
 diff --git a/shaders/PushHudLockUpdate.hlsl b/shaders/PushHudLockUpdate.hlsl
-index da4a9a3..1432ff6 100644
+index da4a9a3..c734151 100644
 --- a/shaders/PushHudLockUpdate.hlsl
 +++ b/shaders/PushHudLockUpdate.hlsl
-@@ -4,12 +4,16 @@
+@@ -4,12 +4,18 @@
  // same (x, 0..1) and how much contrast it has with its neighbours (y, a held maximum that fades).
  // PushFPS 4.0: beside them, whether the pixel is the same in this pair of real frames at the tight
  // tolerance the still rule uses (z, 1 or 0; pipeline/PushHudStill.h).
 +// PushMPC: w, the proof: stillness that grows only on pairs in which the picture moves (proof 1, from the lock's
-+// count: a quarter or more of the frame changed), is held while the picture stands still (proof 0) and is lost with x
-+// when the pixel changes. A still picture proves nothing (every pixel of it is "still"), so a picture that starts to
-+// move has nothing locked; an overlay over a moving picture is proven. proof 2 (no count): w is x, as in PushFPS.
++// count: a quarter or more of the frame changed) and is lost with x when the pixel changes. While the picture stands
++// still (proof 0) a full proof (an overlay proven over the moving picture) is held and a part one dropped: it may have
++// grown in the frames before the count saw the picture stop. A still picture proves nothing (every pixel of it is
++// "still"), so a picture that starts to move has nothing locked from the time it stood still. proof 2 (no count): w is
++// x, as in PushFPS.
  Texture2D<float4> currentTex : register(t0);
  Texture2D<float4> previousTex : register(t1);
  RWTexture2D<float4> stateTex : register(u0);
@@ -1039,17 +1041,18 @@ index da4a9a3..1432ff6 100644
  };
  // A roughly perceptual value: sRGB and PQ are already encoded; scRGB is linear (1 = 80 nits).
  float3 perceptual(float3 v) { return outputMode == 1 ? sqrt(max(v, 0) / 2.5) : v; }
-@@ -21,6 +25,9 @@ static const float kRise = 0.06;
+@@ -21,6 +27,10 @@ static const float kRise = 0.06;
  static const float kStill = 0.02;   // largest channel change still counted as the same pixel
  static const float kFade = 0.97;    // held contrast fades about 3 % per frame
  static const float kPairStill = 2.0 / 255.0 + 1e-4;   // hudstill::kPairStill
 +// PushMPC: the proof grows faster than x, so over a picture that moves from the start it has caught up with x before
 +// x counts (0.80): the lock is then the same as without it
 +static const float kProofRise = 0.15;
++static const float kProven = 0.95;   // a full proof: where the compose's stillness weight reaches 1
  
  [numthreads(16, 16, 1)]
  void main(uint3 id : SV_DispatchThreadID) {
-@@ -37,8 +44,10 @@ void main(uint3 id : SV_DispatchThreadID) {
+@@ -37,8 +47,10 @@ void main(uint3 id : SV_DispatchThreadID) {
      const float l = luma(c);
      const float contrast = max(max(abs(l - luma(at(p + int2(1, 0)))), abs(l - luma(at(p - int2(1, 0))))),
                                 max(abs(l - luma(at(p + int2(0, 1)))), abs(l - luma(at(p - int2(0, 1))))));
@@ -1059,7 +1062,7 @@ index da4a9a3..1432ff6 100644
      s.x = change < kStill ? s.x + (1 - s.x) * kRise : 0;
      s.y = change < kStill ? max(contrast, s.y * kFade) : contrast;
 -    stateTex[id.xy] = float4(s, same, 0);
-+    const float w = proof == 2 ? s.x : change < kStill ? (proof == 1 ? was.w + (1 - was.w) * kProofRise : was.w) : 0;
++    const float w = proof == 2 ? s.x : change >= kStill ? 0 : proof == 1 ? was.w + (1 - was.w) * kProofRise : was.w >= kProven ? was.w : 0;
 +    stateTex[id.xy] = float4(s, same, w);
  }
 diff --git a/shaders/PushMpcHudCount.hlsl b/shaders/PushMpcHudCount.hlsl
@@ -5070,10 +5073,10 @@ index f0e52b5..56dd033 100644
                                 double intervalSeconds) {
      auto& p = *p_;
 diff --git a/tests/integration/PushGpuTests.cpp b/tests/integration/PushGpuTests.cpp
-index a20bc72..ae516d0 100644
+index a20bc72..cf3fdbf 100644
 --- a/tests/integration/PushGpuTests.cpp
 +++ b/tests/integration/PushGpuTests.cpp
-@@ -1259,6 +1259,219 @@ void testHudLock(Gpu& gpu) {
+@@ -1259,6 +1259,230 @@ void testHudLock(Gpu& gpu) {
      check(afterReset == 0, "hud lock: nothing is locked right after a reset");
      check(!gpu.debugErrors(), "hud lock: no D3D12 debug errors");
  }
@@ -5288,12 +5291,23 @@ index a20bc72..ae516d0 100644
 +    check(hudHeld >= kHud * 95 / 100, "hud onset: the HUD is held once the moving picture proves it (" + std::to_string(hudHeld) + "/" + std::to_string(kHud) + ")");
 +    check(backgroundWorst == 0, "hud onset: the moving picture around the HUD is never touched (" + std::to_string(backgroundWorst) + ")");
 +    check(compared == 21 && differ == 0, "hud onset: Auto, once on, composes exactly what On does (" + std::to_string(compared - differ) + "/" + std::to_string(compared) + " identical)");
++    // 3. Moving, a freeze of a second, moving again (no HUD): what stood still in the freeze is not locked when it moves.
++    for (int j = 0; j < 40; ++j) ran = ran && realFrame(3000 + 5 * j, false, j == 0);
++    for (int j = 0; j < 30; ++j) ran = ran && realFrame(3200, false, false);
++    worst = 0;
++    for (int j = 1; j <= 20; ++j) {
++        ran = ran && realFrame(3200 + 5 * j, false, false);
++        if (!generatedFrame(onLock, out)) { ran = false; break; }
++        worst = std::max(worst, touched(out, false));
++    }
++    check(ran, "hud onset: moving, a freeze, moving again");
++    check(worst == 0, "hud onset: after a freeze the moving picture is not touched (" + std::to_string(worst) + ")");
 +    check(!gpu.debugErrors(), "hud onset: no D3D12 debug errors");
 +}
  } // namespace
  
  // PushFlow: RGBA8 frames with a textured square on a soft gradient.
-@@ -2537,6 +2750,15 @@ int main() {
+@@ -2537,6 +2761,15 @@ int main() {
      Gpu gpu;
      if (!gpu.create()) { std::printf("FAIL no D3D12 device\n"); return 1; }
      std::printf("INFO adapter %s debug=%d\n", gpu.adapter.c_str(), gpu.debug ? 1 : 0);
