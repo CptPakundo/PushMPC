@@ -9,6 +9,7 @@
 #endif
 #include "backend.h"     // DecideUpscale
 #include "platform.h"    // the settings
+#include "hud_planes.h"  // pmvs::hudlock: HUD Lock's option values (the rule runs in the GPU engine)
 #include "pmc_rgb2yuv.h" // kSpv_pmc_rgb2yuv (shaders/rgb2yuv.comp)
 
 namespace pmc {
@@ -61,6 +62,8 @@ bool GpuPipeline::Open(Vk& vk, const GpuRequest& r, std::string& desc, std::stri
     const bool hybrid = s.motion == "hybrid" || s.motion == "auto" || s.motion.empty();
     c.blockMatcherOnly = s.motion != "nvof" && !hybrid;
     c.nvofHybrid = hybrid;
+    // HUD Lock inside the engine (every generated frame): --hud-lock, else the setting HudLock (Auto by default)
+    c.hudLock = r.hudLock >= 0 ? r.hudLock : pmvs::hudlock::Parse(pmvs::ReadSetting("HudLock"));
     m_eng = std::make_shared<pmvs::gpu::Engine>();
     if (!m_eng->Configure(c, ctx, err)) { err = "GPU engine: " + err; m_eng.reset(); return false; }
     m_outW = m_eng->OutWidth(); m_outH = m_eng->OutHeight();
@@ -80,6 +83,7 @@ bool GpuPipeline::Open(Vk& vk, const GpuRequest& r, std::string& desc, std::stri
                   r.w, r.h,
                   uc.kind != pmvs::GpuUpscaler::None ? ", upscaled " : "", uc.kind != pmvs::GpuUpscaler::None ? uc.why.c_str() : "");
     desc = b;
+    desc += "; " + m_eng->HudLine();
     return true;
 }
 

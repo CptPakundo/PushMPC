@@ -8,6 +8,8 @@
 //   motion      PushFPS's hierarchical block matching on the pyramid, both directions (me, mefinal), the scene-cut
 //               counts and the cut guard's measures (mad, fbcheck);
 //   generate    the planar YUV interpolation (interp), Subtitle Hold inside it;
+//   HUD Lock    pushmpc/include/pushmpc/hud_lock.h on the GPU (hudupdate, hudweight, hudcompose): each pair's real frame
+//               B learned against A, every generated frame composed from A where a still overlay is found (Config::hudLock);
 //   upscale     NIS 1.0.3 or FSR1 EASU + RCAS on luma, bicubic chroma (nis, easu, rcas, pack);
 //   readback    the shaders write the finished frame straight into a host-visible buffer (packed rows): the only
 //               copies are the upload and the copy out into VapourSynth's frame.
@@ -74,6 +76,24 @@ struct Config {
     int nvofPreset = 1, nvofInput = 0;
     bool nvofDense = true, nvofCost = true, nvofHybrid = false;
     float nvofMaxCost = 64.f;
+    // HUD Lock ("steady logos", pushmpc/include/pushmpc/hud_lock.h): pushmpc::hud::Mode 0 off (no passes, no memory),
+    // 1 on, 2 Auto (learns and counts always, composes while hud::AutoGate finds a still overlay over a moving picture).
+    // The source's range for the rule's 0..1 scale (limited unless hudFullRange). hudWaitCount (tests only): the count
+    // is waited for when it is summed, so it never lags more than the rule's one sample.
+    int hudLock = 2;
+    bool hudFullRange = false, hudWaitCount = false;
+};
+
+// HUD Lock's state (Engine::Hud): mode as Config::hudLock; state 0 off, 1 composing, 2 asked for but this build has
+// no HUD Lock shaders, 4 Auto counting without composing (pushcore's numbers); what the count found last (locked:
+// pixels with weight > 1/2, moving: pixels that changed in that pair) and the most locked; updates = real frames
+// learned, composed = generated frames composed, stale = generated frames whose pair was not the one learned last
+// (0 unless a caller generates out of order)
+struct HudStats {
+    int mode = 0;
+    bool available = false;
+    unsigned state = 0, locked = 0, moving = 0, maxLocked = 0;
+    uint64_t samples = 0, updates = 0, composed = 0, stale = 0;
 };
 
 struct PairStats {
@@ -229,6 +249,20 @@ public:
     // gpu_test: a pair's fields from / to the CPU reference's MotionField
     bool InjectFields(int pair, const veyra::portable::MotionField& f, const veyra::portable::MotionField& k, std::string& err);
     bool ReadFields(int pair, veyra::portable::MotionField& f, veyra::portable::MotionField& k, std::string& err);
+
+    // ---- HUD Lock (Config::hudLock) ----
+    // The rule learns each pair's newer real frame B against A once, in the order the pairs were estimated (a pair
+    // whose A is not the frame learned last starts over: the start, a seek, a gap); it learns pair P just before P's
+    // first generated frame (so a caller that estimates pairs ahead of their outputs composes each pair with its own
+    // state), or when a frame of P is released first. Every generated frame (Generate / GenerateWith, modes 0, 2, 3)
+    // is composed from A after its generation path (interp.comp or the Synthesizer) and before the upscaler. Real
+    // frames are never touched. RepairSlot's own pairs are not learned.
+    HudStats Hud() const;
+    bool SetHudLock(int mode, std::string& err);   // Config::hudLock after Configure (between streams; the rule starts over)
+    std::string HudLine() const;   // the open log line: "HUD Lock: auto" / "on" / "off" (and why it does not run)
+    void HudReset();               // a new stream (not a seek): the rule and the Auto gate start over (after CalibrateGpu)
+    // tests: the current weights (one float a pixel) and state (x, y, z, w half bits a pixel); waits for the GPU
+    bool HudRead(std::vector<float>& weights, std::vector<uint16_t>& state, std::string& err);
 
     struct Timing { double uploadMs = 0, meMs = 0, waitMs = 0; uint64_t uploads = 0, pairs = 0, outputs = 0; };
     const Timing& Times() const;

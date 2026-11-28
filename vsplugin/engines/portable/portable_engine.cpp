@@ -1,5 +1,6 @@
 // pushmpc.Enhance, backend "portable": see portable_engine.h.
 #include "portable_engine.h"
+#include "hud_planes.h"   // first: it sets how the rule (hud_lock.h) compiles
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -393,6 +394,11 @@ bool Engine::Configure(const Config& c, std::string& err)
     m_ms.finestLevel = c.quality <= 0 ? 2 : 1;   // as PushFPS's Engine
     Forget();
     m_stats = {};
+    m_hud.reset();   // a new stream: the lock and the Auto gate start over (a seek, Forget, keeps the gate)
+    if (c.hudLock != pushmpc::hud::kOff) {
+        m_hud = std::make_shared<hudlock::PlaneLock>();
+        m_hud->Configure(c.hudLock, unsigned(c.bits), !c.fullRange);
+    }
     return true;
 }
 
@@ -409,6 +415,7 @@ bool Engine::Push(const YuvView& v, bool contiguous, std::string& err)
     if (m_haveCur) std::swap(m_prev, m_cur);
     FillPicture(v, m_cur);
     m_stats.pushed++;
+    HudReal(!m_haveCur);   // HUD Lock learns from A -> B before any frame between them is made (no A: start over)
     if (!m_haveCur) { m_haveCur = true; m_havePair = false; return true; }
     const double t0 = NowMs();
     const MotionEstimator est(m_ms);
@@ -444,6 +451,7 @@ void Engine::Generate(float t, const YuvOut& out)
     const double t0 = NowMs();
     Picture tmp;
     InterpolatePlanes(m_prev, m_cur, m_fwd, m_bwd, t, (1 << m_cfg.bits) - 1, tmp, m_threads, {}, true);
+    HudCompose(tmp);   // the frame is final (a cut pair's too: the nearer real frame): the locked pixels from A
     Write(tmp, out);
     m_stats.generated++;
     const double ms = NowMs() - t0;
@@ -451,6 +459,39 @@ void Engine::Generate(float t, const YuvOut& out)
 }
 
 void Engine::Current(const YuvOut& out) const { Write(m_cur, out); }
+
+// HUD Lock: the rule on the engine's own 16-bit planes, rows split over the engine's threads (any split gives the same
+// state: the rule is per pixel)
+void Engine::HudReal(bool reset)
+{
+    if (!m_hud) return;
+    const int w = m_cur.p[0].w, h = m_cur.p[0].h, cw = m_cur.p[1].w;
+    const auto cur = hudlock::Packed(m_cur.p[0].px.data(), m_cur.p[1].px.data(), m_cur.p[2].px.data(), w, cw);
+    const auto prev = reset ? cur : hudlock::Packed(m_prev.p[0].px.data(), m_prev.p[1].px.data(), m_prev.p[2].px.data(), w, cw);
+    const int threads = m_threads;
+    m_hud->Real(cur, prev, w, h, reset, [threads](int rows, auto&& fn) { ParallelRows(rows, threads, fn); });
+}
+
+void Engine::HudCompose(Picture& gen)
+{
+    if (!m_hud || !m_hud->Composing()) return;
+    const int w = gen.p[0].w, cw = gen.p[1].w;
+    m_hud->Compose(hudlock::PackedOut(gen.p[0].px.data(), gen.p[1].px.data(), gen.p[2].px.data(), w, cw),
+                   hudlock::Packed(m_prev.p[0].px.data(), m_prev.p[1].px.data(), m_prev.p[2].px.data(), w, cw));
+}
+
+HudStats Engine::Hud() const
+{
+    HudStats h;
+    h.mode = m_cfg.hudLock == pushmpc::hud::kOn || m_cfg.hudLock == pushmpc::hud::kOff ? m_cfg.hudLock : int(pushmpc::hud::kAuto);
+    if (!m_hud) return h;
+    const auto& s = m_hud->Stat();
+    h.state = s.state; h.locked = s.locked; h.moving = s.moving; h.maxLocked = s.maxLocked;
+    h.updates = s.updates; h.composed = s.composed; h.updateMs = s.updateMs; h.composeMs = s.composeMs;
+    return h;
+}
+
+const pushmpc::hud::Lock* Engine::HudRule() const { return m_hud ? m_hud->Rule() : nullptr; }
 
 Calibration Calibrate(int width, int height, int bits, int threads, int quality)
 {

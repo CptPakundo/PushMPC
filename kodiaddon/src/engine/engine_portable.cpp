@@ -36,6 +36,8 @@ extern "C" pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t
     if (!e) { SetErr(err, errsize, "pm_engine: out of memory"); return nullptr; }
     pmvs::portable::Config c;
     c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits; c.threads = cfg->threads; c.quality = cfg->quality;
+    // HUD Lock in the CPU engine (portable::Config::hudLock: pushmpc::hud::Mode 0 off, 1 on, 2 Auto)
+    c.hudLock = cfg->hud_lock == PM_HUD_LOCK_ON ? 1 : cfg->hud_lock == PM_HUD_LOCK_OFF ? 0 : 2;
     std::string why;
     if (!e->eng.Configure(c, why)) { SetErr(err, errsize, why); delete e; return nullptr; }
     e->width = cfg->width; e->height = cfg->height; e->bits = cfg->bits;

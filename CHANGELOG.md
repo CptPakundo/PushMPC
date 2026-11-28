@@ -29,6 +29,11 @@ sets itself up for your graphics card and display.
 - HDR10, HDR10+ and HLG stay HDR, and in MPC-HC Dolby Vision (profiles 7 and 8) keeps its Dolby Vision data. On an
   SDR display, HDR video is converted to fit your screen.
 - Subtitle Hold keeps subtitles that are burned into the picture steady.
+- Steady logos (HUD Lock): channel logos, scoreboards, tickers and other graphics that stay put are taken from the
+  real frame in every smoothed frame, so they stay sharp and still while the picture behind them moves. Auto (the
+  default) steps in only while it finds such a graphic over a moving picture; on video without one, the picture is
+  exactly the same as with it off. In every player; not with Intel XeSS frame generation or Intel VPL frame
+  interpolation, which make their frames outside PushMPC.
 - Smooth motion for cartoons and anime drawn "on twos" or "on threes" (each drawing shown for two or three frames):
   the in-between frames are spread over the whole drawing instead of moving in one step and stopping in the next.
 - Interlaced video (TV recordings, many DVDs and broadcasts) gets smooth motion too. PushMPC sees the combing in the

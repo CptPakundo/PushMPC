@@ -19,6 +19,7 @@
 #include <tuple>
 #include <string>
 #include <vector>
+#include "hud_planes.h"   // HUD Lock (first: it sets how the rule compiles)
 #include "VapourSynth4.h"
 #include "backend.h"
 #include "platform.h"
@@ -192,8 +193,11 @@ const VSFrame* VS_CC PGetFrame(int n, int reason, void* inst, void** frameData, 
         d->lastLogged = d->produced;
         const auto& c = d->pipe.Count();
         const auto& st = d->be.engine.Stat();
-        Log(std::format("portable: {} frames out: {} submitted, {} generated, {} repeated, {} resets; {} scene cuts; motion {:.1f} ms, generated frame {:.1f} ms",
-            d->produced, c.submitted, c.generated, c.repeats, c.discontinuities, st.cuts, st.meMs, st.genMs));
+        const auto h = d->be.engine.Hud();
+        Log(std::format("portable: {} frames out: {} submitted, {} generated, {} repeated, {} resets; {} scene cuts; motion {:.1f} ms, generated frame {:.1f} ms; "
+            "HUD Lock {} state {} (locked {} max {}, moving {}; {} composed; {:.2f} ms a real frame)",
+            d->produced, c.submitted, c.generated, c.repeats, c.discontinuities, st.cuts, st.meMs, st.genMs,
+            hudlock::ModeName(h.mode), h.state, h.locked, h.maxLocked, h.moving, h.composed, h.updateMs));
     }
     return out;
 }
@@ -389,6 +393,9 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     c.regionRepair = gpu::RegionRepairWanted(s.dedup != 0);
     if (c.regionRepair) c.sourceSlots = 14;
     if (!d->be.engine.Configure(c, req, why)) { delete d; return false; }
+    // HUD Lock in the GPU engine (GpuBackend::hudLock, pushmpc::hud::Mode)
+    const int hudMode = hudlock::FromTri(s.hudLock);
+    const bool hudSet = hudlock::SetHudLock(d->be, hudMode);
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
     // Auto's budget: measured once per process, size and device (mpv reloads the script on every seek)
@@ -442,6 +449,7 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     d->be.grid = d->pipe.GridOf();
     d->api = a;
     BindGpu(d);
+    Log(std::format("HUD Lock: {}{}", hudlock::ModeName(hudMode), hudSet ? "" : " (this build's GPU engine has no HUD Lock: not applied)"));
     Log(std::format("portable: output YUV 4:2:0 {}-bit {}x{} at {}/{} fps (x{}); Dedup {} (lookahead {}), held-drawing repair {}, Subtitle Hold {}, cut guard on",
         bits, d->vi.width, d->vi.height, outFps.num, outFps.den, d->k, d->be.dedup ? "on" : "off", d->be.Lookahead(),
         d->be.repair.on ? "on" : c.regionRepair ? "off (this build has no repair shaders)" : "off", d->be.subtitleHold ? "on" : "off"));
@@ -475,6 +483,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     if (const std::string v = PArg(in, a, "dedup"); !v.empty()) { s.dedup = ParseTri(v, s.dedup); overrides += " dedup=" + v; }
     if (const std::string v = PArg(in, a, "subtitle_hold"); !v.empty()) { s.subtitleHold = ParseTri(v, s.subtitleHold); overrides += " subtitle_hold=" + v; }
     if (const std::string v = PArg(in, a, "motion"); !v.empty()) { s.motion = LowerAscii(v); overrides += " motion=" + v; }
+    if (const std::string v = PArg(in, a, "hud_lock"); !v.empty()) { s.hudLock = ParseTri(v, s.hudLock); overrides += " hud_lock=" + v; }
     Log("backend: " + why);
     if (!s.enable) {
         Log("portable: PushMPC is off (Enable = 0): the clip passes through");
@@ -521,6 +530,8 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     d->vi.numFrames = int(OutputFrames(vi->numFrames, d->k));
     std::string err;
     portable::Config c; c.width = w; c.height = h; c.bits = bits; c.threads = s.threads; c.quality = cpuQuality;
+    c.hudLock = hudlock::FromTri(s.hudLock);
+    c.fullRange = PArgI(in, a, "range", 1) == 0;   // the arguments' range (pushmpc.vpy passes mpv's): 0 full, 1 limited
     if (!d->be.engine.Configure(c, err)) { a->freeNode(node); delete d; return fail(err); }
     d->pipe.Init(d->k, vi->numFrames, SrcDur100ns(vi->fpsNum, vi->fpsDen));
     d->be.dedup = s.dedup != 0;          // held frames: lookahead 3 (twos, threes, fours), as the GPU route
@@ -529,6 +540,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     d->pipe.Reset();
     d->be.grid = d->pipe.GridOf();
     Bind(d);
+    Log(std::format("HUD Lock: {}", hudlock::ModeName(c.hudLock)));
     Log(std::format("portable: output YUV 4:2:0 {}-bit {}x{} at {}/{} fps (x{}), CPU engine; Dedup {} (lookahead {})", bits, w, h, outFps.num, outFps.den, d->k,
         d->be.dedup ? "on" : "off", d->be.Lookahead()));
     VSFilterDependency deps[] = { { node, rpGeneral } };

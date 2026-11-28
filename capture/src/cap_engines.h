@@ -23,6 +23,7 @@ struct EngineRequest {
     int bits = 8;                // the captured pictures: 8 (BT.709 SDR) or 10 (pq: BT.2020 PQ, an HDR capture)
     bool pq = false;
     bool hdrOut = false;         // the overlay shows HDR (HDR10): an engine may make HDR (nvl: RTX Video HDR)
+    int hudLock = -1;            // HUD Lock: pushmpc::hud::Mode (0 off, 1 on, 2 auto); -1 = the setting (HudLock, default Auto)
 };
 
 class HostEngine {

@@ -107,6 +107,9 @@ struct Settings {
     int threads = 0;
     int engine = 0;     // 0 Auto (GPU, else CPU), 1 CPU, 2 GPU
     bool hdr21Sdr = false;   // Kodi 21: frame generation for HDR files, tone-mapped to SDR (off: Kodi plays them as HDR)
+    int hudLock = 0;    // HUD Lock (steady logos), setting "hudlock": 0 Auto, 1 on, 2 off
+    int HudMode() const { return hudLock == 1 ? 1 : hudLock == 2 ? 0 : 2; }   // pushmpc::hud::Mode (0 off, 1 on, 2 Auto)
+    const char* HudName() const { return hudLock == 1 ? "on" : hudLock == 2 ? "off" : "auto"; }
     static Settings Read()
     {
         Settings s;
@@ -119,6 +122,7 @@ struct Settings {
         s.threads = kodi::addon::GetSettingInt("threads", 0);
         s.engine = kodi::addon::GetSettingInt("engine", 0);
         s.hdr21Sdr = kodi::addon::GetSettingBoolean("hdr21sdr", false);
+        s.hudLock = kodi::addon::GetSettingInt("hudlock", 0);
         return s;
     }
 };
@@ -922,6 +926,7 @@ private:
         m_engineCfg.srcFps = m_fps; m_engineCfg.displayHz = hz; m_engineCfg.smoother = m_settings.smoother;
         m_engineCfg.matrix = m_space != AVCOL_SPC_UNSPECIFIED ? int(m_space) : (p->height >= 600 ? 1 : 6);
         m_engineCfg.fullRange = p->color_range == AVCOL_RANGE_JPEG;
+        m_engineCfg.hudLock = m_settings.HudMode();
         m_engineCfg.hdr = IsHdrTransfer(m_trc) && !m_toneMap;
         DecideUpscale(st, m_engineCfg, upWhy);
         m_engineCfg.fullscreen = KodiFullscreen();
@@ -959,6 +964,7 @@ private:
         Log(ADDON_LOG_INFO, "video: %s %dx%d %d-bit %.3f fps, display %.2f Hz, screen %dx%d", avcodec_get_name(p->codec_id), p->width,
             p->height, bits, m_fps, hz, m_screenW, m_screenH);
         Log(ADDON_LOG_INFO, "engine: %s%s", m_engine ? m_engine->Describe().c_str() : "none", engWhy.empty() ? "" : (" [" + engWhy + "]").c_str());
+        Log(ADDON_LOG_INFO, "HUD Lock: %s", m_settings.HudName());
         Log(ADDON_LOG_INFO, "%s; output %dx%d", upWhy.c_str(), m_outW, m_outH);
         Log(ADDON_LOG_INFO, "multiplier: %s", why.c_str());
     }

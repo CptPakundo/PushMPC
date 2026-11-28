@@ -7,7 +7,7 @@ name: vlc-plugin
 on:
   push:
     branches: ['track/vlc', 'track/vlc-2', 'track/vlc-3', 'track/vlc-4', 'track/vlc-hwfmt', 'track/vlc-hwfix', 'track/vlcship']
-    paths: ['vlcplugin/**', 'vsplugin/engines/**', 'vsplugin/third_party/pushfps-portable/**', 'vsplugin/src/backend.h', '.github/workflows/vlc-plugin.yml', 'pushmpc/content-shim/**', 'pushmpc/include/pushmpc/content_detect.h', 'pushmpc/include/pushmpc/content_model.h', 'pushmpc/include/pushmpc/content_prompts.inc']
+    paths: ['vlcplugin/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', 'vsplugin/src/backend.h', '.github/workflows/vlc-plugin.yml', 'pushmpc/content-shim/**', 'pushmpc/include/pushmpc/content_detect.h', 'pushmpc/include/pushmpc/content_model.h', 'pushmpc/include/pushmpc/content_prompts.inc']
   # release.yml builds the release's VLC module through this workflow (artifacts plugin-win64, plugin-linux, clips)
   workflow_call:
     inputs:
@@ -321,6 +321,27 @@ jobs:
           bash vlcplugin/tests/run-module.sh
           grep -h "PushMPC 0" res/linux-gpu/gpu_x4.log | head -1
           grep -q "GPU engine (Vulkan)" res/linux-gpu/gpu_x4.log || { echo "::error::the GPU engine did not run"; exit 1; }
+      # HUD Lock's option (pushmpc-hud-lock auto / on / off, default auto) reaches the engine that runs: its open line in
+      # VLC's log ("PushMPC: HUD Lock: on"; the GPU engine adds "(not running: ...)" while this build has no HUD Lock SPIR-V)
+      - name: HUD Lock option (pushmpc-hud-lock) on the GPU engine (lavapipe) and the CPU engine
+        run: |
+          set -u
+          export VLC_PLUGIN_PATH=~/.local/share/pushmpc/vlc PUSHMPC_VK_ALLOW_CPU=1
+          o=res/linux-hud; mkdir -p "$o"; rc=0
+          hud() {   # name, the wanted mode, VLC options
+            local name=$1 want=$2; shift 2
+            timeout 120 vlc -I dummy --no-audio --play-and-exit --no-video-title-show --no-osd --file-logging --logfile="$o/$name.log" --log-verbose=2 \
+              --vout=pushdump --pushdump-file="$o/$name.csv" --avcodec-hw=none --video-filter=postproc:pushmpc_out --pushmpc-smoother=2 "$@" \
+              art/clips/clip.mkv > "$o/$name.stdout" 2>&1
+            local line; line=$(grep -h "PushMPC: HUD Lock:" "$o/$name.log" | head -1 | sed 's/^.*PushMPC: //')
+            echo "$name: ${line:-no HUD Lock line}; engine: $(grep -hoE 'PushMPC [0-9][^;]*' "$o/$name.log" | head -1)"
+            grep -q "PushMPC: HUD Lock: $want" "$o/$name.log" || { echo "::error::VLC $name: no 'HUD Lock: $want' line"; rc=1; }
+          }
+          hud gpu-on on --pushmpc-engine=3 --pushmpc-hud-lock=on
+          hud gpu-off off --pushmpc-engine=3 --pushmpc-hud-lock=off
+          hud gpu-default auto --pushmpc-engine=3
+          hud cpu-on on --pushmpc-engine=1 --pushmpc-hud-lock=on
+          exit $rc
       - name: Installer round trip (native target; then a run with no arguments, from its vlcrc; then uninstall)
         run: |
           set -eu

@@ -5,7 +5,9 @@
 //  - Auto: the multiplier, VFG quality and VSR level against the Windows rules' known results (RTX 5090: 5x at 240 Hz),
 //    the GPU classes, the RTX 30 gate, RTX Video HDR;
 //  - the SM89 -> SM86 fatbin retarget on synthetic fatbins (accepted, rewritten, rejected);
-//  - SHA-256 (FIPS 180-4 vectors); the settings words.
+//  - SHA-256 (FIPS 180-4 vectors); the settings words;
+//  - HUD Lock: the CUDA kernels' thread bodies (nvl_hudlock.h) run on the CPU against the rule (hud::Lock,
+//    hud::AutoGate) on its golden sequence and the shared scenes, 8-bit and RGB10A2; the golden hash on this compiler.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -18,7 +20,10 @@
 #include "nvl_cutguard.h"
 #include "nvl_fatbin.h"
 #include "nvl_settings.h"
+#include "nvl_hudlock.h"
 #include "nvl_sha256.h"
+#include "pushmpc/hud_lock_golden.h"   // nvl.cmake: pushmpc/include on the include path
+#include "pushmpc/hud_scene.h"
 #include "backend.h"
 
 using namespace pmvs::nvl;
@@ -260,6 +265,225 @@ static void TestSettings()
     CHECK(d.targetScreen && !d.hdrPeakSet && !s.targetScreen && s.hdrPeakSet, "Screen target and the peak: the display decides unless set");
 }
 
+
+// ---- HUD Lock (nvl_hudlock.h) ----------------------------------------------------------------------------------------
+// The engine's HUD Lock path with the kernels' own thread bodies run over every pixel on the CPU (what the GPU runs,
+// one thread per pixel), against the rule (hud::Lock, hud::AutoGate): state, weights, counts, proof, the Auto gate and
+// the composed frames, on packed frames with a row pitch wider than the picture.
+namespace hudt {
+namespace hd = pushmpc::hud;
+struct Port {
+    int w = 0, h = 0; bool ten = false;
+    HudCadence cad; hd::AutoGate gate;
+    std::vector<HudCell> state; std::vector<float> weight;
+    unsigned host[2] = { 0, 0 };   // the pinned readback of the count (the GPU has always written it here)
+    explicit Port(int mode = hd::kAuto) : gate(mode) {}
+    // HudGpu::Update with every frame's weights built
+    void Update(const uint32_t* cur, const uint32_t* prev, unsigned pitch, int W, int H, bool tenBit, bool reset)
+    {
+        if (W != w || H != h) { w = W; h = H; state.assign(size_t(w) * h, HudCell{ 0, 0 }); weight.assign(size_t(w) * h, 0.f); }
+        ten = tenBit;
+        const unsigned proof = cad.Begin(w, h, reset, [&](unsigned& l, unsigned& m) { l = host[0]; m = host[1]; });
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) HudUpdateThread(x, y, cur, pitch, prev, pitch, ten, w, h, reset, proof, state.data());
+        const bool counted = cad.CountNow(reset);
+        cad.End(counted);
+        gate.Poll(cad);
+        unsigned count[2] = { 0, 0 };
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+            bool l = false, m = false;
+            HudWeightThread(x, y, state.data(), w, h, 0, weight.data(), l, m);
+            count[0] += l ? 1u : 0u; count[1] += m ? 1u : 0u;
+        }
+        if (counted) { host[0] = count[0]; host[1] = count[1]; }
+    }
+    void Compose(uint32_t* dst, const uint32_t* src, const uint32_t* held, unsigned pitch) const
+    {
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) HudComposeThread(x, y, dst, pitch, src, pitch, held, pitch, weight.data(), w, ten);
+    }
+};
+// RGBA8 bytes -> packed words with a wider pitch (padding words that must never be read back)
+inline void Pack8(const std::vector<uint8_t>& rgba, int w, int h, unsigned pitchWords, std::vector<uint32_t>& out)
+{
+    out.assign(size_t(pitchWords) * h, 0xA5A5A5A5u);
+    for (int y = 0; y < h; ++y) std::memcpy(&out[size_t(y) * pitchWords], &rgba[size_t(y) * w * 4], size_t(w) * 4);
+}
+// the rule's view of RGB10A2 words (Rgba8View's arithmetic at / 1023)
+struct Rgb10View {
+    const uint32_t* data = nullptr; size_t pitchWords = 0;
+    void channels(int x, int y, float c[3]) const { const uint32_t v = data[size_t(y) * pitchWords + x]; c[0] = float(v & 1023u) / 1023.f; c[1] = float((v >> 10) & 1023u) / 1023.f; c[2] = float((v >> 20) & 1023u) / 1023.f; }
+    float luma(int x, int y) const { float c[3]; channels(x, y, c); return c[0] * 0.2126f + c[1] * 0.7152f + c[2] * 0.0722f; }
+};
+inline uint64_t BitsDiff(float a, float b) { uint32_t x, y; std::memcpy(&x, &a, 4); std::memcpy(&y, &b, 4); return x != y ? 1u : 0u; }
+}
+
+static void TestHudLock()
+{
+    namespace hd = pushmpc::hud;
+    namespace gd = pushmpc::hud::golden;
+    using namespace hudt;
+    // (1) the rule on this compiler / CPU
+    const uint64_t golden = gd::Hash();
+    CHECK(golden == 0x2906f4d1c4ed5706ull, "HUD Lock golden hash 0x%016llx (want 0x2906f4d1c4ed5706)", (unsigned long long)golden);
+    // the state's half packing: exact both ways for every finite half, and RoundHalf keeps every half
+    unsigned packBad = 0;
+    for (uint32_t hb = 0; hb < 0x10000u; ++hb) {
+        if ((hb & 0x7C00u) == 0x7C00u) continue;
+        const float f = HudHalfFloat(hb);
+        packBad += HudHalfBits(f) != hb || BitsDiff(hd::RoundHalf(f), f) ? 1u : 0u;
+    }
+    CHECK(packBad == 0, "half packing: %u of 63488 halves not exact", packBad);
+
+    // (2) the kernels' bodies on the golden sequence (8-bit, pitch of w + 5 words) against hud::Lock, frame by frame
+    {
+        Port port(hd::kAuto);
+        hd::AutoGate ref(hd::kAuto);
+        const auto script = gd::Script();
+        const unsigned pw = unsigned(gd::kW) + 5;
+        std::vector<uint32_t> cur, prev, gen, gen2;
+        std::vector<uint8_t> genIn;
+        uint64_t hash = 1469598103934665603ull, stateBad = 0, weightBad = 0, byteBad = 0, countBad = 0, gateBad = 0, padBad = 0, frames = 0, locked = 0;
+        gd::Run([&](int k, const hd::Lock& lock, const std::vector<uint8_t>& composed, const std::vector<uint8_t>& held) {
+            const gd::Step& st = script[size_t(k)];
+            std::vector<uint8_t> pic; gd::Picture(st.shift, st.hud, st.drift, pic);
+            Pack8(pic, gd::kW, gd::kH, pw, cur); Pack8(held, gd::kW, gd::kH, pw, prev);
+            port.Update(cur.data(), prev.data(), pw * 4, gd::kW, gd::kH, false, st.reset);
+            ref.Poll(lock);
+            std::vector<float> lw(size_t(gd::kW) * gd::kH, 0.f);
+            for (const auto& e : lock.Weights()) lw[e.index] = e.weight;
+            for (int y = 0; y < gd::kH; ++y) for (int x = 0; x < gd::kW; ++x) {
+                const size_t i = size_t(y) * gd::kW + x;
+                const hd::State s = HudUnpack(port.state[i]), r = lock.StateAt(x, y);
+                stateBad += BitsDiff(s.x, r.x) | BitsDiff(s.y, r.y) | BitsDiff(s.w, r.w);
+                weightBad += BitsDiff(port.weight[i], lw[i]);
+                locked += port.weight[i] > 0.5f ? 1u : 0u;
+                gd::Fnv(hash, &s.x, 4); gd::Fnv(hash, &s.y, 4); gd::Fnv(hash, &s.w, 4);
+            }
+            countBad += port.cad.LockedPixels() != lock.LockedPixels() || port.cad.MovingPixels() != lock.MovingPixels() || port.cad.ProofMode() != lock.ProofMode() ? 1u : 0u;
+            gateBad += port.gate.State() != ref.State() ? 1u : 0u;
+            const uint32_t counts[3] = { port.cad.LockedPixels(), port.cad.MovingPixels(), port.cad.ProofMode() };
+            gd::Fnv(hash, counts, sizeof counts);
+            // compose in place on the generated frame (as after VFG / the warp)
+            gd::Generated(k, genIn);
+            Pack8(genIn, gd::kW, gd::kH, pw, gen);
+            port.Compose(gen.data(), gen.data(), prev.data(), pw * 4);
+            std::vector<uint8_t> out(size_t(gd::kW) * gd::kH * 4);
+            for (int y = 0; y < gd::kH; ++y) {
+                std::memcpy(&out[size_t(y) * gd::kW * 4], &gen[size_t(y) * pw], size_t(gd::kW) * 4);
+                for (unsigned x = unsigned(gd::kW); x < pw; ++x) padBad += gen[size_t(y) * pw + x] != 0xA5A5A5A5u ? 1u : 0u;
+            }
+            for (size_t i = 0; i < out.size(); ++i) byteBad += out[i] != composed[i] ? 1u : 0u;
+            gd::Fnv(hash, out.data(), out.size());
+            // the cut guard's soft hold: B (cur) stands in for the generated frame, composed from A into the output
+            gen2.assign(gen.size(), 0u);
+            port.Compose(gen2.data(), cur.data(), prev.data(), pw * 4);
+            for (int y = 0; y < gd::kH; ++y) for (int x = 0; x < gd::kW; ++x) {
+                const size_t i = size_t(y) * pw + x;
+                byteBad += gen2[i] != HudComposeWord(cur[i], prev[i], port.weight[size_t(y) * gd::kW + x], false) ? 1u : 0u;
+            }
+            ++frames;
+        });
+        CHECK(stateBad == 0 && weightBad == 0 && byteBad == 0 && countBad == 0 && gateBad == 0 && padBad == 0,
+              "kernel bodies vs hud::Lock (golden): state %llu, weight %llu, bytes %llu, count %llu, gate %llu, padding %llu mismatches",
+              (unsigned long long)stateBad, (unsigned long long)weightBad, (unsigned long long)byteBad, (unsigned long long)countBad, (unsigned long long)gateBad, (unsigned long long)padBad);
+        CHECK(hash == golden, "kernel bodies' golden hash 0x%016llx (rule 0x%016llx)", (unsigned long long)hash, (unsigned long long)golden);
+        CHECK(locked > 0, "the golden sequence locks something (%llu pixel-frames)", (unsigned long long)locked);
+        std::printf("HUD Lock (nvl kernel bodies): %llu golden frames: state %llu, weight %llu, composed byte %llu, count/proof %llu, gate %llu mismatches; hash 0x%016llx (rule 0x%016llx)\n",
+                    (unsigned long long)frames, (unsigned long long)stateBad, (unsigned long long)weightBad, (unsigned long long)byteBad, (unsigned long long)countBad,
+                    (unsigned long long)gateBad, (unsigned long long)hash, (unsigned long long)golden);
+    }
+
+    // (3) the shared scenes (448 x 256, a pan): logo opens the Auto gate, null keeps it closed; 8-bit and RGB10A2
+    for (const char* name : { "logo", "null" })
+        for (int ten = 0; ten <= 1; ++ten) {
+            hd::scene::HudScene sc; sc.set(name); sc.W = 448; sc.H = 256;
+            const int w = int(sc.W), h = int(sc.H);
+            const unsigned pw = unsigned(w) + 3;
+            hd::Lock lock(0); hd::AutoGate ref(hd::kAuto); Port port(hd::kAuto);
+            std::vector<uint8_t> rgb, rgba(size_t(w) * h * 4), prevRgba;
+            std::vector<uint32_t> cur(size_t(pw) * h, 0xA5A5A5A5u), prev;
+            uint64_t stateBad = 0, weightBad = 0, byteBad = 0, countBad = 0, gateBad = 0;
+            bool opened = false;
+            for (int f = 0; f < 150; ++f) {
+                sc.rgb(double(f), rgb);
+                for (size_t i = 0; i < size_t(w) * h; ++i) {
+                    const uint32_t r = rgb[i * 3], g = rgb[i * 3 + 1], b = rgb[i * 3 + 2];
+                    rgba[i * 4] = uint8_t(r); rgba[i * 4 + 1] = uint8_t(g); rgba[i * 4 + 2] = uint8_t(b); rgba[i * 4 + 3] = 255;
+                    // RGB10A2: the 8-bit value with two low bits from a hash (a 10-bit picture, not a scaled 8-bit one)
+                    const uint32_t lo = uint32_t(hd::scene::HudScene::hash(uint32_t(i), 7u, 0u)) & 3u;
+                    const size_t q = (i / size_t(w)) * pw + i % size_t(w);
+                    if (ten) cur[q] = (r * 4 + lo) | ((g * 4 + (lo ^ 1)) << 10) | ((b * 4 + (lo ^ 2)) << 20) | 0xC0000000u;
+                    else cur[q] = r | (g << 8) | (b << 16) | 0xFF000000u;
+                }
+                if (prev.empty()) { prev = cur; prevRgba = rgba; }
+                const bool reset = f == 0;
+                if (ten) lock.Update(Rgb10View{ cur.data(), pw }, Rgb10View{ prev.data(), pw }, w, h, reset);
+                else lock.Update(hd::Rgba8View{ rgba.data(), size_t(w) * 4 }, hd::Rgba8View{ prevRgba.data(), size_t(w) * 4 }, w, h, reset);
+                ref.Poll(lock);
+                port.Update(cur.data(), prev.data(), pw * 4, w, h, ten != 0, reset);
+                for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+                    const hd::State s = HudUnpack(port.state[size_t(y) * w + x]), r = lock.StateAt(x, y);
+                    stateBad += BitsDiff(s.x, r.x) | BitsDiff(s.y, r.y) | BitsDiff(s.w, r.w);
+                    weightBad += BitsDiff(port.weight[size_t(y) * w + x], lock.WeightAt(x, y));
+                }
+                countBad += port.cad.LockedPixels() != lock.LockedPixels() || port.cad.MovingPixels() != lock.MovingPixels() || port.cad.ProofMode() != lock.ProofMode() ? 1u : 0u;
+                gateBad += port.gate.State() != ref.State() ? 1u : 0u;
+                opened = opened || ref.Composing();
+                if (!ten) {   // compose: the rule's ComposeRgba8 on a pattern frame against the compose body
+                    std::vector<uint8_t> g8(size_t(w) * h * 4);
+                    for (size_t i = 0; i < g8.size(); ++i) g8[i] = uint8_t((uint32_t(i) * 2654435761u + uint32_t(f) * 40503u) >> 13);
+                    std::vector<uint32_t> gp; Pack8(g8, w, h, pw, gp);
+                    lock.ComposeRgba8(g8.data(), size_t(w) * 4, prevRgba.data(), size_t(w) * 4);
+                    port.Compose(gp.data(), gp.data(), prev.data(), pw * 4);
+                    for (int y = 0; y < h; ++y) byteBad += std::memcmp(&gp[size_t(y) * pw], &g8[size_t(y) * w * 4], size_t(w) * 4) ? 1u : 0u;
+                }
+                prev = cur; prevRgba = rgba;
+            }
+            const bool wantOpen = std::strcmp(name, "logo") == 0;
+            CHECK(stateBad == 0 && weightBad == 0 && byteBad == 0 && countBad == 0 && gateBad == 0,
+                  "scene %s %s: state %llu, weight %llu, composed rows %llu, count %llu, gate %llu mismatches", name, ten ? "RGB10A2" : "RGBA8",
+                  (unsigned long long)stateBad, (unsigned long long)weightBad, (unsigned long long)byteBad, (unsigned long long)countBad, (unsigned long long)gateBad);
+            CHECK(opened == wantOpen, "scene %s %s: the Auto gate %s (want %s)", name, ten ? "RGB10A2" : "RGBA8", opened ? "opened" : "stayed closed", wantOpen ? "open" : "closed");
+            std::printf("HUD Lock (nvl kernel bodies): scene %s %s 448x256, 150 frames: state %llu, weight %llu, composed rows %llu, count %llu, gate %llu mismatches; Auto %s; last count %u locked, %u moving\n",
+                        name, ten ? "RGB10A2" : "RGBA8", (unsigned long long)stateBad, (unsigned long long)weightBad, (unsigned long long)byteBad, (unsigned long long)countBad,
+                        (unsigned long long)gateBad, opened ? "composing" : "counting only", port.cad.LockedPixels(), port.cad.MovingPixels());
+        }
+
+    // (4) compose identities on both packings: weight 0 keeps the generated word, 1 takes A's colour (alpha kept), and
+    // lerp(A, A) is A for every code (the cut guard's hold of A needs no compose)
+    unsigned idBad = 0;
+    const float ws[] = { 0.f, 1e-7f, 0.25f, 0.5f, 0.999f, 1.f };
+    for (int ten = 0; ten <= 1; ++ten) {
+        const uint32_t top = ten ? 1023u : 255u, sh = ten ? 10u : 8u, alpha = ten ? 0x80000000u : 0x7F000000u;
+        for (uint32_t v = 0; v <= top; ++v) {
+            const uint32_t a = v | ((top - v) << sh) | ((v / 2) << (2 * sh)) | alpha;
+            const uint32_t g = (top - v) | (v << sh) | ((v / 3) << (2 * sh)) | (ten ? 0x40000000u : 0x11000000u);
+            for (float wt : ws) idBad += HudComposeWord(a, a, wt, ten != 0) != a ? 1u : 0u;
+            idBad += HudComposeWord(g, a, 0.f, ten != 0) != g ? 1u : 0u;
+            idBad += HudComposeWord(g, a, 1.f, ten != 0) != ((a & ~(ten ? 0xC0000000u : 0xFF000000u)) | (g & (ten ? 0xC0000000u : 0xFF000000u))) ? 1u : 0u;
+        }
+    }
+    CHECK(idBad == 0, "compose identities: %u failures", idBad);
+
+    // (5) the setting: HudLock / hud_lock words, the default Auto, the plan carries it only with frame generation
+    auto get = [](const char* n) -> std::string { return std::string(n) == "HudLock" ? " Off " : ""; };
+    Settings s = LoadSettings(get);
+    CHECK(s.hudLock == hd::kOff, "HudLock=Off from the ini (%d)", s.hudLock);
+    CHECK(LoadSettings([](const char*) { return std::string(); }).hudLock == hd::kAuto, "HUD Lock defaults to Auto");
+    CHECK(LoadSettings([](const char* n) { return std::string(std::string(n) == "HudLock" ? "-1" : ""); }).hudLock == hd::kAuto && LoadSettings([](const char* n) { return std::string(std::string(n) == "HudLock" ? "1" : ""); }).hudLock == hd::kOn,
+          "the registry's -1 / 1");
+    ApplyArg(s, "hud_lock", "on"); const int on = s.hudLock;
+    ApplyArg(s, "hud_lock", "AUTO"); const int au = s.hudLock;
+    ApplyArg(s, "hud_lock", "bogus");
+    CHECK(on == hd::kOn && au == hd::kAuto && s.hudLock == hd::kAuto, "hud_lock argument: on %d, auto %d, a bad word keeps %d", on, au, s.hudLock);
+    Caps c; c.gpu = GpuClass::Rtx50; c.vsr = c.hdr = c.vfg = true;
+    Source src; src.w = 1920; src.h = 1080; src.fps = 24000.0 / 1001;
+    Display d; d.refreshHz = 240;
+    Settings sa; Plan p = Decide(sa, src, d, c, Costs{});
+    Settings sf = sa; sf.smoother = 1; Plan pf = Decide(sf, src, d, c, Costs{});
+    CHECK(p.k >= 2 && p.hudLock == hd::kAuto && pf.k == 1 && pf.hudLock == hd::kOff, "plan: HUD Lock %d at x%d, %d without frame generation", p.hudLock, p.k, pf.hudLock);
+    CHECK(std::strcmp(HudModeName(hd::kAuto), "auto") == 0 && std::strcmp(HudModeName(hd::kOn), "on") == 0 && std::strcmp(HudModeName(hd::kOff), "off") == 0, "mode names");
+}
+
 // the optical-flow tier, the guard's flow, the interpolator choice without VFG, the flow arithmetic
 static void TestFlowTier()
 {
@@ -314,6 +538,7 @@ int main()
     TestSha();
     TestSettings();
     TestFlowTier();
+    TestHudLock();
     std::printf("nvl_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

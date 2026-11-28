@@ -1,15 +1,17 @@
 # The Linux NVIDIA backend (engines/nvidia-linux), included by vsplugin/CMakeLists.txt:
-#   nvl_test           every OS: colour conversions, cut guard, Auto, fatbin retarget, SHA-256, settings (pure C++)
+#   nvl_test           every OS: colour conversions, cut guard, Auto, fatbin retarget, SHA-256, settings, HUD Lock
+#                      (the kernels' bodies against the rule on the CPU; pure C++)
 #   nvl_got_test       Linux: the GOT hooks of the RTX 30 compatibility on a demo library pair (no GPU)
 #   pmvs_nvl           Linux, PMVS_NVIDIA_LINUX: the CUDA engine (libcuda and the Video Effects runtime loaded at run
 #                      time; only nvcc is needed at build time, for the kernels' fatbin)
 #   pushmpc-nvvfx-selftest   the RTX 30 VFG gate and smoke test (next to the plugin)
 #   nvl_struct_test    Linux: the pinned runtime's libraries loaded against a stub libcuda (CI, no GPU)
 set(NVL "${CMAKE_SOURCE_DIR}/engines/nvidia-linux")
+set(NVL_PUSHMPC_INCLUDE "${CMAKE_CURRENT_LIST_DIR}/../../../pushmpc/include")   # the HUD Lock rule (pushmpc/hud_lock.h) and its golden sequence
 
 add_executable(nvl_test tests/nvl_test.cpp)
 set_target_properties(nvl_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
-target_include_directories(nvl_test PRIVATE "${NVL}" src)
+target_include_directories(nvl_test PRIVATE "${NVL}" src "${NVL_PUSHMPC_INCLUDE}")
 add_test(NAME nvl_test COMMAND nvl_test)
 
 set(PMVS_NVIDIA_LINUX_DEFAULT OFF)
@@ -61,6 +63,8 @@ if(PMVS_NVIDIA_VFX)
   # SASS for Turing, Ampere, Ada, Blackwell (consumer); PTX 7.5 (JIT on anything else: Hopper, Blackwell data centre) and 12.0
   set(PMVS_CUDA_GENCODE "-gencode;arch=compute_75,code=sm_75;-gencode;arch=compute_86,code=sm_86;-gencode;arch=compute_89,code=sm_89;-gencode;arch=compute_120,code=sm_120;-gencode;arch=compute_75,code=compute_75;-gencode;arch=compute_120,code=compute_120"
       CACHE STRING "nvcc -gencode list for the kernels' fatbin")
+  # the kernels' headers (nvl_kernels.cu holds a copy of the HUD Lock kernels; the rule is pushmpc/include/pushmpc/hud_lock.h)
+  set(NVL_KERNEL_DEPS "${NVL}/nvl_colour.h" "${NVL}/nvl_hudlock.h" "${NVL}/nvl_hudlock_kernels.cuh" "${NVL_PUSHMPC_INCLUDE}/pushmpc/hud_lock.h")
   set(NVL_FATBIN_CPP "${CMAKE_BINARY_DIR}/nvl_kernels_fatbin.cpp")
   if(PMVS_NVL_FATBIN)
     set(NVL_FATBIN "${PMVS_NVL_FATBIN}")
@@ -68,11 +72,37 @@ if(PMVS_NVIDIA_VFX)
     set(NVL_FATBIN "${CMAKE_BINARY_DIR}/nvl_kernels.fatbin")
     add_custom_command(OUTPUT "${NVL_FATBIN}"
       COMMAND "${PMVS_NVCC}" -fatbin -O3 -std=c++17 -I "${NVL}" ${PMVS_CUDA_GENCODE} -o "${NVL_FATBIN}" "${NVL}/nvl_kernels.cu"
-      DEPENDS "${NVL}/nvl_kernels.cu" "${NVL}/nvl_colour.h" VERBATIM COMMAND_EXPAND_LISTS)
+      DEPENDS "${NVL}/nvl_kernels.cu" ${NVL_KERNEL_DEPS} VERBATIM COMMAND_EXPAND_LISTS)
   endif()
   add_custom_command(OUTPUT "${NVL_FATBIN_CPP}"
     COMMAND "${CMAKE_COMMAND}" -DIN=${NVL_FATBIN} -DOUT=${NVL_FATBIN_CPP} -P "${NVL}/bin2cpp.cmake"
     DEPENDS "${NVL_FATBIN}" "${NVL}/bin2cpp.cmake" VERBATIM)
+
+  # HUD Lock's kernels built with --fmad=false: no multiply-add contraction, the rule's arithmetic bit for bit (the
+  # engine loads this module when it is linked in, else it takes the copy in nvl_kernels.fatbin). PMVS_NVL_HUD_FATBIN
+  # takes a prebuilt one; with PMVS_NVL_FATBIN it is looked for beside that file.
+  set(PMVS_NVL_HUD_FATBIN "" CACHE FILEPATH "a prebuilt nvl_hudlock.fatbin (instead of nvcc)")
+  set(NVL_HUD_FATBIN "")
+  if(PMVS_NVL_HUD_FATBIN)
+    set(NVL_HUD_FATBIN "${PMVS_NVL_HUD_FATBIN}")
+  elseif(PMVS_NVL_FATBIN)
+    get_filename_component(_nvl_fb_dir "${PMVS_NVL_FATBIN}" DIRECTORY)
+    if(EXISTS "${_nvl_fb_dir}/nvl_hudlock.fatbin")
+      set(NVL_HUD_FATBIN "${_nvl_fb_dir}/nvl_hudlock.fatbin")
+    endif()
+  elseif(PMVS_NVCC)
+    set(NVL_HUD_FATBIN "${CMAKE_BINARY_DIR}/nvl_hudlock.fatbin")
+    add_custom_command(OUTPUT "${NVL_HUD_FATBIN}"
+      COMMAND "${PMVS_NVCC}" -fatbin -O3 -std=c++17 --fmad=false -I "${NVL}" ${PMVS_CUDA_GENCODE} -o "${NVL_HUD_FATBIN}" "${NVL}/nvl_hudlock.cu"
+      DEPENDS "${NVL}/nvl_hudlock.cu" ${NVL_KERNEL_DEPS} VERBATIM COMMAND_EXPAND_LISTS)
+  endif()
+  set(NVL_HUD_SOURCES "")
+  if(NVL_HUD_FATBIN)
+    add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/nvl_hudlock_fatbin.cpp"
+      COMMAND "${CMAKE_COMMAND}" -DIN=${NVL_HUD_FATBIN} -DOUT=${CMAKE_BINARY_DIR}/nvl_hudlock_fatbin.cpp -DNAME=nvl_hudlock_fatbin -P "${NVL}/bin2cpp.cmake"
+      DEPENDS "${NVL_HUD_FATBIN}" "${NVL}/bin2cpp.cmake" VERBATIM)
+    set(NVL_HUD_SOURCES "${CMAKE_BINARY_DIR}/nvl_hudlock_fatbin.cpp")
+  endif()
 
   # The GPU cut guard: Windows' HLSL (shaders/, PushFPS 4.5.3 + PushMPC's patch) through Slang to CUDA, then nvcc.
   # slangc at build time only (CI pins it: scripts/slang-pin.json); PMVS_NVL_GUARD_DIR takes the two prebuilt fatbins
@@ -109,14 +139,21 @@ if(PMVS_NVIDIA_VFX)
   list(LENGTH NVL_GUARD_SOURCES nvl_guard_n)
 
   add_library(pmvs_nvl STATIC "${NVL}/nvl_loader.cpp" "${NVL}/nvl_engine.cpp" "${NVL}/nvl_ampere.cpp" "${NVL}/nvl_selftest.cpp" "${NVL}/nvl_gpuguard.cpp" "${NVL}/nvl_nvof.cpp"
-                              "${NVL_FATBIN_CPP}" ${NVL_GUARD_SOURCES})
+                              "${NVL_FATBIN_CPP}" ${NVL_GUARD_SOURCES} ${NVL_HUD_SOURCES})
   if(nvl_guard_n EQUAL 2)
     target_compile_definitions(pmvs_nvl PRIVATE PMVS_NVL_GPU_GUARD)
     message(STATUS "nvidia: GPU cut guard from the HLSL (Slang)")
   else()
     message(STATUS "nvidia: no slangc / prebuilt guard: the CPU cut guard only")
   endif()
+  if(NVL_HUD_SOURCES)
+    target_compile_definitions(pmvs_nvl PRIVATE PMVS_NVL_HUD_EXACT)
+    message(STATUS "nvidia: HUD Lock kernels without contraction (nvl_hudlock.fatbin: ${NVL_HUD_FATBIN})")
+  else()
+    message(STATUS "nvidia: no nvl_hudlock.fatbin: HUD Lock takes nvl_kernels.fatbin's copy of its kernels")
+  endif()
   target_include_directories(pmvs_nvl PUBLIC "${NVL}" src)
+  target_include_directories(pmvs_nvl PRIVATE "${NVL_PUSHMPC_INCLUDE}")   # HudSelfTestRun: the rule's golden sequence
   target_link_libraries(pmvs_nvl PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
   set_target_properties(pmvs_nvl PROPERTIES CXX_VISIBILITY_PRESET hidden)
 

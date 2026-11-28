@@ -321,6 +321,7 @@ void CheckColour(MInst* d, const VSAPI* a, VSFrameContext* fc, int64_t s)
     Log(std::format("ml: the first frame's colour (matrix {}, {} range) differs from the one assumed (matrix {}, {} range): PushFlow made again with it",
                     matrix, range ? "full" : "limited", d->colMatrix, d->colRange ? "full" : "limited"));
     d->mlOpts = o; d->colMatrix = matrix; d->colRange = range;
+    d->be.fullRange = range != 0;   // HUD Lock's scale follows
 }
 
 const VSFrame* VS_CC MGetFrame(int n, int reason, void* inst, void** frameData, VSFrameContext* fc, VSCore* core, const VSAPI* a)
@@ -601,6 +602,11 @@ void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     d->mlOpts = o; d->colMatrix = matrix; d->colRange = range; d->bits = bits;
     d->be.bits = bits;
     d->be.flowOnce = flowOnce;
+    // HUD Lock: the setting (HudLock), then the argument
+    int hudTri = ParseTri(ReadSetting("HudLock"), -1);
+    if (const std::string v = MArg(in, a, "hud_lock"); !v.empty()) hudTri = ParseTri(v, hudTri);
+    d->be.hudLock = hudlock::FromTri(hudTri);
+    d->be.fullRange = range != 0;
     d->pipe.Init(k, vi->numFrames, SrcDur100ns(vi->fpsNum, vi->fpsDen));
     // the held-drawing repair (HeldRepair.h; PUSHMPC_REGION_REPAIR=0 off): outputs 3 source frames late
     { const char* rr = std::getenv("PUSHMPC_REGION_REPAIR"); d->be.regionRepair = k > 1 && !(rr && std::atoi(rr) == 0); }
@@ -609,6 +615,7 @@ void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     d->pipe.Reset();
     d->be.grid = d->pipe.GridOf();
     MBind(d);
+    Log(std::format("HUD Lock: {}", hudlock::ModeName(d->be.hudLock)));
     Log(std::format("ml: output YUV 4:2:0 {}-bit {}x{} at {}/{} fps (x{}); held-drawing repair {}", bits, d->vi.width, d->vi.height, outFps.num, outFps.den, k, d->be.regionRepair ? "on (lookahead 3)" : "off"));
     VSFilterDependency deps[] = { { node, rpGeneral } };
     a->createVideoFilter(out, "Enhance", &d->vi, MGetFrame, MFree, fmUnordered, deps, 1, d, core);

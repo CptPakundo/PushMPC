@@ -30,7 +30,7 @@ name: capture
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['capture/**', 'scripts/pushmpc-capture.sh', '.github/workflows/capture.yml']
+    paths: ['capture/**', 'scripts/pushmpc-capture.sh', '.github/workflows/capture.yml', 'vsplugin/engines/portable/hud_planes.h', 'pushmpc/include/pushmpc/hud_lock.h']
 
 concurrency:
   group: capture-${{ github.ref }}
@@ -62,6 +62,10 @@ jobs:
           cmake --build vsplugin/build-capture --target pushmpc_capture capture_test
           ./vsplugin/build-capture/capture_test
           ./vsplugin/build-capture/pushmpc-capture --help | head -3
+          # HUD Lock's option: listed, and a bad value refused with the plain message
+          ./vsplugin/build-capture/pushmpc-capture --help | grep -- '--hud-lock auto|on|off'
+          if ./vsplugin/build-capture/pushmpc-capture --hud-lock sometimes --list > /tmp/capture-hud-opt.log 2>&1; then echo "::error::--hud-lock sometimes was accepted"; exit 1; fi
+          grep -q -- '--hud-lock takes auto, on or off' /tmp/capture-hud-opt.log || { cat /tmp/capture-hud-opt.log; echo "::error::no plain message for a bad --hud-lock"; exit 1; }
       - name: Self-test (the GPU engine on lavapipe, the CPU engine)
         run: ./vsplugin/build-capture/pushmpc-capture --selftest --allow-cpu-vulkan
       - name: Clip for mpv (24 fps, a square moving 96 px a second at 640x360; pmc-square draws the same, and at half size)
@@ -185,11 +189,13 @@ jobs:
           for wf in nvl-kernels.yml vsplugin-nvidia-linux.yml; do
             id=$(gh api "repos/$REPO/actions/workflows/$wf/runs?status=success&per_page=1" --jq '.workflow_runs[0].id' 2>/dev/null || true)
             [ -n "$id" ] && [ "$id" != null ] || continue
-            if gh run download "$id" -R "$REPO" -n nvl-kernels-fatbin -D fatbin 2>/dev/null && [ -f fatbin/nvl_kernels.fatbin ]; then
+            # an artifact from before HUD Lock's exact module (no nvl_hudlock.fatbin) is not taken: nvcc then builds both
+            if gh run download "$id" -R "$REPO" -n nvl-kernels-fatbin -D fatbin 2>/dev/null && [ -f fatbin/nvl_kernels.fatbin ] && [ -f fatbin/nvl_hudlock.fatbin ]; then
               echo "fatbin from $wf run $id"; echo "NVL_FATBIN=$PWD/fatbin/nvl_kernels.fatbin" >> "$GITHUB_ENV"; break
             fi
           done
-          if [ ! -f fatbin/nvl_kernels.fatbin ]; then
+          if [ ! -f fatbin/nvl_kernels.fatbin ] || [ ! -f fatbin/nvl_hudlock.fatbin ]; then
+            rm -rf fatbin; mkdir -p fatbin
             echo "::notice::no fatbin artifact: nvcc 12.8 from NVIDIA's apt repository builds the kernels"
             wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
             sudo dpkg -i cuda-keyring_1.1-1_all.deb
@@ -207,12 +213,13 @@ jobs:
           set -eu
           extra=""
           if [ -n "${NVL_FATBIN:-}" ]; then
-            extra="-DPMVS_NVL_FATBIN=$NVL_FATBIN"
+            extra="-DPMVS_NVL_FATBIN=$NVL_FATBIN -DPMVS_NVL_HUD_FATBIN=$PWD/fatbin/nvl_hudlock.fatbin"
             [ -f fatbin/nvl_guard_sc.fatbin ] && extra="$extra -DPMVS_NVL_GUARD_DIR=$PWD/fatbin"
           fi
           # shellcheck disable=SC2086
           cmake -S vsplugin -B vsplugin/build-nvl -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON -DPMVS_NVIDIA_LINUX=ON $extra 2>&1 | tee /tmp/configure.log
           grep -q 'the nvl engine (NVIDIA Video Effects) is built in' /tmp/configure.log || { echo "::error::the nvl engine is not in this build"; exit 1; }
+          grep -q 'nvidia: HUD Lock kernels without contraction' /tmp/configure.log || { echo "::error::the nvl engine's exact HUD Lock kernels are not in this build"; exit 1; }
           cmake --build vsplugin/build-nvl --target pushmpc_capture capture_test
           ./vsplugin/build-nvl/capture_test | tail -2
       - name: The probe refuses cleanly (no NVIDIA driver here)

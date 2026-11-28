@@ -48,6 +48,7 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     if (key == L"cleanup_strength" || key == L"neural_rendering_strength") { s.strength = is(L"Subtle") ? pm::CleanStrength::Subtle : is(L"Balanced") ? pm::CleanStrength::Balanced : pm::CleanStrength::Strong; return true; }
     if (key == L"on_battery") { s.onBattery = is(L"Same") ? pm::BatteryMode::Same : pm::BatteryMode::Light; return true; }
     if (key == L"subtitle_hold") { s.subtitleHold = pm::ParseOnOff(v, s.subtitleHold); return true; }   // PushFPS 4.5 Subtitle Hold (Auto = off)
+    if (key == L"hud_lock") { s.hudLock = pm::ParseOnOff(v, s.hudLock); return true; }   // Live HUD Lock, "Steady logos" (Auto = gated)
     return false;
 }
 
@@ -154,6 +155,9 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     // burned-in subtitles only (mpv draws soft ones after the filter); Auto = held only while burned-in text is found. The
     // stub core and older cores ignore 2 (the plugin and the core ship together)
     p.subtitleHold = p.multiplier > 1 ? pm::SubtitleHoldValue(s, true, pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off) : 0;
+    // "Steady logos" (Live HUD Lock): Auto = composed only while a still overlay over a moving picture is found; a core
+    // without the gate (no PUSHCORE_FEATURE_HUD_LOCK) gets 0 from the caller (CoreHost::Acquire, the VLC bridge)
+    p.hudLock = p.multiplier > 1 ? pm::HudLockValue(s, true) : 0;
     return p;
 }
 

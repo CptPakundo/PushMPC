@@ -294,12 +294,19 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Deband | Auto, Off, On | smooths banding in skies and gradients |
 | Deband strength | Low, Medium, High | how strong the smoothing is |
 | Subtitle hold | Auto (on text), Off, On | keeps subtitles that are burned into the picture steady, so they don't warp. Normal subtitles never need it |
+| Steady logos | Auto (on logos), Off, On | keeps channel logos, scoreboards, tickers and other graphics that stay put sharp and still while the picture behind them moves. Auto steps in only when it finds one; graphics you can see through (a faint watermark) change with the picture and are left as they are |
 | Animation | Auto, Off, On | cartoons and anime are often drawn for every second or third frame. With this on, PushMPC looks for the repeated drawings and tunes frame generation and the picture for animation. Auto turns it on when the picture is found to be animation. Off plays every frame as before |
 | On-screen status | Brief at start, Always, Off | the info line in the top-left corner: for 3 seconds at the start, always, or never |
 | On battery | Light, Same as plugged in | on a laptop's battery, Light uses less power: up to 2x, lighter upscaling, no Neural Rendering |
 
 Also on the page: **Turn on G-SYNC for MPC-HC** (see below), **Import my PushFPS settings** when PushFPS is installed,
 and **Write a frame log** (only turn it on when asked for one in a bug report).
+
+**Steady logos in every player.** It works wherever PushMPC makes new frames, and is Auto everywhere unless you change it:
+MPC-HC, MPC-BE, PotPlayer and the Windows versions of mpv, VLC and Kodi use the setting above; mpv and VapourSynth scripts take `hud_lock`
+(`auto`, `on`, `off`); in VLC on Linux and Mac it is the PushMPC filter's **Steady logos and on-screen graphics**
+(`--pushmpc-hud-lock`); in Kodi on Linux and Mac it is **Steady logos and on-screen graphics** in the add-on's settings; capture mode takes `--hud-lock auto|on|off`; on Linux and Mac the shared setting is `HudLock` in
+`~/.config/pushmpc/settings.ini`. It does not run with Intel XeSS frame generation or Intel VPL frame interpolation.
 
 ## HDR, scene cuts and G-SYNC
 

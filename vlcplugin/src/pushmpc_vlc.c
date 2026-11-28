@@ -233,6 +233,22 @@ static double OptFloat(vlc_object_t *o, const char *name, double def)
     return v ? strtod(v, NULL) : def;
 }
 #define OptInt(o, n, d) OptInt(VLC_OBJECT(o), n, d)
+/* HUD Lock (pushmpc-hud-lock: auto / on / off, also 2 / 1 / 0, yes / no): PM_HUD_LOCK_AUTO / _ON / _OFF (pm_engine.h) */
+static int HudLockMode(vlc_object_t *o)
+{
+    char b[16] = "";
+    if (config_GetType(CFG "hud-lock")) {
+        char *s = var_InheritString(o, CFG "hud-lock");
+        if (s) { snprintf(b, sizeof(b), "%s", s); free(s); }
+    } else {
+        const char *v = pm_snap_conf("hud-lock");
+        if (v) snprintf(b, sizeof(b), "%s", v);
+    }
+    for (char *p = b; *p; p++) if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+    if (!strcmp(b, "off") || !strcmp(b, "0") || !strcmp(b, "no") || !strcmp(b, "false")) return PM_HUD_LOCK_OFF;
+    if (!strcmp(b, "on") || !strcmp(b, "1") || !strcmp(b, "yes") || !strcmp(b, "true")) return PM_HUD_LOCK_ON;
+    return PM_HUD_LOCK_AUTO;
+}
 #define OptFloat(o, n, d) OptFloat(VLC_OBJECT(o), n, d)
 /* the filter callbacks, for the Snap bootstrap */
 int pm_filter_open(vlc_object_t *o) { return Open(o); }
@@ -331,6 +347,8 @@ static const int alloc_values[] = { 0, 1, 2 };
 static const char *const alloc_texts[] = { "Auto (VLC's allocator)", "Pool only (at most x4)", "Heap (unsafe with some displays)" };
 static const int hw_values[] = { 0, 1 };
 static const char *const hw_texts[] = { "Auto (keep the hardware format)", "Convert (VLC's converter)" };
+static const char *const hud_values[] = { "auto", "on", "off" };
+static const char *const hud_texts[] = { "Auto", "On", "Off" };
 
 vlc_module_begin()
     set_shortname("PushMPC")
@@ -361,6 +379,10 @@ vlc_module_begin()
     add_bool(CFG "dedup", true, "Held frames (animation)", "Animation drawn on twos, threes or fours: a repeated frame "
              "waits for the next drawing, and the generated frames move evenly over the whole held span (portable "
              "engines).", true)
+    add_string(CFG "hud-lock", "auto", "Steady logos and on-screen graphics", "HUD Lock: still overlays (channel logos, "
+               "scoreboards, tickers) are taken from the real frame in every generated frame, so they do not wobble. Auto "
+               "does it while such an overlay is found over a moving picture.", false)
+        change_string_list(hud_values, hud_texts)
     add_bool(CFG "content", true, "Measure what the picture is", "Drawn animation or not (rendered 3D CG or hand-drawn), "
              "measured per shot from the decoded frames by PushMPC's content library next to the module, with PushMPC's "
              "image model when it is installed (else the hand-built cues); shown in VLC's log. Off: not measured.", true)
@@ -2558,7 +2580,8 @@ static int Open(vlc_object_t *obj)
     if (!sys->pc && !PM_CVPX_ON(sys) && smoother != 1) {
         /* the portable engines: the GPU one (Vulkan) when a device answers, else the CPU one; Auto then measures the
          * engine that runs */
-        pm_engine_cfg c = { w, h, bits, threads, quality, engine == 1 ? PM_ENGINE_CPU : engine == 3 ? PM_ENGINE_GPU : PM_ENGINE_AUTO };
+        pm_engine_cfg c = { w, h, bits, threads, quality, engine == 1 ? PM_ENGINE_CPU : engine == 3 ? PM_ENGINE_GPU : PM_ENGINE_AUTO,
+                            HudLockMode(VLC_OBJECT(f)) };
         char err[200] = "";
         sys->eng = pm_engine_open(&c, err, sizeof(err));
         if (err[0]) msg_Dbg(f, "PushMPC: %s", err);
@@ -2570,6 +2593,7 @@ static int Open(vlc_object_t *obj)
             pm_engine_set_fullscreen(sys->eng, var_InheritBool(f, "fullscreen") ? 1 : 0);   /* the vout's state now; Filter() follows toggles */
             sys->k = pm_engine_decide(sys->eng, smoother, fps, hz, why, sizeof(why));
             snprintf(sys->why, sizeof(sys->why), "%s; %s", pm_engine_name(sys->eng), why);
+            msg_Info(f, "PushMPC: %s", pm_engine_hud(sys->eng));
             if (sys->k <= 1) { pm_engine_close(sys->eng); sys->eng = NULL; sys->k = 1; }
             if (sys->eng && sys->dedup) {   /* held frames (Dedup) from the start; the repair once the picture is measured as drawn */
                 pm_engine_set_dedup(sys->eng, 1); sys->dedup_set = true;

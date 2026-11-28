@@ -28,6 +28,18 @@
 #include <string>
 #include <vector>
 
+// The rule's arithmetic is exact only without fused multiply-adds (the D3D12 passes and every port agree on separate
+// roundings): contraction is turned off for this header (clang, gcc; MSVC contracts only on ARM64), restored at its end.
+#if defined(__clang__)
+#pragma float_control(push)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__) && !defined(__CUDACC__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+#pragma fp_contract(off)
+#endif
+
 #if defined(__CUDACC__)
 #define PM_HUD_HD __host__ __device__ inline
 #else
@@ -315,7 +327,8 @@ public:
     // the stats' state: 0 not asked for, 1 composing, 4 Auto counting only
     unsigned State() const { return mode_ == kOff ? 0u : compose_ ? 1u : 4u; }
     // after each real frame's update; returns true when the decision changed
-    bool Poll(const Lock& lock) {
+    template <class L>   // Lock, or an engine's own bookkeeping with width(), height(), Counting(), LockedPixels(), MovingPixels()
+    bool Poll(const L& lock) {
         if (mode_ != kAuto || (++poll_ % kPollEvery) != 0 || !lock.Counting()) return false;
         const double area = double(lock.width()) * lock.height();
         const unsigned px = lock.LockedPixels(), moving = lock.MovingPixels();
@@ -345,3 +358,9 @@ inline int ParseMode(const char* v, int fallback = kAuto) {
 }
 
 }  // namespace pushmpc::hud
+
+#if defined(__clang__)
+#pragma float_control(pop)
+#elif defined(__GNUC__) && !defined(__CUDACC__)
+#pragma GCC pop_options
+#endif

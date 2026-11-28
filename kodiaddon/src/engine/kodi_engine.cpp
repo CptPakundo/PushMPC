@@ -26,6 +26,7 @@ public:
     {
         pm_engine_cfg c{};
         c.width = m_cfg.width; c.height = m_cfg.height; c.bits = m_cfg.bits; c.threads = m_cfg.threads; c.quality = m_cfg.quality;
+        c.hud_lock = m_cfg.hudLock == 1 ? PM_HUD_LOCK_ON : m_cfg.hudLock == 0 ? PM_HUD_LOCK_OFF : PM_HUD_LOCK_AUTO;
         char err[256] = {};
         m_e = pm_engine_open(&c, err, sizeof(err));
         if (!m_e) why = err;
@@ -88,6 +89,7 @@ public:
         c.sourceSlots = 6; c.outSlots = 4;
         c.semiPlanarOut = m_cfg.semiPlanar; c.msbOut = m_cfg.semiPlanar;
         c.importable = m_cfg.external;
+        c.hudLock = m_cfg.hudLock; c.hudFullRange = m_cfg.fullRange;   // HUD Lock inside the engine (every generated frame)
         return m_e.Configure(c, req, why);
     }
     std::string Describe() const override
@@ -95,6 +97,7 @@ public:
         std::string s = "GPU (Vulkan: " + m_e.Device().Describe() + ")";
         if (m_cfg.upscaler) s += std::string(", ") + pmvs::gpu::UpscalerName(m_e.Cfg().upscaler) + " to " +
                                  std::to_string(OutWidth()) + "x" + std::to_string(OutHeight());
+        s += "; " + m_e.HudLine();
         return s;
     }
     bool IsGpu() const override { return true; }

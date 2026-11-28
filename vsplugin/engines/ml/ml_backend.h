@@ -4,6 +4,9 @@
 // Per pair the network runs once ("flow once": k - 1 > 1 timesteps rebuilt from its grids) or per timestep, as Auto
 // decided. A provisional cut check (luma difference of 1/8-size pictures) shows the nearer real frame at a hard cut
 // until the portable engine's cut guard (T1) is shared: RIFE has no cut awareness of its own.
+// HUD Lock (hudLock, portable/hud_planes.h): updated with each pair's real frame B (both paths: Submit, and EmitPair
+// behind the held-drawing repair), composed from A into every generated frame after render() (a cut's held frame is a
+// copy: the stored real frames are never changed).
 // Frame: a VSFrame* in the plugin.
 #pragma once
 #include <algorithm>
@@ -16,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "../portable/hud_planes.h"   // HUD Lock (first path to the rule: it sets how the rule compiles)
 #include "pmml/pmml.h"
 // the held-drawing repair (pushmpc/src/HeldRepair.h); a tree without it builds without the repair
 #if __has_include("../../../pushmpc/src/HeldRepair.h")
@@ -91,6 +95,9 @@ public:
     Grid grid;
     int bits = 8;
     bool flowOnce = false;
+    int hudLock = 2;            // HUD Lock: pushmpc::hud::Mode (set before the first Submit)
+    bool fullRange = false;     // the planes' range (HUD Lock's scale)
+    const hudlock::Stats& HudStat() const { return m_hud.Stat(); }
     uint64_t generated = 0, cuts = 0;
     double lastMs = 0;
     // The held-drawing repair (HeldRepair.h): frames go out kLookahead (3) source frames late; before frame q goes out
@@ -123,6 +130,7 @@ public:
         const bool contiguous = !discontinuity && m_last == s - 1 && m_have;
         std::swap(m_prev, m_cur);
         ToPlanes16(v, m_cur);
+        HudReal(m_cur, contiguous ? &m_prev : nullptr);
         if (contiguous && grid.k > 1) {
             const bool cut = LooksLikeCut(m_prev, m_cur, bits);
             if (cut) ++cuts;
@@ -137,14 +145,14 @@ public:
                 Frame f{}; YuvOut o;
                 if (!alloc(o, f)) { err = "ml: could not allocate an output frame"; return false; }
                 const float t = float(j) / float(grid.k);
-                if (cut) FromPlanes16(t < 0.5f ? m_prev : m_cur, bits, o);
+                if (cut) FromPlanes16(HudCompose(t < 0.5f ? m_prev : m_cur, m_prev), bits, o);
                 else {
                     m_out.w = m_cur.w; m_out.h = m_cur.h;
                     for (int i = 0; i < 3; ++i) m_out.p[i].resize(m_cur.p[i].size());
                     pmml::OutFrame O;
                     for (int i = 0; i < 3; ++i) { O.plane[i] = m_out.p[i].data(); O.stride[i] = i ? m_cur.w / 2 : m_cur.w; }
                     if (!interp->render(t, O, &err)) { release(f); return false; }
-                    FromPlanes16(m_out, bits, o);
+                    FromPlanes16(HudCompose(m_out, m_prev), bits, o);
                 }
                 const int64_t p = grid.Pts(s - 1) + int64_t(std::llround(double(j) * grid.srcDur100ns / grid.k));
                 if (tag) tag(p, true, f);
@@ -186,9 +194,34 @@ public:
     }
 
 private:
+    // HUD Lock on the 16-bit planes (chroma w / 2 x h / 2: the lock runs on the even part of an odd size)
+    void HudReal(const Planes16& b, const Planes16* a)
+    {
+        if (!m_hudReady || m_hudFull != fullRange) { m_hud.Configure(hudLock, unsigned(bits), !fullRange); m_hudReady = true; m_hudFull = fullRange; }
+        if (!m_hud.On()) return;
+        const int cw = b.w / 2;
+        const auto pb = hudlock::Packed(b.p[0].data(), b.p[1].data(), b.p[2].data(), b.w, cw);
+        const bool reset = !a || a->w != b.w || a->h != b.h;
+        m_hud.Real(pb, reset ? pb : hudlock::Packed(a->p[0].data(), a->p[1].data(), a->p[2].data(), a->w, cw), b.w & ~1, b.h & ~1, reset);
+    }
+    // the final generated frame `gen` of the pair from A: composed into m_out (render's frame) or into a copy (a held
+    // real frame is never changed)
+    const Planes16& HudCompose(const Planes16& gen, const Planes16& a)
+    {
+        if (!m_hud.Composing() || gen.w != a.w || gen.h != a.h) return gen;
+        Planes16* d = &m_out;
+        if (&gen != &m_out) { m_hudCopy = gen; d = &m_hudCopy; }
+        const int cw = d->w / 2;
+        m_hud.Compose(hudlock::PackedOut(d->p[0].data(), d->p[1].data(), d->p[2].data(), d->w, cw), hudlock::Packed(a.p[0].data(), a.p[1].data(), a.p[2].data(), a.w, cw));
+        return *d;
+    }
+    hudlock::PlaneLock m_hud;
+    bool m_hudReady = false, m_hudFull = false;
+    Planes16 m_hudCopy;
     // the generated frames of the pair (a, b) and b's real frame (b = a + 1 unless the stream started at b)
     bool EmitPair(const Planes16* a, const Planes16& b, int64_t sb, int64_t ptsB, std::string& err)
     {
+        HudReal(b, a);
         if (a && grid.k > 1) {
             const bool cut = LooksLikeCut(*a, b, bits);
             if (cut) ++cuts;
@@ -200,14 +233,14 @@ private:
                 Frame f{}; YuvOut o;
                 if (!alloc(o, f)) { err = "ml: could not allocate an output frame"; return false; }
                 const float t = float(j) / float(grid.k);
-                if (cut) FromPlanes16(t < 0.5f ? *a : b, bits, o);
+                if (cut) FromPlanes16(HudCompose(t < 0.5f ? *a : b, *a), bits, o);
                 else {
                     m_out.w = b.w; m_out.h = b.h;
                     for (int i = 0; i < 3; ++i) m_out.p[i].resize(b.p[i].size());
                     pmml::OutFrame O;
                     for (int i = 0; i < 3; ++i) { O.plane[i] = m_out.p[i].data(); O.stride[i] = i ? b.w / 2 : b.w; }
                     if (!interp->render(t, O, &err)) { release(f); return false; }
-                    FromPlanes16(m_out, bits, o);
+                    FromPlanes16(HudCompose(m_out, *a), bits, o);
                 }
                 const int64_t p = grid.Pts(sb - 1) + int64_t(std::llround(double(j) * grid.srcDur100ns / grid.k));
                 if (tag) tag(p, true, f);

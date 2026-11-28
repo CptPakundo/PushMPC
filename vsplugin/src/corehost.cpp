@@ -250,8 +250,11 @@ void CoreHost::Handover(ID3D11Texture2D* tex, uint32_t slice, int64_t pts)
     Log(std::format("quick start: handover at pts {:.3f} s, {} ms after the quick graph opened: {} (output {}x{} x{}; quick graph {}x{} x{})",
         pts / 1e7, GetTickCount64() - m_quickTick, m_out.description, m_out.width, m_out.height, m_out.multiplier, before.width, before.height, before.multiplier));
 }
-uint64_t CoreHost::Acquire(const CoreKey& key, const PushCoreStreamInfo& si, const PushCoreSettings& ps, Reuse& how, double& ms, std::string& err)
+uint64_t CoreHost::Acquire(const CoreKey& key, const PushCoreStreamInfo& si, const PushCoreSettings& psIn, Reuse& how, double& ms, std::string& err)
 {
+    // a core without the HUD Lock gate would compose Auto (2) as On: no "Steady logos" there
+    PushCoreSettings ps = psIn;
+    if (!(m_features & PUSHCORE_FEATURE_HUD_LOCK)) ps.hudLock = 0;
     const uint64_t t0 = GetTickCount64();
     if (m_owner) Log("a new script instance takes the core over from the previous one (mpv reload)");
     m_owner = 0;

@@ -7,7 +7,10 @@
 #                        the engine on synthetic clips (apple_vt_test), then pushmpc_vs.dylib built with the pinned
 #                        VapourSynth wheel's headers and run through vspipe with backend=apple: frame count, rate,
 #                        size, frame kinds, and which backend really ran (apple when this runner's VM offers the ML
-#                        effects, else the portable fallback, which must still give the right output).
+#                        effects, else the portable fallback, which must still give the right output); HUD Lock:
+#                        hud_lock_test (the rule's golden hash with Apple clang on arm64), then the fidelity run on
+#                        VideoToolbox (tests/hud-lock-run-engine.sh; "not tested" when this VM's VideoToolbox does not
+#                        interpolate: a fallback is never a pass) and the lock's cost on the locked buffers.
 #   iina-bridge (macos-15) IINA's release DMG on the runner: architectures, entitlements, libmpv's libavfilter imports;
 #                        pushmpc-iina.so inside IINA's unmodified libmpv, headless, output rate x2.
 #   mac-runtime (macos-15, macos-15-intel)
@@ -253,7 +256,7 @@ jobs:
           - os: macos-26
             xcode: ''
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
 
@@ -280,7 +283,7 @@ jobs:
         shell: bash
         run: |
           cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON
-          cmake --build build --target apple_test portable_test apple_vt_test pushmpc_apple artcnn_ref --parallel
+          cmake --build build --target apple_test portable_test apple_vt_test pushmpc_apple artcnn_ref hud_lock_test hud_harness --parallel
           python3 vsplugin/tools/artcnn_tool.py fetch --out "$RUNNER_TEMP/artcnn"
           mkdir -p "$RUNNER_TEMP/models"
           for m in C4F16 C4F32; do python3 vsplugin/tools/artcnn_tool.py pmnn "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/models/ArtCNN_$m.pmnn"; done
@@ -299,7 +302,9 @@ jobs:
 
       - name: Unit tests
         timeout-minutes: 5
-        run: ctest --test-dir build -R "apple_test|portable_test" --output-on-failure
+        run: |
+          ctest --test-dir build -R "apple_test|portable_test|hud_lock_test" --output-on-failure
+          ./build/hud_lock_test | grep -E '^(HUD|FAIL|hud_lock_test)' || true
 
       - name: VideoToolbox probe and engine on synthetic clips
         timeout-minutes: 8
@@ -314,6 +319,35 @@ jobs:
 
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+
+      - name: HUD Lock fidelity on VideoToolbox (synthetic scenes; not tested when VideoToolbox does not interpolate here)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          set -uo pipefail
+          python -m venv "$RUNNER_TEMP/hud-venv"
+          "$RUNNER_TEMP/hud-venv/bin/python" -m pip install --disable-pip-version-check -q numpy==1.26.4
+          HUD_SUMMARY="$GITHUB_STEP_SUMMARY" bash tests/hud-lock-run-engine.sh "./build/hud_harness --engine apple" "$RUNNER_TEMP/hud-out" "$RUNNER_TEMP/hud-venv/bin/python"
+          rc=$?
+          if [ $rc -eq 3 ]; then
+            echo "::notice title=HUD Lock on VideoToolbox (${{ matrix.os }})::not tested: $(sed -n 's/^ENGINE ran: //p' "$RUNNER_TEMP/hud-out/logo-on/harness.txt" | head -1 | cut -c1-600)"
+            exit 0
+          fi
+          if [ $rc -eq 0 ]; then
+            for size in 448x256 1920x1080; do ./build/hud_harness --engine apple --bench --size $size --multiplier 2 --frames 90 | tee -a "$RUNNER_TEMP/hud-out/cost.txt" || true; done
+          fi
+          exit $rc
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hud-lock-apple-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/hud-out
+            !${{ runner.temp }}/hud-out/**/dump.raw
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Pinned VapourSynth wheel, then pushmpc_vs.dylib with the apple backend
         timeout-minutes: 8

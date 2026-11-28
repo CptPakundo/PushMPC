@@ -3,8 +3,11 @@
 // Every formula is in nvl_colour.h, shared with the CPU unit tests.
 //   nvl_yuv8_to_packed / nvl_yuv16_to_packed  planar YUV 4:2:0 (8 / 9..16 bits) -> RGBA8 or RGB10A2 (one thread per pixel)
 //   nvl_packed_to_yuv420                      RGBA8 / RGB10A2 -> Y'CbCr 4:2:0 limited, 8 or 10 bits (one thread per 2x2)
+//   nvl_hud_update / _weight / _compose       HUD Lock (nvl_hudlock_kernels.cuh; the engine prefers nvl_hudlock.fatbin's
+//                                             copy, built without multiply-add contraction, when the build has it)
 #include <cstdint>
 #include "nvl_colour.h"
+#include "nvl_hudlock_kernels.cuh"
 
 using namespace pmvs::nvl;
 

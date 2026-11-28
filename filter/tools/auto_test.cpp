@@ -370,6 +370,9 @@ int main()
             Settings a; Settings off; off.subtitleHold = kOff; Settings on; on.subtitleHold = 1;
             check(SubtitleHoldValue(a, true, true) == 2 && SubtitleHoldValue(a, false, true) == 0 && SubtitleHoldValue(a, true, false) == 0
                   && SubtitleHoldValue(off, true, true) == 0 && SubtitleHoldValue(on, false, false) == 1, L"Subtitle Hold: Auto gated (2) only with the core's gate and the unlock on; Off/On manual");
+            Settings hon; hon.hudLock = 1; Settings hoff; hoff.hudLock = kOff;
+            check(a.hudLock == kAuto && HudLockValue(a, true) == 2 && HudLockValue(a, false) == 0 && HudLockValue(hon, true) == 1 && HudLockValue(hon, false) == 0
+                  && HudLockValue(hoff, true) == 0, L"Steady logos (HUD Lock): Auto by default and gated (2) only with the core's gate; On 1, Off 0");
         }
         {   // NVIDIA VFG up to 16x (8x in the SDK multiplier mode, above in its timestep mode), the usual rules
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 }, low15{ 1920, 1040, 15.0, false, 0.5 };

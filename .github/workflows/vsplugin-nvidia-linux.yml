@@ -3,7 +3,10 @@
 # manual script vsplugin/tests/nvidia-linux-manual.sh. What runs here:
 #   linux (ubuntu-24.04): the plugin with the backend, built with the pinned CUDA toolkit's nvcc (NVIDIA's apt repo,
 #     CI only) and the pinned VapourSynth wheel's headers; unit tests (nvl_test: colour, cut guard, Auto, fatbin
-#     retarget, SHA-256, settings; nvl_got_test: the RTX 30 GOT hooks on a demo pair; portable_test); the installer's
+#     retarget, SHA-256, settings, HUD Lock: the CUDA kernels' thread bodies against the rule hud::Lock on the CPU and
+#     the rule's golden hash; nvl_got_test: the RTX 30 GOT hooks on a demo pair; portable_test); HUD Lock's kernels
+#     compiled twice (nvl_hudlock.fatbin with --fmad=false, checked for no fma in its PTX; a copy in nvl_kernels.fatbin);
+#     the installer's
 #     fetch script against the pinned wheel (download, SHA-256 against pin and index, extract, per-file check, tamper
 #     check); nvl_struct_test: the real runtime loaded against a stub libcuda (symbols, API version, enum values,
 #     selectors, the RTX 30 compatibility on the real VFG library and its fatbin census); the plugin in VapourSynth
@@ -16,7 +19,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['track/nvidia-linux', 'track/nvidia-linux-2']
-    paths: ['vsplugin/**', 'scripts/nvidia-vfx-*', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-nvidia-linux.yml']
+    paths: ['vsplugin/**', 'pushmpc/include/pushmpc/hud_lock*.h', 'pushmpc/include/pushmpc/hud_scene.h', 'scripts/nvidia-vfx-*', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-nvidia-linux.yml']
 
 env:
   CUDA_PKG_VERSION: '12-8'          # CUDA toolkit 12.8 (nvcc with sm_120): build time only, never on users' machines
@@ -110,10 +113,23 @@ jobs:
           readelf -d vsplugin/bin/pushmpc_vs.so | grep NEEDED
           # the embedded kernels: SASS for 75 / 86 / 89 / 120 and PTX
           "$CUDA_PATH/bin/cuobjdump" --list-elf --list-ptx build/nvl_kernels.fatbin
+          # HUD Lock: its exact module (--fmad=false: no multiply-add contraction anywhere in its PTX, the float
+          # arithmetic rounded op by op as the rule's) is linked in; nvl_kernels.fatbin carries the fallback copy
+          ls -la build/nvl_hudlock.fatbin
+          "$CUDA_PATH/bin/cuobjdump" --list-elf --list-ptx build/nvl_hudlock.fatbin
+          "$CUDA_PATH/bin/cuobjdump" -ptx build/nvl_hudlock.fatbin > hud.ptx
+          for k in nvl_hud_update nvl_hud_weight nvl_hud_compose; do grep -q "\.entry $k(" hud.ptx; done
+          if grep -nE "\bfma\.|\bmad\.(rn\.)?f32" hud.ptx; then echo "::error::multiply-add contraction in nvl_hudlock.fatbin"; exit 1; fi
+          grep -cE "\b(mul|add|sub)\.rn\.f32" hud.ptx
+          "$CUDA_PATH/bin/cuobjdump" -ptx build/nvl_kernels.fatbin | grep -q "\.entry nvl_hud_compose("
+          grep -q PMVS_NVL_HUD_EXACT build/CMakeFiles/pmvs_nvl.dir/flags.make
 
       - name: Unit tests (nvl_test, nvl_got_test, portable_test)
         timeout-minutes: 10
-        run: ctest --test-dir build --output-on-failure -R "nvl_test|nvl_got_test|portable_test"
+        run: |
+          set -eux
+          ctest --test-dir build --output-on-failure -R "nvl_test|nvl_got_test|portable_test"
+          ./build/nvl_test | grep -E "^HUD Lock|^nvl_test:"
 
       - name: Pinned nvidia-vfx wheel (cache)
         uses: actions/cache@v4
@@ -197,6 +213,7 @@ jobs:
           name: nvl-kernels-fatbin
           path: |
             build/nvl_kernels.fatbin
+            build/nvl_hudlock.fatbin
             build/nvl_guard_sc.fatbin
             build/nvl_guard_fm.fatbin
 
@@ -228,8 +245,9 @@ jobs:
         shell: bash
         run: |
           set -eux
-          cmake -S vsplugin -B build-arm64 -DPMVS_NVIDIA_WINARM64=ON -DPMVS_NVL_FATBIN="$PWD/fatbin/nvl_kernels.fatbin" -DPMVS_NVL_GUARD_DIR="$PWD/fatbin"
+          cmake -S vsplugin -B build-arm64 -DPMVS_NVIDIA_WINARM64=ON -DPMVS_NVL_FATBIN="$PWD/fatbin/nvl_kernels.fatbin" -DPMVS_NVL_HUD_FATBIN="$PWD/fatbin/nvl_hudlock.fatbin" -DPMVS_NVL_GUARD_DIR="$PWD/fatbin"
           grep -E "PMVS_NVIDIA_WINARM64:BOOL=ON" build-arm64/CMakeCache.txt
+          test -s fatbin/nvl_hudlock.fatbin
           cmake --build build-arm64 --config Release --target nvl_test pmvs_nvl pushmpc-nvvfx-selftest nvl_struct_test --parallel
           ./build-arm64/nvl_test.exe
           ./build-arm64/Release/nvl_struct_test.exe "$PWD/nvvfx-arm64"
@@ -252,3 +270,4 @@ jobs:
           cmake -S vsplugin -B build-pure -DCMAKE_BUILD_TYPE=Release
           cmake --build build-pure --config Release --target nvl_test portable_test --parallel
           ctest --test-dir build-pure -C Release --output-on-failure -R "nvl_test|portable_test"
+          ./build-pure/nvl_test.exe | grep -E "^HUD Lock|^nvl_test:"

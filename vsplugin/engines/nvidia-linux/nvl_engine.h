@@ -6,6 +6,8 @@
 //     -> RTX VSR (VideoSuperRes) -> RTX Video HDR (TrueHDR, SDR source on an HDR output) -> enhanced[s % 2]
 //   per generated frame j of the pair (s - 1, s): VFG (FrameIndex j of FrameMultiplier k) -> 4:2:0 (kernel)
 //     -> pinned output slot (async readback) -> event;   a cut pair: enhanced[A] -> 4:2:0 instead (A held)
+//     HUD Lock (nvl_hudlock.h, on unless off): each real frame B updates the lock state against A before the pair's
+//     frames are made; each generated frame is composed from A (after VFG / the warp and the cut guard's hold), then 4:2:0
 //   the real frame s: enhanced[s % 2] -> 4:2:0 -> pinned output slot -> event
 //
 // The caller (nvl_backend.h) polls the slots' events in presentation order and copies finished slots into
@@ -21,6 +23,7 @@
 #include "nvl_colour.h"
 #include "nvl_cuda.h"
 #include "nvl_gpuguard.h"
+#include "nvl_hudlock.h"
 #include "nvl_nvof.h"
 #include "nvl_vfx.h"
 
@@ -54,7 +57,7 @@ struct EngineConfig {
     {
         return srcW == o.srcW && srcH == o.srcH && bits == o.bits && srcHdr == o.srcHdr && plan.k == o.plan.k && plan.vfgQuality == o.plan.vfgQuality && plan.vsr == o.plan.vsr
             && plan.vsrQuality == o.plan.vsrQuality && plan.outW == o.plan.outW && plan.outH == o.plan.outH && plan.hdr == o.plan.hdr && hdrPeak == o.hdrPeak && ampere == o.ampere
-            && plan.nvof == o.plan.nvof && guardFlow == o.guardFlow && deviceOut == o.deviceOut;
+            && plan.nvof == o.plan.nvof && plan.hudLock == o.plan.hudLock && guardFlow == o.guardFlow && deviceOut == o.deviceOut;
     }
 };
 
@@ -70,6 +73,47 @@ struct DevFrame {
     int width = 0, height = 0; bool p010 = false;
     InFormat fmt;                 // the source's colour (input only)
 };
+
+// HUD Lock on the GPU (nvl_hudlock.h): the state, the weights and the count of one frame size, the host cadence and the
+// Auto gate. The engine runs it on its enhanced frames; the self-test (HudSelfTestRun) on the rule's golden sequence.
+class HudGpu {
+public:
+    // module: holds nvl_hud_update / _weight / _compose; exact: built without multiply-add contraction
+    bool Init(CudaApi& cu, CUstream stream, CUmodule module, bool exact, int mode, int w, int h, bool tenBit, unsigned outputMode, std::string& err);
+    void Free();
+    bool Ready() const { return m_cu != nullptr; }
+    bool Exact() const { return m_exact; }
+    int Mode() const { return m_mode; }
+    bool Composing() const { return Ready() && m_gate.Composing(); }
+    unsigned GateState() const { return Ready() ? m_gate.State() : 0u; }
+    const HudCadence& Cadence() const { return m_cad; }
+    void Restart();            // a new stream: the state, the cadence and the gate start over
+    // real frame `cur` (B) after `prev` (A): the update, the weights when composing or counting (always: allWeights),
+    // the count every 4th frame (read back one sample later without a wait); all queued on the stream
+    bool Update(CUdeviceptr cur, size_t curPitch, CUdeviceptr prev, size_t prevPitch, bool reset, std::string& err, bool allWeights = false);
+    // a generated frame in place, from the held real frame A; the hold flags / frames as ToSlot's
+    bool Compose(CUdeviceptr dst, size_t dstPitch, CUdeviceptr held, size_t heldPitch, std::string& err,
+                 CUdeviceptr holdFlag = 0, CUdeviceptr alt = 0, size_t altPitch = 0, CUdeviceptr holdFlag2 = 0, CUdeviceptr alt2 = 0, size_t alt2Pitch = 0);
+    CUdeviceptr StateBuffer() const { return m_state; }     // HudCell per pixel, w * h
+    CUdeviceptr WeightBuffer() const { return m_weight; }   // float per pixel, w * h
+
+private:
+    bool Launch(CUfunction f, void** args, std::string& err);
+    CudaApi* m_cu = nullptr;
+    CUstream m_stream = nullptr;
+    CUfunction m_update = nullptr, m_weightFn = nullptr, m_compose = nullptr;
+    CUdeviceptr m_state = 0, m_weight = 0, m_count = 0;
+    unsigned* m_host = nullptr;        // pinned: the count's two sums
+    CUevent m_countDone = nullptr;
+    HudCadence m_cad;
+    hud::AutoGate m_gate{ hud::kOff };   // pushcore's Auto gate, polled on the cadence's counts
+    int m_mode = hud::kOff;
+    int m_w = 0, m_h = 0; bool m_ten = false, m_exact = false; unsigned m_outputMode = 0;
+};
+// the HUD Lock kernels on this GPU against the rule (hud::Lock) on its golden sequence: exact mismatch counts and the
+// golden hash (needs only the driver). 1 = everything matches, 0 = a mismatch or a failure, -1 = not in this build;
+// exact: the module built without multiply-add contraction ran (only it promises zero mismatches)
+int HudSelfTestRun(const GpuInfo& g, std::string& report, bool& exact);
 
 class Engine {
 public:
@@ -115,6 +159,39 @@ public:
     bool Flow(int parity, std::string& err);
     // measured GPU time of the optical flow (both directions) and of one warped frame (ms; 0 = not yet measured)
     void FlowCosts(double& flowMs, double& warpMs);
+    // HUD Lock (cfg.plan.hudLock; frame generation only). The engine finds the pairs itself: a real frame's update runs
+    // at the pair's first Generate (or the cut hold's Emit(1 - parity)); a real frame emitted without a pair (the
+    // first, after a seek) starts the state over; Drain does too. Every generated frame is composed after its
+    // generation and the cut guard's hold, before the 4:2:0 conversion. Off: no HUD Lock work at all.
+    int HudMode() const { return m_hud.Ready() ? m_hud.Mode() : 0; }   // hud::Mode as running (off when not available)
+    const std::string& HudWhy() const { return m_hudWhy; }              // why it is off although asked for ("" otherwise)
+    // the stats: state 0 off, 1 composing, 4 Auto counting only; the count's last sample (locked, moving pixels)
+    void HudStats(unsigned& state, unsigned& locked, unsigned& moving) const
+    {
+        state = m_hud.GateState(); locked = m_hud.Cadence().LockedPixels(); moving = m_hud.Cadence().MovingPixels();
+    }
+    // after Upload: the real frame's update now, with the caller's word on whether it forms a pair with the frame
+    // before it (contiguous; false = the state starts over). Optional (without it the engine infers the pair from
+    // the Generate / Emit calls that follow), but a caller that may emit B before the pair's generated frames calls it.
+    bool HudPair(bool paired, std::string& err);
+    // a new stream on a warm engine: the state, the cadence and the Auto gate start over (a seek keeps the gate)
+    void HudRestart() { m_hud.Restart(); m_hudPending = false; m_hudReset = true; }
+    // the line every route logs at open: "HUD Lock: auto|on|off" (and why it is off when it was asked for)
+    std::string HudLogLine() const
+    {
+        std::string s = std::string("HUD Lock: ") + HudModeName(HudMode());
+        if (!HudMode() && !m_hudWhy.empty()) s += " (" + m_hudWhy + ")";
+        else if (HudMode() && !m_hud.Exact()) s += " (kernels with nvcc's contraction: this build has no nvl_hudlock.fatbin)";
+        return s;
+    }
+    // the stats' words: "HUD Lock auto: state 4, locked 0, moving 123456" ("" when off)
+    std::string HudStatsLine() const
+    {
+        if (!HudMode()) return {};
+        unsigned st = 0, lk = 0, mv = 0;
+        HudStats(st, lk, mv);
+        return std::string("HUD Lock ") + HudModeName(HudMode()) + ": state " + std::to_string(st) + ", locked " + std::to_string(lk) + ", moving " + std::to_string(mv);
+    }
 
 private:
     struct Image { CUdeviceptr ptr = 0; size_t pitch = 0; void* desc = nullptr; int w = 0, h = 0; bool tenBit = false; };
@@ -162,6 +239,12 @@ private:
     int m_outBits = 8; bool m_outHdr = false, m_packedTenBit = false, m_enhTenBit = false;
     std::string m_desc;
     bool m_open = false;
+    // HUD Lock
+    HudGpu m_hud;
+    CUmodule m_hudModule = nullptr;   // nvl_hudlock.fatbin (exact kernels) when this build has it, else the kernels' own copy
+    std::string m_hudWhy;
+    bool m_hudPending = false, m_hudReset = true; int m_hudParity = 0;   // an uploaded real frame waits for its update
+    bool HudStep(bool paired, std::string& err);
 };
 
 } // namespace pmvs::nvl

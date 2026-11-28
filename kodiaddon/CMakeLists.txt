@@ -132,12 +132,22 @@ if(PM_NVL)
   set(NVL "${VS}/engines/nvidia-linux")
   set(_gencode "-gencode;arch=compute_75,code=sm_75;-gencode;arch=compute_86,code=sm_86;-gencode;arch=compute_89,code=sm_89;-gencode;arch=compute_120,code=sm_120;-gencode;arch=compute_75,code=compute_75;-gencode;arch=compute_120,code=compute_120")
   set(_fb "${CMAKE_BINARY_DIR}/nvl_kernels.fatbin")
+  set(_nvl_deps "${NVL}/nvl_colour.h" "${NVL}/nvl_hudlock.h" "${NVL}/nvl_hudlock_kernels.cuh" "${CMAKE_CURRENT_SOURCE_DIR}/../pushmpc/include/pushmpc/hud_lock.h")
   add_custom_command(OUTPUT "${_fb}"
     COMMAND "${PM_NVCC}" -fatbin -O3 -std=c++17 -I "${NVL}" ${_gencode} -o "${_fb}" "${NVL}/nvl_kernels.cu"
-    DEPENDS "${NVL}/nvl_kernels.cu" "${NVL}/nvl_colour.h" VERBATIM COMMAND_EXPAND_LISTS)
+    DEPENDS "${NVL}/nvl_kernels.cu" ${_nvl_deps} VERBATIM COMMAND_EXPAND_LISTS)
   add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/nvl_kernels_fatbin.cpp"
     COMMAND "${CMAKE_COMMAND}" -DIN=${_fb} -DOUT=${CMAKE_BINARY_DIR}/nvl_kernels_fatbin.cpp -P "${NVL}/bin2cpp.cmake"
     DEPENDS "${_fb}" "${NVL}/bin2cpp.cmake" VERBATIM)
+  # HUD Lock's exact kernels (vsplugin nvl.cmake's rule): nvl_hudlock.cu with --fmad=false, no multiply-add contraction
+  set(_hfb "${CMAKE_BINARY_DIR}/nvl_hudlock.fatbin")
+  add_custom_command(OUTPUT "${_hfb}"
+    COMMAND "${PM_NVCC}" -fatbin -O3 -std=c++17 --fmad=false -I "${NVL}" ${_gencode} -o "${_hfb}" "${NVL}/nvl_hudlock.cu"
+    DEPENDS "${NVL}/nvl_hudlock.cu" ${_nvl_deps} VERBATIM COMMAND_EXPAND_LISTS)
+  add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/nvl_hudlock_fatbin.cpp"
+    COMMAND "${CMAKE_COMMAND}" -DIN=${_hfb} -DOUT=${CMAKE_BINARY_DIR}/nvl_hudlock_fatbin.cpp -DNAME=nvl_hudlock_fatbin -P "${NVL}/bin2cpp.cmake"
+    DEPENDS "${_hfb}" "${NVL}/bin2cpp.cmake" VERBATIM)
+  message(STATUS "nvl: HUD Lock exact kernels ON (nvl_hudlock.fatbin, --fmad=false)")
   # the GPU cut guard: Slang's CUDA output of the two guard shaders, compiled by nvcc. slangc runs here when it can; a
   # pinned slangc built for a newer glibc than the build container's (manylinux_2_28: 2.28) cannot, so the CUDA sources
   # may come pre-generated (PM_NVL_GUARD_CU_DIR: nvl_guard_sc.cu / nvl_guard_fm.cu, made by the same pinned slangc on
@@ -201,11 +211,13 @@ if(PM_NVL)
     message(WARNING "nvl: GPU cut guard OFF: the NVIDIA engine uses the CPU cut guard")
   endif()
   add_library(pm_nvl STATIC "${NVL}/nvl_loader.cpp" "${NVL}/nvl_engine.cpp" "${NVL}/nvl_ampere.cpp" "${NVL}/nvl_selftest.cpp"
-              "${NVL}/nvl_gpuguard.cpp" "${NVL}/nvl_nvof.cpp" "${CMAKE_BINARY_DIR}/nvl_kernels_fatbin.cpp" ${_guard})
+              "${NVL}/nvl_gpuguard.cpp" "${NVL}/nvl_nvof.cpp" "${CMAKE_BINARY_DIR}/nvl_kernels_fatbin.cpp" "${CMAKE_BINARY_DIR}/nvl_hudlock_fatbin.cpp" ${_guard})
   if(_guard)
     target_compile_definitions(pm_nvl PRIVATE PMVS_NVL_GPU_GUARD)
   endif()
   target_include_directories(pm_nvl PUBLIC "${NVL}" "${VS}/src")
+  target_compile_definitions(pm_nvl PRIVATE PMVS_NVL_HUD_EXACT)
+  target_include_directories(pm_nvl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../pushmpc/include")   # the HUD Lock self-test's golden sequence
   target_link_libraries(pm_nvl PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
   target_compile_definitions(pm_kodi_engine PUBLIC PM_NVL)
   target_link_libraries(pm_kodi_engine PUBLIC pm_nvl)

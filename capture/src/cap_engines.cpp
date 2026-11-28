@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PushMPC capture mode: engines on frames in host memory (cap_engines.h).
+#include "hud_planes.h"         // HUD Lock (vsplugin/engines/portable; first path to the rule: it sets how it compiles)
 #include "cap_engines.h"
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,12 @@
 namespace pmc {
 namespace {
 
+// HUD Lock's mode for an engine: --hud-lock, else the setting HudLock (default Auto)
+int HudMode(const EngineRequest& r)
+{
+    return r.hudLock >= 0 ? r.hudLock : pmvs::hudlock::Parse(pmvs::ReadSetting("HudLock"));
+}
+
 int Quality()
 {
     const int q = pmvs::ParseQuality(pmvs::ReadSetting("PortableQuality"), -1);
@@ -39,6 +46,7 @@ public:
     {
         pmvs::portable::Config c;
         c.width = r.w; c.height = r.h; c.bits = r.bits; c.quality = Quality();
+        c.hudLock = HudMode(r);   // inside the engine: updated on each pushed frame, composed in Generate
         m_pq = r.pq;
         if (!m_e.Configure(c, why)) return false;
         const auto cal = pmvs::portable::Calibrate(r.w, r.h, r.bits, m_e.Threads(), c.quality);
@@ -56,7 +64,7 @@ public:
             m_steps = r.smoother == 0 ? pk.k : 0;
             std::snprintf(b, sizeof(b), "PushFPS portable engine on the CPU (%d threads): %s", m_e.Threads(), pk.why.c_str());
         }
-        m_desc = b;
+        m_desc = std::string(b) + "; HUD Lock " + pmvs::hudlock::ModeName(c.hudLock);
         return true;
     }
     std::string Describe() const override { return m_desc; }
@@ -134,7 +142,8 @@ public:
         m_interp = pmml::Interpolator::create(o, &why);
         if (!m_interp) return false;
         m_w = r.w; m_h = r.h;
-        m_desc = "PushFlow (RIFE) through pmml: " + m_interp->describe() + (m_phases > 1 ? " (flow once per pair)" : "");
+        m_hud.Configure(HudMode(r), unsigned(r.bits), true);   // the captured pictures are limited range
+        m_desc = "PushFlow (RIFE) through pmml: " + m_interp->describe() + (m_phases > 1 ? " (flow once per pair)" : "") + "; HUD Lock " + pmvs::hudlock::ModeName(m_hud.Mode());
         return true;
     }
     std::string Describe() const override { return m_desc; }
@@ -144,6 +153,8 @@ public:
         To16(f, m_p[m_cur]);
         m_have = contiguous && m_seen;
         m_seen = true;
+        // HUD Lock learns from A -> B before any frame between them is rendered (no A: start over)
+        if (m_hud.On()) m_hud.Real(In(m_p[m_cur]), In(m_p[m_have ? m_cur ^ 1 : m_cur]), m_w & ~1, m_h & ~1, !m_have);
         if (!m_have) return true;
         pmml::Frame a = View(m_p[m_cur ^ 1]), b = View(m_p[m_cur]);
         return m_interp->setPair(a, b, m_phases, &err);
@@ -155,6 +166,8 @@ public:
         pmml::OutFrame o;
         for (int i = 0; i < 3; ++i) { o.plane[i] = m_o[i].data(); o.stride[i] = i ? m_w / 2 : m_w; }
         if (!m_interp->render(t, o, &err)) return false;
+        // HUD Lock: the locked pixels from A (nothing when not composing)
+        m_hud.Compose(pmvs::hudlock::PackedOut(m_o[0].data(), m_o[1].data(), m_o[2].data(), m_w, m_w / 2), In(m_p[m_cur ^ 1]));
         if (!out.Same(m_w, m_h, m_bits)) out.Resize(m_w, m_h, m_bits);
         out.pq = m_pq;
         std::vector<uint8_t>* dst[3] = { &out.y, &out.u, &out.v };
@@ -178,6 +191,12 @@ private:
             else for (size_t k = 0; k < n; ++k) o.p[i][k] = uint16_t((*s[i])[2 * k] | ((*s[i])[2 * k + 1] << 8));
         }
     }
+    pmvs::hudlock::Planes<uint16_t> In(const P16& p) const
+    {
+        pmvs::hudlock::Planes<uint16_t> q;
+        q.y = p.p[0].data(); q.u = p.p[1].data(); q.v = p.p[2].data(); q.ys = size_t(m_w); q.cs = size_t((m_w + 1) / 2);   // I420's chroma rows
+        return q;
+    }
     pmml::Frame View(const P16& p) const
     {
         pmml::Frame f;
@@ -187,6 +206,7 @@ private:
     std::unique_ptr<pmml::Interpolator> m_interp;
     P16 m_p[2];
     std::vector<uint16_t> m_o[3];
+    pmvs::hudlock::PlaneLock m_hud;
     int m_cur = 0, m_w = 0, m_h = 0, m_phases = 1, m_bits = 8;
     bool m_have = false, m_seen = false, m_pq = false;
     std::string m_desc;
@@ -205,12 +225,13 @@ public:
         int k = r.smoother >= 2 ? r.smoother : std::clamp(int(std::ceil(hz / fps - 0.02)), 2, 8);
         pmvs::apple::Config c;
         c.width = r.w; c.height = r.h; c.bits = r.bits; c.k = k; c.sr = "off"; c.srcFps = fps;
+        c.hudLock = HudMode(r);   // inside the engine (on the locked buffers, before super resolution)
         m_bits = r.bits; m_pq = r.pq;
         std::string info;
         if (!m_e.Configure(c, why, info)) return false;
         m_k = m_e.K();
         m_w = m_e.OutWidth(); m_h = m_e.OutHeight();
-        m_desc = "Apple VideoToolbox: " + info;
+        m_desc = "Apple VideoToolbox: " + info;   // info names HUD Lock's mode
         return true;
     }
     std::string Describe() const override { return m_desc; }
@@ -287,6 +308,7 @@ public:
         Settings s = LoadSettings([](const char* n) { return pmvs::ReadSetting(n); });
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
         if (r.smoother >= 0) s.smoother = r.smoother;
+        if (r.hudLock >= 0) pmvs::hudlock::SetHudLock(s, r.hudLock);   // HUD Lock: --hud-lock over the setting (nvl_settings.h)
         // an SDR overlay: no RTX Video HDR; an HDR overlay (HDR10): the user's SdrToHdr setting (Auto: on), HDR captures stay HDR
         if (!r.hdrOut) s.sdrToHdr = -1;
         if (s.targetScreen && r.displayH > 0) s.targetH = TargetForDisplay(r.displayH);
@@ -313,6 +335,7 @@ public:
             m_eng = std::make_unique<Engine>();
             if (!m_eng->Open(g, cfg, err)) { why = err; m_eng.reset(); return false; }
         }
+        NvlLog("nvidia: " + m_eng->HudLogLine());   // the engine's HUD Lock as it runs (asked for, available, exact or not)
         const Plan& ep = m_eng->Config().plan;
         m_k = std::max(1, ep.k);
         m_be.engine = m_eng.get();
@@ -450,7 +473,8 @@ bool NvlAvailable(std::string* why)
 #endif
 }
 
-std::unique_ptr<HostEngine> OpenHostEngine(const std::string& name, const EngineRequest& r, std::string& why)
+namespace {
+std::unique_ptr<HostEngine> OpenHost(const std::string& name, const EngineRequest& r, std::string& why)
 {
 #ifdef PMC_HAVE_NVL
     if (name == "nvl") { auto e = std::make_unique<NvlEngine>(); if (e->Open(r, why)) return e; return nullptr; }
@@ -464,6 +488,14 @@ std::unique_ptr<HostEngine> OpenHostEngine(const std::string& name, const Engine
 #endif
     why = name + ": not in this build";
     return nullptr;
+}
+} // namespace
+
+std::unique_ptr<HostEngine> OpenHostEngine(const std::string& name, const EngineRequest& r, std::string& why)
+{
+    auto e = OpenHost(name, r, why);
+    if (e) std::fprintf(stderr, "pushmpc-capture: HUD Lock: %s\n", pmvs::hudlock::ModeName(HudMode(r)));   // the one line at open
+    return e;
 }
 
 // ------------------------------------------------------------------------------------------------ the pipeline

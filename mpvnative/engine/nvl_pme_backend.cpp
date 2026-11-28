@@ -93,7 +93,7 @@ public:
         m_w = int(st.width); m_h = int(st.height); m_bits = Ten(m_fmt) ? 10 : 8;
 
         Settings s = LoadSettings([](const char* n) { return ReadSetting(n); });
-        for (const char* key : { "enable", "smoother", "sharper", "fg_quality", "sdr_to_hdr", "vsr_style", "target", "hdr_peak", "fg_method" })
+        for (const char* key : { "enable", "smoother", "sharper", "fg_quality", "sdr_to_hdr", "vsr_style", "target", "hdr_peak", "fg_method", "hud_lock" })
             if (const std::string v = Opt(o, key); !v.empty()) ApplyArg(s, key, v);
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
         if (m_bits == 8) s.sdrToHdr = -1;   // an HDR output needs 10 bits, and the filter keeps the CPU format
@@ -138,6 +138,7 @@ public:
         } else {
             Log("nvidia: engine reused (warm): " + w.engine->Describe());
         }
+        Log("nvidia: " + w.engine->HudLogLine());
         m_engine = w.engine;
         m_token = ++w.next;
         w.owner = m_token;
@@ -184,6 +185,7 @@ public:
             }, contiguous);
         const int parity = int(m_seq & 1);
         if (!m_engine->Upload(v, parity, err)) return PMENG_ERROR;
+        if (!m_engine->HudPair(contiguous, err)) return PMENG_ERROR;   // HUD Lock: this real frame's update
         if (contiguous && m_k >= 2 && m_engine->HasFlow() && !m_engine->Flow(parity, err)) return PMENG_ERROR;
         if (gpuGuard && m_k >= 2 && !m_engine->Guard(parity, contiguous, err)) return PMENG_ERROR;
         if (contiguous && m_k >= 2) {
@@ -245,6 +247,8 @@ public:
         char b[320];
         std::snprintf(b, sizeof(b), "nvidia: %llu sources, %llu outputs (%llu generated), cut guard held %llu pairs (%s)", (unsigned long long)m_seq,
                       (unsigned long long)m_written, (unsigned long long)m_generated, (unsigned long long)m_cuts, m_engine && m_engine->HasGpuGuard() ? "GPU" : "CPU");
+        const std::string hud = m_engine ? m_engine->HudStatsLine() : std::string();
+        if (!hud.empty()) return std::string(b) + "; " + hud;
         return b;
     }
 

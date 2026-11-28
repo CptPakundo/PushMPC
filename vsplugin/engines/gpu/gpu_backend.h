@@ -78,6 +78,8 @@ struct GpuCalibration { double meMs = 0, genMs = 0; bool ok = false; };
 inline GpuCalibration CalibrateGpu(Engine& e, int runs = 3)
 {
     GpuCalibration cal;
+    // the trial pairs run HUD Lock as the stream will (its cost counts); the stream's rule and Auto gate start afresh
+    struct HudRestart { Engine& e; ~HudRestart() { e.HudReset(); } } hudRestart{ e };
     const Config& c = e.Cfg();
     const int bps = c.bits > 8 ? 2 : 1, cw = (c.width + 1) / 2, ch = (c.height + 1) / 2;
     std::vector<uint8_t> planes[2][3];
@@ -146,6 +148,9 @@ public:
     Grid grid;
     CutGuard guard;
     bool dedup = true, subtitleHold = true;
+    // HUD Lock (pushmpc::hud::Mode: 0 off, 1 on, 2 Auto): applied to the engine before the first frame (Engine::SetHudLock)
+    // when it differs from the engine's Config::hudLock; Engine::Hud() has its state
+    int hudLock = 2;
     // The held-drawing repair (pushmpc/src/HeldFrames.h, as on pushcore): the parts of a frame that are held between two
     // of their drawings (a character on twos over a pan) are laid in from their own pair at their own phase before the
     // frame's pairs are estimated. Needs Dedup (the cadence lookahead 3) and Engine::RepairAvailable(); set by the caller.
@@ -180,6 +185,7 @@ public:
         m_last = s;
         m_kept[s] = { keep, v };
         if (transitionRules) m_thumbs[s] = Thumb::Of(v);
+        if (engine.Cfg().hudLock != hudLock && !engine.SetHudLock(hudLock, err)) { Unkeep(keep); m_kept.erase(s); return false; }
         const int slot = engine.Upload(v, err);
         if (slot < 0) return false;
         bool dup = false;

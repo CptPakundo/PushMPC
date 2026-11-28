@@ -14,7 +14,7 @@ name: kodi-addon
 
 on:
   push:
-    paths: ['kodiaddon/**', 'vsplugin/engines/**', 'vsplugin/third_party/pushfps-portable/**', '.github/workflows/kodi-addon.yml']
+    paths: ['kodiaddon/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', '.github/workflows/kodi-addon.yml']
   # release.yml builds the release's Kodi add-on through this workflow (artifacts pushmpc-kodi-Windows / -Linux /
   # -Linux-aarch64 / -macOS and pushmpc-kodi-zips)
   workflow_call:
@@ -169,6 +169,32 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+      # HUD Lock's setting (settings.xml id hudlock, Auto / On / Off, default Auto; its strings in strings.po; the add-on
+      # reads it): checked once, on the x86_64 Kodi 22 leg
+      - name: HUD Lock setting (settings.xml and strings.po parse; the add-on reads hudlock)
+        if: ${{ matrix.arch == 'x86_64' && matrix.kodi == 22 }}
+        run: |
+          python3 - <<'PY'
+          import re, sys, xml.etree.ElementTree as ET
+          base = "kodiaddon/inputstream.pushmpc/resources/"
+          s = [x for x in ET.parse(base + "settings.xml").iter("setting") if x.get("id") == "hudlock"]
+          assert len(s) == 1, "settings.xml: no (or more than one) hudlock setting"
+          s = s[0]
+          assert s.get("type") == "integer" and s.findtext("default") == "0", "hudlock: integer, default 0 (Auto)"
+          opts = [(o.get("label"), o.text) for o in s.iter("option")]
+          assert [v for _, v in opts] == ["0", "1", "2"], f"hudlock options {opts}"
+          po = open(base + "language/resource.language.en_gb/strings.po", encoding="utf-8").read()
+          ids = re.findall(r'^msgctxt "#(\d+)"', po, re.M)
+          assert len(ids) == len(set(ids)), "strings.po: a string id twice"
+          def text(i):
+              m = re.search(r'^msgctxt "#%s"\nmsgid "(.*)"$' % i, po, re.M)
+              assert m, f"strings.po: #{i} missing"
+              return m.group(1)
+          assert text(s.get("label")) == "Steady logos and on-screen graphics", text(s.get("label"))
+          assert [text(l) for l, _ in opts] == ["Auto", "On", "Off"], [text(l) for l, _ in opts]
+          print("hudlock:", text(s.get("label")), "|", " / ".join(text(l) for l, _ in opts), "| default Auto |", text(s.get("help")))
+          PY
+          grep -q 'GetSettingInt("hudlock"' kodiaddon/src/pushmpc_kodi.cpp || { echo "::error::the add-on does not read the hudlock setting"; exit 1; }
       - name: Kodi dev kit (sparse checkout of the release tag)
         run: |
           tag=$([ "${{ matrix.kodi }}" = 21 ] && echo "$KODI21_TAG" || echo "$KODI22_TAG")
@@ -448,6 +474,11 @@ jobs:
             --kodi "flatpak run --user --branch=$BRANCH --env=PUSHMPC_VK_ALLOW_CPU=1 --filesystem=$RUNNER_TEMP/clips:ro tv.kodi.Kodi --windowing=x11" --gpu \
             --kill "flatpak kill tv.kodi.Kodi" --home "$home" --addon addon/inputstream.pushmpc \
             --clips "$RUNNER_TEMP/clips" --major ${{ matrix.kodi }} --out out --cases "${{ inputs.cases }}"
+      - name: HUD Lock in Kodi's log (the open line; the setting's default is Auto)
+        if: always()
+        run: |
+          l=$(grep -rhoE "PushMPC: (HUD Lock: .*|engine: GPU .*HUD Lock: [a-z]+[^]]*)" out 2>/dev/null | sort | uniq -c | head -8)
+          if [ -n "$l" ]; then echo "$l"; else echo "::warning::no 'PushMPC: HUD Lock:' line in the Kodi logs under out/"; fi
       - name: Summary
         if: always()
         run: cat out/summary.md >> "$GITHUB_STEP_SUMMARY" || true

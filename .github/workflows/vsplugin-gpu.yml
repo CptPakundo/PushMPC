@@ -14,7 +14,7 @@ name: vsplugin-gpu
 
 on:
   push:
-    paths: ['vsplugin/**', 'capture/shaders/**', 'capture/spv/**', '.github/workflows/vsplugin-gpu.yml']
+    paths: ['vsplugin/**', 'capture/shaders/**', 'capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*', '.github/workflows/vsplugin-gpu.yml']
   workflow_dispatch:
     inputs:
       macos:
@@ -95,7 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S vsplugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_VULKAN_HEADERS_DIR="$VKH" -DPMVS_VOLK_DIR="$VOLK" -DPMVS_GLSLANG="$GLSLANG"
-          cmake --build build --target portable_test gpu_test gpu_bench pushmpc_vs --parallel
+          cmake --build build --target portable_test gpu_test gpu_bench gpu_hud_harness pushmpc_vs --parallel
           ls -la build/spv vsplugin/bin
 
       - name: The checked-in SPIR-V matches the pinned glslang's
@@ -125,9 +125,37 @@ jobs:
         run: build/portable_test
 
       - name: gpu_test on lavapipe (validation layer on)
-        timeout-minutes: 20
+        timeout-minutes: 30
         env: { PUSHMPC_VK_ALLOW_CPU: '1', PUSHMPC_VK_VALIDATION: '1' }
         run: build/gpu_test --require
+
+      # HUD Lock in the GPU engine (Config::hudLock; the rule: pushmpc/include/pushmpc/hud_lock.h). gpu_test above checks
+      # the passes against the rule exactly (state, weights, count, composed planes; the golden hash); here the scenes of
+      # pushmpc/hud_scene.h go through the engine by the run plan of intel-video.yml's "Live HUD Lock on WARP"
+      # (tests/hud-lock-run-engine.sh), scored by tests/hud-lock-score.py: fidelity only, never speed (lavapipe).
+      # The HUD shaders come from this build's glslang: until build/spv/hud*.h are checked in (the spv artifact), the
+      # builds without glslang (Kodi, VLC, mpv's engine) report HUD Lock as not running.
+      - name: HUD Lock fidelity on lavapipe (the scenes through the GPU engine, scored against the ground truth)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        env: { PUSHMPC_VK_ALLOW_CPU: '1' }
+        run: |
+          set -uo pipefail
+          python -m pip install -q --disable-pip-version-check numpy==1.26.4
+          o=$RUNNER_TEMP/hud-out; mkdir -p "$o"
+          HUD_SUMMARY="$GITHUB_STEP_SUMMARY" bash tests/hud-lock-run-engine.sh "$PWD/build/gpu_hud_harness --engine gpu" "$o" python
+          rc=$?
+          [ $rc = 3 ] && echo "::error::HUD Lock fidelity on the GPU engine: NOT TESTED (the harness did not run the GPU engine)"
+          exit $rc
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hud-lock-lavapipe
+          path: |
+            ${{ runner.temp }}/hud-out
+            !${{ runner.temp }}/hud-out/**/dump.raw
+          retention-days: 7
 
       - name: The plugin through VapourSynth on the GPU engine (Python API and vspipe)
         if: ${{ !cancelled() }}

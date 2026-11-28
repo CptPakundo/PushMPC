@@ -330,7 +330,7 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
         // after PushFlow, PushMpcAuto.h)
         if (ps.multiplier != o.multiplier) {
             ps.multiplier = o.multiplier; ps.fgBackend = o.fgBackend; ps.vfgQuality = o.vfgQuality; ps.fgTier = o.fgTier;
-            ps.fgLite = o.fgLite; ps.cutGuard = o.cutGuard; ps.subtitleHold = o.subtitleHold;
+            ps.fgLite = o.fgLite; ps.cutGuard = o.cutGuard; ps.subtitleHold = o.subtitleHold; ps.hudLock = o.hudLock;
         }
     }
     // held-frame re-timing (as the filter: with frame generation, unless Animation is Off), only for a caller that takes

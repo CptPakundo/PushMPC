@@ -14,6 +14,7 @@
 #include <deque>
 #include <string>
 #include <vector>
+#include "../../vsplugin/engines/portable/hud_planes.h"   // HUD Lock's setting (first path to the rule)
 #include "apple_engine.h"
 #include "engine.h"
 #include "held_dedup.h"   // held frames: PushFPS's duplicate test on the quarter-size luma
@@ -57,10 +58,12 @@ public:
         c.fi = O(o, "apple_fi", "auto");
         c.colour.matrix = st.matrix; c.colour.transfer = st.transfer; c.colour.primaries = st.primaries;
         c.colour.fullRange = st.range == 2;   // AVCOL_RANGE_JPEG
+        c.hudLock = pmvs::hudlock::Parse(O(o, "hud_lock", ReadSetting("HudLock")));   // HUD Lock: auto | on | off (default Auto)
         m_col = c.colour;
         m_eng.log = [this](const std::string& m) { if (log) log(("apple: " + m).c_str()); };
         std::string info;
         if (!m_eng.Configure(c, why, info)) { why = "apple engine: " + why; return false; }
+        pme::Log(std::string("HUD Lock: ") + pmvs::hudlock::ModeName(c.hudLock));
         m_k = std::max(1, m_eng.K());
         m_dedup = m_k > 1 && ParseBool(O(o, "dedup", ReadSetting("Dedup")), true);   // held frames (Dedup=0 / dedup=no: off)
         const size_t bps = m_bits > 8 ? 2 : 1;
@@ -157,10 +160,12 @@ public:
     std::string Stats() override
     {
         const auto& s = m_eng.Stat();
-        char b[400];
-        std::snprintf(b, sizeof(b), "apple: %llu sources (%llu repeats, Dedup %s), %llu outputs (%llu generated), %llu scene cuts; %llu VideoToolbox calls (%llu errors), %.2f ms a pair; %s",
+        char b[560];
+        std::snprintf(b, sizeof(b), "apple: %llu sources (%llu repeats, Dedup %s), %llu outputs (%llu generated), %llu scene cuts; %llu VideoToolbox calls (%llu errors), %.2f ms a pair; "
+                      "HUD Lock state %u (locked %u max %u, moving %u; %llu composed); %s",
                       (unsigned long long)m_seq, (unsigned long long)m_dups, m_dedup ? "on" : "off", (unsigned long long)m_written, (unsigned long long)m_generated, (unsigned long long)m_cuts,
-                      (unsigned long long)s.vtCalls, (unsigned long long)s.vtErrors, s.pairMs, m_eng.Describe().c_str());
+                      (unsigned long long)s.vtCalls, (unsigned long long)s.vtErrors, s.pairMs, s.hudState, s.hudLocked, s.hudMaxLocked, s.hudMoving, (unsigned long long)s.hudComposed,
+                      m_eng.Describe().c_str());
         return b;
     }
 
@@ -287,6 +292,7 @@ extern "C" PMENG_EXPORT void* pme_apple_cvpx_open(int w, int h, int bits, int sm
     auto* c = new CvpxEngine();
     apple::Config cfg;
     cfg.width = w; cfg.height = h; cfg.bits = bits; cfg.k = ak.k; cfg.srcFps = fps > 0 ? fps : 23.976; cfg.sr = "off";
+    cfg.hudLock = pmvs::hudlock::Parse(pmvs::ReadSetting("HudLock"));   // HUD Lock: the setting (default Auto)
     c->col.matrix = matrix > 0 && matrix != 2 ? matrix : 1; c->col.transfer = transfer > 0 && transfer != 2 ? transfer : 1;
     c->col.primaries = primaries > 0 && primaries != 2 ? primaries : 1; c->col.fullRange = fullRange != 0;
     cfg.colour = c->col;

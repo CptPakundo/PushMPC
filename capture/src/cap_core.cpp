@@ -394,6 +394,7 @@ const char* const kUsage =
     "  --smoother auto|off|2..8   frame generation (Auto: a frame of its own for every screen refresh)\n"
     "  --engine auto|gpu|cpu|ml|apple|nvl\n"
     "  --upscaler auto|nis|fsr|off\n"
+    "  --hud-lock auto|on|off     HUD Lock: still logos and scoreboards stay steady (Auto: when one is found)\n"
     "  --fullscreen        show the player's picture on the whole screen (upscaled) instead of over its window\n"
     "  --display-hz <hz>   the screen's refresh rate when it cannot be read\n"
     "  --vulkan-device <name or number>\n"
@@ -433,6 +434,15 @@ bool ParseOptions(int argc, char** argv, Options& o, std::string& why)
             }
         }
         else if (a == "--upscaler") { if (!val(o.upscaler)) return false; }
+        else if (a == "--hud-lock") {
+            if (!val(v)) return false;
+            std::string s = v;
+            for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+            if (s == "auto") o.hudLock = 2;
+            else if (s == "on" || s == "1") o.hudLock = 1;
+            else if (s == "off" || s == "0") o.hudLock = 0;
+            else { why = "--hud-lock takes auto, on or off"; return false; }
+        }
         else if (a == "--fullscreen") o.fullscreen = true;
         else if (a == "--display-hz") { if (!val(v)) return false; o.displayHz = std::atof(v.c_str()); }
         else if (a == "--no-present") o.present = false;

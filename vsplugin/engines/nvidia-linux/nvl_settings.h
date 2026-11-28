@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <string>
 #include "nvl_auto.h"
+#include "../../../pushmpc/include/pushmpc/hud_lock.h"   // hud::ParseMode (path-independent: capture and Kodi include this file)
 #include "platform.h"
 
 namespace pmvs::nvl {
@@ -26,7 +27,7 @@ inline int ParseLevel(const std::string& v, int lo, int hi, int def)
     return n >= lo && n <= hi ? n : def;
 }
 // get(name) returns the stored value or ""; names: the registry's ("Enable", "Smoother", "Sharper", "FgQuality",
-// "SdrToHdr", "VsrStyle", "UpscaleTarget", "DisplayPeak")
+// "SdrToHdr", "VsrStyle", "UpscaleTarget", "DisplayPeak", "HudLock")
 template <class Get> Settings LoadSettings(Get&& get)
 {
     Settings s;
@@ -46,6 +47,8 @@ template <class Get> Settings LoadSettings(Get&& get)
     s.targetScreen = !(t == "1440p" || t == "4k" || t == "5k");
     const double peak = std::atof(get("DisplayPeak").c_str());
     if (peak >= 400 && peak <= 2000) { s.hdrPeak = peak; s.hdrPeakSet = true; }
+    // HUD Lock: Auto / On / Off (also -1 / 1 / 0, the registry's words); anything else keeps Auto
+    s.hudLock = pushmpc::hud::ParseMode(TrimAscii(get("HudLock")).c_str(), pushmpc::hud::kAuto);
     return s;
 }
 // the plugin arguments over it (key as the plugin's argument names)
@@ -60,6 +63,7 @@ inline bool ApplyArg(Settings& s, const std::string& key, const std::string& v)
     if (key == "vsr_style") { const std::string st = LowerAscii(v); s.vsrStyle = st == "standard" ? 0 : st == "highbitrate" ? 1 : st == "streaming" ? 2 : -1; return true; }
     if (key == "target") { const std::string t = LowerAscii(v); s.targetH = t == "1440p" ? 1440 : t == "5k" ? 2880 : 2160; s.targetScreen = !(t == "1440p" || t == "4k" || t == "5k"); return true; }
     if (key == "hdr_peak") { const double p = std::atof(v.c_str()); if (p >= 400 && p <= 2000) { s.hdrPeak = p; s.hdrPeakSet = true; } return true; }
+    if (key == "hud_lock") { s.hudLock = pushmpc::hud::ParseMode(TrimAscii(v).c_str(), s.hudLock); return true; }
     return false;
 }
 

@@ -3,6 +3,10 @@
 #   - builds the portable engine (a static library) and portable_test with CMake (MSVC, gcc, Apple clang) and runs it:
 #     backend selection, the CPU budget, settings.ini and folders, the engine on synthetic frames (a moving box, a hard
 #     cut, a seek), the calibration;
+#   - HUD Lock (every OS): hud_lock_test (the rule's golden hash on this compiler, the CPU engine against the rule bit
+#     for bit, Auto, the release order); Linux: the CPU engine's fidelity run (tests/hud-lock-run-engine.sh: the
+#     synthetic scenes of intel-video's "Live HUD Lock on WARP", scored by tests/hud-lock-score.py) and the lock's cost
+#     against the engine's own at 448x256 and 1920x1080 (Battery Light's numbers; this runner's CPU);
 #   - Linux and macOS: the mpv.conf integration's fake-HOME tests (POSIX sh and dash);
 #   - Linux and macOS: pushmpc_vs.so / .dylib built with the headers of the pinned VapourSynth wheel, then the portable
 #     backend through the Python API and vspipe (TODO-pin guard:
@@ -12,9 +16,10 @@ name: vsplugin-portable
 
 on:
   push:
-    paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-portable.yml']
+    paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-portable.yml',
+            'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*']
   pull_request:
-    paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json']
+    paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*']
   workflow_dispatch:
 
 jobs:
@@ -26,7 +31,7 @@ jobs:
         # VideoToolbox backend there)
         os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["windows-latest","ubuntu-latest","macos-latest"]') || fromJSON('["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       K: '4'
     steps:
@@ -36,11 +41,18 @@ jobs:
         shell: bash
         run: |
           cmake -S vsplugin -B build-portable -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-portable --config Release --target portable_test apple_test --parallel
+          cmake --build build-portable --config Release --target portable_test apple_test hud_lock_test hud_harness --parallel
 
       - name: Unit tests
         shell: bash
-        run: ctest --test-dir build-portable -C Release -R "portable_test|apple_test" --output-on-failure
+        run: ctest --test-dir build-portable -C Release -R "portable_test|apple_test|hud_lock_test" --output-on-failure
+
+      - name: HUD Lock unit test's lines (golden hash on this compiler and CPU)
+        if: always()
+        shell: bash
+        run: |
+          exe=build-portable/hud_lock_test; [ -f "$exe.exe" ] && exe="$exe.exe"; [ -f build-portable/Release/hud_lock_test.exe ] && exe=build-portable/Release/hud_lock_test.exe
+          "$exe" | grep -E '^(HUD|FAIL|hud_lock_test)' || true
 
       - name: mpv.conf integration (fake HOME)
         if: runner.os != 'Windows'
@@ -55,6 +67,42 @@ jobs:
       - uses: actions/setup-python@v5
         if: runner.os != 'Windows'
         with: { python-version: '3.12' }
+
+      - name: HUD Lock fidelity on the CPU engine (synthetic scenes, scored against the ground truth)
+        if: runner.os == 'Linux'
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set -uo pipefail
+          python -m venv "$RUNNER_TEMP/hud-venv"
+          "$RUNNER_TEMP/hud-venv/bin/python" -m pip install --disable-pip-version-check -q numpy==1.26.4
+          HUD_SUMMARY="$GITHUB_STEP_SUMMARY" bash tests/hud-lock-run-engine.sh "build-portable/hud_harness --engine cpu" "$RUNNER_TEMP/hud-out" "$RUNNER_TEMP/hud-venv/bin/python"
+          rc=$?
+          [ $rc -eq 3 ] && echo "::error::HUD Lock fidelity: the CPU engine did not run (not tested)"
+          exit $rc
+
+      - name: HUD Lock cost on the CPU engine (Battery Light's numbers; this runner's CPU, never a decision)
+        if: runner.os == 'Linux' && !cancelled()
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          nproc; mkdir -p "$RUNNER_TEMP/hud-out"
+          for size in 448x256 1920x1080; do
+            build-portable/hud_harness --engine cpu --bench --size $size --multiplier 2 --frames 90 | tee -a "$RUNNER_TEMP/hud-out/cost.txt"
+          done
+          { echo "#### HUD Lock cost, CPU engine ($(nproc) threads on this runner)"; echo; sed 's/^/    /' "$RUNNER_TEMP/hud-out/cost.txt"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && always()
+        with:
+          name: hud-lock-cpu
+          # logs, scores, the cost lines; the dumps (hundreds of MB) stay on the runner
+          path: |
+            ${{ runner.temp }}/hud-out
+            !${{ runner.temp }}/hud-out/**/dump.raw
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Pinned VapourSynth wheel, then pushmpc_vs (.so / .dylib) with its SDK headers
         if: runner.os != 'Windows'

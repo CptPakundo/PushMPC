@@ -9,6 +9,7 @@
 // size (per timestep and flow once), and pmml::choose picks the multiplier from that; pmml_cli auto is then started in
 // the background (once per size) so the next open has the full measurement. The output keeps the stream's format;
 // real frames pass unchanged; a hard cut shows the nearer real frame (RIFE has no cut awareness).
+#include "../../vsplugin/engines/portable/hud_planes.h"   // HUD Lock (first path to the rule: it sets how it compiles)
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -237,6 +238,10 @@ public:
         m_k = std::clamp(m_k, 2, kPortableMaxK);
         Log("ml: " + decision);
         Log("ml: " + m_interp->describe() + (m_flowOnce ? "; flow once" : "; network per timestep"));
+        // HUD Lock (hud_lock=auto|on|off, the setting HudLock; default Auto) on the 16-bit planes pmml takes and gives
+        m_hudMode = pmvs::hudlock::Parse(Opt(o, "hud_lock", ReadSetting("HudLock")));
+        m_hud.Configure(m_hudMode, unsigned(m_bits), st.range != 2);   // AVCOL_RANGE_JPEG = full
+        Log(std::string("HUD Lock: ") + pmvs::hudlock::ModeName(m_hudMode));
         for (int i = 0; i < 2; ++i) m_pic[i].Resize(m_w, m_h, 16);
         m_out.Resize(m_w, m_h, 16);
         m_tmp.Resize(m_w, m_h, m_bits);
@@ -260,6 +265,12 @@ public:
         yuv::ToPlanar(src, m_fmt, m_tmp);
         Widen(m_tmp, m_pic[cur]);
         const bool contiguous = !(flags & PMENG_SUBMIT_DISCONTINUITY) && m_seq > 0;
+        // HUD Lock learns from A -> B before any frame between them goes out (no A, or a flush since: start over)
+        if (m_hud.On()) {
+            const bool reset = !contiguous || m_hudReset;
+            m_hud.Real(HudIn(m_pic[cur]), HudIn(m_pic[reset ? cur : prev]), m_w, m_h, reset);
+            m_hudReset = false;
+        }
         m_cut = false;
         if (contiguous) {
             m_cut = LooksLikeCut(m_pic[prev], m_pic[cur]);
@@ -301,6 +312,11 @@ public:
             pic = &m_out;
             ++m_generated;
         }
+        // HUD Lock: the generated frame (a cut's held frame as a copy: the real frames stay as they are) from A
+        if (oi.subframe > 0 && m_hud.Composing()) {
+            if (pic != &m_out) { for (int i = 0; i < 3; ++i) m_out.p[i] = pic->p[i]; pic = &m_out; }
+            m_hud.Compose(HudOut(m_out), HudIn(m_pic[prev]));
+        }
         const uint8_t* planes[3] = { pic->p[0].data(), pic->p[1].data(), pic->p[2].data() };
         // 16-bit words holding `m_bits` samples
         yuv::FromPlanes(planes, pic->stride, m_bits, m_w, m_h, m_fmt, dst, 1);
@@ -309,17 +325,21 @@ public:
     }
     int Skip() override { if (!m_q.empty()) m_q.pop_front(); return PMENG_OK; }
     uint32_t Pending() override { return uint32_t(m_q.size()); }
-    int Flush() override { m_q.clear(); m_cut = false; return PMENG_OK; }
+    int Flush() override { m_q.clear(); m_cut = false; m_hudReset = true; return PMENG_OK; }
     std::string Stats() override
     {
-        char b[256];
+        char b[384];
         const auto s = m_interp->stats();
-        std::snprintf(b, sizeof(b), "ml: %llu sources, %llu outputs (%llu generated), %llu cuts held; network %.1f ms, rebuild %.1f ms",
-                      (unsigned long long)m_seq, (unsigned long long)m_written, (unsigned long long)m_generated, (unsigned long long)m_cuts, s.netMs, s.synthMs);
+        const auto& h = m_hud.Stat();
+        std::snprintf(b, sizeof(b), "ml: %llu sources, %llu outputs (%llu generated), %llu cuts held; network %.1f ms, rebuild %.1f ms; HUD Lock %s state %u (locked %u max %u, moving %u; %llu composed)",
+                      (unsigned long long)m_seq, (unsigned long long)m_written, (unsigned long long)m_generated, (unsigned long long)m_cuts, s.netMs, s.synthMs,
+                      pmvs::hudlock::ModeName(m_hudMode), h.state, h.locked, h.maxLocked, h.moving, (unsigned long long)h.composed);
         return b;
     }
 
 private:
+    pmvs::hudlock::Planes<uint16_t> HudIn(const yuv::Planes& p) const { return pmvs::hudlock::Packed(Words(p, 0), Words(p, 1), Words(p, 2), m_w, m_w / 2); }
+    pmvs::hudlock::OutPlanes<uint16_t> HudOut(yuv::Planes& p) const { return pmvs::hudlock::PackedOut(Words(p, 0), Words(p, 1), Words(p, 2), m_w, m_w / 2); }
     static uint16_t* Words(yuv::Planes& p, int i) { return reinterpret_cast<uint16_t*>(p.p[i].data()); }
     static const uint16_t* Words(const yuv::Planes& p, int i) { return reinterpret_cast<const uint16_t*>(p.p[i].data()); }
     void Widen(const yuv::Planes& s, yuv::Planes& d) const
@@ -355,6 +375,9 @@ private:
     uint64_t m_seq = 0, m_written = 0, m_generated = 0, m_cuts = 0;
     yuv::Planes m_pic[2], m_out, m_tmp;
     std::deque<pmeng_out_info> m_q;
+    pmvs::hudlock::PlaneLock m_hud;
+    int m_hudMode = 2;
+    bool m_hudReset = true;
 };
 
 } // namespace

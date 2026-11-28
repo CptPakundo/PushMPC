@@ -21,6 +21,7 @@
 #include "engine.h"
 #include "gpu_backend.h"
 #include "gpu_engine.h"
+#include "hud_planes.h"   // pmvs::hudlock: HUD Lock's option values (the rule itself runs in the GPU engine)
 #include "platform.h"
 #include "cadence.h"
 #include "subtitle_hold.h"
@@ -107,6 +108,9 @@ public:
         const std::string mo = Opt(o, "motion", ReadSetting("PortableMotion"));
         c.nvofHybrid = mo.empty() || mo == "auto" || mo == "hybrid";
         c.blockMatcherOnly = mo != "nvof" && !c.nvofHybrid;
+        // HUD Lock (steady logos): option hud_lock (auto / on / off), else the HudLock setting; Auto by default
+        c.hudLock = pmvs::hudlock::Parse(Opt(o, "hud_lock"), pmvs::hudlock::FromTri(s.hudLock));
+        c.hudFullRange = !m_limited;
         if (!m_eng.Configure(c, m_ctx, why)) return false;
         if (!MakePipesOnce(why)) return false;
 
@@ -154,6 +158,8 @@ public:
                       m_ctx->Info().Describe().c_str(), m_w, m_h, m_bits, m_eng.OutWidth(), m_eng.OutHeight(), UpscalerName(c.upscaler), (pk.why + slotNote).c_str());
         std::snprintf(out.description + std::strlen(out.description), sizeof(out.description) - std::strlen(out.description), "; Dedup %s, Subtitle Hold %s",
                       m_dedup ? "on" : "off", m_holdOn ? "on" : "off");
+        std::snprintf(out.description + std::strlen(out.description), sizeof(out.description) - std::strlen(out.description), "; %s", m_eng.HudLine().c_str());
+        Log("vulkan: " + m_eng.HudLine());
         return true;
     }
 
