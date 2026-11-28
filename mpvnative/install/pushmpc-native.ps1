@@ -9,7 +9,10 @@
 
     -From    the portable folder (mpv.exe, avfilter-*.dll, pushmpc_engine.dll, ...); default: this script's folder
     -Dest    where it goes; default %LOCALAPPDATA%\PushMPC\mpv-native
-    -Opts    vf_pushmpc options (default none: the engine's Auto); written as vf-append=@pushmpc:pushmpc=<opts>
+    -Opts    vf_pushmpc options (default none: the engine's Auto); written as script-opts-append=pushmpc-opts=<opts>
+             for pushmpc-native.lua (scripts-append=~~exe_dir/pushmpc-native.lua: it adds the filter with the display's
+             rate, and deinterlaces / removes 2:3 pulldown in front of it when the filter measures them), or as
+             vf-append=@pushmpc:pushmpc=<opts> when the folder has no pushmpc-native.lua (an older build)
     -Hwdec   hwdec for the build's mpv.conf (default d3d11va: decoder textures straight into pushcore)
     -Json    one JSON object on stdout (for Setup), the log on stderr
   install copies the folder, writes Dest\portable_config\mpv.conf (a marked block; an existing file is kept as
@@ -77,8 +80,14 @@ switch ($Action) {
             if (-not (Test-Path "$conf.pushmpc-native-backup")) { Copy-Item $conf "$conf.pushmpc-native-backup" }
             $old = Strip (Get-Content $conf)
         }
-        $vf = if ($Opts) { "vf-append=@pushmpc:pushmpc=$Opts" } else { 'vf-append=@pushmpc:pushmpc' }
-        $block = @($begin, $vf, "hwdec=$Hwdec", 'video-sync=display-resample', 'interpolation=no', 'hr-seek-framedrop=no', $end)
+        # pushmpc-native.lua (copied next to mpv.exe: ~~exe_dir) owns the filter: it adds @pushmpc with the display's rate
+        # and full-screen state, and when the filter measures interlaced input or telecine it puts mpv's double-rate
+        # deinterlacer or field matching + decimation in front and adds the filter again. Only one of the two lines
+        # adds the filter (the script would replace a vf line's filter without its options)
+        $vf = if (Test-Path (Join-Path $From 'pushmpc-native.lua')) {
+            @('scripts-append=~~exe_dir/pushmpc-native.lua') + @(if ($Opts) { "script-opts-append=pushmpc-opts=$Opts" })
+        } elseif ($Opts) { @("vf-append=@pushmpc:pushmpc=$Opts") } else { @('vf-append=@pushmpc:pushmpc') }
+        $block = @($begin) + $vf + @("hwdec=$Hwdec", 'video-sync=display-resample', 'interpolation=no', 'hr-seek-framedrop=no', $end)
         Set-Content $conf ($block + $old) -Encoding utf8
         $p = Probe
         if ($p -ne 'vf_pushmpc present') { Emit 'installed-inactive' $p; exit 3 }

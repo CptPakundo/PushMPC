@@ -33,10 +33,12 @@ sets itself up for your graphics card and display.
   the in-between frames are spread over the whole drawing instead of moving in one step and stopping in the next.
 - Interlaced video (TV recordings, many DVDs and broadcasts) gets smooth motion too. PushMPC sees the combing in the
   picture itself (never trusting the file's labels), deinterlaces it into whole frames, one per field, and then
-  generates from those. In mpv this uses mpv's own deinterlacer, and film carried in a TV signal (2:3 pulldown) is
-  put back into its original 24 frames first, so nothing of the film is lost. In VLC, PushMPC uses its own
-  deinterlacer and puts film back into its 24 frames the same way. In MPC-HC, MPC-BE and PotPlayer, and in VLC with
-  hardware decoding kept on the GPU, PushMPC still steps aside on interlaced video and the player deinterlaces it.
+  generates from those. In mpv (PushMPC's own mpv included) this uses mpv's own deinterlacer, and film carried in a TV
+  signal (2:3 pulldown) is put back into its original 24 frames first, so nothing of the film is lost. In VLC, PushMPC
+  uses its own deinterlacer and puts film back into its 24 frames the same way. In MPC-HC, MPC-BE, PotPlayer and Kodi,
+  and in VLC with hardware decoding kept on the GPU, PushMPC still steps aside on interlaced video and the player
+  deinterlaces it. Film in a TV signal is recognised there too: those players show it as they do without PushMPC,
+  instead of PushMPC making in-between frames from its half-mixed pictures.
 
 ### Auto
 
@@ -65,8 +67,10 @@ Built on PushFPS 4.5.8 and Veyra 2.2.1.
 - Setup isn't code-signed yet, so Windows SmartScreen warns the first time.
 - MPC-HC with a GeForce RTX 50 card has had the most testing on real hardware. The other players and cards are checked
   automatically on every build, but not all of them on real hardware yet.
-- Interlaced video: in MPC-HC, MPC-BE and PotPlayer, and in VLC with hardware decoding kept on the GPU (the default
-  on Linux and with Direct3D 11 on Windows), PushMPC still steps aside and the player deinterlaces as before.
+- Interlaced video: in MPC-HC, MPC-BE, PotPlayer and Kodi, and in VLC with hardware decoding kept on the GPU (the
+  default on Linux and with Direct3D 11 on Windows), PushMPC still steps aside and the player deinterlaces as before.
+  Film carried in a TV signal (2:3 pulldown) gets no smoother motion in MPC-HC, MPC-BE, PotPlayer and Kodi: PushMPC
+  recognises it and the player shows it as it does without PushMPC.
 - In mpv, deinterlacing or restoring film starts a few seconds into the file, once the picture is measured, and not
   when saving a video with mpv (`--o`).
 - Capture mode is a little behind the sound (set the player's audio delay to about +80 ms) and can't show

@@ -37,6 +37,7 @@ extern "C" {
 #include "../../filter/src/PushMpcAnimeKeepUp.h"   // ... whether Auto's pick keeps up here, what runs when not
 #include "kodi_platform.h"
 #include "../../pushmpc/include/pushmpc/content_detect.h"   // what the picture is, interlacing: measured, never from names or flags
+#include "../../pushmpc/include/pushmpc/interlace_verdict.h"   // interlacing and telecine (2:3 pulldown) on the same frames
 #if defined(PUSHMPC_CONTENT_MODEL) && PUSHMPC_CONTENT_MODEL
 #include "pushmpc/content_model.h"   // the image model behind it (pmml)
 #endif
@@ -746,15 +747,17 @@ private:
 
     // Interlacing from the picture (the stream's field_order is a prior that says "look", never the verdict: encoders flag
     // progressive pictures as interlaced, RC1 F6): up to maxPackets decoded from the start, CombMeter on native luma;
-    // a still start that shows no motion counts as progressive. The demuxer is rewound afterwards, as ProbeTransfer does.
-    pushmpc::content::CombMeter::Verdict ProbeCombing(int maxPackets)
+    // a still start that shows no motion counts as progressive. The 2:3 pulldown cadence on the same frames
+    // (interlace_verdict.h): telecined film combs 2 of 5 frames, which the combing alone calls progressive. The demuxer is
+    // rewound afterwards, as ProbeTransfer does.
+    pushmpc::content::InterlaceMeter::Verdict ProbeCombing(int maxPackets)
     {
-        using pushmpc::content::CombMeter;
-        CombMeter comb;
+        using pushmpc::content::InterlaceMeter;
+        InterlaceMeter comb;
         pushmpc::content::IntervalMeter iv;   // the frame interval from the decoded timestamps (a "29.97" tag on a 24p body)
         AVStream* st = m_fmt->streams[m_videoIndex];
         const AVCodec* dec = avcodec_find_decoder(st->codecpar->codec_id);
-        if (!dec) return CombMeter::kMeasuring;
+        if (!dec) return InterlaceMeter::kMeasuring;
         AVCodecContext* ctx = avcodec_alloc_context3(dec);
         avcodec_parameters_to_context(ctx, st->codecpar);
         ctx->thread_count = 0;
@@ -763,7 +766,7 @@ private:
         const AVDiscard saved = st->discard;
         st->discard = AVDISCARD_DEFAULT;
         if (avcodec_open2(ctx, dec, nullptr) >= 0) {
-            for (int n = 0; n < maxPackets && comb.verdict() == CombMeter::kMeasuring; ++n) {
+            for (int n = 0; n < maxPackets && comb.verdict() == InterlaceMeter::kMeasuring; ++n) {
                 if (av_read_frame(m_fmt, pkt) < 0) break;
                 if (pkt->stream_index == m_videoIndex && avcodec_send_packet(ctx, pkt) >= 0)
                     while (avcodec_receive_frame(ctx, frm) >= 0) {
@@ -782,8 +785,9 @@ private:
         av_seek_frame(m_fmt, -1, m_fmt->start_time != AV_NOPTS_VALUE ? m_fmt->start_time : 0, AVSEEK_FLAG_BACKWARD);
         avformat_flush(m_fmt);
         m_probeFps = iv.fps();
+        comb.Finish();
         Log(ADDON_LOG_INFO, "interlacing measured: %d of %d moving frames combed -> %s (field_order flag %d, a prior)", comb.combed(), comb.measured(),
-            comb.verdict() == CombMeter::kInterlaced ? "interlaced" : "progressive", int(st->codecpar->field_order));
+            pushmpc::content::InterlaceVerdictName(comb.verdict()), int(st->codecpar->field_order));
         av_frame_free(&frm);
         av_packet_free(&pkt);
         avcodec_free_context(&ctx);
@@ -831,7 +835,10 @@ private:
         else if (IsHdrTransfer(trc) && !PM_KODI22 && !m_settings.hdr21Sdr)
             why = "HDR: Kodi 21 cannot take HDR pictures from an add-on (frame generation in SDR is an add-on setting)";
         // every stream is measured; a stream flagged progressive gets a shorter look (the flag is only a prior)
-        else if (ProbeCombing(p->field_order == AV_FIELD_PROGRESSIVE ? pushmpc::content::CombMeter::kProbeFlagged : pushmpc::content::CombMeter::kProbe) == pushmpc::content::CombMeter::kInterlaced) why = "interlaced (field combing measured): Kodi deinterlaces it";
+        else if (const auto il = ProbeCombing(p->field_order == AV_FIELD_PROGRESSIVE ? pushmpc::content::CombMeter::kProbeFlagged : pushmpc::content::CombMeter::kProbe);
+                 il == pushmpc::content::InterlaceMeter::kInterlaced || il == pushmpc::content::InterlaceMeter::kTelecine)
+            why = il == pushmpc::content::InterlaceMeter::kTelecine ? "film in a TV signal (2:3 pulldown measured): Kodi plays it as it does without PushMPC"
+                                                                    : "interlaced (field combing measured): Kodi deinterlaces it";
         else if (p->width < 16 || p->height < 16) why = "picture too small";
         // the frame rate the decoded timestamps show wins over the container's tag (measured while probing above)
         if (why.empty() && m_probeFps > 1.0 && (m_fps <= 0 || std::fabs(m_probeFps - m_fps) / m_probeFps > 0.05)) {
