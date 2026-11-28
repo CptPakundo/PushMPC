@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 95bce89..84b2458 100644
+index 95bce89..8eb763f 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -371,12 +371,17 @@ veyra_add_compute_shader(veyra_shader_effect_exclusion EffectExclusion)
@@ -415,10 +415,10 @@ index 772f155..799b1aa 100644
  
  // Full ingress color metadata. Assumed flags must be set when a value was
 diff --git a/include/veyra/pipeline/PushHudLock.h b/include/veyra/pipeline/PushHudLock.h
-index 75ab805..541d592 100644
+index 75ab805..5dc225c 100644
 --- a/include/veyra/pipeline/PushHudLock.h
 +++ b/include/veyra/pipeline/PushHudLock.h
-@@ -56,6 +56,18 @@ public:
+@@ -56,6 +56,23 @@ public:
      // Locked pixels of generated[slot] come from the held real frame real[heldParity].
      bool compose(ID3D12GraphicsCommandList* list, StateTracker& tracker, unsigned slot, unsigned heldParity);
      std::string describe() const;
@@ -434,10 +434,15 @@ index 75ab805..541d592 100644
 +    unsigned movingPixels() const { return moving_; }
 +    uint64_t countSamples() const { return countSamples_; }
 +    bool counting() const { return countMapped_ != nullptr; }
++    // PushMPC: the proof (the state's w, PushHudLockUpdate.hlsl): a pixel is locked only once its stillness has also grown
++    // while the picture moved, i.e. while the count sampled last found a quarter or more of the frame changing. A still
++    // picture proves nothing, so one that starts to move has nothing locked from the time it stood still. Without the
++    // count the proof is the stillness itself (PushFPS's lock). 0 the picture stands still, 1 it moves, 2 no count.
++    unsigned proofMode() const { return !countMapped_ ? 2u : movesKnown_ && uint64_t(moving_) * 4u >= uint64_t(width_) * height_ ? 1u : 0u; }
  
  private:
      uint32_t width_ = 0, height_ = 0;
-@@ -69,6 +81,16 @@ private:
+@@ -69,6 +86,17 @@ private:
      uint32_t blocksWide_ = 0, blocksHigh_ = 0;
      bool lock_ = true, still_ = false, copyOnly_ = false;
      bool inPlace_[kMaxGenerated]{};
@@ -451,6 +456,7 @@ index 75ab805..541d592 100644
 +    uint64_t updates_ = 0, countSamples_ = 0;
 +    unsigned locked_ = 0, moving_ = 0;
 +    bool countPending_ = false;
++    bool movesKnown_ = false;   // PushMPC: a sample taken since the last reset was summed (proofMode)
      ID3D12Resource* real_[2]{};
      ID3D12Resource* generated_[kMaxGenerated]{};
  };
@@ -979,9 +985,86 @@ index e61b58a..22f263a 100644
      const float m = saturate(tapMask(q));
      const float3 c = maskForFirst != 0 ? a * m + b * (1.0 - m) : a * (1.0 - m) + b * m;
      output[id.xy] = float4(decodeColor(c), 1.0);
+diff --git a/shaders/PushHudLockCompose.hlsl b/shaders/PushHudLockCompose.hlsl
+index da6efc1..c7277b8 100644
+--- a/shaders/PushHudLockCompose.hlsl
++++ b/shaders/PushHudLockCompose.hlsl
+@@ -18,8 +18,10 @@ cbuffer Constants : register(b0) {
+     uint width, height, outputMode, flags;
+     uint pad1, pad2, pad3, pad4;
+ };
+-float stillOf(float2 s) { return smoothstep(0.80, 0.95, s.x); }
+-float edgeOf(float2 s) {
++// PushMPC: s = (stillness, contrast, proof): a pixel is as still as it is proven (PushHudLockUpdate.hlsl's w, the
++// stillness grown while the picture moves; without the count w is x)
++float stillOf(float3 s) { return smoothstep(0.80, 0.95, min(s.x, s.z)); }
++float edgeOf(float3 s) {
+     const float edge = outputMode == 1 ? 0.03 : 0.04;
+     return smoothstep(edge, edge * 2.5, s.y);
+ }
+@@ -31,12 +33,12 @@ void main(uint3 id : SV_DispatchThreadID) {
+     // Live HUD Lock, exactly as before 4.0 when it is the only rule in use.
+     float w = 0;
+     if ((flags & 1) != 0) {
+-        const float still = stillOf(here.xy);
++        const float still = stillOf(here.xyw);
+         float edge = 0;
+         if (still > 0) {
+             [unroll] for (int y = -1; y <= 1; ++y)
+                 [unroll] for (int x = -1; x <= 1; ++x) {
+-                    const float2 q = stateTex[clamp(int2(id.xy) + int2(x, y), int2(0, 0), last)].xy;
++                    const float3 q = stateTex[clamp(int2(id.xy) + int2(x, y), int2(0, 0), last)].xyw;
+                     edge = max(edge, edgeOf(q) * stillOf(q));
+                 }
+         }
+diff --git a/shaders/PushHudLockUpdate.hlsl b/shaders/PushHudLockUpdate.hlsl
+index da4a9a3..1432ff6 100644
+--- a/shaders/PushHudLockUpdate.hlsl
++++ b/shaders/PushHudLockUpdate.hlsl
+@@ -4,12 +4,16 @@
+ // same (x, 0..1) and how much contrast it has with its neighbours (y, a held maximum that fades).
+ // PushFPS 4.0: beside them, whether the pixel is the same in this pair of real frames at the tight
+ // tolerance the still rule uses (z, 1 or 0; pipeline/PushHudStill.h).
++// PushMPC: w, the proof: stillness that grows only on pairs in which the picture moves (proof 1, from the lock's
++// count: a quarter or more of the frame changed), is held while the picture stands still (proof 0) and is lost with x
++// when the pixel changes. A still picture proves nothing (every pixel of it is "still"), so a picture that starts to
++// move has nothing locked; an overlay over a moving picture is proven. proof 2 (no count): w is x, as in PushFPS.
+ Texture2D<float4> currentTex : register(t0);
+ Texture2D<float4> previousTex : register(t1);
+ RWTexture2D<float4> stateTex : register(u0);
+ cbuffer Constants : register(b0) {
+     uint width, height, reset, outputMode; // 0 sRGB, 1 scRGB (linear), 2 PQ
+-    uint lockOn, pad1, pad2, pad3;         // lockOn 0: only the still rule runs, and only z is worked out
++    uint lockOn, proof, pad2, pad3;        // lockOn 0: only the still rule runs, and only z is worked out
+ };
+ // A roughly perceptual value: sRGB and PQ are already encoded; scRGB is linear (1 = 80 nits).
+ float3 perceptual(float3 v) { return outputMode == 1 ? sqrt(max(v, 0) / 2.5) : v; }
+@@ -21,6 +25,9 @@ static const float kRise = 0.06;
+ static const float kStill = 0.02;   // largest channel change still counted as the same pixel
+ static const float kFade = 0.97;    // held contrast fades about 3 % per frame
+ static const float kPairStill = 2.0 / 255.0 + 1e-4;   // hudstill::kPairStill
++// PushMPC: the proof grows faster than x, so over a picture that moves from the start it has caught up with x before
++// x counts (0.80): the lock is then the same as without it
++static const float kProofRise = 0.15;
+ 
+ [numthreads(16, 16, 1)]
+ void main(uint3 id : SV_DispatchThreadID) {
+@@ -37,8 +44,10 @@ void main(uint3 id : SV_DispatchThreadID) {
+     const float l = luma(c);
+     const float contrast = max(max(abs(l - luma(at(p + int2(1, 0)))), abs(l - luma(at(p - int2(1, 0))))),
+                                max(abs(l - luma(at(p + int2(0, 1)))), abs(l - luma(at(p - int2(0, 1))))));
+-    float2 s = stateTex[id.xy].xy;
++    const float4 was = stateTex[id.xy];
++    float2 s = was.xy;
+     s.x = change < kStill ? s.x + (1 - s.x) * kRise : 0;
+     s.y = change < kStill ? max(contrast, s.y * kFade) : contrast;
+-    stateTex[id.xy] = float4(s, same, 0);
++    const float w = proof == 2 ? s.x : change < kStill ? (proof == 1 ? was.w + (1 - was.w) * kProofRise : was.w) : 0;
++    stateTex[id.xy] = float4(s, same, w);
+ }
 diff --git a/shaders/PushMpcHudCount.hlsl b/shaders/PushMpcHudCount.hlsl
 new file mode 100644
-index 0000000..51c6681
+index 0000000..354f6ab
 --- /dev/null
 +++ b/shaders/PushMpcHudCount.hlsl
 @@ -0,0 +1,40 @@
@@ -996,8 +1079,8 @@ index 0000000..51c6681
 +    uint width, height, outputMode, pad0;
 +    uint pad1, pad2, pad3, pad4;
 +};
-+float stillOf(float2 s) { return smoothstep(0.80, 0.95, s.x); }
-+float edgeOf(float2 s) {
++float stillOf(float3 s) { return smoothstep(0.80, 0.95, min(s.x, s.z)); }   // with the proof (w), as the compose
++float edgeOf(float3 s) {
 +    const float edge = outputMode == 1 ? 0.03 : 0.04;
 +    return smoothstep(edge, edge * 2.5, s.y);
 +}
@@ -1008,14 +1091,14 @@ index 0000000..51c6681
 +    if (index == 0) { lockedCount = 0; movingCount = 0; }
 +    GroupMemoryBarrierWithGroupSync();
 +    if (id.x < width && id.y < height) {
-+        const float2 here = stateTex[id.xy].xy;
++        const float4 here = stateTex[id.xy];
 +        const int2 last = int2(width - 1, height - 1);
-+        const float still = stillOf(here);
++        const float still = stillOf(here.xyw);
 +        float edge = 0;
 +        if (still > 0) {
 +            [unroll] for (int y = -1; y <= 1; ++y)
 +                [unroll] for (int x = -1; x <= 1; ++x) {
-+                    const float2 q = stateTex[clamp(int2(id.xy) + int2(x, y), int2(0, 0), last)].xy;
++                    const float3 q = stateTex[clamp(int2(id.xy) + int2(x, y), int2(0, 0), last)].xyw;
 +                    edge = max(edge, edgeOf(q) * stillOf(q));
 +                }
 +        }
@@ -3477,10 +3560,10 @@ index 17c476a..3317a91 100644
      for(auto& r:exclusionVideo_)r.Reset();
      for(auto& r:exclusionUi_)r.Reset();
 diff --git a/src/pipeline/PushHudLock.cpp b/src/pipeline/PushHudLock.cpp
-index dba4ba8..e31e27e 100644
+index dba4ba8..3d499a4 100644
 --- a/src/pipeline/PushHudLock.cpp
 +++ b/src/pipeline/PushHudLock.cpp
-@@ -3,6 +3,7 @@
+@@ -3,11 +3,12 @@
  #include "veyra/pipeline/PushHudLock.h"
  #include "veyra/pipeline/PushHudStill.h"
  #include <bit>
@@ -3488,6 +3571,12 @@ index dba4ba8..e31e27e 100644
  #include <format>
  
  namespace veyra::pipeline {
+ namespace {
+-// x: stillness 0..1, y: held contrast, z: the same in this pair of real frames (the still rule).
++// x: stillness 0..1, y: held contrast, z: the same in this pair of real frames (the still rule), w: PushMPC, the proof.
+ constexpr DXGI_FORMAT kStateFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+ constexpr DXGI_FORMAT kShareFormat = DXGI_FORMAT_R16_FLOAT;
+ constexpr uint32_t kBlock = 16;   // hudstill::kBlock
 @@ -17,12 +18,23 @@ constexpr uint32_t kBlock = 16;   // hudstill::kBlock
  // { t0 held real (never read: the generated frame is the output there), t1 held real, t2 state, t3 share, u0 generated }.
  // surround: { t0 state, u0 blocks } then { t0 blocks, u0 share }.
@@ -3513,12 +3602,12 @@ index dba4ba8..e31e27e 100644
  }
  
  bool PushHudLock::initialize(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format, unsigned outputMode,
-@@ -50,10 +62,46 @@ bool PushHudLock::initialize(ID3D12Device* device, uint32_t width, uint32_t heig
+@@ -50,10 +62,47 @@ bool PushHudLock::initialize(ID3D12Device* device, uint32_t width, uint32_t heig
          still_ = false;
          if (!lock_) return false;
      }
 +    // PushMPC: the count (the Auto gate). Without it the lock works as it does, uncounted.
-+    countMapped_ = nullptr; countReadback_.Reset(); counts_.Reset(); countPending_ = false; updates_ = countSamples_ = 0; locked_ = moving_ = 0;
++    countMapped_ = nullptr; countReadback_.Reset(); counts_.Reset(); countPending_ = false; movesKnown_ = false; updates_ = countSamples_ = 0; locked_ = moving_ = 0;
 +    if (lock_) {
 +        countBlocksWide_ = (width_ + 15) / 16; countBlocksHigh_ = (height_ + 15) / 16;
 +        counts_ = makeTexture(device, countBlocksWide_, countBlocksHigh_, kCountFormat, true);
@@ -3555,12 +3644,13 @@ index dba4ba8..e31e27e 100644
 +    }
 +    locked_ = unsigned(std::min<uint64_t>(locked, 0xFFFFFFFFu)); moving_ = unsigned(std::min<uint64_t>(moving, 0xFFFFFFFFu));
 +    ++countSamples_;
++    movesKnown_ = true;
 +}
 +
  void PushHudLock::createViews(ID3D12Device* device, DescriptorStager& stager, ID3D12Resource* const real[2],
                                ID3D12Resource* const* generated, unsigned generatedCount) {
      real_[0] = real[0]; real_[1] = real[1];
-@@ -91,6 +139,10 @@ void PushHudLock::createViews(ID3D12Device* device, DescriptorStager& stager, ID
+@@ -91,6 +140,10 @@ void PushHudLock::createViews(ID3D12Device* device, DescriptorStager& stager, ID
              }
              inPlace_[slot] = true;
          }
@@ -3571,14 +3661,29 @@ index dba4ba8..e31e27e 100644
      if (still_) {
          stager.stageSrv(state_.Get(), nullptr, surround_.heap.Get(), 0);
          makeUav(device, blocks_.Get(), kShareFormat, cpuHandleOf(surround_, 1));
-@@ -133,6 +185,26 @@ bool PushHudLock::update(ID3D12GraphicsCommandList* list, StateTracker& tracker,
+@@ -101,10 +154,14 @@ void PushHudLock::createViews(ID3D12Device* device, DescriptorStager& stager, ID
+ 
+ bool PushHudLock::update(ID3D12GraphicsCommandList* list, StateTracker& tracker, unsigned parity, bool reset) {
+     if (!list || parity > 1 || !real_[0] || !real_[1]) return false;
++    // PushMPC: whether the picture moves (the proof, proofMode) from the newest count. A reset starts it over: the sample
++    // still on its way described the picture before it, and until one taken after it is summed nothing is proven.
++    if (reset) { countPending_ = false; movesKnown_ = false; }
++    else if (lock_ && countMapped_ && updates_ % kCountEvery == 0) harvest();
+     float c[kConstants]{};
+     c[0] = std::bit_cast<float>(width_); c[1] = std::bit_cast<float>(height_);
+     c[2] = std::bit_cast<float>(uint32_t(reset ? 1 : 0)); c[3] = std::bit_cast<float>(uint32_t(outputMode_));
+-    c[4] = std::bit_cast<float>(uint32_t(lock_ ? 1 : 0));
++    c[4] = std::bit_cast<float>(uint32_t(lock_ ? 1 : 0)); c[5] = std::bit_cast<float>(uint32_t(proofMode()));
+     tracker.transition(list, real_[parity], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+     tracker.transition(list, real_[1 - parity], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+     tracker.transition(list, state_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+@@ -133,6 +190,25 @@ bool PushHudLock::update(ID3D12GraphicsCommandList* list, StateTracker& tracker,
          tracker.transition(list, blocks_.Get(), D3D12_RESOURCE_STATE_COMMON);
          tracker.transition(list, share_.Get(), D3D12_RESOURCE_STATE_COMMON);
      }
 +    // PushMPC: every kCountEvery real frames, what the lock finds in this one goes to the count buffer, and the sample
-+    // before it is summed (not on a reset: then the state holds nothing yet)
++    // before it was summed above (not on a reset: then the state holds nothing yet)
 +    if (lock_ && countMapped_ && !reset && updates_ % kCountEvery == 0) {
-+        harvest();
 +        float k[kConstants]{};
 +        k[0] = std::bit_cast<float>(width_); k[1] = std::bit_cast<float>(height_); k[2] = std::bit_cast<float>(uint32_t(outputMode_));
 +        tracker.transition(list, state_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -3598,7 +3703,7 @@ index dba4ba8..e31e27e 100644
      tracker.transition(list, state_.Get(), D3D12_RESOURCE_STATE_COMMON);
      tracker.transition(list, real_[parity], D3D12_RESOURCE_STATE_COMMON);
      tracker.transition(list, real_[1 - parity], D3D12_RESOURCE_STATE_COMMON);
-@@ -162,7 +234,11 @@ bool PushHudLock::compose(ID3D12GraphicsCommandList* list, StateTracker& tracker
+@@ -162,7 +238,11 @@ bool PushHudLock::compose(ID3D12GraphicsCommandList* list, StateTracker& tracker
          tracker.transition(list, real_[heldParity], D3D12_RESOURCE_STATE_COMMON);
          return true;
      }
@@ -4965,10 +5070,10 @@ index f0e52b5..56dd033 100644
                                 double intervalSeconds) {
      auto& p = *p_;
 diff --git a/tests/integration/PushGpuTests.cpp b/tests/integration/PushGpuTests.cpp
-index a20bc72..022299b 100644
+index a20bc72..ae516d0 100644
 --- a/tests/integration/PushGpuTests.cpp
 +++ b/tests/integration/PushGpuTests.cpp
-@@ -1259,6 +1259,98 @@ void testHudLock(Gpu& gpu) {
+@@ -1259,6 +1259,219 @@ void testHudLock(Gpu& gpu) {
      check(afterReset == 0, "hud lock: nothing is locked right after a reset");
      check(!gpu.debugErrors(), "hud lock: no D3D12 debug errors");
  }
@@ -5064,10 +5169,131 @@ index a20bc72..022299b 100644
 +    check(lock.movingPixels() >= W * H * 70 / 100, "hud gate: the count finds the picture moving");
 +    check(!gpu.debugErrors(), "hud gate: no D3D12 debug errors");
 +}
++
++// PushMPC: the two weak spots of the first fidelity run (intel-video.yml, HUD Lock), as checks on the pass.
++// 1. startmove: a picture that stands still for two seconds, then pans. A still picture proves nothing (the proof,
++//    PushHudLockUpdate.hlsl's w), so the generated frames of the pairs it starts to move in are exactly as made, and
++//    nothing of the moving picture is locked later either; a HUD over it is locked once the moving picture proves it.
++// 2. Auto against On: the gate turned on late composes exactly what the lock on from the start does.
++void testHudLockOnset(Gpu& gpu) {
++    constexpr uint32_t W = 256, H = 144;
++    constexpr DXGI_FORMAT F = DXGI_FORMAT_R8G8B8A8_UNORM;
++    auto* device = gpu.device.Get();
++    Plane real[2]{{pipeline::makeTexture(device, W, H, F, true), F, W, H, 4}, {pipeline::makeTexture(device, W, H, F, true), F, W, H, 4}};
++    Plane generated{pipeline::makeTexture(device, W, H, F, true), F, W, H, 4};
++    check(real[0].texture && real[1].texture && generated.texture, "hud onset: textures created");
++    pipeline::PushHudLock autoLock, onLock;   // the same frames into both: autoLock with the gate off until later (Auto), onLock on throughout (On)
++    check(autoLock.initialize(device, W, H, F, 0) && onLock.initialize(device, W, H, F, 0), "hud onset: created");
++    check(autoLock.counting() && onLock.counting(), "hud onset: both counted");
++    pipeline::DescriptorStager stager;
++    check(stager.initialize(device, 64), "hud onset: staging heap");
++    ID3D12Resource* reals[2] = {real[0].texture.Get(), real[1].texture.Get()};
++    ID3D12Resource* gens[1] = {generated.texture.Get()};
++    autoLock.createViews(device, stager, reals, gens, 1);
++    onLock.createViews(device, stager, reals, gens, 1);
++    auto hudAt = [](uint32_t x, uint32_t y) { return x >= 20 && x < 100 && y >= 10 && y < 40; };
++    auto nearHud = [](uint32_t x, uint32_t y) { return x + 1 >= 20 && x < 101 && y + 1 >= 10 && y < 41; };   // grown by the compose's pixel
++    auto picture = [&](int shift, bool hud) {
++        std::vector<uint8_t> px(size_t(W) * H * 4);
++        for (uint32_t y = 0; y < H; ++y)
++            for (uint32_t x = 0; x < W; ++x) {
++                uint8_t v;
++                if (hud && hudAt(x, y)) v = ((x / 3) % 2) ? 230 : 25;
++                else {
++                    uint32_t h = uint32_t(int(x) + shift) * 374761393u + uint32_t(int(y) + shift / 3) * 668265263u;
++                    h = (h ^ (h >> 13)) * 1274126177u;
++                    v = uint8_t(40 + (h >> 25));
++                }
++                uint8_t* p = px.data() + (size_t(y) * W + x) * 4;
++                p[0] = p[1] = p[2] = v; p[3] = 255;
++            }
++        return px;
++    };
++    pipeline::StateTracker states;
++    std::vector<uint8_t> last;
++    int i = 0;
++    auto realFrame = [&](int shift, bool hud, bool reset) {
++        const unsigned parity = unsigned(i++) & 1u;
++        gpu.begin();
++        last = picture(shift, hud);
++        auto up = recordFill(gpu, real[parity], last, states.get(real[parity].texture.Get()), D3D12_RESOURCE_STATE_COMMON);
++        states.set(real[parity].texture.Get(), D3D12_RESOURCE_STATE_COMMON);
++        const bool ok = autoLock.update(gpu.list.Get(), states, parity, reset) && onLock.update(gpu.list.Get(), states, parity, reset);
++        return ok && gpu.submitAndWait();
++    };
++    // held: the real frame before the one learned last (the graph's 1 - parity)
++    auto generatedFrame = [&](pipeline::PushHudLock& lock, std::vector<uint8_t>& out) {
++        gpu.begin();
++        auto up = recordFill(gpu, generated, std::vector<uint8_t>(size_t(W) * H * 4, 128), states.get(generated.texture.Get()), D3D12_RESOURCE_STATE_COMMON);
++        states.set(generated.texture.Get(), D3D12_RESOURCE_STATE_COMMON);
++        const bool ok = lock.compose(gpu.list.Get(), states, 0, unsigned(i) & 1u);
++        auto rb = recordRead(gpu, generated, states.get(generated.texture.Get()));
++        if (!ok || !gpu.submitAndWait()) return false;
++        out = mapRead(generated, rb.Get());
++        return true;
++    };
++    auto touched = [&](const std::vector<uint8_t>& out, bool background) {
++        int n = 0;
++        for (uint32_t y = 0; y < H; ++y)
++            for (uint32_t x = 0; x < W; ++x) {
++                if (background && nearHud(x, y)) continue;
++                const size_t k = (size_t(y) * W + x) * 4;
++                n += out[k] != 128 || out[k + 1] != 128 || out[k + 2] != 128;
++            }
++        return n;
++    };
++    std::vector<uint8_t> out, other;
++    // 1. startmove: 61 still frames without a HUD, then the pan (5 px a frame), gate on.
++    bool ran = true;
++    for (int j = 0; j < 61; ++j) ran = ran && realFrame(0, false, j == 0);
++    check(ran, "hud onset: 61 frames of a still picture");
++    autoLock.harvest(); onLock.harvest();   // both alike, so that their proofs stay in step
++    std::printf("INFO hud onset: still picture: locked %u, moving %u, proof %u\n", onLock.lockedPixels(), onLock.movingPixels(), onLock.proofMode());
++    check(onLock.lockedPixels() == 0, "hud onset: nothing of a still picture is locked (it proves nothing)");
++    int worst = 0, firstTouched = -1;
++    for (int j = 1; j <= 40; ++j) {
++        ran = ran && realFrame(5 * j, false, false);
++        if (!generatedFrame(onLock, out)) { ran = false; break; }
++        const int t = touched(out, false);
++        if (t > worst) worst = t;
++        if (t && firstTouched < 0) firstTouched = j;
++    }
++    check(ran, "hud onset: 40 frames of the pan, composed");
++    std::printf("INFO hud onset: the pan after the still picture: most pixels touched in a generated frame %d (first at pair %d)\n", worst, firstTouched);
++    check(worst == 0, "hud onset: a still picture that starts to move: every generated frame exactly as made (" + std::to_string(worst) + " touched)");
++    // 2. The same with a HUD over the still picture, the Auto gate off; turned on at pair 20 of the pan, after which its
++    // frames must be those of the lock on throughout. The HUD is held by the end, the moving picture never touched.
++    autoLock.setLockCompose(false);
++    for (int j = 0; j < 61; ++j) ran = ran && realFrame(1000, true, j == 0);
++    check(ran, "hud onset: 61 frames of a still picture with a HUD");
++    int backgroundWorst = 0, differ = 0, compared = 0;
++    for (int j = 1; j <= 40; ++j) {
++        ran = ran && realFrame(1000 + 5 * j, true, false);
++        if (j == 20) autoLock.setLockCompose(true);
++        if (!generatedFrame(onLock, out)) { ran = false; break; }
++        backgroundWorst = std::max(backgroundWorst, touched(out, true));
++        if (j >= 20) {
++            if (!generatedFrame(autoLock, other)) { ran = false; break; }
++            ++compared;
++            differ += out == other ? 0 : 1;
++        }
++    }
++    check(ran, "hud onset: 40 frames of the pan with a HUD, composed");
++    int hudHeld = 0;
++    for (uint32_t y = 0; y < H; ++y)
++        for (uint32_t x = 0; x < W; ++x) { const size_t k = (size_t(y) * W + x) * 4; if (hudAt(x, y)) hudHeld += out[k] == last[k]; }
++    constexpr int kHud = 80 * 30;
++    std::printf("INFO hud onset: with a HUD: held %d of %d at pair 40, moving picture touched at most %d; Auto against On: %d of %d frames differ\n",
++                hudHeld, kHud, backgroundWorst, differ, compared);
++    check(hudHeld >= kHud * 95 / 100, "hud onset: the HUD is held once the moving picture proves it (" + std::to_string(hudHeld) + "/" + std::to_string(kHud) + ")");
++    check(backgroundWorst == 0, "hud onset: the moving picture around the HUD is never touched (" + std::to_string(backgroundWorst) + ")");
++    check(compared == 21 && differ == 0, "hud onset: Auto, once on, composes exactly what On does (" + std::to_string(compared - differ) + "/" + std::to_string(compared) + " identical)");
++    check(!gpu.debugErrors(), "hud onset: no D3D12 debug errors");
++}
  } // namespace
  
  // PushFlow: RGBA8 frames with a textured square on a soft gradient.
-@@ -2537,6 +2629,14 @@ int main() {
+@@ -2537,6 +2750,15 @@ int main() {
      Gpu gpu;
      if (!gpu.create()) { std::printf("FAIL no D3D12 device\n"); return 1; }
      std::printf("INFO adapter %s debug=%d\n", gpu.adapter.c_str(), gpu.debug ? 1 : 0);
@@ -5076,6 +5302,7 @@ index a20bc72..022299b 100644
 +        testHudLock(gpu);
 +        testHudStill(gpu);
 +        testHudLockGate(gpu);
++        testHudLockOnset(gpu);
 +        std::printf("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
 +        return failures ? 1 : 0;
 +    }
