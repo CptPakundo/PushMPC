@@ -11,6 +11,21 @@
 //      -> nothing.
 // NR itself cannot run on WARP: the NGX-level proof is a GPU run (the "nr live" / "nr reset" lines in pushcore.log).
 //
+// GPU run for section 4 (RTX 5090; the synthetic source has one hard cut: frame index --cut N is the new shot's first
+// frame, pushcore's source frame N + 1, ids 1-based):
+//   pushcore_gpu_harness synthetic:1920x1080 <out> --start 0 --frames 240 --cut 90 --nr 1 --fg 1   (graph / VFG guard)
+//   pushcore_gpu_harness synthetic:1920x1080 <out> --start 0 --frames 240 --cut 90 --nr 1 --fg 0   (NR-only guard)
+//   pushcore_gpu_harness synthetic:1920x1080 <out> --start 0 --frames 240 --cut 90 --nr 0 --fg 1   (control)
+// expected in pushcore.log (score, applied frame and rules vary):
+//   NR on:  exactly one  "nr reset: scene cut at source frame 91 (cut guard score *), applied at source frame M (* guard, rules 0x*)"
+//           with M a few frames after 91 (the readback lag, to be measured), no "nr reset skipped" line;
+//           --fg 0 also logs the guard's start line "nr: <w>x<h> format ..." (cut-guard channel), --fg 1 does not (FG's
+//           guard decides)
+//   NR off: no "nr reset: scene cut" line and no "nr: ..." guard start line; the run's "cuts counted" equals the NR-on --fg 1
+//           run's (FG's cut handling unchanged)
+//   with --nrlive (section 2's GPU run) the "nr live:" lines stay as before.
+// A real clip with known cuts (two cuts under 0.3 s apart, a fast pan) is needed for the spacing and the pan.
+//
 // build: cl /std:c++20 /EHsc /utf-8 /DNOMINMAX /I <PushFPS>\include /I pushmpc\include /I pushmpc\src pushmpc\tools\nr_live_test.cpp
 #include "veyra/pipeline/PushMpcNrLive.h"
 #include "veyra/pipeline/PushMpcNrCut.h"
