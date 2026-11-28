@@ -33,7 +33,7 @@ sets itself up for your graphics card and display.
   the in-between frames are spread over the whole drawing instead of moving in one step and stopping in the next.
 - Interlaced video (TV recordings, many DVDs and broadcasts) gets smooth motion too. PushMPC sees the combing in the
   picture itself (never trusting the file's labels), deinterlaces it into whole frames, one per field, and then
-  generates from those. In mpv (PushMPC's own mpv, the PushMPC mpv AppImage and, on Linux, your distribution's mpv
+  generates from those. In mpv (PushMPC's own mpv and, on Linux, your distribution's mpv
   with PushMPC's built-in route included) this uses mpv's own deinterlacer, and film carried in a TV signal (2:3
   pulldown) is put back into its original 24 frames first, so nothing of the film is lost. In VLC, PushMPC
   uses its own deinterlacer and puts film back into its 24 frames the same way. In MPC-HC, MPC-BE, PotPlayer and Kodi,
