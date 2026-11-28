@@ -672,8 +672,8 @@ static bool ToPic(const std::vector<uint8_t>& y, const std::vector<uint8_t>& u, 
 static void TestHudGolden()
 {
     const uint64_t h = pushmpc::hud::golden::Hash();
-    std::printf("  HUD Lock golden hash 0x%016llx (want 0x2906f4d1c4ed5706)\n", (unsigned long long)h);
-    CHECK(h == 0x2906f4d1c4ed5706ull, "HUD Lock golden hash 0x%016llx", (unsigned long long)h);
+    std::printf("  HUD Lock golden hash 0x%016llx (want 0x7b0ca81d6caf3215)\n", (unsigned long long)h);
+    CHECK(h == 0x7b0ca81d6caf3215ull, "HUD Lock golden hash 0x%016llx", (unsigned long long)h);
 }
 
 // the engine's update, weight, count and compose passes against hud::Lock: every pair's state and weights, the count

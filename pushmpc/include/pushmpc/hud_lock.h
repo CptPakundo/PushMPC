@@ -66,7 +66,17 @@ PM_HUD_HD float PmRint(float v) {   // round to nearest, ties to even
     return std::nearbyint(v);
 #endif
 }
-// float -> half -> float, round to nearest even (what the state texture keeps)
+PM_HUD_HD float PmTrunc(float v) {   // toward zero
+#if defined(__CUDA_ARCH__)
+    return truncf(v);
+#else
+    return std::trunc(v);
+#endif
+}
+// float -> half -> float, rounded toward zero: what the D3D12 state texture (R16G16B16A16_FLOAT) keeps. Measured on WARP
+// (intel-video 46179186482, the "hud ref" check): with round-to-nearest-even the rule matched the passes' counts on all
+// 382 frames but 29 composed frames differed (up to 13 code values, exactly the frames where the weight ramps); with
+// truncation it reproduces those differences one for one, so the passes' float -> half store truncates.
 PM_HUD_HD float RoundHalf(float f) {
     uint32_t b;
 #if defined(__CUDA_ARCH__)
@@ -77,7 +87,7 @@ PM_HUD_HD float RoundHalf(float f) {
     const uint32_t sign = b & 0x80000000u, a = b & 0x7FFFFFFFu;
     if (a >= 0x7F800000u) return f;                                       // inf / NaN
     uint32_t r;
-    if (a >= 0x477FF000u) r = 0x7F800000u;                                // rounds past 65504: inf
+    if (a >= 0x477FE000u) r = 0x477FE000u;                                // 65504 and above: the largest half
     else if (a < 0x38800000u) {                                           // below 2^-14: a half subnormal (steps of 2^-24)
         float m;
         const uint32_t aa = a;
@@ -86,15 +96,14 @@ PM_HUD_HD float RoundHalf(float f) {
 #else
         std::memcpy(&m, &aa, 4);
 #endif
-        const float q = PmRint(m * 16777216.0f) * (1.0f / 16777216.0f);   // both scalings are exact (powers of two)
+        const float q = PmTrunc(m * 16777216.0f) * (1.0f / 16777216.0f);  // both scalings are exact (powers of two)
 #if defined(__CUDA_ARCH__)
         r = __float_as_uint(q);
 #else
         std::memcpy(&r, &q, 4);
 #endif
     } else {
-        const uint32_t lsb = (a >> 13) & 1u;
-        r = (a + 0xFFFu + lsb) & ~0x1FFFu;                                // keep 10 mantissa bits, ties to even
+        r = a & ~0x1FFFu;                                                 // keep 10 mantissa bits (toward zero)
     }
     r |= sign;
     float out;

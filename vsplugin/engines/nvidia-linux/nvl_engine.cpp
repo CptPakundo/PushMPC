@@ -871,12 +871,12 @@ int HudSelfTestRun(const GpuInfo& g, std::string& report, bool& exact)
             if (failed) return false;
             char b[480];
             std::snprintf(b, sizeof(b), "HUD Lock kernels (%s) vs the rule on %llu golden frames %dx%d: state mismatches %llu, weight mismatches %llu, composed byte mismatches %llu, "
-                          "count/proof mismatches %llu, Auto gate mismatches %llu; GPU hash 0x%016llx (rule 0x2906f4d1c4ed5706)",
+                          "count/proof mismatches %llu, Auto gate mismatches %llu; GPU hash 0x%016llx (rule 0x7b0ca81d6caf3215)",
                           exact ? "exact, --fmad=false" : "nvl_kernels.fatbin's copy, nvcc's default contraction", (unsigned long long)frames, gd::kW, gd::kH,
                           (unsigned long long)stateBad, (unsigned long long)weightBad, (unsigned long long)byteBad, (unsigned long long)countBad, (unsigned long long)gateBad,
                           (unsigned long long)hash);
             report = b;
-            return stateBad == 0 && weightBad == 0 && byteBad == 0 && countBad == 0 && gateBad == 0 && hash == 0x2906f4d1c4ed5706ull;
+            return stateBad == 0 && weightBad == 0 && byteBad == 0 && countBad == 0 && gateBad == 0 && hash == 0x7b0ca81d6caf3215ull;
         };
         ok = run();
         if (stream) cu.cuStreamSynchronize(stream);

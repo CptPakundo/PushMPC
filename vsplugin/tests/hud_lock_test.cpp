@@ -1,6 +1,6 @@
 // hud_lock_test: HUD Lock on the CPU engines (no GPU, every OS; CI: vsplugin-portable on windows / ubuntu / macos,
 // apple on macOS, capture's build). What every port checks:
-//  1. the rule on this compiler and CPU: pushmpc::hud::golden::Hash() == 0x2906f4d1c4ed5706 (the MSVC x64 value that
+//  1. the rule on this compiler and CPU: pushmpc::hud::golden::Hash() == 0x7b0ca81d6caf3215 (the MSVC x64 value that
 //     the WARP run ties to the D3D12 passes);
 //  2. the adapter every CPU engine calls (hud_planes.h) against hud::Lock itself, and its forms against each other:
 //     planar 8-bit = NV12 (interleaved CbCr, the '420v' buffers), planar 16-bit = P010-style interleaved 16-bit, the
@@ -91,8 +91,8 @@ static bool SameCounts(const hud::Lock& a, const hud::Lock& b)
 static void TestGolden()
 {
     const uint64_t h = hud::golden::Hash();
-    std::printf("HUD golden hash %016" PRIx64 " (want 2906f4d1c4ed5706)\n", h);
-    CHECK(h == 0x2906f4d1c4ed5706ull, "golden hash %016" PRIx64 ": the rule computes differently with this compiler / CPU", h);
+    std::printf("HUD golden hash %016" PRIx64 " (want 7b0ca81d6caf3215)\n", h);
+    CHECK(h == 0x7b0ca81d6caf3215ull, "golden hash %016" PRIx64 ": the rule computes differently with this compiler / CPU", h);
 }
 
 // ------------------------------------------------------------------------------------------------ 2. the adapter's forms

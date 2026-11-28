@@ -323,7 +323,7 @@ static void TestHudLock()
     using namespace hudt;
     // (1) the rule on this compiler / CPU
     const uint64_t golden = gd::Hash();
-    CHECK(golden == 0x2906f4d1c4ed5706ull, "HUD Lock golden hash 0x%016llx (want 0x2906f4d1c4ed5706)", (unsigned long long)golden);
+    CHECK(golden == 0x7b0ca81d6caf3215ull, "HUD Lock golden hash 0x%016llx (want 0x7b0ca81d6caf3215)", (unsigned long long)golden);
     // the state's half packing: exact both ways for every finite half, and RoundHalf keeps every half
     unsigned packBad = 0;
     for (uint32_t hb = 0; hb < 0x10000u; ++hb) {

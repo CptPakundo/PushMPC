@@ -6,21 +6,20 @@
 // float-to-half conversion (its rounding mode and denormal handling are the implementation's) is involved. Constants
 // and scales come from the host (computed by hud_lock.h's own code), never folded by the shader compiler.
 
-// hud_lock.h RoundHalf: float -> half -> float, round to nearest even
+// hud_lock.h RoundHalf: float -> half -> float, toward zero (what the D3D12 state texture keeps)
 float pmHudRoundHalf(float f)
 {
     const uint b = floatBitsToUint(f);
     const uint sgn = b & 0x80000000u, a = b & 0x7FFFFFFFu;
     if (a >= 0x7F800000u) return f;                                  // inf / NaN
     uint r;
-    if (a >= 0x477FF000u) r = 0x7F800000u;                           // rounds past 65504: inf
+    if (a >= 0x477FE000u) r = 0x477FE000u;                           // 65504 and above: the largest half
     else if (a < 0x38800000u) {                                      // below 2^-14: a half subnormal (steps of 2^-24)
         const float m = uintBitsToFloat(a);
-        precise float q = roundEven(m * 16777216.0) * (1.0 / 16777216.0);   // both scalings exact (powers of two)
+        precise float q = trunc(m * 16777216.0) * (1.0 / 16777216.0);   // both scalings exact (powers of two)
         r = floatBitsToUint(q);
     } else {
-        const uint lsb = (a >> 13) & 1u;
-        r = (a + 0xFFFu + lsb) & ~0x1FFFu;                           // keep 10 mantissa bits, ties to even
+        r = a & ~0x1FFFu;                                            // keep 10 mantissa bits (toward zero)
     }
     return uintBitsToFloat(r | sgn);
 }
