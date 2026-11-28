@@ -1,0 +1,177 @@
+// PushMPC HUD Lock fidelity: the synthetic scenes (header-only, C++17, no platform calls). The same scenes for every
+// engine's fidelity harness (pushmpc/tools/pushcore_gpu_harness.cpp for pushcore, the portable engines' harnesses),
+// written in the one dump format tests/hud-lock-score.py scores:
+//   mask.raw  uint32 width, height, then one byte per pixel (1 = overlay)
+//   dump.raw  uint32 width, height; then per output uint32 source, subframe, kind (0 real, 1 generated) and the RGBA8
+//             pixels of the output
+// The colour path of a harness: the scene's R'G'B' -> BT.709 limited-range Y'CbCr 4:2:0 (I420 / NV12, as below) ->
+// the engine -> back to R'G'B' (Yuv420ToRgba below) for the dump; its ground truth runs the same path with the scene
+// at K times the rate and no frame generation.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace pushmpc::hud::scene {
+
+// Live HUD Lock's synthetic scenes (--scene): RGB at continuous time t (in source frames at 30 fps), so the ground truth at
+// any in-between time is exact. The background is smooth value noise at two scales (continuous, so a sub-pixel pan is a
+// true pan), panning by (vx, vy) per frame from t0 on; the overlays never move:
+//   logo        an opaque channel logo (top right), a scoreboard (top left) and a ticker box with static text (bottom)
+//   ticker      the ticker box only, its text scrolling 2 px a frame (the box stands still, the text inside moves)
+//   translucent a logo of strokes at 50 % over the picture (the picture shows through: expected not to lock)
+//   noise       as logo, with light noise on every pixel of every frame (sigma about 1.5 code values)
+//   null        no overlay (nothing for the lock to do)
+//   slowpan     no overlay, a very slow pan (0.15 px a frame): pixels that barely change, the false-lock risk
+//   startmove   no overlay, a still picture until frame 60, then the pan (everything locked, then released)
+struct HudScene {
+    std::string name;
+    uint32_t W = 0, H = 0;
+    double vx = 3.0, vy = 0.75, t0 = 0;
+    bool logo = false, ticker = false, scroll = false, translucent = false, grain = false;
+    bool set(const std::string& n) {
+        name = n;
+        if (n == "logo") logo = true;
+        else if (n == "ticker") { ticker = true; scroll = true; }
+        else if (n == "translucent") translucent = true;
+        else if (n == "noise") { logo = true; grain = true; }
+        else if (n == "null") {}
+        else if (n == "slowpan") { vx = 0.15; vy = 0; }
+        else if (n == "startmove") t0 = 60;
+        else return false;
+        return true;
+    }
+    static uint32_t hash(uint32_t a, uint32_t b, uint32_t c) {
+        uint32_t h = a * 374761393u + b * 668265263u + c * 2246822519u + 0x9E3779B9u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return h ^ (h >> 16);
+    }
+    static double noise(double u, double v, double cell, uint32_t c) {
+        const double fu = u / cell, fv = v / cell, iu = std::floor(fu), iv = std::floor(fv);
+        const double a = fu - iu, b = fv - iv, sa = a * a * (3 - 2 * a), sb = b * b * (3 - 2 * b);
+        const int32_t x = int32_t(iu), y = int32_t(iv);
+        auto at = [&](int32_t dx, int32_t dy) { return double(hash(uint32_t(x + dx), uint32_t(y + dy), c) & 0xFFFF) / 65535.0; };
+        return (at(0, 0) * (1 - sa) + at(1, 0) * sa) * (1 - sb) + (at(0, 1) * (1 - sa) + at(1, 1) * sa) * sb;
+    }
+    // text-like strokes: cells of 8 x 12 px, each a 3 x 5 grid of 2 px dots chosen by a hash (seed = the line)
+    static bool glyph(int x, int y, uint32_t seed) {
+        const int cx = int(std::floor(x / 8.0)), cy = int(std::floor(y / 12.0));
+        const int gx = (x - cx * 8 - 1), gy = (y - cy * 12 - 1);
+        if (gx < 0 || gy < 0 || gx >= 6 || gy >= 10) return false;
+        const uint32_t bits = hash(uint32_t(cx), uint32_t(cy), seed) | 0x2492u;   // never an empty cell
+        return (bits >> ((gy / 2) * 3 + gx / 2)) & 1u;
+    }
+    // the overlay at (x, y), frame time t: alpha 0..1 and its colour
+    double overlay(uint32_t x, uint32_t y, double t, double rgb[3]) const {
+        auto put = [&](double r, double g, double b) { rgb[0] = r; rgb[1] = g; rgb[2] = b; };
+        const int X = int(x), Y = int(y);
+        if (logo || translucent) {   // the channel logo, top right: 80 x 32
+            const int x0 = int(W) - 96, y0 = 12;
+            if (X >= x0 && X < x0 + 80 && Y >= y0 && Y < y0 + 32) {
+                const bool on = glyph(X - x0 - 4, Y - y0 - 4, 11u) && X - x0 >= 4 && X - x0 < 76 && Y - y0 >= 4 && Y - y0 < 28;
+                if (translucent) { if (!on) return 0; put(240, 240, 240); return 0.5; }
+                if (on) put(235, 235, 235); else put(20, 30, 90);
+                return 1;
+            }
+        }
+        if (logo) {   // the scoreboard, top left: 136 x 28, a red block for the score
+            if (X >= 16 && X < 152 && Y >= 12 && Y < 40) {
+                if (X >= 96 && X < 112) { if (glyph(X - 96, Y - 14, 23u) && Y >= 14 && Y < 38) put(250, 250, 250); else put(200, 30, 30); return 1; }
+                if (glyph(X - 18, Y - 14, 17u) && Y >= 14 && Y < 38 && X >= 18) put(240, 240, 240); else put(15, 15, 15);
+                return 1;
+            }
+        }
+        if (logo || ticker) {   // the ticker box, bottom: 24 px high
+            const int y0 = int(H) - 40;
+            if (X >= 16 && X < int(W) - 16 && Y >= y0 && Y < y0 + 24) {
+                const int tx = scroll ? X + int(std::lround(2.0 * t)) : X;
+                if (Y >= y0 + 6 && Y < y0 + 18 && glyph(tx - 16, Y - y0 - 6, 31u)) put(240, 220, 60); else put(10, 10, 40);
+                return 1;
+            }
+        }
+        return 0;
+    }
+    void rgb(double t, std::vector<uint8_t>& img) const {
+        img.assign(size_t(W) * H * 3, 0);
+        const double m = std::max(0.0, t - t0), ox = vx * m, oy = vy * m;
+        const uint32_t key = uint32_t(std::llround(t * 64.0));
+        for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+            const double u = x + 0.5 + ox, v = y + 0.5 + oy;
+            double p[3];
+            for (uint32_t c = 0; c < 3; ++c) p[c] = 50 + 110 * noise(u, v, 16, c) + 70 * noise(u, v, 5, c + 7);
+            double o[3]{};
+            const double a = overlay(x, y, t, o);
+            for (int c = 0; c < 3; ++c) p[c] = p[c] * (1 - a) + o[c] * a;
+            if (grain) for (uint32_t c = 0; c < 3; ++c) {
+                double n = 0;
+                for (uint32_t k = 0; k < 3; ++k) n += double(hash(x * 3 + c, y, key * 3 + k) & 0xFFFF) / 65535.0;
+                p[c] += (n - 1.5) * 3.0;
+            }
+            uint8_t* q = &img[(size_t(y) * W + x) * 3];
+            for (int c = 0; c < 3; ++c) q[c] = uint8_t(std::clamp(std::lround(p[c]), 0L, 255L));
+        }
+    }
+    std::vector<uint8_t> mask() const {
+        std::vector<uint8_t> m(size_t(W) * H, 0);
+        double o[3]{};
+        for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) m[size_t(y) * W + x] = overlay(x, y, 0, o) > 0 || (ticker && overlay(x, y, 1, o) > 0) ? 1 : 0;
+        return m;
+    }
+};
+
+// R'G'B' (3 bytes a pixel) -> BT.709 limited-range planar 4:2:0, 8-bit (the numbers of pushcore_gpu_harness's NV12)
+inline void RgbToI420(const std::vector<uint8_t>& rgb, uint32_t W, uint32_t H, std::vector<uint8_t>& y, std::vector<uint8_t>& u, std::vector<uint8_t>& v) {
+    y.resize(size_t(W) * H); u.resize(size_t(W / 2) * (H / 2)); v.resize(size_t(W / 2) * (H / 2));
+    auto Y = [&](const uint8_t* p) { return 16.0 + 219.0 * (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0; };
+    for (uint32_t yy = 0; yy < H; ++yy) for (uint32_t x = 0; x < W; ++x) y[size_t(yy) * W + x] = uint8_t(std::lround(Y(&rgb[(size_t(yy) * W + x) * 3])));
+    for (uint32_t yy = 0; yy < H / 2; ++yy) for (uint32_t x = 0; x < W / 2; ++x) {
+        double r = 0, g = 0, b = 0;
+        for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) { const uint8_t* p = &rgb[(size_t(2 * yy + dy) * W + 2 * x + dx) * 3]; r += p[0]; g += p[1]; b += p[2]; }
+        r /= 4 * 255.0; g /= 4 * 255.0; b /= 4 * 255.0;
+        const double l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        u[size_t(yy) * (W / 2) + x] = uint8_t(std::clamp(std::lround(128 + 224 * (b - l) / 1.8556), 0L, 255L));
+        v[size_t(yy) * (W / 2) + x] = uint8_t(std::clamp(std::lround(128 + 224 * (r - l) / 1.5748), 0L, 255L));
+    }
+}
+// BT.709 limited-range 4:2:0 (samples of `bits` bits in T; chroma nearest, the same for every engine) -> RGBA8
+template <class T>
+inline void Yuv420ToRgba(const T* y, size_t ys, const T* u, const T* v, size_t cs, uint32_t W, uint32_t H, unsigned bits, std::vector<uint8_t>& out) {
+    out.resize(size_t(W) * H * 4);
+    const double m = double(1u << (bits - 8));
+    for (uint32_t yy = 0; yy < H; ++yy) for (uint32_t x = 0; x < W; ++x) {
+        const double L = (double(y[size_t(yy) * ys + x]) / m - 16.0) / 219.0;
+        const double cb = (double(u[size_t(yy / 2) * cs + x / 2]) / m - 128.0) / 224.0, cr = (double(v[size_t(yy / 2) * cs + x / 2]) / m - 128.0) / 224.0;
+        const double r = L + 1.5748 * cr, b = L + 1.8556 * cb, g = (L - 0.2126 * r - 0.0722 * b) / 0.7152;
+        uint8_t* p = &out[(size_t(yy) * W + x) * 4];
+        p[0] = uint8_t(std::clamp(std::lround(r * 255.0), 0L, 255L)); p[1] = uint8_t(std::clamp(std::lround(g * 255.0), 0L, 255L));
+        p[2] = uint8_t(std::clamp(std::lround(b * 255.0), 0L, 255L)); p[3] = 255;
+    }
+}
+inline bool WriteMask(const std::string& path, const HudScene& s) {
+    const auto m = s.mask();
+    FILE* fp = std::fopen(path.c_str(), "wb");
+    if (!fp) return false;
+    const uint32_t dims[2] = {s.W, s.H};
+    std::fwrite(dims, 4, 2, fp); std::fwrite(m.data(), 1, m.size(), fp);
+    return std::fclose(fp) == 0;
+}
+struct DumpWriter {
+    FILE* fp = nullptr;
+    bool Open(const std::string& path, uint32_t W, uint32_t H) {
+        fp = std::fopen(path.c_str(), "wb");
+        if (!fp) return false;
+        const uint32_t dims[2] = {W, H};
+        return std::fwrite(dims, 4, 2, fp) == 2;
+    }
+    void Put(uint32_t source, uint32_t subframe, bool generated, const std::vector<uint8_t>& rgba) {
+        if (!fp) return;
+        const uint32_t head[3] = {source, subframe, generated ? 1u : 0u};
+        std::fwrite(head, 4, 3, fp); std::fwrite(rgba.data(), 1, rgba.size(), fp);
+    }
+    ~DumpWriter() { if (fp) std::fclose(fp); }
+};
+
+}  // namespace pushmpc::hud::scene

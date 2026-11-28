@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 95bce89..8eb763f 100644
+index 95bce89..a1bce0d 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -371,12 +371,17 @@ veyra_add_compute_shader(veyra_shader_effect_exclusion EffectExclusion)
@@ -62,7 +62,17 @@ index 95bce89..8eb763f 100644
  
  # Optional independent RX7000 network worker. All third-party source and runtime
  # assets remain external; only our host and reproducible preparation script live here.
-@@ -855,7 +874,7 @@ if(VEYRA_FFMPEG_ROOT AND EXISTS "${VEYRA_FFMPEG_ROOT}/include/libavformat/avform
+@@ -626,6 +645,9 @@ add_executable(veyra_push_gpu_tests tests/integration/PushGpuTests.cpp src/engin
+ target_compile_features(veyra_push_gpu_tests PRIVATE cxx_std_20)
+ target_compile_options(veyra_push_gpu_tests PRIVATE /utf-8)
+ target_link_libraries(veyra_push_gpu_tests PRIVATE veyra_pipeline)
++if(PUSHMPC_SOURCE_DIR)   # PushMPC: the plain C++ HUD Lock rule, checked against the passes (testHudLockReference)
++  target_include_directories(veyra_push_gpu_tests PRIVATE "${PUSHMPC_SOURCE_DIR}/include")
++endif()
+ add_dependencies(veyra_push_gpu_tests veyra_shader_push_overlay veyra_shader_push_overlay_fill veyra_shader_push_overlay_compose veyra_shader_push_guard veyra_shader_push_predict veyra_shader_nr_residual veyra_shader_push_hud_lock_update veyra_shader_push_hud_lock_compose veyra_shader_push_hud_still veyra_shader_push_compare_sbs veyra_shader_push_compare_vertical veyra_shader_push_compare_raw veyra_shader_push_compare_overlay veyra_shader_push_layer_blend veyra_shader_push_canvas_convert veyra_shader_push_ambient_down veyra_shader_push_ambient_blur veyra_shader_push_flow_pack veyra_shader_push_flow_unpack veyra_shader_push_flow_reconstruct)
+ 
+ # PushFlowBench (tools/pushflow_bench): PushFlow timings on this PC's GPU, as JSON; shipped next to PushFPS.exe.
+@@ -855,7 +877,7 @@ if(VEYRA_FFMPEG_ROOT AND EXISTS "${VEYRA_FFMPEG_ROOT}/include/libavformat/avform
  
    # veyra_sources: product input sources (Playbook R3/R7). MediaFileSource
    # composes veyra_media; no second decode implementation exists.
@@ -71,7 +81,7 @@ index 95bce89..8eb763f 100644
    add_library(veyra_sources STATIC
      src/source/NativeCaptureSink.cpp
      src/source/MediaFileSource.cpp
-@@ -2431,3 +2450,9 @@ if(TARGET veyra_qml_ui)
+@@ -2431,3 +2453,9 @@ if(TARGET veyra_qml_ui)
    configure_file(apps/veyra/veyra.manifest ${CMAKE_CURRENT_BINARY_DIR}/veyra-qml.manifest COPYONLY)
    target_link_options(veyra_qml_ui PRIVATE "/MANIFESTINPUT:veyra-qml.manifest")
  endif()
@@ -5073,10 +5083,21 @@ index f0e52b5..56dd033 100644
                                 double intervalSeconds) {
      auto& p = *p_;
 diff --git a/tests/integration/PushGpuTests.cpp b/tests/integration/PushGpuTests.cpp
-index a20bc72..cf3fdbf 100644
+index a20bc72..64aca8e 100644
 --- a/tests/integration/PushGpuTests.cpp
 +++ b/tests/integration/PushGpuTests.cpp
-@@ -1259,6 +1259,230 @@ void testHudLock(Gpu& gpu) {
+@@ -26,6 +26,10 @@
+ #include "veyra/engine/PushHudSampler.h"
+ #include "veyra/pipeline/PushHudLock.h"
+ #include "veyra/pipeline/PushHudStill.h"
++#if __has_include("pushmpc/hud_lock_golden.h")
++#define PUSHMPC_HUD_REFERENCE 1
++#include "pushmpc/hud_lock_golden.h"   // PushMPC: the plain C++ rule (testHudLockReference)
++#endif
+ #include "veyra/pipeline/PushOverlay.h"
+ #include "veyra/pipeline/PushOverlayPass.h"
+ #include "veyra/pipeline/PushAmbientPass.h"
+@@ -1259,6 +1263,310 @@ void testHudLock(Gpu& gpu) {
      check(afterReset == 0, "hud lock: nothing is locked right after a reset");
      check(!gpu.debugErrors(), "hud lock: no D3D12 debug errors");
  }
@@ -5304,10 +5325,90 @@ index a20bc72..cf3fdbf 100644
 +    check(worst == 0, "hud onset: after a freeze the moving picture is not touched (" + std::to_string(worst) + ")");
 +    check(!gpu.debugErrors(), "hud onset: no D3D12 debug errors");
 +}
++
++// PushMPC: the plain C++ rule (PushMPC's pushmpc/hud_lock.h, the one every engine without these passes runs) against
++// the passes, frame by frame on one fixed sequence (pushmpc/hud_lock_golden.h): the count, the proof and every byte
++// of each composed frame must be the same; the rule's hash is printed for the ports' own tests to check.
++// VEYRA_HUD_REF_DUMP=FILE writes the passes' composed frames (uint32 count, then 256 x 144 RGBA8 each).
++void testHudLockReference(Gpu& gpu) {
++#ifdef PUSHMPC_HUD_REFERENCE
++    namespace gold = pushmpc::hud::golden;
++    constexpr uint32_t W = gold::kW, H = gold::kH;
++    constexpr DXGI_FORMAT F = DXGI_FORMAT_R8G8B8A8_UNORM;
++    auto* device = gpu.device.Get();
++    Plane real[2]{{pipeline::makeTexture(device, W, H, F, true), F, W, H, 4}, {pipeline::makeTexture(device, W, H, F, true), F, W, H, 4}};
++    Plane generated{pipeline::makeTexture(device, W, H, F, true), F, W, H, 4};
++    check(real[0].texture && real[1].texture && generated.texture, "hud ref: textures created");
++    pipeline::PushHudLock lock;
++    check(lock.initialize(device, W, H, F, 0) && lock.counting(), "hud ref: created, counted");
++    pipeline::DescriptorStager stager;
++    check(stager.initialize(device, 64), "hud ref: staging heap");
++    ID3D12Resource* reals[2] = {real[0].texture.Get(), real[1].texture.Get()};
++    ID3D12Resource* gens[1] = {generated.texture.Get()};
++    lock.createViews(device, stager, reals, gens, 1);
++    pipeline::StateTracker states;
++    const auto script = gold::Script();
++    std::vector<uint8_t> cur, gen, dumpAll;
++    int framesDiffer = 0, firstDiffer = -1, countDiffer = 0, firstCount = -1, maxDiff = 0; size_t bytesDiffer = 0;
++    unsigned lockedMax = 0; bool ran = true;
++    const uint64_t hash = gold::Run([&](int k, const pushmpc::hud::Lock& ref, const std::vector<uint8_t>& refOut, const std::vector<uint8_t>&) {
++        if (!ran) return;
++        const auto& st = script[size_t(k)];
++        gold::Picture(st.shift, st.hud, st.drift, cur);
++        const unsigned parity = unsigned(k) & 1u;
++        gpu.begin();
++        auto up = recordFill(gpu, real[parity], cur, states.get(real[parity].texture.Get()), D3D12_RESOURCE_STATE_COMMON);
++        states.set(real[parity].texture.Get(), D3D12_RESOURCE_STATE_COMMON);
++        ComPtr<ID3D12Resource> up0;
++        if (k == 0) { up0 = recordFill(gpu, real[1], cur, states.get(real[1].texture.Get()), D3D12_RESOURCE_STATE_COMMON); states.set(real[1].texture.Get(), D3D12_RESOURCE_STATE_COMMON); }
++        ran = lock.update(gpu.list.Get(), states, parity, st.reset) && gpu.submitAndWait();
++        if (!ran) return;
++        if (lock.lockedPixels() != ref.LockedPixels() || lock.movingPixels() != ref.MovingPixels() || lock.proofMode() != ref.ProofMode()) {
++            if (firstCount < 0) {
++                firstCount = k;
++                std::printf("INFO hud ref: frame %d count differs: passes locked %u moving %u proof %u, rule locked %u moving %u proof %u\n", k, lock.lockedPixels(),
++                            lock.movingPixels(), lock.proofMode(), ref.LockedPixels(), ref.MovingPixels(), ref.ProofMode());
++            }
++            ++countDiffer;
++        }
++        lockedMax = std::max(lockedMax, ref.LockedPixels());
++        gold::Generated(k, gen);
++        gpu.begin();
++        auto ug = recordFill(gpu, generated, gen, states.get(generated.texture.Get()), D3D12_RESOURCE_STATE_COMMON);
++        states.set(generated.texture.Get(), D3D12_RESOURCE_STATE_COMMON);
++        ran = lock.compose(gpu.list.Get(), states, 0, 1u - parity);
++        auto rb = recordRead(gpu, generated, states.get(generated.texture.Get()));
++        ran = ran && gpu.submitAndWait();
++        if (!ran) return;
++        const auto out = mapRead(generated, rb.Get());
++        dumpAll.insert(dumpAll.end(), out.begin(), out.end());
++        size_t differ = 0;
++        for (size_t i = 0; i < out.size() && i < refOut.size(); ++i)
++            if (out[i] != refOut[i]) { ++differ; maxDiff = std::max(maxDiff, std::abs(int(out[i]) - int(refOut[i]))); }
++        if (differ) {
++            if (firstDiffer < 0) firstDiffer = k;
++            ++framesDiffer; bytesDiffer += differ;
++        }
++    });
++    check(ran, "hud ref: " + std::to_string(script.size()) + " real frames through the passes and the rule");
++    if (const char* path = std::getenv("VEYRA_HUD_REF_DUMP"); path && *path) {
++        if (FILE* fp = std::fopen(path, "wb")) { const uint32_t n = uint32_t(script.size()); std::fwrite(&n, 4, 1, fp); std::fwrite(dumpAll.data(), 1, dumpAll.size(), fp); std::fclose(fp); }
++    }
++    std::printf("HUDREF rule hash %016llx; frames %zu; most pixels locked %u; count/proof differ on %d frames (first %d); composed frames differ %d (first %d, %zu bytes, largest %d)\n",
++                static_cast<unsigned long long>(hash), script.size(), lockedMax, countDiffer, firstCount, framesDiffer, firstDiffer, bytesDiffer, maxDiff);
++    check(lockedMax > 2000, "hud ref: the sequence locks its HUD (the comparison is not empty)");
++    check(countDiffer == 0, "hud ref: the rule's count and proof are the passes' on every frame");
++    check(framesDiffer == 0, "hud ref: the rule's composed frames are the passes' byte for byte");
++    check(!gpu.debugErrors(), "hud ref: no D3D12 debug errors");
++#else
++    (void)gpu;
++    std::printf("INFO hud ref: PushMPC's hud_lock.h not found (PUSHMPC_SOURCE_DIR unset): not compared\n");
++#endif
++}
  } // namespace
  
  // PushFlow: RGBA8 frames with a textured square on a soft gradient.
-@@ -2537,6 +2761,15 @@ int main() {
+@@ -2537,6 +2845,16 @@ int main() {
      Gpu gpu;
      if (!gpu.create()) { std::printf("FAIL no D3D12 device\n"); return 1; }
      std::printf("INFO adapter %s debug=%d\n", gpu.adapter.c_str(), gpu.debug ? 1 : 0);
@@ -5317,6 +5418,7 @@ index a20bc72..cf3fdbf 100644
 +        testHudStill(gpu);
 +        testHudLockGate(gpu);
 +        testHudLockOnset(gpu);
++        testHudLockReference(gpu);
 +        std::printf("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
 +        return failures ? 1 : 0;
 +    }
