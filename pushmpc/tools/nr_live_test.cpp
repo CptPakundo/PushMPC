@@ -5,11 +5,15 @@
 //      bump (the NGX evaluate then passes Reset 0, the AMD runtimes do not reset) and no anti-flicker reset; anything
 //      else -> the bump and the reset, as PushFPS does;
 //   3. pushcore's ABI mapping (PushCoreNrDials.h): nrDials 0 (a zeroed or a smaller struct) gives exactly the evaluate
-//      values NR got before the new fields existed; set dials arrive; out-of-range ones are ignored.
-// NR itself cannot run on WARP: the NGX-level proof is a GPU run (the "nr live" lines in pushcore.log).
+//      values NR got before the new fields existed; set dials arrive; out-of-range ones are ignored;
+//   4. NR's history reset at the scene-cut guard's cuts (PushMpcNrCut.h): cut -> reset; no cut (a pan the guard does not
+//      call a cut) -> none; a second cut within 0.3 s -> skipped; a seek always resets and makes earlier cuts stale; NR off
+//      -> nothing.
+// NR itself cannot run on WARP: the NGX-level proof is a GPU run (the "nr live" / "nr reset" lines in pushcore.log).
 //
 // build: cl /std:c++20 /EHsc /utf-8 /DNOMINMAX /I <PushFPS>\include /I pushmpc\include /I pushmpc\src pushmpc\tools\nr_live_test.cpp
 #include "veyra/pipeline/PushMpcNrLive.h"
+#include "veyra/pipeline/PushMpcNrCut.h"
 #include "PushCoreNrDials.h"
 #include <cmath>
 #include <cstddef>
@@ -197,6 +201,86 @@ int main() {
         const auto b = mapped(in);
         const auto d = veyra::pipeline::nrLiveDecision(a, b);
         CHECK(d.live && contains(d.changes, "nr live: layer 1 intensity 1.00->0.60 (no reset)"), "ABI intensity -> live, no reset");
+    }
+
+    std::printf("== 4. NR history reset at the cut guard's cuts (PushMpcNrCut.h)\n");
+    {
+        using veyra::pipeline::NrCutEvent;
+        using veyra::pipeline::NrCutReset;
+        // EnhanceGraph::nrCutResetHistory's bookkeeping for one layer: a cut reset = anti-flicker reset + inputRevision bump
+        struct Run {
+            NrCutReset policy; Layer layer; std::vector<std::string> lines; int resets = 0;
+            static double ms(uint64_t id) { return double(id) * 1000.0 / 24.0; }   // 24 fps
+            static NrCutEvent cut(uint64_t id, float score = 7.62f) { return {id, ms(id), uint32_t(id), score, 64u | 16384u, "dlss-g"}; }
+            // one source frame: the frame-wide reset, the cuts the guard read back; returns NGX Reset of this evaluate
+            bool frame(bool nr, bool frameReset, uint64_t id, std::vector<NrCutEvent> cuts = {}) {
+                const auto r = policy.frame(nr, frameReset, id, ms(id), cuts);
+                lines.insert(lines.end(), r.lines.begin(), r.lines.end());
+                if (r.reset) { ++resets; layer.temporalReset = true; ++layer.inputRevision; }
+                const bool ngx = nr && ngxReset(layer, frameReset);
+                if (nr) { layer.inputRevision = 1; layer.temporalReset = false; }   // the evaluate renews the history
+                return ngx;
+            }
+        };
+        {   // a cut: one reset, on the first frame NR evaluates after the readback (here 2 frames later)
+            Run r; r.frame(true, true, 1);
+            for (uint64_t f = 2; f < 102; ++f) r.frame(true, false, f);
+            const bool ngx = r.frame(true, false, 102, {Run::cut(100)});
+            std::printf("  cut: ngxReset=%d resets=%d  %s\n", ngx, r.resets, r.lines.empty() ? "(no line)" : r.lines.front().c_str());
+            CHECK(ngx && r.resets == 1, "cut -> NR reset");
+            CHECK(contains(r.lines, "nr reset: scene cut at source frame 100 (cut guard score 7.62), applied at source frame 102 (dlss-g guard, rules 0x4040)"), "cut line");
+            CHECK(!r.frame(true, false, 103), "the frame after the cut reset keeps its history");
+        }
+        {   // a fast pan the guard did not call a cut: no events -> no reset, ever
+            Run r; r.frame(true, true, 1);
+            bool any = false;
+            for (uint64_t f = 2; f < 500; ++f) any = r.frame(true, false, f) || any;
+            CHECK(!any && r.resets == 0 && r.lines.empty(), "pan / no cut -> no reset");
+        }
+        {   // two cuts 0.2 s apart (frames 100 and 105 at 24 fps): one reset, one skipped line
+            Run r; r.frame(true, true, 1);
+            r.frame(true, false, 102, {Run::cut(100)});
+            const bool second = r.frame(true, false, 107, {Run::cut(105, 6.9f)});
+            std::printf("  two cuts 0.21 s apart: resets=%d  %s\n", r.resets, r.lines.size() > 1 ? r.lines[1].c_str() : "(no second line)");
+            CHECK(!second && r.resets == 1, "two cuts 0.2 s apart -> one reset");
+            CHECK(contains(r.lines, "nr reset skipped: scene cut at source frame 105 (cut guard score 6.90) 0.21 s after the last NR reset"), "skipped line");
+        }
+        {   // both cuts read back in the same frame: still one reset
+            Run r; r.frame(true, true, 1);
+            r.frame(true, false, 108, {Run::cut(100), Run::cut(105)});
+            CHECK(r.resets == 1 && r.lines.size() == 2, "two cuts in one readback -> one reset");
+        }
+        {   // two cuts 0.33 s apart (8 frames): two resets
+            Run r; r.frame(true, true, 1);
+            r.frame(true, false, 102, {Run::cut(100)});
+            CHECK(r.frame(true, false, 110, {Run::cut(108)}) && r.resets == 2, "two cuts 0.33 s apart -> two resets");
+        }
+        {   // a seek always resets (the frame-wide reset), also right after a cut reset; a cut read back after the seek but
+            // decided before it is stale; a cut within 0.3 s after the seek is spaced, a later one resets
+            Run r; r.frame(true, true, 1);
+            r.frame(true, false, 102, {Run::cut(100)});
+            CHECK(r.frame(true, true, 103), "seek 0.1 s after a cut reset -> reset");
+            CHECK(!r.frame(true, false, 104, {Run::cut(101)}) && r.resets == 1, "cut from before the seek -> stale");
+            CHECK(!r.frame(true, false, 106, {Run::cut(105)}), "cut 0.08 s after the seek -> spaced");
+            CHECK(r.frame(true, false, 115, {Run::cut(113)}) && r.resets == 2, "cut 0.42 s after the seek -> reset");
+        }
+        {   // a backward seek restarts the clock: the old (larger) time does not suppress a later cut
+            NrCutReset p; p.frame(true, true, 1, 50000.0, {});
+            const auto back = p.frame(true, true, 2, 1000.0, {});   // seek back to 1 s
+            const auto later = p.frame(true, false, 40, 2600.0, {NrCutEvent{38, 2500.0, 38, 8.0f, 64u, "nr"}});
+            CHECK(!back.reset && later.reset, "backward seek then cut -> reset");
+            // time going backwards without a frame reset never suppresses a cut
+            NrCutReset q; q.frame(true, true, 1, 5000.0, {});
+            CHECK(q.frame(true, false, 10, 1200.0, {NrCutEvent{9, 1100.0, 9, 8.0f, 64u, "nr"}}).reset, "cut at an earlier time -> reset");
+        }
+        {   // NR off: nothing, whatever the guard reports; on again: no stale spacing
+            Run r;
+            bool any = false;
+            for (uint64_t f = 1; f < 50; ++f) any = r.frame(false, f == 1, f, {Run::cut(f)}) || any;
+            CHECK(!any && r.resets == 0 && r.lines.empty(), "NR off -> nothing");
+            r.frame(true, false, 60, {Run::cut(58)});
+            CHECK(r.resets == 1, "NR on again -> the next cut resets");
+        }
     }
 
     std::printf("nr live: %d checks, %d failed\n", checks, failures);
