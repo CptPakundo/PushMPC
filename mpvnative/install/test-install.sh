@@ -21,6 +21,14 @@ ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=24000/1001:duration=1
 mpv --vo=null --ao=null --vo-null-fps=95.904 --script="$HERE/../tests/sync.lua" "$T/clip12.mkv" > "$T/installed.log" 2>&1
 grep -E "pushmpc_hook|pushmpc-ci" "$T/installed.log" | head -4
 grep -q "after-seek: estimated-vf-fps=9[56]." "$T/installed.log" || { fails=$((fails + 1)); tail -15 "$T/installed.log"; }
+# interlaced and telecined input through the installed config: the block loads pushmpc-native.lua next to the hook
+# (installed again with Smoother 2, the Windows step's judging; the backup of the first install stays)
+out=$(sh "$HERE/pushmpc-native.sh" install --from "$H" --target native --opts smoother=2 --json); echo "install (smoother=2): $out"
+echo "$out" | grep -q '"state":"installed"' || fails=$((fails + 1))
+grep -q "^scripts-append=.*/pushmpc-native.lua$" "$XDG_CONFIG_HOME/mpv/mpv.conf" && grep -q "^script-opts-append=pushmpc-owner=hook$" "$XDG_CONFIG_HOME/mpv/mpv.conf" \
+    || { echo "the block does not load pushmpc-native.lua (is it in $H?)"; fails=$((fails + 1)); }
+head -6 "$XDG_CONFIG_HOME/mpv/mpv.conf"
+{ sh "$HERE/../tests/judge-interlace.sh" make "$T/il" && sh "$HERE/../tests/judge-interlace.sh" judge "$T/il" installed mpv; } || fails=$((fails + 1))
 st=$(sh "$HERE/pushmpc-native.sh" status --target native --json); echo "status: $st"
 echo "$st" | grep -q '"state":"installed"' || fails=$((fails + 1))
 un=$(sh "$HERE/pushmpc-native.sh" uninstall --target native --json); echo "uninstall: $un"

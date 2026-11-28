@@ -5,11 +5,17 @@
 --     pushmpc-engine=fruc      FFmpeg's fruc_vulkan (NVIDIA optical flow, RTX 30+; needs hwdec=vulkan, gpu-api=vulkan):
 --                              target = the largest whole multiple of the source rate that fits the display
 --     pushmpc-opts=...         extra vf_pushmpc options, e.g. smoother=4:sharper=off
+--     pushmpc-owner=hook       Linux, the distribution's mpv: pushmpc_hook.so adds and rebuilds @pushmpc itself; this
+--                              script only puts the fix for interlaced / telecined input in front (below) and asks the
+--                              hook to add its filter again
 -- Setup writes the matching mpv.conf block (hwdec, video-sync=display-resample, interpolation=no) and picks the
 -- engine: fruc only when `mpv --vf=help` lists fruc_vulkan and the GPU is RTX 30 or newer, and only where it beats the
--- VapourSynth / pushcore route (Auto's benchmark).
-local opts = { engine = "pushmpc", opts = "", deinterlace = "yes" }
+-- VapourSynth / pushcore route (Auto's benchmark). A pushmpc filter the user set (--vf=pushmpc=..., a lavfi graph
+-- naming it) is left alone and none is added.
+-- (vf, append, display, depth: the hook's own script-opts; listed so that mp.options does not warn about them)
+local opts = { engine = "pushmpc", opts = "", deinterlace = "yes", owner = "", vf = "", append = "", display = "", depth = "" }
 require("mp.options").read_options(opts, "pushmpc")
+local hook = opts.owner == "hook"
 
 local last = nil
 local deint = { set = false, saved = nil, ivtc = false }   -- the fix in front of the filter (interlaced / telecine, below)
@@ -22,8 +28,20 @@ local function multiple(src, disp)
     return k
 end
 
+local function user_filter()
+    for _, f in ipairs(mp.get_property_native("vf") or {}) do
+        if f.label ~= "pushmpc" and f.label ~= "pushmpc-ivtc" then
+            if f.name == "pushmpc" or f.name == "fruc_vulkan" then return true end
+            if f.name == "lavfi" and type(f.params) == "table" and tostring(f.params.graph or ""):find("pushmpc", 1, true) then return true end
+        end
+    end
+    return false
+end
+
 local last_src = nil
 local function apply()
+    if hook then return end   -- the hook owns @pushmpc
+    if last == nil and user_filter() then return end
     local disp = mp.get_property_number("display-fps", 0)
     -- the source rate from the frames' timestamps (estimated-vf-fps); the container's tag only until mpv has measured it
     -- (a "29.97" tag on a 24p body would give the wrong multiple)
@@ -86,7 +104,10 @@ if opts.engine ~= "fruc" and opts.deinterlace ~= "no" then
             mp.msg.info("interlaced input (field combing measured): " .. (deint.set and "mpv's double-rate deinterlacer on for this file" or "mpv's deinterlacer could not be turned on"))
             changed = deint.set
         end
-        if changed and last then mp.commandv("vf", "remove", "@pushmpc"); last = nil; apply() end
+        if changed and hook then
+            -- the hook adds its filter again behind the fix (deinterlaced: with deinterlaced=1, on its later rebuilds too)
+            mp.commandv("script-message", "pushmpc-fixed", deint.set and "deinterlaced" or "ivtc")
+        elseif changed and last then mp.commandv("vf", "remove", "@pushmpc"); last = nil; apply() end
     end)
     mp.register_event("end-file", function()
         if deint.set and deint.saved ~= nil then mp.set_property("deinterlace", deint.saved) end

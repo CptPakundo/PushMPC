@@ -13,7 +13,9 @@
  *       avfilter_graph_parse2  -> for strings naming pushmpc, the system's segment parser with our filter pre-created,
  *                                 then the system's apply (graph strings: `vf=lavfi=[...pushmpc...]`).
  *  3. Appends `@pushmpc:pushmpc` (options from script-opts pushmpc-vf=...; pushmpc-append=no skips it) to the vf
- *     chain before it enters its event loop (mpv starts playback only after every script has done so).
+ *     chain before it enters its event loop (mpv starts playback only after every script has done so). It sets the
+ *     filter again with the display's rate, for a 10-bit request of the engine, and when pushmpc-native.lua (loaded
+ *     next to it by pushmpc-native.sh, pushmpc-owner=hook) has put a fix for interlaced / telecined input in front.
  * Linux x86_64 / aarch64 (ELF). macOS would need the same with Mach-O lazy / non-lazy symbol pointers (fishhook).
  */
 #define _GNU_SOURCE 1
@@ -501,15 +503,19 @@ PM_SYM(int, mpv_observe_property, (mpv_handle *, uint64_t, const char *, mpv_for
 #define PM_RESOLVE(name) do { if (!pfn_##name) pfn_##name = (__typeof__(pfn_##name))dlsym(RTLD_DEFAULT, #name); } while (0)
 
 /* the filter's options with what the hook learned at play time: the display's refresh rate (Auto aims at its multiple;
- * without it the engines take x2) and source_depth=8 when the stream is converted to 10 bits for the engine */
-static void with_extras(char *out, size_t n, const char *base, double fps, int depth8)
+ * without it the engines take x2), source_depth=8 when the stream is converted to 10 bits for the engine, and
+ * extra=[deinterlaced=1] when mpv's double-rate deinterlacer runs in front (pushmpc-native.lua: a fixed Smoother keeps
+ * the output rate it asks for; not when the user's options set extra= themselves, as the script's own rule) */
+static void with_extras(char *out, size_t n, const char *base, double fps, int depth8, int deint)
 {
     const char *eq = strchr(base, '=');   /* "@pushmpc:pushmpc" or "@pushmpc:pushmpc=opts" */
     int k = snprintf(out, n, "%s", base);
     if (fps > 0 && k > 0 && (size_t)k < n)
         k += snprintf(out + k, n - (size_t)k, "%sdisplay_fps=%.3f", eq ? ":" : "=", fps), eq = "=";
     if (depth8 && k > 0 && (size_t)k < n)
-        snprintf(out + k, n - (size_t)k, "%ssource_depth=8", eq ? ":" : "=");
+        k += snprintf(out + k, n - (size_t)k, "%ssource_depth=8", eq ? ":" : "="), eq = "=";
+    if (deint && !strstr(base, "extra=") && k > 0 && (size_t)k < n)
+        snprintf(out + k, n - (size_t)k, "%sextra=[deinterlaced=1]", eq ? ":" : "=");
 }
 
 /* the engine's request for a deeper stream: read in-process from the hook's own copy of the filter (the private
@@ -525,7 +531,7 @@ int mpv_open_cplugin(mpv_handle *h)
 {
     char *opts;
     char cmd[2048] = "@pushmpc:pushmpc", cur[2200];
-    int append = 1, own_fps = 0, own_depth = 0, depth8 = 0, checks = 0;
+    int append = 1, own_fps = 0, own_depth = 0, depth8 = 0, checks = 0, deint = 0;
     double applied = 0;
     int ok;
     PM_RESOLVE(mpv_get_property_string); PM_RESOLVE(mpv_free); PM_RESOLVE(mpv_command); PM_RESOLVE(mpv_error_string);
@@ -580,7 +586,8 @@ int mpv_open_cplugin(mpv_handle *h)
         /* while a request of the engine may be on its way (after a start or a seek), look every half second */
         mpv_event *ev = pfn_mpv_wait_event(h, checks > 0 ? 0.5 : -1);
         double fps = applied;
-        int want = depth8, change = 0;
+        int want = depth8, wdeint = deint, change = 0;
+        const char *why = "";
         if (ev->event_id == MPV_EVENT_SHUTDOWN)
             break;
         if (!ok || !append)
@@ -592,6 +599,21 @@ int mpv_open_cplugin(mpv_handle *h)
                 fps = f;
                 change = 1;
             }
+        }
+        /* pushmpc-native.lua put the fix for interlaced / telecined input in front of the filter (script-message
+         * pushmpc-fixed deinterlaced|ivtc): the filter added again behind it, so a new instance measures whole frames;
+         * deinterlaced: mpv's double-rate deinterlacer, extra=[deinterlaced=1] on every rebuild of this file */
+        if (ev->event_id == MPV_EVENT_CLIENT_MESSAGE) {
+            const mpv_event_client_message *m = ev->data;
+            if (m && m->num_args >= 2 && !strcmp(m->args[0], "pushmpc-fixed")) {
+                wdeint = !strcmp(m->args[1], "deinterlaced");
+                change = 1;
+                why = wdeint ? "; behind mpv's deinterlacer (the fix in front)" : "; behind field matching and decimation (the fix in front)";
+            }
+        }
+        if (ev->event_id == MPV_EVENT_START_FILE && deint) {   /* a new file: measured again, no fix in front yet */
+            wdeint = 0;
+            change = 1;
         }
         if (!own_depth) {
             if (ev->event_id == MPV_EVENT_START_FILE && depth8) {
@@ -617,7 +639,7 @@ int mpv_open_cplugin(mpv_handle *h)
             const char *addfmt[] = { "vf", "append", "@pushmpcdepth:lavfi=[format=yuv420p10le]", NULL };
             const char *add[] = { "vf", "append", cur, NULL };
             int r;
-            with_extras(cur, sizeof(cur), cmd, fps > 1 ? fps : 0, want);
+            with_extras(cur, sizeof(cur), cmd, fps > 1 ? fps : 0, want, wdeint);
             pfn_mpv_command(h, rm);
             if (want != depth8) {
                 if (want)
@@ -628,8 +650,9 @@ int mpv_open_cplugin(mpv_handle *h)
             r = pfn_mpv_command(h, add);
             applied = fps;
             depth8 = want;
-            fprintf(stderr, "[pushmpc_hook] set up again (display %.3f Hz%s): vf append %s -> %s\n", applied,
-                    depth8 ? "; 10-bit stream for the engine" : "", cur, pfn_mpv_error_string(r));
+            deint = wdeint;
+            fprintf(stderr, "[pushmpc_hook] set up again (display %.3f Hz%s%s): vf append %s -> %s\n", applied,
+                    depth8 ? "; 10-bit stream for the engine" : "", why, cur, pfn_mpv_error_string(r));
         }
     }
     return 0;
