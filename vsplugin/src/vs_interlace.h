@@ -7,8 +7,13 @@
 //
 // A VapourSynth filter fixes its length and rate when it is created, so the decision is made there:
 //   - a clip of known length (vspipe, an encode script): the first frames are read at once (kProbeFlagged of them
-//     when frame 0 says progressive, else kProbe; the Kodi add-on's look) and decide: interlaced, the output is the
-//     clip itself, N of N frames;
+//     when frame 0 says progressive, else kProbe; the Kodi add-on's look) and decide, the field combing and the 2:3
+//     pulldown cadence together (interlace_verdict.h InterlaceMeter, telecine first, as on the other routes):
+//     interlaced or telecine, the output is the clip itself, N of N frames. Telecine steps aside as the routes that
+//     decide once at the start do (the DirectShow filter, the Kodi add-on): VapourSynth's core has no field matcher
+//     (mpv's route puts FFmpeg's fieldmatch + decimate in front through pushmpc.lua; pushmpc.vpy has no IVTC), so the
+//     film is left as it is instead of frames being generated from its combed pictures; a script that inverse-
+//     telecines first (VIVTC's VFM + VDecimate) gives the plugin whole 24p frames, which it then generates from;
 //   - mpv's source of unknown length (no frame exists while the script loads): the guard that already sits on that
 //     source (eof_guard.h) measures the first frames as they pass (kGiveUp frames without enough motion count as
 //     progressive, the filter's rule). The verdict is kept for the stream in the process (vs_content.h's memo) and,
@@ -27,6 +32,7 @@
 #include "VapourSynth4.h"
 #include "pushmpc/content_detect.h"
 #include "pushmpc/cadence_detect.h"
+#include "pushmpc/interlace_verdict.h"
 #include "eof_guard.h"
 #include "vs_content.h"
 #include "vslog.h"
@@ -34,6 +40,7 @@
 namespace pmvs {
 
 using pushmpc::content::CombMeter;
+using pushmpc::content::InterlaceMeter;
 
 inline int64_t IlArgInt(const VSMap* in, const VSAPI* a, const char* key, int64_t def)
 {
@@ -128,15 +135,16 @@ struct IlWatch {
     }
 };
 
-// the first frames of a clip of known length, read at once
-struct IlProbe { CombMeter::Verdict v = CombMeter::kMeasuring; int measured = 0, combed = 0, seen = 0, flagged = 0, firstFb = -1; std::string error; };
+// the first frames of a clip of known length, read at once: the combing and the cadence on the same frames until both
+// have a verdict (InterlaceMeter: telecine wins), at most the look's budget, then Finish() (a short clip, a still)
+struct IlProbe { InterlaceMeter::Verdict v = InterlaceMeter::kMeasuring; int measured = 0, combed = 0, seen = 0, flagged = 0, firstFb = -1; bool still = false; std::string error, cadence; };
 inline IlProbe ProbeInterlace(VSNode* node, const VSAPI* a)
 {
     IlProbe r;
-    CombMeter comb;
+    InterlaceMeter im;
     const VSVideoInfo* vi = a->getVideoInfo(node);
     int budget = CombMeter::kProbe;
-    for (int n = 0; n < vi->numFrames && n < budget && comb.verdict() == CombMeter::kMeasuring; ++n) {
+    for (int n = 0; n < vi->numFrames && n < budget && im.verdict() == InterlaceMeter::kMeasuring; ++n) {
         char err[256] = "";
         const VSFrame* f = a->getFrame(n, node, err, sizeof err);
         if (!f) { r.error = err; break; }
@@ -144,17 +152,22 @@ inline IlProbe ProbeInterlace(VSNode* node, const VSAPI* a)
         if (n == 0) { r.firstFb = fb; if (fb == 0) budget = CombMeter::kProbeFlagged; }   // flagged progressive: the shorter look
         if (fb > 0) ++r.flagged;
         ++r.seen;
-        PushLuma(comb, a, f);
+        PushLuma(im, a, f);
         a->freeFrame(f);
     }
-    r.v = comb.verdict(); r.measured = comb.measured(); r.combed = comb.combed();
+    r.v = im.Finish(); r.measured = im.measured(); r.combed = im.combed(); r.still = im.still();
+    if (r.v == InterlaceMeter::kTelecine) {
+        const auto& c = im.cadence();
+        r.cadence = std::format("{} of {} moving frames combed, {:.0f} % of them on phases {}-{} of the cycle of five, {}", c.combed(), c.measured(),
+                                100 * c.phaseShare(), c.phase(), (c.phase() + 1) % 5, c.topFieldFirst() ? "top field first" : "bottom field first");
+    }
     return r;
 }
 
 // the decision at create: aside = pass the clip through (node: what to output), else node is what the backend reads
 // (an unknown-length source wrapped in its measuring guard: it hands a flagged end frame on only once a PushMPC backend
 // takes it, eof_guard.h). The reference to node passes on.
-struct IlDecision { bool aside = false; VSNode* node = nullptr; std::string why; };
+struct IlDecision { bool aside = false, telecine = false; VSNode* node = nullptr; std::string why; };   // telecine: aside for 2:3 pulldown (known length)
 inline IlDecision DecideInterlace(VSNode* node, VSCore* core, const VSAPI* a)
 {
     IlDecision d;
@@ -174,15 +187,21 @@ inline IlDecision DecideInterlace(VSNode* node, VSCore* core, const VSAPI* a)
     }
     const IlProbe p = ProbeInterlace(node, a);
     d.node = node;
-    d.aside = p.v == CombMeter::kInterlaced;
-    RememberInterlace(key, d.aside ? kIlInterlaced : kIlProgressive, p.measured, p.combed);
-    if (d.aside) {
+    d.aside = p.v == InterlaceMeter::kInterlaced || p.v == InterlaceMeter::kTelecine;
+    RememberInterlace(key, p.v == InterlaceMeter::kTelecine ? kIlTelecine : p.v == InterlaceMeter::kInterlaced ? kIlInterlaced : kIlProgressive, p.measured, p.combed);
+    if (p.v == InterlaceMeter::kTelecine) {
+        d.telecine = true;
+        d.why = "telecine: 2:3 pulldown measured (" + p.cadence + ")";
+        Log(std::format("{}: the clip passes through unchanged ({} frames at {}/{} fps; VapourSynth's core has no field matcher: inverse-telecine it in "
+                        "the script first, e.g. VIVTC's VFM + VDecimate, for frame generation on the film's own frames); _FieldBased {} on frame 0, {} of {} "
+                        "frames flagged (a prior)", d.why, vi->numFrames, vi->fpsNum, vi->fpsDen, p.firstFb, p.flagged, p.seen));
+    } else if (d.aside) {
         d.why = IlWhy(p.combed, p.measured);
         Log(std::format("interlaced: {}: the clip passes through unchanged ({} frames at {}/{} fps); _FieldBased {} on frame 0, {} of {} frames flagged (a prior)", d.why,
                         vi->numFrames, vi->fpsNum, vi->fpsDen, p.firstFb, p.flagged, p.seen));
     } else {
         Log(std::format("progressive (measured): {} of {} moving frames combed{} in the first {} frames; _FieldBased {} on frame 0, {} flagged interlaced (a prior){}", p.combed, p.measured,
-                        p.v == CombMeter::kMeasuring ? " (too little motion to tell: treated as progressive)" : "", p.seen, p.firstFb, p.flagged,
+                        p.still ? " (too little motion to tell: treated as progressive)" : "", p.seen, p.firstFb, p.flagged,
                         p.error.empty() ? std::string() : "; reading stopped: " + p.error));
     }
     return d;

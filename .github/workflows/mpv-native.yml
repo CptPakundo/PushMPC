@@ -154,6 +154,11 @@ jobs:
             --vf=pushmpc=smoother=2 --o="$t/appimage.mkv" --of=matroska --ovc=ffv1 --no-audio > "$t/appimage.log" 2>&1 || { tail -20 "$t/appimage.log"; exit 1; }
           grep -i pushmpc "$t/appimage.log" | head -3
           LD_LIBRARY_PATH="$PREFIX/lib" python3 mpvnative/tests/check_frames.py "$t/appimage.mkv" $((1 + (n - 1) * 2)) 48000/1001 --ffprobe "$PREFIX/bin/ffprobe" --tolerance 3
+          # interlaced and telecined input through the AppImage as shipped (AppRun loads pushmpc-native.lua; Smoother 2 for
+          # the Windows step's judging): the fix in front, the filter added again, the rate after a seek
+          FFMPEG="$PREFIX/bin/ffmpeg" LD_LIBRARY_PATH="$PREFIX/lib" sh mpvnative/tests/judge-interlace.sh make "$t/il-appimage"
+          env -u LD_LIBRARY_PATH -u PUSHMPC_ENGINE APPIMAGE_EXTRACT_AND_RUN=1 sh mpvnative/tests/judge-interlace.sh judge "$t/il-appimage" appimage \
+            "$RUNNER_TEMP/appimage/PushMPC-mpv-x86_64.AppImage" --script-opts=pushmpc-opts=smoother=2
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -513,6 +518,8 @@ jobs:
           sh mpvnative/hook/build-hook-c.sh "$RUNNER_TEMP/hookc"
           cp "$RUNNER_TEMP/hookc/pushmpc_hook.so" "$RUNNER_TEMP/hook/"
           cp mpvnative/ci/SOURCES.txt "$RUNNER_TEMP/hook/"
+          # the fix for interlaced / telecined input in front of the hook's filter (pushmpc-native.sh loads it next to the hook)
+          cp mpvnative/mpv/pushmpc-native.lua "$RUNNER_TEMP/hook/"
           ls -la "$RUNNER_TEMP/hook"
           # the engine for distro mpv is built on Debian 12 (glibc 2.36, the oldest system the hook targets), so it loads
           # on every distro from there on (a build on the runner's glibc 2.39 does not load on Debian 12)

@@ -6,7 +6,7 @@
 #                     [--hwdec auto-safe|vulkan|nvdec] [--conf FILE] [--dest DIR] [--allow-both] [--dry-run] [--json]
 #
 #   --from     folder with pushmpc_hook.so, libpushmpc-avfilter-<ver>.so (one per FFmpeg release) and
-#              libpushmpc_engine.so (default: the folder of this script, then ../lib); the sidecar engines
+#              libpushmpc_engine.so (default: the folder of this script, then ../lib); pushmpc-native.lua, the sidecar engines
 #              libpushmpc_engine_nvl.so (NVIDIA) and libpushmpc_engine_ml.so (PushFlow), pushmpc-nvvfx-selftest and
 #              pmml_cli are copied too when they are there
 #   --hwdec    vulkan: decode on the GPU into Vulkan frames that go to the Vulkan engine with no copy (hwdec=vulkan,
@@ -24,6 +24,10 @@
 #   - copies the files to <dest> (~/.local/share/pushmpc/mpvnative, or ~/.var/app/io.mpv.Mpv/data/pushmpc/mpvnative);
 #   - puts a marked block at the top of mpv.conf (before any [profile]):
 #       scripts-append=<dest>/pushmpc_hook.so    (loads the hook; it appends @pushmpc:pushmpc to vf)
+#       scripts-append=<dest>/pushmpc-native.lua + script-opts-append=pushmpc-owner=hook   (when the folder has it:
+#                                                interlaced input gets mpv's double-rate deinterlacer, telecined film
+#                                                field matching and decimation in front of the filter, which the hook
+#                                                then adds again)
 #       script-opts-append=pushmpc-vf=<opts>     (only with --opts)
 #       hwdec=auto-safe (or vulkan,auto-safe + gpu-api=vulkan, or nvdec,auto-safe) / video-sync=display-resample / interpolation=no /
 #       hr-seek-framedrop=no
@@ -56,7 +60,7 @@ case $action in install|uninstall|status) ;; *) sed -n '2,12p' "$0" >&2; exit 2 
 case $target in auto|native|flatpak) ;; *) echo "pushmpc-native.sh: --target must be auto, native or flatpak" >&2; exit 2 ;; esac
 case $hwdec in auto-safe|vulkan|nvdec) ;; *) echo "pushmpc-native.sh: --hwdec must be auto-safe, vulkan or nvdec" >&2; exit 2 ;; esac
 # the optional pieces next to the engine (copied and removed with it)
-EXTRAS='libpushmpc_engine_nvl.so libpushmpc_engine_ml.so pushmpc-nvvfx-selftest pmml_cli'
+EXTRAS='pushmpc-native.lua libpushmpc_engine_nvl.so libpushmpc_engine_ml.so pushmpc-nvvfx-selftest pmml_cli'
 
 log() { printf '%s\n' "$*" >&2; }
 run() { if [ "$dry" = 1 ]; then log "would: $*"; else "$@"; fi; }
@@ -81,6 +85,8 @@ block() {
 '; fi
     printf '%s%s' "$BEGIN_MARK" "$nl"
     printf 'scripts-append=%s/pushmpc_hook.so%s' "$1" "$nl"
+    # the fix for interlaced / telecined input in front of the filter (the hook keeps the filter itself)
+    [ "$lua" = 1 ] && printf 'scripts-append=%s/pushmpc-native.lua%sscript-opts-append=pushmpc-owner=hook%s' "$1" "$nl" "$nl"
     [ -n "$opts" ] && printf 'script-opts-append=pushmpc-vf=%s%s' "$opts" "$nl"
     case $hw in
         vulkan) printf 'hwdec=vulkan,auto-safe%sgpu-api=vulkan%s' "$nl" "$nl" ;;
@@ -156,6 +162,7 @@ do_target() {   # do_target <name> <conf> <dest> <mpv command...>
         run cp "$from/pushmpc_hook.so" "$from/libpushmpc_engine.so" "$from"/libpushmpc-avfilter-*.so "$dest/" || return 1
         [ -f "$from/SOURCES.txt" ] && run cp "$from/SOURCES.txt" "$dest/"
         for x in $EXTRAS; do [ -f "$from/$x" ] && run cp "$from/$x" "$dest/$x"; done
+        lua=0; [ -f "$from/pushmpc-native.lua" ] && lua=1
         # Vulkan / NVDEC decoding into the zero-copy engines: only when this mpv accepts the hwdec list (mpv 0.36+)
         hw=auto-safe
         if [ "$hwdec" != auto-safe ]; then

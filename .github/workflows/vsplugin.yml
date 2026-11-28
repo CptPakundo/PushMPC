@@ -180,13 +180,17 @@ jobs:
           $env:PUSHMPC_VS_LOG_DIR = "$env:RUNNER_TEMP\logs-il"
           $env:PUSHMPC_TEST_K = $env:K
           $k = [int]$env:K; $n = 120; $rc = 0
-          # vspipe: a clip of known length is probed at create; interlaced, the output is the clip itself (N of N)
-          foreach ($c in @(@('woven', $n, '30000/1001'), @('woven-unflagged', $n, '30000/1001'), @('progressive', ($k * $n), "$(30000 * $k)/1001"))) {
+          # vspipe: a clip of known length is probed at create; interlaced, the output is the clip itself (N of N). Telecine
+          # (24p film by 2:3 pulldown, flagged TFF): the combing and the cadence together (InterlaceMeter), the clip passes
+          # through as well (no field matcher in VapourSynth's core); the film itself (24p, 4/5 of N): frame generation
+          $nf = [int][math]::Floor(4 * $n / 5)
+          foreach ($c in @(@('woven', $n, '30000/1001'), @('woven-unflagged', $n, '30000/1001'), @('progressive', ($k * $n), "$(30000 * $k)/1001"),
+                           @('telecine', $n, '30000/1001'), @('film', ($k * $nf), "$(24000 * $k)/1001"))) {
             $env:PUSHMPC_IL_KIND = $c[0]
             $info = vspipe --info vsplugin/tests/ci/interlace_clip.vpy 2>&1 | Out-String
             $got = if ($info -match 'Frames:\s+(\d+)') { [int]$Matches[1] } else { -1 }
             $fps = if ($info -match 'FPS:\s+(\d+/\d+)') { $Matches[1] } else { '?' }
-            $what = if ($c[0] -eq 'progressive') { "frame generation x$k" } else { 'pass-through' }
+            $what = if ($c[0] -in 'progressive', 'film') { "frame generation x$k" } else { 'pass-through' }
             Write-Host "interlaced check (vspipe, $($c[0])): $what, $got of $($c[1]) frames (want $($c[1])) at $fps (want $($c[2]))"
             if ($got -ne $c[1] -or $fps -ne $c[2]) { Write-Host "::error::vspipe $($c[0]): $got frames at $fps, want $($c[1]) at $($c[2])"; $rc = 1 }
             vspipe vsplugin/tests/ci/interlace_clip.vpy -- ; if ($LASTEXITCODE) { Write-Host "::error::vspipe $($c[0]) failed to render"; $rc = 1 }
@@ -226,8 +230,11 @@ jobs:
             if ("$got" -ne "$n") { Write-Host "::error::mpv $($c[0]): $got frames, want $n and an exit"; $rc = 1 }
           }
           $log = (Get-Content "$env:RUNNER_TEMP\logs-il\vsplugin-*.log", "$env:RUNNER_TEMP\logs-mpvil\vsplugin-*.log" -Raw) -join "`n"
-          ($log -split "`n") | Select-String 'interlaced: |progressive \(measured\)' | Select-Object -First 12 | ForEach-Object { Write-Host $_.Line }
+          ($log -split "`n") | Select-String 'interlaced: |telecine: |progressive \(measured\)' | Select-Object -First 14 | ForEach-Object { Write-Host $_.Line }
           if ($log -notmatch 'on this stream before: the clip passes through') { Write-Host '::error::the second mpv play did not start from the measured verdict'; $rc = 1 }
+          $tc = ($log -split "`n") | Select-String 'telecine: 2:3 pulldown measured \(.*\): the clip passes through unchanged' | Select-Object -First 1
+          Write-Host "telecine check (vspipe): $(if ($tc) { 'measured as 2:3 pulldown, passed through' } else { 'no telecine verdict' })"
+          if (-not $tc) { Write-Host '::error::vspipe telecine: the probe did not measure the 2:3 pulldown'; $rc = 1 }
           exit $rc
       - name: mpv.conf integration (fake roots)
         shell: pwsh

@@ -683,15 +683,17 @@ void VS_CC SelectCreate(const VSMap* in, VSMap* out, void*, VSCore* core, const 
     a->mapSetData(out, "interp", c.interp.c_str(), -1, dtUtf8, maReplace);
 }
 
-// pushmpc.Interlace(clip) -> {clip, interlaced, why}: the interlace decision of pushmpc.Enhance (vs_interlace.h) once for
+// pushmpc.Interlace(clip) -> {clip, interlaced, telecine, why}: the interlace decision of pushmpc.Enhance (vs_interlace.h) once for
 // a script's whole chain (pushmpc.vpy: also the rife preset, which has no Enhance). clip: the clip to go on with (mpv's
-// unknown-length source wrapped in its measuring guard); interlaced = 1: output it as it is.
+// unknown-length source wrapped in its measuring guard); interlaced = 1: output it as it is (interlaced input, or on a
+// clip of known length telecine: telecine = 1 then)
 void VS_CC InterlaceCreate(const VSMap* in, VSMap* out, void*, VSCore* core, const VSAPI* a)
 {
     VSNode* node = a->mapGetNode(in, "clip", 0, nullptr);
     const pmvs::IlDecision il = pmvs::DecideInterlace(node, core, a);
     a->mapConsumeNode(out, "clip", il.node, maReplace);
     a->mapSetInt(out, "interlaced", il.aside ? 1 : 0, maReplace);
+    a->mapSetInt(out, "telecine", il.telecine ? 1 : 0, maReplace);   // a known-length clip measured as 2:3 pulldown (interlaced = 1 too)
     a->mapSetData(out, "why", il.why.c_str(), -1, dtUtf8, maReplace);
 }
 
@@ -775,7 +777,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "ml_runtime:data:opt;ml_models:data:opt;ml_backend:data:opt;ml_tier:data:opt;ml_flow_once:data:opt;ml_line_art:data:opt;anime_model:data:opt;animation:data:opt;playback:int:opt;"
         "interlace_check:int:opt;deinterlaced:int:opt;",
         "clip:vnode;", EnhanceCreate, nullptr, plugin);
-    vspapi->registerFunction("Interlace", "clip:vnode;", "clip:vnode;interlaced:int;why:data;", InterlaceCreate, nullptr, plugin);
+    vspapi->registerFunction("Interlace", "clip:vnode;", "clip:vnode;interlaced:int;telecine:int;why:data;", InterlaceCreate, nullptr, plugin);
     vspapi->registerFunction("MpvColour", "clip:vnode;mpvver:data:opt;", "ok:int;matrix:int;transfer:int;primaries:int;range:int;why:data;", MpvColourCreate, nullptr, plugin);
     vspapi->registerFunction("SelectBackend", "backend:data:opt;rife:int:opt;core_dir:data:opt;runtime_dir:data:opt;cuda_device:int:opt;width:int:opt;height:int:opt;fpsnum:int:opt;fpsden:int:opt;display_fps:float:opt;", "backend:data;why:data;interp:data;", SelectCreate, nullptr, plugin);
 }

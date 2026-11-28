@@ -142,7 +142,7 @@ except (KeyError, IndexError):
     _interp = ""
 # interlaced input (vsplugin vs_interlace.h): field combing measured in the picture once for the whole chain (the
 # frames' _FieldBased is only a prior). Interlaced: PushMPC steps aside and the source frames pass through at the source
-# rate. mpv's source has no length yet, so the first frames are measured as they play; a verdict that differs from how
+# rate; so does film carried by 2:3 pulldown in a clip of known length (vspipe; in mpv pushmpc.lua restores the film). mpv's source has no length yet, so the first frames are measured as they play; a verdict that differs from how
 # this script started makes pushmpc.lua add the filter again (interlace_reload in the status file).
 _il = None
 if hasattr(core.pushmpc, "Interlace"):
