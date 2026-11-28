@@ -143,6 +143,7 @@ template <class T>
 struct YuvView {
     const T* y = nullptr; const T* u = nullptr; const T* v = nullptr;
     size_t ys = 0, cs = 0;          // samples per row (luma, chroma)
+    size_t cstep = 1;               // samples between chroma values in a row (2: interleaved Cb Cr, NV12 / P010: u = plane, v = plane + 1)
     unsigned bits = 8, cx = 1, cy = 1;
     bool limited = true;
     float lumaScale() const { const float m = float(1u << (bits - 8)); return limited ? 1.f / (219.f * m) : 1.f / float((1u << bits) - 1); }
@@ -150,7 +151,7 @@ struct YuvView {
     float chromaScale() const { const float m = float(1u << (bits - 8)); return limited ? 1.f / (224.f * m) : 1.f / float((1u << bits) - 1); }
     void channels(int x, int yy, float c[3]) const {
         c[0] = (float(y[size_t(yy) * ys + size_t(x)]) - lumaOffset()) * lumaScale();
-        const size_t k = size_t(yy >> cy) * cs + size_t(x >> cx);
+        const size_t k = size_t(yy >> cy) * cs + size_t(x >> cx) * cstep;
         c[1] = float(u[k]) * chromaScale(); c[2] = float(v[k]) * chromaScale();   // offsets cancel in a difference
     }
     float luma(int x, int yy) const { return (float(y[size_t(yy) * ys + size_t(x)]) - lumaOffset()) * lumaScale(); }
@@ -167,8 +168,10 @@ public:
 
     // PushHudLock::update: learn from prev -> cur. reset: no valid previous frame (start, seek, a size change).
     // A size change starts over by itself. After it the weights are those the compose uses for the frames up to the next.
-    template <class View>
-    void Update(const View& cur, const View& prev, int w, int h, bool reset) {
+    // par(rows, fn): runs fn(y0, y1) over row ranges covering 0..rows (any split, any threads; Serial by default)
+    struct Serial { template <class F> void operator()(int rows, F&& fn) const { fn(0, rows); } };
+    template <class View, class Par = Serial>
+    void Update(const View& cur, const View& prev, int w, int h, bool reset, const Par& par = Par()) {
         if (w != w_ || h != h_) { w_ = w; h_ = h; state_.assign(size_t(w) * h, State{}); es_.assign(size_t(w) * h, 0.f); reset = true; }
         if (reset) { countPending_ = false; movesKnown_ = false; }
         else if (counted_ && updates_ % kCountEvery == 0) Harvest();
@@ -176,7 +179,8 @@ public:
         if (reset) {
             std::fill(state_.begin(), state_.end(), State{});
         } else {
-            for (int y = 0; y < h; ++y)
+            par(h, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y)
                 for (int x = 0; x < w; ++x) {
                     float c[3], p[3];
                     cur.channels(x, y, c); prev.channels(x, y, p);
@@ -189,8 +193,9 @@ public:
                     State& s = state_[size_t(y) * w + x];
                     s = UpdatePixel(s, change, contrast, proof);
                 }
+            });
         }
-        BuildWeights();
+        BuildWeights(par);
         if (counted_ && !reset && updates_ % kCountEvery == 0) {   // the count of this frame, summed at the next sample
             pendingLocked_ = 0; pendingMoving_ = 0;
             for (size_t i = 0; i < state_.size(); ++i) pendingMoving_ += state_[i].x <= 0.f ? 1u : 0u;
@@ -224,7 +229,7 @@ public:
     // the same on Y'CbCr planes: luma per pixel, each chroma sample by the mean weight of the luma pixels it covers
     template <class T>
     void ComposeYuv(T* gy, T* gu, T* gv, size_t ys, size_t cs, const T* ay, const T* au, const T* av, size_t ays, size_t acs,
-                    unsigned cx, unsigned cy) const {
+                    unsigned cx, unsigned cy, size_t cstep = 1, size_t acstep = 1) const {
         if (weights_.empty()) return;
         for (const auto& e : weights_) {
             const int x = int(e.index % uint32_t(w_)), y = int(e.index / uint32_t(w_));
@@ -243,8 +248,8 @@ public:
             for (int x = 0; x < cw; ++x) {
                 const float k = chroma_[size_t(y) * cw + x] * per;
                 if (k <= 0.f) continue;
-                T& du = gu[size_t(y) * cs + x]; T& dv = gv[size_t(y) * cs + x];
-                const float u = float(du), v = float(dv), uu = float(au[size_t(y) * acs + x]), vv = float(av[size_t(y) * acs + x]);
+                T& du = gu[size_t(y) * cs + size_t(x) * cstep]; T& dv = gv[size_t(y) * cs + size_t(x) * cstep];
+                const float u = float(du), v = float(dv), uu = float(au[size_t(y) * acs + size_t(x) * acstep]), vv = float(av[size_t(y) * acs + size_t(x) * acstep]);
                 du = T(PmRint(u + k * (uu - u))); dv = T(PmRint(v + k * (vv - v)));
             }
     }
@@ -263,14 +268,19 @@ public:
     }
 
 private:
-    void BuildWeights() {
-        const size_t n = state_.size();
-        for (size_t i = 0; i < n; ++i) es_[i] = EdgeStillOf(state_[i], mode_);
-        weights_.clear();
-        for (int y = 0; y < h_; ++y)
+    template <class Par>
+    void BuildWeights(const Par& par) {
+        wmap_.resize(state_.size());
+        par(h_, [&](int y0, int y1) {
+            for (size_t i = size_t(y0) * w_; i < size_t(y1) * w_; ++i) es_[i] = EdgeStillOf(state_[i], mode_);
+        });
+        par(h_, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y)
             for (int x = 0; x < w_; ++x) {
                 const State& s = state_[size_t(y) * w_ + x];
                 const float still = StillOf(s);
+                float& out = wmap_[size_t(y) * w_ + x];
+                out = 0.f;
                 if (!(still > 0.f)) continue;
                 float edge = 0.f;
                 for (int dy = -1; dy <= 1; ++dy)
@@ -278,9 +288,11 @@ private:
                         const int xx = std::clamp(x + dx, 0, w_ - 1), yy = std::clamp(y + dy, 0, h_ - 1);
                         edge = std::max(edge, es_[size_t(yy) * w_ + xx]);
                     }
-                const float wgt = still * edge;
-                if (wgt > 0.f) weights_.push_back({uint32_t(y * w_ + x), wgt});
+                out = still * edge;
             }
+        });
+        weights_.clear();
+        for (size_t i = 0; i < wmap_.size(); ++i) if (wmap_[i] > 0.f) weights_.push_back({uint32_t(i), wmap_[i]});
     }
     unsigned mode_ = 0;
     int w_ = 0, h_ = 0;
@@ -288,7 +300,7 @@ private:
     uint64_t updates_ = 0, samples_ = 0;
     unsigned locked_ = 0, moving_ = 0, pendingLocked_ = 0, pendingMoving_ = 0;
     std::vector<State> state_;
-    std::vector<float> es_;
+    std::vector<float> es_, wmap_;
     std::vector<Entry> weights_;
     mutable std::vector<float> chroma_;
 };
