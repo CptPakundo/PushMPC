@@ -361,9 +361,9 @@ Linux, download the new release and run `sh setup.sh` again.
 ## Repair and uninstall
 
 - **Repair, update or uninstall on Windows:** Settings > Apps > Installed apps > PushMPC > Modify, or Uninstall.
-  Uninstalling removes PushMPC and puts back what it changed: the players' settings, MPC Video Renderer's HDR settings,
-  SVP's filter (if PushMPC had switched it off), MPC-HC's G-SYNC setting, and Plex's files. Your logs stay in
-  `%LOCALAPPDATA%\PushMPC\logs`.
+  Uninstalling removes PushMPC and puts back what it changed: the players' settings, MPC Video Renderer's HDR settings
+  (its display brightness stays as your current display set it), SVP's filter (if PushMPC had switched it off),
+  MPC-HC's G-SYNC setting, and Plex's files. Your logs stay in `%LOCALAPPDATA%\PushMPC\logs`.
 - **Uninstall on Linux:** `sh ~/.local/share/pushmpc/setup.sh uninstall`.
 
 ## Troubleshooting

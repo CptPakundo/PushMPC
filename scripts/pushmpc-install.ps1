@@ -2086,8 +2086,10 @@ function Remove-MpcHcEntry($state) {
     }
 }
 # MPC Video Renderer's HDR settings (user-approved): local tone mapping on, type Spline (7). The filter sets HdrDisplayNits
-# to the display's peak when it first plays on an HDR display (it knows the display). The values found first are kept in
-# HKCU\Software\PushMPC\MpcVrBackup ("absent" = the value did not exist) and restored by uninstall.
+# to the peak of the display it plays on, at each HDR playback (it follows the active Windows HDR profile). The values
+# found first are kept in HKCU\Software\PushMPC\MpcVrBackup ("absent" = the value did not exist); uninstall restores the
+# tone mapping on/off and type from it, but never HdrDisplayNits: that one belongs to whichever display and HDR profile
+# is active at the time, and the value saved at first use can be another display's (user decision 2026-11-29).
 $MpcVrKey = 'HKCU:\Software\MPC-BE Filters\MPC Video Renderer'
 $MpcVrBackupKey = 'HKCU:\Software\PushMPC\MpcVrBackup'
 $MpcVrValues = @('HdrLocalToneMapping', 'HdrLocalToneMappingType', 'HdrDisplayNits')
@@ -2110,6 +2112,7 @@ function Restore-MpcVrHdr {
     if (-not (Test-Path $MpcVrBackupKey)) { return }
     if ($DryRun) { Dry "would restore $MpcVrKey from $MpcVrBackupKey"; return }
     foreach ($n in $MpcVrValues) {
+        if ($n -eq 'HdrDisplayNits') { continue }   # display-dependent: left as the active display's profile set it
         $v = (Get-ItemProperty -Path $MpcVrBackupKey -Name $n -ErrorAction SilentlyContinue).$n
         if ($null -eq $v) { continue }
         if ($v -is [string] -and $v -eq 'absent') { Remove-ItemProperty -Path $MpcVrKey -Name $n -ErrorAction SilentlyContinue }

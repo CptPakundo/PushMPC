@@ -2569,8 +2569,8 @@ private:
     int64_t m_peakCheckQpc = 0;
     // MPC Video Renderer's HDR settings for an HDR display (user-approved, ManageMpcVr = 1, the default): its local tone
     // mapping on, type Spline (7), HdrDisplayNits = the display peak (the user's Display peak, else DXGI); one tone mapping,
-    // only above the display's peak. The values found first are kept in HKCU\Software\PushMPC\MpcVrBackup (the
-    // installer's uninstall restores them). MPC-VR reads them when it starts: they apply from the next playback.
+    // only above the display's peak. The values found first are kept in HKCU\Software\PushMPC\MpcVrBackup (uninstall puts
+    // back the tone mapping on/off and type, never HdrDisplayNits). MPC-VR reads them at start: next playback.
     void ConfigureMpcVr()
     {
         HKEY pk = nullptr; DWORD manage = 1, sz = sizeof(manage), type = 0;

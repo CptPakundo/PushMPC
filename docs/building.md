@@ -264,8 +264,8 @@ Other script actions: `status [-Verify]`, `update -ReleaseManifest release.json`
 ## What Setup changes in each player
 
 - **MPC-HC:** "PushMPC Filter" in External Filters (Prefer). MPC Video Renderer's HDR options (local tone mapping on,
-  type Spline, display nits = the display's peak), with the previous values kept in `MpcVrBackup` and restored on
-  uninstall; `ManageMpcVr` = 0 (DWORD) under `HKCU\Software\PushMPC` stops PushMPC from managing them. SVP's VapourSynth
+  type Spline, display nits = the peak of the display it plays on), with the previous values kept in `MpcVrBackup`;
+  uninstall restores the tone mapping on/off and type, and leaves the display nits as the active HDR profile set them; `ManageMpcVr` = 0 (DWORD) under `HKCU\Software\PushMPC` stops PushMPC from managing them. SVP's VapourSynth
   filter is disabled while PushMPC is installed (its interpolation would stack) and enabled again on uninstall.
 - **MPC-BE:** `HKCU\Software\MPC-BE\ExternalFilters\NNN` "PushMPC Filter" (Prefer, NV12 and P010 inputs), and MPC Video
   Decoder's `HwDecoder` = 2 (D3D11 copy-back; D3D11 native leaves no room for a filter) under
