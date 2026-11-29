@@ -450,6 +450,7 @@ typedef struct PushCoreSubmitTiming {
                                                     self-tested on the first DLSS-G open, unlock TuringDlssg); PUSHCORE_CAP_DLSSG says
                                                     whether it is usable on this card */
 #define PUSHCORE_FEATURE_HUD_LOCK (1u << 27) /* PushCoreSettings.hudLock (0 / 1 / 2 Auto), PushCoreStats.hudLock* */
+#define PUSHCORE_FEATURE_DRAIN (1u << 28)    /* pushcore_drain: a reload that drops nothing (the queued frames and outputs out first) */
 #define PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO 512u /* PushCoreSettings.subtitleHold = 2: held only while burned-in text is found */
 #define PUSHCORE_FEATURE_XEFG (1u << 20)    /* fgBackend = PUSHCORE_FG_XEFG, PUSHCORE_CAP_XEFG, PUSHCORE_SELFTEST_XEFG */
 #define PUSHCORE_FEATURE_VPL_FI (1u << 21)  /* fgBackend = PUSHCORE_FG_VPL, PUSHCORE_CAP_VPL_FI, PUSHCORE_SELFTEST_VPL_FI */
@@ -598,6 +599,15 @@ PUSHCORE_API int pushcore_setSettings(PushCore* core, const PushCoreSettings* se
 PUSHCORE_API int pushcore_importChainSession(const wchar_t* dataDir, PushCoreSettings* out, char* errorBuffer, uint32_t errorBufferSize);
 /* Drops everything queued (seek/flush). All leases must be returned first (else PUSHCORE_BUSY). */
 PUSHCORE_API int pushcore_flush(PushCore* core);
+/* PUSHCORE_FEATURE_DRAIN (an additive export: GetProcAddress "pushcore_drain"; not in PushCoreApi). A reload drops what
+   pushcore still holds: the queued source frames (the held-frame route's look-ahead, the flash test's two frames) and
+   the outputs not handed out yet. on = 1 before a reload: the queued frames go to the graph now, as they are; no new
+   source frame is taken (canSubmit 0, submit PUSHCORE_BUSY) until the reload, a flush, a close or on = 0. Returns
+   PUSHCORE_OK once nothing is left to hand out (PushCoreStats.pendingFrames 0: the reload then drops nothing),
+   PUSHCORE_BUSY while outputs are still to come (poll and present them, then call again). on = 0: the drain ends
+   without a reload (source frames are taken again); PUSHCORE_OK. */
+PUSHCORE_API int pushcore_drain(PushCore* core, uint32_t on);
+typedef int (*PushCoreDrainFn)(PushCore* core, uint32_t on);
 PUSHCORE_API int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info);
 PUSHCORE_API int pushcore_stats(PushCore* core, PushCoreStats* stats);
 /* Drains collected GPU timestamp samples (oldest first). */

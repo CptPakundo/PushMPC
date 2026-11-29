@@ -63,7 +63,8 @@ private:
 
 // A content re-decide (d3d11_backend.cpp Submit) reloads pushcore, and a reload drops what pushcore still holds (the
 // held-frame route's look-ahead). With source frames inside (submitted, their own output not out yet) it waits: no new
-// submit, so pushcore's no-ingest flush (250 ms, PushCoreGpu.cpp poll) sends them on while the filter takes the outputs.
+// submit, and pushcore sends them on while the filter takes the outputs: at once with pushcore_drain (PUSHCORE_FEATURE_DRAIN,
+// round 5; it also refuses submits until the reload), else after its no-ingest flush (250 ms, PushCoreGpu.cpp poll).
 // The bound keeps a core that never empties from blocking the re-decide (and stays well inside vf_pushmpc's wait_ms
 // busy limit, 10 s by default): then it applies with what is left inside dropped, as before.
 enum class Redecide { Apply, Wait, ApplyLosing };

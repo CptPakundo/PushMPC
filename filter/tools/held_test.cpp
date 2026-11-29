@@ -1066,8 +1066,30 @@ static void TestLiveTransients()
     }
 }
 
+// Round 5: the drain before a reload (HeldFrames.h DrainGate, pushcore_drain). A model core: frames queued, the graph takes
+// one per poll, the host polls; the drain holds submits from its start until the reload / flush / drain 0 (also after Done)
+static void TestDrainGate()
+{
+    DrainGate g;
+    Check(!g.HoldsSubmits() && g.Step(5) == DrainGate::Answer::Off, "drain: off by default (submits taken, no answer)");
+    g.Start();
+    uint64_t pending = 7; int busy = 0; bool submitted = false;
+    for (int pass = 0; pass < 20 && g.Step(pending) != DrainGate::Answer::Done; ++pass) {
+        ++busy;
+        if (!g.HoldsSubmits()) submitted = true;   // a host would submit here
+        if (pending) --pending;                    // one output polled and presented per pass
+    }
+    Check(busy == 7 && pending == 0 && !submitted, "drain: Busy while 7 frames come out, no submit taken meanwhile, then Done (" + std::to_string(busy) + " passes)");
+    Check(g.Step(0) == DrainGate::Answer::Done && g.HoldsSubmits(), "drain: after Done it still holds submits (one between the answer and the reload would be dropped)");
+    g.End();
+    Check(!g.HoldsSubmits() && g.Step(0) == DrainGate::Answer::Off, "drain: the reload / flush / drain 0 ends it (submits taken again)");
+    DrainGate h; h.Start();
+    Check(h.Step(0) == DrainGate::Answer::Done, "drain: nothing inside = Done at once (the reload drops nothing)");
+}
+
 int main()
 {
+    TestDrainGate();
     TestRules();
     TestRouteGate();
     TestPlanReady();

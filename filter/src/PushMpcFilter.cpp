@@ -657,6 +657,7 @@ static PushCorePrewarmReleaseFn g_prewarmReleaseFn = nullptr;   // pushcore_prew
 using PushCoreDebugPhaseFn = int (*)(PushCore*, char*, uint32_t);   // pushcore_debugPhase (F-T1 diagnostics; optional export)
 static PushCoreDebugPhaseFn g_phaseFn = nullptr;
 static PushCorePrewarm2Fn g_prewarm2Fn = nullptr;   // pushcore_prewarm2 (with the NGX core)
+static PushCoreDrainFn g_drainFn = nullptr;         // pushcore_drain (PUSHCORE_FEATURE_DRAIN: a reload that drops nothing; absent in older cores)
 static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
 {
     std::lock_guard<std::mutex> lk(g_libLock);
@@ -682,6 +683,7 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     g_prewarmReleaseFn = reinterpret_cast<PushCorePrewarmReleaseFn>(GetProcAddress(h, "pushcore_prewarmRelease"));
     g_prewarm2Fn = reinterpret_cast<PushCorePrewarm2Fn>(GetProcAddress(h, "pushcore_prewarm2"));
     g_phaseFn = reinterpret_cast<PushCoreDebugPhaseFn>(GetProcAddress(h, "pushcore_debugPhase"));
+    if (g_coreFeatures & PUSHCORE_FEATURE_DRAIN) g_drainFn = reinterpret_cast<PushCoreDrainFn>(GetProcAddress(h, "pushcore_drain"));
     Log(std::format("loaded {} (ABI {}, core {}, PushFPS {}), runtime root {}", Narrow(rt.corePath), api->abiVersionFn(), Narrow(rt.coreVersion), Narrow(rt.pushfpsVersion), Narrow(rt.root)));
     return api;
 }
@@ -2706,6 +2708,13 @@ private:
     }
     void AdmissionTick();
     void DoReload(bool forced);
+    bool TryApplyLive(int64_t t0);
+    // the drain before a rebuild (copier thread; DrainBeforeReload, pm::reload::DrainVerdict)
+    bool DrainBeforeReload();
+    int64_t m_drainQpc = 0;                       // when this drain started (0 = none)
+    REFERENCE_TIME m_drainLastPts = INT64_MIN;    // the last source frame given to pushcore when it started
+    uint64_t m_drainFrom = 0;                     // pushcore's pending frames then
+    std::atomic<bool> m_liveApplied = false;      // the live path took the change: no reload follows
     // F-T1 follow-up: a reload abandoned after 20 s that later succeeds is adopted (AdoptLate, on the copier) while this
     // file still plays on the source frames; given up at Stop, close and a lost device
     // m_late and m_lateGen belong to the copier (and to whoever runs after the copier was joined)
@@ -4378,6 +4387,9 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             if (can) break;
             WaitForSingleObject(m_hLease, 5);
         }
+        // a rebuild started while this frame waited (round 5: with the drain before a rebuild this frame always waits
+        // through it): it is shown as a source frame below, not lost
+        const bool toSource = m_reloading;
         int submitErr = PUSHCORE_OK;
         std::string submitErrText;
         if (!m_reloading) {
@@ -4447,7 +4459,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             if (submitErr == PUSHCORE_DEVICE_LOST) DeviceLost(1, submitErrText);
             else if (submitErr == PUSHCORE_ERROR) { m_faulted = true; Fallback(L"pushcore error: " + Widen(submitErrText)); }
         }
-        return S_OK;
+        if (!toSource) return S_OK;
     }
     // warm-up, reload, fallback: the source frame at the source rate (converted, or copied in the source format)
     OutFmt f;
@@ -4501,26 +4513,30 @@ void CPushMpcFilter::CopierLoop()
         if (m_flushing) {
             const uint32_t gen = m_flushGen;
             DrainCore(false);
+            m_drainQpc = 0;   // a seek ends a drain (pushcore_flush ends pushcore's side): the reload drains afresh
             m_copierAck = gen;
             WaitForSingleObject(m_hWake, 1);
             continue;
         }
         if (m_late && m_mode == Mode::PassD3D && !m_stopReq) AdoptLate();
-        if (m_mode != Mode::Active || m_faulted) { WaitForSingleObject(m_hSubmit, 5); continue; }
-        if (!m_quickPhase && m_settingsPending.exchange(false)) {
+        if (m_mode != Mode::Active || m_faulted) { m_drainQpc = 0; WaitForSingleObject(m_hSubmit, 5); continue; }
+        // a rebuild drains first (DrainBeforeReload): while pushcore's frames still come out the copier polls and
+        // delivers them below, Receive waits (pushcore takes no new source frame), then the reload drops nothing
+        const bool reloadAsked = !m_quickPhase && (m_settingsPending || m_reloadWanted || g_reloadSerial != m_reloadSeen);
+        if (reloadAsked && !DrainBeforeReload()) { /* frames still inside pushcore: polled below */ }
+        else if (!m_quickPhase && m_settingsPending.exchange(false)) {
             PushCoreSettings ps;
             { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
             { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core) m_api->setSettings(m_core, &ps); }
-            DoReload(false);
+            if (!m_liveApplied.exchange(false)) DoReload(true);   // the live path was tried by DrainBeforeReload
             m_waitOutQpc = 0;
             { std::lock_guard<std::mutex> lk(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
             continue;
         }
-        if (!m_quickPhase && (m_reloadWanted || g_reloadSerial != m_reloadSeen)) {
-            const bool forced = g_reloadSerial != m_reloadSeen;
+        else if (!m_quickPhase && (m_reloadWanted || g_reloadSerial != m_reloadSeen)) {
             m_reloadSeen = g_reloadSerial.load();
             m_reloadWanted = false;
-            DoReload(forced);
+            if (!m_liveApplied.exchange(false)) DoReload(true);   // forced: no live path; else DrainBeforeReload tried it
             m_waitOutQpc = 0;
             continue;
         }
@@ -5947,31 +5963,70 @@ void CPushMpcFilter::AdoptLate()
     Log(std::format("settings reload: the late reload ({:.0f} ms) is taken over: {}; output {}x{} x{}", ms, oi.description, oi.width, oi.height, oi.multiplier));
     SetStatus(L"active: " + Widen(oi.description) + std::format(L" (settings reloaded {}x, late)", m_reloads));
 }
+// Copier thread: PushFPS's live path (pushcore_applySettings: no rebuild, nothing dropped); true = applied
+bool CPushMpcFilter::TryApplyLive(int64_t t0)
+{
+    int lr = PUSHCORE_NEEDS_REBUILD;
+    { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core); }
+    if (lr != PUSHCORE_OK) return false;
+    ++m_reloads;
+    Log(std::format("settings applied live in {:.1f} ms, no rebuild", QpcMs(Qpc() - t0)));
+    SetStatus(L"active: " + Widen(m_oi.description) + std::format(L" (settings applied {}x)", m_reloads));
+    return true;
+}
+// Copier thread, before a rebuild (round 5): pushcore's queued source frames and its outputs go out through the old graph
+// and on to the renderer first (pushcore_drain; Receive waits: pushcore takes no new source frame meanwhile). One step per
+// copier pass (pm::reload::DrainVerdict): true = the reload may start (nothing inside; or what is left is late anyway;
+// or a core without the drain), false = keep polling. The live path is tried first (it drops nothing and needs no drain):
+// m_liveApplied then says the change is in and no reload follows.
+bool CPushMpcFilter::DrainBeforeReload()
+{
+    const bool first = m_drainQpc == 0;
+    if (first) {
+        m_drainQpc = Qpc(); m_liveApplied = false;
+        if (m_settingsPending) {   // Auto's new settings: what the live path and the reload use
+            PushCoreSettings ps;
+            { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
+            { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core) m_api->setSettings(m_core, &ps); }
+        }
+        if (g_reloadSerial == m_reloadSeen && TryApplyLive(m_drainQpc)) { m_liveApplied = true; m_drainQpc = 0; return true; }
+    }
+    int r = PUSHCORE_ERROR;
+    std::string drainErr;
+    {
+        std::lock_guard<std::mutex> lk(m_coreLock);
+        if (!m_core || !g_drainFn) { m_drainQpc = 0; return true; }
+        r = g_drainFn(m_core, 1);
+        if (r != PUSHCORE_OK && r != PUSHCORE_BUSY) { const char* e = m_api->lastError(m_core); drainErr = e ? e : ""; }
+        if (first) {
+            PushCoreStats st = { sizeof(st) };
+            m_drainFrom = m_api->stats(m_core, &st) == PUSHCORE_OK ? st.pendingFrames : 0;
+            m_drainLastPts = m_lastSubmitPts;
+        }
+    }
+    REFERENCE_TIME now = 0;
+    const bool clock = StreamNow(now);
+    const pm::reload::DrainStep v = pm::reload::DrainVerdict(g_drainFn != nullptr, r, clock, now, m_drainLastPts, m_atpf);
+    const double ms = QpcMs(Qpc() - m_drainQpc);
+    if (v == pm::reload::DrainStep::Wait) {
+        if (first) Log(std::format("settings reload: the {} frame(s) inside pushcore go out first (no new source frame until the rebuild)", m_drainFrom));
+        return false;
+    }
+    if (v == pm::reload::DrainStep::ReloadLate) Log(std::format("settings reload: after {:.0f} ms the stream clock passed the last source frame given to pushcore (pts {:.3f} s): what is still inside would be late, the reload drops it", ms, m_drainLastPts / 1e7));
+    else if (v == pm::reload::DrainStep::ReloadNoDrain && r != PUSHCORE_OK) Log(std::format("settings reload: pushcore_drain -> {} {}: the reload drops what is inside", r, drainErr));
+    else if (!first) Log(std::format("settings reload: the {} frame(s) inside pushcore came out first ({:.0f} ms)", m_drainFrom, ms));
+    m_drainQpc = 0;
+    return true;
+}
 void CPushMpcFilter::DoReload(bool forced)
 {
     const int64_t t0 = Qpc();
-    if (!forced) {
-        int lr = PUSHCORE_NEEDS_REBUILD;
-        { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core); }
-        if (lr == PUSHCORE_OK) {
-            ++m_reloads;
-            Log(std::format("settings applied live in {:.1f} ms, no rebuild", QpcMs(Qpc() - t0)));
-            SetStatus(L"active: " + Widen(m_oi.description) + std::format(L" (settings applied {}x)", m_reloads));
-            return;
-        }
-    }
+    if (!forced && TryApplyLive(t0)) return;
     m_reloading = true;
     WakeAll();
-    // pushcore frames still queued are later than the source frames shown during the rebuild: drop them
-    {
-        std::deque<ReadyItem> keep, drop;
-        {
-            std::lock_guard<std::mutex> lk(m_readyLock);
-            for (auto& it : m_ready) (it.kind == 0 || it.kind == 1 ? drop : keep).push_back(it);
-            m_ready.swap(keep);
-        }
-        for (auto& it : drop) if (it.sample) it.sample->Release();
-    }
+    // The frames already copied for the renderer stay (round 5: they were dropped here, and with them every pushcore
+    // output, 10-18 source frames at each Auto reload of the 9bf476f retest): they come before the source frames shown
+    // during the rebuild, and the deliverer drops any that are late by its own rule. DrainBeforeReload sent pushcore's.
     // F-T1: the idle quick graph is taken out here and closed BEFORE the reload, on the reload's thread (DrainCore would
     // close it on another thread at the same moment: in 4 of 5 rebuilds neither that close nor the reload returned)
     PushCore* retired = nullptr;

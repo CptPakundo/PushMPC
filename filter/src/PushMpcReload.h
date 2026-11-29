@@ -21,6 +21,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -39,6 +40,28 @@ namespace pm::reload {
 
 using Clock = std::chrono::steady_clock;
 inline double MsSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+
+// The drain before a settings reload (round 5; pushcore_drain, PUSHCORE_FEATURE_DRAIN). The 9bf476f retest lost 10-18
+// source frames at every Auto reload (F2 16, F3 18 with a 771 ms freeze, F4 10): the copier dropped the filter's own ready
+// frames and every pushcore output, and pushcore dropped its queue. Now the copier drains first: pushcore sends its queue
+// through the old graph, Receive waits (canSubmit 0), the copier keeps delivering, then the reload. One step per copier
+// pass, from pushcore_drain's answer and the stream clock:
+//   Reload      nothing is left inside: the reload drops nothing;
+//   Wait        outputs still to come: poll and deliver, then ask again;
+//   ReloadLate  the stream clock passed the last source frame given to pushcore by a frame: whatever is left would be
+//               late anyway (the deliverer drops late frames), so the reload goes ahead and drops it (as before);
+//   ReloadNoDrain  a core without the drain, or an error from it: the reload as before.
+// No fixed time limit: a paused stream (no clock) waits for the GPU; a GPU that stops giving frames is the no-output
+// guard's case (it falls back).
+enum class DrainStep { Reload, Wait, ReloadLate, ReloadNoDrain };
+inline DrainStep DrainVerdict(bool haveDrain, int drainResult, bool clockRunning, int64_t now100ns, int64_t lastSubmitPts100ns, int64_t frame100ns)
+{
+    if (!haveDrain) return DrainStep::ReloadNoDrain;
+    if (drainResult == PUSHCORE_OK) return DrainStep::Reload;
+    if (drainResult != PUSHCORE_BUSY) return DrainStep::ReloadNoDrain;
+    if (clockRunning && lastSubmitPts100ns != INT64_MIN && now100ns > lastSubmitPts100ns + std::max<int64_t>(frame100ns, 0)) return DrainStep::ReloadLate;
+    return DrainStep::Wait;
+}
 
 // Process-wide count of pushcore work running on threads of its own (closes, reloads). A reload waits until no close
 // runs; a close on the player's thread is made synchronously only when nothing runs (else pushcore's graph lock could

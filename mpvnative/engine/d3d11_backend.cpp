@@ -101,6 +101,7 @@ struct Warm {
     PushCore* retired = nullptr;     // the quick graph after its last frame: closed at the next seek or close
     bool fullOpened = false;         // a full graph opened in this process (its NGX core may still be warm: no quick start)
     uint32_t features = 0;           // pushcore_features() of the loaded core
+    PushCoreDrainFn drain = nullptr; // pushcore_drain (PUSHCORE_FEATURE_DRAIN): the frames inside out first, no new submit
     ULONGLONG quickTick = 0;
 };
 Warm& W() { static Warm* w = new Warm(); return *w; }   // never destroyed: the core may outlive every instance
@@ -143,6 +144,7 @@ bool LoadCore(const Options& o, std::wstring& coreDir, std::string& why)
     pm::PushFlowCeiling() = feat && (feat() & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;   // PushFlow above 4x (flow once) the same
     w.caps = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
     if (auto feat = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features"))) w.features = feat();
+    if (w.features & PUSHCORE_FEATURE_DRAIN) w.drain = reinterpret_cast<PushCoreDrainFn>(GetProcAddress(h, "pushcore_drain"));
     return true;
 }
 
@@ -372,12 +374,21 @@ public:
                 const ULONGLONG now = GetTickCount64();
                 if (inside && !m_cdDrainTick) { m_cdDrainTick = now; m_cdDrainFrom = inside; }
                 const pmeng_core::Redecide g = pmeng_core::RedecideGate(inside, m_cdDrainTick ? now - m_cdDrainTick : 0, pmeng_core::kRedecideDrainMs);
-                if (g == pmeng_core::Redecide::Wait) return PMENG_BUSY;   // w.lock is released; the decoder lock was not taken
+                if (g == pmeng_core::Redecide::Wait) {
+                    // round 5: pushcore sends its queue now (pushcore_drain; it takes no submit until the reload, the
+                    // reopen's close or drain 0) instead of after its 250 ms no-ingest flush; the bound stays as backstop
+                    if (w.drain && w.core) { Lock(); (void)w.drain(w.core, 1); Unlock(); }
+                    return PMENG_BUSY;   // w.lock is released; the decoder lock was not taken
+                }
                 if (m_cdDrainTick)
                     Log(g == pmeng_core::Redecide::Apply ? std::format("d3d11: content change: the {} source frame(s) inside pushcore came out first ({} ms without a new submit)", m_cdDrainFrom, now - m_cdDrainTick)
                                                          : std::format("d3d11: content change: {} of {} source frame(s) still inside pushcore after {} ms: applied anyway (they are dropped)", inside, m_cdDrainFrom, now - m_cdDrainTick));
                 m_cdDrainTick = 0;
-            } else m_cdDrainTick = 0;   // the class went back while waiting: a later re-decide waits afresh
+            } else {
+                // the class went back while waiting: a later re-decide waits afresh, and pushcore takes source frames again
+                if (m_cdDrainTick && w.drain && w.core) { Lock(); (void)w.drain(w.core, 0); Unlock(); }
+                m_cdDrainTick = 0;
+            }
             m_cdPending = false;
             if (change) {
                 const PushCoreSettings old = m_ps; const pm::Choice oldC = m_choice;

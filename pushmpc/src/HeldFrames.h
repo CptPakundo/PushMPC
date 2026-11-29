@@ -1059,6 +1059,25 @@ inline bool PastDeadline(double nowStreamMs, double graphCostMs, bool anySent, d
     const double target = anySent ? lastSentPtsMs : headPtsMs;
     return nowStreamMs + std::max(0.0, graphCostMs) >= target;
 }
+// The drain before a reload (pushcore_drain, PUSHCORE_FEATURE_DRAIN; round 5). A reload drops what pushcore still holds:
+// the queue's source frames (the held-frame route's look-ahead, up to a dozen; the flash test's two) and the outputs not
+// handed out yet; measured at the 9bf476f retest: 10-18 source frames never shown at every Auto reload in MPC-HC, 6 at
+// mpv's content re-decide. A host that wants nothing lost drains first: the queued frames go to the graph as they are
+// (the pump's final), no new source frame is taken while the drain is on (canSubmit 0, submit BUSY), and the answer is
+// Done once nothing is left to hand out. It stays on after that (a submit between the answer and the reload would be
+// dropped again) until the reload, a flush, a close, or pushcore_drain(core, 0) when the host goes on without a reload.
+class DrainGate {
+public:
+    enum class Answer { Done, Busy, Off };
+    void Start() { m_on = true; }
+    void End() { m_on = false; }
+    bool On() const { return m_on; }
+    bool HoldsSubmits() const { return m_on; }
+    // pending: source frames still queued + outputs not handed out yet (PushCoreStats.pendingFrames)
+    Answer Step(uint64_t pending) const { return !m_on ? Answer::Off : pending == 0 ? Answer::Done : Answer::Busy; }
+private:
+    bool m_on = false;
+};
 inline bool PlanReady(uint64_t seq, bool final, bool cascade, const PlanView& v)
 {
     if (v.repairedAhead) return true;

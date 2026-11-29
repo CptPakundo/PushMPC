@@ -143,10 +143,45 @@ static bool WaitIdle(double ms)
 }
 static void Reset() { ResetEvent(g_release); g_overlap = 0; }
 
+// Round 5: the copier's drain before a rebuild (PushMpcReload.h DrainVerdict), as CopierLoop runs it: one step per pass,
+// the frames inside coming out one per pass, the stream clock moving one 1/240 s step per pass (23.976 fps source)
+static void TestDrainVerdict()
+{
+    using DS = rl::DrainStep;
+    const int64_t frame = 417083;   // 100 ns
+    struct Sim { int passes = 0; uint64_t leftAtReload = 0; DS end = DS::Wait; };
+    // inside: frames inside pushcore; perPass: frames out per pass; clockRuns: the stream clock moves; lead: how far the last
+    // submitted source frame is ahead of the clock at the drain's start (pushcore's look-ahead); drainResultErr: drain errors
+    auto run = [&](uint64_t inside, uint64_t perPass, bool clockRuns, int64_t lead, bool haveDrain = true, int drainResultErr = 0) {
+        Sim s; int64_t now = 100 * frame; const int64_t last = now + lead;
+        for (; s.passes < 2000; ++s.passes) {
+            const int r = drainResultErr ? drainResultErr : inside == 0 ? PUSHCORE_OK : PUSHCORE_BUSY;
+            s.end = rl::DrainVerdict(haveDrain, r, clockRuns, now, last, frame);
+            if (s.end != DS::Wait) break;
+            inside -= std::min(inside, perPass);
+            if (clockRuns) now += 41667;   // 1/240 s
+        }
+        s.leftAtReload = inside;
+        return s;
+    };
+    const Sim a = run(18, 2, true, 18 * frame);   // F3: 18 inside, 750 ms of look-ahead, the GPU keeps up
+    Check(a.end == DS::Reload && a.leftAtReload == 0, "drain: 18 frames inside come out before the clock reaches them, then the reload drops nothing");
+    const Sim b = run(18, 0, true, 3 * frame);    // the GPU gives nothing: the clock passes the last submitted frame
+    Check(b.end == DS::ReloadLate && b.leftAtReload == 18 && b.passes > 0, "drain: the stream clock passes the last submitted frame: the reload goes ahead (what is left is late)");
+    const Sim c = run(5, 1, false, 0);            // paused: no clock, the GPU finishes
+    Check(c.end == DS::Reload && c.leftAtReload == 0 && c.passes == 5, "drain: paused (no clock) waits for the GPU, no time limit");
+    const Sim d = run(5, 1, true, 5 * frame, false);
+    Check(d.end == DS::ReloadNoDrain && d.passes == 0, "drain: a core without pushcore_drain reloads at once (as before)");
+    const Sim e = run(5, 1, true, 5 * frame, true, PUSHCORE_ERROR);
+    Check(e.end == DS::ReloadNoDrain && e.passes == 0, "drain: an error from pushcore_drain reloads at once (as before)");
+    Check(rl::DrainVerdict(true, PUSHCORE_BUSY, true, 10 * frame, INT64_MIN, frame) == DS::Wait, "drain: nothing submitted yet (no last pts): no late verdict");
+}
+
 int main()
 {
     g_release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     { char b[8] = {}; g_coarse = GetEnvironmentVariableA("PUSHMPC_TEST_COARSE_TIMER", b, sizeof(b)) > 0 && b[0] == '1'; }
+    TestDrainVerdict();
 
     {   // 1. a fast reload: the same instance back in the slot, quickly, as before
         Reset();

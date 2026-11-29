@@ -2311,8 +2311,40 @@ struct PushCore {
     // Re-timing: a source frame is taken while pushcore's own queue (frames waiting for their test result, for the next
     // distinct frame, or for the graph) has room and the ingress slot is not one of them; the graph is fed from the
     // queue (pumpHeld). Without it: the graph's own slot rule, as before.
+    // ---- the drain before a reload (pushcore_drain; HeldFrames.h DrainGate) ----
+    pushmpc::held::DrainGate drainGate;
+    Clock::time_point drainStart{};
+    uint64_t drainFrom = 0;
+    // what a reload would drop: the outputs not handed out yet (PushCoreStats.pendingFrames)
+    uint64_t pendingOut() const {
+        uint64_t pending = 0;
+        for (const auto& b : batches) pending += b.out.batch.count - b.next;
+        if (xefg) pending += xefg->pending();   // G10: what XeFG still owes (presented by its own thread)
+        return pending + queuedFrames();        // + the source frames pushcore still holds for re-timing
+    }
+    int drain(bool on) {
+        using A = pushmpc::held::DrainGate::Answer;
+        if (!graph) return fail("not open");
+        if (!on) {
+            if (drainGate.On()) veyra::log::info("pushcore", std::format("drain: ended without a reload after {:.0f} ms (source frames are taken again)", msSince(drainStart)));
+            drainGate.End();
+            return PUSHCORE_OK;
+        }
+        if (!drainGate.On()) {
+            drainGate.Start(); drainStart = Clock::now(); drainFrom = pendingOut();
+            veyra::log::info("pushcore", std::format("drain: {} source frame(s) queued and {} output(s) to hand out go out first; no new source frame until the reload",
+                queuedFrames(), drainFrom - std::min<uint64_t>(drainFrom, queuedFrames())));
+        }
+        // the queued frames go to the graph as they are (the graph takes them as its slots free; the polls go on with it)
+        if (queuedFrames()) { const int r = pumpHeld(true); if (r != PUSHCORE_OK) return r; }
+        const A a = drainGate.Step(pendingOut());
+        if (a == A::Done && drainFrom) { veyra::log::info("pushcore", std::format("drain: done in {:.0f} ms ({} frame(s) out)", msSince(drainStart), drainFrom)); drainFrom = 0; }
+        return a == A::Busy ? PUSHCORE_BUSY : PUSHCORE_OK;
+    }
+
     bool canSubmit() {
         if (!graph) return false;
+        if (drainGate.HoldsSubmits()) return false;   // draining before a reload: nothing new goes in
         if (pumpError != PUSHCORE_OK) return true;   // submit reports it
         if (!queueOn()) {
             if (queuedFrames() && (pumpError = pumpHeld(true)) != PUSHCORE_OK) return true;   // the queue switched off: the queue first
@@ -3775,7 +3807,7 @@ struct PushCore {
         // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
         // (HeldFrames.h PastDeadline, with the caller's clock), or no source frame for 250 ms (end of stream, pause)
         if (queuedFrames()) {
-            const bool fin = !queueOn() || pumpFinal() || msSince(lastIngest) > 250.0;
+            const bool fin = !queueOn() || drainGate.On() || pumpFinal() || msSince(lastIngest) > 250.0;   // draining: nothing new will come
             if (pumpHeld(fin) != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -3853,6 +3885,7 @@ struct PushCore {
     }
 
     int flush() {
+        drainGate.End();     // a seek ends a drain: the reload it was for drops nothing of the new position
         clearHeldQueues();   // source frames from before the seek
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML && PUSHMPC_HAVE_EXTERNAL_SR
         if (animeSr) animeSr->reset();   // AnimeSR's carry starts again after a seek
@@ -3962,6 +3995,10 @@ struct PushCore {
 
     int reload() {
         if (!leases.empty()) return PUSHCORE_BUSY;
+        // a host that drained first (pushcore_drain) has nothing inside any more; without it the rest is dropped, as before
+        if (const uint64_t left = pendingOut(); left)
+            veyra::log::info("pushcore", std::format("reload: {} frame(s) still inside are dropped ({} source frame(s) queued){}", left, queuedFrames(), drainGate.On() ? " (the drain was cut short)" : ""));
+        drainGate.End();     // warm-up submits, then the caller's
         const auto t = Clock::now();
         int r = PUSHCORE_ERROR;
         {
@@ -4293,7 +4330,7 @@ constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's
 #else
 constexpr uint32_t kHudLockFeature = 0;
 #endif
-uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | pushmpc::selftest::features(); }
+uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | pushmpc::selftest::features(); }
 
 PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* stream, ID3D11Device* device,
                         char* errorBuffer, uint32_t errorBufferSize) {
@@ -4392,6 +4429,7 @@ int pushcore_presented(PushCore* core, uint64_t lease, ID3D11DeviceContext* c) {
 int pushcore_reload(PushCore* core) { PUSHCORE_GUARD(core, core->reload()); }
 int pushcore_applySettings(PushCore* core) { PUSHCORE_GUARD(core, core->applySettingsLive()); }
 int pushcore_flush(PushCore* core) { PUSHCORE_GUARD(core, core->flush()); }
+int pushcore_drain(PushCore* core, uint32_t on) { PUSHCORE_GUARD(core, core->drain(on != 0)); }
 int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (!core) return PUSHCORE_ERROR;
     if (settings && !copySettings(settings, core->settings)) return core->fail("settings version mismatch");
@@ -4423,11 +4461,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.debandActive = core->debandWanted() && core->deband.ready() && core->debandLogged > 0 ? 1u : 0u;
     core->st.debandMs = core->st.debandActive ? core->deband.medianMs() : -1.0;
     core->st.leasesOut = core->leases.size();
-    uint64_t pending = 0;
-    for (const auto& b : core->batches) pending += b.out.batch.count - b.next;
-    if (core->xefg) pending += core->xefg->pending();   // G10: what XeFG still owes (presented by its own thread)
-    pending += core->queuedFrames();   // source frames pushcore still holds for re-timing
-    core->st.pendingFrames = pending;
+    core->st.pendingFrames = core->pendingOut();   // batches not handed out, XeFG's, the source frames pushcore holds for re-timing
     core->st.heldActive = core->heldDetecting() ? 1u : 0u;   // the test runs (the route itself may wait for held drawings)
     core->st.heldTested = uint32_t(core->heldRatio.Size());
     core->st.heldRatioPermille = uint32_t(core->heldRatio.Ratio() * 1000.0 + 0.5);
