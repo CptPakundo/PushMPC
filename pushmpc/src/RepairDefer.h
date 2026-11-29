@@ -1,14 +1,16 @@
 // pushcore: the source repair's lay-in without a GPU wait on the host's D3D11 context (round 7).
 //
-// Measured on the a38e0ce window (run 20261130-003008, mpcfix F2 anime2s / F3 mixed at 10x): the full graph's logged
-// lay-ins were followed within 60 ms by a renderer Deliver longer than two output intervals 10 of 44 times on each clip
-// (23 %), against 10 % (F2) and 7 % (F3) of random 61 ms windows in the same stretch, and 7 of the 11 (F2) and 7 of the
-// 8 (F3) stalls there came within 60 ms after a lay-in; while the D3D12 queue kept up (F2 8.5-10.6 s) the lay-ins left
-// every Deliver at 0.1-0.5 ms. repairWith queued ID3D11DeviceContext4::Wait(D3D12 fence, the span work's value) on the
-// D3D11 immediate context the host shares with pushcore; that value comes after every frame generation group already on
-// the graph's queue, so when the queue ran behind, every D3D11 command the host queued after it waited for those groups
-// too: the mechanism round 6b removed from the hold compose (harness -Step mpchold: the old wait 16.8 ms, deferred
-// 0.2 / 1.0 ms). Inferred for the lay-in from the timing; harness -Step mpcrepair measures it A-B-A.
+// Measured on the a38e0ce window (run 20261130-003008, mpcfix F2 anime2s / F3 mixed at 10x), per pushcore instance (split
+// at its "armed at" line): on the full graph 7 of 40 (F2) and 6 of 40 (F3) logged lay-ins were followed within 60 ms by
+// a renderer Deliver longer than two output intervals, against 9 % and 5 % of random 61 ms windows over the same
+// stretch, and 4 of its 5 (F2) and 2 of 2 (F3) such stalls came within 60 ms after a lay-in; while the D3D12 queue kept
+// up (F2 8.5-10.6 s) the lay-ins left every Deliver at 0.1-0.5 ms. On the quick graph (3840x2160 input) 26 of 35 (F2)
+// against 51 % random, and 7 of 9 (F3) against 72 %: stalls there have other causes too. The association is modest;
+// what makes it the hold compose's mechanism is the code: repairWith queued ID3D11DeviceContext4::Wait(D3D12 fence,
+// value12) on the D3D11 immediate context the host shares with pushcore, and value12 comes after every frame generation
+// group already on the graph's queue, so when the queue ran behind, every D3D11 command the host queued after it waited
+// for those groups too: what round 6b removed from the hold compose (harness -Step mpchold: the old wait 16.8 ms,
+// deferred 0.2 / 1.0 ms). Harness -Step mpcrepair measures it for the lay-in A-B-A.
 //
 // Deferred: the span work still goes on the D3D12 queue when the frame is due; its lay-in (the D3D11 pass that writes the
 // repaired parts into the frame's ingress slot) is issued only once the CPU sees, without waiting, that the D3D12 fence

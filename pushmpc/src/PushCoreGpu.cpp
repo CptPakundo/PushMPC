@@ -2723,11 +2723,15 @@ struct PushCore {
     // detector's half-full ring). The device is the host's, multithread-protected (the filter sets SetMultithreadProtected):
     // a Map that waits for the GPU holds the device's lock for the whole wait, so every D3D11 call of the host's other
     // threads (the renderer's Deliver on the host's samples among them) waits too. Measured on the a38e0ce window (run
-    // 20261130-002837, -Step mpcqt): the quick graph with the flash test's queue (QT1 / QT3) reached its presentation
-    // deadline 15 / 16 times (each one a pump whose reads wait) and had about 40 Deliver calls of 8.4-16.8 ms in its 4 s;
-    // QT2, the same quick graph whose detector never waits, had none in its first second and the full graph (1 deadline)
-    // none; the lock is the inferred link. So the wait is a CPU wait on fence11 (signalled after the frame's compares)
-    // outside every D3D11 call, then the Map, which no longer waits: the same numbers in the same order. Test-only switch
+    // 20261130-002837, -Step mpcqt), start + quick graph window: with the flash test's queue on the quick graph (QT1 /
+    // QT3) it reached its presentation deadline 15 / 16 times (each one a pump whose reads wait) and 37 / 45 Deliver calls
+    // took over two output intervals (up to 16.8 / 24.8 ms); QT2, the same quick graph whose detector never waits, 3; the
+    // healthy older builds 3 (AT1, Animation Off) and 0 (AT4). The lock is the inferred link. (The share of generated
+    // frames dropped late does not follow the stalls alone: QT2 lost 56 of its 64 in one burst with the filter's ready
+    // queue empty while the full graph's VFG was being made.) So the wait is a CPU wait on fence11 (signalled after the
+    // frame's compares) outside every D3D11 call, then the Map, which no longer waits: the same numbers in the same order.
+    // The submit thread still waits that long (under the host's own lock round pushcore, so its output polls wait too):
+    // only the device lock is taken out of it. Test-only switch
     // for the A/B (harness -Step mpcread): PUSHMPC_READ_FENCE=0 or HKCU\Software\PushMPC\Test ReadFence 0 (the Map
     // waits, as before); ships on.
     int readFenceCached = -1;
