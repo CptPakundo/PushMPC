@@ -85,4 +85,5 @@ Built on PushFPS 4.5.9 and Veyra 2.2.1.
 - In mpv through VapourSynth, very high multipliers at 4K can be limited by copying frames; PushMPC's own mpv and the
   built-in Linux route are faster.
 - Mac support is a preview (install with Homebrew).
+- Steady logos is Auto on a Mac and with NVIDIA cards on Linux too, but hasn't been tried on that hardware yet.
 - In mpv older than 0.39, the first few frames of each video play without PushMPC.

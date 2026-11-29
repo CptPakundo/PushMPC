@@ -52,6 +52,7 @@ Windows may say "Windows protected your PC" because Setup isn't code-signed yet.
 - Capture mode (for players PushMPC can't plug into) is a preview. It is a little behind the sound and can't show
   copy-protected video.
 - Mac support is a preview.
+- Steady logos is Auto on a Mac and with NVIDIA cards on Linux too, but hasn't been tried on that hardware yet.
 - In mpv older than 0.39, the first few frames of each video play without PushMPC.
 - When saving a video with mpv (`mpv --o=...`), mpv ignores your `mpv.conf`: add `--include=<path to your mpv.conf>`
   to the command to use PushMPC.
