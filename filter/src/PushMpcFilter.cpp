@@ -378,6 +378,9 @@ struct Config {
     bool quickStart = true;     // QuickStart 0: no quick-start graph while the full one opens (fast start)
     bool quickVsr = true;       // QuickVsr 0: the quick graph upscales with NVIDIA Image Scaling, not the driver's RTX VSR (D3D11)
     bool paceWarmup = true;     // PaceWarmup 0: the source frames shown during the open are taken as fast as the decoder sends them
+    // QuickTransients 0: TEST ONLY (the start-up A/B, harness -Step mpcqt): the quick graph opens without the live flash /
+    // impact hold (PUSHCORE_HOLD_LIVE_TRANSIENTS), the full graph keeps it. Ships on: the protection holds on every video.
+    bool quickTransients = true;
 };
 static bool EnvStr(const wchar_t* name, std::wstring& out)
 {
@@ -427,6 +430,7 @@ static Config ReadConfig()
     ReadB(k, L"QuickStart", c.quickStart);
     ReadB(k, L"QuickVsr", c.quickVsr);
     ReadB(k, L"PaceWarmup", c.paceWarmup);
+    ReadB(k, L"QuickTransients", c.quickTransients);
     ReadS(k, L"RuntimeRoot", c.runtimeRoot);
     ReadS(k, L"CoreFolder", c.coreFolder);
     ReadS(k, L"PushFpsFolder", c.folder);
@@ -3735,6 +3739,10 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
     // the quick graph: Image Scaling for RTX VSR, no Neural Rendering, and the cut guard without NVIDIA's optical flow (its
     // session costs ~85 ms at the open; the guard's pair test still runs); everything else as the full graph
     if (quick) { psQuick.srMethod = PUSHCORE_SR_METHOD_NIS; psQuick.nr = 0; if (psQuick.cutGuard & 2) psQuick.cutGuard &= ~2; }
+    if (quick && !m_cfg.quickTransients && (psQuick.holdFlags & PUSHCORE_HOLD_LIVE_TRANSIENTS)) {
+        psQuick.holdFlags &= ~PUSHCORE_HOLD_LIVE_TRANSIENTS;
+        Log("quick start: TEST ONLY (debug QuickTransients 0): the quick graph opens without the live flash / impact hold; the full graph keeps it");
+    }
     if (!legacy) Log(quick ? std::string("quick start: a quick graph (") + (m_cfg.quickVsr && (g_coreFeatures & PUSHCORE_FEATURE_QUICK_VSR) ? "the driver's RTX VSR through D3D11 if it answers, else NVIDIA Image Scaling" : "NVIDIA Image Scaling")
                                + " instead of NGX RTX VSR, the same frame generation) opens first; the full graph follows and takes over"
                            : "quick start: not used (" + quickWhy + ")");
