@@ -7,14 +7,14 @@
 // ~10-20 ms Deliver call into the renderer, after which every Deliver took one refresh and every generated frame
 // counted as late (Deliver returned more than half an output interval after its time): 30 of 51 in that window, and
 // the same in the next ones (every frame handed over in time, none dropped: the renderer one refresh behind, which
-// lasts until a frame is dropped; at 15 s further stalls dropped three and ended it). The pair held whole is a
-// deliberate pass (the flash shown as drawn), not a group that missed the GPU budget, and fewer generated frames do not
-// end that state. So, while the measured cost (the full groups plus the route's work) fits the budget, the window with
-// a whole-pair hold, the window after it (the stall's own drops) and the windows after those whose late frames were
-// all handed over in time (none dropped: the renderer still one refresh behind since the hold) are not evidence for a
-// step down; their late frames are counted apart (Auto's delivery check takes them out too). A window with a drop, a
-// clean window, or a measured cost that does not fit ends it; masked holds (objects held on the armed route, often on
-// every few pairs) never start it.
+// lasts until a frame is dropped; at 15 s further stalls dropped three and ended it). The stall itself is fixed where it
+// starts (round 6b: pushcore's hold compose no longer queues a GPU wait on the host's D3D11 context, HoldDefer.h).
+// What stays here is bounded: while the measured cost (the full groups plus the route's work) fits the budget, the window
+// with a whole-pair hold and the window after it are not evidence for a step down (a deliberate pass, the flash shown
+// as drawn, is no group over the GPU budget); their late frames are counted apart (Auto's delivery check takes them out
+// too; the filter's own stats lines and frame log still count every one). Nothing past those two windows is excused:
+// a stall that lasts is a real fault, and the admission sees it. Masked holds (objects held on the armed route, often
+// on every few pairs) never start it.
 #pragma once
 #include <cstdint>
 
@@ -49,29 +49,24 @@ inline bool AdmissionBad(const AdmWin* hist, int n, int level, bool probing)
 class HoldExcuse {
 public:
     // One admission window. wholeHolds: PushCoreStats.holdFlashes now (pairs held whole, cumulative for the running
-    // graph; < 0 = not reported). costFits: the measured full groups (with the route's work) fit the budget. late /
-    // dropped: this window's late generated frames and, of them, those dropped (not handed over in time). true = this
-    // window's late frames do not count for the admission.
-    bool Window(int64_t wholeHolds, bool costFits, uint64_t late, uint64_t dropped)
+    // graph; < 0 = not reported). costFits: the measured full groups (with the route's work) fit the budget. true = this
+    // window's late frames do not count for the admission: a whole-pair hold in it, or in the window before.
+    bool Window(int64_t wholeHolds, bool costFits)
     {
         bool held = false;
         if (wholeHolds >= 0) {
             if (m_seen >= 0 && wholeHolds > m_seen) held = true;
             m_seen = wholeHolds;   // a smaller value: a new graph (its count starts again), the new baseline
         }
-        bool excused = false;
-        if (held) { excused = true; m_after = true; m_behind = true; }
-        else if (m_after) { excused = true; m_after = false; }                      // the stall's own drops
-        else if (m_behind && late > 0 && dropped == 0) excused = true;               // still one refresh behind
-        else m_behind = false;                                                       // a drop or a clean window ends it
-        if (!costFits) { m_after = false; m_behind = false; return false; }          // over the budget: counts as before
+        const bool excused = costFits && (held || m_after);
+        m_after = held;   // the window after the hold, at most; never further
         return excused;
     }
-    void Reset() { m_seen = -1; m_after = m_behind = false; }
+    void Reset() { m_seen = -1; m_after = false; }
 
 private:
     int64_t m_seen = -1;
-    bool m_after = false, m_behind = false;
+    bool m_after = false;
 };
 
 }  // namespace pm

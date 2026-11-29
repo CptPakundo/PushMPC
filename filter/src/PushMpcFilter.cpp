@@ -4925,7 +4925,7 @@ void CPushMpcFilter::AdmissionTick()
     const bool fullFits = predictedFull > 0 && predictedFull <= budget;
     // round 6 (F5): after a pair held whole, while the measured cost fits (PushMpcAdmission.h HoldExcuse)
     const int64_t wholeHolds = statsOk && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && st.structSize >= offsetof(PushCoreStats, hudLockState) ? int64_t(st.holdFlashes) : -1;
-    const bool holdExcused = m_holdExcuse.Window(wholeHolds, fullFits, late, dropped);
+    const bool holdExcused = m_holdExcuse.Window(wholeHolds, fullFits);
     if (flushed) {
         m_admHistN = 0; m_admGood = 0;
         // Round 2 (F9): a faster playback rate shortens the interval at once; full groups measured clearly over the new
@@ -5181,7 +5181,7 @@ void CPushMpcFilter::LogChoice(const char* why, const pm::Choice& c)
     Log(std::format("Auto ({}): frame generation {} [stopped at: {}]; sharpen {}; clean up {}; SDR to HDR {}; deband {}; animation {}; output {}x{}; predicted {:.1f} ms{} of {:.1f} ms budget; "
         "HDR to SDR {} (connected: {}); display {} {:.3f} Hz HDR {} VRR {} ({}) {}; GPU {} ({}, prior factor {:.1f})",
         why, Narrow(c.smootherNote), Narrow(c.stoppedAt), Narrow(c.sharperNote), Narrow(c.cleanNote), Narrow(c.hdrNote), Narrow(c.debandNote), Narrow(c.animNote), c.outW, c.outH, c.predictedMs,
-        c.routeMs > 0 ? std::format(" (with the armed held-frame route's measured {:.1f} ms)", c.routeMs) : std::string(), c.budgetMs,
+        c.routeMs > 0 ? std::format(" (the armed held-frame route measures {:.1f} ms more: logged, not in the choice)", c.routeMs) : std::string(), c.budgetMs,
         c.toneMapNote.empty() ? "-" : Narrow(c.toneMapNote), !InputHdr() ? "-" : m_coreToneMap ? "PushMPC" : "the renderer",
         Narrow(m_display.name), m_display.refreshHz, m_display.hdr ? "on" : "off", m_display.vrr ? "on" : "off", Narrow(m_display.vrrHow), m_display.fullscreen ? "fullscreen" : "windowed",
         Narrow(m_gpu.name), Narrow(pm::FamilyName(m_gpu.family)), m_costs.card));
