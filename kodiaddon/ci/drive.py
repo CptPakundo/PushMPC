@@ -44,20 +44,29 @@ def ms(t):
 case, secs = sys.argv[1], float(sys.argv[2])
 if case == "enable":
     # first start: enable the add-on the supported way (an add-on copied in by hand is registered disabled)
-    deadline = time.time() + 150
+    # polled until Kodi answers, up to <seconds> (run_cases.py --first; at least 150 s), then until Kodi reports the
+    # add-on enabled (up to 30 s)
+    t0 = time.time()
+    deadline = t0 + max(150.0, secs)
     while time.time() < deadline:
         try:
             r = rpc("Addons.SetAddonEnabled", {"addonid": "inputstream.pushmpc", "enabled": True})
             if r is not None:
+                print(f"DRIVE JSON-RPC answered after {time.time() - t0:.1f} s")
                 print("DRIVE enable", json.dumps(r))
-                time.sleep(2)
-                print("DRIVE details", json.dumps(rpc("Addons.GetAddonDetails", {"addonid": "inputstream.pushmpc", "properties": ["enabled", "version"]})))
+                t1 = time.time()
+                while True:
+                    det = rpc("Addons.GetAddonDetails", {"addonid": "inputstream.pushmpc", "properties": ["enabled", "version"]})
+                    if ((det or {}).get("result") or {}).get("addon", {}).get("enabled") or time.time() - t1 > 30:
+                        break
+                    time.sleep(1)
+                print("DRIVE details", json.dumps(det))
                 break
         except OSError:
             pass
         time.sleep(2)
     else:
-        print("DRIVE: JSON-RPC never answered")
+        print(f"DRIVE: JSON-RPC never answered ({time.time() - t0:.0f} s)")
     try:
         rpc("Application.Quit")
     except OSError:

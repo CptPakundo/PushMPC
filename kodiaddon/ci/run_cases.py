@@ -28,6 +28,10 @@ ap.add_argument("--threads", type=int, default=0, help="the CPU engine's threads
 ap.add_argument("--before", default="", help="command run before every Kodi start, after the settings are written")
 ap.add_argument("--after", default="", help="command run after every Kodi run (after --kill)")
 ap.add_argument("--player-clips", default="", help="the clips folder as Kodi sees it (default: --clips)")
+ap.add_argument("--require-enabled", action="store_true", help="one first start (JSON-RPC enable polled up to --first s); stop unless "
+                "Kodi answered and its add-on database row reads enabled=1")
+ap.add_argument("--diag", default="", help="command run on a harness failure (no answer, no playback, a failed case) with a label and, "
+                "for a failed case, its log: prints the diagnostics into the job log")
 ap.add_argument("--baseline-case", default="", help="Kodi alone (a case of the list, 'disabled'): played first and again last; the render check of the "
                 "other cases is judged against the slower of the two (a host that slows down while the cases run)")
 ap.add_argument("--settle-baseline", action="store_true", help="start Kodi once without a file on the baseline case's settings before the "
@@ -147,20 +151,50 @@ def launch(args, seconds, drive_case=None, drive_out=None, stdout_path=None):
         subprocess.run(a.after, shell=True, check=False)
     time.sleep(2)
 
+def diag(label, log=None):
+    """--diag: print what explains a harness failure (Kodi's log tail, the device's logcat) into the job log"""
+    if a.diag:
+        subprocess.run(a.diag + " " + shlex.quote(label) + (" " + shlex.quote(log) if log else ""), shell=True, check=False)
+
+def addon_row():
+    dbs = sorted(glob.glob(os.path.join(ud, "Database", "Addons*.db")))
+    if not dbs:
+        return dbs, None
+    con = sqlite3.connect(dbs[-1])
+    try:
+        return dbs, con.execute("SELECT addonID, enabled FROM installed WHERE addonID='inputstream.pushmpc'").fetchone()
+    except sqlite3.Error as e:
+        print("add-on database:", e, flush=True)
+        return dbs, None
+    finally:
+        con.close()
+
 # first start: Kodi registers the add-on (disabled, as for any add-on copied in by hand); enable it in the database
-# a slow first start (Wayland, a cold Flatpak) may end before Kodi wrote its add-on database: start again then
-for attempt in range(3):
+# a slow first start (Wayland, a cold Flatpak) may end before Kodi wrote its add-on database: start again then.
+# --require-enabled (Android): one start whose JSON-RPC enable is polled up to --first seconds; without the answer and
+# the database row at enabled=1 the run stops here with the diagnostics (no cases on a Kodi that never got going)
+for attempt in range(1 if a.require_enabled else 3):
     launch([], a.first, "enable", os.path.join(a.out, f"first-start-{attempt}.txt"))
     print(open(os.path.join(a.out, f"first-start-{attempt}.txt"), encoding="utf-8", errors="replace").read(), flush=True)
-    dbs = sorted(glob.glob(os.path.join(ud, "Database", "Addons*.db")))
+    dbs, row = addon_row()
     # Kodi's JSON-RPC answered the enable (drive.py prints DRIVE lines); without an answer Kodi may not have got as far as
     # its add-ons (kodi-android 21 job 140985967868: no DRIVE line, the add-on left disabled, nothing played): start again
     answered = "DRIVE enable" in open(os.path.join(a.out, f"first-start-{attempt}.txt"), encoding="utf-8", errors="replace").read()
-    if dbs and answered:
+    if dbs and answered and (row and row[1] == 1 or not a.require_enabled):
         break
     if dbs:
         print(f"first start {attempt + 1}: Kodi's JSON-RPC did not answer the enable: starting again", flush=True)
 print("databases:", dbs, flush=True)
+if a.require_enabled:
+    print("installed row:", row, flush=True)
+    if not (dbs and answered and row and row[1] == 1):
+        why = ("Kodi's JSON-RPC did not answer the enable" if not answered else
+               "no add-on database" if not dbs else f"the add-on's database row is {row}, not enabled=1")
+        print(f"::error title=Kodi first start::{why} (first start, {a.first:.0f} s cap): no case is run", flush=True)
+        diag("first start: " + why)
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(f"**harness:** first start failed: {why}; no case was run\n\n")
+        sys.exit(1)
 if dbs:
     con = sqlite3.connect(dbs[-1])
     cur = con.cursor()
@@ -210,7 +244,12 @@ for name, clip, settings, k, decode, size, drive_case in CASES:
             break
         print(f"{name}: Kodi wrote no log (start {attempt + 1}); its output:", flush=True)
         print(open(os.path.join(a.out, f"{name}.stdout.txt"), encoding="utf-8", errors="replace").read()[-3000:], flush=True)
+        diag(f"{name}: Kodi wrote no log (start {attempt + 1})")
         time.sleep(5)
+    if a.diag:   # the start's readiness lines (android-kodi.sh: when Kodi's process was up and gone)
+        print(f"{name}:", " | ".join(open(os.path.join(a.out, f"{name}.stdout.txt"), encoding="utf-8", errors="replace").read().split("\n")[-4:]).strip(" |"), flush=True)
+        if drive_case != "browse" and "DRIVE: playing" not in open(drive_out, encoding="utf-8", errors="replace").read():
+            diag(f"{name}: no playback (JSON-RPC showed no active player)")
     if noalloc and a.alloc_on:
         subprocess.run(a.alloc_on, shell=True, check=False)
     log = find_log()
@@ -258,5 +297,7 @@ if "hdr10_kodi" in failed:
     failed = [f for f in failed if f not in ("hdr10_kodi", "hdr10_x2")]
     with open(summary, "a", encoding="utf-8") as f:
         f.write("Note: Kodi itself cannot play the HDR10 clip on this runner (hdr10_kodi failed), so hdr10_x2 is not judged here.\n\n")
+for name in failed if a.diag else []:   # the failed cases' own Kodi logs, filtered, into the job log
+    diag(f"{name} failed", os.path.join(a.out, f"{name}.log"))
 print("failed cases:", failed or "none")
 sys.exit(1 if failed else 0)
