@@ -809,6 +809,7 @@ struct PushCore {
         uint32_t slot = 0; uint64_t seq = 0; int64_t pts = 0; uint32_t flags = 0; uint64_t copyValue = 0;
         bool compared = false, haveTiming = false;
         bool compared2 = false;            // also tested against the frame two before (held2: the live inserted-frame test)
+        pushmpc::held::TransientRead tread;   // the route not armed: the first compare's result, kept while the second is not in (HeldFrames.h)
         PushCoreSubmitTiming timing{};
     };
     pushmpc::HeldDetector held2;           // s against s - 2 (whole-frame numbers only)
@@ -879,14 +880,15 @@ struct PushCore {
     // the caller's stream clock (PushCoreSubmitTiming.streamNow100ns), extrapolated: the deadline rule (HeldFrames.h PastDeadline)
     bool haveClock = false; double clockStreamMs = 0; Clock::time_point clockWall{};
     bool anySent = false; double lastSentPtsMs = 0;              // the newest source frame given to the graph
-    bool pastDeadline() {
+    // aheadMs: the same rule that much earlier (the flash test's reads: one source interval before the release)
+    bool pastDeadline(double aheadMs = 0.0) {
         if (!haveClock || !queuedFrames()) return false;
         double head = std::numeric_limits<double>::max();
         for (const auto& p : pendingIn) head = std::min(head, double(p.pts) / 1e4);
         for (const auto& kv : waiting) head = std::min(head, double(kv.second.pts) / 1e4);
         const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
         const double cost = costFull.pct(0.95);
-        return pushmpc::held::PastDeadline(now, cost > 0 ? cost : 0.0, anySent, lastSentPtsMs, head);
+        return pushmpc::held::PastDeadline(now, (cost > 0 ? cost : 0.0) + std::max(0.0, aheadMs), anySent, lastSentPtsMs, head);
     }
     uint64_t deadlineFlushes = 0; bool inDeadline = false;
     // a pump's final: the frames waiting for look-ahead go as they are once their deadline is reached
@@ -2856,13 +2858,27 @@ struct PushCore {
         std::vector<Action> acts;
         while (!pendingIn.empty()) {
             Pending& p = pendingIn.front();
-            DiffStats d;
-            bool isHeld = false;
-            if (p.compared) {
+            DiffStats d, d2;
+            bool isHeld = false, have2 = false;
+            // the route not armed (the flash test only): both reads without a CPU wait unless one is due (HeldFrames.h
+            // TransientReadMustWait); the same numbers in the same order, so the hold decision is unchanged
+            const bool lazy = transientOnly();
+            if (lazy) {
+                const bool wait = TransientReadMustWait(final, !final && pastDeadline(sourceIntervalMs()), pendingIn.size(), pushmpc::HeldDetector::kResults);
+                auto r1 = [&](DiffStats& x, bool w) { return held.read(imm.Get(), p.seq, x, w); };
+                auto r2 = [&](DiffStats& x, bool w) { return held2.read(imm.Get(), p.seq, x, w); };
+                if (!ReadTransientPair(p.tread, p.compared, p.compared2, wait, r1, r2, d, d2, have2)) break;
+                if (p.compared) {
+                    isHeld = IsHeld(d, !spanVfgOk);
+                    heldRatio.Push(isHeld);
+                    if (isHeld) ++st.heldFrames;
+                }
+            } else if (p.compared) {
                 const bool wait = final || pendingIn.size() >= 2;
                 CellGrid grid;
                 const bool wantGrid = (spanVfgOk || holdOn) && retimingOn();
-                if (!held.read(imm.Get(), p.seq, d, wait, wantGrid ? &grid : nullptr)) { if (!wait) break; d = {}; }
+                if (p.tread.have1) d = p.tread.d1;   // read while the route was not armed (it armed since): kept, no grid (as a discontinuity)
+                else if (!held.read(imm.Get(), p.seq, d, wait, wantGrid ? &grid : nullptr)) { if (!wait) break; d = {}; }
                 // where the source repair runs, a partly changed frame stays with the graph (its held parts are repaired);
                 // where it does not, small changes (a mouth, a blink) count as held, so the body's drawing waits as a whole
                 isHeld = IsHeld(d, !spanVfgOk);
@@ -2874,8 +2890,8 @@ struct PushCore {
                 // the whole-frame numbers of the live transient test (kept in both modes: a switch keeps its history)
                 FrameStat f;
                 if (p.compared && d.valid) { f.valid = true; f.mean = float(d.meanLuma()); f.diff = float(d.meanCodes()); f.share = d.share8(); }
-                DiffStats d2;
-                if (f.valid && p.compared2 && held2.read(imm.Get(), p.seq, d2, true) && d2.valid) f.skip = float(d2.meanCodes());
+                if (lazy) { if (f.valid && have2 && d2.valid) f.skip = float(d2.meanCodes()); }
+                else if (f.valid && p.compared2 && held2.read(imm.Get(), p.seq, d2, true) && d2.valid) f.skip = float(d2.meanCodes());
                 transientPush(p.seq, f);
             }
             routeFeed(p.compared && d.valid, p.compared && IsHeld(d), p.seq, p.pts);   // may disarm: the rest goes as it is

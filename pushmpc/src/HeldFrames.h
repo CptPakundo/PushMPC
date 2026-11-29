@@ -1059,6 +1059,49 @@ inline bool PastDeadline(double nowStreamMs, double graphCostMs, bool anySent, d
     const double target = anySent ? lastSentPtsMs : headPtsMs;
     return nowStreamMs + std::max(0.0, graphCostMs) >= target;
 }
+// Round 6 (c): the flash test's reads while the route is not armed (the quick graph, and every stream until held drawings
+// are found). pushcore reads a queued frame's test results on the host's submit thread, and a read that waits for the GPU
+// holds that thread (and the host's lock round pushcore, so its output polls) while the GPU is busy, e.g. with the full
+// graph being built at start-up. So a result is read without a wait, and the frame stays at the head of the queue until
+// it is in; a read waits only when it has to:
+//  - final: the pump releases the waiting frames as they are (the deadline, the idle rule, the route switching): the
+//    frame would otherwise go without its numbers;
+//  - nearDeadline: the deadline rule one source interval ahead (the result has to be in by the time the deadline would
+//    release the frames, which it does with the numbers read so far);
+//  - more than half of the detector's result ring unread (a later run would overwrite an unread result; detectorRead's rule).
+// The numbers, and the order they reach the transient test in, are those of a read that always waits, so the hold
+// decision is unchanged (held_test TestTransientReads); only when the CPU waits for them changes.
+inline bool TransientReadMustWait(bool final, bool nearDeadline, size_t unread, size_t ringSize)
+{
+    return final || nearDeadline || unread > ringSize / 2;
+}
+// One queued frame's two compares (s against s - 1, then s against s - 2), read in order. A result is consumed when it is
+// read, so the first one is kept here while the second is not in yet (a retry must not lose it).
+struct TransientRead {
+    bool have1 = false;
+    DiffStats d1;
+};
+// read1 / read2: bool(DiffStats& out, bool wait), true = answered (HeldDetector::read). Returns false when a result is not
+// in yet and !wait (ask again later), true when the frame's numbers are complete: d (the first compare; invalid when not
+// compared or not answered after a wait), d2 / have2 (the second, read only for a valid first compare, as the transient
+// test uses it).
+template <class R1, class R2>
+inline bool ReadTransientPair(TransientRead& st, bool compared, bool compared2, bool wait, R1&& read1, R2&& read2, DiffStats& d, DiffStats& d2, bool& have2)
+{
+    if (compared && !st.have1) {
+        DiffStats x;
+        if (!read1(x, wait)) { if (!wait) return false; x = {}; }
+        st.have1 = true; st.d1 = x;
+    }
+    d = compared ? st.d1 : DiffStats{};
+    have2 = false; d2 = {};
+    if (compared && d.valid && compared2) {
+        DiffStats y;
+        if (read2(y, wait)) { have2 = true; d2 = y; }
+        else if (!wait) return false;
+    }
+    return true;
+}
 // The drain before a reload (pushcore_drain, PUSHCORE_FEATURE_DRAIN; round 5). A reload drops what pushcore still holds:
 // the queue's source frames (the held-frame route's look-ahead, up to a dozen; the flash test's two) and the outputs not
 // handed out yet; measured at the 9bf476f retest: 10-18 source frames never shown at every Auto reload in MPC-HC, 6 at

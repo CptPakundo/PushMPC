@@ -1087,9 +1087,113 @@ static void TestDrainGate()
     Check(h.Step(0) == DrainGate::Answer::Done, "drain: nothing inside = Done at once (the reload drops nothing)");
 }
 
+// Round 6 (c): the flash test's reads without a CPU wait (HeldFrames.h TransientReadMustWait, ReadTransientPair) while the
+// route is not armed. A model detector: frame s's two results become ready at random ticks (the GPU busy at random, e.g.
+// the full graph being built); the lazy pump tries the head frame each tick and waits only when TransientReadMustWait says
+// so (here: the ring rule, and a random deadline). The whole-frame numbers reaching the transient test, their order and
+// the hold plans must be those of the pump that waits on every read.
+static void TestTransientReads()
+{
+    const int N = 60;
+    std::vector<float> mean(N);
+    for (int i = 0; i < N; ++i) mean[i] = 100.f + 0.5f * std::sin(0.7f * float(i));
+    mean[12] = 220.f; mean[30] = mean[31] = 215.f;   // a one-frame and a two-frame flash
+    auto stats = [](float m, float diff, double share) {   // DiffStats the GPU pass would return for these numbers (1000 cells)
+        DiffStats d; d.cells = 1000; d.sumMean = uint64_t(std::llround(double(m) * 16.0 * 1000.0)); d.sumQ = uint64_t(std::llround(double(diff) * 16.0 * 1000.0));
+        d.over[2] = uint32_t(std::llround(share * 1000.0)); d.valid = true; return d;
+    };
+    std::vector<DiffStats> r1(N), r2(N);
+    std::vector<bool> cmp(N), cmp2(N);
+    for (int i = 0; i < N; ++i) {
+        cmp[i] = i >= 1; cmp2[i] = i >= 2;
+        if (i >= 1) { const float step = std::fabs(mean[i] - mean[i - 1]); r1[i] = stats(mean[i], 4.f + step, step >= 8.f ? 1.0 : 0.15); }
+        if (i >= 2) r2[i] = stats(mean[i], 6.f + std::fabs(mean[i] - mean[i - 2]), 0.2);
+    }
+    cmp[20] = false;   // a discontinuity: no compare
+    // the pump's FrameStat from what was read (PushCoreGpu.cpp pumpHeld)
+    auto frameStat = [](bool compared, const DiffStats& d, bool have2, const DiffStats& d2) {
+        FrameStat f;
+        if (compared && d.valid) { f.valid = true; f.mean = float(d.meanLuma()); f.diff = float(d.meanCodes()); f.share = d.share8(); }
+        if (f.valid && have2 && d2.valid) f.skip = float(d2.meanCodes());
+        return f;
+    };
+    auto plans = [&](const std::vector<FrameStat>& st) {   // the hold decision from the numbers, as pushcore makes it
+        std::vector<int> held;
+        std::map<uint64_t, TransientMarks> marks;
+        for (int s = 1; s + 2 < int(st.size()); ++s) { FrameStat w[4] = { st[s - 1], st[s], st[s + 1], st[s + 2] }; marks[uint64_t(s)] = DetectTransientLite(w); }
+        auto mk = [&](int q) { auto it = marks.find(uint64_t(q)); return it == marks.end() ? TransientMarks{} : it->second; };
+        for (int s = 2; s + 2 < int(st.size()); ++s) { HoldPlan p; if (TransientHold(AnimMode::Full, kHoldTransients | kHoldLiveTransients, false, mk(s - 2), mk(s - 1), mk(s), p) && p.whole) held.push_back(s); }
+        return held;
+    };
+    // reference: every read waits
+    std::vector<FrameStat> ref;
+    for (int i = 0; i < N; ++i) {
+        TransientRead tr; DiffStats d, d2; bool have2 = false;
+        auto a = [&](DiffStats& x, bool) { x = r1[i]; return true; };
+        auto b = [&](DiffStats& x, bool) { x = r2[i]; return true; };
+        ReadTransientPair(tr, cmp[i], cmp2[i], true, a, b, d, d2, have2);
+        ref.push_back(frameStat(cmp[i], d, have2, d2));
+    }
+    const std::vector<int> refHeld = plans(ref);
+    bool same = true, lost = false, orderOk = true; int waits = 0, worstQueue = 0;
+    for (uint32_t seed = 1; seed <= 40; ++seed) {
+        std::mt19937 rng(seed);
+        std::vector<int> ready1(N), ready2(N);
+        int ingest = 0;
+        for (int i = 0; i < N; ++i) {   // frame i ingested at tick i; its results ready 0-6 ticks later, the second never before the first
+            ready1[i] = i + int(rng() % 7); ready2[i] = ready1[i] + int(rng() % 3);
+        }
+        std::deque<int> q; std::vector<TransientRead> tr(N); std::vector<FrameStat> got; std::vector<int> order;
+        std::vector<int> reads1(N, 0);
+        for (int tick = 0; tick < 4 * N && (int)got.size() < N; ++tick) {
+            if (ingest < N && q.size() < size_t(kTransientLookahead) + 3) q.push_back(ingest++);   // the transient queue's cap
+            worstQueue = std::max(worstQueue, int(q.size()));
+            const bool nearDeadline = (rng() % 11) == 0;
+            while (!q.empty()) {
+                const int f = q.front();
+                const bool wait = TransientReadMustWait(false, nearDeadline, q.size(), 8);
+                auto a = [&](DiffStats& x, bool w) { if (!w && tick < ready1[f]) return false; ++reads1[f]; x = r1[f]; return true; };
+                auto b = [&](DiffStats& x, bool w) { if (!w && tick < ready2[f]) return false; x = r2[f]; return true; };
+                DiffStats d, d2; bool have2 = false;
+                if (!ReadTransientPair(tr[f], cmp[f], cmp2[f], wait, a, b, d, d2, have2)) break;
+                if (wait) ++waits;
+                got.push_back(frameStat(cmp[f], d, have2, d2)); order.push_back(f); q.pop_front();
+            }
+        }
+        for (int i = 0; i < N; ++i) if (reads1[i] != (cmp[i] ? 1 : 0)) lost = true;   // each first result consumed exactly once
+        if ((int)got.size() != N) { same = false; continue; }
+        for (int i = 0; i < N; ++i) {
+            if (order[i] != i) orderOk = false;
+            const FrameStat& x = got[i]; const FrameStat& y = ref[i];
+            auto eq = [](float u, float v) { return (std::isnan(u) && std::isnan(v)) || u == v; };
+            if (x.valid != y.valid || !eq(x.mean, y.mean) || !eq(x.diff, y.diff) || x.share != y.share || !eq(x.skip, y.skip)) same = false;
+        }
+        if (plans(got) != refHeld) same = false;
+    }
+    std::string list; for (int s : refHeld) list += std::to_string(s) + " ";
+    Check(!refHeld.empty(), "transient reads: the reference holds the flash pairs (" + list + ")");
+    Check(same && orderOk && !lost, "transient reads: 40 random GPU timings, reads without a wait: the same numbers in the same order, the same held pairs as reads that always wait");
+    Check(worstQueue <= kTransientLookahead + 3, "transient reads: the queue stays within its cap (" + std::to_string(worstQueue) + ")");
+    Check(waits > 0, "transient reads: a read waits when it must (the ring rule or the deadline; " + std::to_string(waits) + " times)");
+    // the first result is kept while the second is not in: no second read of it, no loss
+    {
+        TransientRead tr; DiffStats d, d2; bool have2 = false; int n1 = 0; bool second = false;
+        auto a = [&](DiffStats& x, bool) { ++n1; x = r1[12]; return true; };
+        auto b = [&](DiffStats& x, bool w) { if (!w && !second) return false; x = r2[12]; return true; };
+        const bool first = ReadTransientPair(tr, true, true, false, a, b, d, d2, have2);
+        second = true;
+        const bool then = ReadTransientPair(tr, true, true, false, a, b, d, d2, have2);
+        Check(!first && then && n1 == 1 && have2 && d.sumMean == r1[12].sumMean && d2.sumQ == r2[12].sumQ,
+              "transient reads: the first compare's result is kept while the second is not in (read once, never lost)");
+    }
+    Check(TransientReadMustWait(true, false, 0, 8) && TransientReadMustWait(false, true, 0, 8) && TransientReadMustWait(false, false, 5, 8) && !TransientReadMustWait(false, false, 4, 8),
+          "transient reads: a read waits at the release (final), one interval before the deadline, or with more than half the result ring unread");
+}
+
 int main()
 {
     TestDrainGate();
+    TestTransientReads();
     TestRules();
     TestRouteGate();
     TestPlanReady();
