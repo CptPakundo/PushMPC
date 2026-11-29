@@ -5073,8 +5073,10 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     p.subtitleHold = (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD) && p.multiplier > 1
         ? pm::SubtitleHoldValue(s, (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) != 0, pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off) : 0;
     p.hudLock = (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) && p.multiplier > 1 ? pm::HudLockValue(s, true) : 0;   // "Steady logos"
-    // held-frame re-timing (animation drawn on twos / threes): with frame generation, unless Animation is Off. pushcore
-    // re-times only where it finds held frames, so it is on for every video (live action has none and is unchanged).
+    // held-frame re-timing (animation drawn on twos / threes): with frame generation, unless Animation is Off. Auto (1):
+    // pushcore runs only its held-frame test until it finds held drawings (HeldFrames.h RouteGate); until then, and
+    // again once they stop, frames go to frame generation as with Animation Off: live action is not queued, planned or
+    // repaired (it was, and a planner wait there cut 216 fps to 13-16 on an RTX 5090). On (2): from the first frame.
     p.heldFrames = (g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) && p.multiplier > 1 && s.enable && s.animation != pm::kOff ? (s.animation == pm::kAuto ? 1 : 2) : 0;
     // round 5: the animation mode and the holds (pushcore makes hold plans only with heldFrames)
     if ((g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && p.heldFrames) { p.animationMode = c.animMode; p.holdFlags = c.holdFlags; }

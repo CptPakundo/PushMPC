@@ -160,8 +160,11 @@ typedef struct PushCoreSettings {
        (animation drawn on twos or threes) is not given to frame generation; the frames generated between the two
        distinct frames around it are spread over the whole held span, so the motion no longer moves in one step and
        holds in the next. Runs of more than three held frames (a still) are shown as they are. The outputs keep the
-       source timestamps; pushcore takes up to 9 source frames ahead to wait for the next distinct one. 2 = the same, and
-       the per-region source repair runs without waiting for held drawings to be found (Animation On). Default 0. */
+       source timestamps; pushcore takes up to 12 source frames ahead to wait for the next distinct one. With 1 (Auto) all
+       of it (the queue, the planner, the hold compose, the source repair) waits until held drawings are found: until then,
+       and again once they stop, only the held-frame test runs and frames go to frame generation as with 0
+       (PushCoreStats.repairActive / the log's "held-frame route" lines tell). 2 = from the first frame, and the
+       per-region source repair runs without waiting for held drawings to be found (Animation On). Default 0. */
     int32_t heldFrames;
     /* Appended (PUSHCORE_FEATURE_ANIME_SR): the anime upscaler that srMethod PUSHCORE_SR_METHOD_PMML runs
        (PUSHCORE_ANIME_SR_*; default ArtCNN C4F16 for a smaller struct). */

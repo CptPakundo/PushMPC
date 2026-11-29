@@ -968,4 +968,82 @@ private:
     size_t m_n = 0;
 };
 
+// ---- the held-frame route's arming (Animation Auto: PushCoreSettings.heldFrames 1) ----
+// The route (the re-timing queue and its lookahead, the planner, the hold compose, the source repair) adds latency and
+// work to every frame, so in Auto it runs only once held drawings are found: until then frames go to the graph as with
+// Animation Off and only the held-frame test (PushCoreHeld.h, one small GPU pass and 32 bytes read back) runs.
+// The measurement is the Retimer's own span rule on the strict whole-frame test (IsHeld): a run of 1..kLookahead held
+// frames closed by a distinct frame is held drawings (twos, threes, fours); a longer run is a still (a pause, a held shot)
+// and is not counted at all, as the Retimer shows it as it is. The share of such frames over the last frames goes through
+// CadenceEvidence (its window, its 48-frame minimum and its open / close hysteresis, 10 % / 6 %): on twos half the frames
+// are evidence, on threes two thirds; live action has next to none (HeldFrames.h: 1.6 % wholly held frames on a
+// live-action episode, mostly near-still shots, whose runs are longer than the lookahead).
+// heldFrames 2 (Animation On) is armed from the first frame and never disarmed.
+class RouteGate {
+public:
+    explicit RouteGate(size_t window = 240) : m_ev(window) {}
+    void Reset() { m_ev.Reset(); m_run = 0; m_still = false; m_armed = false; m_frames = 0; m_armedFrames = 0; m_arms = 0; m_disarms = 0; m_maxRatio = 0; }
+    // one source frame's test result in source order; compared = false: a discontinuity or no result (the run breaks).
+    // Returns true when the decision changed with this frame.
+    bool Push(bool compared, bool held)
+    {
+        ++m_frames;
+        if (!compared) { flush(false); m_still = false; push(false); }
+        else if (held) {
+            // longer than the lookahead: a still (a pause, a held shot), which says nothing about drawings either way:
+            // not counted (inside animation it does not dilute the evidence, in live action it adds none)
+            if (!m_still && ++m_run > uint32_t(kLookahead)) { m_still = true; m_run = 0; }
+        } else { flush(true); m_still = false; push(false); }
+        const bool was = m_armed;
+        m_armed = m_ev.Animation();
+        if (m_ev.Size() >= 48) m_maxRatio = std::max(m_maxRatio, m_ev.Ratio());
+        if (m_armed) ++m_armedFrames;
+        if (m_armed != was) { if (m_armed) ++m_arms; else ++m_disarms; return true; }
+        return false;
+    }
+    bool Armed() const { return m_armed; }
+    double Ratio() const { return m_ev.Ratio(); }
+    size_t Size() const { return m_ev.Size(); }
+    double MaxRatio() const { return m_maxRatio; }
+    uint64_t Frames() const { return m_frames; }
+    uint64_t ArmedFrames() const { return m_armedFrames; }
+    uint32_t Arms() const { return m_arms; }
+    uint32_t Disarms() const { return m_disarms; }
+private:
+    void push(bool e) { m_ev.Push(e); }
+    void flush(bool evidence) { for (uint32_t i = 0; i < m_run; ++i) push(evidence); m_run = 0; }
+    CadenceEvidence m_ev;
+    uint32_t m_run = 0;            // held frames since the last distinct one, not yet pushed (their span is not closed)
+    bool m_still = false;
+    bool m_armed = false;
+    uint64_t m_frames = 0, m_armedFrames = 0;
+    uint32_t m_arms = 0, m_disarms = 0;
+    double m_maxRatio = 0;
+};
+
+// ---- the planner hand-off: may source frame seq go to the graph? ----
+// The submit thread's view of the planner (taken under its lock). The rule never waits: a frame waits in the queue only
+// while a plan it needs is still being made. Before this rule the submit thread waited up to 100 ms (in poll, under the
+// caller's lock) for a plan that could not come: the cascade (CascadeEnds) takes the plans of a frame's future ends ahead
+// of time, so when such a frame reached the graph its own plan was gone and it waited for the 250 ms idle flush, then
+// 100 ms per frame (measured: 13-16 fps delivered instead of 216 on live action, whose every frame is a future end).
+struct PlanView {
+    bool havePlan = false;       // its plan is there (not taken yet)
+    bool repairedAhead = false;  // repaired already as a future end of a frame before it (its plan was used then)
+    bool anyQueued = false;      // a frame was classified (queued to the planner) in this epoch
+    uint64_t lastQueued = 0;     // the newest such frame
+    bool anyDone = false;        // the planner finished a plan in this epoch
+    uint64_t lastDone = 0;       // the newest finished plan (plans are made in source order)
+};
+// final: the stream paused or ended, or the route went off (nothing new will be classified for a while).
+// cascade: the frame's parts' future ends (<= seq + kLookahead) are repaired first, from their own plans: those must be
+// finished too, or the cascade would have to wait for them.
+inline bool PlanReady(uint64_t seq, bool final, bool cascade, const PlanView& v)
+{
+    if (v.repairedAhead) return true;
+    if (!v.anyQueued || seq > v.lastQueued) return true;               // never classified: no plan will come
+    if (v.havePlan) return final || !cascade || (v.anyDone && v.lastDone >= seq + uint64_t(kLookahead));
+    return v.anyDone && v.lastDone >= seq;                             // made and gone (taken, or dropped): go on without it
+}
+
 } // namespace pushmpc::held

@@ -7,6 +7,9 @@
 //  3. The output spacing: the clip's decisions through the Retimer, the outputs placed as EnhanceGraph places them
 //     (FrameBatch::interpolate between the pair's timestamps): every output step must be on the 1/k grid, steps are
 //     even within each held span, and a pan drawn on twos moves the same distance in every output.
+//  4. The route's arming in Animation Auto (RouteGate) and the planner hand-off (PlanReady): live action, stills and
+//     seeks stay disarmed, twos / threes arm, live -> twos -> live arms and disarms once; the queue never stops at a
+//     frame whose plan the cascade took (the stall measured on live action before).
 // Exit code 0 = all passed. Prints one line per check and a RESULT line.
 #define NOMINMAX
 #include <windows.h>
@@ -18,8 +21,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -861,9 +866,135 @@ static void TestLowSpan()
           "P10: released after " + std::to_string(kLowIdleFrames) + " frames without a Low span, kept while used");
 }
 
+// The held-frame route's arming (HeldFrames.h RouteGate, Animation Auto): live action, stills and pauses stay disarmed,
+// twos / threes arm, a live -> twos -> live stream (run-v1gpu's mixed-20s.mkv: 4 s / 5 s / 11 s at 23.976) arms in the
+// drawn part and disarms in the tail, once each; a still or a quieter stretch inside animation does not disarm it.
+static void TestRouteGate()
+{
+    struct Run { uint32_t arms = 0, disarms = 0; int64_t armedAt = -1, disarmedAt = -1; bool armedEnd = false; };
+    auto feed = [](RouteGate& g, const std::vector<int>& seq, Run& r) {   // 0 distinct, 1 held, 2 not compared (a discontinuity)
+        for (size_t i = 0; i < seq.size(); ++i) {
+            if (g.Push(seq[i] != 2, seq[i] == 1)) {
+                if (g.Armed()) { ++r.arms; if (r.armedAt < 0) r.armedAt = int64_t(i); }
+                else { ++r.disarms; if (r.disarmedAt < 0) r.disarmedAt = int64_t(i); }
+            }
+        }
+        r.armedEnd = g.Armed();
+    };
+    auto pattern = [](size_t n, std::vector<int> unit) { std::vector<int> v; while (v.size() < n) v.push_back(unit[v.size() % unit.size()]); return v; };
+    {
+        // live action with near-still shots: a single "held" frame now and then (1 in 60, as the 1.6 % measured)
+        RouteGate g; Run r;
+        std::vector<int> live(2400, 0); for (size_t i = 0; i < live.size(); i += 60) live[i] = 1;
+        feed(g, live, r);
+        Check(r.arms == 0 && !g.Armed() && g.MaxRatio() < CadenceEvidence::kOpen, "route gate: live action (1.7 % single held frames) never arms (at most " + std::to_string(g.MaxRatio()) + ")");
+    }
+    {
+        // a still (a held shot, a pause): runs longer than the lookahead are no evidence, however long
+        RouteGate g; Run r;
+        std::vector<int> v(240, 0); v.insert(v.end(), 600, 1); v.insert(v.end(), 240, 0); v.insert(v.end(), 4, 1); v.insert(v.end(), 240, 0);
+        feed(g, v, r);
+        Check(r.arms == 0 && g.MaxRatio() == 0.0, "route gate: a still of 600 frames and a run of 4 held frames inside live action never arm");
+    }
+    {
+        // a short burst of single held frames (every 8th frame for 40 frames) inside live action: the window decides
+        RouteGate g; Run r;
+        std::vector<int> v(480, 0); for (size_t i = 240; i < 280; i += 8) v[i] = 1;
+        feed(g, v, r);
+        Check(r.arms == 0, "route gate: a short burst of single held frames in live action does not arm");
+    }
+    {
+        RouteGate twos, threes; Run a, b;
+        feed(twos, pattern(480, { 0, 1 }), a); feed(threes, pattern(480, { 0, 1, 1 }), b);
+        Check(a.arms == 1 && a.disarms == 0 && a.armedEnd && a.armedAt >= 47 && a.armedAt <= 48, "route gate: twos arm at the 48-frame minimum and stay armed (armed at frame " + std::to_string(a.armedAt) + ")");
+        Check(b.arms == 1 && b.disarms == 0 && b.armedEnd && b.armedAt <= 48, "route gate: threes arm and stay armed (armed at frame " + std::to_string(b.armedAt) + ")");
+        Check(std::fabs(twos.Ratio() - 0.5) < 0.01 && std::fabs(threes.Ratio() - 2.0 / 3.0) < 0.01, "route gate: evidence = the held frames of closed spans (twos 50 %, threes 67 %)");
+    }
+    {
+        // mixed-20s.mkv: 4 s live, 5 s on twos, 11 s live at 23.976 (96 / 120 / 264 frames)
+        RouteGate g; Run r;
+        std::vector<int> v(96, 0); const auto t = pattern(120, { 0, 1 }); v.insert(v.end(), t.begin(), t.end()); v.insert(v.end(), 264, 0);
+        feed(g, v, r);
+        Check(r.arms == 1 && r.armedAt > 96 && r.armedAt < 96 + 48, "route gate: mixed live -> twos arms inside the drawn part (frame " + std::to_string(r.armedAt) + ", drawn from 96)");
+        Check(r.disarms == 1 && r.disarmedAt > 216 && r.disarmedAt < 480 - 24 && !r.armedEnd,
+              "route gate: twos -> live disarms in the live tail, before the clip's last second (frame " + std::to_string(r.disarmedAt) + ", live from 216)");
+    }
+    {
+        // inside animation: a held shot of 100 frames (a still) and a stretch with few holds (7 %) keep it armed
+        RouteGate g; Run r;
+        std::vector<int> v = pattern(200, { 0, 1 }); v.insert(v.end(), 100, 1);
+        std::vector<int> calm(240, 0); for (size_t i = 1; i < calm.size(); i += 14) calm[i] = 1;
+        v.insert(v.end(), calm.begin(), calm.end());
+        const auto back = pattern(100, { 0, 1 }); v.insert(v.end(), back.begin(), back.end());
+        feed(g, v, r);
+        Check(r.arms == 1 && r.disarms == 0 && r.armedEnd, "route gate: a 100-frame still and a calm stretch inside animation do not disarm it (no flip-flop: " +
+              std::to_string(r.arms) + " arm, " + std::to_string(r.disarms) + " disarm)");
+    }
+    {
+        // a discontinuity (seek) breaks an open run: a held frame before it is no evidence
+        RouteGate g; Run r;
+        feed(g, pattern(480, { 0, 1, 2 }), r);
+        Check(r.arms == 0 && g.MaxRatio() == 0.0, "route gate: held frames cut off by a discontinuity are no evidence");
+    }
+}
+
+// The planner hand-off (HeldFrames.h PlanReady). The rule before it: a frame whose plan the cascade had taken (it was a
+// future end of the frame before it: on live action every frame is) waited for a plan that never came, so the queue
+// stopped until the 250 ms idle flush, then went on at 100 ms a frame. A replay of the queue, the planner one frame
+// behind and every frame a future end, must never stop; with the old rule it stops at the first future end.
+static void TestPlanReady()
+{
+    PlanView v; v.anyQueued = true; v.lastQueued = 20; v.anyDone = true; v.lastDone = 17;
+    PlanView ahead = v; ahead.repairedAhead = true;
+    Check(PlanReady(12, false, true, ahead), "plan hand-off: a frame repaired ahead (its plan used by the cascade) goes on");
+    PlanView have = v; have.havePlan = true; have.lastDone = 14;
+    Check(!PlanReady(12, false, true, have) && PlanReady(12, true, true, have) && PlanReady(12, false, false, have),
+          "plan hand-off: with its plan it waits only for its future ends' plans (cascade), not at the end of a stream, not without the cascade");
+    have.lastDone = 15;
+    Check(PlanReady(12, false, true, have), "plan hand-off: its future ends' plans made (up to s + 3): it goes");
+    PlanView none = v; none.lastDone = 11;
+    Check(!PlanReady(12, false, true, none) && !PlanReady(12, true, true, none), "plan hand-off: its plan is still being made: it waits in the queue (no timed wait)");
+    none.lastDone = 12;
+    Check(PlanReady(12, false, true, none), "plan hand-off: its plan was made and is gone (taken, dropped): it goes on without it");
+    Check(PlanReady(21, false, true, v) && PlanReady(5, false, true, PlanView{}), "plan hand-off: a frame never classified (the newest, or nothing queued) goes");
+
+    // the replay: frame n is ingested at tick n and classified at once; the planner finishes the plan of f one tick after
+    // f + 3 is classified; two graph slots a tick; every plan has the future end s + 1 (live action: every frame changes)
+    auto replay = [](bool oldRule, int& stalledAt, size_t& maxQueue) {
+        std::set<uint64_t> plans, repairedAhead;   // plans: made, not taken
+        std::deque<uint64_t> queue;
+        bool anyDone = false; uint64_t lastDone = 0; int64_t planned = -1;
+        uint64_t next = 0, sent = 0;
+        stalledAt = -1; maxQueue = 0;
+        for (int tick = 0; tick < 400; ++tick) {
+            if (queue.size() < 12) queue.push_back(next++);                       // the queue's cap (kMaxQueued)
+            const int64_t lastQ = int64_t(next) - 1;
+            while (planned + 1 + kLookahead <= lastQ - 1) { ++planned; plans.insert(uint64_t(planned)); anyDone = true; lastDone = uint64_t(planned); }
+            maxQueue = std::max(maxQueue, queue.size());
+            for (int k = 0; k < 2 && !queue.empty(); ++k) {
+                const uint64_t s = queue.front();
+                PlanView w; w.havePlan = plans.count(s) != 0; w.repairedAhead = repairedAhead.count(s) != 0;
+                w.anyQueued = true; w.lastQueued = uint64_t(lastQ); w.anyDone = anyDone; w.lastDone = lastDone;
+                const bool ready = oldRule ? (w.havePlan ? uint64_t(lastQ) >= s + kCascadeLookahead : s > uint64_t(lastQ)) : PlanReady(s, false, true, w);
+                if (!ready) break;
+                queue.pop_front(); ++sent;
+                if (repairedAhead.erase(s)) continue;
+                if (plans.erase(s) && plans.erase(s + 1)) repairedAhead.insert(s + 1);   // the cascade: s + 1 first, from its own plan
+            }
+            if (stalledAt < 0 && tick > 40 && sent + 12 < uint64_t(tick)) stalledAt = tick;
+        }
+    };
+    int stOld = 0, stNew = 0; size_t qOld = 0, qNew = 0;
+    replay(true, stOld, qOld); replay(false, stNew, qNew);
+    Check(stOld >= 0, "plan hand-off replay: the old rule stops the queue at a future end (the measured stall; stopped by tick " + std::to_string(stOld) + ")");
+    Check(stNew < 0 && qNew <= size_t(kCascadeLookahead) + 3, "plan hand-off replay: the new rule never stops; the queue holds at most " + std::to_string(qNew) + " frames (lookahead 6 + test + new)");
+}
+
 int main()
 {
     TestRules();
+    TestRouteGate();
+    TestPlanReady();
     TestGpu();
     TestLayered();
     TestRegionRules();

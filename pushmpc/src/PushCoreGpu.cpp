@@ -808,14 +808,25 @@ struct PushCore {
     uint64_t ingestSeq = 0;
     Clock::time_point lastIngest{};
     bool heldLogged = false;
-    bool retimingOn() const { return heldEligible && haveSettings && settings.heldFrames != 0 && fg && multiplier >= 2 && !warming; }
+    // Animation Auto (heldFrames 1): the route (this queue, the planner, the hold compose, the source repair) runs only
+    // while held drawings are found (HeldFrames.h RouteGate); until then frames go to the graph as with Animation Off and
+    // only the held-frame test runs (heldDetecting), its results read later without a wait. Animation On (heldFrames 2):
+    // armed from the first frame. The gate lives as long as the instance (a reload or a seek keeps what it measured).
+    pushmpc::held::RouteGate routeGate;
+    struct DetPending { uint64_t seq = 0; bool compared = false; int64_t pts = 0; };
+    std::deque<DetPending> detPending;     // disarmed: tested frames whose result is not read yet (source order)
+    bool routeWaitLogged = false;
+    bool heldDetecting() const { return heldEligible && haveSettings && settings.heldFrames != 0 && fg && multiplier >= 2 && !warming; }
+    bool routeArmed() const { return haveSettings && (settings.heldFrames >= 2 || routeGate.Armed()); }
+    bool retimingOn() const { return heldDetecting() && routeArmed(); }
+    bool holdActive() const { return holdOn && retimingOn(); }
     size_t queuedFrames() const { return pendingIn.size() + waiting.size(); }
     bool slotQueued(uint32_t slot) const {
         for (const auto& p : pendingIn) if (p.slot == slot) return true;
         for (const auto& kv : waiting) if (kv.second.slot == slot) return true;
         return false;
     }
-    void clearHeldQueues() { pendingIn.clear(); waiting.clear(); readyGraph.clear(); retimer.Reset(); prevIngestSlot = -1; clearRegions(); }
+    void clearHeldQueues() { pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); retimer.Reset(); prevIngestSlot = -1; clearRegions(); }
 
     // ---- per-region re-timing: source repair (HeldFrames.h PlanRepairs, PushCoreRegion.h) ----
     // Before a source frame goes to the graph, each part of it that is held between two of its drawings (d0 < s < d1, both
@@ -920,6 +931,8 @@ struct PushCore {
     std::deque<PlanJob> planJobs;
     std::map<uint64_t, PlanResult> plans;
     uint64_t planEpoch = 0, lastQueued = 0, lastPlanQueued = 0; bool anyQueued = false, anyPlanQueued = false, planStop = false;
+    uint64_t firstQueued = 0;                  // the first frame classified in this epoch
+    uint64_t lastPlanDone = 0; bool anyPlanDone = false;   // the newest plan the planner finished in this epoch (planMx)
     pushmpc::held::CellCadence cadenceHist;
     // ---- anime round 5: the hold compose (HoldPlan.h, PushCoreHold.h) ----
     // Per side (two only with the verdict split PUSHMPC_SPLIT): the animation mode and hold flags. holdOn: plans are made
@@ -1027,8 +1040,7 @@ struct PushCore {
         return stream.fpsNum > 0 && stream.fpsDen > 0 ? 1000.0 * double(stream.fpsDen) / double(stream.fpsNum) : 1000.0 / 23.976;
     }
     void clearRegions() {
-        { std::lock_guard<std::mutex> lk(planMx); ++planEpoch; planJobs.clear(); plans.clear(); }
-        anyQueued = anyPlanQueued = false; lastQueued = lastPlanQueued = 0;
+        { std::lock_guard<std::mutex> lk(planMx); ++planEpoch; planJobs.clear(); plans.clear(); anyQueued = anyPlanQueued = anyPlanDone = false; lastQueued = lastPlanQueued = lastPlanDone = firstQueued = 0; }
         slotOf.clear(); spanDecision.clear(); repairedAhead.clear(); pairA = pairB = UINT64_MAX; lowPairA = lowPairB = UINT64_MAX; for (auto& r : rgbSlots) r.seq = UINT64_MAX;
     }
     AVFrame* frame = nullptr;
@@ -2436,10 +2448,69 @@ struct PushCore {
             st.submitCpuMs += msSince(t0);
             return pumpHeld(false);
         }
+        // Animation Auto, the route not armed: the held-frame test only; the frame goes to the graph now, its result is
+        // read after it (never waited for here) and goes to the route's gate
+        const bool detect = heldDetecting();
+        if (detect) {
+            bool compared = false;
+            if (prevIngestSlot >= 0 && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY))
+                compared = held.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot].tex.Get(), stream.width, stream.height, seq);
+            detPending.push_back({seq, compared, pts});
+            holdAnimNow = false;   // no sign hold / line art while the route waits
+            if (!routeWaitLogged) {
+                routeWaitLogged = true;
+                veyra::log::info("pushcore", std::format("held-frame route waiting for held drawings (Animation Auto): frames go to the graph as with Animation Off, "
+                    "only the held-frame test runs; it arms at {:.0f} % held drawings over the last frames (at least 48, up to 240) and disarms below {:.0f} %",
+                    100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose));
+            }
+        }
         imm4->Flush();
         prevIngestSlot = int(slotIndex);
         ++st.submitted;
-        return processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, seq, t0);
+        const int rc = processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, seq, t0);
+        if (detect && rc == PUSHCORE_OK) detectorRead();
+        return rc;
+    }
+
+    // The disarmed route's test results, in source order: a result is read once the GPU has it (no wait), or with a wait
+    // when it is half the detector's ring old (it would be overwritten), or every one once the route armed (the queue's
+    // own reads take over from the next frame on)
+    void detectorRead() {
+        while (!detPending.empty()) {
+            const DetPending d = detPending.front();
+            if (d.compared) {
+                pushmpc::held::DiffStats s;
+                const bool wait = routeArmed() || detPending.size() > pushmpc::HeldDetector::kResults / 2;
+                if (!held.read(imm.Get(), d.seq, s, wait)) { if (!wait) break; s = {}; }
+                const bool isHeld = pushmpc::held::IsHeld(s, !spanVfgOk);
+                heldRatio.Push(isHeld);
+                if (isHeld) ++st.heldFrames;
+                routeFeed(s.valid, pushmpc::held::IsHeld(s), d.seq, d.pts);
+            } else routeFeed(false, false, d.seq, d.pts);
+            detPending.pop_front();
+        }
+    }
+    // one frame's strict whole-frame result to the route's gate (both paths, source order); logs and starts / ends the route
+    void routeFeed(bool compared, bool isHeld, uint64_t seq, int64_t pts) {
+        if (!routeGate.Push(compared, isHeld) || !haveSettings || settings.heldFrames >= 2) return;
+        if (routeGate.Armed()) {
+            // the queue starts with the next source frame: a fresh planner history, no re-timer state from before (when
+            // it arms again while a disarm still drains the queue, the frames in it simply take the route again)
+            if (!queuedFrames()) { retimer.Reset(); readyGraph.clear(); clearRegions(); }
+            const int look = spanVfgOk && cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
+            veyra::log::info("pushcore", std::format("held-frame route armed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; re-timing queue{}{} on, "
+                "the source runs up to {} frames further ahead from here (latency only, timestamps unchanged)", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
+                spanVfgOk ? ", source repair" : "", holdOn ? ", hold compose" : "", look + 1));
+        } else {
+            veyra::log::info("pushcore", std::format("held-frame route disarmed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; the queued frames go to the graph as they are, "
+                "then every frame as with Animation Off", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size()));
+        }
+    }
+    void routeLogClose() {
+        if (!haveSettings || settings.heldFrames == 0 || !heldEligible) return;
+        veyra::log::info("pushcore", std::format("held-frame route ({}): {}; armed {} time(s), disarmed {} time(s), armed for {} of {} tested frames; held drawings now {:.1f} % of the last {} frames, at most {:.1f} %",
+            settings.heldFrames >= 2 ? "Animation On: always armed" : "Animation Auto", routeArmed() ? "armed" : "not armed",
+            routeGate.Arms(), routeGate.Disarms(), routeGate.ArmedFrames(), routeGate.Frames(), 100.0 * routeGate.Ratio(), routeGate.Size(), 100.0 * routeGate.MaxRatio()));
     }
 
     // One source frame from its ingress slot into the graph. perCall: the graph's multiplier for the pair that ends at
@@ -2537,7 +2608,8 @@ struct PushCore {
             inflight.push_back({startMs + cost, value12 + 1});   // the Signal below
             if (inflight.size() > 16) inflight.pop_front();
         }
-        if (holdOn) { const int hr = composeHolds(b, gap, sourceIndex); if (hr != PUSHCORE_OK) return hr; }
+        if (holdActive()) { const int hr = composeHolds(b, gap, sourceIndex); if (hr != PUSHCORE_OK) return hr; }
+        else holdPrevReal = nullptr;   // disarmed: the next armed pair starts without a stale previous real frame
         // One shared fence value after everything this source frame queued (VFG's CUDA work is a
         // queue Wait inside process, so queue order covers generated frames too).
         if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(batch)")) return PUSHCORE_ERROR;
@@ -2627,6 +2699,7 @@ struct PushCore {
                 heldRatio.Push(isHeld);
                 if (isHeld) ++st.heldFrames;
             }
+            routeFeed(p.compared && d.valid, p.compared && IsHeld(d), p.seq, p.pts);   // may disarm: the rest goes as it is
             const uint64_t seq = p.seq;
             const bool disc = (p.flags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0 || !p.compared;
             slotOf[seq] = p.slot;
@@ -2634,7 +2707,7 @@ struct PushCore {
             pendingIn.pop_front();
             acts.clear();
             // repair mode: a held frame is repaired, not dropped (its parts get their in-betweens at the source rate)
-            retimer.Push(seq, isHeld && !repairMode() && holdRetimeWanted(), disc, acts);
+            retimer.Push(seq, isHeld && retimingOn() && !repairMode() && holdRetimeWanted(), disc, acts);
             for (const auto& a : acts) {
                 if (a.kind == Action::Drop) { waiting.erase(a.frame); ++st.heldDropped; }
                 else readyGraph.push_back({a.frame, a.multiplier, a.gap});
@@ -2649,7 +2722,7 @@ struct PushCore {
         while (!readyGraph.empty() && graph && graph->nextFrameSlotAvailable()) {
             const ReadyGraph r = readyGraph.front();
             // source repair: a frame goes to the graph once the frames its parts' next drawings could be in are classified
-            if ((repairMode() || holdOn) && !planReady(r.seq, final)) break;
+            if ((repairMode() || holdActive()) && !planReady(r.seq, final)) break;
             readyGraph.pop_front();
             auto it = waiting.find(r.seq);
             if (it == waiting.end()) continue;
@@ -2658,8 +2731,8 @@ struct PushCore {
             // every frame in repair mode (a01e74f repaired only frames whose pair spanned one source frame and only after
             // a 96-frame gate on wholly held frames: 3 of 300 frames on TV anime, where an offline replay finds 400 of 900)
             if (repairMode() && r.gap == 1) { const int rr = repairFrame(p); if (rr != PUSHCORE_OK) return rr; }
-            else if (holdOn) { PlanResult hp; takePlan(p.seq, false, hp); }   // the hold plans only (no repair)
-            holdAnimNow = animationGate() || (heldRatio.Size() >= 48 && heldRatio.Ratio() >= 0.20);
+            else if (holdActive()) { PlanResult hp; takePlan(p.seq, hp); }   // the hold plans only (no repair)
+            holdAnimNow = retimingOn() && (animationGate() || (heldRatio.Size() >= 48 && heldRatio.Ratio() >= 0.20));
             const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, p.seq, Clock::now());
             if (rc != PUSHCORE_OK) return rc;
         }
@@ -3111,6 +3184,7 @@ struct PushCore {
             std::lock_guard<std::mutex> lk(planMx);
             PlanJob j; j.seq = seq; j.epoch = planEpoch; j.wholly = wholly; j.pts = pts; j.grid = std::move(grid);
             planJobs.push_back(std::move(j));
+            if (!anyQueued) firstQueued = seq;
             lastQueued = seq; anyQueued = true;
             if (seq >= uint64_t(pushmpc::held::kLookahead)) {
                 const uint64_t q = seq - uint64_t(pushmpc::held::kLookahead);
@@ -3122,26 +3196,28 @@ struct PushCore {
         planCv.notify_all();
         while (slotOf.size() > kIngressSlots) slotOf.erase(slotOf.begin());
     }
-    // submit thread: is the plan of seq there? final (end of stream, pause): ask for the plans still missing and wait for
-    // this one (at most 100 ms); a frame never classified gets no plan (no repair)
+    // submit thread: may seq go to the graph (HeldFrames.h PlanReady)? Never waits: a frame stays in the queue while a
+    // plan it needs is being made, and the next pump (a submit, the caller's poll) asks again. final (end of stream, pause,
+    // the route going off): the plans not asked for yet are asked for now (their frames + kLookahead will not come).
+    // The cascade's rule (s's parts' future ends, <= s + kLookahead, repaired first from their own plans) applies in
+    // repair mode only: without the source repair there is no cascade to wait for.
     bool planReady(uint64_t seq, bool final) {
-        std::unique_lock<std::mutex> lk(planMx);
-        // the cascade: s's parts' future ends (<= s + kLookahead) are repaired first, from their own plans, which need
-        // kLookahead more frames classified (s + kCascadeLookahead); a stream that stops (final) goes on without them
-        if (plans.count(seq)) return final || !cascadeOn() || !anyQueued || lastQueued >= seq + uint64_t(pushmpc::held::kCascadeLookahead);
-        if (!final) return !anyQueued || seq > lastQueued;   // never classified: no plan will come, go on
-        if (!anyQueued || seq > lastQueued) return true;
-        if (!anyPlanQueued || seq > lastPlanQueued) {
-            for (uint64_t q = anyPlanQueued ? lastPlanQueued + 1 : 0; q <= lastQueued; ++q) { PlanJob pj; pj.seq = q; pj.epoch = planEpoch; pj.plan = true; planJobs.push_back(std::move(pj)); }
+        std::lock_guard<std::mutex> lk(planMx);
+        if (final && anyQueued && seq <= lastQueued && (!anyPlanQueued || lastPlanQueued < lastQueued)) {
+            for (uint64_t q = anyPlanQueued ? lastPlanQueued + 1 : firstQueued; q <= lastQueued; ++q) { PlanJob pj; pj.seq = q; pj.epoch = planEpoch; pj.plan = true; planJobs.push_back(std::move(pj)); }
             lastPlanQueued = lastQueued; anyPlanQueued = true;
             planCv.notify_all();
         }
-        planCv.wait_for(lk, std::chrono::milliseconds(100), [&] { return plans.count(seq) != 0; });
-        return true;
+        pushmpc::held::PlanView v;
+        v.havePlan = plans.count(seq) != 0;
+        v.repairedAhead = repairedAhead.count(seq) != 0;
+        v.anyQueued = anyQueued; v.lastQueued = lastQueued;
+        v.anyDone = anyPlanDone; v.lastDone = lastPlanDone;
+        return pushmpc::held::PlanReady(seq, final, repairMode() && cascadeOn(), v);
     }
     void startPlanner() {
         if (planner.joinable()) return;
-        { std::lock_guard<std::mutex> lk(planMx); planStop = false; planJobs.clear(); plans.clear(); }
+        { std::lock_guard<std::mutex> lk(planMx); planStop = false; planJobs.clear(); plans.clear(); anyPlanDone = false; lastPlanDone = 0; }
         planner = std::thread([this] { plannerLoop(); });
     }
     void stopPlanner() {
@@ -3175,7 +3251,14 @@ struct PushCore {
                 if (const auto g = gridOf.find(j.seq); g != gridOf.end() && g->second.cell) r.cellPx = float(g->second.cell);
             } catch (...) { r.groups.clear(); }
             planThr = noiseFloor.Threshold(); planNoise = noiseFloor.Value();
-            { std::lock_guard<std::mutex> lk(planMx); if (j.epoch == planEpoch) plans[j.seq] = std::move(r); while (plans.size() > 32) plans.erase(plans.begin()); }
+            {
+                std::lock_guard<std::mutex> lk(planMx);
+                if (j.epoch == planEpoch) {
+                    plans[j.seq] = std::move(r);
+                    lastPlanDone = anyPlanDone ? std::max(lastPlanDone, j.seq) : j.seq; anyPlanDone = true;
+                }
+                while (plans.size() > 32) plans.erase(plans.begin());
+            }
             planCv.notify_all();
         }
     }
@@ -3206,10 +3289,10 @@ struct PushCore {
         r.seq = seq; r.readyValue11 = value11;
         return &r;
     }
-    // the plan of seq off the planner (wait: up to 100 ms for one still being made: a future end of the cascade)
-    bool takePlan(uint64_t seq, bool wait, PlanResult& out) {
-        std::unique_lock<std::mutex> lk(planMx);
-        if (wait && !plans.count(seq)) planCv.wait_for(lk, std::chrono::milliseconds(100), [&] { return plans.count(seq) != 0; });
+    // the plan of seq off the planner, if it is there (never waits: planReady let the frame go only once its plan and its
+    // future ends' plans were made; at the end of a stream a missing one is skipped)
+    bool takePlan(uint64_t seq, PlanResult& out) {
+        std::lock_guard<std::mutex> lk(planMx);
         auto it = plans.find(seq);
         if (it == plans.end()) return false;
         out = std::move(it->second); plans.erase(it);
@@ -3226,14 +3309,14 @@ struct PushCore {
         if (repairedAhead.erase(p.seq)) return PUSHCORE_OK;   // repaired already, as a future end of a frame before it
         collectRepairTimes();
         PlanResult plan;
-        if (!takePlan(p.seq, false, plan)) { ++repairWhy[2]; return PUSHCORE_OK; }
+        if (!takePlan(p.seq, plan)) { ++repairWhy[2]; return PUSHCORE_OK; }
         if (cascadeOn()) {
             for (const uint64_t e : CascadeEnds(plan.groups, p.seq)) {
                 if (repairedAhead.count(e)) continue;
                 auto w = waiting.find(e);
                 if (w == waiting.end()) continue;
                 PlanResult pe;
-                if (!takePlan(e, true, pe)) { ++cascadeMissed; continue; }
+                if (!takePlan(e, pe)) { ++cascadeMissed; continue; }
                 const int rc = repairWith(w->second, pe);
                 if (rc != PUSHCORE_OK) return rc;
                 repairedAhead.insert(e); ++cascadeEnds;
@@ -3688,6 +3771,7 @@ struct PushCore {
                 costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0));
         }
         if (holdOn) holdLogClose();
+        routeLogClose();
         setPhase("teardown: span streams (VFG Low / flow / midpoint)");
         if (spanLowInit.joinable()) spanLowInit.join();
         if (lowMade || lowPolicy.Dropped())
@@ -4220,7 +4304,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     if (core->xefg) pending += core->xefg->pending();   // G10: what XeFG still owes (presented by its own thread)
     pending += core->queuedFrames();   // source frames pushcore still holds for re-timing
     core->st.pendingFrames = pending;
-    core->st.heldActive = core->retimingOn() ? 1u : 0u;
+    core->st.heldActive = core->heldDetecting() ? 1u : 0u;   // the test runs (the route itself may wait for held drawings)
     core->st.heldTested = uint32_t(core->heldRatio.Size());
     core->st.heldRatioPermille = uint32_t(core->heldRatio.Ratio() * 1000.0 + 0.5);
     core->st.heldGraphMultiplier = core->graphMultiplier;
