@@ -5,12 +5,16 @@
 // 2X midpoints 0.2 s after pushcore held a flash pair whole, although the full groups measured 22.9 ms against a 30.7 ms
 // budget. The GPU timings around it stayed flat (22-25 ms); each pair held whole was followed 8-16 ms later by one
 // ~10-20 ms Deliver call into the renderer, after which every Deliver took one refresh and every generated frame
-// counted as late (Deliver returned more than half an output interval after its time): 30 of 51 in that window. The
-// hold compose is a deliberate pass on that pair (the flash shown as drawn), not a group that missed the GPU budget,
-// and fewer generated frames do not make it shorter. So a window with a hold compose in it, or the window after it,
-// while the measured cost (the full groups plus the route's work) fits the budget, is not evidence for a step down: its
-// late frames are counted apart (Auto's delivery check takes them out too). When the measured cost does not fit, the
-// window counts as before.
+// counted as late (Deliver returned more than half an output interval after its time): 30 of 51 in that window, and
+// the same in the next ones (every frame handed over in time, none dropped: the renderer one refresh behind, which
+// lasts until a frame is dropped; at 15 s further stalls dropped three and ended it). The pair held whole is a
+// deliberate pass (the flash shown as drawn), not a group that missed the GPU budget, and fewer generated frames do not
+// end that state. So, while the measured cost (the full groups plus the route's work) fits the budget, the window with
+// a whole-pair hold, the window after it (the stall's own drops) and the windows after those whose late frames were
+// all handed over in time (none dropped: the renderer still one refresh behind since the hold) are not evidence for a
+// step down; their late frames are counted apart (Auto's delivery check takes them out too). A window with a drop, a
+// clean window, or a measured cost that does not fit ends it; masked holds (objects held on the armed route, often on
+// every few pairs) never start it.
 #pragma once
 #include <cstdint>
 
@@ -44,25 +48,30 @@ inline bool AdmissionBad(const AdmWin* hist, int n, int level, bool probing)
 
 class HoldExcuse {
 public:
-    // One admission window. holdPairs: PushCoreStats.holdPairs now (cumulative for the running graph; < 0 = not
-    // reported). costFits: the measured full groups (with the route's work) fit the budget. true = this window's late
-    // generated frames do not count for the admission.
-    bool Window(int64_t holdPairs, bool costFits)
+    // One admission window. wholeHolds: PushCoreStats.holdFlashes now (pairs held whole, cumulative for the running
+    // graph; < 0 = not reported). costFits: the measured full groups (with the route's work) fit the budget. late /
+    // dropped: this window's late generated frames and, of them, those dropped (not handed over in time). true = this
+    // window's late frames do not count for the admission.
+    bool Window(int64_t wholeHolds, bool costFits, uint64_t late, uint64_t dropped)
     {
         bool held = false;
-        if (holdPairs >= 0) {
-            if (m_seen >= 0 && holdPairs > m_seen) held = true;
-            m_seen = holdPairs;   // a smaller value: a new graph (its count starts again), the new baseline
+        if (wholeHolds >= 0) {
+            if (m_seen >= 0 && wholeHolds > m_seen) held = true;
+            m_seen = wholeHolds;   // a smaller value: a new graph (its count starts again), the new baseline
         }
-        const bool excused = costFits && (held || m_carry);
-        m_carry = held;
+        bool excused = false;
+        if (held) { excused = true; m_after = true; m_behind = true; }
+        else if (m_after) { excused = true; m_after = false; }                      // the stall's own drops
+        else if (m_behind && late > 0 && dropped == 0) excused = true;               // still one refresh behind
+        else m_behind = false;                                                       // a drop or a clean window ends it
+        if (!costFits) { m_after = false; m_behind = false; return false; }          // over the budget: counts as before
         return excused;
     }
-    void Reset() { m_seen = -1; m_carry = false; }
+    void Reset() { m_seen = -1; m_after = m_behind = false; }
 
 private:
     int64_t m_seen = -1;
-    bool m_carry = false;
+    bool m_after = false, m_behind = false;
 };
 
 }  // namespace pm

@@ -2977,7 +2977,7 @@ private:
     std::atomic<int> m_fgLevel = 0, m_admGrace = 2;
     std::atomic<bool> m_admFlushed = false, m_admRateChanged = false;
     int64_t m_admQpc = 0, m_admLastUp = 0, m_admLastDown = 0, m_admHoldUntil = 0, m_admLastProbe = 0;
-    uint64_t m_admGenPresented = 0, m_admGenLate = 0;
+    uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
     pm::AdmWin m_admHist[4] = {};
     int m_admHistN = 0, m_admGood = 0, m_admChanges = 0;
     double m_admBackoffS = 1.0;
@@ -4898,9 +4898,9 @@ void CPushMpcFilter::AdmissionTick()
     const bool flushed = m_admFlushed.exchange(false) || rateChanged;
     if (!flushed && QpcMs(q - m_admQpc) < 250.0) return;
     m_admQpc = q;
-    const uint64_t presAll = m_delGen, lateAll = m_dropGen + m_lateDelivered;
-    const uint64_t pres = presAll - m_admGenPresented, late = lateAll - m_admGenLate;
-    m_admGenPresented = presAll; m_admGenLate = lateAll;
+    const uint64_t presAll = m_delGen, lateAll = m_dropGen + m_lateDelivered, dropAll = m_dropGen;
+    const uint64_t pres = presAll - m_admGenPresented, late = lateAll - m_admGenLate, dropped = dropAll - m_admGenDropped;
+    m_admGenPresented = presAll; m_admGenLate = lateAll; m_admGenDropped = dropAll;
     if (!m_cfg.admission || m_mult < 2 || m_reloading || m_mode != Mode::Active) { m_admHistN = 0; m_admGood = 0; return; }
     int level = m_fgLevel;
     PushCoreStats st = { sizeof(st) };
@@ -4923,9 +4923,9 @@ void CPushMpcFilter::AdmissionTick()
     else if (st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) groupFull = st.reducedCostRecentMs * ratio;
     const double predictedFull = groupFull > 0 ? groupFull + routeMs : -1;
     const bool fullFits = predictedFull > 0 && predictedFull <= budget;
-    // round 6 (F5): a hold compose in this window or the one before, while the measured cost fits (PushMpcAdmission.h)
-    const int64_t holdPairs = statsOk && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && st.structSize >= offsetof(PushCoreStats, holdFrames) ? int64_t(st.holdPairs) : -1;
-    const bool holdExcused = m_holdExcuse.Window(holdPairs, fullFits);
+    // round 6 (F5): after a pair held whole, while the measured cost fits (PushMpcAdmission.h HoldExcuse)
+    const int64_t wholeHolds = statsOk && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && st.structSize >= offsetof(PushCoreStats, hudLockState) ? int64_t(st.holdFlashes) : -1;
+    const bool holdExcused = m_holdExcuse.Window(wholeHolds, fullFits, late, dropped);
     if (flushed) {
         m_admHistN = 0; m_admGood = 0;
         // Round 2 (F9): a faster playback rate shortens the interval at once; full groups measured clearly over the new
@@ -4952,13 +4952,13 @@ void CPushMpcFilter::AdmissionTick()
     }
     if (m_State != State_Running) { m_admHistN = 0; m_admGood = 0; return; }
     if (holdExcused && late > 0) {
-        // a hold compose, not a group over the GPU budget: this window is left out (the ones before it are kept); its
+        // a pair held whole, not a group over the GPU budget: this window is left out (the ones before it are kept); its
         // late frames are counted apart, and it is no clean window for a step up either
         m_lateExcused += late;
         m_admGood = 0;
-        if (m_admExcuseLogs++ < 5)
-            Log(std::format("FG admission: {} of {} generated frames late in a window with a hold compose (pairs held whole or masked) while full groups measured {:.1f} ms fit the budget {:.1f} ms: not counted",
-                late, pres + late, predictedFull, budget));
+        if (m_admExcuseLogs++ < 8)
+            Log(std::format("FG admission: {} of {} generated frames late ({} dropped) after a pair held whole (a flash / impact hold) while full groups measured {:.1f} ms fit the budget {:.1f} ms: not counted",
+                late, pres + late, dropped, predictedFull, budget));
         return;
     }
     if (m_admGrace > 0) {

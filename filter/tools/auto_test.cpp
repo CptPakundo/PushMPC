@@ -818,32 +818,47 @@ int main()
             check(AdmissionBad(four, 4, 0, false) && !AdmissionBad(four, 4, 1, false), L"admission: > 12 % late over four windows steps down from full groups only");
         }
         // The replay: F5 of the 9bf476f retest (run 20261129-201916, flash clip, 8x at 240 Hz), the filter's frame log in
-        // 250 ms windows (presented, late) up to the step down at 20:21:21.836; pushcore held the pairs ending at source
-        // frames 123 and 124 (a flash) whole in the window before it; full groups measured 22.9 ms of a 30.7 ms budget.
-        // Then steady windows (the rest of the clip at full groups, not measured past the cut: synthetic).
+        // 250 ms windows (presented, late, of them dropped) up to the step down at 20:21:21.836 (measured, the first 9
+        // windows); pushcore held the pairs ending at source frames 123 and 124 (a flash) whole in the window before it
+        // (PushCoreStats.holdFlashes 0 -> 2); full groups measured 22.9 ms of a 30.7 ms budget. Past the cut the log is at
+        // 2X, so the tail continues the measured shape of the state at 10 s (every frame delivered one refresh late, none
+        // dropped: through pts 10.222 s at full groups) for 2 s, then a window with drops (as at 15 s, which ended it),
+        // then steady windows.
         {
-            const AdmWin f5[] = { {53, 0}, {52, 0}, {53, 0}, {52, 0}, {53, 0}, {52, 0}, {53, 0}, {47, 30}, {49, 28}, {53, 0}, {52, 0}, {53, 0}, {52, 0} };
-            const int64_t holds[] = { 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2 };   // PushCoreStats.holdPairs at each window's tick
-            const int N = int(sizeof(f5) / sizeof(f5[0]));
-            auto replay = [&](bool excuseOn, bool costFits, int& cutAt) {
+            struct W { AdmWin w; uint64_t dropped; };
+            std::vector<W> f5 = { {{53, 0}, 0}, {{52, 0}, 0}, {{53, 0}, 0}, {{52, 0}, 0}, {{53, 0}, 0}, {{52, 0}, 0}, {{53, 0}, 0}, {{47, 30}, 4}, {{49, 28}, 1} };
+            for (int i = 0; i < 8; ++i) f5.push_back({{50, 50}, 0});
+            f5.push_back({{50, 3}, 3});
+            for (int i = 0; i < 4; ++i) f5.push_back({{53, 0}, 0});
+            std::vector<int64_t> holds(f5.size(), 2); for (int i = 0; i < 7; ++i) holds[size_t(i)] = 0;
+            auto replay = [&](const std::vector<W>& win, const std::vector<int64_t>& hl, bool excuseOn, bool costFits, int& cutAt) {
                 HoldExcuse ex; AdmWin hist[4] = {}; int n = 0; cutAt = -1;
-                for (int i = 0; i < N && cutAt < 0; ++i) {
-                    const bool excused = ex.Window(holds[i], costFits) && excuseOn;
-                    if (excused && f5[i].late > 0) continue;   // AdmissionTick: left out, the windows before kept
+                for (size_t i = 0; i < win.size() && cutAt < 0; ++i) {
+                    const bool excused = ex.Window(hl[i], costFits, win[i].w.late, win[i].dropped) && excuseOn;
+                    if (excused && win[i].w.late > 0) continue;   // AdmissionTick: left out, the windows before kept
                     for (int k = 3; k > 0; --k) hist[k] = hist[k - 1];
-                    hist[0] = f5[i]; n = std::min(4, n + 1);
-                    if (AdmissionBad(hist, n, 0, false)) cutAt = i;
+                    hist[0] = win[i].w; n = std::min(4, n + 1);
+                    if (AdmissionBad(hist, n, 0, false)) cutAt = int(i);
                 }
             };
             int before = -1, now = -1, notFit = -1;
-            replay(false, true, before);
-            replay(true, true, now);
-            replay(true, false, notFit);
+            replay(f5, holds, false, true, before);
+            replay(f5, holds, true, true, now);
+            replay(f5, holds, true, false, notFit);
             check(before == 7, L"admission replay F5: the rules alone step down in the window of the flash hold (as measured: 30 of 236 late in 1.00 s)", std::format(L"window {}", before));
-            check(now < 0, L"admission replay F5: with the hold compose window and the one after left out, no step down", std::format(L"window {}", now));
+            check(now < 0, L"admission replay F5: the hold's window, the next and the one-refresh-behind windows after it left out: no step down", std::format(L"window {}", now));
             check(notFit == 7, L"admission replay F5: when the measured cost does not fit, the same windows count as before", std::format(L"window {}", notFit));
+            // masked holds (PushCoreStats.holdPairs on the armed route) do not start it: holdFlashes stays
+            std::vector<int64_t> noWhole(f5.size(), 0);
+            int masked = -1; replay(f5, noWhole, true, true, masked);
+            check(masked == 7, L"admission replay: without a pair held whole the same late windows count (masked holds never excuse)", std::format(L"window {}", masked));
+            // a real overload after a hold: drops in the windows after the carry count again
+            std::vector<W> over(f5.begin(), f5.begin() + 9);
+            for (int i = 0; i < 4; ++i) over.push_back({{40, 15}, 15});
+            int ov = -1; replay(over, holds, true, true, ov);
+            check(ov > 8, L"admission replay: frames dropped after the hold's two windows count as before (a real overload steps down)", std::format(L"window {}", ov));
             HoldExcuse ex;
-            const bool a = ex.Window(-1, true), b = ex.Window(-1, true), c = ex.Window(5, true), d = ex.Window(5, true), e = ex.Window(1, true), f = ex.Window(1, true);
+            const bool a = ex.Window(-1, true, 5, 0), b = ex.Window(-1, true, 5, 0), c = ex.Window(5, true, 5, 0), d = ex.Window(5, true, 5, 0), e = ex.Window(1, true, 5, 0), f = ex.Window(1, true, 5, 0);
             check(!a && !b && !c && !d && !e && !f, L"hold excuse: no count reported, the first count (a baseline), and a new graph's smaller count excuse nothing");
         }
         wprintf(L"  round 6: %d failed\n", routeFails);
