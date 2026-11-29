@@ -23,7 +23,8 @@ on:
 
 concurrency:
   group: mpv-native-arm64-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # a newer dispatch on a branch replaces the older one; never when called (release.yml: never cancelled midway), never on main
+  cancel-in-progress: ${{ github.workflow == 'mpv-native-arm64' && github.ref != 'refs/heads/main' }}
 
 jobs:
   nvl-fatbin:
@@ -191,13 +192,16 @@ jobs:
           if ($LASTEXITCODE) { throw 'reg add failed' }
           reg query 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers'
           exit 0
-      - uses: actions/cache@v4
+      # as mpv-native.yml's x64 job: one entry per pins / build script (was one per run, about 150 MB each, which
+      # pushed the 10 GB repository cache into evicting other entries); an older run's entry is the fallback
+      - uses: actions/cache/restore@v4
+        id: build-cache
         with:
           path: |
             ${{ runner.temp }}/pm-ccache
             ${{ runner.temp }}/pm-src
             ${{ runner.temp }}/pm-prefix
-          key: mpvnative-winarm64-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/build-unix.sh') }}-${{ github.run_id }}
+          key: mpvnative-winarm64-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/build-unix.sh') }}-built
           restore-keys: mpvnative-winarm64-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/build-unix.sh') }}-
       - name: Build FFmpeg + vf_pushmpc and mpv (MSYS2 CLANGARM64)
         shell: msys2 {0}
@@ -210,6 +214,14 @@ jobs:
           ccache -z 2>/dev/null || true
           bash mpvnative/ci/build-unix.sh $R/pm-prefix $R/pm-src msys2-arm64
           ccache -s 2>/dev/null | head -12 || true
+      - uses: actions/cache/save@v4
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/pm-ccache
+            ${{ runner.temp }}/pm-src
+            ${{ runner.temp }}/pm-prefix
+          key: mpvnative-winarm64-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/build-unix.sh') }}-built
       - name: Portable mpv folder (mpv + our FFmpeg + engine + the CLANGARM64 runtime DLLs they import)
         shell: msys2 {0}
         run: |

@@ -27,7 +27,8 @@ on:
 
 concurrency:
   group: pmml-qdq-${{ github.ref }}-${{ github.workflow }}
-  cancel-in-progress: true
+  # a newer dispatch on a branch replaces the older one; never when called (a release run is never cancelled midway), never on main
+  cancel-in-progress: ${{ github.workflow == 'pmml-qdq' && github.ref != 'refs/heads/main' }}
 
 env:
   PIN: scripts/ml-runtime-pin.json
@@ -35,7 +36,14 @@ env:
   CALIB: '24'
 
 jobs:
-  qdq:
+  # one job per model role, in parallel (each role is independent: its own calibration, variants and gate); the
+  # artifact pmml-qdq is put together in the qdq job below exactly as one job wrote it
+  role:
+    name: role (${{ matrix.role }})
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [fast, quality]
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     steps:
@@ -98,7 +106,7 @@ jobs:
           # the first passing variant per role ends that role (each costs about 2.3 minutes); extra_variants adds the
           # record-only ones (the percentile run took the runner down after a pass, release run 45960732290)
           extra='${{ inputs.extra_variants && '--extra-variants' || '' }}'
-          for role in fast quality; do
+          for role in ${{ matrix.role }}; do
             rc=0; t0=$SECONDS
             ~/q/bin/python -I pmml/scripts/quantize_qnn.py --models qdq-data/models --graphs qdq-data/graphs --clips $clips \
               --role $role --out out --calib-frames "$CALIB" --frames "$FRAMES" --gate-db 0.3 $extra 2>&1 | tee out/$role.log || rc=$?
@@ -106,6 +114,39 @@ jobs:
             [ $rc -eq 0 ] || [ $rc -eq 1 ] || { echo "::error::quantize_qnn.py $role: exit $rc"; exit 1; }
             [ $rc -eq 0 ] || echo "::warning title=O4 $role::no int8 variant within the 0.3 dB gate: qnn-split stays off for the $role model"
           done
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pmml-qdq-role-${{ matrix.role }}
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  # the artifact as the single job wrote it: both roles' networks and reports, NOTICE.txt as the roles appended to it in
+  # order (fast, then quality: the header once, one Files line per passing role), SHA256SUMS over the lot, the summary
+  qdq:
+    needs: role
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: pmml-qdq-role-*, path: parts }
+      - name: The roles together (NOTICE.txt, SHA256SUMS, summary)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for role in fast quality; do
+            p=parts/pmml-qdq-role-$role
+            cp "$p/pushflow-$role-qdq.json" "$p/$role.log" out/
+            [ ! -f "$p/pushflow-$role-qdq.onnx" ] || cp "$p/pushflow-$role-qdq.onnx" out/
+          done
+          # RIFE_LICENSE.txt: the same text from both (each role wrote it; the last write stood)
+          cmp parts/pmml-qdq-role-fast/RIFE_LICENSE.txt parts/pmml-qdq-role-quality/RIFE_LICENSE.txt
+          cp parts/pmml-qdq-role-quality/RIFE_LICENSE.txt out/
+          # NOTICE.txt: quality appended its Files line to fast's file; here its lines after the shared header follow fast's
+          hdr() { sed -n '1,/^Files:$/p' "$1"; }
+          diff <(hdr parts/pmml-qdq-role-fast/NOTICE.txt) <(hdr parts/pmml-qdq-role-quality/NOTICE.txt)
+          { cat parts/pmml-qdq-role-fast/NOTICE.txt; sed '1,/^Files:$/d' parts/pmml-qdq-role-quality/NOTICE.txt; } > out/NOTICE.txt
           echo '| model | written | variant | per clip loss (dB) |' >> $GITHUB_STEP_SUMMARY; echo '|---|---|---|---|' >> $GITHUB_STEP_SUMMARY
           for j in out/pushflow-*-qdq.json; do
             jq -r '"| \(.role) | \(.pass) | \(.variant // "-") | |", (.variants | to_entries[] | "| | \(.value.pass) | \(.key)\(if .value.shippable then "" else " (measured only)" end) | \(.value.loss_overall_db) overall; \(.value.loss_db | to_entries | map("\(.key) \(.value)") | join(", ")) |")' "$j" >> $GITHUB_STEP_SUMMARY
