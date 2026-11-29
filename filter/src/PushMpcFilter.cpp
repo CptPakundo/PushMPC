@@ -5740,7 +5740,7 @@ void CPushMpcFilter::AutoLoop()
                 running += m_hudState == 1 ? (m_hudPixels ? std::format(L", steady logos on ({} px)", m_hudPixels) : std::wstring(L", steady logos on"))
                          : m_hudState == 2 ? std::wstring(L", steady logos unavailable") : std::wstring(L", steady logos not with this method");
             if (applied.multiplier >= 2 && m_fgRun <= PUSHCORE_FG_NVOF && applied.heldFrames)
-                running += c.animation ? L", animation: " + c.animNote : std::wstring(L", held frames re-timed");
+                running += c.animation ? L", animation: " + c.animNote : std::wstring(applied.heldFrames >= 2 ? L", held frames re-timed" : L", held frames re-timed when found");
             if (!m_fgRunNote.empty()) running += L" (" + m_fgRunNote + L")";
         }
         {

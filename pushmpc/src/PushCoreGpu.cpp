@@ -816,6 +816,12 @@ struct PushCore {
     struct DetPending { uint64_t seq = 0; bool compared = false; int64_t pts = 0; };
     std::deque<DetPending> detPending;     // disarmed: tested frames whose result is not read yet (source order)
     bool routeWaitLogged = false;
+    bool routeProofLogged = false;         // "first held frame re-timed" once per arming (a live proof; the totals come at teardown)
+    void routeProof(uint64_t seq, int64_t pts, const char* how) {
+        if (routeProofLogged) return;
+        routeProofLogged = true;
+        veyra::log::info("pushcore", std::format("held-frame route: first held frame re-timed since it armed: source frame {} (pts {:.3f} s), {}", seq, double(pts) / 1e7, how));
+    }
     bool heldDetecting() const { return heldEligible && haveSettings && settings.heldFrames != 0 && fg && multiplier >= 2 && !warming; }
     bool routeArmed() const { return haveSettings && (settings.heldFrames >= 2 || routeGate.Armed()); }
     bool retimingOn() const { return heldDetecting() && routeArmed(); }
@@ -2497,6 +2503,7 @@ struct PushCore {
             // the queue starts with the next source frame: a fresh planner history, no re-timer state from before (when
             // it arms again while a disarm still drains the queue, the frames in it simply take the route again)
             if (!queuedFrames()) { retimer.Reset(); readyGraph.clear(); clearRegions(); }
+            routeProofLogged = false;
             const int look = spanVfgOk && cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
             veyra::log::info("pushcore", std::format("held-frame route armed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; re-timing queue{}{} on, "
                 "the source runs up to {} frames further ahead from here (latency only, timestamps unchanged)", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
@@ -2709,7 +2716,10 @@ struct PushCore {
             // repair mode: a held frame is repaired, not dropped (its parts get their in-betweens at the source rate)
             retimer.Push(seq, isHeld && retimingOn() && !repairMode() && holdRetimeWanted(), disc, acts);
             for (const auto& a : acts) {
-                if (a.kind == Action::Drop) { waiting.erase(a.frame); ++st.heldDropped; }
+                if (a.kind == Action::Drop) {
+                    if (auto wd = waiting.find(a.frame); wd != waiting.end()) routeProof(a.frame, wd->second.pts, "a wholly held frame, its span re-timed whole");
+                    waiting.erase(a.frame); ++st.heldDropped;
+                }
                 else readyGraph.push_back({a.frame, a.multiplier, a.gap});
             }
         }
@@ -3482,6 +3492,7 @@ struct PushCore {
             imm4->Flush();
             p.copyValue = value11;   // the graph waits for the repaired slot
             ++repairedFrames; repairedWholly += wholly;
+            routeProof(p.seq, p.pts, wholly ? "a wholly held frame, by the source repair" : "a partly held frame, by the source repair");
             pendingRepairMs = costRepair.p50() > 0 ? costRepair.p50() : 3.0;
             if (!repairLogged) { repairLogged = true; veyra::log::info("pushcore", std::format("source repair: first repaired frame {} ({} part(s), first pair {} -> {} at t {:.2f}, threshold {:.1f} codes)", p.seq, groups.size(), groups[0].pairFrom, groups[0].d1, groups[0].t, planThr.load())); }
         }
