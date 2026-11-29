@@ -59,6 +59,19 @@ std::wstring RegFilterStr(const wchar_t* name)
     return buf;
 }
 std::wstring LocalAppData() { wchar_t b[MAX_PATH] = {}; return GetEnvironmentVariableW(L"LOCALAPPDATA", b, MAX_PATH) ? b : L""; }
+// pushcore's own log on this route (as the filter's and the VapourSynth route's): PUSHMPC_CORE_LOG, else
+// %LOCALAPPDATA%\PushMPC\logs\pushcore-engine-mpv.log
+std::wstring CoreLogPath()
+{
+    wchar_t b[1024] = {};
+    const DWORD n = GetEnvironmentVariableW(L"PUSHMPC_CORE_LOG", b, 1024);
+    if (n && n < 1024) return std::wstring(b, n);
+    std::wstring d = LocalAppData();
+    if (d.empty()) return {};
+    d += L"\\PushMPC"; CreateDirectoryW(d.c_str(), nullptr);
+    d += L"\\logs"; CreateDirectoryW(d.c_str(), nullptr);
+    return d + L"\\pushcore-engine-mpv.log";
+}
 bool IsHdr(int32_t t) { return t == 16 || t == 18; }
 
 // ------------------------------------------------------------------------------------------------ the warm core
@@ -573,6 +586,8 @@ private:
             cfg.sr = -1; cfg.fg = -1; cfg.multiplier = -1; cfg.vfgQuality = -1;
             cfg.shaderDir = DirExists(shaders) ? shaders.c_str() : nullptr;
             cfg.settings = &m_ps;
+            const std::wstring coreLog = CoreLogPath();   // pushcore's own lines (the held-frame route, the cut guard ...)
+            cfg.logFile = coreLog.empty() ? nullptr : coreLog.c_str();
             char eb[1024] = {};
             std::string qwhy;
             if (QuickWanted(w, qwhy)) {
@@ -645,6 +660,8 @@ private:
             cfg.sr = -1; cfg.fg = -1; cfg.multiplier = -1; cfg.vfgQuality = -1;
             cfg.shaderDir = shaderDir ? shaders.c_str() : nullptr;
             cfg.settings = &ps;
+            const std::wstring coreLog = CoreLogPath();
+            cfg.logFile = coreLog.empty() ? nullptr : coreLog.c_str();
             cfg.flags = PUSHCORE_FLAG_WARMUP_GPU_ONLY;
             char eb[1024] = {};
             const ULONGLONG t0 = GetTickCount64();
