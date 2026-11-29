@@ -6010,6 +6010,9 @@ bool CPushMpcFilter::DrainBeforeReload()
     const double ms = QpcMs(Qpc() - m_drainQpc);
     if (v == pm::reload::DrainStep::Wait) {
         if (first) Log(std::format("settings reload: the {} frame(s) inside pushcore go out first (no new source frame until the rebuild)", m_drainFrom));
+        // the no-output guard watches the drain too (no submit arms it meanwhile): 2 s without any output while frames
+        // are still inside = pushcore stopped giving frames back (it falls back to the source frames, as for a submit)
+        { int64_t none = 0; m_waitOutQpc.compare_exchange_strong(none, Qpc()); }
         return false;
     }
     if (v == pm::reload::DrainStep::ReloadLate) Log(std::format("settings reload: after {:.0f} ms the stream clock passed the last source frame given to pushcore (pts {:.3f} s): what is still inside would be late, the reload drops it", ms, m_drainLastPts / 1e7));
