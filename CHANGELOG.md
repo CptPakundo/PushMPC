@@ -36,9 +36,9 @@ sets itself up for your graphics card and display.
   interpolation, which make their frames outside PushMPC.
 - Smooth motion for cartoons and anime drawn "on twos" or "on threes" (each drawing shown for two or three frames):
   the in-between frames are spread over the whole drawing instead of moving in one step and stopping in the next.
-  In MPC-HC, MPC-BE, PotPlayer, VLC and Kodi on Windows, with Animation on Auto (the default), this starts only once
-  PushMPC finds repeated drawings in the picture and stops again when they stop, so live action plays as with
-  Animation off.
+  In MPC-HC, MPC-BE, PotPlayer, VLC, Kodi and mpv on Windows, with Animation on Auto (the default), this starts only
+  once PushMPC finds repeated drawings in the picture and stops again when they stop. Live action keeps one part of
+  it: a camera flash or a single inserted frame is shown as it is, never blended into the frames around it.
 - Interlaced video (TV recordings, many DVDs and broadcasts) gets smooth motion too. PushMPC sees the combing in the
   picture itself (never trusting the file's labels), deinterlaces it into whole frames, one per field, and then
   generates from those. In mpv (PushMPC's own mpv and, on Linux, your distribution's mpv

@@ -162,8 +162,11 @@ typedef struct PushCoreSettings {
        holds in the next. Runs of more than three held frames (a still) are shown as they are. The outputs keep the
        source timestamps; pushcore takes up to 12 source frames ahead to wait for the next distinct one. With 1 (Auto) all
        of it (the queue, the planner, the hold compose, the source repair) waits until held drawings are found: until then,
-       and again once they stop, only the held-frame test runs and frames go to frame generation as with 0
-       (PushCoreStats.repairActive / the log's "held-frame route" lines tell). 2 = from the first frame, and the
+       and again once they stop, only the held-frame test runs and frames go to frame generation as with 0 (with the
+       live transient hold in holdFlags: through a queue of two frames of look-ahead that holds a whole-picture flash or
+       inserted frame instead of blending it) (PushCoreStats.repairActive / the log's "held-frame route" lines tell).
+       Frames waiting for look-ahead go as they are once the caller's stream clock (PushCoreSubmitTiming.streamNow100ns)
+       reaches their presentation deadline, else after 250 ms without a new source frame. 2 = from the first frame, and the
        per-region source repair runs without waiting for held drawings to be found (Animation On). Default 0. */
     int32_t heldFrames;
     /* Appended (PUSHCORE_FEATURE_ANIME_SR): the anime upscaler that srMethod PUSHCORE_SR_METHOD_PMML runs
