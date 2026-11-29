@@ -129,7 +129,7 @@ jobs:
           $stub = "$PWD\vsplugin\bin\stub".Replace('\', '/')
           $vpy = "$t\pushmpc.vpy".Replace('\', '/')
           & "$env:MPVDIR\mpv.com" --no-config --vo=null --ao=null --hwdec=no --hr-seek-framedrop=no --interpolation=no `
-            "--vf=vapoursynth=file=[$vpy]:buffered-frames=11:concurrent-frames=2:user-data=[adapter=warp,core_dir=$stub,smoother=$env:K,sharper=off]" `
+            "--vf=vapoursynth=file=[$vpy]:buffered-frames=8:concurrent-frames=2:user-data=[adapter=warp,core_dir=$stub,smoother=$env:K,sharper=off]" `
             "--script=$PWD\vsplugin\tests\ci\seek.lua" --msg-level=all=v "$t\clip.y4m" 2>&1 | Tee-Object "$t\mpv.log" | Select-String 'vapoursynth|pushmpc-ci|Error' | Select-Object -Last 40
           $mlog = Get-Content "$t\mpv.log" -Raw
           if ($mlog -notmatch 'pushmpc-ci: estimated-vf-fps=([\d.]+)') { throw 'mpv did not report the filter rate' }
@@ -152,7 +152,7 @@ jobs:
           $env:PUSHMPC_VS_LOG_DIR = "$env:RUNNER_TEMP\logs-mpvend"
           $stub = "$PWD\vsplugin\bin\stub".Replace('\', '/')
           $vpy = "$t\pushmpc.vpy".Replace('\', '/')
-          $vf = "--vf=vapoursynth=file=[$vpy]:buffered-frames=11:concurrent-frames=2:user-data=[adapter=warp,core_dir=$stub,smoother=$env:K,sharper=off,chroma=420]"
+          $vf = "--vf=vapoursynth=file=[$vpy]:buffered-frames=8:concurrent-frames=2:user-data=[adapter=warp,core_dir=$stub,smoother=$env:K,sharper=off,chroma=420]"
           function Count-Shown($dir, $extra) {
             New-Item -ItemType Directory $dir -Force | Out-Null
             & "$env:MPVDIR\mpv.com" --no-config --vo=image --vo-image-format=png "--vo-image-outdir=$dir" --untimed --framedrop=no --ao=null --hwdec=no `
@@ -206,7 +206,7 @@ jobs:
           $env:PUSHMPC_VS_LOG_DIR = "$env:RUNNER_TEMP\logs-mpvil"
           $stub = "$PWD\vsplugin\bin\stub".Replace('\', '/')
           $vpy = "$t\pushmpc.vpy".Replace('\', '/')
-          $vf = "--vf=vapoursynth=file=[$vpy]:buffered-frames=11:concurrent-frames=2:user-data=[adapter=warp,core_dir=$stub,smoother=$env:K,sharper=off,chroma=420,backend=nvidia]"
+          $vf = "--vf=vapoursynth=file=[$vpy]:buffered-frames=8:concurrent-frames=2:user-data=[adapter=warp,core_dir=$stub,smoother=$env:K,sharper=off,chroma=420,backend=nvidia]"
           function Count-Shown($dir, $files) {
             New-Item -ItemType Directory $dir -Force | Out-Null
             & "$env:MPVDIR\mpv.com" --no-config --vo=image --vo-image-format=png "--vo-image-outdir=$dir" --untimed --framedrop=no --ao=null --hwdec=no `
@@ -224,7 +224,7 @@ jobs:
           # where mpv's source ends: N frames, then the file closes (the guard hands on a flagged end frame only to a
           # backend that takes it)
           foreach ($c in @(@('enable=0', "adapter=warp,core_dir=$stub,enable=0,backend=nvidia"), @('portable x1', 'backend=portable,smoother=1'))) {
-            $vf = "--vf=vapoursynth=file=[$vpy]:buffered-frames=11:concurrent-frames=2:user-data=[$($c[1])]"
+            $vf = "--vf=vapoursynth=file=[$vpy]:buffered-frames=8:concurrent-frames=2:user-data=[$($c[1])]"
             $got = Count-Shown "$t\pass-$($c[0] -replace '\W', '')" @("$t\progressive.y4m")   # a hang ends at the step's timeout
             Write-Host "interlaced check (mpv, $($c[0]) behind the guard): $got of $n frames, then the end (want $n)"
             if ("$got" -ne "$n") { Write-Host "::error::mpv $($c[0]): $got frames, want $n and an exit"; $rc = 1 }

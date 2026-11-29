@@ -147,7 +147,28 @@ static void TestPipelineLookahead()
         CHECK(core.submits == 60);
         CHECK(pipe.Count().discontinuities == 1);
         CHECK(widest == kPushcoreLookahead + 2);                 // s .. s + 1 + look-ahead
-        CHECK(widest + 1 + 2 <= 11);                              // + concurrent-frames 2, + kMaxGap's 2: pushmpc.lua buffered 11
+    }
+    // mpv's buffer (vf_vapoursynth.c, buffered-frames 8 x concurrent-frames 2 = 16): a request at or past the oldest
+    // buffered frame + 16 drops the oldest ("too far in the future"), a request before the oldest fails ("Frame N requested,
+    // but only have frames starting from M"). Requests of two outputs are issued before the first is produced (concurrent
+    // requests), in order and with a forward jump (mpv dropping outputs: a kMaxGap fill): none may fail
+    for (int k : { 2, 4, 8 }) for (int jump : { 0, 3 }) {
+        LagCore core; Pipeline<int> pipe;
+        core.k = k; pipe.Init(k, 80, SrcDur100ns(24000, 1001)); core.dur = SrcDur100ns(24000, 1001);
+        pipe.SetLookahead(kPushcoreLookahead); pipe.Reset();
+        int64_t oldest = 0; int failed = 0, ok = 0;
+        auto ask = [&](int64_t from, int64_t to) {
+            for (int64_t f = from; f <= to; ++f) { if (f < oldest) ++failed; while (f >= oldest + kMpvBufferFrames) ++oldest; }
+        };
+        std::vector<int64_t> order;
+        for (int64_t n = 0; n < 80 * k; ++n) { if (jump && n == 30 * k) n += jump * k; order.push_back(n); }
+        for (size_t i = 0; i < order.size(); ++i) {
+            int64_t from, to; pipe.Requests(order[i], from, to); ask(from, to);
+            if (i + 1 < order.size()) { int64_t f2, t2; pipe.Requests(order[i + 1], f2, t2); ask(f2, t2); }   // the concurrent next request
+            ok += pipe.Produce(order[i], from, core, 2000).ok;
+        }
+        CHECK(failed == 0);
+        CHECK(ok == int(order.size()));
     }
 }
 static void TestPipeline()

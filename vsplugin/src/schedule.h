@@ -57,9 +57,14 @@ inline int64_t NearestReal(int64_t n, int k, int64_t srcFrames)
 inline constexpr int64_t kMaxGap = 4; // a forward jump of at most this many source frames is submitted through, else reset
 // pushcore with held-frame re-timing (PushCoreSettings.heldFrames): a source frame's outputs come once the frames up to
 // 6 after it are in (pushmpc/src/HeldFrames.h kCascadeLookahead: the source repair's plans of its parts' future ends;
-// the re-timer alone waits 3, the live flash test 2). mpv's vapoursynth buffered-frames must cover the request window
-// s .. s + 2 + this (+1 with concurrent-frames 2) plus kMaxGap's 2 (integrations/mpv/pushmpc.lua: 11)
+// the re-timer alone waits 3, the live flash test 2). mpv's vapoursynth buffer (vf_vapoursynth.c: buffered-frames x
+// concurrent-frames frames, 8 x 2 = 16; a request at or past its oldest frame + 16 drops the oldest, one before its oldest
+// fails) must hold the request window: s .. s + 1 + this, with the concurrent next output reaching one further, needs 8
+// (sched_test's mpv buffer model fails at 7, passes at 8; mpv has 16).
+// buffered-frames stays 8: mpv reads that far ahead whatever is asked and drops those frames when the filter is removed
+// or added again (integrations/mpv/pushmpc.lua)
 inline constexpr int kPushcoreLookahead = 6;
+inline constexpr int kMpvBufferFrames = 8 * 2;   // pushmpc.lua: buffered 8, concurrent 2
 
 struct Plan { bool discontinuity = false; int64_t from = 0, to = -1; };
 // the source frames to request in arInitial: from what is already submitted (a short gap is filled in) up to hi
