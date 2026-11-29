@@ -796,8 +796,12 @@ struct PushCore {
     struct Pending {
         uint32_t slot = 0; uint64_t seq = 0; int64_t pts = 0; uint32_t flags = 0; uint64_t copyValue = 0;
         bool compared = false, haveTiming = false;
+        bool compared2 = false;            // also tested against the frame two before (held2: the live inserted-frame test)
         PushCoreSubmitTiming timing{};
     };
+    pushmpc::HeldDetector held2;           // s against s - 2 (whole-frame numbers only)
+    bool held2Ok = false;
+    int prevIngestSlot2 = -1;              // the slot of the frame two before (-1: a discontinuity between)
     std::deque<Pending> pendingIn;         // ingested, the test result not read yet
     std::map<uint64_t, Pending> waiting;   // tested: waiting for the next distinct frame, or for the graph
     struct ReadyGraph { uint64_t seq; uint32_t multiplier, gap; };
@@ -825,14 +829,72 @@ struct PushCore {
     bool heldDetecting() const { return heldEligible && haveSettings && settings.heldFrames != 0 && fg && multiplier >= 2 && !warming; }
     bool routeArmed() const { return haveSettings && (settings.heldFrames >= 2 || routeGate.Armed()); }
     bool retimingOn() const { return heldDetecting() && routeArmed(); }
-    bool holdActive() const { return holdOn && retimingOn(); }
+    bool holdActive() const { return holdOn && retimingOn(); }   // the planner's hold plans (the armed route)
+    // The live flash / impact hold (PushCoreSettings.holdFlags transients + PUSHCORE_HOLD_LIVE_TRANSIENTS, Auto's default):
+    // while the route is not armed the frames still pass the queue, with only the whole-frame transient test
+    // (HoldPlan.h DetectTransientLite on the held test's numbers) and two frames of look-ahead (HeldFrames.h
+    // TransientReady): no planner, no re-timing, no source repair, no block match.
+    bool transientsWanted() const {
+        using namespace pushmpc::held;
+        return holdOn && !holdSplit && (holdFlg[0] & kHoldTransients) && (holdFlg[0] & kHoldLiveTransients) && holdMode[0] != AnimMode::Off;
+    }
+    bool queueOn() const { return heldDetecting() && (routeArmed() || transientsWanted()); }
+    bool transientOnly() const { return queueOn() && !routeArmed(); }
+    bool composeOn() const { return holdOn && queueOn(); }
+    std::map<uint64_t, pushmpc::held::FrameStat> tStat;          // per frame: the whole-frame numbers (pumpHeld, source order)
+    std::map<uint64_t, pushmpc::held::TransientMarks> tMarks;    // per frame: its transient marks (needs s+1, s+2)
+    uint64_t tLastStat = 0; bool tAnyStat = false;
+    uint64_t tHeldPairs = 0, tFlashPairs = 0, tInsertPairs = 0, tPairs = 0; bool tLogged = false;
+    void transientPush(uint64_t seq, const pushmpc::held::FrameStat& f) {
+        using namespace pushmpc::held;
+        tStat[seq] = f; tLastStat = seq; tAnyStat = true;
+        if (seq >= 3) {   // the marks of seq - 2 (needs seq - 3 .. seq)
+            FrameStat w[4];
+            for (int k = 0; k < 4; ++k) { auto it = tStat.find(seq - 3 + uint64_t(k)); if (it != tStat.end()) w[k] = it->second; }
+            tMarks[seq - 2] = DetectTransientLite(w);
+        }
+        while (tStat.size() > 8) tStat.erase(tStat.begin());
+        while (tMarks.size() > 8) tMarks.erase(tMarks.begin());
+    }
+    // the hold plan of the pair ending at seq, from the marks of seq - 2 .. seq (missing = none)
+    pushmpc::held::HoldPlan transientPlan(uint64_t seq) const {
+        using namespace pushmpc::held;
+        auto mk = [&](uint64_t q) { auto it = tMarks.find(q); return it == tMarks.end() ? TransientMarks{} : it->second; };
+        HoldPlan p;
+        TransientHold(holdMode[0], holdFlg[0], false, seq >= 2 ? mk(seq - 2) : TransientMarks{}, seq >= 1 ? mk(seq - 1) : TransientMarks{}, mk(seq), p);
+        return p;
+    }
+    // the caller's stream clock (PushCoreSubmitTiming.streamNow100ns), extrapolated: the deadline rule (HeldFrames.h PastDeadline)
+    bool haveClock = false; double clockStreamMs = 0; Clock::time_point clockWall{};
+    bool anySent = false; double lastSentPtsMs = 0;              // the newest source frame given to the graph
+    bool pastDeadline() {
+        if (!haveClock || !queuedFrames()) return false;
+        double head = std::numeric_limits<double>::max();
+        for (const auto& p : pendingIn) head = std::min(head, double(p.pts) / 1e4);
+        for (const auto& kv : waiting) head = std::min(head, double(kv.second.pts) / 1e4);
+        const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
+        const double cost = costFull.pct(0.95);
+        return pushmpc::held::PastDeadline(now, cost > 0 ? cost : 0.0, anySent, lastSentPtsMs, head);
+    }
+    uint64_t deadlineFlushes = 0; bool inDeadline = false;
+    // a pump's final: the frames waiting for look-ahead go as they are once their deadline is reached
+    bool pumpFinal() {
+        const bool d = pastDeadline();
+        if (d && !inDeadline) {
+            if (deadlineFlushes++ < 3)
+                veyra::log::info("pushcore", std::format("queue: the presentation deadline reached with {} source frames waiting (stream clock + graph p95 {:.1f} ms at the last frame given to the graph): they go as they are",
+                    queuedFrames(), costFull.pct(0.95)));
+        }
+        inDeadline = d;
+        return d;
+    }
     size_t queuedFrames() const { return pendingIn.size() + waiting.size(); }
     bool slotQueued(uint32_t slot) const {
         for (const auto& p : pendingIn) if (p.slot == slot) return true;
         for (const auto& kv : waiting) if (kv.second.slot == slot) return true;
         return false;
     }
-    void clearHeldQueues() { pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); retimer.Reset(); prevIngestSlot = -1; clearRegions(); }
+    void clearHeldQueues() { pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tAnyStat = false; tLastStat = 0; anySent = false; clearRegions(); }
 
     // ---- per-region re-timing: source repair (HeldFrames.h PlanRepairs, PushCoreRegion.h) ----
     // Before a source frame goes to the graph, each part of it that is held between two of its drawings (d0 < s < d1, both
@@ -1450,6 +1512,8 @@ struct PushCore {
         // Held-frame test: prepared for every stream (8-bit and 10-bit); it runs only while re-timing is asked for
         heldEligible = held.init(d11.Get());
         if (!heldEligible) veyra::log::warn("pushcore", "held-frame test unavailable (no re-timing): " + held.why());
+        // the second pass (s against s - 2) for the live inserted-frame test; without it only flashes are found there
+        held2Ok = heldEligible && held2.init(d11.Get());
         return PUSHCORE_OK;
     }
 
@@ -2250,12 +2314,14 @@ struct PushCore {
     bool canSubmit() {
         if (!graph) return false;
         if (pumpError != PUSHCORE_OK) return true;   // submit reports it
-        if (!retimingOn()) {
-            if (queuedFrames() && (pumpError = pumpHeld(true)) != PUSHCORE_OK) return true;   // re-timing switched off: the queue first
+        if (!queueOn()) {
+            if (queuedFrames() && (pumpError = pumpHeld(true)) != PUSHCORE_OK) return true;   // the queue switched off: the queue first
             return queuedFrames() == 0 && graph->nextFrameSlotAvailable() && (!xefg || xefg->canSubmit());
         }
-        if ((pumpError = pumpHeld(false)) != PUSHCORE_OK) return true;
-        return queuedFrames() < kMaxQueued && !slotQueued(uint32_t(inIndex % kIngressSlots)) && (!xefg || xefg->canSubmit());   // the ring (17) keeps d0 alive behind the queue
+        if ((pumpError = pumpHeld(pumpFinal())) != PUSHCORE_OK) return true;
+        // the flash test alone (route not armed) holds at most its look-ahead + the frame being tested + the new one
+        const size_t cap = transientOnly() ? size_t(pushmpc::held::kTransientLookahead) + 3 : kMaxQueued;
+        return queuedFrames() < cap && !slotQueued(uint32_t(inIndex % kIngressSlots)) && (!xefg || xefg->canSubmit());   // the ring (17) keeps d0 alive behind the queue
     }
 
     bool ensureIngress(ID3D11Texture2D* src) {
@@ -2435,19 +2501,34 @@ struct PushCore {
             veyra::log::info("pushcore", std::format("source frame interval {:.3f} ms measured from the timestamps (nominal {:.3f} ms{})", intervalMeter.seconds() * 1000.0,
                 stream.fpsNum > 0 && stream.fpsDen > 0 ? 1000.0 * double(stream.fpsDen) / double(stream.fpsNum) : 0.0, was > 0 ? std::format(", was {:.3f} ms", was) : std::string()));
         }
-        if (retimingOn()) {
+        // the caller's stream clock at this submit (the deadline rule; callers without one pass INT64_MIN)
+        if (timing && timing->structSize >= PUSHCORE_SUBMIT_TIMING_SIZE_V2 && timing->streamNow100ns != INT64_MIN) {
+            haveClock = true; clockStreamMs = double(timing->streamNow100ns) / 1e4; clockWall = Clock::now();
+        }
+        const bool discIn = (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0;
+        if (queueOn()) {
             // the held-frame test against the source frame before (same size, no discontinuity); the frame waits in
-            // the queue until its result is read
+            // the queue until its result is read. With the live transient test also against the frame two before.
             Pending p;
             p.slot = slotIndex; p.seq = seq; p.pts = pts; p.flags = submitFlags; p.copyValue = copyValue;
             if (timing) { p.haveTiming = true; std::memcpy(&p.timing, timing, std::min<size_t>(sizeof(p.timing), timing->structSize)); }
-            if (prevIngestSlot >= 0 && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY))
+            if (prevIngestSlot >= 0 && !discIn)
                 p.compared = held.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot].tex.Get(), stream.width, stream.height, seq);
+            if (held2Ok && transientsWanted() && prevIngestSlot2 >= 0 && !discIn)
+                p.compared2 = held2.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot2].tex.Get(), stream.width, stream.height, seq);
             imm4->Flush();
+            prevIngestSlot2 = discIn ? -1 : prevIngestSlot;
             prevIngestSlot = int(slotIndex);
-            if (!heldLogged) {
+            if (!heldLogged && retimingOn()) {
                 heldLogged = true;
                 veyra::log::info("pushcore", std::format("held-frame re-timing on: {}x per source frame, graph {}x, lookahead {}, queue {}", multiplier, graphMultiplier, pushmpc::held::kLookahead, kMaxQueued));
+            }
+            if (!routeWaitLogged && transientOnly()) {
+                routeWaitLogged = true;
+                veyra::log::info("pushcore", std::format("held-frame route waiting for held drawings (Animation Auto): frames go to the graph as with Animation Off, "
+                    "except that a whole-picture flash or inserted frame is held, not blended ({} frames of look-ahead, no re-timing); only the held-frame and flash tests run; "
+                    "it arms at {:.0f} % held drawings over the last frames (at least 48, up to 240) and disarms below {:.0f} %", pushmpc::held::kTransientLookahead,
+                    100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose));
             }
             pendingIn.push_back(p);
             ++st.submitted;
@@ -2471,6 +2552,7 @@ struct PushCore {
             }
         }
         imm4->Flush();
+        prevIngestSlot2 = discIn ? -1 : prevIngestSlot;
         prevIngestSlot = int(slotIndex);
         ++st.submitted;
         const int rc = processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, seq, t0);
@@ -2517,7 +2599,10 @@ struct PushCore {
         if (!haveSettings || settings.heldFrames == 0 || !heldEligible) return;
         veyra::log::info("pushcore", std::format("held-frame route ({}): {}; armed {} time(s), disarmed {} time(s), armed for {} of {} tested frames; held drawings now {:.1f} % of the last {} frames, at most {:.1f} %",
             settings.heldFrames >= 2 ? "Animation On: always armed" : "Animation Auto", routeArmed() ? "armed" : "not armed",
-            routeGate.Arms(), routeGate.Disarms(), routeGate.ArmedFrames(), routeGate.Frames(), 100.0 * routeGate.Ratio(), routeGate.Size(), 100.0 * routeGate.MaxRatio()));
+            routeGate.Arms(), routeGate.Disarms(), routeGate.ArmedFrames(), routeGate.Frames(), 100.0 * routeGate.Ratio(), routeGate.Size(), 100.0 * routeGate.MaxRatio())
+            + (transientsWanted() ? std::format("; while not armed: {} pairs through the flash test, {} held whole ({} flash, {} inserted frame); presentation deadline reached {} time(s)",
+                                                tPairs, tHeldPairs, tFlashPairs, tInsertPairs, deadlineFlushes)
+                                  : std::format("; presentation deadline reached {} time(s)", deadlineFlushes)));
     }
 
     // One source frame from its ingress slot into the graph. perCall: the graph's multiplier for the pair that ends at
@@ -2615,8 +2700,9 @@ struct PushCore {
             inflight.push_back({startMs + cost, value12 + 1});   // the Signal below
             if (inflight.size() > 16) inflight.pop_front();
         }
-        if (holdActive()) { const int hr = composeHolds(b, gap, sourceIndex); if (hr != PUSHCORE_OK) return hr; }
-        else holdPrevReal = nullptr;   // disarmed: the next armed pair starts without a stale previous real frame
+        if (composeOn()) { const int hr = composeHolds(b, gap, sourceIndex); if (hr != PUSHCORE_OK) return hr; }
+        else holdPrevReal = nullptr;   // no queue: the next queued pair starts without a stale previous real frame
+        anySent = true; lastSentPtsMs = double(pts) / 1e4;
         // One shared fence value after everything this source frame queued (VFG's CUDA work is a
         // queue Wait inside process, so queue order covers generated frames too).
         if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(batch)")) return PUSHCORE_ERROR;
@@ -2706,6 +2792,14 @@ struct PushCore {
                 heldRatio.Push(isHeld);
                 if (isHeld) ++st.heldFrames;
             }
+            if (transientsWanted()) {
+                // the whole-frame numbers of the live transient test (kept in both modes: a switch keeps its history)
+                FrameStat f;
+                if (p.compared && d.valid) { f.valid = true; f.mean = float(d.meanLuma()); f.diff = float(d.meanCodes()); f.share = d.share8(); }
+                DiffStats d2;
+                if (f.valid && p.compared2 && held2.read(imm.Get(), p.seq, d2, true) && d2.valid) f.skip = float(d2.meanCodes());
+                transientPush(p.seq, f);
+            }
             routeFeed(p.compared && d.valid, p.compared && IsHeld(d), p.seq, p.pts);   // may disarm: the rest goes as it is
             const uint64_t seq = p.seq;
             const bool disc = (p.flags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0 || !p.compared;
@@ -2732,7 +2826,8 @@ struct PushCore {
         while (!readyGraph.empty() && graph && graph->nextFrameSlotAvailable()) {
             const ReadyGraph r = readyGraph.front();
             // source repair: a frame goes to the graph once the frames its parts' next drawings could be in are classified
-            if ((repairMode() || holdActive()) && !planReady(r.seq, final)) break;
+            if (repairMode() || holdActive()) { if (!planReady(r.seq, final)) break; }
+            else if (transientOnly() && !TransientReady(r.seq, final, tAnyStat, tLastStat)) break;   // the live flash test's look-ahead
             readyGraph.pop_front();
             auto it = waiting.find(r.seq);
             if (it == waiting.end()) continue;
@@ -2742,6 +2837,18 @@ struct PushCore {
             // a 96-frame gate on wholly held frames: 3 of 300 frames on TV anime, where an offline replay finds 400 of 900)
             if (repairMode() && r.gap == 1) { const int rr = repairFrame(p); if (rr != PUSHCORE_OK) return rr; }
             else if (holdActive()) { PlanResult hp; takePlan(p.seq, hp); }   // the hold plans only (no repair)
+            else if (transientOnly()) {
+                const HoldPlan tp = transientPlan(p.seq);
+                ++tPairs;
+                if (tp.whole) {
+                    ++tHeldPairs; tFlashPairs += (tp.kinds & HoldPlan::Flash) != 0; tInsertPairs += (tp.kinds & HoldPlan::Insert) != 0;
+                    if (tHeldPairs <= 20)
+                        veyra::log::info("pushcore", std::format("transient hold (route not armed): the pair ending at source frame {} (pts {:.3f} s) is held whole, not blended: {}",
+                            p.seq, double(p.pts) / 1e7, (tp.kinds & HoldPlan::Flash) && (tp.kinds & HoldPlan::Insert) ? "a flash and an inserted frame" : (tp.kinds & HoldPlan::Flash) ? "a flash" : "an inserted frame"));
+                }
+                holdReady[p.seq] = { tp, tp };
+                while (holdReady.size() > 32) holdReady.erase(holdReady.begin());
+            }
             holdAnimNow = retimingOn() && (animationGate() || (heldRatio.Size() >= 48 && heldRatio.Ratio() >= 0.20));
             const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, p.seq, Clock::now());
             if (rc != PUSHCORE_OK) return rc;
@@ -3663,8 +3770,14 @@ struct PushCore {
     int poll(PushCoreFrame* frames, uint32_t capacity, uint32_t* countOut, uint32_t timeoutMs) {
         if (!graph) return fail("not open");
         uint32_t count = 0;
-        // re-timing: no source frame for 250 ms (end of stream, pause): what waits for a next distinct frame goes on
-        if (queuedFrames() && (!retimingOn() || msSince(lastIngest) > 250.0) && pumpHeld(true) != PUSHCORE_OK) return PUSHCORE_ERROR;
+        // the queue: every poll moves it on as far as the test results and plans allow (a caller that polls until the
+        // outputs of what it submitted are out, the VapourSynth route, needs no further submit for that); final = the
+        // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
+        // (HeldFrames.h PastDeadline, with the caller's clock), or no source frame for 250 ms (end of stream, pause)
+        if (queuedFrames()) {
+            const bool fin = !queueOn() || pumpFinal() || msSince(lastIngest) > 250.0;
+            if (pumpHeld(fin) != PUSHCORE_OK) return PUSHCORE_ERROR;
+        }
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
         if (xefg) {
             // XeFG's outputs arrive from its own threads (the shim's captures): poll until one is there or the time is up
@@ -3949,7 +4062,7 @@ struct PushCore {
         setPhase("close: buffers, command ring, D3D11-on-12 bridge, D3D12 context");
         for (auto& s : inSlots) s = {};
         deband = pushmpc::Deband{}; debandEligible = false;
-        clearHeldQueues(); held = pushmpc::HeldDetector{}; heldEligible = false;
+        clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
         for (auto& a : copyAlloc) a.Reset();
         if (ring.initialized()) ring.shutdown();

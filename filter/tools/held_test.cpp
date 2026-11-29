@@ -228,6 +228,7 @@ static void TestGpu()
     ComPtr<ID3D11Texture2D> prev, ring[8];
     std::vector<bool> got;
     int wrong = 0, fp = 0, fn = 0;
+    double meanErr = 0;
     DiffStats worstHeld{}, leastMoving{}; leastMoving.maxQ = ~0u;
     for (size_t i = 0; i < seq.size(); ++i) {
         // as pushcore's ingress: the decoded frame is copied into a ring of 8 textures, the pass compares two slots
@@ -247,6 +248,11 @@ static void TestGpu()
             DiffStats d;
             if (!det.read(ctx.Get(), i, d, true)) { Check(false, "result read back"); return; }
             held = IsHeld(d);
+            {   // the picture mean (counter 7: the live flash test) against the CPU mean of the cells the pass covers
+                const uint32_t f = std::max<uint32_t>(2, (clip.w + 479) / 480), cw = clip.w / f * f, ch = clip.h / f * f;
+                double s = 0; for (uint32_t y = 0; y < ch; ++y) for (uint32_t x = 0; x < cw; ++x) s += pic[size_t(y) * clip.w + x];
+                meanErr = std::max(meanErr, std::fabs(d.meanLuma() - s / double(cw * ch)));
+            }
             if (seq[i].held && d.maxQ > worstHeld.maxQ) worstHeld = d;
             if (!seq[i].held && d.maxQ < leastMoving.maxQ) leastMoving = d;
             if (held != seq[i].held) { ++wrong; (held ? fp : fn)++;
@@ -259,6 +265,7 @@ static void TestGpu()
     std::printf("     held frames: worst max %.2f codes (>4: %u, mean %.3f); distinct frames: smallest max %.2f codes (>4: %u)\n",
                 worstHeld.maxQ / 16.0, worstHeld.over[1], worstHeld.meanCodes(), leastMoving.maxQ / 16.0, leastMoving.over[1]);
     Check(wrong == 0, "WARP: every repeat with grain and block flicker is held, every move, blink and new drawing distinct (" + std::to_string(fp) + " false held, " + std::to_string(fn) + " missed)");
+    Check(meanErr < 0.05, "WARP: the pass's picture mean (the live flash test's input) matches the CPU mean of its cells (worst error " + std::to_string(meanErr) + " codes)");
 
     // output spacing through the Retimer, as the graph would place the outputs
     std::vector<double> posSeq; for (auto& f : seq) posSeq.push_back(f.pos);
@@ -988,6 +995,75 @@ static void TestPlanReady()
     replay(true, stOld, qOld); replay(false, stNew, qNew);
     Check(stOld >= 0, "plan hand-off replay: the old rule stops the queue at a future end (the measured stall; stopped by tick " + std::to_string(stOld) + ")");
     Check(stNew < 0 && qNew <= size_t(kCascadeLookahead) + 3, "plan hand-off replay: the new rule never stops; the queue holds at most " + std::to_string(qNew) + " frames (lookahead 6 + test + new)");
+    // the presentation deadline: the next outputs due follow the last frame the graph was given (or the head frame's own)
+    Check(!PastDeadline(1000, 20, true, 1030, 1060) && PastDeadline(1012, 20, true, 1030, 1060) && !PastDeadline(1000, 20, false, 0, 1060) && PastDeadline(1045, 20, false, 0, 1060)
+          && !PastDeadline(1000, -1, true, 1001, 1060),
+          "deadline: waiting frames go once the stream clock + the graph's cost reaches the last frame given to the graph (or the head frame before any)");
+}
+
+// The live flash / impact hold while the route is not armed (HoldPlan.h DetectTransientLite + TransientHold, HeldFrames.h
+// TransientReady): whole-frame numbers of a live-action stream with a one-frame flash, a two-frame flash, an inserted frame
+// and a cut, replayed as pushcore does (marks of s once s + 2 is read, the pair (s-1, s) from the marks of s-2 .. s)
+static void TestLiveTransients()
+{
+    const int N = 44;
+    std::vector<FrameStat> st(N);
+    std::vector<float> mean(N);
+    for (int i = 0; i < N; ++i) mean[i] = 100.f + 0.5f * std::sin(0.7f * float(i));   // live action: a picture that moves, the mean drifts a little
+    mean[10] = 220.f;                       // a one-frame flash
+    mean[20] = mean[21] = 220.f;            // a two-frame flash
+    for (int i = 35; i < N; ++i) mean[i] += 40.f;   // a cut to a brighter scene that stays
+    for (int i = 0; i < N; ++i) {
+        FrameStat& f = st[i];
+        if (i == 0) continue;   // the first frame: nothing before it
+        f.valid = true; f.mean = mean[i];
+        const float step = std::fabs(mean[i] - mean[i - 1]);
+        f.diff = 4.f + step; f.share = step >= 8.f ? 1.0 : 0.15;
+        f.skip = i >= 2 ? 6.f + std::fabs(mean[i] - mean[i - 2]) : std::nanf("");
+    }
+    // the inserted frame at 30: another picture of the same brightness; 29 and 31 are near each other
+    st[30].diff = 40.f; st[30].share = 0.9; st[31].diff = 40.f; st[31].share = 0.9; st[31].skip = 5.f;
+    st[35].diff = 50.f; st[35].share = 0.95; st[36].skip = 50.f;   // the cut changes the picture (not a uniform gain)
+    auto run = [&](uint32_t flags, std::vector<int>& heldPairs) {
+        std::map<uint64_t, TransientMarks> marks;
+        for (int s = 1; s + 2 < N; ++s) { FrameStat w[4] = { st[s - 1], st[s], st[s + 1], st[s + 2] }; marks[uint64_t(s)] = DetectTransientLite(w); }
+        auto mk = [&](int q) { auto it = marks.find(uint64_t(q)); return it == marks.end() ? TransientMarks{} : it->second; };
+        for (int s = 2; s + 2 < N; ++s) { HoldPlan p; if (TransientHold(AnimMode::Full, flags, false, mk(s - 2), mk(s - 1), mk(s), p) && p.whole && p.nearest) heldPairs.push_back(s); }
+    };
+    std::vector<int> held, off;
+    run(kHoldTransients | kHoldLiveTransients, held);
+    run(kHoldTransients, off);
+    auto has = [&](int s) { return std::find(held.begin(), held.end(), s) != held.end(); };
+    std::string list; for (int s : held) list += std::to_string(s) + " ";
+    Check(has(10) && has(11), "live transients: the pairs into and out of a one-frame flash are held whole, not blended (held pairs: " + list + ")");
+    Check(has(20) && has(21) && has(22), "live transients: a two-frame flash: the pairs into, inside and out of it are held whole");
+    Check(has(30) && has(31), "live transients: an inserted frame (another picture, same brightness): both of its pairs held whole");
+    Check(held.size() == 7, "live transients: nothing else is held: normal live action and the cut to a brighter scene are interpolated as before (" + std::to_string(held.size()) + " pairs held)");
+    Check(off.empty(), "live transients: without the every-video flag (PUSHCORE_HOLD_LIVE_TRANSIENTS) nothing is held while the route is not armed");
+    // a fast pan (most cells change, the mean stays): no flash, no insert (the skip test sees the pan too)
+    {
+        FrameStat w[4]; for (int k = 0; k < 4; ++k) { w[k].valid = true; w[k].mean = 90.f; w[k].diff = 30.f; w[k].share = 0.9; w[k].skip = 55.f; }
+        const TransientMarks t = DetectTransientLite(w);
+        Check(!t.flash && !t.flash2 && !t.insert, "live transients: a fast pan is neither a flash nor an inserted frame");
+    }
+    // the queue replay: frame n is ingested at tick n, its result read one tick later; two graph slots a tick; the queue's
+    // cap is the look-ahead + 3. It must never stop, and a frame waits at most kTransientLookahead + 1 ticks
+    {
+        std::deque<uint64_t> q; std::map<uint64_t, int> inAt; uint64_t next = 0, sent = 0; bool any = false; uint64_t last = 0; int worst = 0; size_t maxQ = 0; bool stalled = false;
+        for (int tick = 0; tick < 300; ++tick) {
+            if (q.size() < size_t(kTransientLookahead) + 3) { inAt[next] = tick; q.push_back(next++); }
+            if (next >= 2) { any = true; last = next - 2; }   // the result of the frame before the newest is read
+            maxQ = std::max(maxQ, q.size());
+            for (int k = 0; k < 2 && !q.empty(); ++k) {
+                if (!TransientReady(q.front(), false, any, last)) break;
+                worst = std::max(worst, tick - inAt[q.front()]); q.pop_front(); ++sent;
+            }
+            if (tick > 20 && sent + 6 < uint64_t(tick)) stalled = true;
+        }
+        Check(!stalled && worst <= kTransientLookahead + 1 && maxQ <= size_t(kTransientLookahead) + 3,
+              "live transients replay: the queue never stops; a frame waits " + std::to_string(worst) + " source frames (look-ahead 2 + the read), at most " + std::to_string(maxQ) + " queued");
+        Check(TransientReady(5, true, false, 0), "live transients: at the end of a stream (final) a frame goes without its look-ahead");
+    }
 }
 
 int main()
@@ -995,6 +1071,7 @@ int main()
     TestRules();
     TestRouteGate();
     TestPlanReady();
+    TestLiveTransients();
     TestGpu();
     TestLayered();
     TestRegionRules();

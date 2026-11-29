@@ -34,17 +34,18 @@ cbuffer Params : register(b0)
 Texture2D<float> cur : register(t0);
 Texture2D<float> prev : register(t1);
 Texture2D<float2> curUV : register(t2);         // the current frame's chroma plane (half size)
-RWByteAddressBuffer counters : register(u0);   // 0 cells, 1 max, 2..5 over 2/4/8/16 codes, 6 sum
+RWByteAddressBuffer counters : register(u0);   // 0 cells, 1 max, 2..5 over 2/4/8/16 codes, 6 sum, 7 sum of the cell means (1/16 code)
 RWStructuredBuffer<float> grid : register(u1);  // the current frame's cell means (codes), cells.x * cells.y (region tracking)
 RWStructuredBuffer<uint> aux : register(u2);    // per cell: bits 0-9 the largest 2x2 sub-cell change x 4 (codes), 10-20 Cb x 8, 21-31 Cr x 8
 
 groupshared uint sQ[64];
 groupshared uint sIn[64];
+groupshared uint sM[64];
 
 [numthreads(8, 8, 1)]
 void CS_Held(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 {
-    uint q = 0, inside = 0;
+    uint q = 0, inside = 0, mq = 0;
     if (id.x < cells.x && id.y < cells.y) {
         const int2 o = int2(id.xy * cellSize);
         float a = 0, b = 0;
@@ -61,6 +62,7 @@ void CS_Held(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         q = uint(codes * 16.0 + 0.5);
         inside = 1;
         grid[id.y * cells.x + id.x] = a * 255.0 / float(cellSize * cellSize);
+        mq = uint(a * 255.0 * 16.0 / float(cellSize * cellSize) + 0.5);
         const float subMax = max(max(abs(sa.x - sb.x) / sn.x, abs(sa.y - sb.y) / sn.y), max(abs(sa.z - sb.z) / sn.z, abs(sa.w - sb.w) / sn.w)) * 255.0;
         const uint cs = max(1u, cellSize / 2);
         const int2 oc = o / 2;
@@ -69,14 +71,14 @@ void CS_Held(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         uv *= 255.0 / float(cs * cs);
         aux[id.y * cells.x + id.x] = min(uint(subMax * 4.0 + 0.5), 1023u) | (min(uint(uv.x * 8.0 + 0.5), 2047u) << 10) | (min(uint(uv.y * 8.0 + 0.5), 2047u) << 21);
     }
-    sQ[gi] = q; sIn[gi] = inside;
+    sQ[gi] = q; sIn[gi] = inside; sM[gi] = mq;
     GroupMemoryBarrierWithGroupSync();
     if (gi == 0) {
-        uint n = 0, mx = 0, sum = 0, o0 = 0, o1 = 0, o2 = 0, o3 = 0;
+        uint n = 0, mx = 0, sum = 0, o0 = 0, o1 = 0, o2 = 0, o3 = 0, ms = 0;
         for (uint i = 0; i < 64; ++i) {
             if (!sIn[i]) continue;
             const uint v = sQ[i];
-            n += 1; mx = max(mx, v); sum += v;
+            n += 1; mx = max(mx, v); sum += v; ms += sM[i];
             o0 += v > 32 ? 1 : 0; o1 += v > 64 ? 1 : 0; o2 += v > 128 ? 1 : 0; o3 += v > 256 ? 1 : 0;
         }
         uint d;
@@ -87,6 +89,7 @@ void CS_Held(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         counters.InterlockedAdd(16, o2, d);
         counters.InterlockedAdd(20, o3, d);
         counters.InterlockedAdd(24, sum, d);
+        counters.InterlockedAdd(28, ms, d);
     }
 }
 )HLSL";
@@ -194,6 +197,7 @@ public:
         out.cells = c[0]; out.maxQ = c[1];
         for (int i = 0; i < 4; ++i) out.over[i] = c[2 + i];
         out.sumQ = c[6];
+        out.sumMean = c[7];
         out.valid = out.cells > 0;
         if (grid) {
             grid->w = r.cx; grid->h = r.cy; grid->cell = r.cell; grid->v.assign(size_t(r.cx) * r.cy, 0.f);

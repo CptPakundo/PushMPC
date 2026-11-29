@@ -407,27 +407,65 @@ inline float MeanAbsShifted(const CellGrid& a, const CellGrid& b, float dx, floa
 inline constexpr float kFlashCodes = 8.f;      // mean jump of a flash (codes)
 inline constexpr float kFlashAgree = 0.4f;     // the neighbours agree within this share of the jump
 struct TransientMarks { bool flash = false, flash2 = false, insert = false; };
-// frame s (needs s-1, s+1 and for the two-frame flash s+2): means m[-1..2] = means of s-1, s, s+1, s+2 (NaN: unknown);
-// regions r0 = change at s, r1 = at s+1, r2 = at s+2 (may be invalid); grids gm1 = s-1, g0 = s, g1 = s+1
-inline TransientMarks DetectTransient(const float m[4], const RegionFrame& r0, const RegionFrame& r1, const RegionFrame& r2,
-                                      const CellGrid* gm1, const CellGrid* g0, const CellGrid* g1)
+inline constexpr double kInsertShare = 0.3;    // both steps of an inserted frame change more than this share of the cells
+// The rule, on numbers. m[0..3] = picture means of s-1, s, s+1, s+2 (NaN: unknown). c0 / c1: the change AT s / AT s+1 is
+// known (valid) and is a cut. share0 / share1: their changed-cell shares. e01, e12, e02: mean |s - (s-1)|, |(s+1) - s|,
+// |(s+1) - (s-1)| (NaN: unknown; insert then not tested).
+inline TransientMarks TransientRule(const float m[4], bool valid0, bool cut0, bool valid1, bool cut1, double share0, double share1, float e01, float e12, float e02)
 {
     TransientMarks t;
     const float ma = m[0], ms = m[1], mb = m[2];
     if (std::isnan(ma) || std::isnan(ms) || std::isnan(mb)) return t;
     const float a = ms - ma, b = ms - mb, c = std::fabs(mb - ma), j = std::min(std::fabs(a), std::fabs(b));
     t.flash = a * b > 0 && j >= kFlashCodes && c < kFlashAgree * j;
-    if (!t.flash && !std::isnan(m[3]) && r0.valid && !r0.cut && !(r1.valid && r1.cut)) {
+    if (!t.flash && !std::isnan(m[3]) && valid0 && !cut0 && !(valid1 && cut1)) {
         const float a2 = ms - ma, b2 = mb - m[3], c2 = std::fabs(m[3] - ma), j2 = std::min(std::fabs(a2), std::fabs(b2));
         t.flash2 = a2 * b2 > 0 && j2 >= kFlashCodes && c2 < kFlashAgree * j2 && std::fabs(mb - ms) < 0.5f * j2;
     }
-    (void)r2;
-    if (gm1 && g0 && g1 && r0.valid && r1.valid && r0.changedShare() > 0.3 && r1.changedShare() > 0.3) {
-        const float e01 = MeanAbsShifted(*g0, *gm1, r0.dx, r0.dy), e12 = MeanAbsShifted(*g1, *g0, r1.dx, r1.dy);
-        const float e02 = MeanAbsShifted(*g1, *gm1, r0.dx + r1.dx, r0.dy + r1.dy);
+    if (valid0 && valid1 && share0 > kInsertShare && share1 > kInsertShare && !std::isnan(e01) && !std::isnan(e12) && !std::isnan(e02))
         t.insert = !t.flash && e02 < 0.5f * std::min(e01, e12);
-    }
     return t;
+}
+// frame s (needs s-1, s+1 and for the two-frame flash s+2): means m[-1..2] = means of s-1, s, s+1, s+2 (NaN: unknown);
+// regions r0 = change at s, r1 = at s+1, r2 = at s+2 (may be invalid); grids gm1 = s-1, g0 = s, g1 = s+1
+inline TransientMarks DetectTransient(const float m[4], const RegionFrame& r0, const RegionFrame& r1, const RegionFrame& r2,
+                                      const CellGrid* gm1, const CellGrid* g0, const CellGrid* g1)
+{
+    (void)r2;
+    float e01 = std::nanf(""), e12 = std::nanf(""), e02 = std::nanf("");
+    if (gm1 && g0 && g1 && r0.valid && r1.valid && r0.changedShare() > kInsertShare && r1.changedShare() > kInsertShare) {
+        e01 = MeanAbsShifted(*g0, *gm1, r0.dx, r0.dy); e12 = MeanAbsShifted(*g1, *g0, r1.dx, r1.dy);
+        e02 = MeanAbsShifted(*g1, *gm1, r0.dx + r1.dx, r0.dy + r1.dy);
+    }
+    // a change of the whole picture by a flash-sized gain is the flash's own step, not a cut (a strong two-frame flash
+    // changes every cell at its start: as a cut it was never tested and was blended)
+    const bool cut0 = r0.cut && std::fabs(r0.gain) < kFlashCodes, cut1 = r1.cut && std::fabs(r1.gain) < kFlashCodes;
+    return TransientRule(m, r0.valid, cut0, r1.valid, cut1, r0.valid ? r0.changedShare() : 0.0, r1.valid ? r1.changedShare() : 0.0, e01, e12, e02);
+}
+// ---- the same rule where no cell grid is classified (Animation Auto with the held-frame route not armed: live action) ----
+// Whole-frame numbers from the held-frame test pass (PushCoreHeld.h): the picture mean, the mean change against the frame
+// before and its share of changed cells (> kCellChangeCodes, the classification's own threshold until the noise floor is
+// known), and the mean change against the frame two before (a second pass). The camera is not compensated: an inserted
+// frame is found only where the camera holds still across it (a pan makes |(s+1) - (s-1)| large: never a false hold).
+// A cut here is a change of at least kCutShare of the cells that is not a flash-sized step of the picture mean
+// (CompareRegions also asks that no camera shift explains it: here a fast pan counts as a cut too, so a two-frame flash
+// during one is not tested: a miss, never a false hold).
+struct FrameStat {
+    bool valid = false;              // compared with the frame before (no discontinuity)
+    float mean = std::nanf("");      // picture mean (codes)
+    float diff = std::nanf("");      // mean |s - (s-1)| of the cell means (codes)
+    double share = 0;                // cells changed by more than kCellChangeCodes against s-1
+    float skip = std::nanf("");      // mean |s - (s-2)| (NaN: not compared)
+};
+// f[0..3] = s-1, s, s+1, s+2
+inline TransientMarks DetectTransientLite(const FrameStat f[4])
+{
+    const float m[4] = { f[0].mean, f[1].mean, f[2].mean, f[3].mean };
+    // the picture mean's step stands in for CompareRegions' gain (the median change)
+    const bool cut0 = f[1].valid && f[1].share >= kCutShare && !(std::fabs(f[1].mean - f[0].mean) >= kFlashCodes);
+    const bool cut1 = f[2].valid && f[2].share >= kCutShare && !(std::fabs(f[2].mean - f[1].mean) >= kFlashCodes);
+    return TransientRule(m, f[1].valid, cut0, f[2].valid, cut1, f[1].share, f[2].share,
+                         f[1].valid ? f[1].diff : std::nanf(""), f[2].valid ? f[2].diff : std::nanf(""), f[2].valid ? f[2].skip : std::nanf(""));
 }
 
 // ---- the hold plan of one pair (s-1, s) ----
@@ -469,6 +507,21 @@ inline void PaintSweep(const ObjectClass& o, uint32_t W, uint32_t H, std::vector
 // grid. atPrev2 / atPrev / atCur: the transient marks of s-2, s-1 and s (the pair's ends are s-1 and s; a two-frame flash
 // marks its first frame, so s-2's mark covers s-1 and s too). camFixX / Y: MatchBlocks' quarter-cell correction of the
 // camera (BlockMotion::camFixX / Y), added to the compose's camera warp (a slow roll is otherwise up to half a cell off).
+// flash / impact: every mode but Off, and on live action too with kHoldLiveTransients (the user's rule: nothing is
+// garbled by interpolation, whatever the video). The pair (s-1, s) is held whole (each real frame shown for its own
+// interval, the nearest one in the generated slots) when a flash or an inserted frame is at either end of it, or a
+// two-frame flash covers it. true = p is that plan.
+inline bool TransientHold(AnimMode mode, uint32_t flags, bool animation, const TransientMarks& atPrev2, const TransientMarks& atPrev, const TransientMarks& atCur, HoldPlan& p)
+{
+    const bool transients = (flags & kHoldTransients) != 0 && mode != AnimMode::Off;
+    if (!transients || !(animation || (flags & kHoldLiveTransients))) return false;
+    const bool flash = atCur.flash || atPrev.flash || atCur.flash2 || atPrev.flash2 || atPrev2.flash2;
+    const bool insert = atCur.insert || atPrev.insert;
+    if (!flash && !insert) return false;
+    p.whole = true; p.nearest = true;
+    p.kinds = uint8_t((flash ? HoldPlan::Flash : 0) | (insert ? HoldPlan::Insert : 0));
+    return true;
+}
 inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const RegionFrame& r, const std::vector<ObjectClass>& objs,
                           const TransientMarks& atPrev2, const TransientMarks& atPrev, const TransientMarks& atCur, uint32_t W, uint32_t H,
                           float camFixX = 0.f, float camFixY = 0.f, float filmSwitch = -1.f)
@@ -476,19 +529,8 @@ inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const R
     HoldPlan p;
     if (!r.valid) return p;
     p.camDx = r.dx + camFixX; p.camDy = r.dy + camFixY; p.camScale = r.scale;
-    // flash / impact: every mode but Off, and on live action too with kHoldLiveTransients (the user's rule: a flash is
-    // never blended, whatever the video)
     const bool transients = (flags & kHoldTransients) != 0 && mode != AnimMode::Off;
-    if (transients && (animation || (flags & kHoldLiveTransients))) {
-        // a flash frame at either end of the pair (or inside a two-frame flash) shows for exactly its own interval
-        const bool flash = atCur.flash || atPrev.flash || atCur.flash2 || atPrev.flash2 || atPrev2.flash2;
-        const bool insert = atCur.insert || atPrev.insert;
-        if (flash || insert) {
-            p.whole = true; p.nearest = true;
-            p.kinds = uint8_t((flash ? HoldPlan::Flash : 0) | (insert ? HoldPlan::Insert : 0));
-            return p;
-        }
-    }
+    if (TransientHold(mode, flags, animation, atPrev2, atPrev, atCur, p)) return p;
     if (r.cut || objs.empty() || size_t(W) * H != r.changed.size()) return p;
     // P9 film time (filmSwitch in [0, 1): the drawn layer of a 24p-grid shot changes at the end of this pair): the drawn
     // parts are held and switch to the new drawing at its film time; camera and effects (slid objects) keep the generator's

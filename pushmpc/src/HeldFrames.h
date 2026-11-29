@@ -41,8 +41,11 @@ struct DiffStats {
     uint32_t maxQ = 0;           // largest cell difference (1/16 code)
     uint32_t over[4] = {};       // cells above 2, 4, 8, 16 codes
     uint64_t sumQ = 0;           // sum of the cell differences (1/16 code)
+    uint64_t sumMean = 0;        // sum of the current frame's cell means (1/16 code): its picture mean (the flash test)
     bool valid = false;
     double meanCodes() const { return cells ? double(sumQ) / 16.0 / double(cells) : 0.0; }
+    double meanLuma() const { return cells ? double(sumMean) / 16.0 / double(cells) : 0.0; }
+    double share8() const { return cells ? double(over[2]) / double(cells) : 0.0; }   // cells changed by > 8 codes
 };
 inline constexpr uint32_t kOverCodes[4] = { 2, 4, 8, 16 };
 
@@ -1038,6 +1041,24 @@ struct PlanView {
 // final: the stream paused or ended, or the route went off (nothing new will be classified for a while).
 // cascade: the frame's parts' future ends (<= seq + kLookahead) are repaired first, from their own plans: those must be
 // finished too, or the cascade would have to wait for them.
+// The route disarmed with the live flash / impact hold on (Animation Auto, live action): the pair (s-1, s) needs the marks
+// of s, which need the picture means of s+1 and s+2 (a two-frame flash); so frame s goes to the graph once the test results
+// up to s + kTransientLookahead are read, or at the end (final). No planner, no re-timing: two frames of latency.
+inline constexpr int kTransientLookahead = 2;
+inline bool TransientReady(uint64_t seq, bool final, bool anyStat, uint64_t lastStat)
+{
+    return final || (anyStat && lastStat >= seq + uint64_t(kTransientLookahead));
+}
+// The presentation deadline of what waits in the queue (the caller's stream clock, extrapolated from its submits): the
+// next outputs due are those of the pair after the last frame the graph was given (or, before any, the head frame's own);
+// when the clock plus the graph's measured cost reaches it, the waiting frames go now, as they are (the end of a stream,
+// the quick graph after the handover, a decoder that stalls: nothing waits past its own deadline for frames that do not
+// come). Without a clock (callers that pass none) only the idle rule applies.
+inline bool PastDeadline(double nowStreamMs, double graphCostMs, bool anySent, double lastSentPtsMs, double headPtsMs)
+{
+    const double target = anySent ? lastSentPtsMs : headPtsMs;
+    return nowStreamMs + std::max(0.0, graphCostMs) >= target;
+}
 inline bool PlanReady(uint64_t seq, bool final, bool cascade, const PlanView& v)
 {
     if (v.repairedAhead) return true;
