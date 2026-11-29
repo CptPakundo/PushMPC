@@ -35,6 +35,8 @@
 #include "HoldPlan.h"              // anime round 5: hold plans for generated frames (motion classes, transients)
 #include "PushCoreHold.h"          // ... and their compose pass
 #include "PushCoreTimer11.h"       // the route's D3D11 passes timed (PushCoreStats route block)
+#include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
+#include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
 #include "pushmpc/unlocks.h"            // T5b: off switches and self-test results of the vendor unlocks
@@ -921,6 +923,7 @@ struct PushCore {
     veyra::pushflow::PushFlowBackend spanFlow;
     bool spanIsFlow = false;
     bool spanVfgOk = false, repairLogged = false;
+    uint32_t repairLines = 0;   // round 6b: the first 40 lay-ins per instance logged (the harness reads the renderer's Deliver times around them)
     // The lazy VFG Low span stream (HeldFrames.h LowSpanPolicy): made on a worker thread (the submit thread never waits for
     // an effect load) once the budget keeps dropping spans and >= 1 GB of video memory is free; released when idle.
     veyra::pipeline::VfgBackend spanLow;
@@ -1167,6 +1170,16 @@ struct PushCore {
     uint32_t copyNext = 0;
 
     // ---- frames ----
+    // a hold compose decided when the pair went to the graph (composeHolds); deferred: issued when the batch is polled and
+    // the GPU has it (HoldDefer.h), from these
+    struct HoldJob {
+        bool pending = false;                     // deferred, not composed yet: the batch's outputs wait for it
+        std::array<pushmpc::held::HoldPlan, 2> hp;
+        bool hold[2]{}, line[2]{}; uint32_t side[2]{};
+        ID3D12Resource* realNow = nullptr;        // the batch's own real frame (B)
+        int snap = -1;                            // the snapshot slot holding the previous real frame (A)
+        uint64_t done11 = 0;                      // fence11 value after the deferred compose (the outputs' ready value)
+    };
     struct Batch {
         veyra::pipeline::EnhanceGraph::FrameOutputs out;
         uint64_t sourceIndex = 0;
@@ -1177,8 +1190,34 @@ struct PushCore {
         bool vplReset = false, vplStarted = false, vplDone = false;
         std::vector<pushmpc::VplEgress::Gen> vplGen;
         uint64_t vplReady = 0; int64_t prevPts = 0; uint32_t vplNext = 0; int32_t fgLevel = 0;
+        HoldJob hold;
     };
     std::deque<Batch> batches;
+    // the deferred hold compose (round 6b, HoldDefer.h): the previous-real snapshots and their D3D12 copy lists
+    pushmpc::held::SnapshotRing holdSnapRing{4};
+    struct HoldSnap { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D12Resource> res; UINT w = 0, h = 0; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN; };
+    std::array<HoldSnap, 4> holdSnaps;
+    ComPtr<ID3D12CommandAllocator> holdCopyAlloc[4]; ComPtr<ID3D12GraphicsCommandList> holdCopyList;
+    uint64_t holdCopyAllocValue[4]{}; uint32_t holdCopyNext = 0;
+    uint64_t holdJobSeq = 0, holdDeferred = 0, holdDeferFallback = 0;
+    uint64_t composeAfter11 = 0;      // copy egress: the D3D12 copies of composed outputs wait for this fence11 value
+    int holdDeferCached = -1;
+    // the test-only switch for the A/B (harness -Step mpchold): PUSHMPC_HOLD_DEFER=0 or HKCU\Software\PushMPC\Test
+    // HoldDefer 0 keeps the old path (a GPU wait on the host's D3D11 context); ships on
+    bool holdDeferOn() {
+        if (holdDeferCached < 0) {
+            int v = 1;
+            if (const char* e = std::getenv("PUSHMPC_HOLD_DEFER")) v = std::atoi(e) != 0 ? 1 : 0;
+            else {
+                DWORD d = 1, sz = sizeof(d);
+                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"HoldDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
+            }
+            holdDeferCached = v;
+            veyra::log::info("pushcore", v ? std::string("hold compose: deferred (issued once the GPU has the pair; no GPU wait on the host's D3D11 context)")
+                                           : std::string("hold compose: TEST ONLY (PUSHMPC_HOLD_DEFER 0 / Test HoldDefer 0): the old path, a GPU wait on the host's D3D11 context"));
+        }
+        return holdDeferCached != 0;
+    }
     struct Lease { std::shared_ptr<veyra::pipeline::FrameLease> graphLease; uint32_t kind = 0, parity = 0; int outSlot = -1; int xefgSlot = -1, vplSlot = -1; };
     std::map<uint64_t, Lease> leases;
     uint64_t nextLease = 1;
@@ -3004,6 +3043,7 @@ struct PushCore {
         if (!holdPass.ready() && !holdPass.init(d11.Get())) { veyra::log::warn("pushcore", "hold compose unavailable: " + holdPass.why()); return; }
         holdOn = true;
         holdPrevReal = nullptr; holdReady.clear();
+        (void)holdDeferOn();   // logs which path the compose takes (the A/B switch proof)
         showClass.Reset(); animClassNow = 0;
         holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdScrollPairs = 0; holdShedPairs = 0; holdShed = false;
         startPlanner();
@@ -3130,14 +3170,38 @@ struct PushCore {
         }
         if (!any) return PUSHCORE_OK;
         if (!openDirect(realNow) || !openDirect(realPrev)) { ++holdFail; return PUSHCORE_OK; }
+        HoldJob job;
+        job.hp = std::move(hp); job.realNow = realNow;
+        for (int i = 0; i < 2; ++i) { job.hold[i] = sp[i].hold; job.line[i] = sp[i].line; job.side[i] = sp[i].side; }
+        lastComposed = true;
+        if (holdDeferOn() && !xefg && !vplOn) {
+            // round 6b (HoldDefer.h): only D3D12 work now (the previous real frame into a snapshot); the compose is issued
+            // when the batch is polled and the CPU sees the GPU has it (composeDeferred), with no wait on the D3D11 context
+            if (const int slot = snapshotPrev(realPrev); slot >= 0) {
+                job.snap = slot; job.pending = true; ++holdDeferred;
+                b.hold = std::move(job);
+                return PUSHCORE_OK;
+            }
+            ++holdDeferFallback;   // no snapshot slot free (or it failed): this pair the old way, never skipped
+        }
+        // the old path (the test-only switch, XeFG / VPL, no free snapshot): the D3D11 context waits for the pair's group.
+        // Inferred from the 9bf476f retest: every D3D11 command queued after this wait (the host's copies of outputs
+        // already handed out) waits for the whole group too (F5: a 10-20 ms renderer Deliver 8-16 ms after each pair held whole)
         if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(hold)")) return PUSHCORE_ERROR;
         imm4->Wait(fence12in11.Get(), value12);
-        // NOTE (round 6, inferred from the 9bf476f retest, not measured as such): this wait is on the host's immediate
-        // context, so every D3D11 command queued after it (the host's copies of outputs already handed out) waits for the
-        // pair's whole group too; F5 showed a ~10 ms renderer Deliver block 8-16 ms after each flash pair held whole.
-        const int ct = routeTimer.begin(imm.Get());   // starts once the wait is over: the compose's own time
-        ID3D11Texture2D* A = opened[realPrev].Get();
-        ID3D11Texture2D* B = opened[realNow].Get();
+        runCompose(b, job, opened[realPrev].Get(), opened[realNow].Get());
+        if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(hold)")) return PUSHCORE_ERROR;
+        imm4->Flush();
+        ring.queue()->Wait(fence11in12.Get(), value11);
+        return PUSHCORE_OK;
+    }
+    // the compose passes of one held pair on the D3D11 context (G of the batch, A the previous real frame, B its own); the
+    // timestamps start after any wait queued before them: the compose's own GPU time
+    void runCompose(Batch& b, const HoldJob& j, ID3D11Texture2D* A, ID3D11Texture2D* B) {
+        using namespace pushmpc::held;
+        using veyra::pipeline::FrameKind;
+        const int sides = holdSplit ? 2 : 1;
+        const int ct = routeTimer.begin(imm.Get());
         const float out2src = stream.width ? float(graph->workWidth()) / float(stream.width) : 1.f;
         const float px = holdCellPx.load() * out2src;
         const double a100 = double(b.out.batch.a100ns), span = double(b.out.batch.b100ns) - a100;
@@ -3151,31 +3215,102 @@ struct PushCore {
             ID3D11Texture2D* G = opened[f.lease->texture.Get()].Get();
             bool composed = false;
             for (int k = 0; k < sides; ++k) {
-                const HoldPlan& p = *sp[k].plan;
+                const HoldPlan& p = j.hp[size_t(k)];
                 pushmpc::HoldCompose::Pass pass;
                 pass.t = t; pass.camX = p.camDx * px; pass.camY = p.camDy * px; pass.camScale = p.camScale;
-                if (holdSplit) { pass.split = 0.5f * float(graph->workWidth()); pass.side = sp[k].side; if (k == 0) pass.flags |= pushmpc::HoldCompose::kDivider; }
-                if (sp[k].hold) {
+                if (holdSplit) { pass.split = 0.5f * float(graph->workWidth()); pass.side = j.side[k]; if (k == 0) pass.flags |= pushmpc::HoldCompose::kDivider; }
+                if (j.hold[k]) {
                     pass.flags |= p.whole ? pushmpc::HoldCompose::kWhole : pushmpc::HoldCompose::kMask;
                     if (p.nearest) pass.flags |= pushmpc::HoldCompose::kNearest;
                     pass.tSwitch = p.tSwitch;
                     if (!p.whole && !holdPass.setMask(imm.Get(), p.mask, p.w, p.h, holdCoverW.load(), holdCoverH.load(), 2.0f)) { ++holdFail; continue; }
                     pairHeld = true; pairFlash = pairFlash || p.whole;
                 }
-                if (sp[k].line) pass.flags |= pushmpc::HoldCompose::kLineArt;
+                if (j.line[k]) pass.flags |= pushmpc::HoldCompose::kLineArt;
                 if (!pass.flags) continue;
                 if (!holdPass.compose(imm.Get(), G, A, B, pass)) { ++holdFail; continue; }
                 composed = true;
-                if (sp[k].line) ++holdLineFrames;
+                if (j.line[k]) ++holdLineFrames;
             }
             if (composed) ++holdFrames;
         }
         holdPairs += pairHeld; holdFlashes += pairFlash;
         if (ct >= 0) { routeTimerKind[ct] = 1; routeTimer.end(imm.Get(), ct); }
-        lastComposed = true;
-        if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(hold)")) return PUSHCORE_ERROR;
+    }
+    // round 6b: the previous real frame (A) into a snapshot slot, on the D3D12 queue right after the pair's group (nothing
+    // later on the queue has overwritten it yet; the graph may reuse its texture once the host presented it). -1: no slot
+    // free or the copy could not be made (the caller composes the old way)
+    int snapshotPrev(ID3D12Resource* src) {
+        auto it = opened.find(src);
+        if (it == opened.end()) return -1;
+        D3D11_TEXTURE2D_DESC sd{}; it->second->GetDesc(&sd);
+        const int slot = holdSnapRing.Acquire(++holdJobSeq);
+        if (slot < 0) return -1;
+        auto giveBack = [&] { holdSnapRing.Composed(slot, holdSnapRing.ReadDone(slot)); return -1; };
+        auto& s = holdSnaps[size_t(slot)];
+        if (!s.tex || s.w != sd.Width || s.h != sd.Height || s.fmt != sd.Format) {
+            s = {};
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width = sd.Width; d.Height = sd.Height; d.MipLevels = 1; d.ArraySize = 1; d.Format = sd.Format; d.SampleDesc = {1, 0};
+            d.Usage = D3D11_USAGE_DEFAULT;
+            d.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+            // the bind flags of the repair's shared RGB textures (makeShared: the D3D11 -> D3D12 pattern this code already
+            // runs), fewer only when the format refuses them
+            HRESULT ch = E_FAIL;
+            for (const UINT bf : { UINT(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET),
+                                   UINT(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET), UINT(D3D11_BIND_SHADER_RESOURCE) }) {
+                d.BindFlags = bf;
+                if (SUCCEEDED(ch = d11->CreateTexture2D(&d, nullptr, &s.tex))) break;
+            }
+            ComPtr<IDXGIResource1> dr; HANDLE hd = nullptr;
+            if (FAILED(ch) || FAILED(s.tex.As(&dr)) ||
+                FAILED(dr->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &hd))) {
+                if (holdDeferFallback == 0) veyra::log::warn("pushcore", "hold compose: no snapshot texture (composed the old way)");
+                s = {}; return giveBack();
+            }
+            const HRESULT hr = ctx.device()->OpenSharedHandle(hd, IID_PPV_ARGS(&s.res));
+            CloseHandle(hd);
+            if (FAILED(hr)) { s = {}; return giveBack(); }
+            s.w = sd.Width; s.h = sd.Height; s.fmt = sd.Format;
+        }
+        const uint32_t a = holdCopyNext++ % 4;
+        if (!holdCopyAlloc[a] && FAILED(ctx.device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&holdCopyAlloc[a])))) return giveBack();
+        if (!holdCopyList) {
+            // made recording, on this allocator
+            if (FAILED(ctx.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, holdCopyAlloc[a].Get(), nullptr, IID_PPV_ARGS(&holdCopyList)))) return giveBack();
+        } else {
+            // the allocator's last list must be done (four in flight: a CPU wait on the submit thread, never on the D3D11 context)
+            if (holdCopyAllocValue[a] && fence12->GetCompletedValue() < holdCopyAllocValue[a]) { fence12->SetEventOnCompletion(holdCopyAllocValue[a], waitEvent); WaitForSingleObject(waitEvent, 10000); }
+            if (FAILED(holdCopyAlloc[a]->Reset()) || FAILED(holdCopyList->Reset(holdCopyAlloc[a].Get(), nullptr))) { holdCopyList.Reset(); return giveBack(); }
+        }
+        barrier(holdCopyList.Get(), src, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        barrier(holdCopyList.Get(), s.res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        holdCopyList->CopyResource(s.res.Get(), src);
+        barrier(holdCopyList.Get(), src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+        barrier(holdCopyList.Get(), s.res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+        if (FAILED(holdCopyList->Close())) { holdCopyList.Reset(); return giveBack(); }
+        // the compose that read this slot last was issued on the D3D11 context already (Acquire gives only such slots)
+        if (const uint64_t r = holdSnapRing.ReadDone(slot)) ring.queue()->Wait(fence11in12.Get(), r);
+        ID3D12CommandList* lists[] = {holdCopyList.Get()};
+        ring.queue()->ExecuteCommandLists(1, lists);
+        if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(hold snapshot)")) return giveBack();
+        holdCopyAllocValue[a] = value12;
+        return slot;
+    }
+    // round 6b: a batch's deferred compose, from the poll: issued once the D3D12 fence has passed the batch (a check, no
+    // wait), on the D3D11 context, then the batch's outputs may go. ready = false: not yet (ask again at the next poll)
+    int composeDeferred(Batch& b, bool& ready) {
+        ready = true;
+        if (!b.hold.pending) return PUSHCORE_OK;
+        if (!pushmpc::held::HoldBatchReady(true, fence12->GetCompletedValue(), b.readyValue)) { ready = false; return PUSHCORE_OK; }
+        auto& s = holdSnaps[size_t(b.hold.snap)];
+        if (s.tex && openDirect(b.hold.realNow)) runCompose(b, b.hold, s.tex.Get(), opened[b.hold.realNow].Get());
+        else ++holdFail;
+        if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(hold, deferred)")) return PUSHCORE_ERROR;
         imm4->Flush();
-        ring.queue()->Wait(fence11in12.Get(), value11);
+        b.hold.done11 = value11; b.hold.pending = false;
+        composeAfter11 = value11;
+        holdSnapRing.Composed(b.hold.snap, value11);
         return PUSHCORE_OK;
     }
     void holdLogClose() {
@@ -3184,6 +3319,12 @@ struct PushCore {
             "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}",
             holdPairs, holdFlashes, holdFrames, holdLineFrames, holdGated, holdFail, holdMatchMs.load(), animClassNow.load(), holdScrollPairs.load(), holdShedPairs,
             signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off"));
+        // the path the composes took (the -Step mpchold proof: pairs actually deferred, not only the path asked for) and the
+        // route's D3D11 GPU times (timestamps after any queued wait: a compose p50 far below the FG group = the compose only)
+        veyra::log::info("pushcore", std::format("hold compose path: {} pairs deferred (no GPU wait on the host's D3D11 context), {} the old way ({}); "
+            "GPU per composed pair p50 {:.2f} p95 {:.2f} ms ({} timed), held-frame / flash test per frame p50 {:.2f} p95 {:.2f} ms ({} timed)",
+            holdDeferred, holdDeferFallback + (holdDeferCached == 0 ? holdPairs : 0), holdDeferCached == 0 ? "TEST ONLY switch PUSHMPC_HOLD_DEFER 0" : "no snapshot slot free",
+            costCompose.p50(), costCompose.pct(0.95), costCompose.v.size(), costTest.p50(), costTest.pct(0.95), costTest.v.size()));
         holdPass.forgetViews();
     }
     // ---- source repair: setup ----
@@ -3704,6 +3845,7 @@ struct PushCore {
             routeProof(p.seq, p.pts, wholly ? "a wholly held frame, by the source repair" : "a partly held frame, by the source repair");
             pendingRepairMs = costRepair.p50() > 0 ? costRepair.p50() : 3.0;
             if (!repairLogged) { repairLogged = true; veyra::log::info("pushcore", std::format("source repair: first repaired frame {} ({} part(s), first pair {} -> {} at t {:.2f}, threshold {:.1f} codes)", p.seq, groups.size(), groups[0].pairFrom, groups[0].d1, groups[0].t, planThr.load())); }
+            if (repairLines < 40) { ++repairLines; veyra::log::info("pushcore", std::format("source repair: lay-in for source frame {} (pts {:.3f} s), {} part(s), {}", p.seq, double(p.pts) / 1e7, produced, wholly ? "wholly held" : "partly held")); }
         }
         return PUSHCORE_OK;
     }
@@ -3734,6 +3876,7 @@ struct PushCore {
         // The D3D11 side must be done with every destination before the copy overwrites it.
         uint64_t release = 0;
         for (const auto& j : jobs) release = std::max(release, outSlots[j.slot].releaseValue);
+        release = std::max(release, composeAfter11);   // round 6b: outputs composed on the D3D11 context (a deferred hold compose)
         if (release) ring.queue()->Wait(fence11in12.Get(), release);
         ID3D12CommandList* lists[] = {copyList.Get()};
         ring.queue()->ExecuteCommandLists(1, lists);
@@ -3752,6 +3895,11 @@ struct PushCore {
             auto& b = batches.front();
             if (b.next >= b.out.batch.count) { batches.pop_front(); continue; }
             const uint32_t i = b.next;
+            if (b.hold.pending) {   // round 6b: the deferred hold compose first (issued only once the GPU has the batch; no wait)
+                bool ok = true;
+                if (composeDeferred(b, ok) != PUSHCORE_OK) return PUSHCORE_ERROR;
+                if (!ok) break;
+            }
             if (!graph->resolveFrame(b.out, i)) break;
             auto& f = b.out.batch.frames[i];
             if (vplOn && f.kind == FrameKind::Real && f.lease) {
@@ -3831,8 +3979,10 @@ struct PushCore {
             PushCoreFrame& o = frames[count];
             o = {};
             o.texture = tex;
-            o.readyFence = fence12in11.Get();
-            o.readyValue = b.readyValue;
+            // a deferred hold compose: its own D3D11 fence value (the GPU had the batch before it was issued)
+            const bool composed = egressMode == PUSHCORE_EGRESS_DIRECT && b.hold.done11;
+            o.readyFence = composed ? fence11.Get() : fence12in11.Get();
+            o.readyValue = composed ? b.hold.done11 : b.readyValue;
             o.kind = f.kind == FrameKind::Real ? PUSHCORE_FRAME_REAL : PUSHCORE_FRAME_GENERATED;
             o.pts100ns = f.kind == FrameKind::Real ? b.realPts : f.pts100ns;
             o.sourceIndex = b.sourceIndex;
@@ -3900,7 +4050,10 @@ struct PushCore {
             auto& b = batches.front();
             const auto& f = b.out.batch.frames[b.next];
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-            if (vplOn && vpl.busy()) {
+            if (b.hold.pending && fence12->GetCompletedValue() < b.readyValue) {
+                fence12->SetEventOnCompletion(b.readyValue, waitEvent);   // the poll's own wait (CPU): the batch's deferred hold compose comes next
+                WaitForSingleObject(waitEvent, DWORD(std::max<long long>(1, left)));
+            } else if (vplOn && vpl.busy()) {
                 vpl.waitDone(uint32_t(std::max<long long>(1, left)));
             } else if (f.lease && !f.lease->ready() && f.lease->readyFenceObject) {
                 f.lease->readyFenceObject->SetEventOnCompletion(f.lease->readyFence, waitEvent);
@@ -3948,6 +4101,7 @@ struct PushCore {
     void dropQueued() {
         vpl.dropJobs();
         batches.clear();
+        holdSnapRing.Release();   // their deferred composes never come (the read values stay for the next copies)
         pendingCopyLeases.clear();
         if (xefg) { xefg->flush(); xlastPts = INT64_MIN; }
         clearHeldQueues();
@@ -4575,7 +4729,8 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.hudLockMovingPixels = core->hudMoving.load(std::memory_order_relaxed);
     core->st.quickVsr = core->qvsr.active() ? 1u : 0u;
     std::snprintf(core->st.fgNote, sizeof(core->st.fgNote), "%s", core->fgNote.c_str());
-    std::memcpy(s, &core->st, size);
+    (void)size;
+    pushmpc::CopyStatsPrefix(s, core->st, uint32_t(sizeof(PushCoreStats)));   // never past the caller's structSize (stats_copy.h)
     return PUSHCORE_OK;
 }
 int pushcore_takeGpuTimings(PushCore* core, PushCoreGpuTiming* samples, uint32_t capacity, uint32_t* count) {

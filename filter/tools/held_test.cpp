@@ -32,6 +32,7 @@
 #include "PushCoreHeld.h"
 #include "HoldPlan.h"
 #include "PushCoreHold.h"
+#include "HoldDefer.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace pushmpc::held;
@@ -1087,6 +1088,78 @@ static void TestDrainGate()
     Check(h.Step(0) == DrainGate::Answer::Done, "drain: nothing inside = Done at once (the reload drops nothing)");
 }
 
+// Round 6b: the deferred hold compose (HoldDefer.h SnapshotRing, HoldBatchReady), on a model of pushcore's batches and
+// its poll: pairs go to the graph one per tick, some held (their compose deferred to a snapshot slot, or the old way when
+// no slot is free), the GPU completes batches at random, the host polls each tick; a flush now and then drops what is
+// queued. Every output must go out once, in submission order; a held batch's compose is issued exactly once, before its
+// first output, and a deferred one only once the GPU has the batch; a snapshot slot is never taken again before the
+// compose that reads it was issued; after a flush no slot stays taken.
+static void TestHoldDefer()
+{
+    bool order = true, once = true, gpuFirst = true, slotsOk = true, noLeak = true;
+    int deferred = 0, fallback = 0, flushes = 0;
+    for (uint32_t seed = 1; seed <= 60; ++seed) {
+        std::mt19937 rng(seed);
+        SnapshotRing ring(4);
+        struct B { uint64_t id; uint64_t ready12; bool held, pending; int slot; int composes; uint32_t next, count; };
+        std::deque<B> q;
+        std::map<int, uint64_t> slotJob;   // slot -> the batch that holds it
+        std::map<uint64_t, bool> composedById;
+        uint64_t v12 = 0, done12 = 0, v11 = 0, nextId = 0, expectId = 0; uint32_t expectSub = 0;
+        for (int tick = 0; tick < 400; ++tick) {
+            // a pair to the graph (the graph has room for at most 6 in flight)
+            if (q.size() < 6) {
+                B b{ nextId++, 0, (rng() % 3) == 0, false, -1, 0, 0, 2 + rng() % 3 };
+                v12 += 1 + rng() % 2; b.ready12 = v12;   // the group, and with a hold the snapshot copy
+                if (b.held) {
+                    const int s = ring.Acquire(b.id);
+                    if (s >= 0) {
+                        if (auto it = slotJob.find(s); it != slotJob.end() && !composedById[it->second]) slotsOk = false;   // taken before its compose
+                        slotJob[s] = b.id; b.slot = s; b.pending = true; ++deferred;
+                    } else { b.composes = 1; composedById[b.id] = true; ++fallback; }   // the old way, at once
+                }
+                q.push_back(b);
+            }
+            // the GPU moves on at random
+            if (done12 < v12 && (rng() % 2)) done12 += 1 + rng() % 2;
+            done12 = std::min(done12, v12);
+            // the host polls: in order, a pending batch first composed once the GPU has it
+            for (int k = 0; k < 4 && !q.empty(); ++k) {
+                B& b = q.front();
+                if (b.pending) {
+                    if (!HoldBatchReady(true, done12, b.ready12)) break;
+                    if (done12 < b.ready12) gpuFirst = false;
+                    ring.Composed(b.slot, ++v11); b.pending = false; ++b.composes; composedById[b.id] = true;
+                }
+                if (b.held && b.composes != 1) once = false;
+                if (b.id != expectId || b.next != expectSub) order = false;
+                ++b.next; ++expectSub;
+                if (b.next >= b.count) { q.pop_front(); ++expectId; expectSub = 0; }
+            }
+            // a flush (a seek, a reload): the queued batches go, their composes never come
+            if ((rng() % 97) == 0) {
+                ++flushes;
+                for (auto& b : q) if (b.pending) composedById[b.id] = true;   // dropped: nothing will read its slot
+                q.clear(); ring.Release();
+                expectId = nextId; expectSub = 0;
+                for (int s = 0; s < int(ring.Size()); ++s) if (ring.Pending(s)) noLeak = false;
+            }
+        }
+    }
+    Check(order, "hold defer: every output goes out once, in submission order (random GPU timing, flushes)");
+    Check(once && gpuFirst, "hold defer: a held batch is composed exactly once before its first output; a deferred one only after the GPU has the batch");
+    Check(slotsOk, "hold defer: a snapshot slot is never taken again before the compose that reads it was issued");
+    Check(noLeak && flushes > 0, "hold defer: after a flush no snapshot slot stays taken (" + std::to_string(flushes) + " flushes)");
+    Check(deferred > 0 && fallback > 0, "hold defer: pairs deferred (" + std::to_string(deferred) + ") and, with every slot waiting, composed the old way (" + std::to_string(fallback) + "), never skipped");
+    SnapshotRing r(2);
+    const int a = r.Acquire(1), b = r.Acquire(2), c = r.Acquire(3);
+    r.Composed(a, 7);
+    const int d = r.Acquire(4);
+    Check(a == 0 && b == 1 && c == -1 && d == 0 && r.ReadDone(0) == 7 && r.Pending(0) && r.JobOf(0) == 4,
+          "hold defer: the ring gives a slot back only after its compose, with that compose's fence value for the next copy");
+    Check(!HoldBatchReady(true, 9, 10) && HoldBatchReady(true, 10, 10) && HoldBatchReady(false, 0, 10), "hold defer: a deferred batch waits for its last D3D12 value; a batch without one does not");
+}
+
 // Round 6 (c): the flash test's reads without a CPU wait (HeldFrames.h TransientReadMustWait, ReadTransientPair) while the
 // route is not armed. A model detector: frame s's two results become ready at random ticks (the GPU busy at random, e.g.
 // the full graph being built); the lazy pump tries the head frame each tick and waits only when TransientReadMustWait says
@@ -1194,6 +1267,7 @@ int main()
 {
     TestDrainGate();
     TestTransientReads();
+    TestHoldDefer();
     TestRules();
     TestRouteGate();
     TestPlanReady();

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "PushMpcReload.h"
+#include "pushmpc/stats_copy.h"
 
 using namespace std::chrono_literals;
 namespace rl = pm::reload;
@@ -452,6 +453,41 @@ int main()
         Check(r.how == rl::Outcome::TimedOut && got == P(full) && full.reloads == 1 && !full.closed.load() && quick.closed.load(),
               "timeout during the quick graph's close: the rebuild still runs and is handed over");
         Check(WaitIdle(3000), "timeout during the quick graph's close: nothing left running");
+    }
+    {
+        // round 6b: PushCoreStats grew 480 -> 552 (the route block). pushcore_stats copies with pushmpc::CopyStatsPrefix
+        // (the cores since M2c copy the same way): a caller gets its own part at most and sees the size it got.
+        static_assert(PUSHCORE_STATS_SIZE_ROUTE_COST == sizeof(PushCoreStats), "the route block ends PushCoreStats");
+        struct Buf { PushCoreStats st; unsigned char guard[64]; };
+        PushCoreStats core{}; core.submitted = 7; core.holdFlashes = 3; core.repairMsP50 = 2.5; core.routeArmed = 1; core.testMsP50 = 0.4;
+        // an old host (480, before the route block) on this core
+        Buf oldHost; std::memset(&oldHost, 0xCD, sizeof(oldHost)); oldHost.st.structSize = PUSHCORE_STATS_SIZE_HUD_LOCK;
+        const uint32_t n1 = pushmpc::CopyStatsPrefix(&oldHost.st, core, uint32_t(sizeof(PushCoreStats)));
+        const unsigned char* p1 = reinterpret_cast<const unsigned char*>(&oldHost);
+        bool untouched1 = true; for (size_t k = PUSHCORE_STATS_SIZE_HUD_LOCK; k < sizeof(oldHost); ++k) untouched1 = untouched1 && p1[k] == 0xCD;
+        Check(n1 == PUSHCORE_STATS_SIZE_HUD_LOCK && oldHost.st.structSize == n1 && oldHost.st.submitted == 7 && oldHost.st.holdFlashes == 3 && untouched1,
+              "stats ABI: an old host (480 bytes) on the new core gets its 480 bytes, nothing written past them");
+        // this host (552) on an old core (480): the route block stays as the host set it, and the host sees 480
+        Buf newHost; std::memset(&newHost, 0xCD, sizeof(newHost)); newHost.st = PushCoreStats{}; newHost.st.structSize = sizeof(PushCoreStats);
+        const uint32_t n2 = pushmpc::CopyStatsPrefix(&newHost.st, core, PUSHCORE_STATS_SIZE_HUD_LOCK);
+        const unsigned char* p2 = reinterpret_cast<const unsigned char*>(&newHost);
+        bool untouched2 = true; for (size_t k = sizeof(PushCoreStats); k < sizeof(newHost); ++k) untouched2 = untouched2 && p2[k] == 0xCD;
+        Check(n2 == PUSHCORE_STATS_SIZE_HUD_LOCK && newHost.st.structSize == n2 && !pushmpc::StatsHaveRouteBlock(newHost.st) && newHost.st.routeArmed == 0
+              && newHost.st.repairMsP50 == 0.0 && newHost.st.holdFlashes == 3 && untouched2,
+              "stats ABI: the new host on an old core (480) reads structSize 480 back: no route block (its fields as the host set them)");
+        // both new
+        Buf both; std::memset(&both, 0xCD, sizeof(both)); both.st.structSize = sizeof(PushCoreStats);
+        const uint32_t n3 = pushmpc::CopyStatsPrefix(&both.st, core, uint32_t(sizeof(PushCoreStats)));
+        const unsigned char* p3 = reinterpret_cast<const unsigned char*>(&both);
+        bool untouched3 = true; for (size_t k = sizeof(PushCoreStats); k < sizeof(both); ++k) untouched3 = untouched3 && p3[k] == 0xCD;
+        Check(n3 == sizeof(PushCoreStats) && pushmpc::StatsHaveRouteBlock(both.st) && both.st.routeArmed == 1 && both.st.repairMsP50 == 2.5 && untouched3,
+              "stats ABI: new host, new core: the route block, nothing past the struct");
+        // the smallest caller the core takes (M2c, 144)
+        Buf m2c; std::memset(&m2c, 0xCD, sizeof(m2c)); m2c.st.structSize = PUSHCORE_STATS_SIZE_M2C;
+        pushmpc::CopyStatsPrefix(&m2c.st, core, uint32_t(sizeof(PushCoreStats)));
+        const unsigned char* p4 = reinterpret_cast<const unsigned char*>(&m2c);
+        bool untouched4 = true; for (size_t k = PUSHCORE_STATS_SIZE_M2C; k < sizeof(m2c); ++k) untouched4 = untouched4 && p4[k] == 0xCD;
+        Check(m2c.st.structSize == PUSHCORE_STATS_SIZE_M2C && untouched4, "stats ABI: an M2c caller (144 bytes) gets 144, nothing past them");
     }
     if (g_fail) std::printf("FAILED: %s\n", g_failed.c_str());
     std::printf("RESULT %s: %d of %d checks passed\n", g_fail ? "FAIL" : "PASS", g_checks - g_fail, g_checks);
