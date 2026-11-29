@@ -69,6 +69,7 @@
 #include "PushMpcLogs.h"            // old logs go (filter logs and the per-process engine log)
 #include "PushMpcPassConvert.h"     // pass-through CPU conversions (YUY2, RGB32) for renderers that refuse NV12 / P010
 #include "PushMpcReload.h"          // F-T1: the settings reload on its own thread, bounded, never beside a close
+#include "PushMpcAdmission.h"       // round 6: FG admission and a hold compose (HoldExcuse)
 #include <VersionHelpers.h>
 #include <IVideoRenderer.h>   // MPC Video Renderer's settings interface (live HDR settings)
 #include <sstream>
@@ -2347,7 +2348,7 @@ public:
     // --- streaming state
     HRESULT StartStreaming() override
     {
-        m_quit = false; m_stopReq = false; m_needPreroll = true; m_discNext = true; m_coreDisc = true; m_eos = false;
+        m_quit = false; m_stopReq = false; m_needPreroll = true; m_discNext = true; m_coreDisc = true; m_eos = false; m_eosSeen = false;
         StartThreads();
         return S_OK;
     }
@@ -2486,7 +2487,7 @@ public:
             for (int i = 0; i < 1000 && (m_copierAck.load() != gen || m_inDeliver) && m_threadsRunning; i++) Sleep(1);
             ClearReady();
             DrainCore(true);
-            m_coreDisc = true; m_eos = false; m_needPreroll = true; m_discNext = true; m_firstAfterFlush = true;
+            m_coreDisc = true; m_eos = false; m_eosSeen = false; m_needPreroll = true; m_discNext = true; m_firstAfterFlush = true;
             m_lastSubmitPts = INT64_MIN;
             m_admFlushed = true;
             { std::lock_guard<std::mutex> sl(m_sideLock); m_sideByPts.clear(); }
@@ -2500,6 +2501,7 @@ public:
     HRESULT EndOfStream() override
     {
         Log("EndOfStream from upstream");
+        m_eosSeen = true;
         if (m_segQpc && m_segSamples.load() == 0) {
             // the decoder ended the video without one frame since the segment started: the audio plays on over a black
             // picture. Not ours to fix (no frame came in), but it must not be silent: say it in the log and the status.
@@ -2976,9 +2978,17 @@ private:
     std::atomic<bool> m_admFlushed = false, m_admRateChanged = false;
     int64_t m_admQpc = 0, m_admLastUp = 0, m_admLastDown = 0, m_admHoldUntil = 0, m_admLastProbe = 0;
     uint64_t m_admGenPresented = 0, m_admGenLate = 0;
-    struct AdmWin { uint32_t pres, late; } m_admHist[4] = {};
+    pm::AdmWin m_admHist[4] = {};
     int m_admHistN = 0, m_admGood = 0, m_admChanges = 0;
     double m_admBackoffS = 1.0;
+    // round 6: windows with a hold compose in them while the measured cost fits (PushMpcAdmission.h): their late generated
+    // frames, counted apart (Auto's delivery check takes them out); the route's measured work in the last prediction
+    pm::HoldExcuse m_holdExcuse;
+    std::atomic<uint64_t> m_lateExcused = 0;
+    uint32_t m_admExcuseLogs = 0;
+    double m_admRouteMs = 0;
+    // round 6: the stream's end came from upstream (EndOfStream until the next start / flush): the end drain is not steady delivery
+    std::atomic<bool> m_eosSeen = false;
     std::deque<float> m_recentSr, m_recentFg;
     double m_srMedian = 0, m_fgMedian = 0;
     std::atomic<int> m_reopens = 0;
@@ -3064,6 +3074,8 @@ private:
     // Animation Auto from the picture only: ContentDetect's class (fed on the streaming thread from every input sample)
     // and pushcore's held-frame share (the latest, not sticky). The show key only addresses the user's own choice.
     std::atomic<double> m_heldShare = -1.0;
+    pm::RouteCost m_routeNow;              // round 6: the armed route's measured work (Auto thread -> SourceInfo; m_routeLock: SourceInfo runs under m_autoLock too)
+    std::mutex m_routeLock;
     pushmpc::content::ContentDetector m_content;     // streaming thread only
     pushmpc::content::InterlaceMeter m_comb;         // streaming thread only (combing + 2:3 cadence)
 #if PM_HAVE_LAV
@@ -4864,6 +4876,17 @@ void CPushMpcFilter::DelivererLoop()
     timeEndPeriod(1);
 }
 
+// Round 6: the armed held-frame route's measured work from pushcore's route block (PushCoreStats; a core that has it
+// returns structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST; an older core or a failed call: nothing). Only while the route
+// is armed: that is the work the graph's stage costs leave out (FG admission and Auto add it as its own term).
+static pm::RouteCost RouteCostOf(const PushCoreStats& st, bool ok)
+{
+    pm::RouteCost r;
+    if (!ok || st.structSize < PUSHCORE_STATS_SIZE_ROUTE_COST || !st.routeArmed) return r;
+    r.testMs = st.testMsP50; r.repairMs = st.repairMsP50; r.composeMs = st.composeMsP50;
+    r.repairShare = st.repairShare; r.composeShare = st.composeShare;
+    return r;
+}
 // FG admission, ported from the fork (PushFps.cpp AdmissionTick, M2c): 250-ms windows of generated frames delivered /
 // late (dropped late here, or Deliver returned after half an output interval); step down after two bad windows (or
 // four mild ones from full groups); step up when pushcore's measured cost predicts that full groups fit 92 % of the
@@ -4881,19 +4904,28 @@ void CPushMpcFilter::AdmissionTick()
     if (!m_cfg.admission || m_mult < 2 || m_reloading || m_mode != Mode::Active) { m_admHistN = 0; m_admGood = 0; return; }
     int level = m_fgLevel;
     PushCoreStats st = { sizeof(st) };
+    bool statsOk = true;
     {
         // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
         std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock);
         if (!lk.owns_lock()) return;
-        if (!m_core || m_api->stats(m_core, &st) != PUSHCORE_OK) st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1;
+        if (!m_core || m_api->stats(m_core, &st) != PUSHCORE_OK) { st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false; }
     }
     const double budget = (m_ptsStepMs > 0 ? m_ptsStepMs.load() : double(m_atpf) / 1e4) * 0.92;
     double ratio = 2.2;
     if (st.fullCostWindowMs > 0 && st.reducedCostWindowMs > 0) ratio = std::clamp(st.fullCostWindowMs / st.reducedCostWindowMs, 1.6, 3.0);
-    double predictedFull = -1;
-    if (st.fullCostRecentN >= 8 && st.fullCostRecentMs > 0) predictedFull = st.fullCostRecentMs;
-    else if (st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) predictedFull = st.reducedCostRecentMs * ratio;
+    // round 6: the armed held-frame route's measured work (source repair, hold compose, the test) is GPU time the graph's
+    // stage costs do not contain; it is added to every prediction as its own term (it does not scale with the group)
+    const double routeMs = pm::RouteMeanMs(RouteCostOf(st, statsOk));
+    m_admRouteMs = routeMs;
+    double groupFull = -1;
+    if (st.fullCostRecentN >= 8 && st.fullCostRecentMs > 0) groupFull = st.fullCostRecentMs;
+    else if (st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) groupFull = st.reducedCostRecentMs * ratio;
+    const double predictedFull = groupFull > 0 ? groupFull + routeMs : -1;
     const bool fullFits = predictedFull > 0 && predictedFull <= budget;
+    // round 6 (F5): a hold compose in this window or the one before, while the measured cost fits (PushMpcAdmission.h)
+    const int64_t holdPairs = statsOk && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && st.structSize >= offsetof(PushCoreStats, holdFrames) ? int64_t(st.holdPairs) : -1;
+    const bool holdExcused = m_holdExcuse.Window(holdPairs, fullFits);
     if (flushed) {
         m_admHistN = 0; m_admGood = 0;
         // Round 2 (F9): a faster playback rate shortens the interval at once; full groups measured clearly over the new
@@ -4901,7 +4933,7 @@ void CPushMpcFilter::AdmissionTick()
         // until the Auto thread's new graph is ready. The 15 % margin keeps graphs that still fit (2.0x at 5x: 0.6 %
         // late in fix round 1) on full groups.
         if (rateChanged && level == 0 && predictedFull > budget * 1.15) {
-            const double reduced = (st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) ? st.reducedCostRecentMs : predictedFull / ratio;
+            const double reduced = ((st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) ? st.reducedCostRecentMs : groupFull / ratio) + routeMs;
             level = reduced <= budget ? 1 : 2;
             m_fgLevel = level; m_admGrace = 2;
             m_admLastDown = q; m_admHoldUntil = q + int64_t(1.0 * QpcFreq()); m_admLastProbe = q;
@@ -4919,6 +4951,16 @@ void CPushMpcFilter::AdmissionTick()
         return;
     }
     if (m_State != State_Running) { m_admHistN = 0; m_admGood = 0; return; }
+    if (holdExcused && late > 0) {
+        // a hold compose, not a group over the GPU budget: this window is left out (the ones before it are kept); its
+        // late frames are counted apart, and it is no clean window for a step up either
+        m_lateExcused += late;
+        m_admGood = 0;
+        if (m_admExcuseLogs++ < 5)
+            Log(std::format("FG admission: {} of {} generated frames late in a window with a hold compose (pairs held whole or masked) while full groups measured {:.1f} ms fit the budget {:.1f} ms: not counted",
+                late, pres + late, predictedFull, budget));
+        return;
+    }
     if (m_admGrace > 0) {
         --m_admGrace;
         const bool severe = late >= 6 && late * 2 > pres + late;
@@ -4927,24 +4969,10 @@ void CPushMpcFilter::AdmissionTick()
     for (int i = 3; i > 0; --i) m_admHist[i] = m_admHist[i - 1];
     m_admHist[0] = { uint32_t(pres), uint32_t(late) };
     m_admHistN = std::min(4, m_admHistN + 1);
-    auto lateFrac = [](const AdmWin& w) { return (w.pres + w.late) ? double(w.late) / double(w.pres + w.late) : 0.0; };
-    bool bad = false;
-    if (m_admHistN >= 2) {
-        const AdmWin& a = m_admHist[0]; const AdmWin& b = m_admHist[1];
-        bad = a.pres + a.late >= 3 && b.pres + b.late >= 3 && lateFrac(a) > 0.25 && lateFrac(b) > 0.25;
-    }
     // a step up that does not hold is taken back after one bad window (not two): pushcore's GPU timestamps do not see
     // other processes' load, so a predicted step up can fail under contention, and its drop burst is kept short
     const bool probing = m_admChanges && level < 2 && QpcMs(q - m_admLastUp) < 1500.0 && m_admLastUp > m_admLastDown;
-    if (!bad && probing) {
-        const AdmWin& a = m_admHist[0];
-        bad = a.pres + a.late >= 3 && lateFrac(a) > 0.25;
-    }
-    if (!bad && m_admHistN >= 4 && level == 0) {
-        uint32_t p = 0, l = 0;
-        for (int i = 0; i < 4; ++i) { p += m_admHist[i].pres; l += m_admHist[i].late; }
-        bad = p + l >= 8 && double(l) > 0.12 * double(p + l);
-    }
+    const bool bad = pm::AdmissionBad(m_admHist, m_admHistN, level, probing);   // PushMpcAdmission.h (the rules, unchanged)
     m_admGood = (late == 0) ? m_admGood + 1 : 0;
     if (QpcMs(q - m_admLastUp) > 15000.0) m_admBackoffS = 1.0;
     if (bad && level < 2) {
@@ -4956,22 +4984,23 @@ void CPushMpcFilter::AdmissionTick()
         m_admHistN = 0; m_admGood = 0; m_admGrace = 2;
         m_admLastDown = q; m_admHoldUntil = q + int64_t(m_admBackoffS * QpcFreq()); m_admLastProbe = q;
         ++m_admChanges;
-        Log(std::format("FG admission: {} of {} generated frames late in {:.2f} s -> {} (next predicted step up after {:.0f} s; full groups measured {:.1f} ms, budget {:.1f} ms)",
-            l, p + l, 0.25 * nWin, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", m_admBackoffS, predictedFull, budget));
+        Log(std::format("FG admission: {} of {} generated frames late in {:.2f} s -> {} (next predicted step up after {:.0f} s; full groups measured {:.1f} ms{}, budget {:.1f} ms)",
+            l, p + l, 0.25 * nWin, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", m_admBackoffS, predictedFull, routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget));
         return;
     }
     if (level > 0 && m_admGood >= 4 && q >= m_admHoldUntil) {
         bool up = false;
         const char* why = "";
         if (level == 1 && fullFits) { up = true; why = "predicted to fit"; }
-        else if (level == 2) { up = st.reducedCostWindowMs <= 0 || st.reducedCostWindowMs <= budget || QpcMs(q - m_admLastProbe) >= 30000.0; why = "probe"; }
+        else if (level == 2) { up = st.reducedCostWindowMs <= 0 || st.reducedCostWindowMs + routeMs <= budget || QpcMs(q - m_admLastProbe) >= 30000.0; why = "probe"; }
         else if (QpcMs(q - m_admLastProbe) >= 30000.0) { up = true; why = "probe (30 s)"; }
         if (up) {
             m_fgLevel = --level;
             m_admGood = 0; m_admHistN = 0; m_admGrace = 0;
             m_admLastUp = q; m_admLastProbe = q;
             ++m_admChanges;
-            Log(std::format("FG admission: {} -> {} (full groups predicted {:.1f} ms, budget {:.1f} ms, ratio {:.2f})", why, level == 0 ? "full groups" : "2X midpoints", predictedFull, budget, ratio));
+            Log(std::format("FG admission: {} -> {} (full groups predicted {:.1f} ms{}, budget {:.1f} ms, ratio {:.2f})", why, level == 0 ? "full groups" : "2X midpoints", predictedFull,
+                routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget, ratio));
         }
     }
 }
@@ -4992,6 +5021,7 @@ pm::Source CPushMpcFilter::SourceInfo()
     // the page may set this show's choice while it plays (Shows\<key>\Choice)
     if (!m_showKey.empty()) m_showChoice = pm::ReadShow(m_showKey).choice;
     s.showChoice = m_showChoice.load();
+    { std::lock_guard<std::mutex> lk(m_routeLock); s.route = m_routeNow; }
     return s;
 }
 // The stream's bitrate, for Auto's low-bitrate rules: the splitter's video type (dwBitRate), else the file's size over its
@@ -5148,9 +5178,10 @@ void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 }
 void CPushMpcFilter::LogChoice(const char* why, const pm::Choice& c)
 {
-    Log(std::format("Auto ({}): frame generation {} [stopped at: {}]; sharpen {}; clean up {}; SDR to HDR {}; deband {}; animation {}; output {}x{}; predicted {:.1f} ms of {:.1f} ms budget; "
+    Log(std::format("Auto ({}): frame generation {} [stopped at: {}]; sharpen {}; clean up {}; SDR to HDR {}; deband {}; animation {}; output {}x{}; predicted {:.1f} ms{} of {:.1f} ms budget; "
         "HDR to SDR {} (connected: {}); display {} {:.3f} Hz HDR {} VRR {} ({}) {}; GPU {} ({}, prior factor {:.1f})",
-        why, Narrow(c.smootherNote), Narrow(c.stoppedAt), Narrow(c.sharperNote), Narrow(c.cleanNote), Narrow(c.hdrNote), Narrow(c.debandNote), Narrow(c.animNote), c.outW, c.outH, c.predictedMs, c.budgetMs,
+        why, Narrow(c.smootherNote), Narrow(c.stoppedAt), Narrow(c.sharperNote), Narrow(c.cleanNote), Narrow(c.hdrNote), Narrow(c.debandNote), Narrow(c.animNote), c.outW, c.outH, c.predictedMs,
+        c.routeMs > 0 ? std::format(" (with the armed held-frame route's measured {:.1f} ms)", c.routeMs) : std::string(), c.budgetMs,
         c.toneMapNote.empty() ? "-" : Narrow(c.toneMapNote), !InputHdr() ? "-" : m_coreToneMap ? "PushMPC" : "the renderer",
         Narrow(m_display.name), m_display.refreshHz, m_display.hdr ? "on" : "off", m_display.vrr ? "on" : "off", Narrow(m_display.vrrHow), m_display.fullscreen ? "fullscreen" : "windowed",
         Narrow(m_gpu.name), Narrow(pm::FamilyName(m_gpu.family)), m_costs.card));
@@ -5673,6 +5704,14 @@ void CPushMpcFilter::AutoLoop()
             m_debandMsNow = ok && st.debandActive ? st.debandMs : -1.0;
             const bool animeSrRuns = ok && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) && st.animeSrModel < uint32_t(pm::kAnimeSrModels) && st.animeSrMs > 0;
             m_animeSrModelNow = animeSrRuns ? int(st.animeSrModel) : -1; m_animeSrMsNow = animeSrRuns ? double(st.animeSrMs) : -1.0;
+            {
+                // round 6: the armed held-frame route's measured work, for Decide's own term (Source.route). Kept while the
+                // route stays armed and nothing new is measured (a reload starts the windows empty); gone once it disarms.
+                const pm::RouteCost rc = RouteCostOf(st, ok);
+                std::lock_guard<std::mutex> lk(m_routeLock);
+                if (ok && (st.structSize < PUSHCORE_STATS_SIZE_ROUTE_COST || !st.routeArmed)) m_routeNow = {};
+                else if (ok && pm::RouteMeanMs(rc) > 0) m_routeNow = rc;
+            }
             if (ok && (g_coreFeatures & PUSHCORE_FEATURE_FG_METHODS)) {
                 const bool changed = st.fgBackend != m_fgRun;
                 m_fgRun = st.fgBackend; m_srRun = st.srMethod; m_cutGuardRun = st.cutGuardActive != 0; m_fgRunNote = Widen(st.fgNote);
@@ -5709,11 +5748,14 @@ void CPushMpcFilter::AutoLoop()
         if (tick % 30 == 0) SaveLearned();
         if (m_mode == Mode::Active && s.smoother == pm::kAuto) {
             // the delivery check: generated frames late or dropped at this multiplier although the GPU timings fit -> one
-            // step lower for the rest of this file (DeliveryOverloaded); windows within 5 s of a start, rebuild or seek do not count
+            // step lower for the rest of this file (DeliveryOverloaded); windows within 5 s of a start, rebuild or seek do not count,
+            // nor (round 6) the frames late in the admission's hold-compose windows (PushMpcAdmission.h) or the end drain
+            // after the stream's EndOfStream (the last frames, not steady delivery)
             const int64_t nq = Qpc();
-            const uint64_t late = m_dropGen + m_lateDelivered, gen = m_delGen;
+            const uint64_t excused = m_lateExcused.load(), lateAll = m_dropGen + m_lateDelivered;
+            const uint64_t late = lateAll - std::min(excused, lateAll), gen = m_delGen;
             int64_t gq; PushCoreSettings ap; { std::lock_guard<std::mutex> lk(m_autoLock); gq = m_graphQpc; ap = m_applied; }
-            const bool settle = QpcMs(nq - std::max({ gq, m_flushStartQpc, m_activeQpc })) < 5000.0 || m_fgRun > PUSHCORE_FG_NVOF;
+            const bool settle = QpcMs(nq - std::max({ gq, m_flushStartQpc, m_activeQpc })) < 5000.0 || m_fgRun > PUSHCORE_FG_NVOF || m_eosSeen.load();
             if (!m_capWinQpc || settle) { m_capWinQpc = nq; m_capLate = late; m_capGen = gen; }
             else if (QpcMs(nq - m_capWinQpc) >= 10000.0) {
                 const uint64_t dl = late - m_capLate, dg = gen - m_capGen;

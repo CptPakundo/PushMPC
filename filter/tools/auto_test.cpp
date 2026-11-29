@@ -3,10 +3,12 @@
 #include "../src/PushMpcLearned.h"
 #include "../src/PushMpcExtras.h"
 #include "../src/PushMpcShows.h"
+#include "../src/PushMpcAdmission.h"
 #include "../../pushmpc/include/pushmpc/unlocks.h"
 #include "../../pushmpc/include/pushmpc/dlssg_route.h"
 #include <cstdio>
 #include <random>
+#include <limits>
 using namespace pm;
 static void Run(const char* what, Source s, Display d, Settings st = {}, Gpu g = {}, Costs c = {})
 {
@@ -779,7 +781,74 @@ int main()
         }
         wprintf(L"  learned: %d failed\n", learnFails);
     }
+    // ---- round 6: the armed held-frame route's measured work in Auto and FG admission; FG admission and a hold compose
+    int routeFails = 0;
+    {
+        wprintf(L"\n[round 6: route cost, admission and the hold compose]\n");
+        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); routeFails += ok ? 0 : 1; };
+        // RouteMeanMs: median per event x the share of frames it runs on; nothing measured = 0
+        RouteCost none;
+        check(RouteMeanMs(none) == 0.0, L"route cost: nothing measured adds nothing");
+        RouteCost f2; f2.testMs = 0.3; f2.repairMs = 3.0; f2.repairShare = 0.67; f2.composeMs = 2.0; f2.composeShare = 0.01;
+        check(std::fabs(RouteMeanMs(f2) - (0.3 + 3.0 * 0.67 + 2.0 * 0.01)) < 1e-9, L"route cost: test + repair x its share + compose x its share", std::format(L"{:.3f} ms", RouteMeanMs(f2)));
+        RouteCost odd; odd.repairMs = 3.0; odd.repairShare = std::nan(""); odd.composeMs = -1; odd.composeShare = 1; odd.testMs = std::numeric_limits<double>::infinity();
+        check(RouteMeanMs(odd) == 0.0, L"route cost: a share that is not a number, a cost < 0 or not finite count as not measured");
+        RouteCost over; over.repairMs = 3.0; over.repairShare = 2.0;
+        check(RouteMeanMs(over) == 3.0, L"route cost: a share is at most 1");
+        // Decide: the term is its own (the learned costs are not touched), and only makes a plan costlier
+        const Source anime{ 1920, 1080, 23.976, false, 0.5 };
+        const Costs base{};
+        const Choice without = Decide({}, anime, d4k, base, {});
+        Source armed = anime; armed.route = f2;
+        const Choice with = Decide({}, armed, d4k, base, {});
+        check(with.multiplier <= without.multiplier && without.routeMs == 0.0 && std::fabs(with.routeMs - RouteMeanMs(f2)) < 1e-9 && with.predictedMs <= with.budgetMs,
+              L"Decide: the armed route's work is its own term in the plan (never a higher multiplier, the plan with it fits)",
+              std::format(L"{}x {:.1f} ms -> {}x {:.1f} ms (route {:.2f} ms)", without.multiplier, without.predictedMs, with.multiplier, with.predictedMs, with.routeMs));
+        Source heavy = anime; heavy.route.repairMs = with.budgetMs; heavy.route.repairShare = 1.0;
+        const Choice h = Decide({}, heavy, d4k, base, {});
+        check(h.multiplier < without.multiplier, L"Decide: a route that takes the whole budget leaves no room for frame generation steps", std::format(L"{}x (without {}x): {}", h.multiplier, without.multiplier, h.stoppedAt));
+        Source mid = anime; mid.route.repairMs = 1e-3; mid.route.repairShare = 1.0;
+        check(Decide({}, mid, d4k, base, {}).multiplier == without.multiplier, L"Decide: a route that costs next to nothing changes nothing");
+        // AdmissionBad: the rules as AdmissionTick had them
+        {
+            const AdmWin two[2] = { { 10, 5 }, { 10, 5 } }, one[2] = { { 10, 5 }, { 20, 0 } };
+            check(AdmissionBad(two, 2, 1, false) && !AdmissionBad(one, 2, 1, false) && AdmissionBad(one, 2, 1, true), L"admission: two windows > 25 % late step down; one only while a step up is probed");
+            const AdmWin four[4] = { { 20, 30 }, { 53, 0 }, { 53, 0 }, { 53, 0 } };   // 30 of 209 late: one bad window, 14 % over four
+            check(AdmissionBad(four, 4, 0, false) && !AdmissionBad(four, 4, 1, false), L"admission: > 12 % late over four windows steps down from full groups only");
+        }
+        // The replay: F5 of the 9bf476f retest (run 20261129-201916, flash clip, 8x at 240 Hz), the filter's frame log in
+        // 250 ms windows (presented, late) up to the step down at 20:21:21.836; pushcore held the pairs ending at source
+        // frames 123 and 124 (a flash) whole in the window before it; full groups measured 22.9 ms of a 30.7 ms budget.
+        // Then steady windows (the rest of the clip at full groups, not measured past the cut: synthetic).
+        {
+            const AdmWin f5[] = { {53, 0}, {52, 0}, {53, 0}, {52, 0}, {53, 0}, {52, 0}, {53, 0}, {47, 30}, {49, 28}, {53, 0}, {52, 0}, {53, 0}, {52, 0} };
+            const int64_t holds[] = { 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2 };   // PushCoreStats.holdPairs at each window's tick
+            const int N = int(sizeof(f5) / sizeof(f5[0]));
+            auto replay = [&](bool excuseOn, bool costFits, int& cutAt) {
+                HoldExcuse ex; AdmWin hist[4] = {}; int n = 0; cutAt = -1;
+                for (int i = 0; i < N && cutAt < 0; ++i) {
+                    const bool excused = ex.Window(holds[i], costFits) && excuseOn;
+                    if (excused && f5[i].late > 0) continue;   // AdmissionTick: left out, the windows before kept
+                    for (int k = 3; k > 0; --k) hist[k] = hist[k - 1];
+                    hist[0] = f5[i]; n = std::min(4, n + 1);
+                    if (AdmissionBad(hist, n, 0, false)) cutAt = i;
+                }
+            };
+            int before = -1, now = -1, notFit = -1;
+            replay(false, true, before);
+            replay(true, true, now);
+            replay(true, false, notFit);
+            check(before == 7, L"admission replay F5: the rules alone step down in the window of the flash hold (as measured: 30 of 236 late in 1.00 s)", std::format(L"window {}", before));
+            check(now < 0, L"admission replay F5: with the hold compose window and the one after left out, no step down", std::format(L"window {}", now));
+            check(notFit == 7, L"admission replay F5: when the measured cost does not fit, the same windows count as before", std::format(L"window {}", notFit));
+            HoldExcuse ex;
+            const bool a = ex.Window(-1, true), b = ex.Window(-1, true), c = ex.Window(5, true), d = ex.Window(5, true), e = ex.Window(1, true), f = ex.Window(1, true);
+            check(!a && !b && !c && !d && !e && !f, L"hold excuse: no count reported, the first count (a baseline), and a new graph's smaller count excuse nothing");
+        }
+        wprintf(L"  round 6: %d failed\n", routeFails);
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails ? 1 : 0;
+    return learnFails || routeFails ? 1 : 0;
 }

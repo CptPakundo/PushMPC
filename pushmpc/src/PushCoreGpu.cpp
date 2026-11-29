@@ -34,6 +34,7 @@
 #include "PushCoreHeld.h"          // held-frame re-timing (HeldFrames.h): animation on twos / threes
 #include "HoldPlan.h"              // anime round 5: hold plans for generated frames (motion classes, transients)
 #include "PushCoreHold.h"          // ... and their compose pass
+#include "PushCoreTimer11.h"       // the route's D3D11 passes timed (PushCoreStats route block)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
 #include "pushmpc/unlocks.h"            // T5b: off switches and self-test results of the vendor unlocks
@@ -198,6 +199,8 @@ veyra::pipeline::ColorDescription describeColor(const PushCoreStreamInfo& s) {
 static_assert(offsetof(PushCoreSettings, srFamily) == PUSHCORE_SETTINGS_SIZE_BASE, "PushCoreSettings base layout");
 static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2, "PushCoreSettings V2 layout");
 static_assert(offsetof(PushCoreStats, debandMs) == PUSHCORE_STATS_SIZE_M2C, "PushCoreStats M2c layout");
+static_assert(offsetof(PushCoreStats, fullCostRecentP95Ms) == PUSHCORE_STATS_SIZE_HUD_LOCK, "PushCoreStats route block offset");
+static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats route block layout");
 bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     if (!in || in->structSize < PUSHCORE_SETTINGS_SIZE_BASE) return false;
     PushCoreSettings s{};
@@ -733,6 +736,15 @@ struct PushCore {
             std::nth_element(x.begin(), x.begin() + x.size() / 2, x.end());
             return {x[x.size() / 2], uint32_t(x.size())};
         }
+        double recentPct(std::chrono::milliseconds span, double q) {   // the q quantile of the samples in the last `span` (pct's rule)
+            const auto cut = Clock::now() - span;
+            std::vector<double> x;
+            for (auto& e : v) if (e.first >= cut) x.push_back(e.second);
+            if (x.empty()) return -1.0;
+            const size_t k = std::min(x.size() - 1, size_t(std::max(1.0, std::ceil(q * x.size()))) - 1);
+            std::nth_element(x.begin(), x.begin() + k, x.end());
+            return x[k];
+        }
         double pct(double q) {
             age();
             if (v.empty()) return -1;
@@ -1068,6 +1080,31 @@ struct PushCore {
     ComPtr<ID3D12QueryHeap> repairQueries; ComPtr<ID3D12Resource> repairQueryBuf; const uint64_t* repairQueryMap = nullptr;
     uint64_t repairQueryValue[16]{}; uint32_t repairQueryNext = 0; int repairQueryCur = -1; double tsPerMs = 0;
     CostWindow costRepair;
+    // The route's other GPU work (PushCoreStats route block, round 6): the hold compose per composed pair and the
+    // held-frame / flash test per tested frame, D3D11 timestamps (PushCoreTimer11.h), and what the source frames given to
+    // the graph carried (repaired, composed) over the last 3 s, for the shares. Measured only: nothing here is estimated.
+    CostWindow costCompose, costTest;
+    pushmpc::GpuTimer11 routeTimer;
+    uint8_t routeTimerKind[pushmpc::GpuTimer11::kSlots]{};   // 1 compose, 2 test
+    std::set<uint64_t> repairedSeq;                          // repaired source frames not given to the graph yet
+    bool lastComposed = false;                               // composeHolds: the pair it was given got a compose pass
+    struct GraphMark { Clock::time_point t; bool repaired, composed; };
+    std::deque<GraphMark> graphMarks;                        // per source frame given to the graph (the last 3 s)
+    void routeTimes() {
+        routeTimer.collect(imm.Get(), [&](int i, double ms) { (routeTimerKind[i] == 1 ? costCompose : costTest).push(ms); });
+    }
+    void markGraphFrame(uint64_t seq, bool composed) {
+        const auto now = Clock::now();
+        graphMarks.push_back({now, repairedSeq.erase(seq) != 0, composed});
+        const auto cut = now - std::chrono::seconds(3);
+        while (!graphMarks.empty() && (graphMarks.front().t < cut || graphMarks.size() > 4096)) graphMarks.pop_front();
+    }
+    std::pair<float, float> routeShares() const {   // repaired, composed: share of the source frames given to the graph in the last 3 s
+        const auto cut = Clock::now() - std::chrono::seconds(3);
+        uint32_t n = 0, r = 0, c = 0;
+        for (const auto& m : graphMarks) if (m.t >= cut) { ++n; r += m.repaired; c += m.composed; }
+        return n ? std::pair<float, float>{float(r) / float(n), float(c) / float(n)} : std::pair<float, float>{0.f, 0.f};
+    }
     double pendingRepairMs = 0;   // the repair queued for the frame that goes to the graph next (admission's queue prediction)
     std::map<std::tuple<uint64_t, uint64_t, uint64_t>, uint8_t> spanDecision;   // (d0, d1, pair start) -> SpanRoute for the whole span (drop, main, Low)
     std::vector<uint8_t> routes;                               // repairWith: the route (SpanRoute) of each kept part
@@ -1514,6 +1551,7 @@ struct PushCore {
         if (!heldEligible) veyra::log::warn("pushcore", "held-frame test unavailable (no re-timing): " + held.why());
         // the second pass (s against s - 2) for the live inserted-frame test; without it only flashes are found there
         held2Ok = heldEligible && held2.init(d11.Get());
+        if (heldEligible && !routeTimer.ready() && !routeTimer.init(d11.Get())) veyra::log::info("pushcore", "held-frame route: no D3D11 timestamps (the test and the hold compose are not timed)");
         return PUSHCORE_OK;
     }
 
@@ -2544,10 +2582,12 @@ struct PushCore {
             Pending p;
             p.slot = slotIndex; p.seq = seq; p.pts = pts; p.flags = submitFlags; p.copyValue = copyValue;
             if (timing) { p.haveTiming = true; std::memcpy(&p.timing, timing, std::min<size_t>(sizeof(p.timing), timing->structSize)); }
+            const int tt = !discIn && prevIngestSlot >= 0 ? routeTimer.begin(imm.Get()) : -1;   // the test's GPU time (both compares)
             if (prevIngestSlot >= 0 && !discIn)
                 p.compared = held.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot].tex.Get(), stream.width, stream.height, seq);
             if (held2Ok && transientsWanted() && prevIngestSlot2 >= 0 && !discIn)
                 p.compared2 = held2.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot2].tex.Get(), stream.width, stream.height, seq);
+            if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
             imm4->Flush();
             prevIngestSlot2 = discIn ? -1 : prevIngestSlot;
             prevIngestSlot = int(slotIndex);
@@ -2572,8 +2612,11 @@ struct PushCore {
         const bool detect = heldDetecting();
         if (detect) {
             bool compared = false;
-            if (prevIngestSlot >= 0 && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY))
+            if (prevIngestSlot >= 0 && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY)) {
+                const int tt = routeTimer.begin(imm.Get());
                 compared = held.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot].tex.Get(), stream.width, stream.height, seq);
+                if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
+            }
             detPending.push_back({seq, compared, pts});
             holdAnimNow = false;   // no sign hold / line art while the route waits
             if (!routeWaitLogged) {
@@ -2732,8 +2775,11 @@ struct PushCore {
             inflight.push_back({startMs + cost, value12 + 1});   // the Signal below
             if (inflight.size() > 16) inflight.pop_front();
         }
+        lastComposed = false;
         if (composeOn()) { const int hr = composeHolds(b, gap, sourceIndex); if (hr != PUSHCORE_OK) return hr; }
         else holdPrevReal = nullptr;   // no queue: the next queued pair starts without a stale previous real frame
+        markGraphFrame(sourceIndex, lastComposed);   // the route block's shares
+        routeTimes();
         anySent = true; lastSentPtsMs = double(pts) / 1e4;
         // One shared fence value after everything this source frame queued (VFG's CUDA work is a
         // queue Wait inside process, so queue order covers generated frames too).
@@ -3070,6 +3116,10 @@ struct PushCore {
         if (!openDirect(realNow) || !openDirect(realPrev)) { ++holdFail; return PUSHCORE_OK; }
         if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(hold)")) return PUSHCORE_ERROR;
         imm4->Wait(fence12in11.Get(), value12);
+        // NOTE (round 6, inferred from the 9bf476f retest, not measured as such): this wait is on the host's immediate
+        // context, so every D3D11 command queued after it (the host's copies of outputs already handed out) waits for the
+        // pair's whole group too; F5 showed a ~10 ms renderer Deliver block 8-16 ms after each flash pair held whole.
+        const int ct = routeTimer.begin(imm.Get());   // starts once the wait is over: the compose's own time
         ID3D11Texture2D* A = opened[realPrev].Get();
         ID3D11Texture2D* B = opened[realNow].Get();
         const float out2src = stream.width ? float(graph->workWidth()) / float(stream.width) : 1.f;
@@ -3105,6 +3155,8 @@ struct PushCore {
             if (composed) ++holdFrames;
         }
         holdPairs += pairHeld; holdFlashes += pairFlash;
+        if (ct >= 0) { routeTimerKind[ct] = 1; routeTimer.end(imm.Get(), ct); }
+        lastComposed = true;
         if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(hold)")) return PUSHCORE_ERROR;
         imm4->Flush();
         ring.queue()->Wait(fence11in12.Get(), value11);
@@ -3631,6 +3683,8 @@ struct PushCore {
             imm4->Flush();
             p.copyValue = value11;   // the graph waits for the repaired slot
             ++repairedFrames; repairedWholly += wholly;
+            repairedSeq.insert(p.seq);   // the route block's repaired share, counted when it goes to the graph
+            while (repairedSeq.size() > 64) repairedSeq.erase(repairedSeq.begin());
             routeProof(p.seq, p.pts, wholly ? "a wholly held frame, by the source repair" : "a partly held frame, by the source repair");
             pendingRepairMs = costRepair.p50() > 0 ? costRepair.p50() : 3.0;
             if (!repairLogged) { repairLogged = true; veyra::log::info("pushcore", std::format("source repair: first repaired frame {} ({} part(s), first pair {} -> {} at t {:.2f}, threshold {:.1f} codes)", p.seq, groups.size(), groups[0].pairFrom, groups[0].d1, groups[0].t, planThr.load())); }
@@ -4070,6 +4124,7 @@ struct PushCore {
         dropQueued();
         haveReal = false; needReset = true;
         st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
+        costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); decisionOf.clear(); inflight.clear();
         initCostWindows();
         if (graph) (void)graph->takeGpuTimings();
@@ -4483,6 +4538,14 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
         core->st.reducedCostRecentMs = r.first; core->st.reducedCostRecentN = r.second;
         core->st.fullCostWindowMs = core->costFull.p50();
         core->st.reducedCostWindowMs = core->costReduced.p50();
+        // the route block (round 6): measured only; the timings themselves are collected on the submit thread
+        core->st.fullCostRecentP95Ms = core->costFull.recentPct(std::chrono::milliseconds(3000), 0.95);
+        core->st.repairMsP50 = core->costRepair.p50(); core->st.repairMsP95 = core->costRepair.pct(0.95);
+        core->st.composeMsP50 = core->costCompose.p50(); core->st.composeMsP95 = core->costCompose.pct(0.95);
+        core->st.testMsP50 = core->costTest.p50(); core->st.testMsP95 = core->costTest.pct(0.95);
+        const auto sh = core->routeShares();
+        core->st.repairShare = sh.first; core->st.composeShare = sh.second;
+        core->st.routeArmed = core->retimingOn() ? 1u : 0u;
     }
     core->st.fgBackend = core->runFg;
     core->st.fgFallback = core->fgFellBack ? 1u : 0u;

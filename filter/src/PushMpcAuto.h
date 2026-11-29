@@ -64,6 +64,24 @@ struct Display {
     bool fullscreen = false;          // the player's window covers its monitor (no desktop composition); false = windowed or unknown
     bool operator==(const Display& o) const { return name == o.name && std::fabs(refreshHz - o.refreshHz) < 0.01 && width == o.width && height == o.height && hdr == o.hdr && vrr == o.vrr && battery == o.battery && fullscreen == o.fullscreen; }
 };
+// The armed held-frame route's own GPU work (round 6): pushcore's measured route block (PushCoreStats, structSize >=
+// PUSHCORE_STATS_SIZE_ROUTE_COST), outside the graph's stage costs that fgScale / base4k learn from. Per kind the median
+// per event (ms; <= 0 = not measured) and the share of the source frames it runs on (0..1): the held-frame / flash test
+// on every queued frame, the source repair on the frames it repairs, the hold compose on the pairs it composes.
+struct RouteCost {
+    double testMs = -1, repairMs = -1, composeMs = -1;
+    double repairShare = 0, composeShare = 0;
+};
+// What the route adds per source frame on average. FG admission and Auto both predict a sustained rate (the presenter's
+// queue absorbs a single slow frame; the stage costs beside it are medians too), so each kind counts its median times
+// the share of frames it runs on; 0 when nothing is measured. Kept apart from the learned costs: a measurement of this
+// stream in this route state, never stored, never folded into fgScale or base4k.
+inline double RouteMeanMs(const RouteCost& r)
+{
+    auto share = [](double s) { return std::isfinite(s) ? std::clamp(s, 0.0, 1.0) : 0.0; };
+    auto ms = [](double v) { return v > 0 && std::isfinite(v) ? v : 0.0; };
+    return ms(r.testMs) + ms(r.repairMs) * share(r.repairShare) + ms(r.composeMs) * share(r.composeShare);
+}
 struct Source {
     UINT w = 1920, h = 1080;
     double fps = 23.976;      // in stream time (playback rate included)
@@ -76,6 +94,7 @@ struct Source {
     float contentConf = 0;    // its smoothed probability
     bool contentCg = false;   // drawn, and rendered 3D CG (cel-shaded / toon-rendered) rather than hand-drawn (ContentDetect)
     int showChoice = -1;      // the user's own mode for this show (0 Full, 1 Camera only, 2 Off; -1 none): a preference, not detection
+    RouteCost route;          // the held-frame route's measured work while it is armed (nothing measured / not armed: no term)
 };
 // Animation (cartoons, anime) is found in the picture, never from a file or folder name: ContentDetect's class (held cels
 // between drawing steps, hold lengths, flat colour, line and palette statistics, measured with evidence that builds up
@@ -248,6 +267,7 @@ struct Choice {               // resolved values for pushcore and the filter
     uint32_t holdFlags = 0;   // PUSHCORE_HOLD_* bits (pushcore_abi.h)
     std::wstring animModeNote;
     double predictedMs = 0, budgetMs = 0;
+    double routeMs = 0;       // of predictedMs: the armed held-frame route's measured work (Source.route; 0 = none)
     std::wstring smootherNote, sharperNote, cleanNote, hdrNote, debandNote, stoppedAt, fgNote, qualityNote;
     bool sameGraph(const Choice& o) const { return sr == o.sr && srLevel == o.srLevel && srFamily == o.srFamily && multiplier == o.multiplier && nr == o.nr && hdr == o.hdr && outW == o.outW && outH == o.outH && fgMethod == o.fgMethod && fgQuality == o.fgQuality && srMethod == o.srMethod && animeModel == o.animeModel; }
 };
@@ -767,6 +787,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     const double nrPrior = c.learnedNr ? c.nrMs : g.family == kRtx50 ? c.nrMs : g.family == kRtx40 ? c.nrMs * 1.5 : g.family == kRtx30 ? c.nrMs * 4
                          : g.family == kRdna4 ? 6.0 * 1.2 : g.family == kRdna3 ? 30.0 : c.nrMs * 4;
     double holdMs = 0;   // line-art protection and the sign hold while their admission is tried (below)
+    // the armed held-frame route's measured work (only with frame generation: the route runs only there); its own term
+    const double routeMs = RouteMeanMs(src.route);
     auto baseCost = [&](bool nr) {
         return c.base4k * pixFg * c.card + debandMs + holdMs + (nr ? nrPrior : 0) + (r.hdr ? (r.hdrItm ? c.itm4k : c.hdr4k * c.card) * pixFg : 0);
     };
@@ -790,7 +812,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
             // the plan at mm: frame generation, the cut guard's test (always with frame generation), the renderer's work
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
-            const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm);
+            const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + routeMs;
             const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
             if (cost > r.budgetMs) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms)", FgMethodLabel(m), mm, cost, r.budgetMs); break; }
             if (cost + spare > r.budgetMs) {
@@ -884,8 +906,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (r.multiplier >= 2 && s.fgQuality == FgQuality::Auto) {
         const Tiers t = TiersOf(r.fgMethod, s.fgQuality, g.has(kCapDlssgLite));
         if (t.upgrade >= 0 && r.fgQuality == t.base) {
-            const double now = baseCost(nr) + vsr(level) + FgCost(c, r.fgMethod, t.base, r.multiplier, pixFg) + show(r.multiplier);
-            const double up = baseCost(nr) + vsr(level) + FgCost(c, r.fgMethod, t.upgrade, r.multiplier, pixFg) + show(r.multiplier);
+            const double now = baseCost(nr) + vsr(level) + FgCost(c, r.fgMethod, t.base, r.multiplier, pixFg) + show(r.multiplier) + routeMs;
+            const double up = baseCost(nr) + vsr(level) + FgCost(c, r.fgMethod, t.upgrade, r.multiplier, pixFg) + show(r.multiplier) + routeMs;
             if (up <= r.budgetMs - kHighSpareMs) { r.fgQuality = t.upgrade; r.qualityNote = std::format(L"{} ({:.1f} ms of {:.1f}, 3 ms spare)", QualityName(r.fgMethod, t.upgrade), up, r.budgetMs); }
             else r.qualityNote = std::format(L"{} ({} at {}x would take {:.1f} of {:.1f} ms; it needs 3 ms spare)", QualityName(r.fgMethod, t.base),
                                              QualityName(r.fgMethod, t.upgrade), r.multiplier, up, r.budgetMs);
@@ -894,7 +916,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     } else if (r.multiplier >= 2) r.qualityNote = std::wstring(QualityName(r.fgMethod, r.fgQuality)) + L" (your choice)";
 
     // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
-    const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier);
+    r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
+    const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + r.routeMs;
     const wchar_t* mname = method == Upscaler::Rtx ? L"RTX VSR" : method == Upscaler::Fsr ? L"FSR" : method == Upscaler::IntelVsr ? L"Intel VSR" : method == Upscaler::Xess ? L"XeSS SR" : method == Upscaler::Anime && r.animeModel >= 0 ? AnimeSrModel(r.animeModel).label : L"NIS";
     if (s.sharper == kAuto) {
         if (!atOutput) {

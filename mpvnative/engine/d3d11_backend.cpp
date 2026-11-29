@@ -365,6 +365,16 @@ public:
             // sources inside, 480 in, 4722 out = 6 real and 63 generated frames short. So: no new submit (BUSY; the
             // filter keeps taking outputs) until they are out (pushcore's own no-ingest flush), bounded (core_out_map.h)
             m_src.contentClass = m_cdCls; m_src.contentConf = m_cdConf; m_src.contentCg = m_cdCg;
+            {
+                // round 6: the armed held-frame route's measured work (pushcore's route block) as Decide's own term, as
+                // the filter does; an older core (smaller structSize) or a route not armed: none
+                PushCoreStats rs{}; rs.structSize = sizeof(rs);
+                m_src.route = {};
+                if (w.core && w.api->stats(w.core, &rs) == PUSHCORE_OK && rs.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST && rs.routeArmed) {
+                    m_src.route.testMs = rs.testMsP50; m_src.route.repairMs = rs.repairMsP50; m_src.route.composeMs = rs.composeMsP50;
+                    m_src.route.repairShare = rs.repairShare; m_src.route.composeShare = rs.composeShare;
+                }
+            }
             const pm::Choice c = pm::Decide(pmvs::WithToneMapBy(m_settings, true), m_src, m_disp, m_costs, m_gpu);
             PushCoreSettings ps = pmvs::ToCore(m_settings, c, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr);
             if (m_forceK) ps.multiplier = uint32_t(m_forceK);

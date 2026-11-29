@@ -379,8 +379,25 @@ typedef struct PushCoreStats {
     uint32_t hudLockPixels;
     uint32_t hudLockMovingPixels;
     uint32_t hudLockReserved;
+    /* Appended (round 6; present when the returned structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST; an older core returns a
+       smaller structSize and leaves these as the caller set them): the GPU work of the held-frame route that is not part
+       of the graph's stage costs above, measured on this stream (ms per event over the last 20 s; < 0 = not measured).
+       repair: the source repair's span-stream work per repaired frame (D3D12 timestamps); compose: the hold compose per
+       composed pair (D3D11 timestamps); test: the held-frame / flash test per tested source frame (D3D11 timestamps, both
+       compares). repairShare / composeShare: the share of the source frames given to the graph in the last 3 s that were
+       repaired / had their pair composed (0..1). fullCostRecentP95Ms: p95 of the full groups' cost (as fullCostRecentMs,
+       the last 3 s). routeArmed: 1 = the held-frame route is armed now (Animation On, or Auto with held drawings found). */
+    double fullCostRecentP95Ms;
+    double repairMsP50, repairMsP95;
+    double composeMsP50, composeMsP95;
+    double testMsP50, testMsP95;
+    float repairShare, composeShare;
+    uint32_t routeArmed;
+    uint32_t routeCostReserved;
 } PushCoreStats;
-#define PUSHCORE_STATS_SIZE_M2C 144u     /* sizeof(PushCoreStats) before the deband fields (x64) */
+#define PUSHCORE_STATS_SIZE_M2C 144u        /* sizeof(PushCoreStats) before the deband fields (x64) */
+#define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to hudLockReserved (x64): before the route block */
+#define PUSHCORE_STATS_SIZE_ROUTE_COST 552u /* sizeof(PushCoreStats) with the route block (x64) */
 
 /* Per-source-frame GPU timestamp sample (D3D12 queue timestamps; ms, < 0 = not measured). */
 typedef struct PushCoreGpuTiming {
