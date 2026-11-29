@@ -355,15 +355,31 @@ public:
         Warm& w = W();
         std::lock_guard<std::mutex> lk(w.lock);
         if (src.mem != PMENG_MEM_D3D11 || !src.d3d11_texture) { err = "pushcore: expected a D3D11 texture"; return PMENG_ERROR; }
-        if (m_cdPending && m_pending.empty() && (m_cdApplied == 0 || GetTickCount64() - m_cdApplied >= kRedecideMs)) {
+        if (m_cdPending && (m_cdApplied == 0 || GetTickCount64() - m_cdApplied >= kRedecideMs)) {
             // a measured class change: Auto again with it; a different core setting (animation, its extras, the anime
-            // upscaler) is applied warm (setSettings + reload), at most once per kRedecideMs, never with outputs out
-            m_cdPending = false;
+            // upscaler) is applied warm (setSettings + reload), at most once per kRedecideMs, never with a source frame
+            // still inside: the reload drops pushcore's queue (the held-frame route's look-ahead, up to a dozen frames).
+            // nativefix NF1/NF2 (mpv-native 46289431872): the re-decide at 2.0 s closed a just-armed quick graph with 6
+            // sources inside, 480 in, 4722 out = 6 real and 63 generated frames short. So: no new submit (BUSY; the
+            // filter keeps taking outputs) until they are out (pushcore's own no-ingest flush), bounded (core_out_map.h)
             m_src.contentClass = m_cdCls; m_src.contentConf = m_cdConf; m_src.contentCg = m_cdCg;
             const pm::Choice c = pm::Decide(pmvs::WithToneMapBy(m_settings, true), m_src, m_disp, m_costs, m_gpu);
             PushCoreSettings ps = pmvs::ToCore(m_settings, c, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr);
             if (m_forceK) ps.multiplier = uint32_t(m_forceK);
-            if (std::memcmp(&ps, &m_ps, sizeof(ps)) != 0 && c.outW == m_choice.outW && c.outH == m_choice.outH) {
+            const bool change = std::memcmp(&ps, &m_ps, sizeof(ps)) != 0 && c.outW == m_choice.outW && c.outH == m_choice.outH;
+            if (change) {
+                const uint64_t inside = uint64_t(m_pending.size()) + (m_submitted > m_map.Done() ? m_submitted - m_map.Done() : 0);
+                const ULONGLONG now = GetTickCount64();
+                if (inside && !m_cdDrainTick) { m_cdDrainTick = now; m_cdDrainFrom = inside; }
+                const pmeng_core::Redecide g = pmeng_core::RedecideGate(inside, m_cdDrainTick ? now - m_cdDrainTick : 0, pmeng_core::kRedecideDrainMs);
+                if (g == pmeng_core::Redecide::Wait) return PMENG_BUSY;   // w.lock is released; the decoder lock was not taken
+                if (m_cdDrainTick)
+                    Log(g == pmeng_core::Redecide::Apply ? std::format("d3d11: content change: the {} source frame(s) inside pushcore came out first ({} ms without a new submit)", m_cdDrainFrom, now - m_cdDrainTick)
+                                                         : std::format("d3d11: content change: {} of {} source frame(s) still inside pushcore after {} ms: applied anyway (they are dropped)", inside, m_cdDrainFrom, now - m_cdDrainTick));
+                m_cdDrainTick = 0;
+            }
+            m_cdPending = false;
+            if (change) {
                 const PushCoreSettings old = m_ps; const pm::Choice oldC = m_choice;
                 m_ps = ps; m_choice = c; m_cdApplied = GetTickCount64();
                 std::string why;
@@ -518,7 +534,7 @@ public:
         const int r = w.api->flush(w.core);
         Unlock();
         m_realOut = m_submitted; m_map.Reset(m_submitted);
-        m_sinceOpen = 0;
+        m_sinceOpen = 0; m_cdDrainTick = 0;   // a seek: nothing is inside any more (a waiting re-decide applies now)
         if (r != PUSHCORE_OK) { err = std::format("pushcore_flush -> {}: {}", r, w.api->lastError(w.core)); return PMENG_ERROR; }
         return PMENG_OK;
     }
@@ -793,7 +809,7 @@ private:
     D3D11ContentTap m_cd;
     int m_cdState = 0;   // 0 not set up, 1 running, -1 failed (logged once)
     int m_cdCls = 0; bool m_cdCg = false, m_cdPending = false; float m_cdConf = 0.f;
-    ULONGLONG m_cdApplied = 0;
+    ULONGLONG m_cdApplied = 0, m_cdDrainTick = 0; uint64_t m_cdDrainFrom = 0;   // a re-decide waiting for pushcore's queue
     static constexpr ULONGLONG kRedecideMs = 10000;
     PushCoreSettings m_ps{};
     int m_forceK = 0;

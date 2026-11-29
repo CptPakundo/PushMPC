@@ -73,6 +73,17 @@ static void TestCoreOutMap()
     m.Reset(20);
     uint64_t s = 0; uint32_t f = 0, mul = 0;
     CHECK(m.Done() == 20 && !m.Map(5, 4, s, f, mul), "out map: after a flush nothing maps until the next submit");
+    // the content re-decide waits for the sources inside pushcore (nativefix: 6 of 480 lost at the 2.0 s re-decide):
+    // 6 submitted past the last subframe-0 output = 6 inside -> wait; out -> apply; never out -> apply at the bound
+    pmeng_core::OutMap q;
+    for (uint64_t i = 0; i < 12; ++i) q.Submitted(i, int64_t(i) * step);
+    for (uint64_t i = 0; i < 6; ++i) (void)q.Map(int64_t(i) * step, 4, s, f, mul);
+    const uint64_t inside = 12 - q.Done();
+    CHECK(inside == 6 && pmeng_core::RedecideGate(inside, 0, pmeng_core::kRedecideDrainMs) == pmeng_core::Redecide::Wait, "re-decide: 6 sources inside pushcore wait (inside %llu)", (unsigned long long)inside);
+    for (uint64_t i = 6; i < 12; ++i) (void)q.Map(int64_t(i) * step, 4, s, f, mul);
+    CHECK(q.Done() == 12 && pmeng_core::RedecideGate(12 - q.Done(), 300, pmeng_core::kRedecideDrainMs) == pmeng_core::Redecide::Apply, "re-decide: applies once they are out");
+    CHECK(pmeng_core::RedecideGate(2, pmeng_core::kRedecideDrainMs, pmeng_core::kRedecideDrainMs) == pmeng_core::Redecide::ApplyLosing, "re-decide: applies at the bound with what is left");
+    CHECK(pmeng_core::kRedecideDrainMs * 2 <= 10000, "re-decide: the bound stays well inside vf_pushmpc's default busy limit (wait_ms 10 s)");
 }
 
 struct Pic {
