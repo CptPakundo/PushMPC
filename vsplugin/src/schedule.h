@@ -55,6 +55,11 @@ inline int64_t NearestReal(int64_t n, int k, int64_t srcFrames)
 
 // ------------------------------------------------------------------------------------------------ submission plan
 inline constexpr int64_t kMaxGap = 4; // a forward jump of at most this many source frames is submitted through, else reset
+// pushcore with held-frame re-timing (PushCoreSettings.heldFrames): a source frame's outputs come once the frames up to
+// 6 after it are in (pushmpc/src/HeldFrames.h kCascadeLookahead: the source repair's plans of its parts' future ends;
+// the re-timer alone waits 3, the live flash test 2). mpv's vapoursynth buffered-frames must cover the request window
+// s .. s + 2 + this (+1 with concurrent-frames 2) plus kMaxGap's 2 (integrations/mpv/pushmpc.lua: 11)
+inline constexpr int kPushcoreLookahead = 6;
 
 struct Plan { bool discontinuity = false; int64_t from = 0, to = -1; };
 // the source frames to request in arInitial: from what is already submitted (a short gap is filled in) up to hi

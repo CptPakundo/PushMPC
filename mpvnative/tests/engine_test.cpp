@@ -39,6 +39,42 @@ using Microsoft::WRL::ComPtr;
 static int g_fail = 0;
 #define CHECK(c, ...) do { if (!(c)) { std::printf("FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); ++g_fail; } } while (0)
 
+#include "../engine/core_out_map.h"
+// d3d11_backend's output mapping (core_out_map.h): plain pairs as before; a held-frame span pushcore re-timed whole (twos
+// at x4, threes at x5 with 5 outputs over the span) lands every output on its own source and phase; pending reaches 0
+static void TestCoreOutMap()
+{
+    const int64_t step = 417083;   // 23.976 fps, 100 ns
+    pmeng_core::OutMap m;
+    int bad = 0;
+    auto expect = [&](int64_t pts, uint32_t k, uint64_t src, uint32_t sub) {
+        uint64_t s = 0; uint32_t f = 0, mul = 0;
+        if (!m.Map(pts, k, s, f, mul) || s != src || f != sub || mul != k) { ++bad; std::printf("  map %lld x%u: got %llu/%u/%u, want %llu/%u\n", (long long)pts, k, (unsigned long long)s, f, mul, (unsigned long long)src, sub); }
+    };
+    for (uint64_t s = 0; s < 10; ++s) m.Submitted(s, int64_t(s) * step);
+    for (uint64_t s = 0; s < 10; ++s) {
+        if (s > 0) for (uint32_t i = 1; i < 4; ++i) expect(int64_t(s - 1) * step + int64_t(std::llround(double(step) * i / 4)), 4, s, i);
+        expect(int64_t(s) * step, 4, s, 0);
+    }
+    CHECK(bad == 0 && m.Done() == 10, "out map: plain pairs at x4 (%d wrong, done %llu)", bad, (unsigned long long)m.Done());
+    // twos: 11 held, one pair 10 -> 12 with 7 generated frames on the x4 grid
+    for (uint64_t s = 10; s < 13; ++s) m.Submitted(s, int64_t(s) * step);
+    bad = 0;
+    for (int j = 1; j < 8; ++j) { const int64_t p = 10 * step + int64_t(std::llround(double(2 * step) * j / 8)); if (j < 4) expect(p, 4, 11, uint32_t(j)); else if (j == 4) expect(p, 4, 11, 0); else expect(p, 4, 12, uint32_t(j - 4)); }
+    expect(12 * step, 4, 12, 0);
+    CHECK(bad == 0 && m.Done() == 13, "out map: a twos span re-timed whole (%d wrong, done %llu)", bad, (unsigned long long)m.Done());
+    // threes at x5: 14 and 15 held, 5 outputs over 13 -> 16 (phases 0.6, 1.2, 1.8, 2.4 intervals)
+    for (uint64_t s = 13; s < 17; ++s) m.Submitted(s, int64_t(s) * step);
+    bad = 0;
+    const uint64_t want[4][2] = { { 14, 3 }, { 15, 1 }, { 15, 4 }, { 16, 2 } };
+    for (int j = 1; j < 5; ++j) expect(13 * step + int64_t(std::llround(double(3 * step) * j / 5)), 5, want[j - 1][0], uint32_t(want[j - 1][1]));
+    expect(16 * step, 5, 16, 0);
+    CHECK(bad == 0 && m.Done() == 17, "out map: a threes span at x5 (%d wrong, done %llu)", bad, (unsigned long long)m.Done());
+    m.Reset(20);
+    uint64_t s = 0; uint32_t f = 0, mul = 0;
+    CHECK(m.Done() == 20 && !m.Map(5, 4, s, f, mul), "out map: after a flush nothing maps until the next submit");
+}
+
 struct Pic {
     int w, h; uint32_t fmt; int bps;
     std::vector<uint8_t> p[3]; ptrdiff_t ls[3];
@@ -761,6 +797,7 @@ int main()
     if (!api) return 1;
     CHECK(pmeng_get_api(PMENG_ABI_VERSION + 1) == nullptr, "a wrong ABI must be refused");
     std::printf("%s\n", api->version());
+    TestCoreOutMap();
     TestCpu(api, PMENG_FMT_YUV420P, "yuv420p");
     TestCpu(api, PMENG_FMT_YUV420P10, "yuv420p10");
     TestCpu(api, PMENG_FMT_NV12, "nv12");

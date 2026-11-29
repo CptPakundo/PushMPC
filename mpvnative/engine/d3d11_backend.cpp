@@ -28,6 +28,7 @@
 #include "engine.h"
 #include "pushmpc/pushcore_abi.h"
 #include "d3d11_content.h"
+#include "core_out_map.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -395,6 +396,7 @@ public:
         Unlock();
         if (r == PUSHCORE_BUSY) return PMENG_BUSY;
         if (r != PUSHCORE_OK) { err = std::format("pushcore_submit2 -> {}: {}", r, w.api->lastError(w.core)); return r == PUSHCORE_DEVICE_LOST ? PMENG_DEVICE_LOST : PMENG_ERROR; }
+        m_map.Submitted(m_submitted, ptsUs * 10);   // what pushcore was given (w.lock is held)
         ++m_submitted; ++m_sinceOpen;
         return PMENG_OK;
     }
@@ -421,10 +423,10 @@ public:
                             w.discardUpTo = INT64_MIN;
                         }
                         Item it; it.fr = fr[i]; it.core = src;
-                        // the n-th real output belongs to the n-th submit; generated frames to the next real one
-                        it.info.source = m_realOut;
-                        it.info.subframe = fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : std::max<uint32_t>(fr[i].subframe, 1);
-                        it.info.multiplier = std::max<uint32_t>(w.out.multiplier, 1);
+                        // by its timestamp (core_out_map.h): a held-frame span's outputs land on their own sources
+                        uint64_t so = 0; uint32_t sub = 0, mul = 0;
+                        if (!m_map.Map(fr[i].pts100ns, std::max<uint32_t>(w.out.multiplier, 1), so, sub, mul)) { Lock(); w.api->presented(src, fr[i].lease, nullptr); Unlock(); continue; }
+                        it.info.source = so; it.info.subframe = sub; it.info.multiplier = mul;
                         it.info.generated = fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1;
                         if (fr[i].kind == PUSHCORE_FRAME_REAL) ++m_realOut;
                         m_pending.push_back(it);
@@ -484,7 +486,8 @@ public:
     uint32_t Pending() override
     {
         std::lock_guard<std::mutex> lk(W().lock);
-        return uint32_t(m_pending.size()) + uint32_t(m_submitted > m_realOut ? m_submitted - m_realOut : 0);
+        // the sources whose own slot has not come out (pushcore's look-ahead holds up to a dozen with held-frame re-timing)
+        return uint32_t(m_pending.size()) + uint32_t(m_submitted > m_map.Done() ? m_submitted - m_map.Done() : 0);
     }
     int Flush() override
     {
@@ -501,7 +504,7 @@ public:
         if (w.retired) { CloseAsync(w.api, w.retired, "the quick graph"); w.retired = nullptr; }   // a seek: a quiet moment
         const int r = w.api->flush(w.core);
         Unlock();
-        m_realOut = m_submitted;
+        m_realOut = m_submitted; m_map.Reset(m_submitted);
         m_sinceOpen = 0;
         if (r != PUSHCORE_OK) { err = std::format("pushcore_flush -> {}: {}", r, w.api->lastError(w.core)); return PMENG_ERROR; }
         return PMENG_OK;
@@ -602,7 +605,7 @@ private:
         w.out = {};
         w.api->outputInfo(w.core, &w.out);
         Unlock();
-        m_sinceOpen = 0; m_realOut = m_submitted;
+        m_sinceOpen = 0; m_realOut = m_submitted; m_map.Reset(m_submitted);
         Log(std::format("d3d11: core {} in {} ms: {}", how, GetTickCount64() - t0, w.out.description));
         return true;
     }
@@ -779,6 +782,7 @@ private:
     int m_forceK = 0;
     std::deque<Item> m_pending;
     uint64_t m_submitted = 0, m_realOut = 0, m_sinceOpen = 0, m_written = 0, m_generated = 0;
+    pmeng_core::OutMap m_map;   // outputs -> sources by timestamp (core_out_map.h)
     ComPtr<ID3D11VertexShader> m_vs;
     ComPtr<ID3D11PixelShader> m_ps5;
     std::map<ID3D11Texture2D*, ComPtr<ID3D11ShaderResourceView>> m_srv;

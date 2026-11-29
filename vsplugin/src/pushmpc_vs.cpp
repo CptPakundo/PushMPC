@@ -322,8 +322,9 @@ const VSFrame* VS_CC EnhanceGetFrame(int n, int reason, void* inst, void** frame
     d->core = core; d->api = a; d->fc = fc;
     // the end of an unknown-length stream (mpv), found while playing (eof_guard.h): from here a clip of that many frames,
     // so the Pipeline clamps to its last frame (the flagged end frame is never submitted to pushcore) and the last
-    // frame's K - 1 generated slots repeat it, as for a known length: K x N outputs. pushcore holds nothing back for
-    // a lookahead, so no backend End is needed
+    // frame's K - 1 generated slots repeat it, as for a known length: K x N outputs. With held-frame re-timing pushcore
+    // holds the last frames back for its look-ahead: no backend End is needed either, its poll lets them go after 250 ms
+    // without a new source frame (the Pipeline waits up to wait_ms for them)
     if (const int64_t end = ScanEnd(a, d->node, fc, requestedFrom, requestedTo); end >= 0 && end < d->pipe.SrcFrames()) {
         d->pipe.SetEnd(end);
         Log(std::format("the stream ends after source frame {} ({} outputs)", end - 1, end * d->k));
@@ -523,6 +524,9 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     d->vi.numFrames = int(OutputFrames(vi->numFrames, d->k));
     d->clipMeta.durNum = vi->fpsDen; d->clipMeta.durDen = vi->fpsNum;
     d->pipe.Init(d->k, vi->numFrames, SrcDur100ns(vi->fpsNum, vi->fpsDen));
+    // held-frame re-timing (ToCore: Animation Auto / On): pushcore gives a source frame's outputs only once the frames
+    // after it are in (its queue), so the Pipeline submits that far ahead
+    d->pipe.SetLookahead(d->ps.heldFrames ? kPushcoreLookahead : 0);
     d->pipe.Reset();
 
     VSFilterDependency deps[] = { { node, rpGeneral } };

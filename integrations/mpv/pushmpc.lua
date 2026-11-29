@@ -7,7 +7,7 @@
 --     configured filter; the filter is added again after every change.
 -- When PushMPC's filter is active, a d3d11vpp entry (Stremio's own RTX VSR) is removed: it needs D3D11 frames, which
 -- cannot follow a VapourSynth filter, and PushMPC does the upscaling itself.
--- Options (script-opts, prefix pushmpc-): vpy (path of pushmpc.vpy), buffered (4), concurrent (2),
+-- Options (script-opts, prefix pushmpc-): vpy (path of pushmpc.vpy), buffered (11, at least), concurrent (2),
 -- drop-d3d11vpp (yes).
 -- mode=vsr (players whose libmpv has no VapourSynth, e.g. Plex for Windows / Plex HTPC): RTX Video Super Resolution
 -- (or Intel's) through mpv's own d3d11vpp, scaling-mode=<scaling> (nvidia | intel), the scale from the display and
@@ -34,13 +34,18 @@ local options = require 'mp.options'
 -- + 3 (the pair and the Dedup / held-drawing-repair lookahead of 3, every portable and ml route), and with
 -- concurrent-frames = 2 the next output may already ask from s + 1: s .. s + 5, 6 frames. 8 leaves 2 for a short gap the
 -- pipeline fills in (schedule.h kMaxGap). With 4, the ml route lost the last source frame (Homebrew Intel: 599 of 600).
--- Cost: 8 decoded frames held instead of 4 (4K 10-bit: about 25 MB each); no added latency (mpv decodes on demand).
-local opts = { vpy = "", buffered = "8", concurrent = "2", ["drop-d3d11vpp"] = "yes", mode = "vs", scaling = "nvidia",
+-- pushcore with held-frame re-timing (Animation Auto / On on Windows) gives a source frame's outputs only once 6 later
+-- frames are in (schedule.h kPushcoreLookahead): s .. s + 7, with concurrent-frames 2 s .. s + 8, 9 frames, + 2 = 11.
+-- Cost: 11 decoded frames held instead of 4 (4K 10-bit: about 25 MB each); no added latency (mpv decodes on demand).
+local opts = { vpy = "", buffered = "11", concurrent = "2", ["drop-d3d11vpp"] = "yes", mode = "vs", scaling = "nvidia",
                deinterlace = "yes",
                shaders = "", ["shaders-when"] = "fallback", native = "auto", ["native-opts"] = "", ["anime-shaders"] = "", ["anime-share"] = "0.35",
                ["content-helper"] = "", early = "yes" }
 -- early=no (script-opts pushmpc-early=no): the late add even on mpv 0.39+, the path older mpv takes (CI)
 options.read_options(opts, "pushmpc")
+-- an older setup wrote pushmpc-buffered=8 into mpv.conf: the window above needs 11 (fewer drops the oldest frames a
+-- pending request still needs)
+if (tonumber(opts.buffered) or 0) < 11 then opts.buffered = "11" end
 
 local shaders_on = false
 local anime = { list = {}, at = 0, path = nil, timer = nil }

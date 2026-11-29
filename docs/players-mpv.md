@@ -45,7 +45,7 @@ again after installing one):
    # >>> PushMPC managed: do not edit between these lines (PushMPC uninstall removes them)
    scripts-append=<path>/pushmpc.lua
    script-opts-append=pushmpc-vpy=<path>/pushmpc.vpy
-   script-opts-append=pushmpc-buffered=8
+   script-opts-append=pushmpc-buffered=11
    script-opts-append=pushmpc-concurrent=2
    hwdec=auto-copy
    hr-seek-framedrop=no
@@ -170,7 +170,8 @@ rules as in MPC-HC.
   Above about 6 GB/s, Auto converts the output to 4:2:0 on the GPU before the readback, which halves the bandwidth at a
   small chroma cost (`chroma=444` keeps full chroma). The log says which it chose.
 - **Latency.** The filter buffers a few frames (mpv's `buffered-frames`, plus one source pair for frame generation):
-  about 150–250 ms at 24 fps. This is fine for films; there is no lip-sync issue, because mpv times audio against the
+  about 150–250 ms at 24 fps. On Windows, with Animation on Auto or On, it also looks up to six frames ahead (for
+  drawings held over several frames, and for flashes): up to about 250 ms more. This is fine for films; there is no lip-sync issue, because mpv times audio against the
   filter's output.
 - **Seeking.** mpv reloads the script on every seek. The engine stays loaded in the player's process, so a seek only
   flushes it. The first file after starting the player takes longer, while the models load.

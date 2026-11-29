@@ -158,6 +158,15 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     // "Steady logos" (Live HUD Lock): Auto = composed only while a still overlay over a moving picture is found; a core
     // without the gate (no PUSHCORE_FEATURE_HUD_LOCK) gets 0 from the caller (CoreHost::Acquire, the VLC bridge)
     p.hudLock = p.multiplier > 1 ? pm::HudLockValue(s, true) : 0;
+    // held-frame re-timing (animation drawn on twos / threes), as the DirectShow filter: with frame generation unless
+    // Animation is Off; Auto (1) = pushcore runs its route only while held drawings are found (HeldFrames.h RouteGate) and
+    // otherwise only the held-frame and live flash tests, On (2) = from the first frame. pushcore then holds up to a dozen
+    // source frames (its queue): both callers take a pair's outputs that much later (the VapourSynth Pipeline's
+    // look-ahead, pushmpc_vs.cpp kCoreLookahead; vf_pushmpc feeds on while outputs are held, its outputs mapped by
+    // timestamp, mpvnative/engine/core_out_map.h). The animation mode and the holds come with it (the core ships with the
+    // plugin). The VLC bridge (vlcplugin/pushcore_bridge) sets its own held frames after this.
+    p.heldFrames = p.multiplier > 1 && s.animation != pm::kOff ? (s.animation == pm::kAuto ? 1 : 2) : 0;
+    if (p.heldFrames) { p.animationMode = c.animMode; p.holdFlags = c.holdFlags; }
     return p;
 }
 

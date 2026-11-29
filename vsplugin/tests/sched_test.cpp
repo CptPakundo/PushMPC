@@ -103,6 +103,53 @@ static int RunOrder(int k, int64_t srcFrames, const std::vector<int64_t>& order,
     return ok;
 }
 
+// pushcore with held-frame re-timing: a source frame's outputs come once kPushcoreLookahead later frames are in, and the
+// last ones after the core's idle rule (here: three polls without a submit). The Pipeline with SetLookahead must give
+// every output without a repeat (but the clip's last k - 1 slots), submit each source once, and ask mpv for no wider
+// window than integrations/mpv/pushmpc.lua's buffered-frames (11) allows
+struct LagCore : FakeCore {
+    int lag = kPushcoreLookahead; int64_t newest = -1; int quiet = 0;
+    std::deque<std::pair<int64_t, Out<int>>> held;
+    bool Submit(int64_t s, int64_t pts, bool disc, std::string& e) override
+    {
+        const size_t before = q.size();
+        FakeCore::Submit(s, pts, disc, e);
+        while (q.size() > before) { held.push_back({ s, q.back() }); q.pop_back(); }
+        std::stable_sort(held.begin(), held.end(), [](const auto& a, const auto& b) { return a.second.pts < b.second.pts; });
+        newest = s; quiet = 0;
+        return true;
+    }
+    bool Poll(uint32_t timeoutMs, std::vector<Out<int>>& out, std::string&) override
+    {
+        now += timeoutMs ? timeoutMs : 1;
+        ++quiet;
+        while (!held.empty() && (held.front().first <= newest - lag || quiet > 3)) { out.push_back(held.front().second); held.pop_front(); }
+        return true;
+    }
+    bool Flush(std::string& e) override { live -= int(held.size()); held.clear(); return FakeCore::Flush(e); }
+};
+static void TestPipelineLookahead()
+{
+    for (int k : { 2, 4, 8 }) {
+        LagCore core; Pipeline<int> pipe; int rep = 0;
+        std::vector<int64_t> order; for (int64_t n = 0; n < 60 * k; ++n) order.push_back(n);
+        core.k = k; pipe.Init(k, 60, SrcDur100ns(24000, 1001)); core.dur = SrcDur100ns(24000, 1001);
+        pipe.SetLookahead(kPushcoreLookahead); pipe.Reset();
+        int ok = 0; int64_t widest = 0;
+        for (int64_t n : order) {
+            int64_t from, to; pipe.Requests(n, from, to);
+            widest = std::max(widest, to - Map(n, k).src + 1);
+            auto r = pipe.Produce(n, from, core, 2000);
+            ok += r.ok; rep += r.repeated;
+        }
+        CHECK(ok == 60 * k);
+        CHECK(rep == k - 1);
+        CHECK(core.submits == 60);
+        CHECK(pipe.Count().discontinuities == 1);
+        CHECK(widest == kPushcoreLookahead + 2);                 // s .. s + 1 + look-ahead
+        CHECK(widest + 1 + 2 <= 11);                              // + concurrent-frames 2, + kMaxGap's 2: pushmpc.lua buffered 11
+    }
+}
 static void TestPipeline()
 {
     // sequential, k = 1..8: every output, no repeat, each source submitted once, one reset at the start
@@ -402,6 +449,15 @@ static void TestAuto()
     // ToCore carries the choice
     const PushCoreSettings ps = ToCore(s3, c, d, src.w, src.h, false, false, nullptr);
     CHECK(ps.structSize == sizeof(PushCoreSettings) && ps.multiplier == 3 && ps.fgBackend == PUSHCORE_FG_VFG && ps.cutGuard >= 1);
+    // held-frame re-timing as the filter: Animation Auto = 1 (pushcore's gated route), On = 2, Off = 0; none without
+    // frame generation; the animation mode and the holds with it
+    {
+        CHECK(s3.animation == pm::kAuto && ps.heldFrames == 1 && ps.animationMode == c.animMode && ps.holdFlags == c.holdFlags);
+        pm::Settings on = s3; on.animation = 1; CHECK(ToCore(on, c, d, src.w, src.h, false, false, nullptr).heldFrames == 2);
+        pm::Settings an = s3; an.animation = pm::kOff; const PushCoreSettings po = ToCore(an, c, d, src.w, src.h, false, false, nullptr);
+        CHECK(po.heldFrames == 0 && po.animationMode == 0 && po.holdFlags == 0);
+        pm::Choice c1 = c; c1.multiplier = 1; CHECK(ToCore(s3, c1, d, src.w, src.h, false, false, nullptr).heldFrames == 0);
+    }
     // overrides use the registry words
     pm::Settings o;
     CHECK(ApplyOverride(o, L"smoother", L"off") && o.smoother == pm::kOff);
@@ -440,7 +496,7 @@ static void TestAuto()
 
 int main()
 {
-    TestRates(); TestPlan(); TestPipeline(); TestReuse(); TestChroma(); TestColour(); TestMpImage(); TestAuto();
+    TestRates(); TestPlan(); TestPipeline(); TestPipelineLookahead(); TestReuse(); TestChroma(); TestColour(); TestMpImage(); TestAuto();
     std::printf("sched_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
