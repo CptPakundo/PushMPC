@@ -93,9 +93,26 @@ if opts.engine ~= "fruc" and opts.deinterlace ~= "no" then
         local text = e.text or ""
         if (mp.get_property("o", "") or "") ~= "" then return end
         local changed = false
-        if text:find("telecine: 2:3 pulldown measured", 1, true) and not deint.ivtc then
+        if e.level == "error" and text:find("Disabling filter pushmpc-ivtc", 1, true) then
+            -- mpv disabled the IVTC in front (it failed at its first frame): the filter goes on, no retry on this file
+            deint.ivtc = false; deint.ivtc_failed = mp.get_property("path")
+            mp.msg.warn("the IVTC filters failed in mpv (" .. text:gsub("%s+$", "") .. "): the filter goes on without them for this file")
+            return
+        end
+        if text:find("telecine: 2:3 pulldown measured", 1, true) and not deint.ivtc and deint.ivtc_failed ~= mp.get_property("path") then
             local order = text:find("bottom field first", 1, true) and "bff" or "tff"   -- the field order the filter measured
-            deint.ivtc = mp.commandv("vf", "pre", "@pushmpc-ivtc:lavfi=[fieldmatch=order=" .. order .. ",yadif=deint=interlaced,decimate]") and true or false
+            -- zero-copy hardware decoding (d3d11va, vaapi, ...; not the -copy modes) keeps the frames on the GPU, and
+            -- fieldmatch / decimate take only CPU frames: without a download first mpv disables the IVTC at its first
+            -- frame (the v1 GPU window, 2026-11-29). The download keeps the decoder's format (8 or 10 bit).
+            local hw = mp.get_property("hwdec-current", "no") or "no"
+            local pre = ""
+            if hw ~= "no" and hw ~= "" and not hw:find("%-copy$") then
+                local vp = mp.get_property_native("video-dec-params") or mp.get_property_native("video-params") or {}
+                local sw = tostring(vp["hw-pixelformat"] or "")
+                if sw == "" then sw = tostring(vp.pixelformat or ""):match("10") and "p010" or "nv12" end
+                pre = "hwdownload,format=" .. sw .. ","
+            end
+            deint.ivtc = mp.commandv("vf", "pre", "@pushmpc-ivtc:lavfi=[" .. pre .. "fieldmatch=order=" .. order .. ",yadif=deint=interlaced,decimate]") and true or false
             mp.msg.info("telecine (2:3 pulldown measured): " .. (deint.ivtc and "field matching and decimation in front of the filter" or "the IVTC filters could not start"))
             changed = deint.ivtc
         elseif text:find("interlaced: interlaced input", 1, true) and not deint.set and not deint.ivtc then

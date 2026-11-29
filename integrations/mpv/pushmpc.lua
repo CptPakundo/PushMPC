@@ -494,10 +494,24 @@ local failed_for = nil   -- the file the filter failed on: no retry until the ne
 -- The user's deinterlace setting comes back at the end of the file. pushmpc-deinterlace=no: the old step-aside (the
 -- filter passes interlaced streams through).
 -- order: the field order the cadence meter measured ("tff" | "bff": the field the first combed frame of a cycle repeats)
-local function ivtc_spec(order) return "@pushmpc-ivtc:lavfi=[fieldmatch=order=" .. (order == "bff" and "bff" or "tff") .. ",yadif=deint=interlaced,decimate]" end
+-- Zero-copy hardware decoding (d3d11va, vaapi, ...; not the -copy modes) keeps the frames on the GPU, and fieldmatch and
+-- decimate take only CPU frames: mpv then disables the whole IVTC filter at its first frame (the v1 GPU window,
+-- 2026-11-29: d3d11va, "Disabling filter pushmpc-ivtc because it has failed"). The graph downloads them first, in the
+-- decoder's own format (8 or 10 bit); the filter behind it takes CPU frames.
+local function ivtc_spec(order)
+    local hw = mp.get_property("hwdec-current", "no") or "no"
+    local pre = ""
+    if hw ~= "no" and hw ~= "" and not hw:find("%-copy$") then
+        local vp = mp.get_property_native("video-dec-params") or mp.get_property_native("video-params") or {}
+        local sw = tostring(vp["hw-pixelformat"] or "")
+        if sw == "" then sw = tostring(vp.pixelformat or ""):match("10") and "p010" or "nv12" end
+        pre = "hwdownload,format=" .. sw .. ","
+    end
+    return "@pushmpc-ivtc:lavfi=[" .. pre .. "fieldmatch=order=" .. (order == "bff" and "bff" or "tff") .. ",yadif=deint=interlaced,decimate]"
+end
 local function deint_apply(kind, order)
     if opts.deinterlace == "no" then return false end
-    if kind == "telecine" and not deint.ivtc then
+    if kind == "telecine" and not deint.ivtc and deint.ivtc_failed ~= mp.get_property("path") then
         local ok = mp.commandv("vf", "pre", ivtc_spec(order))
         deint.ivtc = ok and true or false
         msg.info("PushMPC: telecine (2:3 pulldown measured): " .. (ok and "field matching and decimation in front of the filter" or "the IVTC filters could not start"))
@@ -696,7 +710,11 @@ mp.observe_property("vf", "native", function() ensure() end)
 -- shader fallback then, as for an add that fails
 mp.enable_messages("error")
 mp.register_event("log-message", function(e)
-    if e.level == "error" and e.text:find("Disabling filter", 1, true) and (e.text:find("vapoursynth", 1, true) or e.text:find("pushmpc", 1, true)) then
+    if e.level == "error" and e.text:find("Disabling filter pushmpc-ivtc", 1, true) then
+        -- only the IVTC in front failed: PushMPC's filter goes on (the telecined frames as they are); no retry on this file
+        deint.ivtc = false; deint.ivtc_failed = mp.get_property("path")
+        msg.warn("PushMPC: the IVTC filters failed in mpv (" .. e.text:gsub("%s+$", "") .. "): the filter goes on without them for this file")
+    elseif e.level == "error" and e.text:find("Disabling filter", 1, true) and (e.text:find("vapoursynth", 1, true) or e.text:find("pushmpc", 1, true)) then
         failed_for = mp.get_property("path"); early_path = nil
         msg.warn("PushMPC's filter failed in mpv (" .. e.text:gsub("%s+$", "") .. "): playing without it")
         shaders("PushMPC's filter failed")
