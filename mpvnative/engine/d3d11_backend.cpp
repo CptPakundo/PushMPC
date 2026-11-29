@@ -377,7 +377,7 @@ public:
                     Log(g == pmeng_core::Redecide::Apply ? std::format("d3d11: content change: the {} source frame(s) inside pushcore came out first ({} ms without a new submit)", m_cdDrainFrom, now - m_cdDrainTick)
                                                          : std::format("d3d11: content change: {} of {} source frame(s) still inside pushcore after {} ms: applied anyway (they are dropped)", inside, m_cdDrainFrom, now - m_cdDrainTick));
                 m_cdDrainTick = 0;
-            }
+            } else m_cdDrainTick = 0;   // the class went back while waiting: a later re-decide waits afresh
             m_cdPending = false;
             if (change) {
                 const PushCoreSettings old = m_ps; const pm::Choice oldC = m_choice;
