@@ -33,6 +33,7 @@
 #include "HoldPlan.h"
 #include "PushCoreHold.h"
 #include "HoldDefer.h"
+#include "RepairDefer.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace pushmpc::held;
@@ -1160,6 +1161,124 @@ static void TestHoldDefer()
     Check(!HoldBatchReady(true, 9, 10) && HoldBatchReady(true, 10, 10) && HoldBatchReady(false, 0, 10), "hold defer: a deferred batch waits for its last D3D12 value; a batch without one does not");
 }
 
+// Round 7 (RepairDefer.h): the source repair's lay-in deferred until the CPU sees the GPU has the span work. A model of
+// pumpHeld's graph loop: frames submitted into an ingress ring (at most 12 waiting), each taken for the graph in
+// order; its repair is the cascade's future ends (frames still waiting) and then itself; a step may produce nothing to lay
+// in. The GPU's D3D12 fence moves on at random; flushes drop everything. Deferred and old path (defer off) alike.
+static void TestRepairDefer()
+{
+    using pushmpc::held::RepairSequence;
+    using Act = RepairSequence::Act;
+    bool order = true, once = true, gpuFirst = true, serial = true, beforeGraph = true, slotsOk = true, noLeak = true, oldSync = true;
+    int deferredN = 0, oldN = 0, flushes = 0, ends = 0, waits = 0, sent = 0;
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool defer = mode == 0;
+        for (uint32_t seed = 1; seed <= 40; ++seed) {
+            std::mt19937 rng(seed * 7919u + uint32_t(mode));
+            struct P { uint32_t slot; uint64_t seq; };
+            std::deque<P> pendingIn;            // the queue's test stage: empty in this model (the helper reads it)
+            std::map<uint64_t, P> waiting;
+            std::deque<uint64_t> ready;         // to the graph, in seq order
+            std::set<uint64_t> repairedAhead;
+            std::map<uint64_t, int> layIns;     // seq -> lay-ins issued into it
+            std::map<uint32_t, uint64_t> slotUser;   // slot -> the queued frame using it
+            RepairSequence rs;
+            bool jobActive = false; P job{}; bool pendingLay = false; uint64_t layNeed = 0, laySeq = 0;
+            uint64_t v12 = 0, done12 = 0, nextSeq = 0, expect = 0, inIndex = 0;
+            // the cap here counts the waiting frames only and the ring is as long as the cap: what keeps the slot of the frame
+            // whose repair is under way is IngressSlotQueued alone (the core's queuedFrames counts it as well)
+            const uint32_t ringN = 12;
+            auto queued = [&] { return waiting.size(); };
+            // one repair step: span work on the D3D12 queue, then a lay-in into `target` (or nothing to lay in)
+            auto step = [&](uint64_t target) {
+                if (pendingLay) serial = false;   // a step started while a lay-in still waited (the span slots would be reused)
+                v12 += 1 + rng() % 3;
+                if (rng() % 4 == 0) return;        // nothing produced
+                if (defer) { rs.LayInQueued(v12); pendingLay = true; layNeed = v12; laySeq = target; ++deferredN; }
+                else { ++layIns[target]; ++oldN; }   // the old path: the D3D11 wait queued, the lay-in issued at once
+            };
+            for (int tick = 0; tick < 500; ++tick) {
+                // a submit: the ring keeps every queued frame's slot
+                if (queued() < 12 && (rng() % 3) != 0) {
+                    const uint32_t slot = uint32_t(inIndex % ringN);
+                    if (!pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, jobActive, job.slot)) {
+                        if (slotUser.count(slot)) slotsOk = false;   // overwrote a queued frame's slot
+                        ++inIndex;
+                        const P p{ slot, nextSeq++ };
+                        waiting[p.seq] = p; ready.push_back(p.seq); slotUser[slot] = p.seq;
+                    }
+                }
+                // the GPU
+                if (done12 < v12 && (rng() % 2)) done12 = std::min<uint64_t>(v12, done12 + 1 + rng() % 3);
+                // the pump (the graph has room at random)
+                for (int k = 0; k < 3 && (rng() % 4) != 0; ++k) {
+                    if (jobActive) {
+                        bool done = false;
+                        for (;;) {
+                            uint64_t e = 0;
+                            const Act a = rs.Next(done12, e);
+                            if (a == Act::Wait) { ++waits; break; }
+                            if (a == Act::IssueLayIn) {
+                                if (!pendingLay || done12 < layNeed) gpuFirst = false;
+                                ++layIns[laySeq]; pendingLay = false; rs.LayInIssued(); continue;
+                            }
+                            if (a == Act::RepairEnd) {
+                                if (repairedAhead.count(e) || !waiting.count(e)) continue;
+                                step(e); repairedAhead.insert(e); ++ends; continue;
+                            }
+                            if (a == Act::RepairOwn) { step(job.seq); continue; }
+                            done = true; break;
+                        }
+                        if (!done) { if (!defer) oldSync = false; break; }
+                        if (pendingLay) beforeGraph = false;
+                        if (job.seq != expect) order = false;
+                        ++expect; ++sent;
+                        slotUser.erase(job.slot); jobActive = false;
+                        continue;
+                    }
+                    if (ready.empty()) break;
+                    const uint64_t sq = ready.front(); ready.pop_front();
+                    auto it = waiting.find(sq);
+                    if (it == waiting.end()) continue;
+                    job = it->second; waiting.erase(it); jobActive = true;
+                    // repairStart: a frame repaired as a future end already only goes; else its cascade ends, then itself
+                    if (repairedAhead.erase(sq)) rs.Start({}, false);
+                    else {
+                        std::vector<uint64_t> es;
+                        for (uint64_t d = 1; d <= 3; ++d) if (rng() % 3 == 0) es.push_back(sq + d);
+                        rs.Start(es, rng() % 5 != 0);
+                    }
+                }
+                if ((rng() % 131) == 0) {   // a flush / seek / reload: the queue and the repair under way go
+                    ++flushes;
+                    waiting.clear(); ready.clear(); repairedAhead.clear(); slotUser.clear();
+                    jobActive = false; pendingLay = false; rs.Reset();
+                    expect = nextSeq;
+                    if (rs.Active() || rs.LayInPending()) noLeak = false;
+                    for (uint32_t sl = 0; sl < ringN; ++sl) if (pushmpc::held::IngressSlotQueued(sl, pendingIn, waiting, jobActive, job.slot)) noLeak = false;
+                }
+            }
+            for (const auto& kv : layIns) if (kv.second > 1) once = false;   // a frame laid in twice (as a cascade end and again)
+        }
+    }
+    Check(order && sent > 0, "repair defer: frames go to the graph in submission order, each once (" + std::to_string(sent) + " frames, random GPU timing, flushes)");
+    Check(gpuFirst && once, "repair defer: a deferred lay-in is issued only once the GPU has its span work, and at most once per frame");
+    Check(serial && beforeGraph, "repair defer: no repair step starts while a lay-in waits, and a frame goes to the graph only after every step's lay-in");
+    Check(slotsOk, "repair defer: a submit never takes the ingress slot of a queued frame, the one whose repair is under way included");
+    Check(noLeak && flushes > 0, "repair defer: after a flush nothing stays queued or pending (" + std::to_string(flushes) + " flushes)");
+    Check(oldSync && oldN > 0 && deferredN > 0 && ends > 0 && waits > 0, "repair defer: the old path finishes in the same pass (" + std::to_string(oldN) + " lay-ins); deferred " + std::to_string(deferredN) +
+          " lay-ins, " + std::to_string(ends) + " cascade ends, " + std::to_string(waits) + " waits for the GPU");
+    RepairSequence r;
+    uint64_t e = 0;
+    r.Start({5, 6}, true);
+    const bool a1 = r.Next(0, e) == Act::RepairEnd && e == 5;
+    r.LayInQueued(10);
+    const bool a2 = r.Next(9, e) == Act::Wait && r.Next(10, e) == Act::IssueLayIn;
+    r.LayInIssued();
+    const bool a3 = r.Next(0, e) == Act::RepairEnd && e == 6 && r.Next(0, e) == Act::RepairOwn && r.Next(0, e) == Act::Done && !r.Active();
+    Check(a1 && a2 && a3, "repair defer: the sequence is the cascade's ends in order, then the frame; a lay-in waits for its D3D12 value");
+}
+
 // Round 6 (c): the flash test's reads without a CPU wait (HeldFrames.h TransientReadMustWait, ReadTransientPair) while the
 // route is not armed. A model detector: frame s's two results become ready at random ticks (the GPU busy at random, e.g.
 // the full graph being built); the lazy pump tries the head frame each tick and waits only when TransientReadMustWait says
@@ -1268,6 +1387,7 @@ int main()
     TestDrainGate();
     TestTransientReads();
     TestHoldDefer();
+    TestRepairDefer();
     TestRules();
     TestRouteGate();
     TestPlanReady();

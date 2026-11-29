@@ -36,6 +36,7 @@
 #include "PushCoreHold.h"          // ... and their compose pass
 #include "PushCoreTimer11.h"       // the route's D3D11 passes timed (PushCoreStats route block)
 #include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
+#include "RepairDefer.h"           // round 7: the source repair's lay-in without a GPU wait on the host's D3D11 context
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
@@ -709,6 +710,7 @@ struct PushCore {
     ComPtr<ID3D12Fence> fence12;          // D3D12 signals on the graph queue
     uint64_t value12 = 0;
     HANDLE waitEvent = nullptr;
+    HANDLE readEvent = nullptr;           // round 7: the test reads' CPU wait on fence11 (testRead)
     uint32_t multiplier = 1;              // outputs per source frame (what the renderer paces by)
     uint32_t graphMultiplier = 1;         // the graph's built multiplier (> multiplier only with held-frame re-timing)
     uint32_t retimeK = 0;                 // buildFromPushMpc: multiplier when the graph is built larger for re-timing
@@ -811,6 +813,7 @@ struct PushCore {
         uint32_t slot = 0; uint64_t seq = 0; int64_t pts = 0; uint32_t flags = 0; uint64_t copyValue = 0;
         bool compared = false, haveTiming = false;
         bool compared2 = false;            // also tested against the frame two before (held2: the live inserted-frame test)
+        uint64_t test11 = 0;               // round 7: fence11 after this frame's compares (testRead's CPU wait; 0: none)
         pushmpc::held::TransientRead tread;   // the route not armed: the first compare's result, kept while the second is not in (HeldFrames.h)
         PushCoreSubmitTiming timing{};
     };
@@ -832,7 +835,7 @@ struct PushCore {
     // only the held-frame test runs (heldDetecting), its results read later without a wait. Animation On (heldFrames 2):
     // armed from the first frame. The gate lives as long as the instance (a reload or a seek keeps what it measured).
     pushmpc::held::RouteGate routeGate;
-    struct DetPending { uint64_t seq = 0; bool compared = false; int64_t pts = 0; };
+    struct DetPending { uint64_t seq = 0; bool compared = false; int64_t pts = 0; uint64_t test11 = 0; };
     std::deque<DetPending> detPending;     // disarmed: tested frames whose result is not read yet (source order)
     bool routeWaitLogged = false;
     bool routeProofLogged = false;         // "first held frame re-timed" once per arming (a live proof; the totals come at teardown)
@@ -888,6 +891,7 @@ struct PushCore {
         double head = std::numeric_limits<double>::max();
         for (const auto& p : pendingIn) head = std::min(head, double(p.pts) / 1e4);
         for (const auto& kv : waiting) head = std::min(head, double(kv.second.pts) / 1e4);
+        if (repJob.active) head = std::min(head, double(repJob.p.pts) / 1e4);   // round 7: the frame whose repair is under way
         const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
         const double cost = costFull.pct(0.95);
         return pushmpc::held::PastDeadline(now, (cost > 0 ? cost : 0.0) + std::max(0.0, aheadMs), anySent, lastSentPtsMs, head);
@@ -904,13 +908,10 @@ struct PushCore {
         inDeadline = d;
         return d;
     }
-    size_t queuedFrames() const { return pendingIn.size() + waiting.size(); }
-    bool slotQueued(uint32_t slot) const {
-        for (const auto& p : pendingIn) if (p.slot == slot) return true;
-        for (const auto& kv : waiting) if (kv.second.slot == slot) return true;
-        return false;
-    }
-    void clearHeldQueues() { pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tAnyStat = false; tLastStat = 0; anySent = false; clearRegions(); }
+    // the frame whose repair is under way (round 7, repJob) counts: it is queued until it went to the graph
+    size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repJob.active ? 1u : 0u); }
+    bool slotQueued(uint32_t slot) const { return pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, repJob.active, repJob.p.slot); }
+    void clearHeldQueues() { pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repJob = {}; repSeq.Reset(); layIn = {}; clearRegions(); }
 
     // ---- per-region re-timing: source repair (HeldFrames.h PlanRepairs, PushCoreRegion.h) ----
     // Before a source frame goes to the graph, each part of it that is held between two of its drawings (d0 < s < d1, both
@@ -1115,6 +1116,43 @@ struct PushCore {
     std::vector<uint8_t> routes;                               // repairWith: the route (SpanRoute) of each kept part
     std::set<uint64_t> repairedAhead;                          // frames repaired as a future end (the cascade), not yet at the graph
     uint64_t cascadeEnds = 0, cascadeMissed = 0;               // future ends repaired first / without a plan in time
+    // round 7 (RepairDefer.h): the lay-in without a GPU wait on the host's D3D11 context. The frame taken for the graph
+    // while its repair runs (repJob: out of the waiting map, its ingress slot still in use), the sequence of its steps
+    // (repSeq: cascade ends, then itself) and the one lay-in whose span work the GPU does not have yet (layIn)
+    struct RepairJob { bool active = false; Pending p; ReadyGraph r{}; PlanResult plan; bool own = false; };
+    RepairJob repJob;
+    pushmpc::held::RepairSequence repSeq;
+    struct LayIn {
+        uint64_t seq = 0; bool own = false;        // the frame it writes into (own: repJob.p, else a cascade end in waiting)
+        uint32_t slot = 0;
+        std::vector<std::vector<uint8_t>> masks;   // the parts' cell masks (copies: the plan they came from is gone by then)
+        float shifts[2 * pushmpc::RegionRepair::kMaxParts] = {};
+        uint32_t produced = 0, mw = 0, mh = 0, groups = 0;
+        uint64_t firstFrom = 0, firstTo = 0;       // the first part's pair (the first-repair log line)
+        float cellPx = 1.f, firstT = 0.f;
+        bool wholly = false; int64_t pts = 0;
+        Clock::time_point queued{};
+    };
+    LayIn layIn;
+    uint64_t layInDeferred = 0, layInOld = 0;   // lay-ins issued deferred / the old way (the -Step mpcrepair switch proof)
+    CostWindow costLayInWait;                   // deferred: span work queued -> lay-in issued (host ms: the frame's extra wait before the graph)
+    int repairDeferCached = -1;
+    // the test-only switch for the A/B (harness -Step mpcrepair): PUSHMPC_REPAIR_DEFER=0 or HKCU\Software\PushMPC\Test
+    // RepairDefer 0 keeps the old path (a GPU wait on the host's D3D11 context); ships on
+    bool repairDeferOn() {
+        if (repairDeferCached < 0) {
+            int v = 1;
+            if (const char* e = std::getenv("PUSHMPC_REPAIR_DEFER")) v = std::atoi(e) != 0 ? 1 : 0;
+            else {
+                DWORD d = 1, sz = sizeof(d);
+                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"RepairDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
+            }
+            repairDeferCached = v;
+            veyra::log::info("pushcore", v ? std::string("source repair lay-in: deferred (issued once the GPU has the span work; no GPU wait on the host's D3D11 context)")
+                                           : std::string("source repair lay-in: TEST ONLY (PUSHMPC_REPAIR_DEFER 0 / Test RepairDefer 0): the old path, a GPU wait on the host's D3D11 context"));
+        }
+        return repairDeferCached != 0;
+    }
     // the full cascade (research P8); PUSHMPC_REPAIR_CASCADE=0 turns it off (the queue then still looks 6 ahead)
     bool cascadeOn() const { const char* e = std::getenv("PUSHMPC_REPAIR_CASCADE"); return !(e && std::atoi(e) == 0); }
     // Repair mode (VFG, the span stream running): held frames are repaired in place and every source frame goes to the
@@ -1564,6 +1602,7 @@ struct PushCore {
         CloseHandle(h);
         if (hrFail(hr, "ID3D11Device5::OpenSharedFence")) return PUSHCORE_ERROR;
         waitEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        readEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
         frame = av_frame_alloc();
         if (!frame) return fail("no AVFrame");
@@ -1589,6 +1628,7 @@ struct PushCore {
         }
         // Held-frame test: prepared for every stream (8-bit and 10-bit); it runs only while re-timing is asked for
         heldEligible = held.init(d11.Get());
+        if (heldEligible) (void)readFenceOn();   // logs how a test read waits (the -Step mpcread switch proof)
         if (!heldEligible) veyra::log::warn("pushcore", "held-frame test unavailable (no re-timing): " + held.why());
         // the second pass (s against s - 2) for the live inserted-frame test; without it only flashes are found there
         held2Ok = heldEligible && held2.init(d11.Get());
@@ -2629,6 +2669,7 @@ struct PushCore {
             if (held2Ok && transientsWanted() && prevIngestSlot2 >= 0 && !discIn)
                 p.compared2 = held2.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot2].tex.Get(), stream.width, stream.height, seq);
             if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
+            if ((p.compared || p.compared2) && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) p.test11 = ++value11;   // round 7: testRead waits on the CPU for this
             imm4->Flush();
             prevIngestSlot2 = discIn ? -1 : prevIngestSlot;
             prevIngestSlot = int(slotIndex);
@@ -2658,7 +2699,9 @@ struct PushCore {
                 compared = held.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot].tex.Get(), stream.width, stream.height, seq);
                 if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
             }
-            detPending.push_back({seq, compared, pts});
+            uint64_t test11 = 0;
+            if (compared && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) test11 = ++value11;   // round 7: testRead waits on the CPU for this
+            detPending.push_back({seq, compared, pts, test11});
             holdAnimNow = false;   // no sign hold / line art while the route waits
             if (!routeWaitLogged) {
                 routeWaitLogged = true;
@@ -2676,6 +2719,44 @@ struct PushCore {
         return rc;
     }
 
+    // Round 7: a test result read that has to wait (HeldFrames.h TransientReadMustWait, the armed queue's second frame, the
+    // detector's half-full ring). The device is the host's, multithread-protected (the filter sets SetMultithreadProtected):
+    // a Map that waits for the GPU holds the device's lock for the whole wait, so every D3D11 call of the host's other
+    // threads (the renderer's Deliver on the host's samples among them) waits too. Measured on the a38e0ce window (run
+    // 20261130-002837, -Step mpcqt): the quick graph with the flash test's queue (QT1 / QT3) reached its presentation
+    // deadline 15 / 16 times (each one a pump whose reads wait) and had about 40 Deliver calls of 8.4-16.8 ms in its 4 s;
+    // QT2, the same quick graph whose detector never waits, had none in its first second and the full graph (1 deadline)
+    // none; the lock is the inferred link. So the wait is a CPU wait on fence11 (signalled after the frame's compares)
+    // outside every D3D11 call, then the Map, which no longer waits: the same numbers in the same order. Test-only switch
+    // for the A/B (harness -Step mpcread): PUSHMPC_READ_FENCE=0 or HKCU\Software\PushMPC\Test ReadFence 0 (the Map
+    // waits, as before); ships on.
+    int readFenceCached = -1;
+    bool readFenceOn() {
+        if (readFenceCached < 0) {
+            int v = 1;
+            if (const char* e = std::getenv("PUSHMPC_READ_FENCE")) v = std::atoi(e) != 0 ? 1 : 0;
+            else {
+                DWORD dw = 1, sz = sizeof(dw);
+                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"ReadFence", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
+            }
+            readFenceCached = v;
+            veyra::log::info("pushcore", v ? std::string("test reads: a read that waits for the GPU waits on the CPU (fence), outside the D3D11 device's lock")
+                                           : std::string("test reads: TEST ONLY (PUSHMPC_READ_FENCE 0 / Test ReadFence 0): a read that waits for the GPU waits inside Map, under the D3D11 device's lock"));
+        }
+        return readFenceCached != 0;
+    }
+    uint64_t readCalls = 0, readWaited = 0; double readWaitMs = 0, readWaitMax = 0;   // waiting reads; those that took > 0.5 ms
+    bool testRead(pushmpc::HeldDetector& det, uint64_t seq, uint64_t test11, pushmpc::held::DiffStats& out, bool wait, pushmpc::held::CellGrid* grid = nullptr) {
+        if (!wait) return det.read(imm.Get(), seq, out, false, grid);
+        const auto t0 = Clock::now();
+        if (readFenceOn() && test11 && readEvent && fence11->GetCompletedValue() < test11 && SUCCEEDED(fence11->SetEventOnCompletion(test11, readEvent)))
+            WaitForSingleObject(readEvent, 2000);
+        const bool r = det.read(imm.Get(), seq, out, true, grid);
+        const double ms = msSince(t0);
+        ++readCalls;
+        if (ms > 0.5) { ++readWaited; readWaitMs += ms; readWaitMax = std::max(readWaitMax, ms); }
+        return r;
+    }
     // The disarmed route's test results, in source order: a result is read once the GPU has it (no wait), or with a wait
     // when it is half the detector's ring old (it would be overwritten), or every one once the route armed (the queue's
     // own reads take over from the next frame on)
@@ -2685,7 +2766,7 @@ struct PushCore {
             if (d.compared) {
                 pushmpc::held::DiffStats s;
                 const bool wait = routeArmed() || detPending.size() > pushmpc::HeldDetector::kResults / 2;
-                if (!held.read(imm.Get(), d.seq, s, wait)) { if (!wait) break; s = {}; }
+                if (!testRead(held, d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
                 const bool isHeld = pushmpc::held::IsHeld(s, !spanVfgOk);
                 heldRatio.Push(isHeld);
                 if (isHeld) ++st.heldFrames;
@@ -2904,8 +2985,8 @@ struct PushCore {
             const bool lazy = transientOnly();
             if (lazy) {
                 const bool wait = TransientReadMustWait(final, !final && pastDeadline(sourceIntervalMs()), pendingIn.size(), pushmpc::HeldDetector::kResults);
-                auto r1 = [&](DiffStats& x, bool w) { return held.read(imm.Get(), p.seq, x, w); };
-                auto r2 = [&](DiffStats& x, bool w) { return held2.read(imm.Get(), p.seq, x, w); };
+                auto r1 = [&](DiffStats& x, bool w) { return testRead(held, p.seq, p.test11, x, w); };
+                auto r2 = [&](DiffStats& x, bool w) { return testRead(held2, p.seq, p.test11, x, w); };
                 if (!ReadTransientPair(p.tread, p.compared, p.compared2, wait, r1, r2, d, d2, have2)) break;
                 if (p.compared) {
                     isHeld = IsHeld(d, !spanVfgOk);
@@ -2917,7 +2998,7 @@ struct PushCore {
                 CellGrid grid;
                 const bool wantGrid = (spanVfgOk || holdOn) && retimingOn();
                 if (p.tread.have1) d = p.tread.d1;   // read while the route was not armed (it armed since): kept, no grid (as a discontinuity)
-                else if (!held.read(imm.Get(), p.seq, d, wait, wantGrid ? &grid : nullptr)) { if (!wait) break; d = {}; }
+                else if (!testRead(held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) { if (!wait) break; d = {}; }
                 // where the source repair runs, a partly changed frame stays with the graph (its held parts are repaired);
                 // where it does not, small changes (a mouth, a blink) count as held, so the body's drawing waits as a whole
                 isHeld = IsHeld(d, !spanVfgOk);
@@ -2930,7 +3011,7 @@ struct PushCore {
                 FrameStat f;
                 if (p.compared && d.valid) { f.valid = true; f.mean = float(d.meanLuma()); f.diff = float(d.meanCodes()); f.share = d.share8(); }
                 if (lazy) { if (f.valid && have2 && d2.valid) f.skip = float(d2.meanCodes()); }
-                else if (f.valid && p.compared2 && held2.read(imm.Get(), p.seq, d2, true) && d2.valid) f.skip = float(d2.meanCodes());
+                else if (f.valid && p.compared2 && testRead(held2, p.seq, p.test11, d2, true) && d2.valid) f.skip = float(d2.meanCodes());
                 transientPush(p.seq, f);
             }
             routeFeed(p.compared && d.valid, p.compared && IsHeld(d), p.seq, p.pts);   // may disarm: the rest goes as it is
@@ -2956,7 +3037,21 @@ struct PushCore {
             for (const auto& a : acts) readyGraph.push_back({a.frame, a.multiplier, a.gap});
         }
         st.heldSpans = retimer.Spans();
-        while (!readyGraph.empty() && graph && graph->nextFrameSlotAvailable()) {
+        while (graph && graph->nextFrameSlotAvailable()) {
+            if (repJob.active) {
+                // round 7 (RepairDefer.h): the frame taken for the graph while its repair runs; its steps go on as the GPU
+                // has their span work (no wait here: a pending lay-in leaves it at the head, the next pump or poll goes on)
+                bool done = false;
+                if (const int rr = repairAdvance(done); rr != PUSHCORE_OK) return rr;
+                if (!done) break;
+                Pending p = std::move(repJob.p); const ReadyGraph r = repJob.r;
+                repJob = {};
+                holdAnimNow = retimingOn() && (animationGate() || (heldRatio.Size() >= 48 && heldRatio.Ratio() >= 0.20));
+                const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, p.seq, Clock::now());
+                if (rc != PUSHCORE_OK) return rc;
+                continue;
+            }
+            if (readyGraph.empty()) break;
             const ReadyGraph r = readyGraph.front();
             // source repair: a frame goes to the graph once the frames its parts' next drawings could be in are classified
             if (repairMode() || holdActive()) { if (!planReady(r.seq, final)) break; }
@@ -2967,8 +3062,10 @@ struct PushCore {
             Pending p = it->second;
             waiting.erase(it);
             // every frame in repair mode (a01e74f repaired only frames whose pair spanned one source frame and only after
-            // a 96-frame gate on wholly held frames: 3 of 300 frames on TV anime, where an offline replay finds 400 of 900)
-            if (repairMode() && r.gap == 1) { const int rr = repairFrame(p); if (rr != PUSHCORE_OK) return rr; }
+            // a 96-frame gate on wholly held frames: 3 of 300 frames on TV anime, where an offline replay finds 400 of 900).
+            // Round 7: the repair runs as a sequence (repairStart, then repairAdvance at the top of this loop); the frame
+            // goes to the graph once every step's lay-in was issued (on the old path in the same pass)
+            if (repairMode() && r.gap == 1) { repJob.active = true; repJob.p = std::move(p); repJob.r = r; repairStart(); continue; }
             else if (holdActive()) { PlanResult hp; takePlan(p.seq, hp); }   // the hold plans only (no repair)
             else if (transientOnly()) {
                 const HoldPlan tp = transientPlan(p.seq);
@@ -3429,6 +3526,7 @@ struct PushCore {
         veyra::log::info("pushcore", std::format("source repair ready in {:.0f} ms: span stream {} at {}x{}, lookahead {}, graph {}x", msSince(t),
             spanMid == 1 ? "AMD FRC (midpoints: twos exact, threes at 0.25 / 0.75)" : spanMid == 2 ? "FSR 3.1 (midpoints: twos exact, threes at 0.25 / 0.75)" : spanIsFlow ? "PushFlow (tier 1)" : "VFG (timestep mode)",
             w, h, cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead, graphMultiplier));
+        (void)repairDeferOn();   // logs which path the lay-in takes (the -Step mpcrepair switch proof)
     }
     ID3D12GraphicsCommandList* regionBegin() {
         const uint32_t a = regionListNext++ % 8;
@@ -3661,29 +3759,99 @@ struct PushCore {
     // repairs the held parts of p's frame in place (its ingress slot), before the graph takes it. The full cascade
     // (research P8, HeldFrames.h CascadeEnds): the frames its parts' pairs end at are repaired first, from their own
     // plans, so a part's pair has repaired frames at both ends (d0 is behind p and was repaired when it went to the graph)
-    int repairFrame(Pending& p) {
+    // Round 7 (RepairDefer.h): the repair of repJob.p as a sequence of steps, the same steps in the same order as before
+    // (the cascade's future ends, then the frame itself); each step's lay-in is issued once the GPU has its span work.
+    void repairStart() {
         using namespace pushmpc::held;
         lowSpanPoll();
-        if (repairedAhead.erase(p.seq)) return PUSHCORE_OK;   // repaired already, as a future end of a frame before it
+        Pending& p = repJob.p;
+        repJob.own = false;
+        if (repairedAhead.erase(p.seq)) { repSeq.Start({}, false); return; }   // repaired already, as a future end of a frame before it
         collectRepairTimes();
-        PlanResult plan;
-        if (!takePlan(p.seq, plan)) { ++repairWhy[2]; return PUSHCORE_OK; }
-        if (cascadeOn()) {
-            for (const uint64_t e : CascadeEnds(plan.groups, p.seq)) {
-                if (repairedAhead.count(e)) continue;
+        if (!takePlan(p.seq, repJob.plan)) { ++repairWhy[2]; repSeq.Start({}, false); return; }
+        repJob.own = true;
+        repSeq.Start(cascadeOn() ? CascadeEnds(repJob.plan.groups, p.seq) : std::vector<uint64_t>{}, true);
+    }
+    // runs the steps the GPU allows now; done = every step's lay-in issued (the frame may go to the graph)
+    int repairAdvance(bool& done) {
+        using Act = pushmpc::held::RepairSequence::Act;
+        done = false;
+        for (;;) {
+            uint64_t e = 0;
+            switch (repSeq.Next(fence12->GetCompletedValue(), e)) {
+            case Act::Wait:
+                return PUSHCORE_OK;
+            case Act::IssueLayIn: {
+                const int rc = issueLayIn();
+                repSeq.LayInIssued();
+                if (rc != PUSHCORE_OK) return rc;
+                break;
+            }
+            case Act::RepairEnd: {
+                if (repairedAhead.count(e)) break;
                 auto w = waiting.find(e);
-                if (w == waiting.end()) continue;
+                if (w == waiting.end()) break;
                 PlanResult pe;
-                if (!takePlan(e, pe)) { ++cascadeMissed; continue; }
-                const int rc = repairWith(w->second, pe);
+                if (!takePlan(e, pe)) { ++cascadeMissed; break; }
+                const int rc = repairWith(w->second, pe, false);
                 if (rc != PUSHCORE_OK) return rc;
                 repairedAhead.insert(e); ++cascadeEnds;
+                break;
             }
-            while (repairedAhead.size() > 16) repairedAhead.erase(repairedAhead.begin());
+            case Act::RepairOwn: {
+                while (repairedAhead.size() > 16) repairedAhead.erase(repairedAhead.begin());
+                const int rc = repairWith(repJob.p, repJob.plan, true);
+                if (rc != PUSHCORE_OK) return rc;
+                break;
+            }
+            case Act::Done:
+                done = true;
+                return PUSHCORE_OK;
+            }
         }
-        return repairWith(p, plan);
     }
-    int repairWith(Pending& p, PlanResult& plan) {
+    // the lay-in of layIn on the D3D11 context: one pass lays every part into the frame's ingress slot (via the scratch: it
+    // reads the slot and writes the scratch), the masks disjoint (AssignOwners), with detail matching (research P6). On the
+    // deferred path the GPU has the span work already; on the old path the caller queued the wait before it
+    int issueLayIn() {
+        const LayIn& j = layIn;
+        Pending* target = nullptr;
+        if (j.own) target = &repJob.p;
+        else if (auto w = waiting.find(j.seq); w != waiting.end()) target = &w->second;
+        if (repairDeferCached != 0) {
+            ++layInDeferred;
+            costLayInWait.push(std::max(0.001, std::chrono::duration<double, std::milli>(Clock::now() - j.queued).count()));
+        } else ++layInOld;
+        if (!target) return PUSHCORE_OK;   // the cascade end left the queue (not expected: it is behind the frame)
+        const uint32_t w = (stream.width + 1) & ~1u, h = (stream.height + 1) & ~1u;
+        std::vector<const std::vector<uint8_t>*> partMasks;
+        ID3D11Texture2D* partTex[pushmpc::RegionRepair::kMaxParts] = {};
+        for (uint32_t i = 0; i < j.produced; ++i) { partMasks.push_back(&j.masks[i]); partTex[i] = repSlots[i].tex.Get(); }
+        bool any = false;
+        if (!repairPass.setMasks(imm.Get(), partMasks, j.mw, j.mh, std::max(0.5f, 8.0f * float(stream.width) / 3840.0f / j.cellPx)) ||
+            !repairPass.repair(imm.Get(), inSlots[j.slot].tex.Get(), partTex, j.produced, repairOut.Get(), w, h, j.shifts, !repairDetailOff())) ++repairWhy[7];
+        else {
+            imm->CopySubresourceRegion(inSlots[j.slot].tex.Get(), 0, 0, 0, 0, repairOut.Get(), 0, nullptr);
+            if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(repair)")) return PUSHCORE_ERROR;
+            for (uint32_t i = 0; i < j.produced; ++i) repSlots[i].readyValue11 = value11;
+            // the RGB copy of this frame (if any) is stale now
+            for (auto& r : rgbSlots) if (r.seq == j.seq) r.seq = UINT64_MAX;
+            any = true; repairedParts += j.produced;
+        }
+        if (any) {
+            imm4->Flush();
+            target->copyValue = value11;   // the graph waits for the repaired slot
+            ++repairedFrames; repairedWholly += j.wholly;
+            repairedSeq.insert(j.seq);   // the route block's repaired share, counted when it goes to the graph
+            while (repairedSeq.size() > 64) repairedSeq.erase(repairedSeq.begin());
+            routeProof(j.seq, j.pts, j.wholly ? "a wholly held frame, by the source repair" : "a partly held frame, by the source repair");
+            pendingRepairMs = costRepair.p50() > 0 ? costRepair.p50() : 3.0;
+            if (!repairLogged) { repairLogged = true; veyra::log::info("pushcore", std::format("source repair: first repaired frame {} ({} part(s), first pair {} -> {} at t {:.2f}, threshold {:.1f} codes)", j.seq, j.groups, j.firstFrom, j.firstTo, j.firstT, planThr.load())); }
+            if (repairLines < 40) { ++repairLines; veyra::log::info("pushcore", std::format("source repair: lay-in for source frame {} (pts {:.3f} s), {} part(s), {}", j.seq, double(j.pts) / 1e7, j.produced, j.wholly ? "wholly held" : "partly held")); }
+        }
+        return PUSHCORE_OK;
+    }
+    int repairWith(Pending& p, PlanResult& plan, bool own) {
         using namespace pushmpc::held;
         auto& groups = plan.groups;
         const bool wholly = plan.wholly;
@@ -3729,14 +3897,12 @@ struct PushCore {
             groups.swap(keep);
             if (groups.empty()) return PUSHCORE_OK;
         }
-        const uint32_t w = (stream.width + 1) & ~1u, h = (stream.height + 1) & ~1u;
         const float cellPx = plan.cellPx;
-        bool any = false;
         uint32_t produced = 0;
-        std::vector<const std::vector<uint8_t>*> partMasks;
-        float partShifts[2 * pushmpc::RegionRepair::kMaxParts] = {};
-        ID3D11Texture2D* partTex[pushmpc::RegionRepair::kMaxParts] = {};
-        uint32_t mw = 0, mh = 0;
+        // round 7: what the lay-in needs, kept until it is issued (the parts' masks copied; their span frames in repSlots)
+        LayIn job;
+        job.seq = p.seq; job.own = own; job.slot = p.slot; job.wholly = wholly; job.pts = p.pts; job.cellPx = cellPx;
+        job.groups = uint32_t(groups.size()); job.firstFrom = groups[0].pairFrom; job.firstTo = groups[0].d1; job.firstT = groups[0].t;
         for (size_t gi = 0; gi < groups.size(); ++gi) {
             const auto& g = groups[gi];
             if (produced >= pushmpc::RegionRepair::kMaxParts) break;
@@ -3815,39 +3981,32 @@ struct PushCore {
             if (!copied) { ++repairWhy[6]; continue; }
             }
             // this part's span frame is in rs: laid in below, all parts in one pass (camera residual: cells -> pixels)
-            partMasks.push_back(&g.mask); partTex[produced] = rs.tex.Get();
-            partShifts[2 * produced] = g.shiftX * cellPx; partShifts[2 * produced + 1] = g.shiftY * cellPx;
-            mw = g.w; mh = g.h; ++produced;
+            job.masks.push_back(g.mask);
+            job.shifts[2 * produced] = g.shiftX * cellPx; job.shifts[2 * produced + 1] = g.shiftY * cellPx;
+            job.mw = g.w; job.mh = g.h; ++produced;
             repairSubstitutions += g.pairFrom != g.d0; repairShifted += g.shiftX != 0.f || g.shiftY != 0.f; repairCarved += g.carved;
         }
-        if (produced) {
-            // D3D11: one pass lays every part into the slot (via the scratch: it reads the slot and writes the scratch), the
-            // masks disjoint (AssignOwners), with detail matching (research P6)
-            imm4->Wait(fence12in11.Get(), value12);
-            if (!repairPass.setMasks(imm.Get(), partMasks, mw, mh, std::max(0.5f, 8.0f * float(stream.width) / 3840.0f / cellPx)) ||
-                !repairPass.repair(imm.Get(), inSlots[p.slot].tex.Get(), partTex, produced, repairOut.Get(), w, h, partShifts, !repairDetailOff())) ++repairWhy[7];
-            else {
-                imm->CopySubresourceRegion(inSlots[p.slot].tex.Get(), 0, 0, 0, 0, repairOut.Get(), 0, nullptr);
-                if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(repair)")) return PUSHCORE_ERROR;
-                for (uint32_t i = 0; i < produced; ++i) repSlots[i].readyValue11 = value11;
-                // the RGB copy of this frame (if any) is stale now
-                for (auto& r : rgbSlots) if (r.seq == p.seq) r.seq = UINT64_MAX;
-                any = true; repairedParts += produced;
-            }
-        }
-        regionEndTiming();
-        if (any) {
+        job.produced = produced;
+        if (!produced) { regionEndTiming(); return PUSHCORE_OK; }
+        if (repairDeferOn()) {
+            // round 7 (RepairDefer.h): only D3D12 work now; the lay-in is issued once the CPU sees the GPU has the span work
+            // (repairAdvance, from the next pump or poll), the frame goes to the graph after it
+            regionEndTiming();
+            // the RGB copies the span work waits for (rgbOf, on the D3D11 context) must reach the GPU now: the old path's
+            // flush came with its lay-in, here nothing else of pushcore's may flush the context before the next submit
             imm4->Flush();
-            p.copyValue = value11;   // the graph waits for the repaired slot
-            ++repairedFrames; repairedWholly += wholly;
-            repairedSeq.insert(p.seq);   // the route block's repaired share, counted when it goes to the graph
-            while (repairedSeq.size() > 64) repairedSeq.erase(repairedSeq.begin());
-            routeProof(p.seq, p.pts, wholly ? "a wholly held frame, by the source repair" : "a partly held frame, by the source repair");
-            pendingRepairMs = costRepair.p50() > 0 ? costRepair.p50() : 3.0;
-            if (!repairLogged) { repairLogged = true; veyra::log::info("pushcore", std::format("source repair: first repaired frame {} ({} part(s), first pair {} -> {} at t {:.2f}, threshold {:.1f} codes)", p.seq, groups.size(), groups[0].pairFrom, groups[0].d1, groups[0].t, planThr.load())); }
-            if (repairLines < 40) { ++repairLines; veyra::log::info("pushcore", std::format("source repair: lay-in for source frame {} (pts {:.3f} s), {} part(s), {}", p.seq, double(p.pts) / 1e7, produced, wholly ? "wholly held" : "partly held")); }
+            job.queued = Clock::now();
+            layIn = std::move(job);
+            repSeq.LayInQueued(value12);
+            return PUSHCORE_OK;
         }
-        return PUSHCORE_OK;
+        // the old path (the test-only switch): the D3D11 context waits for the span work, and with it for every frame
+        // generation group queued before it on the graph's queue (and so does every D3D11 command the host queues after it)
+        imm4->Wait(fence12in11.Get(), value12);
+        layIn = std::move(job);
+        const int rc = issueLayIn();
+        regionEndTiming();
+        return rc;
     }
     // Copies (copy-mode egress) for the frames handed out in this poll.
     struct CopyJob { ID3D12Resource* src; uint32_t slot; };
@@ -4026,8 +4185,9 @@ struct PushCore {
         // outputs of what it submitted are out, the VapourSynth route, needs no further submit for that); final = the
         // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
         // (HeldFrames.h PastDeadline, with the caller's clock), or no source frame for 250 ms (end of stream, pause)
+        bool fin = false;
         if (queuedFrames()) {
-            const bool fin = !queueOn() || drainGate.On() || pumpFinal() || msSince(lastIngest) > 250.0;   // draining: nothing new will come
+            fin = !queueOn() || drainGate.On() || pumpFinal() || msSince(lastIngest) > 250.0;   // draining: nothing new will come
             if (pumpHeld(fin) != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -4045,7 +4205,21 @@ struct PushCore {
         for (;;) {
             if (pollOnce(frames, capacity, count) != PUSHCORE_OK) return PUSHCORE_ERROR;
             collectTimings();
-            if (count || !timeoutMs || batches.empty() || Clock::now() >= deadline) break;
+            if (count || !timeoutMs || Clock::now() >= deadline) break;
+            if (repSeq.LayInPending()) {
+                // round 7: a deferred lay-in: issued as soon as the GPU has its span work (the poll's own CPU wait, never one
+                // on the D3D11 context), then the frame goes to the graph and its outputs follow
+                if (const uint64_t need = repSeq.Need(); fence12->GetCompletedValue() >= need) {
+                    if (pumpHeld(fin) != PUSHCORE_OK) return PUSHCORE_ERROR;
+                    if (!repSeq.LayInPending() || repSeq.Need() != need) continue;   // issued (the next step, or the frame's outputs, come next)
+                } else if (batches.empty()) {
+                    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+                    fence12->SetEventOnCompletion(repSeq.Need(), waitEvent);
+                    WaitForSingleObject(waitEvent, DWORD(std::max<long long>(1, left)));
+                    continue;
+                }
+            }
+            if (batches.empty()) break;
             // Wait for the GPU (fence event), or yield while the async VFG verdict lands.
             auto& b = batches.front();
             const auto& f = b.out.batch.frames[b.next];
@@ -4150,9 +4324,18 @@ struct PushCore {
                 repairedFrames, repairedWholly, repairedParts, repairSubstitutions, repairShifted, repairCarved,
                 repairWhy[0], repairWhy[1], repairWhy[2], repairWhy[3], repairWhy[4], repairWhy[5], repairWhy[6], repairWhy[7], repairWhy[8],
                 costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0));
+            // round 7: the path the lay-ins took (the -Step mpcrepair proof: lay-ins actually issued, not only the path
+            // asked for) and how long a deferred one waited for the GPU to have its span work (the frame's extra wait)
+            veyra::log::info("pushcore", std::format("source repair lay-in path: {} deferred (no GPU wait on the host's D3D11 context), {} the old way{}; "
+                "deferred lay-in issued after its span work was queued: p50 {:.2f} p95 {:.2f} ms ({} of the last 20 s)",
+                layInDeferred, layInOld, repairDeferCached == 0 ? " (TEST ONLY switch PUSHMPC_REPAIR_DEFER 0)" : "",
+                costLayInWait.p50(), costLayInWait.pct(0.95), costLayInWait.size()));
         }
         if (holdOn) holdLogClose();
         routeLogClose();
+        if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
+            veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,
+                readFenceCached == 0 ? "TEST ONLY switch PUSHMPC_READ_FENCE 0: inside Map, under the D3D11 device's lock" : "a CPU wait on the fence, outside the D3D11 device's lock"));
         setPhase("teardown: span streams (VFG Low / flow / midpoint)");
         if (spanLowInit.joinable()) spanLowInit.join();
         if (lowMade || lowPolicy.Dropped())
@@ -4335,6 +4518,7 @@ struct PushCore {
         if (ctx.initialized()) ctx.shutdown();
         if (frame) { frame->data[0] = nullptr; av_frame_free(&frame); }
         if (waitEvent) { CloseHandle(waitEvent); waitEvent = nullptr; }
+        if (readEvent) { CloseHandle(readEvent); readEvent = nullptr; }
         fence12in11.Reset(); fence11.Reset();
         lastPresentCtx4.Reset(); lastPresentCtx = nullptr;
         imm4.Reset(); imm.Reset(); d11_5.Reset(); d11_1.Reset(); d11.Reset();
