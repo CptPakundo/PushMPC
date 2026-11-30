@@ -71,6 +71,12 @@ struct Display {
 struct RouteCost {
     double testMs = -1, repairMs = -1, composeMs = -1;
     double repairShare = 0, composeShare = 0;
+    // round 12b: the measured hold compose carried line-art protection (pushcore's stage block measured composeLine).
+    // Line art is composed inside the hold compose, on every generated frame of a composed pair, so composeMs x
+    // composeShare counts it already; Decide then leaves out its line-art prior (lineMs), which counted it a second time
+    // (mpcfix F2L, window 9: 0.49 ms per source frame in the route term beside the 1.8 ms prior at 10x). Set by the hosts'
+    // one reader (PushMpcRouteCost.h RouteCostFromStats); false for a core without the stage block.
+    bool lineInCompose = false;
 };
 // What the route adds per source frame on average. FG admission and Auto both predict a sustained rate (the presenter's
 // queue absorbs a single slow frame; the stage costs beside it are medians too), so each kind counts its median times
@@ -82,6 +88,12 @@ inline double RouteMeanMs(const RouteCost& r)
     auto share = [](double s) { return std::isfinite(s) ? std::clamp(s, 0.0, 1.0) : 0.0; };
     auto ms = [](double v) { return v > 0 && std::isfinite(v) ? v : 0.0; };
     return ms(r.testMs) + ms(r.repairMs) * share(r.repairShare) + ms(r.composeMs) * share(r.composeShare);
+}
+// Round 12b: the term counts the line-art compose (the compose carried line art and its part of the term is measured):
+// Decide leaves out the line-art prior then (RouteCost.lineInCompose)
+inline bool RouteCountsLineArt(const RouteCost& r)
+{
+    return r.lineInCompose && r.composeMs > 0 && std::isfinite(r.composeMs) && std::isfinite(r.composeShare) && r.composeShare > 0;
 }
 // pushcore's route shares cover the source frames given to the graph in the last 3 s (PushCoreStats route block,
 // routeShares in PushCoreGpu.cpp): a measurement window of the core, not a tuned number
@@ -992,7 +1004,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // drops them at run time when the measured p95 has no room (its safety net, not the plan)
     if (r.holdFlags & 6u) {
         const int without = chooseFg(baseCost(false)).mult;
-        linePerGenMs = (r.holdFlags & 2u) ? kLineArtMs4k * pixFg * c.card : 0.0;
+        // round 12b: no line-art prior when the counted route term measured the line-art compose (it runs inside the
+        // hold compose: RouteCost.lineInCompose); the prior stays for a plan without that measurement
+        linePerGenMs = (r.holdFlags & 2u) && !RouteCountsLineArt(src.route) ? kLineArtMs4k * pixFg * c.card : 0.0;
         holdMs = (r.holdFlags & 4u) ? kSignsMs4k * pixFg * c.card : 0.0;
         const int with = chooseFg(baseCost(false)).mult;
         if (with < 2 && without >= 2) { r.holdFlags &= ~6u; holdMs = 0; linePerGenMs = 0; r.animModeNote += L"; line art and sign hold off (with them no frame generation would fit)"; }

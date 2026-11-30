@@ -1,0 +1,28 @@
+// PushMpcRouteCost.h: the hosts' one reader of the held-frame route's measured work from a pushcore_stats answer
+// (pm::RouteCost, PushMpcAuto.h). The MPC-HC filter (FG admission, the Auto tick) and the mpv engine (d3d11_backend.cpp)
+// both use it, so both count the same term. Kept apart from PushMpcAuto.h, which stays free of the ABI header
+// (auto_test builds without include paths); filter/tools/reload_test.cpp checks it against old and new cores.
+#pragma once
+
+#include "PushMpcAuto.h"
+#include "pushmpc/pushcore_abi.h"
+
+namespace pm {
+
+// The route block (round 6; a core that has it answers structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST), only while the
+// route is armed: that is the work the graph's stage costs leave out (FG admission and Auto add it as its own term). An
+// older core, a failed call or a disarmed route: nothing measured. Round 12b: lineInCompose from the stage block (the
+// cost study; structSize >= PUSHCORE_STATS_SIZE_STAGE_COST): the hold compose carried line art in its window (composeLine
+// measured), so the term already holds the line-art compose. A core without the stage block: false (Decide keeps its
+// line-art prior, as before).
+inline RouteCost RouteCostFromStats(const PushCoreStats& st, bool ok)
+{
+    RouteCost r;
+    if (!ok || st.structSize < PUSHCORE_STATS_SIZE_ROUTE_COST || !st.routeArmed) return r;
+    r.testMs = st.testMsP50; r.repairMs = st.repairMsP50; r.composeMs = st.composeMsP50;
+    r.repairShare = st.repairShare; r.composeShare = st.composeShare;
+    r.lineInCompose = st.structSize >= PUSHCORE_STATS_SIZE_STAGE_COST && st.composeLineMsP50 > 0 && std::isfinite(st.composeLineMsP50);
+    return r;
+}
+
+}  // namespace pm

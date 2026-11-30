@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "PushMpcReload.h"
+#include "PushMpcRouteCost.h"
 #include "pushmpc/stats_copy.h"
 
 using namespace std::chrono_literals;
@@ -518,6 +519,32 @@ int main()
         bool untouched3 = true; for (size_t k = sizeof(PushCoreStats); k < sizeof(both); ++k) untouched3 = untouched3 && p3[k] == 0xCD;
         Check(n3 == PUSHCORE_STATS_SIZE_STAGE_COST && pushmpc::StatsHaveStageBlock(both.st) && both.st.colorMsP50 == 0.25 && both.st.flashTestMsP95 == 0.125
               && both.st.stageSamples == 480 && untouched3, "stats ABI: new host, new core: the stage block, nothing past the struct");
+    }
+    {
+        // round 12b: the hosts' one reader of the route's measured work (PushMpcRouteCost.h; the filter and the mpv engine).
+        // lineInCompose only from a core that answers with the stage block and measured a line-art compose
+        PushCoreStats core{}; core.routeArmed = 1; core.testMsP50 = 0.35; core.repairMsP50 = 4.1; core.repairShare = 0.66f; core.composeMsP50 = 0.49; core.composeShare = 1.0f;
+        core.composeLineMsP50 = 0.49;
+        PushCoreStats a{}; a.structSize = sizeof(PushCoreStats);
+        pushmpc::CopyStatsPrefix(&a, core, uint32_t(sizeof(PushCoreStats)));
+        const pm::RouteCost r = pm::RouteCostFromStats(a, true);
+        Check(r.lineInCompose && r.testMs == 0.35 && r.repairMs == 4.1 && r.composeMs == 0.49 && r.composeShare == 1.0f && std::fabs(pm::RouteMeanMs(r) - (0.35 + 4.1 * 0.66f + 0.49)) < 1e-6,
+              "route cost reader: the route block, and line art measured in the compose (stage block)");
+        PushCoreStats noLine = core; noLine.composeLineMsP50 = -1;   // not measured in the window (line art off, or shed)
+        PushCoreStats b{}; b.structSize = sizeof(PushCoreStats);
+        pushmpc::CopyStatsPrefix(&b, noLine, uint32_t(sizeof(PushCoreStats)));
+        Check(!pm::RouteCostFromStats(b, true).lineInCompose && pm::RouteCostFromStats(b, true).composeMs == 0.49, "route cost reader: no line-art compose measured: the flag stays off");
+        // a route-block core (552): the host's own stage fields stay as they were (here a stale positive value): no flag
+        PushCoreStats c{}; c.structSize = sizeof(PushCoreStats); c.composeLineMsP50 = 0.7;
+        pushmpc::CopyStatsPrefix(&c, core, PUSHCORE_STATS_SIZE_ROUTE_COST);
+        const pm::RouteCost rc = pm::RouteCostFromStats(c, true);
+        Check(!rc.lineInCompose && rc.repairMs == 4.1 && c.structSize == PUSHCORE_STATS_SIZE_ROUTE_COST, "route cost reader: an older core without the stage block (552): the term, no line-art flag");
+        PushCoreStats d = a; d.routeArmed = 0;
+        PushCoreStats e{}; e.structSize = PUSHCORE_STATS_SIZE_HUD_LOCK;   // before the route block
+        pushmpc::CopyStatsPrefix(&e, core, PUSHCORE_STATS_SIZE_HUD_LOCK);
+        Check(pm::RouteMeanMs(pm::RouteCostFromStats(d, true)) == 0.0 && !pm::RouteCostFromStats(d, true).lineInCompose && pm::RouteMeanMs(pm::RouteCostFromStats(a, false)) == 0.0
+              && !pm::RouteCostFromStats(a, false).lineInCompose && pm::RouteMeanMs(pm::RouteCostFromStats(e, true)) == 0.0,
+              "route cost reader: disarmed, a failed call or a core before the route block: nothing measured, no flag");
     }
     if (g_fail) std::printf("FAILED: %s\n", g_failed.c_str());
     std::printf("RESULT %s: %d of %d checks passed\n", g_fail ? "FAIL" : "PASS", g_checks - g_fail, g_checks);

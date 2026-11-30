@@ -28,6 +28,7 @@
 #include <thread>
 #include <vector>
 #include "autopick.h"
+#include "PushMpcRouteCost.h"   // the route's measured work, read as the MPC-HC filter reads it
 #include "engine.h"
 #include "pushmpc/pushcore_abi.h"
 #include "d3d11_content.h"
@@ -395,14 +396,13 @@ public:
             w.routeTick = GetTickCount64();
             PushCoreStats rs{}; rs.structSize = sizeof(rs);
             const bool valid = w.api->stats(w.core, &rs) == PUSHCORE_OK && rs.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST;
-            pm::RouteCost rc;
-            if (valid && rs.routeArmed) { rc.testMs = rs.testMsP50; rc.repairMs = rs.repairMsP50; rc.composeMs = rs.composeMsP50; rc.repairShare = rs.repairShare; rc.composeShare = rs.composeShare; }
+            const pm::RouteCost rc = pm::RouteCostFromStats(rs, valid);   // the filter's reader too (PushMpcRouteCost.h)
             const pm::RouteWatch::Event ev = w.route.Observe(valid, valid && rs.routeArmed != 0, rc, double(w.routeTick) / 1000.0);
-            if (ev == pm::RouteWatch::Event::Counted) Log(std::format("d3d11: the held-frame route is armed and measured ({:.1f} ms per source frame: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %): Auto decides again with it",
-                                                                     pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare));
+            if (ev == pm::RouteWatch::Event::Counted) Log(std::format("d3d11: the held-frame route is armed and measured ({:.1f} ms per source frame: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it",
+                                                                     pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare, rc.lineInCompose ? ", line art in it" : ""));
             else if (ev == pm::RouteWatch::Event::Gone) Log("d3d11: the held-frame route disarmed (no held drawings now): Auto decides again without its cost");
-            else if (ev == pm::RouteWatch::Event::Grew) Log(std::format("d3d11: the held-frame route's measured work grew to {:.1f} ms per source frame (test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %): Auto decides again with it (a lower multiplier applies at once)",
-                                                                        pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare));
+            else if (ev == pm::RouteWatch::Event::Grew) Log(std::format("d3d11: the held-frame route's measured work grew to {:.1f} ms per source frame (test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it (a lower multiplier applies at once)",
+                                                                        pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare, rc.lineInCompose ? ", line art in it" : ""));
         }
         // the route counted or gone since this instance's last decision: Auto again now (not paced by kRedecideMs: the
         // gate's own arm / disarm is the hysteresis); a new multiplier is a warm setSettings + reload below.

@@ -70,6 +70,7 @@
 #include "PushMpcPassConvert.h"     // pass-through CPU conversions (YUY2, RGB32) for renderers that refuse NV12 / P010
 #include "PushMpcReload.h"          // F-T1: the settings reload on its own thread, bounded, never beside a close
 #include "PushMpcAdmission.h"       // round 6: FG admission and a hold compose (HoldExcuse)
+#include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
 #include <VersionHelpers.h>
 #include <IVideoRenderer.h>   // MPC Video Renderer's settings interface (live HDR settings)
 #include <sstream>
@@ -4912,17 +4913,9 @@ void CPushMpcFilter::DelivererLoop()
     timeEndPeriod(1);
 }
 
-// Round 6: the armed held-frame route's measured work from pushcore's route block (PushCoreStats; a core that has it
-// returns structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST; an older core or a failed call: nothing). Only while the route
-// is armed: that is the work the graph's stage costs leave out (FG admission and Auto add it as its own term).
-static pm::RouteCost RouteCostOf(const PushCoreStats& st, bool ok)
-{
-    pm::RouteCost r;
-    if (!ok || st.structSize < PUSHCORE_STATS_SIZE_ROUTE_COST || !st.routeArmed) return r;
-    r.testMs = st.testMsP50; r.repairMs = st.repairMsP50; r.composeMs = st.composeMsP50;
-    r.repairShare = st.repairShare; r.composeShare = st.composeShare;
-    return r;
-}
+// Round 6: the armed held-frame route's measured work from pushcore's route block: the hosts' one reader
+// (PushMpcRouteCost.h, the mpv engine uses the same one; round 12b adds whether the compose carried line art)
+static pm::RouteCost RouteCostOf(const PushCoreStats& st, bool ok) { return pm::RouteCostFromStats(st, ok); }
 // FG admission, ported from the fork (PushFps.cpp AdmissionTick, M2c): 250-ms windows of generated frames delivered /
 // late (dropped late here, or Deliver returned after half an output interval); step down after two bad windows (or
 // four mild ones from full groups); step up when pushcore's measured cost predicts that full groups fit 92 % of the
@@ -5752,11 +5745,11 @@ void CPushMpcFilter::AutoLoop()
                 const pm::RouteCost rc = RouteCostOf(st, ok);
                 pm::RouteWatch::Event ev;
                 { std::lock_guard<std::mutex> lk(m_routeLock); ev = m_route.Observe(valid, valid && st.routeArmed != 0, rc, QpcMs(Qpc()) / 1000.0); }
-                if (ev == pm::RouteWatch::Event::Counted) Log(std::format("Auto: the held-frame route is armed and measured ({:.1f} ms per source frame: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %): Auto decides again with it",
-                                                                     pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare));
+                if (ev == pm::RouteWatch::Event::Counted) Log(std::format("Auto: the held-frame route is armed and measured ({:.1f} ms per source frame: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it",
+                                                                     pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare, rc.lineInCompose ? ", line art in it" : ""));
                 else if (ev == pm::RouteWatch::Event::Gone) Log("Auto: the held-frame route disarmed (no held drawings now): Auto decides again without its cost");
-                else if (ev == pm::RouteWatch::Event::Grew) Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms per source frame (test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %): Auto decides again with it (a lower multiplier applies at once)",
-                                                                            pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare));
+                else if (ev == pm::RouteWatch::Event::Grew) Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms per source frame (test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it (a lower multiplier applies at once)",
+                                                                            pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare, rc.lineInCompose ? ", line art in it" : ""));
             }
             if (ok && (g_coreFeatures & PUSHCORE_FEATURE_FG_METHODS)) {
                 const bool changed = st.fgBackend != m_fgRun;

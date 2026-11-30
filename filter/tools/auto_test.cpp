@@ -864,6 +864,34 @@ int main()
         check(h.multiplier < 2, L"Decide: a route that takes the whole budget leaves no room for frame generation", std::format(L"{}x (without {}x): {}", h.multiplier, noRoute.multiplier, h.stoppedAt));
         Source tiny = anime1080; tiny.route.repairMs = 1e-3; tiny.route.repairShare = 1.0;
         check(Decide({}, tiny, d4k, base, {}).multiplier == noRoute.multiplier, L"Decide: a route that costs next to nothing changes nothing");
+        // Round 12b: the line-art compose is part of the hold compose, so a counted term whose compose carried line art
+        // (RouteCost.lineInCompose, from pushcore's composeLine) already holds it; Decide no longer adds its line-art prior
+        // on top (mpcfix F2L, window 9: 0.49 ms per source frame in the term beside the 1.8 ms prior at 10x)
+        {
+            RouteCost f2l; f2l.testMs = 0.35; f2l.repairMs = 4.1; f2l.repairShare = 0.66; f2l.composeMs = 0.49; f2l.composeShare = 1.0;
+            RouteCost f2lLine = f2l; f2lLine.lineInCompose = true;
+            Settings ten; ten.smoother = 10; ten.sharper = 2;   // fixed, so only the cost moves
+            Source sNo = anime; sNo.route = f2l; Source sLine = anime; sLine.route = f2lLine;
+            const Choice cNo = Decide(ten, sNo, d4kVrr, base, {}), cLine = Decide(ten, sLine, d4kVrr, base, {});
+            const double prior10 = 9 * kLineArtMs4k * Pix(3840, 2160) * base.card;   // the line-art prior at 10x for the 4K output (1.8 ms)
+            check(RouteCountsLineArt(f2lLine) && !RouteCountsLineArt(f2l) && (cNo.holdFlags & 6u) == 6u && (cLine.holdFlags & 6u) == 6u && cLine.multiplier == 10 && cNo.multiplier == 10
+                  && std::fabs(cLine.routeMs - RouteMeanMs(f2l)) < 1e-9 && std::fabs((cNo.predictedMs - cLine.predictedMs) - prior10) < 1e-6,
+                  L"Decide, round 12b: line art measured in the route's compose: its prior is not added again (line art stays on)",
+                  std::format(L"10x: {:.2f} ms with the prior, {:.2f} ms counted once (prior {:.2f}); route {:.2f}", cNo.predictedMs, cLine.predictedMs, prior10, cLine.routeMs));
+            RouteCost noShare = f2lLine; noShare.composeShare = 0;   // the compose's part of the term not measured: the prior stays
+            RouteCost noCompose = f2lLine; noCompose.composeMs = -1;
+            Source sNs = anime; sNs.route = noShare; Source sNc = anime; sNc.route = noCompose;
+            const Choice cNs = Decide(ten, sNs, d4kVrr, base, {}), cNc = Decide(ten, sNc, d4kVrr, base, {});
+            check(!RouteCountsLineArt(noShare) && !RouteCountsLineArt(noCompose) && cNs.predictedMs > cLine.predictedMs + 0.5 && cNc.predictedMs > cLine.predictedMs + 0.5,
+                  L"Decide, round 12b: the flag without a measured compose share keeps the line-art prior",
+                  std::format(L"{:.2f} / {:.2f} ms against {:.2f}", cNs.predictedMs, cNc.predictedMs, cLine.predictedMs));
+            for (const Display& disp : { d4k, d4kVrr }) {
+                const Choice aNo = Decide({}, sNo, disp, base, {}), aLine = Decide({}, sLine, disp, base, {});
+                check(aLine.multiplier >= aNo.multiplier && (aLine.holdFlags & 6u) == 6u && (aNo.holdFlags & 6u) == 6u && aLine.predictedMs <= aLine.budgetMs,
+                      std::wstring(L"Decide, round 12b, Auto ") + (disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed") + L": counted once, never a lower multiplier; line art + sign hold stay",
+                      std::format(L"{}x {:.1f} of {:.1f} ms (with the prior again: {}x {:.1f})", aLine.multiplier, aLine.predictedMs, aLine.budgetMs, aNo.multiplier, aNo.predictedMs));
+            }
+        }
         // RouteWatch: when the term is counted and when it goes (the hosts' trigger for a prompt re-decide)
         {
             using Ev = RouteWatch::Event;
