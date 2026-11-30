@@ -102,6 +102,9 @@ struct Warm {
     bool fullOpened = false;         // a full graph opened in this process (its NGX core may still be warm: no quick start)
     uint32_t features = 0;           // pushcore_features() of the loaded core
     PushCoreDrainFn drain = nullptr; // pushcore_drain (PUSHCORE_FEATURE_DRAIN): the frames inside out first, no new submit
+    // pushcore_routeHandover (PUSHCORE_FEATURE_QUICK_GRAPH, round 8): the quick graph opens with PUSHCORE_FLAG_QUICK_GRAPH
+    // (the held-frame route never arms there), the full graph takes its gate at the handover; none in older cores
+    PushCoreRouteHandoverFn routeHandover = nullptr;
     ULONGLONG quickTick = 0;
 };
 Warm& W() { static Warm* w = new Warm(); return *w; }   // never destroyed: the core may outlive every instance
@@ -145,6 +148,7 @@ bool LoadCore(const Options& o, std::wstring& coreDir, std::string& why)
     w.caps = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
     if (auto feat = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features"))) w.features = feat();
     if (w.features & PUSHCORE_FEATURE_DRAIN) w.drain = reinterpret_cast<PushCoreDrainFn>(GetProcAddress(h, "pushcore_drain"));
+    if (w.features & PUSHCORE_FEATURE_QUICK_GRAPH) w.routeHandover = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(h, "pushcore_routeHandover"));
     return true;
 }
 
@@ -637,6 +641,8 @@ private:
                 wchar_t qv[8] = {};
                 const bool quickVsr = (w.features & PUSHCORE_FEATURE_QUICK_VSR) && !(GetEnvironmentVariableW(L"PUSHMPC_FILTER_QuickVsr", qv, 8) && qv[0] == L'0');
                 if (quickVsr) cfg.flags |= PUSHCORE_FLAG_QUICK_VSR;
+                // round 8 ("Wait for the full setup."): the held-frame route waits for the full graph (Handover)
+                if (w.routeHandover) cfg.flags |= PUSHCORE_FLAG_QUICK_GRAPH;
                 w.core = w.api->open(&cfg, &si, m_dev.Get(), eb, sizeof(eb));
                 cfg.settings = &m_ps; cfg.flags = 0;
                 if (w.core && quickVsr) {
@@ -717,12 +723,18 @@ private:
     {
         if (!w.quick || w.old || !w.nextDone) return;
         PushCore* next = w.next; w.next = nullptr; w.quick = false;
-        if (!next) { Log("d3d11: quick start: the full graph did not open (" + w.nextErr + "): the quick graph stays"); return; }
+        // round 8: the quick graph that stays is the graph from here (its route arms by its own evidence)
+        auto stays = [&] { if (w.routeHandover) w.routeHandover(w.core, nullptr); };
+        if (!next) { stays(); Log("d3d11: quick start: the full graph did not open (" + w.nextErr + "): the quick graph stays"); return; }
+        // round 8: the full graph takes the quick graph's route gate before its first frame (re-timing from that frame
+        // when the evidence already says so; the quick graph never armed the route)
+        const int hr = w.routeHandover ? w.routeHandover(w.core, next) : PUSHCORE_ERROR;
         PushCoreSubmitTiming t = {};
         t.structSize = PUSHCORE_SUBMIT_TIMING_SIZE_V2;
         t.streamNow100ns = INT64_MIN;
         const int r = w.api->submit2(next, static_cast<ID3D11Texture2D*>(src.d3d11_texture), src.d3d11_slice, pts100ns, PUSHCORE_SUBMIT_DISCONTINUITY, &t);
-        if (r != PUSHCORE_OK) { Log(std::format("d3d11: quick start: the full graph refused its first frame ({}): the quick graph stays", r)); CloseAsync(w.api, next, "the full graph"); return; }
+        if (r != PUSHCORE_OK) { Log(std::format("d3d11: quick start: the full graph refused its first frame ({}): the quick graph stays", r)); CloseAsync(w.api, next, "the full graph"); stays(); return; }
+        if (w.routeHandover) Log(hr == PUSHCORE_OK ? std::string("d3d11: quick start: the held-frame route's gate goes from the quick graph to the full graph") : std::format("d3d11: quick start: pushcore_routeHandover -> {}: the full graph measures afresh", hr));
         w.old = w.core; w.core = next;
         w.handoverPts = pts100ns; w.discardUpTo = pts100ns;
         PushCoreOutputInfo oi{}; w.api->outputInfo(next, &oi);

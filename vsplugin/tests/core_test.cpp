@@ -212,6 +212,7 @@ struct Quick {
 static void QuickTests(CoreHost& h)
 {
     const int k = 3;
+    const int handsBase = LogCount("quick start: handover at"), gateBase = LogCount("route's gate goes from the quick graph to the full graph"), gateErrBase = LogCount("pushcore_routeHandover ->");
     // 1) continuous frames across the handover: the full graph becomes ready while source 10 is fetched
     {
         SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", L"300");
@@ -314,7 +315,47 @@ static void QuickTests(CoreHost& h)
             b.Done();
         }
     }
+    // 6) round 8: the full graph does not open (PUSHCORE_STUB_FULL_FAIL): the quick graph stays and is told so
+    //    (pushcore_routeHandover(quick, NULL): its route arms by its own evidence from there); every frame still arrives
+    {
+        SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", L"100");
+        SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_FAIL", L"1");
+        const int stay0 = LogCount("the quick graph stays");
+        Quick q(h, 96, 54, k, 24007);
+        if (q.Acquire(Reuse::Reopen, 20)) {
+            Sleep(300);
+            CHECK(q.Produce(0, 20 * k));
+            CHECK(q.ok == 20 * k);
+            CHECK(LogCount("the quick graph stays") == stay0 + 1);
+            q.Done();
+        }
+        SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_FAIL", nullptr);
+    }
     SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", nullptr);
+    // round 8: the host's calls as the core saw them. A core with PUSHCORE_FEATURE_QUICK_GRAPH (PUSHCORE_STUB_QUICK_GRAPH=1,
+    // main's default): every quick graph opened with PUSHCORE_FLAG_QUICK_GRAPH, one gate handover per handover, before the
+    // full graph's first frame, one "stays" for test 6, nothing refused. An older core (PUSHCORE_STUB_QUICK_GRAPH=0): no
+    // flag and no call, the handovers as before.
+    using QuickFn = void (*)(uint32_t*);
+    auto qfn = reinterpret_cast<QuickFn>(GetProcAddress(GetModuleHandleW(L"pushcore.dll"), "pushcore_stub_quick"));
+    CHECK(qfn != nullptr);
+    if (qfn) {
+        uint32_t c[4] = {};
+        qfn(c);
+        const int hands = LogCount("quick start: handover at") - handsBase;
+        const int gates = LogCount("route's gate goes from the quick graph to the full graph") - gateBase, gateErrs = LogCount("pushcore_routeHandover ->") - gateErrBase;
+        const bool newCore = (h.Features() & PUSHCORE_FEATURE_QUICK_GRAPH) != 0;
+        CHECK(hands >= 6);
+        if (newCore) {
+            CHECK(c[0] >= 7 && int(c[1]) == hands && c[2] == 1 && c[3] == 0);
+            CHECK(gates == hands && gateErrs == 0);
+        } else {
+            CHECK(c[0] == 0 && c[1] == 0 && c[2] == 0 && c[3] == 0);
+            CHECK(gates == 0 && gateErrs == 0);
+        }
+        std::printf("  quick start, the route's handover (%s core): %u flagged quick graphs, %u carried of %d handovers, %u stayed, %u refused\n",
+            newCore ? "a round 8" : "an older", c[0], c[1], hands, c[2], c[3]);
+    }
 }
 
 int main(int argc, char** argv)
@@ -324,6 +365,8 @@ int main(int argc, char** argv)
     // they keep the single-graph path. PUSHMPC_TEST_QUICK_ANY_GPU: quick start on WARP and after a full graph opened.
     SetEnvironmentVariableW(L"PUSHCORE_STUB_FAST_START", L"1");
     SetEnvironmentVariableW(L"PUSHMPC_TEST_QUICK_ANY_GPU", L"1");
+    // round 8: the stub reports PUSHCORE_FEATURE_QUICK_GRAPH unless the caller set PUSHCORE_STUB_QUICK_GRAPH (=0: an older core)
+    { wchar_t qg[8] = {}; if (!GetEnvironmentVariableW(L"PUSHCORE_STUB_QUICK_GRAPH", qg, 8)) SetEnvironmentVariableW(L"PUSHCORE_STUB_QUICK_GRAPH", L"1"); }
     CoreHost& h = CoreHost::Get();
     std::string err;
     HostPaths p; p.coreDir = Widen(argv[1]); p.runtimeDir = p.coreDir;

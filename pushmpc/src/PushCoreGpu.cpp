@@ -833,8 +833,14 @@ struct PushCore {
     // Animation Auto (heldFrames 1): the route (this queue, the planner, the hold compose, the source repair) runs only
     // while held drawings are found (HeldFrames.h RouteGate); until then frames go to the graph as with Animation Off and
     // only the held-frame test runs (heldDetecting), its results read later without a wait. Animation On (heldFrames 2):
-    // armed from the first frame. The gate lives as long as the instance (a reload or a seek keeps what it measured).
+    // armed from the first frame. The gate lives as long as the instance (a reload or a seek keeps what it measured); a full
+    // graph after a quick start begins with the quick graph's (round 8, pushcore_routeHandover).
     pushmpc::held::RouteGate routeGate;
+    // Round 8: the quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the gate measures, the route never arms (HeldFrames.h
+    // RouteArmed); pushcore_routeHandover hands the gate to the full graph (carryPending: the full graph's first frame logs
+    // where it starts) or ends the quick role when no full graph comes (armLogPending: an arm then is logged at the next frame)
+    bool quickGraph = false;
+    bool carryPending = false, armLogPending = false;
     struct DetPending { uint64_t seq = 0; bool compared = false; int64_t pts = 0; uint64_t test11 = 0; };
     std::deque<DetPending> detPending;     // disarmed: tested frames whose result is not read yet (source order)
     bool routeWaitLogged = false;
@@ -845,7 +851,7 @@ struct PushCore {
         veyra::log::info("pushcore", std::format("held-frame route: first held frame re-timed since it armed: source frame {} (pts {:.3f} s), {}", seq, double(pts) / 1e7, how));
     }
     bool heldDetecting() const { return heldEligible && haveSettings && settings.heldFrames != 0 && fg && multiplier >= 2 && !warming; }
-    bool routeArmed() const { return haveSettings && (settings.heldFrames >= 2 || routeGate.Armed()); }
+    bool routeArmed() const { return pushmpc::held::RouteArmed(haveSettings, haveSettings ? settings.heldFrames : 0u, routeGate.Armed(), quickGraph); }
     bool retimingOn() const { return heldDetecting() && routeArmed(); }
     bool holdActive() const { return holdOn && retimingOn(); }   // the planner's hold plans (the armed route)
     // The live flash / impact hold (PushCoreSettings.holdFlags transients + PUSHCORE_HOLD_LIVE_TRANSIENTS, Auto's default):
@@ -2682,7 +2688,7 @@ struct PushCore {
                 veyra::log::info("pushcore", std::format("held-frame route waiting for held drawings (Animation Auto): frames go to the graph as with Animation Off, "
                     "except that a whole-picture flash or inserted frame is held, not blended ({} frames of look-ahead, no re-timing); only the held-frame and flash tests run; "
                     "it arms at {:.0f} % held drawings over the last frames (at least 48, up to 240) and disarms below {:.0f} %", pushmpc::held::kTransientLookahead,
-                    100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose));
+                    100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose) + quickWaitNote());
             }
             pendingIn.push_back(p);
             ++st.submitted;
@@ -2707,7 +2713,7 @@ struct PushCore {
                 routeWaitLogged = true;
                 veyra::log::info("pushcore", std::format("held-frame route waiting for held drawings (Animation Auto): frames go to the graph as with Animation Off, "
                     "only the held-frame test runs; it arms at {:.0f} % held drawings over the last frames (at least 48, up to 240) and disarms below {:.0f} %",
-                    100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose));
+                    100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose) + quickWaitNote());
             }
         }
         imm4->Flush();
@@ -2779,18 +2785,62 @@ struct PushCore {
             detPending.pop_front();
         }
     }
+    // the queue starts with the next source frame: a fresh planner history, no re-timer state from before (when it arms
+    // again while a disarm still drains the queue, the frames in it simply take the route again)
+    void routeStartArmed() {
+        if (!queuedFrames()) { retimer.Reset(); readyGraph.clear(); clearRegions(); }
+        routeProofLogged = false;
+    }
+    void routeLogArmed(uint64_t seq, int64_t pts, const char* how) {
+        const int look = spanVfgOk && cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
+        veyra::log::info("pushcore", std::format("held-frame route armed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; re-timing queue{}{} on, "
+            "the source runs up to {} frames further ahead from here (latency only, timestamps unchanged)", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
+            spanVfgOk ? ", source repair" : "", holdOn ? ", hold compose" : "", look + 1) + how);
+    }
+    std::string quickWaitNote() const {
+        return quickGraph ? std::string("; on this quick-start graph the gate only measures: the route arms on the full graph (from its first frame when the evidence is in by the handover)") : std::string();
+    }
+    // round 8, pushcore_routeHandover: this (the full graph) takes the quick graph's gate before its first frame
+    bool carriedArmed = false;
+    void routeCarryFrom(const PushCore& q) {
+        routeGate.CarryFrom(q.routeGate);
+        carryPending = true;
+        carriedArmed = routeGate.Armed();
+        if (routeArmed()) routeStartArmed();
+        veyra::log::info("pushcore", std::format("held-frame route: the quick graph's gate handed to this graph: held drawings in {:.1f} % of the last {} frames, {}",
+            100.0 * routeGate.Ratio(), routeGate.Size(), carriedArmed ? "the evidence says armed: re-timing from this graph's first frame" : "not armed (the gate goes on measuring from there)"));
+    }
+    // round 8, pushcore_routeHandover(quick, NULL): no full graph comes; this quick graph is the graph from here
+    void quickStays() {
+        if (!quickGraph) return;
+        quickGraph = false;
+        armLogPending = routeArmed() && settings.heldFrames < 2;
+        if (routeArmed()) routeStartArmed();
+        veyra::log::info("pushcore", std::format("held-frame route: no full graph follows: this quick graph is the graph from here, its route arms by its own evidence ({}; held drawings in {:.1f} % of the last {} frames; the source repair stays off until a rebuild)",
+            routeArmed() ? "armed from the next frame" : "not armed", 100.0 * routeGate.Ratio(), routeGate.Size()));
+    }
     // one frame's strict whole-frame result to the route's gate (both paths, source order); logs and starts / ends the route
     void routeFeed(bool compared, bool isHeld, uint64_t seq, int64_t pts) {
-        if (!routeGate.Push(compared, isHeld) || !haveSettings || settings.heldFrames >= 2) return;
+        const bool changed = routeGate.Push(compared, isHeld);
+        if (carryPending) {
+            // the full graph's first frame (the handover frame): where it starts, and the arm the handover made
+            carryPending = false;
+            veyra::log::info("pushcore", std::format("held-frame route: the full graph starts with the quick graph's evidence at source frame {} (pts {:.3f} s): {}",
+                seq, double(pts) / 1e7, carriedArmed ? "armed" : "not armed"));
+            if (carriedArmed && haveSettings && settings.heldFrames < 2) routeLogArmed(seq, pts, " (from the handover: the quick graph's evidence)");
+        }
+        if (armLogPending) { armLogPending = false; routeLogArmed(seq, pts, " (the quick graph stays: no full graph)"); }
+        if (!changed || !haveSettings || settings.heldFrames >= 2) return;
+        if (quickGraph) {
+            // the quick graph never arms (HeldFrames.h RouteArmed): what its gate found, for the log and the handover
+            veyra::log::info("pushcore", std::format("held-frame route (quick graph): held drawings {} at source frame {} (pts {:.3f} s): {:.1f} % of the last {} frames; {}",
+                routeGate.Armed() ? "found" : "gone", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
+                routeGate.Armed() ? "not armed on the quick graph (the full graph arms from the handover)" : "the full graph starts not armed"));
+            return;
+        }
         if (routeGate.Armed()) {
-            // the queue starts with the next source frame: a fresh planner history, no re-timer state from before (when
-            // it arms again while a disarm still drains the queue, the frames in it simply take the route again)
-            if (!queuedFrames()) { retimer.Reset(); readyGraph.clear(); clearRegions(); }
-            routeProofLogged = false;
-            const int look = spanVfgOk && cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
-            veyra::log::info("pushcore", std::format("held-frame route armed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; re-timing queue{}{} on, "
-                "the source runs up to {} frames further ahead from here (latency only, timestamps unchanged)", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
-                spanVfgOk ? ", source repair" : "", holdOn ? ", hold compose" : "", look + 1));
+            routeStartArmed();
+            routeLogArmed(seq, pts, "");
         } else {
             veyra::log::info("pushcore", std::format("held-frame route disarmed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; the queued frames go to the graph as they are, "
                 "then every frame as with Animation Off", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size()));
@@ -2798,6 +2848,16 @@ struct PushCore {
     }
     void routeLogClose() {
         if (!haveSettings || settings.heldFrames == 0 || !heldEligible) return;
+        if (quickGraph) {
+            // round 8: the quick graph's own summary (never armed here; what its gate found), apart from the graphs' lines
+            veyra::log::info("pushcore", std::format("held-frame route ({}, quick graph): never armed here; held drawings found {} time(s), gone {} time(s), found for {} of {} tested frames; held drawings now {:.1f} % of the last {} frames, at most {:.1f} %",
+                settings.heldFrames >= 2 ? "Animation On" : "Animation Auto", routeGate.Arms(), routeGate.Disarms(), routeGate.ArmedFrames(), routeGate.Frames(),
+                100.0 * routeGate.Ratio(), routeGate.Size(), 100.0 * routeGate.MaxRatio())
+                + (transientsWanted() ? std::format("; {} pairs through the flash test, {} held whole ({} flash, {} inserted frame); presentation deadline reached {} time(s)",
+                                                    tPairs, tHeldPairs, tFlashPairs, tInsertPairs, deadlineFlushes)
+                                      : std::format("; presentation deadline reached {} time(s)", deadlineFlushes)));
+            return;
+        }
         veyra::log::info("pushcore", std::format("held-frame route ({}): {}; armed {} time(s), disarmed {} time(s), armed for {} of {} tested frames; held drawings now {:.1f} % of the last {} frames, at most {:.1f} %",
             settings.heldFrames >= 2 ? "Animation On: always armed" : "Animation Auto", routeArmed() ? "armed" : "not armed",
             routeGate.Arms(), routeGate.Disarms(), routeGate.ArmedFrames(), routeGate.Frames(), 100.0 * routeGate.Ratio(), routeGate.Size(), 100.0 * routeGate.MaxRatio())
@@ -3432,6 +3492,9 @@ struct PushCore {
     void initRepair() {
         spanVfgOk = false;
         if (!haveSettings || settings.heldFrames == 0 || !fg || multiplier < 2 || !heldEligible) return;
+        // round 8: the quick-start graph never arms the route (HeldFrames.h RouteArmed), so it never repairs: no span stream
+        // (a second VFG effect at the source size, at 4K behind the driver's VSR) in its open, its build or its memory
+        if (quickGraph) { veyra::log::info("pushcore", "source repair off on the quick-start graph (the held-frame route never arms here; the full graph has it)"); return; }
         bool useVfg = tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE;   // tryFg: what this graph runs (runFg is set after the build)
         // PUSHMPC_SPAN_STREAM=fsr | frc (tests: a midpoint stream on any GPU) or flow (PushFlow where VFG would run)
         const char* force = std::getenv("PUSHMPC_SPAN_STREAM");
@@ -4743,7 +4806,7 @@ constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's
 #else
 constexpr uint32_t kHudLockFeature = 0;
 #endif
-uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | pushmpc::selftest::features(); }
+uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | PUSHCORE_FEATURE_QUICK_GRAPH | pushmpc::selftest::features(); }
 
 PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* stream, ID3D11Device* device,
                         char* errorBuffer, uint32_t errorBufferSize) {
@@ -4777,10 +4840,12 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         core->runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();
         core->cfgSr = config->sr; core->cfgFg = config->fg; core->cfgMultiplier = config->multiplier; core->cfgVfgQuality = config->vfgQuality;
         core->flags = config->flags;
+        core->quickGraph = (config->flags & PUSHCORE_FLAG_QUICK_GRAPH) != 0;   // round 8: the route waits for the full graph
         if (config->settings) {
             if (!copySettings(config->settings, core->settings)) { report("settings version mismatch"); delete core; return nullptr; }
             core->haveSettings = true;
         }
+        if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         {
             // AMD NR on RX 9000 (lmxxf) runs PushFPS's HIP self-test in a child process first (issue 88); PushFPS uses its
             // own exe for it, pushcore the small pushcore_hip_preflight.exe beside this DLL
@@ -4843,6 +4908,16 @@ int pushcore_reload(PushCore* core) { PUSHCORE_GUARD(core, core->reload()); }
 int pushcore_applySettings(PushCore* core) { PUSHCORE_GUARD(core, core->applySettingsLive()); }
 int pushcore_flush(PushCore* core) { PUSHCORE_GUARD(core, core->flush()); }
 int pushcore_drain(PushCore* core, uint32_t on) { PUSHCORE_GUARD(core, core->drain(on != 0)); }
+// round 8 (PUSHCORE_FEATURE_QUICK_GRAPH): the full graph takes the quick graph's route gate, or the quick graph stays
+int pushcore_routeHandover(PushCore* quick, PushCore* full) {
+    if (!quick || quick == full) return PUSHCORE_ERROR;
+    try {
+        if (full) full->routeCarryFrom(*quick);
+        else quick->quickStays();
+        return PUSHCORE_OK;
+    } catch (const std::exception& e) { return (full ? full : quick)->fail(std::string("exception: ") + e.what()); }
+    catch (...) { return (full ? full : quick)->fail("unknown exception"); }
+}
 int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (!core) return PUSHCORE_ERROR;
     if (settings && !copySettings(settings, core->settings)) return core->fail("settings version mismatch");

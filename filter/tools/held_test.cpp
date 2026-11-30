@@ -947,6 +947,86 @@ static void TestRouteGate()
     }
 }
 
+// Round 8 (the user's decision "Wait for the full setup."): the quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH) never arms
+// the route but its gate measures; the full graph takes that gate at the handover (pushcore_routeHandover ->
+// RouteGate::CarryFrom) and re-times from its first frame when the evidence says so; a seek keeps the gate as before.
+static void TestQuickGraph()
+{
+    auto pattern = [](size_t n, std::vector<int> unit) { std::vector<int> v; while (v.size() < n) v.push_back(unit[v.size() % unit.size()]); return v; };
+    auto feed = [](RouteGate& g, const std::vector<int>& seq) { for (int x : seq) g.Push(x != 2, x == 1); };   // 0 distinct, 1 held, 2 not compared
+    // the arming rule: never on the quick graph, Animation On included; elsewhere as before (an old host never sets the flag)
+    Check(!RouteArmed(true, 1, true, true) && !RouteArmed(true, 2, false, true) && !RouteArmed(true, 2, true, true), "quick graph: the route never arms (Auto with the gate open, Animation On)");
+    Check(RouteArmed(true, 1, true, false) && !RouteArmed(true, 1, false, false) && RouteArmed(true, 2, false, false) && !RouteArmed(false, 2, true, false),
+          "not the quick graph (an old host, the full graph, a quick graph that stays): Auto by the gate, On always, no settings never (as before)");
+    {
+        // the quick graph measures: on twos its gate opens at the 48-frame minimum while the route stays off
+        RouteGate q; size_t openAt = 0; bool everArmed = false;
+        const auto tw = pattern(144, { 0, 1 });
+        for (size_t i = 0; i < tw.size(); ++i) { if (q.Push(true, tw[i] == 1) && q.Armed() && !openAt) openAt = i; everArmed |= RouteArmed(true, 1, q.Armed(), true); }
+        Check(q.Armed() && openAt >= 47 && openAt <= 48 && !everArmed, "quick graph on twos: the gate opens at frame " + std::to_string(openAt) + " (the 48-frame minimum), the route never armed");
+        // the handover: the full graph takes the gate; its first frame (a discontinuity) keeps it armed: re-timing from frame 0
+        RouteGate f; f.CarryFrom(q);
+        Check(f.Armed() && RouteArmed(true, 1, f.Armed(), false) && f.Arms() == 1 && f.Frames() == 0 && f.Size() == q.Size(),
+              "handover: the full graph comes in armed (" + std::to_string(f.Size()) + " frames of evidence, " + std::to_string(int(100.0 * f.Ratio())) + " %), one arm counted, its own frame count from 0");
+        const bool changed = f.Push(false, false);
+        feed(f, pattern(96, { 0, 1 }));
+        Check(!changed && f.Armed() && f.Disarms() == 0, "handover: the full graph's first frame (a discontinuity) and the twos after it keep it armed (no disarm)");
+        // without the carry (an old core or an old host): a fresh full graph needs its own 48 frames again
+        RouteGate fresh; size_t fa = 0; const auto tw2 = pattern(96, { 0, 1 });
+        fresh.Push(false, false);
+        for (size_t i = 0; i < tw2.size(); ++i) if (fresh.Push(true, tw2[i] == 1) && fresh.Armed() && !fa) fa = i + 1;
+        Check(fa >= 47, "without the carry the full graph arms only after its own 48 frames (frame " + std::to_string(fa) + "): the ~2 s the carry saves");
+    }
+    {
+        // live action on the quick graph: nothing to carry; the full graph goes on not armed
+        RouteGate q; std::vector<int> live(150, 0); for (size_t i = 0; i < live.size(); i += 60) live[i] = 1;
+        feed(q, live);
+        RouteGate f; f.CarryFrom(q); f.Push(false, false); feed(f, std::vector<int>(480, 0));
+        Check(!q.Armed() && !f.Armed() && f.Arms() == 0 && q.Arms() == 0, "live action: the quick graph's gate stays closed, the carried gate does not arm the full graph");
+    }
+    {
+        // too little drawn before the handover (30 frames on twos, under the minimum): not armed at the handover, but the
+        // carried frames count: the full graph arms after 18 more, not 48
+        RouteGate q; feed(q, pattern(30, { 0, 1 }));
+        RouteGate f; f.CarryFrom(q); f.Push(false, false);
+        size_t at = 0; const auto tw = pattern(96, { 0, 1 });
+        for (size_t i = 0; i < tw.size(); ++i) if (f.Push(true, tw[i] == 1) && f.Armed() && !at) at = i + 1;
+        Check(!q.Armed() && at > 0 && at <= 20, "30 drawn frames before the handover: not armed then, armed " + std::to_string(at) + " frames into the full graph (the window carried)");
+    }
+    {
+        // the hysteresis state is carried, not only the window: twos then live action leaves 8.3 % (between the 6 % close
+        // and the 10 % open): the quick graph's gate is still open, so is the full graph's; a gate that took only the
+        // window (open state lost) would stay closed there
+        RouteGate q; feed(q, pattern(60, { 0, 1 })); feed(q, std::vector<int>(200, 0));
+        RouteGate f; f.CarryFrom(q); const bool ch = f.Push(false, false);
+        Check(q.Armed() && q.Ratio() > CadenceEvidence::kClose && q.Ratio() < CadenceEvidence::kOpen && f.Armed() && !ch,
+              "hysteresis carried: " + std::to_string(100.0 * q.Ratio()).substr(0, 4) + " % (between close and open), the quick graph's gate open, the full graph armed at its first frame");
+        // ... and the live tail then disarms the full graph by the gate's own rule
+        feed(f, std::vector<int>(240, 0));
+        Check(!f.Armed() && f.Disarms() == 1, "hysteresis carried: the live tail disarms the full graph once (the 6 % rule)");
+    }
+    {
+        // a seek after the handover: as the gate always does, the window stays and only the open run breaks (a held frame
+        // just before it is no evidence); a new instance (a new file opened afresh) starts empty
+        RouteGate q; feed(q, pattern(100, { 0, 1 }));
+        q.Push(true, true);                         // the pattern ends held: an open run of two held frames at the handover
+        RouteGate f; f.CarryFrom(q);
+        const size_t before = f.Size(); const double rb = f.Ratio();
+        f.Push(false, false);                       // the handover frame / a seek: the run is flushed as no evidence
+        Check(f.Size() == before + 3 && f.Ratio() < rb && f.Armed(), "a discontinuity after the carry: the open run (2 held frames) and the frame count as no evidence, the window stays (" + std::to_string(f.Size()) + " frames), still armed");
+        RouteGate n;
+        Check(n.Size() == 0 && !n.Armed() && n.Arms() == 0, "a new instance starts with an empty gate (nothing carries without pushcore_routeHandover)");
+    }
+    {
+        // the quick graph that stays (no full graph): the role ends, the same gate now arms its own route
+        RouteGate q; feed(q, pattern(100, { 0, 1 }));
+        bool quick = true;
+        const bool before = RouteArmed(true, 1, q.Armed(), quick);
+        quick = false;   // pushcore_routeHandover(quick, NULL)
+        Check(!before && RouteArmed(true, 1, q.Armed(), quick), "the quick graph stays: not armed while it was the quick graph, armed by its own evidence once it is the graph");
+    }
+}
+
 // The planner hand-off (HeldFrames.h PlanReady). The rule before it: a frame whose plan the cascade had taken (it was a
 // future end of the frame before it: on live action every frame is) waited for a plan that never came, so the queue
 // stopped until the 250 ms idle flush, then went on at 100 ms a frame. A replay of the queue, the planner one frame
@@ -1390,6 +1470,7 @@ int main()
     TestRepairDefer();
     TestRules();
     TestRouteGate();
+    TestQuickGraph();
     TestPlanReady();
     TestLiveTransients();
     TestGpu();

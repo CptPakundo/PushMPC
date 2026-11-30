@@ -622,6 +622,23 @@ static void TestD3D11Quick(const pmeng_api* api)
     }
     _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
     _putenv_s("PUSHMPC_TEST_QUICK_ANY_GPU", "");
+    // round 8: the route's handover as the stub saw it (pushcore_stub_quick: quick graphs opened with
+    // PUSHCORE_FLAG_QUICK_GRAPH, gate handovers before the full graph's first frame, refused calls). With
+    // PUSHCORE_STUB_QUICK_GRAPH=1 when the engine loaded the core (a round 8 core): every quick graph flagged, one handover
+    // of the gate per handover; without it (an older core, the default here): no flag, no call.
+    using QuickFn = void (*)(uint32_t*);
+    if (auto qfn = reinterpret_cast<QuickFn>(GetProcAddress(GetModuleHandleW(L"pushcore.dll"), "pushcore_stub_quick"))) {
+        uint32_t c[4] = {};
+        qfn(c);
+        const char* qg = std::getenv("PUSHCORE_STUB_QUICK_GRAPH");
+        const bool newCore = qg && *qg == '1';
+        const int hands = haveLog ? Count(ReadFile(logPath), "quick start: handover at") - hand0 : -1;
+        const int gates = haveLog ? Count(ReadFile(logPath), "route's gate goes from the quick graph to the full graph") : -1;
+        CHECK(c[3] == 0, "quick: %u route handovers refused by the core (out of order or an unflagged quick graph)", c[3]);
+        if (newCore) CHECK(c[0] >= 3 && c[1] >= 2 && (!haveLog || (int(c[1]) == hands && gates >= hands)), "quick: route handover with a round 8 core: %u flagged, %u carried, %d handovers", c[0], c[1], hands);
+        else CHECK(c[0] == 0 && c[1] == 0 && c[2] == 0 && (!haveLog || gates == 0), "quick: an older core got %u flagged opens, %u handovers", c[0], c[1]);
+        std::printf("quick: the route's handover (%s core): %u flagged quick graphs, %u carried, %u stayed, %u refused\n", newCore ? "a round 8" : "an older", c[0], c[1], c[2], c[3]);
+    } else CHECK(false, "quick: the stub has no pushcore_stub_quick");
 }
 #endif
 

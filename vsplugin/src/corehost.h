@@ -121,6 +121,9 @@ private:
     const PushCoreApi* m_api = nullptr;
     PushCoreCapabilitiesFn m_caps = nullptr;
     uint32_t m_features = 0;
+    // pushcore_routeHandover (PUSHCORE_FEATURE_QUICK_GRAPH, round 8): the quick graph opens with PUSHCORE_FLAG_QUICK_GRAPH
+    // (the held-frame route never arms there), the full graph takes its gate at the handover; none in older cores
+    PushCoreRouteHandoverFn m_routeHandover = nullptr;
     HostPaths m_paths;
     ComPtr<ID3D11Device> m_dev;
     ComPtr<ID3D11DeviceContext> m_ctx;

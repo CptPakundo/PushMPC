@@ -54,6 +54,7 @@ bool CoreHost::Load(const HostPaths& paths, std::string& err)
     m_dll = h; m_api = api;
     if (auto feat = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features"))) m_features = feat();
     m_caps = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
+    if (m_features & PUSHCORE_FEATURE_QUICK_GRAPH) m_routeHandover = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(h, "pushcore_routeHandover"));
     Log(std::format("loaded {} (ABI {}, features 0x{:X}), runtime {}", Narrow(dll), api->abiVersionFn(), m_features, Narrow(paths.runtimeDir)));
     return true;
 }
@@ -235,12 +236,18 @@ void CoreHost::Handover(ID3D11Texture2D* tex, uint32_t slice, int64_t pts)
         if (!m_quick || m_old || !m_nextDone) return;
         next = m_next; m_next = nullptr; m_quick = false; nextErr = m_nextErr;
     }
-    if (!next) { Log("quick start: the full graph did not open (" + nextErr + "): the quick graph stays"); return; }
+    // round 8: the quick graph that stays is the graph from here (its route arms by its own evidence)
+    auto stays = [&] { if (m_routeHandover) m_routeHandover(m_core, nullptr); };
+    if (!next) { stays(); Log("quick start: the full graph did not open (" + nextErr + "): the quick graph stays"); return; }
+    // round 8: the full graph takes the quick graph's route gate before its first frame (re-timing from that frame when
+    // the evidence already says so; the quick graph never armed the route)
+    const int hr = m_routeHandover ? m_routeHandover(m_core, next) : PUSHCORE_ERROR;
     PushCoreSubmitTiming t = {};
     t.structSize = PUSHCORE_SUBMIT_TIMING_SIZE_V2;
     t.streamNow100ns = INT64_MIN;
     const int r = m_api->submit2(next, tex, slice, pts, PUSHCORE_SUBMIT_DISCONTINUITY, &t);
-    if (r != PUSHCORE_OK) { Log(std::format("quick start: the full graph refused its first frame ({} {}): the quick graph stays", r, m_api->lastError(next))); CloseAsync(next, "the full graph"); return; }
+    if (r != PUSHCORE_OK) { Log(std::format("quick start: the full graph refused its first frame ({} {}): the quick graph stays", r, m_api->lastError(next))); CloseAsync(next, "the full graph"); stays(); return; }
+    if (m_routeHandover) Log(hr == PUSHCORE_OK ? std::string("quick start: the held-frame route's gate goes from the quick graph to the full graph") : std::format("quick start: pushcore_routeHandover -> {}: the full graph measures afresh", hr));
     const PushCoreOutputInfo before = m_out;
     m_old = m_core; m_core = next;
     m_handoverPts = pts; m_discardUpTo = pts;
@@ -291,7 +298,8 @@ uint64_t CoreHost::Acquire(const CoreKey& key, const PushCoreStreamInfo& si, con
             wchar_t qv[8] = {};
             const bool quickVsr = (m_features & PUSHCORE_FEATURE_QUICK_VSR) && !(GetEnvironmentVariableW(L"PUSHMPC_FILTER_QuickVsr", qv, 8) && qv[0] == L'0');
             pc.settings = &qs;
-            pc.flags = PUSHCORE_FLAG_NO_WARM_CACHE | (quickVsr ? PUSHCORE_FLAG_QUICK_VSR : 0u);
+            // round 8 ("Wait for the full setup."): the held-frame route waits for the full graph (Handover)
+            pc.flags = PUSHCORE_FLAG_NO_WARM_CACHE | (quickVsr ? PUSHCORE_FLAG_QUICK_VSR : 0u) | (m_routeHandover ? PUSHCORE_FLAG_QUICK_GRAPH : 0u);
             m_core = SehOpen(m_api, &pc, &si, m_dev.Get(), eb, sizeof(eb));
             pc.settings = &ps; pc.flags = 0;
             if (m_core) {

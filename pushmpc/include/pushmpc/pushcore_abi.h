@@ -76,6 +76,12 @@ typedef struct PushCore PushCore; /* opaque */
                                          the source is scaled to the SR target size by it in the ingress and the graph's own
                                          SR stage is off; otherwise the given settings run unchanged (e.g. NVIDIA Image
                                          Scaling). PushCoreStats.quickVsr / OutputInfo.description say which. */
+#define PUSHCORE_FLAG_QUICK_GRAPH (1u << 29) /* PUSHCORE_FEATURE_QUICK_GRAPH (set only when the core reports it; older cores
+                                         ignore it): this instance is the quick-start graph. The held-frame (animation) route
+                                         never arms on it (no re-timing queue look-ahead, no source repair, no hold compose
+                                         of held drawings; Animation On included): its gate only measures, and the full
+                                         graph takes that evidence at the handover (pushcore_routeHandover). The live flash /
+                                         impact hold runs as on every graph. */
 
 /* Egress modes (PushCoreOutputInfo.egressMode) */
 #define PUSHCORE_EGRESS_DIRECT 0u /* graph output pool shared and opened in D3D11 (design option A) */
@@ -468,6 +474,7 @@ typedef struct PushCoreSubmitTiming {
                                                     whether it is usable on this card */
 #define PUSHCORE_FEATURE_HUD_LOCK (1u << 27) /* PushCoreSettings.hudLock (0 / 1 / 2 Auto), PushCoreStats.hudLock* */
 #define PUSHCORE_FEATURE_DRAIN (1u << 28)    /* pushcore_drain: a reload that drops nothing (the queued frames and outputs out first) */
+#define PUSHCORE_FEATURE_QUICK_GRAPH (1u << 29) /* PUSHCORE_FLAG_QUICK_GRAPH and pushcore_routeHandover (the route waits for the full graph) */
 #define PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO 512u /* PushCoreSettings.subtitleHold = 2: held only while burned-in text is found */
 #define PUSHCORE_FEATURE_XEFG (1u << 20)    /* fgBackend = PUSHCORE_FG_XEFG, PUSHCORE_CAP_XEFG, PUSHCORE_SELFTEST_XEFG */
 #define PUSHCORE_FEATURE_VPL_FI (1u << 21)  /* fgBackend = PUSHCORE_FG_VPL, PUSHCORE_CAP_VPL_FI, PUSHCORE_SELFTEST_VPL_FI */
@@ -625,6 +632,17 @@ PUSHCORE_API int pushcore_flush(PushCore* core);
    without a reload (source frames are taken again); PUSHCORE_OK. */
 PUSHCORE_API int pushcore_drain(PushCore* core, uint32_t on);
 typedef int (*PushCoreDrainFn)(PushCore* core, uint32_t on);
+/* PUSHCORE_FEATURE_QUICK_GRAPH (an additive export: GetProcAddress "pushcore_routeHandover"; not in PushCoreApi). The
+   held-frame route at the quick-start handover. quick = the instance opened with PUSHCORE_FLAG_QUICK_GRAPH; both
+   instances must come from this DLL, and the caller serialises the call with every other call on both (as always).
+   full non-NULL, before full's first submit: full takes quick's route gate (Animation Auto's evidence of held drawings:
+   its window, its open run, its open / closed state), so the full graph re-times from its first frame when the evidence
+   already says so, instead of measuring again (48 frames at least). From there it is full's own gate: a flush keeps it,
+   as the gate always has (only its open run breaks); a new instance starts empty. full NULL: no full graph comes (it did not open, or it
+   refused its first frame): quick stops being the quick graph, and its route arms by its own evidence from here (the
+   source repair stays off on it until a rebuild). PUSHCORE_OK; PUSHCORE_ERROR for a NULL quick or quick == full. */
+PUSHCORE_API int pushcore_routeHandover(PushCore* quick, PushCore* full);
+typedef int (*PushCoreRouteHandoverFn)(PushCore* quick, PushCore* full);
 PUSHCORE_API int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info);
 PUSHCORE_API int pushcore_stats(PushCore* core, PushCoreStats* stats);
 /* Drains collected GPU timestamp samples (oldest first). */

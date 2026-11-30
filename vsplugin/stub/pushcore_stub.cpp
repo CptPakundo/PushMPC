@@ -42,9 +42,14 @@ void StubLog(const char* fmt, ...)
     fputs("\r\n", f); fclose(f);
 }
 std::atomic<uint32_t> g_opens{0};
+// PUSHCORE_FEATURE_QUICK_GRAPH (round 8): opens with PUSHCORE_FLAG_QUICK_GRAPH, handovers into a full graph before its
+// first submit, quick graphs that stay, and calls out of order (an unflagged quick graph, a full graph that already took
+// a frame, quick == full); read by the hosts' tests through pushcore_stub_quick
+std::atomic<uint32_t> g_quickOpens{0}, g_carries{0}, g_stays{0}, g_badHandovers{0};
 } // namespace
 
 struct PushCore {
+    bool quickFlag = false;
     ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; ComPtr<ID3D11DeviceContext4> ctx4;
     ComPtr<ID3D11Fence> fence; uint64_t fenceValue = 0;
     PushCoreStreamInfo si{}; PushCoreSettings ps{}; PushCoreOutputInfo oi{}; PushCoreStats st{};
@@ -154,7 +159,8 @@ PUSHCORE_API uint32_t pushcore_abiVersion(void) { return PUSHCORE_ABI_VERSION; }
 PUSHCORE_API uint32_t pushcore_features(void)
 {
     return PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | (EnvInt("PUSHCORE_STUB_FAST_START", 0) ? PUSHCORE_FEATURE_FAST_START : 0u) |
-           (EnvInt("PUSHCORE_STUB_SR", 0) ? (PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD) : 0u);
+           (EnvInt("PUSHCORE_STUB_SR", 0) ? (PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD) : 0u) |
+           (EnvInt("PUSHCORE_STUB_QUICK_GRAPH", 0) ? PUSHCORE_FEATURE_QUICK_GRAPH : 0u);
 }
 PUSHCORE_API int pushcore_capabilities(uint64_t, const wchar_t*, PushCoreCaps* out)
 {
@@ -173,7 +179,10 @@ PUSHCORE_API PushCore* pushcore_open(const PushCoreConfig* cfg, const PushCoreSt
     if (!cfg || cfg->abiVersion != PUSHCORE_ABI_VERSION || !si || !dev) { if (eb && ebn) strcpy_s(eb, ebn, "stub: bad arguments"); return nullptr; }
     if (const int ms = EnvInt("PUSHCORE_STUB_OPEN_MS", 0)) Sleep(DWORD(ms));
     if (cfg->flags & PUSHCORE_FLAG_WARMUP_GPU_ONLY) if (const int ms = EnvInt("PUSHCORE_STUB_FULL_OPEN_MS", 0)) Sleep(DWORD(ms));
+    if ((cfg->flags & PUSHCORE_FLAG_WARMUP_GPU_ONLY) && EnvInt("PUSHCORE_STUB_FULL_FAIL", 0)) { if (eb && ebn) strcpy_s(eb, ebn, "stub: the full graph fails (PUSHCORE_STUB_FULL_FAIL)"); return nullptr; }
     auto* c = new PushCore();
+    c->quickFlag = (cfg->flags & PUSHCORE_FLAG_QUICK_GRAPH) != 0;
+    if (c->quickFlag) ++g_quickOpens;
     c->dev = dev; dev->GetImmediateContext(&c->ctx); c->ctx.As(&c->ctx4);
     c->si = *si;
     if (cfg->settings) memcpy(&c->ps, cfg->settings, std::min<size_t>(sizeof(c->ps), cfg->settings->structSize));
@@ -290,4 +299,16 @@ PUSHCORE_API const PushCoreApi* pushcore_getApi(uint32_t abi)
     return &api;
 }
 PUSHCORE_API uint32_t pushcore_stub_opens(void) { return g_opens; }
+// round 8: the route's handover (pushcore_abi.h pushcore_routeHandover); the stub checks the hosts' order of calls
+PUSHCORE_API int pushcore_routeHandover(PushCore* quick, PushCore* full)
+{
+    if (!quick || quick == full || !quick->quickFlag || (full && (full->sourceIndex != 0 || full->quickFlag))) {
+        ++g_badHandovers; StubLog("routeHandover REFUSED"); return PUSHCORE_ERROR;
+    }
+    if (full) { ++g_carries; StubLog("routeHandover carry"); }
+    else { ++g_stays; quick->quickFlag = false; StubLog("routeHandover stays"); }
+    return PUSHCORE_OK;
+}
+// tests: out[0] opens with PUSHCORE_FLAG_QUICK_GRAPH, [1] handovers into a full graph, [2] quick graphs that stay, [3] refused
+PUSHCORE_API void pushcore_stub_quick(uint32_t out[4]) { out[0] = g_quickOpens; out[1] = g_carries; out[2] = g_stays; out[3] = g_badHandovers; }
 }

@@ -659,6 +659,10 @@ using PushCoreDebugPhaseFn = int (*)(PushCore*, char*, uint32_t);   // pushcore_
 static PushCoreDebugPhaseFn g_phaseFn = nullptr;
 static PushCorePrewarm2Fn g_prewarm2Fn = nullptr;   // pushcore_prewarm2 (with the NGX core)
 static PushCoreDrainFn g_drainFn = nullptr;         // pushcore_drain (PUSHCORE_FEATURE_DRAIN: a reload that drops nothing; absent in older cores)
+// pushcore_routeHandover (PUSHCORE_FEATURE_QUICK_GRAPH, round 8: the held-frame route never arms on the quick graph; the
+// full graph takes its gate at the handover). Absent in older cores: the quick graph opens without PUSHCORE_FLAG_QUICK_GRAPH
+// and arms by its own evidence, as before
+static PushCoreRouteHandoverFn g_routeHandoverFn = nullptr;
 static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
 {
     std::lock_guard<std::mutex> lk(g_libLock);
@@ -685,6 +689,7 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     g_prewarm2Fn = reinterpret_cast<PushCorePrewarm2Fn>(GetProcAddress(h, "pushcore_prewarm2"));
     g_phaseFn = reinterpret_cast<PushCoreDebugPhaseFn>(GetProcAddress(h, "pushcore_debugPhase"));
     if (g_coreFeatures & PUSHCORE_FEATURE_DRAIN) g_drainFn = reinterpret_cast<PushCoreDrainFn>(GetProcAddress(h, "pushcore_drain"));
+    if (g_coreFeatures & PUSHCORE_FEATURE_QUICK_GRAPH) g_routeHandoverFn = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(h, "pushcore_routeHandover"));
     Log(std::format("loaded {} (ABI {}, core {}, PushFPS {}), runtime root {}", Narrow(rt.corePath), api->abiVersionFn(), Narrow(rt.coreVersion), Narrow(rt.pushfpsVersion), Narrow(rt.root)));
     return api;
 }
@@ -3805,7 +3810,10 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
             if (c->quick) {
                 // Route B: the driver's RTX VSR through the D3D11 video processor where it answers (pushcore checks it)
                 const uint32_t qf = c->cfg.quickVsr && (g_coreFeatures & PUSHCORE_FEATURE_QUICK_VSR) ? PUSHCORE_FLAG_QUICK_VSR : 0u;
-                core = openOne(&c->psQuick, PUSHCORE_FLAG_NO_WARM_CACHE | qf, openErr);
+                // round 8 ("Wait for the full setup."): the held-frame route never arms on the quick graph, its gate only
+                // measures (TryHandover hands that to the full graph); a core without it arms there, as before
+                const uint32_t qg = g_routeHandoverFn ? PUSHCORE_FLAG_QUICK_GRAPH : 0u;
+                core = openOne(&c->psQuick, PUSHCORE_FLAG_NO_WARM_CACHE | qf | qg, openErr);
                 if (core && qf && api->stats) {
                     PushCoreStats qs = {}; qs.structSize = sizeof(qs);
                     if (api->stats(core, &qs) == PUSHCORE_OK) Log(std::string("quick start: the quick graph upscales with ") + (qs.quickVsr ? "the driver's RTX VSR (D3D11 video processor)" : "NVIDIA Image Scaling (the driver's RTX VSR did not answer; see quick-vsr in the engine log)"));
@@ -3924,15 +3932,22 @@ void CPushMpcFilter::TryHandover(REFERENCE_TIME pts, const PushCoreSubmitTiming&
         next = m_job->next; err = m_job->nextErr; ms = m_job->nextMs;
         m_job->next = nullptr;
     }
-    if (!next) { m_quickPhase = false; Log("quick start: the full graph did not open (" + err + "): the quick graph stays"); return; }
+    // round 8: the quick graph that stays is the graph from here (its route arms by its own evidence)
+    auto stays = [&] { if (g_routeHandoverFn) g_routeHandoverFn(m_core, nullptr); };
+    if (!next) { m_quickPhase = false; stays(); Log("quick start: the full graph did not open (" + err + "): the quick graph stays"); return; }
+    // round 8: the full graph takes the quick graph's route gate before its first frame, so it re-times from that frame
+    // when the evidence already says so (the quick graph itself never armed the route)
+    const int hr = g_routeHandoverFn ? g_routeHandoverFn(m_core, next) : PUSHCORE_ERROR;
     PushCoreSubmitTiming tt = t;
     const int r = m_api->submit2(next, m_upload.Get(), 0, pts, PUSHCORE_SUBMIT_DISCONTINUITY, &tt);
     if (r != PUSHCORE_OK) {
         Log(std::format("quick start: the full graph refused its first frame ({} {}): the quick graph stays", r, m_api->lastError(next)));
         CloseAsync(m_api, next, "the full graph");
         m_quickPhase = false;
+        stays();
         return;
     }
+    if (g_routeHandoverFn) Log(hr == PUSHCORE_OK ? "quick start: the held-frame route's gate goes from the quick graph to the full graph (see the engine log)" : std::format("quick start: pushcore_routeHandover -> {}: the full graph measures afresh", hr));
     m_oldCore = m_core; m_core = next;
     m_handoverPts = pts; m_discardUpTo = pts;
     const PushCoreOutputInfo before = m_oi;

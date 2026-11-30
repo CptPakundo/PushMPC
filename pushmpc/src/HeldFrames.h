@@ -1012,6 +1012,18 @@ public:
     uint64_t ArmedFrames() const { return m_armedFrames; }
     uint32_t Arms() const { return m_arms; }
     uint32_t Disarms() const { return m_disarms; }
+    // Round 8 (the user's decision "Wait for the full setup."): the full graph takes the quick graph's gate at the handover
+    // (pushcore_routeHandover). The evidence (the window, the open run, a still in progress, the open / closed hysteresis
+    // state) is the quick graph's; the per-instance counts start again, with one arm counted when it comes in armed (the
+    // full graph's summary then says "armed 1 time(s)" for an arm at its first frame). The source frame at the handover
+    // goes to both graphs: the full graph's first one is a discontinuity, so it breaks the open run as a seek does (one
+    // frame of the window, the gate's rule for any discontinuity).
+    void CarryFrom(const RouteGate& q)
+    {
+        m_ev = q.m_ev; m_run = q.m_run; m_still = q.m_still; m_armed = q.m_armed;
+        m_frames = 0; m_armedFrames = 0; m_arms = m_armed ? 1u : 0u; m_disarms = 0;
+        m_maxRatio = m_ev.Size() >= 48 ? m_ev.Ratio() : 0.0;
+    }
 private:
     void push(bool e) { m_ev.Push(e); }
     void flush(bool evidence) { for (uint32_t i = 0; i < m_run; ++i) push(evidence); m_run = 0; }
@@ -1023,6 +1035,16 @@ private:
     uint32_t m_arms = 0, m_disarms = 0;
     double m_maxRatio = 0;
 };
+
+// Is the route armed on this instance? Animation On (heldFrames 2) always, Animation Auto (1) by the gate; never on the
+// quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH, round 8, the user's decision "Wait for the full setup."): arming there
+// grew the look-ahead 3 -> 7 on a graph already at its presentation deadline while the full graph was being built (run
+// 20261130-003008: F3's 62.5 ms gap at 4.671 s, F2's 91 ms at 4.33 s). Its gate keeps measuring (RouteGate::CarryFrom
+// hands the evidence to the full graph); the live flash / impact hold (transientsWanted) is not part of this rule.
+inline bool RouteArmed(bool haveSettings, uint32_t heldFrames, bool gateArmed, bool quickGraph)
+{
+    return haveSettings && !quickGraph && (heldFrames >= 2 || gateArmed);
+}
 
 // ---- the planner hand-off: may source frame seq go to the graph? ----
 // The submit thread's view of the planner (taken under its lock). The rule never waits: a frame waits in the queue only
