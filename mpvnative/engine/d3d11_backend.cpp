@@ -429,11 +429,7 @@ public:
             const bool change = std::memcmp(&ps, &m_ps, sizeof(ps)) != 0 && c.outW == m_choice.outW && c.outH == m_choice.outH
                                 && (!growOnly || [&] {
                                     pm::Choice r = m_choice, n = c; if (m_forceK) r.multiplier = n.multiplier = m_forceK;
-                                    if (!pm::RouteGrowthApplies(r, n)) return false;
-                                    // round 12c: only a step the grown term causes (Decide with the counted term, same costs, does not step)
-                                    pm::Source so = m_src; so.route = m_routeSeen.term;
-                                    pm::Choice o = pm::Decide(pmvs::WithToneMapBy(m_settings, true), so, m_disp, m_costs, m_gpu); if (m_forceK) o.multiplier = m_forceK;
-                                    return !pm::RouteGrowthApplies(r, o);
+                                    return pm::RouteGrowthApplies(r, n);   // round 12d: any FG step-down Decide now asks for
                                 }());
             if (change) {
                 const uint64_t inside = uint64_t(m_pending.size()) + (m_submitted > m_map.Done() ? m_submitted - m_map.Done() : 0);

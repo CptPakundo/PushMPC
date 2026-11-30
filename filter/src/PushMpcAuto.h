@@ -148,7 +148,7 @@ struct RouteSeen {
     bool counted = false;
     uint32_t gen = 0;
     double ms = 0;   // the term that choice counted (RouteMeanMs; for the hosts' log lines)
-    RouteCost term;  // that term itself (round 12c: a growth step must come from the growth, RouteGrowthIsTheCause)
+    RouteCost term;  // that term itself
     Due Check(const RouteWatch& w) const
     {
         if (w.Counted() != counted) return Due::Switch;
