@@ -67,7 +67,7 @@ for _kv in str(_ud).split(","):
     if "=" in _kv:
         _k, _v = _kv.split("=", 1)
         _k, _v = _k.strip(), _v.strip()
-        if _k in ("display_hdr", "matrix", "transfer", "primaries", "range", "wait_ms", "display_w", "display_h", "display_fs", "deinterlaced", "file"):
+        if _k in ("display_hdr", "matrix", "transfer", "primaries", "range", "wait_ms", "display_w", "display_h", "display_fs", "deinterlaced"):
             _args[_k] = int(_v)
         elif _k in ("display_fps", "sharpness", "display_peak"):
             _args[_k] = float(_v)
@@ -79,8 +79,11 @@ for _kv in str(_ud).split(","):
 # mpv logs "Frame requested during init" for that one read, by design. The user-data's colour wins when it has one.
 _mpvver = str(_args.pop("mpvver", "") or "")
 # pushmpc.lua's file number (counted per file; this script reloads on every seek with the same one): the main Enhance
-# call takes it (a new number = a new file: a reused core's held-frame route measures this video from zero)
+# call takes it as text (a new number = a new file: a reused core's held-frame route measures this video from zero);
+# only a plugin that knows the argument gets it (an older pushmpc_vs.dll would refuse the call)
 _file = _args.pop("file", None)
+if _file is not None and "file:" not in str(getattr(core.pushmpc.Enhance, "signature", "")):
+    _file = None
 if "transfer" not in _args and hasattr(core.pushmpc, "MpvColour"):
     _mc = core.pushmpc.MpvColour(_raw, mpvver=_mpvver)
     if int(_mc["ok"]):
@@ -169,7 +172,7 @@ else:
         clip = core.pushmpc.Enhance(clip, backend="portable", **_args)
         _args["smoother"] = "off"
     if _file is not None:
-        _args["file"] = _file
+        _args["file"] = str(_file)
     clip = core.pushmpc.Enhance(clip, backend=_backend, **_args)
 # mpv's vf=vapoursynth takes planar YUV only ("Unsupported output format" for RGB): the plugin's full-chroma RGB output
 # (chroma auto/444) goes to YUV 4:4:4, so no chroma resolution is lost. mpv keeps the input's colour parameters for the

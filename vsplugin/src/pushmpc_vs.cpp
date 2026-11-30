@@ -443,7 +443,13 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     d->content.Init(cdKey, *vi, cdMemo.cls, cdMemo.cg);
     d->settings = s;
     d->waitMs = uint32_t(std::clamp<int64_t>(ArgInt(in, a, "wait_ms", 10000), 100, 120000));
-    d->file = ArgInt(in, a, "file", -1);
+    {   // round 8b: the player's file number as text (an older pushmpc.vpy passes user-data values through as strings)
+        int e = 0;
+        const char* fv = a->mapGetData(in, "file", 0, &e);
+        char* end = nullptr;
+        const long long n = !e && fv && *fv ? std::strtoll(fv, &end, 10) : -1;
+        d->file = (!e && fv && *fv && end && *end == '\0' && n >= 0) ? int64_t(n) : -1;
+    }
     CoreHost& h = CoreHost::Get();
     std::string err;
     std::lock_guard<std::mutex> lk(h.Lock());
@@ -782,7 +788,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "backend:data:opt;portable_quality:data:opt;portable_threads:data:opt;portable_device:data:opt;dedup:data:opt;motion:data:opt;sharpness:float:opt;"
         "display_w:int:opt;display_h:int:opt;display_fs:int:opt;apple_sr:data:opt;apple_fi:data:opt;cuda_device:int:opt;hdr_peak:data:opt;display_peak:float:opt;"
         "ml_runtime:data:opt;ml_models:data:opt;ml_backend:data:opt;ml_tier:data:opt;ml_flow_once:data:opt;ml_line_art:data:opt;anime_model:data:opt;animation:data:opt;playback:int:opt;"
-        "interlace_check:int:opt;deinterlaced:int:opt;file:int:opt;",
+        "interlace_check:int:opt;deinterlaced:int:opt;file:data:opt;",
         "clip:vnode;", EnhanceCreate, nullptr, plugin);
     vspapi->registerFunction("Interlace", "clip:vnode;", "clip:vnode;interlaced:int;telecine:int;why:data;", InterlaceCreate, nullptr, plugin);
     vspapi->registerFunction("MpvColour", "clip:vnode;mpvver:data:opt;", "ok:int;matrix:int;transfer:int;primaries:int;range:int;why:data;", MpvColourCreate, nullptr, plugin);

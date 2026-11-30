@@ -668,8 +668,8 @@ static void TestD3D11Quick(const pmeng_api* api)
     _putenv_s("PUSHMPC_TEST_QUICK_ANY_GPU", "");
     // round 8: the route's handover as the stub saw it (pushcore_stub_quick: quick graphs opened with
     // PUSHCORE_FLAG_QUICK_GRAPH, gate handovers before the full graph's first frame, refused calls). With
-    // PUSHCORE_STUB_QUICK_GRAPH=1 when the engine loaded the core (a round 8 core): every quick graph flagged, one handover
-    // of the gate per handover; without it (an older core, the default here): no flag, no call.
+    // PUSHCORE_STUB_QUICK_GRAPH=1 when the engine loaded the core (a round 8 core, main's default): every quick graph flagged, one handover
+    // of the gate per handover; with =0 (an older core): no flag, no call.
     using QuickFn = void (*)(uint32_t*);
     if (auto qfn = reinterpret_cast<QuickFn>(GetProcAddress(GetModuleHandleW(L"pushcore.dll"), "pushcore_stub_quick"))) {
         uint32_t c[4] = {};
@@ -864,6 +864,9 @@ int main()
         SetEnv("VK_ICD_FILENAMES", "pushmpc-engine-test-no-driver.json");
         std::printf("Vulkan drivers hidden (PUSHMPC_TEST_GPU=1 runs the GPU cases)\n");
     }
+    // round 8b: the stub pushcore reports the round 8 features (the quick graph's flag, the gate's handover, state and
+    // reset) unless the caller set PUSHCORE_STUB_QUICK_GRAPH (=0: an older core, as before round 8)
+    if (!std::getenv("PUSHCORE_STUB_QUICK_GRAPH")) SetEnv("PUSHCORE_STUB_QUICK_GRAPH", "1");
     const pmeng_api* api = pmeng_get_api(PMENG_ABI_VERSION);
     CHECK(api && api->abi_version == PMENG_ABI_VERSION, "pmeng_get_api");
     if (!api) return 1;
