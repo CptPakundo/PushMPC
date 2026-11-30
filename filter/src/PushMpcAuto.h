@@ -92,14 +92,21 @@ inline constexpr double kRouteShareWindowS = 3.0;
 //     armed route only) and has a measurement: one Counted event, the host decides again at once.
 //   - While it stays armed the term only goes up (a later read that measures more replaces it; one that measures less
 //     does not): the route only ever lowers the choice while it is armed, so no measurement wobble can switch back and
-//     forth. A higher term reaches Auto through its measured-cost path (its own pacing).
+//     forth. Each rise after Counted is one Grew event (and a new Generation()): the host decides again at once with the
+//     higher term and applies the result only when frame generation steps down (RouteGrowthApplies; round 12, mpcfix F2:
+//     counted at 2.1 ms, 10x stayed; the route measured 4.1 ms later and 10x delivered 159 of 216 fps). Whatever else a
+//     higher term would change (the upscaler level, the extras) waits for the host's regular, paced decide, so a creeping
+//     term cannot cause a series of reloads; as the term is a sticky maximum while armed, the step-downs are finite.
 //   - Gone when the core reports the route not armed (the gate's own disarm): one Gone event, the host decides again at
 //     once (frame generation may go back up). The gate's arm / disarm is the only hysteresis; no number of its own.
 //   - A read that is not of a running full graph (a reload or its warm-up, a quick graph, no route block: valid false)
 //     changes nothing, so a rebuild for the new multiplier never reads as a disarm.
+// The hosts act on what changed since their last settled choice (RouteSeen below), not on the events alone: a re-decide
+// can wait (mpv's drain before a reload, the filter's reload in flight), and mpv's watch outlives its filter instances.
+// The VapourSynth route (vsplugin) decides once per open: it has no runtime re-decide of the route's cost (known).
 class RouteWatch {
 public:
-    enum class Event { None, Counted, Gone };
+    enum class Event { None, Counted, Grew, Gone };
     Event Observe(bool valid, bool armed, const RouteCost& cost, double tS)
     {
         if (!valid) return Event::None;
@@ -107,20 +114,48 @@ public:
         if (!m_armed) { m_armed = true; m_since = tS; }
         const double ms = RouteMeanMs(cost);
         if (tS - m_since < kRouteShareWindowS || ms <= 0) return Event::None;
-        if (ms > RouteMeanMs(m_term)) m_term = cost;
-        if (m_counted) return Event::None;
-        m_counted = true;
+        const bool higher = ms > RouteMeanMs(m_term);
+        if (higher) m_term = cost;
+        if (m_counted) { if (!higher) return Event::None; ++m_gen; return Event::Grew; }
+        m_counted = true; ++m_gen;
         return Event::Counted;
     }
     RouteCost Term() const { return m_counted ? m_term : RouteCost{}; }   // Source.route
     bool Counted() const { return m_counted; }
     bool Armed() const { return m_armed; }
-    void Reset() { m_armed = m_counted = false; m_since = 0; m_term = {}; }
+    // changes whenever Term() does (Counted, each Grew, Gone, a Reset of a counted term) and never goes back, so a host's
+    // copy from before a Reset never matches by chance
+    uint32_t Generation() const { return m_gen; }
+    void Reset() { if (m_counted) ++m_gen; m_armed = m_counted = false; m_since = 0; m_term = {}; }
 private:
     bool m_armed = false, m_counted = false;
     double m_since = 0;
+    uint32_t m_gen = 0;
     RouteCost m_term;
 };
+// What a host's last settled choice counted of the route (one per decision owner: the filter's Auto loop, each mpv
+// filter instance). Switch = counted or gone since: decide again and apply what comes out (round 10). Grew = the counted
+// term rose since: decide again and apply only a step-down of frame generation (RouteGrowthApplies). Take() once the
+// host has settled (applied the choice, or kept the one running), and at open.
+struct RouteSeen {
+    enum class Due { None, Switch, Grew };
+    bool counted = false;
+    uint32_t gen = 0;
+    double ms = 0;   // the term that choice counted (RouteMeanMs; for the hosts' log lines)
+    Due Check(const RouteWatch& w) const
+    {
+        if (w.Counted() != counted) return Due::Switch;
+        return w.Counted() && w.Generation() != gen ? Due::Grew : Due::None;
+    }
+    void Take(const RouteWatch& w) { counted = w.Counted(); gen = w.Generation(); ms = RouteMeanMs(w.Term()); }
+};
+// Round 12 (the user's "Allow the multiplier to drop", for a term that grew after it was counted): the new choice is
+// applied whole, and only when its frame generation multiplier is below the one running. A fixed Smoother or a host's
+// forced multiplier is never stepped down (the hosts skip the growth path then; Decide keeps a fixed Smoother anyway).
+inline bool RouteGrowthApplies(uint32_t runningMultiplier, uint32_t newMultiplier)
+{
+    return newMultiplier < runningMultiplier;
+}
 struct Source {
     UINT w = 1920, h = 1080;
     double fps = 23.976;      // in stream time (playback rate included)

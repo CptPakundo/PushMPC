@@ -3085,9 +3085,10 @@ private:
     // and pushcore's held-frame share (the latest, not sticky). The show key only addresses the user's own choice.
     std::atomic<double> m_heldShare = -1.0;
     // round 10: the armed route's measured work as Decide counts it (Auto thread -> SourceInfo; m_routeLock: SourceInfo runs
-    // under m_autoLock too); m_routeDecided = whether the choice Auto last settled on counted it (Auto thread only)
+    // under m_autoLock too); m_routeSeen = what of it the choice Auto last settled on counted (Auto thread only; round 12:
+    // its generation too, so a term that grew after it was counted is decided again)
     pm::RouteWatch m_route;
-    bool m_routeDecided = false;
+    pm::RouteSeen m_routeSeen;
     std::mutex m_routeLock;
     pushmpc::content::ContentDetector m_content;     // streaming thread only
     pushmpc::content::InterlaceMeter m_comb;         // streaming thread only (combing + 2:3 cadence)
@@ -5754,6 +5755,8 @@ void CPushMpcFilter::AutoLoop()
                 if (ev == pm::RouteWatch::Event::Counted) Log(std::format("Auto: the held-frame route is armed and measured ({:.1f} ms per source frame: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %): Auto decides again with it",
                                                                      pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare));
                 else if (ev == pm::RouteWatch::Event::Gone) Log("Auto: the held-frame route disarmed (no held drawings now): Auto decides again without its cost");
+                else if (ev == pm::RouteWatch::Event::Grew) Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms per source frame (test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %): Auto decides again with it (a lower multiplier applies at once)",
+                                                                            pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare));
             }
             if (ok && (g_coreFeatures & PUSHCORE_FEATURE_FG_METHODS)) {
                 const bool changed = st.fgBackend != m_fgRun;
@@ -5940,29 +5943,50 @@ void CPushMpcFilter::AutoLoop()
         // between cost changes, the 5 % spare for an upgrade: on disarm the plan Auto made before the arm comes back). The
         // only hysteresis is the gate's own arm / disarm (pm::RouteWatch). A new multiplier needs a rebuild (pushcore's live
         // path refuses a multiplier change): the drain and the reload as every Auto change.
-        bool routeCounted; { std::lock_guard<std::mutex> lk(m_routeLock); routeCounted = m_route.Counted(); }
-        const bool routeDue = routeCounted != m_routeDecided;
-        const std::string routeWhy = !routeDue ? std::string()
-            : routeCounted ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(src.route))
-                           : std::string("held-frame route disarmed: its cost no longer counted");
+        // Round 12: the counted term grew since (pm::RouteSeen::Due::Grew; src.route, from SourceInfo above, is already the
+        // grown term): a lower multiplier applies now, whole (pm::RouteGrowthApplies; the user's "Allow the multiplier to
+        // drop"); anything else waits for the measured-cost path below. A fixed Smoother stays the user's: no growth path.
+        pm::RouteWatch rw; { std::lock_guard<std::mutex> lk(m_routeLock); rw = m_route; }
+        const pm::RouteSeen::Due routeKind = m_routeSeen.Check(rw);
+        const bool routeCounted = rw.Counted();
+        const bool routeDue = routeKind == pm::RouteSeen::Due::Switch;
+        const bool routeGrew = routeKind == pm::RouteSeen::Due::Grew && s.smoother == pm::kAuto && !inputs;
+        if (routeKind == pm::RouteSeen::Due::Grew && !routeGrew && !inputs) m_routeSeen.Take(rw);   // a fixed Smoother: nothing to decide
+        const std::string routeWhy = routeDue ? (routeCounted ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(src.route))
+                                                              : std::string("held-frame route disarmed: its cost no longer counted"))
+                                   : routeGrew ? std::format("held-frame route's measured work grew to {:.1f} ms", pm::RouteMeanMs(src.route)) : std::string();
+        const bool growStep = routeGrew && !SameGraph(next, cur) && pm::RouteGrowthApplies(cur.multiplier, next.multiplier);
+        if (routeGrew && !growStep) {
+            Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation still fits {}x{}",
+                            pm::RouteMeanMs(src.route), m_routeSeen.ms, cur.multiplier,
+                            SameGraph(next, cur) ? "; the choice stays" : "; the rest of the new choice waits for the regular decide"));
+            m_routeSeen.Take(rw);
+        }
         if (SameGraph(next, cur)) {
-            if (routeDue) { LogChoice((routeWhy + "; the choice stays").c_str(), c); m_routeDecided = routeCounted; }
+            if (routeDue) LogChoice((routeWhy + "; the choice stays").c_str(), c);
+            if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c;
             // R-RATE1: the graph this rate holds (steady, full groups): kept for a later return to this rate
             if (!inputs && rateSerial == rateSeen && m_fgLevel == 0) m_rateGraphs[rateKey] = { cur, c, s, d };
             continue;
         }
-        const bool up = IsUpgrade(cur, next);
+        // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
+        const bool up = !growStep && IsUpgrade(cur, next);
         if (!inputs && routeDue) {
             // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
             const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();
             if (it != m_failedUpgrades.end() && QpcMs(q - it->second) < 300000.0) {
                 Log(std::format("Auto ({}): the upgrade to {} did not hold within the last 5 minutes: the choice stays ({})", routeWhy, Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
-                m_routeDecided = routeCounted;
+                m_routeSeen.Take(rw);
                 continue;
             }
             why = routeWhy.c_str();
             m_lastCostChangeQpc = q;   // the measured-cost path waits its 20 s from this switch
+        } else if (growStep) {
+            Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation steps down to {}x (was {}x)",
+                            pm::RouteMeanMs(src.route), m_routeSeen.ms, next.multiplier, cur.multiplier));
+            why = routeWhy.c_str();
+            m_lastCostChangeQpc = q;   // as the route's switch: the measured-cost path waits its 20 s from here
         } else if (!inputs) {
             // measured costs only
             int64_t graphQpc;
@@ -5980,7 +6004,7 @@ void CPushMpcFilter::AutoLoop()
         LogChoice(why, c);
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
         OsdBrief();
-        m_routeDecided = routeCounted;
+        m_routeSeen.Take(rw);
         { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; }
         m_settingsPending = true;
         SetEvent(m_hSubmit);

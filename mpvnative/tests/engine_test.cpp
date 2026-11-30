@@ -730,6 +730,108 @@ static void SetEnv(const char* n, const char* v)
 #endif
 }
 
+#ifdef _WIN32
+// Round 12 (mpcfix F2: the route counted at 2.1 ms kept 10x; it measured 4.1 ms later and 10x could not be delivered):
+// the held-frame route's measured work grows after it was counted. The stub reports the route armed with a set cost
+// (PUSHCORE_STUB_ROUTE); the backend reads it once a second (one share window, 3 s, before it counts). Auto on a 240 Hz
+// display: counted at a small cost; a growth that leaves the multiplier as it is changes nothing; a creeping cost only
+// ever steps frame generation down, at once; a lower reading after it changes nothing (the term is a sticky maximum).
+static void TestD3D11RouteGrowth(const pmeng_api* api)
+{
+    const char* logEnv = std::getenv("PUSHMPC_ENGINE_LOG");
+    const bool haveLog = logEnv && *logEnv;
+    ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx;
+    D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1 };
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+    CHECK(SUCCEEDED(hr), "route: WARP device: 0x%08lx", hr);
+    if (FAILED(hr)) return;
+    ComPtr<ID3D10Multithread> mt; if (SUCCEEDED(ctx.As(&mt))) mt->SetMultithreadProtected(TRUE);
+    const UINT W = 160, H = 90;
+    D3D11_TEXTURE2D_DESC td = {}; td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_NV12;
+    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+    ComPtr<ID3D11Texture2D> in;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &in))) { std::printf("route: SKIP (no NV12 textures on this adapter)\n"); return; }
+    SetEnv("PUSHCORE_STUB_ROUTE", "0.3 1.0 1.0 0 0");   // 1.3 ms per source frame
+    pmeng_device pd{}; pd.struct_size = sizeof(pd); pd.mem = PMENG_MEM_D3D11; pd.d3d11_device = dev.Get();
+    pmeng_stream st{}; st.struct_size = sizeof(st); st.width = W; st.height = H; st.fmt = PMENG_FMT_NV12; st.fps_num = 24; st.fps_den = 1;
+    st.range = 1; st.matrix = 1; st.primaries = 1; st.transfer = 1;
+    pmeng_output out{}; out.struct_size = sizeof(out);
+    char err[512] = {};
+    const std::string opts = std::string("core_dir=") + PME_STUB_DIR + "\nsharper=off\ndisplay_fps=240\n";
+    void* h = api->open(&pd, &st, opts.c_str(), &out, err, sizeof(err));
+    CHECK(h, "route: open: %s", err);
+    if (!h) { SetEnv("PUSHCORE_STUB_ROUTE", ""); return; }
+    D3D11_TEXTURE2D_DESC od = {}; od.Width = out.width; od.Height = out.height; od.MipLevels = 1; od.ArraySize = 1; od.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    od.SampleDesc.Count = 1; od.Usage = D3D11_USAGE_DEFAULT; od.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    std::vector<uint8_t> nv12(size_t(W) * H * 3 / 2);
+    uint32_t kNow = out.multiplier;
+    std::vector<uint32_t> seen = { kNow };   // every multiplier the outputs showed, in order
+    int s = 0;
+    auto take = [&](uint32_t timeout) {
+        pmeng_out_info oi{};
+        while (api->peek(h, &oi, timeout) == 1) {
+            ComPtr<ID3D11Texture2D> o; dev->CreateTexture2D(&od, nullptr, &o);
+            pmeng_image di{}; di.mem = PMENG_MEM_D3D11; di.fmt = PMENG_FMT_BGRA; di.width = out.width; di.height = out.height; di.d3d11_texture = o.Get();
+            CHECK(api->write(h, &di) == PMENG_OK, "route: write: %s", api->last_error(h));
+            kNow = oi.multiplier;
+            if (kNow != seen.back()) seen.push_back(kNow);
+            timeout = 0;
+        }
+    };
+    auto play = [&](ULONGLONG ms) {
+        const ULONGLONG t0 = GetTickCount64();
+        while (GetTickCount64() - t0 < ms) {
+            std::memset(nv12.data(), 16 + (s * 4) % 200, size_t(W) * H);
+            std::memset(nv12.data() + size_t(W) * H, 128, size_t(W) * H / 2);
+            ctx->UpdateSubresource(in.Get(), 0, nullptr, nv12.data(), W, W * H);
+            pmeng_image im{}; im.mem = PMENG_MEM_D3D11; im.fmt = PMENG_FMT_NV12; im.width = W; im.height = H; im.d3d11_texture = in.Get();
+            im.range = 1; im.matrix = 1; im.primaries = 1; im.transfer = 1;
+            int r, tries = 0;
+            while ((r = api->submit(h, &im, int64_t(s) * 41667, 0)) == PMENG_BUSY && tries++ < 500) take(20);
+            CHECK(r == PMENG_OK, "route: submit %d -> %d %s", s, r, api->last_error(h));
+            ++s;
+            take(0);
+            Sleep(15);
+        }
+        take(20);
+    };
+    play(4600);   // armed for one share window and read once more: counted at 1.3 ms
+    const uint32_t kCounted = kNow;
+    std::printf("route: Auto x%u at open, x%u with the route counted at 1.3 ms\n", out.multiplier, kCounted);
+    CHECK(kCounted >= 3, "route: x%u with the route counted: no room to test a step-down", kCounted);
+    SetEnv("PUSHCORE_STUB_ROUTE", "0.3 1.01 1.0 0 0");   // 1.31 ms: grew, the same multiplier fits
+    play(2200);
+    CHECK(kNow == kCounted, "route: a growth to 1.31 ms changed the multiplier x%u -> x%u", kCounted, kNow);
+    // a creeping cost, up to most of the 41.7 ms source frame: stops at the first step-down
+    double grownMs = 0;
+    for (const double repair : { 6.0, 10.0, 14.0, 18.0, 22.0, 26.0 }) {
+        char b[96]; std::snprintf(b, sizeof(b), "0.3 %.1f 1.0 0 0", repair);
+        SetEnv("PUSHCORE_STUB_ROUTE", b);
+        play(2200);
+        grownMs = 0.3 + repair;
+        if (kNow < kCounted) break;
+    }
+    const uint32_t kStepped = kNow;
+    std::string trail; for (uint32_t k : seen) trail += " x" + std::to_string(k);
+    std::printf("route: grown to %.1f ms: x%u -> x%u (outputs showed:%s)\n", grownMs, kCounted, kStepped, trail.c_str());
+    CHECK(kStepped < kCounted, "route: the route grew to %.1f ms and frame generation never stepped down (x%u)", grownMs, kStepped);
+    bool down = true; for (size_t i = 1; i < seen.size(); ++i) down = down && seen[i] < seen[i - 1];
+    CHECK(down, "route: the multiplier went up while the route's cost only grew (%s)", trail.c_str());
+    SetEnv("PUSHCORE_STUB_ROUTE", "0.3 1.0 1.0 0 0");   // measures less again: the term stays (a sticky maximum while armed)
+    play(2200);
+    CHECK(kNow == kStepped, "route: a lower reading after the step-down changed the multiplier x%u -> x%u", kStepped, kNow);
+    for (int i = 0; i < 200 && api->pending(h) > 0; ++i) take(20);
+    api->close(h);
+    SetEnv("PUSHCORE_STUB_ROUTE", "");
+    if (haveLog) {
+        const std::string log = ReadFile(logEnv);
+        const int grew = Count(log, "held-frame route's measured work grew to"), steps = Count(log, "frame generation steps down to");
+        CHECK(steps >= 1 && grew >= 2, "route: the log shows %d growth line(s) and %d step-down(s)", grew, steps);
+        std::printf("route: the log: %d growth line(s), %d step-down(s)\n", grew, steps);
+    }
+}
+#endif
+
 // A still with Dedup on (the CPU engine's held frames): a moving box, a 12-frame freeze mid-stream, motion again, and a
 // freeze at the end of the stream. A still must keep the output going at k pictures per source frame (never collapse to
 // one picture for its length), the timestamps rising, and nothing withheld at the end beyond the lookahead.
@@ -976,6 +1078,7 @@ int main()
     TestD3D11Auto(api, false);
     TestD3D11Auto(api, true);
     TestD3D11Quick(api);
+    TestD3D11RouteGrowth(api);   // last: the backend's route watch lives for the process
 #endif
     std::printf(g_fail ? "engine_test: %d FAILED\n" : "engine_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;

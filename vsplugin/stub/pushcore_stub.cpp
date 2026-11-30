@@ -11,6 +11,8 @@
 //   PUSHCORE_STUB_SR=1          : PushCoreSettings.sr is honoured: the output is the source fitted into the srTarget box
 //                                 (nearest pixel), and the features include held frames, the anime upscaler and the
 //                                 anime holds (the settings are logged: "settings sr .. method .. model .. held ..")
+//   PUSHCORE_STUB_ROUTE="test repair repairShare compose composeShare": pushcore_stats reports the held-frame route
+//                                 armed with these medians (ms) and shares (read at each call; unset or empty: not armed)
 // Every call is logged to PUSHCORE_STUB_LOG when set (the tests count opens, flushes and submits there).
 #define PUSHCORE_BUILD
 #include <windows.h>
@@ -287,6 +289,14 @@ PUSHCORE_API int pushcore_stats(PushCore* c, PushCoreStats* s)
     if (!c || !s) return PUSHCORE_ERROR;
     const uint32_t size = std::min<uint32_t>(s->structSize ? s->structSize : sizeof(*s), sizeof(*s));
     c->st.leasesOut = c->leased.size(); c->st.pendingFrames = c->queue.size();
+    {
+        // PUSHCORE_STUB_ROUTE: the held-frame route armed with the given measured work (the hosts' route re-decide tests)
+        char b[128] = {}; double t = 0, r = 0, rs = 0, cm = 0, cs = 0;
+        const bool armed = GetEnvironmentVariableA("PUSHCORE_STUB_ROUTE", b, sizeof(b)) && sscanf_s(b, "%lf %lf %lf %lf %lf", &t, &r, &rs, &cm, &cs) == 5;
+        c->st.routeArmed = armed ? 1u : 0u;
+        c->st.testMsP50 = armed ? t : 0; c->st.repairMsP50 = armed ? r : 0; c->st.composeMsP50 = armed ? cm : 0;
+        c->st.repairShare = armed ? float(rs) : 0.f; c->st.composeShare = armed ? float(cs) : 0.f;
+    }
     memcpy(s, &c->st, size); s->structSize = size;
     return PUSHCORE_OK;
 }

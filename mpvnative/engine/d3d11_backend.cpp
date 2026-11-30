@@ -342,7 +342,7 @@ public:
         m_file = Opt(o, "file");   // round 8b: the player's file number (a new one: the route's gate starts from zero)
         // round 10: the route's counted cost of this file (a new file number: from zero, as Acquire resets the gate)
         if (!m_file.empty() && w.fileSeen && m_file != w.file) w.route.Reset();
-        m_src.route = w.route.Term(); m_routeDecided = w.route.Counted();
+        m_src.route = w.route.Term(); m_routeSeen.Take(w.route);
         m_disp = pmvs::ResolveDisplay(pm::QueryDisplay(wnd, s.vrr, g.nvidia()), wnd != nullptr, s.vrr, displayFps, displayHdr);
         m_choice = pm::Decide(pmvs::WithToneMapBy(s, true), m_src, m_disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
         m_settings = s; m_costs = costs; m_gpu = g;
@@ -396,11 +396,21 @@ public:
             if (ev == pm::RouteWatch::Event::Counted) Log(std::format("d3d11: the held-frame route is armed and measured ({:.1f} ms per source frame: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %): Auto decides again with it",
                                                                      pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare));
             else if (ev == pm::RouteWatch::Event::Gone) Log("d3d11: the held-frame route disarmed (no held drawings now): Auto decides again without its cost");
+            else if (ev == pm::RouteWatch::Event::Grew) Log(std::format("d3d11: the held-frame route's measured work grew to {:.1f} ms per source frame (test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %): Auto decides again with it (a lower multiplier applies at once)",
+                                                                        pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare));
         }
         // the route counted or gone since this instance's last decision: Auto again now (not paced by kRedecideMs: the
-        // gate's own arm / disarm is the hysteresis); a new multiplier is a warm setSettings + reload below
-        const bool routeDue = w.route.Counted() != m_routeDecided;
-        if (routeDue || (m_cdPending && (m_cdApplied == 0 || GetTickCount64() - m_cdApplied >= kRedecideMs))) {
+        // gate's own arm / disarm is the hysteresis); a new multiplier is a warm setSettings + reload below.
+        // Round 12: the counted term grew since: Auto again now too, but only a lower frame generation multiplier is
+        // applied (pm::RouteGrowthApplies, then the whole new choice); anything else waits for the next regular re-decide.
+        // A fixed Smoother or a forced multiplier stays: no growth path.
+        const pm::RouteSeen::Due routeKind = m_routeSeen.Check(w.route);
+        const bool routeDue = routeKind == pm::RouteSeen::Due::Switch;
+        const bool routeGrew = routeKind == pm::RouteSeen::Due::Grew && m_settings.smoother == pm::kAuto && !m_forceK;
+        if (routeKind == pm::RouteSeen::Due::Grew && !routeGrew) m_routeSeen.Take(w.route);
+        const bool cdDue = m_cdPending && (m_cdApplied == 0 || GetTickCount64() - m_cdApplied >= kRedecideMs);
+        const bool growOnly = routeGrew && !cdDue;   // entered for the grown term alone: only a step-down applies
+        if (routeDue || routeGrew || cdDue) {
             // a measured class change: Auto again with it; a different core setting (animation, its extras, the anime
             // upscaler) is applied warm (setSettings + reload), at most once per kRedecideMs, never with a source frame
             // still inside: the reload drops pushcore's queue (the held-frame route's look-ahead, up to a dozen frames).
@@ -414,7 +424,9 @@ public:
             const pm::Choice c = pm::Decide(pmvs::WithToneMapBy(m_settings, true), m_src, m_disp, m_costs, m_gpu);
             PushCoreSettings ps = pmvs::ToCore(m_settings, c, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr);
             if (m_forceK) ps.multiplier = uint32_t(m_forceK);
-            const bool change = std::memcmp(&ps, &m_ps, sizeof(ps)) != 0 && c.outW == m_choice.outW && c.outH == m_choice.outH;
+            // round 12: for a grown term alone, only a lower multiplier changes anything (then the whole new choice)
+            const bool change = std::memcmp(&ps, &m_ps, sizeof(ps)) != 0 && c.outW == m_choice.outW && c.outH == m_choice.outH
+                                && (!growOnly || pm::RouteGrowthApplies(m_ps.multiplier, ps.multiplier));
             if (change) {
                 const uint64_t inside = uint64_t(m_pending.size()) + (m_submitted > m_map.Done() ? m_submitted - m_map.Done() : 0);
                 const ULONGLONG now = GetTickCount64();
@@ -435,20 +447,28 @@ public:
                 if (m_cdDrainTick && w.drain && w.core) { Lock(); (void)w.drain(w.core, 0); Unlock(); }
                 m_cdDrainTick = 0;
             }
-            m_cdPending = false;
-            m_routeDecided = routeCounted;
+            if (!growOnly || change) m_cdPending = false;   // a content change still waiting keeps its own (paced) re-decide
+            const double routeWasMs = m_routeSeen.ms;
+            m_routeSeen.Take(w.route);
             // the route's own re-decide: the line names its measured cost and where Auto stopped (the harness reads it)
             const std::string routeLine = !routeDue ? std::string()
                 : std::format("d3d11: Auto again ({}): x{} -> x{} [stopped at: {}]; predicted {:.1f} ms of {:.1f} ms budget{}", routeCounted
                                   ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(m_src.route)) : std::string("held-frame route disarmed: its cost no longer counted"),
                               m_ps.multiplier, ps.multiplier, Narrow(c.stoppedAt), c.predictedMs, c.budgetMs, c.routeMs > 0 ? std::format(" (with the armed held-frame route's measured {:.1f} ms)", c.routeMs) : std::string());
             if (routeDue && !change) Log(routeLine + "; the choice stays");
+            // round 12: a grown term's re-decide, the same way
+            const std::string growLine = !growOnly ? std::string()
+                : std::format("d3d11: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation {} [stopped at: {}]; predicted {:.1f} ms of {:.1f} ms budget",
+                              pm::RouteMeanMs(m_src.route), routeWasMs, change ? std::format("steps down to {}x (was {}x)", ps.multiplier, m_ps.multiplier) : std::format("still fits {}x", m_ps.multiplier),
+                              Narrow(c.stoppedAt), c.predictedMs, c.budgetMs);
+            if (growOnly && !change) Log(growLine + (std::memcmp(&ps, &m_ps, sizeof(ps)) != 0 ?"; the rest of the new choice waits for the next regular re-decide" : ""));
             if (change) {
                 const PushCoreSettings old = m_ps; const pm::Choice oldC = m_choice;
                 m_ps = ps; m_choice = c; m_cdApplied = GetTickCount64();
                 std::string why;
                 if (Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) {
                     if (routeDue) Log(routeLine);
+                    if (growOnly) Log(growLine);
                     Log(std::format("d3d11: content {} -> Auto again: animation {}, x{}", m_cdCls, c.animation ? (c.drawnCg ? "on (rendered CG)" : "on") : "off", c.multiplier));
                 }
                 else { Log("d3d11: content change not applied (" + why + "): keeping the open settings"); m_ps = old; m_choice = oldC; if (!Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) { err = why; return PMENG_ERROR; } }
@@ -909,7 +929,7 @@ private:
     ULONGLONG m_cdApplied = 0, m_cdDrainTick = 0; uint64_t m_cdDrainFrom = 0;   // a re-decide waiting for pushcore's queue
     static constexpr ULONGLONG kRedecideMs = 10000;
     static constexpr ULONGLONG kRoutePollMs = 1000;   // the route's state read once a second (the filter's Auto tick)
-    bool m_routeDecided = false;                      // whether this instance's last decision counted the route (Warm::route)
+    pm::RouteSeen m_routeSeen;                        // what of the route this instance's last decision counted (Warm::route)
     PushCoreSettings m_ps{};
     int m_forceK = 0;
     std::deque<Item> m_pending;

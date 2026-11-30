@@ -893,7 +893,7 @@ int main()
             check(events == 0 && steady && w.Counted() && std::fabs(RouteMeanMs(w.Term()) - f2Ms) < 1e-9,
                   L"route watch: no flapping while armed (lower measurements and reload reads change nothing)", std::format(L"{} events, {}x throughout", events, k0));
             RouteCost hi = f2w3; hi.repairShare = 0.9;
-            check(w.Observe(true, true, hi, t0 + 61) == Ev::None && std::fabs(RouteMeanMs(w.Term()) - RouteMeanMs(hi)) < 1e-9, L"route watch: a higher measurement while armed raises the term (no new event)");
+            check(w.Observe(true, true, hi, t0 + 61) == Ev::Grew && std::fabs(RouteMeanMs(w.Term()) - RouteMeanMs(hi)) < 1e-9, L"route watch: a higher measurement while armed raises the term (one Grew event, round 12)");
             check(w.Observe(false, false, {}, t0 + 62) == Ev::None && w.Counted(), L"route watch: an invalid read is never a disarm");
             const Ev g = w.Observe(true, false, {}, t0 + 63);
             check(g == Ev::Gone && !w.Counted() && RouteMeanMs(w.Term()) == 0.0 && w.Observe(true, false, {}, t0 + 64) == Ev::None, L"route watch: the gate's disarm: gone, once");
@@ -902,6 +902,98 @@ int main()
             check(a1 == Ev::None && a2 == Ev::Counted, L"route watch: a new arm counts after its own share window");
             RouteWatch un; un.Observe(true, true, f2w3, 0.0);
             check(un.Observe(true, false, {}, 1.0) == Ev::None, L"route watch: a disarm before the term was counted needs no re-decide");
+        }
+        // Round 12: a term that grows after it was counted (mpcfix F2, window 4: counted at 2.1 ms and 10x kept; FG
+        // admission quoted the route at 3.3 ms, the decide after the end of the stream used 4.1 ms and chose 5x; between,
+        // 10x delivered 158.7 of 215.8 fps). The hosts' rule: decide again at once, apply only a lower multiplier.
+        {
+            using Ev = RouteWatch::Event;
+            using Due = RouteSeen::Due;
+            RouteCost r21; r21.testMs = 0.3; r21.repairMs = 3.0; r21.repairShare = 0.6;   // 0.3 + 3.0 x 60 % = 2.1 ms
+            RouteCost r33 = r21; r33.repairShare = 1.0;                                    // 3.3 ms
+            RouteCost r41 = r21; r41.repairMs = 3.8; r41.repairShare = 1.0;                // 4.1 ms
+            RouteCost r19 = r21; r19.repairShare = 0.5333;                                 // 1.9 ms (a shot measuring less)
+            check(std::fabs(RouteMeanMs(r21) - 2.1) < 1e-9 && std::fabs(RouteMeanMs(r33) - 3.3) < 1e-9 && std::fabs(RouteMeanMs(r41) - 4.1) < 1e-9,
+                  L"route growth: the F2 terms (2.1, 3.3, 4.1 ms)");
+            RouteWatch w; RouteSeen seen;
+            // before Counted: rising readings inside the share window are no event (and change no generation)
+            const Ev b0 = w.Observe(true, true, r21, 0.0), b1 = w.Observe(true, true, r33, 1.0), b2 = w.Observe(true, true, r41, 2.0);
+            check(b0 == Ev::None && b1 == Ev::None && b2 == Ev::None && w.Generation() == 0 && seen.Check(w) == Due::None,
+                  L"route growth: rising readings before the term is counted are no Grew");
+            const Ev c0 = w.Observe(true, true, r21, kRouteShareWindowS);
+            check(c0 == Ev::Counted && seen.Check(w) == Due::Switch, L"route growth: counted at 2.1 ms: the host's switch (round 10, as before)");
+            seen.Take(w);
+            check(seen.Check(w) == Due::None && std::fabs(seen.ms - 2.1) < 1e-9, L"route growth: the host settled: nothing due");
+            const uint32_t g1 = w.Generation();
+            const Ev l0 = w.Observe(true, true, r19, kRouteShareWindowS + 1), l1 = w.Observe(true, true, r21, kRouteShareWindowS + 2);
+            check(l0 == Ev::None && l1 == Ev::None && w.Generation() == g1 && seen.Check(w) == Due::None && std::fabs(RouteMeanMs(w.Term()) - 2.1) < 1e-9,
+                  L"route growth: a lower or equal reading is no event and nothing due");
+            check(w.Observe(false, false, r41, kRouteShareWindowS + 3) == Ev::None && seen.Check(w) == Due::None, L"route growth: a read that is not of the running full graph changes nothing");
+            const Ev u0 = w.Observe(true, true, r33, kRouteShareWindowS + 4);
+            check(u0 == Ev::Grew && seen.Check(w) == Due::Grew && std::fabs(RouteMeanMs(w.Term()) - 3.3) < 1e-9, L"route growth: 2.1 -> 3.3 ms after Counted: Grew, the host's growth re-decide is due");
+            const Ev u1 = w.Observe(true, true, r41, kRouteShareWindowS + 5);
+            check(u1 == Ev::Grew && seen.Check(w) == Due::Grew && std::fabs(RouteMeanMs(w.Term()) - 4.1) < 1e-9,
+                  L"route growth: two rises before the host settled (a re-decide waiting): still due, with the higher term");
+            seen.Take(w);
+            check(seen.Check(w) == Due::None && std::fabs(seen.ms - 4.1) < 1e-9 && w.Observe(true, true, r33, kRouteShareWindowS + 6) == Ev::None,
+                  L"route growth: settled at 4.1 ms; 3.3 again is no event (the term is a sticky maximum)");
+            const RouteSeen before = seen;
+            check(w.Observe(true, false, {}, kRouteShareWindowS + 7) == Ev::Gone && seen.Check(w) == Due::Switch && RouteMeanMs(w.Term()) == 0.0,
+                  L"route growth: Gone resets the term: the host's switch (the multiplier may go back up)");
+            seen.Take(w);
+            // gone and counted again before the host read it: the generation still tells the host to decide again
+            RouteWatch w2 = w; const RouteSeen stale = before;
+            w2.Observe(true, true, r21, 100.0); w2.Observe(true, true, r21, 100.0 + kRouteShareWindowS);
+            check(w2.Counted() && stale.Check(w2) == Due::Grew && seen.Check(w2) == Due::Switch,
+                  L"route growth: gone and counted again between two host reads: a re-decide is still due");
+            RouteWatch w3 = w2; const uint32_t g3 = w3.Generation(); w3.Reset();
+            check(w3.Generation() != g3 && !w3.Counted(), L"route growth: a host's Reset of a counted term (a new file) is a new generation");
+            // the apply rule
+            check(RouteGrowthApplies(10, 5) && !RouteGrowthApplies(10, 10) && !RouteGrowthApplies(5, 6) && RouteGrowthApplies(2, 1),
+                  L"route growth: applied only when the multiplier is lower than the one running");
+            // Decide with the F2 terms, at the fixed 240 Hz and with VRR, on the priors and on a GPU twice as fast: the
+            // 4.1 ms term never asks for more, and where it asks for less the host applies it
+            for (const Display& disp : { d4k, d4kVrr })
+                for (const double card : { 1.0, 0.5 }) {
+                    const std::wstring dn = std::format(L"{} card {:.1f}", disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed", card);
+                    Costs costs{}; costs.card = card;
+                    Source s21 = anime; s21.route = r21; Source s41 = anime; s41.route = r41;
+                    const Choice k21 = Decide({}, s21, disp, costs, {}), k41 = Decide({}, s41, disp, costs, {});
+                    check(k41.multiplier <= k21.multiplier && k41.predictedMs <= k41.budgetMs && std::fabs(k41.routeMs - 4.1) < 1e-9,
+                          L"route growth, Decide F2 " + dn + L": 4.1 ms never more than 2.1 ms, and it fits",
+                          std::format(L"2.1 ms: {}x VSR L{} {:.1f} of {:.1f} ms; 4.1 ms: {}x VSR L{} {:.1f} of {:.1f} ms [{}]", k21.multiplier, k21.srLevel, k21.predictedMs, k21.budgetMs,
+                                      k41.multiplier, k41.srLevel, k41.predictedMs, k41.budgetMs, k41.stoppedAt));
+                    // the host: running the 2.1 ms choice, the term grows to 4.1 ms
+                    const bool applied = RouteGrowthApplies(uint32_t(k21.multiplier), uint32_t(k41.multiplier));
+                    check(applied == (k41.multiplier < k21.multiplier), L"route growth, host F2 " + dn + L": the step-down applies exactly when the multiplier is lower",
+                          std::format(L"{}x -> {}x: {}", k21.multiplier, k41.multiplier, applied ? L"applied" : L"the choice stays"));
+                    // a creeping term (2.1 -> 4.1 ms in 0.05 ms steps): each applied re-decide lowers the multiplier, so
+                    // there are at most as many reloads as multipliers below the start; the end is no higher than at 4.1 ms
+                    uint32_t running = uint32_t(k21.multiplier); int reloads = 0; bool down = true;
+                    for (int i = 1; i <= 40; ++i) {
+                        Source si = anime; si.route = r21; si.route.repairMs = (2.1 + 0.05 * i - 0.3) / 0.6;
+                        const uint32_t k = uint32_t(Decide({}, si, disp, costs, {}).multiplier);
+                        if (RouteGrowthApplies(running, k)) { down &= k < running; running = k; ++reloads; }
+                    }
+                    check(down && reloads <= int(k21.multiplier) - 1 && running <= uint32_t(k41.multiplier),
+                          L"route growth, host F2 " + dn + L": a creeping term: only step-downs, finitely many",
+                          std::format(L"{} reload(s), {}x -> {}x", reloads, k21.multiplier, running));
+                    // a fixed Smoother stays the user's: no step-down
+                    Settings ten; ten.smoother = 10;
+                    check(!RouteGrowthApplies(uint32_t(Decide(ten, s21, disp, costs, {}).multiplier), uint32_t(Decide(ten, s41, disp, costs, {}).multiplier)),
+                          L"route growth, host F2 " + dn + L": a fixed Smoother (10x) is not stepped down");
+                }
+            // the F2 case itself: a GPU speed at which 10x fits with the 2.1 ms term at the fixed 240 Hz but not with 4.1 ms
+            bool found = false; double at = 0; int k21m = 0, k41m = 0;
+            for (int pc = 30; pc <= 100 && !found; ++pc) {
+                Costs costs{}; costs.card = pc / 100.0;
+                Source s21 = anime; s21.route = r21; Source s41 = anime; s41.route = r41;
+                const int a = Decide({}, s21, d4k, costs, {}).multiplier, b = Decide({}, s41, d4k, costs, {}).multiplier;
+                if (a == 10 && b < 10) { found = true; at = costs.card; k21m = a; k41m = b; }
+            }
+            check(found && RouteGrowthApplies(uint32_t(k21m), uint32_t(k41m)),
+                  L"route growth, F2 at the fixed 240 Hz: 10x with 2.1 ms, lower with 4.1 ms: the host steps down",
+                  found ? std::format(L"prior factor {:.2f}: {}x -> {}x", at, k21m, k41m) : std::wstring(L"no such GPU speed found"));
         }
         // AdmissionBad: the rules as AdmissionTick had them
         {
