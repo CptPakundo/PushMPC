@@ -181,6 +181,8 @@ public:
         r.pending = true; r.index = index;
         return true;
     }
+    // Result `index` is recorded and not read yet (a read without a wait can then only answer "not done yet")
+    bool pending(uint64_t index) const { const auto& r = results_[index % kResults]; return r.pending && r.index == index; }
     // Reads result `index`; false = not there (never recorded, overwritten) or not done yet when !wait.
     bool read(ID3D11DeviceContext* imm, uint64_t index, held::DiffStats& out, bool wait, held::CellGrid* grid = nullptr)
     {

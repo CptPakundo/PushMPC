@@ -1482,12 +1482,21 @@ static void TestTransientReads()
     }
     Check(TransientReadMustWait(true, false, 0, 8) && TransientReadMustWait(false, true, 0, 8) && TransientReadMustWait(false, false, 5, 8) && !TransientReadMustWait(false, false, 4, 8),
           "transient reads: a read waits at the release (final), one interval before the deadline, or with more than half the result ring unread");
-    // round 12: the armed queue's reads follow the same rule; before, a second queued frame made the head's read wait
-    // (on the host's submit thread, under the host's lock round pushcore: its output polls waited too)
-    Check(!ArmedReadMustWait(false, false, 2, 8) && !ArmedReadMustWait(false, false, 4, 8),
+    // round 12: the armed queue's reads; before, a second queued frame made the head's read wait (on the host's submit
+    // thread, under the host's lock round pushcore: its output polls waited too). Now only the release or the ring: a
+    // subset of the old waits (a lone frame near its deadline does not wait either; that rule stays the flash test's)
+    Check(!ArmedReadMustWait(false, 2, 8) && !ArmedReadMustWait(false, 4, 8),
           "armed reads: a second (or fourth) queued frame alone does not make the head's read wait");
-    Check(ArmedReadMustWait(true, false, 1, 8) && ArmedReadMustWait(false, true, 1, 8) && ArmedReadMustWait(false, false, 5, 8),
-          "armed reads: a read waits at the release (final), one interval before the deadline, or with more than half the result ring unread");
+    Check(ArmedReadMustWait(true, 1, 8) && ArmedReadMustWait(false, 5, 8) && !ArmedReadMustWait(false, 1, 8),
+          "armed reads: a read waits at the release (final) or with more than half the result ring unread, never otherwise");
+    {
+        // a subset of the old rule (final || unread >= 2) for every case: no new wait anywhere
+        bool subset = true;
+        for (int f = 0; f < 2; ++f)
+            for (size_t u = 0; u <= 12; ++u)
+                if (ArmedReadMustWait(f != 0, u, 8) && !(f != 0 || u >= 2)) subset = false;
+        Check(subset, "armed reads: every wait of the new rule was a wait of the old one (release, or 2+ unread)");
+    }
     {
         // the armed pump without waits: results land late (the GPU behind, as at a handover) and the pump retries each
         // tick; the frames leave in source order, each with its own result, as with a read that always waits
@@ -1500,7 +1509,7 @@ static void TestTransientReads()
             if (next < 40 && pending.size() < 4) { ring[size_t(next % 8)] = { false, next }; pending.push_back(next++); }
             if (tick % 3 == 0) for (auto& r : ring) r.ready = true;   // the GPU answers every third tick
             while (!pending.empty()) {
-                const bool wait = ArmedReadMustWait(false, false, pending.size(), ring.size());
+                const bool wait = ArmedReadMustWait(false, pending.size(), ring.size());
                 Res& r = ring[size_t(pending.front() % 8)];
                 if (!r.ready) { if (!wait) break; ++waits; r.ready = true; }
                 got.push_back(r.v);
