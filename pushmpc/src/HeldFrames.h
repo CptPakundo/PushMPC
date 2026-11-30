@@ -128,11 +128,19 @@ struct RegionFrame {
     bool zoom = false;                  // a zoom faster than kZoomGate per frame (the similarity model below does not hold)
     float scale = 1.f;                  // camera scale against the previous frame about the picture centre (push-ins, pull-outs)
     bool transient = false;             // a flash / impact frame (HoldPlan.h DetectTransient): no span is repaired across it
+    // per cell (empty when not measured): unchanged, but inside an object that moved at this frame (MarkMovedInside). A
+    // flat area of a moving drawing (a colour band wider than the step) repeats in place, so "unchanged" proves no hold
+    // there; PlanRepairs counts these cells as changed for its spans. The gates (cut, fade, share) keep `changed`.
+    std::vector<uint8_t> moved;
+    uint32_t movedCells = 0;
+    std::vector<uint16_t> motion;       // per changed cell of a moving component: its translation (PackMotion), 0 none
     double changedShare() const { return cells ? double(changedCells) / cells : 0.0; }
+    bool changedOrMoved(size_t i) const { return changed[i] || (moved.size() == changed.size() && moved[i]); }
 };
 inline constexpr float kCellChangeCodes = 8.0f;    // the change threshold until NoiseFloor has seen the clip
 inline constexpr float kChromaChangeCodes = 6.0f;  // |dCb| + |dCr| of a cell mean
 inline constexpr double kCutShare = 0.5;
+inline constexpr double kFadeShare = 0.6;          // changed share beyond which no part is repaired across the frame (PlanRepairs)
 inline constexpr float kFadeGain = 1.5f;           // codes of median change: the whole picture brightens or darkens
 inline constexpr float kZoomGate = 0.02f;          // scale change per frame beyond which a zoom gates the repair
 
@@ -197,6 +205,258 @@ inline float SampleOf(const std::vector<float>& v, uint32_t W, uint32_t H, float
     const int x0 = int(std::floor(x)), y0 = int(std::floor(y)); const float fx = x - x0, fy = y - y0;
     return at(x0, y0) * (1 - fx) * (1 - fy) + at(x0 + 1, y0) * fx * (1 - fy) + at(x0, y0 + 1) * (1 - fx) * fy + at(x0 + 1, y0 + 1) * fx * fy;
 }
+
+// ---- round 13: what moved at a frame, beyond the changed cells ----
+// A cell is "unchanged" when the frame before shows the same content there, which a flat area of a MOVING drawing also
+// does (a colour band wider than the step repeats in place). By itself the cell grid cannot tell such a cell from a held
+// one: "held" and "moved with the object by u" both explain it. The object around it decides, in two places:
+//  - MarkMovedInside (every classified frame): the insides of moving objects -> RegionFrame::moved;
+//  - KeyedObjectMoved (PlanRepairs at s): a keyed object as a whole against the motion of the changed cells around it.
+// The residuals of one frame against the one before under a translation u (cur(x) = prev(x - u), in cells) and under the
+// held hypotheses (unmoved, or slid with the camera, as CompareRegions classifies).
+struct CellMotion {
+    const CellGrid& prev; const CellGrid& cur; const RegionFrame& r;
+    int W, H; bool chroma, slid; float cxm, cym;
+    CellMotion(const CellGrid& p, const CellGrid& c, const RegionFrame& f)
+        : prev(p), cur(c), r(f), W(int(c.w)), H(int(c.h)), chroma(c.hasChroma() && p.hasChroma()),
+          slid(std::fabs(f.dx) + std::fabs(f.dy) >= 0.25f || std::fabs(f.scale - 1.f) > 0.001f), cxm(0.5f * float(int(c.w) - 1)), cym(0.5f * float(int(c.h) - 1)) {}
+    float res(int x, int y, int ux, int uy) const   // edges clamped
+    {
+        const size_t i = size_t(y) * W + x;
+        const size_t p = size_t(std::clamp(y - uy, 0, H - 1)) * W + size_t(std::clamp(x - ux, 0, W - 1));
+        float e = std::fabs(cur.v[i] - prev.v[p]);
+        if (chroma) e += std::fabs(cur.cb[i] - prev.cb[p]) + std::fabs(cur.cr[i] - prev.cr[p]);
+        return e;
+    }
+    float held(int x, int y) const
+    {
+        float e = res(x, y, 0, 0);
+        if (slid) {
+            const size_t i = size_t(y) * W + x;
+            const float px = cxm + (float(x) - cxm - r.dx) / r.scale, py = cym + (float(y) - cym - r.dy) / r.scale;
+            float c = std::fabs(cur.v[i] - prev.sample(px, py));
+            if (chroma) c += std::fabs(cur.cb[i] - SampleOf(prev.cb, prev.w, prev.h, px, py)) + std::fabs(cur.cr[i] - SampleOf(prev.cr, prev.w, prev.h, px, py));
+            e = std::min(e, c);
+            // the camera's shift is known to a cell: the whole offsets around it are held hypotheses too (heldOffset)
+            const int fx = int(std::floor(r.dx)), fy = int(std::floor(r.dy));
+            for (int j = 0; j <= 1; ++j) for (int q = 0; q <= 1; ++q) if (heldOffset(fx + q, fy + j)) e = std::min(e, res(x, y, fx + q, fy + j));
+        }
+        return e;
+    }
+    // the integer offsets that one cell of the grid cannot tell from a held hypothesis (unmoved; the camera's shift)
+    bool heldOffset(int ux, int uy) const
+    {
+        if (ux == 0 && uy == 0) return true;
+        return slid && std::fabs(float(ux) - r.dx) < 1.f && std::fabs(float(uy) - r.dy) < 1.f;
+    }
+    // u matches the cell exactly (its source inside the picture, within CompareRegions' change thresholds)
+    bool matches(int x, int y, int ux, int uy, float thr) const
+    {
+        const int px = x - ux, py = y - uy;
+        if (px < 0 || py < 0 || px >= W || py >= H) return false;
+        const size_t i = size_t(y) * W + x, p = size_t(py) * W + px;
+        if (std::fabs(cur.v[i] - prev.v[p]) > thr) return false;
+        return !chroma || std::fabs(cur.cb[i] - prev.cb[p]) + std::fabs(cur.cr[i] - prev.cr[p]) <= kChromaChangeCodes;
+    }
+    // u explains the cell: some shift within one cell of u (the precision of the integer match: a drawing's step is a
+    // fraction of a cell, and a cell that an edge crosses part-way is the mix of its neighbours) matches it within
+    // CompareRegions' change thresholds, i.e. its value lies within the range of the 3 x 3 cells around its source
+    bool explains(int x, int y, int ux, int uy, float thr) const
+    {
+        const int px = x - ux, py = y - uy;
+        if (px < 0 || py < 0 || px >= W || py >= H) return false;
+        const size_t i = size_t(y) * W + x;
+        float lo = 1e9f, hi = -1e9f, blo = 1e9f, bhi = -1e9f, rlo = 1e9f, rhi = -1e9f;
+        for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) {
+            const size_t p = size_t(std::clamp(py + j, 0, H - 1)) * W + size_t(std::clamp(px + q, 0, W - 1));
+            lo = std::min(lo, prev.v[p]); hi = std::max(hi, prev.v[p]);
+            if (chroma) { blo = std::min(blo, prev.cb[p]); bhi = std::max(bhi, prev.cb[p]); rlo = std::min(rlo, prev.cr[p]); rhi = std::max(rhi, prev.cr[p]); }
+        }
+        auto outside = [](float v, float a, float b) { return v < a ? a - v : v > b ? v - b : 0.f; };
+        if (outside(cur.v[i], lo, hi) > thr) return false;
+        return !chroma || outside(cur.cb[i], blo, bhi) + outside(cur.cr[i], rlo, rhi) <= kChromaChangeCodes;
+    }
+};
+// a mover's translation packed per cell (RegionFrame::motion): 0 = none, else (ux + 64) | (uy + 64) << 7
+inline uint16_t PackMotion(int ux, int uy) { return uint16_t((ux + 64) | ((uy + 64) << 7)); }
+inline void UnpackMotion(uint16_t m, int& ux, int& uy) { ux = int(m & 127) - 64; uy = int(m >> 7) - 64; }
+
+// The insides of moving objects (RegionFrame::moved):
+//  - each 8-connected component of changed cells gets its translation u: a block match against the frame before over
+//    +-16 cells (the search of a repair group's motion), every second offset on a sparse sample, then +-1 around the best
+//    on a denser one, each cell's residual capped at the change threshold (a robust fit: cells u cannot explain, an
+//    uncovered background or a part redrawn in the move, do not pull u off the cells it does explain). The component
+//    moved when u explains it better than holding does (the full residuals; offsets around the held hypotheses are no
+//    candidates). Its cells that u explains keep u (RegionFrame::motion);
+//  - from each of its cells that u explains, walks along the grid directions within 45 degrees of u cross unchanged cells
+//    that u explains as well. A run that reaches another changed cell u explains lies between two moving edges of the
+//    same motion: it is inside the moving object, so it moved. A run that meets content u does not explain (held
+//    texture: a held body's outline, a held background) or leaves the picture is not: a held part beside a moving one
+//    keeps its hold. Within 45 degrees of the motion, an edge that a walk crosses is one the motion moves (it changed),
+//    except one nearly parallel to the motion; past such an edge the walk needs held content that u explains all the
+//    way to another moving edge.
+// A redrawn part (a mouth, a blink) has no translation that explains it, so nothing around it is marked.
+// the 8 grid directions, counter-clockwise; kDir8[(k + 4) % 8] is the opposite of kDir8[k]
+inline constexpr int kDir8[8][2] = { {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1} };
+inline void MarkMovedInside(const CellGrid& prev, const CellGrid& cur, float thr, RegionFrame& r)
+{
+    const int W = int(cur.w), H = int(cur.h);
+    const size_t n = r.changed.size();
+    r.moved.assign(n, 0); r.movedCells = 0; r.motion.assign(n, 0);
+    if (!r.changedCells) return;
+    const CellMotion M(prev, cur, r);
+    const float cap = thr + (M.chroma ? kChromaChangeCodes : 0.f);
+    std::vector<uint8_t> seen(n, 0);
+    std::vector<uint32_t> memo(8 * n, 0);   // per walk direction: stamp * 4 + (1 dead end, 2 reaches a moving edge)
+    std::vector<uint32_t> comp, stack, path, fit;
+    uint32_t stamp = 0;
+    for (size_t i0 = 0; i0 < n; ++i0) {
+        if (!r.changed[i0] || seen[i0]) continue;
+        comp.clear(); stack.assign(1, uint32_t(i0)); seen[i0] = 1;
+        while (!stack.empty()) {
+            const uint32_t c = stack.back(); stack.pop_back(); comp.push_back(c);
+            const int x = int(c % W), y = int(c / W);
+            for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) {
+                const int xx = x + q, yy = y + j;
+                if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+                const size_t d = size_t(yy) * W + xx;
+                if (r.changed[d] && !seen[d]) { seen[d] = 1; stack.push_back(uint32_t(d)); }
+            }
+        }
+        // the search runs over the component and its border of unchanged cells: where a part is flat along its motion,
+        // only its outline tells the step, and a wrong step moves the outline onto the border
+        fit.assign(comp.begin(), comp.end());
+        for (uint32_t c : comp) {
+            const int x = int(c % W), y = int(c / W);
+            for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) {
+                const int xx = x + q, yy = y + j;
+                if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+                const size_t d = size_t(yy) * W + xx;
+                if (!r.changed[d] && seen[d] != 2) { seen[d] = 2; fit.push_back(uint32_t(d)); }
+            }
+        }
+        for (size_t k = comp.size(); k < fit.size(); ++k) seen[fit[k]] = 0;
+        const size_t sparseStep = std::max<size_t>(1, fit.size() / 512), denseStep = std::max<size_t>(1, fit.size() / 4096);
+        auto cost = [&](size_t step, int ux, int uy) {
+            double e = 0;
+            for (size_t k = 0; k < fit.size(); k += step) e += std::min(cap, M.res(int(fit[k] % W), int(fit[k] / W), ux, uy));
+            return e;
+        };
+        double best = 1e30; int ux = 0, uy = 0;
+        for (int vy = -16; vy <= 16; vy += 2) for (int vx = -16; vx <= 16; vx += 2) {
+            if (M.heldOffset(vx, vy)) continue;
+            const double e = cost(sparseStep, vx, vy);
+            if (e < best) { best = e; ux = vx; uy = vy; }
+        }
+        const int cx = ux, cy = uy; best = 1e30;
+        for (int vy = cy - 1; vy <= cy + 1; ++vy) for (int vx = cx - 1; vx <= cx + 1; ++vx) {
+            if (M.heldOffset(vx, vy)) continue;
+            const double e = cost(denseStep, vx, vy);
+            if (e < best) { best = e; ux = vx; uy = vy; }
+        }
+        double moved = 0, held = 0;
+        const size_t compStep = std::max<size_t>(1, comp.size() / 4096);
+        for (size_t k = 0; k < comp.size(); k += compStep) {
+            const int x = int(comp[k] % W), y = int(comp[k] / W);
+            moved += M.res(x, y, ux, uy); held += M.held(x, y);
+        }
+        if (!(moved < held)) continue;   // holding (or the camera) explains the component as well: no motion of its own
+        const uint16_t packed = PackMotion(ux, uy);
+        for (uint32_t c : comp) if (M.explains(int(c % W), int(c / W), ux, uy, thr)) r.motion[c] = packed;
+        int dirs[8], nd = 0, behind = 0;
+        {
+            const float ul = std::sqrt(float(ux * ux + uy * uy));
+            float most = 1e9f;
+            for (int k = 0; k < 8; ++k) {
+                const int dx = kDir8[k][0], dy = kDir8[k][1];
+                const float cosA = float(dx * ux + dy * uy) / (ul * std::sqrt(float(dx * dx + dy * dy)));
+                if (cosA >= 0.70710678f - 1e-4f) dirs[nd++] = k;
+                if (cosA < most) { most = cosA; behind = k; }   // the grid direction nearest to -u
+            }
+        }
+        auto nextToChange = [&](int x, int y) {
+            for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) {
+                const int xx = x + q, yy = y + j;
+                if ((q || j) && xx >= 0 && yy >= 0 && xx < W && yy < H && r.changed[size_t(yy) * W + xx]) return true;
+            }
+            return false;
+        };
+        ++stamp;
+        for (uint32_t c : comp) {
+            const int x0 = int(c % W), y0 = int(c / W);
+            if (!M.explains(x0, y0, ux, uy, thr)) continue;
+            for (int a = 0; a < nd; ++a) for (int back = 0; back < 2; ++back) {
+                const int k = back ? (dirs[a] + 4) % 8 : dirs[a];
+                const int dx = kDir8[k][0], dy = kDir8[k][1];
+                uint32_t* mm = &memo[size_t(k) * n];
+                path.clear();
+                uint32_t result = 1;
+                for (int x = x0 + dx, y = y0 + dy; x >= 0 && y >= 0 && x < W && y < H; x += dx, y += dy) {
+                    const size_t i = size_t(y) * W + x;
+                    if (mm[i] / 4 == stamp) { result = mm[i] % 4; break; }
+                    if (r.changed[i]) { result = k == behind || M.explains(x, y, ux, uy, thr) ? 2u : 1u; break; }
+                    if (!(nextToChange(x, y) ? M.explains(x, y, ux, uy, thr) : M.matches(x, y, ux, uy, thr))) break;
+                    path.push_back(uint32_t(i));
+                }
+                for (uint32_t i : path) {
+                    mm[i] = stamp * 4 + result;
+                    if (result == 2 && !r.moved[i]) { r.moved[i] = 1; ++r.movedCells; }
+                }
+            }
+        }
+    }
+}
+
+// The object test (PlanRepairs at s), for what the walks could not close: a part of a moving drawing between its edges and
+// a part of it that moves on its own (a rotating band, a waving sleeve) is an island of keyed cells. A keyed object
+// (8-connected cells unchanged at s, after the keys' majority filter) moved with the moving object around it when
+//  - it is enclosed by that object: every cell around it changed at s or is inside a moving object (RegionFrame::moved);
+//    one held cell beside it (a held background, the rest of a held body) and it is no island, and
+//  - the translation of a mover in its ring (RegionFrame::motion; u and its 8 neighbours, the integer match's precision)
+//    explains the object and its changed ring better than holding does (summed residuals). A held part inside a moving
+//    layer (a character over a parallax plane) is not explained so: its outline and texture hold, they do not move.
+inline bool KeyedObjectMoved(const RegionFrame& f, const CellGrid& prev, const CellGrid& cur, const std::vector<uint32_t>& members)
+{
+    if (f.motion.size() != f.changed.size() || f.moved.size() != f.changed.size() || members.empty()) return false;
+    const int W = int(cur.w), H = int(cur.h);
+    std::vector<uint32_t> ring, own(members);
+    std::sort(own.begin(), own.end());
+    std::vector<uint16_t> cand;
+    {
+        for (uint32_t c : members) {
+            const int x = int(c % W), y = int(c / W);
+            for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) {
+                const int xx = x + q, yy = y + j;
+                if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+                const uint32_t d = uint32_t(yy) * uint32_t(W) + uint32_t(xx);
+                if (!f.changed[d]) {
+                    if (f.moved[d] || std::binary_search(own.begin(), own.end(), d)) continue;
+                    return false;   // a held cell beside it: not enclosed by a moving object
+                }
+                ring.push_back(d);
+                if (f.motion[d] && std::find(cand.begin(), cand.end(), f.motion[d]) == cand.end()) cand.push_back(f.motion[d]);
+            }
+        }
+        std::sort(ring.begin(), ring.end()); ring.erase(std::unique(ring.begin(), ring.end()), ring.end());
+    }
+    if (cand.empty()) return false;
+    const CellMotion M(prev, cur, f);
+    double held = 0;
+    for (uint32_t c : members) held += M.held(int(c % W), int(c / W));
+    for (uint32_t c : ring) held += M.held(int(c % W), int(c / W));
+    for (uint16_t m : cand) {
+        int ux, uy; UnpackMotion(m, ux, uy);
+        for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) {
+            if (M.heldOffset(ux + q, uy + j)) continue;
+            double e = 0;
+            for (uint32_t c : members) e += M.res(int(c % W), int(c / W), ux + q, uy + j);
+            for (uint32_t c : ring) e += M.res(int(c % W), int(c / W), ux + q, uy + j);
+            if (e < held) return true;
+        }
+    }
+    return false;
+}
+
 // thr: the cell change threshold in codes (NoiseFloor::Threshold)
 inline RegionFrame CompareRegions(const CellGrid& prev, const CellGrid& cur, float thr = kCellChangeCodes)
 {
@@ -298,6 +558,9 @@ inline RegionFrame CompareRegions(const CellGrid& prev, const CellGrid& cur, flo
             if (n) { r.changed[size_t(y) * W + x] = 1; ++r.changedCells; }
         }
     r.cut = double(rawChanged) / r.cells > kCutShare && double(rawPlain) / r.cells > kCutShare;
+    // the insides of moving objects (only where a part can be repaired: PlanRepairs repairs nothing across a cut or a
+    // frame that changed over kFadeShare)
+    if (!r.cut && r.changedShare() <= kFadeShare) MarkMovedInside(prev, cur, thr, r);
     r.valid = true;
     return r;
 }
@@ -353,7 +616,6 @@ struct RepairGroup {
     std::vector<uint8_t> mask;            // per cell 0 / 255
 };
 inline constexpr double kMinGroupShare = 0.0008;   // about 100 cells: a small part (a hand) is still a part
-inline constexpr double kFadeShare = 0.6;
 inline constexpr uint32_t kCadenceCap = 4;   // the longest drawing span that still moves over its whole length
 inline constexpr uint32_t kMinSubstitution = 12;  // cells: a redrawn blob (a mouth, an eye) smaller than this stays in the body's span
 inline constexpr uint32_t kLayerCells = 300;      // cells: a key this large inside an object is a second layer in contact
@@ -430,6 +692,9 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
     const CellGrid* gs = gridAt(s);
     if (!gs || !gs->ok() || gs->v.size() != n) return out;
     const uint32_t W = gs->w, H = gs->h;
+    const CellGrid* gPrev = s > 0 ? gridAt(s - 1) : nullptr;   // the object test (round 13)
+    const uint32_t objMin = uint32_t(kMinGroupShare * double(n)) + 1;   // the smallest part (round 13: per object)
+    if (gPrev && (!gPrev->ok() || gPrev->w != W || gPrev->h != H)) gPrev = nullptr;
     // the frames around s: back[k] = the change AT frame s - 1 - k, ahead[k] = AT frame s + 1 + k
     std::vector<const RegionFrame*> back, ahead;
     for (int k = 1; k <= lookahead; ++k) { if (s < uint64_t(k)) break; const RegionFrame* f = frameAt(s - uint64_t(k)); if (!f || !f->valid || f->changed.size() != n) break; back.push_back(f); }
@@ -443,14 +708,16 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
         if (j < s) { const uint64_t k = s - j; return k <= back.size() ? back[size_t(k - 1)] : nullptr; }
         const uint64_t k = j - s; return k <= ahead.size() ? ahead[size_t(k - 1)] : nullptr;
     };
+    // the keys count a cell inside a moving object as changed (RegionFrame::moved, round 13): unchanged there is no hold,
+    // so the flat inside of a drawing that moves at s is not keyed as held, and at its held frames it joins its own span
     std::vector<std::pair<int, int>> key(n, {0, 0});
     for (size_t i = 0; i < n; ++i) {
-        if (fs->changed[i]) continue;
+        if (fs->changedOrMoved(i)) continue;
         int k0 = 0;
-        for (size_t k = 0; k < back.size(); ++k) if (back[k]->changed[i]) { k0 = int(k) + 1; break; }
+        for (size_t k = 0; k < back.size(); ++k) if (back[k]->changedOrMoved(i)) { k0 = int(k) + 1; break; }
         if (!k0) continue;
         int k1 = 0;
-        for (size_t k = 0; k < ahead.size(); ++k) if (ahead[k]->changed[i]) { k1 = int(k) + 1; break; }
+        for (size_t k = 0; k < ahead.size(); ++k) if (ahead[k]->changedOrMoved(i)) { k1 = int(k) + 1; break; }
         if (!k1) continue;
         key[i] = {k0, k1};
     }
@@ -493,6 +760,12 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
                     if (k2[d].first && label[d] < 0) { label[d] = 1; stack.push_back(uint32_t(d)); }
                 }
             }
+            // round 13, the object test: an object that moved at s with a moving neighbour is no hold
+            if (gPrev && KeyedObjectMoved(*fs, *gPrev, *gs, members)) { for (uint32_t c : members) key[c] = {0, 0}; continue; }
+            // a part is an object of at least kMinGroupShare of the cells (round 13: per object, not per key summed over
+            // objects: an edge parallel to a motion, a sliver of a moving drawing, threshold flicker are no part however
+            // many of them share a key)
+            if (members.size() < objMin) { for (uint32_t c : members) key[c] = {0, 0}; continue; }
             std::vector<std::pair<std::pair<int, int>, uint32_t>> votes;
             for (uint32_t c : members) { bool f = false; for (auto& v : votes) if (v.first == k2[c]) { ++v.second; f = true; break; } if (!f) votes.push_back({k2[c], 1u}); }
             auto major = std::max_element(votes.begin(), votes.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
@@ -620,8 +893,28 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             }
         r.mask.assign(n, 0);
         const int dil = 2;
+        // where the part itself is at s: its footprint (held since d0) and its footprint at its phase (t v plus the camera
+        // residual), each with the dilation. Round 13: anywhere else a cell that moved at s (RegionFrame::moved, or a
+        // changed cell its mover's translation explains: RegionFrame::motion) belongs to a moving object and keeps the
+        // frame's own picture, the real drawing, sweep or not; where the part is, the part is laid in as before (a held
+        // part over a layer that moves on its own stays whole).
+        std::vector<uint8_t> partAt;
+        const bool knowsMotion = fs->moved.size() == n && fs->motion.size() == n;
+        if (knowsMotion) {
+            partAt.assign(n, 0);
+            const int tx = int(std::lround(r.t * r.vx + r.shiftX)), ty = int(std::lround(r.t * r.vy + r.shiftY));
+            for (int y = y0; y <= y1; ++y)
+                for (int x = x0; x <= x1; ++x) {
+                    if (!cells[size_t(y) * W + x]) continue;
+                    for (int j = -dil; j <= dil; ++j) for (int q = -dil; q <= dil; ++q) {
+                        const int xa = x + q, ya = y + j, xb = xa + tx, yb = ya + ty;
+                        if (xa >= 0 && ya >= 0 && xa < int(W) && ya < int(H)) partAt[size_t(ya) * W + xa] = 1;
+                        if (xb >= 0 && yb >= 0 && xb < int(W) && yb < int(H)) partAt[size_t(yb) * W + xb] = 1;
+                    }
+                }
+        }
         // Ownership-aware carving (critique C5): inside the sweep (the part's old and new footprints and the way between)
-        // nothing is carved; in the dilation band only changes that motion does not explain are (sparkles, flashes, a
+        // nothing else is carved; in the dilation band only changes that motion does not explain are (sparkles, flashes, a
         // light pulse): a cell that matches d0 moved by the camera is a background scrolling on ones, which the span
         // stream interpolates correctly (carving it would leave the part's d0 outline behind: a ghost edge).
         std::vector<uint32_t> subCand; std::vector<uint64_t> subM;
@@ -635,6 +928,7 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
                 if (!on) continue;
                 const size_t c = size_t(y) * W + x;
                 if (cells[c]) { r.mask[c] = 255; continue; }
+                if (knowsMotion && !partAt[c] && (fs->moved[c] || fs->motion[c])) { ++r.carved; continue; }
                 uint32_t nc = 0; uint64_t m = 0;
                 for (uint64_t j = r.d0 + 1; j < r.d1; ++j) if (rfAt(j)->changed[c]) { ++nc; m = j; }
                 if (nc == 0) { r.mask[c] = 255; continue; }

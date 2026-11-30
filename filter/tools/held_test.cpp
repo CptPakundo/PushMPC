@@ -453,8 +453,10 @@ static void TestLayered()
 }
 
 // ---- per-region rules on synthetic cell grids (no GPU): nested cadences, fades, the gate, the noise floor ----
-// A flat background with texture panning on ones, a body block on twos, a limb block on threes riding on the body
-// (it moves with the body and changes pose on threes), and a second character on twos out of phase.
+// A flat background with texture panning on ones, a body block on twos, a limb block on threes in front of the body's
+// path (its own layer: it changes pose on threes and nothing else; round 13: a limb that rode the body, 4 cells wide on a
+// 6-cell step, changed on every body drawing too, and only the old flat-cell keys gave it a span of three, laid over the
+// body's own drawings), and a second character on twos out of phase.
 static void TestRegionRules()
 {
     const uint32_t W = 160, H = 90;
@@ -468,7 +470,7 @@ static void TestRegionRules()
             float v = float(70 + 25 * std::sin(bx * 0.37) * std::cos(y * 0.29) + 20 * std::sin(bx * 0.113 + y * 0.07) + 15 * std::cos(bx * 0.051 - y * 0.19));   // not periodic
             const double b = bodyX(f);
             if (x >= b && x < b + 14 && y >= 30 && y < 60) v = float(180 + 20 * std::sin(x * 0.9 - b * 0.9));   // the body (texture moves with it)
-            if (x >= b + 14 && x < b + 18 && y >= 34 + limbDy(f) && y < 44 + limbDy(f)) v = 220;                // the limb on threes
+            if (x >= 50 && x < 54 && y >= 34 + limbDy(f) && y < 44 + limbDy(f)) v = 220;                         // the limb on threes
             const double o = otherX(f);
             if (x >= o && x < o + 10 && y >= 50 && y < 80) v = float(140 + 25 * std::cos(y * 0.8));          // the other character
             g.v[size_t(y) * W + x] = v + gain;
@@ -491,13 +493,13 @@ static void TestRegionRules()
                 auto on = [&](double x, double y) { return g.mask[size_t(y) * W + size_t(x)] != 0; };
                 if (on(bodyX(f) + 7, 45)) ++body;
                 if (on(otherX(f) + 5, 65)) ++other;
-                if (g.d1 - g.d0 >= 3 && on(bodyX(f) + 15, 38 + limbDy(f))) ++limbSpan3;
+                if (g.d1 - g.d0 >= 3 && on(51, 38 + limbDy(f))) ++limbSpan3;
                 if (on(80, 10) || on(10, 85)) ++bg;
             }
         if (fade) { Check(total == 0, "a fade (2 codes per frame) stops every region repair (" + std::to_string(total) + " parts)"); continue; }
         char b[200]; std::snprintf(b, sizeof(b), "nested cadences: body on twos repaired on %d frames, the other character (twos, out of phase) on %d, the background on ones %d", body, other, bg);
         Check(body >= 6 && other >= 6 && bg == 0, b);
-        Check(limbSpan3 >= 1, "a limb on threes on the body on twos gets its own span of three (" + std::to_string(limbSpan3) + ")");
+        Check(limbSpan3 >= 1, "a limb on threes in front of the body on twos gets its own span of three (" + std::to_string(limbSpan3) + ")");
     }
     // the gate: wholly held / exact parts open it, live action's near-still frames do not
     {
@@ -513,6 +515,139 @@ static void TestRegionRules()
         for (int i = 0; i < 20; ++i) { clean.Push(1.0f); grainy.Push(4.0f); }
         char b[160]; std::snprintf(b, sizeof(b), "noise floor: change threshold %.1f codes on clean anime, %.1f on a grainy BD", clean.Threshold(), grainy.Threshold());
         Check(std::fabs(clean.Threshold() - 5.0f) < 0.01f && std::fabs(grainy.Threshold() - 12.0f) < 0.01f, b);
+    }
+}
+
+// ---- round 13: a moving drawing with flat bands is no hold; a held part beside a moving one still is ----
+// A: a card of flat vertical colour bands (16 cells wide, outlined) moves on twos by (8, 2) cells per drawing over a
+// textured background (still: the camera's estimate is not under test here). Where a band is wider than the step, its cells repeat in place at the card's own
+// drawings, so the old per-cell keys took them for held and laid the span stream's picture into the new drawing. No part
+// may be laid into the card's sweep at its drawings; at its held frames the card is re-timed whole, as one span of two.
+// B: a held body (flat bands, outlined; on fours) with a textured part sliding past it on ones (3 cells a frame), and a
+// flat body (no texture inside; on fours) with a flat part against its side sliding down on ones: its outline is as flat
+// along that motion as the part, so only its hold around it (the flat inside) keeps it a hold. Both bodies are repaired
+// on their held frames.
+static void TestMovingFlat()
+{
+    const uint32_t W = 200, H = 110;
+    auto bgAt = [](double bx, double y) { return float(70 + 25 * std::sin(bx * 0.37) * std::cos(y * 0.29) + 20 * std::sin(bx * 0.113 + y * 0.07) + 15 * std::cos(bx * 0.051 - y * 0.19)); };
+    auto plan = [&](auto&& gridOf, int N, auto&& visit) {
+        std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+        for (int f = 0; f < N; ++f) { grids[uint64_t(f)] = gridOf(f); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
+        auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
+        auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+        for (int f = 4; f + 4 < N; ++f) visit(f, PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead));
+    };
+    // A
+    {
+        auto cardX = [](int f) { return 20 + 8 * (f / 2); };
+        auto cardY = [](int f) { return 30 + 2 * (f / 2); };
+        auto inCard = [&](int f, int x, int y) { return x >= cardX(f) && x < cardX(f) + 64 && y >= cardY(f) && y < cardY(f) + 40; };
+        auto grid = [&](int f) {
+            CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
+            const float band[4] = { 60.f, 200.f, 120.f, 170.f };
+            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+                float v = bgAt(x, y);
+                if (inCard(f, int(x), int(y))) {
+                    const int lx = int(x) - cardX(f), ly = int(y) - cardY(f);
+                    v = (lx == 0 || ly == 0 || lx == 63 || ly == 39) ? 20.f : band[(lx / 16) % 4];
+                }
+                g.v[size_t(y) * W + x] = v;
+            }
+            return g;
+        };
+        int intoDrawing = 0, drawings = 0, heldWhole = 0, heldFrames = 0, heldSplit = 0;
+        plan(grid, 28, [&](int f, const std::vector<RepairGroup>& groups) {
+            if (f % 2 == 0) {   // the card's drawing: nothing laid into its sweep (its footprints at f - 1 and f)
+                ++drawings;
+                for (const auto& g : groups) for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x)
+                    if (g.mask[size_t(y) * W + x] && (inCard(f, int(x), int(y)) || inCard(f - 1, int(x), int(y)))) ++intoDrawing;
+            } else {            // held: the card's cells under span-2 parts only, nearly all of them
+                ++heldFrames;
+                uint32_t cells = 0, two = 0, other = 0;
+                for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+                    if (!inCard(f, int(x), int(y))) continue;
+                    ++cells; bool t2 = false, o = false;
+                    for (const auto& g : groups) if (g.mask[size_t(y) * W + x]) { if (g.d1 - g.d0 == 2) t2 = true; else o = true; }
+                    two += t2; other += o;
+                }
+                heldWhole += two * 10 >= cells * 9; heldSplit += other > 0;
+            }
+        });
+        char b[240];
+        std::snprintf(b, sizeof(b), "a moving card of flat bands: nothing laid into its drawings (%d mask cells over %d drawings)", intoDrawing, drawings);
+        Check(drawings >= 8 && intoDrawing == 0, b);
+        std::snprintf(b, sizeof(b), "its held frames re-time it whole as one span of two (%d of %d frames, %d split)", heldWhole, heldFrames, heldSplit);
+        Check(heldFrames >= 8 && heldWhole == heldFrames && heldSplit == 0, b);
+    }
+    // B
+    {
+        auto bodyX = [](int f) { return 40 + 4 * (f / 4); };   // on fours
+        auto partX = [](int f) { return 20 + 3 * f; };         // on ones, in front
+        auto flatX = [](int f) { return 120 - 4 * (f / 4); };  // the flat body, on fours
+        auto flatY = [](int f) { return 40 + 3 * (f % 16); };  // the part against its side, sliding down
+        auto grid = [&](int f) {
+            CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
+            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+                const int ix = int(x), iy = int(y);
+                float v = bgAt(x, y);
+                const int bx = bodyX(f);
+                if (ix >= bx && ix < bx + 40 && iy >= 10 && iy < 40) {   // the banded body
+                    const int lx = ix - bx, ly = iy - 10;
+                    v = (lx == 0 || ly == 0 || lx == 39 || ly == 29) ? 20.f : ((lx / 10) % 2 ? 150.f : 90.f);
+                }
+                if (ix >= partX(f) && ix < partX(f) + 8 && iy >= 20 && iy < 28) v = float(100 + 60 * std::sin(ix * 1.3 + iy * 0.7));   // the part
+                const int fx = flatX(f);
+                if (ix >= fx && ix < fx + 30 && iy >= 55 && iy < 95) v = (ix == fx || iy == 55 || ix == fx + 29 || iy == 94) ? 25.f : 160.f;
+                if (ix >= fx + 30 && ix < fx + 36 && iy >= flatY(f) && iy < flatY(f) + 8) v = 230.f;   // the part against it
+                g.v[size_t(y) * W + x] = v;
+            }
+            return g;
+        };
+        int heldFrames = 0, banded = 0, flat = 0;
+        plan(grid, 28, [&](int f, const std::vector<RepairGroup>& groups) {
+            if (f % 4 == 0) return;   // the bodies' drawings
+            ++heldFrames;
+            auto on = [&](int x, int y) { for (const auto& g : groups) if (g.mask[size_t(y) * W + size_t(x)]) return true; return false; };
+            const int bx = bodyX(f), fx = flatX(f);
+            banded += on(bx, 30) && on(bx + 39, 15) && on(bx + 20, 10);   // its outline, left, right and top
+            flat += on(fx, 75) && on(fx + 29, 62) && on(fx + 29, 88);       // its outline, left and right (the part slides past)
+        });
+        char b[240];
+        std::snprintf(b, sizeof(b), "a held banded body with a part sliding past it is repaired on %d of %d held frames", banded, heldFrames);
+        Check(heldFrames >= 12 && banded * 10 >= heldFrames * 9, b);
+        std::snprintf(b, sizeof(b), "a held flat body with a part sliding down beside it is repaired on %d of %d held frames", flat, heldFrames);
+        Check(flat * 10 >= heldFrames * 9, b);
+    }
+    // C: a body on twos whose texture runs across it only (uniform up and down), with a limb riding on its side that
+    // changes pose on threes by a vertical step, over a background panning on ones: at the body's held frames where the
+    // limb moves, the limb's motion explains the body's cells about as well as holding does, yet the body is held (the
+    // cells around it hold: it is no island inside a moving object)
+    {
+        auto bodyX = [](int f) { return 20 + 6 * (f / 2); };
+        auto limbDy = [](int f) { return ((f / 3) % 2) ? 6 : 0; };
+        auto grid = [&](int f) {
+            CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
+            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+                const int ix = int(x), iy = int(y), b = bodyX(f);
+                float v = bgAt(x + 1.0 * f, y);   // the background pans on ones
+                if (ix >= b && ix < b + 14 && iy >= 30 && iy < 60) v = float(180 + 20 * std::sin((ix - b) * 0.9));
+                if (ix >= b + 14 && ix < b + 18 && iy >= 34 + limbDy(f) && iy < 44 + limbDy(f)) v = 220.f;
+                g.v[size_t(y) * W + x] = v;
+            }
+            return g;
+        };
+        int posed = 0, kept = 0;
+        plan(grid, 28, [&](int f, const std::vector<RepairGroup>& groups) {
+            if (f % 2 == 0 || f % 3 != 0) return;   // the body held, the limb redrawn
+            ++posed;
+            bool on = false;
+            for (const auto& g : groups) on |= g.mask[size_t(45) * W + size_t(bodyX(f) + 7)] != 0;
+            kept += on;
+        });
+        char b[200];
+        std::snprintf(b, sizeof(b), "a held body is repaired where its riding limb moves at the frame (%d of %d frames)", kept, posed);
+        Check(posed >= 3 && kept == posed, b);
     }
 }
 
@@ -1608,6 +1743,7 @@ int main()
     TestGpu();
     TestLayered();
     TestRegionRules();
+    TestMovingFlat();
     TestRound3();
     TestRound5Plans();
     TestRound5Compose();
