@@ -3265,13 +3265,15 @@ struct PushCore {
             for (const auto& a : acts) readyGraph.push_back({a.frame, a.multiplier, a.gap});
         }
         st.heldSpans = retimer.Spans();
-        while (graph && graph->nextFrameSlotAvailable()) {
+        int heldBy = 0;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
+        for (;;) {
+            if (!(graph && graph->nextFrameSlotAvailable())) { heldBy = 1; break; }
             if (repJob.active) {
                 // round 7 (RepairSequence.h): the frame taken for the graph while its repair runs; its steps all run here
                 // (each lay-in right after the D3D11 context's GPU wait for its span work), then it goes to the graph
                 bool done = false;
                 if (const int rr = repairAdvance(done); rr != PUSHCORE_OK) return rr;
-                if (!done) break;
+                if (!done) { heldBy = 2; break; }
                 Pending p = std::move(repJob.p); const ReadyGraph r = repJob.r;
                 repJob = {};
                 holdAnimNow = retimingOn() && (animationGate() || (heldRatio.Size() >= 48 && heldRatio.Ratio() >= 0.20));
@@ -3279,10 +3281,10 @@ struct PushCore {
                 if (rc != PUSHCORE_OK) return rc;
                 continue;
             }
-            if (readyGraph.empty()) break;
+            if (readyGraph.empty()) { heldBy = pendingIn.empty() ? 3 : 4; break; }
             const ReadyGraph r = readyGraph.front();
             // source repair: a frame goes to the graph once the frames its parts' next drawings could be in are classified
-            if (repairMode() || holdActive()) { if (!planReady(r.seq, final)) break; }
+            if (repairMode() || holdActive()) { if (!planReady(r.seq, final)) { heldBy = 5; break; } }
             else if (transientOnly() && !TransientReady(r.seq, final, tAnyStat, tLastStat)) break;   // the live flash test's look-ahead
             readyGraph.pop_front();
             auto it = waiting.find(r.seq);
@@ -3311,7 +3313,17 @@ struct PushCore {
             const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, p.seq, Clock::now());
             if (rc != PUSHCORE_OK) return rc;
         }
+        headHeldAccount(queuedFrames() ? heldBy : 0);
         return PUSHCORE_OK;
+    }
+    // round 14 (log only): the time the armed queue's head spent held, by what held it at each pump's end (a graph slot,
+    // its repair under way, the re-timer's look-ahead, its test read, its plan), this graph; the per-graph close logs it
+    double headMs[6] = {}; uint64_t headN[6] = {}; int headWhy = -1; Clock::time_point headSince{};
+    void headHeldAccount(int why) {
+        if (!retimingOn()) { headWhy = -1; return; }
+        const auto now = Clock::now();
+        if (headWhy >= 0) headMs[headWhy] += std::chrono::duration<double, std::milli>(now - headSince).count();
+        headWhy = why; headSince = now; ++headN[why];
     }
 
     // ---- anime round 5: the hold compose ----
@@ -4523,6 +4535,10 @@ struct PushCore {
         }
         setPhase("teardown: source repair planner");
         stopPlanner();
+        if (headN[1] + headN[2] + headN[3] + headN[4] + headN[5])   // round 14 (log only)
+            veyra::log::info("pushcore", std::format("queue head held (this graph, armed): by a graph slot {:.0f} ms, by its repair under way {:.0f} ms, by the re-timer's look-ahead {:.0f} ms, by its test read {:.0f} ms, by its plan {:.0f} ms; free {:.0f} ms ({} pumps)",
+                headMs[1], headMs[2], headMs[3], headMs[4], headMs[5], headMs[0], headN[0] + headN[1] + headN[2] + headN[3] + headN[4] + headN[5]));
+        for (auto& v : headMs) v = 0; for (auto& v : headN) v = 0; headWhy = -1;
         if (plClassN || plPlanN)   // round 14 (log only): the planner thread's own time (the CPU it spends per source frame)
             veyra::log::info("pushcore", std::format("planner (this graph): {} frame(s) classified, mean {:.2f} ms, longest {:.2f} ms; {} plan(s), mean {:.2f} ms, longest {:.2f} ms; longest backlog {} job(s)",
                 plClassN, plClassN ? plClassMs / double(plClassN) : 0.0, plClassMax, plPlanN, plPlanN ? plPlanMs / double(plPlanN) : 0.0, plPlanMax, plBacklogMax));
