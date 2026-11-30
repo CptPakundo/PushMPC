@@ -34,6 +34,8 @@
 #include "PushCoreHold.h"
 #include "HoldDefer.h"
 #include "RepairSequence.h"
+#include "StageCost.h"
+#include "PushCoreTimer11.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace pushmpc::held;
@@ -1482,8 +1484,78 @@ static void TestTransientReads()
           "transient reads: a read waits at the release (final), one interval before the deadline, or with more than half the result ring unread");
 }
 
+// The cost study's stage block (StageCost.h) and the D3D11 timer's mid point (PushCoreTimer11.h)
+static void TestStageCost()
+{
+    namespace sc = pushmpc::stagecost;
+    const auto now = sc::Clock::now();
+    {
+        sc::Window w;
+        w.push(500.0, now - std::chrono::seconds(25));   // older than the 20 s window (samples come in time order)
+        for (int i = 1; i <= 100; ++i) w.push(double(i), now);
+        w.push(0.0, now); w.push(-1.0, now); w.push(std::nan(""), now);
+        Check(w.count(now) == 100 && w.pct(0.5, now) == 50.0 && w.pct(0.95, now) == 95.0 && sc::Quantile({}, 0.5) < 0,
+              "stage cost window: nearest-rank p50 / p95 of the last 20 s; 0, negative, NaN and older samples are not measurements");
+    }
+    {
+        sc::Set s;
+        s.pushTest(1.0, 0.4, now); s.pushTest(0.5, -1.0, now); s.pushTest(0.3, 0.9, now);   // mid after the end: not a split
+        const auto held = s.w[sc::HeldTest].values(now), flash = s.w[sc::FlashTest].values(now);
+        Check(held.size() == 3 && flash.size() == 1 && std::fabs(flash[0] - 0.6) < 1e-9 && std::count(held.begin(), held.end(), 0.4) == 1
+              && std::count(held.begin(), held.end(), 0.5) == 1 && std::count(held.begin(), held.end(), 0.3) == 1,
+              "stage cost: the test span's mid point splits the held-frame test (begin..mid) from the flash test (mid..end); no mid = the held-frame test alone");
+        s.pushCompose(2.0, sc::kLine | sc::kMask, now); s.pushCompose(1.0, sc::kWhole, now); s.pushCompose(0.5, 0, now);
+        Check(s.w[sc::Compose].count(now) == 3 && s.w[sc::ComposeLine].count(now) == 1 && s.w[sc::ComposeMask].count(now) == 1
+              && s.w[sc::ComposeFlash].count(now) == 1 && s.w[sc::ComposeFlash].pct(0.5, now) == 1.0,
+              "stage cost: a composed pair counts in the whole compose and in each class it carried (line art, whole / flash hold, mask)");
+        Check(sc::Set::UnstagedMs(10.0, { 2.0, 3.0, -1.0 }) == 5.0 && sc::Set::UnstagedMs(-1.0, { 1.0 }) < 0 && sc::Set::UnstagedMs(4.0, { 3.0, 3.0 }) == 0.0,
+              "stage cost: unstaged = the graph's span minus its measured stages (never negative; no span = not measured)");
+        s.pushGraph(0.12, 1.5, -1.0, 6.0, 0.9, -1.0, -1.0, 9.0, now);
+        s.pushGraph(0.10, 1.7, 0.2, 6.2, 1.0, -1.0, -1.0, 7.0, now);   // the stages fill the span: unstaged 0 counts
+        Check(s.graphFrames(now) == 2 && s.w[sc::Flow].count(now) == 1 && s.w[sc::Unstaged].count(now) == 2 && s.w[sc::VideoHdr].count(now) == 0
+              && std::fabs(s.w[sc::Unstaged].pct(0.95, now) - 1.38) < 1e-9,
+              "stage cost: a graph sample feeds its measured stages, the unstaged rest (0 included) and the frame count");
+        const std::string line = s.line("every 5 s", 0.31, 0.42, 64, now);
+        const auto p = sc::ParseLine(line);
+        const bool shape = line.rfind("stage cost (every 5 s; GPU ms per event over the last 20 s, p50/p95/n): color ", 0) == 0 && line.back() != ',';
+        const auto has = [&](const char* n, double p50, double p95, uint32_t k) { auto it = p.find(n); return it != p.end() && std::fabs(it->second.p50 - p50) < 5e-4 && std::fabs(it->second.p95 - p95) < 5e-4 && it->second.n == k; };
+        bool names = true; for (int i = 0; i < sc::Count; ++i) names = names && line.find(std::string(" ") + sc::Name(i) + " ") != std::string::npos;
+        Check(shape && names && has("color", 0.10, 0.12, 2) && has("sr", 1.5, 1.7, 2) && has("flashTest", 0.6, 0.6, 1) && has("composeLine", 2.0, 2.0, 1)
+              && has("deband", 0.31, 0.42, 64) && !p.count("videoHdr") && line.find(" videoHdr -/-/0,") != std::string::npos && !p.count("repair"),
+              "stage cost line: every stage named (a missing one -/-/0), p50/p95/n with 3 decimals, deband from its own window; ParseLine reads it back");
+        s.clear();
+        Check(s.graphFrames(now) == 0 && s.w[sc::Color].count(now) == 0 && sc::ParseLine("hold compose: 3 pairs").empty(), "stage cost: clear, and a line that is not one parses to nothing");
+    }
+    {   // the D3D11 timer's mid point on WARP: begin, mid, end; the span's total with or without the mid point
+        ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx;
+        const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1 };
+        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) { Check(false, "WARP device for the timer"); return; }
+        pushmpc::GpuTimer11 t;
+        if (!t.init(dev.Get())) { Check(false, "D3D11 timer queries on WARP"); return; }
+        D3D11_TEXTURE2D_DESC d{}; d.Width = 1024; d.Height = 1024; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> a, b; dev->CreateTexture2D(&d, nullptr, &a); dev->CreateTexture2D(&d, nullptr, &b);
+        const int s1 = t.begin(ctx.Get());
+        if (a && b) ctx->CopyResource(b.Get(), a.Get());
+        t.mid(ctx.Get(), s1);
+        if (a && b) ctx->CopyResource(a.Get(), b.Get());
+        t.end(ctx.Get(), s1);
+        const int s2 = t.begin(ctx.Get());
+        t.end(ctx.Get(), s2);
+        t.mid(ctx.Get(), s2);   // after the end: ignored
+        ctx->Flush();
+        double tot1 = -2, mid1 = -2, tot2 = -2, mid2 = -2; int got = 0;
+        for (int k = 0; k < 300 && got < 2; ++k) {
+            t.collectMid(ctx.Get(), [&](int i, double ms, double m) { if (i == s1) { tot1 = ms; mid1 = m; ++got; } else if (i == s2) { tot2 = ms; mid2 = m; ++got; } });
+            if (got < 2) Sleep(10);
+        }
+        Check(s1 >= 0 && s2 >= 0 && got == 2 && tot1 >= 0 && mid1 >= 0 && mid1 <= tot1 && tot2 >= 0 && mid2 < 0,
+              "D3D11 timer (WARP): a span's mid point lies between its begin and end; a span without one reports none (" + std::to_string(tot1) + " / " + std::to_string(mid1) + " ms)");
+    }
+}
+
 int main()
 {
+    TestStageCost();
     TestDrainGate();
     TestTransientReads();
     TestHoldDefer();

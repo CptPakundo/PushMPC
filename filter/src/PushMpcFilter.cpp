@@ -3072,8 +3072,9 @@ private:
         ComPtr<ID3D11Buffer> acc, staging[4]; ComPtr<ID3D11UnorderedAccessView> uav; ComPtr<ID3D11ComputeShader> cs;
         LONGLONG qpc[4] = {}; uint64_t written = 0, read = 0; float lastMean = -1.0f; uint64_t cuts = 0; LONGLONG lastQpc = 0; bool failed = false;
     } m_lim;
-    // GPU time of the HDR10 output conversion (D3D11 timestamps; the SDR to HDR curve is fused into it)
-    struct ConvTimer { ComPtr<ID3D11Query> disjoint[4], t0[4], t1[4]; uint64_t issued = 0, done = 0; bool open = false; std::vector<float> ms; LONGLONG lastLog = 0; } m_conv;
+    // GPU time of the output conversion (D3D11 timestamps): the HDR10 one (the SDR to HDR curve is fused into it) and, since
+    // the cost study, the SDR draw into the renderer's sample too (sdr: what the last timed frames were; its own log wording)
+    struct ConvTimer { ComPtr<ID3D11Query> disjoint[4], t0[4], t1[4]; uint64_t issued = 0, done = 0; bool open = false; std::vector<float> ms; LONGLONG lastLog = 0; bool sdr = false; } m_conv;
     std::atomic<double> m_convMs = -1.0;
     void ItmLimit(ID3D11ShaderResourceView* srv, CD3D11Sample* s, bool real, bool hdrIn);
     void ConvBegin(); void ConvEnd();
@@ -3445,6 +3446,10 @@ void CPushMpcFilter::ConvBegin()
         const LONGLONG q = Qpc();
         if (!m_conv.lastLog || QpcMs(q - m_conv.lastLog) >= 10000.0) {
             m_conv.lastLog = q;
+            if (m_conv.sdr)   // the SDR draw of each output frame into the renderer's sample (the "show" side of the cost study)
+                Log(std::format("SDR output conversion GPU time (pushcore's RGB into the renderer's sample): median {:.3f} ms, p95 {:.3f} ms over {} frames",
+                    v[v.size() / 2], v[v.size() * 95 / 100], v.size()));
+            else
             Log(std::format("HDR10 output conversion GPU time ({}): median {:.3f} ms, p95 {:.3f} ms over {} frames", !m_itmOn.load() ? "no SDR to HDR curve"
                 : m_cfg.itmBypass ? "ItmBypass: the plain 203 cd/m2 mapping" : "with PushMPC's SDR to HDR curve", v[v.size() / 2], v[v.size() * 95 / 100], v.size()));
         }
@@ -4623,16 +4628,23 @@ void CPushMpcFilter::CopierLoop()
             if (s->fmt.fmt == Fmt::Y410 || s->fmt.fmt == Fmt::Y416) {
                 if (!hdrIn && !m_warnedSdrIntoY410) { m_warnedSdrIntoY410 = true; Log("pushcore output is SDR in an HDR10 connection: converted to PQ BT.2020 (SDR white 203 cd/m2)"); }
                 ItmLimit(SrvFor(fr[i].texture), s, fr[i].kind == PUSHCORE_FRAME_REAL, hdrIn);
+                if (m_conv.sdr) { m_conv.ms.clear(); m_conv.sdr = false; }
                 ConvBegin();
                 Dispatch(def.Get(), s, s->fmt.fmt == Fmt::Y416 ? m_csRgb2Y416.Get() : m_csRgb2Y410.Get(), SrvFor(fr[i].texture), nullptr, !hdrIn, false);
                 ConvEnd();
             } else if (s->fmt.fmt == Fmt::P010H) {
                 ItmLimit(SrvFor(fr[i].texture), s, fr[i].kind == PUSHCORE_FRAME_REAL, hdrIn);
+                if (m_conv.sdr) { m_conv.ms.clear(); m_conv.sdr = false; }
                 ConvBegin();
                 DispatchP010(def.Get(), s, m_scrCopier, true, SrvFor(fr[i].texture), nullptr, !hdrIn, false);
                 ConvEnd();
             } else {
+                // the cost study (PUSHMPC_STAGE_TIMING=1, as pushcore's stage cost line): the SDR draw timed too (D3D11
+                // timestamps, 4 in flight; the "SDR output conversion" log line); untimed otherwise, as before
+                static const bool timeSdr = [] { const char* e = std::getenv("PUSHMPC_STAGE_TIMING"); return e && e[0] == '1' && !e[1]; }();
+                if (timeSdr) { if (!m_conv.sdr) { m_conv.ms.clear(); m_conv.sdr = true; } ConvBegin(); }
                 Draw(def.Get(), s, m_psRgb.Get(), SrvFor(fr[i].texture), nullptr);
+                if (timeSdr) ConvEnd();
             }
             m_api->presented(src, fr[i].lease, m_ctx.Get());
             SetEvent(m_hLease);

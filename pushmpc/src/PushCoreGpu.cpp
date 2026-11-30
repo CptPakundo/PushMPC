@@ -35,6 +35,7 @@
 #include "HoldPlan.h"              // anime round 5: hold plans for generated frames (motion classes, transients)
 #include "PushCoreHold.h"          // ... and their compose pass
 #include "PushCoreTimer11.h"       // the route's D3D11 passes timed (PushCoreStats route block)
+#include "StageCost.h"             // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
@@ -203,7 +204,8 @@ static_assert(offsetof(PushCoreSettings, srFamily) == PUSHCORE_SETTINGS_SIZE_BAS
 static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2, "PushCoreSettings V2 layout");
 static_assert(offsetof(PushCoreStats, debandMs) == PUSHCORE_STATS_SIZE_M2C, "PushCoreStats M2c layout");
 static_assert(offsetof(PushCoreStats, fullCostRecentP95Ms) == PUSHCORE_STATS_SIZE_HUD_LOCK, "PushCoreStats route block offset");
-static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats route block layout");
+static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats stage block offset");
+static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_STAGE_COST, "PushCoreStats stage block layout");
 bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     if (!in || in->structSize < PUSHCORE_SETTINGS_SIZE_BASE) return false;
     PushCoreSettings s{};
@@ -1099,12 +1101,24 @@ struct PushCore {
     CostWindow costCompose, costTest;
     pushmpc::GpuTimer11 routeTimer;
     uint8_t routeTimerKind[pushmpc::GpuTimer11::kSlots]{};   // 1 compose, 2 test
+    // the stage block (PushCoreStats, measured only): GPU ms per stage of this stream; the test span's mid point splits the
+    // held-frame test from the flash test, a compose span's class says what the pair carried (stagecost::kLine / kWhole / kMask)
+    pushmpc::stagecost::Set stage;
+    uint8_t routeTimerClass[pushmpc::GpuTimer11::kSlots]{};
+    bool stageLogOn = [] { const char* e = std::getenv("PUSHMPC_STAGE_TIMING"); return e && std::atoi(e) == 1; }();   // the "stage cost" line every 5 s
+    Clock::time_point stageLogNext{};
+    void stageLog(const char* why) {
+        veyra::log::info("pushcore", stage.line(why, deband.pctMs(0.5), deband.pctMs(0.95), deband.samples()));
+    }
     std::set<uint64_t> repairedSeq;                          // repaired source frames not given to the graph yet
     bool lastComposed = false;                               // composeHolds: the pair it was given got a compose pass
     struct GraphMark { Clock::time_point t; bool repaired, composed; };
     std::deque<GraphMark> graphMarks;                        // per source frame given to the graph (the last 3 s)
     void routeTimes() {
-        routeTimer.collect(imm.Get(), [&](int i, double ms) { (routeTimerKind[i] == 1 ? costCompose : costTest).push(ms); });
+        routeTimer.collectMid(imm.Get(), [&](int i, double ms, double midMs) {
+            (routeTimerKind[i] == 1 ? costCompose : costTest).push(ms);
+            if (routeTimerKind[i] == 1) stage.pushCompose(ms, routeTimerClass[i]); else stage.pushTest(ms, midMs);
+        });
     }
     void markGraphFrame(uint64_t seq, bool composed) {
         const auto now = Clock::now();
@@ -2038,6 +2052,11 @@ struct PushCore {
         gd.nrAutoPoolLayer.reset();
         gd.shareableOutputs = (flags & PUSHCORE_FLAG_EGRESS_COPY) == 0 && !xefgRoute;   // XeFG: XefgStage's outputs are what D3D11 sees
         gd.pushMpcCutGuard = !haveSettings || settings.cutGuard != 0;   // the scene-cut guard for every backend
+        // TEST ONLY (the cost study's guard-off arm): PUSHMPC_CUT_GUARD=0 builds the graph without the guard; never set by a host
+        if (const char* e = std::getenv("PUSHMPC_CUT_GUARD"); e && std::atoi(e) == 0 && *e == '0' && gd.pushMpcCutGuard) {
+            gd.pushMpcCutGuard = false;
+            veyra::log::warn("pushcore", "scene-cut guard off: TEST ONLY switch PUSHMPC_CUT_GUARD=0");
+        }
         // PushFPS Live HUD Lock (PushHudLock): the graph's frame generation only (not XeFG / VPL, which generate outside it).
         // PushFPS's still rule (hudStill, "can soften camera pans") stays off for video.
         gd.hudLock = haveSettings && settings.hudLock != 0;
@@ -2574,6 +2593,9 @@ struct PushCore {
             // the stages outside the graph: Intel VSR (bridge timestamps) as the upscaler, Intel VPL as the frame generation
             if (ivsrOn && p.srMs < 0 && !ivsrMs.empty()) { p.srMs = ivsrMs.front(); ivsrMs.pop_front(); }
             if (vplOn && p.fgBatchMs < 0 && !vplMs.empty()) { p.fgBatchMs = vplMs.front(); p.fg1Ms = p.fgBatchMs; vplMs.pop_front(); }
+            // the stage block: the graph's stages of this source frame, its optical flow (the graph measures it; the
+            // per-frame sample has no field for it) and what of the execution span no stage covers
+            stage.pushGraph(p.colorMs, p.srMs, ms(GpuStage::Flow), p.fgBatchMs, p.fg1Ms, p.videoHdrMs, p.nrMs, p.graphMs);
             if (hlxGraph && !hlxFsrTest.recorded) {   // HLX FSR 4's self-test: the FSR upscaler measured on 240 frames
                 ++hlxFsrTest.seen;
                 if (p.srMs > 0 && ++hlxFsrTest.count == kPortSelfTestFrames) testRecord(hlxFsrTest, true, std::format("HLX FSR 4 upscaled {} frames", kPortSelfTestFrames));
@@ -2603,6 +2625,10 @@ struct PushCore {
             while (gapOf.size() > 256) gapOf.erase(gapOf.begin());
             if (timings.size() >= 16384) timings.pop_front();
             timings.push_back(p);
+        }
+        if (stageLogOn) {   // PUSHMPC_STAGE_TIMING=1 (the cost study): the stage block as a log line every 5 s
+            const auto now = Clock::now();
+            if (now >= stageLogNext) { if (stageLogNext != Clock::time_point{}) stageLog("every 5 s"); stageLogNext = now + std::chrono::seconds(5); }
         }
     }
 
@@ -2669,8 +2695,10 @@ struct PushCore {
             const int tt = !discIn && prevIngestSlot >= 0 ? routeTimer.begin(imm.Get()) : -1;   // the test's GPU time (both compares)
             if (prevIngestSlot >= 0 && !discIn)
                 p.compared = held.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot].tex.Get(), stream.width, stream.height, seq);
-            if (held2Ok && transientsWanted() && prevIngestSlot2 >= 0 && !discIn)
+            if (held2Ok && transientsWanted() && prevIngestSlot2 >= 0 && !discIn) {
+                routeTimer.mid(imm.Get(), tt);   // the stage block: the held-frame test ends here, the flash test follows
                 p.compared2 = held2.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot2].tex.Get(), stream.width, stream.height, seq);
+            }
             if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
             if ((p.compared || p.compared2) && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) p.test11 = ++value11;   // round 7: testRead waits on the CPU for this
             imm4->Flush();
@@ -3421,6 +3449,7 @@ struct PushCore {
         const float px = holdCellPx.load() * out2src;
         const double a100 = double(b.out.batch.a100ns), span = double(b.out.batch.b100ns) - a100;
         bool pairHeld = false, pairFlash = false;
+        uint8_t cls = 0;   // the stage block: what this pair's compose carried
         for (uint32_t i = 0; i < b.out.batch.count; ++i) {
             auto& f = b.out.batch.frames[i];
             if (f.kind != FrameKind::Generated || !f.lease) continue;
@@ -3446,11 +3475,14 @@ struct PushCore {
                 if (!holdPass.compose(imm.Get(), G, A, B, pass)) { ++holdFail; continue; }
                 composed = true;
                 if (j.line[k]) ++holdLineFrames;
+                if (pass.flags & pushmpc::HoldCompose::kLineArt) cls |= pushmpc::stagecost::kLine;
+                if (pass.flags & pushmpc::HoldCompose::kWhole) cls |= pushmpc::stagecost::kWhole;
+                if (pass.flags & pushmpc::HoldCompose::kMask) cls |= pushmpc::stagecost::kMask;
             }
             if (composed) ++holdFrames;
         }
         holdPairs += pairHeld; holdFlashes += pairFlash;
-        if (ct >= 0) { routeTimerKind[ct] = 1; routeTimer.end(imm.Get(), ct); }
+        if (ct >= 0) { routeTimerKind[ct] = 1; routeTimerClass[ct] = cls; routeTimer.end(imm.Get(), ct); }
     }
     // round 6b: the previous real frame (A) into a snapshot slot, on the D3D12 queue right after the pair's group (nothing
     // later on the queue has overwritten it yet; the graph may reuse its texture once the host presented it). -1: no slot
@@ -3678,7 +3710,7 @@ struct PushCore {
         for (int q = 0; q < 16; ++q) {
             if (!repairQueryValue[q] || repairQueryValue[q] > done) continue;
             const uint64_t a = repairQueryMap[2 * q], b = repairQueryMap[2 * q + 1];
-            if (b > a) costRepair.push(double(b - a) / tsPerMs);
+            if (b > a) { costRepair.push(double(b - a) / tsPerMs); stage.push(pushmpc::stagecost::Repair, double(b - a) / tsPerMs); }
             repairQueryValue[q] = 0;
         }
     }
@@ -4415,6 +4447,8 @@ struct PushCore {
         }
         if (holdOn) holdLogClose();
         routeLogClose();
+        if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
+        stage.clear(); stageLogNext = {};
         if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
             veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,
                 readFenceCached == 0 ? "TEST ONLY switch PUSHMPC_READ_FENCE 0: inside Map, under the D3D11 device's lock" : "a CPU wait on the fence, outside the D3D11 device's lock"));
@@ -4562,6 +4596,7 @@ struct PushCore {
         dropQueued();
         haveReal = false; needReset = true;
         st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
+        stage.clear(); stageLogNext = {};
         costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); decisionOf.clear(); inflight.clear();
         initCostWindows();
@@ -5016,6 +5051,20 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
         const auto sh = core->routeShares();
         core->st.repairShare = sh.first; core->st.composeShare = sh.second;
         core->st.routeArmed = core->retimingOn() ? 1u : 0u;
+    }
+    if (s->structSize >= PUSHCORE_STATS_SIZE_STAGE_COST) {   // the stage block (measured only; collected on the submit thread, like the route block); only for a caller that reads it
+        namespace sc = pushmpc::stagecost;
+        auto& S = core->stage;
+        const auto now = sc::Clock::now();
+        auto q = [&](int s, double& p50, double& p95) { const auto x = S.w[size_t(s)].values(now); p50 = sc::Quantile(x, 0.5); p95 = sc::Quantile(x, 0.95); };
+        auto& t = core->st;
+        q(sc::Color, t.colorMsP50, t.colorMsP95); q(sc::Sr, t.srMsP50, t.srMsP95); q(sc::Flow, t.flowMsP50, t.flowMsP95);
+        q(sc::FgBatch, t.fgBatchMsP50, t.fgBatchMsP95); q(sc::Fg1, t.fg1MsP50, t.fg1MsP95); q(sc::VideoHdr, t.videoHdrMsP50, t.videoHdrMsP95);
+        q(sc::Unstaged, t.unstagedMsP50, t.unstagedMsP95);
+        q(sc::HeldTest, t.heldTestMsP50, t.heldTestMsP95); q(sc::FlashTest, t.flashTestMsP50, t.flashTestMsP95);
+        q(sc::ComposeLine, t.composeLineMsP50, t.composeLineMsP95); q(sc::ComposeFlash, t.composeFlashMsP50, t.composeFlashMsP95);
+        q(sc::ComposeMask, t.composeMaskMsP50, t.composeMaskMsP95);
+        t.stageSamples = S.graphFrames(now);
     }
     core->st.fgBackend = core->runFg;
     core->st.fgFallback = core->fgFellBack ? 1u : 0u;

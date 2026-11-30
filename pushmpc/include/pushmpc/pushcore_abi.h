@@ -402,10 +402,27 @@ typedef struct PushCoreStats {
     float repairShare, composeShare;
     uint32_t routeArmed;
     uint32_t routeCostReserved;
+    /* Appended (the stage block; present when the returned structSize >= PUSHCORE_STATS_SIZE_STAGE_COST; an older core
+       returns a smaller structSize and leaves these as the caller set them): GPU ms per event of each stage on this stream
+       over the last 20 s, p50 / p95, < 0 = not measured. Measured only, for diagnostics and cost studies: nothing decides
+       from them (admission and Auto keep the costs above). The graph's stages per source frame (D3D12 timestamps): colour,
+       upscaler, optical flow, the frame generation group and its first frame, RTX Video HDR, and "unstaged" = the graph's
+       execution span minus those stages (queue waits such as a frame generation hand-off, and passes outside the marked
+       stages). The held-frame route's D3D11 passes: the held-frame test and the flash test per tested frame (testMs above is
+       their sum on a frame that runs both), and the hold compose per composed pair that carried line art / a whole (flash)
+       hold / a masked hold (a pair counts in each it carried). stageSamples: source frames with a graph sample in the
+       window. With PUSHMPC_STAGE_TIMING=1 pushcore also logs the "stage cost" line every 5 s (one at each close always). */
+    double colorMsP50, colorMsP95, srMsP50, srMsP95, flowMsP50, flowMsP95;
+    double fgBatchMsP50, fgBatchMsP95, fg1MsP50, fg1MsP95, videoHdrMsP50, videoHdrMsP95, unstagedMsP50, unstagedMsP95;
+    double heldTestMsP50, heldTestMsP95, flashTestMsP50, flashTestMsP95;
+    double composeLineMsP50, composeLineMsP95, composeFlashMsP50, composeFlashMsP95, composeMaskMsP50, composeMaskMsP95;
+    uint32_t stageSamples;
+    uint32_t stageReserved;
 } PushCoreStats;
 #define PUSHCORE_STATS_SIZE_M2C 144u        /* sizeof(PushCoreStats) before the deband fields (x64) */
 #define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to hudLockReserved (x64): before the route block */
-#define PUSHCORE_STATS_SIZE_ROUTE_COST 552u /* sizeof(PushCoreStats) with the route block (x64) */
+#define PUSHCORE_STATS_SIZE_ROUTE_COST 552u /* sizeof(PushCoreStats) up to routeCostReserved (x64): before the stage block */
+#define PUSHCORE_STATS_SIZE_STAGE_COST 752u /* sizeof(PushCoreStats) with the stage block (x64) */
 
 /* Per-source-frame GPU timestamp sample (D3D12 queue timestamps; ms, < 0 = not measured). */
 typedef struct PushCoreGpuTiming {

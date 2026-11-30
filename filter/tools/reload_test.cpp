@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -457,7 +458,8 @@ int main()
     {
         // round 6b: PushCoreStats grew 480 -> 552 (the route block). pushcore_stats copies with pushmpc::CopyStatsPrefix
         // (the cores since M2c copy the same way): a caller gets its own part at most and sees the size it got.
-        static_assert(PUSHCORE_STATS_SIZE_ROUTE_COST == sizeof(PushCoreStats), "the route block ends PushCoreStats");
+        static_assert(PUSHCORE_STATS_SIZE_STAGE_COST == sizeof(PushCoreStats), "the stage block ends PushCoreStats");
+        static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "the stage block follows the route block");
         struct Buf { PushCoreStats st; unsigned char guard[64]; };
         PushCoreStats core{}; core.submitted = 7; core.holdFlashes = 3; core.repairMsP50 = 2.5; core.routeArmed = 1; core.testMsP50 = 0.4;
         // an old host (480, before the route block) on this core
@@ -488,6 +490,34 @@ int main()
         const unsigned char* p4 = reinterpret_cast<const unsigned char*>(&m2c);
         bool untouched4 = true; for (size_t k = PUSHCORE_STATS_SIZE_M2C; k < sizeof(m2c); ++k) untouched4 = untouched4 && p4[k] == 0xCD;
         Check(m2c.st.structSize == PUSHCORE_STATS_SIZE_M2C && untouched4, "stats ABI: an M2c caller (144 bytes) gets 144, nothing past them");
+    }
+    {
+        // the cost study: PushCoreStats grew 552 -> 752 (the stage block), the same copy rule both ways
+        struct Buf { PushCoreStats st; unsigned char guard[64]; };
+        PushCoreStats core{}; core.submitted = 9; core.routeArmed = 1; core.testMsP50 = 0.5; core.colorMsP50 = 0.25; core.flashTestMsP95 = 0.125; core.stageSamples = 480;
+        // a route-block host (552, the 1.0 filter and engines) on this core: its 552 bytes, the route block, no stage block
+        Buf r6; std::memset(&r6, 0xCD, sizeof(r6)); r6.st.structSize = PUSHCORE_STATS_SIZE_ROUTE_COST;
+        const uint32_t n1 = pushmpc::CopyStatsPrefix(&r6.st, core, uint32_t(sizeof(PushCoreStats)));
+        const unsigned char* p1 = reinterpret_cast<const unsigned char*>(&r6);
+        bool untouched1 = true; for (size_t k = PUSHCORE_STATS_SIZE_ROUTE_COST; k < sizeof(r6); ++k) untouched1 = untouched1 && p1[k] == 0xCD;
+        Check(n1 == PUSHCORE_STATS_SIZE_ROUTE_COST && r6.st.structSize == n1 && pushmpc::StatsHaveRouteBlock(r6.st) && !pushmpc::StatsHaveStageBlock(r6.st)
+              && r6.st.routeArmed == 1 && r6.st.testMsP50 == 0.5 && untouched1,
+              "stats ABI: a route-block host (552 bytes) on the stage-block core gets its 552 bytes, nothing written past them");
+        // this host (752) on a route-block core (552): the stage block stays as the host set it (-1 = not measured)
+        Buf nh; std::memset(&nh, 0xCD, sizeof(nh)); nh.st = PushCoreStats{}; nh.st.structSize = sizeof(PushCoreStats); nh.st.colorMsP50 = -1; nh.st.stageSamples = 0;
+        const uint32_t n2 = pushmpc::CopyStatsPrefix(&nh.st, core, PUSHCORE_STATS_SIZE_ROUTE_COST);
+        const unsigned char* p2 = reinterpret_cast<const unsigned char*>(&nh);
+        bool untouched2 = true; for (size_t k = sizeof(PushCoreStats); k < sizeof(nh); ++k) untouched2 = untouched2 && p2[k] == 0xCD;
+        Check(n2 == PUSHCORE_STATS_SIZE_ROUTE_COST && nh.st.structSize == n2 && pushmpc::StatsHaveRouteBlock(nh.st) && !pushmpc::StatsHaveStageBlock(nh.st)
+              && nh.st.colorMsP50 == -1 && nh.st.stageSamples == 0 && nh.st.testMsP50 == 0.5 && untouched2,
+              "stats ABI: the stage-block host on a route-block core (552) reads 552 back: no stage block (its fields as the host set them)");
+        // both new
+        Buf both; std::memset(&both, 0xCD, sizeof(both)); both.st.structSize = sizeof(PushCoreStats);
+        const uint32_t n3 = pushmpc::CopyStatsPrefix(&both.st, core, uint32_t(sizeof(PushCoreStats)));
+        const unsigned char* p3 = reinterpret_cast<const unsigned char*>(&both);
+        bool untouched3 = true; for (size_t k = sizeof(PushCoreStats); k < sizeof(both); ++k) untouched3 = untouched3 && p3[k] == 0xCD;
+        Check(n3 == PUSHCORE_STATS_SIZE_STAGE_COST && pushmpc::StatsHaveStageBlock(both.st) && both.st.colorMsP50 == 0.25 && both.st.flashTestMsP95 == 0.125
+              && both.st.stageSamples == 480 && untouched3, "stats ABI: new host, new core: the stage block, nothing past the struct");
     }
     if (g_fail) std::printf("FAILED: %s\n", g_failed.c_str());
     std::printf("RESULT %s: %d of %d checks passed\n", g_fail ? "FAIL" : "PASS", g_checks - g_fail, g_checks);

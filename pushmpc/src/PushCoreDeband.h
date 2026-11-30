@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -261,6 +262,16 @@ public:
         std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
         return v[v.size() / 2];
     }
+    // the q quantile of the same passes (nearest rank), < 0 = none yet; and how many (the stage cost line)
+    double pctMs(double q) const
+    {
+        if (ms_.empty()) return -1;
+        std::vector<double> v(ms_.begin(), ms_.end());
+        const size_t k = std::min(v.size() - 1, size_t(std::max(1.0, std::ceil(q * double(v.size())))) - 1);
+        std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(k), v.end());
+        return v[k];
+    }
+    uint32_t samples() const { return uint32_t(ms_.size()); }
     void resetTimings() { ms_.clear(); }
 
 private:
