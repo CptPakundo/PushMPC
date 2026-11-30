@@ -786,6 +786,54 @@ int main()
             check(c.pfFirst[1] == 5, L"speed test: one slower rerun does not");
             check(learned::LoadBench(b, 21 + 40, c) && c.pfFirst[1] == 5, L"speed test: its results never expire (40 sessions later still the card's own)");
         }
+        // round 12b: the sign hold's cost is learned apart (Signs4kMs), never folded into base4k (window 9, F2L: the
+        // graph's rest went 0.45 -> 2.85 ms with the sign hold on; the inflated Base4kMs was saved and used for every video,
+        // and Decide added the sign-hold prior on top)
+        {
+            Costs c;   // a session that first measured live action (sign hold off): base4k
+            check(LearnRest(c, 0.45, false, false) == RestLearned::Base && c.learnedBase && std::fabs(c.base4k - 0.45) < 1e-9 && !c.learnedSigns && c.signs4k == kSignsMs4k
+                  && Costs{}.signs4k == kSignsMs4k, L"learned signs: sign hold off: the rest is base4k; the sign hold keeps its prior");
+            bool baseKept = true;
+            for (int i = 0; i < 6; ++i) { LearnRest(c, 2.85, true, true); baseKept = baseKept && std::fabs(c.base4k - 0.45) < 1e-9; }
+            check(baseKept && c.learnedSigns && std::fabs(c.signs4k - 2.40) < 1e-9, L"learned signs: sign hold on: base4k is left alone, the rest minus base4k is the sign hold's",
+                  std::format(L"base {:.2f}, sign hold {:.2f} ms", c.base4k, c.signs4k));
+            // a stored base4k from before this rule may hold a sign hold's cost: measured against the prior then
+            Costs old; old.base4k = 2.85; old.learnedBase = true;
+            LearnRest(old, 2.85, true, false);
+            check(old.base4k == 2.85 && std::fabs(old.signs4k - (2.85 - Costs{}.base4k)) < 1e-9, L"learned signs: no base measured this session: against the prior base (a stored one may be inflated)",
+                  std::format(L"sign hold {:.2f} ms", old.signs4k));
+            Costs tiny; tiny.base4k = 0.5; LearnRest(tiny, 0.3, true, true);
+            Costs bad; const RestLearned bl = LearnRest(bad, std::nan(""), true, true);
+            check(tiny.signs4k == kSigns4kMin && bl == RestLearned::None && !bad.learnedSigns && !bad.learnedBase, L"learned signs: a rest under base4k is no cost (the stored floor); not a number: nothing learned");
+            // kept like the other learned costs: slower than the prior only once 3 sessions agree; a key from before has none
+            learned::Values v; learned::Reset(v, L"gpu");
+            int loadedAt = 0;
+            for (int sn = 1; sn <= 3; ++sn) {
+                const uint32_t sid = learned::BeginSession(v);
+                Costs cs; learned::LoadCosts(v, sid, cs);
+                if (cs.learnedSigns && !loadedAt) loadedAt = sn;
+                learned::SaveSession(v, sid, { { L"Signs4kMs", 2.40 } }, cs);
+            }
+            const uint32_t s4 = learned::BeginSession(v);
+            Costs c4; learned::LoadCosts(v, s4, c4);
+            check(loadedAt == 0 && c4.learnedSigns && std::fabs(c4.signs4k - 2.40) < 1e-9 && learned::Get(v, L"Signs4kMs") == L"2.4000",
+                  L"learned signs: saved as Signs4kMs, trusted above the prior once 3 sessions agree", std::format(L"session 4: {:.2f} ms", c4.signs4k));
+            learned::Values pre; learned::Reset(pre, L"gpu"); pre[L"Base4kMs.h"] = L"1:0.6000;2:0.6000;3:0.6000"; pre[L"Base4kMs"] = L"0.6000";
+            const uint32_t sp = learned::BeginSession(pre);
+            Costs cp; const int np = learned::LoadCosts(pre, sp, cp);
+            check(np == 1 && cp.learnedBase && cp.base4k == 0.6 && !cp.learnedSigns && cp.signs4k == kSignsMs4k, L"learned signs: a Learned key from before (no Signs4kMs) loads as before, the sign hold on its prior");
+            // Decide counts the measured sign hold in place of the prior; with the cost out of base4k the plan is the
+            // measured rest once (before: base4k 2.85 + the 0.45 prior)
+            Source an{ 1920, 1080, 23.976, false, 0.011 }; an.contentClass = 1; an.contentConf = 0.96f;
+            Settings ten; ten.smoother = 10; ten.sharper = 2;
+            Costs pri; Costs meas; meas.signs4k = 2.40; meas.learnedSigns = true;
+            Costs before; before.base4k = 2.85; before.learnedBase = true;
+            const Choice dp = Decide(ten, an, d4kVrr, pri, {}), dm = Decide(ten, an, d4kVrr, meas, {}), db = Decide(ten, an, d4kVrr, before, {});
+            auto plan = [](const Choice& x, const Costs& k) { return x.predictedMs - (x.guardFlow ? k.guardFlow * k.card : 0.0); };   // without the guard's flow (taken when it fits)
+            check((dp.holdFlags & 4u) && (dm.holdFlags & 4u) && std::fabs((plan(dm, meas) - plan(dp, pri)) - (2.40 - kSignsMs4k)) < 1e-6 && std::fabs((plan(db, before) - plan(dm, meas)) - kSignsMs4k) < 1e-6,
+                  L"learned signs: Decide uses the measured sign hold; the sign hold counted once (0.45 ms under the old fold)",
+                  std::format(L"10x without the guard's flow: prior {:.2f}, measured {:.2f}, old fold {:.2f} ms", plan(dp, pri), plan(dm, meas), plan(db, before)));
+        }
         wprintf(L"  learned: %d failed\n", learnFails);
     }
     // ---- round 6: the armed held-frame route's measured work in Auto and FG admission; FG admission and a hold compose

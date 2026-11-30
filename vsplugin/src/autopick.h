@@ -189,6 +189,8 @@ inline void LoadLearned(pm::Costs& c, const std::wstring& gpuName)
         num(L"NrMs", c.nrMs, &c.learnedNr, 0.05, 200);
         num(L"Hdr4kMs", c.hdr4k, &c.learnedHdr, 0.05, 30);
         num(L"Deband1080Ms", c.deband1080, &c.learnedDeband, 0.001, 20);
+        // round 12b: the sign hold's measured cost (the filter learns it, pm::LearnRest; absent in an older key: the prior)
+        num(L"Signs4kMs", c.signs4k, &c.learnedSigns, pm::kSigns4kMin, 20);
         bool bench = true;
         for (int t = 0; t < 3; ++t) {
             bench = num(std::format(L"PfFirst{}", t), c.pfFirst[t], nullptr, 0.1, 500) && bench;

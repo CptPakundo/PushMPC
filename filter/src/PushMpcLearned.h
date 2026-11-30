@@ -105,6 +105,9 @@ inline std::vector<Slot> Slots(Costs& c)
     s.push_back({ L"Hdr4kMs", &c.hdr4k, &c.learnedHdr, d.hdr4k, 0.05, 30 });
     s.push_back({ L"Deband1080Ms", &c.deband1080, &c.learnedDeband, d.deband1080, 0.001, 20 });
     s.push_back({ L"Base4kMs", &c.base4k, &c.learnedBase, d.base4k, 0.05, 20 });
+    // round 12b: the sign hold's own measured cost (LearnRest), kept out of Base4kMs; a Learned key from before it has
+    // none, and its readers use the prior then
+    s.push_back({ L"Signs4kMs", &c.signs4k, &c.learnedSigns, d.signs4k, kSigns4kMin, 20 });
     for (int i = 0; i < kAnimeSrModels; ++i)   // the prior per input Mpx on this card (AnimeSrCostMs without a learned value)
         s.push_back({ std::wstring(L"AnimeSr-") + AnimeSrModel(i).id, &c.animeSrLearned[i], nullptr, AnimeSrModel(i).msPerMpx * c.card, 0.01, 500 });
     return s;

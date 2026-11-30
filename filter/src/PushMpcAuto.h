@@ -255,6 +255,11 @@ enum FgKey : int { kKeyVfgLow = 0, kKeyVfgMed, kKeyVfgHigh, kKeyDlssg, kKeyPfFas
 // preset C), offered where pushcore reports PUSHCORE_CAP_DLSSG_LITE
 inline constexpr int kDlssgLiteQ = 1;
 
+// Budget priors of line-art protection (compose on every generated frame, ms per generated frame at 4K) and of the sign
+// FIND (ms per source frame at 4K work size); research §9: 1-2 ms per source frame at 8x 4K, 0.3-0.6 ms. The sign hold's
+// is the default of Costs.signs4k until this GPU measured it (round 12b, LearnRest).
+inline constexpr double kLineArtMs4k = 0.2, kSignsMs4k = 0.45;
+
 // Measured costs (RTX 5090), ms per source frame at p95 for a
 // 4K output; refined by measurement (fgScale per method and quality, PushFlow's own speed test).
 struct Costs {
@@ -309,7 +314,8 @@ struct Costs {
     double deband1080 = 0.15;                       // deband pass at 1080p (medium), p95 prior
     double vsrP95 = 1.20;
     double base4k = 0.45;                           // colour, conversion, upload (whole graph minus stages)
-    double nrMs = 4.0;                              // Neural Rendering p95 (prior; per family below until measured)
+    double signs4k = kSignsMs4k;                    // the sign hold (the subtitle pass over the whole picture) at 4K: prior, then measured (LearnRest)
+    double nrMs = 4.0;                             // Neural Rendering p95 (prior; per family below until measured)
     double hdr4k = 2.0;                             // RTX Video HDR at 4K (prior)
     double itm4k = 0.2;                             // PushMPC's inverse tone map in the filter (estimate)
     // The renderer's work per SHOWN frame at 4K (MPC Video Renderer, RTX 5090), seen as the extra VFG batch time at 10x in
@@ -329,10 +335,41 @@ struct Costs {
     bool fgLearned[kFgKeys] = {};
     bool learnedVsr = false, learnedNr = false, learnedHdr = false, learnedDeband = false;
     bool learnedBase = false;                       // base4k from the measured graph minus its stages (LearnCosts)
+    bool learnedSigns = false;                      // signs4k measured (LearnRest): the graph's rest minus base4k while the sign hold runs
     // anime upscalers (PushMpcAnimeSr.h): measured ms per input megapixel on this card per model (< 0 = not yet)
     double animeSrLearned[11] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     double animeSrMs = 0;                           // set by Decide: the chosen anime upscaler's cost a frame
 };
+
+// Round 12b: what the graph's measured rest (its span minus the timed stages, the cut guard and deband; ms at 4K per card
+// factor, as base4k is kept) teaches. The sign hold (PUSHCORE_HOLD_SIGNS: the subtitle pass over the whole picture) runs
+// inside that rest, and Decide counts it apart (signs4k), so:
+//   - sign hold off: the rest is base4k (as before);
+//   - sign hold on: base4k is left alone and the rest minus base4k is signs4k. Before, the sign hold's cost went into
+//     base4k (window 9, F2L: "unstaged" 0.45 -> 2.85 ms once it was on), Decide added the sign-hold prior on top, and the
+//     inflated base4k was saved and used for every video.
+// The base it is measured against: base4k when this session measured it with the sign hold off (baseThisSession), else
+// the prior: a stored base4k may still hold a sign hold's cost from before this rule (it would leave signs4k near 0).
+// Smoothed as the other learned costs (the first value taken, then halfway to each new one; a stored value counts as
+// the first). Returns what it learned.
+enum class RestLearned { None, Base, Signs };
+inline constexpr double kSigns4kMin = 0.01;   // the stored floor (a learned value must be > 0): "no measurable cost"
+inline RestLearned LearnRest(Costs& c, double rest4k, bool signsRan, bool baseThisSession)
+{
+    if (!std::isfinite(rest4k)) return RestLearned::None;
+    auto ema = [](double& v, double x) { v = v * 0.5 + x * 0.5; };
+    if (!signsRan) {
+        const double v = std::clamp(rest4k, 0.2, 20.0);
+        if (!c.learnedBase) c.base4k = v; else ema(c.base4k, v);
+        c.learnedBase = true;
+        return RestLearned::Base;
+    }
+    const double ref = baseThisSession ? c.base4k : Costs{}.base4k;
+    const double v = std::clamp(rest4k - ref, kSigns4kMin, 20.0);
+    if (!c.learnedSigns) c.signs4k = v; else ema(c.signs4k, v);
+    c.learnedSigns = true;
+    return RestLearned::Signs;
+}
 
 struct Choice {               // resolved values for pushcore and the filter
     bool sr = false; int srLevel = 0; bool artifactReduction = false; UINT outW = 0, outH = 0;
@@ -663,9 +700,6 @@ inline constexpr int kAnimModeAuto = 0;
 inline constexpr bool kHoldTransientsAuto = true, kHoldLiveTransientsAuto = true, kLineArtAuto = true;
 // item 4: the sign hold (typeset signs, burned-in lines and credits standing over a pan) on animation
 inline constexpr bool kSignsAuto = true;
-// Budget priors of line-art protection (compose on every generated frame, ms per generated frame at 4K) and of the sign
-// FIND (ms per source frame at 4K work size); research §9: 1-2 ms per source frame at 8x 4K, 0.3-0.6 ms
-inline constexpr double kLineArtMs4k = 0.2, kSignsMs4k = 0.45;
 inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{})
 {
     Choice r;
@@ -1007,7 +1041,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         // round 12b: no line-art prior when the counted route term measured the line-art compose (it runs inside the
         // hold compose: RouteCost.lineInCompose); the prior stays for a plan without that measurement
         linePerGenMs = (r.holdFlags & 2u) && !RouteCountsLineArt(src.route) ? kLineArtMs4k * pixFg * c.card : 0.0;
-        holdMs = (r.holdFlags & 4u) ? kSignsMs4k * pixFg * c.card : 0.0;
+        // the sign hold: its measured cost once learned (round 12b, LearnRest; kept out of base4k), else the prior
+        holdMs = (r.holdFlags & 4u) ? c.signs4k * pixFg * c.card : 0.0;
         const int with = chooseFg(baseCost(false)).mult;
         if (with < 2 && without >= 2) { r.holdFlags &= ~6u; holdMs = 0; linePerGenMs = 0; r.animModeNote += L"; line art and sign hold off (with them no frame generation would fit)"; }
         else if (with < without) r.animModeNote += std::format(L"; line art and sign hold kept at {}x ({}x without them)", with, without);

@@ -3014,6 +3014,7 @@ private:
     pm::Costs m_costs; bool m_learnedLoaded = false;
     uint32_t m_learnSession = 0;                         // this filter's session number (PushMpcLearned.h), 0 = not started
     std::map<std::wstring, double> m_sessionLearned;     // what this session measured (m_autoLock): into the histories at SaveLearned
+    bool m_baseLearnedHere = false;                      // base4k measured in this session with the sign hold off (pm::LearnRest's base; m_autoLock)
     struct TimedSample { PushCoreGpuTiming t; int fgLevel; int64_t qpc; };
     std::deque<TimedSample> m_autoTimings;
     uint32_t m_graphGen = 0; int64_t m_graphQpc = 0;
@@ -5293,9 +5294,9 @@ void CPushMpcFilter::LoadLearned()
     pm::learned::SaveSession(v, m_learnSession, {}, m_costs);
     WriteLearnedValues(v);
     gl.unlock();
-    Log(std::format("learned GPU costs for {} (session {}, {} values trusted): VFG Medium x{:.2f}, High x{:.2f}, DLSS-G x{:.2f}, PushFlow {} (Balanced {:.1f} + {:.1f} ms per frame at 4K), VSR x{:.2f}, clean up {:.2f} ms, deband {:.3f} ms at 1080p, rest of the graph {:.2f} ms at 4K{}",
+    Log(std::format("learned GPU costs for {} (session {}, {} values trusted): VFG Medium x{:.2f}, High x{:.2f}, DLSS-G x{:.2f}, PushFlow {} (Balanced {:.1f} + {:.1f} ms per frame at 4K), VSR x{:.2f}, clean up {:.2f} ms, deband {:.3f} ms at 1080p, rest of the graph {:.2f} ms at 4K{}, sign hold {:.2f} ms at 4K{}",
         Narrow(m_gpuName), m_learnSession, n, m_costs.fgScale[pm::kKeyVfgMed], m_costs.fgScale[pm::kKeyVfgHigh], m_costs.fgScale[pm::kKeyDlssg], bench ? "benched" : "priors",
-        m_costs.pfFirst[1], m_costs.pfNext[1], m_costs.vsrScale, m_costs.nrMs, m_costs.deband1080, m_costs.base4k, m_costs.learnedBase ? "" : " (prior)"));
+        m_costs.pfFirst[1], m_costs.pfNext[1], m_costs.vsrScale, m_costs.nrMs, m_costs.deband1080, m_costs.base4k, m_costs.learnedBase ? "" : " (prior)", m_costs.signs4k, m_costs.learnedSigns ? "" : " (prior)"));
 }
 void CPushMpcFilter::SaveLearned()
 {
@@ -5430,12 +5431,19 @@ void CPushMpcFilter::LearnCosts()
         if (std::isfinite(x) && x > 0.01 && x < 500) { double& v = c.animeSrLearned[am]; if (v <= 0) v = x; else ema(v, x); m_sessionLearned[std::wstring(L"AnimeSr-") + pm::AnimeSrModel(am).id] = v; }
     }
     if (hdr.size() >= 48) { const double x = p95(hdr) / pix; if (!c.learnedHdr) c.hdr4k = x; else ema(c.hdr4k, x); c.learnedHdr = true; m_sessionLearned[L"Hdr4kMs"] = c.hdr4k; }
-    if (rest.size() >= 48) {
+    // (not while new settings wait for their graph: the samples are still the running graph's, the applied hold flags
+    // not yet: round 12b, the sign hold's samples must never reach base4k)
+    if (rest.size() >= 48 && !m_settingsPending && !m_reloading) {
         // base4k: what the model adds besides the stages it times (Decide: base4k x size x card, the guard's test and flow, deband)
         const double guard = a.multiplier >= 2 ? c.guardScore * c.card + (m_choice.guardFlow ? c.guardFlow * c.card : 0.0) : 0.0;
         const double deb = a.deband && m_visW && m_visH ? pm::DebandCost(c, int(a.debandStrength), m_visW, m_visH) : 0.0;
         const double x = (p95(rest) - guard - deb) / std::max(1e-3, pix * c.card);
-        if (std::isfinite(x)) { const double v = std::clamp(x, 0.2, 20.0); if (!c.learnedBase) c.base4k = v; else ema(c.base4k, v); c.learnedBase = true; m_sessionLearned[L"Base4kMs"] = c.base4k; }
+        // round 12b: while the sign hold runs (the subtitle pass inside the graph's rest) the rest minus base4k is its own
+        // learned cost (Signs4kMs), never base4k (pm::LearnRest)
+        const bool signs = a.multiplier >= 2 && a.heldFrames != 0 && (a.holdFlags & PUSHCORE_HOLD_SIGNS) != 0;
+        const pm::RestLearned l = pm::LearnRest(c, x, signs, m_baseLearnedHere);
+        if (l == pm::RestLearned::Base) { m_baseLearnedHere = true; m_sessionLearned[L"Base4kMs"] = c.base4k; }
+        else if (l == pm::RestLearned::Signs) m_sessionLearned[L"Signs4kMs"] = c.signs4k;
     }
     // deband: pushcore's median of the last 64 passes, back to the medium-strength 1080p equivalent (x1.3 for the p95)
     if (a.deband && m_debandMsNow.load() > 0 && m_visW && m_visH) {
