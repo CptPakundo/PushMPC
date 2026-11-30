@@ -12,6 +12,11 @@
 // Version mixing fails open: an older engine or plugin does not read the file, an older script does not write it (no
 // number: as before), and a file a dead process with the same pid left behind is a constant (never a reset; the
 // scripts write 0 when they load).
+// Not covered: VLC (vlcplugin has no file number), players without PushMPC's mpv scripts (a user's own --vf=pushmpc
+// gets the number only in an mpv that runs one of them), and the gate itself is pushcore's (Windows): the Linux hook
+// and the other engines read and log the number, nothing there resets. mpv's loop-playlist starts every pass as a new
+// file (a reset each pass; loop-file is a seek: kept). A script loaded while a file already plays gives that file one
+// reset at its next open (no number, then a number: the hosts take it as a new file).
 #pragma once
 #include <cstdio>
 #include <cstdlib>
