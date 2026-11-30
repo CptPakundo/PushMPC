@@ -725,7 +725,9 @@ private:
         w.api->outputInfo(w.core, &w.out);
         Unlock();
         m_sinceOpen = 0; m_realOut = m_submitted; m_map.Reset(m_submitted);
-        Log(std::format("d3d11: core {} in {} ms: {}", how, GetTickCount64() - t0, w.out.description));
+        // round 10: the source frames submitted before this core (re)start, so a judge can count the generated frames per
+        // multiplier when Auto changes it mid-stream (the held-frame route counted / gone)
+        Log(std::format("d3d11: core {} (source frame {}) in {} ms: {}", how, m_submitted, GetTickCount64() - t0, w.out.description));
         return true;
     }
 

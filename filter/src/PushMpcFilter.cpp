@@ -5945,7 +5945,7 @@ void CPushMpcFilter::AutoLoop()
             // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
             const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();
             if (it != m_failedUpgrades.end() && QpcMs(q - it->second) < 300000.0) {
-                Log(std::format("Auto ({}): {} did not hold within the last 5 minutes: kept {}", routeWhy, Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
+                Log(std::format("Auto ({}): the upgrade to {} did not hold within the last 5 minutes: the choice stays ({})", routeWhy, Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
                 m_routeDecided = routeCounted;
                 continue;
             }
