@@ -36,7 +36,7 @@
 #include "PushCoreHold.h"          // ... and their compose pass
 #include "PushCoreTimer11.h"       // the route's D3D11 passes timed (PushCoreStats route block)
 #include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
-#include "RepairDefer.h"           // round 7: the source repair's lay-in without a GPU wait on the host's D3D11 context
+#include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
@@ -1123,49 +1123,38 @@ struct PushCore {
     std::vector<uint8_t> routes;                               // repairWith: the route (SpanRoute) of each kept part
     std::set<uint64_t> repairedAhead;                          // frames repaired as a future end (the cascade), not yet at the graph
     uint64_t cascadeEnds = 0, cascadeMissed = 0;               // future ends repaired first / without a plan in time
-    // round 7 (RepairDefer.h): the lay-in without a GPU wait on the host's D3D11 context. The frame taken for the graph
-    // while its repair runs (repJob: out of the waiting map, its ingress slot still in use), the sequence of its steps
-    // (repSeq: cascade ends, then itself) and the one lay-in whose span work the GPU does not have yet (layIn)
+    // The repair of the frame taken for the graph (round 7's structure, RepairSequence.h): the frame (repJob: out of the
+    // waiting map, its ingress slot still in use), the sequence of its steps (repSeq: the cascade's future ends, then
+    // itself) and the lay-in of the step just run (layIn). Each lay-in goes on the host's D3D11 context right after a GPU
+    // wait for its span work (ID3D11DeviceContext4::Wait on the D3D12 fence): the CPU never waits, the graph's queue stays
+    // fed. Round 10: the deferred lay-in (round 7, test-only since round 9: the CPU waited for the span work before the
+    // lay-in) is removed. Measured A-B-A on c108bec (run 20261130-042038, anime2s at 4K x10, the full graph armed):
+    // deferred 85.0 / 106.4 fps steady against 220.1 fps with the GPU wait (the span work sits on the graph's own D3D12
+    // queue behind every queued frame generation group, so the CPU wait let that queue run empty; inferred from the code);
+    // the Deliver stalls after lay-ins came on both paths (24 of 27 deferred, 27 of 28 with the wait). In window 3 (run
+    // 20261130-063711, RP2-defer) it stopped all output 0.6 s after its first lay-ins, while the lazy VFG Low span stream
+    // was being made: 0 frames delivered for the rest of the 20 s clip, and no engine log line after it.
     struct RepairJob { bool active = false; Pending p; ReadyGraph r{}; PlanResult plan; bool own = false; };
     RepairJob repJob;
     pushmpc::held::RepairSequence repSeq;
     struct LayIn {
         uint64_t seq = 0; bool own = false;        // the frame it writes into (own: repJob.p, else a cascade end in waiting)
         uint32_t slot = 0;
-        std::vector<std::vector<uint8_t>> masks;   // the parts' cell masks (copies: the plan they came from is gone by then)
+        std::vector<std::vector<uint8_t>> masks;   // the parts' cell masks
         float shifts[2 * pushmpc::RegionRepair::kMaxParts] = {};
         uint32_t produced = 0, mw = 0, mh = 0, groups = 0;
         uint64_t firstFrom = 0, firstTo = 0;       // the first part's pair (the first-repair log line)
         float cellPx = 1.f, firstT = 0.f;
         bool wholly = false; int64_t pts = 0;
-        Clock::time_point queued{};
     };
     LayIn layIn;
-    uint64_t layInDeferred = 0, layInOld = 0;   // lay-ins issued deferred / the old way (the -Step mpcrepair switch proof)
-    CostWindow costLayInWait;                   // deferred: span work queued -> lay-in issued (host ms: the frame's extra wait before the graph)
-    int repairDeferCached = -1;
-    // the test-only switch for the A/B (harness -Step mpcrepair). Round 9: the GPU wait ships (the default, 0); the deferred
-    // lay-in only with PUSHMPC_REPAIR_DEFER=1 or HKCU\Software\PushMPC\Test RepairDefer 1. Measured A-B-A on c108bec (run
-    // 20261130-042038, anime2s at 4K x10, the full graph armed): deferred 85.0 / 106.4 fps steady, the GPU wait 220.1 fps.
-    // The span work goes on the graph's own D3D12 queue behind every frame generation group already queued, so a CPU wait
-    // for it is a wait for the whole queue (the deferred lay-in waited p50 4.8 / p95 16.7 ms, a frame with a cascade end
-    // twice): the next group goes to the GPU only after the queue ran empty (inferred from the code; in the 0.5 s after
-    // the first repairs 86 of 145 generated frames were late at a measured 29.9 + 1.7 ms of a 38.4 ms budget). The GPU wait
-    // keeps the queue fed. Deliver stalls after lay-ins came on both paths (24 of 27 deferred, 27 of 28 with the wait):
-    // the deferral did not remove them.
-    bool repairDeferOn() {
-        if (repairDeferCached < 0) {
-            int v = 0;
-            if (const char* e = std::getenv("PUSHMPC_REPAIR_DEFER")) v = std::atoi(e) != 0 ? 1 : 0;
-            else {
-                DWORD d = 0, sz = sizeof(d);
-                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"RepairDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
-            }
-            repairDeferCached = v;
-            veyra::log::info("pushcore", v ? std::string("source repair lay-in: TEST ONLY (PUSHMPC_REPAIR_DEFER 1 / Test RepairDefer 1): deferred (issued once the GPU has the span work; no GPU wait on the host's D3D11 context)")
-                                           : std::string("source repair lay-in: the GPU wait (the D3D11 context waits on the GPU for the span work; shipped)"));
-        }
-        return repairDeferCached != 0;
+    uint64_t layIns = 0;   // lay-ins issued (the teardown line)
+    bool layInLogged = false;
+    // which path the lay-in takes, once per instance (the harness reads it; one path since round 10)
+    void layInPathLog() {
+        if (layInLogged) return;
+        layInLogged = true;
+        veyra::log::info("pushcore", "source repair lay-in: the GPU wait (the D3D11 context waits on the GPU for the span work; shipped)");
     }
     // the full cascade (research P8); PUSHMPC_REPAIR_CASCADE=0 turns it off (the queue then still looks 6 ahead)
     bool cascadeOn() const { const char* e = std::getenv("PUSHMPC_REPAIR_CASCADE"); return !(e && std::atoi(e) == 0); }
@@ -3168,8 +3157,8 @@ struct PushCore {
         st.heldSpans = retimer.Spans();
         while (graph && graph->nextFrameSlotAvailable()) {
             if (repJob.active) {
-                // round 7 (RepairDefer.h): the frame taken for the graph while its repair runs; its steps go on as the GPU
-                // has their span work (no wait here: a pending lay-in leaves it at the head, the next pump or poll goes on)
+                // round 7 (RepairSequence.h): the frame taken for the graph while its repair runs; its steps all run here
+                // (each lay-in right after the D3D11 context's GPU wait for its span work), then it goes to the graph
                 bool done = false;
                 if (const int rr = repairAdvance(done); rr != PUSHCORE_OK) return rr;
                 if (!done) break;
@@ -3658,7 +3647,7 @@ struct PushCore {
         veyra::log::info("pushcore", std::format("source repair ready in {:.0f} ms: span stream {} at {}x{}, lookahead {}, graph {}x", msSince(t),
             spanMid == 1 ? "AMD FRC (midpoints: twos exact, threes at 0.25 / 0.75)" : spanMid == 2 ? "FSR 3.1 (midpoints: twos exact, threes at 0.25 / 0.75)" : spanIsFlow ? "PushFlow (tier 1)" : "VFG (timestep mode)",
             w, h, cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead, graphMultiplier));
-        (void)repairDeferOn();   // logs which path the lay-in takes (the -Step mpcrepair switch proof)
+        layInPathLog();   // logs which path the lay-in takes (the harness reads it)
     }
     ID3D12GraphicsCommandList* regionBegin() {
         const uint32_t a = regionListNext++ % 8;
@@ -3891,8 +3880,8 @@ struct PushCore {
     // repairs the held parts of p's frame in place (its ingress slot), before the graph takes it. The full cascade
     // (research P8, HeldFrames.h CascadeEnds): the frames its parts' pairs end at are repaired first, from their own
     // plans, so a part's pair has repaired frames at both ends (d0 is behind p and was repaired when it went to the graph)
-    // Round 7 (RepairDefer.h): the repair of repJob.p as a sequence of steps, the same steps in the same order as before
-    // (the cascade's future ends, then the frame itself); each step's lay-in is issued once the GPU has its span work.
+    // Round 7 (RepairSequence.h): the repair of repJob.p as a sequence of steps, the same steps in the same order as before
+    // (the cascade's future ends, then the frame itself); each step's lay-in follows its span work at once (the GPU wait).
     void repairStart() {
         using namespace pushmpc::held;
         lowSpanPoll();
@@ -3904,21 +3893,13 @@ struct PushCore {
         repJob.own = true;
         repSeq.Start(cascadeOn() ? CascadeEnds(repJob.plan.groups, p.seq) : std::vector<uint64_t>{}, true);
     }
-    // runs the steps the GPU allows now; done = every step's lay-in issued (the frame may go to the graph)
+    // runs the steps; done = every step's lay-in issued (the frame may go to the graph; always within this call)
     int repairAdvance(bool& done) {
         using Act = pushmpc::held::RepairSequence::Act;
         done = false;
         for (;;) {
             uint64_t e = 0;
-            switch (repSeq.Next(fence12->GetCompletedValue(), e)) {
-            case Act::Wait:
-                return PUSHCORE_OK;
-            case Act::IssueLayIn: {
-                const int rc = issueLayIn();
-                repSeq.LayInIssued();
-                if (rc != PUSHCORE_OK) return rc;
-                break;
-            }
+            switch (repSeq.Next(e)) {
             case Act::RepairEnd: {
                 if (repairedAhead.count(e)) break;
                 auto w = waiting.find(e);
@@ -3943,17 +3924,14 @@ struct PushCore {
         }
     }
     // the lay-in of layIn on the D3D11 context: one pass lays every part into the frame's ingress slot (via the scratch: it
-    // reads the slot and writes the scratch), the masks disjoint (AssignOwners), with detail matching (research P6). On the
-    // deferred path the GPU has the span work already; on the old path the caller queued the wait before it
+    // reads the slot and writes the scratch), the masks disjoint (AssignOwners), with detail matching (research P6). The
+    // caller queued the D3D11 context's GPU wait for the span work before it
     int issueLayIn() {
         const LayIn& j = layIn;
         Pending* target = nullptr;
         if (j.own) target = &repJob.p;
         else if (auto w = waiting.find(j.seq); w != waiting.end()) target = &w->second;
-        if (repairDeferCached != 0) {
-            ++layInDeferred;
-            costLayInWait.push(std::max(0.001, std::chrono::duration<double, std::milli>(Clock::now() - j.queued).count()));
-        } else ++layInOld;
+        ++layIns;
         if (!target) return PUSHCORE_OK;   // the cascade end left the queue (not expected: it is behind the frame)
         const uint32_t w = (stream.width + 1) & ~1u, h = (stream.height + 1) & ~1u;
         std::vector<const std::vector<uint8_t>*> partMasks;
@@ -4120,21 +4098,9 @@ struct PushCore {
         }
         job.produced = produced;
         if (!produced) { regionEndTiming(); return PUSHCORE_OK; }
-        if (repairDeferOn()) {
-            // round 7 (RepairDefer.h): only D3D12 work now; the lay-in is issued once the CPU sees the GPU has the span work
-            // (repairAdvance, from the next pump or poll), the frame goes to the graph after it
-            regionEndTiming();
-            // the RGB copies the span work waits for (rgbOf, on the D3D11 context) must reach the GPU now: the old path's
-            // flush came with its lay-in, here nothing else of pushcore's may flush the context before the next submit
-            imm4->Flush();
-            job.queued = Clock::now();
-            layIn = std::move(job);
-            repSeq.LayInQueued(value12);
-            return PUSHCORE_OK;
-        }
-        // the shipped path (round 9; the deferral above is the test-only one): the D3D11 context waits on the GPU for the
-        // span work, and with it for every frame generation group queued before it on the graph's queue (and so does every
-        // D3D11 command the host queues after it), but the CPU goes on and the graph's queue stays fed
+        // the D3D11 context waits on the GPU for the span work, and with it for every frame generation group queued before
+        // it on the graph's queue (and so does every D3D11 command the host queues after it), but the CPU goes on and the
+        // graph's queue stays fed (the only path since round 10: see repJob)
         imm4->Wait(fence12in11.Get(), value12);
         layIn = std::move(job);
         const int rc = issueLayIn();
@@ -4339,19 +4305,6 @@ struct PushCore {
             if (pollOnce(frames, capacity, count) != PUSHCORE_OK) return PUSHCORE_ERROR;
             collectTimings();
             if (count || !timeoutMs || Clock::now() >= deadline) break;
-            if (repSeq.LayInPending()) {
-                // round 7: a deferred lay-in: issued as soon as the GPU has its span work (the poll's own CPU wait, never one
-                // on the D3D11 context), then the frame goes to the graph and its outputs follow
-                if (const uint64_t need = repSeq.Need(); fence12->GetCompletedValue() >= need) {
-                    if (pumpHeld(fin) != PUSHCORE_OK) return PUSHCORE_ERROR;
-                    if (!repSeq.LayInPending() || repSeq.Need() != need) continue;   // issued (the next step, or the frame's outputs, come next)
-                } else if (batches.empty()) {
-                    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-                    fence12->SetEventOnCompletion(repSeq.Need(), waitEvent);
-                    WaitForSingleObject(waitEvent, DWORD(std::max<long long>(1, left)));
-                    continue;
-                }
-            }
             if (batches.empty()) break;
             // Wait for the GPU (fence event), or yield while the async VFG verdict lands.
             auto& b = batches.front();
@@ -4457,12 +4410,8 @@ struct PushCore {
                 repairedFrames, repairedWholly, repairedParts, repairSubstitutions, repairShifted, repairCarved,
                 repairWhy[0], repairWhy[1], repairWhy[2], repairWhy[3], repairWhy[4], repairWhy[5], repairWhy[6], repairWhy[7], repairWhy[8],
                 costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0));
-            // round 7: the path the lay-ins took (the -Step mpcrepair proof: lay-ins actually issued, not only the path
-            // asked for) and how long a deferred one waited for the GPU to have its span work (the frame's extra wait)
-            veyra::log::info("pushcore", std::format("source repair lay-in path: {} deferred (no GPU wait on the host's D3D11 context), {} the old way{}; "
-                "deferred lay-in issued after its span work was queued: p50 {:.2f} p95 {:.2f} ms ({} of the last 20 s)",
-                layInDeferred, layInOld, repairDeferCached > 0 ? " (TEST ONLY switch PUSHMPC_REPAIR_DEFER 1: deferred)" : " (the GPU wait: shipped)",
-                costLayInWait.p50(), costLayInWait.pct(0.95), costLayInWait.size()));
+            // the lay-ins issued (one path since round 10: the deferred lay-in was removed)
+            veyra::log::info("pushcore", std::format("source repair lay-ins: {}, each after the D3D11 context's GPU wait for its span work (the GPU wait: shipped)", layIns));
         }
         if (holdOn) holdLogClose();
         routeLogClose();
