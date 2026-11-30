@@ -13,7 +13,8 @@
 //   as lavapipe in CI): the same moving box with Dedup's lookahead, so outputs may come up to that many source frames
 //   late; every output is checked against the source it names (real frames byte-identical, the box in place).
 //   D3D11, Windows: WARP device, NV12 textures, the stub pushcore (CPU blend) -> BGRA textures with the right pixels,
-//   x2 order, pending() drains to 0.
+//   x2 order, pending() drains to 0. Every write runs with a host pipeline state bound as mpv's renderer leaves it (a
+//   scissor rectangle, a blend state): every output, real and generated, must be whole and the host's state untouched.
 //   Fast start (Windows, WARP + stub): quick graph, full graph on the worker, handover with no frame lost or doubled, a
 //   seek in the quick phase and after the handover, a close while the full graph opens (set PUSHMPC_ENGINE_LOG to also
 //   confirm the handover from the engine log).
@@ -357,7 +358,9 @@ static void TestD3D11(const pmeng_api* api)
     pmeng_output out{}; out.struct_size = sizeof(out);
     char err[512] = {};
     const std::string opts = std::string("core_dir=") + PME_STUB_DIR + "\nsmoother=2\nsharper=off\ndisplay_fps=48\nforce_multiplier=2\n";
+    SetEnvironmentVariableW(L"PUSHMPC_ENGINE_VERIFY", L"1");   // the engine's own output check (the GPU harness's NF4 judges it)
     void* h = api->open(&pd, &st, opts.c_str(), &out, err, sizeof(err));
+    SetEnvironmentVariableW(L"PUSHMPC_ENGINE_VERIFY", nullptr);
     CHECK(h, "d3d11: open: %s", err);
     if (!h) return;
     std::printf("d3d11: %s | %s | x%u %ux%u fmt %u\n", out.engine, out.description, out.multiplier, out.width, out.height, out.fmt);
@@ -381,32 +384,55 @@ static void TestD3D11(const pmeng_api* api)
     D3D11_TEXTURE2D_DESC sd = od; sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ComPtr<ID3D11Texture2D> stage; dev->CreateTexture2D(&sd, nullptr, &stage);
 
+    // mpv's renderer (libplacebo) shares this immediate context and leaves its own pipeline state bound between the
+    // filter's calls; seen on an RTX 5090: a rasterizer state with the scissor test on and a scissor rectangle of the
+    // window's size, so a copy pass that inherited it wrote only that corner of each output (the rest stale or black).
+    // Every write here runs with such a state bound (a 16 x 16 scissor at the origin, a blend state that writes no
+    // channel), each output is read where that state would have kept the pass out, and the state must be ours after.
+    D3D11_RASTERIZER_DESC rsd = {}; rsd.FillMode = D3D11_FILL_SOLID; rsd.CullMode = D3D11_CULL_NONE; rsd.ScissorEnable = TRUE; rsd.DepthClipEnable = TRUE;
+    ComPtr<ID3D11RasterizerState> hostRs; dev->CreateRasterizerState(&rsd, &hostRs);
+    D3D11_BLEND_DESC bld = {}; bld.RenderTarget[0].RenderTargetWriteMask = 0;
+    ComPtr<ID3D11BlendState> hostBlend; dev->CreateBlendState(&bld, &hostBlend);
+    const D3D11_RECT hostScissor = { 0, 0, 16, 16 };
+    auto bindHostState = [&] { ctx->RSSetState(hostRs.Get()); ctx->RSSetScissorRects(1, &hostScissor); ctx->OMSetBlendState(hostBlend.Get(), nullptr, 0xffffffff); };
+    // source frame s has luma 32 + 16 s (limited range): its RGB is close to (Y - 16) * 255 / 219, never 0 (an output
+    // texture the pass did not write stays 0)
+    auto want = [](int64_t s) { return int(std::lround((16.0 + 16.0 * double(s)) * 255.0 / 219.0)); };
     std::vector<uint8_t> nv12(size_t(W) * H * 3 / 2);
-    int outputs = 0, reals = 0, wrong = 0;
+    int outputs = 0, reals = 0, wrong = 0, stateLost = 0;
     const int N = 12;
     auto take = [&](uint32_t timeout) {
         pmeng_out_info oi{};
         while (api->peek(h, &oi, timeout) == 1) {
             ComPtr<ID3D11Texture2D> o; dev->CreateTexture2D(&od, nullptr, &o);
             pmeng_image di{}; di.mem = PMENG_MEM_D3D11; di.fmt = PMENG_FMT_BGRA; di.width = out.width; di.height = out.height; di.d3d11_texture = o.Get();
+            bindHostState();
             CHECK(api->write(h, &di) == PMENG_OK, "d3d11: write: %s", api->last_error(h));
+            ComPtr<ID3D11RasterizerState> rsNow; ComPtr<ID3D11BlendState> blNow; D3D11_RECT scNow[2] = {}; UINT nsc = 2;
+            ctx->RSGetState(&rsNow); ctx->OMGetBlendState(&blNow, nullptr, nullptr); ctx->RSGetScissorRects(&nsc, scNow);
+            if (rsNow.Get() != hostRs.Get() || blNow.Get() != hostBlend.Get() || nsc != 1 || scNow[0].right != 16 || scNow[0].bottom != 16) ++stateLost;
             ++outputs; if (oi.subframe == 0) ++reals;
-            // the real frame s has luma 16 + 16 s (limited range grey): its RGB is close to (Y - 16) * 255 / 219
-            if (oi.subframe == 0) {
-                ctx->CopyResource(stage.Get(), o.Get());
-                D3D11_MAPPED_SUBRESOURCE m{};
-                if (SUCCEEDED(ctx->Map(stage.Get(), 0, D3D11_MAP_READ, 0, &m))) {
-                    const uint8_t* px = static_cast<const uint8_t*>(m.pData) + size_t(H / 2) * m.RowPitch + (W / 2) * 4;
-                    const int want = int(std::lround(16.0 * oi.source * 255.0 / 219.0));
-                    if (std::abs(int(px[1]) - want) > 6) { ++wrong; std::printf("d3d11: real %llu: G %d, expected ~%d\n", (unsigned long long)oi.source, px[1], want); }
-                    ctx->Unmap(stage.Get(), 0);
+            // every output, real and generated, at its centre and its bottom right corner (both outside the scissor):
+            // a real frame its own grey, a generated one (the stub's blend of a pair) between its neighbours' greys
+            ctx->CopyResource(stage.Get(), o.Get());
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (SUCCEEDED(ctx->Map(stage.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+                const int64_t src = int64_t(oi.source);
+                const int lo = oi.subframe == 0 ? want(src) : want(std::max<int64_t>(0, src - 1)), hi = oi.subframe == 0 ? want(src) : want(src + 1);
+                for (const auto& at : { std::pair<UINT, UINT>(W / 2, H / 2), std::pair<UINT, UINT>(out.width - 4, out.height - 4) }) {
+                    const uint8_t* px = static_cast<const uint8_t*>(m.pData) + size_t(at.second) * m.RowPitch + size_t(at.first) * 4;
+                    if (int(px[1]) < lo - 6 || int(px[1]) > hi + 6) {
+                        ++wrong;
+                        std::printf("d3d11: %s output of source %lld (subframe %u) at %u,%u: G %d, expected %d..%d\n", oi.subframe == 0 ? "real" : "generated", (long long)src, oi.subframe, at.first, at.second, px[1], lo, hi);
+                    }
                 }
+                ctx->Unmap(stage.Get(), 0);
             }
             timeout = 0;
         }
     };
     for (int s = 0; s < N; ++s) {
-        std::memset(nv12.data(), 16 + 16 * s, size_t(W) * H);
+        std::memset(nv12.data(), 32 + 16 * s, size_t(W) * H);
         std::memset(nv12.data() + size_t(W) * H, 128, size_t(W) * H / 2);
         const UINT slice = UINT(s) % slices;
         ctx->UpdateSubresource(in.Get(), D3D11CalcSubresource(0, slice, 1), nullptr, nv12.data(), W, W * H);
@@ -421,9 +447,12 @@ static void TestD3D11(const pmeng_api* api)
     CHECK(api->pending(h) == 0, "d3d11: pending %u", api->pending(h));
     CHECK(reals == N, "d3d11: %d real frames, expected %d", reals, N);
     CHECK(outputs == N + (N - 1) * int(k - 1), "d3d11: %d outputs, expected %d (x%u)", outputs, N + (N - 1) * int(k - 1), k);
-    CHECK(wrong == 0, "d3d11: %d real frames with wrong pixels", wrong);
+    CHECK(wrong == 0, "d3d11: %d output pixels wrong (the copy pass inherited the host's pipeline state?)", wrong);
+    CHECK(stateLost == 0, "d3d11: %d writes left the host's pipeline state changed", stateLost);
     char sbuf[512]; api->stats(h, sbuf, sizeof(sbuf));
-    std::printf("d3d11: %d outputs (%d real); %s\n", outputs, reals, sbuf);
+    const std::string verifyWant = "verify: 0 of " + std::to_string(outputs) + " written frames differ from pushcore's frame (0 not compared)";
+    CHECK(std::strstr(sbuf, verifyWant.c_str()) != nullptr, "d3d11: the engine's own check (PUSHMPC_ENGINE_VERIFY) does not say '%s': %s", verifyWant.c_str(), sbuf);
+    std::printf("d3d11: %d outputs (%d real), each checked outside a host scissor rectangle; %s\n", outputs, reals, sbuf);
     api->close(h);
 }
 

@@ -3,6 +3,8 @@
 //   out: pushcore's output texture -> one GPU draw / copy into the filter's texture (BGRA, X2BGR10 or RGBAF16, the
 //        formats FFmpeg's D3D11 frames and mpv's d3d11 interop both know; pushcore's SDR RGBA8 lands in BGRA through
 //        the view formats) -> pushcore_presented at once. mpv may hold many frames; pushcore's ring never waits on it.
+//        The draw has its own pipeline state (a deferred context's command list, run with mpv's state restored): mpv's
+//        renderer shares the immediate context and leaves its scissor rectangle bound (Draw).
 // Settings: PushMPC's Auto (filter/src/PushMpcAuto.h through vsplugin/src/autopick.h, as the VapourSynth route), the
 // HKCU\Software\PushMPC values, then the filter's options. One pushcore per process stays warm across instances
 // (mpv rebuilds the filter on every seek): same device + stream + settings -> flush, settings only -> setSettings +
@@ -12,6 +14,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -351,6 +354,8 @@ public:
         m_ps = pmvs::ToCore(s, m_choice, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, &note);
         // tests: a fixed multiplier whatever Auto says
         m_forceK = std::clamp(std::atoi(Opt(o, "force_multiplier", "0").c_str()), 0, pm::CoreCeiling());
+        // tests: every written output compared with pushcore's frame it came from (Verify; a CPU readback per frame)
+        { wchar_t v[4] = {}; m_verify = GetEnvironmentVariableW(L"PUSHMPC_ENGINE_VERIFY", v, 4) && v[0] == L'1' && !v[1]; }
         if (m_forceK) m_ps.multiplier = uint32_t(m_forceK);
         Log(std::format("d3d11: {}x{} {}, colour {}/{}/{}/{}; display {:.3f} Hz HDR {}; GPU {} ({}); Auto x{} SR {} -> {}x{}{}{}",
             st.width, st.height, ten ? "P010" : "NV12", col[0], col[1], col[2], col[3], m_disp.refreshHz, m_disp.hdr ? "on" : "off", Narrow(g.name),
@@ -594,6 +599,7 @@ public:
         } else {
             ok = Draw(it.fr.texture, sd.Format, out, dd, dst.d3d11_slice, ow, oh, e);
         }
+        if (ok && m_verify) Verify(it, sd, out, dd, dst.d3d11_slice, ow, oh);
         w.api->presented(it.core, it.fr.lease, m_ctx.Get());
         Unlock();
         if (!ok) { err = e; return PMENG_ERROR; }
@@ -648,6 +654,7 @@ public:
         if (w.core && w.api->stats(w.core, &s) == PUSHCORE_OK)
             extra = std::format("; pushcore: {} submitted, {} generated, {} skipped, {} busy, cut guard {} ({} cuts)", s.submitted, s.generated, s.skippedGenerated, s.busy,
                                 s.cutGuardActive ? "on" : "off", s.cutGuardCuts);
+        if (m_verify) extra += std::format("; verify: {} of {} written frames differ from pushcore's frame ({} not compared)", m_verifyBad, m_verifyN, m_verifySkip);
         return std::format("pushcore d3d11: {} sources, {} outputs ({} generated){}", m_submitted, m_written, m_generated, extra);
     }
 
@@ -900,26 +907,114 @@ private:
         if (dd.ArraySize > 1) { r.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY; r.Texture2DArray.FirstArraySlice = slice; r.Texture2DArray.ArraySize = 1; }
         else r.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
         if (FAILED(m_dev->CreateRenderTargetView(dst, &r, &rtv))) { e = "RTV on the output texture failed (needs D3D11_BIND_RENDER_TARGET)"; return false; }
+        // The pass gets its own complete pipeline state, recorded on a deferred context (which starts from the default
+        // state) and run with the immediate context's state restored, as the MPC-HC filter's Draw: mpv's renderer
+        // (libplacebo) shares this immediate context and leaves its own state bound, among it a rasterizer state with
+        // the scissor test on and a scissor rectangle of the window's size. A draw that inherited it wrote only that
+        // corner of the frame: the rest kept an older frame, or black in a pool texture never written whole (the
+        // flicker in PushMPC's own mpv). Nothing of mpv's state changes either.
+        if (!m_def && !m_noDef && FAILED(m_dev->CreateDeferredContext(0, &m_def))) {
+            m_noDef = true;
+            Log("d3d11: no deferred context on this device: the copy pass sets its whole state on the immediate context");
+        }
+        ID3D11DeviceContext* c = m_def ? m_def.Get() : m_ctx.Get();
         D3D11_VIEWPORT vp = { 0, 0, float(w), float(h), 0, 1 };
         ID3D11RenderTargetView* rt = rtv.Get();
         ID3D11ShaderResourceView* sr = srv.Get();
-        m_ctx->OMSetRenderTargets(1, &rt, nullptr);
-        m_ctx->RSSetViewports(1, &vp);
-        m_ctx->IASetInputLayout(nullptr);
-        m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        m_ctx->VSSetShader(m_vs.Get(), nullptr, 0);
-        m_ctx->PSSetShader(m_ps5.Get(), nullptr, 0);
-        m_ctx->PSSetShaderResources(0, 1, &sr);
-        m_ctx->Draw(3, 0);
-        ID3D11ShaderResourceView* nullSrv = nullptr; ID3D11RenderTargetView* nullRt = nullptr;
-        m_ctx->PSSetShaderResources(0, 1, &nullSrv);
-        m_ctx->OMSetRenderTargets(1, &nullRt, nullptr);
+        c->OMSetRenderTargets(1, &rt, nullptr);
+        c->RSSetViewports(1, &vp);
+        c->RSSetState(nullptr);                                  // solid, no scissor test
+        c->OMSetBlendState(nullptr, nullptr, 0xffffffff);        // no blending, every channel written
+        c->OMSetDepthStencilState(nullptr, 0);
+        c->IASetInputLayout(nullptr);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        c->VSSetShader(m_vs.Get(), nullptr, 0);
+        c->HSSetShader(nullptr, nullptr, 0);
+        c->DSSetShader(nullptr, nullptr, 0);
+        c->GSSetShader(nullptr, nullptr, 0);
+        c->SOSetTargets(0, nullptr, nullptr);
+        c->SetPredication(nullptr, FALSE);
+        c->PSSetShader(m_ps5.Get(), nullptr, 0);
+        c->PSSetShaderResources(0, 1, &sr);
+        c->Draw(3, 0);
+        if (m_def) {
+            ComPtr<ID3D11CommandList> cl;
+            if (FAILED(m_def->FinishCommandList(FALSE, &cl))) { e = "the copy pass's command list failed"; m_def.Reset(); return false; }
+            m_ctx->ExecuteCommandList(cl.Get(), TRUE);   // TRUE: mpv's state on the immediate context as it was
+        } else {
+            ID3D11ShaderResourceView* nullSrv = nullptr; ID3D11RenderTargetView* nullRt = nullptr;
+            m_ctx->PSSetShaderResources(0, 1, &nullSrv);
+            m_ctx->OMSetRenderTargets(1, &nullRt, nullptr);
+        }
         if (m_srv.size() > 64) m_srv.clear();   // pushcore's ring is small; guard against a growing map anyway
         return true;
     }
 
+    // PUSHMPC_ENGINE_VERIFY=1 (tests, e.g. the GPU harness's nativefix NF4): the written output against pushcore's frame
+    // it came from, read back in three 64 x 64 blocks (top left, centre, bottom right) on the CPU, per pixel as the
+    // mean of R, G and B in 0..1 (channel order and bit depth do not matter): a stale or black output, or one written
+    // only in part (the scissor rectangle the copy pass once inherited from mpv's renderer), differs by far more than
+    // one 8-bit code. Formats it cannot read are counted as not compared.
+    static bool ReadNorm(DXGI_FORMAT f, const uint8_t* p, float& v)
+    {
+        auto half = [](uint16_t h) {
+            const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
+            const float x = e == 0 ? std::ldexp(float(m), -24) : e == 31 ? 65504.0f : std::ldexp(float(m | 1024u), int(e) - 25);
+            return (h & 0x8000u) ? -x : x;
+        };
+        switch (f) {
+        case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+            v = (float(p[0]) + float(p[1]) + float(p[2])) / (3.0f * 255.0f); return true;
+        case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R10G10B10A2_TYPELESS: {
+            uint32_t x; std::memcpy(&x, p, 4);
+            v = (float(x & 1023u) + float((x >> 10) & 1023u) + float((x >> 20) & 1023u)) / (3.0f * 1023.0f); return true; }
+        case DXGI_FORMAT_R16G16B16A16_FLOAT: {
+            uint16_t h[3]; std::memcpy(h, p, 6);
+            v = (half(h[0]) + half(h[1]) + half(h[2])) / 3.0f; return true; }
+        default: return false;
+        }
+    }
+    bool ReadBlock(ID3D11Texture2D* t, UINT sub, DXGI_FORMAT f, UINT x0, UINT y0, UINT n, std::vector<float>& out)
+    {
+        float probe = 0; const uint8_t zero[8] = {};
+        if (!ReadNorm(f, zero, probe)) return false;
+        ComPtr<ID3D11Texture2D>& st = m_verifyStage[f];
+        if (!st) {
+            D3D11_TEXTURE2D_DESC d = {}; d.Width = d.Height = 64; d.MipLevels = 1; d.ArraySize = 1; d.SampleDesc.Count = 1;
+            d.Format = f; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(m_dev->CreateTexture2D(&d, nullptr, &st))) { m_verifyStage.erase(f); return false; }
+        }
+        D3D11_BOX box = { x0, y0, 0, x0 + n, y0 + n, 1 };
+        m_ctx->CopySubresourceRegion(st.Get(), 0, 0, 0, 0, t, sub, &box);
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (FAILED(m_ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+        const UINT bpp = f == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4;
+        out.resize(size_t(n) * n);
+        for (UINT y = 0; y < n; ++y)
+            for (UINT x = 0; x < n; ++x) ReadNorm(f, static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch + size_t(x) * bpp, out[size_t(y) * n + x]);
+        m_ctx->Unmap(st.Get(), 0);
+        return true;
+    }
+    void Verify(const Item& it, const D3D11_TEXTURE2D_DESC& sd, ID3D11Texture2D* out, const D3D11_TEXTURE2D_DESC& dd, UINT slice, UINT ow, UINT oh)
+    {
+        const UINT n = std::min<UINT>(64, std::min(ow, oh));
+        const UINT xs[3] = { 0, (ow - n) / 2, ow - n }, ys[3] = { 0, (oh - n) / 2, oh - n };
+        static const char* names[3] = { "top left", "centre", "bottom right" };
+        std::vector<float> a, b;
+        float worst = 0; int where = -1;
+        for (int k = 0; k < 3; ++k) {
+            if (!ReadBlock(it.fr.texture, 0, sd.Format, xs[k], ys[k], n, a) || !ReadBlock(out, D3D11CalcSubresource(0, slice, dd.MipLevels), dd.Format, xs[k], ys[k], n, b)) { ++m_verifySkip; return; }
+            for (size_t i = 0; i < a.size(); ++i) if (const float d = std::abs(a[i] - b[i]); d > worst) { worst = d; where = k; }
+        }
+        ++m_verifyN;
+        if (worst <= 1.0f / 255.0f) return;
+        if (++m_verifyBad <= 10) Log(std::format("verify: output {} (source {}, {} {}) differs from pushcore's frame: {} block off by {:.3f} (formats {} -> {})", m_written, it.info.source,
+                                                 it.info.generated ? "generated" : "real", it.fr.subframe, names[where], worst, int(sd.Format), int(dd.Format)));
+    }
+
     bool m_owns = false;
-    bool m_assumedCaps = false;      // pushcore_capabilities did not answer: Auto judged the adapter (R-MN1)
+    bool m_assumedCaps = false;     // pushcore_capabilities did not answer: Auto judged the adapter (R-MN1)
     std::wstring m_runtimeRoot;
     std::string m_file;   // round 8b: the file option (pmeng_module.cpp: file=, else the scripts' side file); "" = not given: as before
     ComPtr<ID3D11Device> m_dev;
@@ -952,6 +1047,11 @@ private:
     pmeng_core::OutMap m_map;   // outputs -> sources by timestamp (core_out_map.h)
     ComPtr<ID3D11VertexShader> m_vs;
     ComPtr<ID3D11PixelShader> m_ps5;
+    ComPtr<ID3D11DeviceContext> m_def;   // the copy pass's own state (Draw)
+    bool m_noDef = false;
+    bool m_verify = false;               // PUSHMPC_ENGINE_VERIFY=1 (Verify)
+    uint64_t m_verifyN = 0, m_verifyBad = 0, m_verifySkip = 0;
+    std::map<DXGI_FORMAT, ComPtr<ID3D11Texture2D>> m_verifyStage;
     std::map<ID3D11Texture2D*, ComPtr<ID3D11ShaderResourceView>> m_srv;
 };
 
