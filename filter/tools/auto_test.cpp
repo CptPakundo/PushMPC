@@ -893,7 +893,17 @@ int main()
             check(events == 0 && steady && w.Counted() && std::fabs(RouteMeanMs(w.Term()) - f2Ms) < 1e-9,
                   L"route watch: no flapping while armed (lower measurements and reload reads change nothing)", std::format(L"{} events, {}x throughout", events, k0));
             RouteCost hi = f2w3; hi.repairShare = 0.9;
-            check(w.Observe(true, true, hi, t0 + 61) == Ev::Grew && std::fabs(RouteMeanMs(w.Term()) - RouteMeanMs(hi)) < 1e-9, L"route watch: a higher measurement while armed raises the term (one Grew event, round 12)");
+            // round 12c: the reads right after a reload (t0 + 57..59 invalid) are held for one share window: the new graph's
+            // shares refill first, so a higher reading at t0 + 61 changes nothing yet
+            check(w.Observe(true, true, hi, t0 + 61) == Ev::None && std::fabs(RouteMeanMs(w.Term()) - f2Ms) < 1e-9,
+                  L"route watch: a new graph's first share window after a reload is held (round 12c: its shares refill first)");
+            check(w.Observe(true, true, hi, t0 + 60 + kRouteShareWindowS) == Ev::Grew && std::fabs(RouteMeanMs(w.Term()) - RouteMeanMs(hi)) < 1e-9, L"route watch: a higher measurement while armed raises the term (one Grew event, round 12)");
+            {   // a host's Hold (mpv's warm reload reads no invalid read): the same hold
+                RouteWatch h; h.Observe(true, true, f2w3, 0.0); h.Observe(true, true, f2w3, kRouteShareWindowS);
+                h.Hold(10.0);
+                check(h.Counted() && h.Observe(true, true, hi, 11.0) == Ev::None && h.Observe(true, true, hi, 10.0 + kRouteShareWindowS) == Ev::Grew,
+                      L"route watch: Hold() after a host's rebuild holds the readings one share window, then a higher one is Grew");
+            }
             check(w.Observe(false, false, {}, t0 + 62) == Ev::None && w.Counted(), L"route watch: an invalid read is never a disarm");
             const Ev g = w.Observe(true, false, {}, t0 + 63);
             check(g == Ev::Gone && !w.Counted() && RouteMeanMs(w.Term()) == 0.0 && w.Observe(true, false, {}, t0 + 64) == Ev::None, L"route watch: the gate's disarm: gone, once");
@@ -929,16 +939,17 @@ int main()
             check(l0 == Ev::None && l1 == Ev::None && w.Generation() == g1 && seen.Check(w) == Due::None && std::fabs(RouteMeanMs(w.Term()) - 2.1) < 1e-9,
                   L"route growth: a lower or equal reading is no event and nothing due");
             check(w.Observe(false, false, r41, kRouteShareWindowS + 3) == Ev::None && seen.Check(w) == Due::None, L"route growth: a read that is not of the running full graph changes nothing");
-            const Ev u0 = w.Observe(true, true, r33, kRouteShareWindowS + 4);
+            check(w.Observe(true, true, r33, kRouteShareWindowS + 4) == Ev::None, L"route growth: the share window after that read is held (round 12c)");
+            const Ev u0 = w.Observe(true, true, r33, kRouteShareWindowS + 4 + kRouteShareWindowS);
             check(u0 == Ev::Grew && seen.Check(w) == Due::Grew && std::fabs(RouteMeanMs(w.Term()) - 3.3) < 1e-9, L"route growth: 2.1 -> 3.3 ms after Counted: Grew, the host's growth re-decide is due");
-            const Ev u1 = w.Observe(true, true, r41, kRouteShareWindowS + 5);
+            const Ev u1 = w.Observe(true, true, r41, kRouteShareWindowS + 5 + kRouteShareWindowS);
             check(u1 == Ev::Grew && seen.Check(w) == Due::Grew && std::fabs(RouteMeanMs(w.Term()) - 4.1) < 1e-9,
                   L"route growth: two rises before the host settled (a re-decide waiting): still due, with the higher term");
             seen.Take(w);
-            check(seen.Check(w) == Due::None && std::fabs(seen.ms - 4.1) < 1e-9 && w.Observe(true, true, r33, kRouteShareWindowS + 6) == Ev::None,
+            check(seen.Check(w) == Due::None && std::fabs(seen.ms - 4.1) < 1e-9 && w.Observe(true, true, r33, kRouteShareWindowS + 6 + kRouteShareWindowS) == Ev::None,
                   L"route growth: settled at 4.1 ms; 3.3 again is no event (the term is a sticky maximum)");
             const RouteSeen before = seen;
-            check(w.Observe(true, false, {}, kRouteShareWindowS + 7) == Ev::Gone && seen.Check(w) == Due::Switch && RouteMeanMs(w.Term()) == 0.0,
+            check(w.Observe(true, false, {}, kRouteShareWindowS + 7 + kRouteShareWindowS) == Ev::Gone && seen.Check(w) == Due::Switch && RouteMeanMs(w.Term()) == 0.0,
                   L"route growth: Gone resets the term: the host's switch (the multiplier may go back up)");
             seen.Take(w);
             // gone and counted again before the host read it: the generation still tells the host to decide again

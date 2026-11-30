@@ -5961,11 +5961,23 @@ void CPushMpcFilter::AutoLoop()
         const std::string routeWhy = routeDue ? (routeCounted ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(src.route))
                                                               : std::string("held-frame route disarmed: its cost no longer counted"))
                                    : routeGrew ? std::format("held-frame route's measured work grew to {:.1f} ms", pm::RouteMeanMs(src.route)) : std::string();
-        const bool growStep = routeGrew && !SameGraph(next, cur) && pm::RouteGrowthApplies(FgOf(cur), FgOf(next));
+        bool growStep = routeGrew && !SameGraph(next, cur) && pm::RouteGrowthApplies(FgOf(cur), FgOf(next));
+        bool growNotCause = false;
+        if (growStep) {
+            // round 12c (window 5: 10x -> 8x at "grew to 2.3 ms (counted before: 2.3 ms)"): the step must come from the
+            // grown term. Decide with the term the running choice counted, on the same costs: if that steps down too, the
+            // learned costs moved, which is the measured-cost path's change (paced), not the growth's
+            pm::Source so = src; so.route = m_routeSeen.term;
+            pm::Costs costs; pm::Gpu g;
+            { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; }
+            const pm::Choice cOld = pm::Decide(s, so, d, costs, g);
+            if (pm::RouteGrowthApplies(FgOf(cur), FgOf(ToCore(s, cOld)))) { growStep = false; growNotCause = true; }
+        }
         if (routeGrew && !growStep) {
             Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation still fits {}x{}",
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, cur.multiplier,
-                            SameGraph(next, cur) ? "; the choice stays" : "; the rest of the new choice waits for the regular decide"));
+                            SameGraph(next, cur) ? "; the choice stays" : growNotCause ? "; the step down comes from the learned costs, not the route's growth: it waits for the measured-cost path"
+                                                                         : "; the rest of the new choice waits for the regular decide"));
             m_routeSeen.Take(rw);
         }
         if (SameGraph(next, cur)) {

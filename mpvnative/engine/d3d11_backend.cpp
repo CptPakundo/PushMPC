@@ -427,7 +427,14 @@ public:
             if (m_forceK) ps.multiplier = uint32_t(m_forceK);
             // round 12: for a grown term alone, only a lower multiplier changes anything (then the whole new choice)
             const bool change = std::memcmp(&ps, &m_ps, sizeof(ps)) != 0 && c.outW == m_choice.outW && c.outH == m_choice.outH
-                                && (!growOnly || [&] { pm::Choice r = m_choice, n = c; if (m_forceK) r.multiplier = n.multiplier = m_forceK; return pm::RouteGrowthApplies(r, n); }());
+                                && (!growOnly || [&] {
+                                    pm::Choice r = m_choice, n = c; if (m_forceK) r.multiplier = n.multiplier = m_forceK;
+                                    if (!pm::RouteGrowthApplies(r, n)) return false;
+                                    // round 12c: only a step the grown term causes (Decide with the counted term, same costs, does not step)
+                                    pm::Source so = m_src; so.route = m_routeSeen.term;
+                                    pm::Choice o = pm::Decide(pmvs::WithToneMapBy(m_settings, true), so, m_disp, m_costs, m_gpu); if (m_forceK) o.multiplier = m_forceK;
+                                    return !pm::RouteGrowthApplies(r, o);
+                                }());
             if (change) {
                 const uint64_t inside = uint64_t(m_pending.size()) + (m_submitted > m_map.Done() ? m_submitted - m_map.Done() : 0);
                 const ULONGLONG now = GetTickCount64();
@@ -476,6 +483,7 @@ public:
             if (change) {
                 const PushCoreSettings old = m_ps; const pm::Choice oldC = m_choice;
                 m_ps = ps; m_choice = c; m_cdApplied = GetTickCount64();
+                W().route.Hold(double(GetTickCount64()) / 1000.0);   // round 12c: the new graph's route shares refill first
                 std::string why;
                 if (Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) {
                     if (routeDue) Log(routeLine);

@@ -109,11 +109,15 @@ public:
     enum class Event { None, Counted, Grew, Gone };
     Event Observe(bool valid, bool armed, const RouteCost& cost, double tS)
     {
-        if (!valid) return Event::None;
+        if (!valid) { m_gap = true; return Event::None; }
         if (!armed) { const bool was = m_counted; Reset(); return was ? Event::Gone : Event::None; }
+        // round 12c (window 5, mpcfix F2): after a rebuild pushcore's share window starts empty (repair 5.19 x 42 % right
+        // after a reload against 2.87 x 68 % before), so the first readings of a new graph are held for one share window:
+        // a gap in the valid reads (the filter's reload) or a host's Hold() (mpv's warm reload, which never reads invalid)
+        if (m_gap) { m_gap = false; Hold(tS); }
         if (!m_armed) { m_armed = true; m_since = tS; }
         const double ms = RouteMeanMs(cost);
-        if (tS - m_since < kRouteShareWindowS || ms <= 0) return Event::None;
+        if (tS - m_since < kRouteShareWindowS || tS < m_holdUntil || ms <= 0) return Event::None;
         const bool higher = ms > RouteMeanMs(m_term);
         if (higher) m_term = cost;
         if (m_counted) { if (!higher) return Event::None; ++m_gen; return Event::Grew; }
@@ -126,10 +130,12 @@ public:
     // changes whenever Term() does (Counted, each Grew, Gone, a Reset of a counted term) and never goes back, so a host's
     // copy from before a Reset never matches by chance
     uint32_t Generation() const { return m_gen; }
+    void Hold(double tS) { m_holdUntil = std::max(m_holdUntil, tS + kRouteShareWindowS); }   // a new graph: its shares refill first
     void Reset() { if (m_counted) ++m_gen; m_armed = m_counted = false; m_since = 0; m_term = {}; }
 private:
     bool m_armed = false, m_counted = false;
-    double m_since = 0;
+    double m_since = 0, m_holdUntil = 0;
+    bool m_gap = false;
     uint32_t m_gen = 0;
     RouteCost m_term;
 };
@@ -142,12 +148,13 @@ struct RouteSeen {
     bool counted = false;
     uint32_t gen = 0;
     double ms = 0;   // the term that choice counted (RouteMeanMs; for the hosts' log lines)
+    RouteCost term;  // that term itself (round 12c: a growth step must come from the growth, RouteGrowthIsTheCause)
     Due Check(const RouteWatch& w) const
     {
         if (w.Counted() != counted) return Due::Switch;
         return w.Counted() && w.Generation() != gen ? Due::Grew : Due::None;
     }
-    void Take(const RouteWatch& w) { counted = w.Counted(); gen = w.Generation(); ms = RouteMeanMs(w.Term()); }
+    void Take(const RouteWatch& w) { counted = w.Counted(); gen = w.Generation(); term = w.Term(); ms = RouteMeanMs(term); }
 };
 // Round 12 (the user's "Allow the multiplier to drop", for a term that grew after it was counted): the new choice is
 // applied whole, and only when its frame generation multiplier is below the one running. A fixed Smoother or a host's
