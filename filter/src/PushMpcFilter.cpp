@@ -377,7 +377,11 @@ struct Config {
     bool itmBypass = false;     // debug ItmBypass: SDR to HDR by the plain 203 cd/m2 mapping (A/B timing of the curve)
     bool prewarm = true;        // Prewarm 0: no pushcore_prewarm at the input connection (fast start)
     bool quickStart = true;     // QuickStart 0: no quick-start graph while the full one opens (fast start)
-    bool quickVsr = true;       // QuickVsr 0: the quick graph upscales with NVIDIA Image Scaling, not the driver's RTX VSR (D3D11)
+    // QuickVsr 1 (debug, for A/B only): the quick graph upscales with the driver's RTX VSR through the D3D11 video processor.
+    // Ships off (round 10, the user's "Use NIS"): NVIDIA Image Scaling, the flash protection on; the full graph's RTX VSR
+    // takes over at the handover. Window 3 (-Step mpcstart, 1992338): the median of the generated frames dropped late in the
+    // quick phase per 0.5 s was 0.0 % with NIS against 6.7 / 10.5 % with the driver's RTX VSR, both with the flash test on.
+    bool quickVsr = false;
     bool paceWarmup = true;     // PaceWarmup 0: the source frames shown during the open are taken as fast as the decoder sends them
     // QuickTransients 0: TEST ONLY (the start-up A/B, harness -Step mpcqt): the quick graph opens without the live flash /
     // impact hold (PUSHCORE_HOLD_LIVE_TRANSIENTS), the full graph keeps it. Ships on: the protection holds on every video.
@@ -3772,7 +3776,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         psQuick.holdFlags &= ~PUSHCORE_HOLD_LIVE_TRANSIENTS;
         Log("quick start: TEST ONLY (debug QuickTransients 0): the quick graph opens without the live flash / impact hold; the full graph keeps it");
     }
-    if (!legacy) Log(quick ? std::string("quick start: a quick graph (") + (m_cfg.quickVsr && (g_coreFeatures & PUSHCORE_FEATURE_QUICK_VSR) ? "the driver's RTX VSR through D3D11 if it answers, else NVIDIA Image Scaling" : "NVIDIA Image Scaling")
+    if (!legacy) Log(quick ? std::string("quick start: a quick graph (") + (m_cfg.quickVsr && (g_coreFeatures & PUSHCORE_FEATURE_QUICK_VSR) ? "debug QuickVsr 1: the driver's RTX VSR through D3D11 if it answers, else NVIDIA Image Scaling" : "NVIDIA Image Scaling")
                                + " instead of NGX RTX VSR, the same frame generation) opens first; the full graph follows and takes over"
                            : "quick start: not used (" + quickWhy + ")");
     struct Ctx { std::shared_ptr<OpenJob> job; PushCoreStreamInfo si; ComPtr<ID3D11Device> dev; Config cfg; Runtime rt; HMODULE self; int64_t q0; PushCoreSettings ps; bool legacy; bool quick; PushCoreSettings psQuick; };
@@ -3811,7 +3815,8 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
             std::string openErr;
             bool published = false;
             if (c->quick) {
-                // Route B: the driver's RTX VSR through the D3D11 video processor where it answers (pushcore checks it)
+                // NVIDIA Image Scaling (round 10, "Use NIS"); Route B (the driver's RTX VSR through the D3D11 video
+                // processor where it answers, pushcore checks it) only with the debug QuickVsr 1
                 const uint32_t qf = c->cfg.quickVsr && (g_coreFeatures & PUSHCORE_FEATURE_QUICK_VSR) ? PUSHCORE_FLAG_QUICK_VSR : 0u;
                 // round 8 ("Wait for the full setup."): the held-frame route never arms on the quick graph, its gate only
                 // measures (TryHandover hands that to the full graph); a core without it arms there, as before
@@ -3819,8 +3824,8 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
                 core = openOne(&c->psQuick, PUSHCORE_FLAG_NO_WARM_CACHE | qf | qg, openErr);
                 if (core && qf && api->stats) {
                     PushCoreStats qs = {}; qs.structSize = sizeof(qs);
-                    if (api->stats(core, &qs) == PUSHCORE_OK) Log(std::string("quick start: the quick graph upscales with ") + (qs.quickVsr ? "the driver's RTX VSR (D3D11 video processor)" : "NVIDIA Image Scaling (the driver's RTX VSR did not answer; see quick-vsr in the engine log)"));
-                }
+                    if (api->stats(core, &qs) == PUSHCORE_OK) Log(std::string("quick start: the quick graph upscales with ") + (qs.quickVsr ? "the driver's RTX VSR (D3D11 video processor; debug QuickVsr 1)" : "NVIDIA Image Scaling (the driver's RTX VSR did not answer; see quick-vsr in the engine log)"));
+                } else if (core) Log("quick start: the quick graph upscales with NVIDIA Image Scaling (shipped; the driver's RTX VSR only with the debug QuickVsr 1)");
                 const double ms = QpcMs(Qpc() - c->q0);
                 bool abandoned = false;
                 if (core) {

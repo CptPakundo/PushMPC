@@ -306,12 +306,13 @@ uint64_t CoreHost::Acquire(const CoreKey& key, const PushCoreStreamInfo& si, con
         char eb[1024] = {};
         std::string qwhy;
         if (QuickWanted(ps, qwhy)) {
-            // the quick graph: the driver's RTX VSR through D3D11 where it answers (else NVIDIA Image Scaling), no AI
-            // clean-up, the cut guard without NVIDIA's optical flow; everything else as the full graph
+            // the quick graph: NVIDIA Image Scaling (round 10, the user's "Use NIS", as the filter; the driver's RTX VSR
+            // through D3D11 only with PUSHMPC_FILTER_QuickVsr=1, for A/B runs), no AI clean-up, the cut guard without
+            // NVIDIA's optical flow; everything else as the full graph
             PushCoreSettings qs = ps;
             qs.srMethod = PUSHCORE_SR_METHOD_NIS; qs.nr = 0; if (qs.cutGuard & 2) qs.cutGuard &= ~2;
             wchar_t qv[8] = {};
-            const bool quickVsr = (m_features & PUSHCORE_FEATURE_QUICK_VSR) && !(GetEnvironmentVariableW(L"PUSHMPC_FILTER_QuickVsr", qv, 8) && qv[0] == L'0');
+            const bool quickVsr = (m_features & PUSHCORE_FEATURE_QUICK_VSR) && GetEnvironmentVariableW(L"PUSHMPC_FILTER_QuickVsr", qv, 8) && qv[0] == L'1';
             pc.settings = &qs;
             // round 8 ("Wait for the full setup."): the held-frame route waits for the full graph (Handover)
             pc.flags = PUSHCORE_FLAG_NO_WARM_CACHE | (quickVsr ? PUSHCORE_FLAG_QUICK_VSR : 0u) | (m_routeHandover ? PUSHCORE_FLAG_QUICK_GRAPH : 0u);

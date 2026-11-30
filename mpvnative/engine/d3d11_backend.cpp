@@ -692,10 +692,10 @@ private:
                 qs.srMethod = PUSHCORE_SR_METHOD_NIS; qs.nr = 0; if (qs.cutGuard & 2) qs.cutGuard &= ~2;
                 cfg.settings = &qs;
                 cfg.flags = PUSHCORE_FLAG_NO_WARM_CACHE;   // the quick graph has no NGX stage; the full graph keeps the cache
-                // Route B: the driver's RTX VSR through the D3D11 video processor where it answers (pushcore checks it);
-                // PUSHMPC_FILTER_QuickVsr=0 keeps NVIDIA Image Scaling
+                // NVIDIA Image Scaling (round 10, the user's "Use NIS", as the filter); Route B (the driver's RTX VSR through
+                // the D3D11 video processor where it answers) only with PUSHMPC_FILTER_QuickVsr=1, for A/B runs
                 wchar_t qv[8] = {};
-                const bool quickVsr = (w.features & PUSHCORE_FEATURE_QUICK_VSR) && !(GetEnvironmentVariableW(L"PUSHMPC_FILTER_QuickVsr", qv, 8) && qv[0] == L'0');
+                const bool quickVsr = (w.features & PUSHCORE_FEATURE_QUICK_VSR) && GetEnvironmentVariableW(L"PUSHMPC_FILTER_QuickVsr", qv, 8) && qv[0] == L'1';
                 if (quickVsr) cfg.flags |= PUSHCORE_FLAG_QUICK_VSR;
                 // round 8 ("Wait for the full setup."): the held-frame route waits for the full graph (Handover)
                 if (w.routeHandover) cfg.flags |= PUSHCORE_FLAG_QUICK_GRAPH;
@@ -703,8 +703,8 @@ private:
                 cfg.settings = &m_ps; cfg.flags = 0;
                 if (w.core && quickVsr) {
                     PushCoreStats qs = {}; qs.structSize = sizeof(qs);
-                    if (w.api->stats(w.core, &qs) == PUSHCORE_OK) Log(std::string("d3d11: quick graph upscales with ") + (qs.quickVsr ? "the driver's RTX VSR (D3D11 video processor)" : "NVIDIA Image Scaling (driver RTX VSR did not answer)"));
-                }
+                    if (w.api->stats(w.core, &qs) == PUSHCORE_OK) Log(std::string("d3d11: quick graph upscales with ") + (qs.quickVsr ? "the driver's RTX VSR (D3D11 video processor; PUSHMPC_FILTER_QuickVsr 1)" : "NVIDIA Image Scaling (driver RTX VSR did not answer)"));
+                } else if (w.core) Log("d3d11: quick graph upscales with NVIDIA Image Scaling (the driver's RTX VSR only with PUSHMPC_FILTER_QuickVsr 1)");
                 if (w.core) { how = "open (cold): quick graph, the full graph follows"; StartFull(w, root, shaders, si); }
                 else Log(std::string("d3d11: quick graph did not open (") + (eb[0] ? eb : "failed") + "): the full graph opens now");
             } else Log("d3d11: quick start not used (" + qwhy + ")");
