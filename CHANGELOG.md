@@ -56,8 +56,7 @@ sets itself up for your graphics card and display.
 - A lighter profile on laptop battery.
 - Quick start in MPC-HC: the picture appears sooner and smooth motion starts a few seconds after you
   open a video, even the first one after starting the player. On GeForce cards the first seconds are upscaled with
-  NVIDIA Image Scaling, so playback starts without stutter; RTX Video Super Resolution takes over a little later,
-  without a pause.
+  NVIDIA Image Scaling; RTX Video Super Resolution takes over a little later, without a pause.
 
 ### Setup and updates
 
