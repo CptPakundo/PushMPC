@@ -1,0 +1,164 @@
+// pushcore: GPU time per stage, for the cost study (PushCoreStats stage block, the "stage cost" log line). Header only, no
+// D3D: held_test checks it. Every number is a measured GPU time (D3D12 / D3D11 timestamps) per event: per source frame
+// for the graph's stages, per tested frame for the held-frame and flash tests, per composed pair for the hold compose, per
+// repaired frame for the source repair. Nothing here decides anything: admission and Auto keep their own windows.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <deque>
+#include <initializer_list>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace pushmpc::stagecost {
+
+using Clock = std::chrono::steady_clock;
+
+enum Stage : int {
+    Color, Sr, Flow, FgBatch, Fg1, VideoHdr,  // the graph's own stage timestamps (D3D12, per source frame)
+    Unstaged,                                 // the graph's execution span minus its measured stages: queue waits and unmarked passes
+    HeldTest, FlashTest,                      // the held-frame test and the flash (transient) test, per tested frame (D3D11)
+    Compose, ComposeLine, ComposeFlash, ComposeMask,   // the hold compose per composed pair, and by what the pair carried
+    Repair,                                   // the source repair's span-stream work per repaired frame (D3D12)
+    FgNext,                                   // each further generated frame of a group (the graph's Fg2..Fg7 spans; Fg1 holds the hand-off wait)
+    Count
+};
+// the names in the log line (the harness parses them: keep them stable)
+inline const char* Name(int s)
+{
+    static const char* const n[Count] = { "color", "sr", "flow", "fgBatch", "fg1", "videoHdr", "unstaged", "heldTest", "flashTest",
+                                          "compose", "composeLine", "composeFlash", "composeMask", "repair", "fgNext" };
+    return s >= 0 && s < Count ? n[s] : "?";
+}
+
+// the q quantile of x (nearest rank: the smallest value with at least q of the samples at or below it); -1 when empty
+inline double Quantile(std::vector<double> x, double q)
+{
+    if (x.empty()) return -1.0;
+    const size_t k = std::min(x.size() - 1, size_t(std::max(1.0, std::ceil(q * double(x.size())))) - 1);
+    std::nth_element(x.begin(), x.begin() + std::ptrdiff_t(k), x.end());
+    return x[k];
+}
+
+// measured ms of the last `span` (at most `cap` samples); a sample <= 0 or not finite is not a measurement
+struct Window {
+    std::deque<std::pair<Clock::time_point, double>> v;
+    size_t cap = 2048;
+    std::chrono::milliseconds span{20000};
+    void push(double ms, Clock::time_point now = Clock::now())
+    {
+        if (!(ms > 0) || !std::isfinite(ms)) return;
+        v.emplace_back(now, ms);
+        while (v.size() > cap) v.pop_front();
+    }
+    void age(Clock::time_point now) { const auto cut = now - span; while (!v.empty() && v.front().first < cut) v.pop_front(); }
+    std::vector<double> values(Clock::time_point now) { age(now); std::vector<double> x; x.reserve(v.size()); for (auto& e : v) x.push_back(e.second); return x; }
+    double pct(double q, Clock::time_point now = Clock::now()) { return Quantile(values(now), q); }
+    uint32_t count(Clock::time_point now = Clock::now()) { age(now); return uint32_t(v.size()); }
+    void clear() { v.clear(); }
+};
+
+// What a composed pair carried (the ComposeLine / ComposeFlash / ComposeMask windows; a pair may count in several)
+constexpr uint8_t kLine = 1, kWhole = 2, kMask = 4;
+
+struct Set {
+    std::array<Window, Count> w{};
+    void push(int s, double ms, Clock::time_point now = Clock::now()) { if (s >= 0 && s < Count) w[size_t(s)].push(ms, now); }
+    // a composed pair's span: the whole compose, and each class it carried
+    void pushCompose(double ms, uint8_t cls, Clock::time_point now = Clock::now())
+    {
+        push(Compose, ms, now);
+        if (cls & kLine) push(ComposeLine, ms, now);
+        if (cls & kWhole) push(ComposeFlash, ms, now);
+        if (cls & kMask) push(ComposeMask, ms, now);
+    }
+    // a tested frame: total = both compares; first = the held-frame compare alone (< 0: no flash test on this frame, the
+    // total is the held-frame test's)
+    void pushTest(double total, double first, Clock::time_point now = Clock::now())
+    {
+        if (first >= 0 && first <= total) { push(HeldTest, first, now); push(FlashTest, total - first, now); }
+        else push(HeldTest, total, now);
+    }
+    // the graph's per-source-frame sample: its stages (< 0 = not measured) and execution span
+    void pushGraph(double color, double sr, double flow, double fgBatch, double fg1, double videoHdr, double nr, double graphMs,
+                   Clock::time_point now = Clock::now())
+    {
+        push(Color, color, now); push(Sr, sr, now); push(Flow, flow, now); push(FgBatch, fgBatch, now); push(Fg1, fg1, now);
+        push(VideoHdr, videoHdr, now);
+        const double u = UnstagedMs(graphMs, { color, sr, flow, fgBatch, nr, videoHdr });
+        if (u >= 0) push(Unstaged, std::max(u, 1e-6), now);   // 0 is a measurement here (the stages fill the span)
+        frames.push_back(now);
+        const auto cut = now - std::chrono::milliseconds(20000);
+        while (!frames.empty() && (frames.front() < cut || frames.size() > 4096)) frames.pop_front();
+    }
+    // the group's further generated frames (Fg2..Fg7 as measured; < 0 = not measured, e.g. past the 7 timed subframes)
+    void pushNext(std::initializer_list<double> spans, Clock::time_point now = Clock::now()) { for (double x : spans) push(FgNext, x, now); }
+    std::deque<Clock::time_point> frames;   // source frames with a graph sample (PushCoreStats.stageSamples)
+    uint32_t graphFrames(Clock::time_point now = Clock::now())
+    {
+        const auto cut = now - std::chrono::milliseconds(20000);
+        while (!frames.empty() && frames.front() < cut) frames.pop_front();
+        return uint32_t(frames.size());
+    }
+    // the span minus the measured stages (Fg1 lies inside FgBatch, so it is not subtracted); < 0 = no span
+    static double UnstagedMs(double graphMs, std::initializer_list<double> stages)
+    {
+        if (!(graphMs > 0)) return -1.0;
+        double s = 0;
+        for (double x : stages) if (x > 0) s += x;
+        return std::max(0.0, graphMs - s);
+    }
+    void clear() { for (auto& x : w) x.clear(); frames.clear(); }
+    // the log line: "stage cost (<why>; GPU ms per event over the last 20 s, p50/p95/n): color 0.120/0.140/480, ..., deband ..."
+    // A stage without a sample is "-/-/0". deband: the deband pass's own window (its last 64 passes), passed in.
+    std::string line(const char* why, double debandP50 = -1, double debandP95 = -1, uint32_t debandN = 0, Clock::time_point now = Clock::now())
+    {
+        std::string s = std::string("stage cost (") + (why ? why : "") + "; GPU ms per event over the last 20 s, p50/p95/n):";
+        char b[96];
+        auto add = [&](const char* name, double p50, double p95, uint32_t n) {
+            if (n && p50 > 0) std::snprintf(b, sizeof(b), " %s %.3f/%.3f/%u,", name, p50, p95, n);
+            else std::snprintf(b, sizeof(b), " %s -/-/0,", name);
+            s += b;
+        };
+        for (int i = 0; i < Count; ++i) {
+            const auto x = w[size_t(i)].values(now);
+            add(Name(i), Quantile(x, 0.5), Quantile(x, 0.95), uint32_t(x.size()));
+        }
+        add("deband", debandP50, debandP95, debandN);
+        if (!s.empty() && s.back() == ',') s.pop_back();
+        return s;
+    }
+};
+
+// The reverse of Set::line (held_test checks the round trip; the harness's regex reads the same text): name -> {p50, p95, n};
+// a stage without a sample is absent
+struct Parsed { double p50 = -1, p95 = -1; uint32_t n = 0; };
+inline std::map<std::string, Parsed> ParseLine(const std::string& line)
+{
+    std::map<std::string, Parsed> out;
+    const size_t colon = line.find("):");
+    if (line.rfind("stage cost (", 0) != 0 || colon == std::string::npos) return out;
+    size_t i = colon + 2;
+    while (i < line.size()) {
+        size_t e = line.find(',', i);
+        if (e == std::string::npos) e = line.size();
+        const std::string item = line.substr(i, e - i);
+        i = e + 1;
+        const size_t sp = item.find_first_not_of(' ');
+        if (sp == std::string::npos) continue;
+        const size_t gap = item.find(' ', sp);
+        if (gap == std::string::npos) continue;
+        const std::string name = item.substr(sp, gap - sp), val = item.substr(gap + 1);
+        Parsed p; unsigned n = 0;
+        if (std::sscanf(val.c_str(), "%lf/%lf/%u", &p.p50, &p.p95, &n) == 3 && n) { p.n = n; out[name] = p; }
+    }
+    return out;
+}
+
+}  // namespace pushmpc::stagecost

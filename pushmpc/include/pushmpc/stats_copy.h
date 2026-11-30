@@ -22,5 +22,7 @@ inline uint32_t CopyStatsPrefix(PushCoreStats* dst, const PushCoreStats& src, ui
 }
 // the caller side: did the answer carry the route block (round 6)?
 inline bool StatsHaveRouteBlock(const PushCoreStats& st) { return st.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST; }
+// ... and the stage block (the cost study)?
+inline bool StatsHaveStageBlock(const PushCoreStats& st) { return st.structSize >= PUSHCORE_STATS_SIZE_STAGE_COST; }
 
 }  // namespace pushmpc
