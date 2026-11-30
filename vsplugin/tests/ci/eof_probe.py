@@ -54,6 +54,16 @@ def broken(n, f):
 
 midfail = core.std.ModifyFrame(looped[:UNKNOWN], looped[:UNKNOWN], broken)
 
+# mpv tearing the filter down (a seek, the script's vf remove / re-add) fails the requests in flight with its other text:
+# no end (eof_text.h). The outputs must fail with that error; an end claimed there was the VS seek-lua NOT EXACT
+def teardown(n, f):
+    if n >= 30:
+        raise vs.Error("EOF or filter reset/uninit")   # mpv vf_vapoursynth.c (p->shutdown), word for word
+    return f
+
+
+torn = core.std.ModifyFrame(looped[:UNKNOWN], looped[:UNKNOWN], teardown)
+
 
 def count(clip, cap):
     """outputs read in order until the first error, and a digest of each"""
@@ -102,4 +112,17 @@ for route, device in (("gpu", ""), ("cpu", "cpu")):
     print(f"eof {route} decoder error at source frame 30: output {n} failed ({'the error reached it' if ok else 'WRONG: ' + (msg or 'no error')})")
     if not ok and "--require" in sys.argv:
         print("::error::a source error other than mpv's EOF was not passed on as an error")
+        sys.exit(1)
+    clip, n, msg = core.pushmpc.Enhance(torn, **args), 0, ""
+    while n < N * K:
+        try:
+            clip.get_frame(n)
+        except vs.Error as e:
+            msg = str(e)
+            break
+        n += 1
+    ok = "reset/uninit" in msg and n < 30 * K + 8
+    print(f"eof {route} teardown at source frame 30: output {n} failed ({'the error reached it, no end claimed' if ok else 'WRONG: ' + (msg or 'no error')})")
+    if not ok and "--require" in sys.argv:
+        print("::error::mpv's teardown (reset/uninit) was taken for the end of the stream")
         sys.exit(1)

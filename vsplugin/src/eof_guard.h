@@ -21,6 +21,7 @@
 #include <map>
 #include <string>
 #include "VapourSynth4.h"
+#include "eof_text.h"
 #include "vslog.h"
 
 namespace pmvs {
@@ -53,8 +54,9 @@ inline const VSFrame* VS_CC EofGuardGetFrame(int n, int reason, void* inst, void
         return f;
     }
     // only mpv's end ("EOF or filter EOF/reinit", vf_vapoursynth.c: no frame will come) is an end. Any other failure (a
-    // frame mpv no longer holds, a decoder error) stays an error, as without the guard: it must not cut the stream short
-    if (!g->substitute.load() || n == 0 || !std::strstr(err, "EOF")) {
+    // frame mpv no longer holds, a decoder error, mpv tearing the filter down: "EOF or filter reset/uninit", eof_text.h)
+    // stays an error, as without the guard: it must not cut the stream short or claim an end that did not come
+    if (GuardOnFailure(g->substitute.load(), n, err) != GuardFail::EndFrame) {
         a->setFilterError(("pushmpc.Enhance: source frame " + std::to_string(n) + " failed: " + std::string(err)).c_str(), fc);
         return nullptr;
     }

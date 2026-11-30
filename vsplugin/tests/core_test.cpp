@@ -9,6 +9,7 @@
 #include <memory>
 #include <sstream>
 #include "corehost.h"
+#include "eof_text.h"
 #include "vslog.h"
 
 using namespace pmvs;
@@ -135,6 +136,7 @@ struct Quick {
     Src src; int live = 0;
     std::function<void(int64_t)> onSource;
     int ok = 0, reals = 0, realExact = 0, repeats = 0, genBad = 0;
+    bool anyReuse = false;   // EndTests: the reuse is not what that test checks
     Quick(CoreHost& host, uint32_t w_, uint32_t h_, int k_, int fps) : h(host), w(w_), hh(h_), k(k_), fpsNum(fps), src{ w_, h_, 8 }
     {
         si.structSize = sizeof(si); si.width = w; si.height = hh; si.format = PUSHCORE_INPUT_NV12; si.fpsNum = fpsNum; si.fpsDen = 1001;
@@ -151,8 +153,10 @@ struct Quick {
         token = h.Acquire(key, si, ps, how, ms, err);
         CHECK(token != 0);
         if (!token) { std::printf("  acquire: %s\n", err.c_str()); return false; }
-        CHECK(how == expect);
-        if (how != expect) std::printf("  reuse %s, expected %s\n", ReuseName(how), ReuseName(expect));
+        if (!anyReuse) {
+            CHECK(how == expect);
+            if (how != expect) std::printf("  reuse %s, expected %s\n", ReuseName(how), ReuseName(expect));
+        }
         CHECK(h.OutInfo().multiplier == uint32_t(k));
         CHECK(h.ConfigureEgress(OutFmt::Rgb24, false, err));
         frames = frameCount;
@@ -412,6 +416,53 @@ static void FileTests(CoreHost& h)
         newCore ? "a round 8" : "an older", c6[0], c6[1], c6[2], c6[3], newCore ? " (seek kept, new file reset, same-file reopen handed on; no number: no reset)" : " (no calls, as before)");
 }
 
+// Round 9: the end guard's decision (eof_text.h) in the order of the VS seek-lua failure (run 20261130-042744): after a
+// seek the script instance reopened the core and took 7 source frames; the script's content re-decide then removed and
+// re-added the filter (mpv: "returning error on reset/uninit") while a request for source frame 7 was in flight. That
+// failure is no end: no SetEnd, so no "the stream ends after source frame 6 (35 outputs)" for an instance mpv closed after
+// 2 outputs. The re-added instance plays on to mpv's real end ("EOF or filter EOF/reinit" for source frame 19): K x 19
+// outputs.
+static void EndTests(CoreHost& h)
+{
+    CHECK(IsSourceEnd("EOF or filter EOF/reinit"));
+    CHECK(!IsSourceEnd("EOF or filter reset/uninit"));
+    CHECK(!IsSourceEnd("a decoder error"));
+    CHECK(!IsSourceEnd("") && !IsSourceEnd(nullptr));
+    CHECK(GuardOnFailure(true, 19, "EOF or filter EOF/reinit") == GuardFail::EndFrame);
+    CHECK(GuardOnFailure(true, 7, "EOF or filter reset/uninit") == GuardFail::PassError);
+    CHECK(GuardOnFailure(false, 19, "EOF or filter EOF/reinit") == GuardFail::PassError);   // the measuring guard alone
+    CHECK(GuardOnFailure(true, 0, "EOF or filter EOF/reinit") == GuardFail::PassError);    // nothing decoded at all
+    const int k = 5, unknown = 134217727;   // mpv's INT_MAX / 16 (eof_guard.h kUnknownLengthFrames)
+    // the guard's answer for source frame s failing with text: its end frame makes the backend set its end (ScanEnd, SetEnd)
+    auto fail = [](Quick& q, int64_t s, const char* text) { if (GuardOnFailure(true, int(s), text) == GuardFail::EndFrame) q.pipe.SetEnd(s); };
+    auto single = [](Quick& q) {   // one graph (no NGX stage)
+        memset(&q.ps, 0, sizeof(q.ps)); q.ps.structSize = sizeof(q.ps); q.ps.multiplier = uint32_t(q.k);
+        q.key.settings.assign(reinterpret_cast<uint8_t*>(&q.ps), reinterpret_cast<uint8_t*>(&q.ps) + sizeof(q.ps));
+        q.anyReuse = true;
+    };
+    {
+        Quick a(h, 96, 64, k, 24000); single(a);
+        if (a.Acquire(Reuse::Open, unknown)) {
+            CHECK(a.Produce(0, 2));                     // mpv took 2 outputs
+            fail(a, 7, "EOF or filter reset/uninit");   // then tore the filter down with source frame 7 requested
+            CHECK(a.pipe.SrcFrames() == unknown);       // no end claimed
+            a.Done();
+        }
+    }
+    {
+        Quick b(h, 96, 64, k, 24000); single(b);
+        if (b.Acquire(Reuse::Flush, unknown)) {
+            CHECK(b.Produce(0, 18 * k));
+            fail(b, 19, "EOF or filter EOF/reinit");    // mpv's end after source frame 18
+            CHECK(b.pipe.SrcFrames() == 19);
+            CHECK(b.Produce(18 * k, 19 * k));           // the last frame's outputs: K x 19 in all
+            CHECK(b.ok == 19 * k);
+            b.Done();
+        }
+    }
+    std::printf("  end guard: mpv's teardown (reset/uninit) is no end, its EOF/reinit is (%d x 19 outputs)\n", k);
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) { std::printf("usage: core_test <stub pushcore folder>\n"); return 2; }
@@ -452,6 +503,7 @@ int main(int argc, char** argv)
     CHECK(LogCount("quick start: not used (no NGX stage") >= 1);   // the tests above: the single-graph path
     QuickTests(h);
     FileTests(h);
+    EndTests(h);
     std::printf("core_test: %d passed, %d failed (log %s)\n", g_pass, g_fail, Narrow(LogPath()).c_str());
     return g_fail ? 1 : 0;
 }

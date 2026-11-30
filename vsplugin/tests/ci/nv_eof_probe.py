@@ -6,6 +6,7 @@
 # Prints one line a case:
 #   nv eof threads <t>: known <count> unknown <count> (want <K x N>), frames identical|DIFFER, frame 0 identical|DIFFERS, tail kinds <...>
 #   nv eof decoder error at source frame 30: output <n> failed (the error reached it | WRONG ...)
+#   nv eof teardown at source frame 30: output <n> failed (the error reached it, no end claimed | WRONG ...)
 # Exits 1 when a case fails.
 #   PUSHMPC_VS_PLUGIN  path of pushmpc_vs.dll     PUSHMPC_STUB_DIR  folder of the stub pushcore.dll
 #   PUSHMPC_TEST_K     the multiplier (default 2)  --threads N  core.num_threads (1: the guard's synchronous fetch must not deadlock)
@@ -55,6 +56,16 @@ unknown = core.std.ModifyFrame(looped[:UNKNOWN], looped[:UNKNOWN], past_end)
 known = looped[:N]
 midfail = core.std.ModifyFrame(looped[:UNKNOWN], looped[:UNKNOWN], broken)
 
+# mpv tearing the filter down (a seek, the script's vf remove / re-add) fails the requests in flight with its other text:
+# no end (eof_text.h). The outputs must fail with that error; an end claimed there was the VS seek-lua NOT EXACT
+def teardown(n, f):
+    if n >= 30:
+        raise vs.Error("EOF or filter reset/uninit")   # mpv vf_vapoursynth.c (p->shutdown), word for word
+    return f
+
+
+torn = core.std.ModifyFrame(looped[:UNKNOWN], looped[:UNKNOWN], teardown)
+
 
 def count(clip, cap):
     """outputs read in order until the first error: their digests and frame kinds"""
@@ -89,6 +100,17 @@ while n < N * K:
     n += 1
 ok = "a decoder error" in msg and n < 30 * K + 8
 print(f"nv eof decoder error at source frame 30: output {n} failed ({'the error reached it' if ok else 'WRONG: ' + (msg or 'no error')})")
+bad += not ok
+clip, n, msg = core.pushmpc.Enhance(torn, **ARGS), 0, ""
+while n < N * K:
+    try:
+        clip.get_frame(n)
+    except vs.Error as e:
+        msg = str(e)
+        break
+    n += 1
+ok = "reset/uninit" in msg and n < 30 * K + 8
+print(f"nv eof teardown at source frame 30: output {n} failed ({'the error reached it, no end claimed' if ok else 'WRONG: ' + (msg or 'no error')})")
 bad += not ok
 if bad:
     print(f"::error::{bad} nvidia end-of-stream case(s) failed")
