@@ -131,7 +131,9 @@ public:
         const double ms = RouteMeanMs(cost);
         if (tS - m_since < kRouteShareWindowS || tS < m_holdUntil || ms <= 0) return Event::None;
         const bool higher = ms > RouteMeanMs(m_term);
-        if (higher) m_term = cost;
+        // round 12b: once this arm's compose was measured with line art in it, a higher reading keeps that flag (pushcore's
+        // budget can shed line art for a while; then it runs no line art and the prior must not come back on its own)
+        if (higher) { const bool line = m_term.lineInCompose; m_term = cost; m_term.lineInCompose = cost.lineInCompose || line; }
         if (m_counted) { if (!higher) return Event::None; ++m_gen; return Event::Grew; }
         m_counted = true; ++m_gen;
         return Event::Counted;

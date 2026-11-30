@@ -939,6 +939,20 @@ int main()
                       std::wstring(L"Decide, round 12b, Auto ") + (disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed") + L": counted once, never a lower multiplier; line art + sign hold stay",
                       std::format(L"{}x {:.1f} of {:.1f} ms (with the prior again: {}x {:.1f})", aLine.multiplier, aLine.predictedMs, aLine.budgetMs, aNo.multiplier, aNo.predictedMs));
             }
+            // the flag travels with the counted term and stays for the arm: a higher reading from a window where the budget
+            // shed line art (no composeLine) keeps it; the gate's disarm ends it
+            using Ev = RouteWatch::Event;
+            RouteWatch w;
+            w.Observe(true, true, f2lLine, 0.0);
+            const Ev c0 = w.Observe(true, true, f2lLine, kRouteShareWindowS);
+            RouteCost shed = f2l; shed.repairShare = 0.9;   // higher, its window without line art
+            const Ev g0 = w.Observe(true, true, shed, kRouteShareWindowS + 1);
+            const bool kept = w.Term().lineInCompose && std::fabs(RouteMeanMs(w.Term()) - RouteMeanMs(shed)) < 1e-9;
+            w.Observe(true, false, {}, kRouteShareWindowS + 2);
+            w.Observe(true, true, f2l, kRouteShareWindowS + 3);
+            w.Observe(true, true, f2l, 2 * kRouteShareWindowS + 3);
+            check(c0 == Ev::Counted && g0 == Ev::Grew && kept && w.Counted() && !w.Term().lineInCompose,
+                  L"route watch, round 12b: line art seen in this arm's compose stays with a higher term; a new arm starts without it");
         }
         // RouteWatch: when the term is counted and when it goes (the hosts' trigger for a prompt re-decide)
         {
