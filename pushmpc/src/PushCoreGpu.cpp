@@ -918,9 +918,36 @@ struct PushCore {
             if (deadlineFlushes++ < 3)
                 veyra::log::info("pushcore", std::format("queue: the presentation deadline reached with {} source frames waiting (stream clock + graph p95 {:.1f} ms at the last frame given to the graph): they go as they are",
                     queuedFrames(), costFull.pct(0.95)));
+            if (retimingOn() && deadlineFlushes - deadlineGraphBase <= 6) deadlineSnapshot();
         }
         inDeadline = d;
         return d;
+    }
+    // Round 14 (log only; F2L-anime60 W11: the armed full graph reached the deadline with 11-12 frames waiting, F2 never):
+    // what the queue's head (its oldest frame) waited for when the presentation deadline came, on the armed route; the
+    // first 6 per graph. The order is pumpHeld's: its test read, then the re-timer's look-ahead, then its plan (and the
+    // cascade's future ends), then the frame's source repair under way, then a graph slot.
+    void deadlineSnapshot() {
+        const char* why = "nothing (it goes at this pump)";
+        uint64_t headSeq = 0; double headPts = 0; bool have = false;
+        auto consider = [&](uint64_t s, int64_t pts) { if (!have || double(pts) / 1e4 < headPts) { headSeq = s; headPts = double(pts) / 1e4; have = true; } };
+        for (const auto& p : pendingIn) consider(p.seq, p.pts);
+        for (const auto& kv : waiting) consider(kv.second.seq, kv.second.pts);
+        if (repJob.active) consider(repJob.p.seq, repJob.p.pts);
+        bool inPending = false; for (const auto& p : pendingIn) inPending |= p.seq == headSeq;
+        if (!have) why = "no frame";
+        else if (repJob.active && repJob.p.seq == headSeq) why = "its source repair (span work under way)";
+        else if (inPending) why = held.pending(headSeq) ? "its test read (the GPU result not in yet)" : "its test read (no result)";
+        else if (readyGraph.empty() || readyGraph.front().seq != headSeq) why = "the re-timer (its look-ahead frames)";
+        else if ((repairMode() || holdActive()) && !planReady(headSeq, false)) why = "its plan (or a plan of a future end)";
+        else if (graph && !graph->nextFrameSlotAvailable()) why = "a graph slot";
+        size_t jobs = 0; uint64_t lq = 0, ld = 0; bool aq = false, ad = false;
+        { std::lock_guard<std::mutex> lk(planMx); jobs = planJobs.size(); lq = lastQueued; ld = lastPlanDone; aq = anyQueued; ad = anyPlanDone; }
+        const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
+        veyra::log::info("pushcore", std::format("queue at the presentation deadline (this graph's {}): head source frame {} (pts {:.3f} s, stream clock {:.3f} s) waits for {}; "
+            "{} not read yet, {} waiting, {} to the graph, repair under way {}; planner: {} job(s) queued, classified up to {}, planned up to {}; graph p95 {:.1f} ms",
+            deadlineFlushes - deadlineGraphBase, headSeq, headPts / 1e3, now / 1e3, why, pendingIn.size(), waiting.size(), readyGraph.size(), repJob.active ? "yes" : "no",
+            jobs, aq ? std::to_string(lq) : std::string("none"), ad ? std::to_string(ld) : std::string("none"), costFull.pct(0.95)));
     }
     // the frame whose repair is under way (round 7, repJob) counts: it is queued until it went to the graph
     size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repJob.active ? 1u : 0u); }
@@ -1064,6 +1091,8 @@ struct PushCore {
     uint64_t planEpoch = 0, lastQueued = 0, lastPlanQueued = 0; bool anyQueued = false, anyPlanQueued = false, planStop = false;
     uint64_t firstQueued = 0;                  // the first frame classified in this epoch
     uint64_t lastPlanDone = 0; bool anyPlanDone = false;   // the newest plan the planner finished in this epoch (planMx)
+    // round 14 (log only): the planner thread's own time per job and its longest backlog, this graph (read after stopPlanner)
+    uint64_t plClassN = 0, plPlanN = 0; double plClassMs = 0, plClassMax = 0, plPlanMs = 0, plPlanMax = 0; size_t plBacklogMax = 0;
     pushmpc::held::CellCadence cadenceHist;
     // ---- anime round 5: the hold compose (HoldPlan.h, PushCoreHold.h) ----
     // Per side (two only with the verdict split PUSHMPC_SPLIT): the animation mode and hold flags. holdOn: plans are made
@@ -3898,10 +3927,16 @@ struct PushCore {
                 std::unique_lock<std::mutex> lk(planMx);
                 planCv.wait(lk, [&] { return planStop || !planJobs.empty(); });
                 if (planStop) return;
+                plBacklogMax = std::max(plBacklogMax, planJobs.size());
                 j = std::move(planJobs.front()); planJobs.pop_front();
             }
+            const auto jobT = Clock::now();
             if (j.epoch != epoch) { epoch = j.epoch; gridOf.clear(); regionOf.clear(); whollyHeld.clear(); cadenceHist.Reset(); meanOf.clear(); objOf.clear(); marksOf.clear(); holdOf.clear(); camFixOf.clear(); filmSwitchOf.clear(); ptsOf.clear(); filmTime.Reset(); slidX.clear(); slidY.clear(); }
-            if (!j.plan) { ptsOf[j.seq] = j.pts; while (ptsOf.size() > 8) ptsOf.erase(ptsOf.begin()); classifyRegion(j.seq, std::move(j.grid), j.wholly); continue; }
+            if (!j.plan) {
+                ptsOf[j.seq] = j.pts; while (ptsOf.size() > 8) ptsOf.erase(ptsOf.begin()); classifyRegion(j.seq, std::move(j.grid), j.wholly);
+                const double ms = msSince(jobT); ++plClassN; plClassMs += ms; plClassMax = std::max(plClassMax, ms);
+                continue;
+            }
             PlanResult r;
             try {
                 auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = regionOf.find(q); return it == regionOf.end() ? nullptr : &it->second; };
@@ -3913,6 +3948,7 @@ struct PushCore {
                 if (const auto g = gridOf.find(j.seq); g != gridOf.end() && g->second.cell) r.cellPx = float(g->second.cell);
             } catch (...) { r.groups.clear(); }
             planThr = noiseFloor.Threshold(); planNoise = noiseFloor.Value();
+            { const double ms = msSince(jobT); ++plPlanN; plPlanMs += ms; plPlanMax = std::max(plPlanMax, ms); }
             {
                 std::lock_guard<std::mutex> lk(planMx);
                 if (j.epoch == planEpoch) {
@@ -4487,6 +4523,10 @@ struct PushCore {
         }
         setPhase("teardown: source repair planner");
         stopPlanner();
+        if (plClassN || plPlanN)   // round 14 (log only): the planner thread's own time (the CPU it spends per source frame)
+            veyra::log::info("pushcore", std::format("planner (this graph): {} frame(s) classified, mean {:.2f} ms, longest {:.2f} ms; {} plan(s), mean {:.2f} ms, longest {:.2f} ms; longest backlog {} job(s)",
+                plClassN, plClassN ? plClassMs / double(plClassN) : 0.0, plClassMax, plPlanN, plPlanN ? plPlanMs / double(plPlanN) : 0.0, plPlanMax, plBacklogMax));
+        plClassN = plPlanN = 0; plClassMs = plClassMax = plPlanMs = plPlanMax = 0; plBacklogMax = 0;
         if (spanVfgOk) {
             collectRepairTimes();
             veyra::log::info("pushcore", std::format("source repair: {} frames ({} wholly held), {} parts ({} substitution pairs, {} camera-residual shifts, {} cells carved); "
