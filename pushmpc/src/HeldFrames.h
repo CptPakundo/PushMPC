@@ -307,7 +307,7 @@ inline void MarkMovedInside(const CellGrid& prev, const CellGrid& cur, float thr
     const CellMotion M(prev, cur, r);
     const float cap = thr + (M.chroma ? kChromaChangeCodes : 0.f);
     std::vector<uint8_t> seen(n, 0);
-    std::vector<uint32_t> memo(8 * n, 0);   // per walk direction: stamp * 4 + (1 dead end, 2 reaches a moving edge)
+    std::vector<uint32_t> memo;   // per walk direction: stamp * 4 + (1 dead end, 2 reaches a moving edge); made at the first mover
     std::vector<uint32_t> comp, stack, path, fit;
     uint32_t stamp = 0;
     for (size_t i0 = 0; i0 < n; ++i0) {
@@ -337,21 +337,22 @@ inline void MarkMovedInside(const CellGrid& prev, const CellGrid& cur, float thr
         }
         for (size_t k = comp.size(); k < fit.size(); ++k) seen[fit[k]] = 0;
         const size_t sparseStep = std::max<size_t>(1, fit.size() / 512), denseStep = std::max<size_t>(1, fit.size() / 4096);
-        auto cost = [&](size_t step, int ux, int uy) {
+        // (a sum stops once it reaches the best so far: it cannot become the best, the result is the full search's)
+        auto cost = [&](size_t step, int ux, int uy, double bound) {
             double e = 0;
-            for (size_t k = 0; k < fit.size(); k += step) e += std::min(cap, M.res(int(fit[k] % W), int(fit[k] / W), ux, uy));
+            for (size_t k = 0; k < fit.size() && e < bound; k += step) e += std::min(cap, M.res(int(fit[k] % W), int(fit[k] / W), ux, uy));
             return e;
         };
         double best = 1e30; int ux = 0, uy = 0;
         for (int vy = -16; vy <= 16; vy += 2) for (int vx = -16; vx <= 16; vx += 2) {
             if (M.heldOffset(vx, vy)) continue;
-            const double e = cost(sparseStep, vx, vy);
+            const double e = cost(sparseStep, vx, vy, best);
             if (e < best) { best = e; ux = vx; uy = vy; }
         }
         const int cx = ux, cy = uy; best = 1e30;
         for (int vy = cy - 1; vy <= cy + 1; ++vy) for (int vx = cx - 1; vx <= cx + 1; ++vx) {
             if (M.heldOffset(vx, vy)) continue;
-            const double e = cost(denseStep, vx, vy);
+            const double e = cost(denseStep, vx, vy, best);
             if (e < best) { best = e; ux = vx; uy = vy; }
         }
         double moved = 0, held = 0;
@@ -381,6 +382,7 @@ inline void MarkMovedInside(const CellGrid& prev, const CellGrid& cur, float thr
             }
             return false;
         };
+        if (memo.empty()) memo.assign(8 * n, 0);
         ++stamp;
         for (uint32_t c : comp) {
             const int x0 = int(c % W), y0 = int(c / W);
