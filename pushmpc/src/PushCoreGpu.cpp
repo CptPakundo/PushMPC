@@ -2596,6 +2596,7 @@ struct PushCore {
             // the stage block: the graph's stages of this source frame, its optical flow (the graph measures it; the
             // per-frame sample has no field for it) and what of the execution span no stage covers
             stage.pushGraph(p.colorMs, p.srMs, ms(GpuStage::Flow), p.fgBatchMs, p.fg1Ms, p.videoHdrMs, p.nrMs, p.graphMs);
+            stage.pushNext({ ms(GpuStage::Fg2), ms(GpuStage::Fg3), ms(GpuStage::Fg4), ms(GpuStage::Fg5), ms(GpuStage::Fg6), ms(GpuStage::Fg7) });
             if (hlxGraph && !hlxFsrTest.recorded) {   // HLX FSR 4's self-test: the FSR upscaler measured on 240 frames
                 ++hlxFsrTest.seen;
                 if (p.srMs > 0 && ++hlxFsrTest.count == kPortSelfTestFrames) testRecord(hlxFsrTest, true, std::format("HLX FSR 4 upscaled {} frames", kPortSelfTestFrames));

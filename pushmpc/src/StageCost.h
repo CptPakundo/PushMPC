@@ -26,13 +26,14 @@ enum Stage : int {
     HeldTest, FlashTest,                      // the held-frame test and the flash (transient) test, per tested frame (D3D11)
     Compose, ComposeLine, ComposeFlash, ComposeMask,   // the hold compose per composed pair, and by what the pair carried
     Repair,                                   // the source repair's span-stream work per repaired frame (D3D12)
+    FgNext,                                   // each further generated frame of a group (the graph's Fg2..Fg7 spans; Fg1 holds the hand-off wait)
     Count
 };
 // the names in the log line (the harness parses them: keep them stable)
 inline const char* Name(int s)
 {
     static const char* const n[Count] = { "color", "sr", "flow", "fgBatch", "fg1", "videoHdr", "unstaged", "heldTest", "flashTest",
-                                          "compose", "composeLine", "composeFlash", "composeMask", "repair" };
+                                          "compose", "composeLine", "composeFlash", "composeMask", "repair", "fgNext" };
     return s >= 0 && s < Count ? n[s] : "?";
 }
 
@@ -96,6 +97,8 @@ struct Set {
         const auto cut = now - std::chrono::milliseconds(20000);
         while (!frames.empty() && (frames.front() < cut || frames.size() > 4096)) frames.pop_front();
     }
+    // the group's further generated frames (Fg2..Fg7 as measured; < 0 = not measured, e.g. past the 7 timed subframes)
+    void pushNext(std::initializer_list<double> spans, Clock::time_point now = Clock::now()) { for (double x : spans) push(FgNext, x, now); }
     std::deque<Clock::time_point> frames;   // source frames with a graph sample (PushCoreStats.stageSamples)
     uint32_t graphFrames(Clock::time_point now = Clock::now())
     {
