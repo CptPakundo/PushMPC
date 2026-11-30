@@ -55,6 +55,11 @@ bool CoreHost::Load(const HostPaths& paths, std::string& err)
     if (auto feat = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features"))) m_features = feat();
     m_caps = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
     if (m_features & PUSHCORE_FEATURE_QUICK_GRAPH) m_routeHandover = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(h, "pushcore_routeHandover"));
+    if (m_features & PUSHCORE_FEATURE_ROUTE_STATE) {
+        m_routeState = reinterpret_cast<PushCoreRouteStateFn>(GetProcAddress(h, "pushcore_routeState"));
+        m_routeAdopt = reinterpret_cast<PushCoreRouteAdoptFn>(GetProcAddress(h, "pushcore_routeAdopt"));
+        m_routeReset = reinterpret_cast<PushCoreRouteResetFn>(GetProcAddress(h, "pushcore_routeReset"));
+    }
     Log(std::format("loaded {} (ABI {}, features 0x{:X}), runtime {}", Narrow(dll), api->abiVersionFn(), m_features, Narrow(paths.runtimeDir)));
     return true;
 }
@@ -277,6 +282,16 @@ uint64_t CoreHost::Acquire(const CoreKey& key, const PushCoreStreamInfo& si, con
         }
         if (r != PUSHCORE_OK) { Log(std::format("{} failed ({} {}): reopening", ReuseName(how), r, m_api->lastError(m_core))); how = Reuse::Reopen; }
     }
+    // round 8b: a new file (another file number than the last instance's): a reused core's route gate starts from zero;
+    // the same file reopened (the quick graph with other settings, a failed reload) keeps it, one core alive at a time
+    const bool newFile = m_file >= 0 && m_fileSeen && m_file != m_lastFile;
+    m_lastFile = m_file; m_fileSeen = true;
+    if (m_core && how != Reuse::Reopen && newFile && m_routeReset) { m_routeReset(m_core); Log("a new file: the route's gate starts from zero"); }
+    std::vector<uint8_t> gate;
+    if (how == Reuse::Reopen && m_core && m_routeState && m_key.SameStream(key) && !newFile) {
+        uint8_t b[PUSHCORE_ROUTE_STATE_MAX]; uint32_t n = 0;
+        if (m_routeState(m_core, b, sizeof(b), &n) == PUSHCORE_OK) gate.assign(b, b + n);
+    }
     if (how == Reuse::Reopen) CloseCore();
     if (!m_core) {
         PushCoreConfig pc = {};
@@ -318,6 +333,11 @@ uint64_t CoreHost::Acquire(const CoreKey& key, const PushCoreStreamInfo& si, con
             if (m_core) m_fullOpened = true;
         }
         if (!m_core) { err = eb[0] ? eb : "pushcore_open failed"; ms = double(GetTickCount64() - t0); return 0; }
+        // round 8b: the gate of the core closed above for this same file, before the new core's first frame
+        if (!gate.empty() && m_routeAdopt) {
+            const int ar = m_routeAdopt(m_core, gate.data(), uint32_t(gate.size()));
+            Log(ar == PUSHCORE_OK ? "the route's gate of the core before (the same file) handed to the reopened core" : std::format("pushcore_routeAdopt -> {}: the reopened core measures afresh", ar));
+        }
     }
     m_out = {};
     m_api->outputInfo(m_core, &m_out);

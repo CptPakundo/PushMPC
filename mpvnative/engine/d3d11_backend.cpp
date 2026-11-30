@@ -105,6 +105,13 @@ struct Warm {
     // pushcore_routeHandover (PUSHCORE_FEATURE_QUICK_GRAPH, round 8): the quick graph opens with PUSHCORE_FLAG_QUICK_GRAPH
     // (the held-frame route never arms there), the full graph takes its gate at the handover; none in older cores
     PushCoreRouteHandoverFn routeHandover = nullptr;
+    // round 8b (PUSHCORE_FEATURE_ROUTE_STATE): the gate across a reopen for the same file (the content re-decide reopens
+    // the quick graph: the old one is closed before the new one opens) and a new file's reset. file = the player's file
+    // number of the last Acquire (pushmpc-native.lua / pushmpc.lua: extra file=N, counted per file; "" = not given)
+    PushCoreRouteStateFn routeState = nullptr;
+    PushCoreRouteAdoptFn routeAdopt = nullptr;
+    PushCoreRouteResetFn routeReset = nullptr;
+    std::string file; bool fileSeen = false;
     ULONGLONG quickTick = 0;
 };
 Warm& W() { static Warm* w = new Warm(); return *w; }   // never destroyed: the core may outlive every instance
@@ -149,6 +156,11 @@ bool LoadCore(const Options& o, std::wstring& coreDir, std::string& why)
     if (auto feat = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features"))) w.features = feat();
     if (w.features & PUSHCORE_FEATURE_DRAIN) w.drain = reinterpret_cast<PushCoreDrainFn>(GetProcAddress(h, "pushcore_drain"));
     if (w.features & PUSHCORE_FEATURE_QUICK_GRAPH) w.routeHandover = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(h, "pushcore_routeHandover"));
+    if (w.features & PUSHCORE_FEATURE_ROUTE_STATE) {
+        w.routeState = reinterpret_cast<PushCoreRouteStateFn>(GetProcAddress(h, "pushcore_routeState"));
+        w.routeAdopt = reinterpret_cast<PushCoreRouteAdoptFn>(GetProcAddress(h, "pushcore_routeAdopt"));
+        w.routeReset = reinterpret_cast<PushCoreRouteResetFn>(GetProcAddress(h, "pushcore_routeReset"));
+    }
     return true;
 }
 
@@ -322,6 +334,7 @@ public:
         const HWND wnd = pmvs::MpvWindow();
         const double displayFps = std::atof(Opt(o, "display_fps", "0").c_str());
         const int displayHdr = Opt(o, "display_hdr").empty() ? -1 : std::atoi(Opt(o, "display_hdr").c_str());
+        m_file = Opt(o, "file");   // round 8b: the player's file number (a new one: the route's gate starts from zero)
         m_disp = pmvs::ResolveDisplay(pm::QueryDisplay(wnd, s.vrr, g.nvidia()), wnd != nullptr, s.vrr, displayFps, displayHdr);
         m_choice = pm::Decide(pmvs::WithToneMapBy(s, true), m_src, m_disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
         m_settings = s; m_costs = costs; m_gpu = g;
@@ -603,14 +616,29 @@ private:
         const ULONGLONG t0 = GetTickCount64();
         const char* how = "open (cold)";
         Lock();
+        // round 8b: the player's file number (extra file=N; mpv re-creates this filter on every seek with the same one): a
+        // new number = a new file, and a reused core's route gate starts from zero (every decision from THIS video); the
+        // same file with a core closed and opened again (the content re-decide's quick graph reopen, a failed reload)
+        // hands the gate on through the host (pushcore_routeState before the close, pushcore_routeAdopt after the open:
+        // one core alive at a time, the close order unchanged). No number (a user's own --vf): as before.
+        const bool newFile = !m_file.empty() && w.fileSeen && m_file != w.file;
+        w.file = m_file; w.fileSeen = true;
+        std::vector<uint8_t> gate;
+        auto keepGate = [&] {
+            if (!w.routeState || !w.core || newFile || !(w.device == m_dev.Get() && w.key == key)) return;
+            uint8_t b[PUSHCORE_ROUTE_STATE_MAX]; uint32_t n = 0;
+            if (w.routeState(w.core, b, sizeof(b), &n) == PUSHCORE_OK) gate.assign(b, b + n);
+        };
         if (w.core && w.quick && !(w.device == m_dev.Get() && w.key == key && w.settings == settings)) {
             // the quick graph cannot take other settings (a reload there would start NGX inline): open again
+            keepGate();
             DropQuick(w); w.api->close(w.core); w.core = nullptr; how = "reopen (quick start dropped)";
         }
         if (w.core && w.device == m_dev.Get() && w.key == key) {
             if (w.settings == settings) { w.api->flush(w.core); how = w.quick ? "flush (quick graph reused, the full graph follows)" : "flush (warm core reused)"; }
             else if (w.api->setSettings(w.core, &m_ps) == PUSHCORE_OK && w.api->reload(w.core) == PUSHCORE_OK) { how = "setSettings + reload (warm)"; }
-            else { w.api->close(w.core); w.core = nullptr; }
+            else { keepGate(); w.api->close(w.core); w.core = nullptr; }
+            if (w.core && newFile && w.routeReset) { w.routeReset(w.core); Log("d3d11: a new file: the route's gate starts from zero"); }
         } else if (w.core) {
             DropQuick(w);
             w.api->close(w.core); w.core = nullptr; how = "reopen (stream or device changed)";
@@ -658,6 +686,11 @@ private:
                 if (w.core) w.fullOpened = true;
             }
             if (!w.core) { Unlock(); why = std::string("pushcore_open: ") + (eb[0] ? eb : "failed"); return false; }
+            // round 8b: the gate of the core closed above for this same file, before the new core's first frame
+            if (!gate.empty() && w.routeAdopt) {
+                const int ar = w.routeAdopt(w.core, gate.data(), uint32_t(gate.size()));
+                Log(ar == PUSHCORE_OK ? std::string("d3d11: the route's gate of the core before (the same file) handed to the reopened core") : std::format("d3d11: pushcore_routeAdopt -> {}: the reopened core measures afresh", ar));
+            }
         }
         w.device = m_dev.Get(); w.key = key; w.settings = settings;
         w.out = {};
@@ -823,6 +856,7 @@ private:
     bool m_owns = false;
     bool m_assumedCaps = false;      // pushcore_capabilities did not answer: Auto judged the adapter (R-MN1)
     std::wstring m_runtimeRoot;
+    std::string m_file;   // round 8b: extra file=N (pushmpc-native.lua / pushmpc.lua count the files); "" = not given
     ComPtr<ID3D11Device> m_dev;
     ComPtr<ID3D11DeviceContext> m_ctx;
     ComPtr<ID3D11DeviceContext4> m_ctx4;

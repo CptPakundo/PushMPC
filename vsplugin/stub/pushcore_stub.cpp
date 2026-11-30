@@ -46,10 +46,12 @@ std::atomic<uint32_t> g_opens{0};
 // first submit, quick graphs that stay, and calls out of order (an unflagged quick graph, a full graph that already took
 // a frame, quick == full); read by the hosts' tests through pushcore_stub_quick
 std::atomic<uint32_t> g_quickOpens{0}, g_carries{0}, g_stays{0}, g_badHandovers{0};
+std::atomic<uint32_t> g_routeStates{0}, g_routeAdopts{0}, g_routeResets{0}, g_routeBad{0};   // round 8b
 } // namespace
 
 struct PushCore {
     bool quickFlag = false;
+    uint32_t openNo = 0;   // round 8b: this core's open number (g_opens)
     ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; ComPtr<ID3D11DeviceContext4> ctx4;
     ComPtr<ID3D11Fence> fence; uint64_t fenceValue = 0;
     PushCoreStreamInfo si{}; PushCoreSettings ps{}; PushCoreOutputInfo oi{}; PushCoreStats st{};
@@ -160,7 +162,7 @@ PUSHCORE_API uint32_t pushcore_features(void)
 {
     return PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | (EnvInt("PUSHCORE_STUB_FAST_START", 0) ? PUSHCORE_FEATURE_FAST_START : 0u) |
            (EnvInt("PUSHCORE_STUB_SR", 0) ? (PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD) : 0u) |
-           (EnvInt("PUSHCORE_STUB_QUICK_GRAPH", 0) ? PUSHCORE_FEATURE_QUICK_GRAPH : 0u);
+           (EnvInt("PUSHCORE_STUB_QUICK_GRAPH", 0) ? (PUSHCORE_FEATURE_QUICK_GRAPH | PUSHCORE_FEATURE_ROUTE_STATE) : 0u);
 }
 PUSHCORE_API int pushcore_capabilities(uint64_t, const wchar_t*, PushCoreCaps* out)
 {
@@ -198,6 +200,7 @@ PUSHCORE_API PushCore* pushcore_open(const PushCoreConfig* cfg, const PushCoreSt
              c->oi.width, c->oi.height, c->k, c->hdrOut ? "; HDR10" : "");
     c->st.structSize = sizeof(c->st);
     const uint32_t n = ++g_opens;
+    c->openNo = n;
     StubLog("open %u %ux%u fmt %u k %u transfer %d displayHdr %u fence %d flags %u", n, si->width, si->height, si->format, c->k, si->transfer, si->displayHdr, c->fence ? 1 : 0, cfg->flags);
     if (EnvInt("PUSHCORE_STUB_SR", 0)) LogSettings(c, "open");
     return c;
@@ -311,4 +314,31 @@ PUSHCORE_API int pushcore_routeHandover(PushCore* quick, PushCore* full)
 }
 // tests: out[0] opens with PUSHCORE_FLAG_QUICK_GRAPH, [1] handovers into a full graph, [2] quick graphs that stay, [3] refused
 PUSHCORE_API void pushcore_stub_quick(uint32_t out[4]) { out[0] = g_quickOpens; out[1] = g_carries; out[2] = g_stays; out[3] = g_badHandovers; }
+// round 8b (PUSHCORE_FEATURE_ROUTE_STATE): the gate's state out of a core (a blob naming that core's open number), into
+// a core before its first submit (anything else is refused), and a new file's reset; read through pushcore_stub_route
+PUSHCORE_API int pushcore_routeState(PushCore* c, void* buf, uint32_t cap, uint32_t* size)
+{
+    if (!c || !size) return PUSHCORE_ERROR;
+    *size = 8;
+    if (!buf || cap < 8) return PUSHCORE_ERROR;
+    const uint32_t blob[2] = { 0x42555453u /* 'STUB' */, c->openNo };
+    memcpy(buf, blob, 8); ++g_routeStates; StubLog("routeState of open %u", c->openNo);
+    return PUSHCORE_OK;
+}
+PUSHCORE_API int pushcore_routeAdopt(PushCore* c, const void* buf, uint32_t size)
+{
+    uint32_t blob[2] = {};
+    if (c && buf && size == 8) memcpy(blob, buf, 8);
+    if (!c || blob[0] != 0x42555453u || c->sourceIndex != 0) { ++g_routeBad; StubLog("routeAdopt REFUSED"); return PUSHCORE_ERROR; }
+    ++g_routeAdopts; StubLog("routeAdopt into open %u from open %u", c->openNo, blob[1]);
+    return PUSHCORE_OK;
+}
+PUSHCORE_API int pushcore_routeReset(PushCore* c)
+{
+    if (!c) return PUSHCORE_ERROR;
+    ++g_routeResets; StubLog("routeReset open %u", c->openNo);
+    return PUSHCORE_OK;
+}
+// tests: out[0] states exported, [1] adopted, [2] new-file resets, [3] adopts refused
+PUSHCORE_API void pushcore_stub_route(uint32_t out[4]) { out[0] = g_routeStates; out[1] = g_routeAdopts; out[2] = g_routeResets; out[3] = g_routeBad; }
 }

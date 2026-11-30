@@ -1018,6 +1018,43 @@ static void TestQuickGraph()
         Check(n.Size() == 0 && !n.Armed() && n.Arms() == 0, "a new instance starts with an empty gate (nothing carries without pushcore_routeHandover)");
     }
     {
+        // round 8b: the carry with one instance alive at a time (mpv's re-decide reopen): the blob (pushcore_routeState ->
+        // pushcore_routeAdopt) gives the same gate as CarryFrom, now and after the same frames; damaged blobs are refused
+        RouteGate q; feed(q, pattern(60, { 0, 1 })); feed(q, std::vector<int>(200, 0)); q.Push(true, true);   // 8.3 %, open, a run of one
+        const std::vector<uint8_t> blob = q.Export();
+        RouteGate a, b; a.CarryFrom(q);
+        const bool ok = b.Adopt(blob.data(), blob.size());
+        bool same = ok && a.Armed() == b.Armed() && a.Size() == b.Size() && a.Ratio() == b.Ratio() && a.Arms() == b.Arms() && b.Frames() == 0;
+        const auto more = pattern(400, { 0, 0, 0, 1, 2, 0, 1, 1, 0 });
+        for (size_t i = 0; i < more.size() && same; ++i) { a.Push(more[i] != 2, more[i] == 1); b.Push(more[i] != 2, more[i] == 1); same = a.Armed() == b.Armed() && a.Ratio() == b.Ratio(); }
+        Check(ok && same && q.Armed() && blob.size() == RouteGate::StateBytes(q.Size()) && blob.size() <= 256,
+              "state blob: adopt = CarryFrom (armed, " + std::to_string(q.Size()) + " frames, " + std::to_string(blob.size()) + " bytes), and the same after 400 more frames");
+        auto refused = [&](std::vector<uint8_t> x, const char* what) {
+            RouteGate g; feed(g, pattern(20, { 0, 1 }));
+            const size_t sz = g.Size(); const double r = g.Ratio();
+            const bool took = g.Adopt(x.data(), x.size());
+            Check(!took && g.Size() == sz && g.Ratio() == r, std::string("state blob refused, gate unchanged: ") + what);
+        };
+        { auto x = blob; x[0] ^= 1; refused(x, "wrong magic"); }
+        { auto x = blob; x[4] = 2; refused(x, "another version"); }
+        { auto x = blob; x.pop_back(); refused(x, "truncated"); }
+        { auto x = blob; x[20] = 9; refused(x, "an open run longer than the look-ahead"); }
+        { auto x = blob; x[26] = 2; refused(x, "a flag that is not 0 / 1"); }
+        { RouteGate w(120); Check(!w.Adopt(blob.data(), blob.size()) && w.Size() == 0, "state blob refused by a gate with another window (120)"); }
+    }
+    {
+        // round 8b: a new file starts the gate from zero (pushcore_routeReset); a seek keeps it (only the open run breaks)
+        RouteGate g; feed(g, pattern(144, { 0, 1 }));
+        const size_t sz = g.Size();
+        g.Push(false, false);   // a seek (the next frame after pushcore_flush is a discontinuity)
+        const bool seekKept = g.Armed() && g.Size() >= sz;
+        g.Reset();              // a new file
+        size_t at = 0; const auto tw = pattern(96, { 0, 1 });
+        for (size_t i = 0; i < tw.size(); ++i) if (g.Push(true, tw[i] == 1) && g.Armed() && !at) at = i + 1;
+        Check(seekKept, "a seek keeps the gate (armed, its window kept)");
+        Check(at >= 47, "a new file starts the gate from zero: it arms again only after the file's own 48 frames (frame " + std::to_string(at) + ")");
+    }
+    {
         // the quick graph that stays (no full graph): the role ends, the same gate now arms its own route
         RouteGate q; feed(q, pattern(100, { 0, 1 }));
         bool quick = true;

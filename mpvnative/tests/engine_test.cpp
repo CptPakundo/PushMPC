@@ -620,6 +620,50 @@ static void TestD3D11Quick(const pmeng_api* api)
             api->close(r2.h);
         }
     }
+    // 4) round 8b: the player's file number (extra file=N; mpv re-creates the filter on every seek with the same one). The
+    //    same number again (a seek) keeps the route's gate; a new number resets it on the reused core; other settings in
+    //    the same file while the quick graph runs reopen it, and the gate goes from the closed quick graph to the new one
+    //    (pushcore_routeState / routeAdopt: one core alive at a time). Read from the stub (pushcore_stub_route).
+    {
+        using RouteFn = void (*)(uint32_t*);
+        auto rfn = reinterpret_cast<RouteFn>(GetProcAddress(GetModuleHandleW(L"pushcore.dll"), "pushcore_stub_route"));
+        CHECK(rfn != nullptr, "quick: the stub has no pushcore_stub_route");
+        const char* qg8 = std::getenv("PUSHCORE_STUB_QUICK_GRAPH");
+        const bool newCore8 = qg8 && *qg8 == '1';
+        _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "3000");   // the quick graph stays the core for these opens
+        auto openFile = [&](Run& r, const char* file, int force) {
+            pmeng_stream st{}; st.struct_size = sizeof(st); st.width = W; st.height = H; st.fmt = PMENG_FMT_NV12; st.fps_num = 28; st.fps_den = 1;
+            st.range = 1; st.matrix = 1; st.primaries = 1; st.transfer = 1;
+            r.out.struct_size = sizeof(r.out);
+            const std::string o = std::string("core_dir=") + PME_STUB_DIR + "\nsmoother=2\nsharper=on\ndisplay_fps=48\nforce_multiplier=" + std::to_string(force) + "\nfile=" + file + "\n";
+            char err[512] = {};
+            r.h = api->open(&pd, &st, o.c_str(), &r.out, err, sizeof(err));
+            CHECK(r.h, "quick: open (file %s): %s", file, err);
+            return r.h != nullptr;
+        };
+        uint32_t c[6][4] = {};
+        auto step = [&](int i, const char* file, int force) {
+            Run r;
+            if (openFile(r, file, force)) { for (int s = 0; s < 3; ++s) submit(r, s, 0); drain(r); api->close(r.h); }
+            if (rfn) rfn(c[i]);
+        };
+        if (rfn) rfn(c[0]);
+        step(1, "7", 2);   // file 7 (another stream than before: an open)
+        step(2, "7", 2);   // file 7 again: a seek's re-created filter, the warm quick graph flushed
+        step(3, "8", 2);   // file 8: a new file on the warm core
+        step(4, "8", 3);   // file 8, other settings: the quick graph reopened, its gate handed on
+        step(5, "9", 3);   // file 9: a new file again
+        _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
+        if (rfn && newCore8) {
+            CHECK(c[2][2] == c[1][2], "quick: a seek (the same file number) reset the gate");
+            CHECK(c[3][2] == c[2][2] + 1, "quick: a new file number did not reset the gate (%u -> %u)", c[2][2], c[3][2]);
+            CHECK(c[4][0] == c[3][0] + 1 && c[4][1] == c[3][1] + 1 && c[4][2] == c[3][2], "quick: the reopen in the same file did not hand the gate on (states %u -> %u, adopted %u -> %u)", c[3][0], c[4][0], c[3][1], c[4][1]);
+            CHECK(c[5][2] == c[4][2] + 1 && c[5][1] == c[4][1] && c[5][3] == 0, "quick: file 9 reset %u -> %u, adopted %u -> %u, refused %u", c[4][2], c[5][2], c[4][1], c[5][1], c[5][3]);
+        } else if (rfn) {
+            CHECK(c[5][0] == 0 && c[5][1] == 0 && c[5][2] == 0 && c[5][3] == 0, "quick: an older core got route state calls (%u %u %u %u)", c[5][0], c[5][1], c[5][2], c[5][3]);
+        }
+        std::printf("quick: the route's gate per file (%s core): %u states out, %u adopted, %u new-file resets, %u refused\n", newCore8 ? "a round 8" : "an older", c[5][0], c[5][1], c[5][2], c[5][3]);
+    }
     _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
     _putenv_s("PUSHMPC_TEST_QUICK_ANY_GPU", "");
     // round 8: the route's handover as the stub saw it (pushcore_stub_quick: quick graphs opened with

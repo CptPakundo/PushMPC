@@ -475,6 +475,13 @@ typedef struct PushCoreSubmitTiming {
 #define PUSHCORE_FEATURE_HUD_LOCK (1u << 27) /* PushCoreSettings.hudLock (0 / 1 / 2 Auto), PushCoreStats.hudLock* */
 #define PUSHCORE_FEATURE_DRAIN (1u << 28)    /* pushcore_drain: a reload that drops nothing (the queued frames and outputs out first) */
 #define PUSHCORE_FEATURE_QUICK_GRAPH (1u << 29) /* PUSHCORE_FLAG_QUICK_GRAPH and pushcore_routeHandover (the route waits for the full graph) */
+#define PUSHCORE_FEATURE_ROUTE_STATE (1u << 30) /* pushcore_routeState / pushcore_routeAdopt (the gate across a reopen, one
+                                                   instance alive at a time) and pushcore_routeReset (a new file) */
+/* pushcore_features() bits IN USE (one bit space; a branch adding a feature takes a free bit and updates this list):
+   0-14, 16-30 (15 = 32768 is free, 31 is free). Taken last: DRAIN 1 << 28, QUICK_GRAPH 1 << 29, ROUTE_STATE 1 << 30.
+   track/nr-live's PUSHCORE_FEATURE_NR_DIALS was written as 1 << 28 and collides with DRAIN: it must renumber to a free
+   bit (15 or 31) when it merges. The PUSHCORE_FLAG_* values that carry their feature's value (WARMUP_GPU_ONLY 8192,
+   QUICK_VSR 4096, QUICK_GRAPH 1 << 29) share this space; the older flags are 1, 2 and 4. */
 #define PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO 512u /* PushCoreSettings.subtitleHold = 2: held only while burned-in text is found */
 #define PUSHCORE_FEATURE_XEFG (1u << 20)    /* fgBackend = PUSHCORE_FG_XEFG, PUSHCORE_CAP_XEFG, PUSHCORE_SELFTEST_XEFG */
 #define PUSHCORE_FEATURE_VPL_FI (1u << 21)  /* fgBackend = PUSHCORE_FG_VPL, PUSHCORE_CAP_VPL_FI, PUSHCORE_SELFTEST_VPL_FI */
@@ -643,6 +650,26 @@ typedef int (*PushCoreDrainFn)(PushCore* core, uint32_t on);
    source repair stays off on it until a rebuild). PUSHCORE_OK; PUSHCORE_ERROR for a NULL quick or quick == full. */
 PUSHCORE_API int pushcore_routeHandover(PushCore* quick, PushCore* full);
 typedef int (*PushCoreRouteHandoverFn)(PushCore* quick, PushCore* full);
+/* PUSHCORE_FEATURE_ROUTE_STATE (additive exports, GetProcAddress; not in PushCoreApi).
+   pushcore_routeState: the route gate's state (what pushcore_routeHandover carries) into the host's buffer, so a host
+   that closes an instance before it opens the next one for THE SAME FILE (PushMPC's mpv: the content re-decide reopens
+   the quick graph) can hand it on with one instance alive at a time. A versioned, size-checked blob of at most
+   PUSHCORE_ROUTE_STATE_MAX bytes; *size = its length. PUSHCORE_OK, or PUSHCORE_ERROR when capacity is too small
+   (*size says how much is needed) or an argument is NULL.
+   pushcore_routeAdopt: before the instance's first submit, it takes such a blob as its gate (as pushcore_routeHandover
+   would). PUSHCORE_OK; PUSHCORE_ERROR for a blob it does not understand (another version, another window, damaged):
+   the gate is then unchanged (it measures afresh).
+   pushcore_routeReset: A NEW FILE on this instance (a warm instance reused through pushcore_flush): the route's
+   measurements of the file before (the gate's evidence, the partial-repair evidence, the held share) start from zero,
+   so every decision comes from this video. A seek is pushcore_flush alone: the gate keeps its evidence (its open run
+   breaks). Hosts call it only when they know a new file began; PUSHCORE_OK. */
+#define PUSHCORE_ROUTE_STATE_MAX 256u
+PUSHCORE_API int pushcore_routeState(PushCore* core, void* buffer, uint32_t capacity, uint32_t* size);
+PUSHCORE_API int pushcore_routeAdopt(PushCore* core, const void* buffer, uint32_t size);
+PUSHCORE_API int pushcore_routeReset(PushCore* core);
+typedef int (*PushCoreRouteStateFn)(PushCore* core, void* buffer, uint32_t capacity, uint32_t* size);
+typedef int (*PushCoreRouteAdoptFn)(PushCore* core, const void* buffer, uint32_t size);
+typedef int (*PushCoreRouteResetFn)(PushCore* core);
 PUSHCORE_API int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info);
 PUSHCORE_API int pushcore_stats(PushCore* core, PushCoreStats* stats);
 /* Drains collected GPU timestamp samples (oldest first). */

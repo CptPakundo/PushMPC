@@ -2810,6 +2810,24 @@ struct PushCore {
         veyra::log::info("pushcore", std::format("held-frame route: the quick graph's gate handed to this graph: held drawings in {:.1f} % of the last {} frames, {}",
             100.0 * routeGate.Ratio(), routeGate.Size(), carriedArmed ? "the evidence says armed: re-timing from this graph's first frame" : "not armed (the gate goes on measuring from there)"));
     }
+    // round 8b, pushcore_routeAdopt: the gate of the instance before (closed already, the same file) from the host's blob
+    bool adoptPending = false;
+    bool routeAdopt(const uint8_t* p, size_t n) {
+        if (!routeGate.Adopt(p, n)) { veyra::log::info("pushcore", "held-frame route: the gate state handed in was not understood (version, window or size): this graph measures afresh"); return false; }
+        adoptPending = true;
+        carriedArmed = routeGate.Armed();
+        if (routeArmed()) routeStartArmed();
+        veyra::log::info("pushcore", std::format("held-frame route: the gate of the graph before (closed, the same file) handed in: held drawings in {:.1f} % of the last {} frames, {}",
+            100.0 * routeGate.Ratio(), routeGate.Size(), carriedArmed ? (quickGraph ? "evidence open (this quick graph still does not arm)" : "the evidence says armed") : "not armed"));
+        return true;
+    }
+    // round 8b, pushcore_routeReset: a new file on this (warm, flushed) instance: its route measurements start from zero
+    void routeResetForNewFile() {
+        const bool was = routeGate.Armed();
+        routeGate.Reset(); evidence.Reset(); heldRatio.Reset();
+        carryPending = armLogPending = adoptPending = false; carriedArmed = false;
+        veyra::log::info("pushcore", std::format("held-frame route: a new file: the gate starts from zero (it was {}; a seek keeps it)", was ? "armed" : "not armed"));
+    }
     // round 8, pushcore_routeHandover(quick, NULL): no full graph comes; this quick graph is the graph from here
     void quickStays() {
         if (!quickGraph) return;
@@ -2830,6 +2848,13 @@ struct PushCore {
             if (carriedArmed && haveSettings && settings.heldFrames < 2) routeLogArmed(seq, pts, " (from the handover: the quick graph's evidence)");
         }
         if (armLogPending) { armLogPending = false; routeLogArmed(seq, pts, " (the quick graph stays: no full graph)"); }
+        if (adoptPending) {
+            // round 8b: the first frame after the gate came in from the graph before (the same file)
+            adoptPending = false;
+            veyra::log::info("pushcore", std::format("held-frame route: this graph goes on with the evidence of the graph before it at source frame {} (pts {:.3f} s): {}",
+                seq, double(pts) / 1e7, carriedArmed ? "armed" : "not armed"));
+            if (carriedArmed && !quickGraph && haveSettings && settings.heldFrames < 2) routeLogArmed(seq, pts, " (the gate of the graph before it)");
+        }
         if (!changed || !haveSettings || settings.heldFrames >= 2) return;
         if (quickGraph) {
             // the quick graph never arms (HeldFrames.h RouteArmed): what its gate found, for the log and the handover
@@ -4806,7 +4831,7 @@ constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's
 #else
 constexpr uint32_t kHudLockFeature = 0;
 #endif
-uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | PUSHCORE_FEATURE_QUICK_GRAPH | pushmpc::selftest::features(); }
+uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | PUSHCORE_FEATURE_QUICK_GRAPH | PUSHCORE_FEATURE_ROUTE_STATE | pushmpc::selftest::features(); }
 
 PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* stream, ID3D11Device* device,
                         char* errorBuffer, uint32_t errorBufferSize) {
@@ -4917,6 +4942,25 @@ int pushcore_routeHandover(PushCore* quick, PushCore* full) {
         return PUSHCORE_OK;
     } catch (const std::exception& e) { return (full ? full : quick)->fail(std::string("exception: ") + e.what()); }
     catch (...) { return (full ? full : quick)->fail("unknown exception"); }
+}
+// round 8b (PUSHCORE_FEATURE_ROUTE_STATE): the gate across a reopen with one instance alive at a time; a new file
+int pushcore_routeState(PushCore* core, void* buffer, uint32_t capacity, uint32_t* size) {
+    if (!core || !size) return PUSHCORE_ERROR;
+    try {
+        const std::vector<uint8_t> b = core->routeGate.Export();
+        *size = uint32_t(b.size());
+        if (!buffer || capacity < b.size()) return PUSHCORE_ERROR;
+        std::memcpy(buffer, b.data(), b.size());
+        return PUSHCORE_OK;
+    } catch (...) { return PUSHCORE_ERROR; }
+}
+int pushcore_routeAdopt(PushCore* core, const void* buffer, uint32_t size) {
+    if (!core || !buffer) return PUSHCORE_ERROR;
+    try { return core->routeAdopt(static_cast<const uint8_t*>(buffer), size) ? PUSHCORE_OK : PUSHCORE_ERROR; } catch (...) { return PUSHCORE_ERROR; }
+}
+int pushcore_routeReset(PushCore* core) {
+    if (!core) return PUSHCORE_ERROR;
+    try { core->routeResetForNewFile(); return PUSHCORE_OK; } catch (...) { return PUSHCORE_ERROR; }
 }
 int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (!core) return PUSHCORE_ERROR;

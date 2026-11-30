@@ -358,6 +358,53 @@ static void QuickTests(CoreHost& h)
     }
 }
 
+// Round 8b: the route's gate across a reopen of the same file (one core alive at a time) and a new file's reset. Test 3's
+// quick graph reopened with other settings (same stream, no file number) handed its gate on; here: the same file number
+// again (mpv's script reload after a seek: flush) keeps the gate, a new number resets it, a reopen for other settings in
+// the same file hands it on. An older core: none of these calls.
+static void FileTests(CoreHost& h)
+{
+    using RouteFn = void (*)(uint32_t*);
+    auto rfn = reinterpret_cast<RouteFn>(GetProcAddress(GetModuleHandleW(L"pushcore.dll"), "pushcore_stub_route"));
+    CHECK(rfn != nullptr);
+    if (!rfn) return;
+    const bool newCore = (h.Features() & PUSHCORE_FEATURE_ROUTE_STATE) != 0;
+    uint32_t c0[4] = {}; rfn(c0);
+    const int k = 3;
+    SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", L"3000");   // the quick graph stays the core for these opens
+    const int reset0 = LogCount("a new file: the route's gate starts from zero"), adopt0 = LogCount("handed to the reopened core");
+    auto one = [&](int64_t file, int kk, Reuse expect) {
+        h.SetFile(file);
+        Quick q(h, 112, 64, kk, 24009);
+        if (q.Acquire(expect, 6)) { CHECK(q.Produce(0, 3 * kk)); q.Done(); }
+    };
+    one(100, k, Reuse::Reopen);   // file 100 opens (another stream than the tests before)
+    uint32_t c1[4] = {}; rfn(c1);
+    one(100, k, Reuse::Flush);    // file 100 again: a seek's script reload
+    uint32_t c2[4] = {}; rfn(c2);
+    one(101, k, Reuse::Flush);    // file 101: a new file on the warm core
+    uint32_t c3[4] = {}; rfn(c3);
+    one(101, 2, Reuse::Reopen);   // file 101, other settings while the quick graph runs: reopened, the gate handed on
+    uint32_t c4[4] = {}; rfn(c4);
+    one(102, 2, Reuse::Flush);    // file 102: a new file again
+    uint32_t c5[4] = {}; rfn(c5);
+    h.SetFile(-1);
+    SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", nullptr);
+    const int resets = LogCount("a new file: the route's gate starts from zero") - reset0, adopts = LogCount("handed to the reopened core") - adopt0;
+    if (newCore) {
+        CHECK(c2[2] == c1[2]);                       // the seek: no reset
+        CHECK(c3[2] == c2[2] + 1);                   // the new file: one reset
+        CHECK(c4[1] == c3[1] + 1 && c4[0] == c3[0] + 1 && c4[2] == c3[2]);   // the reopen in the same file: state out, adopted, no reset
+        CHECK(c5[2] == c4[2] + 1 && c5[1] == c4[1]);
+        CHECK(c0[1] >= 1);                           // test 3's quick graph reopen (same stream, no file number) handed its gate on
+        CHECK(c5[3] == 0 && resets == 2 && adopts == 1);   // the host's own lines for this test's two resets and one hand-on
+    } else {
+        CHECK(c5[0] == 0 && c5[1] == 0 && c5[2] == 0 && c5[3] == 0 && resets == 0 && adopts == 0);
+    }
+    std::printf("  the route's gate per file (%s core): %u states out, %u adopted, %u new-file resets, %u refused%s\n",
+        newCore ? "a round 8" : "an older", c5[0], c5[1], c5[2], c5[3], newCore ? " (seek kept, new file reset, same-file reopen handed on)" : " (no calls, as before)");
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) { std::printf("usage: core_test <stub pushcore folder>\n"); return 2; }
@@ -397,6 +444,7 @@ int main(int argc, char** argv)
     SetEnvironmentVariableW(L"PUSHCORE_STUB_SKIP_EVERY", nullptr);
     CHECK(LogCount("quick start: not used (no NGX stage") >= 1);   // the tests above: the single-graph path
     QuickTests(h);
+    FileTests(h);
     std::printf("core_test: %d passed, %d failed (log %s)\n", g_pass, g_fail, Narrow(LogPath()).c_str());
     return g_fail ? 1 : 0;
 }

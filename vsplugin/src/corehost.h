@@ -61,6 +61,10 @@ public:
     // take the core for a new instance (open, reuse or reopen); returns the owner token (0 = failed)
     uint64_t Acquire(const CoreKey& key, const PushCoreStreamInfo& si, const PushCoreSettings& ps, Reuse& how, double& ms, std::string& err);
     void Release(uint64_t token);    // the instance is gone: return everything, keep the core warm
+    // round 8b: the player's file number for the next Acquire (pushmpc.lua's user-data file=N, counted per file; -1 = not
+    // given). Another number than the last instance's = a new file: a reused core's route gate starts from zero (mpv
+    // reloads the script on every seek with the same number: the gate keeps its evidence there)
+    void SetFile(int64_t file) { m_file = file; }
     bool Owns(uint64_t token) const { return token && token == m_owner.load(); }
     // another instance holds the core now (lock-free: a caller that has no instance asks without waiting for Lock())
     bool Busy() const { return m_owner.load() != 0; }
@@ -124,6 +128,12 @@ private:
     // pushcore_routeHandover (PUSHCORE_FEATURE_QUICK_GRAPH, round 8): the quick graph opens with PUSHCORE_FLAG_QUICK_GRAPH
     // (the held-frame route never arms there), the full graph takes its gate at the handover; none in older cores
     PushCoreRouteHandoverFn m_routeHandover = nullptr;
+    // round 8b (PUSHCORE_FEATURE_ROUTE_STATE): the gate across a reopen for the same file (one core alive at a time) and
+    // a new file's reset; m_file = the player's file number for the next Acquire (SetFile; -1 = not given: as before)
+    PushCoreRouteStateFn m_routeState = nullptr;
+    PushCoreRouteAdoptFn m_routeAdopt = nullptr;
+    PushCoreRouteResetFn m_routeReset = nullptr;
+    int64_t m_file = -1, m_lastFile = -1; bool m_fileSeen = false;
     HostPaths m_paths;
     ComPtr<ID3D11Device> m_dev;
     ComPtr<ID3D11DeviceContext> m_ctx;

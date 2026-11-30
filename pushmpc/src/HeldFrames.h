@@ -819,6 +819,16 @@ public:
         return m_open;
     }
     bool Open() const { return m_open; }   // as the last Animation() decided
+    // round 8b (pushcore_routeState / routeAdopt): the window as it is, oldest first, and back
+    size_t Window() const { return m_window; }
+    const std::deque<bool>& Values() const { return m_v; }
+    void Restore(const std::deque<bool>& v, bool open)
+    {
+        m_v = v;
+        while (m_v.size() > m_window) m_v.pop_front();
+        m_n = size_t(std::count(m_v.begin(), m_v.end(), true));
+        m_open = open;
+    }
 private:
     size_t m_window;
     std::deque<bool> m_v;
@@ -1023,6 +1033,39 @@ public:
         m_ev = q.m_ev; m_run = q.m_run; m_still = q.m_still; m_armed = q.m_armed;
         m_frames = 0; m_armedFrames = 0; m_arms = m_armed ? 1u : 0u; m_disarms = 0;
         m_maxRatio = m_ev.Size() >= 48 ? m_ev.Ratio() : 0.0;
+    }
+    // Round 8b: the same carry with one instance alive at a time (mpv's content re-decide closes the quick graph before it
+    // opens the next one): the state CarryFrom copies, as a versioned blob in the host's buffer (pushcore_routeState) and
+    // back (pushcore_routeAdopt). Layout, little-endian: u32 magic 'PMG1', u32 version 1, u32 bytes (the whole blob),
+    // u32 window, u32 count, u32 open run, u8 still, u8 evidence open, u8 armed, u8 0, then count bits oldest first (bit
+    // i % 8 of byte i / 8). Adopt refuses, and changes nothing, on a wrong magic, version, size, window or field value.
+    static constexpr uint32_t kStateMagic = 0x31474D50u, kStateVersion = 1u, kStateHeader = 28u;
+    static constexpr size_t StateBytes(size_t count) { return kStateHeader + (count + 7) / 8; }
+    std::vector<uint8_t> Export() const
+    {
+        const auto& v = m_ev.Values();
+        const uint32_t count = uint32_t(v.size()), bytes = uint32_t(StateBytes(count));
+        std::vector<uint8_t> b(bytes, 0);
+        auto put = [&](size_t at, uint32_t x) { for (int i = 0; i < 4; ++i) b[at + size_t(i)] = uint8_t(x >> (8 * i)); };
+        put(0, kStateMagic); put(4, kStateVersion); put(8, bytes); put(12, uint32_t(m_ev.Window())); put(16, count); put(20, m_run);
+        b[24] = m_still ? 1 : 0; b[25] = m_ev.Open() ? 1 : 0; b[26] = m_armed ? 1 : 0; b[27] = 0;
+        for (uint32_t i = 0; i < count; ++i) if (v[i]) b[kStateHeader + i / 8] |= uint8_t(1u << (i % 8));
+        return b;
+    }
+    bool Adopt(const uint8_t* p, size_t size)
+    {
+        if (!p || size < kStateHeader) return false;
+        auto get = [&](size_t at) { uint32_t x = 0; for (int i = 0; i < 4; ++i) x |= uint32_t(p[at + size_t(i)]) << (8 * i); return x; };
+        const uint32_t magic = get(0), version = get(4), bytes = get(8), window = get(12), count = get(16), run = get(20);
+        if (magic != kStateMagic || version != kStateVersion || bytes > size || window != uint32_t(m_ev.Window()) || count > window ||
+            bytes != StateBytes(count) || run > uint32_t(kLookahead) || p[24] > 1 || p[25] > 1 || p[26] > 1 || p[27] != 0) return false;
+        std::deque<bool> v;
+        for (uint32_t i = 0; i < count; ++i) v.push_back(((p[kStateHeader + i / 8] >> (i % 8)) & 1u) != 0);
+        m_ev.Restore(v, p[25] != 0);
+        m_run = run; m_still = p[24] != 0; m_armed = p[26] != 0;
+        m_frames = 0; m_armedFrames = 0; m_arms = m_armed ? 1u : 0u; m_disarms = 0;
+        m_maxRatio = m_ev.Size() >= 48 ? m_ev.Ratio() : 0.0;
+        return true;
     }
 private:
     void push(bool e) { m_ev.Push(e); }
