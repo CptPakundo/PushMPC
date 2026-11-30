@@ -587,8 +587,10 @@ inline float ShapePhase(float t, PhaseShape shape = PhaseShape::Linear, float v0
 // Nested cadences. The decision is per cell, from both ends: a cell belongs to the group (d0, d1) when it did not change
 // at s, changed last at d0 (within the lookahead back) and changes next at d1 (within the lookahead ahead). So every
 // layer gets its own span, however the layers nest: a background panning on ones never joins a group (it changes on
-// every frame), a body on twos is the group (s-1, s+1), a limb on threes on that body is the group (s-2, s+1) on the
-// frames where it is held, and two characters on twos out of phase are two groups on alternate frames. Cells of the
+// every frame), a body on twos is the group (s-1, s+1), a limb on threes in front of it is the group (s-2, s+1) on the
+// frames where it is held (a limb that rides a moving body changes with the body's drawings too: its cadence is the
+// union), and two characters on twos out of phase are two groups on alternate frames. "Changed" counts the inside of an
+// object that moved at that frame (RegionFrame::moved, round 13). Objects of at least kMinGroupShare of the cells with the
 // same (d0, d1) share one span-stream frame however many parts they are.
 //
 // Per group:
