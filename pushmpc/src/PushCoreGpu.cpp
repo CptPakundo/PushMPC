@@ -1642,7 +1642,7 @@ struct PushCore {
         }
         // Held-frame test: prepared for every stream (8-bit and 10-bit); it runs only while re-timing is asked for
         heldEligible = held.init(d11.Get());
-        if (heldEligible) (void)readFenceOn();   // logs how a test read waits (the -Step mpcread switch proof)
+        if (heldEligible) { (void)readFenceOn(); (void)readAheadOn(); }   // log how a test read waits (the -Step mpcread / mpcstart switch proofs)
         if (!heldEligible) veyra::log::warn("pushcore", "held-frame test unavailable (no re-timing): " + held.why());
         // the second pass (s against s - 2) for the live inserted-frame test; without it only flashes are found there
         held2Ok = heldEligible && held2.init(d11.Get());
@@ -2748,6 +2748,32 @@ struct PushCore {
     // only the device lock is taken out of it. Test-only switch
     // for the A/B (harness -Step mpcread): PUSHMPC_READ_FENCE=0 or HKCU\Software\PushMPC\Test ReadFence 0 (the Map
     // waits, as before); ships on.
+    // Round 9: the flash test's reads that wait one source interval AHEAD of the presentation deadline (HeldFrames.h
+    // TransientReadMustWait's nearDeadline) are the suspect of the quick graph's start-up drops: same-build A-B-A of
+    // -Step mpcqt (run 20261130-002837): with the flash test on the quick graph (QT1 / QT3) the quick graph reached its
+    // deadline 15 times, its Deliver p50 was 3.7 ms and 9-10 % of its generated frames dropped late all through; without it
+    // (QT2) 0 deadlines, Deliver p50 0.08 ms and 0-2 of 105 per 0.5 s until one burst at 2.5 s; window 2 (c108bec): 24-50
+    // deadlines and 170-194 waiting reads (0.6-1.1 s in all) per quick graph against 4-8 on the full graph. The earlier
+    // reading "not the flash hold" came from whole-window shares that mixed QT2's burst in. Test-only switch for the A-B
+    // (harness -Step mpcstart): PUSHMPC_TRANSIENT_READ_AHEAD=0 or HKCU\Software\PushMPC\Test ReadAhead 0: a read waits only
+    // at the deadline itself (final), at the end, or for the result ring; the numbers and their order are those of a read
+    // that always waits (held_test TestTransientReads), so the hold decision is the same. Ships on (1, as before).
+    int readAheadCached = -1;
+    uint64_t readAheadWaits = 0;   // frames whose reads waited only for the rule one interval ahead of the deadline
+    bool readAheadOn() {
+        if (readAheadCached < 0) {
+            int v = 1;
+            if (const char* e = std::getenv("PUSHMPC_TRANSIENT_READ_AHEAD")) v = std::atoi(e) != 0 ? 1 : 0;
+            else {
+                DWORD dw = 1, sz = sizeof(dw);
+                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"ReadAhead", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
+            }
+            readAheadCached = v;
+            veyra::log::info("pushcore", v ? std::string("test reads: the flash test's reads wait from one source interval before the presentation deadline")
+                                           : std::string("test reads: TEST ONLY (PUSHMPC_TRANSIENT_READ_AHEAD 0 / Test ReadAhead 0): the flash test's reads wait only at the presentation deadline itself"));
+        }
+        return readAheadCached != 0;
+    }
     int readFenceCached = -1;
     bool readFenceOn() {
         if (readFenceCached < 0) {
@@ -3081,7 +3107,11 @@ struct PushCore {
             // TransientReadMustWait); the same numbers in the same order, so the hold decision is unchanged
             const bool lazy = transientOnly();
             if (lazy) {
-                const bool wait = TransientReadMustWait(final, !final && pastDeadline(sourceIntervalMs()), pendingIn.size(), pushmpc::HeldDetector::kResults);
+                // round 9: the rule one source interval ahead of the deadline, unless the test-only switch takes it out
+                // (readAheadOn: the reads then wait at the deadline itself, final)
+                const bool ahead = !final && readAheadOn() && pastDeadline(sourceIntervalMs());
+                const bool wait = TransientReadMustWait(final, ahead, pendingIn.size(), pushmpc::HeldDetector::kResults);
+                readAheadWaits += ahead && !TransientReadMustWait(final, false, pendingIn.size(), pushmpc::HeldDetector::kResults);
                 auto r1 = [&](DiffStats& x, bool w) { return testRead(held, p.seq, p.test11, x, w); };
                 auto r2 = [&](DiffStats& x, bool w) { return testRead(held2, p.seq, p.test11, x, w); };
                 if (!ReadTransientPair(p.tread, p.compared, p.compared2, wait, r1, r2, d, d2, have2)) break;
@@ -4436,6 +4466,9 @@ struct PushCore {
         if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
             veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,
                 readFenceCached == 0 ? "TEST ONLY switch PUSHMPC_READ_FENCE 0: inside Map, under the D3D11 device's lock" : "a CPU wait on the fence, outside the D3D11 device's lock"));
+        if (readAheadCached >= 0 && (tPairs || readCalls))   // round 9: the -Step mpcstart proof (frames held by the rule ahead of the deadline)
+            veyra::log::info("pushcore", std::format("test reads ahead of the deadline: {} frame(s) waited only for the rule one source interval before it ({})", readAheadWaits,
+                readAheadCached == 0 ? "TEST ONLY switch PUSHMPC_TRANSIENT_READ_AHEAD 0: the rule is off" : "shipped"));
         setPhase("teardown: span streams (VFG Low / flow / midpoint)");
         if (spanLowInit.joinable()) spanLowInit.join();
         if (lowMade || lowPolicy.Dropped())

@@ -1445,7 +1445,10 @@ static void TestTransientReads()
     }
     const std::vector<int> refHeld = plans(ref);
     bool same = true, lost = false, orderOk = true; int waits = 0, worstQueue = 0;
-    for (uint32_t seed = 1; seed <= 40; ++seed) {
+    // seeds 41-80: round 9's test-only switch PUSHMPC_TRANSIENT_READ_AHEAD=0 (no rule one interval ahead of the deadline:
+    // the reads wait only for the ring rule here; the release itself is final)
+    for (uint32_t seed = 1; seed <= 80; ++seed) {
+        const bool aheadOff = seed > 40;
         std::mt19937 rng(seed);
         std::vector<int> ready1(N), ready2(N);
         int ingest = 0;
@@ -1457,7 +1460,7 @@ static void TestTransientReads()
         for (int tick = 0; tick < 4 * N && (int)got.size() < N; ++tick) {
             if (ingest < N && q.size() < size_t(kTransientLookahead) + 3) q.push_back(ingest++);   // the transient queue's cap
             worstQueue = std::max(worstQueue, int(q.size()));
-            const bool nearDeadline = (rng() % 11) == 0;
+            const bool nearDeadline = !aheadOff && (rng() % 11) == 0;
             while (!q.empty()) {
                 const int f = q.front();
                 const bool wait = TransientReadMustWait(false, nearDeadline, q.size(), 8);
@@ -1481,7 +1484,7 @@ static void TestTransientReads()
     }
     std::string list; for (int s : refHeld) list += std::to_string(s) + " ";
     Check(!refHeld.empty(), "transient reads: the reference holds the flash pairs (" + list + ")");
-    Check(same && orderOk && !lost, "transient reads: 40 random GPU timings, reads without a wait: the same numbers in the same order, the same held pairs as reads that always wait");
+    Check(same && orderOk && !lost, "transient reads: 40 random GPU timings with the rule ahead of the deadline and 40 without (round 9 test-only switch), reads without a wait: the same numbers in the same order, the same held pairs as reads that always wait");
     Check(worstQueue <= kTransientLookahead + 3, "transient reads: the queue stays within its cap (" + std::to_string(worstQueue) + ")");
     Check(waits > 0, "transient reads: a read waits when it must (the ring rule or the deadline; " + std::to_string(waits) + " times)");
     // the first result is kept while the second is not in: no second read of it, no loss
