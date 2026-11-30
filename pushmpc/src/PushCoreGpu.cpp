@@ -2753,11 +2753,13 @@ struct PushCore {
     // -Step mpcqt (run 20261130-002837): with the flash test on the quick graph (QT1 / QT3) the quick graph reached its
     // deadline 15 times, its Deliver p50 was 3.7 ms and 9-10 % of its generated frames dropped late all through; without it
     // (QT2) 0 deadlines, Deliver p50 0.08 ms and 0-2 of 105 per 0.5 s until one burst at 2.5 s; window 2 (c108bec): 24-50
-    // deadlines and 170-194 waiting reads (0.6-1.1 s in all) per quick graph against 4-8 on the full graph. The earlier
+    // deadlines and 168-194 waiting reads (0.6-1.1 s in all) per quick graph against 4-8 on the full graph. The earlier
     // reading "not the flash hold" came from whole-window shares that mixed QT2's burst in. Test-only switch for the A-B
     // (harness -Step mpcstart): PUSHMPC_TRANSIENT_READ_AHEAD=0 or HKCU\Software\PushMPC\Test ReadAhead 0: a read waits only
     // at the deadline itself (final), at the end, or for the result ring; the numbers and their order are those of a read
-    // that always waits (held_test TestTransientReads), so the hold decision is the same. Ships on (1, as before).
+    // that always waits (held_test TestTransientReads, which models no deadline release). The hold decisions under the
+    // deadline releases of this regime (the switch moves when they come) are NOT measured: no clip has a flash inside the
+    // quick phase, so the A-B alone cannot justify shipping it off. Ships on (1, as before).
     int readAheadCached = -1;
     uint64_t readAheadWaits = 0;   // frames whose reads waited only for the rule one interval ahead of the deadline
     bool readAheadOn() {
@@ -4130,8 +4132,9 @@ struct PushCore {
             repSeq.LayInQueued(value12);
             return PUSHCORE_OK;
         }
-        // the old path (the test-only switch): the D3D11 context waits for the span work, and with it for every frame
-        // generation group queued before it on the graph's queue (and so does every D3D11 command the host queues after it)
+        // the shipped path (round 9; the deferral above is the test-only one): the D3D11 context waits on the GPU for the
+        // span work, and with it for every frame generation group queued before it on the graph's queue (and so does every
+        // D3D11 command the host queues after it), but the CPU goes on and the graph's queue stays fed
         imm4->Wait(fence12in11.Get(), value12);
         layIn = std::move(job);
         const int rc = issueLayIn();
