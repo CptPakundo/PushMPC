@@ -19,7 +19,12 @@
 // pairs end at first (the cascade, HeldFrames.h CascadeEnds), then the frame itself; each step starts only after the
 // previous step's lay-in was issued (the next step may read the frame just repaired, and every step reuses the same span
 // output slots). The frames behind it wait in the queue as they do for a plan (in order; nothing is skipped).
-// A test-only switch keeps the old path (PUSHMPC_REPAIR_DEFER=0 or HKCU\Software\PushMPC\Test RepairDefer 0; ships on).
+// Round 9: NOT shipped. The A-B-A on c108bec (run 20261130-042038, anime2s at 4K x10, the full graph armed) measured the
+// deferred lay-in at 85.0 / 106.4 fps steady against 220.1 fps with the GPU wait, and the stalls after lay-ins on both paths
+// (24 of 27 deferred, 27 of 28 with the wait). The span work sits on the graph's own D3D12 queue behind the frame
+// generation groups already queued, so the CPU wait for it lets that queue run empty before the next group goes (inferred
+// from the code). The GPU wait is the default again; this path runs only with the test-only switch PUSHMPC_REPAIR_DEFER=1
+// or HKCU\Software\PushMPC\Test RepairDefer 1 (kept for a later A-B, e.g. with the span work on a queue of its own).
 #pragma once
 #include <cstddef>
 #include <cstdint>

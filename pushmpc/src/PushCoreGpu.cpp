@@ -1144,19 +1144,26 @@ struct PushCore {
     uint64_t layInDeferred = 0, layInOld = 0;   // lay-ins issued deferred / the old way (the -Step mpcrepair switch proof)
     CostWindow costLayInWait;                   // deferred: span work queued -> lay-in issued (host ms: the frame's extra wait before the graph)
     int repairDeferCached = -1;
-    // the test-only switch for the A/B (harness -Step mpcrepair): PUSHMPC_REPAIR_DEFER=0 or HKCU\Software\PushMPC\Test
-    // RepairDefer 0 keeps the old path (a GPU wait on the host's D3D11 context); ships on
+    // the test-only switch for the A/B (harness -Step mpcrepair). Round 9: the GPU wait ships (the default, 0); the deferred
+    // lay-in only with PUSHMPC_REPAIR_DEFER=1 or HKCU\Software\PushMPC\Test RepairDefer 1. Measured A-B-A on c108bec (run
+    // 20261130-042038, anime2s at 4K x10, the full graph armed): deferred 85.0 / 106.4 fps steady, the GPU wait 220.1 fps.
+    // The span work goes on the graph's own D3D12 queue behind every frame generation group already queued, so a CPU wait
+    // for it is a wait for the whole queue (the deferred lay-in waited p50 4.8 / p95 16.7 ms, a frame with a cascade end
+    // twice): the next group goes to the GPU only after the queue ran empty (inferred from the code; in the 0.5 s after
+    // the first repairs 86 of 145 generated frames were late at a measured 29.9 + 1.7 ms of a 38.4 ms budget). The GPU wait
+    // keeps the queue fed. Deliver stalls after lay-ins came on both paths (24 of 27 deferred, 27 of 28 with the wait):
+    // the deferral did not remove them.
     bool repairDeferOn() {
         if (repairDeferCached < 0) {
-            int v = 1;
+            int v = 0;
             if (const char* e = std::getenv("PUSHMPC_REPAIR_DEFER")) v = std::atoi(e) != 0 ? 1 : 0;
             else {
-                DWORD d = 1, sz = sizeof(d);
+                DWORD d = 0, sz = sizeof(d);
                 if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"RepairDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
             }
             repairDeferCached = v;
-            veyra::log::info("pushcore", v ? std::string("source repair lay-in: deferred (issued once the GPU has the span work; no GPU wait on the host's D3D11 context)")
-                                           : std::string("source repair lay-in: TEST ONLY (PUSHMPC_REPAIR_DEFER 0 / Test RepairDefer 0): the old path, a GPU wait on the host's D3D11 context"));
+            veyra::log::info("pushcore", v ? std::string("source repair lay-in: TEST ONLY (PUSHMPC_REPAIR_DEFER 1 / Test RepairDefer 1): deferred (issued once the GPU has the span work; no GPU wait on the host's D3D11 context)")
+                                           : std::string("source repair lay-in: the GPU wait (the D3D11 context waits on the GPU for the span work; shipped)"));
         }
         return repairDeferCached != 0;
     }
@@ -4421,7 +4428,7 @@ struct PushCore {
             // asked for) and how long a deferred one waited for the GPU to have its span work (the frame's extra wait)
             veyra::log::info("pushcore", std::format("source repair lay-in path: {} deferred (no GPU wait on the host's D3D11 context), {} the old way{}; "
                 "deferred lay-in issued after its span work was queued: p50 {:.2f} p95 {:.2f} ms ({} of the last 20 s)",
-                layInDeferred, layInOld, repairDeferCached == 0 ? " (TEST ONLY switch PUSHMPC_REPAIR_DEFER 0)" : "",
+                layInDeferred, layInOld, repairDeferCached > 0 ? " (TEST ONLY switch PUSHMPC_REPAIR_DEFER 1: deferred)" : " (the GPU wait: shipped)",
                 costLayInWait.p50(), costLayInWait.pct(0.95), costLayInWait.size()));
         }
         if (holdOn) holdLogClose();
