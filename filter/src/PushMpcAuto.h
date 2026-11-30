@@ -345,6 +345,22 @@ struct Choice {               // resolved values for pushcore and the filter
     std::wstring smootherNote, sharperNote, cleanNote, hdrNote, debandNote, stoppedAt, fgNote, qualityNote;
     bool sameGraph(const Choice& o) const { return sr == o.sr && srLevel == o.srLevel && srFamily == o.srFamily && multiplier == o.multiplier && nr == o.nr && hdr == o.hdr && outW == o.outW && outH == o.outH && fgMethod == o.fgMethod && fgQuality == o.fgQuality && srMethod == o.srMethod && animeModel == o.animeModel; }
 };
+// Round 12b (orchestrator, 2026-11-30): a grown route term also applies at once when frame generation keeps its
+// multiplier and method but steps its quality down (VFG High -> Medium -> Low, PushFlow Quality -> Balanced -> Fast,
+// DLSS-G standard -> FG Lite): the same "frame generation gives way" as a lower multiplier, so the running plan does not
+// stay over Decide's own budget until the next paced decide (engine_test: x5 kept by VFG High -> Medium from 10.3 ms).
+// A change of the VSR level or the extras alone still waits.
+inline bool FgQualityLower(FgMethod m, int running, int next)
+{
+    if (m == FgMethod::Dlssg) return next == kDlssgLiteQ && running != kDlssgLiteQ;
+    if (m == FgMethod::Vfg || m == FgMethod::PushFlow) return next < running;
+    return false;
+}
+inline bool RouteGrowthApplies(const Choice& running, const Choice& next)
+{
+    if (RouteGrowthApplies(uint32_t(running.multiplier), uint32_t(next.multiplier))) return true;
+    return next.multiplier == running.multiplier && next.multiplier >= 2 && next.fgMethod == running.fgMethod && FgQualityLower(running.fgMethod, running.fgQuality, next.fgQuality);
+}
 
 // ------------------------------------------------------------------------------------------------ rules
 inline constexpr double kBudgetShare = 0.85;      // 15 % headroom against the p95 cost

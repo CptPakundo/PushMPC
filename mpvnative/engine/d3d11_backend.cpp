@@ -427,7 +427,7 @@ public:
             if (m_forceK) ps.multiplier = uint32_t(m_forceK);
             // round 12: for a grown term alone, only a lower multiplier changes anything (then the whole new choice)
             const bool change = std::memcmp(&ps, &m_ps, sizeof(ps)) != 0 && c.outW == m_choice.outW && c.outH == m_choice.outH
-                                && (!growOnly || pm::RouteGrowthApplies(m_ps.multiplier, ps.multiplier));
+                                && (!growOnly || [&] { pm::Choice r = m_choice, n = c; if (m_forceK) r.multiplier = n.multiplier = m_forceK; return pm::RouteGrowthApplies(r, n); }());
             if (change) {
                 const uint64_t inside = uint64_t(m_pending.size()) + (m_submitted > m_map.Done() ? m_submitted - m_map.Done() : 0);
                 const ULONGLONG now = GetTickCount64();
@@ -460,7 +460,7 @@ public:
             // round 12: a grown term's re-decide, the same way
             const std::string growLine = !growOnly ? std::string()
                 : std::format("d3d11: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation {} [stopped at: {}]; predicted {:.1f} ms of {:.1f} ms budget",
-                              pm::RouteMeanMs(m_src.route), routeWasMs, change ? std::format("steps down to {}x (was {}x)", ps.multiplier, m_ps.multiplier) : std::format("still fits {}x", m_ps.multiplier),
+                              pm::RouteMeanMs(m_src.route), routeWasMs, change ? std::format("steps down to {}x q{} (was {}x q{})", ps.multiplier, c.fgQuality, m_ps.multiplier, m_choice.fgQuality) : std::format("still fits {}x", m_ps.multiplier),
                               Narrow(c.stoppedAt), c.predictedMs, c.budgetMs);
             if (growOnly && !change) {
                 // what the new choice would change besides the multiplier (it waits: named so a log shows what runs)

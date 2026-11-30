@@ -5947,6 +5947,12 @@ void CPushMpcFilter::AutoLoop()
         // grown term): a lower multiplier applies now, whole (pm::RouteGrowthApplies; the user's "Allow the multiplier to
         // drop"); anything else waits for the measured-cost path below. A fixed Smoother stays the user's: no growth path.
         pm::RouteWatch rw; { std::lock_guard<std::mutex> lk(m_routeLock); rw = m_route; }
+        // the frame generation part of a graph's settings as Decide's terms (method, multiplier, quality) for the growth rule
+        auto FgOf = [](const PushCoreSettings& p) {
+            pm::Choice x; x.multiplier = int(p.multiplier); x.fgMethod = MethodOf(p.fgBackend);
+            x.fgQuality = x.fgMethod == pm::FgMethod::PushFlow ? int(p.fgTier) : x.fgMethod == pm::FgMethod::Dlssg ? (p.fgLite ? pm::kDlssgLiteQ : 0) : int(p.vfgQuality);
+            return x;
+        };
         const pm::RouteSeen::Due routeKind = m_routeSeen.Check(rw);
         const bool routeCounted = rw.Counted();
         const bool routeDue = routeKind == pm::RouteSeen::Due::Switch;
@@ -5955,7 +5961,7 @@ void CPushMpcFilter::AutoLoop()
         const std::string routeWhy = routeDue ? (routeCounted ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(src.route))
                                                               : std::string("held-frame route disarmed: its cost no longer counted"))
                                    : routeGrew ? std::format("held-frame route's measured work grew to {:.1f} ms", pm::RouteMeanMs(src.route)) : std::string();
-        const bool growStep = routeGrew && !SameGraph(next, cur) && pm::RouteGrowthApplies(cur.multiplier, next.multiplier);
+        const bool growStep = routeGrew && !SameGraph(next, cur) && pm::RouteGrowthApplies(FgOf(cur), FgOf(next));
         if (routeGrew && !growStep) {
             Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation still fits {}x{}",
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, cur.multiplier,
@@ -5983,8 +5989,8 @@ void CPushMpcFilter::AutoLoop()
             why = routeWhy.c_str();
             m_lastCostChangeQpc = q;   // the measured-cost path waits its 20 s from this switch
         } else if (growStep) {
-            Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation steps down to {}x (was {}x)",
-                            pm::RouteMeanMs(src.route), m_routeSeen.ms, next.multiplier, cur.multiplier));
+            Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation steps down to {}x {} (was {}x {})",
+                            pm::RouteMeanMs(src.route), m_routeSeen.ms, next.multiplier, Narrow(pm::QualityName(FgOf(next).fgMethod, FgOf(next).fgQuality)), cur.multiplier, Narrow(pm::QualityName(FgOf(cur).fgMethod, FgOf(cur).fgQuality))));
             why = routeWhy.c_str();
             m_lastCostChangeQpc = q;   // as the route's switch: the measured-cost path waits its 20 s from here
         } else if (!inputs) {

@@ -951,6 +951,16 @@ int main()
             // the apply rule
             check(RouteGrowthApplies(10, 5) && !RouteGrowthApplies(10, 10) && !RouteGrowthApplies(5, 6) && RouteGrowthApplies(2, 1),
                   L"route growth: applied only when the multiplier is lower than the one running");
+            {   // round 12b: the same multiplier and method with a lower frame generation quality also applies; VSR alone does not
+                Choice r; r.multiplier = 5; r.fgMethod = FgMethod::Vfg; r.fgQuality = 2; r.srLevel = 4;
+                Choice q1 = r; q1.fgQuality = 1; Choice up = r; up.fgQuality = 2; Choice sr = r; sr.srLevel = 2; Choice lo = r; lo.multiplier = 4; lo.fgQuality = 2;
+                Choice other = r; other.fgMethod = FgMethod::PushFlow; other.fgQuality = 1;
+                Choice d0 = r; d0.fgMethod = FgMethod::Dlssg; d0.fgQuality = 0; Choice dl = d0; dl.fgQuality = kDlssgLiteQ;
+                Choice pf = r; pf.fgMethod = FgMethod::PushFlow; pf.fgQuality = 2; Choice pf0 = pf; pf0.fgQuality = 0;
+                check(RouteGrowthApplies(r, q1) && !RouteGrowthApplies(q1, r) && !RouteGrowthApplies(r, up) && !RouteGrowthApplies(r, sr) && RouteGrowthApplies(r, lo)
+                      && !RouteGrowthApplies(r, other) && RouteGrowthApplies(d0, dl) && !RouteGrowthApplies(dl, d0) && RouteGrowthApplies(pf, pf0),
+                      L"route growth: a lower FG quality at the same multiplier and method also applies (VFG, PushFlow, DLSS-G -> FG Lite); a VSR change alone, a higher quality or another method does not");
+            }
             // Decide with the F2 terms, at the fixed 240 Hz and with VRR, on the priors and on a GPU twice as fast: the
             // 4.1 ms term never asks for more, and where it asks for less the host applies it
             for (const Display& disp : { d4k, d4kVrr })
