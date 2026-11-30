@@ -757,7 +757,8 @@ static void TestD3D11RouteGrowth(const pmeng_api* api)
     st.range = 1; st.matrix = 1; st.primaries = 1; st.transfer = 1;
     pmeng_output out{}; out.struct_size = sizeof(out);
     char err[512] = {};
-    const std::string opts = std::string("core_dir=") + PME_STUB_DIR + "\nsharper=off\ndisplay_fps=240\n";
+    // the display given whole (240 Hz, SDR): the plan does not depend on this PC's display or Windows HDR state
+    const std::string opts = std::string("core_dir=") + PME_STUB_DIR + "\nsharper=off\ndisplay_fps=240\ndisplay_hdr=0\n";
     void* h = api->open(&pd, &st, opts.c_str(), &out, err, sizeof(err));
     CHECK(h, "route: open: %s", err);
     if (!h) { SetEnv("PUSHCORE_STUB_ROUTE", ""); return; }
@@ -802,9 +803,10 @@ static void TestD3D11RouteGrowth(const pmeng_api* api)
     SetEnv("PUSHCORE_STUB_ROUTE", "0.3 1.01 1.0 0 0");   // 1.31 ms: grew, the same multiplier fits
     play(2200);
     CHECK(kNow == kCounted, "route: a growth to 1.31 ms changed the multiplier x%u -> x%u", kCounted, kNow);
-    // a creeping cost, up to most of the 41.7 ms source frame: stops at the first step-down
+    // a creeping cost, up to past the 41.7 ms source frame (no frame generation fits there on any plan): stops at the
+    // first step-down
     double grownMs = 0;
-    for (const double repair : { 6.0, 10.0, 14.0, 18.0, 22.0, 26.0 }) {
+    for (const double repair : { 6.0, 10.0, 14.0, 18.0, 22.0, 26.0, 32.0, 38.0, 46.0 }) {
         char b[96]; std::snprintf(b, sizeof(b), "0.3 %.1f 1.0 0 0", repair);
         SetEnv("PUSHCORE_STUB_ROUTE", b);
         play(2200);

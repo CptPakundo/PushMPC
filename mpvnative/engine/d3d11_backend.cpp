@@ -402,7 +402,8 @@ public:
         // the route counted or gone since this instance's last decision: Auto again now (not paced by kRedecideMs: the
         // gate's own arm / disarm is the hysteresis); a new multiplier is a warm setSettings + reload below.
         // Round 12: the counted term grew since: Auto again now too, but only a lower frame generation multiplier is
-        // applied (pm::RouteGrowthApplies, then the whole new choice); anything else waits for the next regular re-decide.
+        // applied (pm::RouteGrowthApplies, then the whole new choice); anything else waits for the next re-decide here (a
+        // content change, the route's switch or a step-down; mpv has no paced cost re-decide as the filter's Auto loop).
         // A fixed Smoother or a forced multiplier stays: no growth path.
         const pm::RouteSeen::Due routeKind = m_routeSeen.Check(w.route);
         const bool routeDue = routeKind == pm::RouteSeen::Due::Switch;
@@ -461,7 +462,17 @@ public:
                 : std::format("d3d11: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation {} [stopped at: {}]; predicted {:.1f} ms of {:.1f} ms budget",
                               pm::RouteMeanMs(m_src.route), routeWasMs, change ? std::format("steps down to {}x (was {}x)", ps.multiplier, m_ps.multiplier) : std::format("still fits {}x", m_ps.multiplier),
                               Narrow(c.stoppedAt), c.predictedMs, c.budgetMs);
-            if (growOnly && !change) Log(growLine + (std::memcmp(&ps, &m_ps, sizeof(ps)) != 0 ?"; the rest of the new choice waits for the next regular re-decide" : ""));
+            if (growOnly && !change) {
+                // what the new choice would change besides the multiplier (it waits: named so a log shows what runs)
+                std::string rest;
+                auto diff = [&](const char* n, auto a, auto b) { if (a != b) rest += std::format("{}{} {} -> {}", rest.empty() ? "" : ", ", n, a, b); };
+                diff("method", m_ps.fgBackend, ps.fgBackend); diff("quality", m_ps.vfgQuality, ps.vfgQuality); diff("tier", m_ps.fgTier, ps.fgTier);
+                diff("lite", m_ps.fgLite, ps.fgLite); diff("cut guard", m_ps.cutGuard, ps.cutGuard); diff("upscaler", m_ps.sr, ps.sr);
+                diff("upscaler level", m_ps.srQuality, ps.srQuality); diff("held frames", m_ps.heldFrames, ps.heldFrames); diff("holds", m_ps.holdFlags, ps.holdFlags);
+                diff("animation mode", m_ps.animationMode, ps.animationMode); diff("Neural Rendering", m_ps.nr, ps.nr); diff("deband", m_ps.deband, ps.deband);
+                if (rest.empty() && std::memcmp(&ps, &m_ps, sizeof(ps)) != 0) rest = "other settings";
+                Log(growLine + (rest.empty() ? std::string() : "; not applied now (" + rest + "): it waits for the next re-decide here (a content change or the route's switch)"));
+            }
             if (change) {
                 const PushCoreSettings old = m_ps; const pm::Choice oldC = m_choice;
                 m_ps = ps; m_choice = c; m_cdApplied = GetTickCount64();
