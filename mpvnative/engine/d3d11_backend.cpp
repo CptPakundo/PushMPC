@@ -113,6 +113,11 @@ struct Warm {
     PushCoreRouteResetFn routeReset = nullptr;
     std::string file; bool fileSeen = false;
     ULONGLONG quickTick = 0;
+    // round 10 ("Count the cost"): the held-frame route's measured work as Auto counts it (pm::RouteWatch, as the filter),
+    // read from the running full graph once a second at a submit; kept here with the core's gate (it survives mpv's
+    // filter rebuild at every seek and the warm reload), from zero with a new file number as the gate is
+    pm::RouteWatch route;
+    ULONGLONG routeTick = 0;
 };
 Warm& W() { static Warm* w = new Warm(); return *w; }   // never destroyed: the core may outlive every instance
 // a core closed on its own thread (a close waits for any graph build in the process; mpv's threads never do)
@@ -335,6 +340,9 @@ public:
         const double displayFps = std::atof(Opt(o, "display_fps", "0").c_str());
         const int displayHdr = Opt(o, "display_hdr").empty() ? -1 : std::atoi(Opt(o, "display_hdr").c_str());
         m_file = Opt(o, "file");   // round 8b: the player's file number (a new one: the route's gate starts from zero)
+        // round 10: the route's counted cost of this file (a new file number: from zero, as Acquire resets the gate)
+        if (!m_file.empty() && w.fileSeen && m_file != w.file) w.route.Reset();
+        m_src.route = w.route.Term(); m_routeDecided = w.route.Counted();
         m_disp = pmvs::ResolveDisplay(pm::QueryDisplay(wnd, s.vrr, g.nvidia()), wnd != nullptr, s.vrr, displayFps, displayHdr);
         m_choice = pm::Decide(pmvs::WithToneMapBy(s, true), m_src, m_disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
         m_settings = s; m_costs = costs; m_gpu = g;
@@ -374,7 +382,25 @@ public:
         Warm& w = W();
         std::lock_guard<std::mutex> lk(w.lock);
         if (src.mem != PMENG_MEM_D3D11 || !src.d3d11_texture) { err = "pushcore: expected a D3D11 texture"; return PMENG_ERROR; }
-        if (m_cdPending && (m_cdApplied == 0 || GetTickCount64() - m_cdApplied >= kRedecideMs)) {
+        if (w.core && !w.quick && GetTickCount64() - w.routeTick >= kRoutePollMs) {
+            // round 10 ("Count the cost"): the route's state and measured work of the running full graph (never the quick
+            // graph: it never arms), once a second as the filter's Auto tick (pm::RouteWatch: counted one share window
+            // after the arm, only higher while armed, gone at the gate's disarm). The warm reload below runs inside this
+            // submit, so a read never sees its warm-up.
+            w.routeTick = GetTickCount64();
+            PushCoreStats rs{}; rs.structSize = sizeof(rs);
+            const bool valid = w.api->stats(w.core, &rs) == PUSHCORE_OK && rs.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST;
+            pm::RouteCost rc;
+            if (valid && rs.routeArmed) { rc.testMs = rs.testMsP50; rc.repairMs = rs.repairMsP50; rc.composeMs = rs.composeMsP50; rc.repairShare = rs.repairShare; rc.composeShare = rs.composeShare; }
+            const pm::RouteWatch::Event ev = w.route.Observe(valid, valid && rs.routeArmed != 0, rc, double(w.routeTick) / 1000.0);
+            if (ev == pm::RouteWatch::Event::Counted) Log(std::format("d3d11: the held-frame route is armed and measured ({:.1f} ms per source frame: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %): Auto decides again with it",
+                                                                     pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare));
+            else if (ev == pm::RouteWatch::Event::Gone) Log("d3d11: the held-frame route disarmed (no held drawings now): Auto decides again without its cost");
+        }
+        // the route counted or gone since this instance's last decision: Auto again now (not paced by kRedecideMs: the
+        // gate's own arm / disarm is the hysteresis); a new multiplier is a warm setSettings + reload below
+        const bool routeDue = w.route.Counted() != m_routeDecided;
+        if (routeDue || (m_cdPending && (m_cdApplied == 0 || GetTickCount64() - m_cdApplied >= kRedecideMs))) {
             // a measured class change: Auto again with it; a different core setting (animation, its extras, the anime
             // upscaler) is applied warm (setSettings + reload), at most once per kRedecideMs, never with a source frame
             // still inside: the reload drops pushcore's queue (the held-frame route's look-ahead, up to a dozen frames).
@@ -382,16 +408,9 @@ public:
             // sources inside, 480 in, 4722 out = 6 real and 63 generated frames short. So: no new submit (BUSY; the
             // filter keeps taking outputs) until they are out (pushcore's own no-ingest flush), bounded (core_out_map.h)
             m_src.contentClass = m_cdCls; m_src.contentConf = m_cdConf; m_src.contentCg = m_cdCg;
-            {
-                // round 6: the armed held-frame route's measured work (pushcore's route block) as Decide's own term, as
-                // the filter does; an older core (smaller structSize) or a route not armed: none
-                PushCoreStats rs{}; rs.structSize = sizeof(rs);
-                m_src.route = {};
-                if (w.core && w.api->stats(w.core, &rs) == PUSHCORE_OK && rs.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST && rs.routeArmed) {
-                    m_src.route.testMs = rs.testMsP50; m_src.route.repairMs = rs.repairMsP50; m_src.route.composeMs = rs.composeMsP50;
-                    m_src.route.repairShare = rs.repairShare; m_src.route.composeShare = rs.composeShare;
-                }
-            }
+            // the armed held-frame route's measured work as Decide's own term (round 10: counted, as the filter does)
+            m_src.route = w.route.Term();
+            const bool routeCounted = w.route.Counted();
             const pm::Choice c = pm::Decide(pmvs::WithToneMapBy(m_settings, true), m_src, m_disp, m_costs, m_gpu);
             PushCoreSettings ps = pmvs::ToCore(m_settings, c, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr);
             if (m_forceK) ps.multiplier = uint32_t(m_forceK);
@@ -417,12 +436,21 @@ public:
                 m_cdDrainTick = 0;
             }
             m_cdPending = false;
+            m_routeDecided = routeCounted;
+            // the route's own re-decide: the line names its measured cost and where Auto stopped (the harness reads it)
+            const std::string routeLine = !routeDue ? std::string()
+                : std::format("d3d11: Auto again ({}): x{} -> x{} [stopped at: {}]; predicted {:.1f} ms of {:.1f} ms budget{}", routeCounted
+                                  ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(m_src.route)) : std::string("held-frame route disarmed: its cost no longer counted"),
+                              m_ps.multiplier, ps.multiplier, Narrow(c.stoppedAt), c.predictedMs, c.budgetMs, c.routeMs > 0 ? std::format(" (with the armed held-frame route's measured {:.1f} ms)", c.routeMs) : std::string());
+            if (routeDue && !change) Log(routeLine + "; the choice stays");
             if (change) {
                 const PushCoreSettings old = m_ps; const pm::Choice oldC = m_choice;
                 m_ps = ps; m_choice = c; m_cdApplied = GetTickCount64();
                 std::string why;
-                if (Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why))
+                if (Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) {
+                    if (routeDue) Log(routeLine);
                     Log(std::format("d3d11: content {} -> Auto again: animation {}, x{}", m_cdCls, c.animation ? (c.drawnCg ? "on (rendered CG)" : "on") : "off", c.multiplier));
+                }
                 else { Log("d3d11: content change not applied (" + why + "): keeping the open settings"); m_ps = old; m_choice = oldC; if (!Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) { err = why; return PMENG_ERROR; } }
             }
         }
@@ -878,6 +906,8 @@ private:
     int m_cdCls = 0; bool m_cdCg = false, m_cdPending = false; float m_cdConf = 0.f;
     ULONGLONG m_cdApplied = 0, m_cdDrainTick = 0; uint64_t m_cdDrainFrom = 0;   // a re-decide waiting for pushcore's queue
     static constexpr ULONGLONG kRedecideMs = 10000;
+    static constexpr ULONGLONG kRoutePollMs = 1000;   // the route's state read once a second (the filter's Auto tick)
+    bool m_routeDecided = false;                      // whether this instance's last decision counted the route (Warm::route)
     PushCoreSettings m_ps{};
     int m_forceK = 0;
     std::deque<Item> m_pending;

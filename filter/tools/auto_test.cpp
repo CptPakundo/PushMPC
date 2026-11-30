@@ -796,19 +796,101 @@ int main()
         check(RouteMeanMs(odd) == 0.0, L"route cost: a share that is not a number, a cost < 0 or not finite count as not measured");
         RouteCost over; over.repairMs = 3.0; over.repairShare = 2.0;
         check(RouteMeanMs(over) == 3.0, L"route cost: a share is at most 1");
-        // Decide (round 6b): the term is logged with the choice and NOT used for it (the learned costs are not touched either)
-        const Source anime{ 1920, 1080, 23.976, false, 0.5 };
+        // Decide (round 10, the user's "Count the cost"): the term counts in every plan with frame generation, as its own
+        // term (the learned costs are not touched). The source of mpcfix F2 (anime2s: 1080p drawn animation, a streaming
+        // bitrate, upscaled to the 4K 240 Hz screen) on this machine's priors; the route at F2's measured 3.2 ms (window 3,
+        // run 20261130-064126: test, repair x its share, compose x its share)
+        Source anime{ 1920, 1080, 23.976, false, 0.011 }; anime.contentClass = 1; anime.contentConf = 0.96f;
         const Costs base{};
-        const Choice without = Decide({}, anime, d4k, base, {});
-        Source armed = anime; armed.route = f2;
-        const Choice with = Decide({}, armed, d4k, base, {});
-        check(with.multiplier == without.multiplier && with.fgQuality == without.fgQuality && with.srLevel == without.srLevel && with.predictedMs == without.predictedMs
-              && without.routeMs == 0.0 && std::fabs(with.routeMs - RouteMeanMs(f2)) < 1e-9,
-              L"Decide: the armed route's work is logged with the choice (routeMs) and does not change it",
-              std::format(L"{}x {:.1f} ms, route {:.2f} ms", with.multiplier, with.predictedMs, with.routeMs));
-        Source heavy = anime; heavy.route.repairMs = with.budgetMs; heavy.route.repairShare = 1.0;
+        RouteCost f2w3; f2w3.testMs = 0.35; f2w3.repairMs = 4.1; f2w3.repairShare = 0.66; f2w3.composeMs = 1.2; f2w3.composeShare = 0.08;
+        const double f2Ms = RouteMeanMs(f2w3);
+        for (const Display& disp : { d4k, d4kVrr }) {
+            const std::wstring dn = disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed";
+            const Choice without = Decide({}, anime, disp, base, {});
+            Source armed = anime; armed.route = f2w3;
+            const Choice with = Decide({}, armed, disp, base, {});
+            check(without.multiplier == 10 && without.routeMs == 0.0, L"Decide F2 " + dn + L": not armed: 10x (the refresh is the limit)",
+                  std::format(L"{}x {:.1f} of {:.1f} ms [{}]", without.multiplier, without.predictedMs, without.budgetMs, without.stoppedAt));
+            // the plan with the route fits. Decide's order is unchanged: frame generation first; the extras that "never
+            // cost a frame generation step" (deband Auto, line-art protection and the sign hold) give way before it, and
+            // VSR and the cut guard's optical flow take what is left. At the fixed refresh 10x needs its 1 ms spare and
+            // does not fit (a lower multiplier); with VRR 10x fits on these priors once line-art protection gives way
+            // (whether it does on the user's GPU is its learned costs' answer, not a rule here)
+            check(with.predictedMs <= with.budgetMs && std::fabs(with.routeMs - f2Ms) < 1e-9 && with.multiplier >= 2 && with.multiplier <= without.multiplier
+                  && (with.multiplier < without.multiplier ? with.stoppedAt.find(L"held-frame route") != std::wstring::npos
+                                                           : with.predictedMs - with.routeMs < without.predictedMs - 1e-6),
+                  L"Decide F2 " + dn + L": with the armed route's measured work the plan fits (a lower multiplier named where Auto stopped, else less of the rest)",
+                  std::format(L"{}x VSR L{} flow {} holds {} {:.1f} of {:.1f} ms (route {:.2f}; without: {}x L{} flow {} holds {} {:.1f}) [{}]{}", with.multiplier, with.srLevel, with.guardFlow, with.holdFlags,
+                              with.predictedMs, with.budgetMs, with.routeMs, without.multiplier, without.srLevel, without.guardFlow, without.holdFlags, without.predictedMs, with.stoppedAt, with.animModeNote));
+            if (!disp.vrr) check(with.multiplier < without.multiplier && CadenceEven(disp.refreshHz, anime.fps * with.multiplier),
+                                 L"Decide F2 " + dn + L": 10x does not fit with the route: an even cadence among those that fit",
+                                 std::format(L"{}x = {:.1f} fps at {:.2f} Hz", with.multiplier, anime.fps * with.multiplier, disp.refreshHz));
+            // a route that leaves 10x no room even at the lowest VSR level: the largest multiplier that fits with it
+            Source armed2 = anime; armed2.route = f2w3; armed2.route.repairMs = 8.0;
+            const Choice w2 = Decide({}, armed2, disp, base, {});
+            Settings fixedUp; fixedUp.smoother = w2.multiplier + 1;
+            const Choice up1 = Decide(fixedUp, armed2, disp, base, {});
+            check(w2.multiplier >= 2 && w2.multiplier < without.multiplier && w2.predictedMs <= w2.budgetMs && (!disp.vrr || up1.predictedMs > up1.budgetMs),
+                  L"Decide F2 " + dn + L": a route over 10x's room at any VSR level: the highest multiplier that fits with it",
+                  std::format(L"{}x {:.1f} of {:.1f} ms (route {:.2f}); {}x would take {:.1f}", w2.multiplier, w2.predictedMs, w2.budgetMs, w2.routeMs, up1.multiplier, up1.predictedMs));
+            // disarmed (RouteWatch's Term is empty again): the choice before the arm comes back
+            const Choice back = Decide({}, anime, disp, base, {});
+            check(back.multiplier == without.multiplier && back.predictedMs == without.predictedMs, L"Decide F2 " + dn + L": the route disarmed: back to the choice before it");
+            // a faster GPU (the same work at half the time: a prior factor 0.5) keeps 10x with the same route cost
+            Costs fast = base; fast.card = 0.5;
+            const Choice f = Decide({}, armed, disp, fast, {});
+            check(f.multiplier == 10 && f.routeMs > 0, L"Decide F2 " + dn + L": a faster GPU keeps 10x with the route counted",
+                  std::format(L"{}x {:.1f} of {:.1f} ms", f.multiplier, f.predictedMs, f.budgetMs));
+            // a fixed Smoother stays the user's: the route term never moves it
+            Settings five; five.smoother = 5;
+            check(Decide(five, armed, disp, base, {}).multiplier == 5 && Decide(five, anime, disp, base, {}).multiplier == 5, L"Decide F2 " + dn + L": a fixed Smoother stays as set with the route counted");
+        }
+        const Source anime1080{ 1920, 1080, 23.976, false, 0.5 };
+        const Choice noRoute = Decide({}, anime1080, d4k, base, {});
+        Source heavy = anime1080; heavy.route.repairMs = noRoute.budgetMs; heavy.route.repairShare = 1.0;
         const Choice h = Decide({}, heavy, d4k, base, {});
-        check(h.multiplier == without.multiplier && h.routeMs > 0, L"Decide: even a route that would take the whole budget only shows in the log for now", std::format(L"{}x (without {}x)", h.multiplier, without.multiplier));
+        check(h.multiplier < 2, L"Decide: a route that takes the whole budget leaves no room for frame generation", std::format(L"{}x (without {}x): {}", h.multiplier, noRoute.multiplier, h.stoppedAt));
+        Source tiny = anime1080; tiny.route.repairMs = 1e-3; tiny.route.repairShare = 1.0;
+        check(Decide({}, tiny, d4k, base, {}).multiplier == noRoute.multiplier, L"Decide: a route that costs next to nothing changes nothing");
+        // RouteWatch: when the term is counted and when it goes (the hosts' trigger for a prompt re-decide)
+        {
+            using Ev = RouteWatch::Event;
+            RouteCost lo = f2w3; lo.repairShare = 0.30;   // the same route measuring less (a shot with fewer held parts)
+            RouteWatch w;
+            Ev e0 = w.Observe(true, false, {}, 0.0);
+            Ev e1 = w.Observe(true, true, f2w3, 1.0);                 // armed: the shares still hold frames from before
+            Ev e2 = w.Observe(true, true, f2w3, 1.0 + kRouteShareWindowS - 0.01);
+            Ev e3 = w.Observe(true, true, f2w3, 1.0 + kRouteShareWindowS);
+            check(e0 == Ev::None && e1 == Ev::None && e2 == Ev::None && e3 == Ev::Counted && std::fabs(RouteMeanMs(w.Term()) - f2Ms) < 1e-9,
+                  L"route watch: counted once the route has been armed one share window (3 s) and is measured");
+            RouteWatch nm;
+            nm.Observe(true, true, {}, 0.0);
+            check(nm.Observe(true, true, {}, 10.0) == Ev::None && !nm.Counted() && RouteMeanMs(nm.Term()) == 0.0, L"route watch: armed but nothing measured: nothing counted");
+            // no flapping: while armed, wobbling measurements, reads during a reload (invalid) and a warm-up's
+            // "not armed" read (invalid: the host never passes it) change neither the term nor the choice
+            int events = 0; bool steady = true; int k0 = -1;
+            const double t0 = 1.0 + kRouteShareWindowS;
+            for (int i = 1; i <= 60; ++i) {
+                const bool reload = i % 15 >= 12;   // three reads of every fifteen inside a reload
+                const Ev e = w.Observe(!reload, reload ? false : true, i % 2 ? lo : f2w3, t0 + i);
+                events += e != Ev::None;
+                Source s = anime; s.route = w.Term();
+                const int k = Decide({}, s, d4k, base, {}).multiplier;
+                if (k0 < 0) k0 = k; else steady &= k == k0;
+            }
+            check(events == 0 && steady && w.Counted() && std::fabs(RouteMeanMs(w.Term()) - f2Ms) < 1e-9,
+                  L"route watch: no flapping while armed (lower measurements and reload reads change nothing)", std::format(L"{} events, {}x throughout", events, k0));
+            RouteCost hi = f2w3; hi.repairShare = 0.9;
+            check(w.Observe(true, true, hi, t0 + 61) == Ev::None && std::fabs(RouteMeanMs(w.Term()) - RouteMeanMs(hi)) < 1e-9, L"route watch: a higher measurement while armed raises the term (no new event)");
+            check(w.Observe(false, false, {}, t0 + 62) == Ev::None && w.Counted(), L"route watch: an invalid read is never a disarm");
+            const Ev g = w.Observe(true, false, {}, t0 + 63);
+            check(g == Ev::Gone && !w.Counted() && RouteMeanMs(w.Term()) == 0.0 && w.Observe(true, false, {}, t0 + 64) == Ev::None, L"route watch: the gate's disarm: gone, once");
+            // the next arm starts its own share window (a gate that flips arms the route twice: two switches, no more)
+            const Ev a1 = w.Observe(true, true, f2w3, t0 + 65), a2 = w.Observe(true, true, f2w3, t0 + 65 + kRouteShareWindowS);
+            check(a1 == Ev::None && a2 == Ev::Counted, L"route watch: a new arm counts after its own share window");
+            RouteWatch un; un.Observe(true, true, f2w3, 0.0);
+            check(un.Observe(true, false, {}, 1.0) == Ev::None, L"route watch: a disarm before the term was counted needs no re-decide");
+        }
         // AdmissionBad: the rules as AdmissionTick had them
         {
             const AdmWin two[2] = { { 10, 5 }, { 10, 5 } }, one[2] = { { 10, 5 }, { 20, 0 } };

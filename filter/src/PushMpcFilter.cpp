@@ -3079,7 +3079,10 @@ private:
     // Animation Auto from the picture only: ContentDetect's class (fed on the streaming thread from every input sample)
     // and pushcore's held-frame share (the latest, not sticky). The show key only addresses the user's own choice.
     std::atomic<double> m_heldShare = -1.0;
-    pm::RouteCost m_routeNow;              // round 6: the armed route's measured work (Auto thread -> SourceInfo; m_routeLock: SourceInfo runs under m_autoLock too)
+    // round 10: the armed route's measured work as Decide counts it (Auto thread -> SourceInfo; m_routeLock: SourceInfo runs
+    // under m_autoLock too); m_routeDecided = whether the choice Auto last settled on counted it (Auto thread only)
+    pm::RouteWatch m_route;
+    bool m_routeDecided = false;
     std::mutex m_routeLock;
     pushmpc::content::ContentDetector m_content;     // streaming thread only
     pushmpc::content::InterlaceMeter m_comb;         // streaming thread only (combing + 2:3 cadence)
@@ -5036,7 +5039,7 @@ pm::Source CPushMpcFilter::SourceInfo()
     // the page may set this show's choice while it plays (Shows\<key>\Choice)
     if (!m_showKey.empty()) m_showChoice = pm::ReadShow(m_showKey).choice;
     s.showChoice = m_showChoice.load();
-    { std::lock_guard<std::mutex> lk(m_routeLock); s.route = m_routeNow; }
+    { std::lock_guard<std::mutex> lk(m_routeLock); s.route = m_route.Term(); }
     return s;
 }
 // The stream's bitrate, for Auto's low-bitrate rules: the splitter's video type (dwBitRate), else the file's size over its
@@ -5197,7 +5200,7 @@ void CPushMpcFilter::LogChoice(const char* why, const pm::Choice& c)
     Log(std::format("Auto ({}): frame generation {} [stopped at: {}]; sharpen {}; clean up {}; SDR to HDR {}; deband {}; animation {}; output {}x{}; predicted {:.1f} ms{} of {:.1f} ms budget; "
         "HDR to SDR {} (connected: {}); display {} {:.3f} Hz HDR {} VRR {} ({}) {}; GPU {} ({}, prior factor {:.1f})",
         why, Narrow(c.smootherNote), Narrow(c.stoppedAt), Narrow(c.sharperNote), Narrow(c.cleanNote), Narrow(c.hdrNote), Narrow(c.debandNote), Narrow(c.animNote), c.outW, c.outH, c.predictedMs,
-        c.routeMs > 0 ? std::format(" (the armed held-frame route measures {:.1f} ms more: logged, not in the choice)", c.routeMs) : std::string(), c.budgetMs,
+        c.routeMs > 0 ? std::format(" (with the armed held-frame route's measured {:.1f} ms)", c.routeMs) : std::string(), c.budgetMs,
         c.toneMapNote.empty() ? "-" : Narrow(c.toneMapNote), !InputHdr() ? "-" : m_coreToneMap ? "PushMPC" : "the renderer",
         Narrow(m_display.name), m_display.refreshHz, m_display.hdr ? "on" : "off", m_display.vrr ? "on" : "off", Narrow(m_display.vrrHow), m_display.fullscreen ? "fullscreen" : "windowed",
         Narrow(m_gpu.name), Narrow(pm::FamilyName(m_gpu.family)), m_costs.card));
@@ -5721,12 +5724,19 @@ void CPushMpcFilter::AutoLoop()
             const bool animeSrRuns = ok && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) && st.animeSrModel < uint32_t(pm::kAnimeSrModels) && st.animeSrMs > 0;
             m_animeSrModelNow = animeSrRuns ? int(st.animeSrModel) : -1; m_animeSrMsNow = animeSrRuns ? double(st.animeSrMs) : -1.0;
             {
-                // round 6: the armed held-frame route's measured work, for Decide's own term (Source.route). Kept while the
-                // route stays armed and nothing new is measured (a reload starts the windows empty); gone once it disarms.
+                // round 10 ("Count the cost"): the armed held-frame route's measured work, for Decide's own term
+                // (Source.route), through pm::RouteWatch (PushMpcAuto.h): counted one share window after the arm, only
+                // ever higher while it stays armed, gone at the gate's disarm. Only a read of the running full graph
+                // counts: during a reload (its warm-up reports the route not armed) or before the next settings are in,
+                // nothing changes, so the rebuild for a new multiplier is never taken for a disarm (the gate itself
+                // stays across pushcore_reload).
+                const bool valid = ok && st.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST && m_mode == Mode::Active && !m_reloading && !m_settingsPending && !m_faulted;
                 const pm::RouteCost rc = RouteCostOf(st, ok);
-                std::lock_guard<std::mutex> lk(m_routeLock);
-                if (ok && (st.structSize < PUSHCORE_STATS_SIZE_ROUTE_COST || !st.routeArmed)) m_routeNow = {};
-                else if (ok && pm::RouteMeanMs(rc) > 0) m_routeNow = rc;
+                pm::RouteWatch::Event ev;
+                { std::lock_guard<std::mutex> lk(m_routeLock); ev = m_route.Observe(valid, valid && st.routeArmed != 0, rc, QpcMs(Qpc()) / 1000.0); }
+                if (ev == pm::RouteWatch::Event::Counted) Log(std::format("Auto: the held-frame route is armed and measured ({:.1f} ms per source frame: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %): Auto decides again with it",
+                                                                     pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare));
+                else if (ev == pm::RouteWatch::Event::Gone) Log("Auto: the held-frame route disarmed (no held drawings now): Auto decides again without its cost");
             }
             if (ok && (g_coreFeatures & PUSHCORE_FEATURE_FG_METHODS)) {
                 const bool changed = st.fgBackend != m_fgRun;
@@ -5908,14 +5918,35 @@ void CPushMpcFilter::AutoLoop()
                 if (d.hdr) ConfigureMpcVr();
             }
         }
+        // round 10 ("Count the cost"): the route counted (armed and measured) or gone (the gate disarmed) since the choice
+        // Auto last settled on: decided again now, not after the measured-cost path's waits (its 10 s on a graph, 20 s
+        // between cost changes, the 5 % spare for an upgrade: on disarm the plan Auto made before the arm comes back). The
+        // only hysteresis is the gate's own arm / disarm (pm::RouteWatch). A new multiplier needs a rebuild (pushcore's live
+        // path refuses a multiplier change): the drain and the reload as every Auto change.
+        bool routeCounted; { std::lock_guard<std::mutex> lk(m_routeLock); routeCounted = m_route.Counted(); }
+        const bool routeDue = routeCounted != m_routeDecided;
+        const std::string routeWhy = !routeDue ? std::string()
+            : routeCounted ? std::format("held-frame route armed: its measured {:.1f} ms counted", pm::RouteMeanMs(src.route))
+                           : std::string("held-frame route disarmed: its cost no longer counted");
         if (SameGraph(next, cur)) {
+            if (routeDue) { LogChoice((routeWhy + "; the choice stays").c_str(), c); m_routeDecided = routeCounted; }
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c;
             // R-RATE1: the graph this rate holds (steady, full groups): kept for a later return to this rate
             if (!inputs && rateSerial == rateSeen && m_fgLevel == 0) m_rateGraphs[rateKey] = { cur, c, s, d };
             continue;
         }
         const bool up = IsUpgrade(cur, next);
-        if (!inputs) {
+        if (!inputs && routeDue) {
+            // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
+            const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();
+            if (it != m_failedUpgrades.end() && QpcMs(q - it->second) < 300000.0) {
+                Log(std::format("Auto ({}): {} did not hold within the last 5 minutes: kept {}", routeWhy, Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
+                m_routeDecided = routeCounted;
+                continue;
+            }
+            why = routeWhy.c_str();
+            m_lastCostChangeQpc = q;   // the measured-cost path waits its 20 s from this switch
+        } else if (!inputs) {
             // measured costs only
             int64_t graphQpc;
             { std::lock_guard<std::mutex> lk(m_autoLock); graphQpc = m_graphQpc; }
@@ -5932,6 +5963,7 @@ void CPushMpcFilter::AutoLoop()
         LogChoice(why, c);
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
         OsdBrief();
+        m_routeDecided = routeCounted;
         { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; }
         m_settingsPending = true;
         SetEvent(m_hSubmit);
