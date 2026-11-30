@@ -2812,8 +2812,8 @@ struct PushCore {
     }
     uint64_t readCalls = 0, readWaited = 0; double readWaitMs = 0, readWaitMax = 0;   // waiting reads; those that took > 0.5 ms
     // round 12, per graph (the teardown line): the armed queue's frames whose read came later without a CPU wait, and the
-    // armed reads that waited (> 0.5 ms) by why: the release (final), the result ring, a result that was not there
-    uint64_t armedReadsLater = 0, armedWaitFinal = 0, armedWaitRing = 0, armedWaitAbsent = 0, armedLaterSeq = UINT64_MAX;
+    // armed reads that waited (> 0.5 ms) by why (the release, the result ring), and the results that were not there
+    uint64_t armedReadsLater = 0, armedWaitFinal = 0, armedWaitRing = 0, armedAbsent = 0, armedLaterSeq = UINT64_MAX;
     bool testRead(pushmpc::HeldDetector& det, uint64_t seq, uint64_t test11, pushmpc::held::DiffStats& out, bool wait, pushmpc::held::CellGrid* grid = nullptr) {
         if (!wait) return det.read(imm.Get(), seq, out, false, grid);
         const auto t0 = Clock::now();
@@ -3147,17 +3147,18 @@ struct PushCore {
             } else if (p.compared) {
                 // round 12: no CPU wait while the GPU has not answered, unless it has to (HeldFrames.h ArmedReadMustWait):
                 // the frame stays at the head and the next poll or submit reads it. A result that is not there at all
-                // (never recorded, overwritten) is answered at once, as before (a wait would not bring it)
+                // (never recorded, overwritten) is answered at once as "not comparable", with no read and no wait (a wait
+                // would not bring it; the read that waited answered the same)
                 const bool ring = !final && ArmedReadMustWait(false, pendingIn.size(), pushmpc::HeldDetector::kResults);
-                const bool absent = !p.tread.have1 && !held.pending(p.seq);
-                const bool wait = final || ring || absent;
+                const bool wait = final || ring;
                 CellGrid grid;
                 const bool wantGrid = (spanVfgOk || holdOn) && retimingOn();
                 if (p.tread.have1) d = p.tread.d1;   // read while the route was not armed (it armed since): kept, no grid (as a discontinuity)
+                else if (!held.pending(p.seq)) { d = {}; ++armedAbsent; }
                 else {
                     const uint64_t waitedBefore = readWaited;
                     if (!testRead(held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) { if (!wait) { if (armedLaterSeq != p.seq) { armedLaterSeq = p.seq; ++armedReadsLater; } break; } d = {}; }
-                    if (readWaited != waitedBefore) ++(final ? armedWaitFinal : absent ? armedWaitAbsent : armedWaitRing);
+                    if (readWaited != waitedBefore) ++(final ? armedWaitFinal : armedWaitRing);
                 }
                 // where the source repair runs, a partly changed frame stays with the graph (its held parts are repaired);
                 // where it does not, small changes (a mouth, a blink) count as held, so the body's drawing waits as a whole
@@ -4463,10 +4464,10 @@ struct PushCore {
         routeLogClose();
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
         stage.clear(); stageLogNext = {};
-        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedWaitAbsent || deadlineFlushes != deadlineGraphBase)   // round 12: this graph's armed reads
-            veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring, {} for a result not there; presentation deadline reached {} time(s)",
-                armedReadsLater, armedWaitFinal, armedWaitRing, armedWaitAbsent, deadlineFlushes - deadlineGraphBase));
-        armedReadsLater = armedWaitFinal = armedWaitRing = armedWaitAbsent = 0; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
+        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || deadlineFlushes != deadlineGraphBase)   // round 12: this graph's armed reads
+            veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); presentation deadline reached {} time(s)",
+                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, deadlineFlushes - deadlineGraphBase));
+        armedReadsLater = armedWaitFinal = armedWaitRing = armedAbsent = 0; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
         if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
             veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,
                 readFenceCached == 0 ? "TEST ONLY switch PUSHMPC_READ_FENCE 0: inside Map, under the D3D11 device's lock" : "a CPU wait on the fence, outside the D3D11 device's lock"));
