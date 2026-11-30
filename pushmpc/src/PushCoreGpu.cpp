@@ -5057,7 +5057,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
         namespace sc = pushmpc::stagecost;
         auto& S = core->stage;
         const auto now = sc::Clock::now();
-        auto q = [&](int s, double& p50, double& p95) { const auto x = S.w[size_t(s)].values(now); p50 = sc::Quantile(x, 0.5); p95 = sc::Quantile(x, 0.95); };
+        auto q = [&](int k, double& p50, double& p95) { const auto x = S.w[size_t(k)].values(now); p50 = sc::Quantile(x, 0.5); p95 = sc::Quantile(x, 0.95); };
         auto& t = core->st;
         q(sc::Color, t.colorMsP50, t.colorMsP95); q(sc::Sr, t.srMsP50, t.srMsP95); q(sc::Flow, t.flowMsP50, t.flowMsP95);
         q(sc::FgBatch, t.fgBatchMsP50, t.fgBatchMsP95); q(sc::Fg1, t.fg1MsP50, t.fg1MsP95); q(sc::VideoHdr, t.videoHdrMsP50, t.videoHdrMsP95);
