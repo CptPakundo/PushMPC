@@ -844,6 +844,11 @@ struct PushCore {
     // where it starts) or ends the quick role when no full graph comes (armLogPending: an arm then is logged at the next frame)
     bool quickGraph = false;
     bool carryPending = false, armLogPending = false;
+    // round 12b: what a full graph's open sees of this instance's gate before the handover (the live quick graphs,
+    // gQuickLive below; HeldFrames.h QuickGateArmedFor): the host's device and whether the gate is armed now
+    const void* hostDevice = nullptr;
+    std::atomic<bool> gateArmedNow{false};
+    void gateMirror() { gateArmedNow.store(routeGate.Armed(), std::memory_order_relaxed); }
     struct DetPending { uint64_t seq = 0; bool compared = false; int64_t pts = 0; uint64_t test11 = 0; };
     std::deque<DetPending> detPending;     // disarmed: tested frames whose result is not read yet (source order)
     bool routeWaitLogged = false;
@@ -980,6 +985,37 @@ struct PushCore {
             spanLowLoadMs = msSince(t);
             spanLowState.store(ok ? 2 : 3, std::memory_order_release);
         });
+    }
+    // Round 12b (HeldFrames.h LowSpanPolicy::WantEager, EagerLowWanted): the Low stream made in the full graph's open,
+    // right after its main span stream and before its first frame, when the quick-start graph's gate (the evidence the
+    // handover carries) found held drawings: then this graph arms from its first frame, and the lazy make above landed
+    // 0.65-1.0 s after that arm, inside drops while the host's output queue was down to 1 (first arms, windows 4-10). The
+    // open runs while the quick graph still plays. Made here on the open's thread (the lazy make's worker is for the
+    // submit thread, which must never wait); the lazy make stays for every other case, and the idle release applies.
+    uint64_t lowEager = 0;
+    void lowSpanEager(bool quickGateArmed) {
+        using namespace pushmpc::held;
+        if (!spanVfgOk || spanIsFlow || spanMid) return;   // as the lazy make: a VFG span stream only
+        const bool exists = spanLowState.load(std::memory_order_acquire) != 0 || spanLowInit.joinable();
+        const bool want = EagerLowWanted(haveSettings, haveSettings ? settings.heldFrames : 0u, quickGateArmed, quickGraph, spanQuality > 0, exists, kLowMinFreeBytes);
+        if (!want) return;   // live action, no quick graph's evidence, Low already, or the main stream at Low itself
+        const uint64_t freeB = freeVideoMemory();
+        if (!EagerLowWanted(haveSettings, settings.heldFrames, quickGateArmed, quickGraph, spanQuality > 0, exists, freeB)) {
+            veyra::log::info("pushcore", std::format("source repair: no VFG Low span stream with the open ({} MB of video memory free, needs {} MB): it is made later if the budget drops spans",
+                freeB >> 20, kLowMinFreeBytes >> 20));
+            return;
+        }
+        const auto t = Clock::now();
+        if (!spanLow.initialize(ctx, runtimeDir, spanW, spanH, spanFmt, veyra::pipeline::FrameBatch::Capacity, 0u, false, false)) {
+            spanLow.shutdown();
+            veyra::log::info("pushcore", "source repair: the VFG Low span stream did not start with the open (it is tried again if the budget drops spans)");
+            return;
+        }
+        spanLowLoadMs = msSince(t);
+        spanLowState.store(2, std::memory_order_release);
+        ++lowMade; ++lowEager; lowPolicy.Created();
+        veyra::log::info("pushcore", std::format("source repair: VFG Low span stream made in {:.0f} ms (with the full graph's open: the quick graph's gate found held drawings, so this graph arms from its first frame)",
+            spanLowLoadMs.load()));
     }
     pushmpc::RegionRepair repairPass;
     std::map<uint64_t, pushmpc::held::CellGrid> gridOf;
@@ -2861,7 +2897,7 @@ struct PushCore {
     // round 8, pushcore_routeHandover: this (the full graph) takes the quick graph's gate before its first frame
     bool carriedArmed = false;
     void routeCarryFrom(const PushCore& q) {
-        routeGate.CarryFrom(q.routeGate);
+        routeGate.CarryFrom(q.routeGate); gateMirror();
         carryPending = true;
         carriedArmed = routeGate.Armed();
         if (routeArmed()) routeStartArmed();
@@ -2873,6 +2909,7 @@ struct PushCore {
     bool routeAdopt(const uint8_t* p, size_t n) {
         if (!routeGate.Adopt(p, n)) { veyra::log::info("pushcore", "held-frame route: the gate state handed in was not understood (version, window or size): this graph measures afresh"); return false; }
         adoptPending = true;
+        gateMirror();
         carriedArmed = routeGate.Armed();
         if (routeArmed()) routeStartArmed();
         veyra::log::info("pushcore", std::format("held-frame route: the gate of the graph before (closed, the same file) handed in: held drawings in {:.1f} % of the last {} frames, {}",
@@ -2882,7 +2919,7 @@ struct PushCore {
     // round 8b, pushcore_routeReset: a new file on this (warm, flushed) instance: its route measurements start from zero
     void routeResetForNewFile() {
         const bool was = routeGate.Armed();
-        routeGate.Reset(); evidence.Reset(); heldRatio.Reset();
+        routeGate.Reset(); evidence.Reset(); heldRatio.Reset(); gateMirror();
         carryPending = armLogPending = adoptPending = false; carriedArmed = false;
         veyra::log::info("pushcore", std::format("held-frame route: a new file: the gate starts from zero (it was {}; a seek keeps it)", was ? "armed" : "not armed"));
     }
@@ -2898,6 +2935,7 @@ struct PushCore {
     // one frame's strict whole-frame result to the route's gate (both paths, source order); logs and starts / ends the route
     void routeFeed(bool compared, bool isHeld, uint64_t seq, int64_t pts) {
         const bool changed = routeGate.Push(compared, isHeld);
+        gateMirror();
         if (carryPending) {
             // the full graph's first frame (the handover frame): where it starts, and the arm the handover made
             carryPending = false;
@@ -4477,9 +4515,9 @@ struct PushCore {
         setPhase("teardown: span streams (VFG Low / flow / midpoint)");
         if (spanLowInit.joinable()) spanLowInit.join();
         if (lowMade || lowPolicy.Dropped())
-            veyra::log::info("pushcore", std::format("source repair: VFG Low span stream made {} time(s), released {} time(s) while playing; {} parts repaired on it, {} spans still dropped over the budget",
-                lowMade, lowReleased, lowParts, lowPolicy.Dropped()));
-        spanLow.shutdown(); spanLowState = 0; lowMade = lowReleased = lowParts = 0; lowPolicy = {};
+            veyra::log::info("pushcore", std::format("source repair: VFG Low span stream made {} time(s) ({} with the open), released {} time(s) while playing; {} parts repaired on it, {} spans still dropped over the budget",
+                lowMade, lowEager, lowReleased, lowParts, lowPolicy.Dropped()));
+        spanLow.shutdown(); spanLowState = 0; lowMade = lowReleased = lowParts = lowEager = 0; lowPolicy = {};
         spanVfg.shutdown(); spanFlow.shutdown(); shutdownMid(); spanVfgOk = false; spanIsFlow = false; rgbSlots.clear(); for (auto& rs : repSlots) rs = {}; repairOut.Reset(); repairPass.forgetViews();
         opened.clear(); outSlots.clear();
         setPhase("teardown: Intel VPL / VSR");
@@ -4872,6 +4910,20 @@ int pushcore_prewarm2(const PushCoreConfig* config, const PushCoreSettings* sett
 
 static std::atomic<int> gOpenInstances{0};   // host process GPU priority goes back to Normal with the last one
 
+// Round 12b: the live quick-start graphs (opened with PUSHCORE_FLAG_QUICK_GRAPH, until their handover or close), so a full
+// graph's open can see the gate the handover will carry (PushCore::lowSpanEager; HeldFrames.h QuickGateArmedFor)
+static std::mutex gQuickLock;
+static std::vector<PushCore*> gQuickLive;
+static void quickRegister(PushCore* c) { std::lock_guard<std::mutex> lk(gQuickLock); gQuickLive.push_back(c); }
+static void quickUnregister(PushCore* c) { std::lock_guard<std::mutex> lk(gQuickLock); gQuickLive.erase(std::remove(gQuickLive.begin(), gQuickLive.end(), c), gQuickLive.end()); }
+static bool quickGateArmedFor(const PushCore& full) {
+    std::lock_guard<std::mutex> lk(gQuickLock);
+    std::vector<pushmpc::held::QuickGateSeen> live;
+    for (const PushCore* q : gQuickLive)
+        live.push_back({ q->hostDevice, q->stream.width, q->stream.height, q->stream.format, q->gateArmedNow.load(std::memory_order_relaxed) });
+    return pushmpc::held::QuickGateArmedFor(live, full.hostDevice, full.stream.width, full.stream.height, full.stream.format);
+}
+
 uint32_t pushcore_abiVersion(void) { return PUSHCORE_ABI_VERSION; }
 #ifdef PUSHMPC_HUD_LOCK_GATE
 constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's gate and count (EnhanceGraph::setHudLockCompose)
@@ -4913,6 +4965,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         core->cfgSr = config->sr; core->cfgFg = config->fg; core->cfgMultiplier = config->multiplier; core->cfgVfgQuality = config->vfgQuality;
         core->flags = config->flags;
         core->quickGraph = (config->flags & PUSHCORE_FLAG_QUICK_GRAPH) != 0;   // round 8: the route waits for the full graph
+        core->hostDevice = device;   // round 12b: matches a full graph to the live quick graph whose gate it will take
         if (config->settings) {
             if (!copySettings(config->settings, core->settings)) { report("settings version mismatch"); delete core; return nullptr; }
             core->haveSettings = true;
@@ -4940,6 +4993,12 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
             delete core;
             return nullptr;
         }
+        // round 12b: the VFG Low span stream with this full graph's open when the live quick graph's gate (what the
+        // handover will carry) found held drawings (PushCore::lowSpanEager; never for live action, never on a quick graph)
+        if (!core->quickGraph && core->spanVfgOk) {
+            const bool quickArmed = quickGateArmedFor(*core);
+            if (quickArmed) { core->setPhase("open: VFG Low span stream (the quick graph's gate found held drawings)"); core->lowSpanEager(true); core->setPhase("open: warm-up"); }
+        }
         if (!(core->flags & PUSHCORE_FLAG_NO_WARMUP)) core->warmUp();
         core->setPhase("idle");
         prewarm::done();
@@ -4948,6 +5007,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         ++gOpenInstances;
         core->description += std::format("; GPU priority class {}", veyra::gfx::gpuPriorityStatus().actual);
         if (core->qvsr.active()) core->description += std::format("; quick start: driver RTX VSR (D3D11) from {}x{}", core->qvsrSrcW, core->qvsrSrcH);
+        if (core->quickGraph) quickRegister(core);   // round 12b: a full graph's open may look at its gate (until the handover or close)
         return core;
     } catch (const std::exception& e) {
         report(std::string("exception: ") + e.what());
@@ -4983,6 +5043,7 @@ int pushcore_drain(PushCore* core, uint32_t on) { PUSHCORE_GUARD(core, core->dra
 // round 8 (PUSHCORE_FEATURE_QUICK_GRAPH): the full graph takes the quick graph's route gate, or the quick graph stays
 int pushcore_routeHandover(PushCore* quick, PushCore* full) {
     if (!quick || quick == full) return PUSHCORE_ERROR;
+    try { quickUnregister(quick); } catch (...) {}   // round 12b: its gate is handed over (or it is the graph from here): no longer a quick graph to look at
     try {
         if (full) full->routeCarryFrom(*quick);
         else quick->quickStays();
@@ -5111,6 +5172,7 @@ int pushcore_takeGpuTimings(PushCore* core, PushCoreGpuTiming* samples, uint32_t
 const char* pushcore_lastError(PushCore* core) { return core ? core->error.c_str() : "no instance"; }
 void pushcore_close(PushCore* core) {
     if (!core) return;
+    try { quickUnregister(core); } catch (...) {}   // round 12b: no full graph's open looks at it any more
     try { core->close(); } catch (...) {}
     delete core;
     if (--gOpenInstances == 0) {

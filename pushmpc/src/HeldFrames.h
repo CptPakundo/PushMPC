@@ -1246,6 +1246,17 @@ public:
     {
         return mainAboveLow && !exists && !failed && m_dropSum >= kLowWantDrops && freeBytes >= kLowMinFreeBytes;
     }
+    // Round 12b: make it with the full graph instead (pushcore_open, right after the main span stream, before the first
+    // frame), when that graph arms from its first frame (willArm: RouteArmed with the quick-start graph's gate as the
+    // handover will carry it; EagerLowWanted below). In the first armed animated clip of a session the lazy make
+    // (+0.65-1.0 s after the arm, 180-311 ms) fell inside a cluster of drops while the filter's output queue was down to
+    // 1 (windows 4-10); the open runs while the quick graph still plays with a full queue. A graph that will not arm
+    // (live action: the gate is not armed) gets none (no idle work); otherwise the lazy make's own conditions (the main
+    // stream above Low, enough free memory, not made yet).
+    static bool WantEager(bool mainAboveLow, bool willArm, bool exists, uint64_t freeBytes)
+    {
+        return mainAboveLow && willArm && !exists && freeBytes >= kLowMinFreeBytes;
+    }
     void Created() { m_idle = 0; }
     // release it now? (made, and no Low span for kLowIdleFrames frames: the budget has room again, or the graph alone
     // leaves no room even for Low)
@@ -1382,6 +1393,27 @@ private:
 inline bool RouteArmed(bool haveSettings, uint32_t heldFrames, bool gateArmed, bool quickGraph)
 {
     return haveSettings && !quickGraph && (heldFrames >= 2 || gateArmed);
+}
+
+// Round 12b: the gate a full graph's open can see before its handover. pushcore keeps the live quick-start graphs
+// (opened with PUSHCORE_FLAG_QUICK_GRAPH, until their handover or close) with their device, stream and whether their gate
+// is armed now; the full graph opened on the same device for the same stream will take that gate at the handover
+// (pushcore_routeHandover). Exactly one such quick graph: its gate; none, or several that cannot be told apart: not armed.
+struct QuickGateSeen { const void* device = nullptr; uint32_t width = 0, height = 0, format = 0; bool armed = false; };
+inline bool QuickGateArmedFor(const std::vector<QuickGateSeen>& live, const void* device, uint32_t width, uint32_t height, uint32_t format)
+{
+    int n = 0; bool armed = false;
+    for (const auto& q : live)
+        if (q.device == device && q.width == width && q.height == height && q.format == format) { ++n; armed = q.armed; }
+    return n == 1 && armed;
+}
+// ... and whether that full graph makes the Low span stream with its open (LowSpanPolicy::WantEager): the route runs on
+// it (heldFrames != 0), the quick graph's gate found held drawings (the content, also with Animation On: a forced route
+// over live action gets no eager stream), so the graph arms from its first frame (RouteArmed), and it is not a quick graph
+inline bool EagerLowWanted(bool haveSettings, uint32_t heldFrames, bool quickGateArmed, bool quickGraph, bool mainAboveLow, bool exists, uint64_t freeBytes)
+{
+    const bool willArm = heldFrames != 0 && quickGateArmed && RouteArmed(haveSettings, heldFrames, quickGateArmed, quickGraph);
+    return !quickGraph && LowSpanPolicy::WantEager(mainAboveLow, willArm, exists, freeBytes);
 }
 
 // ---- the planner hand-off: may source frame seq go to the graph? ----

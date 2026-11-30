@@ -1010,6 +1010,23 @@ static void TestLowSpan()
     for (uint32_t i = 0; i + 2 < kLowIdleFrames; ++i) p.Frame();
     Check(!early && released && !p.WantRelease(true) && !p.WantRelease(false),
           "P10: released after " + std::to_string(kLowIdleFrames) + " frames without a Low span, kept while used");
+    // round 12b: made with the full graph's open when the quick graph's gate found held drawings (it then arms from its
+    // first frame); never for live action, never on a quick graph, otherwise the lazy make's own conditions
+    const int dev = 0, other = 0;
+    const std::vector<QuickGateSeen> one{ { &dev, 1920, 1080, 0, true } };
+    const std::vector<QuickGateSeen> live{ { &dev, 1920, 1080, 0, false } };
+    const std::vector<QuickGateSeen> two{ { &dev, 1920, 1080, 0, true }, { &dev, 1920, 1080, 0, true } };
+    const std::vector<QuickGateSeen> elsewhere{ { &other, 1920, 1080, 0, true }, { &dev, 1280, 720, 0, true }, { &dev, 1920, 1080, 1, true } };
+    Check(QuickGateArmedFor(one, &dev, 1920, 1080, 0) && !QuickGateArmedFor(live, &dev, 1920, 1080, 0) && !QuickGateArmedFor({}, &dev, 1920, 1080, 0)
+          && !QuickGateArmedFor(two, &dev, 1920, 1080, 0) && !QuickGateArmedFor(elsewhere, &dev, 1920, 1080, 0),
+          "P10 round 12b: the full graph sees the gate of the one live quick graph on its device and stream (none or several: not armed)");
+    Check(EagerLowWanted(true, 1, true, false, true, false, 2 * gb) && EagerLowWanted(true, 2, true, false, true, false, 2 * gb),
+          "P10 round 12b: the quick graph's gate found held drawings: the Low stream is made with the full graph's open (Auto and On)");
+    Check(!EagerLowWanted(true, 1, false, false, true, false, 8 * gb) && !EagerLowWanted(true, 2, false, false, true, false, 8 * gb),
+          "P10 round 12b: no held drawings found (live action; Animation On over live action too): no Low stream with the open");
+    Check(!EagerLowWanted(true, 1, true, true, true, false, 8 * gb) && !EagerLowWanted(true, 0, true, false, true, false, 8 * gb) && !EagerLowWanted(false, 1, true, false, true, false, 8 * gb)
+          && !EagerLowWanted(true, 1, true, false, false, false, 8 * gb) && !EagerLowWanted(true, 1, true, false, true, true, 8 * gb) && !EagerLowWanted(true, 1, true, false, true, false, gb - 1),
+          "P10 round 12b: never on the quick graph, with Animation Off or no settings, a main stream at Low, a Low stream already, or < 1 GB free");
 }
 
 // The held-frame route's arming (HeldFrames.h RouteGate, Animation Auto): live action, stills and pauses stay disarmed,
