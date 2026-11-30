@@ -7,6 +7,7 @@
 #include "pushmpc/content_detect.h"   // CombMeter: the interlace meter of every route (comb_*, pmeng minor 2), sidecars too
 #include "pushmpc/cadence_detect.h"   // CadenceMeter: telecine (comb_cadence, pmeng minor 3)
 #include "platform.h"                 // ReadSetting, ParseSmoother (the Smoother setting for deinterlaced input)
+#include "player_file.h"              // the player's file number (the mpv scripts' side file)
 #ifndef PME_SIDECAR
 #include "content_tap.h"
 #endif
@@ -310,6 +311,11 @@ void* OpenFull(const pmeng_device* dev, const pmeng_stream* st, const char* opti
     if (!dev || !st || !out || st->width == 0 || st->height == 0) return fail("bad arguments");
     try {
         pme::Options o = pme::ParseOptions(options);
+        // the player's file number (player_file.h): a file= option wins, else the side file PushMPC's mpv scripts write
+        // before each file's filters start; a new number starts the held-frame route's gate from zero (d3d11_backend.cpp)
+        if (pme::Opt(o, "file").empty()) {
+            if (const long long n = pmvs::PlayerFileNumber(); n >= 0) { o["file"] = std::to_string(n); pme::Log("player file " + o["file"] + " (the scripts' side file)"); }
+        } else pme::Log("player file " + pme::Opt(o, "file") + " (the file option)");
         // deinterlaced in front (the scripts' deinterlaced=1, interlaced input at double rate): a fixed Smoother is the
         // output rate over the source it was set for, so it is halved on the fields (x4 of 30i = x2 of 60p, at least x2)
         if (pme::Opt(o, "deinterlaced") == "1") {

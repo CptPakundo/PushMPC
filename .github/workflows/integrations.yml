@@ -892,13 +892,27 @@ jobs:
             if [ "${re:-0}" -ge 1 ] && [ "${a16:-0}" -ge 1 ]; then line="$line ok"; else line="$line FAIL"; fail "$line"; dump forced-$mode $L $V; fi
             echo "$line" | tee -a $sum
           done
-          # two files in one mpv (a playlist): the second opens with its own colour
+          # two files in one mpv (a playlist): the second opens with its own colour; and its own file number
+          # (vsplugin/src/player_file.h: pushmpc.lua writes it in mpv's on_preloaded hook, every pushmpc.Enhance instance
+          # reads it): every instance of the first file one number, of the second a higher one. Playback also seeks inside
+          # each file (mpvnative/tests/files.lua; mpv reloads the script): the seek's instance must read its file's number
+          # again (each number at least twice)
           for mode in encode play; do
             [ -f /tmp/colour-hdr10.mkv ] && [ -f /tmp/colour-sdr8.mkv ] || break
-            play twofile-$mode $mode "" /tmp/colour-hdr10.mkv /tmp/colour-sdr8.mkv
+            xo=; [ $mode = play ] && xo=--script=mpvnative/tests/files.lua
+            play twofile-$mode $mode "$xo" /tmp/colour-hdr10.mkv /tmp/colour-sdr8.mkv
             seq=$(cat $V/*.log 2>/dev/null | grep -o 'colour arguments: matrix [0-9-]* transfer [0-9-]*' | grep -o '[0-9-]*$' | tr '\n' ' ')
-            line="two files (hdr10 then sdr8), $mode: transfers in order: ${seq:-none}"
-            case " $seq " in *" 16 1 "*) line="$line ok";; *) line="$line FAIL"; fail "$line"; dump twofile-$mode $L $V;; esac
+            fseq=$(cat $V/*.log 2>/dev/null | grep -o 'player file [0-9]*' | grep -o '[0-9]*$' | tr '\n' ' ')
+            least=1; [ $mode = play ] && least=2
+            fok=$(echo "$fseq" | awk -v m=$least '{ d = 0; ok = 1; for (i = 1; i <= NF; i++) { if (i == 1 || $i != p) { if (i > 1 && $i + 0 < p + 0) ok = 0; d++; c[d] = 0 } c[d]++; p = $i }
+                                                    if (d != 2 || c[1] < m || c[2] < m) ok = 0; print (ok ? "ok" : "bad") }')
+            seeks=$(grep -c 'pushmpc-ci files: seek in' $L 2>/dev/null)
+            line="two files (hdr10 then sdr8), $mode: transfers in order: ${seq:-none}; file numbers in order: ${fseq:-none} (each at least $least time(s), the second higher)"
+            [ $mode = play ] && line="$line; seeks ${seeks:-0} (want 2)"
+            good=1; case " $seq " in *" 16 1 "*) ;; *) good=0;; esac
+            [ "$fok" = ok ] || good=0
+            [ $mode = play ] && [ "${seeks:-0}" != 2 ] && good=0
+            if [ $good = 1 ]; then line="$line ok"; else line="$line FAIL"; fail "$line"; dump twofile-$mode $L $V; fi
             echo "$line" | tee -a $sum
           done
           # the output's colour as mpv takes it ("[vf] [out]"): mpv reads it only from _MP_IMAGE, which a colour-changing

@@ -207,6 +207,24 @@ if [ -x "$MPV" ] || [ -f "$MPV" ]; then
             *) [ -z "$fix" ] && [ "$last" = "progressive (measured)" ] && result lua-progressive-untouched PASS || result lua-progressive-untouched FAIL ;;
         esac
     done
+    # 5e. the player's file number (vsplugin/src/player_file.h): a playlist of two files (the same clip twice: still two
+    #     files) with a seek inside each (files.lua; mpv re-creates the filter on the seek). pushmpc-native.lua counts the
+    #     files in mpv's on_preloaded hook and writes the number before the file's filters start; the engine reads it at
+    #     every open. Every open of the first file must read one number, every open of the second a higher one (each at
+    #     least twice: its start and the seek; a number written late would show the first file's number at the second's
+    #     start), and the filter is set once in the whole run (the number never goes into its options: a re-add at the
+    #     switch would drop mpv's read-ahead)
+    elog="$T/files-engine.log"; [ "$OS" = msys2 ] && elog=$(cygpath -m "$elog")
+    rm -f "$T/files-engine.log"
+    PUSHMPC_ENGINE_LOG="$elog" tmo 120 "$MPV" --no-config --vo=null --ao=null --untimed --msg-level=all=v --script="$HERE/../mpv/pushmpc-native.lua" \
+        --script="$HERE/files.lua" --script-opts=pushmpc-opts=smoother=2 "$T/clip.mkv" "$T/clip.mkv" > "$T/mpv-files.log" 2>&1
+    seq=$(grep -o "player file [0-9]*" "$T/files-engine.log" 2>/dev/null | grep -o "[0-9]*$" | tr '\n' ' ')
+    adds=$(grep -c "set @pushmpc:pushmpc" "$T/mpv-files.log"); seeks=$(grep -c "pushmpc-ci files: seek in" "$T/mpv-files.log")
+    runs=$(echo "$seq" | awk '{ d = 0; ok = 1; for (i = 1; i <= NF; i++) { if (i == 1 || $i != p) { if (i > 1 && $i + 0 < p + 0) ok = 0; d++; c[d] = 0 } c[d]++; p = $i }
+                                 if (d != 2 || c[1] < 2 || c[2] < 2) ok = 0; print (ok ? "ok" : "bad") }')
+    echo "file number check (mpv + pushmpc-native.lua, two files, a seek in each): the engine's opens read ${seq:-nothing} (want one number at least twice, then a higher one at least twice); filter set $adds time(s) (want 1); seeks $seeks (want 2)"
+    if [ "$runs" = ok ] && [ "$adds" = 1 ] && [ "$seeks" = 2 ]; then result lua-file-number-two-files PASS
+    else grep -E "pushmpc-ci files|set @pushmpc|Playing:|pushmpc-native" "$T/mpv-files.log" | head -12; result lua-file-number-two-files FAIL; fi
 fi
 
 # 6. mpv encode mode: the filter's output rate and pts reach mpv's output

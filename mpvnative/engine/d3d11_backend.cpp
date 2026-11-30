@@ -107,7 +107,7 @@ struct Warm {
     PushCoreRouteHandoverFn routeHandover = nullptr;
     // round 8b (PUSHCORE_FEATURE_ROUTE_STATE): the gate across a reopen for the same file (the content re-decide reopens
     // the quick graph: the old one is closed before the new one opens) and a new file's reset. file = the player's file
-    // number of the last Acquire (extra file=N; no shipped script sends it yet; "" = not given: as before)
+    // number of the last Acquire (the file option: the mpv scripts' side file, player_file.h; "" = not given: as before)
     PushCoreRouteStateFn routeState = nullptr;
     PushCoreRouteAdoptFn routeAdopt = nullptr;
     PushCoreRouteResetFn routeReset = nullptr;
@@ -644,7 +644,7 @@ private:
         const ULONGLONG t0 = GetTickCount64();
         const char* how = "open (cold)";
         Lock();
-        // round 8b: the player's file number (extra file=N; mpv re-creates this filter on every seek with the same one): a
+        // round 8b: the player's file number (the file option; mpv re-creates this filter on every seek with the same one): a
         // new number = a new file, and a reused core's route gate starts from zero (every decision from THIS video); the
         // same file with a core closed and opened again (the content re-decide's quick graph reopen, a failed reload)
         // hands the gate on through the host (pushcore_routeState before the close, pushcore_routeAdopt after the open:
@@ -886,7 +886,7 @@ private:
     bool m_owns = false;
     bool m_assumedCaps = false;      // pushcore_capabilities did not answer: Auto judged the adapter (R-MN1)
     std::wstring m_runtimeRoot;
-    std::string m_file;   // round 8b: extra file=N (no shipped script sends it yet); "" = not given: as before
+    std::string m_file;   // round 8b: the file option (pmeng_module.cpp: file=, else the scripts' side file); "" = not given: as before
     ComPtr<ID3D11Device> m_dev;
     ComPtr<ID3D11DeviceContext> m_ctx;
     ComPtr<ID3D11DeviceContext4> m_ctx4;

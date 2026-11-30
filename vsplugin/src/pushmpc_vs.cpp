@@ -46,6 +46,7 @@ static_assert(pmvs::kPortableMaxK == int(PUSHCORE_MAX_MULTIPLIER), "the portable
 #include "vs_interlace.h"   // interlaced input: measured in the picture, the clip passes through
 #include "mp_params.h"   // mpv's frame-0 colour from the init dummy's _MP_IMAGE (pushmpc.MpvColour)
 #include "mp_out.h"      // the output's colour in _MP_IMAGE (F1: mpv reads nothing else)
+#include "player_file.h" // the player's file number (the mpv scripts' side file)
 #include <cstdio>
 #include <cstdlib>
 #ifndef _WIN32
@@ -53,6 +54,20 @@ static_assert(pmvs::kPortableMaxK == int(PUSHCORE_MAX_MULTIPLIER), "the portable
 #endif
 
 using namespace pmvs;
+
+// Round 8b: the player's file number. The file argument (data: an older pushmpc.vpy that passes a user-data value on
+// reaches it as a string; a number, anything else = not given), else the side file PushMPC's mpv scripts write before
+// each file's filters start (player_file.h; pushmpc.vpy passes nothing). -1: not given (as before). from: where it came from.
+static int64_t FileArg(const VSMap* in, const VSAPI* a, const char** from = nullptr)
+{
+    int e = 0;
+    const char* fv = a->mapGetData(in, "file", 0, &e);
+    char* end = nullptr;
+    const long long n = !e && fv && *fv ? std::strtoll(fv, &end, 10) : -1;
+    if (!e && fv && *fv && end && *end == '\0' && n >= 0) { if (from) *from = "the file argument"; return int64_t(n); }
+    if (from) *from = "the scripts' side file";
+    return int64_t(PlayerFileNumber());
+}
 
 namespace pmvs { void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why); }
 #ifdef PUSHMPC_APPLE
@@ -87,7 +102,7 @@ struct Enhance {
     VSVideoInfo inVi{};
     int k = 1;
     uint64_t token = 0;
-    int64_t file = -1;         // round 8b: the player's file number (Enhance file=; no shipped script sends it yet; -1 = not given: as before)
+    int64_t file = -1;         // round 8b: the player's file number (FileArg: Enhance file=, else player_file.h's side file; -1 = not given: as before)
     OutFmt fmt = OutFmt::Rgb24;
     bool tenBitOut = false;
     int outMatrix = 0, outTransfer = 13, outPrimaries = 1, outRange = 0;   // VapourSynth codes (range 0 = full)
@@ -443,13 +458,7 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     d->content.Init(cdKey, *vi, cdMemo.cls, cdMemo.cg);
     d->settings = s;
     d->waitMs = uint32_t(std::clamp<int64_t>(ArgInt(in, a, "wait_ms", 10000), 100, 120000));
-    {   // round 8b: the player's file number as text (text: user-data values reach it as strings)
-        int e = 0;
-        const char* fv = a->mapGetData(in, "file", 0, &e);
-        char* end = nullptr;
-        const long long n = !e && fv && *fv ? std::strtoll(fv, &end, 10) : -1;
-        d->file = (!e && fv && *fv && end && *end == '\0' && n >= 0) ? int64_t(n) : -1;
-    }
+    d->file = FileArg(in, a);   // round 8b: the player's file number (the argument, else the mpv scripts' side file)
     CoreHost& h = CoreHost::Get();
     std::string err;
     std::lock_guard<std::mutex> lk(h.Lock());
@@ -639,6 +648,10 @@ void VS_CC EnhanceCreate(const VSMap* in, VSMap* out, void*, VSCore* core, const
     {   // the colour arguments: pushmpc.lua's user-data (mpv's video-params) or pushmpc.MpvColour (frame 0's params)
         auto arg = [&](const char* k) { int e = 0; const int64_t v = a->mapGetInt(in, k, 0, &e); return e ? std::string("-") : std::to_string(v); };
         Log("colour arguments: matrix " + arg("matrix") + " transfer " + arg("transfer") + " primaries " + arg("primaries") + " range " + arg("range") + " (- = none: guessed from the format)");
+    }
+    {   // the player's file number (a new one: the held-frame route's gate starts from zero on a reused core)
+        const char* from = "";
+        if (const int64_t fn = FileArg(in, a, &from); fn >= 0) Log("player file " + std::to_string(fn) + " (" + from + ")");
     }
     // interlaced input (vs_interlace.h): measured in the picture; interlaced, the clip passes through at the source rate.
     // interlace_check=0: decided before (pushmpc.vpy calls pushmpc.Interlace once for its whole chain)

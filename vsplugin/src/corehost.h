@@ -61,8 +61,8 @@ public:
     // take the core for a new instance (open, reuse or reopen); returns the owner token (0 = failed)
     uint64_t Acquire(const CoreKey& key, const PushCoreStreamInfo& si, const PushCoreSettings& ps, Reuse& how, double& ms, std::string& err);
     void Release(uint64_t token);    // the instance is gone: return everything, keep the core warm
-    // round 8b: the player's file number for the next Acquire (Enhance file=; no shipped script sends it yet; -1 = not
-    // given). Another number than the last instance's = a new file: a reused core's route gate starts from zero (mpv
+    // round 8b: the player's file number for the next Acquire (Enhance file=, else the mpv scripts' side file:
+    // player_file.h; -1 = not given). Another number than the last instance's = a new file: a reused core's route gate starts from zero (mpv
     // reloads the script on every seek with the same number: the gate keeps its evidence there)
     void SetFile(int64_t file) { m_file = file; }
     bool Owns(uint64_t token) const { return token && token == m_owner.load(); }

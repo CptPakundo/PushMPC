@@ -17,6 +17,32 @@ local opts = { engine = "pushmpc", opts = "", deinterlace = "yes", owner = "", v
 require("mp.options").read_options(opts, "pushmpc")
 local hook = opts.owner == "hook"
 
+-- the player's file number for the engine (vsplugin/src/player_file.h): mpv re-creates the filter on every seek and the
+-- engine's warm core goes on to the next playlist file, so the engine cannot tell the two apart. The files are counted in
+-- mpv's on_preloaded hook (mpv waits for it: the file is open, its decoder and filters have not started) and the count
+-- is written to <temp>/pushmpc-file-<pid>.txt, which the engine reads at every open: a new number starts the held-frame
+-- route's gate from zero (every decision from this video), a seek keeps it. The filter's options never carry it, so a
+-- playlist never adds the filter again (a re-add after playback started drops mpv's read-ahead). Written in every
+-- mode (the hook's filter and a user's own pushmpc filter get it too); 0 when the script loads (a file left by an
+-- earlier process with this pid must not decide the first file); removed when mpv quits.
+do
+    local win = package.config:sub(1, 1) == "\\"
+    local function env(k) local v = os.getenv(k); if v ~= nil and v ~= "" then return v end end
+    local dir = win and (env("TMP") or env("TEMP")) or (not win and (env("TMPDIR") or "/tmp")) or nil
+    local pid = mp.get_property_number("pid", 0) or 0
+    if dir and pid > 0 then
+        local path = dir .. ((dir:sub(-1) == "/" or dir:sub(-1) == "\\") and "" or (win and "\\" or "/")) .. "pushmpc-file-" .. string.format("%d", pid) .. ".txt"
+        local n = 0
+        local function write()
+            local f = io.open(path, "w")
+            if f then f:write(tostring(n), "\n"); f:close() end
+        end
+        write()
+        if mp.add_hook then mp.add_hook("on_preloaded", 50, function() n = n + 1; write() end) end
+        mp.register_event("shutdown", function() os.remove(path) end)
+    end
+end
+
 local last = nil
 local deint = { set = false, saved = nil, ivtc = false }   -- the fix in front of the filter (interlaced / telecine, below)
 

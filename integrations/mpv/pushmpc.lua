@@ -435,6 +435,33 @@ if not native and opts.vpy == "" then
     return
 end
 
+-- the player's file number for the filter (vsplugin/src/player_file.h): mpv re-creates the filter on every seek (the
+-- VapourSynth script reloads, the native filter opens again) and a warm core goes on to the next playlist file, so the
+-- filter cannot tell the two apart. The files are counted in mpv's on_preloaded hook (mpv waits for it: the file is
+-- open, its decoder and filters have not started) and the count is written to <temp>/pushmpc-file-<pid>.txt, which the
+-- native engine and pushmpc.Enhance read at every open: a new number starts the held-frame route's gate from zero (every
+-- decision from this video), a seek keeps it. Neither the filter's options nor its user-data carry it: a playlist never
+-- adds the filter again for it (a re-add after playback started drops mpv's read-ahead), and an older pushmpc.vpy or
+-- plugin plays as before (no number). 0 when the script loads (a file left by an earlier process with this pid must not
+-- decide the first file); removed when mpv quits.
+do
+    local win = package.config:sub(1, 1) == "\\"
+    local function env(k) local v = os.getenv(k); if v ~= nil and v ~= "" then return v end end
+    local dir = win and (env("TMP") or env("TEMP")) or (not win and (env("TMPDIR") or "/tmp")) or nil
+    local pid = mp.get_property_number("pid", 0) or 0
+    if dir and pid > 0 then
+        local path = dir .. ((dir:sub(-1) == "/" or dir:sub(-1) == "\\") and "" or (win and "\\" or "/")) .. "pushmpc-file-" .. string.format("%d", pid) .. ".txt"
+        local n = 0
+        local function write()
+            local f = io.open(path, "w")
+            if f then f:write(tostring(n), "\n"); f:close() end
+        end
+        write()
+        if mp.add_hook then mp.add_hook("on_preloaded", 50, function() n = n + 1; write() end) end
+        mp.register_event("shutdown", function() os.remove(path) end)
+    end
+end
+
 -- mpv's [...] quoting keeps ':' and spaces; a path with ']' needs %n% (byte length) quoting
 local function quote(p)
     p = p:gsub("\\", "/")

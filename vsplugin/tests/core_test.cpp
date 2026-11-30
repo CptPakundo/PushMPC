@@ -10,6 +10,7 @@
 #include <sstream>
 #include "corehost.h"
 #include "eof_text.h"
+#include "player_file.h"
 #include "vslog.h"
 
 using namespace pmvs;
@@ -392,7 +393,7 @@ static void FileTests(CoreHost& h)
     uint32_t c4[4] = {}; rfn(c4);
     one(102, 2, Reuse::Flush);    // file 102: a new file again
     uint32_t c5[4] = {}; rfn(c5);
-    // no file number (what the shipped scripts send until the script half returns): as today nothing is reset; a
+    // no file number (an older script, another player: no file argument and no side file): as before nothing is reset; a
     // reopen of the same stream still hands the gate on, nothing is refused
     one(-1, 2, Reuse::Flush);
     one(-1, 2, Reuse::Flush);
@@ -414,6 +415,34 @@ static void FileTests(CoreHost& h)
     }
     std::printf("  the route's gate per file (%s core): %u states out, %u adopted, %u new-file resets, %u refused%s\n",
         newCore ? "a round 8" : "an older", c6[0], c6[1], c6[2], c6[3], newCore ? " (seek kept, new file reset, same-file reopen handed on; no number: no reset)" : " (no calls, as before)");
+}
+
+// Round 8b's script half: the player's file number in the side file the mpv scripts write (player_file.h), which
+// pushmpc.Enhance reads when no file argument is given: <TMP>\pushmpc-file-<pid>.txt, a plain number or nothing.
+static void PlayerFileTests()
+{
+    CHECK(ParsePlayerFile("0\n") == 0 && ParsePlayerFile("17") == 17 && ParsePlayerFile("42 \r\n") == 42);
+    CHECK(ParsePlayerFile("") == -1 && ParsePlayerFile("\n") == -1 && ParsePlayerFile("-3") == -1 && ParsePlayerFile("4x") == -1
+          && ParsePlayerFile("x4") == -1 && ParsePlayerFile("1 2") == -1 && ParsePlayerFile("1234567890123456") == -1 && ParsePlayerFile(nullptr) == -1);
+    char was[1024] = {}; size_t wasLen = 0;
+    const bool hadTmp = getenv_s(&wasLen, was, sizeof(was), "TMP") == 0 && wasLen > 1;
+    char tmp[MAX_PATH] = {}; GetTempPathA(MAX_PATH, tmp);
+    const std::string dir = std::string(tmp) + "pushmpc-core-test-" + std::to_string(GetCurrentProcessId());
+    CreateDirectoryA(dir.c_str(), nullptr);
+    _putenv_s("TMP", dir.c_str());
+    const std::string p = PlayerFilePath();
+    CHECK(p == dir + "\\pushmpc-file-" + std::to_string(GetCurrentProcessId()) + ".txt");
+    auto put = [&](const char* v) { std::ofstream(p, std::ios::binary) << v; };
+    std::remove(p.c_str());
+    CHECK(PlayerFileNumber() == -1);   // no side file: not given
+    put("3\n");
+    CHECK(PlayerFileNumber() == 3);
+    put("garbage");
+    CHECK(PlayerFileNumber() == -1);
+    std::remove(p.c_str());
+    RemoveDirectoryA(dir.c_str());
+    _putenv_s("TMP", hadTmp ? was : "");
+    std::printf("  the player's side file: a number, else not given (%s)\n", "pushmpc-file-<pid>.txt");
 }
 
 // Round 9: the end guard's decision (eof_text.h) in the order of the VS seek-lua failure (run 20261130-042744): after a
@@ -503,6 +532,7 @@ int main(int argc, char** argv)
     CHECK(LogCount("quick start: not used (no NGX stage") >= 1);   // the tests above: the single-graph path
     QuickTests(h);
     FileTests(h);
+    PlayerFileTests();
     EndTests(h);
     std::printf("core_test: %d passed, %d failed (log %s)\n", g_pass, g_fail, Narrow(LogPath()).c_str());
     return g_fail ? 1 : 0;

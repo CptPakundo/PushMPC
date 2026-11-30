@@ -29,6 +29,7 @@
 #include <vector>
 #include "pmeng.h"
 #include "../../tests/comb_synth.h"   // synthetic woven / progressive luma (interlace)
+#include "../../vsplugin/src/player_file.h"   // the mpv scripts' side file (the player's file number)
 #ifdef _WIN32
 #include <windows.h>
 #include <d3d11_4.h>
@@ -641,24 +642,51 @@ static void TestD3D11Quick(const pmeng_api* api)
             CHECK(r.h, "quick: open (file %s): %s", file, err);
             return r.h != nullptr;
         };
-        uint32_t c[9][4] = {};
+        uint32_t c[14][4] = {};
         auto step = [&](int i, const char* file, int force) {
             Run r;
             if (openFile(r, file, force)) { for (int s = 0; s < 3; ++s) submit(r, s, 0); drain(r); api->close(r.h); }
             if (rfn) rfn(c[i]);
         };
+        // the scripts' side file (player_file.h: <temp>/pushmpc-file-<pid>.txt, this process): none for steps 1-8
+        const std::string side = pmvs::PlayerFilePath();
+        auto sideSet = [&](const char* v) { if (FILE* f = std::fopen(side.c_str(), "wb")) { std::fputs(v, f); std::fclose(f); } };
+        if (!side.empty()) std::remove(side.c_str());
+        const int sideLines0 = haveLog ? Count(ReadFile(logPath), "(the scripts' side file)") : 0;
         if (rfn) rfn(c[0]);
         step(1, "7", 2);   // file 7 (another stream than before: an open)
         step(2, "7", 2);   // file 7 again: a seek's re-created filter, the warm quick graph flushed
         step(3, "8", 2);   // file 8: a new file on the warm core
         step(4, "8", 3);   // file 8, other settings: the quick graph reopened, its gate handed on
         step(5, "9", 3);   // file 9: a new file again
-        // no file number (what the shipped scripts send until the script half returns): as today, nothing is reset (the
-        // gate crosses files and seeks alike); a reopen of the same stream still hands the gate on, nothing is refused
+        // no file number (no side file and no file= option: an older script, a user's own --vf without PushMPC's
+        // scripts): as before, nothing is reset (the gate crosses files and seeks alike); a reopen of the same stream
+        // still hands the gate on, nothing is refused
         step(6, "", 3);
         step(7, "", 3);
         step(8, "", 2);    // other settings while the quick graph runs: reopened, the gate handed on
+        // the side file the mpv scripts write in on_preloaded (no file= in the options): the same rules; a file= option wins
+        const bool haveSide = !side.empty();
+        CHECK(haveSide, "quick: no temp folder for the side file (TMP / TEMP)");
+        if (haveSide) {
+            sideSet("41\n"); step(9, "", 2);    // file 41 from the side file
+            step(10, "", 2);                    // file 41 again: a seek
+            sideSet("42\n"); step(11, "", 2);   // file 42: a new file on the warm core
+            step(12, "50", 2);                  // the option (50) wins over the side file (42): a new file
+            sideSet("43\n"); step(13, "50", 2); // the option again (the side file says 43): the same file
+            std::remove(side.c_str());
+        }
+        const int sideLines = haveLog ? Count(ReadFile(logPath), "(the scripts' side file)") - sideLines0 : -1;
         _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
+        if (haveSide && haveLog) CHECK(sideLines == 3, "quick: %d engine log lines name the side file (want 3: steps 9-11)", sideLines);
+        if (rfn && newCore8 && haveSide) {
+            CHECK(c[10][2] == c[9][2], "quick: a seek (the same side-file number) reset the gate");
+            CHECK(c[11][2] == c[10][2] + 1, "quick: a new side-file number did not reset the gate (%u -> %u)", c[10][2], c[11][2]);
+            CHECK(c[12][2] == c[11][2] + 1, "quick: the file option did not win over the side file (resets %u -> %u)", c[11][2], c[12][2]);
+            CHECK(c[13][2] == c[12][2] && c[13][3] == 0, "quick: the side file changed under a file option reset the gate (%u -> %u), refused %u", c[12][2], c[13][2], c[13][3]);
+        } else if (rfn && haveSide) {
+            CHECK(c[13][0] == 0 && c[13][1] == 0 && c[13][2] == 0 && c[13][3] == 0, "quick: an older core got route state calls with the side file (%u %u %u %u)", c[13][0], c[13][1], c[13][2], c[13][3]);
+        }
         if (rfn && newCore8) {
             CHECK(c[2][2] == c[1][2], "quick: a seek (the same file number) reset the gate");
             CHECK(c[3][2] == c[2][2] + 1, "quick: a new file number did not reset the gate (%u -> %u)", c[2][2], c[3][2]);
