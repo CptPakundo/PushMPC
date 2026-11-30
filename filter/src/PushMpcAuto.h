@@ -825,7 +825,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // NR cost by family until measured (heavy on RTX 30 and on the RX 7000 worker)
     const double nrPrior = c.learnedNr ? c.nrMs : g.family == kRtx50 ? c.nrMs : g.family == kRtx40 ? c.nrMs * 1.5 : g.family == kRtx30 ? c.nrMs * 4
                          : g.family == kRdna4 ? 6.0 * 1.2 : g.family == kRdna3 ? 30.0 : c.nrMs * 4;
-    double holdMs = 0;   // line-art protection and the sign hold while their admission is tried (below)
+    double holdMs = 0;        // the sign hold while it is on (per source frame; below)
+    double linePerGenMs = 0;  // line-art protection while it is on: it composes on every generated frame (below)
+    auto lineMs = [&](int mm) { return linePerGenMs * std::max(0, mm - 1); };
     // the armed held-frame route's measured work (only with frame generation: the route runs only there): its own term in
     // every plan with frame generation (round 10, the user's "Count the cost": the highest multiplier that fits once drawn
     // animation is re-timed; RouteWatch says when it is counted). Never in fgScale / base4k / the learned costs.
@@ -854,7 +856,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
             // the plan at mm: frame generation, the cut guard's test (always with frame generation), the renderer's work
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
-            const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + routeMs;
+            const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
             const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
             if (cost > r.budgetMs) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m), mm, cost, r.budgetMs, routeNote()); break; }
             if (cost + spare > r.budgetMs) {
@@ -926,12 +928,17 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     }
     r.deband = deband;
 
-    // line-art protection and the sign hold never cost a frame generation step: they are the first to go (research §9;
-    // pushcore drops them at run time too when the measured p95 has no room)
+    // line-art protection and the sign hold stay on; the multiplier drops to the highest that fits with them (round 11, the
+    // user's "Allow the multiplier to drop", 2026-11-30; before it they gave way to a frame generation step). They go
+    // only where keeping them would leave no frame generation at all: they act on generated frames only. pushcore still
+    // drops them at run time when the measured p95 has no room (its safety net, not the plan)
     if (r.holdFlags & 6u) {
         const int without = chooseFg(baseCost(false)).mult;
-        holdMs = ((r.holdFlags & 2u) ? kLineArtMs4k * pixFg * c.card * std::max(0, without - 1) : 0.0) + ((r.holdFlags & 4u) ? kSignsMs4k * pixFg * c.card : 0.0);
-        if (chooseFg(baseCost(false)).mult < without) { r.holdFlags &= ~6u; holdMs = 0; r.animModeNote += L"; line art and sign hold off (they would cost a frame generation step)"; }
+        linePerGenMs = (r.holdFlags & 2u) ? kLineArtMs4k * pixFg * c.card : 0.0;
+        holdMs = (r.holdFlags & 4u) ? kSignsMs4k * pixFg * c.card : 0.0;
+        const int with = chooseFg(baseCost(false)).mult;
+        if (with < 2 && without >= 2) { r.holdFlags &= ~6u; holdMs = 0; linePerGenMs = 0; r.animModeNote += L"; line art and sign hold off (with them no frame generation would fit)"; }
+        else if (with < without) r.animModeNote += std::format(L"; line art and sign hold kept at {}x ({}x without them)", with, without);
     }
 
     // --- Neural Rendering (DLSS 5 NR, the AMD ports): only when the user turns it on (and this GPU has an NR runtime).
@@ -948,8 +955,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (r.multiplier >= 2 && s.fgQuality == FgQuality::Auto) {
         const Tiers t = TiersOf(r.fgMethod, s.fgQuality, g.has(kCapDlssgLite));
         if (t.upgrade >= 0 && r.fgQuality == t.base) {
-            const double now = baseCost(nr) + vsr(level) + FgCost(c, r.fgMethod, t.base, r.multiplier, pixFg) + show(r.multiplier) + routeMs;
-            const double up = baseCost(nr) + vsr(level) + FgCost(c, r.fgMethod, t.upgrade, r.multiplier, pixFg) + show(r.multiplier) + routeMs;
+            const double now = baseCost(nr) + vsr(level) + FgCost(c, r.fgMethod, t.base, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + routeMs;
+            const double up = baseCost(nr) + vsr(level) + FgCost(c, r.fgMethod, t.upgrade, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + routeMs;
             if (up <= r.budgetMs - kHighSpareMs) { r.fgQuality = t.upgrade; r.qualityNote = std::format(L"{} ({:.1f} ms of {:.1f}, 3 ms spare)", QualityName(r.fgMethod, t.upgrade), up, r.budgetMs); }
             else r.qualityNote = std::format(L"{} ({} at {}x would take {:.1f} of {:.1f} ms; it needs 3 ms spare)", QualityName(r.fgMethod, t.base),
                                              QualityName(r.fgMethod, t.upgrade), r.multiplier, up, r.budgetMs);
@@ -959,7 +966,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 
     // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
     r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
-    const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + r.routeMs;
+    const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs;
     const wchar_t* mname = method == Upscaler::Rtx ? L"RTX VSR" : method == Upscaler::Fsr ? L"FSR" : method == Upscaler::IntelVsr ? L"Intel VSR" : method == Upscaler::Xess ? L"XeSS SR" : method == Upscaler::Anime && r.animeModel >= 0 ? AnimeSrModel(r.animeModel).label : L"NIS";
     if (s.sharper == kAuto) {
         if (!atOutput) {

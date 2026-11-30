@@ -346,19 +346,26 @@ int main()
             check(ShowKeyFor(L"media/Show/Season 1/e01.mkv") == ShowKeyFor(L"Media/show/season 2/e05.mkv") && ShowKeyFor(L"media/Show/S01/e01.mkv") == ShowKeyFor(L"media/Show/e09.mkv")
                   && ShowKeyFor(L"media/Show/e01.mkv") != ShowKeyFor(L"media/Other/e01.mkv") && ShowKeyFor(L"media/Show/e01.mkv").size() == 16,
                   L"show key: one per series folder (season folders folded, case-insensitive), a 16-digit hash", ShowKeyFor(L"media/Show/e01.mkv"));
-            // round 5 (item 4): sign hold on animation; line art and sign hold go before a frame generation step
+            // round 5 (item 4): sign hold on animation. Round 11 (the user's "Allow the multiplier to drop"): line art and
+            // the sign hold stay on and the multiplier drops to the highest that fits with them; they go only where with
+            // them no frame generation would fit at all (on a slower card)
             {
-                bool found = false, same = true;
+                bool kept = false, keptOk = true, gone = false, goneOk = true;
                 Settings noLine; noLine.lineArt = kOff;
-                for (double card = 1.0; card < 40.0 && !found; card += 0.05) {
+                for (double card = 1.0; card < 40.0 && !(kept && gone); card += 0.05) {
                     Costs cc; cc.card = card;
-                    const Choice with = Decide({}, tv, d, cc, g);
-                    if (with.animModeNote.find(L"would cost a frame generation step") != std::wstring::npos) {
-                        found = true; same = with.multiplier == Decide(noLine, tv, d, cc, g).multiplier && !(with.holdFlags & 6u);
+                    const Choice with = Decide({}, tv, d, cc, g), bare = Decide(noLine, tv, d, cc, g);
+                    if (!kept && with.animModeNote.find(L"line art and sign hold kept at") != std::wstring::npos) {
+                        kept = true; keptOk = (with.holdFlags & 6u) == 6u && with.multiplier >= 2 && with.multiplier < bare.multiplier && with.predictedMs <= with.budgetMs;
                     }
+                    if (!gone && with.animModeNote.find(L"no frame generation would fit") != std::wstring::npos) {
+                        gone = true; goneOk = !(with.holdFlags & 6u) && with.multiplier >= 2 && with.multiplier == bare.multiplier;
+                    }
+                    if (with.multiplier < bare.multiplier && !(with.holdFlags & 6u)) keptOk = false;   // never the old order
                 }
-                check((m1.holdFlags & 4) && !(m5.holdFlags & 4) && found && same,
-                      L"sign hold Auto on animation only; line art + sign hold dropped where they would cost a frame generation step (same multiplier as without)", std::to_wstring(m1.holdFlags));
+                check((m1.holdFlags & 4) && !(m5.holdFlags & 4) && kept && keptOk && gone && goneOk,
+                      L"sign hold Auto on animation only; line art + sign hold kept and the multiplier lowered (decision 8); off only where with them no frame generation fits",
+                      std::format(L"holds {} kept {}/{} gone {}/{}", m1.holdFlags, kept, keptOk, gone, goneOk));
             }
             // round 5 (item 5): deband Auto on 8-bit animation whatever the bitrate (anime preset; Low from Blu-ray class);
             // live action keeps the bitrate rule; 10-bit animation stays off
@@ -809,20 +816,25 @@ int main()
             const Choice without = Decide({}, anime, disp, base, {});
             Source armed = anime; armed.route = f2w3;
             const Choice with = Decide({}, armed, disp, base, {});
-            check(without.multiplier == 10 && without.routeMs == 0.0, L"Decide F2 " + dn + L": not armed: 10x (the refresh is the limit)",
+            // not armed: VRR 10x (the refresh is the limit). At the fixed refresh line-art protection now stays on (round 11)
+            // and on these priors 10x with it misses its 1 ms spare: the highest even cadence that fits with it
+            check((disp.vrr ? without.multiplier == 10 : without.multiplier >= 2 && CadenceEven(disp.refreshHz, anime.fps * without.multiplier)) && without.routeMs == 0.0
+                  && (without.holdFlags & 6u) == 6u, L"Decide F2 " + dn + L": not armed: VRR 10x; fixed: an even cadence that fits with line art + sign hold on",
                   std::format(L"{}x {:.1f} of {:.1f} ms [{}]", without.multiplier, without.predictedMs, without.budgetMs, without.stoppedAt));
-            // the plan with the route fits. Decide's order is unchanged: frame generation first; the extras that "never
-            // cost a frame generation step" (deband Auto, line-art protection and the sign hold) give way before it, and
-            // VSR and the cut guard's optical flow take what is left. At the fixed refresh 10x needs its 1 ms spare and
-            // does not fit (a lower multiplier); with VRR 10x fits on these priors once line-art protection gives way
-            // (whether it does on the user's GPU is its learned costs' answer, not a rule here)
+            // the plan with the route fits. Frame generation first; deband Auto gives way before a frame generation step;
+            // line-art protection and the sign hold stay on and the multiplier drops instead (round 11, the user's "Allow
+            // the multiplier to drop"); VSR and the cut guard's optical flow take what is left. At the fixed refresh 10x
+            // needs its 1 ms spare and does not fit (a lower multiplier)
             check(with.predictedMs <= with.budgetMs && std::fabs(with.routeMs - f2Ms) < 1e-9 && with.multiplier >= 2 && with.multiplier <= without.multiplier
                   && (with.multiplier < without.multiplier ? with.stoppedAt.find(L"held-frame route") != std::wstring::npos
-                                                           : with.predictedMs - with.routeMs < without.predictedMs - 1e-6),
+                                                           : with.predictedMs - with.routeMs <= without.predictedMs + 1e-6),
                   L"Decide F2 " + dn + L": with the armed route's measured work the plan fits (a lower multiplier named where Auto stopped, else less of the rest)",
                   std::format(L"{}x VSR L{} flow {} holds {} {:.1f} of {:.1f} ms (route {:.2f}; without: {}x L{} flow {} holds {} {:.1f}) [{}]{}", with.multiplier, with.srLevel, with.guardFlow, with.holdFlags,
                               with.predictedMs, with.budgetMs, with.routeMs, without.multiplier, without.srLevel, without.guardFlow, without.holdFlags, without.predictedMs, with.stoppedAt, with.animModeNote));
-            if (!disp.vrr) check(with.multiplier < without.multiplier && CadenceEven(disp.refreshHz, anime.fps * with.multiplier),
+            check((with.holdFlags & 6u) == (without.holdFlags & 6u) && (with.holdFlags & 6u) == 6u,
+                  L"Decide F2 " + dn + L": line art + sign hold stay on with the route armed (decision 8: the multiplier gives way, not them)",
+                  std::format(L"{}x holds {} (not armed: {}x holds {}){}", with.multiplier, with.holdFlags, without.multiplier, without.holdFlags, with.animModeNote));
+            if (!disp.vrr) check(with.multiplier <= without.multiplier && with.multiplier < 10 && CadenceEven(disp.refreshHz, anime.fps * with.multiplier),
                                  L"Decide F2 " + dn + L": 10x does not fit with the route: an even cadence among those that fit",
                                  std::format(L"{}x = {:.1f} fps at {:.2f} Hz", with.multiplier, anime.fps * with.multiplier, disp.refreshHz));
             // a route that leaves 10x no room even at the lowest VSR level: the largest multiplier that fits with it
@@ -830,7 +842,7 @@ int main()
             const Choice w2 = Decide({}, armed2, disp, base, {});
             Settings fixedUp; fixedUp.smoother = w2.multiplier + 1;
             const Choice up1 = Decide(fixedUp, armed2, disp, base, {});
-            check(w2.multiplier >= 2 && w2.multiplier < without.multiplier && w2.predictedMs <= w2.budgetMs && (!disp.vrr || up1.predictedMs > up1.budgetMs),
+            check(w2.multiplier >= 2 && (disp.vrr ? w2.multiplier < without.multiplier : w2.multiplier <= without.multiplier) && w2.predictedMs <= w2.budgetMs && (!disp.vrr || up1.predictedMs > up1.budgetMs),
                   L"Decide F2 " + dn + L": a route over 10x's room at any VSR level: the highest multiplier that fits with it",
                   std::format(L"{}x {:.1f} of {:.1f} ms (route {:.2f}); {}x would take {:.1f}", w2.multiplier, w2.predictedMs, w2.budgetMs, w2.routeMs, up1.multiplier, up1.predictedMs));
             // disarmed (RouteWatch's Term is empty again): the choice before the arm comes back
