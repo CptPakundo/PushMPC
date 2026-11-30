@@ -1482,6 +1482,35 @@ static void TestTransientReads()
     }
     Check(TransientReadMustWait(true, false, 0, 8) && TransientReadMustWait(false, true, 0, 8) && TransientReadMustWait(false, false, 5, 8) && !TransientReadMustWait(false, false, 4, 8),
           "transient reads: a read waits at the release (final), one interval before the deadline, or with more than half the result ring unread");
+    // round 12: the armed queue's reads follow the same rule; before, a second queued frame made the head's read wait
+    // (on the host's submit thread, under the host's lock round pushcore: its output polls waited too)
+    Check(!ArmedReadMustWait(false, false, 2, 8) && !ArmedReadMustWait(false, false, 4, 8),
+          "armed reads: a second (or fourth) queued frame alone does not make the head's read wait");
+    Check(ArmedReadMustWait(true, false, 1, 8) && ArmedReadMustWait(false, true, 1, 8) && ArmedReadMustWait(false, false, 5, 8),
+          "armed reads: a read waits at the release (final), one interval before the deadline, or with more than half the result ring unread");
+    {
+        // the armed pump without waits: results land late (the GPU behind, as at a handover) and the pump retries each
+        // tick; the frames leave in source order, each with its own result, as with a read that always waits
+        struct Res { bool ready = false; int v = -1; };
+        std::vector<Res> ring(8);
+        std::deque<int> pending;
+        std::vector<int> got;
+        int waits = 0;
+        for (int tick = 0, next = 0; tick < 400 && got.size() < 40; ++tick) {
+            if (next < 40 && pending.size() < 4) { ring[size_t(next % 8)] = { false, next }; pending.push_back(next++); }
+            if (tick % 3 == 0) for (auto& r : ring) r.ready = true;   // the GPU answers every third tick
+            while (!pending.empty()) {
+                const bool wait = ArmedReadMustWait(false, false, pending.size(), ring.size());
+                Res& r = ring[size_t(pending.front() % 8)];
+                if (!r.ready) { if (!wait) break; ++waits; r.ready = true; }
+                got.push_back(r.v);
+                pending.pop_front();
+            }
+        }
+        bool ordered = got.size() == 40;
+        for (size_t i = 0; ordered && i < got.size(); ++i) ordered = got[i] == int(i);
+        Check(ordered && waits == 0, "armed reads: retried each tick, every frame keeps its own result in source order and no read waits below the ring rule");
+    }
 }
 
 // The cost study's stage block (StageCost.h) and the D3D11 timer's mid point (PushCoreTimer11.h)

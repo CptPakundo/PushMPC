@@ -2763,7 +2763,8 @@ struct PushCore {
     // queue empty while the full graph's VFG was being made.) So the wait is a CPU wait on fence11 (signalled after the
     // frame's compares) outside every D3D11 call, then the Map, which no longer waits: the same numbers in the same order.
     // The submit thread still waits that long (under the host's own lock round pushcore, so its output polls wait too):
-    // only the device lock is taken out of it. Test-only switch
+    // only the device lock is taken out of it. Round 12: the armed queue's reads wait only when they must (HeldFrames.h
+    // ArmedReadMustWait), as the flash test's do since round 6 (c). Test-only switch
     // for the A/B (harness -Step mpcread): PUSHMPC_READ_FENCE=0 or HKCU\Software\PushMPC\Test ReadFence 0 (the Map
     // waits, as before); ships on.
     // Round 9: the flash test's reads that wait one source interval AHEAD of the presentation deadline (HeldFrames.h
@@ -3141,7 +3142,10 @@ struct PushCore {
                     if (isHeld) ++st.heldFrames;
                 }
             } else if (p.compared) {
-                const bool wait = final || pendingIn.size() >= 2;
+                // round 12: no CPU wait while the GPU has not answered, unless it has to (HeldFrames.h ArmedReadMustWait,
+                // the flash test's rule): the frame stays at the head and the next poll or submit reads it
+                const bool ahead = !final && readAheadOn() && pastDeadline(sourceIntervalMs());
+                const bool wait = ArmedReadMustWait(final, ahead, pendingIn.size(), pushmpc::HeldDetector::kResults);
                 CellGrid grid;
                 const bool wantGrid = (spanVfgOk || holdOn) && retimingOn();
                 if (p.tread.have1) d = p.tread.d1;   // read while the route was not armed (it armed since): kept, no grid (as a discontinuity)

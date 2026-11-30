@@ -1141,6 +1141,19 @@ inline bool TransientReadMustWait(bool final, bool nearDeadline, size_t unread, 
 {
     return final || nearDeadline || unread > ringSize / 2;
 }
+// Round 12 (mpcfix, the held-frame route's arm at 10x): the ARMED queue's reads follow the same rule. Before, an armed
+// read waited for the GPU whenever a second frame was queued behind it, on the host's submit thread and under the host's
+// lock round pushcore, so the host's output polls (of both graphs at a quick-start handover) waited too. Measured on
+// ad198e5 (window 8, run 20261130-191749, mpcfix): those waits came only on the graphs that took over at the handover
+// (F2 23 waits / 107.6 ms in all, longest 11.7 ms; F2L 10 / 74.4 / 12.0; F3 15 / 147.0 / 24.7), none on the graphs after a
+// reload and none at 5x (F2x5); the generated frames dropped late at the arm came on those graphs only (F2L: all 24 in the
+// first 0.72 s), while the next graph at the same 10x with the route armed lost none in its steady seconds. The lock
+// is the inferred link (the same one round 6 (c) took out of the flash test's reads). Same reads, same numbers, same
+// order: only when the CPU waits for them changes, so the re-timing decisions are those of a read that always waits.
+inline bool ArmedReadMustWait(bool final, bool nearDeadline, size_t unread, size_t ringSize)
+{
+    return TransientReadMustWait(final, nearDeadline, unread, ringSize);
+}
 // One queued frame's two compares (s against s - 1, then s against s - 2), read in order. A result is consumed when it is
 // read, so the first one is kept here while the second is not in yet (a retry must not lose it).
 struct TransientRead {
