@@ -1154,6 +1154,37 @@ int main()
             const bool h1 = g.Window(1, true), h2 = g.Window(1, true), h3 = g.Window(1, true);
             check(h1 && h2 && !h3, L"hold excuse: the hold's window and the next, never a third");
         }
+        // Round 14 (F3-mixed, W11 run 20261130-235759): the old graph's last 1 s (50 of 252 late: the measured step down in
+        // the reload's drain), then the reload, then the new graph's windows (60 presented, none late: the x10 graph that
+        // follows). The windows the new graph spends at 2X midpoints: with the level kept (before round 14) the step up
+        // waits for four clean windows (AdmissionTick's m_admGood >= 4); a reload's new graph starts at full groups.
+        {
+            auto newGraphReduced = [&](bool keepLevel) {
+                const AdmWin old[4] = { { 50, 13 }, { 51, 12 }, { 50, 13 }, { 51, 12 } };
+                AdmWin hist[4] = {}; int n = 0, level = 0;
+                for (const AdmWin& w : old) {
+                    for (int k = 3; k > 0; --k) hist[k] = hist[k - 1];
+                    hist[0] = w; n = std::min(4, n + 1);
+                    if (AdmissionBad(hist, n, level, false) && level < 2) { ++level; n = 0; }
+                }
+                const int stepped = level;
+                const AdmNewGraph ng = AdmissionNewGraph(level);
+                int good = 0, reduced = 0;
+                if (!keepLevel) { level = ng.level; good = ng.good; }
+                for (int i = 0; i < 12; ++i) {   // 3 s of clean windows; full groups fit (the step up's other condition)
+                    if (level > 0) ++reduced;
+                    good = good + 1;
+                    if (level > 0 && good >= 4) { --level; good = 0; }
+                }
+                return std::pair<int, int>(stepped, reduced);
+            };
+            const auto kept = newGraphReduced(true), fresh = newGraphReduced(false);
+            check(kept.first == 1 && fresh.first == 1, L"admission replay F3: the old graph's measured windows step down to the 2X midpoints", std::format(L"level {}", fresh.first));
+            check(kept.second >= 4, L"admission replay F3: a kept level stays on the new graph for four windows (the measured 1.4-1.6 s)", std::format(L"{} windows", kept.second));
+            check(fresh.second == 0, L"admission: a reload's new graph starts at full groups (its own windows decide)", std::format(L"{} windows at 2X", fresh.second));
+            const AdmNewGraph ng = AdmissionNewGraph(2);
+            check(ng.level == 0 && ng.grace == 2 && ng.histN == 0 && ng.good == 0, L"admission: a reload's new graph: full groups, two grace windows, no history from the old graph");
+        }
         wprintf(L"  round 6: %d failed\n", routeFails);
     }
     Display real = QueryDisplay(PlayerWindow());

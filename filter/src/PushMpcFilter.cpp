@@ -6213,7 +6213,13 @@ void CPushMpcFilter::DoReload(bool forced)
         { std::lock_guard<std::mutex> l2(m_srvLock); m_srvs.clear(); }
         { OutFmt cur; { std::lock_guard<std::mutex> lk(m_fmtLock); cur = m_outFmt; } RequestOutFmt({ cur.fmt, oi.width, oi.height }, "settings reload (size only)"); }
         ++m_reloads;
-        m_admHistN = 0; m_admGrace = 2;
+        {   // round 14 (PushMpcAdmission.h AdmissionNewGraph): the new graph starts at full groups; its own windows decide
+            const int was = m_fgLevel.load();
+            const pm::AdmNewGraph ng = pm::AdmissionNewGraph(was);
+            m_fgLevel = ng.level; m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
+            if (was != ng.level && m_cfg.admission)
+                Log(std::format("FG admission: the reload's new graph starts at {} (the old graph ran {}): its own windows decide", ng.level == 0 ? "full groups" : "2X midpoints", was == 1 ? "2X midpoints" : "no generated frames"));
+        }
         Log(std::format("settings reloaded in {:.0f} ms: {}; output {}x{} x{}", QpcMs(Qpc() - t0), oi.description, oi.width, oi.height, oi.multiplier));
         SetStatus(L"active: " + Widen(oi.description) + std::format(L" (settings reloaded {}x)", m_reloads));
         if (LegacyMode()) { std::lock_guard<std::mutex> lk(m_sigLock); m_settingsSig = SettingsSignature(m_rt.dataDir); }

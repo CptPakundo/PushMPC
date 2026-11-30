@@ -69,4 +69,15 @@ private:
     bool m_after = false;
 };
 
+// Round 14 (F3-mixed delivery, W11 run 20261130-235759 and W10 run 20261130-205440): the admission stepped down to the 2X
+// midpoints on the graph that ran before an Auto reload (in the reload's drain, or before it), and the level stayed on
+// the graph the reload built: the new graph (Auto's new decision, with the route's measured cost in it) ran 2X midpoints
+// until four clean windows and the hold time had passed, 1.4-1.6 s after 'settings reloaded' (the frame log: 21 ms steps,
+// one generated frame per source frame, inside the judged stretch). The level is a verdict on the graph whose windows it
+// read: a graph that a reload builds starts at full groups and its own windows decide, with the two grace windows every
+// reload gives (a severe window still steps down at once; the step-down rules are unchanged). A live apply ('settings
+// applied live') keeps the graph, and the level with it; a flush and a rate change keep their own rules.
+struct AdmNewGraph { int level; int grace; int histN; int good; };
+inline AdmNewGraph AdmissionNewGraph(int /*levelOfTheOldGraph*/) { return { 0, 2, 0, 0 }; }
+
 }  // namespace pm
