@@ -87,7 +87,7 @@ struct Enhance {
     VSVideoInfo inVi{};
     int k = 1;
     uint64_t token = 0;
-    int64_t file = -1;         // round 8b: the player's file number (pushmpc.lua's user-data file=N; -1 = not given)
+    int64_t file = -1;         // round 8b: the player's file number (Enhance file=; no shipped script sends it yet; -1 = not given: as before)
     OutFmt fmt = OutFmt::Rgb24;
     bool tenBitOut = false;
     int outMatrix = 0, outTransfer = 13, outPrimaries = 1, outRange = 0;   // VapourSynth codes (range 0 = full)
@@ -443,7 +443,7 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     d->content.Init(cdKey, *vi, cdMemo.cls, cdMemo.cg);
     d->settings = s;
     d->waitMs = uint32_t(std::clamp<int64_t>(ArgInt(in, a, "wait_ms", 10000), 100, 120000));
-    {   // round 8b: the player's file number as text (an older pushmpc.vpy passes user-data values through as strings)
+    {   // round 8b: the player's file number as text (text: user-data values reach it as strings)
         int e = 0;
         const char* fv = a->mapGetData(in, "file", 0, &e);
         char* end = nullptr;

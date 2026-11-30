@@ -641,7 +641,7 @@ static void TestD3D11Quick(const pmeng_api* api)
             CHECK(r.h, "quick: open (file %s): %s", file, err);
             return r.h != nullptr;
         };
-        uint32_t c[6][4] = {};
+        uint32_t c[9][4] = {};
         auto step = [&](int i, const char* file, int force) {
             Run r;
             if (openFile(r, file, force)) { for (int s = 0; s < 3; ++s) submit(r, s, 0); drain(r); api->close(r.h); }
@@ -653,16 +653,22 @@ static void TestD3D11Quick(const pmeng_api* api)
         step(3, "8", 2);   // file 8: a new file on the warm core
         step(4, "8", 3);   // file 8, other settings: the quick graph reopened, its gate handed on
         step(5, "9", 3);   // file 9: a new file again
+        // no file number (what the shipped scripts send until the script half returns): as today, nothing is reset (the
+        // gate crosses files and seeks alike); a reopen of the same stream still hands the gate on, nothing is refused
+        step(6, "", 3);
+        step(7, "", 3);
+        step(8, "", 2);    // other settings while the quick graph runs: reopened, the gate handed on
         _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
         if (rfn && newCore8) {
             CHECK(c[2][2] == c[1][2], "quick: a seek (the same file number) reset the gate");
             CHECK(c[3][2] == c[2][2] + 1, "quick: a new file number did not reset the gate (%u -> %u)", c[2][2], c[3][2]);
             CHECK(c[4][0] == c[3][0] + 1 && c[4][1] == c[3][1] + 1 && c[4][2] == c[3][2], "quick: the reopen in the same file did not hand the gate on (states %u -> %u, adopted %u -> %u)", c[3][0], c[4][0], c[3][1], c[4][1]);
             CHECK(c[5][2] == c[4][2] + 1 && c[5][1] == c[4][1] && c[5][3] == 0, "quick: file 9 reset %u -> %u, adopted %u -> %u, refused %u", c[4][2], c[5][2], c[4][1], c[5][1], c[5][3]);
+            CHECK(c[8][2] == c[5][2] && c[8][1] == c[5][1] + 1 && c[8][3] == 0, "quick: without a file number: resets %u -> %u (want none), adopted %u -> %u (want one, the reopen), refused %u", c[5][2], c[8][2], c[5][1], c[8][1], c[8][3]);
         } else if (rfn) {
-            CHECK(c[5][0] == 0 && c[5][1] == 0 && c[5][2] == 0 && c[5][3] == 0, "quick: an older core got route state calls (%u %u %u %u)", c[5][0], c[5][1], c[5][2], c[5][3]);
+            CHECK(c[8][0] == 0 && c[8][1] == 0 && c[8][2] == 0 && c[8][3] == 0, "quick: an older core got route state calls (%u %u %u %u)", c[8][0], c[8][1], c[8][2], c[8][3]);
         }
-        std::printf("quick: the route's gate per file (%s core): %u states out, %u adopted, %u new-file resets, %u refused\n", newCore8 ? "a round 8" : "an older", c[5][0], c[5][1], c[5][2], c[5][3]);
+        std::printf("quick: the route's gate per file (%s core): %u states out, %u adopted, %u new-file resets, %u refused\n", newCore8 ? "a round 8" : "an older", c[8][0], c[8][1], c[8][2], c[8][3]);
     }
     _putenv_s("PUSHCORE_STUB_FULL_OPEN_MS", "");
     _putenv_s("PUSHMPC_TEST_QUICK_ANY_GPU", "");

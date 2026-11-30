@@ -388,6 +388,12 @@ static void FileTests(CoreHost& h)
     uint32_t c4[4] = {}; rfn(c4);
     one(102, 2, Reuse::Flush);    // file 102: a new file again
     uint32_t c5[4] = {}; rfn(c5);
+    // no file number (what the shipped scripts send until the script half returns): as today nothing is reset; a
+    // reopen of the same stream still hands the gate on, nothing is refused
+    one(-1, 2, Reuse::Flush);
+    one(-1, 2, Reuse::Flush);
+    one(-1, k, Reuse::Reopen);
+    uint32_t c6[4] = {}; rfn(c6);
     h.SetFile(-1);
     SetEnvironmentVariableW(L"PUSHCORE_STUB_FULL_OPEN_MS", nullptr);
     const int resets = LogCount("a new file: the route's gate starts from zero") - reset0, adopts = LogCount("handed to the reopened core") - adopt0;
@@ -396,13 +402,14 @@ static void FileTests(CoreHost& h)
         CHECK(c3[2] == c2[2] + 1);                   // the new file: one reset
         CHECK(c4[1] == c3[1] + 1 && c4[0] == c3[0] + 1 && c4[2] == c3[2]);   // the reopen in the same file: state out, adopted, no reset
         CHECK(c5[2] == c4[2] + 1 && c5[1] == c4[1]);
+        CHECK(c6[2] == c5[2] && c6[1] == c5[1] + 1 && c6[3] == 0);   // no number: no reset, the reopen handed on, nothing refused
         CHECK(c0[1] >= 1);                           // test 3's quick graph reopen (same stream, no file number) handed its gate on
-        CHECK(c5[3] == 0 && resets == 2 && adopts == 1);   // the host's own lines for this test's two resets and one hand-on
+        CHECK(c6[3] == 0 && resets == 2 && adopts == 2);   // the host's own lines for this test's two resets and two hand-ons
     } else {
         CHECK(c5[0] == 0 && c5[1] == 0 && c5[2] == 0 && c5[3] == 0 && resets == 0 && adopts == 0);
     }
     std::printf("  the route's gate per file (%s core): %u states out, %u adopted, %u new-file resets, %u refused%s\n",
-        newCore ? "a round 8" : "an older", c5[0], c5[1], c5[2], c5[3], newCore ? " (seek kept, new file reset, same-file reopen handed on)" : " (no calls, as before)");
+        newCore ? "a round 8" : "an older", c6[0], c6[1], c6[2], c6[3], newCore ? " (seek kept, new file reset, same-file reopen handed on; no number: no reset)" : " (no calls, as before)");
 }
 
 int main(int argc, char** argv)

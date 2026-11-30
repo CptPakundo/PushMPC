@@ -468,19 +468,13 @@ end
 -- the player's D3D11 device first
 -- what the scripts put in front of the filter for interlaced / telecined input (deint_apply below)
 local deint = { set = false, saved = nil, ivtc = false }
--- this file's number, counted per file (start-file): the filters' new-file signal (the native filter's extra file=N, the
--- VapourSynth script's user-data file=N). mpv re-creates both on every seek with the same number; a new number starts
--- the held-frame route's gate of a reused core from zero, so it measures this video only
-local file_no = 0
-mp.register_event("start-file", function() file_no = file_no + 1 end)
-local function with_file(cd) return (cd and (cd .. ",") or "") .. "file=" .. file_no end
 local function native_specs()
     local o = {}
     local disp = mp.get_property_number("display-fps", 0)
     if disp and disp > 0 then o[#o + 1] = string.format("display_fps=%.3f", disp) end
     if opts["native-opts"] ~= "" then o[#o + 1] = opts["native-opts"] end
     -- deinterlaced in front: a fixed Smoother keeps the output rate it asks for (the engine halves it on the fields)
-    if not opts["native-opts"]:find("extra=", 1, true) then o[#o + 1] = "extra=[" .. (deint.set and "deinterlaced=1|" or "") .. "file=" .. file_no .. "]" end
+    if deint.set and not opts["native-opts"]:find("extra=", 1, true) then o[#o + 1] = "extra=[deinterlaced=1]" end
     local s = "@pushmpc:pushmpc" .. (#o > 0 and ("=" .. table.concat(o, ":")) or "")
     if mp.get_property("hwdec-current", "no") == "d3d11va" then return { s } end
     local vp = mp.get_property_native("video-params") or {}
@@ -591,7 +585,7 @@ function vs_status_watch()
         local cd = colour_data()   -- the re-added instance opens with the stream's colour too (as in ensure)
         -- deinterlaced in front: a fixed Smoother keeps the output rate it asks for (the plugin halves it on the fields)
         if deint.set then cd = (cd and (cd .. ",") or "") .. "deinterlaced=1" end
-        mp.commandv("vf", "append", spec .. ":user-data=[" .. with_file(cd) .. "]")
+        mp.commandv("vf", "append", cd and (spec .. ":user-data=[" .. cd .. "]") or spec)
     end)
 end
 local busy = false
@@ -658,7 +652,7 @@ local function ensure(early)
         -- report left from before (another file, a reused pid) must not trigger the fallback
         if early then os.remove(colour_file()) end
         local cd = early and ("mpvver=" .. mpv_version) or colour_data()
-        local ok, err = mp.commandv("vf", "append", spec .. ":user-data=[" .. with_file(cd) .. "]")
+        local ok, err = mp.commandv("vf", "append", cd and (spec .. ":user-data=[" .. cd .. "]") or spec)
         if not ok then
             failed_for = path
             msg.warn("PushMPC's filter could not start (" .. tostring(err) .. "): playing without it")
@@ -708,7 +702,7 @@ local function colour_unknown()
     busy = true
     mp.commandv("vf", "remove", "@pushmpc")
     local cd = colour_data()
-    mp.commandv("vf", "append", spec .. ":user-data=[" .. with_file(cd) .. "]")
+    mp.commandv("vf", "append", cd and (spec .. ":user-data=[" .. cd .. "]") or spec)
     busy = false
 end
 pm_colour_unknown = colour_unknown   -- the status timer checks it too (the file may appear after video-params)

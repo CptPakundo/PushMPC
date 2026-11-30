@@ -5146,7 +5146,8 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     // pushcore runs only its held-frame test until it finds held drawings (HeldFrames.h RouteGate); until then, and
     // again once they stop, frames go to frame generation as with Animation Off, but for the live flash / impact hold
     // (two frames of look-ahead, a whole-frame test: HoldPlan.h DetectTransientLite): live action is not planned,
-    // re-timed or repaired (it was, and a planner wait there cut 216 fps to 13-16 on an RTX 5090). On (2): from the first frame.
+    // re-timed or repaired (it was, and a planner wait there cut 216 fps to 13-16 on an RTX 5090). On (2): once the full setup
+    // takes over (the full graph's first frame; never on the quick-start graph, round 8).
     p.heldFrames = (g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) && p.multiplier > 1 && s.enable && s.animation != pm::kOff ? (s.animation == pm::kAuto ? 1 : 2) : 0;
     // round 5: the animation mode and the holds (pushcore makes hold plans only with heldFrames)
     if ((g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && p.heldFrames) { p.animationMode = c.animMode; p.holdFlags = c.holdFlags; }

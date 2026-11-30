@@ -78,12 +78,6 @@ for _kv in str(_ud).split(","):
 # when mpv knows no colour yet): mpv's dummy frame carries frame 0's params (pushmpc.MpvColour, vsplugin mp_params.h).
 # mpv logs "Frame requested during init" for that one read, by design. The user-data's colour wins when it has one.
 _mpvver = str(_args.pop("mpvver", "") or "")
-# pushmpc.lua's file number (counted per file; this script reloads on every seek with the same one): the main Enhance
-# call takes it as text (a new number = a new file: a reused core's held-frame route measures this video from zero);
-# only a plugin that knows the argument gets it (an older pushmpc_vs.dll would refuse the call)
-_file = _args.pop("file", None)
-if _file is not None and "file:" not in str(getattr(core.pushmpc.Enhance, "signature", "")):
-    _file = None
 if "transfer" not in _args and hasattr(core.pushmpc, "MpvColour"):
     _mc = core.pushmpc.MpvColour(_raw, mpvver=_mpvver)
     if int(_mc["ok"]):
@@ -171,8 +165,6 @@ else:
     if _backend == "nvidia" and _interp == "portable":
         clip = core.pushmpc.Enhance(clip, backend="portable", **_args)
         _args["smoother"] = "off"
-    if _file is not None:
-        _args["file"] = str(_file)
     clip = core.pushmpc.Enhance(clip, backend=_backend, **_args)
 # mpv's vf=vapoursynth takes planar YUV only ("Unsupported output format" for RGB): the plugin's full-chroma RGB output
 # (chroma auto/444) goes to YUV 4:4:4, so no chroma resolution is lost. mpv keeps the input's colour parameters for the

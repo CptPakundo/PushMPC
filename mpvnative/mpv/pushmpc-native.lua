@@ -39,8 +39,6 @@ local function user_filter()
 end
 
 local last_src = nil
-local file_no = 0   -- counted per file (start-file): the engine's new-file signal (extra file=N)
-mp.register_event("start-file", function() file_no = file_no + 1 end)
 local function apply()
     if hook then return end   -- the hook owns @pushmpc
     if last == nil and user_filter() then return end
@@ -63,9 +61,7 @@ local function apply()
         -- full screen (Auto: no window composition per shown frame); through "extra", which every vf_pushmpc knows
         if not string.find(opts.opts, "extra=", 1, true) then
             -- deinterlaced in front: a fixed Smoother keeps the output rate it asks for (the engine halves it on the fields)
-            -- file=N: this file's number (mpv re-creates the filter on every seek; a new number tells the engine a new file
-            -- began, so the held-frame route's gate measures this video from zero)
-            o[#o + 1] = "extra=[display_fs=" .. (mp.get_property_native("fullscreen") and "1" or "0") .. (deint.set and "|deinterlaced=1" or "") .. "|file=" .. file_no .. "]"
+            o[#o + 1] = "extra=[display_fs=" .. (mp.get_property_native("fullscreen") and "1" or "0") .. (deint.set and "|deinterlaced=1" or "") .. "]"
         end
         if opts.opts ~= "" then o[#o + 1] = opts.opts end
         if #o > 0 then spec = spec .. "=" .. table.concat(o, ":") end

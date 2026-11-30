@@ -172,7 +172,8 @@ typedef struct PushCoreSettings {
        live transient hold in holdFlags: through a queue of two frames of look-ahead that holds a whole-picture flash or
        inserted frame instead of blending it) (PushCoreStats.repairActive / the log's "held-frame route" lines tell).
        Frames waiting for look-ahead go as they are once the caller's stream clock (PushCoreSubmitTiming.streamNow100ns)
-       reaches their presentation deadline, else after 250 ms without a new source frame. 2 = from the first frame, and the
+       reaches their presentation deadline, else after 250 ms without a new source frame. 2 = from the first frame (on an
+       instance opened with PUSHCORE_FLAG_QUICK_GRAPH: once the full graph takes over), and the
        per-region source repair runs without waiting for held drawings to be found (Animation On). Default 0. */
     int32_t heldFrames;
     /* Appended (PUSHCORE_FEATURE_ANIME_SR): the anime upscaler that srMethod PUSHCORE_SR_METHOD_PMML runs
@@ -392,7 +393,8 @@ typedef struct PushCoreStats {
        composed pair (D3D11 timestamps); test: the held-frame / flash test per tested source frame (D3D11 timestamps, both
        compares). repairShare / composeShare: the share of the source frames given to the graph in the last 3 s that were
        repaired / had their pair composed (0..1). fullCostRecentP95Ms: p95 of the full groups' cost (as fullCostRecentMs,
-       the last 3 s). routeArmed: 1 = the held-frame route is armed now (Animation On, or Auto with held drawings found). */
+       the last 3 s). routeArmed: 1 = the held-frame route is armed now (Animation On, or Auto with held drawings found; never on the
+       quick-start graph). */
     double fullCostRecentP95Ms;
     double repairMsP50, repairMsP95;
     double composeMsP50, composeMsP95;

@@ -160,7 +160,8 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     p.hudLock = p.multiplier > 1 ? pm::HudLockValue(s, true) : 0;
     // held-frame re-timing (animation drawn on twos / threes), as the DirectShow filter: with frame generation unless
     // Animation is Off; Auto (1) = pushcore runs its route only while held drawings are found (HeldFrames.h RouteGate) and
-    // otherwise only the held-frame and live flash tests, On (2) = from the first frame. pushcore then holds up to a dozen
+    // otherwise only the held-frame and live flash tests, On (2) = from the full graph's first frame (never on the quick-start
+    // graph: it starts once the full setup takes over, round 8). pushcore then holds up to a dozen
     // source frames (its queue): both callers take a pair's outputs that much later (the VapourSynth Pipeline's
     // look-ahead, pushmpc_vs.cpp kCoreLookahead; vf_pushmpc feeds on while outputs are held, its outputs mapped by
     // timestamp, mpvnative/engine/core_out_map.h). The animation mode and the holds come with it (the core ships with the

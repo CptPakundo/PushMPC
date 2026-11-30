@@ -991,7 +991,8 @@ private:
 // CadenceEvidence (its window, its 48-frame minimum and its open / close hysteresis, 10 % / 6 %): on twos half the frames
 // are evidence, on threes two thirds; live action has next to none (HeldFrames.h: 1.6 % wholly held frames on a
 // live-action episode, mostly near-still shots, whose runs are longer than the lookahead).
-// heldFrames 2 (Animation On) is armed from the first frame and never disarmed.
+// heldFrames 2 (Animation On) is armed from the first frame and never disarmed, except on the quick-start graph (RouteArmed
+// below): there it starts once the full setup takes over (round 8, the user's decision).
 class RouteGate {
 public:
     explicit RouteGate(size_t window = 240) : m_ev(window) {}

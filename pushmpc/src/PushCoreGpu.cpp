@@ -833,7 +833,8 @@ struct PushCore {
     // Animation Auto (heldFrames 1): the route (this queue, the planner, the hold compose, the source repair) runs only
     // while held drawings are found (HeldFrames.h RouteGate); until then frames go to the graph as with Animation Off and
     // only the held-frame test runs (heldDetecting), its results read later without a wait. Animation On (heldFrames 2):
-    // armed from the first frame. The gate lives as long as the instance (a reload or a seek keeps what it measured); a full
+    // armed from the first frame (not on the quick-start graph: once the full setup takes over). The gate lives as long as
+    // the instance (a reload or a seek keeps what it measured); a full
     // graph after a quick start begins with the quick graph's (round 8, pushcore_routeHandover).
     pushmpc::held::RouteGate routeGate;
     // Round 8: the quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the gate measures, the route never arms (HeldFrames.h
