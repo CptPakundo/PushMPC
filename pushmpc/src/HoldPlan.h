@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace pushmpc::held {
@@ -63,7 +64,31 @@ inline void WarpPrev(const CellGrid& prev, const RegionFrame& r, std::vector<flo
 
 inline constexpr float kRigidShare = 0.15f;    // camera residual / edge contrast of the whole picture for a rigid move
 inline constexpr float kInterpShare = 0.25f;   // camera residual / block contrast below which it is interpolation, not change
-inline BlockMotion MatchBlocks(const CellGrid& prev, const CellGrid& cur, const RegionFrame& r, float thr, int fine = 8, int wide = 40)
+// Round 15a (the user's 29.97 anime: the planner thread classified at 25.9 ms a frame on one graph, 29.3 on another, of a
+// 33.4 ms source interval, and the queue's head waited for its plan at the presentation deadline after each rebuild and
+// seek): pass 1's block rows are independent (each block writes only its own entries), so they run on a few threads, at
+// most a quarter of the logical processors and no more than 4 (the decoder, the renderer and the graph's own threads
+// keep the rest). threads: 0 = that choice, 1 = one thread (the tests compare both), n = n.
+inline unsigned MatchThreads(unsigned threads, int rows)
+{
+    unsigned n = threads;
+    if (!n) { const unsigned hw = std::thread::hardware_concurrency(); n = std::clamp(hw / 4u, 1u, 4u); }
+    return std::max(1u, std::min(n, unsigned(std::max(rows, 1))));
+}
+template <class Row> inline void MatchRows(int rows, unsigned threads, Row&& row, uint64_t& searched, uint64_t& coarse)
+{
+    const unsigned n = MatchThreads(threads, rows);
+    std::vector<uint64_t> s(n, 0), c(n, 0);
+    std::vector<std::thread> t;
+    unsigned started = 1;
+    try { for (unsigned k = 1; k < n; ++k) { t.emplace_back([&, k] { for (int by = int(k); by < rows; by += int(n)) row(by, s[k], c[k]); }); ++started; } }
+    catch (...) {}
+    // rows of threads that did not start run here (rows k, k + n, ...), with this thread's own
+    for (unsigned k = 0; k < n; ++k) if (k == 0 || k >= started) for (int by = int(k); by < rows; by += int(n)) row(by, s[k], c[k]);
+    for (auto& x : t) x.join();
+    for (unsigned k = 0; k < n; ++k) { searched += s[k]; coarse += c[k]; }
+}
+inline BlockMotion MatchBlocks(const CellGrid& prev, const CellGrid& cur, const RegionFrame& r, float thr, int fine = 8, int wide = 40, unsigned threads = 0)
 {
     BlockMotion m;
     if (!r.valid || r.cut || !prev.ok() || !cur.ok() || prev.w != cur.w || prev.h != cur.h || r.changed.size() != cur.v.size()) return m;
@@ -103,14 +128,16 @@ inline BlockMotion MatchBlocks(const CellGrid& prev, const CellGrid& cur, const 
     std::vector<float> pw;
     WarpPrev(prev, rc, pw);
     auto P = [&](int x, int y) { x = std::clamp(x, 0, W - 1); y = std::clamp(y, 0, H - 1); return pw[size_t(y) * W + x]; };
-    for (int by = 0; by < BH; ++by)
+    // pass 1, one block row at a time (round 15a: the rows run on several threads, MatchRows; each block writes only its
+    // own entries, the counters are summed per thread: the result is the same as one thread's)
+    auto row = [&](int by, uint64_t& searched, uint64_t& coarse) {
         for (int bx = 0; bx < BW; ++bx) {
             int nch = 0;
             for (int j = 0; j < B; ++j) for (int i = 0; i < B; ++i) nch += r.changed[size_t(by * B + j) * W + bx * B + i];
             if (nch < B * B / 4) continue;
             const size_t bi = size_t(by) * BW + bx;
             m.nch[bi] = uint16_t(nch);
-            ++m.searched;
+            ++searched;
             // SAD with early termination (limit: the best so far)
             auto sad = [&](int dx, int dy, float limit, int step) {
                 double e = 0; const double lim = double(limit) * (B * B) / (step * step);
@@ -133,7 +160,7 @@ inline BlockMotion MatchBlocks(const CellGrid& prev, const CellGrid& cur, const 
                     for (int dx = -wide; dx <= wide; dx += 2) { if (std::abs(dx) <= fine && std::abs(dy) <= fine) continue; const float e = sad(dx, dy, cb, 2); if (e < cb) { cb = e; cx = dx; cy = dy; } }
                 for (int dy = cy - 1; dy <= cy + 1; ++dy)
                     for (int dx = cx - 1; dx <= cx + 1; ++dx) { const float e = sad(dx, dy, best, 1); if (e < best) { best = e; bdx = dx; bdy = dy; } }
-                ++m.coarse;
+                ++coarse;
             }
             if (best > accept && best > 0.f) {
                 // half a cell around the best: a camera estimate a fraction off (text lines, weak texture in one direction)
@@ -174,6 +201,8 @@ inline BlockMotion MatchBlocks(const CellGrid& prev, const CellGrid& cur, const 
                 if (m.state[bi] == 3 && m.camOk[bi] && best >= 0.8f * zero) m.state[bi] = 4;
             }
         }
+    };
+    MatchRows(BH, threads, row, m.searched, m.coarse);
     // pass 2: a block with two motions (an occlusion edge, a window over a scrolling background) is explained when every
     // cell matches the camera or one of its neighbour blocks' shifts
     for (int by = 0; by < BH; ++by)

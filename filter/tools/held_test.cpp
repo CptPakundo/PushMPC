@@ -106,6 +106,8 @@ static bool OnGrid(const std::vector<Out>& o, int64_t step, uint32_t k, std::str
     return true;
 }
 
+static int g_matchCompared = 0, g_matchMismatch = 0; static uint64_t g_matchSearched = 0;   // round 15a: MatchBlocks threads vs one
+
 static void TestRules()
 {
     Check(SpanMultiplier(2, 4, 8) == 8 && SpanMultiplier(3, 4, 8) == 6 && SpanMultiplier(2, 5, 8) == 5 && SpanMultiplier(3, 5, 8) == 5, "span multiplier: largest divisor of g x k within the cap");
@@ -756,6 +758,13 @@ struct Run {
         for (int f = 1; f < frames; ++f) {
             r[size_t(f)] = CompareRegions(g[size_t(f - 1)], g[size_t(f)]);
             const BlockMotion bm = MatchBlocks(g[size_t(f - 1)], g[size_t(f)], r[size_t(f)], kCellChangeCodes);
+            // round 15a: the block rows on several threads give exactly one thread's result
+            for (const unsigned n : { 1u, 3u, 4u }) {
+                const BlockMotion o = MatchBlocks(g[size_t(f - 1)], g[size_t(f)], r[size_t(f)], kCellChangeCodes, 8, 40, n);
+                ++g_matchCompared; g_matchSearched += o.searched;
+                if (o.sx != bm.sx || o.sy != bm.sy || o.res != bm.res || o.zero != bm.zero || o.nch != bm.nch || o.state != bm.state || o.camOk != bm.camOk ||
+                    o.searched != bm.searched || o.coarse != bm.coarse || o.rigid != bm.rigid || o.camFixX != bm.camFixX || o.camFixY != bm.camFixY) ++g_matchMismatch;
+            }
             std::vector<int16_t> nx, ny;
             objs[size_t(f)] = ClassifyObjects(r[size_t(f)], bm, px, py, &nx, &ny);
             px.swap(nx); py.swap(ny);
@@ -1790,6 +1799,8 @@ int main()
     TestRound5Compose();
     TestFilmTime();
     TestLowSpan();
+    Check(g_matchCompared > 0 && g_matchSearched > 0 && g_matchMismatch == 0, "MatchBlocks (round 15a): block rows on 3 and 4 threads give one thread's result exactly, on every pair of the hold-plan scenes (" +
+          std::to_string(g_matchCompared) + " compared, " + std::to_string(g_matchSearched) + " blocks searched, " + std::to_string(g_matchMismatch) + " different)");
     std::printf("RESULT %s: %d of %d checks passed\n", g_fail ? "FAIL" : "PASS", g_checks - g_fail, g_checks);
     return g_fail ? 1 : 0;
 }
