@@ -5187,8 +5187,11 @@ static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
 }
 static std::wstring GraphKey(const PushCoreSettings& p)
 {
-    return std::format(L"{} {}x q{} t{} sr{} m{} L{} style{} nr{} hdr{} deband{} sub{} hud{} held{}", pm::FgMethodLabel(MethodOf(p.fgBackend)), p.multiplier, p.vfgQuality, p.fgTier,
-                       p.sr, p.srMethod, p.srQuality, p.srFamily, p.nr, p.videoHdr, p.deband ? int(p.debandStrength) : -1, p.subtitleHold, p.hudLock, p.heldFrames);
+    // round 15a: the fields SameGraph compares that the key left out are appended (the user's log showed "deband -1 -> 3"
+    // for a rebuild whose cause was the holds: line art and sign hold on)
+    return std::format(L"{} {}x q{} t{} sr{} m{} L{} style{} nr{} hdr{} deband{} sub{} hud{} held{} holds{} anim{} guard{} target{} lite{} asr{}", pm::FgMethodLabel(MethodOf(p.fgBackend)), p.multiplier, p.vfgQuality, p.fgTier,
+                       p.sr, p.srMethod, p.srQuality, p.srFamily, p.nr, p.videoHdr, p.deband ? int(p.debandStrength) : -1, p.subtitleHold, p.hudLock, p.heldFrames,
+                       p.holdFlags, p.animationMode, p.cutGuard, p.srTarget, p.fgLite, p.animeSrModel);
 }
 void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 {
@@ -5752,10 +5755,14 @@ void CPushMpcFilter::AutoLoop()
                 const bool valid = ok && st.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST && m_mode == Mode::Active && !m_reloading && !m_settingsPending && !m_faulted;
                 const pm::RouteCost rc = RouteCostOf(st, ok);
                 pm::RouteWatch::Event ev;
-                { std::lock_guard<std::mutex> lk(m_routeLock); ev = m_route.Observe(valid, valid && st.routeArmed != 0, rc, QpcMs(Qpc()) / 1000.0); }
-                if (ev == pm::RouteWatch::Event::Counted) Log(std::format("Auto: the held-frame route is armed and measured ({:.1f} ms per source frame: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it",
-                                                                     pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare, rc.lineInCompose ? ", line art in it" : ""));
-                else if (ev == pm::RouteWatch::Event::Gone) Log("Auto: the held-frame route disarmed (no held drawings now): Auto decides again without its cost");
+                bool remembered = false; pm::RouteCost term;
+                { std::lock_guard<std::mutex> lk(m_routeLock); ev = m_route.Observe(valid, valid && st.routeArmed != 0, rc, QpcMs(Qpc()) / 1000.0); remembered = m_route.Remembered(); term = m_route.Term(); }
+                // round 15a: an arm again in this file counts the term an earlier arm measured at once (RouteWatch::Remembered)
+                const pm::RouteCost& shown = ev == pm::RouteWatch::Event::Counted && remembered ? term : rc;
+                if (ev == pm::RouteWatch::Event::Counted) Log(std::format("Auto: the held-frame route is armed and measured ({:.1f} ms per source frame{}: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it",
+                                                                     pm::RouteMeanMs(shown), remembered ? ", the highest an earlier arm of this file measured (this arm's readings replace it when higher)" : "",
+                                                                     std::max(0.0, shown.testMs), std::max(0.0, shown.repairMs), 100.0 * shown.repairShare, std::max(0.0, shown.composeMs), 100.0 * shown.composeShare, shown.lineInCompose ? ", line art in it" : ""));
+                else if (ev == pm::RouteWatch::Event::Gone) Log("Auto: the held-frame route disarmed (no held drawings now): its cost is no longer counted; nothing applies at once");
                 else if (ev == pm::RouteWatch::Event::Grew) Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms per source frame (test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it (a lower multiplier applies at once)",
                                                                             pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare, rc.lineInCompose ? ", line art in it" : ""));
             }
@@ -5942,8 +5949,9 @@ void CPushMpcFilter::AutoLoop()
         // round 10 ("Count the cost"): the route counted (armed and measured) or gone (the gate disarmed) since the choice
         // Auto last settled on: decided again now, not after the measured-cost path's waits (its 10 s on a graph, 20 s
         // between cost changes, the 5 % spare for an upgrade: on disarm the plan Auto made before the arm comes back). The
-        // only hysteresis is the gate's own arm / disarm (pm::RouteWatch). A new multiplier needs a rebuild (pushcore's live
-        // path refuses a multiplier change): the drain and the reload as every Auto change.
+        // only hysteresis is the gate's own arm / disarm (pm::RouteWatch). Round 15a: a new multiplier no higher than the
+        // graph's own is applied live (pushcore's live path, TryApplyLive: no drain, no rebuild); a higher one, or another
+        // method, upscaler or holds, rebuilds (the drain and the reload). The disarm itself applies nothing (Due::Gone below).
         // Round 12: the counted term grew since (pm::RouteSeen::Due::Grew; src.route, from SourceInfo above, is already the
         // grown term): a lower multiplier applies now, whole (pm::RouteGrowthApplies; the user's "Allow the multiplier to
         // drop"); anything else waits for the measured-cost path below. A fixed Smoother stays the user's: no growth path.
@@ -5972,6 +5980,18 @@ void CPushMpcFilter::AutoLoop()
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, cur.multiplier,
                             SameGraph(next, cur) ? "; the choice stays" : "; the rest of the new choice waits for the regular decide"));
             m_routeSeen.Take(rw);
+        }
+        // round 15a (the user's 29.97 anime: 5x -> 6x at a disarm, the route armed again 10 s later): the route disarmed since
+        // the choice Auto settled on: that choice stays, nothing applies at once. The measured-cost path below may go up
+        // later, counting the disarm as a cost change (its 20 s from here), and an arm again starts with the term this file
+        // measured (RouteWatch::Remembered). A change of the inputs at the same tick takes the regular way below.
+        if (routeKind == pm::RouteSeen::Due::Gone && !inputs) {
+            pm::Choice running; { std::lock_guard<std::mutex> lk(m_autoLock); running = m_choice; }
+            LogChoice("held-frame route disarmed: its cost no longer counted; the choice stays", running);
+            Log("Auto: the disarm applies nothing at once: a higher multiplier waits for the measured-cost path (20 s after this cost change), an arm again counts this file's measured route cost at once");
+            m_routeSeen.Take(rw);
+            m_lastCostChangeQpc = q;
+            continue;
         }
         if (SameGraph(next, cur)) {
             if (routeDue) LogChoice((routeWhy + "; the choice stays").c_str(), c);
@@ -6109,10 +6129,33 @@ void CPushMpcFilter::AdoptLate()
 bool CPushMpcFilter::TryApplyLive(int64_t t0)
 {
     int lr = PUSHCORE_NEEDS_REBUILD;
-    { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core); }
+    PushCoreOutputInfo oi = {};
+    bool haveOi = false;
+    {
+        std::lock_guard<std::mutex> lk(m_coreLock);
+        if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core);
+        if (lr == PUSHCORE_OK && m_core) haveOi = m_api->outputInfo(m_core, &oi) == PUSHCORE_OK;
+    }
     if (lr != PUSHCORE_OK) return false;
     ++m_reloads;
-    Log(std::format("settings applied live in {:.1f} ms, no rebuild", QpcMs(Qpc() - t0)));
+    // round 15a: a new frame generation multiplier no higher than the graph's own runs on the graph as it is (pushcore's
+    // live path, no drain, no source frames shown): the deliverer paces by the new multiplier from here, the FG admission
+    // starts as on a new graph (its windows read the old multiplier's pairs; PushMpcAdmission.h AdmissionNewGraph), and the
+    // route's readings of the new multiplier are held for one share window (RouteWatch::Hold, as after a reload)
+    const uint32_t was = m_mult.load();
+    const bool multChanged = haveOi && oi.multiplier && oi.multiplier != was;
+    if (haveOi) {
+        m_oi = oi;
+        m_mult = oi.multiplier ? oi.multiplier : 1;
+    }
+    if (multChanged) {
+        const int lvl = m_fgLevel.load();
+        const pm::AdmNewGraph ng = pm::AdmissionNewGraph(lvl);
+        m_fgLevel = ng.level; m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
+        if (lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
+        { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
+        Log(std::format("settings applied live in {:.1f} ms, no rebuild: frame generation x{} (was x{}) on the running graph: {}; output {}x{} x{}", QpcMs(Qpc() - t0), oi.multiplier, was, oi.description, oi.width, oi.height, oi.multiplier));
+    } else Log(std::format("settings applied live in {:.1f} ms, no rebuild", QpcMs(Qpc() - t0)));
     SetStatus(L"active: " + Widen(m_oi.description) + std::format(L" (settings applied {}x)", m_reloads));
     return true;
 }

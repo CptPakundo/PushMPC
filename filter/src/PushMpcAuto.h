@@ -109,8 +109,15 @@ inline constexpr double kRouteShareWindowS = 3.0;
 //     counted at 2.1 ms, 10x stayed; the route measured 4.1 ms later and 10x delivered 159 of 216 fps). Whatever else a
 //     higher term would change (the upscaler level, the extras) waits for the host's regular, paced decide, so a creeping
 //     term cannot cause a series of reloads; as the term is a sticky maximum while armed, the step-downs are finite.
-//   - Gone when the core reports the route not armed (the gate's own disarm): one Gone event, the host decides again at
-//     once (frame generation may go back up). The gate's arm / disarm is the only hysteresis; no number of its own.
+//   - Gone when the core reports the route not armed (the gate's own disarm): one Gone event. Round 15a (the user's 29.97
+//     anime: 5x -> 6x at the disarm, the route armed again 10 s later and its term grew back over 6x): a disarm applies
+//     nothing at once; a higher multiplier comes only through the host's paced measured-cost path, which counts the
+//     disarm as a cost change and waits its own time from it (the filter's 20 s between cost changes; mpv has no paced
+//     path: it goes up at its next content re-decide). The gate's arm / disarm is the only hysteresis; no number of its own.
+//   - Round 15a: the term a disarmed arm had counted is kept for the file (Remembered(); the highest of its arms): when the
+//     route arms again, that term counts at once (one Counted event, the host decides again: it starts covered), and a
+//     reading of the new arm replaces it only when higher, as above. So an arm, a disarm and an arm again never step the
+//     multiplier up and back down for a cost this file has measured already. Reset() (a new file) forgets it.
 //   - A read that is not of a running full graph (a reload or its warm-up, a quick graph, no route block: valid false)
 //     changes nothing, so a rebuild for the new multiplier never reads as a disarm.
 // The hosts act on what changed since their last settled choice (RouteSeen below), not on the events alone: a re-decide
@@ -122,18 +129,27 @@ public:
     Event Observe(bool valid, bool armed, const RouteCost& cost, double tS)
     {
         if (!valid) { m_gap = true; return Event::None; }
-        if (!armed) { const bool was = m_counted; Reset(); return was ? Event::Gone : Event::None; }
+        if (!armed) {
+            const bool was = m_counted;
+            if (was && RouteMeanMs(m_term) > RouteMeanMs(m_last)) m_last = m_term;   // round 15a: kept for this file's next arm
+            Disarm();
+            return was ? Event::Gone : Event::None;
+        }
         // round 12c (window 5, mpcfix F2): after a rebuild pushcore's share window starts empty (repair 5.19 x 42 % right
         // after a reload against 2.87 x 68 % before), so the first readings of a new graph are held for one share window:
         // a gap in the valid reads (the filter's reload) or a host's Hold() (mpv's warm reload, which never reads invalid)
         if (m_gap) { m_gap = false; Hold(tS); }
-        if (!m_armed) { m_armed = true; m_since = tS; }
+        if (!m_armed) {
+            m_armed = true; m_since = tS;
+            // round 15a: an arm again in this file starts with the term an earlier arm counted (it starts covered)
+            if (RouteMeanMs(m_last) > 0) { m_term = m_last; m_counted = true; m_remembered = true; ++m_gen; return Event::Counted; }
+        }
         const double ms = RouteMeanMs(cost);
         if (tS - m_since < kRouteShareWindowS || tS < m_holdUntil || ms <= 0) return Event::None;
         const bool higher = ms > RouteMeanMs(m_term);
         // round 12b: once this arm's compose was measured with line art in it, a higher reading keeps that flag (pushcore's
         // budget can shed line art for a while; then it runs no line art and the prior must not come back on its own)
-        if (higher) { const bool line = m_term.lineInCompose; m_term = cost; m_term.lineInCompose = cost.lineInCompose || line; }
+        if (higher) { const bool line = m_term.lineInCompose; m_term = cost; m_term.lineInCompose = cost.lineInCompose || line; m_remembered = false; }
         if (m_counted) { if (!higher) return Event::None; ++m_gen; return Event::Grew; }
         m_counted = true; ++m_gen;
         return Event::Counted;
@@ -141,31 +157,36 @@ public:
     RouteCost Term() const { return m_counted ? m_term : RouteCost{}; }   // Source.route
     bool Counted() const { return m_counted; }
     bool Armed() const { return m_armed; }
+    // round 15a: the counted term is the one an earlier arm of this file measured (no reading of this arm above it yet)
+    bool Remembered() const { return m_counted && m_remembered; }
     // changes whenever Term() does (Counted, each Grew, Gone, a Reset of a counted term) and never goes back, so a host's
     // copy from before a Reset never matches by chance
     uint32_t Generation() const { return m_gen; }
     void Hold(double tS) { m_holdUntil = std::max(m_holdUntil, tS + kRouteShareWindowS); }   // a new graph: its shares refill first
-    void Reset() { if (m_counted) ++m_gen; m_armed = m_counted = false; m_since = 0; m_term = {}; }
+    // a new file: nothing of the last one's route counts (the term its arms measured is forgotten too)
+    void Reset() { Disarm(); m_last = {}; }
 private:
-    bool m_armed = false, m_counted = false;
+    void Disarm() { if (m_counted) ++m_gen; m_armed = m_counted = m_remembered = false; m_since = 0; m_term = {}; }
+    bool m_armed = false, m_counted = false, m_remembered = false;
     double m_since = 0, m_holdUntil = 0;
     bool m_gap = false;
     uint32_t m_gen = 0;
-    RouteCost m_term;
+    RouteCost m_term, m_last;
 };
 // What a host's last settled choice counted of the route (one per decision owner: the filter's Auto loop, each mpv
-// filter instance). Switch = counted or gone since: decide again and apply what comes out (round 10). Grew = the counted
-// term rose since: decide again and apply only a step-down of frame generation (RouteGrowthApplies). Take() once the
-// host has settled (applied the choice, or kept the one running), and at open.
+// filter instance). Switch = counted since: decide again and apply what comes out (round 10). Grew = the counted
+// term rose since: decide again and apply only a step-down of frame generation (RouteGrowthApplies). Gone (round 15a) =
+// the route disarmed since: the running choice stays (log it, Take()); a higher multiplier is the paced path's to make
+// (RouteWatch above). Take() once the host has settled (applied the choice, or kept the one running), and at open.
 struct RouteSeen {
-    enum class Due { None, Switch, Grew };
+    enum class Due { None, Switch, Grew, Gone };
     bool counted = false;
     uint32_t gen = 0;
     double ms = 0;   // the term that choice counted (RouteMeanMs; for the hosts' log lines)
     RouteCost term;  // that term itself
     Due Check(const RouteWatch& w) const
     {
-        if (w.Counted() != counted) return Due::Switch;
+        if (w.Counted() != counted) return w.Counted() ? Due::Switch : Due::Gone;
         return w.Counted() && w.Generation() != gen ? Due::Grew : Due::None;
     }
     void Take(const RouteWatch& w) { counted = w.Counted(); gen = w.Generation(); term = w.Term(); ms = RouteMeanMs(term); }

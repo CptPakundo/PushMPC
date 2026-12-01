@@ -76,7 +76,9 @@ private:
 // one generated frame per source frame, inside the judged stretch). The level is a verdict on the graph whose windows it
 // read: a graph that a reload builds starts at full groups and its own windows decide, with the two grace windows every
 // reload gives (a severe window still steps down at once; the step-down rules are unchanged). A live apply ('settings
-// applied live') keeps the graph, and the level with it; a flush and a rate change keep their own rules.
+// applied live') keeps the graph, and the level with it, unless it changed the multiplier (round 15a: the multiplier
+// changes on the running graph; its pairs are then other pairs, as a new graph's); a flush and a rate change keep their
+// own rules.
 struct AdmNewGraph { int level; int grace; int histN; int good; };
 inline AdmNewGraph AdmissionNewGraph(int /*levelOfTheOldGraph*/) { return { 0, 2, 0, 0 }; }
 

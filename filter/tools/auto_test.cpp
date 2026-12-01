@@ -949,10 +949,16 @@ int main()
             const Ev g0 = w.Observe(true, true, shed, kRouteShareWindowS + 1);
             const bool kept = w.Term().lineInCompose && std::fabs(RouteMeanMs(w.Term()) - RouteMeanMs(shed)) < 1e-9;
             w.Observe(true, false, {}, kRouteShareWindowS + 2);
-            w.Observe(true, true, f2l, kRouteShareWindowS + 3);
+            const Ev r0 = w.Observe(true, true, f2l, kRouteShareWindowS + 3);
             w.Observe(true, true, f2l, 2 * kRouteShareWindowS + 3);
-            check(c0 == Ev::Counted && g0 == Ev::Grew && kept && w.Counted() && !w.Term().lineInCompose,
-                  L"route watch, round 12b: line art seen in this arm's compose stays with a higher term; a new arm starts without it");
+            // round 15a: an arm again in the same file starts with the earlier arm's term, its line-art flag with it; a new
+            // file (Reset) starts without either
+            const bool again = r0 == Ev::Counted && w.Remembered() && w.Term().lineInCompose && std::fabs(RouteMeanMs(w.Term()) - RouteMeanMs(shed)) < 1e-9;
+            w.Reset();
+            w.Observe(true, true, f2l, 100.0);
+            w.Observe(true, true, f2l, 100.0 + kRouteShareWindowS);
+            check(c0 == Ev::Counted && g0 == Ev::Grew && kept && again && w.Counted() && !w.Remembered() && !w.Term().lineInCompose,
+                  L"route watch, round 12b + 15a: line art seen in this arm's compose stays with a higher term, and with the term an arm again in this file starts from; a new file starts without it");
         }
         // RouteWatch: when the term is counted and when it goes (the hosts' trigger for a prompt re-decide)
         {
@@ -997,9 +1003,17 @@ int main()
             check(w.Observe(false, false, {}, t0 + 62) == Ev::None && w.Counted(), L"route watch: an invalid read is never a disarm");
             const Ev g = w.Observe(true, false, {}, t0 + 63);
             check(g == Ev::Gone && !w.Counted() && RouteMeanMs(w.Term()) == 0.0 && w.Observe(true, false, {}, t0 + 64) == Ev::None, L"route watch: the gate's disarm: gone, once");
-            // the next arm starts its own share window (a gate that flips arms the route twice: two switches, no more)
+            // round 15a: the next arm in this file starts with the term this file measured (the higher one, hi): counted at
+            // the arm, no share-window wait; its own lower reading after the window changes nothing (no step up and down)
             const Ev a1 = w.Observe(true, true, f2w3, t0 + 65), a2 = w.Observe(true, true, f2w3, t0 + 65 + kRouteShareWindowS);
-            check(a1 == Ev::None && a2 == Ev::Counted, L"route watch: a new arm counts after its own share window");
+            check(a1 == Ev::Counted && w.Remembered() && a2 == Ev::None && std::fabs(RouteMeanMs(w.Term()) - RouteMeanMs(hi)) < 1e-9,
+                  L"route watch, round 15a: an arm again in the same file counts the term it measured before, at the arm");
+            {   // a new file (Reset): the next arm counts after its own share window, as the first arm of a file
+                RouteWatch nf = w; nf.Observe(true, false, {}, t0 + 70); nf.Reset();
+                const Ev n1 = nf.Observe(true, true, f2w3, t0 + 71), n2 = nf.Observe(true, true, f2w3, t0 + 71 + kRouteShareWindowS);
+                check(n1 == Ev::None && n2 == Ev::Counted && !nf.Remembered() && std::fabs(RouteMeanMs(nf.Term()) - f2Ms) < 1e-9,
+                      L"route watch: a new file's first arm counts after its own share window (Reset forgets the last file's term)");
+            }
             RouteWatch un; un.Observe(true, true, f2w3, 0.0);
             check(un.Observe(true, false, {}, 1.0) == Ev::None, L"route watch: a disarm before the term was counted needs no re-decide");
         }
@@ -1039,8 +1053,8 @@ int main()
             check(seen.Check(w) == Due::None && std::fabs(seen.ms - 4.1) < 1e-9 && w.Observe(true, true, r33, kRouteShareWindowS + 6 + kRouteShareWindowS) == Ev::None,
                   L"route growth: settled at 4.1 ms; 3.3 again is no event (the term is a sticky maximum)");
             const RouteSeen before = seen;
-            check(w.Observe(true, false, {}, kRouteShareWindowS + 7 + kRouteShareWindowS) == Ev::Gone && seen.Check(w) == Due::Switch && RouteMeanMs(w.Term()) == 0.0,
-                  L"route growth: Gone resets the term: the host's switch (the multiplier may go back up)");
+            check(w.Observe(true, false, {}, kRouteShareWindowS + 7 + kRouteShareWindowS) == Ev::Gone && seen.Check(w) == Due::Gone && RouteMeanMs(w.Term()) == 0.0,
+                  L"route growth, round 15a: Gone stops counting the term; the host's due is Gone (the running choice stays, nothing applies at once)");
             seen.Take(w);
             // gone and counted again before the host read it: the generation still tells the host to decide again
             RouteWatch w2 = w; const RouteSeen stale = before;
@@ -1105,6 +1119,53 @@ int main()
             check(found && RouteGrowthApplies(uint32_t(k21m), uint32_t(k41m)),
                   L"route growth, F2 at the fixed 240 Hz: 10x with 2.1 ms, lower with 4.1 ms: the host steps down",
                   found ? std::format(L"prior factor {:.2f}: {}x -> {}x", at, k21m, k41m) : std::wstring(L"no such GPU speed found"));
+        }
+        // Round 15a: the route readings of the user's 29.97 anime (1080p, x8 at 240 Hz G-SYNC), one per Auto tick as the
+        // filter logged them (the route's measured term per source frame: test, repair x share, hold compose x share), through
+        // RouteWatch and the hosts' rule (Switch: apply Decide's choice; Grew: apply only a frame generation step-down;
+        // Gone: nothing at once). Before: the disarm at 05:43:06 stepped 5x -> 6x and the arm again 10 s later counted 2.4 ms
+        // afresh (its growth would have stepped down again). Now: the disarm keeps the choice and the arm again counts the
+        // 5.3 ms this file measured: no step up and back down.
+        {
+            using Ev = RouteWatch::Event;
+            using Due = RouteSeen::Due;
+            auto rc = [](double test, double rep, double repShare, double comp, double compShare) {
+                RouteCost r; r.testMs = test; r.repairMs = rep; r.repairShare = repShare; r.composeMs = comp; r.composeShare = compShare; r.lineInCompose = comp > 0; return r;
+            };
+            struct Read { double t; bool armed; RouteCost c; };
+            // seconds from the file's open (05:42:00); the reloads' read gaps are left out (the live path has none)
+            const std::vector<Read> reads = {
+                { 14.9, true, rc(0.15, 0.0, 0.0, 0.0, 0.0) }, { 18.0, true, rc(0.15, 0.0, 0.0, 0.0, 0.0) },
+                { 21.0, true, rc(0.15, 0.03, 0.73, 0.80, 0.74) }, { 22.1, true, rc(0.15, 0.03, 0.73, 0.77, 1.0) }, { 25.2, true, rc(0.15, 0.02, 0.34, 0.82, 1.0) },
+                { 32.3, true, rc(0.15, 0.28, 0.59, 0.79, 1.0) }, { 33.4, true, rc(0.15, 2.33, 0.67, 0.76, 1.0) }, { 59.1, true, rc(0.15, 3.29, 0.55, 0.85, 0.99) },
+                { 60.1, true, rc(0.15, 5.05, 0.70, 0.85, 1.0) }, { 61.1, true, rc(0.15, 5.09, 0.80, 0.84, 1.0) }, { 62.1, true, rc(0.15, 5.00, 0.90, 0.66, 1.0) },
+                { 66.3, false, {} }, { 73.3, true, rc(0.15, 0.0, 0.0, 0.0, 0.0) }, { 76.6, true, rc(0.15, 2.52, 0.63, 0.66, 1.0) },
+                { 77.6, true, rc(0.15, 2.77, 0.80, 0.65, 1.0) }, { 78.6, true, rc(0.15, 2.77, 0.86, 0.66, 1.0) }, { 79.6, true, rc(0.15, 4.82, 0.80, 0.67, 1.0) } };
+            Source pk{ 1920, 1080, 29.97, false, 0.066 }; pk.contentClass = 1; pk.contentConf = 0.87f;
+            for (const double card : { 0.5, 1.0, 1.2, 1.4, 1.6 }) {
+                Costs costs{}; costs.card = card;
+                RouteWatch w; RouteSeen seen;
+                Source s0 = pk; const Choice open = Decide({}, s0, d4kVrr, costs, {});
+                int running = open.multiplier, changes = 0, ups = 0, atDisarm = 0, beforeDisarm = 0, afterArm = 0;
+                bool disarmKept = true, armCovered = false;
+                for (const Read& r : reads) {
+                    const Ev e = w.Observe(true, r.armed, r.c, r.t);
+                    const Due due = seen.Check(w);
+                    if (due == Due::None) continue;
+                    Source s = pk; s.route = w.Term();
+                    const int k = Decide({}, s, d4kVrr, costs, {}).multiplier;
+                    if (due == Due::Gone) { beforeDisarm = running; atDisarm = running; seen.Take(w); continue; }   // the hosts: nothing applies
+                    if (e == Ev::Counted && w.Remembered()) armCovered = w.Remembered() && RouteMeanMs(w.Term()) >= 5.3 - 1e-9;
+                    const bool apply = due == Due::Switch ? k != running : RouteGrowthApplies(uint32_t(running), uint32_t(k));
+                    if (apply) { ups += k > running; ++changes; running = k; }
+                    seen.Take(w);
+                    if (beforeDisarm && !afterArm && e == Ev::Counted) afterArm = running;
+                }
+                disarmKept = atDisarm == beforeDisarm && beforeDisarm > 0;
+                check(armCovered && disarmKept && afterArm == beforeDisarm && running == beforeDisarm && ups == 0,
+                      std::format(L"route, round 15a, the user's 29.97 anime replayed (card {:.2f}): the disarm keeps the choice, the arm again counts the 5.3 ms measured, no step up", card),
+                      std::format(L"open {}x, {} change(s), {} up; before the disarm {}x, after the arm again {}x, end {}x", open.multiplier, changes, ups, beforeDisarm, afterArm, running));
+            }
         }
         // AdmissionBad: the rules as AdmissionTick had them
         {
