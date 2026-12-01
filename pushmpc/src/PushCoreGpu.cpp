@@ -4622,9 +4622,10 @@ struct PushCore {
         retimeK = retimeWas;
         if (!loaded) return PUSHCORE_NEEDS_REBUILD;
         // a new multiplier no higher than the graph's own runs on this graph (liveMultiplierOk): for the rest of the checks
-        // the settings keep the graph's built multiplier
+        // the settings keep the graph's built multiplier. So does the multiplier running now when it is below the built one
+        // (a live change before it): another live change (deband, sharpening) must not read as a multiplier change
         const bool liveK = askK != multiplier && liveMultiplierOk(askK);
-        if (liveK) s.multiplier = loadedSettings.multiplier;
+        if (liveK || (fg && askK >= 2 && askK == multiplier)) s.multiplier = loadedSettings.multiplier;
         if (engine::requiresGraphRebuild(loadedSettings, s) || !(order == loadedOrder)) {
             veyra::log::info("pushcore", "settings change needs a graph rebuild");
             return PUSHCORE_NEEDS_REBUILD;
