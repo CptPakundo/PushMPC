@@ -58,6 +58,7 @@ struct PushCore {
     ComPtr<ID3D11Fence> fence; uint64_t fenceValue = 0;
     PushCoreStreamInfo si{}; PushCoreSettings ps{}; PushCoreOutputInfo oi{}; PushCoreStats st{};
     bool hdrOut = false; uint32_t k = 1;
+    uint32_t builtK = 1; PushCoreSettings builtPs{};   // round 15a: what the graph was built with (open / reload)
     ComPtr<ID3D11Texture2D> inStage; DXGI_FORMAT inFmt = DXGI_FORMAT_NV12;
     std::vector<uint32_t> prev, cur; bool havePrev = false; uint64_t pairs = 0; int64_t prevPts = 0;
     struct Item { ComPtr<ID3D11Texture2D> tex; PushCoreFrame fr{}; };
@@ -196,6 +197,7 @@ PUSHCORE_API PushCore* pushcore_open(const PushCoreConfig* cfg, const PushCoreSt
     ComPtr<ID3D11Device5> d5;
     if (!EnvInt("PUSHCORE_STUB_NO_FENCE", 0) && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&d5)))) d5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&c->fence));
     OutSize(c); c->oi.multiplier = c->k;
+    c->builtK = c->k; c->builtPs = c->ps;
     c->oi.dxgiFormat = c->hdrOut ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
     c->oi.hdrInput = (si->transfer == 16 || si->transfer == 18) ? 1 : 0; c->oi.hdrOutput = c->hdrOut ? 1 : 0;
     snprintf(c->oi.description, sizeof(c->oi.description), "stub: source %ux%u %s -> output %ux%u; FG blend %uX%s", si->width, si->height, si->format ? "P010" : "NV12",
@@ -268,13 +270,25 @@ PUSHCORE_API int pushcore_reload(PushCore* c)
     if (!c) return PUSHCORE_ERROR;
     if (!c->leased.empty()) return PUSHCORE_BUSY;
     c->k = std::clamp<uint32_t>(c->ps.multiplier, 1, 8); c->oi.multiplier = c->k;
+    c->builtK = c->k; c->builtPs = c->ps;
     c->queue.clear(); c->havePrev = false;
     if (EnvInt("PUSHCORE_STUB_SR", 0)) { OutSize(c); c->pool.clear(); }   // the output size follows the settings
     StubLog("reload k %u", c->k);
     if (EnvInt("PUSHCORE_STUB_SR", 0)) LogSettings(c, "reload");
     return PUSHCORE_OK;
 }
-PUSHCORE_API int pushcore_applySettings(PushCore* c) { return c ? PUSHCORE_NEEDS_REBUILD : PUSHCORE_ERROR; }
+// round 15a: as pushcore's live path, a frame generation multiplier no higher than the one the graph was built with,
+// with nothing else changed, applies on the running graph (the outputs per source frame from the next frame); anything
+// else needs a reload
+PUSHCORE_API int pushcore_applySettings(PushCore* c)
+{
+    if (!c) return PUSHCORE_ERROR;
+    PushCoreSettings a = c->ps, b = c->builtPs; a.multiplier = b.multiplier = 0;
+    const uint32_t k = c->ps.multiplier;
+    if (std::memcmp(&a, &b, sizeof(a)) != 0 || k < 2 || k > c->builtK || c->builtK < 2) return PUSHCORE_NEEDS_REBUILD;
+    if (k != c->k) { c->k = k; c->oi.multiplier = k; StubLog("applySettings live k %u (built %u)", k, c->builtK); }
+    return PUSHCORE_OK;
+}
 PUSHCORE_API int pushcore_setSettings(PushCore* c, const PushCoreSettings* s)
 {
     if (!c) return PUSHCORE_ERROR;

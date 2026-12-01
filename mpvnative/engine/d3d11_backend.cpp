@@ -398,9 +398,13 @@ public:
             const bool valid = w.api->stats(w.core, &rs) == PUSHCORE_OK && rs.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST;
             const pm::RouteCost rc = pm::RouteCostFromStats(rs, valid);   // the filter's reader too (PushMpcRouteCost.h)
             const pm::RouteWatch::Event ev = w.route.Observe(valid, valid && rs.routeArmed != 0, rc, double(w.routeTick) / 1000.0);
-            if (ev == pm::RouteWatch::Event::Counted) Log(std::format("d3d11: the held-frame route is armed and measured ({:.1f} ms per source frame: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it",
-                                                                     pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare, rc.lineInCompose ? ", line art in it" : ""));
-            else if (ev == pm::RouteWatch::Event::Gone) Log("d3d11: the held-frame route disarmed (no held drawings now): Auto decides again without its cost");
+            // round 15a: an arm again in this file counts the term an earlier arm measured at once (RouteWatch::Remembered)
+            const bool remembered = ev == pm::RouteWatch::Event::Counted && w.route.Remembered();
+            const pm::RouteCost shown = remembered ? w.route.Term() : rc;
+            if (ev == pm::RouteWatch::Event::Counted) Log(std::format("d3d11: the held-frame route is armed and measured ({:.1f} ms per source frame{}: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it",
+                                                                     pm::RouteMeanMs(shown), remembered ? ", the highest an earlier arm of this file measured (this arm's readings replace it when higher)" : "",
+                                                                     std::max(0.0, shown.testMs), std::max(0.0, shown.repairMs), 100.0 * shown.repairShare, std::max(0.0, shown.composeMs), 100.0 * shown.composeShare, shown.lineInCompose ? ", line art in it" : ""));
+            else if (ev == pm::RouteWatch::Event::Gone) Log("d3d11: the held-frame route disarmed (no held drawings now): its cost is no longer counted; nothing applies at once");
             else if (ev == pm::RouteWatch::Event::Grew) Log(std::format("d3d11: the held-frame route's measured work grew to {:.1f} ms per source frame (test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it (a lower multiplier applies at once)",
                                                                         pm::RouteMeanMs(rc), std::max(0.0, rc.testMs), std::max(0.0, rc.repairMs), 100.0 * rc.repairShare, std::max(0.0, rc.composeMs), 100.0 * rc.composeShare, rc.lineInCompose ? ", line art in it" : ""));
         }
@@ -415,6 +419,14 @@ public:
         const bool routeGrew = routeKind == pm::RouteSeen::Due::Grew && m_settings.smoother == pm::kAuto && !m_forceK;
         if (routeKind == pm::RouteSeen::Due::Grew && !routeGrew) m_routeSeen.Take(w.route);
         const bool cdDue = m_cdPending && (m_cdApplied == 0 || GetTickCount64() - m_cdApplied >= kRedecideMs);
+        // round 15a: the route disarmed since this instance's last decision: the running choice stays (a disarm applies
+        // nothing at once; RouteWatch keeps the term for an arm again in this file). A higher multiplier comes with the next
+        // re-decide here (a content change or the route's own switch). Named in the route's re-decide line (the harness reads it).
+        if (routeKind == pm::RouteSeen::Due::Gone && !cdDue) {
+            Log(std::format("d3d11: Auto again (held-frame route disarmed: its cost no longer counted): x{} -> x{} [stopped at: {}]; predicted {:.1f} ms of {:.1f} ms budget; the choice stays (a disarm applies nothing at once)",
+                            m_ps.multiplier, m_ps.multiplier, Narrow(m_choice.stoppedAt), m_choice.predictedMs, m_choice.budgetMs));
+            m_routeSeen.Take(w.route);
+        }
         const bool growOnly = routeGrew && !cdDue;   // entered for the grown term alone: only a step-down applies
         if (routeDue || routeGrew || cdDue) {
             // a measured class change: Auto again with it; a different core setting (animation, its extras, the anime
@@ -486,7 +498,9 @@ public:
                 m_ps = ps; m_choice = c; m_cdApplied = GetTickCount64();
                 W().route.Hold(double(GetTickCount64()) / 1000.0);   // round 12c: the new graph's route shares refill first
                 std::string why;
-                if (Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) {
+                // round 15a: pushcore's live path first (a multiplier no higher than the graph's own: no reload, the
+                // upscaler and the rest stay); anything it refuses is the warm setSettings + reload as before (Acquire)
+                if (ApplyLive() || Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) {
                     if (routeDue) Log(routeLine);
                     if (growOnly) Log(growLine);
                     Log(std::format("d3d11: content {} -> Auto again: animation {}, x{}", m_cdCls, c.animation ? (c.drawnCg ? "on (rendered CG)" : "on") : "off", c.multiplier));
@@ -668,6 +682,29 @@ private:
         Warm& w = W();
         for (auto& it : m_pending) w.api->presented(it.core, it.fr.lease, nullptr);
         m_pending.clear();
+    }
+
+    // Round 15a: a re-decide's new settings through pushcore's live path (pushcore_applySettings), under w.lock: a frame
+    // generation multiplier no higher than the running graph's own changes on that graph (PushCoreGpu.cpp
+    // setLiveMultiplier), as do the parameters PushFPS applies live; no reload, so mpv's Submit does not wait for a rebuild.
+    // Called after the re-decide's drain (nothing inside: the output map's multiplier changes between sources). false =
+    // refused (another method, upscaler, holds, a higher multiplier, the quick graph): the warm reload (Acquire) follows.
+    bool ApplyLive()
+    {
+        Warm& w = W();
+        if (!w.core || w.quick || w.old || !w.api || !w.api->applySettings || w.device != m_dev.Get()) return false;
+        const ULONGLONG t0 = GetTickCount64();
+        Lock();
+        int r = w.api->setSettings(w.core, &m_ps);
+        if (r == PUSHCORE_OK) r = w.api->applySettings(w.core);
+        PushCoreOutputInfo oi{};
+        if (r == PUSHCORE_OK) w.api->outputInfo(w.core, &oi);
+        Unlock();
+        if (r != PUSHCORE_OK) return false;
+        w.settings.assign(reinterpret_cast<const uint8_t*>(&m_ps), reinterpret_cast<const uint8_t*>(&m_ps) + sizeof(m_ps));
+        w.out = oi;
+        Log(std::format("d3d11: core settings applied live (source frame {}) in {} ms: {}", m_submitted, GetTickCount64() - t0, w.out.description));
+        return true;
     }
 
     bool Acquire(const std::wstring& coreDir, std::string& why)
