@@ -59,6 +59,7 @@ struct PushCore {
     PushCoreStreamInfo si{}; PushCoreSettings ps{}; PushCoreOutputInfo oi{}; PushCoreStats st{};
     bool hdrOut = false; uint32_t k = 1;
     uint32_t builtK = 1; PushCoreSettings builtPs{};   // round 15a: what the graph was built with (open / reload)
+    bool draining = false;   // round 15a: pushcore_drain(1) until a reload, a live apply, a flush or drain(0) (as pushcore)
     ComPtr<ID3D11Texture2D> inStage; DXGI_FORMAT inFmt = DXGI_FORMAT_NV12;
     std::vector<uint32_t> prev, cur; bool havePrev = false; uint64_t pairs = 0; int64_t prevPts = 0;
     struct Item { ComPtr<ID3D11Texture2D> tex; PushCoreFrame fr{}; };
@@ -163,7 +164,7 @@ extern "C" {
 PUSHCORE_API uint32_t pushcore_abiVersion(void) { return PUSHCORE_ABI_VERSION; }
 PUSHCORE_API uint32_t pushcore_features(void)
 {
-    return PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | (EnvInt("PUSHCORE_STUB_FAST_START", 0) ? PUSHCORE_FEATURE_FAST_START : 0u) |
+    return PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_DRAIN | (EnvInt("PUSHCORE_STUB_FAST_START", 0) ? PUSHCORE_FEATURE_FAST_START : 0u) |
            (EnvInt("PUSHCORE_STUB_SR", 0) ? (PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD) : 0u) |
            (EnvInt("PUSHCORE_STUB_QUICK_GRAPH", 0) ? (PUSHCORE_FEATURE_QUICK_GRAPH | PUSHCORE_FEATURE_ROUTE_STATE) : 0u);
 }
@@ -209,7 +210,7 @@ PUSHCORE_API PushCore* pushcore_open(const PushCoreConfig* cfg, const PushCoreSt
     if (EnvInt("PUSHCORE_STUB_SR", 0)) LogSettings(c, "open");
     return c;
 }
-PUSHCORE_API int pushcore_canSubmit(PushCore* c) { return c && c->leased.size() + c->queue.size() < 4u * c->k + 4u; }
+PUSHCORE_API int pushcore_canSubmit(PushCore* c) { return c && !c->draining && c->leased.size() + c->queue.size() < 4u * c->k + 4u; }
 PUSHCORE_API int pushcore_submit2(PushCore* c, ID3D11Texture2D* tex, uint32_t slice, int64_t pts, uint32_t flags, const PushCoreSubmitTiming*)
 {
     if (!c || !tex) return PUSHCORE_ERROR;
@@ -256,9 +257,18 @@ PUSHCORE_API int pushcore_presented(PushCore* c, uint64_t lease, ID3D11DeviceCon
     for (size_t i = 0; i < c->leased.size(); ++i) if (c->leased[i].fr.lease == lease) { c->pool.push_back(c->leased[i].tex); c->leased.erase(c->leased.begin() + ptrdiff_t(i)); return PUSHCORE_OK; }
     return PUSHCORE_ERROR;
 }
+// round 15a: as pushcore's drain (PUSHCORE_FEATURE_DRAIN): no new submit until a reload, a live apply, a flush or drain(0)
+PUSHCORE_API int pushcore_drain(PushCore* c, uint32_t on)
+{
+    if (!c) return PUSHCORE_ERROR;
+    if (c->draining != (on != 0)) StubLog("drain %u", on);
+    c->draining = on != 0;
+    return c->queue.empty() && c->leased.empty() ? PUSHCORE_OK : PUSHCORE_BUSY;
+}
 PUSHCORE_API int pushcore_flush(PushCore* c)
 {
     if (!c) return PUSHCORE_ERROR;
+    c->draining = false;
     if (!c->leased.empty()) return PUSHCORE_BUSY;
     for (auto& it : c->queue) c->pool.push_back(it.tex);
     c->queue.clear(); c->havePrev = false;
@@ -270,7 +280,7 @@ PUSHCORE_API int pushcore_reload(PushCore* c)
     if (!c) return PUSHCORE_ERROR;
     if (!c->leased.empty()) return PUSHCORE_BUSY;
     c->k = std::clamp<uint32_t>(c->ps.multiplier, 1, 8); c->oi.multiplier = c->k;
-    c->builtK = c->k; c->builtPs = c->ps;
+    c->builtK = c->k; c->builtPs = c->ps; c->draining = false;
     c->queue.clear(); c->havePrev = false;
     if (EnvInt("PUSHCORE_STUB_SR", 0)) { OutSize(c); c->pool.clear(); }   // the output size follows the settings
     StubLog("reload k %u", c->k);
@@ -287,6 +297,7 @@ PUSHCORE_API int pushcore_applySettings(PushCore* c)
     const uint32_t k = c->ps.multiplier;
     if (std::memcmp(&a, &b, sizeof(a)) != 0 || k < 2 || k > c->builtK || c->builtK < 2) return PUSHCORE_NEEDS_REBUILD;
     if (k != c->k) { c->k = k; c->oi.multiplier = k; StubLog("applySettings live k %u (built %u)", k, c->builtK); }
+    c->draining = false;   // no reload follows: the drain ends here (as pushcore's live path)
     return PUSHCORE_OK;
 }
 PUSHCORE_API int pushcore_setSettings(PushCore* c, const PushCoreSettings* s)

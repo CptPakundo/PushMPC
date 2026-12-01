@@ -418,14 +418,23 @@ public:
         const bool routeDue = routeKind == pm::RouteSeen::Due::Switch;
         const bool routeGrew = routeKind == pm::RouteSeen::Due::Grew && m_settings.smoother == pm::kAuto && !m_forceK;
         if (routeKind == pm::RouteSeen::Due::Grew && !routeGrew) m_routeSeen.Take(w.route);
+        // round 15a: the route disarmed and stayed so for one re-decide pace (kRedecideMs, this host's own): Auto again
+        // without its cost (the filter's paced measured-cost path does this there); an arm again before it cancels it
+        if (m_goneTick && (w.route.Counted() || w.route.Armed())) m_goneTick = 0;
+        if (m_goneTick && GetTickCount64() - m_goneTick >= kRedecideMs) {
+            m_goneTick = 0; m_cdPending = true;
+            Log(std::format("d3d11: the held-frame route stayed disarmed for {} s: Auto decides again without its cost", kRedecideMs / 1000));
+        }
         const bool cdDue = m_cdPending && (m_cdApplied == 0 || GetTickCount64() - m_cdApplied >= kRedecideMs);
         // round 15a: the route disarmed since this instance's last decision: the running choice stays (a disarm applies
         // nothing at once; RouteWatch keeps the term for an arm again in this file). A higher multiplier comes with the next
-        // re-decide here (a content change or the route's own switch). Named in the route's re-decide line (the harness reads it).
+        // re-decide here (a content change, the route staying disarmed for kRedecideMs above, or the route's own switch).
+        // Named in the route's re-decide line (the harness reads it).
         if (routeKind == pm::RouteSeen::Due::Gone && !cdDue) {
             Log(std::format("d3d11: Auto again (held-frame route disarmed: its cost no longer counted): x{} -> x{} [stopped at: {}]; predicted {:.1f} ms of {:.1f} ms budget; the choice stays (a disarm applies nothing at once)",
                             m_ps.multiplier, m_ps.multiplier, Narrow(m_choice.stoppedAt), m_choice.predictedMs, m_choice.budgetMs));
             m_routeSeen.Take(w.route);
+            m_goneTick = std::max<ULONGLONG>(1, GetTickCount64());
         }
         const bool growOnly = routeGrew && !cdDue;   // entered for the grown term alone: only a step-down applies
         if (routeDue || routeGrew || cdDue) {
@@ -448,11 +457,13 @@ public:
                                     pm::Choice r = m_choice, n = c; if (m_forceK) r.multiplier = n.multiplier = m_forceK;
                                     return pm::RouteGrowthApplies(r, n);   // round 12d: any FG step-down Decide now asks for
                                 }());
+            bool losing = false;   // round 15a: frames of the old multiplier still inside: the reload drops them (no live apply)
             if (change) {
                 const uint64_t inside = uint64_t(m_pending.size()) + (m_submitted > m_map.Done() ? m_submitted - m_map.Done() : 0);
                 const ULONGLONG now = GetTickCount64();
                 if (inside && !m_cdDrainTick) { m_cdDrainTick = now; m_cdDrainFrom = inside; }
                 const pmeng_core::Redecide g = pmeng_core::RedecideGate(inside, m_cdDrainTick ? now - m_cdDrainTick : 0, pmeng_core::kRedecideDrainMs);
+                losing = g == pmeng_core::Redecide::ApplyLosing;
                 if (g == pmeng_core::Redecide::Wait) {
                     // round 5: pushcore sends its queue now (pushcore_drain; it takes no submit until the reload, the
                     // reopen's close or drain 0) instead of after its 250 ms no-ingest flush; the bound stays as backstop
@@ -500,7 +511,7 @@ public:
                 std::string why;
                 // round 15a: pushcore's live path first (a multiplier no higher than the graph's own: no reload, the
                 // upscaler and the rest stay); anything it refuses is the warm setSettings + reload as before (Acquire)
-                if (ApplyLive() || Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) {
+                if ((!losing && ApplyLive()) || Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) {
                     if (routeDue) Log(routeLine);
                     if (growOnly) Log(growLine);
                     Log(std::format("d3d11: content {} -> Auto again: animation {}, x{}", m_cdCls, c.animation ? (c.drawnCg ? "on (rendered CG)" : "on") : "off", c.multiplier));
@@ -1074,6 +1085,7 @@ private:
     int m_cdState = 0;   // 0 not set up, 1 running, -1 failed (logged once)
     int m_cdCls = 0; bool m_cdCg = false, m_cdPending = false; float m_cdConf = 0.f;
     ULONGLONG m_cdApplied = 0, m_cdDrainTick = 0; uint64_t m_cdDrainFrom = 0;   // a re-decide waiting for pushcore's queue
+    ULONGLONG m_goneTick = 0;   // round 15a: when the route's disarm was taken (0 = none waiting for its re-decide)
     static constexpr ULONGLONG kRedecideMs = 10000;
     static constexpr ULONGLONG kRoutePollMs = 1000;   // the route's state read once a second (the filter's Auto tick)
     pm::RouteSeen m_routeSeen;                        // what of the route this instance's last decision counted (Warm::route)
