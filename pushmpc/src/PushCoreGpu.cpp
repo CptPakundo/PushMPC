@@ -4670,7 +4670,10 @@ struct PushCore {
     // (its multi-frame counts) rebuild as before, as does a multiplier a host forces (cfgMultiplier).
     bool liveMultiplierOk(uint32_t k) const {
         if (!graph || !fg || vplOn || xefg || ivsrOn || cfgMultiplier >= 2 || k < 2 || k > graphMultiplier) return false;
-        return runFg == PUSHCORE_FG_VFG || runFg == PUSHCORE_FG_PUSHFLOW;
+        // VFG: every multiplier per pair (the held-frame re-timing's span calls ran VFG at per-pair multipliers up to 16);
+        // PushFlow: within the range PushFPS's own adaptive frame generation switches it per pair on real hardware
+        // (veyra/engine/DisplayFgBudget.h displayFgMultiplierSelectable: 2..4); above it, a rebuild as before
+        return runFg == PUSHCORE_FG_VFG || (runFg == PUSHCORE_FG_PUSHFLOW && graphMultiplier <= 4);
     }
     void setLiveMultiplier(uint32_t k) {
         const uint32_t was = multiplier;
