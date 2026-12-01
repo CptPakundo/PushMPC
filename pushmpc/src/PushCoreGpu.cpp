@@ -2643,6 +2643,9 @@ struct PushCore {
         cutsSeen.store(cutBase + graph->cutGuardCuts(), std::memory_order_relaxed);
         for (const auto& t : graph->takeGpuTimings()) {
             using veyra::diagnostics::GpuStage;
+            // round 15a: a pair given to the graph before a live multiplier change was made at the old multiplier: its
+            // timing is not this multiplier's (the cost windows, the stage block and the hosts' learned costs)
+            if (t.identity.sourceFrameId <= liveTimingsUpTo) { decisionOf.erase(t.identity.sourceFrameId); gapOf.erase(t.identity.sourceFrameId); continue; }
             auto ms = [&](GpuStage s) { const auto& g = t.gpu[size_t(s)]; return g.state == veyra::diagnostics::SampleState::Measured && g.milliseconds ? *g.milliseconds : -1.0; };
             PushCoreGpuTiming p{};
             p.sourceFrameId = t.identity.sourceFrameId;
@@ -4652,6 +4655,9 @@ struct PushCore {
         if (liveK) setLiveMultiplier(askK);
         veyra::log::info("pushcore", std::format("settings {} in {:.1f} ms (no rebuild){}", videoChanged || liveK ? "applied live" : "stored, nothing on the GPU changed", msSince(t),
             liveK ? std::format(": frame generation {}x per source frame (was {}x) on the graph built for {}x; the upscaler, the NGX core, the sign hold and HUD Lock stay as they are", multiplier, kWas, graphMultiplier) : std::string()));
+        // round 15a: a host that drained for this change (mpv's re-decide: pushcore_drain before it) gets no reload now,
+        // and the reload was what ended the drain: it ends here, so source frames are taken again
+        if (drainGate.On()) { veyra::log::info("pushcore", std::format("drain: ended by the live apply after {:.0f} ms (no reload; source frames are taken again)", msSince(drainStart))); drainGate.End(); }
         return PUSHCORE_OK;
     }
     // Round 15a (the user's 29.97 anime: six rebuilds in 80 s, each ~2.5 s of source frames at 1x between stretches of
@@ -4673,6 +4679,7 @@ struct PushCore {
         if (submittedCount) stageLog("frame generation multiplier changed live");
         stage.clear(); stageLogNext = {};
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear();
+        liveTimingsUpTo = sequence;   // the pairs given to the graph so far: their timings are dropped (collectTimings)
         multiplier = k;
         retimer.SetK(k);
         // the calls the re-timer queued already (their frames not given to the graph yet) are asked at the new multiplier
@@ -4683,6 +4690,7 @@ struct PushCore {
         descMult = to;
         veyra::log::info("pushcore", std::format("frame generation: {}x per source frame from the next frame given to the graph (was {}x; the graph's own {}x)", k, was, graphMultiplier));
     }
+    uint64_t liveTimingsUpTo = 0;   // graph source frame ids up to here ran before the last live multiplier change
     std::string descMult;   // the multiplier part of the description (multText at the build, then at each live change)
     std::string multText() const { return multiplier == graphMultiplier ? std::format("{}X", multiplier) : std::format("{}X (graph {}X)", multiplier, graphMultiplier); }
 
