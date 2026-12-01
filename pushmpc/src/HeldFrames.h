@@ -75,6 +75,12 @@ inline uint32_t SpanMultiplier(uint32_t g, uint32_t k, uint32_t cap)
     for (uint32_t m = std::min(n, std::max<uint32_t>(1, cap)); m > 1; --m) if (n % m == 0) return m;
     return 1;
 }
+// The graph's multiplier for one call: the pair that ends at a frame spanning g source frames, k outputs per source
+// frame, a graph built for cap (the Retimer's calls; round 15a: also the calls already queued when k changes live)
+inline uint32_t CallMultiplier(uint32_t g, uint32_t k, uint32_t cap)
+{
+    return g > 1 ? SpanMultiplier(g, k, cap) : std::min(std::max<uint32_t>(1, k), std::max<uint32_t>(1, cap));
+}
 // The graph's multiplier for k outputs per source frame and a graph limit `cap`: the smallest one that gives the best
 // span multiplier for every gap up to lookahead + 1 (no larger than needed: VRAM).
 inline constexpr int kLookahead = 3;
@@ -1150,7 +1156,11 @@ public:
         Reset();
     }
     void Reset() { m_held.clear(); m_last = -1; m_newest = -1; m_still = false; }
+    // Round 15a: a new multiplier on the running graph (no higher than the graph's own, the cap): the frames waiting for
+    // their next drawing keep waiting (no Reset); every later call uses k (pushcore re-asks the calls already queued)
+    void SetK(uint32_t k) { m_k = std::max<uint32_t>(1, std::min(k, m_cap)); }
     uint32_t K() const { return m_k; }
+    uint32_t Cap() const { return m_cap; }
     // frames waiting for the next distinct one (their pictures must stay alive)
     size_t Waiting() const { return m_held.size(); }
     bool Waits(uint64_t frame) const { return std::find(m_held.begin(), m_held.end(), frame) != m_held.end(); }
@@ -1202,7 +1212,7 @@ public:
 private:
     void submit(uint64_t frame, uint32_t g, std::vector<Action>& out)
     {
-        out.push_back({ Action::Submit, frame, g > 1 ? SpanMultiplier(g, m_k, m_cap) : std::min(m_k, m_cap), g });
+        out.push_back({ Action::Submit, frame, CallMultiplier(g, m_k, m_cap), g });
         m_last = int64_t(frame);
     }
     uint32_t m_k = 1, m_cap = 1;

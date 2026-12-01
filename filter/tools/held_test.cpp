@@ -155,6 +155,30 @@ static void TestRules()
         r.Push(0, false, true, a); r.Push(1, true, false, a); r.Push(2, false, true, a);
         Check(a.size() == 3 && a[1].kind == Action::Submit && a[1].frame == 1 && a[2].gap == 1, "a discontinuity flushes a waiting held frame as it is");
     }
+    // round 15a: CallMultiplier is the Retimer's own per-call rule (pushcore re-asks its queued calls with it)
+    {
+        bool same = true;
+        for (uint32_t cap : { 2u, 8u, 16u })
+            for (uint32_t k = 1; k <= cap; ++k)
+                for (uint32_t g = 1; g <= 4; ++g) same &= CallMultiplier(g, k, cap) == (g > 1 ? SpanMultiplier(g, k, cap) : std::min(k, cap));
+        Check(same && CallMultiplier(1, 6, 8) == 6 && CallMultiplier(2, 6, 8) == 6 && CallMultiplier(1, 9, 8) == 8, "call multiplier: the Retimer's rule (plain pairs k within the cap, spans their divisor)");
+    }
+    // round 15a: a live multiplier change (SetK) on a running Retimer: the held frame waiting for its next drawing keeps
+    // waiting (no Reset: nothing is flushed), the next calls use the new k, the graph's own multiplier stays the cap
+    {
+        Retimer r; r.Configure(8, 8);
+        std::vector<Action> a;
+        r.Push(0, false, true, a); r.Push(1, false, false, a); r.Push(2, true, false, a);   // frame 2 waits (twos)
+        const size_t before = a.size();
+        r.SetK(6);
+        const bool waiting = r.Waiting() == 1 && a.size() == before;
+        r.Push(3, false, false, a);                                                          // the span 1 -> 3 (g 2) at k 6
+        const bool span = a.size() == before + 2 && a[before].kind == Action::Drop && a[before + 1].gap == 2 && a[before + 1].multiplier == SpanMultiplier(2, 6, 8);
+        r.Push(4, false, false, a);                                                          // a plain pair at k 6
+        const bool plain = a.back().gap == 1 && a.back().multiplier == 6 && r.K() == 6 && r.Cap() == 8;
+        r.SetK(12);   // above the graph's own: held at the cap (pushcore rebuilds for a higher one; never asked live)
+        Check(waiting && span && plain && r.K() == 8, "retimer SetK (live multiplier): the waiting held frame stays, later calls at the new k, never above the cap");
+    }
 }
 
 // ---- synthetic clip on WARP ----

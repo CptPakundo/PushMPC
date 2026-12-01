@@ -2255,6 +2255,7 @@ struct PushCore {
             }
             if (!vplOn) { lastFailed = engine::FailedBackend::Fg; return fail("Intel VPL frame interpolation did not start: " + why); }
         }
+        descMult = multText();
         description = std::format(
             "source {}x{} {}{} -> output {}x{} {}; SR {} (videoSrQuality {}); FG {} {} {} (quality/tier {}, async {}, cut guard {}); NR {}; egress {}; GPU family {}",
             stream.width, stream.height, stream.format == PUSHCORE_INPUT_P010 ? "P010" : "NV12",
@@ -2262,7 +2263,7 @@ struct PushCore {
             graph->workWidth(), graph->workHeight(),
             graph->hdr10Output() ? "HDR10 (PQ BT.2020)" : gd.hdrInput ? "SDR (PushFPS BT.2390 tone map)" : "SDR",
             graph->srEnabled() ? "on" : "off", gd.videoSrQuality, fg ? "on" : "off",
-            engine::frameGenerationBackendName(options.settings.frameGenerationBackend), multiplier == graphMultiplier ? std::format("{}X", multiplier) : std::format("{}X (graph {}X for held-frame spans)", multiplier, graphMultiplier), gd.vfgQuality,
+            engine::frameGenerationBackendName(options.settings.frameGenerationBackend), descMult, gd.vfgQuality,
             gd.vfgAsyncSubmission ? 1 : 0, fg ? (cutGuardOn ? "on" : "off") : "-", graph->nrEnabled() ? "on" : "off",
             gd.shareableOutputs ? "direct (shared graph pool)" : "copy ring", family);
         if (ivsrOn) description += "; " + ivsrNote;
@@ -4591,7 +4592,16 @@ struct PushCore {
         if (!graph) return fail("not open");
         const auto t = Clock::now();
         if (haveSettings && (settings.fgBackend != builtFg || settings.srMethod != builtSr || settings.fgTier != builtTier || (settings.cutGuard != 0) != builtGuard || (settings.subtitleHold != 0) != builtSubtitles || (settings.heldFrames != 0) != builtHeld || settings.animationMode != builtAnimMode || settings.holdFlags != builtHoldFlags || settings.animeSrModel != builtAnimeSr || (settings.hudLock != 0) != builtHud)) {
-            veyra::log::info("pushcore", "frame generation method, upscaler, cut guard, Subtitle Hold, HUD Lock or held-frame re-timing changed: graph rebuild");
+            // round 15a: the log names what changed (the user's log said only the list; the holds were it)
+            std::string what;
+            auto add = [&](bool changed, std::string n) { if (changed) what += (what.empty() ? "" : ", ") + n; };
+            add(settings.fgBackend != builtFg, "frame generation method"); add(settings.srMethod != builtSr, "upscaler");
+            add(settings.fgTier != builtTier, "frame generation tier"); add((settings.cutGuard != 0) != builtGuard, "cut guard");
+            add((settings.subtitleHold != 0) != builtSubtitles, "Subtitle Hold"); add((settings.heldFrames != 0) != builtHeld, "held-frame re-timing");
+            add(settings.animationMode != builtAnimMode, "animation mode"); add(settings.animeSrModel != builtAnimeSr, "anime upscaler");
+            add((settings.hudLock != 0) != builtHud, "HUD Lock");
+            add(settings.holdFlags != builtHoldFlags, std::format("holds 0x{:X} -> 0x{:X} (1 flash / impact, 2 line art, 4 sign hold, 8 on every video, 32 strict sign gate)", builtHoldFlags, settings.holdFlags));
+            veyra::log::info("pushcore", "frame generation method, upscaler, cut guard, Subtitle Hold, HUD Lock or held-frame re-timing changed: graph rebuild (changed: " + what + ")");
             return PUSHCORE_NEEDS_REBUILD;
         }
         // the stages outside the graph (Intel VSR, Intel VPL) are sized at build time: a change of what they do rebuilds
@@ -4602,10 +4612,19 @@ struct PushCore {
         if (zludaSr && zludaFailed) { veyra::log::info("pushcore", "RTX VSR through ZLUDA stopped: graph rebuild (FSR)"); return PUSHCORE_NEEDS_REBUILD; }
         engine::EnhancementSettings s;
         std::optional<engine::ChainRuntimeOrder> order;
+        const uint32_t retimeWas = retimeK;   // the probe's loadSettings recomputes it (only a build uses it)
         settingsProbe = true;
         const bool loaded = loadSettings(s, order);
         settingsProbe = false;
+        // round 15a: the multiplier per source frame the new settings ask for (loadSettings builds it up for re-timed spans
+        // when the graph would be built larger for them; retimeK then holds the asked one)
+        const uint32_t askK = s.multiplier >= 2 ? (retimeK >= 2 ? retimeK : s.multiplier) : 1u;
+        retimeK = retimeWas;
         if (!loaded) return PUSHCORE_NEEDS_REBUILD;
+        // a new multiplier no higher than the graph's own runs on this graph (liveMultiplierOk): for the rest of the checks
+        // the settings keep the graph's built multiplier
+        const bool liveK = askK != multiplier && liveMultiplierOk(askK);
+        if (liveK) s.multiplier = loadedSettings.multiplier;
         if (engine::requiresGraphRebuild(loadedSettings, s) || !(order == loadedOrder)) {
             veyra::log::info("pushcore", "settings change needs a graph rebuild");
             return PUSHCORE_NEEDS_REBUILD;
@@ -4628,9 +4647,43 @@ struct PushCore {
         loadedSettings = s;
         options = next;
         resolveHdrHint();
-        veyra::log::info("pushcore", std::format("settings {} in {:.1f} ms (no rebuild)", videoChanged ? "applied live" : "stored, nothing on the GPU changed", msSince(t)));
+        const uint32_t kWas = multiplier;
+        if (liveK) setLiveMultiplier(askK);
+        veyra::log::info("pushcore", std::format("settings {} in {:.1f} ms (no rebuild){}", videoChanged || liveK ? "applied live" : "stored, nothing on the GPU changed", msSince(t),
+            liveK ? std::format(": frame generation {}x per source frame (was {}x) on the graph built for {}x; the upscaler, the NGX core, the sign hold and HUD Lock stay as they are", multiplier, kWas, graphMultiplier) : std::string()));
         return PUSHCORE_OK;
     }
+    // Round 15a (the user's 29.97 anime: six rebuilds in 80 s, each ~2.5 s of source frames at 1x between stretches of
+    // 180-240 fps; 1.4 s of each was the RTX VSR model load): a new frame generation multiplier no higher than the one the
+    // graph was built for runs on the graph as it is. EnhanceGraph::process takes the multiplier per pair (previewMultiplier:
+    // PushFPS's own adaptive frame generation switches it per pair; the held-frame re-timing's span calls use it), so a
+    // step down, and back up to the built one, needs no rebuild: no drain, no source frames shown meanwhile. The graph's
+    // own multiplier stays its ceiling (a higher one rebuilds). Only for the graph's own multi-frame methods that take any
+    // multiplier per pair here (VFG, PushFlow); the stages outside the graph (Intel VPL, XeFG, Intel VSR) and DLSS-G
+    // (its multi-frame counts) rebuild as before, as does a multiplier a host forces (cfgMultiplier).
+    bool liveMultiplierOk(uint32_t k) const {
+        if (!graph || !fg || vplOn || xefg || ivsrOn || cfgMultiplier >= 2 || k < 2 || k > graphMultiplier) return false;
+        return runFg == PUSHCORE_FG_VFG || runFg == PUSHCORE_FG_PUSHFLOW;
+    }
+    void setLiveMultiplier(uint32_t k) {
+        const uint32_t was = multiplier;
+        // the stage block and the graph cost windows were measured at the old multiplier: logged and started again, as a
+        // new graph's (Auto's learned costs and the budget rules read them per multiplier)
+        if (submittedCount) stageLog("frame generation multiplier changed live");
+        stage.clear(); stageLogNext = {};
+        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear();
+        multiplier = k;
+        retimer.SetK(k);
+        // the calls the re-timer queued already (their frames not given to the graph yet) are asked at the new multiplier
+        for (auto& r : readyGraph) r.multiplier = pushmpc::held::CallMultiplier(r.gap, k, graphMultiplier);
+        // the description the hosts show (status, logs): the multiplier per source frame first, the graph's own after it
+        const std::string from = std::format(" {} (quality/tier", descMult), to = multText();
+        if (const size_t at = description.find(from); at != std::string::npos) description.replace(at + 1, descMult.size(), to);
+        descMult = to;
+        veyra::log::info("pushcore", std::format("frame generation: {}x per source frame from the next frame given to the graph (was {}x; the graph's own {}x)", k, was, graphMultiplier));
+    }
+    std::string descMult;   // the multiplier part of the description (multText at the build, then at each live change)
+    std::string multText() const { return multiplier == graphMultiplier ? std::format("{}X", multiplier) : std::format("{}X (graph {}X)", multiplier, graphMultiplier); }
 
     int reload() {
         if (!leases.empty()) return PUSHCORE_BUSY;
