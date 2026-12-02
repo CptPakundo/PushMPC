@@ -3027,6 +3027,7 @@ struct PushCore {
     // pan pulled to 29.97 whose repeat the strict test already holds): repaired whole without the drawn evidence, as a
     // phase-locked repeat is (submit thread)
     std::set<uint64_t> cadenceLockedSeq;
+    uint64_t gateWhy[4] = {};   // round 17: repair gate decisions by reason (RepairGate), for the close line
     void routeFeed(bool compared, bool isHeld, uint64_t seq, int64_t pts) {
         const bool changed = routeGate.Push(compared, isHeld);
         if (compared && isHeld && routeGate.Locked()) { cadenceLockedSeq.insert(seq); while (cadenceLockedSeq.size() > 64) cadenceLockedSeq.erase(cadenceLockedSeq.begin()); }
@@ -4220,7 +4221,11 @@ struct PushCore {
             // round 17: a wholly held frame needs the drawn evidence too (a dropped frame of a game or a camera recording is
             // wholly held); a phase-locked repeat (a pulldown: a copy of the frame before by measurement) does not, nor a
             // wholly held frame inside a locked cadence (irregular dropped frames never lock)
-            const bool gate = plan.repeat || (wholly && cadenceLockedSeq.count(p.seq) != 0) || animationGate();
+            const RepairGateWhy gw = RepairGate(animationGate(), wholly, plan.repeat, cadenceLockedSeq.count(p.seq) != 0);
+            const bool gate = gw != RepairGateWhy::Closed;
+            ++gateWhy[size_t(gw)];
+            if (planStats.trace && !groups.empty()) veyra::log::info("pushcore", std::format("repair trace: gate at source frame {} (pts {:.3f} s): {}", p.seq, double(p.pts) / 1e7,
+                gw == RepairGateWhy::Drawn ? "drawn evidence" : gw == RepairGateWhy::Repeat ? "a phase-locked repeat" : gw == RepairGateWhy::LockedCadence ? "a wholly held frame in a locked cadence" : "closed"));
             // over the budget, a span that would be dropped goes to the lazy VFG Low stream when it runs and fits
             const bool lowRoute = !spanIsFlow && !spanMid && spanQuality > 0;
             const bool lowOk = lowRoute && lowReady();
@@ -4660,7 +4665,8 @@ struct PushCore {
                 repairedFrames, repairedWholly, repairedParts, repairSubstitutions, repairShifted, repairCarved,
                 repairWhy[0], repairWhy[1], repairWhy[2], repairWhy[3], repairWhy[4], repairWhy[5], repairWhy[6], repairWhy[7], repairWhy[8],
                 costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
-                + std::format("; round 16: {} spans held as drawn (redrawn at their first frame: not laid in), {} part judgements redrawn, {} phase-locked repeats found ({} of them with a mover of their own: planned per cell)", repairWhy[9], planStats.redrawn, repeatCad.Repeats(), repeatMovers));
+                + std::format("; round 16: {} spans held as drawn (redrawn at their first frame: not laid in), {} part judgements redrawn, {} phase-locked repeats found ({} of them with a mover of their own: planned per cell)", repairWhy[9], planStats.redrawn, repeatCad.Repeats(), repeatMovers)
+                + std::format("; round 17 gate: {} frames closed, {} by the drawn evidence, {} phase-locked repeats, {} wholly held in a locked cadence", gateWhy[0], gateWhy[1], gateWhy[2], gateWhy[3]));
             // the lay-ins issued (one path since round 10: the deferred lay-in was removed)
             veyra::log::info("pushcore", std::format("source repair lay-ins: {}, each after the D3D11 context's GPU wait for its span work (the GPU wait: shipped)", layIns));
         }

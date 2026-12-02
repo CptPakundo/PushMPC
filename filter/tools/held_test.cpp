@@ -1172,6 +1172,22 @@ static void TestFilmTime()
         const HoldPlan hn = PlanHolds(AnimMode::CameraOnly, 0u, true, r, { pan, ch }, z, z, z, 32, 18, 0.f, 0.f, 0.6f);
         Check(hp.nearest && std::fabs(hp.tSwitch - 0.6f) < 1e-6f && hp.redrawn == 1 && hp.slid == 1 && hp.cells > 0 && !hn.nearest,
               "P9: film time holds the drawn part (switch at 0.6), the pan stays the generator's; off without the flag");
+        // round 17: a scene cut between the pair's frames: nothing is planned and the plan says cut (the compose then leaves
+        // the cut guard's frames alone); a flash keeps its own whole-picture hold (its test comes first)
+        RegionFrame rc = r; rc.cut = true;
+        TransientMarks fl{}; fl.flash = true;
+        const HoldPlan hc = PlanHolds(AnimMode::CameraOnly, kHoldTransients, true, rc, { pan, ch }, z, z, z, 32, 18);
+        const HoldPlan hf = PlanHolds(AnimMode::CameraOnly, kHoldTransients, true, rc, { pan, ch }, z, z, fl, 32, 18);
+        const HoldPlan hk = PlanHolds(AnimMode::CameraOnly, kHoldTransients, true, r, { pan, ch }, z, z, z, 32, 18);
+        Check(hc.cut && !hc.any() && hf.whole && !hf.cut && !hk.cut && hk.cells > 0, "scene cut: the pair is marked cut with nothing held (a flash keeps its whole hold; no cut, the object is held)");
+    }
+    // round 17: the repair gate without the drawn evidence: a game's dropped frame (wholly held, no lock) stays as it is; a
+    // pulldown repeat and a wholly held frame in a locked cadence pass; a partly held frame never without the evidence
+    {
+        Check(RepairGate(false, true, false, false) == RepairGateWhy::Closed && RepairGate(false, false, true, false) == RepairGateWhy::Repeat &&
+              RepairGate(false, true, false, true) == RepairGateWhy::LockedCadence && RepairGate(false, false, false, true) == RepairGateWhy::Closed &&
+              RepairGate(true, false, false, false) == RepairGateWhy::Drawn,
+              "repair gate: no evidence -> a dropped frame stays, a repeat or a held frame in a locked cadence passes, a partly held frame does not");
     }
     // 3,3,3 (native 30p on threes): never
     {

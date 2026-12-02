@@ -1440,6 +1440,18 @@ inline bool DrawnEvidence(bool gateOpen, size_t partialFrames, double partialRat
 {
     return gateOpen && partialFrames >= 48 && partialRatio >= kPartialShare;
 }
+// Round 17: may the source repair start a span of this frame (PushCoreGpu.cpp repairWith)? With the drawn evidence (or
+// Animation On) any part; without it only a phase-locked repeat (RepeatCadence: a copy of the frame before, by
+// measurement) and a wholly held frame inside a locked cadence (CadenceLock: a regular held / distinct pattern, a clean
+// pulldown repeat or a steady frame rate; irregular dropped frames of a game or a recording do not lock).
+enum class RepairGateWhy : uint8_t { Closed = 0, Drawn = 1, Repeat = 2, LockedCadence = 3 };
+inline RepairGateWhy RepairGate(bool drawn, bool wholly, bool repeat, bool cadenceLocked)
+{
+    if (drawn) return RepairGateWhy::Drawn;
+    if (repeat) return RepairGateWhy::Repeat;
+    if (wholly && cadenceLocked) return RepairGateWhy::LockedCadence;
+    return RepairGateWhy::Closed;
+}
 class CadenceEvidence {
 public:
     explicit CadenceEvidence(size_t window = 240) : m_window(window) {}
