@@ -811,6 +811,14 @@ struct PushCore {
     bool warming = false;                  // warmUp(): synthetic frames go straight to the graph
     pushmpc::held::Retimer retimer;
     pushmpc::held::HeldRatio heldRatio{240};
+    // round 16 (HeldFrames.h RepeatCadence): a repeat the strict test misses (a 24p-in-29.97 pulldown repeat coded with
+    // noise) is held for the re-timing and the route gate, but no evidence of drawn animation (heldRatio, evidence)
+    pushmpc::held::RepeatCadence repeatCad;
+    bool repeatOf(bool compared, const pushmpc::held::DiffStats& d) {
+        const bool r = repeatCad.Push(compared, d, compared && pushmpc::held::IsHeld(d));
+        if (r && repeatCad.Repeats() == 1) veyra::log::info("pushcore", std::format("held-frame test: a phase-locked repeat found (mean change {:.2f} codes, under half of the frames before it): repeated frames are re-timed as held from here", d.meanCodes()));
+        return r;
+    }
     struct Pending {
         uint32_t slot = 0; uint64_t seq = 0; int64_t pts = 0; uint32_t flags = 0; uint64_t copyValue = 0;
         bool compared = false, haveTiming = false;
@@ -1048,7 +1056,8 @@ struct PushCore {
     std::map<uint64_t, pushmpc::held::CellGrid> gridOf;
     std::map<uint64_t, pushmpc::held::RegionFrame> regionOf;   // seq -> its change against seq - 1
     std::map<uint64_t, uint32_t> slotOf;                       // seq -> ingress slot (while it is alive)
-    std::map<uint64_t, bool> whollyHeld;                       // seq -> the whole frame repeats the one before (strict test)
+    std::map<uint64_t, bool> whollyHeld;                       // seq -> the whole frame repeats the one before (strict test, or a phase-locked repeat)
+    std::set<uint64_t> repeatSeq;                              // planner thread: the phase-locked repeats among them (round 16)
     pushmpc::held::NoiseFloor noiseFloor;                      // the clip's cell noise: the change threshold follows it
     pushmpc::held::CadenceEvidence evidence{240};              // the live-action gate for partly held frames
     struct RgbSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t seq = UINT64_MAX; uint64_t readyValue11 = 0; };
@@ -1081,8 +1090,9 @@ struct PushCore {
     // ---- the planner thread: classification (CompareRegions) and PlanRepairs off the submit thread (3-4 + 2-9 ms per
     // source frame, measured offline). It owns gridOf, regionOf, whollyHeld, noiseFloor and cadenceHist; the submit thread
     // queues jobs and takes finished plans. A seek bumps planEpoch: the thread then starts over.
-    struct PlanJob { uint64_t seq = 0, epoch = 0; bool plan = false, wholly = false; int64_t pts = INT64_MIN; pushmpc::held::CellGrid grid; };
-    struct PlanResult { std::vector<pushmpc::held::RepairGroup> groups; bool wholly = false; float cellPx = 1.f; pushmpc::held::HoldPlan hold[2]; };
+    // repeat (round 16): a phase-locked repeat (HeldFrames.h RepeatCadence): wholly held for the plan, no evidence of drawings
+    struct PlanJob { uint64_t seq = 0, epoch = 0; bool plan = false, wholly = false, repeat = false; int64_t pts = INT64_MIN; pushmpc::held::CellGrid grid; };
+    struct PlanResult { std::vector<pushmpc::held::RepairGroup> groups; bool wholly = false, repeat = false; float cellPx = 1.f; pushmpc::held::HoldPlan hold[2]; };
     std::thread planner;
     std::mutex planMx;
     std::condition_variable planCv;
@@ -2909,10 +2919,11 @@ struct PushCore {
                 const bool wait = routeArmed() || detPending.size() > pushmpc::HeldDetector::kResults / 2;
                 if (!testRead(held, d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
                 const bool isHeld = pushmpc::held::IsHeld(s, !spanVfgOk);
+                const bool repeat = repeatOf(s.valid, s);
                 heldRatio.Push(isHeld);
-                if (isHeld) ++st.heldFrames;
-                routeFeed(s.valid, pushmpc::held::IsHeld(s), d.seq, d.pts);
-            } else routeFeed(false, false, d.seq, d.pts);
+                if (isHeld || repeat) ++st.heldFrames;
+                routeFeed(s.valid, pushmpc::held::IsHeld(s) || repeat, d.seq, d.pts);
+            } else { repeatCad.Reset(); routeFeed(false, false, d.seq, d.pts); }
             detPending.pop_front();
         }
     }
@@ -2926,7 +2937,8 @@ struct PushCore {
         const int look = spanVfgOk && cascadeOn() ? pushmpc::held::kCascadeLookahead : pushmpc::held::kLookahead;
         veyra::log::info("pushcore", std::format("held-frame route armed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; re-timing queue{}{} on, "
             "the source runs up to {} frames further ahead from here (latency only, timestamps unchanged)", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size(),
-            spanVfgOk ? ", source repair" : "", holdOn ? ", hold compose" : "", look + 1) + how);
+            spanVfgOk ? ", source repair" : "", holdOn ? ", hold compose" : "", look + 1) + how
+            + (routeGate.Locked() ? std::string(" (round 16: a locked cadence, the held / distinct pattern repeats exactly)") : std::string()));
     }
     std::string quickWaitNote() const {
         return quickGraph ? std::string("; on this quick-start graph the gate only measures: the route arms on the full graph (from its first frame when the evidence is in by the handover)") : std::string();
@@ -2956,7 +2968,7 @@ struct PushCore {
     // round 8b, pushcore_routeReset: a new file on this (warm, flushed) instance: its route measurements start from zero
     void routeResetForNewFile() {
         const bool was = routeGate.Armed();
-        routeGate.Reset(); evidence.Reset(); heldRatio.Reset(); gateMirror();
+        routeGate.Reset(); evidence.Reset(); heldRatio.Reset(); repeatCad.Reset(); gateMirror();
         carryPending = armLogPending = adoptPending = false; carriedArmed = false;
         veyra::log::info("pushcore", std::format("held-frame route: a new file: the gate starts from zero (it was {}; a seek keeps it)", was ? "armed" : "not armed"));
     }
@@ -3201,7 +3213,7 @@ struct PushCore {
         while (!pendingIn.empty()) {
             Pending& p = pendingIn.front();
             DiffStats d, d2;
-            bool isHeld = false, have2 = false;
+            bool isHeld = false, have2 = false, repeat = false;
             // the route not armed (the flash test only): both reads without a CPU wait unless one is due (HeldFrames.h
             // TransientReadMustWait); the same numbers in the same order, so the hold decision is unchanged
             const bool lazy = transientOnly();
@@ -3214,9 +3226,11 @@ struct PushCore {
                 auto r1 = [&](DiffStats& x, bool w) { return testRead(held, p.seq, p.test11, x, w); };
                 auto r2 = [&](DiffStats& x, bool w) { return testRead(held2, p.seq, p.test11, x, w); };
                 if (!ReadTransientPair(p.tread, p.compared, p.compared2, wait, r1, r2, d, d2, have2)) break;
+                repeat = repeatOf(p.compared && d.valid, d);
                 if (p.compared) {
                     isHeld = IsHeld(d, !spanVfgOk);
                     heldRatio.Push(isHeld);
+                    isHeld = isHeld || repeat;
                     if (isHeld) ++st.heldFrames;
                 }
             } else if (p.compared) {
@@ -3238,10 +3252,12 @@ struct PushCore {
                 // where the source repair runs, a partly changed frame stays with the graph (its held parts are repaired);
                 // where it does not, small changes (a mouth, a blink) count as held, so the body's drawing waits as a whole
                 isHeld = IsHeld(d, !spanVfgOk);
-                if (wantGrid) queueClassify(p.seq, std::move(grid), IsHeld(d), p.pts);
-                heldRatio.Push(isHeld);
+                repeat = repeatOf(d.valid, d);
+                if (wantGrid) queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat);
+                heldRatio.Push(isHeld);   // a repeat is no drawing hold (round 16: no anime-only processing from it)
+                isHeld = isHeld || repeat;
                 if (isHeld) ++st.heldFrames;
-            }
+            } else repeatCad.Reset();   // no result: the repeat's phase lock starts over
             if (transientsWanted()) {
                 // the whole-frame numbers of the live transient test (kept in both modes: a switch keeps its history)
                 FrameStat f;
@@ -3250,7 +3266,7 @@ struct PushCore {
                 else if (f.valid && p.compared2 && testRead(held2, p.seq, p.test11, d2, true) && d2.valid) f.skip = float(d2.meanCodes());
                 transientPush(p.seq, f);
             }
-            routeFeed(p.compared && d.valid, p.compared && IsHeld(d), p.seq, p.pts);   // may disarm: the rest goes as it is
+            routeFeed(p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is
             const uint64_t seq = p.seq;
             const bool disc = (p.flags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0 || !p.compared;
             slotOf[seq] = p.slot;
@@ -3889,11 +3905,11 @@ struct PushCore {
     // ---- source repair: classification (submit thread, as each frame's test result is read) ----
     // submit thread: a frame's cell grid to the planner, and the plan of the frame kLookahead before it (its parts' next
     // drawings are classified by then)
-    void queueClassify(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, int64_t pts) {
+    void queueClassify(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, int64_t pts, bool repeat = false) {
         if (!planner.joinable()) return;
         {
             std::lock_guard<std::mutex> lk(planMx);
-            PlanJob j; j.seq = seq; j.epoch = planEpoch; j.wholly = wholly; j.pts = pts; j.grid = std::move(grid);
+            PlanJob j; j.seq = seq; j.epoch = planEpoch; j.wholly = wholly; j.repeat = repeat; j.pts = pts; j.grid = std::move(grid);
             planJobs.push_back(std::move(j));
             if (!anyQueued) firstQueued = seq;
             lastQueued = seq; anyQueued = true;
@@ -3951,9 +3967,9 @@ struct PushCore {
                 j = std::move(planJobs.front()); planJobs.pop_front();
             }
             const auto jobT = Clock::now();
-            if (j.epoch != epoch) { epoch = j.epoch; gridOf.clear(); regionOf.clear(); whollyHeld.clear(); cadenceHist.Reset(); meanOf.clear(); objOf.clear(); marksOf.clear(); holdOf.clear(); camFixOf.clear(); filmSwitchOf.clear(); ptsOf.clear(); filmTime.Reset(); slidX.clear(); slidY.clear(); }
+            if (j.epoch != epoch) { epoch = j.epoch; gridOf.clear(); regionOf.clear(); whollyHeld.clear(); repeatSeq.clear(); cadenceHist.Reset(); meanOf.clear(); objOf.clear(); marksOf.clear(); holdOf.clear(); camFixOf.clear(); filmSwitchOf.clear(); ptsOf.clear(); filmTime.Reset(); slidX.clear(); slidY.clear(); }
             if (!j.plan) {
-                ptsOf[j.seq] = j.pts; while (ptsOf.size() > 8) ptsOf.erase(ptsOf.begin()); classifyRegion(j.seq, std::move(j.grid), j.wholly);
+                ptsOf[j.seq] = j.pts; while (ptsOf.size() > 8) ptsOf.erase(ptsOf.begin()); classifyRegion(j.seq, std::move(j.grid), j.wholly, j.repeat);
                 const double ms = msSince(jobT); ++plClassN; plClassMs += ms; plClassMax = std::max(plClassMax, ms);
                 continue;
             }
@@ -3965,6 +3981,7 @@ struct PushCore {
                 if (auto h = holdOf.find(j.seq); h != holdOf.end()) { r.hold[0] = std::move(h->second[0]); r.hold[1] = std::move(h->second[1]); holdOf.erase(h); }
                 const auto wh = whollyHeld.find(j.seq);
                 r.wholly = wh != whollyHeld.end() && wh->second;
+                r.repeat = repeatSeq.count(j.seq) != 0;
                 if (const auto g = gridOf.find(j.seq); g != gridOf.end() && g->second.cell) r.cellPx = float(g->second.cell);
             } catch (...) { r.groups.clear(); }
             planThr = noiseFloor.Threshold(); planNoise = noiseFloor.Value();
@@ -3981,14 +3998,19 @@ struct PushCore {
         }
     }
     // planner thread
-    void classifyRegion(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly) {
+    void classifyRegion(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, bool repeat = false) {
         if (!grid.ok()) return;
         auto prev = gridOf.find(seq - 1);
         whollyHeld[seq] = wholly;
         while (whollyHeld.size() > 16) whollyHeld.erase(whollyHeld.begin());
+        if (repeat) repeatSeq.insert(seq); else repeatSeq.erase(seq);
+        while (repeatSeq.size() > 16) repeatSeq.erase(repeatSeq.begin());
         if (prev != gridOf.end() && seq > 0) {
-            if (wholly) noiseFloor.Push(pushmpc::held::CellChangeP99(prev->second, grid));
+            // a repeat's coding noise is not the clip's noise floor (it is louder than a drawing's hold)
+            if (wholly && !repeat) noiseFloor.Push(pushmpc::held::CellChangeP99(prev->second, grid));
             regionOf[seq] = pushmpc::held::CompareRegions(prev->second, grid, noiseFloor.Threshold());
+            // round 16: a phase-locked repeat shows the frame before it: nothing changed (its coding noise is no part)
+            if (repeat) pushmpc::held::MarkRepeat(regionOf[seq]);
             cadenceHist.Push(seq, regionOf[seq]);
         }
         gridOf[seq] = std::move(grid);
@@ -4108,7 +4130,8 @@ struct PushCore {
         const bool wholly = plan.wholly;
         bool exact = false;
         for (const auto& g : groups) exact |= IsExactRepeat(g);
-        evidence.Push(wholly || exact);
+        // round 16: a phase-locked repeat (a pulldown) is repaired as a wholly held frame, but it says nothing about drawings
+        evidence.Push(!plan.repeat && (wholly || exact));
         if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; }
         // Decisions per (part, span), made at the span's first frame and kept for the whole span (a part repaired at s and
         // not at s + 1 would step forward and back): the live-action gate (a wholly held frame always passes) and the
@@ -4558,7 +4581,8 @@ struct PushCore {
                 "GPU per repaired frame p50 {:.2f} p95 {:.2f} ms; cell threshold {:.1f} codes (noise p99 {:.2f}); animation evidence {:.1f} %; cascade: {} future ends repaired first, {} without a plan in time; midpoint stream: {} calls, {} parts at an approximate phase (mean error {:.3f} of a span)",
                 repairedFrames, repairedWholly, repairedParts, repairSubstitutions, repairShifted, repairCarved,
                 repairWhy[0], repairWhy[1], repairWhy[2], repairWhy[3], repairWhy[4], repairWhy[5], repairWhy[6], repairWhy[7], repairWhy[8],
-                costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0));
+                costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
+                + std::format("; round 16: {} phase-locked repeats found", repeatCad.Repeats()));
             // the lay-ins issued (one path since round 10: the deferred lay-in was removed)
             veyra::log::info("pushcore", std::format("source repair lay-ins: {}, each after the D3D11 context's GPU wait for its span work (the GPU wait: shipped)", layIns));
         }

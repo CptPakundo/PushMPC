@@ -68,6 +68,69 @@ inline bool IsHeld(const DiffStats& d, bool tolerant = false)
     return d.over[2] <= limit && d.meanCodes() < kMaxMean;
 }
 
+// Round 16: a repeated frame that the strict test misses. Video made from 24 fps drawings or film for a 29.97 fps
+// stream repeats one frame in five (other rate changes one in N). The encoder codes such a repeat with its own noise,
+// which can move hundreds of cell means by more than 8 codes, so IsHeld says "changed" and frame generation stops for
+// one whole source frame every few frames. The repeat is told from the content, relative to its neighbours, never by
+// an absolute limit. Frame n is a repeat when, for one spacing P (2..6 frames), the frames n, n - P, n - 2P, ... over
+// half a second (kLockFrames back, at least four of them)
+//  - are all not wholly held (IsHeld) and
+//  - each changed by less than half of EVERY other frame between them that is not wholly held (the shot's drawing or
+//    film steps), and each gap between them holds at least one such frame (the reference).
+// A pulldown repeats on a fixed phase far below the steps around it; a slow-down, an ease-out, the noise of a still shot
+// or live-action motion gives no such fixed-phase low for half a second, under half of everything else (the same
+// stretch for every spacing: a short spacing needs more lows; measured offline on random changes of a factor 3 from
+// frame to frame, 4 frames of 100000 pass). The lock needs that stretch, so the first repeats of a shot keep the old
+// result (at 1 in 5: three). A discontinuity starts over.
+// What a repeat may change is narrower than a drawing hold (PushCoreGpu.cpp): it is re-timed like a held frame (the
+// re-timer, the source repair as a wholly held frame, the route gate), but it is no evidence of drawn animation (the
+// live-action gate, the share of held drawings), so pulled-down live action gets no anime-only processing.
+class RepeatCadence {
+public:
+    static constexpr double kLowShare = 0.5;   // a low: under half of every step around it
+    static constexpr int kMinPeriod = 2, kMaxPeriod = 6, kOccurrences = 4, kLockFrames = 15;
+    static constexpr int Occurrences(int P) { return std::max(kOccurrences, (kLockFrames + P - 1) / P + 1); }
+    void Reset() { m_m.clear(); m_held.clear(); }   // the history (a discontinuity); the count stays
+    // one frame in source order: compared = it has a valid result against the frame before; strictHeld = IsHeld(d)
+    bool Push(bool compared, const DiffStats& d, bool strictHeld)
+    {
+        if (!compared || !d.valid || d.cells == 0) { Reset(); return false; }
+        m_m.push_back(d.meanCodes()); m_held.push_back(strictHeld);
+        size_t keep = 0;
+        for (int P = kMinPeriod; P <= kMaxPeriod; ++P) keep = std::max(keep, size_t(P * (Occurrences(P) - 1) + 1));
+        while (m_m.size() > keep) { m_m.pop_front(); m_held.pop_front(); }
+        bool repeat = false;
+        if (!strictHeld)
+            for (int P = kMinPeriod; P <= kMaxPeriod && !repeat; ++P) repeat = Locked(P);
+        m_repeats += repeat;
+        return repeat;
+    }
+    uint64_t Repeats() const { return m_repeats; }   // repeats found (this instance)
+private:
+    // the newest frame is the last of Occurrences(P) lows at spacing P
+    bool Locked(int P) const
+    {
+        const int span = P * (Occurrences(P) - 1);
+        if (int(m_m.size()) < span + 1) return false;
+        const size_t last = m_m.size() - 1, first = last - size_t(span);
+        double lowMax = 0, otherMin = 1e30;
+        for (size_t i = first; i <= last; ++i) {
+            const bool cand = (last - i) % size_t(P) == 0;
+            if (cand) { if (m_held[i]) return false; lowMax = std::max(lowMax, m_m[i]); continue; }
+            if (!m_held[i]) otherMin = std::min(otherMin, m_m[i]);
+        }
+        for (size_t c = first; c < last; c += size_t(P)) {   // every gap has a reference (a frame not wholly held)
+            bool ref = false;
+            for (size_t i = c + 1; i < c + size_t(P); ++i) ref = ref || !m_held[i];
+            if (!ref) return false;
+        }
+        return otherMin < 1e30 && lowMax < kLowShare * otherMin;
+    }
+    std::deque<double> m_m;
+    std::deque<bool> m_held;
+    uint64_t m_repeats = 0;
+};
+
 // M: the largest divisor of g x k that is at most cap (>= 1).
 inline uint32_t SpanMultiplier(uint32_t g, uint32_t k, uint32_t cap)
 {
@@ -140,6 +203,7 @@ struct RegionFrame {
     std::vector<uint8_t> moved;
     uint32_t movedCells = 0;
     std::vector<uint16_t> motion;       // per changed cell of a moving component: its translation (PackMotion), 0 none
+    bool repeat = false;                // round 16: a phase-locked repeat (MarkRepeat): repaired as a whole (PlanRepairs)
     double changedShare() const { return cells ? double(changedCells) / cells : 0.0; }
     bool changedOrMoved(size_t i) const { return changed[i] || (moved.size() == changed.size() && moved[i]); }
 };
@@ -573,6 +637,20 @@ inline RegionFrame CompareRegions(const CellGrid& prev, const CellGrid& cur, flo
     return r;
 }
 
+// Round 16: a phase-locked repeat (RepeatCadence) shows the frame before it: nothing changed and nothing moved. Its
+// coding noise left changed cells behind (hundreds of cell means over the threshold), which would split the frame into
+// noise-sized parts that keep the repeat's own picture (the stop the repair is there to remove).
+inline void MarkRepeat(RegionFrame& r)
+{
+    if (!r.valid) return;
+    std::fill(r.changed.begin(), r.changed.end(), uint8_t(0));
+    r.changedCells = 0;
+    r.moved.assign(r.changed.size(), 0); r.movedCells = 0;
+    r.motion.assign(r.changed.size(), 0);
+    r.repeat = true;
+    r.dx = r.dy = 0.f; r.scale = 1.f; r.zoom = false; r.cut = false; r.gain = 0.f;
+}
+
 // The phase a region's output shows inside its span: t = (tau - start) / span length. Linear keeps the animator's
 // spacing (drawn intent: ease-in / ease-out between drawings stays as drawn). One function, so a Hermite shaping (from the
 // neighbouring spans' displacement) can be switched on.
@@ -718,6 +796,32 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
         if (j < s) { const uint64_t k = s - j; return k <= back.size() ? back[size_t(k - 1)] : nullptr; }
         const uint64_t k = j - s; return k <= ahead.size() ? ahead[size_t(k - 1)] : nullptr;
     };
+    // Round 16: a phase-locked repeat (RepeatCadence, MarkRepeat) is a copy of the picture before it, not a held part of
+    // it: the WHOLE frame is the in-between of the steps around it, at its phase, with no camera residual and nothing
+    // carved (the per-cell keys below cannot see it: content that slides with a pan is "unchanged" at every step, so
+    // they kept the repeat's own picture there, the stop). A step: a frame that is no repeat and either moved (the
+    // camera) or changed by at least a part; d0 the last step at or before s - 1, d1 the first after s. Nested cadences
+    // inside the repeat are not split (one frame in five); a span longer than kCadenceCap, a cut, fade, flash or zoom in
+    // (d0, d1], or a missing frame: no repair (the repeat is shown as it is, as before).
+    if (fs->repeat) {
+        const uint32_t minC = uint32_t(kMinGroupShare * double(n)) + 1;
+        auto step = [&](const RegionFrame* f) { return !f->repeat && (f->changedCells >= minC || std::fabs(f->dx) + std::fabs(f->dy) >= 0.25f || std::fabs(f->scale - 1.f) > 0.001f); };
+        uint64_t d0 = 0, d1 = 0; bool h0 = false, h1 = false;
+        for (size_t k = 0; k < back.size(); ++k) if (step(back[k])) { d0 = s - 1 - uint64_t(k); h0 = true; break; }
+        for (size_t k = 0; k < ahead.size(); ++k) if (step(ahead[k])) { d1 = s + 1 + uint64_t(k); h1 = true; break; }
+        // d0 is the frame whose picture s repeats: it is the step itself (its change made the picture), so the pair starts there
+        if (!h0 || !h1 || d1 - d0 > kCadenceCap) return out;
+        for (uint64_t j = d0 + 1; j <= d1; ++j) { const RegionFrame* f = rfAt(j); if (!f || bad(f)) return out; }
+        const CellGrid* g0 = gridAt(d0); const CellGrid* g1 = gridAt(d1);
+        if (!g0 || !g1 || !g0->ok() || !g1->ok() || g0->v.size() != n || g1->v.size() != n) return out;
+        RepairGroup r;
+        r.d0 = r.pairFrom = d0; r.d1 = d1; r.w = W; r.h = H; r.cells = uint32_t(n); r.thr = thr;
+        r.t = ShapePhase(float(double(s - d0) / double(d1 - d0)), shape);
+        for (uint64_t j = d0 + 1; j <= d1; ++j) { const RegionFrame* f = rfAt(j); r.vx += f->dx; r.vy += f->dy; }
+        r.mask.assign(n, 255);
+        out.push_back(std::move(r));
+        return out;
+    }
     // the keys count a cell inside a moving object as changed (RegionFrame::moved, round 13): unchanged there is no hold,
     // so the flat inside of a drawing that moves at s is not keyed as held, and at its held frames it joins its own span
     std::vector<std::pair<int, int>> key(n, {0, 0});
@@ -1123,6 +1227,8 @@ public:
         return m_open;
     }
     bool Open() const { return m_open; }   // as the last Animation() decided
+    // round 16 (RouteGate, CadenceLock): the window counts as open from here; its close rule (kClose) applies as usual
+    void ForceOpen() { m_open = true; }
     // round 8b (pushcore_routeState / routeAdopt): the window as it is, oldest first, and back
     size_t Window() const { return m_window; }
     const std::deque<bool>& Values() const { return m_v; }
@@ -1312,15 +1418,55 @@ private:
 // live-action episode, mostly near-still shots, whose runs are longer than the lookahead).
 // heldFrames 2 (Animation On) is armed from the first frame and never disarmed, except on the quick-start graph (RouteArmed
 // below): there it starts once the full setup takes over (round 8, the user's decision).
+//
+// Round 16 (arming latency): the window above dilutes new evidence with what came before (240 frames; measured on TV
+// anime: 7.3 s from twos on screen to the arm after a stretch of motion). A cadence that is LOCKED is evidence on its own:
+// the held / distinct pattern of the frames repeats exactly with a period P of 2..6 frames for half a second and at least five periods (the
+// stretch RepeatCadence locks on), every period has a distinct frame and no held run is longer than the lookahead (twos
+// 2, threes 3, twos or ones of 24 fps drawings in 29.97 5). Live action has no such pattern (single near-still frames at
+// random spacings; stills are runs longer than the lookahead); a regular burst of single held frames further apart than
+// six frames is no animation cadence. A lock arms at once and opens the window (from there the window's close rule
+// decides, so a short lock does not flip the route on and off).
+class CadenceLock {
+public:
+    static constexpr int kMinPeriod = 2, kMaxPeriod = 6, kLockFrames = 15;
+    static constexpr int Frames(int P) { return std::max(kLockFrames, 5 * P); }   // at least five periods (four let random single held frames at 8-10 % lock 9-11 times in 40000, five never: notes)
+    void Reset() { m_f.clear(); }
+    // one frame in source order (compared = false: a discontinuity, the pattern starts over)
+    bool Push(bool compared, bool held)
+    {
+        if (!compared) { Reset(); return false; }
+        m_f.push_back(held ? 1 : 0);
+        while (m_f.size() > size_t(Frames(kMaxPeriod))) m_f.pop_front();
+        for (int P = kMinPeriod; P <= kMaxPeriod; ++P) if (Locked(P)) return true;
+        return false;
+    }
+private:
+    bool Locked(int P) const
+    {
+        const size_t W = size_t(Frames(P));
+        if (m_f.size() < W) return false;
+        const size_t a = m_f.size() - W;
+        for (size_t i = a + size_t(P); i < m_f.size(); ++i) if (m_f[i] != m_f[i - size_t(P)]) return false;
+        int held = 0, run = 0, maxRun = 0;
+        for (size_t i = a; i < a + size_t(P); ++i) held += m_f[i];
+        if (held == 0 || held == P) return false;          // a distinct and a held frame in every period
+        for (size_t i = a; i < m_f.size(); ++i) { run = m_f[i] ? run + 1 : 0; maxRun = std::max(maxRun, run); }
+        return maxRun <= kLookahead;                        // no still inside
+    }
+    std::deque<uint8_t> m_f;
+};
+
 class RouteGate {
 public:
     explicit RouteGate(size_t window = 240) : m_ev(window) {}
-    void Reset() { m_ev.Reset(); m_run = 0; m_still = false; m_armed = false; m_frames = 0; m_armedFrames = 0; m_arms = 0; m_disarms = 0; m_maxRatio = 0; }
+    void Reset() { m_ev.Reset(); m_lock.Reset(); m_locked = false; m_run = 0; m_still = false; m_armed = false; m_frames = 0; m_armedFrames = 0; m_arms = 0; m_disarms = 0; m_maxRatio = 0; }
     // one source frame's test result in source order; compared = false: a discontinuity or no result (the run breaks).
     // Returns true when the decision changed with this frame.
     bool Push(bool compared, bool held)
     {
         ++m_frames;
+        m_locked = m_lock.Push(compared, held);
         if (!compared) { flush(false); m_still = false; push(false); }
         else if (held) {
             // longer than the lookahead: a still (a pause, a held shot), which says nothing about drawings either way:
@@ -1328,13 +1474,15 @@ public:
             if (!m_still && ++m_run > uint32_t(kLookahead)) { m_still = true; m_run = 0; }
         } else { flush(true); m_still = false; push(false); }
         const bool was = m_armed;
-        m_armed = m_ev.Animation();
+        if (m_locked) m_ev.ForceOpen();   // round 16: a locked cadence arms at once (see CadenceLock)
+        m_armed = m_ev.Animation() || m_locked;
         if (m_ev.Size() >= 48) m_maxRatio = std::max(m_maxRatio, m_ev.Ratio());
         if (m_armed) ++m_armedFrames;
         if (m_armed != was) { if (m_armed) ++m_arms; else ++m_disarms; return true; }
         return false;
     }
     bool Armed() const { return m_armed; }
+    bool Locked() const { return m_locked; }   // round 16: the last frame's cadence lock
     double Ratio() const { return m_ev.Ratio(); }
     size_t Size() const { return m_ev.Size(); }
     double MaxRatio() const { return m_maxRatio; }
@@ -1350,7 +1498,7 @@ public:
     // frame of the window, the gate's rule for any discontinuity).
     void CarryFrom(const RouteGate& q)
     {
-        m_ev = q.m_ev; m_run = q.m_run; m_still = q.m_still; m_armed = q.m_armed;
+        m_ev = q.m_ev; m_lock = q.m_lock; m_locked = q.m_locked; m_run = q.m_run; m_still = q.m_still; m_armed = q.m_armed;
         m_frames = 0; m_armedFrames = 0; m_arms = m_armed ? 1u : 0u; m_disarms = 0;
         m_maxRatio = m_ev.Size() >= 48 ? m_ev.Ratio() : 0.0;
     }
@@ -1391,6 +1539,8 @@ private:
     void push(bool e) { m_ev.Push(e); }
     void flush(bool evidence) { for (uint32_t i = 0; i < m_run; ++i) push(evidence); m_run = 0; }
     CadenceEvidence m_ev;
+    CadenceLock m_lock;            // round 16: the pattern of the last frames (not in the state blob: it locks again in half a second)
+    bool m_locked = false;
     uint32_t m_run = 0;            // held frames since the last distinct one, not yet pushed (their span is not closed)
     bool m_still = false;
     bool m_armed = false;

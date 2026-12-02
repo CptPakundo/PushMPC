@@ -527,6 +527,42 @@ static void TestRegionRules()
         Check(body >= 6 && other >= 6 && bg == 0, b);
         Check(limbSpan3 >= 1, "a limb on threes in front of the body on twos gets its own span of three (" + std::to_string(limbSpan3) + ")");
     }
+    // round 16: a pulldown repeat (MarkRepeat) in a 24p pan is laid in WHOLE at its phase between the steps around it
+    // (the per-cell keys saw nothing there: content that slides with the camera is "unchanged"); with a still camera and
+    // drawings on twos it spans back to the drawing it repeats; a cut in the span: nothing
+    {
+        auto pic = [&](double cam, double drawX) {
+            CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
+            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+                const double bx = x + cam;
+                float v = float(70 + 25 * std::sin(bx * 0.37) * std::cos(y * 0.29) + 20 * std::sin(bx * 0.113 + y * 0.07) + 15 * std::cos(bx * 0.051 - y * 0.19));
+                if (x >= drawX && x < drawX + 20 && y >= 30 && y < 60) v = float(180 + 20 * std::sin(x * 0.9 - drawX * 0.9));
+                g.v[size_t(y) * W + x] = v;
+            }
+            return g;
+        };
+        // slot s shows film frame floor(0.8 s); a pan (2 cells per film frame) or a drawing on twos (4 cells per drawing)
+        for (int kind = 0; kind < 3; ++kind) {
+            std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+            for (int f = 0; f < 20; ++f) {
+                const int film = int(std::floor(0.8 * f));
+                grids[uint64_t(f)] = kind == 1 ? pic(0.0, 60 + 4.0 * (film / 2)) : pic(2.0 * film, 60);
+                if (kind == 2 && f >= 12) grids[uint64_t(f)] = pic(200.0 + 2.0 * film, 20);   // a cut at 12
+                if (f) {
+                    frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]);
+                    if (film == int(std::floor(0.8 * (f - 1)))) MarkRepeat(frames[uint64_t(f)]);
+                }
+            }
+            auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
+            auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+            const auto gs = PlanRepairs(11, frameAt, gridAt, kLookahead);   // 11: film 8 again (the repeat of 10)
+            const bool whole = gs.size() == 1 && gs[0].cells == W * H && gs[0].shiftX == 0.f && gs[0].carved == 0;
+            if (kind == 0) Check(whole && gs[0].d0 == 10 && gs[0].d1 == 12 && std::fabs(gs[0].t - 0.5f) < 1e-3f, "pulldown repeat in a 24p pan: laid in whole, pair 10 -> 12 at t 0.5, no residual (" + std::to_string(gs.size()) + " part(s))");
+            if (kind == 1) Check(whole && gs[0].d0 == 10 && gs[0].d1 == 13 && std::fabs(gs[0].t - 1.f / 3.f) < 1e-3f, "pulldown repeat of a drawing on twos (still camera): laid in whole between the drawing it repeats and the next (pair " +
+                                 (gs.empty() ? std::string("none") : std::to_string(gs[0].d0) + " -> " + std::to_string(gs[0].d1) + ", t " + std::to_string(gs[0].t).substr(0, 4)) + ")");
+            if (kind == 2) Check(gs.empty(), "pulldown repeat before a cut: not repaired (shown as it is)");
+        }
+    }
     // the gate: wholly held / exact parts open it, live action's near-still frames do not
     {
         CadenceEvidence anim, live;
@@ -1102,7 +1138,10 @@ static void TestRouteGate()
     {
         RouteGate twos, threes; Run a, b;
         feed(twos, pattern(480, { 0, 1 }), a); feed(threes, pattern(480, { 0, 1, 1 }), b);
-        Check(a.arms == 1 && a.disarms == 0 && a.armedEnd && a.armedAt >= 47 && a.armedAt <= 48, "route gate: twos arm at the 48-frame minimum and stay armed (armed at frame " + std::to_string(a.armedAt) + ")");
+        Check(a.arms == 1 && a.disarms == 0 && a.armedEnd && a.armedAt == CadenceLock::kLockFrames - 1, "route gate (round 16): regular twos lock and arm after half a second and stay armed (armed at frame " + std::to_string(a.armedAt) + ")");
+        RouteGate irr; Run c;
+        feed(irr, pattern(480, { 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1 }), c);
+        Check(c.arms == 1 && c.disarms == 0 && c.armedEnd && c.armedAt >= 47 && c.armedAt <= 48, "route gate: irregular drawn timing (no locked cadence) arms at the 48-frame minimum of the window (armed at frame " + std::to_string(c.armedAt) + ")");
         Check(b.arms == 1 && b.disarms == 0 && b.armedEnd && b.armedAt <= 48, "route gate: threes arm and stay armed (armed at frame " + std::to_string(b.armedAt) + ")");
         Check(std::fabs(twos.Ratio() - 0.5) < 0.01 && std::fabs(threes.Ratio() - 2.0 / 3.0) < 0.01, "route gate: evidence = the held frames of closed spans (twos 50 %, threes 67 %)");
     }
@@ -1127,10 +1166,119 @@ static void TestRouteGate()
               std::to_string(r.arms) + " arm, " + std::to_string(r.disarms) + " disarm)");
     }
     {
+        // round 16, the cadence lock: 24 fps drawings in 29.97 (ones with the pulldown repeat 1 in 5, twos 3/2) arm in half a
+        // second; a regular burst of single held frames 8 apart, live action's random single held frames (2 % and 5 %) and
+        // runs of four (a still in pieces) never lock
+        RouteGate ones, twos; Run a, b;
+        std::vector<int> lead(300, 0);
+        auto withLead = [&](std::vector<int> unit) { std::vector<int> v = lead; const auto t = pattern(120, unit); v.insert(v.end(), t.begin(), t.end()); return v; };
+        feed(ones, withLead({ 0, 0, 0, 0, 1 }), a); feed(twos, withLead({ 0, 1, 0, 1, 1 }), b);
+        Check(a.arms == 1 && a.armedAt >= 300 && a.armedAt <= 300 + 5 * 5 + 5, "cadence lock: 24p ones in 29.97 after 10 s of motion arm in under a second (frame " + std::to_string(a.armedAt - 300) + " of the drawn part; the window alone needed 4 s)");
+        Check(b.arms == 1 && b.armedAt >= 300 && b.armedAt <= 300 + 5 * 5 + 5, "cadence lock: 24p twos (3/2) in 29.97 after 10 s of motion arm in under a second (frame " + std::to_string(b.armedAt - 300) + ")");
+        std::mt19937 rng(7); std::uniform_real_distribution<double> u(0, 1);
+        for (double share : { 0.02, 0.05, 0.08 }) {   // under the window's 10 % (above it the window arms anyway)
+            RouteGate g; Run r; std::vector<int> v(20000, 0);
+            for (auto& x : v) x = u(rng) < share ? 1 : 0;
+            CadenceLock L; int locks = 0; for (int x : v) locks += L.Push(true, x == 1);
+            Check(locks == 0, "cadence lock: live action with random single near-still frames (" + std::to_string(int(share * 100)) + " %) never locks (" + std::to_string(locks) + " of 20000)");
+        }
+        CadenceLock L8, L4; int l8 = 0, l4 = 0;
+        for (int x : pattern(480, { 0, 0, 0, 0, 0, 0, 0, 1 })) l8 += L8.Push(true, x == 1);
+        for (int x : pattern(480, { 0, 1, 1, 1, 1 })) l4 += L4.Push(true, x == 1);
+        Check(l8 == 0 && l4 == 0, "cadence lock: single held frames 8 apart and held runs of four (a still in pieces) never lock");
+        CadenceLock Ls; int ls = 0; const auto sk = pattern(480, { 0, 1, 2 });
+        for (int x : sk) ls += Ls.Push(x != 2, x == 1);
+        Check(ls == 0, "cadence lock: a discontinuity every few frames never locks");
+    }
+    {
         // a discontinuity (seek) breaks an open run: a held frame before it is no evidence
         RouteGate g; Run r;
         feed(g, pattern(480, { 0, 1, 2 }), r);
         Check(r.arms == 0 && g.MaxRatio() == 0.0, "route gate: held frames cut off by a discontinuity are no evidence");
+    }
+}
+
+// Round 16: RepeatCadence, the repeat the strict test misses (a pulldown repeat coded with noise), from the content:
+// relative to the steps around it and phase-locked. It must find the repeats of 24 fps drawings or film in 29.97
+// (ones, twos, threes, fours; any brightness range), and must not engage on native 30p motion, live action with its
+// natural speed changes, a still shot's noise, ease-outs or a slow pan.
+static DiffStats MakeDiff(double mean, uint32_t over8)
+{
+    DiffStats d; d.valid = true; d.cells = 129600; d.over[2] = over8; d.over[1] = over8 * 2; d.over[0] = over8 * 4;
+    d.sumQ = uint64_t(mean * 16.0 * d.cells); d.sumMean = uint64_t(100.0 * 16.0 * d.cells);
+    return d;
+}
+static void TestRepeatCadence()
+{
+    std::mt19937 rng(16);
+    std::uniform_real_distribution<double> jit(0.85, 1.15);
+    // 24 fps content pulled to 29.97: slot s shows film frame floor(0.8 s); drawings every `drawEvery` film frames.
+    // scale: the codes of the clip (HDR / bright content changes more codes per step: the test is relative)
+    auto pulldown = [&](int drawEvery, double scale, int slots, int& found, int& wrong, int& repeats) {
+        RepeatCadence rc; found = wrong = repeats = 0;
+        for (int s = 1; s < slots; ++s) {
+            const int f = int(std::floor(0.8 * s)), fp = int(std::floor(0.8 * (s - 1)));
+            DiffStats d; bool isRepeat = false;
+            if (f == fp) { d = MakeDiff(0.65 * scale * jit(rng), uint32_t(400 * jit(rng))); isRepeat = true; }   // the pulldown repeat, coding noise
+            else if (f / drawEvery == fp / drawEvery) d = MakeDiff(0.03 * jit(rng), 0);                            // a drawing hold (strict)
+            else d = MakeDiff(3.0 * scale * jit(rng), uint32_t(60000 * jit(rng)));                                 // a drawing step / film step
+            const bool r = rc.Push(true, d, IsHeld(d));
+            repeats += isRepeat; found += r && isRepeat; wrong += r && !isRepeat;
+        }
+    };
+    int found, wrong, repeats;
+    for (int every : { 1, 2, 3, 4 }) {
+        for (double scale : { 1.0, 4.0 }) {
+            pulldown(every, scale, 600, found, wrong, repeats);
+            Check(wrong == 0 && found >= repeats - 3 && repeats >= 100, "repeat cadence: 24p drawn on " + std::to_string(every) + "s in 29.97 (scale " + std::to_string(int(scale)) +
+                  "): " + std::to_string(found) + " of " + std::to_string(repeats) + " pulldown repeats found (all but the first three), " + std::to_string(wrong) + " other frames taken");
+        }
+    }
+    {
+        // native 30p motion with natural speed changes (a pan easing in and out, every frame moves)
+        RepeatCadence rc; int taken = 0;
+        for (int s = 0; s < 3000; ++s) {
+            const double v = 0.4 + 2.6 * (0.5 + 0.5 * std::sin(s * 0.013)) * jit(rng);
+            const DiffStats d = MakeDiff(v, uint32_t(20000 * v));
+            taken += rc.Push(true, d, IsHeld(d));
+        }
+        Check(taken == 0, "repeat cadence: native 30p motion with ease-in / ease-out never engages (" + std::to_string(taken) + " taken)");
+    }
+    {
+        // live action: lognormal frame-to-frame change (motion blur, camera shake, cuts every ~4 s), 10000 frames
+        RepeatCadence rc; int taken = 0;
+        std::lognormal_distribution<double> ln(0.5, 0.6);
+        for (int s = 0; s < 10000; ++s) {
+            const double v = (s % 120 == 0) ? 40.0 : ln(rng);
+            const DiffStats d = MakeDiff(v, uint32_t(15000 * v));
+            taken += rc.Push(true, d, IsHeld(d));
+        }
+        Check(taken == 0, "repeat cadence: live action (lognormal changes, cuts) never engages (" + std::to_string(taken) + " taken of 10000)");
+    }
+    {
+        // a still shot's noise only (grain, dither: no step to compare with), and a still with every 5th frame noisier
+        RepeatCadence rc; int taken = 0;
+        std::uniform_real_distribution<double> nz(0.4, 0.9);
+        for (int s = 0; s < 2000; ++s) { const double v = nz(rng) * (s % 5 == 0 ? 1.6 : 1.0); const DiffStats d = MakeDiff(v, uint32_t(300 * v)); taken += rc.Push(true, d, IsHeld(d)); }
+        Check(taken == 0, "repeat cadence: a still shot's coding noise (also a louder phase) never engages (" + std::to_string(taken) + " taken)");
+    }
+    {
+        // 30p drawn on threes with strict holds and the step frames only: holds are IsHeld already, no repeat is taken
+        RepeatCadence rc; int taken = 0;
+        for (int s = 0; s < 900; ++s) { const DiffStats d = s % 3 == 0 ? MakeDiff(3.0 * jit(rng), 50000) : MakeDiff(0.02, 0); taken += rc.Push(true, d, IsHeld(d)); }
+        Check(taken == 0, "repeat cadence: 30p drawn on threes (holds already wholly held) takes nothing (" + std::to_string(taken) + " taken)");
+    }
+    {
+        // a discontinuity (a seek) starts the lock over: the next three repeats keep the old result
+        RepeatCadence rc; int taken = 0, after = 0;
+        for (int s = 1; s < 200; ++s) {
+            const int f = int(std::floor(0.8 * s)), fp = int(std::floor(0.8 * (s - 1)));
+            const DiffStats d = f == fp ? MakeDiff(0.6, 400) : MakeDiff(3.0, 60000);
+            if (s == 100) rc.Push(false, DiffStats{}, false);
+            const bool r = rc.Push(true, d, IsHeld(d));
+            taken += r; if (s >= 100 && s < 100 + 15) after += r;
+        }
+        Check(taken > 20 && after == 0, "repeat cadence: after a discontinuity the lock waits for half a second of repeats again (" + std::to_string(after) + " taken in the 15 frames after it)");
     }
 }
 
@@ -1146,20 +1294,20 @@ static void TestQuickGraph()
     Check(RouteArmed(true, 1, true, false) && !RouteArmed(true, 1, false, false) && RouteArmed(true, 2, false, false) && !RouteArmed(false, 2, true, false),
           "not the quick graph (an old host, the full graph, a quick graph that stays): Auto by the gate, On always, no settings never (as before)");
     {
-        // the quick graph measures: on twos its gate opens at the 48-frame minimum while the route stays off
+        // the quick graph measures: on drawn timing without a locked cadence its gate opens at the 48-frame minimum while the route stays off
         RouteGate q; size_t openAt = 0; bool everArmed = false;
-        const auto tw = pattern(144, { 0, 1 });
+        const auto tw = pattern(144, { 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1 });
         for (size_t i = 0; i < tw.size(); ++i) { if (q.Push(true, tw[i] == 1) && q.Armed() && !openAt) openAt = i; everArmed |= RouteArmed(true, 1, q.Armed(), true); }
-        Check(q.Armed() && openAt >= 47 && openAt <= 48 && !everArmed, "quick graph on twos: the gate opens at frame " + std::to_string(openAt) + " (the 48-frame minimum), the route never armed");
+        Check(q.Armed() && openAt >= 47 && openAt <= 48 && !everArmed, "quick graph on drawn timing: the gate opens at frame " + std::to_string(openAt) + " (the 48-frame minimum), the route never armed");
         // the handover: the full graph takes the gate; its first frame (a discontinuity) keeps it armed: re-timing from frame 0
         RouteGate f; f.CarryFrom(q);
         Check(f.Armed() && RouteArmed(true, 1, f.Armed(), false) && f.Arms() == 1 && f.Frames() == 0 && f.Size() == q.Size(),
               "handover: the full graph comes in armed (" + std::to_string(f.Size()) + " frames of evidence, " + std::to_string(int(100.0 * f.Ratio())) + " %), one arm counted, its own frame count from 0");
         const bool changed = f.Push(false, false);
-        feed(f, pattern(96, { 0, 1 }));
-        Check(!changed && f.Armed() && f.Disarms() == 0, "handover: the full graph's first frame (a discontinuity) and the twos after it keep it armed (no disarm)");
+        feed(f, pattern(96, { 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1 }));
+        Check(!changed && f.Armed() && f.Disarms() == 0, "handover: the full graph's first frame (a discontinuity) and the drawings after it keep it armed (no disarm)");
         // without the carry (an old core or an old host): a fresh full graph needs its own 48 frames again
-        RouteGate fresh; size_t fa = 0; const auto tw2 = pattern(96, { 0, 1 });
+        RouteGate fresh; size_t fa = 0; const auto tw2 = pattern(96, { 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1 });
         fresh.Push(false, false);
         for (size_t i = 0; i < tw2.size(); ++i) if (fresh.Push(true, tw2[i] == 1) && fresh.Armed() && !fa) fa = i + 1;
         Check(fa >= 47, "without the carry the full graph arms only after its own 48 frames (frame " + std::to_string(fa) + "): the ~2 s the carry saves");
@@ -1174,9 +1322,9 @@ static void TestQuickGraph()
     {
         // too little drawn before the handover (30 frames on twos, under the minimum): not armed at the handover, but the
         // carried frames count: the full graph arms after 18 more, not 48
-        RouteGate q; feed(q, pattern(30, { 0, 1 }));
+        RouteGate q; feed(q, pattern(30, { 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1 }));
         RouteGate f; f.CarryFrom(q); f.Push(false, false);
-        size_t at = 0; const auto tw = pattern(96, { 0, 1 });
+        size_t at = 0; const auto tw = pattern(96, { 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1 });
         for (size_t i = 0; i < tw.size(); ++i) if (f.Push(true, tw[i] == 1) && f.Armed() && !at) at = i + 1;
         Check(!q.Armed() && at > 0 && at <= 20, "30 drawn frames before the handover: not armed then, armed " + std::to_string(at) + " frames into the full graph (the window carried)");
     }
@@ -1236,10 +1384,14 @@ static void TestQuickGraph()
         g.Push(false, false);   // a seek (the next frame after pushcore_flush is a discontinuity)
         const bool seekKept = g.Armed() && g.Size() >= sz;
         g.Reset();              // a new file
-        size_t at = 0; const auto tw = pattern(96, { 0, 1 });
+        size_t at = 0; const auto tw = pattern(96, { 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1 });
         for (size_t i = 0; i < tw.size(); ++i) if (g.Push(true, tw[i] == 1) && g.Armed() && !at) at = i + 1;
         Check(seekKept, "a seek keeps the gate (armed, its window kept)");
         Check(at >= 47, "a new file starts the gate from zero: it arms again only after the file's own 48 frames (frame " + std::to_string(at) + ")");
+        RouteGate h; feed(h, pattern(144, { 0, 1 })); h.Reset();
+        size_t lt = 0; const auto tw3 = pattern(96, { 0, 1 });
+        for (size_t i = 0; i < tw3.size(); ++i) if (h.Push(true, tw3[i] == 1) && h.Armed() && !lt) lt = i + 1;
+        Check(lt == size_t(CadenceLock::kLockFrames), "a new file: regular twos lock again from zero (armed at frame " + std::to_string(lt) + ")");
     }
     {
         // the quick graph that stays (no full graph): the role ends, the same gate now arms its own route
@@ -1798,6 +1950,7 @@ int main()
     TestRepairSequence();
     TestRules();
     TestRouteGate();
+    TestRepeatCadence();
     TestHoldShed();
     TestQuickGraph();
     TestPlanReady();
