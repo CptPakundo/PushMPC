@@ -33,6 +33,11 @@ static Gpu Family(uint32_t f, const wchar_t* name)
     for (auto& r : g.reason) r = L"not on this GPU";
     return g;
 }
+// the checks written for the multiplier-first ladder (Auto before the presets) run it as Prefer performance
+static Settings Ladder() { Settings s; s.preset = AutoPreset::Performance; return s; }
+// the budget-edge checks (cadence, spare, route cost) at the quality they were written for: Medium, so that Prefer
+// performance's Low for a higher multiplier does not step around the edge they test
+static Settings LadderMed() { Settings s = Ladder(); s.fgQuality = FgQuality::Medium; return s; }
 static uint32_t CoreFgFor(FgMethod m) { return uint32_t(int(m) - 1); }   // the filter's / vsplugin's mapping onto PUSHCORE_FG_*
 int main()
 {
@@ -253,9 +258,9 @@ int main()
             // RTX 20 with the community DLSS-G port available (self-test passed or pending): DLSS-G first, above 2x where
             // it fits; without the port (kCapDlssg off) the order is unchanged
             Gpu g2080 = Family(kRtx20, L"NVIDIA GeForce RTX 2080 Ti"); g2080.available |= 1u << kCapDlssg;
-            const Choice n4 = Decide({}, film, d144, cold, g2080);
+            const Choice n4 = Decide(Ladder(), film, d144, cold, g2080);
             check(n4.fgMethod == FgMethod::Dlssg && n4.multiplier >= 2, L"RTX 2080 Ti with the DLSS-G port: DLSS-G", n4.smootherNote + L" | " + n4.stoppedAt);
-            const Choice n5 = Decide({}, film, d144, cold, Family(kRtx20, L"NVIDIA GeForce RTX 2080 Ti"));
+            const Choice n5 = Decide(Ladder(), film, d144, cold, Family(kRtx20, L"NVIDIA GeForce RTX 2080 Ti"));
             check(n5.fgMethod != FgMethod::Dlssg, L"RTX 2080 Ti without the DLSS-G port: not DLSS-G", n5.smootherNote);
             // RTX 30: Transfusion or the community port per open (pmu::ChooseDlssgRoute)
             using pmu::DlssgRoute;
@@ -282,8 +287,8 @@ int main()
                 bool liteSeen = false, liteBad = false, liteWithoutCap = false;
                 for (double card = 1.0; card <= 40.0; card += 0.5) {
                     Costs k = cold; k.card = card;
-                    const Choice std2 = Decide({}, film, d144, k, g30);
-                    const Choice lite2 = Decide({}, film, d144, k, g30lite);
+                    const Choice std2 = Decide(Ladder(), film, d144, k, g30);
+                    const Choice lite2 = Decide(Ladder(), film, d144, k, g30lite);
                     if (std2.fgMethod == FgMethod::Dlssg && std2.fgQuality == kDlssgLiteQ) liteWithoutCap = true;
                     if (lite2.fgMethod == FgMethod::Dlssg && lite2.fgQuality == kDlssgLiteQ) {
                         liteSeen = true;
@@ -387,14 +392,14 @@ int main()
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 }, low15{ 1920, 1040, 15.0, false, 0.5 };
             const Display w240 = d4k, vrr240 = d4kVrr;
             const Display w480{ L"4K 480", 480.0, 3840, 2160, false };
-            const Choice a = Decide({}, clipA, w240, {}, {}), b = Decide({}, clipA, vrr240, {}, {});
+            const Choice a = Decide(Ladder(), clipA, w240, {}, {}), b = Decide(Ladder(), clipA, vrr240, {}, {});
             check(a.multiplier == 10 && CadenceEven(w240.refreshHz, 23.976 * a.multiplier), L"VFG16: clip A, 240 Hz fixed (windowed): 10x, one new frame per refresh", a.smootherNote + L" | " + a.stoppedAt);
             check(b.multiplier == 10, L"VFG16: clip A, 240 Hz VRR (fullscreen): 10x (11x would pass the refresh)", b.smootherNote + L" | " + b.stoppedAt);
-            const Choice c15 = Decide({}, low15, w240, {}, {});
+            const Choice c15 = Decide(Ladder(), low15, w240, {}, {});
             check(c15.multiplier == 16, L"VFG16: a 15 fps source on 240 Hz: 16x (240 fps)", c15.smootherNote + L" | " + c15.stoppedAt);
-            const Choice c480 = Decide({}, clipA, w480, {}, {});
+            const Choice c480 = Decide(Ladder(), clipA, w480, {}, {});
             check(c480.multiplier >= 10 && c480.multiplier <= 16 && c480.predictedMs <= c480.budgetMs, L"VFG16: 480 Hz: above 8x within the GPU budget", c480.smootherNote + L" | " + c480.stoppedAt);
-            Settings f16; f16.smoother = 16; Settings f12; f12.smoother = 12;
+            Settings f16; f16.preset = AutoPreset::Performance; f16.smoother = 16; Settings f12; f12.preset = AutoPreset::Performance; f12.smoother = 12;
             check(Decide(f16, clipA, w240, {}, {}).multiplier == 16, L"VFG16: Smoother 16x is honoured with VFG");
             Settings pf16 = f16; pf16.fgMethod = FgMethod::PushFlow;
             check(Decide(pf16, clipA, w240, {}, {}).multiplier == 16, L"PushFlow16: Smoother 16x with PushFlow is honoured (flow once above 4x)");
@@ -415,11 +420,11 @@ int main()
             Costs pfOldBench = pfMeasured; pfOldBench.pfRebuildBenched = false; pfOldBench.card = 2.0;
             check(std::fabs(FgPrior(pfOldBench, FgMethod::PushFlow, 1, 6, 1.0) - (c0.pfFirst[1] + 4 * 0.5 * 2.0)) < 1e-9,
                   L"PushFlow16: a speed test without the rebuild scales the rebuild prior by the card");
-            const Choice rx = Decide({}, clipA, w240, pfMeasured, Family(kRdna3, L"AMD Radeon RX 7900 XTX"));
+            const Choice rx = Decide(Ladder(), clipA, w240, pfMeasured, Family(kRdna3, L"AMD Radeon RX 7900 XTX"));
             check(rx.fgMethod == FgMethod::PushFlow && rx.multiplier > 4 && rx.predictedMs <= rx.budgetMs,
                   L"PushFlow16: Radeon, clip A on 240 Hz: PushFlow above 4x (flow once)", rx.smootherNote + L" | " + rx.stoppedAt);
             VfgCeiling() = 8;   // an older core (no PUSHCORE_FEATURE_VFG16)
-            const Choice o1 = Decide({}, clipA, w240, {}, {}), o2 = Decide({}, clipA, vrr240, {}, {}), o3 = Decide(f12, clipA, w240, {}, {});
+            const Choice o1 = Decide(Ladder(), clipA, w240, {}, {}), o2 = Decide(Ladder(), clipA, vrr240, {}, {}), o3 = Decide(f12, clipA, w240, {}, {});
             VfgCeiling() = 16;
             check(o1.multiplier == 5 && o2.multiplier == 8 && o3.multiplier == 8, L"VFG16: a core without 16x: 5x windowed, 8x VRR, Smoother 12x stops at 8x",
                   std::format(L"{}x / {}x / {}x", o1.multiplier, o2.multiplier, o3.multiplier));
@@ -432,22 +437,22 @@ int main()
             check(std::fabs(ShowCost(c0, w240, true, false, 10, 1.0, 1.0) - 10 * (c0.rendererTm4k + c0.compose4k)) < 1e-9
                   && std::fabs(ShowCost(c0, vrr240, true, true, 10, 1.0, 1.0) - c0.coreTm4k) < 1e-9 && ShowCost(c0, vrr240, false, false, 10, 1.0, 1.0) == 0.0,
                   L"show cost: renderer tone map + composition per shown frame; PushMPC's tone map once; fullscreen SDR nothing");
-            const Choice a = Decide({}, dd, w240, {}, {});
+            const Choice a = Decide(LadderMed(), dd, w240, {}, {});
             check(a.coreToneMap && a.multiplier == 10 && a.predictedMs <= a.budgetMs, L"HDR on an SDR desktop, windowed 240 Hz: PushMPC tone-maps, 10x fits",
                   std::format(L"{}x core {} {:.1f}/{:.1f} | {}", a.multiplier, int(a.coreToneMap), a.predictedMs, a.budgetMs, a.toneMapNote));
-            Settings player; player.hdrToSdr = HdrToSdr::Player;
+            Settings player; player.preset = AutoPreset::Performance; player.fgQuality = FgQuality::Medium; player.hdrToSdr = HdrToSdr::Player;
             const Choice b = Decide(player, dd, w240, {}, {}), bf = Decide(player, dd, vrr240, {}, {});
             check(!b.coreToneMap && b.multiplier == 5 && bf.multiplier == 10, L"HDR to SDR by the renderer: windowed 240 Hz 5x (10x would not fit), fullscreen VRR 10x",
                   std::format(L"{}x / {}x | {}", b.multiplier, bf.multiplier, b.stoppedAt));
-            const Choice h = Decide({}, dd, hdrOn, {}, {});
+            const Choice h = Decide(LadderMed(), dd, hdrOn, {}, {});
             check(!h.coreToneMap && h.toneMapNote.find(L"Windows HDR is on") != std::wstring::npos, L"Windows HDR on: no tone map (HDR10 to the renderer)", h.toneMapNote);
-            Settings forced; forced.hdrToSdr = HdrToSdr::PushMpc; forced.smoother = kOff;
-            check(Decide(forced, dd, w240, {}, {}).coreToneMap && !Decide({}, { 1920, 1080, 23.976, false, 0.5 }, w240, {}, {}).coreToneMap,
+            Settings forced; forced.preset = AutoPreset::Performance; forced.fgQuality = FgQuality::Medium; forced.hdrToSdr = HdrToSdr::PushMpc; forced.smoother = kOff;
+            check(Decide(forced, dd, w240, {}, {}).coreToneMap && !Decide(LadderMed(), { 1920, 1080, 23.976, false, 0.5 }, w240, {}, {}).coreToneMap,
                   L"HdrToSdr PushMPC is honoured (Smoother off too); an SDR source never tone-maps");
             // the fixed-refresh spare: a GPU 10 % slower than the 5090 tables
             Costs slower; slower.fgScale[kKeyVfgMed] = 1.1;
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 };
-            const Choice f = Decide({}, clipA, w240, slower, {}), v = Decide({}, clipA, vrr240, slower, {});
+            const Choice f = Decide(LadderMed(), clipA, w240, slower, {}), v = Decide(LadderMed(), clipA, vrr240, slower, {});
             check(EveryRefresh(w240, 239.76) && !EveryRefresh(w240, 119.88) && !EveryRefresh(vrr240, 239.76),
                   L"one new frame per refresh: 10x at 240 Hz fixed, not 5x, not with VRR");
             check(f.multiplier == 5 && f.stoppedAt.find(L"spare") != std::wstring::npos && v.multiplier == 10,
@@ -524,18 +529,18 @@ int main()
                 check((r4.holdFlags & 4u) && (r4.holdFlags & 32u), L"Animation On over live action: the sign hold's strict text gate (measured class)", std::to_wstring(r4.holdFlags));
             }
             Costs learned; learned.animeSrLearned[3] = 40.0; learned.animeSrLearned[0] = 40.0;   // measured slow on this card
-            const Choice m = Decide({}, bd, d, learned, rdna3);
+            const Choice m = Decide(Ladder(), bd, d, learned, rdna3);
             check(m.animeModel != 3 && m.animeModel != 0, L"anime SR: this card's measurement replaces the prior", m.animeSrNote);
-            const Choice n = Decide({}, p720, d, {}, rdna3);
+            const Choice n = Decide(Ladder(), p720, d, {}, rdna3);
             check(n.animeModel != 6 && n.animeModel != 10, L"anime SR: 720p never gets the DVD-only models", n.animeSrNote);
             check(AnimeSrModelIndex(L"ARTCNN-C4F32") == 3 && AnimeSrModelIndex(L"apisr") == -1 && AnimeSrModel(10).scale == 4, L"anime SR: model table");
-            check(!Decide({}, bd, d, {}, rdna3).sameGraph(Decide({}, dvd, d, {}, rdna3)), L"anime SR: another model is another graph");
+            check(!Decide(Ladder(), bd, d, {}, rdna3).sameGraph(Decide(Ladder(), dvd, d, {}, rdna3)), L"anime SR: another model is another graph");
         }
         check(!CoreOutputStalled(800, 40, true) && !CoreOutputStalled(5000, 10, true) && !CoreOutputStalled(5000, 40, false) && CoreOutputStalled(1600, 24, true),
               L"no-output guard: source frames shown after 1.5 s and 24 frames in, nothing out (playing)");
         {   // the delivery check: late frames at 10x cap Auto one step lower; at 240 Hz fixed that is 5x (the even cadence), VRR 9x
             check(!DeliveryOverloaded(9, 100) && !DeliveryOverloaded(20, 4000) && DeliveryOverloaded(30, 2400), L"delivery check: 1 % late (and at least 10 frames) in 10 s");
-            Settings capped; capped.autoCap = 9;
+            Settings capped; capped.preset = AutoPreset::Performance; capped.autoCap = 9;
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 };
             const Choice w = Decide(capped, clipA, d4k, {}, {}), v = Decide(capped, clipA, d4kVrr, {}, {});
             check(w.multiplier == 5 && v.multiplier == 9 && v.stoppedAt.find(L"delivery measured") != std::wstring::npos,
@@ -581,15 +586,42 @@ int main()
                         wprintf(L"  preset picks 1080p%.3f -> %ls: visuals %ls q%d %dx VSR L%d | balanced %ls q%d %dx VSR L%d | performance %ls q%d %dx VSR L%d\n", fps, dd.name.c_str(),
                                 FgMethodLabel(v.fgMethod), v.fgQuality, v.multiplier, v.srLevel, FgMethodLabel(b.fgMethod), b.fgQuality, b.multiplier, b.srLevel,
                                 FgMethodLabel(p.fgMethod), p.fgQuality, p.multiplier, p.srLevel);
-                        // Visuals: VSR level 4 always, VFG High whenever it reaches 2x (24p / 30p here; at 60p even High 2x does
-                        // not fit next to VSR level 4 in the 5090 table, so Medium); never more multiplier than Performance
-                        const bool highFits = fps < 50;
-                        if (!(v.sr && v.srLevel == 4 && v.multiplier >= 2 && (highFits ? v.fgQuality == 2 : v.fgQuality >= 1) && v.multiplier <= p.multiplier && p.multiplier >= b.multiplier)) {
+                        // Visuals: VFG at High (the user: "Prefer Visuals goes for VFG at high"), RTX VSR level 4 where VFG High
+                        // reaches 2x next to it (24p / 30p), lower only as far as VFG High 2x needs (60p); Balanced: VSR level 4
+                        // first; Performance never fewer frames
+                        const bool vOk = v.sr && v.fgMethod == FgMethod::Vfg && v.fgQuality == 2 && v.multiplier >= 2 && (fps > 50 || v.srLevel == 4) && v.srLevel >= 1 && v.multiplier <= p.multiplier;
+                        Settings v1 = vis; v1.sharper = v.srLevel + 1;   // one VSR level more would not leave VFG High 2x
+                        const bool vMin = v.srLevel == 4 || Decide(v1, s1080, dd, {}, {}).multiplier < 2 || Decide(v1, s1080, dd, {}, {}).fgQuality != 2;
+                        const bool bOk = b.sr && b.srLevel == 4 && b.multiplier >= 2 && b.multiplier <= p.multiplier && vMin;
+                        if (!(vOk && bOk)) {
                             ok = false; got += std::format(L"[{:.2f} {}: v L{} q{} {}x b {}x p {}x] ", fps, dd.name, v.srLevel, v.fgQuality, v.multiplier, b.multiplier, p.multiplier);
                         }
                     }
                 }
-                check(ok, L"Auto presets: visuals = VSR level 4 + VFG High at the most that fits; performance never fewer frames than balanced or visuals", got);
+                check(ok, L"Auto presets: visuals = VSR level 4, VFG only at High; balanced = VSR level 4 first; performance never fewer frames", got);
+                // Balanced rule A: High where it keeps at least half the multiplier Medium reaches (both next to RTX VSR
+                // level 4), else Medium at its full multiplier; checked against the same plan with the quality pinned
+                bool aOk = true; std::wstring aGot;
+                for (const double fps : { 23.976, 29.97, 59.94 }) for (const Display& dd : { d4k, dV }) {
+                    const Source s1080{ 1920, 1080, fps, false, 0.5, false };
+                    Settings bm = bal, bh = bal; bm.fgQuality = FgQuality::Medium; bh.fgQuality = FgQuality::High;
+                    const Choice b = Decide(bal, s1080, dd, {}, {}), cm = Decide(bm, s1080, dd, {}, {}), ch = Decide(bh, s1080, dd, {}, {});
+                    // (pinned High that VFG cannot reach goes to the next method: that is no VFG High)
+                    const bool high = ch.fgMethod == FgMethod::Vfg && ch.fgQuality == 2 && ch.multiplier >= 2 && 2 * ch.multiplier >= cm.multiplier;
+                    const bool ok1 = high ? (b.fgQuality == 2 && b.multiplier == ch.multiplier) : (b.fgQuality == 1 && b.multiplier == cm.multiplier);
+                    wprintf(L"  balanced rule A %.3f %ls: Medium %dx, High %dx -> %ls %dx\n", fps, dd.name.c_str(), cm.multiplier, ch.multiplier, b.fgQuality == 2 ? L"High" : L"Medium", b.multiplier);
+                    if (!ok1) { aOk = false; aGot += std::format(L"[{:.2f} {}: M {}x H {}x got q{} {}x] ", fps, dd.name, cm.multiplier, ch.multiplier, b.fgQuality, b.multiplier); }
+                }
+                check(aOk, L"Balanced rule A: High where it keeps at least half Medium's multiplier, else Medium at its full multiplier", aGot);
+                // Balanced keeps frame generation on a weak card: RTX VSR comes down from level 4 rather than leave 1x
+                const Gpu g3060 = Family(kRtx30, L"RTX 3060");
+                Costs slow; slow.card = 3.0;
+                const Choice bw = Decide(bal, Source{ 1920, 1080, 59.94, false, 0.5, false }, d4k, slow, g3060), vw = Decide(vis, Source{ 1920, 1080, 59.94, false, 0.5, false }, d4k, slow, g3060);
+                wprintf(L"  weak card 60p: balanced %ls q%d %dx VSR L%d | visuals %ls q%d %dx VSR L%d\n", FgMethodLabel(bw.fgMethod), bw.fgQuality, bw.multiplier, bw.srLevel,
+                        FgMethodLabel(vw.fgMethod), vw.fgQuality, vw.multiplier, vw.srLevel);
+                check((bw.multiplier >= 2 || bw.srLevel == 1) && ((vw.fgMethod == FgMethod::Vfg && vw.fgQuality == 2 && vw.multiplier >= 2) || vw.srLevel == 4),
+                      L"weak card: balanced lowers VSR before losing frame generation; visuals lowers VSR for VFG High 2x, else keeps level 4",
+                      std::format(L"weak b {}x L{} | v {} q{} {}x L{}", bw.multiplier, bw.srLevel, FgMethodLabel(vw.fgMethod), vw.fgQuality, vw.multiplier, vw.srLevel));
             }
             // the setting: Off by default; a legacy Auto (registry CleanUp, cleanup=auto) reads as Off; On / Off as before
             check(Settings{}.cleanUp == kOff && ParseNeuralRendering(L"Auto", kOff) == kOff && ParseNeuralRendering(L"auto", 1) == kOff &&
@@ -895,9 +927,9 @@ int main()
         const double f2Ms = RouteMeanMs(f2w3);
         for (const Display& disp : { d4k, d4kVrr }) {
             const std::wstring dn = disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed";
-            const Choice without = Decide({}, anime, disp, base, {});
+            const Choice without = Decide(LadderMed(), anime, disp, base, {});
             Source armed = anime; armed.route = f2w3;
-            const Choice with = Decide({}, armed, disp, base, {});
+            const Choice with = Decide(LadderMed(), armed, disp, base, {});
             // not armed: VRR 10x (the refresh is the limit). At the fixed refresh line-art protection now stays on (round 11)
             // and on these priors 10x with it misses its 1 ms spare: the highest even cadence that fits with it
             check((disp.vrr ? without.multiplier == 10 : without.multiplier >= 2 && CadenceEven(disp.refreshHz, anime.fps * without.multiplier)) && without.routeMs == 0.0
@@ -921,22 +953,22 @@ int main()
                                  std::format(L"{}x = {:.1f} fps at {:.2f} Hz", with.multiplier, anime.fps * with.multiplier, disp.refreshHz));
             // a route that leaves 10x no room even at the lowest VSR level: the largest multiplier that fits with it
             Source armed2 = anime; armed2.route = f2w3; armed2.route.repairMs = 8.0;
-            const Choice w2 = Decide({}, armed2, disp, base, {});
-            Settings fixedUp; fixedUp.smoother = w2.multiplier + 1;
+            const Choice w2 = Decide(LadderMed(), armed2, disp, base, {});
+            Settings fixedUp; fixedUp.preset = AutoPreset::Performance; fixedUp.fgQuality = FgQuality::Medium; fixedUp.smoother = w2.multiplier + 1;
             const Choice up1 = Decide(fixedUp, armed2, disp, base, {});
             check(w2.multiplier >= 2 && (disp.vrr ? w2.multiplier < without.multiplier : w2.multiplier <= without.multiplier) && w2.predictedMs <= w2.budgetMs && (!disp.vrr || up1.predictedMs > up1.budgetMs),
                   L"Decide F2 " + dn + L": a route over 10x's room at any VSR level: the highest multiplier that fits with it",
                   std::format(L"{}x {:.1f} of {:.1f} ms (route {:.2f}); {}x would take {:.1f}", w2.multiplier, w2.predictedMs, w2.budgetMs, w2.routeMs, up1.multiplier, up1.predictedMs));
             // disarmed (RouteWatch's Term is empty again): the choice before the arm comes back
-            const Choice back = Decide({}, anime, disp, base, {});
+            const Choice back = Decide(LadderMed(), anime, disp, base, {});
             check(back.multiplier == without.multiplier && back.predictedMs == without.predictedMs, L"Decide F2 " + dn + L": the route disarmed: back to the choice before it");
             // a faster GPU (the same work at half the time: a prior factor 0.5) keeps 10x with the same route cost
             Costs fast = base; fast.card = 0.5;
-            const Choice f = Decide({}, armed, disp, fast, {});
+            const Choice f = Decide(LadderMed(), armed, disp, fast, {});
             check(f.multiplier == 10 && f.routeMs > 0, L"Decide F2 " + dn + L": a faster GPU keeps 10x with the route counted",
                   std::format(L"{}x {:.1f} of {:.1f} ms", f.multiplier, f.predictedMs, f.budgetMs));
             // a fixed Smoother stays the user's: the route term never moves it
-            Settings five; five.smoother = 5;
+            Settings five; five.preset = AutoPreset::Performance; five.smoother = 5;
             check(Decide(five, armed, disp, base, {}).multiplier == 5 && Decide(five, anime, disp, base, {}).multiplier == 5, L"Decide F2 " + dn + L": a fixed Smoother stays as set with the route counted");
         }
         const Source anime1080{ 1920, 1080, 23.976, false, 0.5 };
@@ -1147,7 +1179,7 @@ int main()
             for (int pc = 30; pc <= 100 && !found; ++pc) {
                 Costs costs{}; costs.card = pc / 100.0;
                 Source s21 = anime; s21.route = r21; Source s41 = anime; s41.route = r41;
-                const int a = Decide({}, s21, d4k, costs, {}).multiplier, b = Decide({}, s41, d4k, costs, {}).multiplier;
+                const int a = Decide(LadderMed(), s21, d4k, costs, {}).multiplier, b = Decide(LadderMed(), s41, d4k, costs, {}).multiplier;
                 if (a == 10 && b < 10) { found = true; at = costs.card; k21m = a; k41m = b; }
             }
             check(found && RouteGrowthApplies(uint32_t(k21m), uint32_t(k41m)),
@@ -1179,7 +1211,7 @@ int main()
             for (const double card : { 0.5, 1.0, 1.2, 1.4, 1.6 }) {
                 Costs costs{}; costs.card = card;
                 RouteWatch w; RouteSeen seen;
-                Source s0 = pk; const Choice open = Decide({}, s0, d4kVrr, costs, {});
+                Source s0 = pk; const Choice open = Decide(Ladder(), s0, d4kVrr, costs, {});
                 int running = open.multiplier, changes = 0, ups = 0, atDisarm = 0, beforeDisarm = 0, afterArm = 0;
                 bool disarmKept = true, armCovered = false;
                 for (const Read& r : reads) {
@@ -1187,7 +1219,7 @@ int main()
                     const Due due = seen.Check(w);
                     if (due == Due::None) continue;
                     Source s = pk; s.route = w.Term();
-                    const int k = Decide({}, s, d4kVrr, costs, {}).multiplier;
+                    const int k = Decide(Ladder(), s, d4kVrr, costs, {}).multiplier;
                     if (due == Due::Gone) { beforeDisarm = running; atDisarm = running; seen.Take(w); continue; }   // the hosts: nothing applies
                     if (e == Ev::Counted && w.Remembered()) armCovered = w.Remembered() && RouteMeanMs(w.Term()) >= 5.3 - 1e-9;
                     const bool apply = due == Due::Switch ? k != running : RouteGrowthApplies(uint32_t(running), uint32_t(k));

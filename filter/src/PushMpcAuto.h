@@ -899,10 +899,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else if (!atOutput) { srOn = true; level = 1; }
     else { srOn = false; } // decided after frame generation
     if (!rtxSr && srOn) level = 1;   // FSR / NIS have no levels
-    // the Auto preset: Prefer visuals (and Balanced, round P3) give RTX VSR its top level BEFORE frame generation is
-    // planned; Prefer performance gives it what frame generation leaves (the ladder below). VSR costs little next to frame
-    // generation (cost table, 1080p to 4K: level 4 about 2.4 ms standard / 4.4 ms high bitrate; VFG High 4x about 26 ms)
-    const bool vsrFirst = s.preset == AutoPreset::Visuals && s.sharper == kAuto && rtxSr && srOn && !atOutput;
+    // the Auto preset: Prefer visuals and Balanced give RTX VSR its top level BEFORE frame generation is planned (Balanced
+    // lowers it again only where level 4 would leave no frame generation at all); Prefer performance gives it what frame
+    // generation leaves (the ladder below). VSR costs little next to frame generation (cost table, 1080p to 4K: level 4
+    // about 2.4 ms standard / 4.4 ms high bitrate; VFG High 4x about 26 ms)
+    const bool vsrFirst = s.preset != AutoPreset::Performance && s.sharper == kAuto && rtxSr && srOn && !atOutput;
     if (vsrFirst) level = 4;
     const double pixOut = Pix(atOutput ? src.w : (s.sharper == kOff ? src.w : upW), atOutput ? src.h : (s.sharper == kOff ? src.h : upH));
     const double pixFg = s.sharper == kOff || atOutput ? Pix(src.w, src.h) : Pix(upW, upH);
@@ -1035,18 +1036,31 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             std::wstring stop;
             int q = t.base;
             int mult = s.smoother != kAuto ? std::min(s.smoother, MaxMultiplier(m)) : pickFor(m, q, base, stop);
-            // Prefer visuals: the method's top quality (VFG High, PushFlow Quality) at the highest multiplier that fits,
-            // whenever it reaches 2x; the base quality only where the top one cannot
-            if (s.smoother == kAuto && s.preset == AutoPreset::Visuals && t.upgrade >= 0) {
+            // Prefer visuals: the method's top quality at the highest multiplier that fits. VFG runs at High only (the user,
+            // 2026-12-02: "Prefer Visuals goes for VFG at high"); where High cannot reach 2x here, Decide lowers RTX VSR's
+            // level below until it does. Other methods (PushFlow Quality): the top quality where it reaches 2x, else their
+            // base quality
+            bool vfgHighOnly = false;
+            if (s.preset == AutoPreset::Visuals && m == FgMethod::Vfg && s.fgQuality == FgQuality::Auto) {
+                vfgHighOnly = true; q = t.upgrade;
+                if (s.smoother == kAuto) { stop.clear(); mult = pickFor(m, q, base, stop); }
+            } else if (s.smoother == kAuto && s.preset == AutoPreset::Visuals && t.upgrade >= 0) {
                 std::wstring s2; const int m2 = pickFor(m, t.upgrade, base, s2);
                 if (m2 >= 2) { mult = m2; q = t.upgrade; stop = s2; }
+            }
+            // Balanced (the user's rule A): the top quality where it keeps at least half the multiplier the base quality
+            // reaches, else the base quality at its full multiplier
+            if (s.smoother == kAuto && s.preset == AutoPreset::Balanced && t.upgrade >= 0 && mult >= 2) {
+                std::wstring s2; const int m2 = pickFor(m, t.upgrade, base, s2);
+                if (m2 >= 2 && 2 * m2 >= mult) { mult = m2; q = t.upgrade; stop = s2; }
             }
             // Prefer performance: the lowest quality (VFG Low, PushFlow Fast) where it reaches a higher multiplier
             if (s.smoother == kAuto && s.preset == AutoPreset::Performance && t.fallback >= 0 && t.fallback != kDlssgLiteQ && mult >= 2) {
                 std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2);
                 if (m2 > mult) { mult = m2; q = t.fallback; stop = s2; }
             }
-            if (s.smoother == kAuto && mult < 2 && t.fallback >= 0) { std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2); if (m2 >= 2) { mult = m2; q = t.fallback; stop = s2; } }
+            if (vfgHighOnly) {}   // no lower VFG quality in Prefer visuals
+            else if (s.smoother == kAuto && mult < 2 && t.fallback >= 0) { std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2); if (m2 >= 2) { mult = m2; q = t.fallback; stop = s2; } }
             // DLSS-G FG Lite: taken when it reaches a higher multiplier than standard DLSS-G (a card where standard does not fit)
             else if (s.smoother == kAuto && m == FgMethod::Dlssg && t.fallback == kDlssgLiteQ) {
                 std::wstring s2; const int m2 = pickFor(m, kDlssgLiteQ, base, s2);
@@ -1097,6 +1111,19 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else { nr = true; r.cleanNote = L"on"; }
     r.nr = nr;
     Pick fg = chooseFg(baseCost(nr));
+    // Balanced: RTX VSR's top level may not take frame generation away altogether; lower the level until 2x fits
+    if (vsrFirst && s.preset == AutoPreset::Balanced && fg.mult < 2 && s.smoother != kOff) {
+        while (level > 1 && fg.mult < 2) { --level; fg = chooseFg(baseCost(nr)); }
+    }
+    // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
+    // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows); only where no level lets
+    // VFG High reach 2x does the plan at level 4 stand (then the next method, at its top quality)
+    const bool vfgAuto = g.has(kCapVfg) && (s.fgMethod == FgMethod::Auto || s.fgMethod == FgMethod::Vfg) && s.fgQuality == FgQuality::Auto;
+    if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
+        const Pick at4 = fg;
+        while (level > 1 && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) { --level; fg = chooseFg(baseCost(nr)); }
+        if (!(fg.m == FgMethod::Vfg && fg.mult >= 2)) { level = 4; fg = at4; }
+    }
     r.multiplier = fg.mult; r.fgMethod = fg.m; r.fgQuality = fg.q; r.stoppedAt = fg.stop;
 
     // --- the quality upgrade at the same multiplier (Auto quality only)
