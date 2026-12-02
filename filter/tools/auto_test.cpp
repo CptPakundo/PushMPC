@@ -1277,14 +1277,25 @@ int main()
                   L"2x aside: the plan of Sharper Off (frame generation at the source size; never a lower multiplier than with VSR)",
                   std::format(L"{}x {:.2f} ms; Sharper Off {}x {:.2f} ms; with VSR {}x {:.2f} ms", aside.multiplier, aside.predictedMs, none.multiplier, none.predictedMs, pinned.multiplier, pinned.predictedMs));
         }
-        // 3x and more (720p, 540p, SD to 4K): plain for every content class too (no class passed the margin; drawn was the
-        // closest candidate), low or high bitrate; the output stays at the source size
+        // 3x to 4.5x (720p, 540p, SD to 4K): plain for every content class (none closer with the margin there), low or high
+        // bitrate; the output stays at the source size
         for (const auto& [w, h] : { std::pair<UINT, UINT>{ 1280, 720 }, { 960, 540 }, { 720, 480 } })
             for (const int cls : { 0, 1, 2, 3, 4 })
                 for (const double bpp : { 0.06, 0.5 }) {
                     const Choice o = Decide({}, src(w, h, bpp, cls), d4k, {}, {});
                     check(!o.sr && o.outW == w && o.outH == h, std::format(L"{}x{} class {} {:.2f} bpp to 4K: plain resize", w, h, cls, bpp), o.sharperNote);
                 }
+        // 6x (360p to 4K): drawn animation gets RTX VSR in the high bitrate style; every other class and the measuring
+        // phase stay plain
+        for (const double bpp : { 0.06, 0.5 }) {
+            const Choice dr = Decide({}, src(640, 360, bpp, 1), d4k, {}, {});
+            check(dr.sr && dr.srMethod == Upscaler::Rtx && dr.srFamily == int(VsrStyle::HighBitrate) && dr.outW == 3840,
+                  std::format(L"640x360 drawn {:.2f} bpp to 4K (6x): RTX VSR, high bitrate style", bpp), dr.sharperNote);
+            for (const int cls : { 0, 2, 3, 4 }) {
+                const Choice o = Decide({}, src(640, 360, bpp, cls), d4k, {}, {});
+                check(!o.sr && o.outW == 640, std::format(L"640x360 class {} {:.2f} bpp to 4K (6x): plain resize", cls, bpp), o.sharperNote);
+            }
+        }
         // the 1440p screen (1080p is 1.3x, 720p 2x): plain as well
         check(!Decide({}, src(1920, 1080, 0.5, 1), d144, {}, {}).sr && !Decide({}, src(1280, 720, 0.5, 1), d144, {}, {}).sr, L"1440p screen: 1080p and 720p drawn: plain resize");
         // never the streaming style in Auto, even at a web-stream bitrate (the user's RTX VSR with style Auto)
@@ -1295,7 +1306,7 @@ int main()
             Settings st = rtx; st.vsrStyle = VsrStyle::Streaming;
             check(Decide(st, src(1920, 1080, 0.05, 1), d4k, {}, {}).srFamily == int(VsrStyle::Streaming), L"the user's streaming style is applied as chosen");
             Gpu noFam; noFam.available &= ~(1u << kCapVsrFamilies);
-            check(!Decide({}, src(1280, 720, 0.5, 1), d4k, {}, noFam).sr, L"3x drawn without the high bitrate style's files: plain (the standard style was not measured closer)");
+            check(!Decide({}, src(640, 360, 0.5, 1), d4k, {}, noFam).sr, L"6x drawn without the high bitrate style's files: plain (the standard style was not measured closer)");
         }
         // the user's own choices are applied as before: a fixed level, or a named upscaler with level Auto
         {
@@ -1326,9 +1337,10 @@ int main()
         }
         // the rule itself
         {
-            bool any = false;
-            for (const double e : { 1.3, 2.0, 2.5, 3.0, 4.0, 4.5, 6.0 }) for (int cls = 0; cls <= 4; ++cls) any |= AutoSrHelps(e, cls);
-            check(!any, L"AutoSrHelps: no enlargement and content class passed the margin (all plain)");
+            bool below = false, other = false;
+            for (const double e : { 1.3, 2.0, 2.5, 3.0, 4.0, 4.5, 5.4 }) for (int cls = 0; cls <= 4; ++cls) below |= AutoSrHelps(e, cls);
+            for (const double e : { 5.5, 6.0, 9.0 }) for (const int cls : { 0, 2, 3, 4 }) other |= AutoSrHelps(e, cls);
+            check(!below && !other && AutoSrHelps(5.5, 1) && AutoSrHelps(6.0, 1), L"AutoSrHelps: drawn from 5.5x only (measured: 6x closer, 4x mixed)");
         }
         wprintf(L"  round 20: %d failed\n", r20Fails);
     }
