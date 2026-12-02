@@ -93,7 +93,7 @@ public:
         m_w = int(st.width); m_h = int(st.height); m_bits = Ten(m_fmt) ? 10 : 8;
 
         Settings s = LoadSettings([](const char* n) { return ReadSetting(n); });
-        for (const char* key : { "enable", "smoother", "sharper", "fg_quality", "sdr_to_hdr", "vsr_style", "target", "hdr_peak", "fg_method", "hud_lock" })
+        for (const char* key : { "enable", "auto_preset", "smoother", "sharper", "fg_quality", "sdr_to_hdr", "vsr_style", "target", "hdr_peak", "fg_method", "hud_lock" })
             if (const std::string v = Opt(o, key); !v.empty()) ApplyArg(s, key, v);
         if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
         if (m_bits == 8) s.sdrToHdr = -1;   // an HDR output needs 10 bits, and the filter keeps the CPU format

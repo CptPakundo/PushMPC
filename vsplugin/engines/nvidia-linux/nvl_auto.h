@@ -145,6 +145,7 @@ struct Caps {
 };
 struct Settings {
     bool enable = true;
+    int preset = 1;         // Auto preset (PushMpcSettings.h AutoPreset): 0 Prefer visuals, 1 Balanced, 2 Prefer performance
     int smoother = 0;       // 0 Auto, 1 off, 2..16 (VFG; the optical-flow tier stops at 8)
     int sharper = 0;        // 0 Auto, 1..4 fixed VSR level, -1 off
     int fgQuality = -1;     // -1 Auto, 0 Low, 1 Medium, 2 High
@@ -193,9 +194,9 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     int upW = src.w, upH = src.h;
     if (!atOutput) { upW = EvenUp(src.w * scale); upH = EvenUp(src.h * scale); }
     const bool wantVsr = caps.vsr && s.sharper != -1 && !atOutput;
-    // --- style: Auto = high bitrate for a Blu-ray-class bitrate, streaming for a low one (not RTX 20), else standard
-    int style = s.vsrStyle >= 0 ? s.vsrStyle : 0;
-    if (s.vsrStyle < 0 && src.bpp >= 0) style = src.bpp >= 0.40 ? 1 : (src.bpp <= 0.18 && caps.gpu != GpuClass::Rtx20 ? 2 : 0);
+    // --- style: Auto = high bitrate at every bitrate, never streaming (Windows rule: the standard style at level 4
+    // flickers on still areas, the streaming style rings; measured on an RTX 5090, 2026-12-02)
+    int style = s.vsrStyle >= 0 ? s.vsrStyle : 1;
     if (style == 2 && caps.gpu == GpuClass::Rtx20) style = 0;   // streaming needs Ampere or newer
     // --- SDR to HDR (RTX Video HDR): Auto when the output is HDR and the source SDR
     r.hdr = caps.hdr && !src.hdr && (s.sdrToHdr == 1 || (s.sdrToHdr == 0 && d.hdr));
@@ -208,6 +209,9 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     const double showPer = (d.fullscreen ? 0.0 : c.compose4k) + (src.hdr && !d.hdr ? c.rendererTm4k : 0.0);
     auto over = [&](int m) { return (c.overheadPerOutput4k + showPer) * pixOut * c.card * m; };
     int level = wantVsr ? (s.sharper >= 1 ? s.sharper : 1) : 0;
+    // the Auto preset (Windows rules): Prefer visuals and Balanced plan RTX VSR level 4 before frame generation
+    const bool vsrFirst = wantVsr && s.sharper == 0 && s.preset != 2;
+    if (vsrFirst) level = 4;
     // --- frame generation
     const double refresh = d.refreshHz > 1 ? d.refreshHz : fps * 2;   // unknown display: aim at x2
     int k = 1, q = s.fgQuality >= 0 ? s.fgQuality : 1;
@@ -243,8 +247,29 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
             if (lastFit > best) { snprintf(b, sizeof(b), "cadence at %.2f Hz (%dx would not show frames shorter); next: ", refresh, lastFit); why = b + why; }
             return best;
         };
-        k = pick(q, stop);
-        if (k < 2 && s.fgQuality < 0 && !useNvof) { std::string s2; const int k2 = pick(0, s2); if (k2 >= 2) { k = k2; q = 0; stop = s2; } }
+        const bool autoQ = s.fgQuality < 0 && !useNvof;
+        auto plan = [&]() {
+            if (autoQ && s.preset == 0) { q = 2; k = pick(2, stop); return; }   // Prefer visuals: VFG at High only
+            q = s.fgQuality >= 0 ? s.fgQuality : 1;
+            k = pick(q, stop);
+            if (autoQ && s.preset == 1 && k >= 2) {   // Balanced (rule A): High where it keeps at least half the multiplier
+                std::string s2; const int kh = pick(2, s2);
+                if (kh >= 2 && 2 * kh >= k) { k = kh; q = 2; stop = s2; }
+            }
+            if (autoQ && s.preset == 2 && k >= 2) {   // Prefer performance: Low where it reaches a higher multiplier
+                std::string s2; const int kl = pick(0, s2);
+                if (kl > k) { k = kl; q = 0; stop = s2; }
+            }
+            if (k < 2 && autoQ) { std::string s2; const int k2 = pick(0, s2); if (k2 >= 2) { k = k2; q = 0; stop = s2; } }
+        };
+        plan();
+        // RTX VSR comes down from level 4 only where frame generation would not reach 2x (Balanced), or VFG High would
+        // not (Prefer visuals: it goes for VFG at High); where no level helps, level 4 stands
+        if (vsrFirst && k < 2) {
+            const int k4 = k, q4 = q; const std::string stop4 = stop;
+            while (level > 1 && k < 2) { --level; plan(); }
+            if (k < 2) { level = 4; k = k4; q = q4; stop = stop4; }
+        }
         // High at the same multiplier with 3 ms to spare (Auto quality only)
         if (k >= 2 && s.fgQuality < 0 && q == 1 && !useNvof) {
             const double up = base + vsr(level) + VfgCost(c, 2, k, pixOut) + over(k);

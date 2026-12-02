@@ -100,7 +100,7 @@ public:
         if (m_cuda && !Engine::ContextOnDevice(m_devCtx, g.device, why)) { why = "CUDA frames: " + why; return false; }
         Settings s = LoadSettings([](const char* n) { return ReadSetting(n); });
         std::string overrides;
-        for (const char* key : { "enable", "smoother", "sharper", "fg_quality", "sdr_to_hdr", "vsr_style", "target", "hdr_peak", "fg_method" })
+        for (const char* key : { "enable", "auto_preset", "smoother", "sharper", "fg_quality", "sdr_to_hdr", "vsr_style", "target", "hdr_peak", "fg_method" })
             if (const std::string v = Opt(o, key); !v.empty() && LowerAscii(v) != "auto" && ApplyArg(s, key, v)) overrides += std::string(" ") + key + "=" + v;
         // hud_lock: Auto is a value of its own (HUD Lock's default), so hud_lock=auto overrides an ini's On / Off
         if (const std::string v = Opt(o, "hud_lock"); !v.empty() && ApplyArg(s, "hud_lock", v)) overrides += " hud_lock=" + v;

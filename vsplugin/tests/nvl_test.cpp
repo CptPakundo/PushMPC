@@ -145,14 +145,16 @@ static void TestAuto()
     CHECK(VfgNative(8, 9) && VfgNative(12, 0) && VfgNative(9, 0) && !VfgNative(8, 6) && VfgAmpere(8, 6) && !VfgNative(7, 5), "VFG architectures");
     Caps c5090; c5090.gpu = GpuClass::Rtx50; c5090.vsr = c5090.hdr = c5090.vfg = true;
     Costs costs; costs.card = CardFactor("NVIDIA GeForce RTX 5090", GpuClass::Rtx50);
-    Settings s; Source src; src.w = 1920; src.h = 1080; src.fps = 24000.0 / 1001;
+    // the checks below were written for the multiplier-first ladder (Auto before the presets): Prefer performance
+    Settings s; s.preset = 2; Source src; src.w = 1920; src.h = 1080; src.fps = 24000.0 / 1001;
     Display d; d.refreshHz = 240; d.fullscreen = true;   // mpv full screen (display_fs); VRR is never known here: fixed refresh
     Plan p = Decide(s, src, d, c5090, costs);
     CHECK(p.k == 10 && p.vfgQuality == 1 && p.vsr && p.vsrLevel >= 1 && p.outW == 3840 && p.outH == 2160 && !p.hdr, "5090 1080p24 at 240 Hz: x10 (one new frame per refresh): %s", p.why.c_str());
     {   // the player's share per shown frame: a window's composition (10 x 0.33 ms more at 4K) leaves no 1 ms spare for x10 at a
         // fixed 240 Hz: x5, the even cadence; an HDR source on an SDR display adds mpv's tone map per shown frame
         Display w = d; w.fullscreen = false;
-        const Plan pw = Decide(s, src, w, c5090, costs);
+        Settings sm = s; sm.fgQuality = 1; sm.vsrStyle = 0;   // the budget edge at the quality and style it was written for
+        const Plan pw = Decide(sm, src, w, c5090, costs);
         CHECK(pw.k == 5 && pw.why.find("spare") != std::string::npos, "windowed 240 Hz at the budget edge: x5 (even cadence): %s", pw.why.c_str());
         Source hs = src; hs.hdr = true;
         Settings f5 = s; f5.smoother = 5;
@@ -187,9 +189,33 @@ static void TestAuto()
     Settings off = s; off.smoother = 1;
     p = Decide(off, src, d, c5090, costs);
     CHECK(p.k == 1 && !p.interpElsewhere && p.vsr, "Smoother off");
-    Settings fix = s; fix.smoother = 3; fix.sharper = 2; fix.fgQuality = 0;
+    Settings fix = s; fix.smoother = 3; fix.sharper = 2; fix.fgQuality = 0; fix.vsrStyle = 0;
     p = Decide(fix, src, d, c5090, costs);
     CHECK(p.k == 3 && p.vsrLevel == 2 && p.vfgQuality == 0 && p.vsrQuality == 2, "fixed choices kept: %s", p.why.c_str());
+    {   // the Auto presets (the Windows rules): style high bitrate at every bitrate, never streaming; Prefer visuals = VSR
+        // level 4 + VFG High (VSR lower only for VFG High 2x); Balanced = VSR level 4, High where it keeps half the
+        // multiplier; Prefer performance never fewer frames
+        Display d240; d240.refreshHz = 240; d240.fullscreen = true;
+        Settings v, b, pf; v.preset = 0; b.preset = 1; pf.preset = 2;
+        Source low = src; low.bpp = 0.10;
+        const Plan pl = Decide(b, low, d240, c5090, costs);
+        CHECK(pl.vsrStyle == 1, "Auto style at 0.10 bits per pixel: high bitrate, never streaming: %s", pl.why.c_str());
+        for (const double fps : { 24000.0 / 1001, 30000.0 / 1001, 60000.0 / 1001 }) {
+            Source sx = src; sx.fps = fps;
+            const Plan pv = Decide(v, sx, d240, c5090, costs), pb = Decide(b, sx, d240, c5090, costs), pp = Decide(pf, sx, d240, c5090, costs);
+            Settings bm = b, bh = b; bm.fgQuality = 1; bh.fgQuality = 2;
+            const Plan cm = Decide(bm, sx, d240, c5090, costs), ch = Decide(bh, sx, d240, c5090, costs);
+            const bool high = ch.k >= 2 && ch.vsrLevel == 4 && 2 * ch.k >= cm.k;   // rule A compares both next to level 4
+            printf("  presets %.3f fps at 240 Hz: visuals x%d q%d L%d | balanced x%d q%d L%d | performance x%d q%d L%d\n", fps, pv.k, pv.vfgQuality, pv.vsrLevel, pb.k, pb.vfgQuality, pb.vsrLevel, pp.k, pp.vfgQuality, pp.vsrLevel);
+            CHECK(pv.k >= 2 && pv.vfgQuality == 2 && pv.vsrLevel >= 1 && (fps > 50 || pv.vsrLevel == 4) && pb.vsrLevel == 4 && pb.k >= 2 && pp.k >= pb.k && pp.k >= pv.k
+                  && (high ? (pb.vfgQuality == 2 && pb.k == ch.k) : (pb.vfgQuality == 1 && pb.k == cm.k)),
+                  "presets at %.2f fps: visuals VFG High, balanced rule A, performance most frames", fps);
+        }
+        Settings pr = LoadSettings([](const char* n) { return std::string(std::string(n) == "AutoPreset" ? "Visuals" : ""); });
+        Settings dflt = LoadSettings([](const char*) { return std::string(); });
+        ApplyArg(dflt, "auto_preset", "performance");
+        CHECK(pr.preset == 0 && Settings{}.preset == 1 && dflt.preset == 2, "AutoPreset setting and the auto_preset option");
+    }
     Source hb = src; hb.bpp = 0.5;
     p = Decide(s, hb, d, c5090, costs);
     CHECK(p.vsrStyle == 1 && p.vsrQuality >= 16 && p.vsrQuality <= 19, "high bitrate style: %d", p.vsrQuality);
