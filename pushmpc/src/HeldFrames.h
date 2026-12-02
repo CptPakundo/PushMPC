@@ -823,7 +823,12 @@ inline uint32_t RedrawnAtEnd(const std::vector<uint8_t>& cells, const CellGrid& 
             for (int j = -1; j <= 1 && interior; ++j) for (int q = -1; q <= 1 && interior; ++q) interior = cells[size_t(y + j) * W + size_t(x + q)] != 0;
             if (!interior) continue;
             const int tx = x + vx, ty = y + vy;
-            if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;   // moved out of the picture: nothing to judge there
+            // moved out of the picture: nothing at its moved place to compare. Round 18: for a part (not a pan's whole frame,
+            // whose edge columns leave the picture at every step) that cell is NOT verified, so it counts as unexplained: a
+            // part laid in must be shown to move as one, and what left the picture cannot be (MEASURED on TV anime: a person
+            // walking out at the left edge passed with 15 of 587 interior cells unexplained and was laid in with doubled
+            // contours on wholly held real frames)
+            if (tx < 0 || ty < 0 || tx >= W || ty >= H) { if (!mixedLayers) { if (interiorOut) ++*interiorOut; ++bad; } continue; }
             float lo = 1e9f, hi = -1e9f, slo = 1e9f, shi = -1e9f;
             for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) {
                 const float v = g1.at(tx + q, ty + j); lo = std::min(lo, v); hi = std::max(hi, v);

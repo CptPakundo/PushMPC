@@ -755,6 +755,41 @@ static void TestRealFrameKept()
     }
 }
 
+// ---- round 18: a part that leaves the picture between its drawings is held ----
+// A textured body on twos walks out of the picture to the left (8 cells a drawing) over a still textured background: the
+// held frames are wholly held. Where its next drawing still holds it whole, its move is verified and it is laid in; where
+// its next drawing has carried part of it out of the picture, that part cannot be verified (RedrawnAtEnd: nothing at its
+// moved place to compare) and counts as unexplained: the body keeps its source drawing (MEASURED on TV anime: a person
+// walking out at the left edge, 587 interior cells, laid in with doubled contours on wholly held real frames).
+static void TestLeavingPicture()
+{
+    const uint32_t W = 160, H = 90;
+    auto texAt = [](double x, double y) { return float(70 + 25 * std::sin(x * 0.37) * std::cos(y * 0.29) + 20 * std::sin(x * 0.113 + y * 0.07)); };
+    auto bodyX = [](int f) { return 44 - 8 * (f / 2); };   // drawings at 44, 36, 28, 20, 12, 4, -4, -12
+    auto grid = [&](int f) {
+        CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
+        for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+            float v = texAt(x, y);
+            const int bx = bodyX(f), lx = int(x) - bx;
+            if (lx >= 0 && lx < 24 && y >= 30 && y < 60) v = float(170 + 25 * std::sin(lx * 0.8) * std::cos(y * 0.5));
+            g.v[size_t(y) * W + x] = v;
+        }
+        return g;
+    };
+    std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+    for (int f = 0; f < 18; ++f) { grids[uint64_t(f)] = grid(f); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
+    auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
+    auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+    auto bodyLaid = [&](int f) {
+        for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) if (g.mask[size_t(45) * W + size_t(std::max(1, bodyX(f) + 12))]) return true;
+        return false;
+    };
+    // inside: f 3 (36 -> 28), 5 (28 -> 20); leaving: f 11 (4 -> -4: 4 of 24 columns out), 13 (-4 -> -12)
+    const bool in3 = bodyLaid(3), in5 = bodyLaid(5), out11 = bodyLaid(11), out13 = bodyLaid(13);
+    Check(in3 && in5 && !out11 && !out13, std::string("leaving the picture: a body inside the picture is laid in (") + (in3 ? "yes" : "no") + ", " + (in5 ? "yes" : "no") +
+          "), one whose next drawing is partly outside keeps its drawing (laid in: " + (out11 ? "yes" : "no") + ", " + (out13 ? "yes" : "no") + ")");
+}
+
 // ---- round 13: a moving drawing with flat bands is no hold; a held part beside a moving one still is ----
 // A: a card of flat vertical colour bands (16 cells wide, outlined) moves on twos by (8, 2) cells per drawing over a
 // textured background (still: the camera's estimate is not under test here). Where a band is wider than the step, its cells repeat in place at the card's own
@@ -2179,6 +2214,7 @@ int main()
     TestLayered();
     TestRegionRules();
     TestRealFrameKept();
+    TestLeavingPicture();
     TestMovingFlat();
     TestRound3();
     TestRound5Plans();
