@@ -930,7 +930,12 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             r.t = ShapePhase(float(double(s - d0) / double(d1 - d0)), shape);
             for (uint64_t j = d0 + 1; j <= d1; ++j) { const RegionFrame* f = rfAt(j); r.vx += f->dx; r.vy += f->dy; }
             r.mask.assign(n, 255);
-            if (!fs->repeat) {   // a real held drawing: the redraw rule as for any part (a repeat is a copy: nothing real is lost)
+            // the redraw rule for the whole frame, against the camera's move d0 -> d1. Round 18: for a phase-locked repeat too. A
+            // repeat is a copy (nothing real is lost), but its slot shows the span stream's in-between, and an in-between of
+            // what the camera does not explain is a blend: MEASURED (vgate quick, TV anime, Animation On) a repeat inside a fast
+            // turn of a plane (25-29 codes of change a frame) was laid in with ghosted clouds and a doubled wing edge. Held, the
+            // slot shows the repeated drawing, as with the route off.
+            {
                 std::vector<uint8_t> all(n, 1);
                 uint32_t interior = 0;
                 const uint32_t redrawn = RedrawnAtEnd(all, *g0, *g1, int(std::lround(r.vx)), int(std::lround(r.vy)), thr, &interior, rfAt(d1), true);

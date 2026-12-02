@@ -538,8 +538,8 @@ static void TestRegionRules()
         Check(limbSpan3 >= 1, "a limb on threes in front of the body on twos gets its own span of three (" + std::to_string(limbSpan3) + ")");
     }
     // round 16: a pulldown repeat (MarkRepeat) in a 24p pan is laid in WHOLE at its phase between the steps around it
-    // (the per-cell keys saw nothing there: content that slides with the camera is "unchanged"); with a still camera and
-    // drawings on twos it spans back to the drawing it repeats; a cut in the span: nothing
+    // (the per-cell keys saw nothing there: content that slides with the camera is "unchanged"); round 18: with a still
+    // camera and a drawing that moves on twos it is held (the camera does not explain the span); a cut in the span: nothing
     {
         auto pic = [&](double cam, double drawX) {
             CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
@@ -568,8 +568,10 @@ static void TestRegionRules()
             const auto gs = PlanLaid(11, frameAt, gridAt, kLookahead);   // 11: film 8 again (the repeat of 10)
             const bool whole = gs.size() == 1 && gs[0].cells == W * H && gs[0].shiftX == 0.f && gs[0].carved == 0 && LayInPart(gs[0]);   // round 18: the host lays it in
             if (kind == 0) Check(whole && gs[0].d0 == 10 && gs[0].d1 == 12 && std::fabs(gs[0].t - 0.5f) < 1e-3f, "pulldown repeat in a 24p pan: laid in whole, pair 10 -> 12 at t 0.5, no residual (" + std::to_string(gs.size()) + " part(s))");
-            if (kind == 1) Check(whole && gs[0].d0 == 10 && gs[0].d1 == 13 && std::fabs(gs[0].t - 1.f / 3.f) < 1e-3f, "pulldown repeat of a drawing on twos (still camera): laid in whole between the drawing it repeats and the next (pair " +
-                                 (gs.empty() ? std::string("none") : std::to_string(gs[0].d0) + " -> " + std::to_string(gs[0].d1) + ", t " + std::to_string(gs[0].t).substr(0, 4)) + ")");
+            // round 18: the drawing moves, the camera does not: the camera's move does not explain the span, so its in-between
+            // would be the stream's blend of two drawings; the repeat is held (shown as the drawing it repeats, as route off)
+            if (kind == 1) Check(gs.empty(), "pulldown repeat of a drawing on twos (still camera): held as drawn, not laid in (" +
+                                 (gs.empty() ? std::string("none laid in") : std::to_string(gs[0].d0) + " -> " + std::to_string(gs[0].d1) + ", t " + std::to_string(gs[0].t).substr(0, 4)) + ")");
             if (kind == 2) Check(gs.empty(), "pulldown repeat before a cut: not repaired (shown as it is)");
         }
         // a camera panning on twos (every other frame wholly held, an exact repeat the strict test catches): laid in whole
