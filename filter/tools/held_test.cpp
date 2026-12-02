@@ -572,6 +572,30 @@ static void TestRegionRules()
                                  (gs.empty() ? std::string("none") : std::to_string(gs[0].d0) + " -> " + std::to_string(gs[0].d1) + ", t " + std::to_string(gs[0].t).substr(0, 4)) + ")");
             if (kind == 2) Check(gs.empty(), "pulldown repeat before a cut: not repaired (shown as it is)");
         }
+        // a camera panning on twos (every other frame wholly held, an exact repeat the strict test catches): laid in whole
+        // at t 0.5 (the per-cell keys are blind to slid content); with the drawing on it redrawn at the step: held as drawn
+        for (int redraw = 0; redraw < 2; ++redraw) {
+            std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+            for (int f = 0; f < 16; ++f) {
+                CellGrid g = pic(4.0 * (f / 2), 60);
+                if (redraw && (f / 2) % 2) for (uint32_t y = 30; y < 60; ++y) for (uint32_t x = 60; x < 80; ++x) g.v[size_t(y) * W + x] = float(40 + 60 * ((x / 3 + y / 5) % 2));
+                grids[uint64_t(f)] = g;
+                if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]);
+            }
+            auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
+            auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+            int whole = 0, held = 0;
+            for (int f = 5; f <= 11; f += 2) {
+                PlanStats pst; pst.trace = true;
+                const auto gs = PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes, nullptr, &pst);
+                if (std::getenv("HELD_DEBUG")) for (const auto& q : pst.parts) std::printf("   PANTRACE f %d interior %llu redrawn %llu\n", f, (unsigned long long)q[4], (unsigned long long)q[5]);
+                const bool w = gs.size() == 1 && gs[0].cells == W * H && gs[0].d0 == uint64_t(f - 1) && gs[0].d1 == uint64_t(f + 1) && std::fabs(gs[0].t - 0.5f) < 1e-3f;
+                whole += w && !gs[0].redrawn; held += w && gs[0].redrawn;
+                if (std::getenv("HELD_DEBUG")) { const RegionFrame& fa = frames[uint64_t(f - 1)]; const RegionFrame& fb = frames[uint64_t(f)]; std::printf("   PAN f %d groups %zu first d0 %llu d1 %llu cells %u t %.2f redrawn %d | step dx %.2f slid %u changed %u | s dx %.2f changed %u\n", f, gs.size(), gs.empty() ? 0ull : (unsigned long long)gs[0].d0, gs.empty() ? 0ull : (unsigned long long)gs[0].d1, gs.empty() ? 0u : gs[0].cells, gs.empty() ? 0.f : gs[0].t, gs.empty() ? 0 : int(gs[0].redrawn), fa.dx, fa.slidCells, fa.changedCells, fb.dx, fb.changedCells); }
+            }
+            if (!redraw) Check(whole == 4, "a camera panning on twos: each wholly held frame laid in whole at t 0.5 (" + std::to_string(whole) + " of 4)");
+            else Check(whole == 0 && held >= 2, "a camera panning on twos with the drawing redrawn at each step: never laid in (" + std::to_string(held) + " of 4 held as drawn, the rest not planned)");
+        }
     }
     // round 16: a REDRAWN part (no coherent move between its drawings) keeps its held drawing (not laid in): a mouth that
     // opens and closes on twos on a still face, and a body walking on twos whose legs swap at every drawing; a body that
@@ -1352,8 +1376,10 @@ static void TestRepeatCadence()
             for (uint32_t i = 0; i < movers; ++i) { r.changed[i] = 1; r.motion[i] = PackMotion(0, 2); }
             r.changedCells = movers; return r;
         };
-        Check(RepeatHasMover(frameWith(minC), minC) && !RepeatHasMover(frameWith(minC - 1), minC) && !RepeatHasMover(frameWith(0), minC),
-              "repeat cadence: a repeat with a part-sized mover of its own keeps its own plan (" + std::to_string(minC) + " mover cells), noise-sized or none is marked");
+        RegionFrame noisy = frameWith(0);   // coding noise: many small blobs, each explained by some translation of its own
+        for (uint32_t i = 0; i < 6 * minC; ++i) { noisy.changed[i * 7] = 1; noisy.motion[i * 7] = PackMotion(int(i % 9) - 4, int((i / 9) % 9) - 4); }
+        Check(RepeatHasMover(frameWith(minC), minC) && !RepeatHasMover(frameWith(minC - 1), minC) && !RepeatHasMover(frameWith(0), minC) && !RepeatHasMover(noisy, minC),
+              "repeat cadence: a repeat with a part-sized mover of its own (one translation, " + std::to_string(minC) + " cells) keeps its own plan; noise-sized, scattered translations or none: marked");
     }
 }
 

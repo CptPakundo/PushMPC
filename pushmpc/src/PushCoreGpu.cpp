@@ -1058,6 +1058,7 @@ struct PushCore {
     std::map<uint64_t, uint32_t> slotOf;                       // seq -> ingress slot (while it is alive)
     std::map<uint64_t, bool> whollyHeld;                       // seq -> the whole frame repeats the one before (strict test, or a phase-locked repeat)
     std::set<uint64_t> repeatSeq;                              // planner thread: the phase-locked repeats among them (round 16)
+    uint64_t repeatMovers = 0;                                 // planner thread: repeats with a mover of their own, planned per cell (round 16)
     pushmpc::held::NoiseFloor noiseFloor;                      // the clip's cell noise: the change threshold follows it
     pushmpc::held::CadenceEvidence evidence{240};              // the live-action gate for partly held frames
     struct RgbSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t seq = UINT64_MAX; uint64_t readyValue11 = 0; };
@@ -3468,9 +3469,13 @@ struct PushCore {
             float fs = -1.f;
             if (auto c = filmSwitchOf.find(s); c != filmSwitchOf.end()) fs = c->second;
             std::array<HoldPlan, 2> plans;
+            // round 16: the drawn-animation evidence (holdAnimNow: the live-action gate or the share of held drawings), not
+            // "the route is armed": a pulldown repeat arms the route on pulled-down live action too, and there no object
+            // may be held as drawn (the flash / impact hold does not depend on it: kHoldLiveTransients)
+            const bool drawnNow = holdAnimNow.load(std::memory_order_relaxed);
             if (r0 && gs)
                 for (int side = 0; side < (holdSplit ? 2 : 1); ++side)
-                    plans[size_t(side)] = PlanHolds(holdMode[side], holdFlg[side], true, *r0, oit == objOf.end() ? noObjs : oit->second, mk(s - 2), mk(s - 1), tm, gs->w, gs->h,
+                    plans[size_t(side)] = PlanHolds(holdMode[side], holdFlg[side], drawnNow, *r0, oit == objOf.end() ? noObjs : oit->second, mk(s - 2), mk(s - 1), tm, gs->w, gs->h,
                                                     cf.first, cf.second, fs);
             holdOf[s] = std::move(plans);
         }
@@ -4018,7 +4023,7 @@ struct PushCore {
             // round 16: a phase-locked repeat shows the frame before it: nothing changed (its coding noise is no part); one
             // with a mover of its own is not a pure repeat (planned as it is, not wholly held)
             if (repeat && pushmpc::held::RepeatHasMover(regionOf[seq], uint32_t(pushmpc::held::kMinGroupShare * double(regionOf[seq].cells)) + 1)) {
-                repeat = false; whollyHeld[seq] = false; repeatSeq.erase(seq);
+                repeat = false; whollyHeld[seq] = false; repeatSeq.erase(seq); ++repeatMovers;
             }
             if (repeat) pushmpc::held::MarkRepeat(regionOf[seq]);
             cadenceHist.Push(seq, regionOf[seq]);
@@ -4593,7 +4598,7 @@ struct PushCore {
                 repairedFrames, repairedWholly, repairedParts, repairSubstitutions, repairShifted, repairCarved,
                 repairWhy[0], repairWhy[1], repairWhy[2], repairWhy[3], repairWhy[4], repairWhy[5], repairWhy[6], repairWhy[7], repairWhy[8],
                 costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
-                + std::format("; round 16: {} spans held as drawn (redrawn at their first frame: not laid in), {} part judgements redrawn, {} phase-locked repeats found", repairWhy[9], planStats.redrawn, repeatCad.Repeats()));
+                + std::format("; round 16: {} spans held as drawn (redrawn at their first frame: not laid in), {} part judgements redrawn, {} phase-locked repeats found ({} of them with a mover of their own: planned per cell)", repairWhy[9], planStats.redrawn, repeatCad.Repeats(), repeatMovers));
             // the lay-ins issued (one path since round 10: the deferred lay-in was removed)
             veyra::log::info("pushcore", std::format("source repair lay-ins: {}, each after the D3D11 context's GPU wait for its span work (the GPU wait: shipped)", layIns));
         }

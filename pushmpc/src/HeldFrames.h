@@ -205,6 +205,7 @@ struct RegionFrame {
     uint32_t movedCells = 0;
     std::vector<uint16_t> motion;       // per changed cell of a moving component: its translation (PackMotion), 0 none
     bool repeat = false;                // round 16: a phase-locked repeat (MarkRepeat): repaired as a whole (PlanRepairs)
+    uint32_t slidCells = 0;             // round 16: cells that changed in place but match the frame before moved by the camera
     double changedShare() const { return cells ? double(changedCells) / cells : 0.0; }
     bool changedOrMoved(size_t i) const { return changed[i] || (moved.size() == changed.size() && moved[i]); }
 };
@@ -617,6 +618,7 @@ inline RegionFrame CompareRegions(const CellGrid& prev, const CellGrid& cur, flo
             }
             const bool ch = !unmovedOk && !slidOk;
             raw[i] = ch; rawChanged += ch;
+            r.slidCells += !unmovedOk && slidOk;
         }
     // an isolated changed cell is noise: a changed cell needs a changed 8-neighbour
     for (int y = 0; y < H; ++y)
@@ -641,15 +643,19 @@ inline RegionFrame CompareRegions(const CellGrid& prev, const CellGrid& cur, flo
 // Round 16: a phase-locked repeat (RepeatCadence) shows the frame before it: nothing changed and nothing moved. Its
 // coding noise left changed cells behind (hundreds of cell means over the threshold), which would split the frame into
 // noise-sized parts that keep the repeat's own picture (the stop the repair is there to remove).
-// A frame with a mover of its own at s (CompareRegions' movers: changed cells a translation explains, at least a part's
-// worth) is not a pure repeat: a small layer that moves on every frame (scrolling text, an effect) can leave the frame
-// under half of its neighbours' change. Such a frame keeps its own classification (its held parts are planned per cell).
+// A frame with a mover of its own at s is not a pure repeat: a small layer that moves on every frame (scrolling text, an
+// effect) can leave the frame under half of its neighbours' change. Its sign: one translation (RegionFrame::motion, from
+// MarkMovedInside) shared by at least a part's worth of cells (kMinGroupShare). A repeat's coding noise leaves blobs
+// that some translation or other explains by chance, each with its own (measured: the pulldown repeats of a 24p pan
+// lost their whole-frame repair to a test that counted every mover cell); a moving layer moves as one.
+// Such a frame keeps its own classification (its held parts are planned per cell).
 inline bool RepeatHasMover(const RegionFrame& r, uint32_t minCells)
 {
     if (r.motion.size() != r.changed.size()) return false;
-    uint32_t n = 0;
-    for (size_t i = 0; i < r.motion.size(); ++i) n += r.motion[i] != 0;
-    return n >= minCells;
+    std::vector<uint32_t> count(1u << 14, 0);
+    uint32_t best = 0;
+    for (uint16_t m : r.motion) if (m) best = std::max(best, ++count[m & 0x3FFF]);
+    return best >= minCells;
 }
 inline void MarkRepeat(RegionFrame& r)
 {
@@ -659,7 +665,7 @@ inline void MarkRepeat(RegionFrame& r)
     r.moved.assign(r.changed.size(), 0); r.movedCells = 0;
     r.motion.assign(r.changed.size(), 0);
     r.repeat = true;
-    r.dx = r.dy = 0.f; r.scale = 1.f; r.zoom = false; r.cut = false; r.gain = 0.f;
+    r.dx = r.dy = 0.f; r.scale = 1.f; r.zoom = false; r.cut = false; r.gain = 0.f; r.slidCells = 0;
 }
 
 // The phase a region's output shows inside its span: t = (tau - start) / span length. Linear keeps the animator's
@@ -796,8 +802,11 @@ inline void AssignOwners(std::vector<RepairGroup>& groups)
 // doubled region that large is visible, a smaller one is under what the plan treats as a part at all. Measured on TV
 // anime (a walk on twos/threes, x6): the walking body's parts had 90-1240 unexplained cells of 1800-8200 (a share of
 // 5-16 %, so a share rule let them through) and the laid-in frames showed doubled legs on 21 of 63 real frames.
+// mixedLayers (the whole-frame plan of a pan, where layers held on screen meet layers that move with the camera): a cell
+// on such a boundary is a mix of both, so its value may lie anywhere in the range of both of its places at d1, and a cell
+// whose moved place a held layer covers at d1 is an occlusion
 inline uint32_t RedrawnAtEnd(const std::vector<uint8_t>& cells, const CellGrid& g0, const CellGrid& g1, int vx, int vy, float thr, uint32_t* interiorOut = nullptr,
-                             const RegionFrame* f1 = nullptr)
+                             const RegionFrame* f1 = nullptr, bool mixedLayers = false)
 {
     const bool movers = f1 && f1->motion.size() == cells.size() && f1->moved.size() == cells.size();
     if (interiorOut) *interiorOut = 0;
@@ -824,9 +833,18 @@ inline uint32_t RedrawnAtEnd(const std::vector<uint8_t>& cells, const CellGrid& 
             if (interiorOut) ++*interiorOut;
             const float v0 = g0.v[c];
             if (v0 >= lo - thr && v0 <= hi + thr) continue;   // the part's own move explains it
+            {   // or it stayed where it was (a layer held on screen while the rest moves: the other held hypothesis)
+                float zl = 1e9f, zh = -1e9f;
+                for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) { const float v = g1.at(x + q, y + j); zl = std::min(zl, v); zh = std::max(zh, v); }
+                if (v0 >= zl - thr && v0 <= zh + thr) continue;
+                if (mixedLayers && v0 >= std::min(lo, zl) - thr && v0 <= std::max(hi, zh) + thr) continue;
+            }
             // another layer that moved over it at d1 (its own translation explains its cells there): an occlusion, no redraw
             const size_t d = size_t(ty) * W + tx;
             if (movers && (f1->motion[d] || f1->moved[d])) continue;
+            // ... or, in a pan's whole-frame plan, a layer held on screen that covers its moved place (that place shows at d1
+            // what it showed at d0)
+            if (mixedLayers && std::fabs(g1.v[d] - g0.v[d]) <= thr) continue;
             ++bad;
         }
     return bad;
@@ -869,24 +887,45 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
     // camera) or changed by at least a part; d0 the last step at or before s - 1, d1 the first after s. Nested cadences
     // inside the repeat are not split (one frame in five); a span longer than kCadenceCap, a cut, fade, flash or zoom in
     // (d0, d1], or a missing frame: no repair (the repeat is shown as it is, as before).
-    if (fs->repeat) {
-        const uint32_t minC = uint32_t(kMinGroupShare * double(n)) + 1;
-        auto step = [&](const RegionFrame* f) { return !f->repeat && (f->changedCells >= minC || std::fabs(f->dx) + std::fabs(f->dy) >= 0.25f || std::fabs(f->scale - 1.f) > 0.001f); };
+    // Round 16 (measured on a synthetic 24p pan with clean repeats: the stop stayed): the same holds for a frame where
+    // nothing changed at all (wholly held) inside a CAMERA move (the camera shifted or scaled at the step before or after
+    // it): the per-cell keys are blind to slid content there too. Such a frame is laid in whole as well, but it is a real
+    // held drawing: a part of it redrawn at d1 (RedrawnAtEnd under the camera's move) keeps it as it is. With a still
+    // camera the per-cell plan below stays (it gives nested cadences their own spans).
+    const uint32_t minC = uint32_t(kMinGroupShare * double(n)) + 1;
+    const bool stillAtS = fs->changedCells < minC && fs->movedCells == 0 && std::fabs(fs->dx) + std::fabs(fs->dy) < 0.25f && std::fabs(fs->scale - 1.f) <= 0.001f;
+    if (fs->repeat || stillAtS) {
+        auto camMoved = [](const RegionFrame* f) { return std::fabs(f->dx) + std::fabs(f->dy) >= 0.25f || std::fabs(f->scale - 1.f) > 0.001f; };
+        // a pan: the camera moved AND its move explains more of the step than what is left changed (a large moving drawing
+        // can pull the camera estimate off zero, but then the camera explains little)
+        auto panStep = [&](const RegionFrame* f) { return camMoved(f) && f->slidCells > f->changedCells; };
+        auto step = [&](const RegionFrame* f) { return !f->repeat && (f->changedCells >= minC || camMoved(f)); };
         uint64_t d0 = 0, d1 = 0; bool h0 = false, h1 = false;
         for (size_t k = 0; k < back.size(); ++k) if (step(back[k])) { d0 = s - 1 - uint64_t(k); h0 = true; break; }
         for (size_t k = 0; k < ahead.size(); ++k) if (step(ahead[k])) { d1 = s + 1 + uint64_t(k); h1 = true; break; }
         // d0 is the frame whose picture s repeats: it is the step itself (its change made the picture), so the pair starts there
-        if (!h0 || !h1 || d1 - d0 > kCadenceCap) return out;
-        for (uint64_t j = d0 + 1; j <= d1; ++j) { const RegionFrame* f = rfAt(j); if (!f || bad(f)) return out; }
-        const CellGrid* g0 = gridAt(d0); const CellGrid* g1 = gridAt(d1);
-        if (!g0 || !g1 || !g0->ok() || !g1->ok() || g0->v.size() != n || g1->v.size() != n) return out;
-        RepairGroup r;
-        r.d0 = r.pairFrom = d0; r.d1 = d1; r.w = W; r.h = H; r.cells = uint32_t(n); r.thr = thr;
-        r.t = ShapePhase(float(double(s - d0) / double(d1 - d0)), shape);
-        for (uint64_t j = d0 + 1; j <= d1; ++j) { const RegionFrame* f = rfAt(j); r.vx += f->dx; r.vy += f->dy; }
-        r.mask.assign(n, 255);
-        out.push_back(std::move(r));
-        return out;
+        const bool pan = h0 && h1 && (panStep(rfAt(d0)) || panStep(rfAt(d1)));
+        if (fs->repeat || pan) {
+            if (!h0 || !h1 || d1 - d0 > kCadenceCap) return out;
+            for (uint64_t j = d0 + 1; j <= d1; ++j) { const RegionFrame* f = rfAt(j); if (!f || bad(f)) return out; }
+            const CellGrid* g0 = gridAt(d0); const CellGrid* g1 = gridAt(d1);
+            if (!g0 || !g1 || !g0->ok() || !g1->ok() || g0->v.size() != n || g1->v.size() != n) return out;
+            RepairGroup r;
+            r.d0 = r.pairFrom = d0; r.d1 = d1; r.w = W; r.h = H; r.cells = uint32_t(n); r.thr = thr;
+            r.t = ShapePhase(float(double(s - d0) / double(d1 - d0)), shape);
+            for (uint64_t j = d0 + 1; j <= d1; ++j) { const RegionFrame* f = rfAt(j); r.vx += f->dx; r.vy += f->dy; }
+            r.mask.assign(n, 255);
+            if (!fs->repeat) {   // a real held drawing: the redraw rule as for any part (a repeat is a copy: nothing real is lost)
+                std::vector<uint8_t> all(n, 1);
+                uint32_t interior = 0;
+                const uint32_t redrawn = RedrawnAtEnd(all, *g0, *g1, int(std::lround(r.vx)), int(std::lround(r.vy)), thr, &interior, rfAt(d1), true);
+                r.redrawn = PartRedrawn(redrawn, minC);
+                if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interior, redrawn, r.redrawn ? 1u : 0u });
+                if (r.redrawn && stats) ++stats->redrawn;
+            }
+            out.push_back(std::move(r));
+            return out;
+        }
     }
     // the keys count a cell inside a moving object as changed (RegionFrame::moved, round 13): unchanged there is no hold,
     // so the flat inside of a drawing that moves at s is not keyed as held, and at its held frames it joins its own span
