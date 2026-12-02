@@ -701,7 +701,7 @@ static void TestRealFrameKept()
         }
         return g;
     };
-    for (int kind = 0; kind < 2; ++kind) {
+    for (int kind = 0; kind < 4; ++kind) {
         std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
         for (int f = 0; f < 20; ++f) { grids[uint64_t(f)] = grid(f, kind); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
         auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };

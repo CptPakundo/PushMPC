@@ -4024,8 +4024,11 @@ struct PushCore {
             planThr = noiseFloor.Threshold(); planNoise = noiseFloor.Value();
             if (planStats.trace) {   // PUSHMPC_REPAIR_TRACE=1 (test only): every judged part of the plan (round 16)
                 for (const auto& q : planStats.parts)
-                    veyra::log::info("pushcore", std::format("repair trace: source frame {} part {} -> {}: {} cells, {} interior, {} redrawn at d1: {}", q[0], q[1], q[2], q[3], q[4], q[5], q[6] ? "held as drawn" : "laid in"));
+                    veyra::log::info("pushcore", std::format("repair trace: source frame {} part {} -> {}: {} cells, {} interior, {} redrawn at d1: {}", q[0], q[1], q[2], q[3], q[4], q[5], q[6] == 3 ? "laid in without its objects held as drawn" : q[6] == 2 ? "held as drawn (changed in place)" : q[6] ? "held as drawn" : "laid in"));
                 planStats.parts.clear();
+                for (const auto& q : planStats.objs)
+                    veyra::log::info("pushcore", std::format("repair trace: source frame {} object of {} -> {}: {} cells at ({}, {}): {}", q[0], q[1], q[2], q[3], q[4], q[5], q[6] == 2 ? "held (changed in place)" : q[6] ? "held (redrawn)" : "laid in"));
+                planStats.objs.clear();
             }
             { const double ms = msSince(jobT); ++plPlanN; plPlanMs += ms; plPlanMax = std::max(plPlanMax, ms); }
             {

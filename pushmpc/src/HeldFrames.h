@@ -853,7 +853,7 @@ inline uint32_t RedrawnAtEnd(const std::vector<uint8_t>& cells, const CellGrid& 
 }
 inline bool PartRedrawn(uint32_t redrawn, uint32_t minPartCells) { return redrawn >= std::max<uint32_t>(kMinSubstitution, minPartCells); }
 // parts judged redrawn (round 16), for the log; with `trace` every judged part (s, d0, d1, cells, interior, redrawn, held)
-struct PlanStats { uint64_t redrawn = 0; bool trace = false; std::vector<std::array<uint64_t, 7>> parts; };
+struct PlanStats { uint64_t redrawn = 0; bool trace = false; std::vector<std::array<uint64_t, 7>> parts; std::vector<std::array<uint64_t, 7>> objs; };   // objs (round 17): s, d0, d1, cells, centre x, y, held (1 redrawn, 2 in place)
 
 template <class FrameAt, class GridAt>
 inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt gridAt, int lookahead, PhaseShape shape = PhaseShape::Linear,
@@ -1070,17 +1070,17 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
         }
         if (r.cells < minCells) continue;
         r.residual = float(resSum / r.cells);
-        // the group's motion d0 -> d1: block match of its cells on the two cell grids (+-16 cells): every second offset on
-        // a sparse sample of the cells, then +-1 around the best on a denser one (about 1/30 of a full search)
-        {
+        // the motion d0 -> d1 of a set of cells (pred), in a box: block match on the two cell grids (+-16 cells): every second
+        // offset on a sparse sample of the cells, then +-1 around the best on a denser one (about 1/30 of a full search)
+        auto matchMove = [&](auto pred, int ax0, int ay0, int ax1, int ay1, int& bx, int& by) {
             std::vector<uint32_t> sparse, dense;
-            const int area = (x1 - x0 + 1) * (y1 - y0 + 1);
+            const int area = (ax1 - ax0 + 1) * (ay1 - ay0 + 1);
             const int st = std::max(2, int(std::sqrt(double(area) / 1500.0))), sd = std::max(1, st / 2);
-            for (int y = y0; y <= y1; y += sd) for (int x = x0; x <= x1; x += sd) {
+            for (int y = ay0; y <= ay1; y += sd) for (int x = ax0; x <= ax1; x += sd) {
                 const uint32_t c = uint32_t(y) * W + uint32_t(x);
-                if (!cells[c]) continue;
+                if (!pred(c)) continue;
                 dense.push_back(c);
-                if ((y - y0) % st == 0 && (x - x0) % st == 0) sparse.push_back(c);
+                if ((y - ay0) % st == 0 && (x - ax0) % st == 0) sparse.push_back(c);
             }
             if (sparse.size() < 16) sparse = dense;
             auto cost = [&](const std::vector<uint32_t>& set, int dx, int dy) {
@@ -1088,47 +1088,113 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
                 for (uint32_t c : set) e += std::fabs(g1->at(int(c % W) + dx, int(c / W) + dy) - g0->v[c]);
                 return set.empty() ? 1e30 : e / double(set.size());
             };
-            double best = 1e30; int bx = 0, by = 0;
+            double best = 1e30; bx = 0; by = 0;
             for (int dy = -16; dy <= 16; dy += 2) for (int dx = -16; dx <= 16; dx += 2) { const double e = cost(sparse, dx, dy); if (e < best) { best = e; bx = dx; by = dy; } }
             const int cx = bx, cy = by; best = 1e30;
             for (int dy = cy - 1; dy <= cy + 1; ++dy) for (int dx = cx - 1; dx <= cx + 1; ++dx) { const double e = cost(dense, dx, dy); if (e < best) { best = e; bx = dx; by = dy; } }
-            r.vx = float(bx); r.vy = float(by);
-        }
-        // a part that moves with the camera: the camera residual (the span stream places it at lerp(c(d0), c(d1), t))
-        if (std::fabs(c1x) + std::fabs(c1y) >= 0.5f && std::fabs(r.vx - c1x) + std::fabs(r.vy - c1y) <= 1.5f) {
-            r.shiftX = csx - r.t * c1x; r.shiftY = csy - r.t * c1y;
-        }
-        // round 16: a redrawn part (no coherent move d0 -> d1) is not laid in: it holds its drawing until the next one.
-        // Round 17: so is a part that does not move at all between its drawings (no move of its own, no camera residual):
-        // it changed IN PLACE at d1 (a mouth, a blink, text in a box, a light), and a change in place has no in-between, so
-        // the stream can only cross-fade its two drawings into the real frame s. Whatever the redraw count says (a small
-        // part never reaches it): the real frame keeps its drawing until the next one, as with the route off
-        {
-            uint32_t interior = 0;
-            const uint32_t redrawn = RedrawnAtEnd(cells, *g0, *g1, int(r.vx), int(r.vy), thr, &interior, rfAt(r.d1));
-            const bool still = r.vx == 0.f && r.vy == 0.f && r.shiftX == 0.f && r.shiftY == 0.f;
-            const bool held = PartRedrawn(redrawn, minCells) || still;
-            if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interior, redrawn, held ? (still ? 2u : 1u) : 0u });
-            // the verdict is kept with the part, not applied here: the parts differ a little from frame to frame (the keys),
-            // so a span could be laid in at one held frame and held at the next (a step forward and back); the host decides
-            // once per span, at its first frame (PushCoreGpu.cpp repairWith, spanDecision)
-            r.redrawn = held;
-            if (held && stats) ++stats->redrawn;
-        }
-        // the sweep: every group cell along +-(v) (the footprints at d0 and d1 and the positions between), then a dilation
-        // of 2 cells (the feather plus the camera's sub-cell error stay outside the part); only around the group's box
-        const int steps = int(std::ceil(std::max(std::fabs(r.vx), std::fabs(r.vy)))) + 1;
-        const int reach = steps + 3;
-        const int bx0 = std::max(0, x0 - reach), by0 = std::max(0, y0 - reach), bx1 = std::min(int(W) - 1, x1 + reach), by1 = std::min(int(H) - 1, y1 + reach);
-        std::vector<uint8_t> sweep(n, 0);
+        };
+        // Round 17: per OBJECT. A group is every object with the same key (one span-stream pair for all), but each object
+        // moves on its own: a walking body and, elsewhere, a patch redrawn in place on the same twos took the body's move,
+        // so the redraw test judged the patch under the wrong move and the mask placed it at the body's phase. Each object
+        // (8-connected cells of the group) gets its own move d0 -> d1, its own redraw test and its own place at its phase;
+        // an object redrawn or changed in place (below) keeps its drawing (its cells leave the part) and the rest of the
+        // group is laid in. Objects smaller than a part (kMinGroupShare: fragments) follow the group's largest object.
+        std::vector<int> comp(n, -1);
+        std::vector<std::vector<uint32_t>> objs;
         for (int y = y0; y <= y1; ++y)
             for (int x = x0; x <= x1; ++x) {
-                if (!cells[size_t(y) * W + x]) continue;
+                const size_t c0 = size_t(y) * W + x;
+                if (!cells[c0] || comp[c0] >= 0) continue;
+                const int id = int(objs.size());
+                objs.emplace_back();
+                std::vector<uint32_t> stk(1, uint32_t(c0)); comp[c0] = id;
+                while (!stk.empty()) {
+                    const uint32_t c = stk.back(); stk.pop_back(); objs[size_t(id)].push_back(c);
+                    const int cx = int(c % W), cy = int(c / W);
+                    for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) {
+                        const int xx = cx + q, yy = cy + j;
+                        if (xx < 0 || yy < 0 || xx >= int(W) || yy >= int(H)) continue;
+                        const size_t d = size_t(yy) * W + xx;
+                        if (cells[d] && comp[d] < 0) { comp[d] = id; stk.push_back(uint32_t(d)); }
+                    }
+                }
+            }
+        // the largest object first: its move and camera residual are the part's (the lay-in shifts the whole span frame by
+        // one residual, PushCoreRegion.h)
+        std::vector<size_t> order(objs.size());
+        for (size_t o = 0; o < order.size(); ++o) order[o] = o;
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return objs[a].size() > objs[b].size(); });
+        const size_t mainObj = order.empty() ? 0 : order[0];
+        struct ObjMove { int vx = 0, vy = 0; bool held = false; };
+        std::vector<ObjMove> om(objs.size());
+        uint32_t heldCells = 0, interiorAll = 0, redrawnAll = 0;
+        bool anyStill = false;
+        std::vector<uint8_t> oc(n, 0);
+        for (size_t o : order) {
+            if (o != mainObj && objs[o].size() < objMin) {   // a fragment: the largest object's move and verdict
+                om[o] = om[mainObj];
+                if (om[o].held) { heldCells += uint32_t(objs[o].size()); for (uint32_t c : objs[o]) cells[c] = 0; }
+                continue;
+            }
+            int ax0 = int(W), ay0 = int(H), ax1 = -1, ay1 = -1;
+            for (uint32_t c : objs[o]) { const int x = int(c % W), y = int(c / W); ax0 = std::min(ax0, x); ay0 = std::min(ay0, y); ax1 = std::max(ax1, x); ay1 = std::max(ay1, y); }
+            matchMove([&](uint32_t c) { return comp[c] == int(o); }, ax0, ay0, ax1, ay1, om[o].vx, om[o].vy);
+            if (o == mainObj) {
+                r.vx = float(om[o].vx); r.vy = float(om[o].vy);
+                // a part that moves with the camera: the camera residual (the span stream places it at lerp(c(d0), c(d1), t))
+                if (std::fabs(c1x) + std::fabs(c1y) >= 0.5f && std::fabs(r.vx - c1x) + std::fabs(r.vy - c1y) <= 1.5f) {
+                    r.shiftX = csx - r.t * c1x; r.shiftY = csy - r.t * c1y;
+                }
+            }
+            // round 16: a redrawn object (no coherent move d0 -> d1) is not laid in: it holds its drawing until the next one.
+            // Round 17: so is an object that does not move at all between its drawings (no move of its own, no camera
+            // residual): it changed IN PLACE at d1 (a mouth, a blink, text in a box, a light), and a change in place has no
+            // in-between, so the stream can only cross-fade its two drawings into the real frame s. Whatever the redraw
+            // count says (a small object never reaches it): the real frame keeps its drawing until the next one
+            for (uint32_t c : objs[o]) oc[c] = 1;
+            uint32_t interior = 0;
+            const uint32_t redrawn = RedrawnAtEnd(oc, *g0, *g1, om[o].vx, om[o].vy, thr, &interior, rfAt(r.d1));
+            for (uint32_t c : objs[o]) oc[c] = 0;
+            const bool still = om[o].vx == 0 && om[o].vy == 0 && r.shiftX == 0.f && r.shiftY == 0.f;
+            om[o].held = PartRedrawn(redrawn, minCells) || still;
+            if (stats && stats->trace && stats->objs.size() < 8192) {
+                uint64_t sx = 0, sy = 0; for (uint32_t c : objs[o]) { sx += c % W; sy += c / W; }
+                stats->objs.push_back({ s, r.d0, r.d1, objs[o].size(), sx / objs[o].size(), sy / objs[o].size(), uint64_t(om[o].held ? (still ? 2 : 1) : 0) });
+            }
+            interiorAll += interior; redrawnAll += redrawn; anyStill = anyStill || (still && om[o].held);
+            if (om[o].held) { heldCells += uint32_t(objs[o].size()); for (uint32_t c : objs[o]) cells[c] = 0; }
+        }
+        {
+            // the verdict is kept with the part, not applied here: the parts differ a little from frame to frame (the keys),
+            // so a span could be laid in at one held frame and held at the next (a step forward and back); the host decides
+            // once per span, at its first frame (PushCoreGpu.cpp repairWith, spanDecision). The part is held as drawn when
+            // what is left of it after its held objects is smaller than a part (trace: 1 redrawn, 2 changed in place, 3 laid
+            // in without some of its objects)
+            const uint32_t left = r.cells - heldCells;
+            const bool held = left < minCells;
+            if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interiorAll, redrawnAll, held ? (anyStill ? 2u : 1u) : (heldCells ? 3u : 0u) });
+            r.redrawn = held;
+            if (held && stats) ++stats->redrawn;
+            if (!held) r.cells = left;
+        }
+        // the sweep: every object cell along +-(its own v) (the footprints at d0 and d1 and the positions between), then a
+        // dilation of 2 cells (the feather plus the camera's sub-cell error stay outside the part); only around the group's box
+        int vmax = 0;
+        for (size_t o = 0; o < objs.size(); ++o) vmax = std::max({ vmax, std::abs(om[o].vx), std::abs(om[o].vy) });
+        const int reach = vmax + 4;
+        const int bx0 = std::max(0, x0 - reach), by0 = std::max(0, y0 - reach), bx1 = std::min(int(W) - 1, x1 + reach), by1 = std::min(int(H) - 1, y1 + reach);
+        std::vector<uint8_t> sweep(n, 0);
+        for (size_t o = 0; o < objs.size(); ++o) {
+            if (om[o].held) continue;
+            const int steps = std::max(std::abs(om[o].vx), std::abs(om[o].vy)) + 1;
+            for (uint32_t c : objs[o]) {
+                const int x = int(c % W), y = int(c / W);
                 for (int k = -steps; k <= steps; ++k) {
-                    const int xx = x + int(std::lround(r.vx * k / float(steps))), yy = y + int(std::lround(r.vy * k / float(steps)));
+                    const int xx = x + int(std::lround(float(om[o].vx) * float(k) / float(steps))), yy = y + int(std::lround(float(om[o].vy) * float(k) / float(steps)));
                     if (xx >= 0 && yy >= 0 && xx < int(W) && yy < int(H)) sweep[size_t(yy) * W + xx] = 1;
                 }
             }
+        }
         r.mask.assign(n, 0);
         const int dil = 2;
         // where the part itself is at s: its footprint (held since d0) and its footprint at its phase (t v plus the camera
@@ -1137,22 +1203,22 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
         // frame's own picture, the real drawing, sweep or not; where the part is, the part is laid in as before (a held
         // part over a layer that moves on its own stays whole).
         // Round 17: where the part is decides what may change at all. A real frame keeps its own picture everywhere else
-        // (MEASURED, vgate on TV anime and a game capture: the sweep's path and its dilation band laid the span stream's
-        // picture over content that changed at s itself: a splash on ones, the scene behind a static overlay, the left edge
-        // of a pan; up to 134 codes off at real slots). Inside it the part is laid in as before.
+        // (MEASURED, vgate on TV anime and a game capture: lay-ins changed content that changed at s itself away from the
+        // part: a splash on ones, the scene around a static overlay, the left edge of a pan; up to 134 codes off at real
+        // slots). Each object is placed by its own move. Inside, the part is laid in as before.
         std::vector<uint8_t> partAt(n, 0);
         const bool knowsMotion = fs->moved.size() == n && fs->motion.size() == n;
-        {
-            const int tx = int(std::lround(r.t * r.vx + r.shiftX)), ty = int(std::lround(r.t * r.vy + r.shiftY));
-            for (int y = y0; y <= y1; ++y)
-                for (int x = x0; x <= x1; ++x) {
-                    if (!cells[size_t(y) * W + x]) continue;
-                    for (int j = -dil; j <= dil; ++j) for (int q = -dil; q <= dil; ++q) {
-                        const int xa = x + q, ya = y + j, xb = xa + tx, yb = ya + ty;
-                        if (xa >= 0 && ya >= 0 && xa < int(W) && ya < int(H)) partAt[size_t(ya) * W + xa] = 1;
-                        if (xb >= 0 && yb >= 0 && xb < int(W) && yb < int(H)) partAt[size_t(yb) * W + xb] = 1;
-                    }
+        for (size_t o = 0; o < objs.size(); ++o) {
+            if (om[o].held) continue;
+            const int tx = int(std::lround(r.t * float(om[o].vx) + r.shiftX)), ty = int(std::lround(r.t * float(om[o].vy) + r.shiftY));
+            for (uint32_t c : objs[o]) {
+                const int x = int(c % W), y = int(c / W);
+                for (int j = -dil; j <= dil; ++j) for (int q = -dil; q <= dil; ++q) {
+                    const int xa = x + q, ya = y + j, xb = xa + tx, yb = ya + ty;
+                    if (xa >= 0 && ya >= 0 && xa < int(W) && ya < int(H)) partAt[size_t(ya) * W + xa] = 1;
+                    if (xb >= 0 && yb >= 0 && xb < int(W) && yb < int(H)) partAt[size_t(yb) * W + xb] = 1;
                 }
+            }
         }
         // Ownership-aware carving (critique C5): inside the sweep (the part's old and new footprints and the way between)
         // nothing else is carved; in the dilation band only changes that motion does not explain are (sparkles, flashes, a
