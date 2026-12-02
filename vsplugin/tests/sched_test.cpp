@@ -486,6 +486,10 @@ static void TestAuto()
     CHECK(ApplyOverride(o, L"sharper", L"4") && o.sharper == 4);
     CHECK(ApplyOverride(o, L"fg_method", L"PushFlow") && o.fgMethod == pm::FgMethod::PushFlow);
     CHECK(ApplyOverride(o, L"fg_quality", L"high") && o.fgQuality == pm::FgQuality::High);
+    CHECK(ApplyOverride(o, L"auto_preset", L"visuals") && o.preset == pm::AutoPreset::Visuals);
+    CHECK(ApplyOverride(o, L"auto_preset", L"Performance") && o.preset == pm::AutoPreset::Performance);
+    CHECK(ApplyOverride(o, L"auto_preset", L"nonsense") && o.preset == pm::AutoPreset::Performance);
+    CHECK(ApplyOverride(o, L"auto_preset", L"balanced") && o.preset == pm::AutoPreset::Balanced);
     CHECK(ApplyOverride(o, L"vrr", L"Off") && o.vrr == pm::VrrMode::Off);
     CHECK(ApplyOverride(o, L"target", L"1440p") && o.target == pm::UpscaleTarget::P1440);
     CHECK(ApplyOverride(o, L"enable", L"0") && !o.enable);
