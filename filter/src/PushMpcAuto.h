@@ -1011,7 +1011,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         else if (lastFit > best) brk = std::format(L"cadence at {:.2f} Hz ({}x would not show frames shorter); next: {}", d.refreshHz, lastFit, brk);
         stop = brk;
         return best;
-    };    auto chooseFg = [&](double base) {
+    };
+    bool visMedium = false;   // Prefer visuals: VFG Medium allowed once no RTX VSR level lets VFG High reach 2x (set below)
+    auto chooseFg = [&](double base) {
         Pick p;
         if (s.smoother == kOff) { p.mult = 1; p.stop = L"off"; return p; }
         std::vector<FgMethod> order = FgOrder(g, c);
@@ -1044,6 +1046,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (s.preset == AutoPreset::Visuals && m == FgMethod::Vfg && s.fgQuality == FgQuality::Auto) {
                 vfgHighOnly = true; q = t.upgrade;
                 if (s.smoother == kAuto) { stop.clear(); mult = pickFor(m, q, base, stop); }
+                // a card too weak for VFG High at 2x at any RTX VSR level: VFG Medium (the user, 2026-12-02: "Fall back to Medium")
+                if (s.smoother == kAuto && mult < 2 && visMedium) { q = t.base; stop.clear(); mult = pickFor(m, q, base, stop); }
             } else if (s.smoother == kAuto && s.preset == AutoPreset::Visuals && t.upgrade >= 0) {
                 std::wstring s2; const int m2 = pickFor(m, t.upgrade, base, s2);
                 if (m2 >= 2) { mult = m2; q = t.upgrade; stop = s2; }
@@ -1059,7 +1063,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                 std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2);
                 if (m2 > mult) { mult = m2; q = t.fallback; stop = s2; }
             }
-            if (vfgHighOnly) {}   // no lower VFG quality in Prefer visuals
+            if (vfgHighOnly) {}   // no VFG Low in Prefer visuals (Medium only on the weak-card fallback above)
             else if (s.smoother == kAuto && mult < 2 && t.fallback >= 0) { std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2); if (m2 >= 2) { mult = m2; q = t.fallback; stop = s2; } }
             // DLSS-G FG Lite: taken when it reaches a higher multiplier than standard DLSS-G (a card where standard does not fit)
             else if (s.smoother == kAuto && m == FgMethod::Dlssg && t.fallback == kDlssgLiteQ) {
@@ -1116,13 +1120,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         while (level > 1 && fg.mult < 2) { --level; fg = chooseFg(baseCost(nr)); }
     }
     // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
-    // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows); only where no level lets
-    // VFG High reach 2x does the plan at level 4 stand (then the next method, at its top quality)
+    // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows); where no level lets VFG
+    // High reach 2x (a weak card), VSR goes back to level 4 with VFG Medium (the user, 2026-12-02), and where Medium does
+    // not reach 2x either, the next method at its top quality
     const bool vfgAuto = g.has(kCapVfg) && (s.fgMethod == FgMethod::Auto || s.fgMethod == FgMethod::Vfg) && s.fgQuality == FgQuality::Auto;
     if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
-        const Pick at4 = fg;
         while (level > 1 && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) { --level; fg = chooseFg(baseCost(nr)); }
-        if (!(fg.m == FgMethod::Vfg && fg.mult >= 2)) { level = 4; fg = at4; }
+        if (!(fg.m == FgMethod::Vfg && fg.mult >= 2)) { level = 4; visMedium = true; fg = chooseFg(baseCost(nr)); }
     }
     r.multiplier = fg.mult; r.fgMethod = fg.m; r.fgQuality = fg.q; r.stoppedAt = fg.stop;
 
