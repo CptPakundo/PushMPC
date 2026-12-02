@@ -143,7 +143,7 @@ least 1.3 times its size.
 ## Settings
 
 The filter reads PushMPC's own settings (the same as the MPC-HC filter's settings page). The script's `user-data` can
-override them for mpv alone, for example `...:user-data=[smoother=4,sharper=2]`. The keys are `smoother`, `sharper`,
+override them for mpv alone, for example `...:user-data=[smoother=4,sharper=2]`. The keys are `auto_preset` (`visuals`, `balanced`, `performance`), `smoother`, `sharper`,
 `neural_rendering` (`off` or `on`; the old name `cleanup` still works, and an old `auto` means off),
 `neural_rendering_strength` (`subtle`, `balanced`, `strong`), `sdr_to_hdr`, `deband`, `subtitle_hold`, `hud_lock`, `fg_quality`,
 `fg_method`, `vrr`, `upscaler`, `target`, `vsr_style`, `chroma`

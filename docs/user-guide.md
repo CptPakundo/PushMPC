@@ -271,8 +271,9 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Setting | Choices | What Auto does |
 |---|---|---|
 | Enable PushMPC | on / off | |
+| Auto aims for | Prefer visuals, Balanced, Prefer performance | what Auto spends your graphics card on first. **Prefer visuals**: the sharpest upscaling (RTX Super Resolution at level 4), then the best frame generation quality (NVIDIA VFG at High) with as many frames as that leaves room for. **Balanced** (the default): the sharpest upscaling, then frame generation at High where that keeps at least half the frames, otherwise more frames at Medium. **Prefer performance**: as many frames as your card and display allow first, then quality and upscaling with what is left. Anything you set yourself below always wins |
 | Smoother | Auto, Off, 2x-16x | the highest multiplier your card keeps up with and your display can show. On a fixed-refresh display, an even rhythm wins a tie |
-| Sharper | Auto, Off, level 1-4 | upscales to your screen size with the time left over |
+| Sharper | Auto, Off, level 1-4 | upscales to your screen size: level 4 first with Prefer visuals and Balanced, with the time left over with Prefer performance |
 | Neural Rendering | Off, On | Off unless you turn it on (Auto never does). DLSS 5 Neural Rendering uses AI to add detail and texture: it changes the look of the picture rather than restoring the original, and it needs a lot of GPU power |
 | SDR to HDR | Auto, Off, On | when Windows HDR is on and the video is SDR, shows it as HDR |
 | HDR boost | Auto, Off, Low, Medium, High | how bright SDR highlights get. Off keeps SDR exactly as it is; Low, Medium and High lift highlights up to 2x, 3.2x or 5x, never above what your display can show. Auto: High for clean sources, Medium for web video, Low for low-quality video |
@@ -281,7 +282,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 
 | Setting | Choices | What it does |
 |---|---|---|
-| FG quality | Auto, Low, Medium, High | frame generation quality. Auto uses High only where it fits with time to spare |
+| FG quality | Auto, Low, Medium, High | frame generation quality. Auto follows *Auto aims for*: High with Prefer visuals, High or Medium with Balanced, and with Prefer performance whatever gives the most frames |
 | FG method | Auto, NVIDIA VFG, DLSS-G, PushFlow, FSR, AMD FRC | the frame generation method; methods your card can't run are marked |
 | Refresh (VRR) | Auto, Assume VRR, Assume fixed | whether your display runs G-SYNC (variable refresh) for the player. Auto reads it from the driver |
 | Upscaler | Auto, RTX VSR, FSR, NIS, Anime upscaler | Auto: RTX VSR on NVIDIA RTX, otherwise FSR. Anime upscaler: an AI upscaler made for cartoons and anime (tested in MPC-HC with 1080p video) |
