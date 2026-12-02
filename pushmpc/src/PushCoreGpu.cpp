@@ -210,7 +210,8 @@ static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_STAGE_COST, "PushCore
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
 // "tolerant" (no effect since round 17: the held test is strict everywhere), "layin" (the repair plans, lays nothing
-// in), "repeat" (no pulldown repeat is taken) and "budget" (the repair admits every span). Unset: no effect.
+// in), "repeat" (no pulldown repeat is taken), "budget" (the repair admits every span) and "partial" (round 18: no
+// partly held frame is laid in; wholly held frames and repeats are). Unset: no effect.
 bool testOff(const char* part) {
     const char* e = std::getenv("PUSHMPC_TEST_OFF");
     if (!e || !*e) return false;
@@ -1287,12 +1288,13 @@ struct PushCore {
     bool repairMode() const { return retimingOn() && spanVfgOk && repairPass.ready(); }
     bool repairOn() const { return repairMode(); }
     // The live-action gate for PARTLY held frames (a wholly held frame is always repaired): animation repeats its drawings
-    // to the noise floor, live action never does (HeldFrames.h CadenceEvidence). Animation On (heldFrames 2) skips it.
+    // to the noise floor, live action never does (HeldFrames.h CadenceEvidence). Round 18: Animation On (heldFrames 2) arms
+    // the route but no longer opens this gate (HeldFrames.h ContentGate): the content decides as in Auto.
     // Round 17 (HeldFrames.h DrawnEvidence): the held drawings must include exact PARTIAL holds (a part held between two
     // of its own drawing steps while the rest of the picture changes: layers). Wholly held frames alone are no proof of
     // drawn animation (MEASURED: a game capture with irregular dropped frames gave 289 wholly held frames and 0 exact
     // partial holds in 518; TV anime 20 of 230 frames; a 24p-in-29.97 anime pan 0 of 480: its repeats keep their own rule)
-    bool animationGate() { const bool e = evidence.Animation(); return settings.heldFrames >= 2 || pushmpc::held::DrawnEvidence(e, partialEvidence.Size(), partialEvidence.Ratio()); }
+    bool animationGate() { const bool e = evidence.Animation(); return pushmpc::held::ContentGate(settings.heldFrames, e, partialEvidence.Size(), partialEvidence.Ratio()); }
     bool repairDetailOff() const { const char* e = std::getenv("PUSHMPC_REPAIR_DETAIL"); return e && std::atoi(e) == 0; }
     bool repairEnvOff() const { const char* e = std::getenv("PUSHMPC_REGION_REPAIR"); return e && std::atoi(e) == 0; }
     // Round 17: the held test is strict everywhere. Its tolerant form (small parts may change: a mouth, a blink) let the
@@ -3321,10 +3323,11 @@ struct PushCore {
             acts.clear();
             // repair mode: a held frame is repaired, not dropped (its parts get their in-betweens at the source rate)
             // round 17: without a span stream the re-timer drops a held frame (its slot then shows the span's generated
-            // frame) only where the repair gate would let a whole-frame lay-in through: Animation On, a phase-locked repeat
-            // or a held frame inside a locked cadence. MEASURED: on a game capture with irregular dropped frames this path
-            // dropped 264 frames and changed 9 real slots (frames whose small real change the strict test calls held)
-            const bool dropOk = RepairGate(haveSettings && settings.heldFrames >= 2, true, repeat, cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
+            // frame) only where the repair gate would let a whole-frame lay-in through: the drawn evidence, a phase-locked
+            // repeat or a held frame inside a locked cadence. MEASURED: on a game capture with irregular dropped frames this
+            // path dropped 264 frames and changed 9 real slots (frames whose small real change the strict test calls held).
+            // Round 18: Animation On no longer opens it (ContentGate), as for the lay-ins
+            const bool dropOk = RepairGate(haveSettings && animationGate(), true, repeat, cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
             retimer.Push(seq, isHeld && retimingOn() && !repairMode() && holdRetimeWanted() && dropOk, disc, acts);
             for (const auto& a : acts) {
                 if (a.kind == Action::Drop) {
@@ -4212,6 +4215,7 @@ struct PushCore {
         if (planStats.trace) veyra::log::info("pushcore", std::format("repair trace: evidence at source frame {} (pts {:.3f} s): {}", p.seq, double(p.pts) / 1e7,
             plan.repeat ? "a repeat (none)" : wholly ? "wholly held" : exact ? "an exact partial hold" : "none"));
         if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; }
+        { static const bool noPartial = testOff("partial"); if (noPartial && !wholly && !plan.repeat) { ++repairWhy[2]; return PUSHCORE_OK; } }   // TEST ONLY (round 18)
         // Decisions per (part, span), made at the span's first frame and kept for the whole span (a part repaired at s and
         // not at s + 1 would step forward and back): the live-action gate (a wholly held frame always passes) and the
         // budget, 85 % of a source frame at p95 for the graph and the repair together. Over it, at most one new span per

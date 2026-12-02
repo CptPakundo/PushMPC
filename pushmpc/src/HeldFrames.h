@@ -1459,6 +1459,18 @@ inline bool DrawnEvidence(bool gateOpen, size_t partialFrames, double partialRat
 {
     return gateOpen && partialFrames >= 48 && partialRatio >= kPartialShare;
 }
+// Round 18: the content gate of everything the armed route may change in a frame (the source repair's lay-ins, the
+// re-timer's drops where no span stream runs, the hold compose's drawn treatment: line art, held objects). Animation On
+// (heldFrames 2) forces the route's ARMING only (RouteArmed); what it changes is decided by the content exactly as in Auto:
+// the drawn evidence. MEASURED (round 17, Animation On with every span admitted): with the setting as the gate, partly held
+// lay-ins changed real frames of a game capture (69 damaged slots) and of TV anime (176-197 new-drawing slots, a band along
+// the top edge) where Auto's gate, closed on the same frames, changed none. The setting is a parameter only so a test can
+// show that it opens nothing.
+inline bool ContentGate(uint32_t heldFrames, bool evidenceOpen, size_t partialFrames, double partialRatio)
+{
+    (void)heldFrames;
+    return DrawnEvidence(evidenceOpen, partialFrames, partialRatio);
+}
 // Round 17: may the source repair start a span of this frame (PushCoreGpu.cpp repairWith)? With the drawn evidence (or
 // Animation On) any part; without it only a phase-locked repeat (RepeatCadence: a copy of the frame before, by
 // measurement) and a wholly held frame inside a locked cadence (CadenceLock: a regular held / distinct pattern, a clean

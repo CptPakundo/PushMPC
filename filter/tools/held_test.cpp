@@ -1191,6 +1191,16 @@ static void TestFilmTime()
               RepairGate(true, false, false, false) == RepairGateWhy::Drawn,
               "repair gate: no evidence -> a dropped frame stays, a repeat or a held frame in a locked cadence passes, a partly held frame does not");
     }
+    // round 18: Animation On arms the route, it opens no content gate: without the drawn evidence nothing passes in any
+    // setting (Off, Auto, On); with it, every setting passes
+    {
+        bool ok = true;
+        for (uint32_t hf = 0; hf <= 2; ++hf) {
+            ok = ok && !ContentGate(hf, false, 0, 0.0) && !ContentGate(hf, true, 240, 0.0) && !ContentGate(hf, false, 240, 0.5) && ContentGate(hf, true, 240, 0.05);
+            ok = ok && RepairGate(ContentGate(hf, false, 0, 0.0), false, false, false) == RepairGateWhy::Closed;
+        }
+        Check(ok, "content gate: Animation On opens nothing the drawn evidence does not (lay-ins, drops, the hold compose)");
+    }
     // 3,3,3 (native 30p on threes): never
     {
         FilmTimeDetector d; bool ever = false;
