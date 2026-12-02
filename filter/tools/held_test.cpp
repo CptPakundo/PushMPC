@@ -1482,6 +1482,29 @@ static DiffStats MakeDiff(double mean, uint32_t over8)
     d.sumQ = uint64_t(mean * 16.0 * d.cells); d.sumMean = uint64_t(100.0 * 16.0 * d.cells);
     return d;
 }
+// ---- round 19: the tests read the source (HeldFrames.h SourceRing) ----
+// While the deband applies, frame s's held test reads the sources of s and s - 1, the flash test those of s and s - 2.
+// A frame that was not debanded (the deband just switched on or off) is read from its own slot, never from another
+// frame's copy that happens to sit at the same ring index.
+static void TestSourceRing()
+{
+    SourceRing r;
+    bool ok = true;
+    for (uint64_t s = 10; s < 20; ++s) {
+        const int i = r.Put(s);
+        if (s < 12) { ok = ok && r.Find(s) == i; continue; }   // the first two frames: nothing two before yet
+        ok = ok && i >= 0 && r.Find(s) == i && r.Find(s - 1) >= 0 && r.Find(s - 2) >= 0 && r.Find(s - 1) != i && r.Find(s - 2) != i && r.Find(s - 2) != r.Find(s - 1);
+        ok = ok && r.Find(s - 3) < 0 && r.Find(s + 1) < 0;   // gone (its index is s's now), not yet there
+    }
+    Check(ok, "source ring: frame s, s - 1 (held test) and s - 2 (flash test) are found, each at its own copy; s - 3 and s + 1 are not");
+    // the deband switched off at 20 and on again at 23: 20-22 are their own slots (22's ring index still holds 19's copy);
+    // 23's held test reads its copy against slot 22
+    for (uint64_t s = 23; s < 24; ++s) r.Put(s);
+    Check(r.Find(20) < 0 && r.Find(21) < 0 && r.Find(22) < 0 && r.Find(23) >= 0 && r.Find(19) >= 0,
+          "source ring: frames that were not debanded are not found (their slot is their source), not even at a reused index");
+    r.Reset();
+    Check(r.Find(23) < 0, "source ring: a reset (warm-up, seek, new stream) forgets every copy");
+}
 static void TestRepeatCadence()
 {
     std::mt19937 rng(16);
@@ -2238,6 +2261,7 @@ int main()
     TestRules();
     TestRouteGate();
     TestRepeatCadence();
+    TestSourceRing();
     TestHoldShed();
     TestQuickGraph();
     TestPlanReady();

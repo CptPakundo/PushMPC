@@ -782,6 +782,31 @@ struct PushCore {
     std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none
     std::map<uint64_t, uint32_t> gapOf;     // graph source frame id -> source frames its pair spans (re-timed > 1)
 
+    // ---- round 19 (HeldFrames.h SourceRing): the source of the last frames while the deband applies (the tests read it) ----
+    pushmpc::held::SourceRing srcRing;
+    ComPtr<ID3D11Texture2D> srcTex[pushmpc::held::SourceRing::kSize];
+    UINT srcW = 0, srcH = 0; DXGI_FORMAT srcFmt = DXGI_FORMAT_UNKNOWN;
+    // keeps `src` (the decoder's slice, before the deband) as frame seq's test input
+    void keepSource(ID3D11Texture2D* src, UINT sub, uint64_t seq) {
+        if (srcW != inW || srcH != inH || srcFmt != inFormat || !srcTex[0]) {
+            for (auto& t : srcTex) t.Reset();
+            srcRing.Reset();
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width = inW; d.Height = inH; d.MipLevels = 1; d.ArraySize = 1;
+            d.Format = inFormat == DXGI_FORMAT_P016 ? DXGI_FORMAT_P010 : inFormat;
+            d.SampleDesc = {1, 0}; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            for (auto& t : srcTex) if (FAILED(d11->CreateTexture2D(&d, nullptr, &t))) { for (auto& u : srcTex) u.Reset(); return; }
+            srcW = inW; srcH = inH; srcFmt = inFormat;
+            veyra::log::info("pushcore", std::format("held-frame test: it reads the source while the deband applies ({} source copies {}x{})", pushmpc::held::SourceRing::kSize, inW, inH));
+        }
+        const int i = srcRing.Put(seq);
+        imm->CopySubresourceRegion(srcTex[i].Get(), 0, 0, 0, 0, src, sub, nullptr);
+    }
+    // the picture the tests read for frame seq (ingress slot `slot`): its source copy when it was debanded, else the slot
+    ID3D11Texture2D* testTex(uint64_t seq, int slot) {
+        const int i = srcRing.Find(seq);
+        return i >= 0 && srcTex[i] ? srcTex[i].Get() : inSlots[slot].tex.Get();
+    }
     // ---- ingress ring ----
     static constexpr uint32_t kIngressSlots = 17;   // held-frame re-timing keeps up to kMaxQueued frames ahead of the graph and d0 behind it (12 + 3 + 2; 14 before the cascade)
     struct InSlot { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D12Resource> res; uint64_t freeValue = 0; ComPtr<ID3D11Texture2D> br; /* on the bridge (Intel VSR) */ };
@@ -977,7 +1002,7 @@ struct PushCore {
     // the frame whose repair is under way (round 7, repJob) counts: it is queued until it went to the graph
     size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repJob.active ? 1u : 0u); }
     bool slotQueued(uint32_t slot) const { return pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, repJob.active, repJob.p.slot); }
-    void clearHeldQueues() { pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repJob = {}; repSeq.Reset(); layIn = {}; clearRegions(); }
+    void clearHeldQueues() { srcRing.Reset(); pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repJob = {}; repSeq.Reset(); layIn = {}; clearRegions(); }
 
     // ---- per-region re-timing: source repair (HeldFrames.h PlanRepairs, PushCoreRegion.h) ----
     // Before a source frame goes to the graph, each part of it that is held between two of its drawings (d0 < s < d1, both
@@ -1120,7 +1145,10 @@ struct PushCore {
     // source frame, measured offline). It owns gridOf, regionOf, whollyHeld, noiseFloor and cadenceHist; the submit thread
     // queues jobs and takes finished plans. A seek bumps planEpoch: the thread then starts over.
     // repeat (round 16): a phase-locked repeat (HeldFrames.h RepeatCadence): wholly held for the plan, no evidence of drawings
-    struct PlanJob { uint64_t seq = 0, epoch = 0; bool plan = false, wholly = false, repeat = false; int64_t pts = INT64_MIN; pushmpc::held::CellGrid grid; };
+    // drawn (round 19): the submit thread's drawn-animation evidence (holdAnimNow) when it queued the frame: the planner reads
+    // it from the job, not from the live flag (which the submit thread has moved on by then, by a number of frames that
+    // depends on timing)
+    struct PlanJob { uint64_t seq = 0, epoch = 0; bool plan = false, wholly = false, repeat = false, drawn = false; int64_t pts = INT64_MIN; pushmpc::held::CellGrid grid; };
     struct PlanResult { std::vector<pushmpc::held::RepairGroup> groups; bool wholly = false, repeat = false; float cellPx = 1.f; pushmpc::held::HoldPlan hold[2]; };
     std::thread planner;
     std::mutex planMx;
@@ -1294,7 +1322,8 @@ struct PushCore {
     // Round 17 (HeldFrames.h DrawnEvidence): the held drawings must include exact PARTIAL holds (a part held between two
     // of its own drawing steps while the rest of the picture changes: layers). Wholly held frames alone are no proof of
     // drawn animation (MEASURED: a game capture with irregular dropped frames gave 289 wholly held frames and 0 exact
-    // partial holds in 518; TV anime 20 of 230 frames; a 24p-in-29.97 anime pan 0 of 480: its repeats keep their own rule)
+    // partial holds in 518; TV anime 20 of 230 frames; a 24p-in-29.97 anime pan 0 of 480: its repeats keep their own rule;
+    // round 19, a part's cells counted as they are: the game 3 of 515, that anime 52 of 314)
     bool animationGate() { const bool e = evidence.Animation(); return pushmpc::held::ContentGate(settings.heldFrames, e, partialEvidence.Size(), partialEvidence.Ratio()); }
     bool repairDetailOff() const { const char* e = std::getenv("PUSHMPC_REPAIR_DETAIL"); return e && std::atoi(e) == 0; }
     bool repairEnvOff() const { const char* e = std::getenv("PUSHMPC_REGION_REPAIR"); return e && std::atoi(e) == 0; }
@@ -2779,9 +2808,14 @@ struct PushCore {
         // Deband (PushMPC): the source slice goes through the pass into a scratch texture, which then takes the place
         // of the source in the ingress copy. Same immediate context, so the order is kept with no wait.
         ID3D11Texture2D* copySrc = src;
-        UINT copySub = D3D11CalcSubresource(0, slice, sd.MipLevels);
+        const UINT srcSub = D3D11CalcSubresource(0, slice, sd.MipLevels);
+        UINT copySub = srcSub;
         const bool debandNow = debandWanted() && deband.ready();
-        if (debandNow && deband.run(imm.Get(), src, copySub, sd.Width, sd.Height, settings.debandStrength)) { copySrc = deband.out(); copySub = 0; }
+        bool debanded = false;
+        if (debandNow && deband.run(imm.Get(), src, copySub, sd.Width, sd.Height, settings.debandStrength)) { copySrc = deband.out(); copySub = 0; debanded = true; }
+        // round 19 (HeldFrames.h SourceRing): the tests read the source, not the deband's output (with the driver's quick VSR
+        // in the slot, a test-only A/B path, the slot's own picture as before)
+        if (debanded && !qvsr.active() && heldEligible) keepSource(src, srcSub, ingestSeq);
         {
             const int state = debandNow && copySrc != src ? 1 + int(std::min<uint32_t>(settings.debandStrength, 2)) : 0;
             if (state != debandLogged) {
@@ -2822,10 +2856,10 @@ struct PushCore {
             if (timing) { p.haveTiming = true; std::memcpy(&p.timing, timing, std::min<size_t>(sizeof(p.timing), timing->structSize)); }
             const int tt = !discIn && prevIngestSlot >= 0 ? routeTimer.begin(imm.Get()) : -1;   // the test's GPU time (both compares)
             if (prevIngestSlot >= 0 && !discIn)
-                p.compared = held.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot].tex.Get(), stream.width, stream.height, seq);
+                p.compared = held.run(imm.Get(), testTex(seq, int(slotIndex)), testTex(seq - 1, prevIngestSlot), stream.width, stream.height, seq);
             if (held2Ok && transientsWanted() && prevIngestSlot2 >= 0 && !discIn) {
                 routeTimer.mid(imm.Get(), tt);   // the stage block: the held-frame test ends here, the flash test follows
-                p.compared2 = held2.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot2].tex.Get(), stream.width, stream.height, seq);
+                p.compared2 = held2.run(imm.Get(), testTex(seq, int(slotIndex)), testTex(seq - 2, prevIngestSlot2), stream.width, stream.height, seq);
             }
             if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
             if ((p.compared || p.compared2) && SUCCEEDED(imm4->Signal(fence11.Get(), value11 + 1))) p.test11 = ++value11;   // round 7: testRead waits on the CPU for this
@@ -2855,7 +2889,7 @@ struct PushCore {
             bool compared = false;
             if (prevIngestSlot >= 0 && !(submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY)) {
                 const int tt = routeTimer.begin(imm.Get());
-                compared = held.run(imm.Get(), slot.tex.Get(), inSlots[prevIngestSlot].tex.Get(), stream.width, stream.height, seq);
+                compared = held.run(imm.Get(), testTex(seq, int(slotIndex)), testTex(seq - 1, prevIngestSlot), stream.width, stream.height, seq);
                 if (tt >= 0) { routeTimerKind[tt] = 2; routeTimer.end(imm.Get(), tt); }
             }
             uint64_t test11 = 0;
@@ -3473,7 +3507,7 @@ struct PushCore {
     }
     // planner thread: block match + objects of the pair (seq - 1, seq); transient marks of seq - 2; the hold plans of
     // the pair ending at seq - 2 (its marks need two frames after it)
-    void holdClassify(uint64_t seq) {
+    void holdClassify(uint64_t seq, bool drawn) {
         using namespace pushmpc::held;
         const CellGrid& cur = gridOf[seq];
         meanOf[seq] = GridMean(cur);
@@ -3500,7 +3534,7 @@ struct PushCore {
         if (rit != regionOf.end() && rit->second.valid) {
             const RegionFrame& r = rit->second;
             const float cad = r.changedShare() > 0.002 ? cadenceHist.Median(seq, r.changed.size(), [&](size_t i) { return r.changed[i] != 0; }, 7) : 0.f;
-            showClass.Push(cad, holdAnimNow.load());
+            showClass.Push(cad, drawn);
             animClassNow = uint32_t(showClass.Provisional()) | (showClass.Class() != ShowClass::Unknown ? 16u : 0u);   // 16: final
         }
         if (seq >= 3) {
@@ -3528,7 +3562,7 @@ struct PushCore {
             // round 16: the drawn-animation evidence (holdAnimNow: the live-action gate or the share of held drawings), not
             // "the route is armed": a pulldown repeat arms the route on pulled-down live action too, and there no object
             // may be held as drawn (the flash / impact hold does not depend on it: kHoldLiveTransients)
-            const bool drawnNow = holdAnimNow.load(std::memory_order_relaxed);
+            const bool drawnNow = drawn;
             if (r0 && gs)
                 for (int side = 0; side < (holdSplit ? 2 : 1); ++side)
                     plans[size_t(side)] = PlanHolds(holdMode[side], holdFlg[side], drawnNow, *r0, oit == objOf.end() ? noObjs : oit->second, mk(s - 2), mk(s - 1), tm, gs->w, gs->h,
@@ -3976,7 +4010,7 @@ struct PushCore {
         if (!planner.joinable()) return;
         {
             std::lock_guard<std::mutex> lk(planMx);
-            PlanJob j; j.seq = seq; j.epoch = planEpoch; j.wholly = wholly; j.repeat = repeat; j.pts = pts; j.grid = std::move(grid);
+            PlanJob j; j.seq = seq; j.epoch = planEpoch; j.wholly = wholly; j.repeat = repeat; j.drawn = holdAnimNow.load(std::memory_order_relaxed); j.pts = pts; j.grid = std::move(grid);
             planJobs.push_back(std::move(j));
             if (!anyQueued) firstQueued = seq;
             lastQueued = seq; anyQueued = true;
@@ -4036,7 +4070,7 @@ struct PushCore {
             const auto jobT = Clock::now();
             if (j.epoch != epoch) { epoch = j.epoch; gridOf.clear(); regionOf.clear(); whollyHeld.clear(); repeatSeq.clear(); cadenceHist.Reset(); meanOf.clear(); objOf.clear(); marksOf.clear(); holdOf.clear(); camFixOf.clear(); filmSwitchOf.clear(); ptsOf.clear(); filmTime.Reset(); slidX.clear(); slidY.clear(); }
             if (!j.plan) {
-                ptsOf[j.seq] = j.pts; while (ptsOf.size() > 8) ptsOf.erase(ptsOf.begin()); classifyRegion(j.seq, std::move(j.grid), j.wholly, j.repeat);
+                ptsOf[j.seq] = j.pts; while (ptsOf.size() > 8) ptsOf.erase(ptsOf.begin()); classifyRegion(j.seq, std::move(j.grid), j.wholly, j.repeat, j.drawn);
                 const double ms = msSince(jobT); ++plClassN; plClassMs += ms; plClassMax = std::max(plClassMax, ms);
                 continue;
             }
@@ -4071,7 +4105,7 @@ struct PushCore {
         }
     }
     // planner thread
-    void classifyRegion(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, bool repeat = false) {
+    void classifyRegion(uint64_t seq, pushmpc::held::CellGrid grid, bool wholly, bool repeat = false, bool drawn = false) {
         if (!grid.ok()) return;
         auto prev = gridOf.find(seq - 1);
         whollyHeld[seq] = wholly;
@@ -4091,7 +4125,7 @@ struct PushCore {
             cadenceHist.Push(seq, regionOf[seq]);
         }
         gridOf[seq] = std::move(grid);
-        if (holdOn) holdClassify(seq);
+        if (holdOn) holdClassify(seq, drawn);
         while (gridOf.size() > 16) gridOf.erase(gridOf.begin());     // d0 - 1 (the step signature) .. s + kCascadeLookahead
         while (regionOf.size() > 16) regionOf.erase(regionOf.begin());
     }

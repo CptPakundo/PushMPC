@@ -132,6 +132,26 @@ private:
     uint64_t m_repeats = 0;
 };
 
+// Round 19: the held-frame and flash tests judge the SOURCE picture, never our own processing of it. The deband pass
+// (PushCoreDeband.h) runs before the ingress copy, so with it on the ingress slots hold the debanded picture: random
+// offsets and grain seeded per 16 x 16 block from the number of passes since the deband started (a reload or Auto's
+// content re-decide starts it at a different source frame from run to run). MEASURED (a 24p-in-29.97 TV anime pan, Auto, deband high):
+// the test's numbers moved with it (a pulldown repeat 0.51 codes with deband, 0.41 without), the mover test on the
+// repeats gave 5 demotions with deband against 10 without, and in 1 of 9 runs the planner demoted the 12.012 s repeat
+// (a mover of its own at the default threshold) that the other 8 laid in: one interval of the pan stopped. So while the
+// deband applies, each frame's source is kept in a ring of the last kSize frames (the frame, the one before for the held
+// test, the one two before for the flash test) and the tests read it; a frame that was not debanded is its own slot.
+class SourceRing {
+public:
+    static constexpr int kSize = 3;
+    int Put(uint64_t seq) { const int i = int(seq % kSize); m_seq[i] = seq; m_have[i] = true; return i; }
+    int Find(uint64_t seq) const { const int i = int(seq % kSize); return m_have[i] && m_seq[i] == seq ? i : -1; }
+    void Reset() { for (auto& h : m_have) h = false; }
+private:
+    uint64_t m_seq[kSize] = {};
+    bool m_have[kSize] = {};
+};
+
 // M: the largest divisor of g x k that is at most cap (>= 1).
 inline uint32_t SpanMultiplier(uint32_t g, uint32_t k, uint32_t cap)
 {
@@ -1339,7 +1359,9 @@ inline bool IsExactRepeat(const RepairGroup& g)
 // (CadenceEvidence over wholly held frames and exact partial holds) opens only while exact partial holds make at least
 // kPartialShare of the frames of their own window (at least 48 frames seen): a game capture or a camera recording with
 // dropped frames holds whole frames only (MEASURED: 0 exact partial holds in 518 frames of a game capture, 289 of them
-// wholly held), drawn animation holds its layers (TV anime: 20 in 230, 8.7 %). CHOSEN: 2 % (a quarter of that anime's
+// wholly held), drawn animation holds its layers (TV anime: 20 in 230, 8.7 %). Round 19, with a part's cells counted as
+// they are (the per-object rules gone): the game 3 in 515 (0.6 %), that anime 52 in 314 (17 %), the gate open and closed
+// on the same windows of every clip checked (TV anime, the game, SD and 2160p library segments). CHOSEN: 2 % (a quarter of that anime's
 // share; the game's 0 % is the case it must reject).
 inline constexpr double kPartialShare = 0.02;
 inline bool DrawnEvidence(bool gateOpen, size_t partialFrames, double partialRatio)
