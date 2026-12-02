@@ -264,14 +264,20 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
         };
         plan();
         // RTX VSR comes down from level 4 only where frame generation would not reach 2x (Balanced), or VFG High would
-        // not (Prefer visuals: it goes for VFG at High); where no level helps, level 4 stands, and Prefer visuals takes
-        // VFG Medium there where it reaches 2x (a weak card; the user, 2026-12-02)
+        // not (Prefer visuals: it goes for VFG at High); where no level helps, Prefer visuals takes VFG Medium from level 4
+        // down, one level at a time, until Medium reaches 2x (a weak card; the user, 2026-12-02: "Yes, step down"); where
+        // nothing reaches 2x, level 4 stands
         if (vsrFirst && k < 2) {
             const int k4 = k, q4 = q; const std::string stop4 = stop;
             while (level > 1 && k < 2) { --level; plan(); }
             if (k < 2) {
                 level = 4; k = k4; q = q4; stop = stop4;
-                if (autoQ && s.preset == 0) { std::string s2; const int km = pick(1, s2); if (km >= 2) { k = km; q = 1; stop = s2; } }
+                if (autoQ && s.preset == 0) {
+                    std::string s2; int km = 1;
+                    for (int l = 4; l >= 1 && km < 2; --l) { level = l; km = pick(1, s2); }
+                    if (km >= 2) { k = km; q = 1; snprintf(b, sizeof(b), "VFG High cannot reach 2x; VFG Medium at VSR level %d; ", level); stop = b + s2; }
+                    else { level = 4; stop = "VFG High and Medium cannot reach 2x at any VSR level; " + stop4; }
+                }
             }
         }
         // High at the same multiplier with 3 ms to spare (Auto quality only)

@@ -1121,12 +1121,20 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     }
     // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
     // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows); where no level lets VFG
-    // High reach 2x (a weak card), VSR goes back to level 4 with VFG Medium (the user, 2026-12-02), and where Medium does
-    // not reach 2x either, the next method at its top quality
+    // High reach 2x (a weak card), VFG Medium from level 4 down, one level at a time, until Medium reaches 2x (the user,
+    // 2026-12-02: "Fall back to Medium", "Yes, step down"); where Medium reaches 2x at no level either, level 4 and the
+    // next method at its top quality
     const bool vfgAuto = g.has(kCapVfg) && (s.fgMethod == FgMethod::Auto || s.fgMethod == FgMethod::Vfg) && s.fgQuality == FgQuality::Auto;
     if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
-        while (level > 1 && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) { --level; fg = chooseFg(baseCost(nr)); }
-        if (!(fg.m == FgMethod::Vfg && fg.mult >= 2)) { level = 4; visMedium = true; fg = chooseFg(baseCost(nr)); }
+        auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
+        while (level > 1 && !vfg2()) { --level; fg = chooseFg(baseCost(nr)); }
+        if (!vfg2()) {
+            level = 4; visMedium = true; fg = chooseFg(baseCost(nr));
+            const Pick fg4 = fg;
+            while (level > 1 && !vfg2()) { --level; fg = chooseFg(baseCost(nr)); }
+            if (vfg2()) fg.stop = std::format(L"VFG High cannot reach 2x; VFG Medium at RTX VSR level {}; {}", level, fg.stop);
+            else { level = 4; fg = fg4; fg.stop = L"VFG High and Medium cannot reach 2x at any RTX VSR level; " + fg.stop; }
+        }
     }
     r.multiplier = fg.mult; r.fgMethod = fg.m; r.fgQuality = fg.q; r.stoppedAt = fg.stop;
 
