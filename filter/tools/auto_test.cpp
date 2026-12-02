@@ -599,6 +599,17 @@ int main()
                     }
                 }
                 check(ok, L"Auto presets: visuals = VSR level 4, VFG only at High; balanced = VSR level 4 first; performance never fewer frames", got);
+                {   // P15: the VSR fill counts the cut guard's cost in every preset, so no plan overruns its budget
+                    bool fitOk = true; std::wstring fitGot;
+                    for (const double fps : { 23.976, 29.97, 59.94 }) for (const Display& dd : { d4k, dV }) {
+                        const Source s1080{ 1920, 1080, fps, false, 0.5, false };
+                        for (const Settings* st : { &vis, &bal, &perf }) {
+                            const Choice c = Decide(*st, s1080, dd, {}, {});
+                            if (c.predictedMs > c.budgetMs) { fitOk = false; fitGot += std::format(L"[{:.2f} {} preset {}: {:.2f} of {:.2f} ms] ", fps, dd.name, (int)st->preset, c.predictedMs, c.budgetMs); }
+                        }
+                    }
+                    check(fitOk, L"Auto presets: no plan's predicted time exceeds its budget (24/30/60p, all presets, 240 Hz fixed and VRR)", fitGot);
+                }
                 // Balanced rule A: High where it keeps at least half the multiplier Medium reaches (both next to RTX VSR
                 // level 4), else Medium at its full multiplier; checked against the same plan with the quality pinned
                 bool aOk = true; std::wstring aGot;

@@ -1165,9 +1165,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     const wchar_t* mname = method == Upscaler::Rtx ? L"RTX VSR" : method == Upscaler::Fsr ? L"FSR" : method == Upscaler::IntelVsr ? L"Intel VSR" : method == Upscaler::Xess ? L"XeSS SR" : method == Upscaler::Anime && r.animeModel >= 0 ? AnimeSrModel(r.animeModel).label : L"NIS";
     if (s.sharper == kAuto) {
         if (!atOutput) {
-            // with frame generation the cut guard's test runs too (added to the plan below): Prefer visuals' fill counts it,
+            // with frame generation the cut guard's test runs too (added to the plan below): every preset's fill counts it,
             // so a raised level never takes its plan over the budget
-            const double guardMs = r.multiplier >= 2 && s.preset == AutoPreset::Visuals ? c.guardScore * c.card : 0.0;
+            const double guardMs = r.multiplier >= 2 ? c.guardScore * c.card : 0.0;
             if (rtxSr) while (level < 4 && fixedCost + guardMs + vsr(level + 1) <= r.budgetMs) ++level;
             r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);
         } else if (scale > 1.05) {
