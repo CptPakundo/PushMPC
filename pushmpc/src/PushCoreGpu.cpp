@@ -206,6 +206,18 @@ static_assert(offsetof(PushCoreStats, debandMs) == PUSHCORE_STATS_SIZE_M2C, "Pus
 static_assert(offsetof(PushCoreStats, fullCostRecentP95Ms) == PUSHCORE_STATS_SIZE_HUD_LOCK, "PushCoreStats route block offset");
 static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats stage block offset");
 static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_STAGE_COST, "PushCoreStats stage block layout");
+// TEST ONLY (round 17: which part of the held-frame route changes a frame; no host sets it and it is no user setting):
+// PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
+// hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
+// "tolerant" (the held test stays strict where the span stream does not run), "layin" (the repair plans, lays nothing
+// in), "repeat" (no pulldown repeat is taken) and "budget" (the repair admits every span). Unset: no effect.
+bool testOff(const char* part) {
+    const char* e = std::getenv("PUSHMPC_TEST_OFF");
+    if (!e || !*e) return false;
+    const std::string list = std::string(",") + e + ",";
+    return list.find(std::string(",") + part + ",") != std::string::npos;
+}
+
 bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     if (!in || in->structSize < PUSHCORE_SETTINGS_SIZE_BASE) return false;
     PushCoreSettings s{};
@@ -213,6 +225,10 @@ bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     s.fgBackend = PUSHCORE_FG_VFG; s.fgTier = 1; s.srMethod = PUSHCORE_SR_METHOD_RTX; s.cutGuard = 1; s.fgLite = 0; s.heldFrames = 0;
     std::memcpy(&s, in, std::min<size_t>(in->structSize, sizeof(PushCoreSettings)));
     s.structSize = sizeof(PushCoreSettings);
+    if (testOff("lineart")) s.holdFlags &= ~PUSHCORE_HOLD_LINE_ART;
+    if (testOff("signs")) s.holdFlags &= ~(PUSHCORE_HOLD_SIGNS | PUSHCORE_HOLD_SIGNS_STRICT);
+    if (testOff("hold")) s.holdFlags = 0;
+    if (testOff("hud")) s.hudLock = 0;
     out = s;
     return true;
 }
@@ -815,7 +831,8 @@ struct PushCore {
     // noise) is held for the re-timing and the route gate, but no evidence of drawn animation (heldRatio, evidence)
     pushmpc::held::RepeatCadence repeatCad;
     bool repeatOf(bool compared, const pushmpc::held::DiffStats& d) {
-        const bool r = repeatCad.Push(compared, d, compared && pushmpc::held::IsHeld(d));
+        static const bool noRepeat = testOff("repeat");   // TEST ONLY (round 17): no repeat is taken
+        const bool r = repeatCad.Push(compared, d, compared && pushmpc::held::IsHeld(d)) && !noRepeat;
         if (r && repeatCad.Repeats() == 1) veyra::log::info("pushcore", std::format("held-frame test: a phase-locked repeat found (mean change {:.2f} codes, under half of the frames before it): repeated frames are re-timed as held from here", d.meanCodes()));
         return r;
     }
@@ -1262,6 +1279,8 @@ struct PushCore {
     bool animationGate() { return settings.heldFrames >= 2 || evidence.Animation(); }
     bool repairDetailOff() const { const char* e = std::getenv("PUSHMPC_REPAIR_DETAIL"); return e && std::atoi(e) == 0; }
     bool repairEnvOff() const { const char* e = std::getenv("PUSHMPC_REGION_REPAIR"); return e && std::atoi(e) == 0; }
+    // the held test's tolerant form (small parts may change) where no span stream runs; PUSHMPC_TEST_OFF=tolerant (test only)
+    bool heldTolerant() const { static const bool off = testOff("tolerant"); return !spanVfgOk && !off; }
     // this graph will run the source repair (decided before the build: the graph is then built at k)
     bool repairPlanned() const {
         if (!haveSettings || settings.heldFrames == 0 || !heldEligible || repairEnvOff()) return false;
@@ -1613,7 +1632,9 @@ struct PushCore {
         veyra::log::info("pushcore", std::format("PushMPC settings: SR {} (videoSrQuality {}, target {}), FG {} {} (quality/tier {}), NR {} (runtime {}, tone {:.2f} structure {:.2f}), RTX Video HDR {}, cut guard {}, Subtitle Hold {}, HUD Lock {}",
             s.sr, s.videoSrQuality, int(s.srTarget), fgName(tryFg), s.multiplier, s.vfgQuality, s.nr, nrRuntimeName(s.nrRuntime), s.model.tone, s.model.structure,
             s.videoHdr.enabled ? std::format("on, peak {} cd/m2", s.videoHdr.peakNits) : std::string("off"), settings.cutGuard ? "on" : "VFG only", settings.subtitleHold == 2 ? "Auto (while burned-in text is found)" : settings.subtitleHold ? "on" : "off",
-            settings.hudLock == 2 ? "Auto (while a static overlay over a moving picture is found)" : settings.hudLock ? "on" : "off"));
+            settings.hudLock == 2 ? "Auto (while a static overlay over a moving picture is found)" : settings.hudLock ? "on" : "off")
+            // round 17: the held-frame route's setting on every graph (a log that ends early still says it)
+            + (settings.heldFrames >= 2 ? ", held frames: Animation On" : settings.heldFrames == 1 ? ", held frames: (Animation Auto)" : ", held frames: Animation Off"));
         return true;
     }
 
@@ -2920,7 +2941,7 @@ struct PushCore {
                 pushmpc::held::DiffStats s;
                 const bool wait = routeArmed() || detPending.size() > pushmpc::HeldDetector::kResults / 2;
                 if (!testRead(held, d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
-                const bool isHeld = pushmpc::held::IsHeld(s, !spanVfgOk);
+                const bool isHeld = pushmpc::held::IsHeld(s, heldTolerant());
                 const bool repeat = repeatOf(s.valid, s);
                 heldRatio.Push(isHeld);
                 if (isHeld || repeat) ++st.heldFrames;
@@ -3230,7 +3251,7 @@ struct PushCore {
                 if (!ReadTransientPair(p.tread, p.compared, p.compared2, wait, r1, r2, d, d2, have2)) break;
                 repeat = repeatOf(p.compared && d.valid, d);
                 if (p.compared) {
-                    isHeld = IsHeld(d, !spanVfgOk);
+                    isHeld = IsHeld(d, heldTolerant());
                     heldRatio.Push(isHeld);
                     isHeld = isHeld || repeat;
                     if (isHeld) ++st.heldFrames;
@@ -3253,7 +3274,7 @@ struct PushCore {
                 }
                 // where the source repair runs, a partly changed frame stays with the graph (its held parts are repaired);
                 // where it does not, small changes (a mouth, a blink) count as held, so the body's drawing waits as a whole
-                isHeld = IsHeld(d, !spanVfgOk);
+                isHeld = IsHeld(d, heldTolerant());
                 repeat = repeatOf(d.valid, d);
                 if (wantGrid) queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat);
                 heldRatio.Push(isHeld);   // a repeat is no drawing hold (round 16: no anime-only processing from it)
@@ -3279,7 +3300,10 @@ struct PushCore {
             retimer.Push(seq, isHeld && retimingOn() && !repairMode() && holdRetimeWanted(), disc, acts);
             for (const auto& a : acts) {
                 if (a.kind == Action::Drop) {
-                    if (auto wd = waiting.find(a.frame); wd != waiting.end()) routeProof(a.frame, wd->second.pts, "a wholly held frame, its span re-timed whole");
+                    if (auto wd = waiting.find(a.frame); wd != waiting.end()) {
+                        routeProof(a.frame, wd->second.pts, "a wholly held frame, its span re-timed whole");
+                        if (planStats.trace) veyra::log::info("pushcore", std::format("repair trace: re-timer drop of source frame {} (pts {:.3f} s)", a.frame, double(wd->second.pts) / 1e7));
+                    }
                     waiting.erase(a.frame); ++st.heldDropped;
                 }
                 else readyGraph.push_back({a.frame, a.multiplier, a.gap});
@@ -3984,6 +4008,7 @@ struct PushCore {
                 auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = regionOf.find(q); return it == regionOf.end() ? nullptr : &it->second; };
                 auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = gridOf.find(q); return it == gridOf.end() ? nullptr : &it->second; };
                 if (spanVfgOk) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats);
+                { static const bool noLayIn = testOff("layin"); if (noLayIn) r.groups.clear(); }   // TEST ONLY (round 17): planned, nothing laid in
                 if (auto h = holdOf.find(j.seq); h != holdOf.end()) { r.hold[0] = std::move(h->second[0]); r.hold[1] = std::move(h->second[1]); holdOf.erase(h); }
                 const auto wh = whollyHeld.find(j.seq);
                 r.wholly = wh != whollyHeld.end() && wh->second;
@@ -4147,6 +4172,8 @@ struct PushCore {
         for (const auto& g : groups) exact |= IsExactRepeat(g);
         // round 16: a phase-locked repeat (a pulldown) is repaired as a wholly held frame, but it says nothing about drawings
         evidence.Push(!plan.repeat && (wholly || exact));
+        if (planStats.trace) veyra::log::info("pushcore", std::format("repair trace: evidence at source frame {} (pts {:.3f} s): {}", p.seq, double(p.pts) / 1e7,
+            plan.repeat ? "a repeat (none)" : wholly ? "wholly held" : exact ? "an exact partial hold" : "none"));
         if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; }
         // Decisions per (part, span), made at the span's first frame and kept for the whole span (a part repaired at s and
         // not at s + 1 would step forward and back): the live-action gate (a wholly held frame always passes) and the
@@ -4155,8 +4182,9 @@ struct PushCore {
         {
             for (auto it = spanDecision.begin(); it != spanDecision.end();) { if (std::get<1>(it->first) <= p.seq) it = spanDecision.erase(it); else ++it; }
             const double budget = 0.85 * sourceIntervalMs(), graphP95 = costFull.pct(0.95), repP95 = costRepair.pct(0.95);
-            const bool graphOver = graphP95 > 0 && graphP95 >= budget;
-            const bool over = graphOver || (graphP95 > 0 && repP95 > 0 && graphP95 + repP95 > budget);
+            static const bool noBudget = testOff("budget");   // TEST ONLY (round 17): every span admitted (deterministic arms)
+            const bool graphOver = !noBudget && graphP95 > 0 && graphP95 >= budget;
+            const bool over = !noBudget && (graphOver || (graphP95 > 0 && repP95 > 0 && graphP95 + repP95 > budget));
             std::sort(groups.begin(), groups.end(), [](const RepairGroup& x, const RepairGroup& y) { return x.cells > y.cells; });
             const bool gate = wholly || animationGate();
             // over the budget, a span that would be dropped goes to the lazy VFG Low stream when it runs and fits
@@ -5136,6 +5164,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
             core->haveSettings = true;
         }
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
+        if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
         {
             // AMD NR on RX 9000 (lmxxf) runs PushFPS's HIP self-test in a child process first (issue 88); PushFPS uses its
             // own exe for it, pushcore the small pushcore_hip_preflight.exe beside this DLL
