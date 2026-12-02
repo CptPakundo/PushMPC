@@ -598,6 +598,39 @@ static void TestRegionRules()
             if (!redraw) Check(whole == 4, "a camera panning on twos: each wholly held frame laid in whole at t 0.5 (" + std::to_string(whole) + " of 4)");
             else Check(whole == 0 && held >= 2, "a camera panning on twos with the drawing redrawn at each step: never laid in (" + std::to_string(held) + " of 4 held as drawn, the rest not planned)");
         }
+        // round 19: LayInAllowed is live. The same pan on twos, and at each held frame a 3 x 3-cell blink (smaller than a
+        // part: the planner sees a still frame and plans it WHOLE), so only the host's strict whole-frame test (IsHeld on the
+        // frame against the one before) knows the frame changed: it is not wholly held, and the lay-in would erase the blink
+        {
+            std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+            std::map<uint64_t, DiffStats> host;
+            for (int f = 0; f < 16; ++f) {
+                CellGrid g = pic(4.0 * (f / 2), 60);
+                if (f % 2) for (uint32_t y = 12; y < 15; ++y) for (uint32_t x = 100; x < 103; ++x) g.v[size_t(y) * W + x] += 60.f;
+                grids[uint64_t(f)] = g;
+                if (!f) continue;
+                frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]);
+                DiffStats d; d.valid = true; d.cells = W * H;   // the GPU test's numbers: unshifted cell means against the frame before
+                for (size_t i = 0; i < g.v.size(); ++i) {
+                    const double c = std::fabs(double(g.v[i]) - double(grids[uint64_t(f - 1)].v[i]));
+                    const uint32_t q = uint32_t(c * 16.0 + 0.5);
+                    d.sumQ += q; d.maxQ = std::max(d.maxQ, q);
+                    for (int k = 0; k < 4; ++k) d.over[k] += c > double(kOverCodes[k]) ? 1u : 0u;
+                }
+                host[uint64_t(f)] = d;
+            }
+            auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
+            auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+            int planned = 0, laid = 0;
+            for (int f = 5; f <= 11; f += 2) {
+                const auto gs = PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes);
+                const bool w = gs.size() == 1 && LayInPart(gs[0]) && !gs[0].redrawn;
+                planned += w;
+                laid += w && LayInAllowed(IsHeld(host[uint64_t(f)]), false);
+            }
+            Check(planned == 4 && laid == 0, "a pan on twos with a blink smaller than a part at each held frame: planned whole (" + std::to_string(planned) +
+                  " of 4) but not wholly held to the strict test, so nothing is laid in (" + std::to_string(laid) + ")");
+        }
     }
     // round 16: a REDRAWN part (no coherent move between its drawings) keeps its held drawing (not laid in): a mouth that
     // opens and closes on twos on a still face, and a body walking on twos whose legs swap at every drawing; a body that
@@ -680,10 +713,11 @@ static void TestRegionRules()
 
 // ---- round 17: a real frame keeps its own picture wherever the repaired part is not ----
 // A: a body on twos moves 8 cells per drawing over a still background; a sparkle on ones (a small layer that changes at
-// every frame) sits on the body's way ahead of it, past where the body is at its phase. The body is laid in at its held
-// frames, the sparkle never (it changed at s itself: the real frame's own drawing). B: a static box (an overlay, a sign)
-// whose text changes in place on twos beside the moving body: a change in place has no in-between (only a cross-fade of
-// its two drawings), so the box keeps its drawing at its held frames, the body is still laid in.
+// every frame) sits on the body's way ahead of it. B: a static box (an overlay, a sign) whose text changes in place on
+// twos beside the moving body. Round 19: since round 18 the host lays in only a whole-frame plan (LayInPart), so these
+// frames (a still camera: per-cell plans) keep their own picture everywhere: the sparkle, the box AND the body, as with
+// the route off. The plan-level per-object rules of round 17 shaped only those per-cell parts and are gone; what is
+// checked is what reaches the picture: no part the host would lay in, and none over a cell that changed at s.
 static void TestRealFrameKept()
 {
     const uint32_t W = 160, H = 90;
@@ -725,6 +759,7 @@ static void TestRealFrameKept()
             bool body = false, other = false;
             const RegionFrame& fs = frames[uint64_t(f)];
             for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) {
+                if (!LayInPart(g)) continue;   // round 18/19: what the host lays in
                 if (std::getenv("HELD_DEBUG")) { int mx0 = 999, mx1 = -1, my0 = 999, my1 = -1; for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) if (g.mask[size_t(y) * W + x]) { mx0 = std::min(mx0, int(x)); mx1 = std::max(mx1, int(x)); my0 = std::min(my0, int(y)); my1 = std::max(my1, int(y)); }
                     std::printf("   KEPT kind %d f %d part %llu->%llu from %llu cells %u v %.0f %.0f t %.2f shift %.2f %.2f mask x %d..%d y %d..%d body %d\n", kind, f, (unsigned long long)g.d0, (unsigned long long)g.d1, (unsigned long long)g.pairFrom, g.cells, g.vx, g.vy, g.t, g.shiftX, g.shiftY, mx0, mx1, my0, my1, bodyX(f)); }
                 body = body || g.mask[size_t(45) * W + size_t(bodyX(f) + 12)] != 0;
@@ -744,25 +779,22 @@ static void TestRealFrameKept()
             }
             bodyLaid += body; otherLaid += other;
         }
-        if (kind == 0) Check(bodyLaid == heldFrames && otherLaid == 0 && changedLaid == 0, "real frame kept: a sparkle on ones on a body's way keeps its own drawing (laid over: " + std::to_string(otherLaid) +
-                             "; cells changed at s laid over away from the body on " + std::to_string(heldFrames) + " held frames: " + std::to_string(changedLaid) + "), the body is laid in (" + std::to_string(bodyLaid) + ")");
-        if (kind == 1) Check(bodyLaid == heldFrames && otherLaid == 0 && changedLaid == 0, "real frame kept: a static box whose text changes in place keeps its drawing (laid in on " + std::to_string(otherLaid) + " of " +
-                             std::to_string(heldFrames) + " held frames), the moving body is laid in (" + std::to_string(bodyLaid) + ")");
-        // the light shares the body's drawings (one key group): the group as a whole is then redrawn and held (round 17: the
-        // whole-part rule stays the floor; holding is the route-off picture), the light is never laid in
-        if (kind == 3) Check(otherLaid == 0 && changedLaid == 0, "real frame kept: a light that swells in place keeps its drawing (laid in on " + std::to_string(otherLaid) + " of " +
-                             std::to_string(heldFrames) + " held frames; the body with it on " + std::to_string(bodyLaid) + ")");
-        if (kind == 2) Check(bodyLaid == heldFrames && otherLaid == 0 && changedLaid == 0, "real frame kept: a small patch redrawn in place (under the redraw count) keeps its drawing (laid in on " + std::to_string(otherLaid) + " of " +
-                             std::to_string(heldFrames) + " held frames), the moving body is laid in (" + std::to_string(bodyLaid) + ")");
+        if (kind == 0) Check(bodyLaid == 0 && otherLaid == 0 && changedLaid == 0, "real frame kept: a sparkle on ones on a body's way and the body on twos (still camera) keep their own drawing (sparkle laid over: " + std::to_string(otherLaid) +
+                             ", cells changed at s laid over on " + std::to_string(heldFrames) + " held frames: " + std::to_string(changedLaid) + ", body laid in: " + std::to_string(bodyLaid) + ")");
+        if (kind == 1) Check(bodyLaid == 0 && otherLaid == 0 && changedLaid == 0, "real frame kept: a static box whose text changes in place and the body on twos keep their drawing (box laid in on " + std::to_string(otherLaid) + " of " +
+                             std::to_string(heldFrames) + " held frames, body " + std::to_string(bodyLaid) + ", changed cells " + std::to_string(changedLaid) + ")");
+        if (kind == 3) Check(bodyLaid == 0 && otherLaid == 0 && changedLaid == 0, "real frame kept: a light that swells in place and the body on twos keep their drawing (light laid in on " + std::to_string(otherLaid) + " of " +
+                             std::to_string(heldFrames) + " held frames, body " + std::to_string(bodyLaid) + ", changed cells " + std::to_string(changedLaid) + ")");
+        if (kind == 2) Check(bodyLaid == 0 && otherLaid == 0 && changedLaid == 0, "real frame kept: a small patch redrawn in place and the body on twos keep their drawing (patch laid in on " + std::to_string(otherLaid) + " of " +
+                             std::to_string(heldFrames) + " held frames, body " + std::to_string(bodyLaid) + ", changed cells " + std::to_string(changedLaid) + ")");
     }
 }
 
 // ---- round 18: a part that leaves the picture between its drawings is held ----
 // A textured body on twos walks out of the picture to the left (8 cells a drawing) over a still textured background: the
-// held frames are wholly held. Where its next drawing still holds it whole, its move is verified and it is laid in; where
-// its next drawing has carried part of it out of the picture, that part cannot be verified (RedrawnAtEnd: nothing at its
-// moved place to compare) and counts as unexplained: the body keeps its source drawing (MEASURED on TV anime: a person
-// walking out at the left edge, 587 interior cells, laid in with doubled contours on wholly held real frames).
+// held frames are wholly held, but the camera is still: a per-cell plan, which the host never lays in, so the body keeps
+// its source drawing (MEASURED on TV anime: a person walking out at the left edge, 587 interior cells, laid in with
+// doubled contours on wholly held real frames before the host stepped aside).
 static void TestLeavingPicture()
 {
     const uint32_t W = 160, H = 90;
@@ -782,15 +814,9 @@ static void TestLeavingPicture()
     for (int f = 0; f < 18; ++f) { grids[uint64_t(f)] = grid(f); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
     auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
     auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
-    auto bodyLaid = [&](int f) {
-        for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) if (g.mask[size_t(45) * W + size_t(std::max(1, bodyX(f) + 12))]) return true;
-        return false;
-    };
-    // inside: f 3 (36 -> 28), 5 (28 -> 20); leaving: f 11 (4 -> -4: 4 of 24 columns out), 13 (-4 -> -12)
-    const bool in3 = bodyLaid(3), in5 = bodyLaid(5), out11 = bodyLaid(11), out13 = bodyLaid(13);
-    Check(in3 && in5 && !out11 && !out13, std::string("leaving the picture: a body inside the picture is planned (") + (in3 ? "yes" : "no") + ", " + (in5 ? "yes" : "no") +
-          "), one whose next drawing is partly outside keeps its drawing (planned: " + (out11 ? "yes" : "no") + ", " + (out13 ? "yes" : "no") + ")");
-    // round 18: the host lays in only the whole-frame plan: the body's per-cell part (still camera) steps aside
+    // round 18: the host lays in only the whole-frame plan: the body's per-cell part (still camera) steps aside, inside the
+    // picture and while it leaves it (round 19: the plan-level rule for a part leaving the picture is gone with the other
+    // rules that shaped only per-cell parts)
     bool anyLaid = false;
     for (int f = 1; f < 16; f += 2) for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) anyLaid = anyLaid || LayInPart(g);
     Check(!anyLaid, "lay-in parts: a body on twos over a still background (per-cell plan) is never laid in by the host");
