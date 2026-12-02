@@ -1471,6 +1471,16 @@ inline bool ContentGate(uint32_t heldFrames, bool evidenceOpen, size_t partialFr
     (void)heldFrames;
     return DrawnEvidence(evidenceOpen, partialFrames, partialRatio);
 }
+// Round 18: which REAL frames the source repair may lay anything into: a wholly held frame (nothing in it changed since
+// its drawing) and a phase-locked repeat (a copy of the frame before). A PARTLY held frame (a new drawing in one place, a
+// held part in another) steps aside: nothing is laid in, so its held parts show their source drawing until their next
+// one, as with the route off. MEASURED (Animation On, every span admitted, the gate opened by the setting): the partly
+// held lay-ins changed 132-155 of 347 new-drawing slots of drawn TV anime and 43-45 of 158 of a game capture, and were
+// the whole of that damage (0 and 1 left with them off); the damaged frames' changed share ran from 14 to 90 % of the
+// picture, so no share rule separates them. With the drawn evidence as the only gate (Auto with every span admitted) a
+// partly held lay-in still doubled a face's lines on an SD cartoon and changed a TV anime's real frames where the evidence
+// opened for a moment: the evidence says whether the content is drawn, not whether a partly held frame's lay-in is safe.
+inline bool LayInAllowed(bool wholly, bool repeat) { return wholly || repeat; }
 // Round 17: may the source repair start a span of this frame (PushCoreGpu.cpp repairWith)? With the drawn evidence (or
 // Animation On) any part; without it only a phase-locked repeat (RepeatCadence: a copy of the frame before, by
 // measurement) and a wholly held frame inside a locked cadence (CadenceLock: a regular held / distinct pattern, a clean

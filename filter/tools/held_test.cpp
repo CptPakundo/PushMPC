@@ -1201,6 +1201,9 @@ static void TestFilmTime()
         }
         Check(ok, "content gate: Animation On opens nothing the drawn evidence does not (lay-ins, drops, the hold compose)");
     }
+    // round 18: a partly held frame steps aside (nothing laid in); a wholly held frame and a phase-locked repeat may be laid in
+    Check(LayInAllowed(true, false) && LayInAllowed(false, true) && LayInAllowed(true, true) && !LayInAllowed(false, false),
+          "lay-in: wholly held frames and repeats only; a partly held frame keeps its picture");
     // 3,3,3 (native 30p on threes): never
     {
         FilmTimeDetector d; bool ever = false;
