@@ -1277,17 +1277,16 @@ int main()
                   L"2x aside: the plan of Sharper Off (frame generation at the source size; never a lower multiplier than with VSR)",
                   std::format(L"{}x {:.2f} ms; Sharper Off {}x {:.2f} ms; with VSR {}x {:.2f} ms", aside.multiplier, aside.predictedMs, none.multiplier, none.predictedMs, pinned.multiplier, pinned.predictedMs));
         }
-        // 3x and more on drawn content: RTX VSR in the high bitrate style; on live action, 3D CG, game footage and while the
-        // content is still measured: plain
-        for (const auto& [w, h] : { std::pair<UINT, UINT>{ 1280, 720 }, { 960, 540 }, { 720, 480 } }) {
-            const Choice dr = Decide({}, src(w, h, 0.06, 1), d4k, {}, {});
-            check(dr.sr && dr.srMethod == Upscaler::Rtx && dr.srFamily == int(VsrStyle::HighBitrate) && dr.outW > w,
-                  std::format(L"{}x{} drawn to 4K: RTX VSR, high bitrate style (also at a low bitrate)", w, h), dr.sharperNote);
-            for (const int cls : { 0, 2, 3, 4 }) {
-                const Choice o = Decide({}, src(w, h, 0.5, cls), d4k, {}, {});
-                check(!o.sr && o.outW == w, std::format(L"{}x{} class {} to 4K: plain resize", w, h, cls), o.sharperNote);
-            }
-        }
+        // 3x and more (720p, 540p, SD to 4K): plain for every content class too (no class passed the margin; drawn was the
+        // closest candidate), low or high bitrate; the output stays at the source size
+        for (const auto& [w, h] : { std::pair<UINT, UINT>{ 1280, 720 }, { 960, 540 }, { 720, 480 } })
+            for (const int cls : { 0, 1, 2, 3, 4 })
+                for (const double bpp : { 0.06, 0.5 }) {
+                    const Choice o = Decide({}, src(w, h, bpp, cls), d4k, {}, {});
+                    check(!o.sr && o.outW == w && o.outH == h, std::format(L"{}x{} class {} {:.2f} bpp to 4K: plain resize", w, h, cls, bpp), o.sharperNote);
+                }
+        // the 1440p screen (1080p is 1.3x, 720p 2x): plain as well
+        check(!Decide({}, src(1920, 1080, 0.5, 1), d144, {}, {}).sr && !Decide({}, src(1280, 720, 0.5, 1), d144, {}, {}).sr, L"1440p screen: 1080p and 720p drawn: plain resize");
         // never the streaming style in Auto, even at a web-stream bitrate (the user's RTX VSR with style Auto)
         {
             Settings rtx; rtx.upscaler = Upscaler::Rtx;
@@ -1311,6 +1310,13 @@ int main()
             const Choice f2 = Decide({}, src(1920, 1080, 0.5, 1), d4k, {}, amd), f3 = Decide({}, src(1280, 720, 0.5, 1), d4k, {}, amd);
             check(!f2.sr && !f3.sr, L"RX 7900 XTX: FSR steps aside at 2x and at 3x drawn", f2.sharperNote + L" | " + f3.sharperNote);
         }
+        // Intel GPUs: where XeSS SR would cost a frame generation step, the fallback is Auto's plain path (FSR steps aside), not FSR
+        {
+            Gpu slowXe = Family(kIntel, L"Intel(R) Arc(TM) B580 Graphics"); slowXe.available |= 1u << kCapXessSr; slowXe.reason[kCapXessSr] = L"ms4k=60.00"; ReadMeasured(slowXe);
+            const Choice x = Decide({}, src(1920, 1080, 0.5, 3), d4k, {}, slowXe);
+            check(!x.sr && x.sharperNote.find(L"plain resize") != std::wstring::npos && x.sharperNote.find(L"XeSS SR would cost") != std::wstring::npos,
+                  L"Arc, XeSS SR too slow at 2x: Auto's plain path (no FSR), the reason said", x.sharperNote);
+        }
         // artifact reduction (a source already at the output size, low bitrate): never in Auto; the user's level still applies
         {
             const Choice ar = Decide({}, src(3840, 2160, 0.05, 3), d4k, {}, {});
@@ -1319,8 +1325,11 @@ int main()
             check(!ar.sr && !ar.artifactReduction && arU.sr && arU.artifactReduction, L"4K at a low bitrate: no artifact reduction in Auto; the user's level applies it", ar.sharperNote);
         }
         // the rule itself
-        check(!AutoSrHelps(2.0, 1) && !AutoSrHelps(2.5, 1) && AutoSrHelps(3.0, 1) && AutoSrHelps(4.5, 1) && !AutoSrHelps(3.0, 0) && !AutoSrHelps(3.0, 2) && !AutoSrHelps(3.0, 3) && !AutoSrHelps(4.0, 4),
-              L"AutoSrHelps: drawn at 3x and more only");
+        {
+            bool any = false;
+            for (const double e : { 1.3, 2.0, 2.5, 3.0, 4.0, 4.5, 6.0 }) for (int cls = 0; cls <= 4; ++cls) any |= AutoSrHelps(e, cls);
+            check(!any, L"AutoSrHelps: no enlargement and content class passed the margin (all plain)");
+        }
         wprintf(L"  round 20: %d failed\n", r20Fails);
     }
     Display real = QueryDisplay(PlayerWindow());

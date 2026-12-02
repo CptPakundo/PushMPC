@@ -464,21 +464,26 @@ inline constexpr double kDebandAnimeLowBpp = 0.5;
 inline constexpr double kHighBitrateBpp = 0.40;
 
 // Round 20: Auto's upscaler is chosen by closeness to the high-resolution original (the user's rule: no processing that
-// degrades the picture; pick by fidelity to the ground truth). MEASURED on an RTX 5090 (2026-12-02): real excerpts of the
-// user's library (drawn, CG and live; SDR and HDR; 4K and 1080p originals) scaled down to the sizes PushMPC enlarges from
-// (clean, and encoded at 1080p at 0.065 / 0.13 bits per pixel like a web stream), every upscaler and level through the real
-// pipeline, compared at the original's size with a plain lanczos resize of the same pipeline picture:
-//  - 2x (1080p to 4K), clean or compressed: every upscaler further from the original than the plain resize (see
-//    AutoSrHelps for the numbers); the streaming style the worst everywhere (-3 to -12 dB, halos 3-30x the resize's);
+// degrades the picture; pick by fidelity to the ground truth). MEASURED on an RTX 5090 (2026-12-02): real excerpts (drawn,
+// CG, live action, game footage; SDR and HDR; 4K and 1080p originals) scaled down to the sizes PushMPC enlarges from
+// (clean, and encoded at a web-stream bitrate), every upscaler, style and level through the real pipeline, compared at
+// the original's size with a plain resize of the same pipeline picture (lanczos, and Catmull-Rom = a renderer's bicubic).
+// A path counts as closer only with a margin: +0.2 dB PSNR on average, better on every judged frame, SSIM not lower by
+// more than 0.001, no more overshoot (halo) than 1.5x the plain resize's. Results:
+//  - 2x (1080p to 4K), clean or compressed: no path closer on any title (RTX VSR standard -0.8 to -6 dB, high bitrate
+//    -0.1 to -3.6, streaming -3 to -12 with halos 3-30x the plain resize's, NIS -0.4 to -6, FSR -0.02 to -8 against lanczos);
+//  - 3x and 4x: high bitrate closer on some drawn and game titles (up to +4 dB on clean cel animation), further on grainy
+//    film, a game and a UHD remux (-0.3 to -1.1 dB); never closer with a margin across the titles of any content class;
 //  - artifact reduction of a low-bitrate picture already at the output size: a tie at best (-0.44 to +0.12 dB).
-// Where no upscaler is closer, Auto steps aside: the picture leaves PushMPC at its own size and the renderer resizes it
-// (frame generation then runs at the source size). The user's own upscaler or level is always applied as chosen.
-inline constexpr double kSrMinEnlarge = 2.9;   // 720p / 540p / SD to 4K (3x and more); 2x measured a loss everywhere
-// Whether Auto's upscaler (RTX VSR, high bitrate style) is measured closer to the original than a plain resize for this
-// enlargement and the picture's measured content class (0 measuring, 1 drawn, 2 3D CG, 3 live action, 4 game footage)
+// So Auto steps aside: the picture leaves PushMPC at its own size and the renderer resizes it (frame generation then runs
+// at the source size). The user's own upscaler, style or level is always applied as chosen.
+// AutoSrHelps is where a measured exception belongs (the enlargement, the measured content class 0 measuring, 1 drawn,
+// 2 3D CG, 3 live action, 4 game footage). None passed the margin, so it answers no; drawn animation at 3x and more with
+// the high bitrate style was the closest candidate (closer on 2 of 3 titles at 4x, mixed at 3x).
 inline bool AutoSrHelps(double enlarge, int contentClass)
 {
-    return enlarge >= kSrMinEnlarge && contentClass == 1;
+    (void)enlarge; (void)contentClass;
+    return false;
 }
 
 inline bool CadenceEven(double refresh, double outFps)
@@ -918,8 +923,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // round 20: Auto's own upscaler (sharper and upscaler both Auto) steps aside where it was measured no closer to the
     // original than a plain resize (AutoSrHelps): RTX VSR (also through ZLUDA), FSR and NIS were measured; the anime
     // upscalers, XeSS SR and Intel VSR keep their own Auto rules (not measurable on this study's GPU)
-    // (FSR and NIS were further from the original than the plain resize at every enlargement; RTX VSR helps only in its
-    // high bitrate style, so not where the GPU lacks it)
+    // (FSR and NIS were further from the original than the plain resize at every enlargement, so an exception in
+    // AutoSrHelps is for RTX VSR in its high bitrate style only, never where the GPU lacks that style)
     const bool srMeasured = method == Upscaler::Rtx || method == Upscaler::Fsr || method == Upscaler::Nis;
     const bool srHelps = method == Upscaler::Rtx && g.has(kCapVsrFamilies) && AutoSrHelps(scale, src.contentClass);
     const bool srAside = s.sharper == kAuto && s.upscaler == Upscaler::Auto && srMeasured && !atOutput && !srHelps;
@@ -949,9 +954,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (rtxSr && !atOutput) {
         VsrStyle st = s.vsrStyle;
         if (st == VsrStyle::Auto) {
-            // round 20: the high bitrate style where the files are there (measured closest to the original of the RTX VSR
-            // styles at every enlargement and bitrate); never the streaming style (the furthest everywhere, with halos,
-            // also on the compressed web-stream inputs it is made for)
+            // round 20 (the user's RTX VSR with style Auto): the high bitrate style where the files are there (at level 4,
+            // where Auto's budget usually lands, it was closer to the original than the standard style on 37 of 45 study
+            // inputs; on the other 8 lower PSNR, higher SSIM); never the streaming style (the furthest everywhere, with
+            // halos, also on the compressed web-stream inputs it is made for)
             st = g.has(kCapVsrFamilies) ? VsrStyle::HighBitrate : VsrStyle::Standard;
             styleNote = st == VsrStyle::HighBitrate ? L", high bitrate style (closest to the original, measured)" : L"";
         } else if (st != VsrStyle::Standard && !g.has(kCapVsrFamilies)) {
