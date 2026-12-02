@@ -502,6 +502,7 @@ struct HoldPlan {
     enum Kind : uint8_t { Flash = 1, Insert = 2, Unexplained = 4, Redrawn = 8 };
     uint8_t kinds = 0;
     bool whole = false;          // the whole picture (a flash, an impact frame)
+    bool cut = false;            // round 17: the pair (s-1, s) is a scene cut: nothing is composed into its generated frames
     bool nearest = false;        // true: A for t < tSwitch, B from it (transients: 0.5); false: A camera-warped for every t (as drawn)
     float tSwitch = 0.5f;        // P9 film time: the drawn parts switch to B at this t (the drawing's film time inside the pair)
     float camDx = 0, camDy = 0, camScale = 1.f;   // the pair's camera (cells; content moved by +dx, +dy, scale about the centre)
@@ -559,8 +560,13 @@ inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const R
     if (!r.valid) return p;
     p.camDx = r.dx + camFixX; p.camDy = r.dy + camFixY; p.camScale = r.scale;
     const bool transients = (flags & kHoldTransients) != 0 && mode != AnimMode::Off;
-    if (TransientHold(mode, flags, animation, atPrev2, atPrev, atCur, p)) return p;
-    if (r.cut || objs.empty() || size_t(W) * H != r.changed.size()) return p;
+    if (TransientHold(mode, flags, animation, atPrev2, atPrev, atCur, p)) return p;   // a flash (its own test; a flash frame is also 'cut' to the region test)
+    // Round 17: a scene cut between the pair's frames. The graph's cut guard shows the old shot until the new shot's first
+    // real frame; anything composed from B into those generated frames shows the next shot early (MEASURED on TV anime
+    // with Animation On: the old shot's generated frames before a cut carried the new shot's picture, a ghosted mix of
+    // both shots, where the route off and the armed route without line art showed the old shot). Nothing is composed.
+    if (r.cut) { p.cut = true; return p; }
+    if (objs.empty() || size_t(W) * H != r.changed.size()) return p;
     // P9 film time (filmSwitch in [0, 1): the drawn layer of a 24p-grid shot changes at the end of this pair): the drawn
     // parts are held and switch to the new drawing at its film time; camera and effects (slid objects) keep the generator's
     // own 30p motion. Camera only mode only (Full re-times drawings with the source repair).

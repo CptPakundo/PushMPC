@@ -1159,6 +1159,7 @@ struct PushCore {
     static constexpr double kHoldReserveMs = 1.5;                // line-art compose at 8x 4K (1-2 ms) + sign FIND (0.3-0.6 ms), priors
     std::atomic<bool> holdShed{false};
     uint64_t holdShedPairs = 0;
+    uint64_t holdCutPairs = 0, holdNoPlanPairs = 0;   // round 17: pairs across a scene cut / with no plan (nothing composed)
     bool holdOverLogged = false;
     void holdBudget() {
         const double graphP95 = costFull.pct(0.95), interval = sourceIntervalMs();
@@ -3432,7 +3433,7 @@ struct PushCore {
         holdPrevReal = nullptr; holdReady.clear();
         (void)holdDeferOn();   // logs which path the compose takes (the A/B switch proof)
         showClass.Reset(); animClassNow = 0;
-        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdScrollPairs = 0; holdShedPairs = 0; holdShed = false; holdOverLogged = false;
+        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdScrollPairs = 0; holdShedPairs = 0; holdCutPairs = 0; holdNoPlanPairs = 0; holdShed = false; holdOverLogged = false;
         startPlanner();
         auto modeName = [](AnimMode m) { return m == AnimMode::CameraOnly ? "Camera only" : m == AnimMode::Off ? "Off" : "Full"; };
         veyra::log::info("pushcore", std::format("hold compose on: animation mode {}, transients {}{}, line art {}{}", modeName(holdMode[0]),
@@ -3536,8 +3537,13 @@ struct PushCore {
         ID3D12Resource* realPrev = holdPrevReal;
         holdPrevReal = realNow;
         std::array<HoldPlan, 2> hp;
-        if (auto it = holdReady.find(seq); it != holdReady.end()) { hp = std::move(it->second); holdReady.erase(it); }
+        bool havePlan = false;
+        if (auto it = holdReady.find(seq); it != holdReady.end()) { hp = std::move(it->second); holdReady.erase(it); havePlan = true; }
         if (!realNow || !realPrev || gap != 1 || !(b.out.batch.b100ns > b.out.batch.a100ns)) return PUSHCORE_OK;
+        // round 17: a scene cut: the cut guard's frames stay as they are. A pair with no plan (none in time) may be a cut
+        // nobody looked at, so nothing is composed into it either (line art ran on every generated frame with or without one)
+        if (hp[0].cut || hp[1].cut) { ++holdCutPairs; return PUSHCORE_OK; }
+        if (!havePlan) { ++holdNoPlanPairs; return PUSHCORE_OK; }
         const bool anim = holdAnimNow.load();
         const bool swap = seq >= holdSwapAt;
         holdBudget();
@@ -3711,9 +3717,9 @@ struct PushCore {
     void holdLogClose() {
         veyra::log::info("pushcore", std::format("hold compose: {} pairs held ({} flash / impact pairs whole), {} generated frames composed, {} with line art; "
             "{} pairs gated (not animation), {} failures; block match {:.2f} ms a pair (planner thread); class {} (0 unknown, 1 feature, 2 TV limited, 3 mixed CG); "
-            "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}",
+            "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}; {} pairs across a scene cut, {} with no plan (nothing composed)",
             holdPairs, holdFlashes, holdFrames, holdLineFrames, holdGated, holdFail, holdMatchMs.load(), animClassNow.load(), holdScrollPairs.load(), holdShedPairs,
-            signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off"));
+            signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off", holdCutPairs, holdNoPlanPairs));
         // the path the composes took (the -Step mpchold proof: pairs actually deferred, not only the path asked for) and the
         // route's D3D11 GPU times (timestamps after any queued wait: a compose p50 far below the FG group = the compose only)
         veyra::log::info("pushcore", std::format("hold compose path: {} pairs deferred (no GPU wait on the host's D3D11 context), {} the old way ({}); "
