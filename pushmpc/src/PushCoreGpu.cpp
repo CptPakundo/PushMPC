@@ -2812,7 +2812,7 @@ struct PushCore {
         UINT copySub = srcSub;
         const bool debandNow = debandWanted() && deband.ready();
         bool debanded = false;
-        if (debandNow && deband.run(imm.Get(), src, copySub, sd.Width, sd.Height, settings.debandStrength)) { copySrc = deband.out(); copySub = 0; debanded = true; }
+        if (debandNow && deband.run(imm.Get(), src, copySub, sd.Width, sd.Height, settings.debandStrength, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
         // round 19 (HeldFrames.h SourceRing): the tests read the source, not the deband's output (with the driver's quick VSR
         // in the slot, a test-only A/B path, the slot's own picture as before)
         if (debanded && !qvsr.active() && heldEligible) keepSource(src, srcSub, ingestSeq);

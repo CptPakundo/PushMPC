@@ -46,7 +46,7 @@ cbuffer Params : register(b0)
     float radius;      // texels, iteration 1 (iteration i reaches i x radius)
     float grain;       // normalised triangular grain amplitude where a pixel was replaced
     uint iterations;
-    uint seed;         // frame counter
+    uint seed;         // the frame's stream position (pts hash)
     uint plane;        // 0 luma, 1 chroma (a chroma pixel's block is id / 8); CS_Seed: 1 = every block takes the seed
 };
 Texture2D<float4> src : register(t0);
@@ -193,7 +193,7 @@ public:
     const std::string& why() const { return why_; }
 
     // Records "src[slice] -> deband -> out()" on `imm` (immediate context). out() is valid until the next call.
-    bool run(ID3D11DeviceContext* imm, ID3D11Texture2D* src, UINT subresource, UINT width, UINT height, uint32_t strength)
+    bool run(ID3D11DeviceContext* imm, ID3D11Texture2D* src, UINT subresource, UINT width, UINT height, uint32_t strength, int64_t pts = INT64_MIN)
     {
         if (!ready_ || !ensure(width, height)) return false;
         readTimings(imm);
@@ -203,10 +203,13 @@ public:
         imm->CopySubresourceRegion(in_.Get(), 0, 0, 0, 0, src, subresource, nullptr);
         const DebandPreset& p = kDebandPresets[std::min<uint32_t>(strength, 3)];
         ++frame_;
+        // P18: the seed is the frame's stream position (pts, 100 ns), not the pass count: the same frame gets the same grain on every
+        // run and after a reload. No pts (INT64_MIN): the pass count. The first frame's blocks take a fixed seed.
+        const uint32_t pos = pts == INT64_MIN ? frame_ : uint32_t(uint64_t(pts)) ^ uint32_t(uint64_t(pts) >> 32);
         struct Params { uint32_t w, h; float threshold, radius, grain; uint32_t iterations, seed, plane; };
-        const Params py{ w_, h_, p.thresholdCodes / 255.0f, p.radius, p.grainCodes / 255.0f, p.iterations, frame_, 0 };
-        const Params pc{ w_ / 2, h_ / 2, p.thresholdCodes / 255.0f, p.radius * 0.5f, p.grainCodes / 255.0f, p.iterations, frame_, 1 };
-        const Params ps{ bw_, bh_, 0, 0, 0, 0, frame_, primed_ ? 0u : 1u };   // 1: the first frame, every block takes its seed
+        const Params py{ w_, h_, p.thresholdCodes / 255.0f, p.radius, p.grainCodes / 255.0f, p.iterations, pos, 0 };
+        const Params pc{ w_ / 2, h_ / 2, p.thresholdCodes / 255.0f, p.radius * 0.5f, p.grainCodes / 255.0f, p.iterations, pos, 1 };
+        const Params ps{ bw_, bh_, 0, 0, 0, 0, primed_ ? pos : 0x9E3779B9u, primed_ ? 0u : 1u };   // 1: the first frame, every block takes its seed
         imm->UpdateSubresource(cbY_.Get(), 0, nullptr, &py, 0, 0);
         imm->UpdateSubresource(cbUV_.Get(), 0, nullptr, &pc, 0, 0);
         imm->UpdateSubresource(cbSeed_.Get(), 0, nullptr, &ps, 0, 0);

@@ -175,3 +175,9 @@ add_executable(pmml_winml_ep ${CMAKE_CURRENT_SOURCE_DIR}/../pmml/tools/pmml_winm
 target_compile_features(pmml_winml_ep PRIVATE cxx_std_17)
 target_compile_options(pmml_winml_ep PRIVATE /utf-8)
 target_compile_definitions(pmml_winml_ep PRIVATE UNICODE _UNICODE)
+
+# P18: the deband pass's determinism check (same frames twice, same frame after another history: byte-identical). Needs a D3D11 GPU.
+add_executable(deband_test tools/deband_test.cpp)
+target_compile_features(deband_test PRIVATE cxx_std_20)
+target_compile_options(deband_test PRIVATE /utf-8)
+target_link_libraries(deband_test PRIVATE d3d11 d3dcompiler)
