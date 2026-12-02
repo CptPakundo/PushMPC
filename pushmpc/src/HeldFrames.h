@@ -1145,6 +1145,15 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             matchMove([&](uint32_t c) { return cells[c] != 0; }, x0, y0, x1, y1, gx, gy);
             uint32_t interior = 0;
             wholeRedrawn = PartRedrawn(RedrawnAtEnd(cells, *g0, *g1, gx, gy, thr, &interior, rfAt(r.d1)), minCells);
+            // the part's move and camera residual: the whole part's, as in round 16 (the lay-in shifts the span frame by one
+            // residual and places every object of the part by this move). MEASURED: placing each object by its own block
+            // match put objects with a spurious move (flat or small ones) at a displaced phase footprint, and the lay-in
+            // pasted span-frame content there (black bars, cloud patches) under Animation On; the objects' own moves now
+            // only decide whether an object is held
+            r.vx = float(gx); r.vy = float(gy);
+            if (std::fabs(c1x) + std::fabs(c1y) >= 0.5f && std::fabs(r.vx - c1x) + std::fabs(r.vy - c1y) <= 1.5f) {
+                r.shiftX = csx - r.t * c1x; r.shiftY = csy - r.t * c1y;
+            }
         }
         bool anyStill = false;
         std::vector<uint8_t> oc(n, 0);
@@ -1157,13 +1166,6 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             int ax0 = int(W), ay0 = int(H), ax1 = -1, ay1 = -1;
             for (uint32_t c : objs[o]) { const int x = int(c % W), y = int(c / W); ax0 = std::min(ax0, x); ay0 = std::min(ay0, y); ax1 = std::max(ax1, x); ay1 = std::max(ay1, y); }
             matchMove([&](uint32_t c) { return comp[c] == int(o); }, ax0, ay0, ax1, ay1, om[o].vx, om[o].vy);
-            if (o == mainObj) {
-                r.vx = float(om[o].vx); r.vy = float(om[o].vy);
-                // a part that moves with the camera: the camera residual (the span stream places it at lerp(c(d0), c(d1), t))
-                if (std::fabs(c1x) + std::fabs(c1y) >= 0.5f && std::fabs(r.vx - c1x) + std::fabs(r.vy - c1y) <= 1.5f) {
-                    r.shiftX = csx - r.t * c1x; r.shiftY = csy - r.t * c1y;
-                }
-            }
             // round 16: a redrawn object (no coherent move d0 -> d1) is not laid in: it holds its drawing until the next one.
             // Round 17: so is an object that does not move at all between its drawings (no move of its own, no camera
             // residual): it changed IN PLACE at d1 (a mouth, a blink, text in a box, a light), and a change in place has no
@@ -1220,20 +1222,19 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             if (held && stats) ++stats->redrawn;
             if (!held) r.cells = left;
         }
-        // the sweep: every object cell along +-(its own v) (the footprints at d0 and d1 and the positions between), then a
+        // the sweep: every object cell along +-(the part's v) (the footprints at d0 and d1 and the positions between), then a
         // dilation of 2 cells (the feather plus the camera's sub-cell error stay outside the part); only around the group's box
-        int vmax = 0;
-        for (size_t o = 0; o < objs.size(); ++o) vmax = std::max({ vmax, std::abs(om[o].vx), std::abs(om[o].vy) });
+        int vmax = int(std::max(std::fabs(r.vx), std::fabs(r.vy))) + 1;
         const int reach = vmax + 4;
         const int bx0 = std::max(0, x0 - reach), by0 = std::max(0, y0 - reach), bx1 = std::min(int(W) - 1, x1 + reach), by1 = std::min(int(H) - 1, y1 + reach);
         std::vector<uint8_t> sweep(n, 0);
         for (size_t o = 0; o < objs.size(); ++o) {
             if (om[o].held) continue;
-            const int steps = std::max(std::abs(om[o].vx), std::abs(om[o].vy)) + 1;
+            const int steps = int(std::max(std::fabs(r.vx), std::fabs(r.vy))) + 1;
             for (uint32_t c : objs[o]) {
                 const int x = int(c % W), y = int(c / W);
                 for (int k = -steps; k <= steps; ++k) {
-                    const int xx = x + int(std::lround(float(om[o].vx) * float(k) / float(steps))), yy = y + int(std::lround(float(om[o].vy) * float(k) / float(steps)));
+                    const int xx = x + int(std::lround(r.vx * float(k) / float(steps))), yy = y + int(std::lround(r.vy * float(k) / float(steps)));
                     if (xx >= 0 && yy >= 0 && xx < int(W) && yy < int(H)) sweep[size_t(yy) * W + xx] = 1;
                 }
             }
@@ -1253,7 +1254,7 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
         const bool knowsMotion = fs->moved.size() == n && fs->motion.size() == n;
         for (size_t o = 0; o < objs.size(); ++o) {
             if (om[o].held) continue;
-            const int tx = int(std::lround(r.t * float(om[o].vx) + r.shiftX)), ty = int(std::lround(r.t * float(om[o].vy) + r.shiftY));
+            const int tx = int(std::lround(r.t * r.vx + r.shiftX)), ty = int(std::lround(r.t * r.vy + r.shiftY));
             for (uint32_t c : objs[o]) {
                 const int x = int(c % W), y = int(c / W);
                 for (int j = -dil; j <= dil; ++j) for (int q = -dil; q <= dil; ++q) {
