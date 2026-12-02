@@ -719,6 +719,7 @@ struct RepairGroup {
     float thr = kCellChangeCodes;         // the change threshold the plan used
     uint32_t carved = 0, substituted = 0; // mask cells given back to the frame / carried from pairFrom
     bool redrawn = false;                 // round 16 (PartRedrawn): judged redrawn at this frame; the host decides once per span
+    bool whole = false;                   // round 18: the whole-frame plan (a phase-locked repeat, or a wholly held frame in a pan)
     std::vector<uint8_t> mask;            // per cell 0 / 255
 };
 inline constexpr double kMinGroupShare = 0.0008;   // about 100 cells: a small part (a hand) is still a part
@@ -925,7 +926,7 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             const CellGrid* g0 = gridAt(d0); const CellGrid* g1 = gridAt(d1);
             if (!g0 || !g1 || !g0->ok() || !g1->ok() || g0->v.size() != n || g1->v.size() != n) return out;
             RepairGroup r;
-            r.d0 = r.pairFrom = d0; r.d1 = d1; r.w = W; r.h = H; r.cells = uint32_t(n); r.thr = thr;
+            r.d0 = r.pairFrom = d0; r.d1 = d1; r.w = W; r.h = H; r.cells = uint32_t(n); r.thr = thr; r.whole = true;
             r.t = ShapePhase(float(double(s - d0) / double(d1 - d0)), shape);
             for (uint64_t j = d0 + 1; j <= d1; ++j) { const RegionFrame* f = rfAt(j); r.vx += f->dx; r.vy += f->dy; }
             r.mask.assign(n, 255);
@@ -1486,6 +1487,15 @@ inline bool ContentGate(uint32_t heldFrames, bool evidenceOpen, size_t partialFr
 // partly held lay-in still doubled a face's lines on an SD cartoon and changed a TV anime's real frames where the evidence
 // opened for a moment: the evidence says whether the content is drawn, not whether a partly held frame's lay-in is safe.
 inline bool LayInAllowed(bool wholly, bool repeat) { return wholly || repeat; }
+// Round 18: which PARTS of such a frame may be laid in: only the whole-frame plan (a phase-locked repeat: a copy of the
+// frame before, laid in as the in-between of the steps around it; a wholly held frame in a camera pan: the whole picture
+// moved by the camera). A part of the per-cell plan (a character drawn on twos over a still background) steps aside: its
+// in-between comes from the span stream, which blends what moved and what was redrawn, and the redraw test cannot prove
+// a drawn part rigid (it allows up to a part's worth of unexplained cells). MEASURED (Auto, the content gate open, the
+// partly held frames already stepping aside): doubled legs of a walking girl on held real frames of TV anime (vgate quick,
+// 30.064 / 30.230 s) and a doubled arm on another (27.995 s, 1 of 2 reps), each laid in with 86-124 unexplained cells
+// of 1700-1950 judged. Without it these held frames show their source drawing, as with the route off.
+inline bool LayInPart(const RepairGroup& g) { return g.whole; }
 // Round 17: may the source repair start a span of this frame (PushCoreGpu.cpp repairWith)? With the drawn evidence (or
 // Animation On) any part; without it only a phase-locked repeat (RepeatCadence: a copy of the frame before, by
 // measurement) and a wholly held frame inside a locked cadence (CadenceLock: a regular held / distinct pattern, a clean

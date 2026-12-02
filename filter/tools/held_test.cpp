@@ -566,7 +566,7 @@ static void TestRegionRules()
             auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
             auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
             const auto gs = PlanLaid(11, frameAt, gridAt, kLookahead);   // 11: film 8 again (the repeat of 10)
-            const bool whole = gs.size() == 1 && gs[0].cells == W * H && gs[0].shiftX == 0.f && gs[0].carved == 0;
+            const bool whole = gs.size() == 1 && gs[0].cells == W * H && gs[0].shiftX == 0.f && gs[0].carved == 0 && LayInPart(gs[0]);   // round 18: the host lays it in
             if (kind == 0) Check(whole && gs[0].d0 == 10 && gs[0].d1 == 12 && std::fabs(gs[0].t - 0.5f) < 1e-3f, "pulldown repeat in a 24p pan: laid in whole, pair 10 -> 12 at t 0.5, no residual (" + std::to_string(gs.size()) + " part(s))");
             if (kind == 1) Check(whole && gs[0].d0 == 10 && gs[0].d1 == 13 && std::fabs(gs[0].t - 1.f / 3.f) < 1e-3f, "pulldown repeat of a drawing on twos (still camera): laid in whole between the drawing it repeats and the next (pair " +
                                  (gs.empty() ? std::string("none") : std::to_string(gs[0].d0) + " -> " + std::to_string(gs[0].d1) + ", t " + std::to_string(gs[0].t).substr(0, 4)) + ")");
@@ -589,7 +589,7 @@ static void TestRegionRules()
                 PlanStats pst; pst.trace = true;
                 const auto gs = PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes, nullptr, &pst);
                 if (std::getenv("HELD_DEBUG")) for (const auto& q : pst.parts) std::printf("   PANTRACE f %d interior %llu redrawn %llu\n", f, (unsigned long long)q[4], (unsigned long long)q[5]);
-                const bool w = gs.size() == 1 && gs[0].cells == W * H && gs[0].d0 == uint64_t(f - 1) && gs[0].d1 == uint64_t(f + 1) && std::fabs(gs[0].t - 0.5f) < 1e-3f;
+                const bool w = gs.size() == 1 && gs[0].cells == W * H && gs[0].d0 == uint64_t(f - 1) && gs[0].d1 == uint64_t(f + 1) && std::fabs(gs[0].t - 0.5f) < 1e-3f && LayInPart(gs[0]);
                 whole += w && !gs[0].redrawn; held += w && gs[0].redrawn;
                 if (std::getenv("HELD_DEBUG")) { const RegionFrame& fa = frames[uint64_t(f - 1)]; const RegionFrame& fb = frames[uint64_t(f)]; std::printf("   PAN f %d groups %zu first d0 %llu d1 %llu cells %u t %.2f redrawn %d | step dx %.2f slid %u changed %u | s dx %.2f changed %u\n", f, gs.size(), gs.empty() ? 0ull : (unsigned long long)gs[0].d0, gs.empty() ? 0ull : (unsigned long long)gs[0].d1, gs.empty() ? 0u : gs[0].cells, gs.empty() ? 0.f : gs[0].t, gs.empty() ? 0 : int(gs[0].redrawn), fa.dx, fa.slidCells, fa.changedCells, fb.dx, fb.changedCells); }
             }
@@ -786,8 +786,12 @@ static void TestLeavingPicture()
     };
     // inside: f 3 (36 -> 28), 5 (28 -> 20); leaving: f 11 (4 -> -4: 4 of 24 columns out), 13 (-4 -> -12)
     const bool in3 = bodyLaid(3), in5 = bodyLaid(5), out11 = bodyLaid(11), out13 = bodyLaid(13);
-    Check(in3 && in5 && !out11 && !out13, std::string("leaving the picture: a body inside the picture is laid in (") + (in3 ? "yes" : "no") + ", " + (in5 ? "yes" : "no") +
-          "), one whose next drawing is partly outside keeps its drawing (laid in: " + (out11 ? "yes" : "no") + ", " + (out13 ? "yes" : "no") + ")");
+    Check(in3 && in5 && !out11 && !out13, std::string("leaving the picture: a body inside the picture is planned (") + (in3 ? "yes" : "no") + ", " + (in5 ? "yes" : "no") +
+          "), one whose next drawing is partly outside keeps its drawing (planned: " + (out11 ? "yes" : "no") + ", " + (out13 ? "yes" : "no") + ")");
+    // round 18: the host lays in only the whole-frame plan: the body's per-cell part (still camera) steps aside
+    bool anyLaid = false;
+    for (int f = 1; f < 16; f += 2) for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) anyLaid = anyLaid || LayInPart(g);
+    Check(!anyLaid, "lay-in parts: a body on twos over a still background (per-cell plan) is never laid in by the host");
 }
 
 // ---- round 13: a moving drawing with flat bands is no hold; a held part beside a moving one still is ----

@@ -1201,6 +1201,7 @@ struct PushCore {
     uint32_t regionListNext = 0, regionCurAlloc = 0;
     uint64_t repairedFrames = 0, repairedParts = 0, repairedWholly = 0, repairSubstitutions = 0, repairShifted = 0, repairCarved = 0;
     uint64_t partlyKept = 0;   // round 18: partly held frames the repair left as they are (LayInAllowed), for the close line
+    uint64_t partsKept = 0;    // round 18: per-cell parts of wholly held frames left as they are (LayInPart)
     uint64_t repairWhy[10]{};  // spans / frames not repaired: gate (no animation evidence), budget (graph over it), no part, no RGB copy, capture, generate, copy, composite; 8: budget (one new span per frame); 9: redrawn (held as drawn, round 16)
     // the repair's GPU time: D3D12 timestamps around its span-stream work, per repaired frame (16 in flight)
     ComPtr<ID3D12QueryHeap> repairQueries; ComPtr<ID3D12Resource> repairQueryBuf; const uint64_t* repairQueryMap = nullptr;
@@ -4217,6 +4218,9 @@ struct PushCore {
         if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; }
         // round 18 (HeldFrames.h LayInAllowed): a partly held frame steps aside (its held parts keep their source drawing)
         if (!LayInAllowed(wholly, plan.repeat)) { ++partlyKept; return PUSHCORE_OK; }
+        // round 18 (HeldFrames.h LayInPart): of a wholly held frame only the whole-frame plan (repeat, pan) is laid in
+        { const size_t before = groups.size(); groups.erase(std::remove_if(groups.begin(), groups.end(), [](const RepairGroup& g) { return !LayInPart(g); }), groups.end());
+          partsKept += before - groups.size(); if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; } }
         // Decisions per (part, span), made at the span's first frame and kept for the whole span (a part repaired at s and
         // not at s + 1 would step forward and back): the live-action gate (a wholly held frame always passes) and the
         // budget, 85 % of a source frame at p95 for the graph and the repair together. Over it, at most one new span per
@@ -4677,7 +4681,7 @@ struct PushCore {
                 costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
                 + std::format("; round 16: {} spans held as drawn (redrawn at their first frame: not laid in), {} part judgements redrawn, {} phase-locked repeats found ({} of them with a mover of their own: planned per cell)", repairWhy[9], planStats.redrawn, repeatCad.Repeats(), repeatMovers)
                 + std::format("; round 17 gate: {} frames closed, {} by the drawn evidence, {} phase-locked repeats, {} wholly held in a locked cadence", gateWhy[0], gateWhy[1], gateWhy[2], gateWhy[3])
-                + std::format("; round 18: {} partly held frames left as they are", partlyKept));
+                + std::format("; round 18: {} partly held frames left as they are, {} per-cell parts of wholly held frames held as drawn", partlyKept, partsKept));
             // the lay-ins issued (one path since round 10: the deferred lay-in was removed)
             veyra::log::info("pushcore", std::format("source repair lay-ins: {}, each after the D3D11 context's GPU wait for its span work (the GPU wait: shipped)", layIns));
         }
