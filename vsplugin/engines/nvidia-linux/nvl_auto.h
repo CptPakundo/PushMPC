@@ -264,19 +264,23 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
         };
         plan();
         // RTX VSR comes down from level 4 only where frame generation would not reach 2x (Balanced), or VFG High would
-        // not (Prefer visuals: it goes for VFG at High); where no level helps, Prefer visuals takes VFG Medium from level 4
-        // down, one level at a time, until Medium reaches 2x (a weak card; the user, 2026-12-02: "Yes, step down"); where
-        // nothing reaches 2x, level 4 stands
+        // not (Prefer visuals: it goes for VFG at High). Where no level lets VFG High reach 2x (a weak card), Prefer
+        // visuals takes VFG Medium the same way from level 4 down, else VFG Low the same way, each at the full multiplier
+        // it reaches at its level (the user, 2026-12-02: "Yes, step down", "Yes, allow Low"; "dropping VFG's quality level
+        // hurts more than the upscaler's quality level"). Where nothing reaches 2x, no frame generation (VSR's level below)
         if (vsrFirst && k < 2) {
             const int k4 = k, q4 = q; const std::string stop4 = stop;
             while (level > 1 && k < 2) { --level; plan(); }
             if (k < 2) {
                 level = 4; k = k4; q = q4; stop = stop4;
                 if (autoQ && s.preset == 0) {
-                    std::string s2; int km = 1;
-                    for (int l = 4; l >= 1 && km < 2; --l) { level = l; km = pick(1, s2); }
-                    if (km >= 2) { k = km; q = 1; snprintf(b, sizeof(b), "VFG High cannot reach 2x; VFG Medium at VSR level %d; ", level); stop = b + s2; }
-                    else { level = 4; stop = "VFG High and Medium cannot reach 2x at any VSR level; " + stop4; }
+                    std::string s2; int kv = 1, qv = 1;
+                    for (int qq = 1; qq >= 0 && kv < 2; --qq) { qv = qq; for (int l = 4; l >= 1 && kv < 2; --l) { level = l; kv = pick(qq, s2); } }
+                    if (kv >= 2) {
+                        k = kv; q = qv;
+                        snprintf(b, sizeof(b), "%s cannot reach 2x; VFG %s %dx at VSR level %d; ", qv ? "VFG High" : "VFG High and Medium", qv ? "Medium" : "Low", kv, level);
+                        stop = b + s2;
+                    } else { level = 4; stop = "VFG High, Medium and Low cannot reach 2x at any VSR level; " + stop4; }
                 }
             }
         }
@@ -287,6 +291,9 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
         }
     }
     r.k = k; r.vfgQuality = q;
+    // no frame generation next to VSR's top level (Prefer visuals, Balanced): VSR takes the highest level whose plan fits
+    // the budget (the fill below raises it from level 1); level 4 alone may not fit on a weak card
+    if (vsrFirst && k < 2) level = 1;
     // --- the rest of the budget to VSR quality (frame generation is never lowered for it)
     if (wantVsr && s.sharper == 0) {
         const double fixed = base + fgCost(q, k) + over(k);

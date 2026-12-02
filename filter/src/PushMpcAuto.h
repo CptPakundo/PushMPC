@@ -1012,7 +1012,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         stop = brk;
         return best;
     };
-    bool visMedium = false;   // Prefer visuals: VFG Medium allowed once no RTX VSR level lets VFG High reach 2x (set below)
+    // Prefer visuals' VFG quality (set below): 0 High; 1 Medium (no RTX VSR level lets VFG High reach 2x); 2 Low (no level
+    // lets VFG Medium reach 2x either)
+    int visTier = 0;
     auto chooseFg = [&](double base) {
         Pick p;
         if (s.smoother == kOff) { p.mult = 1; p.stop = L"off"; return p; }
@@ -1038,16 +1040,15 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             std::wstring stop;
             int q = t.base;
             int mult = s.smoother != kAuto ? std::min(s.smoother, MaxMultiplier(m)) : pickFor(m, q, base, stop);
-            // Prefer visuals: the method's top quality at the highest multiplier that fits. VFG runs at High only (the user,
+            // Prefer visuals: the method's top quality at the highest multiplier that fits. VFG runs at High (the user,
             // 2026-12-02: "Prefer Visuals goes for VFG at high"); where High cannot reach 2x here, Decide lowers RTX VSR's
             // level below until it does. Other methods (PushFlow Quality): the top quality where it reaches 2x, else their
             // base quality
-            bool vfgHighOnly = false;
+            bool vfgVisuals = false;
             if (s.preset == AutoPreset::Visuals && m == FgMethod::Vfg && s.fgQuality == FgQuality::Auto) {
-                vfgHighOnly = true; q = t.upgrade;
+                // a card too weak for VFG High at 2x at any RTX VSR level: VFG Medium, else VFG Low (Decide sets the tier)
+                vfgVisuals = true; q = visTier == 2 ? t.fallback : visTier == 1 ? t.base : t.upgrade;
                 if (s.smoother == kAuto) { stop.clear(); mult = pickFor(m, q, base, stop); }
-                // a card too weak for VFG High at 2x at any RTX VSR level: VFG Medium (the user, 2026-12-02: "Fall back to Medium")
-                if (s.smoother == kAuto && mult < 2 && visMedium) { q = t.base; stop.clear(); mult = pickFor(m, q, base, stop); }
             } else if (s.smoother == kAuto && s.preset == AutoPreset::Visuals && t.upgrade >= 0) {
                 std::wstring s2; const int m2 = pickFor(m, t.upgrade, base, s2);
                 if (m2 >= 2) { mult = m2; q = t.upgrade; stop = s2; }
@@ -1063,7 +1064,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                 std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2);
                 if (m2 > mult) { mult = m2; q = t.fallback; stop = s2; }
             }
-            if (vfgHighOnly) {}   // no VFG Low in Prefer visuals (Medium only on the weak-card fallback above)
+            if (vfgVisuals) {}   // Prefer visuals' VFG tiers are decided above
             else if (s.smoother == kAuto && mult < 2 && t.fallback >= 0) { std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2); if (m2 >= 2) { mult = m2; q = t.fallback; stop = s2; } }
             // DLSS-G FG Lite: taken when it reaches a higher multiplier than standard DLSS-G (a card where standard does not fit)
             else if (s.smoother == kAuto && m == FgMethod::Dlssg && t.fallback == kDlssgLiteQ) {
@@ -1120,22 +1121,29 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         while (level > 1 && fg.mult < 2) { --level; fg = chooseFg(baseCost(nr)); }
     }
     // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
-    // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows); where no level lets VFG
-    // High reach 2x (a weak card), VFG Medium from level 4 down, one level at a time, until Medium reaches 2x (the user,
-    // 2026-12-02: "Fall back to Medium", "Yes, step down"); where Medium reaches 2x at no level either, level 4 and the
-    // next method at its top quality
+    // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows). Where no level lets VFG
+    // High reach 2x (a weak card): VFG Medium the same way from level 4 down, else VFG Low the same way, each at the full
+    // multiplier it reaches at its level (the user, 2026-12-02: "Fall back to Medium", "Yes, step down", "Yes, allow
+    // Low"; "dropping VFG's quality level hurts more than the upscaler's quality level"); where no VFG quality reaches 2x
+    // at any level, the next method at its top quality next to level 4
     const bool vfgAuto = g.has(kCapVfg) && (s.fgMethod == FgMethod::Auto || s.fgMethod == FgMethod::Vfg) && s.fgQuality == FgQuality::Auto;
     if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
         auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
+        const Pick fg4 = fg;
         while (level > 1 && !vfg2()) { --level; fg = chooseFg(baseCost(nr)); }
-        if (!vfg2()) {
-            level = 4; visMedium = true; fg = chooseFg(baseCost(nr));
-            const Pick fg4 = fg;
+        for (int tier = 1; tier <= 2 && !vfg2(); ++tier) {
+            visTier = tier; level = 4; fg = chooseFg(baseCost(nr));
             while (level > 1 && !vfg2()) { --level; fg = chooseFg(baseCost(nr)); }
-            if (vfg2()) fg.stop = std::format(L"VFG High cannot reach 2x; VFG Medium at RTX VSR level {}; {}", level, fg.stop);
-            else { level = 4; fg = fg4; fg.stop = L"VFG High and Medium cannot reach 2x at any RTX VSR level; " + fg.stop; }
         }
+        if (visTier > 0 && vfg2())
+            fg.stop = std::format(L"{} cannot reach 2x; VFG {} {}x at RTX VSR level {}; {}", visTier == 2 ? L"VFG High and Medium" : L"VFG High",
+                                  QualityName(fg.m, fg.q), fg.mult, level, fg.stop);
+        else if (!vfg2()) { level = 4; fg = fg4; fg.stop = L"VFG High, Medium and Low cannot reach 2x at any RTX VSR level; " + fg.stop; }
+        visTier = 0;
     }
+    // no frame generation next to RTX VSR's top level (Prefer visuals, Balanced): RTX VSR takes the highest level whose
+    // plan fits the budget (the fill below raises it from level 1); level 4 alone may not fit on a weak card
+    if (vsrFirst && fg.mult < 2) level = 1;
     r.multiplier = fg.mult; r.fgMethod = fg.m; r.fgQuality = fg.q; r.stoppedAt = fg.stop;
 
     // --- the quality upgrade at the same multiplier (Auto quality only)
@@ -1157,7 +1165,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     const wchar_t* mname = method == Upscaler::Rtx ? L"RTX VSR" : method == Upscaler::Fsr ? L"FSR" : method == Upscaler::IntelVsr ? L"Intel VSR" : method == Upscaler::Xess ? L"XeSS SR" : method == Upscaler::Anime && r.animeModel >= 0 ? AnimeSrModel(r.animeModel).label : L"NIS";
     if (s.sharper == kAuto) {
         if (!atOutput) {
-            if (rtxSr) while (level < 4 && fixedCost + vsr(level + 1) <= r.budgetMs) ++level;
+            // with frame generation the cut guard's test runs too (added to the plan below): Prefer visuals' fill counts it,
+            // so a raised level never takes its plan over the budget
+            const double guardMs = r.multiplier >= 2 && s.preset == AutoPreset::Visuals ? c.guardScore * c.card : 0.0;
+            if (rtxSr) while (level < 4 && fixedCost + guardMs + vsr(level + 1) <= r.budgetMs) ++level;
             r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);
         } else if (scale > 1.05) {
             r.sharperNote = std::format(L"off, the video already fills the {}x{} screen", d.width, d.height);

@@ -212,9 +212,11 @@ static void TestAuto()
                   "presets at %.2f fps: visuals VFG High, balanced rule A, performance most frames", fps);
         }
         {   // Prefer visuals on a weak card, as properties over card factors 1.0..4.0, each against plans with the VSR level
-            // and VFG quality pinned (the user, 2026-12-02: "Fall back to Medium", "Yes, step down"): (a) some level lets VFG
-            // High reach 2x: High 2x at the highest such level; (b) else some level lets VFG Medium reach 2x: Medium 2x at the
-            // highest such level; (c) else no frame generation and level 4. At least one factor takes (b) below level 4
+            // and VFG quality pinned (the user, 2026-12-02: "Fall back to Medium", "Yes, step down", "Yes, allow Low"): (a) some
+            // level lets VFG High reach 2x: High 2x at the highest such level; (b) else some level lets VFG Medium reach 2x:
+            // Medium at the highest such level; (c) else some level lets VFG Low reach 2x: Low at the highest such level; (d)
+            // else no frame generation and a plan that fits the budget. At least one factor takes (c); no plan overruns the
+            // budget
             Caps cw; cw.gpu = GpuClass::Rtx30; cw.vsr = cw.hdr = cw.vfg = true;
             Source s60 = src; s60.fps = 60000.0 / 1001;
             {
@@ -222,22 +224,27 @@ static void TestAuto()
                 const Plan pw = Decide(v, s60, d240, cw, slow);
                 printf("  weak card 60p visuals: x%d q%d L%d: %s\n", pw.k, pw.vfgQuality, pw.vsrLevel, pw.why.c_str());
             }
-            int nA = 0, nB = 0, nBlow = 0, nC = 0, bad = 0;
+            int nA = 0, nB = 0, nC = 0, nD = 0, nOver = 0, bad = 0;
             for (int ci = 10; ci <= 40; ++ci) {
                 Costs cs; cs.card = ci / 10.0;
                 const Plan a = Decide(v, s60, d240, cw, cs);
                 auto pinned = [&](int lvl, int q) { Settings p = v; p.sharper = lvl; p.fgQuality = q; return Decide(p, s60, d240, cw, cs); };
-                int lh = 0, kh = 0, lm = 0, km = 0;
-                for (int l = 4; l >= 1 && !lh; --l) { const Plan c = pinned(l, 2); if (c.k >= 2) { lh = l; kh = c.k; } }
-                if (!lh) for (int l = 4; l >= 1 && !lm; --l) { const Plan c = pinned(l, 1); if (c.k >= 2) { lm = l; km = c.k; } }
+                // the highest level where the pinned quality reaches 2x, and its multiplier there: High, else Medium, else Low
+                int lv[3] = {}, kv[3] = {};
+                for (int qi = 2; qi >= 0 && !(qi < 2 && lv[qi + 1]); --qi)
+                    for (int l = 4; l >= 1 && !lv[qi]; --l) { const Plan c = pinned(l, qi); if (c.k >= 2) { lv[qi] = l; kv[qi] = c.k; } }
+                const bool fits = a.predictedMs <= a.budgetMs;
+                nOver += !fits;
                 bool ok1;
-                if (lh) { ++nA; ok1 = a.k == kh && a.vfgQuality == 2 && a.vsrLevel == lh; }
-                else if (lm) { ++nB; nBlow += lm < 4; ok1 = a.k == km && a.vfgQuality == 1 && a.vsrLevel == lm; }
-                else { ++nC; ok1 = a.k < 2 && a.vsrLevel == 4 && !a.why.empty(); }
-                if (!ok1) { ++bad; printf("  weak card scan card %.1f: x%d q%d L%d; pinned High L%d x%d, Medium L%d x%d\n", cs.card, a.k, a.vfgQuality, a.vsrLevel, lh, kh, lm, km); }
+                if (lv[2]) { ++nA; ok1 = a.k == kv[2] && a.vfgQuality == 2 && a.vsrLevel == lv[2]; }
+                else if (lv[1]) { ++nB; ok1 = a.k == kv[1] && a.vfgQuality == 1 && a.vsrLevel == lv[1]; }
+                else if (lv[0]) { ++nC; ok1 = a.k == kv[0] && a.vfgQuality == 0 && a.vsrLevel == lv[0]; }
+                else { ++nD; ok1 = a.k < 2 && !a.why.empty(); }
+                if (!ok1 || !fits) { ++bad; printf("  weak card scan card %.1f: x%d q%d L%d %.2f/%.2f ms; pinned High L%d x%d, Medium L%d x%d, Low L%d x%d\n", cs.card, a.k, a.vfgQuality, a.vsrLevel,
+                                                   a.predictedMs, a.budgetMs, lv[2], kv[2], lv[1], kv[1], lv[0], kv[0]); }
             }
-            printf("  weak card scan 1.0..4.0: %d VFG High, %d VFG Medium (%d below level 4), %d no frame generation\n", nA, nB, nBlow, nC);
-            CHECK(bad == 0 && nBlow > 0, "weak card scan: visuals VFG High 2x at the highest level, else VFG Medium 2x at the highest level, else level 4 (%d wrong)", bad);
+            printf("  weak card scan 1.0..4.0: %d VFG High, %d VFG Medium, %d VFG Low, %d no frame generation; %d over budget\n", nA, nB, nC, nD, nOver);
+            CHECK(bad == 0 && nC > 0 && nOver == 0, "weak card scan: visuals VFG High, else Medium, else Low 2x at the highest level, else no frame generation; within budget (%d wrong)", bad);
         }
         Settings pr = LoadSettings([](const char* n) { return std::string(std::string(n) == "AutoPreset" ? "Visuals" : ""); });
         Settings dflt = LoadSettings([](const char*) { return std::string(); });

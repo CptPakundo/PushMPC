@@ -617,37 +617,49 @@ int main()
                 const Gpu g3060 = Family(kRtx30, L"RTX 3060");
                 Costs slow; slow.card = 3.0;
                 const Choice bw = Decide(bal, Source{ 1920, 1080, 59.94, false, 0.5, false }, d4k, slow, g3060), vw = Decide(vis, Source{ 1920, 1080, 59.94, false, 0.5, false }, d4k, slow, g3060);
-                wprintf(L"  weak card 60p: balanced %ls q%d %dx VSR L%d | visuals %ls q%d %dx VSR L%d\n", FgMethodLabel(bw.fgMethod), bw.fgQuality, bw.multiplier, bw.srLevel,
-                        FgMethodLabel(vw.fgMethod), vw.fgQuality, vw.multiplier, vw.srLevel);
+                wprintf(L"  weak card 60p: balanced %ls q%d %dx VSR L%d | visuals %ls q%d %dx VSR L%d, predicted %.2f of %.2f ms\n", FgMethodLabel(bw.fgMethod), bw.fgQuality, bw.multiplier, bw.srLevel,
+                        FgMethodLabel(vw.fgMethod), vw.fgQuality, vw.multiplier, vw.srLevel, vw.predictedMs, vw.budgetMs);
                 // Prefer visuals on this weak card, as properties over card factors 1.0..4.0, each against plans with RTX VSR's
-                // level, VFG and its quality pinned (the user, 2026-12-02: "Fall back to Medium", "Yes, step down"):
-                // (a) some level lets VFG High reach 2x: High 2x at the highest such level; (b) else some level lets VFG Medium
-                // reach 2x: Medium 2x at the highest such level; (c) else no VFG 2x, level 4 and a stated reason. At least one
-                // factor must take (b) below level 4 (the step-down path). The final level may sit above the highest such level:
-                // the budget fill after frame generation raises RTX VSR without the fixed-refresh spare (kFixedRefreshSpareMs)
-                // that frame generation's own fit needs, the same in every preset
+                // level, VFG and its quality pinned (the user, 2026-12-02: "Fall back to Medium", "Yes, step down", "Yes,
+                // allow Low"): (a) some level lets VFG High reach 2x: High 2x at the highest such level; (b) else some level
+                // lets VFG Medium reach 2x: Medium at the highest such level; (c) else some level lets VFG Low reach 2x: Low at
+                // the highest such level; (d) else no VFG 2x and a plan that fits the budget. At least one factor must take
+                // (c); no plan may overrun the budget. The final level may sit above the highest such level: the budget fill
+                // after frame generation raises RTX VSR without the fixed-refresh spare (kFixedRefreshSpareMs) that frame
+                // generation's own fit needs, the same in every preset
                 const Source s60{ 1920, 1080, 59.94, false, 0.5, false };
                 auto vfg2 = [](const Choice& c, int q) { return c.fgMethod == FgMethod::Vfg && c.fgQuality == q && c.multiplier >= 2; };
-                int nA = 0, nB = 0, nBlow = 0, nC = 0; bool scanOk = true; std::wstring scanGot;
+                int nA = 0, nB = 0, nC = 0, nD = 0, nOver = 0, nOldOver = 0; bool scanOk = true; std::wstring scanGot;
                 for (int ci = 10; ci <= 40; ++ci) {
                     Costs cs; cs.card = ci / 10.0;
                     const Choice a = Decide(vis, s60, d4k, cs, g3060);
                     auto pinned = [&](int lvl, FgQuality q) { Settings p = vis; p.sharper = lvl; p.fgMethod = FgMethod::Vfg; p.fgQuality = q; return Decide(p, s60, d4k, cs, g3060); };
-                    int lh = 0, mh = 0, lm = 0, mm = 0;
-                    for (int l = 4; l >= 1 && !lh; --l) { const Choice c = pinned(l, FgQuality::High); if (vfg2(c, 2)) { lh = l; mh = c.multiplier; } }
-                    if (!lh) for (int l = 4; l >= 1 && !lm; --l) { const Choice c = pinned(l, FgQuality::Medium); if (vfg2(c, 1)) { lm = l; mm = c.multiplier; } }
+                    // the highest level where the pinned quality reaches 2x, and its multiplier there: High, else Medium, else Low
+                    int lv[3] = {}, mv[3] = {};
+                    for (int qi = 2; qi >= 0 && !(qi < 2 && lv[qi + 1]); --qi)
+                        for (int l = 4; l >= 1 && !lv[qi]; --l) { const Choice c = pinned(l, FgQuality(qi)); if (vfg2(c, qi)) { lv[qi] = l; mv[qi] = c.multiplier; } }
+                    const bool fits = a.predictedMs <= a.budgetMs;
+                    nOver += !fits;
                     bool ok1;
-                    if (lh) { ++nA; ok1 = vfg2(a, 2) && a.multiplier == mh && a.srLevel >= lh; }
-                    else if (lm) { ++nB; nBlow += lm < 4; ok1 = vfg2(a, 1) && a.multiplier == mm && a.srLevel >= lm; }
-                    else { ++nC; ok1 = !(a.fgMethod == FgMethod::Vfg && a.multiplier >= 2) && a.srLevel == 4 && !a.stoppedAt.empty(); }
-                    if (!ok1) { scanOk = false; scanGot += std::format(L"[card {:.1f}: {} q{} {}x L{}; pinned High L{} {}x, Medium L{} {}x] ", cs.card, FgMethodLabel(a.fgMethod), a.fgQuality, a.multiplier, a.srLevel, lh, mh, lm, mm); }
+                    if (lv[2]) { ++nA; ok1 = vfg2(a, 2) && a.multiplier == mv[2] && a.srLevel >= lv[2]; }
+                    else if (lv[1]) { ++nB; ok1 = vfg2(a, 1) && a.multiplier == mv[1] && a.srLevel >= lv[1]; }
+                    else if (lv[0]) { ++nC; ok1 = vfg2(a, 0) && a.multiplier == mv[0] && a.srLevel >= lv[0]; }
+                    else {
+                        ++nD; ok1 = !(a.fgMethod == FgMethod::Vfg && a.multiplier >= 2) && fits && !a.stoppedAt.empty();
+                        // the plan before P13: no frame generation at RTX VSR level 4
+                        Settings old = vis; old.sharper = 4; old.smoother = kOff;
+                        const Choice o = Decide(old, s60, d4k, cs, g3060);
+                        if (o.predictedMs > o.budgetMs) ++nOldOver;
+                    }
+                    if (!ok1 || !fits) { scanOk = false; scanGot += std::format(L"[card {:.1f}: {} q{} {}x L{} {:.2f}/{:.2f} ms; pinned High L{} {}x, Medium L{} {}x, Low L{} {}x] ", cs.card, FgMethodLabel(a.fgMethod), a.fgQuality, a.multiplier, a.srLevel,
+                                                                 a.predictedMs, a.budgetMs, lv[2], mv[2], lv[1], mv[1], lv[0], mv[0]); }
                 }
-                wprintf(L"  weak card scan 1.0..4.0: %d VFG High, %d VFG Medium (%d below level 4), %d no VFG 2x\n", nA, nB, nBlow, nC);
+                wprintf(L"  weak card scan 1.0..4.0: %d VFG High, %d VFG Medium, %d VFG Low, %d no VFG 2x (%d of them over budget at level 4 alone, the plan before P13); %d over budget\n", nA, nB, nC, nD, nOldOver, nOver);
                 wprintf(L"  weak card 60p visuals stopped at: %ls\n", vw.stoppedAt.c_str());
-                check((bw.multiplier >= 2 || bw.srLevel == 1) && scanOk && nBlow > 0,
-                      L"weak card: balanced lowers VSR before losing frame generation; visuals: VFG High 2x at the highest level, else VFG Medium 2x at the highest level, else level 4",
-                      std::format(L"weak b {}x L{} | v {} q{} {}x L{} {} | scan: {} High {} Medium ({} below L4) {} none {}", bw.multiplier, bw.srLevel, FgMethodLabel(vw.fgMethod), vw.fgQuality,
-                                  vw.multiplier, vw.srLevel, vw.stoppedAt, nA, nB, nBlow, nC, scanGot));
+                check((bw.multiplier >= 2 || bw.srLevel == 1) && scanOk && nC > 0 && nOver == 0,
+                      L"weak card: balanced lowers VSR before losing frame generation; visuals: VFG High, else Medium, else Low 2x at the highest level, else no VFG; within budget",
+                      std::format(L"weak b {}x L{} | v {} q{} {}x L{} {} | scan: {} High {} Medium {} Low {} none {} over {}", bw.multiplier, bw.srLevel, FgMethodLabel(vw.fgMethod), vw.fgQuality,
+                                  vw.multiplier, vw.srLevel, vw.stoppedAt, nA, nB, nC, nD, nOver, scanGot));
                 // what gives way when the plan does not hold, per preset. (1) frames late although the GPU timings fit (the
                 // delivery check's cap): the multiplier comes down in every preset, Prefer visuals keeps VFG High under it.
                 // (2) the GPU slower than its table (learned costs 40 % up): each preset re-plans in its own order
