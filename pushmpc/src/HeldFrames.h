@@ -803,8 +803,10 @@ inline void AssignOwners(std::vector<RepairGroup>& groups)
 // anime (a walk on twos/threes, x6): the walking body's parts had 90-1240 unexplained cells of 1800-8200 (a share of
 // 5-16 %, so a share rule let them through) and the laid-in frames showed doubled legs on 21 of 63 real frames.
 // mixedLayers (the whole-frame plan of a pan, where layers held on screen meet layers that move with the camera): a cell
-// on such a boundary is a mix of both, so its value may lie anywhere in the range of both of its places at d1, and a cell
-// whose moved place a held layer covers at d1 is an occlusion
+// (a layer held on screen is the other held hypothesis there; a part's own test keeps its move only, measured: with the
+// unmoved hypothesis added for parts, walking bodies dropped from 500-740 to 70-80 unexplained cells and were laid in
+// again with doubled legs), a cell on such a boundary is a mix of both, so its value may lie anywhere in the range of
+// both of its places at d1, and a cell whose moved place a held layer covers at d1 is an occlusion
 inline uint32_t RedrawnAtEnd(const std::vector<uint8_t>& cells, const CellGrid& g0, const CellGrid& g1, int vx, int vy, float thr, uint32_t* interiorOut = nullptr,
                              const RegionFrame* f1 = nullptr, bool mixedLayers = false)
 {
@@ -833,11 +835,11 @@ inline uint32_t RedrawnAtEnd(const std::vector<uint8_t>& cells, const CellGrid& 
             if (interiorOut) ++*interiorOut;
             const float v0 = g0.v[c];
             if (v0 >= lo - thr && v0 <= hi + thr) continue;   // the part's own move explains it
-            {   // or it stayed where it was (a layer held on screen while the rest moves: the other held hypothesis)
+            if (mixedLayers) {   // in a pan's whole frame: or it stayed where it was (a layer held on screen while the camera moves)
                 float zl = 1e9f, zh = -1e9f;
                 for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) { const float v = g1.at(x + q, y + j); zl = std::min(zl, v); zh = std::max(zh, v); }
                 if (v0 >= zl - thr && v0 <= zh + thr) continue;
-                if (mixedLayers && v0 >= std::min(lo, zl) - thr && v0 <= std::max(hi, zh) + thr) continue;
+                if (v0 >= std::min(lo, zl) - thr && v0 <= std::max(hi, zh) + thr) continue;
             }
             // another layer that moved over it at d1 (its own translation explains its cells there): an occlusion, no redraw
             const size_t d = size_t(ty) * W + tx;
