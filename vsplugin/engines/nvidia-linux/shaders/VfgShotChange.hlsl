@@ -158,6 +158,11 @@ static const float kScoreWF[17] = { 2.4888, 1.8562, 0.9291, 0.0774, 0.5541, 2.57
 // NVOF's forward and backward vectors agreeing on more than this share of the frame: motion (a flash, an effect over a
 // moving scene), never a cut; real cuts reached 0.30 at most in the calibration (round 4)
 static const float kFlowVetoFb = 0.45;
+// ... but not across a picture-mean step at least this large (0..1): a lighting step behind a still foreground keeps
+// flowFb high, and VFG warped the background into the new light (P17: steps 0.107 and 0.186 at flowFb 0.53-0.59).
+// Flow-vetoed pairs without such a step reached 0.062 on the gate clips. Fades stay uncut: their steps (up to 0.154
+// a frame in a fast fade) fire no cut rule, which works on the mean-removed difference
+static const float kFlowVetoStep = 0.08;
 // without NVOF but with Fourier-Mellin (round 5): the 11 features, then fmRes, fmPeak, fmPeakT, |ln scale|, the bias;
 // threshold between the non-cuts' maximum 4.79 and the new hits 7.22 / 8.80
 static const float kScoreWM[16] = { 2.4749, 2.3527, 1.9973, 0.4635, 1.3661, 2.0152, 2.3969, 1.2112, 1.6009, 1.1158, 2.1457, 1.7366, -1.2315, -1.6694, 1.1647, -6.9630 };
@@ -928,7 +933,7 @@ void main(uint index : SV_GroupIndex)
         } else if (compare == 0) flags.Store2(kScoreOffset + 96, uint2(0u, 0u));
         const bool flowVeto = haveFlow && (flowFlags & 4u) != 0 && flowFb > kFlowVetoFb;
         const bool cut = compare != 0 && (barCut || (!flash && !hold &&
-                         (fixedRule || ((((adaptiveRule || darkRule || spikeRule) && !warpVetoed && !mcVetoed) || warpCut || mcCut || scoreCut) && !flowVeto))));
+                         (fixedRule || ((((adaptiveRule || darkRule || spikeRule) && !warpVetoed && !mcVetoed) || warpCut || mcCut || scoreCut) && (!flowVeto || abs(stats[1] - stats[0]) >= kFlowVetoStep * 255.0)))));
         if (compare != 0 && !hold) flags.Store3(kSpikeOffset, uint3(asuint(centredSad), asuint(histogram16), 1u));
         else if (compare == 0) flags.Store(kSpikeOffset + 8, 0u);
         flags.Store2(parity * 8, uint2(cut ? 1u : 0u, 0u));
