@@ -41,6 +41,16 @@ using Microsoft::WRL::ComPtr;
 using namespace pushmpc::held;
 
 static int g_fail = 0, g_checks = 0;
+// Round 16: what the host lays in. PlanRepairs keeps a redrawn part with its verdict (the host decides once per span, at
+// its first frame: PushCoreGpu.cpp repairWith); a single plan's view: the parts not judged redrawn.
+template <class... A> static std::vector<RepairGroup> PlanLaid(A&&... a)
+{
+    auto g = PlanRepairs(std::forward<A>(a)...);
+    g.erase(std::remove_if(g.begin(), g.end(), [](const RepairGroup& x) { return x.redrawn; }), g.end());
+    return g;
+}
+
+
 static void Check(bool ok, const std::string& what)
 {
     ++g_checks;
@@ -443,7 +453,7 @@ static void TestLayered()
     for (int f = 0; f < N; ++f) {
         shownA[f] = Layered::posA(f); shownB[f] = Layered::posB(f);
         if (f < 3 || f + 3 >= N) continue;
-        const auto groups = PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead);
+        const auto groups = PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead);
         if (getenv("HELD_DEBUG")) for (const auto& g : groups) std::printf("     frame %d: group %llu..%llu t %.2f cells %u v %.1f,%.1f\n", f, (unsigned long long)g.d0, (unsigned long long)g.d1, g.t, g.cells, g.vx, g.vy);
         for (const auto& g : groups) {
             auto covers = [&](double x, double y) { const uint32_t cx = uint32_t(x / cell), cy = uint32_t(y / cell); return cx < W && g.mask[size_t(cy) * W + cx] != 0; };
@@ -474,7 +484,7 @@ static void TestLayered()
     // redrawn frame (substitution), so the new mouth moves with the body instead of being cut out of it
     int subst = 0;
     for (int f = 3; f + 3 < N; ++f)
-        for (const auto& g : PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead)) subst += g.pairFrom != g.d0;
+        for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) subst += g.pairFrom != g.d0;
     Check(subst > 0, "a mouth redrawn inside the body's span: substitution pairs (" + std::to_string(subst) + ")");
 }
 
@@ -514,7 +524,7 @@ static void TestRegionRules()
         auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
         int body = 0, other = 0, limbSpan3 = 0, bg = 0, total = 0;
         for (int f = 4; f + 4 < N; ++f)
-            for (const auto& g : PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead)) {
+            for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) {
                 ++total;
                 auto on = [&](double x, double y) { return g.mask[size_t(y) * W + size_t(x)] != 0; };
                 if (on(bodyX(f) + 7, 45)) ++body;
@@ -555,7 +565,7 @@ static void TestRegionRules()
             }
             auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
             auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
-            const auto gs = PlanRepairs(11, frameAt, gridAt, kLookahead);   // 11: film 8 again (the repeat of 10)
+            const auto gs = PlanLaid(11, frameAt, gridAt, kLookahead);   // 11: film 8 again (the repeat of 10)
             const bool whole = gs.size() == 1 && gs[0].cells == W * H && gs[0].shiftX == 0.f && gs[0].carved == 0;
             if (kind == 0) Check(whole && gs[0].d0 == 10 && gs[0].d1 == 12 && std::fabs(gs[0].t - 0.5f) < 1e-3f, "pulldown repeat in a 24p pan: laid in whole, pair 10 -> 12 at t 0.5, no residual (" + std::to_string(gs.size()) + " part(s))");
             if (kind == 1) Check(whole && gs[0].d0 == 10 && gs[0].d1 == 13 && std::fabs(gs[0].t - 1.f / 3.f) < 1e-3f, "pulldown repeat of a drawing on twos (still camera): laid in whole between the drawing it repeats and the next (pair " +
@@ -599,7 +609,7 @@ static void TestRegionRules()
             for (int f = 5; f <= 13; f += 2) {   // held frames (odd)
                 ++heldFrames;
                 bool on = false;
-                for (const auto& g : PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes, nullptr, &st)) {
+                for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes, nullptr, &st)) {
                     const int cx = kind == 0 ? 80 : 30 + 4 * (f / 2) + 12, cy = kind == 0 ? 57 : 58;
                     on = on || g.mask[size_t(cy) * W + size_t(cx)] != 0;
                 }
@@ -649,7 +659,7 @@ static void TestMovingFlat()
         for (int f = 0; f < N; ++f) { grids[uint64_t(f)] = gridOf(f); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
         auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
         auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
-        for (int f = 4; f + 4 < N; ++f) visit(f, PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead));
+        for (int f = 4; f + 4 < N; ++f) visit(f, PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead));
     };
     // A
     {
@@ -1333,6 +1343,17 @@ static void TestRepeatCadence()
             taken += r; if (s >= 100 && s < 100 + 15) after += r;
         }
         Check(taken > 20 && after == 0, "repeat cadence: after a discontinuity the lock waits for half a second of repeats again (" + std::to_string(after) + " taken in the 15 frames after it)");
+    }
+    {
+        // a "repeat" with a mover of its own (a small layer scrolling on every frame) is no pure repeat: it is not marked
+        const uint32_t W = 160, H = 90; const uint32_t minC = uint32_t(kMinGroupShare * W * H) + 1;
+        auto frameWith = [&](uint32_t movers) {
+            RegionFrame r; r.valid = true; r.cells = W * H; r.changed.assign(r.cells, 0); r.moved.assign(r.cells, 0); r.motion.assign(r.cells, 0);
+            for (uint32_t i = 0; i < movers; ++i) { r.changed[i] = 1; r.motion[i] = PackMotion(0, 2); }
+            r.changedCells = movers; return r;
+        };
+        Check(RepeatHasMover(frameWith(minC), minC) && !RepeatHasMover(frameWith(minC - 1), minC) && !RepeatHasMover(frameWith(0), minC),
+              "repeat cadence: a repeat with a part-sized mover of its own keeps its own plan (" + std::to_string(minC) + " mover cells), noise-sized or none is marked");
     }
 }
 

@@ -641,6 +641,16 @@ inline RegionFrame CompareRegions(const CellGrid& prev, const CellGrid& cur, flo
 // Round 16: a phase-locked repeat (RepeatCadence) shows the frame before it: nothing changed and nothing moved. Its
 // coding noise left changed cells behind (hundreds of cell means over the threshold), which would split the frame into
 // noise-sized parts that keep the repeat's own picture (the stop the repair is there to remove).
+// A frame with a mover of its own at s (CompareRegions' movers: changed cells a translation explains, at least a part's
+// worth) is not a pure repeat: a small layer that moves on every frame (scrolling text, an effect) can leave the frame
+// under half of its neighbours' change. Such a frame keeps its own classification (its held parts are planned per cell).
+inline bool RepeatHasMover(const RegionFrame& r, uint32_t minCells)
+{
+    if (r.motion.size() != r.changed.size()) return false;
+    uint32_t n = 0;
+    for (size_t i = 0; i < r.motion.size(); ++i) n += r.motion[i] != 0;
+    return n >= minCells;
+}
 inline void MarkRepeat(RegionFrame& r)
 {
     if (!r.valid) return;
@@ -702,6 +712,7 @@ struct RepairGroup {
     float stepD0 = 0, stepD1 = 0;         // median change of the group's cells at d0 and at d1 (codes): the drawing steps
     float thr = kCellChangeCodes;         // the change threshold the plan used
     uint32_t carved = 0, substituted = 0; // mask cells given back to the frame / carried from pairFrom
+    bool redrawn = false;                 // round 16 (PartRedrawn): judged redrawn at this frame; the host decides once per span
     std::vector<uint8_t> mask;            // per cell 0 / 255
 };
 inline constexpr double kMinGroupShare = 0.0008;   // about 100 cells: a small part (a hand) is still a part
@@ -821,7 +832,7 @@ inline uint32_t RedrawnAtEnd(const std::vector<uint8_t>& cells, const CellGrid& 
     return bad;
 }
 inline bool PartRedrawn(uint32_t redrawn, uint32_t minPartCells) { return redrawn >= std::max<uint32_t>(kMinSubstitution, minPartCells); }
-// parts held as drawn (round 16), for the log; with `trace` every judged part (s, d0, d1, cells, interior, redrawn, held)
+// parts judged redrawn (round 16), for the log; with `trace` every judged part (s, d0, d1, cells, interior, redrawn, held)
 struct PlanStats { uint64_t redrawn = 0; bool trace = false; std::vector<std::array<uint64_t, 7>> parts; };
 
 template <class FrameAt, class GridAt>
@@ -1048,7 +1059,11 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             const uint32_t redrawn = RedrawnAtEnd(cells, *g0, *g1, int(r.vx), int(r.vy), thr, &interior, rfAt(r.d1));
             const bool held = PartRedrawn(redrawn, minCells);
             if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interior, redrawn, held ? 1u : 0u });
-            if (held) { if (stats) ++stats->redrawn; continue; }
+            // the verdict is kept with the part, not applied here: the parts differ a little from frame to frame (the keys),
+            // so a span could be laid in at one held frame and held at the next (a step forward and back); the host decides
+            // once per span, at its first frame (PushCoreGpu.cpp repairWith, spanDecision)
+            r.redrawn = held;
+            if (held && stats) ++stats->redrawn;
         }
         // a part that moves with the camera: the camera residual (the span stream places it at lerp(c(d0), c(d1), t))
         if (std::fabs(c1x) + std::fabs(c1y) >= 0.5f && std::fabs(r.vx - c1x) + std::fabs(r.vy - c1y) <= 1.5f) {

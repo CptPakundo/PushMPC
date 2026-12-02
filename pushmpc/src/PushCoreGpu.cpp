@@ -1170,7 +1170,7 @@ struct PushCore {
     ComPtr<ID3D12GraphicsCommandList> regionList;
     uint32_t regionListNext = 0, regionCurAlloc = 0;
     uint64_t repairedFrames = 0, repairedParts = 0, repairedWholly = 0, repairSubstitutions = 0, repairShifted = 0, repairCarved = 0;
-    uint64_t repairWhy[9]{};   // spans / frames not repaired: gate (no animation evidence), budget (graph over it), no part, no RGB copy, capture, generate, copy, composite; 8: budget (one new span per frame)
+    uint64_t repairWhy[10]{};  // spans / frames not repaired: gate (no animation evidence), budget (graph over it), no part, no RGB copy, capture, generate, copy, composite; 8: budget (one new span per frame); 9: redrawn (held as drawn, round 16)
     // the repair's GPU time: D3D12 timestamps around its span-stream work, per repaired frame (16 in flight)
     ComPtr<ID3D12QueryHeap> repairQueries; ComPtr<ID3D12Resource> repairQueryBuf; const uint64_t* repairQueryMap = nullptr;
     uint64_t repairQueryValue[16]{}; uint32_t repairQueryNext = 0; int repairQueryCur = -1; double tsPerMs = 0;
@@ -4015,7 +4015,11 @@ struct PushCore {
             // a repeat's coding noise is not the clip's noise floor (it is louder than a drawing's hold)
             if (wholly && !repeat) noiseFloor.Push(pushmpc::held::CellChangeP99(prev->second, grid));
             regionOf[seq] = pushmpc::held::CompareRegions(prev->second, grid, noiseFloor.Threshold());
-            // round 16: a phase-locked repeat shows the frame before it: nothing changed (its coding noise is no part)
+            // round 16: a phase-locked repeat shows the frame before it: nothing changed (its coding noise is no part); one
+            // with a mover of its own is not a pure repeat (planned as it is, not wholly held)
+            if (repeat && pushmpc::held::RepeatHasMover(regionOf[seq], uint32_t(pushmpc::held::kMinGroupShare * double(regionOf[seq].cells)) + 1)) {
+                repeat = false; whollyHeld[seq] = false; repeatSeq.erase(seq);
+            }
             if (repeat) pushmpc::held::MarkRepeat(regionOf[seq]);
             cadenceHist.Push(seq, regionOf[seq]);
         }
@@ -4126,7 +4130,7 @@ struct PushCore {
             routeProof(j.seq, j.pts, j.wholly ? "a wholly held frame, by the source repair" : "a partly held frame, by the source repair");
             pendingRepairMs = costRepair.p50() > 0 ? costRepair.p50() : 3.0;
             if (!repairLogged) { repairLogged = true; veyra::log::info("pushcore", std::format("source repair: first repaired frame {} ({} part(s), first pair {} -> {} at t {:.2f}, threshold {:.1f} codes)", j.seq, j.groups, j.firstFrom, j.firstTo, j.firstT, planThr.load())); }
-            if (repairLines < 40) { ++repairLines; veyra::log::info("pushcore", std::format("source repair: lay-in for source frame {} (pts {:.3f} s), {} part(s), {}", j.seq, double(j.pts) / 1e7, j.produced, j.wholly ? "wholly held" : "partly held")); }
+            if (repairLines < 40 || planStats.trace) { ++repairLines; veyra::log::info("pushcore", std::format("source repair: lay-in for source frame {} (pts {:.3f} s), {} part(s), {}", j.seq, double(j.pts) / 1e7, j.produced, j.wholly ? "wholly held" : "partly held")); }
         }
         return PUSHCORE_OK;
     }
@@ -4163,6 +4167,7 @@ struct PushCore {
                     int why = -1;
                     SpanRoute route = SpanRoute::Main;
                     if (!gate) why = 0;
+                    else if (g.redrawn) why = 9;   // round 16: redrawn at the span's first frame: held as drawn for the whole span
                     else if (!wholly && graphOver) why = 1;
                     else if (over && admittedNew) {
                         route = lowRoute ? lowPolicy.RouteOverBudget(lowOk, graphP95, repP95, 0.0, budget, lowNew) : SpanRoute::Drop;
@@ -4588,7 +4593,7 @@ struct PushCore {
                 repairedFrames, repairedWholly, repairedParts, repairSubstitutions, repairShifted, repairCarved,
                 repairWhy[0], repairWhy[1], repairWhy[2], repairWhy[3], repairWhy[4], repairWhy[5], repairWhy[6], repairWhy[7], repairWhy[8],
                 costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
-                + std::format("; round 16: {} parts held as drawn (redrawn, no coherent move: not laid in), {} phase-locked repeats found", planStats.redrawn, repeatCad.Repeats()));
+                + std::format("; round 16: {} spans held as drawn (redrawn at their first frame: not laid in), {} part judgements redrawn, {} phase-locked repeats found", repairWhy[9], planStats.redrawn, repeatCad.Repeats()));
             // the lay-ins issued (one path since round 10: the deferred lay-in was removed)
             veyra::log::info("pushcore", std::format("source repair lay-ins: {}, each after the D3D11 context's GPU wait for its span work (the GPU wait: shipped)", layIns));
         }
