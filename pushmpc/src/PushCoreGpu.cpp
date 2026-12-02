@@ -3320,7 +3320,12 @@ struct PushCore {
             pendingIn.pop_front();
             acts.clear();
             // repair mode: a held frame is repaired, not dropped (its parts get their in-betweens at the source rate)
-            retimer.Push(seq, isHeld && retimingOn() && !repairMode() && holdRetimeWanted(), disc, acts);
+            // round 17: without a span stream the re-timer drops a held frame (its slot then shows the span's generated
+            // frame) only where the repair gate would let a whole-frame lay-in through: Animation On, a phase-locked repeat
+            // or a held frame inside a locked cadence. MEASURED: on a game capture with irregular dropped frames this path
+            // dropped 264 frames and changed 9 real slots (frames whose small real change the strict test calls held)
+            const bool dropOk = RepairGate(haveSettings && settings.heldFrames >= 2, true, repeat, cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
+            retimer.Push(seq, isHeld && retimingOn() && !repairMode() && holdRetimeWanted() && dropOk, disc, acts);
             for (const auto& a : acts) {
                 if (a.kind == Action::Drop) {
                     if (auto wd = waiting.find(a.frame); wd != waiting.end()) {
