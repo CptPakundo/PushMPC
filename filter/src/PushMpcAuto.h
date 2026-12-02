@@ -463,6 +463,24 @@ inline constexpr double kDebandAnimeLowBpp = 0.5;
 // VSR style Auto: Blu-ray class at or above this (1080p H.264 remux 0.5-0.7, UHD HEVC ~0.68): high bitrate
 inline constexpr double kHighBitrateBpp = 0.40;
 
+// Round 20: Auto's upscaler is chosen by closeness to the high-resolution original (the user's rule: no processing that
+// degrades the picture; pick by fidelity to the ground truth). MEASURED on an RTX 5090 (2026-12-02): real excerpts of the
+// user's library (drawn, CG and live; SDR and HDR; 4K and 1080p originals) scaled down to the sizes PushMPC enlarges from
+// (clean, and encoded at 1080p at 0.065 / 0.13 bits per pixel like a web stream), every upscaler and level through the real
+// pipeline, compared at the original's size with a plain lanczos resize of the same pipeline picture:
+//  - 2x (1080p to 4K), clean or compressed: every upscaler further from the original than the plain resize (see
+//    AutoSrHelps for the numbers); the streaming style the worst everywhere (-3 to -12 dB, halos 3-30x the resize's);
+//  - artifact reduction of a low-bitrate picture already at the output size: a tie at best (-0.44 to +0.12 dB).
+// Where no upscaler is closer, Auto steps aside: the picture leaves PushMPC at its own size and the renderer resizes it
+// (frame generation then runs at the source size). The user's own upscaler or level is always applied as chosen.
+inline constexpr double kSrMinEnlarge = 2.9;   // 720p / 540p / SD to 4K (3x and more); 2x measured a loss everywhere
+// Whether Auto's upscaler (RTX VSR, high bitrate style) is measured closer to the original than a plain resize for this
+// enlargement and the picture's measured content class (0 measuring, 1 drawn, 2 3D CG, 3 live action, 4 game footage)
+inline bool AutoSrHelps(double enlarge, int contentClass)
+{
+    return enlarge >= kSrMinEnlarge && contentClass == 1;
+}
+
 inline bool CadenceEven(double refresh, double outFps)
 {
     if (outFps <= 0) return false;
@@ -806,21 +824,25 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         }
         Settings sf = s; sf.upscaler = g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis;
         Choice cf = Decide(sf, src, d, c, g);
+        // round 20: where neither Intel upscaler is taken, Auto's plain path (FSR / NIS step aside where AutoSrHelps says so);
+        // the shader upscaler stays the yardstick for the frame generation step above
+        auto plain = [&]() { Gpu gf = g; gf.available &= ~((1u << kCapXessSr) | (1u << kCapIvsr)); return Decide(s, src, d, c, gf); };
         std::wstring why;
         for (const Upscaler u : { Upscaler::Xess, Upscaler::IntelVsr }) {
             if (u == Upscaler::Xess ? !xessAuto : !g.has(kCapIvsr)) continue;
             const wchar_t* name = u == Upscaler::Xess ? L"XeSS SR" : L"Intel VSR";
             Settings si = s; si.upscaler = u;
             Choice ci = Decide(si, src, d, c, g);
-            if (!ci.sr) return cf;   // nothing to upscale: the same either way
+            if (!ci.sr) return plain();   // nothing to upscale: the same either way
             if (ci.multiplier >= cf.multiplier && (ci.predictedMs <= ci.budgetMs || ci.predictedMs <= cf.predictedMs)) {
                 ci.sharperNote += std::format(L" ({}: no frame generation step lost){}", name, why);
                 return ci;
             }
             why += std::format(L" ({} would cost frame generation: {}x instead of {}x, or {:.1f} of {:.1f} ms)", name, ci.multiplier, cf.multiplier, ci.predictedMs, ci.budgetMs);
         }
-        cf.sharperNote += why;
-        return cf;
+        Choice cp = plain();
+        cp.sharperNote += why;
+        return cp;
     }
     // --- the upscaler: RTX VSR on NVIDIA RTX, else FSR, else NIS (the user's choice when this GPU can run it)
     Upscaler method = g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis;
@@ -893,14 +915,23 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     }
 
     // --- sharpening: fixed level, Off, or Auto (starts at level 1; artifact reduction only on a low bitrate, RTX only)
+    // round 20: Auto's own upscaler (sharper and upscaler both Auto) steps aside where it was measured no closer to the
+    // original than a plain resize (AutoSrHelps): RTX VSR (also through ZLUDA), FSR and NIS were measured; the anime
+    // upscalers, XeSS SR and Intel VSR keep their own Auto rules (not measurable on this study's GPU)
+    // (FSR and NIS were further from the original than the plain resize at every enlargement; RTX VSR helps only in its
+    // high bitrate style, so not where the GPU lacks it)
+    const bool srMeasured = method == Upscaler::Rtx || method == Upscaler::Fsr || method == Upscaler::Nis;
+    const bool srHelps = method == Upscaler::Rtx && g.has(kCapVsrFamilies) && AutoSrHelps(scale, src.contentClass);
+    const bool srAside = s.sharper == kAuto && s.upscaler == Upscaler::Auto && srMeasured && !atOutput && !srHelps;
     bool srOn = false; int level = 0;
-    if (s.sharper == kOff) { srOn = false; }
+    if (s.sharper == kOff || srAside) { srOn = false; }
     else if (s.sharper != kAuto) { srOn = !(atOutput && !rtxSr); level = srOn ? s.sharper : 0; }
     else if (!atOutput) { srOn = true; level = 1; }
     else { srOn = false; } // decided after frame generation
     if (!rtxSr && srOn) level = 1;   // FSR / NIS have no levels
-    const double pixOut = Pix(atOutput ? src.w : (s.sharper == kOff ? src.w : upW), atOutput ? src.h : (s.sharper == kOff ? src.h : upH));
-    const double pixFg = s.sharper == kOff || atOutput ? Pix(src.w, src.h) : Pix(upW, upH);
+    const bool srOffSize = s.sharper == kOff || srAside;   // the picture leaves at the source size
+    const double pixOut = Pix(atOutput ? src.w : (srOffSize ? src.w : upW), atOutput ? src.h : (srOffSize ? src.h : upH));
+    const double pixFg = srOffSize || atOutput ? Pix(src.w, src.h) : Pix(upW, upH);
     const bool upscaled = srOn && !atOutput;
     (void)upscaled;
 
@@ -918,11 +949,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (rtxSr && !atOutput) {
         VsrStyle st = s.vsrStyle;
         if (st == VsrStyle::Auto) {
-            st = VsrStyle::Standard;
-            if (g.has(kCapVsrFamilies) && src.bppEq >= 0) {
-                if (src.bppEq <= kLowBitrateBpp && g.family != kRtx20) { st = VsrStyle::Streaming; styleNote = L", streaming style (low bitrate)"; }
-                else if (src.bppEq >= kHighBitrateBpp) { st = VsrStyle::HighBitrate; styleNote = L", high bitrate style (Blu-ray class bitrate)"; }
-            }
+            // round 20: the high bitrate style where the files are there (measured closest to the original of the RTX VSR
+            // styles at every enlargement and bitrate); never the streaming style (the furthest everywhere, with halos,
+            // also on the compressed web-stream inputs it is made for)
+            st = g.has(kCapVsrFamilies) ? VsrStyle::HighBitrate : VsrStyle::Standard;
+            styleNote = st == VsrStyle::HighBitrate ? L", high bitrate style (closest to the original, measured)" : L"";
         } else if (st != VsrStyle::Standard && !g.has(kCapVsrFamilies)) {
             styleNote = L", standard style (" + g.reason[kCapVsrFamilies] + L")"; st = VsrStyle::Standard;
         } else if (st != VsrStyle::Standard) styleNote = std::format(L", {} style", VsrStyleLabel(st));
@@ -1099,15 +1130,18 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs;
     const wchar_t* mname = method == Upscaler::Rtx ? L"RTX VSR" : method == Upscaler::Fsr ? L"FSR" : method == Upscaler::IntelVsr ? L"Intel VSR" : method == Upscaler::Xess ? L"XeSS SR" : method == Upscaler::Anime && r.animeModel >= 0 ? AnimeSrModel(r.animeModel).label : L"NIS";
     if (s.sharper == kAuto) {
-        if (!atOutput) {
+        if (srAside) {
+            r.sharperNote = std::format(L"off, plain resize by the renderer ({:.1f}x {}: {} measured further from the original than a plain resize)", scale,
+                                        src.contentClass == 0 ? L"while the content is measured" : src.contentClass == 1 ? L"drawn" : src.contentClass == 2 ? L"3D CG"
+                                        : src.contentClass == 3 ? L"live action" : L"game footage", mname);
+        } else if (!atOutput) {
             if (rtxSr) while (level < 4 && fixedCost + vsr(level + 1) <= r.budgetMs) ++level;
             r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);
         } else if (scale > 1.05) {
             r.sharperNote = std::format(L"off, the video already fills the {}x{} screen", d.width, d.height);
         } else if (lowBitrate && rtxSr) {
-            srOn = true;
-            if (fixedCost + vsr(1) <= r.budgetMs) { level = 1; while (level < 4 && fixedCost + vsr(level + 1) <= r.budgetMs) ++level; r.sharperNote = std::format(L"artifact reduction level {}, {}", level, rateNote); }
-            else { srOn = false; level = 0; r.sharperNote = L"off, no GPU time left after frame generation"; }
+            // round 20: artifact reduction measured no closer to the original than the picture as it is (a tie at best)
+            r.sharperNote = std::format(L"off, the video is already {}x{} ({}; artifact reduction measured no closer to the original)", src.w, src.h, rateNote);
         } else {
             r.sharperNote = std::format(L"off, the video is already {}x{} ({})", src.w, src.h, rateNote);
         }

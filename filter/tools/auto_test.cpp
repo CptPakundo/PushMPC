@@ -41,6 +41,10 @@ int main()
     Display d60{ L"60", 60.0, 1920, 1080, false };
     Display d144{ L"1440p144", 144.0, 2560, 1440, false };
     Display d120{ L"4K 120", 119.88, 3840, 2160, false };
+    // round 20: Auto's upscaler steps aside at 2x (AutoSrHelps). The budget cases below were written for a plan with RTX VSR
+    // in it (1080p -> 4K): they keep it as the user's own choice (RTX VSR in the style they had), so they still test the budget
+    Settings vsrPinned; vsrPinned.upscaler = Upscaler::Rtx; vsrPinned.vsrStyle = VsrStyle::Streaming;   // the style these cases had (0.011 bits per pixel)
+    Settings vsrHb = vsrPinned; vsrHb.vsrStyle = VsrStyle::HighBitrate;                                // ... and at Blu-ray class bitrates
     Run("1080p23.976 Blu-ray, 240 Hz fixed", { 1920, 1040, 23.976, false, 0.5 }, d4k);
     Run("1080p23.976 Blu-ray, 240 Hz VRR", { 1920, 1040, 23.976, false, 0.5 }, d4kVrr);
     Display d4kBattery = d4k; d4kBattery.battery = true;
@@ -207,7 +211,9 @@ int main()
         check(!named.cardMeasured && std::fabs(named.card - 6.0) < 1e-9 && !ApplyMeasuredCard(named), L"no speed test yet: the name table stays (RX 7600 = 6.0)");
         // RTX VSR on GTX 16 through the unlock: Auto picks it when the capability is available, with the GTX VSR prior
         Gpu g16 = Family(kGtx, L"GTX 1660 Ti"); g16.available |= 1u << kCapRtxVsr;
-        const Choice c5 = Decide({}, film, d144, cold, g16);
+        // (round 20: Auto's upscaler steps aside at 1.3x and without the high bitrate style: the user's RTX VSR choice)
+        Settings rtxUp; rtxUp.upscaler = Upscaler::Rtx;
+        const Choice c5 = Decide(rtxUp, film, d144, cold, g16);
         check(c5.srMethod == Upscaler::Rtx && c5.sr, L"GTX 16 with the Gtx16Vsr capability: RTX VSR", c5.sharperNote);
         // unlock decisions (pure)
         using namespace pmu;
@@ -317,7 +323,8 @@ int main()
                 const Source sd720{ 1280, 720, 23.976, false, 0.5 };
                 Gpu r5 = Family(kRdna1, L"AMD Radeon RX 5700 XT"); Gpu r5h = r5; r5h.available |= 1u << kCapHlxFsr4;
                 Costs k5 = cold; k5.card = 2.0; k5.pfBenched = true;
-                const Choice s0 = Decide({}, sd720, d144, k5, r5), s1 = Decide({}, sd720, d144, k5, r5h);
+                Settings fsrUp; fsrUp.upscaler = Upscaler::Fsr;   // round 20: Auto steps aside from FSR; the user's FSR is costed
+                const Choice s0 = Decide(fsrUp, sd720, d144, k5, r5), s1 = Decide(fsrUp, sd720, d144, k5, r5h);
                 check(s0.sr && s1.sr && s1.srMethod == Upscaler::Fsr && s1.predictedMs >= s0.predictedMs, L"RX 5700 XT with HLX FSR 4: FSR upscaling, costed higher until measured",
                       std::format(L"{:.2f} vs {:.2f} ms", s1.predictedMs, s0.predictedMs));
             }
@@ -447,7 +454,7 @@ int main()
             // the fixed-refresh spare: a GPU 10 % slower than the 5090 tables
             Costs slower; slower.fgScale[kKeyVfgMed] = 1.1;
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 };
-            const Choice f = Decide({}, clipA, w240, slower, {}), v = Decide({}, clipA, vrr240, slower, {});
+            const Choice f = Decide(vsrHb, clipA, w240, slower, {}), v = Decide(vsrHb, clipA, vrr240, slower, {});   // with RTX VSR in the plan (round 20)
             check(EveryRefresh(w240, 239.76) && !EveryRefresh(w240, 119.88) && !EveryRefresh(vrr240, 239.76),
                   L"one new frame per refresh: 10x at 240 Hz fixed, not 5x, not with VRR");
             check(f.multiplier == 5 && f.stoppedAt.find(L"spare") != std::wstring::npos && v.multiplier == 10,
@@ -861,9 +868,9 @@ int main()
         const double f2Ms = RouteMeanMs(f2w3);
         for (const Display& disp : { d4k, d4kVrr }) {
             const std::wstring dn = disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed";
-            const Choice without = Decide({}, anime, disp, base, {});
+            const Choice without = Decide(vsrPinned, anime, disp, base, {});
             Source armed = anime; armed.route = f2w3;
-            const Choice with = Decide({}, armed, disp, base, {});
+            const Choice with = Decide(vsrPinned, armed, disp, base, {});
             // not armed: VRR 10x (the refresh is the limit). At the fixed refresh line-art protection now stays on (round 11)
             // and on these priors 10x with it misses its 1 ms spare: the highest even cadence that fits with it
             check((disp.vrr ? without.multiplier == 10 : without.multiplier >= 2 && CadenceEven(disp.refreshHz, anime.fps * without.multiplier)) && without.routeMs == 0.0
@@ -887,38 +894,38 @@ int main()
                                  std::format(L"{}x = {:.1f} fps at {:.2f} Hz", with.multiplier, anime.fps * with.multiplier, disp.refreshHz));
             // a route that leaves 10x no room even at the lowest VSR level: the largest multiplier that fits with it
             Source armed2 = anime; armed2.route = f2w3; armed2.route.repairMs = 8.0;
-            const Choice w2 = Decide({}, armed2, disp, base, {});
-            Settings fixedUp; fixedUp.smoother = w2.multiplier + 1;
+            const Choice w2 = Decide(vsrPinned, armed2, disp, base, {});
+            Settings fixedUp = vsrPinned; fixedUp.smoother = w2.multiplier + 1;
             const Choice up1 = Decide(fixedUp, armed2, disp, base, {});
             check(w2.multiplier >= 2 && (disp.vrr ? w2.multiplier < without.multiplier : w2.multiplier <= without.multiplier) && w2.predictedMs <= w2.budgetMs && (!disp.vrr || up1.predictedMs > up1.budgetMs),
                   L"Decide F2 " + dn + L": a route over 10x's room at any VSR level: the highest multiplier that fits with it",
                   std::format(L"{}x {:.1f} of {:.1f} ms (route {:.2f}); {}x would take {:.1f}", w2.multiplier, w2.predictedMs, w2.budgetMs, w2.routeMs, up1.multiplier, up1.predictedMs));
             // disarmed (RouteWatch's Term is empty again): the choice before the arm comes back
-            const Choice back = Decide({}, anime, disp, base, {});
+            const Choice back = Decide(vsrPinned, anime, disp, base, {});
             check(back.multiplier == without.multiplier && back.predictedMs == without.predictedMs, L"Decide F2 " + dn + L": the route disarmed: back to the choice before it");
             // a faster GPU (the same work at half the time: a prior factor 0.5) keeps 10x with the same route cost
             Costs fast = base; fast.card = 0.5;
-            const Choice f = Decide({}, armed, disp, fast, {});
+            const Choice f = Decide(vsrPinned, armed, disp, fast, {});
             check(f.multiplier == 10 && f.routeMs > 0, L"Decide F2 " + dn + L": a faster GPU keeps 10x with the route counted",
                   std::format(L"{}x {:.1f} of {:.1f} ms", f.multiplier, f.predictedMs, f.budgetMs));
             // a fixed Smoother stays the user's: the route term never moves it
-            Settings five; five.smoother = 5;
+            Settings five = vsrPinned; five.smoother = 5;
             check(Decide(five, armed, disp, base, {}).multiplier == 5 && Decide(five, anime, disp, base, {}).multiplier == 5, L"Decide F2 " + dn + L": a fixed Smoother stays as set with the route counted");
         }
         const Source anime1080{ 1920, 1080, 23.976, false, 0.5 };
-        const Choice noRoute = Decide({}, anime1080, d4k, base, {});
+        const Choice noRoute = Decide(vsrPinned, anime1080, d4k, base, {});
         Source heavy = anime1080; heavy.route.repairMs = noRoute.budgetMs; heavy.route.repairShare = 1.0;
-        const Choice h = Decide({}, heavy, d4k, base, {});
+        const Choice h = Decide(vsrPinned, heavy, d4k, base, {});
         check(h.multiplier < 2, L"Decide: a route that takes the whole budget leaves no room for frame generation", std::format(L"{}x (without {}x): {}", h.multiplier, noRoute.multiplier, h.stoppedAt));
         Source tiny = anime1080; tiny.route.repairMs = 1e-3; tiny.route.repairShare = 1.0;
-        check(Decide({}, tiny, d4k, base, {}).multiplier == noRoute.multiplier, L"Decide: a route that costs next to nothing changes nothing");
+        check(Decide(vsrPinned, tiny, d4k, base, {}).multiplier == noRoute.multiplier, L"Decide: a route that costs next to nothing changes nothing");
         // Round 12b: the line-art compose is part of the hold compose, so a counted term whose compose carried line art
         // (RouteCost.lineInCompose, from pushcore's composeLine) already holds it; Decide no longer adds its line-art prior
         // on top (mpcfix F2L, window 9: 0.49 ms per source frame in the term beside the 1.8 ms prior at 10x)
         {
             RouteCost f2l; f2l.testMs = 0.35; f2l.repairMs = 4.1; f2l.repairShare = 0.66; f2l.composeMs = 0.49; f2l.composeShare = 1.0;
             RouteCost f2lLine = f2l; f2lLine.lineInCompose = true;
-            Settings ten; ten.smoother = 10; ten.sharper = 2;   // fixed, so only the cost moves
+            Settings ten = vsrPinned; ten.smoother = 10; ten.sharper = 2;   // fixed, so only the cost moves
             Source sNo = anime; sNo.route = f2l; Source sLine = anime; sLine.route = f2lLine;
             const Choice cNo = Decide(ten, sNo, d4kVrr, base, {}), cLine = Decide(ten, sLine, d4kVrr, base, {});
             const double prior10 = 9 * kLineArtMs4k * Pix(3840, 2160) * base.card;   // the line-art prior at 10x for the 4K output (1.8 ms)
@@ -934,7 +941,7 @@ int main()
                   L"Decide, round 12b: the flag without a measured compose share keeps the line-art prior",
                   std::format(L"{:.2f} / {:.2f} ms against {:.2f}", cNs.predictedMs, cNc.predictedMs, cLine.predictedMs));
             for (const Display& disp : { d4k, d4kVrr }) {
-                const Choice aNo = Decide({}, sNo, disp, base, {}), aLine = Decide({}, sLine, disp, base, {});
+                const Choice aNo = Decide(vsrPinned, sNo, disp, base, {}), aLine = Decide(vsrPinned, sLine, disp, base, {});
                 check(aLine.multiplier >= aNo.multiplier && (aLine.holdFlags & 6u) == 6u && (aNo.holdFlags & 6u) == 6u && aLine.predictedMs <= aLine.budgetMs,
                       std::wstring(L"Decide, round 12b, Auto ") + (disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed") + L": counted once, never a lower multiplier; line art + sign hold stay",
                       std::format(L"{}x {:.1f} of {:.1f} ms (with the prior again: {}x {:.1f})", aLine.multiplier, aLine.predictedMs, aLine.budgetMs, aNo.multiplier, aNo.predictedMs));
@@ -983,7 +990,7 @@ int main()
                 const Ev e = w.Observe(!reload, reload ? false : true, i % 2 ? lo : f2w3, t0 + i);
                 events += e != Ev::None;
                 Source s = anime; s.route = w.Term();
-                const int k = Decide({}, s, d4k, base, {}).multiplier;
+                const int k = Decide(vsrPinned, s, d4k, base, {}).multiplier;
                 if (k0 < 0) k0 = k; else steady &= k == k0;
             }
             check(events == 0 && steady && w.Counted() && std::fabs(RouteMeanMs(w.Term()) - f2Ms) < 1e-9,
@@ -1083,7 +1090,7 @@ int main()
                     const std::wstring dn = std::format(L"{} card {:.1f}", disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed", card);
                     Costs costs{}; costs.card = card;
                     Source s21 = anime; s21.route = r21; Source s41 = anime; s41.route = r41;
-                    const Choice k21 = Decide({}, s21, disp, costs, {}), k41 = Decide({}, s41, disp, costs, {});
+                    const Choice k21 = Decide(vsrPinned, s21, disp, costs, {}), k41 = Decide(vsrPinned, s41, disp, costs, {});
                     check(k41.multiplier <= k21.multiplier && k41.predictedMs <= k41.budgetMs && std::fabs(k41.routeMs - 4.1) < 1e-9,
                           L"route growth, Decide F2 " + dn + L": 4.1 ms never more than 2.1 ms, and it fits",
                           std::format(L"2.1 ms: {}x VSR L{} {:.1f} of {:.1f} ms; 4.1 ms: {}x VSR L{} {:.1f} of {:.1f} ms [{}]", k21.multiplier, k21.srLevel, k21.predictedMs, k21.budgetMs,
@@ -1097,14 +1104,14 @@ int main()
                     uint32_t running = uint32_t(k21.multiplier); int reloads = 0; bool down = true;
                     for (int i = 1; i <= 40; ++i) {
                         Source si = anime; si.route = r21; si.route.repairMs = (2.1 + 0.05 * i - 0.3) / 0.6;
-                        const uint32_t k = uint32_t(Decide({}, si, disp, costs, {}).multiplier);
+                        const uint32_t k = uint32_t(Decide(vsrPinned, si, disp, costs, {}).multiplier);
                         if (RouteGrowthApplies(running, k)) { down &= k < running; running = k; ++reloads; }
                     }
                     check(down && reloads <= int(k21.multiplier) - 1 && running <= uint32_t(k41.multiplier),
                           L"route growth, host F2 " + dn + L": a creeping term: only step-downs, finitely many",
                           std::format(L"{} reload(s), {}x -> {}x", reloads, k21.multiplier, running));
                     // a fixed Smoother stays the user's: no step-down
-                    Settings ten; ten.smoother = 10;
+                    Settings ten = vsrPinned; ten.smoother = 10;
                     check(!RouteGrowthApplies(uint32_t(Decide(ten, s21, disp, costs, {}).multiplier), uint32_t(Decide(ten, s41, disp, costs, {}).multiplier)),
                           L"route growth, host F2 " + dn + L": a fixed Smoother (10x) is not stepped down");
                 }
@@ -1113,7 +1120,7 @@ int main()
             for (int pc = 30; pc <= 100 && !found; ++pc) {
                 Costs costs{}; costs.card = pc / 100.0;
                 Source s21 = anime; s21.route = r21; Source s41 = anime; s41.route = r41;
-                const int a = Decide({}, s21, d4k, costs, {}).multiplier, b = Decide({}, s41, d4k, costs, {}).multiplier;
+                const int a = Decide(vsrPinned, s21, d4k, costs, {}).multiplier, b = Decide(vsrPinned, s41, d4k, costs, {}).multiplier;
                 if (a == 10 && b < 10) { found = true; at = costs.card; k21m = a; k41m = b; }
             }
             check(found && RouteGrowthApplies(uint32_t(k21m), uint32_t(k41m)),
@@ -1248,7 +1255,75 @@ int main()
         }
         wprintf(L"  round 6: %d failed\n", routeFails);
     }
+    int r20Fails = 0;
+    {   // round 20: the upscaler by closeness to the original (AutoSrHelps): Auto steps aside where no upscaler was measured closer
+        wprintf(L"round 20: upscaler by fidelity\n");
+        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); r20Fails += ok ? 0 : 1; };
+        auto src = [](UINT w, UINT h, double bpp, int cls) { Source x{ w, h, 23.976, false, bpp }; x.contentClass = cls; x.contentConf = cls ? 0.95f : 0.0f; return x; };
+        // 2x (1080p -> 4K): plain resize whatever the content and bitrate; the output stays at the source size, frame
+        // generation is costed at the source size (a higher or equal multiplier than with VSR in the plan)
+        for (const int cls : { 0, 1, 2, 3, 4 })
+            for (const double bpp : { 0.06, 0.5 }) {
+                const Choice c = Decide({}, src(1920, 1080, bpp, cls), d4k, {}, {});
+                check(!c.sr && c.outW == 1920 && c.outH == 1080 && c.sharperNote.find(L"plain resize") != std::wstring::npos,
+                      std::format(L"2x, class {}, {:.2f} bpp: Auto's upscaler steps aside (plain resize, source size out)", cls, bpp), c.sharperNote);
+            }
+        {
+            const Choice aside = Decide({}, src(1920, 1080, 0.5, 3), d4k, {}, {}), pinned = Decide(vsrPinned, src(1920, 1080, 0.5, 3), d4k, {}, {});
+            Settings off; off.sharper = kOff;
+            const Choice none = Decide(off, src(1920, 1080, 0.5, 3), d4k, {}, {});
+            check(aside.multiplier >= pinned.multiplier && aside.multiplier == none.multiplier && std::fabs(aside.predictedMs - none.predictedMs) < 1e-9,
+                  L"2x aside: the plan of Sharper Off (frame generation at the source size; never a lower multiplier than with VSR)",
+                  std::format(L"{}x {:.2f} ms; Sharper Off {}x {:.2f} ms; with VSR {}x {:.2f} ms", aside.multiplier, aside.predictedMs, none.multiplier, none.predictedMs, pinned.multiplier, pinned.predictedMs));
+        }
+        // 3x and more on drawn content: RTX VSR in the high bitrate style; on live action, 3D CG, game footage and while the
+        // content is still measured: plain
+        for (const auto& [w, h] : { std::pair<UINT, UINT>{ 1280, 720 }, { 960, 540 }, { 720, 480 } }) {
+            const Choice dr = Decide({}, src(w, h, 0.06, 1), d4k, {}, {});
+            check(dr.sr && dr.srMethod == Upscaler::Rtx && dr.srFamily == int(VsrStyle::HighBitrate) && dr.outW > w,
+                  std::format(L"{}x{} drawn to 4K: RTX VSR, high bitrate style (also at a low bitrate)", w, h), dr.sharperNote);
+            for (const int cls : { 0, 2, 3, 4 }) {
+                const Choice o = Decide({}, src(w, h, 0.5, cls), d4k, {}, {});
+                check(!o.sr && o.outW == w, std::format(L"{}x{} class {} to 4K: plain resize", w, h, cls), o.sharperNote);
+            }
+        }
+        // never the streaming style in Auto, even at a web-stream bitrate (the user's RTX VSR with style Auto)
+        {
+            Settings rtx; rtx.upscaler = Upscaler::Rtx;
+            const Choice lo = Decide(rtx, src(1920, 1080, 0.05, 1), d4k, {}, {});
+            check(lo.sr && lo.srFamily == int(VsrStyle::HighBitrate), L"style Auto at 0.05 bits per pixel: high bitrate, never streaming", lo.sharperNote);
+            Settings st = rtx; st.vsrStyle = VsrStyle::Streaming;
+            check(Decide(st, src(1920, 1080, 0.05, 1), d4k, {}, {}).srFamily == int(VsrStyle::Streaming), L"the user's streaming style is applied as chosen");
+            Gpu noFam; noFam.available &= ~(1u << kCapVsrFamilies);
+            check(!Decide({}, src(1280, 720, 0.5, 1), d4k, {}, noFam).sr, L"3x drawn without the high bitrate style's files: plain (the standard style was not measured closer)");
+        }
+        // the user's own choices are applied as before: a fixed level, or a named upscaler with level Auto
+        {
+            Settings lvl; lvl.sharper = 3; Settings up; up.upscaler = Upscaler::Rtx; Settings nis; nis.upscaler = Upscaler::Nis;
+            const Choice a = Decide(lvl, src(1920, 1080, 0.5, 3), d4k, {}, {}), b = Decide(up, src(1920, 1080, 0.5, 3), d4k, {}, {}), n = Decide(nis, src(1920, 1080, 0.5, 3), d4k, {}, {});
+            check(a.sr && a.srLevel == 3 && b.sr && b.srLevel >= 1 && n.sr && n.srMethod == Upscaler::Nis, L"the user's level / RTX VSR / NIS at 2x: applied as chosen",
+                  a.sharperNote + L" | " + b.sharperNote + L" | " + n.sharperNote);
+        }
+        // FSR and NIS (no RTX VSR): Auto steps aside at every enlargement (measured further from the original everywhere)
+        {
+            Gpu amd = Family(kRdna3, L"AMD Radeon RX 7900 XTX");
+            const Choice f2 = Decide({}, src(1920, 1080, 0.5, 1), d4k, {}, amd), f3 = Decide({}, src(1280, 720, 0.5, 1), d4k, {}, amd);
+            check(!f2.sr && !f3.sr, L"RX 7900 XTX: FSR steps aside at 2x and at 3x drawn", f2.sharperNote + L" | " + f3.sharperNote);
+        }
+        // artifact reduction (a source already at the output size, low bitrate): never in Auto; the user's level still applies
+        {
+            const Choice ar = Decide({}, src(3840, 2160, 0.05, 3), d4k, {}, {});
+            Settings lvl; lvl.sharper = 2;
+            const Choice arU = Decide(lvl, src(3840, 2160, 0.05, 3), d4k, {}, {});
+            check(!ar.sr && !ar.artifactReduction && arU.sr && arU.artifactReduction, L"4K at a low bitrate: no artifact reduction in Auto; the user's level applies it", ar.sharperNote);
+        }
+        // the rule itself
+        check(!AutoSrHelps(2.0, 1) && !AutoSrHelps(2.5, 1) && AutoSrHelps(3.0, 1) && AutoSrHelps(4.5, 1) && !AutoSrHelps(3.0, 0) && !AutoSrHelps(3.0, 2) && !AutoSrHelps(3.0, 3) && !AutoSrHelps(4.0, 4),
+              L"AutoSrHelps: drawn at 3x and more only");
+        wprintf(L"  round 20: %d failed\n", r20Fails);
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails ? 1 : 0;
+    return learnFails || routeFails || r20Fails ? 1 : 0;
 }
