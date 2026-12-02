@@ -622,6 +622,20 @@ int main()
                 check((bw.multiplier >= 2 || bw.srLevel == 1) && ((vw.fgMethod == FgMethod::Vfg && vw.fgQuality == 2 && vw.multiplier >= 2) || vw.srLevel == 4),
                       L"weak card: balanced lowers VSR before losing frame generation; visuals lowers VSR for VFG High 2x, else keeps level 4",
                       std::format(L"weak b {}x L{} | v {} q{} {}x L{}", bw.multiplier, bw.srLevel, FgMethodLabel(vw.fgMethod), vw.fgQuality, vw.multiplier, vw.srLevel));
+                // what gives way when the plan does not hold, per preset. (1) frames late although the GPU timings fit (the
+                // delivery check's cap): the multiplier comes down in every preset, Prefer visuals keeps VFG High under it.
+                // (2) the GPU slower than its table (learned costs 40 % up): each preset re-plans in its own order
+                const Source s24{ 1920, 1080, 23.976, false, 0.5, false };
+                Settings vc = vis, pc = perf; vc.autoCap = 3; pc.autoCap = 3;
+                const Choice vcap = Decide(vc, s24, dV, {}, {}), pcap = Decide(pc, s24, dV, {}, {});
+                Costs slow40; slow40.fgScale[kKeyVfgLow] = slow40.fgScale[kKeyVfgMed] = slow40.fgScale[kKeyVfgHigh] = 1.4;
+                const Choice v0 = Decide(vis, s24, dV, {}, {}), vs = Decide(vis, s24, dV, slow40, {}), p0 = Decide(perf, s24, dV, {}, {}), ps = Decide(perf, s24, dV, slow40, {});
+                wprintf(L"  step-down 24p VRR: cap 3x: visuals q%d %dx, performance q%d %dx | GPU 40%% slower: visuals q%d %dx -> q%d %dx L%d, performance q%d %dx -> q%d %dx L%d\n",
+                        vcap.fgQuality, vcap.multiplier, pcap.fgQuality, pcap.multiplier, v0.fgQuality, v0.multiplier, vs.fgQuality, vs.multiplier, vs.srLevel, p0.fgQuality, p0.multiplier, ps.fgQuality, ps.multiplier, ps.srLevel);
+                check(vcap.multiplier <= 3 && vcap.fgQuality == 2 && pcap.multiplier <= 3 && vs.fgQuality == 2 && vs.fgMethod == FgMethod::Vfg && vs.multiplier <= v0.multiplier && vs.srLevel == 4
+                      && ps.multiplier >= vs.multiplier && (ps.multiplier == p0.multiplier || ps.fgQuality == 0),
+                      L"step-down per preset: late delivery caps the multiplier (visuals keeps High); a slower GPU: visuals keeps VSR 4 + High, performance gives quality before the multiplier",
+                      std::format(L"cap v q{} {}x p {}x | slow v q{} {}x L{} p q{} {}x", vcap.fgQuality, vcap.multiplier, pcap.multiplier, vs.fgQuality, vs.multiplier, vs.srLevel, ps.fgQuality, ps.multiplier));
             }
             // the setting: Off by default; a legacy Auto (registry CleanUp, cleanup=auto) reads as Off; On / Off as before
             check(Settings{}.cleanUp == kOff && ParseNeuralRendering(L"Auto", kOff) == kOff && ParseNeuralRendering(L"auto", 1) == kOff &&
