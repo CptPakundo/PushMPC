@@ -746,8 +746,10 @@ static void TestRealFrameKept()
                              "; cells changed at s laid over away from the body on " + std::to_string(heldFrames) + " held frames: " + std::to_string(changedLaid) + "), the body is laid in (" + std::to_string(bodyLaid) + ")");
         if (kind == 1) Check(bodyLaid == heldFrames && otherLaid == 0 && changedLaid == 0, "real frame kept: a static box whose text changes in place keeps its drawing (laid in on " + std::to_string(otherLaid) + " of " +
                              std::to_string(heldFrames) + " held frames), the moving body is laid in (" + std::to_string(bodyLaid) + ")");
-        if (kind == 3) Check(bodyLaid == heldFrames && otherLaid == 0 && changedLaid == 0, "real frame kept: a light that swells in place keeps its drawing (laid in on " + std::to_string(otherLaid) + " of " +
-                             std::to_string(heldFrames) + " held frames), the moving body is laid in (" + std::to_string(bodyLaid) + ")");
+        // the light shares the body's drawings (one key group): the group as a whole is then redrawn and held (round 17: the
+        // whole-part rule stays the floor; holding is the route-off picture), the light is never laid in
+        if (kind == 3) Check(otherLaid == 0 && changedLaid == 0, "real frame kept: a light that swells in place keeps its drawing (laid in on " + std::to_string(otherLaid) + " of " +
+                             std::to_string(heldFrames) + " held frames; the body with it on " + std::to_string(bodyLaid) + ")");
         if (kind == 2) Check(bodyLaid == heldFrames && otherLaid == 0 && changedLaid == 0, "real frame kept: a small patch redrawn in place (under the redraw count) keeps its drawing (laid in on " + std::to_string(otherLaid) + " of " +
                              std::to_string(heldFrames) + " held frames), the moving body is laid in (" + std::to_string(bodyLaid) + ")");
     }

@@ -1135,6 +1135,17 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
         struct ObjMove { int vx = 0, vy = 0; bool held = false; };
         std::vector<ObjMove> om(objs.size());
         uint32_t heldCells = 0, interiorAll = 0, redrawnAll = 0;
+        // the part as a whole first (the round-16 rule, unchanged: one move for all its cells): redrawn as a whole, it stays
+        // held whatever its objects say one by one; the per-object rules below only hold more. MEASURED on TV anime: a
+        // turning character split into objects (head, ear, body) by its unkeyed lines, each under the redraw count, was laid
+        // in as a smear, and a gaze shift as doubled pupils, where the whole-part rule held them
+        bool wholeRedrawn = false;
+        {
+            int gx = 0, gy = 0;
+            matchMove([&](uint32_t c) { return cells[c] != 0; }, x0, y0, x1, y1, gx, gy);
+            uint32_t interior = 0;
+            wholeRedrawn = PartRedrawn(RedrawnAtEnd(cells, *g0, *g1, gx, gy, thr, &interior, rfAt(r.d1)), minCells);
+        }
         bool anyStill = false;
         std::vector<uint8_t> oc(n, 0);
         for (size_t o : order) {
@@ -1196,11 +1207,8 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             // what is left of it after its held objects is smaller than a part (trace: 1 redrawn, 2 changed in place, 3 laid
             // in without some of its objects)
             const uint32_t left = r.cells - heldCells;
-            // what is left, as a whole (the round-16 rule: one move for all of it) after the objects held one by one: a part
-            // redrawn as a whole stays held whatever its objects say alone. MEASURED: without it a turning character split
-            // into objects (head, ear, body), each under the redraw count, was laid in as a smear the whole-part rule held
-            bool wholeRedrawn = false;
-            if (left >= minCells) {
+            // and what is left after the objects held one by one, as a whole again
+            if (!wholeRedrawn && left >= minCells) {
                 int gx = 0, gy = 0;
                 matchMove([&](uint32_t c) { return cells[c] != 0; }, x0, y0, x1, y1, gx, gy);
                 uint32_t interior = 0;
