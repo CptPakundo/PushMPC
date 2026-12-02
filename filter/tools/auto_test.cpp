@@ -566,6 +566,31 @@ int main()
                       L"RTX VSR Auto: on at 2x, high bitrate style at 0.10 and 0.5 bits per pixel, standard without the VFX files, never streaming; no artifact reduction at 4K",
                       std::format(L"sr {}{}{}{} style {} {} {} ar {}", a.sr, b.sr, n.sr, o.sr, a.srFamily, b.srFamily, n.srFamily, o.artifactReduction));
             }
+            {   // the Auto presets (the user's three, 2026-12-02): what Auto spends the GPU on first
+                check(Settings{}.preset == AutoPreset::Balanced && ParseAutoPreset(L"visuals", AutoPreset::Balanced) == AutoPreset::Visuals &&
+                      ParseAutoPreset(L"Performance", AutoPreset::Balanced) == AutoPreset::Performance && ParseAutoPreset(L"", AutoPreset::Balanced) == AutoPreset::Balanced &&
+                      ParseAutoPreset(L"nonsense", AutoPreset::Visuals) == AutoPreset::Visuals,
+                      L"Auto preset setting: default Balanced; Visuals / Performance / Balanced read in any case; unknown words keep the default");
+                Settings vis, bal, perf; vis.preset = AutoPreset::Visuals; perf.preset = AutoPreset::Performance;
+                const Display dV = d4kVrr;
+                bool ok = true; std::wstring got;
+                for (const double fps : { 23.976, 29.97, 59.94 }) {
+                    const Source s1080{ 1920, 1080, fps, false, 0.5, false };
+                    for (const Display& dd : { d4k, dV }) {
+                        const Choice v = Decide(vis, s1080, dd, {}, {}), b = Decide(bal, s1080, dd, {}, {}), p = Decide(perf, s1080, dd, {}, {});
+                        wprintf(L"  preset picks 1080p%.3f -> %ls: visuals %ls q%d %dx VSR L%d | balanced %ls q%d %dx VSR L%d | performance %ls q%d %dx VSR L%d\n", fps, dd.name.c_str(),
+                                FgMethodLabel(v.fgMethod), v.fgQuality, v.multiplier, v.srLevel, FgMethodLabel(b.fgMethod), b.fgQuality, b.multiplier, b.srLevel,
+                                FgMethodLabel(p.fgMethod), p.fgQuality, p.multiplier, p.srLevel);
+                        // Visuals: VSR level 4 always, VFG High whenever it reaches 2x (24p / 30p here; at 60p even High 2x does
+                        // not fit next to VSR level 4 in the 5090 table, so Medium); never more multiplier than Performance
+                        const bool highFits = fps < 50;
+                        if (!(v.sr && v.srLevel == 4 && v.multiplier >= 2 && (highFits ? v.fgQuality == 2 : v.fgQuality >= 1) && v.multiplier <= p.multiplier && p.multiplier >= b.multiplier)) {
+                            ok = false; got += std::format(L"[{:.2f} {}: v L{} q{} {}x b {}x p {}x] ", fps, dd.name, v.srLevel, v.fgQuality, v.multiplier, b.multiplier, p.multiplier);
+                        }
+                    }
+                }
+                check(ok, L"Auto presets: visuals = VSR level 4 + VFG High at the most that fits; performance never fewer frames than balanced or visuals", got);
+            }
             // the setting: Off by default; a legacy Auto (registry CleanUp, cleanup=auto) reads as Off; On / Off as before
             check(Settings{}.cleanUp == kOff && ParseNeuralRendering(L"Auto", kOff) == kOff && ParseNeuralRendering(L"auto", 1) == kOff &&
                   ParseNeuralRendering(L"On", kOff) == 1 && ParseNeuralRendering(L"1", kOff) == 1 && ParseNeuralRendering(L"Off", 1) == kOff &&

@@ -899,6 +899,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else if (!atOutput) { srOn = true; level = 1; }
     else { srOn = false; } // decided after frame generation
     if (!rtxSr && srOn) level = 1;   // FSR / NIS have no levels
+    // the Auto preset: Prefer visuals (and Balanced, round P3) give RTX VSR its top level BEFORE frame generation is
+    // planned; Prefer performance gives it what frame generation leaves (the ladder below). VSR costs little next to frame
+    // generation (cost table, 1080p to 4K: level 4 about 2.4 ms standard / 4.4 ms high bitrate; VFG High 4x about 26 ms)
+    const bool vsrFirst = s.preset == AutoPreset::Visuals && s.sharper == kAuto && rtxSr && srOn && !atOutput;
+    if (vsrFirst) level = 4;
     const double pixOut = Pix(atOutput ? src.w : (s.sharper == kOff ? src.w : upW), atOutput ? src.h : (s.sharper == kOff ? src.h : upH));
     const double pixFg = s.sharper == kOff || atOutput ? Pix(src.w, src.h) : Pix(upW, upH);
     const bool upscaled = srOn && !atOutput;
@@ -1030,6 +1035,17 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             std::wstring stop;
             int q = t.base;
             int mult = s.smoother != kAuto ? std::min(s.smoother, MaxMultiplier(m)) : pickFor(m, q, base, stop);
+            // Prefer visuals: the method's top quality (VFG High, PushFlow Quality) at the highest multiplier that fits,
+            // whenever it reaches 2x; the base quality only where the top one cannot
+            if (s.smoother == kAuto && s.preset == AutoPreset::Visuals && t.upgrade >= 0) {
+                std::wstring s2; const int m2 = pickFor(m, t.upgrade, base, s2);
+                if (m2 >= 2) { mult = m2; q = t.upgrade; stop = s2; }
+            }
+            // Prefer performance: the lowest quality (VFG Low, PushFlow Fast) where it reaches a higher multiplier
+            if (s.smoother == kAuto && s.preset == AutoPreset::Performance && t.fallback >= 0 && t.fallback != kDlssgLiteQ && mult >= 2) {
+                std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2);
+                if (m2 > mult) { mult = m2; q = t.fallback; stop = s2; }
+            }
             if (s.smoother == kAuto && mult < 2 && t.fallback >= 0) { std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2); if (m2 >= 2) { mult = m2; q = t.fallback; stop = s2; } }
             // DLSS-G FG Lite: taken when it reaches a higher multiplier than standard DLSS-G (a card where standard does not fit)
             else if (s.smoother == kAuto && m == FgMethod::Dlssg && t.fallback == kDlssgLiteQ) {
