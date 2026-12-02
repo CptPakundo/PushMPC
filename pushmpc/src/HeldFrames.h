@@ -1429,6 +1429,17 @@ inline bool IsExactRepeat(const RepairGroup& g)
 {
     return g.residual < kExactResidual && double(g.cells) >= kExactShare * double(g.w) * double(g.h) && std::min(g.stepD0, g.stepD1) >= 3.f * g.thr;
 }
+// Round 17: drawn animation is proven by exact PARTIAL holds, not by wholly held frames alone. The live-action gate
+// (CadenceEvidence over wholly held frames and exact partial holds) opens only while exact partial holds make at least
+// kPartialShare of the frames of their own window (at least 48 frames seen): a game capture or a camera recording with
+// dropped frames holds whole frames only (MEASURED: 0 exact partial holds in 518 frames of a game capture, 289 of them
+// wholly held), drawn animation holds its layers (TV anime: 20 in 230, 8.7 %). CHOSEN: 2 % (a quarter of that anime's
+// share; the game's 0 % is the case it must reject).
+inline constexpr double kPartialShare = 0.02;
+inline bool DrawnEvidence(bool gateOpen, size_t partialFrames, double partialRatio)
+{
+    return gateOpen && partialFrames >= 48 && partialRatio >= kPartialShare;
+}
 class CadenceEvidence {
 public:
     explicit CadenceEvidence(size_t window = 240) : m_window(window) {}

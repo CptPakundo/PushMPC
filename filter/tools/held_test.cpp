@@ -656,6 +656,17 @@ static void TestRegionRules()
         CadenceEvidence h; for (int i = 0; i < 240; ++i) h.Push(i % 10 == 0); bool open = h.Animation();
         for (int i = 0; i < 240; ++i) { h.Push(i % 14 == 0); open = h.Animation() && open; }
         Check(open, "animation gate: hysteresis keeps it open at 7 % after 10 %");
+        // round 17: wholly held frames alone (a game's or a recording's dropped frames) are no drawn animation; exact
+        // partial holds (layers) are needed beside them
+        CadenceEvidence all, part;   // a game: half the frames wholly held, no partial hold
+        for (int i = 0; i < 240; ++i) { all.Push(i % 2 == 0); part.Push(false); }
+        CadenceEvidence all2, part2;   // TV anime: wholly held frames plus an exact partial hold on 1 frame in 11 (9 %)
+        for (int i = 0; i < 240; ++i) { all2.Push(i % 2 == 0 || i % 11 == 1); part2.Push(i % 11 == 1); }
+        CadenceEvidence part3;         // 1 in 100 (a stray match): not enough
+        for (int i = 0; i < 240; ++i) part3.Push(i % 100 == 1);
+        const bool g1 = DrawnEvidence(all.Animation(), part.Size(), part.Ratio()), g2 = DrawnEvidence(all2.Animation(), part2.Size(), part2.Ratio()),
+                   g3 = DrawnEvidence(all2.Animation(), part3.Size(), part3.Ratio());
+        Check(!g1 && g2 && !g3, "drawn evidence: wholly held frames alone do not open it (a game's dropped frames), with exact partial holds at 9 % they do, at 1 % not");
     }
     {
         NoiseFloor clean, grainy;

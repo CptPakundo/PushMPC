@@ -1088,6 +1088,7 @@ struct PushCore {
     uint64_t repeatMovers = 0;                                 // planner thread: repeats with a mover of their own, planned per cell (round 16)
     pushmpc::held::NoiseFloor noiseFloor;                      // the clip's cell noise: the change threshold follows it
     pushmpc::held::CadenceEvidence evidence{240};              // the live-action gate for partly held frames
+    pushmpc::held::CadenceEvidence partialEvidence{240};       // round 17: exact partial holds only (DrawnEvidence)
     struct RgbSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t seq = UINT64_MAX; uint64_t readyValue11 = 0; };
     std::vector<RgbSlot> rgbSlots; uint32_t rgbNext = 0;
     RgbSlot repSlots[pushmpc::RegionRepair::kMaxParts];        // the span stream's frames of this source frame's parts
@@ -1287,7 +1288,11 @@ struct PushCore {
     bool repairOn() const { return repairMode(); }
     // The live-action gate for PARTLY held frames (a wholly held frame is always repaired): animation repeats its drawings
     // to the noise floor, live action never does (HeldFrames.h CadenceEvidence). Animation On (heldFrames 2) skips it.
-    bool animationGate() { return settings.heldFrames >= 2 || evidence.Animation(); }
+    // Round 17 (HeldFrames.h DrawnEvidence): the held drawings must include exact PARTIAL holds (a part held between two
+    // of its own drawing steps while the rest of the picture changes: layers). Wholly held frames alone are no proof of
+    // drawn animation (MEASURED: a game capture with irregular dropped frames gave 289 wholly held frames and 0 exact
+    // partial holds in 518; TV anime 20 of 230 frames; a 24p-in-29.97 anime pan 0 of 480: its repeats keep their own rule)
+    bool animationGate() { const bool e = evidence.Animation(); return settings.heldFrames >= 2 || pushmpc::held::DrawnEvidence(e, partialEvidence.Size(), partialEvidence.Ratio()); }
     bool repairDetailOff() const { const char* e = std::getenv("PUSHMPC_REPAIR_DETAIL"); return e && std::atoi(e) == 0; }
     bool repairEnvOff() const { const char* e = std::getenv("PUSHMPC_REGION_REPAIR"); return e && std::atoi(e) == 0; }
     // Round 17: the held test is strict everywhere. Its tolerant form (small parts may change: a mouth, a blink) let the
@@ -3004,7 +3009,7 @@ struct PushCore {
     // round 8b, pushcore_routeReset: a new file on this (warm, flushed) instance: its route measurements start from zero
     void routeResetForNewFile() {
         const bool was = routeGate.Armed();
-        routeGate.Reset(); evidence.Reset(); heldRatio.Reset(); repeatCad.Reset(); gateMirror();
+        routeGate.Reset(); evidence.Reset(); partialEvidence.Reset(); heldRatio.Reset(); repeatCad.Reset(); gateMirror();
         carryPending = armLogPending = adoptPending = false; carriedArmed = false;
         veyra::log::info("pushcore", std::format("held-frame route: a new file: the gate starts from zero (it was {}; a seek keeps it)", was ? "armed" : "not armed"));
     }
@@ -3338,7 +3343,7 @@ struct PushCore {
                 if (!done) { heldBy = 2; break; }
                 Pending p = std::move(repJob.p); const ReadyGraph r = repJob.r;
                 repJob = {};
-                holdAnimNow = retimingOn() && (animationGate() || (heldRatio.Size() >= 48 && heldRatio.Ratio() >= 0.20));
+                holdAnimNow = retimingOn() && animationGate();   // round 17: no whole-frame share alone (DrawnEvidence)
                 const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, p.seq, Clock::now());
                 if (rc != PUSHCORE_OK) return rc;
                 continue;
@@ -3371,7 +3376,7 @@ struct PushCore {
                 holdReady[p.seq] = { tp, tp };
                 while (holdReady.size() > 32) holdReady.erase(holdReady.begin());
             }
-            holdAnimNow = retimingOn() && (animationGate() || (heldRatio.Size() >= 48 && heldRatio.Ratio() >= 0.20));
+            holdAnimNow = retimingOn() && animationGate();
             const int rc = processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, p.seq, Clock::now());
             if (rc != PUSHCORE_OK) return rc;
         }
@@ -4192,6 +4197,7 @@ struct PushCore {
         for (const auto& g : groups) exact |= IsExactRepeat(g);
         // round 16: a phase-locked repeat (a pulldown) is repaired as a wholly held frame, but it says nothing about drawings
         evidence.Push(!plan.repeat && (wholly || exact));
+        partialEvidence.Push(!plan.repeat && !wholly && exact);
         if (planStats.trace) veyra::log::info("pushcore", std::format("repair trace: evidence at source frame {} (pts {:.3f} s): {}", p.seq, double(p.pts) / 1e7,
             plan.repeat ? "a repeat (none)" : wholly ? "wholly held" : exact ? "an exact partial hold" : "none"));
         if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; }
@@ -4206,7 +4212,9 @@ struct PushCore {
             const bool graphOver = !noBudget && graphP95 > 0 && graphP95 >= budget;
             const bool over = !noBudget && (graphOver || (graphP95 > 0 && repP95 > 0 && graphP95 + repP95 > budget));
             std::sort(groups.begin(), groups.end(), [](const RepairGroup& x, const RepairGroup& y) { return x.cells > y.cells; });
-            const bool gate = wholly || animationGate();
+            // round 17: a wholly held frame needs the drawn evidence too (a dropped frame of a game or a camera recording is
+            // wholly held); a phase-locked repeat (a pulldown: a copy of the frame before by measurement) does not
+            const bool gate = plan.repeat || animationGate();
             // over the budget, a span that would be dropped goes to the lazy VFG Low stream when it runs and fits
             const bool lowRoute = !spanIsFlow && !spanMid && spanQuality > 0;
             const bool lowOk = lowRoute && lowReady();
@@ -4865,7 +4873,7 @@ struct PushCore {
         if (ring.initialized()) ring.drainQueue();
         dropQueued();
         haveReal = false; needReset = true;
-        st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
+        st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
         stage.clear(); stageLogNext = {};
         costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); decisionOf.clear(); inflight.clear();
