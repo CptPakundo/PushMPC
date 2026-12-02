@@ -3023,8 +3023,13 @@ struct PushCore {
             routeArmed() ? "armed from the next frame" : "not armed", 100.0 * routeGate.Ratio(), routeGate.Size()));
     }
     // one frame's strict whole-frame result to the route's gate (both paths, source order); logs and starts / ends the route
+    // round 17: held frames whose held / distinct pattern is locked (HeldFrames.h CadenceLock: a regular cadence, e.g. a 24p
+    // pan pulled to 29.97 whose repeat the strict test already holds): repaired whole without the drawn evidence, as a
+    // phase-locked repeat is (submit thread)
+    std::set<uint64_t> cadenceLockedSeq;
     void routeFeed(bool compared, bool isHeld, uint64_t seq, int64_t pts) {
         const bool changed = routeGate.Push(compared, isHeld);
+        if (compared && isHeld && routeGate.Locked()) { cadenceLockedSeq.insert(seq); while (cadenceLockedSeq.size() > 64) cadenceLockedSeq.erase(cadenceLockedSeq.begin()); }
         gateMirror();
         if (carryPending) {
             // the full graph's first frame (the handover frame): where it starts, and the arm the handover made
@@ -4213,8 +4218,9 @@ struct PushCore {
             const bool over = !noBudget && (graphOver || (graphP95 > 0 && repP95 > 0 && graphP95 + repP95 > budget));
             std::sort(groups.begin(), groups.end(), [](const RepairGroup& x, const RepairGroup& y) { return x.cells > y.cells; });
             // round 17: a wholly held frame needs the drawn evidence too (a dropped frame of a game or a camera recording is
-            // wholly held); a phase-locked repeat (a pulldown: a copy of the frame before by measurement) does not
-            const bool gate = plan.repeat || animationGate();
+            // wholly held); a phase-locked repeat (a pulldown: a copy of the frame before by measurement) does not, nor a
+            // wholly held frame inside a locked cadence (irregular dropped frames never lock)
+            const bool gate = plan.repeat || (wholly && cadenceLockedSeq.count(p.seq) != 0) || animationGate();
             // over the budget, a span that would be dropped goes to the lazy VFG Low stream when it runs and fits
             const bool lowRoute = !spanIsFlow && !spanMid && spanQuality > 0;
             const bool lowOk = lowRoute && lowReady();
