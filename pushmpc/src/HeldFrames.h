@@ -853,13 +853,20 @@ inline uint32_t RedrawnAtEnd(const std::vector<uint8_t>& cells, const CellGrid& 
 }
 inline bool PartRedrawn(uint32_t redrawn, uint32_t minPartCells) { return redrawn >= std::max<uint32_t>(kMinSubstitution, minPartCells); }
 // parts judged redrawn (round 16), for the log; with `trace` every judged part (s, d0, d1, cells, interior, redrawn, held)
-struct PlanStats { uint64_t redrawn = 0; bool trace = false; std::vector<std::array<uint64_t, 7>> parts; std::vector<std::array<uint64_t, 7>> objs; };   // objs (round 17): s, d0, d1, cells, centre x, y, held (1 redrawn, 2 in place)
+// objs (round 17): s, d0, d1, cells, centre x, y, held (1 redrawn, 2 in place). spanObjs (round 17): the object verdicts of
+// the spans still open, so the held frames of one span keep the verdict their first frame made (PlanRepairs)
+struct PlanStats {
+    uint64_t redrawn = 0; bool trace = false; std::vector<std::array<uint64_t, 7>> parts; std::vector<std::array<uint64_t, 7>> objs;
+    struct SpanObj { uint64_t d0 = 0, d1 = 0; std::vector<uint32_t> cells; uint8_t held = 0; };   // cells sorted
+    std::vector<SpanObj> spanObjs;
+};
 
 template <class FrameAt, class GridAt>
 inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt gridAt, int lookahead, PhaseShape shape = PhaseShape::Linear,
                                             float thr = kCellChangeCodes, const CellCadence* hist = nullptr, PlanStats* stats = nullptr)
 {
     std::vector<RepairGroup> out;
+    if (stats) stats->spanObjs.erase(std::remove_if(stats->spanObjs.begin(), stats->spanObjs.end(), [&](const PlanStats::SpanObj& so) { return so.d1 <= s || so.d0 >= s; }), stats->spanObjs.end());
     const RegionFrame* fs = frameAt(s);
     if (!fs || !fs->valid || fs->cut) return out;
     const size_t n = fs->changed.size();
@@ -1156,12 +1163,30 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             const uint32_t redrawn = RedrawnAtEnd(oc, *g0, *g1, om[o].vx, om[o].vy, thr, &interior, rfAt(r.d1));
             for (uint32_t c : objs[o]) oc[c] = 0;
             const bool still = om[o].vx == 0 && om[o].vy == 0 && r.shiftX == 0.f && r.shiftY == 0.f;
-            om[o].held = PartRedrawn(redrawn, minCells) || still;
+            uint8_t verdict = uint8_t(PartRedrawn(redrawn, minCells) || still ? (still ? 2 : 1) : 0);
+            // Round 17: one verdict per object for its whole span. The held frames of a span see the object a little
+            // differently (its keyed cells), and a verdict that flipped inside a span would step the object forward and
+            // back (MEASURED: 3 of 147 objects followed through a span on a game capture, 2 of 93 on TV anime). An object
+            // that overlaps by more than half one this span already judged takes that verdict
+            if (stats) {
+                std::vector<uint32_t> mine(objs[o]); std::sort(mine.begin(), mine.end());
+                const PlanStats::SpanObj* best = nullptr; size_t bestOv = 0;
+                for (const auto& so : stats->spanObjs) {
+                    if (so.d0 != r.d0 || so.d1 != r.d1) continue;
+                    size_t ov = 0, i = 0, j = 0;
+                    while (i < mine.size() && j < so.cells.size()) { if (mine[i] < so.cells[j]) ++i; else if (so.cells[j] < mine[i]) ++j; else { ++ov; ++i; ++j; } }
+                    if (ov > bestOv) { bestOv = ov; best = &so; }
+                }
+                if (best && 2 * bestOv > mine.size()) verdict = best->held;
+                else { stats->spanObjs.push_back({ r.d0, r.d1, std::move(mine), verdict }); }
+            }
+            const bool sticky = verdict != 0;
+            om[o].held = sticky;
             if (stats && stats->trace && stats->objs.size() < 8192) {
                 uint64_t sx = 0, sy = 0; for (uint32_t c : objs[o]) { sx += c % W; sy += c / W; }
-                stats->objs.push_back({ s, r.d0, r.d1, objs[o].size(), sx / objs[o].size(), sy / objs[o].size(), uint64_t(om[o].held ? (still ? 2 : 1) : 0) });
+                stats->objs.push_back({ s, r.d0, r.d1, objs[o].size(), sx / objs[o].size(), sy / objs[o].size(), uint64_t(verdict) });
             }
-            interiorAll += interior; redrawnAll += redrawn; anyStill = anyStill || (still && om[o].held);
+            interiorAll += interior; redrawnAll += redrawn; anyStill = anyStill || verdict == 2;
             if (om[o].held) { heldCells += uint32_t(objs[o].size()); for (uint32_t c : objs[o]) cells[c] = 0; }
         }
         {
