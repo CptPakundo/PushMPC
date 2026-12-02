@@ -1654,9 +1654,9 @@ public:
         m_hTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!m_hTimer) m_hTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
         m_settingsSeen = g_settingsSerial.load();
-        Log(std::format("filter {} created ({}); settings: enable {}, smoother {}, sharper {}, clean up {}, SDR to HDR {}, FG quality {}, upscale to {}, clean-up strength {}, "
+        Log(std::format("filter {} created ({}); settings: enable {}, Auto preset {}, smoother {}, sharper {}, clean up {}, SDR to HDR {}, FG quality {}, upscale to {}, clean-up strength {}, "
             "upscale style {}, deband {} ({}); HDR {}, lead {}, admission {}",
-            PUSHMPC_VERSION_STR, (void*)this, m_cfg.enable, Narrow(pm::ChoiceStr(m_cfg.user.smoother)), Narrow(pm::ChoiceStr(m_cfg.user.sharper)),
+            PUSHMPC_VERSION_STR, (void*)this, m_cfg.enable, Narrow(pm::AutoPresetStr(m_cfg.user.preset)), Narrow(pm::ChoiceStr(m_cfg.user.smoother)), Narrow(pm::ChoiceStr(m_cfg.user.sharper)),
             Narrow(pm::OnOffStr(m_cfg.user.cleanUp)), Narrow(pm::OnOffStr(m_cfg.user.sdrToHdr)), Narrow(pm::FgQualityStr(m_cfg.user.fgQuality)),
             Narrow(pm::TargetStr(m_cfg.user.target)), Narrow(pm::StrengthStr(m_cfg.user.strength)),
             Narrow(pm::VsrStyleStr(m_cfg.user.vsrStyle)), Narrow(pm::OnOffStr(m_cfg.user.deband)), Narrow(pm::DebandStrengthStr(m_cfg.user.debandStrength)),
@@ -6341,6 +6341,8 @@ public:
         FillCombo(m_Dlg, IDC_PM_DISPPEAK, { L"Auto", L"400", L"600", L"1000" });
         FillCombo(m_Dlg, IDC_PM_OSD, { L"Off", L"Brief at start", L"Always" });
         FillCombo(m_Dlg, IDC_PM_BATTERY, { L"Light", L"Same as plugged in" });
+        // what Auto spends the GPU on first (pm::AutoPreset order: Visuals, Balanced, Performance)
+        FillCombo(m_Dlg, IDC_PM_PRESET, { L"Prefer visuals", L"Balanced", L"Prefer performance" });
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });
         FillCombo(m_Dlg, IDC_PM_STRENGTH, { L"Subtle", L"Balanced", L"Strong" });
@@ -6481,9 +6483,9 @@ public:
         const pm::Settings s = Read();
         pm::SaveSettings(s);
         g_settingsSerial++;
-        Log(std::format("property page: settings saved (enable {}, smoother {}, sharper {}, clean up {}, SDR to HDR {}, FG quality {}, upscale to {}, clean-up strength {}, "
+        Log(std::format("property page: settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, clean up {}, SDR to HDR {}, FG quality {}, upscale to {}, clean-up strength {}, "
             "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {})",
-            s.enable, Narrow(pm::ChoiceStr(s.smoother)), Narrow(pm::ChoiceStr(s.sharper)), Narrow(pm::OnOffStr(s.cleanUp)), Narrow(pm::OnOffStr(s.sdrToHdr)),
+            s.enable, Narrow(pm::AutoPresetStr(s.preset)), Narrow(pm::ChoiceStr(s.smoother)), Narrow(pm::ChoiceStr(s.sharper)), Narrow(pm::OnOffStr(s.cleanUp)), Narrow(pm::OnOffStr(s.sdrToHdr)),
             Narrow(pm::FgQualityStr(s.fgQuality)), Narrow(pm::TargetStr(s.target)), Narrow(pm::StrengthStr(s.strength)),
             Narrow(pm::VsrStyleStr(s.vsrStyle)), Narrow(pm::OnOffStr(s.deband)), Narrow(pm::DebandStrengthStr(s.debandStrength)), s.frameLog,
             Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler))));
@@ -6563,6 +6565,7 @@ private:
         SetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, s.displayPeak ? std::to_wstring(s.displayPeak).c_str() : L"Auto");
         ComboSet(m_Dlg, IDC_PM_OSD, int(s.osd));
         ComboSet(m_Dlg, IDC_PM_BATTERY, int(s.onBattery));
+        ComboSet(m_Dlg, IDC_PM_PRESET, int(s.preset));
         ComboSet(m_Dlg, IDC_PM_FGQ, s.fgQuality == pm::FgQuality::Auto ? 0 : int(s.fgQuality) + 1);
         ComboSet(m_Dlg, IDC_PM_FGMETHOD, int(s.fgMethod));
         ComboSet(m_Dlg, IDC_PM_VRR, int(s.vrr));
@@ -6598,6 +6601,7 @@ private:
         s.osd = pm::OsdMode(std::clamp(ComboSel(m_Dlg, IDC_PM_OSD), 0, 2));
         s.onBattery = pm::BatteryMode(std::clamp(ComboSel(m_Dlg, IDC_PM_BATTERY), 0, 1));
         { wchar_t b[32] = {}; GetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, b, 32); const int p = _wtoi(b); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
+        { const int pr = ComboSel(m_Dlg, IDC_PM_PRESET); s.preset = pr < 0 ? pm::AutoPreset::Balanced : pm::AutoPreset(std::clamp(pr, 0, 2)); }
         { const int q = ComboSel(m_Dlg, IDC_PM_FGQ); s.fgQuality = q <= 0 ? pm::FgQuality::Auto : pm::FgQuality(std::clamp(q - 1, 0, 2)); }
         s.fgMethod = pm::FgMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_FGMETHOD), 0, int(pm::FgMethod::Vpl)));
         s.vrr = pm::VrrMode(std::clamp(ComboSel(m_Dlg, IDC_PM_VRR), 0, 2));

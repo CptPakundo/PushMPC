@@ -8,7 +8,9 @@ IDD_PUSHMPC_PAGE DIALOGEX 0, 0, 300, 480
 STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
-    AUTOCHECKBOX    "Enable PushMPC", IDC_PM_ENABLE, 7, 7, 200, 10
+    AUTOCHECKBOX    "Enable PushMPC", IDC_PM_ENABLE, 7, 7, 125, 10
+    LTEXT           "Auto aims for", IDC_PM_PRESET_LBL, 138, 9, 62, 8
+    COMBOBOX        IDC_PM_PRESET, 202, 7, 83, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "", -1, 285, 0, 15, 8   // keeps the page 300 units wide: room for its scroll bar (hosts size the page to its controls)
     LTEXT           "Smoother", -1, 7, 26, 62, 8
     COMBOBOX        IDC_PM_SMOOTH, 70, 24, 74, 200, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
