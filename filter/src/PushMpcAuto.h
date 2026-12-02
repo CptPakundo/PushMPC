@@ -473,19 +473,17 @@ inline constexpr double kHighBitrateBpp = 0.40;
 //  - 2x (1080p to 4K), clean or compressed: no path closer on any title (RTX VSR standard -0.8 to -6 dB, high bitrate
 //    -0.1 to -3.6, streaming -3 to -12 with halos 3-30x the plain resize's, NIS -0.4 to -6, FSR -0.02 to -8 against lanczos);
 //  - 3x and 4x: high bitrate closer on some drawn and game titles (up to +4 dB on clean cel animation), further on grainy
-//    film, a game and a UHD remux (-0.3 to -1.1 dB): no content class closer with the margin across its titles;
-//  - 6x (360p to 4K, judged against 1080p originals): high bitrate closer on all 5 drawn titles (2 used to set the rule,
-//    3 held out: +1.0 to +4.6 dB, SSIM equal or higher, at levels 1 and 4), not on live action (+0.3 to +0.7, SSIM lower);
+//    film, a game and a UHD remux (-0.3 to -1.1 dB); never closer with a margin across the titles of any content class;
 //  - artifact reduction of a low-bitrate picture already at the output size: a tie at best (-0.44 to +0.12 dB).
-// So Auto steps aside (the picture leaves PushMPC at its own size and the renderer resizes it; frame generation then runs
-// at the source size) except where AutoSrHelps: drawn animation (the measured content class: 0 measuring, 1 drawn, 2 3D
-// CG, 3 live action, 4 game footage) enlarged kSrMinEnlarge times or more, with RTX VSR's high bitrate style. Between the
-// measured 4x (mixed) and 6x (closer) the plain resize keeps the tie. The user's own upscaler, style or level is always
-// applied as chosen.
-inline constexpr double kSrMinEnlarge = 5.5;
+// So Auto steps aside: the picture leaves PushMPC at its own size and the renderer resizes it (frame generation then runs
+// at the source size). The user's own upscaler, style or level is always applied as chosen.
+// AutoSrHelps is where a measured exception belongs (the enlargement, the measured content class 0 measuring, 1 drawn,
+// 2 3D CG, 3 live action, 4 game footage). None passed the margin, so it answers no; drawn animation at 3x and more with
+// the high bitrate style was the closest candidate (closer on 2 of 3 titles at 4x, mixed at 3x).
 inline bool AutoSrHelps(double enlarge, int contentClass)
 {
-    return enlarge >= kSrMinEnlarge && contentClass == 1;
+    (void)enlarge; (void)contentClass;
+    return false;
 }
 
 inline bool CadenceEven(double refresh, double outFps)
