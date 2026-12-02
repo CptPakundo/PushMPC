@@ -1542,6 +1542,17 @@ public:
 private:
     bool m_on = false;
 };
+// Round 16 (the user's decision 8: "Allow the multiplier to drop"; line-art protection and the sign hold stay): the core's
+// hold budget sheds the two extras only when the multiplier cannot drop any more (2x, the lowest frame generation), never
+// before it: above 2x, a graph over its budget is the host's Auto's to answer (it lowers the multiplier on the running
+// graph, round 15a) or, with a fixed multiplier, the frame generation admission's (it reduces or skips generated frames).
+// Shed while the graph's p95 + the extras' reserve is over 85 % of a source frame at 2x, back under 75 % or above 2x.
+inline bool HoldShed(bool shed, double graphP95Ms, double reserveMs, double intervalMs, uint32_t multiplier)
+{
+    if (multiplier > 2 || graphP95Ms <= 0 || intervalMs <= 0) return false;
+    if (!shed) return graphP95Ms + reserveMs > 0.85 * intervalMs;
+    return !(graphP95Ms + reserveMs < 0.75 * intervalMs);
+}
 inline bool PlanReady(uint64_t seq, bool final, bool cascade, const PlanView& v)
 {
     if (v.repairedAhead) return true;

@@ -1124,23 +1124,27 @@ struct PushCore {
         return double(b->second - a->second) / 10000.0;
     }
     std::atomic<uint64_t> holdScrollPairs{0};                   // pairs with a scrolling layer (credits; ScrollPair), planner thread
-    // Budget (research §9): line-art protection and the sign hold are dropped before anything else, before the filter's
-    // admission has to lower the multiplier: shed while the graph's p95 + their reserve is over 85 % of a source frame,
-    // back once it is under 75 %. holdShedPairs counts the pairs without them.
+    // Budget (research §9), round 16 (the user's decision 8): the multiplier drops first, line-art protection and the sign
+    // hold stay: they are shed only at 2x, the lowest multiplier (HeldFrames.h HoldShed). holdShedPairs counts the pairs
+    // without them.
     static constexpr double kHoldReserveMs = 1.5;                // line-art compose at 8x 4K (1-2 ms) + sign FIND (0.3-0.6 ms), priors
     std::atomic<bool> holdShed{false};
     uint64_t holdShedPairs = 0;
+    bool holdOverLogged = false;
     void holdBudget() {
         const double graphP95 = costFull.pct(0.95), interval = sourceIntervalMs();
         if (graphP95 <= 0) return;
         const bool shed = holdShed.load(std::memory_order_relaxed);
-        if (!shed && graphP95 + kHoldReserveMs > 0.85 * interval) {
-            holdShed = true;
-            veyra::log::info("pushcore", std::format("budget: line-art protection and sign hold off (graph p95 {:.1f} ms + {:.1f} ms over 85 % of {:.1f} ms), before the multiplier", graphP95, kHoldReserveMs, interval));
-        } else if (shed && graphP95 + kHoldReserveMs < 0.75 * interval) {
-            holdShed = false;
-            veyra::log::info("pushcore", std::format("budget: line-art protection and sign hold back (graph p95 {:.1f} ms)", graphP95));
+        const bool now = pushmpc::held::HoldShed(shed, graphP95, kHoldReserveMs, interval, multiplier);
+        if (now && !shed)
+            veyra::log::info("pushcore", std::format("budget: line-art protection and sign hold off (graph p95 {:.1f} ms + {:.1f} ms over 85 % of {:.1f} ms at {}x, the lowest multiplier)", graphP95, kHoldReserveMs, interval, multiplier));
+        else if (!now && shed)
+            veyra::log::info("pushcore", std::format("budget: line-art protection and sign hold back (graph p95 {:.1f} ms, {}x)", graphP95, multiplier));
+        else if (!now && !holdOverLogged && multiplier > 2 && graphP95 + kHoldReserveMs > 0.85 * interval) {
+            holdOverLogged = true;   // once per graph: the multiplier is the host's to lower (decision 8), the extras stay
+            veyra::log::info("pushcore", std::format("budget: graph p95 {:.1f} ms + {:.1f} ms over 85 % of {:.1f} ms at {}x: line-art protection and sign hold stay on (the multiplier drops first)", graphP95, kHoldReserveMs, interval, multiplier));
         }
+        holdShed = now;
     }
     std::map<uint64_t, std::array<pushmpc::held::HoldPlan, 2>> holdReady;   // submit thread: plans taken with their frame
     ID3D12Resource* holdPrevReal = nullptr;
@@ -3386,7 +3390,7 @@ struct PushCore {
         holdPrevReal = nullptr; holdReady.clear();
         (void)holdDeferOn();   // logs which path the compose takes (the A/B switch proof)
         showClass.Reset(); animClassNow = 0;
-        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdScrollPairs = 0; holdShedPairs = 0; holdShed = false;
+        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdScrollPairs = 0; holdShedPairs = 0; holdShed = false; holdOverLogged = false;
         startPlanner();
         auto modeName = [](AnimMode m) { return m == AnimMode::CameraOnly ? "Camera only" : m == AnimMode::Off ? "Off" : "Full"; };
         veyra::log::info("pushcore", std::format("hold compose on: animation mode {}, transients {}{}, line art {}{}", modeName(holdMode[0]),

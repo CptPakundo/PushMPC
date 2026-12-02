@@ -1778,6 +1778,17 @@ static void TestStageCost()
     }
 }
 
+// Round 16, the user's decision 8 in the core: line-art protection and the sign hold are shed only at 2x
+static void TestHoldShed()
+{
+    const double iv = 33.4, res = 1.5;
+    Check(!HoldShed(false, 27.5, res, iv, 6) && !HoldShed(false, 40.0, res, iv, 3), "hold budget (decision 8): over budget at 6x / 3x the extras stay (the multiplier drops first)");
+    Check(HoldShed(false, 27.5, res, iv, 2), "hold budget: over 85 % at 2x (nothing left to lower) the extras are shed");
+    Check(HoldShed(true, 25.0, res, iv, 2) && !HoldShed(true, 23.0, res, iv, 2), "hold budget: at 2x back only under 75 % (hysteresis)");
+    Check(!HoldShed(true, 40.0, res, iv, 3), "hold budget: shed at 2x, the multiplier back above 2x: the extras come back");
+    Check(!HoldShed(false, 0.0, res, iv, 2) && !HoldShed(false, 30.0, res, 0.0, 2), "hold budget: no measurement, no shed");
+}
+
 int main()
 {
     TestStageCost();
@@ -1787,6 +1798,7 @@ int main()
     TestRepairSequence();
     TestRules();
     TestRouteGate();
+    TestHoldShed();
     TestQuickGraph();
     TestPlanReady();
     TestLiveTransients();
