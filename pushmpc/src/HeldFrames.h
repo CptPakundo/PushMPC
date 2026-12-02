@@ -1196,7 +1196,17 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             // what is left of it after its held objects is smaller than a part (trace: 1 redrawn, 2 changed in place, 3 laid
             // in without some of its objects)
             const uint32_t left = r.cells - heldCells;
-            const bool held = left < minCells;
+            // what is left, as a whole (the round-16 rule: one move for all of it) after the objects held one by one: a part
+            // redrawn as a whole stays held whatever its objects say alone. MEASURED: without it a turning character split
+            // into objects (head, ear, body), each under the redraw count, was laid in as a smear the whole-part rule held
+            bool wholeRedrawn = false;
+            if (left >= minCells) {
+                int gx = 0, gy = 0;
+                matchMove([&](uint32_t c) { return cells[c] != 0; }, x0, y0, x1, y1, gx, gy);
+                uint32_t interior = 0;
+                wholeRedrawn = PartRedrawn(RedrawnAtEnd(cells, *g0, *g1, gx, gy, thr, &interior, rfAt(r.d1)), minCells);
+            }
+            const bool held = wholeRedrawn || left < minCells;
             if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interiorAll, redrawnAll, held ? (anyStill ? 2u : 1u) : (heldCells ? 3u : 0u) });
             r.redrawn = held;
             if (held && stats) ++stats->redrawn;
