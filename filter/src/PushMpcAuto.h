@@ -472,14 +472,17 @@ inline constexpr double kHighBitrateBpp = 0.40;
 // more than 0.001, no more overshoot (halo) than 1.5x the plain resize's. Results:
 //  - 2x (1080p to 4K), clean or compressed: no path closer on any title (RTX VSR standard -0.8 to -6 dB, high bitrate
 //    -0.1 to -3.6, streaming -3 to -12 with halos 3-30x the plain resize's, NIS -0.4 to -6, FSR -0.02 to -8 against lanczos);
-//  - 3x and 4x: high bitrate closer on some drawn and game titles (up to +4 dB on clean cel animation), further on grainy
-//    film, a game and a UHD remux (-0.3 to -1.1 dB); never closer with a margin across the titles of any content class;
+//  - 3x and 4x, clean or compressed: high bitrate closer on some drawn and game titles (up to +4 dB on clean cel
+//    animation), further on grainy film, a game and a UHD remux (-0.3 to -1.1 dB); drawn at 4x closer on 2 of 8 titles
+//    (4 ties, 2 further): no content class closer with the margin across its titles;
+//  - 6x (360p, judged against 1080p originals): high bitrate closer on all 5 drawn titles (+1.0 to +4.6 dB), not on live
+//    action; not checked at the 4K output itself nor on compressed 360p, and the mpv engine applies a re-decide only at
+//    an unchanged output size (the class is measured after the open): left to the user's own setting;
 //  - artifact reduction of a low-bitrate picture already at the output size: a tie at best (-0.44 to +0.12 dB).
 // So Auto steps aside: the picture leaves PushMPC at its own size and the renderer resizes it (frame generation then runs
 // at the source size). The user's own upscaler, style or level is always applied as chosen.
 // AutoSrHelps is where a measured exception belongs (the enlargement, the measured content class 0 measuring, 1 drawn,
-// 2 3D CG, 3 live action, 4 game footage). None passed the margin, so it answers no; drawn animation at 3x and more with
-// the high bitrate style was the closest candidate (closer on 2 of 3 titles at 4x, mixed at 3x).
+// 2 3D CG, 3 live action, 4 game footage). None passed the margin everywhere it would apply, so it answers no.
 inline bool AutoSrHelps(double enlarge, int contentClass)
 {
     (void)enlarge; (void)contentClass;
