@@ -1094,21 +1094,26 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             for (int dy = cy - 1; dy <= cy + 1; ++dy) for (int dx = cx - 1; dx <= cx + 1; ++dx) { const double e = cost(dense, dx, dy); if (e < best) { best = e; bx = dx; by = dy; } }
             r.vx = float(bx); r.vy = float(by);
         }
-        // round 16: a redrawn part (no coherent move d0 -> d1) is not laid in: it holds its drawing until the next one
+        // a part that moves with the camera: the camera residual (the span stream places it at lerp(c(d0), c(d1), t))
+        if (std::fabs(c1x) + std::fabs(c1y) >= 0.5f && std::fabs(r.vx - c1x) + std::fabs(r.vy - c1y) <= 1.5f) {
+            r.shiftX = csx - r.t * c1x; r.shiftY = csy - r.t * c1y;
+        }
+        // round 16: a redrawn part (no coherent move d0 -> d1) is not laid in: it holds its drawing until the next one.
+        // Round 17: so is a part that does not move at all between its drawings (no move of its own, no camera residual):
+        // it changed IN PLACE at d1 (a mouth, a blink, text in a box, a light), and a change in place has no in-between, so
+        // the stream can only cross-fade its two drawings into the real frame s. Whatever the redraw count says (a small
+        // part never reaches it): the real frame keeps its drawing until the next one, as with the route off
         {
             uint32_t interior = 0;
             const uint32_t redrawn = RedrawnAtEnd(cells, *g0, *g1, int(r.vx), int(r.vy), thr, &interior, rfAt(r.d1));
-            const bool held = PartRedrawn(redrawn, minCells);
-            if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interior, redrawn, held ? 1u : 0u });
+            const bool still = r.vx == 0.f && r.vy == 0.f && r.shiftX == 0.f && r.shiftY == 0.f;
+            const bool held = PartRedrawn(redrawn, minCells) || still;
+            if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interior, redrawn, held ? (still ? 2u : 1u) : 0u });
             // the verdict is kept with the part, not applied here: the parts differ a little from frame to frame (the keys),
             // so a span could be laid in at one held frame and held at the next (a step forward and back); the host decides
             // once per span, at its first frame (PushCoreGpu.cpp repairWith, spanDecision)
             r.redrawn = held;
             if (held && stats) ++stats->redrawn;
-        }
-        // a part that moves with the camera: the camera residual (the span stream places it at lerp(c(d0), c(d1), t))
-        if (std::fabs(c1x) + std::fabs(c1y) >= 0.5f && std::fabs(r.vx - c1x) + std::fabs(r.vy - c1y) <= 1.5f) {
-            r.shiftX = csx - r.t * c1x; r.shiftY = csy - r.t * c1y;
         }
         // the sweep: every group cell along +-(v) (the footprints at d0 and d1 and the positions between), then a dilation
         // of 2 cells (the feather plus the camera's sub-cell error stay outside the part); only around the group's box
@@ -1131,10 +1136,13 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
         // changed cell its mover's translation explains: RegionFrame::motion) belongs to a moving object and keeps the
         // frame's own picture, the real drawing, sweep or not; where the part is, the part is laid in as before (a held
         // part over a layer that moves on its own stays whole).
-        std::vector<uint8_t> partAt;
+        // Round 17: where the part is decides what may change at all. A real frame keeps its own picture everywhere else
+        // (MEASURED, vgate on TV anime and a game capture: the sweep's path and its dilation band laid the span stream's
+        // picture over content that changed at s itself: a splash on ones, the scene behind a static overlay, the left edge
+        // of a pan; up to 134 codes off at real slots). Inside it the part is laid in as before.
+        std::vector<uint8_t> partAt(n, 0);
         const bool knowsMotion = fs->moved.size() == n && fs->motion.size() == n;
-        if (knowsMotion) {
-            partAt.assign(n, 0);
+        {
             const int tx = int(std::lround(r.t * r.vx + r.shiftX)), ty = int(std::lround(r.t * r.vy + r.shiftY));
             for (int y = y0; y <= y1; ++y)
                 for (int x = x0; x <= x1; ++x) {
@@ -1161,6 +1169,7 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
                 if (!on) continue;
                 const size_t c = size_t(y) * W + x;
                 if (cells[c]) { r.mask[c] = 255; continue; }
+                if (!partAt[c]) { ++r.carved; continue; }   // round 17: the part is not here, at s nor at its phase
                 if (knowsMotion && !partAt[c] && (fs->moved[c] || fs->motion[c])) { ++r.carved; continue; }
                 uint32_t nc = 0; uint64_t m = 0;
                 for (uint64_t j = r.d0 + 1; j < r.d1; ++j) if (rfAt(j)->changed[c]) { ++nc; m = j; }

@@ -665,6 +665,83 @@ static void TestRegionRules()
     }
 }
 
+// ---- round 17: a real frame keeps its own picture wherever the repaired part is not ----
+// A: a body on twos moves 8 cells per drawing over a still background; a sparkle on ones (a small layer that changes at
+// every frame) sits on the body's way ahead of it, past where the body is at its phase. The body is laid in at its held
+// frames, the sparkle never (it changed at s itself: the real frame's own drawing). B: a static box (an overlay, a sign)
+// whose text changes in place on twos beside the moving body: a change in place has no in-between (only a cross-fade of
+// its two drawings), so the box keeps its drawing at its held frames, the body is still laid in.
+static void TestRealFrameKept()
+{
+    const uint32_t W = 160, H = 90;
+    auto texAt = [](double x, double y) { return float(70 + 25 * std::sin(x * 0.37) * std::cos(y * 0.29) + 20 * std::sin(x * 0.113 + y * 0.07)); };
+    auto bodyX = [](int f) { return 20 + 8 * (f / 2); };
+    const int spX = 75, spY = 40;   // the sparkle (4 x 4 cells): at s = 7 on the body's way (44 -> 52), past its footprint at t = 0.5
+    auto grid = [&](int f, int kind) {
+        CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
+        for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+            float v = texAt(x, y);
+            const int bx = bodyX(f);
+            if (int(x) >= bx && int(x) < bx + 24 && y >= 30 && y < 60) v = float(170 + 25 * std::sin((int(x) - bx) * 0.8) * std::cos(y * 0.5));
+            if (kind == 0 && int(x) >= spX && int(x) < spX + 4 && int(y) >= spY && int(y) < spY + 4) v = (f % 2) ? 240.f : 20.f;
+            if (kind == 1 && x >= 110 && x < 150 && y >= 70 && y < 82) {   // the box: a frame, text that changes on twos
+                v = (x == 110 || x == 149 || y == 70 || y == 81) ? 230.f : 40.f;
+                if (y >= 73 && y < 79 && x >= 114 && x < 146 && ((x * 7 + y * 3 + 5 * ((f / 2) % 3)) % 5) < 2) v = 220.f;
+            }
+            if (kind == 3) {   // a light that swells in place on twos (a dome brightening at its top: no move explains it)
+                const double dx = double(x) - 125.0, dy = double(y) - 70.0, r2 = dx * dx + dy * dy;
+                if (r2 < 144.0) v = float(90 + (((f / 2) % 2) ? 75.0 : 60.0) * std::exp(-r2 / 50.0));
+            }
+            if (kind == 2 && x >= 119 && x < 127 && y >= 71 && y < 78) {   // a small framed glyph redrawn in place on twos (too small for the redraw count)
+                v = (x == 119 || x == 126 || y == 71 || y == 77) ? 230.f : 40.f;
+                const bool bar = ((f / 2) % 2) ? (y == 74 && x >= 121 && x < 125) : (x == 122 && y >= 73 && y < 76);
+                if (bar) v = 210.f;
+            }
+            g.v[size_t(y) * W + x] = v;
+        }
+        return g;
+    };
+    for (int kind = 0; kind < 2; ++kind) {
+        std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+        for (int f = 0; f < 20; ++f) { grids[uint64_t(f)] = grid(f, kind); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
+        auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
+        auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+        int heldFrames = 0, bodyLaid = 0, otherLaid = 0, changedLaid = 0;
+        for (int f = 7; f <= 13; f += 2) {   // held frames of the body (odd); the sparkle changes at every frame
+            ++heldFrames;
+            bool body = false, other = false;
+            const RegionFrame& fs = frames[uint64_t(f)];
+            for (const auto& g : PlanLaid(uint64_t(f), frameAt, gridAt, kLookahead)) {
+                if (std::getenv("HELD_DEBUG")) { int mx0 = 999, mx1 = -1, my0 = 999, my1 = -1; for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) if (g.mask[size_t(y) * W + x]) { mx0 = std::min(mx0, int(x)); mx1 = std::max(mx1, int(x)); my0 = std::min(my0, int(y)); my1 = std::max(my1, int(y)); }
+                    std::printf("   KEPT kind %d f %d part %llu->%llu from %llu cells %u v %.0f %.0f t %.2f shift %.2f %.2f mask x %d..%d y %d..%d body %d\n", kind, f, (unsigned long long)g.d0, (unsigned long long)g.d1, (unsigned long long)g.pairFrom, g.cells, g.vx, g.vy, g.t, g.shiftX, g.shiftY, mx0, mx1, my0, my1, bodyX(f)); }
+                body = body || g.mask[size_t(45) * W + size_t(bodyX(f) + 12)] != 0;
+                if (kind == 0 && f == 7) for (int y = spY; y < spY + 4; ++y) for (int x = spX; x < spX + 4; ++x) other = other || g.mask[size_t(y) * W + size_t(x)] != 0;
+                if (kind == 1) other = other || g.mask[size_t(76) * W + 130] != 0;
+                if (kind == 2) other = other || g.mask[size_t(74) * W + 122] != 0;
+                if (kind == 3) other = other || g.mask[size_t(70) * W + 125] != 0;
+                // nowhere may a part be laid over a cell that changed at s unless the part itself is there (at s or at its
+                // phase, with the feather): the body's footprints at s and at t = 0.5 here, 2 cells around
+                for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+                    const size_t c = size_t(y) * W + x;
+                    if (!g.mask[c] || !fs.changedOrMoved(c)) continue;
+                    const int b0 = bodyX(f), bt = bodyX(f) + 4;
+                    const bool atPart = y + 2 >= 30 && y < 62 && ((int(x) + 2 >= b0 && int(x) < b0 + 26) || (int(x) + 2 >= bt && int(x) < bt + 26));   // +-2: the feather
+                    changedLaid += !atPart;
+                }
+            }
+            bodyLaid += body; otherLaid += other;
+        }
+        if (kind == 0) Check(bodyLaid == heldFrames && otherLaid == 0 && changedLaid == 0, "real frame kept: a sparkle on ones on a body's way keeps its own drawing (laid over: " + std::to_string(otherLaid) +
+                             "; cells changed at s laid over away from the body on " + std::to_string(heldFrames) + " held frames: " + std::to_string(changedLaid) + "), the body is laid in (" + std::to_string(bodyLaid) + ")");
+        if (kind == 1) Check(bodyLaid == heldFrames && otherLaid == 0 && changedLaid == 0, "real frame kept: a static box whose text changes in place keeps its drawing (laid in on " + std::to_string(otherLaid) + " of " +
+                             std::to_string(heldFrames) + " held frames), the moving body is laid in (" + std::to_string(bodyLaid) + ")");
+        if (kind == 3) Check(bodyLaid == heldFrames && otherLaid == 0 && changedLaid == 0, "real frame kept: a light that swells in place keeps its drawing (laid in on " + std::to_string(otherLaid) + " of " +
+                             std::to_string(heldFrames) + " held frames), the moving body is laid in (" + std::to_string(bodyLaid) + ")");
+        if (kind == 2) Check(bodyLaid == heldFrames && otherLaid == 0 && changedLaid == 0, "real frame kept: a small patch redrawn in place (under the redraw count) keeps its drawing (laid in on " + std::to_string(otherLaid) + " of " +
+                             std::to_string(heldFrames) + " held frames), the moving body is laid in (" + std::to_string(bodyLaid) + ")");
+    }
+}
+
 // ---- round 13: a moving drawing with flat bands is no hold; a held part beside a moving one still is ----
 // A: a card of flat vertical colour bands (16 cells wide, outlined) moves on twos by (8, 2) cells per drawing over a
 // textured background (still: the camera's estimate is not under test here). Where a band is wider than the step, its cells repeat in place at the card's own
@@ -2059,6 +2136,7 @@ int main()
     TestGpu();
     TestLayered();
     TestRegionRules();
+    TestRealFrameKept();
     TestMovingFlat();
     TestRound3();
     TestRound5Plans();
