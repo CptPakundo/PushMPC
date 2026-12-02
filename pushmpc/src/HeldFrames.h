@@ -26,6 +26,7 @@
 // frame: IsHeld() asks for nearly no changed cell anywhere. So partial changes keep plain frame generation, as before.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -769,9 +770,63 @@ inline void AssignOwners(std::vector<RepairGroup>& groups)
     }
 }
 
+// Round 16 (the user's report "smearing"; the drawn in-between of a part laid into its held frames): the span stream makes a
+// good in-between only of a part that MOVES between its drawings; a part that is REDRAWN (a mouth that opens or closes,
+// a blink, legs that swap in a walk, a turn, an effect that changes shape) has no in-between: the stream blends or snaps
+// the two shapes (doubled legs, a smeared character, the next mouth drawing shown early). Such a part keeps its held
+// drawing until its next one (the frame as it is: "a real frame shown as it is beats a repaired one that is wrong").
+// The test, on the cell grids of the part's drawings d0 and d1: its own move vx / vy (the block match of its cells) must
+// explain its drawing at d1: every interior cell of the part (all 8 neighbours in the part; the border meets content the
+// move uncovers or covers) must find its d0 value within the change threshold of the 3 x 3 cells around its moved place
+// at d1 (CellMotion::explains' sub-cell tolerance); cells flat at both ends are no evidence (any move explains a flat
+// area). A cell another layer covers at d1 (explained there by that layer's own translation, RegionFrame::motion /
+// moved) is an occlusion, not a redraw. The part is redrawn when its unexplained cells would make a part of their own
+// (kMinGroupShare of the picture, the smallest part the plan repairs, and at least kMinSubstitution): a blended or
+// doubled region that large is visible, a smaller one is under what the plan treats as a part at all. Measured on TV
+// anime (a walk on twos/threes, x6): the walking body's parts had 90-1240 unexplained cells of 1800-8200 (a share of
+// 5-16 %, so a share rule let them through) and the laid-in frames showed doubled legs on 21 of 63 real frames.
+inline uint32_t RedrawnAtEnd(const std::vector<uint8_t>& cells, const CellGrid& g0, const CellGrid& g1, int vx, int vy, float thr, uint32_t* interiorOut = nullptr,
+                             const RegionFrame* f1 = nullptr)
+{
+    const bool movers = f1 && f1->motion.size() == cells.size() && f1->moved.size() == cells.size();
+    if (interiorOut) *interiorOut = 0;
+    const int W = int(g0.w), H = int(g0.h);
+    if (!g0.ok() || !g1.ok() || g1.w != g0.w || g1.h != g0.h || cells.size() != g0.v.size()) return 0;
+    uint32_t bad = 0;
+    for (int y = 1; y + 1 < H; ++y)
+        for (int x = 1; x + 1 < W; ++x) {
+            const size_t c = size_t(y) * W + x;
+            if (!cells[c]) continue;
+            bool interior = true;
+            for (int j = -1; j <= 1 && interior; ++j) for (int q = -1; q <= 1 && interior; ++q) interior = cells[size_t(y + j) * W + size_t(x + q)] != 0;
+            if (!interior) continue;
+            const int tx = x + vx, ty = y + vy;
+            if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;   // moved out of the picture: nothing to judge there
+            float lo = 1e9f, hi = -1e9f, slo = 1e9f, shi = -1e9f;
+            for (int j = -1; j <= 1; ++j) for (int q = -1; q <= 1; ++q) {
+                const float v = g1.at(tx + q, ty + j); lo = std::min(lo, v); hi = std::max(hi, v);
+                const float u = g0.at(x + q, y + j); slo = std::min(slo, u); shi = std::max(shi, u);
+            }
+            // flat at both ends (one colour around the cell at d0 and at its moved place at d1): any move explains it, so
+            // it says nothing either way (a flat face where a mouth opens would otherwise "move" by a whole mouth width)
+            if (hi - lo <= thr && shi - slo <= thr) continue;
+            if (interiorOut) ++*interiorOut;
+            const float v0 = g0.v[c];
+            if (v0 >= lo - thr && v0 <= hi + thr) continue;   // the part's own move explains it
+            // another layer that moved over it at d1 (its own translation explains its cells there): an occlusion, no redraw
+            const size_t d = size_t(ty) * W + tx;
+            if (movers && (f1->motion[d] || f1->moved[d])) continue;
+            ++bad;
+        }
+    return bad;
+}
+inline bool PartRedrawn(uint32_t redrawn, uint32_t minPartCells) { return redrawn >= std::max<uint32_t>(kMinSubstitution, minPartCells); }
+// parts held as drawn (round 16), for the log; with `trace` every judged part (s, d0, d1, cells, interior, redrawn, held)
+struct PlanStats { uint64_t redrawn = 0; bool trace = false; std::vector<std::array<uint64_t, 7>> parts; };
+
 template <class FrameAt, class GridAt>
 inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt gridAt, int lookahead, PhaseShape shape = PhaseShape::Linear,
-                                            float thr = kCellChangeCodes, const CellCadence* hist = nullptr)
+                                            float thr = kCellChangeCodes, const CellCadence* hist = nullptr, PlanStats* stats = nullptr)
 {
     std::vector<RepairGroup> out;
     const RegionFrame* fs = frameAt(s);
@@ -986,6 +1041,14 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             const int cx = bx, cy = by; best = 1e30;
             for (int dy = cy - 1; dy <= cy + 1; ++dy) for (int dx = cx - 1; dx <= cx + 1; ++dx) { const double e = cost(dense, dx, dy); if (e < best) { best = e; bx = dx; by = dy; } }
             r.vx = float(bx); r.vy = float(by);
+        }
+        // round 16: a redrawn part (no coherent move d0 -> d1) is not laid in: it holds its drawing until the next one
+        {
+            uint32_t interior = 0;
+            const uint32_t redrawn = RedrawnAtEnd(cells, *g0, *g1, int(r.vx), int(r.vy), thr, &interior, rfAt(r.d1));
+            const bool held = PartRedrawn(redrawn, minCells);
+            if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interior, redrawn, held ? 1u : 0u });
+            if (held) { if (stats) ++stats->redrawn; continue; }
         }
         // a part that moves with the camera: the camera residual (the span stream places it at lerp(c(d0), c(d1), t))
         if (std::fabs(c1x) + std::fabs(c1y) >= 0.5f && std::fabs(r.vx - c1x) + std::fabs(r.vy - c1y) <= 1.5f) {

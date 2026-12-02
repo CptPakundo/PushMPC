@@ -1104,6 +1104,7 @@ struct PushCore {
     // round 14 (log only): the planner thread's own time per job and its longest backlog, this graph (read after stopPlanner)
     uint64_t plClassN = 0, plPlanN = 0; double plClassMs = 0, plClassMax = 0, plPlanMs = 0, plPlanMax = 0; size_t plBacklogMax = 0;
     pushmpc::held::CellCadence cadenceHist;
+    pushmpc::held::PlanStats planStats = [] { pushmpc::held::PlanStats p; const char* e = std::getenv("PUSHMPC_REPAIR_TRACE"); p.trace = e && std::atoi(e) == 1; return p; }();   // planner thread (round 16: parts held as drawn); read after stopPlanner
     // ---- anime round 5: the hold compose (HoldPlan.h, PushCoreHold.h) ----
     // Per side (two only with the verdict split PUSHMPC_SPLIT): the animation mode and hold flags. holdOn: plans are made
     // (planner thread: block match, objects, transients, plans; submit thread: compose after the graph, before egress).
@@ -3977,7 +3978,7 @@ struct PushCore {
             try {
                 auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = regionOf.find(q); return it == regionOf.end() ? nullptr : &it->second; };
                 auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = gridOf.find(q); return it == gridOf.end() ? nullptr : &it->second; };
-                if (spanVfgOk) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist);
+                if (spanVfgOk) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats);
                 if (auto h = holdOf.find(j.seq); h != holdOf.end()) { r.hold[0] = std::move(h->second[0]); r.hold[1] = std::move(h->second[1]); holdOf.erase(h); }
                 const auto wh = whollyHeld.find(j.seq);
                 r.wholly = wh != whollyHeld.end() && wh->second;
@@ -3985,6 +3986,11 @@ struct PushCore {
                 if (const auto g = gridOf.find(j.seq); g != gridOf.end() && g->second.cell) r.cellPx = float(g->second.cell);
             } catch (...) { r.groups.clear(); }
             planThr = noiseFloor.Threshold(); planNoise = noiseFloor.Value();
+            if (planStats.trace) {   // PUSHMPC_REPAIR_TRACE=1 (test only): every judged part of the plan (round 16)
+                for (const auto& q : planStats.parts)
+                    veyra::log::info("pushcore", std::format("repair trace: source frame {} part {} -> {}: {} cells, {} interior, {} redrawn at d1: {}", q[0], q[1], q[2], q[3], q[4], q[5], q[6] ? "held as drawn" : "laid in"));
+                planStats.parts.clear();
+            }
             { const double ms = msSince(jobT); ++plPlanN; plPlanMs += ms; plPlanMax = std::max(plPlanMax, ms); }
             {
                 std::lock_guard<std::mutex> lk(planMx);
@@ -4582,7 +4588,7 @@ struct PushCore {
                 repairedFrames, repairedWholly, repairedParts, repairSubstitutions, repairShifted, repairCarved,
                 repairWhy[0], repairWhy[1], repairWhy[2], repairWhy[3], repairWhy[4], repairWhy[5], repairWhy[6], repairWhy[7], repairWhy[8],
                 costRepair.p50(), costRepair.pct(0.95), planThr.load(), planNoise.load(), 100.0 * evidence.Ratio(), cascadeEnds, cascadeMissed, midCalls, midApprox, midApprox ? midErrSum / double(midApprox) : 0.0)
-                + std::format("; round 16: {} phase-locked repeats found", repeatCad.Repeats()));
+                + std::format("; round 16: {} parts held as drawn (redrawn, no coherent move: not laid in), {} phase-locked repeats found", planStats.redrawn, repeatCad.Repeats()));
             // the lay-ins issued (one path since round 10: the deferred lay-in was removed)
             veyra::log::info("pushcore", std::format("source repair lay-ins: {}, each after the D3D11 context's GPU wait for its span work (the GPU wait: shipped)", layIns));
         }

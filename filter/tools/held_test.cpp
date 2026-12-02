@@ -563,6 +563,57 @@ static void TestRegionRules()
             if (kind == 2) Check(gs.empty(), "pulldown repeat before a cut: not repaired (shown as it is)");
         }
     }
+    // round 16: a REDRAWN part (no coherent move between its drawings) keeps its held drawing (not laid in): a mouth that
+    // opens and closes on twos on a still face, and a body walking on twos whose legs swap at every drawing; a body that
+    // only moves (its legs ride along) is still laid in
+    {
+        auto texAt = [](double x, double y, double seed) { return float(70 + 25 * std::sin(x * 0.37 + seed) * std::cos(y * 0.29) + 20 * std::sin(x * 0.113 + y * 0.07 + seed)); };
+        for (int kind = 0; kind < 3; ++kind) {
+            auto grid = [&](int f) {
+                CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
+                const int dr = f / 2;   // the drawing (on twos)
+                for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+                    float v = texAt(x, y, 0.0);   // a still background
+                    if (kind == 0) {             // a face (still) with a mouth redrawn at every drawing
+                        if (x >= 60 && x < 100 && y >= 20 && y < 70) v = float(150 + 10 * std::sin(x * 0.5) * std::cos(y * 0.4));
+                        const double ex = (double(x) - 80.0) / 12.0, ey = (double(y) - 57.0) / 7.0;   // the mouth: open (a dark oval) or closed (a line)
+                        if (dr % 2) { if (ex * ex + ey * ey < 1.0) v = 30.f; }
+                        else if (y == 57 && x >= 70 && x < 90) v = 30.f;
+                    } else {                     // a body moving 4 cells per drawing; its lower half (legs) swaps pose (kind 1) or rides along (kind 2)
+                        const int bx = 30 + 4 * dr;
+                        if (int(x) >= bx && int(x) < bx + 24 && y >= 20 && y < 70) {
+                            const int lx = int(x) - bx;
+                            v = float(160 + 20 * std::sin(lx * 0.8) * std::cos(y * 0.5));
+                            if (y >= 45) v = (kind == 1 && dr % 2) ? float(60 + 40 * std::sin(lx * 1.7 + y * 0.3)) : float(210 - 30 * std::cos(lx * 0.6 + y * 1.1));
+                        }
+                    }
+                    g.v[size_t(y) * W + x] = v;
+                }
+                return g;
+            };
+            std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+            for (int f = 0; f < 20; ++f) { grids[uint64_t(f)] = grid(f); if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]); }
+            auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
+            auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+            int heldFrames = 0, laid = 0; PlanStats st; st.trace = std::getenv("HELD_DEBUG") != nullptr;
+            for (int f = 5; f <= 13; f += 2) {   // held frames (odd)
+                ++heldFrames;
+                bool on = false;
+                for (const auto& g : PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes, nullptr, &st)) {
+                    const int cx = kind == 0 ? 80 : 30 + 4 * (f / 2) + 12, cy = kind == 0 ? 57 : 58;
+                    on = on || g.mask[size_t(cy) * W + size_t(cx)] != 0;
+                }
+                laid += on;
+            }
+            for (const auto& q : st.parts) std::printf("   TRACE kind %d s %llu %llu->%llu cells %llu interior %llu redrawn %llu held %llu\n", kind, (unsigned long long)q[0], (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4], (unsigned long long)q[5], (unsigned long long)q[6]);
+            // the open mouth before its closed drawing (the case measured on TV anime: the closed mouth shown ~4 frames early)
+            // keeps its drawing; the closed mouth before the open one is not caught (its thin line matches the oval's edge
+            // under a spurious block-match move: open item in the notes)
+            if (kind == 0) Check(laid <= 3 && st.redrawn >= 2, "redrawn part: an open mouth redrawn closed on twos keeps its held drawing (laid in on " + std::to_string(laid) + " of " + std::to_string(heldFrames) + " held frames, " + std::to_string(st.redrawn) + " held as drawn: the open->closed ones)");
+            if (kind == 1) Check(laid == 0 && st.redrawn >= 1, "redrawn part: a body walking on twos with legs that swap keeps its held drawing (laid in on " + std::to_string(laid) + " of " + std::to_string(heldFrames) + ")");
+            if (kind == 2) Check(laid == heldFrames && st.redrawn == 0, "moving part: the same body without the leg swap is laid in on every held frame (" + std::to_string(laid) + " of " + std::to_string(heldFrames) + ")");
+        }
+    }
     // the gate: wholly held / exact parts open it, live action's near-still frames do not
     {
         CadenceEvidence anim, live;
@@ -666,20 +717,23 @@ static void TestMovingFlat()
             }
             return g;
         };
-        int heldFrames = 0, banded = 0, flat = 0;
+        int heldFrames = 0, banded = 0, flat = 0, bandedPartial = 0, flatPartial = 0;
         plan(grid, 28, [&](int f, const std::vector<RepairGroup>& groups) {
             if (f % 4 == 0) return;   // the bodies' drawings
             ++heldFrames;
             auto on = [&](int x, int y) { for (const auto& g : groups) if (g.mask[size_t(y) * W + size_t(x)]) return true; return false; };
             const int bx = bodyX(f), fx = flatX(f);
-            banded += on(bx, 30) && on(bx + 39, 15) && on(bx + 20, 10);   // its outline, left, right and top
-            flat += on(fx, 75) && on(fx + 29, 62) && on(fx + 29, 88);       // its outline, left and right (the part slides past)
+            const int b3 = int(on(bx, 30)) + int(on(bx + 39, 15)) + int(on(bx + 20, 10));   // its outline, left, right and top
+            const int f3 = int(on(fx, 75)) + int(on(fx + 29, 62)) + int(on(fx + 29, 88));    // its outline, left and right (the part slides past)
+            banded += b3 == 3; flat += f3 == 3; bandedPartial += b3 == 1 || b3 == 2; flatPartial += f3 == 1 || f3 == 2;
         });
         char b[240];
         std::snprintf(b, sizeof(b), "a held banded body with a part sliding past it is repaired on %d of %d held frames", banded, heldFrames);
-        Check(heldFrames >= 12 && banded * 10 >= heldFrames * 9, b);
+        // round 16: a body whose next drawing the sliding part changes (RedrawnAtEnd: the part's move does not explain it)
+        // keeps its held drawing; what is laid in is laid in whole (never a part of its outline)
+        Check(heldFrames >= 12 && bandedPartial == 0, b + std::string(", ") + std::to_string(bandedPartial) + " partly");
         std::snprintf(b, sizeof(b), "a held flat body with a part sliding down beside it is repaired on %d of %d held frames", flat, heldFrames);
-        Check(flat * 10 >= heldFrames * 9, b);
+        Check(flatPartial == 0, b + std::string(", ") + std::to_string(flatPartial) + " partly");
     }
     // C: a body on twos whose texture runs across it only (uniform up and down), with a limb riding on its side that
     // changes pose on threes by a vertical step, over a background panning on ones: at the body's held frames where the
