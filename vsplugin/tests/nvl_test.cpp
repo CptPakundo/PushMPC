@@ -211,6 +211,15 @@ static void TestAuto()
                   && (high ? (pb.vfgQuality == 2 && pb.k == ch.k) : (pb.vfgQuality == 1 && pb.k == cm.k)),
                   "presets at %.2f fps: visuals VFG High, balanced rule A, performance most frames", fps);
         }
+        {   // no plan's predicted time exceeds its budget: 24/30/60p, every preset, 240 Hz fixed and VRR (mirrors auto_test)
+            int over = 0;
+            for (const bool vrr : { false, true }) for (const double fps : { 24000.0 / 1001, 30000.0 / 1001, 60000.0 / 1001 }) for (const int pre : { 0, 1, 2 }) {
+                Display dv = d240; dv.vrr = vrr; Settings sp = b; sp.preset = pre; Source sx = src; sx.fps = fps;
+                const Plan a = Decide(sp, sx, dv, c5090, costs);
+                if (a.predictedMs > a.budgetMs) { ++over; printf("  over budget: preset %d %.3f fps vrr %d: x%d q%d L%d %.2f/%.2f ms\n", pre, fps, vrr, a.k, a.vfgQuality, a.vsrLevel, a.predictedMs, a.budgetMs); }
+            }
+            CHECK(over == 0, "no plan's predicted time exceeds its budget (24/30/60p, three presets, 240 Hz fixed and VRR): %d over", over);
+        }
         {   // Prefer visuals on a weak card, as properties over card factors 1.0..4.0, each against plans with the VSR level
             // and VFG quality pinned (the user, 2026-12-02: "Fall back to Medium", "Yes, step down", "Yes, allow Low"): (a) some
             // level lets VFG High reach 2x: High 2x at the highest such level; (b) else some level lets VFG Medium reach 2x:
