@@ -1000,7 +1000,7 @@ struct PushCore {
     pushmpc::held::LowSpanPolicy lowPolicy;
     uint32_t spanQuality = 0, spanW = 0, spanH = 0; DXGI_FORMAT spanFmt = DXGI_FORMAT_UNKNOWN;
     uint64_t lowPairA = UINT64_MAX, lowPairB = UINT64_MAX; int lowParity = 0;
-    uint64_t lowMade = 0, lowReleased = 0, lowParts = 0; bool lowMemLogged = false;
+    uint64_t lowMade = 0, lowReleased = 0, lowParts = 0; bool lowMemLogged = false, lowLazyLogged = false;
     uint64_t freeVideoMemory() const { uint64_t b = 0, u = 0; return ctx.videoMemoryInfo(b, u) && b > u ? b - u : 0; }
     bool lowReady() const { return spanLowState.load(std::memory_order_acquire) == 2 && !spanLowInit.joinable(); }
     void lowSpanRelease(const char* why) {
@@ -1027,6 +1027,16 @@ struct PushCore {
         const uint64_t freeB = freeVideoMemory();
         if (!lowPolicy.WantCreate(spanQuality > 0, false, false, freeB)) {
             if (!lowMemLogged) { lowMemLogged = true; veyra::log::info("pushcore", std::format("source repair: no VFG Low span stream ({} MB of video memory free, needs {} MB)", freeB >> 20, kLowMinFreeBytes >> 20)); }
+            return;
+        }
+        // Round 17: not while playing. Two offline captures stopped for good (no output, no log line, until killed 10 min
+        // later), each right after this worker's VFG Low initialise had logged its start while the submit thread kept
+        // issuing span work on the main stream (MEASURED twice on TV anime, x6, at the same scene; the cause inside the
+        // VFG / CUDA calls is INFERRED, not isolated). The Low stream is made only in the open (lowSpanEager); spans over
+        // the budget stay dropped (the frame as it is). PUSHMPC_LOW_LAZY=1 (TEST ONLY) brings the lazy make back.
+        static const bool lazyOk = [] { const char* e = std::getenv("PUSHMPC_LOW_LAZY"); return e && std::atoi(e) == 1; }();
+        if (!lazyOk) {
+            if (!lowLazyLogged) { lowLazyLogged = true; veyra::log::info("pushcore", "source repair: spans over the budget are dropped; no VFG Low span stream is made while playing (round 17: only in the open)"); }
             return;
         }
         spanLowState = 1;
