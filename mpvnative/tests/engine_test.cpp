@@ -520,8 +520,9 @@ static void TestD3D11Quick(const pmeng_api* api)
     ComPtr<ID3D10Multithread> mt; if (SUCCEEDED(ctx.As(&mt))) mt->SetMultithreadProtected(TRUE);
     const UINT W = 160, H = 90;
     pmeng_device pd{}; pd.struct_size = sizeof(pd); pd.mem = PMENG_MEM_D3D11; pd.d3d11_device = dev.Get();
-    // sharper=on asks for RTX VSR (the stub reports an RTX 50 class GPU): an NGX stage, so the quick start is wanted
-    const std::string opts = std::string("core_dir=") + PME_STUB_DIR + "\nsmoother=2\nsharper=on\ndisplay_fps=48\nforce_multiplier=2\n";
+    // sharper=on with upscaler=RTX asks for RTX VSR (the stub reports an RTX 50 class GPU): an NGX stage, so the quick start is
+    // wanted (round 20: Auto's own upscaler steps aside at this enlargement, so the test names the upscaler)
+    const std::string opts = std::string("core_dir=") + PME_STUB_DIR + "\nsmoother=2\nsharper=on\nupscaler=RTX\ndisplay_fps=48\nforce_multiplier=2\n";
     D3D11_TEXTURE2D_DESC td = {}; td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_NV12;
     td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
     ComPtr<ID3D11Texture2D> in;
@@ -665,7 +666,7 @@ static void TestD3D11Quick(const pmeng_api* api)
             pmeng_stream st{}; st.struct_size = sizeof(st); st.width = W; st.height = H; st.fmt = PMENG_FMT_NV12; st.fps_num = 28; st.fps_den = 1;
             st.range = 1; st.matrix = 1; st.primaries = 1; st.transfer = 1;
             r.out.struct_size = sizeof(r.out);
-            const std::string o = std::string("core_dir=") + PME_STUB_DIR + "\nsmoother=2\nsharper=on\ndisplay_fps=48\nforce_multiplier=" + std::to_string(force) + "\nfile=" + file + "\n";
+            const std::string o = std::string("core_dir=") + PME_STUB_DIR + "\nsmoother=2\nsharper=on\nupscaler=RTX\ndisplay_fps=48\nforce_multiplier=" + std::to_string(force) + "\nfile=" + file + "\n";
             char err[512] = {};
             r.h = api->open(&pd, &st, o.c_str(), &r.out, err, sizeof(err));
             CHECK(r.h, "quick: open (file %s): %s", file, err);
