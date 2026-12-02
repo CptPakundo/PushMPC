@@ -209,7 +209,7 @@ static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_STAGE_COST, "PushCore
 // TEST ONLY (round 17: which part of the held-frame route changes a frame; no host sets it and it is no user setting):
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
-// "tolerant" (the held test stays strict where the span stream does not run), "layin" (the repair plans, lays nothing
+// "tolerant" (no effect since round 17: the held test is strict everywhere), "layin" (the repair plans, lays nothing
 // in), "repeat" (no pulldown repeat is taken) and "budget" (the repair admits every span). Unset: no effect.
 bool testOff(const char* part) {
     const char* e = std::getenv("PUSHMPC_TEST_OFF");
@@ -1280,8 +1280,10 @@ struct PushCore {
     bool animationGate() { return settings.heldFrames >= 2 || evidence.Animation(); }
     bool repairDetailOff() const { const char* e = std::getenv("PUSHMPC_REPAIR_DETAIL"); return e && std::atoi(e) == 0; }
     bool repairEnvOff() const { const char* e = std::getenv("PUSHMPC_REGION_REPAIR"); return e && std::atoi(e) == 0; }
-    // the held test's tolerant form (small parts may change) where no span stream runs; PUSHMPC_TEST_OFF=tolerant (test only)
-    bool heldTolerant() const { static const bool off = testOff("tolerant"); return !spanVfgOk && !off; }
+    // Round 17: the held test is strict everywhere. Its tolerant form (small parts may change: a mouth, a blink) let the
+    // re-timer drop such a frame where no span stream runs, so its new drawing was never shown at its own slot (MEASURED:
+    // every real-slot change of that path was such a drop). A frame with a real change now goes to the graph as it is.
+    bool heldTolerant() const { return false; }
     // this graph will run the source repair (decided before the build: the graph is then built at k)
     bool repairPlanned() const {
         if (!haveSettings || settings.heldFrames == 0 || !heldEligible || repairEnvOff()) return false;
@@ -3273,8 +3275,7 @@ struct PushCore {
                     if (!testRead(held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) { if (!wait) { if (armedLaterSeq != p.seq) { armedLaterSeq = p.seq; ++armedReadsLater; } break; } d = {}; }
                     if (readWaited != waitedBefore) ++(final ? armedWaitFinal : armedWaitRing);
                 }
-                // where the source repair runs, a partly changed frame stays with the graph (its held parts are repaired);
-                // where it does not, small changes (a mouth, a blink) count as held, so the body's drawing waits as a whole
+                // a partly changed frame stays with the graph (where the source repair runs its held parts are repaired)
                 isHeld = IsHeld(d, heldTolerant());
                 repeat = repeatOf(d.valid, d);
                 if (wantGrid) queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat);
