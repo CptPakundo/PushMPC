@@ -271,9 +271,9 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Setting | Choices | What Auto does |
 |---|---|---|
 | Enable PushMPC | on / off | |
-| Auto aims for | Prefer visuals, Balanced, Prefer performance | what Auto spends your graphics card on first. **Prefer visuals**: the sharpest upscaling (RTX Super Resolution at level 4), then the best frame generation quality (NVIDIA VFG at High) with as many frames as that leaves room for. **Balanced** (the default): the sharpest upscaling, then frame generation at High where that keeps at least half the frames, otherwise more frames at Medium. **Prefer performance**: as many frames as your card and display allow first, then quality and upscaling with what is left. Anything you set yourself below always wins |
+| Auto aims for | Prefer visuals, Prefer smoothness | what Auto spends your graphics card on first. **Prefer visuals** (the default): the best picture first. Upscaling starts at its sharpest (RTX Super Resolution at level 4) and frame generation at its best quality (NVIDIA VFG at High), with as many frames as that leaves room for. If High can't at least double the frame rate, upscaling steps down one level at a time until it can. On a card too slow for that, Medium is tried the same way, then Low. If none of them fits, frame generation stays off and upscaling gets the best level that fits. **Prefer smoothness**: as many frames as your card and display allow first, then quality and upscaling with what is left. Anything you set yourself below always wins |
 | Smoother | Auto, Off, 2x-16x | the highest multiplier your card keeps up with and your display can show. On a fixed-refresh display, an even rhythm wins a tie |
-| Sharper | Auto, Off, level 1-4 | upscales to your screen size: level 4 first with Prefer visuals and Balanced, with the time left over with Prefer performance |
+| Sharper | Auto, Off, level 1-4 | upscales to your screen size. Prefer visuals: level 4, lower only as far as frame generation needs. Prefer smoothness: the best level the time left over allows |
 | Neural Rendering | Off, On | Off unless you turn it on (Auto never does). DLSS 5 Neural Rendering uses AI to add detail and texture: it changes the look of the picture rather than restoring the original, and it needs a lot of GPU power |
 | SDR to HDR | Auto, Off, On | when Windows HDR is on and the video is SDR, shows it as HDR |
 | HDR boost | Auto, Off, Low, Medium, High | how bright SDR highlights get. Off keeps SDR exactly as it is; Low, Medium and High lift highlights up to 2x, 3.2x or 5x, never above what your display can show. Auto: High for clean sources, Medium for web video, Low for low-quality video |
@@ -282,7 +282,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 
 | Setting | Choices | What it does |
 |---|---|---|
-| FG quality | Auto, Low, Medium, High | frame generation quality. Auto follows *Auto aims for*: High with Prefer visuals, High or Medium with Balanced, and with Prefer performance whatever gives the most frames |
+| FG quality | Auto, Low, Medium, High | frame generation quality. Auto follows *Auto aims for*: High with Prefer visuals (Medium or Low on a card too slow for High), and with Prefer smoothness whatever gives the most frames |
 | FG method | Auto, NVIDIA VFG, DLSS-G, PushFlow, FSR, AMD FRC | the frame generation method; methods your card can't run are marked |
 | Refresh (VRR) | Auto, Assume VRR, Assume fixed | whether your display runs G-SYNC (variable refresh) for the player. Auto reads it from the driver |
 | Upscaler | Auto, RTX VSR, FSR, NIS, Anime upscaler | Auto: RTX VSR on NVIDIA RTX, otherwise FSR. Anime upscaler: an AI upscaler made for cartoons and anime (tested in MPC-HC with 1080p video) |
@@ -290,9 +290,9 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Limit brightness on bright scenes | on / off | on (default): very bright scenes are calmed slowly so your display can hold them |
 | Display peak | Auto, 400, 600, 1000, or a number | your display's peak brightness. Auto uses what Windows reports |
 | Upscale to | Screen, 1440p, 4K, 5K | the target size |
-| Upscale style | Auto, Standard, Keep detail, Clean hard | the look of RTX Video Super Resolution; Auto picks by the video's quality |
+| Upscale style | Auto, Standard, Keep detail, Clean hard | the look of RTX Video Super Resolution. Auto uses Keep detail wherever your card has it, otherwise Standard; it never picks Clean hard |
 | Neural Rendering strength | Subtle, Balanced, Strong | how strongly Neural Rendering changes the picture, when it is on |
-| Deband | Auto, Off, On | smooths banding in skies and gradients |
+| Deband | Auto, Off, On | smooths banding in skies and gradients, with the same fine grain every time a scene plays |
 | Deband strength | Low, Medium, High | how strong the smoothing is |
 | Subtitle hold | Auto (on text), Off, On | keeps subtitles that are burned into the picture steady, so they don't warp. Normal subtitles never need it |
 | Steady logos | Auto (on logos), Off, On | keeps channel logos, scoreboards, tickers and other graphics that stay put sharp and still while the picture behind them moves. Auto steps in only when it finds one; graphics you can see through (a faint watermark) change with the picture and are left as they are |
@@ -320,7 +320,8 @@ when you uninstall.
 reads each video's colour (SDR, HDR10 or HLG) from its very first frame.
 
 **Scene cuts.** At a hard cut, frame generation would blend two shots into a smear. PushMPC spots cuts and lets the new
-shot start exactly on its own frame. Fast pans, zooms, flashes and fades are left alone. When a film switches between
+shot start exactly on its own frame. Fast pans, zooms, small flashes and fades are left alone. A sudden change of
+lighting across the whole picture is held, not blended. When a film switches between
 two picture shapes (for example a taller picture in some scenes), that change is treated like a cut too. Large effects
 like fire or energy beams can still look a little torn with every method.
 
