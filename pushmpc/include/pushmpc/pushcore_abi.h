@@ -282,7 +282,11 @@ typedef struct PushCoreStreamInfo {
     float masteringPeakNits, maxCllNits, maxFallNits;
     uint32_t displayHdr;       /* 1 = the renderer's swap chain presents HDR10 (PQ, BT.2020): PushFPS's rule
                                   useHdrPreview(hdrInput, displayHdr) then decides HDR10 output; 0 = SDR presenter */
+    /* 4:2:0 chroma siting, FFmpeg AVChromaLocation (0 unspecified = left, the MPEG-2 / H.264 / HEVC default; 1 left,
+       2 center, 3 topleft, 4 top, 5 bottomleft, 6 bottom). Read only when structSize covers it. */
+    int32_t chromaLocation;
 } PushCoreStreamInfo;
+#define PUSHCORE_STREAM_INFO_SIZE_BASE 56u  /* sizeof(PushCoreStreamInfo) up to displayHdr (accepted: chromaLocation = 0) */
 
 typedef struct PushCoreOutputInfo {
     uint32_t width, height;    /* output (work) size, e.g. 3840x2080 */
