@@ -266,6 +266,22 @@ veyra::pipeline::ColorDescription describeColor(const PushCoreStreamInfo& s) {
     cd.hdrMaxCllNits = nits(s.maxCllNits);
     cd.hdrMaxFallNits = nits(s.maxFallNits);
     if (cd.hdrMaxFallNits > cd.hdrMaxCllNits) cd.hdrMaxFallNits = 0;   // resolveFrameColor's validity rule
+    // 4:2:0 chroma: the YUV pass (YuvToLinearRgb.hlsl ReconstructChroma) interpolates bilinearly at the stream's chroma
+    // siting only with reconstructChroma; without it every chroma sample is repeated over its 2x2 luma pixels (nearest,
+    // 0.5 px off for left-sited video). Unspecified siting = left (MPEG-2 / H.264 / HEVC default, H.273 type 0; the pass
+    // takes Unknown as Left). PUSHMPC_TEST_CHROMA=nearest|left|center: A/B arms of one DLL (tests only).
+    cd.reconstructChroma = true;
+    cd.chromaLocation = ChromaLocation::Unknown;
+    {
+        wchar_t v[16] = {};
+        const DWORD n = GetEnvironmentVariableW(L"PUSHMPC_TEST_CHROMA", v, 16);
+        if (n && n < 16) {
+            if (!wcscmp(v, L"nearest")) cd.reconstructChroma = false;
+            else if (!wcscmp(v, L"left")) cd.chromaLocation = ChromaLocation::Left;
+            else if (!wcscmp(v, L"center")) cd.chromaLocation = ChromaLocation::Center;
+            veyra::log::info("pushcore", std::format("PUSHMPC_TEST_CHROMA={}: chroma {}", narrow(v), cd.reconstructChroma ? "bilinear" : "nearest (no reconstruction)"));
+        }
+    }
     return cd;
 }
 
