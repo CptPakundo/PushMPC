@@ -38,6 +38,7 @@
 #include "StageCost.h"             // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
+#include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
@@ -1576,6 +1577,23 @@ struct PushCore {
         veyra::log::error("pushcore", error);
         return deviceLost ? PUSHCORE_DEVICE_LOST : PUSHCORE_ERROR;
     }
+    // P71 (Veyra 2.2.3 FenceEventWait): pushcore's CPU waits on the shared auto-reset waitEvent (FenceWait.h). A wake is
+    // no proof: an earlier poll wait that timed out leaves its registration armed and sets the event later. The completed
+    // value decides; 25 ms slices notice a removed device at once instead of after 10 s.
+    pushmpc::fence::Wait waitFence(ID3D12Fence* f, uint64_t value, DWORD ms) {
+        return pushmpc::fence::WaitFor(f, waitEvent, value, ms, pushmpc::fence::AliveOf(ctx.initialized() ? ctx.device() : nullptr));
+    }
+    // A command allocator may be reset once the fence value of its last list is reached. false = not reached in 10 s, or
+    // the device is lost: the allocator is NOT reset (the GPU may still execute its lists) and the caller fails the call.
+    bool allocatorFree(uint64_t value, const char* what) {
+        if (!value) return true;
+        const auto w = waitFence(fence12.Get(), value, 10000);
+        if (w == pushmpc::fence::Wait::Done) return true;
+        if (w == pushmpc::fence::Wait::Lost) checkDeviceLost();
+        veyra::log::error("pushcore", std::format("{}: the wait for fence value {} {} (completed {}): its allocator is not reset", what, value,
+                                                  pushmpc::fence::WaitName(w), fence12->GetCompletedValue()));
+        return false;
+    }
     // TDR or driver reset: either device reports a removed reason.
     bool checkDeviceLost() {
         if (deviceLost) return true;
@@ -2536,10 +2554,11 @@ struct PushCore {
         xguard = std::move(g);
         return true;
     }
+    // nullptr: the allocator's last list may still run (allocatorFree) or the reset failed; the caller fails the call
     ID3D12GraphicsCommandList* xBegin() {
         const uint32_t a = xnext++ % kXLists;
-        if (xallocValue[a] && fence12->GetCompletedValue() < xallocValue[a]) { fence12->SetEventOnCompletion(xallocValue[a], waitEvent); WaitForSingleObject(waitEvent, 10000); }
-        xalloc[a]->Reset(); xlist->Reset(xalloc[a].Get(), nullptr);
+        if (!allocatorFree(xallocValue[a], "XeFG route list")) return nullptr;
+        if (FAILED(xalloc[a]->Reset()) || FAILED(xlist->Reset(xalloc[a].Get(), nullptr))) return nullptr;
         return xlist.Get();
     }
     void xEnd() {
@@ -2571,6 +2590,7 @@ struct PushCore {
         const bool xreset = reset || !motionOk || xlastPts == INT64_MIN;
         if (xguard) {
             auto* l = xBegin();
+            if (!l) return fail("XeFG route: the copy list could not be reset");
             ID3D12Resource* copy = xreal[seq % kXReal].Get();
             xBarrier(l, real, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
             xBarrier(l, copy, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -2615,7 +2635,7 @@ struct PushCore {
             ID3D12Resource* a = xreal[(k - 1) % kXReal].Get();
             ID3D12Resource* bb = xreal[k % kXReal].Get();
             if (k < 2 || xrealSeq[(k - 1) % kXReal] != k - 1 || xrealSeq[k % kXReal] != k || xguardSeq[k & 1] != k) { ++xholdsSkipped; continue; }
-            if (!l) l = xBegin();
+            if (!l && !(l = xBegin())) return fail("XeFG route: the hold list could not be reset");
             xBarrier(l, x.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
             xBarrier(l, a, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
             xBarrier(l, bb, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -3127,8 +3147,8 @@ struct PushCore {
     bool testRead(pushmpc::HeldDetector& det, uint64_t seq, uint64_t test11, pushmpc::held::DiffStats& out, bool wait, pushmpc::held::CellGrid* grid = nullptr) {
         if (!wait) return det.read(imm.Get(), seq, out, false, grid);
         const auto t0 = Clock::now();
-        if (readFenceOn() && test11 && readEvent && fence11->GetCompletedValue() < test11 && SUCCEEDED(fence11->SetEventOnCompletion(test11, readEvent)))
-            WaitForSingleObject(readEvent, 2000);
+        if (readFenceOn() && test11 && readEvent && fence11->GetCompletedValue() < test11)
+            (void)pushmpc::fence::WaitFor(fence11.Get(), readEvent, test11, 2000, pushmpc::fence::AliveOf(d11.Get()));   // Map waits for the rest
         const bool r = det.read(imm.Get(), seq, out, true, grid);
         const double ms = msSince(t0);
         ++readCalls;
@@ -3935,7 +3955,7 @@ struct PushCore {
             if (FAILED(ctx.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, holdCopyAlloc[a].Get(), nullptr, IID_PPV_ARGS(&holdCopyList)))) return giveBack();
         } else {
             // the allocator's last list must be done (four in flight: a CPU wait on the submit thread, never on the D3D11 context)
-            if (holdCopyAllocValue[a] && fence12->GetCompletedValue() < holdCopyAllocValue[a]) { fence12->SetEventOnCompletion(holdCopyAllocValue[a], waitEvent); WaitForSingleObject(waitEvent, 10000); }
+            if (!allocatorFree(holdCopyAllocValue[a], "hold copy list")) return giveBack();
             if (FAILED(holdCopyAlloc[a]->Reset()) || FAILED(holdCopyList->Reset(holdCopyAlloc[a].Get(), nullptr))) { holdCopyList.Reset(); return giveBack(); }
         }
         barrier(holdCopyList.Get(), src, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -4093,7 +4113,7 @@ struct PushCore {
     }
     ID3D12GraphicsCommandList* regionBegin() {
         const uint32_t a = regionListNext++ % 8;
-        if (regionAllocValue[a] && fence12->GetCompletedValue() < regionAllocValue[a]) { fence12->SetEventOnCompletion(regionAllocValue[a], waitEvent); WaitForSingleObject(waitEvent, 10000); }
+        if (!allocatorFree(regionAllocValue[a], "region list")) return nullptr;
         if (FAILED(regionAlloc[a]->Reset()) || FAILED(regionList->Reset(regionAlloc[a].Get(), nullptr))) return nullptr;
         regionCurAlloc = a;
         if (repairQueries && repairQueryCur < 0) {   // the first list of a repaired frame: its start time
@@ -4611,10 +4631,7 @@ struct PushCore {
     int flushCopies(std::vector<CopyJob>& jobs, uint64_t& signalled) {
         if (jobs.empty()) return PUSHCORE_OK;
         const uint32_t a = copyNext++ % kCopyLists;
-        if (copyAllocValue[a] && fence12->GetCompletedValue() < copyAllocValue[a]) {
-            fence12->SetEventOnCompletion(copyAllocValue[a], waitEvent);
-            WaitForSingleObject(waitEvent, 10000);
-        }
+        if (!allocatorFree(copyAllocValue[a], "copy egress list")) return fail("copy egress: the copy list's last copies did not finish");
         if (hrFail(copyAlloc[a]->Reset(), "copy allocator reset")) return PUSHCORE_ERROR;
         if (hrFail(copyList->Reset(copyAlloc[a].Get(), nullptr), "copy list reset")) return PUSHCORE_ERROR;
         for (const auto& j : jobs) {
@@ -4809,14 +4826,14 @@ struct PushCore {
             auto& b = batches.front();
             const auto& f = b.out.batch.frames[b.next];
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            // the poll's own waits (CPU) end at the deadline (a timeout is normal here); a lost device fails the poll
             if (b.hold.pending && fence12->GetCompletedValue() < b.readyValue) {
-                fence12->SetEventOnCompletion(b.readyValue, waitEvent);   // the poll's own wait (CPU): the batch's deferred hold compose comes next
-                WaitForSingleObject(waitEvent, DWORD(std::max<long long>(1, left)));
+                // the batch's deferred hold compose comes next
+                if (waitFence(fence12.Get(), b.readyValue, DWORD(std::max<long long>(1, left))) == pushmpc::fence::Wait::Lost) return fail("poll: the device was removed");
             } else if (vplOn && vpl.busy()) {
                 vpl.waitDone(uint32_t(std::max<long long>(1, left)));
             } else if (f.lease && !f.lease->ready() && f.lease->readyFenceObject) {
-                f.lease->readyFenceObject->SetEventOnCompletion(f.lease->readyFence, waitEvent);
-                WaitForSingleObject(waitEvent, DWORD(std::max<long long>(1, left)));
+                if (waitFence(f.lease->readyFenceObject.Get(), f.lease->readyFence, DWORD(std::max<long long>(1, left))) == pushmpc::fence::Wait::Lost) return fail("poll: the device was removed");
             } else if (egressMode == PUSHCORE_EGRESS_COPY && outSlots[outNext % outSlots.size()].held) {
                 break;   // nothing will change until the caller returns frames
             } else {

@@ -99,6 +99,15 @@ target_compile_definitions(held_test PRIVATE UNICODE _UNICODE NOMINMAX)
 target_compile_options(held_test PRIVATE /W3 /EHsc /O2 /utf-8)
 target_link_libraries(held_test PRIVATE d3d11 dxgi d3dcompiler)
 
+# pushcore's CPU fence waits (pushmpc/src/FenceWait.h, P71): a stale wake of the shared event never lets an allocator be
+# reset before its fence value; a removed device ends the wait within slices (fake fence + a real D3D12 fence on WARP)
+add_executable(fence_wait_test tools/fence_wait_test.cpp)
+set_target_properties(fence_wait_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+target_include_directories(fence_wait_test PRIVATE "${CMAKE_SOURCE_DIR}/../pushmpc/src")
+target_compile_definitions(fence_wait_test PRIVATE UNICODE _UNICODE NOMINMAX)
+target_compile_options(fence_wait_test PRIVATE /W3 /EHsc /O2 /utf-8)
+target_link_libraries(fence_wait_test PRIVATE d3d12 dxgi)
+
 # The settings reload (src/PushMpcReload.h, CPushMpcFilter::DoReload) against a stub pushcore API whose reload / close
 # are slow, blocked or hang beside each other (F-T1): frames keep flowing, Stop returns in bound (CPU only)
 add_executable(reload_test tools/reload_test.cpp)

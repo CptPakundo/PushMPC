@@ -86,6 +86,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list_;
     uint32_t allocNext_ = 0;
     HANDLE event_ = nullptr;
+    HANDLE workerEvent_ = nullptr;   // P71: the worker thread's own fence event (event_ is the caller's)
     uint32_t parity_ = 0;
     bool haveHeld_ = false;
     double lastMs_ = -1;

@@ -5,6 +5,7 @@
 #include "PushCoreSelfTest.h"
 #include "pushmpc/unlocks.h"
 #include "veyra/pipeline/PushMpcCutGuard.h"
+#include "FenceWait.h"   // P71: fence waits decide by the completed value
 #include "veyra/Log.h"
 
 #include <algorithm>
@@ -133,6 +134,7 @@ bool VplEgress::init(D3D11Bridge& b, ID3D12Device* d12, ID3D12CommandQueue* queu
     if (FAILED(d12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc_[0].Get(), nullptr, IID_PPV_ARGS(&list_)))) { why = "command list"; shutdown(); return false; }
     list_->Close();
     event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    workerEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (cutGuard && (format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R10G10B10A2_UNORM)) {
         guard_ = std::make_unique<veyra::pipeline::CutGuard>();
         if (!guard_->initialize(d12, w, h, format, true, "vpl-fi")) { veyra::log::warn("cut-guard", "vpl-fi: the cut guard did not start; VPL's own scene detection only"); guard_.reset(); }
@@ -155,7 +157,7 @@ void VplEgress::shutdown()
     if (queue_ && fence12_ && event_ && list_) {
         // the queue may still read our textures
         uint64_t last = 0; for (auto v : allocValue_) last = std::max(last, v);
-        if (last && fence12_->GetCompletedValue() < last) { fence12_->SetEventOnCompletion(last, event_); WaitForSingleObject(event_, 5000); }
+        if (last) (void)pushmpc::fence::WaitFor(fence12_.Get(), event_, last, 5000, pushmpc::fence::AliveOf(d12_.Get()));
     }
     guard_.reset();
     fi_.close();
@@ -166,6 +168,7 @@ void VplEgress::shutdown()
     list_.Reset();
     fence12in11_.Reset(); callerFenceIn11_.Reset(); done_ = {};
     if (event_) { CloseHandle(event_); event_ = nullptr; }
+    if (workerEvent_) { CloseHandle(workerEvent_); workerEvent_ = nullptr; }
     haveHeld_ = false; parity_ = 0;
     d12_.Reset(); queue_.Reset(); fence12_.Reset();
 }
@@ -214,7 +217,12 @@ void VplEgress::worker()
         }
         // the graph's real frame is ready on the GPU (CPU wait: VPL's own work is CPU-synchronous anyway), then the slots
         // are free on the caller's side (GPU wait on the bridge), then VPL
-        if (fence12_->GetCompletedValue() < j.readyValue) { fence12_->SetEventOnCompletion(j.readyValue, event_); WaitForSingleObject(event_, 5000); }
+        if (const auto w = pushmpc::fence::WaitFor(fence12_.Get(), workerEvent_, j.readyValue, 5000, pushmpc::fence::AliveOf(d12_.Get())); w != pushmpc::fence::Wait::Done) {
+            // not ready in 5 s, or the device is lost: VPL must not read a frame the GPU is still writing
+            { std::lock_guard<std::mutex> lk(m_); job_.ok = false; job_.produced = 0; job_.doneValue = 0; job_.why = std::format("the graph's real frame was not ready ({})", pushmpc::fence::WaitName(w)); job_.done = true; }
+            cv_.notify_all();
+            continue;
+        }
         std::vector<ID3D11Texture2D*> outs;
         for (int s : j.slots) { b_->wait(callerFenceIn11_.Get(), slots_[size_t(s)].releaseValue); outs.push_back(slots_[size_t(s)].tex.Get()); }
         uint32_t produced = 0;
@@ -241,7 +249,12 @@ bool VplEgress::finish(uint64_t& value12, std::vector<Gen>& gens, std::string& w
     // the D3D12 side: wait for the bridge, then the pair test on the real frame, the hold over the generated frames of a
     // cut pair (A = the previous real frame, our own copy), and the copy of this real frame for the next pair
     const uint32_t a = allocNext_++ % 4;
-    if (allocValue_[a] && fence12_->GetCompletedValue() < allocValue_[a]) { fence12_->SetEventOnCompletion(allocValue_[a], event_); WaitForSingleObject(event_, 5000); }
+    if (allocValue_[a]) {
+        // the allocator's last list must be done before Reset (the completed value decides, FenceWait.h)
+        if (const auto w = pushmpc::fence::WaitFor(fence12_.Get(), event_, allocValue_[a], 5000, pushmpc::fence::AliveOf(d12_.Get())); w != pushmpc::fence::Wait::Done) {
+            why = std::format("command list still in use ({})", pushmpc::fence::WaitName(w)); release(0); return false;
+        }
+    }
     if (FAILED(alloc_[a]->Reset()) || FAILED(list_->Reset(alloc_[a].Get(), nullptr))) { why = "command list reset"; release(0); return false; }
     auto barrier = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES x, D3D12_RESOURCE_STATES y) {
         D3D12_RESOURCE_BARRIER br{}; br.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; br.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, x, y};
