@@ -325,7 +325,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Subtitle hold | Auto (on text), Off, On | keeps subtitles that are burned into the picture steady, so they don't warp. Normal subtitles never need it |
 | Steady logos | Auto (on logos), Off, On | keeps channel logos, scoreboards, tickers and other graphics that stay put sharp and still while the picture behind them moves. Auto steps in only when it finds one; graphics you can see through (a faint watermark) change with the picture and are left as they are |
 | Animation | Auto, Off, On | protection for cartoons and anime. With it on, signs, captions and credits drawn into the picture stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines as strong as in the drawing is off, because it smeared characters moving against the camera. Auto turns Animation on when the picture is measured as drawn animation. Flash protection, below, is a separate setting |
-| Flash protection | Auto (off), Off, On | off unless you turn it on. Off: new frames are made through camera flashes, lightning and anime impact frames, so the motion keeps going (a very sudden jump into a bright flash can still switch in one step, as at a scene cut). On: such a frame is shown exactly as it is, never blended with the frames around it; the frames next to it are repeated instead, so the motion pauses for a moment there (in films and series only while the camera and the people are still). In anime, On also keeps sudden effects that appear out of nowhere as drawn. It works with every Animation setting, Off included. Scene cuts are handled the same either way |
+| Flash protection | Auto (off), Off, On | off unless you turn it on. Off: new frames are made through camera flashes, lightning and anime impact frames, so the motion keeps going, also when the light jumps suddenly within the same shot (only a flash so bright that the picture behind it is lost can still switch in one step, as at a scene cut). On: such a frame is shown exactly as it is, never blended with the frames around it; the frames next to it are repeated instead, so the motion pauses for a moment there (in films and series only while the camera and the people are still), and a sudden jump of light switches in one step, as at a cut. In anime, On also keeps sudden effects that appear out of nowhere as drawn. It works with every Animation setting, Off included. Real scene cuts are handled the same either way |
 | On-screen status | Brief at start, Always, Off | the info line in the top-left corner: for 3 seconds at the start, always, or never |
 | On battery | Light, Same as plugged in | on a laptop's battery, Light uses less power: up to 2x, lighter upscaling, no Neural Rendering |
 
@@ -357,8 +357,10 @@ shot start exactly on its own frame. Fast pans, zooms, small flashes and fades a
 suddenly across a picture that is otherwise still (a flash to white, a blackout), the old frame is held and then the
 new one shown, instead of a blend. When the camera or the picture moves, new frames keep coming through changes of
 brightness, so the motion stays smooth. A single bright frame (a camera flash, lightning, an anime impact frame) gets new
-frames made through it, so the motion keeps going; a very sudden jump into a bright flash can still switch in one step,
-as at a cut. With **Flash protection** turned on, such a
+frames made through it, so the motion keeps going. When the light jumps suddenly but the shot goes on (the same
+scene, a little brighter or darker), new frames are made through that too; only a flash so bright that the picture
+behind it is lost can still switch in one step, as at a cut. With **Flash protection** turned on, such a jump switches in
+one step, and a single bright
 frame on a picture that is otherwise still is shown as it is, never blended into the frames around it, and anime impact
 frames are shown as drawn. When a film switches between
 two picture shapes (for example a taller picture in some scenes), that change is treated like a cut too. Large effects

@@ -32,14 +32,16 @@ public:
         float adaptiveMin = 0.08f, adaptiveRatio = 5.0f, adaptiveHistogram16 = 0.15f, baselineAttack = 0.5f, baselineRelease = 0.1f;
         float darkMean = 0.25f, darkMin = 0.7f, darkRatio = 2.5f, darkHistogram = 0.32f;
         float warpVeto = 0.5f, warpMin = 0.08f, warpRatio = 5.0f, warpHistogram = 0.15f, holdSad = 0.004f, barLuma = 0.10f;
-        uint32_t barTaps = 3, features = 493;
+        // P55: 493 | 512 | 1024 = rule 8 on (a brightness step inside the same shot, a flash or lightning, is interpolated, not
+        // cut): this engine has no flash / impact hold, i.e. Flash protection is always Off here, as in the Windows default
+        uint32_t barTaps = 3, features = 2029;
         float areaX0 = 0, areaY0 = 0, areaX1 = 0, areaY1 = 0;
         float spikeRatio = 3.0f, spikeMin = 0.09f, spikeHistogram = 0.27f, spikeHistogramRatio = 4.0f;
         float mcVeto = 0.5f, mcMin = 0.06f, mcRatio = 4.0f, barChangeBins = 2.0f, barPicture = 0.12f;
         uint32_t barPersist = 6;
         float scoreThreshold = 6.6f, scoreThresholdFlow = 6.3f;
     };
-    static constexpr uint64_t kResultBytes = 1472, kSoftOffset = 1440;
+    static constexpr uint64_t kResultBytes = 1488, kSoftOffset = 1440;   // P55: + the rule-8 block at 1472
     static constexpr unsigned kConstants = 50, kFmConstants = 12;
     // the built kernels (nvl_guard_fatbin.cpp), empty when this build has none (no slangc at build time)
     static bool Built();

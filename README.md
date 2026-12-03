@@ -26,7 +26,7 @@ and sets itself up for your graphics card and display.
   cards), so a 24 fps film fills a 120 Hz or 240 Hz screen.
 - **Clean scene cuts.** A new shot starts on its own frame instead of a smeared blend. A sudden change of light across
   a still picture (a flash to white, a blackout) switches cleanly too, while moving pictures stay smooth through changes
-  of brightness.
+  of brightness, even when the light jumps within the same shot.
 - **Steady logos.** Channel logos, scoreboards, tickers and other graphics that stay put on screen stay sharp and still
   while the picture behind them moves, instead of wobbling in the smoothed frames.
 - **A sharper picture.** Video is upscaled to your screen with RTX Video Super Resolution, FSR or NIS.

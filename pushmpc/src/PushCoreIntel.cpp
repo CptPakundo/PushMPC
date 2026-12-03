@@ -136,6 +136,7 @@ bool VplEgress::init(D3D11Bridge& b, ID3D12Device* d12, ID3D12CommandQueue* queu
     if (cutGuard && (format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R10G10B10A2_UNORM)) {
         guard_ = std::make_unique<veyra::pipeline::CutGuard>();
         if (!guard_->initialize(d12, w, h, format, true, "vpl-fi")) { veyra::log::warn("cut-guard", "vpl-fi: the cut guard did not start; VPL's own scene detection only"); guard_.reset(); }
+        else guard_->setSameShot(sameShot_);
     }
     quit_ = false;
     thread_ = std::thread([this] { worker(); });

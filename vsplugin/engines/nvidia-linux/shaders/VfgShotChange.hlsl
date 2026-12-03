@@ -52,6 +52,15 @@
 //     pan, not a cut (false holds in zooms); where it does not, a large warped
 //     residual against its own baseline is a cut even inside fast motion (the
 //     motion raised the plain baseline).
+//  8. Same-shot brightness steps (PushMPC P55, bits 9 and 10; the user's decision 2026-12-03 "interpolate onsets too",
+//     used while Flash protection is not On): the jump into a flash, lightning or a muzzle flash fires the fixed or the
+//     spike rule (the histogram and the mean-removed difference move with the light), though the picture is the same
+//     shot. Bit 9 measures, per 8x6-texel block of the 96x54 image, the best normalised cross-correlation of B with A in
+//     place or shifted by up to +-3 / +-2 texels (each block's own gain and offset removed, so a light that brightens
+//     the picture unevenly still matches); gmFrac = the share of textured blocks matching at >= kGmNcc. Bit 10: a pair
+//     the rules cut (or answered soft) is NOT a cut when the picture mean steps by >= kSameShotStep and gmFrac >=
+//     kSameShotShare. A bar change is always a cut. Such a pair updates no baseline (as a cut), so every later pair is
+//     tested as before; the trace marks it 'E'.
 // State lives in the result buffer, so nothing is read back. Layout (bytes):
 //   0 / 8      64-bit cut flag per parity (predication)
 //   16 / 32    last SAD, histogram, compare per parity (upstream diagnostics)
@@ -62,7 +71,8 @@
 //   112        spike rule: the last moving pair's mrSad, histogram16, valid
 //   128        the previous real frame's per-column maximum luma (128 uint)   640  per-row maximum (72 uint)
 //   928        trace record of the last pair (56 x 32-bit, see the end of main)
-//   1152       scene score state (64 x 32-bit); buffer 1408 bytes
+//   1152       scene score state (64 x 32-bit); 1408 Fourier-Mellin results; 1440 soft flags
+//   1472       same-shot match (rule 8): gmFrac, gmMean, textured blocks, matching blocks; buffer 1488 bytes
 //
 // flags[parity] (64-bit, offset parity*8) = 1 when the pair crosses a cut; the
 // subframe copies of that pair are predicated on it and show the pair's first
@@ -102,7 +112,7 @@ cbuffer Constants : register(b0)
     // PushMPC active area
     float barLuma;            // a bar bin's maximum luma (0..1) is at most this
     uint barTaps;             // a bar bin has at most this many of its 32 taps brighter than barLuma (a watermark in a bar)
-    uint features;            // bit 0 bars, bit 1 warp check, bit 2 dark rule, bit 3 spike rule
+    uint features;            // bit 0 bars, bit 1 warp check, bit 2 dark rule, bit 3 spike rule (9, 10: rule 8)
     float areaX0;             // fixed active area (fractions); areaX1 <= areaX0 = detect
     float areaY0;
     float areaX1;
@@ -254,6 +264,18 @@ groupshared uint flowLatN;
 static const uint kFmOffset = 1408;
 groupshared uint fmSum[8];
 groupshared uint fmN[8];
+// same-shot match (rule 8, bit 9): per block the best normalised cross-correlation ((ncc + 1) x 32767) and the in-place
+// deviations of A | B << 16 (codes x 16)
+static const uint kGmOffset = 1472;
+static const uint kGmX = 7, kGmY = 5, kGmCandidates = kGmX * kGmY;   // in place and +-3 / +-2 texels
+static const float kGmNcc = 0.8;          // a block matches at this correlation
+static const float kGmDev = 3.0;          // a textured block: deviation (codes) >= this in A or B ...
+static const float kGmDevMin = 1.0;       // ... and >= this in both (a block black in one frame proves nothing)
+static const uint kGmMinTex = 8;          // fewer textured blocks: no verdict (the rules' cut stands)
+static const float kSameShotStep = 0.03;  // the picture-mean step (0..1, ~8 codes) of a brightness step
+static const float kSameShotShare = 0.30; // gmFrac at or above this: the same shot
+groupshared uint gmBest[kBlocks];
+groupshared uint gmDev[kBlocks];
 
 static const uint kZs = 11, kZx = 13, kZy = 9, kZoomCoarse = kZs * kZx * kZy;    // scales 1/1.8..1.8, shifts +-24 / +-16 texels
 static const uint kLmX = 5, kLmY = 5, kLmCandidates = kLmX * kLmY + 9;   // around the zoom fit (+-2), in place (+-1)
@@ -365,7 +387,7 @@ void main(uint index : SV_GroupIndex)
     if (index < 16) { histNPrevious[index] = 0; histNCurrent[index] = 0; }
     if (index < kProfX) colMaxB[index] = 0;
     if (index < kProfY) rowMaxB[index] = 0;
-    if (index < kBlocks) { blockMin[index] = 0xFFFFFFFFu; blockZero[index] = 0; }
+    if (index < kBlocks) { blockMin[index] = 0xFFFFFFFFu; blockZero[index] = 0; gmBest[index] = 0; gmDev[index] = 0; }
     if (index < 64) { chromaA[index] = 0; chromaB[index] = 0; }
     if (index < 32) { edgeHA[index] = 0; edgeHB[index] = 0; lmHist[index] = 0; }
     if (index < 8) { fmSum[index] = 0; fmN[index] = 0; }
@@ -373,6 +395,7 @@ void main(uint index : SV_GroupIndex)
     const bool flowOn = (features & 128u) != 0 && (flowFlags & 1u) != 0;
     const bool barsOn = (features & 1u) != 0, warpOn = (features & 2u) != 0, darkOn = (features & 4u) != 0;
     const bool mcOn = (features & 16u) != 0, barCutOn = (features & 32u) != 0, scoreOn = (features & 64u) != 0;
+    const bool gmOn = (features & 512u) != 0 && compare != 0;   // rule 8's measure
     if (index == 0) {
         sadSum = 0; histogramL1 = 0; histogram16L1 = 0; histogramN16L1 = 0;
         sumPrevious = 0; sumCurrent = 0; sqPrevious = 0; sqCurrent = 0;
@@ -422,7 +445,7 @@ void main(uint index : SV_GroupIndex)
     // profiles inside the active area; the bar maxima of B over the whole frame (every frame)
     const bool findBars = barsOn && !(areaX1 > areaX0);
     // the block-matching image of both frames inside the active area (each texel = 4 samples of its cell)
-    if (compare != 0 && (mcOn || scoreOn)) {
+    if (compare != 0 && (mcOn || scoreOn || gmOn)) {
         for (uint k = index; k < kLowTexels / 2; k += 256) {
             uint pa = 0, pb = 0;
             [unroll] for (uint h = 0; h < 2; ++h) {
@@ -751,6 +774,29 @@ void main(uint index : SV_GroupIndex)
             lmDev[index] = uint(d + 0.5);
         }
     }
+    if (gmOn) {
+        // rule 8: per block of B its best normalised cross-correlation with A, in place or shifted (+-3 / +-2 texels);
+        // each block's own mean and deviation are removed, so a gain and offset (a light) leave the match unchanged
+        for (uint w = index; w < kBlocks * kGmCandidates; w += 256) {
+            const uint blk = w / kGmCandidates, cand = w % kGmCandidates;
+            const int dx = int(cand % kGmX) - int(kGmX / 2), dy = int(cand / kGmX) - int(kGmY / 2);
+            const int bx = int((blk % kBlocksX) * kBlockW), by = int((blk / kBlocksX) * kBlockH);
+            const int ax = bx + dx, ay = by + dy;
+            if (ax < 0 || ay < 0 || ax + int(kBlockW) > int(kLowW) || ay + int(kBlockH) > int(kLowH)) continue;
+            float sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0;
+            for (uint y = 0; y < kBlockH; ++y)
+                for (uint x = 0; x < kBlockW; ++x) {
+                    const float va = float(lowAt(0, uint(ay + int(y)) * kLowW + uint(ax) + x)), vb = float(lowAt(1, uint(by + int(y)) * kLowW + uint(bx) + x));
+                    sa += va; sb += vb; saa += va * va; sbb += vb * vb; sab += va * vb;
+                }
+            const float n = float(kBlockW * kBlockH);
+            const float va2 = max(0.0, saa - sa * sa / n), vb2 = max(0.0, sbb - sb * sb / n), cov = sab - sa * sb / n;
+            const float ncc = va2 > 0.0 && vb2 > 0.0 ? clamp(cov / sqrt(va2 * vb2), -1.0, 1.0) : -1.0;
+            InterlockedMax(gmBest[blk], uint((ncc + 1.0) * 32767.0 + 0.5));
+            // in place: the block's deviations (texels are sums of 4 samples: / 4 = codes; stored x 16)
+            if (dx == 0 && dy == 0) gmDev[blk] = min(uint(sqrt(va2 / n) * 4.0 + 0.5), 65535u) | (min(uint(sqrt(vb2 / n) * 4.0 + 0.5), 65535u) << 16);
+        }
+    }
     GroupMemoryBarrierWithGroupSync();
     DeviceMemoryBarrierWithGroupSync();
 
@@ -932,19 +978,37 @@ void main(uint index : SV_GroupIndex)
             flags.Store2(kScoreOffset + 96, uint2(min(flags.Load(kScoreOffset + 96) + 1, kScoreHist), (head + 1) % kScoreHist));
         } else if (compare == 0) flags.Store2(kScoreOffset + 96, uint2(0u, 0u));
         const bool flowVeto = haveFlow && (flowFlags & 4u) != 0 && flowFb > kFlowVetoFb;
-        const bool cut = compare != 0 && (barCut || (!flash && !hold &&
+        // the rules' verdict (cutRules, softRules); rule 8 may then take a same-shot brightness step out of it
+        const bool cutRules = compare != 0 && (barCut || (!flash && !hold &&
                          (fixedRule || ((((adaptiveRule || darkRule || spikeRule) && !warpVetoed && !mcVetoed) || warpCut || mcCut || scoreCut) && (!flowVeto || abs(stats[1] - stats[0]) >= kFlowVetoStep * 255.0)))));
         if (compare != 0 && !hold) flags.Store3(kSpikeOffset, uint3(asuint(centredSad), asuint(histogram16), 1u));
         else if (compare == 0) flags.Store(kSpikeOffset + 8, 0u);
+        const bool softRules = compare != 0 && !cutRules && !hold && !flash && !flowVeto && haveFlow && (flowFlags & 6u) == 6u && sceneScore > kSoftThresholdFlow;
+        // rule 8: the share of textured blocks of B that match A up to their own gain and offset
+        uint gmTex = 0, gmGood = 0; float gmSum = 0.0;
+        if (gmOn) {
+            for (uint k = 0; k < kBlocks; ++k) {
+                const float da = float(gmDev[k] & 0xFFFFu) / 16.0, db = float(gmDev[k] >> 16) / 16.0;
+                if (max(da, db) < kGmDev || min(da, db) < kGmDevMin || gmBest[k] == 0) continue;
+                const float ncc = float(gmBest[k]) / 32767.0 - 1.0;
+                ++gmTex; gmSum += ncc; gmGood += ncc >= kGmNcc ? 1u : 0u;
+            }
+        }
+        const float gmFrac = gmTex >= kGmMinTex ? float(gmGood) / float(gmTex) : -1.0;
+        const float gmMean = gmTex > 0 ? gmSum / float(gmTex) : -1.0;
+        const bool sameShot = gmOn && (features & 1024u) != 0 && (cutRules || softRules) && !barCut &&
+                              abs(stats[1] - stats[0]) >= kSameShotStep * 255.0 && gmFrac >= kSameShotShare;
+        const bool cut = cutRules && !sameShot;
+        const bool soft = softRules && !sameShot;
         flags.Store2(parity * 8, uint2(cut ? 1u : 0u, 0u));
-        const bool soft = compare != 0 && !cut && !hold && !flash && !flowVeto && haveFlow && (flowFlags & 6u) == 6u && sceneScore > kSoftThresholdFlow;
         flags.Store4(kSoftOffset + parity * 16, uint4((cut || soft) ? 1u : 0u, 0u, soft ? 1u : 0u, 0u));
+        if ((features & 512u) != 0) flags.Store4(kGmOffset, uint4(asuint(gmFrac), asuint(gmMean), gmTex, gmGood));
         // Diagnostics for tests: last scores per parity and a running cut count.
         flags.Store3(16 + parity * 16, uint3(asuint(sad), asuint(histogram), compare));
         uint previousCount;
         if (cut) flags.InterlockedAdd(48, 1, previousCount);
         flags.InterlockedAdd(52, 1, previousCount);
-        if (compare != 0 && !cut && !hold) {
+        if (compare != 0 && !cutRules && !hold) {   // rule 8's pairs update nothing (as cuts): later pairs are tested as before
             const float w = centredSad > baseline ? baselineAttack : baselineRelease;
             baseline += w * (centredSad - baseline);
             const float wn = centredSadN > baselineN ? baselineAttack : baselineRelease;
@@ -979,7 +1043,7 @@ void main(uint index : SV_GroupIndex)
         }
         // trace record (PushMpcCutGuard reads it back when PUSHMPC_CUT_TRACE is set)
         const uint rules = (fixedRule ? 1u : 0u) | (adaptiveRule ? 2u : 0u) | (darkRule ? 4u : 0u) | (warpCut ? 8u : 0u) |
-                           (warpVetoed ? 16u : 0u) | (flash ? 32u : 0u) | (hold ? 64u : 0u) | (dark ? 128u : 0u) | (haveWarp ? 256u : 0u) | (spikeRule ? 512u : 0u) | (barCut ? 1024u : 0u) | (mcCut ? 2048u : 0u) | (mcVetoed ? 4096u : 0u) | (haveMc ? 8192u : 0u) | (scoreCut ? 16384u : 0u) | (flowVeto ? 32768u : 0u) | (soft ? 65536u : 0u);
+                           (warpVetoed ? 16u : 0u) | (flash ? 32u : 0u) | (hold ? 64u : 0u) | (dark ? 128u : 0u) | (haveWarp ? 256u : 0u) | (spikeRule ? 512u : 0u) | (barCut ? 1024u : 0u) | (mcCut ? 2048u : 0u) | (mcVetoed ? 4096u : 0u) | (haveMc ? 8192u : 0u) | (scoreCut ? 16384u : 0u) | (flowVeto ? 32768u : 0u) | (soft ? 65536u : 0u) | (sameShot ? 131072u : 0u);
         uint pairs = flags.Load(52);
         flags.Store4(kTraceOffset, uint4(pairs, compare, asuint(sad), asuint(histogram)));
         flags.Store4(kTraceOffset + 16, uint4(asuint(histogram16), asuint(histogramN16), asuint(centredSad), asuint(centredSadN)));

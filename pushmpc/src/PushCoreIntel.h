@@ -49,6 +49,8 @@ public:
     uint32_t multiplier() const { return fi_.multiplier(); }
     std::string describe() const { return fi_.describe() + (guard_ ? ", cut guard on" : ", no cut guard"); }
     bool cutGuardActive() const { return guard_ != nullptr; }
+    // P55: the guard's same-shot brightness rule (CutGuard::setSameShot); set before init (the worker reads the guard)
+    void setCutGuardSameShot(bool on) { sameShot_ = on; }
     uint64_t cuts() const;
 
     // A job for one real frame (graph output real12, ready at fence12 value readyValue). false = busy (no free slots: the
@@ -78,6 +80,7 @@ private:
     std::unordered_map<ID3D12Resource*, Microsoft::WRL::ComPtr<ID3D11Texture2D>> opened_;
     Microsoft::WRL::ComPtr<ID3D12Resource> held_[2];
     std::unique_ptr<veyra::pipeline::CutGuard> guard_;
+    bool sameShot_ = true;
     Microsoft::WRL::ComPtr<ID3D12CommandAllocator> alloc_[4];
     uint64_t allocValue_[4]{};
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list_;

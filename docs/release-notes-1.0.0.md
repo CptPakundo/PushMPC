@@ -14,8 +14,9 @@ Built on PushFPS 4.5.9.
   Scaling; RTX Video Super Resolution takes over a little later, without a pause.
 - **Clean scene cuts:** a new shot starts on its own frame, never a smeared blend. A sudden change of light across a
   still picture (a flash to white, a blackout) is held and then switched, while moving pictures stay smooth through
-  changes of brightness. With Flash protection turned on (it is off by default), a camera flash or lightning on a still
-  picture, and an impact frame in anime, is shown as it is, never blended.
+  changes of brightness, also when the light jumps within the same shot. With Flash protection turned on (it is off by
+  default), a camera flash or lightning on a still picture, and an impact frame in anime, is shown as it is, never
+  blended.
 - **Steady logos:** channel logos, scoreboards, tickers and other graphics that stay put stay sharp and still while the
   picture behind them moves. It is on by itself (Auto) and only steps in when it finds such a graphic, in every player.
 - **A sharper picture** with RTX Video Super Resolution, FSR or NIS, and de-banding for low-quality video with the same

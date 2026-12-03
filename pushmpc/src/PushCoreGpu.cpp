@@ -2445,6 +2445,10 @@ struct PushCore {
         }
         if (haveSettings && settings.activeArea[2] > settings.activeArea[0] && settings.activeArea[3] > settings.activeArea[1])
             graph->setCutGuardActiveArea(settings.activeArea[0], settings.activeArea[1], settings.activeArea[2], settings.activeArea[3]);
+        graph->setCutGuardSameShot(cutGuardSameShot());
+        if (fg && graph->cutGuardActive())
+            veyra::log::info("pushcore", cutGuardSameShot() ? "cut guard: a brightness step inside the same shot (flash, lightning) is interpolated, not cut (Flash protection off)"
+                                                           : "cut guard: brightness steps decided by the cut rules alone (Flash protection On)");
         cutGuardOn = fg && graph->cutGuardActive();
         // Intel VPL frame interpolation after the graph (its frames at the graph's output size and format); not starting
         // is a frame generation failure: the fallback chain moves on (VPL -> PushFlow -> FSR FG)
@@ -2453,7 +2457,7 @@ struct PushCore {
             std::string why;
             const double fps = stream.fpsNum > 0 && stream.fpsDen > 0 ? double(stream.fpsNum) / stream.fpsDen : 24.0;
             if (pmu::ReadUnlockMode(pmu::Unlock::VplFi) == pmu::UnlockMode::Off) why = "switched off (PUSHMPC_DISABLE_VPLFI / Unlocks VplFi = 0)";
-            else if (ensureBridge(why) && vpl.init(bridge, ctx.device(), ring.queue(), d11_1.Get(), fence11.Get(), fence12.Get(), graph->workWidth(), graph->workHeight(),
+            else if (vpl.setCutGuardSameShot(cutGuardSameShot()), ensureBridge(why) && vpl.init(bridge, ctx.device(), ring.queue(), d11_1.Get(), fence11.Get(), fence12.Get(), graph->workWidth(), graph->workHeight(),
                                                    graph->outputFormat(), vplWant, fps, !haveSettings || settings.cutGuard != 0, why)) {
                 vplOn = true;
                 multiplier = vpl.multiplier();
@@ -2487,6 +2491,11 @@ struct PushCore {
         return er;
     }
 
+    // P55 (the user's decision 2026-12-03, "interpolate onsets too"): while Flash protection is not On (holdFlags without
+    // PUSHCORE_HOLD_TRANSIENTS), the cut guard does not cut a brightness step inside the same shot (VfgShotChange.hlsl rule
+    // 8: the jump into a flash, lightning or a muzzle flash is interpolated like the rest of the shot). With Flash protection
+    // On the guard decides exactly as before and the flash hold holds the flash.
+    bool cutGuardSameShot() const { return !haveSettings || (settings.holdFlags & PUSHCORE_HOLD_TRANSIENTS) == 0; }
     // G10: pushcore's own cut guard for the XeFG route (the graph's guard does not run in present-sink mode): every real
     // frame handed to XeFG is copied (xreal ring) and tested against the one before; a cut pair's generated frames are then
     // replaced on the GPU by the pair's real frames (predicated copies), as the guard does for every other method.
@@ -2498,6 +2507,7 @@ struct PushCore {
         if (haveSettings && settings.cutGuard == 0) return true;   // switched off: no guard, nothing to warn about
         auto g = std::make_unique<veyra::pipeline::CutGuard>();
         if (!g->initialize(ctx.device(), graph->workWidth(), graph->workHeight(), graph->outputFormat(), true, "xefg")) return false;
+        g->setSameShot(cutGuardSameShot());
         if (haveSettings && settings.activeArea[2] > settings.activeArea[0] && settings.activeArea[3] > settings.activeArea[1])
             g->setActiveArea(settings.activeArea[0], settings.activeArea[1], settings.activeArea[2], settings.activeArea[3]);
         for (auto& r : xreal) {
