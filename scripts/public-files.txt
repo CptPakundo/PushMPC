@@ -79,6 +79,7 @@ pmml/CMakeLists.txt
 pmml/build.cmd
 pmml/include/**
 pmml/src/**
+pmml/third_party/**
 pmml/tools/**
 pmml/tests/**
 pmml/scripts/**

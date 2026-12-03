@@ -1,0 +1,149 @@
+--- a/VfgEma32OnnxBuilder.h
++++ b/VfgEma32OnnxBuilder.h
+@@ -4,7 +4,9 @@
+ #pragma once
+ 
+ #include <array>
++#include <cstddef>
+ #include <cstdint>
++#include <filesystem>
+ #include <string>
+ #include <unordered_map>
+ #include <vector>
+@@ -29,9 +31,25 @@
+ // untouched nvVFXVideoFrameGeneration.dll (never modifies the DLL on disk or
+ // in memory), skipping pre-packed CUTLASS duplicates (.__fgx_*) and unused
+ // unet.* tensors.
+-bool loadFgxEma32Weights(const std::wstring& dllOrContainerPath,
++// PushMPC: a filesystem path (a std::wstring still converts), so the same code reads a .dll, a Linux .so or a
++// table cache on every OS; parseFgxEma32Container is the parser on bytes already in memory (unit tests, caches).
++bool loadFgxEma32Weights(const std::filesystem::path& dllOrContainerPath,
+                          std::unordered_map<std::string, FgxTensor>& outWeights,
+                          std::string& error);
++bool parseFgxEma32Container(const uint8_t* base, size_t totalBytes,
++                            std::unordered_map<std::string, FgxTensor>& outWeights,
++                            std::string& error);
++
++// PushMPC: the all-ONNX pair (monolithic backbone, opset 17 + com.microsoft; flow head with the FP32 GridSample warp,
++// opset 17), defined upstream but not declared in its header.
++bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
++                               uint32_t padH, uint32_t padW,
++                               std::vector<uint8_t>& outBytes,
++                               std::string& error);
++bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
++                               uint32_t padH, uint32_t padW,
++                               std::vector<uint8_t>& outBytes,
++                               std::string& error);
+ 
+ // Pure-FP16 split flow head (no GridSample / no FP32 Cast) for 100% fused
+ // DirectML execution on AMD GPUs, paired with HLSL VfgAmdFlowMidWarp.hlsl.
+--- a/VfgEma32OnnxBuilder.cpp
++++ b/VfgEma32OnnxBuilder.cpp
+@@ -1,10 +1,20 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ #include "VfgEma32OnnxBuilder.h"
+ 
++#ifdef _WIN32
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>
++#else
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -278,7 +288,7 @@
+         if (!tensor) return nullptr;
+         size_t elements = 1;
+         for (const auto dim : shape) elements *= size_t(dim);
+-        if (!std::ranges::equal(tensor->dims, shape) || tensor->fp16.size() != elements) {
++        if (!std::equal(tensor->dims.begin(), tensor->dims.end(), shape.begin(), shape.end()) || tensor->fp16.size() != elements) {
+             err = "Unexpected FGXEMA32 tensor shape: " + key;
+             return nullptr;
+         }
+@@ -803,7 +813,7 @@
+     return g;
+ }
+ 
+-bool loadFgxEma32Weights(const std::wstring& dllOrContainerPath,
++bool loadFgxEma32Weights(const std::filesystem::path& dllOrContainerPath,
+                          std::unordered_map<std::string, FgxTensor>& outWeights,
+                          std::string& error) {
+     outWeights.clear();
+@@ -817,6 +827,7 @@
+         return false;
+     }
+ 
++#ifdef _WIN32
+     struct ModelMapping {
+         HANDLE file = INVALID_HANDLE_VALUE;
+         HANDLE mapping = nullptr;
+@@ -845,9 +856,49 @@
+         error = "Failed to memory-map VFG weight source file";
+         return false;
+     }
+-
+-    const uint8_t* base = model.bytes;
+     const size_t totalBytes = size_t(fileSize.QuadPart);
++#else
++    // PushMPC: the POSIX twin of the mapping above (read-only, private; the file is never changed)
++    struct ModelMapping {
++        int fd = -1;
++        void* bytes = MAP_FAILED;
++        size_t size = 0;
++
++        ~ModelMapping() {
++            if (bytes != MAP_FAILED) munmap(bytes, size);
++            if (fd >= 0) close(fd);
++        }
++    } model;
++
++    model.fd = open(target.c_str(), O_RDONLY);
++    if (model.fd < 0) {
++        error = "Cannot open VFG weight source file";
++        return false;
++    }
++    struct stat st{};
++    if (fstat(model.fd, &st) != 0 || st.st_size < 32) {
++        error = "VFG weight source file too small";
++        return false;
++    }
++    model.size = size_t(st.st_size);
++    model.bytes = mmap(nullptr, model.size, PROT_READ, MAP_PRIVATE, model.fd, 0);
++    if (model.bytes == MAP_FAILED) {
++        error = "Failed to memory-map VFG weight source file";
++        return false;
++    }
++    const size_t totalBytes = model.size;
++#endif
++    return parseFgxEma32Container(static_cast<const uint8_t*>(model.bytes), totalBytes, outWeights, error);
++}
++
++bool parseFgxEma32Container(const uint8_t* base, size_t totalBytes,
++                            std::unordered_map<std::string, FgxTensor>& outWeights,
++                            std::string& error) {
++    outWeights.clear();
++    if (!base || totalBytes < 32) {
++        error = "VFG weight source file too small";
++        return false;
++    }
+     static constexpr char kMagic[] = "FGXEMA32";
+     constexpr size_t headerBytes = 16;
+     constexpr size_t tensorHeaderBytes = 84;
+@@ -891,7 +942,7 @@
+         const uint8_t* payload = base + pos + nameLen;
+         pos += nameLen + size_t(nbytes);
+ 
+-        if (name.find(".__fgx_") != std::string::npos || name.starts_with("unet.")) continue;
++        if (name.find(".__fgx_") != std::string::npos || name.rfind("unet.", 0) == 0) continue;
+         if (dtype != 2 || nbytes % sizeof(uint16_t) != 0) {
+             error = "Unexpected FGXEMA32 dtype for tensor: " + name;
+             return false;

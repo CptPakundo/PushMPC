@@ -4,6 +4,7 @@
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
 #include "pmml/upscale.h"
+#include "VfgEma32OnnxBuilder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -240,6 +241,93 @@ static void upscaleTable() {
     CHECK(!pmml::Upscaler::create(o, &err) && !err.empty());
 }
 
+// VFG-EMA (third_party/vfg-ema32): the flow geometry and the weight container parser on malformed input
+namespace vfgema_test {
+using veyra::pipeline::amd_vfg_detail::FgxTensor;
+struct Container {
+    std::vector<uint8_t> b;
+    void u32(uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i))); }
+    void u64(uint64_t v) { for (int i = 0; i < 8; ++i) b.push_back(uint8_t(v >> (8 * i))); }
+    explicit Container(uint32_t count, uint32_t version = 1, size_t junk = 40) {
+        b.assign(junk, 0x5a);   // the table sits somewhere inside a library
+        for (char c : std::string("FGXEMA32")) b.push_back(uint8_t(c));
+        u32(version); u32(count);
+    }
+    // one tensor: 84-byte header (name length, ndim, 8 dims, dtype, byte count), the name, the payload
+    void tensor(const std::string& name, std::vector<uint64_t> dims, uint32_t dtype = 2, int64_t nbytes = -1, uint16_t fill = 0x3c00) {
+        uint64_t n = 1;
+        for (auto d : dims) n *= d;
+        const uint64_t bytes = nbytes < 0 ? n * 2 : uint64_t(nbytes);
+        u32(uint32_t(name.size())); u32(uint32_t(dims.size()));
+        for (size_t i = 0; i < 8; ++i) u64(i < dims.size() ? dims[i] : 0);
+        u32(dtype); u64(bytes);
+        b.insert(b.end(), name.begin(), name.end());
+        for (uint64_t i = 0; i < bytes / 2; ++i) { b.push_back(uint8_t(fill)); b.push_back(uint8_t(fill >> 8)); }
+    }
+    bool parse(std::unordered_map<std::string, FgxTensor>* w, std::string* e) const {
+        return veyra::pipeline::amd_vfg_detail::parseFgxEma32Container(b.data(), b.size(), *w, *e);
+    }
+};
+}   // namespace vfgema_test
+
+static void vfgEma32() {
+    using namespace veyra::pipeline::amd_vfg_detail;
+    using vfgema_test::Container;
+    // geometry: the short side scaled to the target, rounded, padded to 32 and centred
+    auto g = computeFgxFlowGeometry(1920, 1080, 540);
+    CHECK(g.flowW == 960 && g.flowH == 540 && g.padW == 960 && g.padH == 544 && g.padT == 2 && g.padB == 2 && g.padL == 0 && g.padR == 0);
+    g = computeFgxFlowGeometry(3840, 2160, 540);
+    CHECK(g.flowW == 960 && g.flowH == 540 && g.padH == 544);
+    g = computeFgxFlowGeometry(1920, 1080, 384);
+    CHECK(g.flowW == 683 && g.flowH == 384 && g.padW == 704 && g.padH == 384 && g.padL == 10 && g.padR == 11 && g.padT == 0);
+    g = computeFgxFlowGeometry(1280, 720, 1080);   // never enlarged
+    CHECK(g.flowW == 1280 && g.flowH == 720 && g.padW == 1280 && g.padH == 736 && g.padT == 8 && g.padB == 8);
+    g = computeFgxFlowGeometry(16, 16, 540);       // at least 32
+    CHECK(g.flowW == 32 && g.flowH == 32 && g.padW == 32);
+
+    std::unordered_map<std::string, FgxTensor> w;
+    std::string e;
+    // a well-formed table: 200 used tensors; the CUTLASS duplicates and unet.* are skipped
+    Container ok(203);
+    for (int i = 0; i < 200; ++i) ok.tensor("t" + std::to_string(i), {2, 3});
+    ok.tensor("t0.__fgx_packed", {4});
+    ok.tensor("unet.x", {1}, 7);   // another dtype: skipped before the dtype check
+    ok.tensor("t200", {1, 1, 2, 2}, 2, -1, 0x4000);
+    CHECK(ok.parse(&w, &e) && w.size() == 201 && w.count("t0.__fgx_packed") == 0 && w.count("unet.x") == 0);
+    CHECK(w.count("t200") && w["t200"].dims == std::vector<int64_t>({1, 1, 2, 2}) && w["t200"].fp16.size() == 4 && w["t200"].fp16[3] == 0x4000);
+    // malformed: each must fail with an error and leave no weights
+    auto bad = [&](const Container& c, const char* what) {
+        w.clear(); e.clear();
+        const bool r = c.parse(&w, &e);
+        CHECK(!r && w.empty() && !e.empty());
+        if (r) std::printf("  vfgEma32: %s parsed\n", what);
+    };
+    { Container c(0); c.b.erase(c.b.begin() + 40, c.b.begin() + 48); c.b.resize(64, 0); bad(c, "no magic"); }
+    { Container c(1, 2); c.tensor("a", {1}); bad(c, "version 2"); }
+    { Container c(0); c.b.resize(64, 0); bad(c, "count 0"); }
+    { Container c(5000); c.b.resize(64, 0); bad(c, "count 5000"); }
+    { Container c(1); c.tensor("a", {2}); c.b.resize(c.b.size() - 50); bad(c, "truncated header"); }
+    { Container c(1); c.tensor("a", {2}); c.b.resize(c.b.size() - 2); bad(c, "truncated payload"); }
+    { Container c(1); c.tensor("", {1}); bad(c, "empty name"); }
+    { Container c(1); c.tensor("a", {1, 1, 1, 1, 1, 1, 1, 1, 1}); bad(c, "9 dims"); }
+    { Container c(1); c.tensor("a", {2}, 1); bad(c, "fp32 dtype"); }
+    { Container c(1); c.tensor("a", {3}, 2, 5); c.b.push_back(0); bad(c, "odd byte count"); }
+    { Container c(1); c.tensor("a", {3}, 2, 4); bad(c, "shape larger than payload"); }
+    { Container c(1); c.tensor("a", {0, 2}, 2, 0); bad(c, "zero dim"); }
+    { Container c(1); c.tensor("a", {}, 2, 2); bad(c, "no dims"); }
+    { Container c(2); c.tensor("a", {1}); c.tensor("a", {1}); bad(c, "duplicate"); }
+    { Container c(10); for (int i = 0; i < 10; ++i) c.tensor("t" + std::to_string(i), {1}); bad(c, "incomplete set"); }
+    { Container c(1); c.tensor("a", {uint64_t(1) << 62, 4}, 2, 2); bad(c, "dim overflow"); }
+    CHECK(!parseFgxEma32Container(nullptr, 0, w, e));
+    // the builders fail cleanly on a table without the network's tensors
+    w.clear();
+    std::vector<uint8_t> bytes;
+    e.clear();
+    CHECK(!buildFgxEma32BackboneOnnx(w, 544, 960, bytes, e) && e.find("Missing FGXEMA32 tensor") != std::string::npos);
+    e.clear();
+    CHECK(!buildFgxEma32FlowHeadOnnx(w, 544, 960, bytes, e) && e.find("Missing FGXEMA32 tensor") != std::string::npos);
+}
+
 static void upscaleRun() {
     const char* rt = std::getenv("PMML_TEST_RUNTIME");
     const char* graphs = std::getenv("PMML_TEST_GRAPHS");
@@ -359,6 +447,7 @@ int main() {
     cpuGraphs();
     upscaleTable();
     upscaleRun();
+    vfgEma32();
     std::printf(failures ? "pmml_unit: %d FAILED\n" : "pmml_unit: all passed%.0d\n", failures);
     return failures ? 1 : 0;
 }
