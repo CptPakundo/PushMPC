@@ -43,6 +43,7 @@ struct VfgEmaBuildOptions {
     bool tanhGelu = false;     // GELU as the tanh formula of standard ops instead of com.microsoft FastGelu
     bool gatherWarp = false;   // the flow head's warp as Gather + bilinear weights instead of GridSample
     bool fp32 = false;         // the whole graph in float32 instead of float16
+    bool floatPlanes = false;  // pack / merge take and give the 16-bit plane codes as float (EPs without UINT16 tensors)
 };
 bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int padH, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out,
                  std::string* err);

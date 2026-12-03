@@ -25,7 +25,10 @@ std::string ioScalar(OnnxBuilder& gb, float v, const std::string& name) {
 std::string ioToRgb(OnnxBuilder& gb, const std::string (&planes)[3], bool yuv, const std::string& colour, int64_t H, int64_t W) {
     const std::string invMax = gb.addNode("Reciprocal", { ioColour(gb, colour, 6) });
     std::string p[3];
-    for (int i = 0; i < 3; ++i) p[i] = gb.addNode("Mul", { gb.addNode("Cast", { planes[i] }, "", "", { makeAttrInt("to", ONNX_FLOAT) }), invMax });
+    for (int i = 0; i < 3; ++i) {
+        const std::string f = gb.opts.floatPlanes ? planes[i] : gb.addNode("Cast", { planes[i] }, "", "", { makeAttrInt("to", ONNX_FLOAT) });
+        p[i] = gb.addNode("Mul", { f, invMax });
+    }
     if (!yuv) return gb.addNode("Concat", { p[0], p[1], p[2] }, "", "", { makeAttrInt("axis", 1) });
     const std::string kr = ioColour(gb, colour, 0), kb = ioColour(gb, colour, 1), yo = ioColour(gb, colour, 2), ys = ioColour(gb, colour, 3),
                       co = ioColour(gb, colour, 4), cs = ioColour(gb, colour, 5);
@@ -47,7 +50,8 @@ void ioFromRgb(OnnxBuilder& gb, const std::string& rgb, bool yuv, const std::str
     const std::string zero = ioScalar(gb, 0.0f, "io_zero"), one = ioScalar(gb, 1.0f, "io_one"), two = ioScalar(gb, 2.0f, "io_two");
     auto code = [&](const std::string& x, const std::string& name) {
         const std::string q = gb.addNode("Round", { gb.addNode("Mul", { gb.addNode("Clip", { x, zero, one }), mx }) });
-        gb.addNode("Cast", { q }, name, "", { makeAttrInt("to", kOnnxUint16) });
+        if (gb.opts.floatPlanes) gb.addNode("Identity", { q }, name);
+        else gb.addNode("Cast", { q }, name, "", { makeAttrInt("to", kOnnxUint16) });
     };
     std::string ch[3];
     for (int i = 0; i < 3; ++i) ch[i] = gb.sliceAxes(rgb, { i }, { i + 1 }, { 1 });
@@ -69,14 +73,14 @@ void ioFromRgb(OnnxBuilder& gb, const std::string& rgb, bool yuv, const std::str
     code(gb.sliceAxes(uv, { 1 }, { 2 }, { 1 }), outs[2]);
 }
 
-std::vector<PbWriter> ioPlaneInputs(const std::string& prefix, bool yuv, int64_t H, int64_t W, std::string (&names)[3]) {
+std::vector<PbWriter> ioPlaneInputs(const std::string& prefix, bool yuv, int64_t H, int64_t W, std::string (&names)[3], int64_t type) {
     static const char* rgbN[3] = { "r", "g", "b" };
     static const char* yuvN[3] = { "y", "u", "v" };
     std::vector<PbWriter> v;
     for (int i = 0; i < 3; ++i) {
         names[i] = prefix + "_" + (yuv ? yuvN[i] : rgbN[i]);
         const bool sub = yuv && i > 0;
-        v.push_back(makeValueInfo(names[i], kOnnxUint16, { 1, 1, sub ? H / 2 : H, sub ? W / 2 : W }));
+        v.push_back(makeValueInfo(names[i], type, { 1, 1, sub ? H / 2 : H, sub ? W / 2 : W }));
     }
     return v;
 }
@@ -92,8 +96,9 @@ bool buildFgxPackOnnx(const FgxFlowGeometry& g, bool yuv, const FgxBuildOptions&
     gb.opts = options;
     const int64_t H = g.srcH, W = g.srcW;
     std::string a[3], b[3];
-    std::vector<PbWriter> inputs = ioPlaneInputs("a", yuv, H, W, a);
-    for (auto& v : ioPlaneInputs("b", yuv, H, W, b)) inputs.push_back(std::move(v));
+    const int64_t planeType = options.floatPlanes ? ONNX_FLOAT : kOnnxUint16;
+    std::vector<PbWriter> inputs = ioPlaneInputs("a", yuv, H, W, a, planeType);
+    for (auto& v : ioPlaneInputs("b", yuv, H, W, b, planeType)) inputs.push_back(std::move(v));
     inputs.push_back(makeValueInfo("colour", ONNX_FLOAT, { 8 }));
     const std::string fa = ioToRgb(gb, a, yuv, "colour", H, W), fb = ioToRgb(gb, b, yuv, "colour", H, W);
     gb.addNode("Identity", { fa }, "frame_a");
@@ -164,7 +169,7 @@ bool buildFgxMergeOnnx(const FgxFlowGeometry& g, bool yuv, const FgxBuildOptions
     std::vector<PbWriter> outputs;
     for (int i = 0; i < 3; ++i) {
         const bool sub = yuv && i > 0;
-        outputs.push_back(makeValueInfo(outs[i], kOnnxUint16, { 1, 1, sub ? H / 2 : H, sub ? W / 2 : W }));
+        outputs.push_back(makeValueInfo(outs[i], options.floatPlanes ? ONNX_FLOAT : kOnnxUint16, { 1, 1, sub ? H / 2 : H, sub ? W / 2 : W }));
     }
     outBytes = gb.serializeModel(yuv ? "vfg_merge_yuv" : "vfg_merge_rgb",
         {

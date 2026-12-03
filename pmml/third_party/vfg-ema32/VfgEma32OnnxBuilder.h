@@ -57,6 +57,7 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
 struct FgxBuildOptions {
     bool tanhGelu = false;
     bool fp32 = false;   // float32 tensors between the graphs (so far: the pack and merge graphs' network side)
+    bool floatPlanes = false;   // pack / merge: the 16-bit plane codes as float tensors (EPs without UINT16 inputs, e.g. TensorRT-RTX)
 };
 bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
                                uint32_t padH, uint32_t padW, const FgxBuildOptions& options,

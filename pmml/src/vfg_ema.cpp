@@ -132,16 +132,43 @@ void toFloats(const detail::GraphTensor& t, std::vector<float>* out) {
     for (size_t i = 0; i < out->size(); ++i) { uint16_t h; std::memcpy(&h, &t.data[i * 2], 2); (*out)[i] = fromHalf(h); }
 }
 
+// a plane of 16-bit codes (rows of w with a stride) as a tensor: UINT16, or float codes (floatPlanes)
+detail::GraphTensor planeTensor(const std::string& name, const uint16_t* src, ptrdiff_t stride, int w, int h, bool asFloat) {
+    detail::GraphTensor t;
+    t.name = name;
+    t.type = asFloat ? 1 : 4;
+    t.shape = {1, 1, h, w};
+    t.data.resize(size_t(w) * h * (asFloat ? 4 : 2));
+    for (int y = 0; y < h; ++y) {
+        if (!asFloat) { std::memcpy(&t.data[size_t(y) * w * 2], src + y * stride, size_t(w) * 2); continue; }
+        float* d = reinterpret_cast<float*>(&t.data[size_t(y) * w * 4]);
+        for (int x = 0; x < w; ++x) d[x] = float(src[y * stride + x]);
+    }
+    return t;
+}
+
+// an output plane (UINT16 or float codes) into rows of w with a stride
+bool planeOut(const detail::GraphTensor& t, uint16_t* dst, ptrdiff_t stride, int w, int h) {
+    const bool f = t.type == 1;
+    if (t.data.size() != size_t(w) * h * (f ? 4 : 2)) return false;
+    for (int y = 0; y < h; ++y) {
+        if (!f) { std::memcpy(dst + y * stride, &t.data[size_t(y) * w * 2], size_t(w) * 2); continue; }
+        const float* s = reinterpret_cast<const float*>(&t.data[size_t(y) * w * 4]);
+        for (int x = 0; x < w; ++x) dst[y * stride + x] = uint16_t(std::clamp(std::lround(s[x]), 0L, 65535L));
+    }
+    return true;
+}
+
 class FlowRunner final : public VfgEmaFlowRunner {
 public:
     bool init(const VfgEmaWeights& w, const VfgEmaBuildOptions& opt, const std::string& runtimeDir, const Backend& b, int padW, int padH, std::string* err) {
         opt_ = opt; padW_ = padW; padH_ = padH;
         std::vector<uint8_t> bytes;
         if (!vfgEmaBuild(w, "backbone", padW, padH, opt, &bytes, err)) return false;
-        backbone_ = detail::createOrtGraph(runtimeDir, b, bytes, {}, err);
+        backbone_ = detail::createOrtGraph(runtimeDir, b, bytes, {}, err, true);
         if (!backbone_) return false;
         if (!vfgEmaBuild(w, "flowhead", padW, padH, opt, &bytes, err)) return false;
-        head_ = detail::createOrtGraph(runtimeDir, b, bytes, {}, err);
+        head_ = detail::createOrtGraph(runtimeDir, b, bytes, {}, err, true);
         if (!head_) return false;
         describe_ = "VFG-EMA " + std::to_string(padW) + "x" + std::to_string(padH) + (opt.fp32 ? " fp32" : " fp16") + (opt.tanhGelu ? " tanh-gelu" : "") +
                     (opt.gatherWarp ? " gather-warp" : "") + " on " + backbone_->describe();
@@ -189,7 +216,7 @@ bool vfgEmaGeluCheck(const std::string& runtimeDir, const Backend& b, bool tanhG
     bo.tanhGelu = tanhGelu;
     std::vector<uint8_t> bytes;
     vd::buildFgxGeluProbeOnnx(bo, int64_t(x.size()), bytes);
-    auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err);
+    auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err, true);
     if (!s) return false;
     std::vector<detail::GraphTensor> out;
     if (!s->run({tensorOf("x", {int64_t(x.size())}, x.data(), x.size(), false)}, &out, err)) return false;
@@ -252,6 +279,7 @@ void synthPlanes(int w, int h, bool yuv, const Colour& c, int f, std::vector<uin
 bool vfgEmaBuildPack(int width, int height, int targetShort, bool yuv, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out, std::string* err) {
     vd::FgxBuildOptions bo;
     bo.fp32 = opt.fp32;
+    bo.floatPlanes = opt.floatPlanes;
     std::string e;
     if (!vd::buildFgxPackOnnx(vd::computeFgxFlowGeometry(uint32_t(width), uint32_t(height), uint32_t(targetShort)), yuv, bo, *out, e)) {
         if (err) *err = e;
@@ -285,8 +313,9 @@ bool vfgEmaPackCheck(const std::string& runtimeDir, const Backend& b, int width,
     const Colour c = Colour::limited(10);
     const auto g = vfgEmaGeometry(width, height, targetShort);
     std::vector<uint8_t> bytes;
-    if (!vfgEmaBuildPack(width, height, targetShort, yuv, VfgEmaBuildOptions{}, &bytes, err)) return false;
-    auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err);
+    const VfgEmaBuildOptions opt = vfgEmaVariantFor(b);
+    if (!vfgEmaBuildPack(width, height, targetShort, yuv, opt, &bytes, err)) return false;
+    auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err, true);
     if (!s) return false;
     std::vector<uint16_t> pl[2][3];
     std::vector<detail::GraphTensor> in;
@@ -296,13 +325,8 @@ bool vfgEmaPackCheck(const std::string& runtimeDir, const Backend& b, int width,
         synthPlanes(width, height, yuv, c, f, pl[f]);
         for (int p = 0; p < 3; ++p) {
             const bool sub = yuv && p;
-            detail::GraphTensor t;
-            t.name = std::string(f ? "b_" : "a_") + (yuv ? yuvN[p] : rgbN[p]);
-            t.type = 4;   // uint16
-            t.shape = {1, 1, sub ? height / 2 : height, sub ? width / 2 : width};
-            t.data.resize(pl[f][p].size() * 2);
-            std::memcpy(t.data.data(), pl[f][p].data(), t.data.size());
-            in.push_back(std::move(t));
+            const int pw = sub ? width / 2 : width, ph = sub ? height / 2 : height;
+            in.push_back(planeTensor(std::string(f ? "b_" : "a_") + (yuv ? yuvN[p] : rgbN[p]), pl[f][p].data(), pw, pw, ph, opt.floatPlanes));
         }
     }
     const auto packed = c.packed();
@@ -342,6 +366,7 @@ bool vfgEmaPackCheck(const std::string& runtimeDir, const Backend& b, int width,
 bool vfgEmaBuildMerge(int width, int height, int targetShort, bool yuv, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out, std::string* err) {
     vd::FgxBuildOptions bo;
     bo.fp32 = opt.fp32;
+    bo.floatPlanes = opt.floatPlanes;
     std::string e;
     if (!vd::buildFgxMergeOnnx(vd::computeFgxFlowGeometry(uint32_t(width), uint32_t(height), uint32_t(targetShort)), yuv, bo, *out, e)) {
         if (err) *err = e;
@@ -386,8 +411,9 @@ bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, int width
     const Colour c = Colour::limited(10);
     const auto g = vfgEmaGeometry(width, height, targetShort);
     std::vector<uint8_t> bytes;
-    if (!vfgEmaBuildMerge(width, height, targetShort, yuv, VfgEmaBuildOptions{}, &bytes, err)) return false;
-    auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err);
+    const VfgEmaBuildOptions opt = vfgEmaVariantFor(b);
+    if (!vfgEmaBuildMerge(width, height, targetShort, yuv, opt, &bytes, err)) return false;
+    auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err, true);
     if (!s) return false;
     const size_t plane = size_t(width) * height, pplane = size_t(g.padW) * g.padH;
     std::vector<uint16_t> pl[2][3];
@@ -433,11 +459,12 @@ bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, int width
     if (out.size() != 3) { if (err) *err = "merge: " + std::to_string(out.size()) + " outputs"; return false; }
     *db = 200;
     for (int p = 0; p < 3; ++p) {
-        if (out[size_t(p)].data.size() != ref[p].size() * 2) { if (err) *err = "merge: output " + out[size_t(p)].name + " has the wrong size"; return false; }
+        const int pw = (yuv && p) ? width / 2 : width, ph = (yuv && p) ? height / 2 : height;
+        std::vector<uint16_t> got(ref[p].size());
+        if (!planeOut(out[size_t(p)], got.data(), pw, pw, ph)) { if (err) *err = "merge: output " + out[size_t(p)].name + " has the wrong size"; return false; }
         double se = 0;
         for (size_t i = 0; i < ref[p].size(); ++i) {
-            uint16_t v;
-            std::memcpy(&v, &out[size_t(p)].data[i * 2], 2);
+            const uint16_t v = got[i];
             const double d = (double(v) - ref[p][i]) / c.maxValue;
             se += d * d;
         }
@@ -457,12 +484,15 @@ VfgEmaBuildOptions vfgEmaVariantFor(const Backend& b) {
     // no com.microsoft domain (FastGelu): TensorRT-RTX, OpenVINO, CoreML, QNN; MIGraphX also lacks GridSample
     if (ep == "trt-rtx" || ep == "openvino" || ep == "coreml" || ep.rfind("qnn", 0) == 0 || ep == "migraphx") v.tanhGelu = true;
     if (ep == "migraphx") v.gatherWarp = true;
+    // 16-bit plane codes as float: every EP but the CPU and DirectML (TensorRT-RTX rejects a graph with UINT16 inputs whole)
+    if (ep != "cpu" && ep != "dml") v.floatPlanes = true;
     const char* env = std::getenv("PMML_VFG_VARIANT");
     if (env && *env) {
         const std::string s = env;
         v.tanhGelu = s.find("tanh-gelu") != std::string::npos;
         v.gatherWarp = s.find("gather-warp") != std::string::npos;
         v.fp32 = s.find("fp32") != std::string::npos;
+        v.floatPlanes = s.find("float-planes") != std::string::npos;
     }
     return v;
 }
@@ -492,7 +522,7 @@ public:
         colour_ = o.colour.packed();
         std::vector<uint8_t> bytes;
         auto make = [&](std::unique_ptr<detail::GraphSession>* s) {
-            *s = detail::createOrtGraph(o.runtimeDir, o.backend, bytes, o.cacheDir, err);
+            *s = detail::createOrtGraph(o.runtimeDir, o.backend, bytes, o.cacheDir, err, true);
             return *s != nullptr;
         };
         if (!vfgEmaBuildPack(o.width, o.height, target, yuv_, opt_, &bytes, err) || !make(&pack_)) return false;
@@ -516,13 +546,7 @@ public:
             const Frame& fr = f ? b : a;
             for (int p = 0; p < 3; ++p) {
                 const int pw = (yuv_ && p) ? o_.width / 2 : o_.width, ph = (yuv_ && p) ? o_.height / 2 : o_.height;
-                detail::GraphTensor t;
-                t.name = std::string(f ? "b_" : "a_") + (yuv_ ? yuvN[p] : rgbN[p]);
-                t.type = 4;
-                t.shape = {1, 1, ph, pw};
-                t.data.resize(size_t(pw) * ph * 2);
-                for (int y = 0; y < ph; ++y) std::memcpy(&t.data[size_t(y) * pw * 2], fr.plane[p] + y * fr.stride[p], size_t(pw) * 2);
-                in.push_back(std::move(t));
+                in.push_back(planeTensor(std::string(f ? "b_" : "a_") + (yuv_ ? yuvN[p] : rgbN[p]), fr.plane[p], fr.stride[p], pw, ph, opt_.floatPlanes));
             }
         }
         in.push_back(tensorOf("colour", {8}, colour_.data(), 8, true));
@@ -560,8 +584,7 @@ public:
         if (planes.size() != 3) { if (err) *err = "VFG-EMA merge: missing outputs"; return false; }
         for (int p = 0; p < 3; ++p) {
             const int pw = (yuv_ && p) ? o_.width / 2 : o_.width, ph = (yuv_ && p) ? o_.height / 2 : o_.height;
-            if (planes[size_t(p)].data.size() != size_t(pw) * ph * 2) { if (err) *err = "VFG-EMA merge: wrong plane size"; return false; }
-            for (int y = 0; y < ph; ++y) std::memcpy(out.plane[p] + y * out.stride[p], &planes[size_t(p)].data[size_t(y) * pw * 2], size_t(pw) * 2);
+            if (!planeOut(planes[size_t(p)], out.plane[p], out.stride[p], pw, ph)) { if (err) *err = "VFG-EMA merge: wrong plane size"; return false; }
         }
         return true;
     }

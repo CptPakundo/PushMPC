@@ -996,7 +996,7 @@ public:
         if (session_) ort->api->ReleaseSession(session_);
         if (cpu_) ort->api->ReleaseMemoryInfo(cpu_);
     }
-    bool init(const std::string& runtimeDir, const Backend& b, const std::vector<uint8_t>& model, const std::string& cacheDir, std::string* err) {
+    bool init(const std::string& runtimeDir, const Backend& b, const std::vector<uint8_t>& model, const std::string& cacheDir, bool strict, std::string* err) {
         ort = loadOrt(runtimeDir, b.flavor, err);
         if (!ort) return false;
         Options o;
@@ -1007,6 +1007,8 @@ public:
         PMML_TRY(ort->api->CreateSessionOptions(&so));
         struct Guard { Ort* o; OrtSessionOptions* s; ~Guard() { o->api->ReleaseSessionOptions(s); } } guard{ort, so};
         PMML_TRY(ort->api->SetSessionGraphOptimizationLevel(so, ORT_ENABLE_ALL));
+        // checks: PMML_NO_CPU_FALLBACK=1 makes a strict graph's session fail when any node would fall back to the CPU EP
+        if (strict && b.ep != "cpu" && envStr("PMML_NO_CPU_FALLBACK") == "1") PMML_TRY(ort->api->AddSessionConfigEntry(so, "session.disable_cpu_ep_fallback", "1"));
         EpChoice c;
         if (!appendEp(ort, so, o, &c, err)) return false;
         describe_ = c.describe;
@@ -1486,9 +1488,9 @@ std::unique_ptr<RawSession> createOrtRaw(const std::string& runtimeDir, const Ba
 }
 
 std::unique_ptr<GraphSession> createOrtGraph(const std::string& runtimeDir, const Backend& b, const std::vector<uint8_t>& model, const std::string& cacheDir,
-                                             std::string* err) {
+                                             std::string* err, bool strict) {
     auto p = std::make_unique<OrtGraphSession>();
-    if (!p->init(runtimeDir, b, model, cacheDir, err)) return nullptr;
+    if (!p->init(runtimeDir, b, model, cacheDir, strict, err)) return nullptr;
     return p;
 }
 

@@ -10,7 +10,7 @@
  #include <string>
  #include <unordered_map>
  #include <vector>
-@@ -29,9 +31,50 @@
+@@ -29,9 +31,51 @@
  // untouched nvVFXVideoFrameGeneration.dll (never modifies the DLL on disk or
  // in memory), skipping pre-packed CUTLASS duplicates (.__fgx_*) and unused
  // unet.* tensors.
@@ -41,6 +41,7 @@
 +struct FgxBuildOptions {
 +    bool tanhGelu = false;
 +    bool fp32 = false;   // float32 tensors between the graphs (so far: the pack and merge graphs' network side)
++    bool floatPlanes = false;   // pack / merge: the 16-bit plane codes as float tensors (EPs without UINT16 inputs, e.g. TensorRT-RTX)
 +};
 +bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
 +                               uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
