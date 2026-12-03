@@ -744,7 +744,6 @@ struct RepairGroup {
     uint32_t carved = 0, substituted = 0; // mask cells given back to the frame / carried from pairFrom
     bool redrawn = false;                 // round 16 (PartRedrawn): judged redrawn at this frame; the host decides once per span
     bool whole = false;                   // round 18: the whole-frame plan (a phase-locked repeat, or a wholly held frame in a pan)
-    uint32_t redrawnCells = 0, interior = 0;   // P41 (test only): the redraw test's numbers (RedrawnAtEnd), for RetimeHeld
     std::vector<uint8_t> mask;            // per cell 0 / 255
 };
 inline constexpr double kMinGroupShare = 0.0008;   // about 100 cells: a small part (a hand) is still a part
@@ -883,7 +882,7 @@ struct PlanStats { uint64_t redrawn = 0; bool trace = false; std::vector<std::ar
 
 template <class FrameAt, class GridAt>
 inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt gridAt, int lookahead, PhaseShape shape = PhaseShape::Linear,
-                                            float thr = kCellChangeCodes, const CellCadence* hist = nullptr, PlanStats* stats = nullptr, bool retimeTest = false)
+                                            float thr = kCellChangeCodes, const CellCadence* hist = nullptr, PlanStats* stats = nullptr)
 {
     std::vector<RepairGroup> out;
     const RegionFrame* fs = frameAt(s);
@@ -952,7 +951,7 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
                 std::vector<uint8_t> all(n, 1);
                 uint32_t interior = 0;
                 const uint32_t redrawn = RedrawnAtEnd(all, *g0, *g1, int(std::lround(r.vx)), int(std::lround(r.vy)), thr, &interior, rfAt(d1), true);
-                r.redrawn = PartRedrawn(redrawn, minC); r.redrawnCells = redrawn; r.interior = interior;
+                r.redrawn = PartRedrawn(redrawn, minC);
                 if (stats && stats->trace && stats->parts.size() < 4096) stats->parts.push_back({ s, r.d0, r.d1, r.cells, interior, redrawn, r.redrawn ? 1u : 0u });
                 if (r.redrawn && stats) ++stats->redrawn;
             }
@@ -967,10 +966,6 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
         if (fs->changedOrMoved(i)) continue;
         int k0 = 0;
         for (size_t k = 0; k < back.size(); ++k) if (back[k]->changedOrMoved(i)) { k0 = int(k) + 1; break; }
-        // P41 test: a cell held longer than the look back (unchanged over all of it, which reaches back to d1 - kCadenceCap
-        // whenever d1 is within the look ahead) is a long hold: its key's k0 = kCadenceCap, so the span rule below moves it only
-        // over its last kCadenceCap frames (d0 = d1 - kCadenceCap) and leaves its earlier held frames as drawn
-        if (!k0 && retimeTest && back.size() + 1 >= kCadenceCap) k0 = int(kCadenceCap);
         if (!k0) continue;
         int k1 = 0;
         for (size_t k = 0; k < ahead.size(); ++k) if (ahead[k]->changedOrMoved(i)) { k1 = int(k) + 1; break; }
@@ -1070,7 +1065,7 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
         // a span longer than the part's cadence (measured, research P2: its median interval + 1 for 2-2-3 timing; else
         // kCadenceCap) is a hold: only its last `cap` frames move (d0 moves to d1 - cap)
         uint32_t cap = kCadenceCap;
-        if (hist && !retimeTest) {   // P41 test: every span up to kCadenceCap moves whole (the measured cadence does not shorten it)
+        if (hist) {
             const auto gk = g.first;
             const float c = hist->Median(s, n, [&](size_t i) { return key[i] == gk; }, 3);
             if (c >= 1.5f) cap = std::clamp<uint32_t>(uint32_t(std::lround(c)) + 1, 2u, kCadenceCap);
@@ -1138,7 +1133,7 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             // the verdict is kept with the part, not applied here: the parts differ a little from frame to frame (the keys),
             // so a span could be laid in at one held frame and held at the next (a step forward and back); the host decides
             // once per span, at its first frame (PushCoreGpu.cpp repairWith, spanDecision)
-            r.redrawn = held; r.redrawnCells = redrawn; r.interior = interior;
+            r.redrawn = held;
             if (held && stats) ++stats->redrawn;
         }
         // a part that moves with the camera: the camera residual (the span stream places it at lerp(c(d0), c(d1), t))
@@ -1413,29 +1408,6 @@ inline bool LayInAllowed(bool wholly, bool repeat) { return wholly || repeat; }
 // 30.064 / 30.230 s) and a doubled arm on another (27.995 s, 1 of 2 reps), each laid in with 86-124 unexplained cells
 // of 1700-1950 judged. Without it these held frames show their source drawing, as with the route off.
 inline bool LayInPart(const RepairGroup& g) { return g.whole; }
-// ---- P41 TEST ONLY: hold re-timing (PUSHMPC_TEST_RETIME; no host sets it, it is no user setting, product default off) ----
-// The experiment of the research note T1-T3 (gap-capped per-object hold re-timing): every held part of a drawing on twos /
-// threes (a per-cell part of a partly held frame too) gets its in-between d0 -> d1 across the whole held span; a span longer
-// than kCadenceCap stays held and only its last kCadenceCap frames move (the EISAI rule's "start the move shortly before the
-// next drawing"; kCadenceCap = 4 frames with the planner's lookahead of 3, against the paper's 5/24 s: a starting value).
-// mode 1 (gated): a part whose redraw test (RedrawnAtEnd) leaves more than kRetimeMaxRedrawnShare of its judged interior
-//   cells unexplained is held WHOLE for its span (an object never split into smooth and held pixels); a whole-frame plan
-//   keeps the product rule (PartRedrawn), since its interior is the whole picture and a share says nothing there.
-// mode 2 (ungated): every planned part is laid in (the round-16 / round-18 rules off).
-// MEASURED shares (notes-anim, BW001 walk, Animation On, p18 core): walking bodies 0.07-0.18, turns and redrawn poses
-// 0.24-0.64. The verdict is the user's blind pair, not this rule.
-inline constexpr float kRetimeMaxRedrawnShare = 0.20f;
-inline int RetimeTestMode(const char* env) { if (!env || !*env) return 0; const int m = env[0] - '0'; return m >= 1 && m <= 2 && env[1] == 0 ? m : 0; }
-inline bool RetimeLayInAllowed(int mode, bool wholly, bool repeat) { return mode ? true : LayInAllowed(wholly, repeat); }
-inline bool RetimeLayInPart(int mode, const RepairGroup& g) { return mode ? true : LayInPart(g); }
-// held as drawn for its span? (mode 0: the product's round-16 verdict)
-inline bool RetimeHeld(int mode, const RepairGroup& g)
-{
-    if (mode == 0) return g.redrawn;
-    if (mode == 2) return false;
-    if (g.whole) return g.redrawn;
-    return g.interior > 0 && float(g.redrawnCells) > kRetimeMaxRedrawnShare * float(g.interior);
-}
 // Round 17: may the source repair start a span of this frame (PushCoreGpu.cpp repairWith)? With the drawn evidence (or
 // Animation On) any part; without it only a phase-locked repeat (RepeatCadence: a copy of the frame before, by
 // measurement) and a wholly held frame inside a locked cadence (CadenceLock: a regular held / distinct pattern, a clean

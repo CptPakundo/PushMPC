@@ -748,90 +748,6 @@ static void TestRegionRules()
 // frames (a still camera: per-cell plans) keep their own picture everywhere: the sparkle, the box AND the body, as with
 // the route off. The plan-level per-object rules of round 17 shaped only those per-cell parts and are gone; what is
 // checked is what reaches the picture: no part the host would lay in, and none over a cell that changed at s.
-// ---- P41 (test only): hold re-timing, PUSHMPC_TEST_RETIME (HeldFrames.h RetimeTestMode) ----
-// Mode 0 (every product run) must be the product's rules exactly; mode 1 / 2 re-time held parts across their span, long
-// spans only over their last kCadenceCap frames; mode 1 holds a part with too many redrawn cells whole.
-static void TestRetimeTest()
-{
-    Check(RetimeTestMode(nullptr) == 0 && RetimeTestMode("") == 0 && RetimeTestMode("0") == 0 && RetimeTestMode("1") == 1 && RetimeTestMode("2") == 2 &&
-          RetimeTestMode("3") == 0 && RetimeTestMode("12") == 0 && RetimeTestMode("x") == 0, "retime test: PUSHMPC_TEST_RETIME parses 1 and 2 only, anything else is off");
-    {
-        bool same = true;
-        for (int w = 0; w < 2; ++w) for (int r = 0; r < 2; ++r) same = same && RetimeLayInAllowed(0, w != 0, r != 0) == LayInAllowed(w != 0, r != 0) && RetimeLayInAllowed(1, w != 0, r != 0) && RetimeLayInAllowed(2, w != 0, r != 0);
-        RepairGroup a; a.whole = false; a.redrawn = true; a.redrawnCells = 10; a.interior = 1000;
-        RepairGroup b; b.whole = true; b.redrawn = false; b.redrawnCells = 900; b.interior = 1000;
-        RepairGroup c; c.whole = false; c.redrawn = true; c.redrawnCells = 300; c.interior = 1000;
-        same = same && RetimeLayInPart(0, a) == LayInPart(a) && RetimeLayInPart(0, b) == LayInPart(b) && RetimeLayInPart(1, a) && RetimeLayInPart(2, a);
-        same = same && RetimeHeld(0, a) == a.redrawn && RetimeHeld(0, b) == b.redrawn && RetimeHeld(0, c) == c.redrawn;
-        same = same && !RetimeHeld(1, a) && !RetimeHeld(1, b) && RetimeHeld(1, c) && !RetimeHeld(2, a) && !RetimeHeld(2, c);
-        Check(same, "retime test: mode 0 keeps the product rules (LayInAllowed, LayInPart, the round-16 verdict); mode 1 holds a part over 20 % redrawn whole, a whole-frame plan by the product verdict; mode 2 holds none");
-    }
-    const uint32_t W = 160, H = 90;
-    auto texAt = [](double x, double y) { return float(70 + 25 * std::sin(x * 0.37) * std::cos(y * 0.29) + 20 * std::sin(x * 0.113 + y * 0.07)); };
-    // a body moving 4 cells per drawing over a still background, each drawing held `hold` frames; legs swap (swap) or ride along
-    auto scene = [&](int hold, bool swap, int N, std::map<uint64_t, CellGrid>& grids, std::map<uint64_t, RegionFrame>& frames) {
-        for (int f = 0; f < N; ++f) {
-            CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
-            const int dr = f / hold, bx = 30 + 4 * dr;
-            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
-                float v = texAt(x, y);
-                if (int(x) >= bx && int(x) < bx + 24 && y >= 20 && y < 70) {
-                    const int lx = int(x) - bx;
-                    v = float(160 + 20 * std::sin(lx * 0.8) * std::cos(y * 0.5));
-                    if (y >= 45) v = (swap && dr % 2) ? float(60 + 40 * std::sin(lx * 1.7 + y * 0.3)) : float(210 - 30 * std::cos(lx * 0.6 + y * 1.1));
-                }
-                g.v[size_t(y) * W + x] = v;
-            }
-            grids[uint64_t(f)] = g;
-            if (f) frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]);
-        }
-    };
-    // what the host lays in at s in mode m: the plan's parts it keeps (RetimeLayInPart, not RetimeHeld; every frame here is wholly or partly held)
-    auto laidAt = [&](int m, uint64_t s, std::map<uint64_t, CellGrid>& grids, std::map<uint64_t, RegionFrame>& frames, float* tOut = nullptr) {
-        auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-        auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
-        int n = 0;
-        for (const auto& g : PlanRepairs(s, frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes, nullptr, nullptr, m != 0))
-            if (RetimeLayInPart(m, g) && !RetimeHeld(m, g)) { ++n; if (tOut) *tOut = g.t; }
-        return n;
-    };
-    {
-        // the product's plans do not change with the test argument off: same parts, spans, phases and masks
-        std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames; scene(2, true, 20, grids, frames);
-        auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
-        auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
-        bool same = true;
-        for (int f = 4; f < 16; ++f) {
-            const auto a = PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes);
-            const auto b = PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead, PhaseShape::Linear, kCellChangeCodes, nullptr, nullptr, false);
-            same = same && a.size() == b.size();
-            for (size_t i = 0; same && i < a.size(); ++i) same = a[i].d0 == b[i].d0 && a[i].d1 == b[i].d1 && a[i].t == b[i].t && a[i].mask == b[i].mask && a[i].redrawn == b[i].redrawn;
-        }
-        Check(same, "retime test: PlanRepairs with the test argument false is the product's plan (parts, spans, phases, masks, verdicts)");
-    }
-    for (int swap = 0; swap < 2; ++swap) {
-        // twos: every held frame re-timed at t 0.5 in modes 1 and 2 when the body only moves; a leg swap: mode 2 lays it in, mode 0 never
-        std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames; scene(2, swap != 0, 20, grids, frames);
-        int m0 = 0, m1 = 0, m2 = 0, n = 0; bool half = true;
-        for (int f = 5; f <= 13; f += 2) { ++n; float t = -1; m0 += laidAt(0, uint64_t(f), grids, frames) > 0; m1 += laidAt(1, uint64_t(f), grids, frames) > 0; m2 += laidAt(2, uint64_t(f), grids, frames, &t) > 0; half = half && std::fabs(t - 0.5f) < 1e-3f; }
-        if (!swap) Check(m0 == 0 && m1 == n && m2 == n && half, "retime test, a body moving on twos over a still background (per-cell plans): product 0 lay-ins, mode 1 " + std::to_string(m1) + " and mode 2 " + std::to_string(m2) + " of " + std::to_string(n) + ", each at t 0.5");
-        else Check(m0 == 0 && m2 == n, "retime test, a body walking on twos with legs that swap: product 0 lay-ins, mode 2 " + std::to_string(m2) + " of " + std::to_string(n) + " (mode 1 by its share rule: " + std::to_string(m1) + ")");
-    }
-    {
-        // a long hold (each drawing held 7 frames): only the last kCadenceCap - 1 held frames before the next drawing move, at
-        // t 1/4, 2/4, 3/4 (d0 moved to d1 - 4); the earlier held frames stay as drawn
-        std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames; scene(7, false, 28, grids, frames);
-        std::string got; bool ok = true;
-        for (int f = 8; f <= 13; ++f) {   // drawing 1 at 7..13, drawing 2 at 14
-            float t = -1; const int n = laidAt(1, uint64_t(f), grids, frames, &t);
-            const bool want = f >= 11; const float wt = float(f - 10) / 4.f;
-            ok = ok && (want ? n > 0 && std::fabs(t - wt) < 1e-3f : n == 0);
-            got += " " + std::to_string(f) + (n ? ":" + std::to_string(t).substr(0, 4) : ":held");
-        }
-        Check(ok, "retime test, a 7-frame hold: held, then the move over the last 4 frames before the next drawing (" + got + " )");
-    }
-}
-
 static void TestRealFrameKept()
 {
     const uint32_t W = 160, H = 90;
@@ -2486,7 +2402,6 @@ int main()
     TestGpu();
     TestLayered();
     TestRegionRules();
-    TestRetimeTest();
     TestRealFrameKept();
     TestLeavingPicture();
     TestMovingFlat();
