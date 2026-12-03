@@ -72,10 +72,10 @@ BEGIN
     LTEXT           "Keeps channel logos, scores and on-screen graphics steady", IDC_PM_HUDLOCK_NOTE, 150, 421, 128, 17
     LTEXT           "Animation", IDC_PM_ANIM_LBL, 15, 442, 62, 8
     COMBOBOX        IDC_PM_ANIM, 78, 440, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Smooth motion for cartoons and anime drawn on twos", IDC_PM_ANIM_NOTE, 150, 439, 128, 17
+    LTEXT           "Protects cartoons and anime: signs steady over pans, flashes as drawn", IDC_PM_ANIM_NOTE, 150, 439, 128, 17
     LTEXT           "Drawn motion", IDC_PM_ANIMMODE_LBL, 15, 460, 62, 8
     COMBOBOX        IDC_PM_ANIMMODE, 78, 458, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Camera only keeps the drawn look: pans stay smooth, drawings change as drawn", IDC_PM_ANIMMODE_NOTE, 150, 457, 128, 17
+    LTEXT           "Camera only: pans stay smooth, drawings change as drawn", IDC_PM_ANIMMODE_NOTE, 150, 457, 128, 17
 END
 
 IDD_PUSHMPC_ABOUT DIALOGEX 0, 0, 300, 352
