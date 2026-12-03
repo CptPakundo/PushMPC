@@ -1750,7 +1750,7 @@ struct PushCore {
             s.videoSrQuality = kVideoSrFsr;   // FidelityFX picks FSR 4.1 (ML / INT8) where the driver offers it
             s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;   // FSR is temporal: its motion from FidelityFX flow
         } else if (runSr == PUSHCORE_SR_METHOD_NIS) {
-            s.videoSrQuality = kVideoSrNis;
+            s.videoSrQuality = kVideoSrPushNis;   // PushFPS NisPass (engine id 100); Veyra's NisScaler keeps kVideoSrNis
         }
         if (runSr == PUSHCORE_SR_METHOD_XESS) {
             // G10: Intel XeSS SR in the graph's temporal upscaler slot (FSR's: the same flow motion, depth, reset rule and
@@ -2335,7 +2335,10 @@ struct PushCore {
         }
         // PushFPS Live HUD Lock (PushHudLock): the graph's frame generation only (not XeFG / VPL, which generate outside it).
         // PushFPS's still rule (hudStill, "can soften camera pans") stays off for video.
-        gd.hudLock = haveSettings && settings.hudLock != 0;
+        // Route C: the engine has both locks; ours is desc.pushHudLock (pushHudLock*() accessors), Veyra's HudLock / Dynamic HUD /
+        // Subtitle Hold / HUD protect stay off (their desc fields keep Veyra's meaning and must not be set from our settings).
+        gd.pushHudLock = haveSettings && settings.hudLock != 0;
+        gd.hudLock = false; gd.dynamicHud = false; gd.subtitleHold = false; gd.hudProtect = engine::HudProtectMode::Off;
         gd.hudStill = false;
         // its optical flow (cutGuard 3; PUSHMPC_CUT_FLOW=0/1 overrides, 2 = FidelityFX's flow on any GPU, for calibration)
         {
@@ -3416,20 +3419,20 @@ struct PushCore {
 #ifdef PUSHMPC_HUD_LOCK_GATE
         // Live HUD Lock: its state and what it finds (PushHudLock samples every 4 real frames; its harvest runs on this
         // thread in update(), so it is read here too), about twice a second at 24 fps
-        if (graph && haveSettings && settings.hudLock == 2 && !hudAutoInit) { graph->setHudLockCompose(false); hudAutoInit = true; }
+        if (graph && haveSettings && settings.hudLock == 2 && !hudAutoInit) { graph->setPushHudLockCompose(false); hudAutoInit = true; }
         if (graph && haveSettings && settings.hudLock != 0 && (++hudPoll % 12) == 0) {
-            const uint32_t state = uint32_t(graph->hudLockState()), px = graph->hudLockPixels(), moving = graph->hudLockMovingPixels();
+            const uint32_t state = uint32_t(graph->pushHudLockState()), px = graph->pushHudLockPixels(), moving = graph->pushHudLockMovingPixels();
             // Auto gate, measured on the content: a static overlay over a moving picture = locked pixels (still for about
             // a second, with an edge) while a quarter or more of the frame changed in that pair. Polls where the picture
             // hardly moves decide nothing (a locked pixel there looks the same in every frame anyway). On at >= 0.05 % of
             // the frame for 3 polls (~1.5 s at 24 fps), off below 0.02 % for 10 polls (~5 s).
-            if (state == 1 && settings.hudLock == 2 && graph->hudLockCounting()) {
+            if (state == 1 && settings.hudLock == 2 && graph->pushHudLockCounting()) {
                 const double area = double(graph->workWidth()) * graph->workHeight();
                 if (moving >= area * 0.25) {
                     hudOnRun = px >= area * 0.0005 ? hudOnRun + 1 : 0;
                     hudOffRun = px < area * 0.0002 ? hudOffRun + 1 : 0;
-                    if (!hudCompose && hudOnRun >= 3) { hudCompose = true; graph->setHudLockCompose(true); veyra::log::info("pushcore", std::format("HUD lock Auto: static overlay found ({} pixels locked, {} moving): locking", px, moving)); }
-                    else if (hudCompose && hudOffRun >= 10) { hudCompose = false; graph->setHudLockCompose(false); veyra::log::info("pushcore", "HUD lock Auto: no static overlay for ~5 s: not locking"); }
+                    if (!hudCompose && hudOnRun >= 3) { hudCompose = true; graph->setPushHudLockCompose(true); veyra::log::info("pushcore", std::format("HUD lock Auto: static overlay found ({} pixels locked, {} moving): locking", px, moving)); }
+                    else if (hudCompose && hudOffRun >= 10) { hudCompose = false; graph->setPushHudLockCompose(false); veyra::log::info("pushcore", "HUD lock Auto: no static overlay for ~5 s: not locking"); }
                 }
             }
             hudState.store(state == 1 && settings.hudLock == 2 && !hudCompose ? 4u : state, std::memory_order_relaxed);
@@ -4557,7 +4560,8 @@ struct PushCore {
                 const unsigned pa = unsigned(par), pb = unsigned(par ^ 1);
                 barrier(l, a->res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 barrier(l, b->res.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                const bool ok = sv.capture(l, a->res.Get(), pa, false) && sv.capture(l, b->res.Get(), pb, true);
+                using CaptureMode = veyra::pipeline::VfgBackend::CaptureMode;   // A: no pair test (reset); B: the A/B pair test
+                const bool ok = sv.capture(l, a->res.Get(), pa, CaptureMode::ResetPair) && sv.capture(l, b->res.Get(), pb, CaptureMode::ComparePair);
                 barrier(l, a->res.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
                 barrier(l, b->res.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
                 if (!regionSubmit() || !ok) { hA = hB = UINT64_MAX; ++repairWhy[4]; continue; }

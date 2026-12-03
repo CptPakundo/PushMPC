@@ -47,7 +47,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (!wcscmp(argv[i], L"--color")) color = _wtoi(argv[i + 1]);
         else if (!wcscmp(argv[i], L"--exposure")) exposure = _wtof(argv[i + 1]);
         else if (!wcscmp(argv[i], L"--srq")) srq = _wtoi(argv[i + 1]);   // videoSrQuality (1..4 = RTX VSR tiers)
-        else if (!wcscmp(argv[i], L"--backend")) backend = _wtoi(argv[i + 1]);   // FrameGenerationBackend value (0 DLSS, 4 VFG, 7 PushFlow)
+        else if (!wcscmp(argv[i], L"--backend")) backend = _wtoi(argv[i + 1]);   // FrameGenerationBackend value (0 DLSS, 4 VFG, 100 PushFlow; 7 is RIFE)
         else if (!wcscmp(argv[i], L"--vfgq")) vfgq = _wtoi(argv[i + 1]);
         else if (!wcscmp(argv[i], L"--flow")) flowb = _wtoi(argv[i + 1]);   // OpticalFlowBackend (0 NVOF, 1 FidelityFX, 2 GPU DIS)
         else if (!wcscmp(argv[i], L"--target")) target = _wtoi(argv[i + 1]);   // pipeline::SrTarget (0 1440p, 1 4K)
