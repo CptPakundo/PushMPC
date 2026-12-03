@@ -294,7 +294,7 @@ static void TestSelection()
     ml.mlVfgK = 0;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && c.why.find("does not fit") != std::string::npos, "does not fit: apple: %s", c.why.c_str());
     ml.mlVfgK = 2;
-    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg && c.why.find("ahead of VideoToolbox") != std::string::npos, "fits: VFG-EMA: %s", c.why.c_str());
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg && c.interp == "vfg" && c.why.find("ahead of VideoToolbox") != std::string::npos, "fits: VFG-EMA: %s", c.why.c_str());
     c = SelectBackend("apple", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg, "apple asked: apple");
     c = SelectBackend("ml", ml); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "ml asked: ml's own Auto");
     ml.appleAvailable = false;

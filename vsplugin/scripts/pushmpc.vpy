@@ -165,7 +165,8 @@ else:
     if _backend == "nvidia" and _interp == "portable":
         clip = core.pushmpc.Enhance(clip, backend="portable", **_args)
         _args["smoother"] = "off"
-    clip = core.pushmpc.Enhance(clip, backend=_backend, **_args)
+    # ml with interp vfg (a Mac where VFG-EMA fits): Enhance's own Auto makes that choice again on this clip
+    clip = core.pushmpc.Enhance(clip, backend="auto" if _backend == "ml" and _interp == "vfg" else _backend, **_args)
 # mpv's vf=vapoursynth takes planar YUV only ("Unsupported output format" for RGB): the plugin's full-chroma RGB output
 # (chroma auto/444) goes to YUV 4:4:4, so no chroma resolution is lost. mpv keeps the input's colour parameters for the
 # output, and none are known while the script loads: the same matrix guess as the plugin's and _rife's.

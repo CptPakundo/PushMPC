@@ -96,7 +96,7 @@ inline std::string PickInterp(const BackendProbe& p, std::string* why)
 }
 
 // interp: with kind nvidia, the interpolator the script chains before it ("rife" or "portable"; empty = nvidia does it)
-// mlVfg: with kind ml, VFG-EMA only (its measured candidates)
+// mlVfg: with kind ml, VFG-EMA only (its measured candidates); interp is then "vfg" (pushmpc.SelectBackend's answer)
 struct BackendChoice { BackendKind kind = BackendKind::Portable; bool ok = true; std::string why; std::string interp; bool mlVfg = false; };
 
 // requested: "auto" (or empty), "nvidia", "portable", "rife" (case-insensitive; anything else is an error)
@@ -146,6 +146,7 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
     if (p.appleBuilt && p.mlBuilt && p.mlAvailable && p.mlVfgK >= 2) {
         r.kind = BackendKind::Ml;
         r.mlVfg = true;
+        r.interp = "vfg";   // pushmpc.vpy: Enhance with backend auto makes the same choice on the clip
         r.why = "Auto: " + not_nv + "; VFG-EMA fits on this Mac at x" + std::to_string(p.mlVfgK) + " (measured): ml (VFG-EMA" +
                 (p.appleAvailable ? ", ahead of VideoToolbox)" : ")");
         return r;
