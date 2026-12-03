@@ -711,7 +711,7 @@ void ShowPage(Page p) {
             L"Works with MPC-HC, MPC-BE, PotPlayer, mpv, mpv.net, SMPlayer, MPC-QT, VLC, Kodi, Stremio, Plex and Jellyfin. "
             L"Other players: capture mode.\r\n\r\n"
             L"Installs for your Windows account only (no administrator rights needed) into " + g_installDir + L". The first install "
-            L"downloads " + RuntimeDownloadSize() + L" for your graphics card, unless PushFPS is already installed.\r\n\r\n"
+            L"downloads " + RuntimeDownloadSize() + L" for your graphics card, unless an installed PushFPS or Veyra already has the same runtime files.\r\n\r\n"
             L"Graphics card: " + (g_gpu.empty() ? L"not detected" : g_gpu);
         SetText(IDC_BODY, body); Show(IDC_BODY, true);
         if (NoPlayerFound()) {

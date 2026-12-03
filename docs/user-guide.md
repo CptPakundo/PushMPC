@@ -37,8 +37,9 @@ your PC:
 | Check for updates automatically | always | at most once a day, while MPC-HC, MPC-BE or PotPlayer plays a video (see [Updates](#updates)) |
 
 Then Setup downloads what your graphics card needs (about 760 MB the first time, 960 MB for AMD and other graphics cards). The download shows its progress, can
-be cancelled, and picks up where it stopped when you run Setup again. If PushFPS is already installed, Setup reuses its
-files instead.
+be cancelled, and picks up where it stopped when you run Setup again. If an installed PushFPS or Veyra already has
+exactly the runtime files PushMPC uses (the same Veyra runtime version), Setup takes them from there instead; with an
+older runtime it downloads the full package.
 
 If MPC-HC, MPC-BE or PotPlayer is open, Setup offers to close it first, because they save their settings when they
 close. MPC-HC must have been started and closed once before, so it has settings PushMPC can be added to.

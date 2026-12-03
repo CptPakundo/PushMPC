@@ -109,7 +109,8 @@ PushMPC's own engine; on Linux every card is a preview for now.
 2. If Windows says "Windows protected your PC", click **More info**, then **Run anyway**. (Setup isn't code-signed
    yet.)
 3. Click through the pages. Setup sets up every player it finds and downloads what your graphics card needs: about
-   760 MB the first time (960 MB for AMD and other graphics cards), less if PushFPS is already installed.
+   760 MB the first time (960 MB for AMD and other graphics cards). An installed PushFPS or Veyra saves this download
+   only if it already has exactly the runtime files PushMPC uses (the same Veyra runtime version).
 
 PushMPC itself needs no administrator rights. Windows asks for permission only when Setup changes a player that is
 installed for all users: Plex, and mpv.net, MPC-QT, Stremio or Jellyfin Desktop when they are in Program Files (if you
@@ -229,7 +230,8 @@ release and run `sh setup.sh` again. On a Mac: `brew upgrade pushmpc`, then `pus
 
 <details><summary><b>Do I need PushFPS or SVP?</b></summary>
 
-No. PushMPC brings everything it needs. If PushFPS is already installed, Setup reuses its files to save the download.
+No. PushMPC brings everything it needs. If an installed PushFPS or Veyra has exactly the runtime files PushMPC uses
+(the same Veyra runtime version), Setup takes them from there and skips the download; otherwise it downloads them.
 PushMPC leaves SVP's own mpv alone. If SVP's filter is on in MPC-HC, Setup switches it off so the two don't stack, and
 uninstalling turns it back on.
 </details>
