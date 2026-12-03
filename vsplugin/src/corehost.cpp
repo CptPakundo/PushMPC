@@ -267,6 +267,8 @@ uint64_t CoreHost::Acquire(const CoreKey& key, const PushCoreStreamInfo& si, con
     // a core without the HUD Lock gate would compose Auto (2) as On: no "Steady logos" there
     PushCoreSettings ps = psIn;
     if (!(m_features & PUSHCORE_FEATURE_HUD_LOCK)) ps.hudLock = 0;
+    // P40: Animation Off's flash test alone (heldFrames 3) only with a core that has it (autopick.h FitCore, as here)
+    if (ps.heldFrames == PUSHCORE_HELD_FLASH_ONLY && !(m_features & PUSHCORE_FEATURE_FLASH_ONLY)) { ps.heldFrames = 0; ps.animationMode = 0; ps.holdFlags = 0; }
     const uint64_t t0 = GetTickCount64();
     if (m_owner) Log("a new script instance takes the core over from the previous one (mpv reload)");
     m_owner = 0;

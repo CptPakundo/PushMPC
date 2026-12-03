@@ -43,10 +43,14 @@ struct DiffStats {
     uint32_t over[4] = {};       // cells above 2, 4, 8, 16 codes
     uint64_t sumQ = 0;           // sum of the cell differences (1/16 code)
     uint64_t sumMean = 0;        // sum of the current frame's cell means (1/16 code): its picture mean (the flash test)
+    uint32_t blocks = 0;         // P40: full 8 x 8-cell groups compared
+    uint32_t blocksMoved = 0;    // P40: of them, where the local gain / offset fit leaves > 4 codes rms (structure moved)
     bool valid = false;
     double meanCodes() const { return cells ? double(sumQ) / 16.0 / double(cells) : 0.0; }
     double meanLuma() const { return cells ? double(sumMean) / 16.0 / double(cells) : 0.0; }
     double share8() const { return cells ? double(over[2]) / double(cells) : 0.0; }   // cells changed by > 8 codes
+    // P40: share of the full groups whose structure moved (brightness removed per group); NaN: none compared
+    double movedShare() const { return blocks ? double(blocksMoved) / double(blocks) : std::nan(""); }
 };
 inline constexpr uint32_t kOverCodes[4] = { 2, 4, 8, 16 };
 
@@ -1755,9 +1759,11 @@ private:
 // grew the look-ahead 3 -> 7 on a graph already at its presentation deadline while the full graph was being built (run
 // 20261130-003008: F3's 62.5 ms gap at 4.671 s, F2's 91 ms at 4.33 s). Its gate keeps measuring (RouteGate::CarryFrom
 // hands the evidence to the full graph); the live flash / impact hold (transientsWanted) is not part of this rule.
+// P40: heldFrames 3 (PUSHCORE_HELD_FLASH_ONLY, Animation Off) never arms: only the live flash / impact test runs.
+inline constexpr uint32_t kHeldFlashOnly = 3;
 inline bool RouteArmed(bool haveSettings, uint32_t heldFrames, bool gateArmed, bool quickGraph)
 {
-    return haveSettings && !quickGraph && (heldFrames >= 2 || gateArmed);
+    return haveSettings && !quickGraph && heldFrames != kHeldFlashOnly && (heldFrames >= 2 || gateArmed);
 }
 
 // Round 12b: the gate a full graph's open can see before its handover. pushcore keeps the live quick-start graphs

@@ -470,13 +470,20 @@ static void TestAuto()
     // ToCore carries the choice
     const PushCoreSettings ps = ToCore(s3, c, d, src.w, src.h, false, false, nullptr);
     CHECK(ps.structSize == sizeof(PushCoreSettings) && ps.multiplier == 3 && ps.fgBackend == PUSHCORE_FG_VFG && ps.cutGuard >= 1);
-    // held-frame re-timing as the filter: Animation Auto = 1 (pushcore's gated route), On = 2, Off = 0; none without
-    // frame generation; the animation mode and the holds with it
+    // held-frame re-timing as the filter: Animation Auto = 1 (pushcore's gated route), On = 2, Off = 3 (P40: the live
+    // flash / impact test alone, still shots only; 0 for a core without it, FitCore); none without frame generation; the
+    // animation mode and the holds with it (Off: the live flash hold's two bits only)
     {
         CHECK(s3.animation == pm::kAuto && ps.heldFrames == 1 && ps.animationMode == c.animMode && ps.holdFlags == c.holdFlags);
         pm::Settings on = s3; on.animation = 1; CHECK(ToCore(on, c, d, src.w, src.h, false, false, nullptr).heldFrames == 2);
-        pm::Settings an = s3; an.animation = pm::kOff; const PushCoreSettings po = ToCore(an, c, d, src.w, src.h, false, false, nullptr);
-        CHECK(po.heldFrames == 0 && po.animationMode == 0 && po.holdFlags == 0);
+        pm::Settings an = s3; an.animation = pm::kOff; PushCoreSettings po = ToCore(an, c, d, src.w, src.h, false, false, nullptr);
+        constexpr uint32_t live = PUSHCORE_HOLD_TRANSIENTS | PUSHCORE_HOLD_LIVE_TRANSIENTS;
+        CHECK((c.holdFlags & live) == live && po.heldFrames == PUSHCORE_HELD_FLASH_ONLY && po.animationMode == 0 && po.holdFlags == live);
+        PushCoreSettings old = po; FitCore(old, PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_HOLD);
+        CHECK(old.heldFrames == 0 && old.animationMode == 0 && old.holdFlags == 0);
+        FitCore(po, PUSHCORE_FEATURE_FLASH_ONLY); CHECK(po.heldFrames == PUSHCORE_HELD_FLASH_ONLY);
+        pm::Settings nt = an; nt.holdTransients = pm::kOff; const pm::Choice cn = pm::Decide(nt, src, d, costs, g);
+        CHECK(ToCore(nt, cn, d, src.w, src.h, false, false, nullptr).heldFrames == 0);
         pm::Choice c1 = c; c1.multiplier = 1; CHECK(ToCore(s3, c1, d, src.w, src.h, false, false, nullptr).heldFrames == 0);
     }
     // overrides use the registry words

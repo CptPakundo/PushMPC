@@ -5169,6 +5169,13 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     p.heldFrames = (g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) && p.multiplier > 1 && s.enable && s.animation != pm::kOff ? (s.animation == pm::kAuto ? 1 : 2) : 0;
     // round 5: the animation mode and the holds (pushcore makes hold plans only with heldFrames)
     if ((g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && p.heldFrames) { p.animationMode = c.animMode; p.holdFlags = c.holdFlags; }
+    // P40 (the user's decision 2026-12-03): Animation Off keeps the live flash / impact hold, which fires only on a
+    // near-still shot (HoldPlan.h StillBefore): heldFrames 3 runs that test alone (no held-frame route, no other hold)
+    constexpr uint32_t kLiveHold = PUSHCORE_HOLD_TRANSIENTS | PUSHCORE_HOLD_LIVE_TRANSIENTS;
+    if (!p.heldFrames && (g_coreFeatures & PUSHCORE_FEATURE_FLASH_ONLY) && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && (g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) &&
+        p.multiplier > 1 && s.enable && s.animation == pm::kOff && (c.holdFlags & kLiveHold) == kLiveHold) {
+        p.heldFrames = PUSHCORE_HELD_FLASH_ONLY; p.animationMode = PUSHCORE_ANIM_FULL; p.holdFlags = kLiveHold;
+    }
     return p;
 }
 static bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b)
@@ -5863,7 +5870,7 @@ void CPushMpcFilter::AutoLoop()
             if (applied.multiplier >= 2 && KnownFg(m_fgRun) && (m_hudState == 1 || m_hudState == 2 || m_hudState == 3))   // 4 = Auto, no still overlay found: nothing to say
                 running += m_hudState == 1 ? (m_hudPixels ? std::format(L", steady logos on ({} px)", m_hudPixels) : std::wstring(L", steady logos on"))
                          : m_hudState == 2 ? std::wstring(L", steady logos unavailable") : std::wstring(L", steady logos not with this method");
-            if (applied.multiplier >= 2 && m_fgRun <= PUSHCORE_FG_NVOF && applied.heldFrames)
+            if (applied.multiplier >= 2 && m_fgRun <= PUSHCORE_FG_NVOF && applied.heldFrames && applied.heldFrames != PUSHCORE_HELD_FLASH_ONLY)
                 running += c.animation ? L", animation: " + c.animNote : std::wstring(applied.heldFrames >= 2 ? L", held frames re-timed" : L", held frames re-timed when found");
             if (!m_fgRunNote.empty()) running += L" (" + m_fgRunNote + L")";
         }

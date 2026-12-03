@@ -344,6 +344,13 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     ps.heldFrames = held;
     ps.animationMode = 0; ps.holdFlags = 0;
     if ((features & PUSHCORE_FEATURE_ANIME_HOLD) && held) { ps.animationMode = c.animMode; ps.holdFlags = c.holdFlags; }
+    // P40 (the user's decision 2026-12-03): Animation Off keeps the live flash / impact hold, still shots only: heldFrames 3
+    // runs that test alone (for the same callers: it holds frames for its two frames of look-ahead)
+    constexpr uint32_t kLiveHold = PUSHCORE_HOLD_TRANSIENTS | PUSHCORE_HOLD_LIVE_TRANSIENTS;
+    if (!held && cfg.held_frames == PM_PC_AUTO && heldCan && realOut && cfg.held_wait && s.animation == pm::kOff &&
+        (features & PUSHCORE_FEATURE_FLASH_ONLY) && (features & PUSHCORE_FEATURE_ANIME_HOLD) && (c.holdFlags & kLiveHold) == kLiveHold) {
+        ps.heldFrames = PUSHCORE_HELD_FLASH_ONLY; ps.animationMode = PUSHCORE_ANIM_FULL; ps.holdFlags = kLiveHold;
+    }
 }
 
 static void Describe(pm_pc* pc, const char* how, double ms, bool device)

@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstring>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace pushmpc::held {
@@ -485,6 +486,7 @@ struct FrameStat {
     float diff = std::nanf("");      // mean |s - (s-1)| of the cell means (codes)
     double share = 0;                // cells changed by more than kCellChangeCodes against s-1
     float skip = std::nanf("");      // mean |s - (s-2)| (NaN: not compared)
+    double moved = std::nan("");     // P40: share of 8 x 8-cell groups whose structure moved against s-1 (DiffStats::movedShare)
 };
 // f[0..3] = s-1, s, s+1, s+2
 inline TransientMarks DetectTransientLite(const FrameStat f[4])
@@ -495,6 +497,63 @@ inline TransientMarks DetectTransientLite(const FrameStat f[4])
     const bool cut1 = f[2].valid && f[2].share >= kCutShare && !(std::fabs(f[2].mean - f[1].mean) >= kFlashCodes);
     return TransientRule(m, f[1].valid, cut0, f[2].valid, cut1, f[1].share, f[2].share,
                          f[1].valid ? f[1].diff : std::nanf(""), f[2].valid ? f[2].diff : std::nanf(""), f[2].valid ? f[2].skip : std::nanf(""));
+}
+
+// ---- P40: the still gate (the user's decision 2026-12-03, "Hold only on still shots") ----
+// A whole-picture flash or inserted frame is held only on a near-still shot: holding a still picture costs no smoothness,
+// while holding during camera or subject motion stops interpolation for whole frames (MEASURED, notes-p34: on two action
+// titles 17 of 20 live bursts came during motion, some 1-2 s long, because the rule above reads the picture mean alone).
+// The flash frame itself and its own steps say little (a strobe raises every change number), so the gate reads the shot
+// BEFORE it: the last clean pairs of the same shot (back from the pair ending at s-1; a cut or a discontinuity ends the
+// shot; a pair touching a marked frame, a flash's own step, is left out; at most kStillLookback frames back), and asks
+//   - at least kStillMinHistory clean pairs (a flash right after a cut has no evidence of stillness: not held),
+//   - the newest of them at most kStillStale frames before s (a strobe that runs on past that is not held further: the
+//     motion under it cannot be measured any more),
+//   - their median whole-picture change (FrameStat::diff) at most kStillCodes, and
+//   - their median share of moved 8 x 8-cell groups (FrameStat::moved: each group fitted from the frame before with its
+//     own gain and offset, so a lighting change on a still picture does not count) at most kStillBlocks.
+// Brightness can only make the gate stricter (it raises both numbers): it never lets a hold fire mid-motion. Fitted
+// offline (notes-p40, gate_final.py = this rule on the P34 replica): kept Halo Nightfall 427 s / 731 s / 1484 s (medians
+// up to 4.4 codes / 0.068) and eva's title flash (0.2 / 0); released the other 17 live bursts (the nearest: 6.5 codes with
+// 0.057, 1.9 codes with 0.135, 4.0 with 0.32) and the drawn holds that came during motion (dr03, dr07).
+inline constexpr int kStillHistory = 24, kStillMinHistory = 8, kStillStale = 36, kStillLookback = 64;
+inline constexpr float kStillCodes = 5.f;
+inline constexpr double kStillBlocks = 0.10;
+struct StillVerdict { bool still = false; int pairs = 0, age = -1; float codes = std::nanf(""); double blocks = std::nan(""); };
+// back[i]: the frame s-1-i (newest first, count frames); marked[i]: that frame carries a flash / inserted-frame mark, or is
+// a two-frame flash's second frame (the ungated marks). The pair ending at back[i] is (back[i+1], back[i]).
+inline StillVerdict StillBefore(const FrameStat* back, const bool* marked, int count)
+{
+    StillVerdict v;
+    float codes[kStillHistory]; double blocks[kStillHistory];
+    int n = 0, newest = -1;
+    for (int i = 0; i < count && i < kStillLookback && n < kStillHistory; ++i) {
+        const FrameStat& f = back[i];
+        if (!f.valid) break;   // a discontinuity: the shot before is not known
+        const float prevMean = i + 1 < count ? back[i + 1].mean : std::nanf("");
+        if (f.share >= kCutShare && !(std::fabs(f.mean - prevMean) >= kFlashCodes)) break;   // a cut (DetectTransientLite's)
+        if (marked[i] || (i + 1 < count && marked[i + 1])) continue;                          // a flash's own step
+        if (std::isnan(f.diff)) continue;
+        codes[n] = f.diff; blocks[n] = std::isnan(f.moved) ? 1.0 : f.moved;   // unknown: counted as moved
+        if (newest < 0) newest = i;
+        ++n;
+    }
+    v.pairs = n;
+    if (n == 0) return v;
+    v.age = newest + 1;   // frames from s back to the newest clean pair's end
+    std::nth_element(codes, codes + n / 2, codes + n);
+    std::nth_element(blocks, blocks + n / 2, blocks + n);
+    // the median as the replica's (numpy: the mean of the two middle values for an even count)
+    auto med = [n](auto* x) {
+        using T = std::remove_reference_t<decltype(x[0])>;
+        const T hi = x[n / 2];
+        if (n % 2) return hi;
+        T lo = x[0]; for (int k = 1; k < n / 2; ++k) lo = std::max(lo, x[k]);
+        return T((lo + hi) / 2);
+    };
+    v.codes = med(codes); v.blocks = med(blocks);
+    v.still = n >= kStillMinHistory && v.age <= kStillStale && v.codes <= kStillCodes && v.blocks <= kStillBlocks;
+    return v;
 }
 
 // ---- the hold plan of one pair (s-1, s) ----

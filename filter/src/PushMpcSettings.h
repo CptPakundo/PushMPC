@@ -40,7 +40,7 @@
 //   Animation        Auto | Off | On                 default Auto   (cartoons and anime: held drawings re-timed, the animation tuning; Auto = when the picture is found to be animation)
 //   AnimationMode    Auto | Full | CameraOnly | Off  default Auto   (how drawn animation moves: Full = every part smooth at its own cadence; Camera only = pans and slides smooth, drawings
 //                                                                   pop as drawn; Off = plain frame generation. Auto = the show's own choice (HKCU\Software\PushMPC\Shows), else by its class)
-//   HoldTransients   Auto | Off | On                 default Auto   (flashes and impact frames shown as drawn, every video; smears and appearing objects on animation)
+//   HoldTransients   Auto | Off | On                 default Auto   (flashes and impact frames shown as drawn, every video and every Animation setting, on live action only on still shots; smears and appearing objects on animation)
 //   LineArt          Auto | Off | On                 default Auto   (line contrast of generated frames kept at the drawing's on animation; Auto = off since P27, On turns it on; dropped first when the GPU is short)
 //   FrameLog         DWORD 1/0                       default 0 (troubleshooting only; the filter log is always written)
 // Debug and test values stay in HKCU\Software\PushMPC\Filter (see ReadConfig in PushMpcFilter.cpp).

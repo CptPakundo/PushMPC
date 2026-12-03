@@ -1,10 +1,13 @@
 // PushMPC: the held-frame test on pushcore's ingress (our own; not part of PushFPS). One D3D11 compute pass per source
 // frame, on the caller's device, compares the luma of the new ingress slot with the one before it: the picture is
 // cut into cells of f x f pixels (f = width / 480, at least 2: 4 at 1080p, 8 at 4K), each cell's mean is compared,
-// and the pass sums the result into eight counters (HeldFrames.h DiffStats). Cell means average away grain and
+// and the pass sums the result into counters (HeldFrames.h DiffStats). Cell means average away grain and
 // compression noise (a 4x4 mean moves well under one code on a repeated drawing) while a moving line of a drawing
 // shifts the mean of every cell it crosses by tens of codes. A thread group collects its 8x8 cells in group memory,
-// one thread sums them and adds them to the counters with one atomic each.
+// one thread sums them and adds them to the counters with one atomic each. P40: that thread also fits the group's 8 x 8
+// cells of this frame from the frame before with their own gain and offset (least squares) and counts the full groups
+// whose fit leaves more than kLocalResidualCodes rms: a brightness-independent "did structure move here" (a lighting
+// change on a still picture leaves it at the noise; moved or new structure raises it; a flat block stays low).
 // No CPU wait in the pass: the counters are copied into one of 8 staging buffers and read back later (the frame waits
 // in pushcore's pending queue meanwhile; a read only waits when the queue would otherwise grow). Recorded on a deferred
 // context and executed with RestoreContextState, as the deband pass is, so the shared immediate context keeps its state.
@@ -34,18 +37,22 @@ cbuffer Params : register(b0)
 Texture2D<float> cur : register(t0);
 Texture2D<float> prev : register(t1);
 Texture2D<float2> curUV : register(t2);         // the current frame's chroma plane (half size)
-RWByteAddressBuffer counters : register(u0);   // 0 cells, 1 max, 2..5 over 2/4/8/16 codes, 6 sum, 7 sum of the cell means (1/16 code)
+RWByteAddressBuffer counters : register(u0);   // 0 cells, 1 max, 2..5 over 2/4/8/16 codes, 6 sum, 7 sum of the cell means (1/16 code),
+                                               // 8 full 8 x 8 groups, 9 of them moved (P40: local gain / offset fit residual > 4 codes rms)
 RWStructuredBuffer<float> grid : register(u1);  // the current frame's cell means (codes), cells.x * cells.y (region tracking)
 RWStructuredBuffer<uint> aux : register(u2);    // per cell: bits 0-9 the largest 2x2 sub-cell change x 4 (codes), 10-20 Cb x 8, 21-31 Cr x 8
 
 groupshared uint sQ[64];
 groupshared uint sIn[64];
 groupshared uint sM[64];
+groupshared float sA[64];   // P40: the cell means of this frame and the frame before (codes)
+groupshared float sB[64];
 
 [numthreads(8, 8, 1)]
 void CS_Held(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 {
     uint q = 0, inside = 0, mq = 0;
+    float ca0 = 0, cb0 = 0;
     if (id.x < cells.x && id.y < cells.y) {
         const int2 o = int2(id.xy * cellSize);
         float a = 0, b = 0;
@@ -58,6 +65,7 @@ void CS_Held(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
                 const float4 sel = float4(!rt && !bt, rt && !bt, !rt && bt, rt && bt);
                 sa += sel * ca; sb += sel * cb; sn += sel;
             }
+        ca0 = a * 255.0 / float(cellSize * cellSize); cb0 = b * 255.0 / float(cellSize * cellSize);
         const float codes = abs(a - b) * 255.0 / float(cellSize * cellSize);
         q = uint(codes * 16.0 + 0.5);
         inside = 1;
@@ -71,7 +79,7 @@ void CS_Held(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         uv *= 255.0 / float(cs * cs);
         aux[id.y * cells.x + id.x] = min(uint(subMax * 4.0 + 0.5), 1023u) | (min(uint(uv.x * 8.0 + 0.5), 2047u) << 10) | (min(uint(uv.y * 8.0 + 0.5), 2047u) << 21);
     }
-    sQ[gi] = q; sIn[gi] = inside; sM[gi] = mq;
+    sQ[gi] = q; sIn[gi] = inside; sM[gi] = mq; sA[gi] = ca0; sB[gi] = cb0;
     GroupMemoryBarrierWithGroupSync();
     if (gi == 0) {
         uint n = 0, mx = 0, sum = 0, o0 = 0, o1 = 0, o2 = 0, o3 = 0, ms = 0;
@@ -80,6 +88,19 @@ void CS_Held(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
             const uint v = sQ[i];
             n += 1; mx = max(mx, v); sum += v; ms += sM[i];
             o0 += v > 32 ? 1 : 0; o1 += v > 64 ? 1 : 0; o2 += v > 128 ? 1 : 0; o3 += v > 256 ? 1 : 0;
+        }
+        // P40: the local fit (full groups only: the offline replica crops to whole 8 x 8 blocks): this frame (sA) from
+        // the frame before (sB), residual = var(a) - cov(a, b)^2 / var(b); a flat frame before (var < 1e-4) leaves var(a)
+        uint full = 0, moved = 0;
+        if (n == 64) {
+            float ma = 0, mb = 0;
+            for (uint k = 0; k < 64; ++k) { ma += sA[k]; mb += sB[k]; }
+            ma /= 64.0; mb /= 64.0;
+            float va = 0, vb = 0, cv = 0;
+            for (uint k2 = 0; k2 < 64; ++k2) { const float da = sA[k2] - ma, db = sB[k2] - mb; va += da * da; vb += db * db; cv += da * db; }
+            va /= 64.0; vb /= 64.0; cv /= 64.0;
+            const float ssr = vb > 1e-4 ? va - cv * cv / vb : va;
+            full = 1; moved = ssr > 16.0 ? 1 : 0;   // kLocalResidualCodes = 4: 4^2
         }
         uint d;
         counters.InterlockedAdd(0, n, d);
@@ -90,6 +111,7 @@ void CS_Held(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         counters.InterlockedAdd(20, o3, d);
         counters.InterlockedAdd(24, sum, d);
         counters.InterlockedAdd(28, ms, d);
+        if (full) { counters.InterlockedAdd(32, full, d); counters.InterlockedAdd(36, moved, d); }
     }
 }
 )HLSL";
@@ -98,6 +120,7 @@ class HeldDetector {
 public:
     static constexpr uint32_t kResults = 8;
     static constexpr uint32_t kMaxCells = 512 * 320;   // f = width / 480: about 480 x 270 cells at 16:9
+    static constexpr uint32_t kCounters = 12, kCounterBytes = kCounters * 4;   // 10 used (P40: 8 full groups, 9 moved), 16-byte multiple
     bool init(ID3D11Device* device)
     {
         dev_ = device;
@@ -110,14 +133,14 @@ public:
         bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cb_))) return failWith("CreateBuffer(constants)");
         bd = {};
-        bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS; bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        bd.ByteWidth = kCounterBytes; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS; bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
         if (FAILED(dev_->CreateBuffer(&bd, nullptr, &counters_))) return failWith("CreateBuffer(counters)");
         D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
         ud.Format = DXGI_FORMAT_R32_TYPELESS; ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-        ud.Buffer.FirstElement = 0; ud.Buffer.NumElements = 8; ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        ud.Buffer.FirstElement = 0; ud.Buffer.NumElements = kCounters; ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
         if (FAILED(dev_->CreateUnorderedAccessView(counters_.Get(), &ud, &uav_))) return failWith("CreateUnorderedAccessView(counters)");
         bd = {};
-        bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_STAGING; bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        bd.ByteWidth = kCounterBytes; bd.Usage = D3D11_USAGE_STAGING; bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         for (auto& r : results_) if (FAILED(dev_->CreateBuffer(&bd, nullptr, &r.staging))) return failWith("CreateBuffer(staging)");
         // the cell grid (structured, up to kMaxCells floats) and its staging copies
         bd = {};
@@ -192,7 +215,7 @@ public:
         const HRESULT hr = imm->Map(r.staging.Get(), 0, D3D11_MAP_READ, wait ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
         if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return false;
         if (FAILED(hr)) { r.pending = false; out = {}; out.valid = false; return true; }   // answered: not comparable
-        uint32_t c[8]; std::memcpy(c, m.pData, sizeof(c));
+        uint32_t c[kCounters]; std::memcpy(c, m.pData, sizeof(c));
         imm->Unmap(r.staging.Get(), 0);
         r.pending = false;
         out = {};
@@ -200,6 +223,7 @@ public:
         for (int i = 0; i < 4; ++i) out.over[i] = c[2 + i];
         out.sumQ = c[6];
         out.sumMean = c[7];
+        out.blocks = c[8]; out.blocksMoved = c[9];
         out.valid = out.cells > 0;
         if (grid) {
             grid->w = r.cx; grid->h = r.cy; grid->cell = r.cell; grid->v.assign(size_t(r.cx) * r.cy, 0.f);

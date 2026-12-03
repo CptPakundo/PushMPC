@@ -174,7 +174,11 @@ typedef struct PushCoreSettings {
        Frames waiting for look-ahead go as they are once the caller's stream clock (PushCoreSubmitTiming.streamNow100ns)
        reaches their presentation deadline, else after 250 ms without a new source frame. 2 = from the first frame (on an
        instance opened with PUSHCORE_FLAG_QUICK_GRAPH: once the full graph takes over), and the
-       per-region source repair runs without waiting for held drawings to be found (Animation On). Default 0. */
+       per-region source repair runs without waiting for held drawings to be found (Animation On). 3 =
+       PUSHCORE_HELD_FLASH_ONLY (PUSHCORE_FEATURE_FLASH_ONLY; Animation Off): only the live flash / impact hold of holdFlags
+       (PUSHCORE_HOLD_TRANSIENTS | PUSHCORE_HOLD_LIVE_TRANSIENTS) with its two frames of look-ahead; the route never arms
+       (no re-timing, planner, source repair, sign hold or line art) and PushCoreStats.heldActive stays 0. Both live holds
+       fire only on a near-still shot (the still gate, HoldPlan.h StillBefore). Default 0. */
     int32_t heldFrames;
     /* Appended (PUSHCORE_FEATURE_ANIME_SR): the anime upscaler that srMethod PUSHCORE_SR_METHOD_PMML runs
        (PUSHCORE_ANIME_SR_*; default ArtCNN C4F16 for a smaller struct). */
@@ -197,6 +201,7 @@ typedef struct PushCoreSettings {
        (PushCoreStats.hudLockState 4 = running, waiting for an overlay); default 0 (a smaller struct). */
     int32_t hudLock;
 } PushCoreSettings;
+#define PUSHCORE_HELD_FLASH_ONLY 3
 #define PUSHCORE_ANIM_FULL 0
 #define PUSHCORE_ANIM_CAMERA_ONLY 1
 #define PUSHCORE_ANIM_OFF 2
@@ -496,10 +501,12 @@ typedef struct PushCoreSubmitTiming {
 #define PUSHCORE_FEATURE_QUICK_GRAPH (1u << 29) /* PUSHCORE_FLAG_QUICK_GRAPH and pushcore_routeHandover (the route waits for the full graph) */
 #define PUSHCORE_FEATURE_ROUTE_STATE (1u << 30) /* pushcore_routeState / pushcore_routeAdopt (the gate across a reopen, one
                                                    instance alive at a time) and pushcore_routeReset (a new file) */
+#define PUSHCORE_FEATURE_FLASH_ONLY (1u << 31) /* PushCoreSettings.heldFrames = PUSHCORE_HELD_FLASH_ONLY (Animation Off keeps
+                                                  the live flash / impact hold, still shots only) */
 /* pushcore_features() bits IN USE (one bit space; a branch adding a feature takes a free bit and updates this list):
-   0-14, 16-30 (15 = 32768 is free, 31 is free). Taken last: DRAIN 1 << 28, QUICK_GRAPH 1 << 29, ROUTE_STATE 1 << 30.
+   0-14, 16-31 (15 = 32768 is free). Taken last: DRAIN 1 << 28, QUICK_GRAPH 1 << 29, ROUTE_STATE 1 << 30, FLASH_ONLY 1 << 31.
    track/nr-live's PUSHCORE_FEATURE_NR_DIALS was written as 1 << 28 and collides with DRAIN: it must renumber to a free
-   bit (15 or 31) when it merges. The PUSHCORE_FLAG_* values that carry their feature's value (WARMUP_GPU_ONLY 8192,
+   bit (15) when it merges. The PUSHCORE_FLAG_* values that carry their feature's value (WARMUP_GPU_ONLY 8192,
    QUICK_VSR 4096, QUICK_GRAPH 1 << 29) share this space; the older flags are 1, 2 and 4. */
 #define PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO 512u /* PushCoreSettings.subtitleHold = 2: held only while burned-in text is found */
 #define PUSHCORE_FEATURE_XEFG (1u << 20)    /* fgBackend = PUSHCORE_FG_XEFG, PUSHCORE_CAP_XEFG, PUSHCORE_SELFTEST_XEFG */

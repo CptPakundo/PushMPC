@@ -925,7 +925,7 @@ struct PushCore {
     bool repeatOf(bool compared, const pushmpc::held::DiffStats& d) {
         static const bool noRepeat = testOff("repeat");   // TEST ONLY (round 17): no repeat is taken
         const bool r = repeatCad.Push(compared, d, compared && pushmpc::held::IsHeld(d)) && !noRepeat;
-        if (r && repeatCad.Repeats() == 1) veyra::log::info("pushcore", std::format("held-frame test: a phase-locked repeat found (mean change {:.2f} codes, under half of the frames before it): repeated frames are re-timed as held from here", d.meanCodes()));
+        if (r && repeatCad.Repeats() == 1 && !flashOnly()) veyra::log::info("pushcore", std::format("held-frame test: a phase-locked repeat found (mean change {:.2f} codes, under half of the frames before it): repeated frames are re-timed as held from here", d.meanCodes()));
         return r;
     }
     struct Pending {
@@ -976,6 +976,10 @@ struct PushCore {
         veyra::log::info("pushcore", std::format("held-frame route: first held frame re-timed since it armed: source frame {} (pts {:.3f} s), {}", seq, double(pts) / 1e7, how));
     }
     bool heldDetecting() const { return heldEligible && haveSettings && settings.heldFrames != 0 && fg && multiplier >= 2 && !warming; }
+    // P40: Animation Off's flash / impact test only (PUSHCORE_HELD_FLASH_ONLY): the held test and the transient queue run,
+    // nothing of the route does (no arming, planner work, re-timing, source repair, sign hold, line art, held-share stats)
+    bool flashOnly() const { return haveSettings && uint32_t(settings.heldFrames) == pushmpc::held::kHeldFlashOnly; }
+    bool heldRoute() const { return haveSettings && settings.heldFrames != 0 && !flashOnly(); }
     bool routeArmed() const { return pushmpc::held::RouteArmed(haveSettings, haveSettings ? settings.heldFrames : 0u, routeGate.Armed(), quickGraph); }
     bool retimingOn() const { return heldDetecting() && routeArmed(); }
     bool holdActive() const { return holdOn && retimingOn(); }   // the planner's hold plans (the armed route)
@@ -992,23 +996,67 @@ struct PushCore {
     bool composeOn() const { return holdOn && queueOn(); }
     std::map<uint64_t, pushmpc::held::FrameStat> tStat;          // per frame: the whole-frame numbers (pumpHeld, source order)
     std::map<uint64_t, pushmpc::held::TransientMarks> tMarks;    // per frame: its transient marks (needs s+1, s+2)
+    // P40 (HoldPlan.h StillBefore): the marks that pass the still gate (what is held) and the gate's verdict per frame (the
+    // armed route asks it too where the content is not drawn); tMarks stay ungated (the gate leaves their steps out)
+    std::map<uint64_t, pushmpc::held::TransientMarks> tGated;
+    std::map<uint64_t, bool> tStill;
+    static constexpr size_t kTransientKeep = size_t(pushmpc::held::kStillLookback) + 8;
     uint64_t tLastStat = 0; bool tAnyStat = false;
     uint64_t tHeldPairs = 0, tFlashPairs = 0, tInsertPairs = 0, tPairs = 0; bool tLogged = false;
+    uint64_t tMarked = 0, tReleased = 0, tArmedReleased = 0;   // P40: marked frames, of them released by the still gate; armed route pairs released
+    bool markedAt(uint64_t q) const {
+        if (auto a = tMarks.find(q); a != tMarks.end() && (a->second.flash || a->second.insert)) return true;
+        if (q == 0) return false;
+        auto b = tMarks.find(q - 1);
+        return b != tMarks.end() && b->second.flash2;
+    }
     void transientPush(uint64_t seq, const pushmpc::held::FrameStat& f) {
         using namespace pushmpc::held;
         tStat[seq] = f; tLastStat = seq; tAnyStat = true;
         if (seq >= 3) {   // the marks of seq - 2 (needs seq - 3 .. seq)
             FrameStat w[4];
             for (int k = 0; k < 4; ++k) { auto it = tStat.find(seq - 3 + uint64_t(k)); if (it != tStat.end()) w[k] = it->second; }
-            tMarks[seq - 2] = DetectTransientLite(w);
+            const uint64_t s = seq - 2;
+            const TransientMarks m = DetectTransientLite(w);
+            tMarks[s] = m;
+            // P40: the still gate on the shot before s (frames s-1, s-2, ... newest first; the one past the last for its mean)
+            FrameStat back[kStillLookback + 1]; bool marked[kStillLookback + 1]; int n = 0;
+            for (uint64_t q = s; q > 0 && n <= kStillLookback; ) {
+                --q;
+                auto it = tStat.find(q);
+                if (it == tStat.end()) break;
+                back[n] = it->second; marked[n] = markedAt(q); ++n;
+            }
+            const StillVerdict v = StillBefore(back, marked, n);
+            tStill[s] = v.still;
+            tGated[s] = v.still ? m : TransientMarks{};
+            if (m.flash || m.flash2 || m.insert) {
+                ++tMarked;
+                if (!v.still && ++tReleased <= 10)
+                    veyra::log::info("pushcore", std::format("transient released at source frame {} ({}): the shot before it was not near-still ({} clean pairs, median change {:.1f} codes, moved blocks {:.0f} %{}): interpolated, not held",
+                        s, m.flash ? "a flash" : m.flash2 ? "a two-frame flash" : "an inserted frame", v.pairs, std::isnan(v.codes) ? 0.0 : double(v.codes),
+                        std::isnan(v.blocks) ? 0.0 : 100.0 * v.blocks, v.pairs < kStillMinHistory ? ", too few since the last cut" : v.age > kStillStale ? ", too long since the last clean pair" : ""));
+            }
         }
-        while (tStat.size() > 8) tStat.erase(tStat.begin());
-        while (tMarks.size() > 8) tMarks.erase(tMarks.begin());
+        while (tStat.size() > kTransientKeep) tStat.erase(tStat.begin());
+        while (tMarks.size() > kTransientKeep) tMarks.erase(tMarks.begin());
+        while (tGated.size() > 8) tGated.erase(tGated.begin());
+        while (tStill.size() > 16) tStill.erase(tStill.begin());
     }
-    // the hold plan of the pair ending at seq, from the marks of seq - 2 .. seq (missing = none)
+    // P40: the armed route, content not drawn (pulled-down live action): a whole-picture hold only where the still gate let
+    // the pair's frames through (its plans come from the planner's own transient test; the gate's verdict is this one)
+    void stillFilter(uint64_t seq, pushmpc::held::HoldPlan& p) {
+        using namespace pushmpc::held;
+        if (!p.whole || !(p.kinds & (HoldPlan::Flash | HoldPlan::Insert))) return;
+        auto at = [&](uint64_t q) { auto it = tStill.find(q); return it != tStill.end() && it->second; };
+        if ((seq >= 1 && at(seq - 1)) || at(seq)) return;
+        p.whole = false; p.nearest = false; p.kinds = uint8_t(p.kinds & ~(HoldPlan::Flash | HoldPlan::Insert));
+        ++tArmedReleased;
+    }
+    // the hold plan of the pair ending at seq, from the marks of seq - 2 .. seq (missing = none), as the still gate let them
     pushmpc::held::HoldPlan transientPlan(uint64_t seq) const {
         using namespace pushmpc::held;
-        auto mk = [&](uint64_t q) { auto it = tMarks.find(q); return it == tMarks.end() ? TransientMarks{} : it->second; };
+        auto mk = [&](uint64_t q) { auto it = tGated.find(q); return it == tGated.end() ? TransientMarks{} : it->second; };
         HoldPlan p;
         TransientHold(holdMode[0], holdFlg[0], false, seq >= 2 ? mk(seq - 2) : TransientMarks{}, seq >= 1 ? mk(seq - 1) : TransientMarks{}, mk(seq), p);
         return p;
@@ -1069,7 +1117,7 @@ struct PushCore {
     // the frame whose repair is under way (round 7, repJob) counts: it is queued until it went to the graph
     size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repJob.active ? 1u : 0u); }
     bool slotQueued(uint32_t slot) const { return pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, repJob.active, repJob.p.slot); }
-    void clearHeldQueues() { srcRing.Reset(); pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repJob = {}; repSeq.Reset(); layIn = {}; clearRegions(); }
+    void clearHeldQueues() { srcRing.Reset(); pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repJob = {}; repSeq.Reset(); layIn = {}; clearRegions(); }
 
     // ---- per-region re-timing: source repair (HeldFrames.h PlanRepairs, PushCoreRegion.h) ----
     // Before a source frame goes to the graph, each part of it that is held between two of its drawings (d0 < s < d1, both
@@ -1400,7 +1448,7 @@ struct PushCore {
     bool heldTolerant() const { return false; }
     // this graph will run the source repair (decided before the build: the graph is then built at k)
     bool repairPlanned() const {
-        if (!haveSettings || settings.heldFrames == 0 || !heldEligible || repairEnvOff()) return false;
+        if (!heldRoute() || !heldEligible || repairEnvOff()) return false;
         return (tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE) || veyra::pushflow::runtimeInstalled(runtimeDir) || midStreamPossible();
     }
     // a midpoint span stream can start: AMD FRC on an AMD GPU with the AMF runtime, else FSR 3.1's pair call
@@ -1629,7 +1677,7 @@ struct PushCore {
         // re-timed calls (those came in bursts: at 5x a span of three was one call of 15 outputs, p99 92 ms per call, and
         // inside such a span the outputs fell to a third of the rate). The larger graph stays for the other methods.
         retimeK = 0;
-        if (s.multiplier >= 2 && settings.heldFrames != 0 && !repairPlanned()) {
+        if (s.multiplier >= 2 && heldRoute() && !repairPlanned()) {
             const uint32_t build = pushmpc::held::BuildMultiplier(s.multiplier, std::min<uint32_t>(cap, veyra::pipeline::FrameBatch::Capacity));
             if (build > s.multiplier) {
                 veyra::log::info("pushcore", std::format("held-frame re-timing: graph built for {}x (spans of held frames), {}x per source frame", build, s.multiplier));
@@ -1751,7 +1799,7 @@ struct PushCore {
             s.videoHdr.enabled ? std::format("on, peak {} cd/m2", s.videoHdr.peakNits) : std::string("off"), settings.cutGuard ? "on" : "VFG only", settings.subtitleHold == 2 ? "Auto (while burned-in text is found)" : settings.subtitleHold ? "on" : "off",
             settings.hudLock == 2 ? "Auto (while a static overlay over a moving picture is found)" : settings.hudLock ? "on" : "off")
             // round 17: the held-frame route's setting on every graph (a log that ends early still says it)
-            + (settings.heldFrames >= 2 ? ", held frames: Animation On" : settings.heldFrames == 1 ? ", held frames: (Animation Auto)" : ", held frames: Animation Off"));
+            + (flashOnly() ? ", held frames: Animation Off (flash / impact test only)" : settings.heldFrames >= 2 ? ", held frames: Animation On" : settings.heldFrames == 1 ? ", held frames: (Animation Auto)" : ", held frames: Animation Off"));
         return true;
     }
 
@@ -2147,7 +2195,7 @@ struct PushCore {
         // Anime round 5 (item 4): the sign hold is that Subtitle Hold pass over the whole picture with PushFPS's text gate
         // (the anime signs hunks of patches/pushfps-4.5.9-pushmpc.patch: overlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
         // while the picture is animation and the budget has room (signsPoll below).
-        signsOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_SIGNS) != 0 && settings.heldFrames != 0;
+        signsOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_SIGNS) != 0 && heldRoute();
 #ifdef PUSHFPS_ANIME_SIGNS
         veyra::pipeline::overlay::setSignsWanted(signsOn);
 #ifdef PUSHFPS_SIGN_GATE_CHOICE
@@ -2160,7 +2208,7 @@ struct PushCore {
         veyra::pipeline::overlay::setSubtitlesWanted(haveSettings && (settings.subtitleHold != 0 || signsOn));
         // item 6: NVOF FG line-art protection (the NVOF line hunks of patches/pushfps-4.5.9-pushmpc.patch: PushMpcLinePass after FidelityFX's blend);
         // the graph makes it only for NVOF FG, it composes on animation while the budget has room (signsPoll below)
-        lineNvofOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_LINE_ART) != 0 && settings.heldFrames != 0;
+        lineNvofOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_LINE_ART) != 0 && heldRoute();
 #ifdef PUSHMPC_NVOF_LINE_PASS
         veyra::pipeline::lineart::setWanted(lineNvofOn);
 #else
@@ -2937,10 +2985,15 @@ struct PushCore {
                 heldLogged = true;
                 veyra::log::info("pushcore", std::format("held-frame re-timing on: {}x per source frame, graph {}x, lookahead {}, queue {}", multiplier, graphMultiplier, pushmpc::held::kLookahead, kMaxQueued));
             }
+            if (!routeWaitLogged && transientOnly() && flashOnly()) {
+                routeWaitLogged = true;
+                veyra::log::info("pushcore", std::format("flash / impact test on (Animation Off): frames go to the graph as they are, except that a whole-picture flash or inserted frame "
+                    "on a near-still shot is held, not blended ({} frames of look-ahead); no held-frame route, re-timing or animation processing", pushmpc::held::kTransientLookahead));
+            }
             if (!routeWaitLogged && transientOnly()) {
                 routeWaitLogged = true;
                 veyra::log::info("pushcore", std::format("held-frame route waiting for held drawings (Animation Auto): frames go to the graph as with Animation Off, "
-                    "except that a whole-picture flash or inserted frame is held, not blended ({} frames of look-ahead, no re-timing); only the held-frame and flash tests run; "
+                    "except that a whole-picture flash or inserted frame on a near-still shot is held, not blended ({} frames of look-ahead, no re-timing); only the held-frame and flash tests run; "
                     "it arms at {:.0f} % held drawings over the last frames (at least 48, up to 240) and disarms below {:.0f} %", pushmpc::held::kTransientLookahead,
                     100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose) + quickWaitNote());
             }
@@ -3133,6 +3186,7 @@ struct PushCore {
     std::set<uint64_t> cadenceLockedSeq;
     uint64_t gateWhy[4] = {};   // round 17: repair gate decisions by reason (RepairGate), for the close line
     void routeFeed(bool compared, bool isHeld, uint64_t seq, int64_t pts) {
+        if (flashOnly()) return;   // P40: Animation Off measures no held drawings (the gate stays empty, nothing to hand over)
         const bool changed = routeGate.Push(compared, isHeld);
         if (compared && isHeld && routeGate.Locked()) { cadenceLockedSeq.insert(seq); while (cadenceLockedSeq.size() > 64) cadenceLockedSeq.erase(cadenceLockedSeq.begin()); }
         gateMirror();
@@ -3167,15 +3221,25 @@ struct PushCore {
                 "then every frame as with Animation Off", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size()));
         }
     }
+    // P40: the still gate's part of the summaries
+    std::string stillNote() const {
+        return std::format("; still gate: {} marked frame(s), {} released (the shot before was not near-still){}", tMarked, tReleased,
+                           tArmedReleased ? std::format(", {} armed-route pair(s) released (content not drawn)", tArmedReleased) : std::string());
+    }
     void routeLogClose() {
         if (!haveSettings || settings.heldFrames == 0 || !heldEligible) return;
+        if (flashOnly()) {
+            veyra::log::info("pushcore", std::format("flash / impact test (Animation Off: no held-frame route): {} pairs through it, {} held whole ({} flash, {} inserted frame); presentation deadline reached {} time(s)",
+                tPairs, tHeldPairs, tFlashPairs, tInsertPairs, deadlineFlushes) + stillNote());
+            return;
+        }
         if (quickGraph) {
             // round 8: the quick graph's own summary (never armed here; what its gate found), apart from the graphs' lines
             veyra::log::info("pushcore", std::format("held-frame route ({}, quick graph): never armed here; held drawings found {} time(s), gone {} time(s), found for {} of {} tested frames; held drawings now {:.1f} % of the last {} frames, at most {:.1f} %",
                 settings.heldFrames >= 2 ? "Animation On" : "Animation Auto", routeGate.Arms(), routeGate.Disarms(), routeGate.ArmedFrames(), routeGate.Frames(),
                 100.0 * routeGate.Ratio(), routeGate.Size(), 100.0 * routeGate.MaxRatio())
                 + (transientsWanted() ? std::format("; {} pairs through the flash test, {} held whole ({} flash, {} inserted frame); presentation deadline reached {} time(s)",
-                                                    tPairs, tHeldPairs, tFlashPairs, tInsertPairs, deadlineFlushes)
+                                                    tPairs, tHeldPairs, tFlashPairs, tInsertPairs, deadlineFlushes) + stillNote()
                                       : std::format("; presentation deadline reached {} time(s)", deadlineFlushes)));
             return;
         }
@@ -3183,7 +3247,7 @@ struct PushCore {
             settings.heldFrames >= 2 ? "Animation On: always armed" : "Animation Auto", routeArmed() ? "armed" : "not armed",
             routeGate.Arms(), routeGate.Disarms(), routeGate.ArmedFrames(), routeGate.Frames(), 100.0 * routeGate.Ratio(), routeGate.Size(), 100.0 * routeGate.MaxRatio())
             + (transientsWanted() ? std::format("; while not armed: {} pairs through the flash test, {} held whole ({} flash, {} inserted frame); presentation deadline reached {} time(s)",
-                                                tPairs, tHeldPairs, tFlashPairs, tInsertPairs, deadlineFlushes)
+                                                tPairs, tHeldPairs, tFlashPairs, tInsertPairs, deadlineFlushes) + stillNote()
                                   : std::format("; presentation deadline reached {} time(s)", deadlineFlushes)));
     }
 
@@ -3411,7 +3475,7 @@ struct PushCore {
             if (transientsWanted()) {
                 // the whole-frame numbers of the live transient test (kept in both modes: a switch keeps its history)
                 FrameStat f;
-                if (p.compared && d.valid) { f.valid = true; f.mean = float(d.meanLuma()); f.diff = float(d.meanCodes()); f.share = d.share8(); }
+                if (p.compared && d.valid) { f.valid = true; f.mean = float(d.meanLuma()); f.diff = float(d.meanCodes()); f.share = d.share8(); f.moved = d.movedShare(); }
                 if (lazy) { if (f.valid && have2 && d2.valid) f.skip = float(d2.meanCodes()); }
                 else if (f.valid && p.compared2 && testRead(held2, p.seq, p.test11, d2, true) && d2.valid) f.skip = float(d2.meanCodes());
                 transientPush(p.seq, f);
@@ -3486,7 +3550,7 @@ struct PushCore {
                 if (tp.whole) {
                     ++tHeldPairs; tFlashPairs += (tp.kinds & HoldPlan::Flash) != 0; tInsertPairs += (tp.kinds & HoldPlan::Insert) != 0;
                     if (tHeldPairs <= 20)
-                        veyra::log::info("pushcore", std::format("transient hold (route not armed): the pair ending at source frame {} (pts {:.3f} s) is held whole, not blended: {}",
+                        veyra::log::info("pushcore", std::format("transient hold (route not armed): the pair ending at source frame {} (pts {:.3f} s) is held whole, not blended (a near-still shot): {}",
                             p.seq, double(p.pts) / 1e7, (tp.kinds & HoldPlan::Flash) && (tp.kinds & HoldPlan::Insert) ? "a flash and an inserted frame" : (tp.kinds & HoldPlan::Flash) ? "a flash" : "an inserted frame"));
                 }
                 holdReady[p.seq] = { tp, tp };
@@ -3536,6 +3600,12 @@ struct PushCore {
         const AnimMode mode = !haveSettings ? AnimMode::Full : settings.animationMode == PUSHCORE_ANIM_CAMERA_ONLY ? AnimMode::CameraOnly : settings.animationMode == PUSHCORE_ANIM_OFF ? AnimMode::Off : AnimMode::Full;
         const uint32_t flags = haveSettings ? settings.holdFlags : 0u;
         holdMode[0] = holdMode[1] = mode; holdFlg[0] = holdFlg[1] = flags;
+        if (flashOnly()) {
+            // P40: Animation Off: the flash / impact hold only (whatever else the caller set: no mode, no other hold, no split)
+            holdMode[0] = holdMode[1] = AnimMode::Full;
+            holdFlg[0] = holdFlg[1] = flags & (kHoldTransients | kHoldLiveTransients);
+            return;
+        }
         std::string split;
         if (const char* e = std::getenv("PUSHMPC_SPLIT")) split = e;
         else {
@@ -3863,7 +3933,7 @@ struct PushCore {
     // ---- source repair: setup ----
     void initRepair() {
         spanVfgOk = false;
-        if (!haveSettings || settings.heldFrames == 0 || !fg || multiplier < 2 || !heldEligible) return;
+        if (!heldRoute() || !fg || multiplier < 2 || !heldEligible) return;
         // round 8: the quick-start graph never arms the route (HeldFrames.h RouteArmed), so it never repairs: no span stream
         // (a second VFG effect at the source size, at 4K behind the driver's VSR) in its open, its build or its memory
         if (quickGraph) { veyra::log::info("pushcore", "source repair off on the quick-start graph (the held-frame route never arms here; the full graph has it)"); return; }
@@ -4214,7 +4284,11 @@ struct PushCore {
         auto it = plans.find(seq);
         if (it == plans.end()) return false;
         out = std::move(it->second); plans.erase(it);
-        if (holdOn) { holdReady[seq] = { std::move(out.hold[0]), std::move(out.hold[1]) }; while (holdReady.size() > 32) holdReady.erase(holdReady.begin()); }
+        if (holdOn) {
+            // P40: where the content is not drawn (the live-action gate closed), a flash / impact hold needs the still gate
+            if (transientsWanted() && !animationGate()) { stillFilter(seq, out.hold[0]); stillFilter(seq, out.hold[1]); }
+            holdReady[seq] = { std::move(out.hold[0]), std::move(out.hold[1]) }; while (holdReady.size() > 32) holdReady.erase(holdReady.begin());
+        }
         if (holdSplit) clipRepairToSplit(out, seq);
         return true;
     }
@@ -5451,9 +5525,9 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.debandMs = core->st.debandActive ? core->deband.medianMs() : -1.0;
     core->st.leasesOut = core->leases.size();
     core->st.pendingFrames = core->pendingOut();   // batches not handed out, XeFG's, the source frames pushcore holds for re-timing
-    core->st.heldActive = core->heldDetecting() ? 1u : 0u;   // the test runs (the route itself may wait for held drawings)
-    core->st.heldTested = uint32_t(core->heldRatio.Size());
-    core->st.heldRatioPermille = uint32_t(core->heldRatio.Ratio() * 1000.0 + 0.5);
+    core->st.heldActive = core->heldDetecting() && !core->flashOnly() ? 1u : 0u;   // the test runs (the route itself may wait for held drawings; P40: not Animation Off's flash test)
+    core->st.heldTested = core->flashOnly() ? 0u : uint32_t(core->heldRatio.Size());
+    core->st.heldRatioPermille = core->flashOnly() ? 0u : uint32_t(core->heldRatio.Ratio() * 1000.0 + 0.5);
     core->st.heldGraphMultiplier = core->graphMultiplier;
     core->st.repairActive = core->repairOn() ? 1u : 0u;
     core->st.repairedFrames = core->repairedFrames;

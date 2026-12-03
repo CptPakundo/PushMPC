@@ -264,12 +264,15 @@ static void TestGpu()
     seq.push_back({ pos, 120, 0, true });
     pos += 1; seq.push_back({ pos, 120, 0, false });
     for (int i = 0; i < 4; ++i) seq.push_back({ pos, 120, 0.25 * (i + 1), true });
+    seq.push_back({ pos, 120, 40.0, false });   // P40: a flash-sized lighting step of the still drawing (+39 codes): distinct, nothing moved
 
     ComPtr<ID3D11Texture2D> prev, ring[8];
     std::vector<bool> got;
     int wrong = 0, fp = 0, fn = 0;
     double meanErr = 0;
     DiffStats worstHeld{}, leastMoving{}; leastMoving.maxQ = ~0u;
+    int movedDiff = 0, blocksDiff = 0; double fadeMoved = 0; uint32_t movedSeen = 0;   // P40: the moved-block counters against the CPU
+    std::vector<uint8_t> prevPic;
     for (size_t i = 0; i < seq.size(); ++i) {
         // as pushcore's ingress: the decoded frame is copied into a ring of 8 textures, the pass compares two slots
         const auto pic = clip.Frame(seq[i].pos, seq[i].blink, seq[i].fade, 2);
@@ -293,6 +296,29 @@ static void TestGpu()
                 double s = 0; for (uint32_t y = 0; y < ch; ++y) for (uint32_t x = 0; x < cw; ++x) s += pic[size_t(y) * clip.w + x];
                 meanErr = std::max(meanErr, std::fabs(d.meanLuma() - s / double(cw * ch)));
             }
+            if (!prevPic.empty()) {   // P40: full 8 x 8-cell groups, this frame fitted from the frame before (gain, offset), > 4 codes rms
+                const uint32_t f = std::max<uint32_t>(2, (clip.w + 479) / 480), cx = clip.w / f, cy = clip.h / f;
+                auto cell = [&](const std::vector<uint8_t>& im, uint32_t x, uint32_t y) {
+                    double a = 0; for (uint32_t j = 0; j < f; ++j) for (uint32_t k = 0; k < f; ++k) a += im[size_t(y * f + j) * clip.w + x * f + k];
+                    return a / double(f * f);
+                };
+                uint32_t blocks = 0, moved = 0;
+                for (uint32_t gy = 0; gy + 8 <= cy; gy += 8)
+                    for (uint32_t gx = 0; gx + 8 <= cx; gx += 8) {
+                        double A[64], B[64], ma = 0, mb = 0;
+                        for (int k = 0; k < 64; ++k) { A[k] = cell(pic, gx + k % 8, gy + k / 8); B[k] = cell(prevPic, gx + k % 8, gy + k / 8); ma += A[k]; mb += B[k]; }
+                        ma /= 64; mb /= 64;
+                        double va = 0, vb = 0, cv = 0;
+                        for (int k = 0; k < 64; ++k) { va += (A[k] - ma) * (A[k] - ma); vb += (B[k] - mb) * (B[k] - mb); cv += (A[k] - ma) * (B[k] - mb); }
+                        va /= 64; vb /= 64; cv /= 64;
+                        const double ssr = vb > 1e-4 ? va - cv * cv / vb : va;
+                        ++blocks; moved += ssr > 16.0 ? 1u : 0u;
+                    }
+                blocksDiff = std::max(blocksDiff, std::abs(int(blocks) - int(d.blocks)));
+                movedDiff = std::max(movedDiff, std::abs(int(moved) - int(d.blocksMoved)));
+                movedSeen += d.blocksMoved;
+                if (seq[i].fade > 0) fadeMoved = std::max(fadeMoved, d.movedShare());
+            }
             if (seq[i].held && d.maxQ > worstHeld.maxQ) worstHeld = d;
             if (!seq[i].held && d.maxQ < leastMoving.maxQ) leastMoving = d;
             if (held != seq[i].held) { ++wrong; (held ? fp : fn)++;
@@ -301,11 +327,15 @@ static void TestGpu()
         }
         got.push_back(held);
         prev = t;
+        prevPic = pic;
     }
     std::printf("     held frames: worst max %.2f codes (>4: %u, mean %.3f); distinct frames: smallest max %.2f codes (>4: %u)\n",
                 worstHeld.maxQ / 16.0, worstHeld.over[1], worstHeld.meanCodes(), leastMoving.maxQ / 16.0, leastMoving.over[1]);
     Check(wrong == 0, "WARP: every repeat with grain and block flicker is held, every move, blink and new drawing distinct (" + std::to_string(fp) + " false held, " + std::to_string(fn) + " missed)");
     Check(meanErr < 0.05, "WARP: the pass's picture mean (the live flash test's input) matches the CPU mean of its cells (worst error " + std::to_string(meanErr) + " codes)");
+    Check(blocksDiff == 0 && movedDiff <= 1 && movedSeen > 0, "WARP (P40): the pass's moved-block counters match the CPU fit (full groups exact, moved within " + std::to_string(movedDiff) +
+          " per frame; " + std::to_string(movedSeen) + " moved in all)");
+    Check(fadeMoved <= 0.02, "WARP (P40): a fade and a +39-code lighting step of a still drawing move no block (brightness removed per group: worst " + std::to_string(fadeMoved) + ")");
 
     // output spacing through the Retimer, as the graph would place the outputs
     std::vector<double> posSeq; for (auto& f : seq) posSeq.push_back(f.pos);
@@ -2251,6 +2281,72 @@ static void TestHoldShed()
     Check(!HoldShed(false, 0.0, res, iv, 2) && !HoldShed(false, 30.0, res, 0.0, 2), "hold budget: no measurement, no shed");
 }
 
+// P40: the still gate of the live flash / impact hold (HoldPlan.h StillBefore): a mark holds only when the shot before it
+// was near-still (median whole-picture change and median moved-block share of its clean pairs, enough of them since the
+// last cut, the newest not too old); a flash's own steps are left out; Animation Off's flash-only value never arms.
+static void TestStillGate()
+{
+    // frames 0..N-1 newest last; a flash at frame F (mean 200 against 100, its steps big); verdict for s = F
+    auto shot = [](int N, float diff, double moved) {
+        std::vector<FrameStat> v(N);
+        for (int i = 0; i < N; ++i) { v[i].valid = i > 0; v[i].mean = 100.f; v[i].diff = diff; v[i].share = 0.1; v[i].moved = moved; }
+        return v;
+    };
+    auto verdict = [](const std::vector<FrameStat>& v, const std::vector<bool>& mk, int s) {
+        std::vector<FrameStat> back; bool m[kStillLookback + 1] = {};
+        for (int q = s - 1; q >= 0 && int(back.size()) <= kStillLookback; --q) { m[back.size()] = mk[size_t(q)]; back.push_back(v[size_t(q)]); }
+        return StillBefore(back.data(), m, int(back.size()));
+    };
+    const int N = 60, F = 40;
+    auto flashAt = [&](std::vector<FrameStat>& v, std::vector<bool>& mk, int f) {   // a one-frame flash: its two steps are big
+        v[size_t(f)].mean = 200.f; v[size_t(f)].diff = 100.f; v[size_t(f)].share = 1.0; v[size_t(f)].moved = 0.9;
+        if (f + 1 < N) { v[size_t(f) + 1].diff = 100.f; v[size_t(f) + 1].share = 1.0; v[size_t(f) + 1].moved = 0.9; }
+        mk[size_t(f)] = true;
+    };
+    {
+        auto v = shot(N, 1.5f, 0.02); std::vector<bool> mk(N, false); flashAt(v, mk, F);
+        const StillVerdict a = verdict(v, mk, F);
+        Check(a.still && a.pairs == kStillHistory && a.age == 1 && std::fabs(a.codes - 1.5f) < 1e-4f, "still gate: a flash on a still shot (change 1.5 codes, 2 % moved blocks) is held");
+        auto w = shot(N, 7.0f, 0.02); flashAt(w, mk, F);
+        Check(!verdict(w, mk, F).still, "still gate: during motion (change 7 codes) the flash is interpolated, not held");
+        auto x = shot(N, 2.0f, 0.30); flashAt(x, mk, F);
+        Check(!verdict(x, mk, F).still, "still gate: structure moving at an even brightness (30 % moved blocks, change 2 codes) is not still");
+    }
+    {
+        auto v = shot(N, 1.5f, 0.02); std::vector<bool> mk(N, false); flashAt(v, mk, F);
+        v[F - 5].share = 0.8; v[F - 5].diff = 40.f;   // a cut 5 frames before (the mean stays: not a flash step)
+        const StillVerdict a = verdict(v, mk, F);
+        Check(!a.still && a.pairs == 4, "still gate: a flash 5 frames after a cut has too little of its shot to judge (4 clean pairs): not held");
+        auto w = shot(N, 1.5f, 0.02); flashAt(w, mk, F); w[F - 12].valid = false;
+        Check(verdict(w, mk, F).pairs == 11 && verdict(w, mk, F).still, "still gate: a discontinuity ends the shot (11 clean pairs after it: enough)");
+    }
+    {
+        // the flash steps before s are left out: an earlier flash at F-3 with huge steps does not make the shot "moving"
+        auto v = shot(N, 1.5f, 0.02); std::vector<bool> mk(N, false); flashAt(v, mk, F); flashAt(v, mk, F - 3);
+        const StillVerdict a = verdict(v, mk, F);
+        Check(a.still && a.codes < 2.f, "still gate: an earlier flash's own steps are left out of the shot's motion");
+        // a strobe: every frame marked for a long stretch; the newest clean pair grows old
+        auto w = shot(N, 1.5f, 0.02); std::vector<bool> m2(N, false);
+        for (int f = F - 11; f <= F; ++f) { w[size_t(f)].diff = 10.f; w[size_t(f)].moved = 0.3; m2[size_t(f)] = true; }
+        Check(verdict(w, m2, F).still && verdict(w, m2, F).age == 12, "still gate: an 11-frame strobe on a still shot keeps its hold (Halo Nightfall 731 s)");
+        auto z = shot(N + 40, 1.5f, 0.02); std::vector<bool> m3(N + 40, false);
+        for (int f = 10; f <= F + 30; ++f) m3[size_t(f)] = true;
+        Check(!verdict(z, m3, F + 30).still, "still gate: a strobe running on for 60 frames is no longer held (its motion cannot be measured)");
+    }
+    {
+        // unknown moved share counts as moved
+        auto v = shot(N, 1.5f, std::nan("")); std::vector<bool> mk(N, false); flashAt(v, mk, F);
+        Check(!verdict(v, mk, F).still, "still gate: no moved-block numbers (an old pass): not still");
+    }
+    Check(!RouteArmed(true, kHeldFlashOnly, true, false) && !RouteArmed(true, kHeldFlashOnly, false, false),
+          "Animation Off's flash test (heldFrames 3) never arms the route, whatever its gate says");
+    {
+        DiffStats d; d.cells = 100; d.blocks = 20; d.blocksMoved = 5; d.valid = true;
+        DiffStats e; e.cells = 100; e.valid = true;
+        Check(std::fabs(d.movedShare() - 0.25) < 1e-9 && std::isnan(e.movedShare()), "moved-block share: blocksMoved / blocks, NaN with no full block");
+    }
+}
+
 int main()
 {
     TestStageCost();
@@ -2266,6 +2362,7 @@ int main()
     TestQuickGraph();
     TestPlanReady();
     TestLiveTransients();
+    TestStillGate();
     TestGpu();
     TestLayered();
     TestRegionRules();

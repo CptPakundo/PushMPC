@@ -171,7 +171,18 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     // plugin). The VLC bridge (vlcplugin/pushcore_bridge) sets its own held frames after this.
     p.heldFrames = p.multiplier > 1 && s.animation != pm::kOff ? (s.animation == pm::kAuto ? 1 : 2) : 0;
     if (p.heldFrames) { p.animationMode = c.animMode; p.holdFlags = c.holdFlags; }
+    // P40 (the user's decision 2026-12-03): Animation Off keeps the live flash / impact hold, still shots only (pushcore's
+    // HoldPlan.h StillBefore): heldFrames 3 runs that test alone. A core without it gets 0 from the caller (FitCore)
+    constexpr uint32_t kLiveHold = PUSHCORE_HOLD_TRANSIENTS | PUSHCORE_HOLD_LIVE_TRANSIENTS;
+    if (!p.heldFrames && p.multiplier > 1 && s.animation == pm::kOff && (c.holdFlags & kLiveHold) == kLiveHold) {
+        p.heldFrames = PUSHCORE_HELD_FLASH_ONLY; p.animationMode = PUSHCORE_ANIM_FULL; p.holdFlags = kLiveHold;
+    }
     return p;
+}
+// what the loaded core cannot take, taken out (features: its pushcore_features())
+inline void FitCore(PushCoreSettings& p, uint32_t features)
+{
+    if (p.heldFrames == PUSHCORE_HELD_FLASH_ONLY && !(features & PUSHCORE_FEATURE_FLASH_ONLY)) { p.heldFrames = 0; p.animationMode = 0; p.holdFlags = 0; }
 }
 
 // the learned costs the filter stores (HKCU\Software\PushMPC\Learned, model pm::learned::kModel: the saved values of
