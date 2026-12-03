@@ -4427,7 +4427,7 @@ index 74de441..a7d6e5f 100644
      return true;
  }
 diff --git a/src/pipeline/VfgBackend.cpp b/src/pipeline/VfgBackend.cpp
-index 9459157..bdf308b 100644
+index 9459157..62006b9 100644
 --- a/src/pipeline/VfgBackend.cpp
 +++ b/src/pipeline/VfgBackend.cpp
 @@ -1,5 +1,6 @@
@@ -4437,7 +4437,15 @@ index 9459157..bdf308b 100644
  #include "veyra/pipeline/FrameBatch.h"
  #include "veyra/pipeline/GpuPassUtils.h"
  #include "veyra/core/SceneCadenceAnalyzer.h"
-@@ -28,8 +29,10 @@ namespace veyra::pipeline {
+@@ -17,6 +18,7 @@
+ #include <deque>
+ #include <filesystem>
+ #include <format>
++#include <functional>
+ #include <mutex>
+ #include <thread>
+ #include <vector>
+@@ -28,8 +30,10 @@ namespace veyra::pipeline {
  namespace {
  namespace fs=std::filesystem;
  constexpr unsigned kOutputs=2*(FrameBatch::Capacity-1);
@@ -4450,7 +4458,7 @@ index 9459157..bdf308b 100644
  void transition(D3D12_RESOURCE_BARRIER& barrier,ID3D12Resource* resource,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to){
      barrier={};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;barrier.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
  }
-@@ -83,6 +86,7 @@ struct VfgBackend::Impl {
+@@ -83,6 +87,7 @@ struct VfgBackend::Impl {
      int (__cdecl* create)(const char*,void**)=nullptr;
      void (__cdecl* destroy)(void*)=nullptr;
      int (__cdecl* setU32)(void*,const char*,unsigned)=nullptr;
@@ -4458,7 +4466,16 @@ index 9459157..bdf308b 100644
      int (__cdecl* setImage)(void*,const char*,void*)=nullptr;
      int (__cdecl* setStream)(void*,const char*,CUstream)=nullptr;
      int (__cdecl* loadEffect)(void*)=nullptr;
-@@ -110,6 +114,8 @@ struct VfgBackend::Impl {
+@@ -102,6 +107,8 @@ struct VfgBackend::Impl {
+     CU_FN(cuImportExternalSemaphore);CU_FN(cuDestroyExternalSemaphore);CU_FN(cuWaitExternalSemaphoresAsync);CU_FN(cuSignalExternalSemaphoresAsync);
+     CU_FN(cuGetErrorName);CU_FN(cuGetErrorString);
+     CU_FN(cuEventCreate);CU_FN(cuEventRecord);CU_FN(cuEventQuery);CU_FN(cuEventElapsedTime);CU_FN(cuEventDestroy);
++    // PushMPC (local addition): the latched-model check (rows of the inputs and of two subframes, async, no CPU wait)
++    CU_FN(cuMemcpyDtoHAsync);CU_FN(cuMemAllocHost);CU_FN(cuMemFreeHost);
+ #undef CU_FN
+     struct Buffer {
+         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+@@ -110,6 +117,8 @@ struct VfgBackend::Impl {
          void* image=nullptr;
      };
      std::array<Buffer,2> inputs;
@@ -4467,7 +4484,30 @@ index 9459157..bdf308b 100644
      std::array<Buffer,kOutputs> outputs;
      gfx::D3D12DeviceContext* context=nullptr;
      Microsoft::WRL::ComPtr<ID3D12Fence> producer,completion;
-@@ -139,11 +145,15 @@ struct VfgBackend::Impl {
+@@ -133,17 +142,38 @@ struct VfgBackend::Impl {
+     // pairSerial advances when a new A/B pair starts; each effect rebinds its
+     // inputs once per pair (boundPair), whichever subframe reaches it first.
+     uint64_t inputRevision=0,pairSerial=0,lastRevision=0;
++    // PushMPC (local addition): latched-model check. A freshly created VFG instance can return one fixed A/B mix for every
++    // subframe of every pair (measured on Mode High, cold opens and warm reloads, 2026-12-03). Checked pairs copy kLatchRows rows
++    // of SrcImage0/1 and of the sub-1 / sub-(K-1) outputs to pinned host memory on the VFG stream; the next job reads them
++    // once their event has completed (no CPU wait on the frame path).
++    static constexpr unsigned kLatchRows=16;
++    CUevent latchEvent=nullptr;uint8_t* latchHost=nullptr;size_t latchPitch=0;
++    bool latchPending=false,latchRecover=false;unsigned latchChecks=0,latchHits=0,latchRecreates=0,latchAction=1;
++    uint64_t latchPair=0;bool latchPrimaryPair=false;
++    std::function<bool(Effect&,const char*)> createEffect;   // initialize's lambda, kept for a recreate
++    // latched = the inputs differ, the two checked subframes are (almost) byte-equal and differ from both inputs (a hold
++    // repeats an input and never counts)
++    bool latchedRows()const{
++        const size_t n=size_t(kLatchRows)*latchPitch;const uint8_t* h=latchHost;
++        const auto differ=[&](unsigned a,unsigned b){size_t d=0;const uint8_t* x=h+a*n;const uint8_t* y=h+b*n;for(size_t i=0;i<n;++i)d+=x[i]!=y[i];return d;};
++        const size_t in=differ(0,1),out=differ(2,3),a=differ(2,0),b=differ(2,1);
++        return in>n/100&&out<=n/1000&&a>n/100&&b>n/100;
++    }
+     unsigned lastParity=2;
+     bool lastReset=false;
+     // GPU shot-change test (shaders/VfgShotChange.hlsl) instead of the SDK's
      // AutomaticShotChangeDetection; VEYRA_TEST_VFG_AUTO_SHOT_CHANGE=1 restores
      // the SDK detection (and skips this test) for same-EXE A/B runs.
      bool gpuShotChange=false;
@@ -4488,7 +4528,7 @@ index 9459157..bdf308b 100644
      std::array<std::atomic<SubmissionState>,kOutputs> states{};
      std::atomic<bool> failed=false;
      uint64_t queuedFence=0; // jobsMutex: greatest completion dependency queued for D3D12
-@@ -264,54 +274,32 @@ struct VfgBackend::Impl {
+@@ -264,54 +294,32 @@ struct VfgBackend::Impl {
      // Root signature: 12 constants (b0), the previous/current input buffers as
      // raw root SRVs (t0/t1) and the result buffer as a raw root UAV (u0). The
      // shared inputs are plain byte buffers, so no descriptor heap is involved.
@@ -4562,16 +4602,38 @@ index 9459157..bdf308b 100644
      }
      void releaseBuffer(Buffer& buffer){
          if(buffer.image){imageDestroy(buffer.image);buffer.image=nullptr;}
-@@ -320,7 +308,7 @@ struct VfgBackend::Impl {
+@@ -320,8 +328,29 @@ struct VfgBackend::Impl {
          buffer.resource.Reset();
      }
      bool cudaJob(const Job& job){
 -        const auto [parity,sub,multiplier,reset,revision,value,fast]=job;
 +        const auto [parity,sub,multiplier,reset,revision,value,fast,t]=job;
          Current current(*this);if(!current.active)return false;
++        // PushMPC (local addition): a finished latched-model check (its copies ran after an earlier pair's last Run)
++        if(latchPending&&cuEventQueryFn(latchEvent)==CUDA_SUCCESS){
++            latchPending=false;++latchChecks;
++            // VEYRA_TEST_VFG_LATCH=force (test only): checks from pair 64 on count as latched until the first recreate
++            const bool latched=latchedRows()||(latchAction==4&&latchRecreates==0&&latchPair>=64);
++            latchHits=latched?latchHits+1:0;
++            if(latched)log::info("vfg",std::format("latched-model check: pair {} of Mode {} returned one picture for its subframes ({} in a row)",latchPair,effects[0].mode,latchHits));
++            if(latchHits>=2&&latchAction>=2&&!latchRecover){
++                // a recreate runs NvVFX_Load, which may wait on the whole CUDA context: only in VFG's private context, whose
++                // only stream is this one (on the shared primary context another effect's stream may wait on D3D12 work
++                // queued behind this job's completion)
++                latchRecover=privateContext;
++                const bool drop=latchAction==3||latchRecreates>=2;
++                log::warn("vfg",latchRecover?std::format("Mode {} returned one picture for every subframe on {} checked pairs (latched model); the effect is "
++                    "recreated in Mode {} after this pair",effects[0].mode,latchHits,drop&&effects[0].mode>1?effects[0].mode-1:effects[0].mode)
++                    :std::format("Mode {} returned one picture for every subframe on {} checked pairs (latched model); no recreate on the shared "
++                    "CUDA context",effects[0].mode,latchHits));
++                if(!latchRecover)latchAction=0;   // said once; the check stops for this instance
++            }
++        }
++        if(sub==1)latchPrimaryPair=!(mixed||(fast&&effects[1].handle));
          CUDA_EXTERNAL_SEMAPHORE_WAIT_PARAMS wait{};wait.params.fence.value=value;
          bool ok=!failed.load()&&cu(cpuCall(2,[&]{return cuWaitExternalSemaphoresAsyncFn(&inputSemaphore,&wait,1,stream);}),"cuWaitExternalSemaphoresAsync");
-@@ -347,12 +335,14 @@ struct VfgBackend::Impl {
+         bool profiling=false;const unsigned profileSlot=unsigned(profileHead%kProfileJobs);
+@@ -347,12 +376,14 @@ struct VfgBackend::Impl {
                  cv(cpuCall(6,[&]{return setU32(e.handle,"ShotChange",reset?1u:0u);}),"SetU32 ShotChange");
              if(ok)e.boundPair=pairSerial;
          }
@@ -4590,7 +4652,49 @@ index 9459157..bdf308b 100644
          if(ok&&testRunDelayMs>0){
              const auto until=std::chrono::steady_clock::now()+std::chrono::duration<double,std::milli>(testRunDelayMs*(second?.3:1));
              while(std::chrono::steady_clock::now()<until)std::this_thread::yield();
-@@ -433,13 +423,13 @@ struct VfgBackend::Impl {
+@@ -361,6 +392,19 @@ struct VfgBackend::Impl {
+             if(rejectRun&&++runCount==rejectRun){log::warn("vfg","injected VFG Run rejection (test hook)");ok=false;}
+             else ok=cv(cpuCall(9,[&]{return run(e.handle,1);}),"NvVFX_Run async");
+         }
++        // PushMPC (local addition): queue a latched-model check after the LAST subframe of a checked pair; the copies are on the
++        // VFG stream before the completion signal, so the inputs and outputs cannot change under them
++        if(ok&&latchAction&&latchHost&&latchEvent&&!latchPending&&multiplier>=3&&sub==multiplier-1&&!reset&&!second&&latchPrimaryPair&&
++           !(t>0.f)&&(latchChecks<16||(pairSerial%64)==0)){
++            const std::array<CUdeviceptr,4> src={inputs[1-parity].pointer,inputs[parity].pointer,outputs[parity].pointer,outputs[parity+2*(sub-1)].pointer};
++            bool queued=true;
++            for(unsigned k=0;k<4&&queued;++k)
++                for(unsigned r=0;r<kLatchRows&&queued;++r){
++                    const size_t y=size_t(height)*(2*r+1)/(2*kLatchRows);
++                    queued=cu(cuMemcpyDtoHAsyncFn(latchHost+(size_t(k)*kLatchRows+r)*latchPitch,src[k]+y*latchPitch,latchPitch,stream),"latch check copy");
++                }
++            latchPending=queued&&cu(cuEventRecordFn(latchEvent,stream),"latch check event");latchPair=pairSerial;
++        }
+         if(profiling){
+             if(ok&&cu(cuEventRecordFn(events[2*profileSlot+1],stream),"profile cuEventRecord")){
+                 profiledSub[profileSlot]=sub;profiledSecond[profileSlot]=second;profiledAfterGap[profileSlot]=profileGap;profileGap=false;++profileHead;
+@@ -378,6 +422,21 @@ struct VfgBackend::Impl {
+             hr(completion->Signal(value),"release rejected VFG completion");
+             ok=false;
+         }
++        // PushMPC (local addition): the latched-model recreate, after the completion signal of a pair's last subframe (the
++        // graph's D3D12 work for this pair is released first; the next pair binds everything again)
++        if(ok&&latchRecover&&createEffect&&(reset||sub+1>=multiplier)){
++            latchRecover=false;latchHits=0;latchChecks=0;latchPending=false;
++            const bool drop=latchAction==3||latchRecreates>=2;++latchRecreates;
++            auto& e0=effects[0];
++            const auto start=std::chrono::steady_clock::now();
++            cu(cuStreamSynchronizeFn(stream),"latched model drain");   // once per recreate, never on a normal frame
++            if(e0.handle){destroy(e0.handle);e0.handle=nullptr;}
++            if(drop&&e0.mode>1)--e0.mode;
++            e0.boundPair=0;e0.boundMultiplier=0;
++            if(!createEffect(e0,"NvVFX_Load (latched model recreated)")){if(e0.handle){destroy(e0.handle);e0.handle=nullptr;}failed.store(true);return false;}
++            log::info("vfg",std::format("effect recreated in Mode {} ({} of this instance) in {:.0f} ms",e0.mode,latchRecreates,
++                std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()));
++        }
+         return ok;
+     }
+     void checkCudaCompletion(){
+@@ -433,13 +492,13 @@ struct VfgBackend::Impl {
              {std::lock_guard lock(jobsMutex);--outstanding;}
          }
      }
@@ -4606,7 +4710,7 @@ index 9459157..bdf308b 100644
              if(!ok){
                  failed.store(true);Current current(*this);
                  if(current.active&&stream)cu(cuStreamSynchronizeFn(stream),"rejected synchronous job drain");
-@@ -466,7 +456,7 @@ struct VfgBackend::Impl {
+@@ -466,7 +525,7 @@ struct VfgBackend::Impl {
          if(!hr(cpuCall(1,[&]{return context->directQueue()->Signal(producer.Get(),value);}),"signal VFG producer"))return false;
          // Allocate the queue entry before adding a GPU dependency. Even a host
          // allocation exception cannot leave a wait with no job to signal it.
@@ -4615,7 +4719,7 @@ index 9459157..bdf308b 100644
          if(!hr(cpuCall(11,[&]{return context->directQueue()->Wait(completion.Get(),value);}),"queue wait VFG completion")){
              jobs.pop_back();return false;
          }
-@@ -494,6 +484,8 @@ bool VfgBackend::initialize(gfx::D3D12DeviceContext& context,const std::wstring&
+@@ -494,6 +553,8 @@ bool VfgBackend::initialize(gfx::D3D12DeviceContext& context,const std::wstring&
      p.mixed=engine::vfgMixedQuality(quality);
      p.effects[0].mode=engine::vfgPrimaryMode(quality);p.effects[1].mode=engine::vfgSecondaryMode(quality);
      p.gpuShotChange=GetEnvironmentVariableW(L"VEYRA_TEST_VFG_AUTO_SHOT_CHANGE",nullptr,0)==0;
@@ -4624,7 +4728,49 @@ index 9459157..bdf308b 100644
      p.profileCpu=GetEnvironmentVariableW(L"VEYRA_TEST_VFG_CPU_PROFILE",nullptr,0)>0;
      {wchar_t delay[16]{};if(GetEnvironmentVariableW(L"VEYRA_TEST_VFG_DELAY_MS",delay,16))p.testRunDelayMs=std::clamp(_wtof(delay),0.0,40.0);}
      wchar_t reject[16]{};
-@@ -569,7 +561,7 @@ bool VfgBackend::initialize(gfx::D3D12DeviceContext& context,const std::wstring&
+@@ -513,9 +574,13 @@ bool VfgBackend::initialize(gfx::D3D12DeviceContext& context,const std::wstring&
+     BIND_CU(cuWaitExternalSemaphoresAsync,"cuWaitExternalSemaphoresAsync");BIND_CU(cuSignalExternalSemaphoresAsync,"cuSignalExternalSemaphoresAsync");
+     BIND_CU(cuGetErrorName,"cuGetErrorName");BIND_CU(cuGetErrorString,"cuGetErrorString");
+     p.profileGpu=GetEnvironmentVariableW(L"VEYRA_TEST_VFG_GPU_PROFILE",nullptr,0)>0;
+-    if(p.profileGpu){
+-        BIND_CU(cuEventCreate,"cuEventCreate");BIND_CU(cuEventRecord,"cuEventRecord");BIND_CU(cuEventQuery,"cuEventQuery");
+-        BIND_CU(cuEventElapsedTime,"cuEventElapsedTime");BIND_CU(cuEventDestroy,"cuEventDestroy_v2");
++    // events always (the latched-model check uses one); the profile still only runs with VEYRA_TEST_VFG_GPU_PROFILE
++    BIND_CU(cuEventCreate,"cuEventCreate");BIND_CU(cuEventRecord,"cuEventRecord");BIND_CU(cuEventQuery,"cuEventQuery");
++    BIND_CU(cuEventElapsedTime,"cuEventElapsedTime");BIND_CU(cuEventDestroy,"cuEventDestroy_v2");
++    BIND_CU(cuMemcpyDtoHAsync,"cuMemcpyDtoHAsync_v2");BIND_CU(cuMemAllocHost,"cuMemAllocHost_v2");BIND_CU(cuMemFreeHost,"cuMemFreeHost");
++    {   // PushMPC (local addition): VEYRA_TEST_VFG_LATCH = off | log | same | drop (test knob; default same; force = test only)
++        wchar_t v[16]{};const auto len=GetEnvironmentVariableW(L"VEYRA_TEST_VFG_LATCH",v,16);const std::wstring_view s(v,len<16?len:0);
++        p.latchAction=s==L"off"?0u:s==L"log"?1u:s==L"drop"?3u:s==L"force"?4u:2u;
+     }
+ #undef BIND_CU
+     if(!p.cu(p.cuInitFn(0),"cuInit"))return false;
+@@ -535,7 +600,13 @@ bool VfgBackend::initialize(gfx::D3D12DeviceContext& context,const std::wstring&
+     const bool adaMedium=major==8&&minor==9&&
+         (p.effects[0].mode==1||(p.mixed&&p.effects[1].mode==1)||(fastFallback&&quality==2));
+     const bool forcedPrivate=GetEnvironmentVariableW(L"VEYRA_TEST_VFG_PRIVATE_CONTEXT",nullptr,0)>0;
+-    if(adaMedium||forcedPrivate){
++    // PushMPC (local addition): Mode High (quality 2) on the device's primary CUDA context, shared with RTX VSR and the
++    // other VFG effects, often returned one fixed A/B mix for every subframe from its first pair until the graph closed
++    // (2026-12-03, RTX 5090, SDK 1.3: anime, live action and games, x2/x5 cold opens and x8 after warm reloads). The same
++    // instance in a private context was clean. VEYRA_TEST_VFG_SHARED_CONTEXT=1 keeps the primary context (A/B check).
++    const bool highPrivate=(p.effects[0].mode>=2||(p.mixed&&p.effects[1].mode>=2))&&
++        GetEnvironmentVariableW(L"VEYRA_TEST_VFG_SHARED_CONTEXT",nullptr,0)==0;
++    if(adaMedium||forcedPrivate||highPrivate){
+         // Keep the affected provider tier off the primary context that other
+         // GPU features may be using. Destroying this context does not reset
+         // their allocations or streams when an illegal address poisons it.
+@@ -549,7 +620,8 @@ bool VfgBackend::initialize(gfx::D3D12DeviceContext& context,const std::wstring&
+         if(!p.cu(p.cuDevicePrimaryCtxRetainFn(&p.cudaContext,p.device),"cuDevicePrimaryCtxRetain"))return false;
+         p.retained=true;
+     }
+-    log::info("vfg",p.privateContext?"VFG uses a private CUDA context":"VFG uses the selected device's primary CUDA context");
++    log::info("vfg",p.privateContext?(highPrivate&&!adaMedium&&!forcedPrivate?"VFG uses a private CUDA context (Mode High)":"VFG uses a private CUDA context")
++                                    :"VFG uses the selected device's primary CUDA context");
+     Impl::Current current(p);if(!current.active)return false;
+     if(!p.cu(p.cuStreamCreateFn(&p.stream,CU_STREAM_NON_BLOCKING),"cuStreamCreate"))return false;
+     if(p.profileGpu)for(auto& event:p.events)if(!p.cu(p.cuEventCreateFn(&event,CU_EVENT_DEFAULT),"cuEventCreate profile"))return false;
+@@ -569,7 +641,7 @@ bool VfgBackend::initialize(gfx::D3D12DeviceContext& context,const std::wstring&
      }
      log::info("vfg",std::format("compatibility={} compute={}.{}",ampere?"SM86-experimental":"native-no-patches",major,minor));
  #define BIND_VFX(member,name) if(!bind(core,name,p.member))return false
@@ -4633,7 +4779,16 @@ index 9459157..bdf308b 100644
      BIND_VFX(setStream,"NvVFX_SetCudaStream");BIND_VFX(loadEffect,"NvVFX_Load");BIND_VFX(run,"NvVFX_Run");BIND_VFX(getVersion,"NvVFX_GetVersion");
  #undef BIND_VFX
  #define BIND_IMAGE(member,name) if(!bind(image,name,p.member))return false
-@@ -609,10 +601,11 @@ bool VfgBackend::initialize(gfx::D3D12DeviceContext& context,const std::wstring&
+@@ -602,17 +674,29 @@ bool VfgBackend::initialize(gfx::D3D12DeviceContext& context,const std::wstring&
+     // NvVFX_Run wait on the GPU (measured 2026-10-11: host 3.5 ms -> 0.13 ms per
+     // 4K Run) and repeated per subframe (+0.2 ms GPU each).
+     const unsigned automaticShotChange=p.gpuShotChange?0u:1u;
+-    const auto createEffect=[&](Impl::Effect& e,const char* loadName){
++    // PushMPC (local addition): kept in Impl so the latched-model check can recreate the effect (captures by value)
++    p.createEffect=[&p,width,height,multiplier,automaticShotChange](Impl::Effect& e,const char* loadName){
+         if(!p.cv(p.create("VideoFrameGeneration",&e.handle),"NvVFX_CreateEffect")||
+            !p.cv(p.setStream(e.handle,"CudaStream",p.stream),"SetCudaStream")||
+            !p.cv(p.setU32(e.handle,"InputWidth",width),"InputWidth")||!p.cv(p.setU32(e.handle,"InputHeight",height),"InputHeight")||
             !p.cv(p.setU32(e.handle,"Mode",e.mode),"Mode")||!p.cv(p.setU32(e.handle,"AutomaticShotChangeDetectionEnabled",automaticShotChange),"AutomaticShotChangeDetectionEnabled")||
             !p.cv(p.setImage(e.handle,"SrcImage0",p.inputs[0].image),"initial previous")||!p.cv(p.setImage(e.handle,"SrcImage1",p.inputs[1].image),"initial current")||
             !p.cv(p.loadEffect(e.handle),loadName)||!p.cv(p.setImage(e.handle,"DstImage0",p.outputs[0].image),"initial output")||
@@ -4642,12 +4797,32 @@ index 9459157..bdf308b 100644
 +           !p.cv(p.setU32(e.handle,"FrameMultiplier",p.timestepMode(multiplier)?0u:multiplier),"initial multiplier"))return false;
 +        e.boundMultiplier=p.timestepMode(multiplier)?0u:multiplier;return true;
      };
-     for(unsigned i=0;i<(p.mixed?2u:1u);++i)if(!createEffect(p.effects[i],i?"NvVFX_Load second model":"NvVFX_Load"))return false;
+-    for(unsigned i=0;i<(p.mixed?2u:1u);++i)if(!createEffect(p.effects[i],i?"NvVFX_Load second model":"NvVFX_Load"))return false;
++    for(unsigned i=0;i<(p.mixed?2u:1u);++i)if(!p.createEffect(p.effects[i],i?"NvVFX_Load second model":"NvVFX_Load"))return false;
++    // PushMPC (local addition): the latched-model check's pinned rows and event (a failure only switches the check off)
++    if(p.latchAction){
++        p.latchPitch=p.footprint.Footprint.RowPitch;void* host=nullptr;
++        if(p.cu(p.cuMemAllocHostFn(&host,size_t(4)*Impl::kLatchRows*p.latchPitch),"latch check host rows")){
++            p.latchHost=static_cast<uint8_t*>(host);
++            if(!p.cu(p.cuEventCreateFn(&p.latchEvent,CU_EVENT_DISABLE_TIMING),"latch check event")){p.cuMemFreeHostFn(host);p.latchHost=nullptr;p.latchEvent=nullptr;}
++        }
++        log::info("vfg",p.latchHost?std::format("latched-model check on ({})",p.latchAction==1?"log only":p.latchAction==3?"recreate one mode lower":"recreate in the same mode"):
++                                    std::string("latched-model check off (no pinned rows / event)"));
++    }
 +    if(p.timestepMode(multiplier))log::info("vfg",std::format("multiplier={} runs in the SDK timestep mode (FrameMultiplier 0, Timestep sub/{})",multiplier,multiplier));   // PushMPC (local addition)
      // Live 2X: the next faster model, for the pairs the engine picks (LivePresentationTiming.h).
      // Without it the chosen model runs every pair, so a failure here costs nothing else.
      // It takes about 1.9 GB at 4K, as much again as the chosen model, which D3D's usage
-@@ -647,7 +640,7 @@ bool VfgBackend::created()const{
+@@ -623,7 +707,7 @@ bool VfgBackend::initialize(gfx::D3D12DeviceContext& context,const std::wstring&
+     if(fastFallback&&!p.mixed&&quality>0&&fastFits){
+         auto& e=p.effects[1];e.mode=quality-1;
+         const auto start=std::chrono::steady_clock::now();
+-        if(createEffect(e,"NvVFX_Load fast model"))log::info("vfg",std::format("fast model mode={} loadMs={:.0f}",e.mode,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()));
++        if(p.createEffect(e,"NvVFX_Load fast model"))log::info("vfg",std::format("fast model mode={} loadMs={:.0f}",e.mode,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()));
+         else{
+             if(e.handle){p.destroy(e.handle);e.handle=nullptr;}
+             log::warn("vfg","fast model unavailable; the chosen model runs every pair");
+@@ -647,7 +731,7 @@ bool VfgBackend::created()const{
      return false;
  #endif
  }
@@ -4656,7 +4831,7 @@ index 9459157..bdf308b 100644
  #ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
      auto& p=*impl_;if(!p.ready||p.failed.load()||!list||!texture||parity>1)return false;
      const auto desc=texture->GetDesc();if(desc.Width!=p.width||desc.Height!=p.height||desc.Format!=p.format)return false;
-@@ -657,11 +650,35 @@ bool VfgBackend::capture(ID3D12GraphicsCommandList* list,ID3D12Resource* texture
+@@ -657,11 +741,35 @@ bool VfgBackend::capture(ID3D12GraphicsCommandList* list,ID3D12Resource* texture
      D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=texture;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
      D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=buffer;dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.PlacedFootprint=p.footprint;
      list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
@@ -4694,7 +4869,7 @@ index 9459157..bdf308b 100644
  #endif
  }
  bool VfgBackend::fastReady()const{
-@@ -671,12 +688,29 @@ bool VfgBackend::fastReady()const{
+@@ -671,12 +779,29 @@ bool VfgBackend::fastReady()const{
      return false;
  #endif
  }
@@ -4710,25 +4885,25 @@ index 9459157..bdf308b 100644
 +// PushMPC (local addition): the pair (other parity -> parity) at an explicit timestep t in (0, 1) into output slot
 +// parity + 2 * (sub - 1) (SDK timestep mode); held-frame re-timing's span stream (pushcore) uses it
 +bool VfgBackend::generateAt(unsigned parity,float t,unsigned sub){
- #ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
--    auto& p=*impl_;if(!p.ready||p.failed.load()||parity>1||multiplier<2||multiplier>p.maxMultiplier||sub<1||sub>=multiplier)return false;
--    return p.handoff(parity,sub,multiplier,reset,fast);
++#ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
 +    auto& p=*impl_;if(!p.ready||p.failed.load()||parity>1||sub<1||sub>=p.maxMultiplier||!(t>0.f&&t<1.f))return false;
 +    return p.handoff(parity,sub,p.maxMultiplier,false,false,t);
- #else
--    (void)parity;(void)sub;(void)multiplier;(void)reset;(void)fast;return false;
++#else
 +    (void)parity;(void)t;(void)sub;return false;
 +#endif
 +}
 +unsigned VfgBackend::maxMultiplier()const{
-+#ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
+ #ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
+-    auto& p=*impl_;if(!p.ready||p.failed.load()||parity>1||multiplier<2||multiplier>p.maxMultiplier||sub<1||sub>=multiplier)return false;
+-    return p.handoff(parity,sub,multiplier,reset,fast);
 +    return impl_->maxMultiplier;
-+#else
+ #else
+-    (void)parity;(void)sub;(void)multiplier;(void)reset;(void)fast;return false;
 +    return 0;
  #endif
  }
  VfgBackend::SubmissionState VfgBackend::submissionState(unsigned slot)const{
-@@ -686,7 +720,7 @@ VfgBackend::SubmissionState VfgBackend::submissionState(unsigned slot)const{
+@@ -686,7 +811,7 @@ VfgBackend::SubmissionState VfgBackend::submissionState(unsigned slot)const{
      (void)slot;return SubmissionState::Failed;
  #endif
  }
@@ -4737,7 +4912,7 @@ index 9459157..bdf308b 100644
  #ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
      auto& p=*impl_;if(!p.ready||!list||!texture||slot>=2*(p.maxMultiplier-1))return false;
      const auto desc=texture->GetDesc();if(desc.Width!=p.width||desc.Height!=p.height||desc.Format!=p.format)return false;
-@@ -699,24 +733,37 @@ bool VfgBackend::copyOutput(ID3D12GraphicsCommandList* list,ID3D12Resource* text
+@@ -699,24 +824,37 @@ bool VfgBackend::copyOutput(ID3D12GraphicsCommandList* list,ID3D12Resource* text
          list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
          std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);list->ResourceBarrier(1,&barrier);return true;
      }
@@ -4786,7 +4961,7 @@ index 9459157..bdf308b 100644
      transition(barriers[0],buffer,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
      transition(barriers[1],current,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
      list->ResourceBarrier(2,barriers.data());return true;
-@@ -726,7 +773,14 @@ bool VfgBackend::copyOutput(ID3D12GraphicsCommandList* list,ID3D12Resource* text
+@@ -726,7 +864,14 @@ bool VfgBackend::copyOutput(ID3D12GraphicsCommandList* list,ID3D12Resource* text
  }
  ID3D12Resource* VfgBackend::shotChangeResultsForTest()const{
  #ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
@@ -4802,14 +4977,17 @@ index 9459157..bdf308b 100644
  #else
      return nullptr;
  #endif
-@@ -742,6 +796,7 @@ void VfgBackend::shutdown(){
+@@ -742,7 +887,10 @@ void VfgBackend::shutdown(){
              if(p.stream)p.cu(p.cuStreamSynchronizeFn(p.stream),"teardown cuStreamSynchronize");
              for(auto& e:p.effects)if(e.handle){p.destroy(e.handle);e.handle=nullptr;log::info("vfg","NvVFX_DestroyEffect completed (void API)");}
              for(auto& b:p.outputs)p.releaseBuffer(b);for(auto& b:p.inputs)p.releaseBuffer(b);
 +            for(auto& b:p.testInputs)b.Reset();p.testValid={};   // PushMPC (local addition)
              for(auto event:p.events)if(event)p.cu(p.cuEventDestroyFn(event),"cuEventDestroy profile");
++            if(p.latchEvent){p.cu(p.cuEventDestroyFn(p.latchEvent),"cuEventDestroy latch check");p.latchEvent=nullptr;}   // PushMPC (local addition)
++            if(p.latchHost){p.cu(p.cuMemFreeHostFn(p.latchHost),"cuMemFreeHost latch check");p.latchHost=nullptr;}
              if(p.outputSemaphore)p.cu(p.cuDestroyExternalSemaphoreFn(p.outputSemaphore),"destroy output semaphore");
              if(p.inputSemaphore)p.cu(p.cuDestroyExternalSemaphoreFn(p.inputSemaphore),"destroy input semaphore");
+             if(p.stream)p.cu(p.cuStreamDestroyFn(p.stream),"cuStreamDestroy");
 diff --git a/src/pushflow/PushFlowBackend.cpp b/src/pushflow/PushFlowBackend.cpp
 index f0e52b5..56dd033 100644
 --- a/src/pushflow/PushFlowBackend.cpp
