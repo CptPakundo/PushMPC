@@ -849,7 +849,8 @@ private:
             Log(ADDON_LOG_INFO, "frame rate measured from the timestamps: %.3f fps (the stream says %.3f)", m_probeFps, m_fps);
             m_fps = m_probeFps;
         }
-        else if (bits > 10) why = "more than 10 bits per sample";
+        // its own check: chained onto the frame-rate branch, a >10-bit stream with a measured rate skipped the refusal
+        if (why.empty() && bits > 10) why = "more than 10 bits per sample";
         if (!why.empty()) {
             Log(ADDON_LOG_INFO, "video stays with Kodi's decoder: %s", why.c_str());
             return;
