@@ -60,6 +60,16 @@ static void parsing() {
     pmml::Candidate c;
     CHECK(pmml::Candidate::parse("ort:core:openvino:0|quality|once", &c) && c.tier == "quality" && c.flowOnce && c.backend.ep == "openvino");
     CHECK(c.key() == "ort:core:openvino:0|quality|once");
+    {   // VFG-EMA: the variant that passed the gate travels with the result, outside the key
+        pmml::ProbeResult pr, back;
+        pmml::Candidate::parse("ort:core:webgpu:0|vfg540|pert", &pr.candidate);
+        pr.candidate.variant = "float-planes,pad-channels";
+        CHECK(pmml::fromJson(pmml::toJson(pr), &back) && back.candidate.variant == "float-planes,pad-channels" && back.candidate.key() == "ort:core:webgpu:0|vfg540|pert");
+        pr.candidate.variant.clear();
+        CHECK(pmml::fromJson(pmml::toJson(pr), &back) && back.candidate.variant.empty());
+        CHECK(pmml::vfgEmaVariantName(pmml::vfgEmaVariantParse("float-planes,pad-channels")) == "float-planes,pad-channels");
+        CHECK(pmml::vfgEmaVariantName(pmml::VfgEmaBuildOptions{}) == "default");
+    }
     const std::string j = "{\"a\": {\"b.c\": 1, \"d\": [\"x\", \"y\"]}, \"e\": \"f\\\"g\"}";
     CHECK(pmml::detail::jsonStrings(j, "a.d").size() == 2);
     CHECK(pmml::detail::jsonString(j, "e") == "f\"g");

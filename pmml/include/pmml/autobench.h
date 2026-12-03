@@ -17,6 +17,7 @@ struct Candidate {
     Backend backend;
     std::string tier = "balanced";   // fast | balanced | quality
     bool flowOnce = false;            // network once per pair, every timestep rebuilt from its grids
+    std::string variant;              // VFG-EMA (tiers vfg*): the graph variant that passed the probe's correctness gate (not in the key)
     std::string key() const;          // "ort:core:trt-rtx:0|quality|once"
     static bool parse(const std::string& key, Candidate* out);
 };

@@ -219,12 +219,26 @@ int cmdProbe(const Args& a) {
     o.height = std::atoi(size.substr(size.find('x') + 1).c_str());
     const int pairs = std::max(3, std::atoi(a.get("--pairs", "8").c_str()));
     o.syncTiming = true;
+    // VFG-EMA: the correctness gate first (vfgEmaCorrectnessGate); a backend that fails it is never timed or picked
+    if (err.empty() && o.tier.rfind("vfg", 0) == 0) {
+        auto w = pmml::vfgEmaLoadWeights(o.vfgWeights, &err);
+        if (w) {
+            std::string note;
+            const auto v = pmml::vfgEmaVariantMeasured(o.runtimeDir, o.backend, &note);
+            const auto g = pmml::vfgEmaCorrectnessGate(*w, o.runtimeDir, o.backend, v);
+            r.candidate.variant = pmml::vfgEmaVariantName(v);
+            r.describe = "variant " + r.candidate.variant + (note.empty() ? "" : " (" + note + ")") + "; " + g.summary;
+            std::printf("PMML_VFG_GATE %s %s: %s\n", o.backend.key().c_str(), g.pass ? "pass" : "FAIL", g.pass ? g.summary.c_str() : g.reason.c_str());
+            if (!g.pass) err = "correctness gate: " + g.reason;
+            else o.vfgVariant = r.candidate.variant;
+        } else err = "VFG-EMA weights: " + err;
+    }
     if (err.empty()) {
         auto t0 = std::chrono::steady_clock::now();
         auto ip = pmml::Interpolator::create(o, &err);
         r.initMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (ip) {
-            r.describe = ip->describe();
+            r.describe = r.describe.empty() ? ip->describe() : ip->describe() + "; " + r.describe;
             std::vector<uint16_t> y0, u0, v0, y1, u1, v1, oy(size_t(o.width) * o.height), ou(oy.size() / 4), ov(oy.size() / 4);
             synthetic(o.width, o.height, 0, &y0, &u0, &v0);
             synthetic(o.width, o.height, 24, &y1, &u1, &v1);

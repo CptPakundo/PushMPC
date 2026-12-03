@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -338,10 +339,14 @@ void vfgEmaPackRef(const float* rgbA, const float* rgbB, const VfgEmaGeometry& g
 
 bool vfgEmaPackCheck(const std::string& runtimeDir, const Backend& b, int width, int height, int targetShort, bool yuv, double* dbFrames, double* dbImgs,
                      std::string* err) {
+    return vfgEmaPackCheck(runtimeDir, b, vfgEmaVariantFor(b), width, height, targetShort, yuv, dbFrames, dbImgs, err);
+}
+
+bool vfgEmaPackCheck(const std::string& runtimeDir, const Backend& b, const VfgEmaBuildOptions& opt, int width, int height, int targetShort, bool yuv,
+                     double* dbFrames, double* dbImgs, std::string* err) {
     const Colour c = Colour::limited(10);
     const auto g = vfgEmaGeometry(width, height, targetShort);
     std::vector<uint8_t> bytes;
-    const VfgEmaBuildOptions opt = vfgEmaVariantFor(b);
     if (!vfgEmaBuildPack(width, height, targetShort, yuv, opt, &bytes, err)) return false;
     auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err, true);
     if (!s) return false;
@@ -436,10 +441,14 @@ void vfgEmaMergeRef(const float* rgbA, const float* rgbB, const float* flow, con
 }
 
 bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, int width, int height, int targetShort, bool yuv, double* db, std::string* err) {
+    return vfgEmaMergeCheck(runtimeDir, b, vfgEmaVariantFor(b), width, height, targetShort, yuv, db, err);
+}
+
+bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, const VfgEmaBuildOptions& opt, int width, int height, int targetShort, bool yuv,
+                      double* db, std::string* err) {
     const Colour c = Colour::limited(10);
     const auto g = vfgEmaGeometry(width, height, targetShort);
     std::vector<uint8_t> bytes;
-    const VfgEmaBuildOptions opt = vfgEmaVariantFor(b);
     if (!vfgEmaBuildMerge(width, height, targetShort, yuv, opt, &bytes, err)) return false;
     auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err, true);
     if (!s) return false;
@@ -646,6 +655,58 @@ VfgEmaBuildOptions vfgEmaVariantMeasured(const std::string& runtimeDir, const Ba
     return v;
 }
 
+VfgEmaGateResult vfgEmaCorrectnessGate(const VfgEmaWeights& w, const std::string& runtimeDir, const Backend& b, const VfgEmaBuildOptions& opt) {
+    VfgEmaGateResult r;
+    const int pw = 320, ph = 192;
+    std::vector<float> imgs(size_t(2) * 3 * ph * pw);
+    for (int f = 0; f < 2; ++f)
+        for (int c = 0; c < 3; ++c)
+            for (int y = 0; y < ph; ++y)
+                for (int x = 0; x < pw; ++x) {
+                    const int sx = x - f * 12, sy = y - f * 5;
+                    imgs[((size_t(f) * 3 + c) * ph + y) * pw + x] =
+                        0.25f + 0.2f * std::sin(sx / 9.0f + c) * std::cos(sy / 11.0f) + ((((sx >> 5) + (sy >> 5)) & 1) ? 0.3f : 0.f);
+                }
+    std::string err;
+    auto runOne = [&](const Backend& be, const VfgEmaBuildOptions& v, std::vector<float>* flow, std::vector<float>* mask) {
+        auto fr = VfgEmaFlowRunner::create(w, v, runtimeDir, be, pw, ph, &err);
+        return fr && fr->setPair(imgs.data(), &err) && fr->flow(0.5f, flow, mask, &err);
+    };
+    VfgEmaBuildOptions netOpt = opt;
+    netOpt.headProbe = false;
+    std::vector<float> flow, mask, rf, rm;
+    if (!runOne(b, netOpt, &flow, &mask)) { r.reason = "the network did not run on " + b.key() + ": " + err; return r; }
+    Backend cpu = b;
+    cpu.ep = "cpu";
+    cpu.device = 0;
+    if (!runOne(cpu, VfgEmaBuildOptions{}, &rf, &rm)) { r.reason = "the CPU EP reference did not run: " + err; return r; }
+    auto rms = [](const std::vector<float>& p, const std::vector<float>& q) {
+        if (p.size() != q.size() || p.empty()) return std::numeric_limits<double>::quiet_NaN();
+        double se = 0;
+        for (size_t i = 0; i < p.size(); ++i) { const double d = double(p[i]) - q[i]; se += d * d; }   // NaN / inf stay NaN / inf
+        return std::sqrt(se / double(p.size()));
+    };
+    r.flowRms = rms(flow, rf);
+    r.maskRms = rms(mask, rm);
+    const bool netOk = r.flowRms <= kVfgGateFlowRms && r.maskRms <= kVfgGateMaskRms;   // false for NaN
+    std::string ioErr;
+    const bool packRan = vfgEmaPackCheck(runtimeDir, b, opt, 320, 180, 180, true, &r.framesDb, &r.imgsDb, &ioErr);
+    std::string mergeErr;
+    const bool mergeRan = vfgEmaMergeCheck(runtimeDir, b, opt, 320, 180, 180, true, &r.mergeDb, &mergeErr);
+    const bool ioOk = packRan && mergeRan && r.framesDb >= kVfgGateIoDb && r.imgsDb >= kVfgGateIoDb && r.mergeDb >= kVfgGateIoDb;
+    std::ostringstream s;
+    s.precision(4);
+    s << "gate vs the CPU EP: flow rms " << r.flowRms << " px (limit " << kVfgGateFlowRms << "), mask rms " << r.maskRms << " (limit " << kVfgGateMaskRms
+      << "); pack " << r.framesDb << " / " << r.imgsDb << " dB, merge " << r.mergeDb << " dB (limit " << kVfgGateIoDb << ")";
+    r.summary = s.str();
+    if (!netOk) r.reason = "the network's output differs from the CPU EP's (" + r.summary + ")";
+    else if (!packRan) r.reason = "the pack graph did not run: " + ioErr;
+    else if (!mergeRan) r.reason = "the merge graph did not run: " + mergeErr;
+    else if (!ioOk) r.reason = "the pack / merge graphs differ from their references (" + r.summary + ")";
+    r.pass = r.reason.empty();
+    return r;
+}
+
 namespace {
 
 int vfgTarget(const std::string& tier) {
@@ -668,7 +729,11 @@ public:
         g_ = vfgEmaGeometry(o.width, o.height, target);
         yuv_ = o.format == PlaneFormat::Yuv420;
         std::string variantNote;
-        opt_ = vfgEmaVariantMeasured(o.runtimeDir, o.backend, &variantNote);
+        const char* env = std::getenv("PMML_VFG_VARIANT");
+        if (!o.vfgVariant.empty() && !(env && *env)) {
+            opt_ = vfgEmaVariantParse(o.vfgVariant);
+            variantNote = "variant " + o.vfgVariant + " (passed the correctness gate in the probe)";
+        } else opt_ = vfgEmaVariantMeasured(o.runtimeDir, o.backend, &variantNote);
         colour_ = o.colour.packed();
         std::vector<uint8_t> bytes;
         auto make = [&](std::unique_ptr<detail::GraphSession>* s) {

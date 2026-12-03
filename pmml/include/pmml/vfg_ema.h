@@ -90,6 +90,27 @@ bool vfgEmaConvCheck(const std::string& runtimeDir, const Backend& b, bool padCh
 // Measured once per process and backend. PMML_VFG_VARIANT overrides (no measurement).
 VfgEmaBuildOptions vfgEmaVariantMeasured(const std::string& runtimeDir, const Backend& b, std::string* note);
 
+// the pack / merge checks above with a given variant (the ones above use vfgEmaVariantFor)
+bool vfgEmaPackCheck(const std::string& runtimeDir, const Backend& b, const VfgEmaBuildOptions& opt, int width, int height, int targetShort, bool yuv,
+                     double* dbFrames, double* dbImgs, std::string* err);
+bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, const VfgEmaBuildOptions& opt, int width, int height, int targetShort, bool yuv,
+                      double* db, std::string* err);
+
+// The correctness gate: no backend is eligible for VFG-EMA before it passed this on the machine (pmml_cli probe runs it
+// before any timing). On a small fixed pair (a texture moved 12 px right and 5 px down, network size 320x192, t = 0.5)
+// the network in the backend's variant against the CPU EP running upstream's graphs (flow rms in px, mask rms in logits,
+// every value finite), and the pack and merge graphs against their CPU references (320x180, YUV 4:2:0, PSNR).
+// Limits from the 12-03 parity runs at 704x384: right backends 0.018 px / 0.007 (WebGPU padded) and below; a wrong one
+// 9.4 to 9.96 px / 1.5 to 1.7 (WebGPU unpadded); pack 79.7 dB and merge 88 dB on the CPU EP.
+constexpr double kVfgGateFlowRms = 0.25, kVfgGateMaskRms = 0.1, kVfgGateIoDb = 60.0;
+struct VfgEmaGateResult {
+    bool pass = false;
+    double flowRms = -1, maskRms = -1, framesDb = -1, imgsDb = -1, mergeDb = -1;
+    std::string reason;    // why it failed (empty when it passed)
+    std::string summary;   // the numbers, for logs and the probe result
+};
+VfgEmaGateResult vfgEmaCorrectnessGate(const VfgEmaWeights& w, const std::string& runtimeDir, const Backend& b, const VfgEmaBuildOptions& opt);
+
 // the network on one backend: setPair runs the backbone on the padded pair, flow the head for one t
 class VfgEmaFlowRunner {
 public:

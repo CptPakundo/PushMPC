@@ -110,7 +110,9 @@ std::string toJson(const ProbeResult& r) {
     std::ostringstream ss;
     ss << "{\"candidate\": \"" << jsonEscape(r.candidate.key()) << "\", \"ok\": " << (r.ok ? 1 : 0) << ", \"error\": \"" << jsonEscape(r.error)
        << "\", \"initMs\": " << r.initMs << ", \"packMs\": " << r.packMs << ", \"netMs\": " << r.netMs << ", \"synthMs\": " << r.synthMs
-       << ", \"netW\": " << r.netW << ", \"netH\": " << r.netH << ", \"describe\": \"" << jsonEscape(r.describe) << "\"}";
+       << ", \"netW\": " << r.netW << ", \"netH\": " << r.netH << ", \"describe\": \"" << jsonEscape(r.describe) << "\"";
+    if (!r.candidate.variant.empty()) ss << ", \"variant\": \"" << jsonEscape(r.candidate.variant) << "\"";
+    ss << "}";
     return ss.str();
 }
 
@@ -122,6 +124,7 @@ bool fromJson(const std::string& j, ProbeResult* r) {
     p.initMs = jsonNumber(j, "initMs"); p.packMs = jsonNumber(j, "packMs"); p.netMs = jsonNumber(j, "netMs"); p.synthMs = jsonNumber(j, "synthMs");
     p.netW = int(jsonNumber(j, "netW")); p.netH = int(jsonNumber(j, "netH"));
     p.describe = jsonString(j, "describe");
+    p.candidate.variant = jsonString(j, "variant");
     *r = p;
     return true;
 }
