@@ -44,7 +44,7 @@ struct VfgEmaBuildOptions {
     bool gatherWarp = false;   // the flow head's warp as Gather + bilinear weights instead of GridSample
     bool fp32 = false;         // the whole graph in float32 instead of float16
     bool floatPlanes = false;  // pack / merge take and give the 16-bit plane codes as float (EPs without UINT16 tensors)
-    bool padChannels = false;  // convolutions: input channels zero-padded to a multiple of 4 (WebGPU FP16 Conv, see vfgEmaVariantFor)
+    bool padChannels = false;  // convolutions with more than 4 input channels: zero-padded to a multiple of 4 (decided by vfgEmaConvCheck on WebGPU)
     bool headProbe = false;    // checks only: the flow head also outputs its intermediates (VfgEmaFlowRunner::probes)
 };
 bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int padH, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out,
@@ -74,6 +74,21 @@ bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, int width
 
 // the graph variant an execution provider runs (Auto's table; PMML_VFG_VARIANT overrides)
 VfgEmaBuildOptions vfgEmaVariantFor(const Backend& b);
+// a variant as text: "default" or a comma list of tanh-gelu, gather-warp, fp32, float-planes, pad-channels, head-probe
+std::string vfgEmaVariantName(const VfgEmaBuildOptions& v);
+VfgEmaBuildOptions vfgEmaVariantParse(const std::string& s);
+
+// FP16 Conv (3x3, stride 1, 128 outputs, as the network builds it) on the backend for input channel counts that are not
+// a multiple of 4 (135 = the flow head's first conv, 95, 7) against a double-precision reference on the same FP16 inputs
+// and weights: the worst relative rms error over them (perCount: one value per count). WebGPU EP 0.5.0 on one adapter
+// (RTX 5090, D3D12) gave wrong sums for the 135-channel conv unpadded (95 and 7 right); whether other EP versions or
+// adapters do is what this check measures.
+constexpr double kVfgConvLimit = 0.02;   // relative rms; FP16 rounding of the sums stays near 1e-3
+bool vfgEmaConvCheck(const std::string& runtimeDir, const Backend& b, bool padChannels, double* worstRel, std::string* detail, std::string* err);
+// the variant table with what this machine measures: on WebGPU padChannels is on only when vfgEmaConvCheck fails
+// unpadded (and stays on when both fail: the correctness gate then rejects the candidate). note: what was measured.
+// Measured once per process and backend. PMML_VFG_VARIANT overrides (no measurement).
+VfgEmaBuildOptions vfgEmaVariantMeasured(const std::string& runtimeDir, const Backend& b, std::string* note);
 
 // the network on one backend: setPair runs the backbone on the padded pair, flow the head for one t
 class VfgEmaFlowRunner {

@@ -11,6 +11,7 @@
 //          (+ files; --layout: the table's names and shapes)
 //   vfg-flow --weights LIB [--variant V] [--ref-backend B --ref-variant V]   VFG-EMA on a synthetic pair: flow, timings, parity
 //   vfg-gelu [--backend B] [--tanh-only]                                   the GELU node on a backend vs the formula
+//   vfg-conv [--backend B]                                                 FP16 Conv, input channels not a multiple of 4, vs a reference
 //   vfg-io [--backend B] [--size WxH] [--target N] [--rgb]                 the pack / merge graphs vs CPU references
 // Common: --runtime DIR --models DIR --graphs DIR --backend ort:core:cpu:0 (or cpu, dml, trt-rtx, openvino, qnn,
 //         qnn-gpu, coreml, migraphx, ncnn) --tier fast|balanced|quality --motion H --fp16 --host-intermediates
@@ -412,14 +413,30 @@ int cmdVfgGraphs(const Args& a) {
 // 5 px down): the flow it finds, timings, and with --ref-backend B the difference to another backend / the upstream
 // graphs (--ref-variant default|tanh-gelu|gather-warp|fp32|pad-channels|head-probe, comma-separated;
 // head-probe on both sides also compares the flow head's intermediates)
-pmml::VfgEmaBuildOptions variantOf(const std::string& s) {
-    pmml::VfgEmaBuildOptions v;
-    v.tanhGelu = s.find("tanh-gelu") != std::string::npos;
-    v.gatherWarp = s.find("gather-warp") != std::string::npos;
-    v.fp32 = s.find("fp32") != std::string::npos;
-    v.padChannels = s.find("pad-channels") != std::string::npos;
-    v.headProbe = s.find("head-probe") != std::string::npos;
-    return v;
+pmml::VfgEmaBuildOptions variantOf(const std::string& s) { return pmml::vfgEmaVariantParse(s); }
+
+// vfg-conv: FP16 Conv with input channels that are not a multiple of 4, unpadded and padded, against the
+// double-precision reference; and the padChannels decision vfgEmaVariantMeasured takes from it on this backend
+int cmdVfgConv(const Args& a) {
+    std::string err;
+    pmml::Options o = options(a, &err);
+    if (!err.empty()) { std::fprintf(stderr, "vfg-conv: %s\n", err.c_str()); return 2; }
+    int rc = 0;
+    for (int pad = 0; pad < 2; ++pad) {
+        double worst = 0;
+        std::string per;
+        if (!pmml::vfgEmaConvCheck(o.runtimeDir, o.backend, pad != 0, &worst, &per, &err)) {
+            std::printf("PMML_VFG_CONV %s %s: FAIL %s\n", o.backend.key().c_str(), pad ? "padded" : "unpadded", err.c_str());
+            rc = 3;
+            continue;
+        }
+        std::printf("PMML_VFG_CONV %s %s: relative rms %s (worst %.3g, limit %.3g: %s)\n", o.backend.key().c_str(), pad ? "padded" : "unpadded", per.c_str(), worst,
+                    pmml::kVfgConvLimit, worst <= pmml::kVfgConvLimit ? "ok" : "WRONG");
+    }
+    std::string note;
+    const auto v = pmml::vfgEmaVariantMeasured(o.runtimeDir, o.backend, &note);
+    std::printf("PMML_VFG_VARIANT %s: %s (%s)\n", o.backend.key().c_str(), pmml::vfgEmaVariantName(v).c_str(), note.empty() ? "table" : note.c_str());
+    return rc;
 }
 
 int cmdVfgFlow(const Args& a) {
@@ -567,6 +584,7 @@ int main(int argc, char** argv) {
     if (cmd == "vfg-graphs") return cmdVfgGraphs(a);
     if (cmd == "vfg-flow") return cmdVfgFlow(a);
     if (cmd == "vfg-gelu") return cmdVfgGelu(a);
+    if (cmd == "vfg-conv") return cmdVfgConv(a);
     if (cmd == "vfg-io") return cmdVfgIo(a);
     std::fprintf(stderr, "unknown command %s\n", cmd.c_str());
     return 2;

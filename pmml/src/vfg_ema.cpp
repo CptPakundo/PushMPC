@@ -11,8 +11,17 @@
 #include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
+
+namespace veyra::pipeline::amd_vfg_detail {
+// vfg_ema32_io.inc (PushMPC's own part of the vendored builder)
+bool buildFgxConvProbeOnnx(const FgxBuildOptions& options, const std::vector<int64_t>& cins, int64_t cout, int64_t h, int64_t w,
+                           const std::vector<std::vector<uint16_t>>& weights, const std::vector<std::vector<uint16_t>>& biases,
+                           std::vector<uint8_t>& outBytes);
+}
 
 namespace pmml {
 
@@ -505,17 +514,135 @@ VfgEmaBuildOptions vfgEmaVariantFor(const Backend& b) {
     if (ep == "migraphx") v.gatherWarp = true;
     // 16-bit plane codes as float: every EP but the CPU and DirectML (TensorRT-RTX rejects a graph with UINT16 inputs whole)
     if (ep != "cpu" && ep != "dml") v.floatPlanes = true;
-    // WebGPU EP 0.5.0: FP16 Conv with input channels not a multiple of 4 gives wrong sums (the flow head's 135 and 95): zero-pad them
+    // WebGPU: padded conv channels by default; vfgEmaVariantMeasured decides it by vfgEmaConvCheck on the machine.
+    // Measured so far (12-03, WebGPU EP 0.5.0, one adapter: RTX 5090 on D3D12/Dawn): the flow head's first conv
+    // (135 input channels) gave wrong sums unpadded; padding every conv with more than 4 input channels fixed the head.
+    // In isolation (vfgEmaConvCheck, 12-04) only the 135-channel conv is wrong there (relative rms 1.38); 95 and 7 input
+    // channels are right unpadded. Metal and Vulkan adapters and other EP versions are unmeasured.
     if (ep == "webgpu") v.padChannels = true;
     const char* env = std::getenv("PMML_VFG_VARIANT");
     if (env && *env) {
-        const std::string s = env;
-        v.tanhGelu = s.find("tanh-gelu") != std::string::npos;
-        v.gatherWarp = s.find("gather-warp") != std::string::npos;
-        v.fp32 = s.find("fp32") != std::string::npos;
-        v.floatPlanes = s.find("float-planes") != std::string::npos;
-        v.padChannels = s.find("pad-channels") != std::string::npos;
+        const bool probe = v.headProbe;
+        v = vfgEmaVariantParse(env);
+        v.headProbe = probe;
     }
+    return v;
+}
+
+std::string vfgEmaVariantName(const VfgEmaBuildOptions& v) {
+    std::string s;
+    auto add = [&](bool on, const char* n) { if (on) s += (s.empty() ? "" : ",") + std::string(n); };
+    add(v.tanhGelu, "tanh-gelu");
+    add(v.gatherWarp, "gather-warp");
+    add(v.fp32, "fp32");
+    add(v.floatPlanes, "float-planes");
+    add(v.padChannels, "pad-channels");
+    add(v.headProbe, "head-probe");
+    return s.empty() ? "default" : s;
+}
+
+VfgEmaBuildOptions vfgEmaVariantParse(const std::string& s) {
+    VfgEmaBuildOptions v;
+    v.tanhGelu = s.find("tanh-gelu") != std::string::npos;
+    v.gatherWarp = s.find("gather-warp") != std::string::npos;
+    v.fp32 = s.find("fp32") != std::string::npos;
+    v.floatPlanes = s.find("float-planes") != std::string::npos;
+    v.padChannels = s.find("pad-channels") != std::string::npos;
+    v.headProbe = s.find("head-probe") != std::string::npos;
+    return v;
+}
+
+bool vfgEmaConvCheck(const std::string& runtimeDir, const Backend& b, bool padChannels, double* worstRel, std::string* perCount, std::string* err) {
+    static const std::vector<int64_t> cins = {135, 95, 7};
+    const int64_t cout = 128, H = 24, W = 40;
+    uint32_t seed = 12345u;
+    auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / float(1u << 24) * 2.f - 1.f; };   // -1 .. 1
+    std::vector<std::vector<uint16_t>> wts, biases;
+    std::vector<std::vector<float>> xs;
+    std::vector<detail::GraphTensor> in;
+    for (size_t i = 0; i < cins.size(); ++i) {
+        const int64_t cin = cins[i];
+        const float ws = 1.f / std::sqrt(float(cin * 9));
+        std::vector<uint16_t> w(static_cast<size_t>(cout * cin * 9)), bias(static_cast<size_t>(cout));
+        for (auto& x : w) x = toHalf(rnd() * ws);
+        for (auto& x : bias) x = toHalf(rnd() * 0.1f);
+        std::vector<float> x(size_t(cin * H * W));
+        for (auto& v : x) v = fromHalf(toHalf(rnd()));
+        in.push_back(tensorOf("x" + std::to_string(i), {1, cin, H, W}, x.data(), x.size(), false));
+        wts.push_back(std::move(w)); biases.push_back(std::move(bias)); xs.push_back(std::move(x));
+    }
+    vd::FgxBuildOptions bo;
+    bo.padChannels = padChannels;
+    std::vector<uint8_t> bytes;
+    if (!vd::buildFgxConvProbeOnnx(bo, cins, cout, H, W, wts, biases, bytes)) { if (err) *err = "conv probe: bad sizes"; return false; }
+    auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err, true);
+    if (!s) return false;
+    std::vector<detail::GraphTensor> out;
+    if (!s->run(in, &out, err)) return false;
+    if (out.size() != cins.size()) { if (err) *err = "conv probe: " + std::to_string(out.size()) + " outputs"; return false; }
+    *worstRel = 0;
+    std::ostringstream d;
+    for (size_t i = 0; i < cins.size(); ++i) {
+        const int64_t cin = cins[i];
+        std::vector<float> y;
+        toFloats(out[i], &y);
+        if (y.size() != size_t(cout * H * W)) { if (err) *err = "conv probe: wrong output size"; return false; }
+        double se = 0, sr = 0;
+        for (int64_t o = 0; o < cout; ++o)
+            for (int64_t yy = 0; yy < H; ++yy)
+                for (int64_t xx = 0; xx < W; ++xx) {
+                    double acc = fromHalf(biases[i][size_t(o)]);
+                    for (int64_t c = 0; c < cin; ++c)
+                        for (int64_t ky = 0; ky < 3; ++ky) {
+                            const int64_t sy = yy + ky - 1;
+                            if (sy < 0 || sy >= H) continue;
+                            for (int64_t kx = 0; kx < 3; ++kx) {
+                                const int64_t sx = xx + kx - 1;
+                                if (sx < 0 || sx >= W) continue;
+                                acc += double(fromHalf(wts[i][size_t(((o * cin + c) * 3 + ky) * 3 + kx)])) * xs[i][size_t((c * H + sy) * W + sx)];
+                            }
+                        }
+                    const double dlt = double(y[size_t((o * H + yy) * W + xx)]) - acc;
+                    se += dlt * dlt;
+                    sr += acc * acc;
+                }
+        const double rel = std::sqrt(se / std::max(sr, 1e-30));
+        const double r = std::isfinite(rel) ? rel : 1e30;
+        d << (i ? ", " : "") << "Cin " << cin << " " << r;
+        *worstRel = std::max(*worstRel, r);
+    }
+    if (perCount) *perCount = d.str();
+    return true;
+}
+
+VfgEmaBuildOptions vfgEmaVariantMeasured(const std::string& runtimeDir, const Backend& b, std::string* note) {
+    VfgEmaBuildOptions v = vfgEmaVariantFor(b);
+    const char* env = std::getenv("PMML_VFG_VARIANT");
+    if (env && *env) { if (note) *note = "variant from PMML_VFG_VARIANT"; return v; }
+    if (b.ep != "webgpu") { if (note) note->clear(); return v; }
+    static std::mutex m;
+    static std::map<std::string, std::pair<bool, std::string>> memo;   // runtime + backend -> padChannels, note
+    const std::string key = runtimeDir + "|" + b.key();
+    std::lock_guard<std::mutex> lk(m);
+    auto it = memo.find(key);
+    if (it == memo.end()) {
+        double plain = 0, padded = 0;
+        std::string dPlain, dPadded, e1, e2;
+        const bool okPlain = vfgEmaConvCheck(runtimeDir, b, false, &plain, &dPlain, &e1);
+        const bool goodPlain = okPlain && plain <= kVfgConvLimit;
+        std::ostringstream n;
+        n << "Conv check: unpadded " << (okPlain ? dPlain : "failed (" + e1 + ")");
+        bool pad = false;
+        if (!goodPlain) {
+            const bool okPad = vfgEmaConvCheck(runtimeDir, b, true, &padded, &dPadded, &e2);
+            n << "; padded " << (okPad ? dPadded : "failed (" + e2 + ")");
+            pad = true;   // wrong unpadded: padded (if that is wrong too, the correctness gate rejects the candidate)
+        }
+        n << " (limit " << kVfgConvLimit << ") -> " << (pad ? "padded conv channels" : "no padding");
+        it = memo.emplace(key, std::make_pair(pad, n.str())).first;
+    }
+    v.padChannels = it->second.first;
+    if (note) *note = it->second.second;
     return v;
 }
 
@@ -540,7 +667,8 @@ public:
         if (!w) return false;
         g_ = vfgEmaGeometry(o.width, o.height, target);
         yuv_ = o.format == PlaneFormat::Yuv420;
-        opt_ = vfgEmaVariantFor(o.backend);
+        std::string variantNote;
+        opt_ = vfgEmaVariantMeasured(o.runtimeDir, o.backend, &variantNote);
         colour_ = o.colour.packed();
         std::vector<uint8_t> bytes;
         auto make = [&](std::unique_ptr<detail::GraphSession>* s) {
@@ -554,7 +682,7 @@ public:
         std::ostringstream d;
         d << "pmml VFG-EMA " << o.tier << " (flow " << g_.flowW << "x" << g_.flowH << ", padded " << g_.padW << "x" << g_.padH << ") for " << o.width << "x"
           << o.height << (opt_.fp32 ? ", fp32" : ", fp16") << (opt_.tanhGelu ? ", tanh GELU" : "") << (opt_.gatherWarp ? ", gather warp" : "") << (opt_.padChannels ? ", padded conv channels" : "") << " on "
-          << pack_->describe() << ", intermediates in host memory, sessions in " << int(detail::nowMs() - t0) << " ms";
+          << pack_->describe() << ", intermediates in host memory, sessions in " << int(detail::nowMs() - t0) << " ms" << (variantNote.empty() ? "" : "; " + variantNote);
         describe_ = d.str();
         return true;
     }

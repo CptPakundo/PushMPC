@@ -182,3 +182,29 @@ bool buildFgxMergeOnnx(const FgxFlowGeometry& g, bool yuv, const FgxBuildOptions
         }, outputs, 17);
     return true;
 }
+
+// PushMPC: FP16 convolutions as the network builds them (OnnxBuilder::conv2d, so options.padChannels applies), one per
+// entry of cins: x<i> [1, cins[i], h, w] -> y<i> [1, cout, h, w], 3x3, stride 1, pad 1, with the given weights
+// [cout][cins[i]][3][3] and bias [cout] (FP16 bits); for the on-machine Conv check (pmml vfgEmaConvCheck)
+bool buildFgxConvProbeOnnx(const FgxBuildOptions& options, const std::vector<int64_t>& cins, int64_t cout, int64_t h, int64_t w,
+                           const std::vector<std::vector<uint16_t>>& weights, const std::vector<std::vector<uint16_t>>& biases,
+                           std::vector<uint8_t>& outBytes) {
+    if (cins.empty() || weights.size() != cins.size() || biases.size() != cins.size()) return false;
+    OnnxBuilder gb("cp_");
+    gb.opts = options;
+    std::vector<PbWriter> inputs, outputs;
+    for (size_t i = 0; i < cins.size(); ++i) {
+        FgxTensor wt, bt;
+        wt.dims = { cout, cins[i], 3, 3 };
+        wt.fp16 = weights[i];
+        bt.dims = { cout };
+        bt.fp16 = biases[i];
+        if (wt.fp16.size() != size_t(cout * cins[i] * 9) || bt.fp16.size() != size_t(cout)) return false;
+        const std::string x = "x" + std::to_string(i), y = "y" + std::to_string(i);
+        gb.addNode("Identity", { gb.conv2d(x, wt, &bt, 1, 1, 1, 1, "cp" + std::to_string(i)) }, y);
+        inputs.push_back(makeValueInfo(x, ONNX_FLOAT16, { 1, cins[i], h, w }));
+        outputs.push_back(makeValueInfo(y, ONNX_FLOAT16, { 1, cout, h, w }));
+    }
+    outBytes = gb.serializeModel("vfg_conv_probe", inputs, outputs, 17);
+    return true;
+}
