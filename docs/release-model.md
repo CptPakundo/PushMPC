@@ -137,17 +137,20 @@ In this order:
 
 1. **Merge into `main`.** Merge the branch the release was prepared on into `main`, so that `main` is exactly the
    commit to release. Run `scripts\check-public.ps1` (0 findings) before the push: every push is public.
-2. **CI green on `main`.** A plain push to `main` starts almost nothing (most workflows run on their own branches or by
+2. **Dry run on `main`.** `gh workflow run release.yml --ref main` (a dry run by default) must build every component;
+   its `formula` job shows the formula it would publish. Without the GPU runner (`PUSHMPC_GPU_RUNNER`), its GPU smoke
+   test is skipped: no CI job then tests a graphics card's features. Note the run id: the next step tests this build.
+3. **CI green on `main`.** A plain push to `main` starts almost nothing (most workflows run on their own branches or by
    hand), and `release.yml` builds the VLC, mpv and Kodi parts without their tests. So dispatch every test workflow on
    `main` (`gh workflow run <file> --ref main`): `dev-build`, `vendor-paths`, `integrations`, `mpv-native`,
    `mpv-native-arm64`, `vlc-plugin`, `kodi-addon`, `vsplugin`, `vsplugin-portable`, `vsplugin-gpu`,
    `vsplugin-nvidia-linux`, `nvl-kernels`, `pmml`, `capture`, `players`, `players-layout`, `apple`, `release-ux`,
    `runtime-pins`, `pins`, `intel-video`, and `apple-metal` when the self-hosted Mac runner is there (`deps.yml` too
-   when a pin changed). Note each run id; all must be green, and a skipped job counts as not tested.
-3. **Dry run on `main`.** `gh workflow run release.yml --ref main` (a dry run by default) must build every component;
-   its `formula` job shows the formula it would publish. In the same pass, `apple.yml`'s `homebrew` job (the tap route,
-   built from `main`'s own archives) must install and test the formula: `brew install` and `brew test`. Without the
-   GPU runner (`PUSHMPC_GPU_RUNNER`), the GPU smoke test is skipped: no CI job then tests a graphics card's features.
+   when a pin changed). Give `integrations` and `release-ux` the dry run's id as `release_run`, and `players` as
+   `hook_run`: without it, `integrations` takes the newest release artifact of any branch and `players` an old fixed
+   run, so they would test another build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own
+   archives) must install and test the formula (`brew install`, `brew test`). Note each run id; all must be green, and
+   a skipped job counts as not tested.
 4. **Tag `main`.** Only with the maintainer's go: tag the commit on `main` that steps 2 and 3 tested (`vX.Y.Z`, or
    `vX.Y.Z-beta.N`) and push the tag. `release.yml` builds and publishes from it.
 5. **After publishing.** The `publish` job's step "Homebrew formula on main" commits `Formula/pushmpc.rb` with the
