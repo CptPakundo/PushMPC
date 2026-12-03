@@ -16,6 +16,12 @@ struct VfgEmaWeights;   // the weight table, read once and shared
 
 // path: the library (.dll / .so) or a folder with it; UTF-8
 std::shared_ptr<const VfgEmaWeights> vfgEmaLoadWeights(const std::string& path, std::string* err);
+// where the weights are (the first file that exists; empty: none): PMML_VFG_WEIGHTS; <runtimeDir>/models/fgxema32.table
+// (the extracted table); NVIDIA's frame generation library where PushMPC's installers put it: Linux the nvidia-vfx
+// install (scripts/nvidia-vfx-pin.json installDir: ~/.local/share/pushmpc/nvidia-vfx, or beside runtimeDir) +
+// nvvfx/libs/libnvVFXVideoFrameGeneration.so; Windows runtime\nvidia-vfg\nvVFXVideoFrameGeneration.dll of the PushMPC
+// install (%LOCALAPPDATA%\PushMPC, or beside runtimeDir). tried: the paths looked at, ";"-separated.
+std::string vfgEmaFindWeights(const std::string& runtimeDir, std::string* tried = nullptr);
 size_t vfgEmaTensorCount(const VfgEmaWeights& w);
 // the table's tensor names and shapes, sorted by name (no values): a synthetic table of the same layout lets the graph
 // builders be checked anywhere, without NVIDIA's weights

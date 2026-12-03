@@ -24,6 +24,7 @@
 #include "../../filter/src/PushMpcAnimeKeepUp.h"   // ... whether Auto's pick keeps up in playback
 #include "platform.h"
 #include "pmml/autobench.h"
+#include "pmml/vfg_ema.h"
 #include "schedule.h"
 #include "vslog.h"
 #include "eof_guard.h"   // mpv's unknown-length source: its end becomes a known one
@@ -546,9 +547,10 @@ void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     const std::string reqBackend = MArg(in, a, "ml_backend"), reqTier = MArg(in, a, "ml_tier");
     auto results = CachedResults(rt + "/pmml-autobench.json", w, h);
     if (vfgOnly) KeepVfg(&results);
-    // VFG-EMA's weights (tiers vfg*): ml_vfg_weights, else PMML_VFG_WEIGHTS
+    // VFG-EMA's weights (tiers vfg*): ml_vfg_weights, else pmml's search (PMML_VFG_WEIGHTS, the table cache, the
+    // installed NVIDIA library: pmml::vfgEmaFindWeights)
     o.vfgWeights = MArg(in, a, "ml_vfg_weights");
-    if (o.vfgWeights.empty()) o.vfgWeights = Env("PMML_VFG_WEIGHTS");
+    if (o.vfgWeights.empty()) o.vfgWeights = pmml::vfgEmaFindWeights(rt);
     if (reqBackend.empty() && !results.empty()) {
         const auto c = pmml::choose(results, srcFps, wantK);
         if (c.ok) { o.backend = c.candidate.backend; o.tier = c.candidate.tier; o.vfgVariant = c.candidate.variant; flowOnce = c.candidate.flowOnce; k = MlAutoK(fixedK, c.multiplier, srcFps, err ? 0.0 : displayHz); decision = "Auto (measured): " + c.why + (k < c.multiplier ? std::format("; x{}, the even cadence at {:.2f} Hz (fixed refresh assumed)", k, displayHz) : std::string()); }

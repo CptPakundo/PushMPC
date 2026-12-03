@@ -179,6 +179,35 @@ static void vfgAuto() {
     CHECK(std::none_of(cands.begin(), cands.end(), isV));
 }
 
+// A10: the weight search order: the override, then the table cache in the runtime, then nothing here
+static void vfgWeightsSearch() {
+    auto setEnv = [](const char* k, const char* v) {
+#ifdef _WIN32
+        _putenv_s(k, v);
+#else
+        if (*v) setenv(k, v, 1); else unsetenv(k);
+#endif
+    };
+    const char* old = std::getenv("PMML_VFG_WEIGHTS");
+    const std::string keep = old ? old : "";
+    namespace fs = std::filesystem;
+    const fs::path rt = fs::temp_directory_path() / "pmml_unit_vfgrt";
+    fs::remove_all(rt);
+    fs::create_directories(rt / "models");
+    setEnv("PMML_VFG_WEIGHTS", "");
+    std::string tried;
+    const std::string none = pmml::vfgEmaFindWeights(rt.string(), &tried);
+    CHECK(tried.find("fgxema32.table") != std::string::npos);
+    { FILE* f = std::fopen((rt / "models" / "fgxema32.table").string().c_str(), "wb"); if (f) { std::fputs("x", f); std::fclose(f); } }
+    const std::string table = pmml::vfgEmaFindWeights(rt.string());
+    CHECK(table.find("fgxema32.table") != std::string::npos);
+    CHECK(none.empty() || none.find("nvVFXVideoFrameGeneration") != std::string::npos || none.find("libnvVFXVideoFrameGeneration") != std::string::npos);
+    setEnv("PMML_VFG_WEIGHTS", "/no/such/override");   // the override wins even when missing
+    CHECK(pmml::vfgEmaFindWeights(rt.string()) == "/no/such/override");
+    setEnv("PMML_VFG_WEIGHTS", keep.c_str());
+    fs::remove_all(rt);
+}
+
 static void cache() {
     const std::string file = "pmml_unit_cache.json";
     std::remove(file.c_str());
@@ -565,6 +594,7 @@ int main() {
     autoChoice();
     int8Split();
     vfgAuto();
+    vfgWeightsSearch();
     cache();
     cpuGraphs();
     upscaleTable();

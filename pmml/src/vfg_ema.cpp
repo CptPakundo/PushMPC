@@ -42,6 +42,37 @@ std::shared_ptr<const VfgEmaWeights> vfgEmaLoadWeights(const std::string& path, 
     return w;
 }
 
+std::string vfgEmaFindWeights(const std::string& runtimeDir, std::string* tried) {
+    std::vector<std::string> c;
+    auto env = [](const char* n) { const char* v = std::getenv(n); return std::string(v ? v : ""); };
+    if (!env("PMML_VFG_WEIGHTS").empty()) {   // the override: used as it is (a wrong path fails to load, it is not skipped)
+        if (tried) *tried = env("PMML_VFG_WEIGHTS");
+        return env("PMML_VFG_WEIGHTS");
+    }
+    const std::string rt = runtimeDir.empty() ? std::string() : runtimeDir + "/";
+    if (!rt.empty()) c.push_back(rt + "models/fgxema32.table");
+#ifdef _WIN32
+    const std::string dll = "runtime/nvidia-vfg/nvVFXVideoFrameGeneration.dll";
+    if (!rt.empty()) c.push_back(rt + "../" + dll);   // pmml beside runtime\ in %LOCALAPPDATA%\PushMPC
+    if (!env("LOCALAPPDATA").empty()) c.push_back(env("LOCALAPPDATA") + "/PushMPC/" + dll);
+#else
+    const std::string so = "nvidia-vfx/nvvfx/libs/libnvVFXVideoFrameGeneration.so";
+    if (!rt.empty()) c.push_back(rt + "../" + so);   // pmml beside nvidia-vfx in <data>/pushmpc
+    if (!env("HOME").empty()) c.push_back(env("HOME") + "/.local/share/pushmpc/" + so);
+#endif
+    std::string t;
+    for (const auto& p : c) {
+        t += (t.empty() ? "" : ";") + p;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(std::filesystem::u8path(p), ec)) {
+            if (tried) *tried = t;
+            return p;
+        }
+    }
+    if (tried) *tried = t;
+    return {};
+}
+
 size_t vfgEmaTensorCount(const VfgEmaWeights& w) { return w.t.size(); }
 
 std::vector<std::pair<std::string, std::vector<int64_t>>> vfgEmaLayout(const VfgEmaWeights& w) {
@@ -722,9 +753,11 @@ public:
         o_ = o;
         const int target = vfgTarget(o.tier);
         if (!target) { if (err) *err = "VFG-EMA: unknown tier " + o.tier + " (vfg540, vfg448, vfg384)"; return false; }
-        if (o.vfgWeights.empty()) { if (err) *err = "VFG-EMA: no weight source (Options.vfgWeights)"; return false; }
+        std::string tried;
+        const std::string weights = o.vfgWeights.empty() ? vfgEmaFindWeights(o.runtimeDir, &tried) : o.vfgWeights;
+        if (weights.empty()) { if (err) *err = "VFG-EMA: no weights (Options.vfgWeights; looked at " + tried + ")"; return false; }
         const double t0 = detail::nowMs();
-        auto w = vfgEmaLoadWeights(o.vfgWeights, err);
+        auto w = vfgEmaLoadWeights(weights, err);
         if (!w) return false;
         g_ = vfgEmaGeometry(o.width, o.height, target);
         yuv_ = o.format == PlaneFormat::Yuv420;

@@ -221,7 +221,10 @@ int cmdProbe(const Args& a) {
     o.syncTiming = true;
     // VFG-EMA: the correctness gate first (vfgEmaCorrectnessGate); a backend that fails it is never timed or picked
     if (err.empty() && o.tier.rfind("vfg", 0) == 0) {
-        auto w = pmml::vfgEmaLoadWeights(o.vfgWeights, &err);
+        std::string tried;
+        if (o.vfgWeights.empty()) o.vfgWeights = pmml::vfgEmaFindWeights(o.runtimeDir, &tried);
+        if (o.vfgWeights.empty()) err = "no weights (looked at " + tried + ")";
+        auto w = o.vfgWeights.empty() ? nullptr : pmml::vfgEmaLoadWeights(o.vfgWeights, &err);
         if (w) {
             std::string note;
             const auto v = pmml::vfgEmaVariantMeasured(o.runtimeDir, o.backend, &note);
@@ -347,7 +350,8 @@ int cmdAuto(const Args& a, const char* argv0) {
     const std::string cacheFile = cacheDir + "/pmml-autobench.json";
     // VFG-EMA's candidates when its weights are there (no weights: not measured, so not cached as failed). Windows has
     // pushcore's DirectML route for it (P60); pmml's own route there only with --vfg
-    const std::string vfgWeights = a.get("--vfg-weights");
+    std::string vfgTried;
+    const std::string vfgWeights = a.has("--vfg-weights") ? a.get("--vfg-weights") : pmml::vfgEmaFindWeights(rt, &vfgTried);
     struct stat vst {};
 #ifdef _WIN32
     const bool vfgOs = a.has("--vfg");
@@ -355,7 +359,8 @@ int cmdAuto(const Args& a, const char* argv0) {
     const bool vfgOs = true;
 #endif
     const bool vfg = vfgOs && !vfgWeights.empty() && stat(vfgWeights.c_str(), &vst) == 0;
-    if (!vfgWeights.empty() && !vfg) std::printf("vfg     VFG-EMA not measured: %s\n", vfgOs ? "no weights at --vfg-weights" : "Windows needs --vfg (pushcore has its own route)");
+    if (!vfg) std::printf("vfg     VFG-EMA not measured: %s\n", !vfgOs ? "Windows needs --vfg (pushcore has its own route)"
+                                                         : vfgWeights.empty() ? ("no weights (looked at " + vfgTried + ")").c_str() : "no weights at --vfg-weights");
     for (const auto& fl : flavors(rt)) {
         auto devLines = runLines(q(self) + " list --json --flavor " + fl + " --runtime " + q(rt) + " 2>&1", "PMML_DEVICE ");
         std::vector<pmml::DeviceInfo> devs;
