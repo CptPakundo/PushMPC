@@ -175,7 +175,8 @@ Environment overrides: `PUSHMPC_DEPS`, `PUSHMPC_PUSHFPS_SRC`, `PUSHMPC_BUILD_DIR
 the Auto decisions for a few sources and displays (no GPU needed).
 
 Before publishing anything: `scripts\check-public.ps1` (needs a local `scripts\check-public.patterns.local`, never
-published) scans the files listed in `scripts\public-files.txt` for personal data.
+published) scans every file git tracks (`git ls-files`, so run it after `git add`) for personal data. The whole
+branch is public, so this is everything a push publishes.
 
 ## How Setup works
 

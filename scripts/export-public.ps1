@@ -1,6 +1,7 @@
 <#
-  export-public.ps1: copies the publishable set (public-files.txt) into a repository tree.
-  public\ content goes to the repository root (README, LICENSE, docs, .github); everything else keeps its path.
+  export-public.ps1: copies the files listed in public-files.txt into a repository tree. A leftover of the time the
+  public repository was an export: today the whole branch is published, and check-public.ps1 scans every tracked file.
+  public\ content goes to the repository root; everything else keeps its path.
   The destination is emptied first, except its .git folder.
     export-public.ps1 -Dest <folder> [-Root <repo>]
 #>

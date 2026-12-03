@@ -1,7 +1,9 @@
-# Files that will be published (globs relative to the repository root). check-public.ps1 scans exactly these.
+# The copy list of export-public.ps1 (globs relative to the repository root), from when the public repository was an
+# export of a private tree. Today the whole branch is published: check-public.ps1 scans every file git tracks, not
+# this list.
 .gitignore
 .gitattributes
-public/**
+LICENSE
 filter/CMakeLists.txt
 filter/build.cmd
 filter/src/**
@@ -33,7 +35,6 @@ installer/CMakeLists.txt
 installer/build.cmd
 installer/src/**
 installer/res/**
-public\LICENSE
 scripts/test-mpcbe-install.ps1
 scripts/test-mpv-install.ps1
 vsplugin/CMakeLists.txt
