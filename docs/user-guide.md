@@ -18,7 +18,9 @@ setting means, and what to do when something doesn't look right.
 ## Installing on Windows
 
 Download **PushMPC-Setup.exe** from the [latest release](https://github.com/CptPakundo/PushMPC/releases/latest) and run
-it. It installs for your Windows account only, without administrator rights.
+it. It installs for your Windows account only, without administrator rights. Windows asks for permission only when
+Setup changes a player that is installed for all users: Plex, and mpv.net, MPC-QT, Stremio or Jellyfin Desktop when
+they are in Program Files (see [Plex](#plex) and [Stremio, Jellyfin and the MPV Shims](#stremio-jellyfin-and-the-mpv-shims)).
 
 Setup isn't code-signed yet, so Windows may show "Windows protected your PC" the first time: click **More info**, then
 **Run anyway**.
@@ -31,7 +33,7 @@ your PC:
 | Download faster AI frame generation | NVIDIA RTX, GTX 16 and Intel cards | a faster version of PushFlow for your card (about 220-255 MB) |
 | Download AMD's newest FSR upscaling | Radeon RX 6000, 7000 and 9000 | FSR 4.1 from AMD |
 | Give Plex smoother motion | Plex is installed | sets up Plex (see [Plex](#plex)); Windows asks for permission once |
-| Also install PushMPC's own mpv player | always (off by default) | a ready-made mpv with PushMPC built in; Start menu: **PushMPC mpv** |
+| PushMPC's own mpv (also for mpv.net, MPC-QT, Jellyfin Desktop and Stremio) | always (on by default) | when Setup finds an mpv-based player: a ready-made mpv with PushMPC built in (Start menu: **PushMPC mpv**), and mpv.net, MPC-QT, Jellyfin Desktop and Stremio then use its player library instead of their own (theirs is kept and put back when you uninstall; for one in Program Files, Windows asks for permission) |
 | Check for updates automatically | always | at most once a day, while MPC-HC, MPC-BE or PotPlayer plays a video (see [Updates](#updates)) |
 
 Then Setup downloads what your graphics card needs (about 750 MB the first time). The download shows its progress, can
@@ -106,6 +108,7 @@ gets a short test picture to check that PushMPC really makes extra frames there:
   turn Terminal on, and run `pushmpc-setup install` again.
 - In mpv, IINA, VLC and Plex, PushMPC uses Apple's own frame interpolation (macOS 15.4 or newer) when your Mac can run
   it. Otherwise it uses the graphics chip, and if that isn't possible, the processor.
+- **Auto aims for** (Prefer visuals or Prefer smoothness) isn't available on a Mac yet, in any of these players.
 - To remove everything: `pushmpc-setup uninstall`, then `brew uninstall pushmpc`. Plex, IINA, VLC and your mpv
   settings go back exactly as they were.
 - To update: `brew upgrade pushmpc`, then `pushmpc-setup install` again.
@@ -178,6 +181,9 @@ All*, **Video > Filters > PushMPC**. On Linux, Setup also tests VLC's hardware d
 fastest setting that works. On a Mac, `pushmpc-setup install` sets VLC up (preview), see
 [Installing on a Mac](#installing-on-a-mac).
 
+VLC has no **Auto aims for** setting of its own: on Windows it follows the choice on MPC-HC's settings page (see
+[Settings](#settings)); on Linux and on a Mac, VLC doesn't have this choice yet.
+
 ### Kodi
 
 On Windows and Linux, Setup installs the **PushMPC** add-on into Kodi 21 or 22 and switches it on. It plays your local
@@ -185,6 +191,9 @@ video files with smoother motion, while audio, subtitles, chapters and seeking s
 under Add-ons > My add-ons > VideoPlayer InputStream > PushMPC. On a Mac, `pushmpc-setup install` puts the add-on into
 Kodi too (preview). Without the add-on, Kodi can still use mpv as its external player, and Setup sets
 that up when mpv is installed.
+
+The add-on has no **Auto aims for** setting of its own: on Windows it follows the choice on MPC-HC's settings page (see
+[Settings](#settings)); on Linux and on a Mac, Kodi doesn't have this choice yet.
 
 ### Plex
 
@@ -208,6 +217,13 @@ Stremio 5.0.28 and newer reads an mpv settings file, which Setup fills in. Jelly
 Linux, `setup.sh` sets up Stremio and Jellyfin Desktop from Flathub; on a Mac, `pushmpc-setup install` sets up both
 (preview). The
 Jellyfin and Plex MPV Shims play through your installed mpv, so they need mpv (Setup tells you if it's missing).
+
+On Windows, when PushMPC's own mpv is installed, Stremio, Jellyfin Desktop, mpv.net and MPC-QT play through its player
+library (`libmpv-2.dll`) instead of their own, so the picture can stay on the graphics card. Setup swaps it only after a
+short test picture works in that player; the player's own library is kept and put back when you uninstall. For a
+player installed in Program Files, Windows asks for permission; say no and that player keeps its own library and still
+gets PushMPC, just not its fastest route. When such a player updates itself and brings its own library back, PushMPC
+swaps again the next time a player with PushMPC starts.
 
 ### Zoom Player (by hand)
 
@@ -283,7 +299,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Setting | Choices | What Auto does |
 |---|---|---|
 | Enable PushMPC | on / off | |
-| Auto aims for | Prefer visuals, Prefer smoothness | what Auto spends your graphics card on first. **Prefer visuals** (the default): the best picture first. Upscaling starts at its sharpest (RTX Super Resolution at level 4) and frame generation at its best quality (NVIDIA VFG at High), with as many frames as that leaves room for. If High can't at least double the frame rate, upscaling steps down one level at a time until it can. On a card too slow for that, Medium is tried the same way, then Low. If none of them fits, frame generation stays off and upscaling gets the best level that fits. **Prefer smoothness**: as many frames as your card and display allow first, then quality and upscaling with what is left. Anything you set yourself below always wins |
+| Auto aims for | Prefer visuals, Prefer smoothness | what Auto spends your graphics card on first. **Prefer visuals** (the default): the best picture first. Upscaling starts at its sharpest (RTX Super Resolution at level 4) and frame generation at its best quality (NVIDIA VFG at High), with as many frames as that leaves room for. If High can't at least double the frame rate, upscaling steps down one level at a time until it can. On a card too slow for that, Medium is tried the same way, then Low. If none of them fits, frame generation stays off and upscaling gets the best level that fits. **Prefer smoothness**: as many frames as your card and display allow first, then quality and upscaling with what is left. Anything you set yourself below always wins. Where it applies: on Windows, every player follows this page (PotPlayer, VLC, Kodi and the mpv-based players too; mpv also takes `auto_preset`); on Linux, NVIDIA cards with NVIDIA's frame generation (`AutoPreset` in `settings.ini`); other cards on Linux and the Mac (mpv, IINA, VLC, Kodi, Plex) don't have this choice yet |
 | Smoother | Auto, Off, 2x-16x | the highest multiplier your card keeps up with and your display can show. On a fixed-refresh display, an even rhythm wins a tie. A multiplier you choose stays: Auto then picks a quality that keeps up with it (with Prefer visuals, the best one that does) |
 | Sharper | Auto, Off, level 1-4 | upscales to your screen size. Prefer visuals: level 4, lower only as far as frame generation needs. Prefer smoothness: the best level the time left over allows |
 | Neural Rendering | Off, On | Off unless you turn it on (Auto never does). DLSS 5 Neural Rendering uses AI to add detail and texture: it changes the look of the picture rather than restoring the original, and it needs a lot of GPU power |

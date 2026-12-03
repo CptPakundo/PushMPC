@@ -149,6 +149,10 @@ override them for mpv alone, for example `...:user-data=[smoother=4,sharper=2]`.
 `fg_method`, `vrr`, `upscaler`, `target`, `vsr_style`, `chroma`
 (`auto`/`444`/`420`) and `display_hdr`.
 
+`auto_preset` (Auto aims for) works on Windows (the VapourSynth route and PushMPC's own mpv) and on Linux with NVIDIA's
+frame generation on NVIDIA cards (there also `AutoPreset` in `~/.config/pushmpc/settings.ini`). The other Linux engines
+and the Mac don't have this choice yet.
+
 **Auto** chooses the multiplier from the display's refresh rate (mpv's `display_fps`) and the GPU budget, with the same
 rules as in MPC-HC.
 

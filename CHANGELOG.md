@@ -65,7 +65,9 @@ sets itself up for your graphics card and display.
   the best frame generation quality and adds as many frames as that leaves room for; **Prefer smoothness** gives as
   many frames as your card and display allow, then picture quality with what is left. Anything you set yourself wins:
   a multiplier you choose stays, and Auto picks a quality that keeps up with it (with Prefer visuals, the best one
-  that does).
+  that does). On Windows it is set on the MPC-HC and MPC-BE settings page and every player follows it (mpv also takes
+  `auto_preset`); on Linux it works with NVIDIA cards (`AutoPreset` in `settings.ini`); with other cards on Linux and
+  on a Mac it isn't available yet.
 - RTX Video Super Resolution and the image model that tells animation from live action load once while the player is
   open and are reused after that, so changes while you watch and seeks in mpv no longer wait for them to load again.
 - A lighter profile on laptop battery.
@@ -75,8 +77,9 @@ sets itself up for your graphics card and display.
 
 ### Setup and updates
 
-- One Setup for Windows, without administrator rights, and one `setup.sh` for Linux. Both find your players and set up
-  each one, and uninstalling puts everything back.
+- One Setup for Windows, without administrator rights (Windows asks for permission only to change Plex, or mpv.net,
+  MPC-QT, Stremio or Jellyfin Desktop installed in Program Files), and one `setup.sh` for Linux. Both find your players
+  and set up each one, and uninstalling puts everything back.
 - Faster PushFlow downloads for NVIDIA RTX, GTX 16 and Intel cards (and AMD on Linux), and AMD's newest FSR for
   Radeon RX 6000-9000, each one optional.
 - A settings page in MPC-HC and MPC-BE with live "Now:" lines, an on-screen info line, a G-SYNC button and Copy

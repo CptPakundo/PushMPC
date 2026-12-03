@@ -32,7 +32,9 @@ Built on PushFPS 4.5.9.
 - **You choose what Auto aims for:** **Prefer visuals** (the default) puts the best picture first: the sharpest
   upscaling and the best frame generation quality, with as many extra frames as that leaves room for. **Prefer
   smoothness** puts the most frames first. Anything you set yourself wins, and a multiplier you choose stays. It is the
-  first row on the settings page in MPC-HC and MPC-BE; mpv takes `auto_preset=visuals` or `auto_preset=smoothness`.
+  first row on the settings page in MPC-HC and MPC-BE, and every other Windows player follows it; mpv takes
+  `auto_preset=visuals` or `auto_preset=smoothness`. On Linux it works with NVIDIA cards; with other cards on Linux and
+  on a Mac it isn't available yet.
 - **Quicker seeks and changes:** RTX Video Super Resolution and the image model that tells animation from live
   action load once while your player is open and are reused after that, so changes while you watch and seeks in mpv
   no longer wait for them to load again.

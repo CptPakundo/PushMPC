@@ -112,8 +112,10 @@ PushMPC's own engine; on Linux every card is a preview for now.
 3. Click through the pages. Setup sets up every player it finds and downloads what your graphics card needs: about
    750 MB the first time, less if PushFPS is already installed.
 
-No administrator rights are needed. Only Plex asks for permission once, because Plex is installed for all users.
-PushMPC is tested on Windows 11; Windows 10 should work too.
+PushMPC itself needs no administrator rights. Windows asks for permission only when Setup changes a player that is
+installed for all users: Plex, and mpv.net, MPC-QT, Stremio or Jellyfin Desktop when they are in Program Files (if you
+say no, those players still get PushMPC, just not its fastest route). After such a player updates itself, Windows may
+ask again the next time a player with PushMPC starts. PushMPC is tested on Windows 11; Windows 10 should work too.
 
 ### Linux
 
@@ -152,8 +154,11 @@ Just open a video in your player. PushMPC switches on by itself.
   for the first few seconds, for example `PushMPC · 4x High · VSR 4 · 96 fps · VRR`.
 - **Settings.** In MPC-HC and MPC-BE: **Play > Filters > PushMPC Filter**. In Kodi: the PushMPC add-on's settings. In
   VLC: **Tools > Preferences > All > Video > Filters > PushMPC**. Everything starts on Auto. On the MPC-HC and MPC-BE
-  page, the first row, **Auto aims for**, is Prefer visuals (the default) or Prefer smoothness; in mpv it is
-  `auto_preset=visuals` or `smoothness` (see [mpv](docs/players-mpv.md#settings)).
+  page, the first row, **Auto aims for**, is Prefer visuals (the default) or Prefer smoothness; on Windows every other
+  player (VLC and Kodi too) follows that choice. In mpv it is `auto_preset=visuals` or `smoothness` (see
+  [mpv](docs/players-mpv.md#settings)). On Linux, Auto aims for works with NVIDIA's frame generation on NVIDIA cards
+  (`AutoPreset=visuals` or `smoothness` in `settings.ini`); with other cards on Linux and on a Mac, this choice isn't
+  available yet.
 - **Plex, mpv and the others** use Auto with the same rules and need nothing from you. On Windows they follow the
   settings you make on MPC-HC's settings page; on Linux, settings live in `~/.config/pushmpc/settings.ini` (for
   example `Smoother=Auto`, `Off`, or `2` to `16`).
