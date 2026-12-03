@@ -81,8 +81,8 @@ Modify > Update). On Linux, run the new release's `setup.sh`; on a Mac, `brew up
 - When saving a video with mpv (`mpv --o=...`), mpv ignores your `mpv.conf`: add `--include=<path to your mpv.conf>`
   to the command to use PushMPC.
 - In MPC-HC the video plays as usual for a short while first, then smooth motion joins in.
-- In cartoons and anime drawn on twos, a slow camera pan can still stutter now and then (a brief stop or an uneven
-  step). The same can happen in a pan from a 24 fps film that was turned into 29.97 fps by repeating frames.
+- When a 24 fps video (such as some anime) was turned into 29.97 fps by repeating frames, a camera pan can show a
+  brief stop or move unevenly.
 - While Animation protection is on (Auto turns it on for drawn animation), parts of a new drawing can sometimes look
   slightly changed.
 

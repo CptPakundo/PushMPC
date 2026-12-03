@@ -87,8 +87,8 @@ sets itself up for your graphics card and display.
 - Automatic updates on Windows, while you watch in MPC-HC, MPC-BE or PotPlayer: at most one check a day, only changed
   parts downloaded, installed when the player is closed, and an automatic step back if a new version fails to load.
   Other players update with a newer Setup (or Settings > Apps > PushMPC > Modify > Update).
-- Nothing of PushMPC runs at sign-in unless automatic updates are on (then only to install an update that is
-  waiting). After a Plex or player update, PushMPC sets that player up again the next time a player with PushMPC
+- On Windows, nothing of PushMPC runs at sign-in unless automatic updates are on (then only to install an update that
+  is waiting). After a Plex or player update, PushMPC sets that player up again the next time a player with PushMPC
   starts.
 
 Built on PushFPS 4.5.9 and Veyra 2.2.1.
@@ -115,7 +115,7 @@ Built on PushFPS 4.5.9 and Veyra 2.2.1.
 - Steady logos is Auto on a Mac and with NVIDIA cards on Linux too, but hasn't been tried on that hardware yet.
 - In mpv older than 0.39, the first few frames of each video play without PushMPC.
 - In MPC-HC the video plays as usual for a short while first, then smooth motion joins in.
-- In cartoons and anime drawn on twos, a slow camera pan can still stutter now and then (a brief stop or an uneven
-  step). The same can happen in a pan from a 24 fps film that was turned into 29.97 fps by repeating frames.
+- When a 24 fps video (such as some anime) was turned into 29.97 fps by repeating frames, a camera pan can show a
+  brief stop or move unevenly.
 - While Animation protection is on (Auto turns it on for drawn animation), parts of a new drawing can sometimes look
   slightly changed.
