@@ -288,6 +288,23 @@ static void TestSelection()
     BackendProbe rtx; rtx.nvidiaBuilt = true; rtx.pushcoreLoaded = true; rtx.gpuFamily = 1; rtx.appleAvailable = true;
     c = SelectBackend("auto", rtx); CHECK(c.kind == BackendKind::Nvidia, "nvidia first");
     c = SelectBackend("metal", mac); CHECK(!c.ok, "unknown backend is an error");
+    // VFG-EMA through pmml ahead of VideoToolbox only when this Mac's measurement shows it fits at x2 or more
+    BackendProbe ml = mac; ml.mlBuilt = true; ml.mlAvailable = true;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg && c.why.find("not measured yet") != std::string::npos, "unmeasured: apple: %s", c.why.c_str());
+    ml.mlVfgK = 0;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && c.why.find("does not fit") != std::string::npos, "does not fit: apple: %s", c.why.c_str());
+    ml.mlVfgK = 2;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg && c.why.find("ahead of VideoToolbox") != std::string::npos, "fits: VFG-EMA: %s", c.why.c_str());
+    c = SelectBackend("apple", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg, "apple asked: apple");
+    c = SelectBackend("ml", ml); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "ml asked: ml's own Auto");
+    ml.appleAvailable = false;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg, "no VT interpolator, VFG-EMA fits: %s", c.why.c_str());
+    ml.mlVfgK = -1;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "no VT interpolator, unmeasured: ml (PushFlow): %s", c.why.c_str());
+    BackendProbe win; win.mlBuilt = true; win.mlAvailable = true; win.mlVfgK = 4;
+    c = SelectBackend("auto", win); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "not a Mac: the macOS rule does not apply: %s", c.why.c_str());
+    BackendProbe rtxMl = rtx; rtxMl.appleBuilt = true; rtxMl.mlBuilt = true; rtxMl.mlAvailable = true; rtxMl.mlVfgK = 4;
+    c = SelectBackend("auto", rtxMl); CHECK(c.kind == BackendKind::Nvidia, "pushcore still first");
 }
 
 static void PutU32(std::vector<uint8_t>& v, uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back(uint8_t(x >> (8 * i))); }

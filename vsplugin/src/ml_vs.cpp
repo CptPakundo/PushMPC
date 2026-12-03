@@ -430,9 +430,16 @@ std::vector<pmml::ProbeResult> CachedResults(const std::string& file, int w, int
 
 // the multiplier pmml's measured candidates reach for this clip (the autobench cache): -1 = not measured, 0 = none fits;
 // the nvidia backend's Auto compares it with its own optical-flow tier on GPUs without VFG (backend.h PickInterp)
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz)
+// vfgOnly: VFG-EMA's candidates alone (tiers vfg*; macOS Auto puts it ahead of VideoToolbox when it fits, backend.h)
+static void KeepVfg(std::vector<pmml::ProbeResult>* r)
 {
-    const auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
+    r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) != 0; }), r->end());
+}
+
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly)
+{
+    auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
+    if (vfgOnly) KeepVfg(&results);
     if (results.empty()) return -1;
     if (fps <= 1) fps = 23.976;
     const int wantK = MlWantK(0, fps, displayHz);
@@ -469,7 +476,7 @@ std::string MlRuntimeDir(const VSMap* in, const VSAPI* a)
     return d;
 }
 
-void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why)
+void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why, bool vfgOnly)
 {
     auto fail = [&](const std::string& m) { Log("ml: create failed: " + m); a->freeNode(node); a->mapSetError(out, ("pushmpc.Enhance (ml): " + m).c_str()); };
     Log("backend: " + why);
@@ -537,7 +544,11 @@ void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     bool flowOnce = false;
     std::string decision;
     const std::string reqBackend = MArg(in, a, "ml_backend"), reqTier = MArg(in, a, "ml_tier");
-    const auto results = CachedResults(rt + "/pmml-autobench.json", w, h);
+    auto results = CachedResults(rt + "/pmml-autobench.json", w, h);
+    if (vfgOnly) KeepVfg(&results);
+    // VFG-EMA's weights (tiers vfg*): ml_vfg_weights, else PMML_VFG_WEIGHTS
+    o.vfgWeights = MArg(in, a, "ml_vfg_weights");
+    if (o.vfgWeights.empty()) o.vfgWeights = Env("PMML_VFG_WEIGHTS");
     if (reqBackend.empty() && !results.empty()) {
         const auto c = pmml::choose(results, srcFps, wantK);
         if (c.ok) { o.backend = c.candidate.backend; o.tier = c.candidate.tier; flowOnce = c.candidate.flowOnce; k = MlAutoK(fixedK, c.multiplier, srcFps, err ? 0.0 : displayHz); decision = "Auto (measured): " + c.why + (k < c.multiplier ? std::format("; x{}, the even cadence at {:.2f} Hz (fixed refresh assumed)", k, displayHz) : std::string()); }

@@ -15,6 +15,7 @@
 //
 // Auto: pushcore present and the GPU an NVIDIA RTX -> nvidia; pushcore present on any other DirectX 12 hardware GPU
 // with at least one GPU frame generation method installed (PushFlow, FSR FG, AMD FRC) -> nvidia (pushcore) as well;
+// otherwise, on a Mac, ml with VFG-EMA when this Mac's measurement shows it fits at x2 or more (BackendProbe.mlVfgK);
 // otherwise apple when this Mac offers it; otherwise ml when the pmml runtime is installed;
 // otherwise rife when available; otherwise portable. Off switch for the
 // non-RTX part: PUSHMPC_DISABLE_ANYGPUCORE=1 (BackendProbe.anyGpuDisabled), then such GPUs go on down the list.
@@ -56,6 +57,7 @@ struct BackendProbe {
     bool nvidiaNvof = false;      // ... but NVIDIA optical-flow hardware for its own fast tier (NVOFA + warp)
     int nvofK = 0;                // the multiplier that tier reaches here (its measured / prior cost; 0 = unknown or none)
     int mlK = -1;                 // pmml's measured multiplier for this clip (autobench cache; 0 = none fits, -1 = not measured)
+    int mlVfgK = -1;              // ... of VFG-EMA alone (the autobench cache's vfg* tiers; macOS Auto: ahead of VideoToolbox when >= 2)
     int srcHeight = 0;            // the clip (SelectBackend's optional width / height), 0 = unknown
     uint32_t capsAvailable = 0;   // pushcore_capabilities' available bits (PUSHCORE_CAP_*)
     bool anyGpuDisabled = false;  // PUSHMPC_DISABLE_ANYGPUCORE=1: pushcore on RTX only (the old rule)
@@ -94,7 +96,8 @@ inline std::string PickInterp(const BackendProbe& p, std::string* why)
 }
 
 // interp: with kind nvidia, the interpolator the script chains before it ("rife" or "portable"; empty = nvidia does it)
-struct BackendChoice { BackendKind kind = BackendKind::Portable; bool ok = true; std::string why; std::string interp; };
+// mlVfg: with kind ml, VFG-EMA only (its measured candidates)
+struct BackendChoice { BackendKind kind = BackendKind::Portable; bool ok = true; std::string why; std::string interp; bool mlVfg = false; };
 
 // requested: "auto" (or empty), "nvidia", "portable", "rife" (case-insensitive; anything else is an error)
 inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
@@ -139,7 +142,20 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
                        : !IsD3d12Family(p.gpuFamily) ? gpu + " is not a DirectX 12 hardware GPU pushcore knows"
                        : p.anyGpuDisabled ? gpu + " is not an NVIDIA RTX GPU (pushcore on other GPUs is switched off: PUSHMPC_DISABLE_ANYGPUCORE)"
                        : gpu + " has no GPU frame generation method installed for pushcore (PushFlow, FSR FG, AMD FRC)";
-    if (p.appleAvailable) { r.kind = BackendKind::Apple; r.why = "Auto: " + not_nv + "; this Mac offers " + p.appleWhy + ": apple"; return r; }
+    // a Mac: VFG-EMA through pmml first when this Mac's measurement shows it fits (x2 or more), VideoToolbox otherwise
+    if (p.appleBuilt && p.mlBuilt && p.mlAvailable && p.mlVfgK >= 2) {
+        r.kind = BackendKind::Ml;
+        r.mlVfg = true;
+        r.why = "Auto: " + not_nv + "; VFG-EMA fits on this Mac at x" + std::to_string(p.mlVfgK) + " (measured): ml (VFG-EMA" +
+                (p.appleAvailable ? ", ahead of VideoToolbox)" : ")");
+        return r;
+    }
+    if (p.appleAvailable) {
+        r.kind = BackendKind::Apple;
+        r.why = "Auto: " + not_nv + "; this Mac offers " + p.appleWhy + ": apple";
+        if (p.mlBuilt && p.mlAvailable) r.why += p.mlVfgK < 0 ? " (VFG-EMA not measured yet)" : " (VFG-EMA does not fit at x2)";
+        return r;
+    }
     if (p.mlBuilt && p.mlAvailable) { r.kind = BackendKind::Ml; r.why = "Auto: " + not_nv + "; the pmml runtime is installed: ml (PushFlow on the GPU)"; return r; }
     if (p.rifeAvailable) { r.kind = BackendKind::Rife; r.why = "Auto: " + not_nv + "; vs-rife-ncnn-vulkan is installed: rife"; return r; }
     r.kind = BackendKind::Portable;

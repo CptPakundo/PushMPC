@@ -82,10 +82,10 @@ int NvLinuxNvofMultiplier(const VSMap* in, const VSAPI* a, int width, int height
 #endif
 #if PMVS_HAVE_PMML
 namespace pmvs {
-void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why);
+void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why, bool vfgOnly = false);
 bool MlRuntimePresent(const std::string& dir);
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a);
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz);
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly = false);
 }
 #endif
 
@@ -606,6 +606,28 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
 #if PMVS_HAVE_PMML
     p.mlBuilt = true;
     if (lreq == "auto" || lreq == "ml" || (p.nvidiaNoFg && forScript)) p.mlAvailable = MlRuntimePresent(MlRuntimeDir(forScript ? nullptr : in, a));
+#ifdef PUSHMPC_APPLE
+    // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):
+    // the clip's size and rate from SelectBackend's optional arguments, or from Enhance's clip
+    if (lreq == "auto" && p.mlAvailable) {
+        int w = 0, h = 0, e5 = 0;
+        double fps = 0;
+        const double disp = a->mapGetFloat(in, "display_fps", 0, &e5);
+        if (forScript) {
+            int e1 = 0, e2 = 0, e3 = 0, e4 = 0;
+            w = int(a->mapGetInt(in, "width", 0, &e1)), h = int(a->mapGetInt(in, "height", 0, &e2));
+            const int64_t fn = a->mapGetInt(in, "fpsnum", 0, &e3), fd = a->mapGetInt(in, "fpsden", 0, &e4);
+            if (e1 || e2) w = h = 0;
+            if (!e3 && !e4 && fn > 0 && fd > 0) fps = double(fn) / double(fd);
+        } else if (VSNode* n = a->mapGetNode(in, "clip", 0, nullptr)) {
+            const VSVideoInfo* vi = a->getVideoInfo(n);
+            w = vi->width, h = vi->height;
+            if (vi->fpsNum > 0 && vi->fpsDen > 0) fps = double(vi->fpsNum) / double(vi->fpsDen);
+            a->freeNode(n);
+        }
+        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true);
+    }
+#endif
 #endif
     // Enhance itself cannot run rife (a script preset): only SelectBackend reports it
     if (forScript) {
@@ -684,7 +706,7 @@ void VS_CC EnhanceCreate(const VSMap* in, VSMap* out, void*, VSCore* core, const
     if (c.kind == BackendKind::Apple) return AppleCreate(in, out, core, a, node, c.why);
 #endif
 #if PMVS_HAVE_PMML
-    if (c.kind == BackendKind::Ml) return MlCreate(in, out, core, a, node, c.why);
+    if (c.kind == BackendKind::Ml) return MlCreate(in, out, core, a, node, c.why, c.mlVfg);
 #endif
     if (c.kind == BackendKind::Rife) { a->freeNode(node); return fail("rife is a script preset: use pushmpc.vpy (it chains core.rife)"); }
 #if defined(PMVS_NVIDIA_VFX)
