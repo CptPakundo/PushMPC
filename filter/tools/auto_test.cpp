@@ -612,6 +612,23 @@ int main()
                         }
                     }
                     check(fitOk, L"Auto presets: no plan's predicted time exceeds its budget (24/30/60p, both presets, 240 Hz fixed and VRR)", fitGot);
+                    // P26: a pinned multiplier stays; Auto's quality (and VSR level) must make it fit, unless even VFG Low at VSR level 1 cannot
+                    bool pinOk = true; std::wstring pinGot; int pinCases = 0, pinNoFit = 0;
+                    for (const double fps : { 23.976, 29.97, 59.94 }) for (const Display& dd : { d4k, dV }) {
+                        const Source s1080{ 1920, 1080, fps, false, 0.5, false };
+                        for (const Settings* st : { &vis, &perf }) for (const int mx : { 2, 3, 4, 6, 8, 10 }) {
+                            Settings pin = *st; pin.smoother = mx;
+                            const Choice c = Decide(pin, s1080, dd, {}, {});
+                            ++pinCases;
+                            Settings floorS = pin; floorS.fgQuality = FgQuality::Low; floorS.sharper = 1;
+                            const Choice lo = Decide(floorS, s1080, dd, {}, {});
+                            const bool cannot = lo.predictedMs > lo.budgetMs;
+                            if (cannot) ++pinNoFit;
+                            if (c.predictedMs > c.budgetMs && !cannot) { pinOk = false; pinGot += std::format(L"[{:.2f} {} preset {} {}x: {:.2f} of {:.2f} ms] ", fps, dd.name, (int)st->preset, mx, c.predictedMs, c.budgetMs); }
+                        }
+                    }
+                    wprintf(L"  pinned multipliers: %d cases, %d cannot fit even at Low, VSR level 1\n", pinCases, pinNoFit);
+                    check(pinOk, L"Auto presets: a pinned multiplier (2..10x) fits its budget with Auto quality, unless even Low at VSR level 1 cannot", pinGot);
                 }
                 const Gpu g3060 = Family(kRtx30, L"RTX 3060");
                 Costs slow; slow.card = 3.0;
@@ -1034,7 +1051,7 @@ int main()
         {
             RouteCost f2l; f2l.testMs = 0.35; f2l.repairMs = 4.1; f2l.repairShare = 0.66; f2l.composeMs = 0.49; f2l.composeShare = 1.0;
             RouteCost f2lLine = f2l; f2lLine.lineInCompose = true;
-            Settings ten; ten.smoother = 10; ten.sharper = 2;   // fixed, so only the cost moves
+            Settings ten; ten.smoother = 10; ten.sharper = 2; ten.fgQuality = FgQuality::Low;   // fixed (Auto quality would change with the cost), so only the cost moves
             Source sNo = anime; sNo.route = f2l; Source sLine = anime; sLine.route = f2lLine;
             const Choice cNo = Decide(ten, sNo, d4kVrr, base, {}), cLine = Decide(ten, sLine, d4kVrr, base, {});
             const double prior10 = 9 * kLineArtMs4k * Pix(3840, 2160) * base.card;   // the line-art prior at 10x for the 4K output (1.8 ms)

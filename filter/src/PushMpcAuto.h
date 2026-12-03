@@ -1014,6 +1014,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // Prefer visuals' VFG quality (set below): 0 High; 1 Medium (no RTX VSR level lets VFG High reach 2x); 2 Low (no level
     // lets VFG Medium reach 2x either)
     int visTier = 0;
+    // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
+    auto fitsAt = [&](FgMethod m, int q, int mm, double base) {
+        const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
+        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) <= r.budgetMs;
+    };
     auto chooseFg = [&](double base) {
         Pick p;
         if (s.smoother == kOff) { p.mult = 1; p.stop = L"off"; return p; }
@@ -1048,6 +1053,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                 // a card too weak for VFG High at 2x at any RTX VSR level: VFG Medium, else VFG Low (Decide sets the tier)
                 vfgVisuals = true; q = visTier == 2 ? t.fallback : visTier == 1 ? t.base : t.upgrade;
                 if (s.smoother == kAuto) { stop.clear(); mult = pickFor(m, q, base, stop); }
+                // a pinned multiplier stays ("pinned values win"); the quality is Auto's: the highest that fits there, else Low
+                else if (s.smoother != kOff && visTier == 0) {
+                    q = t.fallback;
+                    for (const int cand : {t.upgrade, t.base}) if (cand >= 0 && fitsAt(m, cand, mult, base)) { q = cand; break; }
+                }
             } else if (s.smoother == kAuto && s.preset == AutoPreset::Visuals && t.upgrade >= 0) {
                 std::wstring s2; const int m2 = pickFor(m, t.upgrade, base, s2);
                 if (m2 >= 2) { mult = m2; q = t.upgrade; stop = s2; }
@@ -1057,6 +1067,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                 std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2);
                 if (m2 > mult) { mult = m2; q = t.fallback; stop = s2; }
             }
+            // Prefer smoothness with a pinned multiplier: the base quality where it fits there, else the lowest (the multiplier stays)
+            if (s.smoother >= 2 && s.preset == AutoPreset::Smoothness && s.fgQuality == FgQuality::Auto && t.fallback >= 0 && t.fallback != kDlssgLiteQ && !fitsAt(m, q, mult, base)) q = t.fallback;
             if (vfgVisuals) {}   // Prefer visuals' VFG tiers are decided above
             else if (s.smoother == kAuto && mult < 2 && t.fallback >= 0) { std::wstring s2; const int m2 = pickFor(m, t.fallback, base, s2); if (m2 >= 2) { mult = m2; q = t.fallback; stop = s2; } }
             // DLSS-G FG Lite: taken when it reaches a higher multiplier than standard DLSS-G (a card where standard does not fit)
@@ -1116,6 +1128,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // Low"; "dropping VFG's quality level hurts more than the upscaler's quality level"); where no VFG quality reaches 2x
     // at any level, the next method at its top quality next to level 4
     const bool vfgAuto = g.has(kCapVfg) && (s.fgMethod == FgMethod::Auto || s.fgMethod == FgMethod::Vfg) && s.fgQuality == FgQuality::Auto;
+    // a pinned multiplier: RTX VSR level 4 first; where even VFG Low does not fit there, VSR comes down a level at a time
+    if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother >= 2 && fg.m == FgMethod::Vfg && fg.mult >= 2)
+        while (level > 1 && !fitsAt(FgMethod::Vfg, fg.q, fg.mult, baseCost(nr))) { --level; fg = chooseFg(baseCost(nr)); }
     if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
         auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
         const Pick fg4 = fg;
