@@ -82,6 +82,8 @@ public:
     virtual bool run(const std::vector<GraphTensor>& inputs, std::vector<GraphTensor>* outputs, std::string* err) = 0;
     virtual std::string describe() const = 0;
 };
+// VFG-EMA (vfg_ema.cpp): tiers vfg540 / vfg448 / vfg384 (the flow size's short side)
+std::unique_ptr<Interpolator> createVfgEma(const Options& o, std::string* err);
 std::unique_ptr<GraphSession> createOrtGraph(const std::string& runtimeDir, const Backend& b, const std::vector<uint8_t>& model, const std::string& cacheDir,
                                              std::string* err);
 #if PMML_WITH_NCNN

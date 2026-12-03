@@ -100,6 +100,7 @@ std::unique_ptr<Interpolator> Interpolator::create(const Options& o, std::string
         if (err) *err = "frame size must be positive (and even for 4:2:0)";
         return nullptr;
     }
+    if (o.backend.runtime == "ort" && o.tier.rfind("vfg", 0) == 0) return detail::createVfgEma(o, err);
     if (o.backend.runtime == "ort") return detail::createOrt(o, err);
 #if PMML_WITH_NCNN
     if (o.backend.runtime == "ncnn") return detail::createNcnn(o, err);

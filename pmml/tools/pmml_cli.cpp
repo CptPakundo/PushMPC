@@ -95,6 +95,7 @@ pmml::Options options(const Args& a, std::string* err) {
     o.fp16 = a.has("--fp16");
     o.hostIntermediates = a.has("--host-intermediates");
     o.syncTiming = a.has("--sync-timing");
+    o.vfgWeights = a.get("--vfg-weights", "");
     return o;
 }
 

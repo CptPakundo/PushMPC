@@ -72,6 +72,9 @@ struct Options {
     // above kLineTau) and the two warped frames disagree there, the blend mask is pushed towards one frame
     // (smoothstep 0.35..0.65): one sharp line instead of two faint ones. synth_line graphs / synthCpu(lineArt).
     bool lineArt = false;
+    // Appended (VFG-EMA, tiers vfg540 / vfg448 / vfg384: NVIDIA's frame generation network as ONNX graphs, vfg_ema.h): the
+    // library or folder that holds its weight table
+    std::string vfgWeights;
 };
 
 struct Stats {

@@ -69,6 +69,9 @@ void vfgEmaMergeRef(const float* rgbA, const float* rgbB, const float* flow, con
 // far past the border) and masks: PSNR of the output planes (peak: the code maximum)
 bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, int width, int height, int targetShort, bool yuv, double* db, std::string* err);
 
+// the graph variant an execution provider runs (Auto's table; PMML_VFG_VARIANT overrides)
+VfgEmaBuildOptions vfgEmaVariantFor(const Backend& b);
+
 // the network on one backend: setPair runs the backbone on the padded pair, flow the head for one t
 class VfgEmaFlowRunner {
 public:

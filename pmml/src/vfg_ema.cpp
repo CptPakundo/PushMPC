@@ -8,7 +8,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <array>
+#include <cstdlib>
 #include <filesystem>
+#include <sstream>
 #include <unordered_map>
 
 namespace pmml {
@@ -443,6 +446,156 @@ bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, int width
     }
     return true;
 }
+
+// --- the interpolator (tiers vfg540 / vfg448 / vfg384) -------------------------------------------------------------------
+// pack (planes -> RGB frames + network input) and the backbone once per pair; the flow head and merge per t. Every EP
+// gets the graph variant it can run (the EP -> variant table below; PMML_VFG_VARIANT=tanh-gelu,gather-warp,fp32 or
+// "default" overrides it). Intermediates go through host memory in this first version.
+VfgEmaBuildOptions vfgEmaVariantFor(const Backend& b) {
+    VfgEmaBuildOptions v;
+    const std::string ep = b.ep;
+    // no com.microsoft domain (FastGelu): TensorRT-RTX, OpenVINO, CoreML, QNN; MIGraphX also lacks GridSample
+    if (ep == "trt-rtx" || ep == "openvino" || ep == "coreml" || ep.rfind("qnn", 0) == 0 || ep == "migraphx") v.tanhGelu = true;
+    if (ep == "migraphx") v.gatherWarp = true;
+    const char* env = std::getenv("PMML_VFG_VARIANT");
+    if (env && *env) {
+        const std::string s = env;
+        v.tanhGelu = s.find("tanh-gelu") != std::string::npos;
+        v.gatherWarp = s.find("gather-warp") != std::string::npos;
+        v.fp32 = s.find("fp32") != std::string::npos;
+    }
+    return v;
+}
+
+namespace {
+
+int vfgTarget(const std::string& tier) {
+    if (tier == "vfg540") return 540;
+    if (tier == "vfg448") return 448;
+    if (tier == "vfg384") return 384;
+    return 0;
+}
+
+class VfgEmaInterpolator final : public Interpolator {
+public:
+    bool init(const Options& o, std::string* err) {
+        o_ = o;
+        const int target = vfgTarget(o.tier);
+        if (!target) { if (err) *err = "VFG-EMA: unknown tier " + o.tier + " (vfg540, vfg448, vfg384)"; return false; }
+        if (o.vfgWeights.empty()) { if (err) *err = "VFG-EMA: no weight source (Options.vfgWeights)"; return false; }
+        const double t0 = detail::nowMs();
+        auto w = vfgEmaLoadWeights(o.vfgWeights, err);
+        if (!w) return false;
+        g_ = vfgEmaGeometry(o.width, o.height, target);
+        yuv_ = o.format == PlaneFormat::Yuv420;
+        opt_ = vfgEmaVariantFor(o.backend);
+        colour_ = o.colour.packed();
+        std::vector<uint8_t> bytes;
+        auto make = [&](std::unique_ptr<detail::GraphSession>* s) {
+            *s = detail::createOrtGraph(o.runtimeDir, o.backend, bytes, o.cacheDir, err);
+            return *s != nullptr;
+        };
+        if (!vfgEmaBuildPack(o.width, o.height, target, yuv_, opt_, &bytes, err) || !make(&pack_)) return false;
+        if (!vfgEmaBuild(*w, "backbone", g_.padW, g_.padH, opt_, &bytes, err) || !make(&backbone_)) return false;
+        if (!vfgEmaBuild(*w, "flowhead", g_.padW, g_.padH, opt_, &bytes, err) || !make(&head_)) return false;
+        if (!vfgEmaBuildMerge(o.width, o.height, target, yuv_, opt_, &bytes, err) || !make(&merge_)) return false;
+        std::ostringstream d;
+        d << "pmml VFG-EMA " << o.tier << " (flow " << g_.flowW << "x" << g_.flowH << ", padded " << g_.padW << "x" << g_.padH << ") for " << o.width << "x"
+          << o.height << (opt_.fp32 ? ", fp32" : ", fp16") << (opt_.tanhGelu ? ", tanh GELU" : "") << (opt_.gatherWarp ? ", gather warp" : "") << " on "
+          << pack_->describe() << ", intermediates in host memory, sessions in " << int(detail::nowMs() - t0) << " ms";
+        describe_ = d.str();
+        return true;
+    }
+
+    bool setPair(const Frame& a, const Frame& b, int phases, std::string* err) override {
+        (void)phases;   // the backbone runs once per pair; the head per t (the network has no flow-once form)
+        static const char* rgbN[3] = {"r", "g", "b"};
+        static const char* yuvN[3] = {"y", "u", "v"};
+        std::vector<detail::GraphTensor> in;
+        for (int f = 0; f < 2; ++f) {
+            const Frame& fr = f ? b : a;
+            for (int p = 0; p < 3; ++p) {
+                const int pw = (yuv_ && p) ? o_.width / 2 : o_.width, ph = (yuv_ && p) ? o_.height / 2 : o_.height;
+                detail::GraphTensor t;
+                t.name = std::string(f ? "b_" : "a_") + (yuv_ ? yuvN[p] : rgbN[p]);
+                t.type = 4;
+                t.shape = {1, 1, ph, pw};
+                t.data.resize(size_t(pw) * ph * 2);
+                for (int y = 0; y < ph; ++y) std::memcpy(&t.data[size_t(y) * pw * 2], fr.plane[p] + y * fr.stride[p], size_t(pw) * 2);
+                in.push_back(std::move(t));
+            }
+        }
+        in.push_back(tensorOf("colour", {8}, colour_.data(), 8, true));
+        const double t0 = detail::nowMs();
+        std::vector<detail::GraphTensor> out;
+        if (!pack_->run(in, &out, err)) return false;
+        frames_.clear();
+        imgs_ = {};
+        for (auto& t : out) {
+            if (t.name == "imgs_pad") imgs_ = std::move(t);
+            else frames_.push_back(std::move(t));   // frame_a, frame_b
+        }
+        if (frames_.size() != 2 || imgs_.data.empty()) { if (err) *err = "VFG-EMA pack: missing outputs"; return false; }
+        if (!backbone_->run({imgs_}, &feats_, err)) return false;
+        stats_.packMs = detail::nowMs() - t0;
+        return true;
+    }
+
+    bool render(float t, const OutFrame& out, std::string* err) override {
+        std::vector<detail::GraphTensor> in = {imgs_, tensorOf("timestep", {1, 1, 1, 1}, &t, 1, opt_.fp32)};
+        for (const auto& f : feats_) in.push_back(f);
+        std::vector<detail::GraphTensor> fm;
+        double t0 = detail::nowMs();
+        if (!head_->run(in, &fm, err)) return false;
+        stats_.netMs = detail::nowMs() - t0;
+        ++stats_.networkRuns;
+        std::vector<detail::GraphTensor> mi = {frames_[0], frames_[1]};
+        for (auto& x : fm) mi.push_back(std::move(x));   // flow, mask
+        mi.push_back(tensorOf("colour", {8}, colour_.data(), 8, true));
+        std::vector<detail::GraphTensor> planes;
+        t0 = detail::nowMs();
+        if (!merge_->run(mi, &planes, err)) return false;
+        stats_.synthMs = detail::nowMs() - t0;
+        ++stats_.synthRuns;
+        if (planes.size() != 3) { if (err) *err = "VFG-EMA merge: missing outputs"; return false; }
+        for (int p = 0; p < 3; ++p) {
+            const int pw = (yuv_ && p) ? o_.width / 2 : o_.width, ph = (yuv_ && p) ? o_.height / 2 : o_.height;
+            if (planes[size_t(p)].data.size() != size_t(pw) * ph * 2) { if (err) *err = "VFG-EMA merge: wrong plane size"; return false; }
+            for (int y = 0; y < ph; ++y) std::memcpy(out.plane[p] + y * out.stride[p], &planes[size_t(p)].data[size_t(y) * pw * 2], size_t(pw) * 2);
+        }
+        return true;
+    }
+
+    // packMs: pack + backbone (once per pair); netMs: the flow head; synthMs: the merge (both per t)
+    Stats stats() const override {
+        Stats s = stats_;
+        s.netW = g_.flowW; s.netH = g_.flowH; s.padW = g_.padW; s.padH = g_.padH;
+        return s;
+    }
+    std::string describe() const override { return describe_; }
+
+private:
+    Options o_;
+    VfgEmaGeometry g_;
+    VfgEmaBuildOptions opt_;
+    bool yuv_ = true;
+    std::array<float, 8> colour_{};
+    std::unique_ptr<detail::GraphSession> pack_, backbone_, head_, merge_;
+    detail::GraphTensor imgs_;
+    std::vector<detail::GraphTensor> frames_, feats_;
+    Stats stats_;
+    std::string describe_;
+};
+
+}  // namespace
+
+namespace detail {
+std::unique_ptr<Interpolator> createVfgEma(const Options& o, std::string* err) {
+    auto p = std::make_unique<VfgEmaInterpolator>();
+    if (!p->init(o, err)) return nullptr;
+    return p;
+}
+}  // namespace detail
 
 // SHA-256 (FIPS 180-4)
 std::string sha256Hex(const void* data, size_t bytes) {
