@@ -129,6 +129,33 @@ labelled `gpu` installs the build into a scratch folder (no MPC-HC change), down
 Bunny, 10 s) and runs `pushcore_gpu_harness` at 2x and 4x; a release is published only if it passes. See
 [building](building.md#gpu-runner).
 
+## Release checklist
+
+A release is made from `main`. The README and the release notes link to `blob/main`, `brew tap` reads `Formula/` on
+the default branch, and `deps.yml` builds the shared caches on `main` only, so `main` must hold the released commit.
+In this order:
+
+1. **Merge into `main`.** Merge the branch the release was prepared on into `main`, so that `main` is exactly the
+   commit to release. Run `scripts\check-public.ps1` (0 findings) before the push: every push is public.
+2. **CI green on `main`.** A plain push to `main` starts almost nothing (most workflows run on their own branches or by
+   hand), and `release.yml` builds the VLC, mpv and Kodi parts without their tests. So dispatch every test workflow on
+   `main` (`gh workflow run <file> --ref main`): `dev-build`, `vendor-paths`, `integrations`, `mpv-native`,
+   `mpv-native-arm64`, `vlc-plugin`, `kodi-addon`, `vsplugin`, `vsplugin-portable`, `vsplugin-gpu`,
+   `vsplugin-nvidia-linux`, `nvl-kernels`, `pmml`, `capture`, `players`, `players-layout`, `apple`, `release-ux`,
+   `runtime-pins`, `pins`, `intel-video`, and `apple-metal` when the self-hosted Mac runner is there (`deps.yml` too
+   when a pin changed). Note each run id; all must be green, and a skipped job counts as not tested.
+3. **Dry run on `main`.** `gh workflow run release.yml --ref main` (a dry run by default) must build every component;
+   its `formula` job shows the formula it would publish. In the same pass, `apple.yml`'s `homebrew` job (the tap route,
+   built from `main`'s own archives) must install and test the formula: `brew install` and `brew test`. Without the
+   GPU runner (`PUSHMPC_GPU_RUNNER`), the GPU smoke test is skipped: no CI job then tests a graphics card's features.
+4. **Tag `main`.** Only with the maintainer's go: tag the commit on `main` that steps 2 and 3 tested (`vX.Y.Z`, or
+   `vX.Y.Z-beta.N`) and push the tag. `release.yml` builds and publishes from it.
+5. **After publishing.** The `publish` job's step "Homebrew formula on main" commits `Formula/pushmpc.rb` with the
+   release's download addresses and SHA-256 values to `main`. It may fail without failing the release (for example
+   when `main` is protected), so check that this commit is on `main`. Then install from the published formula on a
+   Mac (`brew tap CptPakundo/pushmpc https://github.com/CptPakundo/PushMPC`, `brew install CptPakundo/pushmpc/pushmpc`,
+   `pushmpc-setup install`) and open the README's download links, which work only once the release exists.
+
 ## Files taken from the package
 
 | File | For |

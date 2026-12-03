@@ -96,7 +96,8 @@ with a release signed by the old key that ships the new public key.
 
 `.github/workflows/release.yml` builds a release on `windows-latest` from a tag (`v1.0.1`, or `v1.0.1-beta.1` for the
 Beta channel) and publishes it; `pushfps-watch.yml` follows PushFPS's releases daily (see
-[release model](release-model.md#build-pipeline-github-actions)). Repository settings they use:
+[release model](release-model.md#build-pipeline-github-actions)). The steps of a release, from the merge into `main`
+to the tag: [release checklist](release-model.md#release-checklist). Repository settings they use:
 
 | Kind | Name | What |
 |---|---|---|
