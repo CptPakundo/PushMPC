@@ -38,7 +38,8 @@ sets itself up for your graphics card and display.
   exactly the same as with it off. In every player; not with Intel XeSS frame generation or Intel VPL frame
   interpolation, which make their frames outside PushMPC.
 - Flash and impact protection, in MPC-HC, MPC-BE, PotPlayer, VLC, Kodi and mpv on Windows: a camera flash, lightning,
-  an impact frame in anime or a single inserted frame is shown as it is, never blended into the frames around it.
+  an impact frame in anime or a single inserted frame is shown as it is, never blended into the frames around it. It
+  is on for every video while Animation is on Auto (the default) or On.
 - Protection for cartoons and anime (Animation), in the same players: with Animation on Auto (the default), it turns
   on once PushMPC measures a drawn picture. In hand-drawn animation, signs, captions and credits drawn into the picture
   then stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines

@@ -146,9 +146,9 @@ Just open a video in your player. PushMPC switches on by itself.
 - **On-screen info.** In MPC-HC, MPC-BE and PotPlayer, a small line in the top-left corner shows what PushMPC is doing
   for the first few seconds, for example `PushMPC · 4x High · VSR 4 · 96 fps · VRR`.
 - **Settings.** In MPC-HC and MPC-BE: **Play > Filters > PushMPC Filter**. In Kodi: the PushMPC add-on's settings. In
-  VLC: **Tools > Preferences > All > Video > Filters > PushMPC**. Everything starts on Auto. The first row, **Auto aims
-  for**, is Prefer visuals (the default) or Prefer smoothness; in mpv it is `auto_preset=visuals` or `smoothness`
-  (see [mpv](docs/players-mpv.md#settings)).
+  VLC: **Tools > Preferences > All > Video > Filters > PushMPC**. Everything starts on Auto. On the MPC-HC and MPC-BE
+  page, the first row, **Auto aims for**, is Prefer visuals (the default) or Prefer smoothness; in mpv it is
+  `auto_preset=visuals` or `smoothness` (see [mpv](docs/players-mpv.md#settings)).
 - **Plex, mpv and the others** use Auto with the same rules and need nothing from you. On Windows they follow the
   settings you make on MPC-HC's settings page; on Linux, settings live in `~/.config/pushmpc/settings.ini` (for
   example `Smoother=Auto`, `Off`, or `2` to `16`).

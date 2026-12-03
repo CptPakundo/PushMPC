@@ -296,7 +296,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Deband strength | Low, Medium, High | how strong the smoothing is |
 | Subtitle hold | Auto (on text), Off, On | keeps subtitles that are burned into the picture steady, so they don't warp. Normal subtitles never need it |
 | Steady logos | Auto (on logos), Off, On | keeps channel logos, scoreboards, tickers and other graphics that stay put sharp and still while the picture behind them moves. Auto steps in only when it finds one; graphics you can see through (a faint watermark) change with the picture and are left as they are |
-| Animation | Auto, Off, On | protection for cartoons and anime. With it on, signs, captions and credits drawn into the picture stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines as strong as in the drawing is off, because it smeared characters moving against the camera. Auto turns Animation on when the picture is measured as drawn animation. Flashes and impact frames are shown as drawn either way (see [scene cuts](#hdr-scene-cuts-and-g-sync)) |
+| Animation | Auto, Off, On | protection for cartoons and anime. With it on, signs, captions and credits drawn into the picture stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines as strong as in the drawing is off, because it smeared characters moving against the camera. Auto turns Animation on when the picture is measured as drawn animation. Off also turns off the flash and impact protection (see [scene cuts](#hdr-scene-cuts-and-g-sync)), which Auto and On keep on every video |
 | On-screen status | Brief at start, Always, Off | the info line in the top-left corner: for 3 seconds at the start, always, or never |
 | On battery | Light, Same as plugged in | on a laptop's battery, Light uses less power: up to 2x, lighter upscaling, no Neural Rendering |
 
@@ -324,7 +324,8 @@ shot start exactly on its own frame. Fast pans, zooms, small flashes and fades a
 suddenly across a picture that is otherwise still (a flash to white, a blackout), the old frame is held and then the
 new one shown, instead of a blend. When the camera or the picture moves, new frames keep coming through changes of
 brightness, so the motion stays smooth. A single bright frame (a camera flash, lightning, an impact frame in anime) is
-shown as it is, never blended into the frames around it. When a film switches between
+shown as it is, never blended into the frames around it (while *Animation* is on Auto, the default, or On). When a
+film switches between
 two picture shapes (for example a taller picture in some scenes), that change is treated like a cut too. Large effects
 like fire or energy beams can still look a little torn with every method.
 
