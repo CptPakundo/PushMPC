@@ -134,7 +134,17 @@ constexpr int64_t ATTR_INT    = 2;
 constexpr int64_t ATTR_STRING = 3;
 constexpr int64_t ATTR_INTS   = 7;
 
+// PushMPC (FgxBuildOptions::fp32): while a builder runs with it, every FP16 tensor, value type and Cast target is written
+// as FP32 instead: the same graph in float32 (devices without FP16 shaders)
+thread_local bool g_fgxFp32 = false;
+struct FgxFp32Scope {
+    bool keep;
+    explicit FgxFp32Scope(bool on) : keep(g_fgxFp32) { g_fgxFp32 = on; }
+    ~FgxFp32Scope() { g_fgxFp32 = keep; }
+};
+
 PbWriter makeAttrInt(const std::string& name, int64_t v) {
+    if (g_fgxFp32 && name == "to" && v == ONNX_FLOAT16) v = ONNX_FLOAT;   // PushMPC
     PbWriter w;
     w.writeString(1, name);
     w.writeInt64(3, v);
@@ -166,6 +176,12 @@ PbWriter makeAttrInts(const std::string& name, const std::vector<int64_t>& vals)
 PbWriter makeTensorProto(const std::string& name, int64_t dtype,
                          const std::vector<int64_t>& dims,
                          const void* rawData, size_t rawBytes) {
+    if (g_fgxFp32 && dtype == ONNX_FLOAT16) {   // PushMPC
+        std::vector<float> f(rawBytes / sizeof(uint16_t));
+        for (size_t i = 0; i < f.size(); ++i) { uint16_t h; std::memcpy(&h, static_cast<const uint8_t*>(rawData) + i * 2, 2); f[i] = f16ToF32(h); }
+        const FgxFp32Scope off(false);
+        return makeTensorProto(name, ONNX_FLOAT, dims, f.data(), f.size() * sizeof(float));
+    }
     PbWriter w;
     for (int64_t d : dims) w.writeInt64(1, d);
     w.writeInt64(2, dtype);
@@ -175,6 +191,7 @@ PbWriter makeTensorProto(const std::string& name, int64_t dtype,
 }
 
 PbWriter makeValueInfo(const std::string& name, int64_t dtype, const std::vector<int64_t>& dims) {
+    if (g_fgxFp32 && dtype == ONNX_FLOAT16) dtype = ONNX_FLOAT;   // PushMPC
     PbWriter shape;
     for (int64_t d : dims) {
         PbWriter dim;
@@ -1045,6 +1062,7 @@ bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>&
                                uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
                                std::vector<uint8_t>& outBytes,
                                std::string& error) {
+    FgxFp32Scope fp32Scope(options.fp32);   // PushMPC
     OnnxBuilder gb("bb_");
     gb.opts = options;
     const std::string imgsIn = "imgs_pad";
@@ -1134,6 +1152,7 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
                                uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
                                std::vector<uint8_t>& outBytes,
                                std::string& error) {
+    FgxFp32Scope fp32Scope(options.fp32);   // PushMPC
     OnnxBuilder gb("fh_");
     gb.opts = options;
     const int64_t H = int64_t(padH), W = int64_t(padW);

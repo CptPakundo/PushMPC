@@ -227,8 +227,14 @@ int cmdProbe(const Args& a) {
         auto w = o.vfgWeights.empty() ? nullptr : pmml::vfgEmaLoadWeights(o.vfgWeights, &err);
         if (w) {
             std::string note;
-            const auto v = pmml::vfgEmaVariantMeasured(o.runtimeDir, o.backend, &note);
-            const auto g = pmml::vfgEmaCorrectnessGate(*w, o.runtimeDir, o.backend, v);
+            auto v = pmml::vfgEmaVariantMeasured(o.runtimeDir, o.backend, &note);
+            auto g = pmml::vfgEmaCorrectnessGate(*w, o.runtimeDir, o.backend, v);
+            // WebGPU on an adapter without shader-f16 refuses FP16 shaders ("requires f16"): the float32 variant
+            if (!g.pass && !v.fp32 && g.reason.find("requires f16") != std::string::npos) {
+                v.fp32 = true;
+                note += std::string(note.empty() ? "" : "; ") + "FP16 refused by the device: fp32 variant";
+                g = pmml::vfgEmaCorrectnessGate(*w, o.runtimeDir, o.backend, v);
+            }
             r.candidate.variant = pmml::vfgEmaVariantName(v);
             r.describe = "variant " + r.candidate.variant + (note.empty() ? "" : " (" + note + ")") + "; " + g.summary;
             std::printf("PMML_VFG_GATE %s %s: %s\n", o.backend.key().c_str(), g.pass ? "pass" : "FAIL", g.pass ? g.summary.c_str() : g.reason.c_str());

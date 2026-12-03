@@ -48,7 +48,8 @@ struct Backend;
 struct VfgEmaBuildOptions {
     bool tanhGelu = false;     // GELU as the tanh formula of standard ops instead of com.microsoft FastGelu
     bool gatherWarp = false;   // the flow head's warp as Gather + bilinear weights instead of GridSample
-    bool fp32 = false;         // the whole graph in float32 instead of float16
+    bool fp32 = false;         // the whole graph in float32 instead of float16 (devices without FP16 shaders; the probe
+                               // takes it when WebGPU refuses FP16 with "requires f16")
     bool floatPlanes = false;  // pack / merge take and give the 16-bit plane codes as float (EPs without UINT16 tensors)
     bool padChannels = false;  // convolutions with more than 4 input channels: zero-padded to a multiple of 4 (decided by vfgEmaConvCheck on WebGPU)
     bool headProbe = false;    // checks only: the flow head also outputs its intermediates (VfgEmaFlowRunner::probes)

@@ -40,7 +40,7 @@
 +//             com.microsoft domain; the clip keeps u^3 inside FP16 and leaves tanh saturated exactly as without it)
 +struct FgxBuildOptions {
 +    bool tanhGelu = false;
-+    bool fp32 = false;   // float32 tensors between the graphs (so far: the pack and merge graphs' network side)
++    bool fp32 = false;   // float32 instead of float16: the backbone and flow head whole, the pack and merge graphs' network side
 +    bool floatPlanes = false;   // pack / merge: the 16-bit plane codes as float tensors, rounded by the host (EPs without
 +                                // UINT16 tensors or Round: TensorRT-RTX, WebGPU)
 +    bool padChannels = false;   // convolutions: input channels zero-padded to a multiple of 4 (WebGPU)
@@ -90,7 +90,46 @@
  
  #include <algorithm>
  #include <cmath>
-@@ -191,6 +201,7 @@
+@@ -124,7 +134,17 @@
+ constexpr int64_t ATTR_STRING = 3;
+ constexpr int64_t ATTR_INTS   = 7;
+ 
++// PushMPC (FgxBuildOptions::fp32): while a builder runs with it, every FP16 tensor, value type and Cast target is written
++// as FP32 instead: the same graph in float32 (devices without FP16 shaders)
++thread_local bool g_fgxFp32 = false;
++struct FgxFp32Scope {
++    bool keep;
++    explicit FgxFp32Scope(bool on) : keep(g_fgxFp32) { g_fgxFp32 = on; }
++    ~FgxFp32Scope() { g_fgxFp32 = keep; }
++};
++
+ PbWriter makeAttrInt(const std::string& name, int64_t v) {
++    if (g_fgxFp32 && name == "to" && v == ONNX_FLOAT16) v = ONNX_FLOAT;   // PushMPC
+     PbWriter w;
+     w.writeString(1, name);
+     w.writeInt64(3, v);
+@@ -156,6 +176,12 @@
+ PbWriter makeTensorProto(const std::string& name, int64_t dtype,
+                          const std::vector<int64_t>& dims,
+                          const void* rawData, size_t rawBytes) {
++    if (g_fgxFp32 && dtype == ONNX_FLOAT16) {   // PushMPC
++        std::vector<float> f(rawBytes / sizeof(uint16_t));
++        for (size_t i = 0; i < f.size(); ++i) { uint16_t h; std::memcpy(&h, static_cast<const uint8_t*>(rawData) + i * 2, 2); f[i] = f16ToF32(h); }
++        const FgxFp32Scope off(false);
++        return makeTensorProto(name, ONNX_FLOAT, dims, f.data(), f.size() * sizeof(float));
++    }
+     PbWriter w;
+     for (int64_t d : dims) w.writeInt64(1, d);
+     w.writeInt64(2, dtype);
+@@ -165,6 +191,7 @@
+ }
+ 
+ PbWriter makeValueInfo(const std::string& name, int64_t dtype, const std::vector<int64_t>& dims) {
++    if (g_fgxFp32 && dtype == ONNX_FLOAT16) dtype = ONNX_FLOAT;   // PushMPC
+     PbWriter shape;
+     for (int64_t d : dims) {
+         PbWriter dim;
+@@ -191,6 +218,7 @@
      std::vector<PbWriter> nodes;
      std::vector<PbWriter> inits;
      std::unordered_map<std::string, bool> initSet;
@@ -98,7 +137,7 @@
  
      explicit OnnxBuilder(std::string p) : prefix(std::move(p)) {}
  
-@@ -278,7 +289,7 @@
+@@ -278,7 +306,7 @@
          if (!tensor) return nullptr;
          size_t elements = 1;
          for (const auto dim : shape) elements *= size_t(dim);
@@ -107,7 +146,7 @@
              err = "Unexpected FGXEMA32 tensor shape: " + key;
              return nullptr;
          }
-@@ -287,6 +298,23 @@
+@@ -287,6 +315,23 @@
  
      std::string conv2d(const std::string& x, const FgxTensor& wt, const FgxTensor* bt,
                         int64_t stride, int64_t pad, int64_t dilation, int64_t groups, const std::string& tag) {
@@ -131,7 +170,7 @@
          std::string wn = constFp16(wt.fp16, wt.dims, tag + "_w");
          std::vector<std::string> ins = { x, wn };
          if (bt) ins.push_back(constFp16(bt->fp16, bt->dims, tag + "_b"));
-@@ -376,6 +404,16 @@
+@@ -376,6 +421,16 @@
      std::string fastGelu(const std::string& x, const std::string& tag) {
          // com.microsoft::FastGelu maps directly to fused DML_OPERATOR_ACTIVATION_GELU (tanh approx),
          // avoiding ORT's 9-node FP32 CastLike/Pow/Sqrt/Tanh expansion of opset-20 Gelu(approximate="tanh")!
@@ -148,7 +187,7 @@
          return addNode("FastGelu", { x }, "", tag, {}, "com.microsoft");
      }
  
-@@ -784,6 +822,34 @@
+@@ -784,6 +839,34 @@
      return true;
  }
  
@@ -183,7 +222,7 @@
  } // namespace
  
  FgxFlowGeometry computeFgxFlowGeometry(uint32_t srcW, uint32_t srcH, uint32_t targetShort) {
-@@ -803,7 +869,7 @@
+@@ -803,7 +886,7 @@
      return g;
  }
  
@@ -192,7 +231,7 @@
                           std::unordered_map<std::string, FgxTensor>& outWeights,
                           std::string& error) {
      outWeights.clear();
-@@ -817,6 +883,7 @@
+@@ -817,6 +900,7 @@
          return false;
      }
  
@@ -200,7 +239,7 @@
      struct ModelMapping {
          HANDLE file = INVALID_HANDLE_VALUE;
          HANDLE mapping = nullptr;
-@@ -845,9 +912,49 @@
+@@ -845,9 +929,49 @@
          error = "Failed to memory-map VFG weight source file";
          return false;
      }
@@ -252,7 +291,7 @@
      static constexpr char kMagic[] = "FGXEMA32";
      constexpr size_t headerBytes = 16;
      constexpr size_t tensorHeaderBytes = 84;
-@@ -891,7 +998,7 @@
+@@ -891,7 +1015,7 @@
          const uint8_t* payload = base + pos + nameLen;
          pos += nameLen + size_t(nbytes);
  
@@ -261,7 +300,7 @@
          if (dtype != 2 || nbytes % sizeof(uint16_t) != 0) {
              error = "Unexpected FGXEMA32 dtype for tensor: " + name;
              return false;
-@@ -931,7 +1038,15 @@
+@@ -931,7 +1055,16 @@
                                 uint32_t padH, uint32_t padW,
                                 std::vector<uint8_t>& outBytes,
                                 std::string& error) {
@@ -272,12 +311,13 @@
 +                               uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
 +                               std::vector<uint8_t>& outBytes,
 +                               std::string& error) {
++    FgxFp32Scope fp32Scope(options.fp32);   // PushMPC
      OnnxBuilder gb("bb_");
 +    gb.opts = options;
      const std::string imgsIn = "imgs_pad";
  
      // Stage 1: CNN stem
-@@ -1004,7 +1119,7 @@
+@@ -1004,7 +1137,7 @@
              makeValueInfo("b4_app_ps", ONNX_FLOAT16, { 2, 16, h2, w2 }),
              makeValueInfo("b5_mot_ps", ONNX_FLOAT16, { 2, 32, h4, w4 }),
              makeValueInfo("b5_app_ps", ONNX_FLOAT16, { 2, 32, h4, w4 }),
@@ -286,7 +326,7 @@
      return true;
  }
  
-@@ -1012,7 +1127,15 @@
+@@ -1012,7 +1145,16 @@
                                 uint32_t padH, uint32_t padW,
                                 std::vector<uint8_t>& outBytes,
                                 std::string& error) {
@@ -297,12 +337,13 @@
 +                               uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
 +                               std::vector<uint8_t>& outBytes,
 +                               std::string& error) {
++    FgxFp32Scope fp32Scope(options.fp32);   // PushMPC
      OnnxBuilder gb("fh_");
 +    gb.opts = options;
      const int64_t H = int64_t(padH), W = int64_t(padW);
      const int64_t h2 = H / 2, w2 = W / 2;
      const int64_t h4 = H / 4, w4 = W / 4;
-@@ -1040,14 +1163,35 @@
+@@ -1040,14 +1182,35 @@
  
      // block.0 (135 -> 128 -> 128 -> 12 @ h4 x w4)
      std::string b0In = gb.addNode("Concat", { b5M0, b5M1, b5A0, b5A1, prevQ, currQ, tMapQ }, "", "", { makeAttrInt("axis", 1) });
@@ -339,7 +380,7 @@
  
      // 4-way backward warp at (H, W) using ONNX GridSample in FP32 (exact align_corners=1 + border clamp)
      std::vector<float> baseGrid(size_t(H * W * 2));
-@@ -1059,14 +1203,29 @@
+@@ -1059,14 +1222,29 @@
              baseGrid[size_t((y * W + x) * 2 + 1)] = gy;
          }
      }
@@ -371,7 +412,7 @@
          std::string fl = gb.transpose(gb.sliceAxes(flowF32, { fStart }, { fStart + 2 }, { 1 }), { 0, 2, 3, 1 });
          std::string grid = gb.addNode("Add", { cBaseGrid, gb.addNode("Mul", { fl, cFlowScale }) });
          std::string w32 = gb.addNode("GridSample", { imgF32, grid }, "", tag, {
-@@ -1081,6 +1240,7 @@
+@@ -1081,6 +1259,7 @@
      std::string wc0 = warpF32(currF32, 2, "warp_c0");
      std::string wp1 = warpF32(prevF32, 4, "warp_p1");
      std::string wc1 = warpF32(currF32, 6, "warp_c1");
@@ -379,7 +420,7 @@
  
      // block.1 (95 -> 128 -> 128 -> 12 @ h2 x w2)
      std::string extra = gb.addNode("Concat", { prevImg, currImg, wp0, wc0, wp1, wc1, b0Mask }, "", "", { makeAttrInt("axis", 1) });
-@@ -1095,17 +1255,22 @@
+@@ -1095,17 +1274,22 @@
      std::string tMapH = gb.addNode("Mul", { tOnesH, tIn });
  
      std::string b1In = gb.addNode("Concat", { b4M0, b4M1, b4A0, b4A1, extraH, flowH, tMapH }, "", "", { makeAttrInt("axis", 1) });
@@ -402,7 +443,7 @@
      outBytes = gb.serializeModel(
          "vfg_ema32_flow_head",
          {
-@@ -1116,10 +1281,7 @@
+@@ -1116,10 +1300,7 @@
              makeValueInfo("b5_app_ps", ONNX_FLOAT16, { 2, 32, h4, w4 }),
              makeValueInfo("timestep",  ONNX_FLOAT16, { 1, 1, 1, 1 }),
          },
@@ -414,7 +455,7 @@
      return true;
  }
  
-@@ -1612,4 +1774,17 @@
+@@ -1612,4 +1793,17 @@
      return true;
  }
  

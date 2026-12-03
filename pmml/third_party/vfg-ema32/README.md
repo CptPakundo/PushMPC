@@ -15,8 +15,8 @@ pmml then runs on any ONNX Runtime execution provider.
   execution providers without the com.microsoft domain; `floatPlanes`, plane codes as float tensors rounded by the
   host (no UINT16 tensors or Round); `padChannels`, convolution inputs zero-padded to a multiple of 4 channels;
   `headProbe`, the flow head's intermediates as extra outputs; `gatherWarp`, the warps as GatherElements and bilinear
-  weights instead of GridSample (execution providers without GridSample: MIGraphX); a one-node GELU probe graph for
-  checks;
+  weights instead of GridSample (execution providers without GridSample: MIGraphX); `fp32`, the backbone and flow
+  head in float32 (devices without FP16 shaders); a one-node GELU probe graph for checks;
 - `vfg_ema32_io.inc` (PushMPC's own, included at the end of the .cpp): the pack and merge graphs around the network
   (16-bit planes in and out, as upstream's preprocess and final merge shaders) and a Conv probe graph for checks.
 

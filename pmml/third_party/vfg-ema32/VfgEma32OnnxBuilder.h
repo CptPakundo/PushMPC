@@ -56,7 +56,7 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
 //             com.microsoft domain; the clip keeps u^3 inside FP16 and leaves tanh saturated exactly as without it)
 struct FgxBuildOptions {
     bool tanhGelu = false;
-    bool fp32 = false;   // float32 tensors between the graphs (so far: the pack and merge graphs' network side)
+    bool fp32 = false;   // float32 instead of float16: the backbone and flow head whole, the pack and merge graphs' network side
     bool floatPlanes = false;   // pack / merge: the 16-bit plane codes as float tensors, rounded by the host (EPs without
                                 // UINT16 tensors or Round: TensorRT-RTX, WebGPU)
     bool padChannels = false;   // convolutions: input channels zero-padded to a multiple of 4 (WebGPU)

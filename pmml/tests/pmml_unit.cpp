@@ -477,6 +477,12 @@ static void vfgEma32Golden() {
         std::string s(b.begin(), b.end());
         CHECK(s.find("GridSample") == std::string::npos && s.find("GatherElements") != std::string::npos);
         CHECK(buildFgxEma32FlowHeadOnnx(w, 384, 704, FgxBuildOptions{}, b, e) && std::string(b.begin(), b.end()).find("GridSample") != std::string::npos);
+        // A5: fp32: the same backbone with every FP16 weight as FP32 (about twice the bytes); the default bytes unchanged
+        std::vector<uint8_t> b16, b32;
+        FgxBuildOptions f32;
+        f32.fp32 = true;
+        CHECK(buildFgxEma32BackboneOnnx(w, 384, 704, FgxBuildOptions{}, b16, e) && buildFgxEma32BackboneOnnx(w, 384, 704, f32, b32, e));
+        CHECK(b32.size() > b16.size() * 18 / 10 && pmml::sha256Hex(b16.data(), b16.size()) == "8301457b75e39b40c25a38c7278c340994a99384785d0640cb2fba00116549ca");
         const auto geo = computeFgxFlowGeometry(1280, 720, 384);
         CHECK(buildFgxMergeOnnx(geo, true, g, b, e));
         s.assign(b.begin(), b.end());
