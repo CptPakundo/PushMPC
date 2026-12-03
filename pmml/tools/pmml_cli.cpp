@@ -11,7 +11,8 @@
 //          (+ files; --layout: the table's names and shapes)
 //   vfg-flow --weights LIB [--variant V] [--ref-backend B --ref-variant V]   VFG-EMA on a synthetic pair: flow, timings, parity
 //   vfg-gelu [--backend B] [--tanh-only]                                   the GELU node on a backend vs the formula
-//   vfg-conv [--backend B]                                                 FP16 Conv, input channels not a multiple of 4, vs a reference
+//   vfg-weights --extract LIB [--out F]                                    the weight table alone (cache) + its SHA-256
+//   vfg-conv [--backend B]                                               FP16 Conv, input channels not a multiple of 4, vs a reference
 //   vfg-io [--backend B] [--size WxH] [--target N] [--rgb]                 the pack / merge graphs vs CPU references
 // Common: --runtime DIR --models DIR --graphs DIR --backend ort:core:cpu:0 (or cpu, dml, trt-rtx, openvino, qnn,
 //         qnn-gpu, coreml, migraphx, ncnn) --tier fast|balanced|quality --motion H --fp16 --host-intermediates
@@ -621,6 +622,16 @@ int main(int argc, char** argv) {
     if (cmd == "vfg-flow") return cmdVfgFlow(a);
     if (cmd == "vfg-gelu") return cmdVfgGelu(a);
     if (cmd == "vfg-conv") return cmdVfgConv(a);
+    if (cmd == "vfg-weights") {   // --extract FILE [--out F]: the table cache (default <runtime>/models/fgxema32.table)
+        const std::string out = a.get("--out", a.get("--runtime", "runtime") + "/models/fgxema32.table");
+        std::string sha, err;
+        size_t n = 0;
+        if (!a.has("--extract") || !pmml::vfgEmaExtractTable(a.get("--extract"), out, &sha, &n, &err)) { std::fprintf(stderr, "vfg-weights: %s\n", err.empty() ? "--extract FILE" : err.c_str()); return 1; }
+        auto w = pmml::vfgEmaLoadWeights(out, &err);
+        if (!w) { std::fprintf(stderr, "vfg-weights: the cache does not load: %s\n", err.c_str()); return 1; }
+        std::printf("PMML_VFG_WEIGHTS table %zu bytes, %zu tensors, sha256 %s -> %s\n", n, pmml::vfgEmaTensorCount(*w), sha.c_str(), out.c_str());
+        return 0;
+    }
     if (cmd == "vfg-io") return cmdVfgIo(a);
     std::fprintf(stderr, "unknown command %s\n", cmd.c_str());
     return 2;

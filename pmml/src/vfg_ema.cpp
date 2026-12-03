@@ -11,6 +11,8 @@
 #include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -71,6 +73,51 @@ std::string vfgEmaFindWeights(const std::string& runtimeDir, std::string* tried)
     }
     if (tried) *tried = t;
     return {};
+}
+
+bool vfgEmaTableExtent(const uint8_t* data, size_t bytes, size_t* begin, size_t* end, std::string* err) {
+    static const char magic[] = "FGXEMA32";
+    const uint8_t* h = std::search(data, data + bytes, magic, magic + 8);
+    if (h == data + bytes || size_t(data + bytes - h) < 16) { if (err) *err = "no FGXEMA32 table in the file"; return false; }
+    uint32_t version = 0, count = 0;
+    std::memcpy(&version, h + 8, 4);
+    std::memcpy(&count, h + 12, 4);
+    if (version != 1 || count == 0 || count > 4096) { if (err) *err = "unsupported FGXEMA32 header"; return false; }
+    size_t pos = size_t(h - data) + 16;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (bytes - pos < 84) { if (err) *err = "truncated FGXEMA32 tensor header"; return false; }
+        uint32_t nameLen = 0;
+        uint64_t nbytes = 0;
+        std::memcpy(&nameLen, data + pos, 4);
+        std::memcpy(&nbytes, data + pos + 76, 8);
+        pos += 84;
+        if (nameLen == 0 || nameLen > 512 || nameLen > bytes - pos || nbytes > bytes - pos - nameLen) { if (err) *err = "malformed FGXEMA32 tensor entry"; return false; }
+        pos += nameLen + size_t(nbytes);
+    }
+    *begin = size_t(h - data);
+    *end = pos;
+    return true;
+}
+
+bool vfgEmaExtractTable(const std::string& src, const std::string& out, std::string* sha, size_t* tableBytes, std::string* err) {
+    std::ifstream f(std::filesystem::u8path(src), std::ios::binary);
+    if (!f) { if (err) *err = "cannot read " + src; return false; }
+    std::vector<uint8_t> all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    size_t b = 0, e = 0;
+    if (!vfgEmaTableExtent(all.data(), all.size(), &b, &e, err)) return false;
+    const std::string digest = sha256Hex(all.data() + b, e - b);
+    const auto tmp = std::filesystem::u8path(out + ".tmp");
+    {
+        std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
+        if (!o || !o.write(reinterpret_cast<const char*>(all.data() + b), std::streamsize(e - b))) { if (err) *err = "cannot write " + out; return false; }
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, std::filesystem::u8path(out), ec);
+    if (ec) { if (err) *err = "cannot write " + out + ": " + ec.message(); return false; }
+    std::ofstream(std::filesystem::u8path(out + ".sha256"), std::ios::trunc) << digest << "\n";
+    if (sha) *sha = digest;
+    if (tableBytes) *tableBytes = e - b;
+    return true;
 }
 
 size_t vfgEmaTensorCount(const VfgEmaWeights& w) { return w.t.size(); }

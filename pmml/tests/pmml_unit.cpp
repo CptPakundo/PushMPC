@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <unordered_map>
 #include <string>
@@ -205,6 +206,28 @@ static void vfgWeightsSearch() {
     setEnv("PMML_VFG_WEIGHTS", "/no/such/override");   // the override wins even when missing
     CHECK(pmml::vfgEmaFindWeights(rt.string()) == "/no/such/override");
     setEnv("PMML_VFG_WEIGHTS", keep.c_str());
+    // the table extent: junk, the header (version 1, 2 tensors), each 84-byte header + name + payload, junk
+    std::vector<uint8_t> f(37, 0xAB);
+    const size_t start = f.size();
+    auto put32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) f.push_back(uint8_t(v >> (8 * i))); };
+    for (char ch : std::string("FGXEMA32")) f.push_back(uint8_t(ch));
+    put32(1); put32(2);
+    for (int t = 0; t < 2; ++t) {
+        const std::string name = t ? "b.weight" : "a";
+        const size_t h = f.size();
+        f.resize(h + 84, 0);
+        const uint32_t nl = uint32_t(name.size()), nd = 1, dt = 2;
+        const uint64_t dim = 3, nb = 6;
+        std::memcpy(&f[h], &nl, 4); std::memcpy(&f[h + 4], &nd, 4); std::memcpy(&f[h + 8], &dim, 8); std::memcpy(&f[h + 72], &dt, 4); std::memcpy(&f[h + 76], &nb, 8);
+        for (char ch : name) f.push_back(uint8_t(ch));
+        for (int i = 0; i < 6; ++i) f.push_back(uint8_t(i));
+    }
+    const size_t stop = f.size();
+    f.insert(f.end(), 50, 0xCD);
+    size_t b = 0, e = 0;
+    CHECK(pmml::vfgEmaTableExtent(f.data(), f.size(), &b, &e, nullptr) && b == start && e == stop);
+    f[stop - 7 - 84 + 76] = 0xFF;   // the second tensor's payload size past the end
+    CHECK(!pmml::vfgEmaTableExtent(f.data(), f.size(), &b, &e, nullptr));
     fs::remove_all(rt);
 }
 

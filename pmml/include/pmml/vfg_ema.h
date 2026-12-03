@@ -22,6 +22,13 @@ std::shared_ptr<const VfgEmaWeights> vfgEmaLoadWeights(const std::string& path, 
 // nvvfx/libs/libnvVFXVideoFrameGeneration.so; Windows runtime\nvidia-vfg\nvVFXVideoFrameGeneration.dll of the PushMPC
 // install (%LOCALAPPDATA%\PushMPC, or beside runtimeDir). tried: the paths looked at, ";"-separated.
 std::string vfgEmaFindWeights(const std::string& runtimeDir, std::string* tried = nullptr);
+// the weight table's byte range inside a file that holds it (the FGXEMA32 header and its tensors, as the reader walks
+// them): [*begin, *end)
+bool vfgEmaTableExtent(const uint8_t* data, size_t bytes, size_t* begin, size_t* end, std::string* err);
+// the table cache: only the table copied from src into out (FGXEMA32 in the 2.2.3 library: 186.6 MB of the 207.3 MB file,
+// the rest is NVIDIA's code; the reader takes either);
+// sha256Hex of the table bytes in *sha (written beside it as out + ".sha256")
+bool vfgEmaExtractTable(const std::string& src, const std::string& out, std::string* sha, size_t* tableBytes, std::string* err);
 size_t vfgEmaTensorCount(const VfgEmaWeights& w);
 // the table's tensor names and shapes, sorted by name (no values): a synthetic table of the same layout lets the graph
 // builders be checked anywhere, without NVIDIA's weights
