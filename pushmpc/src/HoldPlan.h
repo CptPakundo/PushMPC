@@ -35,15 +35,38 @@ inline constexpr uint32_t kHoldLineArt = 2u;      // line-art protection in the 
 inline constexpr uint32_t kHoldSigns = 4u;        // typeset signs held (the PushFPS Subtitle Hold sign zone)
 inline constexpr uint32_t kHoldLiveTransients = 8u;   // flash / impact hold also when the picture is not animation
 inline constexpr uint32_t kHoldFilmTime = 16u;        // P9: drawn parts of 24p-grid shots in 29.97 video switch at film time
-// The source repair is wanted unless the hold compose runs and no side of it is Full (Camera only / Off: drawings keep
-// their own timing). P44: holdOn must be THIS graph's (pushcore runs initHold before initRepair): read before initHold, a
-// cold open saw false (repair on in Camera only) and a warm reload the graph before's true.
-inline bool HoldRepairWanted(bool holdOn, AnimMode m0, AnimMode m1) { return !holdOn || m0 == AnimMode::Full || m1 == AnimMode::Full; }
+// The source repair is wanted unless the hold compose runs and every side of it is Off. P51: Camera only runs it too, for
+// the camera only: the user's rule "Camera only smooths 24 -> 30 pulldown judder on camera pans as the default does". What
+// it may lay in is LayInPartFor below: the whole-frame plan of a phase-locked repeat or of a wholly held frame inside a
+// camera move (a 24p pan pulled to 29.97 stops on every repeat without it), never a per-cell part of a drawing; a whole
+// plan whose drawing is redrawn at its end is held as drawn (the host's span verdict, round 16), as in Full. Drawn parts
+// in the generated frames stay with the hold compose (held, camera-warped, until their own next drawing). Before P51
+// (P44/P45) Camera only ran no repair, so its pans kept the pulldown stop.
+// P44: holdOn must be THIS graph's (pushcore runs initHold before initRepair): read before initHold, a cold open saw
+// false and a warm reload the graph before's true.
+inline bool HoldRepairWanted(bool holdOn, AnimMode m0, AnimMode m1) { return !holdOn || m0 != AnimMode::Off || m1 != AnimMode::Off; }
 // P44: the hold-only path pushes the drawn evidence (the content gate's only input) itself where Camera only runs without
-// the source repair. Only there: a Full graph without the repair (no span stream) keeps its behaviour.
+// the source repair (P51: no span stream on this graph, or PUSHMPC_REGION_REPAIR=0; with the repair, repairWith pushes it).
+// Only Camera only: a Full graph without the repair (no span stream) keeps its behaviour. The caller checks !repairMode().
 inline bool CameraOnlyEvidence(bool holdOn, AnimMode m0, AnimMode m1)
 {
-    return holdOn && !HoldRepairWanted(holdOn, m0, m1) && (m0 == AnimMode::CameraOnly || m1 == AnimMode::CameraOnly);
+    return holdOn && m0 != AnimMode::Full && m1 != AnimMode::Full && (m0 == AnimMode::CameraOnly || m1 == AnimMode::CameraOnly);
+}
+// P51: may the source repair lay this part in on a graph whose most permissive side runs mode m? Full: the round-18 rule
+// (LayInPart: the whole-frame plan only). Camera only: the whole-frame plan only, stated here on its own so a later
+// widening of Full's rule cannot reach Camera only's drawings. Off: nothing.
+inline bool LayInPartFor(AnimMode m, const RepairGroup& g)
+{
+    if (m == AnimMode::Off) return false;
+    if (m == AnimMode::CameraOnly) return g.whole;
+    return LayInPart(g);
+}
+// the most permissive side of a graph for the source repair (Full > Camera only > Off)
+inline AnimMode RepairModeOf(AnimMode m0, AnimMode m1)
+{
+    if (m0 == AnimMode::Full || m1 == AnimMode::Full) return AnimMode::Full;
+    if (m0 == AnimMode::CameraOnly || m1 == AnimMode::CameraOnly) return AnimMode::CameraOnly;
+    return AnimMode::Off;
 }
 
 // ---- block match (CPU; 8 x 8 cells per block) ----
@@ -581,6 +604,16 @@ struct HoldPlan {
     bool any() const { return whole || cells > 0; }
 };
 inline constexpr int kHoldDilate = 2;   // cells round an object (the feather is in the compose)
+// P51: the pair (s, s + 1) right after a whole-frame lay-in at s (phase t of its span d0 -> s + 1). Its plan's camera was
+// measured on the SOURCE, where s repeats d0 (or is a held frame of it): the whole step d0 -> s + 1. The pair's real frame
+// A is the laid-in s, which already sits at phase t, so the real pair moves only (1 - t) of the step: an object held
+// camera-warped by the whole step would run ahead of the picture by t of a step and snap back at B. The plan's camera is
+// scaled to the part of the step left (Camera only's held drawings; PushCoreGpu.cpp composeHolds).
+inline void CameraAfterLayIn(HoldPlan& p, float t)
+{
+    const float r = std::clamp(1.f - t, 0.f, 1.f);
+    p.camDx *= r; p.camDy *= r; p.camScale = 1.f + (p.camScale - 1.f) * r;
+}
 
 // sweep of an object's changed cells back along its motion (the in-between ghost lies between its footprints), dilated
 inline void PaintSweep(const ObjectClass& o, uint32_t W, uint32_t H, std::vector<uint8_t>& mask, uint32_t& set)

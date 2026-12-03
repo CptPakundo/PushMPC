@@ -2290,10 +2290,11 @@ static void TestHoldShed()
 static void TestCameraOnlyEvidence()
 {
     using M = AnimMode;
-    Check(!HoldRepairWanted(true, M::CameraOnly, M::CameraOnly) && HoldRepairWanted(false, M::CameraOnly, M::CameraOnly),
-          "P44 HoldRepairWanted: Camera only wants no source repair once this graph's hold compose is on; read before initHold (holdOn still false) it would want it (the old cold-open bug)");
-    Check(HoldRepairWanted(true, M::Full, M::Full) && HoldRepairWanted(true, M::Full, M::CameraOnly) && HoldRepairWanted(true, M::CameraOnly, M::Full) && !HoldRepairWanted(true, M::Off, M::Off),
-          "P44 HoldRepairWanted: Full on either side wants the repair, Off does not");
+    // P51 (changed on purpose): Camera only runs the source repair too, for whole-frame plans only (TestCameraOnlyPulldown)
+    Check(HoldRepairWanted(true, M::CameraOnly, M::CameraOnly) && HoldRepairWanted(false, M::Off, M::Off) && !HoldRepairWanted(true, M::Off, M::Off),
+          "P51 HoldRepairWanted: Camera only wants the source repair (whole-frame plans); only a hold compose with every side Off does not, and read before initHold (holdOn false) the repair is wanted");
+    Check(HoldRepairWanted(true, M::Full, M::Full) && HoldRepairWanted(true, M::Full, M::CameraOnly) && HoldRepairWanted(true, M::CameraOnly, M::Full) && HoldRepairWanted(true, M::CameraOnly, M::Off),
+          "P44 / P51 HoldRepairWanted: Full or Camera only on either side wants the repair");
     Check(CameraOnlyEvidence(true, M::CameraOnly, M::CameraOnly) && CameraOnlyEvidence(true, M::CameraOnly, M::Off) && CameraOnlyEvidence(true, M::Off, M::CameraOnly),
           "P44 CameraOnlyEvidence: Camera only (also a camera | off split) feeds the drawn evidence from the hold-only path");
     Check(!CameraOnlyEvidence(true, M::Full, M::Full) && !CameraOnlyEvidence(true, M::Full, M::CameraOnly) && !CameraOnlyEvidence(true, M::CameraOnly, M::Full) &&
@@ -2318,6 +2319,60 @@ static void TestCameraOnlyEvidence()
     bool everOpen = false;
     for (int i = 0; i < 240; ++i) { const DrawnPush d = DrawnEvidencePush(i % 5 == 4, i % 5 == 4, false); ev2.Push(d.evidence); part2.Push(d.partial); everOpen |= ContentGate(2, ev2.Animation(), part2.Size(), part2.Ratio()); }
     Check(!everOpen, "P44: a pulldown's phase-locked repeats alone never open the gate (no drawings proven)");
+}
+// P51: Camera only smooths a 24p pan pulled to 29.97 as the default does: the source repair lays in the whole-frame plan of
+// a phase-locked repeat (and of a wholly held frame inside a camera move), never a per-cell part of a drawing; a whole
+// plan whose drawing is redrawn at its end is flagged redrawn (held as drawn by the host's span verdict, as in Full).
+// After a whole lay-in at s (phase t), the hold plan of the pair (s, s + 1) moves only the rest of the step.
+static void TestCameraOnlyPulldown()
+{
+    using M = AnimMode;
+    const uint32_t W = 160, H = 90;
+    auto pic = [&](double cam, double drawX, bool redraw) {
+        CellGrid g; g.w = W; g.h = H; g.cell = 4; g.v.resize(size_t(W) * H);
+        for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) {
+            const double bx = x + cam;
+            float v = float(70 + 25 * std::sin(bx * 0.37) * std::cos(y * 0.29) + 20 * std::sin(bx * 0.113 + y * 0.07) + 15 * std::cos(bx * 0.051 - y * 0.19));
+            if (x >= drawX && x < drawX + 20 && y >= 30 && y < 60) v = redraw ? float(40 + 60 * ((x / 3 + y / 5) % 2)) : float(180 + 20 * std::sin(x * 0.9 - drawX * 0.9));
+            g.v[size_t(y) * W + x] = v;
+        }
+        return g;
+    };
+    // kind 0: a 24p pan (2 cells per film frame), slot s shows film floor(0.8 s); kind 1: the same with the drawing on the
+    // camera redrawn on every other film frame; kind 2: a still camera, a drawing on twos (per-cell parts)
+    std::string got;
+    for (int kind = 0; kind < 3; ++kind) {
+        std::map<uint64_t, CellGrid> grids; std::map<uint64_t, RegionFrame> frames;
+        for (int f = 0; f < 20; ++f) {
+            const int film = int(std::floor(0.8 * f));
+            grids[uint64_t(f)] = kind == 2 ? pic(0.0, 60 + 4.0 * (f / 2), false) : pic(2.0 * film, 60, kind == 1 && film % 2);
+            if (f) {
+                frames[uint64_t(f)] = CompareRegions(grids[uint64_t(f - 1)], grids[uint64_t(f)]);
+                if (kind != 2 && film == int(std::floor(0.8 * (f - 1)))) MarkRepeat(frames[uint64_t(f)]);
+            }
+        }
+        auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = frames.find(q); return it == frames.end() ? nullptr : &it->second; };
+        auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = grids.find(q); return it == grids.end() ? nullptr : &it->second; };
+        if (kind < 2) {
+            const auto gs = PlanRepairs(11, frameAt, gridAt, kLookahead);   // 11: the repeat of 10
+            const bool whole = gs.size() == 1 && gs[0].whole && gs[0].d0 == 10 && gs[0].d1 == 12 && std::fabs(gs[0].t - 0.5f) < 1e-3f;
+            const bool cam = whole && LayInPartFor(M::CameraOnly, gs[0]), full = whole && LayInPartFor(M::Full, gs[0]), off = whole && LayInPartFor(M::Off, gs[0]);
+            if (kind == 0) Check(cam && full && !off && !gs[0].redrawn, "P51 Camera only, a pulldown repeat in a 24p pan: the whole-frame plan 10 -> 12 at t 0.5 is laid in, as in Full (Off: none)");
+            else Check(whole && gs[0].redrawn, "P51 Camera only, a pulldown repeat in a pan whose drawing is redrawn at its end: flagged redrawn, held as drawn by the span verdict (the stop stays, as in Full)");
+        } else {
+            int parts = 0, camKept = 0, fullKept = 0;
+            for (int f = 5; f <= 13; ++f)
+                for (const auto& g : PlanRepairs(uint64_t(f), frameAt, gridAt, kLookahead)) { ++parts; camKept += LayInPartFor(M::CameraOnly, g); fullKept += LayInPartFor(M::Full, g) != LayInPart(g); }
+            Check(parts > 0 && camKept == 0 && fullKept == 0, "P51 Camera only, a drawing on twos under a still camera: " + std::to_string(parts) + " per-cell parts planned, none laid in by Camera only; Full keeps LayInPart");
+        }
+    }
+    Check(RepairModeOf(M::CameraOnly, M::CameraOnly) == M::CameraOnly && RepairModeOf(M::Full, M::CameraOnly) == M::Full && RepairModeOf(M::Off, M::CameraOnly) == M::CameraOnly &&
+          RepairModeOf(M::Off, M::Off) == M::Off, "P51 RepairModeOf: the most permissive side (Full > Camera only > Off)");
+    HoldPlan p; p.camDx = 4.f; p.camDy = -2.f; p.camScale = 1.1f;
+    CameraAfterLayIn(p, 0.5f);
+    HoldPlan q; q.camDx = 3.f; CameraAfterLayIn(q, 0.f);
+    Check(std::fabs(p.camDx - 2.f) < 1e-5f && std::fabs(p.camDy + 1.f) < 1e-5f && std::fabs(p.camScale - 1.05f) < 1e-5f && q.camDx == 3.f,
+          "P51 CameraAfterLayIn: after a whole lay-in at t 0.5 the pair moves half the step (camera and zoom), at t 0 all of it");
 }
 static void TestStillGate()
 {
@@ -2399,6 +2454,7 @@ int main()
     TestLiveTransients();
     TestStillGate();
     TestCameraOnlyEvidence();
+    TestCameraOnlyPulldown();
     TestGpu();
     TestLayered();
     TestRegionRules();

@@ -1333,8 +1333,10 @@ struct PushCore {
     std::map<uint64_t, std::array<pushmpc::held::HoldPlan, 2>> holdReady;   // submit thread: plans taken with their frame
     ID3D12Resource* holdPrevReal = nullptr;
     uint64_t holdPairs = 0, holdFrames = 0, holdFlashes = 0, holdLineFrames = 0, holdFail = 0, holdGated = 0;
+    uint64_t holdAfterLayIn = 0;   // P51: plans whose camera was scaled after a whole-frame lay-in (CameraAfterLayIn)
     bool holdRepairWanted() const { return pushmpc::held::HoldRepairWanted(holdOn, holdMode[0], holdMode[1]); }
-    // P44: Camera only (no side runs Full, so no source repair): the drawn evidence comes from the hold-only path (pushDrawnEvidence)
+    // P44: Camera only without a running source repair (P51: it runs the repair for whole-frame plans where a span stream
+    // exists): the drawn evidence comes from the hold-only path (pushDrawnEvidence)
     bool cameraOnlyEvidence() const { return pushmpc::held::CameraOnlyEvidence(holdOn, holdMode[0], holdMode[1]); }
     bool holdRetimeWanted() const { return !holdOn || (holdMode[0] == pushmpc::held::AnimMode::Full && holdMode[1] == pushmpc::held::AnimMode::Full); }
     std::atomic<float> planThr{pushmpc::held::kCellChangeCodes}, planNoise{0.f};
@@ -1391,6 +1393,7 @@ struct PushCore {
     }
     double pendingRepairMs = 0;   // the repair queued for the frame that goes to the graph next (admission's queue prediction)
     std::map<std::tuple<uint64_t, uint64_t, uint64_t>, uint8_t> spanDecision;   // (d0, d1, pair start) -> SpanRoute for the whole span (drop, main, Low)
+    std::map<uint64_t, std::pair<float, uint64_t>> wholeLaidOf;   // P51 (submit thread): source frame -> (t, d1) of its whole-frame lay-in
     std::vector<uint8_t> routes;                               // repairWith: the route (SpanRoute) of each kept part
     std::set<uint64_t> repairedAhead;                          // frames repaired as a future end (the cascade), not yet at the graph
     uint64_t cascadeEnds = 0, cascadeMissed = 0;               // future ends repaired first / without a plan in time
@@ -3645,7 +3648,7 @@ struct PushCore {
         holdPrevReal = nullptr; holdReady.clear();
         (void)holdDeferOn();   // logs which path the compose takes (the A/B switch proof)
         showClass.Reset(); animClassNow = 0;
-        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdScrollPairs = 0; holdShedPairs = 0; holdCutPairs = 0; holdNoPlanPairs = 0; holdShed = false; holdOverLogged = false;
+        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdAfterLayIn = 0; wholeLaidOf.clear(); holdScrollPairs = 0; holdShedPairs = 0; holdCutPairs = 0; holdNoPlanPairs = 0; holdShed = false; holdOverLogged = false;
         startPlanner();
         auto modeName = [](AnimMode m) { return m == AnimMode::CameraOnly ? "Camera only" : m == AnimMode::Off ? "Off" : "Full"; };
         veyra::log::info("pushcore", std::format("hold compose on: animation mode {}, transients {}{}, line art {}{}", modeName(holdMode[0]),
@@ -3723,11 +3726,13 @@ struct PushCore {
         while (marksOf.size() > 16) marksOf.erase(marksOf.begin());
         while (holdOf.size() > 32) holdOf.erase(holdOf.begin());
     }
-    // the split: a side that does not run Full gets no source repair (its half of every part's mask is given back)
+    // the split: a side that runs Off gets no source repair (its half of every part's mask is given back); P51: a Camera only
+    // side keeps the whole-frame plans (the only ones laid in on any side since round 18: LayInPartFor)
     void clipRepairToSplit(PlanResult& r, uint64_t seq) {
         using pushmpc::held::AnimMode;
         const bool swap = seq >= holdSwapAt;
-        const bool fullL = holdMode[swap ? 1 : 0] == AnimMode::Full, fullR = holdMode[swap ? 0 : 1] == AnimMode::Full;
+        const AnimMode mL = holdMode[swap ? 1 : 0], mR = holdMode[swap ? 0 : 1];
+        const bool fullL = mL != AnimMode::Off, fullR = mR != AnimMode::Off;
         if (fullL && fullR) return;
         for (auto& g : r.groups) {
             if (!g.w || g.mask.size() != size_t(g.w) * g.h) continue;
@@ -3756,6 +3761,12 @@ struct PushCore {
         // nobody looked at, so nothing is composed into it either (line art ran on every generated frame with or without one)
         if (hp[0].cut || hp[1].cut) { ++holdCutPairs; return PUSHCORE_OK; }
         if (!havePlan) { ++holdNoPlanPairs; return PUSHCORE_OK; }
+        // P51: the pair right after a whole-frame lay-in that ends here moves only the rest of the step (HoldPlan.h
+        // CameraAfterLayIn); Camera only's held drawings follow that (Full's plans as before)
+        if (auto w = wholeLaidOf.find(seq - 1); w != wholeLaidOf.end()) {
+            if (w->second.second == seq) for (int i = 0; i < 2; ++i) if (holdMode[i] == AnimMode::CameraOnly) { CameraAfterLayIn(hp[size_t(i)], w->second.first); ++holdAfterLayIn; }
+            wholeLaidOf.erase(w);
+        }
         const bool anim = holdAnimNow.load();
         const bool swap = seq >= holdSwapAt;
         holdBudget();
@@ -3929,9 +3940,9 @@ struct PushCore {
     void holdLogClose() {
         veyra::log::info("pushcore", std::format("hold compose: {} pairs held ({} flash / impact pairs whole), {} generated frames composed, {} with line art; "
             "{} pairs gated (not animation), {} failures; block match {:.2f} ms a pair (planner thread); class {} (0 unknown, 1 feature, 2 TV limited, 3 mixed CG); "
-            "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}; {} pairs across a scene cut, {} with no plan (nothing composed)",
+            "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}; {} pairs across a scene cut, {} with no plan (nothing composed); {} Camera only plans after a whole-frame lay-in (camera scaled)",
             holdPairs, holdFlashes, holdFrames, holdLineFrames, holdGated, holdFail, holdMatchMs.load(), animClassNow.load(), holdScrollPairs.load(), holdShedPairs,
-            signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off", holdCutPairs, holdNoPlanPairs));
+            signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off", holdCutPairs, holdNoPlanPairs, holdAfterLayIn));
         // the path the composes took (the -Step mpchold proof: pairs actually deferred, not only the path asked for) and the
         // route's D3D11 GPU times (timestamps after any queued wait: a compose p50 far below the FG group = the compose only)
         veyra::log::info("pushcore", std::format("hold compose path: {} pairs deferred (no GPU wait on the host's D3D11 context), {} the old way ({}); "
@@ -3955,7 +3966,9 @@ struct PushCore {
         const bool useFlow = !useVfg && forced != "fsr" && forced != "frc" && veyra::pushflow::runtimeInstalled(runtimeDir);
         if (!useVfg && !useFlow && !midStreamPossible()) { veyra::log::info("pushcore", "source repair off: the graph is not on VFG, PushFlow's runtime is not installed and no midpoint stream (AMD FRC, FSR 3.1) is available (held frames re-timed whole)"); return; }
         if (repairEnvOff()) { veyra::log::info("pushcore", "source repair off (PUSHMPC_REGION_REPAIR=0)"); return; }
-        if (!holdRepairWanted()) { veyra::log::info("pushcore", "source repair off: Animation mode Camera only / Off (drawings keep their own timing)"); return; }
+        if (!holdRepairWanted()) { veyra::log::info("pushcore", "source repair off: Animation mode Off (drawings keep their own timing)"); return; }
+        if (holdOn && pushmpc::held::RepairModeOf(holdMode[0], holdMode[1]) == pushmpc::held::AnimMode::CameraOnly)
+            veyra::log::info("pushcore", "source repair for Camera only: whole-frame lay-ins only (pulldown repeats and held frames inside camera moves); drawings keep their own timing");
         if (!repairPass.ready() && !repairPass.init(d11.Get())) { veyra::log::warn("pushcore", "source repair unavailable (held frames re-timed whole, graph at k): " + repairPass.why()); return; }
         const uint32_t w = (stream.width + 1) & ~1u, h = (stream.height + 1) & ~1u;
         const bool p010 = stream.format == PUSHCORE_INPUT_P010;
@@ -4407,8 +4420,10 @@ struct PushCore {
         if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; }
         // round 18 (HeldFrames.h LayInAllowed): a partly held frame steps aside (its held parts keep their source drawing)
         if (!LayInAllowed(wholly, plan.repeat)) { ++partlyKept; return PUSHCORE_OK; }
-        // round 18 (HeldFrames.h LayInPart): of a wholly held frame only the whole-frame plan (repeat, pan) is laid in
-        { const size_t before = groups.size(); groups.erase(std::remove_if(groups.begin(), groups.end(), [](const RepairGroup& g) { return !LayInPart(g); }), groups.end());
+        // round 18 (HeldFrames.h LayInPart): of a wholly held frame only the whole-frame plan (repeat, pan) is laid in; P51
+        // (HoldPlan.h LayInPartFor): Camera only by its own rule, the whole-frame plan only (no hold compose: Full's rule)
+        { const AnimMode rm = holdOn ? RepairModeOf(holdMode[0], holdMode[1]) : AnimMode::Full;
+          const size_t before = groups.size(); groups.erase(std::remove_if(groups.begin(), groups.end(), [rm](const RepairGroup& g) { return !LayInPartFor(rm, g); }), groups.end());
           partsKept += before - groups.size(); if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; } }
         // Decisions per (part, span), made at the span's first frame and kept for the whole span (a part repaired at s and
         // not at s + 1 would step forward and back): the live-action gate (a wholly held frame always passes) and the
@@ -4548,6 +4563,8 @@ struct PushCore {
         }
         job.produced = produced;
         if (!produced) { regionEndTiming(); return PUSHCORE_OK; }
+        // P51: the phase of a whole-frame lay-in, for the hold plan of the pair after it (composeHolds: CameraAfterLayIn)
+        if (groups[0].whole) { wholeLaidOf[p.seq] = { groups[0].t, groups[0].d1 }; while (wholeLaidOf.size() > 16) wholeLaidOf.erase(wholeLaidOf.begin()); }
         // the D3D11 context waits on the GPU for the span work, and with it for every frame generation group queued before
         // it on the graph's queue (and so does every D3D11 command the host queues after it), but the CPU goes on and the
         // graph's queue stays fed (the only path since round 10: see repJob)
