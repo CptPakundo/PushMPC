@@ -1427,6 +1427,9 @@ struct PushCore {
     }
     // the full cascade (research P8); PUSHMPC_REPAIR_CASCADE=0 turns it off (the queue then still looks 6 ahead)
     bool cascadeOn() const { const char* e = std::getenv("PUSHMPC_REPAIR_CASCADE"); return !(e && std::atoi(e) == 0); }
+    // P41 TEST ONLY (HeldFrames.h RetimeTestMode): PUSHMPC_TEST_RETIME=1 (gated) or 2 (ungated) re-times held parts across
+    // their span; unset (every host, every user): 0, the product's rules. Read once per process.
+    static int retimeTest() { static const int m = pushmpc::held::RetimeTestMode(std::getenv("PUSHMPC_TEST_RETIME")); return m; }
     // Repair mode (VFG, the span stream running): held frames are repaired in place and every source frame goes to the
     // graph with k outputs; nothing is dropped and no pair spans more than one source frame.
     bool repairMode() const { return retimingOn() && spanVfgOk && repairPass.ready(); }
@@ -4215,7 +4218,7 @@ struct PushCore {
             try {
                 auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = regionOf.find(q); return it == regionOf.end() ? nullptr : &it->second; };
                 auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = gridOf.find(q); return it == gridOf.end() ? nullptr : &it->second; };
-                if (spanVfgOk) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats);
+                if (spanVfgOk) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats, retimeTest() != 0);
                 { static const bool noLayIn = testOff("layin"); if (noLayIn) r.groups.clear(); }   // TEST ONLY (round 17): planned, nothing laid in
                 if (auto h = holdOf.find(j.seq); h != holdOf.end()) { r.hold[0] = std::move(h->second[0]); r.hold[1] = std::move(h->second[1]); holdOf.erase(h); }
                 const auto wh = whollyHeld.find(j.seq);
@@ -4389,9 +4392,10 @@ struct PushCore {
             plan.repeat ? "a repeat (none)" : wholly ? "wholly held" : exact ? "an exact partial hold" : "none"));
         if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; }
         // round 18 (HeldFrames.h LayInAllowed): a partly held frame steps aside (its held parts keep their source drawing)
-        if (!LayInAllowed(wholly, plan.repeat)) { ++partlyKept; return PUSHCORE_OK; }
+        const int rt = retimeTest();   // P41 test only (0 in every product run)
+        if (!RetimeLayInAllowed(rt, wholly, plan.repeat)) { ++partlyKept; return PUSHCORE_OK; }
         // round 18 (HeldFrames.h LayInPart): of a wholly held frame only the whole-frame plan (repeat, pan) is laid in
-        { const size_t before = groups.size(); groups.erase(std::remove_if(groups.begin(), groups.end(), [](const RepairGroup& g) { return !LayInPart(g); }), groups.end());
+        { const size_t before = groups.size(); groups.erase(std::remove_if(groups.begin(), groups.end(), [rt](const RepairGroup& g) { return !RetimeLayInPart(rt, g); }), groups.end());
           partsKept += before - groups.size(); if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; } }
         // Decisions per (part, span), made at the span's first frame and kept for the whole span (a part repaired at s and
         // not at s + 1 would step forward and back): the live-action gate (a wholly held frame always passes) and the
@@ -4425,7 +4429,7 @@ struct PushCore {
                     int why = -1;
                     SpanRoute route = SpanRoute::Main;
                     if (!gate) why = 0;
-                    else if (g.redrawn) why = 9;   // round 16: redrawn at the span's first frame: held as drawn for the whole span
+                    else if (RetimeHeld(rt, g)) why = 9;   // round 16: redrawn at the span's first frame: held as drawn for the whole span (P41 test: its share rule)
                     else if (!wholly && graphOver) why = 1;
                     else if (over && admittedNew) {
                         route = lowRoute ? lowPolicy.RouteOverBudget(lowOk, graphP95, repP95, 0.0, budget, lowNew) : SpanRoute::Drop;
@@ -5394,6 +5398,8 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         }
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
+        if (const int m = PushCore::retimeTest()) veyra::log::info("pushcore", std::format("TEST ONLY PUSHMPC_TEST_RETIME={}: held parts re-timed across their span ({}), spans over {} frames move only their last {}",
+            m, m == 1 ? "gated: a part with more than 20 % of its judged cells redrawn is held whole" : "ungated: every planned part laid in", pushmpc::held::kCadenceCap, pushmpc::held::kCadenceCap));
         {
             // AMD NR on RX 9000 (lmxxf) runs PushFPS's HIP self-test in a child process first (issue 88); PushFPS uses its
             // own exe for it, pushcore the small pushcore_hip_preflight.exe beside this DLL
