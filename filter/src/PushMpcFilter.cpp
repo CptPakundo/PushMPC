@@ -70,6 +70,7 @@
 #include "PushMpcPassConvert.h"     // pass-through CPU conversions (YUY2, RGB32) for renderers that refuse NV12 / P010
 #include "PushMpcReload.h"          // F-T1: the settings reload on its own thread, bounded, never beside a close
 #include "PushMpcAdmission.h"       // round 6: FG admission and a hold compose (HoldExcuse)
+#include "PushMpcPacing.h"          // P71: the Deliver lead from the window's display, the late rule per pair
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
 #include <VersionHelpers.h>
 #include <IVideoRenderer.h>   // MPC Video Renderer's settings interface (live HDR settings)
@@ -2124,6 +2125,7 @@ public:
             EnsureGpu(0);
             // only Windows HDR matters here: no VRR probe (NVAPI and the driver profile take ~200 ms; the open asks again)
             m_display = pm::QueryDisplay(pm::PlayerWindow(), pm::VrrMode::Off, m_gpu.nvidia());
+            m_leadHz = m_display.refreshHz;
             const pm::Choice c = DecideNow(m_cfg.user, m_display);
             sdrToHdr = c.hdr;
             SetItm(c, c.hdr);
@@ -2136,6 +2138,7 @@ public:
             // the output format cannot change while playing: Auto's plan for this display (HdrToSdr Auto: the cheaper one)
             EnsureGpu(0);
             m_display = pm::QueryDisplay(pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia());
+            m_leadHz = m_display.refreshHz;
             const pm::Choice c = DecideNow(m_cfg.user, m_display);
             m_coreToneMap = !m_display.hdr && (m_cfg.hdrPushFps || c.coreToneMap);
             Log(std::format("connect-time Auto: display {} {:.3f} Hz {}x{} Windows HDR {} {}; HDR to SDR {}{}", Narrow(m_display.name), m_display.refreshHz,
@@ -2989,6 +2992,7 @@ private:
     std::atomic<int64_t> m_qLateSum = 0, m_qN = 0;
     uint64_t m_delReal = 0, m_delGen = 0, m_delSrc = 0, m_dropGen = 0, m_dropReal = 0, m_lateDelivered = 0;
     std::atomic<int> m_fgLevel = 0, m_admGrace = 2;
+    std::atomic<double> m_leadHz{ 0.0 };   // P71: exact refresh of the window's display (LeadUs); 0 = not read yet
     std::atomic<bool> m_admFlushed = false, m_admRateChanged = false;
     int64_t m_admQpc = 0, m_admLastUp = 0, m_admLastDown = 0, m_admHoldUntil = 0, m_admLastProbe = 0;
     uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
@@ -3663,18 +3667,20 @@ ID3D11ShaderResourceView* CPushMpcFilter::SrvFor(ID3D11Texture2D* t)
     m_srvs[t] = v;
     return v.Get();
 }
+// P71: from the exact refresh rate of the display showing the player's window (PushMpcPacing.h LeadUsFor), which the Auto
+// thread reads again every second (a move to another display, a mode change); before it has, the window's display once
+// (VrrMode::Off: no NVAPI). Was the primary display's integer Hz, read once per process.
 int CPushMpcFilter::LeadUs()
 {
     if (m_cfg.leadUs >= 0) return m_cfg.leadUs;
-    static const int lead = [] {
-        DEVMODEW dm = {}; dm.dmSize = sizeof(dm);
-        int hz = 60;
-        if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) hz = int(dm.dmDisplayFrequency);
-        // MPC-VR's "adjust present time" sleeps until (frame time - half a refresh period, whole ms) before Present:
-        // delivering a little later than that makes it present at once, at the time this thread chose
-        return std::max(0, int(500000.0 / hz) - 400);
-    }();
-    return lead;
+    double hz = m_leadHz.load();
+    if (!(hz > 1.0)) {
+        hz = pm::QueryDisplay(pm::PlayerWindow(), pm::VrrMode::Off, false).refreshHz;
+        double none = 0.0;
+        m_leadHz.compare_exchange_strong(none, hz);   // a value the Auto thread wrote meanwhile wins
+        hz = m_leadHz.load();
+    }
+    return pm::LeadUsFor(hz);
 }
 
 // ------------------------------------------------------------------------------------------------ pushcore
@@ -3761,6 +3767,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
     if (!legacy) {
         EnsureGpu(m_gpuLuid);
         m_display = pm::QueryDisplay(pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia());
+        m_leadHz = m_display.refreshHz;
         const pm::Choice c = DecideNow(m_cfg.user, m_display);
         ps = ToCore(m_cfg.user, c);
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !hdr); m_itmK = -1.0f;
@@ -4759,8 +4766,8 @@ void CPushMpcFilter::DelivererLoop()
     DWORD task = 0;
     HANDLE hAvrt = AvSetMmThreadCharacteristicsW(L"Playback", &task);
     if (hAvrt) AvSetMmThreadPriority(hAvrt, AVRT_PRIORITY_HIGH); else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    const REFERENCE_TIME lead = REFERENCE_TIME(LeadUs()) * 10;
-    Log(std::format("deliverer started (MMCSS {}), Deliver lead {} us", hAvrt ? "Playback/high" : "unavailable", lead / 10));
+    REFERENCE_TIME lead = REFERENCE_TIME(LeadUs()) * 10;
+    Log(std::format("deliverer started (MMCSS {}), Deliver lead {} us ({:.3f} Hz)", hAvrt ? "Playback/high" : "unavailable", lead / 10, m_leadHz.load()));
     int64_t statQpc = Qpc(), prerollQpc = 0;
     uint64_t statDelivered = m_delivered; // the counters live across Stop/Run (thread restarts)
     // The item being delivered is owned by this thread (taken off the queue at once), so a flush or stop that clears
@@ -4842,6 +4849,10 @@ void CPushMpcFilter::DelivererLoop()
             // until half a refresh period before the frame's time and presents. Delivering at that point makes it
             // present at once: this thread's high-resolution wait sets the present time, MPC-VR's locks are held only
             // for the draw and Present, and the wait between frames is here, where Stop/flush/pause wake it.
+            if (const REFERENCE_TIME now10 = REFERENCE_TIME(LeadUs()) * 10; now10 != lead) {   // P71: the display or its refresh changed
+                Log(std::format("Deliver lead {} us -> {} us (the window's display: {:.3f} Hz)", lead / 10, now10 / 10, m_leadHz.load()));
+                lead = now10;
+            }
             if (!WaitUntil(it.start - lead, it.gen)) continue; // state change: re-evaluate the same item
             StreamNow(now);
             const uint32_t mult = std::max<uint32_t>(1, m_mult);
@@ -5849,6 +5860,7 @@ void CPushMpcFilter::AutoLoop()
         {
             pm::Costs costs; pm::Gpu g;
             { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d; }
+            m_leadHz = d.refreshHz;   // P71: the deliverer's lead follows the window's display (a move, a mode change)
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
             c = pm::Decide(s, src, d, costs, g);
         }

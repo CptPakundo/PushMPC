@@ -4,6 +4,7 @@
 #include "../src/PushMpcExtras.h"
 #include "../src/PushMpcShows.h"
 #include "../src/PushMpcAdmission.h"
+#include "../src/PushMpcPacing.h"
 #include "../../pushmpc/include/pushmpc/unlocks.h"
 #include "../../pushmpc/include/pushmpc/dlssg_route.h"
 #include "../../pushmpc/include/pushmpc/cold_groups.h"
@@ -1469,6 +1470,34 @@ int main()
             check(withGrace == 0 && without == 20, L"seek storm: the cold groups' late windows after a seek step nothing down (without grace: every seek)",
                   std::format(L"{} step downs (no grace: {})", withGrace, without));
             check(GraceSevere(6, 7) && !GraceSevere(7, 5) && !GraceSevere(2, 5), L"grace: a severe window (>= 6 late and more than half) still counts");
+        }
+        // R3, the Deliver lead from the exact refresh of the window's display (half a period - 0.4 ms)
+        {
+            const int l60 = LeadUsFor(60.0), l5994 = LeadUsFor(60000.0 / 1001.0), l240 = LeadUsFor(240.016), l144 = LeadUsFor(144.0);
+            check(l60 == 7933 && l5994 == 7941 && l240 == 1683 && l144 == 3072, L"Deliver lead: half a refresh period - 0.4 ms at the exact rate",
+                  std::format(L"60 Hz {} us, 59.94 Hz {} us (the old integer 59 Hz: {} us), 240.016 Hz {} us, 144 Hz {} us", l60, l5994, std::max(0, int(500000.0 / 59) - 400), l240, l144));
+            check(LeadUsFor(0) == 7933 && LeadUsFor(std::nan("")) == 7933 && LeadUsFor(1.0) == 7933 && LeadUsFor(1e9) == 0, L"Deliver lead: no rate read (0, not a number, 1 Hz) gives 60 Hz; never below 0");
+            // every display of this machine: a hidden window placed on it, QueryDisplay(window) reads that display's rate
+            // (the primary's was used for all before P71)
+            struct Mon { HMONITOR h; RECT r; std::wstring dev; };
+            std::vector<Mon> mons;
+            EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR h, HDC, LPRECT r, LPARAM lp) -> BOOL {
+                MONITORINFOEXW mi = {}; mi.cbSize = sizeof(mi); GetMonitorInfoW(h, &mi);
+                reinterpret_cast<std::vector<Mon>*>(lp)->push_back({ h, *r, mi.szDevice }); return TRUE; }, reinterpret_cast<LPARAM>(&mons));
+            int same = 0;
+            std::wstring seen;
+            for (const Mon& m : mons) {
+                HWND w = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"p71", WS_POPUP, m.r.left + 10, m.r.top + 10, 64, 64, nullptr, nullptr, nullptr, nullptr);
+                if (!w) continue;
+                const Display q = QueryDisplay(w, VrrMode::Off, false);
+                DEVMODEW dm = {}; dm.dmSize = sizeof(dm);
+                const bool on = MonitorFromWindow(w, MONITOR_DEFAULTTONULL) == m.h;
+                if (on && EnumDisplaySettingsW(m.dev.c_str(), ENUM_CURRENT_SETTINGS, &dm) && std::fabs(q.refreshHz - double(dm.dmDisplayFrequency)) < 1.0) ++same;
+                seen += std::format(L"{}{:.3f} Hz lead {} us", seen.empty() ? L"" : L"; ", q.refreshHz, LeadUsFor(q.refreshHz));
+                DestroyWindow(w);
+            }
+            check(!mons.empty() && same == int(mons.size()), L"Deliver lead: each display's own rate through a window placed on it",
+                  std::format(L"{} display(s): {}", mons.size(), seen));
         }
         wprintf(L"  P71: %d failed\n", p71Fails);
     }
