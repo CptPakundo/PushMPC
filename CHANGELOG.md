@@ -69,9 +69,9 @@ sets itself up for your graphics card and display.
 - RTX Video Super Resolution and the image model that tells animation from live action load once while the player is
   open and are reused after that, so changes while you watch and seeks in mpv no longer wait for them to load again.
 - A lighter profile on laptop battery.
-- Quick start in MPC-HC: the picture appears sooner and smooth motion starts a few seconds after you
-  open a video, even the first one after starting the player. On GeForce cards the first seconds are upscaled with
-  NVIDIA Image Scaling; RTX Video Super Resolution takes over a little later, without a pause.
+- Quick start in MPC-HC: the picture appears sooner, and smooth motion joins in after a short start, even for the
+  first video after starting the player. On GeForce cards the first seconds are upscaled with NVIDIA Image Scaling;
+  RTX Video Super Resolution takes over a little later, without a pause.
 
 ### Setup and updates
 
@@ -111,3 +111,8 @@ Built on PushFPS 4.5.9 and Veyra 2.2.1.
 - Mac support is a preview (install with Homebrew).
 - Steady logos is Auto on a Mac and with NVIDIA cards on Linux too, but hasn't been tried on that hardware yet.
 - In mpv older than 0.39, the first few frames of each video play without PushMPC.
+- In MPC-HC the video plays as usual for a short while first, then smooth motion joins in.
+- In cartoons and anime drawn on twos, a slow camera pan can still stutter now and then (a brief stop or an uneven
+  step). The same can happen in a pan from a 24 fps film that was turned into 29.97 fps by repeating frames.
+- While Animation protection is on (Auto turns it on for drawn animation), parts of a new drawing can sometimes look
+  slightly changed.

@@ -9,9 +9,9 @@ Built on PushFPS 4.5.9.
 - **Smoother motion**, up to 16x on GeForce RTX 50 and 40 cards, so a 24 fps film fills a 120 Hz or 240 Hz screen. On a
   GeForce RTX 5090, MPC-HC played a 1080p film at 10x (240 fps, with Prefer smoothness) on a 4K 240 Hz screen without
   dropping a frame.
-- **Starts fast:** in MPC-HC, smooth motion begins a few seconds after you open a video, even
-  the first one after starting the player. On GeForce cards the first seconds are upscaled with NVIDIA Image Scaling;
-  RTX Video Super Resolution takes over a little later, without a pause.
+- **Quick start:** in MPC-HC the video starts playing as usual, and smooth motion joins in after a short start, even
+  for the first video after starting the player. On GeForce cards the first seconds are upscaled with NVIDIA Image
+  Scaling; RTX Video Super Resolution takes over a little later, without a pause.
 - **Clean scene cuts:** a new shot starts on its own frame, never a smeared blend. A sudden change of light across a
   still picture (a flash to white, a blackout) is held and then switched, while moving pictures stay smooth through
   changes of brightness. A camera flash, lightning or an impact frame in anime is shown as it is, never blended.
@@ -78,6 +78,11 @@ Modify > Update). On Linux, run the new release's `setup.sh`; on a Mac, `brew up
 - In mpv older than 0.39, the first few frames of each video play without PushMPC.
 - When saving a video with mpv (`mpv --o=...`), mpv ignores your `mpv.conf`: add `--include=<path to your mpv.conf>`
   to the command to use PushMPC.
+- In MPC-HC the video plays as usual for a short while first, then smooth motion joins in.
+- In cartoons and anime drawn on twos, a slow camera pan can still stutter now and then (a brief stop or an uneven
+  step). The same can happen in a pan from a 24 fps film that was turned into 29.97 fps by repeating frames.
+- While Animation protection is on (Auto turns it on for drawn animation), parts of a new drawing can sometimes look
+  slightly changed.
 
 How to use it, settings and troubleshooting: see the
 [README](https://github.com/CptPakundo/PushMPC#readme) and the

@@ -238,6 +238,12 @@ uninstalling turns it back on.
   `--include=<path to your mpv.conf>` to the command to use PushMPC.
 - **Interlaced video:** in mpv and VLC, PushMPC deinterlaces it first; in MPC-HC, MPC-BE, PotPlayer, Kodi, and VLC
   with hardware decoding kept on the GPU, it plays without PushMPC.
+- **A short start:** in MPC-HC the video plays as usual for a short while first, then smooth motion joins in.
+- **Pans in animation:** in cartoons and anime drawn on twos, a slow camera pan can still stutter now and then (a
+  brief stop or an uneven step). The same can happen in a pan from a 24 fps film that was turned into 29.97 fps by
+  repeating frames.
+- **Animation protection:** while it is on (Auto turns it on for drawn animation), parts of a new drawing can
+  sometimes look slightly changed.
 
 More in the [changelog](CHANGELOG.md).
 
