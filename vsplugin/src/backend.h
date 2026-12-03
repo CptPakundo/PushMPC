@@ -78,6 +78,20 @@ inline bool VfgEmaSwitchedOff(const std::string& env, const std::string& setting
     };
     return trim(env) == "1" || trim(setting) == "0";
 }
+// VFG-EMA's name in logs and on the settings page, and its fg_method words: DmlVfg (P60's, accepted on every OS) and the
+// aliases VFG-EMA, VfgEma, VfgPort (any case)
+inline constexpr const char* kVfgEmaName = "VFG High model (community port)";
+inline bool IsVfgEmaMethod(const std::string& v)
+{
+    std::string l;
+    for (char ch : v) if (!std::isspace(static_cast<unsigned char>(ch))) l += char(std::tolower(static_cast<unsigned char>(ch)));
+    return l == "dmlvfg" || l == "vfg-ema" || l == "vfgema" || l == "vfgport";
+}
+// the "Experimental" mark (P64 design 6.3): a path is unmarked only after our graphs ran and passed parity on its EP
+// build (Rule A) or GPU class (Rule B; which rule is an open decision) on this PC or CI. No CI function job (E1-E3) has
+// run yet, so under both rules every VFG-EMA path is Experimental today; ep is the pmml EP ("trt-rtx", "webgpu", ...).
+inline bool VfgEmaExperimental(const std::string& ep) { (void)ep; return true; }
+inline std::string VfgEmaLabel(const std::string& ep) { return std::string(kVfgEmaName) + " on " + ep + (VfgEmaExperimental(ep) ? " (Experimental)" : ""); }
 // a DirectX 12 hardware GPU pushcore knows (families 1..12; 0 = unknown / no hardware adapter)
 inline bool IsD3d12Family(uint32_t f) { return f >= 1 && f <= 12; }
 // PUSHCORE_CAP_PUSHFLOW 2, PUSHCORE_CAP_FSR_FG 3, PUSHCORE_CAP_AMDFRC 5 (pushcore_abi.h; this header has no OS includes)
@@ -162,8 +176,8 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
         r.kind = BackendKind::Ml;
         r.mlVfg = true;
         r.interp = "vfg";   // pushmpc.vpy: Enhance with backend auto makes the same choice on the clip
-        r.why = "Auto: " + not_nv + "; VFG-EMA fits on this Mac at x" + std::to_string(p.mlVfgK) + " (measured): ml (VFG-EMA" +
-                (p.appleAvailable ? ", ahead of VideoToolbox)" : ")");
+        r.why = "Auto: " + not_nv + "; VFG-EMA fits on this Mac at x" + std::to_string(p.mlVfgK) + " (measured): ml (" + kVfgEmaName +
+                (VfgEmaExperimental("") ? ", Experimental" : "") + (p.appleAvailable ? ", ahead of VideoToolbox)" : ")");
         return r;
     }
     if (p.appleAvailable) {

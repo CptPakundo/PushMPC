@@ -301,6 +301,9 @@ static void TestSelection()
     ml.mlVfgOff = true;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg && c.why.find("switched off") != std::string::npos, "off: apple: %s", c.why.c_str());
     ml.mlVfgOff = false;
+    c = SelectBackend("auto", ml); CHECK(c.why.find(kVfgEmaName) != std::string::npos && c.why.find("Experimental") != std::string::npos, "user-facing name + mark: %s", c.why.c_str());
+    CHECK(IsVfgEmaMethod("DmlVfg") && IsVfgEmaMethod("VFG-EMA") && IsVfgEmaMethod("vfgport") && IsVfgEmaMethod(" VfgEma ") && !IsVfgEmaMethod("VFG") && !IsVfgEmaMethod("PushFlow") && !IsVfgEmaMethod(""), "fg_method words");
+    CHECK(VfgEmaLabel("webgpu") == std::string(kVfgEmaName) + " on webgpu (Experimental)", "label: %s", VfgEmaLabel("webgpu").c_str());
     CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
     CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");
     ml.appleAvailable = false;

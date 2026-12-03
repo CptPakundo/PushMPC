@@ -440,11 +440,11 @@ static void KeepVfg(std::vector<pmml::ProbeResult>* r)
 // VFG-EMA's off switch (backend.h VfgEmaSwitchedOff): environment PUSHMPC_DISABLE_DMLVFG=1 or Unlocks DmlVfg = 0
 bool MlVfgSwitchedOff() { return VfgEmaSwitchedOff(Env("PUSHMPC_DISABLE_DMLVFG"), ReadUnlockSetting("DmlVfg")); }
 // ... drops its candidates from Auto's measurements
-static void DropVfgWhenOff(std::vector<pmml::ProbeResult>* r)
+static void DropVfg(std::vector<pmml::ProbeResult>* r)
 {
-    if (!MlVfgSwitchedOff()) return;
     r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; }), r->end());
 }
+static void DropVfgWhenOff(std::vector<pmml::ProbeResult>* r) { if (MlVfgSwitchedOff()) DropVfg(r); }
 
 int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly)
 {
@@ -559,12 +559,26 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     bool flowOnce = false;
     std::string decision;
     const std::string reqBackend = MArg(in, a, "ml_backend"), reqTier = MArg(in, a, "ml_tier");
-    if (MlVfgSwitchedOff()) {
+    // fg_method (argument, else the FgMethod setting): DmlVfg / VFG-EMA / VfgPort pins VFG-EMA (its measured, gate-passed
+    // candidates only), PushFlow keeps it out
+    std::string method = MArg(in, a, "fg_method");
+    if (method.empty()) method = ReadSetting("FgMethod");
+    const bool vfgOff = MlVfgSwitchedOff();
+    bool vfgPinned = IsVfgEmaMethod(method) && reqBackend.empty();
+    const bool pushflowPinned = LowerAscii(method) == "pushflow";
+    if (vfgOff) {
         if (vfgOnly && reqBackend.empty()) return decline("switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)");
         if (reqTier.rfind("vfg", 0) == 0) return fail("ml_tier " + reqTier + ": VFG-EMA is switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)");
+        if (vfgPinned) Log("ml: fg_method " + method + ": VFG-EMA is switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0): Auto without it");
+        vfgPinned = false;
     }
     auto results = CachedResults(rt + "/pmml-autobench.json", w, h);
     DropVfgWhenOff(&results);
+    if (pushflowPinned) DropVfg(&results);
+    if (vfgPinned) {
+        KeepVfg(&results);
+        if (results.empty()) return fail(std::format("fg_method {}: {} is not measured at {}x{} (pmml_cli auto with the weights installed)", method, kVfgEmaName, w, h));
+    }
     if (vfgOnly) KeepVfg(&results);
     // VFG-EMA's weights (tiers vfg*): ml_vfg_weights, else pmml's search (PMML_VFG_WEIGHTS, the table cache, the
     // installed NVIDIA library: pmml::vfgEmaFindWeights)
@@ -578,6 +592,17 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     }
     // VFG-EMA alone (macOS Auto put it ahead of VideoToolbox): only its measured fit at this clip's size and rate (the
     // measured rate can differ from the one SelectBackend saw), never the unmeasured fallback below
+    // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (the best-ranked candidate that passed
+    // its correctness gate), at x2 or the asked multiplier
+    if (vfgPinned && decision.empty()) {
+        const pmml::ProbeResult* best = nullptr;
+        for (const auto& r : results)
+            if (r.ok && (!best || pmml::qualityRank(r.candidate) > pmml::qualityRank(best->candidate))) best = &r;
+        if (!best) return fail("fg_method " + method + ": no measurement of " + kVfgEmaName + " passed its correctness gate (" + chooseWhy + ")");
+        o.backend = best->candidate.backend; o.tier = best->candidate.tier; o.vfgVariant = best->candidate.variant; flowOnce = best->candidate.flowOnce;
+        k = fixedK >= 2 ? wantK : 2;
+        decision = std::format("fg_method {} (your setting): {} x{}, below real time at the measured cost ({})", method, o.tier, k, chooseWhy);
+    }
     const bool vfgAuto = vfgOnly && reqBackend.empty();
     if (vfgAuto && decision.empty())
         return decline(results.empty() ? std::format("not measured at {}x{}", w, h) : std::format("nothing fits at {:.3f} fps ({})", srcFps, chooseWhy));
@@ -623,7 +648,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     } else if (!animeNote.empty()) Log("ml: anime upscaler " + animeNote);
     auto interp = pmml::Interpolator::create(o, &e);
     if (!interp) return vfgAuto ? decline("it did not start: " + e) : fail(e);
-    Log("ml: " + decision);
+    Log("ml: " + decision + (o.tier.rfind("vfg", 0) == 0 ? "; " + VfgEmaLabel(o.backend.ep) : std::string()));
     Log("ml: " + interp->describe() + (flowOnce ? "; flow once" : "; network per timestep"));
 
     auto* d = new MInst();
