@@ -82,7 +82,8 @@ int NvLinuxNvofMultiplier(const VSMap* in, const VSAPI* a, int width, int height
 #endif
 #if PMVS_HAVE_PMML
 namespace pmvs {
-void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why, bool vfgOnly = false);
+// false: vfgOnly and VFG-EMA cannot run this clip; nothing was set and the node is still the caller's (ml_vs.cpp)
+bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why, bool vfgOnly = false);
 bool MlRuntimePresent(const std::string& dir);
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a);
 int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly = false);
@@ -587,7 +588,8 @@ std::string DataArg(const VSMap* in, const VSAPI* a, const char* key)
 }
 
 // backend: the argument, else the Backend setting (registry / settings.ini), else auto
-BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScript)
+// noVfg: Auto without VFG-EMA (its MlCreate declined this clip: the rule then answers as for "does not fit")
+BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScript, bool noVfg = false)
 {
     std::string req = DataArg(in, a, "backend");
     if (req.empty()) req = ReadSetting("Backend");
@@ -609,7 +611,8 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
 #ifdef PUSHMPC_APPLE
     // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):
     // the clip's size and rate from SelectBackend's optional arguments, or from Enhance's clip
-    if (lreq == "auto" && p.mlAvailable) {
+    if (lreq == "auto" && p.mlAvailable && noVfg) p.mlVfgK = 0;
+    else if (lreq == "auto" && p.mlAvailable) {
         int w = 0, h = 0, e5 = 0;
         double fps = 0;
         const double disp = a->mapGetFloat(in, "display_fps", 0, &e5);
@@ -699,15 +702,24 @@ void VS_CC EnhanceCreate(const VSMap* in, VSMap* out, void*, VSCore* core, const
             in = inCopy.m;
         }
     }
-    const BackendChoice c = Choose(in, core, a, false);
-    if (!c.ok) { a->freeNode(node); return fail(c.why); }
-    if (c.kind == BackendKind::Portable) return PortableCreate(in, out, core, a, node, c.why);   // both wrap an unknown-length source (eof_guard.h)
+    BackendChoice c = Choose(in, core, a, false);
+    for (int attempt = 0;; ++attempt) {
+        if (!c.ok) { a->freeNode(node); return fail(c.why); }
+        if (c.kind == BackendKind::Portable) return PortableCreate(in, out, core, a, node, c.why);   // both wrap an unknown-length source (eof_guard.h)
 #ifdef PUSHMPC_APPLE
-    if (c.kind == BackendKind::Apple) return AppleCreate(in, out, core, a, node, c.why);
+        if (c.kind == BackendKind::Apple) return AppleCreate(in, out, core, a, node, c.why);
 #endif
 #if PMVS_HAVE_PMML
-    if (c.kind == BackendKind::Ml) return MlCreate(in, out, core, a, node, c.why, c.mlVfg);
+        if (c.kind == BackendKind::Ml) {
+            if (MlCreate(in, out, core, a, node, c.why, c.mlVfg && attempt == 0)) return;
+            // VFG-EMA declined this clip (MlCreate logged why; the node is still ours): Auto again without it, as when it
+            // does not fit (a Mac: VideoToolbox), never PushFlow unmeasured in its place
+            c = Choose(in, core, a, false, true);
+            continue;
+        }
 #endif
+        break;
+    }
     if (c.kind == BackendKind::Rife) { a->freeNode(node); return fail("rife is a script preset: use pushmpc.vpy (it chains core.rife)"); }
 #if defined(PMVS_NVIDIA_VFX)
     NvLinuxCreate(in, out, core, a, node, c.why);

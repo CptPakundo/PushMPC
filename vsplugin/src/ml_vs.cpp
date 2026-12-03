@@ -477,9 +477,13 @@ std::string MlRuntimeDir(const VSMap* in, const VSAPI* a)
     return d;
 }
 
-void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why, bool vfgOnly)
+// false only with vfgOnly when VFG-EMA cannot run this clip (no measurement of it at this size, none that fits at the
+// clip's rate, or its sessions fail): nothing is set on out and the node is still the caller's (pushmpc_vs.cpp then
+// asks Auto again without VFG-EMA: VideoToolbox on a Mac), never the unmeasured PushFlow Fast
+bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why, bool vfgOnly)
 {
-    auto fail = [&](const std::string& m) { Log("ml: create failed: " + m); a->freeNode(node); a->mapSetError(out, ("pushmpc.Enhance (ml): " + m).c_str()); };
+    auto fail = [&](const std::string& m) { Log("ml: create failed: " + m); a->freeNode(node); a->mapSetError(out, ("pushmpc.Enhance (ml): " + m).c_str()); return true; };
+    auto decline = [&](const std::string& m) { Log("ml: VFG-EMA not used for this clip: " + m); return false; };
     Log("backend: " + why);
     // the declared rate is replaced by the one measured on this stream by an earlier instance (vs_content.h)
     VSVideoInfo viM = *a->getVideoInfo(node);
@@ -527,7 +531,7 @@ void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
             animeNote = std::string(pick.note.begin(), pick.note.end());   // ASCII labels
         } else animeNote = "not used: the picture is not enlarged (display_w / display_h) or above 1080 lines";
     }
-    if (wantK <= 1 && animeModel < 0) { Log("ml: x1: the clip passes through"); a->mapConsumeNode(out, "clip", node, maReplace); return; }
+    if (wantK <= 1 && animeModel < 0) { Log("ml: x1: the clip passes through"); a->mapConsumeNode(out, "clip", node, maReplace); return true; }
 
     pmml::Options o;
     o.runtimeDir = rt;
@@ -551,10 +555,17 @@ void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     // installed NVIDIA library: pmml::vfgEmaFindWeights)
     o.vfgWeights = MArg(in, a, "ml_vfg_weights");
     if (o.vfgWeights.empty()) o.vfgWeights = pmml::vfgEmaFindWeights(rt);
+    std::string chooseWhy;
     if (reqBackend.empty() && !results.empty()) {
         const auto c = pmml::choose(results, srcFps, wantK);
+        chooseWhy = c.why;
         if (c.ok) { o.backend = c.candidate.backend; o.tier = c.candidate.tier; o.vfgVariant = c.candidate.variant; flowOnce = c.candidate.flowOnce; k = MlAutoK(fixedK, c.multiplier, srcFps, err ? 0.0 : displayHz); decision = "Auto (measured): " + c.why + (k < c.multiplier ? std::format("; x{}, the even cadence at {:.2f} Hz (fixed refresh assumed)", k, displayHz) : std::string()); }
     }
+    // VFG-EMA alone (macOS Auto put it ahead of VideoToolbox): only its measured fit at this clip's size and rate (the
+    // measured rate can differ from the one SelectBackend saw), never the unmeasured fallback below
+    const bool vfgAuto = vfgOnly && reqBackend.empty();
+    if (vfgAuto && decision.empty())
+        return decline(results.empty() ? std::format("not measured at {}x{}", w, h) : std::format("nothing fits at {:.3f} fps ({})", srcFps, chooseWhy));
     if (decision.empty()) {
         if (!reqBackend.empty() && !pmml::Backend::parse(reqBackend, &o.backend)) return fail("ml_backend '" + reqBackend + "' is not a pmml backend");
         if (reqBackend.empty()) {
@@ -596,7 +607,7 @@ void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
         else Log("ml: anime upscaler not used (" + ue + ")");
     } else if (!animeNote.empty()) Log("ml: anime upscaler " + animeNote);
     auto interp = pmml::Interpolator::create(o, &e);
-    if (!interp) return fail(e);
+    if (!interp) return vfgAuto ? decline("it did not start: " + e) : fail(e);
     Log("ml: " + decision);
     Log("ml: " + interp->describe() + (flowOnce ? "; flow once" : "; network per timestep"));
 
@@ -632,6 +643,7 @@ void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     Log(std::format("ml: output YUV 4:2:0 {}-bit {}x{} at {}/{} fps (x{}); held-drawing repair {}", bits, d->vi.width, d->vi.height, outFps.num, outFps.den, k, d->be.regionRepair ? "on (lookahead 3)" : "off"));
     VSFilterDependency deps[] = { { node, rpGeneral } };
     a->createVideoFilter(out, "Enhance", &d->vi, MGetFrame, MFree, fmUnordered, deps, 1, d, core);
+    return true;
 }
 
 } // namespace pmvs

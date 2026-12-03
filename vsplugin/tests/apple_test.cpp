@@ -291,7 +291,7 @@ static void TestSelection()
     // VFG-EMA through pmml ahead of VideoToolbox only when this Mac's measurement shows it fits at x2 or more
     BackendProbe ml = mac; ml.mlBuilt = true; ml.mlAvailable = true;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg && c.why.find("not measured yet") != std::string::npos, "unmeasured: apple: %s", c.why.c_str());
-    ml.mlVfgK = 0;
+    ml.mlVfgK = 0;   // also the probe Enhance asks again with when MlCreate declined VFG-EMA for the clip (pushmpc_vs.cpp)
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && c.why.find("does not fit") != std::string::npos, "does not fit: apple: %s", c.why.c_str());
     ml.mlVfgK = 2;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg && c.interp == "vfg" && c.why.find("ahead of VideoToolbox") != std::string::npos, "fits: VFG-EMA: %s", c.why.c_str());
