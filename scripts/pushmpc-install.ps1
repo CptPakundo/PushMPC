@@ -2048,7 +2048,7 @@ function Set-MpcHcEntry($state) {
     else {
         # MPC-HC's Filters keys this entry creates: uninstall removes them again while they are empty
         $made = @(@((Split-Path $MpcFiltersKey), $MpcFiltersKey) | Where-Object { -not (Test-Path $_) })
-        if ($made.Count -and -not (Get-StateValue $state 'mpcCreatedKeys')) { Set-StateValue $state 'mpcCreatedKeys' ($made -join '|') }
+        if ($made.Count -and -not (Get-StateValue $state 'mpcCreatedKeys')) { Set-StateValue $state 'mpcCreatedKeys' ($made -join '|'); Write-State $state }   # on disk before the keys are made
         if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }   # our own entry: rewritten whole
         New-RegKey $key
         New-ItemProperty $key -Name SourceType -PropertyType DWord -Value 0 -Force | Out-Null
@@ -2069,8 +2069,9 @@ function Set-MpcHcEntry($state) {
     $vs = $entries | Where-Object { $_.Props.CLSID -eq $VapourSynthClsid -and $_.Props.Enabled -eq 1 }
     foreach ($e in $vs) {
         Warn "SVP's VapourSynth Filter (entry $($e.Name)) is disabled: SVP's interpolation and PushMPC's frame generation would stack. Tick it again in MPC-HC Options > External Filters to use SVP."
+        # the restore record first, on disk: a failed install must not lose that SVP's filter was disabled (S3)
+        $state.disabledVapourSynth = $e.Name; Write-State $state
         if ($DryRun) { Dry "would set $($e.Key) Enabled=0" } else { Set-ItemProperty $e.Key -Name Enabled -Value 0 }
-        $state.disabledVapourSynth = $e.Name
     }
 }
 function Remove-MpcHcEntry($state) {
@@ -2214,8 +2215,9 @@ function Set-MpcBeEntry($state) {
     $vs = $entries | Where-Object { $_.Props.CLSID -eq $VapourSynthClsid -and $_.Props.Enabled -eq 1 }
     foreach ($e in $vs) {
         Warn "SVP's VapourSynth Filter in MPC-BE (entry $($e.Name)) is disabled: SVP's interpolation and PushMPC's frame generation would stack."
+        # the restore record first, on disk (a failed install keeps it)
+        Set-StateValue $state 'mpcBeDisabledVapourSynth' $e.Name; Write-State $state
         if ($DryRun) { Dry "would set $($e.Key) Enabled=0" } else { Set-ItemProperty $e.Key -Name Enabled -Value 0 }
-        Set-StateValue $state 'mpcBeDisabledVapourSynth' $e.Name
     }
     Set-MpcBeDecoder
 }
@@ -2374,8 +2376,9 @@ function Set-PotPlayerEntry($state) {
     $vs = $entries | Where-Object { $_.Clsid -eq $VapourSynthClsid -and $_.Props.PSObject.Properties['Disabled'] -and [int64]$_.Props.Disabled -eq 0 }
     foreach ($e in $vs) {
         Warn "SVP's VapourSynth Filter in PotPlayer (entry $($e.Name)) is disabled: SVP's interpolation and PushMPC's frame generation would stack."
+        # the restore record first, on disk (a failed install keeps it)
+        Set-StateValue $state 'potDisabledVapourSynth' $e.Name; Write-State $state
         if ($DryRun) { Dry "would set $($e.Key) Disabled=1" } else { Set-ItemProperty $e.Key -Name Disabled -Value 1 }
-        Set-StateValue $state 'potDisabledVapourSynth' $e.Name
     }
     Set-PotPlayerLav $state
     Info 'PotPlayer: choose MPC Video Renderer (Preferences > Video > Video renderer) for PushMPC to process video.'
@@ -3061,8 +3064,9 @@ function Set-RecheckDeclined { if (-not $DryRun) { try { Set-Content -LiteralPat
 # the logon tasks of earlier builds (highest rights, a script in this user-writable folder): removed at install and
 # uninstall; when this process may not delete them, one administrator prompt does
 $LegacyTasks = @('Plex proxy check', 'Plex libmpv check', 'libmpv check')
+# returns the names still registered afterwards (uninstall stops on them: see there)
 function Remove-LegacyTasks {
-    if ($NoTask) { return }
+    if ($NoTask) { return @() }
     $left = @()
     foreach ($n in $LegacyTasks) {
         $t = Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -ErrorAction SilentlyContinue
@@ -3071,13 +3075,15 @@ function Remove-LegacyTasks {
         Unregister-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue
         if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -ErrorAction SilentlyContinue) { $left += $n } else { Info "old logon task \PushMPC\$n removed" }
     }
-    if (-not $left.Count) { return }
+    if (-not $left.Count) { return @() }
     $cmd = ($left | ForEach-Object { "schtasks.exe /Delete /TN `"\PushMPC\$_`" /F" }) -join ' & '
     try { Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\cmd.exe') -ArgumentList @('/d', '/c', $cmd) -Verb RunAs -WindowStyle Hidden -Wait | Out-Null } catch { }
+    $still = @()
     foreach ($n in $left) {
-        if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -ErrorAction SilentlyContinue) { Warn "the old logon task \PushMPC\$n is still there (administrator permission was not given): remove it in Task Scheduler" }
+        if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -ErrorAction SilentlyContinue) { $still += $n; Warn "the old logon task \PushMPC\$n is still there (administrator permission was not given): remove it in Task Scheduler" }
         else { Info "old logon task \PushMPC\$n removed" }
     }
+    return $still
 }
 # every Plex app with its libmpv still has PushMPC's proxy (the hash its installer recorded), read without elevation
 function Test-PlexNativeInPlace {
@@ -3573,7 +3579,7 @@ switch ($Action) {
         if (-not $vlcOk) { $cap += 'VLC (no VLC module in this build)' }
         try { Install-CaptureRoute $state $cap } catch { Warn "Capture mode: not set up ($($_.Exception.Message))" }
         # the elevated logon tasks of earlier builds go (re-checks now run when a PushMPC player starts); a Repair may ask again
-        Remove-LegacyTasks
+        $null = Remove-LegacyTasks
         if (-not $DryRun -and (Test-Path -LiteralPath $RecheckDeclined)) { Remove-Item -LiteralPath $RecheckDeclined -Force -ErrorAction SilentlyContinue }
         # the updater: <InstallDir>\PushMpcUpdater.exe (the filter starts "--auto" at most once a day, and stops it when the
         # player closes) and, ONLY while automatic updates are on, the logon task \PushMPC\Apply pending update (installs a
@@ -3707,6 +3713,10 @@ switch ($Action) {
         if (-not $DryRun -and -not $NoMpcHc -and (Get-MpcHcProcesses).Count) { Fail 'MPC-HC is running. Close it first.' }
         if (-not $DryRun -and -not $NoMpcBe -and (Get-MpcBeProcesses).Count) { Fail 'MPC-BE is running. Close it first.' }
         if (-not $DryRun -and -not $NoPotPlayer -and (Get-PotPlayerProcesses).Count) { Fail 'PotPlayer is running. Close it first.' }
+        # the elevated logon tasks of earlier builds (Plex proxy, Plex libmpv, libmpv checks) go first: if one stays
+        # (administrator prompt declined), stop before anything changes, so none is left running a deleted script
+        $leftTasks = @(Remove-LegacyTasks)
+        if ($leftTasks.Count) { Fail "An old PushMPC logon task with administrator rights is still there (\PushMPC\$($leftTasks -join ', \PushMPC\')). Nothing was changed. Run the uninstall again and allow the administrator prompt, or delete the task in Task Scheduler first." }
         $state = Read-State
         $ax = Join-Path $InstallDir 'filter\PushMpcFilter.ax'
         Progress 5 'Restoring the MPC-HC settings'
@@ -3737,16 +3747,27 @@ switch ($Action) {
         # the pmml runtime path Setup gave the mpv route (only when Setup set it)
         $ml = Get-StateValue $state 'mlRuntimeSet'
         if ($ml -and -not $DryRun -and (Get-ItemProperty 'HKCU:\Software\PushMPC' -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime -eq $ml) { Remove-ItemProperty 'HKCU:\Software\PushMPC' -Name MlRuntime -ErrorAction SilentlyContinue }
-        # the elevated logon tasks of earlier builds (Plex proxy, Plex libmpv, libmpv checks): never left pointing at a
-        # deleted folder
-        Remove-LegacyTasks
-        # the updater and its logon task
+        # the updater and its logon task (the elevated tasks of earlier builds went at the start)
         Progress 40 'Removing the updater'
         $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
         if (-not $NoTask) {
             $tool = @($rootUpd, (Join-Path $InstallDir 'filter\PushMpcUpdater.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
             if ($DryRun) { Dry 'would remove the logon task \PushMPC\Apply pending update' }
-            elseif ($tool) { Start-Process -FilePath $tool -ArgumentList @('--unregister-task', '--install-dir', "`"$InstallDir`"") -Wait -WindowStyle Hidden | Out-Null; Info 'Logon task removed' }
+            elseif ($tool) { Start-Process -FilePath $tool -ArgumentList @('--unregister-task', '--install-dir', "`"$InstallDir`"") -Wait -WindowStyle Hidden | Out-Null }
+            # without the updater (or if it failed) the task goes here: it runs with the user's own rights, so no prompt
+            if (-not $DryRun -and (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Apply pending update' -ErrorAction SilentlyContinue)) {
+                Unregister-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Apply pending update' -Confirm:$false -ErrorAction SilentlyContinue
+            }
+            if (-not $DryRun) {
+                if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Apply pending update' -ErrorAction SilentlyContinue) { Warn 'The logon task \PushMPC\Apply pending update is still there: delete it in Task Scheduler' }
+                else { Info 'Logon task removed' }
+                # the empty \PushMPC\ folder in Task Scheduler
+                try {
+                    $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+                    $f = $svc.GetFolder('\PushMPC')
+                    if ($f.GetTasks(1).Count -eq 0 -and $f.GetFolders(0).Count -eq 0) { $svc.GetFolder('\').DeleteFolder('PushMPC', 0) }
+                } catch { }
+            }
         }
         foreach ($u in @($rootUpd, (Join-Path $InstallDir 'PushMpcUpdater.old.exe'))) { if ((Test-Path $u) -and -not $DryRun) { Remove-Item $u -Force -ErrorAction SilentlyContinue } }
         if (-not $NoRegister -and -not $DryRun -and (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC')) {
