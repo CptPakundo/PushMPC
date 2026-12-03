@@ -12,17 +12,19 @@ it; you don't need any of it to get started.
 | Player | How | Setup |
 |---|---|---|
 | mpv (Windows builds with VapourSynth, e.g. shinchiro's) | `vf=vapoursynth` in `mpv.conf` | automatic |
-| mpv.net | the same block in mpv.net's own `mpv.conf` (its bundled libmpv has VapourSynth) | automatic |
-| SMPlayer (with its bundled mpv) | extra mpv options in SMPlayer's settings | automatic (experimental) |
-| MPC-QT | libmpv; its Options > Tweaks "mpv options file" | automatic |
+| mpv.net 🧪 | the same block in mpv.net's own `mpv.conf` (its bundled libmpv has VapourSynth) | automatic |
+| SMPlayer (with its bundled mpv) 🧪 | extra mpv options in SMPlayer's settings | automatic (experimental) |
+| MPC-QT 🧪 | libmpv; its Options > Tweaks "mpv options file" | automatic |
 | Kodi | Kodi's own player has no filter hook: videos play in mpv as Kodi's external player (`playercorefactory.xml`) | automatic when mpv is installed |
-| Jellyfin MPV Shim, Plex-MPV-Shim | their bundled mpv has no VapourSynth on Windows: they are switched to the installed mpv (`conf.json` `mpv_ext`) with the block in their `mpv.conf` | automatic when mpv is installed |
-| Jellyfin Desktop 2.x | its libmpv (shinchiro's build on Windows) reads `mpv.conf` in each profile folder | automatic |
-| Plex for Windows, Plex HTPC | libmpv without VapourSynth: no frame generation; RTX (or Intel) Video Super Resolution through mpv's `d3d11vpp`, in Plex's own `mpv.conf` | automatic upscaling when Plex's libmpv supports it (Plex-MPV-Shim for the full set) |
+| Jellyfin MPV Shim, Plex-MPV-Shim 🧪 | their bundled mpv has no VapourSynth on Windows: they are switched to the installed mpv (`conf.json` `mpv_ext`) with the block in their `mpv.conf` | automatic when mpv is installed |
+| Jellyfin Desktop 2.x 🧪 | its libmpv (shinchiro's build on Windows) reads `mpv.conf` in each profile folder | automatic |
+| Plex for Windows, Plex HTPC 🧪 | Plex's own libmpv has no VapourSynth, so Setup adds PushMPC's filter through a proxy library, or on tested Plex versions swaps in a libmpv that has it (a backup is kept; undone on uninstall): frame generation and upscaling, plus RTX (or Intel) Video Super Resolution through mpv's `d3d11vpp` | automatic (one administrator prompt: Plex lives in Program Files) |
 | legacy Emby Theater | reads `%APPDATA%\mpv\mpv.conf` with a libmpv without VapourSynth | nothing written for it; PushMPC's block there is safe for it (see below) |
-| Stremio 5.0.28 and newer | its "mpv config file" setting | automatic |
-| Stremio before 5.0.28 | no config file setting | by hand: play in mpv, see below |
+| Stremio 5.0.28 and newer 🧪 | its "mpv config file" setting | automatic |
+| Stremio before 5.0.28 🧪 | no config file setting | by hand: play in mpv, see below |
 | SVP's own mpv | | left alone: SVP manages it. Do not run both filters at once |
+
+🧪 Preview: set up the same way and expected to work, not fully tested yet.
 
 The mpv build must include VapourSynth support. Most Windows builds do; `mpv --vf=help` lists `vapoursynth` when it is
 there.
@@ -307,12 +309,21 @@ What the installer sets up, each with a backup:
   ```
 - Logs: `~/.local/state/pushmpc/logs/` (or `$XDG_STATE_HOME/pushmpc/logs`).
 
-### macOS
+### macOS 🧪
 
-The Mac version is coming soon, through Homebrew. Once it is out, it works the same as Linux, with `pushmpc_vs.dylib` and `pushmpc.vpy` in `~/Library/Application Support/PushMPC/vsplugin/`
-(check that your mpv lists `vapoursynth` in `mpv --vf=help`).
+The Mac version comes through Homebrew (a preview: set up the same way as the other systems, not fully tested yet):
 
-- **mpv:** `~/.config/mpv/mpv.conf`, set up with `mpv-integration.sh`.
-- **IINA:** turn on Settings > Advanced > "Use config directory" so IINA reads `~/.config/mpv`. IINA's own mpv must have
-  VapourSynth support; this has not been checked.
+    brew tap CptPakundo/pushmpc https://github.com/CptPakundo/PushMPC
+    brew install CptPakundo/pushmpc/pushmpc
+    pushmpc-setup install
+
+It installs Homebrew's mpv (built with VapourSynth), `pushmpc_vs.dylib` and `pushmpc.vpy`. `pushmpc-setup install` puts
+PushMPC's block into `~/.config/mpv/mpv.conf` and also sets up the players it finds in `/Applications`: Plex for Mac
+and Plex HTPC, IINA (its PushMPC plugin; IINA keeps its own player), VLC, Kodi, and the Stremio / Jellyfin apps. Each
+has a self-test, and `pushmpc-setup uninstall` gives everything back as it was. After a Plex or app update, PushMPC
+checks the setup each time one of its players starts and puts it back if needed; nothing runs in the background.
+VLC is the one exception: a small LaunchAgent sets `VLC_PLUGIN_PATH` at login so VLC finds PushMPC's module; uninstall
+removes it.
+
+- **mpv:** `~/.config/mpv/mpv.conf`, set up by `pushmpc-setup`.
 - Settings: `~/.config/pushmpc/settings.ini`. Logs: `~/Library/Logs/PushMPC/`.

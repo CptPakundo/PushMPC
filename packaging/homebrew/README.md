@@ -22,8 +22,9 @@ What the formula does:
 - on macOS builds `pushmpc-apple` (probe, Apple's one-time super-resolution model download, benchmarks) and the IINA
   bridge `lib/pushmpc/pushmpc-iina.so`;
 - on macOS keeps the Mac bundle (resource `plex-mac`): `pushmpc-setup install` puts it into Plex for Mac and Plex HTPC
-  (`mpvnative/install/pushmpc-plex-mac.sh`, with a LaunchAgent that re-applies it after Plex updates), IINA (the PushMPC
-  plugin, which loads the bridge) and VLC (the frame generation module and the FSR output;
+  (`mpvnative/install/pushmpc-plex-mac.sh`, and a quick re-check each time a PushMPC player starts that puts it back after a Plex update; no LaunchAgent), IINA (the PushMPC
+  plugin, which loads the bridge) and VLC (the frame generation module and the FSR output, found by VLC through a small
+  LaunchAgent that sets `VLC_PLUGIN_PATH` at login; it is the one agent left, and uninstall removes it;
   `mpvnative/install/pushmpc-mac-players.sh`), each with a self-test.
 
 Its `url` / `version` / `sha256` and the `pmml-graphs` and `plex-mac` resources point at a release's assets. The
@@ -34,4 +35,4 @@ Plex for Mac asset leaves that resource out.
 CI: `.github/workflows/apple.yml`, job `homebrew`, on macos-15: makes the three archives from the checkout, points a
 clone of this repository at them with `scripts/update-formula.py`, runs `brew tap CptPakundo/pushmpc <clone>` and
 `brew install CptPakundo/pushmpc/pushmpc` (the full name, which Homebrew 6 trusts), `brew test`, mpv in encode mode through the installed filter, and Plex for Mac through
-`pushmpc-setup` (install, the re-apply agent, uninstall bit for bit).
+`pushmpc-setup` (install, the re-check after a Plex update, uninstall bit for bit).
