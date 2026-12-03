@@ -155,7 +155,10 @@ std::mutex gGraphHolderLock;
 PushCore* gGraphHolder = nullptr;
 veyra::ngx::NgxCoreCache* gSharedCache = nullptr;   // never destroyed: no NGX shutdown during process exit
 const void* gSharedCacheUser = nullptr;
-Microsoft::WRL::ComPtr<ID3D12Device> gSharedDevice;  // keeps the singleton device (and the cached core's key) valid
+// keeps the singleton device (and the cached core's key) valid. Never destroyed (P53): as a static, its destructor released the
+// device at DLL detach; when no graph had published a core (an open refused, e.g. a failed Video Effects open) that was the last
+// reference and the device was destroyed inside process exit: ffmpeg exited 0xC0000005 in D3D12Core (MEASURED, notes-p53).
+Microsoft::WRL::ComPtr<ID3D12Device>& gSharedDevice = *new Microsoft::WRL::ComPtr<ID3D12Device>();
 
 // P25: NVIDIA Video Effects VideoSuperRes, loaded once per process. NvVFX_Load took 2-35 s on every graph build and warm
 // reload (P21). A graph going away gives its loaded backend back (EnhanceGraph::shutdown, after its queue drained); the
@@ -176,9 +179,9 @@ constexpr size_t kMax = 2;   // a graph holds at most two (the final and, under 
 std::mutex lock;
 std::vector<Entry>* entries = new std::vector<Entry>();   // never destroyed (see above)
 bool same(const veyra::pipeline::PushMpcVfxSrKey& a, const veyra::pipeline::PushMpcVfxSrKey& b) {
-    return a.inW == b.inW && a.inH == b.inH && a.outW == b.outW && a.outH == b.outH && a.quality == b.quality;
+    return a.inW == b.inW && a.inH == b.inH && a.outW == b.outW && a.outH == b.outH && a.quality == b.quality && a.bits == b.bits;
 }
-std::string text(const veyra::pipeline::PushMpcVfxSrKey& k) { return std::format("quality={} input={}x{} output={}x{}", k.quality, k.inW, k.inH, k.outW, k.outH); }
+std::string text(const veyra::pipeline::PushMpcVfxSrKey& k) { return std::format("quality={} bits={} input={}x{} output={}x{}", k.quality, k.bits, k.inW, k.inH, k.outW, k.outH); }
 bool removed(ID3D12Device* d) { return !d || FAILED(d->GetDeviceRemovedReason()); }
 // destroys the kept entries of `device` (nullptr: all); the caller holds `lock`
 void purgeLocked(ID3D12Device* device, const char* why) {
