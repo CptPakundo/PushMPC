@@ -425,7 +425,12 @@ public:
             m_goneTick = 0; m_cdPending = true;
             Log(std::format("d3d11: the held-frame route stayed disarmed for {} s: Auto decides again without its cost", kRedecideMs / 1000));
         }
-        const bool cdDue = m_cdPending && (m_cdApplied == 0 || GetTickCount64() - m_cdApplied >= kRedecideMs);
+        // P23: as the filter (m_quickPhase until RetireOld): while the quick graph plays or still delivers up to the
+        // handover frame, a content change waits. Applied then on the full graph (live, or one warm reload), so the full
+        // graph is built once and never thrown away for a re-decide; the quick graph keeps its own settings meanwhile.
+        const bool quickPhase = w.quick || w.old;
+        if (quickPhase && m_cdPending && !m_cdHeld) { m_cdHeld = true; Log(std::format("d3d11: content {} measured during the quick start: Auto decides again after the handover", m_cdCls)); }
+        const bool cdDue = !quickPhase && m_cdPending && (m_cdApplied == 0 || GetTickCount64() - m_cdApplied >= kRedecideMs);
         // round 15a: the route disarmed since this instance's last decision: the running choice stays (a disarm applies
         // nothing at once; RouteWatch keeps the term for an arm again in this file). A higher multiplier comes with the next
         // re-decide here (a content change, the route staying disarmed for kRedecideMs above, or the route's own switch).
@@ -480,6 +485,7 @@ public:
                 m_cdDrainTick = 0;
             }
             if (!growOnly || change) m_cdPending = false;   // a content change still waiting keeps its own (paced) re-decide
+            if (m_cdHeld && cdDue && !change) { m_cdHeld = false; Log(std::format("d3d11: content {}: Auto decided again after the handover: the choice stays", m_cdCls)); }
             const double routeWasMs = m_routeSeen.ms;
             m_routeSeen.Take(w.route);
             // the route's own re-decide: the line names its measured cost and where Auto stopped (the harness reads it)
@@ -514,7 +520,9 @@ public:
                 if ((!losing && ApplyLive()) || Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) {
                     if (routeDue) Log(routeLine);
                     if (growOnly) Log(growLine);
-                    Log(std::format("d3d11: content {} -> Auto again: animation {}, x{}", m_cdCls, c.animation ? (c.drawnCg ? "on (rendered CG)" : "on") : "off", c.multiplier));
+                    Log(std::format("d3d11: content {} -> Auto again: animation {}, x{}{}", m_cdCls, c.animation ? (c.drawnCg ? "on (rendered CG)" : "on") : "off", c.multiplier,
+                                    m_cdHeld ? " (held until after the handover)" : ""));
+                    m_cdHeld = false;
                 }
                 else { Log("d3d11: content change not applied (" + why + "): keeping the open settings"); m_ps = old; m_choice = oldC; if (!Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) { err = why; return PMENG_ERROR; } }
             }
@@ -1083,7 +1091,7 @@ private:
     // ContentDetect: the GPU pass (d3d11_content.h) and the measured class waiting for the next submit
     D3D11ContentTap m_cd;
     int m_cdState = 0;   // 0 not set up, 1 running, -1 failed (logged once)
-    int m_cdCls = 0; bool m_cdCg = false, m_cdPending = false; float m_cdConf = 0.f;
+    int m_cdCls = 0; bool m_cdCg = false, m_cdPending = false, m_cdHeld = false; float m_cdConf = 0.f;
     ULONGLONG m_cdApplied = 0, m_cdDrainTick = 0; uint64_t m_cdDrainFrom = 0;   // a re-decide waiting for pushcore's queue
     ULONGLONG m_goneTick = 0;   // round 15a: when the route's disarm was taken (0 = none waiting for its re-decide)
     static constexpr ULONGLONG kRedecideMs = 10000;
