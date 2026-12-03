@@ -345,6 +345,17 @@ int cmdAuto(const Args& a, const char* argv0) {
     std::vector<pmml::ProbeResult> results;
     std::string cacheKeyText;
     const std::string cacheFile = cacheDir + "/pmml-autobench.json";
+    // VFG-EMA's candidates when its weights are there (no weights: not measured, so not cached as failed). Windows has
+    // pushcore's DirectML route for it (P60); pmml's own route there only with --vfg
+    const std::string vfgWeights = a.get("--vfg-weights");
+    struct stat vst {};
+#ifdef _WIN32
+    const bool vfgOs = a.has("--vfg");
+#else
+    const bool vfgOs = true;
+#endif
+    const bool vfg = vfgOs && !vfgWeights.empty() && stat(vfgWeights.c_str(), &vst) == 0;
+    if (!vfgWeights.empty() && !vfg) std::printf("vfg     VFG-EMA not measured: %s\n", vfgOs ? "no weights at --vfg-weights" : "Windows needs --vfg (pushcore has its own route)");
     for (const auto& fl : flavors(rt)) {
         auto devLines = runLines(q(self) + " list --json --flavor " + fl + " --runtime " + q(rt) + " 2>&1", "PMML_DEVICE ");
         std::vector<pmml::DeviceInfo> devs;
@@ -368,9 +379,9 @@ int cmdAuto(const Args& a, const char* argv0) {
             std::vector<pmml::ProbeResult> cached;
             if (pmml::cacheLoad(cacheFile, cacheKeyText, &cached)) { std::printf("cache   %s (%zu results)\n", cacheKeyText.c_str(), cached.size()); results = cached; break; }
         }
-        for (const auto& c : pmml::candidatesFor(devs)) {
+        for (const auto& c : pmml::candidatesFor(devs, vfg)) {
             const std::string cmd = q(self) + " probe --backend " + c.backend.key() + " --tier " + c.tier + (c.flowOnce ? " --flow-once" : "") + " --size " + size +
-                                    " --pairs " + a.get("--pairs", "6") + common + " 2>&1";
+                                    " --pairs " + a.get("--pairs", "6") + common + (pmml::isVfgTier(c.tier) ? " --vfg-weights " + q(vfgWeights) : "") + " 2>&1";
             auto lines = runLines(cmd, "PMML_PROBE ");
             pmml::ProbeResult r;
             r.candidate = c;

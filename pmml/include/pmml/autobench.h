@@ -35,7 +35,10 @@ struct ProbeResult {
 
 // Quality rank of a candidate (higher is better): the tier first (quality > balanced > fast), then per t over flow
 // once: on public clips at 4x flow once cost 0.3 to 1.6 dB against per t (one clip +0.1 dB), so it is ranked below
-// per t of the same tier and used where it lets a higher multiplier fit.
+// per t of the same tier and used where it lets a higher multiplier fit. VFG-EMA (vfg540 > vfg448 > vfg384) ranks
+// above every PushFlow tier, provisionally (one clip so far: racer x4 33.0 dB against 31.3 for PushFlow fast; the
+// fidelity scorecard sets it). Its cost needs no mode of its own: its probe counts the backbone in packMs (once per
+// pair) and the flow head + merge in netMs + synthMs (per t), the per-t formula.
 int qualityRank(const Candidate& c);
 
 struct Choice {
@@ -50,6 +53,11 @@ Choice choose(const std::vector<ProbeResult>& results, double sourceFps, int wan
 
 // The candidates worth measuring for a device list (pmml::listDevices of each flavor).
 std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices);
+// vfg: VFG-EMA's tiers too (the caller found its weights), per t, on the GPU EPs its graphs are built and gated for:
+// TensorRT-RTX, WebGPU, OpenVINO, CoreML (not the CPU, DirectML, ncnn, qnn-split; MIGraphX once its warp variant exists)
+std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices, bool vfg);
+bool vfgCandidateEp(const std::string& ep);
+bool isVfgTier(const std::string& tier);   // vfg540 / vfg448 / vfg384
 
 // The cache: one entry per (device name, vendor/device id, driver, size), in <cacheDir>/pmml-autobench.json.
 std::string cacheKey(const std::string& device, uint32_t vendorId, uint32_t deviceId, const std::string& driver, int w, int h);

@@ -135,6 +135,50 @@ static void int8Split() {
     CHECK(std::none_of(cands.begin(), cands.end(), [](const pmml::Candidate& x) { return x.backend.ep == "qnn-split"; }));
 }
 
+// D1: VFG-EMA's candidates: ranked 540 > 448 > 384 > PushFlow quality; per-t cost with the backbone in pack; never
+// picked unmeasured or failed
+static void vfgAuto() {
+    pmml::Candidate c540, c448, c384, q;
+    pmml::Candidate::parse("ort:core:webgpu:0|vfg540|pert", &c540);
+    pmml::Candidate::parse("ort:core:webgpu:0|vfg448|pert", &c448);
+    pmml::Candidate::parse("ort:core:webgpu:0|vfg384|pert", &c384);
+    pmml::Candidate::parse("ort:core:trt-rtx:0|quality|pert", &q);
+    CHECK(pmml::qualityRank(c540) > pmml::qualityRank(c448) && pmml::qualityRank(c448) > pmml::qualityRank(c384) && pmml::qualityRank(c384) > pmml::qualityRank(q));
+    // pack 20 (pack + backbone, once per pair), head 3 + merge 2 per t: 2x 25 ms, 4x 35 ms
+    auto r540 = result("ort:core:webgpu:0|vfg540|pert", 20, 3, 2);
+    CHECK(std::fabs(r540.costMs(2) - 25) < 1e-9 && std::fabs(r540.costMs(4) - 35) < 1e-9);
+    std::vector<pmml::ProbeResult> rife = {result("ort:core:trt-rtx:0|quality|pert", 1, 10, 1), result("ort:core:trt-rtx:0|fast|pert", 1, 2, 1)};
+    // unmeasured: VFG-EMA is not in the results, PushFlow is picked
+    auto c = pmml::choose(rife, 23.976, 2);
+    CHECK(c.ok && !pmml::isVfgTier(c.candidate.tier));
+    // all three fit at 2x (33.4 ms): 540 wins over 448 / 384 and PushFlow quality, even where cheaper ones exist
+    std::vector<pmml::ProbeResult> rs = rife;
+    rs.push_back(result("ort:core:webgpu:0|vfg384|pert", 8, 1, 1));
+    rs.push_back(r540);
+    rs.push_back(result("ort:core:webgpu:0|vfg448|pert", 12, 2, 1));
+    c = pmml::choose(rs, 23.976, 2);
+    CHECK(c.ok && c.multiplier == 2 && c.candidate.tier == "vfg540" && c.why.find("provisionally") != std::string::npos);
+    // 4x: 540 (35 ms) does not fit 33.4 ms; 448 (12 + 3 x 3 = 21 ms) does
+    c = pmml::choose(rs, 23.976, 4);
+    CHECK(c.ok && c.multiplier == 4 && c.candidate.tier == "vfg448");
+    // failed gates: every vfg result not ok -> PushFlow
+    for (auto& r : rs) if (pmml::isVfgTier(r.candidate.tier)) r.ok = false;
+    c = pmml::choose(rs, 23.976, 2);
+    CHECK(c.ok && c.candidate.tier == "quality");
+    // candidates: GPU EPs with the graphs, only when asked (weights found); never the CPU or DirectML
+    std::vector<pmml::DeviceInfo> devs(4);
+    devs[0].backend.ep = "webgpu"; devs[0].type = "GPU";
+    devs[1].backend.ep = "trt-rtx"; devs[1].type = "GPU";
+    devs[2].backend.ep = "cpu"; devs[2].type = "CPU";
+    devs[3].backend.ep = "dml"; devs[3].type = "GPU";
+    auto isV = [](const pmml::Candidate& x) { return pmml::isVfgTier(x.tier); };
+    auto cands = pmml::candidatesFor(devs, true);
+    CHECK(std::count_if(cands.begin(), cands.end(), isV) == 6);
+    CHECK(std::none_of(cands.begin(), cands.end(), [&](const pmml::Candidate& x) { return isV(x) && (x.backend.ep == "cpu" || x.backend.ep == "dml" || x.flowOnce); }));
+    cands = pmml::candidatesFor(devs);
+    CHECK(std::none_of(cands.begin(), cands.end(), isV));
+}
+
 static void cache() {
     const std::string file = "pmml_unit_cache.json";
     std::remove(file.c_str());
@@ -520,6 +564,7 @@ int main() {
     parsing();
     autoChoice();
     int8Split();
+    vfgAuto();
     cache();
     cpuGraphs();
     upscaleTable();
