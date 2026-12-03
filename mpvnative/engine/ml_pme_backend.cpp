@@ -183,7 +183,7 @@ public:
         out.range = st.range; out.matrix = st.matrix; out.primaries = st.primaries; out.transfer = st.transfer;
         out.keep_dynamic_hdr = 1;
         std::snprintf(out.engine, sizeof(out.engine), "ml");
-        std::snprintf(out.description, sizeof(out.description), "PushFlow through pmml: %s, tier %s, %s, x%d, %dx%d %d-bit; %s",
+        std::snprintf(out.description, sizeof(out.description), "%s through pmml: %s, tier %s, %s, x%d, %dx%d %d-bit; %s", po.tier.rfind("vfg", 0) == 0 ? pmvs::kVfgEmaName : "PushFlow",
                       m_interp->describe().c_str(), po.tier.c_str(), m_flowOnce ? "flow once" : "network per timestep", m_k, m_w, m_h, m_bits, decision.c_str());
         Log(std::string("ml: ") + out.description);
         // HUD Lock (hud_lock=auto|on|off, the setting HudLock; default Auto) on the 16-bit planes pmml takes and gives

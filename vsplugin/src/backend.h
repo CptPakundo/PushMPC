@@ -89,7 +89,9 @@ inline bool IsVfgEmaMethod(const std::string& v)
 }
 // the "Experimental" mark (P64 design 6.3): a path is unmarked only after our graphs ran and passed parity on its EP
 // build (Rule A) or GPU class (Rule B; which rule is an open decision) on this PC or CI. No CI function job (E1-E3) has
-// run yet, so under both rules every VFG-EMA path is Experimental today; ep is the pmml EP ("trt-rtx", "webgpu", ...).
+// run yet. Under Rule A the Windows TRT-RTX build would already be unmarked (it passed parity on an RTX 5090 here), but
+// pmml's Windows VFG-EMA route is a test route (pmml_cli --vfg); no other EP / OS has a run. Until the rule is decided
+// every VFG-EMA path is marked (the conservative side); ep is the pmml EP ("trt-rtx", "webgpu", ...).
 inline bool VfgEmaExperimental(const std::string& ep) { (void)ep; return true; }
 inline std::string VfgEmaLabel(const std::string& ep) { return std::string(kVfgEmaName) + " on " + ep + (VfgEmaExperimental(ep) ? " (Experimental)" : ""); }
 // a DirectX 12 hardware GPU pushcore knows (families 1..12; 0 = unknown / no hardware adapter)

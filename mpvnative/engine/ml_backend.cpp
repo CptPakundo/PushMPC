@@ -256,7 +256,8 @@ public:
         out.range = st.range; out.matrix = st.matrix; out.primaries = st.primaries; out.transfer = st.transfer;
         out.keep_dynamic_hdr = 1;
         std::snprintf(out.engine, sizeof(out.engine), "ml");
-        std::snprintf(out.description, sizeof(out.description), "PushFlow (RIFE) through pmml: %s, %s tier%s, x%d; %s", m_interp->describe().c_str(), po.tier.c_str(),
+        std::snprintf(out.description, sizeof(out.description), "%s through pmml: %s, %s tier%s, x%d; %s", po.tier.rfind("vfg", 0) == 0 ? pmvs::kVfgEmaName : "PushFlow (RIFE)",
+                      m_interp->describe().c_str(), po.tier.c_str(),
                       m_flowOnce ? ", flow once" : "", m_k, decision.c_str());
         return true;
     }
