@@ -336,6 +336,114 @@ bool vfgEmaPackCheck(const std::string& runtimeDir, const Backend& b, int width,
     return true;
 }
 
+bool vfgEmaBuildMerge(int width, int height, int targetShort, bool yuv, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out, std::string* err) {
+    vd::FgxBuildOptions bo;
+    bo.fp32 = opt.fp32;
+    std::string e;
+    if (!vd::buildFgxMergeOnnx(vd::computeFgxFlowGeometry(uint32_t(width), uint32_t(height), uint32_t(targetShort)), yuv, bo, *out, e)) {
+        if (err) *err = e;
+        return false;
+    }
+    return true;
+}
+
+void vfgEmaMergeRef(const float* rgbA, const float* rgbB, const float* flow, const float* mask, const VfgEmaGeometry& g, float* rgbOut) {
+    const size_t plane = size_t(g.srcW) * g.srcH, pplane = size_t(g.padW) * g.padH;
+    const float scaleX = float(g.srcW) / float(g.flowW), scaleY = float(g.srcH) / float(g.flowH);
+    for (int oy = 0; oy < g.srcH; ++oy)
+        for (int ox = 0; ox < g.srcW; ++ox) {
+            // flow and mask at this pixel: bilinear at pixel centres (half pixel) in the real area, clamped
+            const float fx = std::clamp((float(ox) + 0.5f) * (float(g.flowW) / float(g.srcW)) - 0.5f, 0.f, float(g.flowW - 1));
+            const float fy = std::clamp((float(oy) + 0.5f) * (float(g.flowH) / float(g.srcH)) - 0.5f, 0.f, float(g.flowH - 1));
+            const int ix0 = int(std::floor(fx)), iy0 = int(std::floor(fy));
+            const int ix1 = std::min(ix0 + 1, g.flowW - 1), iy1 = std::min(iy0 + 1, g.flowH - 1);
+            const float wx = fx - float(ix0), wy = fy - float(iy0);
+            auto samp = [&](const float* p, int c) {
+                const float* q = p + pplane * c;
+                const size_t r0 = size_t(iy0 + g.padT) * g.padW, r1 = size_t(iy1 + g.padT) * g.padW;
+                const float v00 = q[r0 + ix0 + g.padL], v10 = q[r0 + ix1 + g.padL], v01 = q[r1 + ix0 + g.padL], v11 = q[r1 + ix1 + g.padL];
+                return (v00 + (v10 - v00) * wx) + ((v01 + (v11 - v01) * wx) - (v00 + (v10 - v00) * wx)) * wy;
+            };
+            float m[4], mMax = -1e30f;
+            for (int k = 0; k < 4; ++k) { m[k] = samp(mask, k); mMax = std::max(mMax, m[k]); }
+            float e[4], sum = 0;
+            for (int k = 0; k < 4; ++k) { e[k] = std::exp(m[k] - mMax); sum += e[k]; }
+            float rgb[3] = {};
+            for (int k = 0; k < 4; ++k) {
+                const float sx = std::clamp(float(ox) + samp(flow, 2 * k) * scaleX, 0.f, float(g.srcW - 1));
+                const float sy = std::clamp(float(oy) + samp(flow, 2 * k + 1) * scaleY, 0.f, float(g.srcH - 1));
+                const float* src = (k % 2 == 0) ? rgbA : rgbB;
+                for (int c = 0; c < 3; ++c) rgb[c] += bilinearClamped(src + plane * c, g.srcW, g.srcH, sx, sy) * e[k];
+            }
+            for (int c = 0; c < 3; ++c) rgbOut[plane * c + size_t(oy) * g.srcW + ox] = rgb[c] / sum;
+        }
+}
+
+bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, int width, int height, int targetShort, bool yuv, double* db, std::string* err) {
+    const Colour c = Colour::limited(10);
+    const auto g = vfgEmaGeometry(width, height, targetShort);
+    std::vector<uint8_t> bytes;
+    if (!vfgEmaBuildMerge(width, height, targetShort, yuv, VfgEmaBuildOptions{}, &bytes, err)) return false;
+    auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err);
+    if (!s) return false;
+    const size_t plane = size_t(width) * height, pplane = size_t(g.padW) * g.padH;
+    std::vector<uint16_t> pl[2][3];
+    std::vector<float> rgb[2];
+    for (int f = 0; f < 2; ++f) {
+        synthPlanes(width, height, yuv, c, f, pl[f]);
+        Frame fr;
+        for (int p = 0; p < 3; ++p) { fr.plane[p] = pl[f][p].data(); fr.stride[p] = (yuv && p) ? width / 2 : width; }
+        rgb[f].resize(plane * 3);
+        detail::planesToRgb(fr, yuv ? PlaneFormat::Yuv420 : PlaneFormat::Rgb, c, width, height, rgb[f].data());
+    }
+    // flow (in flow-size pixels): smooth motion, plus a band pushed 400 px past the borders; masks: smooth logits
+    std::vector<float> flow(pplane * 8), mask(pplane * 4);
+    for (int y = 0; y < g.padH; ++y)
+        for (int x = 0; x < g.padW; ++x) {
+            const size_t i = size_t(y) * g.padW + x;
+            for (int k = 0; k < 8; ++k) {
+                float v = 6.f * std::sin(x / 37.f + k) * std::cos(y / 29.f - k) + (k % 2 ? -2.5f : 3.f);
+                if (y > g.padH / 3 && y < g.padH / 3 + 12) v += (k % 4 < 2 ? -400.f : 400.f);
+                flow[pplane * k + i] = fromHalf(toHalf(v));   // the values an FP16 head gives
+            }
+            for (int k = 0; k < 4; ++k) mask[pplane * k + i] = fromHalf(toHalf(3.f * std::sin(x / 19.f * (k + 1)) * std::cos(y / 23.f + k)));
+        }
+    std::vector<detail::GraphTensor> in = {tensorOf("frame_a", {1, 3, height, width}, rgb[0].data(), plane * 3, true),
+                                           tensorOf("frame_b", {1, 3, height, width}, rgb[1].data(), plane * 3, true),
+                                           tensorOf("flow", {1, 8, g.padH, g.padW}, flow.data(), flow.size(), false),
+                                           tensorOf("mask", {1, 4, g.padH, g.padW}, mask.data(), mask.size(), false)};
+    const auto packed = c.packed();
+    in.push_back(tensorOf("colour", {8}, packed.data(), 8, true));
+    std::vector<detail::GraphTensor> out;
+    if (!s->run(in, &out, err)) return false;
+    std::vector<float> refRgb(plane * 3);
+    vfgEmaMergeRef(rgb[0].data(), rgb[1].data(), flow.data(), mask.data(), g, refRgb.data());
+    std::vector<uint16_t> ref[3];
+    OutFrame of;
+    for (int p = 0; p < 3; ++p) {
+        const int pw = (yuv && p) ? width / 2 : width, ph = (yuv && p) ? height / 2 : height;
+        ref[p].resize(size_t(pw) * ph);
+        of.plane[p] = ref[p].data();
+        of.stride[p] = pw;
+    }
+    detail::rgbToPlanes(refRgb.data(), yuv ? PlaneFormat::Yuv420 : PlaneFormat::Rgb, c, width, height, of);
+    if (out.size() != 3) { if (err) *err = "merge: " + std::to_string(out.size()) + " outputs"; return false; }
+    *db = 200;
+    for (int p = 0; p < 3; ++p) {
+        if (out[size_t(p)].data.size() != ref[p].size() * 2) { if (err) *err = "merge: output " + out[size_t(p)].name + " has the wrong size"; return false; }
+        double se = 0;
+        for (size_t i = 0; i < ref[p].size(); ++i) {
+            uint16_t v;
+            std::memcpy(&v, &out[size_t(p)].data[i * 2], 2);
+            const double d = (double(v) - ref[p][i]) / c.maxValue;
+            se += d * d;
+        }
+        const double mse = se / double(ref[p].size());
+        *db = std::min(*db, mse < 1e-20 ? 200.0 : 10.0 * std::log10(1.0 / mse));
+    }
+    return true;
+}
+
 // SHA-256 (FIPS 180-4)
 std::string sha256Hex(const void* data, size_t bytes) {
     static const uint32_t k[64] = {

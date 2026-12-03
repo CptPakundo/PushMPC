@@ -10,7 +10,7 @@
  #include <string>
  #include <unordered_map>
  #include <vector>
-@@ -29,9 +31,47 @@
+@@ -29,9 +31,50 @@
  // untouched nvVFXVideoFrameGeneration.dll (never modifies the DLL on disk or
  // in memory), skipping pre-packed CUTLASS duplicates (.__fgx_*) and unused
  // unet.* tensors.
@@ -40,7 +40,7 @@
 +//             com.microsoft domain; the clip keeps u^3 inside FP16 and leaves tanh saturated exactly as without it)
 +struct FgxBuildOptions {
 +    bool tanhGelu = false;
-+    bool fp32 = false;   // float32 tensors between the graphs (so far: the pack graph's imgs_pad)
++    bool fp32 = false;   // float32 tensors between the graphs (so far: the pack and merge graphs' network side)
 +};
 +bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
 +                               uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
@@ -56,6 +56,9 @@
 +//   pack:  a_*, b_* planes + colour [8] -> frame_a, frame_b [1,3,H,W] float RGB and imgs_pad [2,3,padH,padW]
 +bool buildFgxPackOnnx(const FgxFlowGeometry& geometry, bool yuv, const FgxBuildOptions& options, std::vector<uint8_t>& outBytes,
 +                      std::string& error);
++//   merge: frame_a, frame_b + flow [1,8,padH,padW] + mask [1,4,padH,padW] + colour -> out_* planes
++bool buildFgxMergeOnnx(const FgxFlowGeometry& geometry, bool yuv, const FgxBuildOptions& options, std::vector<uint8_t>& outBytes,
++                       std::string& error);
  
  // Pure-FP16 split flow head (no GridSample / no FP32 Cast) for 100% fused
  // DirectML execution on AMD GPUs, paired with HLSL VfgAmdFlowMidWarp.hlsl.

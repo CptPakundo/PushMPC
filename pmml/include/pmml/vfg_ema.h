@@ -60,6 +60,15 @@ void vfgEmaPackRef(const float* rgbA, const float* rgbB, const VfgEmaGeometry& g
 bool vfgEmaPackCheck(const std::string& runtimeDir, const Backend& b, int width, int height, int targetShort, bool yuv, double* dbFrames, double* dbImgs,
                      std::string* err);
 
+// the merge graph (frame_a, frame_b + flow + mask -> planes) for a picture size
+bool vfgEmaBuildMerge(int width, int height, int targetShort, bool yuv, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out, std::string* err);
+// CPU reference of upstream's final merge shader: frames RGB float planar [3][h][w], flow [8][padH][padW], mask
+// [4][padH][padW] -> RGB float planar [3][h][w]
+void vfgEmaMergeRef(const float* rgbA, const float* rgbB, const float* flow, const float* mask, const VfgEmaGeometry& g, float* rgbOut);
+// the merge graph on a backend against the CPU reference (+ pmml's colour conversion) on synthetic frames, flow (some of it
+// far past the border) and masks: PSNR of the output planes (peak: the code maximum)
+bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, int width, int height, int targetShort, bool yuv, double* db, std::string* err);
+
 // the network on one backend: setPair runs the backbone on the padded pair, flow the head for one t
 class VfgEmaFlowRunner {
 public:

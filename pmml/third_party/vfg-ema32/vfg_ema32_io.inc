@@ -117,3 +117,62 @@ bool buildFgxPackOnnx(const FgxFlowGeometry& g, bool yuv, const FgxBuildOptions&
         }, 17);
     return true;
 }
+
+bool buildFgxMergeOnnx(const FgxFlowGeometry& g, bool yuv, const FgxBuildOptions& options, std::vector<uint8_t>& outBytes, std::string& error) {
+    if (g.srcW < 2 || g.srcH < 2 || (yuv && (g.srcW % 2 || g.srcH % 2)) || g.flowW == 0 || g.flowH == 0 || g.padW < g.flowW + g.padL ||
+        g.padH < g.flowH + g.padT) {
+        error = "VFG-EMA merge: bad geometry";
+        return false;
+    }
+    OnnxBuilder gb("mg_");
+    gb.opts = options;
+    const int64_t H = g.srcH, W = g.srcW;
+    const int64_t netType = options.fp32 ? ONNX_FLOAT : ONNX_FLOAT16;
+    auto toF32 = [&](const std::string& x) { return options.fp32 ? x : gb.addNode("Cast", { x }, "", "", { makeAttrInt("to", ONNX_FLOAT) }); };
+    // flow and mask: the real (unpadded) area, upsampled at pixel centres to the full size; flow in full-size pixels
+    auto crop = [&](const std::string& x) {
+        return gb.sliceAxes(x, { int64_t(g.padT), int64_t(g.padL) }, { int64_t(g.padT + g.flowH), int64_t(g.padL + g.flowW) }, { 2, 3 });
+    };
+    std::vector<float> scale(8);
+    for (int i = 0; i < 8; ++i) scale[size_t(i)] = (i % 2 == 0) ? float(g.srcW) / float(g.flowW) : float(g.srcH) / float(g.flowH);
+    const std::string flowUp = gb.addNode("Mul", { gb.resizeBilinear4D(crop(toF32("flow")), 1, 8, H, W), gb.constFp32(scale, { 1, 8, 1, 1 }, "mg_flow_scale") });
+    const std::string weights = gb.addNode("Softmax", { gb.resizeBilinear4D(crop(toF32("mask")), 1, 4, H, W) }, "", "", { makeAttrInt("axis", 1) });
+    // grid = pixel / (size - 1) * 2 - 1 (align corners): x + dx at the border clamp, as the shader's clamp(ox + dx, 0, W - 1)
+    std::vector<float> bx(static_cast<size_t>(W)), by(static_cast<size_t>(H));
+    for (int64_t x = 0; x < W; ++x) bx[size_t(x)] = 2.0f * float(x) / float(W - 1) - 1.0f;
+    for (int64_t y = 0; y < H; ++y) by[size_t(y)] = 2.0f * float(y) / float(H - 1) - 1.0f;
+    const std::string cbx = gb.constFp32(bx, { 1, 1, 1, W }, "mg_base_x"), cby = gb.constFp32(by, { 1, 1, H, 1 }, "mg_base_y");
+    const std::string kx = ioScalar(gb, 2.0f / float(W - 1), "mg_kx"), ky = ioScalar(gb, 2.0f / float(H - 1), "mg_ky");
+    std::string sum;
+    for (int k = 0; k < 4; ++k) {
+        const std::string fx = gb.sliceAxes(flowUp, { 2 * k }, { 2 * k + 1 }, { 1 }), fy = gb.sliceAxes(flowUp, { 2 * k + 1 }, { 2 * k + 2 }, { 1 });
+        const std::string gx = gb.addNode("Add", { gb.addNode("Mul", { fx, kx }), cbx }), gy = gb.addNode("Add", { gb.addNode("Mul", { fy, ky }), cby });
+        const std::string grid = gb.transpose(gb.addNode("Concat", { gx, gy }, "", "", { makeAttrInt("axis", 1) }), { 0, 2, 3, 1 });
+        const std::string src = (k % 2 == 0) ? "frame_a" : "frame_b";
+        const std::string warped = gb.addNode("GridSample", { src, grid }, "", "mg_warp" + std::to_string(k), {
+            makeAttrString("mode", "bilinear"),
+            makeAttrString("padding_mode", "border"),
+            makeAttrInt("align_corners", 1),
+        });
+        const std::string term = gb.addNode("Mul", { warped, gb.sliceAxes(weights, { k }, { k + 1 }, { 1 }) });
+        sum = sum.empty() ? term : gb.addNode("Add", { sum, term });
+    }
+    static const char* rgbN[3] = { "out_r", "out_g", "out_b" };
+    static const char* yuvN[3] = { "out_y", "out_u", "out_v" };
+    const std::string outs[3] = { yuv ? yuvN[0] : rgbN[0], yuv ? yuvN[1] : rgbN[1], yuv ? yuvN[2] : rgbN[2] };
+    ioFromRgb(gb, sum, yuv, "colour", outs);
+    std::vector<PbWriter> outputs;
+    for (int i = 0; i < 3; ++i) {
+        const bool sub = yuv && i > 0;
+        outputs.push_back(makeValueInfo(outs[i], kOnnxUint16, { 1, 1, sub ? H / 2 : H, sub ? W / 2 : W }));
+    }
+    outBytes = gb.serializeModel(yuv ? "vfg_merge_yuv" : "vfg_merge_rgb",
+        {
+            makeValueInfo("frame_a", ONNX_FLOAT, { 1, 3, H, W }),
+            makeValueInfo("frame_b", ONNX_FLOAT, { 1, 3, H, W }),
+            makeValueInfo("flow", netType, { 1, 8, int64_t(g.padH), int64_t(g.padW) }),
+            makeValueInfo("mask", netType, { 1, 4, int64_t(g.padH), int64_t(g.padW) }),
+            makeValueInfo("colour", ONNX_FLOAT, { 8 }),
+        }, outputs, 17);
+    return true;
+}

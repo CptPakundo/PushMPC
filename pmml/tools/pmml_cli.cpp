@@ -507,7 +507,10 @@ int cmdVfgIo(const Args& a) {
     if (!pmml::vfgEmaPackCheck(o.runtimeDir, o.backend, w, h, target, yuv, &dbF, &dbI, &err)) { std::printf("PMML_VFG_IO pack FAIL %s\n", err.c_str()); return 3; }
     std::printf("PMML_VFG_IO pack %s %s %dx%d@%d: frames %.1f dB, imgs_pad %.1f dB against the CPU reference\n", o.backend.key().c_str(), yuv ? "yuv" : "rgb", w, h,
                 target, dbF, dbI);
-    return dbF >= minDb && dbI >= minDb ? 0 : 7;
+    double dbM = 0;
+    if (!pmml::vfgEmaMergeCheck(o.runtimeDir, o.backend, w, h, target, yuv, &dbM, &err)) { std::printf("PMML_VFG_IO merge FAIL %s\n", err.c_str()); return 3; }
+    std::printf("PMML_VFG_IO merge %s %s %dx%d@%d: planes %.1f dB against the CPU reference\n", o.backend.key().c_str(), yuv ? "yuv" : "rgb", w, h, target, dbM);
+    return dbF >= minDb && dbI >= minDb && dbM >= minDb ? 0 : 7;
 }
 
 }  // namespace
