@@ -441,6 +441,7 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     d->vi.numFrames = int(OutputFrames(vi->numFrames, d->k));
     d->be.dedup = s.dedup != 0;
     d->be.subtitleHold = s.subtitleHold != 0;
+    d->be.transitions.holdFlashes = s.holdTransients == 1;   // Flash protection: off unless On (P51)
     d->be.repair.on = d->be.dedup && d->be.engine.RepairAvailable();
     d->be.cadence.Configure(d->k, d->be.dedup ? 3 : 0, vi->numFrames);   // lookahead 3: twos, threes and fours (TV anime holds slow motion for four)
     d->pipe.Init(d->k, vi->numFrames, SrcDur100ns(vi->fpsNum, vi->fpsDen));
@@ -484,6 +485,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     if (const std::string v = PArg(in, a, "subtitle_hold"); !v.empty()) { s.subtitleHold = ParseTri(v, s.subtitleHold); overrides += " subtitle_hold=" + v; }
     if (const std::string v = PArg(in, a, "motion"); !v.empty()) { s.motion = LowerAscii(v); overrides += " motion=" + v; }
     if (const std::string v = PArg(in, a, "hud_lock"); !v.empty()) { s.hudLock = ParseTri(v, s.hudLock); overrides += " hud_lock=" + v; }
+    if (const std::string v = PArg(in, a, "flash_protection"); !v.empty()) { s.holdTransients = ParseTri(v, s.holdTransients); overrides += " flash_protection=" + v; }
     Log("backend: " + why);
     if (!s.enable) {
         Log("portable: PushMPC is off (Enable = 0): the clip passes through");

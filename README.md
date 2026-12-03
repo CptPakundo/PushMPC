@@ -36,8 +36,7 @@ and sets itself up for your graphics card and display.
 - **HDR done right.** HDR10, HDR10+ and HLG stay HDR (in MPC-HC also Dolby Vision, profiles 7 and 8). On an
   SDR display, HDR video is converted to fit your screen.
 - **Made for animation.** In MPC-HC, PushMPC tells cartoons and anime from live action by looking at the picture
-  itself and protects what matters in them: flashes and impact frames are shown as drawn, and signs and credits drawn
-  into the picture stay steady while the camera pans. You can also switch on an anime upscaler for them (tested with
+  itself and protects what matters in them: signs and credits drawn into the picture stay steady while the camera pans. You can also switch on an anime upscaler for them (tested with
   1080p video).
 - **No fiddling.** Auto picks every setting for your graphics card and screen, and keeps adjusting while you watch.
   One choice, **Auto aims for**, says whether the best picture (Prefer visuals, the default) or the most frames

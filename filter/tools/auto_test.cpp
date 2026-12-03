@@ -346,8 +346,14 @@ int main()
             Settings cam; cam.animMode = 1; Settings noTrans; noTrans.holdTransients = kOff;
             const Choice m1 = Decide({}, tv, d, {}, g), m2 = Decide({}, picked, d, {}, g), m3 = Decide(cam, picked, d, {}, g), m4 = Decide(noTrans, live, d, {}, g), m5 = Decide({}, live, d, {}, g);
             check(m1.animMode == 0 && m2.animMode == 1 && m3.animMode == 1, L"animation mode: Auto = Full until the verdict, the user's choice for a show is kept, the setting wins", m1.animModeNote + L" | " + m2.animModeNote);
-            check((m1.holdFlags & 1) && (m5.holdFlags & 1) && (m5.holdFlags & 8) && !(m5.holdFlags & 2) && m4.holdFlags == 0,
-                  L"holds: transients on for every video (flash / impact also on live action); Off turns them off", std::to_wstring(m1.holdFlags) + L" / " + std::to_wstring(m5.holdFlags));
+            // P51 (the user's decision 2026-12-03): flash / impact protection is off in Auto; HoldTransients = On restores the
+            // P40 holds exactly (transients + the live bit, on animation and on live action), the other bits unchanged
+            Settings fpOn; fpOn.holdTransients = 1;
+            const Choice m7 = Decide(fpOn, tv, d, {}, g), m8 = Decide(fpOn, live, d, {}, g);
+            check(!(m1.holdFlags & 9u) && !(m5.holdFlags & 9u) && !(m5.holdFlags & 2) && m4.holdFlags == 0 && (m7.holdFlags & 9u) == 9u && (m8.holdFlags & 9u) == 9u
+                  && (m7.holdFlags & ~9u) == m1.holdFlags && (m8.holdFlags & ~9u) == m5.holdFlags,
+                  L"holds: flash / impact protection off in Auto; On turns it on for every video (also live action), nothing else changes",
+                  std::to_wstring(m1.holdFlags) + L" / " + std::to_wstring(m5.holdFlags) + L" / On " + std::to_wstring(m7.holdFlags) + L" / " + std::to_wstring(m8.holdFlags));
             // P27: line-art protection is off in Auto (it garbled characters moving against the camera); LineArt = On keeps it
             Settings lineOn; lineOn.lineArt = 1;
             const Choice m6 = Decide(lineOn, tv, d, {}, g);

@@ -324,7 +324,8 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Deband strength | Low, Medium, High | how strong the smoothing is |
 | Subtitle hold | Auto (on text), Off, On | keeps subtitles that are burned into the picture steady, so they don't warp. Normal subtitles never need it |
 | Steady logos | Auto (on logos), Off, On | keeps channel logos, scoreboards, tickers and other graphics that stay put sharp and still while the picture behind them moves. Auto steps in only when it finds one; graphics you can see through (a faint watermark) change with the picture and are left as they are |
-| Animation | Auto, Off, On | protection for cartoons and anime. With it on, signs, captions and credits drawn into the picture stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines as strong as in the drawing is off, because it smeared characters moving against the camera. Auto turns Animation on when the picture is measured as drawn animation. The flash and impact protection (see [scene cuts](#hdr-scene-cuts-and-g-sync)) stays on with every setting, Off included |
+| Animation | Auto, Off, On | protection for cartoons and anime. With it on, signs, captions and credits drawn into the picture stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines as strong as in the drawing is off, because it smeared characters moving against the camera. Auto turns Animation on when the picture is measured as drawn animation. Flash protection, below, is a separate setting |
+| Flash protection | Auto (off), Off, On | off unless you turn it on. Off: new frames are made through camera flashes, lightning and anime impact frames, so the motion keeps going (a very sudden jump into a bright flash can still switch in one step, as at a scene cut). On: such a frame is shown exactly as it is, never blended with the frames around it; the frames next to it are repeated instead, so the motion pauses for a moment there (in films and series only while the camera and the people are still). In anime, On also keeps sudden effects that appear out of nowhere as drawn. It works with every Animation setting, Off included. Scene cuts are handled the same either way |
 | On-screen status | Brief at start, Always, Off | the info line in the top-left corner: for 3 seconds at the start, always, or never |
 | On battery | Light, Same as plugged in | on a laptop's battery, Light uses less power: up to 2x, lighter upscaling, no Neural Rendering |
 
@@ -337,6 +338,10 @@ On or Off, below, overrides it there); mpv and VapourSynth scripts take `hud_loc
 (`auto`, `on`, `off`); in VLC it is the PushMPC filter's **Steady logos and on-screen graphics**
 (`--pushmpc-hud-lock`); in Kodi it is **Steady logos and on-screen graphics** in the add-on's settings; capture mode takes `--hud-lock auto|on|off`; on Linux and Mac the shared setting is `HudLock` in
 `~/.config/pushmpc/settings.ini`. It does not run with Intel XeSS frame generation or Intel VPL frame interpolation.
+
+**Flash protection in every player.** MPC-HC, MPC-BE, PotPlayer and the Windows versions of mpv, VLC and Kodi use the
+setting above; mpv and VapourSynth scripts take `flash_protection` (`on`, `off`); on Linux and Mac the shared setting is
+`HoldTransients` in `~/.config/pushmpc/settings.ini` (`On` or `Off`).
 
 ## HDR, scene cuts and G-SYNC
 
@@ -351,10 +356,11 @@ reads each video's colour (SDR, HDR10 or HLG) from its very first frame.
 shot start exactly on its own frame. Fast pans, zooms, small flashes and fades are left alone. When the light changes
 suddenly across a picture that is otherwise still (a flash to white, a blackout), the old frame is held and then the
 new one shown, instead of a blend. When the camera or the picture moves, new frames keep coming through changes of
-brightness, so the motion stays smooth. A single bright frame on a picture that is otherwise still (a camera flash,
-lightning) is shown as it is, never blended into the frames around it; while the camera or people move, new frames keep
-coming through it, so the motion stays smooth. Once a video is recognised as anime, its impact frames are shown as
-drawn. When a film switches between
+brightness, so the motion stays smooth. A single bright frame (a camera flash, lightning, an anime impact frame) gets new
+frames made through it, so the motion keeps going; a very sudden jump into a bright flash can still switch in one step,
+as at a cut. With **Flash protection** turned on, such a
+frame on a picture that is otherwise still is shown as it is, never blended into the frames around it, and anime impact
+frames are shown as drawn. When a film switches between
 two picture shapes (for example a taller picture in some scenes), that change is treated like a cut too. Large effects
 like fire or energy beams can still look a little torn with every method.
 

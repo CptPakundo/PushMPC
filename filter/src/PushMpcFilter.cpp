@@ -385,7 +385,8 @@ struct Config {
     bool quickVsr = false;
     bool paceWarmup = true;     // PaceWarmup 0: the source frames shown during the open are taken as fast as the decoder sends them
     // QuickTransients 0: TEST ONLY (the start-up A/B, harness -Step mpcqt): the quick graph opens without the live flash /
-    // impact hold (PUSHCORE_HOLD_LIVE_TRANSIENTS), the full graph keeps it. Ships on: the protection holds on every video.
+    // impact hold (PUSHCORE_HOLD_LIVE_TRANSIENTS), the full graph keeps it. Ships on: the full graph's holds pass unchanged
+    // (the protection itself is off unless Flash protection is On, P51).
     bool quickTransients = true;
 };
 static bool EnvStr(const wchar_t* name, std::wstring& out)
@@ -5170,7 +5171,8 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     // round 5: the animation mode and the holds (pushcore makes hold plans only with heldFrames)
     if ((g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && p.heldFrames) { p.animationMode = c.animMode; p.holdFlags = c.holdFlags; }
     // P40 (the user's decision 2026-12-03): Animation Off keeps the live flash / impact hold, which fires only on a
-    // near-still shot (HoldPlan.h StillBefore): heldFrames 3 runs that test alone (no held-frame route, no other hold)
+    // near-still shot (HoldPlan.h StillBefore): heldFrames 3 runs that test alone (no held-frame route, no other hold).
+    // P51 (the user's decision 2026-12-03): only with Flash protection (HoldTransients) On; Auto has it off (PushMpcAuto.h)
     constexpr uint32_t kLiveHold = PUSHCORE_HOLD_TRANSIENTS | PUSHCORE_HOLD_LIVE_TRANSIENTS;
     if (!p.heldFrames && (g_coreFeatures & PUSHCORE_FEATURE_FLASH_ONLY) && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && (g_coreFeatures & PUSHCORE_FEATURE_HELD_FRAMES) &&
         p.multiplier > 1 && s.enable && s.animation == pm::kOff && (c.holdFlags & kLiveHold) == kLiveHold) {
@@ -6364,6 +6366,7 @@ public:
         FillCombo(m_Dlg, IDC_PM_DBSTR, { L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_ANIM, { L"Auto", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_ANIMMODE, { L"Auto", L"Full", L"Camera only", L"Off" });
+        FillCombo(m_Dlg, IDC_PM_FLASH, { pm::kHoldTransientsAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });   // HoldTransients
         FillCombo(m_Dlg, IDC_PM_SUBHOLD, { (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) && pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off ? L"Auto (on text)" : pm::kSubtitleHoldAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_HUDLOCK, { (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) ? L"Auto (on logos)" : L"Auto (off)", L"Off", L"On" });
         // drop-down widths in dialog units (they scale with the font and the display's DPI, as the template does)
@@ -6588,6 +6591,7 @@ private:
         ComboSet(m_Dlg, IDC_PM_SUBHOLD, OnOffIdx(s.subtitleHold));
         ComboSet(m_Dlg, IDC_PM_HUDLOCK, OnOffIdx(s.hudLock));
         ComboSet(m_Dlg, IDC_PM_ANIM, OnOffIdx(s.animation));
+        ComboSet(m_Dlg, IDC_PM_FLASH, OnOffIdx(s.holdTransients));
         {   // the show playing now (its own choice), else the default for every show
             const std::wstring show = pm::CurrentShow();
             const int v = show.empty() ? s.animMode : pm::ReadShow(show).choice;
@@ -6627,6 +6631,7 @@ private:
         s.subtitleHold = OnOffVal(ComboSel(m_Dlg, IDC_PM_SUBHOLD));
         s.hudLock = OnOffVal(ComboSel(m_Dlg, IDC_PM_HUDLOCK));
         s.animation = OnOffVal(ComboSel(m_Dlg, IDC_PM_ANIM));
+        s.holdTransients = OnOffVal(ComboSel(m_Dlg, IDC_PM_FLASH));
         {
             const int v = ComboSel(m_Dlg, IDC_PM_ANIMMODE) - 1;   // -1 Auto
             const std::wstring show = pm::CurrentShow();
@@ -6646,7 +6651,8 @@ private:
                         IDC_PM_FGMETHOD_LBL, IDC_PM_FGMETHOD, IDC_PM_VRR_LBL, IDC_PM_VRR, IDC_PM_UPSCALER_LBL, IDC_PM_UPSCALER, IDC_PM_CAPS_NOTE,
                         IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK,
                         IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
-                        IDC_PM_ANIM_LBL, IDC_PM_ANIM, IDC_PM_ANIM_NOTE, IDC_PM_ANIMMODE_LBL, IDC_PM_ANIMMODE, IDC_PM_ANIMMODE_NOTE })
+                        IDC_PM_ANIM_LBL, IDC_PM_ANIM, IDC_PM_ANIM_NOTE, IDC_PM_ANIMMODE_LBL, IDC_PM_ANIMMODE, IDC_PM_ANIMMODE_NOTE,
+                        IDC_PM_FLASH_LBL, IDC_PM_FLASH, IDC_PM_FLASH_NOTE })
             ShowWindow(GetDlgItem(m_Dlg, id), on ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_IMPORT), on && !m_pushFpsData.empty() ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), on && m_gsyncOffer ? SW_SHOW : SW_HIDE);

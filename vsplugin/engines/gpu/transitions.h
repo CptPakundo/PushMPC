@@ -52,6 +52,9 @@ struct TransitionRules {
     double flashRise = 0.20;     // frame k brighter than both neighbours by this share of their mean luma ...
     double flashFloor = 12.0;    // ... and by at least this (0..255)
     double flashMatch = 0.05;    // ... while the neighbours' means differ by less than this share
+    // P51 (the user's decision 2026-12-03): flashes are interpolated like everything else unless Flash protection
+    // (HoldTransients) is On; then a flash pair holds the nearer real frame (gpu_backend.h DecidePair)
+    bool holdFlashes = false;
 };
 
 // the three frames k-1, k, k+1 form a linear ramp (a dissolve or a fade)

@@ -718,11 +718,14 @@ inline const wchar_t* QualityName(FgMethod m, int q)
 // Anime round 5: Auto's animation mode until the user's verdict on the split-screen pairs (V1-V4: "Camera only" answers
 // set it to 1). 0 Full, 1 Camera only, 2 Off. One value for every drawn picture: no class is remembered per show.
 inline constexpr int kAnimModeAuto = 0;
-// V5-V7: transient hold on by default (flash / impact hold on every video: the user's rule, 2026-11-26).
+// Flash / impact protection (HoldTransients) is OFF in Auto (the user's decision, 2026-12-03: interpolation always runs;
+// before, 2026-11-26 to 12-03, it was on for every video). HoldTransients = On restores that behaviour exactly: flashes,
+// impact and inserted frames held whole on every video (live action: the still-shot test), unexplained objects held on
+// animation, and Animation Off's flash test (heldFrames 3). The scene-cut guard is separate and unchanged.
 // Line-art protection is OFF in Auto (P27, 2026-12-03): its per-pixel test compares each generated frame with the nearest
 // real frame warped by the camera only, so a character moving against the camera had its in-between outlines replaced
 // by flat colour (the Animation On "wet paint" garble; the user's blind pair picked it off). LineArt = On still turns it on.
-inline constexpr bool kHoldTransientsAuto = true, kHoldLiveTransientsAuto = true, kLineArtAuto = false;
+inline constexpr bool kHoldTransientsAuto = false, kHoldLiveTransientsAuto = true, kLineArtAuto = false;
 // item 4: the sign hold (typeset signs, burned-in lines and credits standing over a pan) on animation
 inline constexpr bool kSignsAuto = true;
 inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{})

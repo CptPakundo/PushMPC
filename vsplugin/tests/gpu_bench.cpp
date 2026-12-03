@@ -340,6 +340,7 @@ static void BenchTransitions(Y4m& a, Y4m& b)
         std::map<int, Pic> outs;   // before the backend: its destructor releases into it
         Pipeline<int> pipe;
         GpuBackend<int> be;
+        be.transitions.holdFlashes = true;   // the flash event measures Flash protection On (off by default, P51)
         int next = 1;
         Config c; c.width = a.w; c.height = a.h; c.bits = a.bits;
         std::string err;
@@ -393,7 +394,7 @@ static void BenchWindows(Y4m& clip, const std::string& labelsPath)
     std::string err;
     if (!MakeEngine(e, c, err)) { std::printf("windows: %s\n", err.c_str()); return; }
     CutGuard guard;
-    TransitionRules rules;
+    TransitionRules rules; rules.holdFlashes = true;   // Flash protection On: the flash-hold column counts (off by default, P51)
     std::map<std::string, std::array<int, 6>> tally;   // per label: windows, interpolated, rule cut, guard cut, flash hold, blend
     double negMinAgree = 1.0; int negLowAgree = 0;
     for (size_t w = 0; w < windows; ++w) {

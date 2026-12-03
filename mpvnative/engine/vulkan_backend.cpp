@@ -122,6 +122,7 @@ public:
         m_dedup = m_k > 1 && ParseBool(Opt(o, "dedup", ReadSetting("Dedup")), true);
         m_holdOn = m_k > 1 && ParseBool(Opt(o, "subtitle_hold", ReadSetting("SubtitleHold")), false);
         m_transitions = m_k > 1 && ParseBool(Opt(o, "transitions", ReadSetting("TransitionRules")), true);
+        m_rules.holdFlashes = ParseTri(Opt(o, "flash_protection"), s.holdTransients) == 1;   // Flash protection: off unless On (P51)
         // lookahead 3 (twos, threes and fours) where the output slots allow it, else 2
         const int look = m_dedup ? ((3 + 1) * m_k + 2 <= 28 ? 3 : 2) : 0;
         // the held-drawing repair (region_repair.h, with Dedup): storage source slots, kLookahead + 1 back and ahead

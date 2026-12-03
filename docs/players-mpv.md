@@ -147,7 +147,7 @@ least 1.3 times its size.
 The filter reads PushMPC's own settings (the same as the MPC-HC filter's settings page). The script's `user-data` can
 override them for mpv alone, for example `...:user-data=[smoother=4,sharper=2]`. The keys are `auto_preset` (`visuals`, the default, or `smoothness`), `smoother`, `sharper`,
 `neural_rendering` (`off` or `on`; the old name `cleanup` still works, and an old `auto` means off),
-`neural_rendering_strength` (`subtle`, `balanced`, `strong`), `sdr_to_hdr`, `deband`, `subtitle_hold`, `hud_lock`, `fg_quality`,
+`neural_rendering_strength` (`subtle`, `balanced`, `strong`), `sdr_to_hdr`, `deband`, `subtitle_hold`, `hud_lock`, `flash_protection`, `fg_quality`,
 `fg_method`, `vrr`, `upscaler`, `target`, `vsr_style`, `chroma`
 (`auto`/`444`/`420`) and `display_hdr`.
 
@@ -177,7 +177,7 @@ rules as in MPC-HC.
   small chroma cost (`chroma=444` keeps full chroma). The log says which it chose.
 - **Latency.** The filter buffers a few frames (mpv's `buffered-frames`, plus one source pair for frame generation):
   about 150–250 ms at 24 fps. On Windows, with Animation on Auto or On, it also looks up to six frames ahead (for
-  drawings held over several frames, and for flashes): up to about 250 ms more. This is fine for films; there is no lip-sync issue, because mpv times audio against the
+  drawings held over several frames, and for flashes when Flash protection is on): up to about 250 ms more. This is fine for films; there is no lip-sync issue, because mpv times audio against the
   filter's output.
 - **Seeking.** mpv reloads the script on every seek. The engine stays loaded in the player's process, so a seek only
   flushes it. The first file after starting the player takes longer, while the models load.
@@ -223,8 +223,9 @@ loaded in VapourSynth; otherwise `portable`. To choose yourself, add `backend=po
   fire, grain), the two motion-compensated frames are averaged, which is the closer guess. At motion boundaries the
   neighbouring blocks' vectors are tried too.
 - **Cuts, dissolves, fades and flashes:** a cut shows the nearer real frame (no blend across it). A dissolve or a fade is
-  blended, as it is in the film. A single bright frame (a camera flash, lightning) is held as one frame instead of being
-  spread over the generated frames.
+  blended, as it is in the film. A single bright frame (a camera flash, lightning) is interpolated like any other frame;
+  with `flash_protection=on` (or `HoldTransients = On` in the settings) it is held as one frame instead of being spread
+  over the generated frames.
 - **Anime on twos and threes (Dedup, on by default):** a repeated frame is recognised (PushFPS's rule) and the generated
   frames are spread between the different drawings, so a drawing held for two or three frames moves smoothly instead of
   stepping. The plugin looks two source frames ahead for this (`dedup=0` turns it off).

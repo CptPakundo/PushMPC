@@ -52,6 +52,7 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     if (key == L"on_battery") { s.onBattery = is(L"Same") ? pm::BatteryMode::Same : pm::BatteryMode::Light; return true; }
     if (key == L"subtitle_hold") { s.subtitleHold = pm::ParseOnOff(v, s.subtitleHold); return true; }   // PushFPS 4.5 Subtitle Hold (Auto = off)
     if (key == L"hud_lock") { s.hudLock = pm::ParseOnOff(v, s.hudLock); return true; }   // Live HUD Lock, "Steady logos" (Auto = gated)
+    if (key == L"flash_protection") { s.holdTransients = pm::ParseOnOff(v, s.holdTransients); return true; }   // HoldTransients, "Flash protection" (Auto = off, P51)
     return false;
 }
 
@@ -172,7 +173,8 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     p.heldFrames = p.multiplier > 1 && s.animation != pm::kOff ? (s.animation == pm::kAuto ? 1 : 2) : 0;
     if (p.heldFrames) { p.animationMode = c.animMode; p.holdFlags = c.holdFlags; }
     // P40 (the user's decision 2026-12-03): Animation Off keeps the live flash / impact hold, still shots only (pushcore's
-    // HoldPlan.h StillBefore): heldFrames 3 runs that test alone. A core without it gets 0 from the caller (FitCore)
+    // HoldPlan.h StillBefore): heldFrames 3 runs that test alone. A core without it gets 0 from the caller (FitCore).
+    // P51: only with Flash protection (HoldTransients) On; Auto has it off (PushMpcAuto.h kHoldTransientsAuto)
     constexpr uint32_t kLiveHold = PUSHCORE_HOLD_TRANSIENTS | PUSHCORE_HOLD_LIVE_TRANSIENTS;
     if (!p.heldFrames && p.multiplier > 1 && s.animation == pm::kOff && (c.holdFlags & kLiveHold) == kLiveHold) {
         p.heldFrames = PUSHCORE_HELD_FLASH_ONLY; p.animationMode = PUSHCORE_ANIM_FULL; p.holdFlags = kLiveHold;
