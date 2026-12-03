@@ -606,7 +606,7 @@ int Apply() {
         RegSetStr(HKEY_CURRENT_USER, kUninstallKey, L"DisplayVersion", Widen(fm.get("version")));
         RegSetDword(HKEY_CURRENT_USER, kUninstallKey, L"EstimatedSize", DWORD(TreeSize(InstallDir()) / 1024));
     }
-    // downloads no longer needed (Veyra's package is ~750 MB)
+    // downloads no longer needed (Veyra's package is ~760 MB NVIDIA, ~960 MB AMD)
     for (auto& d : done) if (d.name == "runtime") {
         Manifest rm = ReadManifest(Dir(L"runtime"));
         std::wstring pkg = JoinPath(Dir(L"download"), Widen(rm.get("package")));

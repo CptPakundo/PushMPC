@@ -280,6 +280,21 @@ std::wstring GpuName() {
     f->Release();
     return name;
 }
+// size of Veyra's runtime package a first install downloads: the script takes the NVIDIA package when any video
+// controller is NVIDIA's, else the AMD one (pushmpc-install.ps1 Resolve-GpuVendor and its download step)
+std::wstring RuntimeDownloadSize() {
+    IDXGIFactory1* f = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f)))) return L"about 760 to 960 MB";
+    bool any = false, nvidia = false;
+    IDXGIAdapter1* a = nullptr;
+    for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+        DXGI_ADAPTER_DESC1 d{}; a->GetDesc1(&d); a->Release();
+        if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        any = true; if (d.VendorId == 0x10DE) nvidia = true;
+    }
+    f->Release();
+    return !any ? L"about 760 to 960 MB" : nvidia ? L"about 760 MB" : L"about 960 MB";
+}
 std::string InstalledVersion() { return ReadManifest(JoinPath(g_installDir, L"filter")).get("version"); }
 bool IsInstalled() {
     if (DirExists(JoinPath(g_installDir, L"filter"))) return true;
@@ -481,7 +496,7 @@ Result DoInstall(Op op, bool autoUpdates) {
         RegSetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", autoUpdates ? 1 : 0);
         SyncUpdateTask();
         RegSetStr(HKEY_CURRENT_USER, UpdateKey(), L"InstalledVersion", Widen(v));
-        if (downloadedRuntime) {   // the package (~750 MB) is no longer needed once the runtime is in place
+        if (downloadedRuntime) {   // the package (~760 MB NVIDIA, ~960 MB AMD) is no longer needed once the runtime is in place
             std::wstring pkg = Widen(plan["runtime-file"]);
             if (ReadManifest(JoinPath(g_installDir, L"runtime")).get("package-sha256") == plan["runtime-sha256"]) DeleteFileW(pkg.c_str());
         }
@@ -696,7 +711,7 @@ void ShowPage(Page p) {
             L"Works with MPC-HC, MPC-BE, PotPlayer, mpv, mpv.net, SMPlayer, MPC-QT, VLC, Kodi, Stremio, Plex and Jellyfin. "
             L"Other players: capture mode.\r\n\r\n"
             L"Installs for your Windows account only (no administrator rights needed) into " + g_installDir + L". The first install "
-            L"downloads about 750 MB for your graphics card, unless PushFPS is already installed.\r\n\r\n"
+            L"downloads " + RuntimeDownloadSize() + L" for your graphics card, unless PushFPS is already installed.\r\n\r\n"
             L"Graphics card: " + (g_gpu.empty() ? L"not detected" : g_gpu);
         SetText(IDC_BODY, body); Show(IDC_BODY, true);
         if (NoPlayerFound()) {
