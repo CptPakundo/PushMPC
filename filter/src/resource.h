@@ -62,6 +62,9 @@
 #define IDC_PM_FLASH_LBL     1066
 #define IDC_PM_FLASH         1067
 #define IDC_PM_FLASH_NOTE    1068
+#define IDC_PM_POPIN_LBL     1069
+#define IDC_PM_POPIN         1070
+#define IDC_PM_POPIN_NOTE    1071
 #define IDC_PM_HUDLOCK_LBL   1113
 #define IDC_PM_HUDLOCK       1114
 #define IDC_PM_HUDLOCK_NOTE  1115

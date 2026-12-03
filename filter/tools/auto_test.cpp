@@ -354,6 +354,15 @@ int main()
                   && (m7.holdFlags & ~9u) == m1.holdFlags && (m8.holdFlags & ~9u) == m5.holdFlags,
                   L"holds: flash / impact protection off in Auto; On turns it on for every video (also live action), nothing else changes",
                   std::to_wstring(m1.holdFlags) + L" / " + std::to_wstring(m5.holdFlags) + L" / On " + std::to_wstring(m7.holdFlags) + L" / " + std::to_wstring(m8.holdFlags));
+            // P55 (the user's decision 2026-12-03 "separate switch, keep on"): Pop-in protection (HoldUnexplained, bit 64) is its
+            // own switch, on in Auto on animation (not on live action: no hold compose there); Flash protection Off keeps it; Off drops it alone
+            Settings popOff; popOff.holdUnexplained = kOff; Settings popOn; popOn.holdUnexplained = 1;
+            Settings popOffFp; popOffFp.holdUnexplained = kOff; popOffFp.holdTransients = 1;
+            const Choice q1 = Decide(popOff, tv, d, {}, g), q2 = Decide(popOn, tv, d, {}, g), q3 = Decide(popOffFp, tv, d, {}, g), q4 = Decide(noTrans, tv, d, {}, g);
+            check((m1.holdFlags & 64u) && !(m5.holdFlags & 64u) && !(m4.holdFlags & 64u) && (m7.holdFlags & 64u) && !(q1.holdFlags & 64u) && q1.holdFlags == (m1.holdFlags & ~64u)
+                  && q2.holdFlags == m1.holdFlags && (q3.holdFlags & 9u) == 9u && !(q3.holdFlags & 64u) && (q4.holdFlags & 64u) && !(q4.holdFlags & 9u),
+                  L"pop-in protection: on in Auto on animation (off on live action), kept with Flash protection Off, its own Off removes only it",
+                  std::to_wstring(m1.holdFlags) + L" / off " + std::to_wstring(q1.holdFlags) + L" / on " + std::to_wstring(q2.holdFlags) + L" / off+flash " + std::to_wstring(q3.holdFlags));
             // P27: line-art protection is off in Auto (it garbled characters moving against the camera); LineArt = On keeps it
             Settings lineOn; lineOn.lineArt = 1;
             const Choice m6 = Decide(lineOn, tv, d, {}, g);

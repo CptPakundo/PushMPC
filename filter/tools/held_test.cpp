@@ -1163,10 +1163,20 @@ static void TestRound5Plans()
         Scene sc; sc.appearAt = 6; Run run; run.Make(sc, 12);
         bool found = false;
         for (const auto& o : run.objs[6]) found = found || (o.kind == ObjectClass::Unexplained && o.x0 <= 12 && o.y0 <= 12);
-        const HoldPlan p = run.Plan(6, AnimMode::Full, kHoldTransients);
+        const HoldPlan p = run.Plan(6, AnimMode::Full, kHoldUnexplained);
         Check(found && p.cells > 0 && p.nearest && MaskIn(p, 10, 34, 10, 34) >= 24 * 24 * 9 / 10, "round 5 smear: an object that appears is unexplained and held (nearest) in Full mode (" + std::to_string(p.cells) + " cells)");
         const HoldPlan off = run.Plan(6, AnimMode::Full, 0);
-        Check(off.cells == 0, "round 5 smear: nothing held with the transient hold off");
+        Check(off.cells == 0, "round 5 smear: nothing held with the pop-in hold off");
+        // P55 (the user's decision 2026-12-03 "separate switch, keep on"): the unexplained-object hold has its own bit; Flash
+        // protection (kHoldTransients) neither carries it nor removes it; never in mode Off, never on live action
+        const HoldPlan flashOnly = run.Plan(6, AnimMode::Full, kHoldTransients | kHoldLiveTransients);
+        const HoldPlan both = run.Plan(6, AnimMode::Full, kHoldTransients | kHoldUnexplained);
+        const HoldPlan offMode = run.Plan(6, AnimMode::Off, kHoldUnexplained);
+        const TransientMarks z{};
+        const HoldPlan live = PlanHolds(AnimMode::Full, kHoldUnexplained | kHoldTransients | kHoldLiveTransients, false, run.r[6], run.objs[6], z, run.tm[5], run.tm[6], sc.w, sc.h);
+        Check(flashOnly.cells == 0 && both.cells == p.cells && offMode.cells == 0 && live.cells == 0 && !live.whole,
+              "P55 pop-in: its own switch (Flash protection alone holds no smear, both = pop-in alone), not in mode Off, not on live action (" +
+              std::to_string(flashOnly.cells) + " / " + std::to_string(both.cells) + " / " + std::to_string(offMode.cells) + " / " + std::to_string(live.cells) + ")");
     }
     // the show class from the cadence
     {

@@ -324,8 +324,9 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Deband strength | Low, Medium, High | how strong the smoothing is |
 | Subtitle hold | Auto (on text), Off, On | keeps subtitles that are burned into the picture steady, so they don't warp. Normal subtitles never need it |
 | Steady logos | Auto (on logos), Off, On | keeps channel logos, scoreboards, tickers and other graphics that stay put sharp and still while the picture behind them moves. Auto steps in only when it finds one; graphics you can see through (a faint watermark) change with the picture and are left as they are |
-| Animation | Auto, Off, On | protection for cartoons and anime. With it on, signs, captions and credits drawn into the picture stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines as strong as in the drawing is off, because it smeared characters moving against the camera. Auto turns Animation on when the picture is measured as drawn animation. Flash protection, below, is a separate setting |
-| Flash protection | Auto (off), Off, On | off unless you turn it on. Off: new frames are made through camera flashes, lightning and anime impact frames, so the motion keeps going, also when the light jumps suddenly within the same shot (only a flash so bright that the picture behind it is lost can still switch in one step, as at a scene cut). On: such a frame is shown exactly as it is, never blended with the frames around it; the frames next to it are repeated instead, so the motion pauses for a moment there (in films and series only while the camera and the people are still), and a sudden jump of light switches in one step, as at a cut. In anime, On also keeps sudden effects that appear out of nowhere as drawn. It works with every Animation setting, Off included. Real scene cuts are handled the same either way |
+| Animation | Auto, Off, On | protection for cartoons and anime. With it on, signs, captions and credits drawn into the picture stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines as strong as in the drawing is off, because it smeared characters moving against the camera. Auto turns Animation on when the picture is measured as drawn animation. Flash protection and Pop-in protection, below, are separate settings |
+| Flash protection | Auto (off), Off, On | off unless you turn it on. Off: new frames are made through camera flashes, lightning and anime impact frames, so the motion keeps going, also when the light jumps suddenly within the same shot (only a flash so bright that the picture behind it is lost can still switch in one step, as at a scene cut). On: such a frame is shown exactly as it is, never blended with the frames around it; the frames next to it are repeated instead, so the motion pauses for a moment there (in films and series only while the camera and the people are still), and a sudden jump of light switches in one step, as at a cut. It works with every Animation setting, Off included. Real scene cuts are handled the same either way |
+| Pop-in protection | Auto (on), Off, On | for cartoons and anime, on unless you turn it off. Smears and things that pop into view from nowhere (a spark, a speed line, an object that appears) cannot be followed by frame generation and would be morphed into a blur; with this on they are shown as drawn instead, while everything around them stays smooth. It works while Animation is on and the picture is drawn animation; Flash protection does not change it |
 | On-screen status | Brief at start, Always, Off | the info line in the top-left corner: for 3 seconds at the start, always, or never |
 | On battery | Light, Same as plugged in | on a laptop's battery, Light uses less power: up to 2x, lighter upscaling, no Neural Rendering |
 
@@ -342,6 +343,10 @@ On or Off, below, overrides it there); mpv and VapourSynth scripts take `hud_loc
 **Flash protection in every player.** MPC-HC, MPC-BE, PotPlayer and the Windows versions of mpv, VLC and Kodi use the
 setting above; mpv and VapourSynth scripts take `flash_protection` (`on`, `off`); on Linux and Mac the shared setting is
 `HoldTransients` in `~/.config/pushmpc/settings.ini` (`On` or `Off`).
+
+**Pop-in protection** works in MPC-HC, MPC-BE, PotPlayer and the Windows versions of mpv, VLC and Kodi, from the setting
+above; mpv and VapourSynth scripts on Windows take `popin_protection` (`on`, `off`). The Linux and Mac engines do not
+have it.
 
 ## HDR, scene cuts and G-SYNC
 

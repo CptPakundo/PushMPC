@@ -4,7 +4,7 @@
 
 // Plain Win32 controls only (no owner draw, no own colours): MPC-HC hosts COM property pages in its
 // CMPCThemeComPropertyPage, which subclasses standard controls for its dark theme, as it does for LAV's pages.
-IDD_PUSHMPC_PAGE DIALOGEX 0, 0, 300, 498
+IDD_PUSHMPC_PAGE DIALOGEX 0, 0, 300, 516
 STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
@@ -29,7 +29,7 @@ BEGIN
     LTEXT           "Status", -1, 7, 108, 100, 8
     EDITTEXT        IDC_PM_STATUS, 7, 118, 278, 64, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
     PUSHBUTTON      "Show advanced settings", IDC_PM_ADVANCED, 7, 188, 110, 14
-    GROUPBOX        "Advanced", IDC_PM_ADV_GROUP, 7, 206, 278, 288
+    GROUPBOX        "Advanced", IDC_PM_ADV_GROUP, 7, 206, 278, 306
     LTEXT           "FG quality", IDC_PM_FGQ_LBL, 15, 220, 62, 8
     COMBOBOX        IDC_PM_FGQ, 78, 218, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Upscale style", IDC_PM_STYLE_LBL, 150, 220, 60, 8
@@ -79,6 +79,9 @@ BEGIN
     LTEXT           "Flash protection", IDC_PM_FLASH_LBL, 15, 478, 62, 8
     COMBOBOX        IDC_PM_FLASH, 78, 476, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "On: camera flashes and anime impact frames shown as they are, not smoothed", IDC_PM_FLASH_NOTE, 150, 475, 128, 17
+    LTEXT           "Pop-in protection", IDC_PM_POPIN_LBL, 15, 496, 62, 8
+    COMBOBOX        IDC_PM_POPIN, 78, 494, 64, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Anime: smears and things that pop into view shown as drawn, not morphed", IDC_PM_POPIN_NOTE, 150, 493, 128, 17
 END
 
 IDD_PUSHMPC_ABOUT DIALOGEX 0, 0, 300, 352

@@ -45,6 +45,9 @@ sets itself up for your graphics card and display.
   it is lost can still switch in one step, as at a scene cut). Turned on, a camera flash, lightning, an impact frame in
   anime or a single inserted frame is shown as it is, never blended into the frames around it, with every Animation
   setting, and a sudden jump of light switches in one step.
+- Pop-in protection for cartoons and anime, in the same players: on by default. Smears and things that pop into view
+  from nowhere are shown as drawn instead of being morphed into a blur, while the rest of the picture stays smooth. It is
+  a setting of its own, so turning Flash protection off does not remove it.
 - Protection for cartoons and anime (Animation), in the same players: with Animation on Auto (the default), it turns
   on once PushMPC measures a drawn picture. In hand-drawn animation, signs, captions and credits drawn into the picture
   then stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines

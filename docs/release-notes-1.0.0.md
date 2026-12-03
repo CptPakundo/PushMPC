@@ -17,6 +17,8 @@ Built on PushFPS 4.5.9.
   changes of brightness, also when the light jumps within the same shot. With Flash protection turned on (it is off by
   default), a camera flash or lightning on a still picture, and an impact frame in anime, is shown as it is, never
   blended.
+- **Pop-in protection for anime** (on by default): smears and things that pop into view from nowhere are shown as
+  drawn instead of being morphed into a blur, while the rest of the picture stays smooth.
 - **Steady logos:** channel logos, scoreboards, tickers and other graphics that stay put stay sharp and still while the
   picture behind them moves. It is on by itself (Auto) and only steps in when it finds such a graphic, in every player.
 - **A sharper picture** with RTX Video Super Resolution, FSR or NIS, and de-banding for low-quality video with the same

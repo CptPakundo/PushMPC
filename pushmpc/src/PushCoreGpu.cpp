@@ -1333,6 +1333,7 @@ struct PushCore {
     std::map<uint64_t, std::array<pushmpc::held::HoldPlan, 2>> holdReady;   // submit thread: plans taken with their frame
     ID3D12Resource* holdPrevReal = nullptr;
     uint64_t holdPairs = 0, holdFrames = 0, holdFlashes = 0, holdLineFrames = 0, holdFail = 0, holdGated = 0;
+    uint64_t holdUnexplPairs = 0;   // P55: pairs with an unexplained object (pop-in, smear) held (the close log)
     uint64_t holdAfterLayIn = 0;   // P51: plans whose camera was scaled after a whole-frame lay-in (CameraAfterLayIn)
     bool holdRepairWanted() const { return pushmpc::held::HoldRepairWanted(holdOn, holdMode[0], holdMode[1]); }
     // P44: Camera only without a running source repair (P51: it runs the repair for whole-frame plans where a span stream
@@ -3598,7 +3599,8 @@ struct PushCore {
 
     // ---- anime round 5: the hold compose ----
     // The verdict split (test only, not in the UI): PUSHMPC_SPLIT=<A>|<B> (or HKCU\Software\PushMPC\Test\Split, a string),
-    // each side "full", "camera" or "off", optionally followed by +t / -t (transient hold), +l / -l (line art), +s / -s
+    // each side "full", "camera" or "off", optionally followed by +t / -t (transient hold), +u / -u (P55: unexplained-object
+    // hold, Pop-in protection), +l / -l (line art), +s / -s
     // (sign hold: one graph runs it or not, so +s / -s only make sense on both sides alike or as an A/B of whole runs):
     // e.g. "full|camera", "full-t|full+t", "full|full+l". Left half = A, right half = B, a 2-pixel divider on generated
     // frames. PUSHMPC_AB_SWAP=<source frame>: the sides swap from that frame on (a side bias shows up).
@@ -3611,7 +3613,7 @@ struct PushCore {
         while (k != std::string::npos && k + 1 < v.size()) {
             const bool on = v[k] == '+'; const char w = v[k + 1];
             const uint32_t bit = w == 't' ? pushmpc::held::kHoldTransients : w == 'l' ? pushmpc::held::kHoldLineArt : w == 's' ? pushmpc::held::kHoldSigns
-                               : w == 'f' ? pushmpc::held::kHoldFilmTime : 0u;
+                               : w == 'f' ? pushmpc::held::kHoldFilmTime : w == 'u' ? pushmpc::held::kHoldUnexplained : 0u;
             if (on) f |= bit; else f &= ~bit;
             k = v.find_first_of("+-", k + 1);
         }
@@ -3645,7 +3647,7 @@ struct PushCore {
                 if (const char* sw = std::getenv("PUSHMPC_AB_SWAP")) holdSwapAt = std::strtoull(sw, nullptr, 10);
                 veyra::log::info("pushcore", std::format("verdict split: left \"{}\", right \"{}\"{}", split.substr(0, bar), split.substr(bar + 1),
                     holdSwapAt != UINT64_MAX ? std::format(", sides swap at source frame {}", holdSwapAt) : std::string()));
-            } else veyra::log::warn("pushcore", "PUSHMPC_SPLIT not understood (sides: full | camera | off, with +t -t +l -l): " + split);
+            } else veyra::log::warn("pushcore", "PUSHMPC_SPLIT not understood (sides: full | camera | off, with +t -t +u -u +l -l): " + split);
         }
     }
     void initHold() {
@@ -3658,11 +3660,12 @@ struct PushCore {
         holdPrevReal = nullptr; holdReady.clear();
         (void)holdDeferOn();   // logs which path the compose takes (the A/B switch proof)
         showClass.Reset(); animClassNow = 0;
-        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdAfterLayIn = 0; wholeLaidOf.clear(); holdScrollPairs = 0; holdShedPairs = 0; holdCutPairs = 0; holdNoPlanPairs = 0; holdShed = false; holdOverLogged = false;
+        holdPairs = holdFrames = holdFlashes = holdLineFrames = holdFail = holdGated = 0; holdUnexplPairs = 0; holdAfterLayIn = 0; wholeLaidOf.clear(); holdScrollPairs = 0; holdShedPairs = 0; holdCutPairs = 0; holdNoPlanPairs = 0; holdShed = false; holdOverLogged = false;
         startPlanner();
         auto modeName = [](AnimMode m) { return m == AnimMode::CameraOnly ? "Camera only" : m == AnimMode::Off ? "Off" : "Full"; };
-        veyra::log::info("pushcore", std::format("hold compose on: animation mode {}, transients {}{}, line art {}{}", modeName(holdMode[0]),
+        veyra::log::info("pushcore", std::format("hold compose on: animation mode {}, transients {}{}, unexplained objects (pop-in) {}, line art {}{}", modeName(holdMode[0]),
             (holdFlg[0] & kHoldTransients) ? "on" : "off", (holdFlg[0] & kHoldLiveTransients) ? " (flash / impact on every video)" : "",
+            (holdFlg[0] & kHoldUnexplained) ? "on" : "off",
             (holdFlg[0] & kHoldLineArt) ? "on" : "off", holdSplit ? " (verdict split: see above)" : ""));
     }
     // planner thread: block match + objects of the pair (seq - 1, seq); transient marks of seq - 2; the hold plans of
@@ -3727,6 +3730,9 @@ struct PushCore {
                 for (int side = 0; side < (holdSplit ? 2 : 1); ++side)
                     plans[size_t(side)] = PlanHolds(holdMode[side], holdFlg[side], drawnNow, *r0, oit == objOf.end() ? noObjs : oit->second, mk(s - 2), mk(s - 1), tm, gs->w, gs->h,
                                                     cf.first, cf.second, fs);
+            if (planStats.trace && (plans[0].kinds & HoldPlan::Unexplained))   // PUSHMPC_REPAIR_TRACE=1 (test only)
+                veyra::log::info("pushcore", std::format("hold trace: pair ending at source frame {}: {} unexplained object(s) held, {} cells{}", s,
+                    plans[0].unexplained, plans[0].cells, plans[0].whole ? " (whole)" : ""));
             holdOf[s] = std::move(plans);
         }
         while (meanOf.size() > 16) meanOf.erase(meanOf.begin());
@@ -3835,7 +3841,7 @@ struct PushCore {
         const float out2src = stream.width ? float(graph->workWidth()) / float(stream.width) : 1.f;
         const float px = holdCellPx.load() * out2src;
         const double a100 = double(b.out.batch.a100ns), span = double(b.out.batch.b100ns) - a100;
-        bool pairHeld = false, pairFlash = false;
+        bool pairHeld = false, pairFlash = false, pairUnexpl = false;
         uint8_t cls = 0;   // the stage block: what this pair's compose carried
         for (uint32_t i = 0; i < b.out.batch.count; ++i) {
             auto& f = b.out.batch.frames[i];
@@ -3855,7 +3861,7 @@ struct PushCore {
                     if (p.nearest) pass.flags |= pushmpc::HoldCompose::kNearest;
                     pass.tSwitch = p.tSwitch;
                     if (!p.whole && !holdPass.setMask(imm.Get(), p.mask, p.w, p.h, holdCoverW.load(), holdCoverH.load(), 2.0f)) { ++holdFail; continue; }
-                    pairHeld = true; pairFlash = pairFlash || p.whole;
+                    pairHeld = true; pairFlash = pairFlash || p.whole; pairUnexpl = pairUnexpl || (!p.whole && (p.kinds & HoldPlan::Unexplained));
                 }
                 if (j.line[k]) pass.flags |= pushmpc::HoldCompose::kLineArt;
                 if (!pass.flags) continue;
@@ -3868,7 +3874,7 @@ struct PushCore {
             }
             if (composed) ++holdFrames;
         }
-        holdPairs += pairHeld; holdFlashes += pairFlash;
+        holdPairs += pairHeld; holdFlashes += pairFlash; holdUnexplPairs += pairUnexpl;
         if (ct >= 0) { routeTimerKind[ct] = 1; routeTimerClass[ct] = cls; routeTimer.end(imm.Get(), ct); }
     }
     // round 6b: the previous real frame (A) into a snapshot slot, on the D3D12 queue right after the pair's group (nothing
@@ -3948,10 +3954,10 @@ struct PushCore {
         return PUSHCORE_OK;
     }
     void holdLogClose() {
-        veyra::log::info("pushcore", std::format("hold compose: {} pairs held ({} flash / impact pairs whole), {} generated frames composed, {} with line art; "
+        veyra::log::info("pushcore", std::format("hold compose: {} pairs held ({} flash / impact pairs whole, {} with an unexplained object held), {} generated frames composed, {} with line art; "
             "{} pairs gated (not animation), {} failures; block match {:.2f} ms a pair (planner thread); class {} (0 unknown, 1 feature, 2 TV limited, 3 mixed CG); "
             "scroll layer: {} pairs (smooth, never held); {} pairs without line art / sign hold (budget); sign hold {}; {} pairs across a scene cut, {} with no plan (nothing composed); {} Camera only plans after a whole-frame lay-in (camera scaled)",
-            holdPairs, holdFlashes, holdFrames, holdLineFrames, holdGated, holdFail, holdMatchMs.load(), animClassNow.load(), holdScrollPairs.load(), holdShedPairs,
+            holdPairs, holdFlashes, holdUnexplPairs, holdFrames, holdLineFrames, holdGated, holdFail, holdMatchMs.load(), animClassNow.load(), holdScrollPairs.load(), holdShedPairs,
             signsOn ? "on (the subtitle pass over the whole picture; see sign-hold lines)" : "off", holdCutPairs, holdNoPlanPairs, holdAfterLayIn));
         // the path the composes took (the -Step mpchold proof: pairs actually deferred, not only the path asked for) and the
         // route's D3D11 GPU times (timestamps after any queued wait: a compose p50 far below the FG group = the compose only)
@@ -4946,7 +4952,7 @@ struct PushCore {
             add((settings.subtitleHold != 0) != builtSubtitles, "Subtitle Hold"); add((settings.heldFrames != 0) != builtHeld, "held-frame re-timing");
             add(settings.animationMode != builtAnimMode, "animation mode"); add(settings.animeSrModel != builtAnimeSr, "anime upscaler");
             add((settings.hudLock != 0) != builtHud, "HUD Lock");
-            add(settings.holdFlags != builtHoldFlags, std::format("holds 0x{:X} -> 0x{:X} (1 flash / impact, 2 line art, 4 sign hold, 8 on every video, 32 strict sign gate)", builtHoldFlags, settings.holdFlags));
+            add(settings.holdFlags != builtHoldFlags, std::format("holds 0x{:X} -> 0x{:X} (1 flash / impact, 2 line art, 4 sign hold, 8 on every video, 32 strict sign gate, 64 pop-in)", builtHoldFlags, settings.holdFlags));
             veyra::log::info("pushcore", "frame generation method, upscaler, cut guard, Subtitle Hold, HUD Lock or held-frame re-timing changed: graph rebuild (changed: " + what + ")");
             return PUSHCORE_NEEDS_REBUILD;
         }

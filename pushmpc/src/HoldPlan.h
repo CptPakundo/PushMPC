@@ -30,11 +30,13 @@ namespace pushmpc::held {
 // AnimationMode (PushCoreSettings.animationMode)
 enum class AnimMode : uint8_t { Full = 0, CameraOnly = 1, Off = 2 };
 // PushCoreSettings.holdFlags
-inline constexpr uint32_t kHoldTransients = 1u;   // flashes, impact frames, unexplained objects
+inline constexpr uint32_t kHoldTransients = 1u;   // flashes, impact frames
 inline constexpr uint32_t kHoldLineArt = 2u;      // line-art protection in the compose (contrast matching, doubled lines)
 inline constexpr uint32_t kHoldSigns = 4u;        // typeset signs held (the PushFPS Subtitle Hold sign zone)
 inline constexpr uint32_t kHoldLiveTransients = 8u;   // flash / impact hold also when the picture is not animation
 inline constexpr uint32_t kHoldFilmTime = 16u;        // P9: drawn parts of 24p-grid shots in 29.97 video switch at film time
+inline constexpr uint32_t kHoldUnexplained = 64u;     // P55: objects no motion explains (smears, appearing objects) held on animation;
+                                                      // its own switch (before P55 it rode on kHoldTransients)
 // The source repair is wanted unless the hold compose runs and every side of it is Off. P51: Camera only runs it too, for
 // the camera only: the user's rule "Camera only smooths 24 -> 30 pulldown judder on camera pans as the default does". What
 // it may lay in is LayInPartFor below: the whole-frame plan of a phase-locked repeat or of a wholly held frame inside a
@@ -661,7 +663,6 @@ inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const R
     HoldPlan p;
     if (!r.valid) return p;
     p.camDx = r.dx + camFixX; p.camDy = r.dy + camFixY; p.camScale = r.scale;
-    const bool transients = (flags & kHoldTransients) != 0 && mode != AnimMode::Off;
     if (TransientHold(mode, flags, animation, atPrev2, atPrev, atCur, p)) return p;   // a flash (its own test; a flash frame is also 'cut' to the region test)
     // Round 17: a scene cut between the pair's frames. The graph's cut guard shows the old shot until the new shot's first
     // real frame; anything composed from B into those generated frames shows the next shot early (MEASURED on TV anime
@@ -674,7 +675,8 @@ inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const R
     // own 30p motion. Camera only mode only (Full re-times drawings with the source repair).
     const bool film = filmSwitch >= 0.f && filmSwitch < 1.f && (flags & kHoldFilmTime) != 0 && mode == AnimMode::CameraOnly && animation;
     const bool redrawnHold = mode == AnimMode::CameraOnly && animation;
-    const bool unexplHold = transients && animation;
+    // P55: the unexplained-object hold has its own bit (Pop-in protection); Flash protection Off no longer removes it
+    const bool unexplHold = (flags & kHoldUnexplained) != 0 && mode != AnimMode::Off && animation;
     if (!redrawnHold && !unexplHold) return p;
     p.w = W; p.h = H;
     p.mask.assign(size_t(W) * H, 0);
@@ -682,7 +684,7 @@ inline HoldPlan PlanHolds(AnimMode mode, uint32_t flags, bool animation, const R
         ++p.objects;
         if (o.kind == ObjectClass::Slid) { ++p.slid; continue; }
         if (o.kind == ObjectClass::Unexplained) ++p.unexplained; else ++p.redrawn;
-        const bool hold = o.kind == ObjectClass::Unexplained || redrawnHold;
+        const bool hold = (o.kind == ObjectClass::Unexplained && unexplHold) || redrawnHold;
         if (!hold) continue;
         PaintSweep(o, W, H, p.mask, p.cells);
         p.kinds |= o.kind == ObjectClass::Unexplained ? HoldPlan::Unexplained : HoldPlan::Redrawn;

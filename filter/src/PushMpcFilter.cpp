@@ -6367,6 +6367,7 @@ public:
         FillCombo(m_Dlg, IDC_PM_ANIM, { L"Auto", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_ANIMMODE, { L"Auto", L"Full", L"Camera only", L"Off" });
         FillCombo(m_Dlg, IDC_PM_FLASH, { pm::kHoldTransientsAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });   // HoldTransients
+        FillCombo(m_Dlg, IDC_PM_POPIN, { pm::kHoldUnexplainedAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });   // HoldUnexplained (P55)
         FillCombo(m_Dlg, IDC_PM_SUBHOLD, { (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) && pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off ? L"Auto (on text)" : pm::kSubtitleHoldAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_HUDLOCK, { (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) ? L"Auto (on logos)" : L"Auto (off)", L"Off", L"On" });
         // drop-down widths in dialog units (they scale with the font and the display's DPI, as the template does)
@@ -6592,6 +6593,7 @@ private:
         ComboSet(m_Dlg, IDC_PM_HUDLOCK, OnOffIdx(s.hudLock));
         ComboSet(m_Dlg, IDC_PM_ANIM, OnOffIdx(s.animation));
         ComboSet(m_Dlg, IDC_PM_FLASH, OnOffIdx(s.holdTransients));
+        ComboSet(m_Dlg, IDC_PM_POPIN, OnOffIdx(s.holdUnexplained));
         {   // the show playing now (its own choice), else the default for every show
             const std::wstring show = pm::CurrentShow();
             const int v = show.empty() ? s.animMode : pm::ReadShow(show).choice;
@@ -6632,6 +6634,7 @@ private:
         s.hudLock = OnOffVal(ComboSel(m_Dlg, IDC_PM_HUDLOCK));
         s.animation = OnOffVal(ComboSel(m_Dlg, IDC_PM_ANIM));
         s.holdTransients = OnOffVal(ComboSel(m_Dlg, IDC_PM_FLASH));
+        s.holdUnexplained = OnOffVal(ComboSel(m_Dlg, IDC_PM_POPIN));
         {
             const int v = ComboSel(m_Dlg, IDC_PM_ANIMMODE) - 1;   // -1 Auto
             const std::wstring show = pm::CurrentShow();
@@ -6652,7 +6655,7 @@ private:
                         IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK,
                         IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
                         IDC_PM_ANIM_LBL, IDC_PM_ANIM, IDC_PM_ANIM_NOTE, IDC_PM_ANIMMODE_LBL, IDC_PM_ANIMMODE, IDC_PM_ANIMMODE_NOTE,
-                        IDC_PM_FLASH_LBL, IDC_PM_FLASH, IDC_PM_FLASH_NOTE })
+                        IDC_PM_FLASH_LBL, IDC_PM_FLASH, IDC_PM_FLASH_NOTE, IDC_PM_POPIN_LBL, IDC_PM_POPIN, IDC_PM_POPIN_NOTE })
             ShowWindow(GetDlgItem(m_Dlg, id), on ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_IMPORT), on && !m_pushFpsData.empty() ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), on && m_gsyncOffer ? SW_SHOW : SW_HIDE);

@@ -484,6 +484,14 @@ static void TestAuto()
         pm::Settings fp = s3; CHECK(ApplyOverride(fp, L"flash_protection", L"on") && fp.holdTransients == 1);
         const pm::Choice cf = pm::Decide(fp, src, d, costs, g);
         CHECK((cf.holdFlags & live) == live && (cf.holdFlags & ~live) == c.holdFlags);
+        // P55: Pop-in protection (HoldUnexplained, PUSHCORE_HOLD_UNEXPLAINED) is its own switch, on in Auto on animation (this
+        // source is not animation: no bit; Animation On: the bit), kept with Flash protection On; popin_protection=off drops it alone
+        pm::Settings a1 = s3; a1.animation = 1; const pm::Choice ca = pm::Decide(a1, src, d, costs, g);
+        pm::Settings a1f = a1; a1f.holdTransients = 1;
+        CHECK(!(c.holdFlags & PUSHCORE_HOLD_UNEXPLAINED) && (ca.holdFlags & PUSHCORE_HOLD_UNEXPLAINED) && (pm::Decide(a1f, src, d, costs, g).holdFlags & PUSHCORE_HOLD_UNEXPLAINED));
+        pm::Settings pp = a1; CHECK(ApplyOverride(pp, L"popin_protection", L"off") && pp.holdUnexplained == pm::kOff);
+        CHECK(pm::Decide(pp, src, d, costs, g).holdFlags == (ca.holdFlags & ~PUSHCORE_HOLD_UNEXPLAINED));
+        CHECK(ToCore(pp, pm::Decide(pp, src, d, costs, g), d, src.w, src.h, false, false, nullptr).holdFlags == (ca.holdFlags & ~PUSHCORE_HOLD_UNEXPLAINED));
         pm::Settings fo = an; fo.holdTransients = 1; PushCoreSettings po = ToCore(fo, cf, d, src.w, src.h, false, false, nullptr);
         CHECK(po.heldFrames == PUSHCORE_HELD_FLASH_ONLY && po.animationMode == 0 && po.holdFlags == live);
         PushCoreSettings old = po; FitCore(old, PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_HOLD);

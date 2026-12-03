@@ -720,12 +720,17 @@ inline const wchar_t* QualityName(FgMethod m, int q)
 inline constexpr int kAnimModeAuto = 0;
 // Flash / impact protection (HoldTransients) is OFF in Auto (the user's decision, 2026-12-03: interpolation always runs;
 // before, 2026-11-26 to 12-03, it was on for every video). HoldTransients = On restores that behaviour exactly: flashes,
-// impact and inserted frames held whole on every video (live action: the still-shot test), unexplained objects held on
-// animation, and Animation Off's flash test (heldFrames 3). The scene-cut guard is separate and unchanged.
+// impact and inserted frames held whole on every video (live action: the still-shot test) and Animation Off's flash test
+// (heldFrames 3). The scene-cut guard is separate; with Flash protection Off it interpolates a brightness step inside the
+// same shot (P55, VfgShotChange.hlsl rule 8), with it On it cuts there as before.
+// Pop-in protection (HoldUnexplained, P55, the user's decision 2026-12-03 "separate switch, keep on"): on animation,
+// objects no motion explains (smears, objects that appear) are shown as drawn. Its own switch, ON in Auto; before P55
+// it rode on Flash protection, so turning that off (b3770df) had removed it.
 // Line-art protection is OFF in Auto (P27, 2026-12-03): its per-pixel test compares each generated frame with the nearest
 // real frame warped by the camera only, so a character moving against the camera had its in-between outlines replaced
 // by flat colour (the Animation On "wet paint" garble; the user's blind pair picked it off). LineArt = On still turns it on.
 inline constexpr bool kHoldTransientsAuto = false, kHoldLiveTransientsAuto = true, kLineArtAuto = false;
+inline constexpr bool kHoldUnexplainedAuto = true;
 // item 4: the sign hold (typeset signs, burned-in lines and credits standing over a pan) on animation
 inline constexpr bool kSignsAuto = true;
 inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{})
@@ -780,12 +785,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         else if (src.showChoice >= 0 && src.showChoice <= 2) { r.animMode = src.showChoice; r.animModeNote = std::wstring(kModeName[r.animMode]) + L", this show's choice"; }
         else { r.animMode = kAnimModeAuto; r.animModeNote = std::wstring(kModeName[r.animMode]) + L" (Auto)"; }
         const bool trans = s.holdTransients == kOff ? false : s.holdTransients == kAuto ? kHoldTransientsAuto : true;
+        const bool popin = s.holdUnexplained == kOff ? false : s.holdUnexplained == kAuto ? kHoldUnexplainedAuto : true;   // P55: on animation (the core also checks the drawn evidence per pair)
         const bool line = s.lineArt == kOff ? false : s.lineArt == kAuto ? (kLineArtAuto && r.animation && r.policy.lineArt) : true;
         const bool signs = kSignsAuto && r.animation && r.policy.signHold && s.lineArt != kOff;   // follows the line-art switch (no page control of its own)
         // the sign hold's text gate follows the measured class (content_detect.h SignGateFor), not the treatment asked for
         const bool strict = pushmpc::content::SignGateFor(src.contentClass, src.contentClass == 1 && src.contentCg) == pushmpc::content::SignGate::Strict;
         r.holdFlags = (trans ? 1u : 0u) | (line ? 2u : 0u) | (signs ? 4u : 0u) | (trans && (s.holdTransients != kAuto || kHoldLiveTransientsAuto) ? 8u : 0u) |
-                      (signs && strict ? 32u : 0u);
+                      (signs && strict ? 32u : 0u) | (popin && r.animation ? 64u : 0u);
     }
     const bool lowBitrate = src.bppEq >= 0 && src.bppEq <= kLowBitrateBpp;
     const std::wstring rateNote = src.bppEq < 0 ? L"bitrate unknown" : std::format(L"{} bitrate ({:.2f} bits per pixel)", lowBitrate ? L"low" : L"high", src.bppEq);
