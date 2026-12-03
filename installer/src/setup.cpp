@@ -453,7 +453,8 @@ Result DoInstall(Op op, bool autoUpdates) {
         scriptLo = 62; downloadedRuntime = true;
     }
     if (plan["pushflow"] == "download") {
-        if (!DownloadStep(L"PushFPS's release for PushFlow", Widen(plan["pushflow-url"]), Widen(plan["pushflow-file"]), "", scriptLo, scriptLo + 10, res)) {
+        // the pinned SHA-256 of PushFPS's release zip (the script's $PushFlow.Sha256; it checks every PushFlow file again)
+        if (!DownloadStep(L"PushFPS's release for PushFlow", Widen(plan["pushflow-url"]), Widen(plan["pushflow-file"]), plan["pushflow-sha256"], scriptLo, scriptLo + 10, res)) {
             if (res.cancelled) { RemoveTree(stage); return res; }
             UiLine(L"Note: PushFlow will be unavailable (" + res.message + L")"); res.message.clear();
         }

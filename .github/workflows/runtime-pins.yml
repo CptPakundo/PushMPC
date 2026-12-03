@@ -101,6 +101,11 @@ jobs:
           if ($h -ne $c.Groups[2].Value.ToUpper() -or $len -ne [int64]$c.Groups[3].Value) { throw "capture mode's zip: SHA-256 $h size $len != pin" }
           "capture mode's PushFPS zip OK: $h $len"
           if ($pf.Groups[1].Value -ne $c.Groups[1].Value) { $zip = Join-Path $env:RUNNER_TEMP (Split-Path -Leaf $pf.Groups[1].Value); curl.exe -sSfL --retry 3 -o $zip $pf.Groups[1].Value }
+          # the zip's own pin ($PushFlow.Sha256: Setup and the updater check the download against it)
+          $pfSha = [regex]::Match($pf.Value, "Sha256\s*=\s*'([0-9A-Fa-f]{64})'")
+          $ph = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if (-not $pfSha.Success -or $ph -ne $pfSha.Groups[1].Value.ToUpper()) { throw "PushFlow's zip: SHA-256 $ph != the `$PushFlow.Sha256 pin" }
+          "PushFlow's zip pin OK: $ph"
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $x = Join-Path $env:RUNNER_TEMP 'pf'
           $z = [IO.Compression.ZipFile]::OpenRead($zip)

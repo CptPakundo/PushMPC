@@ -1032,6 +1032,7 @@ $RuntimeFileHashes = if ($GpuVendor -eq 'AMD') { $RuntimeFileHashesAmd } else { 
 $PushFlow = @{
     Asset = 'PushFPS-4.5.9-win64.zip'
     Url   = 'https://github.com/DosukaSOL/PushFPS/releases/download/v4.5.9/PushFPS-4.5.9-win64.zip'
+    Sha256 = '0E9036ECCD8C3FAB9335E8BF9B39A579A619A0F6B4D0A833666674DA4DF28968'   # the zip itself (Setup and the updater check it when they download it; runtime-pins.yml checks the pin)
     Rel   = 'runtime\experimental\pushflow'
     Files = @{
         'DirectML.dll' = '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776'
@@ -1267,13 +1268,23 @@ function Add-PushFlow([string]$dest) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     foreach ($zip in $zips) {
         if ($DryRun) { Dry "would take PushFlow from $zip (every file checked)"; return $zip }
+        # the pinned release zip (Setup's or this script's own download) must be exactly the pinned file; a zip of another
+        # PushFPS version in -PackageCache is checked file by file below
+        if ($zip -eq $own -and (Get-Sha256 $own) -ine $PushFlow.Sha256) {
+            Warn "$own does not match the pinned SHA-256 of PushFPS's release: removed (not used)"
+            Remove-Item -LiteralPath $own -Force -ErrorAction SilentlyContinue; continue
+        }
         $tmp = Join-Path $InstallDir ("staging\pushflow-" + [guid]::NewGuid().ToString('N'))
+        $root = [IO.Path]::GetFullPath($tmp).TrimEnd('\') + '\'
         $z = [IO.Compression.ZipFile]::OpenRead($zip)
         try {
             foreach ($e in $z.Entries) {
                 $m = [regex]::Match($e.FullName, '(?i)(^|/)runtime/experimental/pushflow/(.+)$')
                 if (-not $m.Success -or -not $e.Name) { continue }
-                $out = Join-Path $tmp ($m.Groups[2].Value.Replace('/', '\'))
+                # zip-slip: an entry whose path leaves the staging folder ("..", a rooted or drive path) is never written
+                $out = $null
+                try { $out = [IO.Path]::GetFullPath((Join-Path $tmp ($m.Groups[2].Value.Replace('/', '\')))) } catch { }
+                if (-not $out -or -not $out.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { Warn "$zip : the entry $($e.FullName) points outside the staging folder (skipped)"; continue }
                 New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true)
             }
@@ -3815,6 +3826,7 @@ switch ($Action) {
             }
             $out.pushflow = Find-PushFlowSource
             $out['pushflow-url'] = $PushFlow.Url
+            $out['pushflow-sha256'] = $PushFlow.Sha256
             $out['pushflow-file'] = (Join-Path $InstallDir "download\$($PushFlow.Asset)")
         }
         $ap = Get-AutoPlan

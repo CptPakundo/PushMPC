@@ -417,7 +417,7 @@ bool Download(Plan& plan) {
             std::wstring url = Widen(kv["pushflow-url"]), file = Widen(kv["pushflow-file"]), err;
             Say(L"Downloading PushFPS's release for PushFlow " + url);
             Progress pr; pr.cancel = &g_parentGone;
-            if (pm::Download(url, file, "", pr, err) != DlResult::Ok && !ParentGone()) Say(L"PushFlow download failed (" + err + L"): PushFlow stays unavailable");
+            if (pm::Download(url, file, kv["pushflow-sha256"], pr, err) != DlResult::Ok && !ParentGone()) Say(L"PushFlow download failed (" + err + L"): PushFlow stays unavailable");
             if (ParentGone()) return stopped(L"the PushFlow download");
         }
         kv.clear();
