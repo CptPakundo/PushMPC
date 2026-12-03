@@ -200,32 +200,33 @@ $ProgressPreference = 'SilentlyContinue'
 $PushMpcRepo = 'https://github.com/CptPakundo/PushMPC'
 # Future update feed (not used yet: "update" takes a local -ReleaseManifest for now).
 $UpdateFeed = "$PushMpcRepo/releases/latest/download/release.json"
-# Veyra's runtime packages that PushFPS 4.5.3 is built on (tag v2.2.1; 4.1.0 to 4.4.0 used v2.1.9), pinned like PushFPS's
-# installer pins them (the SHA-256s are those of PushFPS 4.5.3's released Install-PushFPS.ps1). 2.2.1 has the same vendor
-# runtimes as 2.1.9 (every file PushMPC takes under runtime\ and runtime_local\ is byte-identical, checked on the NVIDIA
-# package); FFmpeg 9.0.1 was rebuilt (avutil-61.dll and swscale-10.dll differ). Since 2.2.1 the package's program sits under
-# Veyra-2.2.1-<vendor>-win64-portable\versions\2.2.1\ (a Veyra.exe launcher at the top): the root is still found by
+# Veyra's runtime packages, tag v2.2.3 (PushFPS 4.5.3 to 4.5.9 are built on v2.2.1, 4.1.0 to 4.4.0 on v2.1.9), pinned like
+# PushFPS's installer pins them (package SHA-256 = the digest of Veyra's GitHub release asset). 2.2.3 against 2.2.1 on the
+# NVIDIA package: every file PushMPC takes is byte-identical (nvVFXVideoFrameGeneration.dll and runtime\experimental\
+# nvngx_vsr.dll included) except FFmpeg 9.0.2's avutil-61.dll and swscale-10.dll (same major versions); 2.2.1 had the same
+# vendor runtimes as 2.1.9 (FFmpeg 9.0.1 rebuilt). Since 2.2.1 the package's program sits under
+# Veyra-<version>-<vendor>-win64-portable\versions\<version>\ (a Veyra.exe launcher at the top): the root is still found by
 # veyra_qml_ui.exe, and an installed PushFPS has the program flat in its folder as before. The runtime component's version IS this package reference; Subset counts
 # the revisions of the file list below (an installed runtime from an older list is extracted again from the same package).
 # -Gpu picks the package as PushFPS's installer does (Auto: NVIDIA when a video controller's name says NVIDIA, else AMD;
 # the AMD package also serves Intel and other GPUs: FSR, PushFlow and AMD FRC need no vendor files).
 $Packages = @{
     NVIDIA = @{
-        Version = 'veyra-2.2.1-nvidia'; Vendor = 'NVIDIA'
+        Version = 'veyra-2.2.3-nvidia'; Vendor = 'NVIDIA'
         Repo    = 'Likely7/Veyra-NRVideo'
-        Tag     = 'v2.2.1'
-        Asset   = 'Veyra-2.2.1-NVIDIA-win64-portable.zip'
-        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.1/Veyra-2.2.1-NVIDIA-win64-portable.zip'
-        Sha256  = 'E09150D1594AA9416FA27457A42B4D50B5D814E05471216BEF95B9303544386B'
+        Tag     = 'v2.2.3'
+        Asset   = 'Veyra-2.2.3-NVIDIA-win64-portable.zip'
+        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.3/Veyra-2.2.3-NVIDIA-win64-portable.zip'
+        Sha256  = 'B002E3D9379BAD47551C904DC43B86FACF6B4A1759AACFF577C7F3FD634C93E2'   # 755,023,446 B
         Subset  = '3'   # 1: first list; 2: + VSR styles; 3: + DLSS-G (and its RTX 30/40 unlock files), FidelityFX, PushFlow
     }
     AMD = @{
-        Version = 'veyra-2.2.1-amd'; Vendor = 'AMD'
+        Version = 'veyra-2.2.3-amd'; Vendor = 'AMD'
         Repo    = 'Likely7/Veyra-NRVideo'
-        Tag     = 'v2.2.1'
-        Asset   = 'Veyra-2.2.1-AMD-win64-portable.zip'
-        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.1/Veyra-2.2.1-AMD-win64-portable.zip'
-        Sha256  = 'B6440744DEE2AE9422838F486873C84ED8D6B1BC36B6AD29222E8EDA40077BF8'
+        Tag     = 'v2.2.3'
+        Asset   = 'Veyra-2.2.3-AMD-win64-portable.zip'
+        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.3/Veyra-2.2.3-AMD-win64-portable.zip'
+        Sha256  = '5B8E80C5F19FBB062B40A4BB8B602C9F726218B663E2533B4DF4A1E3085E545F'   # 956,930,963 B
         Subset  = '3'
     }
 }
@@ -279,7 +280,13 @@ $RuntimeDirs = $RuntimeDirsByVendor[$GpuVendor]
 # Per-file SHA-256 and size of each package's subset (computed from the pinned packages; v2.1.9 AMD downloaded and verified
 # 2026-11-23; v2.2.1 NVIDIA read from the official package 2026-11-25: only avutil-61.dll / swscale-10.dll changed. The v2.2.1
 # AMD values were checked against the official AMD 2.2.1 package by .github/workflows/runtime-pins.yml (2026-11-25, 684 files,
-# run 45592417559): besides the two FFmpeg files, runtime\amd-nr-rdna3\veyra_amd_nr_worker.exe and its manifest changed. Files reused from an existing PushFPS / Veyra install, and files extracted from a package, must match.
+# run 45592417559): besides the two FFmpeg files, runtime\amd-nr-rdna3\veyra_amd_nr_worker.exe and its manifest changed.
+# v2.2.3 NVIDIA read from the official package 2026-12-03 (SHA-256 = the release digest): only avutil-61.dll / swscale-10.dll
+# changed (FFmpeg 9.0.2); every other pinned file and every file under the four $RuntimeDirs is byte-identical to 2.2.1.
+# TODO (AMD 2.2.3): the AMD table below still holds the v2.2.1 values. The AMD 2.2.3 package was not read yet (its hashes
+# come from runtime-pins.yml on a runner, which reads the pins of the pushed branch: its first run after a push prints the
+# MISMATCH lines). Expected to change: avutil-61.dll, swscale-10.dll (FFmpeg 9.0.2), runtime\amd-nr-rdna3 (RedDuke 1.4.0).
+# Until then an AMD install from the 2.2.3 package stops at the first changed file. Files reused from an existing PushFPS / Veyra install, and files extracted from a package, must match.
 $RuntimeFileHashesAmd = @{
     'avutil-61.dll' = '4504BCCF90872875B21445D0AC121FF984D65F74CFCDAF61D1E333AABD9D4699 1224192'
     'msvcp140.dll' = '0F885B509A685D2BBFA652FED26B5FB31D88FBDAB0A978C641D1C7B8AA460AA9 557728'
@@ -967,7 +974,7 @@ $RuntimeFileHashesAmd = @{
     'vcruntime140_1.dll' = '1F2D41C4AA5DB0BC33EBF7B66D72943A817D7CE6CBE880502A9403823633093F 49792'
 }
 $RuntimeFileHashesNvidia = @{
-    'avutil-61.dll' = '4504BCCF90872875B21445D0AC121FF984D65F74CFCDAF61D1E333AABD9D4699 1224192'
+    'avutil-61.dll' = '5D5F254A13A66AC15723740ED2A68F879A103F88B9B18F0C29C95914A1AFCBA2 1224704'
     'msvcp140.dll' = '0F885B509A685D2BBFA652FED26B5FB31D88FBDAB0A978C641D1C7B8AA460AA9 557728'
     'runtime\config\ngx-local.json' = 'A768D74B16AEDF98DA1C85BA2696C5085AEFA1499566AD6641028CC91091D54D 151'
     'runtime\experimental\dlssg-kernels\k4000.ptx' = 'A58AD1C5F8AB5E82EFD2E15AAEB178113C1720C3EBD8164CA10474B50E1D342A 71483'
@@ -1016,7 +1023,7 @@ $RuntimeFileHashesNvidia = @{
     'runtime_local\amd\fidelityfx\amd_fidelityfx_framegeneration_dx12.dll' = '02297BEEDD285E822D3A64F314CF00FAF378DCEC0EDC47FF0C4DD71B3A8C2F18 40085776'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll' = 'E2D85AA05A9BD9ED8B38935FDF5199372CCA6F74C12015143BB6F945EE1608AA 26376'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_upscaler_dx12.dll' = 'D0DCCCC74A43C44BA435B7A369B456E0970D8A4464E4BD683119B374F2C9FB46 28761864'
-    'swscale-10.dll' = '9682D04936DBFBF5BC6DC6DE0076E4006A7C291DB9A160ED5AEA01B66989154B 1603072'
+    'swscale-10.dll' = 'ACD74A4017232A872AB9B5DFB4242DC21FD58AAE6DD0FBBAFE0DF564A645CD96 1603584'
     'vcruntime140.dll' = 'D5E4D9A3E835FA679450145D6A7D94E36573A509317111904D9B3712C30D9066 124544'
     'vcruntime140_1.dll' = '1F2D41C4AA5DB0BC33EBF7B66D72943A817D7CE6CBE880502A9403823633093F 49792'
 }
@@ -1319,10 +1326,10 @@ function Get-RuntimePackage($pkg = $Runtime) {
     }
     if ($DryRun) {
         Dry "would download $($pkg.Url)"
-        Dry "  to $own (resumable; about 750 MB), then check SHA-256 $($pkg.Sha256) and delete it on a mismatch"
+        Dry "  to $own (resumable; about $(if ($pkg.Vendor -eq 'AMD') { '960' } else { '760' }) MB), then check SHA-256 $($pkg.Sha256) and delete it on a mismatch"
         return $null
     }
-    Step "Downloading Veyra's runtime package (about 750 MB) from Veyra's GitHub release"
+    Step "Downloading Veyra's runtime package (about $(if ($pkg.Vendor -eq 'AMD') { '960' } else { '760' }) MB) from Veyra's GitHub release"
     Info $pkg.Url
     New-Item -ItemType Directory -Force (Split-Path $own) | Out-Null
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'

@@ -6,16 +6,16 @@
   "channel": "stable",
   "components": [
     { "name": "filter", "version": "1.0.0", "url": "PushMPC-filter-1.0.0.zip", "sha256": "<sha256 of the zip>" },
-    { "name": "core", "version": "1.0.0+pushfps4.5.9", "pushfps": "4.5.9", "requiresRuntime": "veyra-2.2.1-nvidia|veyra-2.2.1-amd",
+    { "name": "core", "version": "1.0.0+pushfps4.5.9", "pushfps": "4.5.9", "requiresRuntime": "veyra-2.2.3-nvidia|veyra-2.2.3-amd",
       "url": "PushMPC-core-1.0.0+pushfps4.5.9.zip", "sha256": "<sha256 of the zip>" },
-    { "name": "runtime", "vendor": "NVIDIA", "format": "veyra-package", "version": "veyra-2.2.1-nvidia", "subset": "3",
-      "asset": "Veyra-2.2.1-NVIDIA-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo", "tag": "v2.2.1",
-      "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.1/Veyra-2.2.1-NVIDIA-win64-portable.zip",
-      "sha256": "E09150D1594AA9416FA27457A42B4D50B5D814E05471216BEF95B9303544386B" },
-    { "name": "runtime", "vendor": "AMD", "format": "veyra-package", "version": "veyra-2.2.1-amd", "subset": "3",
-      "asset": "Veyra-2.2.1-AMD-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo", "tag": "v2.2.1",
-      "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.1/Veyra-2.2.1-AMD-win64-portable.zip",
-      "sha256": "B6440744DEE2AE9422838F486873C84ED8D6B1BC36B6AD29222E8EDA40077BF8" }
+    { "name": "runtime", "vendor": "NVIDIA", "format": "veyra-package", "version": "veyra-2.2.3-nvidia", "subset": "3",
+      "asset": "Veyra-2.2.3-NVIDIA-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo", "tag": "v2.2.3",
+      "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.3/Veyra-2.2.3-NVIDIA-win64-portable.zip",
+      "sha256": "B002E3D9379BAD47551C904DC43B86FACF6B4A1759AACFF577C7F3FD634C93E2" },
+    { "name": "runtime", "vendor": "AMD", "format": "veyra-package", "version": "veyra-2.2.3-amd", "subset": "3",
+      "asset": "Veyra-2.2.3-AMD-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo", "tag": "v2.2.3",
+      "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.3/Veyra-2.2.3-AMD-win64-portable.zip",
+      "sha256": "5B8E80C5F19FBB062B40A4BB8B602C9F726218B663E2533B4DF4A1E3085E545F" }
   ],
   "note": "Component URLs are relative to this release (https://github.com/CptPakundo/PushMPC/releases/download/<tag>/). The runtime is a reference to Veyra's package on Veyra's GitHub release; PushMPC hosts no NVIDIA file.",
   "signature": "release.json.sig next to this file: base64 RSA-SHA256 over the file bytes, checked with release-key.xml"

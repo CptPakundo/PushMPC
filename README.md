@@ -109,7 +109,7 @@ PushMPC's own engine; on Linux every card is a preview for now.
 2. If Windows says "Windows protected your PC", click **More info**, then **Run anyway**. (Setup isn't code-signed
    yet.)
 3. Click through the pages. Setup sets up every player it finds and downloads what your graphics card needs: about
-   750 MB the first time, less if PushFPS is already installed.
+   760 MB the first time (960 MB for AMD and other graphics cards), less if PushFPS is already installed.
 
 PushMPC itself needs no administrator rights. Windows asks for permission only when Setup changes a player that is
 installed for all users: Plex, and mpv.net, MPC-QT, Stremio or Jellyfin Desktop when they are in Program Files (if you

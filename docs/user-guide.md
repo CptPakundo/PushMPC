@@ -36,7 +36,7 @@ your PC:
 | PushMPC's own mpv (also for mpv.net, MPC-QT, Jellyfin Desktop and Stremio) | always (on by default) | when Setup finds an mpv-based player: a ready-made mpv with PushMPC built in (Start menu: **PushMPC mpv**), and mpv.net, MPC-QT, Jellyfin Desktop and Stremio then use its player library instead of their own (theirs is kept and put back when you uninstall; for one in Program Files, Windows asks for permission) |
 | Check for updates automatically | always | at most once a day, while MPC-HC, MPC-BE or PotPlayer plays a video (see [Updates](#updates)) |
 
-Then Setup downloads what your graphics card needs (about 750 MB the first time). The download shows its progress, can
+Then Setup downloads what your graphics card needs (about 760 MB the first time, 960 MB for AMD and other graphics cards). The download shows its progress, can
 be cancelled, and picks up where it stopped when you run Setup again. If PushFPS is already installed, Setup reuses its
 files instead.
 

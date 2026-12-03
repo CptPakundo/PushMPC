@@ -154,7 +154,7 @@ Hosted runners have no GPU, so the GPU smoke test needs your own Windows PC with
    folder without spaces (they download the runner and register it with a one-time token).
 2. When `config.cmd` asks for labels, add `gpu` (the runner also has `self-hosted` and `windows`).
 3. Run it as a service or with `run.cmd` while you want tests to run. It needs Git, PowerShell, an NVIDIA driver and
-   internet access (Veyra's package, about 750 MB, is downloaded once into the runner's tool cache; the test clip too).
+   internet access (Veyra's NVIDIA package, about 760 MB, is downloaded once into the runner's tool cache; the test clip too).
 4. Set the repository variable `PUSHMPC_GPU_RUNNER` = `true`.
 
 The job installs the build into a scratch folder with `-NoMpcHc -NoRegister -NoTask` (nothing of the PC's MPC-HC or
@@ -243,7 +243,7 @@ present, else the AMD package, which also serves Intel), and takes the runtime f
 1. an installed PushFPS or Veyra with exactly the pinned files (every file's SHA-256 is checked; copied, or hard-linked
    with `-LinkExisting`; `-NoExisting` skips this);
 2. the package zip in `-RuntimePackage <zip>`, `-PackageCache <folder>` or its own download folder;
-3. a download from Veyra's GitHub release (about 750 MB, resumable), checked against the pinned SHA-256.
+3. a download from Veyra's GitHub release (about 760 MB for NVIDIA, 960 MB for AMD; resumable), checked against the pinned SHA-256.
 
 PushFlow is not in Veyra's packages: it comes from an installed PushFPS, a PushFPS release zip in `-PackageCache`, or
 PushFPS's GitHub release, every file checked. See [release model](release-model.md).
