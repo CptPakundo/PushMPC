@@ -54,7 +54,7 @@ jobs:
         run: |
           $repo = (Get-Content scripts/engine-pin.json -Raw | ConvertFrom-Json).engine.repository
           $tag = if ($env:WANT) { $env:WANT } else { gh release view -R $repo --json tagName -q .tagName }
-          & scripts/engine-watch.ps1 -Source veyra -NewTag $tag | Tee-Object "$env:RUNNER_TEMP/veyra.txt"
+          & scripts/engine-watch.ps1 -Source veyra -NewTag $tag 6>&1 | Tee-Object "$env:RUNNER_TEMP/veyra.txt"
           exit $LASTEXITCODE
       - name: PushFPS
         id: pushfps
@@ -64,9 +64,10 @@ jobs:
         run: |
           $repo = (Get-Content scripts/engine-pin.json -Raw | ConvertFrom-Json).pushfpsLayer.repository
           $tag = if ($env:WANT) { $env:WANT } else { gh release view -R $repo --json tagName -q .tagName }
-          & scripts/engine-watch.ps1 -Source pushfps -NewTag $tag -Work "$env:RUNNER_TEMP/pf" | Tee-Object "$env:RUNNER_TEMP/pushfps.txt"
+          & scripts/engine-watch.ps1 -Source pushfps -NewTag $tag -Work "$env:RUNNER_TEMP/pf" 6>&1 | Tee-Object "$env:RUNNER_TEMP/pushfps.txt"
           exit $LASTEXITCODE
       - name: Keep the reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: engine-watch-reports
@@ -90,7 +91,7 @@ jobs:
           $branch = "bot/engine-pushfps-$env:TAG"
           git ls-remote --exit-code --heads origin $branch *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "$branch exists: already handled"; exit 0 }
-          & scripts/engine-watch.ps1 -Source pushfps -NewTag $env:TAG -Work "$env:RUNNER_TEMP/pf" -Write | Tee-Object "$env:RUNNER_TEMP/report.txt"
+          & scripts/engine-watch.ps1 -Source pushfps -NewTag $env:TAG -Work "$env:RUNNER_TEMP/pf" -Write 6>&1 | Tee-Object "$env:RUNNER_TEMP/report.txt"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           git config user.name 'pushmpc-bot'; git config user.email 'pushmpc-bot@users.noreply.github.com'
           git checkout -q -b $branch
@@ -103,7 +104,8 @@ jobs:
 
   port-issue:
     needs: check
-    if: ${{ needs.check.outputs.veyra == 'port' || needs.check.outputs.pushfps == 'port' }}
+    # also when the other source's step failed (e.g. no closure list yet): a Veyra port is still reported
+    if: ${{ !cancelled() && (needs.check.outputs.veyra == 'port' || needs.check.outputs.pushfps == 'port') }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
