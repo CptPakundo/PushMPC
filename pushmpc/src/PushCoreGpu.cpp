@@ -157,6 +157,73 @@ veyra::ngx::NgxCoreCache* gSharedCache = nullptr;   // never destroyed: no NGX s
 const void* gSharedCacheUser = nullptr;
 Microsoft::WRL::ComPtr<ID3D12Device> gSharedDevice;  // keeps the singleton device (and the cached core's key) valid
 
+// P25: NVIDIA Video Effects VideoSuperRes, loaded once per process. NvVFX_Load took 2-35 s on every graph build and warm
+// reload (P21). A graph going away gives its loaded backend back (EnhanceGraph::shutdown, after its queue drained); the
+// next graph with the same size, quality, runtime and D3D12 device takes it whole: its effect, CUDA stream, shared
+// buffers and fences were made on that device and stay valid, so nothing is rebound or loaded again. A take removes the
+// entry, so two live graphs never share one (a second concurrent graph loads its own). Entries hold references on the
+// device (their shared buffers and fences), so a kept entry's device pointer cannot be reused by another device.
+// Released on device removal (give, take and pushcore close check it); kept for the process otherwise, as the NGX core
+// cache is (no CUDA/NVVFX teardown during process exit; the process ends when the player closes).
+namespace vfxpool {
+struct Entry {
+    ID3D12Device* device = nullptr;
+    std::wstring root;
+    veyra::pipeline::PushMpcVfxSrKey key;
+    veyra::pipeline::VfxSrBackend* backend = nullptr;
+};
+constexpr size_t kMax = 2;   // a graph holds at most two (the final and, under double SR, the first pass)
+std::mutex lock;
+std::vector<Entry>* entries = new std::vector<Entry>();   // never destroyed (see above)
+bool same(const veyra::pipeline::PushMpcVfxSrKey& a, const veyra::pipeline::PushMpcVfxSrKey& b) {
+    return a.inW == b.inW && a.inH == b.inH && a.outW == b.outW && a.outH == b.outH && a.quality == b.quality;
+}
+std::string text(const veyra::pipeline::PushMpcVfxSrKey& k) { return std::format("quality={} input={}x{} output={}x{}", k.quality, k.inW, k.inH, k.outW, k.outH); }
+bool removed(ID3D12Device* d) { return !d || FAILED(d->GetDeviceRemovedReason()); }
+// destroys the kept entries of `device` (nullptr: all); the caller holds `lock`
+void purgeLocked(ID3D12Device* device, const char* why) {
+    for (auto it = entries->begin(); it != entries->end();) {
+        if (device && it->device != device) { ++it; continue; }
+        veyra::log::info("pushcore", std::format("VideoSuperRes kept model released ({}): {}", why, text(it->key)));
+        delete it->backend;
+        it = entries->erase(it);
+    }
+}
+void purge(ID3D12Device* device, const char* why) { std::lock_guard<std::mutex> lk(lock); purgeLocked(device, why); }
+veyra::pipeline::VfxSrBackend* take(veyra::gfx::D3D12DeviceContext& ctx, const std::wstring& root, const veyra::pipeline::PushMpcVfxSrKey& key) {
+    std::lock_guard<std::mutex> lk(lock);
+    ID3D12Device* device = ctx.device();
+    for (auto it = entries->begin(); it != entries->end(); ++it) {
+        if (it->device != device || it->root != root || !same(it->key, key)) continue;
+        if (removed(device)) { purgeLocked(device, "device removed"); return nullptr; }
+        auto* b = it->backend;
+        entries->erase(it);
+        veyra::log::info("pushcore", std::format("VideoSuperRes {} reused: model already loaded in this process (loadMs=0)", text(key)));
+        return b;
+    }
+    if (!entries->empty()) veyra::log::info("pushcore", std::format("VideoSuperRes {}: no kept model matches ({} kept), loads", text(key), entries->size()));
+    return nullptr;
+}
+void give(veyra::gfx::D3D12DeviceContext& ctx, const std::wstring& root, const veyra::pipeline::PushMpcVfxSrKey& key, veyra::pipeline::VfxSrBackend* b) {
+    std::lock_guard<std::mutex> lk(lock);
+    ID3D12Device* device = ctx.device();
+    if (!b->created() || removed(device)) {
+        veyra::log::info("pushcore", std::format("VideoSuperRes {} not kept ({})", text(key), b->created() ? "device removed" : "failed"));
+        delete b;
+        if (removed(device)) purgeLocked(device, "device removed");
+        return;
+    }
+    entries->push_back({device, root, key, b});
+    while (entries->size() > kMax) {
+        veyra::log::info("pushcore", std::format("VideoSuperRes kept model released (more than {} kept): {}", kMax, text(entries->front().key)));
+        delete entries->front().backend;
+        entries->erase(entries->begin());
+    }
+    veyra::log::info("pushcore", std::format("VideoSuperRes {} kept loaded for the next graph of this process", text(key)));
+}
+struct Install { Install() { veyra::pipeline::pushMpcVfxSrTake = &take; veyra::pipeline::pushMpcVfxSrGive = &give; } } install;
+}  // namespace vfxpool
+
 veyra::pipeline::ColorDescription describeColor(const PushCoreStreamInfo& s) {
     using namespace veyra::pipeline;
     ColorDescription cd;   // as MediaFileSource::parseColor fills it for a file
@@ -4948,6 +5015,8 @@ struct PushCore {
             teardownGraph();
             setPhase("close: NGX core cache (keep warm or shut down)");
             checkDeviceLost();
+            // P25: teardownGraph gave its VideoSuperRes back; a lost device's kept models go now
+            if (deviceLost && ctx.initialized()) vfxpool::purge(ctx.device(), "device removed");
             if (sharedCache) {
                 // keep the NGX core warm for the next file, unless the device is gone
                 if (deviceLost) { (void)gSharedCache->close("device-removed"); gSharedDevice.Reset(); }
