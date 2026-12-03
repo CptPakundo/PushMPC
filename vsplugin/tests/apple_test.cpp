@@ -297,6 +297,12 @@ static void TestSelection()
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg && c.interp == "vfg" && c.why.find("ahead of VideoToolbox") != std::string::npos, "fits: VFG-EMA: %s", c.why.c_str());
     c = SelectBackend("apple", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg, "apple asked: apple");
     c = SelectBackend("ml", ml); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "ml asked: ml's own Auto");
+    // the off switch wins over a measured fit
+    ml.mlVfgOff = true;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg && c.why.find("switched off") != std::string::npos, "off: apple: %s", c.why.c_str());
+    ml.mlVfgOff = false;
+    CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
+    CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");
     ml.appleAvailable = false;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg, "no VT interpolator, VFG-EMA fits: %s", c.why.c_str());
     ml.mlVfgK = -1;

@@ -87,6 +87,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
 bool MlRuntimePresent(const std::string& dir);
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a);
 int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly = false);
+bool MlVfgSwitchedOff();   // VFG-EMA's off switch (ml_vs.cpp)
 }
 #endif
 
@@ -608,10 +609,11 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
 #if PMVS_HAVE_PMML
     p.mlBuilt = true;
     if (lreq == "auto" || lreq == "ml" || (p.nvidiaNoFg && forScript)) p.mlAvailable = MlRuntimePresent(MlRuntimeDir(forScript ? nullptr : in, a));
+    p.mlVfgOff = MlVfgSwitchedOff();
 #ifdef PUSHMPC_APPLE
     // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):
     // the clip's size and rate from SelectBackend's optional arguments, or from Enhance's clip
-    if (lreq == "auto" && p.mlAvailable && noVfg) p.mlVfgK = 0;
+    if (lreq == "auto" && p.mlAvailable && (noVfg || p.mlVfgOff)) p.mlVfgK = 0;
     else if (lreq == "auto" && p.mlAvailable) {
         int w = 0, h = 0, e5 = 0;
         double fps = 0;

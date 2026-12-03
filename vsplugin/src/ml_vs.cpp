@@ -437,9 +437,19 @@ static void KeepVfg(std::vector<pmml::ProbeResult>* r)
     r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) != 0; }), r->end());
 }
 
+// VFG-EMA's off switch (backend.h VfgEmaSwitchedOff): environment PUSHMPC_DISABLE_DMLVFG=1 or Unlocks DmlVfg = 0
+bool MlVfgSwitchedOff() { return VfgEmaSwitchedOff(Env("PUSHMPC_DISABLE_DMLVFG"), ReadUnlockSetting("DmlVfg")); }
+// ... drops its candidates from Auto's measurements
+static void DropVfgWhenOff(std::vector<pmml::ProbeResult>* r)
+{
+    if (!MlVfgSwitchedOff()) return;
+    r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; }), r->end());
+}
+
 int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly)
 {
     auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
+    DropVfgWhenOff(&results);
     if (vfgOnly) KeepVfg(&results);
     if (results.empty()) return -1;
     if (fps <= 1) fps = 23.976;
@@ -549,7 +559,12 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     bool flowOnce = false;
     std::string decision;
     const std::string reqBackend = MArg(in, a, "ml_backend"), reqTier = MArg(in, a, "ml_tier");
+    if (MlVfgSwitchedOff()) {
+        if (vfgOnly && reqBackend.empty()) return decline("switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)");
+        if (reqTier.rfind("vfg", 0) == 0) return fail("ml_tier " + reqTier + ": VFG-EMA is switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)");
+    }
     auto results = CachedResults(rt + "/pmml-autobench.json", w, h);
+    DropVfgWhenOff(&results);
     if (vfgOnly) KeepVfg(&results);
     // VFG-EMA's weights (tiers vfg*): ml_vfg_weights, else pmml's search (PMML_VFG_WEIGHTS, the table cache, the
     // installed NVIDIA library: pmml::vfgEmaFindWeights)

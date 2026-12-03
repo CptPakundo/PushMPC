@@ -84,6 +84,26 @@ inline std::string ReadSetting(const char* name)
 #endif
 }
 
+// one value of the Unlocks group ("" when absent): Windows HKCU\Software\PushMPC\Unlocks (DWORD or string), elsewhere
+// settings.ini (whose sections are not told apart: the same flat name)
+inline std::string ReadUnlockSetting(const char* name)
+{
+#ifdef _WIN32
+    HKEY k = nullptr;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\PushMPC\\Unlocks", 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
+    char buf[64] = {}; DWORD type = 0, size = sizeof(buf) - 1;
+    std::string v;
+    if (RegQueryValueExA(k, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &size) == ERROR_SUCCESS) {
+        if (type == REG_SZ) v.assign(buf);
+        else if (type == REG_DWORD && size == 4) v = std::to_string(*reinterpret_cast<DWORD*>(buf));
+    }
+    RegCloseKey(k);
+    return v;
+#else
+    return ReadSetting(name);
+#endif
+}
+
 // the portable backend's settings: the registry / ini values, then the plugin arguments
 struct PortableSettings {
     bool enable = true;
