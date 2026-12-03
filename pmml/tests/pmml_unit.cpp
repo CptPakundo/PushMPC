@@ -369,6 +369,21 @@ static void vfgEma32Golden() {
         {704, 384, "8301457b75e39b40c25a38c7278c340994a99384785d0640cb2fba00116549ca", "8680ab335e0f7c4b0f70c288eb0d9a6a93f38e36d4777aeb18891194ff02ad6f"},
     };
     for (const auto& g : synthetic) check(w, g, "synthetic");
+    // A3: the tanh-formula GELU: no com.microsoft domain or FastGelu anywhere, its own golden
+    {
+        FgxBuildOptions tanhOpt;
+        tanhOpt.tanhGelu = true;
+        std::vector<uint8_t> b;
+        std::string e;
+        CHECK(buildFgxEma32BackboneOnnx(w, 544, 960, tanhOpt, b, e));
+        const std::string s(b.begin(), b.end());
+        CHECK(s.find("com.microsoft") == std::string::npos && s.find("FastGelu") == std::string::npos && s.find("Tanh") != std::string::npos);
+        const std::string h = pmml::sha256Hex(b.data(), b.size());
+        CHECK(h == "06d293a76d6e6ebfbc3a5bb4c60c586fd45871c8eca2fee1095a58fd29ca53c5");
+        if (h != "06d293a76d6e6ebfbc3a5bb4c60c586fd45871c8eca2fee1095a58fd29ca53c5") std::printf("  synthetic tanh-gelu 960x544 backbone %s\n", h.c_str());
+        CHECK(buildFgxGeluProbeOnnx(tanhOpt, 16, b) && std::string(b.begin(), b.end()).find("com.microsoft") == std::string::npos);
+        CHECK(buildFgxGeluProbeOnnx(FgxBuildOptions{}, 16, b) && std::string(b.begin(), b.end()).find("com.microsoft") != std::string::npos);
+    }
     const char* lib = std::getenv("PMML_TEST_VFG_WEIGHTS");
     if (!lib || !*lib) { std::printf("vfg-ema golden: real weights skipped (PMML_TEST_VFG_WEIGHTS not set)\n"); return; }
     std::string e;

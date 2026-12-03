@@ -51,6 +51,22 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
                                std::vector<uint8_t>& outBytes,
                                std::string& error);
 
+// PushMPC: graph variants for execution providers that lack an op or a type. The defaults build upstream's bytes.
+//   tanhGelu: GELU as 0.5 x (1 + tanh(0.79788456 (u + 0.044715 u^3))), u = clip(x, -10, 10), standard ops only (no
+//             com.microsoft domain; the clip keeps u^3 inside FP16 and leaves tanh saturated exactly as without it)
+struct FgxBuildOptions {
+    bool tanhGelu = false;
+};
+bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
+                               uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
+                               std::vector<uint8_t>& outBytes,
+                               std::string& error);
+bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
+                               uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
+                               std::vector<uint8_t>& outBytes,
+                               std::string& error);
+bool buildFgxGeluProbeOnnx(const FgxBuildOptions& options, int64_t n, std::vector<uint8_t>& outBytes);
+
 // Pure-FP16 split flow head (no GridSample / no FP32 Cast) for 100% fused
 // DirectML execution on AMD GPUs, paired with HLSL VfgAmdFlowMidWarp.hlsl.
 bool buildFgxEma32FlowB0Onnx(const std::unordered_map<std::string, FgxTensor>& weights,

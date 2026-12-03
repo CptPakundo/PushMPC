@@ -201,6 +201,7 @@ struct OnnxBuilder {
     std::vector<PbWriter> nodes;
     std::vector<PbWriter> inits;
     std::unordered_map<std::string, bool> initSet;
+    FgxBuildOptions opts;   // PushMPC: graph variants
 
     explicit OnnxBuilder(std::string p) : prefix(std::move(p)) {}
 
@@ -386,6 +387,16 @@ struct OnnxBuilder {
     std::string fastGelu(const std::string& x, const std::string& tag) {
         // com.microsoft::FastGelu maps directly to fused DML_OPERATOR_ACTIVATION_GELU (tanh approx),
         // avoiding ORT's 9-node FP32 CastLike/Pow/Sqrt/Tanh expansion of opset-20 Gelu(approximate="tanh")!
+        if (opts.tanhGelu) {
+            // PushMPC: the same tanh approximation in standard ops for EPs without com.microsoft (TensorRT-RTX,
+            // OpenVINO, CoreML); u = clip(x, -10, 10) keeps u^3 finite in FP16 (tanh is already +-1 there)
+            const std::string u = addNode("Clip", { x, constScalarFp16(-10.0f, "gelu_c_lo"), constScalarFp16(10.0f, "gelu_c_hi") }, "", tag + "_clip");
+            const std::string u3 = addNode("Mul", { addNode("Mul", { u, u }), u });
+            const std::string inner = addNode("Mul", { addNode("Add", { u, addNode("Mul", { u3, constScalarFp16(0.044715f, "gelu_c_a") }) }),
+                                                       constScalarFp16(0.7978845608f, "gelu_c_s") });
+            const std::string onePlus = addNode("Add", { addNode("Tanh", { inner }), constScalarFp16(1.0f, "gelu_c_one") });
+            return addNode("Mul", { addNode("Mul", { x, constScalarFp16(0.5f, "gelu_c_half") }), onePlus }, "", tag);
+        }
         return addNode("FastGelu", { x }, "", tag, {}, "com.microsoft");
     }
 
@@ -982,7 +993,15 @@ bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>&
                                uint32_t padH, uint32_t padW,
                                std::vector<uint8_t>& outBytes,
                                std::string& error) {
+    return buildFgxEma32BackboneOnnx(weights, padH, padW, FgxBuildOptions{}, outBytes, error);
+}
+
+bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
+                               uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
+                               std::vector<uint8_t>& outBytes,
+                               std::string& error) {
     OnnxBuilder gb("bb_");
+    gb.opts = options;
     const std::string imgsIn = "imgs_pad";
 
     // Stage 1: CNN stem
@@ -1055,7 +1074,7 @@ bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>&
             makeValueInfo("b4_app_ps", ONNX_FLOAT16, { 2, 16, h2, w2 }),
             makeValueInfo("b5_mot_ps", ONNX_FLOAT16, { 2, 32, h4, w4 }),
             makeValueInfo("b5_app_ps", ONNX_FLOAT16, { 2, 32, h4, w4 }),
-        }, 17, true);
+        }, 17, !options.tanhGelu);
     return true;
 }
 
@@ -1063,7 +1082,15 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
                                uint32_t padH, uint32_t padW,
                                std::vector<uint8_t>& outBytes,
                                std::string& error) {
+    return buildFgxEma32FlowHeadOnnx(weights, padH, padW, FgxBuildOptions{}, outBytes, error);
+}
+
+bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
+                               uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
+                               std::vector<uint8_t>& outBytes,
+                               std::string& error) {
     OnnxBuilder gb("fh_");
+    gb.opts = options;
     const int64_t H = int64_t(padH), W = int64_t(padW);
     const int64_t h2 = H / 2, w2 = W / 2;
     const int64_t h4 = H / 4, w4 = W / 4;
@@ -1660,6 +1687,16 @@ bool buildFgxEma32HybridBackbone(const std::unordered_map<std::string, FgxTensor
             }, 17, true);
     }
 
+    return true;
+}
+
+// PushMPC: one GELU node (FastGelu or the tanh formula, as the backbone builds it) on x [n] FP16, for EP checks
+bool buildFgxGeluProbeOnnx(const FgxBuildOptions& options, int64_t n, std::vector<uint8_t>& outBytes) {
+    OnnxBuilder gb("gp_");
+    gb.opts = options;
+    gb.addNode("Identity", { gb.fastGelu("x", "gelu") }, "y");
+    outBytes = gb.serializeModel("vfg_gelu_probe", { makeValueInfo("x", ONNX_FLOAT16, { n }) }, { makeValueInfo("y", ONNX_FLOAT16, { n }) }, 17,
+                                 !options.tanhGelu);
     return true;
 }
 

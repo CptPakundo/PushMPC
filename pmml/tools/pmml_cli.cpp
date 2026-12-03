@@ -10,6 +10,7 @@
 //   vfg-graphs --weights LIB --size WxH [--target 540] [--out DIR] [--layout F]   VFG-EMA graphs for a size: SHA-256
 //          (+ files; --layout: the table's names and shapes)
 //   vfg-flow --weights LIB [--variant V] [--ref-backend B --ref-variant V]   VFG-EMA on a synthetic pair: flow, timings, parity
+//   vfg-gelu [--backend B] [--tanh-only]                                   the GELU node on a backend vs the formula
 // Common: --runtime DIR --models DIR --graphs DIR --backend ort:core:cpu:0 (or cpu, dml, trt-rtx, openvino, qnn,
 //         qnn-gpu, coreml, migraphx, ncnn) --tier fast|balanced|quality --motion H --fp16 --host-intermediates
 #include "pmml/autobench.h"
@@ -472,6 +473,26 @@ int cmdVfgFlow(const Args& a) {
     return 0;
 }
 
+// vfg-gelu: the GELU node on one backend (FastGelu and/or the tanh formula) against the formula in double precision
+int cmdVfgGelu(const Args& a) {
+    std::string err;
+    pmml::Options o = options(a, &err);
+    if (!err.empty()) { std::fprintf(stderr, "vfg-gelu: %s\n", err.c_str()); return 2; }
+    int rc = 0;
+    for (int tanhGelu = 0; tanhGelu < 2; ++tanhGelu) {
+        if (a.has("--tanh-only") && !tanhGelu) continue;
+        double worst = 0;
+        if (!pmml::vfgEmaGeluCheck(o.runtimeDir, o.backend, tanhGelu != 0, &worst, &err)) {
+            std::printf("PMML_VFG_GELU %s %s: FAIL %s\n", o.backend.key().c_str(), tanhGelu ? "tanh-formula" : "FastGelu", err.c_str());
+            rc = 3;
+            continue;
+        }
+        std::printf("PMML_VFG_GELU %s %s: worst error %.2e (x in -200..200 and edge values)\n", o.backend.key().c_str(), tanhGelu ? "tanh-formula" : "FastGelu", worst);
+        if (worst > 4e-3) rc = 7;
+    }
+    return rc;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -491,6 +512,7 @@ int main(int argc, char** argv) {
     if (cmd == "auto") return cmdAuto(a, argv[0]);
     if (cmd == "vfg-graphs") return cmdVfgGraphs(a);
     if (cmd == "vfg-flow") return cmdVfgFlow(a);
+    if (cmd == "vfg-gelu") return cmdVfgGelu(a);
     std::fprintf(stderr, "unknown command %s\n", cmd.c_str());
     return 2;
 }

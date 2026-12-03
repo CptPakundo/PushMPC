@@ -6,6 +6,7 @@
 #include "internal.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <unordered_map>
@@ -46,20 +47,22 @@ VfgEmaGeometry vfgEmaGeometry(int width, int height, int targetShort) {
 }
 
 bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int padH, std::vector<uint8_t>* out, std::string* err) {
-    if (padW < 32 || padH < 32 || padW % 32 || padH % 32) { if (err) *err = "VFG-EMA: the padded size must be a multiple of 32"; return false; }
-    std::string e;
-    bool ok = false;
-    if (graph == "backbone") ok = vd::buildFgxEma32BackboneOnnx(w.t, uint32_t(padH), uint32_t(padW), *out, e);
-    else if (graph == "flowhead") ok = vd::buildFgxEma32FlowHeadOnnx(w.t, uint32_t(padH), uint32_t(padW), *out, e);
-    else e = "VFG-EMA: no graph " + graph;
-    if (!ok && err) *err = e;
-    return ok;
+    return vfgEmaBuild(w, graph, padW, padH, VfgEmaBuildOptions{}, out, err);
 }
 
 bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int padH, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out,
                  std::string* err) {
-    if (opt.tanhGelu || opt.gatherWarp || opt.fp32) { if (err) *err = "VFG-EMA: this graph variant is not built yet"; return false; }
-    return vfgEmaBuild(w, graph, padW, padH, out, err);
+    if (padW < 32 || padH < 32 || padW % 32 || padH % 32) { if (err) *err = "VFG-EMA: the padded size must be a multiple of 32"; return false; }
+    if (opt.gatherWarp || opt.fp32) { if (err) *err = "VFG-EMA: this graph variant is not built yet"; return false; }
+    vd::FgxBuildOptions bo;
+    bo.tanhGelu = opt.tanhGelu;
+    std::string e;
+    bool ok = false;
+    if (graph == "backbone") ok = vd::buildFgxEma32BackboneOnnx(w.t, uint32_t(padH), uint32_t(padW), bo, *out, e);
+    else if (graph == "flowhead") ok = vd::buildFgxEma32FlowHeadOnnx(w.t, uint32_t(padH), uint32_t(padW), bo, *out, e);
+    else e = "VFG-EMA: no graph " + graph;
+    if (!ok && err) *err = e;
+    return ok;
 }
 
 namespace {
@@ -174,6 +177,31 @@ private:
 };
 
 }  // namespace
+
+bool vfgEmaGeluCheck(const std::string& runtimeDir, const Backend& b, bool tanhGelu, double* worst, std::string* err) {
+    std::vector<float> x;
+    for (int i = -4000; i <= 4000; ++i) x.push_back(float(i) * 0.05f);   // -200 .. 200, every 0.05
+    for (float s : {1e-4f, 3e-3f, 0.7f, 39.9f, 40.5f, 65504.f}) { x.push_back(s); x.push_back(-s); }
+    vd::FgxBuildOptions bo;
+    bo.tanhGelu = tanhGelu;
+    std::vector<uint8_t> bytes;
+    vd::buildFgxGeluProbeOnnx(bo, int64_t(x.size()), bytes);
+    auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err);
+    if (!s) return false;
+    std::vector<detail::GraphTensor> out;
+    if (!s->run({tensorOf("x", {int64_t(x.size())}, x.data(), x.size(), false)}, &out, err)) return false;
+    std::vector<float> y;
+    if (out.empty()) { if (err) *err = "no output"; return false; }
+    toFloats(out[0], &y);
+    *worst = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        const double xi = fromHalf(toHalf(x[i]));
+        const double ref = 0.5 * xi * (1.0 + std::tanh(0.7978845608028654 * (xi + 0.044715 * xi * xi * xi)));
+        const double e = std::fabs(double(y[i]) - ref) / std::max(1.0, std::fabs(ref));
+        *worst = std::isfinite(e) ? std::max(*worst, e) : 1e30;
+    }
+    return true;
+}
 
 std::unique_ptr<VfgEmaFlowRunner> VfgEmaFlowRunner::create(const VfgEmaWeights& w, const VfgEmaBuildOptions& opt, const std::string& runtimeDir, const Backend& b,
                                                            int padW, int padH, std::string* err) {

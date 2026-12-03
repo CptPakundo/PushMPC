@@ -47,6 +47,10 @@ struct VfgEmaBuildOptions {
 bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int padH, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out,
                  std::string* err);
 
+// one GELU node (as the backbone builds it) on the backend against the tanh formula in double precision, over x in
+// [-200, 200] (FP16 inputs): the worst error, |y - ref| / max(1, |ref|)
+bool vfgEmaGeluCheck(const std::string& runtimeDir, const Backend& b, bool tanhGelu, double* worst, std::string* err);
+
 // the network on one backend: setPair runs the backbone on the padded pair, flow the head for one t
 class VfgEmaFlowRunner {
 public:
