@@ -7,23 +7,34 @@ Built on PushFPS 4.5.9.
 ## Highlights
 
 - **Smoother motion**, up to 16x on GeForce RTX 50 and 40 cards, so a 24 fps film fills a 120 Hz or 240 Hz screen. On a
-  GeForce RTX 5090, MPC-HC played a 1080p film at 10x (240 fps) on a 4K 240 Hz screen without dropping a frame.
+  GeForce RTX 5090, MPC-HC played a 1080p film at 10x (240 fps, with Prefer smoothness) on a 4K 240 Hz screen without
+  dropping a frame.
 - **Starts fast:** in MPC-HC, smooth motion begins a few seconds after you open a video, even
   the first one after starting the player. On GeForce cards the first seconds are upscaled with NVIDIA Image Scaling;
   RTX Video Super Resolution takes over a little later, without a pause.
-- **Clean scene cuts:** a new shot starts on its own frame, never a smeared blend.
+- **Clean scene cuts:** a new shot starts on its own frame, never a smeared blend. A sudden change of light across a
+  still picture (a flash to white, a blackout) is held and then switched, while moving pictures stay smooth through
+  changes of brightness. A camera flash, lightning or an impact frame in anime is shown as it is, never blended.
 - **Steady logos:** channel logos, scoreboards, tickers and other graphics that stay put stay sharp and still while the
   picture behind them moves. It is on by itself (Auto) and only steps in when it finds such a graphic, in every player.
 - **A sharper picture** with RTX Video Super Resolution, FSR or NIS.
 - **DLSS 5 Neural Rendering, if you want it:** on GeForce RTX cards, and on Radeon RX 7000 and 9000 through community
   builds, AI adds detail and texture. It changes the look of the picture and needs a lot of GPU power, so it is off
-  until you turn it on.
+  until you turn it on, and Auto never turns it on.
 - **HDR done right:** HDR10, HDR10+ and HLG stay HDR (in MPC-HC also Dolby Vision, profiles 7 and 8). On an SDR
   display, HDR video is converted to fit your screen. In mpv 0.39 and newer, PushMPC reads each video's colour (SDR,
   HDR10 or HLG) from its very first frame.
 - **Made for animation:** in MPC-HC, PushMPC tells cartoons and anime from live action by looking at the picture
-  itself, and you can switch on an anime upscaler for them (tested with 1080p video).
+  itself and protects what matters in them: signs and credits drawn into the picture stay steady while the camera
+  pans. You can also switch on an anime upscaler for them (tested with 1080p video).
 - **Auto** picks everything for your card and screen, including G-SYNC, and keeps adjusting while you watch.
+- **You choose what Auto aims for:** **Prefer visuals** (the default) puts the best picture first: the sharpest
+  upscaling and the best frame generation quality, with as many extra frames as that leaves room for. **Prefer
+  smoothness** puts the most frames first. Anything you set yourself wins, and a multiplier you choose stays. It is the
+  first row on the settings page in MPC-HC and MPC-BE; mpv takes `auto_preset=visuals` or `auto_preset=smoothness`.
+- **Quicker seeks and changes:** RTX Video Super Resolution and the image model that tells animation from live
+  action load once while your player is open and are reused after that, so changes while you watch and seeks in mpv
+  no longer wait for them to load again.
 - **Every player at once:** Setup finds your players and sets up each one. Uninstalling puts them back as they were.
 
 ## What to download

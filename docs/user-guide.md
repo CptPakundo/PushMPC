@@ -272,7 +272,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 |---|---|---|
 | Enable PushMPC | on / off | |
 | Auto aims for | Prefer visuals, Prefer smoothness | what Auto spends your graphics card on first. **Prefer visuals** (the default): the best picture first. Upscaling starts at its sharpest (RTX Super Resolution at level 4) and frame generation at its best quality (NVIDIA VFG at High), with as many frames as that leaves room for. If High can't at least double the frame rate, upscaling steps down one level at a time until it can. On a card too slow for that, Medium is tried the same way, then Low. If none of them fits, frame generation stays off and upscaling gets the best level that fits. **Prefer smoothness**: as many frames as your card and display allow first, then quality and upscaling with what is left. Anything you set yourself below always wins |
-| Smoother | Auto, Off, 2x-16x | the highest multiplier your card keeps up with and your display can show. On a fixed-refresh display, an even rhythm wins a tie |
+| Smoother | Auto, Off, 2x-16x | the highest multiplier your card keeps up with and your display can show. On a fixed-refresh display, an even rhythm wins a tie. A multiplier you choose stays: Auto then picks a quality that keeps up with it (with Prefer visuals, the best one that does) |
 | Sharper | Auto, Off, level 1-4 | upscales to your screen size. Prefer visuals: level 4, lower only as far as frame generation needs. Prefer smoothness: the best level the time left over allows |
 | Neural Rendering | Off, On | Off unless you turn it on (Auto never does). DLSS 5 Neural Rendering uses AI to add detail and texture: it changes the look of the picture rather than restoring the original, and it needs a lot of GPU power |
 | SDR to HDR | Auto, Off, On | when Windows HDR is on and the video is SDR, shows it as HDR |
@@ -296,7 +296,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Deband strength | Low, Medium, High | how strong the smoothing is |
 | Subtitle hold | Auto (on text), Off, On | keeps subtitles that are burned into the picture steady, so they don't warp. Normal subtitles never need it |
 | Steady logos | Auto (on logos), Off, On | keeps channel logos, scoreboards, tickers and other graphics that stay put sharp and still while the picture behind them moves. Auto steps in only when it finds one; graphics you can see through (a faint watermark) change with the picture and are left as they are |
-| Animation | Auto, Off, On | cartoons and anime are often drawn for every second or third frame. With this on, PushMPC looks for the repeated drawings and tunes frame generation and the picture for animation. Auto turns it on when the picture is found to be animation. Off plays every frame as before |
+| Animation | Auto, Off, On | protection for cartoons and anime. With it on, signs, captions and credits drawn into the picture stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines as strong as in the drawing is off, because it smeared characters moving against the camera. Auto turns Animation on when the picture is measured as drawn animation. Flashes and impact frames are shown as drawn either way (see [scene cuts](#hdr-scene-cuts-and-g-sync)) |
 | On-screen status | Brief at start, Always, Off | the info line in the top-left corner: for 3 seconds at the start, always, or never |
 | On battery | Light, Same as plugged in | on a laptop's battery, Light uses less power: up to 2x, lighter upscaling, no Neural Rendering |
 
@@ -320,8 +320,11 @@ when you uninstall.
 reads each video's colour (SDR, HDR10 or HLG) from its very first frame.
 
 **Scene cuts.** At a hard cut, frame generation would blend two shots into a smear. PushMPC spots cuts and lets the new
-shot start exactly on its own frame. Fast pans, zooms, small flashes and fades are left alone. A sudden change of
-lighting across the whole picture is held, not blended. When a film switches between
+shot start exactly on its own frame. Fast pans, zooms, small flashes and fades are left alone. When the light changes
+suddenly across a picture that is otherwise still (a flash to white, a blackout), the old frame is held and then the
+new one shown, instead of a blend. When the camera or the picture moves, new frames keep coming through changes of
+brightness, so the motion stays smooth. A single bright frame (a camera flash, lightning, an impact frame in anime) is
+shown as it is, never blended into the frames around it. When a film switches between
 two picture shapes (for example a taller picture in some scenes), that change is treated like a cut too. Large effects
 like fire or energy beams can still look a little torn with every method.
 

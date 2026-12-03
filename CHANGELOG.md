@@ -22,8 +22,11 @@ sets itself up for your graphics card and display.
 - Frame generation up to 16x: NVIDIA frame generation, DLSS frame generation, PushFlow (PushFPS's AI frame generation),
   FSR and AMD Fluid Motion, whichever your card runs best.
 - A scene-cut guard for every method, so a new shot starts on its own frame. Sudden changes of the picture's shape are
-  handled like cuts.
-- Upscaling to your screen with RTX Video Super Resolution, FSR or NIS, plus a deband pass for low-quality video.
+  handled like cuts. A sudden change of light across a picture that is otherwise still (a flash to white, a blackout)
+  is held and then switched, never blended; when the camera or the picture moves, new frames keep coming through
+  changes of brightness, so the motion stays smooth.
+- Upscaling to your screen with RTX Video Super Resolution, FSR or NIS, plus a deband pass for low-quality video, with
+  the same fine grain every time a scene plays.
 - DLSS 5 Neural Rendering on GeForce RTX cards, and on Radeon RX 7000 and 9000 through community builds: AI adds
   detail and texture. It changes the look of the picture and needs a lot of GPU power, so it is off unless you turn it on.
 - HDR10, HDR10+ and HLG stay HDR, and in MPC-HC Dolby Vision (profiles 7 and 8) keeps its Dolby Vision data. On an
@@ -34,11 +37,12 @@ sets itself up for your graphics card and display.
   default) steps in only while it finds such a graphic over a moving picture; on video without one, the picture is
   exactly the same as with it off. In every player; not with Intel XeSS frame generation or Intel VPL frame
   interpolation, which make their frames outside PushMPC.
-- Smooth motion for cartoons and anime drawn "on twos" or "on threes" (each drawing shown for two or three frames):
-  the in-between frames are spread over the whole drawing instead of moving in one step and stopping in the next.
-  In MPC-HC, MPC-BE, PotPlayer, VLC, Kodi and mpv on Windows, with Animation on Auto (the default), this starts only
-  once PushMPC finds repeated drawings in the picture and stops again when they stop. Live action keeps one part of
-  it: a camera flash or a single inserted frame is shown as it is, never blended into the frames around it.
+- Flash and impact protection, in MPC-HC, MPC-BE, PotPlayer, VLC, Kodi and mpv on Windows: a camera flash, lightning,
+  an impact frame in anime or a single inserted frame is shown as it is, never blended into the frames around it.
+- Protection for cartoons and anime (Animation), in the same players: with Animation on Auto (the default), it turns
+  on once PushMPC measures a drawn picture. In hand-drawn animation, signs, captions and credits drawn into the picture
+  then stay steady while the camera pans, and de-banding is tuned for drawn pictures. An extra pass that kept outlines
+  as strong as in the drawing is off by default, because it smeared characters moving against the camera.
 - Interlaced video (TV recordings, many DVDs and broadcasts) gets smooth motion too. PushMPC sees the combing in the
   picture itself (never trusting the file's labels), deinterlaces it into whole frames, one per field, and then
   generates from those. In mpv (PushMPC's own mpv and, on Linux, your distribution's mpv
@@ -53,6 +57,13 @@ sets itself up for your graphics card and display.
 
 - Every setting picks itself for your graphics card, display, refresh rate (fixed or G-SYNC) and video, and
   keeps adjusting while you watch. It steps down rather than dropping frames.
+- **Auto aims for** chooses what comes first: **Prefer visuals** (the default) starts from the sharpest upscaling and
+  the best frame generation quality and adds as many frames as that leaves room for; **Prefer smoothness** gives as
+  many frames as your card and display allow, then picture quality with what is left. Anything you set yourself wins:
+  a multiplier you choose stays, and Auto picks a quality that keeps up with it (with Prefer visuals, the best one
+  that does).
+- RTX Video Super Resolution and the image model that tells animation from live action load once while the player is
+  open and are reused after that, so changes while you watch and seeks in mpv no longer wait for them to load again.
 - A lighter profile on laptop battery.
 - Quick start in MPC-HC: the picture appears sooner and smooth motion starts a few seconds after you
   open a video, even the first one after starting the player. On GeForce cards the first seconds are upscaled with

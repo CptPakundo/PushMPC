@@ -24,23 +24,28 @@ and sets itself up for your graphics card and display.
 
 - **Smoother motion.** New frames in between the video's own (up to 16 for every frame on GeForce RTX 50 and 40
   cards), so a 24 fps film fills a 120 Hz or 240 Hz screen.
-- **Clean scene cuts.** A new shot starts on its own frame instead of a smeared blend.
+- **Clean scene cuts.** A new shot starts on its own frame instead of a smeared blend. A sudden change of light across
+  a still picture (a flash to white, a blackout) switches cleanly too, while moving pictures stay smooth through changes
+  of brightness.
 - **Steady logos.** Channel logos, scoreboards, tickers and other graphics that stay put on screen stay sharp and still
   while the picture behind them moves, instead of wobbling in the smoothed frames.
 - **A sharper picture.** Video is upscaled to your screen with RTX Video Super Resolution, FSR or NIS.
 - **DLSS 5 Neural Rendering, if you want it.** On GeForce RTX cards, and on Radeon RX 7000 and 9000 through community
   builds, Neural Rendering uses AI to add detail and texture. It changes the look of the picture rather than restoring
-  the original, and it needs a lot of GPU power, so it stays off until you turn it on.
+  the original, and it needs a lot of GPU power, so it stays off until you turn it on (Auto never turns it on).
 - **HDR done right.** HDR10, HDR10+ and HLG stay HDR (in MPC-HC also Dolby Vision, profiles 7 and 8). On an
   SDR display, HDR video is converted to fit your screen.
 - **Made for animation.** In MPC-HC, PushMPC tells cartoons and anime from live action by looking at the picture
-  itself, and you can switch on an anime upscaler for them (tested with 1080p video).
+  itself and protects what matters in them: flashes and impact frames are shown as drawn, and signs and credits drawn
+  into the picture stay steady while the camera pans. You can also switch on an anime upscaler for them (tested with
+  1080p video).
 - **No fiddling.** Auto picks every setting for your graphics card and screen, and keeps adjusting while you watch.
-  You can still change anything.
+  One choice, **Auto aims for**, says whether the best picture (Prefer visuals, the default) or the most frames
+  (Prefer smoothness) comes first. You can still change anything.
 - **Your player stays your player.** PushMPC plugs into it, and uninstalling puts its settings back the way they were.
 
-In our tests on a GeForce RTX 5090, MPC-HC played a 1080p film at 10x (240 fps, one new frame for every refresh) on a 4K
-240 Hz screen without dropping a single frame.
+In our tests on a GeForce RTX 5090, MPC-HC played a 1080p film at 10x (240 fps, one new frame for every refresh, with
+Prefer smoothness) on a 4K 240 Hz screen without dropping a single frame.
 
 ## Players
 
@@ -139,9 +144,11 @@ To remove it: `pushmpc-setup uninstall`, then `brew uninstall pushmpc`. More in 
 Just open a video in your player. PushMPC switches on by itself.
 
 - **On-screen info.** In MPC-HC, MPC-BE and PotPlayer, a small line in the top-left corner shows what PushMPC is doing
-  for the first few seconds, for example `PushMPC · 10x Medium · VSR 4 · 240 fps · VRR`.
+  for the first few seconds, for example `PushMPC · 4x High · VSR 4 · 96 fps · VRR`.
 - **Settings.** In MPC-HC and MPC-BE: **Play > Filters > PushMPC Filter**. In Kodi: the PushMPC add-on's settings. In
-  VLC: **Tools > Preferences > All > Video > Filters > PushMPC**. Everything starts on Auto.
+  VLC: **Tools > Preferences > All > Video > Filters > PushMPC**. Everything starts on Auto. The first row, **Auto aims
+  for**, is Prefer visuals (the default) or Prefer smoothness; in mpv it is `auto_preset=visuals` or `smoothness`
+  (see [mpv](docs/players-mpv.md#settings)).
 - **Plex, mpv and the others** use Auto with the same rules and need nothing from you. On Windows they follow the
   settings you make on MPC-HC's settings page; on Linux, settings live in `~/.config/pushmpc/settings.ini` (for
   example `Smoother=Auto`, `Off`, or `2` to `16`).
@@ -161,8 +168,8 @@ PushMPC. In PotPlayer, choose MPC Video Renderer and a "copy-back" decoder (see 
 <details><summary><b>Do I need an HDR display?</b></summary>
 
 No. On an SDR display you get smoother motion and upscaling, and HDR video is converted to fit your screen. PushMPC
-keeps HDR10, HDR10+ and HLG in HDR, and in MPC-HC also Dolby Vision (profiles 7 and 8). In mpv 0.39 and newer, PushMPC reads each video's colour (SDR,
-HDR10 or HLG) from its very first frame, so HDR is recognised from the start.
+keeps HDR10, HDR10+ and HLG in HDR, and in MPC-HC also Dolby Vision (profiles 7 and 8). In mpv 0.39 and newer,
+PushMPC reads each video's colour (SDR, HDR10 or HLG) from its very first frame, so HDR is recognised from the start.
 </details>
 
 <details><summary><b>G-SYNC and VRR</b></summary>
@@ -222,6 +229,10 @@ uninstalling turns it back on.
   starts with the very first frame.
 - **Saving a video with mpv** (`mpv --o=...`): mpv ignores your `mpv.conf` when it saves, so add
   `--include=<path to your mpv.conf>` to the command to use PushMPC.
+- **Interlaced video:** in mpv and VLC, PushMPC deinterlaces it first; in MPC-HC, MPC-BE, PotPlayer, Kodi, and VLC
+  with hardware decoding kept on the GPU, it plays without PushMPC.
+
+More in the [changelog](CHANGELOG.md).
 
 ## Credits
 
