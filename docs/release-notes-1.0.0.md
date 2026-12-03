@@ -54,8 +54,11 @@ Windows may say "Windows protected your PC" because Setup isn't code-signed yet.
 
 ## Known limits
 
-- MPC-HC with a GeForce RTX 50 card has had the most testing on real hardware; the other players and cards are checked
-  automatically on every build.
+- MPC-HC with a GeForce RTX 50 card has had the most testing, by hand. mpv, VLC and Kodi on Windows and Linux are also
+  tested automatically: test videos are played through PushMPC and the frames that come out are counted, on test
+  machines without a real graphics card. The other players, every other graphics card and the Mac are a preview: set
+  up the same way, but not fully tested yet. The [README](https://github.com/CptPakundo/PushMPC#players) marks them
+  with 🧪.
 - Interlaced video: in mpv and VLC, PushMPC deinterlaces it (and puts film carried in a TV signal back into its
   24 frames) before making it smoother, in PushMPC's own mpv and your Linux distribution's mpv too. In MPC-HC,
   MPC-BE, PotPlayer, Kodi, and VLC with hardware decoding kept on the GPU, it plays without PushMPC. The same goes for

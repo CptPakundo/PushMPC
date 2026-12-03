@@ -51,27 +51,30 @@ Prefer smoothness) on a 4K 240 Hz screen without dropping a single frame.
 
 | Player | Windows | Linux | Mac |
 |---|:-:|:-:|:-:|
-| MPC-HC, MPC-BE | ✅ | – | – |
-| PotPlayer | ✅ | – | – |
+| MPC-HC | ✅ | – | – |
+| MPC-BE | 🧪 | – | – |
+| PotPlayer | 🧪 | – | – |
 | mpv, and PushMPC's own mpv | ✅ | ✅ | 🧪 |
-| mpv.net | ✅ | – | – |
-| MPC-QT | ✅ | ✅ | – |
-| SMPlayer | 🧪 | ✅ | – |
-| Celluloid (your distribution's), Haruna | – | ✅ | – |
+| mpv.net | 🧪 | – | – |
+| MPC-QT | 🧪 | 🧪 | – |
+| SMPlayer | 🧪 | 🧪 | – |
+| Celluloid (your distribution's), Haruna | – | 🧪 | – |
 | IINA | – | – | 🧪 |
 | VLC 3 | ✅ | ✅ | 🧪 |
-| Kodi 21 and 22 | ✅ | ✅ | – |
-| Plex (Plex for Windows, Plex HTPC, Plex for Mac; on Linux from Flathub or Snap) | ✅ | ✅ | 🧪 |
-| Jellyfin Desktop | ✅ | ✅ | 🧪 |
-| Jellyfin MPV Shim | ✅ | 🧪 | 🧪 |
+| Kodi 21 and 22 | ✅ | ✅ | 🧪 |
+| Plex (Plex for Windows, Plex HTPC, Plex for Mac; on Linux from Flathub or Snap) | 🧪 | 🧪 | 🧪 |
+| Jellyfin Desktop | 🧪 | 🧪 | 🧪 |
+| Jellyfin MPV Shim | 🧪 | 🧪 | 🧪 |
 | Plex MPV Shim | 🧪 | 🧪 | 🧪 |
-| Stremio (on Windows 5.0.28 and newer; on Linux from Flathub) | ✅ | ✅ | 🧪 |
+| Stremio (on Windows 5.0.28 and newer; on Linux from Flathub) | 🧪 | 🧪 | 🧪 |
 | Any other player (KMPlayer, GOM, Emby Theater, ...) through **capture mode** | 🧪 | 🧪 | 🧪 |
 
-✅ Works · 🧪 Preview (works, still being tested) · 🔜 Coming soon · – not available
+✅ Tested · 🧪 Preview: set up the same way and expected to work, not fully tested yet · – not available
 
-Setup finds the players on your PC and sets up each one. MPC-HC has had the most testing on real hardware; the
-others are checked automatically with every build.
+Setup finds the players on your PC and sets up each one. MPC-HC has had the most testing, by hand on a GeForce RTX 50
+card. mpv, VLC and Kodi are also tested automatically on Windows and Linux: test videos are played through PushMPC and
+the frames that come out are counted (on test machines without a real graphics card). The players marked 🧪 haven't
+had such a check yet.
 
 **Capture mode** covers players PushMPC can't plug into. It shows the player's picture, made smoother, in a second
 window. It is a little behind the sound, and copy-protected video (Netflix and the like) stays black, so a player from
@@ -85,16 +88,18 @@ PushMPC works on any graphics card that runs DirectX 12 (Windows) or Vulkan (Lin
 
 | Graphics card | Smoother motion | Sharper picture |
 |---|---|---|
-| **GeForce RTX 50 / 40** | NVIDIA frame generation up to 16x | RTX Video Super Resolution |
-| **GeForce RTX 30 / 20** | NVIDIA frame generation (RTX 30), DLSS frame generation, PushFlow | RTX Video Super Resolution |
-| **GeForce GTX 16 / 10** | PushFlow, FSR | RTX Video Super Resolution (GTX 16) or NIS |
-| **Radeon RX 6000 / 7000 / 9000** | PushFlow, FSR, AMD Fluid Motion | FSR |
-| **Radeon RX 5000, Intel Arc, Snapdragon X** | PushFlow, FSR | FSR or NIS |
+| **GeForce RTX 50** | NVIDIA frame generation up to 16x | RTX Video Super Resolution |
+| **GeForce RTX 40** 🧪 | NVIDIA frame generation up to 16x | RTX Video Super Resolution |
+| **GeForce RTX 30 / 20** 🧪 | NVIDIA frame generation (RTX 30), DLSS frame generation, PushFlow | RTX Video Super Resolution |
+| **GeForce GTX 16 / 10** 🧪 | PushFlow, FSR | RTX Video Super Resolution (GTX 16) or NIS |
+| **Radeon RX 6000 / 7000 / 9000** 🧪 | PushFlow, FSR, AMD Fluid Motion | FSR |
+| **Radeon RX 5000, Intel Arc, Snapdragon X** 🧪 | PushFlow, FSR | FSR or NIS |
 
-PushFlow is PushFPS's AI frame generation. On Linux, RTX cards use NVIDIA's frame generation and Super Resolution when
-the driver offers them, and other cards get PushFlow or PushMPC's own engine. If your card can run a feature, you get
-it; Auto picks the best mix. So far PushMPC has been tested by hand on a GeForce RTX 50 card; on other cards, Auto
-checks what your card runs well and picks from that.
+PushFlow is PushFPS's AI frame generation. If your card can run a feature, you get it; Auto picks the best mix. So far
+PushMPC has been tried by hand only on a GeForce RTX 50 card, on Windows. The cards marked 🧪 are a preview: Auto
+checks what your card runs well and picks from that, but PushMPC hasn't been tried on such a card yet. On Linux, RTX
+cards use NVIDIA's frame generation and Super Resolution when the driver offers them, and other cards get PushFlow or
+PushMPC's own engine; on Linux every card is a preview for now.
 
 ## Install
 
@@ -128,7 +133,7 @@ effects. VLC and the Kodi add-on are in the x86_64 download.
 
 ### Mac
 
-Preview, for mpv, IINA, VLC, Plex (Plex for Mac and Plex HTPC), Stremio, Jellyfin Desktop and capture mode. You need
+Preview, for mpv, IINA, VLC, Kodi, Plex (Plex for Mac and Plex HTPC), Stremio, Jellyfin Desktop and capture mode. You need
 [Homebrew](https://brew.sh). In Terminal:
 
 ```sh

@@ -80,8 +80,8 @@ below, for example `Smoother=Auto` (or `Off`, or `2` to `16`).
 
 ## Installing on a Mac
 
-PushMPC on the Mac is a preview. It works in mpv, IINA, VLC, Plex (Plex for Mac and Plex HTPC), Stremio and Jellyfin
-Desktop, and capture mode covers other apps. You need
+PushMPC on the Mac is a preview. It sets itself up in mpv, IINA, VLC, Kodi, Plex (Plex for Mac and Plex HTPC), Stremio
+and Jellyfin Desktop, and capture mode covers other apps. You need
 [Homebrew](https://brew.sh). Open Terminal and run:
 
 ```sh
@@ -114,24 +114,29 @@ gets a short test picture to check that PushMPC really makes extra frames there:
 
 PushMPC needs nothing from you in most players: Setup sets them up and Auto does the rest.
 
+✅ means tested: MPC-HC and PushMPC's own mpv by hand on a GeForce RTX 50 card, and mpv, VLC and Kodi on Windows and
+Linux in automatic tests that play videos through PushMPC and count the frames that come out (on test machines
+without a real graphics card). 🧪 means preview: set up the same way and expected to work, but not fully tested yet.
+
 | Player | Windows | Linux | Mac | Notes |
 |---|:-:|:-:|:-:|---|
-| MPC-HC, MPC-BE | ✅ | – | – | the most complete: settings page and on-screen info |
-| PotPlayer | ✅ | – | – | needs MPC Video Renderer, see [below](#potplayer) |
+| MPC-HC | ✅ | – | – | the most complete: settings page and on-screen info |
+| MPC-BE | 🧪 | – | – | the same settings page and on-screen info as MPC-HC |
+| PotPlayer | 🧪 | – | – | needs MPC Video Renderer, see [below](#potplayer) |
 | mpv | ✅ | ✅ | 🧪 | see [mpv and mpv-based players](players-mpv.md) for details |
-| mpv.net | ✅ | – | – | |
-| MPC-QT | ✅ | ✅ | – | |
-| SMPlayer | 🧪 | ✅ | – | |
+| mpv.net | 🧪 | – | – | |
+| MPC-QT | 🧪 | 🧪 | – | |
+| SMPlayer | 🧪 | 🧪 | – | |
 | PushMPC's own mpv | ✅ | – | – | optional box in Setup; on Linux, your distribution's mpv gets the same built-in route |
-| Celluloid, Haruna | – | ✅ | – | your distribution's Celluloid; Flathub's goes through [capture mode](#capture-mode-on-linux-and-mac) |
+| Celluloid, Haruna | – | 🧪 | – | your distribution's Celluloid; Flathub's goes through [capture mode](#capture-mode-on-linux-and-mac) |
 | VLC 3 | ✅ | ✅ | 🧪 | see [VLC](#vlc) |
 | IINA | – | – | 🧪 | see [Installing on a Mac](#installing-on-a-mac) |
-| Kodi 21 and 22 | ✅ | ✅ | – | see [Kodi](#kodi) |
-| Plex for Windows, Plex HTPC, Plex for Mac | ✅ | ✅ | 🧪 | on Linux from Flathub or Snap; see [Plex](#plex) |
-| Jellyfin Desktop | ✅ | ✅ | 🧪 | |
-| Jellyfin MPV Shim | ✅ | 🧪 | 🧪 | plays through mpv |
+| Kodi 21 and 22 | ✅ | ✅ | 🧪 | see [Kodi](#kodi) |
+| Plex for Windows, Plex HTPC, Plex for Mac | 🧪 | 🧪 | 🧪 | on Linux from Flathub or Snap; see [Plex](#plex) |
+| Jellyfin Desktop | 🧪 | 🧪 | 🧪 | |
+| Jellyfin MPV Shim | 🧪 | 🧪 | 🧪 | plays through mpv |
 | Plex MPV Shim | 🧪 | 🧪 | 🧪 | plays through mpv |
-| Stremio | ✅ | ✅ | 🧪 | Windows: 5.0.28 and newer (older versions: [capture mode](#capture-mode)); Linux: from Flathub |
+| Stremio | 🧪 | 🧪 | 🧪 | Windows: 5.0.28 and newer (older versions: [capture mode](#capture-mode)); Linux: from Flathub |
 | KMPlayer, GOM Player, Emby Theater, other players | 🧪 | 🧪 | 🧪 | [capture mode](#capture-mode) |
 | Zoom Player | by hand | – | – | see [below](#zoom-player-by-hand) |
 | SVP's own mpv | – | – | – | left alone: SVP manages it |
@@ -176,7 +181,8 @@ fastest setting that works. On a Mac, `pushmpc-setup install` sets VLC up (previ
 
 On Windows and Linux, Setup installs the **PushMPC** add-on into Kodi 21 or 22 and switches it on. It plays your local
 video files with smoother motion, while audio, subtitles, chapters and seeking stay Kodi's. Its settings are in Kodi
-under Add-ons > My add-ons > VideoPlayer InputStream > PushMPC. Without the add-on, Kodi can still use mpv as its external player, and Setup sets
+under Add-ons > My add-ons > VideoPlayer InputStream > PushMPC. On a Mac, `pushmpc-setup install` puts the add-on into
+Kodi too (preview). Without the add-on, Kodi can still use mpv as its external player, and Setup sets
 that up when mpv is installed.
 
 ### Plex
@@ -248,20 +254,24 @@ Auto tries the methods in this order and uses the best one your card keeps up wi
 
 | Graphics card | Smoother motion | Sharper picture | Neural Rendering (if you turn it on) |
 |---|---|---|---|
-| GeForce RTX 50 / 40 | NVIDIA frame generation, then DLSS frame generation, PushFlow, FSR | RTX Video Super Resolution | yes |
-| GeForce RTX 30 | NVIDIA frame generation, then DLSS frame generation, PushFlow, FSR | RTX Video Super Resolution | yes |
-| GeForce RTX 20 | DLSS frame generation, then PushFlow, NVIDIA optical flow, FSR | RTX Video Super Resolution | yes |
-| GeForce GTX 16 / 10 | PushFlow, then NVIDIA optical flow (GTX 16), FSR | RTX Video Super Resolution on GTX 16, else NIS | – |
-| Intel | PushFlow, then FSR | NIS | – |
-| Radeon RX 9000 | PushFlow, then FSR 4, AMD Fluid Motion | FSR | yes |
-| Radeon RX 5000-7000 | PushFlow, then FSR 3.1, AMD Fluid Motion | FSR | RX 7000 |
+| GeForce RTX 50 | NVIDIA frame generation, then DLSS frame generation, PushFlow, FSR | RTX Video Super Resolution | yes |
+| GeForce RTX 40 🧪 | NVIDIA frame generation, then DLSS frame generation, PushFlow, FSR | RTX Video Super Resolution | yes |
+| GeForce RTX 30 🧪 | NVIDIA frame generation, then DLSS frame generation, PushFlow, FSR | RTX Video Super Resolution | yes |
+| GeForce RTX 20 🧪 | DLSS frame generation, then PushFlow, NVIDIA optical flow, FSR | RTX Video Super Resolution | yes |
+| GeForce GTX 16 / 10 🧪 | PushFlow, then NVIDIA optical flow (GTX 16), FSR | RTX Video Super Resolution on GTX 16, else NIS | – |
+| Intel 🧪 | PushFlow, then FSR | NIS | – |
+| Radeon RX 9000 🧪 | PushFlow, then FSR 4, AMD Fluid Motion | FSR | yes |
+| Radeon RX 5000-7000 🧪 | PushFlow, then FSR 3.1, AMD Fluid Motion | FSR | RX 7000 |
+
+So far PushMPC has been tried by hand only on a GeForce RTX 50 card, on Windows. The cards marked 🧪 are a preview:
+Auto checks what your card runs well and picks from that, but PushMPC hasn't been tried on such a card yet.
 
 Auto never turns Neural Rendering on (see Settings). It runs on Windows (not in VLC or Kodi). GeForce RTX 50 cards
 can use NVIDIA's own version; RTX 20 to 40 and the Radeon cards use community builds, which Setup installs. It is
 heavy on every card.
 
 On Linux, NVIDIA RTX cards use NVIDIA's frame generation and Super Resolution when NVIDIA's own driver offers them, and
-other cards use PushFlow or PushMPC's own engine with NIS or FSR upscaling.
+other cards use PushFlow or PushMPC's own engine with NIS or FSR upscaling. On Linux every card is a preview for now.
 
 ## Settings
 

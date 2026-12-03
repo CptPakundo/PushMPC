@@ -9,13 +9,16 @@ sets itself up for your graphics card and display.
 
 ### Players
 
-- **Windows:** MPC-HC, MPC-BE, PotPlayer, mpv, mpv.net, MPC-QT, VLC 3, Kodi 21 and 22 (its own add-on), Plex for
-  Windows and Plex HTPC, Jellyfin Desktop, the Jellyfin MPV Shim, and Stremio 5.0.28 and newer. SMPlayer and the Plex
-  MPV Shim are a preview.
+- **Windows:** MPC-HC, mpv, VLC 3 and Kodi 21 and 22 (its own add-on). As a preview (set up the same way, not fully
+  tested yet): MPC-BE, PotPlayer, mpv.net, MPC-QT, SMPlayer, Plex for Windows and Plex HTPC, Jellyfin Desktop, the
+  Jellyfin and Plex MPV Shims, and Stremio 5.0.28 and newer.
 - **PushMPC's own mpv** for Windows, with PushMPC built in (an optional box in Setup).
 - **Capture mode** (preview) for every other Windows player (KMPlayer, GOM Player, Emby Theater and more).
-- **Linux:** mpv (your distribution's or Flathub's), Celluloid, Haruna, SMPlayer, MPC-QT, VLC 3, Kodi with its add-on,
-  Plex from Flathub, Jellyfin Desktop and the MPV Shims, on x86_64 and ARM.
+- **Linux:** mpv (your distribution's or Flathub's), VLC 3 and Kodi with its add-on, on x86_64 and ARM. As a preview:
+  Celluloid, Haruna, SMPlayer, MPC-QT, Plex from Flathub or Snap, Stremio from Flathub, Jellyfin Desktop and the MPV
+  Shims.
+- **Mac** (preview, installed with Homebrew): mpv, IINA, VLC, Kodi, Plex for Mac and Plex HTPC, Stremio, Jellyfin
+  Desktop and capture mode.
 
 ### Picture
 
@@ -86,8 +89,10 @@ Built on PushFPS 4.5.9 and Veyra 2.2.1.
 ### Known limits
 
 - Setup isn't code-signed yet, so Windows SmartScreen warns the first time.
-- MPC-HC with a GeForce RTX 50 card has had the most testing on real hardware. The other players and cards are checked
-  automatically on every build, but not all of them on real hardware yet.
+- MPC-HC with a GeForce RTX 50 card has had the most testing, by hand. mpv, VLC and Kodi on Windows and Linux are also
+  tested automatically: test videos are played through PushMPC and the frames that come out are counted, on test
+  machines without a real graphics card. The other players, every other graphics card and the Mac are a preview: set
+  up the same way, but not fully tested yet (the README marks them with 🧪).
 - Interlaced video: in MPC-HC, MPC-BE, PotPlayer and Kodi, and in VLC with hardware decoding kept on the GPU (the
   default on Linux and with Direct3D 11 on Windows), PushMPC still steps aside and the player deinterlaces as before.
   Film carried in a TV signal (2:3 pulldown) gets no smoother motion in MPC-HC, MPC-BE, PotPlayer and Kodi: PushMPC
