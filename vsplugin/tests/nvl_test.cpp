@@ -145,7 +145,7 @@ static void TestAuto()
     CHECK(VfgNative(8, 9) && VfgNative(12, 0) && VfgNative(9, 0) && !VfgNative(8, 6) && VfgAmpere(8, 6) && !VfgNative(7, 5), "VFG architectures");
     Caps c5090; c5090.gpu = GpuClass::Rtx50; c5090.vsr = c5090.hdr = c5090.vfg = true;
     Costs costs; costs.card = CardFactor("NVIDIA GeForce RTX 5090", GpuClass::Rtx50);
-    // the checks below were written for the multiplier-first ladder (Auto before the presets): Prefer performance
+    // the checks below were written for the multiplier-first ladder (Auto before the presets): Prefer smoothness
     Settings s; s.preset = 2; Source src; src.w = 1920; src.h = 1080; src.fps = 24000.0 / 1001;
     Display d; d.refreshHz = 240; d.fullscreen = true;   // mpv full screen (display_fs); VRR is never known here: fixed refresh
     Plan p = Decide(s, src, d, c5090, costs);
@@ -192,33 +192,29 @@ static void TestAuto()
     Settings fix = s; fix.smoother = 3; fix.sharper = 2; fix.fgQuality = 0; fix.vsrStyle = 0;
     p = Decide(fix, src, d, c5090, costs);
     CHECK(p.k == 3 && p.vsrLevel == 2 && p.vfgQuality == 0 && p.vsrQuality == 2, "fixed choices kept: %s", p.why.c_str());
-    {   // the Auto presets (the Windows rules): style high bitrate at every bitrate, never streaming; Prefer visuals = VSR
-        // level 4 + VFG High (VSR lower only for VFG High 2x); Balanced = VSR level 4, High where it keeps half the
-        // multiplier; Prefer performance never fewer frames
+    {   // the Auto presets (the Windows rules, two since 2026-12-03): style high bitrate at every bitrate, never streaming;
+        // Prefer visuals (the default) = VSR level 4 + VFG High (VSR lower only for VFG High 2x); Prefer smoothness never
+        // fewer frames
         Display d240; d240.refreshHz = 240; d240.fullscreen = true;
-        Settings v, b, pf; v.preset = 0; b.preset = 1; pf.preset = 2;
+        Settings v, pf; v.preset = 0; pf.preset = 2;
         Source low = src; low.bpp = 0.10;
-        const Plan pl = Decide(b, low, d240, c5090, costs);
+        const Plan pl = Decide(v, low, d240, c5090, costs);
         CHECK(pl.vsrStyle == 1, "Auto style at 0.10 bits per pixel: high bitrate, never streaming: %s", pl.why.c_str());
         for (const double fps : { 24000.0 / 1001, 30000.0 / 1001, 60000.0 / 1001 }) {
             Source sx = src; sx.fps = fps;
-            const Plan pv = Decide(v, sx, d240, c5090, costs), pb = Decide(b, sx, d240, c5090, costs), pp = Decide(pf, sx, d240, c5090, costs);
-            Settings bm = b, bh = b; bm.fgQuality = 1; bh.fgQuality = 2;
-            const Plan cm = Decide(bm, sx, d240, c5090, costs), ch = Decide(bh, sx, d240, c5090, costs);
-            const bool high = ch.k >= 2 && ch.vsrLevel == 4 && 2 * ch.k >= cm.k;   // rule A compares both next to level 4
-            printf("  presets %.3f fps at 240 Hz: visuals x%d q%d L%d | balanced x%d q%d L%d | performance x%d q%d L%d\n", fps, pv.k, pv.vfgQuality, pv.vsrLevel, pb.k, pb.vfgQuality, pb.vsrLevel, pp.k, pp.vfgQuality, pp.vsrLevel);
-            CHECK(pv.k >= 2 && pv.vfgQuality == 2 && pv.vsrLevel >= 1 && (fps > 50 || pv.vsrLevel == 4) && pb.vsrLevel == 4 && pb.k >= 2 && pp.k >= pb.k && pp.k >= pv.k
-                  && (high ? (pb.vfgQuality == 2 && pb.k == ch.k) : (pb.vfgQuality == 1 && pb.k == cm.k)),
-                  "presets at %.2f fps: visuals VFG High, balanced rule A, performance most frames", fps);
+            const Plan pv = Decide(v, sx, d240, c5090, costs), pp = Decide(pf, sx, d240, c5090, costs);
+            printf("  presets %.3f fps at 240 Hz: visuals x%d q%d L%d | smoothness x%d q%d L%d\n", fps, pv.k, pv.vfgQuality, pv.vsrLevel, pp.k, pp.vfgQuality, pp.vsrLevel);
+            CHECK(pv.k >= 2 && pv.vfgQuality == 2 && pv.vsrLevel >= 1 && (fps > 50 || pv.vsrLevel == 4) && pp.k >= pv.k,
+                  "presets at %.2f fps: visuals VFG High, smoothness most frames", fps);
         }
-        {   // no plan's predicted time exceeds its budget: 24/30/60p, every preset, 240 Hz fixed and VRR (mirrors auto_test)
+        {   // no plan's predicted time exceeds its budget: 24/30/60p, both presets, 240 Hz fixed and VRR (mirrors auto_test)
             int over = 0;
-            for (const bool vrr : { false, true }) for (const double fps : { 24000.0 / 1001, 30000.0 / 1001, 60000.0 / 1001 }) for (const int pre : { 0, 1, 2 }) {
-                Display dv = d240; dv.vrr = vrr; Settings sp = b; sp.preset = pre; Source sx = src; sx.fps = fps;
+            for (const bool vrr : { false, true }) for (const double fps : { 24000.0 / 1001, 30000.0 / 1001, 60000.0 / 1001 }) for (const int pre : { 0, 2 }) {
+                Display dv = d240; dv.vrr = vrr; Settings sp = v; sp.preset = pre; Source sx = src; sx.fps = fps;
                 const Plan a = Decide(sp, sx, dv, c5090, costs);
                 if (a.predictedMs > a.budgetMs) { ++over; printf("  over budget: preset %d %.3f fps vrr %d: x%d q%d L%d %.2f/%.2f ms\n", pre, fps, vrr, a.k, a.vfgQuality, a.vsrLevel, a.predictedMs, a.budgetMs); }
             }
-            CHECK(over == 0, "no plan's predicted time exceeds its budget (24/30/60p, three presets, 240 Hz fixed and VRR): %d over", over);
+            CHECK(over == 0, "no plan's predicted time exceeds its budget (24/30/60p, both presets, 240 Hz fixed and VRR): %d over", over);
         }
         {   // Prefer visuals on a weak card, as properties over card factors 1.0..4.0, each against plans with the VSR level
             // and VFG quality pinned (the user, 2026-12-02: "Fall back to Medium", "Yes, step down", "Yes, allow Low"): (a) some
@@ -255,10 +251,18 @@ static void TestAuto()
             printf("  weak card scan 1.0..4.0: %d VFG High, %d VFG Medium, %d VFG Low, %d no frame generation; %d over budget\n", nA, nB, nC, nD, nOver);
             CHECK(bad == 0 && nC > 0 && nOver == 0, "weak card scan: visuals VFG High, else Medium, else Low 2x at the highest level, else no frame generation; within budget (%d wrong)", bad);
         }
-        Settings pr = LoadSettings([](const char* n) { return std::string(std::string(n) == "AutoPreset" ? "Visuals" : ""); });
+        // the setting and the option: default Prefer visuals; balanced (the former third preset) reads as visuals;
+        // smoothness, performance and preferperformance (its old name) as smoothness; unknown words keep the setting
+        auto load = [](const char* w) { return LoadSettings([w](const char* n) { return std::string(std::string(n) == "AutoPreset" ? w : ""); }).preset; };
         Settings dflt = LoadSettings([](const char*) { return std::string(); });
-        ApplyArg(dflt, "auto_preset", "performance");
-        CHECK(pr.preset == 0 && Settings{}.preset == 1 && dflt.preset == 2, "AutoPreset setting and the auto_preset option");
+        Settings a1 = dflt, a2 = dflt, a3 = dflt, a4 = dflt;
+        ApplyArg(a1, "auto_preset", "performance"); ApplyArg(a2, "auto_preset", "smoothness");
+        a3.preset = 2; ApplyArg(a3, "auto_preset", "balanced"); a4.preset = 2; ApplyArg(a4, "auto_preset", "nonsense");
+        printf("  preset parse: Visuals %d Balanced %d Smoothness %d Performance %d PreferPerformance %d empty %d | option performance %d smoothness %d balanced %d nonsense %d\n",
+               load("Visuals"), load("Balanced"), load("Smoothness"), load("Performance"), load("PreferPerformance"), dflt.preset, a1.preset, a2.preset, a3.preset, a4.preset);
+        CHECK(Settings{}.preset == 0 && dflt.preset == 0 && load("Visuals") == 0 && load("Balanced") == 0 && load("Smoothness") == 2 && load("Performance") == 2 &&
+              load("PreferPerformance") == 2 && a1.preset == 2 && a2.preset == 2 && a3.preset == 0 && a4.preset == 2,
+              "AutoPreset setting and the auto_preset option: default visuals, balanced = visuals, performance = smoothness");
     }
     Source hb = src; hb.bpp = 0.5;
     p = Decide(s, hb, d, c5090, costs);

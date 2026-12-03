@@ -145,7 +145,8 @@ struct Caps {
 };
 struct Settings {
     bool enable = true;
-    int preset = 1;         // Auto preset (PushMpcSettings.h AutoPreset): 0 Prefer visuals, 1 Balanced, 2 Prefer performance
+    int preset = 0;         // Auto preset (PushMpcSettings.h AutoPreset): 0 Prefer visuals (the default), 2 Prefer smoothness (1, the
+                            // former Balanced, is not used: the parsers read it as 0)
     int smoother = 0;       // 0 Auto, 1 off, 2..16 (VFG; the optical-flow tier stops at 8)
     int sharper = 0;        // 0 Auto, 1..4 fixed VSR level, -1 off
     int fgQuality = -1;     // -1 Auto, 0 Low, 1 Medium, 2 High
@@ -209,8 +210,10 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
     const double showPer = (d.fullscreen ? 0.0 : c.compose4k) + (src.hdr && !d.hdr ? c.rendererTm4k : 0.0);
     auto over = [&](int m) { return (c.overheadPerOutput4k + showPer) * pixOut * c.card * m; };
     int level = wantVsr ? (s.sharper >= 1 ? s.sharper : 1) : 0;
-    // the Auto preset (Windows rules): Prefer visuals and Balanced plan RTX VSR level 4 before frame generation
-    const bool vsrFirst = wantVsr && s.sharper == 0 && s.preset != 2;
+    // the Auto preset (Windows rules): Prefer visuals plans RTX VSR level 4 before frame generation; Prefer smoothness (2)
+    // the multiplier first. Any other value is Prefer visuals
+    const bool visuals = s.preset != 2;
+    const bool vsrFirst = wantVsr && s.sharper == 0 && visuals;
     if (vsrFirst) level = 4;
     // --- frame generation
     const double refresh = d.refreshHz > 1 ? d.refreshHz : fps * 2;   // unknown display: aim at x2
@@ -249,23 +252,19 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
         };
         const bool autoQ = s.fgQuality < 0 && !useNvof;
         auto plan = [&]() {
-            if (autoQ && s.preset == 0) { q = 2; k = pick(2, stop); return; }   // Prefer visuals: VFG at High only
+            if (autoQ && visuals) { q = 2; k = pick(2, stop); return; }   // Prefer visuals: VFG at High only
             q = s.fgQuality >= 0 ? s.fgQuality : 1;
             k = pick(q, stop);
-            if (autoQ && s.preset == 1 && k >= 2) {   // Balanced (rule A): High where it keeps at least half the multiplier
-                std::string s2; const int kh = pick(2, s2);
-                if (kh >= 2 && 2 * kh >= k) { k = kh; q = 2; stop = s2; }
-            }
-            if (autoQ && s.preset == 2 && k >= 2) {   // Prefer performance: Low where it reaches a higher multiplier
+            if (autoQ && !visuals && k >= 2) {   // Prefer smoothness: Low where it reaches a higher multiplier
                 std::string s2; const int kl = pick(0, s2);
                 if (kl > k) { k = kl; q = 0; stop = s2; }
             }
             if (k < 2 && autoQ) { std::string s2; const int k2 = pick(0, s2); if (k2 >= 2) { k = k2; q = 0; stop = s2; } }
         };
         plan();
-        // RTX VSR comes down from level 4 only where frame generation would not reach 2x (Balanced), or VFG High would
-        // not (Prefer visuals: it goes for VFG at High). Where no level lets VFG High reach 2x (a weak card), Prefer
-        // visuals takes VFG Medium the same way from level 4 down, else VFG Low the same way, each at the full multiplier
+        // RTX VSR comes down from level 4 only where frame generation would not reach 2x (Prefer visuals with a fixed FG
+        // quality), or VFG High would not (Prefer visuals: it goes for VFG at High). Where no level lets VFG High reach 2x
+        // (a weak card), Prefer visuals takes VFG Medium the same way from level 4 down, else VFG Low the same way, each at the full multiplier
         // it reaches at its level (the user, 2026-12-02: "Yes, step down", "Yes, allow Low"; "dropping VFG's quality level
         // hurts more than the upscaler's quality level"). Where nothing reaches 2x, no frame generation (VSR's level below)
         if (vsrFirst && k < 2) {
@@ -273,7 +272,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
             while (level > 1 && k < 2) { --level; plan(); }
             if (k < 2) {
                 level = 4; k = k4; q = q4; stop = stop4;
-                if (autoQ && s.preset == 0) {
+                if (autoQ && visuals) {
                     std::string s2; int kv = 1, qv = 1;
                     for (int qq = 1; qq >= 0 && kv < 2; --qq) { qv = qq; for (int l = 4; l >= 1 && kv < 2; --l) { level = l; kv = pick(qq, s2); } }
                     if (kv >= 2) {
@@ -291,7 +290,7 @@ inline Plan Decide(const Settings& s, const Source& src, const Display& d, const
         }
     }
     r.k = k; r.vfgQuality = q;
-    // no frame generation next to VSR's top level (Prefer visuals, Balanced): VSR takes the highest level whose plan fits
+    // no frame generation next to VSR's top level (Prefer visuals): VSR takes the highest level whose plan fits
     // the budget (the fill below raises it from level 1); level 4 alone may not fit on a weak card
     if (vsrFirst && k < 2) level = 1;
     // --- the rest of the budget to VSR quality (frame generation is never lowered for it)

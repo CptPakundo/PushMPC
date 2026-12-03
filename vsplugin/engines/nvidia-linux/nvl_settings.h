@@ -16,6 +16,14 @@ inline int ParseFgMethod(const std::string& v)
     const std::string s = LowerAscii(TrimAscii(v));
     return s == "vfg" ? 0 : (s == "nvof" || s == "opticalflow" || s == "optical-flow") ? 1 : -1;
 }
+// AutoPreset / auto_preset (lower case): visuals / prefervisuals / balanced (the former third preset) -> 0 Prefer visuals;
+// smoothness / prefersmoothness / performance / preferperformance (the old name) -> 2 Prefer smoothness; anything else -> def
+inline int ParsePreset(const std::string& pr, int def)
+{
+    if (pr == "visuals" || pr == "prefervisuals" || pr == "balanced") return 0;
+    if (pr == "smoothness" || pr == "prefersmoothness" || pr == "performance" || pr == "preferperformance") return 2;
+    return def;
+}
 // "Auto" / "Off" / "N" (lo..hi) -> 0 Auto, -1 off, N
 inline int ParseLevel(const std::string& v, int lo, int hi, int def)
 {
@@ -36,7 +44,7 @@ template <class Get> Settings LoadSettings(Get&& get)
     s.smoother = sm < 0 ? 1 : sm;   // Settings: 0 Auto, 1 off, 2..16
     s.sharper = ParseLevel(get("Sharper"), 1, 4, 0);
     const std::string pr = LowerAscii(TrimAscii(get("AutoPreset")));
-    s.preset = pr == "visuals" || pr == "prefervisuals" ? 0 : pr == "performance" || pr == "preferperformance" ? 2 : 1;
+    s.preset = ParsePreset(pr, 0);
     const std::string q = LowerAscii(TrimAscii(get("FgQuality")));
     s.fgQuality = q == "low" ? 0 : q == "medium" ? 1 : q == "high" ? 2 : -1;
     s.fgMethod = ParseFgMethod(get("FgMethod"));
@@ -60,7 +68,7 @@ inline bool ApplyArg(Settings& s, const std::string& key, const std::string& v)
     if (key == "smoother") { const int sm = ParseLevel(v, 2, 16, s.smoother == 1 ? -1 : s.smoother); s.smoother = sm < 0 ? 1 : sm; return true; }
     if (key == "sharper") { s.sharper = ParseLevel(v, 1, 4, s.sharper); return true; }
     if (key == "fg_method") { s.fgMethod = ParseFgMethod(v); return true; }
-    if (key == "auto_preset") { const std::string pr = LowerAscii(v); if (pr == "visuals") s.preset = 0; else if (pr == "balanced") s.preset = 1; else if (pr == "performance") s.preset = 2; return true; }
+    if (key == "auto_preset") { s.preset = ParsePreset(LowerAscii(TrimAscii(v)), s.preset); return true; }
     if (key == "fg_quality") { const std::string q = LowerAscii(v); s.fgQuality = q == "low" ? 0 : q == "medium" ? 1 : q == "high" ? 2 : -1; return true; }
     if (key == "sdr_to_hdr") { const std::string h = LowerAscii(v); s.sdrToHdr = h == "on" || h == "1" ? 1 : h == "off" || h == "0" ? -1 : 0; return true; }
     if (key == "vsr_style") { const std::string st = LowerAscii(v); s.vsrStyle = st == "standard" ? 0 : st == "highbitrate" ? 1 : st == "streaming" ? 2 : -1; return true; }

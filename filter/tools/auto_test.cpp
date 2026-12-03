@@ -33,10 +33,10 @@ static Gpu Family(uint32_t f, const wchar_t* name)
     for (auto& r : g.reason) r = L"not on this GPU";
     return g;
 }
-// the checks written for the multiplier-first ladder (Auto before the presets) run it as Prefer performance
-static Settings Ladder() { Settings s; s.preset = AutoPreset::Performance; return s; }
+// the checks written for the multiplier-first ladder (Auto before the presets) run it as Prefer smoothness
+static Settings Ladder() { Settings s; s.preset = AutoPreset::Smoothness; return s; }
 // the budget-edge checks (cadence, spare, route cost) at the quality they were written for: Medium, so that Prefer
-// performance's Low for a higher multiplier does not step around the edge they test
+// smoothness's Low for a higher multiplier does not step around the edge they test
 static Settings LadderMed() { Settings s = Ladder(); s.fgQuality = FgQuality::Medium; return s; }
 static uint32_t CoreFgFor(FgMethod m) { return uint32_t(int(m) - 1); }   // the filter's / vsplugin's mapping onto PUSHCORE_FG_*
 int main()
@@ -399,7 +399,7 @@ int main()
             check(c15.multiplier == 16, L"VFG16: a 15 fps source on 240 Hz: 16x (240 fps)", c15.smootherNote + L" | " + c15.stoppedAt);
             const Choice c480 = Decide(Ladder(), clipA, w480, {}, {});
             check(c480.multiplier >= 10 && c480.multiplier <= 16 && c480.predictedMs <= c480.budgetMs, L"VFG16: 480 Hz: above 8x within the GPU budget", c480.smootherNote + L" | " + c480.stoppedAt);
-            Settings f16; f16.preset = AutoPreset::Performance; f16.smoother = 16; Settings f12; f12.preset = AutoPreset::Performance; f12.smoother = 12;
+            Settings f16; f16.preset = AutoPreset::Smoothness; f16.smoother = 16; Settings f12; f12.preset = AutoPreset::Smoothness; f12.smoother = 12;
             check(Decide(f16, clipA, w240, {}, {}).multiplier == 16, L"VFG16: Smoother 16x is honoured with VFG");
             Settings pf16 = f16; pf16.fgMethod = FgMethod::PushFlow;
             check(Decide(pf16, clipA, w240, {}, {}).multiplier == 16, L"PushFlow16: Smoother 16x with PushFlow is honoured (flow once above 4x)");
@@ -440,13 +440,13 @@ int main()
             const Choice a = Decide(LadderMed(), dd, w240, {}, {});
             check(a.coreToneMap && a.multiplier == 10 && a.predictedMs <= a.budgetMs, L"HDR on an SDR desktop, windowed 240 Hz: PushMPC tone-maps, 10x fits",
                   std::format(L"{}x core {} {:.1f}/{:.1f} | {}", a.multiplier, int(a.coreToneMap), a.predictedMs, a.budgetMs, a.toneMapNote));
-            Settings player; player.preset = AutoPreset::Performance; player.fgQuality = FgQuality::Medium; player.hdrToSdr = HdrToSdr::Player;
+            Settings player; player.preset = AutoPreset::Smoothness; player.fgQuality = FgQuality::Medium; player.hdrToSdr = HdrToSdr::Player;
             const Choice b = Decide(player, dd, w240, {}, {}), bf = Decide(player, dd, vrr240, {}, {});
             check(!b.coreToneMap && b.multiplier == 5 && bf.multiplier == 10, L"HDR to SDR by the renderer: windowed 240 Hz 5x (10x would not fit), fullscreen VRR 10x",
                   std::format(L"{}x / {}x | {}", b.multiplier, bf.multiplier, b.stoppedAt));
             const Choice h = Decide(LadderMed(), dd, hdrOn, {}, {});
             check(!h.coreToneMap && h.toneMapNote.find(L"Windows HDR is on") != std::wstring::npos, L"Windows HDR on: no tone map (HDR10 to the renderer)", h.toneMapNote);
-            Settings forced; forced.preset = AutoPreset::Performance; forced.fgQuality = FgQuality::Medium; forced.hdrToSdr = HdrToSdr::PushMpc; forced.smoother = kOff;
+            Settings forced; forced.preset = AutoPreset::Smoothness; forced.fgQuality = FgQuality::Medium; forced.hdrToSdr = HdrToSdr::PushMpc; forced.smoother = kOff;
             check(Decide(forced, dd, w240, {}, {}).coreToneMap && !Decide(LadderMed(), { 1920, 1080, 23.976, false, 0.5 }, w240, {}, {}).coreToneMap,
                   L"HdrToSdr PushMPC is honoured (Smoother off too); an SDR source never tone-maps");
             // the fixed-refresh spare: a GPU 10 % slower than the 5090 tables
@@ -540,7 +540,7 @@ int main()
               L"no-output guard: source frames shown after 1.5 s and 24 frames in, nothing out (playing)");
         {   // the delivery check: late frames at 10x cap Auto one step lower; at 240 Hz fixed that is 5x (the even cadence), VRR 9x
             check(!DeliveryOverloaded(9, 100) && !DeliveryOverloaded(20, 4000) && DeliveryOverloaded(30, 2400), L"delivery check: 1 % late (and at least 10 frames) in 10 s");
-            Settings capped; capped.preset = AutoPreset::Performance; capped.autoCap = 9;
+            Settings capped; capped.preset = AutoPreset::Smoothness; capped.autoCap = 9;
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 };
             const Choice w = Decide(capped, clipA, d4k, {}, {}), v = Decide(capped, clipA, d4kVrr, {}, {});
             check(w.multiplier == 5 && v.multiplier == 9 && v.stoppedAt.find(L"delivery measured") != std::wstring::npos,
@@ -571,65 +571,52 @@ int main()
                       L"RTX VSR Auto: on at 2x, high bitrate style at 0.10 and 0.5 bits per pixel, standard without the VFX files, never streaming; no artifact reduction at 4K",
                       std::format(L"sr {}{}{}{} style {} {} {} ar {}", a.sr, b.sr, n.sr, o.sr, a.srFamily, b.srFamily, n.srFamily, o.artifactReduction));
             }
-            {   // the Auto presets (the user's three, 2026-12-02): what Auto spends the GPU on first
-                check(Settings{}.preset == AutoPreset::Balanced && ParseAutoPreset(L"visuals", AutoPreset::Balanced) == AutoPreset::Visuals &&
-                      ParseAutoPreset(L"Performance", AutoPreset::Balanced) == AutoPreset::Performance && ParseAutoPreset(L"", AutoPreset::Balanced) == AutoPreset::Balanced &&
-                      ParseAutoPreset(L"nonsense", AutoPreset::Visuals) == AutoPreset::Visuals,
-                      L"Auto preset setting: default Balanced; Visuals / Performance / Balanced read in any case; unknown words keep the default");
-                Settings vis, bal, perf; vis.preset = AutoPreset::Visuals; perf.preset = AutoPreset::Performance;
+            {   // the Auto presets (the user's two, 2026-12-03: "Yes, two presets"): what Auto spends the GPU on first. Default
+                // Prefer visuals; the former Balanced reads as Visuals, Performance (the old name of Smoothness) as Smoothness
+                check(Settings{}.preset == AutoPreset::Visuals && ParseAutoPreset(L"visuals", AutoPreset::Smoothness) == AutoPreset::Visuals &&
+                      ParseAutoPreset(L"Balanced", AutoPreset::Smoothness) == AutoPreset::Visuals && ParseAutoPreset(L"balanced", AutoPreset::Smoothness) == AutoPreset::Visuals &&
+                      ParseAutoPreset(L"Smoothness", AutoPreset::Visuals) == AutoPreset::Smoothness && ParseAutoPreset(L"Performance", AutoPreset::Visuals) == AutoPreset::Smoothness &&
+                      ParseAutoPreset(L"PreferPerformance", AutoPreset::Visuals) == AutoPreset::Smoothness && ParseAutoPreset(L"", AutoPreset::Visuals) == AutoPreset::Visuals &&
+                      ParseAutoPreset(L"nonsense", AutoPreset::Smoothness) == AutoPreset::Smoothness &&
+                      std::wstring(AutoPresetStr(AutoPreset::Visuals)) == L"Visuals" && std::wstring(AutoPresetStr(AutoPreset::Smoothness)) == L"Smoothness" &&
+                      std::wstring(AutoPresetLabel(AutoPreset::Smoothness)) == L"Prefer smoothness",
+                      L"Auto preset setting: default Visuals; Balanced reads as Visuals, Smoothness / Performance / PreferPerformance as Smoothness; unknown words keep the setting");
+                Settings vis, perf; vis.preset = AutoPreset::Visuals; perf.preset = AutoPreset::Smoothness;
                 const Display dV = d4kVrr;
                 bool ok = true; std::wstring got;
                 for (const double fps : { 23.976, 29.97, 59.94 }) {
                     const Source s1080{ 1920, 1080, fps, false, 0.5, false };
                     for (const Display& dd : { d4k, dV }) {
-                        const Choice v = Decide(vis, s1080, dd, {}, {}), b = Decide(bal, s1080, dd, {}, {}), p = Decide(perf, s1080, dd, {}, {});
-                        wprintf(L"  preset picks 1080p%.3f -> %ls: visuals %ls q%d %dx VSR L%d | balanced %ls q%d %dx VSR L%d | performance %ls q%d %dx VSR L%d\n", fps, dd.name.c_str(),
-                                FgMethodLabel(v.fgMethod), v.fgQuality, v.multiplier, v.srLevel, FgMethodLabel(b.fgMethod), b.fgQuality, b.multiplier, b.srLevel,
-                                FgMethodLabel(p.fgMethod), p.fgQuality, p.multiplier, p.srLevel);
+                        const Choice v = Decide(vis, s1080, dd, {}, {}), p = Decide(perf, s1080, dd, {}, {});
+                        wprintf(L"  preset picks 1080p%.3f -> %ls: visuals %ls q%d %dx VSR L%d | smoothness %ls q%d %dx VSR L%d\n", fps, dd.name.c_str(),
+                                FgMethodLabel(v.fgMethod), v.fgQuality, v.multiplier, v.srLevel, FgMethodLabel(p.fgMethod), p.fgQuality, p.multiplier, p.srLevel);
                         // Visuals: VFG at High (the user: "Prefer Visuals goes for VFG at high"), RTX VSR level 4 where VFG High
-                        // reaches 2x next to it (24p / 30p), lower only as far as VFG High 2x needs (60p); Balanced: VSR level 4
-                        // first; Performance never fewer frames
+                        // reaches 2x next to it (24p / 30p), lower only as far as VFG High 2x needs (60p); Smoothness never
+                        // fewer frames
                         const bool vOk = v.sr && v.fgMethod == FgMethod::Vfg && v.fgQuality == 2 && v.multiplier >= 2 && (fps > 50 || v.srLevel == 4) && v.srLevel >= 1 && v.multiplier <= p.multiplier;
                         Settings v1 = vis; v1.sharper = v.srLevel + 1;   // one VSR level more would not leave VFG High 2x
                         const bool vMin = v.srLevel == 4 || Decide(v1, s1080, dd, {}, {}).multiplier < 2 || Decide(v1, s1080, dd, {}, {}).fgQuality != 2;
-                        const bool bOk = b.sr && b.srLevel == 4 && b.multiplier >= 2 && b.multiplier <= p.multiplier && vMin;
-                        if (!(vOk && bOk)) {
-                            ok = false; got += std::format(L"[{:.2f} {}: v L{} q{} {}x b {}x p {}x] ", fps, dd.name, v.srLevel, v.fgQuality, v.multiplier, b.multiplier, p.multiplier);
+                        if (!(vOk && vMin)) {
+                            ok = false; got += std::format(L"[{:.2f} {}: v L{} q{} {}x p {}x] ", fps, dd.name, v.srLevel, v.fgQuality, v.multiplier, p.multiplier);
                         }
                     }
                 }
-                check(ok, L"Auto presets: visuals = VSR level 4, VFG only at High; balanced = VSR level 4 first; performance never fewer frames", got);
+                check(ok, L"Auto presets: visuals = VSR level 4, VFG only at High (VSR lower only as far as VFG High 2x needs); smoothness never fewer frames", got);
                 {   // P15: the VSR fill counts the cut guard's cost in every preset, so no plan overruns its budget
                     bool fitOk = true; std::wstring fitGot;
                     for (const double fps : { 23.976, 29.97, 59.94 }) for (const Display& dd : { d4k, dV }) {
                         const Source s1080{ 1920, 1080, fps, false, 0.5, false };
-                        for (const Settings* st : { &vis, &bal, &perf }) {
+                        for (const Settings* st : { &vis, &perf }) {
                             const Choice c = Decide(*st, s1080, dd, {}, {});
                             if (c.predictedMs > c.budgetMs) { fitOk = false; fitGot += std::format(L"[{:.2f} {} preset {}: {:.2f} of {:.2f} ms] ", fps, dd.name, (int)st->preset, c.predictedMs, c.budgetMs); }
                         }
                     }
-                    check(fitOk, L"Auto presets: no plan's predicted time exceeds its budget (24/30/60p, all presets, 240 Hz fixed and VRR)", fitGot);
+                    check(fitOk, L"Auto presets: no plan's predicted time exceeds its budget (24/30/60p, both presets, 240 Hz fixed and VRR)", fitGot);
                 }
-                // Balanced rule A: High where it keeps at least half the multiplier Medium reaches (both next to RTX VSR
-                // level 4), else Medium at its full multiplier; checked against the same plan with the quality pinned
-                bool aOk = true; std::wstring aGot;
-                for (const double fps : { 23.976, 29.97, 59.94 }) for (const Display& dd : { d4k, dV }) {
-                    const Source s1080{ 1920, 1080, fps, false, 0.5, false };
-                    Settings bm = bal, bh = bal; bm.fgQuality = FgQuality::Medium; bh.fgQuality = FgQuality::High;
-                    const Choice b = Decide(bal, s1080, dd, {}, {}), cm = Decide(bm, s1080, dd, {}, {}), ch = Decide(bh, s1080, dd, {}, {});
-                    // (pinned High that VFG cannot reach goes to the next method: that is no VFG High)
-                    const bool high = ch.fgMethod == FgMethod::Vfg && ch.fgQuality == 2 && ch.multiplier >= 2 && 2 * ch.multiplier >= cm.multiplier;
-                    const bool ok1 = high ? (b.fgQuality == 2 && b.multiplier == ch.multiplier) : (b.fgQuality == 1 && b.multiplier == cm.multiplier);
-                    wprintf(L"  balanced rule A %.3f %ls: Medium %dx, High %dx -> %ls %dx\n", fps, dd.name.c_str(), cm.multiplier, ch.multiplier, b.fgQuality == 2 ? L"High" : L"Medium", b.multiplier);
-                    if (!ok1) { aOk = false; aGot += std::format(L"[{:.2f} {}: M {}x H {}x got q{} {}x] ", fps, dd.name, cm.multiplier, ch.multiplier, b.fgQuality, b.multiplier); }
-                }
-                check(aOk, L"Balanced rule A: High where it keeps at least half Medium's multiplier, else Medium at its full multiplier", aGot);
-                // Balanced keeps frame generation on a weak card: RTX VSR comes down from level 4 rather than leave 1x
                 const Gpu g3060 = Family(kRtx30, L"RTX 3060");
                 Costs slow; slow.card = 3.0;
-                const Choice bw = Decide(bal, Source{ 1920, 1080, 59.94, false, 0.5, false }, d4k, slow, g3060), vw = Decide(vis, Source{ 1920, 1080, 59.94, false, 0.5, false }, d4k, slow, g3060);
-                wprintf(L"  weak card 60p: balanced %ls q%d %dx VSR L%d | visuals %ls q%d %dx VSR L%d, predicted %.2f of %.2f ms\n", FgMethodLabel(bw.fgMethod), bw.fgQuality, bw.multiplier, bw.srLevel,
-                        FgMethodLabel(vw.fgMethod), vw.fgQuality, vw.multiplier, vw.srLevel, vw.predictedMs, vw.budgetMs);
+                const Choice vw = Decide(vis, Source{ 1920, 1080, 59.94, false, 0.5, false }, d4k, slow, g3060);
+                wprintf(L"  weak card 60p: visuals %ls q%d %dx VSR L%d, predicted %.2f of %.2f ms\n", FgMethodLabel(vw.fgMethod), vw.fgQuality, vw.multiplier, vw.srLevel, vw.predictedMs, vw.budgetMs);
                 // Prefer visuals on this weak card, as properties over card factors 1.0..4.0, each against plans with RTX VSR's
                 // level, VFG and its quality pinned (the user, 2026-12-02: "Fall back to Medium", "Yes, step down", "Yes,
                 // allow Low"): (a) some level lets VFG High reach 2x: High 2x at the highest such level; (b) else some level
@@ -667,9 +654,9 @@ int main()
                 }
                 wprintf(L"  weak card scan 1.0..4.0: %d VFG High, %d VFG Medium, %d VFG Low, %d no VFG 2x (%d of them over budget at level 4 alone, the plan before P13); %d over budget\n", nA, nB, nC, nD, nOldOver, nOver);
                 wprintf(L"  weak card 60p visuals stopped at: %ls\n", vw.stoppedAt.c_str());
-                check((bw.multiplier >= 2 || bw.srLevel == 1) && scanOk && nC > 0 && nOver == 0,
-                      L"weak card: balanced lowers VSR before losing frame generation; visuals: VFG High, else Medium, else Low 2x at the highest level, else no VFG; within budget",
-                      std::format(L"weak b {}x L{} | v {} q{} {}x L{} {} | scan: {} High {} Medium {} Low {} none {} over {}", bw.multiplier, bw.srLevel, FgMethodLabel(vw.fgMethod), vw.fgQuality,
+                check(scanOk && nC > 0 && nOver == 0,
+                      L"weak card: visuals: VFG High, else Medium, else Low 2x at the highest level, else no VFG; within budget",
+                      std::format(L"weak v {} q{} {}x L{} {} | scan: {} High {} Medium {} Low {} none {} over {}", FgMethodLabel(vw.fgMethod), vw.fgQuality,
                                   vw.multiplier, vw.srLevel, vw.stoppedAt, nA, nB, nC, nD, nOver, scanGot));
                 // what gives way when the plan does not hold, per preset. (1) frames late although the GPU timings fit (the
                 // delivery check's cap): the multiplier comes down in every preset, Prefer visuals keeps VFG High under it.
@@ -679,11 +666,11 @@ int main()
                 const Choice vcap = Decide(vc, s24, dV, {}, {}), pcap = Decide(pc, s24, dV, {}, {});
                 Costs slow40; slow40.fgScale[kKeyVfgLow] = slow40.fgScale[kKeyVfgMed] = slow40.fgScale[kKeyVfgHigh] = 1.4;
                 const Choice v0 = Decide(vis, s24, dV, {}, {}), vs = Decide(vis, s24, dV, slow40, {}), p0 = Decide(perf, s24, dV, {}, {}), ps = Decide(perf, s24, dV, slow40, {});
-                wprintf(L"  step-down 24p VRR: cap 3x: visuals q%d %dx, performance q%d %dx | GPU 40%% slower: visuals q%d %dx -> q%d %dx L%d, performance q%d %dx -> q%d %dx L%d\n",
+                wprintf(L"  step-down 24p VRR: cap 3x: visuals q%d %dx, smoothness q%d %dx | GPU 40%% slower: visuals q%d %dx -> q%d %dx L%d, smoothness q%d %dx -> q%d %dx L%d\n",
                         vcap.fgQuality, vcap.multiplier, pcap.fgQuality, pcap.multiplier, v0.fgQuality, v0.multiplier, vs.fgQuality, vs.multiplier, vs.srLevel, p0.fgQuality, p0.multiplier, ps.fgQuality, ps.multiplier, ps.srLevel);
                 check(vcap.multiplier <= 3 && vcap.fgQuality == 2 && pcap.multiplier <= 3 && vs.fgQuality == 2 && vs.fgMethod == FgMethod::Vfg && vs.multiplier <= v0.multiplier && vs.srLevel == 4
                       && ps.multiplier >= vs.multiplier && (ps.multiplier == p0.multiplier || ps.fgQuality == 0),
-                      L"step-down per preset: late delivery caps the multiplier (visuals keeps High); a slower GPU: visuals keeps VSR 4 + High, performance gives quality before the multiplier",
+                      L"step-down per preset: late delivery caps the multiplier (visuals keeps High); a slower GPU: visuals keeps VSR 4 + High, smoothness gives quality before the multiplier",
                       std::format(L"cap v q{} {}x p {}x | slow v q{} {}x L{} p q{} {}x", vcap.fgQuality, vcap.multiplier, pcap.multiplier, vs.fgQuality, vs.multiplier, vs.srLevel, ps.fgQuality, ps.multiplier));
             }
             // the setting: Off by default; a legacy Auto (registry CleanUp, cleanup=auto) reads as Off; On / Off as before
@@ -1017,7 +1004,7 @@ int main()
             // a route that leaves 10x no room even at the lowest VSR level: the largest multiplier that fits with it
             Source armed2 = anime; armed2.route = f2w3; armed2.route.repairMs = 8.0;
             const Choice w2 = Decide(LadderMed(), armed2, disp, base, {});
-            Settings fixedUp; fixedUp.preset = AutoPreset::Performance; fixedUp.fgQuality = FgQuality::Medium; fixedUp.smoother = w2.multiplier + 1;
+            Settings fixedUp; fixedUp.preset = AutoPreset::Smoothness; fixedUp.fgQuality = FgQuality::Medium; fixedUp.smoother = w2.multiplier + 1;
             const Choice up1 = Decide(fixedUp, armed2, disp, base, {});
             check(w2.multiplier >= 2 && (disp.vrr ? w2.multiplier < without.multiplier : w2.multiplier <= without.multiplier) && w2.predictedMs <= w2.budgetMs && (!disp.vrr || up1.predictedMs > up1.budgetMs),
                   L"Decide F2 " + dn + L": a route over 10x's room at any VSR level: the highest multiplier that fits with it",
@@ -1031,7 +1018,7 @@ int main()
             check(f.multiplier == 10 && f.routeMs > 0, L"Decide F2 " + dn + L": a faster GPU keeps 10x with the route counted",
                   std::format(L"{}x {:.1f} of {:.1f} ms", f.multiplier, f.predictedMs, f.budgetMs));
             // a fixed Smoother stays the user's: the route term never moves it
-            Settings five; five.preset = AutoPreset::Performance; five.smoother = 5;
+            Settings five; five.preset = AutoPreset::Smoothness; five.smoother = 5;
             check(Decide(five, armed, disp, base, {}).multiplier == 5 && Decide(five, anime, disp, base, {}).multiplier == 5, L"Decide F2 " + dn + L": a fixed Smoother stays as set with the route counted");
         }
         const Source anime1080{ 1920, 1080, 23.976, false, 0.5 };

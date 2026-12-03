@@ -6,7 +6,7 @@
 //   core.pushmpc.Enhance(clip clip[, data enable, auto_preset, smoother, sharper, cleanup, sdr_to_hdr, deband, fg_quality, fg_method,
 //       vrr, upscaler, target, vsr_style, cleanup_strength, on_battery, chroma, adapter, core_dir, runtime_dir;
 //       neural_rendering / neural_rendering_strength = cleanup / cleanup_strength (Neural Rendering: off | on; a legacy
-//       auto is off);
+//       auto is off); auto_preset: visuals (the default) | smoothness (performance = smoothness, balanced = visuals);
 //       float display_fps; int display_hdr, matrix, transfer, primaries, range, wait_ms])
 //
 // The clip must be YUV 4:2:0 integer, 8 or 9..16 bits (pushmpc.vpy converts anything else). The output is RGB24 / RGB30

@@ -18,9 +18,9 @@
 //   DisplayPeak      Auto | 100..10000 (cd/m2)       default Auto   (the display's peak: Auto = what Windows reports)
 //   Osd              Off | Brief | Always            default Brief  (on-screen status: about 3 s at start and on changes)
 //   OnBattery        Light | Same                    default Light  (on battery: 2x at most, VSR level 2 at most, no Neural Rendering / deband)
-//   AutoPreset       Visuals | Balanced | Performance   default Balanced (what Auto spends the GPU on first: Visuals = RTX VSR level 4,
-//                    then frame generation High, then the multiplier; Balanced = RTX VSR level 4, High where it keeps at least half
-//                    the multiplier; Performance = the multiplier first, then quality, then the upscaler level. A value set by hand wins)
+//   AutoPreset       Visuals | Smoothness            default Visuals (what Auto spends the GPU on first: Visuals = RTX VSR level 4,
+//                    then frame generation High, then the multiplier; Smoothness = the multiplier first, then quality, then the
+//                    upscaler level. Read too: Balanced as Visuals, Performance / PreferPerformance as Smoothness. A value set by hand wins)
 //   FgQuality        Auto | High | Medium | Low      default Auto   (Auto: Medium, High only where it fits at the same multiplier; PushFlow: Low/Medium/High = Fast/Balanced/Quality)
 //   FgMethod         Auto | VFG | DLSSG | PushFlow | FSR | AMDFRC | NVOF | XeFG | VPL   default Auto (frame generation method; Auto by GPU family and budget)
 //   Vrr              Auto | On | Off                 default Auto   (Auto: detected (NVIDIA G-SYNC state); On/Off: assume VRR / fixed refresh)
@@ -57,7 +57,7 @@ inline constexpr int kAuto = -1, kOff = 0;
 inline constexpr int kMaxSmoother = 16;   // the largest fixed Smoother (NVIDIA VFG 16x; other methods stop lower)
 
 enum class FgQuality { Low = 0, Medium = 1, High = 2, Auto = 3 };
-enum class AutoPreset { Visuals = 0, Balanced = 1, Performance = 2 };   // what Auto spends the GPU on first
+enum class AutoPreset { Visuals = 0, Smoothness = 1 };   // what Auto spends the GPU on first (the page's combo order)
 // Frame generation method (pushcore PUSHCORE_FG_* + 1; Auto = by GPU family and budget)
 enum class FgMethod { Auto = 0, Vfg = 1, Dlssg = 2, PushFlow = 3, Fsr = 4, AmdFrc = 5, Nvof = 6, XeFg = 7, Vpl = 8, HelixFg = 9 };   // index - 1 = PUSHCORE_FG_*
 enum class VrrMode { Auto = 0, On = 1, Off = 2 };
@@ -92,7 +92,7 @@ struct Settings {
     int displayPeak = 0;       // cd/m2; 0 = Auto (DXGI MaxLuminance). QD-OLED "True Black 400" modes report the same as
                                // their 1000-nit mode: set 400 there
     FgQuality fgQuality = FgQuality::Auto;
-    AutoPreset preset = AutoPreset::Balanced;
+    AutoPreset preset = AutoPreset::Visuals;
     FgMethod fgMethod = FgMethod::Auto;
     VrrMode vrr = VrrMode::Auto;
     Upscaler upscaler = Upscaler::Auto;
@@ -163,13 +163,14 @@ inline int HudLockValue(const Settings& s, bool supported)
 // ---- string forms (registry and the page)
 inline std::wstring ChoiceStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : std::to_wstring(v); }
 inline std::wstring OnOffStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : L"On"; }
-inline const wchar_t* AutoPresetStr(AutoPreset p) { return p == AutoPreset::Visuals ? L"Visuals" : p == AutoPreset::Performance ? L"Performance" : L"Balanced"; }
-inline const wchar_t* AutoPresetLabel(AutoPreset p) { return p == AutoPreset::Visuals ? L"Prefer visuals" : p == AutoPreset::Performance ? L"Prefer performance" : L"Balanced"; }
+inline const wchar_t* AutoPresetStr(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Smoothness" : L"Visuals"; }
+inline const wchar_t* AutoPresetLabel(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Prefer smoothness" : L"Prefer visuals"; }
+// Balanced (a third preset until 2026-12-03) reads as Visuals; Performance / PreferPerformance (the old name) as Smoothness
 inline AutoPreset ParseAutoPreset(const std::wstring& v, AutoPreset def)
 {
-    if (_wcsicmp(v.c_str(), L"Visuals") == 0 || _wcsicmp(v.c_str(), L"PreferVisuals") == 0) return AutoPreset::Visuals;
-    if (_wcsicmp(v.c_str(), L"Performance") == 0 || _wcsicmp(v.c_str(), L"PreferPerformance") == 0) return AutoPreset::Performance;
-    if (_wcsicmp(v.c_str(), L"Balanced") == 0) return AutoPreset::Balanced;
+    auto is = [&](const wchar_t* w) { return _wcsicmp(v.c_str(), w) == 0; };
+    if (is(L"Visuals") || is(L"PreferVisuals") || is(L"Balanced")) return AutoPreset::Visuals;
+    if (is(L"Smoothness") || is(L"PreferSmoothness") || is(L"Performance") || is(L"PreferPerformance")) return AutoPreset::Smoothness;
     return def;
 }
 inline const wchar_t* FgQualityStr(FgQuality q) { return q == FgQuality::High ? L"High" : q == FgQuality::Low ? L"Low" : q == FgQuality::Medium ? L"Medium" : L"Auto"; }
@@ -238,7 +239,7 @@ inline Settings LoadSettings()
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
     s.cleanUp = ParseNeuralRendering(RegReadStr(k, L"CleanUp"), kOff);
     s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);
-    s.preset = ParseAutoPreset(RegReadStr(k, L"AutoPreset"), AutoPreset::Balanced);
+    s.preset = ParseAutoPreset(RegReadStr(k, L"AutoPreset"), AutoPreset::Visuals);
     const std::wstring q = RegReadStr(k, L"FgQuality");
     s.fgQuality = _wcsicmp(q.c_str(), L"High") == 0 ? FgQuality::High : _wcsicmp(q.c_str(), L"Low") == 0 ? FgQuality::Low
                 : _wcsicmp(q.c_str(), L"Medium") == 0 ? FgQuality::Medium : FgQuality::Auto;

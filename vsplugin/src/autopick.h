@@ -33,7 +33,8 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     if (key == L"cleanup" || key == L"neural_rendering") { s.cleanUp = pm::ParseNeuralRendering(v, s.cleanUp); return true; }
     if (key == L"sdr_to_hdr") { s.sdrToHdr = pm::ParseOnOff(v, s.sdrToHdr); return true; }
     if (key == L"deband") { s.deband = pm::ParseOnOff(v, s.deband); return true; }
-    // what Auto spends the GPU on first: visuals | balanced | performance (unknown words keep the setting)
+    // what Auto spends the GPU on first: visuals | smoothness (performance = smoothness, balanced = visuals; unknown words
+    // keep the setting)
     if (key == L"auto_preset") { s.preset = pm::ParseAutoPreset(v, s.preset); return true; }
     if (key == L"fg_quality") { s.fgQuality = is(L"High") ? pm::FgQuality::High : is(L"Low") ? pm::FgQuality::Low : is(L"Medium") ? pm::FgQuality::Medium : pm::FgQuality::Auto; return true; }
     if (key == L"fg_method") {
