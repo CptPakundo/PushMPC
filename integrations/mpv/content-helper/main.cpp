@@ -113,8 +113,7 @@ int Run(const fs::path& dir, long pid, const std::string& tag)
         {
             std::lock_guard<std::mutex> lk(lm);
             if (!logReady.empty() && info.state == "loading") {
-                const std::string pre = "content: image model ";
-                info.state = "ready"; info.model = logReady.rfind(pre, 0) == 0 ? logReady.substr(pre.size()) : logReady; dirty = true;
+                info.state = "ready"; info.model = ModelLabel(logReady); dirty = true;
             }
             if (model.Failed()) {
                 info.state = "failed"; info.reason = logFail.empty() ? "the image model failed" : logFail;
