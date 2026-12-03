@@ -283,12 +283,11 @@ $RuntimeDirs = $RuntimeDirsByVendor[$GpuVendor]
 # run 45592417559): besides the two FFmpeg files, runtime\amd-nr-rdna3\veyra_amd_nr_worker.exe and its manifest changed.
 # v2.2.3 NVIDIA read from the official package 2026-12-03 (SHA-256 = the release digest): only avutil-61.dll / swscale-10.dll
 # changed (FFmpeg 9.0.2); every other pinned file and every file under the four $RuntimeDirs is byte-identical to 2.2.1.
-# TODO (AMD 2.2.3): the AMD table below still holds the v2.2.1 values. The AMD 2.2.3 package was not read yet (its hashes
-# come from runtime-pins.yml on a runner, which reads the pins of the pushed branch: its first run after a push prints the
-# MISMATCH lines). Expected to change: avutil-61.dll, swscale-10.dll (FFmpeg 9.0.2), runtime\amd-nr-rdna3 (RedDuke 1.4.0).
-# Until then an AMD install from the 2.2.3 package stops at the first changed file. Files reused from an existing PushFPS / Veyra install, and files extracted from a package, must match.
+# v2.2.3 AMD read from the official package 2026-12-03 (684 files): avutil-61.dll / swscale-10.dll and three
+# runtime\amd-nr-rdna3 files (veyra_amd_nr_worker.exe and its two manifests) changed; the other 679 are byte-identical to 2.2.1.
+# Files reused from an existing PushFPS / Veyra install, and files extracted from a package, must match.
 $RuntimeFileHashesAmd = @{
-    'avutil-61.dll' = '4504BCCF90872875B21445D0AC121FF984D65F74CFCDAF61D1E333AABD9D4699 1224192'
+    'avutil-61.dll' = '5D5F254A13A66AC15723740ED2A68F879A103F88B9B18F0C29C95914A1AFCBA2 1224704'
     'msvcp140.dll' = '0F885B509A685D2BBFA652FED26B5FB31D88FBDAB0A978C641D1C7B8AA460AA9 557728'
     'runtime\amd-nr\assets\block0-attention.f32' = '2863026814BAD0F2475F6EC03D35E7F5CD5FF9EA30355F3DAD37145B509E9004 32900'
     'runtime\amd-nr\assets\block0-ffn.f16' = '4A7F02E41DA6AD46DDA1947B2DA7820F0766865D209BA60E013CE799CC8F6CED 17472'
@@ -956,10 +955,10 @@ $RuntimeFileHashesAmd = @{
     'runtime\amd-nr-rdna3\licenses\ZLUDA-LICENSE-MIT' = '6AE314ACF8E015716CDFBED46FDC6DED0A599411B8B98CD61C87F9940F85FFC7 1024'
     'runtime\amd-nr-rdna3\nvngx_dlssnr.dll' = '2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F 266424944'
     'runtime\amd-nr-rdna3\README.md' = '87D14D5313A1F2E99BA4BE0FA505712175CB39E6FF6B6752A1CFBDA48CE215EE 26009'
-    'runtime\amd-nr-rdna3\source-manifest.json' = '10F56A8E622EB3F9DA98114C18F91B4D7E9225002D3D9D4F1FD893943E1DC75C 1541'
+    'runtime\amd-nr-rdna3\source-manifest.json' = 'D351F979A6B5395F8F7633D8122DA12BCE45B4D291257433C77395CF9BF3D09B 1573'
     'runtime\amd-nr-rdna3\THIRD_PARTY.md' = '0E8C0E5E3B3E4FCDE90B7CC5D98DD83C0D914145D9F30612A5164D65F93B4088 1534'
-    'runtime\amd-nr-rdna3\veyra-rdna3-runtime-manifest.json' = '16D62111663BAF4353496D30BF71041942C663210FFC2F4D9885319EB2DFE00F 6781'
-    'runtime\amd-nr-rdna3\veyra_amd_nr_worker.exe' = '976331D7D9898287E75D903558E8CCD50A154314EBF5C504499054FED469B76E 318464'
+    'runtime\amd-nr-rdna3\veyra-rdna3-runtime-manifest.json' = '1C69C3A23186B329C8CCBEA781367370A35053A00B465039DB9F32FE686E1C6E 6776'
+    'runtime\amd-nr-rdna3\veyra_amd_nr_worker.exe' = '74B00E1F6E498D22C23F9B1A6DA4CD2CBED0CCDB6E1DAD2C5BB425DEA168216B 320000'
     'runtime\amd-nr-rdna3\zluda\cubin_fatbin_map.txt' = 'DFC3B6F2C6B4162B1799407A724C54DD22C2E52CCE0A42DEEFDA3D0FC48A8AF1 1514'
     'runtime\amd-nr-rdna3\zluda\nvapi64.dll' = '2678A451024FD42C1E7BF355B0B371A700924F3D52C8E3752B49BDBCE868E8C7 349696'
     'runtime\amd-nr-rdna3\zluda\nvcuda.dll' = 'B5F118A8F08B3789319CC61E151E1C84FF0F85DC2620A09BD51E7D877FC1EBBE 450048'
@@ -969,7 +968,7 @@ $RuntimeFileHashesAmd = @{
     'runtime_local\amd\fidelityfx\amd_fidelityfx_framegeneration_dx12.dll' = '02297BEEDD285E822D3A64F314CF00FAF378DCEC0EDC47FF0C4DD71B3A8C2F18 40085776'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll' = 'E2D85AA05A9BD9ED8B38935FDF5199372CCA6F74C12015143BB6F945EE1608AA 26376'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_upscaler_dx12.dll' = 'D0DCCCC74A43C44BA435B7A369B456E0970D8A4464E4BD683119B374F2C9FB46 28761864'
-    'swscale-10.dll' = '9682D04936DBFBF5BC6DC6DE0076E4006A7C291DB9A160ED5AEA01B66989154B 1603072'
+    'swscale-10.dll' = 'ACD74A4017232A872AB9B5DFB4242DC21FD58AAE6DD0FBBAFE0DF564A645CD96 1603584'
     'vcruntime140.dll' = 'D5E4D9A3E835FA679450145D6A7D94E36573A509317111904D9B3712C30D9066 124544'
     'vcruntime140_1.dll' = '1F2D41C4AA5DB0BC33EBF7B66D72943A817D7CE6CBE880502A9403823633093F 49792'
 }
