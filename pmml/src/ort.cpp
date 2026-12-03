@@ -988,6 +988,101 @@ private:
     int failAfter_ = -1, runs_ = 0;
 };
 
+// --- one in-memory graph with named host tensors of any element type (VFG-EMA's graphs) ------------------------------
+class OrtGraphSession final : public GraphSession {
+public:
+    ~OrtGraphSession() override {
+        if (!ort) return;
+        if (session_) ort->api->ReleaseSession(session_);
+        if (cpu_) ort->api->ReleaseMemoryInfo(cpu_);
+    }
+    bool init(const std::string& runtimeDir, const Backend& b, const std::vector<uint8_t>& model, const std::string& cacheDir, std::string* err) {
+        ort = loadOrt(runtimeDir, b.flavor, err);
+        if (!ort) return false;
+        Options o;
+        o.runtimeDir = runtimeDir;
+        o.backend = b;
+        o.cacheDir = cacheDir;
+        OrtSessionOptions* so = nullptr;
+        PMML_TRY(ort->api->CreateSessionOptions(&so));
+        struct Guard { Ort* o; OrtSessionOptions* s; ~Guard() { o->api->ReleaseSessionOptions(s); } } guard{ort, so};
+        PMML_TRY(ort->api->SetSessionGraphOptimizationLevel(so, ORT_ENABLE_ALL));
+        EpChoice c;
+        if (!appendEp(ort, so, o, &c, err)) return false;
+        describe_ = c.describe;
+        PMML_TRY(ort->api->CreateSessionFromArray(ort->env, model.data(), model.size(), so, &session_));
+        PMML_TRY(ort->api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &cpu_));
+        OrtAllocator* alloc = nullptr;
+        PMML_TRY(ort->api->GetAllocatorWithDefaultOptions(&alloc));
+        size_t n = 0;
+        char* name = nullptr;
+        PMML_TRY(ort->api->SessionGetOutputCount(session_, &n));
+        for (size_t i = 0; i < n; ++i) {
+            PMML_TRY(ort->api->SessionGetOutputName(session_, i, alloc, &name));
+            outputs_.push_back(name);
+            alloc->Free(alloc, name);
+        }
+        return true;
+    }
+    std::vector<std::string> outputNames() const override { return outputs_; }
+    bool run(const std::vector<GraphTensor>& inputs, std::vector<GraphTensor>* outputs, std::string* err) override {
+        std::vector<OrtValue*> in;
+        std::vector<const char*> inNames;
+        auto releaseAll = [&](std::vector<OrtValue*>& v) { for (OrtValue* x : v) if (x) ort->api->ReleaseValue(x); v.clear(); };
+        for (const auto& t : inputs) {
+            OrtValue* v = nullptr;
+            if (OrtStatus* s = ort->api->CreateTensorWithDataAsOrtValue(cpu_, const_cast<uint8_t*>(t.data.data()), t.data.size(), t.shape.data(), t.shape.size(),
+                                                                        ONNXTensorElementDataType(t.type), &v)) {
+                if (err) *err = "input " + t.name + ": " + ort->api->GetErrorMessage(s);
+                ort->api->ReleaseStatus(s);
+                releaseAll(in);
+                return false;
+            }
+            in.push_back(v);
+            inNames.push_back(t.name.c_str());
+        }
+        std::vector<const char*> names;
+        for (auto& n : outputs_) names.push_back(n.c_str());
+        std::vector<OrtValue*> got(outputs_.size(), nullptr);
+        OrtStatus* s = ort->api->Run(session_, nullptr, inNames.data(), in.data(), in.size(), names.data(), names.size(), got.data());
+        releaseAll(in);
+        bool ok = true;
+        if (s) { if (err) *err = std::string("Run: ") + ort->api->GetErrorMessage(s); ort->api->ReleaseStatus(s); ok = false; }
+        outputs->clear();
+        for (size_t i = 0; i < got.size() && ok; ++i) {
+            GraphTensor t;
+            t.name = outputs_[i];
+            void* data = nullptr;
+            OrtTensorTypeAndShapeInfo* info = nullptr;
+            size_t elems = 0, dimsN = 0;
+            ONNXTensorElementDataType type = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+            OrtStatus* st = ort->api->GetTensorMutableData(got[i], &data);
+            if (!st) st = ort->api->GetTensorTypeAndShape(got[i], &info);
+            if (!st) st = ort->api->GetTensorShapeElementCount(info, &elems);
+            if (!st) st = ort->api->GetTensorElementType(info, &type);
+            if (!st) st = ort->api->GetDimensionsCount(info, &dimsN);
+            if (!st) { t.shape.resize(dimsN); st = ort->api->GetDimensions(info, t.shape.data(), dimsN); }
+            if (info) ort->api->ReleaseTensorTypeAndShapeInfo(info);
+            if (st) { ok = false; if (err) *err = "output " + t.name + ": " + ort->api->GetErrorMessage(st); ort->api->ReleaseStatus(st); break; }
+            const size_t esz = type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 || type == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT16 ? 2
+                             : type == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 || type == ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE ? 8 : 4;
+            t.type = int(type);
+            t.data.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + elems * esz);
+            outputs->push_back(std::move(t));
+        }
+        releaseAll(got);
+        return ok;
+    }
+    std::string describe() const override { return describe_; }
+
+private:
+    Ort* ort = nullptr;
+    OrtSession* session_ = nullptr;
+    OrtMemoryInfo* cpu_ = nullptr;
+    std::string describe_;
+    std::vector<std::string> outputs_;
+};
+
 // --- the anime upscalers (pmml/upscale.h): sr_in -> model -> sr_out, intermediates on the device ----------------------
 class OrtUpscaler final : public Upscaler {
 public:
@@ -1387,6 +1482,13 @@ std::unique_ptr<RawSession> createOrtRaw(const std::string& runtimeDir, const Ba
                                          const std::vector<std::pair<std::string, int64_t>>& dims, const std::string& cacheDir, std::string* err) {
     auto p = std::make_unique<OrtRawSession>();
     if (!p->init(runtimeDir, b, model, dims, cacheDir, err)) return nullptr;
+    return p;
+}
+
+std::unique_ptr<GraphSession> createOrtGraph(const std::string& runtimeDir, const Backend& b, const std::vector<uint8_t>& model, const std::string& cacheDir,
+                                             std::string* err) {
+    auto p = std::make_unique<OrtGraphSession>();
+    if (!p->init(runtimeDir, b, model, cacheDir, err)) return nullptr;
     return p;
 }
 

@@ -3,6 +3,7 @@
 #include "pmml/vfg_ema.h"
 
 #include "VfgEma32OnnxBuilder.h"
+#include "internal.h"
 
 #include <algorithm>
 #include <cstring>
@@ -53,6 +54,132 @@ bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int
     else e = "VFG-EMA: no graph " + graph;
     if (!ok && err) *err = e;
     return ok;
+}
+
+bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int padH, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out,
+                 std::string* err) {
+    if (opt.tanhGelu || opt.gatherWarp || opt.fp32) { if (err) *err = "VFG-EMA: this graph variant is not built yet"; return false; }
+    return vfgEmaBuild(w, graph, padW, padH, out, err);
+}
+
+namespace {
+
+uint16_t toHalf(float f) {
+    uint32_t x;
+    std::memcpy(&x, &f, 4);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    x &= 0x7fffffffu;
+    if (x >= 0x7f800000u) return uint16_t(sign | 0x7c00u | (x > 0x7f800000u ? 0x200u : 0u));
+    if (x >= 0x477ff000u) return uint16_t(sign | 0x7c00u);   // rounds past 65504
+    if (x < 0x38800000u) {                                     // subnormal or zero
+        if (x < 0x33000000u) return uint16_t(sign);
+        const uint32_t e = x >> 23, m = (x & 0x7fffffu) | 0x800000u;
+        // value = m * 2^(e-150); the half subnormal unit is 2^-24: h = m * 2^(e-126), rounded to nearest even
+        const int rs = int(126 - e);
+        uint32_t h = m >> rs;
+        const uint32_t rem = m & ((1u << rs) - 1u), halfway = 1u << (rs - 1);
+        if (rem > halfway || (rem == halfway && (h & 1u))) ++h;
+        return uint16_t(sign | h);
+    }
+    uint32_t h = ((x - 0x38000000u) >> 13);
+    const uint32_t rem = x & 0x1fffu;
+    if (rem > 0x1000u || (rem == 0x1000u && (h & 1u))) ++h;
+    return uint16_t(sign | h);
+}
+
+float fromHalf(uint16_t h) {
+    const uint32_t sign = uint32_t(h & 0x8000u) << 16, e = (h >> 10) & 31u, m = h & 0x3ffu;
+    uint32_t x;
+    if (e == 0) {
+        if (!m) x = sign;
+        else { float f = float(m) * (1.0f / 16777216.0f); std::memcpy(&x, &f, 4); x |= sign; }
+    } else if (e == 31) x = sign | 0x7f800000u | (m << 13);
+    else x = sign | ((e + 112u) << 23) | (m << 13);
+    float f;
+    std::memcpy(&f, &x, 4);
+    return f;
+}
+
+detail::GraphTensor tensorOf(const std::string& name, const std::vector<int64_t>& shape, const float* v, size_t n, bool fp32) {
+    detail::GraphTensor t;
+    t.name = name;
+    t.shape = shape;
+    if (fp32) {
+        t.type = 1;
+        t.data.resize(n * 4);
+        std::memcpy(t.data.data(), v, n * 4);
+    } else {
+        t.type = 10;
+        t.data.resize(n * 2);
+        for (size_t i = 0; i < n; ++i) { const uint16_t h = toHalf(v[i]); std::memcpy(&t.data[i * 2], &h, 2); }
+    }
+    return t;
+}
+
+void toFloats(const detail::GraphTensor& t, std::vector<float>* out) {
+    if (t.type == 1) {
+        out->resize(t.data.size() / 4);
+        std::memcpy(out->data(), t.data.data(), t.data.size());
+        return;
+    }
+    out->resize(t.data.size() / 2);
+    for (size_t i = 0; i < out->size(); ++i) { uint16_t h; std::memcpy(&h, &t.data[i * 2], 2); (*out)[i] = fromHalf(h); }
+}
+
+class FlowRunner final : public VfgEmaFlowRunner {
+public:
+    bool init(const VfgEmaWeights& w, const VfgEmaBuildOptions& opt, const std::string& runtimeDir, const Backend& b, int padW, int padH, std::string* err) {
+        opt_ = opt; padW_ = padW; padH_ = padH;
+        std::vector<uint8_t> bytes;
+        if (!vfgEmaBuild(w, "backbone", padW, padH, opt, &bytes, err)) return false;
+        backbone_ = detail::createOrtGraph(runtimeDir, b, bytes, {}, err);
+        if (!backbone_) return false;
+        if (!vfgEmaBuild(w, "flowhead", padW, padH, opt, &bytes, err)) return false;
+        head_ = detail::createOrtGraph(runtimeDir, b, bytes, {}, err);
+        if (!head_) return false;
+        describe_ = "VFG-EMA " + std::to_string(padW) + "x" + std::to_string(padH) + (opt.fp32 ? " fp32" : " fp16") + (opt.tanhGelu ? " tanh-gelu" : "") +
+                    (opt.gatherWarp ? " gather-warp" : "") + " on " + backbone_->describe();
+        return true;
+    }
+    bool setPair(const float* imgsPad, std::string* err) override {
+        const size_t n = size_t(2) * 3 * padH_ * padW_;
+        imgs_ = tensorOf("imgs_pad", {2, 3, padH_, padW_}, imgsPad, n, opt_.fp32);
+        const double t0 = detail::nowMs();
+        if (!backbone_->run({imgs_}, &feats_, err)) return false;
+        backboneMs = detail::nowMs() - t0;
+        return true;
+    }
+    bool flow(float t, std::vector<float>* flow, std::vector<float>* mask, std::string* err) override {
+        std::vector<detail::GraphTensor> in = {imgs_, tensorOf("timestep", {1, 1, 1, 1}, &t, 1, opt_.fp32)};
+        for (const auto& f : feats_) in.push_back(f);
+        std::vector<detail::GraphTensor> out;
+        const double t0 = detail::nowMs();
+        if (!head_->run(in, &out, err)) return false;
+        headMs = detail::nowMs() - t0;
+        for (const auto& o : out) {
+            if (o.name == "flow") toFloats(o, flow);
+            else if (o.name == "mask") toFloats(o, mask);
+        }
+        return flow->size() == size_t(8) * padH_ * padW_ && mask->size() == size_t(4) * padH_ * padW_;
+    }
+    std::string describe() const override { return describe_; }
+
+private:
+    VfgEmaBuildOptions opt_;
+    int64_t padW_ = 0, padH_ = 0;
+    std::unique_ptr<detail::GraphSession> backbone_, head_;
+    detail::GraphTensor imgs_;
+    std::vector<detail::GraphTensor> feats_;
+    std::string describe_;
+};
+
+}  // namespace
+
+std::unique_ptr<VfgEmaFlowRunner> VfgEmaFlowRunner::create(const VfgEmaWeights& w, const VfgEmaBuildOptions& opt, const std::string& runtimeDir, const Backend& b,
+                                                           int padW, int padH, std::string* err) {
+    auto r = std::make_unique<FlowRunner>();
+    if (!r->init(w, opt, runtimeDir, b, padW, padH, err)) return nullptr;
+    return r;
 }
 
 // SHA-256 (FIPS 180-4)

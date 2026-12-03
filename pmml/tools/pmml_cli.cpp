@@ -9,6 +9,7 @@
 //          the choice, the cache
 //   vfg-graphs --weights LIB --size WxH [--target 540] [--out DIR] [--layout F]   VFG-EMA graphs for a size: SHA-256
 //          (+ files; --layout: the table's names and shapes)
+//   vfg-flow --weights LIB [--variant V] [--ref-backend B --ref-variant V]   VFG-EMA on a synthetic pair: flow, timings, parity
 // Common: --runtime DIR --models DIR --graphs DIR --backend ort:core:cpu:0 (or cpu, dml, trt-rtx, openvino, qnn,
 //         qnn-gpu, coreml, migraphx, ncnn) --tier fast|balanced|quality --motion H --fp16 --host-intermediates
 #include "pmml/autobench.h"
@@ -404,6 +405,73 @@ int cmdVfgGraphs(const Args& a) {
     return 0;
 }
 
+// vfg-flow: VFG-EMA's network on one backend and graph variant, on a synthetic pair (a texture moved 12 px right and
+// 5 px down): the flow it finds, timings, and with --ref-backend B the difference to another backend / the upstream
+// graphs (--ref-variant default|tanh-gelu|gather-warp|fp32, comma-separated)
+pmml::VfgEmaBuildOptions variantOf(const std::string& s) {
+    pmml::VfgEmaBuildOptions v;
+    v.tanhGelu = s.find("tanh-gelu") != std::string::npos;
+    v.gatherWarp = s.find("gather-warp") != std::string::npos;
+    v.fp32 = s.find("fp32") != std::string::npos;
+    return v;
+}
+
+int cmdVfgFlow(const Args& a) {
+    std::string err;
+    pmml::Options o = options(a, &err);
+    if (!err.empty()) { std::fprintf(stderr, "vfg-flow: %s\n", err.c_str()); return 2; }
+    auto w = pmml::vfgEmaLoadWeights(a.get("--weights"), &err);
+    if (!w) { std::fprintf(stderr, "vfg-flow: %s\n", err.c_str()); return 1; }
+    const std::string size = a.get("--size", "1920x1080");
+    const auto g = pmml::vfgEmaGeometry(std::atoi(size.c_str()), std::atoi(size.substr(size.find('x') + 1).c_str()), std::atoi(a.get("--target", "540").c_str()));
+    const int pw = g.padW, ph = g.padH;
+    std::vector<float> imgs(size_t(2) * 3 * ph * pw);
+    for (int f = 0; f < 2; ++f)
+        for (int c = 0; c < 3; ++c)
+            for (int y = 0; y < ph; ++y)
+                for (int x = 0; x < pw; ++x) {
+                    const int sx = x - f * 12, sy = y - f * 5;
+                    const float v = 0.25f + 0.2f * std::sin(sx / 9.0f + c) * std::cos(sy / 11.0f) + ((((sx >> 5) + (sy >> 5)) & 1) ? 0.3f : 0.f);
+                    imgs[((size_t(f) * 3 + c) * ph + y) * pw + x] = v;
+                }
+    const float t = float(std::atof(a.get("--t", "0.5").c_str()));
+    auto runOne = [&](const pmml::Backend& b, const pmml::VfgEmaBuildOptions& v, std::vector<float>* flow, std::vector<float>* mask) -> bool {
+        auto r = pmml::VfgEmaFlowRunner::create(*w, v, o.runtimeDir, b, pw, ph, &err);
+        if (!r) return false;
+        if (!r->setPair(imgs.data(), &err) || !r->flow(t, flow, mask, &err)) return false;
+        if (!r->flow(t, flow, mask, &err)) return false;   // second run: the timing without first-run setup
+        std::printf("%s: backbone %.1f ms, head %.1f ms\n", r->describe().c_str(), r->backboneMs, r->headMs);
+        return true;
+    };
+    std::vector<float> flow, mask;
+    if (!runOne(o.backend, variantOf(a.get("--variant", "default")), &flow, &mask)) { std::fprintf(stderr, "vfg-flow: %s\n", err.c_str()); return 3; }
+    // the flow of the moved texture inside the picture (away from the border): prev->t is -t * motion, curr->t (1-t) * motion
+    double sum[8] = {};
+    size_t n = 0;
+    for (int y = ph / 4; y < ph * 3 / 4; ++y)
+        for (int x = pw / 4; x < pw * 3 / 4; ++x, ++n)
+            for (int c = 0; c < 8; ++c) sum[c] += flow[(size_t(c) * ph + y) * pw + x];
+    std::printf("PMML_VFG_FLOW mean flow (x,y) pairs: ");
+    for (int c = 0; c < 8; c += 2) std::printf("(%.2f, %.2f) ", sum[c] / double(n), sum[c + 1] / double(n));
+    std::printf("\n");
+    if (a.has("--ref-backend")) {
+        pmml::Backend rb;
+        if (!pmml::Backend::parse(a.get("--ref-backend"), &rb)) { std::fprintf(stderr, "vfg-flow: bad --ref-backend\n"); return 2; }
+        std::vector<float> rf, rm;
+        if (!runOne(rb, variantOf(a.get("--ref-variant", "default")), &rf, &rm)) { std::fprintf(stderr, "vfg-flow (ref): %s\n", err.c_str()); return 3; }
+        auto diff = [](const std::vector<float>& p, const std::vector<float>& q, double* maxAbs) {
+            double se = 0;
+            *maxAbs = 0;
+            for (size_t i = 0; i < p.size(); ++i) { const double d = double(p[i]) - q[i]; se += d * d; *maxAbs = std::max(*maxAbs, std::fabs(d)); }
+            return std::sqrt(se / double(p.size()));
+        };
+        double mf = 0, mm = 0;
+        const double rmsF = diff(flow, rf, &mf), rmsM = diff(mask, rm, &mm);
+        std::printf("PMML_VFG_PARITY flow rms %.4f px max %.3f px; mask rms %.4f max %.3f\n", rmsF, mf, rmsM, mm);
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -422,6 +490,7 @@ int main(int argc, char** argv) {
     if (cmd == "raw") return cmdRaw(a);
     if (cmd == "auto") return cmdAuto(a, argv[0]);
     if (cmd == "vfg-graphs") return cmdVfgGraphs(a);
+    if (cmd == "vfg-flow") return cmdVfgFlow(a);
     std::fprintf(stderr, "unknown command %s\n", cmd.c_str());
     return 2;
 }

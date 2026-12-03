@@ -33,3 +33,32 @@ bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int
 std::string sha256Hex(const void* data, size_t bytes);
 
 }  // namespace pmml
+
+namespace pmml {
+
+struct Backend;
+
+// variants of the graphs for the execution providers that lack an op or a type (defaults: upstream's graphs)
+struct VfgEmaBuildOptions {
+    bool tanhGelu = false;     // GELU as the tanh formula of standard ops instead of com.microsoft FastGelu
+    bool gatherWarp = false;   // the flow head's warp as Gather + bilinear weights instead of GridSample
+    bool fp32 = false;         // the whole graph in float32 instead of float16
+};
+bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int padH, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out,
+                 std::string* err);
+
+// the network on one backend: setPair runs the backbone on the padded pair, flow the head for one t
+class VfgEmaFlowRunner {
+public:
+    virtual ~VfgEmaFlowRunner() = default;
+    static std::unique_ptr<VfgEmaFlowRunner> create(const VfgEmaWeights& w, const VfgEmaBuildOptions& opt, const std::string& runtimeDir, const Backend& b,
+                                                    int padW, int padH, std::string* err);
+    // imgsPad: [2][3][padH][padW], RGB 0..1
+    virtual bool setPair(const float* imgsPad, std::string* err) = 0;
+    // flow: [8][padH][padW] (4 pixel offsets x,y: prev and curr for the two warps), mask: [4][padH][padW] (softmax logits)
+    virtual bool flow(float t, std::vector<float>* flow, std::vector<float>* mask, std::string* err) = 0;
+    virtual std::string describe() const = 0;
+    double backboneMs = 0, headMs = 0;
+};
+
+}  // namespace pmml
