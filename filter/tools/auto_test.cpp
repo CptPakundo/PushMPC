@@ -346,8 +346,13 @@ int main()
             Settings cam; cam.animMode = 1; Settings noTrans; noTrans.holdTransients = kOff;
             const Choice m1 = Decide({}, tv, d, {}, g), m2 = Decide({}, picked, d, {}, g), m3 = Decide(cam, picked, d, {}, g), m4 = Decide(noTrans, live, d, {}, g), m5 = Decide({}, live, d, {}, g);
             check(m1.animMode == 0 && m2.animMode == 1 && m3.animMode == 1, L"animation mode: Auto = Full until the verdict, the user's choice for a show is kept, the setting wins", m1.animModeNote + L" | " + m2.animModeNote);
-            check((m1.holdFlags & 1) && (m1.holdFlags & 2) && (m5.holdFlags & 1) && (m5.holdFlags & 8) && !(m5.holdFlags & 2) && m4.holdFlags == 0,
-                  L"holds: transients on for every video (flash / impact also on live action), line art on animation only; Off turns them off", std::to_wstring(m1.holdFlags) + L" / " + std::to_wstring(m5.holdFlags));
+            check((m1.holdFlags & 1) && (m5.holdFlags & 1) && (m5.holdFlags & 8) && !(m5.holdFlags & 2) && m4.holdFlags == 0,
+                  L"holds: transients on for every video (flash / impact also on live action); Off turns them off", std::to_wstring(m1.holdFlags) + L" / " + std::to_wstring(m5.holdFlags));
+            // P27: line-art protection is off in Auto (it garbled characters moving against the camera); LineArt = On keeps it
+            Settings lineOn; lineOn.lineArt = 1;
+            const Choice m6 = Decide(lineOn, tv, d, {}, g);
+            check(!(m1.holdFlags & 2) && (m1.holdFlags & 4) && (m6.holdFlags & 2) && (m6.holdFlags & 4),
+                  L"line art: off in Auto on animation (the sign hold stays on); LineArt = On turns it on", std::to_wstring(m1.holdFlags) + L" / " + std::to_wstring(m6.holdFlags));
             check(ShowKeyFor(L"media/Show/Season 1/e01.mkv") == ShowKeyFor(L"Media/show/season 2/e05.mkv") && ShowKeyFor(L"media/Show/S01/e01.mkv") == ShowKeyFor(L"media/Show/e09.mkv")
                   && ShowKeyFor(L"media/Show/e01.mkv") != ShowKeyFor(L"media/Other/e01.mkv") && ShowKeyFor(L"media/Show/e01.mkv").size() == 16,
                   L"show key: one per series folder (season folders folded, case-insensitive), a 16-digit hash", ShowKeyFor(L"media/Show/e01.mkv"));
@@ -355,11 +360,11 @@ int main()
             // the sign hold stay on and the multiplier drops to the highest that fits with them; they go only where with
             // them no frame generation would fit at all (on a slower card)
             {
-                bool kept = false, keptOk = true, gone = false, goneOk = true;
+                bool kept = false, keptOk = true, gone = false, goneOk = true, dfltOk = true; std::wstring dfltWhy;
                 Settings noLine; noLine.lineArt = kOff;
                 for (double card = 1.0; card < 40.0 && !(kept && gone); card += 0.05) {
                     Costs cc; cc.card = card;
-                    const Choice with = Decide({}, tv, d, cc, g), bare = Decide(noLine, tv, d, cc, g);
+                    const Choice with = Decide(lineOn, tv, d, cc, g), bare = Decide(noLine, tv, d, cc, g);   // P27: line art pinned on
                     if (!kept && with.animModeNote.find(L"line art and sign hold kept at") != std::wstring::npos) {
                         kept = true; keptOk = (with.holdFlags & 6u) == 6u && with.multiplier >= 2 && with.multiplier < bare.multiplier && with.predictedMs <= with.budgetMs;
                     }
@@ -367,10 +372,13 @@ int main()
                         gone = true; goneOk = !(with.holdFlags & 6u) && with.multiplier >= 2 && with.multiplier == bare.multiplier;
                     }
                     if (with.multiplier < bare.multiplier && !(with.holdFlags & 6u)) keptOk = false;   // never the old order
+                    const Choice dflt = Decide({}, tv, d, cc, g);   // P27: the default (line art off, sign hold on): never line art; it fits; frame generation wherever it fits without the holds (Prefer visuals may spend the freed time on quality, not on the multiplier)
+                    if ((dflt.holdFlags & 2u) || (dflt.multiplier >= 2 && dflt.predictedMs > dflt.budgetMs) || (bare.multiplier >= 2 && dflt.multiplier < 2)) { if (dfltOk) dfltWhy = std::format(L"card {:.2f}: default {}x holds {} [{}] vs line art on {}x holds {} [{}]", card, dflt.multiplier, dflt.holdFlags, dflt.animModeNote, with.multiplier, with.holdFlags, with.animModeNote); dfltOk = false; }
                 }
                 check((m1.holdFlags & 4) && !(m5.holdFlags & 4) && kept && keptOk && gone && goneOk,
                       L"sign hold Auto on animation only; line art + sign hold kept and the multiplier lowered (decision 8); off only where with them no frame generation fits",
                       std::format(L"holds {} kept {}/{} gone {}/{}", m1.holdFlags, kept, keptOk, gone, goneOk));
+                check(dfltOk, L"Auto default on animation (P27): no line art at any card speed; the plan fits; frame generation wherever it fits without the holds", dfltWhy);
             }
             // round 5 (item 5): deband Auto on 8-bit animation whatever the bitrate (anime preset; Low from Blu-ray class);
             // live action keeps the bitrate rule; 10-bit animation stays off
@@ -519,7 +527,7 @@ int main()
                 Source hd8 = cg8; hd8.contentCg = false;
                 const Choice r1 = Decide({}, cg8, d, {}, rdna3), r2 = Decide({}, hd8, d, {}, rdna3);
                 check(r1.debandStrength != 3 && r2.debandStrength == 3, L"drawn CG: the normal deband rule, hand-drawn the anime preset", r1.debandNote + L" | " + r2.debandNote);
-                check((r2.holdFlags & 6u) == 6u && !r2.drawnCg, L"hand-drawn: line art and sign hold on", r2.animNote);
+                check((r2.holdFlags & 6u) == 4u && !r2.drawnCg, L"hand-drawn: sign hold on, line art off in Auto (P27)", r2.animNote);
                 check(!(r2.holdFlags & 32u), L"hand-drawn: the sign hold's first text gate (not the strict one)", std::to_wstring(r2.holdFlags));
                 Source liveCg = live; liveCg.contentCg = true;   // a stale flag on non-drawn content changes nothing
                 const Choice r3 = Decide({}, liveCg, d, {}, rdna3);
@@ -994,9 +1002,10 @@ int main()
         const double f2Ms = RouteMeanMs(f2w3);
         for (const Display& disp : { d4k, d4kVrr }) {
             const std::wstring dn = disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed";
-            const Choice without = Decide(LadderMed(), anime, disp, base, {});
+            Settings lm = LadderMed(); lm.lineArt = 1;   // P27: line art pinned on (off in Auto): the route-cost rules with it
+            const Choice without = Decide(lm, anime, disp, base, {});
             Source armed = anime; armed.route = f2w3;
-            const Choice with = Decide(LadderMed(), armed, disp, base, {});
+            const Choice with = Decide(lm, armed, disp, base, {});
             // not armed: VRR 10x (the refresh is the limit). At the fixed refresh line-art protection now stays on (round 11)
             // and on these priors 10x with it misses its 1 ms spare: the highest even cadence that fits with it
             check((disp.vrr ? without.multiplier == 10 : without.multiplier >= 2 && CadenceEven(disp.refreshHz, anime.fps * without.multiplier)) && without.routeMs == 0.0
@@ -1020,18 +1029,18 @@ int main()
                                  std::format(L"{}x = {:.1f} fps at {:.2f} Hz", with.multiplier, anime.fps * with.multiplier, disp.refreshHz));
             // a route that leaves 10x no room even at the lowest VSR level: the largest multiplier that fits with it
             Source armed2 = anime; armed2.route = f2w3; armed2.route.repairMs = 8.0;
-            const Choice w2 = Decide(LadderMed(), armed2, disp, base, {});
+            const Choice w2 = Decide(lm, armed2, disp, base, {});
             Settings fixedUp; fixedUp.preset = AutoPreset::Smoothness; fixedUp.fgQuality = FgQuality::Medium; fixedUp.smoother = w2.multiplier + 1;
             const Choice up1 = Decide(fixedUp, armed2, disp, base, {});
             check(w2.multiplier >= 2 && (disp.vrr ? w2.multiplier < without.multiplier : w2.multiplier <= without.multiplier) && w2.predictedMs <= w2.budgetMs && (!disp.vrr || up1.predictedMs > up1.budgetMs),
                   L"Decide F2 " + dn + L": a route over 10x's room at any VSR level: the highest multiplier that fits with it",
                   std::format(L"{}x {:.1f} of {:.1f} ms (route {:.2f}); {}x would take {:.1f}", w2.multiplier, w2.predictedMs, w2.budgetMs, w2.routeMs, up1.multiplier, up1.predictedMs));
             // disarmed (RouteWatch's Term is empty again): the choice before the arm comes back
-            const Choice back = Decide(LadderMed(), anime, disp, base, {});
+            const Choice back = Decide(lm, anime, disp, base, {});
             check(back.multiplier == without.multiplier && back.predictedMs == without.predictedMs, L"Decide F2 " + dn + L": the route disarmed: back to the choice before it");
             // a faster GPU (the same work at half the time: a prior factor 0.5) keeps 10x with the same route cost
             Costs fast = base; fast.card = 0.5;
-            const Choice f = Decide(LadderMed(), armed, disp, fast, {});
+            const Choice f = Decide(lm, armed, disp, fast, {});
             check(f.multiplier == 10 && f.routeMs > 0, L"Decide F2 " + dn + L": a faster GPU keeps 10x with the route counted",
                   std::format(L"{}x {:.1f} of {:.1f} ms", f.multiplier, f.predictedMs, f.budgetMs));
             // a fixed Smoother stays the user's: the route term never moves it
@@ -1051,7 +1060,7 @@ int main()
         {
             RouteCost f2l; f2l.testMs = 0.35; f2l.repairMs = 4.1; f2l.repairShare = 0.66; f2l.composeMs = 0.49; f2l.composeShare = 1.0;
             RouteCost f2lLine = f2l; f2lLine.lineInCompose = true;
-            Settings ten; ten.smoother = 10; ten.sharper = 2; ten.fgQuality = FgQuality::Low;   // fixed (Auto quality would change with the cost), so only the cost moves
+            Settings ten; ten.smoother = 10; ten.sharper = 2; ten.fgQuality = FgQuality::Low; ten.lineArt = 1;   // P27: line art pinned on; fixed (Auto quality would change with the cost), so only the cost moves
             Source sNo = anime; sNo.route = f2l; Source sLine = anime; sLine.route = f2lLine;
             const Choice cNo = Decide(ten, sNo, d4kVrr, base, {}), cLine = Decide(ten, sLine, d4kVrr, base, {});
             const double prior10 = 9 * kLineArtMs4k * Pix(3840, 2160) * base.card;   // the line-art prior at 10x for the 4K output (1.8 ms)
@@ -1067,7 +1076,8 @@ int main()
                   L"Decide, round 12b: the flag without a measured compose share keeps the line-art prior",
                   std::format(L"{:.2f} / {:.2f} ms against {:.2f}", cNs.predictedMs, cNc.predictedMs, cLine.predictedMs));
             for (const Display& disp : { d4k, d4kVrr }) {
-                const Choice aNo = Decide({}, sNo, disp, base, {}), aLine = Decide({}, sLine, disp, base, {});
+                Settings lineOn12; lineOn12.lineArt = 1;   // P27: line art pinned on (off in Auto)
+                const Choice aNo = Decide(lineOn12, sNo, disp, base, {}), aLine = Decide(lineOn12, sLine, disp, base, {});
                 check(aLine.multiplier >= aNo.multiplier && (aLine.holdFlags & 6u) == 6u && (aNo.holdFlags & 6u) == 6u && aLine.predictedMs <= aLine.budgetMs,
                       std::wstring(L"Decide, round 12b, Auto ") + (disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed") + L": counted once, never a lower multiplier; line art + sign hold stay",
                       std::format(L"{}x {:.1f} of {:.1f} ms (with the prior again: {}x {:.1f})", aLine.multiplier, aLine.predictedMs, aLine.budgetMs, aNo.multiplier, aNo.predictedMs));

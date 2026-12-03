@@ -193,7 +193,7 @@ static void TestDrawn()
 {
     std::printf("== 4. Auto's drawn treatment\n");
     char err[256] = ""; int k = 0;
-    // held frames: Auto runs them only for a caller that waits; hand-drawn gets line art + sign hold where Auto keeps them
+    // held frames: Auto runs them only for a caller that waits; hand-drawn gets the sign hold where Auto keeps it (line art: off in Auto, P27)
     pm_pc_cfg c = Base(2);
     c.real_out = 1; c.held_wait = 1; c.held_frames = PM_PC_AUTO; c.deband = PM_PC_AUTO; c.content_class = 1;
     pm_pc* pc = open_(&c, &k, err, sizeof(err));
