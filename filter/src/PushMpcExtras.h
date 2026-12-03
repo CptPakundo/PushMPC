@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <atomic>
 #include <cwctype>
 #include <format>
 #include <string>
@@ -260,6 +261,32 @@ inline bool LaunchUpdater(const std::wstring& localAppData, const wchar_t* arg)
     if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_BREAKAWAY_FROM_JOB,
                         nullptr, nullptr, &si, &pi)
         && !CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi))
+        return false;
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return true;
+}
+// After a Plex or player update: "pushmpc-install.ps1 recheck" (hidden, as the user, never elevated; it asks for
+// administrator permission with a normal UAC prompt only when the Plex proxy or a libmpv swap must go back in). Started
+// once per player process when a PushMPC player starts, and only when one of those routes is installed. Replaces the
+// logon tasks with the highest rights of earlier builds (no task may run a user-writable script elevated).
+inline bool MaybeRecheckRoutes(const std::wstring& localAppData)
+{
+    static std::atomic<bool> s_done{ false };
+    if (localAppData.empty() || s_done.exchange(true)) return false;
+    const std::wstring base = localAppData + L"\\PushMPC";
+    auto has = [&](const wchar_t* rel) { return GetFileAttributesW((base + rel).c_str()) != INVALID_FILE_ATTRIBUTES; };
+    const std::wstring script = base + L"\\filter\\pushmpc-install.ps1";
+    if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    if (!has(L"\\libmpv-swap\\libmpv.json") && !has(L"\\plex\\plex.json") && !has(L"\\plexnative\\pushmpc-plex-native.ps1")) return false;
+    wchar_t sys[MAX_PATH] = {};
+    if (!GetSystemDirectoryW(sys, MAX_PATH)) return false;
+    const std::wstring ps = std::wstring(sys) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+    std::wstring cmd = L"\"" + ps + L"\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + script +
+                       L"\" recheck -InstallDir \"" + base + L"\"";
+    STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE; PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(ps.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_BREAKAWAY_FROM_JOB,
+                        nullptr, nullptr, &si, &pi)
+        && !CreateProcessW(ps.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi))
         return false;
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     return true;

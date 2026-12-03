@@ -798,3 +798,19 @@ if native then
         end
     end)
 end
+
+-- After a Plex or player update (Windows): PushMPC's re-check (pushmpc-install.ps1 recheck: hidden, as the user, never
+-- elevated; Windows asks for administrator permission only when the Plex proxy or a libmpv swap must go back in), when a
+-- PushMPC player starts and only when such a route is installed. It replaces the elevated logon tasks of earlier builds.
+if is_windows and os.getenv("LOCALAPPDATA") then
+    local base = os.getenv("LOCALAPPDATA") .. "\PushMPC"
+    local function exists(p) local f = io.open(p, "rb"); if f then f:close(); return true end; return false end
+    local script = base .. "\filter\pushmpc-install.ps1"
+    if exists(script) and (exists(base .. "\libmpv-swap\libmpv.json") or exists(base .. "\plex\plex.json") or exists(base .. "\plexnative\pushmpc-plex-native.ps1")) then
+        local ps = (os.getenv("SystemRoot") or "C:\Windows") .. "\System32\WindowsPowerShell\v1.0\powershell.exe"
+        mp.command_native_async({ name = "subprocess", playback_only = false, detach = true,
+            args = { ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", script, "recheck", "-InstallDir", base } },
+            function() end)
+        msg.verbose("route re-check started (pushmpc-install.ps1 recheck)")
+    end
+end

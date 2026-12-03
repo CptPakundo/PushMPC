@@ -13,13 +13,16 @@
 
     pushmpc-libmpv.ps1 status                 players found, swapped or not
     pushmpc-libmpv.ps1 apply   [-Players ...] swap where the self-test passes (asks for administrator permission once
-                                              when a player lives in Program Files); registers the logon check
-    pushmpc-libmpv.ps1 check                  at logon: a player update put its own library back: swap again
-    pushmpc-libmpv.ps1 restore                every player's own library back, the logon check removed
+                                              when a player lives in Program Files)
+    pushmpc-libmpv.ps1 check                  when a PushMPC player starts (pushmpc-install.ps1 recheck): a player update
+                                              put its own library back: swap again (a UAC prompt only when one of those
+                                              players lives in Program Files)
+    pushmpc-libmpv.ps1 restore                every player's own library back
   -InstallDir: PushMPC's folder (PushMPC's mpv in <InstallDir>\mpv-native). -Root: a fake root for tests (Program
   Files, AppData under it). -Players: names to limit to (mpv.net, MPC-QT, Jellyfin Desktop, Jellyfin Media Player,
-  Stremio). -NoTask: no logon task. -DryRun, -Machine as in pushmpc-install.ps1. Exit 0 = done (a player not swapped is
-  reported, not an error). Works with Windows PowerShell 5.1 and PowerShell 7.
+  Stremio). -NoTask: leave the old logon task of earlier builds alone (tests). -DryRun, -Machine as in
+  pushmpc-install.ps1. Exit 0 = done (a player not swapped is reported, not an error). Works with Windows PowerShell 5.1
+  and PowerShell 7.
 #>
 [CmdletBinding()]
 param(
@@ -259,18 +262,13 @@ function Invoke-Restore {
     Unregister-Check
     if (-not $DryRun -and (Test-Path -LiteralPath $SwapDir)) { Remove-Item -LiteralPath $SwapDir -Recurse -Force }
 }
-function Register-Check {
-    if ($NoTask -or $DryRun -or $Root) { return }
-    $me = Join-Path $InstallDir 'filter\pushmpc-libmpv.ps1'; if (-not (Test-Path -LiteralPath $me)) { $me = $PSCommandPath }
-    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $user = "$env:USERDOMAIN\$env:USERNAME"
-    $act = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$me`" check -InstallDir `"$InstallDir`""
-    $trg = New-ScheduledTaskTrigger -AtLogOn -User $user
-    $pri = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-    Register-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Action $act -Trigger $trg -Principal $pri -Force | Out-Null
-    Info "logon check registered ($TaskPath$TaskName): swaps again after a player update"
-}
-function Unregister-Check { if (-not $DryRun -and -not $Root) { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } }
+# earlier builds registered a logon task with the highest rights for "check" (a script in a user-writable folder): no
+# task is registered any more; this removes an old one where the rights allow (pushmpc-install.ps1 Remove-LegacyTasks
+# asks for administrator permission when it cannot)
+function Unregister-Check { if (-not $DryRun -and -not $Root -and -not $NoTask) { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } }
+# a declined UAC prompt at player start is not asked again for a week (Setup's Repair clears it)
+$DeclineFile = Join-Path $InstallDir 'recheck-declined.txt'
+function Test-RecentDecline { (Test-Path -LiteralPath $DeclineFile) -and ((Get-Item -LiteralPath $DeclineFile).LastWriteTime -gt (Get-Date).AddDays(-7)) }
 function Test-Writable([string]$dir) {
     $f = Join-Path $dir ('.pushmpc-write-' + [guid]::NewGuid().ToString('N'))
     try { [IO.File]::WriteAllText($f, ''); Remove-Item -LiteralPath $f -Force; return $true } catch { return $false }
@@ -282,7 +280,11 @@ function Invoke-Elevated([string]$act) {
     if ($NoTask) { $a += '-NoTask' }
     if ($Players.Count) { $a += '-Players'; $a += "`"$($Players -join ',')`"" }
     try { $p = Start-Process -FilePath $ps -ArgumentList $a -Verb RunAs -WindowStyle Hidden -Wait -PassThru }
-    catch { Warn "administrator permission was not given: the players in Program Files keep their own libmpv (VapourSynth route)"; return 1 }
+    catch {
+        Warn "administrator permission was not given: the players in Program Files keep their own libmpv (VapourSynth route)"
+        if ($act -eq 'check' -and -not $DryRun) { try { Set-Content -LiteralPath $DeclineFile -Value (Get-Date).ToString('s') -Encoding ASCII } catch { } }
+        return 1
+    }
     if (Test-Path -LiteralPath $rf) { foreach ($l in Get-Content -LiteralPath $rf) { $k, $v = $l -split '\|', 2; if ($k -eq 'warn') { Warn $v } else { Info $v } }; Remove-Item -LiteralPath $rf -Force }
     return $p.ExitCode
 }
@@ -313,14 +315,25 @@ switch ($Action) {
             $script:Players = @($needAdmin | ForEach-Object Name)
             [void](Invoke-Elevated 'apply')
         } else { Invoke-Swap $todo }
-        if (@(Read-State).Count) { Register-Check }
+        Unregister-Check
     }
     'check' {
-        if (-not @(Read-State).Count) { break }
+        # only players that had PushMPC's libmpv (a player update put its own back); a running one waits for the next start
+        $had = @(Read-State)
+        if (-not $had.Count) { break }
         if (-not (Test-Path -LiteralPath $OurLib) -or -not (Test-Path -LiteralPath $Forwarder)) { break }
-        $found = @(Get-Players | Where-Object { -not (Get-Process -Name $_.Proc -ErrorAction SilentlyContinue) })
+        $found = @(Get-Players | Where-Object { $d = $_.Dir; ($had | Where-Object { $_.Dir -eq $d }) -and -not (Get-Process -Name $_.Proc -ErrorAction SilentlyContinue) })
         $todo = @(Get-Todo $found)
-        if ($todo.Count) { Invoke-Swap $todo }
+        if (-not $todo.Count) { break }
+        $needAdmin = @($todo | Where-Object { -not (Test-Writable $_.Dir) })
+        if ($needAdmin.Count -and -not $Elevated -and -not (Test-Admin) -and -not $DryRun) {
+            $mine = @($todo | Where-Object { $needAdmin -notcontains $_ })
+            if ($mine.Count) { Invoke-Swap $mine }
+            if (Test-RecentDecline) { Info "$(($needAdmin | ForEach-Object Name) -join ', '): PushMPC's libmpv needs putting back, but administrator permission was declined recently: run Setup's Repair"; break }
+            # one normal UAC prompt for the players in Program Files (never a silent elevation)
+            $script:Players = @($needAdmin | ForEach-Object Name)
+            [void](Invoke-Elevated 'check')
+        } else { Invoke-Swap $todo }
     }
     'restore' {
         $state = @(Read-State)

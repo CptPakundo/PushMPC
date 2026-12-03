@@ -224,7 +224,7 @@ jobs:
           $plexDirs = @("$env:ProgramFiles\Plex\Plex HTPC", "$env:ProgramFiles\Plex\Plex") | Where-Object { Test-Path "$_\libmpv-2.dll" }
           foreach ($d in $plexDirs) { "Plex proxy in ${d}: renamed original $(Test-Path "$d\avfilter-8-plex.dll"); builds $(@(Get-ChildItem $d -Filter 'pushmpc-avfilter-8.*.dll').Count); engine $(Test-Path "$d\pushmpc_engine.dll")" | Tee-Object -Append $log }
           @(foreach ($c in "$env:LOCALAPPDATA\Plex HTPC\mpv.conf", "$env:LOCALAPPDATA\Plex\mpv.conf") { if (Test-Path $c) { "$c`:"; Get-Content $c | ForEach-Object { "    $_" } } }) | Tee-Object -Append $log
-          "Plex logon check task: $([bool](Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Plex libmpv check' -ErrorAction SilentlyContinue))" | Tee-Object -Append $log
+          "Plex logon check task (must be absent): $([bool](Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Plex libmpv check' -ErrorAction SilentlyContinue))" | Tee-Object -Append $log
           $plan = Get-Content "$env:LOCALAPPDATA\PushMPC\auto-plan.json" -Raw | ConvertFrom-Json
           $pmml = [string](Get-Content "$env:LOCALAPPDATA\PushMPC\runtime\runtime\experimental\pushflow\pmml.txt" -Raw -ErrorAction SilentlyContinue)
           $cap = Get-Content "$env:LOCALAPPDATA\PushMPC\capture\capture.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
@@ -368,27 +368,31 @@ jobs:
           if ($diff) { $diff | Select-Object -First 20 | Tee-Object -Append $log; $bad += "the dry runs changed the install folder ($($diff.Count) entries; logs\setup.log among them: $([bool]($diff -match '\\logs\\setup')))" }
           if ($bad) { foreach ($b in $bad) { Write-Host "::error::$b" }; exit 1 }
           exit 0
-      - name: A Plex update simulated (Plex's own avfilter-8.dll back), then the logon check sets the proxy up again
+      - name: A Plex update simulated (Plex's own avfilter-8.dll back), then the re-check at player start sets the proxy up again
         timeout-minutes: 10
         run: |
           $log = "$env:RUNNER_TEMP\ux.txt"; $bad = @()
-          if (-not (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Plex proxy check' -ErrorAction SilentlyContinue)) { $bad += 'no Plex proxy logon check task' }
+          # no logon task any more (an elevated task must never run a script from the user-writable install folder)
+          foreach ($n in 'Plex proxy check', 'Plex libmpv check', 'libmpv check') { if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -ErrorAction SilentlyContinue) { $bad += "a logon task \PushMPC\$n is registered" } }
           $dirs = @("$env:ProgramFiles\Plex\Plex HTPC", "$env:ProgramFiles\Plex\Plex") | Where-Object { Test-Path "$_\avfilter-8-plex.dll" }
           foreach ($d in $dirs) { Copy-Item "$d\avfilter-8-plex.dll" "$d\avfilter-8.dll" -Force }
-          $t = Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName 'Plex proxy check' -ErrorAction SilentlyContinue
-          # a run on an earlier release build (release_run): this commit's installer script runs the logon check
-          if ('${{ inputs.release_run }}') { Copy-Item scripts/pushmpc-install.ps1 "$env:LOCALAPPDATA\PushMPC\filter\pushmpc-install.ps1" -Force; 'logon check: this commit''s pushmpc-install.ps1 (release_run)' | Tee-Object -Append $log }
-          # as at a sign-in: Windows PowerShell 5.1 without pwsh's module path (5.1 would load 7's modules and fail)
-          if ($t) { $a = $t.Actions[0]; "logon check: $($a.Execute) $($a.Arguments)" | Tee-Object -Append $log; $keep = $env:PSModulePath; Remove-Item Env:PSModulePath; $p = Start-Process $a.Execute -ArgumentList $a.Arguments -Wait -PassThru; $env:PSModulePath = $keep; "logon check exit $($p.ExitCode)" | Tee-Object -Append $log }
-          Get-Content "$env:LOCALAPPDATA\PushMPC\logs\plex-check.log" -ErrorAction SilentlyContinue | Select-Object -Last 25 | Tee-Object -Append $log
+          # a run on an earlier release build (release_run): this commit's installer script runs the re-check
+          if ('${{ inputs.release_run }}') { Copy-Item scripts/pushmpc-install.ps1 "$env:LOCALAPPDATA\PushMPC\filter\pushmpc-install.ps1" -Force; 're-check: this commit''s pushmpc-install.ps1 (release_run)' | Tee-Object -Append $log }
+          # as the filter / pushmpc.lua start it when a player opens: Windows PowerShell 5.1, hidden, as the user, without
+          # pwsh's module path (5.1 would load 7's modules and fail)
+          $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+          $ra = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$env:LOCALAPPDATA\PushMPC\filter\pushmpc-install.ps1`" recheck -InstallDir `"$env:LOCALAPPDATA\PushMPC`""
+          "re-check: $ps $ra" | Tee-Object -Append $log
+          $keep = $env:PSModulePath; Remove-Item Env:PSModulePath; $p = Start-Process $ps -ArgumentList $ra -Wait -PassThru; $env:PSModulePath = $keep; "re-check exit $($p.ExitCode)" | Tee-Object -Append $log
+          Get-Content "$env:LOCALAPPDATA\PushMPC\logs\recheck.log" -ErrorAction SilentlyContinue | Select-Object -Last 25 | Tee-Object -Append $log
           foreach ($d in $dirs) {
             $k = if ($d -like '*HTPC') { 'htpc' } else { 'desktop' }
             $want = (Get-Content "$env:ProgramData\PushMPC\plex-native\$k\proxy.sha256" -Raw -ErrorAction SilentlyContinue).Trim()
             $now = (Get-FileHash "$d\avfilter-8.dll").Hash
-            "$d after the logon check: avfilter-8.dll $now (proxy $want)" | Tee-Object -Append $log
-            if ($now -ne $want) { $bad += "${d}: the logon check did not put the proxy back" }
+            "$d after the re-check: avfilter-8.dll $now (proxy $want)" | Tee-Object -Append $log
+            if ($now -ne $want) { $bad += "${d}: the re-check did not put the proxy back" }
           }
-          if (-not $dirs) { $bad += 'no Plex proxy to test the logon check with' }
+          if (-not $dirs) { $bad += 'no Plex proxy to test the re-check with' }
           if ($bad) { foreach ($b in $bad) { Write-Host "::error::$b" }; exit 1 }
       - name: Auto plan on the runner's own adapter (the installed script)
         run: |

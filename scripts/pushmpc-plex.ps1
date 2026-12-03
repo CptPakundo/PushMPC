@@ -9,12 +9,14 @@
 
     pushmpc-plex.ps1 status                  Plex installs, their versions, tested or not, swapped or not
     pushmpc-plex.ps1 apply   [-Yes]          swap where the Plex version is tested (asks for administrator permission:
-                                             Plex lives in Program Files); registers the logon check
-    pushmpc-plex.ps1 check                   at logon (scheduled task): after a Plex update, swap again when the new version
-                                             is tested, else leave Plex's own (capture mode covers it)
-    pushmpc-plex.ps1 restore                 put Plex's own library back everywhere, remove the logon check
+                                             Plex lives in Program Files)
+    pushmpc-plex.ps1 check                   when a PushMPC player starts (pushmpc-install.ps1 recheck): after a Plex
+                                             update, swap again when the new version is tested (one UAC prompt, only
+                                             then), else leave Plex's own (capture mode covers it)
+    pushmpc-plex.ps1 restore                 put Plex's own library back everywhere
   -InstallDir: PushMPC's folder. -PlexRoot: a folder that holds "Plex\Plex HTPC" and "Plex\Plex" (tests; default
-  %ProgramFiles%). -Archive: the pinned mpv build archive already on disk. -NoTask: no logon task (tests).
+  %ProgramFiles%). -Archive: the pinned mpv build archive already on disk. -NoTask: leave the old logon task of earlier
+  builds alone (tests).
   -DryRun, -Machine as in pushmpc-install.ps1. Exit 0 = done (a Plex that is not swapped is reported, not an error).
   Works with Windows PowerShell 5.1 and PowerShell 7.
 #>
@@ -165,18 +167,13 @@ public static class PmMpv {
     if ("$out" -like 'OK *') { Info "libmpv self-test: $out"; return '' }
     return "self-test: $out (exit $($p.ExitCode))"
 }
-function Register-Check {
-    if ($NoTask -or $DryRun) { return }
-    $me = Join-Path $InstallDir 'filter\pushmpc-plex.ps1'; if (-not (Test-Path -LiteralPath $me)) { $me = $MyInvocation.ScriptName }
-    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $user = "$env:USERDOMAIN\$env:USERNAME"
-    $act = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$me`" check -InstallDir `"$InstallDir`""
-    $trg = New-ScheduledTaskTrigger -AtLogOn -User $user
-    $pri = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-    Register-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Action $act -Trigger $trg -Principal $pri -Force | Out-Null
-    Info "logon check registered ($TaskPath$TaskName): swaps again after a Plex update to a tested version"
-}
-function Unregister-Check { if (-not $DryRun) { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } }
+# earlier builds registered a logon task with the highest rights for "check" (a script in a user-writable folder): no
+# task is registered any more; this removes an old one where the rights allow (pushmpc-install.ps1 Remove-LegacyTasks
+# asks for administrator permission when it cannot)
+function Unregister-Check { if (-not $DryRun -and -not $NoTask) { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } }
+# a declined UAC prompt at player start is not asked again for a week (Setup's Repair clears it)
+$DeclineFile = Join-Path $InstallDir 'recheck-declined.txt'
+function Test-RecentDecline { (Test-Path -LiteralPath $DeclineFile) -and ((Get-Item -LiteralPath $DeclineFile).LastWriteTime -gt (Get-Date).AddDays(-7)) }
 
 # the swap itself (elevated): back up Plex's library once per Plex version, copy ours over it
 function Invoke-Swap([object[]]$plex, [string]$ours) {
@@ -220,7 +217,11 @@ function Invoke-Elevated([string]$act) {
     if ($Archive) { $a += @('-Archive', "`"$Archive`"") }
     if ($NoTask) { $a += '-NoTask' }
     try { $p = Start-Process -FilePath $ps -ArgumentList $a -Verb RunAs -WindowStyle Hidden -Wait -PassThru }
-    catch { Warn "administrator permission was not given: Plex is not changed (capture mode gives it frame generation)"; return 1 }
+    catch {
+        Warn "administrator permission was not given: Plex is not changed (capture mode gives it frame generation)"
+        if ($act -eq 'check' -and -not $DryRun) { try { Set-Content -LiteralPath $DeclineFile -Value (Get-Date).ToString('s') -Encoding ASCII } catch { } }
+        return 1
+    }
     if (Test-Path -LiteralPath $rf) { foreach ($l in Get-Content -LiteralPath $rf) { $k, $v = $l -split '\|', 2; if ($k -eq 'warn') { Warn $v } else { Info $v } }; Remove-Item -LiteralPath $rf -Force }
     return $p.ExitCode
 }
@@ -247,10 +248,11 @@ switch ($Action) {
         Info 'the VapourSynth-enabled libmpv passed its self-test (loads, initialises, has VapourSynth)'
         if (-not $Elevated -and -not (Test-Admin) -and -not $DryRun) { exit (Invoke-Elevated 'apply') }
         Invoke-Swap $plex $ours
-        if (@(Read-State).Count) { Register-Check }
+        Unregister-Check
     }
     'check' {
-        # at logon: a Plex update replaced our library; swap again when the new version is tested
+        # at player start (pushmpc-install.ps1 recheck): a Plex update replaced our library; swap again when the new
+        # version is tested
         $state = @(Read-State)
         if (-not $state.Count) { break }
         $plex = @(Get-Plex)
@@ -261,6 +263,11 @@ switch ($Action) {
         if (-not $todo.Count) { break }
         if (@(Get-Process -Name 'Plex', 'Plex HTPC' -ErrorAction SilentlyContinue).Count) { break }
         if (Test-OurLibmpv $ours) { break }
+        # Plex lives in Program Files: one normal UAC prompt (never a silent elevation), not again for a week if declined
+        if (-not $Elevated -and -not (Test-Admin) -and -not $DryRun) {
+            if (Test-RecentDecline) { Info 'Plex: the libmpv swap needs putting back, but administrator permission was declined recently: run Setup''s Repair'; break }
+            exit (Invoke-Elevated 'check')
+        }
         Invoke-Swap $plex $ours
     }
     'restore' {

@@ -550,11 +550,10 @@ int Apply() {
     }
     DeleteFileW(Dir(L"pending.json").c_str());
     for (auto& d : done) RemoveTree(d.prev + L".keep");
-    // new Plex proxy files: Setup's Plex logon check (highest rights, no prompt) puts them into Plex's folders now
-    if (std::any_of(done.begin(), done.end(), [](const Swapped& s) { return s.name == "plexnative"; })) {
-        int rc = RunHidden(L"schtasks.exe /Run /TN \"\\PushMPC\\Plex proxy check\"", [](const std::string&) {});
-        Log::Writef(L"Plex proxy check started -> %d", rc);
-    }
+    // new Plex proxy files: "pushmpc-install.ps1 recheck" puts them into Plex's folders the next time a PushMPC player
+    // starts (it sees the new build; a normal UAC prompt then). No elevated task does it any more.
+    if (std::any_of(done.begin(), done.end(), [](const Swapped& s) { return s.name == "plexnative"; }))
+        Log::Write(L"new Plex proxy files: they go into Plex the next time a PushMPC player starts");
     // the updater updates itself from the new filter component (a running exe can be renamed, not overwritten)
     std::wstring newUpd = JoinPath(Dir(L"filter"), kUpdaterExe), rootUpd = JoinPath(InstallDir(), kUpdaterExe);
     if (filterChanged && FileExists(newUpd) && !FilesEqual(newUpd, rootUpd)) {

@@ -64,7 +64,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('stage', 'package', 'install', 'update', 'apply-pending', 'rollback', 'uninstall', 'status', 'plan', 'prepare-runtime', 'mpcbe-apply', 'mpcbe-remove', 'potplayer-apply', 'potplayer-remove', 'mpv-apply', 'mpv-remove', 'autoplan', 'plexcheck')]
+    [ValidateSet('stage', 'package', 'install', 'update', 'apply-pending', 'rollback', 'uninstall', 'status', 'plan', 'prepare-runtime', 'mpcbe-apply', 'mpcbe-remove', 'potplayer-apply', 'potplayer-remove', 'mpv-apply', 'mpv-remove', 'autoplan', 'recheck')]
     [string]$Action,
     [string]$StageDir = '',
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'PushMPC'),
@@ -3039,25 +3039,35 @@ function Invoke-PlexSwap([string]$verb) {
     if ($NoTask) { $a.NoTask = $true }
     & $s $verb @a
 }
-# The proxy after a Plex update: a logon task (\PushMPC\Plex proxy check, highest available rights, like the swap's) runs
-# "pushmpc-install.ps1 plexcheck": nothing when the proxy is still in place (checked without elevation), else
-# pushmpc-plex-native.ps1 reapply; when that does not pass, the proxy comes out and the libmpv swap goes in.
-$PlexTaskPath = '\PushMPC\'; $PlexTaskName = 'Plex proxy check'
-function Register-PlexNativeTask {
-    if ($NoTask -or $DryRun) { return }
-    $me = Join-Path $InstallDir 'filter\pushmpc-install.ps1'
-    if (-not (Test-Path -LiteralPath $me)) { return }
-    try {
-        $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $user = "$env:USERDOMAIN\$env:USERNAME"
-        $act = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$me`" plexcheck -InstallDir `"$InstallDir`""
-        $trg = New-ScheduledTaskTrigger -AtLogOn -User $user
-        $pri = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-        Register-ScheduledTask -TaskPath $PlexTaskPath -TaskName $PlexTaskName -Action $act -Trigger $trg -Principal $pri -Force | Out-Null
-        Info "Plex: logon check registered ($PlexTaskPath$PlexTaskName): sets the proxy up again after a Plex update"
-    } catch { Warn "Plex: the logon check could not be registered ($($_.Exception.Message)); after a Plex update run Setup's Repair" }
+# After a Plex or player update: "pushmpc-install.ps1 recheck", started (hidden, as the user, never elevated) by the
+# filter or pushmpc.lua when a PushMPC player starts. Nothing happens while the proxy / swaps are still in place (checked
+# without elevation); else they are set up again, and only then Windows asks for administrator permission (a normal UAC
+# prompt). When that is declined, recheck-declined.txt keeps it from asking again for a week (Setup's Repair clears it).
+# Earlier builds used logon tasks with the highest rights for this; Remove-LegacyTasks takes them out.
+$RecheckDeclined = Join-Path $InstallDir 'recheck-declined.txt'
+function Test-RecheckDeclined { (Test-Path -LiteralPath $RecheckDeclined) -and ((Get-Item -LiteralPath $RecheckDeclined).LastWriteTime -gt (Get-Date).AddDays(-7)) }
+function Set-RecheckDeclined { if (-not $DryRun) { try { Set-Content -LiteralPath $RecheckDeclined -Value (Get-Date).ToString('s') -Encoding ASCII } catch { } } }
+# the logon tasks of earlier builds (highest rights, a script in this user-writable folder): removed at install and
+# uninstall; when this process may not delete them, one administrator prompt does
+$LegacyTasks = @('Plex proxy check', 'Plex libmpv check', 'libmpv check')
+function Remove-LegacyTasks {
+    if ($NoTask) { return }
+    $left = @()
+    foreach ($n in $LegacyTasks) {
+        $t = Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -ErrorAction SilentlyContinue
+        if (-not $t) { continue }
+        if ($DryRun) { Dry "would remove the old logon task \PushMPC\$n"; continue }
+        Unregister-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue
+        if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -ErrorAction SilentlyContinue) { $left += $n } else { Info "old logon task \PushMPC\$n removed" }
+    }
+    if (-not $left.Count) { return }
+    $cmd = ($left | ForEach-Object { "schtasks.exe /Delete /TN `"\PushMPC\$_`" /F" }) -join ' & '
+    try { Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\cmd.exe') -ArgumentList @('/d', '/c', $cmd) -Verb RunAs -WindowStyle Hidden -Wait | Out-Null } catch { }
+    foreach ($n in $left) {
+        if (Get-ScheduledTask -TaskPath '\PushMPC\' -TaskName $n -ErrorAction SilentlyContinue) { Warn "the old logon task \PushMPC\$n is still there (administrator permission was not given): remove it in Task Scheduler" }
+        else { Info "old logon task \PushMPC\$n removed" }
+    }
 }
-function Unregister-PlexNativeTask { if (-not $DryRun) { Unregister-ScheduledTask -TaskPath $PlexTaskPath -TaskName $PlexTaskName -Confirm:$false -ErrorAction SilentlyContinue } }
 # every Plex app with its libmpv still has PushMPC's proxy (the hash its installer recorded), read without elevation
 function Test-PlexNativeInPlace {
     $any = $false
@@ -3073,27 +3083,28 @@ function Test-PlexNativeInPlace {
 }
 function Get-PlexNativeBuild([string]$dir) { $m = Join-Path $dir 'manifest.txt'; if (Test-Path -LiteralPath $m) { return Get-Sha256 $m }; return '' }
 function Invoke-PlexCheck($state) {
-    if (-not (Get-StateValue $state 'plexNative')) { Unregister-PlexNativeTask; return }
+    if (-not (Get-StateValue $state 'plexNative')) { return }
     $dst = Join-Path $InstallDir 'plexnative'
     if (-not (Test-Path -LiteralPath (Join-Path $dst 'pushmpc-plex-native.ps1'))) { return }
     # an update brought new proxy files (another plexnative build than the one set up into Plex): refresh
     $refresh = (Get-PlexNativeBuild $dst) -ne (Get-StateValue $state 'plexNativeBuild')
     if (-not $refresh -and (Test-PlexNativeInPlace)) { return }
-    if (@(Get-Process -Name 'Plex', 'Plex HTPC' -ErrorAction SilentlyContinue).Count) { Info 'Plex is running: the proxy is set up again at the next sign-in'; return }
+    if (@(Get-Process -Name 'Plex', 'Plex HTPC' -ErrorAction SilentlyContinue).Count) { Info 'Plex is running: the proxy is set up again the next time a PushMPC player starts'; return }
+    if (Test-RecheckDeclined) { Info 'Plex: the proxy needs setting up again, but administrator permission was declined recently: run Setup''s Repair'; return }
     # refresh (uninstall, then install) rather than reapply: after a Plex update its installer's record of what it added
     # would otherwise miss the builds still in the folder, and uninstall would leave them
     $r = Invoke-PlexNative $dst 'refresh' @('-AllowBoth')
-    if ($r.rc -eq -1) { return }
+    if ($r.rc -eq -1) { Set-RecheckDeclined; return }
     $active = @($r.rows | Where-Object { $_.state -eq 'installed' })
     $other = @($r.rows | Where-Object { $_.state -notin 'installed', 'unsupported' })
     if ($active.Count -and -not $other.Count -and $r.rc -in 0, 3) { Set-StateValue $state 'plexNativeBuild' (Get-PlexNativeBuild $dst); Info 'Plex: the proxy is in place (again)'; return }
     if (-not $active.Count -and -not $other.Count) { Info 'Plex: no Plex app the proxy can serve any more'; return }
-    # never both: the proxy out, then the swap (which registers its own logon check)
+    # never both: the proxy out, then the swap (re-checked at player start like the proxy)
     Info 'Plex: the proxy does not pass with this Plex version: Plex''s files go back and the libmpv swap is tried'
     $u = Invoke-PlexNative $dst 'uninstall'
     if ($u.rc -ne 0 -and $u.rc -ne 3) { Warn "Plex: the proxy uninstall returned $($u.rc); left as it is"; return }
     Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue
-    $state.PSObject.Properties.Remove('plexNative'); if ($state.PSObject.Properties['plexNativeBuild']) { $state.PSObject.Properties.Remove('plexNativeBuild') }; Unregister-PlexNativeTask
+    $state.PSObject.Properties.Remove('plexNative'); if ($state.PSObject.Properties['plexNativeBuild']) { $state.PSObject.Properties.Remove('plexNativeBuild') }
     if (-not (Read-Manifest (Join-Path $InstallDir 'vsplugin'))) { return }
     Invoke-PlexSwap 'apply'
     if (Test-Path -LiteralPath (Join-Path $InstallDir 'plex\plex.json')) {
@@ -3131,8 +3142,7 @@ function Install-PlexRoute($state) {
         if ($active.Count -and -not $other.Count -and $r.rc -in 0, 3) {
             Set-StateValue $state 'plexNative' (Get-Date).ToString('s')
             Set-StateValue $state 'plexNativeBuild' (Get-PlexNativeBuild $dst)
-            Info "Plex: smoother motion through PushMPC's filter inside Plex's own player"
-            Register-PlexNativeTask
+            Info "Plex: smoother motion through PushMPC's filter inside Plex's own player (after a Plex update it is set up again when a PushMPC player starts)"
             return
         }
         # never both: the proxy comes out before the swap is tried
@@ -3144,7 +3154,6 @@ function Install-PlexRoute($state) {
         if ($u.rc -ne 0 -and $u.rc -ne 3) { Warn "Plex: the proxy uninstall returned $($u.rc); the libmpv swap is not tried"; Set-StateValue $state 'plexNative' (Get-Date).ToString('s'); return }
         Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue
         if ($state.PSObject.Properties['plexNative']) { $state.PSObject.Properties.Remove('plexNative'); if ($state.PSObject.Properties['plexNativeBuild']) { $state.PSObject.Properties.Remove('plexNativeBuild') } }
-        Unregister-PlexNativeTask
     }
     if (-not (Read-Manifest (Join-Path $StageDir 'vsplugin'))) { Info 'Plex: this build has no mpv route (vsplugin): Plex is not changed'; return }
     Invoke-PlexSwap 'apply'
@@ -3156,7 +3165,7 @@ function Uninstall-PlexRoute($state) {
         if ($DryRun) { Dry 'would run pushmpc-plex-native.ps1 uninstall (Plex''s own avfilter-8.dll back)' }
         else {
             $r = Invoke-PlexNative $dst 'uninstall'
-            if ($r.rc -eq 0 -or $r.rc -eq 3) { Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue; if ($state.PSObject.Properties['plexNative']) { $state.PSObject.Properties.Remove('plexNative'); if ($state.PSObject.Properties['plexNativeBuild']) { $state.PSObject.Properties.Remove('plexNativeBuild') } }; Unregister-PlexNativeTask }
+            if ($r.rc -eq 0 -or $r.rc -eq 3) { Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue; if ($state.PSObject.Properties['plexNative']) { $state.PSObject.Properties.Remove('plexNative'); if ($state.PSObject.Properties['plexNativeBuild']) { $state.PSObject.Properties.Remove('plexNativeBuild') } } }
             else { Warn "Plex: the proxy uninstall returned $($r.rc); its files stay in $dst (run Setup's uninstall again)" }
         }
     }
@@ -3303,7 +3312,7 @@ function Install-MpvBuild($state) {
     if ($mbName -eq 'mpvbuild-arm64.json') { Install-MpvVfxArm64 $state }
 }
 # Players with their own libmpv (mpv.net, MPC-QT, Jellyfin Desktop, Stremio): PushMPC's libmpv in their folder after a
-# self-test there (pushmpc-libmpv.ps1; it keeps its own state and logon check)
+# self-test there (pushmpc-libmpv.ps1; it keeps its own state; after a player update "recheck" swaps again)
 function Get-LibmpvScript { foreach ($p in @((Join-Path $InstallDir 'filter\pushmpc-libmpv.ps1'), (Join-Path $StageDir 'filter\pushmpc-libmpv.ps1'), (Join-Path $here 'pushmpc-libmpv.ps1'))) { if ($p -and (Test-Path -LiteralPath $p)) { return $p } }; return '' }
 function Invoke-LibmpvSwap([string]$verb) {
     $s = Get-LibmpvScript
@@ -3554,6 +3563,9 @@ switch ($Action) {
         try { Install-CaptureRoute $state $cap } catch { Warn "Capture mode: not set up ($($_.Exception.Message))" }
         # the updater: <InstallDir>\PushMpcUpdater.exe (the filter starts "--auto" at most once a day) and the logon
         # task \PushMPC\Apply pending update (installs a downloaded update when MPC-HC is not running)
+        # the elevated logon tasks of earlier builds go (re-checks now run when a PushMPC player starts); a Repair may ask again
+        Remove-LegacyTasks
+        if (-not $DryRun -and (Test-Path -LiteralPath $RecheckDeclined)) { Remove-Item -LiteralPath $RecheckDeclined -Force -ErrorAction SilentlyContinue }
         $upd = Join-Path $InstallDir 'filter\PushMpcUpdater.exe'
         if (Test-Path $upd) {
             Progress 97 'Setting up updates'
@@ -3646,8 +3658,8 @@ switch ($Action) {
             if (Swap-Component $c.name $staging) { Remove-Item $staging -Recurse -Force; Info "$($c.name) $($c.version) installed (previous kept for rollback)"; if ($c.name -eq 'plexnative') { $plexNew = $true } }
             else { $pending += [pscustomobject]@{ name = $c.name; version = $c.version; staging = $staging } }
         }
-        # new proxy files: the Plex logon check puts them into Plex now (it has the rights; no prompt)
-        if ($plexNew -and -not $DryRun) { try { Start-ScheduledTask -TaskPath $PlexTaskPath -TaskName $PlexTaskName -ErrorAction Stop; Info 'Plex: the proxy files are refreshed by the Plex logon check' } catch { Info 'Plex: the new proxy files go into Plex at the next sign-in' } }
+        # new proxy files: "recheck" puts them into Plex the next time a PushMPC player starts (it sees the new build)
+        if ($plexNew -and -not $DryRun) { Info 'Plex: the new proxy files go into Plex the next time a PushMPC player starts' }
         if ($pending.Count -and -not $DryRun) {
             $pending | ConvertTo-Json | Set-Content (Join-Path $InstallDir 'pending.json') -Encoding UTF8
             Warn "Staged until MPC-HC closes: $(($pending | ForEach-Object name) -join ', '). Run apply-pending then (a later version does it automatically)."
@@ -3709,6 +3721,9 @@ switch ($Action) {
         # the pmml runtime path Setup gave the mpv route (only when Setup set it)
         $ml = Get-StateValue $state 'mlRuntimeSet'
         if ($ml -and -not $DryRun -and (Get-ItemProperty 'HKCU:\Software\PushMPC' -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime -eq $ml) { Remove-ItemProperty 'HKCU:\Software\PushMPC' -Name MlRuntime -ErrorAction SilentlyContinue }
+        # the elevated logon tasks of earlier builds (Plex proxy, Plex libmpv, libmpv checks): never left pointing at a
+        # deleted folder
+        Remove-LegacyTasks
         # the updater and its logon task
         Progress 40 'Removing the updater'
         $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
@@ -3738,7 +3753,7 @@ switch ($Action) {
             $p = Join-Path $InstallDir $d
             if (Test-Path $p) { if ($DryRun) { Dry "would remove $p" } else { Remove-Item $p -Recurse -Force } }
         }
-        foreach ($f in @('state.json', 'pending.json', 'auto-plan.json')) { $p = Join-Path $InstallDir $f; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force } }
+        foreach ($f in @('state.json', 'pending.json', 'auto-plan.json', 'recheck-declined.txt')) { $p = Join-Path $InstallDir $f; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force } }
         # U-1: early builds (2026-11-22) kept a copy of MPC Video Renderer's file in backup\; nothing uses it any more
         $bk = Join-Path $InstallDir 'backup'
         if (Test-Path -LiteralPath $bk) {
@@ -3749,15 +3764,23 @@ switch ($Action) {
         Info "Removed (logs are kept in $InstallDir\logs)."
     }
 
-    'plexcheck' {
-        # the logon task after a Plex update (Register-PlexNativeTask)
-        # its own log (it runs hidden at sign-in): logs\plex-check.log, kept short
-        $pl = Join-Path $InstallDir 'logs\plex-check.log'
-        try { if ((Test-Path -LiteralPath $pl) -and (Get-Item -LiteralPath $pl).Length -gt 256KB) { Remove-Item -LiteralPath $pl -Force }; Start-Transcript -LiteralPath $pl -Append | Out-Null } catch { }
-        $state = Read-State
-        try { Invoke-PlexCheck $state } catch { Warn "Plex check: $($_.Exception.Message)" }
-        Write-State $state
-        try { Stop-Transcript | Out-Null } catch { }
+    'recheck' {
+        # started hidden (as the user, not elevated) when a PushMPC player starts: after a Plex or player update, the
+        # proxy / libmpv swaps go back in; administrator permission is asked (UAC) only when something must change
+        $mx = New-Object Threading.Mutex($false, 'Local\PushMpcRecheck')
+        $own = $false; try { $own = $mx.WaitOne(0) } catch [Threading.AbandonedMutexException] { $own = $true }
+        if (-not $own) { break }
+        try {
+            # its own log (it runs hidden): logs\recheck.log, kept short
+            $pl = Join-Path $InstallDir 'logs\recheck.log'
+            if (-not $DryRun) { try { if ((Test-Path -LiteralPath $pl) -and (Get-Item -LiteralPath $pl).Length -gt 256KB) { Remove-Item -LiteralPath $pl -Force }; Start-Transcript -LiteralPath $pl -Append | Out-Null } catch { } }
+            $state = Read-State
+            try { Invoke-PlexCheck $state } catch { Warn "Plex check: $($_.Exception.Message)" }
+            if ((Get-StateValue $state 'plexSwap') -and (Test-Path -LiteralPath (Join-Path $InstallDir 'plex\plex.json'))) { try { Invoke-PlexSwap 'check' } catch { Warn "Plex libmpv check: $($_.Exception.Message)" } }
+            if (Test-Path -LiteralPath (Join-Path $InstallDir 'libmpv-swap\libmpv.json')) { try { Invoke-LibmpvSwap 'check' } catch { Warn "libmpv check: $($_.Exception.Message)" } }
+            if (-not $DryRun) { Write-State $state }
+            try { Stop-Transcript | Out-Null } catch { }
+        } finally { $mx.ReleaseMutex(); $mx.Dispose() }
     }
     'autoplan' {
         # Auto's engine choice for this PC (nothing is changed); with -Machine "@@plan|key=value" lines

@@ -2390,6 +2390,9 @@ public:
         WakeAll();
         Log(std::format("Pause (from {})", was == State_Stopped ? "stopped" : was == State_Running ? "running" : "paused"));
         if (was == State_Stopped && !m_graphLogged) { m_graphLogged = true; LogGraph(); }
+        // a PushMPC player starts: once per process, the Plex proxy / libmpv swaps are re-checked after an app update
+        // (hidden, not elevated; a UAC prompt only when one must go back in). Replaces the elevated logon tasks.
+        if (was == State_Stopped && pm::MaybeRecheckRoutes(LocalAppData())) Log("route re-check started (pushmpc-install.ps1 recheck)");
         return hr;
     }
     // the playback graph once per connection (filters, their CLSIDs and pin connections): what really sits upstream
