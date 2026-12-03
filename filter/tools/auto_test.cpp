@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <random>
 #include <limits>
+#include <map>
 using namespace pm;
 static void Run(const char* what, Source s, Display d, Settings st = {}, Gpu g = {}, Costs c = {})
 {
@@ -1498,6 +1499,59 @@ int main()
             }
             check(!mons.empty() && same == int(mons.size()), L"Deliver lead: each display's own rate through a window placed on it",
                   std::format(L"{} display(s): {}", mons.size(), seen));
+        }
+        // R4, the late rules per pair: the deliverer judges each output by its own pair's span (the submitted timestamps)
+        {
+            // the copier's / deliverer's view: the submitted source timestamps (m_sideByPts) and a sweep of lateness
+            auto sweep = [&](const std::vector<int64_t>& src, uint32_t mult, int64_t median, int& gensOld, int& gensNew, int& realsOld, int& realsNew, int& differ, int64_t& maxBand, double lateFrac) {
+                std::map<int64_t, int> sub; for (int64_t p : src) sub[p] = 0;
+                gensOld = gensNew = realsOld = realsNew = differ = 0; maxBand = 0;
+                for (size_t i = 0; i + 1 < src.size(); ++i) {
+                    const int64_t a = src[i], span = src[i + 1] - src[i];
+                    for (uint32_t k = 0; k < mult; ++k) {
+                        const int64_t pts = a + span * k / mult;
+                        const bool gen = k > 0;
+                        const int64_t own = PairSpan100ns(sub, pts), step = own > 0 ? own : median;
+                        // late by lateFrac of the frame's own slot (a generated frame: its output interval; a real one: its source interval)
+                        const int64_t late = int64_t(lateFrac * double(gen ? span / mult : span));
+                        const bool o = gen ? LateGenerated(late, median, mult) : LateReal(late, median);
+                        const bool n = gen ? LateGenerated(late, step, mult) : LateReal(late, step);
+                        (gen ? gensOld : realsOld) += o; (gen ? gensNew : realsNew) += n;
+                        if (o != n) { ++differ; maxBand = std::max(maxBand, std::llabs(step - median) / (gen ? int64_t(mult) * 2 : 1)); }
+                    }
+                }
+            };
+            int go, gn, ro, rn, diff; int64_t band;
+            // CFR 23.976 (exact 100 ns timestamps): the same decisions as the median, at every lateness from 0 to 1.5 slots
+            std::vector<int64_t> cfr; for (int i = 0; i < 240; ++i) cfr.push_back(int64_t(i) * 10000000 * 1001 / 24000);
+            const int64_t med24 = int64_t(41.708333 * 1e4);
+            int cfrDiff = 0;
+            int64_t cfrBand = 0;
+            for (int f = 0; f <= 150; ++f) { sweep(cfr, 5, med24, go, gn, ro, rn, diff, band, f / 100.0); cfrDiff += diff; cfrBand = std::max(cfrBand, band); }
+            check(cfrBand <= 1, L"late rule per pair: CFR 23.976 at 5x decides as the median did (151 lateness levels x 239 pairs), but at a tie within 100 ns", std::format(L"{} ties moved, by at most {} x 100 ns", cfrDiff, cfrBand));
+            // the same with Matroska's 1 ms timestamps (41 / 42 ms steps): only frames within the rounding of the threshold differ
+            std::vector<int64_t> mkv; for (int64_t p : cfr) mkv.push_back((p + 5000) / 10000 * 10000);
+            int mkvDiff = 0; int64_t mkvBand = 0;
+            for (int f = 0; f <= 150; ++f) { sweep(mkv, 5, med24, go, gn, ro, rn, diff, band, f / 100.0); mkvDiff += diff; mkvBand = std::max(mkvBand, band); }
+            check(mkvBand <= 10000, L"late rule per pair: 1 ms timestamps move a threshold by at most the rounding (1 ms)", std::format(L"{} decisions moved, at most {:.2f} ms", mkvDiff, mkvBand / 1e4));
+            // VFR: a 29.97-tagged file with 24p stretches (a 3:2 mix: 33.4 ms and 41.7 ms pairs, median 33.4), 4x. Every frame
+            // late by 0.45 of its own slot is still in time: none may be dropped. The median rule drops the 41.7 ms pairs'.
+            std::vector<int64_t> vfr; int64_t t = 0;
+            for (int i = 0; i < 300; ++i) { vfr.push_back(t); t += (i % 5 < 3) ? 333667 : 417083; }
+            const int64_t med30 = 333667;
+            sweep(vfr, 4, med30, go, gn, ro, rn, diff, band, 0.45);
+            check(gn == 0 && go > 0, L"late rule per pair: VFR 24/30 at 4x, every generated frame within half its own slot is kept (median rule: dropped)",
+                  std::format(L"dropped {} (median rule {}) of {}", gn, go, 299 * 3));
+            sweep(vfr, 4, med30, go, gn, ro, rn, diff, band, 1.1);
+            const int longPairs = 299 - (299 * 3 + 4) / 5;
+            check(rn == 299 && gn == 299 * 3, L"late rule per pair: VFR, a frame later than its own slot is still late (reals and generated)",
+                  std::format(L"reals {} of 299, generated {} of {}", rn, gn, 299 * 3));
+            sweep(vfr, 4, med30, go, gn, ro, rn, diff, band, 0.95);
+            check(rn == 0 && ro >= longPairs - 1, L"late rule per pair: VFR, a real frame late by 0.95 of its own interval is kept (median rule drops the 41.7 ms ones)",
+                  std::format(L"dropped {} (median rule {})", rn, ro));
+            std::map<int64_t, int> sub{ { 0, 0 }, { 417083, 0 }, { 20000000, 0 } };
+            check(PairSpan100ns(sub, 100000) == 417083 && PairSpan100ns(sub, 417083) == 0 && PairSpan100ns(sub, -5) == 0 && PairSpan100ns(sub, 30000000) == 0,
+                  L"pair span: inside a pair its span; a gap over 1 s, before the first or after the last timestamp: not known (median)");
         }
         wprintf(L"  P71: %d failed\n", p71Fails);
     }

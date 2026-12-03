@@ -2764,6 +2764,7 @@ private:
     void StopWatcher();
     void WatcherLoop();
     int LeadUs();
+    REFERENCE_TIME PairStep(REFERENCE_TIME pts, int kind);   // P71: the pair's own span (VFR), else the median step
     HRESULT PassSysmem(IMediaSample* pIn);
 
     Config m_cfg;
@@ -3666,6 +3667,18 @@ ID3D11ShaderResourceView* CPushMpcFilter::SrvFor(ID3D11Texture2D* t)
     if (FAILED(m_device->CreateShaderResourceView(t, nullptr, &v))) return nullptr;
     m_srvs[t] = v;
     return v.Get();
+}
+// P71 (P68 compare.md #7, 4c): the source step an output is judged by (its stop time, the late rules). pushcore's outputs
+// (real 0, generated 1) use their own pair's span from the submitted timestamps (PushMpcPacing.h PairSpan100ns): on VFR
+// content (a 29.97-tagged file with 1/24 s frames, mixed 24/30) a long pair's frames were judged against the short median
+// and dropped or counted late, and the admission reacted to it. Other items, or a span not known: the median step.
+REFERENCE_TIME CPushMpcFilter::PairStep(REFERENCE_TIME pts, int kind)
+{
+    const REFERENCE_TIME median = m_ptsStepMs > 0 ? REFERENCE_TIME(m_ptsStepMs * 1e4) : m_atpf;
+    if (kind != 0 && kind != 1) return median;
+    int64_t span = 0;
+    { std::lock_guard<std::mutex> sl(m_sideLock); span = pm::PairSpan100ns(m_sideByPts, pts); }
+    return span > 0 ? REFERENCE_TIME(span) : median;
 }
 // P71: from the exact refresh rate of the display showing the player's window (PushMpcPacing.h LeadUsFor), which the Auto
 // thread reads again every second (a move to another display, a mode change); before it has, the window's display once
@@ -4685,7 +4698,7 @@ void CPushMpcFilter::CopierLoop()
                 }
             }
             const uint32_t mult = std::max<uint32_t>(1, m_mult);
-            const REFERENCE_TIME srcStep = m_ptsStepMs > 0 ? REFERENCE_TIME(m_ptsStepMs * 1e4) : m_atpf;
+            const REFERENCE_TIME srcStep = PairStep(fr[i].pts100ns, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1);
             ReadyItem it{ s, fr[i].pts100ns, fr[i].pts100ns + srcStep / mult, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1, fr[i].sourceIndex, m_flushGen.load(), Qpc() };
             PushReady(it);
             copied++;
@@ -4856,10 +4869,10 @@ void CPushMpcFilter::DelivererLoop()
             if (!WaitUntil(it.start - lead, it.gen)) continue; // state change: re-evaluate the same item
             StreamNow(now);
             const uint32_t mult = std::max<uint32_t>(1, m_mult);
-            const REFERENCE_TIME srcStep = m_ptsStepMs > 0 ? REFERENCE_TIME(m_ptsStepMs * 1e4) : m_atpf;
+            const REFERENCE_TIME srcStep = PairStep(it.start, it.kind);
             const REFERENCE_TIME late = now - it.start;
-            const bool lateGen = it.kind == 1 && late > srcStep / mult / 2;
-            const bool lateReal = it.kind != 1 && late > srcStep && ReadySize() > 0 && !m_stepMode;
+            const bool lateGen = it.kind == 1 && pm::LateGenerated(late, srcStep, mult);
+            const bool lateReal = it.kind != 1 && pm::LateReal(late, srcStep) && ReadySize() > 0 && !m_stepMode;
             if (lateGen || lateReal) {
                 (lateGen ? m_dropGen : m_dropReal)++;
                 if (m_csv) fprintf(m_csv, "%.3f,0,%.3f,%d,%llu,%.3f,%zu,%.3f,1,%d\n", QpcMs(Qpc()), it.start / 1e4, it.kind, it.src, late / 1e4, depth, QpcMs(Qpc() - it.copiedQpc), m_fgLevel.load());
@@ -4920,8 +4933,7 @@ void CPushMpcFilter::DelivererLoop()
         if (StreamNow(after)) {
             lateMs = double(after - it.start) / 1e4;
             const uint32_t mult = std::max<uint32_t>(1, m_mult);
-            const REFERENCE_TIME srcStep = m_ptsStepMs > 0 ? REFERENCE_TIME(m_ptsStepMs * 1e4) : m_atpf;
-            if (it.kind == 1 && after - it.start > srcStep / mult / 2) m_lateDelivered++;
+            if (it.kind == 1 && pm::LateGenerated(after - it.start, PairStep(it.start, it.kind), mult)) m_lateDelivered++;
         }
         if (m_csv) fprintf(m_csv, "%.3f,%.3f,%.3f,%d,%llu,%.3f,%zu,%.3f,0,%d\n", QpcMs(q0), QpcMs(q1 - q0), it.start / 1e4, it.kind, it.src, lateMs, depth, QpcMs(q0 - it.copiedQpc), m_fgLevel.load());
         if (m_csv && QpcMs(q1 - m_csvFlushQpc) > 300.0) { fflush(m_csv); m_csvFlushQpc = q1; } // readable while paused/stepping
