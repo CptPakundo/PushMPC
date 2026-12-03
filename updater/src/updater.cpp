@@ -7,6 +7,10 @@
 //   --auto       check, download and apply (else pending); at most once per 24 h; low priority; quiet
 //   --status     print the update status and the installed versions
 //   --register-task / --unregister-task   the per-user logon task "\PushMPC\Apply pending update" (runs --apply)
+//   --sync-task  the logon task follows the automatic-updates setting: registered while Enabled is on, removed when off
+//                (Setup, the installer script and the filter's settings page call it whenever the setting is written)
+//   --parent-pid <pid>   (the filter passes its player's process) stop when that process exits: a download is cancelled
+//                (it resumes next time), no install starts; nothing keeps running once the player is closed
 //
 // Status for the filter's About tab: HKCU\Software\PushMPC\Update
 //   LastCheck (UTC ISO 8601), Status (UpToDate | Available | Downloaded | Error), AvailableVersion, Message,
@@ -42,7 +46,28 @@ struct Options {
     std::wstring installDir, regKey = kUpdateKey, feed, channel, releasesApi = kRepoApiReleases;
     std::wstring arg1, arg2;
     bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false;
+    DWORD parentPid = 0;
 } g;
+
+// ------------------------------------------------------------------ the player that started this updater (--parent-pid)
+// When it exits, g_parentGone is set and g_cancelEvent signalled: downloads stop (Progress.cancel), a running script is
+// ended (RunHidden's cancel event), and no install starts. Cooperative on purpose: a swap in progress always finishes.
+std::atomic<bool> g_parentGone{ false };
+HANDLE g_cancelEvent = nullptr;
+void WatchParent(DWORD pid) {
+    g_cancelEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!h) { g_parentGone = true; if (g_cancelEvent) SetEvent(g_cancelEvent); return; }
+    HANDLE t = CreateThread(nullptr, 0, [](void* p) -> DWORD {
+        WaitForSingleObject(static_cast<HANDLE>(p), INFINITE);
+        CloseHandle(static_cast<HANDLE>(p));
+        g_parentGone = true;
+        if (g_cancelEvent) SetEvent(g_cancelEvent);
+        return 0;
+    }, h, 0, nullptr);
+    if (t) CloseHandle(t); else CloseHandle(h);
+}
+bool ParentGone() { return g_parentGone.load(); }
 
 HANDLE g_out = nullptr;
 bool g_outIsConsole = false;
@@ -292,7 +317,7 @@ int RunScript(const std::wstring& script, const std::wstring& args, std::map<std
     std::wstring cmd = QuoteArg(PowerShellExe()) + L" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + QuoteArg(script) + L" " + args +
                        L" -Machine -InstallDir " + QuoteArg(InstallDir());
     Log::Write(L"run " + cmd);
-    return RunHidden(cmd, [&](const std::string& line) {
+    return RunHidden(cmd, [&](const std::string& line) {   // ended when the player that started this updater exits
         Log::Write(L"  script: " + Widen(line));
         if (line.rfind("@@plan|", 0) == 0 || line.rfind("@@result|", 0) == 0) {
             std::string kvs = line.substr(line.find('|') + 1);
@@ -304,7 +329,7 @@ int RunScript(const std::wstring& script, const std::wstring& args, std::map<std
             size_t bar = line.find('|', 11);
             Prog(30 + p * 55 / 100, bar == std::string::npos ? L"Preparing the runtime" : Widen(line.substr(bar + 1)));
         }
-    });
+    }, g_cancelEvent);
 }
 
 bool Extract(const std::wstring& zip, const std::wstring& to, std::wstring& err) {
@@ -321,7 +346,9 @@ bool Download(Plan& plan) {
     const std::wstring dl = Dir(L"download"), st = Dir(L"staging");
     EnsureDir(dl); EnsureDir(st);
     std::vector<Pending> pend;
-    std::atomic<bool> noCancel{ false };
+    // the player that started this updater closed (--parent-pid): stop here, without an error status (resumes next time)
+    auto stopped = [](const wchar_t* where) { Log::Write(std::wstring(L"the player closed: stopped ") + where + L" (it continues the next time)"); return false; };
+    if (ParentGone()) return stopped(L"before the download");
     int idx = 0;
     for (auto& c : plan.changes) {
         idx++;
@@ -340,9 +367,11 @@ bool Download(Plan& plan) {
         std::wstring zip = JoinPath(dl, FileName(Widen(c.url)));
         Say(L"Downloading " + name + L" " + ver + L" from " + url);
         Progress pr;
-        pr.cancel = &noCancel;
+        pr.cancel = &g_parentGone;
         pr.onBytes = [&](uint64_t d, uint64_t t) { if (t) Prog(5 + int(20.0 * d / t), Format(L"Downloading %s (%s of %s)", name.c_str(), HumanBytes(d).c_str(), HumanBytes(t).c_str())); };
-        if (pm::Download(url, zip, c.sha256, pr, err) != DlResult::Ok) { SetStatus(L"Error", L"Download of " + name + L" " + ver + L" failed: " + err); return false; }
+        const DlResult dr = pm::Download(url, zip, c.sha256, pr, err);
+        if (dr == DlResult::Cancelled || ParentGone()) return stopped(L"the download");
+        if (dr != DlResult::Ok) { SetStatus(L"Error", L"Download of " + name + L" " + ver + L" failed: " + err); return false; }
         std::wstring tmp = target + L".tmp";
         if (!Extract(zip, tmp, err)) { SetStatus(L"Error", err); return false; }
         Manifest m = ReadManifest(tmp);
@@ -371,25 +400,30 @@ bool Download(Plan& plan) {
         std::map<std::string, std::string> kv;
         Prog(26, L"Looking for the runtime package");
         int rc = RunScript(script, L"plan -ReleaseManifest " + QuoteArg(relJson) + vendorArg, kv);
+        if (ParentGone()) return stopped(L"the runtime check");
         if (rc != 0 || kv["runtime"].empty()) { SetStatus(L"Error", Format(L"The runtime check failed (script exit %d); see the log.", rc)); return false; }
         if (kv["runtime"] == "current") { Say(L"runtime " + Widen(c.version) + L" is already installed"); continue; }
         if (kv["runtime"] == "download") {
             std::wstring url = Widen(kv["runtime-url"]), file = Widen(kv["runtime-file"]), err;
             if (!ReleaseRuntimeUrlOk(url)) { SetStatus(L"Error", L"Refused runtime URL " + url); return false; }
             Say(L"Downloading Veyra's runtime package " + url);
-            Progress pr; pr.cancel = &noCancel;
+            Progress pr; pr.cancel = &g_parentGone;
             pr.onBytes = [&](uint64_t d, uint64_t t) { if (t) Prog(5 + int(25.0 * d / t), Format(L"Downloading Veyra's runtime package (%s of %s)", HumanBytes(d).c_str(), HumanBytes(t).c_str())); };
-            if (pm::Download(url, file, kv["runtime-sha256"], pr, err) != DlResult::Ok) { SetStatus(L"Error", L"Download of Veyra's runtime package failed: " + err); return false; }
+            const DlResult dr = pm::Download(url, file, kv["runtime-sha256"], pr, err);
+            if (dr == DlResult::Cancelled || ParentGone()) return stopped(L"the runtime download");
+            if (dr != DlResult::Ok) { SetStatus(L"Error", L"Download of Veyra's runtime package failed: " + err); return false; }
         }
         if (kv["pushflow"] == "download") {
             std::wstring url = Widen(kv["pushflow-url"]), file = Widen(kv["pushflow-file"]), err;
             Say(L"Downloading PushFPS's release for PushFlow " + url);
-            Progress pr; pr.cancel = &noCancel;
-            if (pm::Download(url, file, "", pr, err) != DlResult::Ok) Say(L"PushFlow download failed (" + err + L"): PushFlow stays unavailable");
+            Progress pr; pr.cancel = &g_parentGone;
+            if (pm::Download(url, file, "", pr, err) != DlResult::Ok && !ParentGone()) Say(L"PushFlow download failed (" + err + L"): PushFlow stays unavailable");
+            if (ParentGone()) return stopped(L"the PushFlow download");
         }
         kv.clear();
         Prog(30, L"Preparing the runtime");
         rc = RunScript(script, L"prepare-runtime -ReleaseManifest " + QuoteArg(relJson) + vendorArg + L" -PackageCache " + QuoteArg(dl), kv);
+        if (ParentGone()) return stopped(L"preparing the runtime");
         if (rc != 0) { SetStatus(L"Error", Format(L"Preparing the runtime failed (script exit %d); see the log.", rc)); return false; }
         if (kv["staging"].empty()) { Say(L"runtime: nothing to stage"); continue; }
         std::wstring staged = Widen(kv["staging"]);
@@ -457,6 +491,9 @@ bool RegisteredAt(const std::wstring& ax) {
 int Apply() {
     std::vector<Pending> pend = ReadPending();
     if (pend.empty()) { Say(L"Nothing pending."); return 0; }
+    // started by a player that has closed since (--parent-pid): no install starts now (the logon task or the next
+    // player start does it); once begun, a swap always finishes
+    if (ParentGone()) { Log::Write(L"the player closed: the pending update is not installed now"); return 2; }
     std::sort(pend.begin(), pend.end(), [](const Pending& a, const Pending& b) {
         auto rank = [](const std::string& n) { return n == "runtime" ? 0 : n == "core" ? 1 : 2; };
         return rank(a.name) < rank(b.name);
@@ -624,7 +661,7 @@ int RegisterTask(bool remove) {
             std::wstring xml =
                 L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
                 L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
-                L" <RegistrationInfo><Description>Installs a downloaded PushMPC update at logon, when MPC-HC or MPC-BE is not running.</Description><URI>\\PushMPC\\Apply pending update</URI></RegistrationInfo>\r\n"
+                L" <RegistrationInfo><Description>Installs a downloaded PushMPC update at logon, when MPC-HC or MPC-BE is not running. Registered only while PushMPC's automatic updates are on.</Description><URI>\\PushMPC\\Apply pending update</URI></RegistrationInfo>\r\n"
                 L" <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + user + L"</UserId><Delay>PT1M</Delay></LogonTrigger></Triggers>\r\n"
                 L" <Principals><Principal id=\"Author\"><UserId>" + user + L"</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n"
                 L" <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
@@ -653,9 +690,9 @@ int RegisterTask(bool remove) {
 // ------------------------------------------------------------------ CLI
 void Usage() {
     Out(L"PushMpcUpdater " PUSHMPC_UPDATER_VERSION_W L" - PushMPC's updater\r\n"
-        L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task\r\n"
+        L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task | --sync-task\r\n"
         L"  options: --force (ignore the 24 h limit and a failed version), --channel Stable|Beta, --feed <url|file|folder>,\r\n"
-        L"           --install-dir <dir>, --reg-key <HKCU subkey>, --no-register, --allow-unsigned, --machine\r\n"
+        L"           --install-dir <dir>, --reg-key <HKCU subkey>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
         L"  status:  HKCU\\Software\\PushMPC\\Update (LastCheck, Status, AvailableVersion, Message)");
 }
 bool Parse(int argc, wchar_t** argv) {
@@ -663,7 +700,7 @@ bool Parse(int argc, wchar_t** argv) {
         std::wstring a = argv[i];
         auto next = [&](std::wstring& v) { if (i + 1 < argc) { v = argv[++i]; return true; } return false; };
         if (a == L"--check" || a == L"--download" || a == L"--apply" || a == L"--auto" || a == L"--status" || a == L"--register-task" ||
-            a == L"--unregister-task" || a == L"--version" || a == L"--help" || a == L"/?") g.command = a;
+            a == L"--unregister-task" || a == L"--sync-task" || a == L"--version" || a == L"--help" || a == L"/?") g.command = a;
         else if (a == L"--selftest-filter") { g.command = a; next(g.arg1); next(g.arg2); }
         else if (a == L"--selftest-core") { g.command = a; next(g.arg1); }
         else if (a == L"--install-dir") next(g.installDir);
@@ -676,6 +713,7 @@ bool Parse(int argc, wchar_t** argv) {
         else if (a == L"--force") g.force = true;
         else if (a == L"--from-task") g.fromTask = true;
         else if (a == L"--quiet") g.quiet = true;
+        else if (a == L"--parent-pid") { std::wstring v; next(v); g.parentPid = DWORD(wcstoul(v.c_str(), nullptr, 10)); }
         else if (a == L"--test-loopback") g.testLoopback = true;   // developer tests: a runtime package on 127.0.0.1 / file://
         else if (a == L"--releases-api") next(g.releasesApi);      // developer tests: a stand-in for GitHub's release list
         else { Out(L"unknown argument " + a); return false; }
@@ -714,6 +752,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (g.command == L"--register-task") return RegisterTask(false);
     if (g.command == L"--unregister-task") return RegisterTask(true);
+    // the task exists only while automatic updates are on
+    if (g.command == L"--sync-task") {
+        const bool on = RegGetDword(HKEY_CURRENT_USER, g.regKey, L"Enabled", 1) != 0;
+        Log::Write(on ? L"automatic updates on: the logon task is registered" : L"automatic updates off: the logon task is removed");
+        return RegisterTask(!on);
+    }
+    if (g.parentPid) WatchParent(g.parentPid);
 
     // one updater at a time per install
     std::wstring mtx = L"Local\\PushMpcUpdater-" + Widen(Sha256Hex(Narrow(Lower(InstallDir())).data(), Narrow(Lower(InstallDir())).size()).substr(0, 16));
@@ -729,7 +774,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     } else if (g.command == L"--download") {
         Plan p; rc = (Check(p) && (p.upToDate || Download(p))) ? 0 : 1;
     } else if (g.command == L"--apply") {
-        if (g.fromTask && !enabled) { Log::Write(L"automatic updates are off: the task does nothing"); rc = 0; }
+        if (g.fromTask && !enabled) { Log::Write(L"automatic updates are off: the task removes itself"); RegisterTask(true); rc = 0; }
         else rc = Apply();
     } else if (g.command == L"--auto") {
         if (!enabled) { Log::Write(L"automatic updates are off (Enabled=0)"); rc = 0; }

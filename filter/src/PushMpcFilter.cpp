@@ -6901,6 +6901,8 @@ public:
         }
         if (msg == WM_COMMAND && !m_loadingUpd && ((HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_AUTOUPD) || (HIWORD(w) == CBN_SELCHANGE && LOWORD(w) == IDC_AB_CHANNEL))) {
             pm::WriteUpdatePrefs(IsDlgButtonChecked(m_Dlg, IDC_AB_AUTOUPD) == BST_CHECKED, ComboSel(m_Dlg, IDC_AB_CHANNEL) == 1 ? L"Beta" : L"Stable");
+            // the updater's logon task exists only while automatic updates are on
+            if (HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_AUTOUPD) pm::LaunchUpdater(LocalAppData(), L"--sync-task");
             return TRUE;
         }
         if (msg == WM_COMMAND && HIWORD(w) == BN_CLICKED && LOWORD(w) == IDC_AB_OPENLOG) {

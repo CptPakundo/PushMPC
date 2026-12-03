@@ -14,8 +14,11 @@
 #               libpushmpc_engine_apple.dylib, pushmpc-vulkan-probe and libMoltenVK.dylib (the GPU engines; optional) and
 #               pushmpc-plex-selftest
 #               (default: here). The self-test line names the engine that ran (apple, portable-vulkan, portable-cpu).
-#   --agent     (install) also the LaunchAgent com.pushmpc.plex-reapply: at login and whenever a Plex app is replaced
-#               (an update: its Info.plist changes) it runs "install --if-needed" from this folder; uninstall removes it
+#   --agent     (install; opt-in, pushmpc-setup does not pass it: nothing runs without an open PushMPC player) also the
+#               LaunchAgent com.pushmpc.plex-reapply: at login and whenever a Plex app is replaced
+#               (an update: its Info.plist changes) it runs "install --if-needed" from this folder; uninstall removes it.
+#               Without it, install removes such an agent left by an earlier build. The usual re-check after a Plex
+#               update is "install --if-needed", which pushmpc.lua starts when a PushMPC player (mpv) starts.
 #   --if-needed (install) only apps that had PushMPC and lost the proxy (a Plex update); nothing else is touched
 #   --json      one JSON object per app on stdout ({"target","action","state","detail"}), the log on stderr
 # install backs up the original (~/Library/Application Support/PushMPC/plex-native/<app>, with its SHA-256), runs a
@@ -45,7 +48,7 @@ while [ $# -gt 0 ]; do
         *) echo "pushmpc-plex-mac.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
-case $action in install|uninstall|status) ;; *) sed -n '2,15p' "$0" >&2; exit 2 ;; esac
+case $action in install|uninstall|status) ;; *) sed -n '2,23p' "$0" >&2; exit 2 ;; esac
 case $app in auto|desktop|htpc) ;; *) echo "pushmpc-plex-mac.sh: bad --app" >&2; exit 2 ;; esac
 [ -z "$apath" ] || [ "$app" != auto ] || { echo "pushmpc-plex-mac.sh: --app-path needs --app desktop or htpc" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -237,6 +240,7 @@ fi
 [ "$found" = 1 ] || { emit "$app" unsupported "no Plex for Mac / Plex HTPC app found"; exit 3; }
 if [ "$dry" != 1 ]; then
     if [ "$action" = install ] && [ "$agent" = 1 ] && [ "$rc" != 1 ]; then agent_write; fi
+    if [ "$action" = install ] && [ "$agent" = 0 ] && [ "$ifneeded" = 0 ]; then agent_remove; fi   # one left by an earlier build
     # the agent goes with the last app that has PushMPC
     if [ "$action" = uninstall ] && [ ! -d "$HOME/Library/Application Support/PushMPC/plex-native" ]; then agent_remove; fi
 fi

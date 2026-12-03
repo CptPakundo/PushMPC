@@ -328,7 +328,8 @@ class Pushmpc < Formula
       #              uninstall takes it out again
       #   Plex       on macOS, install also puts PushMPC into Plex for Mac / Plex HTPC when they are in /Applications
       #              (pushmpc-plex-mac.sh: Plex's original library backed up, a self-test with Plex's own player, a
-      #              LaunchAgent that re-applies it after Plex updates); uninstall gives Plex back exactly
+      #              re-check that puts it back after a Plex update when a PushMPC player starts; no LaunchAgent);
+      #              uninstall gives Plex back exactly
       #   IINA, VLC  on macOS, install also sets up IINA (the PushMPC plugin and the bridge into IINA's own player) and VLC
       #              (frame generation and FSR upscaling) when they are installed, each with a self-test; neither app
       #              is modified, and uninstall takes both out again
@@ -356,7 +357,7 @@ class Pushmpc < Formula
         rm -rf "$data/pushmpc/pmml-download"
       fi
       # Stremio, Jellyfin Desktop and the Jellyfin / Plex MPV shims on macOS (pushmpc-apps-mac.sh in the Mac bundle): the
-      # bridge inside the apps' own player (a small stand-in libmpv in the app, self-tested; a LaunchAgent puts it back
+      # bridge inside the apps' own player (a small stand-in libmpv in the app, self-tested; a re-check when a PushMPC player starts puts it back
       # after an app update), the shims switched to Homebrew's mpv with the PushMPC block beside their conf.json
       appsdir="$data/pushmpc/plex-mac"; appstgz="#{opt_pkgshare}/plex-mac/pushmpc-plex-mac.tar.gz"
       if [ "$(uname -s)" = Darwin ]; then
@@ -365,7 +366,7 @@ class Pushmpc < Formula
         fi
         if [ -f "$appsdir/pushmpc-apps-mac.sh" ]; then
           ax=''; [ "$artcnn" = 0 ] || ax="include=\\"#{opt_pkgshare}/mpv/pushmpc-artcnn.conf\\""
-          ag=''; [ "$action" != install ] || ag=--agent
+          ag=''   # no LaunchAgent (nothing runs without an open PushMPC player): install removes one left by an earlier build
           aout=$(/bin/sh "$appsdir/pushmpc-apps-mac.sh" "$action" --from "$appsdir" --bridge "#{opt_lib}/pushmpc/pushmpc-iina.so" \\
             --mpv "#{formula_opt_bin("mpv")}/mpv" --integration "#{opt_libexec}/mpv-integration.sh" --vpy "#{opt_pkgshare}/pushmpc.vpy" \\
             --vsscript "#{HOMEBREW_PREFIX}/etc/mpv/scripts/pushmpc-vsscript.lua" ${ax:+--extra "$ax"} $ag 2>&1); arc=$?
@@ -378,7 +379,7 @@ class Pushmpc < Formula
         rm -rf "$pm"; rmdir "$data/pushmpc" "$data" 2>/dev/null || true; echo "PushFlow for the ml backend removed"
       fi
       # The Mac bundle (resource plex-mac, unpacked into $data/pushmpc/plex-mac): Plex for Mac / Plex HTPC (the proxy
-      # libavfilter in the app, pushmpc-plex-mac.sh, with a LaunchAgent that puts it back after a Plex update), and IINA and
+      # libavfilter in the app, pushmpc-plex-mac.sh, put back after a Plex update when a PushMPC player starts), and IINA and
       # VLC (pushmpc-mac-players.sh: the IINA plugin and bridge, the VLC module with FSR; neither app is modified)
       plextgz="#{opt_pkgshare}/plex-mac/pushmpc-plex-mac.tar.gz"; plexdir="$data/pushmpc/plex-mac"
       bridge="#{opt_lib}/pushmpc/pushmpc-iina.so"
@@ -391,7 +392,7 @@ class Pushmpc < Formula
               if rm -rf "$plexdir.new" && mkdir -p "$plexdir.new" && tar -xzf "$plextgz" -C "$plexdir.new" && rm -rf "$plexdir" && mv "$plexdir.new" "$plexdir"; then
                 if has_plex; then
                   echo "Plex for Mac:"
-                  /bin/sh "$plexdir/pushmpc-plex-mac.sh" install --from "$plexdir" --agent || echo "  Plex: not set up (see above); the rest of PushMPC is"
+                  /bin/sh "$plexdir/pushmpc-plex-mac.sh" install --from "$plexdir" || echo "  Plex: not set up (see above); the rest of PushMPC is"
                 fi
                 if has_players && [ -f "$plexdir/pushmpc-mac-players.sh" ]; then
                   echo "IINA and VLC:"

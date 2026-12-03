@@ -3561,22 +3561,27 @@ switch ($Action) {
         $cap = @(Find-CaptureOnlyPlayers $mpvRows)
         if (-not $vlcOk) { $cap += 'VLC (no VLC module in this build)' }
         try { Install-CaptureRoute $state $cap } catch { Warn "Capture mode: not set up ($($_.Exception.Message))" }
-        # the updater: <InstallDir>\PushMpcUpdater.exe (the filter starts "--auto" at most once a day) and the logon
-        # task \PushMPC\Apply pending update (installs a downloaded update when MPC-HC is not running)
         # the elevated logon tasks of earlier builds go (re-checks now run when a PushMPC player starts); a Repair may ask again
         Remove-LegacyTasks
         if (-not $DryRun -and (Test-Path -LiteralPath $RecheckDeclined)) { Remove-Item -LiteralPath $RecheckDeclined -Force -ErrorAction SilentlyContinue }
+        # the updater: <InstallDir>\PushMpcUpdater.exe (the filter starts "--auto" at most once a day, and stops it when the
+        # player closes) and, ONLY while automatic updates are on, the logon task \PushMPC\Apply pending update (installs a
+        # downloaded update when MPC-HC is not running). "--sync-task" registers or removes it from the setting; Setup and
+        # the settings page call it again whenever the setting is written.
         $upd = Join-Path $InstallDir 'filter\PushMpcUpdater.exe'
         if (Test-Path $upd) {
             Progress 97 'Setting up updates'
             $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
-            if ($DryRun) { Dry "would copy $upd to $rootUpd and register the logon task \PushMPC\Apply pending update" }
+            if ($DryRun) { Dry "would copy $upd to $rootUpd and register the logon task \PushMPC\Apply pending update when automatic updates are on" }
             else {
                 Copy-Item $upd $rootUpd -Force
                 if ($NoTask) { Info 'Logon task skipped (-NoTask)' }
                 else {
-                    $p = Start-Process -FilePath $rootUpd -ArgumentList @('--register-task', '--install-dir', "`"$InstallDir`"") -Wait -PassThru -WindowStyle Hidden
-                    if ($p.ExitCode -eq 0) { Info 'Updates: PushMpcUpdater.exe and the logon task \PushMPC\Apply pending update' } else { Warn "The logon task could not be registered (exit $($p.ExitCode)); updates still install when the filter next checks." }
+                    $auto = (Get-ItemProperty 'HKCU:\Software\PushMPC\Update' -Name Enabled -ErrorAction SilentlyContinue).Enabled -ne 0
+                    $p = Start-Process -FilePath $rootUpd -ArgumentList @('--sync-task', '--install-dir', "`"$InstallDir`"") -Wait -PassThru -WindowStyle Hidden
+                    if ($p.ExitCode -ne 0) { Warn "The logon task could not be set up (exit $($p.ExitCode)); updates still install when the filter next checks." }
+                    elseif ($auto) { Info 'Updates: PushMpcUpdater.exe and the logon task \PushMPC\Apply pending update (automatic updates are on)' }
+                    else { Info 'Updates: PushMpcUpdater.exe; automatic updates are off, so no logon task' }
                 }
             }
         }

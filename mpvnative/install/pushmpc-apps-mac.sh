@@ -13,8 +13,11 @@
 #                 <prefix>/lib/pushmpc/pushmpc-iina.so; default: looked up there)
 #   --mpv --integration --vpy --vsscript --extra   for the shims: Homebrew's mpv, mpv-integration.sh, pushmpc.vpy,
 #                 Homebrew mpv's VSScript helper script, extra lines for the block (pushmpc-setup passes them)
-#   --agent       (install) also the LaunchAgent com.pushmpc.apps-reapply: at login and whenever one of these apps is
-#                 replaced (an update) it runs "install --if-needed"; uninstall removes it
+#   --agent       (install; opt-in, pushmpc-setup does not pass it: nothing runs without an open PushMPC player) also the
+#                 LaunchAgent com.pushmpc.apps-reapply: at login and whenever one of these apps is
+#                 replaced (an update) it runs "install --if-needed"; uninstall removes it. Without it, install removes such
+#                 an agent left by an earlier build; the usual re-check after an app update is "install --if-needed",
+#                 which pushmpc.lua starts when a PushMPC player (mpv) starts.
 #   --json        one JSON object per target on stdout ({"target","action","state","detail"}), the log on stderr
 #
 # Targets:
@@ -79,7 +82,7 @@ while [ $# -gt 0 ]; do
         *) echo "pushmpc-apps-mac.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
-case $action in install|uninstall|status) ;; *) sed -n '2,17p' "$0" >&2; exit 2 ;; esac
+case $action in install|uninstall|status) ;; *) sed -n '2,21p' "$0" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 [ -n "$from" ] || from=$here
 R=${PUSHMPC_APPS_MAC_ROOT:-}
@@ -382,6 +385,7 @@ $apps
 EOF
         agent_write "$@"
     fi
+    if [ "$action" = install ] && [ "$agent" = 0 ] && [ "$ifneeded" = 0 ]; then agent_remove; fi   # one left by an earlier build
     if [ "$action" = uninstall ] && [ "$target" = auto ]; then
         agent_remove
         rmdir "$ST" "$(dirname "$ST")" 2>/dev/null

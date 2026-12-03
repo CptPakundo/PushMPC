@@ -389,6 +389,16 @@ void WriteAppsEntry(const std::wstring& version) {
     UiLine(L"Windows Apps entry written (" + key + L")");
 }
 
+// the updater's logon task \PushMPC\Apply pending update exists only while automatic updates are on: after every write
+// of Update\Enabled, "PushMpcUpdater.exe --sync-task" registers or removes it (never in a sandbox or a dry run)
+void SyncUpdateTask() {
+    if (opt.sandbox || opt.dryRun) return;
+    std::wstring upd = JoinPath(g_installDir, kUpdaterExe);
+    if (!FileExists(upd)) return;
+    int rc = RunHidden(QuoteArg(upd) + L" --sync-task --install-dir " + QuoteArg(g_installDir), nullptr);
+    Log::Writef(L"updater --sync-task -> %d (automatic updates %s)", rc, RegGetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", 1) ? L"on" : L"off");
+}
+
 std::wstring ScratchDir() { return JoinPath(TempDir(), Format(L"PushMPC-Setup-%lu", GetCurrentProcessId())); }
 // AMD FSR SDK 2.4 (FSR 4.1 INT8 upscaling on Radeon RX 6000 / 7000 / 9000): offered on the welcome page, on by default
 // (unlocks are on unless the user says no); unchecked = the runtime package's SDK 2.3 set (-FidelityFx Package)
@@ -468,6 +478,7 @@ Result DoInstall(Op op, bool autoUpdates) {
         // always written: the wizard's checkbox, or with --quiet the current value (absent = on). A quiet install thus
         // leaves the same Update\Enabled as the default checkbox, and a repair keeps the user's choice.
         RegSetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", autoUpdates ? 1 : 0);
+        SyncUpdateTask();
         RegSetStr(HKEY_CURRENT_USER, UpdateKey(), L"InstalledVersion", Widen(v));
         if (downloadedRuntime) {   // the package (~750 MB) is no longer needed once the runtime is in place
             std::wstring pkg = Widen(plan["runtime-file"]);
@@ -499,6 +510,8 @@ Result DoUpdate() {
         UiProgress(100, L"Done");
         return res;
     }
+    // the maintenance page wrote Update\Enabled: the logon task follows it (this path never runs the installer script)
+    SyncUpdateTask();
     std::wstring status, message;
     auto onLine = [&](const std::string& raw) {
         std::wstring l = Widen(raw);
@@ -514,7 +527,9 @@ Result DoUpdate() {
     rc = RunHidden(base + L" --apply", onLine);
     res.ok = rc == 0;
     res.message = message;
-    if (rc == 2) res.message += L"\r\nClose MPC-HC (or MPC-BE), then run Update again (or it installs at your next sign-in).";
+    if (rc == 2) res.message += RegGetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", 1)
+        ? L"\r\nClose MPC-HC (or MPC-BE), then run Update again (or it installs at your next sign-in)."
+        : L"\r\nClose MPC-HC (or MPC-BE), then run Update again.";
     if (res.ok) UiProgress(100, L"Updated");
     return res;
 }

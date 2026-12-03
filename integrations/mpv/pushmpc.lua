@@ -799,18 +799,33 @@ if native then
     end)
 end
 
--- After a Plex or player update (Windows): PushMPC's re-check (pushmpc-install.ps1 recheck: hidden, as the user, never
--- elevated; Windows asks for administrator permission only when the Plex proxy or a libmpv swap must go back in), when a
--- PushMPC player starts and only when such a route is installed. It replaces the elevated logon tasks of earlier builds.
-if is_windows and os.getenv("LOCALAPPDATA") then
-    local base = os.getenv("LOCALAPPDATA") .. "\PushMPC"
-    local function exists(p) local f = io.open(p, "rb"); if f then f:close(); return true end; return false end
-    local script = base .. "\filter\pushmpc-install.ps1"
-    if exists(script) and (exists(base .. "\libmpv-swap\libmpv.json") or exists(base .. "\plex\plex.json") or exists(base .. "\plexnative\pushmpc-plex-native.ps1")) then
-        local ps = (os.getenv("SystemRoot") or "C:\Windows") .. "\System32\WindowsPowerShell\v1.0\powershell.exe"
-        mp.command_native_async({ name = "subprocess", playback_only = false, detach = true,
-            args = { ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", script, "recheck", "-InstallDir", base } },
-            function() end)
-        msg.verbose("route re-check started (pushmpc-install.ps1 recheck)")
+-- After a Plex or player update: PushMPC's re-check when a PushMPC player starts (no logon task or LaunchAgent: nothing
+-- runs without an open player), only when such a route is installed.
+--   Windows: pushmpc-install.ps1 recheck (hidden, as the user, never elevated; Windows asks for administrator permission
+--            only when the Plex proxy or a libmpv swap must go back in)
+--   macOS:   pushmpc-plex-mac.sh / pushmpc-apps-mac.sh install --if-needed (only apps that had PushMPC and lost it)
+do
+    local utils = require 'mp.utils'
+    local function info(p) local ok, i = pcall(utils.file_info, p); return ok and i or nil end
+    local function run(args) mp.command_native_async({ name = "subprocess", playback_only = false, detach = true, args = args }, function() end) end
+    if is_windows and os.getenv("LOCALAPPDATA") then
+        local base = os.getenv("LOCALAPPDATA") .. "\PushMPC"
+        local script = base .. "\filter\pushmpc-install.ps1"
+        if info(script) and (info(base .. "\libmpv-swap\libmpv.json") or info(base .. "\plex\plex.json") or info(base .. "\plexnative\pushmpc-plex-native.ps1")) then
+            local ps = (os.getenv("SystemRoot") or "C:\Windows") .. "\System32\WindowsPowerShell\v1.0\powershell.exe"
+            run({ ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", script, "recheck", "-InstallDir", base })
+            msg.verbose("route re-check started (pushmpc-install.ps1 recheck)")
+        end
+    elseif not is_windows and os.getenv("HOME") and (mp.get_property("platform", "") == "darwin" or info("/System/Library/CoreServices/SystemVersion.plist")) then
+        local home = os.getenv("HOME")
+        local dir = (os.getenv("XDG_DATA_HOME") or (home .. "/.local/share")) .. "/pushmpc/plex-mac"
+        local sup = home .. "/Library/Application Support/PushMPC"
+        for _, t in ipairs({ { "pushmpc-plex-mac.sh", sup .. "/plex-native" }, { "pushmpc-apps-mac.sh", sup .. "/apps-mac" } }) do
+            local st = info(t[2])
+            if info(dir .. "/" .. t[1]) and st and st.is_dir then
+                run({ "/bin/sh", dir .. "/" .. t[1], "install", "--from", dir, "--if-needed", "--json" })
+                msg.verbose("route re-check started (" .. t[1] .. " install --if-needed)")
+            end
+        end
     end
 end
