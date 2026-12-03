@@ -2916,13 +2916,13 @@ struct PushCore {
             // the stages outside the graph: Intel VSR (bridge timestamps) as the upscaler, Intel VPL as the frame generation
             if (ivsrOn && p.srMs < 0 && !ivsrMs.empty()) { p.srMs = ivsrMs.front(); ivsrMs.pop_front(); }
             if (vplOn && p.fgBatchMs < 0 && !vplMs.empty()) { p.fgBatchMs = vplMs.front(); p.fg1Ms = p.fgBatchMs; vplMs.pop_front(); }
-            if (auto c = decisionOf.find(p.sourceFrameId); c != decisionOf.end() && c->second == 4) {
-                // P71 (cold_groups.h): a group right after the GPU idled (a seek's flush, a reload, the first frame) ran
-                // cold: not the stream's cost. Kept out of the cost windows, the stage block and the hosts' timings
-                // (Auto's learned costs), as round 15a does for pairs made at the old multiplier.
+            if (auto c = decisionOf.find(p.sourceFrameId); c != decisionOf.end() && (c->second == 4 || (c->second == 3 && p.fgBatchMs > 0))) {
+                // P71 (cold_groups.h): the reset pair's seed group and the groups right after it (a seek, a reload, the
+                // first frame) ran cold: not the stream's cost. Kept out of the cost windows, the stage block and the hosts'
+                // timings (Auto's learned costs), as round 15a does for pairs made at the old multiplier.
                 if (coldGroupsKept++ < 16)
-                    veyra::log::info("pushcore", std::format("warm-up: frame generation group of source frame {} after the GPU idled: colour {:.2f}, SR {:.2f}, FG {:.2f} ms (not counted in the cost windows)",
-                                                             p.sourceFrameId, p.colorMs, p.srMs, p.fgBatchMs));
+                    veyra::log::info("pushcore", std::format("warm-up: {} of source frame {} after a reset: colour {:.2f}, SR {:.2f}, FG {:.2f} ms (not counted in the costs)",
+                                                             c->second == 3 ? "seed group" : "frame generation group", p.sourceFrameId, p.colorMs, p.srMs, p.fgBatchMs));
                 decisionOf.erase(c); gapOf.erase(p.sourceFrameId);
                 continue;
             }
@@ -3337,9 +3337,9 @@ struct PushCore {
         }
 
         const bool reset = needReset || (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) || !haveReal;
-        // P71: the GPU idled for this stream (a flush: a seek, also while playing; a reload; the graph's first frame), not
-        // a caller's discontinuity alone (a catch-up skip): the next groups run cold (cold_groups.h)
-        if (needReset || !haveReal) coldGroups.Start();
+        // P71: every reset (a flush: a seek, also while playing; a reload; the graph's first frame; a host whose seek is
+        // only the discontinuity flag, as mpvnative's; a catch-up skip too): the next groups may run cold (cold_groups.h)
+        if (reset) coldGroups.Start();
         Batch b;
         b.sourceIndex = sourceIndex;
         b.realPts = pts;

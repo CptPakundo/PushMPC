@@ -1485,9 +1485,12 @@ int main()
             EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR h, HDC, LPRECT r, LPARAM lp) -> BOOL {
                 MONITORINFOEXW mi = {}; mi.cbSize = sizeof(mi); GetMonitorInfoW(h, &mi);
                 reinterpret_cast<std::vector<Mon>*>(lp)->push_back({ h, *r, mi.szDevice }); return TRUE; }, reinterpret_cast<LPARAM>(&mons));
-            int same = 0;
+            int same = 0, asked = 0;
             std::wstring seen;
             for (const Mon& m : mons) {
+                DEVMODEW dm0 = {}; dm0.dmSize = sizeof(dm0);
+                if (!EnumDisplaySettingsW(m.dev.c_str(), ENUM_CURRENT_SETTINGS, &dm0) || dm0.dmDisplayFrequency <= 1) continue;   // a virtual display without a rate
+                ++asked;
                 HWND w = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"p71", WS_POPUP, m.r.left + 10, m.r.top + 10, 64, 64, nullptr, nullptr, nullptr, nullptr);
                 if (!w) continue;
                 const Display q = QueryDisplay(w, VrrMode::Off, false);
@@ -1497,8 +1500,8 @@ int main()
                 seen += std::format(L"{}{:.3f} Hz lead {} us", seen.empty() ? L"" : L"; ", q.refreshHz, LeadUsFor(q.refreshHz));
                 DestroyWindow(w);
             }
-            check(!mons.empty() && same == int(mons.size()), L"Deliver lead: each display's own rate through a window placed on it",
-                  std::format(L"{} display(s): {}", mons.size(), seen));
+            if (!asked) wprintf(L"  (no display with a refresh rate here: the per-display lead is not checked)\n");
+            else check(same == asked, L"Deliver lead: each display's own rate through a window placed on it", std::format(L"{} display(s): {}", asked, seen));
         }
         // R4, the late rules per pair: the deliverer judges each output by its own pair's span (the submitted timestamps)
         {

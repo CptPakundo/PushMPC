@@ -4843,6 +4843,7 @@ void CPushMpcFilter::DelivererLoop()
             continue;
         }
         REFERENCE_TIME now = 0;
+        REFERENCE_TIME itStep = 0;   // P71: the item's pair step, read before the precise wait (PairStep takes m_sideLock)
         if (!StreamNow(now)) {
             // paused/prerolling: the first frame after the start or a flush completes the pause (MPC-VR's Ready);
             // after a seek it waits until the first pair is ready (PushMPC M2c preroll lead, at most 400 ms)
@@ -4866,10 +4867,11 @@ void CPushMpcFilter::DelivererLoop()
                 Log(std::format("Deliver lead {} us -> {} us (the window's display: {:.3f} Hz)", lead / 10, now10 / 10, m_leadHz.load()));
                 lead = now10;
             }
+            itStep = PairStep(it.start, it.kind);
             if (!WaitUntil(it.start - lead, it.gen)) continue; // state change: re-evaluate the same item
             StreamNow(now);
             const uint32_t mult = std::max<uint32_t>(1, m_mult);
-            const REFERENCE_TIME srcStep = PairStep(it.start, it.kind);
+            const REFERENCE_TIME srcStep = itStep;
             const REFERENCE_TIME late = now - it.start;
             const bool lateGen = it.kind == 1 && pm::LateGenerated(late, srcStep, mult);
             const bool lateReal = it.kind != 1 && pm::LateReal(late, srcStep) && ReadySize() > 0 && !m_stepMode;
@@ -4933,7 +4935,7 @@ void CPushMpcFilter::DelivererLoop()
         if (StreamNow(after)) {
             lateMs = double(after - it.start) / 1e4;
             const uint32_t mult = std::max<uint32_t>(1, m_mult);
-            if (it.kind == 1 && pm::LateGenerated(after - it.start, PairStep(it.start, it.kind), mult)) m_lateDelivered++;
+            if (it.kind == 1 && pm::LateGenerated(after - it.start, itStep > 0 ? itStep : PairStep(it.start, it.kind), mult)) m_lateDelivered++;
         }
         if (m_csv) fprintf(m_csv, "%.3f,%.3f,%.3f,%d,%llu,%.3f,%zu,%.3f,0,%d\n", QpcMs(q0), QpcMs(q1 - q0), it.start / 1e4, it.kind, it.src, lateMs, depth, QpcMs(q0 - it.copiedQpc), m_fgLevel.load());
         if (m_csv && QpcMs(q1 - m_csvFlushQpc) > 300.0) { fflush(m_csv); m_csvFlushQpc = q1; } // readable while paused/stepping
@@ -5777,6 +5779,7 @@ void CPushMpcFilter::AutoLoop()
         }
         if (g_benchSerial.load() != benchSeen) { benchSeen = g_benchSerial.load(); m_learnedLoaded = false; LoadLearned(); m_lastCostChangeQpc = 0; }
         pm::Display d = pm::QueryDisplay(wnd, s.vrr, m_gpu.nvidia());
+        m_leadHz = d.refreshHz;   // P71: the deliverer's lead follows the window's display (a move, a mode change)
         {
             // the deband pass's measured cost and what pushcore runs (its own fallback when a method did not start)
             PushCoreStats st = { sizeof(st) };
@@ -5872,7 +5875,6 @@ void CPushMpcFilter::AutoLoop()
         {
             pm::Costs costs; pm::Gpu g;
             { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d; }
-            m_leadHz = d.refreshHz;   // P71: the deliverer's lead follows the window's display (a move, a mode change)
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
             c = pm::Decide(s, src, d, costs, g);
         }
