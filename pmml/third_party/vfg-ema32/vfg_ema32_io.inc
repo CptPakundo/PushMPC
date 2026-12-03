@@ -49,9 +49,10 @@ void ioFromRgb(OnnxBuilder& gb, const std::string& rgb, bool yuv, const std::str
     const std::string mx = ioColour(gb, colour, 6);
     const std::string zero = ioScalar(gb, 0.0f, "io_zero"), one = ioScalar(gb, 1.0f, "io_one"), two = ioScalar(gb, 2.0f, "io_two");
     auto code = [&](const std::string& x, const std::string& name) {
-        const std::string q = gb.addNode("Round", { gb.addNode("Mul", { gb.addNode("Clip", { x, zero, one }), mx }) });
-        if (gb.opts.floatPlanes) gb.addNode("Identity", { q }, name);
-        else gb.addNode("Cast", { q }, name, "", { makeAttrInt("to", kOnnxUint16) });
+        const std::string scaled = gb.addNode("Mul", { gb.addNode("Clip", { x, zero, one }), mx });
+        // float codes are rounded by the host (WebGPU has no Round)
+        if (gb.opts.floatPlanes) gb.addNode("Identity", { scaled }, name);
+        else gb.addNode("Cast", { gb.addNode("Round", { scaled }) }, name, "", { makeAttrInt("to", kOnnxUint16) });
     };
     std::string ch[3];
     for (int i = 0; i < 3; ++i) ch[i] = gb.sliceAxes(rgb, { i }, { i + 1 }, { 1 });

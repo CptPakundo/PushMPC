@@ -59,6 +59,8 @@ bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int
     if (opt.gatherWarp || opt.fp32) { if (err) *err = "VFG-EMA: this graph variant is not built yet"; return false; }
     vd::FgxBuildOptions bo;
     bo.tanhGelu = opt.tanhGelu;
+    bo.padChannels = opt.padChannels;
+    bo.headProbe = opt.headProbe;
     std::string e;
     bool ok = false;
     if (graph == "backbone") ok = vd::buildFgxEma32BackboneOnnx(w.t, uint32_t(padH), uint32_t(padW), bo, *out, e);
@@ -170,7 +172,7 @@ public:
         if (!vfgEmaBuild(w, "flowhead", padW, padH, opt, &bytes, err)) return false;
         head_ = detail::createOrtGraph(runtimeDir, b, bytes, {}, err, true);
         if (!head_) return false;
-        describe_ = "VFG-EMA " + std::to_string(padW) + "x" + std::to_string(padH) + (opt.fp32 ? " fp32" : " fp16") + (opt.tanhGelu ? " tanh-gelu" : "") +
+        describe_ = "VFG-EMA " + std::to_string(padW) + "x" + std::to_string(padH) + (opt.fp32 ? " fp32" : " fp16") + (opt.tanhGelu ? " tanh-gelu" : "") + (opt.padChannels ? " pad-channels" : "") +
                     (opt.gatherWarp ? " gather-warp" : "") + " on " + backbone_->describe();
         return true;
     }
@@ -189,12 +191,28 @@ public:
         const double t0 = detail::nowMs();
         if (!head_->run(in, &out, err)) return false;
         headMs = detail::nowMs() - t0;
+        probes_.clear();
         for (const auto& o : out) {
             if (o.name == "flow") toFloats(o, flow);
             else if (o.name == "mask") toFloats(o, mask);
+            else if (o.name.rfind("probe_", 0) == 0) { std::vector<float> v; toFloats(o, &v); probes_.push_back({o.name, std::move(v)}); }
         }
         return flow->size() == size_t(8) * padH_ * padW_ && mask->size() == size_t(4) * padH_ * padW_;
     }
+    void features(std::vector<std::pair<std::string, std::vector<float>>>* out) const override {
+        out->clear();
+        for (const auto& f : feats_) { std::vector<float> v; toFloats(f, &v); out->push_back({f.name, std::move(v)}); }
+    }
+    bool flowFrom(float t, const std::vector<std::pair<std::string, std::vector<float>>>& feats, std::vector<float>* flow, std::vector<float>* mask,
+                  std::string* err) override {
+        std::vector<detail::GraphTensor> saved = feats_;
+        for (size_t i = 0; i < feats_.size() && i < feats.size(); ++i)
+            feats_[i] = tensorOf(feats_[i].name, feats_[i].shape, feats[i].second.data(), feats[i].second.size(), opt_.fp32);
+        const bool ok = this->flow(t, flow, mask, err);
+        feats_ = saved;
+        return ok;
+    }
+    void probes(std::vector<std::pair<std::string, std::vector<float>>>* out) const override { *out = probes_; }
     std::string describe() const override { return describe_; }
 
 private:
@@ -203,6 +221,7 @@ private:
     std::unique_ptr<detail::GraphSession> backbone_, head_;
     detail::GraphTensor imgs_;
     std::vector<detail::GraphTensor> feats_;
+    std::vector<std::pair<std::string, std::vector<float>>> probes_;
     std::string describe_;
 };
 
@@ -486,6 +505,8 @@ VfgEmaBuildOptions vfgEmaVariantFor(const Backend& b) {
     if (ep == "migraphx") v.gatherWarp = true;
     // 16-bit plane codes as float: every EP but the CPU and DirectML (TensorRT-RTX rejects a graph with UINT16 inputs whole)
     if (ep != "cpu" && ep != "dml") v.floatPlanes = true;
+    // WebGPU EP 0.5.0: FP16 Conv with input channels not a multiple of 4 gives wrong sums (the flow head's 135 and 95): zero-pad them
+    if (ep == "webgpu") v.padChannels = true;
     const char* env = std::getenv("PMML_VFG_VARIANT");
     if (env && *env) {
         const std::string s = env;
@@ -493,6 +514,7 @@ VfgEmaBuildOptions vfgEmaVariantFor(const Backend& b) {
         v.gatherWarp = s.find("gather-warp") != std::string::npos;
         v.fp32 = s.find("fp32") != std::string::npos;
         v.floatPlanes = s.find("float-planes") != std::string::npos;
+        v.padChannels = s.find("pad-channels") != std::string::npos;
     }
     return v;
 }
@@ -531,7 +553,7 @@ public:
         if (!vfgEmaBuildMerge(o.width, o.height, target, yuv_, opt_, &bytes, err) || !make(&merge_)) return false;
         std::ostringstream d;
         d << "pmml VFG-EMA " << o.tier << " (flow " << g_.flowW << "x" << g_.flowH << ", padded " << g_.padW << "x" << g_.padH << ") for " << o.width << "x"
-          << o.height << (opt_.fp32 ? ", fp32" : ", fp16") << (opt_.tanhGelu ? ", tanh GELU" : "") << (opt_.gatherWarp ? ", gather warp" : "") << " on "
+          << o.height << (opt_.fp32 ? ", fp32" : ", fp16") << (opt_.tanhGelu ? ", tanh GELU" : "") << (opt_.gatherWarp ? ", gather warp" : "") << (opt_.padChannels ? ", padded conv channels" : "") << " on "
           << pack_->describe() << ", intermediates in host memory, sessions in " << int(detail::nowMs() - t0) << " ms";
         describe_ = d.str();
         return true;

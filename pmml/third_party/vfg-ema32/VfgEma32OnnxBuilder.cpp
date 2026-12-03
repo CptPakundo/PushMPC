@@ -298,6 +298,23 @@ struct OnnxBuilder {
 
     std::string conv2d(const std::string& x, const FgxTensor& wt, const FgxTensor* bt,
                        int64_t stride, int64_t pad, int64_t dilation, int64_t groups, const std::string& tag) {
+        const int64_t cin = wt.dims[1], extra = (4 - cin % 4) % 4;
+        if (opts.padChannels && groups == 1 && cin > 4 && extra) {
+            // PushMPC: zero input channels up to a multiple of 4 and zero weights for them: the same sums
+            FgxTensor wp;
+            wp.dims = { wt.dims[0], cin + extra, wt.dims[2], wt.dims[3] };
+            const size_t k = size_t(wt.dims[2] * wt.dims[3]);
+            wp.fp16.assign(size_t(wt.dims[0] * (cin + extra)) * k, 0);
+            for (int64_t o = 0; o < wt.dims[0]; ++o)
+                std::copy_n(wt.fp16.begin() + o * cin * k, cin * k, wp.fp16.begin() + o * (cin + extra) * k);
+            const std::string xp = addNode("Pad", { x, constI64({ 0, 0, 0, 0, 0, extra, 0, 0 }), constScalarFp16(0.0f) }, "", "",
+                                           { makeAttrString("mode", "constant") });
+            const bool keep = opts.padChannels;
+            opts.padChannels = false;
+            std::string y = conv2d(xp, wp, bt, stride, pad, dilation, groups, tag);
+            opts.padChannels = keep;
+            return y;
+        }
         std::string wn = constFp16(wt.fp16, wt.dims, tag + "_w");
         std::vector<std::string> ins = { x, wn };
         if (bt) ins.push_back(constFp16(bt->fp16, bt->dims, tag + "_b"));
@@ -1118,14 +1135,35 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
 
     // block.0 (135 -> 128 -> 128 -> 12 @ h4 x w4)
     std::string b0In = gb.addNode("Concat", { b5M0, b5M1, b5A0, b5A1, prevQ, currQ, tMapQ }, "", "", { makeAttrInt("axis", 1) });
-    std::string b0 = gb.convPrelu(b0In, weights, "block.0.conv.0.0.weight", "block.0.conv.0.0.bias", "block.0.conv.0.1.weight", 1, "blk0_c0", error); if (b0.empty()) return false;
+    std::vector<PbWriter> probes;   // PushMPC: options.headProbe
+    auto probe = [&](const std::string& x, const char* name, std::vector<int64_t> dims) {
+        if (!options.headProbe) return;
+        gb.addNode("Identity", { x }, std::string("probe_") + name);
+        probes.push_back(makeValueInfo(std::string("probe_") + name, ONNX_FLOAT16, dims));
+    };
+    probe(imgsQ, "imgs_q", { 2, 3, h4, w4 });
+    probe(b0In, "b0_in", { 1, 135, h4, w4 });
+    std::string b0;
+    if (options.headProbe) {   // the first conv and its PReLU apart
+        const auto* wt = gb.req(weights, "block.0.conv.0.0.weight", error, 4); if (!wt) return false;
+        const auto* bt = gb.req(weights, "block.0.conv.0.0.bias", error, 1); if (!bt) return false;
+        const auto* pt = gb.req(weights, "block.0.conv.0.1.weight", error, 1); if (!pt) return false;
+        b0 = gb.conv2d(b0In, *wt, bt, 1, 1, 1, 1, "blk0_c0");
+        probe(b0, "b0_c0_conv", { 1, 128, h4, w4 });
+        b0 = gb.prelu(b0, *pt, "blk0_c0_prelu");
+    } else {
+        b0 = gb.convPrelu(b0In, weights, "block.0.conv.0.0.weight", "block.0.conv.0.0.bias", "block.0.conv.0.1.weight", 1, "blk0_c0", error); if (b0.empty()) return false;
+    }
+    probe(b0, "b0_c0", { 1, 128, h4, w4 });
     b0 = gb.convPrelu(b0, weights, "block.0.conv.1.0.weight", "block.0.conv.1.0.bias", "block.0.conv.1.1.weight", 1, "blk0_c1", error); if (b0.empty()) return false;
     const auto* b0c2w = gb.req(weights, "block.0.conv.2.0.weight", error, 4); if (!b0c2w) return false;
     const auto* b0c2b = gb.req(weights, "block.0.conv.2.0.bias", error, 1);   if (!b0c2b) return false;
     b0 = gb.conv2d(b0, *b0c2w, b0c2b, 1, 1, 1, 1, "blk0_c2");
+    probe(b0, "b0", { 1, 12, h4, w4 });
 
     std::string b0Flow = gb.addNode("Mul", { gb.resizeBilinear4D(gb.sliceAxes(b0, { 0 }, { 8 }, { 1 }), 1, 8, H, W), cFour });
     std::string b0Mask = gb.resizeBilinear4D(gb.sliceAxes(b0, { 8 }, { 12 }, { 1 }), 1, 4, H, W);
+    probe(b0Flow, "b0_flow", { 1, 8, H, W });
 
     // 4-way backward warp at (H, W) using ONNX GridSample in FP32 (exact align_corners=1 + border clamp)
     std::vector<float> baseGrid(size_t(H * W * 2));
@@ -1159,6 +1197,7 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
     std::string wc0 = warpF32(currF32, 2, "warp_c0");
     std::string wp1 = warpF32(prevF32, 4, "warp_p1");
     std::string wc1 = warpF32(currF32, 6, "warp_c1");
+    probe(wp0, "warp_p0", { 1, 3, H, W });
 
     // block.1 (95 -> 128 -> 128 -> 12 @ h2 x w2)
     std::string extra = gb.addNode("Concat", { prevImg, currImg, wp0, wc0, wp1, wc1, b0Mask }, "", "", { makeAttrInt("axis", 1) });
@@ -1173,17 +1212,22 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
     std::string tMapH = gb.addNode("Mul", { tOnesH, tIn });
 
     std::string b1In = gb.addNode("Concat", { b4M0, b4M1, b4A0, b4A1, extraH, flowH, tMapH }, "", "", { makeAttrInt("axis", 1) });
+    probe(extraH, "extra_h", { 1, 22, h2, w2 });
+    probe(b1In, "b1_in", { 1, 95, h2, w2 });
     std::string b1 = gb.convPrelu(b1In, weights, "block.1.conv.0.0.weight", "block.1.conv.0.0.bias", "block.1.conv.0.1.weight", 1, "blk1_c0", error); if (b1.empty()) return false;
     b1 = gb.convPrelu(b1, weights, "block.1.conv.1.0.weight", "block.1.conv.1.0.bias", "block.1.conv.1.1.weight", 1, "blk1_c1", error); if (b1.empty()) return false;
     const auto* b1c2w = gb.req(weights, "block.1.conv.2.0.weight", error, 4); if (!b1c2w) return false;
     const auto* b1c2b = gb.req(weights, "block.1.conv.2.0.bias", error, 1);   if (!b1c2b) return false;
     b1 = gb.conv2d(b1, *b1c2w, b1c2b, 1, 1, 1, 1, "blk1_c2");
+    probe(b1, "b1", { 1, 12, h2, w2 });
 
     std::string b1Df = gb.addNode("Mul", { gb.resizeBilinear4D(gb.sliceAxes(b1, { 0 }, { 8 }, { 1 }), 1, 8, H, W), cTwo });
     std::string b1Dm = gb.resizeBilinear4D(gb.sliceAxes(b1, { 8 }, { 12 }, { 1 }), 1, 4, H, W);
     gb.addNode("Add", { b0Flow, b1Df }, "flow");
     gb.addNode("Add", { b0Mask, b1Dm }, "mask");
 
+    std::vector<PbWriter> outs = { makeValueInfo("flow", ONNX_FLOAT16, { 1, 8, H, W }), makeValueInfo("mask", ONNX_FLOAT16, { 1, 4, H, W }) };
+    outs.insert(outs.end(), probes.begin(), probes.end());
     outBytes = gb.serializeModel(
         "vfg_ema32_flow_head",
         {
@@ -1194,10 +1238,7 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
             makeValueInfo("b5_app_ps", ONNX_FLOAT16, { 2, 32, h4, w4 }),
             makeValueInfo("timestep",  ONNX_FLOAT16, { 1, 1, 1, 1 }),
         },
-        {
-            makeValueInfo("flow", ONNX_FLOAT16, { 1, 8, H, W }),
-            makeValueInfo("mask", ONNX_FLOAT16, { 1, 4, H, W }),
-        }, 17);
+        outs, 17);
     return true;
 }
 

@@ -44,6 +44,8 @@ struct VfgEmaBuildOptions {
     bool gatherWarp = false;   // the flow head's warp as Gather + bilinear weights instead of GridSample
     bool fp32 = false;         // the whole graph in float32 instead of float16
     bool floatPlanes = false;  // pack / merge take and give the 16-bit plane codes as float (EPs without UINT16 tensors)
+    bool padChannels = false;  // convolutions: input channels zero-padded to a multiple of 4 (WebGPU FP16 Conv, see vfgEmaVariantFor)
+    bool headProbe = false;    // checks only: the flow head also outputs its intermediates (VfgEmaFlowRunner::probes)
 };
 bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int padH, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out,
                  std::string* err);
@@ -83,6 +85,12 @@ public:
     virtual bool setPair(const float* imgsPad, std::string* err) = 0;
     // flow: [8][padH][padW] (4 pixel offsets x,y: prev and curr for the two warps), mask: [4][padH][padW] (softmax logits)
     virtual bool flow(float t, std::vector<float>* flow, std::vector<float>* mask, std::string* err) = 0;
+    // checks: the backbone's outputs (as float) after setPair; and the head on given backbone outputs
+    virtual void features(std::vector<std::pair<std::string, std::vector<float>>>* out) const = 0;
+    virtual bool flowFrom(float t, const std::vector<std::pair<std::string, std::vector<float>>>& feats, std::vector<float>* flow, std::vector<float>* mask,
+                          std::string* err) = 0;
+    // with headProbe: the head's intermediates from the last flow / flowFrom run
+    virtual void probes(std::vector<std::pair<std::string, std::vector<float>>>* out) const = 0;
     virtual std::string describe() const = 0;
     double backboneMs = 0, headMs = 0;
 };

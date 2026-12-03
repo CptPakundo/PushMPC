@@ -410,12 +410,15 @@ int cmdVfgGraphs(const Args& a) {
 
 // vfg-flow: VFG-EMA's network on one backend and graph variant, on a synthetic pair (a texture moved 12 px right and
 // 5 px down): the flow it finds, timings, and with --ref-backend B the difference to another backend / the upstream
-// graphs (--ref-variant default|tanh-gelu|gather-warp|fp32, comma-separated)
+// graphs (--ref-variant default|tanh-gelu|gather-warp|fp32|pad-channels|head-probe, comma-separated;
+// head-probe on both sides also compares the flow head's intermediates)
 pmml::VfgEmaBuildOptions variantOf(const std::string& s) {
     pmml::VfgEmaBuildOptions v;
     v.tanhGelu = s.find("tanh-gelu") != std::string::npos;
     v.gatherWarp = s.find("gather-warp") != std::string::npos;
     v.fp32 = s.find("fp32") != std::string::npos;
+    v.padChannels = s.find("pad-channels") != std::string::npos;
+    v.headProbe = s.find("head-probe") != std::string::npos;
     return v;
 }
 
@@ -438,8 +441,11 @@ int cmdVfgFlow(const Args& a) {
                     imgs[((size_t(f) * 3 + c) * ph + y) * pw + x] = v;
                 }
     const float t = float(std::atof(a.get("--t", "0.5").c_str()));
+    std::unique_ptr<pmml::VfgEmaFlowRunner> runner[2];
+    int which = 0;
     auto runOne = [&](const pmml::Backend& b, const pmml::VfgEmaBuildOptions& v, std::vector<float>* flow, std::vector<float>* mask) -> bool {
-        auto r = pmml::VfgEmaFlowRunner::create(*w, v, o.runtimeDir, b, pw, ph, &err);
+        auto& r = runner[which++];
+        r = pmml::VfgEmaFlowRunner::create(*w, v, o.runtimeDir, b, pw, ph, &err);
         if (!r) return false;
         if (!r->setPair(imgs.data(), &err) || !r->flow(t, flow, mask, &err)) return false;
         if (!r->flow(t, flow, mask, &err)) return false;   // second run: the timing without first-run setup
@@ -471,6 +477,31 @@ int cmdVfgFlow(const Args& a) {
         double mf = 0, mm = 0;
         const double rmsF = diff(flow, rf, &mf), rmsM = diff(mask, rm, &mm);
         std::printf("PMML_VFG_PARITY flow rms %.4f px max %.3f px; mask rms %.4f max %.3f\n", rmsF, mf, rmsM, mm);
+        // where it parts: each backbone output, then the head on the reference's backbone outputs
+        std::vector<std::pair<std::string, std::vector<float>>> fa, fr;
+        runner[0]->features(&fa);
+        runner[1]->features(&fr);
+        for (size_t i = 0; i < fa.size() && i < fr.size(); ++i) {
+            double m = 0, ref2 = 0;
+            for (float x : fr[i].second) ref2 += double(x) * x;
+            const double r = diff(fa[i].second, fr[i].second, &m);
+            std::printf("PMML_VFG_PARITY backbone %s rms %.4f (reference rms %.4f) max %.3f\n", fa[i].first.c_str(), r,
+                        std::sqrt(ref2 / double(fr[i].second.size())), m);
+        }
+        std::vector<float> hf, hm;
+        if (runner[0]->flowFrom(t, fr, &hf, &hm, &err)) {
+            const double rf2 = diff(hf, rf, &mf), rm2 = diff(hm, rm, &mm);
+            std::printf("PMML_VFG_PARITY head on the reference backbone: flow rms %.4f px max %.3f; mask rms %.4f max %.3f\n", rf2, mf, rm2, mm);
+            std::vector<std::pair<std::string, std::vector<float>>> pa, pr;   // with head-probe in both variants
+            runner[0]->probes(&pa);
+            runner[1]->probes(&pr);
+            for (size_t i = 0; i < pa.size() && i < pr.size(); ++i) {
+                double m = 0, ref2 = 0;
+                for (float x : pr[i].second) ref2 += double(x) * x;
+                const double r = diff(pa[i].second, pr[i].second, &m);
+                std::printf("PMML_VFG_PARITY %s rms %.4f (reference rms %.4f) max %.3f\n", pa[i].first.c_str(), r, std::sqrt(ref2 / double(pr[i].second.size())), m);
+            }
+        }
     }
     return 0;
 }
@@ -517,6 +548,8 @@ int cmdVfgIo(const Args& a) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // unbuffered: some EP libraries end the process from their unload without flushing stdout (WebGPU 0.5.0 on Windows)
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc < 2) { std::fprintf(stderr, "pmml_cli list|run|probe|auto [options] (pmml %s)\n", pmml::kVersion); return 2; }
     Args a;
     for (int i = 2; i < argc; ++i) {
