@@ -176,9 +176,9 @@ constexpr size_t kMax = 2;   // a graph holds at most two (the final and, under 
 std::mutex lock;
 std::vector<Entry>* entries = new std::vector<Entry>();   // never destroyed (see above)
 bool same(const veyra::pipeline::PushMpcVfxSrKey& a, const veyra::pipeline::PushMpcVfxSrKey& b) {
-    return a.inW == b.inW && a.inH == b.inH && a.outW == b.outW && a.outH == b.outH && a.quality == b.quality;
+    return a.inW == b.inW && a.inH == b.inH && a.outW == b.outW && a.outH == b.outH && a.quality == b.quality && a.bits == b.bits;
 }
-std::string text(const veyra::pipeline::PushMpcVfxSrKey& k) { return std::format("quality={} input={}x{} output={}x{}", k.quality, k.inW, k.inH, k.outW, k.outH); }
+std::string text(const veyra::pipeline::PushMpcVfxSrKey& k) { return std::format("quality={} bits={} input={}x{} output={}x{}", k.quality, k.bits, k.inW, k.inH, k.outW, k.outH); }
 bool removed(ID3D12Device* d) { return !d || FAILED(d->GetDeviceRemovedReason()); }
 // destroys the kept entries of `device` (nullptr: all); the caller holds `lock`
 void purgeLocked(ID3D12Device* device, const char* why) {
