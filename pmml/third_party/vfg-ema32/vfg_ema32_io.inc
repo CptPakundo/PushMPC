@@ -150,8 +150,22 @@ bool buildFgxMergeOnnx(const FgxFlowGeometry& g, bool yuv, const FgxBuildOptions
     const std::string cbx = gb.constFp32(bx, { 1, 1, 1, W }, "mg_base_x"), cby = gb.constFp32(by, { 1, 1, H, 1 }, "mg_base_y");
     const std::string kx = ioScalar(gb, 2.0f / float(W - 1), "mg_kx"), ky = ioScalar(gb, 2.0f / float(H - 1), "mg_ky");
     std::string sum;
+    std::string pbx, pby;   // gatherWarp: pixel positions
+    if (options.gatherWarp) {
+        std::vector<float> px(static_cast<size_t>(W)), py(static_cast<size_t>(H));
+        for (int64_t x = 0; x < W; ++x) px[size_t(x)] = float(x);
+        for (int64_t y = 0; y < H; ++y) py[size_t(y)] = float(y);
+        pbx = gb.constFp32(px, { 1, 1, 1, W }, "mg_pix_x");
+        pby = gb.constFp32(py, { 1, 1, H, 1 }, "mg_pix_y");
+    }
     for (int k = 0; k < 4; ++k) {
         const std::string fx = gb.sliceAxes(flowUp, { 2 * k }, { 2 * k + 1 }, { 1 }), fy = gb.sliceAxes(flowUp, { 2 * k + 1 }, { 2 * k + 2 }, { 1 });
+        if (options.gatherWarp) {
+            const std::string warped = gatherWarpF32(gb, (k % 2 == 0) ? "frame_a" : "frame_b", gb.addNode("Add", { fx, pbx }), gb.addNode("Add", { fy, pby }), 3, H, W);
+            const std::string term = gb.addNode("Mul", { warped, gb.sliceAxes(weights, { k }, { k + 1 }, { 1 }) });
+            sum = sum.empty() ? term : gb.addNode("Add", { sum, term });
+            continue;
+        }
         const std::string gx = gb.addNode("Add", { gb.addNode("Mul", { fx, kx }), cbx }), gy = gb.addNode("Add", { gb.addNode("Mul", { fy, ky }), cby });
         const std::string grid = gb.transpose(gb.addNode("Concat", { gx, gy }, "", "", { makeAttrInt("axis", 1) }), { 0, 2, 3, 1 });
         const std::string src = (k % 2 == 0) ? "frame_a" : "frame_b";

@@ -61,6 +61,7 @@ struct FgxBuildOptions {
                                 // UINT16 tensors or Round: TensorRT-RTX, WebGPU)
     bool padChannels = false;   // convolutions: input channels zero-padded to a multiple of 4 (WebGPU)
     bool headProbe = false;    // checks only: the flow head also outputs its intermediates (probe_*, FP16)
+    bool gatherWarp = false;   // the warps (flow head, merge) as GatherElements + bilinear weights, no GridSample (MIGraphX)
 };
 bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
                                uint32_t padH, uint32_t padW, const FgxBuildOptions& options,

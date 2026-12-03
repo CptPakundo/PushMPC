@@ -74,7 +74,7 @@ Choice choose(const std::vector<ProbeResult>& results, double sourceFps, int wan
 
 std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices) { return candidatesFor(devices, false); }
 
-bool vfgCandidateEp(const std::string& ep) { return ep == "trt-rtx" || ep == "webgpu" || ep == "openvino" || ep == "coreml"; }
+bool vfgCandidateEp(const std::string& ep) { return ep == "trt-rtx" || ep == "webgpu" || ep == "openvino" || ep == "coreml" || ep == "migraphx"; }
 
 std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices, bool vfg) {
     std::vector<Candidate> v;

@@ -97,11 +97,12 @@ bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int
 bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int padH, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out,
                  std::string* err) {
     if (padW < 32 || padH < 32 || padW % 32 || padH % 32) { if (err) *err = "VFG-EMA: the padded size must be a multiple of 32"; return false; }
-    if (opt.gatherWarp || opt.fp32) { if (err) *err = "VFG-EMA: this graph variant is not built yet"; return false; }
+    if (opt.fp32) { if (err) *err = "VFG-EMA: the fp32 graph variant is not built yet"; return false; }
     vd::FgxBuildOptions bo;
     bo.tanhGelu = opt.tanhGelu;
     bo.padChannels = opt.padChannels;
     bo.headProbe = opt.headProbe;
+    bo.gatherWarp = opt.gatherWarp;
     std::string e;
     bool ok = false;
     if (graph == "backbone") ok = vd::buildFgxEma32BackboneOnnx(w.t, uint32_t(padH), uint32_t(padW), bo, *out, e);
@@ -431,6 +432,7 @@ bool vfgEmaBuildMerge(int width, int height, int targetShort, bool yuv, const Vf
     vd::FgxBuildOptions bo;
     bo.fp32 = opt.fp32;
     bo.floatPlanes = opt.floatPlanes;
+    bo.gatherWarp = opt.gatherWarp;
     std::string e;
     if (!vd::buildFgxMergeOnnx(vd::computeFgxFlowGeometry(uint32_t(width), uint32_t(height), uint32_t(targetShort)), yuv, bo, *out, e)) {
         if (err) *err = e;

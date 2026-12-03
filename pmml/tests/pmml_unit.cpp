@@ -467,6 +467,21 @@ static void vfgEma32Golden() {
         CHECK(buildFgxGeluProbeOnnx(tanhOpt, 16, b) && std::string(b.begin(), b.end()).find("com.microsoft") == std::string::npos);
         CHECK(buildFgxGeluProbeOnnx(FgxBuildOptions{}, 16, b) && std::string(b.begin(), b.end()).find("com.microsoft") != std::string::npos);
     }
+    // A4: the Gather warp: no GridSample in the flow head or the merge graph (MIGraphX has none), GatherElements instead
+    {
+        FgxBuildOptions g;
+        g.gatherWarp = true;
+        std::vector<uint8_t> b;
+        std::string e;
+        CHECK(buildFgxEma32FlowHeadOnnx(w, 384, 704, g, b, e));
+        std::string s(b.begin(), b.end());
+        CHECK(s.find("GridSample") == std::string::npos && s.find("GatherElements") != std::string::npos);
+        CHECK(buildFgxEma32FlowHeadOnnx(w, 384, 704, FgxBuildOptions{}, b, e) && std::string(b.begin(), b.end()).find("GridSample") != std::string::npos);
+        const auto geo = computeFgxFlowGeometry(1280, 720, 384);
+        CHECK(buildFgxMergeOnnx(geo, true, g, b, e));
+        s.assign(b.begin(), b.end());
+        CHECK(s.find("GridSample") == std::string::npos && s.find("GatherElements") != std::string::npos);
+    }
     const char* lib = std::getenv("PMML_TEST_VFG_WEIGHTS");
     if (!lib || !*lib) { std::printf("vfg-ema golden: real weights skipped (PMML_TEST_VFG_WEIGHTS not set)\n"); return; }
     std::string e;
