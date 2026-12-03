@@ -5,12 +5,15 @@
 #include "pmml/pmml.h"
 #include "pmml/upscale.h"
 #include "VfgEma32OnnxBuilder.h"
+#include "pmml/vfg_ema.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -328,6 +331,55 @@ static void vfgEma32() {
     CHECK(!buildFgxEma32FlowHeadOnnx(w, 544, 960, bytes, e) && e.find("Missing FGXEMA32 tensor") != std::string::npos);
 }
 
+// VFG-EMA golden graphs: the builders must give the same bytes on every compiler and OS. A synthetic table of the real
+// layout (tests/vfg_ema32_layout.inc, names + shapes only) runs everywhere; PMML_TEST_VFG_WEIGHTS=<the library>
+// checks the real graphs too (the pinned 1.2.0 library's table)
+static void vfgEma32Golden() {
+    using namespace veyra::pipeline::amd_vfg_detail;
+    CHECK(pmml::sha256Hex("", 0) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK(pmml::sha256Hex("abc", 3) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    const char* m56 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    CHECK(pmml::sha256Hex(m56, 56) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    static const std::pair<const char*, std::vector<int64_t>> layout[] = {
+#include "vfg_ema32_layout.inc"
+    };
+    std::unordered_map<std::string, FgxTensor> w;
+    uint32_t seed = 1;
+    for (const auto& t : layout) {
+        FgxTensor& x = w[t.first];
+        x.dims = t.second;
+        size_t n = 1;
+        for (auto d : t.second) n *= size_t(d);
+        x.fp16.resize(n);
+        for (auto& v : x.fp16) { seed = seed * 1664525u + 1013904223u; v = uint16_t(0x2000u | ((seed >> 16) & 0x0fffu) | ((seed >> 4) & 0x8000u)); }
+    }
+    struct Golden { uint32_t padW, padH; const char *backbone, *flowhead; };
+    auto check = [&](const std::unordered_map<std::string, FgxTensor>& table, const Golden& g, const char* what) {
+        std::vector<uint8_t> b;
+        std::string e;
+        const bool okB = buildFgxEma32BackboneOnnx(table, g.padH, g.padW, b, e);
+        const std::string hb = okB ? pmml::sha256Hex(b.data(), b.size()) : e;
+        const bool okF = buildFgxEma32FlowHeadOnnx(table, g.padH, g.padW, b, e);
+        const std::string hf = okF ? pmml::sha256Hex(b.data(), b.size()) : e;
+        CHECK(hb == g.backbone && hf == g.flowhead);
+        if (hb != g.backbone || hf != g.flowhead) std::printf("  %s %ux%u: backbone %s flowhead %s\n", what, g.padW, g.padH, hb.c_str(), hf.c_str());
+    };
+    static const Golden synthetic[] = {
+        {960, 544, "9a8784aaf8cc76f981df25b8180df26176fd3b27963f7b14be56fd5e4ea757d7", "35f4f1e054f615f7c85c21dab56128c79741e69260f2c2f35cf7c5d6001f1890"},
+        {704, 384, "8301457b75e39b40c25a38c7278c340994a99384785d0640cb2fba00116549ca", "8680ab335e0f7c4b0f70c288eb0d9a6a93f38e36d4777aeb18891194ff02ad6f"},
+    };
+    for (const auto& g : synthetic) check(w, g, "synthetic");
+    const char* lib = std::getenv("PMML_TEST_VFG_WEIGHTS");
+    if (!lib || !*lib) { std::printf("vfg-ema golden: real weights skipped (PMML_TEST_VFG_WEIGHTS not set)\n"); return; }
+    std::string e;
+    CHECK(loadFgxEma32Weights(std::filesystem::u8path(lib), w, e) && w.size() == 226);
+    static const Golden real[] = {   // 1080p and 4K at 540 (the same network size), 1080p at 384
+        {960, 544, "7a7284f81b4c183ca71853c77b2e120f49ade48fbcb56c23c34f969e8ea227db", "3e463d465df234ea8dded117aee26fa547e304bea401aae2baa8d9401465a7cf"},
+        {704, 384, "8221e9483e5f004db60dae2c227861ccd6b72f0fa60d070396f77125c31312d4", "0e703a0c5814af790c2ad3b0c8ed3a8a7a18d821c91188438ab69b16b77eb052"},
+    };
+    for (const auto& g : real) check(w, g, "real");
+}
+
 static void upscaleRun() {
     const char* rt = std::getenv("PMML_TEST_RUNTIME");
     const char* graphs = std::getenv("PMML_TEST_GRAPHS");
@@ -448,6 +500,7 @@ int main() {
     upscaleTable();
     upscaleRun();
     vfgEma32();
+    vfgEma32Golden();
     std::printf(failures ? "pmml_unit: %d FAILED\n" : "pmml_unit: all passed%.0d\n", failures);
     return failures ? 1 : 0;
 }

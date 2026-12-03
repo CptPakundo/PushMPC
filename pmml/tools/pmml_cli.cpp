@@ -7,10 +7,13 @@
 //   probe  --size WxH [--pairs N] [--flow-once] ...                     one candidate on synthetic frames: medians (JSON)
 //   auto   --size WxH --fps F --mult M [--cache DIR]                     every flavor x EP x tier in its own process,
 //          the choice, the cache
+//   vfg-graphs --weights LIB --size WxH [--target 540] [--out DIR] [--layout F]   VFG-EMA graphs for a size: SHA-256
+//          (+ files; --layout: the table's names and shapes)
 // Common: --runtime DIR --models DIR --graphs DIR --backend ort:core:cpu:0 (or cpu, dml, trt-rtx, openvino, qnn,
 //         qnn-gpu, coreml, migraphx, ncnn) --tier fast|balanced|quality --motion H --fp16 --host-intermediates
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
+#include "pmml/vfg_ema.h"
 #include "y4m.h"
 
 #include <algorithm>
@@ -366,6 +369,41 @@ int cmdAuto(const Args& a, const char* argv0) {
     return choice.ok ? 0 : 1;
 }
 
+// vfg-graphs: VFG-EMA's graphs for one picture size: the weight table read from --weights, the graphs built, their
+// SHA-256 (golden checks across builds and OSes) and, with --out DIR, the .onnx files
+int cmdVfgGraphs(const Args& a) {
+    std::string err;
+    auto w = pmml::vfgEmaLoadWeights(a.get("--weights"), &err);
+    if (!w) { std::fprintf(stderr, "vfg-graphs: %s\n", err.c_str()); return 1; }
+    const std::string size = a.get("--size", "1920x1080");
+    const int width = std::atoi(size.c_str()), height = std::atoi(size.substr(size.find('x') + 1).c_str());
+    const auto g = pmml::vfgEmaGeometry(width, height, std::atoi(a.get("--target", "540").c_str()));
+    if (a.has("--layout")) {   // the table's names and shapes as C++ initialisers (pmml/tests/vfg_ema32_layout.inc)
+        FILE* f = std::fopen(a.get("--layout").c_str(), "wb");
+        if (!f) { std::fprintf(stderr, "vfg-graphs: cannot write %s\n", a.get("--layout").c_str()); return 1; }
+        for (const auto& t : pmml::vfgEmaLayout(*w)) {
+            std::fprintf(f, "{\"%s\", {", t.first.c_str());
+            for (size_t i = 0; i < t.second.size(); ++i) std::fprintf(f, "%s%lld", i ? ", " : "", (long long)t.second[i]);
+            std::fprintf(f, "}},\n");
+        }
+        std::fclose(f);
+    }
+    std::printf("weights %zu tensors; flow %dx%d padded %dx%d (l %d r %d t %d b %d)\n", pmml::vfgEmaTensorCount(*w), g.flowW, g.flowH, g.padW, g.padH,
+                g.padL, g.padR, g.padT, g.padB);
+    for (const char* name : {"backbone", "flowhead"}) {
+        std::vector<uint8_t> bytes;
+        if (!pmml::vfgEmaBuild(*w, name, g.padW, g.padH, &bytes, &err)) { std::fprintf(stderr, "vfg-graphs: %s\n", err.c_str()); return 1; }
+        std::printf("%-9s %s %zu bytes\n", name, pmml::sha256Hex(bytes.data(), bytes.size()).c_str(), bytes.size());
+        if (a.has("--out")) {
+            const std::string path = a.get("--out") + "/" + name + "-" + std::to_string(g.padW) + "x" + std::to_string(g.padH) + ".onnx";
+            FILE* f = std::fopen(path.c_str(), "wb");
+            if (!f || std::fwrite(bytes.data(), 1, bytes.size(), f) != bytes.size()) { std::fprintf(stderr, "vfg-graphs: cannot write %s\n", path.c_str()); if (f) std::fclose(f); return 1; }
+            std::fclose(f);
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -383,6 +421,7 @@ int main(int argc, char** argv) {
     if (cmd == "probe") return cmdProbe(a);
     if (cmd == "raw") return cmdRaw(a);
     if (cmd == "auto") return cmdAuto(a, argv[0]);
+    if (cmd == "vfg-graphs") return cmdVfgGraphs(a);
     std::fprintf(stderr, "unknown command %s\n", cmd.c_str());
     return 2;
 }

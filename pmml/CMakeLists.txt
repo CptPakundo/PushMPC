@@ -42,7 +42,7 @@ else()
 endif()
 
 add_library(pmml STATIC src/common.cpp src/platform.cpp src/cpu.cpp src/ort.cpp src/autobench.cpp src/upscale.cpp
-            third_party/vfg-ema32/VfgEma32OnnxBuilder.cpp)
+            src/vfg_ema.cpp third_party/vfg-ema32/VfgEma32OnnxBuilder.cpp)
 target_include_directories(pmml PUBLIC include PRIVATE src third_party/vfg-ema32 ${PMML_ORT_INCLUDE})
 # VFG-EMA (third_party/vfg-ema32): the FP16 weights become graph constants bit for bit on every OS; no FMA contraction
 # in the builder (its float tables, e.g. the warp grid, must match across compilers)
