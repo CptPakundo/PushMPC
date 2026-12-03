@@ -1389,6 +1389,11 @@ inline bool ContentGate(uint32_t heldFrames, bool evidenceOpen, size_t partialFr
     (void)heldFrames;
     return DrawnEvidence(evidenceOpen, partialFrames, partialRatio);
 }
+// What one planned frame pushes into the two evidence windows (pushcore pushDrawnEvidence): a wholly held frame or an
+// exact partial hold is drawn evidence, an exact partial hold alone the partial evidence; round 16: a phase-locked repeat
+// (a pulldown) says nothing about drawings
+struct DrawnPush { bool evidence = false, partial = false; };
+inline DrawnPush DrawnEvidencePush(bool repeat, bool wholly, bool exact) { return { !repeat && (wholly || exact), !repeat && !wholly && exact }; }
 // Round 18: which REAL frames the source repair may lay anything into: a wholly held frame (nothing in it changed since
 // its drawing) and a phase-locked repeat (a copy of the frame before). A PARTLY held frame (a new drawing in one place, a
 // held part in another) steps aside: nothing is laid in, so its held parts show their source drawing until their next

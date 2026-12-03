@@ -1333,7 +1333,9 @@ struct PushCore {
     std::map<uint64_t, std::array<pushmpc::held::HoldPlan, 2>> holdReady;   // submit thread: plans taken with their frame
     ID3D12Resource* holdPrevReal = nullptr;
     uint64_t holdPairs = 0, holdFrames = 0, holdFlashes = 0, holdLineFrames = 0, holdFail = 0, holdGated = 0;
-    bool holdRepairWanted() const { return !holdOn || holdMode[0] == pushmpc::held::AnimMode::Full || holdMode[1] == pushmpc::held::AnimMode::Full; }
+    bool holdRepairWanted() const { return pushmpc::held::HoldRepairWanted(holdOn, holdMode[0], holdMode[1]); }
+    // P44: Camera only (no side runs Full, so no source repair): the drawn evidence comes from the hold-only path (pushDrawnEvidence)
+    bool cameraOnlyEvidence() const { return pushmpc::held::CameraOnlyEvidence(holdOn, holdMode[0], holdMode[1]); }
     bool holdRetimeWanted() const { return !holdOn || (holdMode[0] == pushmpc::held::AnimMode::Full && holdMode[1] == pushmpc::held::AnimMode::Full); }
     std::atomic<float> planThr{pushmpc::held::kCellChangeCodes}, planNoise{0.f};
     ComPtr<ID3D11Texture2D> repairOut;                         // NV12 / P010 with plane UAVs
@@ -2479,7 +2481,9 @@ struct PushCore {
 #endif
         veyra::log::info("pushcore", std::format("graph ready in {:.0f} ms: {}", msSince(t), description));
         const int er = buildEgress();
-        if (er == PUSHCORE_OK) { initHoldModes(); initRepair(); initHold(); }
+        // P44: initHold before initRepair: holdRepairWanted() reads holdOn, which only initHold sets for this graph (before,
+        // initRepair read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
+        if (er == PUSHCORE_OK) { initHoldModes(); initHold(); initRepair(); }
         return er;
     }
 
@@ -3546,7 +3550,13 @@ struct PushCore {
             // Round 7: the repair runs as a sequence (repairStart, then repairAdvance at the top of this loop); the frame
             // goes to the graph once every step's lay-in was issued (on the old path in the same pass)
             if (repairMode() && r.gap == 1) { repJob.active = true; repJob.p = std::move(p); repJob.r = r; repairStart(); continue; }
-            else if (holdActive()) { PlanResult hp; takePlan(p.seq, hp); }   // the hold plans only (no repair)
+            else if (holdActive()) {   // the hold plans only (no repair)
+                PlanResult hp;
+                // P44: Camera only runs no source repair, so the drawn evidence (the only input of the content gate, holdAnimNow
+                // below) is pushed here, once per frame with a plan as repairWith does. Scoped to Camera only: a Full graph
+                // without the repair (no span stream) keeps its behaviour
+                if (takePlan(p.seq, hp) && !repairMode() && cameraOnlyEvidence()) pushDrawnEvidence(hp, p.seq, p.pts);
+            }
             else if (transientOnly()) {
                 const HoldPlan tp = transientPlan(p.seq);
                 ++tPairs;
@@ -4218,7 +4228,8 @@ struct PushCore {
             try {
                 auto frameAt = [&](uint64_t q) -> const RegionFrame* { auto it = regionOf.find(q); return it == regionOf.end() ? nullptr : &it->second; };
                 auto gridAt = [&](uint64_t q) -> const CellGrid* { auto it = gridOf.find(q); return it == gridOf.end() ? nullptr : &it->second; };
-                if (spanVfgOk) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats, retimeTest() != 0);
+                // P44: also for Camera only's hold compose (no span stream): the drawn evidence needs the exact partial holds (CPU only)
+                if (spanVfgOk || holdOn) r.groups = PlanRepairs(j.seq, frameAt, gridAt, kLookahead, PhaseShape::Linear, noiseFloor.Threshold(), &cadenceHist, &planStats, retimeTest() != 0);
                 { static const bool noLayIn = testOff("layin"); if (noLayIn) r.groups.clear(); }   // TEST ONLY (round 17): planned, nothing laid in
                 if (auto h = holdOf.find(j.seq); h != holdOf.end()) { r.hold[0] = std::move(h->second[0]); r.hold[1] = std::move(h->second[1]); holdOf.erase(h); }
                 const auto wh = whollyHeld.find(j.seq);
@@ -4379,17 +4390,23 @@ struct PushCore {
         }
         return PUSHCORE_OK;
     }
+    // the drawn evidence of one planned frame (the content gate, animationGate): wholly held frames and exact partial holds
+    void pushDrawnEvidence(const PlanResult& plan, uint64_t seq, int64_t pts) {
+        using namespace pushmpc::held;
+        bool exact = false;
+        for (const auto& g : plan.groups) exact |= IsExactRepeat(g);
+        // round 16: a phase-locked repeat (a pulldown) is repaired as a wholly held frame, but it says nothing about drawings
+        const DrawnPush d = DrawnEvidencePush(plan.repeat, plan.wholly, exact);
+        evidence.Push(d.evidence);
+        partialEvidence.Push(d.partial);
+        if (planStats.trace) veyra::log::info("pushcore", std::format("repair trace: evidence at source frame {} (pts {:.3f} s): {}", seq, double(pts) / 1e7,
+            plan.repeat ? "a repeat (none)" : plan.wholly ? "wholly held" : exact ? "an exact partial hold" : "none"));
+    }
     int repairWith(Pending& p, PlanResult& plan, bool own) {
         using namespace pushmpc::held;
         auto& groups = plan.groups;
         const bool wholly = plan.wholly;
-        bool exact = false;
-        for (const auto& g : groups) exact |= IsExactRepeat(g);
-        // round 16: a phase-locked repeat (a pulldown) is repaired as a wholly held frame, but it says nothing about drawings
-        evidence.Push(!plan.repeat && (wholly || exact));
-        partialEvidence.Push(!plan.repeat && !wholly && exact);
-        if (planStats.trace) veyra::log::info("pushcore", std::format("repair trace: evidence at source frame {} (pts {:.3f} s): {}", p.seq, double(p.pts) / 1e7,
-            plan.repeat ? "a repeat (none)" : wholly ? "wholly held" : exact ? "an exact partial hold" : "none"));
+        pushDrawnEvidence(plan, p.seq, p.pts);
         if (groups.empty()) { ++repairWhy[2]; return PUSHCORE_OK; }
         // round 18 (HeldFrames.h LayInAllowed): a partly held frame steps aside (its held parts keep their source drawing)
         const int rt = retimeTest();   // P41 test only (0 in every product run)

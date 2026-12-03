@@ -35,6 +35,16 @@ inline constexpr uint32_t kHoldLineArt = 2u;      // line-art protection in the 
 inline constexpr uint32_t kHoldSigns = 4u;        // typeset signs held (the PushFPS Subtitle Hold sign zone)
 inline constexpr uint32_t kHoldLiveTransients = 8u;   // flash / impact hold also when the picture is not animation
 inline constexpr uint32_t kHoldFilmTime = 16u;        // P9: drawn parts of 24p-grid shots in 29.97 video switch at film time
+// The source repair is wanted unless the hold compose runs and no side of it is Full (Camera only / Off: drawings keep
+// their own timing). P44: holdOn must be THIS graph's (pushcore runs initHold before initRepair): read before initHold, a
+// cold open saw false (repair on in Camera only) and a warm reload the graph before's true.
+inline bool HoldRepairWanted(bool holdOn, AnimMode m0, AnimMode m1) { return !holdOn || m0 == AnimMode::Full || m1 == AnimMode::Full; }
+// P44: the hold-only path pushes the drawn evidence (the content gate's only input) itself where Camera only runs without
+// the source repair. Only there: a Full graph without the repair (no span stream) keeps its behaviour.
+inline bool CameraOnlyEvidence(bool holdOn, AnimMode m0, AnimMode m1)
+{
+    return holdOn && !HoldRepairWanted(holdOn, m0, m1) && (m0 == AnimMode::CameraOnly || m1 == AnimMode::CameraOnly);
+}
 
 // ---- block match (CPU; 8 x 8 cells per block) ----
 struct BlockMotion {

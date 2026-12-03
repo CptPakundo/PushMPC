@@ -2368,6 +2368,41 @@ static void TestHoldShed()
 // P40: the still gate of the live flash / impact hold (HoldPlan.h StillBefore): a mark holds only when the shot before it
 // was near-still (median whole-picture change and median moved-block share of its clean pairs, enough of them since the
 // last cut, the newest not too old); a flash's own steps are left out; Animation Off's flash-only value never arms.
+// P44: Camera only had no drawn evidence after a warm reload (its source repair is off by design, and only the repair
+// pushed the evidence), so the content gate never opened. The scoping of the new hold-only feed, the init-order rule and
+// the gate opening from that feed alone (pushcore's init order and plumbing need a device: the capture test shows them).
+static void TestCameraOnlyEvidence()
+{
+    using M = AnimMode;
+    Check(!HoldRepairWanted(true, M::CameraOnly, M::CameraOnly) && HoldRepairWanted(false, M::CameraOnly, M::CameraOnly),
+          "P44 HoldRepairWanted: Camera only wants no source repair once this graph's hold compose is on; read before initHold (holdOn still false) it would want it (the old cold-open bug)");
+    Check(HoldRepairWanted(true, M::Full, M::Full) && HoldRepairWanted(true, M::Full, M::CameraOnly) && HoldRepairWanted(true, M::CameraOnly, M::Full) && !HoldRepairWanted(true, M::Off, M::Off),
+          "P44 HoldRepairWanted: Full on either side wants the repair, Off does not");
+    Check(CameraOnlyEvidence(true, M::CameraOnly, M::CameraOnly) && CameraOnlyEvidence(true, M::CameraOnly, M::Off) && CameraOnlyEvidence(true, M::Off, M::CameraOnly),
+          "P44 CameraOnlyEvidence: Camera only (also a camera | off split) feeds the drawn evidence from the hold-only path");
+    Check(!CameraOnlyEvidence(true, M::Full, M::Full) && !CameraOnlyEvidence(true, M::Full, M::CameraOnly) && !CameraOnlyEvidence(true, M::CameraOnly, M::Full) &&
+          !CameraOnlyEvidence(true, M::Off, M::Off) && !CameraOnlyEvidence(false, M::CameraOnly, M::CameraOnly),
+          "P44 CameraOnlyEvidence: no feed on Full (flash-only Animation Off runs as Full), a split with a Full side, Off, or without the hold compose");
+    Check(!DrawnEvidencePush(true, true, false).evidence && !DrawnEvidencePush(true, false, true).partial && DrawnEvidencePush(false, true, false).evidence &&
+          !DrawnEvidencePush(false, true, true).partial && DrawnEvidencePush(false, false, true).evidence && DrawnEvidencePush(false, false, true).partial &&
+          !DrawnEvidencePush(false, false, false).evidence, "P44 DrawnEvidencePush: wholly held or exact partial is evidence, exact partial alone is partial, a phase-locked repeat neither");
+    // the post-reload class mix of the Animation On arms (notes-p44 gate_replay: 62.5 % / 22.9 % at the 48th push), here
+    // 3 wholly held, 2 exact partial, 3 none in every 8 frames: closed for 47 pushes, open from the 48th
+    CadenceEvidence ev{240}, part{240};
+    int firstOpen = -1;
+    for (int i = 0; i < 120; ++i) {
+        const int c = i % 8;
+        const DrawnPush d = DrawnEvidencePush(false, c < 3, c >= 3 && c < 5);
+        ev.Push(d.evidence); part.Push(d.partial);
+        const bool open = ContentGate(2, ev.Animation(), part.Size(), part.Ratio());
+        if (open && firstOpen < 0) firstOpen = i + 1;
+    }
+    Check(firstOpen == 48, "P44: the hold-only feed alone opens the content gate at its 48th push (3 wholly held, 2 exact partial, 3 none per 8; got " + std::to_string(firstOpen) + ")");
+    CadenceEvidence ev2{240}, part2{240};
+    bool everOpen = false;
+    for (int i = 0; i < 240; ++i) { const DrawnPush d = DrawnEvidencePush(i % 5 == 4, i % 5 == 4, false); ev2.Push(d.evidence); part2.Push(d.partial); everOpen |= ContentGate(2, ev2.Animation(), part2.Size(), part2.Ratio()); }
+    Check(!everOpen, "P44: a pulldown's phase-locked repeats alone never open the gate (no drawings proven)");
+}
 static void TestStillGate()
 {
     // frames 0..N-1 newest last; a flash at frame F (mean 200 against 100, its steps big); verdict for s = F
@@ -2447,6 +2482,7 @@ int main()
     TestPlanReady();
     TestLiveTransients();
     TestStillGate();
+    TestCameraOnlyEvidence();
     TestGpu();
     TestLayered();
     TestRegionRules();
