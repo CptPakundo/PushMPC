@@ -123,4 +123,14 @@ std::vector<DeviceInfo> listDevices(const std::string& runtimeDir, std::string* 
     return v;
 }
 
+void pinHostModule() {
+#ifdef _WIN32
+    HMODULE h = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&pinHostModule), &h);
+#elif defined(RTLD_NODELETE) && defined(RTLD_NOLOAD)
+    Dl_info i{};
+    if (dladdr((void*)&pinHostModule, &i) && i.dli_fname) (void)dlopen(i.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+#endif
+}
+
 }  // namespace pmml

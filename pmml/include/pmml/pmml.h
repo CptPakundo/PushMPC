@@ -127,6 +127,10 @@ struct DeviceInfo {
 };
 std::vector<DeviceInfo> listDevices(const std::string& runtimeDir, std::string* log);
 
+// Keeps the module (DLL, shared object) pmml is linked into loaded until the process ends, for hosts that keep a pmml
+// thread or session beyond their own objects (pushmpc/content_model.h: the image model, loaded once per process).
+void pinHostModule();
+
 // The PushFlow tiers: which model and how large the network runs (PushFPS docs/PUSHFLOW.md, 3.1.6+).
 struct NetworkSize { int w = 0, h = 0, padW = 0, padH = 0; };
 NetworkSize networkSize(int width, int height, const std::string& tier, int motionHeight, int pad);
