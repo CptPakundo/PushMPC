@@ -40,6 +40,7 @@
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
+#include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
 #include "pushmpc/unlocks.h"            // T5b: off switches and self-test results of the vendor unlocks
@@ -851,7 +852,9 @@ struct PushCore {
     };
     CostWindow costFull, costReduced, costFirst, costFirstBatch; // graph span (full/reduced groups), FG1, FG batch
     void initCostWindows() { costFull.keep = costFirst.keep = costFirstBatch.keep = 8; costReduced.keep = 4; }
-    std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none
+    std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71)
+    pushmpc::ColdGroups coldGroups;         // P71 (cold_groups.h): the groups right after a flush / reload / first frame
+    uint64_t coldGroupsKept = 0;            // their timings kept out of the cost windows and the hosts' timings (per graph)
     std::map<uint64_t, uint32_t> gapOf;     // graph source frame id -> source frames its pair spans (re-timed > 1)
 
     // ---- round 19 (HeldFrames.h SourceRing): the source of the last frames while the deband applies (the tests read it) ----
@@ -2913,6 +2916,16 @@ struct PushCore {
             // the stages outside the graph: Intel VSR (bridge timestamps) as the upscaler, Intel VPL as the frame generation
             if (ivsrOn && p.srMs < 0 && !ivsrMs.empty()) { p.srMs = ivsrMs.front(); ivsrMs.pop_front(); }
             if (vplOn && p.fgBatchMs < 0 && !vplMs.empty()) { p.fgBatchMs = vplMs.front(); p.fg1Ms = p.fgBatchMs; vplMs.pop_front(); }
+            if (auto c = decisionOf.find(p.sourceFrameId); c != decisionOf.end() && c->second == 4) {
+                // P71 (cold_groups.h): a group right after the GPU idled (a seek's flush, a reload, the first frame) ran
+                // cold: not the stream's cost. Kept out of the cost windows, the stage block and the hosts' timings
+                // (Auto's learned costs), as round 15a does for pairs made at the old multiplier.
+                if (coldGroupsKept++ < 16)
+                    veyra::log::info("pushcore", std::format("warm-up: frame generation group of source frame {} after the GPU idled: colour {:.2f}, SR {:.2f}, FG {:.2f} ms (not counted in the cost windows)",
+                                                             p.sourceFrameId, p.colorMs, p.srMs, p.fgBatchMs));
+                decisionOf.erase(c); gapOf.erase(p.sourceFrameId);
+                continue;
+            }
             // the stage block: the graph's stages of this source frame, its optical flow (the graph measures it; the
             // per-frame sample has no field for it) and what of the execution span no stage covers
             stage.pushGraph(p.colorMs, p.srMs, ms(GpuStage::Flow), p.fgBatchMs, p.fg1Ms, p.videoHdrMs, p.nrMs, p.graphMs);
@@ -3324,6 +3337,9 @@ struct PushCore {
         }
 
         const bool reset = needReset || (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) || !haveReal;
+        // P71: the GPU idled for this stream (a flush: a seek, also while playing; a reload; the graph's first frame), not
+        // a caller's discontinuity alone (a catch-up skip): the next groups run cold (cold_groups.h)
+        if (needReset || !haveReal) coldGroups.Start();
         Batch b;
         b.sourceIndex = sourceIndex;
         b.realPts = pts;
@@ -3384,7 +3400,7 @@ struct PushCore {
             // reset pairs evaluate one seed group whatever the decision; count real pairs only
             if (decision == 0) ++st.fgFull; else if (decision == 1) ++st.fgReduced; else ++st.fgSkipped;
         }
-        decisionOf[frameId] = reset ? 3 : decision;
+        decisionOf[frameId] = reset ? 3 : coldGroups.Take(fg && decision != 2) ? 4 : decision;
         if (gap > 1) gapOf[frameId] = gap;
         {
             // predicted GPU finish of this frame: after the queued work, at its decision's measured cost
@@ -5158,7 +5174,7 @@ struct PushCore {
         st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
         stage.clear(); stageLogNext = {};
         costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
-        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); decisionOf.clear(); inflight.clear();
+        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
         initCostWindows();
         if (graph) (void)graph->takeGpuTimings();
         veyra::log::info("pushcore", std::format("warm-up {}: {} frames in, {} out, {:.0f} ms", ok ? "done" : "incomplete", frames, outputs, msSince(t)));

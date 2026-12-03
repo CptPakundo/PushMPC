@@ -46,6 +46,12 @@ inline bool AdmissionBad(const AdmWin* hist, int n, int level, bool probing)
     return bad;
 }
 
+// A grace window (after activation, a handover, Run, a seek: the first GPU batches run cold) is left out of the history
+// unless it is severe: at least 6 generated frames late and more than half of them (moved here from AdmissionTick, P71).
+inline bool GraceSevere(uint64_t pres, uint64_t late) { return late >= 6 && late * 2 > pres + late; }
+// P71: the grace windows a seek gets (armed at the first submit after the flush; Run gives the same two)
+constexpr int kSeekGraceWindows = 2;
+
 class HoldExcuse {
 public:
     // One admission window. wholeHolds: PushCoreStats.holdFlashes now (pairs held whole, cumulative for the running

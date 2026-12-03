@@ -6,6 +6,7 @@
 #include "../src/PushMpcAdmission.h"
 #include "../../pushmpc/include/pushmpc/unlocks.h"
 #include "../../pushmpc/include/pushmpc/dlssg_route.h"
+#include "../../pushmpc/include/pushmpc/cold_groups.h"
 #include <cstdio>
 #include <random>
 #include <limits>
@@ -1406,7 +1407,72 @@ int main()
         }
         wprintf(L"  round 6: %d failed\n", routeFails);
     }
+    // ---- P71: robustness ports from Veyra 2.2.3 (P68 compare.md #3, #7) ----
+    int p71Fails = 0;
+    {
+        wprintf(L"\n[P71: seek warm-up, Deliver lead per display, VFR late rule]\n");
+        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p71Fails += ok ? 0 : 1; };
+        // R2, seek storm: 20 seeks while playing a 4K VFG High 3X stream (the Veyra 2.2.3 numbers: a cold group 74-80 ms,
+        // 39 ms steady), 12 pairs between seeks (0.5 s at 23.976). pushcore's cost window (the p95 of what it keeps) with
+        // the cold groups kept out (cold_groups.h) and without (the mutation, the rule before P71).
+        {
+            auto storm = [&](bool gate, int& kept, int& cold, double& p95, int& seedOnly) {
+                pushmpc::ColdGroups cg; std::vector<double> win; kept = cold = seedOnly = 0;
+                cg.Start();   // the graph's first frame
+                for (int seek = 0; seek < 20; ++seek) {
+                    if (seek) cg.Start();   // the flush
+                    for (int k = 0; k < 12; ++k) {
+                        const bool seed = k == 0;   // the reset pair evaluates one seed group (decisionOf 3): never in the window
+                        if (seed) { ++seedOnly; continue; }
+                        const bool isCold = cg.Take(true) && gate;   // the mutation runs the count but keeps every group
+                        const double ms = (k <= 2 ? 77.0 : 39.0) + 0.1 * (k % 3);   // groups 1 and 2 after the seed run cold
+                        if (isCold) { ++cold; continue; }
+                        win.push_back(ms); ++kept;
+                    }
+                }
+                std::sort(win.begin(), win.end());
+                p95 = win.empty() ? -1 : win[std::min(win.size() - 1, size_t(win.size() * 0.95))];
+            };
+            int kept = 0, cold = 0, seeds = 0, keptM = 0, coldM = 0, seedsM = 0; double p95 = 0, p95M = 0;
+            storm(true, kept, cold, p95, seeds);
+            storm(false, keptM, coldM, p95M, seedsM);
+            check(cold == 40 && kept == 20 * 9, L"seek storm: the first 2 groups after each of 20 flushes are cold, every steady group between seeks counts",
+                  std::format(L"{} cold, {} counted, {} seed pairs", cold, kept, seeds));
+            check(p95 < 40.0 && p95M > 70.0, L"seek storm: the cost window's p95 stays at the steady 39 ms (the old rule: the cold groups' 77 ms)",
+                  std::format(L"p95 {:.1f} ms (old rule {:.1f} ms)", p95, p95M));
+            pushmpc::ColdGroups cg; cg.Start();
+            const bool a = cg.Take(false), b = cg.Take(true), c = cg.Take(false), d = cg.Take(true), e = cg.Take(true);
+            check(!a && b && !c && d && !e, L"cold groups: pairs without generated frames do not use up the count; two groups, never a third");
+        }
+        // R2, the seek's grace windows: a seek while playing gets no Run. The windows after the flush with the cold groups'
+        // late frames (3X: 2 generated frames per pair, 6 pairs in a 250 ms window; the 2 cold groups and the queue behind
+        // them make 4-5 of 12 late in the first two windows), then clean ones. Without grace: a step down per seek.
+        {
+            auto seeks = [&](int graceOnSeek, int& downs) {
+                AdmWin hist[4] = {}; int n = 0, level = 0; downs = 0;
+                for (int seek = 0; seek < 20; ++seek) {
+                    n = 0;   // AdmissionTick's flush branch: the history restarts
+                    int grace = graceOnSeek;
+                    const AdmWin w[6] = { { 7, 5 }, { 8, 4 }, { 12, 0 }, { 12, 0 }, { 12, 0 }, { 12, 0 } };
+                    for (const AdmWin& x : w) {
+                        if (grace > 0) { --grace; if (!GraceSevere(x.pres, x.late)) { n = 0; continue; } }
+                        for (int k = 3; k > 0; --k) hist[k] = hist[k - 1];
+                        hist[0] = x; n = std::min(4, n + 1);
+                        if (AdmissionBad(hist, n, level, false)) { ++downs; n = 0; }
+                    }
+                }
+            };
+            int withGrace = 0, without = 0;
+            seeks(kSeekGraceWindows, withGrace);
+            seeks(0, without);
+            check(withGrace == 0 && without == 20, L"seek storm: the cold groups' late windows after a seek step nothing down (without grace: every seek)",
+                  std::format(L"{} step downs (no grace: {})", withGrace, without));
+            check(GraceSevere(6, 7) && !GraceSevere(7, 5) && !GraceSevere(2, 5), L"grace: a severe window (>= 6 late and more than half) still counts");
+        }
+        wprintf(L"  P71: %d failed\n", p71Fails);
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails ? 1 : 0;
+    return learnFails || routeFails || p71Fails ? 1 : 0;
 }

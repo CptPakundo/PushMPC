@@ -4467,7 +4467,13 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 submitErr = r;
                 submitErrText = m_api->lastError(m_core);
             } else {
-            if (disc && m_firstAfterFlush) Log(std::format("first submit after flush: pts {:.3f} s, {:.1f} ms after BeginFlush", rtStart / 1e7, QpcMs(Qpc() - m_flushStartQpc)));
+            if (disc && m_firstAfterFlush) {
+                // P71: a seek while playing gets no Run (its two grace windows): the first groups after the flush run cold
+                // (pushcore keeps their timings out of the costs, cold_groups.h); their late frames are no evidence for a
+                // step down. Armed here, not at EndFlush: the 250 ms windows would run out before the first delivery.
+                m_admGrace = std::max(m_admGrace.load(), pm::kSeekGraceWindows);
+                Log(std::format("first submit after flush: pts {:.3f} s, {:.1f} ms after BeginFlush", rtStart / 1e7, QpcMs(Qpc() - m_flushStartQpc)));
+            }
             m_coreDisc = false; m_firstAfterFlush = false;
             m_lastSubmitPts = rtStart;
             if (m_quickPhase) TryHandover(rtStart, t);
@@ -4997,8 +5003,7 @@ void CPushMpcFilter::AdmissionTick()
     }
     if (m_admGrace > 0) {
         --m_admGrace;
-        const bool severe = late >= 6 && late * 2 > pres + late;
-        if (!severe) { m_admHistN = 0; m_admGood = 0; return; }
+        if (!pm::GraceSevere(pres, late)) { m_admHistN = 0; m_admGood = 0; return; }
     }
     for (int i = 3; i > 0; --i) m_admHist[i] = m_admHist[i - 1];
     m_admHist[0] = { uint32_t(pres), uint32_t(late) };
