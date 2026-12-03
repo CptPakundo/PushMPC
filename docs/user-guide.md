@@ -32,7 +32,7 @@ your PC:
 | Download AMD's newest FSR upscaling | Radeon RX 6000, 7000 and 9000 | FSR 4.1 from AMD |
 | Give Plex smoother motion | Plex is installed | sets up Plex (see [Plex](#plex)); Windows asks for permission once |
 | Also install PushMPC's own mpv player | always (off by default) | a ready-made mpv with PushMPC built in; Start menu: **PushMPC mpv** |
-| Check for updates automatically | always | at most once a day, in the background |
+| Check for updates automatically | always | at most once a day, while MPC-HC, MPC-BE or PotPlayer plays a video (see [Updates](#updates)) |
 
 Then Setup downloads what your graphics card needs (about 750 MB the first time). The download shows its progress, can
 be cancelled, and picks up where it stopped when you run Setup again. If PushFPS is already installed, Setup reuses its
@@ -94,7 +94,8 @@ pushmpc-setup install
 gets a short test picture to check that PushMPC really makes extra frames there:
 
 - **Plex for Mac and Plex HTPC:** PushMPC goes into Plex's own player, and Setup keeps a copy of what it changed. When
-  Plex updates itself, PushMPC sets itself up again by itself.
+  Plex updates itself, PushMPC sets itself up again the next time a player with PushMPC starts (or run
+  `pushmpc-setup install`).
 - **IINA:** Setup adds the PushMPC plugin to IINA and switches it on. Inside IINA it makes extra frames for smoother
   motion, and upscales with shaders picked for your Mac's chip. IINA itself isn't changed, so its updates keep PushMPC.
   The plugin has a **PushMPC** menu in IINA's **Plugin** menu.
@@ -193,7 +194,8 @@ you uninstall. Because Plex is installed for all users, Windows asks for permiss
 
 - If the test fails, Setup takes its files out again and tries a second way: it swaps in a player library that PushMPC
   can work with (on Plex versions it knows). It never does both.
-- When Plex updates itself, PushMPC sets it up again at your next sign-in.
+- When Plex updates itself, PushMPC sets it up again the next time a player with PushMPC starts (Windows asks for
+  permission again then). Nothing of PushMPC runs when you sign in for this.
 - Don't want this? Untick the Plex box on Setup's first page.
 - On Linux, `setup.sh` does the same for Plex and Plex HTPC from Flathub or Snap, without changing anything inside
   Plex.
@@ -364,15 +366,18 @@ generated frame appears in about 1/20 of a second.
 ## Updates
 
 On Windows, the **About** tab of the settings page shows the update status. **Check for updates** checks now;
-**Automatic updates** lets PushMPC check at most once a day during playback (it never delays the start of a video);
-**Channel** picks Stable or Beta.
+**Automatic updates** lets PushMPC check at most once a day while MPC-HC, MPC-BE or PotPlayer plays a video (it never
+delays the start of a video); **Channel** picks Stable or Beta.
 
 Updates download only what changed, are checked against the release's signature, and install when your player is
-closed (at the latest at your next sign-in). The previous version is kept: if a new one fails to load, PushMPC goes back
-to it by itself.
+closed. If you close the player before a download has finished, it carries on the next time. While automatic updates
+are on, an update that is waiting installs at your next sign-in at the latest; with them off, nothing of PushMPC runs
+when you sign in. The previous version is kept: if a new one fails to load, PushMPC goes back to it by itself.
 
-You can also update by running a newer PushMPC-Setup.exe, or with Settings > Apps > PushMPC > Modify > Update. On
-Linux, download the new release and run `sh setup.sh` again.
+Automatic updates come only through MPC-HC, MPC-BE and PotPlayer. If you watch only in other players (mpv, VLC, Kodi,
+Plex and the rest), update by running a newer PushMPC-Setup.exe, or with Settings > Apps > PushMPC > Modify > Update.
+On Linux, download the new release and run `sh setup.sh` again. On a Mac: `brew upgrade pushmpc`, then
+`pushmpc-setup install`.
 
 ## Repair and uninstall
 

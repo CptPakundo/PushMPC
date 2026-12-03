@@ -81,8 +81,12 @@ sets itself up for your graphics card and display.
   Radeon RX 6000-9000, each one optional.
 - A settings page in MPC-HC and MPC-BE with live "Now:" lines, an on-screen info line, a G-SYNC button and Copy
   diagnostics.
-- Updates on Windows: at most one check a day, only changed parts downloaded, installed when the player is closed, and
-  an automatic step back if a new version fails to load.
+- Automatic updates on Windows, while you watch in MPC-HC, MPC-BE or PotPlayer: at most one check a day, only changed
+  parts downloaded, installed when the player is closed, and an automatic step back if a new version fails to load.
+  Other players update with a newer Setup (or Settings > Apps > PushMPC > Modify > Update).
+- Nothing of PushMPC runs at sign-in unless automatic updates are on (then only to install an update that is
+  waiting). After a Plex or player update, PushMPC sets that player up again the next time a player with PushMPC
+  starts.
 
 Built on PushFPS 4.5.9 and Veyra 2.2.1.
 

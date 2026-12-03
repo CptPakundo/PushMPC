@@ -50,7 +50,13 @@ Built on PushFPS 4.5.9.
 The other files are parts that Setup and the updater download by themselves: you don't need them.
 
 Windows may say "Windows protected your PC" because Setup isn't code-signed yet. Click **More info**, then
-**Run anyway**. Once installed, PushMPC keeps itself up to date.
+**Run anyway**.
+
+**Updates.** On Windows, PushMPC keeps itself up to date while you watch in MPC-HC, MPC-BE or PotPlayer: it checks at
+most once a day during playback and installs the update when the player is closed. mpv, VLC, Kodi, Plex and the other
+players don't check by themselves: to update them, run the newest PushMPC-Setup.exe (or Settings > Apps > PushMPC >
+Modify > Update). On Linux, run the new release's `setup.sh`; on a Mac, `brew upgrade pushmpc`, then
+`pushmpc-setup install`.
 
 ## Known limits
 

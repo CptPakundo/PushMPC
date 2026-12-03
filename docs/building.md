@@ -203,7 +203,9 @@ Setup (`PushMPC-Setup.exe`) runs `scripts/pushmpc-install.ps1 install` from its 
   through Plex's own libmpv; mpv-integration then leaves that Plex alone. If the self-test fails, the proxy is
   uninstalled and `scripts/pushmpc-plex.ps1` replaces Plex's `libmpv-2.dll` with a VapourSynth-enabled libmpv
   (shinchiro's mpv build, SHA-256 pinned) after its own self-test, on tested Plex versions only (`$Tested`), with a
-  backup; a logon task (`\PushMPC\Plex libmpv check`) re-applies it after Plex updates; mpv-integration then writes
+  backup; after a Plex update, `pushmpc-install.ps1 recheck` (started hidden, as the user, when a PushMPC player
+  starts: the filter or `pushmpc.lua`; a UAC prompt only when a route must go back in; no logon task) re-applies
+  whichever route was installed, and the libmpv swaps of the other players the same way; mpv-integration then writes
   PushMPC's block and `tls-ca-file=<Plex>\resources\cacert.pem` into Plex's `mpv.conf`. Uninstall reverses whichever
   ran. `-PlexSwap No` declines both; `PUSHMPC_TEST_PLEX_PROXY=fail` forces the fallback in tests.
 - **Plex on Linux (Flathub):** the tarball's `plex/` holds `pushmpc_preload.so` and `pushmpc-plex-selftest` (built in
@@ -285,11 +287,13 @@ Other script actions: `status [-Verify]`, `update -ReleaseManifest release.json`
 `PushMpcUpdater.exe` reads the release list of this repository, checks `release.json` against `release.json.sig` with
 the public key built into it, and downloads only the components whose version changed (and Veyra's package when a
 release pins a new one), each checked by SHA-256 and resumable. It installs at once when no player has PushMPC loaded;
-otherwise the task `\PushMPC\Apply pending update` (current user only) installs it when the player is closed or at the
-next sign-in. A new filter is registered and loaded once as a test; if that fails, the previous version in `previous\`
-is put back and that release is not tried again.
+otherwise the task `\PushMPC\Apply pending update` (current user only; it exists only while automatic updates are on)
+installs it when the player is closed or at the next sign-in. A new filter is registered and loaded once as a test; if
+that fails, the previous version in `previous\` is put back and that release is not tried again. Automatic updates
+start from the DirectShow filter only (MPC-HC, MPC-BE, PotPlayer); the filter passes its player's process
+(`--parent-pid`), and the updater stops when that player exits.
 
-    PushMpcUpdater.exe --check | --download | --apply | --status
+    PushMpcUpdater.exe --check | --download | --apply | --status | --sync-task
 
 Settings and status under `HKCU\Software\PushMPC\Update`: `Enabled` (DWORD, 0 = off), `Status`, `Message`,
 `AvailableVersion`, `LastCheck`; log `%LOCALAPPDATA%\PushMPC\logs\updater.log`.

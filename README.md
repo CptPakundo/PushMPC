@@ -210,14 +210,16 @@ Your players' settings go back to how they were before PushMPC.
 <details><summary><b>Does it send anything over the internet?</b></summary>
 
 Nothing about you or what you watch. Setup downloads the parts your graphics card needs from GitHub and the official
-package sites, and PushMPC checks for updates at most once a day (you can switch that off on the About tab). There is
-no tracking of any kind.
+package sites, and in MPC-HC, MPC-BE and PotPlayer, PushMPC checks for updates at most once a day (you can switch that
+off on the About tab). There is no tracking of any kind.
 </details>
 
 <details><summary><b>How do updates work?</b></summary>
 
-On Windows, PushMPC checks at most once a day, downloads only what changed, and installs it when your player is
-closed. If a new version doesn't work, it goes back to the previous one by itself. To update on Linux, download the new
+On Windows, PushMPC updates itself while you watch in MPC-HC, MPC-BE or PotPlayer: it checks at most once a day,
+downloads only what changed, and installs it when your player is closed. If a new version doesn't work, it goes back
+to the previous one by itself. If you only use other players (mpv, VLC, Kodi, Plex and the rest), run the newest
+PushMPC-Setup.exe to update, or Settings > Apps > PushMPC > Modify > Update. To update on Linux, download the new
 release and run `sh setup.sh` again. On a Mac: `brew upgrade pushmpc`, then `pushmpc-setup install`.
 </details>
 

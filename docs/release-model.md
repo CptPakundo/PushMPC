@@ -78,11 +78,17 @@ builds). Status for the property page: `LastCheck` (UTC, ISO 8601), `Status` (`U
 | `--check` | fetches `release.json` and `release.json.sig`, verifies the signature with the release key built into the updater, compares the component versions with the installed `manifest.txt` files, writes the status |
 | `--download` | `--check`, then each changed component: its zip (relative URLs resolve to `<repository>/releases/download/<tag>/`), resumable, SHA-256 checked, unpacked into `staging\<component>-<version>` and checked file by file against its manifest; a new runtime pin: Veyra's package (resumable, SHA-256), then the release's own installer script builds `staging\runtime-<version>` (`pushmpc-install.ps1 plan` / `prepare-runtime`) |
 | `--apply` | when no process has a file of `filter`, `core` or `runtime` loaded (MPC-HC, MPC-BE or any other): `<component>` to `previous\<component>`, staging to `<component>`, runtime first, filter last; then the filter is registered and loaded once in a child process (`DllGetClassObject`), and the core image is checked; any failure puts all of them back and marks the release as failed. Otherwise the update stays in `pending.json` (the same file `pushmpc-install.ps1 apply-pending` reads) |
-| `--auto` | what the filter starts, at most once a day after stable playback, detached and at background priority: apply a pending update, then (if the last check is 24 h old) check, download, apply |
+| `--auto` | what the filter starts, at most once a day after stable playback, detached and at background priority, with `--parent-pid` of its player: apply a pending update, then (if the last check is 24 h old) check, download, apply. When that player exits, a download is cancelled (it resumes next time) and no install starts; a swap already begun finishes |
+| `--sync-task` | registers or removes the logon task below so that it follows `Enabled` (the installer script, Setup and the settings page call it when the setting changes) |
 
-The per-user task `\PushMPC\Apply pending update` (at logon, least privilege, no administrator rights) runs
-`--apply`, so a downloaded update lands even if MPC-HC is rarely opened. The updater replaces itself from the new
-`filter\` component. Log: `%LOCALAPPDATA%\PushMPC\logs\updater.log`.
+Automatic updates start only from the DirectShow filter, so only in MPC-HC, MPC-BE and PotPlayer. The other routes
+(mpv, VLC, Kodi, Plex, the Linux and Mac downloads) are updated by a newer Setup (`--repair` / Modify > Update), a new
+`setup.sh`, or `brew upgrade pushmpc` and `pushmpc-setup install`.
+
+While automatic updates are on, the per-user task `\PushMPC\Apply pending update` (at logon, least privilege, no
+administrator rights) runs `--apply`, so a downloaded update lands even if MPC-HC is rarely opened. With automatic
+updates off the task does not exist (and removes itself if it ever runs with them off). The updater replaces itself
+from the new `filter\` component. Log: `%LOCALAPPDATA%\PushMPC\logs\updater.log`.
 
 `release.json` (schema 3) lists `filter` and `core` as PushMPC's zips (URL relative to the release + SHA-256) and the
 runtime only as a **reference** to Veyra's package, one per GPU vendor:
