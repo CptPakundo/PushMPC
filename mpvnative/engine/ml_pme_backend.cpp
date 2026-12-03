@@ -129,10 +129,14 @@ public:
         std::string decision;
         const std::string reqBackend = Opt(o, "ml_backend"), reqTier = Opt(o, "ml_tier");
         std::string measuredAt;
-        const auto results = Measured(rt + "/pmml-autobench.json", m_w, m_h, measuredAt);
+        auto results = Measured(rt + "/pmml-autobench.json", m_w, m_h, measuredAt);
+        // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules): its off switch (backend.h VfgEmaSwitchedOff:
+        // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out
+        if (pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg")) || pmvs::LowerAscii(Opt(o, "fg_method")) == "pushflow")
+            results.erase(std::remove_if(results.begin(), results.end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; }), results.end());
         if (reqBackend.empty() && !results.empty()) {
             const auto c = pmml::choose(results, srcFps, wantK);
-            if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; m_flowOnce = c.candidate.flowOnce; k = pmvs::MlAutoK(fixedK, c.multiplier, srcFps, displayHz); decision = "Auto (measured at " + measuredAt + "): " + c.why; }
+            if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; k = pmvs::MlAutoK(fixedK, c.multiplier, srcFps, displayHz); decision = "Auto (measured at " + measuredAt + "): " + c.why; }
             else if (!explicitChoice) { why = "pmml's measured candidates do not fit this clip's frame budget (" + c.why + ")"; return false; }
         }
         if (decision.empty()) {
@@ -163,6 +167,7 @@ public:
         if (!reqTier.empty()) po.tier = reqTier;
         if (const std::string v = Opt(o, "ml_flow_once"); !v.empty()) m_flowOnce = pmvs::ParseBool(v, m_flowOnce);
         std::string e;
+        if (po.tier.rfind("vfg", 0) == 0) decision += "; " + pmvs::VfgEmaLabel(po.backend.ep);
         m_interp = pmml::Interpolator::create(po, &e);
         if (!m_interp) { why = "pmml: " + e; return false; }
         m_k = std::clamp(k, 2, pmvs::kPortableMaxK);
