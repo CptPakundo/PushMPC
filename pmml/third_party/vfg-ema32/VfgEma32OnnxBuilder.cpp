@@ -1700,4 +1700,7 @@ bool buildFgxGeluProbeOnnx(const FgxBuildOptions& options, int64_t n, std::vecto
     return true;
 }
 
+// PushMPC: the pack and merge graphs around the network
+#include "vfg_ema32_io.inc"
+
 } // namespace veyra::pipeline::amd_vfg_detail

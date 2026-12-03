@@ -56,6 +56,7 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
 //             com.microsoft domain; the clip keeps u^3 inside FP16 and leaves tanh saturated exactly as without it)
 struct FgxBuildOptions {
     bool tanhGelu = false;
+    bool fp32 = false;   // float32 tensors between the graphs (so far: the pack graph's imgs_pad)
 };
 bool buildFgxEma32BackboneOnnx(const std::unordered_map<std::string, FgxTensor>& weights,
                                uint32_t padH, uint32_t padW, const FgxBuildOptions& options,
@@ -66,6 +67,11 @@ bool buildFgxEma32FlowHeadOnnx(const std::unordered_map<std::string, FgxTensor>&
                                std::vector<uint8_t>& outBytes,
                                std::string& error);
 bool buildFgxGeluProbeOnnx(const FgxBuildOptions& options, int64_t n, std::vector<uint8_t>& outBytes);
+
+// PushMPC (vfg_ema32_io.inc): the graphs around the network for 16-bit planes (RGB, or YUV 4:2:0 when yuv).
+//   pack:  a_*, b_* planes + colour [8] -> frame_a, frame_b [1,3,H,W] float RGB and imgs_pad [2,3,padH,padW]
+bool buildFgxPackOnnx(const FgxFlowGeometry& geometry, bool yuv, const FgxBuildOptions& options, std::vector<uint8_t>& outBytes,
+                      std::string& error);
 
 // Pure-FP16 split flow head (no GridSample / no FP32 Cast) for 100% fused
 // DirectML execution on AMD GPUs, paired with HLSL VfgAmdFlowMidWarp.hlsl.

@@ -210,6 +210,132 @@ std::unique_ptr<VfgEmaFlowRunner> VfgEmaFlowRunner::create(const VfgEmaWeights& 
     return r;
 }
 
+namespace {
+
+float bilinearClamped(const float* p, int w, int h, float x, float y) {
+    const float fx = std::floor(x), fy = std::floor(y);
+    const float ax = x - fx, ay = y - fy;
+    auto at = [&](int xx, int yy) { return p[size_t(std::clamp(yy, 0, h - 1)) * w + std::clamp(xx, 0, w - 1)]; };
+    const int x0 = int(fx), y0 = int(fy);
+    return (at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay;
+}
+
+double psnrOf(const float* a, const float* b, size_t n) {
+    double se = 0;
+    for (size_t i = 0; i < n; ++i) { const double d = double(a[i]) - b[i]; se += d * d; }
+    const double mse = se / double(n);
+    return mse < 1e-20 ? 200.0 : 10.0 * std::log10(1.0 / mse);
+}
+
+// a synthetic pair of 16-bit planes: gradients, a checker edge and fine texture; the second frame moved (13, 6) px
+void synthPlanes(int w, int h, bool yuv, const Colour& c, int f, std::vector<uint16_t> (&pl)[3]) {
+    const int cw = yuv ? w / 2 : w, ch = yuv ? h / 2 : h;
+    const float mx = c.maxValue;
+    for (int p = 0; p < 3; ++p) {
+        const int pw = p ? cw : w, ph = p ? ch : h, sc = p && yuv ? 2 : 1;
+        pl[p].resize(size_t(pw) * ph);
+        for (int y = 0; y < ph; ++y)
+            for (int x = 0; x < pw; ++x) {
+                const float X = float(x * sc - f * 13), Y = float(y * sc - f * 6);
+                float v = 0.5f + 0.3f * std::sin(X / 23.f + p) * std::cos(Y / 17.f) + 0.1f * std::sin(X * 0.9f + Y * 0.7f) + (((int(X) >> 6) + (int(Y) >> 6)) & 1 ? 0.15f : -0.15f);
+                if (yuv && p) v = 0.5f + (v - 0.5f) * 0.4f;
+                pl[p][size_t(y) * pw + x] = uint16_t(std::lround(std::clamp(v, 0.f, 1.f) * mx));
+            }
+    }
+}
+
+}  // namespace
+
+bool vfgEmaBuildPack(int width, int height, int targetShort, bool yuv, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out, std::string* err) {
+    vd::FgxBuildOptions bo;
+    bo.fp32 = opt.fp32;
+    std::string e;
+    if (!vd::buildFgxPackOnnx(vd::computeFgxFlowGeometry(uint32_t(width), uint32_t(height), uint32_t(targetShort)), yuv, bo, *out, e)) {
+        if (err) *err = e;
+        return false;
+    }
+    return true;
+}
+
+void vfgEmaPackRef(const float* rgbA, const float* rgbB, const VfgEmaGeometry& g, float* imgsPad) {
+    const size_t plane = size_t(g.srcW) * g.srcH;
+    std::vector<float> clipped(plane);
+    for (int f = 0; f < 2; ++f)
+        for (int c = 0; c < 3; ++c) {
+            const float* src = (f ? rgbB : rgbA) + plane * c;
+            for (size_t i = 0; i < plane; ++i) clipped[i] = std::clamp(src[i], 0.f, 1.f);
+            float* dst = imgsPad + (size_t(f) * 3 + c) * g.padH * g.padW;
+            for (int py = 0; py < g.padH; ++py) {
+                const int fy = std::clamp(py - g.padT, 0, g.flowH - 1);
+                const float sy = (float(fy) + 0.5f) * float(g.srcH) / float(g.flowH) - 0.5f;
+                for (int px = 0; px < g.padW; ++px) {
+                    const int fx = std::clamp(px - g.padL, 0, g.flowW - 1);
+                    const float sx = (float(fx) + 0.5f) * float(g.srcW) / float(g.flowW) - 0.5f;
+                    dst[size_t(py) * g.padW + px] = bilinearClamped(clipped.data(), g.srcW, g.srcH, sx, sy);
+                }
+            }
+        }
+}
+
+bool vfgEmaPackCheck(const std::string& runtimeDir, const Backend& b, int width, int height, int targetShort, bool yuv, double* dbFrames, double* dbImgs,
+                     std::string* err) {
+    const Colour c = Colour::limited(10);
+    const auto g = vfgEmaGeometry(width, height, targetShort);
+    std::vector<uint8_t> bytes;
+    if (!vfgEmaBuildPack(width, height, targetShort, yuv, VfgEmaBuildOptions{}, &bytes, err)) return false;
+    auto s = detail::createOrtGraph(runtimeDir, b, bytes, {}, err);
+    if (!s) return false;
+    std::vector<uint16_t> pl[2][3];
+    std::vector<detail::GraphTensor> in;
+    static const char* rgbN[3] = {"r", "g", "b"};
+    static const char* yuvN[3] = {"y", "u", "v"};
+    for (int f = 0; f < 2; ++f) {
+        synthPlanes(width, height, yuv, c, f, pl[f]);
+        for (int p = 0; p < 3; ++p) {
+            const bool sub = yuv && p;
+            detail::GraphTensor t;
+            t.name = std::string(f ? "b_" : "a_") + (yuv ? yuvN[p] : rgbN[p]);
+            t.type = 4;   // uint16
+            t.shape = {1, 1, sub ? height / 2 : height, sub ? width / 2 : width};
+            t.data.resize(pl[f][p].size() * 2);
+            std::memcpy(t.data.data(), pl[f][p].data(), t.data.size());
+            in.push_back(std::move(t));
+        }
+    }
+    const auto packed = c.packed();
+    in.push_back(tensorOf("colour", {8}, packed.data(), 8, true));
+    std::vector<detail::GraphTensor> out;
+    if (!s->run(in, &out, err)) return false;
+    const size_t plane = size_t(width) * height;
+    std::vector<float> ref[2];
+    for (int f = 0; f < 2; ++f) {
+        Frame fr;
+        for (int p = 0; p < 3; ++p) { fr.plane[p] = pl[f][p].data(); fr.stride[p] = (yuv && p) ? width / 2 : width; }
+        ref[f].resize(plane * 3);
+        detail::planesToRgb(fr, yuv ? PlaneFormat::Yuv420 : PlaneFormat::Rgb, c, width, height, ref[f].data());
+    }
+    std::vector<float> imgsRef(size_t(2) * 3 * g.padH * g.padW);
+    vfgEmaPackRef(ref[0].data(), ref[1].data(), g, imgsRef.data());
+    *dbFrames = 200; *dbImgs = 0;
+    bool seen[3] = {};
+    for (const auto& o : out) {
+        std::vector<float> v;
+        toFloats(o, &v);
+        if (o.name == "frame_a" || o.name == "frame_b") {
+            const auto& r = ref[o.name == "frame_b"];
+            if (v.size() != r.size()) { if (err) *err = o.name + ": wrong size"; return false; }
+            *dbFrames = std::min(*dbFrames, psnrOf(v.data(), r.data(), v.size()));
+            seen[o.name == "frame_b"] = true;
+        } else if (o.name == "imgs_pad") {
+            if (v.size() != imgsRef.size()) { if (err) *err = "imgs_pad: wrong size"; return false; }
+            *dbImgs = psnrOf(v.data(), imgsRef.data(), v.size());
+            seen[2] = true;
+        }
+    }
+    if (!seen[0] || !seen[1] || !seen[2]) { if (err) *err = "pack: missing outputs"; return false; }
+    return true;
+}
+
 // SHA-256 (FIPS 180-4)
 std::string sha256Hex(const void* data, size_t bytes) {
     static const uint32_t k[64] = {

@@ -11,6 +11,7 @@
 //          (+ files; --layout: the table's names and shapes)
 //   vfg-flow --weights LIB [--variant V] [--ref-backend B --ref-variant V]   VFG-EMA on a synthetic pair: flow, timings, parity
 //   vfg-gelu [--backend B] [--tanh-only]                                   the GELU node on a backend vs the formula
+//   vfg-io [--backend B] [--size WxH] [--target N] [--rgb]                 the pack / merge graphs vs CPU references
 // Common: --runtime DIR --models DIR --graphs DIR --backend ort:core:cpu:0 (or cpu, dml, trt-rtx, openvino, qnn,
 //         qnn-gpu, coreml, migraphx, ncnn) --tier fast|balanced|quality --motion H --fp16 --host-intermediates
 #include "pmml/autobench.h"
@@ -493,6 +494,22 @@ int cmdVfgGelu(const Args& a) {
     return rc;
 }
 
+// vfg-io: the graphs around the network (pack; merge) on a backend against their CPU references, synthetic frames
+int cmdVfgIo(const Args& a) {
+    std::string err;
+    pmml::Options o = options(a, &err);
+    if (!err.empty()) { std::fprintf(stderr, "vfg-io: %s\n", err.c_str()); return 2; }
+    const std::string size = a.get("--size", "1920x1080");
+    const int w = std::atoi(size.c_str()), h = std::atoi(size.substr(size.find('x') + 1).c_str()), target = std::atoi(a.get("--target", "540").c_str());
+    const bool yuv = !a.has("--rgb");
+    const double minDb = std::atof(a.get("--min-db", "60").c_str());
+    double dbF = 0, dbI = 0;
+    if (!pmml::vfgEmaPackCheck(o.runtimeDir, o.backend, w, h, target, yuv, &dbF, &dbI, &err)) { std::printf("PMML_VFG_IO pack FAIL %s\n", err.c_str()); return 3; }
+    std::printf("PMML_VFG_IO pack %s %s %dx%d@%d: frames %.1f dB, imgs_pad %.1f dB against the CPU reference\n", o.backend.key().c_str(), yuv ? "yuv" : "rgb", w, h,
+                target, dbF, dbI);
+    return dbF >= minDb && dbI >= minDb ? 0 : 7;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -513,6 +530,7 @@ int main(int argc, char** argv) {
     if (cmd == "vfg-graphs") return cmdVfgGraphs(a);
     if (cmd == "vfg-flow") return cmdVfgFlow(a);
     if (cmd == "vfg-gelu") return cmdVfgGelu(a);
+    if (cmd == "vfg-io") return cmdVfgIo(a);
     std::fprintf(stderr, "unknown command %s\n", cmd.c_str());
     return 2;
 }

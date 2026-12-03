@@ -51,6 +51,15 @@ bool vfgEmaBuild(const VfgEmaWeights& w, const std::string& graph, int padW, int
 // [-200, 200] (FP16 inputs): the worst error, |y - ref| / max(1, |ref|)
 bool vfgEmaGeluCheck(const std::string& runtimeDir, const Backend& b, bool tanhGelu, double* worst, std::string* err);
 
+// the pack graph (planes -> frame_a, frame_b RGB float and the network input imgs_pad) for a picture size
+bool vfgEmaBuildPack(int width, int height, int targetShort, bool yuv, const VfgEmaBuildOptions& opt, std::vector<uint8_t>* out, std::string* err);
+// CPU reference of upstream's preprocess shader: two RGB float planar [3][h][w] frames -> imgs_pad [2][3][padH][padW]
+void vfgEmaPackRef(const float* rgbA, const float* rgbB, const VfgEmaGeometry& g, float* imgsPad);
+// the pack graph on a backend against the CPU references (pmml's colour conversion + vfgEmaPackRef) on a synthetic pair:
+// PSNR (peak 1) of the RGB frames and of imgs_pad
+bool vfgEmaPackCheck(const std::string& runtimeDir, const Backend& b, int width, int height, int targetShort, bool yuv, double* dbFrames, double* dbImgs,
+                     std::string* err);
+
 // the network on one backend: setPair runs the backbone on the padded pair, flow the head for one t
 class VfgEmaFlowRunner {
 public:
