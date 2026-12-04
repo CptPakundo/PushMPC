@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -325,6 +326,11 @@ struct EpChoice {
     // EP context cache (QNN: the compiled NPU / GPU graph kept on disk): what the compiled graph depends on besides the
     // model (EP name + version, the device and its driver, the EP options); empty = no cache for this EP
     std::string cacheIdentity;
+    // trt-rtx only (OrtRawSession): the effective nv_runtime_cache_path (the EP writes its runtime cache there only when the
+    // session is released) and the EP context identity of the raw session (kept apart from cacheIdentity, so the
+    // interpolator's sessions are unchanged)
+    std::string runtimeCache;
+    std::string rawContextIdentity;
 };
 
 void parseOptions(const std::string& text, std::vector<std::string>* keys, std::vector<std::string>* vals) {
@@ -436,6 +442,38 @@ bool appendEp(Ort* ort, OrtSessionOptions* so, const Options& o, EpChoice* choic
                                     std::to_string(ort->api->HardwareDevice_VendorId(hw)) + ":" + std::to_string(ort->api->HardwareDevice_DeviceId(hw)) + "|" +
                                     metadata(ort, md, "Description") + "|" + metadata(ort, md, "DriverVersion") + "|" + metadata(ort, md, "DriverDate") + "|" + deviceType(ort, d);
             for (size_t i = 0; i < keys.size(); ++i) choice->cacheIdentity += "|" + keys[i] + "=" + vals[i];
+        }
+        if (ep == "trt-rtx") {
+            // the compiled TensorRT-RTX engine is valid for this EP build (and its TensorRT-RTX library), this GPU + driver
+            // and these options only: the EP DLL and the TensorRT DLLs next to it (tensorrt_rtx, its ONNX parser, plugins) enter by size and write time, so a
+            // swapped DLL with the same ep.json version still gives a new identity
+            namespace fs = std::filesystem;
+            auto stamp = [](const fs::path& f) {
+                std::error_code ec;
+                const auto size = fs::file_size(f, ec);
+                if (ec) return std::string("?");
+                const auto t = fs::last_write_time(f, ec);
+                return std::to_string(size) + "@" + (ec ? std::string("?") : std::to_string(t.time_since_epoch().count()));
+            };
+            const OrtKeyValuePairs* md = ort->api->HardwareDevice_Metadata(hw);
+            std::string trtId = it->epName + "|" + it->version + "|" + it->library + "|" + ort->api->HardwareDevice_Vendor(hw) + "|" +
+                             std::to_string(ort->api->HardwareDevice_VendorId(hw)) + ":" + std::to_string(ort->api->HardwareDevice_DeviceId(hw)) + "|" +
+                             metadata(ort, md, "Description") + "|" + metadata(ort, md, "DriverVersion") + "|" + metadata(ort, md, "DriverDate") + "|" + deviceType(ort, d);
+            const fs::path lib = fs::path(ortPath(it->library));
+            trtId += "|ep " + stamp(lib);
+            std::error_code ec;
+            std::vector<std::string> trtLibs;
+            for (fs::directory_iterator i(lib.parent_path(), ec), end; !ec && i != end; i.increment(ec)) {   // error_code form: never throws
+                const std::string n = pathUtf8(i->path().filename());
+                if (n.find("tensorrt") != std::string::npos) trtLibs.push_back(n + " " + stamp(i->path()));
+            }
+            std::sort(trtLibs.begin(), trtLibs.end());
+            for (auto& t : trtLibs) trtId += "|" + t;
+            for (size_t i = 0; i < keys.size(); ++i) {
+                if (keys[i] == "nv_runtime_cache_path") { choice->runtimeCache = vals[i]; continue; }   // where, not what: not part of the engine
+                trtId += "|" + keys[i] + "=" + vals[i];
+            }
+            choice->rawContextIdentity = trtId;
         }
         return true;
     }
@@ -912,19 +950,27 @@ public:
               const std::string& cacheDir, std::string* err) {
         ort = loadOrt(runtimeDir, b.flavor, err);
         if (!ort) return false;
-        Options o;
-        o.runtimeDir = runtimeDir;
-        o.backend = b;
-        o.cacheDir = cacheDir;
+        o_.runtimeDir = runtimeDir;
+        o_.backend = b;
+        o_.cacheDir = cacheDir;
+        model_ = model;
+        dims_ = dims;
         OrtSessionOptions* so = nullptr;
-        PMML_TRY(ort->api->CreateSessionOptions(&so));
-        struct Guard { Ort* o; OrtSessionOptions* s; ~Guard() { o->api->ReleaseSessionOptions(s); } } guard{ort, so};
-        PMML_TRY(ort->api->SetSessionGraphOptimizationLevel(so, ORT_ENABLE_ALL));
-        for (auto& d : dims) PMML_TRY(ort->api->AddFreeDimensionOverrideByName(so, d.first.c_str(), d.second));
         EpChoice c;
-        if (!appendEp(ort, so, o, &c, err)) return false;
+        if (!newOptions(&so, &c, err)) return false;
+        struct Guard { Ort* o; OrtSessionOptions* s; ~Guard() { o->api->ReleaseSessionOptions(s); } } guard{ort, so};
         describe_ = c.describe;
-        PMML_TRY(ort->api->CreateSession(ort->env, ortPath(model).c_str(), so, &session_));
+        const bool trt = b.ep == "trt-rtx";
+        std::string notes;
+        // trt-rtx: the compiled engine as an EP context model, so later starts skip the engine build (PMML_EP_CONTEXT=0: off)
+        const bool ctx = trt && !c.rawContextIdentity.empty() && !cacheDir.empty() && envStr("PMML_EP_CONTEXT") != "0";
+        if (!ctx || !contextCreate(c.rawContextIdentity, &notes)) PMML_TRY(ort->api->CreateSession(ort->env, ortPath(model).c_str(), so, &session_));
+        // trt-rtx: the EP writes its runtime cache (the JIT-compiled kernels) only when the session is released, which hosts
+        // that keep their session until the process ends never do. So on the first start of this model (no marker yet)
+        // run once on zeros, release the session (the EP saves the cache) and create it again (it now loads the cache).
+        // PMML_TRT_PRIME=0 turns this off (as PMML_EP_CONTEXT=0 turns the EP context off)
+        if (trt && !c.runtimeCache.empty() && envStr("PMML_TRT_PRIME") != "0" && !primeRuntimeCache(c, ctx && ctxFile_, &notes, err)) return false;
+        if (!notes.empty()) describe_ += " [" + notes + "]";
         PMML_TRY(ort->api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &cpu_));
         OrtAllocator* alloc = nullptr;
         PMML_TRY(ort->api->GetAllocatorWithDefaultOptions(&alloc));
@@ -980,12 +1026,296 @@ public:
     std::string describe() const override { return describe_; }
 
 private:
+    // fresh session options with the EP appended (every create gets its own: the EP context entries must not leak)
+    bool newOptions(OrtSessionOptions** out, EpChoice* c, std::string* err) {
+        OrtSessionOptions* so = nullptr;
+        PMML_TRY(ort->api->CreateSessionOptions(&so));
+        auto fail = [&]() { ort->api->ReleaseSessionOptions(so); return false; };
+        if (OrtStatus* s = ort->api->SetSessionGraphOptimizationLevel(so, ORT_ENABLE_ALL)) {
+            if (err) *err = ort->api->GetErrorMessage(s);
+            ort->api->ReleaseStatus(s);
+            return fail();
+        }
+        for (auto& d : dims_) {
+            if (OrtStatus* s = ort->api->AddFreeDimensionOverrideByName(so, d.first.c_str(), d.second)) {
+                if (err) *err = ort->api->GetErrorMessage(s);
+                ort->api->ReleaseStatus(s);
+                return fail();
+            }
+        }
+        if (!appendEp(ort, so, o_, c, err)) return fail();
+        *out = so;
+        return true;
+    }
+    // a plain session (no EP context) on fresh options
+    bool plainCreate(std::string* err) {
+        OrtSessionOptions* so = nullptr;
+        EpChoice c;
+        if (!newOptions(&so, &c, err)) return false;
+        OrtStatus* s = ort->api->CreateSession(ort->env, ortPath(model_).c_str(), so, &session_);
+        ort->api->ReleaseSessionOptions(so);
+        if (s) { if (err) *err = ort->api->GetErrorMessage(s); ort->api->ReleaseStatus(s); session_ = nullptr; return false; }
+        return true;
+    }
+    static uint64_t fnv64(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
+        const auto* b = static_cast<const unsigned char*>(p);
+        for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
+        return h;
+    }
+    static std::string hex64(uint64_t v) { char b[17]; std::snprintf(b, sizeof b, "%016llx", (unsigned long long)v); return b; }
+    static void addNote(std::string* notes, const std::string& n) { if (notes) *notes += (notes->empty() ? "" : "; ") + n; }
+    std::string shapeText() const {
+        std::string shape;
+        for (auto& d : dims_) shape += d.first + "=" + std::to_string(d.second) + ";";
+        return shape;
+    }
+
+    // EP context cache for trt-rtx (the raw sessions only; the interpolator's QNN cache is OrtInterpolator::contextSession):
+    // <cacheDir>/ep-context/<model>-trt-rtx-raw-<shape>-<key>.onnx, key = the model bytes + the EP identity (EP name,
+    // version, library and DLL stamps, GPU, driver, options: appendEp's rawContextIdentity) + ONNX Runtime's version + the
+    // shape. Another GPU, driver, EP or runtime gives another key: the file of the old key (same model / shape) is deleted
+    // and the engine is built again, never loaded. A file that does not load is deleted and built again. A refused EP
+    // context (the EP or ONNX Runtime rejects ep.context_*) leaves <...>-<key>.refused (count=N); after 2 refusals within 7 days
+    // it is not tried again for this key, and a success removes it. Each process writes its own temporary file (.<unique>.part.onnx). false = no session made here (the caller
+    // creates a plain one); notes say why.
+    bool contextCreate(const std::string& identity, std::string* notes) {
+        namespace fs = std::filesystem;
+        ctxFile_ = false;
+        std::string bytes;
+        {   // the model through its wide path (readText opens a narrow, code-page path)
+            std::ifstream f(fs::path(ortPath(model_)), std::ios::binary | std::ios::ate);
+            const std::streamoff size = f ? std::streamoff(f.tellg()) : -1;
+            if (size > 0) {
+                bytes.resize(size_t(size));
+                f.seekg(0);
+                if (!f.read(bytes.data(), size)) bytes.clear();
+            }
+        }
+        if (bytes.empty()) { addNote(notes, "EP context: model unreadable"); return false; }
+        const std::string shape = shapeText();
+        uint64_t key = fnv64(bytes.data(), bytes.size());
+        const std::string ident = identity + "|ort " + ort->versionString + "|api " + std::to_string(ort->version) + "|" + shape;
+        key = fnv64(ident.data(), ident.size(), key);
+        const std::string stem = pathUtf8(fs::path(ortPath(model_)).stem());
+        const std::string prefix = stem + "-trt-rtx-raw-" + hex64(fnv64(shape.data(), shape.size())).substr(0, 8) + "-";
+        const fs::path dir = fs::path(ortPath(joinPath(o_.cacheDir, "ep-context")));
+        const std::string keyed = prefix + hex64(key);
+        const fs::path file = dir / fs::path(ortPath(keyed + ".onnx"));
+        const fs::path refused = dir / fs::path(ortPath(keyed + ".refused"));
+        std::error_code ec;
+        std::string why;
+        // refusal marker: first line count=N, its write time is the stamp. Skip only after 2 refusals within 7 days, so one
+        // transient failure (e.g. VRAM pressure) is retried next start, and an old refusal is retried after a week
+        int refusedCount = 0;
+        if (fs::exists(refused, ec)) {
+            std::string first;
+            { std::ifstream r(refused, std::ios::binary); std::getline(r, first); }
+            if (first.rfind("count=", 0) == 0) refusedCount = std::atoi(first.c_str() + 6);
+            const auto t = fs::last_write_time(refused, ec);
+            const bool fresh = !ec && fs::file_time_type::clock::now() - t < std::chrono::hours(24 * 7);
+            ec.clear();
+            if (refusedCount >= 2 && fresh) { addNote(notes, "EP context refused before for this EP identity, not tried"); return false; }
+        }
+        if (fs::exists(file, ec)) {
+            OrtSessionOptions* so = nullptr;
+            EpChoice c;
+            // options failing is not the file's fault: keep it and let the caller try the plain create
+            if (!newOptions(&so, &c, &why)) { addNote(notes, "EP context: " + why.substr(0, 120)); return false; }
+            OrtStatus* s = ort->api->CreateSession(ort->env, file.c_str(), so, &session_);
+            ort->api->ReleaseSessionOptions(so);
+            if (!s) { ctxFile_ = true; fs::remove(refused, ec); addNote(notes, "EP context loaded"); return true; }
+            why = ort->api->GetErrorMessage(s);
+            ort->api->ReleaseStatus(s);
+            session_ = nullptr;
+            fs::remove(file, ec);   // stale or damaged: build again below
+            addNote(notes, "EP context did not load (" + why.substr(0, 120) + "), rebuilt");
+        }
+        fs::create_directories(dir, ec);
+        // the same model / shape under an older key (files of this key stay; another process's temporary file stays while
+        // it is younger than 10 minutes, older ones are left over from a crash). error_code form: never throws
+        const auto now = fs::file_time_type::clock::now();
+        for (fs::directory_iterator i(dir, ec), end; !ec && i != end; i.increment(ec)) {
+            const std::string n = pathUtf8(i->path().filename());
+            if (n.rfind(prefix, 0) != 0 || n.rfind(keyed + ".", 0) == 0) continue;
+            if (n.find(".part.") != std::string::npos) {
+                std::error_code tec;
+                const auto t = fs::last_write_time(i->path(), tec);
+                if (tec || now - t < std::chrono::minutes(10)) continue;
+            }
+            std::error_code rec;
+            fs::remove(i->path(), rec);
+        }
+        ec.clear();
+        uint64_t unique = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) ^ uint64_t(reinterpret_cast<uintptr_t>(this));
+#ifdef _WIN32
+        unique = fnv64(&unique, sizeof unique, uint64_t(GetCurrentProcessId()));
+#endif
+        const fs::path part = dir / fs::path(ortPath(keyed + "." + hex64(unique).substr(0, 8) + ".part.onnx"));
+        fs::remove(part, ec);
+        const std::string partUtf8 = pathUtf8(part);
+        OrtSessionOptions* so = nullptr;
+        EpChoice c;
+        if (!newOptions(&so, &c, &why)) { addNote(notes, "EP context: " + why.substr(0, 120)); return false; }
+        OrtStatus* s = ort->api->AddSessionConfigEntry(so, "ep.context_enable", "1");
+        if (!s) s = ort->api->AddSessionConfigEntry(so, "ep.context_embed_mode", "1");
+        if (!s) s = ort->api->AddSessionConfigEntry(so, "ep.context_file_path", partUtf8.c_str());
+        if (!s) s = ort->api->CreateSession(ort->env, ortPath(model_).c_str(), so, &session_);
+        ort->api->ReleaseSessionOptions(so);
+        if (s) {
+            const std::string msg = ort->api->GetErrorMessage(s);
+            addNote(notes, "EP context not made (" + msg.substr(0, 120) + ")");
+            ort->api->ReleaseStatus(s);
+            if (session_) { ort->api->ReleaseSession(session_); session_ = nullptr; }
+            fs::remove(part, ec);
+            // remember it for this key (EP identity + model + shape), so later starts build the engine once, not twice
+            std::ofstream r(refused, std::ios::binary | std::ios::trunc);
+            r << "count=" << (refusedCount + 1) << "\n" << "EP context refused: " << msg.substr(0, 300) << "\n";
+            return false;
+        }
+        if (fs::exists(part, ec)) {
+            fs::rename(part, file, ec);
+            const bool kept = !ec;
+            if (!kept) fs::remove(part, ec);
+            ctxFile_ = kept;
+            if (kept) fs::remove(refused, ec);
+            addNote(notes, kept ? "EP context written" : "EP context not kept");
+        } else {
+            addNote(notes, "EP context not written by the EP");
+        }
+        return true;
+    }
+
+    // trt-rtx runtime cache: run once on zeros, release (the EP saves its cache), create again. Once per model + shape +
+    // EP identity + session kind (built from the model or loaded from the EP context; the EP names its cache file after
+    // the partition / fused node, which may differ between the two): a marker file in the cache folder, written only when
+    // the release saved a cache file (new or changed, non-empty); otherwise the next start tries again. A failed warm run
+    // keeps the current session.
+    bool primeRuntimeCache(const EpChoice& c, bool ctx, std::string* notes, std::string* err) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path cacheDir = fs::path(ortPath(c.runtimeCache));
+        const std::string stem = pathUtf8(fs::path(ortPath(model_)).stem());
+        const std::string modelStamp = std::to_string(fs::file_size(fs::path(ortPath(model_)), ec));
+        auto markerFor = [&](bool fromContext) {
+            const std::string what = c.rawContextIdentity + "|ort " + ort->versionString + "|" + shapeText() + "|" + modelStamp + "|" +
+                                     (fromContext ? "ctx" : "graph");
+            return cacheDir / fs::path(ortPath("pmml-primed-" + stem + "-" + hex64(fnv64(what.data(), what.size())) + ".txt"));
+        };
+        if (fs::exists(markerFor(ctx), ec)) return true;
+        std::string why;
+        if (ctx) {
+            // warm the kind of session later starts get: the one loaded from the EP context model
+            ort->api->ReleaseSession(session_);
+            session_ = nullptr;
+            if (!contextCreate(c.rawContextIdentity, notes) && !plainCreate(&why)) {
+                if (err) *err = "trt-rtx re-create before the runtime cache warm-up: " + why;
+                return false;
+            }
+        }
+        const bool fromContext = ctxFile_;   // the kind actually warmed (a context file that stopped loading gives "graph")
+        const fs::path marker = markerFor(fromContext);
+        if (!zeroRun(&why)) { addNote(notes, "runtime cache warm-up failed (" + why.substr(0, 120) + "), session kept"); return true; }
+        // the cache files before the release (name -> size, write time), markers excluded
+        auto listing = [&]() {
+            std::vector<std::pair<std::string, std::string>> files;
+            std::error_code lec;
+            for (fs::directory_iterator i(cacheDir, lec), end; !lec && i != end; i.increment(lec)) {
+                const std::string n = pathUtf8(i->path().filename());
+                if (n.rfind("pmml-primed-", 0) == 0) continue;
+                std::error_code fec;
+                const auto size = fs::file_size(i->path(), fec);
+                if (fec || size == 0) continue;
+                const auto t = fs::last_write_time(i->path(), fec);
+                files.push_back({n, std::to_string(size) + "@" + (fec ? std::string("?") : std::to_string(t.time_since_epoch().count()))});
+            }
+            std::sort(files.begin(), files.end());
+            return files;
+        };
+        const auto before = listing();
+        ort->api->ReleaseSession(session_);   // the EP writes its runtime cache here
+        session_ = nullptr;
+        const auto after = listing();
+        bool saved = false;
+        for (auto& f : after) saved = saved || std::find(before.begin(), before.end(), f) == before.end();
+        if (saved) {
+            fs::create_directories(cacheDir, ec);
+            std::ofstream m(marker, std::ios::binary | std::ios::trunc);
+            m << "runtime cache primed by pmml for " << stem << "\n";
+        }
+        if (!(fromContext && contextCreate(c.rawContextIdentity, notes))) {
+            if (!plainCreate(&why)) { if (err) *err = "trt-rtx re-create after the runtime cache warm-up: " + why; return false; }
+        }
+        addNote(notes, saved ? "runtime cache primed" : "runtime cache not written by the EP (tried again next start)");
+        return true;
+    }
+    // one Run on zeros for every input (float inputs of fixed shape only; ORT allocates the outputs)
+    bool zeroRun(std::string* why) {
+        size_t nIn = 0, nOut = 0;
+        auto st = [&](OrtStatus* s) { if (!s) return true; *why = ort->api->GetErrorMessage(s); ort->api->ReleaseStatus(s); return false; };
+        if (!st(ort->api->SessionGetInputCount(session_, &nIn)) || !st(ort->api->SessionGetOutputCount(session_, &nOut))) return false;
+        OrtAllocator* alloc = nullptr;
+        if (!st(ort->api->GetAllocatorWithDefaultOptions(&alloc))) return false;
+        OrtMemoryInfo* mem = nullptr;
+        if (!st(ort->api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem))) return false;
+        std::vector<std::vector<float>> data(nIn);
+        std::vector<OrtValue*> ins(nIn, nullptr), outs(nOut, nullptr);
+        std::vector<std::string> inNames, outNames;
+        bool ok = true;
+        for (size_t i = 0; i < nIn && ok; ++i) {
+            char* name = nullptr;
+            OrtTypeInfo* ti = nullptr;
+            ok = st(ort->api->SessionGetInputName(session_, i, alloc, &name));
+            if (!ok) break;
+            inNames.push_back(name);
+            alloc->Free(alloc, name);
+            ok = st(ort->api->SessionGetInputTypeInfo(session_, i, &ti));
+            if (!ok) break;
+            const OrtTensorTypeAndShapeInfo* tsi = nullptr;   // owned by ti
+            ONNXTensorElementDataType type = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+            size_t rank = 0;
+            std::vector<int64_t> shape;
+            ok = st(ort->api->CastTypeInfoToTensorInfo(ti, &tsi)) && (tsi || (*why = "input " + inNames.back() + " is not a tensor", false)) && st(ort->api->GetTensorElementType(tsi, &type)) &&
+                 st(ort->api->GetDimensionsCount(tsi, &rank));
+            if (ok) { shape.resize(rank); ok = st(ort->api->GetDimensions(tsi, shape.data(), rank)); }
+            ort->api->ReleaseTypeInfo(ti);
+            if (!ok) break;
+            if (type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) { *why = "input " + inNames.back() + " is not float"; ok = false; break; }
+            size_t count = 1;
+            for (auto dv : shape) {
+                if (dv <= 0) { *why = "input " + inNames.back() + " has no fixed shape"; ok = false; break; }
+                count *= size_t(dv);
+            }
+            if (!ok) break;
+            data[i].assign(count, 0.f);
+            ok = st(ort->api->CreateTensorWithDataAsOrtValue(mem, data[i].data(), count * 4, shape.data(), shape.size(), type, &ins[i]));
+        }
+        for (size_t i = 0; i < nOut && ok; ++i) {
+            char* name = nullptr;
+            ok = st(ort->api->SessionGetOutputName(session_, i, alloc, &name));
+            if (ok) { outNames.push_back(name); alloc->Free(alloc, name); }
+        }
+        if (ok) {
+            std::vector<const char*> in, out;
+            for (auto& n : inNames) in.push_back(n.c_str());
+            for (auto& n : outNames) out.push_back(n.c_str());
+            ok = st(ort->api->Run(session_, nullptr, in.data(), ins.data(), in.size(), out.data(), out.size(), outs.data()));
+        }
+        for (OrtValue* v : ins) if (v) ort->api->ReleaseValue(v);
+        for (OrtValue* v : outs) if (v) ort->api->ReleaseValue(v);
+        ort->api->ReleaseMemoryInfo(mem);
+        return ok;
+    }
+
     Ort* ort = nullptr;
     OrtSession* session_ = nullptr;
     OrtMemoryInfo* cpu_ = nullptr;
     std::string input_, describe_;
     std::vector<std::string> outputs_;
     int failAfter_ = -1, runs_ = 0;
+    Options o_;
+    std::string model_;
+    std::vector<std::pair<std::string, int64_t>> dims_;
+    bool ctxFile_ = false;   // the session came from (or wrote) an EP context file: a re-create loads it instead of building again
 };
 
 // --- the anime upscalers (pmml/upscale.h): sr_in -> model -> sr_out, intermediates on the device ----------------------
