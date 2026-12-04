@@ -869,7 +869,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                                pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, src.hdr ? 16 : 1);
         // the _DS (denoise + sharpen) variants only where the policy allows them (hand-drawn): on rendered CG they are
         // further from the master than the default scaler (measured), so the plain model even at a low bitrate
-        const AnimeSrPick pick = PickAnimeSr(src.w, src.h, upW, upH, src.fps, lowBitrate && r.policy.animeUpscalerDs, c.card, c.animeSrLearned, asked ? AnimeSrModelIndex(s.animeModel) : -1);
+        AnimeSrPick pick = PickAnimeSr(src.w, src.h, upW, upH, src.fps, lowBitrate && r.policy.animeUpscalerDs, c.card, c.animeSrLearned, asked ? AnimeSrModelIndex(s.animeModel) : -1);
+        // pinned with no model inside the share (pinned values win): the lightest one, over the budget (the note says so)
+        if (asked && pick.model < 0) pick = LightestAnimeSr(src.w, src.h, upW, upH, src.fps, lowBitrate && r.policy.animeUpscalerDs, c.card, c.animeSrLearned);
         r.animeSrNote = asked ? L"pinned: " + pick.note : pick.note;
         if ((asked || autoWants) && pick.model >= 0) { method = Upscaler::Anime; r.animeModel = pick.model; c.animeSrMs = pick.ms; }
         else if (!asked && !autoWants && pick.model >= 0) r.animeSrNote = L"candidate " + pick.note + L"; the driver's Video Super Resolution stays first until the verdict";

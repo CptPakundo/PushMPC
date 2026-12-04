@@ -550,6 +550,18 @@ int main()
                 check(pinUhd.srMethod != Upscaler::Anime && pinUhd.animeSrNote.find(L"pinned, not used") == 0, L"anime SR pin: capability gates stay (no enlargement at the output size)", pinUhd.animeSrNote);
                 const Choice pinNo = Decide(asked, unknown, d, {}, rdnaNo);
                 check(pinNo.srMethod == Upscaler::Fsr && pinNo.animeSrNote == L"pinned, not available", L"anime SR pin: without its files the GPU keeps FSR", pinNo.animeSrNote);
+                // P142: a pin with no model inside the share (a 1080p drawn source at 120 fps: the transfer alone is over
+                // the budget) runs the lightest model (CuNNy fast on the priors), the note says over budget; Auto on the
+                // same input (measured drawn, RX 7900 XTX: Auto would take an anime model if one fitted) takes none
+                Source fast = bd; fast.fps = 120.0;
+                for (const Gpu* gp : { &rtx50, &rdna3 }) {
+                    const Choice pinFast = Decide(asked, fast, d, {}, *gp);
+                    check(pinFast.srMethod == Upscaler::Anime && pinFast.animeModel == 7 && pinFast.animeSrNote.find(L"pinned") == 0 &&
+                          pinFast.animeSrNote.find(L"over budget") != std::wstring::npos, L"anime SR pin: no model fits the budget: the lightest one runs, over budget", pinFast.animeSrNote);
+                }
+                const Choice auFast = Decide({}, fast, d, {}, rdna3);
+                check(auFast.srMethod != Upscaler::Anime && auFast.animeModel < 0 && auFast.animeSrNote.find(L"no anime upscaler fits") == 0,
+                      L"anime SR: Auto with the same tiny budget takes no anime model", auFast.animeSrNote);
             }
             const Choice h = Decide({}, bd, d, {}, rdnaNo);
             check(h.srMethod == Upscaler::Fsr, L"anime SR: without its files the GPU keeps FSR");

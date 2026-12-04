@@ -1049,7 +1049,7 @@ public:
         std::ostringstream d;
         d << "pmml " << kVersion << " ORT " << ort->flavor << ", " << choice_.describe << "; anime upscaler " << m_->id << " (" << m_->licence << ") "
           << w << "x" << h << " -> " << outW_ << "x" << outH_ << (rgba_ ? " RGBA8" : " YUV 4:2:0") << ", sessions in " << int(nowMs() - t0) << " ms";
-        if (!cpuFallback_.empty()) d << "; SLOW: nodes on the CPU EP in " << cpuFallback_;
+        if (!cpuFallback_.empty()) d << "; SLOW: nodes on the CPU EP in " << cpuFallback_ << " (strict GPU EP try: " << cpuFallbackWhy_ << ")";
         describe_ = d.str();
         return true;
     }
@@ -1286,6 +1286,11 @@ private:
         if (session(path, dims, outSize, true, out, &strictErr)) return true;
         if (!session(path, dims, outSize, false, out, err)) return false;
         cpuFallback_ += (cpuFallback_.empty() ? "" : ", ") + path.substr(path.find_last_of("/\\") + 1);
+        if (cpuFallbackWhy_.empty()) {   // the strict try's ORT error, once (the first graph), on one line, capped
+            std::string why = strictErr.substr(0, 300);
+            for (char& ch : why) if (ch == '\r' || ch == '\n') ch = ' ';
+            cpuFallbackWhy_ = path.substr(path.find_last_of("/\\") + 1) + ": " + why;
+        }
         return true;
     }
 
@@ -1377,6 +1382,7 @@ private:
     std::vector<uint8_t> rgbaIn_, rgbaOut_;
     UpscaleStats stats_;
     std::string cpuFallback_;   // graphs the GPU EP did not take whole
+    std::string cpuFallbackWhy_;   // the first one's ORT error from the strict (no CPU fallback) try
     bool yuvFloat_ = false;     // the YUV wrappers take / give float32 codes
     std::vector<std::vector<float>> floatIn_, floatOut_;
 };

@@ -120,4 +120,25 @@ inline AnimeSrPick PickAnimeSr(unsigned srcW, unsigned srcH, unsigned outW, unsi
     return p;
 }
 
+// the lightest model allowed at this source size, whatever the share: Upscaler Anime pinned with no model inside the
+// share (pinned values win), so the cheapest one runs and the note says it is over the budget. Ties: the better-ranked.
+inline AnimeSrPick LightestAnimeSr(unsigned srcW, unsigned srcH, unsigned outW, unsigned outH, double fps, bool lowBitrate, double card, const double* learned)
+{
+    AnimeSrPick p;
+    const double budget = kAnimeSrShare * 1000.0 / std::max(1.0, fps);
+    const bool dvd = srcH <= kDvdClassLines;
+    auto cost = [&](int i) { return AnimeSrCostMs(i, srcW, srcH, outW, outH, card, learned ? learned[i] : -1.0); };
+    for (int i : kAnimeSrRank) {
+        if (AnimeSrModel(i).dvdOnly && !dvd) continue;
+        const double ms = cost(i);
+        if (p.model < 0 || ms < p.ms) { p.model = i; p.ms = ms; }
+    }
+    if (p.model < 0) { p.note = L"no anime upscaler at this source size"; return p; }
+    const int base = p.model;
+    if (lowBitrate && (base == 0 || base == 3)) { p.model = base + 1; p.ms = cost(p.model); }
+    p.note = std::wstring(AnimeSrModel(p.model).label) + L" (over budget: " + AnimeSrMs(p.ms) + L" ms of " + AnimeSrMs(budget) + L" allowed" +
+             (p.model != base ? L", low bitrate: denoise + sharpen" : L"") + L")";
+    return p;
+}
+
 }  // namespace pm
