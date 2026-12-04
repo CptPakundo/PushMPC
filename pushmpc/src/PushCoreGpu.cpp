@@ -734,6 +734,7 @@ struct PushCore {
     uint64_t cutBase = 0;                    // cuts of graphs torn down (the guard's count restarts with each graph)
     std::atomic<uint64_t> cutsSeen{0};       // cuts the guard held so far (PushCoreStats.cutGuardCuts)
     std::atomic<uint32_t> subtitleState{0}, subtitlePixels{0};   // PushFPS Subtitle Hold (PushCoreStats), read on the submit thread
+    std::atomic<bool> srPlain{false};   // route C: the graph's RTX VSR fell to the plain resize (EnhanceGraph::pushMpcSrPlain), per frame
     uint32_t subtitlePoll = 0;
     // Subtitle Hold Auto (settings.subtitleHold == 2): the pass detects on every frame, composes only while burned-in
     // text is found (gate below); counters of consecutive polls above / below the thresholds
@@ -2224,6 +2225,7 @@ struct PushCore {
         lineNvofOn = false;
 #endif
         subtitleState.store(0, std::memory_order_relaxed); subtitlePixels.store(0, std::memory_order_relaxed);
+        srPlain.store(false, std::memory_order_relaxed);
         subAutoInit = false; subCompose = false; subOnRun = subOffRun = 0; signsCompose = false; lineNvofCompose = true;
         hudState.store(0, std::memory_order_relaxed); hudPixels.store(0, std::memory_order_relaxed); hudMoving.store(0, std::memory_order_relaxed);
         hudAutoInit = false; hudCompose = false; hudPoll = hudOnRun = hudOffRun = 0;
@@ -2487,6 +2489,9 @@ struct PushCore {
         if (ivsrOn) description += "; " + ivsrNote;
         if (vplOn) description += "; " + vpl.describe();
         if (zludaRun) description += std::format("; upscaler RTX VSR through ZLUDA ({})", graph->externalSrActive() ? "worker running" : "not active");
+        // route C: the refusal ladder's last step (8-bit NGX VSR refused, no Video Effects) resizes plainly; say so, not RTX VSR
+        srPlain.store(graph->pushMpcSrPlain(), std::memory_order_relaxed);
+        if (graph->pushMpcSrPlain()) description += "; upscaler plain resize (RTX VSR refused 8-bit textures, Video Effects unavailable)";
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML && PUSHMPC_HAVE_EXTERNAL_SR
         if (animeRun) description += std::format("; upscaler {} ({})", animeSr->name(), graph->externalSrActive() ? animeSr->describe() : std::string("not active"));
 #endif
@@ -3387,6 +3392,10 @@ struct PushCore {
         ++submittedCount;
         st.submitCpuMs += msSince(t0);
         collectTimings();
+        if (graph && graph->pushMpcSrPlain() && !srPlain.load(std::memory_order_relaxed)) {   // route C: a fallback that failed mid-stream
+            srPlain.store(true, std::memory_order_relaxed);
+            veyra::log::warn("pushcore", "upscaler: plain resize from here on (the RTX VSR fallback stopped)");
+        }
         // PushFPS Subtitle Hold: its state and the pixels it held, about twice a second at 24 fps (the pixel count reads
         // the pass's own mapped sample; PushOverlayPass::harvest runs on this thread in update(), so it is read here too)
         if (graph && signsOn) {
@@ -5628,7 +5637,8 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     }
     core->st.fgBackend = core->runFg;
     core->st.fgFallback = core->fgFellBack ? 1u : 0u;
-    core->st.srMethod = core->runSr;
+    // route C: the plain-resize tier is reported as such, not as the RTX VSR that was asked for
+    core->st.srMethod = core->runSr == PUSHCORE_SR_METHOD_RTX && core->srPlain.load(std::memory_order_relaxed) ? PUSHCORE_SR_METHOD_PLAIN : core->runSr;
     core->st.cutGuardActive = core->cutGuardOn ? 1u : 0u;
     core->st.cutGuardCuts = core->cutsSeen.load(std::memory_order_relaxed) + (core->xguard ? core->xguard->cuts() : 0);   // + the XeFG route's own guard
     core->st.subtitleHoldState = core->subtitleState.load(std::memory_order_relaxed);

@@ -247,6 +247,9 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_SR_METHOD_ZLUDA_VSR 5u /* PUSHCORE_FEATURE_ZLUDA_VSR: RTX VSR on AMD RX 7000 / 9000 through ZLUDA (a worker process;
                                       unlock ZludaVsr, self-tested). On those cards PUSHCORE_SR_METHOD_RTX runs it too when
                                       PUSHCORE_CAP_ZLUDA_VSR is available; elsewhere it is FSR (AMD) or RTX VSR (NVIDIA) */
+#define PUSHCORE_SR_METHOD_PLAIN 7u /* reported only (PushCoreStats.srMethod, never a setting): RTX VSR was asked for, the NGX passes
+                                      refused 8-bit textures and Video Effects was unavailable or failed to run, so the graph resizes
+                                      plainly (route-C refusal ladder; from the first frame or from the frame the fallback failed) */
 #define PUSHCORE_SR_METHOD_PMML 6u /* PUSHCORE_FEATURE_ANIME_SR: an anime upscaler (ArtCNN / CuNNy / AnimeSR, settings.animeSrModel)
                                       through pmml (ONNX Runtime: TensorRT-RTX on RTX, DirectML on any DirectX 12 GPU) in
                                       the graph's RTX VSR slot; not available or stopped: RTX VSR on NVIDIA, else FSR */
