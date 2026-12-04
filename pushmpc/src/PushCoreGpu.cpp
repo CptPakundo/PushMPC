@@ -2804,7 +2804,7 @@ struct PushCore {
                 queuedFrames(), drainFrom - std::min<uint64_t>(drainFrom, queuedFrames())));
         }
         // the queued frames go to the graph as they are (the graph takes them as its slots free; the polls go on with it)
-        if (queuedFrames()) { const int r = pumpHeld(true); if (r != PUSHCORE_OK) return r; }
+        if (queuedFrames()) { PumpSiteScope site(pumpSite, kSiteDrain); const int r = pumpHeld(true); if (r != PUSHCORE_OK) return r; }
         const A a = drainGate.Step(pendingOut());
         if (a == A::Done && drainFrom) { veyra::log::info("pushcore", std::format("drain: done in {:.0f} ms ({} frame(s) out)", msSince(drainStart), drainFrom)); drainFrom = 0; }
         return a == A::Busy ? PUSHCORE_BUSY : PUSHCORE_OK;
@@ -2818,10 +2818,24 @@ struct PushCore {
             if (queuedFrames() && (pumpError = pumpHeld(true)) != PUSHCORE_OK) return true;   // the queue switched off: the queue first
             return queuedFrames() == 0 && graph->nextFrameSlotAvailable() && (!xefg || xefg->canSubmit());
         }
-        if ((pumpError = pumpHeld(pumpFinal())) != PUSHCORE_OK) return true;
+        { PumpSiteScope site(pumpSite, kSiteCanSubmit); if ((pumpError = pumpHeld(pumpFinal())) != PUSHCORE_OK) return true; }
         // the pump may have disarmed the route (routeFeed): this frame then takes submit's direct path, so the graph's
         // slot rule applies, as in the !queueOn() branch above (P147: Q1X "slot=0 still leased" crash)
-        if (!queueOn()) return queuedFrames() == 0 && graph->nextFrameSlotAvailable() && (!xefg || xefg->canSubmit());
+        if (!queueOn()) {
+            const bool ok = queuedFrames() == 0 && graph->nextFrameSlotAvailable() && (!xefg || xefg->canSubmit());
+            // P181 evidence (no behaviour change; queuedFrames, nextFrameSlotAvailable and slotQueued are const reads): the
+            // window the fix closes was reached; refused = the slot rule (queue or graph slot) said no, oldYes = the armed
+            // answer before the fix would have let the frame in (the xefg term is common to both answers)
+            ++canSubmitQueueOff;
+            if (queuedFrames() != 0 || !graph->nextFrameSlotAvailable()) {
+                ++canSubmitQueueOffRefused;
+                if (queuedFrames() < kMaxQueued && !slotQueued(uint32_t(inIndex % kIngressSlots))) ++canSubmitQueueOffOldYes;
+                if (canSubmitQueueOffRefused <= 3)
+                    veyra::log::info("pushcore", std::format("canSubmit: its own pump switched the queue off and the slot rule refused ({} frame(s) queued, graph slot {}): not ready, the host retries (count {}, {} the answer before the fix let in)",
+                        queuedFrames(), graph->nextFrameSlotAvailable() ? "free" : "busy", canSubmitQueueOffRefused, canSubmitQueueOffOldYes));
+            }
+            return ok;
+        }
         // the flash test alone (route not armed) holds at most its look-ahead + the frame being tested + the new one
         const size_t cap = transientOnly() ? size_t(pushmpc::held::kTransientLookahead) + 3 : kMaxQueued;
         return queuedFrames() < cap && !slotQueued(uint32_t(inIndex % kIngressSlots)) && (!xefg || xefg->canSubmit());   // the ring (17) keeps d0 alive behind the queue
@@ -3080,6 +3094,7 @@ struct PushCore {
             pendingIn.push_back(p);
             ++st.submitted;
             st.submitCpuMs += msSince(t0);
+            PumpSiteScope site(pumpSite, kSiteSubmitTail);
             return pumpHeld(false, armedReadDefer());
         }
         // Animation Auto, the route not armed: the held-frame test only; the frame goes to the graph now, its result is
@@ -3176,6 +3191,17 @@ struct PushCore {
     // armed reads that waited (> 0.5 ms) by why (the release, the result ring), and the results that were not there
     uint64_t armedReadsLater = 0, armedWaitFinal = 0, armedWaitRing = 0, armedAbsent = 0, armedLaterSeq = UINT64_MAX;
     uint64_t directSlotBusy = 0;   // P151: submits refused BUSY by the direct-path slot guard (must stay 0 after the canSubmit fix)
+    // P181 evidence counters (this instance; counting only, no behaviour change): which pump the route's disarms landed in,
+    // and how often canSubmit's own pump switched the queue off (the P147 window) and the slot rule then refused
+    enum : uint8_t { kSiteOther = 0, kSiteCanSubmit, kSitePoll, kSiteSubmitTail, kSiteDrain, kSiteCount };
+    struct PumpSiteScope {
+        uint8_t& s; uint8_t prev;
+        PumpSiteScope(uint8_t& site, uint8_t v) : s(site), prev(site) { s = v; }
+        ~PumpSiteScope() { s = prev; }
+    };
+    uint8_t pumpSite = kSiteOther;
+    uint64_t disarmsBy[kSiteCount] = {};
+    uint64_t canSubmitQueueOff = 0, canSubmitQueueOffRefused = 0, canSubmitQueueOffOldYes = 0;
     bool testRead(pushmpc::HeldDetector& det, uint64_t seq, uint64_t test11, pushmpc::held::DiffStats& out, bool wait, pushmpc::held::CellGrid* grid = nullptr) {
         if (!wait) return det.read(imm.Get(), seq, out, false, grid);
         const auto t0 = Clock::now();
@@ -3298,6 +3324,7 @@ struct PushCore {
             routeStartArmed();
             routeLogArmed(seq, pts, "");
         } else {
+            ++disarmsBy[pumpSite < kSiteCount ? pumpSite : kSiteOther];
             veyra::log::info("pushcore", std::format("held-frame route disarmed at source frame {} (pts {:.3f} s): held drawings in {:.1f} % of the last {} frames; the queued frames go to the graph as they are, "
                 "then every frame as with Animation Off", seq, double(pts) / 1e7, 100.0 * routeGate.Ratio(), routeGate.Size()));
         }
@@ -4840,6 +4867,7 @@ struct PushCore {
         bool fin = false;
         if (queuedFrames()) {
             fin = !queueOn() || drainGate.On() || pumpFinal() || msSince(lastIngest) > 250.0;   // draining: nothing new will come
+            PumpSiteScope site(pumpSite, kSitePoll);
             if (pumpHeld(fin) != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -4979,6 +5007,9 @@ struct PushCore {
         }
         if (holdOn) holdLogClose();
         routeLogClose();
+        if (haveSettings && settings.heldFrames != 0)   // P181 evidence (this instance so far)
+            veyra::log::info("pushcore", std::format("route disarms by pump (this instance so far): canSubmit {}, poll {}, submit tail {}, drain {}, other {}; canSubmit's own pump switched the queue off {} time(s), the slot rule refused {} of them ({} the answer before the fix let in); direct-path slot guard BUSY {}",
+                disarmsBy[kSiteCanSubmit], disarmsBy[kSitePoll], disarmsBy[kSiteSubmitTail], disarmsBy[kSiteDrain], disarmsBy[kSiteOther], canSubmitQueueOff, canSubmitQueueOffRefused, canSubmitQueueOffOldYes, directSlotBusy));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
         stage.clear(); stageLogNext = {};
         if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || deadlineFlushes != deadlineGraphBase)   // round 12: this graph's armed reads
