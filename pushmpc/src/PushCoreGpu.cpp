@@ -289,6 +289,13 @@ bool testOff(const char* part) {
     const std::string list = std::string(",") + e + ",";
     return list.find(std::string(",") + part + ",") != std::string::npos;
 }
+// TEST ONLY (P151, the P147 repro step 2; no host sets it and it is no user setting): PUSHMPC_TEST_ARMED_READ_DEFER set
+// (not "0") stops submit's own tail pump from reading held-frame test results, so the reads (and a route disarm) land
+// in canSubmit's or poll's pump. Read once per process. Unset: no effect.
+bool armedReadDefer() {
+    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_ARMED_READ_DEFER"); return e && *e && std::string(e) != "0"; }();
+    return on;
+}
 
 bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     if (!in || in->structSize < PUSHCORE_SETTINGS_SIZE_BASE) return false;
@@ -2812,6 +2819,9 @@ struct PushCore {
             return queuedFrames() == 0 && graph->nextFrameSlotAvailable() && (!xefg || xefg->canSubmit());
         }
         if ((pumpError = pumpHeld(pumpFinal())) != PUSHCORE_OK) return true;
+        // the pump may have disarmed the route (routeFeed): this frame then takes submit's direct path, so the graph's
+        // slot rule applies, as in the !queueOn() branch above (P147: Q1X "slot=0 still leased" crash)
+        if (!queueOn()) return queuedFrames() == 0 && graph->nextFrameSlotAvailable() && (!xefg || xefg->canSubmit());
         // the flash test alone (route not armed) holds at most its look-ahead + the frame being tested + the new one
         const size_t cap = transientOnly() ? size_t(pushmpc::held::kTransientLookahead) + 3 : kMaxQueued;
         return queuedFrames() < cap && !slotQueued(uint32_t(inIndex % kIngressSlots)) && (!xefg || xefg->canSubmit());   // the ring (17) keeps d0 alive behind the queue
@@ -2973,6 +2983,14 @@ struct PushCore {
         const auto t0 = Clock::now();
         if (!canSubmit()) { ++st.busy; return PUSHCORE_BUSY; }
         if (pumpError != PUSHCORE_OK) { const int e = pumpError; pumpError = PUSHCORE_OK; return e; }
+        // P151 guard: the direct path (route not armed) never sends a frame into a busy graph slot or past queued frames.
+        // Checked here, before the ingest (nothing from here to the queueOn() test below changes the route), so BUSY is a
+        // clean retry; it must not trigger after the canSubmit fix (counted, logged the first times)
+        if (!queueOn() && (queuedFrames() || !graph->nextFrameSlotAvailable())) {
+            if (++directSlotBusy <= 3) veyra::log::warn("pushcore", std::format("direct path with the graph slot busy or {} frame(s) queued: BUSY, the host retries (count {})", queuedFrames(), directSlotBusy));
+            ++st.busy;
+            return PUSHCORE_BUSY;
+        }
         if (!ensureIngress(src)) return PUSHCORE_ERROR;
         D3D11_TEXTURE2D_DESC sd{};
         src->GetDesc(&sd);
@@ -3062,7 +3080,7 @@ struct PushCore {
             pendingIn.push_back(p);
             ++st.submitted;
             st.submitCpuMs += msSince(t0);
-            return pumpHeld(false);
+            return pumpHeld(false, armedReadDefer());
         }
         // Animation Auto, the route not armed: the held-frame test only; the frame goes to the graph now, its result is
         // read after it (never waited for here) and goes to the route's gate
@@ -3157,6 +3175,7 @@ struct PushCore {
     // round 12, per graph (the teardown line): the armed queue's frames whose read came later without a CPU wait, and the
     // armed reads that waited (> 0.5 ms) by why (the release, the result ring), and the results that were not there
     uint64_t armedReadsLater = 0, armedWaitFinal = 0, armedWaitRing = 0, armedAbsent = 0, armedLaterSeq = UINT64_MAX;
+    uint64_t directSlotBusy = 0;   // P151: submits refused BUSY by the direct-path slot guard (must stay 0 after the canSubmit fix)
     bool testRead(pushmpc::HeldDetector& det, uint64_t seq, uint64_t test11, pushmpc::held::DiffStats& out, bool wait, pushmpc::held::CellGrid* grid = nullptr) {
         if (!wait) return det.read(imm.Get(), seq, out, false, grid);
         const auto t0 = Clock::now();
@@ -3491,10 +3510,12 @@ struct PushCore {
     // queued behind the first, or at the end), hands each to the Retimer, and gives the graph what it decided while the
     // graph has a slot. final: the stream paused or ended (no frame for 250 ms) or re-timing went off: frames waiting for
     // the next distinct one go as they are.
-    int pumpHeld(bool final) {
+    int pumpHeld(bool final, bool noRead = false) {
         using namespace pushmpc::held;
         std::vector<Action> acts;
         while (!pendingIn.empty()) {
+            if (noRead) break;   // TEST ONLY (PUSHMPC_TEST_ARMED_READ_DEFER, submit's tail pump): no result read here; the graph feed below runs
+
             Pending& p = pendingIn.front();
             DiffStats d, d2;
             bool isHeld = false, have2 = false, repeat = false;
@@ -5493,6 +5514,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         }
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
+        if (armedReadDefer()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_ARMED_READ_DEFER: submit's tail pump reads no held-frame test results");
         {
             // AMD NR on RX 9000 (lmxxf) runs PushFPS's HIP self-test in a child process first (issue 88); PushFPS uses its
             // own exe for it, pushcore the small pushcore_hip_preflight.exe beside this DLL
