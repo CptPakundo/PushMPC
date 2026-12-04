@@ -2245,7 +2245,7 @@ public:
             m_typeIlFlags = il;
             m_inInterlaced = m_typeInterlaced && (il & AMINTERLACE_1FieldPerSample) != 0;
             m_ilDecided = false; m_ilSeen = m_ilCount = 0; m_comb.Reset();   // interlacing: measured in the picture (CheckInterlace)
-            StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1;
+            StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1; m_contentClassQpc = 0;
             m_baseStepMs = 0; m_ptsStepMs = 0; m_tracker = pm::StepTracker{}; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
             m_inArX = ax; m_inArY = ay;
             DXVA2_ExtendedFormat ex; ex.value = m_inCtrl;
@@ -3111,6 +3111,9 @@ private:
     std::atomic<bool> m_contentDisc = false;
     std::atomic<float> m_contentConf = 0.f;
     std::atomic<bool> m_contentCg = false;   // drawn and rendered 3D CG (DrawnPolicy kPolicyDrawnCg)
+    std::atomic<int64_t> m_contentClassQpc = 0;   // when the class or its CG flag last changed (pm::ContentSettled)
+    int m_planContent = 0;                        // the class key (class * 2 + CG) the running plan was decided with (Auto thread, m_autoLock)
+    bool m_holdsDeferredLogged = false;           // the hold change kept for the next rebuild was logged (Auto thread)
     int m_contentLogged = -1;
     void MeasureContent(IMediaSample* pIn, REFERENCE_TIME pts, bool disc);
     // ContentDetect runs on its own thread (~8 ms a 1080p frame, up to ~27 ms when a window is evaluated, measured): the
@@ -3791,6 +3794,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
             m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; m_appliedDisplay = m_display; m_appliedFps = SourceInfo().fps;
+            m_planContent = m_contentClass.load() * 2 + (m_contentCg.load() ? 1 : 0); m_holdsDeferredLogged = false;
             m_haveChoice = true;
             m_openFps = m_appliedFps;
         }
@@ -5227,6 +5231,15 @@ static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
     return to.multiplier > from.multiplier || (to.sr && (!from.sr || to.srQuality > from.srQuality)) || (to.nr && !from.nr) ||
            (to.multiplier == from.multiplier && to.fgBackend == from.fgBackend && (to.vfgQuality > from.vfgQuality || to.fgTier > from.fgTier || (from.fgLite && !to.fgLite)));
 }
+// P258: the two differ in the hold flags and in nothing else pushcore's live path rebuilds for (PushCoreGpu.cpp
+// applySettingsLive's list; plus a higher multiplier or another sr / nr / HDR stage, which rebuild too)
+static bool HoldsOnlyRebuild(const PushCoreSettings& cur, const PushCoreSettings& next)
+{
+    return next.holdFlags != cur.holdFlags && next.fgBackend == cur.fgBackend && next.srMethod == cur.srMethod && next.fgTier == cur.fgTier &&
+           next.animationMode == cur.animationMode && next.animeSrModel == cur.animeSrModel && (next.cutGuard != 0) == (cur.cutGuard != 0) &&
+           (next.subtitleHold != 0) == (cur.subtitleHold != 0) && (next.heldFrames != 0) == (cur.heldFrames != 0) && (next.hudLock != 0) == (cur.hudLock != 0) &&
+           next.multiplier <= cur.multiplier && next.sr == cur.sr && next.nr == cur.nr && next.videoHdr == cur.videoHdr && next.srTarget == cur.srTarget;
+}
 static std::wstring GraphKey(const PushCoreSettings& p)
 {
     // round 15a: the fields SameGraph compares that the key left out are appended (the user's log showed "deband -1 -> 3"
@@ -5708,6 +5721,7 @@ void CPushMpcFilter::ContentLoop()
         if (!m_content.Push(job.cells, job.t)) continue;
         const State& st = m_content.Current();
         m_contentConf = st.confidence;
+        if (st.cls != m_contentClass.load() || st.cg != m_contentCg.load()) m_contentClassQpc = Qpc();   // pm::ContentSettled counts from here
         if (st.cls != m_contentClass.load()) m_contentClass = st.cls;   // the Auto thread re-decides on its next tick (<= 1 s)
         m_contentCg = st.cg;
         if (st.cls * 2 + (st.cg ? 1 : 0) != m_contentLogged) {
@@ -5869,7 +5883,18 @@ void CPushMpcFilter::AutoLoop()
             }
         }
         s.autoCap = m_autoCap;
-        const pm::Source src = SourceInfo();
+        pm::Source src = SourceInfo();
+        // P258: a content class the running plan was not made with drives a plan change only once settled
+        // (pm::ContentSettled: held >= 5 s and its probability still agrees); until then Decide sees the plan's class, so a
+        // fading false reading (P257: "drawn" at 27 % when applied) never fires, and a real step-down for cost is not held up
+        int planContent; { std::lock_guard<std::mutex> lk(m_autoLock); planContent = m_planContent; }
+        const int contentKey = src.contentClass * 2 + (src.contentCg ? 1 : 0);
+        bool contentChange = false;
+        if (contentKey != planContent) {
+            const int64_t since = m_contentClassQpc.load();
+            if (pm::ContentSettled(since ? QpcMs(Qpc() - since) / 1000.0 : 0.0, src.contentConf)) contentChange = true;
+            else { src.contentClass = planContent / 2; src.contentCg = (planContent & 1) != 0; }
+        }
         pm::Choice c;
         bool weakPf = false;   // a weak GPU with PushFlow installed (its speed test decides PushFlow vs FSR FG)
         {
@@ -6017,6 +6042,19 @@ void CPushMpcFilter::AutoLoop()
         // with it (the learned costs too): an attribution check (12c) left 10x running late for 15 s while both the term
         // and the costs said it did not fit, waiting for the paced measured-cost path. The churn of window 5 came from
         // readings of an unrefilled share window right after a reload, which RouteWatch now holds (12c)
+        // P258: mid-play, a change of the hold flags alone would rebuild the graph (pushcore's live path rebuilds for them,
+        // PushCoreGpu.cpp applySettingsLive: ~1.2 s of plain source frames). Outside an input change (settings, display,
+        // rate) they are kept as they run and come with the next rebuild for another reason (an input change, a new file);
+        // the parts that apply live (deband, the cut guard's strength, a lower multiplier) go the regular way below. Done
+        // every tick, so neither the measured-cost path nor a route switch rebuilds for them later.
+        if (!inputs && HoldsOnlyRebuild(cur, next)) {
+            const uint32_t wanted = next.holdFlags;
+            next.holdFlags = cur.holdFlags;
+            if (!m_holdsDeferredLogged) {
+                m_holdsDeferredLogged = true;
+                Log(std::format("Auto: holds {} -> {} need a graph rebuild: kept as they run until the next rebuild (no rebuild mid-play for them alone)", cur.holdFlags, wanted));
+            }
+        }
         const bool growStep = routeGrew && !SameGraph(next, cur) && pm::RouteGrowthApplies(FgOf(cur), FgOf(next));
         if (routeGrew && !growStep) {
             Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation still fits {}x{}",
@@ -6039,7 +6077,7 @@ void CPushMpcFilter::AutoLoop()
         if (SameGraph(next, cur)) {
             if (routeDue) LogChoice((routeWhy + "; the choice stays").c_str(), c);
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
-            std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c;
+            std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
             // R-RATE1: the graph this rate holds (steady, full groups): kept for a later return to this rate
             if (!inputs && rateSerial == rateSeen && m_fgLevel == 0) m_rateGraphs[rateKey] = { cur, c, s, d };
             continue;
@@ -6070,7 +6108,7 @@ void CPushMpcFilter::AutoLoop()
                 if (c.predictedMs > c.budgetMs * 0.95) continue;
                 if (auto it = m_failedUpgrades.find(GraphKey(next)); it != m_failedUpgrades.end() && QpcMs(q - it->second) < 300000.0) continue;
             }
-            why = up ? "measured GPU cost: room for more" : "measured GPU cost: over budget";
+            why = contentChange ? "content measured in the picture (settled)" : up ? "measured GPU cost: room for more" : IsUpgrade(next, cur) ? "measured GPU cost: over budget" : "measured GPU cost";
             m_lastCostChangeQpc = q;
         }
         if (up && !inputs) { beforeUpgrade = cur; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;
@@ -6079,7 +6117,8 @@ void CPushMpcFilter::AutoLoop()
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
         OsdBrief();
         m_routeSeen.Take(rw);
-        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; }
+        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
+        if (inputs) m_holdsDeferredLogged = false;
         m_settingsPending = true;
         SetEvent(m_hSubmit);
     }

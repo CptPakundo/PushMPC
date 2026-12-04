@@ -186,6 +186,11 @@ int main()
                         HostCanReopen(Host::MpcBe) && !HostCanReopen(Host::PotPlayer) && HostWindowClass(Host::Other) == nullptr;
         wprintf(L"\n[host player] mpc-hc64 / MPC-BE64 / PotPlayerMini64 / other, window classes, reopen  [%ls]; this process: %ls\n", ok ? L"PASS" : L"FAIL", HostName());
     }
+    // P258: a content class drives a mid-play plan change only once settled (>= 5 s held, its probability still agrees)
+    {
+        const bool ok = !ContentSettled(14.0, 0.27f) && !ContentSettled(3.0, 0.9f) && ContentSettled(6.0, 0.9f) && !ContentSettled(0.0, 0.0f) && ContentSettled(kContentSettleSec, kContentAgree);
+        wprintf(L"\n[content settle] fading false reading (14 s at 27 %%) no, 3 s at 90 %% no, 6 s at 90 %% yes  [%ls]\n", ok ? L"PASS" : L"FAIL");
+    }
     // ---- T5b vendor paths: weak-GPU cold start, the measured card factor, the unlock gates
     wprintf(L"\n[vendor paths] T5b\n");
     {

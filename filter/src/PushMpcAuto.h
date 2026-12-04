@@ -217,6 +217,15 @@ struct Source {
 // per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame
 // held share, kept for the log only.
 inline constexpr double kAnimationHeldShare = 0.20;
+// P258: mid-play, a content class the running plan was not made with changes the plan only once settled: the class has
+// held for kContentSettleSec and its probability (Source.contentConf, the decided class's, per 0.5 s window) still agrees.
+// 5 s = 10 of ContentDetect's windows, so a few strongly drawn-looking windows (titles, flat or dark frames: P257's
+// false "drawn" at 2 s on film) cannot drive it, and the class is sticky (hysteresis), so the probability is checked
+// again at apply time (P257: "drawn" at 27 % when the plan applied). Longer would hold the anime plan back on real
+// anime; the measured-cost path's own 10 s on a graph and 20 s between changes apply on top.
+inline constexpr double kContentSettleSec = 5.0;
+inline constexpr float kContentAgree = 0.5f;
+inline bool ContentSettled(double heldSec, float conf) { return heldSec >= kContentSettleSec && conf >= kContentAgree; }
 // The GPU (pushcore_capabilities): family and what it can run with the installed files. Bit numbers = PUSHCORE_CAP_*.
 enum GpuFamily : uint32_t { kFamUnknown = 0, kRtx50, kRtx40, kRtx30, kRtx20, kGtx, kRdna4, kRdna3, kRdna2, kRdna1, kAmdOther, kIntel, kOtherGpu };
 enum Cap : uint32_t { kCapVfg = 0, kCapDlssg, kCapPushFlow, kCapFsrFg, kCapFsr4Fg, kCapFrc, kCapRtxVsr, kCapVsrFamilies, kCapFsrSr, kCapNis, kCapRtxHdr, kCapNr, kCapDlssgLite, kCapNvofFg,
