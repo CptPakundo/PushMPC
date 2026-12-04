@@ -165,7 +165,8 @@ pm_pcsr *PM_PcsrCreate(vlc_object_t *o, d3d11_device_t *d, const video_format_t 
     else if (ow <= w * 11 / 10 && oh <= h * 11 / 10) why = "the screen is not larger than the video";
     else if (!PmmlRuntime()) why = "the anime models are not installed (pmml)";
     else {
-        pick = pm::PickAnimeSr(w, h, std::max(sw, w), std::max(sh, h), fps, false, 1.0, nullptr, -1);
+        // anime (pinned) with no model inside the share: the lightest one, over the budget (pinned values win)
+        pick = pm::PickAnimeSrOrLightest(w, h, std::max(sw, w), std::max(sh, h), fps, false, 1.0, nullptr, -1, anime);
         if (pick.model < 0 && !anime) why = "no anime model fits this source in time";
     }
     if (why.empty()) LoadBridge(why);
@@ -211,7 +212,7 @@ pm_pcsr *PM_PcsrCreate(vlc_object_t *o, d3d11_device_t *d, const video_format_t 
     if (anime)
         msg_Info(o, "PushMPC anime upscaler: pushcore's upscaler to %ux%u (screen %ux%u) for every picture: Video Super "
                  "Resolution, the anime upscaler %s once the picture is measured as drawn; NIS while pushcore is busy",
-                 ow, oh, sw, sh, s.autoModel.empty() ? "(none fits)" : s.autoModel.c_str());
+                 ow, oh, sw, sh, s.autoModel.empty() ? "(none fits)" : (s.autoModel + " (" + Narrow(pick.note.c_str()) +")").c_str());
     else
         msg_Info(o, "PushMPC anime upscaler: Auto: the scaler for every picture; pushcore's anime upscaler %s to %ux%u "
                  "(screen %ux%u) while the picture is measured as drawn animation", s.autoModel.c_str(), ow, oh, sw, sh);

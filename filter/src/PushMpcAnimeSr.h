@@ -141,4 +141,13 @@ inline AnimeSrPick LightestAnimeSr(unsigned srcW, unsigned srcH, unsigned outW, 
     return p;
 }
 
+// the one rule for every player: PickAnimeSr; with Upscaler Anime pinned (pinned values win) and no model inside the
+// share, LightestAnimeSr (the cheapest runs, the note says it is over the budget). Auto (pinned false): PickAnimeSr as is
+inline AnimeSrPick PickAnimeSrOrLightest(unsigned srcW, unsigned srcH, unsigned outW, unsigned outH, double fps, bool lowBitrate, double card, const double* learned, int forced, bool pinned)
+{
+    AnimeSrPick p = PickAnimeSr(srcW, srcH, outW, outH, fps, lowBitrate, card, learned, forced);
+    if (pinned && p.model < 0) p = LightestAnimeSr(srcW, srcH, outW, outH, fps, lowBitrate, card, learned);
+    return p;
+}
+
 }  // namespace pm

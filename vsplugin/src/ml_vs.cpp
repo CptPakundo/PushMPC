@@ -514,7 +514,8 @@ void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
         const double scale = dispW > 0 && dispH > 0 ? std::min(double(dispW) / w, double(dispH) / h) : (animeAsked ? 2.0 : 0.0);
         if (scale > 1.05 && h <= 1080) {
             const int forced = modelArg.empty() ? -1 : pm::AnimeSrModelIndex(std::wstring(modelArg.begin(), modelArg.end()));
-            const auto pick = pm::PickAnimeSr(unsigned(w), unsigned(h), unsigned(w * scale), unsigned(h * scale), srcFps, false, 1.0, nullptr, forced);
+            // upscaler=anime with no model inside the share: the lightest one, over the budget (pinned values win)
+            const auto pick = pm::PickAnimeSrOrLightest(unsigned(w), unsigned(h), unsigned(w * scale), unsigned(h * scale), srcFps, false, 1.0, nullptr, forced, animeAsked);
             animeModel = pick.model;
             animeNote = std::string(pick.note.begin(), pick.note.end());   // ASCII labels
         } else animeNote = "not used: the picture is not enlarged (display_w / display_h) or above 1080 lines";

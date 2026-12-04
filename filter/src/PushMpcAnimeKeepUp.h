@@ -169,7 +169,8 @@ private:
 // took per source frame here while it kept up (host transfer included; AnimeKeepUp::OnTimeMs): it sets this card's
 // factor against the running model's prior; < 0 (never on time here): the prior (card 1.0), one rank at a time. Never
 // a load-inflated time. Only models of the same scale (the output size stays) and cheaper by their prior; the priors
-// are not changed.
+// are not changed. Auto's picks only: a pinned Anime upscaler never reaches the keep-up check in any player (pinned
+// values win; the Kodi and vsplugin callers arm it for Auto alone), so -1 never drops a pin to the plain route.
 inline int AnimeSrStepDown(int running, double onTimeMs, unsigned srcW, unsigned srcH, unsigned outW, unsigned outH, double fps)
 {
     if (running < 0 || running >= kAnimeSrModels) return -1;

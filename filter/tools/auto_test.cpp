@@ -562,6 +562,16 @@ int main()
                 const Choice auFast = Decide({}, fast, d, {}, rdna3);
                 check(auFast.srMethod != Upscaler::Anime && auFast.animeModel < 0 && auFast.animeSrNote.find(L"no anime upscaler fits") == 0,
                       L"anime SR: Auto with the same tiny budget takes no anime model", auFast.animeSrNote);
+                // P145: the shared helper the Kodi / VLC / vsplugin pin paths call (card 1.0, no learned costs, as there)
+                const auto hPin = pm::PickAnimeSrOrLightest(1920, 1080, 3840, 2160, 120.0, false, 1.0, nullptr, -1, true);
+                const auto hLight = pm::LightestAnimeSr(1920, 1080, 3840, 2160, 120.0, false, 1.0, nullptr);
+                check(hPin.model == 7 && hPin.model == hLight.model && hPin.note == hLight.note && hPin.note.find(L"over budget") != std::wstring::npos,
+                      L"anime SR helper: pinned, nothing in budget: the lightest model, over budget", hPin.note);
+                const auto hAuto = pm::PickAnimeSrOrLightest(1920, 1080, 3840, 2160, 120.0, false, 1.0, nullptr, -1, false);
+                check(hAuto.model < 0 && hAuto.note.find(L"no anime upscaler fits") == 0, L"anime SR helper: Auto, nothing in budget: no model", hAuto.note);
+                const auto hFits = pm::PickAnimeSrOrLightest(1920, 1080, 3840, 2160, 24.0, false, 1.0, nullptr, -1, true);
+                const auto pFits = pm::PickAnimeSr(1920, 1080, 3840, 2160, 24.0, false, 1.0, nullptr, -1);
+                check(hFits.model >= 0 && hFits.model == pFits.model && hFits.note == pFits.note, L"anime SR helper: pinned, a model fits: PickAnimeSr's pick", hFits.note);
             }
             const Choice h = Decide({}, bd, d, {}, rdnaNo);
             check(h.srMethod == Upscaler::Fsr, L"anime SR: without its files the GPU keeps FSR");

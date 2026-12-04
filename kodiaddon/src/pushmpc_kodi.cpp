@@ -595,8 +595,9 @@ private:
             const bool hdrOut = autoAnime && !pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::CodedPlanes, tr);
             if (hdrOut && !rt.empty()) hdrNote = "; no anime upscaler on an HDR source here (it would see PQ / HLG code values)";
             if (!rt.empty() && bigger && q->height <= 1080 && !hdrOut) {
-                const auto pick = pm::PickAnimeSr(unsigned(q->width), unsigned(q->height), unsigned(std::max(m_screenW, q->width)), unsigned(std::max(m_screenH, q->height)),
-                                                  m_fps > 0 ? m_fps : 23.976, false, 1.0, nullptr, -1);
+                // pinned (5) with no model inside the share: the lightest one, over the budget (pinned values win)
+                const auto pick = pm::PickAnimeSrOrLightest(unsigned(q->width), unsigned(q->height), unsigned(std::max(m_screenW, q->width)), unsigned(std::max(m_screenH, q->height)),
+                                                            m_fps > 0 ? m_fps : 23.976, false, 1.0, nullptr, -1, mode == 5);
 #if defined(_WIN32)
                 // Windows: in the add-on, the anime upscaler would turn Kodi's Video Super Resolution off for the whole
                 // stream (win_anime_route.h); this route (no pushcore) keeps Kodi's scaler, the anime upscaler is a setting
