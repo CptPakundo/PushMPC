@@ -283,6 +283,80 @@ static void TestAuto()
     CHECK(o.Running() && o.Model() == "artcnn-c4f16", "the filter closed: the anime model again");
 }
 
+// the Anime mode is a pin (pinned values win): the model from the first picture on any measured class, kept over 30 s
+// on live action; late for a whole window: it keeps running (Feed true, no close) with one over-budget line; Auto with
+// the same lateness hands the picture back to the scaler
+static pm_pc_poll_d3d11_fn g_realPoll;
+static bool g_starve = false;
+static const pm_pc_tex* NoDest(void*, int64_t) { return nullptr; }
+static void NoDone(void*, int64_t) {}
+static int StarvePoll(pm_pc* pc, uint32_t ms, pm_pc_dest_tex_fn dest, pm_pc_done_fn done, void* user, char* err, size_t n)
+{
+    if (g_starve) return g_realPoll(pc, ms, NoDest, NoDone, nullptr, err, n);
+    return g_realPoll(pc, ms, dest, done, user, err, n);
+}
+static bool HasLine(const char* s)
+{
+    for (const auto& l : g_lines) if (l.find(s) != std::string::npos) return true;
+    return false;
+}
+static void TestPin()
+{
+    std::printf("== 5c. Anime is a pin: the model from the first picture on any content; late: it keeps running\n");
+    pmpc::BridgeFns b = g_b;
+    b.output = ScriptOutput; b.measureOpen = ScriptMeasOpen; b.pollTex = StarvePoll;
+    {
+        pmpc::PcsrCore o;
+        std::string why;
+        CHECK(o.Init(b, OutSetup(pmpc::PcsrMode::Anime), Logger("pin"), why), "pin init: %s", why.c_str());
+        g_cls = 0;   // still measuring
+        Feed(o);
+        CHECK(o.Running() && o.Model() == "artcnn-c4f16", "pin: the anime model from the first picture (%s)", o.Model().c_str());
+        g_cls = 3;   // live action
+        const double t0 = g_now;
+        while (g_now < t0 + 31) Feed(o, 0.5);
+        CHECK(o.Running() && o.Model() == "artcnn-c4f16" && o.Stat().opens == 1 && o.Stat().updates == 0,
+              "pin on live action after 31 s: the model, no switch (opens %d, updates %d)", o.Stat().opens, o.Stat().updates);
+    }
+    // late: pushcore's pictures never come (the poll is starved); frameMs 8 -> each wait is the 12 ms floor
+    for (pmpc::PcsrMode mode : { pmpc::PcsrMode::Anime, pmpc::PcsrMode::Auto }) {
+        const bool pin = mode == pmpc::PcsrMode::Anime;
+        pmpc::PcsrCore o;
+        std::string why;
+        pmpc::PcsrCore::Setup s = OutSetup(mode);
+        s.frameMs = 8;
+        g_cls = 1;   // drawn (Auto runs the model too)
+        CHECK(o.Init(b, s, Logger(pin ? "pin-late" : "auto-late"), why), "late init: %s", why.c_str());
+        for (int i = 0; i < 4; ++i) Feed(o);
+        CHECK(o.Running() && o.Model() == "artcnn-c4f16", "%s: the model runs before the lateness", pin ? "pin" : "Auto");
+        g_lines.clear();
+        g_starve = true;
+        bool ok = true;
+        int n = 0;
+        for (; n < 200; ++n) {   // the grace and two 3 s windows (24 fps source times)
+            g_now += 1.0 / 24; g_pts += 416667;
+            ok = o.Feed(g_src.Get(), unsigned((g_pts / 416667) & 1), g_pts, false, g_now) && ok;
+        }
+        g_starve = false;
+        if (pin) {
+            CHECK(ok, "pin late: Feed never returned false");
+            CHECK(HasLine("is over the budget here and keeps running"), "pin late: the trip fired, over-budget line logged");
+            int lines = 0;
+            for (const auto& l : g_lines) if (l.find("over the budget") != std::string::npos) ++lines;
+            CHECK(lines == 1, "pin late: logged once (%d)", lines);
+            CHECK(o.Running() && o.Model() == "artcnn-c4f16" && o.Stat().opens == 1 && o.Stat().lost == 0,
+                  "pin late: the model keeps running, no close (opens %d, lost %d)", o.Stat().opens, o.Stat().lost);
+            int got = 0;
+            for (int i = 0; i < 12; ++i) got += Feed(o) ? 1 : 0;
+            std::printf("  pin: after the lateness %d of 12 in time\n", got);
+            CHECK(got > 0, "pin: pushcore's pictures come again after the lateness");
+        } else {
+            CHECK(ok, "Auto late: Feed true (Auto does not end the stream)");
+            CHECK(!o.Running() && HasLine("from pushcore came too late"), "Auto late: the scaler draws (trip logged)");
+        }
+    }
+}
+
 // an older bridge (no pm_pc_busy, no pm_pc_measure_*): Auto does not run (it cannot measure without the core); the
 // anime mode opens without asking (the display shell then keeps the older rule: not with the filter in the chain) and
 // measures through pushcore itself
@@ -526,7 +600,7 @@ int wmain(int argc, wchar_t** argv)
     decide_ = reinterpret_cast<pm_pc_decide_fn>(GetProcAddress(b, "pm_pc_decide"));
     busy_ = reinterpret_cast<pm_pc_busy_fn>(GetProcAddress(b, "pm_pc_busy"));
     if (!g_b.open || !g_b.update || !g_b.output || !g_b.Sharing() || !g_b.Measures() || !decide_ || !busy_) { std::printf("FAIL: exports missing\n"); return 1; }
-    g_realOutput = g_b.output; g_realMeasOpen = g_b.measureOpen;
+    g_realOutput = g_b.output; g_realMeasOpen = g_b.measureOpen; g_realPoll = g_b.pollTex;
     const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, fl, 2, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx))) {
         std::printf("FAIL: no WARP device\n"); return 1;
@@ -544,6 +618,7 @@ int wmain(int argc, wchar_t** argv)
     TestFilterTakes();
     TestTakenOverAgain();
     TestAuto();
+    TestPin();
     TestOldBridge();
     TestDraw();
     TestAutoRule();

@@ -11,13 +11,16 @@
 //         phase-4 verdict, as in every player (PcsrAutoRefusal, content_detect.h). Rule: fidelity to the source. For anything else the driver's upscaler on the decoder's picture is closer
 //         to the source than pushcore's (whose output takes one more 4:2:0 round trip and a bilinear step to the window).
 //         The class is measured without pushcore (pm_pc_measure_open: ContentDetect alone on the output's device).
-//   Anime (asked for): pushcore's upscaler for every picture (its Video Super Resolution until the picture is measured
-//         as drawn, then the anime model).
+//   Anime (asked for, a pin): pushcore's anime model for every picture from the first one, on any content (pinned
+//         values win: no wait for the drawn verdict, no switch on the measured class); pushcore's Video Super Resolution
+//         only when no model is set or the GPU cannot run it. A pinned model that does not keep up keeps running (the
+//         late pictures are drawn by the scaler one by one; the log says it is over the budget once per stream).
 // Sharing: one pushcore per process, and PushMPC's frame generation filter in VLC's chain wants it too. The filter asks
 // the bridge first (pm_pc_decide) and opens only when it generates frames; frame generation wins: its open takes the core
 // over. Here the core is opened only when no instance holds it (pm_pc_busy), and any failure of an instance (taken over,
 // or an open that did not work) closes it and tries again later with a capped exponential backoff (ShareBackoff); the
-// scaler draws meanwhile. Nothing here gives the core up for the stream, except pushcore not keeping up (the late count).
+// scaler draws meanwhile. Nothing here gives the core up for the stream, except pushcore not keeping up (the late count)
+// in Anime mode without a pinned model (its Video Super Resolution only).
 // A bridge without those exports: the caller decides (it keeps its older check that the filter is absent).
 // pm_pc_busy is lock-free and reads "free" while another instance is inside its open or update (before Acquire sets the
 // owner). That is safe in VLC 3 because the filter's open and update and this Feed all run on the vout thread, one after
@@ -347,12 +350,15 @@ public:
             why = "the bridge cannot measure without pushcore (an older pm_pushcore.dll)"; return false;
         }
         if (m_s.mode == PcsrMode::Auto && m_s.autoModel.empty()) { why = "no anime model fits this source"; return false; }
-        m_sw.Arm(m_s.autoModel);
+        // a pin: the model is fixed for the stream, the switch is not armed (it follows the measured class: Auto only)
+        m_pin = m_s.mode == PcsrMode::Anime ? pmk::AnimeModelPlain(m_s.autoModel) : std::string();
+        m_sw.Arm(m_pin.empty() ? m_s.autoModel : std::string());
         return true;
     }
 
     // a new picture (not a repeat of the last one); after it, Got() says whether pushcore's picture of it is ready.
-    // false: pushcore does not keep up here (anime mode): the caller ends this for the stream
+    // false: pushcore does not keep up here (Anime mode without a pinned model: its Video Super Resolution): the caller
+    // ends this for the stream. A pinned model never returns false (pinned values win: it keeps running over the budget)
     bool Feed(ID3D11Texture2D* tex, unsigned slice, int64_t pts100, bool disc, double nowS)
     {
         const double t0 = Ms();
@@ -381,7 +387,7 @@ public:
         } else if (m_pc) Class(m_pc, cls, cg);
         // the model wanted now (the switch's rate limit), and whether pushcore runs at all
         const bool switching = m_sw.Update(cls, cg, nowS);
-        const std::string target = switching ? m_sw.Next() : m_sw.Running();
+        const std::string target = !m_pin.empty() ? m_pin : switching ? m_sw.Next() : m_sw.Running();
         const bool wantCore = m_s.mode == PcsrMode::Anime || (!target.empty() && !m_off);
         if (!wantCore) {
             if (m_pc) { Close(); Log(false, "the picture is not measured as drawn: the scaler (driver Super Resolution / NIS) from here"); }
@@ -417,6 +423,15 @@ public:
             char d[200];
             snprintf(d, sizeof(d), "%d of the last %d pictures (%.1f s) from pushcore came too late", m_lateRule.LastLate(), m_lateRule.LastSeen(),
                      m_lateRule.LastWindowS());
+            if (!m_pin.empty()) {
+                // pinned values win: the pinned model keeps running (no close, no drop to the scaler); logged once per stream
+                if (!m_pinLateLogged) {
+                    m_pinLateLogged = true;
+                    Log(true, std::string(d) + "; the pinned anime upscaler " + m_pin + " is over the budget here and keeps running "
+                              "(your setting; the late pictures are drawn by the scaler)");
+                }
+                return Done(t0);
+            }
             Close();
             if (m_s.mode == PcsrMode::Anime) { Log(true, d); Done(t0); return false; }
             const double again = m_lateRule.Trip(m_s.frameMs);
@@ -531,6 +546,7 @@ private:
             // the GPU cannot run that model: no anime upscaler this stream
             m_sw.Disarm();
             if (m_s.mode == PcsrMode::Auto) { Close(); m_off = true; m_rearmAt = 0; Log(true, "pushcore cannot run the anime upscaler " + target + " on this GPU: the scaler"); return; }
+            m_pin.clear();               // the pin cannot run here: Video Super Resolution (not asked again every picture)
             m_model.clear();
             Log(true, "pushcore cannot run the anime upscaler " + target + " on this GPU: its Video Super Resolution");
         } else {
@@ -555,6 +571,7 @@ private:
             m_sw.Disarm();
             Log(true, "pushcore cannot run the anime upscaler " + target + " on this GPU");
             if (m_s.mode == PcsrMode::Auto) { Close(); m_off = true; m_rearmAt = 0; }
+            else m_pin.clear();
             return;
         }
         m_model = target;
@@ -616,6 +633,8 @@ private:
     int64_t m_want = INT64_MIN, m_lastPts = 0;
     bool m_havePts = false, m_pending = false, m_got = false, m_drawWarned = false;
     bool m_off = false;                // Auto: pushcore is not used again this stream (its model cannot run, or it was late)
+    std::string m_pin;                 // Anime mode: the pinned model for every picture ("" = Video Super Resolution)
+    bool m_pinLateLogged = false;      // the pinned model's over-budget line was logged (once per stream)
     PcsrLateRule m_lateRule;           // Auto: pushcore late for a while -> the scaler, re-armed with back-off when transient
     double m_rearmAt = 0;              // when Auto may arm the anime model again (0: not planned)
     static constexpr int kPushed = 16; // the recent pushes (pts, ms) for the late pictures' delivery time

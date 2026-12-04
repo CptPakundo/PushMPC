@@ -40,8 +40,9 @@ struct pm_pcsr *PM_PcsrCreate(vlc_object_t *, d3d11_device_t *, const video_form
 void PM_PcsrDestroy(struct pm_pcsr *);
 /* Without VLC's context lock held (the bridge takes it itself and waits outside it): measures the picture, hands it to
  * pushcore while pushcore runs, and waits a little (at most 50 ms) for its upscaled picture. date: the picture's (a
- * repeat of the last one is not handed over again). VLC_EGENERIC: pushcore does not keep up here (Anime mode); the
- * caller destroys this and the scaler runs from then on */
+ * repeat of the last one is not handed over again). VLC_EGENERIC: pushcore does not keep up here (Anime mode without
+ * an anime model: its Video Super Resolution); the caller destroys this and the scaler runs from then on. A pinned
+ * anime model keeps running over the budget (pinned values win) */
 int PM_PcsrFeed(vlc_object_t *, struct pm_pcsr *, d3d11_device_t *, picture_sys_t *, mtime_t date);
 /* Under VLC's context lock, after PM_PcsrFeed for the same picture: pushcore's picture into place of target (the
  * scaler's window-size texture, a render target). VLC_EGENERIC: pushcore has no picture for it (the scaler draws it) */

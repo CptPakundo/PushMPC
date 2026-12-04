@@ -210,9 +210,10 @@ pm_pcsr *PM_PcsrCreate(vlc_object_t *o, d3d11_device_t *d, const video_format_t 
         return nullptr;
     }
     if (anime)
-        msg_Info(o, "PushMPC anime upscaler: pushcore's upscaler to %ux%u (screen %ux%u) for every picture: Video Super "
-                 "Resolution, the anime upscaler %s once the picture is measured as drawn; NIS while pushcore is busy",
-                 ow, oh, sw, sh, s.autoModel.empty() ? "(none fits)" : (s.autoModel + " (" + Narrow(pick.note.c_str()) +")").c_str());
+        msg_Info(o, "PushMPC anime upscaler: pushcore's upscaler to %ux%u (screen %ux%u) for every picture from the first "
+                 "one, on any content (your setting): %s; NIS while pushcore is busy",
+                 ow, oh, sw, sh, s.autoModel.empty() ? "Video Super Resolution (no anime model)"
+                                                     : ("the anime upscaler " + s.autoModel + " (" + Narrow(pick.note.c_str()) + ")").c_str());
     else
         msg_Info(o, "PushMPC anime upscaler: Auto: the scaler for every picture; pushcore's anime upscaler %s to %ux%u "
                  "(screen %ux%u) while the picture is measured as drawn animation", s.autoModel.c_str(), ow, oh, sw, sh);
