@@ -14,6 +14,7 @@
 #include "PushCoreXess.h"
 #include "pushmpc/unlocks.h"
 #include "veyra/Log.h"
+#include "veyra/gfx/D3D12DeviceContext.h"   // createDeviceWithDred (DRED is process-wide)
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1140,7 +1141,7 @@ bool selfTestDevice(uint64_t luid, bool warp, ComPtr<ID3D12Device>& device, ComP
     if (!adapter) { why = "no adapter"; return false; }
     DXGI_ADAPTER_DESC1 d{}; adapter->GetDesc1(&d);
     adapterName = narrowW(d.Description); vendor = d.VendorId; dev = d.DeviceId; driver = driverOf(adapter.Get());
-    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) { why = "no D3D12 device"; return false; }
+    if (FAILED(veyra::gfx::createDeviceWithDred(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device), "pushcore XeFG self-test"))) { why = "no D3D12 device"; return false; }
     D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT};
     if (FAILED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)))) { why = "no queue"; return false; }
     return true;

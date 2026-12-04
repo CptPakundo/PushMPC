@@ -5,6 +5,7 @@
 #include "veyra/RuntimePaths.h"
 #include "veyra/Log.h"
 #include "veyra/gfx/FsrSrBackend.h"
+#include "veyra/gfx/D3D12DeviceContext.h"   // createDeviceWithDred (DRED is process-wide)
 
 #include <wrl/client.h>
 
@@ -140,7 +141,7 @@ bool probeDevice(const Context& ctx, ComPtr<ID3D12Device>& device, ComPtr<ID3D12
     ComPtr<IDXGIFactory4> f;
     ComPtr<IDXGIAdapter1> a;
     if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&f))) || FAILED(f->EnumAdapterByLuid(ctx.adapter.AdapterLuid, IID_PPV_ARGS(&a)))) { why = "adapter not found"; return false; }
-    if (FAILED(D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) { why = "D3D12CreateDevice failed"; return false; }
+    if (FAILED(veyra::gfx::createDeviceWithDred(a.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device), "pushcore upscaler self-test"))) { why = "D3D12CreateDevice failed"; return false; }
     D3D12_COMMAND_QUEUE_DESC qd{}; qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     if (FAILED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)))) { why = "CreateCommandQueue failed"; return false; }
     return true;

@@ -1,5 +1,6 @@
 // PushMPC: the D3D11 <-> D3D12 bridge (see PushCoreD3D11Bridge.h).
 #include "PushCoreD3D11Bridge.h"
+#include "veyra/gfx/D3D12DeviceContext.h"   // createDeviceWithDred (DRED is process-wide)
 
 #include <algorithm>
 #include <cmath>
@@ -327,7 +328,7 @@ struct Mini12 {
         if (warp) fac->EnumWarpAdapter(IID_PPV_ARGS(&ad));
         else { LUID l{}; l.LowPart = DWORD(luid); l.HighPart = LONG(uint32_t(luid >> 32)); fac->EnumAdapterByLuid(l, IID_PPV_ARGS(&ad)); }
         if (!ad) { why = "adapter not found"; return false; }
-        HRESULT hr = D3D12CreateDevice(ad.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev));
+        HRESULT hr = veyra::gfx::createDeviceWithDred(ad.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev), "pushcore bridge self-test");
         if (FAILED(hr)) { why = "D3D12CreateDevice " + hx(hr); return false; }
         D3D12_COMMAND_QUEUE_DESC qd{}; qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&q))) || FAILED(dev->CreateCommandAllocator(qd.Type, IID_PPV_ARGS(&a))) ||
