@@ -530,6 +530,27 @@ int main()
             check(g1.srMethod == Upscaler::Anime && g1.animeModel >= 0 && g2.animeModel == 10, L"anime SR: Upscaler Anime on RTX: Auto's model, or the setting's (AnimeSR on DVD)", g2.animeSrNote);
             Settings askedR8 = asked; askedR8.animeModel = L"cunny-8x32";
             check(Decide(askedR8, bd, d, {}, rdna3).animeModel == 9, L"anime SR: the setting's CuNNy model is used");
+            {   // G6 (P136): Upscaler Anime is a hard pin (pinned values win): it runs before the drawn verdict (contentClass 0,
+                // Animation Auto: r.animation false) and on content measured as not drawn; Auto on the same input does not
+                Source unknown = bd; unknown.contentClass = 0; unknown.contentConf = 0.0f;
+                for (const Gpu* gp : { &rtx50, &rdna3 }) {
+                    const Choice pin = Decide(asked, unknown, d, {}, *gp), au = Decide({}, unknown, d, {}, *gp);
+                    check(!pin.animation && pin.srMethod == Upscaler::Anime && pin.animeModel >= 0 && pin.animeSrNote.find(L"pinned") == 0,
+                          L"anime SR pin: runs before the verdict (contentClass 0), the note says pinned", pin.animeSrNote);
+                    check(au.srMethod != Upscaler::Anime && au.animeModel < 0, L"anime SR: Auto still waits for the verdict on the same input", au.animeSrNote);
+                    const Choice pinLive = Decide(asked, live, d, {}, *gp);
+                    check(pinLive.srMethod == Upscaler::Anime && pinLive.animeModel >= 0, L"anime SR pin: also on content measured as live action", pinLive.animeSrNote);
+                    const Choice pinDrawn = Decide(asked, bd, d, {}, *gp);
+                    check(pinDrawn.srMethod == pin.srMethod && pinDrawn.animeModel == pin.animeModel, L"anime SR pin: the verdict does not change the upscaler (no rebuild at the verdict)",
+                          std::to_wstring(pin.animeModel) + L" / " + std::to_wstring(pinDrawn.animeModel));
+                }
+                const Choice pinR8 = Decide(askedR8, unknown, d, {}, rdna3);
+                check(pinR8.animeModel == 9, L"anime SR pin: the setting's model before the verdict", pinR8.animeSrNote);
+                const Choice pinUhd = Decide(asked, uhd, d, {}, rtx50);
+                check(pinUhd.srMethod != Upscaler::Anime && pinUhd.animeSrNote.find(L"pinned, not used") == 0, L"anime SR pin: capability gates stay (no enlargement at the output size)", pinUhd.animeSrNote);
+                const Choice pinNo = Decide(asked, unknown, d, {}, rdnaNo);
+                check(pinNo.srMethod == Upscaler::Fsr && pinNo.animeSrNote == L"pinned, not available", L"anime SR pin: without its files the GPU keeps FSR", pinNo.animeSrNote);
+            }
             const Choice h = Decide({}, bd, d, {}, rdnaNo);
             check(h.srMethod == Upscaler::Fsr, L"anime SR: without its files the GPU keeps FSR");
             Source lowRate = bd; lowRate.bppEq = 0.02;

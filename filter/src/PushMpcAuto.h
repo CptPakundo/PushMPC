@@ -860,19 +860,21 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // (pushcore feeds the model its SDR-like proxy: allowed)
     r.animeModel = -1;
     c.animeSrMs = 0;
-    if (g.has(kCapAnimeSr) && r.animation && r.policy.animeUpscaler && !atOutput && src.h <= 1080) {
-        const bool asked = s.upscaler == Upscaler::Anime;
+    // Upscaler Anime is a pin (pinned values win): it runs from the first frame on any content the GPU can enlarge,
+    // without waiting for the drawn-animation verdict; Auto's own choice still waits for it
+    const bool asked = s.upscaler == Upscaler::Anime;
+    if (g.has(kCapAnimeSr) && (asked || (r.animation && r.policy.animeUpscaler)) && !atOutput && src.h <= 1080) {
         const bool driverVsr = g.has(kCapRtxVsr) || g.has(kCapIvsr);   // the driver VSRs this Auto runs (RTX VSR, Intel VSR)
         const bool autoWants = s.upscaler == Upscaler::Auto && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr) &&
                                pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, src.hdr ? 16 : 1);
         // the _DS (denoise + sharpen) variants only where the policy allows them (hand-drawn): on rendered CG they are
         // further from the master than the default scaler (measured), so the plain model even at a low bitrate
         const AnimeSrPick pick = PickAnimeSr(src.w, src.h, upW, upH, src.fps, lowBitrate && r.policy.animeUpscalerDs, c.card, c.animeSrLearned, asked ? AnimeSrModelIndex(s.animeModel) : -1);
-        r.animeSrNote = pick.note;
+        r.animeSrNote = asked ? L"pinned: " + pick.note : pick.note;
         if ((asked || autoWants) && pick.model >= 0) { method = Upscaler::Anime; r.animeModel = pick.model; c.animeSrMs = pick.ms; }
         else if (!asked && !autoWants && pick.model >= 0) r.animeSrNote = L"candidate " + pick.note + L"; the driver's Video Super Resolution stays first until the verdict";
-    } else if (s.upscaler == Upscaler::Anime) {
-        r.animeSrNote = !g.has(kCapAnimeSr) ? L"not available" : !r.animation ? L"not used: not animation" : L"not used: the picture is not enlarged";
+    } else if (asked) {
+        r.animeSrNote = !g.has(kCapAnimeSr) ? L"pinned, not available" : src.h > 1080 ? L"pinned, not used: the source is above 1080 lines" : L"pinned, not used: the picture is not enlarged";
     }
     if (method == Upscaler::Anime && r.animeModel < 0) method = g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis;
     r.srMethod = method;
