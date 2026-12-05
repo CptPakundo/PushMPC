@@ -3059,6 +3059,7 @@ private:
     int64_t m_openQpc = 0, m_activeQpc = 0, m_flushStartQpc = 0, m_lastSubmitQpc = 0;
     std::atomic<int64_t> m_lastCoreOutQpc = 0;   // the last pushcore frame copied for delivery (the no-output guard)
     int m_submitsSinceOut = 0; int64_t m_seenOutQpc = 0;
+    int m_capKeepFor = 0; bool m_capKeepLogged = false;   // P461: the cap whose step kept the quality / VSR level (Auto loop)
     pm::DeliveryCap m_capState; int m_autoCap = 0; int64_t m_capWinQpc = 0; uint64_t m_capLate = 0, m_capGen = 0;   // the delivery check (Auto loop)
     REFERENCE_TIME m_lastSubmitPts = INT64_MIN;
     std::atomic<double> m_ptsStepMs = 0;
@@ -6870,6 +6871,20 @@ void CPushMpcFilter::AutoLoop()
                 why = "playback rate (the graph this rate ran before)";
             }
         }
+        // P461: while the cap that kept the quality stays as it is, a later decision does not raise the FG quality or the VSR
+        // level at the same multiplier either (that raise would be the swap the cap step avoided); lowering for cost stays free
+        if (m_capKeepFor && s.autoCap != m_capKeepFor) { m_capKeepFor = 0; m_capKeepLogged = false; }
+        else if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && next.srMethod == cur.srMethod) {
+            bool held = false;
+            if (next.vfgQuality > cur.vfgQuality) { next.vfgQuality = cur.vfgQuality; held = true; }
+            if (next.fgTier > cur.fgTier) { next.fgTier = cur.fgTier; held = true; }
+            if (cur.fgLite && !next.fgLite) { next.fgLite = cur.fgLite; held = true; }
+            if (next.sr && next.srQuality > cur.srQuality) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); held = true; }
+            if (held) {
+                c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(next.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (next.fgLite ? pm::kDlssgLiteQ : 0) : int(next.vfgQuality);
+                if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: no FG quality / VSR level raise at {}x for now [P461]", s.autoCap, cur.multiplier)); }
+            }
+        }
         // P461: a cap that just tightened lowers the multiplier alone (live, liveMultiplierOk): same method and upscaler,
         // a lower multiplier -> the applied FG quality and VSR level stay for this step (Decide is stateless and may pick others)
         if (pm::CapJustTightened(s.autoCap, appliedS.autoCap) && next.multiplier > 1 && next.multiplier < cur.multiplier && next.fgBackend == cur.fgBackend &&
@@ -6880,6 +6895,7 @@ void CPushMpcFilter::AutoLoop()
             next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
             if (next.sr) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); }
             c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(cur.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (cur.fgLite ? pm::kDlssgLiteQ : 0) : int(cur.vfgQuality);
+            m_capKeepFor = s.autoCap; m_capKeepLogged = false;
         }
         if (inputs) { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSettings = s; m_appliedDisplay = d; m_appliedFps = src.fps; rateSeen = rateSerial; }
         if (inputs) { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); m_sceneCll = InputHdr() && hdrFmt && !d.hdr; if (d.hdr) ConfigureMpcVr(); }   // the boost needs no rebuild
