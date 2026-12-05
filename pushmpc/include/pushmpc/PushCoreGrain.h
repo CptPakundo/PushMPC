@@ -141,4 +141,127 @@ float Keys(float t)
 }
 )HLSL";
 
+// R7b-2 (P438): one search level of the reference block-match align (REG16, S 8) as separate compute passes (own cbuffer, kHlslAlign;
+// kHlsl above is unchanged). Float images (R32_FLOAT), tile grid NY x NX = (H/8 - 1) x (W/8 - 1), candidate field R32G32_FLOAT (.x dy, .y dx).
+//  GaGaussH / GaGaussV: gauss2 sigma 1 (clamp-to-edge, a = a + k*v in tap order); GaBmean: 2x2 box mean (((a+b)+c)+d)/4, out dims in H, W.
+//  GaWarpBil: Ao = warp_bil(Bn, pix(Pc)) (bilinear field from tile centres i*8 + 7.5, coordinate clamp, x0/y0 <= W-2/H-2).
+//  GaBlock: Bq[q][by][bx] = sum over the 8x8 block of (A - Bn(shifted by offset q, clamped))^2, float, y outer / x inner.
+//  GaPick: per tile cost(q) = ((b00 + b10) + b01) + b11 + PEN (dy^2 + dx^2), centre * BIAS; argmin strict <, first wins; second best;
+//          para (sub-pixel, only if DOPARA); Fc = Pc + d (+ para); candidate pick: Best = Fc if CI == 0 or bc < Best.bc (strict, first wins).
+//          Call[t] = (k, bc, sc, 0). PEN = 1e-3 + lam * 256 (lam 0 at the coarsest level and in refine passes), BIAS 0.98 in levels, 1.0 in refine.
+//  GaMed3: Fm = 3x3 median (clamped) of Best's field per component.
+struct AlignConsts {
+    float kg[8][4];               // gauss sigma 1 taps (7) in .x
+    unsigned H, W, NY, NX;        // level dims (GaBmean: output dims), tile grid
+    int R, CI, DOPARA, pad0;      // search radius, candidate index, para on/off
+    float PEN, BIAS, pad1, pad2;
+};
+inline AlignConsts MakeAlignConsts(unsigned H, unsigned W, int R, double lam, double bias, int ci, bool para)
+{
+    AlignConsts c{}; float t[32]; int n = 0; GaussTaps(1.0, t, n); for (int i = 0; i < n; ++i) c.kg[i][0] = t[i];
+    c.H = H; c.W = W; c.NY = H / 8 - 1; c.NX = W / 8 - 1; c.R = R; c.CI = ci; c.DOPARA = para ? 1 : 0;
+    c.PEN = (float)(1e-3 + lam * 256.0); c.BIAS = (float)bias; return c;
+}
+inline const char* kHlslAlign = R"HLSL(
+cbuffer GA : register(b0) { float4 KG[8]; uint H, W, NY, NX; int R, CI, DOPARA, pa0; float PEN, BIAS, pa1, pa2; };
+Texture2D<float>  A  : register(t0);
+Texture2D<float>  Bn : register(t1);
+Texture2D<float2> Pc : register(t2);
+RWTexture2D<float> Ao : register(u0);
+RWStructuredBuffer<float>  Bq   : register(u1);
+RWStructuredBuffer<float4> Call : register(u2);
+RWStructuredBuffer<float4> Best : register(u3);
+RWStructuredBuffer<float2> Fm   : register(u4);
+[numthreads(8, 8, 1)] void GaGaussH(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    precise float a = 0.0f;
+    [unroll] for (int i = 0; i < 7; ++i) a = a + KG[i].x * A[int2(clamp((int)id.x + i - 3, 0, (int)W - 1), (int)id.y)];
+    Ao[id.xy] = a;
+}
+[numthreads(8, 8, 1)] void GaGaussV(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    precise float a = 0.0f;
+    [unroll] for (int i = 0; i < 7; ++i) a = a + KG[i].x * A[int2((int)id.x, clamp((int)id.y + i - 3, 0, (int)H - 1))];
+    Ao[id.xy] = a;
+}
+[numthreads(8, 8, 1)] void GaBmean(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    int2 p = int2(id.xy) * 2;
+    precise float s = ((A[p] + A[p + int2(1, 0)]) + A[p + int2(0, 1)]) + A[p + int2(1, 1)];
+    Ao[id.xy] = s / 4.0f;
+}
+float2 PixF(int y, int x)
+{
+    precise float cy = ((float)y - 7.5f) / 8.0f, cx = ((float)x - 7.5f) / 8.0f;
+    int y0 = clamp((int)floor(cy), 0, (int)NY - 1), y1 = clamp(y0 + 1, 0, (int)NY - 1), x0 = clamp((int)floor(cx), 0, (int)NX - 1), x1 = clamp(x0 + 1, 0, (int)NX - 1);
+    precise float a = clamp(cy - (float)y0, 0.0f, 1.0f), b = clamp(cx - (float)x0, 0.0f, 1.0f), ma = 1.0f - a, mb = 1.0f - b;
+    precise float2 f = ((Pc[int2(x0, y0)] * ma * mb + Pc[int2(x0, y1)] * a * mb) + Pc[int2(x1, y0)] * ma * b) + Pc[int2(x1, y1)] * a * b;
+    return f;
+}
+[numthreads(8, 8, 1)] void GaWarpBil(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    float2 f = PixF((int)id.y, (int)id.x);
+    precise float sy = clamp((float)id.y + f.x, 0.0f, (float)(H - 1)), sx = clamp((float)id.x + f.y, 0.0f, (float)(W - 1));
+    int y0 = min((int)floor(sy), (int)H - 2), x0 = min((int)floor(sx), (int)W - 2);
+    precise float ay = sy - (float)y0, ax = sx - (float)x0;
+    precise float o = ((Bn[int2(x0, y0)] * (1.0f - ay) * (1.0f - ax) + Bn[int2(x0, y0 + 1)] * ay * (1.0f - ax)) + Bn[int2(x0 + 1, y0)] * (1.0f - ay) * ax) + Bn[int2(x0 + 1, y0 + 1)] * ay * ax;
+    Ao[id.xy] = o;
+}
+[numthreads(8, 8, 1)] void GaBlock(uint3 id : SV_DispatchThreadID)
+{
+    uint BY = H / 8, BX = W / 8; if (id.x >= BX || id.y >= BY) return;
+    int n = 2 * R + 1, q = (int)id.z, dy = q / n - R, dx = q % n - R;
+    precise float s = 0.0f;
+    for (int yy = 0; yy < 8; ++yy) { int y = (int)id.y * 8 + yy, ys = clamp(y + dy, 0, (int)H - 1);
+        for (int xx = 0; xx < 8; ++xx) { int x = (int)id.x * 8 + xx; precise float d = A[int2(x, y)] - Bn[int2(clamp(x + dx, 0, (int)W - 1), ys)]; s = s + d * d; } }
+    Bq[((uint)q * BY + id.y) * BX + id.x] = s;
+}
+float Cost(int q, uint tx, uint ty)
+{
+    uint BY = H / 8, BX = W / 8, o = (uint)q * BY * BX; int n = 2 * R + 1, dy = q / n - R, dx = q % n - R;
+    precise float c = ((Bq[o + ty * BX + tx] + Bq[o + (ty + 1) * BX + tx]) + Bq[o + ty * BX + tx + 1]) + Bq[o + (ty + 1) * BX + tx + 1];
+    precise float v = c + PEN * (float)(dy * dy + dx * dx);
+    if (q == R * n + R) v = v * BIAS;
+    return v;
+}
+float ParaF(float mm, float pp, float c)
+{
+    precise float den = (mm - 2.0f * c) + pp;
+    if (!(den > 1.0f && c > 0.0f)) return 0.0f;
+    precise float r = 0.5f * (mm - pp) / max(den, 1e-9f);
+    return clamp(r, -0.5f, 0.5f);
+}
+[numthreads(8, 8, 1)] void GaPick(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= NX || id.y >= NY) return;
+    int n = 2 * R + 1, nn = n * n, k = 0; float bv = Cost(0, id.x, id.y);
+    for (int q = 1; q < nn; ++q) { float v = Cost(q, id.x, id.y); if (v < bv) { bv = v; k = q; } }
+    float sv = asfloat(0x7f800000u); for (int q2 = 0; q2 < nn; ++q2) if (q2 != k) { float v = Cost(q2, id.x, id.y); if (v < sv) sv = v; }
+    int jy = k / n, jx = k % n, n2 = 2 * R, jyc = clamp(jy, 1, n2 - 1), jxc = clamp(jx, 1, n2 - 1);
+    float2 p = float2(0.0f, 0.0f);
+    if (DOPARA != 0) { float c = Cost(jyc * n + jxc, id.x, id.y);
+        if (jy > 0 && jy < n2) p.x = ParaF(Cost((jyc - 1) * n + jxc, id.x, id.y), Cost((jyc + 1) * n + jxc, id.x, id.y), c);
+        if (jx > 0 && jx < n2) p.y = ParaF(Cost(jyc * n + jxc - 1, id.x, id.y), Cost(jyc * n + jxc + 1, id.x, id.y), c); }
+    precise float2 fc = Pc[int2(id.xy)] + float2((float)(jy - R), (float)(jx - R));
+    if (DOPARA != 0) fc = fc + p;
+    uint t = id.y * NX + id.x;
+    Call[t] = float4((float)k, bv, sv, 0.0f);
+    if (CI == 0 || bv < Best[t].x) Best[t] = float4(bv, fc.x, fc.y, 0.0f);
+}
+[numthreads(8, 8, 1)] void GaMed3(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= NX || id.y >= NY) return;
+    float2 o;
+    [unroll] for (int c = 0; c < 2; ++c) { float w[9]; int i = 0;
+        for (int a = -1; a <= 1; ++a) for (int b = -1; b <= 1; ++b) { float4 v = Best[(uint)clamp((int)id.y + a, 0, (int)NY - 1) * NX + (uint)clamp((int)id.x + b, 0, (int)NX - 1)]; w[i++] = c == 0 ? v.y : v.z; }
+        for (int s = 1; s < 9; ++s) { float x = w[s]; int j = s - 1; while (j >= 0 && w[j] > x) { w[j + 1] = w[j]; --j; } w[j + 1] = x; }
+        o[c] = w[4]; }
+    Fm[id.y * NX + id.x] = o;
+}
+)HLSL";
+
 } // namespace pushmpc::grainmerge
