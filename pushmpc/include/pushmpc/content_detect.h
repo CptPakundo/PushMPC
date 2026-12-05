@@ -22,8 +22,10 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
+#include <string>
 #include <vector>
 
 namespace pushmpc::content {
@@ -333,6 +335,8 @@ struct State {
                                    // drawn: from the image model (CgPolicy below); false while not drawn or without it
     float cgShare = 0.f;           // the image model's latest probability of CG among the drawn looks (-1: none yet)
     float cgLogOdds = 0.f;         // the CG integrator
+    float cgPeak = 0.f;            // the CG integrator's highest value in this drawn stretch (log only)
+    uint32_t cgReadings = 0;       // image-model CG readings counted in this drawn stretch (log only)
     float feat[kFeatureCount] = {};// the last window's raw features (log, tests)
 };
 
@@ -422,11 +426,12 @@ public:
         s.drawnShare = float(pd); s.logOdds = float(m_L); s.imageEvidence = img; s.imageDrawn = img ? float(m_img) : -1.f;
         // drawn: rendered 3D CG or hand-drawn, from the image model only (one new keyframe a step at most), with its own
         // integrator (hysteresis); reset with the drawn decision so a new drawn stretch starts undecided (hand-drawn)
-        if (s.cls != kDrawn) { m_Lcg = 0; s.cg = false; }
+        if (s.cls != kDrawn) { m_Lcg = 0; s.cg = false; s.cgPeak = 0.f; s.cgReadings = 0; }
         else if (img && m_cgNew) {
             const double c = std::clamp(m_imgCg, 1e-4, 1.0 - 1e-4);
             m_Lcg = (isCut ? kCgCutDecay : kCgDecay) * m_Lcg + std::clamp(std::log(c / (1.0 - c)), -double(kClip), double(kClip));
             if (m_Lcg > kCgOn) s.cg = true; else if (m_Lcg < -kCgOff) s.cg = false;
+            s.cgPeak = s.cgReadings ? std::max(s.cgPeak, float(m_Lcg)) : float(m_Lcg); ++s.cgReadings;   // log only
         }
         m_cgNew = false;
         s.cgShare = m_cgT > -1e17 ? float(m_imgCg) : -1.f; s.cgLogOdds = float(m_Lcg);
@@ -1486,6 +1491,22 @@ inline double ImageDrawnProbability(const float* emb)
     double sd = 0, sa = 0;
     for (int k = 0; k < clip::kPromptsDrawn + clip::kPromptsOther; ++k) { const double e = std::exp(z[k] - m); sa += e; if (k < clip::kPromptsDrawn) sd += e; }
     return sd / sa;
+}
+// The 3D-rendered (CG) flag's reading for the content log (no effect on any decision): the image model's latest
+// probability that the drawn look is rendered 3D CG, the evidence it built in this drawn stretch against the on/off
+// thresholds, and the steady probability that reaches the on threshold (evidence settles at logit(p) / (1 - decay)).
+inline std::string CgReadingText(const State& s)
+{
+    const double need = 1.0 / (1.0 + std::exp(-double(ContentDetector::kCgOn) * (1.0 - double(ContentDetector::kCgDecay))));
+    char b[320];
+    if (s.cgShare < 0)
+        std::snprintf(b, sizeof b, "3D-rendered score: no image-model reading yet (the flag needs the image model)");
+    else if (s.cls != kDrawn)
+        std::snprintf(b, sizeof b, "3D-rendered score %.2f (needs %.2f held for several seconds), not counted: the picture is not classed as drawn", s.cgShare, need);
+    else
+        std::snprintf(b, sizeof b, "3D-rendered score %.2f (needs %.2f held for several seconds); evidence %.1f, peak %.1f over %u readings (on above %.1f, off below -%.1f); flag %s",
+                      s.cgShare, need, s.cgLogOdds, s.cgPeak, s.cgReadings, ContentDetector::kCgOn, ContentDetector::kCgOff, s.cg ? "on" : "off");
+    return b;
 }
 // Rendered 3D CG among drawn looks (State.cg): zero-shot hand-drawn vs rendered prompts (kCgPrompt), the rendered
 // share. Offline, leave-one-group-out over the prompt sets (19 groups): the cel-shaded / stylised / realistic CG groups

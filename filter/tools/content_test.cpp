@@ -166,6 +166,19 @@ int main()
         Check(k.Current().cls == kDrawn && std::fabs(k.Current().cgLogOdds - before) < 1e-6f, "a repeated keyframe adds no new CG evidence", std::to_string(before) + " -> " + std::to_string(k.Current().cgLogOdds));
         for (int i = 0; i < 150; ++i, t += 0.5) { g.SetImageEvidence(0.01, t, 0.95); g.Classify(x, t, 0); }
         Check(g.Current().cls == kOther && !g.Current().cg && !PolicyFor(g.Current().cls, true).holdRepair, "not drawn: no CG flag, nothing of the drawn treatment (realistic CG stays not drawn)", std::to_string(g.Current().cls) + " " + std::to_string(g.Current().logOdds));
+        {   // the content log's 3D-rendered reading (log text only): rendered CG, still building, not drawn, no image model
+            ContentDetector m; double tm = 1.0;
+            for (int i = 0; i < 40; ++i, tm += 0.5) { m.SetImageEvidence(0.995, tm, 0.9); m.Classify(x, tm, 0); }
+            ContentDetector b; double tb = 1.0;
+            for (int i = 0; i < 40; ++i, tb += 0.5) { b.SetImageEvidence(0.995, tb, 0.55); b.Classify(x, tb, 0); }
+            ContentDetector n; n.Classify(x, 1.0, 0);
+            const std::string on = CgReadingText(m.Current()), low = CgReadingText(b.Current()), od = CgReadingText(g.Current()), none = CgReadingText(n.Current());
+            std::printf("  log: %s\n  log: %s\n  log: %s\n  log: %s\n", on.c_str(), low.c_str(), od.c_str(), none.c_str());
+            Check(m.Current().cg && on.find("3D-rendered score 0.90 (needs 0.60") == 0 && on.find("flag on") != std::string::npos && m.Current().cgReadings > 0 &&
+                  !b.Current().cg && low.find("flag off") != std::string::npos && od.find("not counted: the picture is not classed as drawn") != std::string::npos &&
+                  none.find("no image-model reading yet") != std::string::npos,
+                  "content log: the 3D-rendered score, its threshold, evidence and readings; why it is off when not drawn or without the model");
+        }
         // the GPU taps' packed words give the same cells and thumbnail as the planes (P010-like 16-bit and 8-bit)
         {
             const int w = 1280, h = 720;

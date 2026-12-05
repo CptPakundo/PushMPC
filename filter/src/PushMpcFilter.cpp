@@ -2266,7 +2266,7 @@ public:
             m_typeIlFlags = il;
             m_inInterlaced = m_typeInterlaced && (il & AMINTERLACE_1FieldPerSample) != 0;
             m_ilDecided = false; m_ilSeen = m_ilCount = 0; m_comb.Reset();   // interlacing: measured in the picture (CheckInterlace)
-            StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1; { std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset(); }
+            StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1; m_cgFollowLogged = true; { std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset(); }
             m_baseStepMs = 0; m_ptsStepMs = 0; m_tracker = pm::StepTracker{}; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
             m_inArX = ax; m_inArY = ay;
             DXVA2_ExtendedFormat ex; ex.value = m_inCtrl;
@@ -3169,6 +3169,8 @@ private:
     int m_planContent = 0;                        // the class key (class * 2 + CG) the running plan was decided with (Auto thread, m_autoLock)
     bool m_holdsDeferredLogged = false;           // the hold change kept for the next rebuild was logged (Auto thread)
     int m_contentLogged = -1;
+    double m_contentLoggedT = 0;                  // stream time of the last logged class change (content thread)
+    bool m_cgFollowLogged = true;                 // the 3D-rendered reading ~8 s into this class stretch was logged (content thread)
     void MeasureContent(IMediaSample* pIn, REFERENCE_TIME pts, bool disc);
     // ContentDetect runs on its own thread (~8 ms a 1080p frame, up to ~27 ms when a window is evaluated, measured): the
     // streaming thread only makes the cell grid and hands it over (a full queue drops frames: a discontinuity there)
@@ -6011,8 +6013,12 @@ void CPushMpcFilter::ContentLoop()
         m_contentCg = st.cg;
         if (st.cls * 2 + (st.cg ? 1 : 0) != m_contentLogged) {
             m_contentLogged = st.cls * 2 + (st.cg ? 1 : 0);
-            Log(std::format("content: {}{} ({:.0f} %), measured in the picture at {:.1f} s; drawn probability {:.2f}, evidence {:.1f}{}; class changes so far {}",
-                            ClassName(st.cls), st.cg ? " (rendered 3D CG)" : "", 100.0 * st.confidence, job.t, st.drawnShare, st.logOdds, st.imageEvidence ? " (with the image model)" : " (hand-built cues only)", st.changes));
+            Log(std::format("content: {}{} ({:.0f} %), measured in the picture at {:.1f} s; drawn probability {:.2f}, evidence {:.1f}{}; class changes so far {}; {}",
+                            ClassName(st.cls), st.cg ? " (rendered 3D CG)" : "", 100.0 * st.confidence, job.t, st.drawnShare, st.logOdds, st.imageEvidence ? " (with the image model)" : " (hand-built cues only)", st.changes, CgReadingText(st)));
+            m_contentLoggedT = job.t; m_cgFollowLogged = st.cls == kUnknown;
+        } else if (!m_cgFollowLogged && std::fabs(job.t - m_contentLoggedT) >= 8.0) {   // once a class stretch: the CG evidence builds after the change
+            m_cgFollowLogged = true;
+            Log(std::format("content: still {}{} at {:.1f} s; {}", ClassName(st.cls), st.cg ? " (rendered 3D CG)" : "", job.t, CgReadingText(st)));
         }
     }
 }
