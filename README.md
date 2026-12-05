@@ -36,8 +36,8 @@ and sets itself up for your graphics card and display.
 - **HDR done right.** HDR10, HDR10+ and HLG stay HDR (in MPC-HC also Dolby Vision, profiles 7 and 8). On an
   SDR display, HDR video is converted to fit your screen.
 - **Made for animation.** In MPC-HC, PushMPC tells cartoons and anime from live action by looking at the picture
-  itself and protects what matters in them: signs and credits drawn into the picture stay steady while the camera pans. You can also switch on an anime upscaler for them (tested with
-  1080p video).
+  itself and protects what matters in them: signs and credits drawn into the picture stay steady while the camera pans. On video taller than DVD size, Auto can use an anime upscaler for them in place of the graphics driver's
+  Super Resolution, and you can always switch it on yourself (tested with 1080p video). If it would cost frame generation a step, Prefer visuals keeps the anime upscaler and Prefer smoothness keeps the extra frames.
 - **No fiddling.** Auto picks every setting for your graphics card and screen, and keeps adjusting while you watch.
   One choice, **Auto aims for**, says whether the best picture (Prefer visuals, the default) or the most frames
   (Prefer smoothness) comes first. You can still change anything.
@@ -184,7 +184,10 @@ PushMPC reads each video's colour (SDR, HDR10 or HLG) from its very first frame,
 
 <details><summary><b>G-SYNC and VRR</b></summary>
 
-PushMPC reads whether G-SYNC is on for your player and chooses the frame rate to match. If your screen
+PushMPC reads whether G-SYNC is on for your player and chooses the frame rate to match. While you watch, Auto lowers
+frame generation only when your screen really is missing frames, and only the number of frames made: upscaling and
+the cut protection stay as they are, and the change is usually instant. Once playback is steady it waits a minute
+(longer if it had to lower again) before trying the higher setting. If your screen
 supports G-SYNC but it is off for MPC-HC, the settings page offers **Turn on G-SYNC for MPC-HC**. It changes only
 MPC-HC's own profile in the NVIDIA driver, and uninstalling puts it back.
 </details>

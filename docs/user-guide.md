@@ -314,7 +314,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | FG quality | Auto, Low, Medium, High | frame generation quality. Auto follows *Auto aims for*: High with Prefer visuals (Medium or Low on a card too slow for High), and with Prefer smoothness whatever gives the most frames |
 | FG method | Auto, NVIDIA VFG, DLSS-G, PushFlow, FSR, AMD FRC | the frame generation method; methods your card can't run are marked |
 | Refresh (VRR) | Auto, Assume VRR, Assume fixed | whether your display runs G-SYNC (variable refresh) for the player. Auto reads it from the driver |
-| Upscaler | Auto, RTX VSR, FSR, NIS, Anime upscaler | Auto: RTX VSR on NVIDIA RTX, otherwise FSR. Anime upscaler: an AI upscaler made for cartoons and anime (tested in MPC-HC with 1080p video) |
+| Upscaler | Auto, RTX VSR, FSR, NIS, Anime upscaler | Auto: RTX VSR on NVIDIA RTX, otherwise FSR. Anime upscaler: an AI upscaler made for cartoons and anime (tested in MPC-HC with 1080p video). On cartoons and anime taller than DVD size, Auto may use it instead of the driver's RTX VSR; if that would cost a frame generation step, Prefer visuals keeps the anime upscaler and Prefer smoothness keeps the extra frames with RTX VSR. At DVD size and below RTX VSR stays first |
 | HDR method | Auto (PushMPC curve), RTX Video HDR | how SDR becomes HDR; RTX Video HDR needs an RTX card |
 | Limit brightness on bright scenes | on / off | on (default): very bright scenes are calmed slowly so your display can hold them |
 | Display peak | Auto, 400, 600, 1000, or a number | your display's peak brightness. Auto uses what Windows reports |
@@ -371,6 +371,8 @@ frame on a picture that is otherwise still is shown as it is, never blended into
 frames are shown as drawn. When a film switches between
 two picture shapes (for example a taller picture in some scenes), that change is treated like a cut too. Large effects
 like fire or energy beams can still look a little torn with every method.
+
+**Dropped frames.** Auto lowers frame generation only when your screen really misses frames, not just when the graphics card looks busy. It lowers the number of generated frames alone, so upscaling, the cut protection and held frames stay as they are and the change is usually live, with no restart of the picture. After a steady stretch (one minute, doubling each time it had to lower again, up to 16 minutes) it tries the higher setting again.
 
 **G-SYNC.** Auto reads whether variable refresh is on for the player and picks the frame rate to match. If
 your NVIDIA display supports G-SYNC but it's off for MPC-HC, the settings page offers **Turn on G-SYNC for MPC-HC**. It
