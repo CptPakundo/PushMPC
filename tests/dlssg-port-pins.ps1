@@ -10,7 +10,7 @@
 
 .EXAMPLE
   .\dlssg-port-pins.ps1
-  .\dlssg-port-pins.ps1 -Zip C:\temp\dlssg-release-0.4.2-x64.zip
+  .\dlssg-port-pins.ps1 -Zip C:\temp\dlssg-release-0.4.3-x64.zip
 #>
 param([string]$Zip = '')
 $ErrorActionPreference = 'Stop'
@@ -36,7 +36,8 @@ if ($inst -notmatch [regex]::Escape("'runtime\experimental\community\dlssg-sm75'
 if ($Zip) {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("dlssg-pins-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force (Join-Path $tmp 'cache') | Out-Null
-    Copy-Item -LiteralPath $Zip (Join-Path $tmp 'cache\dlssg-release-0.4.2-x64.zip')
+    $ver = [regex]::Match($f, "\`$Version = '([^']+)'").Groups[1].Value   # the cache name the fetch script looks for
+    Copy-Item -LiteralPath $Zip (Join-Path $tmp "cache\dlssg-release-$ver-x64.zip")
     & (Join-Path $root 'scripts\dlssg-port-fetch.ps1') -Dest (Join-Path $tmp 'out\dlssg-sm75') -Cache (Join-Path $tmp 'cache')
     if ($LASTEXITCODE -ne 0) { Write-Host "the fetch script rejected $Zip"; $bad++ }
     Remove-Item -LiteralPath $tmp -Recurse -Force

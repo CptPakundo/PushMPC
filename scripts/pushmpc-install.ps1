@@ -1528,14 +1528,14 @@ function Add-DlssgPort([string]$dest) {
     $fetch = Join-Path $PSScriptRoot 'dlssg-port-fetch.ps1'
     if (-not (Test-Path $fetch)) { Warn 'dlssg-port-fetch.ps1 is not next to the installer: no DLSS-G on this card'; return }
     $target = Join-Path $dest 'runtime\experimental\community\dlssg-sm75'
-    if ($DryRun) { Dry "would add the community DLSS-G port (sdli1995/dlssg_for_sm86 0.4.2, pinned) in $target (dlssg-port-fetch.ps1)"; return }
-    Step 'DLSS frame generation for RTX 20 / GTX 16 / RTX 30 (community port sdli1995/dlssg_for_sm86 0.4.2), from its GitHub release, pinned'
-    $cache = if ($PackageCache) { Join-Path $PackageCache 'dlssg-port-0.4.2' } else { Join-Path $InstallDir 'download\dlssg-port-0.4.2' }
+    if ($DryRun) { Dry "would add the community DLSS-G port (sdli1995/dlssg_for_sm86 0.4.3, pinned) in $target (dlssg-port-fetch.ps1)"; return }
+    Step 'DLSS frame generation for RTX 20 / GTX 16 / RTX 30 (community port sdli1995/dlssg_for_sm86 0.4.3), from its GitHub release, pinned'
+    $cache = if ($PackageCache) { Join-Path $PackageCache 'dlssg-port-0.4.3' } else { Join-Path $InstallDir 'download\dlssg-port-0.4.3' }
     & $fetch -Dest $target -Cache $cache
     if ($LASTEXITCODE -ne 0) { Warn "Community DLSS-G port not installed (dlssg-port-fetch.ps1 exit $LASTEXITCODE): the other frame generation methods stay" }
     else {
         Info 'The community DLSS-G port turns on after a self-test on your card (during the first videos with DLSS-G)'
-        $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + community DLSS-G port 0.4.2"
+        $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + community DLSS-G port 0.4.3"
     }
 }
 # HelixSR 3.4.1 (community, HelixSR Freeware License: free use; PushMPC does not redistribute it, Setup fetches the official

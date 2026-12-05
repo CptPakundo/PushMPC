@@ -1,6 +1,6 @@
 <#
   dlssg-port-fetch.ps1: DLSS frame generation for RTX 20 cards, through the community port sdli1995/dlssg_for_sm86
-  (release 0.4.2; its Turing kernels come from Coldwood1026/dlssg_for_sm75). PushMPC does not redistribute it: Setup
+  (release 0.4.3; its Turing kernels come from Coldwood1026/dlssg_for_sm75). PushMPC does not redistribute it: Setup
   downloads the pinned upstream release from GitHub, checks it, and keeps only what pushcore uses:
     dlssg_sm86\runtime\nvngx_dlssg.dll   NVIDIA's DLSS-G runtime 310.9.16.0, unmodified (NVIDIA-signed)
     dlssg_sm86\backend\sm86_backend.dll  the port's backend (MIT)
@@ -23,17 +23,17 @@ param(
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
-$Version = '0.4.2'
+$Version = '0.4.3'
 $Url = "https://github.com/sdli1995/dlssg_for_sm86/releases/download/$Version/dlssg-release-$Version-x64.zip"
-$ZipSize = 89769758
-$ZipSha = '492BBD0C8429AF27CF74DABCD51F733C56993D0E2CCF176C503C19EF090B2133'
+$ZipSize = 145625189
+$ZipSha = 'ABC7EA3813D95558D6D46F5618145D35E413D897F61409E507E5EA951C009560'
 # the files kept (zip entry = path below the destination), pinned; the same pins as pushmpc/src/PushCoreDlssgPort.h
 $Files = @(
     @{ Entry = 'dlssg_sm86/runtime/nvngx_dlssg.dll';   Size = 7506544;  Sha = 'CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72'; Nvidia = $true },
-    @{ Entry = 'dlssg_sm86/backend/sm86_backend.dll';  Size = 2328200;  Sha = '93A1B4AC1AE0DD0853C45B59B16C3698035CC8E3A749E34C232EB579E602B8E2' },
-    @{ Entry = 'dlssg_sm86/kernels/fg_kernels.dll';    Size = 11875464; Sha = '9882A01F30DD65F36EA1FC6223827E6F86679B99EB09E108EACC51556EEA4E18' },
+    @{ Entry = 'dlssg_sm86/backend/sm86_backend.dll';  Size = 2777328;  Sha = 'BC2CB4A266C8248CF77C02EDDB2DA6F32A04B3F52F7C5D339403DAD84A3DA10F' },
+    @{ Entry = 'dlssg_sm86/kernels/fg_kernels.dll';    Size = 19995888; Sha = 'D57CBE0EDB456DA92FE61220A881B176E2D88190C1E4723F846842205DFA3BBF' },
     @{ Entry = 'LICENSE.md';                           Size = 1065;     Sha = '7537220F50C6430D953EDA8BFF01F0817014E604CB3607F3B62C786D070D8570' },
-    @{ Entry = 'THIRD_PARTY_NOTICES.txt';              Size = 10517;    Sha = '6729E527A07AE224904E824BFDCDDA52B6E1E80A0C5D23246D69B3804F241184' }
+    @{ Entry = 'THIRD_PARTY_NOTICES.txt';              Size = 11299;    Sha = '4963071AAD4988B4B2323A35EB36AE0FBB23FABA3D50BE03CF0D85313F5206B9' }
 )
 function Die([string]$m) { Write-Host "dlssg-port: $m" -ForegroundColor Red; exit 1 }
 if (-not $Cache) { $Cache = Join-Path $env:LOCALAPPDATA "PushMPC\download\dlssg-port-$Version" }
