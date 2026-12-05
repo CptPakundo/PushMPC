@@ -3112,6 +3112,10 @@ private:
     pm::LogGate m_oldStepGate, m_oldCapGate;
     std::atomic<bool> m_qpPollReq = false;   // P370: read the renderer's IQualProp now (an arm / disarm, log-only)
     std::atomic<int> m_fgLevel = 0, m_admGrace = 2;
+    // P497 (the filter ladder, rung 2): level 0 on the VFG fast model (sent as level 3, rate held) and whether the core
+    // reports it loaded (pm::Rung2Available; polled by AdmissionTick, read by the submit under m_coreLock)
+    std::atomic<bool> m_rung2On = false, m_rung2Avail = false;
+    int64_t m_rung2Change = 0;   // P497: the last ladder change into or out of rung 2 (delivery thread)
     std::atomic<double> m_leadHz{ 0.0 };   // P71: exact refresh of the window's display (LeadUs); 0 = not read yet
     std::atomic<bool> m_admFlushed = false, m_admRateChanged = false;
     int64_t m_admQpc = 0, m_admLastUp = 0, m_admLastDown = 0, m_admHoldUntil = 0, m_admLastProbe = 0;
@@ -4928,7 +4932,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
             if (!m_core) return S_OK;
             const bool disc = m_coreDisc || pIn->IsDiscontinuity() == S_OK || rtStart <= m_lastSubmitPts;
-            PushCoreSubmitTiming t = { sizeof(t), INT64_MIN, 30000, m_cfg.admission ? m_fgLevel.load() : 0 };
+            PushCoreSubmitTiming t = { sizeof(t), INT64_MIN, 30000, m_cfg.admission ? pm::LadderLevelSent(pm::LadderWanted(m_fgLevel.load(), m_rung2On.load()), m_rung2Avail.load()) : 0 };   // P497: rung 2 = 3 where available
             if (m_dvP5 && m_dvCur.active) {
                 t.dvP5Active = 1;
                 memcpy(t.dvP5YccToRgb, m_dvCur.ycc, sizeof(t.dvP5YccToRgb));
@@ -5679,6 +5683,12 @@ void CPushMpcFilter::AdmissionTick()
             }
         }
     }
+    if (statsOk) {   // P497: rung 2 polled from every locked window's stats; a busy-lock window keeps the last value
+        const bool avail = pm::Rung2Available(st, true);
+        if (avail != m_rung2Avail.load()) Log(std::format("FG ladder: rung 2 (VFG fast model, rate held) {} [P497]", avail ? "available" : "not available on this graph"));
+        m_rung2Avail = avail;
+        if (!avail && m_rung2On.load()) { m_rung2On = false; m_rung2Change = q; Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); }
+    }
     const double budget = (m_ptsStepMs > 0 ? m_ptsStepMs.load() : double(m_atpf) / 1e4) * 0.92;
     double ratio = 2.2;
     if (st.fullCostWindowMs > 0 && st.reducedCostWindowMs > 0) ratio = std::clamp(st.fullCostWindowMs / st.reducedCostWindowMs, 1.6, 3.0);
@@ -5723,6 +5733,7 @@ void CPushMpcFilter::AdmissionTick()
             const double reduced = ((st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) ? st.reducedCostRecentMs : groupFull / ratio) + routeMs;
             level = reduced <= budget ? 1 : 2;
             m_fgLevel = level; m_admGrace = 2;
+            if (m_rung2On.exchange(false)) m_rung2Change = q;   // P497: an FG level above 0 is never on rung 2
             m_admLastDown = q; m_admHoldUntil = q + int64_t(1.0 * QpcFreq()); m_admLastProbe = q;
             ++m_admChanges; admAction = "down (rate change)";
             Log(std::format("FG admission: playback rate change; full groups measured {:.1f} ms against the new budget {:.1f} ms -> {} (reduced predicted {:.1f} ms)",
@@ -5754,10 +5765,22 @@ void CPushMpcFilter::AdmissionTick()
         uint32_t p = 0, l = 0;
         const int nWin = m_admHistN;
         for (int i = 0; i < nWin; ++i) { p += m_admHist[i].pres; l += m_admHist[i].late; }
-        m_fgLevel = ++level;
+        // P497: the ladder (PushMpcAdmission.h LadderDown): rung 2 first where available, the FG step-down last
+        const pm::LadderState ls = pm::LadderDown(level, m_rung2On.load(), m_rung2Avail.load());
+        if (ls.rung2On != m_rung2On.load()) m_rung2Change = q;
+        m_rung2On = ls.rung2On;
         m_admHistN = 0; m_admGood = 0; m_admGrace = 2;
         m_admLastDown = q; m_admHoldUntil = q + int64_t(m_admBackoffS * QpcFreq()); m_admLastProbe = q;
         ++m_admChanges;
+        if (ls.level == level) {
+            Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> rung 2: the VFG fast model, every generated frame kept (level 3 sent; back to the normal model after {:.0f} s clean; full groups measured {:.1f} ms, budget {:.1f} ms) [P497: {}]",
+                l, p + l, 0.25 * nWin, pm::kRung2UpCleanWins * 0.25, predictedFull, budget, rule));
+            m_scrGate.Reset();
+            admAction = "down (rung 2)";
+            trace("stepped down to rung 2 (fast model, rate held)", 2);
+            return;
+        }
+        m_fgLevel = ++level;
         Log(std::format("FG admission: {} of {} generated frames late in {:.2f} s -> {} (next predicted step up after {:.0f} s; full groups measured {:.1f} ms{}, budget {:.1f} ms) [P370: last window late by the old stamp {}, held on time {}; totals {} / {}; exemption {}] [P455: {}; screen this window {} of {} expected frames missing (drawn +{}, dropped in renderer +{}); suspicions held back so far {}]",
             l, p + l, 0.25 * nWin, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", m_admBackoffS, predictedFull, routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget,
             rawW, heldW, m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? (m_heldNetOn.load() ? "on, safety net ON (held frames count)" : "on") : "off (old rule)",
@@ -5863,6 +5886,17 @@ void CPushMpcFilter::AdmissionTick()
         stepDown(screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)");
         return;
     }
+    if (level == 0 && q >= m_admHoldUntil && pm::LadderRung2Up(m_rung2On.load(), m_admGood, m_rung2Change ? QpcMs(q - m_rung2Change) : 1e9)) {
+        // P497: rung 2 back to the normal model after 4 s clean (its cost is not measurable while the fast model runs)
+        m_rung2On = false; m_rung2Change = q;
+        m_admGood = 0; m_admHistN = 0; m_admGrace = 0; m_scrGate.Reset(); admAction = "up (rung 2 off)";
+        m_admLastUp = q; m_admLastProbe = q;
+        ++m_admChanges;
+        Log(std::format("FG ladder: {:.0f} s clean on rung 2 -> the normal model, full groups (predicted {:.1f} ms on the fast model, budget {:.1f} ms) [P497]",
+            pm::kRung2UpCleanWins * 0.25, predictedFull, budget));
+        trace("stepped up from rung 2", 2);
+        return;
+    }
     if (level > 0 && m_admGood >= 4 && q >= m_admHoldUntil) {
         bool up = false;
         const char* why = "";
@@ -5870,11 +5904,14 @@ void CPushMpcFilter::AdmissionTick()
         else if (level == 2) { up = st.reducedCostWindowMs <= 0 || st.reducedCostWindowMs + routeMs <= budget || QpcMs(q - m_admLastProbe) >= 30000.0; why = "probe"; }
         else if (QpcMs(q - m_admLastProbe) >= 30000.0) { up = true; why = "probe (30 s)"; }
         if (up) {
+            const pm::LadderState ls = pm::LadderUp(level, m_rung2Avail.load());   // P497: level 1 -> rung 2 where available
+            if (ls.rung2On != m_rung2On.load()) m_rung2Change = q;
+            m_rung2On = ls.rung2On;
             m_fgLevel = --level;
             m_admGood = 0; m_admHistN = 0; m_admGrace = 0; m_scrGate.Reset(); admAction = "up";
             m_admLastUp = q; m_admLastProbe = q;
             ++m_admChanges;
-            Log(std::format("FG admission: {} -> {} (full groups predicted {:.1f} ms{}, budget {:.1f} ms, ratio {:.2f})", why, level == 0 ? "full groups" : "2X midpoints", predictedFull,
+            Log(std::format("FG admission: {} -> {} (full groups predicted {:.1f} ms{}, budget {:.1f} ms, ratio {:.2f})", why, level == 0 ? (ls.rung2On ? "full groups on rung 2 (VFG fast model) [P497]" : "full groups") : "2X midpoints", predictedFull,
                 routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget, ratio));
             trace("stepped up", 2);
             return;

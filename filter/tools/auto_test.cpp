@@ -1702,6 +1702,60 @@ int main()
             check(LadderLevelSent(3, false) == 0, L"ladder (P492): rung 2 without the fast model (VPL, other routes, VFG Low, old core) sends 0 (skipped)");
             check(LadderLevelSent(0, true) == 0 && LadderLevelSent(1, true) == 1 && LadderLevelSent(2, true) == 2 && LadderLevelSent(0, false) == 0
                   && LadderLevelSent(1, false) == 1 && LadderLevelSent(2, false) == 2, L"ladder (P492): levels 0..2 are sent as wanted on every route");
+            // P497: the ladder state machine (LadderDown / LadderUp / LadderRung2Up), replayed window by window like the tick:
+            // a confirmed bad window steps down; clean windows count; level > 0 steps up after 4 clean; rung 2 -> normal
+            // after 16 clean and 2 s since the last change. Returns the sent level per window.
+            auto ladderReplay = [&](const std::vector<int>& bad, bool avail, bool oldPath) {
+                std::vector<int> sent; int level = 0, good = 0; bool r2 = false; double lastChangeMs = -1e9;
+                for (size_t i = 0; i < bad.size(); ++i) {
+                    const double t = 250.0 * double(i);
+                    if (bad[i] && level < 2) {
+                        if (oldPath) ++level;
+                        else { const LadderState s = LadderDown(level, r2, avail); if (s.rung2On != r2) lastChangeMs = t; level = s.level == level ? level : s.level; r2 = s.rung2On; }
+                        good = 0;
+                    } else if (!bad[i]) {
+                        ++good;
+                        if (!oldPath && level == 0 && LadderRung2Up(r2, good, t - lastChangeMs)) { r2 = false; lastChangeMs = t; good = 0; }
+                        else if (level > 0 && good >= 4) {
+                            if (oldPath) --level;
+                            else { const LadderState s = LadderUp(level, avail); if (s.rung2On != r2) lastChangeMs = t; level = s.level; r2 = s.rung2On; }
+                            good = 0;
+                        }
+                    } else good = 0;
+                    sent.push_back(LadderLevelSent(LadderWanted(level, r2), avail));
+                }
+                return sent;
+            };
+            // the replay: P450's pattern (sustained ~27 % late: a confirmed bad window every other window for 3 s), then
+            // 8 s clean, then a second 1 s burst and 6 s clean
+            std::vector<int> seq;
+            for (int i = 0; i < 12; ++i) seq.push_back(i % 2);
+            for (int i = 0; i < 32; ++i) seq.push_back(0);
+            for (int i = 0; i < 4; ++i) seq.push_back(1);
+            for (int i = 0; i < 24; ++i) seq.push_back(0);
+            const std::vector<int> oldSent = ladderReplay(seq, false, true), newOff = ladderReplay(seq, false, false), newOn = ladderReplay(seq, true, false);
+            check(oldSent == newOff, L"ladder (P497): without rung 2 (VPL, no model, older core) every decision equals the old 0 -> 1 -> 2 path");
+            int firstDown = -1, firstFg = -1, r2Wins = 0;
+            for (size_t i = 0; i < newOn.size(); ++i) {
+                if (firstDown < 0 && newOn[i] != 0) firstDown = int(i);
+                if (firstFg < 0 && (newOn[i] == 1 || newOn[i] == 2)) firstFg = int(i);
+                r2Wins += newOn[i] == 3;
+            }
+            check(firstDown >= 0 && newOn[size_t(firstDown)] == 3 && firstFg > firstDown, L"ladder (P497): with rung 2 the first step down is rung 2 (level 3, rate held); the FG step-down comes later",
+                  std::format(L"first step at window {} (sent {}), first FG step-down at window {}", firstDown, firstDown >= 0 ? newOn[size_t(firstDown)] : -1, firstFg));
+            {   // every FG step-down (0 -> 1) passes through rung 2 first, and no window jumps 0 -> 1 directly
+                bool direct = false;
+                for (size_t i = 1; i < newOn.size(); ++i) direct |= newOn[i - 1] == 0 && newOn[i] == 1;
+                check(!direct, L"ladder (P497): never from full groups on the normal model straight to the 2X midpoints while rung 2 is available");
+            }
+            {   // rung 2 -> normal only after 16 clean windows (4 s): count the clean run before each 3 -> 0
+                bool early = false; int clean = 0;
+                for (size_t i = 1; i < newOn.size(); ++i) { clean = seq[i] ? 0 : clean + 1; early |= newOn[i - 1] == 3 && newOn[i] == 0 && clean < kRung2UpCleanWins; }
+                check(!early && newOn.back() == 0 && r2Wins > 0, L"ladder (P497): rung 2 back to the normal model only after 4 s clean; the replay ends on full groups", std::format(L"{} window(s) on rung 2", r2Wins));
+            }
+            check(LadderLevelSent(LadderWanted(0, true), false) == 0, L"ladder (P497): rung 2 on but the model gone (swap, older core) sends 0, never a step-down");
+            check(LadderDown(1, false, true).level == 2 && !LadderDown(1, false, true).rung2On && LadderUp(2, true).level == 1 && !LadderUp(2, true).rung2On,
+                  L"ladder (P497): levels 1 <-> 2 unchanged with rung 2 available");
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
         // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs

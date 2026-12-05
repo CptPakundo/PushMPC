@@ -44,6 +44,30 @@ inline int LadderLevelSent(int wanted, bool rung2)
     if (wanted == 3) return rung2 ? 3 : 0;
     return wanted < 0 ? 0 : wanted > 2 ? 2 : wanted;
 }
+// P497 (the filter ladder, rung 2 wired): the admission level stays 0..2; rung2On = "level 0 on the VFG fast model" (rate
+// held). The FG step-down is the last rung: a step down at level 0 takes rung 2 first where it is available; without it
+// (VPL, other routes, no model, older core) every decision is the old 0 -> 1 -> 2 path.
+struct LadderState { int level; bool rung2On; };
+inline int LadderWanted(int level, bool rung2On) { return level == 0 && rung2On ? 3 : level; }
+inline LadderState LadderDown(int level, bool rung2On, bool rung2Avail)
+{
+    if (level == 0 && !rung2On && rung2Avail) return { 0, true };
+    return { level + 1 > 2 ? 2 : level + 1, false };
+}
+// up from level 1: one rung, so to rung 2 where available; level 2 -> 1 as before
+inline LadderState LadderUp(int level, bool rung2Avail)
+{
+    if (level == 1) return { 0, rung2Avail };
+    return { level - 1 < 0 ? 0 : level - 1, false };
+}
+// rung 2 back to the normal model: the normal model's cost cannot be measured while the fast one runs, so clean time
+// decides (ladder.md): >= 4 s clean (16 windows) and >= 2 s since the last ladder change
+inline constexpr int kRung2UpCleanWins = 16;
+inline constexpr double kRung2UpMinGapMs = 2000.0;
+inline bool LadderRung2Up(bool rung2On, int goodWins, double msSinceChange)
+{
+    return rung2On && goodWins >= kRung2UpCleanWins && msSinceChange >= kRung2UpMinGapMs;
+}
 inline bool AdmissionBad(const AdmWin* hist, int n, int level, bool probing)
 {
     auto lateFrac = [](const AdmWin& w) { return (w.pres + w.late) ? double(w.late) / double(w.pres + w.late) : 0.0; };
