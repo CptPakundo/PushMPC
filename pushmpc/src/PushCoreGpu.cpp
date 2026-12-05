@@ -3219,7 +3219,7 @@ struct PushCore {
         } else {
             imm->CopySubresourceRegion(slot.tex.Get(), 0, 0, 0, 0, copySrc, copySub, nullptr);
         }
-        if (grainMeterTest() && !gmBroken) grainMeterCapture(src, srcSub, sd, submitFlags);   // TEST ONLY (P384); off: this branch only
+        if (grainMeterTest() && !gmBroken && !warming) grainMeterCapture(src, srcSub, sd, submitFlags);   // TEST ONLY (P384); off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1)
         if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(ingress)")) return PUSHCORE_ERROR;
         }   // gpuOnlyInput (PUSHCORE_FLAG_WARMUP_GPU_ONLY warm-up): the slot as it is, no D3D11 work, no new fence value
         const uint64_t copyValue = value11;
@@ -5499,7 +5499,13 @@ struct PushCore {
         setPhase("close: buffers, command ring, D3D11-on-12 bridge, D3D12 context");
         for (auto& s : inSlots) s = {};
         deband = pushmpc::Deband{}; debandEligible = false;
-        gmResetStages();   // an open shot's table is not logged
+        if (grainMeterTest() && gmWorker) {   // TEST ONLY (P412): close waits up to 3 s for the worker to finish the shot in hand and log its table
+            const auto t0 = Clock::now();
+            const bool done = gmWorker->DrainFor(std::chrono::milliseconds(3000));
+            veyra::log::info("pushcore", std::format("TEST ONLY grain meter: close drain {} after {} ms", done ? "done" : "timed out (the open shot is dropped)",
+                                                     std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()));
+        }
+        gmResetStages();   // knob unset: no worker exists; set: an open shot the drain did not finish is dropped (logged by the worker)
         gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmClock.Reset();
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
