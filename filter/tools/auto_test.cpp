@@ -1782,6 +1782,77 @@ int main()
             check(AutoUpgradeHeld(true, false, true) && !AutoUpgradeHeld(true, false, false) && !AutoUpgradeHeld(false, false, false) && !AutoUpgradeHeld(true, true, false)
                   && !AutoUpgradeHeld(true, true, true) && !AutoUpgradeHeld(false, false, true) && !AutoUpgradeHeld(false, true, true),
                   L"ladder (P501): no Auto upgrade while rung 2 carries the load; rung 2 off = the old path; input changes and step-downs apply");
+            // P504 TEST ONLY: the late-load knob (PUSHMPC_TEST_LATE_LOAD); parse + identity + window + rung 2 + persist
+            {
+                const LateLoadCfg off = LateLoadFromEnv(nullptr), k = LateLoadFromEnv("12:10:20"), kp = LateLoadFromEnv("12:10:20:persist");
+                bool badOff = false;
+                for (const char* e : { "", "x", "12:10", "12:10:0", "12:0:20", "12:10:101", "-1:10:20", "12:10:20:x", "12:10:20:", "12:10:20 ", "12:10:20:persistx", "1e3:10:20" })
+                    badOff |= LateLoadFromEnv(e).on;
+                check(!off.on && !badOff && k.on && !k.persist && k.startMs == 12000.0 && k.durMs == 10000.0 && k.pct == 20 && kp.on && kp.persist,
+                      L"late-load knob (P504): unset / invalid strings are off; 12:10:20 and 12:10:20:persist parse");
+                bool ident = true;
+                for (uint64_t late : { 0ull, 3ull, 30ull }) for (double ms : { -1.0, 0.0, 12000.0, 15000.0, 1e9 }) for (bool r2 : { false, true })
+                    ident &= TestLateInject(late, 30, ms, off, r2) == late;
+                check(ident, L"late-load knob (P504): off = identity (any late count, time, rung 2)");
+                check(TestLateInject(0, 30, 12000.0, k, false) == 6 && TestLateInject(0, 31, 21999.0, k, false) == 7 && TestLateInject(9, 30, 15000.0, k, false) == 9,
+                      L"late-load knob (P504): inside the window the count is raised to ceil(gen x pct / 100), a higher real count kept");
+                check(TestLateInject(0, 30, 11999.0, k, false) == 0 && TestLateInject(0, 30, 22000.0, k, false) == 0 && TestLateInject(2, 30, -1.0, k, false) == 2,
+                      L"late-load knob (P504): before the window, after it and before the first frame = identity");
+                check(TestLateInject(1, 30, 15000.0, k, true) == 1 && TestLateInject(0, 30, 15000.0, kp, true) == 6 && TestLateInject(0, 30, 15000.0, kp, false) == 6,
+                      L"late-load knob (P504): on rung 2 = identity without persist; persist raises on rung 2 too");
+                // the cycle the knob drives, replayed in AdmissionTick's order (grace 2 after a step down, backoff doubling,
+                // hold-until, AdmissionBad, LadderDown, 16-clean / 30 s probe exit, level > 0 up after 4 clean with the cost fitting):
+                // 30 generated frames per 250 ms window, no real late frame, 60 s. Returns the level sent per window.
+                auto knobReplay = [&](const LateLoadCfg& c, bool avail) {
+                    std::vector<int> sent; int level = 0, good = 0, histN = 0, grace = 2, changes = 0; bool r2 = false;
+                    AdmWin hist[4] = {}; double backoff = 1.0, lastUp = -1e9, lastDown = -1e9, lastProbe = 0.0, holdUntil = 0.0, r2Change = -1.0;
+                    for (int i = 0; i < 240; ++i) {
+                        const double t = 250.0 * i;
+                        const uint64_t late = TestLateInject(0, 30, t, c, r2), pres = 30 - late;
+                        auto record = [&] { sent.push_back(LadderLevelSent(LadderWanted(level, r2), avail)); };
+                        if (grace > 0) { --grace; if (!GraceSevere(pres, late)) { histN = 0; good = 0; record(); continue; } }
+                        for (int j = 3; j > 0; --j) hist[j] = hist[j - 1];
+                        hist[0] = { uint32_t(pres), uint32_t(late) }; histN = std::min(4, histN + 1);
+                        const bool probing = changes && level < 2 && t - lastUp < 1500.0 && lastUp > lastDown;
+                        const bool bad = AdmissionBad(hist, histN, level, probing);
+                        good = late == 0 ? good + 1 : 0;
+                        if (t - lastUp > 15000.0) backoff = 1.0;
+                        if (bad && level < 2) {
+                            if (changes && t - lastUp < 3000.0) backoff = std::min(30.0, std::max(2.0, backoff * 2.0));
+                            const LadderState s = LadderDown(level, r2, avail);
+                            if (s.rung2On != r2) r2Change = t;
+                            level = s.level; r2 = s.rung2On; histN = 0; good = 0; grace = 2; lastDown = t; holdUntil = t + 1000.0 * backoff; lastProbe = t; ++changes;
+                        } else if (level == 0 && t >= holdUntil && LadderRung2Up(r2, good, r2Change >= 0 ? t - r2Change : 1e9, t - lastProbe)) {
+                            r2 = false; r2Change = t; good = 0; histN = 0; grace = 0; lastUp = t; lastProbe = t; ++changes;
+                        } else if (level > 0 && good >= 4 && t >= holdUntil) {
+                            const LadderState s = LadderUp(level, avail);
+                            if (s.rung2On != r2) r2Change = t;
+                            r2 = s.rung2On; --level; good = 0; histN = 0; grace = 0; lastUp = t; lastProbe = t; ++changes;
+                        }
+                        record();
+                    }
+                    return sent;
+                };
+                auto flips = [](const std::vector<int>& v, int from, int to) { int n = 0; for (int i = std::max(1, from); i < to && i < int(v.size()); ++i) n += v[size_t(i)] != v[size_t(i) - 1]; return n; };
+                auto firstAt = [](const std::vector<int>& v, int lvl) { for (size_t i = 0; i < v.size(); ++i) if (v[i] == lvl) return int(i); return -1; };
+                auto lastNonZero = [](const std::vector<int>& v) { int l = -1; for (size_t i = 0; i < v.size(); ++i) if (v[i]) l = int(i); return l; };
+                const std::vector<int> fOff = knobReplay(off, true), fOn = knobReplay(k, true), fPer = knobReplay(kp, true), nOn = knobReplay(k, false);
+                const bool offFlat = lastNonZero(fOff) < 0 && lastNonZero(knobReplay(off, false)) < 0;
+                bool fgStep = false; for (int v : fOn) fgStep |= v == 1 || v == 2;
+                const int win10 = flips(fOn, 48, 88), total = flips(fOn, 0, 240), r2First = firstAt(fOn, 3), endOn = lastNonZero(fOn);
+                check(offFlat, L"late-load knob (P504): off -> the replay never leaves the normal model (identity)");
+                check(r2First >= 48 && r2First < 88 && !fgStep && endOn >= 0 && endOn < 88 + 4 * kRung2UpCleanWins && fOn.back() == 0,
+                      L"late-load knob (P504): 12:10:20 with the fast model: rung 2 inside the window, no FG step, back on the normal model after the window",
+                      std::format(L"first rung 2 at {:.2f} s; normal<->rung 2 flips in the 10 s window: {} (whole run {}); last rung-2 window {:.2f} s", r2First * 0.25, win10, total, endOn * 0.25));
+                const int p1 = firstAt(fPer, 1), endPer = lastNonZero(fPer);
+                check(firstAt(fPer, 3) >= 48 && p1 > firstAt(fPer, 3) && p1 < 88 && firstAt(fPer, 2) < 0 && fPer.back() == 0,
+                      L"late-load knob (P504): persist: rung 2, then the FG step to 2X midpoints inside the window (pass rule 5), back to full groups after it",
+                      std::format(L"rung 2 at {:.2f} s, level 1 at {:.2f} s, last non-normal window {:.2f} s", firstAt(fPer, 3) * 0.25, p1 * 0.25, endPer * 0.25));
+                const int n1 = firstAt(nOn, 1);
+                check(n1 >= 48 && n1 < 88 && firstAt(nOn, 3) < 0 && nOn.back() == 0,
+                      L"late-load knob (P504): without the fast model (NOFAST) the same knob takes the old FG step-down, back after the window",
+                      std::format(L"level 1 at {:.2f} s, flips in the 10 s window {}, last non-normal window {:.2f} s", n1 * 0.25, flips(nOn, 48, 88), lastNonZero(nOn) * 0.25));
+            }
             // P498 (d): every reader interleaving of the two stores (down: level then rung 2 off; up: rung 2 on then level)
             // gives a level-1 or level-3 group, never the normal model's full group (0); torn reads retry
             {

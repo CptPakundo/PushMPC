@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <format>
 #include <string>
+#include <string_view>
 
 namespace pm {
 
@@ -84,6 +85,31 @@ inline LadderState LadderDownBackstop(int level) { return { level + 1 > 2 ? 2 : 
 // counting as "not an upgrade" (which would skip the budget check and the 5-minute block). User input changes still apply.
 // true = hold the upgrade now
 inline bool AutoUpgradeHeld(bool up, bool inputs, bool rung2On) { return up && !inputs && rung2On; }
+// P504 TEST ONLY: PUSHMPC_TEST_LATE_LOAD="<startS>:<durS>:<pct>[:persist]" counts pct % of a window's generated frames late
+// from +start s for dur s after the first delivered frame, so a test row can show the ladder (rung 2) without a real load.
+// Unset or invalid = off (identity). Not on rung 2 unless persist (models a load the fast model absorbs).
+struct LateLoadCfg { bool on = false; double startMs = 0, durMs = 0; int pct = 0; bool persist = false; };
+inline LateLoadCfg LateLoadFromEnv(const char* e)
+{
+    LateLoadCfg c; int v[3] = {}; int i = 0;
+    if (!e) return c;
+    for (; i < 3; ++i) {
+        if (*e < '0' || *e > '9') return c;
+        while (*e >= '0' && *e <= '9') { if (v[i] > 100000) return c; v[i] = v[i] * 10 + (*e++ - '0'); }
+        if (i < 2 && *e++ != ':') return c;
+    }
+    const bool persist = *e == ':' && std::string_view(e + 1) == "persist";
+    if ((*e && !persist) || v[1] <= 0 || v[2] <= 0 || v[2] > 100) return c;
+    c.on = true; c.startMs = 1000.0 * v[0]; c.durMs = 1000.0 * v[1]; c.pct = v[2]; c.persist = persist;
+    return c;
+}
+// late' for one window: gen = the window's generated frames (pres + late); msSinceFirst < 0 = no frame delivered yet
+inline uint64_t TestLateInject(uint64_t late, uint64_t gen, double msSinceFirst, const LateLoadCfg& c, bool onRung2)
+{
+    if (!c.on || msSinceFirst < c.startMs || msSinceFirst >= c.startMs + c.durMs || (onRung2 && !c.persist)) return late;
+    const uint64_t want = (gen * uint64_t(c.pct) + 99) / 100;
+    return want > late ? want : late;
+}
 // P498 (d): the level sent from a consistent (level, rung 2) pair. Writers order their stores so no transition passes
 // through (level 0, rung 2 off): down from rung 2 stores the level first, up into rung 2 stores rung 2 first; the reader
 // reads rung 2, the level, rung 2 again and retries when rung 2 changed in between

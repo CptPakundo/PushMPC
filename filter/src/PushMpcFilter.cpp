@@ -108,6 +108,8 @@ static double QpcMs(int64_t v) { return double(v) * 1000.0 / QpcFreq(); }
 // P374: the FG admission's held-on-time exemption (pm::AdmissionLateGenerated) is the default (P298 r8 on-screen runs);
 // PUSHMPC_TEST_HOLD_EXEMPT=0 restores the old rule. Both counts are logged either way.
 static bool HoldExempt() { static const bool on = pm::HoldExemptFromEnv(std::getenv("PUSHMPC_TEST_HOLD_EXEMPT")); return on; }
+// P504 TEST ONLY (PushMpcAdmission.h LateLoadFromEnv): PUSHMPC_TEST_LATE_LOAD counts a share of generated frames late in a time window
+static const pm::LateLoadCfg& LateLoad() { static const pm::LateLoadCfg c = pm::LateLoadFromEnv(std::getenv("PUSHMPC_TEST_LATE_LOAD")); return c; }
 
 static std::string Narrow(const std::wstring& w)
 {
@@ -3115,6 +3117,7 @@ private:
     // P497 (the filter ladder, rung 2): level 0 on the VFG fast model (sent as level 3, rate held) and whether the core
     // reports it loaded (pm::Rung2Available; polled by AdmissionTick, read by the submit under m_coreLock)
     std::atomic<bool> m_rung2On = false, m_rung2Avail = false;
+    int64_t m_lateLoadT0 = 0;    // P504 TEST ONLY: the first admission tick that saw a delivered generated frame
     int64_t m_rung2Change = 0;   // P497: the last ladder change into or out of rung 2 (delivery thread)
     // P498 (c): a new graph (swap retire, quick retire, handover, live multiplier, reload) starts on the normal model at full
     // groups like every other admission state; rung 2 availability is re-read from the new graph's next locked window
@@ -5286,6 +5289,9 @@ void CPushMpcFilter::DelivererLoop()
     REFERENCE_TIME lead = REFERENCE_TIME(LeadUs()) * 10;
     Log(std::format("deliverer started (MMCSS {}), Deliver lead {} us ({:.3f} Hz)", hAvrt ? "Playback/high" : "unavailable", lead / 10, m_leadHz.load()));
     Log(std::format("FG admission: held-on-time exemption {} (P374; both late counts are logged)", HoldExempt() ? "ON (default)" : "OFF (PUSHMPC_TEST_HOLD_EXEMPT=0: the old rule decides)"));
+    if (const pm::LateLoadCfg& ll = LateLoad(); ll.on)
+        Log(std::format("TEST ONLY PUSHMPC_TEST_LATE_LOAD: {} % of generated frames counted late from +{:.0f} s for {:.0f} s after the first delivered frame{} [P504]",
+            ll.pct, ll.startMs / 1000.0, ll.durMs / 1000.0, ll.persist ? " (persist: on rung 2 too)" : " (not on rung 2)"));
     // P370 (log-only): the renderer's own drawn / dropped counts (IQualProp of the downstream filter), once per second and at
     // each swap, FG level change or held-frame route arm / disarm; queried fresh each time and released at once, never cached
     struct QpSnap { int drawn = -1, dropped = -1; uint64_t delGen = 0, dropGen = 0, raw = 0, held = 0; };
@@ -5526,8 +5532,15 @@ void CPushMpcFilter::AdmissionTick()
     if (!flushed && QpcMs(q - m_admQpc) < 250.0) return;
     m_admQpc = q;
     const uint64_t presAll = m_delGen, lateAll = m_dropGen + m_lateDelivered, dropAll = m_dropGen;
-    const uint64_t pres = presAll - m_admGenPresented, late = lateAll - m_admGenLate, dropped = dropAll - m_admGenDropped;
+    uint64_t pres = presAll - m_admGenPresented, late = lateAll - m_admGenLate;
+    const uint64_t dropped = dropAll - m_admGenDropped;
     m_admGenPresented = presAll; m_admGenLate = lateAll; m_admGenDropped = dropAll;
+    bool lateLoadHit = false;   // P504 TEST ONLY: the knob raised this window's late count (pres + late kept); the frames CSV stays real
+    if (LateLoad().on) {
+        if (!m_lateLoadT0 && presAll > 0) m_lateLoadT0 = q;
+        const uint64_t gen = pres + late, l2 = pm::TestLateInject(late, gen, m_lateLoadT0 ? QpcMs(q - m_lateLoadT0) : -1.0, LateLoad(), m_rung2On.load());
+        if (l2 != late) { lateLoadHit = true; late = l2; pres = gen - l2; }
+    }
     const uint64_t rawW = m_lateDeliveredRaw - m_admRawAtLast, heldW = m_heldOnTime - m_admHeldAtLast;   // P370: this window, both counts
     m_admRawAtLast = m_lateDeliveredRaw; m_admHeldAtLast = m_heldOnTime;
     // P455: the renderer's own counts for this window (IQualProp of the downstream filter, queried fresh and released at
@@ -5890,7 +5903,7 @@ void CPushMpcFilter::AdmissionTick()
     // screen must confirm it (ScreenGate); a renderer without them keeps today's rule
     const bool suspicion = pm::AdmissionBad(m_admHist, m_admHistN, level, probing);
     const pm::ScrWhy gate = screenOn ? m_scrGate.Decide(suspicion, probing) : pm::ScrWhy::No;
-    const bool bad = pm::ScrBad(screenOn, gate, suspicion);   // P456: an unknown window (stuck / reset counters): today's rule
+    const bool bad = pm::ScrBad(screenOn && !lateLoadHit, gate, suspicion);   // P456 + P504 (a knob window: the delivery counts decide): an unknown window (stuck / reset counters): today's rule
     row.suspicion = suspicion; row.gate = gate; row.probing = probing;
     if (suspicion && !bad) ++m_scrSuspicionsHeld;
     if (HoldExempt() && !m_heldNet.active && !suspicion && level < 2 && pm::AdmissionBad(m_admHistOld, m_admHistOldN, level, probing)) {
@@ -5908,7 +5921,7 @@ void CPushMpcFilter::AdmissionTick()
     if (bad && level < 2) {
         // P455 decision (4): a cheaper per-frame cost first (the cost rung, P456/P457); today it relieves nothing
         if (gate != pm::ScrWhy::Catastrophic && CostRungDown()) { admAction = "cost rung"; trace("cost rung down (FG kept)", 2); return; }
-        stepDown(screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)");
+        stepDown(lateLoadHit ? "TEST ONLY PUSHMPC_TEST_LATE_LOAD window: the delivery counts decide (screen gate bypassed) [P504]" : screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)");
         return;
     }
     if (level == 0 && q >= m_admHoldUntil && pm::LadderRung2Up(m_rung2On.load(), m_admGood, m_rung2Change ? QpcMs(q - m_rung2Change) : 1e9, QpcMs(q - m_admLastProbe))) {
