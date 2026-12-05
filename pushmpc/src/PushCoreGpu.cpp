@@ -281,7 +281,8 @@ static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2
 static_assert(offsetof(PushCoreStats, debandMs) == PUSHCORE_STATS_SIZE_M2C, "PushCoreStats M2c layout");
 static_assert(offsetof(PushCoreStats, fullCostRecentP95Ms) == PUSHCORE_STATS_SIZE_HUD_LOCK, "PushCoreStats route block offset");
 static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats stage block offset");
-static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_STAGE_COST, "PushCoreStats stage block layout");
+static_assert(offsetof(PushCoreStats, vfgFastLoaded) == PUSHCORE_STATS_SIZE_STAGE_COST, "PushCoreStats stage block layout");
+static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_VFG_FAST, "PushCoreStats VFG fast block layout (P492)");
 // TEST ONLY (round 17: which part of the held-frame route changes a frame; no host sets it and it is no user setting):
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
@@ -3628,7 +3629,7 @@ struct PushCore {
         admitCtx = {};
         admitCtx.clock = timing && timing->structSize >= PUSHCORE_SUBMIT_TIMING_SIZE_V2 && timing->streamNow100ns != INT64_MIN;
         if (admitCtx.clock) {
-            admitCtx.level = std::clamp<int32_t>(timing->fgLevel, 0, fastAsked ? 3 : 2);   // P477: level 3 only with the fast model asked
+            admitCtx.level = pmvfgfast::SubmitLevel(timing->fgLevel, fastAsked);   // P477/P492: level 3 only with the fast model; without it 3 = the full group
             admitCtx.queuedMs = inflight.empty() ? 0.0 : std::max(0.0, inflight.back().finishMs - nowMs);
         }
         int decision = 2;
@@ -3672,8 +3673,9 @@ struct PushCore {
         if (!useAdmission) decision = fg ? 0 : 2;
         if (fg && !reset) {
             // reset pairs evaluate one seed group whatever the decision; count real pairs only
-            // a fast-model pair (5) generates every frame: counted full, never skipped (no ABI field for it yet)
+            // a fast-model pair (5) generates every frame: counted full, never skipped; P492: also counted in fgFast (admitted fast pairs)
             if (decision == 0 || decision == 5) ++st.fgFull; else if (decision == 1) ++st.fgReduced; else ++st.fgSkipped;
+            if (decision == 5) ++st.fgFast;
         }
         decisionOf[frameId] = reset ? 3 : coldGroups.Take(fg && decision != 2) ? 4 : decision;
         if (gap > 1) gapOf[frameId] = gap;
@@ -6077,6 +6079,9 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     // route C: the plain-resize tier is reported as such, not as the RTX VSR that was asked for
     core->st.srMethod = core->runSr == PUSHCORE_SR_METHOD_RTX && core->srPlain.load(std::memory_order_relaxed) ? PUSHCORE_SR_METHOD_PLAIN : core->runSr;
     core->st.cutGuardActive = core->cutGuardOn ? 1u : 0u;
+    // P492: the VFG fast model block (ladder rung 2): loaded = the engine really loaded it on this VFG graph (fastAsked after
+    // vfgFastReady; false when the graph did not start, on every other route, and with the test switch off); fgFast is counted on submit
+    core->st.vfgFastLoaded = core->fastAsked && core->runFg == PUSHCORE_FG_VFG ? 1u : 0u;
     core->st.cutGuardCuts = core->cutsSeen.load(std::memory_order_relaxed) + (core->xguard ? core->xguard->cuts() : 0);   // + the XeFG route's own guard
     core->st.subtitleHoldState = core->subtitleState.load(std::memory_order_relaxed);
     core->st.subtitleHoldPixels = core->subtitlePixels.load(std::memory_order_relaxed);

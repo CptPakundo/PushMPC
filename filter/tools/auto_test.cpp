@@ -1697,6 +1697,12 @@ int main()
             check(AdmissionBad(two, 2, 1, false) && !AdmissionBad(one, 2, 1, false) && AdmissionBad(one, 2, 1, true), L"admission: two windows > 25 % late step down; one only while a step up is probed");
             const AdmWin four[4] = { { 20, 30 }, { 53, 0 }, { 53, 0 }, { 53, 0 } };   // 30 of 209 late: one bad window, 14 % over four
             check(AdmissionBad(four, 4, 0, false) && !AdmissionBad(four, 4, 1, false), L"admission: > 12 % late over four windows steps down from full groups only");
+            // P492: the level sent for the ladder's wanted level (rung 2 = level 3 only with the VFG fast model loaded)
+            check(LadderLevelSent(3, true) == 3, L"ladder (P492): rung 2 on a VFG graph with the fast model loaded sends level 3");
+            check(LadderLevelSent(3, false) == 0, L"ladder (P492): rung 2 without the fast model (VPL, other routes, VFG Low, old core) sends 0 (skipped)");
+            check(LadderLevelSent(0, true) == 0 && LadderLevelSent(1, true) == 1 && LadderLevelSent(2, true) == 2 && LadderLevelSent(0, false) == 0
+                  && LadderLevelSent(1, false) == 1 && LadderLevelSent(2, false) == 2, L"ladder (P492): levels 0..2 are sent as wanted on every route");
+            check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
         // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs
         // the renderer's own counts (frames expected by the clock against drawn + dropped in the renderer) to confirm it.

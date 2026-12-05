@@ -428,11 +428,20 @@ typedef struct PushCoreStats {
     double composeLineMsP50, composeLineMsP95, composeFlashMsP50, composeFlashMsP95, composeMaskMsP50, composeMaskMsP95;
     uint32_t stageSamples;
     uint32_t stageReserved;
+    /* Appended (P492, the VFG fast model block; present when the returned structSize >= PUSHCORE_STATS_SIZE_VFG_FAST; an older
+       core returns a smaller structSize and leaves these as the caller set them): vfgFastLoaded 1 = this graph runs VFG and the
+       engine loaded its per-pair fast model, so submit fgLevel 3 runs a pair on it (the full multiplier, a lower cost); 0 = no
+       fast model (any other route, VFG Low, the engine declined it): level 3 is then the full group. fgFast: source pairs
+       admitted on the fast model since open (also counted in fgFull). */
+    uint32_t vfgFastLoaded;
+    uint32_t vfgFastReserved;
+    uint64_t fgFast;
 } PushCoreStats;
 #define PUSHCORE_STATS_SIZE_M2C 144u        /* sizeof(PushCoreStats) before the deband fields (x64) */
 #define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to hudLockReserved (x64): before the route block */
 #define PUSHCORE_STATS_SIZE_ROUTE_COST 552u /* sizeof(PushCoreStats) up to routeCostReserved (x64): before the stage block */
-#define PUSHCORE_STATS_SIZE_STAGE_COST 752u /* sizeof(PushCoreStats) with the stage block (x64) */
+#define PUSHCORE_STATS_SIZE_STAGE_COST 752u /* sizeof(PushCoreStats) up to stageReserved (x64): before the VFG fast block */
+#define PUSHCORE_STATS_SIZE_VFG_FAST 768u   /* sizeof(PushCoreStats) with the VFG fast block (x64, P492) */
 
 /* Per-source-frame GPU timestamp sample (D3D12 queue timestamps; ms, < 0 = not measured). */
 typedef struct PushCoreGpuTiming {
@@ -461,7 +470,8 @@ typedef struct PushCoreSubmitTiming {
     uint32_t structSize;       /* sizeof(PushCoreSubmitTiming) */
     int64_t streamNow100ns;
     int64_t presentLead100ns; /* extra lead the presenter needs before a frame's time (draw + present), 100 ns */
-    int32_t fgLevel;           /* 0 = full group, 1 = the 2X midpoint only (reduced group), 2 = no generated frame;
+    int32_t fgLevel;           /* 0 = full group, 1 = the 2X midpoint only (reduced group), 2 = no generated frame,
+                                  3 (P477/P492) = the full group on the VFG fast model when PushCoreStats.vfgFastLoaded, else the full group;
                                   the renderer sets it from the late generated frames it observes */
     /* Filter route (additive; read only when structSize covers it, see pushcore_features PUSHCORE_FEATURE_DV_P5;
        callers built before it pass the smaller size and keep their behaviour):

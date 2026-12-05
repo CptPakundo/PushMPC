@@ -35,6 +35,15 @@ struct AdmWin { uint32_t pres, late; };
 // 1.3 s at the source rate. Now only a step back with no generated frames left (level 2) rebuilds in place; at the 2X
 // midpoints (level 1) it goes through the seamless swap (which still refuses for memory or a running handover).
 inline bool StepBackInPlace(int fgLevel) { return fgLevel >= 2; }
+// P492 (ladder rung 2): the fgLevel the filter sends for the level its ladder wants. 3 = the VFG fast model per pair (full
+// multiplier, lower cost) only where it exists (rung2: a VFG graph whose core reports the fast model loaded,
+// pm::Rung2Available in PushMpcRouteCost.h); elsewhere 3 -> 0: rung 2 is skipped, never turned into a step-down.
+// 0..2 as wanted; anything else clamped to 0..2 as before.
+inline int LadderLevelSent(int wanted, bool rung2)
+{
+    if (wanted == 3) return rung2 ? 3 : 0;
+    return wanted < 0 ? 0 : wanted > 2 ? 2 : wanted;
+}
 inline bool AdmissionBad(const AdmWin* hist, int n, int level, bool probing)
 {
     auto lateFrac = [](const AdmWin& w) { return (w.pres + w.late) ? double(w.late) / double(w.pres + w.late) : 0.0; };

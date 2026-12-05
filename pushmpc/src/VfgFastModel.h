@@ -50,6 +50,17 @@ inline Admit AdmitLevel(bool warmReduce, bool clock, bool warmingHistory, int mu
     return Admit::Skip;
 }
 
+// P492: the level pushcore admits from the renderer's submit. Level 3 ("lower the cost, keep the rate") without the fast
+// model is the full group (0), never 2 (no generated frames): a renderer that still sends 3 for a submit or two after a
+// swap to a graph without the model must not drop the rate. Every other level as before (0..2 kept; above 3: 3 with the
+// model, 2 without).
+inline int SubmitLevel(int level, bool fastLoaded)
+{
+    if (level == 3 && !fastLoaded) return 0;
+    const int top = fastLoaded ? 3 : 2;
+    return level < 0 ? 0 : level > top ? top : level;
+}
+
 // The bookkeeping code (pushcore decisionOf: 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold). A fast pair gets its
 // own code 5: it is a full group on screen but its cost is not the full model's, so it must stay out of costFull.
 inline int DecisionCode(Admit a)

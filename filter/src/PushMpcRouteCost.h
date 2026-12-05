@@ -25,4 +25,11 @@ inline RouteCost RouteCostFromStats(const PushCoreStats& st, bool ok)
     return r;
 }
 
+// P492 (ladder rung 2): the core runs VFG with the per-pair fast model loaded (the VFG fast block, structSize >=
+// PUSHCORE_STATS_SIZE_VFG_FAST). An older core, a failed call, another route or no fast model: no rung 2.
+inline bool Rung2Available(const PushCoreStats& st, bool ok)
+{
+    return ok && st.structSize >= PUSHCORE_STATS_SIZE_VFG_FAST && st.fgBackend == PUSHCORE_FG_VFG && st.vfgFastLoaded == 1;
+}
+
 }  // namespace pm

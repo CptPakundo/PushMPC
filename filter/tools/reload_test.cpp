@@ -20,6 +20,7 @@
 
 #include "PushMpcReload.h"
 #include "PushMpcRouteCost.h"
+#include "PushMpcAdmission.h"   // P492: pm::LadderLevelSent
 #include "pushmpc/stats_copy.h"
 
 using namespace std::chrono_literals;
@@ -486,7 +487,8 @@ int main()
     {
         // round 6b: PushCoreStats grew 480 -> 552 (the route block). pushcore_stats copies with pushmpc::CopyStatsPrefix
         // (the cores since M2c copy the same way): a caller gets its own part at most and sees the size it got.
-        static_assert(PUSHCORE_STATS_SIZE_STAGE_COST == sizeof(PushCoreStats), "the stage block ends PushCoreStats");
+        static_assert(PUSHCORE_STATS_SIZE_VFG_FAST == sizeof(PushCoreStats), "the VFG fast block ends PushCoreStats (P492)");
+        static_assert(offsetof(PushCoreStats, vfgFastLoaded) == PUSHCORE_STATS_SIZE_STAGE_COST, "the VFG fast block follows the stage block (P492)");
         static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "the stage block follows the route block");
         struct Buf { PushCoreStats st; unsigned char guard[64]; };
         PushCoreStats core{}; core.submitted = 7; core.holdFlashes = 3; core.repairMsP50 = 2.5; core.routeArmed = 1; core.testMsP50 = 0.4;
@@ -544,7 +546,7 @@ int main()
         const uint32_t n3 = pushmpc::CopyStatsPrefix(&both.st, core, uint32_t(sizeof(PushCoreStats)));
         const unsigned char* p3 = reinterpret_cast<const unsigned char*>(&both);
         bool untouched3 = true; for (size_t k = sizeof(PushCoreStats); k < sizeof(both); ++k) untouched3 = untouched3 && p3[k] == 0xCD;
-        Check(n3 == PUSHCORE_STATS_SIZE_STAGE_COST && pushmpc::StatsHaveStageBlock(both.st) && both.st.colorMsP50 == 0.25 && both.st.flashTestMsP95 == 0.125
+        Check(n3 == sizeof(PushCoreStats) && pushmpc::StatsHaveStageBlock(both.st) && both.st.colorMsP50 == 0.25 && both.st.flashTestMsP95 == 0.125
               && both.st.stageSamples == 480 && untouched3, "stats ABI: new host, new core: the stage block, nothing past the struct");
     }
     {
@@ -572,6 +574,25 @@ int main()
         Check(pm::RouteMeanMs(pm::RouteCostFromStats(d, true)) == 0.0 && !pm::RouteCostFromStats(d, true).lineInCompose && pm::RouteMeanMs(pm::RouteCostFromStats(a, false)) == 0.0
               && !pm::RouteCostFromStats(a, false).lineInCompose && pm::RouteMeanMs(pm::RouteCostFromStats(e, true)) == 0.0,
               "route cost reader: disarmed, a failed call or a core before the route block: nothing measured, no flag");
+    }
+    {
+        // P492: the rung-2 reader (PushMpcRouteCost.h Rung2Available): VFG + fast model loaded, from a core with the VFG fast block
+        PushCoreStats core{}; core.fgBackend = PUSHCORE_FG_VFG; core.vfgFastLoaded = 1; core.fgFast = 59;
+        PushCoreStats a{}; a.structSize = sizeof(PushCoreStats);
+        const uint32_t n = pushmpc::CopyStatsPrefix(&a, core, uint32_t(sizeof(PushCoreStats)));
+        Check(n == PUSHCORE_STATS_SIZE_VFG_FAST && pm::Rung2Available(a, true) && a.fgFast == 59, "rung 2 reader: VFG with the fast model loaded (new core): available");
+        Check(!pm::Rung2Available(a, false), "rung 2 reader: a failed stats call: not available");
+        PushCoreStats noFast = a; noFast.vfgFastLoaded = 0;
+        Check(!pm::Rung2Available(noFast, true), "rung 2 reader: VFG without the fast model (VFG Low, declined, test switch off): not available");
+        PushCoreStats vpl = a; vpl.fgBackend = PUSHCORE_FG_VPL;
+        PushCoreStats pf = a; pf.fgBackend = PUSHCORE_FG_PUSHFLOW;
+        Check(!pm::Rung2Available(vpl, true) && !pm::Rung2Available(pf, true), "rung 2 reader: VPL / PushFlow: not available (even with a stray flag)");
+        // a stage-block core (752) leaves the block as the host set it (here a stale 1): not available
+        PushCoreStats old{}; old.structSize = sizeof(PushCoreStats); old.vfgFastLoaded = 1; old.fgBackend = PUSHCORE_FG_VFG;
+        const uint32_t n2 = pushmpc::CopyStatsPrefix(&old, core, PUSHCORE_STATS_SIZE_STAGE_COST);
+        Check(n2 == PUSHCORE_STATS_SIZE_STAGE_COST && !pm::Rung2Available(old, true), "rung 2 reader: an older core without the VFG fast block (752): not available");
+        Check(pm::LadderLevelSent(3, pm::Rung2Available(a, true)) == 3 && pm::LadderLevelSent(3, pm::Rung2Available(vpl, true)) == 0
+              && pm::LadderLevelSent(3, pm::Rung2Available(old, true)) == 0, "rung 2 map: VFG + fast model sends 3; VPL or an older core sends 0 (rung skipped)");
     }
     if (g_fail) std::printf("FAILED: %s\n", g_failed.c_str());
     std::printf("RESULT %s: %d of %d checks passed\n", g_fail ? "FAIL" : "PASS", g_checks - g_fail, g_checks);

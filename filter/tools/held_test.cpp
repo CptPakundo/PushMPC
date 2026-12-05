@@ -2608,6 +2608,15 @@ static void TestVfgFastModel()
     Check(AdmitLevel(false, true, false, 10, 3, false) == Admit::Evaluate, "VFG fast: level 3 without the fast model is the full group, not a step-down");
     Check(AdmitLevel(false, true, true, 10, 3, true) == Admit::Evaluate && AdmitLevel(false, false, false, 10, 3, true) == Admit::Evaluate, "VFG fast: warming history or no clock: full group");
     Check(DecisionCode(Admit::Evaluate) == 0 && DecisionCode(Admit::Reduced) == 1 && DecisionCode(Admit::Skip) == 2 && DecisionCode(Admit::FastForBudget) == 5, "VFG fast: a fast pair has its own bookkeeping code (kept out of the full cost)");
+    // P492: the submit level pushcore admits: as the old clamp(level, 0, fast ? 3 : 2) for every level but 3 without the model
+    bool sameClamp = true;
+    for (int l = -3; l <= 9; ++l) for (int f = 0; f < 2; ++f) {
+        const int old = l < 0 ? 0 : l > (f ? 3 : 2) ? (f ? 3 : 2) : l;
+        if (!(l == 3 && !f)) sameClamp = sameClamp && SubmitLevel(l, f) == old;
+    }
+    Check(sameClamp, "VFG fast (P492): submit levels other than 3-without-the-model admit exactly as before");
+    Check(SubmitLevel(3, false) == 0 && AdmitLevel(false, true, false, 10, SubmitLevel(3, false), false) == Admit::Evaluate, "VFG fast (P492): a stale level 3 on a graph without the fast model is the full group, never no generated frames");
+    Check(SubmitLevel(3, true) == 3 && AdmitLevel(false, true, false, 10, SubmitLevel(3, true), true) == Admit::FastForBudget, "VFG fast (P492): level 3 with the fast model runs the pair on it");
 }
 
 int main()
