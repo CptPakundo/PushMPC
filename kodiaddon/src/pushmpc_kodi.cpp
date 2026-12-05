@@ -1049,6 +1049,18 @@ private:
                 return false;
             }
         }
+        std::string stepWhy;
+        if (sr && upNote.empty() && !pc->AnimeStepOk(stepWhy)) {
+            // the user's Auto preset (the MPC filter's rule, PushMpcAuto.h AnimeSrOrFgStep): Prefer smoothness keeps the
+            // higher frame generation step with the driver's Video Super Resolution; Prefer visuals (the default) arms
+            // the anime model as before. Only Auto's own model comes here (Kodi's upscaler pins return above)
+            upNote = "; the anime upscaler " + plan.autoModel + " is a candidate: " + stepWhy;
+            if (m_settings.smoother == 1 || pc->K() <= 1) {   // cannot be (a step was lost), kept for the same shape
+                engWhy = "pushcore: only its upscaler was wanted" + upNote;
+                Log(ADDON_LOG_INFO, "pushcore not used:%s", upNote.c_str() + 1);
+                return false;
+            }
+        }
         m_pc = std::move(pc);
         m_k = m_pc->K();
         m_outW = m_pc->OutWidth(); m_outH = m_pc->OutHeight();

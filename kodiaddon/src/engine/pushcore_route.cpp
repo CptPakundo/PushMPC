@@ -76,6 +76,7 @@ struct Bridge {
     // ABI 3 (absent in an older bridge: the source size only)
     pm_pc_update_fn update = nullptr;
     pm_pc_output_fn output = nullptr;
+    pm_pc_anime_step_fn animeStep = nullptr;   // additive: absent = Auto's anime upscaler armed as before
     uint32_t abi = 2;
     std::string why;
     bool Load()
@@ -95,7 +96,8 @@ struct Bridge {
         const auto abiFn = reinterpret_cast<pm_pc_abi_fn>(GetProcAddress(dll, "pm_pc_abi"));
         update = reinterpret_cast<pm_pc_update_fn>(GetProcAddress(dll, "pm_pc_update"));
         output = reinterpret_cast<pm_pc_output_fn>(GetProcAddress(dll, "pm_pc_output"));
-        abi = abiFn && update && output ? std::min<uint32_t>(abiFn(), PM_PC_ABI) : 2u;
+        animeStep = reinterpret_cast<pm_pc_anime_step_fn>(GetProcAddress(dll, "pm_pc_anime_step"));
+        abi =abiFn && update && output ? std::min<uint32_t>(abiFn(), PM_PC_ABI) : 2u;
         return true;
     }
 };
@@ -368,6 +370,16 @@ void PushcoreRoute::WithDevice(const std::function<void(void*, void*)>& fn)
     if (!m->dev) return;
     Lock l(m->mutex);
     fn(m->dev.Get(), m->ctx.Get());
+}
+
+bool PushcoreRoute::AnimeStepOk(std::string& why) const
+{
+    Bridge& b = TheBridge();
+    if (!m->pc || !b.animeStep) return true;
+    char err[256] = {};
+    if (b.animeStep(m->pc, err, sizeof(err)) != 0) return true;   // 1 yes; an error keeps the older behaviour
+    why = err;
+    return false;
 }
 
 bool PushcoreRoute::Update(int contentClass, bool contentCg, int animeModel, bool drawn, std::string& why)

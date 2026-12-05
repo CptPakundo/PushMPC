@@ -177,8 +177,9 @@ inline int AnimeModelIndexOf(const std::string& id)
 
 // Auto's anime upscaler in the output, by the rules every player shares (content_detect.h): "" when it may run, else
 // why not. driverSr: the output's scaler is the driver's Super Resolution (RTX / Intel VSR; not NIS): it stays first
-// at DVD size and below (srcH <= 576 lines; P305 = the MPC filter's P302 rule; no presets here: the Prefer visuals
-// behaviour). transfer (H.273): HDR is allowed, pushcore feeds the model its SDR-like proxy.
+// at DVD size and below (srcH <= 576 lines; P305 = the MPC filter's P302 rule). The Auto
+// preset needs no check here: this output upscaler runs pushcore at x1 (cfg.smoother 1), so no frame generation step can
+// be lost; with frame generation VLC's filter takes the core over. transfer (H.273): HDR is allowed, pushcore feeds the model its SDR-like proxy.
 inline std::string PcsrAutoRefusal(bool driverSr, int transfer, unsigned srcH)
 {
     if (!pushmpc::content::AutoAnimeSrBesideVsr(driverSr, srcH))

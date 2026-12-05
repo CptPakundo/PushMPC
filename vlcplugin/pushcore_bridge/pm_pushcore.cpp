@@ -771,6 +771,30 @@ extern "C" int pm_pc_decide(const pm_pc_cfg* cfgIn, int* kOut, char* err, size_t
     return 0;
 }
 
+// Auto's anime upscaler against a frame generation step, by the preset (pm_pushcore.h pm_pc_anime_step): the open's
+// inputs with the picture measured as drawn, decided by the shared pm::Decide (it runs AnimeSrOrFgStep itself) under
+// the user's preset and under Prefer visuals. Only a step lost for the anime upscaler under Prefer smoothness says no;
+// a decline for any other reason (no model fits, DVD size, HDR) is left to the caller's own rules, as before.
+extern "C" int pm_pc_anime_step(pm_pc* pc, char* err, size_t errsize)
+{
+    if (!pc) { SetErr(err, errsize, "no instance"); return -1; }
+    if (pc->s.preset != pm::AutoPreset::Smoothness || pc->s.upscaler != pm::Upscaler::Auto) return 1;
+    pm::Source src = pc->src;
+    src.contentClass = pushmpc::content::kDrawn; src.contentCg = false; src.contentConf = 1.0f;
+    pm::Settings s = pc->s;
+    pm::UpscaleTarget t = pm::UpscaleTarget::K4;
+    if (pc->cfg.sr) { TargetFor(pc->cfg.out_width, pc->cfg.out_height, t); s.target = t; } else s.sharper = pm::kOff;   // as Build
+    pm::Settings sv = s; sv.preset = pm::AutoPreset::Visuals;
+    const pm::Choice smooth = pm::Decide(WithToneMapBy(s, false), src, pc->real, pc->costs, pc->g);
+    const pm::Choice vis = pm::Decide(WithToneMapBy(sv, false), src, pc->real, pc->costs, pc->g);
+    if (vis.srMethod == pm::Upscaler::Anime && smooth.srMethod != pm::Upscaler::Anime && smooth.multiplier > vis.multiplier) {
+        SetErr(err, errsize, std::format("Prefer smoothness keeps {}x with the driver's Video Super Resolution (the anime upscaler would lower frame generation to {}x)",
+                                         smooth.multiplier, vis.multiplier));
+        return 0;
+    }
+    return 1;
+}
+
 extern "C" int pm_pc_busy(void) { return CoreHost::Get().Busy() ? 1 : 0; }
 
 extern "C" pm_pc* pm_pc_measure_open(const pm_pc_cfg* cfgIn, void* device, void* mutex, char* err, size_t errsize)

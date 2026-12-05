@@ -75,6 +75,9 @@ public:
     int AnimeModel() const { return m_anime; }
     // PUSHCORE_SR_METHOD_* pushcore's upscaler runs (with ABI 3; meaningful while Upscales())
     unsigned SrMethod() const { return m_srMethod; }
+    // whether Auto's anime upscaler may be armed on this stream by the user's Auto preset (the bridge's pm_pc_anime_step:
+    // Prefer smoothness keeps the higher frame generation step with Video Super Resolution); true on a bridge without it
+    bool AnimeStepOk(std::string& why) const;
     // new measured content / anime model for the running stream (pm_pc_update: setSettings + reload, warm); false with
     // the reason when the bridge refused or cannot (the open settings keep running)
     // drawn: Auto's drawn treatment (held frames, the anime holds and deband) on or off; turning it on also makes every
