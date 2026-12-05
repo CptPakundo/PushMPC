@@ -82,6 +82,12 @@ inline int Rung2RetripsAfterEntry(int retrips, double msSinceReturn)
     if (msSinceReturn < 0 || msSinceReturn >= kRung2RetripMs) return 0;
     return retrips + 1 > kRung2RetripsCap ? kRung2RetripsCap : retrips + 1;
 }
+// P511: any OTHER rung-2 entry (a playback-rate change, the level 1 -> rung 2 step up) never counts as a re-trip but must not
+// reuse an old episode's count: reset when never returned or the last return is >= 30 s old, else keep the count as it is
+inline int Rung2RetripsAtOtherEntry(int retrips, double msSinceReturn)
+{
+    return (msSinceReturn < 0 || msSinceReturn >= kRung2RetripMs) ? 0 : retrips;
+}
 inline int Rung2UpCleanWinsFor(int retrips, int factor = kRung2DampFactor)
 {
     long long w = kRung2UpCleanWins;

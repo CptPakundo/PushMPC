@@ -1816,6 +1816,14 @@ int main()
                       && LadderRung2Up(true, 16, 1e9, 0.0) == LadderRung2Up(true, 16, 1e9, 0.0, 16) && !LadderRung2Up(true, 63, 1e9, 0.0, 64) && LadderRung2Up(true, 64, 1e9, 0.0, 64)
                       && LadderRung2Up(true, 4, 1e9, 30000.0, 120),
                       L"flip damping (P508): a re-entry within 30 s of a return counts (capped), later or never returned = reset; the 30 s probe still returns");
+                // P511: rate-change and level 1 -> rung 2 entries never increment and never reuse a count older than 30 s
+                check(Rung2RetripsAtOtherEntry(0, -1.0) == 0 && Rung2RetripsAtOtherEntry(3, -1.0) == 0 && Rung2RetripsAtOtherEntry(2, 29999.0) == 2
+                      && Rung2RetripsAtOtherEntry(2, 30000.0) == 0 && Rung2RetripsAtOtherEntry(5, 60000.0) == 0 && Rung2RetripsAtOtherEntry(0, 1000.0) == 0
+                      && Rung2RetripsAtOtherEntry(kRung2RetripsCap, 10.0) == kRung2RetripsCap,
+                      L"flip damping (P511): a rung-2 entry by a rate change or the level 1 -> rung 2 step up: never counts as a re-trip; a count from a return >= 30 s ago (or none) resets");
+                check(Rung2UpCleanWinsFor(Rung2RetripsAtOtherEntry(2, 60000.0)) == 16 && Rung2UpCleanWinsFor(2) == 120 && Rung2UpCleanWinsFor(Rung2RetripsAtOtherEntry(1, 5000.0)) == 64,
+                      L"flip damping (P511): a stale count (2 re-trips, last return 60 s ago) needs 4 s clean again, not 30 s; a fresh one (5 s ago) keeps 16 s",
+                      std::format(L"stale: {} windows (old code {}); fresh: {}", Rung2UpCleanWinsFor(Rung2RetripsAtOtherEntry(2, 60000.0)), Rung2UpCleanWinsFor(2), Rung2UpCleanWinsFor(Rung2RetripsAtOtherEntry(1, 5000.0))));
                 // the cycle the knob drives, replayed in AdmissionTick's order (grace 2 after a step down, backoff doubling,
                 // hold-until, AdmissionBad, LadderDown, 16-clean / 30 s probe exit, level > 0 up after 4 clean with the cost fitting).
                 // P508: generated frames per window by level (r11-02: 8510 generated / 40.6 s): 52 at full groups and on rung 2,
@@ -1846,6 +1854,7 @@ int main()
                             r2 = false; r2Change = t; r2Return = t; good = 0; histN = 0; grace = 0; lastUp = t; lastProbe = t; ++changes;
                         } else if (level > 0 && good >= 4 && t >= holdUntil) {
                             const LadderState s = LadderUp(level, avail);
+                            if (s.rung2On && !r2) retrips = Rung2RetripsAtOtherEntry(retrips, r2Return >= 0 ? t - r2Return : -1.0);   // P511
                             if (s.rung2On != r2) r2Change = t;
                             r2 = s.rung2On; --level; good = 0; histN = 0; grace = 0; lastUp = t; lastProbe = t; ++changes;
                         }
@@ -1896,6 +1905,17 @@ int main()
                     const std::vector<int> pg = knobReplay(kp, true, kRung2DampFactor, 240, g1), ng = knobReplay(k, false, kRung2DampFactor, 240, g1);
                     check(firstAt(pg, 2) < 0 && firstAt(ng, 2) < 0 && firstAt(pg, 1) >= 0 && firstAt(ng, 1) >= 0 && pg.back() == 0 && ng.back() == 0,
                           L"late-load knob (P508): at 6 / 8 generated per window at 2X midpoints, persist and NOFAST never reach level 2", std::format(L"gen1 {}", g1));
+                }
+                {   // P511: the kit's 16:8:20 rows (60 s from the first frame); a row is too short if the final return > 39 s
+                    const LateLoadCfg k16 = LateLoadFromEnv("16:8:20"), k16p = LateLoadFromEnv("16:8:20:persist");
+                    const std::vector<int> a = knobReplay(k16, true), ap = knobReplay(k16p, true), an = knobReplay(k16, false), aOld = knobReplay(k16, true, 0);
+                    const std::vector<int> ra = returns(a); const int lastA = lastNonZero(a), lastP = lastNonZero(ap), lastN = lastNonZero(an);
+                    bool stepA = false; for (int v : a) stepA |= v == 1 || v == 2;
+                    check(firstAt(a, 3) >= 64 && !stepA && a.back() == 0 && ap.back() == 0 && an.back() == 0 && firstAt(an, 2) < 0,
+                          L"row length (P511): 16:8:20 replay, FAST / persist / NOFAST (report: final return vs the 39 s limit of a 45 s row)",
+                          std::format(L"FAST: rung 2 at {:.2f} s, returns at {}flips 16-24 s {} (old rule {}), last rung-2 window {:.2f} s, final return {:.2f} s (old {:.2f} s) -> 45 s row {}; persist: rung 2 {:.2f} s, level 1 {:.2f} s, last non-normal {:.2f} s; NOFAST: level 1 {:.2f} s, last non-normal {:.2f} s",
+                              firstAt(a, 3) * 0.25, retStr(ra), flips(a, 64, 96), flips(aOld, 64, 96), lastA * 0.25, (lastA + 1) * 0.25, (lastNonZero(aOld) + 1) * 0.25,
+                              (lastA + 1) * 0.25 > 39.0 ? L"TOO SHORT (60 s)" : L"ok", firstAt(ap, 3) * 0.25, firstAt(ap, 1) * 0.25, lastP * 0.25, firstAt(an, 1) * 0.25, lastN * 0.25));
                 }
                 const int n1 = firstAt(nOn, 1);
                 bool nStays = n1 >= 0; for (int i = n1; nStays && i < 88; ++i) nStays &= nOn[size_t(i)] == 1;

@@ -5757,6 +5757,7 @@ void CPushMpcFilter::AdmissionTick()
         if (rateChanged && level == 0 && predictedFull > budget * 1.15 && pm::RateChangeTakesRung2(level, m_rung2On.load(), m_rung2Avail.load())) {
             // P498 (b): the lower per-frame cost first: rung 2 (the VFG fast model, rate held); a further confirmed bad
             // window takes the FG step-down as usual
+            m_rung2Retrips = pm::Rung2RetripsAtOtherEntry(m_rung2Retrips, m_rung2ReturnAt ? QpcMs(q - m_rung2ReturnAt) : -1.0);   // P511
             m_rung2On = true; m_rung2Change = q; m_admGrace = 2;
             m_admLastDown = q; m_admHoldUntil = q + int64_t(1.0 * QpcFreq()); m_admLastProbe = q;
             ++m_admChanges; admAction = "down (rate change, rung 2)";
@@ -5949,6 +5950,7 @@ void CPushMpcFilter::AdmissionTick()
         else if (QpcMs(q - m_admLastProbe) >= 30000.0) { up = true; why = "probe (30 s)"; }
         if (up) {
             const pm::LadderState ls = pm::LadderUp(level, m_rung2Avail.load());   // P497: level 1 -> rung 2 where available
+            if (ls.rung2On && !m_rung2On.load()) m_rung2Retrips = pm::Rung2RetripsAtOtherEntry(m_rung2Retrips, m_rung2ReturnAt ? QpcMs(q - m_rung2ReturnAt) : -1.0);   // P511
             if (ls.rung2On != m_rung2On.load()) m_rung2Change = q;
             m_rung2On = ls.rung2On;
             m_fgLevel = --level;
