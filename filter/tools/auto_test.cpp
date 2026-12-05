@@ -1656,6 +1656,65 @@ int main()
             wprintf(L"    %hs\n", tq.c_str());
             check(tq.rfind("FG admission trace: +18 ms after quick handover: left out: quick handover..quick retire", 0) == 0, L"admission trace (P289): the quick start's overlap is traced in the same line format");
         }
+        // P291: the idle quick graph parked through a seamless swap (pm::ParkedGraph, the filter's second retired slot).
+        // The filter's slot moves (TryStartSwap / RetireOld / CloseRetired / AbandonSwap / DoReload / DeviceLost) replay here
+        // with counted releases; pushcore, the close threads and the filter wiring itself are not exercised
+        {
+            struct G { int id; };
+            G quick{ 1 }, oldFull{ 2 }, other{ 3 };
+            std::map<int, int> rel;   // releases per graph
+            auto release = [&](G* g) { if (g) ++rel[g->id]; };
+            // a swap with a retire: start parks (nothing released), retire releases it once, the old graph takes the retired slot
+            {
+                rel.clear(); ParkedGraph<G> pk; G* retired = &quick;
+                release(pk.Park(retired));
+                const bool startOk = rel.empty() && retired == nullptr && pk.Has();
+                retired = &oldFull;                 // RetireOld: the old full graph is parked in the retired slot
+                release(pk.Take());                 // ... and the quick graph goes after the hand-over
+                release(pk.Take());                 // a second retire path finds nothing
+                check(startOk && rel[1] == 1 && rel.size() == 1 && !pk.Has() && retired == &oldFull,
+                      L"parked quick graph (P291): kept through the swap's start, released once after the retire; the old graph stays idle");
+            }
+            // stop / flush / seek / pause mid-swap (CloseRetired): both slots released, each once; a later retire releases nothing
+            {
+                rel.clear(); ParkedGraph<G> pk; G* retired = &quick;
+                release(pk.Park(retired));
+                auto closeRetired = [&] { release(pk.Take()); release(retired); retired = nullptr; };
+                closeRetired();                      // flush mid-swap (before the handover)
+                closeRetired();                      // the file closes afterwards
+                release(pk.Take());                  // the swap's retire after the flush
+                const bool flushOk = rel[1] == 1 && rel.size() == 1;
+                rel.clear(); ParkedGraph<G> pk2; G* r2 = &quick;
+                release(pk2.Park(r2));
+                r2 = &oldFull;                       // the old graph retired into the slot, then the stop
+                release(pk2.Take()); release(r2); r2 = nullptr; release(pk2.Take());
+                check(flushOk && rel[1] == 1 && rel[2] == 1 && rel.size() == 2,
+                      L"parked quick graph (P291): stop / flush mid-swap release both slots, each once");
+            }
+            // no double release: abandoned swap -> back to the retired slot; taken slot -> handed back; double park; device lost
+            {
+                rel.clear(); ParkedGraph<G> pk; G* retired = &quick;
+                release(pk.Park(retired));
+                release(pk.Unpark(retired));         // AbandonSwap: back into the empty retired slot
+                const bool backOk = rel.empty() && retired == &quick && !pk.Has();
+                release(pk.Unpark(retired));         // a second abandon: nothing parked
+                release(retired); retired = nullptr; // the rebuild closes it first (DoReload)
+                const bool abandonOk = backOk && rel[1] == 1 && rel.size() == 1;
+                rel.clear(); ParkedGraph<G> pk2; G* r2 = &quick;
+                release(pk2.Park(r2)); r2 = &other;
+                release(pk2.Unpark(r2));             // retired slot taken: the parked one comes back for release
+                release(r2); r2 = nullptr;
+                const bool takenOk = rel[1] == 1 && rel[3] == 1 && rel.size() == 2 && !pk2.Has();
+                rel.clear(); ParkedGraph<G> pk3; G* r3 = &quick;
+                release(pk3.Park(r3)); r3 = &other;
+                release(pk3.Park(r3));               // a second park hands the first back (not expected)
+                G* none = nullptr; release(pk3.Park(none));   // nothing retired: nothing parked, nothing released
+                release(pk3.Take()); release(pk3.Take());     // device lost: one synchronous close
+                const bool parkOk = rel[1] == 1 && rel[3] == 1 && rel.size() == 2;
+                check(abandonOk && takenOk && parkOk,
+                      L"parked quick graph (P291): no double release (abandon, taken slot, second park, device lost)");
+            }
+        }
         wprintf(L"  round 6: %d failed\n", routeFails);
     }
     // ---- P71: robustness ports from Veyra 2.2.3 (P68 compare.md #3, #7) ----

@@ -216,4 +216,20 @@ inline AdmQuickRetire AdmissionAtQuickRetire(bool admission, int levelWas, int h
                            : "FG admission: the full graph starts at full groups at the quick graph's retire (the quick graph's windows had stepped down to no generated frames)" };
 }
 
+// P291: the idle quick graph parked through a seamless swap (a second retired slot beside the swap's old graph). Nothing
+// is closed at the swap's start any more: that close stalled MPC-VR's Deliver 8-13 ms in 6 of 6 on-screen runs (P288,
+// onset A). The parked graph is released once, after the swap's retire, or together with the retired slot (pause, seek,
+// flush, the file closes, video memory short, device lost); an abandoned swap puts it back into the retired slot (the
+// state before the swap). Take empties the slot: one owner, one release. Used under the filter's core lock.
+template <class T> struct ParkedGraph {
+    T* core = nullptr;
+    // swap start: the retired slot's graph moves here and the retired slot is empty; a graph already parked (not expected:
+    // a swap starts only when none runs) comes back for release
+    T* Park(T*& retired) { if (!retired) return nullptr; T* prev = core; core = retired; retired = nullptr; return prev; }
+    T* Take() { T* c = core; core = nullptr; return c; }
+    // an abandoned swap: back into an empty retired slot (nothing to release); a full one hands it back for release
+    T* Unpark(T*& retired) { if (!core) return nullptr; if (!retired) { retired = Take(); return nullptr; } return Take(); }
+    bool Has() const { return core != nullptr; }
+};
+
 }  // namespace pm
