@@ -153,7 +153,8 @@ int selftest()
 }
 }
 
-// ---- Pixel front end, part 1: align (m0c.seeded 'REG16' -> m0b.reg_align S 8, RC 8, RF 8, 4 levels, lam 1) and warp_bic.
+// ---- Pixel front end, part 1: align (m0c.seeded 'REG16' -> m0b.reg_align S 8, RC 8, 4 levels, lam 1; RF explicit per caller:
+// meter RF 8 as p127.align, remover RF 4 as the tuned Python remover, notes-p100 m0.py) and warp_bic.
 // Mirrors the Python dtypes; tile costs are summed in double and stored as float32 (robust, not bit-identical to numpy's order).
 namespace fe {
 struct Img { int H = 0, W = 0; std::vector<float> v; float at(int y, int x) const { return v[(size_t)y * W + x]; } };
@@ -280,10 +281,12 @@ static float medianf(std::vector<float> v)
     size_t n = v.size(); std::sort(v.begin(), v.end()); return n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2.0f;
 }
 struct Rec { int ny, nx, R; std::vector<int> k; std::vector<float> bc, sc; };
-// p127.align(Gt, Nb, 8) with the phasecorr seed taken as input (shift_int applied).
-std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, const Img& Yn0, int sy0, int sx0, std::vector<Rec>& rec, std::vector<double>* edgeShare = nullptr)
+constexpr int kMeterRC = 8, kMeterRF = 8, kRemoverRC = 8, kRemoverRF = 4;   // search radii (coarsest / finer levels) per path
+// p127.align(Gt, Nb, 8) with the phasecorr seed taken as input (shift_int applied). RC: search radius at the coarsest level,
+// RF: at the finer levels (meter 8 = p127.align; remover 4 = the m0 defaults the remover was tuned with, P356/P360/P364; ruling P379).
+std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, const Img& Yn0, int sy0, int sx0, int RC, int RF, std::vector<Rec>& rec, std::vector<double>* edgeShare = nullptr)
 {
-    const int S = 8, LEVELS = 4, RC = 8, RF = 8; const double lam = 1.0, c0 = S - 0.5; Img Yn = Yn0;
+    const int S = 8, LEVELS = 4; const double lam = 1.0, c0 = S - 0.5; Img Yn = Yn0;
     for (int y = 0; y < Yn.H; ++y) for (int x = 0; x < Yn.W; ++x) Yn.v[(size_t)y * Yn.W + x] = Yn0.at(clampi(y + sy0, 0, Yn.H - 1), clampi(x + sx0, 0, Yn.W - 1));
     std::vector<Img> Lt{gauss2(Yt, 1.0)}, Ln{gauss2(Yn, 1.0)};
     for (int l = 1; l < LEVELS; ++l) { Lt.push_back(bmean2(gauss2(Lt.back(), 1.0))); Ln.push_back(bmean2(gauss2(Ln.back(), 1.0))); }
@@ -389,7 +392,7 @@ Unit frontUnit(const Img& G, const Img& N0, const Img& N1, bool full)
     const int B = 16, EV = 96, H = G.H, Wd = G.W; Unit u; const Img* N[2] = {&N0, &N1};
     for (int k = 0; k < 2; ++k) {
         auto s = phasecorr(G, *N[k], &u.pcgap[k]); u.seed[k][0] = s.first; u.seed[k][1] = s.second; std::vector<Rec> rec; std::vector<double> es;
-        auto fl = align(G, *N[k], s.first, s.second, rec, &es); for (double e : es) u.edgeMax = std::max(u.edgeMax, e);
+        auto fl = align(G, *N[k], s.first, s.second, kMeterRC, kMeterRF, rec, &es); for (double e : es) u.edgeMax = std::max(u.edgeMax, e);
         u.fl[k][0] = fl.first; u.fl[k][1] = fl.second; u.W[k] = warp_bic(*N[k], fl.first, fl.second); }
     u.Avg = Img{H, Wd, std::vector<float>(G.v.size())};
     for (size_t i = 0; i < G.v.size(); ++i) u.Avg.v[i] = ((G.v[i] + u.W[0].v[i]) + u.W[1].v[i]) / 3.0f;
@@ -498,9 +501,9 @@ int mergeMode(char** a)
         std::printf("SELFTEST\twmerge_identity_maxdiff %.3g\tsd0_mismatch %zu\n", md, bad); if (md >= 1e-4 || bad) return 1; }
     Img CW[2]; std::ofstream fl(pre + ".cpp.fl.f32", std::ios::binary);
     for (int k = 0; k < 2; ++k) { const Img& Nb = I[k == 0 ? 0 : 2]; double gap = 0; auto s = phasecorr(Gt, Nb, &gap); std::vector<Rec> rec; std::vector<double> es;
-        auto f = align(Gt, Nb, s.first, s.second, rec, &es); CW[k] = warp_bic(Nb, f.first, f.second);
+        auto f = align(Gt, Nb, s.first, s.second, kRemoverRC, kRemoverRF, rec, &es); CW[k] = warp_bic(Nb, f.first, f.second);
         fl.write((char*)f.first.data(), (std::streamsize)(P * 4)); fl.write((char*)f.second.data(), (std::streamsize)(P * 4));
-        double em = 0; for (double e : es) em = std::max(em, e); std::printf("FLOW\t%d\tseed %d %d\tpcgap %.4f\tedge_max %.2f\n", k, s.first, s.second, gap, em); std::fflush(stdout); }
+        double em = 0; for (double e : es) em = std::max(em, e); std::printf("FLOW\t%d\tRC %d RF %d\tseed %d %d\tpcgap %.4f\tedge_max %.2f\n", k, kRemoverRC, kRemoverRF, s.first, s.second, gap, em); std::fflush(stdout); }
     { std::ofstream w(pre + ".cpp.ws.f32", std::ios::binary); for (int k = 0; k < 2; ++k) w.write((char*)CW[k].v.data(), (std::streamsize)(P * 4)); }
     std::ifstream sf(pre + ".sd.txt"); std::string arm;
     while (sf >> arm) { std::vector<double> sd(6); for (auto& x : sd) sf >> x;
@@ -509,21 +512,21 @@ int mergeMode(char** a)
             std::printf("ARM\t%s\t%s\treject_pct %.6f\tw_mean %.6f\n", arm.c_str(), mode == 0 ? "chain" : "wsin", rp, wm); } }
     std::fflush(stdout); return 0;
 }
-// --alignf <frames.f32> <slotG> <slotN> <outprefix>: C x C float32 frame dump (as --merge); phasecorr seed + align; writes .calls.bin
+// --alignf <frames.f32> <slotG> <slotN> <outprefix> <RF>: C x C float32 frame dump (as --merge); phasecorr seed + align; writes .calls.bin
 // (per call: ny nx R int32, k int32, bc f32, sc f32 = second-best cost), .fy.bin, .fx.bin. Near-tie attribution (P378).
 int alignfMode(char** a)
 {
     std::ifstream f(a[0], std::ios::binary | std::ios::ate); size_t n = (size_t)f.tellg() / 4; f.seekg(0); std::vector<float> fr(n); f.read((char*)fr.data(), (std::streamsize)(n * 4));
     if (!f) return 2; int C = (int)std::lround(std::sqrt((double)n / 3)); size_t P = (size_t)C * C; if (3 * P != n) return 2;
-    int sG = std::atoi(a[1]), sN = std::atoi(a[2]); std::string pre = a[3];
+    int sG = std::atoi(a[1]), sN = std::atoi(a[2]), RF = std::atoi(a[4]); std::string pre = a[3]; if (RF < 1 || RF > 16) return 2;
     Img G{C, C, std::vector<float>(fr.begin() + sG * P, fr.begin() + (sG + 1) * P)}, N{C, C, std::vector<float>(fr.begin() + sN * P, fr.begin() + (sN + 1) * P)};
-    double gap = 0; auto s = phasecorr(G, N, &gap); std::vector<Rec> rec; auto fl = align(G, N, s.first, s.second, rec);
+    double gap = 0; auto s = phasecorr(G, N, &gap); std::vector<Rec> rec; auto fl = align(G, N, s.first, s.second, kMeterRC, RF, rec);
     std::ofstream c(pre + ".calls.bin", std::ios::binary);
     for (auto& r : rec) { int32_t h[3] = {r.ny, r.nx, r.R}; c.write((char*)h, 12); c.write((char*)r.k.data(), (std::streamsize)(r.k.size() * 4));
         c.write((char*)r.bc.data(), (std::streamsize)(r.bc.size() * 4)); c.write((char*)r.sc.data(), (std::streamsize)(r.sc.size() * 4)); }
     std::ofstream(pre + ".fy.bin", std::ios::binary).write((char*)fl.first.data(), (std::streamsize)(P * 4));
     std::ofstream(pre + ".fx.bin", std::ios::binary).write((char*)fl.second.data(), (std::streamsize)(P * 4));
-    std::printf("ALIGNF\tseed %d %d\tpcgap %.4f\tcalls %zu\n", s.first, s.second, gap, rec.size()); return 0;
+    std::printf("ALIGNF\tRC %d RF %d\tseed %d %d\tpcgap %.4f\tcalls %zu\n", kMeterRC, RF, s.first, s.second, gap, rec.size()); return 0;
 }
 // --align <tiles-u16.raw> <slotG> <slotN> <tile> <seedy> <seedx> <outprefix>: writes .calls.bin, .fy.bin, .fx.bin, .w.bin (float32 / int32 LE).
 int alignMode(char** a)
@@ -538,7 +541,7 @@ int alignMode(char** a)
       Img d{33, 33, std::vector<float>(33 * 33, 0.0f)}; d.v[16 * 33 + 16] = 1; Img gd = gauss2(d, 1.0); double s = 0; int asym = 0;
       for (int y = 0; y < 33; ++y) for (int x = 0; x < 33; ++x) { s += gd.at(y, x); asym += gd.at(y, x) != gd.at(32 - y, 32 - x); }
       std::printf("SELFTEST\twarp_bic_zero_mismatch %d\tgauss2_delta_sum %.9f\tasym %d\n", bad, s, asym); if (bad || asym || std::fabs(s - 1) > 1e-5) return 1; }
-    std::vector<Rec> rec; auto fl = align(G, N, sy, sx, rec); Img Wb = warp_bic(N, fl.first, fl.second);
+    std::vector<Rec> rec; auto fl = align(G, N, sy, sx, kMeterRC, kMeterRF, rec); Img Wb = warp_bic(N, fl.first, fl.second);
     std::ofstream c(pre + ".calls.bin", std::ios::binary);
     for (auto& r : rec) { int32_t h[3] = {r.ny, r.nx, r.R}; c.write((char*)h, 12); c.write((char*)r.k.data(), (std::streamsize)(r.k.size() * 4)); c.write((char*)r.bc.data(), (std::streamsize)(r.bc.size() * 4)); }
     std::ofstream(pre + ".fy.bin", std::ios::binary).write((char*)fl.first.data(), (std::streamsize)(fl.first.size() * 4));
@@ -554,7 +557,7 @@ int main(int argc, char** argv)
     if (argc == 9 && std::string(argv[1]) == "--align") return fe::alignMode(argv + 2);
     if (argc == 5 && std::string(argv[1]) == "--front") return fe::frontMode(argv + 2);
     if (argc == 4 && std::string(argv[1]) == "--merge") return fe::mergeMode(argv + 2);
-    if (argc == 6 && std::string(argv[1]) == "--alignf") return fe::alignfMode(argv + 2);
+    if (argc == 7 && std::string(argv[1]) == "--alignf") return fe::alignfMode(argv + 2);
     if (argc != 3) { std::fprintf(stderr, "usage: grain_meter_ref --selftest | <dir> <none|G3>\n"); return 2; }
     std::string dir = std::string(argv[1]) + "/"; size_t n = 0; double khp = 0;
     { std::ifstream f(dir + "n.txt"); f >> n; } { std::ifstream f(dir + "khp.txt"); f >> khp; }
