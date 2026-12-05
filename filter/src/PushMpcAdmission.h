@@ -313,18 +313,24 @@ template <class T> struct ParkedGraph {
 // A window misses when (expected - drawn + rdrop) > max(2 frames, the threshold x expected).
 constexpr int kScrWins = 8;                  // 2 s of history
 constexpr double kScrTeardownMs = 1500.0;    // no step-down this long after a retire / quick handover / idle-graph close
-struct ScrWin { uint32_t expected = 0, drawn = 0, rdrop = 0; bool qpOk = false, costKnown = false, costOver = false, transition = false; };
-enum class ScrWhy { No, CostAndScreen, SevereScreen, Catastrophic, Transition, NoScreenMiss };
+// P456: a window whose screen term is not known: Stuck = this filter delivered frames but the renderer's drawn AND dropped
+// counts both stood still; Reset = a counter went backwards; Straddle = an FG level / multiplier change inside the window
+// (the filter does not record the multiplier per delivered frame, so the expected figure is not known: expected = 0).
+// An unknown window never counts as missing (no backstop, no screen step-down from it).
+enum class ScrUnknown : uint8_t { No = 0, Stuck, Reset, Straddle };
+struct ScrWin { uint32_t expected = 0, drawn = 0, rdrop = 0; bool qpOk = false, costKnown = false, costOver = false, transition = false; ScrUnknown unknown = ScrUnknown::No; };
+enum class ScrWhy { No, CostAndScreen, SevereScreen, Catastrophic, Transition, NoScreenMiss, Unknown };
 inline const char* ScrWhyText(ScrWhy w)
 {
     switch (w) {
     case ScrWhy::CostAndScreen: return "cost+screen"; case ScrWhy::SevereScreen: return "severe screen"; case ScrWhy::Catastrophic: return "catastrophic";
-    case ScrWhy::Transition: return "transition"; case ScrWhy::NoScreenMiss: return "screen ok"; default: return "no";
+    case ScrWhy::Transition: return "transition"; case ScrWhy::NoScreenMiss: return "screen ok";
+    case ScrWhy::Unknown: return "screen unknown (renderer counters stuck or reset): the delivery counts decide this window"; default: return "no";
     }
 }
 inline double ScrMissFrac(const ScrWin& w)
 {
-    if (!w.qpOk || !w.expected) return 0.0;
+    if (!w.qpOk || !w.expected || w.unknown != ScrUnknown::No) return 0.0;
     const double m = double(w.expected) - double(w.drawn) + double(w.rdrop);
     return m > 2.0 ? m / double(w.expected) : 0.0;
 }
@@ -347,6 +353,8 @@ struct ScreenGate {
         if (Catastrophic()) return ScrWhy::Catastrophic;
         if (!n) return ScrWhy::No;
         if (h[0].transition) return ScrWhy::Transition;
+        // P456: stuck / reset renderer counters: no screen evidence this window; the caller falls back to today's rule (ScrBad)
+        if (h[0].unknown == ScrUnknown::Stuck || h[0].unknown == ScrUnknown::Reset) return ScrWhy::Unknown;
         // contention the GPU timings cannot see (another process): > 30 % missing in all of the last 8 windows (2 s)
         if (n >= kScrWins && Missing(kScrWins, 0.30, false) >= kScrWins) return ScrWhy::SevereScreen;
         if (!suspicion) return ScrWhy::No;
@@ -360,6 +368,34 @@ struct ScreenGate {
     }
     static bool Steps(ScrWhy w) { return w == ScrWhy::CostAndScreen || w == ScrWhy::SevereScreen || w == ScrWhy::Catastrophic; }
 };
+// P456: the renderer's counters per window (AdmissionTick reads IQualProp once per window and passes the values here).
+// Stuck or reset -> the window's screen term is unknown (ScrUnknown); kScrUnknownFallback such windows in a row -> the
+// stream falls back to the rule without IQualProp (today's rule, the delivery counts) for good; Read returns true once then.
+constexpr int kScrUnknownFallback = 4;
+struct ScrCounters {
+    int lastDrawn = -1, lastDropped = -1, unknownRun = 0; bool fallback = false;
+    bool Read(int dr, int dp, uint64_t deliveredW, ScrWin& w)
+    {
+        bool tripped = false;
+        if (lastDrawn >= 0) {
+            if (dr < lastDrawn || dp < lastDropped) w.unknown = ScrUnknown::Reset;
+            else if (deliveredW > 0 && dr == lastDrawn && dp == lastDropped) w.unknown = ScrUnknown::Stuck;
+            else { w.qpOk = true; w.drawn = uint32_t(dr - lastDrawn); w.rdrop = uint32_t(dp - lastDropped); }
+            if (w.unknown != ScrUnknown::No) { if (++unknownRun >= kScrUnknownFallback && !fallback) fallback = tripped = true; }
+            else unknownRun = 0;
+        }
+        lastDrawn = dr; lastDropped = dp;
+        return tripped;
+    }
+    void Lost() { lastDrawn = lastDropped = -1; unknownRun = 0; }   // no IQualProp this window: no baseline
+};
+// P456: the step-down verdict of a judged window: without the renderer's counters (or after the stream fell back) the old
+// rules alone (the suspicion, today's rule); a window whose screen term is unknown: today's rule for that window only
+inline bool ScrBad(bool screenOn, ScrWhy gate, bool suspicion)
+{
+    if (!screenOn) return suspicion;
+    return gate == ScrWhy::Unknown ? suspicion : ScreenGate::Steps(gate);
+}
 // P455 (P454 section 3): one compact CSV line per admission window (every tick past the 250 ms check, judged or not):
 // every input of the decision, the suspicion, the gate's verdict and the action, so a replay can re-run each decision.
 // -1 = not known in this window. action: keep / down / up / left out / reset (and the exit's reason in the last column)
@@ -378,20 +414,20 @@ constexpr const char* kAdmCsvHeader =
     "qpc_ms,win_ms,level,mult,src_step_ms,refresh_hz,pres,late,dropped,late_raw,held_on_time,qp_state,qp_ok,expected,drawn,rdrop,miss_pct,"
     "stats_ok,busy_run,full_recent_ms,full_recent_n,reduced_recent_ms,reduced_recent_n,ratio,route_ms,predicted_full,budget,cost_known,cost_over,cost_age_ms,"
     "swap_open,old_attached,quick_phase,tr_open,ms_since_swap_start,ms_since_handover,ms_since_teardown,transition,hold_excused,held_net_on,grace,hist_n,"
-    "probing,good_run,backoff_s,hold_until_left_ms,suspicion,gate,action,why";
+    "probing,good_run,backoff_s,hold_until_left_ms,suspicion,gate,action,why,scr_unknown";
 inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* action, const char* why)
 {
     return std::snprintf(buf, cap,
         "%.3f,%.1f,%d,%u,%.3f,%.3f,%llu,%llu,%llu,%llu,%llu,%d,%d,%u,%u,%u,%.1f,"
         "%d,%d,%.2f,%d,%.2f,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%.0f,"
         "%d,%d,%d,%d,%.0f,%.0f,%.0f,%d,%d,%d,%d,%d,"
-        "%d,%d,%.1f,%.0f,%d,%s,%s,\"%s\"\n",
+        "%d,%d,%.1f,%.0f,%d,%s,%s,\"%s\",%d\n",
         r.qpcMs, r.winMs, r.level, r.mult, r.srcStepMs, r.refreshHz, (unsigned long long)r.pres, (unsigned long long)r.late, (unsigned long long)r.dropped,
         (unsigned long long)r.lateRaw, (unsigned long long)r.held, r.qpState, int(r.scr.qpOk), r.scr.expected, r.scr.drawn, r.scr.rdrop, ScrMissFrac(r.scr) * 100.0,
         r.statsOk, r.busyRun, r.fullRecentMs, r.fullRecentN, r.reducedRecentMs, r.reducedRecentN, r.ratio, r.routeMs, r.predictedFull, r.budget,
         int(r.scr.costKnown), int(r.scr.costOver), r.costAgeMs,
         r.swapOpen, r.oldAttached, r.quickPhase, r.trOpen, r.msSinceSwapStart, r.msSinceHandover, r.msSinceTeardown, int(r.scr.transition), r.holdExcused, r.heldNetOn,
-        r.grace, r.histN, r.probing, r.goodRun, r.backoffS, r.holdUntilLeftMs, r.suspicion, ScrWhyText(r.gate), action, why ? why : "");
+        r.grace, r.histN, r.probing, r.goodRun, r.backoffS, r.holdUntilLeftMs, r.suspicion, ScrWhyText(r.gate), action, why ? why : "", int(r.scr.unknown));
 }
 // The frames the clock expects on screen in a window: output rate at the level (0 = the full multiplier, 1 = 2X midpoints,
 // 2 = source frames only), capped at the display's refresh when known

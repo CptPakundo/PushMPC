@@ -1688,6 +1688,54 @@ int main()
                 const uint32_t e0 = ScrExpected(33.367, 8, 0, 240.0, 250.0), e1 = ScrExpected(33.367, 8, 1, 240.0, 250.0), e2 = ScrExpected(33.367, 8, 2, 240.0, 250.0);
                 check(e0 == 60 && e1 == 15 && (e2 == 7 || e2 == 8), L"screen gate: expected frames per window at level 0 / 1 / 2 (29.97 x 8, 240 Hz)", std::format(L"{} / {} / {}", e0, e1, e2));
             }
+            // P456 (h) stuck renderer counters: the filter delivers 60 frames a window, drawn and dropped stand still for 20
+            // windows, the suspicion raised (and some windows not): never the backstop, every decision = today's rule (the
+            // suspicion), the stream falls back after 4 unknown windows in a row, once
+            {
+                ScrCounters c; ScreenGate g; int trips = 0, tripAt = 0, mismatch = 0, catas = 0;
+                { ScrWin w; c.Read(1000, 5, 60, w); }   // the baseline window
+                for (int i = 1; i <= 20; ++i) {
+                    ScrWin w; w.costKnown = true; w.costOver = true;
+                    if (c.Read(1000, 5, 60, w)) { ++trips; tripAt = i; }
+                    w.expected = w.qpOk && w.unknown == ScrUnknown::No ? 60 : 0;
+                    g.Push(w);
+                    const bool susp = i % 3 != 0;
+                    const bool screenOn = !c.fallback;
+                    catas += screenOn && g.Catastrophic();
+                    const ScrWhy why = screenOn ? g.Decide(susp, false) : ScrWhy::No;
+                    mismatch += ScrBad(screenOn, why, susp) != susp;
+                }
+                check(trips == 1 && tripAt == 4 && c.fallback && catas == 0 && mismatch == 0, L"screen gate: stuck renderer counters for 20 windows: no backstop, decisions = today's rule, fallback after 4 windows",
+                      std::format(L"trips {} at window {}, backstop {}, decisions off today's rule {}", trips, tripAt, catas, mismatch));
+            }
+            // (i) a counter reset (drawn goes back): one unknown window, today's rule for it; the next window is measured again
+            {
+                ScrCounters c; ScreenGate g; int unknown = 0; bool resetBad = false, afterOk = false;
+                int drawn = 500;
+                { ScrWin w; c.Read(drawn, 0, 60, w); }
+                for (int i = 1; i <= 6; ++i) {
+                    drawn = i == 3 ? 10 : drawn + 60;
+                    ScrWin w; c.Read(drawn, 0, 60, w); w.expected = w.qpOk && w.unknown == ScrUnknown::No ? 60 : 0;
+                    g.Push(w);
+                    unknown += w.unknown != ScrUnknown::No;
+                    const ScrWhy why = g.Decide(true, false);
+                    if (i == 3) resetBad = why == ScrWhy::Unknown && ScrBad(true, why, true) && !ScrBad(true, why, false);
+                    if (i == 4) afterOk = w.qpOk && w.drawn == 60 && why == ScrWhy::NoScreenMiss;
+                }
+                check(unknown == 1 && resetBad && afterOk && !c.fallback, L"screen gate: a renderer counter reset gives one unknown window (today's rule), then measured again",
+                      std::format(L"unknown {}, reset window today's rule {}, next measured {}", unknown, int(resetBad), int(afterOk)));
+            }
+            // (j) a window straddling an FG level / multiplier change (transition, expected unknown) does not count toward the
+            // backstop: 7 windows > 50 % missing, the straddle, 7 more: no backstop; the 8th after the straddle: backstop
+            {
+                ScreenGate g; bool early = false;
+                for (int i = 0; i < 7; ++i) { g.Push(win(60, 25, false, true)); early |= g.Catastrophic(); }
+                ScrWin s = win(0, 40, false, true); s.unknown = ScrUnknown::Straddle; g.Push(s);
+                early |= g.Catastrophic() || ScreenGate::Steps(g.Decide(true, true));
+                for (int i = 0; i < 7; ++i) { g.Push(win(60, 25, false, true)); early |= g.Catastrophic(); }
+                g.Push(win(60, 25, false, true));
+                check(!early && g.Catastrophic() && ScrMissFrac(s) == 0.0, L"screen gate: a window straddling an FG level change never counts toward the backstop");
+            }
             // (g) the per-window CSV line has as many columns as its header (a quoted reason with a comma counts once)
             {
                 AdmCsvRow r; r.scr = win(60, 52, true, false); r.gate = ScrWhy::CostAndScreen; r.suspicion = 1;
@@ -1695,7 +1743,7 @@ int main()
                 const int len = AdmCsvLine(buf, sizeof buf, r, "down", "history pushed, judged");
                 auto cols = [](const char* s) { int c = 1; bool inQ = false; for (; *s && *s != '\n'; ++s) { if (*s == '"') inQ = !inQ; else if (*s == ',' && !inQ) ++c; } return c; };
                 const int hc = cols(kAdmCsvHeader), lc = len > 0 ? cols(buf) : -1;
-                check(hc == lc && hc == 50 && len > 0 && len < int(sizeof buf), L"admission CSV: a line has as many columns as the header", std::format(L"header {}, line {}", hc, lc));
+                check(hc == lc && hc == 51 && len > 0 && len < int(sizeof buf), L"admission CSV: a line has as many columns as the header", std::format(L"header {}, line {}", hc, lc));
             }
         }
         // The replay: F5 of the 9bf476f retest (run 20261129-201916, flash clip, 8x at 240 Hz), the filter's frame log in

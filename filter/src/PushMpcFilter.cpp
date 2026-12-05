@@ -3156,6 +3156,9 @@ private:
     int64_t m_admQpQpc = 0;                       // when they were read
     int m_admQpState = -1;                        // -1 = not tried yet, 0 = the renderer has no IQualProp (today's rule decides), 1 = available
     uint64_t m_scrSuspicionsHeld = 0, m_scrCatastrophic = 0;
+    pm::ScrCounters m_scrCnt;                     // P456: the renderer's counts per window, stuck / reset detection, the stream's fallback
+    uint64_t m_admDelAtLast = 0;                  // P456: m_delivered at the last window (did this filter deliver frames?)
+    int m_scrLastLevel = -1; uint32_t m_scrLastMult = 0;   // P456: level / multiplier at the last window (a change inside the window = straddle)
     FILE* m_admCsv = nullptr; int64_t m_admCsvFlushQpc = 0;   // P455: one line per admission window (filter-adm-<pid>.csv)
     void MarkTeardown(const char* what)
     {
@@ -5510,6 +5513,7 @@ void CPushMpcFilter::AdmissionTick()
     // once like P370's poll, which has called the same getters on this thread once per second since P370): read once per
     // window, before any exit, so every delta covers exactly one window. A reset (smaller value) gives no evidence.
     pm::AdmCsvRow row;
+    bool straddle = false;
     row.qpcMs = QpcMs(q); row.winMs = m_admQpQpc ? QpcMs(q - m_admQpQpc) : -1.0;
     row.pres = pres; row.late = late; row.dropped = dropped; row.lateRaw = rawW; row.held = heldW;
     row.level = m_fgLevel.load(); row.mult = m_mult.load(); row.refreshHz = m_leadHz.load();
@@ -5519,17 +5523,27 @@ void CPushMpcFilter::AdmissionTick()
         ComPtr<IQualProp> qp;
         int dr = -1, dp = -1;
         const bool ok = d && SUCCEEDED(d->QueryInterface(IID_IQualProp, reinterpret_cast<void**>(qp.GetAddressOf()))) && qp && SUCCEEDED(qp->get_FramesDrawn(&dr)) && SUCCEEDED(qp->get_FramesDroppedInRenderer(&dp));
+        const uint64_t delAll = m_delivered.load(), delW = delAll - m_admDelAtLast;
+        m_admDelAtLast = delAll;
         if (ok) {
             if (m_admQpState != 1) Log("FG admission: the renderer has IQualProp counters: a step-down needs the screen to confirm it (frames expected by the clock against drawn + dropped in the renderer) [P455]");
             m_admQpState = 1;
-            if (m_admQpDrawn >= 0 && dr >= m_admQpDrawn && dp >= m_admQpDropped) { row.scr.qpOk = true; row.scr.drawn = uint32_t(dr - m_admQpDrawn); row.scr.rdrop = uint32_t(dp - m_admQpDropped); }
+            // P456: stuck (this filter delivered frames, drawn and dropped both still) or reset counters: this window's screen
+            // term is unknown (today's rule decides it); kScrUnknownFallback in a row: the stream falls back for good
+            if (m_scrCnt.Read(dr, dp, m_State == State_Running ? delW : 0, row.scr))   // paused / stopped: a still count is no evidence
+                Log(std::format("FG admission: the renderer's counters stood still or went back for {} windows in a row while this filter delivered frames (drawn {}, dropped {}): step-downs follow the delivery counts alone for this stream (the rule before P455) [P456]",
+                    pm::kScrUnknownFallback, dr, dp));
             m_admQpDrawn = dr; m_admQpDropped = dp;
         } else if (d) {
             if (m_admQpState != 0) Log("FG admission: the renderer has no IQualProp counters: step-downs follow the delivery counts alone (the rule before P455) [P455]");
-            m_admQpState = 0; m_admQpDrawn = m_admQpDropped = -1;
+            m_admQpState = 0; m_admQpDrawn = m_admQpDropped = -1; m_scrCnt.Lost();
         }
         m_admQpQpc = q;
-        row.qpState = m_admQpState;
+        row.qpState = m_admQpState == 1 && m_scrCnt.fallback ? 2 : m_admQpState;   // 2 = counters stuck: fell back (P456)
+        // P456: a level / multiplier change since the last window (this tick's own step at its end, a swap or quick handover
+        // setting m_mult) means the window straddles it
+        straddle = m_scrLastLevel >= 0 && (row.level != m_scrLastLevel || row.mult != m_scrLastMult);
+        m_scrLastLevel = row.level; m_scrLastMult = row.mult;
     }
     const char* admAction = nullptr;   // P455: the CSV line's action (set where the tick steps; else derived from the exit)
     auto admCsv = [&](const char* exitWhy, int feed) {
@@ -5683,8 +5697,11 @@ void CPushMpcFilter::AdmissionTick()
         row.msSinceSwapStart = trStart ? QpcMs(q - trStart) : -1.0; row.msSinceHandover = trHo ? QpcMs(q - trHo) : -1.0;
         const int64_t td = m_lastTeardownQpc.load();
         row.msSinceTeardown = td ? QpcMs(q - td) : -1.0;
-        row.scr.transition = swapOpen || oldAttached || row.quickPhase || trOpen || (td && row.msSinceTeardown < pm::kScrTeardownMs);
-        row.scr.expected = row.scr.qpOk ? pm::ScrExpected(row.srcStepMs, row.mult, level, row.refreshHz, row.winMs) : 0;
+        row.scr.transition = swapOpen || oldAttached || row.quickPhase || trOpen || (td && row.msSinceTeardown < pm::kScrTeardownMs) || straddle;
+        // P456: a straddling window: the expected figure would need the multiplier of the graph that delivered each frame,
+        // which the filter does not record: unknown (expected 0), a transition window (never missing, no backstop count)
+        if (straddle && row.scr.unknown == pm::ScrUnknown::No) row.scr.unknown = pm::ScrUnknown::Straddle;
+        row.scr.expected = row.scr.qpOk && row.scr.unknown == pm::ScrUnknown::No ? pm::ScrExpected(row.srcStepMs, row.mult, level, row.refreshHz, row.winMs) : 0;
     }
     // round 6 (F5): after a pair held whole, while the measured cost fits (PushMpcAdmission.h HoldExcuse)
     const int64_t wholeHolds = statsOk && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && st.structSize >= offsetof(PushCoreStats, hudLockState) ? int64_t(st.holdFlashes) : -1;
@@ -5738,7 +5755,8 @@ void CPushMpcFilter::AdmissionTick()
         admAction = "down";
         trace("stepped down", 2);
     };
-    if (m_admQpState == 1 && level < 2 && m_scrGate.Catastrophic()) {
+    const bool screenOn = m_admQpState == 1 && !m_scrCnt.fallback;   // P456: the screen gate decides (not fallen back)
+    if (screenOn && level < 2 && m_scrGate.Catastrophic()) {
         row.gate = pm::ScrWhy::Catastrophic; ++m_scrCatastrophic;
         stepDown("catastrophic backstop: more than half the frames missing on screen for 2 s (steps even inside a swap)");
         return;
@@ -5812,8 +5830,8 @@ void CPushMpcFilter::AdmissionTick()
     // P455: the old rules (PushMpcAdmission.h AdmissionBad, unchanged) raise a suspicion; with the renderer's counters the
     // screen must confirm it (ScreenGate); a renderer without them keeps today's rule
     const bool suspicion = pm::AdmissionBad(m_admHist, m_admHistN, level, probing);
-    const pm::ScrWhy gate = m_admQpState == 1 ? m_scrGate.Decide(suspicion, probing) : pm::ScrWhy::No;
-    const bool bad = m_admQpState == 1 ? pm::ScreenGate::Steps(gate) : suspicion;
+    const pm::ScrWhy gate = screenOn ? m_scrGate.Decide(suspicion, probing) : pm::ScrWhy::No;
+    const bool bad = pm::ScrBad(screenOn, gate, suspicion);   // P456: an unknown window (stuck / reset counters): today's rule
     row.suspicion = suspicion; row.gate = gate; row.probing = probing;
     if (suspicion && !bad) ++m_scrSuspicionsHeld;
     if (HoldExempt() && !m_heldNet.active && !suspicion && level < 2 && pm::AdmissionBad(m_admHistOld, m_admHistOldN, level, probing)) {
@@ -5831,7 +5849,7 @@ void CPushMpcFilter::AdmissionTick()
     if (bad && level < 2) {
         // P455 decision (4): a cheaper per-frame cost first (the cost rung, P456/P457); today it relieves nothing
         if (gate != pm::ScrWhy::Catastrophic && CostRungDown()) { admAction = "cost rung"; trace("cost rung down (FG kept)", 2); return; }
-        stepDown(m_admQpState == 1 ? pm::ScrWhyText(gate) : "delivery counts (the renderer has no IQualProp counters)");
+        stepDown(screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)");
         return;
     }
     if (level > 0 && m_admGood >= 4 && q >= m_admHoldUntil) {
