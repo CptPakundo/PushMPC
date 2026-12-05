@@ -9,6 +9,11 @@
 //     slower one raises it only once kKeepSessions sessions in a row measured it slower (the low one drops out);
 //   - a value slower than its prior that fewer than kKeepSessions sessions measured is not trusted: the prior stays
 //     (with Decide's own family factors) until enough sessions agree;
+//   - P333: the anime upscaler values (AnimeSr-<model>) are trusted from the first session that measured them, slower
+//     than the prior too (trustFirst, as the speed test): their prior is a guess from a published speed figure, not
+//     this card's, and the value is the stage's own GPU time; a faster later session still lowers it at once. Before,
+//     a measured 8.27 ms against the 6.5 ms prior stayed untrusted for 3 sessions and Auto kept planning 6.5 ms
+//     (runs r3-09 / r3-10, 12-05). One loaded first session can inflate it until a faster session measures it;
 //   - an entry older than kStaleSessions sessions expires: a value Auto stopped running goes back to its prior, so
 //     the candidate is tried again (the per-file step-downs and the 5-min failed-upgrade ban bound the churn);
 //   - the PushFlow speed test keeps the same history per tier value (its p95, the statistic the priors were derived
@@ -92,7 +97,7 @@ inline bool Resolve(const std::vector<Entry>& h, uint32_t session, double neutra
 
 // the learned values: name, the Costs member, its "learned" flag (nullptr: animeSrLearned, unknown = -1), the prior it
 // is judged against, and the range LoadLearned accepted before
-struct Slot { std::wstring name; double* v; bool* flag; double neutral; double lo, hi; };
+struct Slot { std::wstring name; double* v; bool* flag; double neutral; double lo, hi; bool trustFirst = false; };
 inline std::vector<Slot> Slots(Costs& c)
 {
     const Costs d{};
@@ -109,7 +114,7 @@ inline std::vector<Slot> Slots(Costs& c)
     // none, and its readers use the prior then
     s.push_back({ L"Signs4kMs", &c.signs4k, &c.learnedSigns, d.signs4k, kSigns4kMin, 20 });
     for (int i = 0; i < kAnimeSrModels; ++i)   // the prior per input Mpx on this card (AnimeSrCostMs without a learned value)
-        s.push_back({ std::wstring(L"AnimeSr-") + AnimeSrModel(i).id, &c.animeSrLearned[i], nullptr, AnimeSrModel(i).msPerMpx * c.card, 0.01, 500 });
+        s.push_back({ std::wstring(L"AnimeSr-") + AnimeSrModel(i).id, &c.animeSrLearned[i], nullptr, AnimeSrModel(i).msPerMpx * c.card, 0.01, 500, true });   // P333: trusted from the first session
     return s;
 }
 inline std::wstring Get(const Values& v, const std::wstring& n) { auto it = v.find(n); return it == v.end() ? std::wstring() : it->second; }
@@ -181,7 +186,7 @@ inline int LoadCosts(const Values& v, uint32_t session, Costs& c)
     int n = 0;
     for (auto& s : Slots(c)) {
         double x = 0;
-        if (!Resolve(Decode(Get(v, s.name + L".h")), session, s.neutral, x) || x < s.lo || x > s.hi) continue;
+        if (!Resolve(Decode(Get(v, s.name + L".h")), session, s.neutral, x, s.trustFirst) || x < s.lo || x > s.hi) continue;
         *s.v = x;
         if (s.flag) *s.flag = true;
         ++n;
@@ -199,7 +204,7 @@ inline void SaveSession(Values& v, uint32_t session, const std::map<std::wstring
         else h.erase(std::remove_if(h.begin(), h.end(), [&](const Entry& e) { return !Fresh(e, session); }), h.end());
         if (h.empty()) v.erase(s.name + L".h"); else v[s.name + L".h"] = Encode(h);
         double x = 0;
-        if (Resolve(h, session, s.neutral, x) && x >= s.lo && x <= s.hi) v[s.name] = std::format(L"{:.4f}", x); else v.erase(s.name);
+        if (Resolve(h, session, s.neutral, x, s.trustFirst) && x >= s.lo && x <= s.hi) v[s.name] = std::format(L"{:.4f}", x); else v.erase(s.name);
     }
 }
 

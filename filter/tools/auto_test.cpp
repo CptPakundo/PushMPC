@@ -584,6 +584,35 @@ int main()
                 Costs lc; lc.animeSrLearned[3] = 2.0;   // a learned 2.0 ms/Mpx is used as is: 2.0 x 2.0736 Mpx
                 check(std::abs(AnimeSrCostMs(3, 1920, 1080, 3840, 2160, 1.0, lc.animeSrLearned[3]) - 2.0 * 1920 * 1080 / 1e6) < 1e-9, L"anime SR (P324): a learned value is the whole stage cost");
             }
+            {   // P333 (runs r3-09 / r3-10): learned in one session, planned with in the next (the GPU p95 8.27 ms is slower
+                // than the 6.5 ms prior: before, it stayed untrusted until 3 sessions agreed and the next session planned 6.5 ms)
+                const std::wstring key = std::wstring(L"AnimeSr-") + AnimeSrModel(3).id;
+                learned::Values v; learned::Reset(v, L"gpu");
+                const uint32_t s1 = learned::BeginSession(v);
+                Costs c1; learned::LoadCosts(v, s1, c1);
+                const double x = AnimeSrLearnFromGpu(8.272, 275, 1920, 1040);
+                learned::SaveSession(v, s1, { { key, x } }, c1);
+                const uint32_t s2 = learned::BeginSession(v);
+                Costs c2; learned::LoadCosts(v, s2, c2);
+                const AnimeSrPick pk = PickAnimeSr(1920, 1040, 3840, 2080, 23.976, false, c2.card, c2.animeSrLearned, 3);
+                double oldRule = 0;
+                const bool oldTrusts = learned::Resolve(learned::Decode(learned::Get(v, key + L".h")), s2, AnimeSrModel(3).msPerMpx * c2.card, oldRule, false);
+                check(c2.animeSrLearned[3] > 0 && std::abs(pk.ms - 8.272) < 0.01 && !learned::Get(v, key).empty() && !oldTrusts,
+                      L"anime SR (P333): learned 8.27 ms in session 1 -> session 2 plans 8.27 ms (the old 3-session rule kept the 6.5 ms prior)",
+                      std::format(L"session 2 plans {:.2f} ms, saved {}, old rule trusts: {}", pk.ms, learned::Get(v, key), oldTrusts ? L"yes" : L"no"));
+                const uint32_t s3 = learned::BeginSession(v);
+                Costs c3; learned::LoadCosts(v, s3, c3);
+                learned::SaveSession(v, s3, { { key, AnimeSrLearnFromGpu(6.0, 275, 1920, 1040) } }, c3);
+                const uint32_t s4 = learned::BeginSession(v);
+                Costs c4; learned::LoadCosts(v, s4, c4);
+                const double ms4 = AnimeSrCostMs(3, 1920, 1040, 3840, 2080, c4.card, c4.animeSrLearned[3]);
+                check(std::abs(ms4 - 6.0) < 0.01, L"anime SR (P333): a faster later session lowers the learned anime cost at once (6.0 ms next)", std::format(L"{:.2f} ms", ms4));
+                Costs c0; learned::Values e; learned::Reset(e, L"gpu"); learned::LoadCosts(e, learned::BeginSession(e), c0);
+                check(c0.animeSrLearned[3] < 0, L"anime SR (P333): nothing measured -> the prior (no learned value)");
+            }
+            {   // P333 (run r3-07): Auto's step back from an upgrade that did not hold: in place only with no generated frames left
+                check(!StepBackInPlace(1) && StepBackInPlace(2), L"Auto step back (P333): at the 2X midpoints through the seamless swap, with no generated frames in place");
+            }
             {   // P324 (b): the cut guard's optical flow is reserved before the RTX VSR fill, with hysteresis for a running guard
                 Settings sm; sm.preset = AutoPreset::Smoothness;
                 int raisedNoFlow = 0, raisedWithFlow = 0, held = 0, overHold = 0, offDiffers = 0;

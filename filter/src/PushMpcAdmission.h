@@ -28,6 +28,12 @@ struct AdmWin { uint32_t pres, late; };
 // The step-down rules (moved here unchanged from AdmissionTick, round 6, so a replay can test them): hist[0] is the
 // newest of n (<= 4) windows. Two windows in a row more than a quarter late; while a step up is being probed, one; at
 // full groups (level 0), more than 12 % late over the last four.
+// P333 (run r3-07, 12-05): Auto's step back from an upgrade that did not hold (the admission stepped down within 10 s of
+// the take-over). P259 rebuilt it in place always (no second graph beside a GPU that could not hold the first); in run
+// r3-07 the step-down was to the 2X midpoints and the in-place rebuild cost a second native upscaler create and about
+// 1.3 s at the source rate. Now only a step back with no generated frames left (level 2) rebuilds in place; at the 2X
+// midpoints (level 1) it goes through the seamless swap (which still refuses for memory or a running handover).
+inline bool StepBackInPlace(int fgLevel) { return fgLevel >= 2; }
 inline bool AdmissionBad(const AdmWin* hist, int n, int level, bool probing)
 {
     auto lateFrac = [](const AdmWin& w) { return (w.pres + w.late) ? double(w.late) / double(w.pres + w.late) : 0.0; };

@@ -5852,9 +5852,15 @@ void CPushMpcFilter::LoadLearned()
     pm::learned::SaveSession(v, m_learnSession, {}, m_costs);
     WriteLearnedValues(v);
     gl.unlock();
-    Log(std::format("learned GPU costs for {} (session {}, {} values trusted): VFG Medium x{:.2f}, High x{:.2f}, DLSS-G x{:.2f}, PushFlow {} (Balanced {:.1f} + {:.1f} ms per frame at 4K), VSR x{:.2f}, clean up {:.2f} ms, deband {:.3f} ms at 1080p, rest of the graph {:.2f} ms at 4K{}, sign hold {:.2f} ms at 4K{}",
+    Log(std::format("learned GPU costs for {} (session {}, {} values trusted): VFG Medium x{:.2f}, High x{:.2f}, DLSS-G x{:.2f}, PushFlow {} (Balanced {:.1f} + {:.1f} ms per frame at 4K), VSR x{:.2f}, clean up {:.2f} ms, deband {:.3f} ms at 1080p, rest of the graph {:.2f} ms at 4K{}, sign hold {:.2f} ms at 4K{}, anime upscaler {}",
         Narrow(m_gpuName), m_learnSession, n, m_costs.fgScale[pm::kKeyVfgMed], m_costs.fgScale[pm::kKeyVfgHigh], m_costs.fgScale[pm::kKeyDlssg], bench ? "benched" : "priors",
-        m_costs.pfFirst[1], m_costs.pfNext[1], m_costs.vsrScale, m_costs.nrMs, m_costs.deband1080, m_costs.base4k, m_costs.learnedBase ? "" : " (prior)", m_costs.signs4k, m_costs.learnedSigns ? "" : " (prior)"));
+        m_costs.pfFirst[1], m_costs.pfNext[1], m_costs.vsrScale, m_costs.nrMs, m_costs.deband1080, m_costs.base4k, m_costs.learnedBase ? "" : " (prior)", m_costs.signs4k, m_costs.learnedSigns ? "" : " (prior)",
+        [&] {   // P333: the learned anime upscaler values (ms per input Mpx, the whole stage), or "priors"
+            std::string a;
+            for (int i = 0; i < pm::kAnimeSrModels; ++i)
+                if (m_costs.animeSrLearned[i] > 0) a += std::format("{}{} {:.2f} ms per input Mpx", a.empty() ? "" : ", ", Narrow(pm::AnimeSrModel(i).label), m_costs.animeSrLearned[i]);
+            return a.empty() ? std::string("priors") : a;
+        }()));
 }
 void CPushMpcFilter::SaveLearned()
 {
@@ -6501,13 +6507,18 @@ void CPushMpcFilter::AutoLoop()
         // a late reload of this upgrade was taken over: its "did not hold" window starts at the take-over, not at the decision
         if (const int64_t ad = m_lateAdoptQpc.load(); m_lastUpgradeQpc && ad > m_lastUpgradeQpc && GraphKey(cur) == m_lastUpgradeKey) m_lastUpgradeQpc = ad;
         // an upgrade the GPU could not hold: back, and blocked for 5 minutes
-        if (m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < 10000.0 && QpcMs(q - m_lastUpgradeQpc) > 2500.0 && m_fgLevel > 0) {
+        if (const int lvl = m_fgLevel.load(); m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < 10000.0 && QpcMs(q - m_lastUpgradeQpc) > 2500.0 && lvl > 0) {
             m_failedUpgrades[m_lastUpgradeKey] = q;
-            Log(std::format("Auto: the upgrade to {} did not hold (frame generation had to step down): back to {}, not tried again for 5 minutes", Narrow(m_lastUpgradeKey), Narrow(GraphKey(beforeUpgrade))));
+            const bool inPlace = pm::StepBackInPlace(lvl);
+            Log(std::format("Auto: the upgrade to {} did not hold (frame generation had to step down): back to {}, not tried again for 5 minutes; {}", Narrow(m_lastUpgradeKey), Narrow(GraphKey(beforeUpgrade)),
+                inPlace ? "rebuilt in place (no generated frames now: no second graph beside it)" : "through a seamless swap when one can open (the 2X midpoints run meanwhile)"));
             m_lastUpgradeQpc = 0;
             { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = beforeUpgrade; m_applied = beforeUpgrade; m_choice = c; }
             m_lastCostChangeQpc = q;
-            m_noSwapOnce = true;   // P259: a step back from an upgrade the GPU could not hold rebuilds in place (no second graph)
+            // P259: a step back from an upgrade the GPU could not hold rebuilt in place (no second graph). P333: only with no
+            // generated frames left (level 2); at the 2X midpoints the GPU has room for the swap (run r3-07: the in-place
+            // rebuild cost a second native upscaler create and about 1.3 s at the source rate)
+            m_noSwapOnce = inPlace;
             m_holdsOnlyPending = false;
             m_settingsPending = true; SetEvent(m_hSubmit);
             continue;
