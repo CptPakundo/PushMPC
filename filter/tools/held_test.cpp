@@ -1772,6 +1772,13 @@ static void TestPlanReady()
     none.lastDone = 12;
     Check(PlanReady(12, false, true, none), "plan hand-off: its plan was made and is gone (taken, dropped): it goes on without it");
     Check(PlanReady(21, false, true, v) && PlanReady(5, false, true, PlanView{}), "plan hand-off: a frame never classified (the newest, or nothing queued) goes");
+    // P361 (P358): in the presentation deadline state a frame whose plan is still being made goes without it; end of
+    // stream / pause / route off (final without the deadline) keep it as before; the plan-made paths do not change
+    PlanView still = none; still.lastDone = 11;   // its plan still being made
+    Check(PlanReady(12, true, true, still, true) && PlanReady(12, true, false, still, true) && !PlanReady(12, true, true, still, false) && !PlanReady(12, true, true, still),
+          "plan hand-off (P361): past the presentation deadline a frame whose plan is not made yet goes without it; final without the deadline keeps it");
+    Check(PlanReady(12, true, true, have, true) == PlanReady(12, true, true, have) && PlanReady(12, false, true, ahead, true) && PlanReady(5, true, true, PlanView{}, true),
+          "plan hand-off (P361): the deadline flag changes nothing for a frame with its plan, repaired ahead, or never classified");
 
     // the replay: frame n is ingested at tick n and classified at once; the planner finishes the plan of f one tick after
     // f + 3 is classified; two graph slots a tick; every plan has the future end s + 1 (live action: every frame changes)
@@ -1819,6 +1826,25 @@ static void TestPlanReady()
               && !PastDeadline(1033, 20, false, 0, 1060, 6.0) && PastDeadline(1034, 20, false, 0, 1060, 6.0)
               && !PastDeadline(1000, -1, true, 1001, 1060, -5.0),
               "deadline with the release margin: released one output interval + 2 ms before the zero-margin rule (at 1004 instead of 1010); before any frame the head's own; a negative margin counts as none");
+    }
+    // P361: the deadline lead = the larger of the graph p95 and the measured hand-off -> handed-out p95, capped; too few
+    // samples: the graph p95 alone (as before). Self-test on the r6 numbers (12-05 13:29: graph p95 23.5 ms, margin 6.13 ms,
+    // hand-off -> handed out ~30 ms, target 1030): the old rule released at 1000.37, the new one at 993.87, so at 995 the
+    // old rule still waits and the new one releases
+    {
+        bool cap = true;
+        const double l1 = DeadlineLeadMs(23.5, 30.0, 32, 66.8, &cap); const bool c1 = cap;
+        const double l2 = DeadlineLeadMs(23.5, 18.0, 32, 66.8, &cap); const bool c2 = cap;
+        const double l3 = DeadlineLeadMs(23.5, 30.0, kLeadMinSamples - 1, 66.8, &cap); const bool c3 = cap;
+        const double l4 = DeadlineLeadMs(23.5, 400.0, 32, 66.8, &cap); const bool c4 = cap;
+        const double l5 = DeadlineLeadMs(-1.0, 0.0, 0, 66.8, &cap);
+        const double l6 = DeadlineLeadMs(23.5, 30.0, 32, 0.0, &cap);
+        Check(l1 == 30.0 && !c1 && l2 == 23.5 && !c2 && l3 == 23.5 && !c3 && l4 == 66.8 && c4 && l5 == 0.0 && l6 == 30.0,
+              "deadline lead (P361): the larger of graph p95 and measured hand-off p95; graph p95 with < 8 samples; the measured part capped (cap flagged); no cap when 0");
+        const double oldLead = 23.5, newLead = DeadlineLeadMs(23.5, 30.0, 32, 66.8);
+        Check(!PastDeadline(995, oldLead, true, 1030, 1060, 6.13) && PastDeadline(995, newLead, true, 1030, 1060, 6.13)
+              && !PastDeadline(993.8, newLead, true, 1030, 1060, 6.13) && PastDeadline(1000.4, oldLead, true, 1030, 1060, 6.13),
+              "deadline lead (P361, r6 numbers): the old graph-p95 lead releases at 1000.37 (29.6 ms ahead), the measured lead at 993.87 (36.1 ms ahead)");
     }
 }
 

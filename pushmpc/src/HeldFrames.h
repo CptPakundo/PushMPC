@@ -1941,12 +1941,33 @@ inline bool HoldShed(bool shed, double graphP95Ms, double reserveMs, double inte
     if (!shed) return graphP95Ms + reserveMs > 0.85 * intervalMs;
     return !(graphP95Ms + reserveMs < 0.75 * intervalMs);
 }
-inline bool PlanReady(uint64_t seq, bool final, bool cascade, const PlanView& v)
+// P361 (P358): deadline = the presentation deadline state (pushcore pumpHeld's final && deadlineOnly). A frame whose plan
+// is not made yet then goes without it (no repair / hold compose for that frame) instead of waiting past its deadline;
+// after a locked-cadence arm the planner starts about 12 frames behind (12-05 13:29 on-screen check). End of stream,
+// pause and the route going off (final without the deadline) keep the frame until its plan is made, as before.
+inline bool PlanReady(uint64_t seq, bool final, bool cascade, const PlanView& v, bool deadline = false)
 {
     if (v.repairedAhead) return true;
     if (!v.anyQueued || seq > v.lastQueued) return true;               // never classified: no plan will come
     if (v.havePlan) return final || !cascade || (v.anyDone && v.lastDone >= seq + uint64_t(kLookahead));
-    return v.anyDone && v.lastDone >= seq;                             // made and gone (taken, or dropped): go on without it
+    if (v.anyDone && v.lastDone >= seq) return true;                   // made and gone (taken, or dropped): go on without it
+    return deadline;                                                   // P361: past the deadline the frame goes without it
+}
+// P361 (P358, the late generated frames for ~1 s after the 8x locked-cadence arm on the ~21 ms graph): the deadline rule's
+// lead (PastDeadline's graphCostMs) was the graph's GPU p95 only (23.5 ms there), while the measured graph hand-off ->
+// handed-out time was 27-30 ms median: frames released at the deadline left nothing for the deliverer. The lead is now
+// the larger of the graph p95 and the p95 of the measured hand-off -> first generated output handed out (this graph's
+// recent batches); the measured part is capped at capMs (a stall is not a lead; capped is set when it bites). With fewer
+// than kLeadMinSamples samples (a new graph) the graph p95 alone, as before.
+inline constexpr size_t kLeadMinSamples = 8;
+inline double DeadlineLeadMs(double graphP95Ms, double handoutP95Ms, size_t samples, double capMs, bool* capped = nullptr)
+{
+    const double g = std::max(0.0, graphP95Ms);
+    if (capped) *capped = false;
+    if (samples < kLeadMinSamples || !(handoutP95Ms > 0)) return g;
+    double h = handoutP95Ms;
+    if (capMs > 0 && h > capMs) { h = capMs; if (capped) *capped = true; }
+    return std::max(g, h);
 }
 
 } // namespace pushmpc::held

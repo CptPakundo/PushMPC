@@ -1123,6 +1123,33 @@ struct PushCore {
     // release itself comes HeldFrames.h ReleaseMarginMs earlier (one output interval + 2 ms), the reads stay one source
     // interval ahead of that
     double releaseMarginMs() const { return pushmpc::held::ReleaseMarginMs(sourceIntervalMs(), multiplier); }
+    // P361 (HeldFrames.h DeadlineLeadMs): the measured graph hand-off -> first generated output handed out, per batch, this
+    // graph only (cleared with the graph's cost windows); not cleared at the arm: the measure starts at the hand-off, so
+    // the held queue does not change it, and the arm is where it is needed
+    std::deque<double> handoutHist; double handoutP95 = 0; bool leadLogged = false, leadCapLogged = false;
+    uint64_t planDeadlineGone = 0; Clock::time_point planDeadlineLast{};   // P361: frames that went at the deadline without their plan (per graph)
+    void noteHandout(Clock::time_point handoff) {
+        if (handoff == Clock::time_point{}) return;
+        handoutHist.push_back(std::chrono::duration<double, std::milli>(Clock::now() - handoff).count());
+        while (handoutHist.size() > 32) handoutHist.pop_front();
+        std::vector<double> v(handoutHist.begin(), handoutHist.end());
+        const size_t k = std::min(v.size() - 1, size_t(0.95 * double(v.size())));
+        std::nth_element(v.begin(), v.begin() + k, v.end());
+        handoutP95 = v[k];
+    }
+    void clearHandout() { handoutHist.clear(); handoutP95 = 0; leadLogged = leadCapLogged = false; }
+    double deadlineLeadMs() {
+        const double g = costFull.pct(0.95), si = sourceIntervalMs();
+        bool capped = false;
+        const double lead = pushmpc::held::DeadlineLeadMs(g, handoutP95, handoutHist.size(), si > 0 ? 2.0 * si : 100.0, &capped);
+        if (handoutHist.size() >= pushmpc::held::kLeadMinSamples && (!leadLogged || (capped && !leadCapLogged))) {
+            leadLogged = true; leadCapLogged |= capped;
+            veyra::log::info("pushcore", std::format("deadline lead (this graph): measured graph hand-off -> handed out p95 {:.1f} ms ({} batches), graph p95 {:.1f} ms: using {:.1f} ms ({}){}",
+                handoutP95, handoutHist.size(), g, lead, lead > std::max(0.0, g) ? "the measured hand-off" : "the graph p95",
+                capped ? std::format("; the measured part capped at {:.1f} ms (two source intervals)", si > 0 ? 2.0 * si : 100.0) : std::string()));
+        }
+        return lead;
+    }
     bool pastDeadline(double aheadMs = 0.0) {
         if (!haveClock || !queuedFrames()) return false;
         double head = std::numeric_limits<double>::max();
@@ -1130,7 +1157,7 @@ struct PushCore {
         for (const auto& kv : waiting) head = std::min(head, double(kv.second.pts) / 1e4);
         if (repJob.active) head = std::min(head, double(repJob.p.pts) / 1e4);   // round 7: the frame whose repair is under way
         const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
-        const double cost = costFull.pct(0.95);
+        const double cost = deadlineLeadMs();   // P361: graph p95 or the measured hand-off p95, the larger
         return pushmpc::held::PastDeadline(now, (cost > 0 ? cost : 0.0) + std::max(0.0, aheadMs), anySent, lastSentPtsMs, head, releaseMarginMs());
     }
     uint64_t deadlineFlushes = 0, deadlineGraphBase = 0; bool inDeadline = false;   // base: the count at this graph's start (round 12's per-graph line)
@@ -1139,8 +1166,8 @@ struct PushCore {
         const bool d = pastDeadline();
         if (d && !inDeadline) {
             if (deadlineFlushes++ < 3)
-                veyra::log::info("pushcore", std::format("queue: the presentation deadline reached with {} source frames waiting (stream clock + graph p95 {:.1f} ms + release margin {:.2f} ms at the last frame given to the graph): they go as they are",
-                    queuedFrames(), costFull.pct(0.95), releaseMarginMs()));
+                veyra::log::info("pushcore", std::format("queue: the presentation deadline reached with {} source frames waiting (stream clock + deadline lead {:.1f} ms (graph p95 {:.1f}) + release margin {:.2f} ms at the last frame given to the graph): they go as they are",
+                    queuedFrames(), deadlineLeadMs(), costFull.pct(0.95), releaseMarginMs()));
             if (retimingOn() && deadlineFlushes - deadlineGraphBase <= 6) deadlineSnapshot();
         }
         inDeadline = d;
@@ -1168,9 +1195,9 @@ struct PushCore {
         { std::lock_guard<std::mutex> lk(planMx); jobs = planJobs.size(); lq = lastQueued; ld = lastPlanDone; aq = anyQueued; ad = anyPlanDone; }
         const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
         veyra::log::info("pushcore", std::format("queue at the presentation deadline (this graph's {}): head source frame {} (pts {:.3f} s, stream clock {:.3f} s) waits for {}; "
-            "{} not read yet, {} waiting, {} to the graph, repair under way {}; planner: {} job(s) queued, classified up to {}, planned up to {}; graph p95 {:.1f} ms",
+            "{} not read yet, {} waiting, {} to the graph, repair under way {}; planner: {} job(s) queued, classified up to {}, planned up to {}; graph p95 {:.1f} ms, deadline lead {:.1f} ms",
             deadlineFlushes - deadlineGraphBase, headSeq, headPts / 1e3, now / 1e3, why, pendingIn.size(), waiting.size(), readyGraph.size(), repJob.active ? "yes" : "no",
-            jobs, aq ? std::to_string(lq) : std::string("none"), ad ? std::to_string(ld) : std::string("none"), costFull.pct(0.95)));
+            jobs, aq ? std::to_string(lq) : std::string("none"), ad ? std::to_string(ld) : std::string("none"), costFull.pct(0.95), deadlineLeadMs()));
     }
     // the frame whose repair is under way (round 7, repJob) counts: it is queued until it went to the graph
     size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repJob.active ? 1u : 0u); }
@@ -1577,6 +1604,7 @@ struct PushCore {
         HoldJob hold;
         double toGraphMs = -1;                // P343 (diagnostic): the frame's submit to pushcore -> its hand-off to the graph
         Clock::time_point handoff{};          // P343: when it was given to the graph (wall clock)
+        bool handoutSampled = false;          // P361: its first generated output went into the deadline lead's history
     };
     std::deque<Batch> batches;
     // the deferred hold compose (round 6b, HoldDefer.h): the previous-real snapshots and their D3D12 copy lists
@@ -3734,7 +3762,7 @@ struct PushCore {
             if (readyGraph.empty()) { heldBy = pendingIn.empty() ? 3 : 4; break; }
             const ReadyGraph r = readyGraph.front();
             // source repair: a frame goes to the graph once the frames its parts' next drawings could be in are classified
-            if (repairMode() || holdActive()) { if (!planReady(r.seq, final)) { heldBy = 5; break; } }
+            if (repairMode() || holdActive()) { if (!planReady(r.seq, final, final && deadlineOnly)) { heldBy = 5; break; } }
             else if (transientOnly() && !TransientReady(r.seq, final, tAnyStat, tLastStat)) break;   // the live flash test's look-ahead
             readyGraph.pop_front();
             auto it = waiting.find(r.seq);
@@ -4390,7 +4418,7 @@ struct PushCore {
     // the route going off): the plans not asked for yet are asked for now (their frames + kLookahead will not come).
     // The cascade's rule (s's parts' future ends, <= s + kLookahead, repaired first from their own plans) applies in
     // repair mode only: without the source repair there is no cascade to wait for.
-    bool planReady(uint64_t seq, bool final) {
+    bool planReady(uint64_t seq, bool final, bool deadline = false) {
         std::lock_guard<std::mutex> lk(planMx);
         if (final && anyQueued && seq <= lastQueued && (!anyPlanQueued || lastPlanQueued < lastQueued)) {
             for (uint64_t q = anyPlanQueued ? lastPlanQueued + 1 : firstQueued; q <= lastQueued; ++q) { PlanJob pj; pj.seq = q; pj.epoch = planEpoch; pj.plan = true; planJobs.push_back(std::move(pj)); }
@@ -4402,7 +4430,16 @@ struct PushCore {
         v.repairedAhead = repairedAhead.count(seq) != 0;
         v.anyQueued = anyQueued; v.lastQueued = lastQueued;
         v.anyDone = anyPlanDone; v.lastDone = lastPlanDone;
-        return pushmpc::held::PlanReady(seq, final, repairMode() && cascadeOn(), v);
+        const bool ok = pushmpc::held::PlanReady(seq, final, repairMode() && cascadeOn(), v, deadline);
+        if (ok && deadline && !v.havePlan && !v.repairedAhead && v.anyQueued && seq <= v.lastQueued && !(v.anyDone && v.lastDone >= seq)) {
+            ++planDeadlineGone;   // P361 (per graph)
+            if (planDeadlineGone <= 6 || std::chrono::duration<double, std::milli>(Clock::now() - planDeadlineLast).count() >= 250.0) {
+                planDeadlineLast = Clock::now();
+                veyra::log::info("pushcore", std::format("queue: source frame {} went at the presentation deadline without its plan (planned up to {}): no repair or hold compose for it ({} such frame(s) this graph)",
+                    seq, v.anyDone ? std::to_string(v.lastDone) : std::string("none"), planDeadlineGone));
+            }
+        }
+        return ok;
     }
     void startPlanner() {
         if (planner.joinable()) return;
@@ -4923,7 +4960,7 @@ struct PushCore {
                 pendingCopyLeases.push_back(std::move(f.lease));
             }
             ++count; ++b.next; ++st.outputs;
-            if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else { ++st.generated; lateDiag(b.sourceIndex, b.toGraphMs, b.handoff, o.subframe, o.pts100ns); }
+            if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else { ++st.generated; if (!b.handoutSampled) { b.handoutSampled = true; noteHandout(b.handoff); } lateDiag(b.sourceIndex, b.toGraphMs, b.handoff, o.subframe, o.pts100ns); }
         }
         if (!jobs.empty()) {
             uint64_t v = 0;
@@ -5102,11 +5139,12 @@ struct PushCore {
                 disarmsBy[kSiteCanSubmit], disarmsBy[kSitePoll], disarmsBy[kSiteSubmitTail], disarmsBy[kSiteDrain], disarmsBy[kSiteOther], canSubmitQueueOff, canSubmitQueueOffRefused, canSubmitQueueOffOldYes, directSlotBusy));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
         stage.clear(); stageLogNext = {};
-        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || armedDeadlineDeferred || deadlineFlushes != deadlineGraphBase)   // round 12: this graph's armed reads
-            veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); deadline state, not waited for: {} deferred at the head, {} released without their result; presentation deadline reached {} time(s)",
-                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineDeferred, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase));
+        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || armedDeadlineDeferred || deadlineFlushes != deadlineGraphBase || planDeadlineGone)   // round 12: this graph's armed reads
+            veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); deadline state, not waited for: {} deferred at the head, {} released without their result; presentation deadline reached {} time(s); {} frame(s) went at the deadline without their plan",
+                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineDeferred, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase, planDeadlineGone));
         armedReadsLater = armedWaitFinal = armedWaitRing = armedAbsent = armedDeadlineSkips = armedDeadlineDeferred = 0; deadlineSkipLinesBase = deadlineSkipLines; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
         lateDiagGraphBase = lateDiagLines; lateDiagSeen = 0; leadHist.clear(); ingestWallOf.clear();   // P343: per graph
+        clearHandout(); planDeadlineGone = 0;   // P361: per graph
         if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
             veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,
                 readFenceCached == 0 ? "TEST ONLY switch PUSHMPC_READ_FENCE 0: inside Map, under the D3D11 device's lock" : "a CPU wait on the fence, outside the D3D11 device's lock"));
@@ -5222,7 +5260,7 @@ struct PushCore {
         // new graph's (Auto's learned costs and the budget rules read them per multiplier)
         if (submittedCount) stageLog("frame generation multiplier changed live");
         stage.clear(); stageLogNext = {};
-        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear();
+        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); clearHandout();
         liveTimingsUpTo = sequence;   // the pairs given to the graph so far: their timings are dropped (collectTimings)
         multiplier = k;
         retimer.SetK(k);
@@ -5336,7 +5374,7 @@ struct PushCore {
         st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
         stage.clear(); stageLogNext = {};
         costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
-        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
+        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
         initCostWindows();
         if (graph) (void)graph->takeGpuTimings();
         veyra::log::info("pushcore", std::format("warm-up {}: {} frames in, {} out, {:.0f} ms", ok ? "done" : "incomplete", frames, outputs, msSince(t)));
