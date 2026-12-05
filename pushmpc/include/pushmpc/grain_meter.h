@@ -12,6 +12,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <condition_variable>
@@ -460,7 +461,15 @@ public:
     using Log = std::function<void(const std::string&)>;
     // log: one call per line (any thread: the worker's); onStart: runs first on the worker thread (e.g. its priority)
     explicit Worker(Log log, std::function<void()> onStart = {}) : log_(std::move(log)), th_([this, s = std::move(onStart)] { if (s) s(); Run(); }) {}
-    ~Worker() { { std::lock_guard l(mu_); stop_ = true; } cv_.notify_all(); th_.join(); }
+    ~Worker()   // P404: an open shot is dropped at close, but said so in the log (shot, triplets measured, tiles done, triplets still waiting)
+    {
+        { std::lock_guard l(mu_); stop_ = true; } cv_.notify_all(); th_.join();
+        const size_t waiting = raw_.size() + work_.size();
+        const int partial = work_.empty() ? 0 : work_.front().next;
+        if (trips_ > 0 || waiting > 0)
+            log_(std::format("TEST ONLY grain meter: shot {} dropped at close, no table ({} triplet(s) measured, {} tile(s) of the next done, {} triplet(s) waiting)",
+                             waiting ? (work_.empty() ? raw_.front().shot : work_.front().shot) : shot_, trips_, partial, waiting));
+    }
     Worker(const Worker&) = delete; Worker& operator=(const Worker&) = delete;
 
     // a triplet (shot, triplet 0..3) in the capture's stacked layout (slot s, tile j at row s * 2048 + (j / 4) * 512, column (j % 4) * 512,
@@ -480,6 +489,13 @@ public:
         std::unique_lock l(mu_);
         drain_ = true; cv_.notify_all();
         done_.wait(l, [this] { return !drain_; });
+    }
+    // P412: Drain with a bound: false when the worker has not finished within `max` (the caller then drops the shot)
+    bool DrainFor(std::chrono::milliseconds max)
+    {
+        std::unique_lock l(mu_);
+        drain_ = true; cv_.notify_all();
+        return done_.wait_for(l, max, [this] { return !drain_; });
     }
     // the shots measured so far (shot, result), for tests
     std::vector<std::pair<uint64_t, ref::Result>> Results() { std::lock_guard l(mu_); return results_; }
