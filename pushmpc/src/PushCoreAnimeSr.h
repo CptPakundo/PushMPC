@@ -193,6 +193,14 @@ public:
         }
 #if PUSHMPC_ANIME_SR_CUDA
         else if (mode_ == Mode::Cuda) {
+            // P315: wait for the copy in on the CPU first, so the CUDA wait below is already satisfied when it is queued. A CUDA wait on a
+            // D3D12 fence value not reached yet sat in the shared primary context; another graph's teardown cuMemFree (a context-wide
+            // drain holding the driver lock) then waited for it, while this graph's D3D12 queue waited on a VFG job its worker could not
+            // launch under that lock: a three-way deadlock at the swap (P312 mode 5, 3 of 4 runs). Bounded like the host path.
+            if (fence_->GetCompletedValue() < fenceValue_) {
+                if (FAILED(fence_->SetEventOnCompletion(fenceValue_, event_))) return loseWith("SetEventOnCompletion failed");
+                if (WaitForSingleObject(event_, 5000) != WAIT_OBJECT_0) return loseWith("the GPU did not finish the picture copy in 5 s");
+            }
             cu_.push(cuCtx_);
             CUDA_EXTERNAL_SEMAPHORE_WAIT_PARAMS w{};
             w.params.fence.value = fenceValue_;
