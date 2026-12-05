@@ -6870,6 +6870,17 @@ void CPushMpcFilter::AutoLoop()
                 why = "playback rate (the graph this rate ran before)";
             }
         }
+        // P461: a cap that just tightened lowers the multiplier alone (live, liveMultiplierOk): same method and upscaler,
+        // a lower multiplier -> the applied FG quality and VSR level stay for this step (Decide is stateless and may pick others)
+        if (pm::CapJustTightened(s.autoCap, appliedS.autoCap) && next.multiplier > 1 && next.multiplier < cur.multiplier && next.fgBackend == cur.fgBackend &&
+            next.sr == cur.sr && next.srMethod == cur.srMethod &&
+            (next.vfgQuality != cur.vfgQuality || next.fgTier != cur.fgTier || next.fgLite != cur.fgLite || (next.sr && next.srQuality != cur.srQuality))) {
+            Log(std::format("Auto: delivery cap {}x: the multiplier alone changes ({}x -> {}x); quality q{} t{} lite{} and VSR level {} kept as they run (the plan wanted q{} t{} lite{} level {}) [P461]",
+                            s.autoCap, cur.multiplier, next.multiplier, cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality));
+            next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
+            if (next.sr) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); }
+            c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(cur.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (cur.fgLite ? pm::kDlssgLiteQ : 0) : int(cur.vfgQuality);
+        }
         if (inputs) { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSettings = s; m_appliedDisplay = d; m_appliedFps = src.fps; rateSeen = rateSerial; }
         if (inputs) { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); m_sceneCll = InputHdr() && hdrFmt && !d.hdr; if (d.hdr) ConfigureMpcVr(); }   // the boost needs no rebuild
         // the display's reported peak changes with its mode (some monitors): re-read every 5 s, re-apply when it moved

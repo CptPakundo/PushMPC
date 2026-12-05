@@ -636,6 +636,10 @@ struct DeliveryCap {
         return true;
     }
 };
+// P461: the delivery cap just tightened (none -> a cap, or a lower cap): that step changes the multiplier alone, which
+// pushcore applies live (no swap); the frame generation quality and the VSR level stay as they run for that step, so a cap
+// never turns into a seamless swap (run r11: 8x q0 -> 4x q1). A later decision may still change them on its own
+inline bool CapJustTightened(int capNow, int capApplied) { return capNow > 0 && (capApplied <= 0 || capNow < capApplied); }
 inline int MaxMultiplier(FgMethod m) { return m == FgMethod::Vfg ? VfgCeiling() : m == FgMethod::Dlssg || m == FgMethod::HelixFg ? 6 : m == FgMethod::PushFlow ? PushFlowCeiling() : m == FgMethod::Vpl || m == FgMethod::XeFg ? 4 : 2; }
 // The prior (before fgScale): p95 GPU ms per source frame of the frame generation group at multiplier m.
 // pix = output pixels / 4K. VFG and DLSS-G barely depend on the size (2.2-2.8 ms per Medium frame from 1080p to 4K).

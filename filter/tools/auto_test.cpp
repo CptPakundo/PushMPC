@@ -853,6 +853,9 @@ int main()
             const bool c5 = DeliveryCap{}.Update(true, 2, 10000) == false;                              // nothing below 2x
             check(c1 && c2 && c3 && c4 && c5, L"delivery check: one step down, back up after 60 s clean, 120 s after a second failure",
                   std::format(L"{} {} {} {} {} (n {})", c1, c2, c3, c4, c5, n));
+            // P461: only a tightening cap keeps the running quality / VSR level for its step (none -> 7, 7 -> 3); same, opened, or none: no
+            const bool k = CapJustTightened(7, 0) && CapJustTightened(3, 7) && !CapJustTightened(7, 7) && !CapJustTightened(8, 7) && !CapJustTightened(0, 7) && !CapJustTightened(0, 0);
+            check(k, L"P461 cap step keeps quality: only when the cap tightens (none -> 7, 7 -> 3)");
         }
         {   // P460: the delivery check needs the screen to confirm (P455 threshold) when the renderer's counters are there;
             // the r11-04 case: 26 of 2171 late at 8x 29.97 / 240 Hz, 40 windows of 60 expected frames, the screen full
