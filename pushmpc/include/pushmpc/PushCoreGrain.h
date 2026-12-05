@@ -182,7 +182,14 @@ Texture2D<float>  A  : register(t0);
 Texture2D<float>  Bn : register(t1);
 Texture2D<float2> Pc : register(t2);
 RWTexture2D<float> Ao : register(u0);
+#ifdef GA_DOUBLE
+RWStructuredBuffer<uint2>  Bq   : register(u1);
+RWStructuredBuffer<uint2>  Wd   : register(u7);
+double LdW(uint i) { uint2 v = Wd[i]; return asdouble(v.x, v.y); }
+double LdB(uint i) { uint2 v = Bq[i]; return asdouble(v.x, v.y); }
+#else
 RWStructuredBuffer<float>  Bq   : register(u1);
+#endif
 RWStructuredBuffer<float4> Call : register(u2);
 RWStructuredBuffer<float4> Best : register(u3);
 RWStructuredBuffer<float2> Fm   : register(u4);
@@ -223,24 +230,49 @@ float2 PixF(int y, int x)
     float2 f = PixF((int)id.y, (int)id.x);
     precise float sy = clamp((float)id.y + f.x, 0.0f, (float)(H - 1)), sx = clamp((float)id.x + f.y, 0.0f, (float)(W - 1));
     int y0 = min((int)floor(sy), (int)H - 2), x0 = min((int)floor(sx), (int)W - 2);
+#ifdef GA_DOUBLE
+    double one = (double)1.0f; precise double ay = (double)sy - (double)(float)y0; precise double ax = (double)sx - (double)(float)x0;
+    precise double my = one - ay; precise double mx = one - ax;
+    precise double o = (((double)Bn[int2(x0, y0)] * my) * mx + ((double)Bn[int2(x0, y0 + 1)] * ay) * mx) + ((double)Bn[int2(x0 + 1, y0)] * my) * ax;
+    o = o + ((double)Bn[int2(x0 + 1, y0 + 1)] * ay) * ax;
+    uint lo, hi; asuint(o, lo, hi); Wd[id.y * W + id.x] = uint2(lo, hi);
+#else
     precise float ay = sy - (float)y0, ax = sx - (float)x0;
     precise float o = ((Bn[int2(x0, y0)] * (1.0f - ay) * (1.0f - ax) + Bn[int2(x0, y0 + 1)] * ay * (1.0f - ax)) + Bn[int2(x0 + 1, y0)] * (1.0f - ay) * ax) + Bn[int2(x0 + 1, y0 + 1)] * ay * ax;
     Ao[id.xy] = o;
+#endif
 }
 [numthreads(8, 8, 1)] void GaBlock(uint3 id : SV_DispatchThreadID)
 {
     uint BY = H / 8, BX = W / 8; if (id.x >= BX || id.y >= BY) return;
     int n = 2 * R + 1, q = (int)id.z, dy = q / n - R, dx = q % n - R;
+#ifdef GA_DOUBLE
+    precise double s = (double)0.0f;
+    for (int yy = 0; yy < 8; ++yy) { int y = (int)id.y * 8 + yy, ys = clamp(y + dy, 0, (int)H - 1);
+        for (int xx = 0; xx < 8; ++xx) { int x = (int)id.x * 8 + xx, xs = clamp(x + dx, 0, (int)W - 1);
+            if (pa0 == 0) { precise double d = (double)A[int2(x, y)] - LdW((uint)ys * W + (uint)xs); precise double qd = d * d; s = s + qd; }
+            else { precise float d = A[int2(x, y)] - Bn[int2(xs, ys)]; precise float qf = d * d; s = s + (double)qf; } } }
+    uint lo, hi; asuint(s, lo, hi); Bq[((uint)q * BY + id.y) * BX + id.x] = uint2(lo, hi);
+#else
     precise float s = 0.0f;
     for (int yy = 0; yy < 8; ++yy) { int y = (int)id.y * 8 + yy, ys = clamp(y + dy, 0, (int)H - 1);
         for (int xx = 0; xx < 8; ++xx) { int x = (int)id.x * 8 + xx; precise float d = A[int2(x, y)] - Bn[int2(clamp(x + dx, 0, (int)W - 1), ys)]; s = s + d * d; } }
     Bq[((uint)q * BY + id.y) * BX + id.x] = s;
+#endif
 }
 float Cost(int q, uint tx, uint ty)
 {
     uint BY = H / 8, BX = W / 8, o = (uint)q * BY * BX; int n = 2 * R + 1, dy = q / n - R, dx = q % n - R;
+#ifdef GA_DOUBLE
+    double b00 = LdB(o + ty * BX + tx), b10 = LdB(o + (ty + 1) * BX + tx), b01 = LdB(o + ty * BX + tx + 1), b11 = LdB(o + (ty + 1) * BX + tx + 1);
+    precise double pen = asdouble(pc0, pc1) * (double)(float)(dy * dy + dx * dx);
+    precise float v;
+    if (pa0 == 0) { precise double c = ((b00 + b10) + b01) + b11; precise double cp = c + pen; v = (float)cp; }
+    else { precise float c = (((float)b00 + (float)b10) + (float)b01) + (float)b11; precise float cp = c + (float)pen; v = cp; }
+#else
     precise float c = ((Bq[o + ty * BX + tx] + Bq[o + (ty + 1) * BX + tx]) + Bq[o + ty * BX + tx + 1]) + Bq[o + (ty + 1) * BX + tx + 1];
     precise float v = c + PEN * (float)(dy * dy + dx * dx);
+#endif
     if (q == R * n + R) v = v * BIAS;
     return v;
 }
@@ -248,7 +280,11 @@ float ParaF(float mm, float pp, float c)
 {
     precise float den = (mm - 2.0f * c) + pp;
     if (!(den > 1.0f && c > 0.0f)) return 0.0f;
+#ifdef GA_DOUBLE
+    precise float num = 0.5f * (mm - pp); precise double qd = (double)num / (double)max(den, 1e-9f); precise float r = (float)qd;
+#else
     precise float r = 0.5f * (mm - pp) / max(den, 1e-9f);
+#endif
     return clamp(r, -0.5f, 0.5f);
 }
 [numthreads(8, 8, 1)] void GaPick(uint3 id : SV_DispatchThreadID)
@@ -323,6 +359,15 @@ float KeysA(float t)
     if (t < 2.0f) { precise float v = ((-0.5f * t3 + 2.5f * t2) - 4.0f * t) + 2.0f; return v; }
     return 0.0f;
 }
+#ifdef GA_DOUBLE
+float KeysD(double t)
+{
+    if (t < (double)0.0f) t = -t; precise double t2 = t * t; precise double t3 = t2 * t;
+    if (t <= (double)1.0f) { precise double v = ((double)1.5f * t3 - (double)2.5f * t2) + (double)1.0f; return (float)v; }
+    if (t < (double)2.0f) { precise double v = (((double)(-0.5f) * t3 + (double)2.5f * t2) - (double)4.0f * t) + (double)2.0f; return (float)v; }
+    return 0.0f;
+}
+#endif
 [numthreads(8, 8, 1)] void GaWarpBic(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= W || id.y >= H) return;
@@ -331,7 +376,11 @@ float KeysA(float t)
     sy = clamp(sy, 0.0f, (float)(H - 1)); sx = clamp(sx, 0.0f, (float)(W - 1));
     float fy = floor(sy), fx = floor(sx); int y0 = (int)fy, x0 = (int)fx; precise float ty = sy - fy; precise float tx = sx - fx;
     float wy[4], wx[4];
+#ifdef GA_DOUBLE
+    [unroll] for (int k = 0; k < 4; ++k) { wy[k] = KeysD((double)ty - (double)(float)(k - 1)); wx[k] = KeysD((double)tx - (double)(float)(k - 1)); }
+#else
     [unroll] for (int k = 0; k < 4; ++k) { wy[k] = KeysA(ty - (float)(k - 1)); wx[k] = KeysA(tx - (float)(k - 1)); }
+#endif
     precise float o = 0.0f;
     [unroll] for (int i = 0; i < 4; ++i) { int yy = clamp(y0 + i - 1, 0, (int)H - 1); precise float a = 0.0f;
         [unroll] for (int j = 0; j < 4; ++j) { precise float m = wx[j] * Bn[int2(clamp(x0 + j - 1, 0, (int)W - 1), yy)]; a = a + m; }

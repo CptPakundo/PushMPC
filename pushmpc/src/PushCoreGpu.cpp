@@ -1234,10 +1234,14 @@ struct PushCore {
         ComPtr<ID3D11Buffer> cbA, cbM;
         ComPtr<ID3D11Texture2D> crop[3], outT, qs[3]; ComPtr<ID3D11ShaderResourceView> cropV[3]; ComPtr<ID3D11UnorderedAccessView> outU;
         Gm2Buf bq, cl, be, fm, gmd;
+        // P514 (step 3a): the GA_DOUBLE align kernels (bit-exact vs the meter's CPU align, P512): Bq 8 B, Wd (C x C, 8 B) at u7, pc0/pc1 = the
+        // double PEND bits, pad0 (HLSL pa0) = refine flag. Nothing sets it yet (the TEST ONLY meter driver of step 3b will); off = today's float arm.
+        bool alignDbl = false; Gm2Buf wd;
         std::deque<Gm2Tex> pool; size_t next = 0;
         uint64_t runs = 0;
     } gm2;
     static constexpr uint32_t kGm2X = 1184, kGm2Y = 554, kGm2C = 512;
+    static constexpr int kGm2RC = 8, kGm2RF = 4;   // search radius at the coarsest level / the finer levels (gm2Run's rf, <= RC: Bq holds 17^2 offsets)
     Gm2Tex& gm2Mk(uint32_t w, uint32_t h, DXGI_FORMAT f) {   // the same call order every frame -> the same textures
         if (gm2.next < gm2.pool.size()) return gm2.pool[gm2.next++];
         Gm2Tex& r = gm2.pool.emplace_back(); r.w = w; r.h = h; ++gm2.next;
@@ -1258,7 +1262,8 @@ struct PushCore {
         const struct { const char* ep; ComPtr<ID3D11ComputeShader>* o; } al[] = {{"GaGaussH", &gm2.gh}, {"GaGaussV", &gm2.gv}, {"GaBmean", &gm2.bm}, {"GaWarpBil", &gm2.wb},
             {"GaBlock", &gm2.bl}, {"GaPick", &gm2.pk}, {"GaMed3", &gm2.md}, {"GaMedian", &gm2.me}, {"GaCand", &gm2.ca}, {"GaField", &gm2.fd}, {"GaWarpBic", &gm2.wc},
             {"GaPix", &gm2.px}, {"GaQuarterMean", &gm2.qm}, {"GaCodesIn", &gm2.ci}};
-        for (const auto& a : al) if (!comp(gq::kHlslAlign, a.ep, nullptr, *a.o)) return bad(a.ep, hr);
+        const D3D_SHADER_MACRO gad[2] = {{"GA_DOUBLE", "1"}, {nullptr, nullptr}};
+        for (const auto& a : al) if (!comp(gq::kHlslAlign, a.ep, gm2.alignDbl ? gad : nullptr, *a.o)) return bad(a.ep, hr);
         if (!comp(gq::kHlsl, "GmWarp", nullptr, gm2.warp)) return bad("GmWarp", hr);
         const D3D_SHADER_MACRO wsf[2] = {{"GM_WSF", "1"}, {nullptr, nullptr}};
         const char* eps[4] = {"GmH1", "GmV1", "GmH2", "GmV2"};
@@ -1269,7 +1274,7 @@ struct PushCore {
         const uint32_t C = kGm2C, T = (C / 8) * (C / 8);
         auto mkb = [&](Gm2Buf& r, UINT n, UINT stride) { D3D11_BUFFER_DESC d{}; d.ByteWidth = n * stride; d.BindFlags = D3D11_BIND_UNORDERED_ACCESS; d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; d.StructureByteStride = stride;
             return SUCCEEDED(hr = d11->CreateBuffer(&d, nullptr, &r.b)) && SUCCEEDED(hr = d11->CreateUnorderedAccessView(r.b.Get(), nullptr, &r.u)); };
-        if (!mkb(gm2.bq, 289 * T, 4) || !mkb(gm2.cl, T, 16) || !mkb(gm2.be, T, 16) || !mkb(gm2.fm, T, 8) || !mkb(gm2.gmd, 1, 8)) return bad("align buffers", hr);
+        if (!mkb(gm2.bq, 289 * T, gm2.alignDbl ? 8 : 4) || (gm2.alignDbl && !mkb(gm2.wd, C * C, 8)) || !mkb(gm2.cl, T, 16) || !mkb(gm2.be, T, 16) || !mkb(gm2.fm, T, 8) || !mkb(gm2.gmd, 1, 8)) return bad("align buffers", hr);
         D3D11_TEXTURE2D_DESC d{}; d.Width = C; d.Height = C; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_P010; d.SampleDesc = {1, 0}; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         D3D11_SHADER_RESOURCE_VIEW_DESC rv{}; rv.Format = DXGI_FORMAT_R16_UINT; rv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; rv.Texture2D.MipLevels = 1;
         for (int k = 0; k < 3; ++k) if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gm2.crop[k])) || FAILED(hr = d11->CreateShaderResourceView(gm2.crop[k].Get(), &rv, &gm2.cropV[k]))) return bad("crop", hr);
@@ -1313,7 +1318,7 @@ struct PushCore {
         return true;
     }
     // s = this frame's ring count (centre = s - 1, neighbours s - 2 / s); called inside grainMergeRun after the =1 passes, before its state restore
-    void gm2Run(uint64_t s, uint32_t vw, uint32_t vh) {
+    void gm2Run(uint64_t s, uint32_t vw, uint32_t vh, int rf = kGm2RF) {
         namespace gq = pushmpc::grainmerge;
         if (gm2.broken) return;
         if (!grainMergeTileOnly() || vw < kGm2X + kGm2C || vh < kGm2Y + kGm2C) {
@@ -1322,23 +1327,26 @@ struct PushCore {
             return;
         }
         if (!gm2.init && !gm2Init()) return;
-        const uint32_t C = kGm2C;
-        // host / =1 state of every slot this arm binds (t0-t6, u0-u6, b0, the shader)
-        ComPtr<ID3D11ComputeShader> oldCs; ComPtr<ID3D11Buffer> oldCb; ID3D11ShaderResourceView* oldSrv[7] = {}; ID3D11UnorderedAccessView* oldUav[7] = {};
-        imm->CSGetShader(&oldCs, nullptr, nullptr); imm->CSGetConstantBuffers(0, 1, &oldCb); imm->CSGetShaderResources(0, 7, oldSrv); imm->CSGetUnorderedAccessViews(0, 7, oldUav);
+        const uint32_t C = kGm2C; rf = std::clamp(rf, 1, kGm2RC); const UINT nu = gm2.alignDbl ? 8 : 7;
+        // host / =1 state of every slot this arm binds (t0-t6, u0-u6 (u7 with the double kernels), b0, the shader)
+        ComPtr<ID3D11ComputeShader> oldCs; ComPtr<ID3D11Buffer> oldCb; ID3D11ShaderResourceView* oldSrv[7] = {}; ID3D11UnorderedAccessView* oldUav[8] = {};
+        imm->CSGetShader(&oldCs, nullptr, nullptr); imm->CSGetConstantBuffers(0, 1, &oldCb); imm->CSGetShaderResources(0, 7, oldSrv); imm->CSGetUnorderedAccessViews(0, nu, oldUav);
         const int ic = int((s - 1) % 3), ip = int((s - 2) % 3), in = int(s % 3);   // crop 0 = centre, 1 = t-1, 2 = t+1
         const D3D11_BOX box{kGm2X, kGm2Y, 0, kGm2X + C, kGm2Y + C, 1};
         imm->CopySubresourceRegion(gm2.crop[0].Get(), 0, 0, 0, 0, gmm.ring[ic].Get(), 0, &box);
         imm->CopySubresourceRegion(gm2.crop[1].Get(), 0, 0, 0, 0, gmm.ring[ip].Get(), 0, &box);
         imm->CopySubresourceRegion(gm2.crop[2].Get(), 0, 0, 0, 0, gmm.ring[in].Get(), 0, &box);
         gm2.next = 0;
-        ID3D11UnorderedAccessView* const nuu[7] = {}; ID3D11ShaderResourceView* const nul[7] = {};
+        ID3D11UnorderedAccessView* const nuu[8] = {}; ID3D11ShaderResourceView* const nul[7] = {};
         auto run = [&](ID3D11ComputeShader* cs, const gq::AlignConsts& c, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, ID3D11ShaderResourceView* p, ID3D11ShaderResourceView* su,
                        ID3D11UnorderedAccessView* ao, ID3D11UnorderedAccessView* po, UINT gx, UINT gy, UINT gz) {
             imm->UpdateSubresource(gm2.cbA.Get(), 0, nullptr, &c, 0, 0); imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbA.GetAddressOf());
-            ID3D11ShaderResourceView* sv[4] = {a, b, p, su}; ID3D11UnorderedAccessView* uv[7] = {ao, gm2.bq.u.Get(), gm2.cl.u.Get(), gm2.be.u.Get(), gm2.fm.u.Get(), po, gm2.gmd.u.Get()};
-            imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, 7, uv, nullptr); imm->Dispatch(gx, gy, gz);
-            imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, 7, nuu, nullptr);
+            ID3D11ShaderResourceView* sv[4] = {a, b, p, su}; ID3D11UnorderedAccessView* uv[8] = {ao, gm2.bq.u.Get(), gm2.cl.u.Get(), gm2.be.u.Get(), gm2.fm.u.Get(), po, gm2.gmd.u.Get(), gm2.wd.u.Get()};
+            imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, nu, uv, nullptr); imm->Dispatch(gx, gy, gz);
+            imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, nu, nuu, nullptr);
+        };
+        auto dset = [&](gq::AlignConsts& c, double lam, int refine) {   // notes-p512 gpuchain dset(): the double PEND bits + the refine flag
+            if (!gm2.alignDbl) return; const double p = 1e-3 + lam * 256.0; uint64_t u; std::memcpy(&u, &p, 8); c.pc0 = unsigned(u); c.pc1 = unsigned(u >> 32); c.pad0 = refine;
         };
         auto R32 = DXGI_FORMAT_R32_FLOAT, RG32 = DXGI_FORMAT_R32G32_FLOAT;
         auto codes = [&](int k, int sy, int sx) -> Gm2Tex& { gq::AlignConsts c = gq::MakeAlignConsts(C, C, 1, 0, 1, 0, false); c.SY = float(sy); c.SX = float(sx);
@@ -1426,7 +1434,7 @@ struct PushCore {
                             run(gm2.ca.Get(), cc, nullptr, nullptr, nullptr, nullptr, nullptr, P[k]->u.Get(), (c0.NX + 7) / 8, (c0.NY + 7) / 8, 1); }
                     }
                     for (int k = 0; k < nc; ++k) {   // search (gpuchain's): warp_bil by the candidate, block sums, pick
-                        const int R = l == 3 ? 8 : 4, nn = 2 * R + 1; const gq::AlignConsts c = gq::MakeAlignConsts(sz, sz, R, l == 3 ? 0.0 : 1.0, 0.98, k, l == 0);
+                        const int R = l == 3 ? kGm2RC : rf, nn = 2 * R + 1; gq::AlignConsts c = gq::MakeAlignConsts(sz, sz, R, l == 3 ? 0.0 : 1.0, 0.98, k, l == 0); dset(c, l == 3 ? 0.0 : 1.0, 0);
                         Gm2Tex& wn = gm2Mk(sz, sz, R32);
                         run(gm2.wb.Get(), c, nullptr, ln[l]->s.Get(), P[k]->s.Get(), nullptr, wn.u.Get(), nullptr, (sz + 7) / 8, (sz + 7) / 8, 1);
                         run(gm2.bl.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (sz / 8 + 7) / 8, (sz / 8 + 7) / 8, UINT(nn * nn));
@@ -1435,7 +1443,7 @@ struct PushCore {
                     const gq::AlignConsts cm = gq::MakeAlignConsts(sz, sz, 1, 0, 1, 0, false);
                     run(gm2.md.Get(), cm, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, (cm.NX + 7) / 8, (cm.NY + 7) / 8, 1);
                 }
-                const gq::AlignConsts cr = gq::MakeAlignConsts(C, C, 1, 0.0, 1.0, 0, true); const uint32_t NY = cr.NY, NX = cr.NX;
+                gq::AlignConsts cr = gq::MakeAlignConsts(C, C, 1, 0.0, 1.0, 0, true); dset(cr, 0.0, 1); const uint32_t NY = cr.NY, NX = cr.NX;
                 Gm2Tex* Fc = &gm2Mk(NX, NY, RG32); { gq::AlignConsts c = cr; c.CI = 0; run(gm2.fd.Get(), c, nullptr, nullptr, nullptr, nullptr, nullptr, Fc->u.Get(), (NX + 7) / 8, (NY + 7) / 8, 1); }
                 for (int it = 0; it < 2; ++it) {
                     Gm2Tex& wn = gm2Mk(C, C, R32);
@@ -1473,7 +1481,7 @@ struct PushCore {
                 veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2: centre ring frame {} seeds t-1 {} {} (gap {:.4f}), t+1 {} {} (gap {:.4f}), tile pasted",
                     s - 1, seed[0][0], seed[0][1], gap[0], seed[1][0], seed[1][1], gap[1]));
         }
-        imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 7, oldSrv); imm->CSSetUnorderedAccessViews(0, 7, oldUav, nullptr);
+        imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 7, oldSrv); imm->CSSetUnorderedAccessViews(0, nu, oldUav, nullptr);
         for (auto* v : oldSrv) if (v) v->Release();
         for (auto* v : oldUav) if (v) v->Release();
     }
