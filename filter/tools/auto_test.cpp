@@ -854,6 +854,38 @@ int main()
             check(c1 && c2 && c3 && c4 && c5, L"delivery check: one step down, back up after 60 s clean, 120 s after a second failure",
                   std::format(L"{} {} {} {} {} (n {})", c1, c2, c3, c4, c5, n));
         }
+        {   // P460: the delivery check needs the screen to confirm (P455 threshold) when the renderer's counters are there;
+            // the r11-04 case: 26 of 2171 late at 8x 29.97 / 240 Hz, 40 windows of 60 expected frames, the screen full
+            auto run10s = [](const std::vector<int>& miss) {   // missing frames per 250-ms window (60 expected each)
+                CapScreen cs;
+                for (int i = 0; i < 40; ++i) {
+                    ScrWin w; w.qpOk = true; w.expected = 60; const int m = i < int(miss.size()) ? miss[size_t(i)] : 0;
+                    w.drawn = uint32_t(60 - m); w.rdrop = 0; cs.Push(w);
+                }
+                return cs;
+            };
+            const bool lateNow = DeliveryOverloaded(26, 2171);
+            std::vector<int> full(40, 0); full[5] = full[17] = full[30] = 1;   // r11-04: 3 windows 1 frame short
+            const CapScreen sFull = run10s(full);
+            const bool a = lateNow && !DeliveryCapConfirmed(lateNow, sFull.valid, sFull.confirmed);
+            std::vector<int> burst(40, 0); burst[10] = 8; burst[11] = 8; burst[12] = 7; burst[13] = 7;   // 30 missing, 4 windows in a row > 10 %
+            const CapScreen sBurst = run10s(burst);
+            const bool capB = DeliveryCapConfirmed(lateNow, sBurst.valid, sBurst.confirmed);
+            DeliveryCap dc; const bool upd = dc.Update(capB, 8, 10000);
+            Settings capped; capped.preset = AutoPreset::Smoothness; capped.autoCap = dc.cap;
+            const Choice c = Decide(capped, { 1920, 1080, 29.97, false, 0.5 }, d4k, {}, {});
+            const bool b = capB && upd && dc.cap == 7 && c.multiplier == 4 && sBurst.missing == 30;
+            std::vector<int> spread(40, 0); for (int i = 0; i < 30; ++i) spread[size_t(i)] = 1;   // the same 30 missing, 1 per window
+            const CapScreen sSpread = run10s(spread);
+            const bool sp = !DeliveryCapConfirmed(lateNow, sSpread.valid, sSpread.confirmed);
+            CapScreen none;   // no IQualProp (or fallen back): nothing pushed -> today's rule
+            const bool n0 = DeliveryCapConfirmed(lateNow, none.valid, none.confirmed) && !DeliveryCapConfirmed(DeliveryOverloaded(9, 2171), none.valid, none.confirmed);
+            ScrWin tr; tr.qpOk = true; tr.expected = 60; tr.drawn = 40; tr.transition = true; CapScreen sTr; for (int i = 0; i < 40; ++i) sTr.Push(tr);
+            const bool t0 = sTr.valid == 0 && DeliveryCapConfirmed(lateNow, sTr.valid, sTr.confirmed);   // only transitions: no evidence
+            check(a && b && sp && n0 && t0, L"P460 delivery check + screen: 26 of 2171 late, screen full -> no cap; + 30 missing in 4 windows -> cap 7 -> 4x at 29.97 / 240 Hz; 30 spread -> no cap; no counters -> cap as before",
+                  std::format(L"full {} (valid {} conf {}); burst {} (conf {} cap {} -> {}x, missing {}); spread {} (conf {}); none {}; transitions {}",
+                              a, sFull.valid, sFull.confirmed, b, sBurst.confirmed, dc.cap, c.multiplier, sBurst.missing, sp, sSpread.confirmed, n0, t0));
+        }
         {   // bits per pixel at 1080p quality; Neural Rendering (CleanUp) only when the user turns it on, never by Auto
             const DWORD hvc1 = DWORD('H' | ('V' << 8) | ('C' << 16) | ('1' << 24)), h264 = DWORD('H' | ('2' << 8) | ('6' << 16) | ('4' << 24));
             const double web4k = BitsPerPixel(16.55e6, 3840, 2160, 24.0, hvc1), web1080 = BitsPerPixel(6e6, 1920, 1080, 23.976, h264), uhdbd = BitsPerPixel(60e6, 3840, 2160, 23.976, hvc1);

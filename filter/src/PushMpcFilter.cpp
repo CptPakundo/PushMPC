@@ -3151,6 +3151,11 @@ private:
     void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) { m_trEndQpc = Qpc(); MarkTeardown("the swap or quick start ended (retire or abandon)"); } }   // the swap ends (retire or abandon)
     // P455: the screen-confirmed step-down gate (PushMpcAdmission.h ScreenGate; delivery thread only, except the teardown stamp)
     pm::ScreenGate m_scrGate;
+    // P460: the screen evidence for Auto's delivery check (pushed on the delivery thread; the atomics are what the Auto loop reads)
+    pm::CapScreen m_capScr;
+    std::atomic<uint64_t> m_capScrValidA = 0, m_capScrConfA = 0, m_capScrExpA = 0, m_capScrMissA = 0;
+    uint64_t m_capScrValid0 = 0, m_capScrConf0 = 0, m_capScrExp0 = 0, m_capScrMiss0 = 0, m_capUnconfirmed = 0;   // Auto loop only
+    pm::LogGate m_capUnconfGate;
     std::atomic<int64_t> m_lastTeardownQpc = 0;   // a retire, quick handover, idle / parked graph close: no step-down for kScrTeardownMs
     int m_admQpDrawn = -1, m_admQpDropped = -1;   // the renderer's counts at the last admission window (-1 = no baseline)
     int64_t m_admQpQpc = 0;                       // when they were read
@@ -5737,6 +5742,11 @@ void CPushMpcFilter::AdmissionTick()
     // P455: this window's screen evidence into the gate before every excuse below, so the catastrophic backstop (more than
     // half the frames missing on screen for 2 s) steps down even inside a swap or the quick start (orchestrator decision 2)
     m_scrGate.Push(row.scr);
+    // P460: the same window into the delivery check's own screen history (Auto loop reads the atomics)
+    if (m_admQpState == 1 && !m_scrCnt.fallback) {
+        m_capScr.Push(row.scr);
+        m_capScrValidA = m_capScr.valid; m_capScrConfA = m_capScr.confirmed; m_capScrExpA = m_capScr.expected; m_capScrMissA = m_capScr.missing;
+    }
     // the step down (P455: one place for every rule; the history, the backoff and the log line as before)
     auto stepDown = [&](const char* rule) {
         if (m_admChanges && QpcMs(q - m_admLastUp) < 3000.0) m_admBackoffS = std::min(30.0, std::max(2.0, m_admBackoffS * 2.0));
@@ -6689,13 +6699,24 @@ void CPushMpcFilter::AutoLoop()
             // P376: the old count (late by the old stamp) for the counterfactual cap line; the excused frames are taken off
             // it too (they are counted in the rule in use, so the old figure is if anything a little high)
             const uint64_t lateOldAll = m_dropGen + m_lateDeliveredRaw, lateOld = lateOldAll - std::min(excused, lateOldAll);
-            if (!m_capWinQpc || settle) { m_capWinQpc = nq; m_capLate = late; m_capGen = gen; m_capLateOld = lateOld; }
+            // P460: the screen evidence (delivery thread, cumulative) at this tick
+            const uint64_t scrValid = m_capScrValidA.load(), scrConf = m_capScrConfA.load(), scrExp = m_capScrExpA.load(), scrMiss = m_capScrMissA.load();
+            if (!m_capWinQpc || settle) { m_capWinQpc = nq; m_capLate = late; m_capGen = gen; m_capLateOld = lateOld; m_capScrValid0 = scrValid; m_capScrConf0 = scrConf; m_capScrExp0 = scrExp; m_capScrMiss0 = scrMiss; }
             else if (QpcMs(nq - m_capWinQpc) >= 10000.0) {
                 const uint64_t dl = late - m_capLate, dg = gen - m_capGen;
                 const bool lateNow = pm::DeliveryOverloaded(dl, dg);
-                const bool over = lateNow && ap.multiplier > 2 && (!m_capState.cap || int(ap.multiplier) <= m_capState.cap);
+                // P460: late frames cap only when the screen confirms them (P455 threshold over this window); no screen evidence -> today's rule
+                const uint64_t dsv = scrValid - m_capScrValid0, dsc = scrConf - m_capScrConf0, dse = scrExp - m_capScrExp0, dsm = scrMiss - m_capScrMiss0;
+                const bool lateConf = pm::DeliveryCapConfirmed(lateNow, dsv, dsc);
+                if (lateNow && !lateConf && ap.multiplier > 2 && (!m_capState.cap || int(ap.multiplier) <= m_capState.cap)) {
+                    ++m_capUnconfirmed;
+                    if (m_capUnconfGate.Allow(QpcMs(nq), 30000.0))
+                        Log(std::format("Auto: {} of {} generated frames came late in 10 s at {}x, but the screen was full ({} of {} shown): no cap [P459/P460: screen windows {}, confirming 0; not confirmed so far {}, lines held back since the last {}]",
+                            dl, dg, ap.multiplier, dse - std::min(dsm, dse), dse, dsv, m_capUnconfirmed, m_capUnconfGate.TakeHeld()));
+                }
+                const bool over = lateConf && ap.multiplier > 2 && (!m_capState.cap || int(ap.multiplier) <= m_capState.cap);
                 const uint64_t dlOld = lateOld >= m_capLateOld ? lateOld - m_capLateOld : 0;
-                if (HoldExempt() && !m_heldNetOn.load() && !over && pm::DeliveryOverloaded(dlOld, dg) && ap.multiplier > 2 && (!m_capState.cap || int(ap.multiplier) <= m_capState.cap)) {
+                if (HoldExempt() && !m_heldNetOn.load() && !lateNow && pm::DeliveryOverloaded(dlOld, dg) && ap.multiplier > 2 && (!m_capState.cap || int(ap.multiplier) <= m_capState.cap)) {
                     // P376 (P375 critic a): log only, nothing changes: the old rule would have capped Auto here
                     ++m_oldWouldCap;
                     if (m_oldCapGate.Allow(QpcMs(nq), 30000.0))
@@ -6703,14 +6724,14 @@ void CPushMpcFilter::AutoLoop()
                             dlOld, dg, ap.multiplier, dl, ap.multiplier - 1, m_oldWouldCap, m_oldCapGate.TakeHeld()));
                 }
                 const int was = m_capState.cap;
-                if (lateNow && !over) m_capState.cleanMs = 0;   // late, but nothing to lower: not a clean stretch either
+                if (lateConf && !over) m_capState.cleanMs = 0;   // late, but nothing to lower: not a clean stretch either
                 else if (m_capState.Update(over, int(ap.multiplier), QpcMs(nq - m_capWinQpc))) {
                     if (over) Log(std::format("Auto: {} of {} generated frames came late or were dropped in 10 s at {}x although the GPU timings fit: at most {}x for now [P370: totals late by the old stamp {}, held on time {}; exemption {}]", dl, dg, ap.multiplier, m_capState.cap,
                                               m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? (m_heldNetOn.load() ? "on, safety net ON (held frames count)" : "on") : "off (old rule)"));
                     else Log(std::format("Auto: delivery clean for a while at most {}x: {}", was, m_capState.cap ? std::format("up to {}x again", m_capState.cap) : std::string("no cap")));
                 }
                 m_autoCap = m_capState.cap;
-                m_capWinQpc = nq; m_capLate = late; m_capGen = gen; m_capLateOld = lateOld;
+                m_capWinQpc = nq; m_capLate = late; m_capGen = gen; m_capLateOld = lateOld; m_capScrValid0 = scrValid; m_capScrConf0 = scrConf; m_capScrExp0 = scrExp; m_capScrMiss0 = scrMiss;
             }
         }
         s.autoCap = m_autoCap;

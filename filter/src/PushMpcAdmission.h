@@ -368,6 +368,30 @@ struct ScreenGate {
     }
     static bool Steps(ScrWhy w) { return w == ScrWhy::CostAndScreen || w == ScrWhy::SevereScreen || w == ScrWhy::Catastrophic; }
 };
+// P460: the screen evidence for Auto's delivery check (the P370 cap). The delivery thread pushes every admission window's
+// screen figures here (its own history: m_scrGate is reset at every step, flush and stop); the counts only grow, and the
+// Auto loop takes their change over its 10-s window. A window counts when the renderer's counters were read and are
+// trusted and no transition was open; "confirmed" = the P455 threshold (> 10 % missing in 4 of the last 6 such windows)
+// held after that window. No cost term: the P370 cap is for frames that come late although the GPU timings fit.
+constexpr uint64_t kCapScreenMinWins = 20;   // of ~40 windows per 10 s; fewer -> no screen evidence (today's rule)
+struct CapScreen {
+    ScreenGate g;
+    uint64_t valid = 0, confirmed = 0, expected = 0, missing = 0;
+    void Push(const ScrWin& w)
+    {
+        if (!w.qpOk || w.unknown != ScrUnknown::No || w.transition || !w.expected) return;
+        g.Push(w); ++valid; expected += w.expected;
+        const double m = double(w.expected) - double(w.drawn) + double(w.rdrop);
+        if (m > 0) missing += uint64_t(m);
+        if (g.Missing(6, 0.10, false) >= 4) ++confirmed;
+    }
+};
+// the delivery check with the screen's word (deltas over one Auto window): late frames cap only when the screen confirms
+// them; too few trusted windows (no IQualProp, counters fallen back, transitions) -> the delivery counts alone (before P460)
+inline bool DeliveryCapConfirmed(bool lateNow, uint64_t validWins, uint64_t confirmedWins)
+{
+    return lateNow && (validWins < kCapScreenMinWins || confirmedWins > 0);
+}
 // P456: the renderer's counters per window (AdmissionTick reads IQualProp once per window and passes the values here).
 // Stuck or reset -> the window's screen term is unknown (ScrUnknown); kScrUnknownFallback such windows in a row -> the
 // stream falls back to the rule without IQualProp (today's rule, the delivery counts) for good; Read returns true once then.
