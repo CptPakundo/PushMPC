@@ -46,6 +46,9 @@
 #include <dxgi1_6.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <tlhelp32.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -77,6 +80,105 @@ using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 
 namespace {
+
+// P312 --two-graph-mode 5 watchdog: armed from the handover to the last close; when nothing was presented / closed for 2 s it
+// samples every thread's stack twice (suspend, x64 unwind into a fixed buffer, resume, then name the frames), writes a
+// minidump and pushcore_debugPhase of the open graphs to watchdog.txt; after 20 s without progress it ends the process
+// (exit code 0xDEAD0005)
+std::atomic<int64_t> g_wdLast{0};
+std::atomic<bool> g_wdArmed{false};
+std::atomic<DWORD> g_wdMainTid{0}, g_wdCloseTid{0};
+std::atomic<void*> g_wdGraphs[3]{};   // quick (while its close has not returned), donor, main
+int64_t wdNow() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
+void wdTick() { g_wdLast = wdNow(); }
+int wdWalk(HANDLE th, DWORD64* pcs, int max) {
+    int n = 0;
+    __try {
+        CONTEXT c = {}; c.ContextFlags = CONTEXT_FULL;
+        if (!GetThreadContext(th, &c)) return 0;
+        for (; n < max && c.Rip; ++n) {
+            pcs[n] = c.Rip;
+            DWORD64 base = 0;
+            PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(c.Rip, &base, nullptr);
+            if (!rf) { if (!c.Rsp) { ++n; break; } c.Rip = *reinterpret_cast<DWORD64*>(c.Rsp); c.Rsp += 8; continue; }
+            PVOID hd = nullptr; DWORD64 ef = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, rf, &c, &hd, &ef, nullptr);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return n;
+}
+void wdSample(FILE* f, int which) {
+    const DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    std::vector<DWORD> tids;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 te{}; te.dwSize = sizeof(te);
+    if (snap != INVALID_HANDLE_VALUE && Thread32First(snap, &te)) do { if (te.th32OwnerProcessID == pid && te.th32ThreadID != self) tids.push_back(te.th32ThreadID); } while (Thread32Next(snap, &te));
+    if (snap != INVALID_HANDLE_VALUE) CloseHandle(snap);
+    fprintf(f, "=== sample %d: %zu threads (main %lu, quick-close %lu)\n", which, tids.size(), g_wdMainTid.load(), g_wdCloseTid.load());
+    static DWORD64 pcs[256][48];
+    static int ns[256];
+    const size_t cnt = std::min<size_t>(tids.size(), 256);
+    for (size_t i = 0; i < cnt; ++i) {   // walk all while each is suspended in turn; no allocation in between
+        ns[i] = 0;
+        HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tids[i]);
+        if (!th) continue;
+        if (SuspendThread(th) != DWORD(-1)) { ns[i] = wdWalk(th, pcs[i], 48); ResumeThread(th); }
+        CloseHandle(th);
+    }
+    alignas(SYMBOL_INFO) char symBuf[sizeof(SYMBOL_INFO) + 512];
+    for (size_t i = 0; i < cnt; ++i) {
+        const DWORD t = tids[i];
+        fprintf(f, "--- thread %lu%s%s\n", t, t == g_wdMainTid ? " [MAIN: submit/poll/present]" : "", t == g_wdCloseTid ? " [QUICK CLOSE]" : "");
+        for (int k = 0; k < ns[i]; ++k) {
+            HMODULE m = nullptr; char mod[MAX_PATH] = "?";
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(pcs[i][k]), &m) && m) {
+                GetModuleFileNameA(m, mod, MAX_PATH);
+                if (const char* s = strrchr(mod, '\\')) memmove(mod, s + 1, strlen(s));
+            }
+            auto* si = reinterpret_cast<SYMBOL_INFO*>(symBuf); memset(si, 0, sizeof(SYMBOL_INFO)); si->SizeOfStruct = sizeof(SYMBOL_INFO); si->MaxNameLen = 511;
+            DWORD64 disp = 0; IMAGEHLP_LINE64 ln{}; ln.SizeOfStruct = sizeof(ln); DWORD ld = 0;
+            const bool sym = SymFromAddr(GetCurrentProcess(), pcs[i][k], &disp, si) != FALSE;
+            const bool line = SymGetLineFromAddr64(GetCurrentProcess(), pcs[i][k], &ld, &ln) != FALSE;
+            fprintf(f, "  %2d %s+0x%llX %s%s+0x%llX %s:%lu\n", k, mod, m ? pcs[i][k] - reinterpret_cast<DWORD64>(m) : pcs[i][k], sym ? "" : "",
+                    sym ? si->Name : "?", sym ? disp : 0ull, line ? ln.FileName : "", line ? ln.LineNumber : 0ul);
+        }
+    }
+    fflush(f);
+}
+void wdStart(const std::filesystem::path& outDir, HMODULE dll) {
+    auto phaseFn = reinterpret_cast<int (*)(void*, char*, uint32_t)>(GetProcAddress(dll, "pushcore_debugPhase"));
+    std::thread([outDir, phaseFn] {
+        FILE* f = _wfopen((outDir / L"watchdog.txt").wstring().c_str(), L"w");
+        if (!f) return;
+        SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+        SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+        int samples = 0;
+        for (;;) {
+            Sleep(100);
+            if (!g_wdArmed) { samples = 0; continue; }
+            const int64_t idle = wdNow() - g_wdLast;
+            if (idle > 2000 && samples < 2 && idle > 2000 + 500 * samples) {
+                if (samples == 0) {
+                    fprintf(f, "HANG: no output / close for %lld ms\n", idle);
+                    std::printf("HANG: no output / close for %lld ms (stacks in watchdog.txt)\n", idle); std::fflush(stdout);
+                    HANDLE df = CreateFileW((outDir / L"hang.dmp").wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+                    if (df != INVALID_HANDLE_VALUE) {
+                        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), df, MINIDUMP_TYPE(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules | MiniDumpWithHandleData), nullptr, nullptr, nullptr);
+                        CloseHandle(df);
+                    }
+                }
+                const char* names[3] = {"quick", "donor", "main"};
+                for (int g = 0; g < 3; ++g) if (void* p = g_wdGraphs[g].load(); p && phaseFn) { char b[512]{}; phaseFn(p, b, sizeof(b)); fprintf(f, "phase %s: %s\n", names[g], b); }
+                wdSample(f, ++samples);
+            }
+            if (idle > 20000) {
+                fprintf(f, "HARD TIMEOUT: %lld ms without progress, ending the process\n", idle); fclose(f);
+                std::printf("HANG HARD TIMEOUT (%lld ms)\n", idle); std::fflush(stdout);
+                TerminateProcess(GetCurrentProcess(), 0xDEAD0005);
+            }
+        }
+    }).detach();
+}
 
 // Test switch PUSHMPC_TEST_D3D12_DEBUG=1: the D3D12 debug layer for every D3D12 device this process makes (pushcore's included;
 // enabled before pushcore loads) and a DBWIN listener thread that prints this process's debug output as "DBG: " lines. At exit:
@@ -532,9 +634,38 @@ int wmain(int argc, wchar_t** argv) {
     auto releaseSr = reinterpret_cast<int (*)(PushCore*)>(GetProcAddress(dll, "pushcore_release_video_sr"));
     auto upgradeSr = reinterpret_cast<int (*)(PushCore*)>(GetProcAddress(dll, "pushcore_upgrade_video_sr"));
     PushCore* donor = nullptr;
+    PushCore* quick = nullptr;
+    std::thread quickClose;
+    // P312 mode 5 (the P298 freeze): a quick graph (NIS + VFG, PUSHCORE_FLAG_QUICK_GRAPH | NO_WARM_CACHE, as the filter opens
+    // it) plays a few frames and is parked; the donor plays with RTX VSR (--srq 19 equivalent); the main graph opens with the
+    // anime upscaler (--anime); at the handover the donor is released (kept open) and the parked quick graph closes on
+    // another thread while the main graph keeps being fed
+    PushCoreSettings psQuick = ps, psDonor = ps;
+    if (twoGraphMode == 5) {
+        if (!useSettings) { std::cout << "two-graph mode 5 needs the settings route (--anime N)\n"; return 1; }
+        wdStart(outDir, dll);
+        psQuick.sr = 1; psQuick.srMethod = PUSHCORE_SR_METHOD_NIS; psQuick.animeSrModel = 0;
+        psDonor.sr = 1; psDonor.srMethod = PUSHCORE_SR_METHOD_RTX; psDonor.srQuality = 19; psDonor.animeSrModel = 0;
+        PushCoreConfig qc = cfg; qc.settings = &psQuick; qc.flags |= PUSHCORE_FLAG_QUICK_GRAPH | PUSHCORE_FLAG_NO_WARM_CACHE;
+        quick = api->open(&qc, &si, device.Get(), err, sizeof(err));
+        if (!quick) { std::cout << "two-graph mode 5: QUICK OPEN FAILED: " << err << "\n"; return 1; }
+        PushCoreOutputInfo qo{}; api->outputInfo(quick, &qo);
+        std::cout << "two-graph mode 5: quick graph open: " << qo.description << std::endl;
+        uint32_t fed = 0, outs = 0; PushCoreFrame qf[32];
+        for (int spin = 0; spin < 2000 && (fed < 8 || outs < 8u * qo.multiplier - (qo.multiplier - 1)); ++spin) {
+            if (fed < 8 && api->canSubmit(quick) && api->submit(quick, synTex.Get(), 0, int64_t(fed) * 333333 + 10000000, fed == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0) == PUSHCORE_OK) ++fed;
+            uint32_t n = 0;
+            if (api->poll(quick, qf, 32, &n, 5) != PUSHCORE_OK) break;
+            for (uint32_t i = 0; i < n; ++i) { imm4->Wait(qf[i].readyFence, qf[i].readyValue); api->presented(quick, qf[i].lease, imm.Get()); ++outs; }
+            imm->Flush();
+        }
+        std::cout << "two-graph mode 5: quick graph played " << fed << " sources, " << outs << " outputs; parked" << std::endl;
+        cfg.settings = &psDonor;
+    }
     if (twoGraphAt) {
         if (!shareNext || !releaseSr || !upgradeSr) { std::cout << "two-graph: share/release/upgrade exports missing\n"; return 1; }
         donor = api->open(&cfg, &si, device.Get(), err, sizeof(err));
+        if (twoGraphMode == 5) cfg.settings = &ps;
         if (!donor) { std::cout << "two-graph: DONOR OPEN FAILED: " << err << "\n"; return 1; }
         std::cout << "two-graph: donor graph open; main graph opens with the swap + share flags" << std::endl;
         if (twoGraphMode == 1) std::cout << "two-graph: donor released before the main graph opens: release " << releaseSr(donor) << std::endl;
@@ -644,6 +775,7 @@ int wmain(int argc, wchar_t** argv) {
     };
 
     auto present = [&](const PushCoreFrame& f) -> bool {
+        wdTick();
         if (f.width != oi.width || f.height != oi.height || !f.texture) ++sizeErrors;
         imm4->Wait(f.readyFence, f.readyValue);           // GPU-side wait for the graph's output
         imm->CopyResource(backbuffer.Get(), f.texture);   // the presenter's one pass
@@ -762,6 +894,19 @@ int wmain(int argc, wchar_t** argv) {
                 if (donor && submitted == twoGraphAt) {   // P294: the handover, as HandOverVideoSr runs it (release old, upgrade new, close old)
                     const int rr = releaseSr(donor), ur = twoGraphMode == 4 ? -9 : upgradeSr(core);
                     std::cout << "two-graph: handover after " << submitted << " frames: release " << rr << " upgrade " << ur << std::endl;
+                    if (twoGraphMode == 5 && quick) {   // P312: the parked quick graph closes on its own thread, the main graph keeps playing
+                        g_wdMainTid = GetCurrentThreadId(); g_wdGraphs[0] = quick; g_wdGraphs[1] = donor; g_wdGraphs[2] = core;
+                        wdTick(); g_wdArmed = true;
+                        quickClose = std::thread([&, q = quick] {
+                            g_wdCloseTid = GetCurrentThreadId();
+                            const auto t0 = Clock::now();
+                            std::cout << "two-graph mode 5: quick graph close starts on thread " << GetCurrentThreadId() << std::endl;
+                            api->close(q);
+                            g_wdGraphs[0] = nullptr; wdTick();
+                            std::cout << std::format("two-graph mode 5: quick graph closed in {:.0f} ms (while the main graph played)", msBetween(t0, Clock::now())) << std::endl;
+                        });
+                        quick = nullptr;
+                    }
                     if (twoGraphMode < 2) { api->close(donor); donor = nullptr; }
                     else std::cout << "two-graph: donor kept open until the end (mode " << twoGraphMode << ")" << std::endl;
                 }
@@ -889,7 +1034,18 @@ int wmain(int argc, wchar_t** argv) {
     std::cout << (pass ? "PASS" : "FAIL") << "\n";
 
     if (idleMs) { std::cout << "IDLE " << idleMs << " ms (core open, no frames)" << std::endl; Sleep(idleMs); std::cout << "IDLE done" << std::endl; }
-    if (donor && twoGraphMode >= 3) {   // P301: both graphs close at the same time (file close / seek after a retire)
+    if (twoGraphMode == 5) {
+        wdTick();
+        if (quickClose.joinable()) { std::cout << "two-graph mode 5: waiting for the quick graph's close" << std::endl; quickClose.join(); }
+        if (quick) { api->close(quick); quick = nullptr; }   // the handover never came
+        wdTick(); std::cout << "two-graph mode 5: closing the donor, then the main graph" << std::endl;
+        if (donor) { api->close(donor); donor = nullptr; g_wdGraphs[1] = nullptr; }
+        wdTick();
+        api->close(core); core = nullptr; g_wdGraphs[2] = nullptr;
+        g_wdArmed = false;
+        std::cout << "two-graph mode 5: all closed" << std::endl;
+    }
+    if (donor && (twoGraphMode == 3 || twoGraphMode == 4)) {   // P301: both graphs close at the same time (file close / seek after a retire)
         std::cout << "two-graph: closing both graphs together" << std::endl;
         std::thread td([&] { api->close(donor); });
         api->close(core); td.join(); donor = nullptr; core = nullptr;
