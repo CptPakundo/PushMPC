@@ -5315,6 +5315,12 @@ std::string ngxPrewarm(veyra::gfx::D3D12DeviceContext& ctx, const NgxJob& job) {
     }
     key.nrRuntime = int(engine::currentNrRuntime(nr));
     key.frameGeneration = false; key.fgBackend = 0; key.fgMultiplier = 1;
+    // P266: the same VSR 1.8.3 folder the graph's own NGX start lists first (EnhanceGraph resolveVsr183Directory), so a borrowed core serves 1.8.3
+    if (ctx.adapter().vendorId == 0x10DE && !GetEnvironmentVariableW(L"VEYRA_TEST_VFX_SR_LEGACY", nullptr, 0)) {
+        const auto dir = pipeline::VfgBackend::runtimeDirectory(job.runtimeDir);
+        std::error_code ec;
+        if (!dir.empty() && std::filesystem::is_regular_file(std::filesystem::path(dir) / L"nvngx_vsr.dll", ec)) key.vsrDirectory = std::filesystem::absolute(dir, ec).lexically_normal().wstring();
+    }
     const bool enabled = !ngx::FgCompatibilitySession::requested(ctx.adapter().vendorId, ctx.adapter().deviceId) &&
                          !GetEnvironmentVariableW(L"VEYRA_TEST_DISABLE_NGX_CORE_REUSE", nullptr, 0);
     if (!enabled) return "NGX core: not prewarmed (no core reuse on this GPU)";
@@ -5339,7 +5345,7 @@ std::string ngxPrewarm(veyra::gfx::D3D12DeviceContext& ctx, const NgxJob& job) {
     }
     auto host = std::make_shared<ngx::NgxCoreHost>();
     Status st = Status::Ok;
-    const bool ok = host->initialize(ctx.device(), job.runtimeDir, projectId.c_str(), engineVersion.c_str(), st);
+    const bool ok = host->initialize(ctx.device(), job.runtimeDir, projectId.c_str(), engineVersion.c_str(), st, {}, key.vsrDirectory);
     bool published = false;
     if (ok && gSharedCache->prepare(std::move(key), true)) {   // no graph uses the cache now: it waits in waitNgx
         gSharedCache->publish(host);
