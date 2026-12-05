@@ -5231,7 +5231,7 @@ void CPushMpcFilter::CopierLoop()
             }
             {
                 std::lock_guard<std::mutex> lk(m_autoLock);
-                const int lvl = m_fgLevel.load();
+                const int lvl = pm::LadderWanted(m_fgLevel.load(), m_rung2On.load());   // P497: fast-model (rung 2) timings tagged 3, never learned as the normal model's cost
                 for (uint32_t i = 0; i < gn; i++) m_autoTimings.push_back({ g[i], lvl, Qpc() });
                 while (m_autoTimings.size() > 2048) m_autoTimings.pop_front();
             }
@@ -7043,7 +7043,7 @@ void CPushMpcFilter::AutoLoop()
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
             // R-RATE1: the graph this rate holds (steady, full groups): kept for a later return to this rate
-            if (!inputs && rateSerial == rateSeen && m_fgLevel == 0) m_rateGraphs[rateKey] = { cur, c, s, d };
+            if (!inputs && rateSerial == rateSeen && m_fgLevel == 0 && !m_rung2On) m_rateGraphs[rateKey] = { cur, c, s, d };
             continue;
         }
         // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
