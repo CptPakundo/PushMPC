@@ -211,7 +211,7 @@ const char* deviceType(Ort* ort, const OrtEpDevice* d) {
 }
 
 // The EP devices of one plugin EP, of the wanted type ("" = any non-CPU first, then CPU). A plugin EP's devices carry
-// the name its factory reports, which is not always the EP's documented name: TensorRT-RTX 0.5.0 under ONNX Runtime 1.30
+// the name its factory reports, which is not always the EP's documented name: TensorRT-RTX 0.5.0 (and 0.5.1) under ONNX Runtime 1.30
 // reports the registration name ("trt-rtx") instead of NvTensorRTRTXExecutionProvider, so both are taken.
 std::vector<const OrtEpDevice*> epDevices(Ort* ort, const std::string& epName, const std::string& type, const std::string& regName = {}) {
     std::vector<const OrtEpDevice*> out;

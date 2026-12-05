@@ -73,25 +73,25 @@
   },
   "eps": {
     "trt-rtx": {
-      "what": "NVIDIA TensorRT for RTX as an ONNX Runtime plugin EP (NVIDIA/TensorRT-RTX-EP-ABI 0.5.0; bundles the TensorRT-RTX 1.7 runtime). RTX GPUs; JIT engine build on the user's GPU, cached. Host: ort/core.",
+      "what": "NVIDIA TensorRT for RTX as an ONNX Runtime plugin EP (NVIDIA/TensorRT-RTX-EP-ABI 0.5.1; bundles the TensorRT-RTX 1.8 runtime; the EP 0.5 line is tested with ONNX Runtime 1.25.0-1.30.0). RTX GPUs; JIT engine build on the user's GPU, cached. Host: ort/core.",
       "epName": "NvTensorRTRTXExecutionProvider",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "platforms": {
         "win-x64": {
-          "url": "https://files.pythonhosted.org/packages/ef/64/6a704b972f2c6806b3a13abce3e0d827deb0e4192e7f4240ffdafa8d099c/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.0-py3-none-win_amd64.whl",
-          "sha256": "609b19f7236c8522ef005a9f763003a78f492e5d871afad39fe1b247760eb3c7"
+          "url": "https://files.pythonhosted.org/packages/95/f0/9e95f800336a33d74161a2a03c5130928c1150d77a4438e759952bc6c5d1/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-win_amd64.whl",
+          "sha256": "0c07ab437d27711f92bd7caa57f7a23659d6e71124743ccfe5463f5cdc8c708a"
         },
         "win-arm64": {
-          "url": "https://files.pythonhosted.org/packages/bc/ce/466b4bf509bea2fc3e21fb72edb0233d02fdad4d1a362c591ba25bb7029d/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.0-py3-none-win_arm64.whl",
-          "sha256": "b60932e1acd243722915953e3dc6714327038d4f1db6b728de20cead0bc7c4ac"
+          "url": "https://files.pythonhosted.org/packages/47/27/722d2b0e061b49bce332c2b212ad29677ff82f87a7c07c69920cc9c993e2/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-win_arm64.whl",
+          "sha256": "e6e05242db9b99685106260940301567016ed967c669d7411dc500c34a26dc13"
         },
         "linux-x64": {
-          "url": "https://files.pythonhosted.org/packages/6b/ea/033a6d73b74a443cbf67247e3700b2a2f5076b37af4b00e433fbbd46fa6d/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.0-py3-none-manylinux_2_28_x86_64.whl",
-          "sha256": "32f575c633d171b4edf4b53d3bb22b72a6c9c0a850d2982ce9a788a5d40d3298"
+          "url": "https://files.pythonhosted.org/packages/f1/ea/0a3745665c0ee6ffda61120622a146936303a92a22e005216fa3dd02e0b4/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-manylinux_2_28_x86_64.whl",
+          "sha256": "bc3cc1e7bf58ccd6d7255eb15d61cac81c3e4517974bac025f9252bb8433bcee"
         },
         "linux-arm64": {
-          "url": "https://files.pythonhosted.org/packages/9c/5e/9b63610651a0f5d2c8712b84f64c8cee3b3b83564cc20be207d00272d982/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.0-py3-none-manylinux_2_35_aarch64.whl",
-          "sha256": "1f0bb2b89bb3dfd43096fccb8ec1f581c266c5852c4e6ba672b7bf790c8c96c2"
+          "url": "https://files.pythonhosted.org/packages/65/01/9abf3a8fcd958a41b39ae31e3f65dad372f23eb6941bbce0835d8ef011d9/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-manylinux_2_35_aarch64.whl",
+          "sha256": "e6119dcfa3b49793bed3f7be542bfe3b8d55e68acf68b6e9af54e2d2e0c6badc"
         }
       },
       "extract": [

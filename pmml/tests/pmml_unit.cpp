@@ -331,7 +331,7 @@ static void upscaleRun() {
 static void epNames() {
     using pmml::detail::epDeviceMatches;
     CHECK(epDeviceMatches("NvTensorRTRTXExecutionProvider", "NvTensorRTRTXExecutionProvider", "trt-rtx"));
-    CHECK(epDeviceMatches("trt-rtx", "NvTensorRTRTXExecutionProvider", "trt-rtx"));   // ORT 1.30 + EP 0.5.0
+    CHECK(epDeviceMatches("trt-rtx", "NvTensorRTRTXExecutionProvider", "trt-rtx"));   // ORT 1.30 + EP 0.5.0 / 0.5.1
     CHECK(!epDeviceMatches("CPUExecutionProvider", "NvTensorRTRTXExecutionProvider", "trt-rtx"));
     CHECK(!epDeviceMatches("qnn", "NvTensorRTRTXExecutionProvider", "trt-rtx"));
     CHECK(!epDeviceMatches("trt-rtx", "NvTensorRTRTXExecutionProvider", ""));
