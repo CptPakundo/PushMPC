@@ -338,10 +338,17 @@ float KeysA(float t)
         precise float mo = wy[i] * a; o = o + mo; }
     Ao[id.xy] = o;
 }
+// R7b-5e-2b (P476): GA_SD_SEED: the integer seed comes from the GPU phasecorr Sd buffer at t4 (asint .xy; int -> float exact, |seed| <= 256)
+#ifdef GA_SD_SEED
+StructuredBuffer<uint4> SdIn : register(t4);
+float2 SeedYX() { uint4 v = SdIn[0]; return float2((float)asint(v.x), (float)asint(v.y)); }
+#else
+float2 SeedYX() { return float2(SY, SX); }
+#endif
 [numthreads(8, 8, 1)] void GaPix(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= W || id.y >= H) return;
-    precise float2 f = PixF((int)id.y, (int)id.x) + float2(SY, SX);
+    precise float2 f = PixF((int)id.y, (int)id.x) + SeedYX();
     Po[id.xy] = f;
 }
 // R7b-4 (P449): GaQuarterMean: Ao (H x W = input / 4) = 4x4 block means of A (row-major sum, / 16), the phasecorr input.
@@ -359,7 +366,7 @@ Texture2D<uint> Su : register(t3);
 [numthreads(8, 8, 1)] void GaCodesIn(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= W || id.y >= H) return;
-    int y = clamp((int)id.y + (int)SY, 0, (int)H - 1), x = clamp((int)id.x + (int)SX, 0, (int)W - 1);
+    float2 sd = SeedYX(); int y = clamp((int)id.y + (int)sd.x, 0, (int)H - 1), x = clamp((int)id.x + (int)sd.y, 0, (int)W - 1);
     Ao[id.xy] = (float)(Su[int2(x, y)] >> 6);
 }
 )HLSL";
