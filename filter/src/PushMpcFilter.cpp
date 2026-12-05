@@ -3060,6 +3060,19 @@ private:
     uint32_t m_admExcuseLogs = 0;
     uint32_t m_admSwapLogs = 0, m_admSwapWins = 0;   // P278: the swap's excused windows (lines logged, windows), per swap
     uint64_t m_admSwapLate = 0;                      // P278: late generated frames excused in this swap
+    // P282: the swap admission trace (trace only; behaviour keeps reading m_swap under m_coreLock): the swap's open state
+    // and times mirrored in atomics, so a tick whose try-lock is busy is still traced; two shadow histories of the normal
+    // rules without the swap excuse (PushMpcAdmission.h AdmShadow), seeded at the swap's first traced window
+    std::atomic<bool> m_trSwapOpen = false;
+    std::atomic<int64_t> m_trSwapQpc = 0, m_trHandoverQpc = 0, m_trEndQpc = 0;
+    std::atomic<uint32_t> m_trSwapId = 0;
+    uint32_t m_trSeenId = 0, m_trLines = 0;
+    bool m_trRetired = false;
+    pm::AdmShadow m_trBuilt, m_trDesigned;
+    void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) m_trEndQpc = Qpc(); }   // the swap ends (retire or abandon)
+    // P282 (A5): MPC-VR Deliver calls over 8 ms (rate cap: 20 per swap span, 1 per second outside it)
+    uint32_t m_dlvSlowSpanLines = 0, m_dlvSlowSpanId = 0;
+    int64_t m_dlvSlowLastQpc = 0;
     double m_admRouteMs = 0;
     // round 6: the stream's end came from upstream (EndOfStream until the next start / flush): the end drain is not steady delivery
     std::atomic<bool> m_eosSeen = false;
@@ -4090,7 +4103,7 @@ void CPushMpcFilter::RetireOld(const char* why)
     if (m_swap) {
         // P259: the old graph sent its last frame: the new graph's multiplier paces from here (its frames come only now:
         // the copier polls the old graph until it retires), and the FG admission starts as after a reload
-        m_swap = false;
+        m_swap = false; SwapTraceEnd();
         m_holdsOnlyPending = false;   // P260: a holds-only change is in (the new graph runs them)
         m_mult = m_swapMult ? m_swapMult : 1;
         const int was = m_fgLevel.load();
@@ -4169,6 +4182,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         m_api->setSettings(m_core, &m_runSettings);   // the running graph plays on as it was built
         m_swapJob = job; m_swap = true; m_swapPs = ps; m_swapQpc = Qpc(); m_quickQpc = m_swapQpc;
         m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0;   // P278: the swap's excuse counts start again
+        m_trSwapQpc = m_swapQpc; m_trHandoverQpc = 0; m_trEndQpc = 0; ++m_trSwapId; m_trSwapOpen = true;   // P282: trace only
         m_quickPhase = true;   // Auto and further reloads wait until the new graph took over (as at the quick start)
     }
     m_settingsPending = false;
@@ -4263,16 +4277,17 @@ void CPushMpcFilter::TrySwapHandover(REFERENCE_TIME pts, const PushCoreSubmitTim
     // P278: the new graph starts at its own level (PushMpcAdmission.h AdmissionNewGraph: full groups) from its first frame,
     // not at the old graph's level until the retire (P275: a level-1 handover kept 2X midpoints queued past the retire);
     // RetireOld then finds the level already set (no second line) and gives the new graph its grace windows as before
+    // P282: the decision is PushMpcAdmission.h AdmissionAtHandover (moved there unchanged, so auto_test drives it)
     const int levelWas = m_fgLevel.load();
-    const pm::AdmNewGraph ngAtHandover = pm::AdmissionNewGraph(levelWas);
-    if (m_cfg.admission) tt.fgLevel = ngAtHandover.level;
+    const pm::AdmHandover ho = pm::AdmissionAtHandover(m_cfg.admission, levelWas);
+    if (ho.submitLevel >= 0) tt.fgLevel = ho.submitLevel;
     const int r = m_api->submit2(next, m_upload.Get(), 0, pts, PUSHCORE_SUBMIT_DISCONTINUITY, &tt);
     if (r != PUSHCORE_OK) { fail(std::format("the new graph refused its first frame: {} {}", r, m_api->lastError(next))); return; }
-    if (m_cfg.admission && levelWas != ngAtHandover.level) {
-        m_fgLevel = ngAtHandover.level;
-        Log(std::format("FG admission: the new graph starts at {} at handover (the old graph ran {})", ngAtHandover.level == 0 ? "full groups" : "2X midpoints",
-            levelWas == 1 ? "2X midpoints only" : levelWas == 2 ? "no generated frames" : "full groups"));
+    if (ho.changed) {
+        m_fgLevel = ho.submitLevel;
+        Log(ho.line);
     }
+    m_trHandoverQpc = Qpc();   // P282: trace only (the trace's phase)
     m_swapJob.reset();
     m_oldCore = m_core; m_core = next;
     m_handoverPts = pts; m_discardUpTo = pts;
@@ -4299,7 +4314,7 @@ void CPushMpcFilter::AbandonSwap(const char* why, bool retry)
         else if (m_swapJob->core) { CloseAsync(m_api, m_swapJob->core, "the swap's new graph (abandoned)"); m_swapJob->core = nullptr; }
     }
     m_swapJob.reset();
-    if (!m_oldCore) { m_swap = false; m_quickPhase = false; }
+    if (!m_oldCore) { m_swap = false; SwapTraceEnd(); m_quickPhase = false; }
     Log(std::format("settings reload: seamless swap abandoned ({}){}", why, retry ? ": the graph is rebuilt in place instead" : ""));
     // retry: a holds-only change keeps m_holdsOnlyPending, so DrainBeforeReload keeps the holds as they run (HoldsSwapRefused)
     if (retry) { m_noSwapOnce = true; m_settingsPending = true; SetEvent(m_hSubmit); }
@@ -4356,7 +4371,7 @@ void CPushMpcFilter::CloseCore()
         // too, below: its close would wait for that build); one that opened but never took over closes here
         bool swapPending = false;
         if (m_swapJob) { { std::lock_guard<std::mutex> jl(m_swapJob->lock); swapPending = !m_swapJob->done; } AbandonSwap("the file closes", false); }
-        m_swap = false;
+        m_swap = false; SwapTraceEnd();
         if (m_oldCore) { PushCore* o = m_oldCore; m_oldCore = nullptr; CloseAsync(m_api, o, "the quick graph"); }
         CloseRetired("the file closes");
         m_quickPhase = false; m_discardUpTo = INT64_MIN;
@@ -4456,7 +4471,7 @@ void CPushMpcFilter::DeviceLost(int where, const std::string& what)
         std::lock_guard<std::mutex> lk(m_coreLock);
         if (m_oldCore) { SehClose(m_api, m_oldCore); m_oldCore = nullptr; }
         if (m_retired) { SehClose(m_api, m_retired); m_retired = nullptr; }
-        AbandonSwap("device lost", false); m_swap = false;
+        AbandonSwap("device lost", false); m_swap = false; SwapTraceEnd();
         m_quickPhase = false;
         if (m_core) { SehClose(m_api, m_core); m_core = nullptr; }
     }
@@ -4933,7 +4948,7 @@ void CPushMpcFilter::CopierLoop()
                 std::lock_guard<std::mutex> lk(m_coreLock);
                 if (m_oldCore) { CloseAsync(m_api, m_oldCore, "the quick graph (no-output guard)"); m_oldCore = nullptr; }
                 if (m_core) { CloseAsync(m_api, m_core, "pushcore (no-output guard)"); m_core = nullptr; }
-                AbandonSwap("no-output guard", false); m_swap = false;
+                AbandonSwap("no-output guard", false); m_swap = false; SwapTraceEnd();
                 m_quickPhase = false;
             }
             SetEvent(m_hLease);
@@ -5220,6 +5235,19 @@ void CPushMpcFilter::DelivererLoop()
         const HRESULT hr = m_pOutput->Deliver(it.sample);
         m_inDeliver = false;
         const int64_t q1 = Qpc();
+        // P282 (A5, diagnostics only): an MPC-VR Deliver call over 8 ms, one line each (at most 20 per swap trace span,
+        // at most one per second outside it); qpc in ms as the frame CSV's first column
+        if (QpcMs(q1 - q0) > 8.0) {
+            const uint32_t sid = m_trSwapId.load(); const bool sOpen = m_trSwapOpen.load(); const int64_t sEnd = m_trEndQpc.load();
+            const bool span = sid != 0 && pm::SwapTraceSpan(sOpen, (sOpen || !sEnd) ? -1.0 : QpcMs(q1 - sEnd));
+            if (span && m_dlvSlowSpanId != sid) { m_dlvSlowSpanId = sid; m_dlvSlowSpanLines = 0; }
+            if (span ? m_dlvSlowSpanLines < 20 : QpcMs(q1 - m_dlvSlowLastQpc) >= 1000.0) {
+                if (span) ++m_dlvSlowSpanLines; else m_dlvSlowLastQpc = q1;
+                Log(std::format("Deliver blocked {:.1f} ms at qpc {:.3f} ms, frame {} (source {}), queue {}{}", QpcMs(q1 - q0), QpcMs(q0),
+                    it.kind == 0 ? "real" : it.kind == 1 ? "generated" : "source", it.src, depth,
+                    span ? std::format(", swap +{:.0f} ms", QpcMs(q0 - m_trSwapQpc.load())) : std::string()));
+            }
+        }
         if (change && SUCCEEDED(hr)) {
             Out()->SetMt(changed);
             m_deliveredFmt = it.sample->fmt;
@@ -5265,7 +5293,44 @@ void CPushMpcFilter::AdmissionTick()
     const uint64_t presAll = m_delGen, lateAll = m_dropGen + m_lateDelivered, dropAll = m_dropGen;
     const uint64_t pres = presAll - m_admGenPresented, late = lateAll - m_admGenLate, dropped = dropAll - m_admGenDropped;
     m_admGenPresented = presAll; m_admGenLate = lateAll; m_admGenDropped = dropAll;
-    if (!m_cfg.admission || m_mult < 2 || m_reloading || m_mode != Mode::Active) { m_admHistN = 0; m_admGood = 0; return; }
+    // P282: the swap admission trace (shadow only, nothing below reads it): one "FG admission trace:" line per window while
+    // a seamless swap is open and 2 s past its end, at every exit of this tick (the gate reads atomics, not m_coreLock)
+    const bool trOpen = m_trSwapOpen.load();
+    const int64_t trStart = m_trSwapQpc.load(), trHo = m_trHandoverQpc.load(), trEnd = m_trEndQpc.load();
+    const uint32_t trId = m_trSwapId.load();
+    const bool trOn = trId != 0 && pm::SwapTraceSpan(trOpen, (trOpen || !trEnd) ? -1.0 : QpcMs(q - trEnd));
+    if (trOn && m_trSeenId != trId) {
+        m_trSeenId = trId; m_trLines = 0; m_trRetired = false;
+        m_trBuilt.Seed(m_admHist, m_admHistN, m_admGrace.load(), m_fgLevel.load()); m_trDesigned = m_trBuilt;
+    }
+    if (trOn && !trOpen && trHo && !m_trRetired) { m_trRetired = true; m_trBuilt.NewGraph(); m_trDesigned.NewGraph(); }
+    bool trExcused = false, trSevere = false;
+    // feed: 2 = a judged window (both shadows), 1 = a window the real tick lost (as designed only), 0 = left out by the
+    // normal rules too (hold excuse), -1 = the history reset (both)
+    auto trace = [&](const char* exitWhy, int feed) {
+        if (!trOn) return;
+        std::string built, designed;
+        if (feed == 2) {
+            const pm::AdmCf b = m_trBuilt.Window(uint32_t(pres), uint32_t(late));
+            built = pm::AdmCfText(b, m_trBuilt.level);
+        } else if (feed == 1) built = "window lost (not judged)";
+        if (feed >= 1) {
+            const pm::AdmCf d = m_trDesigned.Window(uint32_t(pres), uint32_t(late));
+            designed = pm::AdmCfText(d, m_trDesigned.level);
+        }
+        if (feed == 0) built = designed = "left out (hold excuse)";
+        if (feed < 0) { m_trBuilt.ResetHistory(); m_trDesigned.ResetHistory(); built = designed = "history reset"; }
+        if (m_trLines >= uint32_t(pm::kSwapTraceLines)) return;
+        ++m_trLines;
+        const std::string why = trSevere ? std::string("grace window, severe: judged; ") + exitWhy : std::string(exitWhy);
+        Log(pm::SwapTraceLine({ QpcMs(q - trStart), trOpen ? (trHo ? "after handover" : "before handover") : (trHo ? "after retire" : "after the swap was abandoned"), why.c_str(),
+            pres, late, dropped, m_fgLevel.load(), m_admGrace.load(), trExcused, built.c_str(), designed.c_str() }));
+    };
+    if (!m_cfg.admission || m_mult < 2 || m_reloading || m_mode != Mode::Active) {
+        m_admHistN = 0; m_admGood = 0;
+        trace("not judged: admission off, single multiplier, reloading or not active (history reset)", -1);
+        return;
+    }
     int level = m_fgLevel;
     PushCoreStats st = { sizeof(st) };
     bool statsOk = true;
@@ -5273,7 +5338,7 @@ void CPushMpcFilter::AdmissionTick()
     {
         // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
         std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock);
-        if (!lk.owns_lock()) return;
+        if (!lk.owns_lock()) { trace("skipped: the core lock was busy (this window is lost)", 1); return; }
         swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1;
         if (!m_core || m_api->stats(m_core, &st) != PUSHCORE_OK) { st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false; }
     }
@@ -5306,6 +5371,7 @@ void CPushMpcFilter::AdmissionTick()
             ++m_admChanges;
             Log(std::format("FG admission: playback rate change; full groups measured {:.1f} ms against the new budget {:.1f} ms -> {} (reduced predicted {:.1f} ms)",
                 predictedFull, budget, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", reduced));
+            trace("playback rate change: stepped down (history reset)", -1);
             return;
         }
         if (level > 0 && fullFits) {
@@ -5314,9 +5380,10 @@ void CPushMpcFilter::AdmissionTick()
         } else if (level > 0) {
             Log(std::format("FG admission: flush; keeping {} (full groups predicted {:.1f} ms, budget {:.1f} ms)", level == 1 ? "2X midpoints" : "no generated frames", predictedFull, budget));
         }
+        trace("flush or rate change (history reset)", -1);
         return;
     }
-    if (m_State != State_Running) { m_admHistN = 0; m_admGood = 0; return; }
+    if (m_State != State_Running) { m_admHistN = 0; m_admGood = 0; trace("not judged: not running (history reset)", -1); return; }
     if (holdExcused && late > 0) {
         // a pair held whole, not a group over the GPU budget: this window is left out (the ones before it are kept); its
         // late frames are counted apart, and it is no clean window for a step up either
@@ -5325,13 +5392,16 @@ void CPushMpcFilter::AdmissionTick()
         if (m_admExcuseLogs++ < 8)
             Log(std::format("FG admission: {} of {} generated frames late ({} dropped) after a pair held whole (a flash / impact hold) while full groups measured {:.1f} ms fit the budget {:.1f} ms: not counted",
                 late, pres + late, dropped, predictedFull, budget));
+        trace("left out: hold excuse", 0);
         return;
     }
     if (m_admGrace > 0) {
         --m_admGrace;
-        if (!pm::GraceSevere(pres, late)) { m_admHistN = 0; m_admGood = 0; return; }
+        if (!pm::GraceSevere(pres, late)) { m_admHistN = 0; m_admGood = 0; trace("grace window, left out (not severe)", 2); return; }
+        trSevere = true;   // P282: trace only
     }
     if (pm::SwapExcused(swapOpen, swapMs, fullFits, pres, late)) {
+        trExcused = true;
         // P278 (PushMpcAdmission.h SwapExcused): a new graph opens beside this one (the idle quick graph closes first): its
         // creation work makes a few generated frames late while the measured cost fits; the window is left out (the ones
         // before it are kept), counted apart, and is no clean window for a step up either. A severe window, or one past
@@ -5341,6 +5411,7 @@ void CPushMpcFilter::AdmissionTick()
         if (m_admSwapLogs++ < 8)
             Log(std::format("FG admission: {} of {} generated frames late ({} dropped) while the swap's new graph opens, full groups measured {:.1f} ms fit the budget {:.1f} ms: not counted ({} late in {} window(s) of this swap so far)",
                 late, pres + late, dropped, predictedFull, budget, m_admSwapLate, m_admSwapWins));
+        trace("left out: swap excuse", 2);
         return;
     }
     for (int i = 3; i > 0; --i) m_admHist[i] = m_admHist[i - 1];
@@ -5363,6 +5434,7 @@ void CPushMpcFilter::AdmissionTick()
         ++m_admChanges;
         Log(std::format("FG admission: {} of {} generated frames late in {:.2f} s -> {} (next predicted step up after {:.0f} s; full groups measured {:.1f} ms{}, budget {:.1f} ms)",
             l, p + l, 0.25 * nWin, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", m_admBackoffS, predictedFull, routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget));
+        trace("stepped down", 2);
         return;
     }
     if (level > 0 && m_admGood >= 4 && q >= m_admHoldUntil) {
@@ -5378,8 +5450,11 @@ void CPushMpcFilter::AdmissionTick()
             ++m_admChanges;
             Log(std::format("FG admission: {} -> {} (full groups predicted {:.1f} ms{}, budget {:.1f} ms, ratio {:.2f})", why, level == 0 ? "full groups" : "2X midpoints", predictedFull,
                 routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget, ratio));
+            trace("stepped up", 2);
+            return;
         }
     }
+    trace("history pushed, keep", 2);
 }
 
 // ------------------------------------------------------------------------------------------------ Auto

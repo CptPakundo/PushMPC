@@ -17,6 +17,8 @@
 // on every few pairs) never start it.
 #pragma once
 #include <cstdint>
+#include <format>
+#include <string>
 
 namespace pm {
 
@@ -99,6 +101,84 @@ constexpr double kSwapExcuseMs = 2000.0;   // 8 windows of 250 ms
 inline bool SwapExcused(bool swapOpen, double msSinceSwapStart, bool costFits, uint64_t pres, uint64_t late)
 {
     return swapOpen && msSinceSwapStart >= 0.0 && msSinceSwapStart <= kSwapExcuseMs && costFits && late > 0 && !GraceSevere(pres, late);
+}
+
+// P282: swap admission TRACE (shadow only: nothing here changes a decision). While a seamless swap is open (and 2 s past
+// its end) AdmissionTick logs one "FG admission trace:" line per window with two counterfactuals of the normal rules
+// (two-window 25 %, four-window 12 % at full groups, grace windows, severe) WITHOUT the swap excuse: "as built" is fed
+// only the windows the real tick judged (a try-lock skip loses its window, as the build before P278 did); "as designed"
+// is fed every window (none lost). Both start from the real history, grace and level at the swap's first traced window
+// and take the new graph's reset (AdmissionNewGraph) at the retire. Not modelled: a step up, the probing one-window rule,
+// a flush or rate change inside the span (the history reset only).
+enum class AdmCf { Keep, GraceLeftOut, StepDown, AtLowest };
+struct AdmShadow {
+    AdmWin hist[4] = {};
+    int n = 0, grace = 0, level = 0;
+    void Seed(const AdmWin* h, int hn, int g, int lv) { for (int i = 0; i < 4; ++i) hist[i] = h[i]; n = hn; grace = g; level = lv; }
+    void NewGraph() { const AdmNewGraph ng = AdmissionNewGraph(level); level = ng.level; grace = ng.grace; n = ng.histN; }
+    void ResetHistory() { n = 0; }
+    // one window under the normal rules (AdmissionTick's order: grace, history, AdmissionBad without probing)
+    AdmCf Window(uint32_t pres, uint32_t late)
+    {
+        if (grace > 0) {
+            --grace;
+            if (!GraceSevere(pres, late)) { n = 0; return AdmCf::GraceLeftOut; }
+        }
+        for (int i = 3; i > 0; --i) hist[i] = hist[i - 1];
+        hist[0] = { pres, late };
+        n = n < 4 ? n + 1 : 4;
+        if (!AdmissionBad(hist, n, level, false)) return AdmCf::Keep;
+        if (level >= 2) return AdmCf::AtLowest;
+        ++level; n = 0; grace = 2;
+        return AdmCf::StepDown;
+    }
+};
+// plain words for one counterfactual verdict (levelAfter: the shadow's level after the window)
+inline const char* AdmCfText(AdmCf c, int levelAfter)
+{
+    switch (c) {
+    case AdmCf::StepDown: return levelAfter == 1 ? "step down to 2X" : "step down to no generated frames";
+    case AdmCf::GraceLeftOut: return "grace window, left out";
+    case AdmCf::AtLowest: return "bad, already at no generated frames";
+    default: return levelAfter == 0 ? "keep (full groups)" : levelAfter == 1 ? "keep (2X)" : "keep (no generated frames)";
+    }
+}
+// P282 (A4): the true late share of a window. pres = every generated frame delivered (on time or late), late = delivered
+// late + dropped, so the rules' late / (pres + late) counts the late-delivered frames twice in the denominator; the true
+// share is late / (delivered on time + late) = late / (pres + dropped). -1 = empty window.
+inline double TrueLateShare(uint64_t pres, uint64_t late, uint64_t dropped) { return pres + dropped ? double(late) / double(pres + dropped) : -1.0; }
+inline double RulesLateShare(uint64_t pres, uint64_t late) { return pres + late ? double(late) / double(pres + late) : -1.0; }
+// P282 (A2): the trace span: the swap open, or at most kSwapTraceAfterMs after it ended (retire or abandon); at most
+// kSwapTraceLines lines per swap
+constexpr double kSwapTraceAfterMs = 2000.0;
+constexpr int kSwapTraceLines = 24;
+inline bool SwapTraceSpan(bool swapOpen, double msSinceSwapEnd) { return swapOpen || (msSinceSwapEnd >= 0.0 && msSinceSwapEnd <= kSwapTraceAfterMs); }
+// P282: one trace line (AdmissionTick's trace; stable prefix "FG admission trace:" for a checker)
+struct SwapTraceIn {
+    double msSinceStart; const char* phase; const char* exitWhy;
+    uint64_t pres, late, dropped; int level, grace; bool swapExcused;
+    const char* built; const char* designed;
+};
+inline std::string SwapTraceLine(const SwapTraceIn& t)
+{
+    const double rs = RulesLateShare(t.pres, t.late), ts = TrueLateShare(t.pres, t.late, t.dropped);
+    return std::format("FG admission trace: +{:.0f} ms {}: {}; {} delivered, {} late ({} dropped): {:.1f} % as the rules count (late of delivered + late), true late share {:.1f} % ({} of {}); level {}, grace {} left; swap excuse {}; old rules as built: {}; as designed: {}",
+        t.msSinceStart, t.phase, t.exitWhy, t.pres, t.late, t.dropped, rs < 0 ? 0.0 : rs * 100.0, ts < 0 ? 0.0 : ts * 100.0, t.late, t.pres + t.dropped, t.level, t.grace,
+        t.swapExcused ? "applied" : "no", t.built, t.designed);
+}
+// P282 (item 2): the level the new graph's first submit carries at a swap's handover (TrySwapHandover; the decision moved
+// here unchanged): admission on -> the new graph's own level (AdmissionNewGraph: full groups); changed = it differs from
+// the old graph's level (then m_fgLevel is set and this one line is logged); admission off -> the submit's level is left
+// as it was (submitLevel -1) and nothing changes.
+struct AdmHandover { int submitLevel; bool changed; const char* line; };
+inline AdmHandover AdmissionAtHandover(bool admission, int levelWas)
+{
+    if (!admission) return { -1, false, nullptr };
+    const AdmNewGraph ng = AdmissionNewGraph(levelWas);
+    if (levelWas == ng.level) return { ng.level, false, nullptr };
+    return { ng.level, true,
+             levelWas == 1 ? "FG admission: the new graph starts at full groups at handover (the old graph ran 2X midpoints only)"
+                           : "FG admission: the new graph starts at full groups at handover (the old graph ran no generated frames)" };
 }
 
 }  // namespace pm

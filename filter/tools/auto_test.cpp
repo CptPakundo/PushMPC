@@ -1544,6 +1544,57 @@ int main()
             const int cutG = swapReplay(runBNoSwap, bFits, ex, l, a);
             check(cutG == 3 && l == 33 && a == 248, L"admission replay P274 B: the same windows with no swap step down to 2X as before (33 of 248)", std::format(L"cut {}, {} of {}", cutG, l, a));
         }
+        // P282: the swap trace's shadow rules (no behaviour change: trace only) and the handover's level decision
+        {
+            // the shadow = the real rules without the swap excuse: the P278 mild run with no swap steps down at the same window
+            AdmShadow sh; int cutS = -1;
+            const AdmWin mr[7] = { { 54, 0 }, { 54, 0 }, { 54, 0 }, { 50, 10 }, { 50, 10 }, { 50, 10 }, { 50, 10 } };
+            for (int i = 0; i < 7 && cutS < 0; ++i) if (sh.Window(mr[i].pres, mr[i].late) == AdmCf::StepDown) cutS = i;
+            check(cutS == 5 && sh.level == 1 && sh.n == 0 && sh.grace == 2, L"admission trace (P282): the shadow rules step down where the real rules do (mild run, window 5)", std::format(L"cut {}, level {}", cutS, sh.level));
+            // P281 run 5 (inference there: two windows lost to the busy try-lock): a clean window, 52 of 104 and 35 of 89
+            // lost, then 29 of 84: as designed (every window) steps down to 2X on the second lost one; as built (the lost
+            // windows not judged) keeps full groups
+            AdmShadow built, designed;
+            const AdmWin r5[4] = { { 54, 0 }, { 52, 52 }, { 54, 35 }, { 55, 29 } };
+            const bool lost[4] = { false, true, true, false };
+            AdmCf bLast = AdmCf::Keep, dAt2 = AdmCf::Keep;
+            for (int i = 0; i < 4; ++i) {
+                const AdmCf d = designed.Window(r5[i].pres, r5[i].late);
+                if (i == 2) dAt2 = d;
+                if (!lost[i]) bLast = built.Window(r5[i].pres, r5[i].late);
+            }
+            check(dAt2 == AdmCf::StepDown && std::string(AdmCfText(dAt2, 1)) == "step down to 2X", L"admission trace (P282): run 5 as designed (no window lost): step down to 2X at 35 of 89", std::format(L"level {}", designed.level));
+            check(bLast == AdmCf::Keep && built.level == 0 && std::string(AdmCfText(bLast, built.level)) == "keep (full groups)", L"admission trace (P282): run 5 as built (two windows lost to the lock): keep full groups", std::format(L"level {}", built.level));
+            // seeded from a level-1 history; the retire's reset gives the new graph full groups and two grace windows
+            AdmShadow sd; const AdmWin seedHist[4] = { { 54, 0 }, { 54, 0 }, {}, {} };
+            sd.Seed(seedHist, 2, 0, 1); sd.NewGraph();
+            const AdmCf g1 = sd.Window(50, 10);
+            check(sd.level == 0 && g1 == AdmCf::GraceLeftOut && sd.grace == 1 && sd.n == 0, L"admission trace (P282): after the retire the shadow starts at full groups; a mild grace window is left out");
+            check(AdmCfText(AdmCf::StepDown, 2) == std::string("step down to no generated frames") && AdmCfText(AdmCf::Keep, 1) == std::string("keep (2X)"), L"admission trace (P282): verdicts in plain words");
+            // A4: run 5's "35 of 88" window (53 delivered, 35 late, 1 dropped): the rules count 39.8 %, the true share is 35 of 54
+            const double rs = RulesLateShare(53, 35), ts = TrueLateShare(53, 35, 1);
+            check(std::abs(rs - 35.0 / 88.0) < 1e-9 && std::abs(ts - 35.0 / 54.0) < 1e-9 && TrueLateShare(0, 0, 0) < 0, L"admission trace (P282): true late share 35 of 54 (64.8 %) next to the rules' 35 of 88 (39.8 %)",
+                  std::format(L"{:.1f} % / {:.1f} %", rs * 100, ts * 100));
+            check(SwapTraceSpan(true, -1) && SwapTraceSpan(false, 0) && SwapTraceSpan(false, 2000) && !SwapTraceSpan(false, 2001) && !SwapTraceSpan(false, -1) && kSwapTraceLines == 24,
+                  L"admission trace (P282): the span is the swap open plus 2 s after its end; at most 24 lines per swap");
+            // item 2: TrySwapHandover's level decision (AdmissionAtHandover, moved there unchanged): a swap starting while
+            // the old graph runs 2X (level 1): the new graph's first submit carries level 0 and one line is logged
+            const AdmHandover h1 = AdmissionAtHandover(true, 1), h0 = AdmissionAtHandover(true, 0), h2 = AdmissionAtHandover(true, 2), hOff = AdmissionAtHandover(false, 1);
+            check(h1.submitLevel == 0 && h1.changed && h1.line && std::string(h1.line) == "FG admission: the new graph starts at full groups at handover (the old graph ran 2X midpoints only)",
+                  L"admission handover (P282): old graph at 2X -> the new graph's first submit at full groups, one line 'the new graph starts at full groups at handover'");
+            check(h0.submitLevel == 0 && !h0.changed && !h0.line, L"admission handover (P282): old graph at full groups -> level 0, no line");
+            check(h2.submitLevel == 0 && h2.changed && h2.line && std::string(h2.line).find("no generated frames") != std::string::npos, L"admission handover (P282): old graph at no generated frames -> full groups, one line");
+            check(hOff.submitLevel < 0 && !hOff.changed && !hOff.line, L"admission handover (P282): admission off -> the submit's level is left as it was, no line");
+            // the trace lines themselves (AdmissionTick formats them with SwapTraceLine): run 5's lost window and the
+            // as-designed step down, printed for the notes
+            const std::string tl1 = SwapTraceLine({ 846.0, "before handover", "skipped: the core lock was busy (this window is lost)", 52, 52, 3, 0, 0, false, "window lost (not judged)", "keep (full groups)" });
+            const std::string tl2 = SwapTraceLine({ 1098.0, "before handover", "skipped: the core lock was busy (this window is lost)", 54, 35, 0, 0, 0, false, "window lost (not judged)", "step down to 2X" });
+            const std::string tl3 = SwapTraceLine({ 1350.0, "before handover", "history pushed, keep", 55, 29, 0, 0, 0, false, "keep (full groups)", "grace window, left out" });
+            for (const std::string* s : { &tl1, &tl2, &tl3 }) wprintf(L"    %hs\n", s->c_str());
+            check(tl1.rfind("FG admission trace: +846 ms before handover: skipped: the core lock was busy", 0) == 0 && tl2.find("true late share 64.8 % (35 of 54)") != std::string::npos
+                      && tl2.find("as designed: step down to 2X") != std::string::npos && tl3.find("swap excuse no") != std::string::npos,
+                  L"admission trace (P282): trace lines start with 'FG admission trace:' and carry the true late share and both counterfactuals");
+        }
         wprintf(L"  round 6: %d failed\n", routeFails);
     }
     // ---- P71: robustness ports from Veyra 2.2.3 (P68 compare.md #3, #7) ----
