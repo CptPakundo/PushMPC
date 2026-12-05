@@ -479,7 +479,7 @@ public:
     {
         Raw r{shot, triplet, data, pitch, fmt, released, {}};
         if (!released) { const size_t rows = size_t(kSlots) * 2048; r.own.assign(data, data + pitch * rows); r.data = r.own.data(); }
-        { std::lock_guard l(mu_); if (raw_.size() + work_.size() >= size_t(kTriplets)) return false; raw_.push_back(std::move(r)); }
+        { std::lock_guard l(mu_); if (raw_.size() + work_.size() >= size_t(kTriplets)) return false; raw_.push_back(std::move(r)); ++inFlight_; }
         cv_.notify_all();
         return true;
     }
@@ -496,6 +496,13 @@ public:
         std::unique_lock l(mu_);
         drain_ = true; cv_.notify_all();
         return done_.wait_for(l, max, [this] { return !drain_; });
+    }
+    // P502 TEST ONLY (PUSHMPC_TEST_GRAIN_METER_SYNC_MS): waits until every submitted triplet is measured (an in-flight count, so a triplet
+    // between its raw and work queues counts); does NOT close the open shot (the 4th triplet's last tile does). False on timeout.
+    bool WaitIdleFor(std::chrono::milliseconds max)
+    {
+        std::unique_lock l(mu_);
+        return done_.wait_for(l, max, [this] { return inFlight_ == 0; });
     }
     // the shots measured so far (shot, result), for tests
     std::vector<std::pair<uint64_t, ref::Result>> Results() { std::lock_guard l(mu_); return results_; }
@@ -523,7 +530,7 @@ private:
     Log log_;
     std::mutex mu_; std::condition_variable cv_, done_;
     std::deque<Raw> raw_; std::deque<Trip> work_;
-    bool stop_ = false, drain_ = false;
+    bool stop_ = false, drain_ = false; int inFlight_ = 0;   // P502: triplets submitted and not yet fully measured
     uint64_t shot_ = 0; std::vector<ref::Block> blocks_; int trips_ = 0;
     std::vector<std::pair<uint64_t, ref::Result>> results_;
     uint64_t lvShot_ = 0; bool lvOk_ = false; double lvSd_[6] = {};   // P499: the newest shot's levels (under mu_)
@@ -589,7 +596,7 @@ private:
             if (!work_.empty()) {
                 Trip* t = &work_.front();
                 l.unlock(); Unit(*t); l.lock();
-                if (t->next == kTiles) work_.pop_front();
+                if (t->next == kTiles) { work_.pop_front(); if (inFlight_ > 0) --inFlight_; done_.notify_all(); }
                 continue;
             }
             if (drain_) { l.unlock(); CloseShot(); l.lock(); drain_ = false; done_.notify_all(); }

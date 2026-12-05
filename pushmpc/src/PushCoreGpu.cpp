@@ -980,6 +980,15 @@ struct PushCore {
             veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} (frames {}-{} since the shot start) read back {} submit(s) after its last copy ({} not ready), {} read, {} skipped; to the worker",
                 g.shot, g.triplet, gm::kCentre[g.triplet] - 1, gm::kCentre[g.triplet] + 1, gmSubmits - g.lastCopy, g.misses, gmRead, gmSkipped));
             g.state = 3;
+            // P502 TEST ONLY: PUSHMPC_TEST_GRAIN_METER_SYNC_MS=N: the submit waits up to N ms until the worker has measured every triplet
+            // handed over (so the next capture finds a free staging and the shot's table exists from the next submit on). Unset: no wait.
+            static const int syncMs = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_METER_SYNC_MS"); return e ? std::max(0, std::atoi(e)) : 0; }();
+            if (syncMs > 0) {
+                const auto t0 = Clock::now();
+                const bool idle = gmWorker->WaitIdleFor(std::chrono::milliseconds(syncMs));
+                veyra::log::info("pushcore", std::format("TEST ONLY grain meter: sync wait {} after {} ms (shot {} triplet {})", idle ? "done" : "timed out",
+                    std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count(), g.shot, g.triplet));
+            }
         }
         int t = -1;
         const int slot = gm::SlotOf(k, t);
@@ -1029,7 +1038,7 @@ struct PushCore {
         ComPtr<ID3D11Texture2D> tf[3]; ComPtr<ID3D11ShaderResourceView> tfs[3]; ComPtr<ID3D11UnorderedAccessView> tfu[3];
         ComPtr<ID3D11Texture2D> out; ComPtr<ID3D11UnorderedAccessView> outU; ComPtr<ID3D11Buffer> cb; ComPtr<ID3D11ComputeShader> cs[4];
         ComPtr<ID3D11Texture2D> stage; int stageState = 0; /* 0 none, 1 copied, 2 written */ int misses = 0;
-        uint64_t frames = 0, runs = 0; int64_t centrePts = 0, prevPts = 0; double sd[6] = {2, 2, 3, 3, 4, 4}; std::string dump;
+        uint64_t frames = 0, runs = 0; int64_t centrePts = 0, prevPts = 0; double sd[6] = {2, 2, 3, 3, 4, 4}; std::string dump; uint64_t dumpFrame = 4;   // P502: PUSHMPC_TEST_GRAIN_MERGE_DUMP_FRAME
         bool sdPinned = false; int sdLogged = -1;   // P499: PUSHMPC_TEST_GRAIN_MERGE_SD set (pinned wins); the last logged meter state (-1 none, 0 off, 1 on)
         ComPtr<ID3D11Texture2D> shown; ComPtr<ID3D11UnorderedAccessView> shownU; bool merged = false;   // P418: the centre frame with the merged luma (for its slot)
         ComPtr<ID3D11Texture2D> slotStage, origStage; int slotState = 0; int64_t slotPts = 0;   // P423: tile of the SHOWN slot + of the raw centre (P010) read back
@@ -1093,6 +1102,7 @@ struct PushCore {
             gmm = GmmState{};
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_SD")) { double v[6]; if (std::sscanf(e, "%lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) { for (int b = 0; b < 6; ++b) gmm.sd[b] = v[b]; gmm.sdPinned = true; } }
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP")) gmm.dump = e;
+            if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP_FRAME")) gmm.dumpFrame = uint64_t(std::max(2, std::atoi(e)));   // P502 TEST ONLY (default 4)
             const char* eps[4] = {"GmH1", "GmV1", "GmH2", "GmV2"};
             for (int i = 0; i < 4; ++i) {
                 ComPtr<ID3DBlob> b, err;
@@ -1125,7 +1135,7 @@ struct PushCore {
             if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &gmm.cb))) return bad("constant buffer", hr);
             gmm.init = true; gmm.w = sd.Width; gmm.h = sd.Height;
             veyra::log::info("pushcore", std::format("TEST ONLY grain merge on: {}x{} P010 luma (texture {}x{}), levels {} {} {} {} {} {}, centre = the previous frame, test texture only (not in the slot){}",
-                vw, vh, sd.Width, sd.Height, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5], gmm.dump.empty() ? "" : ", tile (1184,554) of centre frame 4 read back"));
+                vw, vh, sd.Width, sd.Height, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5], gmm.dump.empty() ? std::string() : std::format(", tile (1184,554) of centre frame {} read back", gmm.dumpFrame)));
         }
         // the read-back of an earlier tile copy (never waits)
         if (gmm.stageState == 1) {
@@ -1142,7 +1152,7 @@ struct PushCore {
                 }
                 imm->Unmap(gmm.stage.Get(), 0);
                 gmm.stageState = 2;
-                veyra::log::info("pushcore", std::format("TEST ONLY grain merge: tile of centre frame 4 (pts {}) read back {} submit(s) later ({} not ready), written: {}", gmm.centrePts, gmm.misses + 1, gmm.misses, ok ? "yes" : "NO"));
+                veyra::log::info("pushcore", std::format("TEST ONLY grain merge: tile of centre frame {} (pts {}) read back {} submit(s) later ({} not ready), written: {}", gmm.dumpFrame, gmm.centrePts, gmm.misses + 1, gmm.misses, ok ? "yes" : "NO"));
             }
         }
         if (gmm.slotState == 1) gmSlotDump();   // P423
@@ -1162,7 +1172,7 @@ struct PushCore {
             if (!gmWorker) for (double& v : gmm.sd) v = 0;
             if (int(on) != gmm.sdLogged) {
                 gmm.sdLogged = int(on);
-                veyra::log::info("pushcore", std::format("TEST ONLY grain merge: shot {} levels {} (from the meter) {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}", gmClock.shot,
+                veyra::log::info("pushcore", std::format("TEST ONLY grain merge: shot {} levels {} (from the meter) {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}", gmClock.shot,
                     on ? "on" : "off (no table for this shot yet / abstain)", gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
             }
         }
@@ -1193,7 +1203,7 @@ struct PushCore {
         for (auto* v : oldSrv) if (v) v->Release();
         for (auto* v : oldUav) if (v) v->Release();
         ++gmm.runs;
-        if (s - 1 == 4 && !gmm.dump.empty() && gmm.stageState == 0 && vw >= 1184 + 512 && vh >= 554 + 512) {
+        if (s - 1 == gmm.dumpFrame && !gmm.dump.empty() && gmm.stageState == 0 && vw >= 1184 + 512 && vh >= 554 + 512) {
             const D3D11_BOX box{1184, 554, 0, 1184 + 512, 554 + 512, 1};
             imm->CopySubresourceRegion(gmm.stage.Get(), 0, 0, 0, 0, gmm.out.Get(), 0, &box);
             gmm.stageState = 1; gmm.centrePts = centrePts;
