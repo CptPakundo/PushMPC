@@ -123,6 +123,7 @@ extern "C" {
 using Microsoft::WRL::ComPtr;
 
 namespace {
+thread_local bool tSwapNextOpen = false;   // P290: pushcore_swap_next_open (the filter's swap thread, around its open)
 using Clock = std::chrono::steady_clock;
 double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 std::string narrow(const std::wstring& s) {
@@ -932,6 +933,8 @@ struct PushCore {
     pushmpc::HeldDetector held;
     bool heldEligible = false;             // the test pass initialised on this device
     bool warming = false;                  // warmUp(): synthetic frames go straight to the graph
+    bool swapOpen = false;                 // P290: opened by a seamless swap (pushcore_swap_next_open), next to a playing graph
+    bool warmReduced = false;              // P290 (a2): the swap's warm-up frame-generation groups run midpoint only
     pushmpc::held::Retimer retimer;
     pushmpc::held::HeldRatio heldRatio{240};
     // round 16 (HeldFrames.h RepeatCadence): a repeat the strict test misses (a 24p-in-29.97 pulldown repeat coded with
@@ -2896,6 +2899,7 @@ struct PushCore {
                 batch.identity.sourceFrameId, admitCtx.level, admitCtx.queuedMs, costFull.q75(), costFull.size(), costReduced.q75(), costReduced.size(),
                 st.fgFull, st.fgReduced, st.fgSkipped));
         }
+        if (warming && warmReduced && !warmingHistory && multiplier > 2) return D::Reduced;   // P290 (a2)
         if (!admitCtx.clock || warmingHistory || multiplier < 2 || admitCtx.level <= 0) return D::Evaluate;
         if (admitCtx.level == 1 && multiplier > 2) return D::Reduced;
         return D::Skip;
@@ -3428,7 +3432,7 @@ struct PushCore {
             }
             if (!dvP5Logged) { dvP5Logged = true; veyra::log::info("pushcore", "Dolby Vision profile 5: per-frame RPU conversion (PushFPS DolbyVisionP5) active"); }
         }
-        const bool useAdmission = fg && admitCtx.clock;
+        const bool useAdmission = fg && (admitCtx.clock || (warming && warmReduced));   // P290 (a2): the swap's reduced warm-up
         if (!graph->process(frame, double(pts) / 10000.0, reset, b.out, frameId, &color, &hw,
                             /*retainReferences*/ false,
                             useAdmission ? veyra::pipeline::EnhanceGraph::FgAdmission(admitFn) : veyra::pipeline::EnhanceGraph::FgAdmission{},
@@ -5197,6 +5201,25 @@ struct PushCore {
         }
         D3D11_SUBRESOURCE_DATA sd{init.data(), UINT(d.Width * bpp), 0};
         if (FAILED(d11->CreateTexture2D(&d, &sd, &tex))) { warming = false; veyra::log::info("pushcore", "warm-up skipped: no texture"); return; }
+        // P290: a seamless swap's graph warms up next to the playing graph; its frame-generation groups (24-39 ms) and
+        // the playing graph's (~30 ms) cannot both fit a source interval, so the playing graph's frames went late before
+        // the handover. The handover re-seeds "after a reset" anyway. PUSHMPC_SWAP_WARMUP: light (default, a1) = the seed
+        // group only; reduced (a2) = the 3 frames, frame-generation groups midpoint only; full = as a cold start.
+        int warmFrames = 3;
+        warmReduced = false;
+        if (swapOpen) {
+            const char* e = std::getenv("PUSHMPC_SWAP_WARMUP");
+            const std::string mode = e && *e ? std::string(e) : std::string("light");
+            if (mode == "full") veyra::log::info("pushcore", "warm-up: full (swap, PUSHMPC_SWAP_WARMUP=full): seed + frame-generation groups before the handover");
+            else if (mode == "reduced") {
+                warmReduced = true;
+                veyra::log::info("pushcore", std::format("warm-up: reduced (swap, PUSHMPC_SWAP_WARMUP=reduced): seed + frame-generation groups {} before the handover",
+                                                         multiplier > 2 ? "midpoint only" : "(2X: the midpoint is the whole group)"));
+            } else {
+                warmFrames = 1;
+                veyra::log::info("pushcore", "warm-up: light (swap): seed group only, the frame-generation groups run after the handover");
+            }
+        }
         const int64_t step = stream.fpsNum > 0 && stream.fpsDen > 0 ? int64_t(10000000.0 * stream.fpsDen / stream.fpsNum) : 417083;
         uint32_t frames = 0, outputs = 0;
         bool ok = true;
@@ -5206,7 +5229,7 @@ struct PushCore {
             for (uint32_t k = 0; k < n; ++k) { presented(f[k].lease, gpuOnly ? nullptr : imm.Get()); ++outputs; }
             return true;
         };
-        for (int i = 0; i < 3 && ok; ++i) {
+        for (int i = 0; i < warmFrames && ok; ++i) {
             // return what the graph produced so its two real-frame slots free up
             for (int spin = 0; !canSubmit() && spin < 400 && ok; ++spin) ok = drainSome(5);
             if (!ok || submit(tex.Get(), 0, i * step, i == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0) != PUSHCORE_OK) { ok = false; break; }
@@ -5223,7 +5246,7 @@ struct PushCore {
         if (ring.initialized()) ring.drainQueue();
         dropQueued();
         haveReal = false; needReset = true;
-        st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
+        st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
         stage.clear(); stageLogNext = {};
         costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
         costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
@@ -5544,6 +5567,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         core->cfgSr = config->sr; core->cfgFg = config->fg; core->cfgMultiplier = config->multiplier; core->cfgVfgQuality = config->vfgQuality;
         core->flags = config->flags;
         core->quickGraph = (config->flags & PUSHCORE_FLAG_QUICK_GRAPH) != 0;   // round 8: the route waits for the full graph
+        core->swapOpen = tSwapNextOpen;   // P290: the lighter warm-up next to the playing graph
         core->hostDevice = device;   // round 12b: matches a full graph to the live quick graph whose gate it will take
         if (config->settings) {
             if (!copySettings(config->settings, core->settings)) { report("settings version mismatch"); delete core; return nullptr; }
@@ -5660,6 +5684,8 @@ int pushcore_upgrade_video_sr(PushCore* core) {
     if (!core) return PUSHCORE_ERROR;
     try { return core->graph ? core->graph->pushMpcUpgradeVideoSr() : 0; } catch (...) { return PUSHCORE_ERROR; }
 }
+// P290: the next pushcore_open on the calling thread is a seamless swap's (its warm-up runs light, PUSHMPC_SWAP_WARMUP)
+int pushcore_swap_next_open(int on) { tSwapNextOpen = on != 0; return PUSHCORE_OK; }
 // P273: the next pushcore_open on the calling thread may take over a running graph's native upscaler (no second create)
 int pushcore_video_sr_share_next_open(int on) {
     try { veyra::pipeline::EnhanceGraph::pushMpcVsrShareNextOpen(on != 0); return PUSHCORE_OK; } catch (...) { return PUSHCORE_ERROR; }

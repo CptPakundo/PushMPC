@@ -714,6 +714,11 @@ typedef int (*PushCoreVideoSrHandoverFn)(PushCore* core);
    creates one live on a worker). */
 PUSHCORE_API int pushcore_video_sr_share_next_open(int on);
 typedef int (*PushCoreVideoSrShareFn)(int on);
+/* P290 (additive export): call with 1 right before the seamless swap's pushcore_open and with 0 right after it, on the same
+   thread. That open's warm-up runs light next to the playing graph: the seed group only, no frame-generation groups (they
+   run after the handover's reset). Env PUSHMPC_SWAP_WARMUP=reduced (frame-generation groups midpoint only) or =full (as
+   a cold start) picks the other warm-ups. Cold starts, plain reloads and quick starts are unchanged. */
+PUSHCORE_API int pushcore_swap_next_open(int on);
 PUSHCORE_API int pushcore_routeReset(PushCore* core);
 typedef int (*PushCoreRouteStateFn)(PushCore* core, void* buffer, uint32_t capacity, uint32_t* size);
 typedef int (*PushCoreRouteAdoptFn)(PushCore* core, const void* buffer, uint32_t size);

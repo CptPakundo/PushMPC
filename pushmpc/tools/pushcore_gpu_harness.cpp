@@ -200,6 +200,7 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring pushfps = L"C:\\pm\\run", data, shaderDir;
     bool haveData = false;
     unsigned maxFrames = 120, warmup = 10, idleMs = 0;
+    bool swapOpen = false;
     double start = 1752;
     bool paced = false, copy = false;
     std::set<uint64_t> save{0, 1, 2, 60};
@@ -288,6 +289,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--fg") fgOpt = _wtoi(v.c_str());
         else if (k == L"--multiplier") mult = _wtoi(v.c_str());
         else if (k == L"--warmup") warmup = unsigned(_wtoi(v.c_str()));
+        else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--idle") idleMs = unsigned(_wtoi(v.c_str()));   // keep the open core idle this long before the close (idle cost)
         else if (k == L"--save") {
             save.clear();
@@ -518,7 +520,10 @@ int wmain(int argc, wchar_t** argv) {
     }
     char err[1024]{};
     const auto openStart = Clock::now();
+    auto swapNext = reinterpret_cast<int (*)(int)>(GetProcAddress(dll, "pushcore_swap_next_open"));
+    if (swapOpen) { std::cout << (swapNext ? "swap-open: pushcore_swap_next_open(1) around the open\n" : "swap-open: pushcore_swap_next_open missing\n"); if (swapNext) swapNext(1); }
     PushCore* core = api->open(&cfg, &si, device.Get(), err, sizeof(err));
+    if (swapOpen && swapNext) swapNext(0);
     const double openMs = msBetween(openStart, Clock::now());
     if (!core) { std::cout << "OPEN FAILED: " << err << "\n"; return 1; }
     PushCoreOutputInfo oi{};

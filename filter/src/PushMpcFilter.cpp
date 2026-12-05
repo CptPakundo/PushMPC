@@ -673,6 +673,7 @@ using PushCoreVideoSrFn = int (*)(PushCore*);
 static PushCoreVideoSrFn g_releaseSrFn = nullptr;   // pushcore_release_video_sr
 static PushCoreVideoSrFn g_upgradeSrFn = nullptr;   // pushcore_upgrade_video_sr
 static int (*g_shareSrFn)(int) = nullptr;            // P273: pushcore_video_sr_share_next_open
+static int (*g_swapOpenFn)(int) = nullptr;           // P290: pushcore_swap_next_open (the swap's open warms up light)
 static PushCorePrewarm2Fn g_prewarm2Fn = nullptr;   // pushcore_prewarm2 (with the NGX core)
 static PushCoreDrainFn g_drainFn = nullptr;         // pushcore_drain (PUSHCORE_FEATURE_DRAIN: a reload that drops nothing; absent in older cores)
 // pushcore_routeHandover (PUSHCORE_FEATURE_QUICK_GRAPH, round 8: the held-frame route never arms on the quick graph; the
@@ -707,6 +708,7 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     g_releaseSrFn = reinterpret_cast<PushCoreVideoSrFn>(GetProcAddress(h, "pushcore_release_video_sr"));
     g_upgradeSrFn = reinterpret_cast<PushCoreVideoSrFn>(GetProcAddress(h, "pushcore_upgrade_video_sr"));
     g_shareSrFn = reinterpret_cast<int (*)(int)>(GetProcAddress(h, "pushcore_video_sr_share_next_open"));
+    g_swapOpenFn = reinterpret_cast<int (*)(int)>(GetProcAddress(h, "pushcore_swap_next_open"));
     if (g_coreFeatures & PUSHCORE_FEATURE_DRAIN) g_drainFn = reinterpret_cast<PushCoreDrainFn>(GetProcAddress(h, "pushcore_drain"));
     if (g_coreFeatures & PUSHCORE_FEATURE_QUICK_GRAPH) g_routeHandoverFn = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(h, "pushcore_routeHandover"));
     Log(std::format("loaded {} (ABI {}, core {}, PushFPS {}), runtime root {}", Narrow(rt.corePath), api->abiVersionFn(), Narrow(rt.coreVersion), Narrow(rt.pushfpsVersion), Narrow(rt.root)));
@@ -726,6 +728,10 @@ static int SehVideoSr(PushCoreVideoSrFn fn, PushCore* c)
 static void SehShareSr(int on)
 {
     __try { g_shareSrFn(on); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void SehSwapOpen(int on)
+{
+    __try { g_swapOpenFn(on); } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 static std::string DescribePhase(PushCore* c)
 {
@@ -4231,7 +4237,10 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
             // P273: the swap's graph takes over the running graph's native upscaler at the retire instead of creating its own
             // (a second create froze the running graph ~0.8 s); the flag holds for this thread's open only
             if (g_shareSrFn && g_releaseSrFn && g_upgradeSrFn) SehShareSr(1);
+            // P290: the swap's graph warms up light (seed group only) next to the playing graph; thread-local like the above
+            if (g_swapOpenFn) SehSwapOpen(1);
             core = SehOpen(api, &pc, &si, dev.Get(), eb, sizeof(eb));
+            if (g_swapOpenFn) SehSwapOpen(0);
             if (g_shareSrFn && g_releaseSrFn && g_upgradeSrFn) SehShareSr(0);
             if (!core) err = eb[0] ? eb : "pushcore_open failed";
         }
