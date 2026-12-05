@@ -856,6 +856,24 @@ int main()
             // P461: only a tightening cap keeps the running quality / VSR level for its step (none -> 7, 7 -> 3); same, opened, or none: no
             const bool k = CapJustTightened(7, 0) && CapJustTightened(3, 7) && !CapJustTightened(7, 7) && !CapJustTightened(8, 7) && !CapJustTightened(0, 7) && !CapJustTightened(0, 0);
             check(k, L"P461 cap step keeps quality: only when the cap tightens (none -> 7, 7 -> 3)");
+            // P464: why the cap step must keep the upscaler: Prefer smoothness keeps RTX VSR when the anime upscaler costs a step
+            // (8x vs 6x), but once a cap evens the two (4x and 4x) it takes the anime upscaler: a rebuild at the cap without the keep
+            Choice wa; wa.multiplier = 6; wa.srMethod = Upscaler::Anime; Choice wv; wv.multiplier = 8; wv.srMethod = Upscaler::Rtx;
+            Choice ca = wa, cv = wv; ca.multiplier = 4; cv.multiplier = 4;
+            const bool flips = AnimeSrOrFgStep(AutoPreset::Smoothness, wa, wv).srMethod == Upscaler::Rtx && AnimeSrOrFgStep(AutoPreset::Smoothness, ca, cv).srMethod == Upscaler::Anime;
+            struct P { uint32_t sr = 1, srMethod = 0, animeSrModel = 0, srFamily = 1, srQuality = 4, cutGuard = 1, holdFlags = 72; };
+            P cur, want; want.srMethod = 6; want.animeSrModel = 2; want.srFamily = 0; want.srQuality = 2; want.cutGuard = 3; want.holdFlags = 78;
+            P next = want; const unsigned kept = CapStepKeepRunning(cur, next);
+            const bool keeps = kept == 7u && next.srMethod == 0 && next.animeSrModel == 0 && next.srFamily == 1 && next.srQuality == 4 && next.cutGuard == 1 && next.holdFlags == 72;
+            P same = cur; const bool none = CapStepKeepRunning(cur, same) == 0u;
+            P off = want; off.sr = 0; P curOff = cur; curOff.sr = 0; const unsigned keptOff = CapStepKeepRunning(curOff, off);   // no upscaler: only guard + holds
+            // the hold while the cap stays: a switch to the anime upscaler is held, a switch away from it (lighter) is not
+            P n2 = want; const bool held = CapHoldUpscaler(cur, n2, 6u) && n2.srMethod == 0;
+            P animeCur = want, toRtx = cur; const bool free = !CapHoldUpscaler(animeCur, toRtx, 6u) && toRtx.srMethod == 0;
+            P sameAnime = want; const bool sameFree = !CapHoldUpscaler(animeCur, sameAnime, 6u);
+            check(flips && keeps && none && keptOff == 6u && held && free && sameFree,
+                  L"P464 cap step keeps the running upscaler, cut guard and holds (Prefer smoothness flips to the anime upscaler at an even cap)",
+                  std::format(L"flips {} kept {} none {} off {} held {} free {} same {}", flips, kept, none, keptOff, held, free, sameFree));
         }
         {   // P460: the delivery check needs the screen to confirm (P455 threshold) when the renderer's counters are there;
             // the r11-04 case: 26 of 2171 late at 8x 29.97 / 240 Hz, 40 windows of 60 expected frames, the screen full

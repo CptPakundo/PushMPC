@@ -6873,8 +6873,18 @@ void CPushMpcFilter::AutoLoop()
         }
         // P461: while the cap that kept the quality stays as it is, a later decision does not raise the FG quality or the VSR
         // level at the same multiplier either (that raise would be the swap the cap step avoided); lowering for cost stays free
+        // P464: the running choice's upscaler part (method, anime model, style, level, notes) for a kept upscaler below
+        auto KeepRunningSr = [&] {
+            pm::Choice running; { std::lock_guard<std::mutex> lk(m_autoLock); running = m_choice; }
+            c.srMethod = running.srMethod; c.animeModel = running.animeModel; c.srFamily = running.srFamily; c.srLevel = int(cur.srQuality);
+            c.sharperNote = running.sharperNote; c.animeSrNote = running.animeSrNote;
+        };
         if (m_capKeepFor && s.autoCap != m_capKeepFor) { m_capKeepFor = 0; m_capKeepLogged = false; }
-        else if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && next.srMethod == cur.srMethod) {
+        else if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && pm::CapHoldUpscaler(cur, next, PUSHCORE_SR_METHOD_PMML)) {
+            KeepRunningSr();
+            if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: the upscaler stays as it runs (no switch to the anime upscaler at {}x for now) [P464]", s.autoCap, cur.multiplier)); }
+        }
+        if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && next.srMethod == cur.srMethod) {
             bool held = false;
             if (next.vfgQuality > cur.vfgQuality) { next.vfgQuality = cur.vfgQuality; held = true; }
             if (next.fgTier > cur.fgTier) { next.fgTier = cur.fgTier; held = true; }
@@ -6887,15 +6897,27 @@ void CPushMpcFilter::AutoLoop()
         }
         // P461: a cap that just tightened lowers the multiplier alone (live, liveMultiplierOk): same method and upscaler,
         // a lower multiplier -> the applied FG quality and VSR level stay for this step (Decide is stateless and may pick others)
+        // P464: also the upscaler (method, anime model, style), the cut guard's optical flow and the hold flags (CapStepKeepRunning)
         if (pm::CapJustTightened(s.autoCap, appliedS.autoCap) && next.multiplier > 1 && next.multiplier < cur.multiplier && next.fgBackend == cur.fgBackend &&
-            next.sr == cur.sr && next.srMethod == cur.srMethod &&
-            (next.vfgQuality != cur.vfgQuality || next.fgTier != cur.fgTier || next.fgLite != cur.fgLite || (next.sr && next.srQuality != cur.srQuality))) {
-            Log(std::format("Auto: delivery cap {}x: the multiplier alone changes ({}x -> {}x); quality q{} t{} lite{} and VSR level {} kept as they run (the plan wanted q{} t{} lite{} level {}) [P461]",
-                            s.autoCap, cur.multiplier, next.multiplier, cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality));
-            next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
-            if (next.sr) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); }
-            c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(cur.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (cur.fgLite ? pm::kDlssgLiteQ : 0) : int(cur.vfgQuality);
-            m_capKeepFor = s.autoCap; m_capKeepLogged = false;
+            next.sr == cur.sr) {
+            const bool qual = next.vfgQuality != cur.vfgQuality || next.fgTier != cur.fgTier || next.fgLite != cur.fgLite || (next.sr && next.srQuality != cur.srQuality);
+            if (qual) {
+                Log(std::format("Auto: delivery cap {}x: the multiplier alone changes ({}x -> {}x); quality q{} t{} lite{} and VSR level {} kept as they run (the plan wanted q{} t{} lite{} level {}) [P461]",
+                                s.autoCap, cur.multiplier, next.multiplier, cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality));
+                next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
+                if (next.sr) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); }
+                c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(cur.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (cur.fgLite ? pm::kDlssgLiteQ : 0) : int(cur.vfgQuality);
+            }
+            const uint32_t wantM = next.srMethod, wantA = next.animeSrModel, wantG = next.cutGuard, wantH = next.holdFlags;
+            const unsigned kept = pm::CapStepKeepRunning(cur, next);
+            if (kept & 1u) KeepRunningSr();
+            if (kept & 2u) c.guardFlow = (cur.cutGuard & 2u) != 0;
+            if (kept & 4u) c.holdFlags = cur.holdFlags;
+            if (kept) Log(std::format("Auto: delivery cap {}x: {}x -> {}x; kept as they run:{}{}{} [P464]", s.autoCap, cur.multiplier, next.multiplier,
+                                      (kept & 1u) ? std::format(" upscaler m{} asr{} (the plan wanted m{} asr{})", cur.srMethod, cur.animeSrModel, wantM, wantA) : std::string(),
+                                      (kept & 2u) ? std::format(" cut guard {} (wanted {})", cur.cutGuard, wantG) : std::string(),
+                                      (kept & 4u) ? std::format(" holds {} (wanted {})", cur.holdFlags, wantH) : std::string()));
+            if (qual || kept) { m_capKeepFor = s.autoCap; m_capKeepLogged = false; }
         }
         if (inputs) { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSettings = s; m_appliedDisplay = d; m_appliedFps = src.fps; rateSeen = rateSerial; }
         if (inputs) { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); m_sceneCll = InputHdr() && hdrFmt && !d.hdr; if (d.hdr) ConfigureMpcVr(); }   // the boost needs no rebuild
@@ -7020,7 +7042,9 @@ void CPushMpcFilter::AutoLoop()
         OsdBrief();
         m_routeSeen.Take(rw);
         { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
-        if (inputs) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }
+        // P464: a change of the delivery cap alone is no reason to try the hold flags' swap again (the cap step kept them)
+        const bool capOnly = [&] { pm::Settings t = s; t.autoCap = appliedS.autoCap; return s.autoCap != appliedS.autoCap && t == appliedS && d == appliedD; }();
+        if (inputs && !capOnly) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }
         if (inputs && (!(d == appliedD) || s == appliedS)) m_noSwapOnce = true;   // P259: a display or frame-rate change rebuilds in place
         m_holdsOnlyPending = holdsViaSwap;
         m_settingsPending = true;
