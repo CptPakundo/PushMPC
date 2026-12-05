@@ -212,13 +212,13 @@ int main()
         const bool okA = a.plan == 2 && a.changes == 1, okB = b.plan == 2 && b.changes == 1;
         wprintf(L"\n[content settle] pk-a flips, cues only: plan ends drawn after %d change(s) (first at %.1f s), the 12 s false \"not drawn\" withheld  [%ls]\n", a.changes, a.firstT, okA ? L"PASS" : L"FAIL");
         wprintf(L"[content settle] pk-a flips, image model reads drawn: plan ends drawn after %d change(s) (first at %.1f s)  [%ls]\n", b.changes, b.firstT, okB ? L"PASS" : L"FAIL");
-        // film (P257): a false "drawn" at 92 % for 14 s
-        const std::vector<Seg> filmCues = { {0, 14, 0.92f, -1}, {14, 30, 0.05f, -1} }, filmModel = { {0, 14, 0.92f, 0.05f}, {14, 30, 0.05f, 0.03f} };
-        const Out c = run(filmCues, 6, -1), d = run(filmModel, 0, -1), e = run(filmCues, 0, -1);
+        // 3D CG animation (clip A, P257): a drawn reading at 92 % for 14 s that the settle gate must not act on (3D CG is in the not-drawn class)
+        const std::vector<Seg> cgCues = { {0, 14, 0.92f, -1}, {14, 30, 0.05f, -1} }, cgModel = { {0, 14, 0.92f, 0.05f}, {14, 30, 0.05f, 0.03f} };
+        const Out c = run(cgCues, 6, -1), d = run(cgModel, 0, -1), e = run(cgCues, 0, -1);
         const bool okC = c.changes == 0 && c.plan == 6, okD = d.plan != 2 && d.changes <= 1;
-        wprintf(L"[content settle] film false drawn 92 %% for 14 s, mid-play, cues only: withheld (20 s needed), %d change(s)  [%ls]\n", c.changes, okC ? L"PASS" : L"FAIL");
-        wprintf(L"[content settle] film false drawn 92 %% for 14 s, first decision, image model disagrees: never drawn (plan key %d)  [%ls]\n", d.plan, okD ? L"PASS" : L"FAIL");
-        wprintf(L"[content settle] (known gap) film false drawn, first decision, cues only: plan took drawn at %.1f s, ended key %d (5 s rule kept)\n", e.firstT, e.plan);
+        wprintf(L"[content settle] 3D CG animation (clip A) drawn reading 92 %% for 14 s, mid-play, cues only: withheld (20 s needed), %d change(s)  [%ls]\n", c.changes, okC ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] 3D CG animation (clip A) drawn reading 92 %% for 14 s, first decision, image model disagrees: never drawn (plan key %d)  [%ls]\n", d.plan, okD ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] (known gap) 3D CG animation (clip A) drawn reading, first decision, cues only: plan took drawn at %.1f s, ended key %d (5 s rule kept)\n", e.firstT, e.plan);
         // real changes still pass: cues only after 20 s, with the image model agreeing after 10 s
         const Out f = run({ {0, 30, 0.95f, -1} }, 6, -1), h = run({ {0, 30, 0.95f, 0.9f} }, 6, -1);
         const bool okF = f.changes == 1 && f.firstT >= kContentSettleCuesSec - 1 && f.firstT <= kContentSettleCuesSec + 3;
