@@ -9,7 +9,10 @@
 // out = (Gt + w_0 W_0 + w_1 W_1) / (1 + w_0 + w_1). sD 0 => out = Gt exactly. gauss2 = separable, clamp-to-edge, radius round(3 sigma).
 #pragma once
 #include <cmath>
+#include <complex>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 namespace pushmpc::grainmerge {
 
@@ -341,6 +344,50 @@ float KeysA(float t)
     precise float2 f = PixF((int)id.y, (int)id.x) + float2(SY, SX);
     Po[id.xy] = f;
 }
+// R7b-4 (P449): GaQuarterMean: Ao (H x W = input / 4) = 4x4 block means of A (row-major sum, / 16), the phasecorr input.
+[numthreads(8, 8, 1)] void GaQuarterMean(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    precise float s = 0.0f;
+    [unroll] for (int a = 0; a < 4; ++a) [unroll] for (int b = 0; b < 4; ++b) s = s + A[int2(4 * (int)id.x + b, 4 * (int)id.y + a)];
+    precise float m = s / 16.0f;
+    Ao[id.xy] = m;
+}
 )HLSL";
+
+// R7b-4 (P449), CPU seed fallback (a 128x128 complex FFT does not fit groupshared in one group): the reference's phasecorr on the
+// read-back GaQuarterMean output qa (Gt) and qb (neighbour), qh x qw (powers of 2), in double: minus mean, Hann window, normalised
+// cross power F(b) conj(F(a)) / (|.| + 1e-9), inverse, first maximum, gap = top-two peak gap, shift x4. Returns the seed (sy, sx).
+namespace pcdetail {
+inline void Fft1(std::vector<std::complex<double>>& a, bool inv)
+{
+    size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; ++i) { size_t bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) std::swap(a[i], a[j]); }
+    for (size_t len = 2; len <= n; len <<= 1) { double ang = 2 * 3.14159265358979323846 / double(len) * (inv ? 1 : -1); std::complex<double> wl(std::cos(ang), std::sin(ang));
+        for (size_t i = 0; i < n; i += len) { std::complex<double> w(1); for (size_t k = 0; k < len / 2; ++k) { auto u = a[i + k], v = a[i + k + len / 2] * w; a[i + k] = u + v; a[i + k + len / 2] = u - v; w *= wl; } } }
+    if (inv) for (auto& x : a) x /= double(n);
+}
+inline void Fft2(std::vector<std::complex<double>>& a, int h, int w, bool inv)
+{
+    std::vector<std::complex<double>> r(w), c(h);
+    for (int y = 0; y < h; ++y) { for (int x = 0; x < w; ++x) r[x] = a[(size_t)y * w + x]; Fft1(r, inv); for (int x = 0; x < w; ++x) a[(size_t)y * w + x] = r[x]; }
+    for (int x = 0; x < w; ++x) { for (int y = 0; y < h; ++y) c[y] = a[(size_t)y * w + x]; Fft1(c, inv); for (int y = 0; y < h; ++y) a[(size_t)y * w + x] = c[y]; }
+}
+} // namespace pcdetail
+inline void PcSeedFromMeans(const float* qa, const float* qb, int qh, int qw, int& sy, int& sx, double* gap = nullptr)
+{
+    std::vector<double> wy(qh), wx(qw); for (int i = 0; i < qh; ++i) wy[i] = 0.5 - 0.5 * std::cos(2 * 3.14159265358979323846 * i / (qh - 1));
+    for (int i = 0; i < qw; ++i) wx[i] = 0.5 - 0.5 * std::cos(2 * 3.14159265358979323846 * i / (qw - 1));
+    const float* Z[2] = {qa, qb}; std::vector<std::complex<double>> F[2]; size_t n = (size_t)qh * qw;
+    for (int k = 0; k < 2; ++k) { double m = 0; for (size_t i = 0; i < n; ++i) m += (double)Z[k][i]; m /= double(n); F[k].resize(n);
+        for (int y = 0; y < qh; ++y) for (int x = 0; x < qw; ++x) F[k][(size_t)y * qw + x] = ((double)Z[k][(size_t)y * qw + x] - m) * (wy[y] * wx[x]);
+        pcdetail::Fft2(F[k], qh, qw, false); }
+    std::vector<std::complex<double>> X(n);
+    for (size_t i = 0; i < n; ++i) { auto c = F[1][i] * std::conj(F[0][i]); X[i] = c / (std::abs(c) + 1e-9); }
+    pcdetail::Fft2(X, qh, qw, true); size_t bi = 0; double b1 = -1e300, b2 = -1e300;
+    for (size_t i = 0; i < n; ++i) { double v = X[i].real(); if (v > b1) { b2 = b1; b1 = v; bi = i; } else if (v > b2) b2 = v; }
+    if (gap) *gap = b1 - b2;
+    int iy = int(bi / qw), ix = int(bi % qw); int dy = iy < qh / 2 ? iy : iy - qh, dx = ix < qw / 2 ? ix : ix - qw; sy = 4 * dy; sx = 4 * dx;
+}
 
 } // namespace pushmpc::grainmerge
