@@ -169,6 +169,7 @@ struct AlignConsts {
     unsigned PNY, PNX;            // previous level tile grid (GaMedian / GaCand)
     float SY, SX;                 // integer seed added by GaPix
     unsigned pc0, pc1;
+    unsigned OY, OX, pa1, pa2;    // P515: origin of the tile in Su (GaCodesIn, added after the clamp; 0 = the crop itself), padding
 };
 inline AlignConsts MakeAlignConsts(unsigned H, unsigned W, int R, double lam, double bias, int ci, bool para)
 {
@@ -177,7 +178,7 @@ inline AlignConsts MakeAlignConsts(unsigned H, unsigned W, int R, double lam, do
     c.PEN = (float)(1e-3 + lam * 256.0); c.BIAS = (float)bias; c.PNY = (H / 2) / 8 - 1; c.PNX = (W / 2) / 8 - 1; return c;
 }
 inline const char* kHlslAlign = R"HLSL(
-cbuffer GA : register(b0) { float4 KG[8]; uint H, W, NY, NX; int R, CI, DOPARA, pa0; float PEN, BIAS; uint PNY, PNX; float SY, SX; uint pc0, pc1; };
+cbuffer GA : register(b0) { float4 KG[8]; uint H, W, NY, NX; int R, CI, DOPARA, pa0; float PEN, BIAS; uint PNY, PNX; float SY, SX; uint pc0, pc1; uint OY, OX, pa1, pa2; };
 Texture2D<float>  A  : register(t0);
 Texture2D<float>  Bn : register(t1);
 Texture2D<float2> Pc : register(t2);
@@ -416,7 +417,11 @@ Texture2D<uint> Su : register(t3);
 {
     if (id.x >= W || id.y >= H) return;
     float2 sd = SeedYX(); int y = clamp((int)id.y + (int)sd.x, 0, (int)H - 1), x = clamp((int)id.x + (int)sd.y, 0, (int)W - 1);
-    Ao[id.xy] = (float)(Su[int2(x, y)] >> 6);
+#ifdef GA_NV12
+    Ao[id.xy] = (float)(Su[int2(x + (int)OX, y + (int)OY)] << 2);   // P515: 8-bit luma (the meter's CPU conversion: u << 2)
+#else
+    Ao[id.xy] = (float)(Su[int2(x + (int)OX, y + (int)OY)] >> 6);   // P515: OY OX = the tile's origin in the stacked capture (0 for the =2 crop)
+#endif
 }
 )HLSL";
 

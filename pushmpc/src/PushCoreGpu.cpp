@@ -302,6 +302,11 @@ bool grainMeterTest() {
     static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER"));
     return on;
 }
+// TEST ONLY (P515): PUSHMPC_TEST_GPU_METER_ALIGN=1: the meter's align on the GPU (double kernels; step 3b). Read once per process; off: nothing created.
+bool gpuMeterAlignTest() {
+    static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GPU_METER_ALIGN"));
+    return on;
+}
 // TEST ONLY (P410): PUSHMPC_TEST_GRAIN_MERGE=1 (PushCoreGrain.h). Read once per process; off: nothing created, nothing run.
 // P452 (R7b-5): PUSHMPC_TEST_GRAIN_MERGE=2 = the chain arm (seed -> GPU align -> GPU warp -> merge) on the meter tile when
 // PUSHMPC_TEST_GRAIN_MERGE_TILE=1 (the frame grid is R7b-6); 1 = the R7a path (wsin), unchanged; anything else: off.
@@ -936,7 +941,7 @@ struct PushCore {
     // one of 2 staging textures (3 slots of 4 x 4 tiles stacked: 2048 x 6144, the source's format) and read back with
     // DO_NOT_WAIT from 2 submits after the triplet's last copy on. P386: the mapped staging goes to the meter's worker thread
     // (grain_meter.h), which checksums and converts it, releases it (unmapped here on a later submit) and runs the meter maths.
-    struct GmStage { ComPtr<ID3D11Texture2D> tex; int state = 0; /* 0 free, 1 filling, 2 waiting, 3 mapped (worker reading) */ uint64_t shot = 0; int triplet = -1; uint64_t lastCopy = 0; int misses = 0;
+    struct GmStage { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11Texture2D> dtex; ComPtr<ID3D11ShaderResourceView> dsrv; /* P515 TEST ONLY: GPU meter align source (DEFAULT, luma SRV) */ int state = 0; /* 0 free, 1 filling, 2 waiting, 3 mapped (worker reading) */ uint64_t shot = 0; int triplet = -1; uint64_t lastCopy = 0; int misses = 0;
                      std::atomic<int> released{0}; GmStage() = default; GmStage& operator=(GmStage&&) = delete; };
     GmStage gmStage[2];
     DXGI_FORMAT gmFormat = DXGI_FORMAT_UNKNOWN; uint32_t gmW = 0, gmH = 0;
@@ -945,7 +950,7 @@ struct PushCore {
     uint64_t gmCuts = 0, gmSubmits = 0, gmSkipped = 0, gmRead = 0; bool gmBroken = false;
     void gmResetStages() {   // the worker first (it may read a mapped staging), then unmap and drop the textures
         gmWorker.reset();
-        for (auto& g : gmStage) { if (g.state == 3 && g.tex) imm->Unmap(g.tex.Get(), 0); g.tex.Reset(); g.state = 0; g.shot = 0; g.triplet = -1; g.lastCopy = 0; g.misses = 0; g.released.store(0); }
+        for (auto& g : gmStage) { if (g.state == 3 && g.tex) imm->Unmap(g.tex.Get(), 0); g.tex.Reset(); g.dtex.Reset(); g.dsrv.Reset(); g.state = 0; g.shot = 0; g.triplet = -1; g.lastCopy = 0; g.misses = 0; g.released.store(0); }
     }
     void grainMeterCapture(ID3D11Texture2D* src, UINT srcSub, const D3D11_TEXTURE2D_DESC& sd, uint32_t submitFlags) {
         namespace gm = pushmpc::grainmeter;
@@ -1004,10 +1009,18 @@ struct PushCore {
             for (auto& g : gmStage) if (FAILED(d11->CreateTexture2D(&d, nullptr, &g.tex))) {
                 veyra::log::warn("pushcore", std::format("TEST ONLY grain meter: no staging texture for format {}, capture off", int(sd.Format))); gmBroken = true; return;
             }
+            if (gpuMeterAlignTest()) {   // P515 TEST ONLY: the same stacked tiles in a DEFAULT texture with a luma SRV (R16_UINT for P010, R8_UINT for NV12)
+                d.Usage = D3D11_USAGE_DEFAULT; d.CPUAccessFlags = 0; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                D3D11_SHADER_RESOURCE_VIEW_DESC rv{}; rv.Format = sd.Format == DXGI_FORMAT_P010 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R8_UINT; rv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; rv.Texture2D.MipLevels = 1;
+                for (auto& g : gmStage) if (FAILED(d11->CreateTexture2D(&d, nullptr, &g.dtex)) || FAILED(d11->CreateShaderResourceView(g.dtex.Get(), &rv, &g.dsrv))) {
+                    veyra::log::warn("pushcore", "TEST ONLY GPU meter align: no DEFAULT capture texture, the CPU meter align stays"); g.dtex.Reset(); g.dsrv.Reset(); }
+            }
             std::string at;
             for (int j = 0; j < gm::kTiles; ++j) { gm::TileOrigin(vw, vh, j, x, y); at += std::format(" ({},{})", x, y); }
             veyra::log::info("pushcore", std::format("TEST ONLY grain meter capture on: {}x{} (texture {}x{}) format {}, 16 tiles 512x512 at (x,y){}; triplets at frames 3-5, 9-11, 15-17, 21-23 of each shot, 2 staging textures",
                 vw, vh, sd.Width, sd.Height, int(sd.Format), at));
+            if (gpuMeterAlignTest() && gmAInit()) veyra::log::info("pushcore", std::format("TEST ONLY GPU meter align: the double align set is ready (RC {} RF {}); the driver is not wired yet",
+                pushmpc::grainmeter::ref::fe::kMeterRC, pushmpc::grainmeter::ref::fe::kMeterRF));
         }
         GmStage* g = nullptr;
         if (slot == 0) {
@@ -1022,6 +1035,7 @@ struct PushCore {
             gm::TileOrigin(vw, vh, j, x, y);
             const D3D11_BOX box{ UINT(x), UINT(y), 0, UINT(x + gm::kTile), UINT(y + gm::kTile), 1 };
             imm->CopySubresourceRegion(g->tex.Get(), 0, UINT((j % gm::kGrid) * gm::kTile), UINT(slot * 2048 + (j / gm::kGrid) * gm::kTile), 0, src, srcSub, &box);
+            if (g->dtex) imm->CopySubresourceRegion(g->dtex.Get(), 0, UINT((j % gm::kGrid) * gm::kTile), UINT(slot * 2048 + (j / gm::kGrid) * gm::kTile), 0, src, srcSub, &box);   // P515 TEST ONLY
         }
         g->lastCopy = gmSubmits;
         if (slot == gm::kSlots - 1) g->state = 2;
@@ -1236,53 +1250,62 @@ struct PushCore {
         Gm2Buf bq, cl, be, fm, gmd;
         // P514 (step 3a): the GA_DOUBLE align kernels (bit-exact vs the meter's CPU align, P512): Bq 8 B, Wd (C x C, 8 B) at u7, pc0/pc1 = the
         // double PEND bits, pad0 (HLSL pa0) = refine flag. Nothing sets it yet (the TEST ONLY meter driver of step 3b will); off = today's float arm.
-        bool alignDbl = false; Gm2Buf wd;
+        bool alignDbl = false, meter = false; Gm2Buf wd;   // P515: meter = the TEST ONLY GPU meter align set (gmA): align shaders + buffers only, alignDbl on
         std::deque<Gm2Tex> pool; size_t next = 0;
         uint64_t runs = 0;
-    } gm2;
+    } gm2, gmA;   // P515: gmA = the TEST ONLY GPU meter align set (PUSHMPC_TEST_GPU_METER_ALIGN=1; gmAInit), own shaders, buffers and pool
     static constexpr uint32_t kGm2X = 1184, kGm2Y = 554, kGm2C = 512;
     static constexpr int kGm2RC = 8, kGm2RF = 4;   // search radius at the coarsest level / the finer levels (gm2Run's rf, <= RC: Bq holds 17^2 offsets)
-    Gm2Tex& gm2Mk(uint32_t w, uint32_t h, DXGI_FORMAT f) {   // the same call order every frame -> the same textures
-        if (gm2.next < gm2.pool.size()) return gm2.pool[gm2.next++];
-        Gm2Tex& r = gm2.pool.emplace_back(); r.w = w; r.h = h; ++gm2.next;
+    // P515 (step 3b part 1, TEST ONLY): the meter path's align set: double kernels (bit-exact vs the meter's CPU align, P512), RC/RF = the meter's
+    // (kMeterRC / kMeterRF). Created on first use under the knob; the driver (origin offset, stacked-texture source, read-back) is the next step.
+    bool gmAInit() { if (gmA.init) return true; if (gmA.broken) return false; gmA.meter = true; gmA.alignDbl = true; return gm2Init(gmA); }
+    Gm2Tex& gm2Mk(uint32_t w, uint32_t h, DXGI_FORMAT f) { return gm2Mk(gm2, w, h, f); }
+    Gm2Tex& gm2Mk(Gm2State& g, uint32_t w, uint32_t h, DXGI_FORMAT f) {   // the same call order every frame -> the same textures
+        if (g.next < g.pool.size()) return g.pool[g.next++];
+        Gm2Tex& r = g.pool.emplace_back(); r.w = w; r.h = h; ++g.next;
         D3D11_TEXTURE2D_DESC d{}; d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.Format = f; d.SampleDesc = {1, 0};
         d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-        if (FAILED(d11->CreateTexture2D(&d, nullptr, &r.t)) || FAILED(d11->CreateShaderResourceView(r.t.Get(), nullptr, &r.s)) || FAILED(d11->CreateUnorderedAccessView(r.t.Get(), nullptr, &r.u))) gm2.broken = true;
+        if (FAILED(d11->CreateTexture2D(&d, nullptr, &r.t)) || FAILED(d11->CreateShaderResourceView(r.t.Get(), nullptr, &r.s)) || FAILED(d11->CreateUnorderedAccessView(r.t.Get(), nullptr, &r.u))) g.broken = true;
         return r;
     }
-    bool gm2Init() {
+    bool gm2Init(Gm2State& g) {   // P515: the state is a parameter (gm2 = the =2 arm, float; gmA = the TEST ONLY meter align set, double)
         namespace gq = pushmpc::grainmerge;
-        auto bad = [&](const char* what, HRESULT hr) { veyra::log::warn("pushcore", std::format("TEST ONLY grain merge =2: {} failed 0x{:08x}, chain arm off", what, uint32_t(hr))); gm2.broken = true; return false; };
+        auto bad = [&](const char* what, HRESULT hr) { veyra::log::warn("pushcore", std::format("{}: {} failed 0x{:08x}, {} off", g.meter ? "TEST ONLY GPU meter align" : "TEST ONLY grain merge =2", what, uint32_t(hr), g.meter ? "the CPU meter align stays" : "chain arm")); g.broken = true; return false; };
         HRESULT hr = S_OK;
+        if (g.meter) { D3D11_FEATURE_DATA_DOUBLES fdd{}; D3D11_FEATURE_DATA_D3D11_OPTIONS fo{};   // P515: the GA_DOUBLE set needs both, else the CPU meter align stays
+            if (FAILED(d11->CheckFeatureSupport(D3D11_FEATURE_DOUBLES, &fdd, sizeof fdd)) || !fdd.DoublePrecisionFloatShaderOps
+                || FAILED(d11->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &fo, sizeof fo)) || !fo.ExtendedDoublesShaderInstructions) {
+                veyra::log::info("pushcore", "TEST ONLY GPU meter align: no D3D11 (extended) doubles, the CPU meter align stays"); g.broken = true; return false; } }
         auto comp = [&](const char* src, const char* ep, const D3D_SHADER_MACRO* def, ComPtr<ID3D11ComputeShader>& o) {
             ComPtr<ID3DBlob> b, err;
             if (FAILED(hr = D3DCompile(src, std::strlen(src), "PushCoreGrain", def, nullptr, ep, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return false;
             return SUCCEEDED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &o));
         };
-        const struct { const char* ep; ComPtr<ID3D11ComputeShader>* o; } al[] = {{"GaGaussH", &gm2.gh}, {"GaGaussV", &gm2.gv}, {"GaBmean", &gm2.bm}, {"GaWarpBil", &gm2.wb},
-            {"GaBlock", &gm2.bl}, {"GaPick", &gm2.pk}, {"GaMed3", &gm2.md}, {"GaMedian", &gm2.me}, {"GaCand", &gm2.ca}, {"GaField", &gm2.fd}, {"GaWarpBic", &gm2.wc},
-            {"GaPix", &gm2.px}, {"GaQuarterMean", &gm2.qm}, {"GaCodesIn", &gm2.ci}};
+        const struct { const char* ep; ComPtr<ID3D11ComputeShader>* o; } al[] = {{"GaGaussH", &g.gh}, {"GaGaussV", &g.gv}, {"GaBmean", &g.bm}, {"GaWarpBil", &g.wb},
+            {"GaBlock", &g.bl}, {"GaPick", &g.pk}, {"GaMed3", &g.md}, {"GaMedian", &g.me}, {"GaCand", &g.ca}, {"GaField", &g.fd}, {"GaWarpBic", &g.wc},
+            {"GaPix", &g.px}, {"GaQuarterMean", &g.qm}, {"GaCodesIn", &g.ci}};
         const D3D_SHADER_MACRO gad[2] = {{"GA_DOUBLE", "1"}, {nullptr, nullptr}};
-        for (const auto& a : al) if (!comp(gq::kHlslAlign, a.ep, gm2.alignDbl ? gad : nullptr, *a.o)) return bad(a.ep, hr);
-        if (!comp(gq::kHlsl, "GmWarp", nullptr, gm2.warp)) return bad("GmWarp", hr);
+        for (const auto& a : al) if (!comp(gq::kHlslAlign, a.ep, g.alignDbl ? gad : nullptr, *a.o)) return bad(a.ep, hr);
+        if (!g.meter && !comp(gq::kHlsl, "GmWarp", nullptr, g.warp)) return bad("GmWarp", hr);
         const D3D_SHADER_MACRO wsf[2] = {{"GM_WSF", "1"}, {nullptr, nullptr}};
         const char* eps[4] = {"GmH1", "GmV1", "GmH2", "GmV2"};
-        for (int i = 0; i < 4; ++i) if (!comp(gq::kHlsl, eps[i], wsf, gm2.mf[i])) return bad(eps[i], hr);
+        for (int i = 0; i < 4 && !g.meter; ++i) if (!comp(gq::kHlsl, eps[i], wsf, g.mf[i])) return bad(eps[i], hr);
         D3D11_BUFFER_DESC bd{}; bd.ByteWidth = sizeof(gq::AlignConsts); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &gm2.cbA))) return bad("align constants", hr);
-        bd.ByteWidth = sizeof(gq::Consts); if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &gm2.cbM))) return bad("merge constants", hr);
+        if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &g.cbA))) return bad("align constants", hr);
+        bd.ByteWidth = sizeof(gq::Consts); if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &g.cbM))) return bad("merge constants", hr);
         const uint32_t C = kGm2C, T = (C / 8) * (C / 8);
         auto mkb = [&](Gm2Buf& r, UINT n, UINT stride) { D3D11_BUFFER_DESC d{}; d.ByteWidth = n * stride; d.BindFlags = D3D11_BIND_UNORDERED_ACCESS; d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; d.StructureByteStride = stride;
             return SUCCEEDED(hr = d11->CreateBuffer(&d, nullptr, &r.b)) && SUCCEEDED(hr = d11->CreateUnorderedAccessView(r.b.Get(), nullptr, &r.u)); };
-        if (!mkb(gm2.bq, 289 * T, gm2.alignDbl ? 8 : 4) || (gm2.alignDbl && !mkb(gm2.wd, C * C, 8)) || !mkb(gm2.cl, T, 16) || !mkb(gm2.be, T, 16) || !mkb(gm2.fm, T, 8) || !mkb(gm2.gmd, 1, 8)) return bad("align buffers", hr);
+        if (!mkb(g.bq, 289 * T, g.alignDbl ? 8 : 4) || (g.alignDbl && !mkb(g.wd, C * C, 8)) || !mkb(g.cl, T, 16) || !mkb(g.be, T, 16) || !mkb(g.fm, T, 8) || !mkb(g.gmd, 1, 8)) return bad("align buffers", hr);
+        if (g.meter) { g.init = true; return true; }   // P515: the meter set = the align shaders, constants and buffers only (its source is the capture)
         D3D11_TEXTURE2D_DESC d{}; d.Width = C; d.Height = C; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_P010; d.SampleDesc = {1, 0}; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         D3D11_SHADER_RESOURCE_VIEW_DESC rv{}; rv.Format = DXGI_FORMAT_R16_UINT; rv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; rv.Texture2D.MipLevels = 1;
-        for (int k = 0; k < 3; ++k) if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gm2.crop[k])) || FAILED(hr = d11->CreateShaderResourceView(gm2.crop[k].Get(), &rv, &gm2.cropV[k]))) return bad("crop", hr);
+        for (int k = 0; k < 3; ++k) if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &g.crop[k])) || FAILED(hr = d11->CreateShaderResourceView(g.crop[k].Get(), &rv, &g.cropV[k]))) return bad("crop", hr);
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
         { D3D11_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.Format = DXGI_FORMAT_R16_UINT; uv.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-          if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gm2.outT)) || FAILED(hr = d11->CreateUnorderedAccessView(gm2.outT.Get(), &uv, &gm2.outU))) return bad("crop out", hr); }
+          if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &g.outT)) || FAILED(hr = d11->CreateUnorderedAccessView(g.outT.Get(), &uv, &g.outU))) return bad("crop out", hr); }
         d.Width = C / 4; d.Height = C / 4; d.Format = DXGI_FORMAT_R32_FLOAT; d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        for (int k = 0; k < 3; ++k) if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gm2.qs[k]))) return bad("means staging", hr);
+        for (int k = 0; k < 3; ++k) if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &g.qs[k]))) return bad("means staging", hr);
         {   // R7b-5e-2b (P476): the GPU seed iff doubles + extended doubles (and not PUSHMPC_TEST_GRAIN_MERGE_CPUSEED=1); any failure -> the CPU seed
             D3D11_FEATURE_DATA_DOUBLES fdd{}; D3D11_FEATURE_DATA_D3D11_OPTIONS fo{};
             const bool dbl = SUCCEEDED(d11->CheckFeatureSupport(D3D11_FEATURE_DOUBLES, &fdd, sizeof fdd)) && fdd.DoublePrecisionFloatShaderOps
@@ -1300,23 +1323,24 @@ struct PushCore {
                         && (!u || SUCCEEDED(hr = d11->CreateUnorderedAccessView(b.Get(), nullptr, u->ReleaseAndGetAddressOf()))); };
                 D3D11_BUFFER_DESC cbd{}; cbd.ByteWidth = 16; cbd.Usage = D3D11_USAGE_DEFAULT; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
                 D3D11_BUFFER_DESC sbd{}; sbd.ByteWidth = 16; sbd.Usage = D3D11_USAGE_STAGING; sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                if (!comp(gq::kHlslPhaseCorr, "PcMean", tex, gm2.pcMean) || !comp(gq::kHlslPhaseCorr, "PcPrep", tex, gm2.pcPrep) || !comp(gq::kHlslPhaseCorr, "PcFft", tex, gm2.pcFft)
-                    || !comp(gq::kHlslPhaseCorr, "PcCross", tex, gm2.pcCross) || !comp(gq::kHlslPhaseCorr, "PcArg", tex, gm2.pcArg)) why = "phasecorr compile";
-                else if (!comp(gq::kHlslAlign, "GaCodesIn", sdm, gm2.ci2) || !comp(gq::kHlslAlign, "GaPix", sdm, gm2.px2)) why = "seeded align compile";
-                else if (FAILED(hr = d11->CreateBuffer(&cbd, nullptr, &gm2.cbP))) why = "phasecorr constants";
-                else if (!mks(gm2.winB, &gm2.winS, nullptr, UINT(n), 16, wtab.data()) || !mks(gm2.twB, &gm2.twS, nullptr, UINT(2 * (n - 1)), 16, tw.data())
-                    || !mks(gm2.pcB, nullptr, &gm2.pcBU, UINT(3 * n * n), 16, nullptr) || !mks(gm2.pcMn, nullptr, &gm2.pcMnU, 2, 8, nullptr)
-                    || !mks(gm2.sdB[0], &gm2.sdS[0], &gm2.sdU[0], 1, 16, nullptr) || !mks(gm2.sdB[1], &gm2.sdS[1], &gm2.sdU[1], 1, 16, nullptr)) why = "phasecorr buffers";
-                else if (FAILED(hr = d11->CreateBuffer(&sbd, nullptr, &gm2.sdSt[0])) || FAILED(hr = d11->CreateBuffer(&sbd, nullptr, &gm2.sdSt[1]))) why = "seed staging";
-                else gm2.pcGpu = true;
+                if (!comp(gq::kHlslPhaseCorr, "PcMean", tex, g.pcMean) || !comp(gq::kHlslPhaseCorr, "PcPrep", tex, g.pcPrep) || !comp(gq::kHlslPhaseCorr, "PcFft", tex, g.pcFft)
+                    || !comp(gq::kHlslPhaseCorr, "PcCross", tex, g.pcCross) || !comp(gq::kHlslPhaseCorr, "PcArg", tex, g.pcArg)) why = "phasecorr compile";
+                else if (!comp(gq::kHlslAlign, "GaCodesIn", sdm, g.ci2) || !comp(gq::kHlslAlign, "GaPix", sdm, g.px2)) why = "seeded align compile";
+                else if (FAILED(hr = d11->CreateBuffer(&cbd, nullptr, &g.cbP))) why = "phasecorr constants";
+                else if (!mks(g.winB, &g.winS, nullptr, UINT(n), 16, wtab.data()) || !mks(g.twB, &g.twS, nullptr, UINT(2 * (n - 1)), 16, tw.data())
+                    || !mks(g.pcB, nullptr, &g.pcBU, UINT(3 * n * n), 16, nullptr) || !mks(g.pcMn, nullptr, &g.pcMnU, 2, 8, nullptr)
+                    || !mks(g.sdB[0], &g.sdS[0], &g.sdU[0], 1, 16, nullptr) || !mks(g.sdB[1], &g.sdS[1], &g.sdU[1], 1, 16, nullptr)) why = "phasecorr buffers";
+                else if (FAILED(hr = d11->CreateBuffer(&sbd, nullptr, &g.sdSt[0])) || FAILED(hr = d11->CreateBuffer(&sbd, nullptr, &g.sdSt[1]))) why = "seed staging";
+                else g.pcGpu = true;
             }
-            veyra::log::info("pushcore", gm2.pcGpu ? std::string("TEST ONLY grain merge =2: the seed is the GPU phasecorr (double), no CPU wait")
+            veyra::log::info("pushcore", g.pcGpu ? std::string("TEST ONLY grain merge =2: the seed is the GPU phasecorr (double), no CPU wait")
                 : std::format("TEST ONLY grain merge =2: the seed is the CPU phasecorr (waits on the means): {} (0x{:08x})", why, uint32_t(hr)));
         }
-        gm2.init = true;
+        g.init = true;
         veyra::log::info("pushcore", std::format("TEST ONLY PUSHMPC_TEST_GRAIN_MERGE=2: the chain arm (seed, GPU align, GPU warp, merge) on the tile ({},{}) {}; the rest of the centre frame as =1", kGm2X, kGm2Y, C));
         return true;
     }
+    bool gm2Init() { return gm2Init(gm2); }
     // s = this frame's ring count (centre = s - 1, neighbours s - 2 / s); called inside grainMergeRun after the =1 passes, before its state restore
     void gm2Run(uint64_t s, uint32_t vw, uint32_t vh, int rf = kGm2RF) {
         namespace gq = pushmpc::grainmerge;
@@ -6030,6 +6054,7 @@ struct PushCore {
         gmResetStages();   // knob unset: no worker exists; set: an open shot the drain did not finish is dropped (logged by the worker)
         gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmClock.Reset();
         if (grainMergeTest()) { gmHeldDrop("close"); gmm = GmmState{}; gm2 = Gm2State{}; }   // TEST ONLY (P410, P418, P452)
+        if (gpuMeterAlignTest()) gmA = Gm2State{};   // TEST ONLY (P515): the meter align set is rebuilt on the next capture
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
         for (auto& a : copyAlloc) a.Reset();
