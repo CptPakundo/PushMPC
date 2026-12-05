@@ -4,10 +4,11 @@
 // Implements: motion gate fm <= 0.20, rule G3 (ge <= 17 or fm <= 0.10), fixed luma bands, rule A (decidable iff n >= 20,
 // triplets >= 3, >= 2 tiles with >= 5 blocks), cluster bootstrap over (triplet, tile) clusters (R 4000, fixed seed),
 // floor 1.5 code, sparse bands inherit the nearest decided band (distance tie -> lower level), clip state.
-// The pixel front end (tiles, flat blocks, warps, pb/fm/ge from frames) is NOT in this tool yet.
-// Usage: grain_meter_ref --selftest | grain_meter_ref <dir> <none|G3>        Exit 0 = ok.
+// Pixel front end (--align, --front): phasecorr seed, REG16 align, warp_bic, flat mask, per-block pb / fm / ge / lvl from a tile dump.
+// Usage: grain_meter_ref --selftest | <dir> <none|G3> | --align ... | --front <tiles-u16.raw> <outdir> <t,t,..>        Exit 0 = ok.
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -159,10 +160,19 @@ struct Img { int H = 0, W = 0; std::vector<float> v; float at(int y, int x) cons
 struct Fld { int ny = 0, nx = 0; std::vector<float> v; float& at(int y, int x, int c) { return v[((size_t)y * nx + x) * 2 + c]; }
              float at(int y, int x, int c) const { return v[((size_t)y * nx + x) * 2 + c]; } };
 static int clampi(int a, int lo, int hi) { return a < lo ? lo : (a > hi ? hi : a); }
+// numpy pairwise_sum order for a contiguous float64 vector of n <= 128 (n < 8: sequential; else 8 accumulators, tree, then the tail).
+static double npsum(const std::vector<double>& a)
+{
+    size_t n = a.size(); if (n < 8) { double r = 0; for (double v : a) r += v; return r; }
+    double r[8]; for (int k = 0; k < 8; ++k) r[k] = a[k]; size_t i = 8;
+    for (; i < n - (n % 8); i += 8) for (int k = 0; k < 8; ++k) r[k] += a[i + k];
+    double res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7])); for (; i < n; ++i) res += a[i]; return res;
+}
 Img gauss2(const Img& f, double sg)
 {
-    int r = (int)(3 * sg + 0.5), n = 2 * r + 1; std::vector<double> kd(n); double s = 0;
-    for (int i = 0; i < n; ++i) { double x = (i - r) / sg; kd[i] = std::exp(-0.5 * (x * x)); s += kd[i]; }
+    int r = (int)(3 * sg + 0.5), n = 2 * r + 1; std::vector<double> kd(n);
+    for (int i = 0; i < n; ++i) { double x = (i - r) / sg; kd[i] = std::exp(-0.5 * (x * x)); }
+    double s = npsum(kd);
     std::vector<float> k(n); for (int i = 0; i < n; ++i) k[i] = (float)(kd[i] / s);
     int H = f.H, W = f.W, HP = H + 2 * r; std::vector<float> h((size_t)HP * W);
     for (int y = 0; y < HP; ++y) { int sy = clampi(y - r, 0, H - 1);
@@ -270,7 +280,7 @@ static float medianf(std::vector<float> v)
 }
 struct Rec { int ny, nx, R; std::vector<int> k; std::vector<float> bc; };
 // p127.align(Gt, Nb, 8) with the phasecorr seed taken as input (shift_int applied).
-std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, const Img& Yn0, int sy0, int sx0, std::vector<Rec>& rec)
+std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, const Img& Yn0, int sy0, int sx0, std::vector<Rec>& rec, std::vector<double>* edgeShare = nullptr)
 {
     const int S = 8, LEVELS = 4, RC = 8, RF = 8; const double lam = 1.0, c0 = S - 0.5; Img Yn = Yn0;
     for (int y = 0; y < Yn.H; ++y) for (int x = 0; x < Yn.W; ++x) Yn.v[(size_t)y * Yn.W + x] = Yn0.at(clampi(y + sy0, 0, Yn.H - 1), clampi(x + sx0, 0, Yn.W - 1));
@@ -292,14 +302,19 @@ std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, const Img
             float md[2] = {2 * medianf(m0v), 2 * medianf(m1v)}; Fld g{nty, ntx, std::vector<float>((size_t)nty * ntx * 2)};
             for (int t = 0; t < nty * ntx; ++t) { g.v[2 * t] = md[0]; g.v[2 * t + 1] = md[1]; } cands.push_back(g);
         }
-        Fld bestF; std::vector<float> bestc;
+        Fld bestF; std::vector<float> bestc; std::vector<uint8_t> bestE;
         for (auto& P : cands) {
             Fld pf = pix(P, H, W, S); std::vector<double> Wn = warp_bil(Ln[l], pf); Srch s = search(Lt[l], Wn, R, S, lm, 0.98); log(s);
             Fld Fc = P; for (size_t i = 0; i < Fc.v.size(); ++i) Fc.v[i] = P.v[i] + s.d.v[i];
             if (l == 0) { Fld p = para(s); for (size_t i = 0; i < Fc.v.size(); ++i) Fc.v[i] = Fc.v[i] + p.v[i]; }
-            if (bestc.empty()) { bestc = s.bc; bestF = Fc; }
-            else for (size_t t = 0; t < bestc.size(); ++t) if (s.bc[t] < bestc[t]) { bestc[t] = s.bc[t]; bestF.v[2 * t] = Fc.v[2 * t]; bestF.v[2 * t + 1] = Fc.v[2 * t + 1]; }
+            if (bestc.empty()) { bestc = s.bc; bestF = Fc; bestE = s.edge; }
+            else for (size_t t = 0; t < bestc.size(); ++t) if (s.bc[t] < bestc[t]) { bestc[t] = s.bc[t]; bestF.v[2 * t] = Fc.v[2 * t]; bestF.v[2 * t + 1] = Fc.v[2 * t + 1]; bestE[t] = s.edge[t]; }
         }
+        if (edgeShare) {   // m0b.edge_active(st, S, (0, h, 0, w), margin 32): % of edge-hit tiles whose centre lies 32 px inside the tile
+            double sc = double(1 << l), hit = 0, cnt = 0;
+            for (int i = 0; i < nty; ++i) for (int j = 0; j < ntx; ++j) { double cy = (i * S + S - 0.5) * sc, cx = (j * S + S - 0.5) * sc;
+                if (cy >= 32 && cy < Yt.H - 32 && cx >= 32 && cx < Yt.W - 32) { cnt += 1; hit += bestE[(size_t)i * ntx + j]; } }
+            edgeShare->push_back(cnt > 0 ? 100.0 * hit / cnt : NAN); }
         F = med3(bestF); have = true;
     }
     for (int it = 0; it < 2; ++it) {
@@ -311,6 +326,120 @@ std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, const Img
     Fld pf = pix(F, Yt.H, Yt.W, S); std::vector<float> fy((size_t)Yt.H * Yt.W), fx(fy.size());
     for (size_t i = 0; i < fy.size(); ++i) { fy[i] = pf.v[2 * i] + (float)sy0; fx[i] = pf.v[2 * i + 1] + (float)sx0; }
     return {fy, fx};
+}
+// ---- Pixel front end, part 2: phasecorr seed, sobel / flat mask, hp, per-block pb / fm / ge / lvl (p354 native + stat, p359 ge / lvl).
+static void fft1(std::vector<std::complex<double>>& a, bool inv)   // iterative radix-2, n a power of 2
+{
+    size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; ++i) { size_t bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) std::swap(a[i], a[j]); }
+    for (size_t len = 2; len <= n; len <<= 1) { double ang = 2 * 3.14159265358979323846 / double(len) * (inv ? 1 : -1); std::complex<double> wl(std::cos(ang), std::sin(ang));
+        for (size_t i = 0; i < n; i += len) { std::complex<double> w(1); for (size_t k = 0; k < len / 2; ++k) { auto u = a[i + k], v = a[i + k + len / 2] * w; a[i + k] = u + v; a[i + k + len / 2] = u - v; w *= wl; } } }
+    if (inv) for (auto& x : a) x /= double(n);
+}
+static void fft2(std::vector<std::complex<double>>& a, int h, int w, bool inv)
+{
+    std::vector<std::complex<double>> r(w), c(h);
+    for (int y = 0; y < h; ++y) { for (int x = 0; x < w; ++x) r[x] = a[(size_t)y * w + x]; fft1(r, inv); for (int x = 0; x < w; ++x) a[(size_t)y * w + x] = r[x]; }
+    for (int x = 0; x < w; ++x) { for (int y = 0; y < h; ++y) c[y] = a[(size_t)y * w + x]; fft1(c, inv); for (int y = 0; y < h; ++y) a[(size_t)y * w + x] = c[y]; }
+}
+// m0c.phasecorr(A, B): 4x4 means, minus mean, Hann window, normalised cross power, integer argmax (first max), x4. gap = top-two peak gap.
+std::pair<int, int> phasecorr(const Img& A, const Img& Bm, double* gap = nullptr)
+{
+    int h = A.H / 4 * 4, w = A.W / 4 * 4, qh = h / 4, qw = w / 4; std::vector<std::complex<double>> F[2];
+    std::vector<double> wy(qh), wx(qw); for (int i = 0; i < qh; ++i) wy[i] = 0.5 - 0.5 * std::cos(2 * 3.14159265358979323846 * i / (qh - 1));
+    for (int i = 0; i < qw; ++i) wx[i] = 0.5 - 0.5 * std::cos(2 * 3.14159265358979323846 * i / (qw - 1));
+    const Img* Z[2] = {&A, &Bm};
+    for (int k = 0; k < 2; ++k) { std::vector<double> q((size_t)qh * qw); double m = 0;
+        for (int y = 0; y < qh; ++y) for (int x = 0; x < qw; ++x) { double s = 0; for (int a = 0; a < 4; ++a) for (int b = 0; b < 4; ++b) s += Z[k]->at(4 * y + a, 4 * x + b);
+            q[(size_t)y * qw + x] = (double)(float)(s / 16.0); m += q[(size_t)y * qw + x]; }
+        m /= double(q.size()); F[k].resize(q.size());
+        for (int y = 0; y < qh; ++y) for (int x = 0; x < qw; ++x) F[k][(size_t)y * qw + x] = (q[(size_t)y * qw + x] - m) * (wy[y] * wx[x]);
+        fft2(F[k], qh, qw, false); }
+    std::vector<std::complex<double>> X(F[0].size());
+    for (size_t i = 0; i < X.size(); ++i) { auto c = F[1][i] * std::conj(F[0][i]); X[i] = c / (std::abs(c) + 1e-9); }
+    fft2(X, qh, qw, true); size_t bi = 0; double b1 = -1e300, b2 = -1e300;
+    for (size_t i = 0; i < X.size(); ++i) { double v = X[i].real(); if (v > b1) { b2 = b1; b1 = v; bi = i; } else if (v > b2) b2 = v; }
+    if (gap) *gap = b1 - b2;
+    int iy = int(bi / qw), ix = int(bi % qw); int dy = iy < qh / 2 ? iy : iy - qh, dx = ix < qw / 2 ? ix : ix - qw; return {4 * dy, 4 * dx};
+}
+// np.gradient (edge_order 1, unit spacing) along y and x; T = float (float32 input) or double.
+template <class T> void gradient(const std::vector<T>& f, int H, int W, std::vector<T>& gy, std::vector<T>& gx)
+{
+    gy.assign((size_t)H * W, 0); gx.assign((size_t)H * W, 0); auto F = [&](int y, int x) { return f[(size_t)y * W + x]; };
+    for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) { size_t p = (size_t)y * W + x;
+        gy[p] = y == 0 ? (T)(F(1, x) - F(0, x)) : (y == H - 1 ? (T)(F(H - 1, x) - F(H - 2, x)) : (T)((T)(F(y + 1, x) - F(y - 1, x)) / (T)2));
+        gx[p] = x == 0 ? (T)(F(y, 1) - F(y, 0)) : (x == W - 1 ? (T)(F(y, W - 1) - F(y, W - 2)) : (T)((T)(F(y, x + 1) - F(y, x - 1)) / (T)2)); }
+}
+Img hpf(const Img& x) { Img g = gauss2(x, 2.0), o{x.H, x.W, std::vector<float>(x.v.size())}; for (size_t i = 0; i < o.v.size(); ++i) o.v[i] = x.v[i] - g.v[i]; return o; }
+std::vector<double> sobel(const Img& A)
+{
+    Img g = gauss2(A, 1.5); std::vector<double> d(g.v.begin(), g.v.end()), gy, gx, o(d.size()); gradient(d, A.H, A.W, gy, gx);
+    for (size_t i = 0; i < o.size(); ++i) o[i] = std::hypot(gx[i], gy[i]); return o;
+}
+static double nppct(std::vector<double> v, double q)   // numpy 'linear' percentile incl. its _lerp (t >= 0.5 -> b - d*(1-t))
+{
+    std::sort(v.begin(), v.end()); double vi = (q / 100.0) * double(v.size() - 1); double pv = std::floor(vi); size_t lo = (size_t)pv, hi = std::min(lo + 1, v.size() - 1);
+    double t = vi - pv, a = v[lo], b = v[hi], d = b - a; return t >= 0.5 ? b - d * (1 - t) : a + d * t;
+}
+struct Unit { int seed[2][2]; double pcgap[2]; double edgeMax = 0; std::vector<double> em; std::vector<int> fb; std::vector<float> fm; std::vector<double> pb, ge, lvl;
+              std::vector<float> fl[2][2]; Img W[2], Avg; std::vector<double> S; Img hpG; };
+Unit frontUnit(const Img& G, const Img& N0, const Img& N1, bool full)
+{
+    const int B = 16, EV = 96, H = G.H, Wd = G.W; Unit u; const Img* N[2] = {&N0, &N1};
+    for (int k = 0; k < 2; ++k) {
+        auto s = phasecorr(G, *N[k], &u.pcgap[k]); u.seed[k][0] = s.first; u.seed[k][1] = s.second; std::vector<Rec> rec; std::vector<double> es;
+        auto fl = align(G, *N[k], s.first, s.second, rec, &es); for (double e : es) u.edgeMax = std::max(u.edgeMax, e);
+        u.fl[k][0] = fl.first; u.fl[k][1] = fl.second; u.W[k] = warp_bic(*N[k], fl.first, fl.second); }
+    u.Avg = Img{H, Wd, std::vector<float>(G.v.size())};
+    for (size_t i = 0; i < G.v.size(); ++i) u.Avg.v[i] = ((G.v[i] + u.W[0].v[i]) + u.W[1].v[i]) / 3.0f;
+    u.S = sobel(u.Avg); std::vector<std::pair<int, int>> bl;
+    for (int y = EV; y <= H - EV - B; y += B) for (int x = EV; x <= Wd - EV - B; x += B) bl.push_back({y, x});
+    for (auto& b : bl) { double m = -1e300; for (int y = 0; y < B; ++y) for (int x = 0; x < B; ++x) m = std::max(m, u.S[(size_t)(b.first + y) * Wd + b.second + x]); u.em.push_back(m); }
+    double thr = nppct(u.em, 40); for (int i = 0; i < (int)bl.size(); ++i) if (u.em[i] <= thr) u.fb.push_back(i);
+    Img D[2], P[2]; for (int k = 0; k < 2; ++k) { D[k] = Img{H, Wd, std::vector<float>(G.v.size())}; for (size_t i = 0; i < G.v.size(); ++i) D[k].v[i] = u.W[k].v[i] - G.v[i]; P[k] = hpf(D[k]); }
+    Img g2a = gauss2(u.Avg, 2.0); std::vector<float> gy, gx; gradient(g2a.v, H, Wd, gy, gx); std::vector<float> e2(gy.size());
+    for (size_t i = 0; i < e2.size(); ++i) e2[i] = gy[i] * gy[i] + gx[i] * gx[i];
+    for (int i : u.fb) { int y0 = bl[i].first, x0 = bl[i].second; double sp = 0, se = 0, sl = 0, mv[4] = {0, 0, 0, 0};
+        for (int y = 0; y < B; ++y) for (int x = 0; x < B; ++x) { size_t p = (size_t)(y0 + y) * Wd + x0 + x;
+            sp += (double)P[0].v[p] * (double)P[1].v[p]; se += (double)e2[p]; sl += (double)G.v[p]; for (int q = 0; q < 4; ++q) mv[q] += (double)u.fl[q / 2][q % 2][p]; }
+        float f = 0; for (int q = 0; q < 4; ++q) { float m = (float)(mv[q] / (B * B)); f = std::max(f, std::fabs(m - std::nearbyint(m))); }
+        u.fm.push_back(f); u.pb.push_back(sp / (B * B)); u.ge.push_back(se / (B * B)); u.lvl.push_back(sl / (B * B)); }
+    if (full) u.hpG = hpf(G); else { u.S.clear(); u.Avg.v.clear(); }
+    return u;
+}
+// --front <tiles-u16.raw> <outdir> <t,t,..>: frames per tiles.json of P359 (slots: CS-1, CS, CS+1 for CS 4, 10, 16, 22). One file unit-t<t>-j<j>.bin per unit;
+// full arrays for (4,0) and (10,5). Layout (LE): i32 t, j, seed00, seed01, seed10, seed11, n, nbl; f64 pcgap0, pcgap1, edgeMax; f64 em[nbl]; i32 fb[n]; f32 fm[n];
+// f64 pb[n], ge[n], lvl[n]; f32 flows fl0y, fl0x, fl1y, fl1x on the 8-px grid (64x64 each).
+int frontMode(char** a)
+{
+    const int T = 512, CS[4] = {4, 10, 16, 22}; std::string raw = a[0], out = std::string(a[1]) + "/"; std::vector<int> ts; { std::string s = a[2]; size_t p = 0; while (p < s.size()) { ts.push_back(std::atoi(s.c_str() + p)); p = s.find(',', p); if (p == std::string::npos) break; ++p; } }
+    auto load = [&](int slot, int j) { Img im{T, T, std::vector<float>((size_t)T * T)}; std::ifstream f(raw, std::ios::binary); std::vector<uint16_t> u((size_t)T * T);
+        f.seekg((std::streamoff)(((size_t)slot * 16 + j) * T * T * 2)); f.read((char*)u.data(), (std::streamsize)(u.size() * 2)); if (!f) { std::fprintf(stderr, "read failed\n"); std::exit(2); }
+        for (size_t i = 0; i < u.size(); ++i) im.v[i] = (float)u[i]; return im; };
+    {   // instrument self-test: gauss2 sg 1.5 / 2.0 delta sum + symmetry; phasecorr known answer (undo of shift_int (8, -12)) and identity
+        int bad = 0; for (double sg : {1.5, 2.0}) { Img d{41, 41, std::vector<float>(41 * 41, 0.0f)}; d.v[20 * 41 + 20] = 1; Img gd = gauss2(d, sg); double s = 0; int asym = 0;
+            for (int y = 0; y < 41; ++y) for (int x = 0; x < 41; ++x) { s += gd.at(y, x); asym += gd.at(y, x) != gd.at(40 - y, 40 - x); }
+            std::printf("SELFTEST\tgauss2_sg%.1f_delta_sum %.9f\tasym %d\n", sg, s, asym); bad += asym != 0 || std::fabs(s - 1) > 1e-5; }
+        Img A = load(4, 0), Bs = A; for (int y = 0; y < T; ++y) for (int x = 0; x < T; ++x) Bs.v[(size_t)y * T + x] = A.at(clampi(y + 8, 0, T - 1), clampi(x - 12, 0, T - 1));
+        auto k = phasecorr(A, Bs), z = phasecorr(A, A); std::printf("SELFTEST\tphasecorr_known %d %d (want -8 12)\tidentity %d %d\n", k.first, k.second, z.first, z.second);
+        bad += !(k.first == -8 && k.second == 12 && z.first == 0 && z.second == 0); if (bad) return 1; }
+    for (int t : ts) { int ci = -1; for (int c = 0; c < 4; ++c) if (CS[c] == t) ci = c; if (ci < 0) return 2;
+        for (int j = 0; j < 16; ++j) {
+            Img G = load(3 * ci + 1, j), N0 = load(3 * ci, j), N1 = load(3 * ci + 2, j); bool full = (t == 4 && j == 0) || (t == 10 && j == 5);
+            Unit u = frontUnit(G, N0, N1, full); std::ofstream f(out + "unit-t" + std::to_string(t) + "-j" + std::to_string(j) + ".bin", std::ios::binary);
+            int32_t h[8] = {t, j, u.seed[0][0], u.seed[0][1], u.seed[1][0], u.seed[1][1], (int32_t)u.fb.size(), (int32_t)u.em.size()}; f.write((char*)h, 32);
+            double d3[3] = {u.pcgap[0], u.pcgap[1], u.edgeMax}; f.write((char*)d3, 24); f.write((char*)u.em.data(), (std::streamsize)(u.em.size() * 8));
+            f.write((char*)u.fb.data(), (std::streamsize)(u.fb.size() * 4)); f.write((char*)u.fm.data(), (std::streamsize)(u.fm.size() * 4));
+            for (auto* v : {&u.pb, &u.ge, &u.lvl}) f.write((char*)v->data(), (std::streamsize)(v->size() * 8));
+            for (int k = 0; k < 4; ++k) { std::vector<float> s; for (int y = 0; y < T; y += 8) for (int x = 0; x < T; x += 8) s.push_back(u.fl[k / 2][k % 2][(size_t)y * T + x]); f.write((char*)s.data(), (std::streamsize)(s.size() * 4)); }
+            if (full) { std::string p = out + "full-t" + std::to_string(t) + "-j" + std::to_string(j);
+                std::ofstream(p + ".avg.bin", std::ios::binary).write((char*)u.Avg.v.data(), (std::streamsize)(u.Avg.v.size() * 4));
+                std::ofstream(p + ".w0.bin", std::ios::binary).write((char*)u.W[0].v.data(), (std::streamsize)(u.W[0].v.size() * 4));
+                std::ofstream(p + ".w1.bin", std::ios::binary).write((char*)u.W[1].v.data(), (std::streamsize)(u.W[1].v.size() * 4));
+                std::ofstream(p + ".s.bin", std::ios::binary).write((char*)u.S.data(), (std::streamsize)(u.S.size() * 8));
+                std::ofstream(p + ".hpg.bin", std::ios::binary).write((char*)u.hpG.v.data(), (std::streamsize)(u.hpG.v.size() * 4)); }
+            std::printf("UNIT\t%d\t%d\tn %zu\tseeds %d %d %d %d\tedge %.2f\n", t, j, u.fb.size(), u.seed[0][0], u.seed[0][1], u.seed[1][0], u.seed[1][1], u.edgeMax); std::fflush(stdout); } }
+    return 0;
 }
 // --align <tiles-u16.raw> <slotG> <slotN> <tile> <seedy> <seedx> <outprefix>: writes .calls.bin, .fy.bin, .fx.bin, .w.bin (float32 / int32 LE).
 int alignMode(char** a)
@@ -339,6 +468,7 @@ int main(int argc, char** argv)
 {
     if (argc == 2 && std::string(argv[1]) == "--selftest") return selftest();
     if (argc == 9 && std::string(argv[1]) == "--align") return fe::alignMode(argv + 2);
+    if (argc == 5 && std::string(argv[1]) == "--front") return fe::frontMode(argv + 2);
     if (argc != 3) { std::fprintf(stderr, "usage: grain_meter_ref --selftest | <dir> <none|G3>\n"); return 2; }
     std::string dir = std::string(argv[1]) + "/"; size_t n = 0; double khp = 0;
     { std::ifstream f(dir + "n.txt"); f >> n; } { std::ifstream f(dir + "khp.txt"); f >> khp; }
