@@ -5866,13 +5866,15 @@ void CPushMpcFilter::SaveLearned()
 {
     pm::Costs c;
     std::map<std::wstring, double> measured;
-    { std::lock_guard<std::mutex> lk(m_autoLock); c = m_costs; measured = m_sessionLearned; }
-    if (m_gpuName.empty() || !m_learnSession || measured.empty()) return;
+    std::vector<std::wstring> skipped;   // P333b: the anime value that makes Auto skip its model now (expires sooner)
+    { std::lock_guard<std::mutex> lk(m_autoLock); c = m_costs; measured = m_sessionLearned;
+      if (m_choice.animeSrSkipLearned >= 0 && m_choice.animeSrSkipLearned < pm::kAnimeSrModels) skipped.push_back(std::wstring(L"AnimeSr-") + pm::AnimeSrModel(m_choice.animeSrSkipLearned).id); }
+    if (m_gpuName.empty() || !m_learnSession || (measured.empty() && skipped.empty())) return;
     std::lock_guard<std::mutex> gl(g_learnedLock);
     pm::learned::Values v = ReadLearnedValues();
     KeepOldModel(v);
     pm::learned::Reset(v, m_gpuName);   // another GPU's or model's values: start over
-    pm::learned::SaveSession(v, m_learnSession, measured, c);
+    pm::learned::SaveSession(v, m_learnSession, measured, c, skipped);
     WriteLearnedValues(v);
 }
 // PushFlow's once-per-card speed test (pushcore_pushFlowBench, a port of PushFPS's PushFlowBench): run lazily, the first

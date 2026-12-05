@@ -609,6 +609,52 @@ int main()
                 check(std::abs(ms4 - 6.0) < 0.01, L"anime SR (P333): a faster later session lowers the learned anime cost at once (6.0 ms next)", std::format(L"{:.2f} ms", ms4));
                 Costs c0; learned::Values e; learned::Reset(e, L"gpu"); learned::LoadCosts(e, learned::BeginSession(e), c0);
                 check(c0.animeSrLearned[3] < 0, L"anime SR (P333): nothing measured -> the prior (no learned value)");
+                // P333b (a): one session alone raises the anime cost to at most 1.5x its prior; 2 sessions that agree, uncapped
+                const double prior = AnimeSrCostMs(3, 1920, 1040, 3840, 2080, 1.0, -1.0);
+                learned::Values sv; learned::Reset(sv, L"gpu");
+                auto sess = [&](learned::Values& vv, double measuredMs, const std::vector<std::wstring>& skip) {   // one session: load, measure (< 0: none), save
+                    const uint32_t sid = learned::BeginSession(vv);
+                    Costs cc; learned::LoadCosts(vv, sid, cc);
+                    std::map<std::wstring, double> m;
+                    if (measuredMs > 0) m[key] = AnimeSrLearnFromGpu(measuredMs, 275, 1920, 1040);
+                    learned::SaveSession(vv, sid, m, cc, skip);
+                };
+                auto planNext = [&](learned::Values vv, Costs* out = nullptr) {   // what the next session loads and plans (a copy)
+                    const uint32_t sid = learned::BeginSession(vv);
+                    Costs cc; learned::LoadCosts(vv, sid, cc);
+                    if (out) *out = cc;
+                    return AnimeSrCostMs(3, 1920, 1040, 3840, 2080, cc.card, cc.animeSrLearned[3]);
+                };
+                sess(sv, 3.0 * prior, {});
+                const double one = planNext(sv);
+                sess(sv, 3.0 * prior, {});
+                const double two = planNext(sv);
+                check(one <= 1.5 * prior + 0.02 && one >= 1.5 * prior - 0.02 && std::abs(two - 3.0 * prior) < 0.02,
+                      L"anime SR (P333b): a one-session spike to 3x the prior is capped at 1.5x (9.75 ms); two sessions that agree count it",
+                      std::format(L"prior {:.2f}, after 1 session {:.2f}, after 2 {:.2f} ms", prior, one, two));
+                // (b) the two agreeing 3x sessions make Auto skip C4F32 at 23.976 fps (19.5 ms of 14.6 allowed); each session that
+                // skips it marks it, and its entries expire after 3 sessions, so C4F32 is planned (and measured) again
+                auto pickOf = [&](const learned::Values& vv, int& skipped) {
+                    Costs cc; planNext(vv, &cc);
+                    const AnimeSrPick pk = PickAnimeSr(1920, 1040, 3840, 2080, 23.976, false, cc.card, cc.animeSrLearned, -1);
+                    skipped = AnimeSrSkippedByLearned(pk, 1920, 1040, 3840, 2080, 23.976, false, cc.card, cc.animeSrLearned);
+                    return pk.model;
+                };
+                learned::Values ctl = sv;
+                int skipSessions = 0, skipNow = -1, back = -1;
+                for (int k = 0; k < 10; ++k) {
+                    const int m = pickOf(sv, skipNow);
+                    if (m == 3) { back = k; break; }
+                    if (skipNow != 3) break;
+                    ++skipSessions;
+                    sess(sv, -1, { key });
+                }
+                int ctlSkip = -1;
+                for (int k = 0; k < 3; ++k) sess(ctl, -1, {});   // not marked: the 20-session staleness
+                const int ctlModel = pickOf(ctl, ctlSkip);
+                check(back >= 1 && skipSessions <= 3 && ctlModel != 3 && ctlSkip == 3,
+                      L"anime SR (P333b): a learned value that makes Auto skip the model expires within 3 sessions (unmarked: still skipped)",
+                      std::format(L"skipped {} session(s), planned again at session +{}; unmarked control picks model {}", skipSessions, back, ctlModel));
             }
             {   // P333 (run r3-07): Auto's step back from an upgrade that did not hold: in place only with no generated frames left
                 check(!StepBackInPlace(1) && StepBackInPlace(2), L"Auto step back (P333): at the 2X midpoints through the seamless swap, with no generated frames in place");

@@ -155,6 +155,22 @@ inline AnimeSrPick LightestAnimeSr(unsigned srcW, unsigned srcH, unsigned outW, 
     return p;
 }
 
+// P333b: the model Auto would run on the priors but skips because of its learned value (over the share now), or -1:
+// SaveLearned lets that value's history expire after kSkipStaleSessions sessions, so the model is measured again
+inline int AnimeSrSkippedByLearned(const AnimeSrPick& pick, unsigned srcW, unsigned srcH, unsigned outW, unsigned outH, double fps, bool lowBitrate, double card, const double* learned)
+{
+    if (!learned) return -1;
+    const AnimeSrPick pr = PickAnimeSr(srcW, srcH, outW, outH, fps, lowBitrate, card, nullptr, -1);
+    return pr.model >= 0 && pr.model != pick.model && learned[pr.model] > 0 ? pr.model : -1;
+}
+// the whole-stage prior per input Mpx of a model on this card (its transfer at its own scale counted): the base of the
+// one-session cap on a learned value (PushMpcLearned.h, P333b)
+inline double AnimeSrPriorPerInMpx(int model, double card)
+{
+    const double s = double(AnimeSrModel(model).scale);
+    return AnimeSrModel(model).msPerMpx * card + kAnimeSrTransferMsPerMpx * (1.0 + s * s);
+}
+
 // the one rule for every player: PickAnimeSr; with Upscaler Anime pinned (pinned values win) and no model inside the
 // share, LightestAnimeSr (the cheapest runs, the note says it is over the budget). Auto (pinned false): PickAnimeSr as is
 inline AnimeSrPick PickAnimeSrOrLightest(unsigned srcW, unsigned srcH, unsigned outW, unsigned outH, double fps, bool lowBitrate, double card, const double* learned, int forced, bool pinned)

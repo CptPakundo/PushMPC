@@ -461,6 +461,7 @@ struct Choice {               // resolved values for pushcore and the filter
     int srFamily = 0;         // VsrStyle actually used (Standard for artifact reduction)
     Upscaler srMethod = Upscaler::Rtx;
     int animeModel = -1;      // srMethod Anime: the model (PushMpcAnimeSr.h index = PUSHCORE_ANIME_SR_*)
+    int animeSrSkipLearned = -1;   // P333b: the model Auto skips because of its learned value (AnimeSrSkippedByLearned), else -1
     std::wstring animeSrNote; // what Auto made of the anime upscalers
     int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false;
     HdrBoost hdrBoost = HdrBoost::Off;   // resolved boost (never Auto): PushMPC's curve M, or RTX Video HDR's peak
@@ -960,6 +961,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         const AnimeSrPick pick = PickAnimeSrOrLightest(src.w, src.h, upW, upH, src.fps, lowBitrate && r.policy.animeUpscalerDs, c.card, c.animeSrLearned,
                                                        asked ? AnimeSrModelIndex(s.animeModel) : -1, asked);
         r.animeSrNote = asked ? L"pinned: " + pick.note : pick.note;
+        if (!asked) r.animeSrSkipLearned = AnimeSrSkippedByLearned(pick, src.w, src.h, upW, upH, src.fps, lowBitrate && r.policy.animeUpscalerDs, c.card, c.animeSrLearned);
         if ((asked || autoWants) && pick.model >= 0) {
             method = Upscaler::Anime; r.animeModel = pick.model; c.animeSrMs = pick.ms;
             if (!asked && driverVsr) r.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);

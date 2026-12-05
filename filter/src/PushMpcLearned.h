@@ -13,7 +13,9 @@
 //     than the prior too (trustFirst, as the speed test): their prior is a guess from a published speed figure, not
 //     this card's, and the value is the stage's own GPU time; a faster later session still lowers it at once. Before,
 //     a measured 8.27 ms against the 6.5 ms prior stayed untrusted for 3 sessions and Auto kept planning 6.5 ms
-//     (runs r3-09 / r3-10, 12-05). One loaded first session can inflate it until a faster session measures it;
+//     (runs r3-09 / r3-10, 12-05). P333b bounds: one session alone raises it to at most 1.5x the whole-stage prior
+//     (capFirst; more needs 2 sessions, the lower of them), and a value that makes Auto skip the model it would run on
+//     the priors expires after kSkipStaleSessions sessions (not kStaleSessions), so that model is measured again;
 //   - an entry older than kStaleSessions sessions expires: a value Auto stopped running goes back to its prior, so
 //     the candidate is tried again (the per-file step-downs and the 5-min failed-upgrade ban bound the churn);
 //   - the PushFlow speed test keeps the same history per tier value (its p95, the statistic the priors were derived
@@ -44,6 +46,8 @@ namespace pm::learned {
 inline constexpr const wchar_t* kModel = L"4";
 inline constexpr int kKeepSessions = 3;        // a slower value is saved only when this many sessions in a row agree
 inline constexpr uint32_t kStaleSessions = 20; // a value not measured for this many sessions goes back to its prior
+inline constexpr uint32_t kSkipStaleSessions = 3;   // P333b: an anime value that makes Auto skip its model expires sooner
+inline constexpr double kFirstCapOfPrior = 1.5;     // P333b: one session raises an anime value to at most 1.5x its prior
 
 using Values = std::map<std::wstring, std::wstring>;   // registry value name -> REG_SZ text
 
@@ -85,11 +89,13 @@ inline void Record(std::vector<Entry>& h, uint32_t session, double v, bool age =
 }
 // the saved value: the lowest fresh entry of the last kKeepSessions; untrusted (false) when none is fresh, or when it is
 // slower than the prior (neutral) and fewer than kKeepSessions sessions measured it (trustFirst: the speed test)
-inline bool Resolve(const std::vector<Entry>& h, uint32_t session, double neutral, double& out, bool trustFirst = false, bool age = true)
+// (capFirst > 0, P333b: with one session alone the value is at most capFirst; 2 sessions: the lower of them, uncapped)
+inline bool Resolve(const std::vector<Entry>& h, uint32_t session, double neutral, double& out, bool trustFirst = false, bool age = true, double capFirst = 0)
 {
     double m = 0; int n = 0;
     for (const auto& e : h) if (!age || Fresh(e, session)) { m = n ? std::min(m, e.v) : e.v; ++n; }
     if (!n) return false;
+    if (capFirst > 0 && n < 2) m = std::min(m, capFirst);
     if (!trustFirst && neutral > 0 && m > neutral && n < kKeepSessions) return false;
     out = m;
     return true;
@@ -97,7 +103,7 @@ inline bool Resolve(const std::vector<Entry>& h, uint32_t session, double neutra
 
 // the learned values: name, the Costs member, its "learned" flag (nullptr: animeSrLearned, unknown = -1), the prior it
 // is judged against, and the range LoadLearned accepted before
-struct Slot { std::wstring name; double* v; bool* flag; double neutral; double lo, hi; bool trustFirst = false; };
+struct Slot { std::wstring name; double* v; bool* flag; double neutral; double lo, hi; bool trustFirst = false; double capFirst = 0; };
 inline std::vector<Slot> Slots(Costs& c)
 {
     const Costs d{};
@@ -114,7 +120,8 @@ inline std::vector<Slot> Slots(Costs& c)
     // none, and its readers use the prior then
     s.push_back({ L"Signs4kMs", &c.signs4k, &c.learnedSigns, d.signs4k, kSigns4kMin, 20 });
     for (int i = 0; i < kAnimeSrModels; ++i)   // the prior per input Mpx on this card (AnimeSrCostMs without a learned value)
-        s.push_back({ std::wstring(L"AnimeSr-") + AnimeSrModel(i).id, &c.animeSrLearned[i], nullptr, AnimeSrModel(i).msPerMpx * c.card, 0.01, 500, true });   // P333: trusted from the first session
+        s.push_back({ std::wstring(L"AnimeSr-") + AnimeSrModel(i).id, &c.animeSrLearned[i], nullptr, AnimeSrModel(i).msPerMpx * c.card, 0.01, 500, true,   // P333: trusted from the first session,
+                       kFirstCapOfPrior * AnimeSrPriorPerInMpx(i, c.card) });   // P333b: one session alone at most 1.5x the prior
     return s;
 }
 inline std::wstring Get(const Values& v, const std::wstring& n) { auto it = v.find(n); return it == v.end() ? std::wstring() : it->second; }
@@ -186,7 +193,7 @@ inline int LoadCosts(const Values& v, uint32_t session, Costs& c)
     int n = 0;
     for (auto& s : Slots(c)) {
         double x = 0;
-        if (!Resolve(Decode(Get(v, s.name + L".h")), session, s.neutral, x, s.trustFirst) || x < s.lo || x > s.hi) continue;
+        if (!Resolve(Decode(Get(v, s.name + L".h")), session, s.neutral, x, s.trustFirst, true, s.capFirst) || x < s.lo || x > s.hi) continue;
         *s.v = x;
         if (s.flag) *s.flag = true;
         ++n;
@@ -195,16 +202,19 @@ inline int LoadCosts(const Values& v, uint32_t session, Costs& c)
 }
 // This session's measured values (name -> the session's latest value) into the histories; every plain value rewritten
 // from its history (a stale or untrusted one removed, so the readers use the prior).
-inline void SaveSession(Values& v, uint32_t session, const std::map<std::wstring, double>& measured, const Costs& c)
+// skipped (P333b): the anime values that made Auto skip their model this session: entries kSkipStaleSessions old expire
+inline void SaveSession(Values& v, uint32_t session, const std::map<std::wstring, double>& measured, const Costs& c, const std::vector<std::wstring>& skipped = {})
 {
     Costs tmp = c;
     for (auto& s : Slots(tmp)) {
         auto h = Decode(Get(v, s.name + L".h"));
+        if (std::find(skipped.begin(), skipped.end(), s.name) != skipped.end())
+            h.erase(std::remove_if(h.begin(), h.end(), [&](const Entry& e) { return e.session + kSkipStaleSessions <= session; }), h.end());
         if (auto it = measured.find(s.name); it != measured.end() && it->second >= s.lo && it->second <= s.hi) Record(h, session, it->second);
         else h.erase(std::remove_if(h.begin(), h.end(), [&](const Entry& e) { return !Fresh(e, session); }), h.end());
         if (h.empty()) v.erase(s.name + L".h"); else v[s.name + L".h"] = Encode(h);
         double x = 0;
-        if (Resolve(h, session, s.neutral, x, s.trustFirst) && x >= s.lo && x <= s.hi) v[s.name] = std::format(L"{:.4f}", x); else v.erase(s.name);
+        if (Resolve(h, session, s.neutral, x, s.trustFirst, true, s.capFirst) && x >= s.lo && x <= s.hi) v[s.name] = std::format(L"{:.4f}", x); else v.erase(s.name);
     }
 }
 
