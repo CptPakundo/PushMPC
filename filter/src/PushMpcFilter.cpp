@@ -48,6 +48,7 @@
 #include <vector>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include "ID3DVideoMemoryConfiguration.h"
 #include "IMediaSideData.h"
 #include "pushmpc/pushcore_abi.h"
@@ -1721,6 +1722,7 @@ public:
         const int64_t q3 = Qpc();
         for (HANDLE h : { m_hWake, m_hLease, m_hSubmit, m_hTimer }) if (h) CloseHandle(h);
         if (m_csv) fclose(m_csv);
+        if (m_admCsv) fclose(m_admCsv);
         if (m_gpuCsv) fclose(m_gpuCsv);
         Log(std::format("filter destroyed: teardown {:.1f} ms (threads {:.1f}, watcher + Auto {:.1f}, pushcore {:.1f}, files {:.1f}); the D3D11 objects are released next",
             QpcMs(Qpc() - q0), QpcMs(q1 - q0), QpcMs(q2 - q1), QpcMs(q3 - q2), QpcMs(Qpc() - q3)));
@@ -2937,9 +2939,11 @@ private:
             const char* name = older ? "an older parked graph (from an earlier swap)" : IdleGraphName(m_parkedSwapOld);
             PushCore* q = m_parkedQuick.Take();
             CloseAsync(m_api, q, "an idle graph (parked through a swap)");
+            MarkTeardown("a parked idle graph is released");   // P455
             Log(std::format("parked graph released now: {}, parked through the swap ({}{})", name, why, ParkedReleaseQuiet() ? "; release mode quiet" : ""));
         }
         if (!m_retired) return;
+        MarkTeardown(m_retiredSwapOld ? "the previous swap's idle old graph closes" : "the idle quick graph closes");   // P455
         CloseAsync(m_api, m_retired, m_retiredSwapOld ? "the previous swap's old graph" : "the quick graph");
         m_retired = nullptr;
         if (m_retiredSwapOld) Log(std::format("seamless swap: the previous swap's idle old graph is closed now ({})", why));
@@ -3144,7 +3148,23 @@ private:
     uint32_t m_admOverlapCapLoggedId = 0;   // P302: the overlap cap line, once per handover
     bool m_trRetired = false;
     pm::AdmShadow m_trBuilt, m_trDesigned;
-    void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) m_trEndQpc = Qpc(); }   // the swap ends (retire or abandon)
+    void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) { m_trEndQpc = Qpc(); MarkTeardown("the swap or quick start ended (retire or abandon)"); } }   // the swap ends (retire or abandon)
+    // P455: the screen-confirmed step-down gate (PushMpcAdmission.h ScreenGate; delivery thread only, except the teardown stamp)
+    pm::ScreenGate m_scrGate;
+    std::atomic<int64_t> m_lastTeardownQpc = 0;   // a retire, quick handover, idle / parked graph close: no step-down for kScrTeardownMs
+    int m_admQpDrawn = -1, m_admQpDropped = -1;   // the renderer's counts at the last admission window (-1 = no baseline)
+    int64_t m_admQpQpc = 0;                       // when they were read
+    int m_admQpState = -1;                        // -1 = not tried yet, 0 = the renderer has no IQualProp (today's rule decides), 1 = available
+    uint64_t m_scrSuspicionsHeld = 0, m_scrCatastrophic = 0;
+    FILE* m_admCsv = nullptr; int64_t m_admCsvFlushQpc = 0;   // P455: one line per admission window (filter-adm-<pid>.csv)
+    void MarkTeardown(const char* what)
+    {
+        m_lastTeardownQpc = Qpc();
+        Log(std::format("FG admission: teardown event: {} (no screen-confirmed step-down for {:.1f} s) [P455]", what, pm::kScrTeardownMs / 1000.0));
+    }
+    // P455 decision (4): the cost rung (a cheaper per-frame cost before an FG step-down: SR / VFG quality, route off) plugs in
+    // here; the live hooks do not exist yet (P456/P457), so nothing is relieved and the FG step-down follows
+    bool CostRungDown() { return false; }
     // P282 (A5): MPC-VR Deliver calls over 8 ms (rate cap: 20 per swap span, 1 per second outside it)
     uint32_t m_dlvSlowSpanLines = 0, m_dlvSlowSpanId = 0;
     int64_t m_dlvSlowLastQpc = 0;
@@ -4153,6 +4173,7 @@ void CPushMpcFilter::TryHandover(REFERENCE_TIME pts, const PushCoreSubmitTiming&
     m_handoverPts = pts; m_discardUpTo = pts;
     // P289: the admission trace covers the quick start's overlap too (quick handover -> quick retire + 2 s), times from here
     { const int64_t qh = Qpc(); m_trQuick = true; m_trSwapQpc = qh; m_trHandoverQpc = qh; m_trEndQpc = 0; ++m_trSwapId; m_trSwapOpen = true; }
+    MarkTeardown("quick handover (the quick graph steps aside)");   // P455
     { std::lock_guard<std::mutex> al(m_autoLock); m_runSettings = m_applied; }   // the full graph's (Auto waits during the quick phase)
     const PushCoreOutputInfo before = m_oi;
     m_oi = {};
@@ -4206,6 +4227,7 @@ void CPushMpcFilter::RetireOld(const char* why)
             PushCore* q = m_parkedQuick.TakeAtRetire(ParkedReleaseQuiet());
             if (!q) break;
             CloseAsync(m_api, q, "an idle graph (parked through the swap)");
+            MarkTeardown("a parked idle graph is released after the retire");   // P455
             Log(std::format("parked graph released after the swap's retire: {} (kept idle through the swap{})", name, older ? "; release mode quiet" : ""));
         }
         if (m_parkedQuick.Has()) Log(std::format("parked graph stays parked after the swap's retire: {} (release mode quiet: it goes at the next quiet moment)", IdleGraphName(m_parkedSwapOld)));
@@ -4977,6 +4999,10 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
 void CPushMpcFilter::StartThreads()
 {
     if (m_copier.joinable() || m_mode == Mode::PassSys || m_mode == Mode::None) return;
+    if (!m_admCsv) {   // P455: the admission's per-window line, test builds and release alike (4 lines/s, no per-frame strings)
+        m_admCsv = _wfsopen((LogDir() + std::format(L"\\filter-adm-{}.csv", GetCurrentProcessId())).c_str(), L"a", _SH_DENYWR);
+        if (m_admCsv) fprintf(m_admCsv, "%s\n", pm::kAdmCsvHeader);
+    }
     if (!m_csv && m_cfg.frameLog) {
         const std::wstring s = Stamp();
         m_csv = _wfsopen((LogDir() + L"\\filter-frames-" + s + L".csv").c_str(), L"w", _SH_DENYWR);
@@ -5480,6 +5506,42 @@ void CPushMpcFilter::AdmissionTick()
     m_admGenPresented = presAll; m_admGenLate = lateAll; m_admGenDropped = dropAll;
     const uint64_t rawW = m_lateDeliveredRaw - m_admRawAtLast, heldW = m_heldOnTime - m_admHeldAtLast;   // P370: this window, both counts
     m_admRawAtLast = m_lateDeliveredRaw; m_admHeldAtLast = m_heldOnTime;
+    // P455: the renderer's own counts for this window (IQualProp of the downstream filter, queried fresh and released at
+    // once like P370's poll, which has called the same getters on this thread once per second since P370): read once per
+    // window, before any exit, so every delta covers exactly one window. A reset (smaller value) gives no evidence.
+    pm::AdmCsvRow row;
+    row.qpcMs = QpcMs(q); row.winMs = m_admQpQpc ? QpcMs(q - m_admQpQpc) : -1.0;
+    row.pres = pres; row.late = late; row.dropped = dropped; row.lateRaw = rawW; row.held = heldW;
+    row.level = m_fgLevel.load(); row.mult = m_mult.load(); row.refreshHz = m_leadHz.load();
+    row.srcStepMs = m_ptsStepMs > 0 ? m_ptsStepMs.load() : double(m_atpf) / 1e4;
+    {
+        ComPtr<IBaseFilter> d = m_down;
+        ComPtr<IQualProp> qp;
+        int dr = -1, dp = -1;
+        const bool ok = d && SUCCEEDED(d->QueryInterface(IID_IQualProp, reinterpret_cast<void**>(qp.GetAddressOf()))) && qp && SUCCEEDED(qp->get_FramesDrawn(&dr)) && SUCCEEDED(qp->get_FramesDroppedInRenderer(&dp));
+        if (ok) {
+            if (m_admQpState != 1) Log("FG admission: the renderer has IQualProp counters: a step-down needs the screen to confirm it (frames expected by the clock against drawn + dropped in the renderer) [P455]");
+            m_admQpState = 1;
+            if (m_admQpDrawn >= 0 && dr >= m_admQpDrawn && dp >= m_admQpDropped) { row.scr.qpOk = true; row.scr.drawn = uint32_t(dr - m_admQpDrawn); row.scr.rdrop = uint32_t(dp - m_admQpDropped); }
+            m_admQpDrawn = dr; m_admQpDropped = dp;
+        } else if (d) {
+            if (m_admQpState != 0) Log("FG admission: the renderer has no IQualProp counters: step-downs follow the delivery counts alone (the rule before P455) [P455]");
+            m_admQpState = 0; m_admQpDrawn = m_admQpDropped = -1;
+        }
+        m_admQpQpc = q;
+        row.qpState = m_admQpState;
+    }
+    const char* admAction = nullptr;   // P455: the CSV line's action (set where the tick steps; else derived from the exit)
+    auto admCsv = [&](const char* exitWhy, int feed) {
+        if (!m_admCsv) return;
+        row.grace = m_admGrace.load(); row.histN = m_admHistN; row.goodRun = m_admGood; row.backoffS = m_admBackoffS;
+        row.holdUntilLeftMs = m_admHoldUntil > q ? QpcMs(m_admHoldUntil - q) : 0.0; row.heldNetOn = m_heldNetOn.load();
+        const char* action = admAction ? admAction : feed < 0 ? "reset" : (feed == 2 && std::strncmp(exitWhy, "history pushed", 14) == 0) ? "keep" : "left out";
+        char buf[1024];
+        const int len = pm::AdmCsvLine(buf, sizeof buf, row, action, exitWhy);
+        if (len > 0) fwrite(buf, 1, std::min<size_t>(size_t(len), sizeof buf - 1), m_admCsv);
+        if (QpcMs(q - m_admCsvFlushQpc) > 300.0) { fflush(m_admCsv); m_admCsvFlushQpc = q; }
+    };
     // P376 (P375 critic b): the safety net, every window (also when the admission does not judge it), exemption on only
     if (HoldExempt() && m_heldNet.Window(pres, heldW)) {
         m_heldNetOn = m_heldNet.active;
@@ -5512,6 +5574,7 @@ void CPushMpcFilter::AdmissionTick()
     // feed: 2 = a judged window (both shadows), 1 = a window the real tick lost (as designed only), 0 = left out by the
     // normal rules too (hold excuse), -1 = the history reset (both)
     auto trace = [&](const char* exitWhy, int feed) {
+        admCsv(exitWhy, feed);   // P455: every exit of the tick, traced or not
         if (!trOn) return;
         std::string built, designed;
         if (feed == 2) {
@@ -5533,7 +5596,7 @@ void CPushMpcFilter::AdmissionTick()
             pres, late, dropped, m_fgLevel.load(), m_admGrace.load(), trExcused, built.c_str(), designed.c_str() }));
     };
     if (!m_cfg.admission || m_mult < 2 || m_reloading || m_mode != Mode::Active) {
-        m_admHistN = 0; m_admGood = 0;
+        m_admHistN = 0; m_admGood = 0; m_scrGate.Reset();
         trace("not judged: admission off, single multiplier, reloading or not active (history reset)", -1);
         return;
     }
@@ -5609,11 +5672,26 @@ void CPushMpcFilter::AdmissionTick()
     const double predictedFull = groupFull > 0 ? groupFull + routeMs : -1;
     const bool fullFits = predictedFull > 0 && predictedFull <= budget;
     if (statsOk) { m_admLastPredictedFull = predictedFull; m_admLastBudget = budget; m_admLastCostQpc = q; }   // P343: trace; P351: the busy-lock swap excuse
+    {   // P455: the cost inputs of the screen gate and the CSV line; a busy-lock window uses the last locked figures when <= 1 s old
+        row.statsOk = statsOk; row.busyRun = m_admBusyRun; row.fullRecentMs = st.fullCostRecentMs; row.fullRecentN = int(st.fullCostRecentN);
+        row.reducedRecentMs = st.reducedCostRecentMs; row.reducedRecentN = int(st.reducedCostRecentN); row.ratio = ratio; row.routeMs = routeMs;
+        row.predictedFull = predictedFull; row.budget = budget;
+        row.costAgeMs = m_admLastCostQpc ? QpcMs(q - m_admLastCostQpc) : -1.0;
+        const double pf = statsOk ? predictedFull : (row.costAgeMs >= 0 && row.costAgeMs <= 1000.0 ? m_admLastPredictedFull : -1.0);
+        row.scr.costKnown = pf > 0; row.scr.costOver = pf > 0 && pf > budget;
+        row.swapOpen = swapOpen; row.oldAttached = oldAttached; row.trOpen = trOpen; row.quickPhase = m_quickPhase.load();
+        row.msSinceSwapStart = trStart ? QpcMs(q - trStart) : -1.0; row.msSinceHandover = trHo ? QpcMs(q - trHo) : -1.0;
+        const int64_t td = m_lastTeardownQpc.load();
+        row.msSinceTeardown = td ? QpcMs(q - td) : -1.0;
+        row.scr.transition = swapOpen || oldAttached || row.quickPhase || trOpen || (td && row.msSinceTeardown < pm::kScrTeardownMs);
+        row.scr.expected = row.scr.qpOk ? pm::ScrExpected(row.srcStepMs, row.mult, level, row.refreshHz, row.winMs) : 0;
+    }
     // round 6 (F5): after a pair held whole, while the measured cost fits (PushMpcAdmission.h HoldExcuse)
     const int64_t wholeHolds = statsOk && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && st.structSize >= offsetof(PushCoreStats, hudLockState) ? int64_t(st.holdFlashes) : -1;
     const bool holdExcused = m_holdExcuse.Window(wholeHolds, fullFits);
+    row.holdExcused = holdExcused;   // P455: the CSV line
     if (flushed) {
-        m_admHistN = 0; m_admGood = 0;
+        m_admHistN = 0; m_admGood = 0; m_scrGate.Reset();
         // Round 2 (F9): a faster playback rate shortens the interval at once; full groups measured clearly over the new
         // budget step down before their frames go late (fix round 1: 56 of 56 late in the first 0.5 s at 0.5x -> 1.0x)
         // until the Auto thread's new graph is ready. The 15 % margin keeps graphs that still fit (2.0x at 5x: 0.6 %
@@ -5623,7 +5701,7 @@ void CPushMpcFilter::AdmissionTick()
             level = reduced <= budget ? 1 : 2;
             m_fgLevel = level; m_admGrace = 2;
             m_admLastDown = q; m_admHoldUntil = q + int64_t(1.0 * QpcFreq()); m_admLastProbe = q;
-            ++m_admChanges;
+            ++m_admChanges; admAction = "down (rate change)";
             Log(std::format("FG admission: playback rate change; full groups measured {:.1f} ms against the new budget {:.1f} ms -> {} (reduced predicted {:.1f} ms)",
                 predictedFull, budget, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", reduced));
             trace("playback rate change: stepped down (history reset)", -1);
@@ -5638,7 +5716,33 @@ void CPushMpcFilter::AdmissionTick()
         trace("flush or rate change (history reset)", -1);
         return;
     }
-    if (m_State != State_Running) { m_admHistN = 0; m_admGood = 0; trace("not judged: not running (history reset)", -1); return; }
+    if (m_State != State_Running) { m_admHistN = 0; m_admGood = 0; m_scrGate.Reset(); trace("not judged: not running (history reset)", -1); return; }
+    // P455: this window's screen evidence into the gate before every excuse below, so the catastrophic backstop (more than
+    // half the frames missing on screen for 2 s) steps down even inside a swap or the quick start (orchestrator decision 2)
+    m_scrGate.Push(row.scr);
+    // the step down (P455: one place for every rule; the history, the backoff and the log line as before)
+    auto stepDown = [&](const char* rule) {
+        if (m_admChanges && QpcMs(q - m_admLastUp) < 3000.0) m_admBackoffS = std::min(30.0, std::max(2.0, m_admBackoffS * 2.0));
+        uint32_t p = 0, l = 0;
+        const int nWin = m_admHistN;
+        for (int i = 0; i < nWin; ++i) { p += m_admHist[i].pres; l += m_admHist[i].late; }
+        m_fgLevel = ++level;
+        m_admHistN = 0; m_admGood = 0; m_admGrace = 2;
+        m_admLastDown = q; m_admHoldUntil = q + int64_t(m_admBackoffS * QpcFreq()); m_admLastProbe = q;
+        ++m_admChanges;
+        Log(std::format("FG admission: {} of {} generated frames late in {:.2f} s -> {} (next predicted step up after {:.0f} s; full groups measured {:.1f} ms{}, budget {:.1f} ms) [P370: last window late by the old stamp {}, held on time {}; totals {} / {}; exemption {}] [P455: {}; screen this window {} of {} expected frames missing (drawn +{}, dropped in renderer +{}); suspicions held back so far {}]",
+            l, p + l, 0.25 * nWin, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", m_admBackoffS, predictedFull, routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget,
+            rawW, heldW, m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? (m_heldNetOn.load() ? "on, safety net ON (held frames count)" : "on") : "off (old rule)",
+            rule, row.scr.qpOk ? int64_t(row.scr.expected) - int64_t(row.scr.drawn) + int64_t(row.scr.rdrop) : -1, row.scr.expected, row.scr.drawn, row.scr.rdrop, m_scrSuspicionsHeld));
+        m_scrGate.Reset();
+        admAction = "down";
+        trace("stepped down", 2);
+    };
+    if (m_admQpState == 1 && level < 2 && m_scrGate.Catastrophic()) {
+        row.gate = pm::ScrWhy::Catastrophic; ++m_scrCatastrophic;
+        stepDown("catastrophic backstop: more than half the frames missing on screen for 2 s (steps even inside a swap)");
+        return;
+    }
     const double msSinceHandover = trHo ? QpcMs(q - trHo) : -1.0;
     if (pm::AdmissionOverlapPastCap(oldAttached, msSinceHandover) && m_admOverlapCapLoggedId != trId) {
         // P302 (P299 review 5): an old graph still attached past the cap: its windows are judged normally from here
@@ -5705,8 +5809,14 @@ void CPushMpcFilter::AdmissionTick()
     // a step up that does not hold is taken back after one bad window (not two): pushcore's GPU timestamps do not see
     // other processes' load, so a predicted step up can fail under contention, and its drop burst is kept short
     const bool probing = m_admChanges && level < 2 && QpcMs(q - m_admLastUp) < 1500.0 && m_admLastUp > m_admLastDown;
-    const bool bad = pm::AdmissionBad(m_admHist, m_admHistN, level, probing);   // PushMpcAdmission.h (the rules, unchanged)
-    if (HoldExempt() && !m_heldNet.active && !bad && level < 2 && pm::AdmissionBad(m_admHistOld, m_admHistOldN, level, probing)) {
+    // P455: the old rules (PushMpcAdmission.h AdmissionBad, unchanged) raise a suspicion; with the renderer's counters the
+    // screen must confirm it (ScreenGate); a renderer without them keeps today's rule
+    const bool suspicion = pm::AdmissionBad(m_admHist, m_admHistN, level, probing);
+    const pm::ScrWhy gate = m_admQpState == 1 ? m_scrGate.Decide(suspicion, probing) : pm::ScrWhy::No;
+    const bool bad = m_admQpState == 1 ? pm::ScreenGate::Steps(gate) : suspicion;
+    row.suspicion = suspicion; row.gate = gate; row.probing = probing;
+    if (suspicion && !bad) ++m_scrSuspicionsHeld;
+    if (HoldExempt() && !m_heldNet.active && !suspicion && level < 2 && pm::AdmissionBad(m_admHistOld, m_admHistOldN, level, probing)) {
         // P376 (P375 critic a): log only, nothing changes: the old rule would have stepped down here
         ++m_oldWouldStep;
         uint32_t p = 0, l = 0, h = 0;
@@ -5719,18 +5829,9 @@ void CPushMpcFilter::AdmissionTick()
     m_admGood = (late == 0) ? m_admGood + 1 : 0;
     if (QpcMs(q - m_admLastUp) > 15000.0) m_admBackoffS = 1.0;
     if (bad && level < 2) {
-        if (m_admChanges && QpcMs(q - m_admLastUp) < 3000.0) m_admBackoffS = std::min(30.0, std::max(2.0, m_admBackoffS * 2.0));
-        uint32_t p = 0, l = 0;
-        const int nWin = m_admHistN;
-        for (int i = 0; i < nWin; ++i) { p += m_admHist[i].pres; l += m_admHist[i].late; }
-        m_fgLevel = ++level;
-        m_admHistN = 0; m_admGood = 0; m_admGrace = 2;
-        m_admLastDown = q; m_admHoldUntil = q + int64_t(m_admBackoffS * QpcFreq()); m_admLastProbe = q;
-        ++m_admChanges;
-        Log(std::format("FG admission: {} of {} generated frames late in {:.2f} s -> {} (next predicted step up after {:.0f} s; full groups measured {:.1f} ms{}, budget {:.1f} ms) [P370: last window late by the old stamp {}, held on time {}; totals {} / {}; exemption {}]",
-            l, p + l, 0.25 * nWin, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", m_admBackoffS, predictedFull, routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget,
-            rawW, heldW, m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? (m_heldNetOn.load() ? "on, safety net ON (held frames count)" : "on") : "off (old rule)"));
-        trace("stepped down", 2);
+        // P455 decision (4): a cheaper per-frame cost first (the cost rung, P456/P457); today it relieves nothing
+        if (gate != pm::ScrWhy::Catastrophic && CostRungDown()) { admAction = "cost rung"; trace("cost rung down (FG kept)", 2); return; }
+        stepDown(m_admQpState == 1 ? pm::ScrWhyText(gate) : "delivery counts (the renderer has no IQualProp counters)");
         return;
     }
     if (level > 0 && m_admGood >= 4 && q >= m_admHoldUntil) {
@@ -5741,7 +5842,7 @@ void CPushMpcFilter::AdmissionTick()
         else if (QpcMs(q - m_admLastProbe) >= 30000.0) { up = true; why = "probe (30 s)"; }
         if (up) {
             m_fgLevel = --level;
-            m_admGood = 0; m_admHistN = 0; m_admGrace = 0;
+            m_admGood = 0; m_admHistN = 0; m_admGrace = 0; m_scrGate.Reset(); admAction = "up";
             m_admLastUp = q; m_admLastProbe = q;
             ++m_admChanges;
             Log(std::format("FG admission: {} -> {} (full groups predicted {:.1f} ms{}, budget {:.1f} ms, ratio {:.2f})", why, level == 0 ? "full groups" : "2X midpoints", predictedFull,

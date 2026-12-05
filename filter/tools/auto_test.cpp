@@ -1645,6 +1645,59 @@ int main()
             const AdmWin four[4] = { { 20, 30 }, { 53, 0 }, { 53, 0 }, { 53, 0 } };   // 30 of 209 late: one bad window, 14 % over four
             check(AdmissionBad(four, 4, 0, false) && !AdmissionBad(four, 4, 1, false), L"admission: > 12 % late over four windows steps down from full groups only");
         }
+        // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs
+        // the renderer's own counts (frames expected by the clock against drawn + dropped in the renderer) to confirm it.
+        {
+            auto win = [](uint32_t expected, uint32_t drawn, bool costOver, bool transition) {
+                ScrWin w; w.expected = expected; w.drawn = drawn; w.qpOk = true; w.costKnown = true; w.costOver = costOver; w.transition = transition; return w;
+            };
+            // (a) the 9 logged step-downs of runs r9/r10 (P454 replay: presents per 250 ms in the 2 s before each step, oldest
+            // first; 29.97 x 8 at 240 Hz = 60 expected per window): with the suspicion raised every window and the cost
+            // marked over budget (worst case), the screen never confirms a step-down
+            const uint32_t logged[9][8] = {
+                { 60, 60, 60, 60, 60, 60, 59, 28 }, { 54, 56, 56, 54, 55, 58, 59, 60 }, { 57, 54, 56, 56, 57, 60, 60, 58 },
+                { 60, 60, 60, 60, 60, 58, 57, 59 }, { 56, 54, 52, 57, 60, 59, 56, 58 }, { 60, 59, 60, 58, 55, 57, 55, 57 },
+                { 60, 60, 60, 60, 60, 60, 59, 59 }, { 60, 60, 60, 59, 56, 57, 59, 58 }, { 59, 59, 59, 60, 57, 57, 58, 56 } };
+            int loggedSteps = 0;
+            for (const auto& seq : logged) {
+                ScreenGate g;
+                for (uint32_t p : seq) { g.Push(win(60, p, true, false)); loggedSteps += ScreenGate::Steps(g.Decide(true, false)); }
+            }
+            check(loggedSteps == 0, L"screen gate: the 9 logged r9/r10 step-downs (screen at 207-238/s) are held back", std::format(L"{} step(s)", loggedSteps));
+            // (b) sustained overload: 1.15x the interval (8 of 60 frames missing, 13 %), cost over budget every window
+            {
+                ScreenGate g; int at = 0; ScrWhy why = ScrWhy::No;
+                for (int i = 1; i <= 12 && !at; ++i) { g.Push(win(60, 52, true, false)); why = g.Decide(true, false); if (ScreenGate::Steps(why)) at = i; }
+                check(at >= 4 && at <= 6 && why == ScrWhy::CostAndScreen, L"screen gate: sustained overload (13 % missing, cost over) steps down in 1.0-1.5 s",
+                      std::format(L"window {} ({:.2f} s), verdict {}", at, 0.25 * at, int(why)));
+            }
+            // (c) the catastrophic backstop: > 50 % missing for 8 windows (2 s) steps even when every window is a transition
+            {
+                ScreenGate g; bool at7 = false;
+                for (int i = 1; i <= 8; ++i) { g.Push(win(60, 25, false, true)); if (i == 7) at7 = g.Catastrophic() || ScreenGate::Steps(g.Decide(false, false)); }
+                check(!at7 && g.Catastrophic() && g.Decide(false, false) == ScrWhy::Catastrophic, L"screen gate: > 50 % missing for 2 s inside a swap steps (backstop); 1.75 s does not");
+            }
+            // (d) transition windows (swap overlap, quick start, < 1.5 s after a teardown) never step for 13 % missing
+            {
+                ScreenGate g; int steps = 0;
+                for (int i = 0; i < 16; ++i) { g.Push(win(60, 52, true, true)); steps += ScreenGate::Steps(g.Decide(true, false)); }
+                check(steps == 0 && g.Decide(true, false) == ScrWhy::Transition, L"screen gate: transition windows with 13 % missing never step down", std::format(L"{} step(s)", steps));
+            }
+            // (e) the frames the clock expects in a 250 ms window: 29.97 x 8 at 240 Hz; 2X midpoints; source frames only
+            {
+                const uint32_t e0 = ScrExpected(33.367, 8, 0, 240.0, 250.0), e1 = ScrExpected(33.367, 8, 1, 240.0, 250.0), e2 = ScrExpected(33.367, 8, 2, 240.0, 250.0);
+                check(e0 == 60 && e1 == 15 && (e2 == 7 || e2 == 8), L"screen gate: expected frames per window at level 0 / 1 / 2 (29.97 x 8, 240 Hz)", std::format(L"{} / {} / {}", e0, e1, e2));
+            }
+            // (g) the per-window CSV line has as many columns as its header (a quoted reason with a comma counts once)
+            {
+                AdmCsvRow r; r.scr = win(60, 52, true, false); r.gate = ScrWhy::CostAndScreen; r.suspicion = 1;
+                char buf[1024];
+                const int len = AdmCsvLine(buf, sizeof buf, r, "down", "history pushed, judged");
+                auto cols = [](const char* s) { int c = 1; bool inQ = false; for (; *s && *s != '\n'; ++s) { if (*s == '"') inQ = !inQ; else if (*s == ',' && !inQ) ++c; } return c; };
+                const int hc = cols(kAdmCsvHeader), lc = len > 0 ? cols(buf) : -1;
+                check(hc == lc && hc == 50 && len > 0 && len < int(sizeof buf), L"admission CSV: a line has as many columns as the header", std::format(L"header {}, line {}", hc, lc));
+            }
+        }
         // The replay: F5 of the 9bf476f retest (run 20261129-201916, flash clip, 8x at 240 Hz), the filter's frame log in
         // 250 ms windows (presented, late) up to the step down at 20:21:21.836 (measured, the first 9 windows); pushcore
         // held the pairs ending at source frames 123 and 124 (a flash) whole in the window before it (PushCoreStats.

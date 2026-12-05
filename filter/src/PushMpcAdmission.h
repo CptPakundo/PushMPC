@@ -17,6 +17,7 @@
 // on every few pairs) never start it.
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <format>
 #include <string>
 
@@ -300,5 +301,107 @@ template <class T> struct ParkedGraph {
     bool Has() const { return core != nullptr || older != nullptr; }
     bool HasOlder() const { return older != nullptr; }
 };
+
+// P455 (P454's trigger, orchestrator decisions 12-05 19:12): the old rules (AdmissionBad) only raise a SUSPICION; an FG
+// step-down needs the screen to confirm it. All 9 logged step-downs of runs r9/r10 happened while the screen showed
+// 207-238 presents/s with 0 dropped in the renderer: the late count mixed real losses with hand-over timing the renderer
+// absorbs. One ScrWin per 250 ms admission window:
+//   expected  = frames the clock expects on screen (output rate at the current level x the window's length, capped at the refresh)
+//   drawn     = the renderer's IQualProp FramesDrawn delta; rdrop = FramesDroppedInRenderer delta; qpOk = both read, no reset
+//   costKnown / costOver = locked cost figures this window (busy lock: the last locked ones when <= 1 s old) and predicted > budget
+//   transition = a swap overlap open, the quick start (incl. its full-graph build), or < 1.5 s after a teardown event
+// A window misses when (expected - drawn + rdrop) > max(2 frames, the threshold x expected).
+constexpr int kScrWins = 8;                  // 2 s of history
+constexpr double kScrTeardownMs = 1500.0;    // no step-down this long after a retire / quick handover / idle-graph close
+struct ScrWin { uint32_t expected = 0, drawn = 0, rdrop = 0; bool qpOk = false, costKnown = false, costOver = false, transition = false; };
+enum class ScrWhy { No, CostAndScreen, SevereScreen, Catastrophic, Transition, NoScreenMiss };
+inline const char* ScrWhyText(ScrWhy w)
+{
+    switch (w) {
+    case ScrWhy::CostAndScreen: return "cost+screen"; case ScrWhy::SevereScreen: return "severe screen"; case ScrWhy::Catastrophic: return "catastrophic";
+    case ScrWhy::Transition: return "transition"; case ScrWhy::NoScreenMiss: return "screen ok"; default: return "no";
+    }
+}
+inline double ScrMissFrac(const ScrWin& w)
+{
+    if (!w.qpOk || !w.expected) return 0.0;
+    const double m = double(w.expected) - double(w.drawn) + double(w.rdrop);
+    return m > 2.0 ? m / double(w.expected) : 0.0;
+}
+struct ScreenGate {
+    ScrWin h[kScrWins] = {}; int n = 0;   // h[0] newest
+    void Push(const ScrWin& w) { for (int i = kScrWins - 1; i > 0; --i) h[i] = h[i - 1]; h[0] = w; if (n < kScrWins) ++n; }
+    void Reset() { n = 0; }
+    // windows among the last `last` that miss more than thr (transition windows never count, except for the backstop)
+    int Missing(int last, double thr, bool countTransitions) const
+    {
+        int c = 0;
+        for (int i = 0; i < (n < last ? n : last); ++i) c += (countTransitions || !h[i].transition) && ScrMissFrac(h[i]) > thr;
+        return c;
+    }
+    // the catastrophic backstop: more than half the frames missing on screen for 2 s; steps down even inside a swap
+    bool Catastrophic() const { return n >= kScrWins && Missing(kScrWins, 0.50, true) >= kScrWins; }
+    // suspicion = the old rules' verdict (AdmissionBad); probing = a step up < 1.5 s ago (one-window take-back, screen-confirmed)
+    ScrWhy Decide(bool suspicion, bool probing) const
+    {
+        if (Catastrophic()) return ScrWhy::Catastrophic;
+        if (!n) return ScrWhy::No;
+        if (h[0].transition) return ScrWhy::Transition;
+        // contention the GPU timings cannot see (another process): > 30 % missing in all of the last 8 windows (2 s)
+        if (n >= kScrWins && Missing(kScrWins, 0.30, false) >= kScrWins) return ScrWhy::SevereScreen;
+        if (!suspicion) return ScrWhy::No;
+        if (probing) return ScrMissFrac(h[0]) > 0.10 ? ScrWhy::CostAndScreen : ScrWhy::NoScreenMiss;
+        // sustained overload the GPU timings see: > 10 % missing in 4 of the last 6 windows, cost over budget in 3 of the
+        // last 4 windows that had cost figures
+        int known = 0, over = 0;
+        for (int i = 0; i < (n < 4 ? n : 4); ++i) if (h[i].costKnown) { ++known; over += h[i].costOver; }
+        if (Missing(6, 0.10, false) >= 4 && known >= 3 && over >= 3) return ScrWhy::CostAndScreen;
+        return ScrWhy::NoScreenMiss;
+    }
+    static bool Steps(ScrWhy w) { return w == ScrWhy::CostAndScreen || w == ScrWhy::SevereScreen || w == ScrWhy::Catastrophic; }
+};
+// P455 (P454 section 3): one compact CSV line per admission window (every tick past the 250 ms check, judged or not):
+// every input of the decision, the suspicion, the gate's verdict and the action, so a replay can re-run each decision.
+// -1 = not known in this window. action: keep / down / up / left out / reset (and the exit's reason in the last column)
+struct AdmCsvRow {
+    double qpcMs = 0, winMs = 0; int level = 0; uint32_t mult = 0; double srcStepMs = 0, refreshHz = 0;
+    uint64_t pres = 0, late = 0, dropped = 0, lateRaw = 0, held = 0;
+    int qpState = -1; ScrWin scr; int statsOk = -1, busyRun = 0;
+    double fullRecentMs = -1; int fullRecentN = 0; double reducedRecentMs = -1; int reducedRecentN = 0;
+    double ratio = -1, routeMs = 0, predictedFull = -1, budget = -1, costAgeMs = -1;
+    int swapOpen = 0, oldAttached = 0, quickPhase = 0, trOpen = 0;
+    double msSinceSwapStart = -1, msSinceHandover = -1, msSinceTeardown = -1;
+    int holdExcused = 0, heldNetOn = 0, grace = 0, histN = 0, probing = 0, goodRun = 0; double backoffS = 0, holdUntilLeftMs = 0;
+    int suspicion = -1; ScrWhy gate = ScrWhy::No;
+};
+constexpr const char* kAdmCsvHeader =
+    "qpc_ms,win_ms,level,mult,src_step_ms,refresh_hz,pres,late,dropped,late_raw,held_on_time,qp_state,qp_ok,expected,drawn,rdrop,miss_pct,"
+    "stats_ok,busy_run,full_recent_ms,full_recent_n,reduced_recent_ms,reduced_recent_n,ratio,route_ms,predicted_full,budget,cost_known,cost_over,cost_age_ms,"
+    "swap_open,old_attached,quick_phase,tr_open,ms_since_swap_start,ms_since_handover,ms_since_teardown,transition,hold_excused,held_net_on,grace,hist_n,"
+    "probing,good_run,backoff_s,hold_until_left_ms,suspicion,gate,action,why";
+inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* action, const char* why)
+{
+    return std::snprintf(buf, cap,
+        "%.3f,%.1f,%d,%u,%.3f,%.3f,%llu,%llu,%llu,%llu,%llu,%d,%d,%u,%u,%u,%.1f,"
+        "%d,%d,%.2f,%d,%.2f,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%.0f,"
+        "%d,%d,%d,%d,%.0f,%.0f,%.0f,%d,%d,%d,%d,%d,"
+        "%d,%d,%.1f,%.0f,%d,%s,%s,\"%s\"\n",
+        r.qpcMs, r.winMs, r.level, r.mult, r.srcStepMs, r.refreshHz, (unsigned long long)r.pres, (unsigned long long)r.late, (unsigned long long)r.dropped,
+        (unsigned long long)r.lateRaw, (unsigned long long)r.held, r.qpState, int(r.scr.qpOk), r.scr.expected, r.scr.drawn, r.scr.rdrop, ScrMissFrac(r.scr) * 100.0,
+        r.statsOk, r.busyRun, r.fullRecentMs, r.fullRecentN, r.reducedRecentMs, r.reducedRecentN, r.ratio, r.routeMs, r.predictedFull, r.budget,
+        int(r.scr.costKnown), int(r.scr.costOver), r.costAgeMs,
+        r.swapOpen, r.oldAttached, r.quickPhase, r.trOpen, r.msSinceSwapStart, r.msSinceHandover, r.msSinceTeardown, int(r.scr.transition), r.holdExcused, r.heldNetOn,
+        r.grace, r.histN, r.probing, r.goodRun, r.backoffS, r.holdUntilLeftMs, r.suspicion, ScrWhyText(r.gate), action, why ? why : "");
+}
+// The frames the clock expects on screen in a window: output rate at the level (0 = the full multiplier, 1 = 2X midpoints,
+// 2 = source frames only), capped at the display's refresh when known
+inline uint32_t ScrExpected(double srcStepMs, uint32_t mult, int level, double refreshHz, double windowMs)
+{
+    if (srcStepMs <= 0.0 || windowMs <= 0.0) return 0;
+    const double k = level <= 0 ? double(mult) : level == 1 ? (mult >= 2 ? 2.0 : 1.0) : 1.0;
+    double fps = 1000.0 / srcStepMs * k;
+    if (refreshHz > 1.0 && fps > refreshHz) fps = refreshHz;
+    return uint32_t(fps * windowMs / 1000.0 + 0.5);
+}
 
 }  // namespace pm
