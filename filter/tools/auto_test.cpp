@@ -1599,14 +1599,16 @@ int main()
         // the swap excuse runs from the swap's start to its handover, at most 3.5 s
         {
             // item 1, P285 run 1: a step down 46 ms after the swap's handover, full groups -1 (the new graph has no measured
-            // groups, so the excuse cannot apply): the old rules step down (severe D53 L54); now the window is left out
+            // groups, so the excuse cannot apply): logged "34 of 245 generated frames late in 1.00 s", trace +1862 "47 delivered,
+            // 33 late (5 dropped)"; the three windows before it (excused ones are not in the history) carry the other 1 late
+            // of 165 (their split is illustrative). The old rules step down (four-window 12 %); now the window is left out
             AdmShadow oldRules;
-            oldRules.Window(49, 55);   // a window before it over 25 % (P285 run 1 trace +336: 49 delivered, 55 late)
-            const AdmCf o1 = oldRules.Window(53, 54);
+            oldRules.Window(55, 0); oldRules.Window(55, 0); oldRules.Window(54, 1);
+            const AdmCf o1 = oldRules.Window(47, 33);
             const char* w1 = AdmissionOverlapLeftOut(true, true);
-            const bool exc1 = SwapExcusedBeforeHandover(true, true, 1862.0, false, 53, 54);
+            const bool exc1 = SwapExcusedBeforeHandover(true, true, 1862.0, false, 47, 33);
             check(o1 == AdmCf::StepDown && w1 && std::string(w1) == "left out: handover..retire (the old graph's last frames, the new graph's level)" && !exc1,
-                  L"admission overlap (P289): P285 run 1, 46 ms after the swap handover, cost -1, severe 54 late of 107: left out (old rules: step down to 2X)");
+                  L"admission overlap (P289): P285 run 1, 46 ms after the swap handover, cost -1, 34 of 245 in 1 s: left out (old rules: step down to 2X)");
             check(AdmissionOverlapLeftOut(true, true) == w1 &&!AdmissionOverlapLeftOut(false, true) && !AdmissionOverlapLeftOut(false, false),
                   L"admission overlap (P289): left out only while the old graph is attached (mild or severe alike); none attached -> the normal rules");
             // item 1 + 2, P285 run 6: a step down 18 ms after the QUICK handover (cost -1) kept 2X for 3079 ms (the quick retire
@@ -1649,7 +1651,7 @@ int main()
             }
             check(realDowns == 0 && real.level == 0 && left == 1 && excused == 3 && oldDowns >= 1, L"admission overlap (P289): swap replay: 3 excused, 1 left out after the handover, full groups throughout",
                   std::format(L"steps {} (old rules {}), left out {}, excused {}", realDowns, oldDowns, left, excused));
-            // item 4: the trace covers the quick start's overlap with the same line format
+            // item 4: the trace covers the quick start's overlap with the same line format (window counts illustrative)
             const std::string tq = SwapTraceLine({ 18.0, "after quick handover", w6, 53, 54, 1, 1, 8, false, "step down to 2X", "step down to 2X" });
             wprintf(L"    %hs\n", tq.c_str());
             check(tq.rfind("FG admission trace: +18 ms after quick handover: left out: quick handover..quick retire", 0) == 0, L"admission trace (P289): the quick start's overlap is traced in the same line format");
