@@ -1038,7 +1038,7 @@ struct PushCore {
             if (g->dtex) imm->CopySubresourceRegion(g->dtex.Get(), 0, UINT((j % gm::kGrid) * gm::kTile), UINT(slot * 2048 + (j / gm::kGrid) * gm::kTile), 0, src, srcSub, &box);   // P515 TEST ONLY
         }
         g->lastCopy = gmSubmits;
-        if (slot == gm::kSlots - 1) { g->state = 2; if (gpuMeterAlignTest() && !gmADone && g->dsrv) gmADrive(*g); }   // P516 TEST ONLY: the one-tile GPU vs CPU meter align gate (once)
+        if (slot == gm::kSlots - 1) { g->state = 2; if (gpuMeterAlignTest() && gmADone < gmATriplets() && g->dsrv) gmADrive(*g); }   // P516/P517 TEST ONLY: the GPU vs CPU meter align gate (first N triplets)
     }
     // ---- TEST ONLY (P410, PUSHMPC_TEST_GRAIN_MERGE=1, PushCoreGrain.h): the grain merge on the frame path ----
     // The caller's raw slice (before the deband, P010 only) goes into an own 3-texture ring; from the 3rd frame on the 4 passes
@@ -1416,28 +1416,46 @@ struct PushCore {
     // blocking Map: a test-only stall) and through gm2Chain on gmA (double kernels) from the DEFAULT copy (dsrv) with the CPU's integer seeds;
     // the flows (fy, fx per pixel, neighbour slot 0 then slot 2) compared bit for bit and logged; PUSHMPC_TEST_GPU_METER_ALIGN_DUMP=path writes
     // path.gpu / path.cpu / path.gpu4 (the negative control: the same chain with RF 4). The worker's own CPU meter is unchanged.
+    // P517: PUSHMPC_TEST_GPU_METER_ALIGN_TILES = "all" (tiles 0..15) or a list of tile numbers (unset: tile 5, P516); _TRIPLETS = N (default 1):
+    // the first N triplets whose staging reaches state 2. With TILES set, the dumps are per tile: path.s<shot>.p<triplet>.t<j>.<ext>.
     static constexpr int kGmATile = 5;
-    bool gmADone = false; Gm2State gmF;   // gmF: the gate's negative control (the float align kernels on the same source; TEST ONLY)
+    static const std::vector<int>& gmATiles() { static const std::vector<int> v = [] { std::vector<int> r; const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_ALIGN_TILES");
+        if (!e || !*e) { r.push_back(kGmATile); return r; }
+        if (std::string(e) == "all") { for (int j = 0; j < pushmpc::grainmeter::kGrid * pushmpc::grainmeter::kGrid; ++j) r.push_back(j); return r; }
+        for (const char* p = e; *p;) { char* q = nullptr; const long v2 = std::strtol(p, &q, 10); if (q == p) { ++p; continue; }
+            if (v2 >= 0 && v2 < pushmpc::grainmeter::kGrid * pushmpc::grainmeter::kGrid) r.push_back(int(v2)); p = q; }
+        if (r.empty()) r.push_back(kGmATile); return r; }(); return v; }
+    static bool gmATilesSet() { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_ALIGN_TILES"); return e && *e; }
+    static int gmATriplets() { static const int n = [] { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_ALIGN_TRIPLETS"); const int v = e ? std::atoi(e) : 1; return std::clamp(v, 1, 64); }(); return n; }
+    int gmADone = 0; Gm2State gmF;   // gmF: the gate's negative control (the float align kernels on the same source; TEST ONLY)
     void gmADrive(GmStage& st) {
         namespace gm = pushmpc::grainmeter; namespace fe = pushmpc::grainmeter::ref::fe;
         static_assert(kGm2C == gm::kTile, "the chain's crop size is the meter tile");
-        gmADone = true;
+        ++gmADone;
         if (!gmAInit() || !st.dsrv || !st.tex) return;
-        const int j = kGmATile; const uint32_t C = kGm2C;
+        const uint32_t C = kGm2C;
         static const std::string dump = [] { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_ALIGN_DUMP"); return e ? std::string(e) : std::string(); }();
         // the CPU side: the three tiles converted as Worker::Convert, then the meter's own phasecorr + align
         D3D11_MAPPED_SUBRESOURCE m{};
         if (const HRESULT hr = imm->Map(st.tex.Get(), 0, D3D11_MAP_READ, 0, &m); FAILED(hr)) {
             veyra::log::warn("pushcore", std::format("TEST ONLY GPU meter align: staging Map failed 0x{:08x}, no gate", uint32_t(hr))); return; }
         const bool nv = gmFormat == DXGI_FORMAT_NV12; const size_t bpp = nv ? 1 : 2;
-        fe::Img im[3];
-        for (int s = 0; s < gm::kSlots; ++s) {
-            fe::Img& o = im[s]; o.H = o.W = gm::kTile; o.v.resize(size_t(gm::kTile) * gm::kTile);
+        const std::vector<int>& tiles = gmATiles(); std::vector<std::array<fe::Img, 3>> ims(tiles.size());
+        for (size_t ti = 0; ti < tiles.size(); ++ti) for (int s = 0; s < gm::kSlots; ++s) {
+            const int j = tiles[ti]; fe::Img& o = ims[ti][s]; o.H = o.W = gm::kTile; o.v.resize(size_t(gm::kTile) * gm::kTile);
             const size_t y0 = size_t(s) * 2048 + size_t(j / gm::kGrid) * gm::kTile, x0 = size_t(j % gm::kGrid) * gm::kTile * bpp;
             for (int y = 0; y < gm::kTile; ++y) { const uint8_t* p = static_cast<const uint8_t*>(m.pData) + (y0 + y) * m.RowPitch + x0; float* q = o.v.data() + size_t(y) * gm::kTile;
                 for (int x = 0; x < gm::kTile; ++x) { if (nv) q[x] = float(uint32_t(p[x]) << 2); else { const uint16_t u = uint16_t(p[2 * x] | (p[2 * x + 1] << 8)); q[x] = float(u >> 6); } } }
         }
         imm->Unmap(st.tex.Get(), 0);
+        if (nv) { veyra::log::info("pushcore", "TEST ONLY GPU meter align: NV12 capture, the GA_NV12 set is not built yet, no gate"); return; }
+        ComPtr<ID3D11ComputeShader> oldCs; ComPtr<ID3D11Buffer> oldCb; ID3D11ShaderResourceView* oldSrv[7] = {}; ID3D11UnorderedAccessView* oldUav[8] = {};
+        imm->CSGetShader(&oldCs, nullptr, nullptr); imm->CSGetConstantBuffers(0, 1, &oldCb); imm->CSGetShaderResources(0, 7, oldSrv); imm->CSGetUnorderedAccessViews(0, 8, oldUav);
+        D3D11_TEXTURE2D_DESC sd{}; sd.Width = C; sd.Height = C; sd.MipLevels = 1; sd.ArraySize = 1; sd.Format = DXGI_FORMAT_R32G32_FLOAT; sd.SampleDesc = {1, 0};
+        sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> rb; bool ok = SUCCEEDED(d11->CreateTexture2D(&sd, nullptr, &rb));
+        for (size_t ti = 0; ti < tiles.size() && ok; ++ti) {
+        const int j = tiles[ti]; const std::array<fe::Img, 3>& im = ims[ti];
         int seed[2][2] = {}; double gap[2] = {}; std::vector<float> cpu; cpu.reserve(size_t(4) * C * C); std::vector<double> es[2];
         for (int k = 0; k < 2; ++k) {   // frontUnit's order: neighbour 0 = slot 0, neighbour 1 = slot 2
             const fe::Img& N = im[k == 0 ? 0 : 2]; const auto s = fe::phasecorr(im[1], N, &gap[k]); seed[k][0] = s.first; seed[k][1] = s.second;
@@ -1445,15 +1463,9 @@ struct PushCore {
             for (size_t i = 0; i < f.first.size(); ++i) { cpu.push_back(f.first[i]); cpu.push_back(f.second[i]); }
         }
         // the GPU side: gm2Chain on gmA from the DEFAULT copy, origin = the tile in each slot; CS state saved / restored as gm2Run
-        if (nv) { veyra::log::info("pushcore", "TEST ONLY GPU meter align: NV12 capture, the GA_NV12 set is not built yet, no gate"); return; }
-        ComPtr<ID3D11ComputeShader> oldCs; ComPtr<ID3D11Buffer> oldCb; ID3D11ShaderResourceView* oldSrv[7] = {}; ID3D11UnorderedAccessView* oldUav[8] = {};
-        imm->CSGetShader(&oldCs, nullptr, nullptr); imm->CSGetConstantBuffers(0, 1, &oldCb); imm->CSGetShaderResources(0, 7, oldSrv); imm->CSGetUnorderedAccessViews(0, 8, oldUav);
         ID3D11ShaderResourceView* const src[3] = {st.dsrv.Get(), st.dsrv.Get(), st.dsrv.Get()};
         const unsigned ty = unsigned((j / gm::kGrid) * gm::kTile), tx = unsigned((j % gm::kGrid) * gm::kTile);
         const unsigned oy[3] = {2048 + ty, ty, 2 * 2048 + ty}, ox[3] = {tx, tx, tx};   // crop 0 = centre (slot 1), 1 = slot 0, 2 = slot 2
-        D3D11_TEXTURE2D_DESC sd{}; sd.Width = C; sd.Height = C; sd.MipLevels = 1; sd.ArraySize = 1; sd.Format = DXGI_FORMAT_R32G32_FLOAT; sd.SampleDesc = {1, 0};
-        sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        ComPtr<ID3D11Texture2D> rb; bool ok = SUCCEEDED(d11->CreateTexture2D(&sd, nullptr, &rb));
         auto chain = [&](Gm2State& gs, int rf, std::vector<float>& out) {
             Gm2Tex* fl[2] = {}; gs.next = 0; gm2Chain(gs, src, oy, ox, nullptr, seed, rf, fl);
             out.clear(); out.reserve(size_t(4) * C * C);
@@ -1465,18 +1477,20 @@ struct PushCore {
         std::vector<float> gpu, gpu4, gpuF; if (ok) chain(gmA, fe::kMeterRF, gpu); if (ok) chain(gmA, 4, gpu4);
         if (ok && !gmF.init && !gmF.broken) { gmF.meter = true; gmF.alignDbl = false; gm2Init(gmF); }
         if (ok && gmF.init && !gmF.broken) chain(gmF, fe::kMeterRF, gpuF);
-        imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 7, oldSrv); imm->CSSetUnorderedAccessViews(0, 8, oldUav, nullptr);
-        for (auto* v : oldSrv) if (v) v->Release();
-        for (auto* v : oldUav) if (v) v->Release();
-        if (!ok || gmA.broken || gpu.size() != cpu.size() || gpu4.size() != cpu.size()) { veyra::log::warn("pushcore", "TEST ONLY GPU meter align: the GPU run or its read-back failed, no gate"); return; }
+        if (!ok || gmA.broken || gpu.size() != cpu.size() || gpu4.size() != cpu.size()) { veyra::log::warn("pushcore", std::format("TEST ONLY GPU meter align: tile {}: the GPU run or its read-back failed, no gate", j)); ok = false; break; }
         auto ndiff = [&](const std::vector<float>& a) { size_t n = 0; for (size_t i = 0; i < a.size(); ++i) n += std::memcmp(&a[i], &cpu[i], 4) != 0; return n; };
         size_t moved = 0; for (size_t i = 0; i < gpu.size(); ++i) moved += gpu[i] != float(seed[(i / 2) / (size_t(C) * C)][i % 2]);
         std::string edge; for (int k = 0; k < 2; ++k) { edge += k ? " | slot 2:" : " slot 0:"; for (double e : es[k]) edge += std::format(" {:.2f}", e); }
         veyra::log::info("pushcore", std::format("TEST ONLY GPU meter align gate: shot {} triplet {} tile {}: seeds slot 0 {} {} slot 2 {} {}; GPU (double, RF {}) vs CPU align: {} of {} floats differ; "
             "negative control RF 4: {} differ, float kernels: {} differ; values off the seed: {}; CPU search-edge % per level (3..0):{}", st.shot, st.triplet, j, seed[0][0], seed[0][1], seed[1][0], seed[1][1],
             fe::kMeterRF, ndiff(gpu), gpu.size(), ndiff(gpu4), gpuF.size() == cpu.size() ? std::format("{}", ndiff(gpuF)) : std::string("n/a"), moved, edge));
+        const std::string base = gmATilesSet() ? dump + std::format(".s{}.p{}.t{}", st.shot, st.triplet, j) : dump;
         if (!dump.empty()) for (const auto& [ext, v] : {std::pair<const char*, const std::vector<float>*>{".gpu", &gpu}, {".cpu", &cpu}, {".gpu4", &gpu4}, {".gpuf", &gpuF}}) {
-            if (FILE* f = std::fopen((dump + ext).c_str(), "wb")) { std::fwrite(v->data(), 4, v->size(), f); std::fclose(f); } }
+            if (FILE* f = std::fopen((base + ext).c_str(), "wb")) { std::fwrite(v->data(), 4, v->size(), f); std::fclose(f); } }
+        }   // tiles
+        imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 7, oldSrv); imm->CSSetUnorderedAccessViews(0, 8, oldUav, nullptr);
+        for (auto* v : oldSrv) if (v) v->Release();
+        for (auto* v : oldUav) if (v) v->Release();
     }
     // s = this frame's ring count (centre = s - 1, neighbours s - 2 / s); called inside grainMergeRun after the =1 passes, before its state restore
     void gm2Run(uint64_t s, uint32_t vw, uint32_t vh, int rf = kGm2RF) {
@@ -6145,7 +6159,7 @@ struct PushCore {
         gmResetStages();   // knob unset: no worker exists; set: an open shot the drain did not finish is dropped (logged by the worker)
         gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmClock.Reset();
         if (grainMergeTest()) { gmHeldDrop("close"); gmm = GmmState{}; gm2 = Gm2State{}; }   // TEST ONLY (P410, P418, P452)
-        if (gpuMeterAlignTest()) gmA = Gm2State{};   // TEST ONLY (P515): the meter align set is rebuilt on the next capture
+        if (gpuMeterAlignTest()) { gmA = Gm2State{}; gmF = Gm2State{}; gmADone = 0; }   // TEST ONLY (P515): the meter align set is rebuilt on the next capture
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
         for (auto& a : copyAlloc) a.Reset();
