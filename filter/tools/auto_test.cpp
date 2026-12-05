@@ -1794,21 +1794,39 @@ int main()
                 for (uint64_t late : { 0ull, 3ull, 30ull }) for (double ms : { -1.0, 0.0, 12000.0, 15000.0, 1e9 }) for (bool r2 : { false, true })
                     ident &= TestLateInject(late, 30, ms, off, r2) == late;
                 check(ident, L"late-load knob (P504): off = identity (any late count, time, rung 2)");
-                check(TestLateInject(0, 30, 12000.0, k, false) == 6 && TestLateInject(0, 31, 21999.0, k, false) == 7 && TestLateInject(9, 30, 15000.0, k, false) == 9,
-                      L"late-load knob (P504): inside the window the count is raised to ceil(gen x pct / 100), a higher real count kept");
+                check(TestLateInject(0, 30, 12000.0, k, false) == 6 && TestLateInject(0, 31, 21999.0, k, false) == 6 && TestLateInject(9, 30, 15000.0, k, false) == 9
+                      && TestLateInject(0, 52, 15000.0, k, false) == 10,
+                      L"late-load knob (P504, P508 floor): inside the window the count is raised to floor(gen x pct / 100), a higher real count kept");
+                {   // P508: rounded down: small windows (2X midpoints: ~6-8 generated per window) never exceed pct (never above 25 % at 20 %)
+                    bool smallOk = true;
+                    for (uint64_t g = 1; g <= 60; ++g) { const uint64_t l2 = TestLateInject(0, g, 15000.0, k, false); smallOk &= l2 * 100 <= g * 20; }
+                    for (uint64_t g = 5; g <= 9; ++g) smallOk &= TestLateInject(0, g, 15000.0, k, false) * 4 <= g;
+                    check(smallOk, L"late-load knob (P508): rounded down: gen 1..60 at 20 % never above 20 %; gen 5..9 never above 25 %");
+                }
                 check(TestLateInject(0, 30, 11999.0, k, false) == 0 && TestLateInject(0, 30, 22000.0, k, false) == 0 && TestLateInject(2, 30, -1.0, k, false) == 2,
                       L"late-load knob (P504): before the window, after it and before the first frame = identity");
                 check(TestLateInject(1, 30, 15000.0, k, true) == 1 && TestLateInject(0, 30, 15000.0, kp, true) == 6 && TestLateInject(0, 30, 15000.0, kp, false) == 6,
                       L"late-load knob (P504): on rung 2 = identity without persist; persist raises on rung 2 too");
+                // P508 flip damping helpers
+                check(Rung2UpCleanWinsFor(0) == 16 && Rung2UpCleanWinsFor(1) == 64 && Rung2UpCleanWinsFor(2) == 120 && Rung2UpCleanWinsFor(8) == 120
+                      && Rung2UpCleanWinsFor(1, 2) == 32 && Rung2UpCleanWinsFor(2, 2) == 64 && Rung2UpCleanWinsFor(3, 2) == 120,
+                      L"flip damping (P508): clean time to return from rung 2: 4 s, 16 s, then capped at 30 s (factor 2: 4, 8, 16, 30 s)");
+                check(Rung2RetripsAfterEntry(0, -1.0) == 0 && Rung2RetripsAfterEntry(3, -1.0) == 0 && Rung2RetripsAfterEntry(0, 1000.0) == 1 && Rung2RetripsAfterEntry(1, 29999.0) == 2
+                      && Rung2RetripsAfterEntry(5, 30000.0) == 0 && Rung2RetripsAfterEntry(kRung2RetripsCap, 10.0) == kRung2RetripsCap
+                      && LadderRung2Up(true, 16, 1e9, 0.0) == LadderRung2Up(true, 16, 1e9, 0.0, 16) && !LadderRung2Up(true, 63, 1e9, 0.0, 64) && LadderRung2Up(true, 64, 1e9, 0.0, 64)
+                      && LadderRung2Up(true, 4, 1e9, 30000.0, 120),
+                      L"flip damping (P508): a re-entry within 30 s of a return counts (capped), later or never returned = reset; the 30 s probe still returns");
                 // the cycle the knob drives, replayed in AdmissionTick's order (grace 2 after a step down, backoff doubling,
-                // hold-until, AdmissionBad, LadderDown, 16-clean / 30 s probe exit, level > 0 up after 4 clean with the cost fitting):
-                // 30 generated frames per 250 ms window, no real late frame, 60 s. Returns the level sent per window.
-                auto knobReplay = [&](const LateLoadCfg& c, bool avail) {
-                    std::vector<int> sent; int level = 0, good = 0, histN = 0, grace = 2, changes = 0; bool r2 = false;
-                    AdmWin hist[4] = {}; double backoff = 1.0, lastUp = -1e9, lastDown = -1e9, lastProbe = 0.0, holdUntil = 0.0, r2Change = -1.0;
-                    for (int i = 0; i < 240; ++i) {
+                // hold-until, AdmissionBad, LadderDown, 16-clean / 30 s probe exit, level > 0 up after 4 clean with the cost fitting).
+                // P508: generated frames per window by level (r11-02: 8510 generated / 40.6 s): 52 at full groups and on rung 2,
+                // gen1 at 2X midpoints, 0 at level 2; damp = the flip damping factor (0 = the old rule). Returns the level sent per window.
+                auto knobReplay = [&](const LateLoadCfg& c, bool avail, int damp = kRung2DampFactor, int nWins = 240, uint64_t gen1 = 7) {
+                    std::vector<int> sent; int level = 0, good = 0, histN = 0, grace = 2, changes = 0, retrips = 0; bool r2 = false;
+                    AdmWin hist[4] = {}; double backoff = 1.0, lastUp = -1e9, lastDown = -1e9, lastProbe = 0.0, holdUntil = 0.0, r2Change = -1.0, r2Return = -1.0;
+                    for (int i = 0; i < nWins; ++i) {
                         const double t = 250.0 * i;
-                        const uint64_t late = TestLateInject(0, 30, t, c, r2), pres = 30 - late;
+                        const uint64_t gen = level == 0 ? 52 : level == 1 ? gen1 : 0;
+                        const uint64_t late = TestLateInject(0, gen, t, c, r2), pres = gen - late;
                         auto record = [&] { sent.push_back(LadderLevelSent(LadderWanted(level, r2), avail)); };
                         if (grace > 0) { --grace; if (!GraceSevere(pres, late)) { histN = 0; good = 0; record(); continue; } }
                         for (int j = 3; j > 0; --j) hist[j] = hist[j - 1];
@@ -1817,13 +1835,15 @@ int main()
                         const bool bad = AdmissionBad(hist, histN, level, probing);
                         good = late == 0 ? good + 1 : 0;
                         if (t - lastUp > 15000.0) backoff = 1.0;
+                        const int need = damp ? Rung2UpCleanWinsFor(retrips, damp) : kRung2UpCleanWins;
                         if (bad && level < 2) {
                             if (changes && t - lastUp < 3000.0) backoff = std::min(30.0, std::max(2.0, backoff * 2.0));
                             const LadderState s = LadderDown(level, r2, avail);
                             if (s.rung2On != r2) r2Change = t;
+                            if (s.rung2On && !r2 && s.level == level && level == 0) retrips = Rung2RetripsAfterEntry(retrips, r2Return >= 0 ? t - r2Return : -1.0);
                             level = s.level; r2 = s.rung2On; histN = 0; good = 0; grace = 2; lastDown = t; holdUntil = t + 1000.0 * backoff; lastProbe = t; ++changes;
-                        } else if (level == 0 && t >= holdUntil && LadderRung2Up(r2, good, r2Change >= 0 ? t - r2Change : 1e9, t - lastProbe)) {
-                            r2 = false; r2Change = t; good = 0; histN = 0; grace = 0; lastUp = t; lastProbe = t; ++changes;
+                        } else if (level == 0 && t >= holdUntil && LadderRung2Up(r2, good, r2Change >= 0 ? t - r2Change : 1e9, t - lastProbe, need)) {
+                            r2 = false; r2Change = t; r2Return = t; good = 0; histN = 0; grace = 0; lastUp = t; lastProbe = t; ++changes;
                         } else if (level > 0 && good >= 4 && t >= holdUntil) {
                             const LadderState s = LadderUp(level, avail);
                             if (s.rung2On != r2) r2Change = t;
@@ -1836,21 +1856,51 @@ int main()
                 auto flips = [](const std::vector<int>& v, int from, int to) { int n = 0; for (int i = std::max(1, from); i < to && i < int(v.size()); ++i) n += v[size_t(i)] != v[size_t(i) - 1]; return n; };
                 auto firstAt = [](const std::vector<int>& v, int lvl) { for (size_t i = 0; i < v.size(); ++i) if (v[i] == lvl) return int(i); return -1; };
                 auto lastNonZero = [](const std::vector<int>& v) { int l = -1; for (size_t i = 0; i < v.size(); ++i) if (v[i]) l = int(i); return l; };
+                auto returns = [](const std::vector<int>& v) { std::vector<int> r; for (size_t i = 1; i < v.size(); ++i) if (v[i - 1] == 3 && v[i] == 0) r.push_back(int(i)); return r; };
+                auto retStr = [](const std::vector<int>& r) { std::wstring s; for (int x : r) s += std::format(L"{:.2f} ", x * 0.25); return s; };
                 const std::vector<int> fOff = knobReplay(off, true), fOn = knobReplay(k, true), fPer = knobReplay(kp, true), nOn = knobReplay(k, false);
+                const std::vector<int> fOnOld = knobReplay(k, true, 0);
                 const bool offFlat = lastNonZero(fOff) < 0 && lastNonZero(knobReplay(off, false)) < 0;
                 bool fgStep = false; for (int v : fOn) fgStep |= v == 1 || v == 2;
                 const int win10 = flips(fOn, 48, 88), total = flips(fOn, 0, 240), r2First = firstAt(fOn, 3), endOn = lastNonZero(fOn);
                 check(offFlat, L"late-load knob (P504): off -> the replay never leaves the normal model (identity)");
-                check(r2First >= 48 && r2First < 88 && !fgStep && endOn >= 0 && endOn < 88 + 4 * kRung2UpCleanWins && fOn.back() == 0,
-                      L"late-load knob (P504): 12:10:20 with the fast model: rung 2 inside the window, no FG step, back on the normal model after the window",
-                      std::format(L"first rung 2 at {:.2f} s; normal<->rung 2 flips in the 10 s window: {} (whole run {}); last rung-2 window {:.2f} s", r2First * 0.25, win10, total, endOn * 0.25));
+                // load end = 22.0 s (window 88); bound: within 4.5 s of the end where the needed clean time allows, else <= 31 s (probe)
+                check(r2First >= 48 && r2First < 88 && !fgStep && endOn >= 0 && endOn < 88 + 4 * 31 && fOn.back() == 0,
+                      L"late-load knob (P504/P508): 12:10:20 with the fast model: rung 2 inside the window, no FG step, back on the normal model after the window",
+                      std::format(L"52 per window; first rung 2 at {:.2f} s; flips (normal<->rung 2) in the 10 s window: {} (old rule {}), whole run {} (old {}); returns at {}(old {}); last rung-2 window {:.2f} s (old {:.2f} s), load ended 22.00 s",
+                          r2First * 0.25, win10, flips(fOnOld, 48, 88), total, flips(fOnOld, 0, 240), retStr(returns(fOn)), retStr(returns(fOnOld)), endOn * 0.25, lastNonZero(fOnOld) * 0.25));
+                // P508 identity: a rung-2 visit with no re-trip (short load) = the old rule window by window; persist and NOFAST too
+                const LateLoadCfg k3 = LateLoadFromEnv("12:3:20");
+                const std::vector<int> i3 = knobReplay(k3, true), i3Old = knobReplay(k3, true, 0);
+                check(firstAt(i3, 3) >= 0 && i3 == i3Old && knobReplay(kp, true, 0) == fPer && knobReplay(k, false, 0) == nOn && knobReplay(off, true, 0) == fOff,
+                      L"flip damping (P508): identity when nothing re-trips (12:3:20 visits rung 2 once), persist and NOFAST unchanged",
+                      std::format(L"12:3:20 rung 2 at {:.2f} s, back at {}", firstAt(i3, 3) * 0.25, retStr(returns(i3))));
+                // P508 steady load the fast model absorbs (12:100:20, 120 s): after the first return, at most one return in any 30 s
+                {
+                    const LateLoadCfg ks = LateLoadFromEnv("12:100:20");
+                    const std::vector<int> sNew = knobReplay(ks, true, kRung2DampFactor, 480), sOld = knobReplay(ks, true, 0, 480), s2 = knobReplay(ks, true, 2, 480);
+                    auto worst30 = [](const std::vector<int>& r) { int w = 0; for (size_t i = 1; i < r.size(); ++i) { int n = 0; for (size_t j = i; j < r.size(); ++j) n += r[j] - r[i] < 120; w = std::max(w, n); } return w; };
+                    const std::vector<int> rn = returns(sNew), ro = returns(sOld), r2v = returns(s2);
+                    bool stepS = false; for (int v : sNew) stepS |= v == 1 || v == 2;
+                    check(rn.size() >= 4 && worst30(rn) <= 1 && !stepS,
+                          L"flip damping (P508): a steady load the fast model absorbs: after the first return, at most 1 return per 30 s (>= 3 returns seen), no FG step",
+                          std::format(L"120 s: returns new {} at {}(transitions {}); old rule {} at {}(transitions {}); factor 2: {} at {}(worst 30 s after the first: {})",
+                              rn.size(), retStr(rn), flips(sNew, 0, 480), ro.size(), retStr(ro), flips(sOld, 0, 480), r2v.size(), retStr(r2v), worst30(r2v)));
+                }
                 const int p1 = firstAt(fPer, 1), endPer = lastNonZero(fPer);
-                check(firstAt(fPer, 3) >= 48 && p1 > firstAt(fPer, 3) && p1 < 88 && firstAt(fPer, 2) < 0 && fPer.back() == 0,
-                      L"late-load knob (P504): persist: rung 2, then the FG step to 2X midpoints inside the window (pass rule 5), back to full groups after it",
+                bool perStays = p1 >= 0; for (int i = p1; perStays && i < 88; ++i) perStays &= fPer[size_t(i)] == 1;
+                check(firstAt(fPer, 3) >= 48 && p1 > firstAt(fPer, 3) && p1 < 88 && perStays && firstAt(fPer, 2) < 0 && fPer.back() == 0,
+                      L"late-load knob (P504/P508): persist: rung 2, then the FG step to 2X midpoints inside the window (pass rule 5), stays there to the window's end, back up after it",
                       std::format(L"rung 2 at {:.2f} s, level 1 at {:.2f} s, last non-normal window {:.2f} s", firstAt(fPer, 3) * 0.25, p1 * 0.25, endPer * 0.25));
+                for (uint64_t g1 : { 6ull, 8ull }) {
+                    const std::vector<int> pg = knobReplay(kp, true, kRung2DampFactor, 240, g1), ng = knobReplay(k, false, kRung2DampFactor, 240, g1);
+                    check(firstAt(pg, 2) < 0 && firstAt(ng, 2) < 0 && firstAt(pg, 1) >= 0 && firstAt(ng, 1) >= 0 && pg.back() == 0 && ng.back() == 0,
+                          L"late-load knob (P508): at 6 / 8 generated per window at 2X midpoints, persist and NOFAST never reach level 2", std::format(L"gen1 {}", g1));
+                }
                 const int n1 = firstAt(nOn, 1);
-                check(n1 >= 48 && n1 < 88 && firstAt(nOn, 3) < 0 && nOn.back() == 0,
-                      L"late-load knob (P504): without the fast model (NOFAST) the same knob takes the old FG step-down, back after the window",
+                bool nStays = n1 >= 0; for (int i = n1; nStays && i < 88; ++i) nStays &= nOn[size_t(i)] == 1;
+                check(n1 >= 48 && n1 < 88 && nStays && firstAt(nOn, 3) < 0 && firstAt(nOn, 2) < 0 && nOn.back() == 0,
+                      L"late-load knob (P504/P508): without the fast model (NOFAST) the same knob takes the old FG step-down to level 1 (not 2), stays to the window's end, back after it",
                       std::format(L"level 1 at {:.2f} s, flips in the 10 s window {}, last non-normal window {:.2f} s", n1 * 0.25, flips(nOn, 48, 88), lastNonZero(nOn) * 0.25));
             }
             // P498 (d): every reader interleaving of the two stores (down: level then rung 2 off; up: rung 2 on then level)

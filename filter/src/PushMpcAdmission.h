@@ -69,10 +69,29 @@ inline constexpr double kRung2UpMinGapMs = 2000.0;
 // stream with sparse late frames (never 16 clean in a row) does not stay on the fast model for good
 inline constexpr int kRung2ProbeCleanWins = 4;
 inline constexpr double kRung2ProbeMs = 30000.0;
-inline bool LadderRung2Up(bool rung2On, int goodWins, double msSinceChange, double msSinceProbe = 0.0)
+// P508 flip damping: a return from rung 2 that re-trips soon (a load the fast model absorbs) makes the next return wait
+// longer: the clean windows needed grow by kRung2DampFactor per re-trip (4 s, 16 s, then capped at the 30 s probe). A step
+// DOWN is never delayed. needWins = 16 = the old rule (identity while nothing re-trips)
+inline constexpr double kRung2RetripMs = 30000.0;   // a re-entry within 30 s of the last return counts; later = reset
+inline constexpr int kRung2DampFactor = 4;
+inline constexpr int kRung2DampMaxWins = 120;       // 30 s
+inline constexpr int kRung2RetripsCap = 8;
+// called when a step DOWN enters rung 2 from the normal model; msSinceReturn < 0 = never returned from rung 2
+inline int Rung2RetripsAfterEntry(int retrips, double msSinceReturn)
+{
+    if (msSinceReturn < 0 || msSinceReturn >= kRung2RetripMs) return 0;
+    return retrips + 1 > kRung2RetripsCap ? kRung2RetripsCap : retrips + 1;
+}
+inline int Rung2UpCleanWinsFor(int retrips, int factor = kRung2DampFactor)
+{
+    long long w = kRung2UpCleanWins;
+    for (int i = 0; i < retrips && w < kRung2DampMaxWins; ++i) w *= factor;
+    return w > kRung2DampMaxWins ? kRung2DampMaxWins : int(w);
+}
+inline bool LadderRung2Up(bool rung2On, int goodWins, double msSinceChange, double msSinceProbe = 0.0, int needWins = kRung2UpCleanWins)
 {
     if (!rung2On) return false;
-    if (goodWins >= kRung2UpCleanWins && msSinceChange >= kRung2UpMinGapMs) return true;
+    if (goodWins >= needWins && msSinceChange >= kRung2UpMinGapMs) return true;
     return goodWins >= kRung2ProbeCleanWins && msSinceProbe >= kRung2ProbeMs;
 }
 // P498 (b): a playback-rate change whose full groups no longer fit takes rung 2 first where available (rate held); an FG
@@ -107,7 +126,7 @@ inline LateLoadCfg LateLoadFromEnv(const char* e)
 inline uint64_t TestLateInject(uint64_t late, uint64_t gen, double msSinceFirst, const LateLoadCfg& c, bool onRung2)
 {
     if (!c.on || msSinceFirst < c.startMs || msSinceFirst >= c.startMs + c.durMs || (onRung2 && !c.persist)) return late;
-    const uint64_t want = (gen * uint64_t(c.pct) + 99) / 100;
+    const uint64_t want = gen * uint64_t(c.pct) / 100;   // P508: rounded down, so a small window never exceeds pct
     return want > late ? want : late;
 }
 // P498 (d): the level sent from a consistent (level, rung 2) pair. Writers order their stores so no transition passes

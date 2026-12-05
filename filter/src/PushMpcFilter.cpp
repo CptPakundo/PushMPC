@@ -3119,6 +3119,7 @@ private:
     std::atomic<bool> m_rung2On = false, m_rung2Avail = false;
     int64_t m_lateLoadT0 = 0;    // P504 TEST ONLY: the first admission tick that saw a delivered generated frame
     int64_t m_rung2Change = 0;   // P497: the last ladder change into or out of rung 2 (delivery thread)
+    int64_t m_rung2ReturnAt = 0; int m_rung2Retrips = 0;   // P508 flip damping: the last return from rung 2; re-trips since (delivery thread)
     // P498 (c): a new graph (swap retire, quick retire, handover, live multiplier, reload) starts on the normal model at full
     // groups like every other admission state; rung 2 availability is re-read from the new graph's next locked window
     void Rung2NewGraph(const char* where)
@@ -5804,6 +5805,9 @@ void CPushMpcFilter::AdmissionTick()
         // P498 (f): the catastrophic backstop takes the FG step at once (never delayed by a rung-2 try)
         const pm::LadderState ls = backstop ? pm::LadderDownBackstop(level) : pm::LadderDown(level, m_rung2On.load(), m_rung2Avail.load());
         if (ls.rung2On != m_rung2On.load()) m_rung2Change = q;
+        // P508: an entry into rung 2 from the normal model soon after a return from it = a re-trip (the next return waits longer)
+        if (ls.rung2On && !m_rung2On.load() && ls.level == level && level == 0)
+            m_rung2Retrips = pm::Rung2RetripsAfterEntry(m_rung2Retrips, m_rung2ReturnAt ? QpcMs(q - m_rung2ReturnAt) : -1.0);
         // P498 (d): rung 2 -> level 1 stores the level first, so the submit never sees (level 0, rung 2 off) in between
         if (ls.level != level) m_fgLevel = ls.level;
         m_rung2On = ls.rung2On;
@@ -5811,8 +5815,8 @@ void CPushMpcFilter::AdmissionTick()
         m_admLastDown = q; m_admHoldUntil = q + int64_t(m_admBackoffS * QpcFreq()); m_admLastProbe = q;
         ++m_admChanges;
         if (ls.level == level) {
-            Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> rung 2: the VFG fast model, every generated frame kept (level 3 sent; back to the normal model after {:.0f} s clean; full groups measured {:.1f} ms, budget {:.1f} ms) [P497: {}]",
-                l, p + l, 0.25 * nWin, pm::kRung2UpCleanWins * 0.25, predictedFull, budget, rule));
+            Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> rung 2: the VFG fast model, every generated frame kept (level 3 sent; back to the normal model after {:.0f} s clean, re-trips {} [P508]; full groups measured {:.1f} ms, budget {:.1f} ms) [P497: {}]",
+                l, p + l, 0.25 * nWin, pm::Rung2UpCleanWinsFor(m_rung2Retrips) * 0.25, m_rung2Retrips, predictedFull, budget, rule));
             m_scrGate.Reset();
             admAction = "down (rung 2)";
             trace("stepped down to rung 2 (fast model, rate held)", 2);
@@ -5924,15 +5928,16 @@ void CPushMpcFilter::AdmissionTick()
         stepDown(lateLoadHit ? "TEST ONLY PUSHMPC_TEST_LATE_LOAD window: the delivery counts decide (screen gate bypassed) [P504]" : screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)");
         return;
     }
-    if (level == 0 && q >= m_admHoldUntil && pm::LadderRung2Up(m_rung2On.load(), m_admGood, m_rung2Change ? QpcMs(q - m_rung2Change) : 1e9, QpcMs(q - m_admLastProbe))) {
+    const int rung2Need = pm::Rung2UpCleanWinsFor(m_rung2Retrips);   // P508 flip damping (16 = the old rule)
+    if (level == 0 && q >= m_admHoldUntil && pm::LadderRung2Up(m_rung2On.load(), m_admGood, m_rung2Change ? QpcMs(q - m_rung2Change) : 1e9, QpcMs(q - m_admLastProbe), rung2Need)) {
         // P497: rung 2 back to the normal model after 4 s clean (its cost is not measurable while the fast model runs)
         const int goodWas = m_admGood;
-        m_rung2On = false; m_rung2Change = q;
+        m_rung2On = false; m_rung2Change = q; m_rung2ReturnAt = q;
         m_admGood = 0; m_admHistN = 0; m_admGrace = 0; m_scrGate.Reset(); admAction = "up (rung 2 off)";
         m_admLastUp = q; m_admLastProbe = q;
         ++m_admChanges;
         Log(std::format("FG ladder: {:.2f} s clean on rung 2{} -> the normal model, full groups (predicted {:.1f} ms on the fast model, budget {:.1f} ms) [P497]",
-            goodWas * 0.25, goodWas >= pm::kRung2UpCleanWins ? "" : " (30 s probe) [P498]", predictedFull, budget));
+            goodWas * 0.25, goodWas >= rung2Need ? "" : " (30 s probe) [P498]", predictedFull, budget));
         trace("stepped up from rung 2", 2);
         return;
     }
