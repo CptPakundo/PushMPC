@@ -1022,9 +1022,26 @@ struct PushCore {
         ComPtr<ID3D11Texture2D> out; ComPtr<ID3D11UnorderedAccessView> outU; ComPtr<ID3D11Buffer> cb; ComPtr<ID3D11ComputeShader> cs[4];
         ComPtr<ID3D11Texture2D> stage; int stageState = 0; /* 0 none, 1 copied, 2 written */ int misses = 0;
         uint64_t frames = 0, runs = 0; int64_t centrePts = 0, prevPts = 0; double sd[6] = {2, 2, 3, 3, 4, 4}; std::string dump;
+        ComPtr<ID3D11Texture2D> shown; ComPtr<ID3D11UnorderedAccessView> shownU; bool merged = false;   // P418: the centre frame with the merged luma (for its slot)
     } gmm;
+    // P418 (TEST ONLY): hold-one-frame on the direct path while the merge knob is on: frame t waits for t+1's submit, gets the merged
+    // luma in its slot there and goes to the graph then (same pts/flags/timing). EOF/pause: poll hands it out unmerged after 250 ms;
+    // seek/reload/close drop it. Counts in pendingOut().
+    struct GmHeld { bool on = false; uint32_t slot = 0; uint64_t copyValue = 0, seq = 0; int64_t pts = 0; uint32_t flags = 0; bool haveTiming = false; PushCoreSubmitTiming timing{}; } gmHeld;
+    uint64_t gmHeldMerged = 0, gmHeldPlain = 0;
+    void gmHeldDrop(const char* why) {
+        if (!gmHeld.on) return;
+        veyra::log::info("pushcore", std::format("TEST ONLY grain merge: held frame (pts {}) dropped: {}", gmHeld.pts, why));
+        gmHeld = GmHeld{};
+    }
+    int gmHeldOut(bool merged, uint64_t copyValue, Clock::time_point t0) {
+        const GmHeld h = gmHeld; gmHeld = GmHeld{};
+        ++(merged ? gmHeldMerged : gmHeldPlain);
+        return processFrame(h.slot, copyValue, h.pts, h.flags, h.haveTiming ? &h.timing : nullptr, multiplier, 1, h.seq, t0);
+    }
     void grainMergeRun(ID3D11Texture2D* src, UINT srcSub, const D3D11_TEXTURE2D_DESC& sd, int64_t pts, uint32_t submitFlags) {
         namespace gq = pushmpc::grainmerge;
+        gmm.merged = false;
         if (gmm.broken || sd.Format != DXGI_FORMAT_P010) return;
         const uint32_t vw = std::min<uint32_t>(sd.Width, qvsr.active() ? qvsrSrcW : stream.width), vh = std::min<uint32_t>(sd.Height, qvsr.active() ? qvsrSrcH : stream.height);
         auto bad = [&](const char* what, HRESULT hr) { veyra::log::warn("pushcore", std::format("TEST ONLY grain merge: {} failed 0x{:08x}, merge off", what, uint32_t(hr))); gmm.broken = true; };
@@ -1046,6 +1063,10 @@ struct PushCore {
                 if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.ring[k]))) return bad("ring texture", hr);
                 if (FAILED(hr = d11->CreateShaderResourceView(gmm.ring[k].Get(), &rv, &gmm.ringV[k]))) return bad("ring luma view", hr);
             }
+            d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;   // P418: the shown centre frame (P010, luma written by the last pass)
+            if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.shown))) return bad("shown texture", hr);
+            { D3D11_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.Format = DXGI_FORMAT_R16_UINT; uv.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+              if (FAILED(hr = d11->CreateUnorderedAccessView(gmm.shown.Get(), &uv, &gmm.shownU))) return bad("shown luma UAV", hr); }
             d.Width = vw; d.Height = vh; d.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
             for (int k = 0; k < 3; ++k) {
                 if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.tf[k]))) return bad("temp texture", hr);
@@ -1106,6 +1127,10 @@ struct PushCore {
         pass(1, gmm.tfs[0].Get(), nullptr, gmm.tfu[1].Get(), nullptr);     // T2 = (g, r0, r1)
         pass(2, gmm.tfs[1].Get(), nullptr, gmm.tfu[2].Get(), nullptr);     // T3
         pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.outU.Get());   // merged luma
+        // P418: the centre frame as it is (chroma, padding), then the same last pass into its luma: the picture its slot gets
+        imm->CopySubresourceRegion(gmm.shown.Get(), 0, 0, 0, 0, gmm.ring[(s - 1) % 3].Get(), 0, nullptr);
+        pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.shownU.Get());
+        gmm.merged = true;
         imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 5, oldSrv); imm->CSSetUnorderedAccessViews(0, 2, oldUav, nullptr);
         for (auto* v : oldSrv) if (v) v->Release();
         for (auto* v : oldUav) if (v) v->Release();
@@ -3077,7 +3102,7 @@ struct PushCore {
         uint64_t pending = 0;
         for (const auto& b : batches) pending += b.out.batch.count - b.next;
         if (xefg) pending += xefg->pending();   // G10: what XeFG still owes (presented by its own thread)
-        return pending + queuedFrames();        // + the source frames pushcore still holds for re-timing
+        return pending + queuedFrames() + (gmHeld.on ? 1u : 0u);   // + the source frames pushcore still holds for re-timing (+ P418's held test frame)
     }
     int drain(bool on) {
         using A = pushmpc::held::DrainGate::Answer;
@@ -3300,6 +3325,13 @@ struct PushCore {
         src->GetDesc(&sd);
         if (slice >= sd.ArraySize) return fail("array slice out of range");
 
+        // P418 (TEST ONLY): hold-one-frame on the direct path (knob on, P010, no quick VSR, no held-frame test, not the warm-up)
+        const bool gmHold = grainMergeTest() && !gpuOnlyInput && !warming && sd.Format == DXGI_FORMAT_P010 && !qvsr.active() && !queueOn() && !heldDetecting();
+        if (gmHeld.on && !gmHold) {   // the conditions went off: the held frame goes out now, as it is
+            veyra::log::info("pushcore", std::format("TEST ONLY grain merge: hold off, the held frame (pts {}) goes out unmerged", gmHeld.pts));
+            if (const int r = gmHeldOut(false, value11, t0); r != PUSHCORE_OK) return r;
+        }
+        bool gmSlotMerged = false;
         const uint32_t slotIndex = uint32_t(inIndex % kIngressSlots);
         auto& slot = inSlots[slotIndex];
         ++inIndex;
@@ -3332,6 +3364,12 @@ struct PushCore {
             if (!qvsr.blit(copySrc, copySub, slot.tex.Get(), vpErr)) return fail("quick VSR: " + vpErr);
         } else {
             imm->CopySubresourceRegion(slot.tex.Get(), 0, 0, 0, 0, copySrc, copySub, nullptr);
+        }
+        if (gmHold && gmHeld.on && gmm.merged) {   // P418: the merged centre (= the held frame t) into t's slot, not handed out yet
+            D3D11_TEXTURE2D_DESC hd{}; inSlots[gmHeld.slot].tex->GetDesc(&hd);
+            const D3D11_BOX box{0, 0, 0, std::min(hd.Width, gmm.w) & ~1u, std::min(hd.Height, gmm.h) & ~1u, 1};
+            imm->CopySubresourceRegion(inSlots[gmHeld.slot].tex.Get(), 0, 0, 0, 0, gmm.shown.Get(), 0, &box);
+            gmSlotMerged = true;
         }
         if (grainMeterTest() && !gmBroken && !warming) grainMeterCapture(src, srcSub, sd, submitFlags);   // TEST ONLY (P384); off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1)
         if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(ingress)")) return PUSHCORE_ERROR;
@@ -3416,6 +3454,14 @@ struct PushCore {
         prevIngestSlot2 = discIn ? -1 : prevIngestSlot;
         prevIngestSlot = int(slotIndex);
         ++st.submitted;
+        if (gmHold) {   // P418: the held frame t goes out (merged when this submit's merge ran), this frame waits for the next submit
+            int rc = PUSHCORE_OK;
+            if (gmHeld.on) rc = gmHeldOut(gmSlotMerged, copyValue, t0);
+            gmHeld.on = true; gmHeld.slot = slotIndex; gmHeld.copyValue = copyValue; gmHeld.seq = seq; gmHeld.pts = pts; gmHeld.flags = submitFlags;
+            gmHeld.haveTiming = timing != nullptr; gmHeld.timing = {};
+            if (timing) std::memcpy(&gmHeld.timing, timing, std::min<size_t>(sizeof(gmHeld.timing), timing->structSize));
+            return rc;
+        }
         const int rc = processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, seq, t0);
         if (detect && rc == PUSHCORE_OK) detectorRead();
         return rc;
@@ -5195,6 +5241,10 @@ struct PushCore {
         // outputs of what it submitted are out, the VapourSynth route, needs no further submit for that); final = the
         // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
         // (HeldFrames.h PastDeadline, with the caller's clock), or no source frame for 250 ms (end of stream, pause)
+        if (gmHeld.on && msSince(lastIngest) > 250.0) {   // P418 (TEST ONLY): end of stream / pause: the held frame goes out as it is
+            veyra::log::info("pushcore", std::format("TEST ONLY grain merge: no submit for 250 ms, the held frame (pts {}) goes out unmerged (end/pause flush); merged {} unmerged {} so far", gmHeld.pts, gmHeldMerged, gmHeldPlain + 1));
+            if (gmHeldOut(false, gmHeld.copyValue, Clock::now()) != PUSHCORE_OK) return PUSHCORE_ERROR;
+        }
         bool fin = false;
         if (queuedFrames()) {
             // P351: the deadline alone (not off, draining or idle) is told apart: its armed reads never wait
@@ -5286,6 +5336,7 @@ struct PushCore {
 
     int flush() {
         drainGate.End();     // a seek ends a drain: the reload it was for drops nothing of the new position
+        gmHeldDrop("seek (flush)");   // P418 TEST ONLY
         clearHeldQueues();   // source frames from before the seek
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML && PUSHMPC_HAVE_EXTERNAL_SR
         if (animeSr) animeSr->reset();   // AnimeSR's carry starts again after a seek
@@ -5490,6 +5541,7 @@ struct PushCore {
         if (const uint64_t left = pendingOut(); left)
             veyra::log::info("pushcore", std::format("reload: {} frame(s) still inside are dropped ({} source frame(s) queued){}", left, queuedFrames(), drainGate.On() ? " (the drain was cut short)" : ""));
         drainGate.End();     // warm-up submits, then the caller's
+        gmHeldDrop("reload");   // P418 TEST ONLY
         const auto t = Clock::now();
         int r = PUSHCORE_ERROR;
         {
@@ -5621,7 +5673,7 @@ struct PushCore {
         }
         gmResetStages();   // knob unset: no worker exists; set: an open shot the drain did not finish is dropped (logged by the worker)
         gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmClock.Reset();
-        if (grainMergeTest()) gmm = GmmState{};   // TEST ONLY (P410)
+        if (grainMergeTest()) { gmHeldDrop("close"); gmm = GmmState{}; }   // TEST ONLY (P410, P418)
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
         for (auto& a : copyAlloc) a.Reset();
