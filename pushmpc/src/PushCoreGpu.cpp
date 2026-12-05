@@ -3861,7 +3861,22 @@ struct PushCore {
             if (readyGraph.empty()) { heldBy = pendingIn.empty() ? 3 : 4; break; }
             const ReadyGraph r = readyGraph.front();
             // source repair: a frame goes to the graph once the frames its parts' next drawings could be in are classified
-            if (repairMode() || holdActive()) { if (!planReady(r.seq, final, final && deadlineOnly)) { heldBy = 5; break; } }
+            // P437 (HeldFrames.h PlanGateDeadline): in a drain the plan gate takes the presentation deadline too (the armed
+            // reads keep their drain mode); pastDeadline() is asked only while draining
+            if (repairMode() || holdActive()) {
+                const bool draining = drainGate.On();
+                const bool planDeadline = PlanGateDeadline(final, deadlineOnly, draining, draining && pastDeadline());
+                const uint64_t goneBefore = planDeadlineGone;
+                if (!planReady(r.seq, final, planDeadline)) {
+                    heldBy = 5;
+                    if (draining && p437Seq != r.seq) { p437Seq = r.seq; p437Since = Clock::now(); }
+                    break;
+                }
+                if (draining && p437Seq == r.seq && msSince(p437Since) > 20.0)
+                    veyra::log::info("pushcore", std::format("P437 drain: source frame {} waited {:.1f} ms for its plan ({}; {} frame(s) still queued)",
+                        r.seq, msSince(p437Since), planDeadlineGone != goneBefore ? "released at its deadline without it" : "its plan came", queuedFrames()));
+                p437Seq = UINT64_MAX;
+            }
             else if (transientOnly() && !TransientReady(r.seq, final, tAnyStat, tLastStat)) break;   // the live flash test's look-ahead
             readyGraph.pop_front();
             auto it = waiting.find(r.seq);
@@ -3897,8 +3912,21 @@ struct PushCore {
             if (rc != PUSHCORE_OK) return rc;
         }
         headHeldAccount(queuedFrames() ? heldBy : 0);
+        // P437 (log only): in a drain, the head held > 20 ms for any reason, once per frame (plan vs graph slot told apart)
+        if (drainGate.On() && heldBy > 0 && queuedFrames()) {
+            const uint64_t hs = !readyGraph.empty() ? readyGraph.front().seq : repJob.active ? repJob.p.seq : !pendingIn.empty() ? pendingIn.front().seq : UINT64_MAX;
+            if (hs != p437HeadSeq || heldBy != p437HeadWhy) { p437HeadSeq = hs; p437HeadWhy = heldBy; p437HeadSince = Clock::now(); p437HeadLogged = false; }
+            else if (!p437HeadLogged && msSince(p437HeadSince) > 20.0) {
+                p437HeadLogged = true;
+                static constexpr const char* kWhy[6] = { "", "graph slot", "repair", "look-ahead", "test read", "plan" };
+                veyra::log::info("pushcore", std::format("P437 drain head: source frame {} held {:.1f} ms by {} ({} frame(s) queued)", hs, msSince(p437HeadSince), kWhy[heldBy], queuedFrames()));
+            }
+        } else p437HeadSeq = UINT64_MAX;
         return PUSHCORE_OK;
     }
+    // P437 (log only): the drained head waiting for its plan (p437*) and for any reason (p437Head*)
+    uint64_t p437Seq = UINT64_MAX; Clock::time_point p437Since{};
+    uint64_t p437HeadSeq = UINT64_MAX; int p437HeadWhy = 0; bool p437HeadLogged = false; Clock::time_point p437HeadSince{};
     // round 14 (log only): the time the armed queue's head spent held, by what held it at each pump's end (a graph slot,
     // its repair under way, the re-timer's look-ahead, its test read, its plan), this graph; the per-graph close logs it
     double headMs[6] = {}; uint64_t headN[6] = {}; int headWhy = -1; Clock::time_point headSince{};
@@ -4534,8 +4562,8 @@ struct PushCore {
             ++planDeadlineGone;   // P361 (per graph)
             if (planDeadlineGone <= 6 || std::chrono::duration<double, std::milli>(Clock::now() - planDeadlineLast).count() >= 250.0) {
                 planDeadlineLast = Clock::now();
-                veyra::log::info("pushcore", std::format("queue: source frame {} went at the presentation deadline without its plan (planned up to {}): no repair or hold compose for it ({} such frame(s) this graph)",
-                    seq, v.anyDone ? std::to_string(v.lastDone) : std::string("none"), planDeadlineGone));
+                veyra::log::info("pushcore", std::format("queue: source frame {} went at the presentation deadline without its plan (planned up to {}){}: no repair or hold compose for it ({} such frame(s) this graph)",
+                    seq, v.anyDone ? std::to_string(v.lastDone) : std::string("none"), drainGate.On() ? " (drain)" : "", planDeadlineGone));
             }
         }
         return ok;
@@ -5223,7 +5251,7 @@ struct PushCore {
         if (headN[1] + headN[2] + headN[3] + headN[4] + headN[5])   // round 14 (log only)
             veyra::log::info("pushcore", std::format("queue head held (this graph, armed): by a graph slot {:.0f} ms, by its repair under way {:.0f} ms, by the re-timer's look-ahead {:.0f} ms, by its test read {:.0f} ms, by its plan {:.0f} ms; free {:.0f} ms ({} pumps)",
                 headMs[1], headMs[2], headMs[3], headMs[4], headMs[5], headMs[0], headN[0] + headN[1] + headN[2] + headN[3] + headN[4] + headN[5]));
-        for (auto& v : headMs) v = 0; for (auto& v : headN) v = 0; headWhy = -1;
+        for (auto& v : headMs) v = 0; for (auto& v : headN) v = 0; headWhy = -1; p437Seq = p437HeadSeq = UINT64_MAX;   // P437
         if (plClassN || plPlanN)   // round 14 (log only): the planner thread's own time (the CPU it spends per source frame)
             veyra::log::info("pushcore", std::format("planner (this graph): {} frame(s) classified, mean {:.2f} ms, longest {:.2f} ms; {} plan(s), mean {:.2f} ms, longest {:.2f} ms; longest backlog {} job(s)",
                 plClassN, plClassN ? plClassMs / double(plClassN) : 0.0, plClassMax, plPlanN, plPlanN ? plPlanMs / double(plPlanN) : 0.0, plPlanMax, plBacklogMax));

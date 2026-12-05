@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <format>
 #include <map>
 #include <random>
 #include <set>
@@ -1934,6 +1935,64 @@ static void TestDrainGate()
     Check(h.Step(0) == DrainGate::Answer::Done, "drain: nothing inside = Done at once (the reload drops nothing)");
 }
 
+// P437 (r10-04 swap 2: 12 source frames queued at the hand-over, the old graph's planner 9 frames behind, 132 ms without
+// an output): the drain pumps final, not deadline-only, so the plan gate (PlanReady) got no deadline and the head waited
+// for the planner. HeldFrames.h PlanGateDeadline gives the gate the deadline in a drain (PastDeadline, as P361). A model of
+// the drain: 12 frames 41.7 ms apart, the deadline lead 25 ms, the planner N frames behind making one plan per 25 ms, a
+// free graph slot every 1 ms tick, the drain pumping final (deadlineOnly false) as pushcore's drain()/poll() do
+static void TestDrainPlanDeadline()
+{
+    struct Out { double firstHeadMs = -1, maxLateMs = 0; int sent = 0; bool earlyRelease = false; };
+    auto run = [](bool newRule, int behind) {
+        Out o;
+        DrainGate g; g.Start();
+        const uint64_t seq0 = 100; const int n = 12; const double si = 41.7, lead = 25.0;
+        double lastSent = 0.0;            // pts of the last frame given to the graph (before the hand-over)
+        int k = 0;                        // next frame to send (seq0 + k, pts si * (k + 1))
+        uint64_t lastDone = seq0 - 1 - uint64_t(behind); double nextPlanAt = 25.0;
+        for (int t = 0; t <= 2000 && k < n; ++t) {
+            while (double(t) >= nextPlanAt) { ++lastDone; nextPlanAt += 25.0; }
+            const double now = double(t) - 50.0;   // the stream clock: the head is due at t = 25 + lastSent
+            for (;;) {
+                if (k >= n) break;
+                const uint64_t seq = seq0 + uint64_t(k);
+                PlanView v; v.anyQueued = true; v.lastQueued = seq0 + n - 1; v.anyDone = true; v.lastDone = lastDone;
+                const bool past = PastDeadline(now, lead, true, lastSent, si * (k + 1));
+                const bool final = true, deadlineOnly = false;   // a drain's pump
+                const bool dl = newRule ? PlanGateDeadline(final, deadlineOnly, g.On(), g.On() && past) : (final && deadlineOnly);
+                if (!PlanReady(seq, final, true, v, dl)) break;
+                const double due = 25.0 + lastSent;   // the tick the deadline came
+                if (!past && lastDone < seq) o.earlyRelease = true;   // released without its plan before the deadline
+                if (k == 0) o.firstHeadMs = t;
+                o.maxLateMs = std::max(o.maxLateMs, double(t) - due);
+                lastSent = si * (k + 1); ++k; ++o.sent;
+            }
+        }
+        return o;
+    };
+    const Out before = run(false, 9), after = run(true, 9);
+    Check(before.sent == 12 && before.firstHeadMs >= 200.0 && before.maxLateMs >= 150.0,
+          std::format("drain plan gate (P437) before: the planner 9 behind keeps the head {:.0f} ms (due at 25), up to {:.0f} ms past its deadline", before.firstHeadMs, before.maxLateMs));
+    Check(after.sent == 12 && after.firstHeadMs == 25.0 && after.maxLateMs < 1.0 && !after.earlyRelease,
+          std::format("drain plan gate (P437) after: the head goes at its deadline without its plan ({:.0f} ms, due at 25), no frame later than the 1 ms tick past its deadline (max {:.1f} ms), none released early", after.firstHeadMs, after.maxLateMs));
+    const Out b0 = run(false, 0), a0 = run(true, 0);
+    Check(b0.firstHeadMs == a0.firstHeadMs && b0.maxLateMs == a0.maxLateMs && b0.sent == 12 && a0.sent == 12,
+          "drain plan gate (P437): the planner not behind: the same releases with the old and the new rule");
+    // end of stream / pause / the route going off without a drain (final, not deadline-only), the presentation deadline
+    // state (final && deadlineOnly) and an ordinary pump: the same flag as before, whatever the deadline says
+    bool same = true;
+    for (int m = 0; m < 8; ++m) {
+        const bool f = m & 1, d = (m >> 1) & 1, p = (m >> 2) & 1;
+        same = same && PlanGateDeadline(f, d, false, p) == (f && d);
+    }
+    PlanView still; still.anyQueued = true; still.lastQueued = 20; still.anyDone = true; still.lastDone = 11;
+    Check(same && !PlanReady(12, true, true, still, PlanGateDeadline(true, false, false, true)) && PlanReady(12, true, true, still, PlanGateDeadline(true, true, false, false)),
+          "drain plan gate (P437): no drain = unchanged (end of stream / pause / route off past the deadline still wait for the plan; the deadline state still goes)");
+    DrainGate g; g.Start();
+    Check(!PlanGateDeadline(true, false, g.On(), false) && PlanGateDeadline(true, false, g.On(), true),
+          "drain plan gate (P437): in a drain the gate takes the deadline only once the head is past it");
+}
+
 // Round 6b: the deferred hold compose (HoldDefer.h SnapshotRing, HoldBatchReady), on a model of pushcore's batches and
 // its poll: pairs go to the graph one per tick, some held (their compose deferred to a snapshot slot, or the old way when
 // no slot is free), the GPU completes batches at random, the host polls each tick; a flush now and then drops what is
@@ -2528,6 +2587,7 @@ int main()
 {
     TestStageCost();
     TestDrainGate();
+    TestDrainPlanDeadline();
     TestTransientReads();
     TestHoldDefer();
     TestRepairSequence();

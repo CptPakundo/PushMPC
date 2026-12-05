@@ -1953,6 +1953,16 @@ inline bool PlanReady(uint64_t seq, bool final, bool cascade, const PlanView& v,
     if (v.anyDone && v.lastDone >= seq) return true;                   // made and gone (taken, or dropped): go on without it
     return deadline;                                                   // P361: past the deadline the frame goes without it
 }
+// P437 (r10-04 swap 2: 12 frames queued at the hand-over, the planner 9 frames behind, 132 ms without an output): a drain
+// pumps final but not deadline-only, so a frame without its plan waited for the planner past its presentation deadline.
+// The plan gate's deadline flag (PlanReady's deadline): the presentation deadline state as before (final && deadlineOnly),
+// or a drain whose head is past its presentation deadline (pastDeadline: pushcore's pastDeadline(), the same rule as
+// P361's). The armed reads keep their drain mode (deadlineOnly is not changed); end of stream, pause and the route going
+// off without a drain keep the frame until its plan is made, as before.
+inline bool PlanGateDeadline(bool final, bool deadlineOnly, bool draining, bool pastDeadline)
+{
+    return (final && deadlineOnly) || (draining && pastDeadline);
+}
 // P361 (P358, the late generated frames for ~1 s after the 8x locked-cadence arm on the ~21 ms graph): the deadline rule's
 // lead (PastDeadline's graphCostMs) was the graph's GPU p95 only (23.5 ms there), while the measured graph hand-off ->
 // handed-out time was 27-30 ms median: frames released at the deadline left nothing for the deliverer. The lead is now
