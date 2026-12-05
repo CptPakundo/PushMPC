@@ -36,6 +36,7 @@
 #include "PushCoreHold.h"          // ... and their compose pass
 #include "PushCoreTimer11.h"       // the route's D3D11 passes timed (PushCoreStats route block)
 #include "StageCost.h"             // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
+#include "VfgFastModel.h"          // P477: the per-pair VFG fast model rules (TEST ONLY gate PUSHMPC_TEST_VFG_FAST=1)
 #include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
@@ -298,6 +299,12 @@ bool testOff(const char* part) {
 // TEST ONLY (P384): PUSHMPC_TEST_GRAIN_METER=1 (grain_meter_capture.h). Read once per process; off: nothing created.
 bool grainMeterTest() {
     static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER"));
+    return on;
+}
+// TEST ONLY (P477, ladder rung 2): PUSHMPC_TEST_VFG_FAST=1 loads the engine's per-pair VFG fast model for files
+// (VfgFastModel.h) and lets the renderer's level 3 run a pair on it. Unset: today's behaviour (no fast model, levels 0..2).
+bool vfgFastTest() {
+    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_VFG_FAST"); return e && std::string(e) == "1"; }();
     return on;
 }
 bool armedReadDefer() {
@@ -875,8 +882,9 @@ struct PushCore {
         }
     };
     CostWindow costFull, costReduced, costFirst, costFirstBatch; // graph span (full/reduced groups), FG1, FG batch
-    void initCostWindows() { costFull.keep = costFirst.keep = costFirstBatch.keep = 8; costReduced.keep = 4; }
-    std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71)
+    CostWindow costFast;                    // P477: graph span of fast-model pairs (code 5), never in costFull
+    void initCostWindows() { costFull.keep = costFirst.keep = costFirstBatch.keep = costFast.keep = 8; costReduced.keep = 4; }
+    std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71), 5 fast model (P477)
     pushmpc::ColdGroups coldGroups;         // P71 (cold_groups.h): the groups right after a flush / reload / first frame
     uint64_t coldGroupsKept = 0;            // their timings kept out of the cost windows and the hosts' timings (per graph)
     std::map<uint64_t, uint32_t> gapOf;     // graph source frame id -> source frames its pair spans (re-timed > 1)
@@ -1037,6 +1045,7 @@ struct PushCore {
     bool warming = false;                  // warmUp(): synthetic frames go straight to the graph
     bool swapOpen = false;                 // P290: opened by a seamless swap (pushcore_swap_next_open), next to a playing graph
     bool warmReduced = false;              // P290 (a2): the swap's warm-up frame-generation groups run midpoint only
+    bool fastAsked = false;                // P477: this graph asked the engine for the VFG fast model (it may still decline it)
     pushmpc::held::Retimer retimer;
     pushmpc::held::HeldRatio heldRatio{240};
     // round 16 (HeldFrames.h RepeatCadence): a repeat the strict test misses (a 24p-in-29.97 pulldown repeat coded with
@@ -2524,7 +2533,16 @@ struct PushCore {
 #endif
         // initializePreview(), file branch:
         gd.vfgAsyncSubmission = options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Vfg;
-        gd.vfgFastFallback = false;          // live 2X sources only
+        // P477 (TEST ONLY, PUSHMPC_TEST_VFG_FAST=1): the per-pair fast model for files; unset = false, as before.
+        // A coarse pre-filter before the graph and its primary model allocate; the engine's own VRAM check decides.
+        {
+            const uint64_t outW = gd.srOutputWidth ? gd.srOutputWidth : gd.sourceWidth, outH = gd.srOutputHeight ? gd.srOutputHeight : gd.sourceHeight;
+            fastAsked = pmvfgfast::FastModelWanted(vfgFastTest() && options.fg, gd.vfgAsyncSubmission, gd.vfgQuality,
+                                                   engine::vfgMixedQuality(gd.vfgQuality), freeVideoMemory() >> 20, outW * outH);
+            gd.vfgFastFallback = fastAsked;
+            if (vfgFastTest()) veyra::log::info("pushcore", std::format("VFG fast model (test): asked={} quality={} output={}x{} freeMB={}",
+                                                                         fastAsked, gd.vfgQuality, outW, outH, freeVideoMemory() >> 20));
+        }
         gd.nrReusePreview = true;
         gd.videoHdr = options.settings.videoHdr;
         // EngineController: hdrOutput = settings.useHdrPreview(hdrInput, displayHdrActive()); the display state is the
@@ -2603,6 +2621,12 @@ struct PushCore {
         if (xessSr) gfx::FsrSrBackend::setProviderOverride(static_cast<const gfx::FsrSrBackend::ProviderOverride*>(pushmpc::xess::srProvider(settings.srQuality)));
 #endif
         const bool started = graph->initialize(gd) && graph->createViews();
+        // P477: asked is not loaded (the engine declines the fast model on its own VRAM check): admit level 3 and book
+        // code 5 only when the second model is really there; otherwise every pair stays on today's levels 0..2
+        if (fastAsked && started) {
+            fastAsked = graph->vfgFastReady();
+            veyra::log::info("pushcore", std::format("VFG fast model (test): loaded={}", fastAsked));
+        } else fastAsked = false;
 #ifdef VEYRA_FSRSR_PROVIDER_OVERRIDE
         if (xessSr) gfx::FsrSrBackend::setProviderOverride(nullptr);
 #endif
@@ -3077,9 +3101,14 @@ struct PushCore {
                 batch.identity.sourceFrameId, admitCtx.level, admitCtx.queuedMs, costFull.q75(), costFull.size(), costReduced.q75(), costReduced.size(),
                 st.fgFull, st.fgReduced, st.fgSkipped));
         }
-        if (warming && warmReduced && !warmingHistory && multiplier > 2) return D::Reduced;   // P290 (a2)
-        if (!admitCtx.clock || warmingHistory || multiplier < 2 || admitCtx.level <= 0) return D::Evaluate;
-        if (admitCtx.level == 1 && multiplier > 2) return D::Reduced;
+        // levels 0..2 as before (VfgFastModel.h AdmitLevel, checked equal in held_test); level 3 (only with fastAsked) runs
+        // the pair on the fast model, never a step-down
+        switch (pmvfgfast::AdmitLevel(warming && warmReduced, admitCtx.clock, warmingHistory, int(multiplier), admitCtx.level, fastAsked)) {
+        case pmvfgfast::Admit::Evaluate: return D::Evaluate;
+        case pmvfgfast::Admit::Reduced: return D::Reduced;
+        case pmvfgfast::Admit::FastForBudget: return D::FastForBudget;
+        case pmvfgfast::Admit::Skip: break;
+        }
         return D::Skip;
     }
 
@@ -3159,6 +3188,7 @@ struct PushCore {
                 }
                 if (it->second == 0 && p.fgBatchMs > 0) { costFull.push(span / g); costFirst.push(p.fg1Ms); costFirstBatch.push(p.fgBatchMs / g); }
                 else if (it->second == 1 && p.fgBatchMs > 0) costReduced.push(span / g);
+                else if (it->second == 5 && p.fgBatchMs > 0) costFast.push(span / g);   // P477: never in costFull
                 decisionOf.erase(it);
             }
             while (decisionOf.size() > 256) decisionOf.erase(decisionOf.begin());
@@ -3598,7 +3628,7 @@ struct PushCore {
         admitCtx = {};
         admitCtx.clock = timing && timing->structSize >= PUSHCORE_SUBMIT_TIMING_SIZE_V2 && timing->streamNow100ns != INT64_MIN;
         if (admitCtx.clock) {
-            admitCtx.level = std::clamp<int32_t>(timing->fgLevel, 0, 2);
+            admitCtx.level = std::clamp<int32_t>(timing->fgLevel, 0, fastAsked ? 3 : 2);   // P477: level 3 only with the fast model asked
             admitCtx.queuedMs = inflight.empty() ? 0.0 : std::max(0.0, inflight.back().finishMs - nowMs);
         }
         int decision = 2;
@@ -3607,7 +3637,7 @@ struct PushCore {
             veyra::pipeline::EnhanceGraph::FgDecision d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate;
             try { d = admit(fb, warming); } catch (...) {}
             using D = veyra::pipeline::EnhanceGraph::FgDecision;
-            decision = d == D::Evaluate ? 0 : d == D::Reduced ? 1 : 2;
+            decision = d == D::Evaluate ? 0 : d == D::Reduced ? 1 : d == D::FastForBudget ? 5 : 2;   // P477: 5 = fast model (DecisionCode)
             return d;
         };
         // Dolby Vision profile 5 (filter route): this frame's conversion, as MediaFileSource sets
@@ -3642,13 +3672,16 @@ struct PushCore {
         if (!useAdmission) decision = fg ? 0 : 2;
         if (fg && !reset) {
             // reset pairs evaluate one seed group whatever the decision; count real pairs only
-            if (decision == 0) ++st.fgFull; else if (decision == 1) ++st.fgReduced; else ++st.fgSkipped;
+            // a fast-model pair (5) generates every frame: counted full, never skipped (no ABI field for it yet)
+            if (decision == 0 || decision == 5) ++st.fgFull; else if (decision == 1) ++st.fgReduced; else ++st.fgSkipped;
         }
         decisionOf[frameId] = reset ? 3 : coldGroups.Take(fg && decision != 2) ? 4 : decision;
         if (gap > 1) gapOf[frameId] = gap;
         {
             // predicted GPU finish of this frame: after the queued work, at its decision's measured cost
-            double cost = decision == 0 ? costFull.p50() : decision == 1 ? costReduced.p50() : -1;
+            // P477: a fast pair is predicted from its own measured window (it measures what really ran, so a declined fast
+            // model shows up as full-price spans there); before any sample, the full cost (conservative)
+            double cost = decision == 0 ? costFull.p50() : decision == 1 ? costReduced.p50() : decision == 5 ? (costFast.size() ? costFast.p50() : costFull.p50()) : -1;
             if (cost <= 0) cost = decision == 2 ? 3.0 : (costFull.p50() > 0 ? costFull.p50() : 25.0);
             cost += pendingRepairMs; pendingRepairMs = 0;   // the source repair queued ahead of this frame's graph work
             const double startMs = inflight.empty() ? nowMs : std::max(nowMs, inflight.back().finishMs);
@@ -5398,7 +5431,7 @@ struct PushCore {
         // new graph's (Auto's learned costs and the budget rules read them per multiplier)
         if (submittedCount) stageLog("frame generation multiplier changed live");
         stage.clear(); stageLogNext = {};
-        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); clearHandout();
+        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout();
         liveTimingsUpTo = sequence;   // the pairs given to the graph so far: their timings are dropped (collectTimings)
         multiplier = k;
         retimer.SetK(k);
@@ -5512,7 +5545,7 @@ struct PushCore {
         st = {}; timings.clear(); submittedCount = 0; ingestSeq = 0; warming = false; warmReduced = false; clearHeldQueues(); heldRatio.Reset(); heldLogged = false; evidence.Reset(); partialEvidence.Reset(); costRepair.clear(); pendingRepairMs = 0;
         stage.clear(); stageLogNext = {};
         costCompose.clear(); costTest.clear(); graphMarks.clear(); repairedSeq.clear(); routeTimer.reset();   // the warm-up's frames are not the stream's route cost
-        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
+        costFull.clear(); costReduced.clear(); costFirst.clear(); costFirstBatch.clear(); costFast.clear(); clearHandout(); decisionOf.clear(); inflight.clear(); coldGroups = {}; coldGroupsKept = 0;
         initCostWindows();
         if (graph) (void)graph->takeGpuTimings();
         veyra::log::info("pushcore", std::format("warm-up {}: {} frames in, {} out, {:.0f} ms", ok ? "done" : "incomplete", frames, outputs, msSince(t)));
