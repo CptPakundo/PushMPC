@@ -154,12 +154,18 @@ float Keys(float t)
 //  GaMedian: one group of 1024, bitonic sort per component of Fm (PNY*PNX <= 1024), median as the reference medianf (even n: (a+b)/2),
 //            Gm[0] = 2 * median. GaCand: candidate CI of the current level into Po (R32G32_FLOAT): 0 = interp(Fm) x2 (tile centres
 //            ys = 4i + 3.5 on the coarse grid), 1 = nearest (round half even) x2, 2 = Gm[0]. Coarsest level: candidate = zero field.
+// R7b-3b (P445): the 2 refine passes and the per-pixel flow. GaField: Po = field (CI 0: Fm after med3, CI 1: Best .yz after a pick), NY x NX.
+//  GaWarpBic: Ao = warp_bic(Bn, pix(Pc)) (Keys a -0.5, coordinate clamp then tap clamp, x inner / y outer, float). A refine pass is then
+//  GaBlock + GaPick with R 1, lam 0 (PEN 1e-3), BIAS 1.0, DOPARA 1, CI 0, Pc = the current field: Best .yz = (F + d) + para.
+//  GaPix: Po (H x W) = pix(Pc) + (SY, SX), the integer phasecorr seed (source position = pixel + flow).
 struct AlignConsts {
     float kg[8][4];               // gauss sigma 1 taps (7) in .x
     unsigned H, W, NY, NX;        // level dims (GaBmean: output dims), tile grid
     int R, CI, DOPARA, pad0;      // search radius, candidate index, para on/off
     float PEN, BIAS;
     unsigned PNY, PNX;            // previous level tile grid (GaMedian / GaCand)
+    float SY, SX;                 // integer seed added by GaPix
+    unsigned pc0, pc1;
 };
 inline AlignConsts MakeAlignConsts(unsigned H, unsigned W, int R, double lam, double bias, int ci, bool para)
 {
@@ -168,7 +174,7 @@ inline AlignConsts MakeAlignConsts(unsigned H, unsigned W, int R, double lam, do
     c.PEN = (float)(1e-3 + lam * 256.0); c.BIAS = (float)bias; c.PNY = (H / 2) / 8 - 1; c.PNX = (W / 2) / 8 - 1; return c;
 }
 inline const char* kHlslAlign = R"HLSL(
-cbuffer GA : register(b0) { float4 KG[8]; uint H, W, NY, NX; int R, CI, DOPARA, pa0; float PEN, BIAS; uint PNY, PNX; };
+cbuffer GA : register(b0) { float4 KG[8]; uint H, W, NY, NX; int R, CI, DOPARA, pa0; float PEN, BIAS; uint PNY, PNX; float SY, SX; uint pc0, pc1; };
 Texture2D<float>  A  : register(t0);
 Texture2D<float>  Bn : register(t1);
 Texture2D<float2> Pc : register(t2);
@@ -300,6 +306,40 @@ groupshared float gsv[1024];
         o = 2.0f * Fm[iy * PNX + ix];
     } else o = Gm[0];
     Po[id.xy] = o;
+}
+[numthreads(8, 8, 1)] void GaField(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= NX || id.y >= NY) return;
+    uint t = id.y * NX + id.x;
+    Po[id.xy] = CI == 0 ? Fm[t] : Best[t].yz;
+}
+float KeysA(float t)
+{
+    t = abs(t); precise float t2 = t * t; precise float t3 = t2 * t;
+    if (t <= 1.0f) { precise float v = (1.5f * t3 - 2.5f * t2) + 1.0f; return v; }
+    if (t < 2.0f) { precise float v = ((-0.5f * t3 + 2.5f * t2) - 4.0f * t) + 2.0f; return v; }
+    return 0.0f;
+}
+[numthreads(8, 8, 1)] void GaWarpBic(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    float2 f = PixF((int)id.y, (int)id.x);
+    precise float sy = (float)id.y + f.x; precise float sx = (float)id.x + f.y;
+    sy = clamp(sy, 0.0f, (float)(H - 1)); sx = clamp(sx, 0.0f, (float)(W - 1));
+    float fy = floor(sy), fx = floor(sx); int y0 = (int)fy, x0 = (int)fx; precise float ty = sy - fy; precise float tx = sx - fx;
+    float wy[4], wx[4];
+    [unroll] for (int k = 0; k < 4; ++k) { wy[k] = KeysA(ty - (float)(k - 1)); wx[k] = KeysA(tx - (float)(k - 1)); }
+    precise float o = 0.0f;
+    [unroll] for (int i = 0; i < 4; ++i) { int yy = clamp(y0 + i - 1, 0, (int)H - 1); precise float a = 0.0f;
+        [unroll] for (int j = 0; j < 4; ++j) { precise float m = wx[j] * Bn[int2(clamp(x0 + j - 1, 0, (int)W - 1), yy)]; a = a + m; }
+        precise float mo = wy[i] * a; o = o + mo; }
+    Ao[id.xy] = o;
+}
+[numthreads(8, 8, 1)] void GaPix(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    precise float2 f = PixF((int)id.y, (int)id.x) + float2(SY, SX);
+    Po[id.xy] = f;
 }
 )HLSL";
 
