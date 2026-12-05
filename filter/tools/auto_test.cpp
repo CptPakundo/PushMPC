@@ -8,6 +8,7 @@
 #include "../../pushmpc/include/pushmpc/unlocks.h"
 #include "../../pushmpc/include/pushmpc/dlssg_route.h"
 #include "../../pushmpc/include/pushmpc/cold_groups.h"
+#include "../../pushmpc/include/pushmpc/grain_meter_capture.h"
 #include <cstdio>
 #include <random>
 #include <limits>
@@ -2195,6 +2196,29 @@ int main()
             std::map<int64_t, int> sub{ { 0, 0 }, { 417083, 0 }, { 20000000, 0 } };
             check(PairSpan100ns(sub, 100000) == 417083 && PairSpan100ns(sub, 417083) == 0 && PairSpan100ns(sub, -5) == 0 && PairSpan100ns(sub, 30000000) == 0,
                   L"pair span: inside a pair its span; a gap over 1 s, before the first or after the last timestamp: not known (median)");
+        }
+        // P384 (TEST ONLY knob PUSHMPC_TEST_GRAIN_METER, grain_meter_capture.h): off unless exactly "1" (off = nothing created,
+        // the ingress path unchanged); the tile layout of the offline reference (P359 tiles.json), the per-shot schedule, the checksum
+        {
+            namespace gm = pushmpc::grainmeter;
+            wprintf(L"\n[P384: grain meter tile capture, TEST ONLY knob]\n");
+            check(!gm::KnobOn(nullptr) && !gm::KnobOn("") && !gm::KnobOn("0") && !gm::KnobOn("true") && !gm::KnobOn("1 ") && !gm::KnobOn("11") && gm::KnobOn("1"),
+                  L"grain meter knob: off when unset, empty, 0, true, \"1 \" or 11 (the path unchanged); on only for 1");
+            const int ys[4] = { 14, 554, 1094, 1634 }, xs[4] = { 224, 1184, 2144, 3104 };
+            bool lay = true; int x = 0, y = 0;
+            for (int j = 0; j < 16; ++j) lay = lay && gm::TileOrigin(3840, 2160, j, x, y) && x == xs[j % 4] && y == ys[j / 4];
+            check(lay, L"grain meter tiles: 3840x2160, the 16 tile corners of the offline reference (P359 tiles.json)");
+            bool fit = true;
+            for (int j = 0; j < 16; ++j) fit = fit && gm::TileOrigin(1920, 1080, j, x, y) && x >= 0 && y >= 0 && x + 512 <= 1920 && y + 512 <= 1080 && x % 2 == 0 && y % 2 == 0;
+            check(fit && !gm::TileOrigin(720, 480, 0, x, y) && !gm::TileOrigin(3840, 2160, 16, x, y),
+                  L"grain meter tiles: 1920x1080 tiles inside the picture and even; under 512 tall or tile 16: none");
+            int caught = 0, trip[4] = {}, t = -1; bool order = true;
+            for (uint64_t k = 0; k < 200; ++k) { const int s = gm::SlotOf(k, t); if (s >= 0) { ++caught; ++trip[t]; order = order && int(k) == gm::kCentre[t] - 1 + s; } }
+            check(caught == 12 && trip[0] == 3 && trip[1] == 3 && trip[2] == 3 && trip[3] == 3 && order && gm::SlotOf(0, t) < 0 && t == -1 && gm::SlotOf(24, t) < 0,
+                  L"grain meter schedule: 4 triplets per shot, frames 3-5, 9-11, 15-17, 21-23 after the shot start, nothing else", std::format(L"{} frames", caught));
+            const uint8_t a = 'a', ab[2] = { 'a', 'b' };
+            check(gm::Fnv1a(&a, 1) == 0xe40c292cu && gm::Fnv1a(ab + 1, 1, gm::Fnv1a(ab, 1)) == gm::Fnv1a(ab, 2),
+                  L"grain meter checksum: FNV-1a 32 known answer (\"a\"), row by row = in one go");
         }
         wprintf(L"  P71: %d failed\n", p71Fails);
     }

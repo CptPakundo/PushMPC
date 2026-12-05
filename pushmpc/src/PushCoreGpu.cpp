@@ -41,6 +41,7 @@
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
+#include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
 #include "pushmpc/unlocks.h"            // T5b: off switches and self-test results of the vendor unlocks
@@ -293,6 +294,11 @@ bool testOff(const char* part) {
 // TEST ONLY (P151, the P147 repro step 2; no host sets it and it is no user setting): PUSHMPC_TEST_ARMED_READ_DEFER set
 // (not "0") stops submit's own tail pump from reading held-frame test results, so the reads (and a route disarm) land
 // in canSubmit's or poll's pump. Read once per process. Unset: no effect.
+// TEST ONLY (P384): PUSHMPC_TEST_GRAIN_METER=1 (grain_meter_capture.h). Read once per process; off: nothing created.
+bool grainMeterTest() {
+    static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER"));
+    return on;
+}
 bool armedReadDefer() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_ARMED_READ_DEFER"); return e && *e && std::string(e) != "0"; }();
     return on;
@@ -910,6 +916,87 @@ struct PushCore {
     bool debandEligible = false;           // 8-bit SDR stream and the pass initialised on this device
     int debandLogged = -1;                 // last state logged (on/off/strength), to log changes only
     bool debandWanted() const { return debandEligible && haveSettings && settings.deband != 0; }
+    // ---- TEST ONLY (P384, PUSHMPC_TEST_GRAIN_METER=1, grain_meter_capture.h): the grain meter's tile capture ----
+    // The 16 tiles of the source frames of up to 4 triplets per shot are copied (the caller's slice, before the deband) into
+    // one of 2 staging textures (3 slots of 4 x 4 tiles stacked: 2048 x 6144, the source's format) and read back with
+    // DO_NOT_WAIT from 2 submits after the triplet's last copy on. Only a checksum per tile is logged (no meter maths yet).
+    struct GmStage { ComPtr<ID3D11Texture2D> tex; int state = 0; /* 0 free, 1 filling, 2 waiting */ uint64_t shot = 0; int triplet = -1; uint64_t lastCopy = 0; int misses = 0; };
+    GmStage gmStage[2];
+    DXGI_FORMAT gmFormat = DXGI_FORMAT_UNKNOWN; uint32_t gmW = 0, gmH = 0;
+    uint64_t gmShot = 0, gmK = 0, gmCuts = 0, gmSubmits = 0, gmSkipped = 0, gmRead = 0; bool gmStarted = false, gmBroken = false;
+    void grainMeterCapture(ID3D11Texture2D* src, UINT srcSub, const D3D11_TEXTURE2D_DESC& sd, uint32_t submitFlags) {
+        namespace gm = pushmpc::grainmeter;
+        if (sd.Format != DXGI_FORMAT_NV12 && sd.Format != DXGI_FORMAT_P010) return;   // luma = the first plane, 1 or 2 bytes a sample
+        // the visible picture (the decoder's texture may be padded, e.g. 2176 rows for 2160): the stream's size, before the driver's VSR
+        const int vw = int(std::min<uint32_t>(sd.Width, qvsr.active() ? qvsrSrcW : stream.width)), vh = int(std::min<uint32_t>(sd.Height, qvsr.active() ? qvsrSrcH : stream.height));
+        ++gmSubmits;
+        // the shot: the first frame, a discontinuity or a cut the guard counted (it counts a few frames late)
+        const uint64_t cuts = cutsSeen.load(std::memory_order_relaxed);
+        if (!gmStarted || (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) || cuts != gmCuts) {
+            for (auto& g : gmStage) if (g.state == 1) g.state = 0;   // a triplet cut short is dropped
+            gmStarted = true; gmCuts = cuts; gmK = 0; ++gmShot;
+        }
+        const uint64_t k = gmK++;
+        // the read-backs (before this frame's copy: never the staging being filled)
+        for (auto& g : gmStage) {
+            if (g.state != 2 || gmSubmits < g.lastCopy + 2) continue;
+            D3D11_MAPPED_SUBRESOURCE m{};
+            const HRESULT hr = imm->Map(g.tex.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+            if (hr == DXGI_ERROR_WAS_STILL_DRAWING) { ++g.misses; continue; }
+            if (FAILED(hr)) { veyra::log::warn("pushcore", std::format("TEST ONLY grain meter: Map failed 0x{:08x}, capture off", uint32_t(hr))); gmBroken = true; g.state = 0; return; }
+            const size_t bpp = gmFormat == DXGI_FORMAT_P010 ? 2 : 1;
+            std::string line;
+            for (int s = 0; s < gm::kSlots; ++s) {
+                line += s ? " |" : "";
+                for (int j = 0; j < gm::kTiles; ++j) {
+                    uint32_t h = 2166136261u;
+                    const size_t y0 = size_t(s) * 2048 + size_t(j / gm::kGrid) * gm::kTile, x0 = size_t(j % gm::kGrid) * gm::kTile * bpp;
+                    for (int y = 0; y < gm::kTile; ++y) h = gm::Fnv1a(static_cast<const uint8_t*>(m.pData) + (y0 + y) * m.RowPitch + x0, size_t(gm::kTile) * bpp, h);
+                    line += std::format(" {:08x}", h);
+                }
+            }
+            imm->Unmap(g.tex.Get(), 0);
+            ++gmRead;
+            veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} (frames {}-{} since the shot start) read back {} submit(s) after its last copy ({} not ready), {} read, {} skipped; luma FNV-1a per tile, slots |:{}",
+                g.shot, g.triplet, gm::kCentre[g.triplet] - 1, gm::kCentre[g.triplet] + 1, gmSubmits - g.lastCopy, g.misses, gmRead, gmSkipped, line));
+            g.state = 0;
+        }
+        int t = -1;
+        const int slot = gm::SlotOf(k, t);
+        if (slot < 0) return;
+        int x = 0, y = 0;
+        if (!gm::TileOrigin(vw, vh, 0, x, y)) return;   // under 512 in a dimension: no capture
+        if (sd.Format != gmFormat || uint32_t(vw) != gmW || uint32_t(vh) != gmH) {   // a new stream format: new staging textures
+            for (auto& g : gmStage) g = {};
+            gmFormat = sd.Format; gmW = uint32_t(vw); gmH = uint32_t(vh);
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width = gm::kGrid * gm::kTile; d.Height = gm::kSlots * gm::kGrid * gm::kTile; d.MipLevels = 1; d.ArraySize = 1; d.Format = sd.Format;
+            d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            for (auto& g : gmStage) if (FAILED(d11->CreateTexture2D(&d, nullptr, &g.tex))) {
+                veyra::log::warn("pushcore", std::format("TEST ONLY grain meter: no staging texture for format {}, capture off", int(sd.Format))); gmBroken = true; return;
+            }
+            std::string at;
+            for (int j = 0; j < gm::kTiles; ++j) { gm::TileOrigin(vw, vh, j, x, y); at += std::format(" ({},{})", x, y); }
+            veyra::log::info("pushcore", std::format("TEST ONLY grain meter capture on: {}x{} (texture {}x{}) format {}, 16 tiles 512x512 at (x,y){}; triplets at frames 3-5, 9-11, 15-17, 21-23 of each shot, 2 staging textures",
+                vw, vh, sd.Width, sd.Height, int(sd.Format), at));
+        }
+        GmStage* g = nullptr;
+        if (slot == 0) {
+            for (auto& c : gmStage) if (c.state == 0) { g = &c; break; }
+            if (!g) { ++gmSkipped; return; }
+            g->state = 1; g->shot = gmShot; g->triplet = t; g->misses = 0;
+        } else {
+            for (auto& c : gmStage) if (c.state == 1 && c.shot == gmShot && c.triplet == t) { g = &c; break; }
+            if (!g) return;   // its first frame found no free staging (skipped)
+        }
+        for (int j = 0; j < gm::kTiles; ++j) {
+            gm::TileOrigin(vw, vh, j, x, y);
+            const D3D11_BOX box{ UINT(x), UINT(y), 0, UINT(x + gm::kTile), UINT(y + gm::kTile), 1 };
+            imm->CopySubresourceRegion(g->tex.Get(), 0, UINT((j % gm::kGrid) * gm::kTile), UINT(slot * 2048 + (j / gm::kGrid) * gm::kTile), 0, src, srcSub, &box);
+        }
+        g->lastCopy = gmSubmits;
+        if (slot == gm::kSlots - 1) g->state = 2;
+    }
     // ---- fast start, Route B (PUSHCORE_FLAG_QUICK_VSR, PushCoreQuickVsr.h) ----
     pushmpc::QuickVsr qvsr;
     uint32_t qvsrSrcW = 0, qvsrSrcH = 0;   // the source size before the video processor (stream holds the scaled size)
@@ -3126,6 +3213,7 @@ struct PushCore {
         } else {
             imm->CopySubresourceRegion(slot.tex.Get(), 0, 0, 0, 0, copySrc, copySub, nullptr);
         }
+        if (grainMeterTest() && !gmBroken) grainMeterCapture(src, srcSub, sd, submitFlags);   // TEST ONLY (P384); off: this branch only
         if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(ingress)")) return PUSHCORE_ERROR;
         }   // gpuOnlyInput (PUSHCORE_FLAG_WARMUP_GPU_ONLY warm-up): the slot as it is, no D3D11 work, no new fence value
         const uint64_t copyValue = value11;
@@ -5405,6 +5493,8 @@ struct PushCore {
         setPhase("close: buffers, command ring, D3D11-on-12 bridge, D3D12 context");
         for (auto& s : inSlots) s = {};
         deband = pushmpc::Deband{}; debandEligible = false;
+        for (auto& g : gmStage) g = {};
+        gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmStarted = false;
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
         for (auto& a : copyAlloc) a.Reset();
@@ -5700,6 +5790,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         }
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
+        if (grainMeterTest()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_METER=1: the grain meter's tile capture and read-back (checksums only)");
         if (armedReadDefer()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_ARMED_READ_DEFER: submit's tail pump reads no held-frame test results");
         {
             // AMD NR on RX 9000 (lmxxf) runs PushFPS's HIP self-test in a child process first (issue 88); PushFPS uses its
