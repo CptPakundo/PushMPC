@@ -1595,6 +1595,65 @@ int main()
                       && tl2.find("as designed: step down to 2X") != std::string::npos && tl3.find("swap excuse no") != std::string::npos,
                   L"admission trace (P282): trace lines start with 'FG admission trace:' and carry the true late share and both counterfactuals");
         }
+        // P289: graph overlap (handover..retire, quick handover..quick retire) left out; the quick retire resets the level;
+        // the swap excuse runs from the swap's start to its handover, at most 3.5 s
+        {
+            // item 1, P285 run 1: a step down 46 ms after the swap's handover, full groups -1 (the new graph has no measured
+            // groups, so the excuse cannot apply): the old rules step down (severe D53 L54); now the window is left out
+            AdmShadow oldRules;
+            oldRules.Window(49, 55);   // a window before it over 25 % (P285 run 1 trace +336: 49 delivered, 55 late)
+            const AdmCf o1 = oldRules.Window(53, 54);
+            const char* w1 = AdmissionOverlapLeftOut(true, true);
+            const bool exc1 = SwapExcusedBeforeHandover(true, true, 1862.0, false, 53, 54);
+            check(o1 == AdmCf::StepDown && w1 && std::string(w1) == "left out: handover..retire (the old graph's last frames, the new graph's level)" && !exc1,
+                  L"admission overlap (P289): P285 run 1, 46 ms after the swap handover, cost -1, severe 54 late of 107: left out (old rules: step down to 2X)");
+            check(AdmissionOverlapLeftOut(true, true) == w1 &&!AdmissionOverlapLeftOut(false, true) && !AdmissionOverlapLeftOut(false, false),
+                  L"admission overlap (P289): left out only while the old graph is attached (mild or severe alike); none attached -> the normal rules");
+            // item 1 + 2, P285 run 6: a step down 18 ms after the QUICK handover (cost -1) kept 2X for 3079 ms (the quick retire
+            // did not reset). Now: the window is left out; and a quick graph that had stepped down hands the full graph full
+            // groups at its retire (history and clean count reset, the quick start's grace stays), with one line
+            const char* w6 = AdmissionOverlapLeftOut(true, false);
+            check(w6 && std::string(w6) == "left out: quick handover..quick retire (the quick graph's last frames, the full graph's level)",
+                  L"admission overlap (P289): P285 run 6, 18 ms after the quick handover, cost -1: left out");
+            const AdmQuickRetire q1 = AdmissionAtQuickRetire(true, 1, 3, 2), q0 = AdmissionAtQuickRetire(true, 0, 3, 2), q2 = AdmissionAtQuickRetire(true, 2, 1, 0), qOff = AdmissionAtQuickRetire(false, 1, 3, 2);
+            check(q1.level == 0 && q1.histN == 0 && q1.good == 0 && q1.changed && q1.line
+                      && std::string(q1.line) == "FG admission: the full graph starts at full groups at the quick graph's retire (the quick graph's windows had stepped down to 2X midpoints only)",
+                  L"admission quick retire (P289): quick graph at 2X -> the full graph at full groups, history reset, one line");
+            check(q0.level == 0 && q0.histN == 0 && !q0.changed && !q0.line, L"admission quick retire (P289): already full groups -> history reset, no line");
+            check(q2.level == 0 && q2.changed && q2.line && std::string(q2.line).find("no generated frames") != std::string::npos, L"admission quick retire (P289): no generated frames -> full groups, one line");
+            check(qOff.level == 1 && qOff.histN == 3 && qOff.good == 2 && !qOff.changed && !qOff.line, L"admission quick retire (P289): admission off -> nothing changes");
+            // item 3: the excuse from the swap's start to the handover, at most 3.5 s (measured swaps 1563-2864 ms); cost fits,
+            // not severe, as before
+            check(SwapExcusedBeforeHandover(true, false, 2864.0, true, 50, 10) && SwapExcusedBeforeHandover(true, false, 3500.0, true, 50, 10)
+                      && !SwapExcusedBeforeHandover(true, false, 3501.0, true, 50, 10) && !SwapExcusedBeforeHandover(true, true, 1000.0, true, 50, 10),
+                  L"admission swap excuse (P289): start..handover up to 3500 ms (2864 and 3500 excused; 3501 or after the handover not)");
+            check(!SwapExcusedBeforeHandover(true, false, 1000.0, false, 50, 10) && !SwapExcusedBeforeHandover(true, false, 1000.0, true, 30, 50)
+                      && !SwapExcusedBeforeHandover(false, false, 1000.0, true, 50, 10) && !SwapExcusedBeforeHandover(true, false, 1000.0, true, 54, 0),
+                  L"admission swap excuse (P289): cost not fitting, severe, no swap or a clean window -> not excused (as P278)");
+            // P278's span on the same numbers, for the record: 2864 ms was outside its fixed 2 s
+            check(!SwapExcused(true, 2864.0, true, 50, 10) && SwapExcused(true, 2864.0, true, 50, 10, kSwapExcuseBeforeHandoverMs),
+                  L"admission swap excuse (P289): a 2864 ms swap's late window: P278's 2 s span counted it, the new span excuses it");
+            // replay of a swap: mild windows before the handover (excused), a severe window between handover and retire (left
+            // out), then the retire's reset: the level stays full groups throughout; the old rules (no excuse, no overlap
+            // rule) step down twice
+            struct W { AdmWin w; double ms; bool handedOver; };
+            const W sw[6] = { { { 54, 0 }, 250, false }, { { 50, 10 }, 1000, false }, { { 50, 10 }, 1250, false }, { { 50, 10 }, 1500, false }, { { 53, 54 }, 1880, true }, { { 50, 10 }, 2700, false } };
+            AdmShadow real, old;
+            int realDowns = 0, oldDowns = 0, left = 0, excused = 0;
+            for (int i = 0; i < 6; ++i) {
+                if (i == 5) real.NewGraph();   // the retire (between the last two windows)
+                if (old.Window(sw[i].w.pres, sw[i].w.late) == AdmCf::StepDown) ++oldDowns;
+                if (AdmissionOverlapLeftOut(sw[i].handedOver, true)) { ++left; continue; }
+                if (i < 5 && SwapExcusedBeforeHandover(true, sw[i].handedOver, sw[i].ms, true, sw[i].w.pres, sw[i].w.late)) { ++excused; continue; }
+                if (real.Window(sw[i].w.pres, sw[i].w.late) == AdmCf::StepDown) ++realDowns;
+            }
+            check(realDowns == 0 && real.level == 0 && left == 1 && excused == 3 && oldDowns >= 1, L"admission overlap (P289): swap replay: 3 excused, 1 left out after the handover, full groups throughout",
+                  std::format(L"steps {} (old rules {}), left out {}, excused {}", realDowns, oldDowns, left, excused));
+            // item 4: the trace covers the quick start's overlap with the same line format
+            const std::string tq = SwapTraceLine({ 18.0, "after quick handover", w6, 53, 54, 1, 1, 8, false, "step down to 2X", "step down to 2X" });
+            wprintf(L"    %hs\n", tq.c_str());
+            check(tq.rfind("FG admission trace: +18 ms after quick handover: left out: quick handover..quick retire", 0) == 0, L"admission trace (P289): the quick start's overlap is traced in the same line format");
+        }
         wprintf(L"  round 6: %d failed\n", routeFails);
     }
     // ---- P71: robustness ports from Veyra 2.2.3 (P68 compare.md #3, #7) ----

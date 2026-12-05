@@ -97,10 +97,31 @@ inline AdmNewGraph AdmissionNewGraph(int /*levelOfTheOldGraph*/) { return { 0, 2
 // overlap's creation work, not this graph's groups: while the swap is open, for at most kSwapExcuseMs from its start, a
 // window whose measured cost fits the budget is left out unless it is severe (GraceSevere: a severe window still steps
 // down at once). After that the normal rules apply. true = this window's late frames do not count.
-constexpr double kSwapExcuseMs = 2000.0;   // 8 windows of 250 ms
-inline bool SwapExcused(bool swapOpen, double msSinceSwapStart, bool costFits, uint64_t pres, uint64_t late)
+constexpr double kSwapExcuseMs = 2000.0;   // 8 windows of 250 ms (P278's fixed span; P289: the filter uses the one below)
+inline bool SwapExcused(bool swapOpen, double msSinceSwapStart, bool costFits, uint64_t pres, uint64_t late, double capMs = kSwapExcuseMs)
 {
-    return swapOpen && msSinceSwapStart >= 0.0 && msSinceSwapStart <= kSwapExcuseMs && costFits && late > 0 && !GraceSevere(pres, late);
+    return swapOpen && msSinceSwapStart >= 0.0 && msSinceSwapStart <= capMs && costFits && late > 0 && !GraceSevere(pres, late);
+}
+// P289 (P286 analysis): the swap excuse is tied to the swap's state: from the swap's start to its handover (the new graph
+// being created beside the playing one), at most kSwapExcuseBeforeHandoverMs (measured swaps 1563-2864 ms start ->
+// retire); still only while the cost fits and the window is not severe. After the handover the window is left out
+// anyway (AdmissionOverlapLeftOut).
+constexpr double kSwapExcuseBeforeHandoverMs = 3500.0;
+inline bool SwapExcusedBeforeHandover(bool swapOpen, bool handedOver, double msSinceSwapStart, bool costFits, uint64_t pres, uint64_t late)
+{
+    return !handedOver && SwapExcused(swapOpen, msSinceSwapStart, costFits, pres, late, kSwapExcuseBeforeHandoverMs);
+}
+// P289 (P286 analysis section 2, P285 runs 1 and 6): between a handover and the old graph's retire (seamless swap:
+// handover -> retire; quick start: quick handover -> quick retire) a window's deliveries are the OLD graph's last frames
+// while the stats and the level are the NEW graph's (no measured groups yet: cost -1). Such a window says nothing about
+// either graph: it is left out, severe or not (no step down, not pushed into the history, no clean window), as the plain
+// reload leaves its windows out; the retire then starts the new graph at full groups with its grace windows.
+// Returns the trace's exit reason, or nullptr = not in an overlap (the normal rules apply).
+inline const char* AdmissionOverlapLeftOut(bool oldGraphAttached, bool swap)
+{
+    if (!oldGraphAttached) return nullptr;
+    return swap ? "left out: handover..retire (the old graph's last frames, the new graph's level)"
+                : "left out: quick handover..quick retire (the quick graph's last frames, the full graph's level)";
 }
 
 // P282: swap admission TRACE (shadow only: nothing here changes a decision). While a seamless swap is open (and 2 s past
@@ -179,6 +200,20 @@ inline AdmHandover AdmissionAtHandover(bool admission, int levelWas)
     return { ng.level, true,
              levelWas == 1 ? "FG admission: the new graph starts at full groups at handover (the old graph ran 2X midpoints only)"
                            : "FG admission: the new graph starts at full groups at handover (the old graph ran no generated frames)" };
+}
+// P289 (P285 runs 1/2/6: a step down just before or after the quick handover kept the full graph at 2X for 3.1-4.4 s): the
+// quick graph's retire resets the level for the full graph as the swap's retire does (AdmissionNewGraph: full groups,
+// history and clean count reset); the quick start's own grace (8 windows) stays. admission off -> nothing changes.
+// changed = the level differs from the quick graph's (then one line is logged).
+struct AdmQuickRetire { int level; int histN; int good; bool changed; const char* line; };
+inline AdmQuickRetire AdmissionAtQuickRetire(bool admission, int levelWas, int histN, int good)
+{
+    if (!admission) return { levelWas, histN, good, false, nullptr };
+    const AdmNewGraph ng = AdmissionNewGraph(levelWas);
+    if (levelWas == ng.level) return { ng.level, ng.histN, ng.good, false, nullptr };
+    return { ng.level, ng.histN, ng.good, true,
+             levelWas == 1 ? "FG admission: the full graph starts at full groups at the quick graph's retire (the quick graph's windows had stepped down to 2X midpoints only)"
+                           : "FG admission: the full graph starts at full groups at the quick graph's retire (the quick graph's windows had stepped down to no generated frames)" };
 }
 
 }  // namespace pm

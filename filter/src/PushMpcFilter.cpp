@@ -3066,6 +3066,7 @@ private:
     std::atomic<bool> m_trSwapOpen = false;
     std::atomic<int64_t> m_trSwapQpc = 0, m_trHandoverQpc = 0, m_trEndQpc = 0;
     std::atomic<uint32_t> m_trSwapId = 0;
+    std::atomic<bool> m_trQuick = false;   // P289: the traced span is a quick start's overlap (quick handover -> quick retire)
     uint32_t m_trSeenId = 0, m_trLines = 0;
     bool m_trRetired = false;
     pm::AdmShadow m_trBuilt, m_trDesigned;
@@ -4076,6 +4077,8 @@ void CPushMpcFilter::TryHandover(REFERENCE_TIME pts, const PushCoreSubmitTiming&
     if (g_routeHandoverFn) Log(hr == PUSHCORE_OK ? "quick start: the held-frame route's gate goes from the quick graph to the full graph (see the engine log)" : std::format("quick start: pushcore_routeHandover -> {}: the full graph measures afresh", hr));
     m_oldCore = m_core; m_core = next;
     m_handoverPts = pts; m_discardUpTo = pts;
+    // P289: the admission trace covers the quick start's overlap too (quick handover -> quick retire + 2 s), times from here
+    { const int64_t qh = Qpc(); m_trQuick = true; m_trSwapQpc = qh; m_trHandoverQpc = qh; m_trEndQpc = 0; ++m_trSwapId; m_trSwapOpen = true; }
     { std::lock_guard<std::mutex> al(m_autoLock); m_runSettings = m_applied; }   // the full graph's (Auto waits during the quick phase)
     const PushCoreOutputInfo before = m_oi;
     m_oi = {};
@@ -4123,6 +4126,12 @@ void CPushMpcFilter::RetireOld(const char* why)
         return;
     }
     Log(std::format("quick start: the quick graph retired ({}), {:.0f} ms after it took over", why, QpcMs(Qpc() - m_quickQpc)));
+    // P289 (PushMpcAdmission.h AdmissionAtQuickRetire): the full graph starts at full groups, as after a swap's retire
+    // (the quick start's grace of 8 windows above stays); one line when the level changes
+    const pm::AdmQuickRetire qr = pm::AdmissionAtQuickRetire(m_cfg.admission, m_fgLevel.load(), m_admHistN, int(m_admGood));
+    m_fgLevel = qr.level; m_admHistN = qr.histN; m_admGood = qr.good;
+    if (qr.changed) Log(qr.line);
+    SwapTraceEnd();   // P289: the quick start's trace span ends 2 s from here
 }
 // P271 (under m_coreLock, RetireOld's swap tail): release the native upscaler on the old graph, then upgrade the new graph
 // to it (only after a release of 1). A missing export = not available: the new graph stays on the stand-in upscaler
@@ -4182,7 +4191,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         m_api->setSettings(m_core, &m_runSettings);   // the running graph plays on as it was built
         m_swapJob = job; m_swap = true; m_swapPs = ps; m_swapQpc = Qpc(); m_quickQpc = m_swapQpc;
         m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0;   // P278: the swap's excuse counts start again
-        m_trSwapQpc = m_swapQpc; m_trHandoverQpc = 0; m_trEndQpc = 0; ++m_trSwapId; m_trSwapOpen = true;   // P282: trace only
+        m_trQuick = false; m_trSwapQpc = m_swapQpc; m_trHandoverQpc = 0; m_trEndQpc = 0; ++m_trSwapId; m_trSwapOpen = true;   // P282: trace only
         m_quickPhase = true;   // Auto and further reloads wait until the new graph took over (as at the quick start)
     }
     m_settingsPending = false;
@@ -5303,7 +5312,11 @@ void CPushMpcFilter::AdmissionTick()
         m_trSeenId = trId; m_trLines = 0; m_trRetired = false;
         m_trBuilt.Seed(m_admHist, m_admHistN, m_admGrace.load(), m_fgLevel.load()); m_trDesigned = m_trBuilt;
     }
-    if (trOn && !trOpen && trHo && !m_trRetired) { m_trRetired = true; m_trBuilt.NewGraph(); m_trDesigned.NewGraph(); }
+    const bool trQuick = m_trQuick.load();
+    if (trOn && !trOpen && trHo && !m_trRetired) {
+        m_trRetired = true; m_trBuilt.NewGraph(); m_trDesigned.NewGraph();
+        if (trQuick) m_trBuilt.grace = m_trDesigned.grace = 8;   // P289: the quick retire keeps the quick start's 8 grace windows
+    }
     bool trExcused = false, trSevere = false;
     // feed: 2 = a judged window (both shadows), 1 = a window the real tick lost (as designed only), 0 = left out by the
     // normal rules too (hold excuse), -1 = the history reset (both)
@@ -5323,7 +5336,9 @@ void CPushMpcFilter::AdmissionTick()
         if (m_trLines >= uint32_t(pm::kSwapTraceLines)) return;
         ++m_trLines;
         const std::string why = trSevere ? std::string("grace window, severe: judged; ") + exitWhy : std::string(exitWhy);
-        Log(pm::SwapTraceLine({ QpcMs(q - trStart), trOpen ? (trHo ? "after handover" : "before handover") : (trHo ? "after retire" : "after the swap was abandoned"), why.c_str(),
+        const char* phase = trQuick ? (trOpen ? "after quick handover" : "after quick retire")
+                                    : trOpen ? (trHo ? "after handover" : "before handover") : (trHo ? "after retire" : "after the swap was abandoned");
+        Log(pm::SwapTraceLine({ QpcMs(q - trStart), phase, why.c_str(),
             pres, late, dropped, m_fgLevel.load(), m_admGrace.load(), trExcused, built.c_str(), designed.c_str() }));
     };
     if (!m_cfg.admission || m_mult < 2 || m_reloading || m_mode != Mode::Active) {
@@ -5335,11 +5350,13 @@ void CPushMpcFilter::AdmissionTick()
     PushCoreStats st = { sizeof(st) };
     bool statsOk = true;
     bool swapOpen = false; double swapMs = -1;   // P278: the swap's overlap (m_swap, m_swapQpc: under m_coreLock)
+    bool oldAttached = false;                    // P289: an old graph still attached after a handover (m_oldCore, under m_coreLock)
     {
         // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
         std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock);
         if (!lk.owns_lock()) { trace("skipped: the core lock was busy (this window is lost)", 1); return; }
         swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1;
+        oldAttached = m_oldCore != nullptr;
         if (!m_core || m_api->stats(m_core, &st) != PUSHCORE_OK) { st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false; }
     }
     const double budget = (m_ptsStepMs > 0 ? m_ptsStepMs.load() : double(m_atpf) / 1e4) * 0.92;
@@ -5384,6 +5401,14 @@ void CPushMpcFilter::AdmissionTick()
         return;
     }
     if (m_State != State_Running) { m_admHistN = 0; m_admGood = 0; trace("not judged: not running (history reset)", -1); return; }
+    if (const char* overlapWhy = pm::AdmissionOverlapLeftOut(oldAttached, swapOpen)) {
+        // P289 (PushMpcAdmission.h AdmissionOverlapLeftOut): handover..retire (swap or quick start): the old graph's last
+        // frames against the new graph's level and (empty) cost; left out, severe or not: no step, no history, no clean
+        // window, grace untouched; the retire starts the new graph at full groups (its own windows decide)
+        m_admGood = 0;
+        trace(overlapWhy, 2);
+        return;
+    }
     if (holdExcused && late > 0) {
         // a pair held whole, not a group over the GPU budget: this window is left out (the ones before it are kept); its
         // late frames are counted apart, and it is no clean window for a step up either
@@ -5400,12 +5425,12 @@ void CPushMpcFilter::AdmissionTick()
         if (!pm::GraceSevere(pres, late)) { m_admHistN = 0; m_admGood = 0; trace("grace window, left out (not severe)", 2); return; }
         trSevere = true;   // P282: trace only
     }
-    if (pm::SwapExcused(swapOpen, swapMs, fullFits, pres, late)) {
+    if (pm::SwapExcusedBeforeHandover(swapOpen, oldAttached, swapMs, fullFits, pres, late)) {   // P289: start..handover, <= 3.5 s
         trExcused = true;
         // P278 (PushMpcAdmission.h SwapExcused): a new graph opens beside this one (the idle quick graph closes first): its
         // creation work makes a few generated frames late while the measured cost fits; the window is left out (the ones
         // before it are kept), counted apart, and is no clean window for a step up either. A severe window, or one past
-        // the first 2 s of the swap, counts as before
+        // the handover or 3.5 s into the swap (P289), counts as before
         m_lateExcused += late; m_admSwapLate += late; ++m_admSwapWins;
         m_admGood = 0;
         if (m_admSwapLogs++ < 8)
