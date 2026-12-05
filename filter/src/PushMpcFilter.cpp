@@ -671,6 +671,7 @@ static std::wstring PushFpsDataDir()
 static std::mutex g_libLock;
 static const PushCoreApi* g_api = nullptr;
 static uint32_t g_coreFeatures = 0; // pushcore_features() of the loaded pushcore.dll (0 = an older build)
+static uint32_t g_coreFeatures2 = 0; // pushcore_features2() (the second feature word; 0 = an older build)
 static std::wstring g_libRoot;
 static PushCoreCapabilitiesFn g_capsFn = nullptr;   // pushcore_capabilities (PUSHCORE_FEATURE_FG_METHODS)
 static PushCoreFlowBenchFn g_benchFn = nullptr;     // pushcore_pushFlowBench
@@ -709,6 +710,7 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     if (!api || api->structSize < sizeof(PushCoreApi) || !api->submit2 || !api->setSettings || !api->importChainSession) { err = L"pushcore ABI mismatch in " + rt.corePath + L" (the filter and the core must be the same release)"; return nullptr; }
     g_api = api; g_libRoot = rt.root;
     if (auto feat = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features"))) g_coreFeatures = feat();
+    if (auto feat2 = reinterpret_cast<uint32_t(*)(void)>(GetProcAddress(h, "pushcore_features2"))) g_coreFeatures2 = feat2();
     pm::VfgCeiling() = (g_coreFeatures & PUSHCORE_FEATURE_VFG16) ? int(PUSHCORE_MAX_MULTIPLIER) : 8;
     pm::PushFlowCeiling() = (g_coreFeatures & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;   // PushFlow above 4x (flow once) only with a core that has it
     g_capsFn = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
@@ -5827,6 +5829,9 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     p.subtitleHold = (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD) && p.multiplier > 1
         ? pm::SubtitleHoldValue(s, (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) != 0, pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off) : 0;
     p.hudLock = (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) && p.multiplier > 1 ? pm::HudLockValue(s, true) : 0;   // "Steady logos"
+    // film-grain removal (settings plumbing: pushcore reads and logs it, no pass acts on it yet); 0 for a core without it
+    p.grainRemoval = (g_coreFeatures2 & PUSHCORE_FEATURE2_GRAIN) ? c.grainRemoval : 0;
+    p.grainStrength = float(c.grainStrength);
     // held-frame re-timing (animation drawn on twos / threes): with frame generation, unless Animation is Off. Auto (1):
     // pushcore runs only its held-frame test until it finds held drawings (HeldFrames.h RouteGate); until then, and
     // again once they stop, frames go to frame generation as with Animation Off, but for the live flash / impact hold
@@ -5856,6 +5861,7 @@ static bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b)
     if (a.nr && (a.nrTone != b.nrTone || a.nrStructure != b.nrStructure)) return false;
     // the deband pass is not part of the graph, but a change must still reach pushcore (setSettings: next frame)
     if (a.deband != b.deband || (a.deband && a.debandStrength != b.debandStrength)) return false;
+    if (a.grainRemoval != b.grainRemoval || a.grainStrength != b.grainStrength) return false;   // grain removal: same path
     return true;
 }
 static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
@@ -5901,7 +5907,7 @@ void CPushMpcFilter::LogChoice(const char* why, const pm::Choice& c)
 {
     Log(std::format("Auto ({}): frame generation {} [stopped at: {}]; sharpen {}{}; clean up {}; SDR to HDR {}; deband {}; animation {}; output {}x{}; predicted {:.1f} ms{} of {:.1f} ms budget; "
         "HDR to SDR {} (connected: {}); display {} {:.3f} Hz HDR {} VRR {} ({}) {}; GPU {} ({}, prior factor {:.1f})",
-        why, Narrow(c.smootherNote), Narrow(c.stoppedAt), Narrow(c.sharperNote), c.animeSrNote.empty() ? std::string() : "; anime upscaler: " + Narrow(c.animeSrNote), Narrow(c.cleanNote), Narrow(c.hdrNote), Narrow(c.debandNote), Narrow(c.animNote), c.outW, c.outH, c.predictedMs,
+        why, Narrow(c.smootherNote), Narrow(c.stoppedAt), Narrow(c.sharperNote), c.animeSrNote.empty() ? std::string() : "; anime upscaler: " + Narrow(c.animeSrNote), Narrow(c.cleanNote), Narrow(c.hdrNote), Narrow(c.debandNote + L"; grain removal: " + c.grainNote), Narrow(c.animNote), c.outW, c.outH, c.predictedMs,
         c.routeMs > 0 ? std::format(" (with the armed held-frame route's measured {:.1f} ms)", c.routeMs) : std::string(), c.budgetMs,
         c.toneMapNote.empty() ? "-" : Narrow(c.toneMapNote), !InputHdr() ? "-" : m_coreToneMap ? "PushMPC" : "the renderer",
         Narrow(m_display.name), m_display.refreshHz, m_display.hdr ? "on" : "off", m_display.vrr ? "on" : "off", Narrow(m_display.vrrHow), m_display.fullscreen ? "fullscreen" : "windowed",
@@ -7152,6 +7158,7 @@ public:
         FillCapsCombos();
         FillCombo(m_Dlg, IDC_PM_VRR, { L"Auto", L"Assume VRR", L"Assume fixed" });
         FillCombo(m_Dlg, IDC_PM_DEBAND, { L"Auto", L"Off", L"On" });
+        FillCombo(m_Dlg, IDC_PM_GRAIN, { L"Auto", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_DBSTR, { L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_ANIM, { L"Auto", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_ANIMMODE, { L"Auto", L"Full", L"Camera only", L"Off" });
@@ -7160,7 +7167,7 @@ public:
         FillCombo(m_Dlg, IDC_PM_SUBHOLD, { (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) && pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off ? L"Auto (on text)" : pm::kSubtitleHoldAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_HUDLOCK, { (g_coreFeatures & PUSHCORE_FEATURE_HUD_LOCK) ? L"Auto (on logos)" : L"Auto (off)", L"Off", L"On" });
         // drop-down widths in dialog units (they scale with the font and the display's DPI, as the template does)
-        for (int id : { IDC_PM_STYLE, IDC_PM_DEBAND, IDC_PM_DBSTR, IDC_PM_VRR }) SendDlgItemMessageW(m_Dlg, id, CB_SETDROPPEDWIDTH, Dlu(95), 0);
+        for (int id : { IDC_PM_STYLE, IDC_PM_DEBAND, IDC_PM_DBSTR, IDC_PM_GRAIN, IDC_PM_VRR }) SendDlgItemMessageW(m_Dlg, id, CB_SETDROPPEDWIDTH, Dlu(95), 0);
         for (int id : { IDC_PM_FGMETHOD, IDC_PM_UPSCALER, IDC_PM_HDRMETHOD }) SendDlgItemMessageW(m_Dlg, id, CB_SETDROPPEDWIDTH, Dlu(175), 0);
         m_scrollY = 0;
         Show(pm::LoadSettings());
@@ -7377,6 +7384,7 @@ private:
         ComboSet(m_Dlg, IDC_PM_STRENGTH, int(s.strength));
         ComboSet(m_Dlg, IDC_PM_STYLE, s.vsrStyle == pm::VsrStyle::Auto ? 0 : int(s.vsrStyle) + 1);
         ComboSet(m_Dlg, IDC_PM_DEBAND, OnOffIdx(s.deband));
+        ComboSet(m_Dlg, IDC_PM_GRAIN, OnOffIdx(s.grainRemoval));
         ComboSet(m_Dlg, IDC_PM_DBSTR, int(s.debandStrength));
         ComboSet(m_Dlg, IDC_PM_SUBHOLD, OnOffIdx(s.subtitleHold));
         ComboSet(m_Dlg, IDC_PM_HUDLOCK, OnOffIdx(s.hudLock));
@@ -7418,6 +7426,7 @@ private:
         s.strength = pm::CleanStrength(std::clamp(ComboSel(m_Dlg, IDC_PM_STRENGTH), 0, 2));
         { const int v = ComboSel(m_Dlg, IDC_PM_STYLE); s.vsrStyle = v <= 0 ? pm::VsrStyle::Auto : pm::VsrStyle(std::clamp(v - 1, 0, 2)); }
         s.deband = OnOffVal(ComboSel(m_Dlg, IDC_PM_DEBAND));
+        s.grainRemoval = OnOffVal(ComboSel(m_Dlg, IDC_PM_GRAIN));
         s.debandStrength = pm::DebandStrength(std::clamp(ComboSel(m_Dlg, IDC_PM_DBSTR), 0, 2));
         s.subtitleHold = OnOffVal(ComboSel(m_Dlg, IDC_PM_SUBHOLD));
         s.hudLock = OnOffVal(ComboSel(m_Dlg, IDC_PM_HUDLOCK));
@@ -7439,7 +7448,7 @@ private:
         m_advanced = on;
         if (!on) ScrollTo(0);   // back to the top before the section goes
         for (int id : { IDC_PM_ADV_GROUP, IDC_PM_FGQ_LBL, IDC_PM_FGQ, IDC_PM_TARGET_LBL, IDC_PM_TARGET, IDC_PM_STRENGTH_LBL, IDC_PM_STRENGTH, IDC_PM_FRAMELOG, IDC_PM_IMPORT_NOTE,
-                        IDC_PM_STYLE_LBL, IDC_PM_STYLE, IDC_PM_DEBAND_LBL, IDC_PM_DEBAND, IDC_PM_DBSTR_LBL, IDC_PM_DBSTR, IDC_PM_DEBAND_NOW,
+                        IDC_PM_STYLE_LBL, IDC_PM_STYLE, IDC_PM_DEBAND_LBL, IDC_PM_DEBAND, IDC_PM_DBSTR_LBL, IDC_PM_DBSTR, IDC_PM_GRAIN_LBL, IDC_PM_GRAIN, IDC_PM_DEBAND_NOW,
                         IDC_PM_FGMETHOD_LBL, IDC_PM_FGMETHOD, IDC_PM_VRR_LBL, IDC_PM_VRR, IDC_PM_UPSCALER_LBL, IDC_PM_UPSCALER, IDC_PM_CAPS_NOTE,
                         IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK,
                         IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,

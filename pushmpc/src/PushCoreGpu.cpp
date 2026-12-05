@@ -276,6 +276,8 @@ veyra::pipeline::ColorDescription describeColor(const PushCoreStreamInfo& s) {
 // PushCoreSettings of any size since the first ABI 3 layout: fields beyond structSize get their defaults.
 static_assert(offsetof(PushCoreSettings, srFamily) == PUSHCORE_SETTINGS_SIZE_BASE, "PushCoreSettings base layout");
 static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2, "PushCoreSettings V2 layout");
+static_assert(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK, "PushCoreSettings grain offset");
+static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings grain layout");
 static_assert(offsetof(PushCoreStats, debandMs) == PUSHCORE_STATS_SIZE_M2C, "PushCoreStats M2c layout");
 static_assert(offsetof(PushCoreStats, fullCostRecentP95Ms) == PUSHCORE_STATS_SIZE_HUD_LOCK, "PushCoreStats route block offset");
 static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats stage block offset");
@@ -309,8 +311,12 @@ bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     PushCoreSettings s{};
     s.srFamily = PUSHCORE_SR_FAMILY_STANDARD; s.deband = 0; s.debandStrength = PUSHCORE_DEBAND_MEDIUM;
     s.fgBackend = PUSHCORE_FG_VFG; s.fgTier = 1; s.srMethod = PUSHCORE_SR_METHOD_RTX; s.cutGuard = 1; s.fgLite = 0; s.heldFrames = 0;
+    s.grainRemoval = 0; s.grainStrength = PUSHCORE_GRAIN_STRENGTH_DEFAULT;
     std::memcpy(&s, in, std::min<size_t>(in->structSize, sizeof(PushCoreSettings)));
     s.structSize = sizeof(PushCoreSettings);
+    // grain removal (settings plumbing; no pass acts on it yet): clamp to 0..2 and a sane factor
+    if (s.grainRemoval < 0 || s.grainRemoval > 2) s.grainRemoval = 0;
+    if (!(s.grainStrength > 0.0f && s.grainStrength <= 2.0f)) s.grainStrength = PUSHCORE_GRAIN_STRENGTH_DEFAULT;
     if (testOff("lineart")) s.holdFlags &= ~PUSHCORE_HOLD_LINE_ART;
     if (testOff("signs")) s.holdFlags &= ~(PUSHCORE_HOLD_SIGNS | PUSHCORE_HOLD_SIGNS_STRICT);
     if (testOff("hold")) s.holdFlags = 0;
@@ -1997,7 +2003,9 @@ struct PushCore {
             s.videoHdr.enabled ? std::format("on, peak {} cd/m2", s.videoHdr.peakNits) : std::string("off"), settings.cutGuard ? "on" : "VFG only", settings.subtitleHold == 2 ? "Auto (while burned-in text is found)" : settings.subtitleHold ? "on" : "off",
             settings.hudLock == 2 ? "Auto (while a static overlay over a moving picture is found)" : settings.hudLock ? "on" : "off")
             // round 17: the held-frame route's setting on every graph (a log that ends early still says it)
-            + (flashOnly() ? ", held frames: Animation Off (flash / impact test only)" : settings.heldFrames >= 2 ? ", held frames: Animation On" : settings.heldFrames == 1 ? ", held frames: (Animation Auto)" : ", held frames: Animation Off"));
+            + (flashOnly() ? ", held frames: Animation Off (flash / impact test only)" : settings.heldFrames >= 2 ? ", held frames: Animation On" : settings.heldFrames == 1 ? ", held frames: (Animation Auto)" : ", held frames: Animation Off")
+            // grain removal: settings plumbing only, nothing acts on it yet
+            + std::format(", grain removal {} (strength {:.2f}; pass not in this build)", settings.grainRemoval == 2 ? "Auto" : settings.grainRemoval ? "on" : "off", settings.grainStrength));
         return true;
     }
 
@@ -5747,6 +5755,7 @@ constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's
 #else
 constexpr uint32_t kHudLockFeature = 0;
 #endif
+uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN; }
 uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | PUSHCORE_FEATURE_QUICK_GRAPH | PUSHCORE_FEATURE_ROUTE_STATE | PUSHCORE_FEATURE_FLASH_ONLY | pushmpc::selftest::features(); }
 
 PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* stream, ID3D11Device* device,

@@ -473,6 +473,9 @@ struct Choice {               // resolved values for pushcore and the filter
     FgMethod fgMethod = FgMethod::Vfg;   // the method in use (Auto never)
     int fgQuality = 1;        // VFG model 0..2, or PushFlow tier 0..2
     bool deband = false; int debandStrength = 1;
+    int grainRemoval = 0;      // pushcore grainRemoval: 0 off, 1 on (pinned), 2 Auto (on while the grain meter has evidence)
+    double grainStrength = 0.8;
+    std::wstring grainNote;
     bool animation = false;   // treated as animation (Settings.animation On, or Auto: measured as hand-drawn animation)
     bool drawnCg = false;     // Auto: drawn, measured as rendered 3D CG (kPolicyDrawnCg: no sign hold, line art, anime deband, _DS)
     pushmpc::content::DrawnPolicy policy = pushmpc::content::kPolicyNotDrawn;   // what the drawn treatment includes
@@ -799,6 +802,12 @@ inline constexpr bool kSignsAuto = true;
 // decide: Prefer visuals (the default) keeps the anime upscaler at the lower step, Prefer smoothness keeps the higher step
 // with the driver's Video Super Resolution. withAnime: Auto's choice with the anime upscaler; withVsr: the same input
 // without it. A pinned upscaler never comes here (pinned values win).
+// Film-grain removal (R10 part 1, settings plumbing): Prefer visuals and Prefer smoothness both leave it to the meter
+// (Auto = pushcore 2: on while the meter has evidence); a pinned On / Off wins in both presets.
+inline int GrainRemovalValue(const Settings& s, AutoPreset /*preset: both the same*/)
+{
+    return s.grainRemoval == kOff ? 0 : s.grainRemoval == kAuto ? 2 : 1;
+}
 inline Choice AnimeSrOrFgStep(AutoPreset preset, Choice withAnime, Choice withVsr)
 {
     if (withVsr.multiplier <= withAnime.multiplier) return withAnime;   // no frame generation step lost
@@ -1206,6 +1215,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         if (chooseFg(baseCost(false)).mult < without) { deband = false; debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
     }
     r.deband = deband;
+    // film-grain removal (settings plumbing; the pass is not in yet): both presets the same, a pinned value wins
+    r.grainRemoval = GrainRemovalValue(s, s.preset);
+    r.grainStrength = s.grainStrength;
+    r.grainNote = s.grainRemoval == kOff ? L"off" : s.grainRemoval != kAuto ? L"on (pinned)" : L"Auto: on while the grain meter has evidence";
 
     // line-art protection and the sign hold stay on; the multiplier drops to the highest that fits with them (round 11, the
     // user's "Allow the multiplier to drop", 2026-11-30; before it they gave way to a frame generation step). They go

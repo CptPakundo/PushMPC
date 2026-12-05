@@ -34,6 +34,9 @@
 //   VsrStyle         Auto | Standard | HighBitrate | Streaming   default Auto (RTX VSR model family; Auto picks it by the source bitrate)
 //   Deband           Auto | Off | On                 default Auto   (PushMPC's own deband pass, 8-bit SDR sources)
 //   DebandStrength   Low | Medium | High             default Medium
+//   GrainRemoval     Auto | Off | On                 default Auto   (film-grain removal on the source; Auto = on while the grain meter has evidence,
+//                                                                   both Auto presets; settings plumbing only until the pass lands)
+//   GrainStrength    0.05 .. 2.0                     default 0.8    (factor on the measured grain level)
 //   SubtitleHold     Auto | Off | On                 default Auto   (PushFPS's Subtitle Hold: burned-in subtitles kept out of frame generation; Auto = kSubtitleHoldAuto)
 //   HudLock          Auto | Off | On                 default Auto   ("Steady logos", PushFPS's Live HUD Lock: still overlays such as channel logos, scores and tickers taken from
 //                                                                   the real frame in generated frames; Auto = composes only while a still overlay over a moving picture is found)
@@ -104,6 +107,8 @@ struct Settings {
     VsrStyle vsrStyle = VsrStyle::Auto;
     int deband = kAuto;     // kAuto, kOff, 1 = on
     DebandStrength debandStrength = DebandStrength::Medium;
+    int grainRemoval = kAuto;  // kAuto, kOff, 1 = on: film-grain removal (pushcore grainRemoval 2 / 0 / 1)
+    double grainStrength = 0.8; // GrainStrength: factor on the measured grain level (pushcore grainStrength)
     int subtitleHold = kAuto;  // kAuto, kOff, 1 = on (PushFPS 4.5's Subtitle Hold, only while frame generation runs)
     int hudLock = kAuto;       // kAuto, kOff, 1 = on: Live HUD Lock ("Steady logos", pushcore hudLock; only while frame generation runs)
     int animation = kAuto;     // kAuto, kOff, 1 = on: held-frame re-timing (pushcore heldFrames) and Auto's animation tuning
@@ -198,6 +203,14 @@ inline int ParseChoice(const std::wstring& s, int lo, int hi, int def)
     const int n = _wtoi(s.c_str());
     return n >= lo && n <= hi ? n : def;
 }
+// GrainStrength: a decimal factor, 0.05..2.0; empty, unparsable or out of range = 0.8
+inline double ParseGrainStrength(const std::wstring& s)
+{
+    if (s.empty()) return 0.8;
+    wchar_t* end = nullptr; const double v = std::wcstod(s.c_str(), &end);
+    return end != s.c_str() && v >= 0.05 && v <= 2.0 ? v : 0.8;
+}
+inline std::wstring GrainStrengthStr(double v) { wchar_t b[32]; std::swprintf(b, 32, L"%.2f", v); return b; }
 inline int ParseOnOff(const std::wstring& s, int def)
 {
     if (s.empty()) return def;
@@ -271,6 +284,8 @@ inline Settings LoadSettings()
     s.vsrStyle = (_wcsicmp(v.c_str(), L"HighBitrate") == 0 || _wcsicmp(v.c_str(), L"High bitrate") == 0) ? VsrStyle::HighBitrate
                : _wcsicmp(v.c_str(), L"Streaming") == 0 ? VsrStyle::Streaming : _wcsicmp(v.c_str(), L"Standard") == 0 && version >= 2 ? VsrStyle::Standard : VsrStyle::Auto;
     s.deband = ParseOnOff(RegReadStr(k, L"Deband"), kAuto);
+    s.grainRemoval = ParseOnOff(RegReadStr(k, L"GrainRemoval"), kAuto);
+    s.grainStrength = ParseGrainStrength(RegReadStr(k, L"GrainStrength"));
     const std::wstring ds = RegReadStr(k, L"DebandStrength");
     s.subtitleHold = ParseOnOff(RegReadStr(k, L"SubtitleHold"), kAuto);
     s.hudLock = ParseOnOff(RegReadStr(k, L"HudLock"), kAuto);
@@ -322,6 +337,8 @@ inline bool SaveSettings(const Settings& s)
     str(L"VsrStyle", VsrStyleStr(s.vsrStyle));
     str(L"Deband", OnOffStr(s.deband));
     str(L"DebandStrength", DebandStrengthStr(s.debandStrength));
+    str(L"GrainRemoval", OnOffStr(s.grainRemoval));
+    str(L"GrainStrength", GrainStrengthStr(s.grainStrength));
     str(L"SubtitleHold", OnOffStr(s.subtitleHold));
     str(L"HudLock", OnOffStr(s.hudLock));
     str(L"Animation", OnOffStr(s.animation));
