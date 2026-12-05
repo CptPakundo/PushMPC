@@ -2098,9 +2098,38 @@ int main()
             if (!asked) wprintf(L"  (no display with a refresh rate here: the per-display lead is not checked)\n");
             else check(same == asked, L"Deliver lead: each display's own rate through a window placed on it", std::format(L"{} display(s): {}", asked, seen));
         }
-        // P370: the FG admission's held-on-time rule (shadow unless PUSHMPC_TEST_HOLD_EXEMPT=1): 8X 23.976 (threshold 2.6 ms), 240 Hz
+        // P370/P374: the FG admission's held-on-time rule (default; PUSHMPC_TEST_HOLD_EXEMPT=0 = old rule): 8X 23.976 (threshold 2.6 ms), 240 Hz
         {
             const int64_t step = 417083, r240 = 41666; const uint32_t m8 = 8;
+            check(HoldExemptFromEnv(nullptr) && HoldExemptFromEnv("") && HoldExemptFromEnv("1"), L"held-on-time rule: on by default (switch unset, empty or 1)");
+            check(!HoldExemptFromEnv("0") && HoldExemptFromEnv("00") && HoldExemptFromEnv("0 "), L"held-on-time rule: PUSHMPC_TEST_HOLD_EXEMPT=0 (exactly) restores the old rule");
+            {   // P376: the safety net (held share > 30 % for 12 windows on, 8 windows at or under 30 % off)
+                HeldShareNet n; bool changed = false;
+                for (int i = 0; i < 11; ++i) changed |= n.Window(60, 19);
+                const bool notYet = !n.active && !changed;
+                const bool on = n.Window(60, 19) && n.active;
+                check(notYet && on, L"held-on-time safety net: on after 12 windows in a row over 30 % held (not after 11)");
+                HeldShareNet b; for (int i = 0; i < 11; ++i) b.Window(60, 19);
+                b.Window(60, 18); for (int i = 0; i < 11; ++i) b.Window(60, 19);
+                const bool brokenRun = !b.active;
+                HeldShareNet e; for (int i = 0; i < 30; ++i) e.Window(60, 18);
+                HeldShareNet f; for (int i = 0; i < 30; ++i) f.Window(7, 7);
+                check(brokenRun && !e.active && !f.active, L"held-on-time safety net: a broken run, exactly 30 % or under 8 delivered never turn it on");
+                for (int i = 0; i < 7; ++i) n.Window(60, 10);
+                const bool stillOn = n.active;
+                n.Window(60, 40); for (int i = 0; i < 7; ++i) n.Window(60, 10);
+                const bool reset = n.active;
+                const bool off = n.Window(60, 10) && !n.active;
+                check(stillOn && reset && off, L"held-on-time safety net: off after 8 windows in a row at or under 30 % (a high window starts the count over)");
+                LogGate g; const bool a1 = g.Allow(0, 5000), a2 = g.Allow(1000, 5000), a3 = g.Allow(4999, 5000), a4 = g.Allow(5000, 5000);
+                const uint32_t held1 = g.TakeHeld(), held2 = g.TakeHeld();
+                check(a1 && !a2 && !a3 && a4 && held1 == 2 && held2 == 0, L"counterfactual log lines: at most one per 5 s, the held-back lines counted");
+                // the old rule's would-be step-down from a shadow history (the counterfactual line's condition): two windows of
+                // 60 delivered with 25 held on time and 0 late by the rule in use: the old rule is bad, the rule in use is not
+                const AdmWin realH[2] = { { 60, 0 }, { 60, 0 } }, oldH[2] = { { 60, 25 }, { 60, 25 } };
+                check(!AdmissionBad(realH, 2, 0, false) && AdmissionBad(oldH, 2, 0, false), L"held-on-time rule: the shadow old-rule history fires where the rule in use does not (would-be step-down)");
+                check(DeliveryOverloaded(72, 1867) && !DeliveryOverloaded(5, 1804), L"held-on-time rule: the P298 r8-04 Auto cap window: the old count caps (72 of 1867), the new one does not (5 of 1804)");
+            }
             check(!LateGenerated(10000, step, m8) && !AdmissionLateGenerated(0, 10000, step, m8, r240), L"held-on-time rule: on time, no hold: counted by neither rule");
             check(LateGenerated(5000 + r240, step, m8) && !AdmissionLateGenerated(5000, 5000 + r240, step, m8, r240), L"held-on-time rule: on time at the hand-over, held one refresh: old rule counts it, the new rule does not");
             check(AdmissionLateGenerated(5000, 5000 + 3 * r240, step, m8, r240), L"held-on-time rule: a 3-refresh stall still counts");

@@ -50,4 +50,42 @@ inline bool AdmissionLateGenerated(int64_t lateAtStart, int64_t lateAfter, int64
     return lateAfter - lateAtStart > refresh + refresh / 2;
 }
 
+// P374: the held-on-time rule is the default; PUSHMPC_TEST_HOLD_EXEMPT=0 (exactly) restores the old rule (old stamp decides).
+inline bool HoldExemptFromEnv(const char* e) { return !(e && e[0] == '0' && !e[1]); }
+
+// P376 (P375 critic b): the held-on-time rule's safety net. Fed once per 250 ms admission window with that window's
+// generated frames delivered and held on time: held share > 30 % (at least 8 delivered) in 12 windows in a row (3 s;
+// the P298 r8 runs' longest such run was 9) -> active: held rows count as late again (the old rule) for the FG admission
+// and the Auto cap; 8 windows in a row (2 s) at or below 30 % -> off again. Window() is true when 'active' changed.
+inline constexpr int kHeldNetEnterWins = 12, kHeldNetExitWins = 8;
+struct HeldShareNet {
+    bool active = false;
+    int run = 0;
+    bool Window(uint64_t delivered, uint64_t held)
+    {
+        const bool high = delivered >= 8 && held * 10 > delivered * 3;
+        if (!active) {
+            run = high ? run + 1 : 0;
+            if (run < kHeldNetEnterWins) return false;
+        } else {
+            run = high ? 0 : run + 1;
+            if (run < kHeldNetExitWins) return false;
+        }
+        active = !active; run = 0;
+        return true;
+    }
+};
+// P376: a rate limit for counterfactual log lines: at most one per minMs; the lines held back are counted for the next one
+struct LogGate {
+    double lastMs = -1e300;
+    uint32_t held = 0;
+    bool Allow(double nowMs, double minMs)
+    {
+        if (nowMs - lastMs < minMs) { ++held; return false; }
+        lastMs = nowMs;
+        return true;
+    }
+    uint32_t TakeHeld() { const uint32_t n = held; held = 0; return n; }
+};
+
 } // namespace pm

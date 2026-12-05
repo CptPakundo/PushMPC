@@ -104,9 +104,9 @@ static const wchar_t* kFilterName = L"PushMPC Filter";
 static int64_t Qpc() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
 static double QpcFreq() { static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return double(q.QuadPart); }(); return f; }
 static double QpcMs(int64_t v) { return double(v) * 1000.0 / QpcFreq(); }
-// P370 (test switch): the FG admission's held-on-time exemption (pm::AdmissionLateGenerated) acts only with
-// PUSHMPC_TEST_HOLD_EXEMPT=1; otherwise it runs in shadow (both counts logged, the old count decides)
-static bool HoldExempt() { static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_HOLD_EXEMPT"); return e && e[0] == '1' && !e[1]; }(); return on; }
+// P374: the FG admission's held-on-time exemption (pm::AdmissionLateGenerated) is the default (P298 r8 on-screen runs);
+// PUSHMPC_TEST_HOLD_EXEMPT=0 restores the old rule. Both counts are logged either way.
+static bool HoldExempt() { static const bool on = pm::HoldExemptFromEnv(std::getenv("PUSHMPC_TEST_HOLD_EXEMPT")); return on; }
 
 static std::string Narrow(const std::wstring& w)
 {
@@ -3082,6 +3082,11 @@ private:
     uint64_t m_lateDeliveredRaw = 0;   // P370: generated frames late by the old stamp (after Deliver returns)
     uint64_t m_heldOnTime = 0;         // P370: of those, started on time and held <= 1.5 refreshes by the renderer (P368 rule)
     uint64_t m_admRawAtLast = 0, m_admHeldAtLast = 0;   // P370: both counts at the last admission window
+    // P376: the held-on-time rule's safety net (delivery thread; m_heldNetOn mirrors it for the counting and the Auto thread)
+    pm::HeldShareNet m_heldNet; std::atomic<bool> m_heldNetOn = false; int64_t m_heldNetQpc = 0; uint64_t m_heldNetRawAt = 0, m_heldNetHeldAt = 0;
+    // P376 (P375 critic a): the old rule's counterfactual step-down (a shadow history fed with the old count) and Auto cap
+    pm::AdmWin m_admHistOld[4] = {}; int m_admHistOldN = 0; uint64_t m_oldWouldStep = 0, m_oldWouldCap = 0, m_capLateOld = 0;
+    pm::LogGate m_oldStepGate, m_oldCapGate;
     std::atomic<bool> m_qpPollReq = false;   // P370: read the renderer's IQualProp now (an arm / disarm, log-only)
     std::atomic<int> m_fgLevel = 0, m_admGrace = 2;
     std::atomic<double> m_leadHz{ 0.0 };   // P71: exact refresh of the window's display (LeadUs); 0 = not read yet
@@ -5187,7 +5192,7 @@ void CPushMpcFilter::DelivererLoop()
     if (hAvrt) AvSetMmThreadPriority(hAvrt, AVRT_PRIORITY_HIGH); else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     REFERENCE_TIME lead = REFERENCE_TIME(LeadUs()) * 10;
     Log(std::format("deliverer started (MMCSS {}), Deliver lead {} us ({:.3f} Hz)", hAvrt ? "Playback/high" : "unavailable", lead / 10, m_leadHz.load()));
-    Log(std::format("FG admission: held-on-time exemption {} (P370; both late counts are logged)", HoldExempt() ? "ON (PUSHMPC_TEST_HOLD_EXEMPT=1)" : "off (shadow)"));
+    Log(std::format("FG admission: held-on-time exemption {} (P374; both late counts are logged)", HoldExempt() ? "ON (default)" : "OFF (PUSHMPC_TEST_HOLD_EXEMPT=0: the old rule decides)"));
     // P370 (log-only): the renderer's own drawn / dropped counts (IQualProp of the downstream filter), once per second and at
     // each swap, FG level change or held-frame route arm / disarm; queried fresh each time and released at once, never cached
     struct QpSnap { int drawn = -1, dropped = -1; uint64_t delGen = 0, dropGen = 0, raw = 0, held = 0; };
@@ -5205,7 +5210,7 @@ void CPushMpcFilter::DelivererLoop()
         Log(std::format("renderer IQualProp ({}) at qpc {:.3f} ms: drawn {} (+{}), dropped in renderer {} (+{}){}; this filter since the last read: generated delivered +{}, dropped late +{}, late by the old stamp +{}, held on time +{} (exemption {})",
             why, QpcMs(Qpc()), drawn, qpLast.drawn >= 0 && !reset ? drawn - qpLast.drawn : 0, dropped, qpLast.dropped >= 0 && !reset ? dropped - qpLast.dropped : 0,
             reset ? " [renderer counters reset]" : "", m_delGen - qpLast.delGen, m_dropGen - qpLast.dropGen, m_lateDeliveredRaw - qpLast.raw, m_heldOnTime - qpLast.held,
-            HoldExempt() ? "on" : "shadow"));
+            HoldExempt() ? "on" : "off (old rule)"));
         qpLast = { drawn, dropped, m_delGen, m_dropGen, m_lateDeliveredRaw, m_heldOnTime };
     };
     int64_t statQpc = Qpc(), prerollQpc = 0;
@@ -5383,7 +5388,7 @@ void CPushMpcFilter::DelivererLoop()
             lateMs = double(after - it.start) / 1e4;
             const uint32_t mult = std::max<uint32_t>(1, m_mult);
             if (it.kind == 1) {
-                // P370: the old count decides unless PUSHMPC_TEST_HOLD_EXEMPT=1; both counts are kept and logged (shadow)
+                // P374: the new count decides unless PUSHMPC_TEST_HOLD_EXEMPT=0; both counts are kept and logged
                 const REFERENCE_TIME step = itStep > 0 ? itStep : PairStep(it.start, it.kind);
                 const double hz = m_leadHz.load();
                 const int64_t refresh = hz > 1.0 ? int64_t(1e7 / hz) : 0;
@@ -5391,7 +5396,7 @@ void CPushMpcFilter::DelivererLoop()
                 const bool newLate = haveBefore ? pm::AdmissionLateGenerated(before - it.start, after - it.start, step, mult, refresh) : oldLate;
                 if (oldLate) m_lateDeliveredRaw++;
                 if (oldLate && !newLate) m_heldOnTime++;
-                if (HoldExempt() ? newLate : oldLate) m_lateDelivered++;
+                if ((HoldExempt() && !m_heldNetOn.load(std::memory_order_relaxed)) ? newLate : oldLate) m_lateDelivered++;   // P376: the net counts held rows again
             }
         }
         // P370: column 11 = late at the Deliver start (ms; nan when the clock was not readable)
@@ -5427,6 +5432,18 @@ void CPushMpcFilter::AdmissionTick()
     m_admGenPresented = presAll; m_admGenLate = lateAll; m_admGenDropped = dropAll;
     const uint64_t rawW = m_lateDeliveredRaw - m_admRawAtLast, heldW = m_heldOnTime - m_admHeldAtLast;   // P370: this window, both counts
     m_admRawAtLast = m_lateDeliveredRaw; m_admHeldAtLast = m_heldOnTime;
+    // P376 (P375 critic b): the safety net, every window (also when the admission does not judge it), exemption on only
+    if (HoldExempt() && m_heldNet.Window(pres, heldW)) {
+        m_heldNetOn = m_heldNet.active;
+        if (m_heldNet.active) {
+            m_heldNetQpc = q; m_heldNetRawAt = m_lateDeliveredRaw; m_heldNetHeldAt = m_heldOnTime;
+            Log(std::format("FG admission: held-on-time safety net ON: renderer-held frames over 30 % of the generated frames delivered in {} windows in a row ({:.1f} s; this window {} of {}): held frames count as late again (old rule) for the admission and the Auto cap [P376]",
+                pm::kHeldNetEnterWins, 0.25 * pm::kHeldNetEnterWins, heldW, pres));
+        } else {
+            Log(std::format("FG admission: held-on-time safety net off after {:.1f} s: held frames back at or under 30 % for {} windows in a row; while on: late by the old stamp {}, held on time {} [P376]",
+                QpcMs(q - m_heldNetQpc), pm::kHeldNetExitWins, m_lateDeliveredRaw - m_heldNetRawAt, m_heldOnTime - m_heldNetHeldAt));
+        }
+    }
     // P282: the swap admission trace (shadow only, nothing below reads it): one "FG admission trace:" line per window while
     // a seamless swap is open and 2 s past its end, at every exit of this tick (the gate reads atomics, not m_coreLock)
     const bool trOpen = m_trSwapOpen.load();
@@ -5625,11 +5642,32 @@ void CPushMpcFilter::AdmissionTick()
     }
     for (int i = 3; i > 0; --i) m_admHist[i] = m_admHist[i - 1];
     m_admHist[0] = { uint32_t(pres), uint32_t(late) };
+    // P376: the old rule's shadow history: the same windows with the old count (dropped + late by the old stamp); it
+    // starts over whenever the real history does; a window the old count would have had excused (hold or swap excuse)
+    // is left out of it, as the old rule would have
+    const uint64_t lateOldW = dropped + rawW;
+    const bool oldExcused = (holdExcused && lateOldW > 0) || (!busyJudged && pm::SwapExcusedBeforeHandover(swapOpen, oldAttached, swapMs, fullFits, pres, lateOldW));
+    if (m_admHistN == 0) m_admHistOldN = 0;
+    if (!oldExcused) {
+        for (int i = 3; i > 0; --i) m_admHistOld[i] = m_admHistOld[i - 1];
+        m_admHistOld[0] = { uint32_t(pres), uint32_t(lateOldW) };
+        m_admHistOldN = std::min(4, m_admHistOldN + 1);
+    }
     m_admHistN = std::min(4, m_admHistN + 1);
     // a step up that does not hold is taken back after one bad window (not two): pushcore's GPU timestamps do not see
     // other processes' load, so a predicted step up can fail under contention, and its drop burst is kept short
     const bool probing = m_admChanges && level < 2 && QpcMs(q - m_admLastUp) < 1500.0 && m_admLastUp > m_admLastDown;
     const bool bad = pm::AdmissionBad(m_admHist, m_admHistN, level, probing);   // PushMpcAdmission.h (the rules, unchanged)
+    if (HoldExempt() && !m_heldNet.active && !bad && level < 2 && pm::AdmissionBad(m_admHistOld, m_admHistOldN, level, probing)) {
+        // P376 (P375 critic a): log only, nothing changes: the old rule would have stepped down here
+        ++m_oldWouldStep;
+        uint32_t p = 0, l = 0, h = 0;
+        for (int i = 0; i < m_admHistOldN; ++i) { p += m_admHistOld[i].pres; l += m_admHistOld[i].late; h += m_admHist[i].late; }
+        if (m_oldStepGate.Allow(QpcMs(q), 5000.0))
+            Log(std::format("FG admission: the old rule would have stepped down here: {} of {} generated frames late by the old stamp in {:.2f} s ({} by the rule in use); no step down (held-on-time rule) [P376: would-be step-downs {}, lines held back since the last {}]",
+                l, p + l, 0.25 * m_admHistOldN, h, m_oldWouldStep, m_oldStepGate.TakeHeld()));
+        m_admHistOldN = 0;   // as the old rule would have started over
+    }
     m_admGood = (late == 0) ? m_admGood + 1 : 0;
     if (QpcMs(q - m_admLastUp) > 15000.0) m_admBackoffS = 1.0;
     if (bad && level < 2) {
@@ -5643,7 +5681,7 @@ void CPushMpcFilter::AdmissionTick()
         ++m_admChanges;
         Log(std::format("FG admission: {} of {} generated frames late in {:.2f} s -> {} (next predicted step up after {:.0f} s; full groups measured {:.1f} ms{}, budget {:.1f} ms) [P370: last window late by the old stamp {}, held on time {}; totals {} / {}; exemption {}]",
             l, p + l, 0.25 * nWin, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", m_admBackoffS, predictedFull, routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget,
-            rawW, heldW, m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? "on" : "off (shadow)"));
+            rawW, heldW, m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? (m_heldNetOn.load() ? "on, safety net ON (held frames count)" : "on") : "off (old rule)"));
         trace("stepped down", 2);
         return;
     }
@@ -6481,20 +6519,31 @@ void CPushMpcFilter::AutoLoop()
             const uint64_t late = lateAll - std::min(excused, lateAll), gen = m_delGen;
             int64_t gq; PushCoreSettings ap; { std::lock_guard<std::mutex> lk(m_autoLock); gq = m_graphQpc; ap = m_applied; }
             const bool settle = QpcMs(nq - std::max({ gq, m_flushStartQpc, m_activeQpc })) < 5000.0 || m_fgRun > PUSHCORE_FG_NVOF || m_eosSeen.load();
-            if (!m_capWinQpc || settle) { m_capWinQpc = nq; m_capLate = late; m_capGen = gen; }
+            // P376: the old count (late by the old stamp) for the counterfactual cap line; the excused frames are taken off
+            // it too (they are counted in the rule in use, so the old figure is if anything a little high)
+            const uint64_t lateOldAll = m_dropGen + m_lateDeliveredRaw, lateOld = lateOldAll - std::min(excused, lateOldAll);
+            if (!m_capWinQpc || settle) { m_capWinQpc = nq; m_capLate = late; m_capGen = gen; m_capLateOld = lateOld; }
             else if (QpcMs(nq - m_capWinQpc) >= 10000.0) {
                 const uint64_t dl = late - m_capLate, dg = gen - m_capGen;
                 const bool lateNow = pm::DeliveryOverloaded(dl, dg);
                 const bool over = lateNow && ap.multiplier > 2 && (!m_capState.cap || int(ap.multiplier) <= m_capState.cap);
+                const uint64_t dlOld = lateOld >= m_capLateOld ? lateOld - m_capLateOld : 0;
+                if (HoldExempt() && !m_heldNetOn.load() && !over && pm::DeliveryOverloaded(dlOld, dg) && ap.multiplier > 2 && (!m_capState.cap || int(ap.multiplier) <= m_capState.cap)) {
+                    // P376 (P375 critic a): log only, nothing changes: the old rule would have capped Auto here
+                    ++m_oldWouldCap;
+                    if (m_oldCapGate.Allow(QpcMs(nq), 30000.0))
+                        Log(std::format("Auto: the old rule would have capped here: {} of {} generated frames late by the old stamp or dropped in 10 s at {}x ({} by the rule in use) -> it would allow at most {}x; no cap (held-on-time rule) [P376: would-be caps {}, lines held back since the last {}]",
+                            dlOld, dg, ap.multiplier, dl, ap.multiplier - 1, m_oldWouldCap, m_oldCapGate.TakeHeld()));
+                }
                 const int was = m_capState.cap;
                 if (lateNow && !over) m_capState.cleanMs = 0;   // late, but nothing to lower: not a clean stretch either
                 else if (m_capState.Update(over, int(ap.multiplier), QpcMs(nq - m_capWinQpc))) {
                     if (over) Log(std::format("Auto: {} of {} generated frames came late or were dropped in 10 s at {}x although the GPU timings fit: at most {}x for now [P370: totals late by the old stamp {}, held on time {}; exemption {}]", dl, dg, ap.multiplier, m_capState.cap,
-                                              m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? "on" : "off (shadow)"));
+                                              m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? (m_heldNetOn.load() ? "on, safety net ON (held frames count)" : "on") : "off (old rule)"));
                     else Log(std::format("Auto: delivery clean for a while at most {}x: {}", was, m_capState.cap ? std::format("up to {}x again", m_capState.cap) : std::string("no cap")));
                 }
                 m_autoCap = m_capState.cap;
-                m_capWinQpc = nq; m_capLate = late; m_capGen = gen;
+                m_capWinQpc = nq; m_capLate = late; m_capGen = gen; m_capLateOld = lateOld;
             }
         }
         s.autoCap = m_autoCap;
