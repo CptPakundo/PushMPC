@@ -2581,8 +2581,11 @@ struct PushCore {
 #endif
         // initializePreview(), file branch:
         gd.vfgAsyncSubmission = options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Vfg;
-        // live 2X sources only; E-ABI EXT_VFG_MIXED bit 1 hands it to the engine
-        gd.vfgFastFallback = haveSettings && (eabi.mask & PUSHCORE_EXT_VFG_MIXED) && eabi.fastFallback;
+        // live 2X sources only; E-ABI EXT_VFG_MIXED bit 1: Veyra's own rule (EngineController: async VFG, High at >= 3x or
+        // auto-regulate, multiplier >= 2)
+        gd.vfgFastFallback = haveSettings && (eabi.mask & PUSHCORE_EXT_VFG_MIXED) && eabi.fastFallback && gd.vfgAsyncSubmission
+                             && (options.settings.vfgAutoRegulate || (options.settings.vfgQuality == 2 && options.settings.multiplier >= 3))
+                             && options.settings.multiplier >= 2;
         gd.nrReusePreview = true;
         gd.videoHdr = options.settings.videoHdr;
         // EngineController: hdrOutput = settings.useHdrPreview(hdrInput, displayHdrActive()); the display state is the
