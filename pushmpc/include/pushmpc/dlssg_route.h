@@ -17,7 +17,9 @@
 // against a backend's stability. The fallback when the chosen backend fails to start is the other one (when the process
 // latch allows it), then the rest of the frame generation chain.
 // Records: HKCU\Software\PushMPC\DlssgRoute\<Transfusion|Port>: Key (vendor:device:driver; another driver resets the
-// record), Runs, Fails, Crashes (DWORD), MsPerGen (REG_SZ, ms per generated frame at 4K), Running (REG_SZ key).
+// record; the Port record's key, and its Running value, also carry the port version, "...:<driver>:port <version>" =
+// PortSelfTestKey, so a crash, failure or timing recorded with one port version never steers the choice under another),
+// Runs, Fails, Crashes (DWORD), MsPerGen (REG_SZ, ms per generated frame at 4K), Running (REG_SZ key).
 // Header-only; ChooseDlssgRoute is pure and checked by filter\tools\auto_test.
 #include "unlocks.h"
 #include <cwchar>
@@ -79,15 +81,18 @@ inline DWORD RegDword(HKEY k, const wchar_t* name)
     DWORD v = 0, sz = sizeof(v), type = 0;
     return RegQueryValueExW(k, name, nullptr, &type, reinterpret_cast<BYTE*>(&v), &sz) == ERROR_SUCCESS && type == REG_DWORD ? v : 0;
 }
-// the record for this adapter + driver key (another key: empty)
-inline DlssgRouteRecord ReadDlssgRoute(DlssgRoute r, const std::wstring& key, std::wstring* running = nullptr)
+// the record for this key (another key: empty); `stored` = the key the stored record was made for (also when not this key)
+inline DlssgRouteRecord ReadDlssgRoute(DlssgRoute r, const std::wstring& key, std::wstring* running = nullptr, std::wstring* stored = nullptr)
 {
     DlssgRouteRecord rec;
     if (running) running->clear();
+    if (stored) stored->clear();
     HKEY k = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, DlssgRoutePath(r).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return rec;
     if (running) *running = RegStr(k, L"Running");
-    if (RegStr(k, L"Key") == key) {
+    const std::wstring storedKey = RegStr(k, L"Key");
+    if (stored) *stored = storedKey;
+    if (storedKey == key) {
         rec.runs = RegDword(k, L"Runs"); rec.fails = RegDword(k, L"Fails"); rec.crashes = RegDword(k, L"Crashes");
         rec.msPerGen = _wtof(RegStr(k, L"MsPerGen").c_str());
     }
@@ -103,6 +108,14 @@ inline void WriteDlssgRoute(DlssgRoute r, const std::wstring& key, const DlssgRo
     wchar_t ms[32]; swprintf_s(ms, L"%.4f", rec.msPerGen);
     sz(L"Key", key); dw(L"Runs", rec.runs); dw(L"Fails", rec.fails); dw(L"Crashes", rec.crashes); sz(L"MsPerGen", ms);
     RegCloseKey(k);
+}
+// why the stored Port record is not used: it was made on this card and driver with another port version (empty: none)
+inline std::wstring PortRouteDropWhy(const std::wstring& stored, const std::wstring& portKey, const std::wstring& adapterKey, const std::wstring& portVersion)
+{
+    const std::wstring old = PortKeyOldVersion(stored, portKey, adapterKey);
+    if (old.empty()) return {};
+    return L"the port's crash, failure and timing record for this card and driver was made with " + old + L", not " + portVersion +
+           L": it is not reused, the port is measured again";
 }
 // crash guard: key while the backend's graph runs, empty to clear
 inline void SetDlssgRouteRunning(DlssgRoute r, const std::wstring& key)

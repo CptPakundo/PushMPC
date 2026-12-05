@@ -302,7 +302,30 @@ int main()
             const std::wstring akDrv = SelfTestKey(0x10DE, 0x1E07, L"32.0.15.60941");   // another driver whose key starts with the old one
             const SelfTest otherDrv = ReadSelfTest(Unlock::TuringDlssg, PortSelfTestKey(akDrv, L"0.4.3"));
             const std::wstring dropDrv = PortSelfTestDropWhy(otherDrv, akDrv, L"0.4.3");
+            // P348: the RTX 30 Port backend record (runs, fails, crashes, timing) is keyed with the port version too; the
+            // Transfusion record stays per card + driver
+            using pmu::DlssgRoute;
+            pmu::WriteDlssgRoute(DlssgRoute::Transfusion, ak, { 4, 0, 0, 2.0 });
+            pmu::WriteDlssgRoute(DlssgRoute::Port, ak, { 4, 0, 1, 1.0 });   // a crash stored by port 0.4.2 (key without a version)
+            std::wstring rs42;
+            const pmu::DlssgRouteRecord rT = pmu::ReadDlssgRoute(DlssgRoute::Transfusion, ak), rOld = pmu::ReadDlssgRoute(DlssgRoute::Port, ak);
+            const pmu::DlssgRouteRecord rP43 = pmu::ReadDlssgRoute(DlssgRoute::Port, k043, nullptr, &rs42);
+            const std::wstring rDrop42 = pmu::PortRouteDropWhy(rs42, k043, ak, L"0.4.3");
+            auto routeOf = [&](const pmu::DlssgRouteRecord& port) { pmu::DlssgRouteInputs in; in.portUsable = true; in.portPassed = true; in.transfusion = rT; in.port = port; return pmu::ChooseDlssgRoute(in); };
+            const pmu::DlssgRouteChoice cOld = routeOf(rOld), c43 = routeOf(rP43);
+            pmu::WriteDlssgRoute(DlssgRoute::Port, k043, { 4, 0, 1, 1.0 });  // a crash stored by port 0.4.3
+            std::wstring rs43;
+            const pmu::DlssgRouteRecord rP43b = pmu::ReadDlssgRoute(DlssgRoute::Port, k043, nullptr, &rs43);
+            const pmu::DlssgRouteChoice c43b = routeOf(rP43b);
+            const std::wstring rDrop43 = pmu::PortRouteDropWhy(rs43, k043, ak, L"0.4.3");
             RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\PushMPC-auto_test");
+            check(rOld.crashes == 1 && cOld.route == DlssgRoute::Transfusion && rP43.runs == 0 && rP43.crashes == 0 && c43.route == DlssgRoute::Port,
+                  L"RTX 30 port record (P348): a crash stored by port 0.4.2 does not block 0.4.3 (the port is measured again)", c43.why);
+            check(rDrop42.find(L"older port version") != std::wstring::npos && rDrop42.find(L"0.4.3") != std::wstring::npos && rDrop42.find(L"measured again") != std::wstring::npos,
+                  L"RTX 30 port record (P348): the dropped 0.4.2 record is said in plain words", rDrop42);
+            check(rP43b.crashes == 1 && c43b.route == DlssgRoute::Transfusion && rDrop43.empty(),
+                  L"RTX 30 port record (P348): a crash stored by port 0.4.3 is used under 0.4.3 (Transfusion)", c43b.why);
+            check(rT.runs == 4 && rT.msPerGen == 2.0, L"RTX 30 Transfusion record (P348): still per card + driver, unchanged");
             check(old42.known && old42.passed && !new43.known && p43.runSelfTest && !p43.on,
                   L"port self-test (P340): a pass stored by port 0.4.2 is not reused under 0.4.3 (Auto runs the self-test again)", p43.why);
             check(drop42.find(L"older port version") != std::wstring::npos && drop42.find(L"0.4.3") != std::wstring::npos && drop42.find(L"runs again") != std::wstring::npos,

@@ -2020,6 +2020,9 @@ struct PushCore {
     std::wstring adapterKey() const { return pmu::SelfTestKey(ctx.adapter().vendorId, ctx.adapter().deviceId, driverVersionOf(adapterLuid())); }
     // the port's self-test and its crash guard: adapter + driver + port version (a new port version tests again)
     std::wstring portKey() const { return portSelfTestKey(ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid()); }
+    // an RTX 30 backend's record (runs, fails, crashes, timing) and crash guard: Transfusion per adapter + driver, the port
+    // per adapter + driver + port version (a crash or timing of one port version never steers the choice under another)
+    std::wstring routeKey(pmu::DlssgRoute r) const { return r == pmu::DlssgRoute::Port ? portKey() : adapterKey(); }
     void recordPortSelfTest(bool pass, const std::string& why) {
         if (portRecorded) return;
         portRecorded = true;
@@ -2080,10 +2083,10 @@ struct PushCore {
         return fileExists(std::filesystem::path(runtimeDir) / L"nvngx_dlssg.dll");
     }
     pmu::DlssgRouteChoice chooseRoute(bool wantLite) {
-        const std::wstring key = adapterKey();
         if (!routeCrashesChecked) {   // a backend's graph was running when its process ended: count a crash, once
             routeCrashesChecked = true;
             for (pmu::DlssgRoute r : { pmu::DlssgRoute::Transfusion, pmu::DlssgRoute::Port }) {
+                const std::wstring key = routeKey(r);   // a port guard of another port version: cleared, not counted
                 std::wstring running;
                 pmu::DlssgRouteRecord rec = pmu::ReadDlssgRoute(r, key, &running);
                 if (running.empty() || gDlssgLatch.load() != int(pmu::DlssgRoute::None)) continue;
@@ -2099,8 +2102,13 @@ struct PushCore {
         in.transfusionUsable = transfusionUsable();
         in.wantLite = wantLite;
         in.latch = pmu::DlssgRoute(gDlssgLatch.load());
-        in.transfusion = pmu::ReadDlssgRoute(pmu::DlssgRoute::Transfusion, key);
-        in.port = pmu::ReadDlssgRoute(pmu::DlssgRoute::Port, key);
+        in.transfusion = pmu::ReadDlssgRoute(pmu::DlssgRoute::Transfusion, adapterKey());
+        std::wstring portStored;
+        const std::wstring pkey = portKey();
+        in.port = pmu::ReadDlssgRoute(pmu::DlssgRoute::Port, pkey, nullptr, &portStored);
+        static std::atomic<bool> portDropLogged{false};   // the dropped older record: one line per process
+        if (const std::wstring drop = pmu::PortRouteDropWhy(portStored, pkey, adapterKey(), portVersionW()); !drop.empty() && !portDropLogged.exchange(true))
+            veyra::log::info("pushcore", "RTX 30 DLSS-G backend: " + narrow(drop));
         pmu::DlssgRouteChoice c = pmu::ChooseDlssgRoute(in);
         if (routeForce != pmu::DlssgRoute::None) { c.route = routeForce; c.lite = wantLite && routeForce == pmu::DlssgRoute::Port; c.why = L"the other backend after a failed start"; }
         veyra::log::info("pushcore", std::format("RTX 30 DLSS-G backend: {}{} ({})", narrow(pmu::DlssgRouteName(c.route)), c.lite ? " FG Lite" : "", narrow(c.why)));
@@ -2120,7 +2128,7 @@ struct PushCore {
     }
     void routeFailed(const std::string& why) {
         if (routeGraph == pmu::DlssgRoute::None) return;
-        const std::wstring key = adapterKey();
+        const std::wstring key = routeKey(routeGraph);
         pmu::DlssgRouteRecord rec = pmu::ReadDlssgRoute(routeGraph, key);
         ++rec.fails;
         pmu::WriteDlssgRoute(routeGraph, key, rec);
@@ -2137,7 +2145,7 @@ struct PushCore {
     // clean end of an RTX 30 backend's graph: clear its crash guard, store the measurement (>= 120 full-batch frames)
     void routeGraphEnded() {
         if (routeGraph == pmu::DlssgRoute::None) return;
-        const std::wstring key = adapterKey();
+        const std::wstring key = routeKey(routeGraph);
         pmu::SetDlssgRouteRunning(routeGraph, {});
         if (routeSamples.size() >= 120) {
             std::vector<double> v = routeSamples;
@@ -2316,14 +2324,13 @@ struct PushCore {
         const pmu::Unlock pu = portUnlock();
         if (options.fg && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Dlss && pu != pmu::Unlock::Count) {
             bool usePort = pu == pmu::Unlock::TuringDlssg, lite = false;
-            const std::wstring tkey = adapterKey();
             if (pu == pmu::Unlock::AmpereDlssg) {
                 const pmu::DlssgRouteChoice rc = chooseRoute(haveSettings && settings.fgLite != 0);
                 if (rc.route == pmu::DlssgRoute::None) { lastFailed = engine::FailedBackend::Fg; return fail("RTX 30 DLSS-G: " + narrow(rc.why)); }
                 usePort = rc.route == pmu::DlssgRoute::Port;
                 lite = rc.lite;
                 routeGraph = rc.route;
-                pmu::SetDlssgRouteRunning(routeGraph, tkey);   // crash guard of this backend
+                pmu::SetDlssgRouteRunning(routeGraph, routeKey(routeGraph));   // crash guard of this backend (the port's with its version)
             }
             if (usePort) {
                 const std::wstring pkey = portKey();

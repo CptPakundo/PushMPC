@@ -123,14 +123,21 @@ inline SelfTest ReadSelfTest(Unlock u, const std::wstring& key)
 }
 // why a stored port self-test result is not used: it was made on this card and driver with another port version
 // (empty: nothing stored, it is this key's, or it is another card's / driver's, which needs no note)
+// (PortKeyOldVersion: the older port version a stored key `stored` (not `key`) names for this card and driver, in plain
+// words; empty for none / this key / another card or driver; shared with the port's RTX 30 record, dlssg_route.h)
+inline std::wstring PortKeyOldVersion(const std::wstring& stored, const std::wstring& key, const std::wstring& adapterKey)
+{
+    if (stored.empty() || stored == key) return {};
+    const std::wstring versioned = adapterKey + L":port ";
+    if (stored == adapterKey) return L"an older port version (before 0.4.3)";
+    if (stored.size() > versioned.size() && stored.compare(0, versioned.size(), versioned) == 0) return L"port version " + stored.substr(versioned.size());
+    return {};
+}
 inline std::wstring PortSelfTestDropWhy(const SelfTest& t, const std::wstring& adapterKey, const std::wstring& portVersion)
 {
-    if (t.known || t.stored.empty() || t.stored == t.key) return {};
-    const std::wstring versioned = adapterKey + L":port ";
-    std::wstring old;
-    if (t.stored == adapterKey) old = L"an older port version (before 0.4.3)";
-    else if (t.stored.size() > versioned.size() && t.stored.compare(0, versioned.size(), versioned) == 0) old = L"port version " + t.stored.substr(versioned.size());
-    else return {};
+    if (t.known) return {};
+    const std::wstring old = PortKeyOldVersion(t.stored, t.key, adapterKey);
+    if (old.empty()) return {};
     return L"the self-test result stored for this card and driver was made with " + old + L", not " + portVersion +
            L": it is not reused, the self-test runs again";
 }
