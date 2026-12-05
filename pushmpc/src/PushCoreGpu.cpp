@@ -430,11 +430,20 @@ pmu::Unlock portUnlockFor(uint32_t vendor, uint32_t device, uint32_t fam) {
 // Auto tries it once on a new adapter + driver (the first DLSS-G open on the port is the self-test: the port installs,
 // NGX reports frame generation, the graph starts and delivers valid generated frames) and keeps it on only after that
 // passed. Off switch PUSHMPC_DISABLE_TURINGDLSSG=1 / PUSHMPC_DISABLE_AMPEREDLSSG=1 or Unlocks\<Name> = 0.
+// The port's self-test key: card + driver + the port's version (pmport::kPortVersion), so a result from another port
+// version is not reused (the new version tests again; the decision's why says so)
+std::wstring portVersionW() { const std::string v = pmport::kPortVersion; return std::wstring(v.begin(), v.end()); }
+std::wstring portSelfTestKey(uint32_t vendor, uint32_t device, const LUID& luid) {
+    return pmu::PortSelfTestKey(pmu::SelfTestKey(vendor, device, driverVersionOf(luid)), portVersionW());
+}
 pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t device, const LUID& luid, bool files) {
     std::wstring src;
     const pmu::UnlockMode mode = pmu::ReadUnlockMode(u, &src);
-    const pmu::SelfTest t = pmu::ReadSelfTest(u, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)));
-    return pmu::DecideUnlock(u, mode, files, L"the community DLSS-G port is not installed (Setup fetches it on RTX 20, GTX 16 and RTX 30 cards)", t, false, src);
+    const pmu::SelfTest t = pmu::ReadSelfTest(u, portSelfTestKey(vendor, device, luid));
+    pmu::UnlockDecision d = pmu::DecideUnlock(u, mode, files, L"the community DLSS-G port is not installed (Setup fetches it on RTX 20, GTX 16 and RTX 30 cards)", t, false, src);
+    const std::wstring drop = pmu::PortSelfTestDropWhy(t, pmu::SelfTestKey(vendor, device, driverVersionOf(luid)), portVersionW());
+    if (!drop.empty() && files && mode != pmu::UnlockMode::Off) d.why += L"; " + drop;
+    return d;
 }
 // Crash guard for the port's self-test: the value "Running" (the adapter + driver key) is set while a self-test graph
 // runs and cleared when it records a result or closes cleanly. Found at the next open, the earlier attempt ended the
@@ -1976,12 +1985,14 @@ struct PushCore {
         return d.on || d.runSelfTest;
     }
     std::wstring adapterKey() const { return pmu::SelfTestKey(ctx.adapter().vendorId, ctx.adapter().deviceId, driverVersionOf(adapterLuid())); }
+    // the port's self-test and its crash guard: adapter + driver + port version (a new port version tests again)
+    std::wstring portKey() const { return portSelfTestKey(ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid()); }
     void recordPortSelfTest(bool pass, const std::string& why) {
         if (portRecorded) return;
         portRecorded = true;
         const pmu::Unlock u = portUnlock();
         if (portGuardSet) { setPortRunning(u, {}); portGuardSet = false; }
-        const std::wstring key = adapterKey();
+        const std::wstring key = portKey();
         // an earlier result for this adapter + driver stands (written once; a new driver tests again)
         if (pmu::ReadSelfTest(u, key).known) return;
         pmu::WriteSelfTest(u, key, pass, std::wstring(why.begin(), why.end()));
@@ -2282,8 +2293,9 @@ struct PushCore {
                 pmu::SetDlssgRouteRunning(routeGraph, tkey);   // crash guard of this backend
             }
             if (usePort) {
-                if (!portRecorded && !portGuardSet && !pmu::ReadSelfTest(pu, tkey).known) {
-                    if (portRunningKey(pu) == tkey) {
+                const std::wstring pkey = portKey();
+                if (!portRecorded && !portGuardSet && !pmu::ReadSelfTest(pu, pkey).known) {
+                    if (portRunningKey(pu) == pkey) {
                         recordPortSelfTest(false, "an earlier self-test did not finish (the player closed unexpectedly)");
                         setPortRunning(pu, {});
                         lastFailed = engine::FailedBackend::Fg;
@@ -2291,7 +2303,7 @@ struct PushCore {
                         routeFailed("an earlier self-test did not finish");
                         return fail("DLSS-G port: an earlier self-test did not finish");
                     }
-                    setPortRunning(pu, tkey);
+                    setPortRunning(pu, pkey);
                     portGuardSet = true;
                 }
                 const auto& port = pmport::EnsurePort(runtimeDir, veyra::runtime::logsDirectory() / L"dlssg-port.log", 5, lite);

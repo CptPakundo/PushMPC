@@ -289,7 +289,28 @@ int main()
             const std::wstring key = SelfTestKey(0x10DE, 0x2182, L"32.0.15.9999");
             WriteSelfTest(Unlock::Gtx16Vsr, key, true, L"auto_test");
             const SelfTest a = ReadSelfTest(Unlock::Gtx16Vsr, key), b = ReadSelfTest(Unlock::Gtx16Vsr, SelfTestKey(0x10DE, 0x2182, L"32.0.15.1"));
+            // P340: the community DLSS-G port's self-test is keyed with the port version: a pass stored by 0.4.2 (key without
+            // a version, as 0.4.2 wrote it) is not reused under 0.4.3, and the decision says why in plain words
+            const std::wstring ak = SelfTestKey(0x10DE, 0x1E07, L"32.0.15.6094"), k043 = PortSelfTestKey(ak, L"0.4.3");
+            WriteSelfTest(Unlock::TuringDlssg, ak, true, L"auto_test 0.4.2");
+            const SelfTest old42 = ReadSelfTest(Unlock::TuringDlssg, ak), new43 = ReadSelfTest(Unlock::TuringDlssg, k043);
+            const std::wstring drop42 = PortSelfTestDropWhy(new43, ak, L"0.4.3");
+            const UnlockDecision p43 = DecideUnlock(Unlock::TuringDlssg, UnlockMode::Auto, true, L"", new43);
+            WriteSelfTest(Unlock::TuringDlssg, k043, true, L"auto_test 0.4.3");
+            const SelfTest same43 = ReadSelfTest(Unlock::TuringDlssg, k043), next44 = ReadSelfTest(Unlock::TuringDlssg, PortSelfTestKey(ak, L"0.4.4"));
+            const std::wstring drop43 = PortSelfTestDropWhy(next44, ak, L"0.4.4");
+            const std::wstring akDrv = SelfTestKey(0x10DE, 0x1E07, L"32.0.15.60941");   // another driver whose key starts with the old one
+            const SelfTest otherDrv = ReadSelfTest(Unlock::TuringDlssg, PortSelfTestKey(akDrv, L"0.4.3"));
+            const std::wstring dropDrv = PortSelfTestDropWhy(otherDrv, akDrv, L"0.4.3");
             RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\PushMPC-auto_test");
+            check(old42.known && old42.passed && !new43.known && p43.runSelfTest && !p43.on,
+                  L"port self-test (P340): a pass stored by port 0.4.2 is not reused under 0.4.3 (Auto runs the self-test again)", p43.why);
+            check(drop42.find(L"older port version") != std::wstring::npos && drop42.find(L"0.4.3") != std::wstring::npos && drop42.find(L"runs again") != std::wstring::npos,
+                  L"port self-test (P340): the dropped 0.4.2 result is said in plain words", drop42);
+            check(same43.known && same43.passed && PortSelfTestDropWhy(same43, ak, L"0.4.3").empty() && !next44.known &&
+                  drop43.find(L"port version 0.4.3") != std::wstring::npos && drop43.find(L"0.4.4") != std::wstring::npos,
+                  L"port self-test (P340): the same port version reuses its result, the next version tests again and names both", drop43);
+            check(!otherDrv.known && dropDrv.empty(), L"port self-test (P340): another driver is just stale (no port-version note)", dropDrv);
             RegBase() = L"Software\\PushMPC";
             check(a.known && a.passed && !b.known, L"self-test cache: same key read back, another driver is stale");
         }

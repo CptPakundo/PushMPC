@@ -5,7 +5,9 @@
 //     the same DWORD = 1 forces it on (skips the self-test result; for testers); absent = Auto;
 //   - a self-test gate: the result of the feature's self-test on this adapter and driver, cached in
 //     HKCU\Software\PushMPC\SelfTest\<Name> (Key = "<vendor>:<device>:<driver>", Result = pass / fail, Reason, When);
-//     a different adapter or driver makes the cache stale (the test runs again at first use);
+//     a different adapter or driver makes the cache stale (the test runs again at first use); the community DLSS-G port's
+//     unlocks (TuringDlssg / AmpereDlssg) add the port's version to the key ("...:<driver>:port <version>", PortSelfTestKey),
+//     so a result recorded with one port version is never reused for another;
 //   - a log line that says what was chosen and why (DecideUnlock's why).
 // Auto = on when the GPU is eligible and the self-test passed; the default without a test result is per unlock
 // (defaultOnUntested; all are false today: no unlock runs before its self-test).
@@ -83,12 +85,18 @@ struct SelfTest {
     bool known = false;     // a result for THIS key exists
     bool passed = false;
     std::wstring key, reason, when;
+    std::wstring stored;    // the key the stored result was recorded for (empty: none), also when it is not this key
 };
 inline std::wstring SelfTestKey(uint32_t vendor, uint32_t device, const std::wstring& driver)
 {
     wchar_t b[64];
     swprintf_s(b, L"%04X:%04X:", vendor, device);
     return b + driver;
+}
+// a community port's self-test key: the adapter + driver key plus the port's version (a new version tests again)
+inline std::wstring PortSelfTestKey(const std::wstring& adapterKey, const std::wstring& portVersion)
+{
+    return adapterKey + L":port " + portVersion;
 }
 inline std::wstring RegStr(HKEY k, const wchar_t* name)
 {
@@ -102,7 +110,8 @@ inline SelfTest ReadSelfTest(Unlock u, const std::wstring& key)
     HKEY k = nullptr;
     const std::wstring path = RegBase() + L"\\SelfTest\\" + UnlockName(u);
     if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return t;
-    if (RegStr(k, L"Key") == key) {
+    t.stored = RegStr(k, L"Key");
+    if (t.stored == key) {
         const std::wstring r = RegStr(k, L"Result");
         t.known = r == L"pass" || r == L"fail";
         t.passed = r == L"pass";
@@ -111,6 +120,19 @@ inline SelfTest ReadSelfTest(Unlock u, const std::wstring& key)
     }
     RegCloseKey(k);
     return t;
+}
+// why a stored port self-test result is not used: it was made on this card and driver with another port version
+// (empty: nothing stored, it is this key's, or it is another card's / driver's, which needs no note)
+inline std::wstring PortSelfTestDropWhy(const SelfTest& t, const std::wstring& adapterKey, const std::wstring& portVersion)
+{
+    if (t.known || t.stored.empty() || t.stored == t.key) return {};
+    const std::wstring versioned = adapterKey + L":port ";
+    std::wstring old;
+    if (t.stored == adapterKey) old = L"an older port version (before 0.4.3)";
+    else if (t.stored.size() > versioned.size() && t.stored.compare(0, versioned.size(), versioned) == 0) old = L"port version " + t.stored.substr(versioned.size());
+    else return {};
+    return L"the self-test result stored for this card and driver was made with " + old + L", not " + portVersion +
+           L": it is not reused, the self-test runs again";
 }
 inline bool WriteSelfTest(Unlock u, const std::wstring& key, bool passed, const std::wstring& reason)
 {
