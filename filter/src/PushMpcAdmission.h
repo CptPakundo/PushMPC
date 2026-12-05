@@ -227,6 +227,9 @@ template <class T> struct ParkedGraph {
     // a swap starts only when none runs) comes back for release
     T* Park(T*& retired) { if (!retired) return nullptr; T* prev = core; core = retired; retired = nullptr; return prev; }
     T* Take() { T* c = core; core = nullptr; return c; }
+    // P293: the swap's retire. 'retire' mode releases the parked graph here; 'quiet' mode keeps it for the next quiet moment
+    // (pause, seek / flush, the file closes, video memory short, device lost: all of them Take)
+    T* TakeAtRetire(bool quietMode) { return quietMode ? nullptr : Take(); }
     // an abandoned swap: back into an empty retired slot (nothing to release); a full one hands it back for release
     T* Unpark(T*& retired) { if (!core) return nullptr; if (!retired) { retired = Take(); return nullptr; } return Take(); }
     bool Has() const { return core != nullptr; }

@@ -1714,6 +1714,24 @@ int main()
                 check(abandonOk && takenOk && parkOk,
                       L"parked quick graph (P291): no double release (abandon, taken slot, second park, device lost)");
             }
+            // P293: PUSHMPC_PARKED_RELEASE=quiet: the swap's retire releases nothing; each quiet moment releases once
+            {
+                bool retireNone = true, onceEach = true;
+                for (int m = 0; m < 5; ++m) {   // pause, seek, the file closes, video memory short, device lost
+                    rel.clear(); ParkedGraph<G> pk; G* retired = &quick;
+                    release(pk.Park(retired));
+                    retired = &oldFull;
+                    release(pk.TakeAtRetire(true));            // RetireOld in quiet mode
+                    retireNone = retireNone && rel.empty() && pk.Has();
+                    release(pk.Take()); release(pk.Take());    // the quiet moment (CloseRetired), then a later one
+                    onceEach = onceEach && rel[1] == 1 && rel.size() == 1 && !pk.Has();
+                }
+                rel.clear(); ParkedGraph<G> pk; G* retired = &quick;
+                release(pk.Park(retired)); release(pk.TakeAtRetire(false)); release(pk.TakeAtRetire(false));
+                check(retireNone, L"parked quick graph (P293, quiet mode): not released at the swap's retire");
+                check(onceEach, L"parked quick graph (P293, quiet mode): released once at pause / seek / file close / low video memory / device loss");
+                check(rel[1] == 1 && rel.size() == 1, L"parked quick graph (P293, retire mode): released once at the swap's retire (unchanged)");
+            }
         }
         wprintf(L"  round 6: %d failed\n", routeFails);
     }

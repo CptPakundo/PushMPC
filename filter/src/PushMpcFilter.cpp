@@ -400,6 +400,15 @@ static bool EnvStr(const wchar_t* name, std::wstring& out)
     out = buf;
     return true;
 }
+// P293: when the parked quick graph is released: PUSHMPC_PARKED_RELEASE = retire (default: right after the swap's retire) |
+// quiet (only at a quiet moment: pause, seek, file close, low video memory, device loss). Read once.
+static bool ParkedReleaseQuiet()
+{
+    static const bool q = [] {
+        wchar_t b[32]; const DWORD r = GetEnvironmentVariableW(L"PUSHMPC_PARKED_RELEASE", b, 32);
+        return r > 0 && r < 32 && _wcsicmp(b, L"quiet") == 0; }();
+    return q;
+}
 static void ReadDw(HKEY k, const wchar_t* name, int& v)
 {
     DWORD d = 0, sz = sizeof(d), type = 0;
@@ -2915,7 +2924,7 @@ private:
     {
         if (PushCore* q = m_parkedQuick.Take()) {
             CloseAsync(m_api, q, "the quick graph (parked through the swap)");
-            Log(std::format("quick start: the quick graph parked through the swap is released now ({})", why));
+            Log(std::format("quick start: the quick graph parked through the swap is released now ({}{})", why, ParkedReleaseQuiet() ? "; release mode quiet" : ""));
         }
         if (!m_retired) return;
         CloseAsync(m_api, m_retired, "the quick graph");
@@ -4137,10 +4146,10 @@ void CPushMpcFilter::RetireOld(const char* why)
         // old graph sent its last frame and nothing closes it meanwhile. Once per swap
         HandOverVideoSr(old);
         // P291: the quick graph kept idle through the swap goes now, on its own thread (never this one), after the hand-over
-        if (PushCore* q = m_parkedQuick.Take()) {
+        if (PushCore* q = m_parkedQuick.TakeAtRetire(ParkedReleaseQuiet())) {
             CloseAsync(m_api, q, "the quick graph (parked through the swap)");
             Log("quick graph released after the swap's retire (kept idle through the swap)");
-        }
+        } else if (m_parkedQuick.Has()) Log("quick graph stays parked after the swap's retire (release mode quiet: it goes at the next quiet moment)");
         return;
     }
     Log(std::format("quick start: the quick graph retired ({}), {:.0f} ms after it took over", why, QpcMs(Qpc() - m_quickQpc)));
@@ -4216,6 +4225,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         m_quickPhase = true;   // Auto and further reloads wait until the new graph took over (as at the quick start)
     }
     m_settingsPending = false;
+    Log(std::format("settings reload: parked quick graph release mode: {}", ParkedReleaseQuiet() ? "quiet (only at pause, seek, file close, low video memory or device loss)" : "retire (right after the swap's retire)"));
     Log(std::format("settings reload: seamless swap: the running graph keeps playing while a new graph opens beside it ({:.1f} GB free, {:.1f} GB needed){}",
         in.roomBytes / 1073741824.0, (in.needBytes + pm::reload::kSwapMarginBytes) / 1073741824.0,
         parked ? "; the idle quick graph stays parked through the swap (its video memory stays in use until the old graph's retire; the free figure already counts it)" : ""));
