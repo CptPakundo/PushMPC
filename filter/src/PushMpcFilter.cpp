@@ -6911,7 +6911,7 @@ void CPushMpcFilter::AutoLoop()
             m_failedUpgrades[m_lastUpgradeKey] = q;
             const bool inPlace = pm::StepBackInPlace(lvl);
             Log(std::format("Auto: the upgrade to {} did not hold (frame generation had to step down{}): back to {}, not tried again for 5 minutes; {}", Narrow(m_lastUpgradeKey), lvl == 0 ? " to rung 2, the VFG fast model [P498]" : "", Narrow(GraphKey(beforeUpgrade)),
-                inPlace ? "rebuilt in place (no generated frames now: no second graph beside it)" : "through a seamless swap when one can open (the 2X midpoints run meanwhile)"));
+                inPlace ? "rebuilt in place (no generated frames now: no second graph beside it)" : lvl == 0 ? "through a seamless swap when one can open (full groups on the VFG fast model meanwhile) [P501]" : "through a seamless swap when one can open (the 2X midpoints run meanwhile)"));
             m_lastUpgradeQpc = 0;
             { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = beforeUpgrade; m_applied = beforeUpgrade; m_choice = c; }
             m_lastCostChangeQpc = q;
@@ -7075,6 +7075,7 @@ void CPushMpcFilter::AutoLoop()
         }
         // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
         const bool up = !growStep && IsUpgrade(cur, next);
+        if (pm::AutoUpgradeHeld(up, inputs, m_rung2On.load())) continue;   // P501: no upgrade while rung 2 (the VFG fast model) carries the load
         if (!inputs && routeDue) {
             // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
             const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();

@@ -1778,6 +1778,10 @@ int main()
             // P498 (f): the catastrophic backstop steps the FG level at once (rung 2 off), never a rung-2 try first
             check(LadderDownBackstop(0).level == 1 && !LadderDownBackstop(0).rung2On && LadderDownBackstop(1).level == 2 && LadderDownBackstop(2).level == 2,
                   L"ladder (P498 f): the catastrophic backstop takes the FG step at once");
+            // P501: Auto holds an upgrade while rung 2 is on; identity: rung 2 off never holds; inputs and downgrades never held
+            check(AutoUpgradeHeld(true, false, true) && !AutoUpgradeHeld(true, false, false) && !AutoUpgradeHeld(false, false, false) && !AutoUpgradeHeld(true, true, false)
+                  && !AutoUpgradeHeld(true, true, true) && !AutoUpgradeHeld(false, false, true) && !AutoUpgradeHeld(false, true, true),
+                  L"ladder (P501): no Auto upgrade while rung 2 carries the load; rung 2 off = the old path; input changes and step-downs apply");
             // P498 (d): every reader interleaving of the two stores (down: level then rung 2 off; up: rung 2 on then level)
             // gives a level-1 or level-3 group, never the normal model's full group (0); torn reads retry
             {

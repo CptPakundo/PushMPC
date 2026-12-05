@@ -80,6 +80,10 @@ inline bool RateChangeTakesRung2(int level, bool rung2On, bool rung2Avail) { ret
 // P498 (f): the catastrophic backstop never waits for rung 2 (a failing rung 2 would need another 2 s of screen history
 // before the FG step): it takes the old step (rung 2 off) at once
 inline LadderState LadderDownBackstop(int level) { return { level + 1 > 2 ? 2 : level + 1, false }; }
+// P501: no Auto upgrade while rung 2 (the fast model) carries the load: the upgrade waits (re-decided on a later tick) instead of
+// counting as "not an upgrade" (which would skip the budget check and the 5-minute block). User input changes still apply.
+// true = hold the upgrade now
+inline bool AutoUpgradeHeld(bool up, bool inputs, bool rung2On) { return up && !inputs && rung2On; }
 // P498 (d): the level sent from a consistent (level, rung 2) pair. Writers order their stores so no transition passes
 // through (level 0, rung 2 off): down from rung 2 stores the level first, up into rung 2 stores rung 2 first; the reader
 // reads rung 2, the level, rung 2 again and retries when rung 2 changed in between
