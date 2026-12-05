@@ -6836,11 +6836,11 @@ void CPushMpcFilter::DoReload(bool forced)
     // during the rebuild, and the deliverer drops any that are late by its own rule. DrainBeforeReload sent pushcore's.
     // F-T1: the idle quick graph is taken out here and closed BEFORE the reload, on the reload's thread (DrainCore would
     // close it on another thread at the same moment: in 4 of 5 rebuilds neither that close nor the reload returned)
-    PushCore* retired = nullptr;
+    PushCore* retired = nullptr; bool retiredSwapOld = false;
     { std::lock_guard<std::mutex> lk(m_coreLock); retired = m_retired; m_retired = nullptr; m_coreDisc = true; m_lastSubmitPts = INT64_MIN;
       while (PushCore* q = m_parkedQuick.Unpark(retired)) CloseAsync(m_api, q, "an idle graph (parked through the swap)");   // P291: a parked one too (P302: each)
-      m_retiredSwapOld = false; }
-    if (retired) Log("quick start: the idle quick graph closes first, then the reload (one after the other)");
+      retiredSwapOld = m_retiredSwapOld; m_retiredSwapOld = false; }
+    if (retired) Log(retiredSwapOld ? "seamless swap: the previous swap's idle old graph closes first, then the reload (one after the other)" : "quick start: the idle quick graph closes first, then the reload (one after the other)");
     DrainCore(false);
     { std::lock_guard<std::mutex> sl(m_sideLock); m_sideByPts.clear(); }
     // The reload runs on its own thread with the core lock released (the source frames are shown meanwhile; Receive,
