@@ -6882,6 +6882,9 @@ void CPushMpcFilter::AutoLoop()
         if (m_capKeepFor && s.autoCap != m_capKeepFor) { m_capKeepFor = 0; m_capKeepLogged = false; }
         else if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && pm::CapHoldUpscaler(cur, next, PUSHCORE_SR_METHOD_PMML)) {
             KeepRunningSr();
+            // the plan's FG quality was costed for the anime upscaler: it stays as it runs too (no new pairing of the two)
+            next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
+            c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(cur.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (cur.fgLite ? pm::kDlssgLiteQ : 0) : int(cur.vfgQuality);
             if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: the upscaler stays as it runs (no switch to the anime upscaler at {}x for now) [P464]", s.autoCap, cur.multiplier)); }
         }
         if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && next.srMethod == cur.srMethod) {
