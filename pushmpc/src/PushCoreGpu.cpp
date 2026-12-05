@@ -1174,7 +1174,7 @@ struct PushCore {
             if (int(on) != gmm.sdLogged) {
                 gmm.sdLogged = int(on);
                 veyra::log::info("pushcore", std::format("TEST ONLY grain merge: shot {} levels {} (from the meter) {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}", gmClock.shot,
-                    on ? "on" : "off (no table for this shot yet / abstain)", gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
+                    on ? "on" : "off (no table for this shot yet / abstain / clean)", gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
                 for (int b = 0; b < 6; ++b) gmm.sdLast[b] = gmm.sd[b];
             } else if (on && !std::equal(gmm.sd, gmm.sd + 6, gmm.sdLast)) {   // P510: the 4th triplet refines the early (3-triplet) levels: a driver reads the final ones here
                 for (int b = 0; b < 6; ++b) gmm.sdLast[b] = gmm.sd[b];

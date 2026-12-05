@@ -518,7 +518,7 @@ public:
     std::vector<std::pair<uint64_t, std::vector<ref::Block>>> ShotBlocks() { std::lock_guard l(mu_); return shotBlocks_; }
     // P499 (2b-2): the merge strength of `shot` = the per-band levelOut of that shot's table (one frame-wide vector, never per tile).
     // False and sd = 0 (merge off, exact passthrough) before the shot's table exists (its 4th triplet, frames 21-23, + worker time),
-    // for any other shot, and when the clip abstained.
+    // for any other shot, when the clip abstained, and (P513) when every level is 0 (clean).
     bool Levels(uint64_t shot, double sd[6]) { std::lock_guard l(mu_); return LevelsOf(lvShot_, lvOk_ ? lvSd_ : nullptr, shot, sd); }
     static bool LevelsOf(uint64_t have, const double* lv, uint64_t shot, double sd[6])
     {
@@ -526,13 +526,16 @@ public:
         for (int b = 0; b < 6; ++b) sd[b] = ok ? lv[b] : 0.0;
         return ok;
     }
-    // the published snapshot of a result: false (levels unusable, all 0) on clip abstain
+    // the published snapshot of a result: false (levels unusable, all 0) on clip abstain; P513: also false when every level is 0
+    // (a clean clip publishes nothing; the merge stays on its exact passthrough either way)
     static bool Publishable(const ref::Result& r, double sd[6])
     {
-        const bool ok = r.clip != "abstain";
+        bool any = false; for (int b = 0; b < 6; ++b) any = any || r.b[b].levelOut > 0;
+        const bool ok = r.clip != "abstain" && any;
         for (int b = 0; b < 6; ++b) sd[b] = ok ? r.b[b].levelOut : 0.0;
         return ok;
     }
+    static const char* PublishWord(const ref::Result& r, bool ok) { return ok ? "published" : r.clip == "abstain" ? "not published (clip abstain)" : "not published (clean: every level 0)"; }
 
 private:
     struct Raw { uint64_t shot; int triplet; const uint8_t* data; size_t pitch; Sample fmt; std::atomic<int>* released; std::vector<uint8_t> own; };
@@ -583,7 +586,8 @@ private:
     {
         if (trips_ == 0) return;
         const ref::Result res = ref::meter(blocks_, kKhp, true);
-        log_(std::format("TEST ONLY grain meter: shot {} measured ({} triplet(s), {} flat blocks, rule G3){}", shot_, trips_, blocks_.size(), FormatResult(res)));
+        double sdTmp[6]; const bool pub = Publishable(res, sdTmp);
+        log_(std::format("TEST ONLY grain meter: shot {} measured ({} triplet(s), {} flat blocks, rule G3, levels {}){}", shot_, trips_, blocks_.size(), PublishWord(res, pub), FormatResult(res)));
         log_(std::format("TEST ONLY grain meter: shot {} table after {:.1f} s of worker time since its first tile ({} tile thread(s))", shot_, ShotSeconds(), threads_));
         { std::lock_guard l(mu_); results_.emplace_back(shot_, res); lvShot_ = shot_; lvOk_ = Publishable(res, lvSd_); if (keepBlocks_) shotBlocks_.emplace_back(shot_, blocks_); }
         blocks_.clear(); trips_ = 0;
@@ -596,9 +600,9 @@ private:
         if (triplet == kTriplets - 1) { CloseShot(); return; }
         if (trips_ < 3) return;
         const ref::Result res = ref::meter(blocks_, kKhp, true);
-        const bool pub = res.clip != "abstain";
+        double sdTmp[6]; const bool pub = Publishable(res, sdTmp);   // P513: the same rule as the final table (abstain or every level 0 -> nothing)
         log_(std::format("TEST ONLY grain meter: shot {} early levels ({} triplet(s), {} flat blocks, rule G3, {:.1f} s since its first tile, {} tile thread(s)): {}{}", shot_, trips_,
-                         blocks_.size(), ShotSeconds(), threads_, pub ? "published" : "not published (clip abstain)", FormatResult(res)));
+                         blocks_.size(), ShotSeconds(), threads_, PublishWord(res, pub), FormatResult(res)));
         std::lock_guard l(mu_); early_.push_back({shot_, trips_, res});
         if (pub) { lvShot_ = shot_; lvOk_ = Publishable(res, lvSd_); }
     }

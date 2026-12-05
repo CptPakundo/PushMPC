@@ -2363,6 +2363,62 @@ int main()
                 }
             }
         }
+        // P513: a clean clip publishes nothing (Publishable: not abstain AND any level > 0); the P510 early-grain-then-final-abstain case as a standing check
+        {
+            namespace gm = pushmpc::grainmeter;
+            wprintf(L"\n[P513: a clean clip publishes nothing; early grain then final abstain]\n");
+            gm::ref::Result rc; rc.clip = "clean"; gm::ref::Result rg; rg.clip = "grain"; gm::ref::Result r1 = rg; r1.b[3].levelOut = 2.5;
+            double s0[6], s1[6], s2[6]; for (double* v : {s0, s1, s2}) for (int b = 0; b < 6; ++b) v[b] = 7.0;
+            const bool pc = gm::Worker::Publishable(rc, s0), pg = gm::Worker::Publishable(rg, s1), p1 = gm::Worker::Publishable(r1, s2);
+            bool g5 = !pc && !pg && p1 && s2[3] == 2.5; for (int b = 0; b < 6; ++b) g5 = g5 && s0[b] == 0.0 && s1[b] == 0.0 && (b == 3 || s2[b] == 0.0);
+            check(g5, L"P513 G5 merge levels: clean clip (all levels 0) -> none (all 0); every level 0 -> none; one level > 0 -> published");
+            // through the Worker (4 tile threads) on the P485 base frames (PUSHMPC_TEST_GRAIN_BASE = its data folder: S04_00 S08_00 S04_10 S08_10 / t.frames.f32)
+            const char* bp = std::getenv("PUSHMPC_TEST_GRAIN_BASE");
+            static const char* kNames[4] = {"S04_00", "S08_00", "S04_10", "S08_10"};
+            std::vector<float> base[4]; bool okB = bp != nullptr;
+            for (int d = 0; okB && d < 4; ++d) { base[d].resize(size_t(3) * 512 * 512); std::ifstream f(std::format("{}/{}/t.frames.f32", bp, kNames[d]), std::ios::binary);
+                okB = bool(f.read(reinterpret_cast<char*>(base[d].data()), std::streamsize(base[d].size() * 4))); }
+            if (!bp) wprintf(L"  grain meter clean / abstain arms: NOT RUN (set PUSHMPC_TEST_GRAIN_BASE to the P485 data folder to run them)\n");
+            else if (!okB) check(false, L"P513 grain meter base frames (PUSHMPC_TEST_GRAIN_BASE) not readable");
+            else {
+                // cell (t, j) = dump (t + j) % 4 (P510 layout); CLEAN = rint(base) (== the P496 clean tiles bit for bit); FLAT = base + N(0, sigma) (P510 recipe, seed 5103)
+                auto cell = [&](double sig, uint32_t seed, int t, int j, int s, std::vector<uint16_t>& out) {
+                    const int d = (t + j) % 4; out.resize(size_t(512) * 512); const float* f = base[d].data() + size_t(s) * 512 * 512;
+                    std::mt19937_64 r(seed * 1000003ull + uint64_t(t) * 4099 + uint64_t(j) * 131 + uint64_t(s)); std::normal_distribution<double> nd(0.0, 1.0);
+                    for (size_t i = 0; i < out.size(); ++i) out[i] = uint16_t(std::clamp(std::rint(sig > 0 ? double(f[i]) + nd(r) * sig : double(f[i])), 0.0, 1023.0)); };
+                struct ArmOut { bool lv3 = true, lv4 = true; double sd3[6] = {}, sd4[6] = {}; std::vector<gm::Worker::EarlyTable> early; std::vector<std::pair<uint64_t, gm::ref::Result>> res; std::vector<std::string> lines; int acc = 0; };
+                auto arm = [&](double sig, ArmOut& o) {   // sig 0: clean t0-3; sig > 0: flat noise t0-2, clean t3
+                    std::mutex m; gm::Worker w([&](const std::string& l) { std::lock_guard g(m); o.lines.push_back(l); }, {}, 4);
+                    std::vector<uint8_t> st(size_t(2048) * 2 * 6144); std::vector<uint16_t> c;
+                    for (int t = 0; t < 4; ++t) {
+                        for (int s = 0; s < 3; ++s) for (int j = 0; j < 16; ++j) {
+                            cell(t == 3 ? 0.0 : sig, 5103, t, j, s, c);
+                            for (int y = 0; y < 512; ++y) memcpy(st.data() + (size_t(s) * 2048 + size_t(j / 4) * 512 + y) * 4096 + size_t(j % 4) * 1024, c.data() + size_t(y) * 512, 1024);
+                        }
+                        o.acc += w.Submit(1, t, st.data(), 4096, gm::Sample::U16Codes, nullptr);
+                        if (t == 2) { w.WaitIdleFor(std::chrono::milliseconds(600000)); o.lv3 = w.Levels(1, o.sd3); }
+                    }
+                    w.Drain(); o.lv4 = w.Levels(1, o.sd4); o.res = w.Results(); o.early = w.Early(); };
+                ArmOut oc, of; const auto t0 = std::chrono::steady_clock::now();
+                { std::thread a([&] { arm(0.0, oc); }), b([&] { arm(1.6, of); }); a.join(); b.join(); }
+                const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                auto zero = [](const double* v) { for (int b = 0; b < 6; ++b) if (v[b] != 0.0) return false; return true; };
+                int notPub = 0; for (auto& l : oc.lines) notPub += l.find("early levels (") != std::string::npos && l.find("not published (clean") != std::string::npos;
+                const bool cOk = oc.acc == 4 && oc.early.size() == 1 && oc.early[0].res.clip == "clean" && oc.res.size() == 1 && oc.res[0].second.clip == "clean"
+                                 && !oc.lv3 && !oc.lv4 && zero(oc.sd3) && zero(oc.sd4) && notPub == 1;
+                check(cOk, L"P513 clean clip through the worker (4 threads): early and final clip clean, Levels false and all 0 after triplet 3 and 4",
+                      std::format(L"early {} final {}, after t3 {} after t4 {}, 'not published (clean' early lines {}", oc.early.empty() ? L"-" : std::wstring(oc.early[0].res.clip.begin(), oc.early[0].res.clip.end()),
+                                  oc.res.empty() ? L"-" : std::wstring(oc.res[0].second.clip.begin(), oc.res[0].second.clip.end()), int(oc.lv3), int(oc.lv4), notPub));
+                bool eqE = of.early.size() == 1; double sdE[6] = {};
+                if (eqE) { gm::Worker::Publishable(of.early[0].res, sdE); for (int b = 0; b < 6; ++b) eqE = eqE && std::bit_cast<uint64_t>(sdE[b]) == std::bit_cast<uint64_t>(of.sd3[b]); }
+                const double kP510[3] = {1.771, 1.705, 1.751}; bool kn = true; for (int b = 0; b < 3; ++b) kn = kn && std::fabs(of.sd3[b] - kP510[b]) < 5e-4;
+                const bool fOk = of.acc == 4 && eqE && of.early[0].res.clip == "grain" && of.lv3 && kn && !of.lv4 && zero(of.sd4) && of.res.size() == 1 && of.res[0].second.clip == "abstain";
+                check(fOk, L"P513 flat sigma 1.6 (triplets 1-3) then clean: early grain published (== its table, = P510), final abstain -> Levels false, all 0",
+                      std::format(L"after t3 {} {:.6f} {:.6f} {:.6f}, after t4 {} all 0 {}, final clip {}, wall {:.1f} s (shared PC, indicative)", int(of.lv3), of.sd3[0], of.sd3[1], of.sd3[2], int(of.lv4), int(zero(of.sd4)),
+                                  of.res.empty() ? L"-" : std::wstring(of.res[0].second.clip.begin(), of.res[0].second.clip.end()), wall));
+                for (auto* v : {&oc.lines, &of.lines}) for (auto& l : *v) if (l.find("early levels (") != std::string::npos || l.find(" measured (") != std::string::npos) printf("  %.300s\n", l.c_str());
+            }
+        }
         wprintf(L"  P71: %d failed\n", p71Fails);
     }
     Display real = QueryDisplay(PlayerWindow());
