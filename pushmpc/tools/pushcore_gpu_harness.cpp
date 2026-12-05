@@ -201,6 +201,8 @@ int wmain(int argc, wchar_t** argv) {
     bool haveData = false;
     unsigned maxFrames = 120, warmup = 10, idleMs = 0;
     bool swapOpen = false;
+    unsigned twoGraphMode = 0;   // P301 --two-graph-mode: 1 donor released before the main graph opens; 2 donor kept open, main closes first;
+                                 // 3 donor kept open, both close together (two threads); 4 = 3 without the upgrade (parked session never taken)
     unsigned twoGraphAt = 0;   // --two-graph N: a donor graph opens first; the main graph opens as the swap's; handover after N frames
     double start = 1752;
     bool paced = false, copy = false;
@@ -292,6 +294,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--warmup") warmup = unsigned(_wtoi(v.c_str()));
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
+        else if (k == L"--two-graph-mode") twoGraphMode = unsigned(_wtoi(v.c_str()));   // P301, see above
         else if (k == L"--idle") idleMs = unsigned(_wtoi(v.c_str()));   // keep the open core idle this long before the close (idle cost)
         else if (k == L"--save") {
             save.clear();
@@ -534,6 +537,7 @@ int wmain(int argc, wchar_t** argv) {
         donor = api->open(&cfg, &si, device.Get(), err, sizeof(err));
         if (!donor) { std::cout << "two-graph: DONOR OPEN FAILED: " << err << "\n"; return 1; }
         std::cout << "two-graph: donor graph open; main graph opens with the swap + share flags" << std::endl;
+        if (twoGraphMode == 1) std::cout << "two-graph: donor released before the main graph opens: release " << releaseSr(donor) << std::endl;
         shareNext(1);
     }
     if (swapOpen) { std::cout << (swapNext ? "swap-open: pushcore_swap_next_open(1) around the open\n" : "swap-open: pushcore_swap_next_open missing\n"); if (swapNext) swapNext(1); }
@@ -756,9 +760,10 @@ int wmain(int argc, wchar_t** argv) {
             if (r == PUSHCORE_OK) {
                 sourcePts.push_back(pts); perSource.push_back(0); ++submitted;
                 if (donor && submitted == twoGraphAt) {   // P294: the handover, as HandOverVideoSr runs it (release old, upgrade new, close old)
-                    const int rr = releaseSr(donor), ur = upgradeSr(core);
+                    const int rr = releaseSr(donor), ur = twoGraphMode == 4 ? -9 : upgradeSr(core);
                     std::cout << "two-graph: handover after " << submitted << " frames: release " << rr << " upgrade " << ur << std::endl;
-                    api->close(donor); donor = nullptr;
+                    if (twoGraphMode < 2) { api->close(donor); donor = nullptr; }
+                    else std::cout << "two-graph: donor kept open until the end (mode " << twoGraphMode << ")" << std::endl;
                 }
                 if (synthetic) ++synIndex; else av_frame_unref(decoded);
                 haveFrame = submitted < maxFrames && decodeNext();
@@ -884,8 +889,14 @@ int wmain(int argc, wchar_t** argv) {
     std::cout << (pass ? "PASS" : "FAIL") << "\n";
 
     if (idleMs) { std::cout << "IDLE " << idleMs << " ms (core open, no frames)" << std::endl; Sleep(idleMs); std::cout << "IDLE done" << std::endl; }
+    if (donor && twoGraphMode >= 3) {   // P301: both graphs close at the same time (file close / seek after a retire)
+        std::cout << "two-graph: closing both graphs together" << std::endl;
+        std::thread td([&] { api->close(donor); });
+        api->close(core); td.join(); donor = nullptr; core = nullptr;
+        std::cout << "two-graph: both closed" << std::endl;
+    } else if (donor && twoGraphMode == 2) { std::cout << "two-graph: main graph closes first" << std::endl; api->close(core); core = nullptr; api->close(donor); donor = nullptr; std::cout << "two-graph: both closed" << std::endl; }
     if (donor) api->close(donor);
-    api->close(core);
+    if (core) api->close(core);
     av_frame_free(&decoded); av_packet_free(&pkt);
     avcodec_free_context(&dec); av_buffer_unref(&hwdev); avformat_close_input(&fmt);
     CoUninitialize();
