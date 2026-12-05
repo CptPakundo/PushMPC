@@ -2428,7 +2428,10 @@ public:
     {
         const FILTER_STATE was = m_State;
         if (was == State_Running) { m_stepMode = true; m_stepSkips = 0; m_pauseFromRunQpc = Qpc(); }
-        if (was == State_Running) { std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock); if (lk.owns_lock()) CloseRetired("the player paused"); }
+        Log(std::format("P419 Pause entry (from {}): {}", was == State_Stopped ? "stopped" : was == State_Running ? "running" : "paused", CopierWhere()));
+        bool p419Busy = false;
+        if (was == State_Running) { std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock); if (lk.owns_lock()) CloseRetired("the player paused"); else p419Busy = true; }
+        if (p419Busy) Log("P419 Pause: the core lock was BUSY at entry (the retired graph is not closed now)");
         HRESULT hr = CTransformFilter::Pause();
         m_stopReq = false;
         WakeAll();
@@ -3067,6 +3070,21 @@ private:
     HANDLE m_hWake = nullptr, m_hLease = nullptr, m_hSubmit = nullptr, m_hTimer = nullptr, m_hWatchStop = nullptr;
     std::mutex m_readyLock;
     std::condition_variable m_readyCv;
+    // P419 (log-only): the copier's breadcrumb (stage + qpc + frame pts) and the core lock's last blocking taker (source line,
+    // thread, qpc), read by the deliverer ("copier stuck"), StopThreads and Pause. Stages: 1 loop top, 2 core lock wait (poll),
+    // 3 SwapDrainOld + pushcore_poll, 12 frame: discard-check lock, 4 frame: GetFree, 5 frame: core lock wait, 6 frame: ctx4->Wait,
+    // 7 frame: draw/dispatch, 8 frame: pushcore_presented, 9 frame: side data + PushReady, 10 1-s stats block, 11 idle wait, 14 reload.
+    std::atomic<int> m_cpStage{ 0 }; std::atomic<int64_t> m_cpStageQpc{ 0 }, m_cpPts{ 0 }; bool m_cpStuckLogged = false;
+    std::atomic<int> m_coSite{ 0 }; std::atomic<uint32_t> m_coTid{ 0 }; std::atomic<int64_t> m_coQpc{ 0 };
+    void CpStage(int st) { m_cpStage.store(st, std::memory_order_relaxed); m_cpStageQpc.store(Qpc(), std::memory_order_relaxed); }
+    void CoreOwn(int line) { m_coSite.store(line, std::memory_order_relaxed); m_coTid.store(GetCurrentThreadId(), std::memory_order_relaxed); m_coQpc.store(Qpc(), std::memory_order_relaxed); }
+    std::string CopierWhere() {
+        const int64_t sq = m_cpStageQpc.load(), oq = m_coQpc.load(), now = Qpc();
+        return std::format("copier stage {} for {:.1f} ms (since qpc {:.3f}), frame pts {:.3f} ms; core lock last taken at line {} by thread {} {:.1f} ms ago",
+            m_cpStage.load(), sq ? QpcMs(now - sq) : -1.0, QpcMs(sq), m_cpPts.load() / 1e4, m_coSite.load(), m_coTid.load(), oq ? QpcMs(now - oq) : -1.0);
+    }
+    // slow-step threshold (20 ms); TEST ONLY: PUSHMPC_TEST_STALL_LOG_MS lowers it (0 = every step logs)
+    static double StallLogMs() { static const double t = [] { const char* e = std::getenv("PUSHMPC_TEST_STALL_LOG_MS"); return e && *e ? std::atof(e) : 20.0; }(); return t; }
     std::deque<ReadyItem> m_ready;
     std::wstring m_settingsSig;
     std::mutex m_sigLock;
@@ -3948,7 +3966,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         psQuick.holdFlags &= ~PUSHCORE_HOLD_LIVE_TRANSIENTS;
         Log("quick start: TEST ONLY (debug QuickTransients 0): the quick graph opens without the live flash / impact hold; the full graph keeps it");
     }
-    { std::lock_guard<std::mutex> lk(m_coreLock); m_runSettings = quick ? psQuick : ps; m_haveRunSettings = !legacy; m_noSwapOnce = false; }   // TryHandover: ps once the full graph took over
+    { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); m_runSettings = quick ? psQuick : ps; m_haveRunSettings = !legacy; m_noSwapOnce = false; }   // TryHandover: ps once the full graph took over
     if (!legacy) Log(quick ? std::string("quick start: a quick graph (") + (m_cfg.quickVsr && (g_coreFeatures & PUSHCORE_FEATURE_QUICK_VSR) ? "debug QuickVsr 1: the driver's RTX VSR through D3D11 if it answers, else NVIDIA Image Scaling" : "NVIDIA Image Scaling")
                                + " instead of NGX RTX VSR, the same frame generation) opens first; the full graph follows and takes over"
                            : "quick start: not used (" + quickWhy + ")");
@@ -4231,7 +4249,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
     PushCoreSettings ps;
     { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
     {
-        std::lock_guard<std::mutex> lk(m_coreLock);
+        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         in.haveCore = m_core && m_api && m_mode == Mode::Active && !m_faulted && m_haveRunSettings;
         in.busy = m_oldCore || m_swapJob || m_quickPhase;
     }
@@ -4254,7 +4272,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
     auto job = std::make_shared<OpenJob>();
     bool parked = false;
     {
-        std::lock_guard<std::mutex> lk(m_coreLock);
+        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         // P291: the idle quick graph is parked, not closed: its close at the swap's start stalled the renderer's Deliver
         // 8-13 ms (P288 onset A, 6 of 6 runs); it is released after the swap's retire (RetireOld) or with the retired slot
         // P302 (P299 review 7): quiet mode: a graph still parked from the previous swap is kept (released at this swap's
@@ -4417,7 +4435,7 @@ void CPushMpcFilter::AbandonSwap(const char* why, bool retry)
 }
 void CPushMpcFilter::DrainCore(bool flush)
 {
-    std::lock_guard<std::mutex> lk(m_coreLock);
+    std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
     if (m_oldCore) {
         // a flush during the handover: the quick graph's remaining frames go, and so does the quick graph
         PushCoreFrame of[16]; uint32_t on = 0;
@@ -4461,7 +4479,7 @@ void CPushMpcFilter::CloseCore()
     }
     m_job.reset();
     {
-        std::lock_guard<std::mutex> lk(m_coreLock);
+        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         // P259: a swap's new graph still opening is closed by its thread (the running graph then closes on its own thread
         // too, below: its close would wait for that build); one that opened but never took over closes here
         bool swapPending = false;
@@ -4476,7 +4494,7 @@ void CPushMpcFilter::CloseCore()
     }
     if (!LegacyMode() && m_cfg.warmCache && m_haveChoice) {
         bool have = false;
-        { std::lock_guard<std::mutex> lk(m_coreLock); have = m_core != nullptr; }
+        { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); have = m_core != nullptr; }
         if (have) {   // F8 (round 2): this graph's NGX key is the one the warm core keeps after the close
             PushCoreSettings a; { std::lock_guard<std::mutex> al(m_autoLock); a = m_applied; }
             std::lock_guard<std::mutex> nl(g_ngxLock); g_lastNgx = NgxKeyOf(a); g_haveNgx = true;
@@ -4488,7 +4506,7 @@ void CPushMpcFilter::CloseCore()
     bool detach = false;
     { bool have = false; { std::lock_guard<std::mutex> l0(m_coreLock); have = m_core != nullptr; }
       if (have) detach = pm::reload::Busy().Reloads() > 0 || !pm::reload::Busy().WaitNoClose(5000.0); }
-    std::lock_guard<std::mutex> lk(m_coreLock);
+    std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
     if (m_core && detach) {
         Log(std::format("pushcore closes on its own thread ({} close(s), {} reload(s) still running)", pm::reload::Busy().Closes(), pm::reload::Busy().Reloads()));
         CloseAsync(m_api, m_core, "pushcore");
@@ -4523,7 +4541,7 @@ void CPushMpcFilter::RequestOutFmt(const OutFmt& want, const char* why)
 }
 bool CPushMpcFilter::TryActivate(REFERENCE_TIME pts)
 {
-    std::lock_guard<std::mutex> lk(m_coreLock);
+    std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
     if (!m_core) return false;
     m_oi = {};
     m_api->outputInfo(m_core, &m_oi);
@@ -4563,7 +4581,7 @@ void CPushMpcFilter::DeviceLost(int where, const std::string& what)
     Log(std::format("device lost ({}); the shared D3D11 device {}", what, gone ? "is gone: MPC-HC is asked to reopen the file" : "still works: source format"));
     m_faulted = true;
     {
-        std::lock_guard<std::mutex> lk(m_coreLock);
+        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (m_oldCore) { SehClose(m_api, m_oldCore); m_oldCore = nullptr; }
         if (m_retired) { SehClose(m_api, m_retired); m_retired = nullptr; }
         while (PushCore* q = m_parkedQuick.Take()) SehClose(m_api, q);   // P291 (P302: each parked one)
@@ -4841,7 +4859,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             StartAuto();
         } else {
             std::string e;
-            { std::lock_guard<std::mutex> lk(m_coreLock); e = m_openError; }
+            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); e = m_openError; }
             Fallback(L"pushcore open failed: " + Widen(e));
         }
     }
@@ -4876,7 +4894,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 m_coreDisc = true;
                 return S_OK;
             }
-            std::lock_guard<std::mutex> lk(m_coreLock);
+            std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
             if (!m_core) return S_OK;
             const bool disc = m_coreDisc || pIn->IsDiscontinuity() == S_OK || rtStart <= m_lastSubmitPts;
             PushCoreSubmitTiming t = { sizeof(t), INT64_MIN, 30000, m_cfg.admission ? m_fgLevel.load() : 0 };
@@ -4974,6 +4992,7 @@ void CPushMpcFilter::StopThreads()
 {
     m_quit = true;
     WakeAll();
+    if (m_threadsRunning) Log(std::format("P419 StopThreads: {}; deliverer in Deliver {}", CopierWhere(), m_inDeliver.load()));
     const int64_t q0 = Qpc();
     if (m_copier.joinable()) m_copier.join();
     if (m_deliverer.joinable()) m_deliverer.join();
@@ -4991,6 +5010,7 @@ void CPushMpcFilter::CopierLoop()
     int64_t lastStats = Qpc();
     uint64_t copied = 0;
     while (!m_quit) {
+        CpStage(1);
         if (m_flushing) {
             const uint32_t gen = m_flushGen;
             DrainCore(false);
@@ -5004,13 +5024,14 @@ void CPushMpcFilter::CopierLoop()
         // a rebuild drains first (DrainBeforeReload): while pushcore's frames still come out the copier polls and
         // delivers them below, Receive waits (pushcore takes no new source frame), then the reload drops nothing
         const bool reloadAsked = !m_quickPhase && (m_settingsPending || m_reloadWanted || g_reloadSerial != m_reloadSeen);
+        if (reloadAsked) CpStage(14);
         if (reloadAsked && !DrainBeforeReload()) { /* frames still inside pushcore: polled below */ }
         else if (!m_quickPhase && m_settingsPending.exchange(false)) {
             PushCoreSettings ps;
             { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
-            { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core) m_api->setSettings(m_core, &ps); }
+            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core) m_api->setSettings(m_core, &ps); }
             if (!m_liveApplied.exchange(false)) DoReload(true);   // the live path was tried by DrainBeforeReload
-            { std::lock_guard<std::mutex> lk(m_coreLock); m_runSettings = ps; }   // what the graph now runs (a later swap puts it back)
+            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); m_runSettings = ps; }   // what the graph now runs (a later swap puts it back)
             m_waitOutQpc = 0;
             { std::lock_guard<std::mutex> lk(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
             continue;
@@ -5018,6 +5039,7 @@ void CPushMpcFilter::CopierLoop()
         else if (!m_quickPhase && (m_reloadWanted || g_reloadSerial != m_reloadSeen)) {
             m_reloadSeen = g_reloadSerial.load();
             m_reloadWanted = false;
+            CpStage(14);
             if (!m_liveApplied.exchange(false)) DoReload(true);   // forced: no live path; else DrainBeforeReload tried it
             m_waitOutQpc = 0;
             continue;
@@ -5027,10 +5049,18 @@ void CPushMpcFilter::CopierLoop()
         PushCore* src = nullptr;   // fast start: the quick graph first, until it delivered its last frame (handover)
         const bool simulatedStop = m_cfg.simulateNoOutputSec > 0 && QpcMs(Qpc() - m_activeQpc) >= m_cfg.simulateNoOutputSec * 1000.0;
         if (!simulatedStop) {
-            std::lock_guard<std::mutex> lk(m_coreLock);
+            CpStage(2);
+            const int64_t qP0 = Qpc();
+            std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
+            CpStage(3);
+            const int64_t qP1 = m_cpStageQpc.load(std::memory_order_relaxed);
             SwapDrainOld();   // P260: the swap's old graph sends out what its held-frame route still queues
+            const int64_t qP2 = Qpc();
             src = m_oldCore ? m_oldCore : m_core;
             if (src) pr = m_api->poll(src, fr, 8, &n, 0);
+            if (const int64_t qP3 = Qpc(); QpcMs(qP3 - qP0) > StallLogMs())
+                Log(std::format("P419 copier: slow poll step {:.1f} ms (core lock wait {:.1f}, SwapDrainOld {:.1f}, pushcore_poll {:.1f}), {} frame(s)",
+                    QpcMs(qP3 - qP0), QpcMs(qP1 - qP0), QpcMs(qP2 - qP1), QpcMs(qP3 - qP2), n));
         }
         if (pr == PUSHCORE_DEVICE_LOST) { DeviceLost(1, "pushcore_poll"); continue; }
         if (n) m_waitOutQpc = 0;
@@ -5042,7 +5072,7 @@ void CPushMpcFilter::CopierLoop()
             Fallback(L"PushFPS stopped giving frames back: the source frames are shown");
             {
                 // the stuck instance closes on its own thread now: the player's stop never waits for it
-                std::lock_guard<std::mutex> lk(m_coreLock);
+                std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
                 if (m_oldCore) { CloseAsync(m_api, m_oldCore, "the quick graph (no-output guard)"); m_oldCore = nullptr; }
                 if (m_core) { CloseAsync(m_api, m_core, "pushcore (no-output guard)"); m_core = nullptr; }
                 AbandonSwap("no-output guard", false); m_swap = false; SwapTraceEnd();
@@ -5054,20 +5084,26 @@ void CPushMpcFilter::CopierLoop()
         OutFmt f;
         { std::lock_guard<std::mutex> lk(m_fmtLock); f = m_outFmt; }
         for (uint32_t i = 0; i < n; i++) {
+            m_cpPts.store(fr[i].pts100ns, std::memory_order_relaxed); CpStage(12);
+            const int64_t qF0 = m_cpStageQpc.load(std::memory_order_relaxed);
             {
                 // fast start: the full graph's own output for the handover frame (and anything before it) is dropped
-                std::lock_guard<std::mutex> lk(m_coreLock);
+                std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
                 if (src != m_core && src != m_oldCore) break;
                 if (src == m_core && m_discardUpTo != INT64_MIN) {
                     if (fr[i].pts100ns <= m_discardUpTo) { m_api->presented(src, fr[i].lease, nullptr); SetEvent(m_hLease); continue; }
                     m_discardUpTo = INT64_MIN;
                 }
             }
+            CpStage(4); const int64_t qF1 = m_cpStageQpc.load(std::memory_order_relaxed);
             CD3D11Sample* s = GetFree(f, false);
-            std::lock_guard<std::mutex> lk(m_coreLock);
+            CpStage(5); const int64_t qF2 = m_cpStageQpc.load(std::memory_order_relaxed);
+            std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
             if (src != m_core && src != m_oldCore) { if (s) s->Release(); break; }
             if (!s) { m_api->presented(src, fr[i].lease, nullptr); if (src == m_oldCore && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("its last frame dropped"); continue; }
+            CpStage(6); const int64_t qF3 = m_cpStageQpc.load(std::memory_order_relaxed);
             m_ctx4->Wait(fr[i].readyFence, fr[i].readyValue);
+            CpStage(7); const int64_t qF4 = m_cpStageQpc.load(std::memory_order_relaxed);
             const bool hdrIn = fr[i].texture && [&] { D3D11_TEXTURE2D_DESC d; fr[i].texture->GetDesc(&d); return d.Format == DXGI_FORMAT_R10G10B10A2_UNORM; }();
             if (s->fmt.fmt == Fmt::Y410 || s->fmt.fmt == Fmt::Y416) {
                 if (!hdrIn && !m_warnedSdrIntoY410) { m_warnedSdrIntoY410 = true; Log("pushcore output is SDR in an HDR10 connection: converted to PQ BT.2020 (SDR white 203 cd/m2)"); }
@@ -5090,7 +5126,9 @@ void CPushMpcFilter::CopierLoop()
                 Draw(def.Get(), s, m_psRgb.Get(), SrvFor(fr[i].texture), nullptr);
                 if (timeSdr) ConvEnd();
             }
+            CpStage(8); const int64_t qF5 = m_cpStageQpc.load(std::memory_order_relaxed);
             m_api->presented(src, fr[i].lease, m_ctx.Get());
+            CpStage(9); const int64_t qF6 = m_cpStageQpc.load(std::memory_order_relaxed);
             SetEvent(m_hLease);
             {
                 // Side data per output frame: a real frame takes its own source frame's; a generated frame takes that of
@@ -5112,12 +5150,15 @@ void CPushMpcFilter::CopierLoop()
             const REFERENCE_TIME srcStep = PairStep(fr[i].pts100ns, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1);
             ReadyItem it{ s, fr[i].pts100ns, fr[i].pts100ns + srcStep / mult, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1, fr[i].sourceIndex, m_flushGen.load(), Qpc() };
             PushReady(it);
+            if (const int64_t qF7 = Qpc(); QpcMs(qF7 - qF0) > StallLogMs())
+                Log(std::format("P419 copier: frame pts {:.3f} ms body {:.1f} ms (discard check {:.1f}, GetFree {:.1f}, core lock wait {:.1f}, ctx Wait {:.1f}, draw {:.1f}, presented {:.1f}, side+PushReady {:.1f})",
+                    fr[i].pts100ns / 1e4, QpcMs(qF7 - qF0), QpcMs(qF1 - qF0), QpcMs(qF2 - qF1), QpcMs(qF3 - qF2), QpcMs(qF4 - qF3), QpcMs(qF5 - qF4), QpcMs(qF6 - qF5), QpcMs(qF7 - qF6)));
             copied++;
             m_lastCoreOutQpc = Qpc();
             if (src == m_oldCore && fr[i].kind == PUSHCORE_FRAME_REAL && fr[i].pts100ns >= m_handoverPts) RetireOld("after its last frame");
         }
         if (n == 0 && src) {
-            std::lock_guard<std::mutex> lk(m_coreLock);
+            std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
             if (src == m_oldCore) {
                 PushCoreStats st = { sizeof(st) };
                 if (m_api->stats(src, &st) == PUSHCORE_OK && st.pendingFrames == 0) RetireOld("drained");
@@ -5126,20 +5167,22 @@ void CPushMpcFilter::CopierLoop()
         if (n == 0) {
             if (m_eos) {
                 PushCoreStats st = { sizeof(st) };
-                { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core) m_api->stats(m_core, &st); }
+                { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core) m_api->stats(m_core, &st); }
                 if (st.pendingFrames == 0) { m_eos = false; PushReady(ReadyItem{ nullptr, 0, 0, 3, 0, m_flushGen.load(), Qpc() }); Log("EOS: pushcore drained"); }
             }
+            CpStage(11);
             WaitForSingleObject(m_hSubmit, 1);
         }
         if (QpcMs(Qpc() - lastStats) >= 1000.0) {
+            CpStage(10);
             lastStats = Qpc();
             {
-                bool retired = false; { std::lock_guard<std::mutex> lk(m_coreLock); retired = m_retired != nullptr || m_parkedQuick.Has(); }
-                if (retired && VideoMemoryShort()) { std::lock_guard<std::mutex> lk(m_coreLock); CloseRetired("video memory is needed"); }
+                bool retired = false; { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); retired = m_retired != nullptr || m_parkedQuick.Has(); }
+                if (retired && VideoMemoryShort()) { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); CloseRetired("video memory is needed"); }
             }
             PushCoreGpuTiming g[256]; uint32_t gn = 0;
             {
-                std::lock_guard<std::mutex> lk(m_coreLock);
+                std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
                 if (m_core) m_api->takeGpuTimings(m_core, g, 256, &gn);
             }
             for (uint32_t i = 0; i < gn; i++) {
@@ -5222,6 +5265,11 @@ void CPushMpcFilter::DelivererLoop()
     size_t depth = 0;
     while (!m_quit) {
         AdmissionTick();
+        if (const int64_t sq = m_cpStageQpc.load(std::memory_order_relaxed); sq && m_threadsRunning && !m_flushing) {   // P419 (log-only, atomics)
+            const double age = QpcMs(Qpc() - sq);
+            if (age > 50.0 && !m_cpStuckLogged) { m_cpStuckLogged = true; Log(std::format("P419 copier stuck: {}; ready queue {}", CopierWhere(), ReadySize())); }
+            else if (age < 10.0 && m_cpStuckLogged) { m_cpStuckLogged = false; Log(std::format("P419 copier moving again (stage {})", m_cpStage.load())); }
+        }
         {   // P370: log-only renderer counters (outside every lock of this filter)
             const uint32_t sw = m_trSwapId.load(); const int lv = m_fgLevel.load(); const bool req = m_qpPollReq.exchange(false);
             const char* why = sw != qpSwap ? "swap" : lv != qpLevel ? "FG level change" : req ? "route arm/disarm" : QpcMs(Qpc() - qpQpc) >= 1000.0 ? "1 s" : nullptr;
@@ -6449,7 +6497,7 @@ void CPushMpcFilter::AutoLoop()
             // the deband pass's measured cost and what pushcore runs (its own fallback when a method did not start)
             PushCoreStats st = { sizeof(st) };
             bool ok = false;
-            { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core && !m_faulted) ok = m_api->stats(m_core, &st) == PUSHCORE_OK; }
+            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core && !m_faulted) ok = m_api->stats(m_core, &st) == PUSHCORE_OK; }
             m_debandMsNow = ok && st.debandActive ? st.debandMs : -1.0;
             const bool animeSrRuns = ok && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) && st.animeSrModel < uint32_t(pm::kAnimeSrModels) && st.animeSrMs > 0;
             m_animeSrModelNow = animeSrRuns ? int(st.animeSrModel) : -1; m_animeSrMsNow = animeSrRuns ? double(st.animeSrMs) : -1.0;
@@ -6875,7 +6923,7 @@ void CPushMpcFilter::AdoptLate()
     m_late.reset();
     if (m_deviceLostSeen || DeviceGone()) { CloseAsync(m_api, c, "pushcore (a late reload, device lost)"); return; }
     {
-        std::lock_guard<std::mutex> lk(m_coreLock);
+        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (m_core) { CloseAsync(m_api, c, "pushcore (a late reload, another instance runs)"); return; }
         m_core = c;
         m_coreDisc = true; m_lastSubmitPts = INT64_MIN; m_discardUpTo = INT64_MIN;
@@ -6903,7 +6951,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     PushCoreOutputInfo oi = {};
     bool haveOi = false;
     {
-        std::lock_guard<std::mutex> lk(m_coreLock);
+        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (m_core && m_api->applySettings) lr = m_api->applySettings(m_core);
         if (lr == PUSHCORE_OK && m_core) haveOi = m_api->outputInfo(m_core, &oi) == PUSHCORE_OK;
     }
@@ -6944,7 +6992,7 @@ bool CPushMpcFilter::HoldsSwapRefused()
     PushCoreSettings ps;
     decltype(ps.holdFlags) running = 0, wanted = 0;
     {
-        std::lock_guard<std::mutex> lk(m_coreLock);
+        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         running = m_runSettings.holdFlags;
         std::lock_guard<std::mutex> al(m_autoLock);
         wanted = m_pending.holdFlags;
@@ -6966,7 +7014,7 @@ bool CPushMpcFilter::DrainBeforeReload()
         if (m_settingsPending) {   // Auto's new settings: what the live path and the reload use
             PushCoreSettings ps;
             { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
-            { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core) m_api->setSettings(m_core, &ps); }
+            { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core) m_api->setSettings(m_core, &ps); }
         }
         if (g_reloadSerial == m_reloadSeen && TryApplyLive(m_drainQpc)) { m_liveApplied = true; m_drainQpc = 0; return true; }
         // P259: a rebuild for a settings change at the same format: the new graph opens beside the running one, which keeps
@@ -6978,7 +7026,7 @@ bool CPushMpcFilter::DrainBeforeReload()
     int r = PUSHCORE_ERROR;
     std::string drainErr;
     {
-        std::lock_guard<std::mutex> lk(m_coreLock);
+        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
         if (!m_core || !g_drainFn) { m_drainQpc = 0; return true; }
         r = g_drainFn(m_core, 1);
         if (r != PUSHCORE_OK && r != PUSHCORE_BUSY) { const char* e = m_api->lastError(m_core); drainErr = e ? e : ""; }
@@ -7017,7 +7065,7 @@ void CPushMpcFilter::DoReload(bool forced)
     // F-T1: the idle quick graph is taken out here and closed BEFORE the reload, on the reload's thread (DrainCore would
     // close it on another thread at the same moment: in 4 of 5 rebuilds neither that close nor the reload returned)
     PushCore* retired = nullptr; bool retiredSwapOld = false;
-    { std::lock_guard<std::mutex> lk(m_coreLock); retired = m_retired; m_retired = nullptr; m_coreDisc = true; m_lastSubmitPts = INT64_MIN;
+    { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); retired = m_retired; m_retired = nullptr; m_coreDisc = true; m_lastSubmitPts = INT64_MIN;
       while (PushCore* q = m_parkedQuick.Unpark(retired)) CloseAsync(m_api, q, "an idle graph (parked through the swap)");   // P291: a parked one too (P302: each)
       retiredSwapOld = m_retiredSwapOld; m_retiredSwapOld = false; }
     if (retired) Log(retiredSwapOld ? "seamless swap: the previous swap's idle old graph closes first, then the reload (one after the other)" : "quick start: the idle quick graph closes first, then the reload (one after the other)");
@@ -7030,7 +7078,7 @@ void CPushMpcFilter::DoReload(bool forced)
     pm::reload::Limits limits;
     if (m_cfg.reloadTimeoutMs > 0) { limits.timeoutMs = m_cfg.reloadTimeoutMs; Log(std::format("settings reload: bound {} ms (debug ReloadTimeoutMs)", m_cfg.reloadTimeoutMs)); }
     const pm::reload::Result rr = pm::reload::Run(m_api, m_coreLock, m_core, retired, ReloadHooks(), limits);
-    { std::lock_guard<std::mutex> lk(m_coreLock); m_coreDisc = true; m_lastSubmitPts = INT64_MIN; }
+    { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); m_coreDisc = true; m_lastSubmitPts = INT64_MIN; }
     int r = rr.r;
     const PushCoreOutputInfo oi = rr.oi;
     if (rr.how == pm::reload::Outcome::Stopped || rr.how == pm::reload::Outcome::TimedOut) {

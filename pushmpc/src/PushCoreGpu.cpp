@@ -1191,6 +1191,11 @@ struct PushCore {
     std::map<int64_t, Clock::time_point> ingestWallOf;
     std::deque<double> leadHist;
     uint64_t lateDiagLines = 0, lateDiagGraphBase = 0, lateDiagSeen = 0; Clock::time_point lateDiagLast{};
+    // P419 (log-only): per-phase times of one poll, one line when a poll took longer than 20 ms (+ its own timeout; at most 4/s);
+    // TEST ONLY: PUSHMPC_TEST_STALL_LOG_MS lowers the threshold (0 = every poll, timeout not added)
+    double p419Compose = 0, p419Resolve = 0, p419Open = 0; Clock::time_point p419Last{};
+    static double p419Ms(Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); }
+    static double p419Threshold() { static const double t = [] { const char* e = std::getenv("PUSHMPC_TEST_STALL_LOG_MS"); return e && *e ? std::atof(e) : 20.0; }(); return t; }
     static constexpr double kLateDiagDropMs = 4.0;
     void lateDiag(uint64_t sourceIndex, double toGraphMs, Clock::time_point handoff, uint32_t subframe, int64_t pts100ns) {
         if (!haveClock) return;
@@ -4952,10 +4957,12 @@ struct PushCore {
             const uint32_t i = b.next;
             if (b.hold.pending) {   // round 6b: the deferred hold compose first (issued only once the GPU has the batch; no wait)
                 bool ok = true;
-                if (composeDeferred(b, ok) != PUSHCORE_OK) return PUSHCORE_ERROR;
+                const auto tc = Clock::now(); const int rc = composeDeferred(b, ok); p419Compose += p419Ms(tc);
+                if (rc != PUSHCORE_OK) return PUSHCORE_ERROR;
                 if (!ok) break;
             }
-            if (!graph->resolveFrame(b.out, i)) break;
+            const auto tr = Clock::now(); const bool rf = graph->resolveFrame(b.out, i); p419Resolve += p419Ms(tr);
+            if (!rf) break;
             auto& f = b.out.batch.frames[i];
             if (vplOn && f.kind == FrameKind::Real && f.lease) {
                 // Intel VPL: the frames between the previous real frame and this one first (VplEgress job on the bridge)
@@ -5026,7 +5033,8 @@ struct PushCore {
             } else {
                 auto it = opened.find(f.lease->texture.Get());
                 if (it == opened.end()) {
-                    if (!openDirect(f.lease->texture.Get())) return PUSHCORE_ERROR;   // e.g. an exclusion texture
+                    const auto to = Clock::now(); const bool od = openDirect(f.lease->texture.Get()); p419Open += p419Ms(to);
+                    if (!od) return PUSHCORE_ERROR;   // e.g. an exclusion texture
                     it = opened.find(f.lease->texture.Get());
                 }
                 tex = it->second.Get();
@@ -5077,6 +5085,7 @@ struct PushCore {
     int poll(PushCoreFrame* frames, uint32_t capacity, uint32_t* countOut, uint32_t timeoutMs) {
         if (!graph) return fail("not open");
         uint32_t count = 0;
+        const auto p0 = Clock::now(); double tPump = 0, tOnce = 0, tTim = 0; p419Compose = p419Resolve = p419Open = 0;   // P419
         // the queue: every poll moves it on as far as the test results and plans allow (a caller that polls until the
         // outputs of what it submitted are out, the VapourSynth route, needs no further submit for that); final = the
         // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
@@ -5089,7 +5098,8 @@ struct PushCore {
             const bool idle = msSince(lastIngest) > 250.0;
             fin = off || dl || idle;
             PumpSiteScope site(pumpSite, kSitePoll);
-            if (pumpHeld(fin, false, dl && !idle) != PUSHCORE_OK) return PUSHCORE_ERROR;
+            const auto tp = Clock::now(); const int rp = pumpHeld(fin, false, dl && !idle); tPump = p419Ms(tp);
+            if (rp != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
         if (xefg) {
@@ -5104,8 +5114,9 @@ struct PushCore {
             return PUSHCORE_OK;
         }
         for (;;) {
-            if (pollOnce(frames, capacity, count) != PUSHCORE_OK) return PUSHCORE_ERROR;
-            collectTimings();
+            const auto t1 = Clock::now(); const int ro = pollOnce(frames, capacity, count); tOnce += p419Ms(t1);
+            if (ro != PUSHCORE_OK) return PUSHCORE_ERROR;
+            const auto t2 = Clock::now(); collectTimings(); tTim += p419Ms(t2);
             if (count || !timeoutMs || Clock::now() >= deadline) break;
             if (batches.empty()) break;
             // Wait for the GPU (fence event), or yield while the async VFG verdict lands.
@@ -5125,6 +5136,11 @@ struct PushCore {
             } else {
                 Sleep(0);
             }
+        }
+        if (const double ms = p419Ms(p0), thr = p419Threshold(); ms > (thr <= 0.0 ? thr : thr + timeoutMs) && (thr <= 0.0 || p419Ms(p419Last) >= 250.0)) {
+            p419Last = Clock::now();
+            veyra::log::info("pushcore", std::format("P419 slow poll {:.1f} ms (timeout {} ms): pumpHeld {:.1f} (final {}), pollOnce {:.1f} (compose {:.1f}, resolveFrame {:.1f}, openDirect {:.1f}), collectTimings {:.1f}; handed out {}",
+                ms, timeoutMs, tPump, fin, tOnce, p419Compose, p419Resolve, p419Open, tTim, count));
         }
         *countOut = count;
         return PUSHCORE_OK;
