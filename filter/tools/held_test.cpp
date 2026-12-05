@@ -2617,6 +2617,11 @@ static void TestVfgFastModel()
     Check(sameClamp, "VFG fast (P492): submit levels other than 3-without-the-model admit exactly as before");
     Check(SubmitLevel(3, false) == 0 && AdmitLevel(false, true, false, 10, SubmitLevel(3, false), false) == Admit::Evaluate, "VFG fast (P492): a stale level 3 on a graph without the fast model is the full group, never no generated frames");
     Check(SubmitLevel(3, true) == 3 && AdmitLevel(false, true, false, 10, SubmitLevel(3, true), true) == Admit::FastForBudget, "VFG fast (P492): level 3 with the fast model runs the pair on it");
+    // P494: the VPL egress level is SubmitLevel(level, false): 3 keeps every VPL generated frame (0), never 2 (all dropped);
+    // every other level exactly the old clamp(level, 0, 2)
+    bool vplSame = true;
+    for (int l = -3; l <= 9; ++l) if (l != 3) vplSame = vplSame && SubmitLevel(l, false) == (l < 0 ? 0 : l > 2 ? 2 : l);
+    Check(vplSame && SubmitLevel(3, false) == 0, "VFG fast (P494): VPL egress level: a level 3 keeps the full group, every other level as the old clamp 0..2");
 }
 
 int main()

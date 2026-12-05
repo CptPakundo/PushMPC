@@ -1047,6 +1047,9 @@ struct PushCore {
     bool swapOpen = false;                 // P290: opened by a seamless swap (pushcore_swap_next_open), next to a playing graph
     bool warmReduced = false;              // P290 (a2): the swap's warm-up frame-generation groups run midpoint only
     bool fastAsked = false;                // P477: this graph asked the engine for the VFG fast model (it may still decline it)
+    // P494: the one "fast model live" state for admission AND the stats (vfgFastLoaded): loaded (fastAsked after vfgFastReady)
+    // on a graph whose running route is VFG, so the admitted level 3 and the reported rung-2 state can never disagree
+    bool fastLive() const { return fastAsked && runFg == PUSHCORE_FG_VFG; }
     pushmpc::held::Retimer retimer;
     pushmpc::held::HeldRatio heldRatio{240};
     // round 16 (HeldFrames.h RepeatCadence): a repeat the strict test misses (a 24p-in-29.97 pulldown repeat coded with
@@ -3104,7 +3107,7 @@ struct PushCore {
         }
         // levels 0..2 as before (VfgFastModel.h AdmitLevel, checked equal in held_test); level 3 (only with fastAsked) runs
         // the pair on the fast model, never a step-down
-        switch (pmvfgfast::AdmitLevel(warming && warmReduced, admitCtx.clock, warmingHistory, int(multiplier), admitCtx.level, fastAsked)) {
+        switch (pmvfgfast::AdmitLevel(warming && warmReduced, admitCtx.clock, warmingHistory, int(multiplier), admitCtx.level, fastLive())) {
         case pmvfgfast::Admit::Evaluate: return D::Evaluate;
         case pmvfgfast::Admit::Reduced: return D::Reduced;
         case pmvfgfast::Admit::FastForBudget: return D::FastForBudget;
@@ -3619,7 +3622,9 @@ struct PushCore {
         b.sourceIndex = sourceIndex;
         b.realPts = pts;
         b.vplReset = reset; b.prevPts = lastRealPts; lastRealPts = pts;
-        b.fgLevel = timing && timing->structSize >= PUSHCORE_SUBMIT_TIMING_SIZE_V2 && timing->streamNow100ns != INT64_MIN ? std::clamp<int32_t>(timing->fgLevel, 0, 2) : 0;
+        // the VPL egress level (0..2; VPL has no fast model): P494: a level 3 is the full group here too, never 2 (= every
+        // VPL generated frame dropped); every other level exactly the old clamp(0, 2)
+        b.fgLevel = timing && timing->structSize >= PUSHCORE_SUBMIT_TIMING_SIZE_V2 && timing->streamNow100ns != INT64_MIN ? pmvfgfast::SubmitLevel(timing->fgLevel, false) : 0;
         // admission context: the GPU work still queued ahead of this frame (predicted finish of earlier frames)
         const double nowMs = std::chrono::duration<double, std::milli>(t0.time_since_epoch()).count();
         {
@@ -3629,7 +3634,7 @@ struct PushCore {
         admitCtx = {};
         admitCtx.clock = timing && timing->structSize >= PUSHCORE_SUBMIT_TIMING_SIZE_V2 && timing->streamNow100ns != INT64_MIN;
         if (admitCtx.clock) {
-            admitCtx.level = pmvfgfast::SubmitLevel(timing->fgLevel, fastAsked);   // P477/P492: level 3 only with the fast model; without it 3 = the full group
+            admitCtx.level = pmvfgfast::SubmitLevel(timing->fgLevel, fastLive());   // P477/P492/P494: level 3 only with the fast model; without it 3 = the full group
             admitCtx.queuedMs = inflight.empty() ? 0.0 : std::max(0.0, inflight.back().finishMs - nowMs);
         }
         int decision = 2;
@@ -6081,7 +6086,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.cutGuardActive = core->cutGuardOn ? 1u : 0u;
     // P492: the VFG fast model block (ladder rung 2): loaded = the engine really loaded it on this VFG graph (fastAsked after
     // vfgFastReady; false when the graph did not start, on every other route, and with the test switch off); fgFast is counted on submit
-    core->st.vfgFastLoaded = core->fastAsked && core->runFg == PUSHCORE_FG_VFG ? 1u : 0u;
+    core->st.vfgFastLoaded = core->fastLive() ? 1u : 0u;
     core->st.cutGuardCuts = core->cutsSeen.load(std::memory_order_relaxed) + (core->xguard ? core->xguard->cuts() : 0);   // + the XeFG route's own guard
     core->st.subtitleHoldState = core->subtitleState.load(std::memory_order_relaxed);
     core->st.subtitleHoldPixels = core->subtitlePixels.load(std::memory_order_relaxed);
