@@ -959,7 +959,7 @@ struct PushCore {
             g.released.store(0);
             if (!gmWorker->Submit(g.shot, g.triplet, static_cast<const uint8_t*>(m.pData), m.RowPitch, gmFormat == DXGI_FORMAT_P010 ? gm::Sample::P010 : gm::Sample::NV12, &g.released)) {
                 imm->Unmap(g.tex.Get(), 0); g.state = 0; ++gmSkipped;
-                veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} skipped (the worker has 2 triplets waiting), {} skipped", g.shot, g.triplet, gmSkipped));
+                veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} skipped (the worker has 4 triplets waiting), {} skipped", g.shot, g.triplet, gmSkipped));
                 continue;
             }
             ++gmRead;

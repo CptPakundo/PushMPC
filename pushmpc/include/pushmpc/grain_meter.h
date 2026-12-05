@@ -465,12 +465,12 @@ public:
 
     // a triplet (shot, triplet 0..3) in the capture's stacked layout (slot s, tile j at row s * 2048 + (j / 4) * 512, column (j % 4) * 512,
     // pitch bytes a row). The worker reads `data` until it stores 1 in *released (soon: before any meter maths); with released null it copies
-    // first (tests). False (and nothing read) when 2 triplets already wait: the caller counts it as skipped.
+    // first (tests). False (and nothing read) when a shot's 4 triplets already wait (about 50 MB of floats each): the caller counts it as skipped.
     bool Submit(uint64_t shot, int triplet, const uint8_t* data, size_t pitch, Sample fmt, std::atomic<int>* released)
     {
         Raw r{shot, triplet, data, pitch, fmt, released, {}};
         if (!released) { const size_t rows = size_t(kSlots) * 2048; r.own.assign(data, data + pitch * rows); r.data = r.own.data(); }
-        { std::lock_guard l(mu_); if (raw_.size() + work_.size() >= 2) return false; raw_.push_back(std::move(r)); }
+        { std::lock_guard l(mu_); if (raw_.size() + work_.size() >= size_t(kTriplets)) return false; raw_.push_back(std::move(r)); }
         cv_.notify_all();
         return true;
     }
