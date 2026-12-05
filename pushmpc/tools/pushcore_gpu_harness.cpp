@@ -310,6 +310,7 @@ int wmain(int argc, wchar_t** argv) {
     bool paced = false, copy = false;
     std::set<uint64_t> save{0, 1, 2, 60};
     int sr = -1, fgOpt = -1, mult = -1;
+    int fgLevelOpt = -1;   // P483: --fglevel N (>= 0): submit2 with a V2 clock (steady clock from the first submit) and fgLevel N; -1 = plain submit
     uint32_t grayWidth = 0;
     // PushMPC's own settings instead of a chain session (--backend vfg|dlssg|pushflow|fsr|frc|nvof|xefg|vpl|none, --srmethod rtx|fsr|nis|xess|ivsr): the filter's route
     bool useSettings = false;
@@ -393,6 +394,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--sr") sr = _wtoi(v.c_str());
         else if (k == L"--fg") fgOpt = _wtoi(v.c_str());
         else if (k == L"--multiplier") mult = _wtoi(v.c_str());
+        else if (k == L"--fglevel") fgLevelOpt = _wtoi(v.c_str());
         else if (k == L"--warmup") warmup = unsigned(_wtoi(v.c_str()));
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
@@ -884,7 +886,20 @@ int wmain(int argc, wchar_t** argv) {
         if (haveFrame && submitted < maxFrames && api->canSubmit(core)) {
             const int64_t pts = synthetic ? (fine > 1 ? int64_t(synIndex) * 10000000 / (30 * int64_t(fine)) : int64_t(synIndex) * 333333) + 10000000 : av_rescale_q(decoded->best_effort_timestamp, st->time_base, AVRational{1, 10000000});
             const auto t = Clock::now();
-            const int r = synthetic ? api->submit(core, synTex.Get(), 0, pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0)
+            int r;
+            if (fgLevelOpt >= 0 && api->submit2) {
+                // P483: the renderer's clock path (ABI 2): stream time = first pts + steady time since the first submit
+                static Clock::time_point clockStart; static int64_t clockBasePts = 0;
+                if (submitted == 0) { clockStart = t; clockBasePts = pts; }
+                PushCoreSubmitTiming tm{};
+                tm.structSize = PUSHCORE_SUBMIT_TIMING_SIZE_V2;
+                tm.streamNow100ns = clockBasePts + std::chrono::duration_cast<std::chrono::nanoseconds>(t - clockStart).count() / 100;
+                tm.presentLead100ns = 0; tm.fgLevel = fgLevelOpt;
+                r = synthetic ? api->submit2(core, synTex.Get(), 0, pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm)
+                              : api->submit2(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
+                                             pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm);
+            } else
+            r = synthetic ? api->submit(core, synTex.Get(), 0, pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0)
                                     : api->submit(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
                                                   pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0);
             submitMs += msBetween(t, Clock::now());
@@ -964,6 +979,8 @@ int wmain(int argc, wchar_t** argv) {
     const Agg srA = aggregate(srV), fgA = aggregate(fgV), grA = aggregate(graphV);
     // animeSrModel preset to none: a pushcore without the field (or without the anime upscaler) leaves it so
     PushCoreStats s{}; s.structSize = sizeof(s); s.animeSrModel = ~0u; api->stats(core, &s);
+    // P483: pairs per admission decision (fast-model pairs, code 5, are counted in full: the core exposes no separate counter)
+    std::cout << std::format("FG pairs: fglevel {} submit2 {} full(incl. fast) {} reduced {} none {}\n", fgLevelOpt, (fgLevelOpt >= 0 && api->submit2) ? 1 : 0, s.fgFull, s.fgReduced, s.fgSkipped);
 
     if (gray) fclose(gray);
     if (dump) fclose(dump);
