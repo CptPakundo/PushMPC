@@ -460,10 +460,14 @@ class Worker {
 public:
     using Log = std::function<void(const std::string&)>;
     // log: one call per line (any thread: the worker's); onStart: runs first on the worker thread (e.g. its priority)
-    explicit Worker(Log log, std::function<void()> onStart = {}) : log_(std::move(log)), th_([this, s = std::move(onStart)] { if (s) s(); Run(); }) {}
+    // P506 threads: tile threads per triplet; 0 = PUSHMPC_TEST_GRAIN_METER_THREADS (TEST ONLY knob, default 1 = one tile at a time, clamp 1..16)
+    explicit Worker(Log log, std::function<void()> onStart = {}, int threads = 0)
+        : log_(std::move(log)), onStart_(std::move(onStart)), threads_(threads > 0 ? std::min(threads, 16) : ThreadsKnob()), th_([this] { if (onStart_) onStart_(); Run(); }) {}
+    static int ThreadsKnob() { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_METER_THREADS"); return e ? std::clamp(std::atoi(e), 1, 16) : 1; }
+    int Threads() const { return threads_; }
     ~Worker()   // P404: an open shot is dropped at close, but said so in the log (shot, triplets measured, tiles done, triplets still waiting)
     {
-        { std::lock_guard l(mu_); stop_ = true; } cv_.notify_all(); th_.join();
+        { std::lock_guard l(mu_); stop_ = true; abort_.store(true); } cv_.notify_all(); th_.join();
         const size_t waiting = raw_.size() + work_.size();
         const int partial = work_.empty() ? 0 : work_.front().next;
         if (trips_ > 0 || waiting > 0)
@@ -506,6 +510,12 @@ public:
     }
     // the shots measured so far (shot, result), for tests
     std::vector<std::pair<uint64_t, ref::Result>> Results() { std::lock_guard l(mu_); return results_; }
+    // P506 tests: the early tables (shot, triplets measured, result), published when rule A first decides; never in Results()
+    struct EarlyTable { uint64_t shot; int trips; ref::Result res; };
+    std::vector<EarlyTable> Early() { std::lock_guard l(mu_); return early_; }
+    // P506 tests: keep each closed shot's block list ((t, j) order); call before the first Submit
+    void KeepBlocks() { std::lock_guard l(mu_); keepBlocks_ = true; }
+    std::vector<std::pair<uint64_t, std::vector<ref::Block>>> ShotBlocks() { std::lock_guard l(mu_); return shotBlocks_; }
     // P499 (2b-2): the merge strength of `shot` = the per-band levelOut of that shot's table (one frame-wide vector, never per tile).
     // False and sd = 0 (merge off, exact passthrough) before the shot's table exists (its 4th triplet, frames 21-23, + worker time),
     // for any other shot, and when the clip abstained.
@@ -528,6 +538,9 @@ private:
     struct Raw { uint64_t shot; int triplet; const uint8_t* data; size_t pitch; Sample fmt; std::atomic<int>* released; std::vector<uint8_t> own; };
     struct Trip { uint64_t shot; int triplet; std::vector<ref::fe::Img> slot[kSlots]; int next = 0; };
     Log log_;
+    std::function<void()> onStart_; int threads_ = 1; std::atomic<bool> abort_{false};   // P506
+    std::vector<EarlyTable> early_; bool keepBlocks_ = false; std::vector<std::pair<uint64_t, std::vector<ref::Block>>> shotBlocks_;   // P506 tests (under mu_)
+    std::chrono::steady_clock::time_point shotT0_{};   // P506: the shot's first tile (worker thread only)
     std::mutex mu_; std::condition_variable cv_, done_;
     std::deque<Raw> raw_; std::deque<Trip> work_;
     bool stop_ = false, drain_ = false; int inFlight_ = 0;   // P502: triplets submitted and not yet fully measured
@@ -565,21 +578,63 @@ private:
                          r.shot, r.triplet, kCentre[r.triplet] - 1, kCentre[r.triplet] + 1, sums));
         return t;
     }
+    double ShotSeconds() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - shotT0_).count(); }
     void CloseShot()
     {
         if (trips_ == 0) return;
         const ref::Result res = ref::meter(blocks_, kKhp, true);
         log_(std::format("TEST ONLY grain meter: shot {} measured ({} triplet(s), {} flat blocks, rule G3){}", shot_, trips_, blocks_.size(), FormatResult(res)));
-        { std::lock_guard l(mu_); results_.emplace_back(shot_, res); lvShot_ = shot_; lvOk_ = Publishable(res, lvSd_); }
+        log_(std::format("TEST ONLY grain meter: shot {} table after {:.1f} s of worker time since its first tile ({} tile thread(s))", shot_, ShotSeconds(), threads_));
+        { std::lock_guard l(mu_); results_.emplace_back(shot_, res); lvShot_ = shot_; lvOk_ = Publishable(res, lvSd_); if (keepBlocks_) shotBlocks_.emplace_back(shot_, blocks_); }
         blocks_.clear(); trips_ = 0;
+    }
+    // P506: a triplet's 16 tiles are done: the 4th closes the shot (unchanged); from the 3rd measured triplet on, rule A can decide (nTrip >= 3):
+    // the levels so far are published as soon as the clip is not abstain (the 4th refines them); nothing is published while it abstains
+    void TripletDone(int triplet)
+    {
+        ++trips_;
+        if (triplet == kTriplets - 1) { CloseShot(); return; }
+        if (trips_ < 3) return;
+        const ref::Result res = ref::meter(blocks_, kKhp, true);
+        const bool pub = res.clip != "abstain";
+        log_(std::format("TEST ONLY grain meter: shot {} early levels ({} triplet(s), {} flat blocks, rule G3, {:.1f} s since its first tile, {} tile thread(s)): {}{}", shot_, trips_,
+                         blocks_.size(), ShotSeconds(), threads_, pub ? "published" : "not published (clip abstain)", FormatResult(res)));
+        std::lock_guard l(mu_); early_.push_back({shot_, trips_, res});
+        if (pub) { lvShot_ = shot_; lvOk_ = Publishable(res, lvSd_); }
     }
     void Unit(Trip& t)   // one tile of the triplet: centre slot 1, neighbours slots 0 and 2
     {
         if (t.shot != shot_) { CloseShot(); shot_ = t.shot; }
+        if (trips_ == 0 && t.next == 0 && blocks_.empty()) shotT0_ = std::chrono::steady_clock::now();
         const int j = t.next;
         const ref::fe::Unit u = ref::fe::frontUnit(t.slot[1][j], t.slot[0][j], t.slot[2][j], false);
         for (size_t i = 0; i < u.fb.size(); ++i) blocks_.push_back({u.pb[i], u.fm[i], u.ge[i], u.lvl[i], int64_t(kCentre[t.triplet]), int64_t(j)});
-        if (++t.next == kTiles) { ++trips_; if (t.triplet == kTriplets - 1) CloseShot(); }
+        if (++t.next == kTiles) TripletDone(t.triplet);
+    }
+    // P506 (threads > 1): the whole triplet on threads_ threads (this one + threads_ - 1 helpers spawned for it and joined; no pool). Each tile's
+    // blocks go to its own buffer; after the join they are appended in tile order, so the shot's block list (and its table) is bit-exact to 1 thread.
+    // Called without mu_; the helpers stop between tiles on close (abort_). False when stopped (the triplet's blocks are dropped).
+    bool Triplet(Trip& t)
+    {
+        if (t.shot != shot_) { CloseShot(); shot_ = t.shot; }
+        if (trips_ == 0 && blocks_.empty()) shotT0_ = std::chrono::steady_clock::now();
+        std::vector<std::vector<ref::Block>> per(kTiles); std::atomic<int> next{0}, done{0};
+        auto body = [&] {
+            for (int j; !abort_.load() && (j = next.fetch_add(1)) < kTiles;) {
+                const ref::fe::Unit u = ref::fe::frontUnit(t.slot[1][j], t.slot[0][j], t.slot[2][j], false);
+                for (size_t i = 0; i < u.fb.size(); ++i) per[j].push_back({u.pb[i], u.fm[i], u.ge[i], u.lvl[i], int64_t(kCentre[t.triplet]), int64_t(j)});
+                done.fetch_add(1);
+            }
+        };
+        std::vector<std::thread> helpers;
+        for (int h = 1; h < std::min(threads_, kTiles); ++h) helpers.emplace_back([&] { if (onStart_) onStart_(); body(); });
+        body();
+        for (auto& h : helpers) h.join();
+        t.next = done.load();
+        if (t.next != kTiles) return false;
+        for (int j = 0; j < kTiles; ++j) blocks_.insert(blocks_.end(), per[j].begin(), per[j].end());
+        TripletDone(t.triplet);
+        return true;
     }
     void Run()
     {
@@ -595,6 +650,12 @@ private:
             }
             if (!work_.empty()) {
                 Trip* t = &work_.front();
+                if (threads_ > 1) {   // P506: the whole triplet at once
+                    l.unlock(); const bool ok = Triplet(*t); l.lock();
+                    if (!ok) continue;   // stopped: stop_ is set, the loop returns
+                    work_.pop_front(); if (inFlight_ > 0) --inFlight_; done_.notify_all();
+                    continue;
+                }
                 l.unlock(); Unit(*t); l.lock();
                 if (t->next == kTiles) { work_.pop_front(); if (inFlight_ > 0) --inFlight_; done_.notify_all(); }
                 continue;

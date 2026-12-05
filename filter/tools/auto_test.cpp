@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <chrono>
+#include <bit>
 #include <random>
 #include <limits>
 #include <map>
@@ -2245,6 +2246,7 @@ int main()
                 std::vector<std::string> lines; std::mutex lm;
                 std::vector<std::pair<uint64_t, gm::ref::Result>> res; int accepted = 0;
                 bool lv0 = true, lv1 = false, lv2 = true, lv00 = true; double sdPre[6], sdOne[6], sdTwo[6], sdZero[6];
+                std::vector<gm::Worker::EarlyTable> early1; std::vector<std::pair<uint64_t, std::vector<gm::ref::Block>>> blk1; double wall1 = 0;   // P506
                 {
                     // identity arm: a tile against itself: seeds 0, every flat block's pb and fm exactly 0
                     gm::ref::fe::Img G{512, 512, std::vector<float>(size_t(512) * 512)};
@@ -2255,7 +2257,8 @@ int main()
                     check(id, L"grain meter front end identity: a reference tile against itself: seeds 0, pb and fm exactly 0", std::format(L"{} flat blocks", u.fb.size()));
                 }
                 {
-                    gm::Worker w([&](const std::string& l) { std::lock_guard g(lm); lines.push_back(l); });
+                    gm::Worker w([&](const std::string& l) { std::lock_guard g(lm); lines.push_back(l); }, {}, 1);   // P506: 1 tile thread (today's path)
+                    w.KeepBlocks(); const auto t0 = std::chrono::steady_clock::now();
                     lv0 = w.Levels(1, sdPre);   // P499 G2: before any table: false, all 0
                     std::vector<uint8_t> st(size_t(2048) * 2 * 6144);   // the capture's stacked layout: 3 slots of 4 x 4 tiles, u16
                     for (int t = 0; t < 4; ++t) {
@@ -2264,7 +2267,8 @@ int main()
                                    raw.data() + ((size_t(3 * t + s) * 16 + j) * 512 + y) * 1024, 1024);
                         accepted += w.Submit(1, t, st.data(), 4096, gm::Sample::U16Codes, nullptr);   // back to back: a shot's 4 triplets fit the queue
                     }
-                    w.Drain(); res = w.Results();
+                    w.Drain(); res = w.Results(); early1 = w.Early(); blk1 = w.ShotBlocks();
+                    wall1 = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                     lv1 = w.Levels(1, sdOne); lv2 = w.Levels(2, sdTwo); lv00 = w.Levels(0, sdZero);   // P499 G3 / G2
                 }
                 struct Want { int n, nt, n5, dec; double sigma; const char* st; const char* so; double lv; };
@@ -2302,6 +2306,52 @@ int main()
                 const pushmpc::grainmerge::Consts c0 = pushmpc::grainmerge::MakeConsts(sdZero, 64, 64);
                 bool g1 = true; for (int b = 0; b < 6; ++b) g1 = g1 && c0.s2[b][3] == 0.0f && c0.s2[b][0] == 0.0f;
                 check(g1, L"P499 G1 merge levels 0: every band's constant sD (.w) is 0 -> the merge pass takes its exact passthrough branch (GmV2: s.w == 0 -> Out = Gt)");
+                // P506: the worker on 4 tile threads (blocks appended in (t, j) order) + early publish once rule A decides (3 triplets)
+                {
+                    auto bitsD = [](double a, double b) { return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b); };
+                    auto sameRes = [&](const gm::ref::Result& a, const gm::ref::Result& b) {
+                        bool e = a.clip == b.clip && a.gated == b.gated && a.ruleDrops == b.ruleDrops && a.clippedLo == b.clippedLo && a.clippedHi == b.clippedHi;
+                        for (int m = 0; m < 6; ++m) { const gm::ref::Band& x = a.b[m]; const gm::ref::Band& y = b.b[m];
+                            e = e && x.n == y.n && x.nTrip == y.nTrip && x.nTiles5 == y.nTiles5 && x.decidable == y.decidable && bitsD(x.sigma, y.sigma) && bitsD(x.ciLo, y.ciLo)
+                                  && bitsD(x.ciHi, y.ciHi) && bitsD(x.level, y.level) && bitsD(x.levelOut, y.levelOut) && bitsD(x.nanShare, y.nanShare) && x.state == y.state && x.stateOut == y.stateOut; }
+                        return e; };
+                    std::vector<std::string> l4; std::mutex m4; std::vector<std::pair<uint64_t, gm::ref::Result>> res4; std::vector<gm::Worker::EarlyTable> early4;
+                    std::vector<std::pair<uint64_t, std::vector<gm::ref::Block>>> blk4; bool lvE = false, resEmptyAtEarly = false, idle = false; double sdE[6] = {}; int acc4 = 0, thr4 = 0;
+                    const auto t0 = std::chrono::steady_clock::now(); double wall4 = 0;
+                    {
+                        gm::Worker w([&](const std::string& l) { std::lock_guard g(m4); l4.push_back(l); }, {}, 4); thr4 = w.Threads(); w.KeepBlocks();
+                        std::vector<uint8_t> st(size_t(2048) * 2 * 6144);
+                        for (int t = 0; t < 4; ++t) {
+                            for (int s = 0; s < 3; ++s) for (int j = 0; j < 16; ++j) for (int y = 0; y < 512; ++y)
+                                memcpy(st.data() + (size_t(s) * 2048 + size_t(j / 4) * 512 + y) * 4096 + size_t(j % 4) * 1024,
+                                       raw.data() + ((size_t(3 * t + s) * 16 + j) * 512 + y) * 1024, 1024);
+                            acc4 += w.Submit(1, t, st.data(), 4096, gm::Sample::U16Codes, nullptr);
+                            if (t == 2) { idle = w.WaitIdleFor(std::chrono::milliseconds(600000)); lvE = w.Levels(1, sdE); resEmptyAtEarly = w.Results().empty(); }
+                        }
+                        w.Drain(); res4 = w.Results(); early4 = w.Early(); blk4 = w.ShotBlocks();
+                        wall4 = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                    }
+                    // (a) block lists bit for bit, field by field
+                    bool bb = blk1.size() == 1 && blk4.size() == 1 && blk1[0].second.size() == blk4[0].second.size() && !blk1[0].second.empty(); size_t nb = bb ? blk1[0].second.size() : 0;
+                    for (size_t i = 0; bb && i < nb; ++i) { const gm::ref::Block& x = blk1[0].second[i]; const gm::ref::Block& y = blk4[0].second[i];
+                        bb = bitsD(x.pb, y.pb) && std::bit_cast<uint32_t>(x.fm) == std::bit_cast<uint32_t>(y.fm) && bitsD(x.ge, y.ge) && bitsD(x.lvl, y.lvl) && x.t == y.t && x.j == y.j; }
+                    const bool fin = res.size() == 1 && res4.size() == 1 && sameRes(res[0].second, res4[0].second);
+                    check(thr4 == 4 && acc4 == 4 && bb && fin, L"P506 grain meter worker 4 tile threads == 1 thread: every flat block and the final table bit for bit",
+                          std::format(L"{} threads, {} of 4 accepted, {} blocks, wall 1 thread {:.1f} s, 4 threads {:.1f} s (shared PC, indicative)", thr4, acc4, nb, wall1, wall4));
+                    // (b) early table (3 triplets) == meter(blocks of triplets 0-2), from the 1-thread run's blocks (a prefix in (t, j) order)
+                    std::vector<gm::ref::Block> pre; bool prefix = true; if (!blk1.empty()) for (const auto& b : blk1[0].second) { if (b.t != 22) { prefix = prefix && pre.size() == size_t(&b - blk1[0].second.data()); pre.push_back(b); } }
+                    const gm::ref::Result ref3 = gm::ref::meter(pre, gm::kKhp, true); double sdR[6]; const bool pubR = gm::Worker::Publishable(ref3, sdR);
+                    bool lvEq = lvE == pubR; for (int b = 0; b < 6; ++b) lvEq = lvEq && bitsD(sdE[b], sdR[b]);
+                    const bool e1 = early1.size() == 1 && early1[0].shot == 1 && early1[0].trips == 3 && sameRes(early1[0].res, ref3);
+                    const bool e4 = early4.size() == 1 && early4[0].shot == 1 && early4[0].trips == 3 && sameRes(early4[0].res, ref3);
+                    check(prefix && e1 && e4 && idle && resEmptyAtEarly && lvE && lvEq, L"P506 early publish after triplet 3: table == meter(blocks of triplets 0-2) bit for bit (1 and 4 threads); its levels are published before the shot closes",
+                          std::format(L"clip {}, levels {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}, {} blocks of 3 triplets", std::wstring(ref3.clip.begin(), ref3.clip.end()), sdE[0], sdE[1], sdE[2], sdE[3], sdE[4], sdE[5], pre.size()));
+                    // (c) negative control: the comparator tells the 3-triplet table from the final one
+                    check(!res.empty() && !sameRes(ref3, res[0].second), L"P506 negative control: the early (3-triplet) table differs from the final (4-triplet) one under the same comparator");
+                    int tab4 = 0; for (auto& l : l4) tab4 += l.find(" measured (") != std::string::npos;
+                    check(tab4 == 1, L"P506 4-thread run: one table line per shot (the early line is separate)");
+                    for (auto* v : {&lines, &l4}) for (auto& l : *v) if (l.find("early levels (") != std::string::npos || l.find("worker time since") != std::string::npos) printf("  %.400s\n", l.c_str());
+                }
             }
         }
         wprintf(L"  P71: %d failed\n", p71Fails);
