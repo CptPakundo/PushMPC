@@ -311,6 +311,7 @@ int wmain(int argc, wchar_t** argv) {
     std::set<uint64_t> save{0, 1, 2, 60};
     int sr = -1, fgOpt = -1, mult = -1;
     int fgLevelOpt = -1;   // P483: --fglevel N (>= 0): submit2 with a V2 clock (steady clock from the first submit) and fgLevel N; -1 = plain submit
+    std::vector<std::pair<uint64_t, int>> fgLevelAt;   // P490: --fglevel-at "i:N,i:N": from source submit index i use fgLevel N (implies the submit2 path)
     uint32_t grayWidth = 0;
     // PushMPC's own settings instead of a chain session (--backend vfg|dlssg|pushflow|fsr|frc|nvof|xefg|vpl|none, --srmethod rtx|fsr|nis|xess|ivsr): the filter's route
     bool useSettings = false;
@@ -395,6 +396,16 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--fg") fgOpt = _wtoi(v.c_str());
         else if (k == L"--multiplier") mult = _wtoi(v.c_str());
         else if (k == L"--fglevel") fgLevelOpt = _wtoi(v.c_str());
+        else if (k == L"--fglevel-at") {
+            for (size_t p0 = 0; p0 < v.size();) {
+                size_t p1 = v.find(L',', p0); if (p1 == std::wstring::npos) p1 = v.size();
+                const std::wstring e = v.substr(p0, p1 - p0); const size_t c = e.find(L':');
+                if (c != std::wstring::npos) fgLevelAt.emplace_back(uint64_t(_wtoi64(e.substr(0, c).c_str())), _wtoi(e.substr(c + 1).c_str()));
+                p0 = p1 + 1;
+            }
+            std::sort(fgLevelAt.begin(), fgLevelAt.end());
+            if (!fgLevelAt.empty() && fgLevelOpt < 0) fgLevelOpt = fgLevelAt.front().second;
+        }
         else if (k == L"--warmup") warmup = unsigned(_wtoi(v.c_str()));
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
@@ -895,6 +906,7 @@ int wmain(int argc, wchar_t** argv) {
                 tm.structSize = PUSHCORE_SUBMIT_TIMING_SIZE_V2;
                 tm.streamNow100ns = clockBasePts + std::chrono::duration_cast<std::chrono::nanoseconds>(t - clockStart).count() / 100;
                 tm.presentLead100ns = 0; tm.fgLevel = fgLevelOpt;
+                for (const auto& [at, lv] : fgLevelAt) if (submitted >= at) tm.fgLevel = lv;   // P490: live level schedule
                 r = synthetic ? api->submit2(core, synTex.Get(), 0, pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm)
                               : api->submit2(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
                                              pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm);
