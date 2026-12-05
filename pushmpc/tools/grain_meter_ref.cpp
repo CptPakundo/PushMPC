@@ -5,7 +5,7 @@
 // triplets >= 3, >= 2 tiles with >= 5 blocks), cluster bootstrap over (triplet, tile) clusters (R 4000, fixed seed),
 // floor 1.5 code, sparse bands inherit the nearest decided band (distance tie -> lower level), clip state.
 // Pixel front end (--align, --front): phasecorr seed, REG16 align, warp_bic, flat mask, per-block pb / fm / ge / lvl from a tile dump.
-// Usage: grain_meter_ref --selftest | <dir> <none|G3> | --align ... | --front <tiles-u16.raw> <outdir> <t,t,..>        Exit 0 = ok.
+// Usage: grain_meter_ref --selftest | <dir> <none|G3> | --align ... | --front <tiles-u16.raw> <outdir> <t,t,..> | --merge <dir> <tag> (remover: wmerge + REG16 flow)        Exit 0 = ok.
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -441,6 +441,73 @@ int frontMode(char** a)
             std::printf("UNIT\t%d\t%d\tn %zu\tseeds %d %d %d %d\tedge %.2f\n", t, j, u.fb.size(), u.seed[0][0], u.seed[0][1], u.seed[1][0], u.seed[1][1], u.edgeMax); std::fflush(stdout); } }
     return 0;
 }
+// ---- Remover reference (m1rb.wmerge, 3-frame residual-weighted merge) + compose per luma band (p356 / p360). float32 like numpy.
+struct Wm { Img o; std::vector<Img> w; };
+Wm wmerge(const Img& Gt, const std::vector<const Img*>& Ws, double sD)
+{
+    const double K = 3.0; size_t N = Gt.v.size(); Wm m; m.o = Gt; std::vector<float> den(N, 1.0f);
+    float s2 = (float)(sD * sD), v = (float)(sD * sD / 2), ks = (float)(K * sD);
+    for (const Img* W : Ws) {
+        Img w{Gt.H, Gt.W, std::vector<float>(N, 0.0f)};
+        if (sD > 0) {
+            Img d{Gt.H, Gt.W, std::vector<float>(N)}; for (size_t i = 0; i < N; ++i) d.v[i] = W->v[i] - Gt.v[i];
+            Img r = gauss2(d, 1.0), rr{Gt.H, Gt.W, std::vector<float>(N)}; for (size_t i = 0; i < N; ++i) rr.v[i] = r.v[i] * r.v[i];
+            Img e = gauss2(rr, 2.0);
+            for (size_t i = 0; i < N; ++i) { float b2 = std::max(0.0f, e.v[i] - s2); float wi = v / (v + b2); if (!(std::fabs(r.v[i]) <= ks)) wi = wi * 0.0f; w.v[i] = wi; }
+        }
+        for (size_t i = 0; i < N; ++i) { m.o.v[i] = m.o.v[i] + w.v[i] * W->v[i]; den[i] = den[i] + w.v[i]; }
+        m.w.push_back(std::move(w));
+    }
+    for (size_t i = 0; i < N; ++i) m.o.v[i] = m.o.v[i] / den[i];
+    return m;
+}
+// compose: band = digitize(g2(Gt,1), edges); one wmerge per distinct sD. rej = rejected px share (%) of inner x band px over both Ws.
+Img compose(const Img& Gt, const std::vector<const Img*>& Ws, const std::vector<double>& sDs, int EV, double& rejPct, double& wMean)
+{
+    const float E[5] = {192, 320, 448, 576, 704}; const double K = 3.0; size_t N = Gt.v.size(); int H = Gt.H, W = Gt.W;
+    Img g = gauss2(Gt, 1.0); std::vector<int> idx(N); for (size_t i = 0; i < N; ++i) { int b = 0; while (b < 5 && g.v[i] >= E[b]) ++b; idx[i] = b; }
+    std::vector<Img> R; for (const Img* Wp : Ws) { Img d{H, W, std::vector<float>(N)}; for (size_t i = 0; i < N; ++i) d.v[i] = Wp->v[i] - Gt.v[i]; R.push_back(gauss2(d, 1.0)); }
+    auto inner = [&](size_t i) { int y = (int)(i / W), x = (int)(i % W); return y >= EV && y < H - EV && x >= EV && x < W - EV; };
+    std::vector<double> ds = sDs; std::sort(ds.begin(), ds.end()); ds.erase(std::unique(ds.begin(), ds.end()), ds.end());
+    Img out = Gt; std::vector<float> wsum(N, 0.0f); double rj = 0, rn = 0; bool any = false;
+    for (double s : ds) {
+        Wm m = wmerge(Gt, Ws, s);
+        for (size_t i = 0; i < N; ++i) if (sDs[idx[i]] == s) { out.v[i] = m.o.v[i]; wsum[i] = m.w[0].v[i] + m.w[1].v[i]; }
+        if (s > 0) { any = true; float ks = (float)(K * s);
+            for (auto& r : R) for (size_t i = 0; i < N; ++i) if (sDs[idx[i]] == s && inner(i)) { rn += 1; rj += std::fabs(r.v[i]) > ks; } }
+    }
+    rejPct = any ? 100.0 * rj / std::max(1.0, rn) : NAN; double ws = 0, wn = 0; for (size_t i = 0; i < N; ++i) if (inner(i)) { ws += wsum[i]; wn += 1; } wMean = ws / wn / 2;
+    return out;
+}
+// --merge <dir> <tag>: <tag>.frames.f32 (3 C C), <tag>.pyws.f32 (2 C C), <tag>.sd.txt (lines: arm s0..s5). Writes <tag>.cpp.<arm>.{chain,wsin}.f32,
+// <tag>.cpp.ws.f32 (2 C C), <tag>.cpp.fl.f32 (fy0, fx0, fy1, fx1); prints ARM lines (rejection %, mean weight).
+int mergeMode(char** a)
+{
+    std::string pre = std::string(a[0]) + "/" + a[1];
+    auto rd = [&](const std::string& p, size_t& n) { std::ifstream f(p, std::ios::binary | std::ios::ate); n = (size_t)f.tellg() / 4; f.seekg(0); std::vector<float> v(n); f.read((char*)v.data(), (std::streamsize)(n * 4)); if (!f) { std::fprintf(stderr, "read failed %s\n", p.c_str()); std::exit(2); } return v; };
+    size_t n = 0; std::vector<float> fr = rd(pre + ".frames.f32", n); int C = (int)std::lround(std::sqrt((double)n / 3)); size_t P = (size_t)C * C;
+    if ((size_t)3 * P != n) return 2;
+    Img I[3]; for (int k = 0; k < 3; ++k) I[k] = Img{C, C, std::vector<float>(fr.begin() + k * P, fr.begin() + (k + 1) * P)};
+    std::vector<float> pw = rd(pre + ".pyws.f32", n); if (n != 2 * P) return 2;
+    Img PW[2]; for (int k = 0; k < 2; ++k) PW[k] = Img{C, C, std::vector<float>(pw.begin() + k * P, pw.begin() + (k + 1) * P)};
+    const Img& Gt = I[1];
+    {   // instrument self-test: wmerge identity (Ws = Gt) and strength 0 exact
+        Wm m = wmerge(Gt, {&Gt, &Gt}, 2.0); double md = 0; for (size_t i = 0; i < P; ++i) md = std::max(md, (double)std::fabs(m.o.v[i] - Gt.v[i]));
+        Wm z = wmerge(Gt, {&PW[0], &PW[1]}, 0.0); size_t bad = 0; for (size_t i = 0; i < P; ++i) bad += z.o.v[i] != Gt.v[i];
+        std::printf("SELFTEST\twmerge_identity_maxdiff %.3g\tsd0_mismatch %zu\n", md, bad); if (md >= 1e-4 || bad) return 1; }
+    Img CW[2]; std::ofstream fl(pre + ".cpp.fl.f32", std::ios::binary);
+    for (int k = 0; k < 2; ++k) { const Img& Nb = I[k == 0 ? 0 : 2]; double gap = 0; auto s = phasecorr(Gt, Nb, &gap); std::vector<Rec> rec; std::vector<double> es;
+        auto f = align(Gt, Nb, s.first, s.second, rec, &es); CW[k] = warp_bic(Nb, f.first, f.second);
+        fl.write((char*)f.first.data(), (std::streamsize)(P * 4)); fl.write((char*)f.second.data(), (std::streamsize)(P * 4));
+        double em = 0; for (double e : es) em = std::max(em, e); std::printf("FLOW\t%d\tseed %d %d\tpcgap %.4f\tedge_max %.2f\n", k, s.first, s.second, gap, em); std::fflush(stdout); }
+    { std::ofstream w(pre + ".cpp.ws.f32", std::ios::binary); for (int k = 0; k < 2; ++k) w.write((char*)CW[k].v.data(), (std::streamsize)(P * 4)); }
+    std::ifstream sf(pre + ".sd.txt"); std::string arm;
+    while (sf >> arm) { std::vector<double> sd(6); for (auto& x : sd) sf >> x;
+        for (int mode = 0; mode < 2; ++mode) { double rp = 0, wm = 0; Img o = mode == 0 ? compose(Gt, {&CW[0], &CW[1]}, sd, 96, rp, wm) : compose(Gt, {&PW[0], &PW[1]}, sd, 96, rp, wm);
+            std::ofstream(pre + ".cpp." + arm + (mode == 0 ? ".chain.f32" : ".wsin.f32"), std::ios::binary).write((char*)o.v.data(), (std::streamsize)(P * 4));
+            std::printf("ARM\t%s\t%s\treject_pct %.6f\tw_mean %.6f\n", arm.c_str(), mode == 0 ? "chain" : "wsin", rp, wm); } }
+    std::fflush(stdout); return 0;
+}
 // --align <tiles-u16.raw> <slotG> <slotN> <tile> <seedy> <seedx> <outprefix>: writes .calls.bin, .fy.bin, .fx.bin, .w.bin (float32 / int32 LE).
 int alignMode(char** a)
 {
@@ -469,6 +536,7 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--selftest") return selftest();
     if (argc == 9 && std::string(argv[1]) == "--align") return fe::alignMode(argv + 2);
     if (argc == 5 && std::string(argv[1]) == "--front") return fe::frontMode(argv + 2);
+    if (argc == 4 && std::string(argv[1]) == "--merge") return fe::mergeMode(argv + 2);
     if (argc != 3) { std::fprintf(stderr, "usage: grain_meter_ref --selftest | <dir> <none|G3>\n"); return 2; }
     std::string dir = std::string(argv[1]) + "/"; size_t n = 0; double khp = 0;
     { std::ifstream f(dir + "n.txt"); f >> n; } { std::ifstream f(dir + "khp.txt"); f >> khp; }
