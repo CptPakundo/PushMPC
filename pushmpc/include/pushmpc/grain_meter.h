@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <format>
 #include <fstream>
@@ -31,6 +32,16 @@
 #include <thread>
 #include <vector>
 #include "grain_meter_capture.h"
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+#define PUSHMPC_GM_X86 1
+#include <immintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#define PUSHMPC_GM_AVX2_FN
+#else
+#define PUSHMPC_GM_AVX2_FN __attribute__((target("avx2")))
+#endif
+#endif
 
 namespace pushmpc::grainmeter::ref {
 constexpr int NB = 6;
@@ -267,6 +278,91 @@ template <class T> Srch search(const Img& Lt, const std::vector<T>& Wn, int R, i
         s.d.v[2 * t] = (float)(s.jy[t] - R); s.d.v[2 * t + 1] = (float)(s.jx[t] - R); }
     return s;
 }
+// P432 (P425 F + FD): the fast search. Block sums of squared differences in fp32 (SIMD across adjacent dx: SSE2 4 lanes, AVX2 8 lanes
+// when the CPU has it; each lane sums in the verbatim order, so SSE2 = AVX2 = scalar bitwise), the 2x2 tile sum and penalty in double
+// as before. act (optional): only tiles with act[t] are searched (the caller fills the others). Accepted vs the verbatim search by the
+// ruling of 12-05 17:40: band table exact, levels <= 0.01, block-bar misses only from float-level cost ties.
+inline bool HasAvx2()
+{
+#if defined(PUSHMPC_GM_X86)
+    static const bool on = [] {
+#if defined(_MSC_VER) && !defined(__clang__)
+        int r[4]; __cpuid(r, 0); if (r[0] < 7) return false; __cpuid(r, 1); if (!(r[2] & (1 << 27)) || !(r[2] & (1 << 28))) return false;
+        if ((_xgetbv(0) & 6) != 6) return false; __cpuidex(r, 7, 0); return (r[1] & (1 << 5)) != 0;
+#else
+        return __builtin_cpu_supports("avx2") != 0;
+#endif
+    }();
+    return on;
+#else
+    return false;
+#endif
+}
+// TEST ONLY: PUSHMPC_TEST_GRAIN_VERBATIM=1 runs the verbatim (P365-checked) search instead, for comparison
+inline bool VerbatimSearch() { static const bool on = [] {
+#if defined(_MSC_VER)
+#pragma warning(suppress : 4996)
+#endif
+        const char* v = std::getenv("PUSHMPC_TEST_GRAIN_VERBATIM"); return v && std::string(v) == "1"; }(); return on; }
+inline const char* FastPathName() { return VerbatimSearch() ? "verbatim" : (HasAvx2() ? "fast AVX2" : "fast SSE2"); }
+#if defined(PUSHMPC_GM_X86)
+PUSHMPC_GM_AVX2_FN inline int bsAvx2(float* bs, size_t stride, const float* wp, size_t WP, const float* L, int W, int H, int bY, int bX, int S, int dy, int n)
+{
+    int ix = 0;
+    for (; ix + 8 <= n; ix += 8) { __m256 acc = _mm256_setzero_ps();
+        for (int yy = 0; yy < S; ++yy) { int y = bY * S + yy; const float* wr = wp + (size_t)clampi(y + dy, 0, H - 1) * WP + ix; const float* lr = L + (size_t)y * W;
+            for (int xx = 0; xx < S; ++xx) { int x = bX * S + xx; __m256 d = _mm256_sub_ps(_mm256_set1_ps(lr[x]), _mm256_loadu_ps(wr + x)); acc = _mm256_add_ps(acc, _mm256_mul_ps(d, d)); } }
+        alignas(32) float o[8]; _mm256_store_ps(o, acc); for (int k = 0; k < 8; ++k) bs[(size_t)(ix + k) * stride] = o[k]; }
+    return ix;
+}
+inline int bsSse2(float* bs, size_t stride, const float* wp, size_t WP, const float* L, int W, int H, int bY, int bX, int S, int dy, int n, int ix)
+{
+    for (; ix + 4 <= n; ix += 4) { __m128 acc = _mm_setzero_ps();
+        for (int yy = 0; yy < S; ++yy) { int y = bY * S + yy; const float* wr = wp + (size_t)clampi(y + dy, 0, H - 1) * WP + ix; const float* lr = L + (size_t)y * W;
+            for (int xx = 0; xx < S; ++xx) { int x = bX * S + xx; __m128 d = _mm_sub_ps(_mm_set1_ps(lr[x]), _mm_loadu_ps(wr + x)); acc = _mm_add_ps(acc, _mm_mul_ps(d, d)); } }
+        alignas(16) float o[4]; _mm_store_ps(o, acc); for (int k = 0; k < 4; ++k) bs[(size_t)(ix + k) * stride] = o[k]; }
+    return ix;
+}
+#endif
+template <class T> Srch searchF(const Img& Lt, const std::vector<T>& Wn, int R, int S, double lam, double bias, const std::vector<uint8_t>* act)
+{
+    int H = Lt.H, W = Lt.W, by = H / S, bx = W / S; Srch s; s.R = R; s.ny = by - 1; s.nx = bx - 1; int n = 2 * R + 1, nt = s.ny * s.nx, nb = by * bx;
+    int WP = W + 2 * R; std::vector<float> wp((size_t)H * WP);
+    for (int y = 0; y < H; ++y) for (int i = 0; i < WP; ++i) wp[(size_t)y * WP + i] = (float)Wn[(size_t)y * W + clampi(i - R, 0, W - 1)];
+    std::vector<uint8_t> need(nb, act ? 0 : 1);
+    if (act) for (int t = 0; t < nt; ++t) if ((*act)[t]) { int ty = t / s.nx, tx = t % s.nx; need[ty * bx + tx] = need[(ty + 1) * bx + tx] = need[ty * bx + tx + 1] = need[(ty + 1) * bx + tx + 1] = 1; }
+    std::vector<float> bs((size_t)n * n * nb, 0.0f); [[maybe_unused]] const bool avx = HasAvx2();
+    for (int iy = 0; iy < n; ++iy) { int dy = iy - R;
+        for (int b = 0; b < nb; ++b) { if (!need[b]) continue; int bY = b / bx, bX = b % bx; int ix = 0; float* out = bs.data() + (size_t)iy * n * nb + b;
+#if defined(PUSHMPC_GM_X86)
+            if (avx) ix = bsAvx2(out, (size_t)nb, wp.data(), (size_t)WP, Lt.v.data(), W, H, bY, bX, S, dy, n);
+            ix = bsSse2(out, (size_t)nb, wp.data(), (size_t)WP, Lt.v.data(), W, H, bY, bX, S, dy, n, ix);
+#endif
+            for (; ix < n; ++ix) { float a = 0.0f;
+                for (int yy = 0; yy < S; ++yy) { int y = bY * S + yy; const float* wr = wp.data() + (size_t)clampi(y + dy, 0, H - 1) * WP + ix; const float* lr = Lt.v.data() + (size_t)y * W;
+                    for (int xx = 0; xx < S; ++xx) { int x = bX * S + xx; float d = lr[x] - wr[x]; a = a + d * d; } }
+                out[(size_t)ix * nb] = a; } } }
+    double npx = (double)(2 * S) * (2 * S); s.C.assign((size_t)n * n * nt, 0.0f);
+    for (int q = 0; q < n * n; ++q) { int dy = q / n - R, dx = q % n - R; double pen = (1e-3 + lam * npx) * (dy * dy + dx * dx); const float* B = bs.data() + (size_t)q * nb;
+        for (int t = 0; t < nt; ++t) { if (act && !(*act)[t]) continue; int ty = t / s.nx, tx = t % s.nx;
+            double c = (((double)B[ty * bx + tx] + (double)B[(ty + 1) * bx + tx]) + (double)B[ty * bx + tx + 1]) + (double)B[(ty + 1) * bx + tx + 1];
+            float v = (float)(c + pen); if (q == R * n + R) v = v * (float)bias; s.C[(size_t)q * nt + t] = v; } }
+    s.d = Fld{s.ny, s.nx, std::vector<float>((size_t)nt * 2, 0.0f)}; s.jy.assign(nt, R); s.jx.assign(nt, R); s.bc.assign(nt, INFINITY); s.sc.assign(nt, INFINITY); s.edge.assign(nt, 0);
+    for (int t = 0; t < nt; ++t) { if (act && !(*act)[t]) continue;
+        int k = 0; float bv = s.C[t]; for (int q = 1; q < n * n; ++q) if (s.C[(size_t)q * nt + t] < bv) { bv = s.C[(size_t)q * nt + t]; k = q; }
+        float sv = INFINITY; for (int q = 0; q < n * n; ++q) if (q != k && s.C[(size_t)q * nt + t] < sv) sv = s.C[(size_t)q * nt + t];
+        s.jy[t] = k / n; s.jx[t] = k % n; s.bc[t] = bv; s.sc[t] = sv; s.edge[t] = s.jy[t] == 0 || s.jy[t] == 2 * R || s.jx[t] == 0 || s.jx[t] == 2 * R;
+        s.d.v[2 * t] = (float)(s.jy[t] - R); s.d.v[2 * t + 1] = (float)(s.jx[t] - R); }
+    return s;
+}
+// FD dedupe (P425 prereg: radius 2 tiles): a candidate's tile whose 5x5 window of the candidate field equals an earlier candidate's
+// bitwise has the same costs, so its search is skipped and its results copied (P425 S3: exact on 64/64 units)
+inline bool winEq(const Fld& A, const Fld& B, int ty, int tx)
+{
+    for (int i = std::max(0, ty - 2); i <= std::min(A.ny - 1, ty + 2); ++i) for (int j = std::max(0, tx - 2); j <= std::min(A.nx - 1, tx + 2); ++j)
+        if (std::memcmp(&A.v[((size_t)i * A.nx + j) * 2], &B.v[((size_t)i * B.nx + j) * 2], 2 * sizeof(float))) return false;
+    return true;
+}
 inline Fld para(const Srch& s)
 {
     int n = 2 * s.R, m = n + 1, nt = s.ny * s.nx; Fld o{s.ny, s.nx, std::vector<float>((size_t)nt * 2, 0.0f)};
@@ -294,7 +390,7 @@ struct Rec { int ny, nx, R; std::vector<int> k; std::vector<float> bc, sc; };
 constexpr int kMeterRC = 8, kMeterRF = 8, kRemoverRC = 8, kRemoverRF = 4;   // search radii (coarsest / finer levels) per path
 // p127.align(Gt, Nb, 8) with the phasecorr seed taken as input (shift_int applied). RC: search radius at the coarsest level,
 // RF: at the finer levels (meter 8 = p127.align; remover 4 = the m0 defaults the remover was tuned with, P356/P360/P364; ruling P379).
-inline std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, const Img& Yn0, int sy0, int sx0, int RC, int RF, std::vector<Rec>& rec, std::vector<double>* edgeShare = nullptr)
+inline std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, const Img& Yn0, int sy0, int sx0, int RC, int RF, std::vector<Rec>& rec, std::vector<double>* edgeShare = nullptr, bool fast = false)
 {
     const int S = 8, LEVELS = 4; const double lam = 1.0, c0 = S - 0.5; Img Yn = Yn0;
     for (int y = 0; y < Yn.H; ++y) for (int x = 0; x < Yn.W; ++x) Yn.v[(size_t)y * Yn.W + x] = Yn0.at(clampi(y + sy0, 0, Yn.H - 1), clampi(x + sx0, 0, Yn.W - 1));
@@ -316,13 +412,21 @@ inline std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, co
             float md[2] = {2 * medianf(m0v), 2 * medianf(m1v)}; Fld g{nty, ntx, std::vector<float>((size_t)nty * ntx * 2)};
             for (int t = 0; t < nty * ntx; ++t) { g.v[2 * t] = md[0]; g.v[2 * t + 1] = md[1]; } cands.push_back(g);
         }
-        Fld bestF; std::vector<float> bestc; std::vector<uint8_t> bestE;
-        for (auto& P : cands) {
-            Fld pf = pix(P, H, W, S); std::vector<double> Wn = warp_bil(Ln[l], pf); Srch s = search(Lt[l], Wn, R, S, lm, 0.98); log(s);
+        Fld bestF; std::vector<float> bestc; std::vector<uint8_t> bestE; std::vector<Srch> done; const int nt = nty * ntx;
+        for (size_t c = 0; c < cands.size(); ++c) { const Fld& P = cands[c];
+            std::vector<uint8_t> act; std::vector<int> from; const bool dd = fast && c > 0;
+            if (dd) { act.assign(nt, 1); from.assign(nt, -1);
+                for (int t = 0; t < nt; ++t) for (size_t c2 = 0; c2 < c; ++c2) if (winEq(cands[c2], P, t / ntx, t % ntx)) { act[t] = 0; from[t] = (int)c2; break; } }
+            Fld pf = pix(P, H, W, S); std::vector<double> Wn = warp_bil(Ln[l], pf);
+            Srch s = fast ? searchF(Lt[l], Wn, R, S, lm, 0.98, dd ? &act : nullptr) : search(Lt[l], Wn, R, S, lm, 0.98);
+            if (dd) for (int t = 0; t < nt; ++t) if (!act[t]) { const Srch& o = done[from[t]];   // skipped: the earlier candidate's results (same costs)
+                s.jy[t] = o.jy[t]; s.jx[t] = o.jx[t]; s.bc[t] = o.bc[t]; s.sc[t] = o.sc[t]; s.edge[t] = o.edge[t]; s.d.v[2 * t] = o.d.v[2 * t]; s.d.v[2 * t + 1] = o.d.v[2 * t + 1]; }
+            log(s);
             Fld Fc = P; for (size_t i = 0; i < Fc.v.size(); ++i) Fc.v[i] = P.v[i] + s.d.v[i];
             if (l == 0) { Fld p = para(s); for (size_t i = 0; i < Fc.v.size(); ++i) Fc.v[i] = Fc.v[i] + p.v[i]; }
             if (bestc.empty()) { bestc = s.bc; bestF = Fc; bestE = s.edge; }
-            else for (size_t t = 0; t < bestc.size(); ++t) if (s.bc[t] < bestc[t]) { bestc[t] = s.bc[t]; bestF.v[2 * t] = Fc.v[2 * t]; bestF.v[2 * t + 1] = Fc.v[2 * t + 1]; bestE[t] = s.edge[t]; }
+            else for (size_t t = 0; t < bestc.size(); ++t) if ((!dd || act[t]) && s.bc[t] < bestc[t]) { bestc[t] = s.bc[t]; bestF.v[2 * t] = Fc.v[2 * t]; bestF.v[2 * t + 1] = Fc.v[2 * t + 1]; bestE[t] = s.edge[t]; }
+            if (fast && c + 1 < cands.size()) { s.C.clear(); s.C.shrink_to_fit(); done.push_back(std::move(s)); }
         }
         if (edgeShare) {   // m0b.edge_active(st, S, (0, h, 0, w), margin 32): % of edge-hit tiles whose centre lies 32 px inside the tile
             double sc = double(1 << l), hit = 0, cnt = 0;
@@ -334,7 +438,7 @@ inline std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, co
     for (int it = 0; it < 2; ++it) {
         int H = Lt[0].H, W = Lt[0].W; Fld pf = pix(F, H, W, S); std::vector<float> vy((size_t)H * W), vx((size_t)H * W);
         for (size_t i = 0; i < vy.size(); ++i) { vy[i] = pf.v[2 * i]; vx[i] = pf.v[2 * i + 1]; }
-        Img Wn = warp_bic(Ln[0], vy, vx); Srch s = search(Lt[0], Wn.v, 1, S, 0.0, 1.0); log(s); Fld p = para(s);
+        Img Wn = warp_bic(Ln[0], vy, vx); Srch s = fast ? searchF(Lt[0], Wn.v, 1, S, 0.0, 1.0, nullptr) : search(Lt[0], Wn.v, 1, S, 0.0, 1.0); log(s); Fld p = para(s);
         for (size_t i = 0; i < F.v.size(); ++i) F.v[i] = (F.v[i] + s.d.v[i]) + p.v[i];
     }
     Fld pf = pix(F, Yt.H, Yt.W, S); std::vector<float> fy((size_t)Yt.H * Yt.W), fx(fy.size());
@@ -397,12 +501,16 @@ static double nppct(std::vector<double> v, double q)   // numpy 'linear' percent
 }
 struct Unit { int seed[2][2]; double pcgap[2]; double edgeMax = 0; std::vector<double> em; std::vector<int> fb; std::vector<float> fm; std::vector<double> pb, ge, lvl;
               std::vector<float> fl[2][2]; Img W[2], Avg; std::vector<double> S; Img hpG; };
-inline Unit frontUnit(const Img& G, const Img& N0, const Img& N1, bool full)
+// path: 0 = the default (fast; verbatim with the TEST ONLY env PUSHMPC_TEST_GRAIN_VERBATIM=1), 1 = verbatim, 2 = fast.
+// recOut (tests): every search's per-tile argmin / best / second-best cost, both neighbours in order.
+inline Unit frontUnit(const Img& G, const Img& N0, const Img& N1, bool full, int path = 0, std::vector<Rec>* recOut = nullptr)
 {
     const int B = 16, EV = 96, H = G.H, Wd = G.W; Unit u; const Img* N[2] = {&N0, &N1};
+    const bool fast = path == 2 || (path == 0 && !VerbatimSearch());
     for (int k = 0; k < 2; ++k) {
         auto s = phasecorr(G, *N[k], &u.pcgap[k]); u.seed[k][0] = s.first; u.seed[k][1] = s.second; std::vector<Rec> rec; std::vector<double> es;
-        auto fl = align(G, *N[k], s.first, s.second, kMeterRC, kMeterRF, rec, &es); for (double e : es) u.edgeMax = std::max(u.edgeMax, e);
+        auto fl = align(G, *N[k], s.first, s.second, kMeterRC, kMeterRF, rec, &es, fast);
+        if (recOut) recOut->insert(recOut->end(), rec.begin(), rec.end()); for (double e : es) u.edgeMax = std::max(u.edgeMax, e);
         u.fl[k][0] = fl.first; u.fl[k][1] = fl.second; u.W[k] = warp_bic(*N[k], fl.first, fl.second); }
     u.Avg = Img{H, Wd, std::vector<float>(G.v.size())};
     for (size_t i = 0; i < G.v.size(); ++i) u.Avg.v[i] = ((G.v[i] + u.W[0].v[i]) + u.W[1].v[i]) / 3.0f;
@@ -507,7 +615,7 @@ private:
     std::mutex mu_; std::condition_variable cv_, done_;
     std::deque<Raw> raw_; std::deque<Trip> work_;
     bool stop_ = false, drain_ = false;
-    uint64_t shot_ = 0; std::vector<ref::Block> blocks_; int trips_ = 0;
+    uint64_t shot_ = 0; std::vector<ref::Block> blocks_; int trips_ = 0; double feMs_ = 0; int feTiles_ = 0;
     std::vector<std::pair<uint64_t, ref::Result>> results_;
     std::thread th_;   // last: starts after the members above exist
 
@@ -544,7 +652,9 @@ private:
     {
         if (trips_ == 0) return;
         const ref::Result res = ref::meter(blocks_, kKhp, true);
-        log_(std::format("TEST ONLY grain meter: shot {} measured ({} triplet(s), {} flat blocks, rule G3){}", shot_, trips_, blocks_.size(), FormatResult(res)));
+        log_(std::format("TEST ONLY grain meter: shot {} measured ({} triplet(s), {} flat blocks, rule G3; front end {}, {:.0f} ms per tile over {} tile(s)){}", shot_, trips_,
+                         blocks_.size(), ref::fe::FastPathName(), feTiles_ ? feMs_ / feTiles_ : 0.0, feTiles_, FormatResult(res)));
+        feMs_ = 0; feTiles_ = 0;
         { std::lock_guard l(mu_); results_.emplace_back(shot_, res); }
         blocks_.clear(); trips_ = 0;
     }
@@ -552,7 +662,9 @@ private:
     {
         if (t.shot != shot_) { CloseShot(); shot_ = t.shot; }
         const int j = t.next;
+        const auto t0 = std::chrono::steady_clock::now();
         const ref::fe::Unit u = ref::fe::frontUnit(t.slot[1][j], t.slot[0][j], t.slot[2][j], false);
+        feMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); ++feTiles_;
         for (size_t i = 0; i < u.fb.size(); ++i) blocks_.push_back({u.pb[i], u.fm[i], u.ge[i], u.lvl[i], int64_t(kCentre[t.triplet]), int64_t(j)});
         if (++t.next == kTiles) { ++trips_; if (t.triplet == kTriplets - 1) CloseShot(); }
     }

@@ -2278,10 +2278,42 @@ int main()
                     }
                 }
                 int tables = 0, sums = 0; for (auto& l : lines) { tables += l.find(" measured (") != std::string::npos; sums += l.find("taken by the worker") != std::string::npos; }
-                check(accepted == 4 && st && dl <= 1e-6 && ds <= 1e-6 && tables == 1 && sums == 4,
-                      L"grain meter worker: reference tiles -> the tool's per-band table (n, states, clip, limits exact; sigma, level within 1e-6)",
+                // P432: the worker runs the fast front end (fp32 SIMD search + dedupe); ruling 12-05 17:40: counts, states, clip exact, levels <= 0.01
+                check(accepted == 4 && st && dl <= 0.01 && ds <= 0.01 && tables == 1 && sums == 4,
+                      std::format(L"grain meter worker ({}): reference tiles -> the tool's per-band table (n, states, clip, limits exact; sigma, level within 0.01)", [] { const std::string n = gm::ref::fe::FastPathName(); return std::wstring(n.begin(), n.end()); }()),
                       std::format(L"{} of 4 accepted, level diff {:.3g}, sigma diff {:.3g}, {} table line(s), {} checksum line(s)", accepted, dl, ds, tables, sums));
                 for (auto& l : lines) if (l.find(" measured (") != std::string::npos) printf("  %s\n", l.c_str());
+                // P432 block bars, fast vs verbatim per unit (pb, ge rel 1e-4; fm abs 1e-4; flat lists and lvl exact). A unit's misses are accepted
+                // only when its first diverging search differs at float-level cost ties alone (verbatim best vs second-best rel gap <= 1e-6)
+                {
+                    auto tileOf = [&](int sl, int j) { gm::ref::fe::Img im{512, 512, std::vector<float>(size_t(512) * 512)};
+                        const uint8_t* p = raw.data() + (size_t(sl) * 16 + j) * 512 * 512 * 2; for (size_t i = 0; i < im.v.size(); ++i) im.v[i] = float(uint16_t(p[2 * i] | (p[2 * i + 1] << 8))); return im; };
+                    int miss = 0, missTie = 0, badUnits = 0, flipUnits = 0, blocks = 0; double mpb = 0, mge = 0, mfm = 0;
+                    for (int u = 0; u < 64; ++u) {
+                        const int t = u / 16, j = u % 16; const auto G = tileOf(3 * t + 1, j), A = tileOf(3 * t, j), B = tileOf(3 * t + 2, j);
+                        std::vector<gm::ref::fe::Rec> rv, rf;
+                        const auto V = gm::ref::fe::frontUnit(G, A, B, false, 1, &rv), F = gm::ref::fe::frontUnit(G, A, B, false, 2, &rf);
+                        int um = V.fb != F.fb ? 1 : 0;
+                        for (size_t i = 0; V.fb == F.fb && i < V.fb.size(); ++i) { ++blocks;
+                            const double rp = std::fabs(F.pb[i] - V.pb[i]) / std::max(std::fabs(V.pb[i]), 1e-300), rg = std::fabs(F.ge[i] - V.ge[i]) / std::max(std::fabs(V.ge[i]), 1e-300),
+                                         af = std::fabs(double(F.fm[i]) - double(V.fm[i]));
+                            mpb = std::max(mpb, rp); mge = std::max(mge, rg); mfm = std::max(mfm, af);
+                            um += rp > 1e-4 || rg > 1e-4 || af > 1e-4 || F.lvl[i] != V.lvl[i]; }
+                        // tie attribution: the first search whose argmins differ; every differing tile there must be a tie in the verbatim costs
+                        bool tie = true; int first = -1;
+                        for (size_t q = 0; q < std::min(rv.size(), rf.size()) && first < 0; ++q)
+                            for (size_t k = 0; k < rv[q].k.size(); ++k) if (rv[q].k[k] != rf[q].k[k]) { first = int(q);
+                                const double gap = (double(rv[q].sc[k]) - double(rv[q].bc[k])) / std::max(std::fabs(double(rv[q].bc[k])), 1e-300); tie = tie && gap <= 1e-6;
+                                printf("  grain meter tie flip: unit %d search %d tile %zu (ty %zu tx %zu): verbatim k %d best %.9g 2nd %.9g (rel gap %.3g) | fast k %d -> %s\n", u, int(q), k,
+                                       k / rv[q].nx, k % rv[q].nx, rv[q].k[k], rv[q].bc[k], rv[q].sc[k], gap, rf[q].k[k], gap <= 1e-6 ? "TIE" : "NOT A TIE"); }
+                        flipUnits += first >= 0;
+                        if (um) { miss += um; if (first >= 0 && tie) missTie += um; else ++badUnits;
+                            printf("  grain meter block-bar miss: unit %d, %d block(s)%s -> %s\n", u, um, V.fb != F.fb ? " (flat list differs)" : "", first >= 0 && tie ? "accepted (tie flip)" : "FAIL (no tie)"); }
+                    }
+                    check(badUnits == 0, L"grain meter fast front end vs verbatim, 64 reference units: block bars met, or missed only after float cost ties (ruling 12-05)",
+                          std::format(L"{} blocks, max pb rel {:.3g} ge rel {:.3g} fm abs {:.3g}; {} miss(es), {} from tie flips; {} unit(s) with argmin flips; {} unit(s) failing",
+                                      blocks, mpb, mge, mfm, miss, missTie, flipUnits, badUnits));
+                }
             }
         }
         wprintf(L"  P71: %d failed\n", p71Fails);
