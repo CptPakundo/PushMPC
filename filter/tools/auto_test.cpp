@@ -1174,6 +1174,43 @@ int main()
             Settings five; five.preset = AutoPreset::Smoothness; five.smoother = 5;
             check(Decide(five, armed, disp, base, {}).multiplier == 5 && Decide(five, anime, disp, base, {}).multiplier == 5, L"Decide F2 " + dn + L": a fixed Smoother stays as set with the route counted");
         }
+        {   // P305, the user's decision (12-05): when Auto's anime upscaler costs a frame generation step beside the driver's
+            // VSR, the presets decide: Prefer visuals keeps the anime upscaler at the lower step, Prefer smoothness the
+            // higher step with the driver's VSR. F2's input (1080p drawn, 4K 240 Hz VRR) with the upscaler on Auto; the
+            // reference is the same input without the anime upscaler. FG quality Medium in both (the step the cost estimate
+            // shows for F2: 10x -> 9x); on the default quality this input loses no step (the anime upscaler then stays)
+            Settings vis; vis.fgQuality = FgQuality::Medium; Settings smo = vis; smo.preset = AutoPreset::Smoothness;
+            Gpu noAnime; noAnime.available &= ~(1u << kCapAnimeSr);
+            const Choice vRef = Decide(vis, anime, d4kVrr, base, noAnime), sRef = Decide(smo, anime, d4kVrr, base, noAnime);
+            const Choice cv = Decide(vis, anime, d4kVrr, base, {}), cs = Decide(smo, anime, d4kVrr, base, {});
+            check(cv.srMethod == Upscaler::Anime && cv.animeModel >= 0 && cv.multiplier < vRef.multiplier && vRef.srMethod == Upscaler::Rtx
+                  && cv.animeSrNote.find(std::format(L"frame generation {}x instead of {}x: Prefer visuals keeps the anime upscaler", cv.multiplier, vRef.multiplier)) != std::wstring::npos,
+                  L"anime SR (P305): Prefer visuals: the anime upscaler at one frame generation step lower (said so)",
+                  std::format(L"{}x anime vs {}x RTX VSR: {}", cv.multiplier, vRef.multiplier, cv.animeSrNote));
+            check(cs.srMethod == Upscaler::Rtx && cs.animeModel < 0 && cs.multiplier == sRef.multiplier && sRef.multiplier > cv.multiplier
+                  && cs.animeSrNote.find(L"candidate ") == 0 && cs.animeSrNote.find(std::format(L"Prefer smoothness keeps {}x with the driver's Video Super Resolution", cs.multiplier)) != std::wstring::npos,
+                  L"anime SR (P305): Prefer smoothness: the same input keeps the higher step with the driver's VSR (the candidate named)",
+                  std::format(L"{}x ({}): {}", cs.multiplier, cs.srMethod == Upscaler::Rtx ? L"RTX VSR" : L"other", cs.animeSrNote));
+            Source dvdA = anime; dvdA.w = 720; dvdA.h = 480;
+            const Choice dv = Decide(vis, dvdA, d4kVrr, base, {}), ds = Decide(smo, dvdA, d4kVrr, base, {});
+            check(dv.srMethod == Upscaler::Rtx && ds.srMethod == Upscaler::Rtx && dv.animeSrNote.find(L"DVD size and below") != std::wstring::npos
+                  && ds.animeSrNote.find(L"DVD size and below") != std::wstring::npos,
+                  L"anime SR (P305): DVD size keeps the driver's VSR under both presets", dv.animeSrNote + L" | " + ds.animeSrNote);
+            Settings pvA = vis, psA = smo, pvR = vis, psR = smo;
+            pvA.upscaler = psA.upscaler = Upscaler::Anime; pvR.upscaler = psR.upscaler = Upscaler::Rtx;
+            const Choice pa1 = Decide(pvA, anime, d4kVrr, base, {}), pa2 = Decide(psA, anime, d4kVrr, base, {});
+            const Choice pr1 = Decide(pvR, anime, d4kVrr, base, {}), pr2 = Decide(psR, anime, d4kVrr, base, {});
+            check(pa1.srMethod == Upscaler::Anime && pa2.srMethod == Upscaler::Anime && pr1.srMethod == Upscaler::Rtx && pr2.srMethod == Upscaler::Rtx
+                  && pa2.animeSrNote.find(L"Prefer smoothness") == std::wstring::npos,
+                  L"anime SR (P305): a pinned upscaler wins under both presets (anime pinned keeps the lower step under Prefer smoothness)",
+                  std::format(L"anime pinned {}x / {}x, RTX VSR pinned {}x / {}x", pa1.multiplier, pa2.multiplier, pr1.multiplier, pr2.multiplier));
+            // Intel VSR follows the same preset rule (the Intel branch's anime trial)
+            Gpu iv = Family(kIntel, L"Intel Arc B580"); iv.available |= (1u << kCapAnimeSr) | (1u << kCapIvsr); iv.reason[kCapAnimeSr].clear(); iv.reason[kCapIvsr].clear();
+            const Choice ivv = Decide(vis, anime, d4kVrr, base, iv), ivs = Decide(smo, anime, d4kVrr, base, iv);
+            check(ivv.srMethod == Upscaler::Anime && (ivs.srMethod == Upscaler::Anime ? ivs.multiplier >= ivv.multiplier : ivs.multiplier > ivv.multiplier && ivs.animeSrNote.find(L"Prefer smoothness keeps") != std::wstring::npos),
+                  L"anime SR (P305): Intel VSR: Prefer visuals keeps the anime upscaler; Prefer smoothness gives it up only for a higher step",
+                  std::format(L"visuals {}x, smoothness {}x ({}): {}", ivv.multiplier, ivs.multiplier, ivs.srMethod == Upscaler::Anime ? L"anime" : L"driver", ivs.animeSrNote));
+        }
         const Source anime1080{ 1920, 1080, 23.976, false, 0.5 };
         const Choice noRoute = Decide({}, anime1080, d4k, base, {});
         Source heavy = anime1080; heavy.route.repairMs = noRoute.budgetMs; heavy.route.repairShare = 1.0;

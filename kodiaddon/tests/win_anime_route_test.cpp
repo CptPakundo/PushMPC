@@ -274,10 +274,13 @@ static void Windows()
     x = in; x.screenW = 0;
     CHECK(pmk::PlanWindowsAnime(x).route == pmk::WinUpscale::KodiScaler);
     // after pushcore opened: its SR method decides whether the anime model is armed (content_detect.h, every player):
-    // the driver's Video Super Resolution (RTX VSR 0, Intel VSR 4, ZLUDA VSR 5) stays first until the verdict; FSR (1),
-    // NIS (2) and XeSS (3) are no driver VSR, so the anime model takes over while drawn
-    for (unsigned m : {0u, 4u, 5u}) CHECK(pmk::PushcoreSrDriverVsr(true, m) && pmk::PushcoreAnimeAllowed(true, m) == kAnimeSrBeforeDriverVsr);
-    for (unsigned m : {1u, 2u, 3u}) CHECK(!pmk::PushcoreSrDriverVsr(true, m) && pmk::PushcoreAnimeAllowed(true, m));
+    // the driver's Video Super Resolution (RTX VSR 0, Intel VSR 4, ZLUDA VSR 5) stays first at DVD size and below (576
+    // lines), the anime model above it (P305, the MPC filter's rule); FSR (1), NIS (2) and XeSS (3) are no driver VSR,
+    // so the anime model takes over while drawn at any size
+    for (unsigned m : {0u, 4u, 5u}) CHECK(pmk::PushcoreSrDriverVsr(true, m) && pmk::PushcoreAnimeAllowed(true, m, 576) == kAnimeSrBeforeDriverVsr
+                                          && pmk::PushcoreAnimeAllowed(true, m, 480) == kAnimeSrBeforeDriverVsr && pmk::PushcoreAnimeAllowed(true, m, 720)
+                                          && pmk::PushcoreAnimeAllowed(true, m, 1080));
+    for (unsigned m : {1u, 2u, 3u}) CHECK(!pmk::PushcoreSrDriverVsr(true, m) && pmk::PushcoreAnimeAllowed(true, m, 480) && pmk::PushcoreAnimeAllowed(true, m, 1080));
     CHECK(!pmk::PushcoreSrDriverVsr(false, 0));
     KeepUp();
     // HDR: allowed where pushcore feeds the model (its SDR-like proxy), left out where the decoded planes would be fed

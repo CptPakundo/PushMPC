@@ -790,6 +790,24 @@ inline constexpr bool kHoldTransientsAuto = false, kHoldLiveTransientsAuto = tru
 inline constexpr bool kHoldUnexplainedAuto = true;
 // item 4: the sign hold (typeset signs, burned-in lines and credits standing over a pan) on animation
 inline constexpr bool kSignsAuto = true;
+// P305 (the user's decision 12-05): Auto's anime upscaler beside the driver's Video Super Resolution (above DVD size)
+// can cost a frame generation step (1080p drawn on a 4K 240 Hz screen: 10x -> 9x by the cost estimate). The presets
+// decide: Prefer visuals (the default) keeps the anime upscaler at the lower step, Prefer smoothness keeps the higher step
+// with the driver's Video Super Resolution. withAnime: Auto's choice with the anime upscaler; withVsr: the same input
+// without it. A pinned upscaler never comes here (pinned values win).
+inline Choice AnimeSrOrFgStep(AutoPreset preset, Choice withAnime, Choice withVsr)
+{
+    if (withVsr.multiplier <= withAnime.multiplier) return withAnime;   // no frame generation step lost
+    const size_t cut = withAnime.animeSrNote.find(L"; before the driver's");
+    const std::wstring cand = withAnime.animeSrNote.substr(0, cut);
+    if (preset == AutoPreset::Smoothness) {
+        withVsr.animeSrNote = std::format(L"candidate {}; it would lower frame generation to {}x: Prefer smoothness keeps {}x with the driver's Video Super Resolution",
+                                          cand, withAnime.multiplier, withVsr.multiplier);
+        return withVsr;
+    }
+    withAnime.animeSrNote += std::format(L"; frame generation {}x instead of {}x: Prefer visuals keeps the anime upscaler", withAnime.multiplier, withVsr.multiplier);
+    return withAnime;
+}
 inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{})
 {
     Choice r;
@@ -873,8 +891,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             Gpu ga = g; ga.available &= ~((1u << kCapXessSr) | (1u << kCapIvsr));   // no recursion back into this branch
             Choice ca = Decide(s, src, d, c, ga);
             if (ca.srMethod == Upscaler::Anime) {
-                if (g.has(kCapIvsr)) ca.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
-                return ca;
+                if (!g.has(kCapIvsr)) return ca;
+                ca.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
+                Gpu gv = g; gv.available &= ~(1u << kCapAnimeSr);   // the same input with Intel VSR (P305: the presets decide)
+                return AnimeSrOrFgStep(s.preset, std::move(ca), Decide(s, src, d, costsIn, gv));
             }
         }
         Settings sf = s; sf.upscaler = g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis;
@@ -1309,6 +1329,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         const int shown = std::max(1, r.multiplier);
         r.toneMapNote = r.coreToneMap ? std::format(L"PushMPC, {:.2f} ms per source frame (the renderer: {:.2f} ms for {} shown frames)", core, rend, shown)
                                       : std::format(L"the renderer, {:.2f} ms for {} shown frames (PushMPC: {:.2f} ms)", rend, shown, core);
+    }
+    // P305: Auto's anime upscaler before the driver's Video Super Resolution: the presets decide a lost frame generation step
+    if (s.upscaler == Upscaler::Auto && r.srMethod == Upscaler::Anime && r.animeModel >= 0 && (g.has(kCapRtxVsr) || g.has(kCapIvsr))) {
+        Gpu gv = g; gv.available &= ~(1u << kCapAnimeSr);   // no recursion: without the anime upscaler this never comes back here
+        return AnimeSrOrFgStep(s.preset, std::move(r), Decide(s, src, d, costsIn, gv));
     }
     return r;
 }

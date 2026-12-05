@@ -1037,11 +1037,12 @@ private:
             return false;
         }
         std::string upNote;
-        if (sr && !pmk::PushcoreAnimeAllowed(pc->Upscales(), pc->SrMethod())) {
-            // pushcore's upscaler is the driver's Video Super Resolution here: it stays first until the verdict (the
-            // rule every player follows, content_detect.h); the anime model is not armed. Opened only for it (Smoother
-            // off): Kodi's own renderer runs the same Video Super Resolution, so pushcore is not needed
-            upNote = "; the anime upscaler " + plan.autoModel + " is a candidate: Video Super Resolution stays first until the verdict";
+        if (sr && !pmk::PushcoreAnimeAllowed(pc->Upscales(), pc->SrMethod(), unsigned(p->height))) {
+            // pushcore's upscaler is the driver's Video Super Resolution here and the source is DVD size or below: it
+            // stays first (the rule every player follows, content_detect.h); the anime model is not armed. Opened only
+            // for it (Smoother off): Kodi's own renderer runs the same Video Super Resolution, so pushcore is not needed
+            upNote = "; the anime upscaler " + plan.autoModel + " is a candidate: Video Super Resolution stays first at DVD size and below (" +
+                     std::to_string(p->height) + " lines)";
             if (m_settings.smoother == 1 || pc->K() <= 1) {   // no frame generation either (also Auto at x1)
                 engWhy = "pushcore: only its upscaler was wanted" + upNote;
                 Log(ADDON_LOG_INFO, "pushcore not used:%s", upNote.c_str() + 1);

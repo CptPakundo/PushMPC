@@ -479,15 +479,18 @@ static bool SoftwareAdapter()
     return (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 || (d.VendorId == 0x1414 && d.DeviceId == 0x8c);
 }
 
-// Auto's rules shared with every player (content_detect.h): next to the driver's Super Resolution the anime model waits
-// for the verdict; HDR is allowed (pushcore's SDR-like proxy)
+// Auto's rules shared with every player (content_detect.h): next to the driver's Super Resolution the anime model runs
+// above DVD size (P305, the MPC filter's rule), the driver's first at 576 lines and below; HDR is allowed (pushcore's
+// SDR-like proxy)
 static void TestAutoRule()
 {
-    std::printf("== 5b. Auto's shared rules: the driver's Super Resolution first until the verdict, HDR allowed\n");
+    std::printf("== 5b. Auto's shared rules: the driver's Super Resolution first at DVD size and below, HDR allowed\n");
     const bool before = pushmpc::content::kAnimeSrBeforeDriverVsr;
-    CHECK(pmpc::PcsrAutoRefusal(false, 1).empty(), "NIS scaler, SDR: the anime model may run");
-    CHECK(pmpc::PcsrAutoRefusal(true, 1).empty() == before, "driver Super Resolution: %s", pmpc::PcsrAutoRefusal(true, 1).c_str());
-    CHECK(pmpc::PcsrAutoRefusal(false, 16).empty() && pmpc::PcsrAutoRefusal(false, 18).empty(), "PQ / HLG on the NIS scaler: allowed");
+    CHECK(pmpc::PcsrAutoRefusal(false, 1, 480).empty() && pmpc::PcsrAutoRefusal(false, 1, 1080).empty(), "NIS scaler, SDR: the anime model may run");
+    CHECK(pmpc::PcsrAutoRefusal(true, 1, 576).empty() == before && pmpc::PcsrAutoRefusal(true, 1, 480).empty() == before,
+          "driver Super Resolution at DVD size: %s", pmpc::PcsrAutoRefusal(true, 1, 576).c_str());
+    CHECK(pmpc::PcsrAutoRefusal(true, 1, 720).empty() && pmpc::PcsrAutoRefusal(true, 1, 1080).empty(), "driver Super Resolution above DVD size: the anime model may run");
+    CHECK(pmpc::PcsrAutoRefusal(false, 16, 1080).empty() && pmpc::PcsrAutoRefusal(false, 18, 1080).empty(), "PQ / HLG on the NIS scaler: allowed");
 }
 
 // Auto's lateness rule (PcsrLateRule), on source times alone (24 fps): grace, a sustained window, back-off re-arm

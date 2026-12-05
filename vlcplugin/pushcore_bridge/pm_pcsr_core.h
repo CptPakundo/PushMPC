@@ -177,11 +177,12 @@ inline int AnimeModelIndexOf(const std::string& id)
 
 // Auto's anime upscaler in the output, by the rules every player shares (content_detect.h): "" when it may run, else
 // why not. driverSr: the output's scaler is the driver's Super Resolution (RTX / Intel VSR; not NIS): it stays first
-// until the verdict. transfer (H.273): HDR is allowed, pushcore feeds the model its SDR-like proxy.
-inline std::string PcsrAutoRefusal(bool driverSr, int transfer)
+// at DVD size and below (srcH <= 576 lines; P305 = the MPC filter's P302 rule; no presets here: the Prefer visuals
+// behaviour). transfer (H.273): HDR is allowed, pushcore feeds the model its SDR-like proxy.
+inline std::string PcsrAutoRefusal(bool driverSr, int transfer, unsigned srcH)
 {
-    if (!pushmpc::content::AutoAnimeSrBesideVsr(driverSr))
-        return "the driver's Super Resolution stays first until the anime upscaler's verdict";
+    if (!pushmpc::content::AutoAnimeSrBesideVsr(driverSr, srcH))
+        return "the driver's Super Resolution stays first at DVD size and below (" + std::to_string(srcH) + " lines)";
     if (!pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, transfer))
         return "an HDR source (the anime models are made for SDR pictures): the driver's Super Resolution";
     return {};
