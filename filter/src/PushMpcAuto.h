@@ -867,10 +867,15 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (s.upscaler == Upscaler::Auto && !g.has(kCapRtxVsr) && (xessAuto || g.has(kCapIvsr))) {
         // no driver Video Super Resolution here (XeSS SR is a shader upscaler): Auto's anime upscaler comes first on
         // drawn animation, as on every GPU without one (content_detect.h AutoAnimeSrBesideVsr, every player)
-        if (!g.has(kCapIvsr) && g.has(kCapAnimeSr)) {
-            Gpu ga = g; ga.available &= ~(1u << kCapXessSr);
+        // P302 (the user's decision 12-05): with Intel VSR too above DVD size (AutoAnimeSrBesideVsr(true, src.h))
+        const bool animeFirst = !g.has(kCapIvsr) || pushmpc::content::AutoAnimeSrBesideVsr(true, src.h);
+        if (animeFirst && g.has(kCapAnimeSr)) {
+            Gpu ga = g; ga.available &= ~((1u << kCapXessSr) | (1u << kCapIvsr));   // no recursion back into this branch
             Choice ca = Decide(s, src, d, c, ga);
-            if (ca.srMethod == Upscaler::Anime) return ca;
+            if (ca.srMethod == Upscaler::Anime) {
+                if (g.has(kCapIvsr)) ca.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
+                return ca;
+            }
         }
         Settings sf = s; sf.upscaler = g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis;
         Choice cf = Decide(sf, src, d, c, g);
@@ -922,7 +927,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     const bool asked = s.upscaler == Upscaler::Anime;
     if (g.has(kCapAnimeSr) && (asked || (r.animation && r.policy.animeUpscaler)) && !atOutput && src.h <= 1080) {
         const bool driverVsr = g.has(kCapRtxVsr) || g.has(kCapIvsr);   // the driver VSRs this Auto runs (RTX VSR, Intel VSR)
-        const bool autoWants = s.upscaler == Upscaler::Auto && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr) &&
+        const bool autoWants = s.upscaler == Upscaler::Auto && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
                                pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, src.hdr ? 16 : 1);
         // the _DS (denoise + sharpen) variants only where the policy allows them (hand-drawn): on rendered CG they are
         // further from the master than the default scaler (measured), so the plain model even at a low bitrate
@@ -930,8 +935,12 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         const AnimeSrPick pick = PickAnimeSrOrLightest(src.w, src.h, upW, upH, src.fps, lowBitrate && r.policy.animeUpscalerDs, c.card, c.animeSrLearned,
                                                        asked ? AnimeSrModelIndex(s.animeModel) : -1, asked);
         r.animeSrNote = asked ? L"pinned: " + pick.note : pick.note;
-        if ((asked || autoWants) && pick.model >= 0) { method = Upscaler::Anime; r.animeModel = pick.model; c.animeSrMs = pick.ms; }
-        else if (!asked && !autoWants && pick.model >= 0) r.animeSrNote = L"candidate " + pick.note + L"; the driver's Video Super Resolution stays first until the verdict";
+        if ((asked || autoWants) && pick.model >= 0) {
+            method = Upscaler::Anime; r.animeModel = pick.model; c.animeSrMs = pick.ms;
+            if (!asked && driverVsr) r.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
+        }
+        else if (!asked && !autoWants && pick.model >= 0) r.animeSrNote = L"candidate " + pick.note + std::format(L"; the driver's Video Super Resolution stays first at DVD size and below ({} lines)", src.h);
+        else if (!asked && autoWants && driverVsr) r.animeSrNote = L"none fits beside the rest (" + pick.note + L"); the driver's Video Super Resolution instead";
     } else if (asked) {
         r.animeSrNote = !g.has(kCapAnimeSr) ? L"pinned, not available" : src.h > 1080 ? L"pinned, not used: the source is above 1080 lines" : L"pinned, not used: the picture is not enlarged";
     }

@@ -551,18 +551,38 @@ int main()
             check(c3.srMethod != Upscaler::Anime, L"anime SR: never for live action", c3.animeSrNote);
             const Choice e = Decide({}, uhd, d, {}, rdna3);
             check(e.srMethod != Upscaler::Anime, L"anime SR: not on a source at the output size (2x / 4x models only)");
+            // P302, the user's decision (12-05 "anime above DVD size"): with RTX VSR / Intel VSR, Auto picks the anime upscaler
+            // on drawn content above DVD size (taller than 576 lines); DVD size and below keep the driver's VSR first
             const Choice f = Decide({}, bd, d, {}, rtx50);
-            check(f.srMethod == Upscaler::Rtx && f.animeSrNote.find(L"candidate") == 0, L"anime SR: RTX VSR stays first on RTX until the verdict; the candidate is named", f.animeSrNote);
-            {   // the same rule for every driver Video Super Resolution (content_detect.h kAnimeSrBeforeDriverVsr): Intel VSR too
+            check(f.srMethod == Upscaler::Anime && f.animeModel >= 0 && f.animeSrNote.find(L"above DVD size (1080 lines)") != std::wstring::npos,
+                  L"anime SR (P302): 1080p drawn on RTX (driver VSR present): the anime upscaler, the reason named", f.animeSrNote);
+            const Choice f7 = Decide({}, p720, d, {}, rtx50);
+            check(f7.srMethod == Upscaler::Anime, L"anime SR (P302): 720p drawn on RTX: the anime upscaler (above DVD size)", f7.animeSrNote);
+            const Choice fd = Decide({}, dvd, d, {}, rtx50);
+            Source pal = dvd; pal.h = 576;
+            const Choice fp = Decide({}, pal, d, {}, rtx50);
+            check(fd.srMethod == Upscaler::Rtx && fd.animeSrNote.find(L"candidate") == 0 && fd.animeSrNote.find(L"DVD size and below") != std::wstring::npos && fp.srMethod == Upscaler::Rtx,
+                  L"anime SR (P302): DVD size (480 / 576 lines) on RTX: the driver's VSR stays first; the candidate is named", fd.animeSrNote);
+            Settings pinRtx; pinRtx.upscaler = Upscaler::Rtx;
+            Settings pinAnime; pinAnime.upscaler = Upscaler::Anime;
+            check(Decide(pinRtx, bd, d, {}, rtx50).srMethod == Upscaler::Rtx && Decide(pinAnime, dvd, d, {}, rtx50).srMethod == Upscaler::Anime,
+                  L"anime SR (P302): a pinned choice wins (RTX VSR pinned at 1080p, the anime upscaler pinned at DVD size)");
+            Costs heavy; heavy.card = 200.0;   // no anime model fits the frame time beside the rest: the driver's VSR instead
+            const Choice fo = Decide({}, bd, d, heavy, rtx50);
+            check(fo.srMethod == Upscaler::Rtx && fo.animeModel < 0 && fo.animeSrNote.find(L"none fits") == 0,
+                  L"anime SR (P302): over the budget above DVD size: the driver's VSR (said so)", fo.animeSrNote);
+            {   // the same rule for every driver Video Super Resolution (content_detect.h AutoAnimeSrBesideVsr): Intel VSR too
                 Gpu ivsr = rdna3; ivsr.available |= 1u << kCapIvsr; ivsr.reason[kCapIvsr].clear();
-                const Choice iv = Decide({}, bd, d, {}, ivsr);
-                check(iv.srMethod != Upscaler::Anime && iv.animeSrNote.find(L"candidate") == 0, L"anime SR: Intel VSR stays first until the verdict (the shared rule)", iv.animeSrNote);
+                const Choice iv = Decide({}, bd, d, {}, ivsr), ivd = Decide({}, dvd, d, {}, ivsr);
+                check(iv.srMethod == Upscaler::Anime && ivd.srMethod != Upscaler::Anime,
+                      L"anime SR (P302): Intel VSR: the anime upscaler above DVD size, Intel VSR first at DVD size (the shared rule)", iv.animeSrNote + L" | " + ivd.animeSrNote);
                 // an Intel GPU with XeSS SR but no Intel VSR: no driver VSR, so the anime model on drawn animation (as on AMD)
                 Gpu xe = withAnime(Family(kIntel, L"Intel Arc A770")); xe.available |= 1u << kCapXessSr; xe.reason[kCapXessSr].clear();
                 const Choice xa = Decide({}, bd, d, {}, xe), xl = Decide({}, live, d, {}, xe);
                 check(xa.srMethod == Upscaler::Anime && xl.srMethod != Upscaler::Anime, L"anime SR: XeSS-only GPU: the anime model on drawn, XeSS / FSR on live action", xa.animeSrNote + L" | " + xl.sharperNote);
                 Gpu xv = xe; xv.available |= 1u << kCapIvsr; xv.reason[kCapIvsr].clear();
-                check(Decide({}, bd, d, {}, xv).srMethod != Upscaler::Anime, L"anime SR: with Intel VSR too: the driver's VSR stays first");
+                check(Decide({}, dvd, d, {}, xv).srMethod != Upscaler::Anime && Decide({}, bd, d, {}, xv).srMethod == Upscaler::Anime,
+                      L"anime SR (P302): with Intel VSR too: the driver's VSR first at DVD size, the anime upscaler at 1080p");
                 // HDR: pushcore feeds the model its SDR-like proxy (AnimeSrFeed::PushcoreProxy): allowed
                 Source hdrBd = bd; hdrBd.hdr = true; hdrBd.tenBit = true;
                 Display dh = d; dh.hdr = true;   // HDR in and out: the traced path (hdrWorking, the SDR-like proxy)
@@ -1109,6 +1129,7 @@ int main()
         for (const Display& disp : { d4k, d4kVrr }) {
             const std::wstring dn = disp.vrr ? L"240 Hz VRR" : L"240 Hz fixed";
             Settings lm = LadderMed(); lm.lineArt = 1;   // P27: line art pinned on (off in Auto): the route-cost rules with it
+            lm.upscaler = Upscaler::Rtx;   // P302: the route-cost rules on the upscaler these rows were written for (Auto now picks the anime one above DVD size)
             const Choice without = Decide(lm, anime, disp, base, {});
             Source armed = anime; armed.route = f2w3;
             const Choice with = Decide(lm, armed, disp, base, {});
@@ -1611,6 +1632,14 @@ int main()
                   L"admission overlap (P289): P285 run 1, 46 ms after the swap handover, cost -1, 34 of 245 in 1 s: left out (old rules: step down to 2X)");
             check(AdmissionOverlapLeftOut(true, true) == w1 &&!AdmissionOverlapLeftOut(false, true) && !AdmissionOverlapLeftOut(false, false),
                   L"admission overlap (P289): left out only while the old graph is attached (mild or severe alike); none attached -> the normal rules");
+            // P302 (P299 review 5): the left-out span is capped in time from the handover (3500 ms, the swap excuse's cap)
+            check(AdmissionOverlapLeftOut(true, true, 46.0) && AdmissionOverlapLeftOut(true, false, 3499.0) && AdmissionOverlapLeftOut(true, true, -1.0) &&
+                  !AdmissionOverlapLeftOut(true, true, 3500.0) && !AdmissionOverlapLeftOut(true, false, 9000.0) &&
+                  AdmissionOverlapPastCap(true, 3500.0) && !AdmissionOverlapPastCap(false, 9000.0) && !AdmissionOverlapPastCap(true, 1500.0) && kOverlapLeftOutCapMs == 3500.0,
+                  L"admission overlap (P302): left out up to 3500 ms after the handover; a stuck overlap past it is judged by the normal rules");
+            // P302 (P299 review 6a): the Deliver-stall span tag names a quick start apart from a swap
+            check(SwapSpanTag(true, 412.4) == ", quick start +412 ms" && SwapSpanTag(false, 1862.0) == ", swap +1862 ms",
+                  L"Deliver-stall line (P302): \"quick start +N ms\" in a quick start's overlap, \"swap +N ms\" in a swap");
             // item 1 + 2, P285 run 6: a step down 18 ms after the QUICK handover (cost -1) kept 2X for 3079 ms (the quick retire
             // did not reset). Now: the window is left out; and a quick graph that had stepped down hands the full graph full
             // groups at its retire (history and clean count reset, the quick start's grace stays), with one line
@@ -1731,6 +1760,30 @@ int main()
                 check(retireNone, L"parked quick graph (P293, quiet mode): not released at the swap's retire");
                 check(onceEach, L"parked quick graph (P293, quiet mode): released once at pause / seek / file close / low video memory / device loss");
                 check(rel[1] == 1 && rel.size() == 1, L"parked quick graph (P293, retire mode): released once at the swap's retire (unchanged)");
+            }
+            // P302 (P299 review 7): quiet mode, a second swap before any quiet moment: the graph parked from the first swap is
+            // NOT released at the second swap's start; it goes at the second swap's retire; the newest stays for the quiet moment
+            {
+                rel.clear(); ParkedGraph<G> pk; G* retired = &quick;
+                release(pk.Park(retired, true));                       // swap 1 start: the quick graph parked
+                retired = &oldFull;                                    // swap 1 retire: its old graph takes the retired slot
+                while (G* g = pk.TakeAtRetire(true)) release(g);       // quiet: nothing
+                const bool s1 = rel.empty() && pk.Has() && !pk.HasOlder();
+                release(pk.Park(retired, true));                       // swap 2 start: nothing released here
+                const bool s2Start = rel.empty() && retired == nullptr && pk.HasOlder();
+                retired = &other;                                      // swap 2 retire
+                while (G* g = pk.TakeAtRetire(true)) release(g);       // the older one (the quick graph) goes now, once
+                const bool s2Retire = rel[1] == 1 && rel.size() == 1 && pk.Has() && !pk.HasOlder();
+                while (G* g = pk.Take()) release(g);                   // the quiet moment: swap 1's old graph
+                while (G* g = pk.Take()) release(g);
+                check(s1 && s2Start && s2Retire && rel[1] == 1 && rel[2] == 1 && rel.size() == 2 && !pk.Has(),
+                      L"parked graph (P302, quiet mode): a graph parked from the previous swap is not closed at the next swap's start; released at its retire, each once");
+                // an abandoned second swap: the newest back into the retired slot, the older one released (once)
+                rel.clear(); ParkedGraph<G> pa; G* ra = &quick;
+                release(pa.Park(ra, true)); ra = &oldFull; release(pa.Park(ra, true));
+                while (G* g = pa.Unpark(ra)) release(g);
+                check(rel[1] == 1 && rel.size() == 1 && ra == &oldFull && !pa.Has(),
+                      L"parked graph (P302, quiet mode): an abandoned swap puts the newest back and releases the older one once");
             }
         }
         wprintf(L"  round 6: %d failed\n", routeFails);

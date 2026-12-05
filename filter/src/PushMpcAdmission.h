@@ -117,9 +117,18 @@ inline bool SwapExcusedBeforeHandover(bool swapOpen, bool handedOver, double msS
 // either graph: it is left out, severe or not (no step down, not pushed into the history, no clean window), as the plain
 // reload leaves its windows out; the retire then starts the new graph at full groups with its grace windows.
 // Returns the trace's exit reason, or nullptr = not in an overlap (the normal rules apply).
-inline const char* AdmissionOverlapLeftOut(bool oldGraphAttached, bool swap)
+// P302 (P299 review 5): the left-out span is capped in time, kOverlapLeftOutCapMs from the handover (the swap excuse's
+// cap; P286 measured handover -> retire well under it): an old graph that keeps trickling frames but never retires does
+// not keep admission switched off; past the cap the windows are judged by the normal rules (AdmissionOverlapPastCap).
+// msSinceHandover < 0 = unknown (no handover time): not capped.
+constexpr double kOverlapLeftOutCapMs = kSwapExcuseBeforeHandoverMs;
+inline bool AdmissionOverlapPastCap(bool oldGraphAttached, double msSinceHandover)
 {
-    if (!oldGraphAttached) return nullptr;
+    return oldGraphAttached && msSinceHandover >= kOverlapLeftOutCapMs;
+}
+inline const char* AdmissionOverlapLeftOut(bool oldGraphAttached, bool swap, double msSinceHandover = -1.0)
+{
+    if (!oldGraphAttached || AdmissionOverlapPastCap(oldGraphAttached, msSinceHandover)) return nullptr;
     return swap ? "left out: handover..retire (the old graph's last frames, the new graph's level)"
                 : "left out: quick handover..quick retire (the quick graph's last frames, the full graph's level)";
 }
@@ -216,6 +225,13 @@ inline AdmQuickRetire AdmissionAtQuickRetire(bool admission, int levelWas, int h
                            : "FG admission: the full graph starts at full groups at the quick graph's retire (the quick graph's windows had stepped down to no generated frames)" };
 }
 
+// P302 (P299 review 6a): the Deliver-stall line's span tag: "quick start +N ms" in a quick start's overlap (timed from
+// the quick handover), "swap +N ms" in a seamless swap (from the swap's start); the on-screen checker counts them apart
+inline std::string SwapSpanTag(bool quickStart, double msSinceSpanStart)
+{
+    return std::format(", {} +{:.0f} ms", quickStart ? "quick start" : "swap", msSinceSpanStart);
+}
+
 // P291: the idle quick graph parked through a seamless swap (a second retired slot beside the swap's old graph). Nothing
 // is closed at the swap's start any more: that close stalled MPC-VR's Deliver 8-13 ms in 6 of 6 on-screen runs (P288,
 // onset A). The parked graph is released once, after the swap's retire, or together with the retired slot (pause, seek,
@@ -223,16 +239,36 @@ inline AdmQuickRetire AdmissionAtQuickRetire(bool admission, int levelWas, int h
 // state before the swap). Take empties the slot: one owner, one release. Used under the filter's core lock.
 template <class T> struct ParkedGraph {
     T* core = nullptr;
-    // swap start: the retired slot's graph moves here and the retired slot is empty; a graph already parked (not expected:
-    // a swap starts only when none runs) comes back for release
-    T* Park(T*& retired) { if (!retired) return nullptr; T* prev = core; core = retired; retired = nullptr; return prev; }
-    T* Take() { T* c = core; core = nullptr; return c; }
-    // P293: the swap's retire. 'retire' mode releases the parked graph here; 'quiet' mode keeps it for the next quiet moment
-    // (pause, seek / flush, the file closes, video memory short, device lost: all of them Take)
-    T* TakeAtRetire(bool quietMode) { return quietMode ? nullptr : Take(); }
-    // an abandoned swap: back into an empty retired slot (nothing to release); a full one hands it back for release
-    T* Unpark(T*& retired) { if (!core) return nullptr; if (!retired) { retired = Take(); return nullptr; } return Take(); }
-    bool Has() const { return core != nullptr; }
+    // P302 (P299 review 7): quiet release mode keeps the graph parked from the previous swap until the next quiet moment;
+    // when the next swap starts first, it moves here (not closed at the swap's start, the stall P291 removed) and goes at
+    // that swap's retire (TakeAtRetire) or with the next quiet moment (Take)
+    T* older = nullptr;
+    // swap start: the retired slot's graph moves here and the retired slot is empty. A graph already parked: keepOlder
+    // (quiet mode) moves it to 'older' (released at the retire); otherwise (not expected: retire mode releases it at the
+    // retire) it comes back for release, as does an 'older' one already there
+    T* Park(T*& retired, bool keepOlder = false)
+    {
+        if (!retired) return nullptr;
+        T* prev = core; core = retired; retired = nullptr;
+        if (prev && keepOlder && !older) { older = prev; return nullptr; }
+        return prev;
+    }
+    // one graph per call (loop until nullptr): the newest parked first, then the older one
+    T* Take() { if (T* c = core) { core = nullptr; return c; } T* o = older; older = nullptr; return o; }
+    // P293: the swap's retire. 'retire' mode releases the parked graphs here; 'quiet' mode keeps the newest for the next
+    // quiet moment (pause, seek / flush, the file closes, video memory short, device lost: all of them Take) and releases
+    // only an older one (P302). One graph per call (loop until nullptr)
+    T* TakeAtRetire(bool quietMode) { if (T* o = older) { older = nullptr; return o; } return quietMode ? nullptr : Take(); }
+    // an abandoned swap: the newest back into an empty retired slot (nothing to release); a full slot hands it back for
+    // release; an older one is released too. One graph per call (loop until nullptr)
+    T* Unpark(T*& retired)
+    {
+        if (core && !retired) { retired = core; core = nullptr; }
+        if (T* o = older) { older = nullptr; return o; }
+        return Take();
+    }
+    bool Has() const { return core != nullptr || older != nullptr; }
+    bool HasOlder() const { return older != nullptr; }
 };
 
 }  // namespace pm

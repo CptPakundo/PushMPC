@@ -78,6 +78,14 @@ inline constexpr SignGate SignGateFor(int cls, bool cg) { return cls == kDrawn ?
 // The verdict flips this one constant for all of them. Asked for by name ("anime"), the anime model runs regardless.
 inline constexpr bool kAnimeSrBeforeDriverVsr = false;
 inline constexpr bool AutoAnimeSrBesideVsr(bool driverVsr) { return !driverVsr || kAnimeSrBeforeDriverVsr; }
+// The user's decision (12-05, "anime above DVD size"): above DVD size (taller than 576 lines) Auto picks the anime
+// upscaler before the driver's VSR on drawn content; at DVD size and below the driver's VSR stays first. The MPC filter
+// passes the source height; the one-argument form above keeps the older rule for the players not yet switched over.
+inline constexpr unsigned kAnimeSrBeforeDriverVsrAboveLines = 576;
+inline constexpr bool AutoAnimeSrBesideVsr(bool driverVsr, unsigned srcH)
+{
+    return !driverVsr || kAnimeSrBeforeDriverVsr || srcH > kAnimeSrBeforeDriverVsrAboveLines;
+}
 
 // HDR (PQ / HLG) and the anime models, which are trained on SDR pictures. Where they run in pushcore's graph (MPC, the
 // Kodi pushcore route, VLC's output) they take the picture RTX VSR would: an HDR source arrives as the graph's SDR-like

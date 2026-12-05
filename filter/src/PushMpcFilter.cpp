@@ -2920,16 +2920,24 @@ private:
     // P291: the idle quick graph parked through a seamless swap (pm::ParkedGraph, PushMpcAdmission.h; under m_coreLock):
     // released after the swap's retire (RetireOld), or here with the retired slot
     pm::ParkedGraph<PushCore> m_parkedQuick;
+    // P302 (P299 review 6b): after a swap the retired slot holds the swap's old graph, not a quick graph: the lines name it
+    bool m_retiredSwapOld = false, m_parkedSwapOld = false;
+    static const char* IdleGraphName(bool swapOld) { return swapOld ? "the previous swap's old graph" : "the quick graph"; }
     void CloseRetired(const char* why)
     {
-        if (PushCore* q = m_parkedQuick.Take()) {
-            CloseAsync(m_api, q, "the quick graph (parked through the swap)");
-            Log(std::format("quick start: the quick graph parked through the swap is released now ({}{})", why, ParkedReleaseQuiet() ? "; release mode quiet" : ""));
+        while (m_parkedQuick.Has()) {
+            const bool older = m_parkedQuick.core == nullptr;   // Take: the newest parked first, then an older one
+            const char* name = older ? "an older parked graph (from an earlier swap)" : IdleGraphName(m_parkedSwapOld);
+            PushCore* q = m_parkedQuick.Take();
+            CloseAsync(m_api, q, "an idle graph (parked through a swap)");
+            Log(std::format("parked graph released now: {}, parked through the swap ({}{})", name, why, ParkedReleaseQuiet() ? "; release mode quiet" : ""));
         }
         if (!m_retired) return;
-        CloseAsync(m_api, m_retired, "the quick graph");
+        CloseAsync(m_api, m_retired, m_retiredSwapOld ? "the previous swap's old graph" : "the quick graph");
         m_retired = nullptr;
-        Log(std::format("quick start: the idle quick graph is closed now ({})", why));
+        if (m_retiredSwapOld) Log(std::format("seamless swap: the previous swap's idle old graph is closed now ({})", why));
+        else Log(std::format("quick start: the idle quick graph is closed now ({})", why));
+        m_retiredSwapOld = false;
     }
     bool VideoMemoryShort()
     {
@@ -3090,6 +3098,7 @@ private:
     std::atomic<uint32_t> m_trSwapId = 0;
     std::atomic<bool> m_trQuick = false;   // P289: the traced span is a quick start's overlap (quick handover -> quick retire)
     uint32_t m_trSeenId = 0, m_trLines = 0;
+    uint32_t m_admOverlapCapLoggedId = 0;   // P302: the overlap cap line, once per handover
     bool m_trRetired = false;
     pm::AdmShadow m_trBuilt, m_trDesigned;
     void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) m_trEndQpc = Qpc(); }   // the swap ends (retire or abandon)
@@ -4120,8 +4129,9 @@ void CPushMpcFilter::RetireOld(const char* why)
     { std::lock_guard<std::mutex> sl(m_srvLock); m_srvs.clear(); }
     // kept, idle, until a quiet moment (pause, seek, stop) or until video memory runs short: tearing a VFG graph down
     // while another one plays stalls the GPU for one or two frames at 8x (CUDA frees wait for the device)
-    if (m_retired) CloseAsync(m_api, m_retired, "the quick graph");
+    if (m_retired) CloseAsync(m_api, m_retired, m_retiredSwapOld ? "the previous swap's old graph" : "the quick graph");
     m_retired = old;
+    m_retiredSwapOld = m_swap;   // P302: a swap's old graph (the swap is still open here), or the quick graph
     m_quickPhase = false;
     { std::lock_guard<std::mutex> al(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
     m_admGrace = 8;
@@ -4146,10 +4156,16 @@ void CPushMpcFilter::RetireOld(const char* why)
         // old graph sent its last frame and nothing closes it meanwhile. Once per swap
         HandOverVideoSr(old);
         // P291: the quick graph kept idle through the swap goes now, on its own thread (never this one), after the hand-over
-        if (PushCore* q = m_parkedQuick.TakeAtRetire(ParkedReleaseQuiet())) {
-            CloseAsync(m_api, q, "the quick graph (parked through the swap)");
-            Log("quick graph released after the swap's retire (kept idle through the swap)");
-        } else if (m_parkedQuick.Has()) Log("quick graph stays parked after the swap's retire (release mode quiet: it goes at the next quiet moment)");
+        // P302: one graph per TakeAtRetire; an older one parked from an earlier swap (quiet mode) goes here too
+        while (m_parkedQuick.Has()) {
+            const bool older = m_parkedQuick.HasOlder();
+            const char* name = older ? "an older parked graph (from an earlier swap)" : IdleGraphName(m_parkedSwapOld);
+            PushCore* q = m_parkedQuick.TakeAtRetire(ParkedReleaseQuiet());
+            if (!q) break;
+            CloseAsync(m_api, q, "an idle graph (parked through the swap)");
+            Log(std::format("parked graph released after the swap's retire: {} (kept idle through the swap{})", name, older ? "; release mode quiet" : ""));
+        }
+        if (m_parkedQuick.Has()) Log(std::format("parked graph stays parked after the swap's retire: {} (release mode quiet: it goes at the next quiet moment)", IdleGraphName(m_parkedSwapOld)));
         return;
     }
     Log(std::format("quick start: the quick graph retired ({}), {:.0f} ms after it took over", why, QpcMs(Qpc() - m_quickQpc)));
@@ -4216,7 +4232,19 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         std::lock_guard<std::mutex> lk(m_coreLock);
         // P291: the idle quick graph is parked, not closed: its close at the swap's start stalled the renderer's Deliver
         // 8-13 ms (P288 onset A, 6 of 6 runs); it is released after the swap's retire (RetireOld) or with the retired slot
-        if (PushCore* prev = m_parkedQuick.Park(m_retired)) CloseAsync(m_api, prev, "the quick graph (parked before)");
+        // P302 (P299 review 7): quiet mode: a graph still parked from the previous swap is kept (released at this swap's
+        // retire), not closed here at the swap's start
+        const bool hadParked = m_parkedQuick.Has(), wasSwapOld = m_retiredSwapOld, moving = m_retired != nullptr;
+        if (PushCore* prev = m_parkedQuick.Park(m_retired, ParkedReleaseQuiet())) {
+            CloseAsync(m_api, prev, "an idle graph (parked before)");
+            Log("settings reload: an idle graph parked before is released at the swap's start (not expected)");
+        }
+        if (moving) {
+            if (hadParked && m_parkedQuick.HasOlder())
+                Log("settings reload: release mode quiet: the graph parked through the previous swap stays parked through this one; it goes at this swap's retire (not at its start)");
+            m_parkedSwapOld = wasSwapOld;
+            m_retiredSwapOld = false;
+        }
         parked = m_parkedQuick.Has();
         m_api->setSettings(m_core, &m_runSettings);   // the running graph plays on as it was built
         m_swapJob = job; m_swap = true; m_swapPs = ps; m_swapQpc = Qpc(); m_quickQpc = m_swapQpc;
@@ -4225,10 +4253,12 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         m_quickPhase = true;   // Auto and further reloads wait until the new graph took over (as at the quick start)
     }
     m_settingsPending = false;
-    Log(std::format("settings reload: parked quick graph release mode: {}", ParkedReleaseQuiet() ? "quiet (only at pause, seek, file close, low video memory or device loss)" : "retire (right after the swap's retire)"));
+    // P302 (P299 review 6c): the release mode only when something is parked
+    if (parked) Log(std::format("settings reload: parked graph release mode: {}", ParkedReleaseQuiet() ? "quiet (only at pause, seek, file close, low video memory or device loss)" : "retire (right after the swap's retire)"));
     Log(std::format("settings reload: seamless swap: the running graph keeps playing while a new graph opens beside it ({:.1f} GB free, {:.1f} GB needed){}",
         in.roomBytes / 1073741824.0, (in.needBytes + pm::reload::kSwapMarginBytes) / 1073741824.0,
-        parked ? "; the idle quick graph stays parked through the swap (its video memory stays in use until the old graph's retire; the free figure already counts it)" : ""));
+        !parked ? std::string() : std::format("; the idle {} stays parked through the swap (its video memory stays in use until the old graph's retire; the free figure already counts it)",
+                                              m_parkedSwapOld ? "previous swap's old graph" : "quick graph")));
     const PushCoreApi* api = m_api;
     ComPtr<ID3D11Device> dev = m_device;
     const Config cfg = m_cfg;
@@ -4352,7 +4382,9 @@ void CPushMpcFilter::AbandonSwap(const char* why, bool retry)
     if (!m_oldCore) { m_swap = false; SwapTraceEnd(); m_quickPhase = false; }
     // P291: no retire follows: the parked quick graph goes back to the retired slot (closed at the next quiet moment, or
     // first on a rebuild's thread, DoReload); should that slot be taken, it is closed on its own thread
-    if (PushCore* q = m_parkedQuick.Unpark(m_retired)) CloseAsync(m_api, q, "the quick graph (parked through the swap)");
+    { const bool back = m_parkedQuick.core && !m_retired; const bool so = m_parkedSwapOld;   // P302: one graph per Unpark
+      while (PushCore* q = m_parkedQuick.Unpark(m_retired)) CloseAsync(m_api, q, "an idle graph (parked through the swap)");
+      if (back) m_retiredSwapOld = so; }
     Log(std::format("settings reload: seamless swap abandoned ({}){}", why, retry ? ": the graph is rebuilt in place instead" : ""));
     // retry: a holds-only change keeps m_holdsOnlyPending, so DrainBeforeReload keeps the holds as they run (HoldsSwapRefused)
     if (retry) { m_noSwapOnce = true; m_settingsPending = true; SetEvent(m_hSubmit); }
@@ -4509,7 +4541,8 @@ void CPushMpcFilter::DeviceLost(int where, const std::string& what)
         std::lock_guard<std::mutex> lk(m_coreLock);
         if (m_oldCore) { SehClose(m_api, m_oldCore); m_oldCore = nullptr; }
         if (m_retired) { SehClose(m_api, m_retired); m_retired = nullptr; }
-        if (PushCore* q = m_parkedQuick.Take()) SehClose(m_api, q);   // P291
+        while (PushCore* q = m_parkedQuick.Take()) SehClose(m_api, q);   // P291 (P302: each parked one)
+        m_retiredSwapOld = false;
         AbandonSwap("device lost", false); m_swap = false; SwapTraceEnd();
         m_quickPhase = false;
         if (m_core) { SehClose(m_api, m_core); m_core = nullptr; }
@@ -5284,7 +5317,7 @@ void CPushMpcFilter::DelivererLoop()
                 if (span) ++m_dlvSlowSpanLines; else m_dlvSlowLastQpc = q1;
                 Log(std::format("Deliver blocked {:.1f} ms at qpc {:.3f} ms, frame {} (source {}), queue {}{}", QpcMs(q1 - q0), QpcMs(q0),
                     it.kind == 0 ? "real" : it.kind == 1 ? "generated" : "source", it.src, depth,
-                    span ? std::format(", swap +{:.0f} ms", QpcMs(q0 - m_trSwapQpc.load())) : std::string()));
+                    span ? pm::SwapSpanTag(m_trQuick.load(), QpcMs(q0 - m_trSwapQpc.load())) : std::string()));
             }
         }
         if (change && SUCCEEDED(hr)) {
@@ -5431,7 +5464,15 @@ void CPushMpcFilter::AdmissionTick()
         return;
     }
     if (m_State != State_Running) { m_admHistN = 0; m_admGood = 0; trace("not judged: not running (history reset)", -1); return; }
-    if (const char* overlapWhy = pm::AdmissionOverlapLeftOut(oldAttached, swapOpen)) {
+    const double msSinceHandover = trHo ? QpcMs(q - trHo) : -1.0;
+    if (pm::AdmissionOverlapPastCap(oldAttached, msSinceHandover) && m_admOverlapCapLoggedId != trId) {
+        // P302 (P299 review 5): an old graph still attached past the cap: its windows are judged normally from here
+        m_admOverlapCapLoggedId = trId;
+        Log(std::format("FG admission: {} overlap past the {:.0f} ms cap ({:.0f} ms since the handover, old graph still attached): windows judged by the normal rules",
+            trQuick ? "quick start" : "swap", pm::kOverlapLeftOutCapMs, msSinceHandover));
+        if (trOn) Log(std::format("FG admission trace: overlap cap {:.0f} ms reached, judged normally from here", pm::kOverlapLeftOutCapMs));
+    }
+    if (const char* overlapWhy = pm::AdmissionOverlapLeftOut(oldAttached, swapOpen, msSinceHandover)) {
         // P289 (PushMpcAdmission.h AdmissionOverlapLeftOut): handover..retire (swap or quick start): the old graph's last
         // frames against the new graph's level and (empty) cost; left out, severe or not: no step, no history, no clean
         // window, grace untouched; the retire starts the new graph at full groups (its own windows decide)
@@ -5706,9 +5747,9 @@ void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 }
 void CPushMpcFilter::LogChoice(const char* why, const pm::Choice& c)
 {
-    Log(std::format("Auto ({}): frame generation {} [stopped at: {}]; sharpen {}; clean up {}; SDR to HDR {}; deband {}; animation {}; output {}x{}; predicted {:.1f} ms{} of {:.1f} ms budget; "
+    Log(std::format("Auto ({}): frame generation {} [stopped at: {}]; sharpen {}{}; clean up {}; SDR to HDR {}; deband {}; animation {}; output {}x{}; predicted {:.1f} ms{} of {:.1f} ms budget; "
         "HDR to SDR {} (connected: {}); display {} {:.3f} Hz HDR {} VRR {} ({}) {}; GPU {} ({}, prior factor {:.1f})",
-        why, Narrow(c.smootherNote), Narrow(c.stoppedAt), Narrow(c.sharperNote), Narrow(c.cleanNote), Narrow(c.hdrNote), Narrow(c.debandNote), Narrow(c.animNote), c.outW, c.outH, c.predictedMs,
+        why, Narrow(c.smootherNote), Narrow(c.stoppedAt), Narrow(c.sharperNote), c.animeSrNote.empty() ? std::string() : "; anime upscaler: " + Narrow(c.animeSrNote), Narrow(c.cleanNote), Narrow(c.hdrNote), Narrow(c.debandNote), Narrow(c.animNote), c.outW, c.outH, c.predictedMs,
         c.routeMs > 0 ? std::format(" (with the armed held-frame route's measured {:.1f} ms)", c.routeMs) : std::string(), c.budgetMs,
         c.toneMapNote.empty() ? "-" : Narrow(c.toneMapNote), !InputHdr() ? "-" : m_coreToneMap ? "PushMPC" : "the renderer",
         Narrow(m_display.name), m_display.refreshHz, m_display.hdr ? "on" : "off", m_display.vrr ? "on" : "off", Narrow(m_display.vrrHow), m_display.fullscreen ? "fullscreen" : "windowed",
@@ -6797,7 +6838,8 @@ void CPushMpcFilter::DoReload(bool forced)
     // close it on another thread at the same moment: in 4 of 5 rebuilds neither that close nor the reload returned)
     PushCore* retired = nullptr;
     { std::lock_guard<std::mutex> lk(m_coreLock); retired = m_retired; m_retired = nullptr; m_coreDisc = true; m_lastSubmitPts = INT64_MIN;
-      if (PushCore* q = m_parkedQuick.Unpark(retired)) CloseAsync(m_api, q, "the quick graph (parked through the swap)"); }   // P291: a parked one too
+      while (PushCore* q = m_parkedQuick.Unpark(retired)) CloseAsync(m_api, q, "an idle graph (parked through the swap)");   // P291: a parked one too (P302: each)
+      m_retiredSwapOld = false; }
     if (retired) Log("quick start: the idle quick graph closes first, then the reload (one after the other)");
     DrainCore(false);
     { std::lock_guard<std::mutex> sl(m_sideLock); m_sideByPts.clear(); }
