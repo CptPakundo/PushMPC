@@ -10,6 +10,8 @@
 #include "../../pushmpc/include/pushmpc/cold_groups.h"
 #include "../../pushmpc/include/pushmpc/grain_meter_capture.h"
 #include "../../pushmpc/include/pushmpc/grain_meter.h"
+#include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // P392: the grain removal ABI rows
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <chrono>
@@ -506,6 +508,31 @@ int main()
             Settings hon; hon.hudLock = 1; Settings hoff; hoff.hudLock = kOff;
             check(a.hudLock == kAuto && HudLockValue(a, true) == 2 && HudLockValue(a, false) == 0 && HudLockValue(hon, true) == 1 && HudLockValue(hon, false) == 0
                   && HudLockValue(hoff, true) == 0, L"Steady logos (HUD Lock): Auto by default and gated (2) only with the core's gate; On 1, Off 0");
+        }
+        {   // R10 part 1 (P392): film-grain removal settings plumbing (no pass acts on it yet)
+            // ABI: the new tail sits after hudLock, its own size define, a smaller struct keeps the older sizes
+            check(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_GRAIN
+                  && PUSHCORE_SETTINGS_SIZE_HUD_LOCK == 120u && PUSHCORE_SETTINGS_SIZE_GRAIN == 128u && PUSHCORE_GRAIN_STRENGTH_DEFAULT == 0.8f,
+                  L"grain removal ABI: grainRemoval / grainStrength appended after hudLock (120 -> 128 bytes), default strength 0.8");
+            // the second feature word: its own bit space, bit 15 of the first word stays free for the NR dials
+            check(PUSHCORE_FEATURE2_GRAIN == 1u && (PUSHCORE_FEATURE2_GRAIN & (1u << 15)) == 0,
+                  L"grain removal feature: PUSHCORE_FEATURE2_GRAIN in pushcore_features2 (bit 15 of pushcore_features untouched)");
+            // settings default + Auto presets: Auto (on while the meter has evidence) in both presets; a pinned value wins
+            Settings g; Settings gs; gs.preset = AutoPreset::Smoothness; Settings gon; gon.grainRemoval = 1; Settings goff; goff.grainRemoval = kOff;
+            Settings gonS = gon; gonS.preset = AutoPreset::Smoothness; Settings goffS = goff; goffS.preset = AutoPreset::Smoothness;
+            check(g.grainRemoval == kAuto && g.grainStrength == 0.8 && GrainRemovalValue(g, AutoPreset::Visuals) == 2 && GrainRemovalValue(gs, AutoPreset::Smoothness) == 2
+                  && GrainRemovalValue(gon, AutoPreset::Visuals) == 1 && GrainRemovalValue(gonS, AutoPreset::Smoothness) == 1
+                  && GrainRemovalValue(goff, AutoPreset::Visuals) == 0 && GrainRemovalValue(goffS, AutoPreset::Smoothness) == 0,
+                  L"grain removal Auto presets: default Auto (2) in Prefer visuals and Prefer smoothness; pinned On 1 / Off 0 win in both");
+            const Source gsrc{ 1920, 1040, 23.976, false, 0.5 };
+            const Choice gv = Decide(g, gsrc, d4k, {}, {}), gsm = Decide(gs, gsrc, d4k, {}, {}), gpin = Decide(goffS, gsrc, d4k, {}, {});
+            check(gv.grainRemoval == 2 && gsm.grainRemoval == 2 && gpin.grainRemoval == 0 && gv.grainStrength == 0.8 && !gv.grainNote.empty(),
+                  L"grain removal through Decide: Auto 2 in both presets, pinned Off 0, strength 0.8, a note", gv.grainNote + L" | " + gpin.grainNote);
+            // registry round trip (string form, no registry write): Auto / Off / On and the strength survive, junk falls back
+            check(ParseOnOff(OnOffStr(kAuto), kAuto) == kAuto && ParseOnOff(OnOffStr(kOff), kAuto) == kOff && ParseOnOff(OnOffStr(1), kAuto) == 1
+                  && ParseOnOff(L"", kAuto) == kAuto && GrainStrengthStr(0.8) == L"0.80" && ParseGrainStrength(GrainStrengthStr(0.65)) == 0.65
+                  && ParseGrainStrength(L"") == 0.8 && ParseGrainStrength(L"junk") == 0.8 && ParseGrainStrength(L"5") == 0.8 && ParseGrainStrength(L"0") == 0.8,
+                  L"grain removal registry values: GrainRemoval Auto/Off/On and GrainStrength round-trip; empty, junk or out of range = 0.8");
         }
         {   // NVIDIA VFG up to 16x (8x in the SDK multiplier mode, above in its timestep mode), the usual rules
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 }, low15{ 1920, 1040, 15.0, false, 0.5 };

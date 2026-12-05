@@ -70,6 +70,8 @@
 #define IDC_PM_HUDLOCK_NOTE  1115
 #define IDC_PM_PRESET_LBL    1116
 #define IDC_PM_PRESET        1117
+#define IDC_PM_GRAIN_LBL     1118
+#define IDC_PM_GRAIN         1119
 #define IDC_AB_DIAG          1106
 #define IDC_AB_DIAG_NOTE     1107
 #define IDC_AB_UPDATE        1108

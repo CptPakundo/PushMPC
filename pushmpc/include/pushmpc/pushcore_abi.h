@@ -200,7 +200,14 @@ typedef struct PushCoreSettings {
        and counts on every frame and composes only while a static overlay over a moving picture is found
        (PushCoreStats.hudLockState 4 = running, waiting for an overlay); default 0 (a smaller struct). */
     int32_t hudLock;
+    /* Appended (pushcore_features2() PUSHCORE_FEATURE2_GRAIN; settings plumbing only: read and logged, no pass acts on it
+       yet): film-grain removal on the source before the graph. 0 = off, 1 = on, 2 = Auto (on while the grain meter has
+       evidence); grainStrength = the factor on the measured grain level (0 or out of range = 0.8). A smaller struct gets
+       0 / 0.8. */
+    int32_t grainRemoval;
+    float grainStrength;
 } PushCoreSettings;
+#define PUSHCORE_GRAIN_STRENGTH_DEFAULT 0.8f
 #define PUSHCORE_HELD_FLASH_ONLY 3
 #define PUSHCORE_ANIM_FULL 0
 #define PUSHCORE_ANIM_CAMERA_ONLY 1
@@ -219,6 +226,8 @@ typedef struct PushCoreSettings {
                                             so Flash protection Off dropped it too */
 #define PUSHCORE_SETTINGS_SIZE_BASE 44u  /* sizeof(PushCoreSettings) up to videoHdr (the first ABI 3 layout) */
 #define PUSHCORE_SETTINGS_SIZE_V2 56u    /* ... up to debandStrength (before the frame generation methods) */
+#define PUSHCORE_SETTINGS_SIZE_HUD_LOCK 120u /* ... up to hudLock (before the grain removal fields) */
+#define PUSHCORE_SETTINGS_SIZE_GRAIN 128u    /* ... up to grainStrength */
 #define PUSHCORE_FG_VFG 0u         /* NVIDIA Video Effects frame generation (RTX 40/50; RTX 30 through VfgAmpereCompat) */
 #define PUSHCORE_FG_DLSSG 1u       /* NVIDIA DLSS frame generation, FidelityFX optical flow (RTX 40/50; RTX 30 unlocked) */
 #define PUSHCORE_FG_PUSHFLOW 2u    /* PushFlow (RIFE on DirectML), any DirectX 12 GPU, up to 4x (PUSHCORE_MAX_MULTIPLIER with PUSHCORE_FEATURE_PUSHFLOW16) */
@@ -530,6 +539,10 @@ typedef struct PushCoreSubmitTiming {
 #define PUSHCORE_FEATURE_QUICK_VSR 4096u /* PUSHCORE_FLAG_QUICK_VSR and PushCoreStats.quickVsr (fast start, Route B) */
 #define PUSHCORE_FEATURE_FAST_START 8192u /* pushcore_prewarm / prewarm2 / prewarmRelease and PUSHCORE_FLAG_WARMUP_GPU_ONLY */
 PUSHCORE_API uint32_t pushcore_features(void); /* additive export; absent in older builds (= 0) */
+/* The SECOND feature word (pushcore_features() has no free bit left but 15, promised to the NR dials). Additive export;
+   absent in older builds (= 0). Bits in use: 0. */
+#define PUSHCORE_FEATURE2_GRAIN 1u /* PushCoreSettings.grainRemoval / grainStrength (read and logged; the pass is not in yet) */
+PUSHCORE_API uint32_t pushcore_features2(void);
 
 /* What this GPU and the installed runtime can run (PUSHCORE_FEATURE_FG_METHODS). No instance and no D3D12 device needed;
    only file and adapter checks. rootDir = the runtime root (as PushCoreConfig.pushfpsDir). */
