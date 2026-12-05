@@ -42,6 +42,9 @@
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML
 #include "pmml/upscale.h"
 #endif
+#if __has_include("veyra/Log.h")
+#include "veyra/Log.h"
+#endif
 
 namespace pushmpc {
 
@@ -197,22 +200,34 @@ public:
             // D3D12 fence value not reached yet sat in the shared primary context; another graph's teardown cuMemFree (a context-wide
             // drain holding the driver lock) then waited for it, while this graph's D3D12 queue waited on a VFG job its worker could not
             // launch under that lock: a three-way deadlock at the swap (P312 mode 5, 3 of 4 runs). Bounded like the host path.
+            // P325: the self-timer split into its waits (fence = this CPU wait for the copy in, cuWait = CUDA wait + stream sync,
+            // net = the network, signal = the CUDA signal); p50/p95 in the log every kSplitN frames.
+            const auto tA = std::chrono::steady_clock::now();
             if (fence_->GetCompletedValue() < fenceValue_) {
                 if (FAILED(fence_->SetEventOnCompletion(fenceValue_, event_))) return loseWith("SetEventOnCompletion failed");
                 if (WaitForSingleObject(event_, 5000) != WAIT_OBJECT_0) return loseWith("the GPU did not finish the picture copy in 5 s");
             }
+            const auto tB = std::chrono::steady_clock::now();
             cu_.push(cuCtx_);
+            // P325: wait, sync and signal on our own non-blocking stream. The legacy NULL stream syncs with every blocking stream of
+            // the shared primary context (frame generation's work too): its sync blocked this thread, its signal held the graph's
+            // queue behind that work. PUSHMPC_ANIME_SR_STREAM=0: the NULL stream as before (A/B).
+            CUstream st = cuStream_;
             CUDA_EXTERNAL_SEMAPHORE_WAIT_PARAMS w{};
             w.params.fence.value = fenceValue_;
-            bool ok = cu_.wait(&cuSem_, &w, 1, nullptr) == CUDA_SUCCESS && cu_.sync(nullptr) == CUDA_SUCCESS;
+            bool ok = cu_.wait(&cuSem_, &w, 1, st) == CUDA_SUCCESS && cu_.sync(st) == CUDA_SUCCESS;
+            const auto tC = std::chrono::steady_clock::now();
             if (ok) ok = up_->runRgbaDevice(reinterpret_cast<void*>(cuIn_), reinterpret_cast<void*>(cuOut_), &err);   // returns when written
+            const auto tD = std::chrono::steady_clock::now();
             CUDA_EXTERNAL_SEMAPHORE_SIGNAL_PARAMS sg{};
             sg.params.fence.value = ++fenceValue_;
-            if (ok) ok = cu_.signal(&cuSem_, &sg, 1, nullptr) == CUDA_SUCCESS;
+            if (ok) ok = cu_.signal(&cuSem_, &sg, 1, st) == CUDA_SUCCESS;
             CUcontext popped = nullptr;
             cu_.pop(&popped);
             if (!ok) return loseWith(err.empty() ? std::string("CUDA interop failed") : err);
             if (FAILED(queue->Wait(fence_.Get(), fenceValue_))) return loseWith("Wait failed");
+            const auto tE = std::chrono::steady_clock::now();
+            noteSplit(ms(tA, tB), ms(tB, tC), ms(tC, tD), ms(tD, tE));
         }
 #endif
         else {
@@ -256,10 +271,11 @@ public:
             if (cuMemIn_) cu_.destroyMem(cuMemIn_);
             if (cuMemOut_) cu_.destroyMem(cuMemOut_);
             if (cuSem_) cu_.destroySem(cuSem_);
+            if (cuStream_ && cu_.streamDestroy) cu_.streamDestroy(cuStream_);
             CUcontext popped = nullptr;
             if (cuCtx_) { cu_.pop(&popped); cu_.releaseCtx(cuDev_); }
         }
-        cuIn_ = cuOut_ = 0; cuMemIn_ = cuMemOut_ = nullptr; cuSem_ = nullptr; cuCtx_ = nullptr;
+        cuIn_ = cuOut_ = 0; cuMemIn_ = cuMemOut_ = nullptr; cuSem_ = nullptr; cuCtx_ = nullptr; cuStream_ = nullptr;
 #endif
         up_.reset();
         readback_.Reset(); upload_.Reset(); sharedIn_.Reset(); sharedOut_.Reset(); fence_.Reset(); dmlInRes_.Reset(); dmlOutRes_.Reset(); dmlFence_.Reset();
@@ -337,6 +353,8 @@ private:
         decltype(&cuDestroyExternalSemaphore) destroySem = nullptr;
         decltype(&cuStreamSynchronize) sync = nullptr;
         decltype(&cuMemFree) memFree = nullptr;
+        decltype(&cuStreamCreate) streamCreate = nullptr;      // P325 (optional: without it the NULL stream as before)
+        decltype(&cuStreamDestroy) streamDestroy = nullptr;
         bool loaded() const { return dll && init && sync && memFree; }
         bool load() {
             if (dll) return loaded();
@@ -347,7 +365,8 @@ private:
                 && f(releaseCtx, "cuDevicePrimaryCtxRelease_v2") && f(push, "cuCtxPushCurrent_v2") && f(pop, "cuCtxPopCurrent_v2") && f(importMem, "cuImportExternalMemory")
                 && f(mapBuffer, "cuExternalMemoryGetMappedBuffer") && f(destroyMem, "cuDestroyExternalMemory") && f(importSem, "cuImportExternalSemaphore")
                 && f(wait, "cuWaitExternalSemaphoresAsync") && f(signal, "cuSignalExternalSemaphoresAsync") && f(destroySem, "cuDestroyExternalSemaphore")
-                && f(sync, "cuStreamSynchronize") && f(memFree, "cuMemFree_v2");
+                && f(sync, "cuStreamSynchronize") && f(memFree, "cuMemFree_v2")
+                && (f(streamCreate, "cuStreamCreate"), f(streamDestroy, "cuStreamDestroy_v2"), true);
         }
     } cu_;
     CUdevice cuDev_ = 0;
@@ -355,6 +374,7 @@ private:
     CUexternalMemory cuMemIn_ = nullptr, cuMemOut_ = nullptr;
     CUexternalSemaphore cuSem_ = nullptr;
     CUdeviceptr cuIn_ = 0, cuOut_ = 0;
+    CUstream cuStream_ = nullptr;   // P325: non-blocking stream for the interop wait / sync / signal (nullptr = the NULL stream)
 #endif
     // CUDA (TensorRT-RTX): the shared buffers and fence imported into the primary context of the same adapter
     bool setupCuda(std::string* why) {
@@ -389,6 +409,10 @@ private:
             s.type = CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE; s.handle.win32.handle = hf;
             ok = cu_.importSem(&cuSem_, &s) == CUDA_SUCCESS;
         }
+        const char* sv = std::getenv("PUSHMPC_ANIME_SR_STREAM");
+        if (ok && !(sv && std::atoi(sv) == 0) && cu_.streamCreate && cu_.streamDestroy && cu_.streamCreate(&cuStream_, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS)
+            cuStream_ = nullptr;
+        streamNote_ = cuStream_ ? "own non-blocking stream" : "NULL stream";
         CUcontext popped = nullptr;
         cu_.pop(&popped);
         for (HANDLE h : {hi, ho, hf}) if (h) CloseHandle(h);
@@ -416,6 +440,24 @@ private:
     std::atomic<bool> lost_{false};
     std::atomic<float> lastMs_{-1.f};
     std::string error_, describe_;
+    // P325: split self-timer (CUDA path), per frame: fence, cuWait, net, signal; logged as p50/p95 every kSplitN frames
+    static constexpr size_t kSplitN = 120;
+    std::vector<float> split_[4];
+    uint64_t splitFrames_ = 0;
+    const char* streamNote_ = "NULL stream";
+    static double ms(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
+    void noteSplit(double fence, double cuWait, double net, double signal) {
+        const double v[4] = {fence, cuWait, net, signal};
+        for (int i = 0; i < 4; ++i) split_[i].push_back(float(v[i]));
+        if (++splitFrames_ % kSplitN) return;
+        auto pct = [](std::vector<float> x, double p) { std::sort(x.begin(), x.end()); return double(x[std::min(x.size() - 1, size_t(p * double(x.size())))]); };
+        std::string t;
+        size_t over20 = 0;
+        for (size_t k = 0; k < split_[0].size(); ++k) if (split_[0][k] + split_[1][k] + split_[2][k] + split_[3][k] > 20.f) ++over20;
+        const char* names[4] = {"fence", "cuWait", "net", "signal"};
+        for (int i = 0; i < 4; ++i) { t += std::format(" {} p50 {:.2f} p95 {:.2f} max {:.2f}", names[i], pct(split_[i], 0.5), pct(split_[i], 0.95), pct(split_[i], 1.0)); split_[i].clear(); }
+        veyra::log::info("pushcore", std::format("[anime-sr-split] frames {}-{} ({}):{}; over 20 ms {}", splitFrames_ - kSplitN + 1, splitFrames_, streamNote_, t, over20));
+    }
 };
 #endif
 
