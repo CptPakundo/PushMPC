@@ -1869,6 +1869,21 @@ inline bool ArmedReadMustWait(bool final, size_t unread, size_t ringSize)
 {
     return final || unread > ringSize / 2;
 }
+// P351 (P349 (3a): on the running graph's arm the queue stayed in the presentation-deadline state, where final was true,
+// so every armed read waited for the GPU on the host's submit thread under the host's lock round pushcore; the core lock
+// stayed busy from the arm to the swap and the frames went at the deadline): in the DEADLINE state (final only because
+// the deadline is reached: not the end of stream / idle rule, not the queue switching off, not a drain) an armed read
+// never waits, not even for the result ring. A result already in is used. One not in yet: the frame stays at the head
+// (read later) while older frames are still queued ahead of it (they feed the graph first); once it is itself the oldest
+// queued frame it goes now, answered "not comparable" (as a result that is not there). The other finals wait as before.
+// Wait = a waiting read; Later = no wait, the frame stays while its result is not in; NotKnown = no wait, the frame goes
+// as not comparable when its result is not in.
+enum class ArmedReadMode : uint8_t { Wait, Later, NotKnown };
+inline ArmedReadMode ArmedReadModeOf(bool final, bool deadlineOnly, bool oldestQueued, size_t unread, size_t ringSize)
+{
+    if (final && deadlineOnly) return oldestQueued ? ArmedReadMode::NotKnown : ArmedReadMode::Later;
+    return ArmedReadMustWait(final, unread, ringSize) ? ArmedReadMode::Wait : ArmedReadMode::Later;
+}
 // One queued frame's two compares (s against s - 1, then s against s - 2), read in order. A result is consumed when it is
 // read, so the first one is kept here while the second is not in yet (a retry must not lose it).
 struct TransientRead {

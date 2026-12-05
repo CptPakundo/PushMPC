@@ -2873,7 +2873,7 @@ struct PushCore {
             if (queuedFrames() && (pumpError = pumpHeld(true)) != PUSHCORE_OK) return true;   // the queue switched off: the queue first
             return queuedFrames() == 0 && graph->nextFrameSlotAvailable() && (!xefg || xefg->canSubmit());
         }
-        { PumpSiteScope site(pumpSite, kSiteCanSubmit); if ((pumpError = pumpHeld(pumpFinal())) != PUSHCORE_OK) return true; }
+        { PumpSiteScope site(pumpSite, kSiteCanSubmit); const bool dl = pumpFinal(); if ((pumpError = pumpHeld(dl, false, dl)) != PUSHCORE_OK) return true; }   // P351: the deadline alone
         // the pump may have disarmed the route (routeFeed): this frame then takes submit's direct path, so the graph's
         // slot rule applies, as in the !queueOn() branch above (P147: Q1X "slot=0 still leased" crash)
         if (!queueOn()) {
@@ -3248,6 +3248,17 @@ struct PushCore {
     // round 12, per graph (the teardown line): the armed queue's frames whose read came later without a CPU wait, and the
     // armed reads that waited (> 0.5 ms) by why (the release, the result ring), and the results that were not there
     uint64_t armedReadsLater = 0, armedWaitFinal = 0, armedWaitRing = 0, armedAbsent = 0, armedLaterSeq = UINT64_MAX;
+    // P351, per graph: armed frames released in the deadline state without their result (no wait; not comparable); the
+    // log line: the first 6 per graph, then at most one per 250 ms
+    uint64_t armedDeadlineSkips = 0, deadlineSkipLines = 0, deadlineSkipLinesBase = 0; Clock::time_point deadlineSkipLast{};
+    void deadlineReadSkipped(uint64_t seq, int64_t pts) {
+        ++armedDeadlineSkips;
+        const auto t = Clock::now();
+        if (deadlineSkipLines - deadlineSkipLinesBase >= 6 && std::chrono::duration<double, std::milli>(t - deadlineSkipLast).count() < 250.0) return;
+        ++deadlineSkipLines; deadlineSkipLast = t;
+        veyra::log::info("pushcore", std::format("armed test read skipped in the deadline state: source frame {} (pts {:.3f} s) goes without its result (not comparable), no wait on the GPU under the host lock ({} such frame(s) this graph)",
+            seq, double(pts) / 1e7, armedDeadlineSkips));
+    }
     uint64_t directSlotBusy = 0;   // P151: submits refused BUSY by the direct-path slot guard (must stay 0 after the canSubmit fix)
     // P181 evidence counters (this instance; counting only, no behaviour change): which pump the route's disarms landed in,
     // and how often canSubmit's own pump switched the queue off (the P147 window) and the slot rule then refused
@@ -3598,7 +3609,9 @@ struct PushCore {
     // queued behind the first, or at the end), hands each to the Retimer, and gives the graph what it decided while the
     // graph has a slot. final: the stream paused or ended (no frame for 250 ms) or re-timing went off: frames waiting for
     // the next distinct one go as they are.
-    int pumpHeld(bool final, bool noRead = false) {
+    // P351: deadlineOnly = final only because the presentation deadline is reached (pumpFinal), not the idle rule, the
+    // queue switching off or a drain: the armed reads then never wait (HeldFrames.h ArmedReadModeOf)
+    int pumpHeld(bool final, bool noRead = false, bool deadlineOnly = false) {
         using namespace pushmpc::held;
         std::vector<Action> acts;
         while (!pendingIn.empty()) {
@@ -3631,15 +3644,22 @@ struct PushCore {
                 // the frame stays at the head and the next poll or submit reads it. A result that is not there at all
                 // (never recorded, overwritten) is answered at once as "not comparable", with no read and no wait (a wait
                 // would not bring it; the read that waited answered the same)
-                const bool ring = !final && ArmedReadMustWait(false, pendingIn.size(), pushmpc::HeldDetector::kResults);
-                const bool wait = final || ring;
+                // P351 (HeldFrames.h ArmedReadModeOf): in the deadline state (deadlineOnly) no read waits: a result not in
+                // yet keeps the frame at the head while older frames are queued, else the frame goes as not comparable
+                const bool oldestQueued = waiting.empty() && !repJob.active;
+                const ArmedReadMode mode = ArmedReadModeOf(final, deadlineOnly, oldestQueued, pendingIn.size(), pushmpc::HeldDetector::kResults);
+                const bool wait = mode == ArmedReadMode::Wait;
                 CellGrid grid;
                 const bool wantGrid = (spanVfgOk || holdOn) && retimingOn();
                 if (p.tread.have1) d = p.tread.d1;   // read while the route was not armed (it armed since): kept, no grid (as a discontinuity)
                 else if (!held.pending(p.seq)) { d = {}; ++armedAbsent; }
                 else {
                     const uint64_t waitedBefore = readWaited;
-                    if (!testRead(held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) { if (!wait) { if (armedLaterSeq != p.seq) { armedLaterSeq = p.seq; ++armedReadsLater; } break; } d = {}; }
+                    if (!testRead(held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) {
+                        if (mode == ArmedReadMode::Later) { if (armedLaterSeq != p.seq) { armedLaterSeq = p.seq; ++armedReadsLater; } break; }
+                        d = {};
+                        if (mode == ArmedReadMode::NotKnown) deadlineReadSkipped(p.seq, p.pts);
+                    }
                     if (readWaited != waitedBefore) ++(final ? armedWaitFinal : armedWaitRing);
                 }
                 // a partly changed frame stays with the graph (where the source repair runs its held parts are repaired)
@@ -3655,7 +3675,7 @@ struct PushCore {
                 FrameStat f;
                 if (p.compared && d.valid) { f.valid = true; f.mean = float(d.meanLuma()); f.diff = float(d.meanCodes()); f.share = d.share8(); f.moved = d.movedShare(); }
                 if (lazy) { if (f.valid && have2 && d2.valid) f.skip = float(d2.meanCodes()); }
-                else if (f.valid && p.compared2 && testRead(held2, p.seq, p.test11, d2, true) && d2.valid) f.skip = float(d2.meanCodes());
+                else if (f.valid && p.compared2 && testRead(held2, p.seq, p.test11, d2, !(final && deadlineOnly)) && d2.valid) f.skip = float(d2.meanCodes());   // P351: no wait in the deadline state
                 transientPush(p.seq, f);
             }
             routeFeed(p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is
@@ -4927,9 +4947,13 @@ struct PushCore {
         // (HeldFrames.h PastDeadline, with the caller's clock), or no source frame for 250 ms (end of stream, pause)
         bool fin = false;
         if (queuedFrames()) {
-            fin = !queueOn() || drainGate.On() || pumpFinal() || msSince(lastIngest) > 250.0;   // draining: nothing new will come
+            // P351: the deadline alone (not off, draining or idle) is told apart: its armed reads never wait
+            const bool off = !queueOn() || drainGate.On();   // draining: nothing new will come
+            const bool dl = !off && pumpFinal();
+            const bool idle = msSince(lastIngest) > 250.0;
+            fin = off || dl || idle;
             PumpSiteScope site(pumpSite, kSitePoll);
-            if (pumpHeld(fin) != PUSHCORE_OK) return PUSHCORE_ERROR;
+            if (pumpHeld(fin, false, dl && !idle) != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
         if (xefg) {
@@ -5073,10 +5097,10 @@ struct PushCore {
                 disarmsBy[kSiteCanSubmit], disarmsBy[kSitePoll], disarmsBy[kSiteSubmitTail], disarmsBy[kSiteDrain], disarmsBy[kSiteOther], canSubmitQueueOff, canSubmitQueueOffRefused, canSubmitQueueOffOldYes, directSlotBusy));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
         stage.clear(); stageLogNext = {};
-        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || deadlineFlushes != deadlineGraphBase)   // round 12: this graph's armed reads
-            veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); presentation deadline reached {} time(s)",
-                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, deadlineFlushes - deadlineGraphBase));
-        armedReadsLater = armedWaitFinal = armedWaitRing = armedAbsent = 0; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
+        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || deadlineFlushes != deadlineGraphBase)   // round 12: this graph's armed reads
+            veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); {} released in the deadline state without their result (no wait); presentation deadline reached {} time(s)",
+                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase));
+        armedReadsLater = armedWaitFinal = armedWaitRing = armedAbsent = armedDeadlineSkips = 0; deadlineSkipLinesBase = deadlineSkipLines; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
         lateDiagGraphBase = lateDiagLines; lateDiagSeen = 0; leadHist.clear(); ingestWallOf.clear();   // P343: per graph
         if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
             veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,

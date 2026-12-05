@@ -117,6 +117,30 @@ inline bool SwapExcusedBeforeHandover(bool swapOpen, bool handedOver, double msS
 {
     return !handedOver && SwapExcused(swapOpen, msSinceSwapStart, costFits, pres, late, kSwapExcuseBeforeHandoverMs);
 }
+// P351 (P349 (2): the busy-lock fallback, P324, judged with the swap state of the last locked window, up to 759 ms old,
+// and with no cost figures, so the swap excuse could never apply there): when the core lock has been busy for several
+// windows, the swap excuse may apply ONLY when the swap's own live flags (set without the lock) say a swap is open NOW and
+// not yet handed over, using the last locked window's cost figures (predicted full groups, budget) if they are at most
+// kBusyCostMaxAgeMs old; the excuse's own rules then hold as for a locked window (start..handover, <= 3.5 s, cost fits,
+// not severe). Otherwise nothing changes: no excuse, real lateness keeps counting. Returns the path taken.
+constexpr double kBusyCostMaxAgeMs = 1000.0;
+enum class BusySwapPath : uint8_t { Excused, NoLiveSwap, CostsStale, NotExcused };
+inline BusySwapPath BusyLockSwapExcuse(bool liveOpen, bool liveHandedOver, double liveMsSinceSwapStart, double costAgeMs,
+                                       double lastPredictedFull, double lastBudget, uint64_t pres, uint64_t late)
+{
+    if (!liveOpen || liveHandedOver || liveMsSinceSwapStart < 0.0) return BusySwapPath::NoLiveSwap;
+    if (costAgeMs < 0.0 || costAgeMs > kBusyCostMaxAgeMs || lastPredictedFull <= 0.0 || lastBudget <= 0.0) return BusySwapPath::CostsStale;
+    return SwapExcusedBeforeHandover(true, false, liveMsSinceSwapStart, lastPredictedFull <= lastBudget, pres, late) ? BusySwapPath::Excused : BusySwapPath::NotExcused;
+}
+inline const char* BusySwapPathText(BusySwapPath p)
+{
+    switch (p) {
+    case BusySwapPath::Excused: return "swap excuse from the live swap flags (open, before the handover) and the last locked cost figures";
+    case BusySwapPath::NoLiveSwap: return "no swap excuse: the live swap flags say no swap open before a handover now";
+    case BusySwapPath::CostsStale: return "no swap excuse: no locked cost figures from the last 1 s";
+    default: return "no swap excuse: the excuse's rules do not hold (cost over the budget, severe, clean or past 3.5 s)";
+    }
+}
 // P289 (P286 analysis section 2, P285 runs 1 and 6): between a handover and the old graph's retire (seamless swap:
 // handover -> retire; quick start: quick handover -> quick retire) a window's deliveries are the OLD graph's last frames
 // while the stats and the level are the NEW graph's (no measured groups yet: cost -1). Such a window says nothing about

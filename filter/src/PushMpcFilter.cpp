@@ -3090,6 +3090,10 @@ private:
     bool m_admLastSwapOpen = false, m_admLastOldAttached = false;
     // P343 (trace only): the cost figures of the last window that had the lock (the busy-lock fallback's trace names them)
     double m_admLastPredictedFull = -1, m_admLastBudget = -1; int64_t m_admLastLockedQpc = 0;
+    // P351: when those cost figures were taken (a locked window whose stats call succeeded; their age limits the busy-lock
+    // fallback's swap excuse, PushMpcAdmission.h BusyLockSwapExcuse) and the fallback's last logged path (-1 = none yet
+    // in this busy run)
+    int64_t m_admLastCostQpc = 0; int m_admBusyPathLogged = -1;
     int64_t m_admLastSwapQpc = 0;
     double m_admBackoffS = 1.0;
     // round 6: windows with a hold compose in them while the measured cost fits (PushMpcAdmission.h): their late generated
@@ -5424,11 +5428,12 @@ void CPushMpcFilter::AdmissionTick()
     bool statsOk = true;
     bool swapOpen = false; double swapMs = -1;   // P278: the swap's overlap (m_swap, m_swapQpc: under m_coreLock)
     bool oldAttached = false;                    // P289: an old graph still attached after a handover (m_oldCore, under m_coreLock)
+    bool busyJudged = false; pm::BusySwapPath busyPath = pm::BusySwapPath::NoLiveSwap;   // P351: the busy-lock fallback's swap-excuse path
     {
         // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
         std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock);
         if (lk.owns_lock()) {
-            m_admBusyRun = 0;
+            m_admBusyRun = 0; m_admBusyPathLogged = -1;
             swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1;
             oldAttached = m_oldCore != nullptr;
             m_admLastSwapOpen = swapOpen; m_admLastOldAttached = oldAttached; m_admLastSwapQpc = m_swap ? m_swapQpc : 0;
@@ -5444,14 +5449,32 @@ void CPushMpcFilter::AdmissionTick()
             oldAttached = m_admLastOldAttached;
             st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false;
             if (m_admBusyRun == kAdmBusyJudgeAfter) Log(std::format("FG admission: the core lock was busy for {} windows in a row; judging from the delivery counts (no cost figures) until it frees", m_admBusyRun));
+            // P351 (orchestrator decision; PushMpcAdmission.h BusyLockSwapExcuse): the swap excuse may apply only when the
+            // swap's live flags (trace atomics, set without the lock) say a swap is open now, before its handover, with the
+            // last locked cost figures at most 1 s old; otherwise unchanged (no excuse: real lateness keeps counting). Only
+            // the swap excuse uses this; the overlap rule, the hold excuse and the step-up keep the inputs above
+            busyJudged = true;
+            const double costAge = m_admLastCostQpc ? QpcMs(q - m_admLastCostQpc) : -1.0;
+            busyPath = pm::BusyLockSwapExcuse(trOpen, trHo != 0, trOpen && trStart ? QpcMs(q - trStart) : -1.0, costAge,
+                                              m_admLastPredictedFull, m_admLastBudget, uint64_t(pres), uint64_t(late));
+            if (m_admBusyPathLogged != int(busyPath)) {   // the first judged busy window and every change of path
+                m_admBusyPathLogged = int(busyPath);
+                Log(std::format("FG admission: lock busy {} windows: {} (live swap open {}{}{}; last locked full groups {} against budget {}, {} old; {} of {} late)",
+                    m_admBusyRun, pm::BusySwapPathText(busyPath), trOpen ? "yes" : "no", trOpen && trStart ? std::format(", +{:.0f} ms since start", QpcMs(q - trStart)) : std::string(),
+                    trOpen && trHo ? ", handed over" : "",
+                    m_admLastPredictedFull > 0 ? std::format("{:.1f} ms", m_admLastPredictedFull) : std::string("none"),
+                    m_admLastBudget > 0 ? std::format("{:.1f} ms", m_admLastBudget) : std::string("none"),
+                    costAge >= 0 ? std::format("{:.0f} ms", costAge) : std::string("never"), late, pres + late));
+            }
             // P343 (P342 item 7, trace only: the judgment above is unchanged, real lateness counts as before): the trace says
             // what this window was judged with and what it did not have: the swap state used (the last locked window's)
             // against the swap's own flags now (the trace atomics, set without the lock), and the last locked cost figures
             if (trOn) {
                 const bool liveOpen = m_trSwapOpen.load(); const int64_t liveStart = m_trSwapQpc.load(), liveHo = m_trHandoverQpc.load();
-                trBusyNote = std::format(" [lock busy {} windows: judged with the swap state of the last locked window {:.0f} ms ago (swap open {}{}), no cost figures, so no swap excuse; "
+                trBusyNote = std::format(" [lock busy {} windows: judged with the swap state of the last locked window {:.0f} ms ago (swap open {}{}), no live cost figures; swap excuse path: {}; "
                                          "the swap's own flags now: open {}{}{}; last locked full groups predicted {} against budget {}]",
                     m_admBusyRun, m_admLastLockedQpc ? QpcMs(q - m_admLastLockedQpc) : -1.0, swapOpen ? "yes" : "no", swapOpen && swapMs >= 0 ? std::format(", +{:.0f} ms", swapMs) : std::string(),
+                    pm::BusySwapPathText(busyPath),
                     liveOpen ? "yes" : "no", liveOpen && liveStart ? std::format(", +{:.0f} ms since start", QpcMs(q - liveStart)) : std::string(),
                     liveOpen && liveHo ? std::format(", handover +{:.0f} ms ago", QpcMs(q - liveHo)) : std::string(),
                     m_admLastPredictedFull > 0 ? std::format("{:.1f} ms", m_admLastPredictedFull) : std::string("none"),
@@ -5471,7 +5494,7 @@ void CPushMpcFilter::AdmissionTick()
     else if (st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) groupFull = st.reducedCostRecentMs * ratio;
     const double predictedFull = groupFull > 0 ? groupFull + routeMs : -1;
     const bool fullFits = predictedFull > 0 && predictedFull <= budget;
-    if (statsOk) { m_admLastPredictedFull = predictedFull; m_admLastBudget = budget; }   // P343: trace only
+    if (statsOk) { m_admLastPredictedFull = predictedFull; m_admLastBudget = budget; m_admLastCostQpc = q; }   // P343: trace; P351: the busy-lock swap excuse
     // round 6 (F5): after a pair held whole, while the measured cost fits (PushMpcAdmission.h HoldExcuse)
     const int64_t wholeHolds = statsOk && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && st.structSize >= offsetof(PushCoreStats, hudLockState) ? int64_t(st.holdFlashes) : -1;
     const bool holdExcused = m_holdExcuse.Window(wholeHolds, fullFits);
@@ -5534,7 +5557,9 @@ void CPushMpcFilter::AdmissionTick()
         if (!pm::GraceSevere(pres, late)) { m_admHistN = 0; m_admGood = 0; trace("grace window, left out (not severe)", 2); return; }
         trSevere = true;   // P282: trace only
     }
-    if (pm::SwapExcusedBeforeHandover(swapOpen, oldAttached, swapMs, fullFits, pres, late)) {   // P289: start..handover, <= 3.5 s
+    // P351: a busy-lock window takes the fallback's path (BusyLockSwapExcuse; its "otherwise" equals the old call here,
+    // which never excused without cost figures)
+    if (busyJudged ? busyPath == pm::BusySwapPath::Excused : pm::SwapExcusedBeforeHandover(swapOpen, oldAttached, swapMs, fullFits, pres, late)) {   // P289: start..handover, <= 3.5 s
         trExcused = true;
         // P278 (PushMpcAdmission.h SwapExcused): a new graph opens beside this one (the idle quick graph closes first): its
         // creation work makes a few generated frames late while the measured cost fits; the window is left out (the ones
@@ -5543,9 +5568,10 @@ void CPushMpcFilter::AdmissionTick()
         m_lateExcused += late; m_admSwapLate += late; ++m_admSwapWins;
         m_admGood = 0;
         if (m_admSwapLogs++ < 8)
-            Log(std::format("FG admission: {} of {} generated frames late ({} dropped) while the swap's new graph opens, full groups measured {:.1f} ms fit the budget {:.1f} ms: not counted ({} late in {} window(s) of this swap so far)",
-                late, pres + late, dropped, predictedFull, budget, m_admSwapLate, m_admSwapWins));
-        trace("left out: swap excuse", 2);
+            Log(std::format("FG admission: {} of {} generated frames late ({} dropped) while the swap's new graph opens, full groups measured {:.1f} ms fit the budget {:.1f} ms: not counted ({} late in {} window(s) of this swap so far){}",
+                late, pres + late, dropped, busyJudged ? m_admLastPredictedFull : predictedFull, busyJudged ? m_admLastBudget : budget, m_admSwapLate, m_admSwapWins,
+                busyJudged ? " [core lock busy: live swap flags, last locked cost figures]" : ""));
+        trace(busyJudged ? "left out: swap excuse (lock busy: live swap flags, last locked costs)" : "left out: swap excuse", 2);
         return;
     }
     for (int i = 3; i > 0; --i) m_admHist[i] = m_admHist[i - 1];

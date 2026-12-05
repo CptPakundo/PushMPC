@@ -1861,6 +1861,25 @@ int main()
             // P278's span on the same numbers, for the record: 2864 ms was outside its fixed 2 s
             check(!SwapExcused(true, 2864.0, true, 50, 10) && SwapExcused(true, 2864.0, true, 50, 10, kSwapExcuseBeforeHandoverMs),
                   L"admission swap excuse (P289): a 2864 ms swap's late window: P278's 2 s span counted it, the new span excuses it");
+            // P351 (P349 (2)): the busy-lock fallback's swap excuse: only with the live swap flags open (before the
+            // handover) and the last locked cost figures at most 1 s old (r5-02's trace: live open +111 ms, last locked
+            // full groups 21.6 ms against budget 30.7 ms); otherwise no excuse, real lateness counts
+            check(BusyLockSwapExcuse(true, false, 111.0, 759.0, 21.6, 30.7, 52, 10) == BusySwapPath::Excused
+                      && BusyLockSwapExcuse(true, false, 865.0, 1000.0, 21.6, 30.7, 51, 38) == BusySwapPath::Excused,
+                  L"admission busy lock (P351): live swap open + last locked costs <= 1 s old and fitting -> swap excuse applies");
+            check(BusyLockSwapExcuse(true, false, 111.0, 1001.0, 21.6, 30.7, 52, 10) == BusySwapPath::CostsStale
+                      && BusyLockSwapExcuse(true, false, 111.0, -1.0, 21.6, 30.7, 52, 10) == BusySwapPath::CostsStale
+                      && BusyLockSwapExcuse(true, false, 111.0, 500.0, -1.0, 30.7, 52, 10) == BusySwapPath::CostsStale,
+                  L"admission busy lock (P351): costs older than 1 s (or never, or none measured) -> no swap excuse");
+            check(BusyLockSwapExcuse(false, false, -1.0, 500.0, 21.6, 30.7, 52, 10) == BusySwapPath::NoLiveSwap
+                      && BusyLockSwapExcuse(false, false, 111.0, 500.0, 21.6, 30.7, 52, 10) == BusySwapPath::NoLiveSwap
+                      && BusyLockSwapExcuse(true, true, 111.0, 500.0, 21.6, 30.7, 52, 10) == BusySwapPath::NoLiveSwap,
+                  L"admission busy lock (P351): no live swap (or already handed over, as the quick start) -> no swap excuse");
+            check(BusyLockSwapExcuse(true, false, 111.0, 500.0, 31.0, 30.7, 52, 10) == BusySwapPath::NotExcused
+                      && BusyLockSwapExcuse(true, false, 111.0, 500.0, 21.6, 30.7, 5, 40) == BusySwapPath::NotExcused
+                      && BusyLockSwapExcuse(true, false, 3501.0, 500.0, 21.6, 30.7, 52, 10) == BusySwapPath::NotExcused
+                      && BusyLockSwapExcuse(true, false, 111.0, 500.0, 21.6, 30.7, 52, 0) == BusySwapPath::NotExcused,
+                  L"admission busy lock (P351): the excuse's own rules still hold (cost over budget, severe, past 3.5 s, clean -> no excuse)");
             // replay of a swap: mild windows before the handover (excused), a severe window between handover and retire (left
             // out), then the retire's reset: the level stays full groups throughout; the old rules (no excuse, no overlap
             // rule) step down twice

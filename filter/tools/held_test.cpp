@@ -2220,6 +2220,44 @@ static void TestTransientReads()
         for (size_t i = 0; ordered && i < got.size(); ++i) ordered = got[i] == int(i);
         Check(ordered && waits == 0, "armed reads: retried each tick, every frame keeps its own result in source order and no read waits below the ring rule");
     }
+    // P351 (P349 (3a)): in the deadline state (final only because the presentation deadline is reached) an armed read
+    // never waits, not even with the ring more than half unread: a result not in keeps the frame at the head while older
+    // frames are queued ahead of it, and once it is the oldest it goes as not comparable. The end of stream (idle), the
+    // queue switching off and the drain (final, not the deadline alone) wait as before
+    Check(ArmedReadModeOf(true, true, true, 1, 8) == ArmedReadMode::NotKnown && ArmedReadModeOf(true, true, true, 6, 8) == ArmedReadMode::NotKnown
+              && ArmedReadModeOf(true, true, false, 1, 8) == ArmedReadMode::Later && ArmedReadModeOf(true, true, false, 6, 8) == ArmedReadMode::Later,
+          "armed reads (P351): deadline state: never a waiting read (the oldest queued frame goes as not comparable, a later one stays at the head), ring full or not");
+    Check(ArmedReadModeOf(true, false, true, 1, 8) == ArmedReadMode::Wait && ArmedReadModeOf(true, false, false, 1, 8) == ArmedReadMode::Wait
+              && ArmedReadModeOf(false, false, true, 5, 8) == ArmedReadMode::Wait && ArmedReadModeOf(false, false, true, 1, 8) == ArmedReadMode::Later
+              && ArmedReadModeOf(false, true, true, 1, 8) == ArmedReadMode::Later,
+          "armed reads (P351): end of stream / queue off / drain (final, not the deadline alone) still waits; not final: the round-12 rule unchanged");
+    {
+        // the pump in the deadline state with the GPU behind: queued frames whose results are not in. Each tick the
+        // deadline holds, the graph takes the frames ahead; the head waits for none: a result already in is used, one
+        // that is not goes as not comparable only once nothing older is queued; no read ever waits
+        struct Res { bool ready = false; int v = -1; };
+        std::vector<Res> ring(8);
+        std::deque<int> pending, ahead;   // ahead: frames already read, queued for the graph (waiting)
+        std::vector<int> got; int notKnown = 0, waits = 0;
+        for (int i = 0; i < 6; ++i) { ring[size_t(i)] = { i % 2 == 0, i }; pending.push_back(i); }   // results of 0, 2, 4 in
+        ahead.push_back(-1);   // one older frame still queued at the first tick
+        for (int tick = 0; tick < 50 && !pending.empty(); ++tick) {
+            while (!pending.empty()) {
+                const ArmedReadMode m = ArmedReadModeOf(true, true, ahead.empty(), pending.size(), ring.size());
+                if (m == ArmedReadMode::Wait) ++waits;
+                Res& r = ring[size_t(pending.front() % 8)];
+                if (!r.ready) { if (m == ArmedReadMode::Later) break; ++notKnown; got.push_back(-100 - pending.front()); }
+                else got.push_back(r.v);
+                ahead.push_back(pending.front());
+                pending.pop_front();
+            }
+            ahead.clear();   // the graph took what was queued ahead
+        }
+        // frame 0 read; frame 1 not in with frame 0 queued ahead: stays, then goes as not comparable at the next tick
+        const std::vector<int> want = { 0, -101, 2, -103, 4, -105 };
+        Check(got == want && notKnown == 3 && waits == 0,
+              "armed reads (P351): deadline state with the GPU behind: no read waits; results in are used, the rest go as not comparable in source order");
+    }
 }
 
 // The cost study's stage block (StageCost.h) and the D3D11 timer's mid point (PushCoreTimer11.h)
