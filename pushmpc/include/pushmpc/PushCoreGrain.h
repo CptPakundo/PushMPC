@@ -353,6 +353,15 @@ float KeysA(float t)
     precise float m = s / 16.0f;
     Ao[id.xy] = m;
 }
+// R7b-5 (P452): GaCodesIn: Ao (H x W, float codes) = Su[clamp(y + SY), clamp(x + SX)] >> 6 (a codes << 6 crop; SY SX = 0 or the integer
+// seed: the reference's seeded neighbour N(clamp(y + sy), clamp(x + sx)) with the clamp at the crop's own edge).
+Texture2D<uint> Su : register(t3);
+[numthreads(8, 8, 1)] void GaCodesIn(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    int y = clamp((int)id.y + (int)SY, 0, (int)H - 1), x = clamp((int)id.x + (int)SX, 0, (int)W - 1);
+    Ao[id.xy] = (float)(Su[int2(x, y)] >> 6);
+}
 )HLSL";
 
 // R7b-4 (P449), CPU seed fallback (a 128x128 complex FFT does not fit groupshared in one group): the reference's phasecorr on the

@@ -43,6 +43,7 @@
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
 #include "pushmpc/PushCoreGrain.h"         // P410 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE=1, the grain merge on the frame path
+#include <deque>                           // P452 TEST ONLY: the =2 chain arm's texture pool (stable references)
 #include "pushmpc/grain_meter.h"           // P386 TEST ONLY: its maths on a worker thread (front + back end of the CPU reference)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
@@ -302,8 +303,15 @@ bool grainMeterTest() {
     return on;
 }
 // TEST ONLY (P410): PUSHMPC_TEST_GRAIN_MERGE=1 (PushCoreGrain.h). Read once per process; off: nothing created, nothing run.
-bool grainMergeTest() {
-    static const bool on = pushmpc::grainmerge::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_MERGE"));
+// P452 (R7b-5): PUSHMPC_TEST_GRAIN_MERGE=2 = the chain arm (seed -> GPU align -> GPU warp -> merge) on the meter tile when
+// PUSHMPC_TEST_GRAIN_MERGE_TILE=1 (the frame grid is R7b-6); 1 = the R7a path (wsin), unchanged; anything else: off.
+int grainMergeMode() {
+    static const int m = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE"); return pushmpc::grainmerge::KnobOn(e) ? 1 : (e && std::strcmp(e, "2") == 0 ? 2 : 0); }();
+    return m;
+}
+bool grainMergeTest() { return grainMergeMode() != 0; }
+bool grainMergeTileOnly() {
+    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_TILE"); return e && std::strcmp(e, "1") == 0; }();
     return on;
 }
 bool armedReadDefer() {
@@ -1167,6 +1175,7 @@ struct PushCore {
         // P418: the centre frame as it is (chroma, padding), then the same last pass into its luma: the picture its slot gets
         imm->CopySubresourceRegion(gmm.shown.Get(), 0, 0, 0, 0, gmm.ring[(s - 1) % 3].Get(), 0, nullptr);
         pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.shownU.Get());
+        if (grainMergeMode() == 2) gm2Run(s, vw, vh);   // P452 TEST ONLY: the chain arm on the meter tile, pasted over the shown centre
         gmm.merged = true;
         imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 5, oldSrv); imm->CSSetUnorderedAccessViews(0, 2, oldUav, nullptr);
         for (auto* v : oldSrv) if (v) v->Release();
@@ -1177,6 +1186,182 @@ struct PushCore {
             imm->CopySubresourceRegion(gmm.stage.Get(), 0, 0, 0, 0, gmm.out.Get(), 0, &box);
             gmm.stageState = 1; gmm.centrePts = centrePts;
         }
+    }
+    // ---- TEST ONLY (P452, R7b-5, PUSHMPC_TEST_GRAIN_MERGE=2): the chain arm on the meter tile (1184,554) 512 ----
+    // The offline tools of P445/P449 (gpuchain, gpuwarp, gpuseed) on 512 crops of the 3 ring frames: GPU 4x4 means -> blocking read-back ->
+    // PcSeedFromMeans (CPU, reference code) -> seeded neighbour -> 4-level align + 2 refine passes + pix -> GmWarp of the unseeded neighbour
+    // crop -> the 4 merge passes with float Ws (GM_WSF) -> the crop's luma pasted over the shown centre at (1184,554) (outside: the =1 merge).
+    // Needs PUSHMPC_TEST_GRAIN_MERGE_TILE=1 (the frame grid is R7b-6); without it =2 runs as =1 (logged once). The seed read-back WAITS
+    // (the means of t+1 exist only from this submit on): a test-only stall, an open design point.
+    struct Gm2Tex { ComPtr<ID3D11Texture2D> t; ComPtr<ID3D11ShaderResourceView> s; ComPtr<ID3D11UnorderedAccessView> u; uint32_t w = 0, h = 0; };
+    struct Gm2Buf { ComPtr<ID3D11Buffer> b; ComPtr<ID3D11UnorderedAccessView> u; };
+    struct Gm2State {
+        bool init = false, broken = false, logged = false;
+        ComPtr<ID3D11ComputeShader> gh, gv, bm, wb, bl, pk, md, me, ca, fd, wc, px, qm, ci, warp, mf[4];
+        ComPtr<ID3D11Buffer> cbA, cbM;
+        ComPtr<ID3D11Texture2D> crop[3], outT, qs[3]; ComPtr<ID3D11ShaderResourceView> cropV[3]; ComPtr<ID3D11UnorderedAccessView> outU;
+        Gm2Buf bq, cl, be, fm, gmd;
+        std::deque<Gm2Tex> pool; size_t next = 0;
+        uint64_t runs = 0;
+    } gm2;
+    static constexpr uint32_t kGm2X = 1184, kGm2Y = 554, kGm2C = 512;
+    Gm2Tex& gm2Mk(uint32_t w, uint32_t h, DXGI_FORMAT f) {   // the same call order every frame -> the same textures
+        if (gm2.next < gm2.pool.size()) return gm2.pool[gm2.next++];
+        Gm2Tex& r = gm2.pool.emplace_back(); r.w = w; r.h = h; ++gm2.next;
+        D3D11_TEXTURE2D_DESC d{}; d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.Format = f; d.SampleDesc = {1, 0};
+        d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        if (FAILED(d11->CreateTexture2D(&d, nullptr, &r.t)) || FAILED(d11->CreateShaderResourceView(r.t.Get(), nullptr, &r.s)) || FAILED(d11->CreateUnorderedAccessView(r.t.Get(), nullptr, &r.u))) gm2.broken = true;
+        return r;
+    }
+    bool gm2Init() {
+        namespace gq = pushmpc::grainmerge;
+        auto bad = [&](const char* what, HRESULT hr) { veyra::log::warn("pushcore", std::format("TEST ONLY grain merge =2: {} failed 0x{:08x}, chain arm off", what, uint32_t(hr))); gm2.broken = true; return false; };
+        HRESULT hr = S_OK;
+        auto comp = [&](const char* src, const char* ep, const D3D_SHADER_MACRO* def, ComPtr<ID3D11ComputeShader>& o) {
+            ComPtr<ID3DBlob> b, err;
+            if (FAILED(hr = D3DCompile(src, std::strlen(src), "PushCoreGrain", def, nullptr, ep, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return false;
+            return SUCCEEDED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &o));
+        };
+        const struct { const char* ep; ComPtr<ID3D11ComputeShader>* o; } al[] = {{"GaGaussH", &gm2.gh}, {"GaGaussV", &gm2.gv}, {"GaBmean", &gm2.bm}, {"GaWarpBil", &gm2.wb},
+            {"GaBlock", &gm2.bl}, {"GaPick", &gm2.pk}, {"GaMed3", &gm2.md}, {"GaMedian", &gm2.me}, {"GaCand", &gm2.ca}, {"GaField", &gm2.fd}, {"GaWarpBic", &gm2.wc},
+            {"GaPix", &gm2.px}, {"GaQuarterMean", &gm2.qm}, {"GaCodesIn", &gm2.ci}};
+        for (const auto& a : al) if (!comp(gq::kHlslAlign, a.ep, nullptr, *a.o)) return bad(a.ep, hr);
+        if (!comp(gq::kHlsl, "GmWarp", nullptr, gm2.warp)) return bad("GmWarp", hr);
+        const D3D_SHADER_MACRO wsf[2] = {{"GM_WSF", "1"}, {nullptr, nullptr}};
+        const char* eps[4] = {"GmH1", "GmV1", "GmH2", "GmV2"};
+        for (int i = 0; i < 4; ++i) if (!comp(gq::kHlsl, eps[i], wsf, gm2.mf[i])) return bad(eps[i], hr);
+        D3D11_BUFFER_DESC bd{}; bd.ByteWidth = sizeof(gq::AlignConsts); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &gm2.cbA))) return bad("align constants", hr);
+        bd.ByteWidth = sizeof(gq::Consts); if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &gm2.cbM))) return bad("merge constants", hr);
+        const uint32_t C = kGm2C, T = (C / 8) * (C / 8);
+        auto mkb = [&](Gm2Buf& r, UINT n, UINT stride) { D3D11_BUFFER_DESC d{}; d.ByteWidth = n * stride; d.BindFlags = D3D11_BIND_UNORDERED_ACCESS; d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; d.StructureByteStride = stride;
+            return SUCCEEDED(hr = d11->CreateBuffer(&d, nullptr, &r.b)) && SUCCEEDED(hr = d11->CreateUnorderedAccessView(r.b.Get(), nullptr, &r.u)); };
+        if (!mkb(gm2.bq, 289 * T, 4) || !mkb(gm2.cl, T, 16) || !mkb(gm2.be, T, 16) || !mkb(gm2.fm, T, 8) || !mkb(gm2.gmd, 1, 8)) return bad("align buffers", hr);
+        D3D11_TEXTURE2D_DESC d{}; d.Width = C; d.Height = C; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_P010; d.SampleDesc = {1, 0}; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SHADER_RESOURCE_VIEW_DESC rv{}; rv.Format = DXGI_FORMAT_R16_UINT; rv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; rv.Texture2D.MipLevels = 1;
+        for (int k = 0; k < 3; ++k) if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gm2.crop[k])) || FAILED(hr = d11->CreateShaderResourceView(gm2.crop[k].Get(), &rv, &gm2.cropV[k]))) return bad("crop", hr);
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        { D3D11_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.Format = DXGI_FORMAT_R16_UINT; uv.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+          if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gm2.outT)) || FAILED(hr = d11->CreateUnorderedAccessView(gm2.outT.Get(), &uv, &gm2.outU))) return bad("crop out", hr); }
+        d.Width = C / 4; d.Height = C / 4; d.Format = DXGI_FORMAT_R32_FLOAT; d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        for (int k = 0; k < 3; ++k) if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gm2.qs[k]))) return bad("means staging", hr);
+        gm2.init = true;
+        veyra::log::info("pushcore", std::format("TEST ONLY PUSHMPC_TEST_GRAIN_MERGE=2: the chain arm (seed, GPU align, GPU warp, merge) on the tile ({},{}) {}; the rest of the centre frame as =1", kGm2X, kGm2Y, C));
+        return true;
+    }
+    // s = this frame's ring count (centre = s - 1, neighbours s - 2 / s); called inside grainMergeRun after the =1 passes, before its state restore
+    void gm2Run(uint64_t s, uint32_t vw, uint32_t vh) {
+        namespace gq = pushmpc::grainmerge;
+        if (gm2.broken) return;
+        if (!grainMergeTileOnly() || vw < kGm2X + kGm2C || vh < kGm2Y + kGm2C) {
+            if (!gm2.logged) { gm2.logged = true; veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2: runs as =1 here ({}): the frame-wide tile grid is R7b-6",
+                !grainMergeTileOnly() ? "PUSHMPC_TEST_GRAIN_MERGE_TILE=1 not set" : "picture smaller than the meter tile")); }
+            return;
+        }
+        if (!gm2.init && !gm2Init()) return;
+        const uint32_t C = kGm2C;
+        // host / =1 state of every slot this arm binds (t0-t6, u0-u6, b0, the shader)
+        ComPtr<ID3D11ComputeShader> oldCs; ComPtr<ID3D11Buffer> oldCb; ID3D11ShaderResourceView* oldSrv[7] = {}; ID3D11UnorderedAccessView* oldUav[7] = {};
+        imm->CSGetShader(&oldCs, nullptr, nullptr); imm->CSGetConstantBuffers(0, 1, &oldCb); imm->CSGetShaderResources(0, 7, oldSrv); imm->CSGetUnorderedAccessViews(0, 7, oldUav);
+        const int ic = int((s - 1) % 3), ip = int((s - 2) % 3), in = int(s % 3);   // crop 0 = centre, 1 = t-1, 2 = t+1
+        const D3D11_BOX box{kGm2X, kGm2Y, 0, kGm2X + C, kGm2Y + C, 1};
+        imm->CopySubresourceRegion(gm2.crop[0].Get(), 0, 0, 0, 0, gmm.ring[ic].Get(), 0, &box);
+        imm->CopySubresourceRegion(gm2.crop[1].Get(), 0, 0, 0, 0, gmm.ring[ip].Get(), 0, &box);
+        imm->CopySubresourceRegion(gm2.crop[2].Get(), 0, 0, 0, 0, gmm.ring[in].Get(), 0, &box);
+        gm2.next = 0;
+        ID3D11UnorderedAccessView* const nuu[7] = {}; ID3D11ShaderResourceView* const nul[7] = {};
+        auto run = [&](ID3D11ComputeShader* cs, const gq::AlignConsts& c, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, ID3D11ShaderResourceView* p, ID3D11ShaderResourceView* su,
+                       ID3D11UnorderedAccessView* ao, ID3D11UnorderedAccessView* po, UINT gx, UINT gy, UINT gz) {
+            imm->UpdateSubresource(gm2.cbA.Get(), 0, nullptr, &c, 0, 0); imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbA.GetAddressOf());
+            ID3D11ShaderResourceView* sv[4] = {a, b, p, su}; ID3D11UnorderedAccessView* uv[7] = {ao, gm2.bq.u.Get(), gm2.cl.u.Get(), gm2.be.u.Get(), gm2.fm.u.Get(), po, gm2.gmd.u.Get()};
+            imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, 7, uv, nullptr); imm->Dispatch(gx, gy, gz);
+            imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, 7, nuu, nullptr);
+        };
+        auto R32 = DXGI_FORMAT_R32_FLOAT, RG32 = DXGI_FORMAT_R32G32_FLOAT;
+        auto codes = [&](int k, int sy, int sx) -> Gm2Tex& { gq::AlignConsts c = gq::MakeAlignConsts(C, C, 1, 0, 1, 0, false); c.SY = float(sy); c.SX = float(sx);
+            Gm2Tex& o = gm2Mk(C, C, R32); run(gm2.ci.Get(), c, nullptr, nullptr, nullptr, gm2.cropV[k].Get(), o.u.Get(), nullptr, (C + 7) / 8, (C + 7) / 8, 1); return o; };
+        auto gauss = [&](const Gm2Tex& i) -> Gm2Tex& { gq::AlignConsts c = gq::MakeAlignConsts(i.h, i.w, 1, 0, 1, 0, false); Gm2Tex& t = gm2Mk(i.w, i.h, R32); Gm2Tex& o = gm2Mk(i.w, i.h, R32);
+            run(gm2.gh.Get(), c, i.s.Get(), nullptr, nullptr, nullptr, t.u.Get(), nullptr, (i.w + 7) / 8, (i.h + 7) / 8, 1); run(gm2.gv.Get(), c, t.s.Get(), nullptr, nullptr, nullptr, o.u.Get(), nullptr, (i.w + 7) / 8, (i.h + 7) / 8, 1); return o; };
+        auto bmean = [&](const Gm2Tex& i) -> Gm2Tex& { uint32_t w = i.w / 2, h = i.h / 2; gq::AlignConsts c = gq::MakeAlignConsts(h, w, 1, 0, 1, 0, false); Gm2Tex& o = gm2Mk(w, h, R32);
+            run(gm2.bm.Get(), c, i.s.Get(), nullptr, nullptr, nullptr, o.u.Get(), nullptr, (w + 7) / 8, (h + 7) / 8, 1); return o; };
+        // seed: 4x4 means of the centre and the unseeded neighbours, read back (waits), the reference phasecorr on the CPU
+        Gm2Tex* raw[3] = {&codes(0, 0, 0), &codes(1, 0, 0), &codes(2, 0, 0)};
+        std::vector<float> q[3];
+        for (int k = 0; k < 3; ++k) {
+            gq::AlignConsts c = gq::MakeAlignConsts(C / 4, C / 4, 1, 0, 1, 0, false); Gm2Tex& m = gm2Mk(C / 4, C / 4, R32);
+            run(gm2.qm.Get(), c, raw[k]->s.Get(), nullptr, nullptr, nullptr, m.u.Get(), nullptr, (C / 4 + 7) / 8, (C / 4 + 7) / 8, 1);
+            imm->CopyResource(gm2.qs[k].Get(), m.t.Get());
+        }
+        for (int k = 0; k < 3; ++k) {
+            D3D11_MAPPED_SUBRESOURCE mp{};
+            if (const HRESULT hr = imm->Map(gm2.qs[k].Get(), 0, D3D11_MAP_READ, 0, &mp); FAILED(hr)) {
+                veyra::log::warn("pushcore", std::format("TEST ONLY grain merge =2: means Map failed 0x{:08x}, chain arm off", uint32_t(hr))); gm2.broken = true; break; }
+            q[k].resize(size_t(C / 4) * (C / 4));
+            for (uint32_t y = 0; y < C / 4; ++y) std::memcpy(&q[k][size_t(y) * (C / 4)], static_cast<const uint8_t*>(mp.pData) + size_t(y) * mp.RowPitch, (C / 4) * 4);
+            imm->Unmap(gm2.qs[k].Get(), 0);
+        }
+        if (!gm2.broken) {
+            int seed[2][2] = {}; double gap[2] = {};
+            for (int n = 0; n < 2; ++n) gq::PcSeedFromMeans(q[0].data(), q[1 + n].data(), int(C / 4), int(C / 4), seed[n][0], seed[n][1], &gap[n]);
+            // the centre pyramid (once), then per neighbour: seeded neighbour pyramid, align chain, refine, pix + seed, warp of the unseeded crop
+            Gm2Tex* lt[4]; lt[0] = &gauss(*raw[0]); for (int l = 1; l < 4; ++l) lt[l] = &bmean(gauss(*lt[l - 1]));
+            Gm2Tex* fl[2] = {};
+            for (int n = 0; n < 2; ++n) {
+                Gm2Tex* ln[4]; ln[0] = &gauss(codes(1 + n, seed[n][0], seed[n][1])); for (int l = 1; l < 4; ++l) ln[l] = &bmean(gauss(*ln[l - 1]));
+                for (int l = 3; l >= 0; --l) {
+                    const uint32_t sz = C >> l; const gq::AlignConsts c0 = gq::MakeAlignConsts(sz, sz, 4, 1.0, 0.98, 0, false); const int nc = l == 3 ? 1 : 3; Gm2Tex* P[3] = {};
+                    if (l == 3) { P[0] = &gm2Mk(c0.NX, c0.NY, RG32); const float z[4] = {}; imm->ClearUnorderedAccessViewFloat(P[0]->u.Get(), z); }
+                    else {
+                        run(gm2.me.Get(), c0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1);
+                        for (int k = 0; k < 3; ++k) { P[k] = &gm2Mk(c0.NX, c0.NY, RG32); gq::AlignConsts cc = c0; cc.CI = k;
+                            run(gm2.ca.Get(), cc, nullptr, nullptr, nullptr, nullptr, nullptr, P[k]->u.Get(), (c0.NX + 7) / 8, (c0.NY + 7) / 8, 1); }
+                    }
+                    for (int k = 0; k < nc; ++k) {   // search (gpuchain's): warp_bil by the candidate, block sums, pick
+                        const int R = l == 3 ? 8 : 4, nn = 2 * R + 1; const gq::AlignConsts c = gq::MakeAlignConsts(sz, sz, R, l == 3 ? 0.0 : 1.0, 0.98, k, l == 0);
+                        Gm2Tex& wn = gm2Mk(sz, sz, R32);
+                        run(gm2.wb.Get(), c, nullptr, ln[l]->s.Get(), P[k]->s.Get(), nullptr, wn.u.Get(), nullptr, (sz + 7) / 8, (sz + 7) / 8, 1);
+                        run(gm2.bl.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (sz / 8 + 7) / 8, (sz / 8 + 7) / 8, UINT(nn * nn));
+                        run(gm2.pk.Get(), c, nullptr, nullptr, P[k]->s.Get(), nullptr, nullptr, nullptr, (c.NX + 7) / 8, (c.NY + 7) / 8, 1);
+                    }
+                    const gq::AlignConsts cm = gq::MakeAlignConsts(sz, sz, 1, 0, 1, 0, false);
+                    run(gm2.md.Get(), cm, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, (cm.NX + 7) / 8, (cm.NY + 7) / 8, 1);
+                }
+                const gq::AlignConsts cr = gq::MakeAlignConsts(C, C, 1, 0.0, 1.0, 0, true); const uint32_t NY = cr.NY, NX = cr.NX;
+                Gm2Tex* Fc = &gm2Mk(NX, NY, RG32); { gq::AlignConsts c = cr; c.CI = 0; run(gm2.fd.Get(), c, nullptr, nullptr, nullptr, nullptr, nullptr, Fc->u.Get(), (NX + 7) / 8, (NY + 7) / 8, 1); }
+                for (int it = 0; it < 2; ++it) {
+                    Gm2Tex& wn = gm2Mk(C, C, R32);
+                    run(gm2.wc.Get(), cr, nullptr, ln[0]->s.Get(), Fc->s.Get(), nullptr, wn.u.Get(), nullptr, (C + 7) / 8, (C + 7) / 8, 1);
+                    run(gm2.bl.Get(), cr, lt[0]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (C / 8 + 7) / 8, (C / 8 + 7) / 8, 9);
+                    run(gm2.pk.Get(), cr, nullptr, nullptr, Fc->s.Get(), nullptr, nullptr, nullptr, (NX + 7) / 8, (NY + 7) / 8, 1);
+                    Gm2Tex& Fn = gm2Mk(NX, NY, RG32); gq::AlignConsts c = cr; c.CI = 1; run(gm2.fd.Get(), c, nullptr, nullptr, nullptr, nullptr, nullptr, Fn.u.Get(), (NX + 7) / 8, (NY + 7) / 8, 1); Fc = &Fn;
+                }
+                fl[n] = &gm2Mk(C, C, RG32); gq::AlignConsts cp = cr; cp.SY = float(seed[n][0]); cp.SX = float(seed[n][1]);
+                run(gm2.px.Get(), cp, nullptr, nullptr, Fc->s.Get(), nullptr, nullptr, fl[n]->u.Get(), (C + 7) / 8, (C + 7) / 8, 1);
+            }
+            // warp (gpuwarp's order) + the 4 merge passes with float Ws on the crop, into the crop out (centre crop first: chroma)
+            const gq::Consts mc = gq::MakeConsts(gmm.sd, C, C); imm->UpdateSubresource(gm2.cbM.Get(), 0, nullptr, &mc, 0, 0);
+            Gm2Tex* ws[2] = {&gm2Mk(C, C, R32), &gm2Mk(C, C, R32)};
+            auto pass = [&](ID3D11ComputeShader* cs, ID3D11ShaderResourceView* const sv[7], ID3D11UnorderedAccessView* const uv[3]) {
+                imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbM.GetAddressOf()); imm->CSSetShaderResources(0, 7, sv); imm->CSSetUnorderedAccessViews(0, 3, uv, nullptr);
+                imm->Dispatch((C + 7) / 8, (C + 7) / 8, 1); imm->CSSetShaderResources(0, 7, nul); imm->CSSetUnorderedAccessViews(0, 3, nuu, nullptr); };
+            for (int n = 0; n < 2; ++n) { ID3D11ShaderResourceView* sv[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, gm2.cropV[1 + n].Get(), fl[n]->s.Get()};
+                ID3D11UnorderedAccessView* uv[3] = {nullptr, nullptr, ws[n]->u.Get()}; pass(gm2.warp.Get(), sv, uv); }
+            Gm2Tex* tf[3] = {&gm2Mk(C, C, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(C, C, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(C, C, DXGI_FORMAT_R32G32B32A32_FLOAT)};
+            imm->CopyResource(gm2.outT.Get(), gm2.crop[0].Get());
+            ID3D11ShaderResourceView* g = gm2.cropV[0].Get(); ID3D11ShaderResourceView* w0 = ws[0]->s.Get(); ID3D11ShaderResourceView* w1 = ws[1]->s.Get();
+            { ID3D11ShaderResourceView* a[7] = {g, w0, w1, nullptr, nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[0]->u.Get(), nullptr, nullptr}; pass(gm2.mf[0].Get(), a, u); }
+            { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[0]->s.Get(), nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[1]->u.Get(), nullptr, nullptr}; pass(gm2.mf[1].Get(), a, u); }
+            { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[1]->s.Get(), nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[2]->u.Get(), nullptr, nullptr}; pass(gm2.mf[2].Get(), a, u); }
+            { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[2]->s.Get(), tf[1]->s.Get()}; ID3D11UnorderedAccessView* u[3] = {nullptr, gm2.outU.Get(), nullptr}; pass(gm2.mf[3].Get(), a, u); }
+            if (!gm2.broken) imm->CopySubresourceRegion(gmm.shown.Get(), 0, kGm2X, kGm2Y, 0, gm2.outT.Get(), 0, nullptr);
+            ++gm2.runs;
+            if (gm2.runs <= 3 || s - 1 == 4)
+                veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2: centre ring frame {} seeds t-1 {} {} (gap {:.4f}), t+1 {} {} (gap {:.4f}), tile pasted",
+                    s - 1, seed[0][0], seed[0][1], gap[0], seed[1][0], seed[1][1], gap[1]));
+        }
+        imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 7, oldSrv); imm->CSSetUnorderedAccessViews(0, 7, oldUav, nullptr);
+        for (auto* v : oldSrv) if (v) v->Release();
+        for (auto* v : oldUav) if (v) v->Release();
     }
     // ---- fast start, Route B (PUSHCORE_FLAG_QUICK_VSR, PushCoreQuickVsr.h) ----
     pushmpc::QuickVsr qvsr;
@@ -5722,7 +5907,7 @@ struct PushCore {
         }
         gmResetStages();   // knob unset: no worker exists; set: an open shot the drain did not finish is dropped (logged by the worker)
         gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmClock.Reset();
-        if (grainMergeTest()) { gmHeldDrop("close"); gmm = GmmState{}; }   // TEST ONLY (P410, P418)
+        if (grainMergeTest()) { gmHeldDrop("close"); gmm = GmmState{}; gm2 = Gm2State{}; }   // TEST ONLY (P410, P418, P452)
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
         for (auto& a : copyAlloc) a.Reset();
