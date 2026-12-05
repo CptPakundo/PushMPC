@@ -234,7 +234,7 @@ Img warp_bic(const Img& im, const std::vector<float>& vy, const std::vector<floa
         o.v[p] = out; }
     return o;
 }
-struct Srch { Fld d; std::vector<float> C; int R = 0, ny = 0, nx = 0; std::vector<int> jy, jx; std::vector<float> bc; std::vector<uint8_t> edge; };
+struct Srch { Fld d; std::vector<float> C; int R = 0, ny = 0, nx = 0; std::vector<int> jy, jx; std::vector<float> bc, sc; std::vector<uint8_t> edge; };
 // Wn is double (warp_bil levels: numpy cost in float64) or float (warp_bic refine: numpy cost in float32); block sums in double either way.
 template <class T> Srch search(const Img& Lt, const std::vector<T>& Wn, int R, int S, double lam, double bias)
 {
@@ -249,9 +249,10 @@ template <class T> Srch search(const Img& Lt, const std::vector<T>& Wn, int R, i
             T c = ((b00 + b10) + b01) + b11; float v = (float)(c + (T)pen);
             if (iy == R && ix == R) v = v * (float)bias;
             s.C[((size_t)iy * n + ix) * nt + (size_t)ty * s.nx + tx] = v; } }
-    s.d = Fld{s.ny, s.nx, std::vector<float>((size_t)nt * 2)}; s.jy.resize(nt); s.jx.resize(nt); s.bc.resize(nt); s.edge.resize(nt);
+    s.d = Fld{s.ny, s.nx, std::vector<float>((size_t)nt * 2)}; s.jy.resize(nt); s.jx.resize(nt); s.bc.resize(nt); s.sc.resize(nt); s.edge.resize(nt);
     for (int t = 0; t < nt; ++t) { int k = 0; float bv = s.C[t]; for (int q = 1; q < n * n; ++q) if (s.C[(size_t)q * nt + t] < bv) { bv = s.C[(size_t)q * nt + t]; k = q; }
-        s.jy[t] = k / n; s.jx[t] = k % n; s.bc[t] = bv; s.edge[t] = s.jy[t] == 0 || s.jy[t] == 2 * R || s.jx[t] == 0 || s.jx[t] == 2 * R;
+        float sv = INFINITY; for (int q = 0; q < n * n; ++q) if (q != k && s.C[(size_t)q * nt + t] < sv) sv = s.C[(size_t)q * nt + t];
+        s.jy[t] = k / n; s.jx[t] = k % n; s.bc[t] = bv; s.sc[t] = sv; s.edge[t] = s.jy[t] == 0 || s.jy[t] == 2 * R || s.jx[t] == 0 || s.jx[t] == 2 * R;
         s.d.v[2 * t] = (float)(s.jy[t] - R); s.d.v[2 * t + 1] = (float)(s.jx[t] - R); }
     return s;
 }
@@ -278,7 +279,7 @@ static float medianf(std::vector<float> v)
 {
     size_t n = v.size(); std::sort(v.begin(), v.end()); return n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2.0f;
 }
-struct Rec { int ny, nx, R; std::vector<int> k; std::vector<float> bc; };
+struct Rec { int ny, nx, R; std::vector<int> k; std::vector<float> bc, sc; };
 // p127.align(Gt, Nb, 8) with the phasecorr seed taken as input (shift_int applied).
 std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, const Img& Yn0, int sy0, int sx0, std::vector<Rec>& rec, std::vector<double>* edgeShare = nullptr)
 {
@@ -286,7 +287,7 @@ std::pair<std::vector<float>, std::vector<float>> align(const Img& Yt, const Img
     for (int y = 0; y < Yn.H; ++y) for (int x = 0; x < Yn.W; ++x) Yn.v[(size_t)y * Yn.W + x] = Yn0.at(clampi(y + sy0, 0, Yn.H - 1), clampi(x + sx0, 0, Yn.W - 1));
     std::vector<Img> Lt{gauss2(Yt, 1.0)}, Ln{gauss2(Yn, 1.0)};
     for (int l = 1; l < LEVELS; ++l) { Lt.push_back(bmean2(gauss2(Lt.back(), 1.0))); Ln.push_back(bmean2(gauss2(Ln.back(), 1.0))); }
-    auto log = [&](const Srch& s) { Rec r{s.ny, s.nx, s.R, {}, s.bc}; r.k.resize(s.jy.size()); for (size_t t = 0; t < s.jy.size(); ++t) r.k[t] = s.jy[t] * (2 * s.R + 1) + s.jx[t]; rec.push_back(r); };
+    auto log = [&](const Srch& s) { Rec r{s.ny, s.nx, s.R, {}, s.bc, s.sc}; r.k.resize(s.jy.size()); for (size_t t = 0; t < s.jy.size(); ++t) r.k[t] = s.jy[t] * (2 * s.R + 1) + s.jx[t]; rec.push_back(r); };
     Fld F; bool have = false;
     for (int l = LEVELS - 1; l >= 0; --l) {
         int H = Lt[l].H, W = Lt[l].W, nty = H / S - 1, ntx = W / S - 1; std::vector<Fld> cands; int R; double lm;
@@ -508,6 +509,22 @@ int mergeMode(char** a)
             std::printf("ARM\t%s\t%s\treject_pct %.6f\tw_mean %.6f\n", arm.c_str(), mode == 0 ? "chain" : "wsin", rp, wm); } }
     std::fflush(stdout); return 0;
 }
+// --alignf <frames.f32> <slotG> <slotN> <outprefix>: C x C float32 frame dump (as --merge); phasecorr seed + align; writes .calls.bin
+// (per call: ny nx R int32, k int32, bc f32, sc f32 = second-best cost), .fy.bin, .fx.bin. Near-tie attribution (P378).
+int alignfMode(char** a)
+{
+    std::ifstream f(a[0], std::ios::binary | std::ios::ate); size_t n = (size_t)f.tellg() / 4; f.seekg(0); std::vector<float> fr(n); f.read((char*)fr.data(), (std::streamsize)(n * 4));
+    if (!f) return 2; int C = (int)std::lround(std::sqrt((double)n / 3)); size_t P = (size_t)C * C; if (3 * P != n) return 2;
+    int sG = std::atoi(a[1]), sN = std::atoi(a[2]); std::string pre = a[3];
+    Img G{C, C, std::vector<float>(fr.begin() + sG * P, fr.begin() + (sG + 1) * P)}, N{C, C, std::vector<float>(fr.begin() + sN * P, fr.begin() + (sN + 1) * P)};
+    double gap = 0; auto s = phasecorr(G, N, &gap); std::vector<Rec> rec; auto fl = align(G, N, s.first, s.second, rec);
+    std::ofstream c(pre + ".calls.bin", std::ios::binary);
+    for (auto& r : rec) { int32_t h[3] = {r.ny, r.nx, r.R}; c.write((char*)h, 12); c.write((char*)r.k.data(), (std::streamsize)(r.k.size() * 4));
+        c.write((char*)r.bc.data(), (std::streamsize)(r.bc.size() * 4)); c.write((char*)r.sc.data(), (std::streamsize)(r.sc.size() * 4)); }
+    std::ofstream(pre + ".fy.bin", std::ios::binary).write((char*)fl.first.data(), (std::streamsize)(P * 4));
+    std::ofstream(pre + ".fx.bin", std::ios::binary).write((char*)fl.second.data(), (std::streamsize)(P * 4));
+    std::printf("ALIGNF\tseed %d %d\tpcgap %.4f\tcalls %zu\n", s.first, s.second, gap, rec.size()); return 0;
+}
 // --align <tiles-u16.raw> <slotG> <slotN> <tile> <seedy> <seedx> <outprefix>: writes .calls.bin, .fy.bin, .fx.bin, .w.bin (float32 / int32 LE).
 int alignMode(char** a)
 {
@@ -537,6 +554,7 @@ int main(int argc, char** argv)
     if (argc == 9 && std::string(argv[1]) == "--align") return fe::alignMode(argv + 2);
     if (argc == 5 && std::string(argv[1]) == "--front") return fe::frontMode(argv + 2);
     if (argc == 4 && std::string(argv[1]) == "--merge") return fe::mergeMode(argv + 2);
+    if (argc == 6 && std::string(argv[1]) == "--alignf") return fe::alignfMode(argv + 2);
     if (argc != 3) { std::fprintf(stderr, "usage: grain_meter_ref --selftest | <dir> <none|G3>\n"); return 2; }
     std::string dir = std::string(argv[1]) + "/"; size_t n = 0; double khp = 0;
     { std::ifstream f(dir + "n.txt"); f >> n; } { std::ifstream f(dir + "khp.txt"); f >> khp; }
