@@ -1091,7 +1091,38 @@ struct PushCore {
     // the caller's stream clock (PushCoreSubmitTiming.streamNow100ns), extrapolated: the deadline rule (HeldFrames.h PastDeadline)
     bool haveClock = false; double clockStreamMs = 0; Clock::time_point clockWall{};
     bool anySent = false; double lastSentPtsMs = 0;              // the newest source frame given to the graph
-    // aheadMs: the same rule that much earlier (the flash test's reads: one source interval before the release)
+    // P343 (diagnostic only, P342's late bursts): when each source frame was submitted (by pts), and the generated outputs'
+    // lead on the caller's stream clock when poll hands them out (pts - stream now). The lateness itself is measured by the
+    // host at its deliverer (PushMpcFilter's frames CSV), which this engine cannot see: an output whose lead is more than
+    // kLateDiagDropMs under this graph's running median lead is logged (rate-limited), joinable on its source index
+    std::map<int64_t, Clock::time_point> ingestWallOf;
+    std::deque<double> leadHist;
+    uint64_t lateDiagLines = 0, lateDiagGraphBase = 0, lateDiagSeen = 0; Clock::time_point lateDiagLast{};
+    static constexpr double kLateDiagDropMs = 4.0;
+    void lateDiag(uint64_t sourceIndex, double toGraphMs, Clock::time_point handoff, uint32_t subframe, int64_t pts100ns) {
+        if (!haveClock) return;
+        const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
+        const double lead = double(pts100ns) / 1e4 - now;
+        leadHist.push_back(lead);
+        while (leadHist.size() > 64) leadHist.pop_front();
+        if (leadHist.size() < 16) return;
+        std::vector<double> v(leadHist.begin(), leadHist.end());
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        const double med = v[v.size() / 2];
+        if (lead >= med - kLateDiagDropMs) return;
+        ++lateDiagSeen;
+        const auto t = Clock::now();
+        if (lateDiagLines - lateDiagGraphBase >= 12 && std::chrono::duration<double, std::milli>(t - lateDiagLast).count() < 250.0) return;
+        ++lateDiagLines; lateDiagLast = t;
+        veyra::log::info("pushcore", std::format("late-output diag: generated output of source frame {} (subframe {}, pts {:.3f} ms) handed out {:.2f} ms ahead of its time on the stream clock, {:.2f} ms less than this graph's median lead {:.2f} ms; submit -> graph hand-off {} ms, graph hand-off -> handed out {:.2f} ms; GPU queue wait (submit to GPU start) not measurable: the stage timestamps are durations without a CPU-clock start ({} such outputs this graph)",
+            sourceIndex, subframe, double(pts100ns) / 1e4, lead, med - lead, med,
+            toGraphMs >= 0 ? std::format("{:.2f}", toGraphMs) : std::string("unknown"),
+            handoff == Clock::time_point{} ? -1.0 : std::chrono::duration<double, std::milli>(t - handoff).count(), lateDiagSeen));
+    }
+    // aheadMs: the same rule that much earlier (the flash test's reads: one source interval before the release); P343: the
+    // release itself comes HeldFrames.h ReleaseMarginMs earlier (one output interval + 2 ms), the reads stay one source
+    // interval ahead of that
+    double releaseMarginMs() const { return pushmpc::held::ReleaseMarginMs(sourceIntervalMs(), multiplier); }
     bool pastDeadline(double aheadMs = 0.0) {
         if (!haveClock || !queuedFrames()) return false;
         double head = std::numeric_limits<double>::max();
@@ -1100,7 +1131,7 @@ struct PushCore {
         if (repJob.active) head = std::min(head, double(repJob.p.pts) / 1e4);   // round 7: the frame whose repair is under way
         const double now = clockStreamMs + std::chrono::duration<double, std::milli>(Clock::now() - clockWall).count();
         const double cost = costFull.pct(0.95);
-        return pushmpc::held::PastDeadline(now, (cost > 0 ? cost : 0.0) + std::max(0.0, aheadMs), anySent, lastSentPtsMs, head);
+        return pushmpc::held::PastDeadline(now, (cost > 0 ? cost : 0.0) + std::max(0.0, aheadMs), anySent, lastSentPtsMs, head, releaseMarginMs());
     }
     uint64_t deadlineFlushes = 0, deadlineGraphBase = 0; bool inDeadline = false;   // base: the count at this graph's start (round 12's per-graph line)
     // a pump's final: the frames waiting for look-ahead go as they are once their deadline is reached
@@ -1108,8 +1139,8 @@ struct PushCore {
         const bool d = pastDeadline();
         if (d && !inDeadline) {
             if (deadlineFlushes++ < 3)
-                veyra::log::info("pushcore", std::format("queue: the presentation deadline reached with {} source frames waiting (stream clock + graph p95 {:.1f} ms at the last frame given to the graph): they go as they are",
-                    queuedFrames(), costFull.pct(0.95)));
+                veyra::log::info("pushcore", std::format("queue: the presentation deadline reached with {} source frames waiting (stream clock + graph p95 {:.1f} ms + release margin {:.2f} ms at the last frame given to the graph): they go as they are",
+                    queuedFrames(), costFull.pct(0.95), releaseMarginMs()));
             if (retimingOn() && deadlineFlushes - deadlineGraphBase <= 6) deadlineSnapshot();
         }
         inDeadline = d;
@@ -1544,6 +1575,8 @@ struct PushCore {
         std::vector<pushmpc::VplEgress::Gen> vplGen;
         uint64_t vplReady = 0; int64_t prevPts = 0; uint32_t vplNext = 0; int32_t fgLevel = 0;
         HoldJob hold;
+        double toGraphMs = -1;                // P343 (diagnostic): the frame's submit to pushcore -> its hand-off to the graph
+        Clock::time_point handoff{};          // P343: when it was given to the graph (wall clock)
     };
     std::deque<Batch> batches;
     // the deferred hold compose (round 6b, HoldDefer.h): the previous-real snapshots and their D3D12 copy lists
@@ -3063,6 +3096,8 @@ struct PushCore {
         const uint64_t copyValue = value11;
         const uint64_t seq = ingestSeq++;
         lastIngest = Clock::now();
+        ingestWallOf[pts] = lastIngest;   // P343 (diagnostic): bounded, erased at the hand-off to the graph
+        while (ingestWallOf.size() > 64) ingestWallOf.erase(ingestWallOf.begin());
         if (intervalMeter.Push(double(pts) / 1e7, (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0)) {
             const double was = measuredIntervalMs.exchange(intervalMeter.seconds() * 1000.0);
             veyra::log::info("pushcore", std::format("source frame interval {:.3f} ms measured from the timestamps (nominal {:.3f} ms{})", intervalMeter.seconds() * 1000.0,
@@ -3479,6 +3514,9 @@ struct PushCore {
         markGraphFrame(sourceIndex, lastComposed);   // the route block's shares
         routeTimes();
         anySent = true; lastSentPtsMs = double(pts) / 1e4;
+        b.handoff = Clock::now();   // P343 (diagnostic)
+        if (auto iw = ingestWallOf.find(pts); iw != ingestWallOf.end()) b.toGraphMs = std::chrono::duration<double, std::milli>(b.handoff - iw->second).count();
+        ingestWallOf.erase(ingestWallOf.begin(), ingestWallOf.upper_bound(pts));
         // One shared fence value after everything this source frame queued (VFG's CUDA work is a
         // queue Wait inside process, so queue order covers generated frames too).
         if (hrFail(ring.queue()->Signal(fence12.Get(), ++value12), "D3D12 Signal(batch)")) return PUSHCORE_ERROR;
@@ -4853,7 +4891,7 @@ struct PushCore {
                 pendingCopyLeases.push_back(std::move(f.lease));
             }
             ++count; ++b.next; ++st.outputs;
-            if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else ++st.generated;
+            if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else { ++st.generated; lateDiag(b.sourceIndex, b.toGraphMs, b.handoff, o.subframe, o.pts100ns); }
         }
         if (!jobs.empty()) {
             uint64_t v = 0;
@@ -5032,6 +5070,7 @@ struct PushCore {
             veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); presentation deadline reached {} time(s)",
                 armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, deadlineFlushes - deadlineGraphBase));
         armedReadsLater = armedWaitFinal = armedWaitRing = armedAbsent = 0; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
+        lateDiagGraphBase = lateDiagLines; lateDiagSeen = 0; leadHist.clear(); ingestWallOf.clear();   // P343: per graph
         if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
             veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,
                 readFenceCached == 0 ? "TEST ONLY switch PUSHMPC_READ_FENCE 0: inside Map, under the D3D11 device's lock" : "a CPU wait on the fence, outside the D3D11 device's lock"));

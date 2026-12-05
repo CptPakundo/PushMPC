@@ -1822,10 +1822,21 @@ inline bool TransientReady(uint64_t seq, bool final, bool anyStat, uint64_t last
 // when the clock plus the graph's measured cost reaches it, the waiting frames go now, as they are (the end of a stream,
 // the quick graph after the handover, a decoder that stalls: nothing waits past its own deadline for frames that do not
 // come). Without a clock (callers that pass none) only the idle rule applies.
-inline bool PastDeadline(double nowStreamMs, double graphCostMs, bool anySent, double lastSentPtsMs, double headPtsMs)
+// P343 (P342: on the running 8x graph the zero-margin rule released the waiting frames just in time for the graph's p95,
+// with nothing left for the hand-off to the deliverer: every generated frame then came 3-7 ms late for 0.75-1.9 s): the
+// release comes a margin earlier, one generated-frame output interval (source interval / multiplier) + 2 ms; at 8x on a
+// 240 Hz display (30 fps source) 1000/240 + 2 = 6.17 ms. Without generated frames (multiplier 1) the margin is the 2 ms
+// only, never a whole source interval. Costs latency only (the look-ahead frames go a little sooner), no picture change.
+inline constexpr double kReleaseMarginExtraMs = 2.0;
+inline double ReleaseMarginMs(double sourceIntervalMs, uint32_t multiplier)
+{
+    const double out = multiplier >= 2 && sourceIntervalMs > 0 ? sourceIntervalMs / double(multiplier) : 0.0;
+    return out + kReleaseMarginExtraMs;
+}
+inline bool PastDeadline(double nowStreamMs, double graphCostMs, bool anySent, double lastSentPtsMs, double headPtsMs, double marginMs = 0.0)
 {
     const double target = anySent ? lastSentPtsMs : headPtsMs;
-    return nowStreamMs + std::max(0.0, graphCostMs) >= target;
+    return nowStreamMs + std::max(0.0, graphCostMs) + std::max(0.0, marginMs) >= target;
 }
 // Round 6 (c): the flash test's reads while the route is not armed (the quick graph, and every stream until held drawings
 // are found). pushcore reads a queued frame's test results on the host's submit thread, and a read that waits for the GPU

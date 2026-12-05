@@ -3088,6 +3088,8 @@ private:
     static constexpr int kAdmBusyJudgeAfter = 3;
     int m_admBusyRun = 0;
     bool m_admLastSwapOpen = false, m_admLastOldAttached = false;
+    // P343 (trace only): the cost figures of the last window that had the lock (the busy-lock fallback's trace names them)
+    double m_admLastPredictedFull = -1, m_admLastBudget = -1; int64_t m_admLastLockedQpc = 0;
     int64_t m_admLastSwapQpc = 0;
     double m_admBackoffS = 1.0;
     // round 6: windows with a hold compose in them while the measured cost fits (PushMpcAdmission.h): their late generated
@@ -5388,6 +5390,7 @@ void CPushMpcFilter::AdmissionTick()
         if (trQuick) m_trBuilt.grace = m_trDesigned.grace = 8;   // P289: the quick retire keeps the quick start's 8 grace windows
     }
     bool trExcused = false, trSevere = false;
+    std::string trBusyNote;   // P343: the busy-lock fallback's figures, appended to the trace's reason (trace only)
     // feed: 2 = a judged window (both shadows), 1 = a window the real tick lost (as designed only), 0 = left out by the
     // normal rules too (hold excuse), -1 = the history reset (both)
     auto trace = [&](const char* exitWhy, int feed) {
@@ -5405,7 +5408,7 @@ void CPushMpcFilter::AdmissionTick()
         if (feed < 0) { m_trBuilt.ResetHistory(); m_trDesigned.ResetHistory(); built = designed = "history reset"; }
         if (m_trLines >= uint32_t(pm::kSwapTraceLines)) return;
         ++m_trLines;
-        const std::string why = trSevere ? std::string("grace window, severe: judged; ") + exitWhy : std::string(exitWhy);
+        const std::string why = (trSevere ? std::string("grace window, severe: judged; ") + exitWhy : std::string(exitWhy)) + trBusyNote;
         const char* phase = trQuick ? (trOpen ? "after quick handover" : "after quick retire")
                                     : trOpen ? (trHo ? "after handover" : "before handover") : (trHo ? "after retire" : "after the swap was abandoned");
         Log(pm::SwapTraceLine({ QpcMs(q - trStart), phase, why.c_str(),
@@ -5429,6 +5432,7 @@ void CPushMpcFilter::AdmissionTick()
             swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1;
             oldAttached = m_oldCore != nullptr;
             m_admLastSwapOpen = swapOpen; m_admLastOldAttached = oldAttached; m_admLastSwapQpc = m_swap ? m_swapQpc : 0;
+            m_admLastLockedQpc = q;   // P343: trace only
             if (!m_core || m_api->stats(m_core, &st) != PUSHCORE_OK) { st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false; }
         } else if (++m_admBusyRun < kAdmBusyJudgeAfter) {
             trace("skipped: the core lock was busy (this window is lost)", 1); return;
@@ -5440,6 +5444,19 @@ void CPushMpcFilter::AdmissionTick()
             oldAttached = m_admLastOldAttached;
             st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false;
             if (m_admBusyRun == kAdmBusyJudgeAfter) Log(std::format("FG admission: the core lock was busy for {} windows in a row; judging from the delivery counts (no cost figures) until it frees", m_admBusyRun));
+            // P343 (P342 item 7, trace only: the judgment above is unchanged, real lateness counts as before): the trace says
+            // what this window was judged with and what it did not have: the swap state used (the last locked window's)
+            // against the swap's own flags now (the trace atomics, set without the lock), and the last locked cost figures
+            if (trOn) {
+                const bool liveOpen = m_trSwapOpen.load(); const int64_t liveStart = m_trSwapQpc.load(), liveHo = m_trHandoverQpc.load();
+                trBusyNote = std::format(" [lock busy {} windows: judged with the swap state of the last locked window {:.0f} ms ago (swap open {}{}), no cost figures, so no swap excuse; "
+                                         "the swap's own flags now: open {}{}{}; last locked full groups predicted {} against budget {}]",
+                    m_admBusyRun, m_admLastLockedQpc ? QpcMs(q - m_admLastLockedQpc) : -1.0, swapOpen ? "yes" : "no", swapOpen && swapMs >= 0 ? std::format(", +{:.0f} ms", swapMs) : std::string(),
+                    liveOpen ? "yes" : "no", liveOpen && liveStart ? std::format(", +{:.0f} ms since start", QpcMs(q - liveStart)) : std::string(),
+                    liveOpen && liveHo ? std::format(", handover +{:.0f} ms ago", QpcMs(q - liveHo)) : std::string(),
+                    m_admLastPredictedFull > 0 ? std::format("{:.1f} ms", m_admLastPredictedFull) : std::string("none"),
+                    m_admLastBudget > 0 ? std::format("{:.1f} ms", m_admLastBudget) : std::string("none"));
+            }
         }
     }
     const double budget = (m_ptsStepMs > 0 ? m_ptsStepMs.load() : double(m_atpf) / 1e4) * 0.92;
@@ -5454,6 +5471,7 @@ void CPushMpcFilter::AdmissionTick()
     else if (st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) groupFull = st.reducedCostRecentMs * ratio;
     const double predictedFull = groupFull > 0 ? groupFull + routeMs : -1;
     const bool fullFits = predictedFull > 0 && predictedFull <= budget;
+    if (statsOk) { m_admLastPredictedFull = predictedFull; m_admLastBudget = budget; }   // P343: trace only
     // round 6 (F5): after a pair held whole, while the measured cost fits (PushMpcAdmission.h HoldExcuse)
     const int64_t wholeHolds = statsOk && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && st.structSize >= offsetof(PushCoreStats, hudLockState) ? int64_t(st.holdFlashes) : -1;
     const bool holdExcused = m_holdExcuse.Window(wholeHolds, fullFits);

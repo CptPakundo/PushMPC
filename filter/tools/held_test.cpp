@@ -1807,6 +1807,19 @@ static void TestPlanReady()
     Check(!PastDeadline(1000, 20, true, 1030, 1060) && PastDeadline(1012, 20, true, 1030, 1060) && !PastDeadline(1000, 20, false, 0, 1060) && PastDeadline(1045, 20, false, 0, 1060)
           && !PastDeadline(1000, -1, true, 1001, 1060),
           "deadline: waiting frames go once the stream clock + the graph's cost reaches the last frame given to the graph (or the head frame before any)");
+    // P343: the release margin (one generated-frame output interval + 2 ms): 8x at 240 Hz (30 fps source) = 6.17 ms; the
+    // zero-margin case (cost 20, target 1030: released at 1010) now releases at 1004 (one output interval + 2 ms earlier);
+    // no generated frames: 2 ms only; the rule without a margin is unchanged
+    {
+        const double m8 = ReleaseMarginMs(1000.0 / 30.0, 8), m1 = ReleaseMarginMs(1000.0 / 30.0, 1), m0 = ReleaseMarginMs(0.0, 8);
+        Check(std::fabs(m8 - (1000.0 / 240.0 + 2.0)) < 1e-9 && std::fabs(m8 - 6.1667) < 1e-3 && m1 == 2.0 && m0 == 2.0,
+              "release margin: one output interval + 2 ms (8x at 240 Hz: " + std::to_string(m8) + " ms); 2 ms without generated frames or a rate");
+        Check(!PastDeadline(1003, 20, true, 1030, 1060, 6.0) && PastDeadline(1004, 20, true, 1030, 1060, 6.0)
+              && !PastDeadline(1009, 20, true, 1030, 1060) && PastDeadline(1010, 20, true, 1030, 1060)
+              && !PastDeadline(1033, 20, false, 0, 1060, 6.0) && PastDeadline(1034, 20, false, 0, 1060, 6.0)
+              && !PastDeadline(1000, -1, true, 1001, 1060, -5.0),
+              "deadline with the release margin: released one output interval + 2 ms before the zero-margin rule (at 1004 instead of 1010); before any frame the head's own; a negative margin counts as none");
+    }
 }
 
 // The live flash / impact hold while the route is not armed (HoldPlan.h DetectTransientLite + TransientHold, HeldFrames.h
