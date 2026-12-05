@@ -184,6 +184,8 @@ public:
     bool run(ID3D12CommandQueue* queue) override {
         if (!up_ || lost_) return false;
         const auto t0 = std::chrono::steady_clock::now();
+        const double gapMs = lastRun_.time_since_epoch().count() ? ms(lastRun_, t0) : -1.0;   // P335: since the previous run() call
+        lastRun_ = t0;
         if (FAILED(queue->Signal(fence_.Get(), ++fenceValue_))) return loseWith("Signal failed");
         std::string err;
         if (mode_ == Mode::Dml) {
@@ -203,7 +205,8 @@ public:
             // P325: the self-timer split into its waits (fence = this CPU wait for the copy in, cuWait = CUDA wait + stream sync,
             // net = the network, signal = the CUDA signal); p50/p95 in the log every kSplitN frames.
             const auto tA = std::chrono::steady_clock::now();
-            if (fence_->GetCompletedValue() < fenceValue_) {
+            const bool doneAtEntry = fence_->GetCompletedValue() >= fenceValue_;   // P335: queue already past the copy in (no backlog)
+            if (!doneAtEntry) {
                 if (FAILED(fence_->SetEventOnCompletion(fenceValue_, event_))) return loseWith("SetEventOnCompletion failed");
                 if (WaitForSingleObject(event_, 5000) != WAIT_OBJECT_0) return loseWith("the GPU did not finish the picture copy in 5 s");
             }
@@ -227,7 +230,7 @@ public:
             if (!ok) return loseWith(err.empty() ? std::string("CUDA interop failed") : err);
             if (FAILED(queue->Wait(fence_.Get(), fenceValue_))) return loseWith("Wait failed");
             const auto tE = std::chrono::steady_clock::now();
-            noteSplit(ms(tA, tB), ms(tB, tC), ms(tC, tD), ms(tD, tE));
+            noteSplit(ms(tA, tB), ms(tB, tC), ms(tC, tD), ms(tD, tE), gapMs, doneAtEntry);
         }
 #endif
         else {
@@ -446,10 +449,22 @@ private:
     uint64_t splitFrames_ = 0;
     const char* streamNote_ = "NULL stream";
     static double ms(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
-    void noteSplit(double fence, double cuWait, double net, double signal) {
+    // P335: one line per frame over 20 ms (at most kSlowMax per kSplitN frames): shows a backlog convoy on the graph's queue frame by frame
+    static constexpr unsigned kSlowMax = 20;
+    unsigned slowLines_ = 0;
+    std::chrono::steady_clock::time_point lastRun_{};
+    void noteSplit(double fence, double cuWait, double net, double signal, double gapMs, bool doneAtEntry) {
         const double v[4] = {fence, cuWait, net, signal};
         for (int i = 0; i < 4; ++i) split_[i].push_back(float(v[i]));
+        const double total = fence + cuWait + net + signal;
+        if (total > 20.0 && slowLines_ < kSlowMax) {
+            ++slowLines_;
+            veyra::log::info("pushcore", std::format("[anime-sr-slow] frame {}: total {:.2f} ms = fence {:.2f} + cuWait {:.2f} + net {:.2f} + signal {:.2f}; "
+                                                     "{:.2f} ms since the previous run(); copy-in fence done at entry: {}",
+                                                     splitFrames_ + 1, total, fence, cuWait, net, signal, gapMs, doneAtEntry ? "yes" : "no"));
+        }
         if (++splitFrames_ % kSplitN) return;
+        slowLines_ = 0;
         auto pct = [](std::vector<float> x, double p) { std::sort(x.begin(), x.end()); return double(x[std::min(x.size() - 1, size_t(p * double(x.size())))]); };
         std::string t;
         size_t over20 = 0;
