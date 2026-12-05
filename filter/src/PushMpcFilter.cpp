@@ -3879,6 +3879,12 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
     si.primaries = m_inCtrl ? FfPrimaries(ex.VideoPrimaries) : 2;
     si.transfer = m_inCtrl ? FfTransfer(ex.VideoTransferFunction) : 2;
     if (si.range == 0) si.range = 1;
+    // chroma siting as the engine reads a capture card's type (CaptureMediaType.h): MPEG-2 left, MPEG-1 centre, co-sited
+    // top-left; anything else stays unspecified (pushcore takes left)
+    if (m_inCtrl) {
+        const unsigned cs = ex.VideoChromaSubsampling & ~unsigned(DXVA2_VideoChromaSubsampling_ProgressiveChroma);
+        si.chromaLocation = cs == DXVA2_VideoChromaSubsampling_MPEG2 ? 1 : cs == DXVA2_VideoChromaSubsampling_MPEG1 ? 2 : cs == DXVA2_VideoChromaSubsampling_Cosited ? 3 : 0;
+    }
     if (hdr) {
         if (si.matrix == 2) si.matrix = 9;
         if (si.primaries == 2) si.primaries = 9;

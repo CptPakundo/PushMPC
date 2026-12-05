@@ -271,10 +271,31 @@ veyra::pipeline::ColorDescription describeColor(const PushCoreStreamInfo& s) {
     cd.hdrMaxCllNits = nits(s.maxCllNits);
     cd.hdrMaxFallNits = nits(s.maxFallNits);
     if (cd.hdrMaxFallNits > cd.hdrMaxCllNits) cd.hdrMaxFallNits = 0;   // resolveFrameColor's validity rule
+    // 4:2:0 chroma: the YUV pass (YuvToLinearRgb.hlsl ReconstructChroma) interpolates bilinearly at the stream's chroma
+    // siting only with reconstructChroma; without it every chroma sample is repeated over its 2x2 luma pixels (nearest,
+    // 0.5 px off for left-sited video). Unspecified siting = left (MPEG-2 / H.264 / HEVC default, H.273 type 0; the pass
+    // takes Unknown as Left). PUSHMPC_TEST_CHROMA=nearest|left|center|topleft: A/B arms of one DLL (tests only).
+    cd.reconstructChroma = true;
+    // AVChromaLocation 1..6 = ChromaLocation Left, Center, TopLeft, Top, BottomLeft, Bottom (same order)
+    cd.chromaLocation = s.chromaLocation >= 1 && s.chromaLocation <= 6 ? ChromaLocation(s.chromaLocation) : ChromaLocation::Unknown;
+    {
+        wchar_t v[16] = {};
+        const DWORD n = GetEnvironmentVariableW(L"PUSHMPC_TEST_CHROMA", v, 16);
+        if (n && n < 16) {
+            if (!wcscmp(v, L"nearest")) cd.reconstructChroma = false;
+            else if (!wcscmp(v, L"left")) cd.chromaLocation = ChromaLocation::Left;
+            else if (!wcscmp(v, L"center")) cd.chromaLocation = ChromaLocation::Center;
+            else if (!wcscmp(v, L"topleft")) cd.chromaLocation = ChromaLocation::TopLeft;
+            veyra::log::info("pushcore", std::format("PUSHMPC_TEST_CHROMA={} (test switch)", narrow(v)));
+        }
+    }
+    veyra::log::info("pushcore", std::format("4:2:0 chroma: {} (stream chroma location {})", !cd.reconstructChroma ? "nearest (no reconstruction)" :
+        std::format("bilinear at siting {}", cd.chromaLocation == ChromaLocation::Unknown ? "left (unspecified)" : std::to_string(int(cd.chromaLocation))), s.chromaLocation));
     return cd;
 }
 
 // PushCoreSettings of any size since the first ABI 3 layout: fields beyond structSize get their defaults.
+static_assert(offsetof(PushCoreStreamInfo, chromaLocation) == PUSHCORE_STREAM_INFO_SIZE_BASE, "PushCoreStreamInfo base layout");
 static_assert(offsetof(PushCoreSettings, srFamily) == PUSHCORE_SETTINGS_SIZE_BASE, "PushCoreSettings base layout");
 static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2, "PushCoreSettings V2 layout");
 static_assert(offsetof(PushCoreStats, debandMs) == PUSHCORE_STATS_SIZE_M2C, "PushCoreStats M2c layout");
@@ -5765,7 +5786,11 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         }
     };
     if (!config || config->structSize < sizeof(PushCoreConfig) || config->abiVersion != PUSHCORE_ABI_VERSION) { report("config version mismatch"); return nullptr; }
-    if (!stream || stream->structSize < sizeof(PushCoreStreamInfo) || !stream->width || !stream->height) { report("bad stream info"); return nullptr; }
+    if (!stream || stream->structSize < PUSHCORE_STREAM_INFO_SIZE_BASE || !stream->width || !stream->height) { report("bad stream info"); return nullptr; }
+    PushCoreStreamInfo streamIn{};   // a caller built before chromaLocation passes the base size: the field stays 0
+    std::memcpy(&streamIn, stream, std::min<size_t>(stream->structSize, sizeof(PushCoreStreamInfo)));
+    streamIn.structSize = sizeof(PushCoreStreamInfo);
+    stream = &streamIn;
     if (!device) { report("no D3D11 device"); return nullptr; }
     PushCore* core = nullptr;
     try {
