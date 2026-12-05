@@ -3248,16 +3248,18 @@ struct PushCore {
     // round 12, per graph (the teardown line): the armed queue's frames whose read came later without a CPU wait, and the
     // armed reads that waited (> 0.5 ms) by why (the release, the result ring), and the results that were not there
     uint64_t armedReadsLater = 0, armedWaitFinal = 0, armedWaitRing = 0, armedAbsent = 0, armedLaterSeq = UINT64_MAX;
-    // P351, per graph: armed frames released in the deadline state without their result (no wait; not comparable); the
-    // log line: the first 6 per graph, then at most one per 250 ms
-    uint64_t armedDeadlineSkips = 0, deadlineSkipLines = 0, deadlineSkipLinesBase = 0; Clock::time_point deadlineSkipLast{};
-    void deadlineReadSkipped(uint64_t seq, int64_t pts) {
-        ++armedDeadlineSkips;
+    // P351, per graph: armed reads in the deadline state that were not waited for: frames released without their result
+    // (not comparable; released) and frames kept at the head with older frames queued ahead (deferred); one log line for
+    // both, the first 6 per graph, then at most one per 250 ms
+    uint64_t armedDeadlineSkips = 0, armedDeadlineDeferred = 0, deadlineSkipLines = 0, deadlineSkipLinesBase = 0; Clock::time_point deadlineSkipLast{};
+    void deadlineReadSkipped(uint64_t seq, int64_t pts, bool released) {
+        ++(released ? armedDeadlineSkips : armedDeadlineDeferred);
         const auto t = Clock::now();
         if (deadlineSkipLines - deadlineSkipLinesBase >= 6 && std::chrono::duration<double, std::milli>(t - deadlineSkipLast).count() < 250.0) return;
         ++deadlineSkipLines; deadlineSkipLast = t;
-        veyra::log::info("pushcore", std::format("armed test read skipped in the deadline state: source frame {} (pts {:.3f} s) goes without its result (not comparable), no wait on the GPU under the host lock ({} such frame(s) this graph)",
-            seq, double(pts) / 1e7, armedDeadlineSkips));
+        veyra::log::info("pushcore", std::format("armed test read skipped in the deadline state: source frame {} (pts {:.3f} s) {}; no wait on the GPU under the host lock ({} released without the result, {} deferred this graph)",
+            seq, double(pts) / 1e7, released ? "goes without its result (not comparable): it is the oldest queued frame" : "result not in, not waited for: the frame stays at the head while older frames feed the graph",
+            armedDeadlineSkips, armedDeadlineDeferred));
     }
     uint64_t directSlotBusy = 0;   // P151: submits refused BUSY by the direct-path slot guard (must stay 0 after the canSubmit fix)
     // P181 evidence counters (this instance; counting only, no behaviour change): which pump the route's disarms landed in,
@@ -3656,9 +3658,12 @@ struct PushCore {
                 else {
                     const uint64_t waitedBefore = readWaited;
                     if (!testRead(held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) {
-                        if (mode == ArmedReadMode::Later) { if (armedLaterSeq != p.seq) { armedLaterSeq = p.seq; ++armedReadsLater; } break; }
+                        if (mode == ArmedReadMode::Later) {
+                            if (armedLaterSeq != p.seq) { armedLaterSeq = p.seq; ++armedReadsLater; if (final && deadlineOnly) deadlineReadSkipped(p.seq, p.pts, false); }
+                            break;
+                        }
                         d = {};
-                        if (mode == ArmedReadMode::NotKnown) deadlineReadSkipped(p.seq, p.pts);
+                        if (mode == ArmedReadMode::NotKnown) deadlineReadSkipped(p.seq, p.pts, true);
                     }
                     if (readWaited != waitedBefore) ++(final ? armedWaitFinal : armedWaitRing);
                 }
@@ -5097,10 +5102,10 @@ struct PushCore {
                 disarmsBy[kSiteCanSubmit], disarmsBy[kSitePoll], disarmsBy[kSiteSubmitTail], disarmsBy[kSiteDrain], disarmsBy[kSiteOther], canSubmitQueueOff, canSubmitQueueOffRefused, canSubmitQueueOffOldYes, directSlotBusy));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
         stage.clear(); stageLogNext = {};
-        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || deadlineFlushes != deadlineGraphBase)   // round 12: this graph's armed reads
-            veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); {} released in the deadline state without their result (no wait); presentation deadline reached {} time(s)",
-                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase));
-        armedReadsLater = armedWaitFinal = armedWaitRing = armedAbsent = armedDeadlineSkips = 0; deadlineSkipLinesBase = deadlineSkipLines; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
+        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || armedDeadlineDeferred || deadlineFlushes != deadlineGraphBase)   // round 12: this graph's armed reads
+            veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); deadline state, not waited for: {} deferred at the head, {} released without their result; presentation deadline reached {} time(s)",
+                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineDeferred, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase));
+        armedReadsLater = armedWaitFinal = armedWaitRing = armedAbsent = armedDeadlineSkips = armedDeadlineDeferred = 0; deadlineSkipLinesBase = deadlineSkipLines; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
         lateDiagGraphBase = lateDiagLines; lateDiagSeen = 0; leadHist.clear(); ingestWallOf.clear();   // P343: per graph
         if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
             veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,
