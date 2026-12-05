@@ -186,10 +186,50 @@ int main()
                         HostCanReopen(Host::MpcBe) && !HostCanReopen(Host::PotPlayer) && HostWindowClass(Host::Other) == nullptr;
         wprintf(L"\n[host player] mpc-hc64 / MPC-BE64 / PotPlayerMini64 / other, window classes, reopen  [%ls]; this process: %ls\n", ok ? L"PASS" : L"FAIL", HostName());
     }
-    // P258: a content class drives a mid-play plan change only once settled (>= 5 s held, its probability still agrees)
+    // P264: a content class drives a mid-play plan change only once settled (pm::ContentSettleGate): replayed window traces
     {
-        const bool ok = !ContentSettled(14.0, 0.27f) && !ContentSettled(3.0, 0.9f) && ContentSettled(6.0, 0.9f) && !ContentSettled(0.0, 0.0f) && ContentSettled(kContentSettleSec, kContentAgree);
-        wprintf(L"\n[content settle] fading false reading (14 s at 27 %%) no, 3 s at 90 %% no, 6 s at 90 %% yes  [%ls]\n", ok ? L"PASS" : L"FAIL");
+        struct Seg { double t0, t1; float pd, img; };   // per 0.5 s window: drawn probability, image model's (< 0 none)
+        struct Out { int plan = 0, changes = 0; double firstT = -1, lastT = -1; };
+        // runs ContentDetect's cues-only integrator (kDecay 0.97, kOn 6, kOff 4, kClip 3) over the segments when key < 0,
+        // else a fixed class key; the Auto side re-decides every window like a 0.5 s tick
+        auto run = [](const std::vector<Seg>& segs, int plan0, int fixedKey) {
+            ContentSettleGate g; Out o; o.plan = plan0; double L = 0; int cls = 0;
+            for (const Seg& s : segs)
+                for (double t = s.t0; t < s.t1 - 1e-9; t += kContentWindowSec) {
+                    const double q = std::clamp(double(s.pd), 1e-4, 1.0 - 1e-4);
+                    L = 0.97 * L + std::clamp(std::log(q / (1.0 - q)), -3.0, 3.0);
+                    if (L > 6.0) cls = 1; else if (L < -4.0) cls = 3;
+                    const int key = fixedKey >= 0 ? fixedKey : cls * 2;
+                    g.Push(key, s.pd, s.img);
+                    if (key != o.plan && g.Evaluate(o.plan / 2 == 0).settled) { o.plan = key; ++o.changes; if (o.firstT < 0) o.firstT = t; o.lastT = t; }
+                }
+            return o;
+        };
+        // pk-a (P261, anime): measuring, a false "not drawn" stretch, drawn, a false "not drawn" for ~12 s, drawn again
+        const std::vector<Seg> pkaCues = { {0, 4, 0.6f, -1}, {4, 8.5, 0.05f, -1}, {8.5, 21, 0.97f, -1}, {21, 33, 0.0f, -1}, {33, 40, 0.97f, -1} };
+        std::vector<Seg> pkaModel = pkaCues; for (Seg& s : pkaModel) s.img = 0.95f;   // the image model reads drawn throughout
+        const Out a = run(pkaCues, 0, -1), b = run(pkaModel, 0, -1);
+        const bool okA = a.plan == 2 && a.changes == 1, okB = b.plan == 2 && b.changes == 1;
+        wprintf(L"\n[content settle] pk-a flips, cues only: plan ends drawn after %d change(s) (first at %.1f s), the 12 s false \"not drawn\" withheld  [%ls]\n", a.changes, a.firstT, okA ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] pk-a flips, image model reads drawn: plan ends drawn after %d change(s) (first at %.1f s)  [%ls]\n", b.changes, b.firstT, okB ? L"PASS" : L"FAIL");
+        // film (P257): a false "drawn" at 92 % for 14 s
+        const std::vector<Seg> filmCues = { {0, 14, 0.92f, -1}, {14, 30, 0.05f, -1} }, filmModel = { {0, 14, 0.92f, 0.05f}, {14, 30, 0.05f, 0.03f} };
+        const Out c = run(filmCues, 6, -1), d = run(filmModel, 0, -1), e = run(filmCues, 0, -1);
+        const bool okC = c.changes == 0 && c.plan == 6, okD = d.plan != 2 && d.changes <= 1;
+        wprintf(L"[content settle] film false drawn 92 %% for 14 s, mid-play, cues only: withheld (20 s needed), %d change(s)  [%ls]\n", c.changes, okC ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] film false drawn 92 %% for 14 s, first decision, image model disagrees: never drawn (plan key %d)  [%ls]\n", d.plan, okD ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] (known gap) film false drawn, first decision, cues only: plan took drawn at %.1f s, ended key %d (5 s rule kept)\n", e.firstT, e.plan);
+        // real changes still pass: cues only after 20 s, with the image model agreeing after 10 s
+        const Out f = run({ {0, 30, 0.95f, -1} }, 6, -1), h = run({ {0, 30, 0.95f, 0.9f} }, 6, -1);
+        const bool okF = f.changes == 1 && f.firstT >= kContentSettleCuesSec - 1 && f.firstT <= kContentSettleCuesSec + 3;
+        const bool okH = h.changes == 1 && h.firstT >= kContentSettleModelSec - 1 && h.firstT <= kContentSettleModelSec + 3;
+        wprintf(L"[content settle] real change to drawn mid-play: cues only at %.1f s, image model agreeing at %.1f s  [%ls]\n", f.firstT, h.firstT, okF && okH ? L"PASS" : L"FAIL");
+        // a mixed span (3 of 10 windows against) is not settled; measuring has nothing to settle
+        ContentSettleGate g;
+        for (int i = 0; i < 10; ++i) g.Push(2, i % 3 == 0 ? 0.2f : 0.9f, -1);
+        const bool mixed = !g.Evaluate(true).settled && g.Evaluate(true).share < kContentSettleShare;
+        ContentSettleGate m; for (int i = 0; i < 20; ++i) m.Push(0, 0.5f, -1);
+        wprintf(L"[content settle] mixed votes (share %.0f %%) withheld; measuring never settles  [%ls]\n", 100.0 * g.Evaluate(true).share, mixed && !m.Evaluate(true).settled ? L"PASS" : L"FAIL");
     }
     // ---- T5b vendor paths: weak-GPU cold start, the measured card factor, the unlock gates
     wprintf(L"\n[vendor paths] T5b\n");

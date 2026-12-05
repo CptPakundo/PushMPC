@@ -217,15 +217,63 @@ struct Source {
 // per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame
 // held share, kept for the log only.
 inline constexpr double kAnimationHeldShare = 0.20;
-// P258: mid-play, a content class the running plan was not made with changes the plan only once settled: the class has
-// held for kContentSettleSec and its probability (Source.contentConf, the decided class's, per 0.5 s window) still agrees.
-// 5 s = 10 of ContentDetect's windows, so a few strongly drawn-looking windows (titles, flat or dark frames: P257's
-// false "drawn" at 2 s on film) cannot drive it, and the class is sticky (hysteresis), so the probability is checked
-// again at apply time (P257: "drawn" at 27 % when the plan applied). Longer would hold the anime plan back on real
-// anime; the measured-cost path's own 10 s on a graph and 20 s between changes apply on top.
-inline constexpr double kContentSettleSec = 5.0;
-inline constexpr float kContentAgree = 0.5f;
-inline bool ContentSettled(double heldSec, float conf) { return heldSec >= kContentSettleSec && conf >= kContentAgree; }
+// P264: mid-play, a content class the running plan was not made with changes the plan only once SETTLED. P258's check
+// (the latest 0.5 s window's probability) was ~0.9-1.0 right after any flip, since a flip needs several confident
+// windows (P262: pk-a's wrong "not drawn" passed at 92 % and turned back 12 s later). Settledness is now a running
+// majority of ContentDetect's own window votes since the class changed: the class has held for at least the needed
+// time (counted in evaluated windows, so pause and seeks do not count as evidence) and >= kContentSettleShare of the
+// windows in that span voted the class. When the image model is present (evidence in the last 3 s), the majority of its
+// own readings in the span must agree too. Needed time: first decision (the plan was made while measuring) 5 s, as
+// before; a later change 10 s with the model, 20 s on the hand-built cues only (pk-a's wrong class held 12 s).
+inline constexpr double kContentSettleSec = 5.0, kContentSettleModelSec = 10.0, kContentSettleCuesSec = 20.0;
+inline constexpr float kContentSettleShare = 0.8f;
+inline constexpr double kContentWindowSec = 0.5;   // ContentDetector::kStepSec
+class ContentSettleGate {
+public:
+    struct Verdict {
+        bool settled = false, modelPresent = false, modelAgrees = false, firstDecision = false;
+        double heldSec = 0, needSec = 0;
+        float share = 0;                 // share of the span's windows that voted the class
+        int modelReadings = 0;           // the image model's readings in the span
+        uint64_t stamp = 0;              // class change counter (log throttle)
+    };
+    void Reset() { m_key = -1; m_n = 0; m_head = 0; m_held = 0; m_sinceModel = 1 << 20; ++m_stamp; }
+    // one evaluated ContentDetect window: the class key (class * 2 + CG), its drawn probability and the image model's own
+    // (< 0: no model evidence in this window)
+    void Push(int key, float drawnShare, float imageDrawn) {
+        if (key != m_key) { m_key = key; m_n = 0; m_head = 0; m_held = 0; ++m_stamp; }
+        m_ring[m_head] = { drawnShare, imageDrawn }; m_head = (m_head + 1) % kRing; if (m_n < kRing) ++m_n;
+        ++m_held; m_sinceModel = imageDrawn >= 0 ? 0 : m_sinceModel + 1;
+    }
+    int Key() const { return m_key; }
+    // firstDecision: the running plan was made while measuring (class 0)
+    Verdict Evaluate(bool firstDecision) const {
+        Verdict v; v.stamp = m_stamp; v.firstDecision = firstDecision;
+        v.heldSec = m_held * kContentWindowSec;
+        v.modelPresent = m_sinceModel <= int(3.0 / kContentWindowSec);
+        v.needSec = firstDecision ? kContentSettleSec : v.modelPresent ? kContentSettleModelSec : kContentSettleCuesSec;
+        const int cls = m_key / 2;
+        if (cls == 0 || m_n == 0) return v;   // measuring: nothing to settle
+        const bool drawn = cls == 1;          // ContentDetect kDrawn; every other class is "not drawn"
+        const int span = std::min(m_n, std::max(1, int(v.needSec / kContentWindowSec + 0.5)));
+        int agree = 0, mAgree = 0;
+        for (int i = 1; i <= span; ++i) {
+            const Window& w = m_ring[(m_head - i + kRing) % kRing];
+            agree += ((w.pd >= 0.5f) == drawn) ? 1 : 0;
+            if (w.img >= 0) { ++v.modelReadings; mAgree += ((w.img >= 0.5f) == drawn) ? 1 : 0; }
+        }
+        v.share = float(agree) / float(span);
+        v.modelAgrees = v.modelReadings > 0 && 2 * mAgree > v.modelReadings;
+        v.settled = v.heldSec >= v.needSec && v.share >= kContentSettleShare && (!v.modelPresent || v.modelAgrees);
+        return v;
+    }
+private:
+    static constexpr int kRing = 64;   // 32 s of windows (>= kContentSettleCuesSec)
+    struct Window { float pd = 0, img = -1; };
+    Window m_ring[kRing];
+    int m_key = -1, m_n = 0, m_head = 0, m_held = 0, m_sinceModel = 1 << 20;
+    uint64_t m_stamp = 0;
+};
 // The GPU (pushcore_capabilities): family and what it can run with the installed files. Bit numbers = PUSHCORE_CAP_*.
 enum GpuFamily : uint32_t { kFamUnknown = 0, kRtx50, kRtx40, kRtx30, kRtx20, kGtx, kRdna4, kRdna3, kRdna2, kRdna1, kAmdOther, kIntel, kOtherGpu };
 enum Cap : uint32_t { kCapVfg = 0, kCapDlssg, kCapPushFlow, kCapFsrFg, kCapFsr4Fg, kCapFrc, kCapRtxVsr, kCapVsrFamilies, kCapFsrSr, kCapNis, kCapRtxHdr, kCapNr, kCapDlssgLite, kCapNvofFg,

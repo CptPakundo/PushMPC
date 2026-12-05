@@ -2245,7 +2245,7 @@ public:
             m_typeIlFlags = il;
             m_inInterlaced = m_typeInterlaced && (il & AMINTERLACE_1FieldPerSample) != 0;
             m_ilDecided = false; m_ilSeen = m_ilCount = 0; m_comb.Reset();   // interlacing: measured in the picture (CheckInterlace)
-            StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1; m_contentClassQpc = 0;
+            StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1; { std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset(); }
             m_baseStepMs = 0; m_ptsStepMs = 0; m_tracker = pm::StepTracker{}; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
             m_inArX = ax; m_inArY = ay;
             DXVA2_ExtendedFormat ex; ex.value = m_inCtrl;
@@ -3111,7 +3111,8 @@ private:
     std::atomic<bool> m_contentDisc = false;
     std::atomic<float> m_contentConf = 0.f;
     std::atomic<bool> m_contentCg = false;   // drawn and rendered 3D CG (DrawnPolicy kPolicyDrawnCg)
-    std::atomic<int64_t> m_contentClassQpc = 0;   // when the class or its CG flag last changed (pm::ContentSettled)
+    std::mutex m_settleMx; pm::ContentSettleGate m_settle;   // P264: how settled the class is (content thread pushes, Auto thread evaluates)
+    uint64_t m_settleLogged[2] = { 0, 0 };        // the class change (gate stamp) last logged as withheld / passed (Auto thread)
     int m_planContent = 0;                        // the class key (class * 2 + CG) the running plan was decided with (Auto thread, m_autoLock)
     bool m_holdsDeferredLogged = false;           // the hold change kept for the next rebuild was logged (Auto thread)
     int m_contentLogged = -1;
@@ -5713,7 +5714,10 @@ void CPushMpcFilter::ContentLoop()
             if (m_cdStop) return;
             job = std::move(m_cdQueue.front()); m_cdQueue.pop_front();
         }
-        if (job.disc) m_content.Discontinuity();
+        if (job.disc) {   // a seek or a detector gap: ContentDetect and the settle gate's span start again
+            m_content.Discontinuity();
+            std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset();
+        }
 #if defined(PUSHMPC_CONTENT_MODEL) && PUSHMPC_CONTENT_MODEL
         double p, pt;
         double pc; if (m_contentModel && m_contentModel->Take(p, pt, pc)) m_content.SetImageEvidence(p, pt, pc);
@@ -5721,7 +5725,10 @@ void CPushMpcFilter::ContentLoop()
         if (!m_content.Push(job.cells, job.t)) continue;
         const State& st = m_content.Current();
         m_contentConf = st.confidence;
-        if (st.cls != m_contentClass.load() || st.cg != m_contentCg.load()) m_contentClassQpc = Qpc();   // pm::ContentSettled counts from here
+        {   // pm::ContentSettleGate: one vote per evaluated window
+            std::lock_guard<std::mutex> g(m_settleMx);
+            m_settle.Push(st.cls * 2 + (st.cg ? 1 : 0), st.drawnShare, st.imageDrawn);
+        }
         if (st.cls != m_contentClass.load()) m_contentClass = st.cls;   // the Auto thread re-decides on its next tick (<= 1 s)
         m_contentCg = st.cg;
         if (st.cls * 2 + (st.cg ? 1 : 0) != m_contentLogged) {
@@ -5884,16 +5891,26 @@ void CPushMpcFilter::AutoLoop()
         }
         s.autoCap = m_autoCap;
         pm::Source src = SourceInfo();
-        // P258: a content class the running plan was not made with drives a plan change only once settled
-        // (pm::ContentSettled: held >= 5 s and its probability still agrees); until then Decide sees the plan's class, so a
-        // fading false reading (P257: "drawn" at 27 % when applied) never fires, and a real step-down for cost is not held up
+        // P258/P264: a content class the running plan was not made with drives a plan change only once settled
+        // (pm::ContentSettleGate: held long enough, a running majority of its windows, the image model agreeing when
+        // present); until then Decide sees the plan's class, so a passing false reading never fires, and a real step-down
+        // for cost is not held up
         int planContent; { std::lock_guard<std::mutex> lk(m_autoLock); planContent = m_planContent; }
         const int contentKey = src.contentClass * 2 + (src.contentCg ? 1 : 0);
         bool contentChange = false;
         if (contentKey != planContent) {
-            const int64_t since = m_contentClassQpc.load();
-            if (pm::ContentSettled(since ? QpcMs(Qpc() - since) / 1000.0 : 0.0, src.contentConf)) contentChange = true;
+            pm::ContentSettleGate::Verdict v; int gateKey;
+            { std::lock_guard<std::mutex> g(m_settleMx); gateKey = m_settle.Key(); v = m_settle.Evaluate(planContent / 2 == 0); }
+            if (gateKey == contentKey && v.settled) contentChange = true;
             else { src.contentClass = planContent / 2; src.contentCg = (planContent & 1) != 0; }
+            if (gateKey == contentKey && m_settleLogged[v.settled ? 1 : 0] != v.stamp) {   // once per class change and verdict
+                m_settleLogged[v.settled ? 1 : 0] = v.stamp;
+                Log(std::format("Auto: content change to {}{} {}: held {:.1f} s of {:.0f} s needed ({}), {:.0f} % of its windows agree (need {:.0f} %), image model {}",
+                                pushmpc::content::ClassName(contentKey / 2), (contentKey & 1) ? " (rendered 3D CG)" : "", v.settled ? "passed" : "withheld",
+                                v.heldSec, v.needSec, v.firstDecision ? "first decision" : v.modelPresent ? "later change" : "later change, cues only",
+                                100.0 * v.share, 100.0 * pm::kContentSettleShare,
+                                v.modelPresent ? std::format("present, {} ({} readings)", v.modelAgrees ? "agrees" : "disagrees", v.modelReadings) : std::string("absent")));
+            }
         }
         pm::Choice c;
         bool weakPf = false;   // a weak GPU with PushFlow installed (its speed test decides PushFlow vs FSR FG)

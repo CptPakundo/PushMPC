@@ -328,6 +328,7 @@ struct State {
     float drawnShare = 0.f;        // the last window's probability of drawn animation
     float logOdds = 0.f;           // the evidence integrator (> kOn: drawn, < -kOff: not drawn)
     bool imageEvidence = false;    // the last decision had the image model's evidence
+    float imageDrawn = -1.f;       // the image model's own drawn probability in that window (-1: no model evidence)
     bool cg = false;               // drawn, and the drawn look is rendered 3D CG (cel-shaded / toon-rendered), not hand
                                    // drawn: from the image model (CgPolicy below); false while not drawn or without it
     float cgShare = 0.f;           // the image model's latest probability of CG among the drawn looks (-1: none yet)
@@ -418,7 +419,7 @@ public:
             if (s.cls != kUnknown) ++s.changes; else s.firstDecisionSec = pts;
             s.cls = next;
         }
-        s.drawnShare = float(pd); s.logOdds = float(m_L); s.imageEvidence = img;
+        s.drawnShare = float(pd); s.logOdds = float(m_L); s.imageEvidence = img; s.imageDrawn = img ? float(m_img) : -1.f;
         // drawn: rendered 3D CG or hand-drawn, from the image model only (one new keyframe a step at most), with its own
         // integrator (hysteresis); reset with the drawn decision so a new drawn stretch starts undecided (hand-drawn)
         if (s.cls != kDrawn) { m_Lcg = 0; s.cg = false; }

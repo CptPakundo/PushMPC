@@ -19,8 +19,10 @@ target_compile_definitions(baseclasses PUBLIC UNICODE _UNICODE NOMINMAX WIN64 _W
 target_compile_options(baseclasses PRIVATE /W0 /wd4996)
 
 add_library(PushMpcFilter SHARED src/PushMpcFilter.cpp src/PushMpcFilter.def src/PushMpcFilter.rc)
-set_target_properties(PushMpcFilter PROPERTIES SUFFIX ".ax" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"
-    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")
+# Output folder of the .ax and PushMpcExit.dll (default filter/bin; a second local tree can point elsewhere)
+set(PUSHMPC_FILTER_BIN_DIR "${CMAKE_SOURCE_DIR}/bin" CACHE PATH "output folder of PushMpcFilter.ax and PushMpcExit.dll")
+set_target_properties(PushMpcFilter PROPERTIES SUFFIX ".ax" RUNTIME_OUTPUT_DIRECTORY "${PUSHMPC_FILTER_BIN_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PUSHMPC_FILTER_BIN_DIR}")
 target_include_directories(PushMpcFilter PRIVATE "${PUSHMPC_CORE_INCLUDE}" "${PUSHMPC_MPCVR_DIR}/Include" "${PUSHMPC_MPCVR_DIR}/Source")
 # /Z7: debug info in the objects (the linker still writes the PDB), so compiler caches (ccache, sccache) can store them
 target_compile_options(PushMpcFilter PRIVATE /W3 /EHsc /O2 /Z7 /utf-8)
@@ -73,7 +75,7 @@ endif()
 
 # PushMpcExit.dll: skips the DLL detach handlers of an exiting process (see src/PushMpcExit.cpp); deployed next to the .ax
 add_library(PushMpcExit SHARED src/PushMpcExit.cpp)
-set_target_properties(PushMpcExit PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")
+set_target_properties(PushMpcExit PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PUSHMPC_FILTER_BIN_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PUSHMPC_FILTER_BIN_DIR}")
 target_compile_options(PushMpcExit PRIVATE /W3 /O2)
 
 # Headless check of the Auto rules (prints decisions; no GPU, no MPC-HC)

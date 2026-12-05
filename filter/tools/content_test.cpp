@@ -143,6 +143,7 @@ int main()
         Check(d.Current().cls == kDrawn && d.Current().imageEvidence, "a steady drawn image evidence decides drawn", std::to_string(d.Current().logOdds));
         ContentDetector e; for (int i = 0; i < 20; ++i) { const double t = 1.0 + 0.5 * i; e.SetImageEvidence(0.01, t); e.Classify(x, t, 0); }
         Check(e.Current().cls == kOther, "a steady not-drawn image evidence decides not drawn", std::to_string(e.Current().logOdds));
+        { ContentDetector f; f.Classify(x, 1.0, 0); const float none = f.Current().imageDrawn; Check(std::fabs(d.Current().imageDrawn - 0.995f) < 1e-3f && std::fabs(e.Current().imageDrawn - 0.01f) < 1e-3f && none < 0, "State.imageDrawn: the image model's own reading (the settle gate's agreement), -1 without it", std::to_string(none)); }
         // 2c. rendered 3D CG among the drawn looks: the prompts' own embeddings, the CG tracker, the policy
         const double ch = ImageCgProbability(clip::kCgPrompt[0]), cr = ImageCgProbability(clip::kCgPrompt[clip::kCgPromptsHand]);
         Check(ch < 0.4 && cr > 0.6, "image model: a hand-drawn prompt's embedding reads as hand-drawn, a rendered prompt's as rendered CG", std::to_string(ch) + " / " + std::to_string(cr));
