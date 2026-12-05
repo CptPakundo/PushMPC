@@ -379,6 +379,7 @@ struct Config {
     bool itmBypass = false;     // debug ItmBypass: SDR to HDR by the plain 203 cd/m2 mapping (A/B timing of the curve)
     bool prewarm = true;        // Prewarm 0: no pushcore_prewarm at the input connection (fast start)
     bool quickStart = true;     // QuickStart 0: no quick-start graph while the full one opens (fast start)
+    bool seamlessReload = true; // SeamlessReload 0 (debug): a mid-play settings rebuild tears the graph down (source frames meanwhile) instead of the swap
     // QuickVsr 1 (debug, for A/B only): the quick graph upscales with the driver's RTX VSR through the D3D11 video processor.
     // Ships off (round 10, the user's "Use NIS"): NVIDIA Image Scaling, the flash protection on; the full graph's RTX VSR
     // takes over at the handover. Window 3 (-Step mpcstart, 1992338): the median of the generated frames dropped late in the
@@ -436,6 +437,7 @@ static Config ReadConfig()
     ReadB(k, L"WarmCache", c.warmCache);
     ReadB(k, L"Prewarm", c.prewarm);
     ReadB(k, L"QuickStart", c.quickStart);
+    ReadB(k, L"SeamlessReload", c.seamlessReload);
     ReadB(k, L"QuickVsr", c.quickVsr);
     ReadB(k, L"PaceWarmup", c.paceWarmup);
     ReadB(k, L"QuickTransients", c.quickTransients);
@@ -664,6 +666,13 @@ static PushCorePrewarmFn g_prewarmFn = nullptr;     // pushcore_prewarm (fast st
 static PushCorePrewarmReleaseFn g_prewarmReleaseFn = nullptr;   // pushcore_prewarmRelease
 using PushCoreDebugPhaseFn = int (*)(PushCore*, char*, uint32_t);   // pushcore_debugPhase (F-T1 diagnostics; optional export)
 static PushCoreDebugPhaseFn g_phaseFn = nullptr;
+// P271: the native upscaler's hand-over at a seamless swap (optional exports, no feature bit; absent = not available: the
+// new graph stays on its stand-in upscaler). release on the old graph: 1 released, 0 nothing, <0 error; upgrade on the
+// new graph after a release of 1: 1 switched or scheduled, 0 n/a, <0 failed (it stays on the stand-in)
+using PushCoreVideoSrFn = int (*)(PushCore*);
+static PushCoreVideoSrFn g_releaseSrFn = nullptr;   // pushcore_release_video_sr
+static PushCoreVideoSrFn g_upgradeSrFn = nullptr;   // pushcore_upgrade_video_sr
+static int (*g_shareSrFn)(int) = nullptr;            // P273: pushcore_video_sr_share_next_open
 static PushCorePrewarm2Fn g_prewarm2Fn = nullptr;   // pushcore_prewarm2 (with the NGX core)
 static PushCoreDrainFn g_drainFn = nullptr;         // pushcore_drain (PUSHCORE_FEATURE_DRAIN: a reload that drops nothing; absent in older cores)
 // pushcore_routeHandover (PUSHCORE_FEATURE_QUICK_GRAPH, round 8: the held-frame route never arms on the quick graph; the
@@ -695,6 +704,9 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     g_prewarmReleaseFn = reinterpret_cast<PushCorePrewarmReleaseFn>(GetProcAddress(h, "pushcore_prewarmRelease"));
     g_prewarm2Fn = reinterpret_cast<PushCorePrewarm2Fn>(GetProcAddress(h, "pushcore_prewarm2"));
     g_phaseFn = reinterpret_cast<PushCoreDebugPhaseFn>(GetProcAddress(h, "pushcore_debugPhase"));
+    g_releaseSrFn = reinterpret_cast<PushCoreVideoSrFn>(GetProcAddress(h, "pushcore_release_video_sr"));
+    g_upgradeSrFn = reinterpret_cast<PushCoreVideoSrFn>(GetProcAddress(h, "pushcore_upgrade_video_sr"));
+    g_shareSrFn = reinterpret_cast<int (*)(int)>(GetProcAddress(h, "pushcore_video_sr_share_next_open"));
     if (g_coreFeatures & PUSHCORE_FEATURE_DRAIN) g_drainFn = reinterpret_cast<PushCoreDrainFn>(GetProcAddress(h, "pushcore_drain"));
     if (g_coreFeatures & PUSHCORE_FEATURE_QUICK_GRAPH) g_routeHandoverFn = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(h, "pushcore_routeHandover"));
     Log(std::format("loaded {} (ABI {}, core {}, PushFPS {}), runtime root {}", Narrow(rt.corePath), api->abiVersionFn(), Narrow(rt.coreVersion), Narrow(rt.pushfpsVersion), Narrow(rt.root)));
@@ -705,6 +717,15 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
 static void SehPhase(PushCore* c, char* b, uint32_t n)
 {
     __try { g_phaseFn(c, b, n); } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(b, n, "(phase report raised an exception)"); }
+}
+// P271: one call of a hand-over export; an exception counts as an error (-1000)
+static int SehVideoSr(PushCoreVideoSrFn fn, PushCore* c)
+{
+    __try { return fn(c); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1000; }
+}
+static void SehShareSr(int on)
+{
+    __try { g_shareSrFn(on); } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 static std::string DescribePhase(PushCore* c)
 {
@@ -2897,6 +2918,38 @@ private:
     bool QuickStartWanted(const PushCoreSettings& ps, std::string& why);
     void TryHandover(REFERENCE_TIME pts, const PushCoreSubmitTiming& t);   // under m_coreLock
     void RetireOld(const char* why);                                       // under m_coreLock
+    // P259, seamless settings reload (pm::reload::SwapVerdict): the new graph opens on its own thread (m_swapJob, under
+    // m_coreLock) while the running one keeps playing; m_quickPhase is set meanwhile (Auto and further reloads wait, as at
+    // the quick start), and the new graph takes over at a source frame like the quick start's full graph (TrySwapHandover)
+    std::shared_ptr<OpenJob> m_swapJob;
+    bool m_swap = false;                       // the handover in progress is a swap, not the quick start (under m_coreLock)
+    int64_t m_swapQpc = 0;
+    uint32_t m_swapMult = 0;                   // the new graph's multiplier: m_mult changes once the old graph sent its last frame
+    PushCoreSettings m_swapPs = {};            // the settings the new graph opens with
+    std::atomic<bool> m_noSwapOnce = false;    // the next settings rebuild tears down (display / rate change, step back, failed swap)
+    PushCoreSettings m_runSettings = {};       // what the running graph was built with (put back on it while a swap builds)
+    bool m_haveRunSettings = false;
+    PushCoreStreamInfo m_si = {};              // the stream as opened (a swap opens with the same)
+    bool TryStartSwap(bool noSwap);                                        // copier, after the live path said rebuild
+    bool m_swapDrainErrLogged = false;         // P260: a failed pushcore_drain on the swap's old graph was logged (under m_coreLock)
+    std::atomic<bool> m_holdsOnlyPending = false;   // P260: the pending change is Auto's hold flags alone (a refused swap keeps them as they run)
+    std::atomic<bool> m_holdsSwapRefused = false;   // P260: a holds-only swap was refused since the last input change: holds wait for the next rebuild
+    bool HoldsSwapRefused();                   // copier, no lock held: a refused holds-only swap; true = the rest went live
+    // P260 (under m_coreLock): the swap's old graph after the handover: its queued source frames go to its graph (never the
+    // running graph: the drain gate would stop its source frames); an error is logged once per swap, nothing faults
+    void SwapDrainOld()
+    {
+        if (!m_swap || !m_oldCore || !g_drainFn) return;
+        const int r = g_drainFn(m_oldCore, 1);
+        if (r != PUSHCORE_OK && r != PUSHCORE_BUSY && !m_swapDrainErrLogged) {
+            m_swapDrainErrLogged = true;
+            const char* e = m_api->lastError(m_oldCore);
+            Log(std::format("settings reload: pushcore_drain on the swap's old graph -> {} {}", r, e ? e : ""));
+        }
+    }
+    void TrySwapHandover(REFERENCE_TIME pts, const PushCoreSubmitTiming& t);   // under m_coreLock
+    void AbandonSwap(const char* why, bool retryAsRebuild);                // under m_coreLock
+    void HandOverVideoSr(PushCore* old);                                   // P271, under m_coreLock: RetireOld's swap tail
     static pm::reload::SpawnFn DetachSpawn() { return [](std::function<void()> f) { fs::Detach(std::move(f)); }; }
     static void CloseAsync(const PushCoreApi* api, PushCore* core, const char* what, DWORD delayMs = 0)
     {
@@ -3721,6 +3774,13 @@ bool CPushMpcFilter::ShouldDeferOpen()
         1e7 / double(m_atpf > 0 ? m_atpf : 417083), want.mult, last.mult));
     return true;
 }
+// one engine log per process (F-T1: the single pushcore-engine-filter.log was overwritten by the next start, so a hang
+// run's engine log never survived); pruned with the filter's own logs (PushMpcLogs.h). The open and a swap share it.
+static const std::wstring& EngineLogFile()
+{
+    static const std::wstring f = LogDir() + L"\\pushcore-engine-filter-" + Stamp() + L".log";
+    return f;
+}
 void CPushMpcFilter::StartOpen(IMediaSample* first)
 {
     if (m_openStarted) return;
@@ -3773,6 +3833,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         if (si.transfer == 2) si.transfer = 1;
     }
     (void)first;
+    m_si = si;
     m_openQpc = Qpc();
     Log(std::format("opening pushcore: {}x{} {}, {}/{} fps, range {} matrix {} primaries {} transfer {}{}; {}", si.width, si.height,
         m_inP010 ? "P010" : "NV12", si.fpsNum, si.fpsDen, si.range, si.matrix, si.primaries, si.transfer,
@@ -3795,7 +3856,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
             m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; m_appliedDisplay = m_display; m_appliedFps = SourceInfo().fps;
-            m_planContent = m_contentClass.load() * 2 + (m_contentCg.load() ? 1 : 0); m_holdsDeferredLogged = false;
+            m_planContent = m_contentClass.load() * 2 + (m_contentCg.load() ? 1 : 0); m_holdsDeferredLogged = false; m_holdsSwapRefused = false;
             m_haveChoice = true;
             m_openFps = m_appliedFps;
         }
@@ -3813,6 +3874,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         psQuick.holdFlags &= ~PUSHCORE_HOLD_LIVE_TRANSIENTS;
         Log("quick start: TEST ONLY (debug QuickTransients 0): the quick graph opens without the live flash / impact hold; the full graph keeps it");
     }
+    { std::lock_guard<std::mutex> lk(m_coreLock); m_runSettings = quick ? psQuick : ps; m_haveRunSettings = !legacy; m_noSwapOnce = false; }   // TryHandover: ps once the full graph took over
     if (!legacy) Log(quick ? std::string("quick start: a quick graph (") + (m_cfg.quickVsr && (g_coreFeatures & PUSHCORE_FEATURE_QUICK_VSR) ? "debug QuickVsr 1: the driver's RTX VSR through D3D11 if it answers, else NVIDIA Image Scaling" : "NVIDIA Image Scaling")
                                + " instead of NGX RTX VSR, the same frame generation) opens first; the full graph follows and takes over"
                            : "quick start: not used (" + quickWhy + ")");
@@ -3831,7 +3893,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
             const PushCoreApi* api = LoadApi(c->rt, err);
             // one engine log per process (F-T1: the single pushcore-engine-filter.log was overwritten by the next start, so a
             // hang run's engine log never survived); pruned with the filter's own logs (PushMpcLogs.h)
-            static const std::wstring logFile = LogDir() + L"\\pushcore-engine-filter-" + Stamp() + L".log";
+            const std::wstring& logFile = EngineLogFile();
             auto openOne = [&](const PushCoreSettings* settings, uint32_t flags, std::string& openErr) -> PushCore* {
                 if (!api) { openErr = Narrow(err); return nullptr; }
                 PushCoreConfig pc = {};
@@ -3969,7 +4031,9 @@ bool CPushMpcFilter::QuickStartWanted(const PushCoreSettings& ps, std::string& w
 // timestamps never change; only the upscaler changes (Image Scaling -> RTX VSR).
 void CPushMpcFilter::TryHandover(REFERENCE_TIME pts, const PushCoreSubmitTiming& t)
 {
-    if (!m_quickPhase || m_oldCore || !m_job) return;
+    if (!m_quickPhase || m_oldCore) return;
+    if (m_swapJob) { TrySwapHandover(pts, t); return; }
+    if (!m_job) return;
     PushCore* next = nullptr; std::string err; double ms = 0;
     {
         std::lock_guard<std::mutex> lk(m_job->lock);
@@ -3995,6 +4059,7 @@ void CPushMpcFilter::TryHandover(REFERENCE_TIME pts, const PushCoreSubmitTiming&
     if (g_routeHandoverFn) Log(hr == PUSHCORE_OK ? "quick start: the held-frame route's gate goes from the quick graph to the full graph (see the engine log)" : std::format("quick start: pushcore_routeHandover -> {}: the full graph measures afresh", hr));
     m_oldCore = m_core; m_core = next;
     m_handoverPts = pts; m_discardUpTo = pts;
+    { std::lock_guard<std::mutex> al(m_autoLock); m_runSettings = m_applied; }   // the full graph's (Auto waits during the quick phase)
     const PushCoreOutputInfo before = m_oi;
     m_oi = {};
     m_api->outputInfo(m_core, &m_oi);
@@ -4018,7 +4083,211 @@ void CPushMpcFilter::RetireOld(const char* why)
     m_quickPhase = false;
     { std::lock_guard<std::mutex> al(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
     m_admGrace = 8;
+    if (m_swap) {
+        // P259: the old graph sent its last frame: the new graph's multiplier paces from here (its frames come only now:
+        // the copier polls the old graph until it retires), and the FG admission starts as after a reload
+        m_swap = false;
+        m_holdsOnlyPending = false;   // P260: a holds-only change is in (the new graph runs them)
+        m_mult = m_swapMult ? m_swapMult : 1;
+        const int was = m_fgLevel.load();
+        const pm::AdmNewGraph ng = pm::AdmissionNewGraph(was);
+        m_fgLevel = ng.level; m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
+        ++m_reloads;
+        m_waitOutQpc = 0;
+        Log(std::format("settings reloaded seamlessly ({}): the old graph retired {:.0f} ms after the swap started; {}; output {}x{} x{}{}", why, QpcMs(Qpc() - m_swapQpc),
+            m_oi.description, m_oi.width, m_oi.height, m_oi.multiplier,
+            was != ng.level && m_cfg.admission ? (ng.level == 0 ? "; FG admission: the new graph starts at full groups" : "; FG admission: the new graph starts at 2X midpoints") : ""));
+        SetStatus(L"active: " + Widen(m_oi.description) + std::format(L" (settings reloaded {}x)", m_reloads));
+        m_lateAdoptQpc = Qpc();   // Auto's "upgrade did not hold" window counts from the take-over, as for a late reload
+        // P271: the native upscaler goes from the parked old graph to the new one (which opened on the stand-in when the
+        // second NGX create was refused). Here (copier, or the flush / stop thread; never Receive) under m_coreLock: the
+        // old graph sent its last frame and nothing closes it meanwhile. Once per swap
+        HandOverVideoSr(old);
+        return;
+    }
     Log(std::format("quick start: the quick graph retired ({}), {:.0f} ms after it took over", why, QpcMs(Qpc() - m_quickQpc)));
+}
+// P271 (under m_coreLock, RetireOld's swap tail): release the native upscaler on the old graph, then upgrade the new graph
+// to it (only after a release of 1). A missing export = not available: the new graph stays on the stand-in upscaler
+void CPushMpcFilter::HandOverVideoSr(PushCore* old)
+{
+    const int64_t q0 = Qpc();
+    const bool haveR = g_releaseSrFn != nullptr && old != nullptr;
+    const bool haveU = g_upgradeSrFn != nullptr && m_core != nullptr && m_core != old;
+    const int r = haveR ? SehVideoSr(g_releaseSrFn, old) : 0;
+    const double msR = QpcMs(Qpc() - q0);
+    const bool tryU = haveR && haveU;   // P273: also after a release of 0 / < 0 (a waiting new graph then creates its own live)
+    const int u = tryU ? SehVideoSr(g_upgradeSrFn, m_core) : 0;
+    const double msU = QpcMs(Qpc() - q0) - msR;
+    Log(std::format("settings reload: native upscaler handed over to the new graph (release {}, upgrade {}) in {:.1f} + {:.1f} ms{}{}",
+        haveR ? std::to_string(r) : std::string("n/a"), tryU ? std::to_string(u) : std::string("n/a"), msR, msU,
+        !g_releaseSrFn || !g_upgradeSrFn ? " (this pushcore.dll has no hand-over export)" : "",
+        haveR && r < 0 ? "; the release failed, no upgrade tried" : tryU && u < 0 ? "; the new graph stays on the stand-in upscaler" : ""));
+}
+// P259, copier (no lock held), after the live path said rebuild: the seamless swap when pm::reload::SwapVerdict allows it.
+// The running graph gets its own settings back (the new ones went in for the live path) and plays on; the new graph opens
+// on its own thread with the stream as opened and the new settings. The idle quick graph (if any) is closed on that
+// thread first (one close or build at a time, F-T1), never on the streaming thread. true = started (no drain, no rebuild).
+bool CPushMpcFilter::TryStartSwap(bool noSwap)
+{
+    pm::reload::SwapIn in;
+    in.enabled = m_cfg.seamlessReload;
+    in.legacy = LegacyMode();
+    in.settingsOnly = m_settingsPending && !noSwap && g_reloadSerial == m_reloadSeen && !m_reloadWanted;
+    PushCoreSettings ps;
+    { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
+    {
+        std::lock_guard<std::mutex> lk(m_coreLock);
+        in.haveCore = m_core && m_api && m_mode == Mode::Active && !m_faulted && m_haveRunSettings;
+        in.busy = m_oldCore || m_swapJob || m_quickPhase;
+    }
+    UINT w = 0, h = 0; { std::lock_guard<std::mutex> lk(m_fmtLock); w = m_outFmt.w; h = m_outFmt.h; }
+    in.needBytes = pm::reload::GraphVideoBytes(w, h, uint32_t(std::max<int>(int(ps.multiplier), 1)));
+    {
+        ComPtr<IDXGIDevice> dd; ComPtr<IDXGIAdapter> a; ComPtr<IDXGIAdapter3> a3; DXGI_QUERY_VIDEO_MEMORY_INFO mi = {};
+        if (m_device && SUCCEEDED(m_device.As(&dd)) && SUCCEEDED(dd->GetAdapter(&a)) && SUCCEEDED(a.As(&a3)) && SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi))) {
+            in.memoryKnown = true;
+            in.roomBytes = mi.Budget > mi.CurrentUsage ? double(mi.Budget - mi.CurrentUsage) : 0.0;
+        }
+    }
+    const pm::reload::SwapStep v = pm::reload::SwapVerdict(in);
+    if (v != pm::reload::SwapStep::Swap) {
+        if (v != pm::reload::SwapStep::Off && v != pm::reload::SwapStep::Legacy)
+            Log(std::format("settings reload: no seamless swap ({}{}): the graph is rebuilt in place (the source frames meanwhile)", pm::reload::SwapWhy(v),
+                v == pm::reload::SwapStep::NoMemory ? std::format("; {:.1f} GB free, {:.1f} GB needed", in.roomBytes / 1073741824.0, (in.needBytes + pm::reload::kSwapMarginBytes) / 1073741824.0) : std::string()));
+        return false;
+    }
+    auto job = std::make_shared<OpenJob>();
+    PushCore* retired = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(m_coreLock);
+        retired = m_retired; m_retired = nullptr;
+        m_api->setSettings(m_core, &m_runSettings);   // the running graph plays on as it was built
+        m_swapJob = job; m_swap = true; m_swapPs = ps; m_swapQpc = Qpc(); m_quickQpc = m_swapQpc;
+        m_quickPhase = true;   // Auto and further reloads wait until the new graph took over (as at the quick start)
+    }
+    m_settingsPending = false;
+    Log(std::format("settings reload: seamless swap: the running graph keeps playing while a new graph opens beside it ({:.1f} GB free, {:.1f} GB needed){}",
+        in.roomBytes / 1073741824.0, (in.needBytes + pm::reload::kSwapMarginBytes) / 1073741824.0, retired ? "; the idle quick graph closes first, on the swap's thread" : ""));
+    const PushCoreApi* api = m_api;
+    ComPtr<ID3D11Device> dev = m_device;
+    const Config cfg = m_cfg;
+    const Runtime rt = m_rt;
+    const PushCoreStreamInfo si = m_si;
+    fs::Detach([job, api, dev, cfg, rt, si, ps, retired] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const int64_t q0 = Qpc();
+        double retiredMs = 0;
+        if (retired) {
+            pm::reload::Busy().BeginClose();
+            pm::reload::Busy().Enter("the quick graph (before a swap)");
+            SehClose(api, retired);
+            pm::reload::Busy().Leave();
+            pm::reload::Busy().EndClose();
+            retiredMs = QpcMs(Qpc() - q0);
+        }
+        bool stop = false;
+        { std::lock_guard<std::mutex> lk(job->lock); stop = job->abandoned; }
+        PushCore* core = nullptr;
+        std::string err;
+        if (!stop) {
+            PushCoreConfig pc = {};
+            pc.structSize = sizeof(pc); pc.abiVersion = PUSHCORE_ABI_VERSION;
+            pc.pushfpsDir = rt.root.c_str(); pc.logFile = EngineLogFile().c_str();
+            pc.dataDir = L"";
+            pc.shaderDir = rt.shaderDir.empty() ? nullptr : rt.shaderDir.c_str();
+            pc.settings = &ps;
+            pc.sr = pc.fg = pc.multiplier = pc.vfgQuality = -1;
+            pc.flags = cfg.warmCache ? 0 : PUSHCORE_FLAG_NO_WARM_CACHE;
+            char eb[1024] = {};
+            // P273: the swap's graph takes over the running graph's native upscaler at the retire instead of creating its own
+            // (a second create froze the running graph ~0.8 s); the flag holds for this thread's open only
+            if (g_shareSrFn && g_releaseSrFn && g_upgradeSrFn) SehShareSr(1);
+            core = SehOpen(api, &pc, &si, dev.Get(), eb, sizeof(eb));
+            if (g_shareSrFn && g_releaseSrFn && g_upgradeSrFn) SehShareSr(0);
+            if (!core) err = eb[0] ? eb : "pushcore_open failed";
+        }
+        const double ms = QpcMs(Qpc() - q0);
+        bool abandoned = false;
+        {
+            std::lock_guard<std::mutex> lk(job->lock);
+            abandoned = job->abandoned;
+            if (!abandoned) { job->api = api; job->core = core; job->err = err; job->ms = ms; }
+            job->done = true;
+        }
+        if (abandoned && core) SehClose(api, core);
+        Log(std::format("settings reload: the swap's new graph {} after {:.0f} ms{}{}{}", stop ? "was not opened (abandoned before the open)" : core ? "opened" : "did not open", ms,
+            retiredMs > 0 ? std::format(" (the idle quick graph closed first in {:.0f} ms)", retiredMs) : "", err.empty() ? "" : ": " + err,
+            abandoned && core ? " (abandoned meanwhile: closed by its thread)" : ""));
+        CoUninitialize();
+    });
+    return true;
+}
+// P259, Receive (under m_coreLock, right after source frame pts went into the running graph): the swap's handover, as the
+// quick start's TryHandover: the new graph gets the same source frame as its first one (its own output for it is dropped),
+// the old graph delivers up to and including that real frame, then retires (RetireOld: idle, closed at a quiet moment or
+// when video memory runs short; never on this thread). Pts never change, no frame is repeated or skipped. Anything that
+// does not fit (no graph, another output format, a refused first frame, 20 s without an open) goes back to the rebuild.
+void CPushMpcFilter::TrySwapHandover(REFERENCE_TIME pts, const PushCoreSubmitTiming& t)
+{
+    PushCore* next = nullptr; std::string err; double ms = 0;
+    bool done = false;
+    {
+        std::lock_guard<std::mutex> lk(m_swapJob->lock);
+        done = m_swapJob->done;
+        if (done) { next = m_swapJob->core; err = m_swapJob->err; ms = m_swapJob->ms; m_swapJob->core = nullptr; }
+    }
+    if (!done) {
+        if (QpcMs(Qpc() - m_swapQpc) > 20000.0) AbandonSwap("the new graph did not open within 20 s", true);
+        return;
+    }
+    auto fail = [&](const std::string& why) {
+        if (next) CloseAsync(m_api, next, "the swap's new graph (not taken over)");
+        next = nullptr;
+        Log("settings reload: seamless swap not made (" + why + ")");
+        AbandonSwap("not made", true);
+    };
+    if (!next) { fail(err.empty() ? "the new graph did not open" : "the new graph did not open: " + err); return; }
+    PushCoreOutputInfo noi = {};
+    if (m_api->outputInfo(next, &noi) != PUSHCORE_OK) { fail("no output info from the new graph"); return; }
+    if (noi.dxgiFormat != m_oi.dxgiFormat || noi.hdrOutput != m_oi.hdrOutput) {
+        fail(std::format("the new graph's output format differs: {} HDR {} (running {} HDR {})", noi.dxgiFormat, noi.hdrOutput, m_oi.dxgiFormat, m_oi.hdrOutput));
+        return;
+    }
+    PushCoreSubmitTiming tt = t;
+    const int r = m_api->submit2(next, m_upload.Get(), 0, pts, PUSHCORE_SUBMIT_DISCONTINUITY, &tt);
+    if (r != PUSHCORE_OK) { fail(std::format("the new graph refused its first frame: {} {}", r, m_api->lastError(next))); return; }
+    m_swapJob.reset();
+    m_oldCore = m_core; m_core = next;
+    m_handoverPts = pts; m_discardUpTo = pts;
+    // P260: the old graph gets no further source frame, so what its held-frame route still queues (possibly this frame)
+    // goes to its graph now (pushcore_drain, as before a tear-down reload); the copier repeats it until the old graph retires
+    m_swapDrainErrLogged = false;
+    SwapDrainOld();
+    m_runSettings = m_swapPs;
+    m_swapMult = noi.multiplier ? noi.multiplier : 1;
+    const PushCoreOutputInfo before = m_oi;
+    m_oi = noi;   // m_mult stays the old graph's until its last frame went out (RetireOld)
+    Log(std::format("settings reload: swap handover at pts {:.3f} s, {:.0f} ms after the swap started (open {:.0f} ms): {} (output {}x{} x{}; old graph {}x{} x{}); the held-frame route of the new graph measures afresh",
+        pts / 1e7, QpcMs(Qpc() - m_swapQpc), ms, m_oi.description, m_oi.width, m_oi.height, m_oi.multiplier, before.width, before.height, before.multiplier));
+    m_sizeAfterHandover = m_oi.width != before.width || m_oi.height != before.height;
+}
+// P259 (under m_coreLock): the swap ends without a handover: the new graph is closed on its own thread (or by its open
+// thread when the open still runs); retry = the settings go the tear-down way once (the copier drains and rebuilds)
+void CPushMpcFilter::AbandonSwap(const char* why, bool retry)
+{
+    if (!m_swapJob) return;
+    {
+        std::lock_guard<std::mutex> lk(m_swapJob->lock);
+        if (!m_swapJob->done) m_swapJob->abandoned = true;   // its thread closes what it opens
+        else if (m_swapJob->core) { CloseAsync(m_api, m_swapJob->core, "the swap's new graph (abandoned)"); m_swapJob->core = nullptr; }
+    }
+    m_swapJob.reset();
+    if (!m_oldCore) { m_swap = false; m_quickPhase = false; }
+    Log(std::format("settings reload: seamless swap abandoned ({}){}", why, retry ? ": the graph is rebuilt in place instead" : ""));
+    // retry: a holds-only change keeps m_holdsOnlyPending, so DrainBeforeReload keeps the holds as they run (HoldsSwapRefused)
+    if (retry) { m_noSwapOnce = true; m_settingsPending = true; SetEvent(m_hSubmit); }
+    else m_holdsOnlyPending = false;
 }
 void CPushMpcFilter::DrainCore(bool flush)
 {
@@ -4067,12 +4336,17 @@ void CPushMpcFilter::CloseCore()
     m_job.reset();
     {
         std::lock_guard<std::mutex> lk(m_coreLock);
+        // P259: a swap's new graph still opening is closed by its thread (the running graph then closes on its own thread
+        // too, below: its close would wait for that build); one that opened but never took over closes here
+        bool swapPending = false;
+        if (m_swapJob) { { std::lock_guard<std::mutex> jl(m_swapJob->lock); swapPending = !m_swapJob->done; } AbandonSwap("the file closes", false); }
+        m_swap = false;
         if (m_oldCore) { PushCore* o = m_oldCore; m_oldCore = nullptr; CloseAsync(m_api, o, "the quick graph"); }
         CloseRetired("the file closes");
         m_quickPhase = false; m_discardUpTo = INT64_MIN;
         // the quick graph while the full one still builds: pushcore_close would wait for that build (one graph build at a
         // time in a process), so it closes on its own thread and the player never waits for it
-        if (quickPending && m_core) { CloseAsync(m_api, m_core, "the quick graph"); m_core = nullptr; }
+        if ((quickPending || swapPending) && m_core) { CloseAsync(m_api, m_core, swapPending ? "pushcore (a swap's new graph was still opening)" : "the quick graph"); m_core = nullptr; }
     }
     if (!LegacyMode() && m_cfg.warmCache && m_haveChoice) {
         bool have = false;
@@ -4166,6 +4440,7 @@ void CPushMpcFilter::DeviceLost(int where, const std::string& what)
         std::lock_guard<std::mutex> lk(m_coreLock);
         if (m_oldCore) { SehClose(m_api, m_oldCore); m_oldCore = nullptr; }
         if (m_retired) { SehClose(m_api, m_retired); m_retired = nullptr; }
+        AbandonSwap("device lost", false); m_swap = false;
         m_quickPhase = false;
         if (m_core) { SehClose(m_api, m_core); m_core = nullptr; }
     }
@@ -4607,6 +4882,7 @@ void CPushMpcFilter::CopierLoop()
             { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
             { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core) m_api->setSettings(m_core, &ps); }
             if (!m_liveApplied.exchange(false)) DoReload(true);   // the live path was tried by DrainBeforeReload
+            { std::lock_guard<std::mutex> lk(m_coreLock); m_runSettings = ps; }   // what the graph now runs (a later swap puts it back)
             m_waitOutQpc = 0;
             { std::lock_guard<std::mutex> lk(m_autoLock); m_autoTimings.clear(); m_graphGen++; m_graphQpc = Qpc(); }
             continue;
@@ -4624,6 +4900,7 @@ void CPushMpcFilter::CopierLoop()
         const bool simulatedStop = m_cfg.simulateNoOutputSec > 0 && QpcMs(Qpc() - m_activeQpc) >= m_cfg.simulateNoOutputSec * 1000.0;
         if (!simulatedStop) {
             std::lock_guard<std::mutex> lk(m_coreLock);
+            SwapDrainOld();   // P260: the swap's old graph sends out what its held-frame route still queues
             src = m_oldCore ? m_oldCore : m_core;
             if (src) pr = m_api->poll(src, fr, 8, &n, 0);
         }
@@ -4640,6 +4917,7 @@ void CPushMpcFilter::CopierLoop()
                 std::lock_guard<std::mutex> lk(m_coreLock);
                 if (m_oldCore) { CloseAsync(m_api, m_oldCore, "the quick graph (no-output guard)"); m_oldCore = nullptr; }
                 if (m_core) { CloseAsync(m_api, m_core, "pushcore (no-output guard)"); m_core = nullptr; }
+                AbandonSwap("no-output guard", false); m_swap = false;
                 m_quickPhase = false;
             }
             SetEvent(m_hLease);
@@ -6002,6 +6280,8 @@ void CPushMpcFilter::AutoLoop()
             m_lastUpgradeQpc = 0;
             { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = beforeUpgrade; m_applied = beforeUpgrade; m_choice = c; }
             m_lastCostChangeQpc = q;
+            m_noSwapOnce = true;   // P259: a step back from an upgrade the GPU could not hold rebuilds in place (no second graph)
+            m_holdsOnlyPending = false;
             m_settingsPending = true; SetEvent(m_hSubmit);
             continue;
         }
@@ -6064,7 +6344,12 @@ void CPushMpcFilter::AutoLoop()
         // rate) they are kept as they run and come with the next rebuild for another reason (an input change, a new file);
         // the parts that apply live (deband, the cut guard's strength, a lower multiplier) go the regular way below. Done
         // every tick, so neither the measured-cost path nor a route switch rebuilds for them later.
-        if (!inputs && HoldsOnlyRebuild(cur, next)) {
+        // P260: through the seamless swap when one can be tried (pm::reload::HoldsOnlyRoute; a refused or failed swap keeps
+        // them as they run: HoldsSwapRefused); kept as they run here when the swap is off or was refused since the last input
+        bool holdsViaSwap = false;
+        if (!inputs && HoldsOnlyRebuild(cur, next) &&
+            pm::reload::HoldsOnlyRoute(m_cfg.seamlessReload, LegacyMode(), m_holdsSwapRefused) == pm::reload::HoldsStep::Swap) holdsViaSwap = true;
+        else if (!inputs && HoldsOnlyRebuild(cur, next)) {
             const uint32_t wanted = next.holdFlags;
             next.holdFlags = cur.holdFlags;
             if (!m_holdsDeferredLogged) {
@@ -6135,7 +6420,9 @@ void CPushMpcFilter::AutoLoop()
         OsdBrief();
         m_routeSeen.Take(rw);
         { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
-        if (inputs) m_holdsDeferredLogged = false;
+        if (inputs) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }
+        if (inputs && (!(d == appliedD) || s == appliedS)) m_noSwapOnce = true;   // P259: a display or frame-rate change rebuilds in place
+        m_holdsOnlyPending = holdsViaSwap;
         m_settingsPending = true;
         SetEvent(m_hSubmit);
     }
@@ -6263,17 +6550,45 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
 // copier pass (pm::reload::DrainVerdict): true = the reload may start (nothing inside; or what is left is late anyway;
 // or a core without the drain), false = keep polling. The live path is tried first (it drops nothing and needs no drain):
 // m_liveApplied then says the change is in and no reload follows.
+// P260, copier (no lock held): a change of Auto's hold flags alone whose seamless swap was refused (or failed): the hold
+// flags go back to what the running graph was built with and wait for the next rebuild for another reason, as fix 1 did;
+// the rest of the change (a lower multiplier, deband) goes the live way. Auto asks again only after an input change.
+// true = applied live (no rebuild); false = the live path still refused: the tear-down reload as before.
+bool CPushMpcFilter::HoldsSwapRefused()
+{
+    PushCoreSettings ps;
+    decltype(ps.holdFlags) running = 0, wanted = 0;
+    {
+        std::lock_guard<std::mutex> lk(m_coreLock);
+        running = m_runSettings.holdFlags;
+        std::lock_guard<std::mutex> al(m_autoLock);
+        wanted = m_pending.holdFlags;
+        m_pending.holdFlags = running; m_applied.holdFlags = running;
+        ps = m_pending;
+        if (m_core) m_api->setSettings(m_core, &ps);
+    }
+    m_holdsSwapRefused = true;
+    Log(std::format("Auto: holds {} -> {}: no seamless swap: kept as they run until the next rebuild (no rebuild mid-play for them alone)", running, wanted));
+    return TryApplyLive(Qpc());
+}
 bool CPushMpcFilter::DrainBeforeReload()
 {
     const bool first = m_drainQpc == 0;
     if (first) {
         m_drainQpc = Qpc(); m_liveApplied = false;
+        // P260: the "no swap once" flag belongs to this change: taken now, also when the live path then applies it
+        const bool noSwap = m_noSwapOnce.exchange(false);
         if (m_settingsPending) {   // Auto's new settings: what the live path and the reload use
             PushCoreSettings ps;
             { std::lock_guard<std::mutex> lk(m_autoLock); ps = m_pending; }
             { std::lock_guard<std::mutex> lk(m_coreLock); if (m_core) m_api->setSettings(m_core, &ps); }
         }
         if (g_reloadSerial == m_reloadSeen && TryApplyLive(m_drainQpc)) { m_liveApplied = true; m_drainQpc = 0; return true; }
+        // P259: a rebuild for a settings change at the same format: the new graph opens beside the running one, which keeps
+        // playing (no drain, no source frames); the copier's reload branches wait (m_quickPhase) until the swap ended
+        if (m_settingsPending && TryStartSwap(noSwap)) { m_drainQpc = 0; return true; }
+        // P260: Auto's hold flags alone and no swap: they stay as they run (fix 1: no tear-down rebuild for them alone)
+        if (m_settingsPending && m_holdsOnlyPending.exchange(false) && g_reloadSerial == m_reloadSeen && !m_reloadWanted && HoldsSwapRefused()) { m_liveApplied = true; m_drainQpc = 0; return true; }
     }
     int r = PUSHCORE_ERROR;
     std::string drainErr;

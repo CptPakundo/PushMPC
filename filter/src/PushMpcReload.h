@@ -63,6 +63,63 @@ inline DrainStep DrainVerdict(bool haveDrain, int drainResult, bool clockRunning
     return DrainStep::Wait;
 }
 
+// Seamless settings reload (P259): instead of tearing the running graph down (the source frames shown for ~1.2 s while the
+// new one builds), a new instance is opened beside it with the new settings, the running graph keeps playing, and the new
+// one takes over at a source frame (the quick-start handover). Two graphs live for a moment, so it needs video memory for
+// one more graph (the running one is already in the usage) plus a margin. Only for a mid-play settings change at the same
+// format (Auto's plan, the user's settings); a forced or legacy reload, a display or frame-rate change, a step back after
+// an upgrade that did not hold, or a swap that just failed keep the tear-down reload.
+// Video memory of one graph (the quick-start estimate: the pools at the output size plus the frame generation buffers and
+// the SDK contexts; 1.7 GB + 0.5 GB + ~0.4 GB at 3840x2080 8x, measured)
+inline double GraphVideoBytes(uint32_t outW, uint32_t outH, uint32_t multiplier)
+{
+    const double frame = double(std::max(outW, 640u)) * std::max(outH, 360u) * 4.0;
+    return frame * (200.0 + 4.0 * multiplier) + 600.0 * 1048576.0;
+}
+constexpr double kSwapMarginBytes = 1024.0 * 1048576.0;
+enum class SwapStep { Swap, Off, Legacy, NotSettings, NoCore, Busy, NoMemory };
+struct SwapIn {
+    bool enabled = true;        // SeamlessReload (debug key, default on)
+    bool legacy = false;        // the PushFPS chain session: its reload reads the session files
+    bool settingsOnly = false;  // Auto's / the user's settings at the same format (no forced reload, no display or rate change, no step back, no failed swap just before)
+    bool haveCore = false;      // a running graph that is Active (not faulted, not on the source frames)
+    bool busy = false;          // a handover or another swap runs
+    bool memoryKnown = false;   // the adapter answered QueryVideoMemoryInfo
+    double roomBytes = 0;       // budget - current usage
+    double needBytes = 0;       // GraphVideoBytes for the new settings
+};
+inline SwapStep SwapVerdict(const SwapIn& in)
+{
+    if (!in.enabled) return SwapStep::Off;
+    if (in.legacy) return SwapStep::Legacy;
+    if (!in.settingsOnly) return SwapStep::NotSettings;
+    if (!in.haveCore) return SwapStep::NoCore;
+    if (in.busy) return SwapStep::Busy;
+    if (!in.memoryKnown || in.roomBytes < in.needBytes + kSwapMarginBytes) return SwapStep::NoMemory;
+    return SwapStep::Swap;
+}
+// P260: a change of Auto's hold flags alone mid-play (no tear-down rebuild for them alone: fix 1) goes through the swap when
+// one can be tried; it is kept as it runs (until the next rebuild for another reason) when the swap is off, in the legacy
+// session, or was refused since the last input change (else Auto would ask again every tick)
+enum class HoldsStep { Swap, Defer };
+inline HoldsStep HoldsOnlyRoute(bool swapEnabled, bool legacy, bool refusedSinceInputs)
+{
+    return swapEnabled && !legacy && !refusedSinceInputs ? HoldsStep::Swap : HoldsStep::Defer;
+}
+inline const char* SwapWhy(SwapStep s)
+{
+    switch (s) {
+    case SwapStep::Swap: return "a new graph opens beside the running one";
+    case SwapStep::Off: return "switched off (SeamlessReload 0)";
+    case SwapStep::Legacy: return "the PushFPS chain session reloads its own way";
+    case SwapStep::NotSettings: return "not a settings change at the same display and frame rate (or the last swap failed)";
+    case SwapStep::NoCore: return "no running graph";
+    case SwapStep::Busy: return "a handover runs";
+    case SwapStep::NoMemory: return "not enough free video memory for a second graph";
+    }
+    return "?";
+}
+
 // Process-wide count of pushcore work running on threads of its own (closes, reloads). A reload waits until no close
 // runs; a close on the player's thread is made synchronously only when nothing runs (else pushcore's graph lock could
 // be held by a stuck instance and the player would wait for it).

@@ -180,11 +180,38 @@ static void TestDrainVerdict()
     Check(rl::DrainVerdict(true, PUSHCORE_BUSY, true, 10 * frame, INT64_MIN, frame) == DS::Wait, "drain: nothing submitted yet (no last pts): no late verdict");
 }
 
+// P259: when a mid-play rebuild may swap seamlessly (a second graph beside the running one) or tears down as before
+static void TestSwapVerdict()
+{
+    using SS = rl::SwapStep;
+    const double gb = 1073741824.0;
+    const double need4k8 = rl::GraphVideoBytes(3840, 2160, 8);
+    Check(need4k8 > 7.0 * gb && need4k8 < 8.5 * gb, std::format("swap: one 3840x2160 x8 graph is estimated at {:.2f} GB (the quick-start estimate, conservative: ~2.6 GB measured)", need4k8 / gb));
+    Check(rl::GraphVideoBytes(100, 100, 2) == rl::GraphVideoBytes(640, 360, 2), "swap: tiny outputs count as 640x360");
+    rl::SwapIn ok; ok.settingsOnly = true; ok.haveCore = true; ok.memoryKnown = true; ok.needBytes = need4k8; ok.roomBytes = 20 * gb;
+    Check(rl::SwapVerdict(ok) == SS::Swap, "swap: a settings change with room for a second graph swaps");
+    { auto i = ok; i.enabled = false; Check(rl::SwapVerdict(i) == SS::Off, "swap: SeamlessReload 0 tears down"); }
+    { auto i = ok; i.legacy = true; Check(rl::SwapVerdict(i) == SS::Legacy, "swap: the legacy chain session tears down"); }
+    { auto i = ok; i.settingsOnly = false; Check(rl::SwapVerdict(i) == SS::NotSettings, "swap: a forced reload, a display / rate change, a step back or a failed swap tears down"); }
+    { auto i = ok; i.haveCore = false; Check(rl::SwapVerdict(i) == SS::NoCore, "swap: no running graph tears down"); }
+    { auto i = ok; i.busy = true; Check(rl::SwapVerdict(i) == SS::Busy, "swap: a handover in progress tears down"); }
+    { auto i = ok; i.memoryKnown = false; Check(rl::SwapVerdict(i) == SS::NoMemory, "swap: unknown video memory tears down"); }
+    { auto i = ok; i.roomBytes = need4k8 + rl::kSwapMarginBytes - 1; Check(rl::SwapVerdict(i) == SS::NoMemory, "swap: room one byte short of graph + 1 GB margin tears down"); }
+    { auto i = ok; i.roomBytes = need4k8 + rl::kSwapMarginBytes; Check(rl::SwapVerdict(i) == SS::Swap, "swap: room exactly graph + 1 GB margin swaps"); }
+    Check(std::string(rl::SwapWhy(SS::NoMemory)).find("video memory") != std::string::npos, "swap: the log names the reason");
+    using HS = rl::HoldsStep;
+    Check(rl::HoldsOnlyRoute(true, false, false) == HS::Swap, "holds only: through the seamless swap when it can be tried");
+    Check(rl::HoldsOnlyRoute(false, false, false) == HS::Defer, "holds only: SeamlessReload 0 keeps them as they run");
+    Check(rl::HoldsOnlyRoute(true, true, false) == HS::Defer, "holds only: the legacy session keeps them as they run");
+    Check(rl::HoldsOnlyRoute(true, false, true) == HS::Defer, "holds only: a swap refused since the last input change keeps them as they run (no retry every tick)");
+}
+
 int main()
 {
     g_release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     { char b[8] = {}; g_coarse = GetEnvironmentVariableA("PUSHMPC_TEST_COARSE_TIMER", b, sizeof(b)) > 0 && b[0] == '1'; }
     TestDrainVerdict();
+    TestSwapVerdict();
 
     {   // 1. a fast reload: the same instance back in the slot, quickly, as before
         Reset();

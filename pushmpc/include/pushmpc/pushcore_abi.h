@@ -697,6 +697,23 @@ typedef int (*PushCoreRouteHandoverFn)(PushCore* quick, PushCore* full);
 #define PUSHCORE_ROUTE_STATE_MAX 256u
 PUSHCORE_API int pushcore_routeState(PushCore* core, void* buffer, uint32_t capacity, uint32_t* size);
 PUSHCORE_API int pushcore_routeAdopt(PushCore* core, const void* buffer, uint32_t size);
+/* Seamless swap, NVIDIA native video upscaler hand-over (additive exports, GetProcAddress; not in PushCoreApi). The caller
+   serialises them with every other call on the instance (as always).
+   pushcore_release_video_sr: the OLD (parked, no longer submitting) instance releases its native NGX video upscaler after a
+   wait on its own queue. 1 released, 0 nothing to release, < 0 error.
+   pushcore_upgrade_video_sr: the NEW instance, running Video Effects because the native upscaler's create key was taken,
+   creates the native one on a worker (its own command list) and switches at the next frame boundary once one check
+   evaluation succeeds. 1 scheduled, 0 not applicable, < 0 failed (stays on Video Effects). Non-blocking. */
+PUSHCORE_API int pushcore_release_video_sr(PushCore* core);
+PUSHCORE_API int pushcore_upgrade_video_sr(PushCore* core);
+typedef int (*PushCoreVideoSrHandoverFn)(PushCore* core);
+/* P273 (additive export): call with 1 right before the seamless swap's pushcore_open and with 0 right after it, on the
+   same thread. The new instance then creates no native NGX video upscaler when a running instance on the device holds one
+   on the same texture format: it runs the plain resize until pushcore_release_video_sr on the old instance (hands the live
+   feature over, returns 1) and pushcore_upgrade_video_sr on the new one (adopts it, returns 1; with nothing handed over it
+   creates one live on a worker). */
+PUSHCORE_API int pushcore_video_sr_share_next_open(int on);
+typedef int (*PushCoreVideoSrShareFn)(int on);
 PUSHCORE_API int pushcore_routeReset(PushCore* core);
 typedef int (*PushCoreRouteStateFn)(PushCore* core, void* buffer, uint32_t capacity, uint32_t* size);
 typedef int (*PushCoreRouteAdoptFn)(PushCore* core, const void* buffer, uint32_t size);

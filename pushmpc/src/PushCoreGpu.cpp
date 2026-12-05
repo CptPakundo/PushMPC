@@ -5651,6 +5651,19 @@ int pushcore_routeReset(PushCore* core) {
     if (!core) return PUSHCORE_ERROR;
     try { core->routeResetForNewFile(); return PUSHCORE_OK; } catch (...) { return PUSHCORE_ERROR; }
 }
+// Seamless swap: the native NGX video upscaler hand-over (see pushcore_abi.h). 1 / 0 / < 0 pass through unchanged.
+int pushcore_release_video_sr(PushCore* core) {
+    if (!core) return PUSHCORE_ERROR;
+    try { return core->graph ? core->graph->pushMpcReleaseVideoSr() : 0; } catch (...) { return PUSHCORE_ERROR; }
+}
+int pushcore_upgrade_video_sr(PushCore* core) {
+    if (!core) return PUSHCORE_ERROR;
+    try { return core->graph ? core->graph->pushMpcUpgradeVideoSr() : 0; } catch (...) { return PUSHCORE_ERROR; }
+}
+// P273: the next pushcore_open on the calling thread may take over a running graph's native upscaler (no second create)
+int pushcore_video_sr_share_next_open(int on) {
+    try { veyra::pipeline::EnhanceGraph::pushMpcVsrShareNextOpen(on != 0); return PUSHCORE_OK; } catch (...) { return PUSHCORE_ERROR; }
+}
 int pushcore_setSettings(PushCore* core, const PushCoreSettings* settings) {
     if (!core) return PUSHCORE_ERROR;
     if (settings && !copySettings(settings, core->settings)) return core->fail("settings version mismatch");
