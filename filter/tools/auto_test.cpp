@@ -4,6 +4,7 @@
 #include "../src/PushMpcExtras.h"
 #include "../src/PushMpcShows.h"
 #include "../src/PushMpcAdmission.h"
+#include <atomic>
 #include "../src/PushMpcPacing.h"
 #include "../../pushmpc/include/pushmpc/unlocks.h"
 #include "../../pushmpc/include/pushmpc/dlssg_route.h"
@@ -1756,6 +1757,44 @@ int main()
             check(LadderLevelSent(LadderWanted(0, true), false) == 0, L"ladder (P497): rung 2 on but the model gone (swap, older core) sends 0, never a step-down");
             check(LadderDown(1, false, true).level == 2 && !LadderDown(1, false, true).rung2On && LadderUp(2, true).level == 1 && !LadderUp(2, true).rung2On,
                   L"ladder (P497): levels 1 <-> 2 unchanged with rung 2 available");
+            // P498 (a): rung 2's 30 s probe: a stream with one late window every 2 s (never 16 clean in a row) leaves the
+            // fast model after 30 s (>= 4 clean), as levels 1/2 do; without the probe it would stay for good
+            {
+                int good = 0; double lastProbe = 0.0, exitMs = -1.0, exitOldMs = -1.0;
+                for (int i = 1; i <= 400 && exitMs < 0; ++i) {
+                    const double t = 250.0 * i;
+                    good = (i % 8 == 0) ? 0 : good + 1;
+                    if (exitOldMs < 0 && LadderRung2Up(true, good, t)) exitOldMs = t;
+                    if (LadderRung2Up(true, good, t, t - lastProbe)) exitMs = t;
+                }
+                check(exitMs >= kRung2ProbeMs && exitMs <= kRung2ProbeMs + 2000.0 && exitOldMs < 0, L"ladder (P498 a): sparse late frames leave rung 2 by the 30 s probe (>= 4 clean), never before 30 s",
+                      std::format(L"exit at {:.0f} ms (16-clean rule alone: {})", exitMs, exitOldMs < 0 ? L"never" : L"exits"));
+                check(!LadderRung2Up(true, 3, 1e9, 1e9) && !LadderRung2Up(true, 15, 1e9, 29999.0) && LadderRung2Up(true, 16, 2000.0, 0.0) && !LadderRung2Up(false, 99, 1e9, 1e9),
+                      L"ladder (P498 a): the probe needs 4 clean windows and 30 s; 16 clean + 2 s still returns; never when rung 2 is off");
+            }
+            // P498 (b): a playback-rate change over budget takes rung 2 first where available; otherwise the old cost-sized step
+            check(RateChangeTakesRung2(0, false, true) && !RateChangeTakesRung2(0, true, true) && !RateChangeTakesRung2(1, false, true) && !RateChangeTakesRung2(0, false, false),
+                  L"ladder (P498 b): the rate-change step goes through rung 2 only from the normal model with the fast model loaded");
+            // P498 (f): the catastrophic backstop steps the FG level at once (rung 2 off), never a rung-2 try first
+            check(LadderDownBackstop(0).level == 1 && !LadderDownBackstop(0).rung2On && LadderDownBackstop(1).level == 2 && LadderDownBackstop(2).level == 2,
+                  L"ladder (P498 f): the catastrophic backstop takes the FG step at once");
+            // P498 (d): every reader interleaving of the two stores (down: level then rung 2 off; up: rung 2 on then level)
+            // gives a level-1 or level-3 group, never the normal model's full group (0); torn reads retry
+            {
+                struct St { bool r; int l; };
+                const St down[3] = { { true, 0 }, { true, 1 }, { false, 1 } }, up[3] = { { false, 1 }, { true, 1 }, { true, 0 } };
+                bool gap = false; int retries = 0;
+                for (const St* seqSt : { down, up })
+                    for (int i = 0; i < 3; ++i) for (int j = i; j < 3; ++j) for (int k = j; k < 3; ++k) {
+                        if (seqSt[i].r != seqSt[k].r) { ++retries; continue; }
+                        gap |= LadderLevelSent(LadderWanted(seqSt[j].l, seqSt[i].r), true) == 0;
+                    }
+                std::atomic<bool> r2{ true }, av{ true }; std::atomic<int> lv{ 0 };
+                const int s3 = LadderSentConsistent(r2, lv, av);
+                lv = 1; r2 = false;
+                check(!gap && retries > 0 && s3 == 3 && LadderSentConsistent(r2, lv, av) == 1, L"ladder (P498 d): no full normal-model group between rung 2 and level 1 (either direction)",
+                      std::format(L"{} torn interleavings retried", retries));
+            }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
         // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs

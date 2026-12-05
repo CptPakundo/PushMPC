@@ -64,9 +64,33 @@ inline LadderState LadderUp(int level, bool rung2Avail)
 // decides (ladder.md): >= 4 s clean (16 windows) and >= 2 s since the last ladder change
 inline constexpr int kRung2UpCleanWins = 16;
 inline constexpr double kRung2UpMinGapMs = 2000.0;
-inline bool LadderRung2Up(bool rung2On, int goodWins, double msSinceChange)
+// P498 (a): the same 30 s probe levels 1/2 have: >= 4 clean windows and >= 30 s since the last probe or ladder change, so a
+// stream with sparse late frames (never 16 clean in a row) does not stay on the fast model for good
+inline constexpr int kRung2ProbeCleanWins = 4;
+inline constexpr double kRung2ProbeMs = 30000.0;
+inline bool LadderRung2Up(bool rung2On, int goodWins, double msSinceChange, double msSinceProbe = 0.0)
 {
-    return rung2On && goodWins >= kRung2UpCleanWins && msSinceChange >= kRung2UpMinGapMs;
+    if (!rung2On) return false;
+    if (goodWins >= kRung2UpCleanWins && msSinceChange >= kRung2UpMinGapMs) return true;
+    return goodWins >= kRung2ProbeCleanWins && msSinceProbe >= kRung2ProbeMs;
+}
+// P498 (b): a playback-rate change whose full groups no longer fit takes rung 2 first where available (rate held); an FG
+// level above 0, rung 2 already on, or no fast model takes the old cost-sized step. true = take rung 2
+inline bool RateChangeTakesRung2(int level, bool rung2On, bool rung2Avail) { return level == 0 && !rung2On && rung2Avail; }
+// P498 (f): the catastrophic backstop never waits for rung 2 (a failing rung 2 would need another 2 s of screen history
+// before the FG step): it takes the old step (rung 2 off) at once
+inline LadderState LadderDownBackstop(int level) { return { level + 1 > 2 ? 2 : level + 1, false }; }
+// P498 (d): the level sent from a consistent (level, rung 2) pair. Writers order their stores so no transition passes
+// through (level 0, rung 2 off): down from rung 2 stores the level first, up into rung 2 stores rung 2 first; the reader
+// reads rung 2, the level, rung 2 again and retries when rung 2 changed in between
+template <class AtomicBool, class AtomicInt>
+inline int LadderSentConsistent(const AtomicBool& rung2On, const AtomicInt& level, const AtomicBool& rung2Avail)
+{
+    for (;;) {
+        const bool r1 = rung2On.load();
+        const int l = level.load();
+        if (rung2On.load() == r1) return LadderLevelSent(LadderWanted(l, r1), rung2Avail.load());
+    }
 }
 inline bool AdmissionBad(const AdmWin* hist, int n, int level, bool probing)
 {
