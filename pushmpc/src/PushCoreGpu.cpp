@@ -42,6 +42,7 @@
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
+#include "pushmpc/eabi_settings.h"      // E-ABI: the extMask block -> engine values (also checked in auto_test)
 #include "pushmpc/grain_meter.h"           // P386 TEST ONLY: its maths on a worker thread (front + back end of the CPU reference)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
@@ -299,7 +300,8 @@ static_assert(offsetof(PushCoreStreamInfo, chromaLocation) == PUSHCORE_STREAM_IN
 static_assert(offsetof(PushCoreSettings, srFamily) == PUSHCORE_SETTINGS_SIZE_BASE, "PushCoreSettings base layout");
 static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2, "PushCoreSettings V2 layout");
 static_assert(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK, "PushCoreSettings grain offset");
-static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings grain layout");
+static_assert(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings E-ABI offset (after the grain fields)");
+static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_EABI, "PushCoreSettings E-ABI layout");
 static_assert(offsetof(PushCoreStats, debandMs) == PUSHCORE_STATS_SIZE_M2C, "PushCoreStats M2c layout");
 static_assert(offsetof(PushCoreStats, fullCostRecentP95Ms) == PUSHCORE_STATS_SIZE_HUD_LOCK, "PushCoreStats route block offset");
 static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats stage block offset");
@@ -336,6 +338,8 @@ bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     s.grainRemoval = 0; s.grainStrength = PUSHCORE_GRAIN_STRENGTH_DEFAULT;
     std::memcpy(&s, in, std::min<size_t>(in->structSize, sizeof(PushCoreSettings)));
     s.structSize = sizeof(PushCoreSettings);
+    // E-ABI: only the bits whose field the caller's struct holds (unknown bits dropped); 0 for a struct before the block
+    s.extMask = pushmpc::eabi::ClampMask(s.extMask, in->structSize);
     // grain removal (settings plumbing; no pass acts on it yet): clamp to 0..2 and a sane factor
     if (s.grainRemoval < 0 || s.grainRemoval > 2) s.grainRemoval = 0;
     if (!(s.grainStrength > 0.0f && s.grainStrength <= 2.0f)) s.grainStrength = PUSHCORE_GRAIN_STRENGTH_DEFAULT;
@@ -856,6 +860,7 @@ struct PushCore {
     uint32_t multiplier = 1;              // outputs per source frame (what the renderer paces by)
     uint32_t graphMultiplier = 1;         // the graph's built multiplier (> multiplier only with held-frame re-timing)
     uint32_t retimeK = 0;                 // buildFromPushMpc: multiplier when the graph is built larger for re-timing
+    pushmpc::eabi::Resolved eabi;         // buildFromPushMpc: the E-ABI values of this graph (mask 0 = none applied)
     bool fg = false;
     bool hdrIn = false, hdrOut = false;
     bool hdrHint = false, hdrCurveOn = false;
@@ -1894,7 +1899,9 @@ struct PushCore {
         }
         cap = std::min(cap, tryMultiplierCap);
         // VFG: the NvVFX model (0..2); PushFlow: its tier (EnhancementSettings keeps PushFlow's tier in vfgQuality)
-        s.vfgQuality = tryFg == PUSHCORE_FG_PUSHFLOW ? std::min<uint32_t>(settings.fgTier, 2u) : std::min<uint32_t>(settings.vfgQuality, 2u);
+        // (E-ABI EXT_VFG_MIXED bit 0 lifts the VFG clamp to the mixed tiers 3-5; eabi is resolved again below with the SR facts)
+        eabi = pushmpc::eabi::Resolve(settings, false, tryFg == PUSHCORE_FG_VFG, true);
+        s.vfgQuality = tryFg == PUSHCORE_FG_PUSHFLOW ? std::min<uint32_t>(settings.fgTier, 2u) : std::min<uint32_t>(settings.vfgQuality, eabi.vfgQualityCap);
         s.multiplier = settings.multiplier >= 2 && tryFg != PUSHCORE_FG_NONE ? std::min<uint32_t>(settings.multiplier, cap) : 1u;
         if (settingsProbe) { if (vplOn || vplWanted) s.multiplier = 1; }   // a live settings check: the stages stay as built
         else {
@@ -1994,6 +2001,32 @@ struct PushCore {
         }
         s.srTarget = settings.srTarget == PUSHCORE_SR_TARGET_1440P ? veyra::pipeline::SrTarget::Qhd
                    : settings.srTarget == PUSHCORE_SR_TARGET_5K ? veyra::pipeline::SrTarget::Uhd5K : veyra::pipeline::SrTarget::Uhd4K;
+        // E-ABI (PushCoreSettings.extMask): each engine field only when its bit is set, else the engine default as before.
+        // Smart SR / deblur only for RTX VSR on a real NVIDIA adapter (runSr RTX: not ZLUDA, not the anime route, whose
+        // graphs fake nvidiaAdapter later); deblur only at the source size (an upscale keeps the asked SR).
+        {
+            const bool rtxReal = nvidia && runSr == PUSHCORE_SR_METHOD_RTX && s.sr;
+            const bool enlarges = veyra::pipeline::srStageExtents({stream.width, stream.height}, s.srTarget).enlarges();
+            eabi = pushmpc::eabi::Resolve(settings, rtxReal, tryFg == PUSHCORE_FG_VFG, enlarges);
+            const uint32_t m = eabi.mask;
+            if (m & PUSHCORE_EXT_VFG_FLOW) s.vfgFlowResolution = eabi.vfgFlowRes;
+            if (m & PUSHCORE_EXT_VFG_HIGH_FLOW) s.vfgHighFlowResolution = eabi.vfgHighFlowRes;
+            if (m & PUSHCORE_EXT_VSR_STRENGTH) s.vsrStrength = eabi.vsrStrength;
+            if (m & PUSHCORE_EXT_SMART_SR) s.smartSr = eabi.smartSr;
+            if (m & PUSHCORE_EXT_DEBLUR) s.videoSrQuality = videoSrQualityFor(VideoSrFamily::Deblur, eabi.deblurTier);
+            if (m & PUSHCORE_EXT_FSR_RCAS) s.fsrSrSharpness = eabi.fsrSharpness;
+            if (m & PUSHCORE_EXT_NIS_SHARP) s.nisSharpness = eabi.nisSharpness;
+            if (m & PUSHCORE_EXT_FG_GUARDS) { s.fgAntiFlicker = eabi.antiFlicker; s.fgBorderGuard = eabi.borderGuard; }
+            if (m & PUSHCORE_EXT_HUD_PROTECT) s.hudProtect = HudProtectMode(eabi.hudProtect);
+            if (m & PUSHCORE_EXT_VIDEO_DENOISE) s.videoDenoiseEnabled = eabi.videoDenoise;
+            if (settings.extMask != 0)
+                veyra::log::info("pushcore", std::format("E-ABI: asked {:#x}, applied {:#x}: VFG flow {} / high {}, VFG quality cap {}, fast fallback {}, VSR strength {}, "
+                    "Smart SR {}, deblur {}, FSR RCAS {}, NIS {}, anti-flicker {}, border guard {}, HUD protect {}, video denoise {}",
+                    settings.extMask, m, eabi.vfgFlowRes, eabi.vfgHighFlowRes, eabi.vfgQualityCap, eabi.fastFallback, eabi.vsrStrength, eabi.smartSr, eabi.deblurTier,
+                    eabi.fsrSharpness, eabi.nisSharpness, eabi.antiFlicker, eabi.borderGuard, eabi.hudProtect, eabi.videoDenoise));
+            if ((settings.extMask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) & ~m)
+                veyra::log::info("pushcore", std::format("E-ABI: Smart SR / deblur not applied ({})", !rtxReal ? "needs RTX VSR on an NVIDIA GPU" : enlarges ? "deblur: an upscale is needed" : "value out of range"));
+        }
         s.nr = settings.nr != 0;
         // PushFPS's default NR runtime (Ampere) is the community SF build (RTX 20-50); without it NVIDIA's original NR
         // runtime (RTX 50). On AMD the AMD NR runtimes, routed by the adapter as PushFPS does: lmxxf on RX 9000, the
@@ -2548,7 +2581,8 @@ struct PushCore {
 #endif
         // initializePreview(), file branch:
         gd.vfgAsyncSubmission = options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Vfg;
-        gd.vfgFastFallback = false;          // live 2X sources only
+        // live 2X sources only; E-ABI EXT_VFG_MIXED bit 1 hands it to the engine
+        gd.vfgFastFallback = haveSettings && (eabi.mask & PUSHCORE_EXT_VFG_MIXED) && eabi.fastFallback;
         gd.nrReusePreview = true;
         gd.videoHdr = options.settings.videoHdr;
         // EngineController: hdrOutput = settings.useHdrPreview(hdrInput, displayHdrActive()); the display state is the
@@ -2573,7 +2607,8 @@ struct PushCore {
         // Route C: the engine has both locks; ours is desc.pushHudLock (pushHudLock*() accessors), Veyra's HudLock / Dynamic HUD /
         // Subtitle Hold / HUD protect stay off (their desc fields keep Veyra's meaning and must not be set from our settings).
         gd.pushHudLock = haveSettings && settings.hudLock != 0;
-        gd.hudLock = false; gd.dynamicHud = false; gd.subtitleHold = false; gd.hudProtect = engine::HudProtectMode::Off;
+        gd.hudLock = false; gd.dynamicHud = false; gd.subtitleHold = false;
+        gd.hudProtect = haveSettings && (eabi.mask & PUSHCORE_EXT_HUD_PROTECT) ? engine::HudProtectMode(eabi.hudProtect) : engine::HudProtectMode::Off;   // E-ABI
         gd.hudStill = false;
         // its optical flow (cutGuard 3; PUSHMPC_CUT_FLOW=0/1 overrides, 2 = FidelityFX's flow on any GPU, for calibration)
         {
@@ -5782,7 +5817,8 @@ constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's
 #else
 constexpr uint32_t kHudLockFeature = 0;
 #endif
-uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN; }
+uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI; }
+uint32_t pushcore_settingsExtent(void) { return uint32_t(sizeof(PushCoreSettings)); }
 uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | PUSHCORE_FEATURE_QUICK_GRAPH | PUSHCORE_FEATURE_ROUTE_STATE | PUSHCORE_FEATURE_FLASH_ONLY | pushmpc::selftest::features(); }
 
 PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* stream, ID3D11Device* device,
