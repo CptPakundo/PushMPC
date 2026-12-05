@@ -150,20 +150,25 @@ float Keys(float t)
 //          para (sub-pixel, only if DOPARA); Fc = Pc + d (+ para); candidate pick: Best = Fc if CI == 0 or bc < Best.bc (strict, first wins).
 //          Call[t] = (k, bc, sc, 0). PEN = 1e-3 + lam * 256 (lam 0 at the coarsest level and in refine passes), BIAS 0.98 in levels, 1.0 in refine.
 //  GaMed3: Fm = 3x3 median (clamped) of Best's field per component.
+// R7b-3a (P442): chaining the levels. Fm holds the previous (coarser) level's field, PNY x PNX tiles.
+//  GaMedian: one group of 1024, bitonic sort per component of Fm (PNY*PNX <= 1024), median as the reference medianf (even n: (a+b)/2),
+//            Gm[0] = 2 * median. GaCand: candidate CI of the current level into Po (R32G32_FLOAT): 0 = interp(Fm) x2 (tile centres
+//            ys = 4i + 3.5 on the coarse grid), 1 = nearest (round half even) x2, 2 = Gm[0]. Coarsest level: candidate = zero field.
 struct AlignConsts {
     float kg[8][4];               // gauss sigma 1 taps (7) in .x
     unsigned H, W, NY, NX;        // level dims (GaBmean: output dims), tile grid
     int R, CI, DOPARA, pad0;      // search radius, candidate index, para on/off
-    float PEN, BIAS, pad1, pad2;
+    float PEN, BIAS;
+    unsigned PNY, PNX;            // previous level tile grid (GaMedian / GaCand)
 };
 inline AlignConsts MakeAlignConsts(unsigned H, unsigned W, int R, double lam, double bias, int ci, bool para)
 {
     AlignConsts c{}; float t[32]; int n = 0; GaussTaps(1.0, t, n); for (int i = 0; i < n; ++i) c.kg[i][0] = t[i];
     c.H = H; c.W = W; c.NY = H / 8 - 1; c.NX = W / 8 - 1; c.R = R; c.CI = ci; c.DOPARA = para ? 1 : 0;
-    c.PEN = (float)(1e-3 + lam * 256.0); c.BIAS = (float)bias; return c;
+    c.PEN = (float)(1e-3 + lam * 256.0); c.BIAS = (float)bias; c.PNY = (H / 2) / 8 - 1; c.PNX = (W / 2) / 8 - 1; return c;
 }
 inline const char* kHlslAlign = R"HLSL(
-cbuffer GA : register(b0) { float4 KG[8]; uint H, W, NY, NX; int R, CI, DOPARA, pa0; float PEN, BIAS, pa1, pa2; };
+cbuffer GA : register(b0) { float4 KG[8]; uint H, W, NY, NX; int R, CI, DOPARA, pa0; float PEN, BIAS; uint PNY, PNX; };
 Texture2D<float>  A  : register(t0);
 Texture2D<float>  Bn : register(t1);
 Texture2D<float2> Pc : register(t2);
@@ -172,6 +177,8 @@ RWStructuredBuffer<float>  Bq   : register(u1);
 RWStructuredBuffer<float4> Call : register(u2);
 RWStructuredBuffer<float4> Best : register(u3);
 RWStructuredBuffer<float2> Fm   : register(u4);
+RWTexture2D<float2>        Po   : register(u5);
+RWStructuredBuffer<float2> Gm   : register(u6);
 [numthreads(8, 8, 1)] void GaGaussH(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= W || id.y >= H) return;
@@ -261,6 +268,38 @@ float ParaF(float mm, float pp, float c)
         for (int s = 1; s < 9; ++s) { float x = w[s]; int j = s - 1; while (j >= 0 && w[j] > x) { w[j + 1] = w[j]; --j; } w[j + 1] = x; }
         o[c] = w[4]; }
     Fm[id.y * NX + id.x] = o;
+}
+groupshared float gsv[1024];
+[numthreads(1024, 1, 1)] void GaMedian(uint3 id : SV_GroupThreadID)
+{
+    uint n = PNY * PNX, i = id.x; float2 md;
+    [unroll] for (int c = 0; c < 2; ++c) {
+        gsv[i] = i < n ? (c == 0 ? Fm[i].x : Fm[i].y) : asfloat(0x7f800000u);
+        GroupMemoryBarrierWithGroupSync();
+        for (uint k = 2; k <= 1024; k <<= 1) for (uint j = k >> 1; j > 0; j >>= 1) {
+            uint l = i ^ j;
+            if (l > i) { float a = gsv[i], b = gsv[l]; bool up = (i & k) == 0; if (up ? (a > b) : (a < b)) { gsv[i] = b; gsv[l] = a; } }
+            GroupMemoryBarrierWithGroupSync(); }
+        precise float m = (n & 1u) ? gsv[n / 2] : (gsv[n / 2 - 1] + gsv[n / 2]) / 2.0f;
+        md[c] = 2.0f * m;
+        GroupMemoryBarrierWithGroupSync(); }
+    if (i == 0) Gm[0] = md;
+}
+[numthreads(8, 8, 1)] void GaCand(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= NX || id.y >= NY) return;
+    float2 o;
+    precise float cy = ((float)id.y * 4.0f + 3.5f - 7.5f) / 8.0f, cx = ((float)id.x * 4.0f + 3.5f - 7.5f) / 8.0f;
+    if (CI == 0) {
+        int y0 = clamp((int)floor(cy), 0, (int)PNY - 1), y1 = clamp(y0 + 1, 0, (int)PNY - 1), x0 = clamp((int)floor(cx), 0, (int)PNX - 1), x1 = clamp(x0 + 1, 0, (int)PNX - 1);
+        precise float a = clamp(cy - (float)y0, 0.0f, 1.0f), b = clamp(cx - (float)x0, 0.0f, 1.0f), ma = 1.0f - a, mb = 1.0f - b;
+        precise float2 f = ((Fm[y0 * PNX + x0] * ma * mb + Fm[y1 * PNX + x0] * a * mb) + Fm[y0 * PNX + x1] * ma * b) + Fm[y1 * PNX + x1] * a * b;
+        o = 2.0f * f;
+    } else if (CI == 1) {
+        int iy = clamp((int)round(cy), 0, (int)PNY - 1), ix = clamp((int)round(cx), 0, (int)PNX - 1);
+        o = 2.0f * Fm[iy * PNX + ix];
+    } else o = Gm[0];
+    Po[id.xy] = o;
 }
 )HLSL";
 
