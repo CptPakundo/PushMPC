@@ -369,8 +369,15 @@ Texture2D<uint> Su : register(t3);
 // (first max, top-two gap) -> Sd {sy, sx, gap}. Needs doubles + ExtendedDoublesShaderInstructions; otherwise the CPU path below. Not wired yet.
 inline const char* kHlslPhaseCorr = R"HLSL(
 cbuffer C : register(b0) { uint N; uint INV; uint COL; uint BASE; };
+#ifdef PC_TEX   // R7b-5e-2a (P474): inputs straight from the GaQuarterMean R32_FLOAT textures (N x N); otherwise structured buffers
+Texture2D<float> Qa : register(t0);
+Texture2D<float> Qb : register(t1);
+float Q(uint k, uint i) { int3 p = int3(i % N, i / N, 0); return k == 0 ? Qa.Load(p) : Qb.Load(p); }
+#else
 StructuredBuffer<float> Qa : register(t0);
 StructuredBuffer<float> Qb : register(t1);
+float Q(uint k, uint i) { return k == 0 ? Qa[i] : Qb[i]; }
+#endif
 StructuredBuffer<uint4> Win : register(t2);   // .xy = wy[i], .zw = wx[i]
 StructuredBuffer<uint4> Tw  : register(t3);   // twiddles, forward (N-1) then inverse (N-1); .xy re .zw im
 RWStructuredBuffer<uint4> B  : register(u0);   // complex doubles: [0, N*N) = F(a), [N*N, 2N*N) = F(b), [2N*N, 3N*N) = X
@@ -380,7 +387,6 @@ double D(uint2 v) { return asdouble(v.x, v.y); }
 uint2 U(double d) { uint lo, hi; asuint(d, lo, hi); return uint2(lo, hi); }
 double2 LdC(uint i) { uint4 v = B[i]; return double2(asdouble(v.x, v.y), asdouble(v.z, v.w)); }
 void StC(uint i, double2 c) { B[i] = uint4(U(c.x), U(c.y)); }
-float Q(uint k, uint i) { return k == 0 ? Qa[i] : Qb[i]; }
 groupshared double gs[128];
 groupshared double gr[128], gi[128];
 groupshared double pb1[128], pb2[128]; groupshared uint pbi[128];
