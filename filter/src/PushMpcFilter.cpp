@@ -1693,11 +1693,12 @@ public:
         if (!m_hTimer) m_hTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
         m_settingsSeen = g_settingsSerial.load();
         Log(std::format("filter {} created ({}); settings: enable {}, Auto preset {}, smoother {}, sharper {}, clean up {}, SDR to HDR {}, FG quality {}, upscale to {}, clean-up strength {}, "
-            "upscale style {}, deband {} ({}); HDR {}, lead {}, admission {}",
+            "upscale style {}, deband {} ({}), upscaler {}{}; HDR {}, lead {}, admission {}",
             PUSHMPC_VERSION_STR, (void*)this, m_cfg.enable, Narrow(pm::AutoPresetStr(m_cfg.user.preset)), Narrow(pm::ChoiceStr(m_cfg.user.smoother)), Narrow(pm::ChoiceStr(m_cfg.user.sharper)),
             Narrow(pm::OnOffStr(m_cfg.user.cleanUp)), Narrow(pm::OnOffStr(m_cfg.user.sdrToHdr)), Narrow(pm::FgQualityStr(m_cfg.user.fgQuality)),
             Narrow(pm::TargetStr(m_cfg.user.target)), Narrow(pm::StrengthStr(m_cfg.user.strength)),
             Narrow(pm::VsrStyleStr(m_cfg.user.vsrStyle)), Narrow(pm::OnOffStr(m_cfg.user.deband)), Narrow(pm::DebandStrengthStr(m_cfg.user.debandStrength)),
+            Narrow(pm::UpscalerStr(m_cfg.user.upscaler)), m_cfg.user.upscaler == pm::Upscaler::Auto ? "" : " (pinned)",
             m_cfg.hdrPushFps ? "HDR to SDR by PushMPC (HdrPushFpsToneMap)" : Narrow(std::wstring(L"HDR to SDR ") + pm::HdrToSdrStr(m_cfg.user.hdrToSdr)), m_cfg.leadUs, m_cfg.admission));
     }
     ~CPushMpcFilter() override
@@ -3082,6 +3083,12 @@ private:
     uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
     pm::AdmWin m_admHist[4] = {};
     int m_admHistN = 0, m_admGood = 0, m_admChanges = 0;
+    // P324: admission windows in a row whose try-lock of m_coreLock failed; from kAdmBusyJudgeAfter on the window is
+    // judged from the delivery counts with the last locked window's swap state (delivery thread only)
+    static constexpr int kAdmBusyJudgeAfter = 3;
+    int m_admBusyRun = 0;
+    bool m_admLastSwapOpen = false, m_admLastOldAttached = false;
+    int64_t m_admLastSwapQpc = 0;
     double m_admBackoffS = 1.0;
     // round 6: windows with a hold compose in them while the measured cost fits (PushMpcAdmission.h): their late generated
     // frames, counted apart (Auto's delivery check takes them out); the route's measured work in the last prediction
@@ -5417,10 +5424,23 @@ void CPushMpcFilter::AdmissionTick()
     {
         // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
         std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock);
-        if (!lk.owns_lock()) { trace("skipped: the core lock was busy (this window is lost)", 1); return; }
-        swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1;
-        oldAttached = m_oldCore != nullptr;
-        if (!m_core || m_api->stats(m_core, &st) != PUSHCORE_OK) { st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false; }
+        if (lk.owns_lock()) {
+            m_admBusyRun = 0;
+            swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1;
+            oldAttached = m_oldCore != nullptr;
+            m_admLastSwapOpen = swapOpen; m_admLastOldAttached = oldAttached; m_admLastSwapQpc = m_swap ? m_swapQpc : 0;
+            if (!m_core || m_api->stats(m_core, &st) != PUSHCORE_OK) { st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false; }
+        } else if (++m_admBusyRun < kAdmBusyJudgeAfter) {
+            trace("skipped: the core lock was busy (this window is lost)", 1); return;
+        } else {
+            // P324: the lock stayed busy for kAdmBusyJudgeAfter windows in a row (a graph thread blocked in a stage):
+            // judged from this thread's own counts (late, dropped) without pushcore's costs, with the swap state from
+            // the last window that had the lock, so a step-down is never lost for whole seconds while frames are late
+            swapOpen = m_admLastSwapOpen; swapMs = swapOpen && m_admLastSwapQpc ? QpcMs(q - m_admLastSwapQpc) : -1;
+            oldAttached = m_admLastOldAttached;
+            st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false;
+            if (m_admBusyRun == kAdmBusyJudgeAfter) Log(std::format("FG admission: the core lock was busy for {} windows in a row; judging from the delivery counts (no cost figures) until it frees", m_admBusyRun));
+        }
     }
     const double budget = (m_ptsStepMs > 0 ? m_ptsStepMs.load() : double(m_atpf) / 1e4) * 0.92;
     double ratio = 2.2;
@@ -5631,7 +5651,7 @@ pm::Choice CPushMpcFilter::DecideNow(const pm::Settings& s, const pm::Display& d
 {
     if (!m_learnedLoaded) LoadLearned();
     pm::Costs c; pm::Gpu g;
-    { std::lock_guard<std::mutex> lk(m_autoLock); c = m_costs; g = m_gpu; }
+    { std::lock_guard<std::mutex> lk(m_autoLock); c = m_costs; g = m_gpu; c.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1; }
     return pm::Decide(s, SourceInfo(), d, c, g);
 }
 static uint32_t CoreFg(pm::FgMethod m) { return m == pm::FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1); }
@@ -5950,7 +5970,7 @@ void CPushMpcFilter::LearnCosts()
         const double x = prior > 0 ? std::max(p95(fg) - show, p95(fg) * 0.5) / prior : 0;
         if (std::isfinite(x) && x > 0.05 && x < 20) { if (!c.fgLearned[key]) c.fgScale[key] = x; else ema(c.fgScale[key], x); c.fgLearned[key] = true; m_sessionLearned[std::format(L"FgScale{}", key)] = c.fgScale[key]; }
     }
-    if (sr.size() >= 48) {
+    if (sr.size() >= 48 && a.srMethod != PUSHCORE_SR_METHOD_PMML) {   // the anime upscaler's samples are its own (below)
         pm::Costs prior = c; prior.vsrScale = 1.0; prior.ivsrScale = 1.0; prior.xessScale = 1.0;
         const pm::Upscaler um = a.srMethod == PUSHCORE_SR_METHOD_FSR ? pm::Upscaler::Fsr : a.srMethod == PUSHCORE_SR_METHOD_NIS ? pm::Upscaler::Nis
                               : a.srMethod == PUSHCORE_SR_METHOD_IVSR ? pm::Upscaler::IntelVsr : a.srMethod == PUSHCORE_SR_METHOD_XESS ? pm::Upscaler::Xess : pm::Upscaler::Rtx;
@@ -5961,12 +5981,13 @@ void CPushMpcFilter::LearnCosts()
         if (x > 0.1 && x < 10 && um == pm::Upscaler::Xess) { if (!c.learnedXess) c.xessScale = x; else ema(c.xessScale, x); c.learnedXess = true; m_sessionLearned[L"XessScale"] = c.xessScale; }
     }
     if (nr.size() >= 48) { const double x = p95(nr); if (!c.learnedNr) c.nrMs = x; else ema(c.nrMs, x); c.learnedNr = true; m_sessionLearned[L"NrMs"] = c.nrMs; }
-    // the anime upscaler: its own time per input megapixel on this card (the transfer prior taken off), per model
-    if (const int am = m_animeSrModelNow.load(); am >= 0 && m_animeSrMsNow.load() > 0 && m_choice.outW && m_choice.outH) {
+    // the anime upscaler: its GPU stage time per input megapixel on this card (p95 of the graph's `sr` timestamps, the
+    // same samples RTX VSR learns from), per model. P324: no longer PushCoreStats.animeSrMs, the last frame's CPU wall
+    // time, which counted the time the graph thread sat blocked (P322: about 30 ms of wall time against 6.5 ms of GPU)
+    if (const int am = m_animeSrModelNow.load(); am >= 0 && a.srMethod == PUSHCORE_SR_METHOD_PMML && sr.size() >= pm::kAnimeSrLearnMinSamples) {
         const pm::Source src = SourceInfo();
-        const double inMpx = double(src.w) * src.h / 1e6, outMpx = double(m_choice.outW) * m_choice.outH / 1e6;
-        const double x = (m_animeSrMsNow.load() - pm::kAnimeSrTransferMsPerMpx * (inMpx + outMpx)) / std::max(1e-3, inMpx);
-        if (std::isfinite(x) && x > 0.01 && x < 500) { double& v = c.animeSrLearned[am]; if (v <= 0) v = x; else ema(v, x); m_sessionLearned[std::wstring(L"AnimeSr-") + pm::AnimeSrModel(am).id] = v; }
+        const double x = pm::AnimeSrLearnFromGpu(p95(sr), sr.size(), src.w, src.h);
+        if (x > 0) { double& v = c.animeSrLearned[am]; if (v <= 0) v = x; else ema(v, x); m_sessionLearned[std::wstring(L"AnimeSr-") + pm::AnimeSrModel(am).id] = v; }
     }
     if (hdr.size() >= 48) { const double x = p95(hdr) / pix; if (!c.learnedHdr) c.hdr4k = x; else ema(c.hdr4k, x); c.learnedHdr = true; m_sessionLearned[L"Hdr4kMs"] = c.hdr4k; }
     // (not while new settings wait for their graph: the samples are still the running graph's, the applied hold flags
@@ -6399,7 +6420,8 @@ void CPushMpcFilter::AutoLoop()
         bool weakPf = false;   // a weak GPU with PushFlow installed (its speed test decides PushFlow vs FSR FG)
         {
             pm::Costs costs; pm::Gpu g;
-            { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d; }
+            { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d;
+              costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1; }   // P324: the guard's hysteresis
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
             c = pm::Decide(s, src, d, costs, g);
         }

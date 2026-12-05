@@ -419,6 +419,9 @@ struct Costs {
     // anime upscalers (PushMpcAnimeSr.h): measured ms per input megapixel on this card per model (< 0 = not yet)
     double animeSrLearned[11] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     double animeSrMs = 0;                           // set by Decide: the chosen anime upscaler's cost a frame
+    // not a cost: the running graph's cut guard for Decide's hysteresis (1 with optical flow, 0 scene score only, -1 no
+    // graph or no frame generation). Set by the caller from the applied settings; never learned or saved.
+    int guardFlowRunning = -1;
 };
 
 // Round 12b: what the graph's measured rest (its span minus the timed stages, the cut guard and deband; ms at 4K per card
@@ -808,6 +811,8 @@ inline Choice AnimeSrOrFgStep(AutoPreset preset, Choice withAnime, Choice withVs
     withAnime.animeSrNote += std::format(L"; frame generation {}x instead of {}x: Prefer visuals keeps the anime upscaler", withAnime.multiplier, withVsr.multiplier);
     return withAnime;
 }
+// the cut guard's hysteresis (P324): how far over the budget a running guard with optical flow may stay
+constexpr double kGuardFlowHoldMs = 1.0;
 inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{})
 {
     Choice r;
@@ -959,6 +964,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             method = Upscaler::Anime; r.animeModel = pick.model; c.animeSrMs = pick.ms;
             if (!asked && driverVsr) r.animeSrNote += std::format(L"; before the driver's Video Super Resolution: drawn, above DVD size ({} lines)", src.h);
         }
+        else if (!asked && s.upscaler != Upscaler::Auto && pick.model >= 0)   // P324: the pin is the reason, not the size
+            r.animeSrNote = L"candidate " + pick.note + L"; Upscaler pinned to " + (s.upscaler == Upscaler::Rtx ? std::wstring(L"RTX VSR") : std::wstring(UpscalerStr(s.upscaler)));
         else if (!asked && !autoWants && pick.model >= 0) r.animeSrNote = L"candidate " + pick.note + std::format(L"; the driver's Video Super Resolution stays first at DVD size and below ({} lines)", src.h);
         else if (!asked && autoWants && driverVsr) r.animeSrNote = L"none fits beside the rest (" + pick.note + L"); the driver's Video Super Resolution instead";
     } else if (asked) {
@@ -1274,7 +1281,12 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             // with frame generation the cut guard's test runs too (added to the plan below): every preset's fill counts it,
             // so a raised level never takes its plan over the budget
             const double guardMs = r.multiplier >= 2 ? c.guardScore * c.card : 0.0;
-            if (rtxSr) while (level < 4 && fixedCost + guardMs + vsr(level + 1) <= r.budgetMs) ++level;
+            // P324: the guard's optical flow is reserved before the fill (it guards against garbled cuts; the last VSR
+            // level is a small sharpness step), when it fits at the starting level (with the running graph's hold)
+            const double flowMs = r.multiplier >= 2 && g.rtx() ? c.guardFlow * c.card : 0.0;
+            const double holdMs = c.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
+            const double flowRes = rtxSr && flowMs > 0 && fixedCost + guardMs + flowMs + vsr(level) <= r.budgetMs + holdMs ? flowMs : 0.0;
+            if (rtxSr) while (level < 4 && fixedCost + guardMs + flowRes + vsr(level + 1) <= r.budgetMs) ++level;
             r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);
         } else if (scale > 1.05) {
             r.sharperNote = std::format(L"off, the video already fills the {}x{} screen", d.width, d.height);
@@ -1303,9 +1315,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (r.multiplier >= 2) r.predictedMs += c.guardScore * c.card;   // the guard's test always runs with frame generation
     if (r.multiplier >= 2 && g.rtx()) {
         const double flowMs = c.guardFlow * c.card;
-        r.guardFlow = r.predictedMs + flowMs <= r.budgetMs;
+        // hysteresis (P324): a running guard with optical flow keeps it unless it is more than kGuardFlowHoldMs over
+        // (a guard change rebuilds the graph; a settings swap on the same clip must not flip it 3 -> 1)
+        const bool fits = r.predictedMs + flowMs <= r.budgetMs;
+        r.guardFlow = fits || (c.guardFlowRunning == 1 && r.predictedMs + flowMs <= r.budgetMs + kGuardFlowHoldMs);
         if (r.guardFlow) r.predictedMs += flowMs;
-        r.guardNote = r.guardFlow ? L"with optical flow" : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
+        r.guardNote = r.guardFlow ? (fits ? std::wstring(L"with optical flow") : std::format(L"with optical flow (kept from the running graph, {:.1f} ms over)", r.predictedMs - r.budgetMs))
+                                  : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
     } else r.guardNote = r.multiplier >= 2 ? L"scene score only (no NVIDIA optical flow)" : L"";
     // on battery (OnBattery = Light): frame generation 2x at most, VSR level 2 at most, no Neural Rendering / deband, SDR to HDR
     // boost Low, the cut guard without optical flow

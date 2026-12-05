@@ -73,12 +73,26 @@ constexpr double kAnimeSrTransferMsPerMpx = 0.35;   // host round trip per megap
 constexpr unsigned kDvdClassLines = 576;
 
 // the cost of a model for a source of srcW x srcH upscaled to outW x outH: learned (ms per input Mpx on this card, < 0
-// unknown) or the prior times the card factor, plus the transfer
+// unknown; the graph's measured GPU stage time, which already holds what the graph pays: no transfer added) or the prior
+// times the card factor plus the transfer
 inline double AnimeSrCostMs(int model, unsigned srcW, unsigned srcH, unsigned outW, unsigned outH, double card, double learnedMsPerMpx)
 {
     const double inMpx = double(srcW) * srcH / 1e6, outMpx = double(outW) * outH / 1e6;
-    const double net = learnedMsPerMpx > 0 ? learnedMsPerMpx * inMpx : AnimeSrModel(model).msPerMpx * inMpx * card;
-    return net + kAnimeSrTransferMsPerMpx * (inMpx + outMpx);
+    if (learnedMsPerMpx > 0) return learnedMsPerMpx * inMpx;
+    return AnimeSrModel(model).msPerMpx * inMpx * card + kAnimeSrTransferMsPerMpx * (inMpx + outMpx);
+}
+
+// the learned value (ms per input Mpx) from the graph's GPU timestamps of the upscaler stage: p95 over at least 48 frames
+// after the warm-up. GPU time, never the CPU wall time of the call: that one includes the time the graph thread sat
+// blocked behind the frame generation batch (about 30 ms against 6.5 ms of GPU time, 1080p ArtCNN C4F32, 2026-12-05).
+// < 0: too few samples or an implausible value (nothing is learned).
+constexpr size_t kAnimeSrLearnMinSamples = 48;
+inline double AnimeSrLearnFromGpu(double gpuP95Ms, size_t samples, unsigned srcW, unsigned srcH)
+{
+    const double inMpx = double(srcW) * srcH / 1e6;
+    if (samples < kAnimeSrLearnMinSamples || inMpx <= 0 || !(gpuP95Ms > 0)) return -1.0;
+    const double x = gpuP95Ms / inMpx;
+    return x > 0.01 && x < 500 ? x : -1.0;
 }
 
 struct AnimeSrPick {

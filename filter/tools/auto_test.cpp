@@ -567,6 +567,47 @@ int main()
             Settings pinAnime; pinAnime.upscaler = Upscaler::Anime;
             check(Decide(pinRtx, bd, d, {}, rtx50).srMethod == Upscaler::Rtx && Decide(pinAnime, dvd, d, {}, rtx50).srMethod == Upscaler::Anime,
                   L"anime SR (P302): a pinned choice wins (RTX VSR pinned at 1080p, the anime upscaler pinned at DVD size)");
+            {   // P324 (d): under an upscaler pin the note names the pin, not the DVD-size rule (1040 / 1080 lines are above it)
+                const Choice pr = Decide(pinRtx, bd, d, {}, rtx50);
+                check(pr.srMethod == Upscaler::Rtx && pr.animeSrNote.find(L"candidate") == 0 && pr.animeSrNote.find(L"Upscaler pinned to RTX VSR") != std::wstring::npos &&
+                      pr.animeSrNote.find(L"DVD size") == std::wstring::npos, L"anime SR (P324): RTX VSR pinned at 1080p: the note names the pin as the reason", pr.animeSrNote);
+                check(fd.animeSrNote.find(L"pinned") == std::wstring::npos, L"anime SR (P324): Auto at DVD size keeps the DVD-size reason", fd.animeSrNote);
+            }
+            {   // P324 (a): the learned anime cost comes from the graph's GPU stage time (p95), never the blocked CPU wall time
+                const double x = AnimeSrLearnFromGpu(6.52, 246, 1920, 1040);
+                check(std::abs(x - 6.52 / (1920.0 * 1040 / 1e6)) < 1e-9 && std::abs(AnimeSrCostMs(3, 1920, 1040, 3840, 2080, 1.0, x) - 6.52) < 1e-9,
+                      L"anime SR (P324): learned from GPU p95 6.52 ms at 1920x1040 -> 6.52 ms planned (no transfer on top)", std::to_wstring(x));
+                check(AnimeSrLearnFromGpu(6.52, 47, 1920, 1040) < 0 && AnimeSrLearnFromGpu(0, 246, 1920, 1040) < 0 && AnimeSrLearnFromGpu(6.52, 246, 0, 0) < 0,
+                      L"anime SR (P324): fewer than 48 GPU samples, no time or no size: nothing learned");
+                check(AnimeSrCostMs(3, 1920, 1040, 3840, 2080, 1.0, -1.0) > 6.0 && AnimeSrCostMs(3, 1920, 1040, 3840, 2080, 1.0, -1.0) < 7.0,
+                      L"anime SR (P324): the prior is unchanged (C4F32 at 1920x1040: about 6.5 ms with the transfer)", std::to_wstring(AnimeSrCostMs(3, 1920, 1040, 3840, 2080, 1.0, -1.0)));
+                Costs lc; lc.animeSrLearned[3] = 2.0;   // a learned 2.0 ms/Mpx is used as is: 2.0 x 2.0736 Mpx
+                check(std::abs(AnimeSrCostMs(3, 1920, 1080, 3840, 2160, 1.0, lc.animeSrLearned[3]) - 2.0 * 1920 * 1080 / 1e6) < 1e-9, L"anime SR (P324): a learned value is the whole stage cost");
+            }
+            {   // P324 (b): the cut guard's optical flow is reserved before the RTX VSR fill, with hysteresis for a running guard
+                Settings sm; sm.preset = AutoPreset::Smoothness;
+                int raisedNoFlow = 0, raisedWithFlow = 0, held = 0, overHold = 0, offDiffers = 0;
+                for (double b4 = 0.0; b4 <= 30.0; b4 += 0.05) {
+                    Costs cc; cc.base4k = b4;
+                    const Choice r = Decide(sm, live, d, cc, rtx50);
+                    Settings s1 = sm; s1.sharper = 1;   // the same plan at level 1: did the flow fit there?
+                    const Choice r1 = Decide(s1, live, d, cc, rtx50);
+                    if (r.multiplier >= 2 && r.sr && r.srLevel >= 2) { if (r.guardFlow) ++raisedWithFlow; else if (r1.guardFlow && r1.multiplier == r.multiplier) ++raisedNoFlow; }
+                    for (const Settings& st : { sm, Settings{} }) {
+                        Costs c1 = cc; c1.guardFlowRunning = 1;
+                        Costs c0 = cc; c0.guardFlowRunning = 0;
+                        const Choice n = Decide(st, live, d, cc, rtx50), h = Decide(st, live, d, c1, rtx50), o = Decide(st, live, d, c0, rtx50);
+                        if (n.multiplier >= 2 && !n.guardFlow && h.guardFlow) ++held;
+                        if (h.multiplier >= 2 && h.guardFlow && h.predictedMs > h.budgetMs + kGuardFlowHoldMs + 1e-9) ++overHold;
+                        if (o.guardFlow != n.guardFlow || o.srLevel != n.srLevel || o.multiplier != n.multiplier) ++offDiffers;
+                    }
+                }
+                check(raisedNoFlow == 0 && raisedWithFlow > 0, L"cut guard (P324): Prefer smoothness never raises RTX VSR into the optical flow's room",
+                      std::format(L"raised with flow {}, raised without {}", raisedWithFlow, raisedNoFlow));
+                check(held > 0 && overHold == 0, L"cut guard (P324): a running guard with optical flow keeps it up to 1 ms over (no 3 -> 1 at a swap)",
+                      std::format(L"held {}, beyond the hold {}", held, overHold));
+                check(offDiffers == 0, L"cut guard (P324): a running guard without optical flow decides as with no graph");
+            }
             Costs heavy; heavy.card = 200.0;   // no anime model fits the frame time beside the rest: the driver's VSR instead
             const Choice fo = Decide({}, bd, d, heavy, rtx50);
             check(fo.srMethod == Upscaler::Rtx && fo.animeModel < 0 && fo.animeSrNote.find(L"none fits") == 0,
