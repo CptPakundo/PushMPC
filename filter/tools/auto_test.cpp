@@ -9,7 +9,10 @@
 #include "../../pushmpc/include/pushmpc/dlssg_route.h"
 #include "../../pushmpc/include/pushmpc/cold_groups.h"
 #include "../../pushmpc/include/pushmpc/grain_meter_capture.h"
+#include "../../pushmpc/include/pushmpc/grain_meter.h"
 #include <cstdio>
+#include <cstring>
+#include <chrono>
 #include <random>
 #include <limits>
 #include <map>
@@ -2219,6 +2222,67 @@ int main()
             const uint8_t a = 'a', ab[2] = { 'a', 'b' };
             check(gm::Fnv1a(&a, 1) == 0xe40c292cu && gm::Fnv1a(ab + 1, 1, gm::Fnv1a(ab, 1)) == gm::Fnv1a(ab, 2),
                   L"grain meter checksum: FNV-1a 32 known answer (\"a\"), row by row = in one go");
+        }
+        // P386 (TEST ONLY, grain_meter.h): the shot clock restarts at 1 after a reset (open / close); the back end's own self-test;
+        // the worker on the reference tiles (P359 dump: PUSHMPC_TEST_GRAIN_TILES = its tiles-u16.raw) reproduces the reference tool's
+        // per-band table (grain_meter_ref.cpp --front + back end, rule G3: P365 out-G3.txt): states exact, sigma and levels within 1e-6
+        {
+            namespace gm = pushmpc::grainmeter;
+            wprintf(L"\n[P386: grain meter maths on its worker thread, TEST ONLY knob]\n");
+            gm::ShotClock c; bool n1 = false, n2 = false, n3 = false;
+            const uint64_t k0 = c.Next(false, 0, &n1), k1 = c.Next(false, 0, &n2); const uint64_t s1 = c.shot; c.Next(false, 1, &n3); const uint64_t s2 = c.shot;
+            c.Reset(); bool n4 = false; const uint64_t k4 = c.Next(false, 7, &n4);
+            check(k0 == 0 && n1 && k1 == 1 && !n2 && s1 == 1 && n3 && s2 == 2 && n4 && k4 == 0 && c.shot == 1,
+                  L"grain meter shot clock: first frame = shot 1, a new cut count = next shot, after a reset (open / close) shot 1 again");
+            check(gm::ref::selftest() == 0, L"grain meter back end: the reference's 5 synthetic cases (level, sparse, tie, gates, clean)");
+            const char* tp = std::getenv("PUSHMPC_TEST_GRAIN_TILES");
+            std::vector<uint8_t> raw;
+            if (tp) { std::ifstream f(tp, std::ios::binary); raw.resize(size_t(12) * 16 * 512 * 512 * 2); if (!f.read(reinterpret_cast<char*>(raw.data()), std::streamsize(raw.size()))) raw.clear(); }
+            if (!tp) wprintf(L"  grain meter worker: NOT RUN (set PUSHMPC_TEST_GRAIN_TILES to the reference tiles-u16.raw to run it)\n");
+            else if (raw.empty()) check(false, L"grain meter worker: reference tiles (PUSHMPC_TEST_GRAIN_TILES) not readable");
+            else {
+                std::vector<std::string> lines; std::mutex lm;
+                std::vector<std::pair<uint64_t, gm::ref::Result>> res; int accepted = 0;
+                {
+                    // identity arm: a tile against itself: seeds 0, every flat block's pb and fm exactly 0
+                    gm::ref::fe::Img G{512, 512, std::vector<float>(size_t(512) * 512)};
+                    for (size_t i = 0; i < G.v.size(); ++i) G.v[i] = float(uint16_t(raw[2 * i] | (raw[2 * i + 1] << 8)));
+                    const gm::ref::fe::Unit u = gm::ref::fe::frontUnit(G, G, G, false);
+                    bool id = !u.fb.empty() && u.seed[0][0] == 0 && u.seed[0][1] == 0 && u.seed[1][0] == 0 && u.seed[1][1] == 0;
+                    for (size_t i = 0; i < u.fb.size(); ++i) id = id && u.pb[i] == 0.0 && u.fm[i] == 0.0f;
+                    check(id, L"grain meter front end identity: a reference tile against itself: seeds 0, pb and fm exactly 0", std::format(L"{} flat blocks", u.fb.size()));
+                }
+                {
+                    gm::Worker w([&](const std::string& l) { std::lock_guard g(lm); lines.push_back(l); });
+                    std::vector<uint8_t> st(size_t(2048) * 2 * 6144);   // the capture's stacked layout: 3 slots of 4 x 4 tiles, u16
+                    for (int t = 0; t < 4; ++t) {
+                        for (int s = 0; s < 3; ++s) for (int j = 0; j < 16; ++j) for (int y = 0; y < 512; ++y)
+                            memcpy(st.data() + (size_t(s) * 2048 + size_t(j / 4) * 512 + y) * 4096 + size_t(j % 4) * 1024,
+                                   raw.data() + ((size_t(3 * t + s) * 16 + j) * 512 + y) * 1024, 1024);
+                        accepted += w.Submit(1, t, st.data(), 4096, gm::Sample::U16Codes, nullptr);   // back to back: a shot's 4 triplets fit the queue
+                    }
+                    w.Drain(); res = w.Results();
+                }
+                struct Want { int n, nt, n5, dec; double sigma; const char* st; const char* so; double lv; };
+                const Want want[6] = { { 60, 4, 5, 1, 9.1601672389, "grain", "grain", 9.1601672389 }, { 785, 4, 9, 1, 9.2526340394, "grain", "grain", 9.2526340394 },
+                                       { 178, 4, 9, 1, 9.3143495813, "grain", "grain", 9.3143495813 }, { 17, 4, 2, 0, 8.7772254192, "", "grain(from 320-448)", 9.3143495813 },
+                                       { 0, 0, 0, 0, NAN, "", "grain(from 320-448)", 9.3143495813 }, { 0, 0, 0, 0, NAN, "", "grain(from 320-448)", 9.3143495813 } };
+                bool st = res.size() == 1 && res[0].first == 1; double dl = 0, ds = 0;
+                if (st) {
+                    const gm::ref::Result& r = res[0].second;
+                    st = r.clip == "grain" && r.gated == 1364 && r.ruleDrops == 324 && r.clippedLo == 0 && r.clippedHi == 0;
+                    for (int m = 0; m < 6; ++m) {
+                        const gm::ref::Band& e = r.b[m]; const Want& q = want[m];
+                        st = st && e.n == q.n && e.nTrip == q.nt && e.nTiles5 == q.n5 && int(e.decidable) == q.dec && e.state == q.st && e.stateOut == q.so && (std::isnan(q.sigma) == std::isnan(e.sigma));
+                        dl = std::max(dl, std::fabs(e.levelOut - q.lv)); if (!std::isnan(q.sigma)) ds = std::max(ds, std::fabs(e.sigma - q.sigma));
+                    }
+                }
+                int tables = 0, sums = 0; for (auto& l : lines) { tables += l.find(" measured (") != std::string::npos; sums += l.find("taken by the worker") != std::string::npos; }
+                check(accepted == 4 && st && dl <= 1e-6 && ds <= 1e-6 && tables == 1 && sums == 4,
+                      L"grain meter worker: reference tiles -> the tool's per-band table (n, states, clip, limits exact; sigma, level within 1e-6)",
+                      std::format(L"{} of 4 accepted, level diff {:.3g}, sigma diff {:.3g}, {} table line(s), {} checksum line(s)", accepted, dl, ds, tables, sums));
+                for (auto& l : lines) if (l.find(" measured (") != std::string::npos) printf("  %s\n", l.c_str());
+            }
         }
         wprintf(L"  P71: %d failed\n", p71Fails);
     }

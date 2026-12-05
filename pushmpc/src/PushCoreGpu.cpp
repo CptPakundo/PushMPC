@@ -42,6 +42,7 @@
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
+#include "pushmpc/grain_meter.h"           // P386 TEST ONLY: its maths on a worker thread (front + back end of the CPU reference)
 #include "PushCoreAnimeSr.h"        // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "PushCoreRegion.h"        // per-region re-timing: source repair (held parts between their drawings)
 #include "pushmpc/unlocks.h"            // T5b: off switches and self-test results of the vendor unlocks
@@ -919,11 +920,19 @@ struct PushCore {
     // ---- TEST ONLY (P384, PUSHMPC_TEST_GRAIN_METER=1, grain_meter_capture.h): the grain meter's tile capture ----
     // The 16 tiles of the source frames of up to 4 triplets per shot are copied (the caller's slice, before the deband) into
     // one of 2 staging textures (3 slots of 4 x 4 tiles stacked: 2048 x 6144, the source's format) and read back with
-    // DO_NOT_WAIT from 2 submits after the triplet's last copy on. Only a checksum per tile is logged (no meter maths yet).
-    struct GmStage { ComPtr<ID3D11Texture2D> tex; int state = 0; /* 0 free, 1 filling, 2 waiting */ uint64_t shot = 0; int triplet = -1; uint64_t lastCopy = 0; int misses = 0; };
+    // DO_NOT_WAIT from 2 submits after the triplet's last copy on. P386: the mapped staging goes to the meter's worker thread
+    // (grain_meter.h), which checksums and converts it, releases it (unmapped here on a later submit) and runs the meter maths.
+    struct GmStage { ComPtr<ID3D11Texture2D> tex; int state = 0; /* 0 free, 1 filling, 2 waiting, 3 mapped (worker reading) */ uint64_t shot = 0; int triplet = -1; uint64_t lastCopy = 0; int misses = 0;
+                     std::atomic<int> released{0}; GmStage() = default; GmStage& operator=(GmStage&&) = delete; };
     GmStage gmStage[2];
     DXGI_FORMAT gmFormat = DXGI_FORMAT_UNKNOWN; uint32_t gmW = 0, gmH = 0;
-    uint64_t gmShot = 0, gmK = 0, gmCuts = 0, gmSubmits = 0, gmSkipped = 0, gmRead = 0; bool gmStarted = false, gmBroken = false;
+    pushmpc::grainmeter::ShotClock gmClock;   // reset at open and close (the first shot of a stream is shot 1)
+    std::unique_ptr<pushmpc::grainmeter::Worker> gmWorker;   // created at the first read-back
+    uint64_t gmCuts = 0, gmSubmits = 0, gmSkipped = 0, gmRead = 0; bool gmBroken = false;
+    void gmResetStages() {   // the worker first (it may read a mapped staging), then unmap and drop the textures
+        gmWorker.reset();
+        for (auto& g : gmStage) { if (g.state == 3 && g.tex) imm->Unmap(g.tex.Get(), 0); g.tex.Reset(); g.state = 0; g.shot = 0; g.triplet = -1; g.lastCopy = 0; g.misses = 0; g.released.store(0); }
+    }
     void grainMeterCapture(ID3D11Texture2D* src, UINT srcSub, const D3D11_TEXTURE2D_DESC& sd, uint32_t submitFlags) {
         namespace gm = pushmpc::grainmeter;
         if (sd.Format != DXGI_FORMAT_NV12 && sd.Format != DXGI_FORMAT_P010) return;   // luma = the first plane, 1 or 2 bytes a sample
@@ -932,11 +941,12 @@ struct PushCore {
         ++gmSubmits;
         // the shot: the first frame, a discontinuity or a cut the guard counted (it counts a few frames late)
         const uint64_t cuts = cutsSeen.load(std::memory_order_relaxed);
-        if (!gmStarted || (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) || cuts != gmCuts) {
-            for (auto& g : gmStage) if (g.state == 1) g.state = 0;   // a triplet cut short is dropped
-            gmStarted = true; gmCuts = cuts; gmK = 0; ++gmShot;
-        }
-        const uint64_t k = gmK++;
+        bool newShot = false;
+        const uint64_t k = gmClock.Next((submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0, cuts, &newShot);
+        if (newShot) for (auto& g : gmStage) if (g.state == 1) g.state = 0;   // a triplet cut short is dropped
+        const uint64_t gmShot = gmClock.shot;
+        // stagings the worker has taken: unmap
+        for (auto& g : gmStage) if (g.state == 3 && g.released.load(std::memory_order_acquire)) { imm->Unmap(g.tex.Get(), 0); g.state = 0; }
         // the read-backs (before this frame's copy: never the staging being filled)
         for (auto& g : gmStage) {
             if (g.state != 2 || gmSubmits < g.lastCopy + 2) continue;
@@ -944,22 +954,18 @@ struct PushCore {
             const HRESULT hr = imm->Map(g.tex.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
             if (hr == DXGI_ERROR_WAS_STILL_DRAWING) { ++g.misses; continue; }
             if (FAILED(hr)) { veyra::log::warn("pushcore", std::format("TEST ONLY grain meter: Map failed 0x{:08x}, capture off", uint32_t(hr))); gmBroken = true; g.state = 0; return; }
-            const size_t bpp = gmFormat == DXGI_FORMAT_P010 ? 2 : 1;
-            std::string line;
-            for (int s = 0; s < gm::kSlots; ++s) {
-                line += s ? " |" : "";
-                for (int j = 0; j < gm::kTiles; ++j) {
-                    uint32_t h = 2166136261u;
-                    const size_t y0 = size_t(s) * 2048 + size_t(j / gm::kGrid) * gm::kTile, x0 = size_t(j % gm::kGrid) * gm::kTile * bpp;
-                    for (int y = 0; y < gm::kTile; ++y) h = gm::Fnv1a(static_cast<const uint8_t*>(m.pData) + (y0 + y) * m.RowPitch + x0, size_t(gm::kTile) * bpp, h);
-                    line += std::format(" {:08x}", h);
-                }
+            if (!gmWorker) gmWorker = std::make_unique<gm::Worker>([](const std::string& l) { veyra::log::info("pushcore", l); },
+                                                                   [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); });
+            g.released.store(0);
+            if (!gmWorker->Submit(g.shot, g.triplet, static_cast<const uint8_t*>(m.pData), m.RowPitch, gmFormat == DXGI_FORMAT_P010 ? gm::Sample::P010 : gm::Sample::NV12, &g.released)) {
+                imm->Unmap(g.tex.Get(), 0); g.state = 0; ++gmSkipped;
+                veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} skipped (the worker has 4 triplets waiting), {} skipped", g.shot, g.triplet, gmSkipped));
+                continue;
             }
-            imm->Unmap(g.tex.Get(), 0);
             ++gmRead;
-            veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} (frames {}-{} since the shot start) read back {} submit(s) after its last copy ({} not ready), {} read, {} skipped; luma FNV-1a per tile, slots |:{}",
-                g.shot, g.triplet, gm::kCentre[g.triplet] - 1, gm::kCentre[g.triplet] + 1, gmSubmits - g.lastCopy, g.misses, gmRead, gmSkipped, line));
-            g.state = 0;
+            veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} (frames {}-{} since the shot start) read back {} submit(s) after its last copy ({} not ready), {} read, {} skipped; to the worker",
+                g.shot, g.triplet, gm::kCentre[g.triplet] - 1, gm::kCentre[g.triplet] + 1, gmSubmits - g.lastCopy, g.misses, gmRead, gmSkipped));
+            g.state = 3;
         }
         int t = -1;
         const int slot = gm::SlotOf(k, t);
@@ -967,7 +973,7 @@ struct PushCore {
         int x = 0, y = 0;
         if (!gm::TileOrigin(vw, vh, 0, x, y)) return;   // under 512 in a dimension: no capture
         if (sd.Format != gmFormat || uint32_t(vw) != gmW || uint32_t(vh) != gmH) {   // a new stream format: new staging textures
-            for (auto& g : gmStage) g = {};
+            gmResetStages();
             gmFormat = sd.Format; gmW = uint32_t(vw); gmH = uint32_t(vh);
             D3D11_TEXTURE2D_DESC d{};
             d.Width = gm::kGrid * gm::kTile; d.Height = gm::kSlots * gm::kGrid * gm::kTile; d.MipLevels = 1; d.ArraySize = 1; d.Format = sd.Format;
@@ -5493,8 +5499,8 @@ struct PushCore {
         setPhase("close: buffers, command ring, D3D11-on-12 bridge, D3D12 context");
         for (auto& s : inSlots) s = {};
         deband = pushmpc::Deband{}; debandEligible = false;
-        for (auto& g : gmStage) g = {};
-        gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmStarted = false;
+        gmResetStages();   // an open shot's table is not logged
+        gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmClock.Reset();
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
         for (auto& a : copyAlloc) a.Reset();
@@ -5790,7 +5796,8 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         }
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
-        if (grainMeterTest()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_METER=1: the grain meter's tile capture and read-back (checksums only)");
+        if (grainMeterTest()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_METER=1: the grain meter's tile capture and read-back, its maths on a worker thread (per-band table once per shot)");
+        core->gmClock.Reset();
         if (armedReadDefer()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_ARMED_READ_DEFER: submit's tail pump reads no held-frame test results");
         {
             // AMD NR on RX 9000 (lmxxf) runs PushFPS's HIP self-test in a child process first (issue 88); PushFPS uses its
