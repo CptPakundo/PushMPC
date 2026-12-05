@@ -88,4 +88,17 @@ private:
 struct AdmNewGraph { int level; int grace; int histN; int good; };
 inline AdmNewGraph AdmissionNewGraph(int /*levelOfTheOldGraph*/) { return { 0, 2, 0, 0 }; }
 
+// P278 (P274 run B, P275 diagnosis): during a seamless swap the playing graph went to the 2X midpoints for ~1.5 s
+// although its measured full groups (30.3 ms) stayed inside the budget (38.4 ms): its generated frames were delivered
+// 2-4 ms late while the new graph was being created beside it (the idle quick graph's teardown, a new D3D12 device, the
+// optical-flow session), and 33 of 248 over 1 s tripped the four-window 12 % rule by 1.3 points. That lateness is the
+// overlap's creation work, not this graph's groups: while the swap is open, for at most kSwapExcuseMs from its start, a
+// window whose measured cost fits the budget is left out unless it is severe (GraceSevere: a severe window still steps
+// down at once). After that the normal rules apply. true = this window's late frames do not count.
+constexpr double kSwapExcuseMs = 2000.0;   // 8 windows of 250 ms
+inline bool SwapExcused(bool swapOpen, double msSinceSwapStart, bool costFits, uint64_t pres, uint64_t late)
+{
+    return swapOpen && msSinceSwapStart >= 0.0 && msSinceSwapStart <= kSwapExcuseMs && costFits && late > 0 && !GraceSevere(pres, late);
+}
+
 }  // namespace pm

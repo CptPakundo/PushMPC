@@ -1495,6 +1495,55 @@ int main()
             const AdmNewGraph ng = AdmissionNewGraph(2);
             check(ng.level == 0 && ng.grace == 2 && ng.histN == 0 && ng.good == 0, L"admission: a reload's new graph: full groups, two grace windows, no history from the old graph");
         }
+        // P278 (P274 run B, P275 diagnosis): a seamless swap's overlap. The playing graph's 250 ms windows at full groups
+        // (AdmissionTick's order: a window SwapExcused leaves out is not pushed into the history); open = the swap is
+        // open in that window, ms = time from the swap's start at the window's tick. Returns the window that steps down
+        // (-1: none) and the number of windows left out.
+        {
+            struct SwapWin { AdmWin w; bool open; double ms; };
+            auto swapReplay = [&](const std::vector<SwapWin>& v, bool fits, int& excused, uint32_t& lateSum, uint32_t& allSum) {
+                AdmWin hist[4] = {}; int n = 0; excused = 0; lateSum = allSum = 0;
+                for (size_t i = 0; i < v.size(); ++i) {
+                    if (SwapExcused(v[i].open, v[i].ms, fits, v[i].w.pres, v[i].w.late)) { ++excused; continue; }
+                    for (int k = 3; k > 0; --k) hist[k] = hist[k - 1];
+                    hist[0] = v[i].w; n = std::min(4, n + 1);
+                    if (AdmissionBad(hist, n, 0, false)) {
+                        for (int k = 0; k < n; ++k) { lateSum += hist[k].late; allSum += hist[k].pres + hist[k].late; }
+                        return int(i);
+                    }
+                }
+                return -1;
+            };
+            const AdmWin clean = { 54, 0 }, mild = { 50, 10 }, severe = { 20, 30 };
+            auto mildRun = [&](bool open, double ms0) {   // 3 clean windows, then 4 mild ones (10 of 60 late: 2-4 ms late frames)
+                std::vector<SwapWin> v = { { clean, false, -1 }, { clean, false, -1 }, { clean, false, -1 } };
+                for (int i = 0; i < 4; ++i) v.push_back({ mild, open, open ? ms0 + 250.0 * i : -1 });
+                return v;
+            };
+            int ex = 0; uint32_t l = 0, a = 0;
+            const int cutA = swapReplay(mildRun(true, 250.0), true, ex, l, a);
+            check(cutA < 0 && ex == 4, L"admission, swap (P278): mild late windows while the swap opens, cost fits: not counted", std::format(L"cut {}, {} window(s) left out", cutA, ex));
+            std::vector<SwapWin> sev = { { clean, false, -1 }, { clean, false, -1 }, { clean, false, -1 }, { severe, true, 250.0 } };
+            const int cutB = swapReplay(sev, true, ex, l, a);
+            check(cutB == 3 && ex == 0, L"admission, swap (P278): a severe window during the swap still steps down at once", std::format(L"cut {}, {} left out", cutB, ex));
+            const int cutC = swapReplay(mildRun(true, 250.0), false, ex, l, a);
+            check(cutC == 5 && ex == 0, L"admission, swap (P278): when the measured cost does not fit, the normal rules apply", std::format(L"cut {}, {} left out", cutC, ex));
+            const int cutD = swapReplay(mildRun(false, -1), true, ex, l, a);
+            check(cutD == 5 && ex == 0, L"admission, swap (P278): no swap open: the same mild windows step down as before", std::format(L"cut {}, {} left out", cutD, ex));
+            const int cutE = swapReplay(mildRun(true, 2250.0), true, ex, l, a);
+            check(cutE == 5 && ex == 0, L"admission, swap (P278): more than 2 s after the swap started: the normal rules apply", std::format(L"cut {}, {} left out", cutE, ex));
+            check(SwapExcused(true, 2000.0, true, 50, 10) && !SwapExcused(true, 2001.0, true, 50, 10) && !SwapExcused(true, -1.0, true, 50, 10) && !SwapExcused(true, 250.0, true, 54, 0),
+                  L"admission, swap (P278): the excuse ends 2 s (8 windows) after the swap's start; a clean window is no excuse");
+            // P274 run B (10X at 24 fps, 03:34:36.105): three clean windows, then the window at swap +240 ms with 32 late
+            // + 1 dropped of 53 presented; full groups measured 30.3 ms against the budget 38.4 ms
+            const bool bFits = 30.3 <= 38.4;
+            const std::vector<SwapWin> runB = { { { 54, 0 }, false, -1 }, { { 54, 0 }, false, -1 }, { { 54, 0 }, false, -1 }, { { 53, 33 }, true, 240.0 } };
+            const int cutF = swapReplay(runB, bFits, ex, l, a);
+            check(cutF < 0 && ex == 1, L"admission replay P274 B: 33 of 248 late in 1.00 s during the swap (30.3 of 38.4 ms): not counted", std::format(L"cut {}, {} left out", cutF, ex));
+            std::vector<SwapWin> runBNoSwap = runB; runBNoSwap.back().open = false; runBNoSwap.back().ms = -1;
+            const int cutG = swapReplay(runBNoSwap, bFits, ex, l, a);
+            check(cutG == 3 && l == 33 && a == 248, L"admission replay P274 B: the same windows with no swap step down to 2X as before (33 of 248)", std::format(L"cut {}, {} of {}", cutG, l, a));
+        }
         wprintf(L"  round 6: %d failed\n", routeFails);
     }
     // ---- P71: robustness ports from Veyra 2.2.3 (P68 compare.md #3, #7) ----

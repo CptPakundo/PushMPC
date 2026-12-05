@@ -3058,6 +3058,8 @@ private:
     pm::HoldExcuse m_holdExcuse;
     std::atomic<uint64_t> m_lateExcused = 0;
     uint32_t m_admExcuseLogs = 0;
+    uint32_t m_admSwapLogs = 0, m_admSwapWins = 0;   // P278: the swap's excused windows (lines logged, windows), per swap
+    uint64_t m_admSwapLate = 0;                      // P278: late generated frames excused in this swap
     double m_admRouteMs = 0;
     // round 6: the stream's end came from upstream (EndOfStream until the next start / flush): the end drain is not steady delivery
     std::atomic<bool> m_eosSeen = false;
@@ -4166,6 +4168,7 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
         retired = m_retired; m_retired = nullptr;
         m_api->setSettings(m_core, &m_runSettings);   // the running graph plays on as it was built
         m_swapJob = job; m_swap = true; m_swapPs = ps; m_swapQpc = Qpc(); m_quickQpc = m_swapQpc;
+        m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0;   // P278: the swap's excuse counts start again
         m_quickPhase = true;   // Auto and further reloads wait until the new graph took over (as at the quick start)
     }
     m_settingsPending = false;
@@ -4257,8 +4260,19 @@ void CPushMpcFilter::TrySwapHandover(REFERENCE_TIME pts, const PushCoreSubmitTim
         return;
     }
     PushCoreSubmitTiming tt = t;
+    // P278: the new graph starts at its own level (PushMpcAdmission.h AdmissionNewGraph: full groups) from its first frame,
+    // not at the old graph's level until the retire (P275: a level-1 handover kept 2X midpoints queued past the retire);
+    // RetireOld then finds the level already set (no second line) and gives the new graph its grace windows as before
+    const int levelWas = m_fgLevel.load();
+    const pm::AdmNewGraph ngAtHandover = pm::AdmissionNewGraph(levelWas);
+    if (m_cfg.admission) tt.fgLevel = ngAtHandover.level;
     const int r = m_api->submit2(next, m_upload.Get(), 0, pts, PUSHCORE_SUBMIT_DISCONTINUITY, &tt);
     if (r != PUSHCORE_OK) { fail(std::format("the new graph refused its first frame: {} {}", r, m_api->lastError(next))); return; }
+    if (m_cfg.admission && levelWas != ngAtHandover.level) {
+        m_fgLevel = ngAtHandover.level;
+        Log(std::format("FG admission: the new graph starts at {} at handover (the old graph ran {})", ngAtHandover.level == 0 ? "full groups" : "2X midpoints",
+            levelWas == 1 ? "2X midpoints only" : levelWas == 2 ? "no generated frames" : "full groups"));
+    }
     m_swapJob.reset();
     m_oldCore = m_core; m_core = next;
     m_handoverPts = pts; m_discardUpTo = pts;
@@ -5255,10 +5269,12 @@ void CPushMpcFilter::AdmissionTick()
     int level = m_fgLevel;
     PushCoreStats st = { sizeof(st) };
     bool statsOk = true;
+    bool swapOpen = false; double swapMs = -1;   // P278: the swap's overlap (m_swap, m_swapQpc: under m_coreLock)
     {
         // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
         std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock);
         if (!lk.owns_lock()) return;
+        swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1;
         if (!m_core || m_api->stats(m_core, &st) != PUSHCORE_OK) { st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false; }
     }
     const double budget = (m_ptsStepMs > 0 ? m_ptsStepMs.load() : double(m_atpf) / 1e4) * 0.92;
@@ -5314,6 +5330,18 @@ void CPushMpcFilter::AdmissionTick()
     if (m_admGrace > 0) {
         --m_admGrace;
         if (!pm::GraceSevere(pres, late)) { m_admHistN = 0; m_admGood = 0; return; }
+    }
+    if (pm::SwapExcused(swapOpen, swapMs, fullFits, pres, late)) {
+        // P278 (PushMpcAdmission.h SwapExcused): a new graph opens beside this one (the idle quick graph closes first): its
+        // creation work makes a few generated frames late while the measured cost fits; the window is left out (the ones
+        // before it are kept), counted apart, and is no clean window for a step up either. A severe window, or one past
+        // the first 2 s of the swap, counts as before
+        m_lateExcused += late; m_admSwapLate += late; ++m_admSwapWins;
+        m_admGood = 0;
+        if (m_admSwapLogs++ < 8)
+            Log(std::format("FG admission: {} of {} generated frames late ({} dropped) while the swap's new graph opens, full groups measured {:.1f} ms fit the budget {:.1f} ms: not counted ({} late in {} window(s) of this swap so far)",
+                late, pres + late, dropped, predictedFull, budget, m_admSwapLate, m_admSwapWins));
+        return;
     }
     for (int i = 3; i > 0; --i) m_admHist[i] = m_admHist[i - 1];
     m_admHist[0] = { uint32_t(pres), uint32_t(late) };
