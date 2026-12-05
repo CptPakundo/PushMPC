@@ -1023,6 +1023,7 @@ struct PushCore {
         ComPtr<ID3D11Texture2D> stage; int stageState = 0; /* 0 none, 1 copied, 2 written */ int misses = 0;
         uint64_t frames = 0, runs = 0; int64_t centrePts = 0, prevPts = 0; double sd[6] = {2, 2, 3, 3, 4, 4}; std::string dump;
         ComPtr<ID3D11Texture2D> shown; ComPtr<ID3D11UnorderedAccessView> shownU; bool merged = false;   // P418: the centre frame with the merged luma (for its slot)
+        ComPtr<ID3D11Texture2D> slotStage, origStage; int slotState = 0; int64_t slotPts = 0;   // P423: tile of the SHOWN slot + of the raw centre (P010) read back
     } gmm;
     // P418 (TEST ONLY): hold-one-frame on the direct path while the merge knob is on: frame t waits for t+1's submit, gets the merged
     // luma in its slot there and goes to the graph then (same pts/flags/timing). EOF/pause: poll hands it out unmerged after 250 ms;
@@ -1034,10 +1035,43 @@ struct PushCore {
         veyra::log::info("pushcore", std::format("TEST ONLY grain merge: held frame (pts {}) dropped: {}", gmHeld.pts, why));
         gmHeld = GmHeld{};
     }
+    // P423: drain (seamless swap), reload, close: the held frame goes on unmerged when the graph slot is free, else it is dropped
+    bool gmHeldHandOn(const char* why, bool dropIfBusy) {
+        if (!gmHeld.on) return true;
+        if (graph && graph->nextFrameSlotAvailable()) {
+            veyra::log::info("pushcore", std::format("TEST ONLY grain merge: {}: the held frame (pts {}) goes on unmerged; merged {} unmerged {} so far", why, gmHeld.pts, gmHeldMerged, gmHeldPlain + 1));
+            return gmHeldOut(false, gmHeld.copyValue, Clock::now()) == PUSHCORE_OK;
+        }
+        if (dropIfBusy) gmHeldDrop(std::format("{} (graph slot busy)", why).c_str());
+        return false;
+    }
     int gmHeldOut(bool merged, uint64_t copyValue, Clock::time_point t0) {
         const GmHeld h = gmHeld; gmHeld = GmHeld{};
         ++(merged ? gmHeldMerged : gmHeldPlain);
         return processFrame(h.slot, copyValue, h.pts, h.flags, h.haveTiming ? &h.timing : nullptr, multiplier, 1, h.seq, t0);
+    }
+    // P423 (TEST ONLY): <dump>.slot / <dump>.orig = the 512x512 tile at (1184,554) of the SHOWN ingress slot after the merged copy
+    // and of the raw centre frame: luma 512 rows of 512 u16, then chroma 256 rows of 512 u16 (Cb,Cr pairs). DO_NOT_WAIT.
+    void gmSlotDump() {
+        D3D11_MAPPED_SUBRESOURCE a{}, b{};
+        HRESULT hr = imm->Map(gmm.slotStage.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &a);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return;
+        if (FAILED(hr)) { gmm.slotState = 3; veyra::log::warn("pushcore", std::format("TEST ONLY grain merge: slot tile Map failed 0x{:08x}", uint32_t(hr))); return; }
+        if (FAILED(hr = imm->Map(gmm.origStage.Get(), 0, D3D11_MAP_READ, 0, &b))) { imm->Unmap(gmm.slotStage.Get(), 0); gmm.slotState = 3; return; }
+        auto put = [&](const D3D11_MAPPED_SUBRESOURCE& m, const std::string& path) {
+            bool ok = false;
+            if (FILE* f = std::fopen(path.c_str(), "wb")) {
+                ok = true; const auto* p = static_cast<const uint8_t*>(m.pData);
+                for (int y = 0; y < 512; ++y) ok = ok && std::fwrite(p + size_t(y) * m.RowPitch, 2, 512, f) == 512;
+                for (int y = 0; y < 256; ++y) ok = ok && std::fwrite(p + size_t(512 + y) * m.RowPitch, 2, 512, f) == 512;
+                ok = std::fclose(f) == 0 && ok;
+            }
+            return ok;
+        };
+        const bool ok = put(a, gmm.dump + ".slot") && put(b, gmm.dump + ".orig");
+        imm->Unmap(gmm.slotStage.Get(), 0); imm->Unmap(gmm.origStage.Get(), 0);
+        gmm.slotState = 2;
+        veyra::log::info("pushcore", std::format("TEST ONLY grain merge: tile of the SHOWN slot of frame pts {} (+ raw centre) read back, written: {}", gmm.slotPts, ok ? "yes" : "NO"));
     }
     void grainMergeRun(ID3D11Texture2D* src, UINT srcSub, const D3D11_TEXTURE2D_DESC& sd, int64_t pts, uint32_t submitFlags) {
         namespace gq = pushmpc::grainmerge;
@@ -1076,6 +1110,8 @@ struct PushCore {
             if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.out)) || FAILED(hr = d11->CreateUnorderedAccessView(gmm.out.Get(), nullptr, &gmm.outU))) return bad("output texture", hr);
             d.Width = 512; d.Height = 512; d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.stage))) return bad("staging texture", hr);
+            d.Format = DXGI_FORMAT_P010;   // P423: P010 stagings for the shown slot's tile and the raw centre's tile
+            if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.slotStage)) || FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.origStage))) return bad("slot staging", hr);
             D3D11_BUFFER_DESC bd{}; bd.ByteWidth = sizeof(gq::Consts); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &gmm.cb))) return bad("constant buffer", hr);
             gmm.init = true; gmm.w = sd.Width; gmm.h = sd.Height;
@@ -1100,6 +1136,7 @@ struct PushCore {
                 veyra::log::info("pushcore", std::format("TEST ONLY grain merge: tile of centre frame 4 (pts {}) read back {} submit(s) later ({} not ready), written: {}", gmm.centrePts, gmm.misses + 1, gmm.misses, ok ? "yes" : "NO"));
             }
         }
+        if (gmm.slotState == 1) gmSlotDump();   // P423
         if ((submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) && gmm.frames) {   // a seek / new segment: the ring starts again (frame 0 = this one)
             veyra::log::info("pushcore", std::format("TEST ONLY grain merge: discontinuity after {} frame(s), the count starts again", gmm.frames));
             gmm.frames = 0; if (gmm.stageState == 1) gmm.stageState = 0;
@@ -3117,6 +3154,7 @@ struct PushCore {
             veyra::log::info("pushcore", std::format("drain: {} source frame(s) queued and {} output(s) to hand out go out first; no new source frame until the reload",
                 queuedFrames(), drainFrom - std::min<uint64_t>(drainFrom, queuedFrames())));
         }
+        (void)gmHeldHandOn("drain", false);   // P423 TEST ONLY: the seamless swap's drain takes the held frame along (pendingOut counts it)
         // the queued frames go to the graph as they are (the graph takes them as its slots free; the polls go on with it)
         if (queuedFrames()) { PumpSiteScope site(pumpSite, kSiteDrain); const int r = pumpHeld(true); if (r != PUSHCORE_OK) return r; }
         const A a = drainGate.Step(pendingOut());
@@ -3328,8 +3366,12 @@ struct PushCore {
         // P418 (TEST ONLY): hold-one-frame on the direct path (knob on, P010, no quick VSR, no held-frame test, not the warm-up)
         const bool gmHold = grainMergeTest() && !gpuOnlyInput && !warming && sd.Format == DXGI_FORMAT_P010 && !qvsr.active() && !queueOn() && !heldDetecting();
         if (gmHeld.on && !gmHold) {   // the conditions went off: the held frame goes out now, as it is
-            veyra::log::info("pushcore", std::format("TEST ONLY grain merge: hold off, the held frame (pts {}) goes out unmerged", gmHeld.pts));
-            if (const int r = gmHeldOut(false, value11, t0); r != PUSHCORE_OK) return r;
+            // P423: one frame into the graph per submit (P151): only the held frame goes on now (slot free), this frame is
+            // not ingested and the submit answers BUSY, so the host hands it again with the next submit
+            if (!graph->nextFrameSlotAvailable()) { ++st.busy; return PUSHCORE_BUSY; }
+            veyra::log::info("pushcore", std::format("TEST ONLY grain merge: hold off, the held frame (pts {}) goes out unmerged; this frame (pts {}) waits: BUSY", gmHeld.pts, pts));
+            if (const int r = gmHeldOut(false, gmHeld.copyValue, t0); r != PUSHCORE_OK) return r;
+            ++st.busy; return PUSHCORE_BUSY;
         }
         bool gmSlotMerged = false;
         const uint32_t slotIndex = uint32_t(inIndex % kIngressSlots);
@@ -3370,6 +3412,12 @@ struct PushCore {
             const D3D11_BOX box{0, 0, 0, std::min(hd.Width, gmm.w) & ~1u, std::min(hd.Height, gmm.h) & ~1u, 1};
             imm->CopySubresourceRegion(inSlots[gmHeld.slot].tex.Get(), 0, 0, 0, 0, gmm.shown.Get(), 0, &box);
             gmSlotMerged = true;
+            if (gmm.slotState == 0 && !gmm.dump.empty() && gmm.stageState >= 1 && gmm.centrePts == gmHeld.pts && box.right >= 1184 + 512 && box.bottom >= 554 + 512) {   // P423: the shown slot's tile
+                const D3D11_BOX tb{1184, 554, 0, 1184 + 512, 554 + 512, 1};
+                imm->CopySubresourceRegion(gmm.slotStage.Get(), 0, 0, 0, 0, inSlots[gmHeld.slot].tex.Get(), 0, &tb);
+                imm->CopySubresourceRegion(gmm.origStage.Get(), 0, 0, 0, 0, gmm.ring[(gmm.frames - 2) % 3].Get(), 0, &tb);
+                gmm.slotState = 1; gmm.slotPts = gmHeld.pts;
+            }
         }
         if (grainMeterTest() && !gmBroken && !warming) grainMeterCapture(src, srcSub, sd, submitFlags);   // TEST ONLY (P384); off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1)
         if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(ingress)")) return PUSHCORE_ERROR;
@@ -5241,7 +5289,7 @@ struct PushCore {
         // outputs of what it submitted are out, the VapourSynth route, needs no further submit for that); final = the
         // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
         // (HeldFrames.h PastDeadline, with the caller's clock), or no source frame for 250 ms (end of stream, pause)
-        if (gmHeld.on && msSince(lastIngest) > 250.0) {   // P418 (TEST ONLY): end of stream / pause: the held frame goes out as it is
+        if (gmHeld.on && msSince(lastIngest) > 250.0 && graph && graph->nextFrameSlotAvailable()) {   // P418 (TEST ONLY): end of stream / pause: the held frame goes out as it is (P423: slot free only)
             veyra::log::info("pushcore", std::format("TEST ONLY grain merge: no submit for 250 ms, the held frame (pts {}) goes out unmerged (end/pause flush); merged {} unmerged {} so far", gmHeld.pts, gmHeldMerged, gmHeldPlain + 1));
             if (gmHeldOut(false, gmHeld.copyValue, Clock::now()) != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
@@ -5537,11 +5585,11 @@ struct PushCore {
 
     int reload() {
         if (!leases.empty()) return PUSHCORE_BUSY;
+        gmHeldDrop("reload without a drain first (pushcore_drain hands it on; the graph is torn down here)");   // P423 TEST ONLY
         // a host that drained first (pushcore_drain) has nothing inside any more; without it the rest is dropped, as before
         if (const uint64_t left = pendingOut(); left)
             veyra::log::info("pushcore", std::format("reload: {} frame(s) still inside are dropped ({} source frame(s) queued){}", left, queuedFrames(), drainGate.On() ? " (the drain was cut short)" : ""));
         drainGate.End();     // warm-up submits, then the caller's
-        gmHeldDrop("reload");   // P418 TEST ONLY
         const auto t = Clock::now();
         int r = PUSHCORE_ERROR;
         {
@@ -5643,6 +5691,7 @@ struct PushCore {
 
     void close() {
         leases.clear();
+        gmHeldDrop("close without a drain first (pushcore_drain hands it on; nothing is polled after close)");   // P423 TEST ONLY
         {
             GraphHold lk(this, "close: waiting for the graph lock (another instance builds or closes)", "close: graph lock taken");
             teardownGraph();
