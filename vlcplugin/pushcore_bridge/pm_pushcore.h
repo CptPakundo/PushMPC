@@ -176,14 +176,15 @@ typedef int (*pm_pc_measure_push_fn)(pm_pc *, void *, unsigned, int64_t, int, ch
 __declspec(dllexport) int pm_pc_anime_step(pm_pc *pc, char *err, size_t errsize);
 typedef int (*pm_pc_anime_step_fn)(pm_pc *, char *, size_t);
 /* pm_pc_reopen_drawn (additive, no ABI change; a caller that never calls it runs exactly as opened): the one reopen of an
- *   instance opened without pushcore's upscaler (sr 0), at the first "drawn" verdict. cfg: the open's source again with
+ *   instance opened without the anime upscaler (sr 0, or sr 1 with anime_model NONE as Kodi opens), at the first "drawn"
+ *   verdict. cfg: the open's source again with
  *   sr 1, out_width / out_height, anime_model (PM_PC_ANIME_AUTO: Auto's pick), the measured content_class / content_cg
  *   and the drawn switches (held_frames, deband, held_wait); real_out becomes 1. Auto decides again at the output size
  *   under the user's preset: only when that runs the anime upscaler is the instance reopened, its frame generation
  *   step the preset's, never above the open's (Prefer visuals can lower it for the anime upscaler; a higher one keeps the
  *   open's). Returns 0 = reopened (*k the new outputs per source frame, pm_pc_output the new size; frames in flight
  *   are dropped, as at a seek; err holds a summary: warm or cold, the time), 1 = not reopened, the open keeps running
- *   (Prefer smoothness keeps the driver's Video Super Resolution, no anime model fits, already sr 1; the reason in err),
+ *   (Prefer smoothness keeps the driver's Video Super Resolution, no anime model fits, the anime upscaler runs already, a second call; the reason in err),
  *   < 0 = refused or failed (the open settings keep running; -2: they did not come back either). The process's log
  *   says whether the loaded core was reused (setSettings + reload) or opened cold, and how long it took. */
 __declspec(dllexport) int pm_pc_reopen_drawn(pm_pc *pc, const pm_pc_cfg *cfg, int *k, char *err, size_t errsize);

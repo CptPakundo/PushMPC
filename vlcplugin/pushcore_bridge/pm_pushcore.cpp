@@ -106,6 +106,7 @@ struct pm_pc {
     pm::Choice c;
     uint32_t target = PUSHCORE_SR_TARGET_4K;
     int updates = 0;
+    bool reopened = false;           // pm_pc_reopen_drawn ran once (P431: also for an sr 1 open without the anime upscaler)
     int testOpenMaxK = 0;            // P427 test hook (PUSHMPC_TEST_PC_OPEN_MAX_K, WARP only): the open's multiplier capped
     // measure: ContentDetect on the textures pushed (zero copy)
     std::unique_ptr<pme::ContentTap> cdTap;
@@ -655,7 +656,12 @@ extern "C" int pm_pc_reopen_drawn(pm_pc* pc, const pm_pc_cfg* cfgIn, int* kOut, 
         SetErr(err, errsize, "the source differs from the open's: open again"); return -1;
     }
     if (!cfg.sr) { SetErr(err, errsize, "the reopen is for pushcore's upscaler (sr 1 with the output size)"); return -1; }
-    if (o.sr) { SetErr(err, errsize, "pushcore's upscaler runs already (the reopen is once per stream)"); return 1; }
+    // P431: an sr 1 open without the anime upscaler (Kodi: pushcore's upscaler at the screen size, the driver's Video Super
+    // Resolution until the drawn verdict) is reopened too, at the caller's output size; once the anime upscaler runs, or
+    // after one reopen, nothing is done
+    if (pc->reopened || (o.sr && pc->ps.sr && pc->ps.srMethod == PUSHCORE_SR_METHOD_PMML)) {
+        SetErr(err, errsize, "the anime upscaler runs already or the stream was reopened (the reopen is once per stream)"); return 1;
+    }
     // what the reopen changes: the upscaler and its size, the measured content, the caller's drawn switches; the rest
     // (the user's settings as read at the open, measuring, the display) stays the open's
     pm_pc_cfg next = o;
@@ -714,6 +720,7 @@ extern "C" int pm_pc_reopen_drawn(pm_pc* pc, const pm_pc_cfg* cfgIn, int* kOut, 
         return -1;
     }
     if (nz) { delete pc->zc; pc->zc = nz.release(); }
+    pc->reopened = true;
     pc->ow = oi.width; pc->oh = oi.height;
     pc->k = int(std::clamp<uint32_t>(oi.multiplier ? oi.multiplier : pc->ps.multiplier, 1, PUSHCORE_MAX_MULTIPLIER));
     Hook(pc);   // the zero-copy objects are new

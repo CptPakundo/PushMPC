@@ -84,6 +84,15 @@ public:
     // picture pushcore's (AllOut, kept from then on) and grows the ring for the held pictures
     bool Update(int contentClass, bool contentCg, int animeModel, bool drawn, std::string& why);
     bool Drawn() const { return m_cfg.drawn; }
+    // P431: the first switch-on of Auto's anime upscaler at the drawn verdict (the bridge's pm_pc_reopen_drawn): pushcore
+    // is opened again once at the same output size with Auto's anime model and the drawn switches, its frame generation
+    // step the user's Auto preset's for the anime upscaler, never above the open's (an update would keep the open's step,
+    // budgeted without the anime upscaler). 0 reopened (K() may be lower; frames in flight dropped, as at a seek), 1 not
+    // reopened (Auto runs no anime upscaler here, e.g. Prefer smoothness keeps Video Super Resolution), < 0 refused or
+    // rolled back (the open's settings keep running; -2: they did not come back either; -3: another output size).
+    // CanReopenDrawn: false on a bridge without the export (the anime model is then armed through Update as before)
+    bool CanReopenDrawn() const;
+    int ReopenDrawn(int contentClass, bool contentCg, bool drawn, std::string& why);
     // textures in the route's rings (output and decoded); tests
     size_t RingSize() const;
     static bool BridgeHasAbi3();

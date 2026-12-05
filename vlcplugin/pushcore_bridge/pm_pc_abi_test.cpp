@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <d3d11_4.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -746,6 +747,108 @@ static void TestP427()
     SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", nullptr);
 }
 
+// ---- P431: Kodi's sequence. Kodi opens pushcore's upscaler at the screen size with anime_model NONE (the driver's Video
+// Super Resolution, nothing measured yet), and at the first drawn verdict reopens once (pm_pc_reopen_drawn: anime Auto,
+// the drawn switches). The step after the reopen is never above the open's and equals Auto's own budget with the anime
+// upscaler (a fresh anime-Auto open of the same drawn stream), capped at the open's.
+static pm_pc_cfg KodiOpen(pm_pc_cfg c, uint32_t ow, uint32_t oh)
+{
+    c.sr = 1; c.out_width = ow; c.out_height = oh; c.anime_model = PM_PC_ANIME_NONE;
+    c.content_class = 0; c.real_out = 1; c.held_wait = 0; c.held_frames = 0; c.deband = 0;
+    return c;
+}
+static void TestP431()
+{
+    std::printf("== 8. P431: Kodi's open (sr 1, anime NONE) -> drawn verdict -> one reopen\n");
+    char err[512] = "";
+    // (a) the stream where Prefer visuals' anime step is below the no-anime step (P427: 1080p24 240 Hz -> 4K), both presets
+    for (const wchar_t* pr : { L"Visuals", L"Smoothness" }) {
+        Preset(pr);
+        const pm_pc_cfg c = Base1080();
+        int ka = 0;
+        const pm_pc_cfg da = DrawnSr(c);
+        pm_pc* f = open_(&da, &ka, err, sizeof(err));
+        const pm_pc_info ia = f ? Info(f) : pm_pc_info{};
+        if (f) close_(f);
+        int kn = 0;
+        const pm_pc_cfg ko = KodiOpen(c, 3840, 2160);
+        pm_pc* pc = open_(&ko, &kn, err, sizeof(err));
+        CHECK(pc != nullptr, "%ls: Kodi's open: %s", pr, err);
+        if (!pc) continue;
+        const pm_pc_info i0 = Info(pc);
+        CHECK(i0.sr == 1 && i0.sr_method != PUSHCORE_SR_METHOD_PMML && i0.width == 3840, "%ls: Kodi's open runs no anime upscaler (method %u)", pr, i0.sr_method);
+        int k2 = 0;
+        const pm_pc_cfg u = DrawnSr(c);
+        const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+        const pm_pc_info i1 = Info(pc);
+        std::printf("  %ls: open x%d method %u; anime-Auto open x%d method %u; reopen -> %d, x%d method %u %ux%u (%s)\n", pr, kn, i0.sr_method,
+                    ka, ia.sr_method, r, k2, i1.sr_method, i1.width, i1.height, err);
+        if (ia.sr_method == PUSHCORE_SR_METHOD_PMML) {
+            CHECK(r == 0 && i1.sr_method == PUSHCORE_SR_METHOD_PMML && i1.width == 3840 && i1.height == 2160, "%ls: reopened with the anime upscaler (r %d)", pr, r);
+            CHECK(k2 == i1.k && k2 <= kn, "%ls: never above the open's step (x%d after x%d)", pr, k2, kn);
+            CHECK(k2 == std::min(kn, ka), "%ls: the step equals Auto's budget with the anime upscaler (x%d, expected x%d)", pr, k2, std::min(kn, ka));
+            if (ka < kn) std::printf("  %ls: the open's x%d is lowered to x%d (the old update path would have kept x%d)\n", pr, kn, k2, kn);
+            else std::printf("  %ls: NOT EXERCISED: the open's x%d is not above the anime budget x%d\n", pr, kn, ka);
+            // the later switches stay on pm_pc_update and keep the reopened step: back to VSR, the anime model again
+            pm_pc_cfg v = u; v.anime_model = PM_PC_ANIME_NONE;
+            CHECK(update_(pc, &v, err, sizeof(err)) >= 0 && Info(pc).k == k2 && Info(pc).sr_method != PUSHCORE_SR_METHOD_PMML,
+                  "%ls: an update back to VSR keeps x%d (%s)", pr, k2, err);
+            pm_pc_cfg m = u; m.anime_model = i1.anime_model;
+            CHECK(update_(pc, &m, err, sizeof(err)) >= 0 && Info(pc).k == k2 && Info(pc).sr_method == PUSHCORE_SR_METHOD_PMML,
+                  "%ls: an update to the anime model again keeps x%d (%s)", pr, k2, err);
+            CHECK(reopen_(pc, &u, &k2, err, sizeof(err)) == 1, "%ls: a second reopen does nothing (%s)", pr, err);
+            Planes a = Flat(W2, H2, 60), b = Flat(W2, H2, 180);
+            CHECK(push_(pc, &a.p, 0, 1, err, sizeof(err)) == 0 && push_(pc, &b.p, 417083, 0, err, sizeof(err)) == 0, "%ls: push after the reopen: %s", pr, err);
+            Sink sk; sk.w = 3840; sk.h = 2160;
+            Pump(pc, sk, 2);
+            for (int g = 0; g < 4; ++g) poll_(pc, 20, SinkDest, SinkDone, &sk, err, sizeof(err));
+            CHECK(sk.done >= 2, "%ls: pictures at 3840x2160 after the reopen (%d)", pr, sk.done);
+        } else {
+            CHECK(r == 1 && i1.k == kn && i1.sr_method == i0.sr_method, "%ls: Auto picks no anime upscaler: nothing changes (r %d)", pr, r);
+        }
+        close_(pc);
+    }
+    // (b) the same over P427's streams: reopen 0 -> x == min(open, anime Auto) with the anime upscaler; 1 -> the anime-Auto
+    // open runs no anime upscaler and the open is untouched; never above the open's
+    {
+        const uint32_t srcs[][2] = { { 1920, 1080 }, { 1280, 720 }, { 1440, 1080 }, { 960, 540 } };
+        const int fpss[] = { 24, 30, 60 };
+        const double hzs[] = { 240, 165, 144, 120 };
+        const uint32_t outs[][2] = { { 3840, 2160 }, { 5120, 2880 }, { 2560, 1440 } };
+        int rows = 0, reopened = 0, lowered = 0, kept = 0;
+        for (const wchar_t* pr : { L"Visuals", L"Smoothness" }) for (auto& sz : srcs) for (int fps : fpss) for (double hz : hzs) for (auto& o : outs) {
+            pm_pc_cfg c = Base1080(); c.width = sz[0]; c.height = sz[1]; c.fps_num = fps; c.display_hz = hz;
+            Preset(pr);
+            pm_pc_cfg da = DrawnSr(c); da.out_width = o[0]; da.out_height = o[1];
+            int ka = 0, kn = 0, k2 = 0;
+            pm_pc* f = open_(&da, &ka, err, sizeof(err));
+            const pm_pc_info ia = f ? Info(f) : pm_pc_info{};
+            if (f) close_(f);
+            const pm_pc_cfg ko = KodiOpen(c, o[0], o[1]);
+            pm_pc* pc = open_(&ko, &kn, err, sizeof(err));
+            if (!pc) { CHECK(false, "Kodi's open %ux%u: %s", sz[0], sz[1], err); continue; }
+            const pm_pc_info i0 = Info(pc);
+            const int r = reopen_(pc, &da, &k2, err, sizeof(err));
+            const pm_pc_info i1 = Info(pc);
+            close_(pc);
+            ++rows;
+            CHECK(i1.k <= i0.k, "%ux%u %d fps %.0f Hz -> %ux%u %ls: x%d above the open's x%d", sz[0], sz[1], fps, hz, o[0], o[1], pr, i1.k, i0.k);
+            if (r == 0) {
+                ++reopened; if (i1.k < i0.k) ++lowered;
+                CHECK(i1.sr_method == PUSHCORE_SR_METHOD_PMML && i1.k == std::min(kn, ka), "%ux%u %d fps %.0f Hz -> %ux%u %ls: reopen x%d method %u, expected x%d (open x%d, anime Auto x%d)",
+                      sz[0], sz[1], fps, hz, o[0], o[1], pr, i1.k, i1.sr_method, std::min(kn, ka), kn, ka);
+            } else {
+                ++kept;
+                CHECK(r == 1 && ia.sr_method != PUSHCORE_SR_METHOD_PMML && i1.k == i0.k && i1.sr_method == i0.sr_method,
+                      "%ux%u %d fps %.0f Hz -> %ux%u %ls: not reopened (r %d) although anime Auto runs method %u", sz[0], sz[1], fps, hz, o[0], o[1], pr, r, ia.sr_method);
+            }
+        }
+        std::printf("  Kodi sequence rows: %d; reopened %d (step lowered on %d), kept the open %d%s\n", rows, reopened, lowered, kept,
+                    lowered ? "" : "; NOT EXERCISED: no row lowered the step");
+    }
+    SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", nullptr);
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc < 4) { std::printf("usage: pm_pc_abi_test <pm_pushcore.dll> <stub core folder> <scratch folder>\n"); return 2; }
@@ -772,6 +875,7 @@ int wmain(int argc, wchar_t** argv)
     CHECK(reopen_ != nullptr, "pm_pc_reopen_drawn exported");
     if (reopen_) TestP416();
     if (reopen_) TestP427();
+    if (reopen_) TestP431();
     std::printf(fails ? "pm_pc_abi_test: %d of %d checks FAILED\n" : "pm_pc_abi_test: %d checks passed\n", fails ? fails : checks, checks);
     return fails ? 1 : 0;
 }

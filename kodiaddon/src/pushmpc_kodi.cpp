@@ -1127,6 +1127,7 @@ public:
         m_engine = m_in->TakeEngine();
 #if defined(_WIN32)
         m_pc = m_in->TakePushcore();
+        m_pcReopened = false;
         if (m_pc && m_pc->Upscales()) m_animeAuto.Arm(m_in->PcAnimeModel());   // pushcore's upscaler: VSR <-> the anime model
         if (m_pc) m_pcGate.SetDrawn(m_pc->Drawn(), pmk::KodiDrawnOverride(std::getenv("PUSHMPC_KODI_DRAWN")));
 #endif
@@ -1502,6 +1503,7 @@ private:
             m_animeMiss.LastWaitS(), m_animeMiss.Trips(), trip == pm::AnimeKeepUp::Trip::Real ? "the long wait" : "transient", m_pc->Describe().c_str());
     }
     pm::AnimeKeepUp m_animeMiss;
+    bool m_pcReopened = false;   // the one reopen at the drawn verdict was tried (P431; OnContentPc)
     // ContentDetect on the decoder's texture, on the GPU (pushcore_route.h MeasureTexture: only the cells and the image
     // model's thumbnail come back)
     void MeasurePcGpu(void* tex, unsigned slice, int64_t ptsUs, bool disc)
@@ -1524,10 +1526,39 @@ private:
         }
         std::string running;
         if (m_pc->AnimeModel() >= 0) { const std::wstring w = pm::AnimeSrModel(m_pc->AnimeModel()).id; running.assign(w.begin(), w.end()); }
-        const pmk::PushcoreContentGate::Ask a = m_pcGate.Update(cls, cg, now, m_animeAuto, m_pc->Upscales(), running);
+        pmk::PushcoreContentGate::Ask a = m_pcGate.Update(cls, cg, now, m_animeAuto, m_pc->Upscales(), running);
         if (!a.update) return;
-        const int model = a.model.empty() ? -1 : pm::AnimeSrModelIndex(std::wstring(a.model.begin(), a.model.end()));
         std::string why;
+        if (a.switched && !a.model.empty() && m_pc->AnimeModel() < 0 && !m_pcReopened && m_pc->CanReopenDrawn()) {
+            // P431: the first switch-on goes through the bridge's one reopen at the drawn verdict, so the anime upscaler
+            // runs at the frame generation step the user's Auto preset budgets for it (lower-only), not at the open's step
+            // (budgeted for Video Super Resolution), which an update would keep. Later switches stay on the update.
+            m_pcReopened = true;
+            const int kWas = m_k;
+            const int r = m_pc->ReopenDrawn(cls, cg, a.drawn, why);
+            if (r == 0) {
+                m_k = m_pc->K();   // as SwapEngine: the multiplier follows the engine mid-stream
+                m_pcGate.Done(a, true, now, m_animeAuto);
+                m_animeMiss.Restart(PcGrace(), true);   // the pictures pending at the old step are dropped, as at a seek
+                std::string bridgeModel;
+                if (m_pc->AnimeModel() >= 0) { const std::wstring w = pm::AnimeSrModel(m_pc->AnimeModel()).id; bridgeModel.assign(w.begin(), w.end()); }
+                Log(ADDON_LOG_INFO, "anime upscaler (Auto) on at the drawn verdict (measured %s%s): pushcore reopened once, x%d -> x%d, model %s%s (%s); %s",
+                    pushmpc::content::ClassName(cls), cg ? ", rendered 3D CG" : "", kWas, m_k, bridgeModel.empty() ? "none" : bridgeModel.c_str(),
+                    bridgeModel == a.model ? "" : (" in place of " + a.model).c_str(), why.c_str(), m_pc->Describe().c_str());
+                if (a.drawnChanged)
+                    Log(ADDON_LOG_INFO, "pushcore: held drawings %s", m_pc->Held() ? "re-timed from here (pictures up to 14 frames later)" : "not re-timed");
+                return;
+            }
+            // not reopened: the open's settings keep running at the open's step; Auto's anime upscaler stays off for
+            // this stream (1: Auto runs none here, e.g. Prefer smoothness keeps Video Super Resolution; < 0: refused or
+            // rolled back). The rest of the verdict (the class, the drawn treatment) still goes through the update.
+            m_animeAuto.Disarm();
+            Log(r == 1 ? ADDON_LOG_INFO : ADDON_LOG_WARNING, "anime upscaler (Auto): not turned on at the drawn verdict (%s %d: %s); x%d keeps running%s",
+                r == 1 ? "kept" : "reopen failed,", r, why.c_str(), m_k, r == -2 ? "; pushcore did not come back with the open's settings" : "");
+            if (r <= -2) return;   // pushcore's state is not the open's: no update on top of it
+            a.switched = false; a.model = running;
+        }
+        const int model = a.model.empty() ? -1 : pm::AnimeSrModelIndex(std::wstring(a.model.begin(), a.model.end()));
         const bool ok = m_pc->Update(cls, cg, model, a.drawn, why);
         m_pcGate.Done(a, ok, now, m_animeAuto);
         if (ok) m_animeMiss.Restart(PcGrace(), true);   // the reload dropped the pictures in flight; the model may load on the first frames
