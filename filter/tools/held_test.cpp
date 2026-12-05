@@ -37,6 +37,7 @@
 #include "RepairSequence.h"
 #include "StageCost.h"
 #include "PushCoreTimer11.h"
+#include "VfgFastModel.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace pushmpc::held;
@@ -2583,6 +2584,32 @@ static void TestStillGate()
     }
 }
 
+// P471: the VFG fast model's pushcore rules (VfgFastModel.h): when to load it for a file, and the admission levels
+static void TestVfgFastModel()
+{
+    using namespace pmvfgfast;
+    const uint64_t px4k = 3840ull * 2160ull, px1080 = 1920ull * 1080ull, px8k = 7680ull * 4320ull;
+    Check(FastModelNeedMB(px4k) == 4300 && FastModelNeedMB(px1080) == 4300, "VFG fast: need at 4K and below is the engine's 4.3 GB");
+    Check(FastModelNeedMB(px8k) == 4300 - 1900 + 7600, "VFG fast: need at 8K grows with the model (4x the 4K model)");
+    Check(FastModelWanted(true, true, 1, false, 8000, px4k) && FastModelWanted(true, true, 2, false, 4300, px4k), "VFG fast: Medium/High with room load it");
+    Check(!FastModelWanted(true, true, 1, false, 4299, px4k), "VFG fast: one MB short of the engine's need: not loaded");
+    Check(!FastModelWanted(true, true, 0, false, 20000, px4k), "VFG fast: Low already runs: no faster model");
+    Check(!FastModelWanted(true, true, 2, true, 20000, px4k), "VFG fast: the mixed tier keeps its second slot");
+    Check(!FastModelWanted(false, true, 2, false, 20000, px4k) && !FastModelWanted(true, false, 2, false, 20000, px4k), "VFG fast: off unless enabled and the backend is VFG");
+    Check(!FastModelWanted(true, true, 2, false, 8000, px8k) && FastModelWanted(true, true, 2, false, 10000, px8k), "VFG fast: 8K needs 10 GB free");
+    // levels 0..2 keep today's admit(); level 3 = fast pair, or the full group without the fast model (never a step-down)
+    bool same = true;
+    for (int w = 0; w < 2; ++w) for (int c = 0; c < 2; ++c) for (int h = 0; h < 2; ++h) for (int m = 1; m <= 10; ++m) for (int l = 0; l <= 2; ++l) for (int f = 0; f < 2; ++f) {
+        Admit old = (w && !h && m > 2) ? Admit::Reduced : (!c || h || m < 2 || l <= 0) ? Admit::Evaluate : (l == 1 && m > 2) ? Admit::Reduced : Admit::Skip;
+        same = same && AdmitLevel(w, c, h, m, l, f) == old;
+    }
+    Check(same, "VFG fast: levels 0..2 map exactly as pushcore admit() does, fast model or not");
+    Check(AdmitLevel(false, true, false, 10, 3, true) == Admit::FastForBudget && AdmitLevel(false, true, false, 2, 3, true) == Admit::FastForBudget, "VFG fast: level 3 runs the pair on the fast model, full multiplier kept");
+    Check(AdmitLevel(false, true, false, 10, 3, false) == Admit::Evaluate, "VFG fast: level 3 without the fast model is the full group, not a step-down");
+    Check(AdmitLevel(false, true, true, 10, 3, true) == Admit::Evaluate && AdmitLevel(false, false, false, 10, 3, true) == Admit::Evaluate, "VFG fast: warming history or no clock: full group");
+    Check(DecisionCode(Admit::Evaluate) == 0 && DecisionCode(Admit::Reduced) == 1 && DecisionCode(Admit::Skip) == 2 && DecisionCode(Admit::FastForBudget) == 5, "VFG fast: a fast pair has its own bookkeeping code (kept out of the full cost)");
+}
+
 int main()
 {
     TestStageCost();
@@ -2613,6 +2640,7 @@ int main()
     TestRound5Compose();
     TestFilmTime();
     TestLowSpan();
+    TestVfgFastModel();
     Check(g_matchCompared > 0 && g_matchSearched > 0 && g_matchMismatch == 0, "MatchBlocks (round 15a): block rows on 3 and 4 threads give one thread's result exactly, on every pair of the hold-plan scenes (" +
           std::to_string(g_matchCompared) + " compared, " + std::to_string(g_matchSearched) + " blocks searched, " + std::to_string(g_matchMismatch) + " different)");
     std::printf("RESULT %s: %d of %d checks passed\n", g_fail ? "FAIL" : "PASS", g_checks - g_fail, g_checks);
