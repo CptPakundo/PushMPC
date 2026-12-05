@@ -10,6 +10,7 @@
 #include "../../pushmpc/include/pushmpc/cold_groups.h"
 #include "../../pushmpc/include/pushmpc/grain_meter_capture.h"
 #include "../../pushmpc/include/pushmpc/grain_meter.h"
+#include "../../pushmpc/include/pushmpc/PushCoreGrain.h"   // P499: MakeConsts (merge levels 0 = passthrough)
 #include <cstdio>
 #include <cstring>
 #include <chrono>
@@ -2243,6 +2244,7 @@ int main()
             else {
                 std::vector<std::string> lines; std::mutex lm;
                 std::vector<std::pair<uint64_t, gm::ref::Result>> res; int accepted = 0;
+                bool lv0 = true, lv1 = false, lv2 = true, lv00 = true; double sdPre[6], sdOne[6], sdTwo[6], sdZero[6];
                 {
                     // identity arm: a tile against itself: seeds 0, every flat block's pb and fm exactly 0
                     gm::ref::fe::Img G{512, 512, std::vector<float>(size_t(512) * 512)};
@@ -2254,6 +2256,7 @@ int main()
                 }
                 {
                     gm::Worker w([&](const std::string& l) { std::lock_guard g(lm); lines.push_back(l); });
+                    lv0 = w.Levels(1, sdPre);   // P499 G2: before any table: false, all 0
                     std::vector<uint8_t> st(size_t(2048) * 2 * 6144);   // the capture's stacked layout: 3 slots of 4 x 4 tiles, u16
                     for (int t = 0; t < 4; ++t) {
                         for (int s = 0; s < 3; ++s) for (int j = 0; j < 16; ++j) for (int y = 0; y < 512; ++y)
@@ -2262,6 +2265,7 @@ int main()
                         accepted += w.Submit(1, t, st.data(), 4096, gm::Sample::U16Codes, nullptr);   // back to back: a shot's 4 triplets fit the queue
                     }
                     w.Drain(); res = w.Results();
+                    lv1 = w.Levels(1, sdOne); lv2 = w.Levels(2, sdTwo); lv00 = w.Levels(0, sdZero);   // P499 G3 / G2
                 }
                 struct Want { int n, nt, n5, dec; double sigma; const char* st; const char* so; double lv; };
                 const Want want[6] = { { 60, 4, 5, 1, 9.1601672389, "grain", "grain", 9.1601672389 }, { 785, 4, 9, 1, 9.2526340394, "grain", "grain", 9.2526340394 },
@@ -2282,6 +2286,22 @@ int main()
                       L"grain meter worker: reference tiles -> the tool's per-band table (n, states, clip, limits exact; sigma, level within 1e-6)",
                       std::format(L"{} of 4 accepted, level diff {:.3g}, sigma diff {:.3g}, {} table line(s), {} checksum line(s)", accepted, dl, ds, tables, sums));
                 for (auto& l : lines) if (l.find(" measured (") != std::string::npos) printf("  %s\n", l.c_str());
+                // P499 (2b-2): the merge strength hand-off
+                bool z = !lv0 && !lv2 && !lv00;
+                for (int b = 0; b < 6; ++b) z = z && sdPre[b] == 0.0 && sdTwo[b] == 0.0 && sdZero[b] == 0.0;
+                check(z, L"P499 G2 merge levels: before the shot's table, for another shot (2) and shot 0: none, all 6 = 0 (merge off)");
+                bool eq = lv1 && res.size() == 1; double dw = 0;
+                for (int b = 0; eq && b < 6; ++b) { eq = sdOne[b] == res[0].second.b[b].levelOut; dw = std::max(dw, std::fabs(sdOne[b] - want[b].lv)); }
+                check(eq && dw <= 1e-6, L"P499 G3 merge levels: after the reference shot = its per-band levelOut bit for bit (one frame-wide vector)",
+                      std::format(L"{:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}, max diff to the table {:.3g}", sdOne[0], sdOne[1], sdOne[2], sdOne[3], sdOne[4], sdOne[5], dw));
+                gm::ref::Result ab = res.empty() ? gm::ref::Result{} : res[0].second; ab.clip = "abstain"; double sa[6], sb[6], sc[6]; const double lvx[6] = {1, 2, 3, 4, 5, 6};
+                const bool pa = gm::Worker::Publishable(ab, sa), pb = res.empty() ? false : gm::Worker::Publishable(res[0].second, sb);
+                const bool la = gm::Worker::LevelsOf(1, nullptr, 1, sc);
+                bool g4 = !pa && pb && !la; for (int b = 0; b < 6; ++b) g4 = g4 && sa[b] == 0.0 && sc[b] == 0.0;
+                check(g4 && gm::Worker::LevelsOf(3, lvx, 3, sc) && sc[5] == 6.0, L"P499 G4 merge levels: a clip that abstained publishes none (all 0); a grain clip publishes");
+                const pushmpc::grainmerge::Consts c0 = pushmpc::grainmerge::MakeConsts(sdZero, 64, 64);
+                bool g1 = true; for (int b = 0; b < 6; ++b) g1 = g1 && c0.s2[b][3] == 0.0f && c0.s2[b][0] == 0.0f;
+                check(g1, L"P499 G1 merge levels 0: every band's constant sD (.w) is 0 -> the merge pass takes its exact passthrough branch (GmV2: s.w == 0 -> Out = Gt)");
             }
         }
         wprintf(L"  P71: %d failed\n", p71Fails);

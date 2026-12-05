@@ -1030,6 +1030,7 @@ struct PushCore {
         ComPtr<ID3D11Texture2D> out; ComPtr<ID3D11UnorderedAccessView> outU; ComPtr<ID3D11Buffer> cb; ComPtr<ID3D11ComputeShader> cs[4];
         ComPtr<ID3D11Texture2D> stage; int stageState = 0; /* 0 none, 1 copied, 2 written */ int misses = 0;
         uint64_t frames = 0, runs = 0; int64_t centrePts = 0, prevPts = 0; double sd[6] = {2, 2, 3, 3, 4, 4}; std::string dump;
+        bool sdPinned = false; int sdLogged = -1;   // P499: PUSHMPC_TEST_GRAIN_MERGE_SD set (pinned wins); the last logged meter state (-1 none, 0 off, 1 on)
         ComPtr<ID3D11Texture2D> shown; ComPtr<ID3D11UnorderedAccessView> shownU; bool merged = false;   // P418: the centre frame with the merged luma (for its slot)
         ComPtr<ID3D11Texture2D> slotStage, origStage; int slotState = 0; int64_t slotPts = 0;   // P423: tile of the SHOWN slot + of the raw centre (P010) read back
     } gmm;
@@ -1090,7 +1091,7 @@ struct PushCore {
         HRESULT hr = S_OK;
         if (!gmm.init || gmm.w != sd.Width || gmm.h != sd.Height) {
             gmm = GmmState{};
-            if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_SD")) { double v[6]; if (std::sscanf(e, "%lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) for (int b = 0; b < 6; ++b) gmm.sd[b] = v[b]; }
+            if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_SD")) { double v[6]; if (std::sscanf(e, "%lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) { for (int b = 0; b < 6; ++b) gmm.sd[b] = v[b]; gmm.sdPinned = true; } }
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP")) gmm.dump = e;
             const char* eps[4] = {"GmH1", "GmV1", "GmH2", "GmV2"};
             for (int i = 0; i < 4; ++i) {
@@ -1154,6 +1155,17 @@ struct PushCore {
         const uint64_t s = gmm.frames++;   // this frame; the centre is s - 1
         const int64_t centrePts = gmm.prevPts; gmm.prevPts = pts;
         if (s < 2) return;
+        // P499 (2b-2): with the meter on and no pinned levels, the strength = the meter's per-band levels of the current shot (one
+        // frame-wide vector, both arms); before that shot's table (frame ~23 + worker time), on another shot and on clip abstain: 0 (passthrough)
+        if (!gmm.sdPinned && grainMeterTest()) {
+            const bool on = gmWorker && gmWorker->Levels(gmClock.shot, gmm.sd);
+            if (!gmWorker) for (double& v : gmm.sd) v = 0;
+            if (int(on) != gmm.sdLogged) {
+                gmm.sdLogged = int(on);
+                veyra::log::info("pushcore", std::format("TEST ONLY grain merge: shot {} levels {} (from the meter) {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}", gmClock.shot,
+                    on ? "on" : "off (no table for this shot yet / abstain)", gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
+            }
+        }
         const gq::Consts c = gq::MakeConsts(gmm.sd, vw, vh);
         imm->UpdateSubresource(gmm.cb.Get(), 0, nullptr, &c, 0, 0);
         // the host's compute state is kept (the immediate context is the caller's)

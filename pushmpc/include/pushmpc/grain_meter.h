@@ -499,6 +499,23 @@ public:
     }
     // the shots measured so far (shot, result), for tests
     std::vector<std::pair<uint64_t, ref::Result>> Results() { std::lock_guard l(mu_); return results_; }
+    // P499 (2b-2): the merge strength of `shot` = the per-band levelOut of that shot's table (one frame-wide vector, never per tile).
+    // False and sd = 0 (merge off, exact passthrough) before the shot's table exists (its 4th triplet, frames 21-23, + worker time),
+    // for any other shot, and when the clip abstained.
+    bool Levels(uint64_t shot, double sd[6]) { std::lock_guard l(mu_); return LevelsOf(lvShot_, lvOk_ ? lvSd_ : nullptr, shot, sd); }
+    static bool LevelsOf(uint64_t have, const double* lv, uint64_t shot, double sd[6])
+    {
+        const bool ok = lv && have == shot && shot != 0;
+        for (int b = 0; b < 6; ++b) sd[b] = ok ? lv[b] : 0.0;
+        return ok;
+    }
+    // the published snapshot of a result: false (levels unusable, all 0) on clip abstain
+    static bool Publishable(const ref::Result& r, double sd[6])
+    {
+        const bool ok = r.clip != "abstain";
+        for (int b = 0; b < 6; ++b) sd[b] = ok ? r.b[b].levelOut : 0.0;
+        return ok;
+    }
 
 private:
     struct Raw { uint64_t shot; int triplet; const uint8_t* data; size_t pitch; Sample fmt; std::atomic<int>* released; std::vector<uint8_t> own; };
@@ -509,6 +526,7 @@ private:
     bool stop_ = false, drain_ = false;
     uint64_t shot_ = 0; std::vector<ref::Block> blocks_; int trips_ = 0;
     std::vector<std::pair<uint64_t, ref::Result>> results_;
+    uint64_t lvShot_ = 0; bool lvOk_ = false; double lvSd_[6] = {};   // P499: the newest shot's levels (under mu_)
     std::thread th_;   // last: starts after the members above exist
 
     Trip Convert(const Raw& r)
@@ -545,7 +563,7 @@ private:
         if (trips_ == 0) return;
         const ref::Result res = ref::meter(blocks_, kKhp, true);
         log_(std::format("TEST ONLY grain meter: shot {} measured ({} triplet(s), {} flat blocks, rule G3){}", shot_, trips_, blocks_.size(), FormatResult(res)));
-        { std::lock_guard l(mu_); results_.emplace_back(shot_, res); }
+        { std::lock_guard l(mu_); results_.emplace_back(shot_, res); lvShot_ = shot_; lvOk_ = Publishable(res, lvSd_); }
         blocks_.clear(); trips_ = 0;
     }
     void Unit(Trip& t)   // one tile of the triplet: centre slot 1, neighbours slots 0 and 2
