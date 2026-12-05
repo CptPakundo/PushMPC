@@ -478,4 +478,17 @@ inline void PcSeedFromMeans(const float* qa, const float* qb, int qh, int qw, in
     int iy = int(bi / qw), ix = int(bi % qw); int dy = iy < qh / 2 ? iy : iy - qh, dx = ix < qw / 2 ? ix : ix - qw; sy = 4 * dy; sx = 4 * dx;
 }
 
+// R7b-5e-1b (P472): CPU tables for kHlslPhaseCorr (square n x n, n a power of two). win: 2 doubles per index (wy, wx), the same Hann as
+// PcSeedFromMeans; tw: 2*(n-1) complex doubles (re, im), forward block then inverse block, built with the Fft1 recurrence (w *= wl) so the
+// GPU butterflies use bit-identical twiddles. Upload win as n x 16-byte and tw as 2*(n-1) x 16-byte structured elements.
+inline void PcPhaseCorrTables(int n, std::vector<double>& win, std::vector<double>& tw)
+{
+    win.assign(2 * (size_t)n, 0.0);
+    for (int i = 0; i < n; ++i) { double w = 0.5 - 0.5 * std::cos(2 * 3.14159265358979323846 * i / (n - 1)); win[2 * (size_t)i] = w; win[2 * (size_t)i + 1] = w; }
+    tw.assign(4 * (size_t)(n - 1), 0.0);
+    for (int inv = 0; inv < 2; ++inv) for (int len = 2; len <= n; len <<= 1) { double ang = 2 * 3.14159265358979323846 / double(len) * (inv ? 1 : -1);
+        std::complex<double> wl(std::cos(ang), std::sin(ang)), w(1);
+        for (int k = 0; k < len / 2; ++k) { size_t j = (size_t)inv * (n - 1) + len / 2 - 1 + k; tw[2 * j] = w.real(); tw[2 * j + 1] = w.imag(); w *= wl; } }
+}
+
 } // namespace pushmpc::grainmerge
