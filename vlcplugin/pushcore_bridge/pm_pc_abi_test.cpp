@@ -606,6 +606,146 @@ static void TestP416()
     SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", nullptr);
 }
 
+// ---- P427: sr 1 with anime_model NONE (how Kodi opens), the lower-only rule keeping the open's step, the two failure
+// paths of the reopen after the release
+static void TestP427()
+{
+    std::printf("== 7. P427: anime NONE guard, lower-only keep, reopen failures\n");
+    char err[512] = "";
+    // (a) sr 1 + anime NONE on drawn video, 720p60 -> 5120x2880 at 240 Hz (P416's stream where the anime upscaler costs a
+    // step): each preset's open equals the decision on a GPU without the anime upscaler (PUSHMPC_TEST_PC_NO_ANIME_SR)
+    for (const wchar_t* pr : { L"Visuals", L"Smoothness" }) {
+        pm_pc_cfg c = Base1080(); c.width = 1280; c.height = 720; c.fps_num = 60; c.display_hz = 240;
+        pm_pc_cfg d = DrawnSr(c); d.out_width = 5120; d.out_height = 2880; d.anime_model = PM_PC_ANIME_NONE;
+        Preset(pr);
+        int kn = 0, kr = 0, ka = 0;
+        pm_pc* p = open_(&d, &kn, err, sizeof(err));
+        CHECK(p != nullptr, "open: %s", err);
+        if (!p) continue;
+        const pm_pc_info in = Info(p); close_(p);
+        pm_pc_cfg da = d; da.anime_model = PM_PC_ANIME_AUTO;
+        p = open_(&da, &ka, err, sizeof(err));
+        const pm_pc_info ia = p ? Info(p) : pm_pc_info{};
+        if (p) close_(p);
+        SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_NO_ANIME_SR", L"1");
+        p = open_(&d, &kr, err, sizeof(err));
+        const pm_pc_info ir = p ? Info(p) : pm_pc_info{};
+        if (p) close_(p);
+        SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_NO_ANIME_SR", nullptr);
+        std::printf("  %ls: sr 1 anime NONE x%d method %u; without the anime upscaler x%d method %u; anime Auto x%d method %u\n",
+                    pr, kn, in.sr_method, kr, ir.sr_method, ka, ia.sr_method);
+        CHECK(in.sr == 1 && in.sr_method != PUSHCORE_SR_METHOD_PMML, "%ls: anime NONE runs no anime upscaler (%u)", pr, in.sr_method);
+        CHECK(kn == kr, "%ls: sr 1 anime NONE x%d equals the no-anime decision x%d (no anime-lowered step without the anime upscaler)", pr, kn, kr);
+        CHECK(kn >= ka, "%ls: anime NONE never below anime Auto (x%d vs x%d)", pr, kn, ka);
+    }
+    // the same over many streams (source, rate, display, output size, preset): sr 1 + anime NONE == the no-anime decision
+    {
+        const uint32_t srcs[][2] = { { 1920, 1080 }, { 1280, 720 }, { 1440, 1080 }, { 960, 540 } };
+        const int fpss[] = { 24, 30, 60 };
+        const double hzs[] = { 240, 165, 144, 120 };
+        const uint32_t outs[][2] = { { 3840, 2160 }, { 5120, 2880 }, { 2560, 1440 } };
+        int rows = 0, differs = 0, autoLower = 0;
+        for (const wchar_t* pr : { L"Visuals", L"Smoothness" }) for (auto& sz : srcs) for (int fps : fpss) for (double hz : hzs) for (auto& o : outs) {
+            pm_pc_cfg c = Base1080(); c.width = sz[0]; c.height = sz[1]; c.fps_num = fps; c.display_hz = hz;
+            pm_pc_cfg d = DrawnSr(c); d.out_width = o[0]; d.out_height = o[1]; d.anime_model = PM_PC_ANIME_NONE;
+            Preset(pr);
+            int kn = 0, kr = 0, ka = 0;
+            pm_pc* p = open_(&d, &kn, err, sizeof(err)); if (p) close_(p);
+            pm_pc_cfg da = d; da.anime_model = PM_PC_ANIME_AUTO;
+            p = open_(&da, &ka, err, sizeof(err)); if (p) close_(p);
+            SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_NO_ANIME_SR", L"1");
+            p = open_(&d, &kr, err, sizeof(err)); if (p) close_(p);
+            SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_NO_ANIME_SR", nullptr);
+            ++rows; if (kn != kr) ++differs; if (ka < kr) ++autoLower;
+            CHECK(kn == kr, "anime NONE %ux%u %d fps %.0f Hz -> %ux%u %ls: x%d, without the anime upscaler x%d", sz[0], sz[1], fps, hz, o[0], o[1], pr, kn, kr);
+        }
+        std::printf("  anime NONE rows: %d, %d differ from the no-anime decision; anime Auto below it on %d (the step the anime upscaler costs)\n", rows, differs, autoLower);
+    }
+
+    // (b) the lower-only rule keeps the open's step when the new decision asks for more: the open's multiplier capped at
+    // x2 (test hook, at the open only), the reopen under Prefer visuals on 1080p24 -> 4K decides above it
+    {
+        Preset(L"Visuals");
+        int kf = 0;
+        const pm_pc_cfg fd = DrawnSr(Base1080());
+        pm_pc* f = open_(&fd, &kf, err, sizeof(err));
+        if (f) close_(f);
+        pm_pc_cfg c = Base1080();
+        SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_OPEN_MAX_K", L"2");
+        int k = 0;
+        pm_pc* pc = open_(&c, &k, err, sizeof(err));
+        SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_OPEN_MAX_K", nullptr);
+        CHECK(pc != nullptr, "open: %s", err);
+        if (pc) {
+            int k2 = 0;
+            const size_t logBefore = StubLog().size();
+            const pm_pc_cfg u = DrawnSr(c);
+            const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+            const pm_pc_info i1 = Info(pc);
+            std::printf("  open capped at x%d, the drawn decision alone x%d: reopen -> %d, x%d -> x%d (%s)\n", k, kf, r, k, k2, err);
+            CHECK(k == 2 && kf > 2, "the new decision asks for more than the open's step (x%d > x%d)", kf, k);
+            CHECK(r == 0 && k2 == 2 && i1.k == 2 && i1.sr_method == PUSHCORE_SR_METHOD_PMML && i1.width == 3840,
+                  "lower-only: the open's x2 is kept, with the anime upscaler to 4K (r %d x%d method %u)", r, k2, i1.sr_method);
+            CHECK(StubLog().substr(logBefore).find("reload k 2") != std::string::npos, "the core runs x2 after the reopen");
+            close_(pc);
+        }
+    }
+
+    // (c) the two failure paths after the release: the core refuses the new settings (rolled back, the open runs again,
+    // -1), and the core refuses everything (-2, the open's settings kept as the instance's)
+    {
+        Preset(L"Visuals");
+        pm_pc_cfg c = Base1080();
+        int k = 0;
+        pm_pc* pc = open_(&c, &k, err, sizeof(err));
+        CHECK(pc != nullptr, "open: %s", err);
+        if (pc) {
+            const pm_pc_info i0 = Info(pc);
+            const std::string d0 = describe_(pc);
+            SetEnvironmentVariableW(L"PUSHCORE_STUB_FAIL", L"1");
+            int k2 = 0;
+            const pm_pc_cfg u = DrawnSr(c);
+            const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+            SetEnvironmentVariableW(L"PUSHCORE_STUB_FAIL", nullptr);
+            const pm_pc_info i1 = Info(pc);
+            std::printf("  the core refuses sr 1: reopen -> %d, x%d (%s)\n", r, k2, err);
+            CHECK(r == -1 && k2 == i0.k, "a failed reopen returns -1 with the open's step (r %d x%d)", r, k2);
+            CHECK(i1.sr == 0 && i1.k == i0.k && i1.width == W2 && i1.height == H2 && i1.real_out == i0.real_out && i1.sr_method == i0.sr_method &&
+                  i1.content_class == i0.content_class, "rolled back fully: sr %d x%d %ux%u", i1.sr, i1.k, i1.width, i1.height);
+            CHECK(std::string(describe_(pc)) == d0, "the description is the open's again");
+            Planes a = Flat(W2, H2, 60), b = Flat(W2, H2, 180);
+            CHECK(push_(pc, &a.p, 0, 1, err, sizeof(err)) == 0 && push_(pc, &b.p, 417083, 0, err, sizeof(err)) == 0, "push after the rollback: %s", err);
+            Sink sk; sk.w = W2; sk.h = H2;
+            Pump(pc, sk, 2);
+            for (int g = 0; g < 4; ++g) poll_(pc, 20, SinkDest, SinkDone, &sk, err, sizeof(err));
+            CHECK(sk.done >= 2, "pictures at the source size after the rollback (%d)", sk.done);
+            const int r2 = reopen_(pc, &u, &k2, err, sizeof(err));
+            CHECK(r2 == 0 && Info(pc).sr_method == PUSHCORE_SR_METHOD_PMML, "the reopen runs once the core takes it (%d: %s)", r2, err);
+            close_(pc);
+        }
+        pc = open_(&c, &k, err, sizeof(err));
+        CHECK(pc != nullptr, "open: %s", err);
+        if (pc) {
+            const pm_pc_info i0 = Info(pc);
+            SetEnvironmentVariableW(L"PUSHCORE_STUB_FAIL", L"2");
+            int k2 = 0;
+            const pm_pc_cfg u = DrawnSr(c);
+            const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+            SetEnvironmentVariableW(L"PUSHCORE_STUB_FAIL", nullptr);
+            const pm_pc_info i1 = Info(pc);
+            std::printf("  the core refuses everything: reopen -> %d (%s)\n", r, err);
+            CHECK(r == -2 && std::string(err).find("did not come back") != std::string::npos, "both failing: -2 (r %d)", r);
+            CHECK(i1.sr == 0 && i1.k == i0.k && i1.width == W2 && i1.height == H2 && i1.real_out == i0.real_out,
+                  "-2 keeps the open's settings as the instance's (sr %d x%d %ux%u)", i1.sr, i1.k, i1.width, i1.height);
+            close_(pc);
+        }
+        pc = open_(&c, &k, err, sizeof(err));
+        CHECK(pc != nullptr, "an open after -2 works: %s", err);
+        if (pc) close_(pc);
+    }
+    SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", nullptr);
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc < 4) { std::printf("usage: pm_pc_abi_test <pm_pushcore.dll> <stub core folder> <scratch folder>\n"); return 2; }
@@ -631,6 +771,7 @@ int wmain(int argc, wchar_t** argv)
     GET(reopen_, pm_pc_reopen_drawn_fn, "pm_pc_reopen_drawn"); GET(animeStep_, pm_pc_anime_step_fn, "pm_pc_anime_step");
     CHECK(reopen_ != nullptr, "pm_pc_reopen_drawn exported");
     if (reopen_) TestP416();
+    if (reopen_) TestP427();
     std::printf(fails ? "pm_pc_abi_test: %d of %d checks FAILED\n" : "pm_pc_abi_test: %d checks passed\n", fails ? fails : checks, checks);
     return fails ? 1 : 0;
 }

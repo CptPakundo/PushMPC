@@ -106,6 +106,7 @@ struct pm_pc {
     pm::Choice c;
     uint32_t target = PUSHCORE_SR_TARGET_4K;
     int updates = 0;
+    int testOpenMaxK = 0;            // P427 test hook (PUSHMPC_TEST_PC_OPEN_MAX_K, WARP only): the open's multiplier capped
     // measure: ContentDetect on the textures pushed (zero copy)
     std::unique_ptr<pme::ContentTap> cdTap;
     pme::D3D11ContentTap cdGpu;
@@ -303,18 +304,25 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     // P416 guard: a caller without pushcore's upscaler (sr 0) never takes the anime upscaler's frame generation step
     // (Prefer visuals can lower it for the anime upscaler, PushMpcAuto.h AnimeSrOrFgStep): Auto decides as on a GPU
     // without the anime upscaler, the whole plan (multiplier, method, quality) of that decision
+    // P427: the same with sr 1 wherever the anime upscaler will not run (anime_model NONE, as Kodi opens; a core or GPU
+    // without it): an anime-lowered step is never applied unless the anime upscaler really runs. Decided up front where the
+    // inputs say so; and when Auto still picks it but it cannot run (no model), decided once more without it
+    const bool animeCan = pc->g.has(pm::kCapAnimeSr) && (features & PUSHCORE_FEATURE_ANIME_SR);
+    const bool animePinned = cfg.anime_model >= 0 && cfg.anime_model < pm::kAnimeSrModels;
     pm::Gpu g = pc->g;
-    if (!cfg.sr) g.available &= ~(1u << pm::kCapAnimeSr);
-    c = pm::Decide(WithToneMapBy(s, false), src, pc->real, pc->costs, g);
-    if (!cfg.sr) c.sr = false;
-    else {
+    if (!cfg.sr || !animeCan || !(animePinned || cfg.anime_model == PM_PC_ANIME_AUTO)) g.available &= ~(1u << pm::kCapAnimeSr);
+    for (int pass = 0; pass < 2; ++pass) {
+        c = pm::Decide(WithToneMapBy(s, false), src, pc->real, pc->costs, g);
+        if (!cfg.sr) { c.sr = false; break; }
+        const bool autoAnime = c.sr && c.srMethod == pm::Upscaler::Anime;
         // the output size is fixed for the stream: pushcore's upscaler always runs (Auto would only leave it out to make
         // room for frame generation, and the player shows this size anyway)
         if (!c.sr) { c.sr = true; c.srLevel = std::max(1, c.srLevel); }
-        const bool animeCan = pc->g.has(pm::kCapAnimeSr) && (features & PUSHCORE_FEATURE_ANIME_SR);
-        if (cfg.anime_model >= 0 && cfg.anime_model < pm::kAnimeSrModels && animeCan) { c.srMethod = pm::Upscaler::Anime; c.animeModel = cfg.anime_model; }
+        if (animePinned && animeCan) { c.srMethod = pm::Upscaler::Anime; c.animeModel = cfg.anime_model; }
         else if (cfg.anime_model != PM_PC_ANIME_AUTO && c.srMethod == pm::Upscaler::Anime) c.animeModel = -1;
         if (c.srMethod == pm::Upscaler::Anime && c.animeModel < 0) c.srMethod = DefaultSr(pc->g);
+        if (autoAnime && c.srMethod != pm::Upscaler::Anime && g.has(pm::kCapAnimeSr)) { g.available &= ~(1u << pm::kCapAnimeSr); continue; }
+        break;
     }
     c.nr = false; c.hdr = false;
     if (!realOut) c.deband = false;
@@ -331,6 +339,7 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
         ps.srMethod = PUSHCORE_SR_METHOD_RTX; ps.animeSrModel = 0; ps.srQuality = 2; ps.srFamily = PUSHCORE_SR_FAMILY_STANDARD;
         ps.srTarget = PUSHCORE_SR_TARGET_4K;
     }
+    if (open && !lowerOnly && pc->testOpenMaxK >= 1 && ps.multiplier > uint32_t(pc->testOpenMaxK)) ps.multiplier = uint32_t(pc->testOpenMaxK);
     if (!open || lowerOnly) {
         const PushCoreSettings& o = pc->ps;
         if (!lowerOnly && ps.sr && ps.srMethod == o.srMethod) ps.srQuality = o.srQuality;
@@ -448,6 +457,9 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
         const std::wstring p = EnvStr(L"PUSHMPC_TEST_PC_PRESET");
         if (!p.empty()) { s.preset = pm::ParseAutoPreset(p, s.preset); Log("VLC: test hook: Auto preset " + Narrow(pm::AutoPresetStr(s.preset))); }
     }
+    // P427 test hook (WARP only, read at the open alone): the open's frame generation multiplier capped, so a reopen row
+    // can see the lower-only rule keep the open's step when the new decision asks for more
+    pc->testOpenMaxK = cfg->warp == 1 ? _wtoi(EnvStr(L"PUSHMPC_TEST_PC_OPEN_MAX_K").c_str()) : 0;
     const bool testNoAnime = cfg->warp == 1 && EnvStr(L"PUSHMPC_TEST_PC_NO_ANIME_SR") == L"1";   // the same, for the guard's row: a GPU without the anime upscaler
     if (cfg->smoother == 1) s.smoother = pm::kOff;
     else if (cfg->smoother >= 2) s.smoother = std::clamp(cfg->smoother, 2, std::max(2, pm::VfgCeiling()));   // the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8)
