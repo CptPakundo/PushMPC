@@ -1040,6 +1040,7 @@ struct PushCore {
         ComPtr<ID3D11Texture2D> stage; int stageState = 0; /* 0 none, 1 copied, 2 written */ int misses = 0;
         uint64_t frames = 0, runs = 0; int64_t centrePts = 0, prevPts = 0; double sd[6] = {2, 2, 3, 3, 4, 4}; std::string dump; uint64_t dumpFrame = 4;   // P502: PUSHMPC_TEST_GRAIN_MERGE_DUMP_FRAME
         bool sdPinned = false; int sdLogged = -1;   // P499: PUSHMPC_TEST_GRAIN_MERGE_SD set (pinned wins); the last logged meter state (-1 none, 0 off, 1 on)
+        double sdLast[6] = {};   // P510: the levels last logged while on (a change while on is logged as "levels refined")
         ComPtr<ID3D11Texture2D> shown; ComPtr<ID3D11UnorderedAccessView> shownU; bool merged = false;   // P418: the centre frame with the merged luma (for its slot)
         ComPtr<ID3D11Texture2D> slotStage, origStage; int slotState = 0; int64_t slotPts = 0;   // P423: tile of the SHOWN slot + of the raw centre (P010) read back
     } gmm;
@@ -1174,6 +1175,11 @@ struct PushCore {
                 gmm.sdLogged = int(on);
                 veyra::log::info("pushcore", std::format("TEST ONLY grain merge: shot {} levels {} (from the meter) {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}", gmClock.shot,
                     on ? "on" : "off (no table for this shot yet / abstain)", gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
+                for (int b = 0; b < 6; ++b) gmm.sdLast[b] = gmm.sd[b];
+            } else if (on && !std::equal(gmm.sd, gmm.sd + 6, gmm.sdLast)) {   // P510: the 4th triplet refines the early (3-triplet) levels: a driver reads the final ones here
+                for (int b = 0; b < 6; ++b) gmm.sdLast[b] = gmm.sd[b];
+                veyra::log::info("pushcore", std::format("TEST ONLY grain merge: shot {} levels refined (from the meter) {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}", gmClock.shot,
+                    gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
             }
         }
         const gq::Consts c = gq::MakeConsts(gmm.sd, vw, vh);

@@ -2237,6 +2237,15 @@ int main()
             check(k0 == 0 && n1 && k1 == 1 && !n2 && s1 == 1 && n3 && s2 == 2 && n4 && k4 == 0 && c.shot == 1,
                   L"grain meter shot clock: first frame = shot 1, a new cut count = next shot, after a reset (open / close) shot 1 again");
             check(gm::ref::selftest() == 0, L"grain meter back end: the reference's 5 synthetic cases (level, sparse, tie, gates, clean)");
+            {   // P510: the TEST ONLY knob PUSHMPC_TEST_GRAIN_METER_THREADS: unset / 0 / garbage / negative = 1, a number = itself, capped at 16; unset afterwards
+                const char* had = std::getenv("PUSHMPC_TEST_GRAIN_METER_THREADS"); const std::string keep = had ? had : "";
+                auto knob = [](const char* v) { _putenv_s("PUSHMPC_TEST_GRAIN_METER_THREADS", v ? v : ""); return gm::Worker::ThreadsKnob(); };
+                const int kUnset = knob(nullptr), k0 = knob("0"), kG = knob("abc"), kN = knob("-3"), k4 = knob("4"), k16 = knob("16"), k99 = knob("99");
+                _putenv_s("PUSHMPC_TEST_GRAIN_METER_THREADS", keep.c_str());
+                check(kUnset == 1 && k0 == 1 && kG == 1 && kN == 1 && k4 == 4 && k16 == 16 && k99 == 16,
+                      L"P510 grain meter threads knob: unset / 0 / abc / -3 -> 1, 4 -> 4, 16 -> 16, 99 -> 16 (cap)",
+                      std::format(L"{} {} {} {} {} {} {}", kUnset, k0, kG, kN, k4, k16, k99));
+            }
             const char* tp = std::getenv("PUSHMPC_TEST_GRAIN_TILES");
             std::vector<uint8_t> raw;
             if (tp) { std::ifstream f(tp, std::ios::binary); raw.resize(size_t(12) * 16 * 512 * 512 * 2); if (!f.read(reinterpret_cast<char*>(raw.data()), std::streamsize(raw.size()))) raw.clear(); }
