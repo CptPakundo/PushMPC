@@ -2098,6 +2098,22 @@ int main()
             if (!asked) wprintf(L"  (no display with a refresh rate here: the per-display lead is not checked)\n");
             else check(same == asked, L"Deliver lead: each display's own rate through a window placed on it", std::format(L"{} display(s): {}", asked, seen));
         }
+        // P370: the FG admission's held-on-time rule (shadow unless PUSHMPC_TEST_HOLD_EXEMPT=1): 8X 23.976 (threshold 2.6 ms), 240 Hz
+        {
+            const int64_t step = 417083, r240 = 41666; const uint32_t m8 = 8;
+            check(!LateGenerated(10000, step, m8) && !AdmissionLateGenerated(0, 10000, step, m8, r240), L"held-on-time rule: on time, no hold: counted by neither rule");
+            check(LateGenerated(5000 + r240, step, m8) && !AdmissionLateGenerated(5000, 5000 + r240, step, m8, r240), L"held-on-time rule: on time at the hand-over, held one refresh: old rule counts it, the new rule does not");
+            check(AdmissionLateGenerated(5000, 5000 + 3 * r240, step, m8, r240), L"held-on-time rule: a 3-refresh stall still counts");
+            check(AdmissionLateGenerated(30000, 40000, step, m8, r240), L"held-on-time rule: late at the hand-over still counts");
+            check(AdmissionLateGenerated(5000, 5000 + r240, step, m8, 0) == LateGenerated(5000 + r240, step, m8), L"held-on-time rule: refresh not read yet -> the old rule");
+            check(!AdmissionLateGenerated(0, r240 + r240 / 2, step, m8, r240) && AdmissionLateGenerated(0, r240 + r240 / 2 + 1, step, m8, r240), L"held-on-time rule: the hold limit is 1.5 refreshes (exclusive)");
+            int bad = 0, n = 0;
+            for (int64_t rf : { int64_t(0), r240, int64_t(69444), int64_t(166833) })
+                for (int64_t s0 = -50000; s0 <= 50000; s0 += 1000)
+                    for (int64_t h = 0; h <= 200000; h += 1000)
+                        for (uint32_t mm : { 2u, 5u, 8u }) { ++n; if (AdmissionLateGenerated(s0, s0 + h, step, mm, rf) && !LateGenerated(s0 + h, step, mm)) ++bad; }
+            check(bad == 0, L"held-on-time rule: never counts a frame the old rule does not", std::format(L"{} of {} combinations", bad, n));
+        }
         // R4, the late rules per pair: the deliverer judges each output by its own pair's span (the submitted timestamps)
         {
             // the copier's / deliverer's view: the submitted source timestamps (m_sideByPts) and a sweep of lateness

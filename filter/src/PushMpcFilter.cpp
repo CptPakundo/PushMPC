@@ -104,6 +104,9 @@ static const wchar_t* kFilterName = L"PushMPC Filter";
 static int64_t Qpc() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
 static double QpcFreq() { static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return double(q.QuadPart); }(); return f; }
 static double QpcMs(int64_t v) { return double(v) * 1000.0 / QpcFreq(); }
+// P370 (test switch): the FG admission's held-on-time exemption (pm::AdmissionLateGenerated) acts only with
+// PUSHMPC_TEST_HOLD_EXEMPT=1; otherwise it runs in shadow (both counts logged, the old count decides)
+static bool HoldExempt() { static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_HOLD_EXEMPT"); return e && e[0] == '1' && !e[1]; }(); return on; }
 
 static std::string Narrow(const std::wstring& w)
 {
@@ -3076,6 +3079,10 @@ private:
     // delivery statistics and admission (deliverer thread)
     std::atomic<int64_t> m_qLateSum = 0, m_qN = 0;
     uint64_t m_delReal = 0, m_delGen = 0, m_delSrc = 0, m_dropGen = 0, m_dropReal = 0, m_lateDelivered = 0;
+    uint64_t m_lateDeliveredRaw = 0;   // P370: generated frames late by the old stamp (after Deliver returns)
+    uint64_t m_heldOnTime = 0;         // P370: of those, started on time and held <= 1.5 refreshes by the renderer (P368 rule)
+    uint64_t m_admRawAtLast = 0, m_admHeldAtLast = 0;   // P370: both counts at the last admission window
+    std::atomic<bool> m_qpPollReq = false;   // P370: read the renderer's IQualProp now (an arm / disarm, log-only)
     std::atomic<int> m_fgLevel = 0, m_admGrace = 2;
     std::atomic<double> m_leadHz{ 0.0 };   // P71: exact refresh of the window's display (LeadUs); 0 = not read yet
     std::atomic<bool> m_admFlushed = false, m_admRateChanged = false;
@@ -4950,7 +4957,7 @@ void CPushMpcFilter::StartThreads()
     if (!m_csv && m_cfg.frameLog) {
         const std::wstring s = Stamp();
         m_csv = _wfsopen((LogDir() + L"\\filter-frames-" + s + L".csv").c_str(), L"w", _SH_DENYWR);
-        if (m_csv) fprintf(m_csv, "deliverQpcMs,deliverMs,ptsMs,kind,source,lateMs,queue,copyToDeliverMs,dropped,fgLevel\n");
+        if (m_csv) fprintf(m_csv, "deliverQpcMs,deliverMs,ptsMs,kind,source,lateMs,queue,copyToDeliverMs,dropped,fgLevel,lateAtStartMs\n");   // P370: column 11
         m_gpuCsv = _wfsopen((LogDir() + L"\\filter-gpu-" + s + L".csv").c_str(), L"w", _SH_DENYWR);
         if (m_gpuCsv) fprintf(m_gpuCsv, "sourceFrameId,colorMs,srMs,fgBatchMs,fg1Ms,graphMs\n");
     }
@@ -5180,6 +5187,27 @@ void CPushMpcFilter::DelivererLoop()
     if (hAvrt) AvSetMmThreadPriority(hAvrt, AVRT_PRIORITY_HIGH); else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     REFERENCE_TIME lead = REFERENCE_TIME(LeadUs()) * 10;
     Log(std::format("deliverer started (MMCSS {}), Deliver lead {} us ({:.3f} Hz)", hAvrt ? "Playback/high" : "unavailable", lead / 10, m_leadHz.load()));
+    Log(std::format("FG admission: held-on-time exemption {} (P370; both late counts are logged)", HoldExempt() ? "ON (PUSHMPC_TEST_HOLD_EXEMPT=1)" : "off (shadow)"));
+    // P370 (log-only): the renderer's own drawn / dropped counts (IQualProp of the downstream filter), once per second and at
+    // each swap, FG level change or held-frame route arm / disarm; queried fresh each time and released at once, never cached
+    struct QpSnap { int drawn = -1, dropped = -1; uint64_t delGen = 0, dropGen = 0, raw = 0, held = 0; };
+    QpSnap qpLast;
+    int64_t qpQpc = 0; uint32_t qpSwap = m_trSwapId.load(); int qpLevel = m_fgLevel.load(); bool qpFailLogged = false;
+    auto qualPoll = [&](const char* why) {
+        ComPtr<IBaseFilter> d = m_down;
+        ComPtr<IQualProp> qp;
+        int drawn = -1, dropped = -1;
+        if (!d || FAILED(d->QueryInterface(IID_IQualProp, reinterpret_cast<void**>(qp.GetAddressOf()))) || !qp || FAILED(qp->get_FramesDrawn(&drawn)) || FAILED(qp->get_FramesDroppedInRenderer(&dropped))) {
+            if (!qpFailLogged) { qpFailLogged = true; Log("renderer IQualProp: not available on the downstream filter (log-only poll off for now)"); }
+            return;
+        }
+        const bool reset = qpLast.drawn >= 0 && (drawn < qpLast.drawn || dropped < qpLast.dropped);
+        Log(std::format("renderer IQualProp ({}) at qpc {:.3f} ms: drawn {} (+{}), dropped in renderer {} (+{}){}; this filter since the last read: generated delivered +{}, dropped late +{}, late by the old stamp +{}, held on time +{} (exemption {})",
+            why, QpcMs(Qpc()), drawn, qpLast.drawn >= 0 && !reset ? drawn - qpLast.drawn : 0, dropped, qpLast.dropped >= 0 && !reset ? dropped - qpLast.dropped : 0,
+            reset ? " [renderer counters reset]" : "", m_delGen - qpLast.delGen, m_dropGen - qpLast.dropGen, m_lateDeliveredRaw - qpLast.raw, m_heldOnTime - qpLast.held,
+            HoldExempt() ? "on" : "shadow"));
+        qpLast = { drawn, dropped, m_delGen, m_dropGen, m_lateDeliveredRaw, m_heldOnTime };
+    };
     int64_t statQpc = Qpc(), prerollQpc = 0;
     uint64_t statDelivered = m_delivered; // the counters live across Stop/Run (thread restarts)
     // The item being delivered is owned by this thread (taken off the queue at once), so a flush or stop that clears
@@ -5189,6 +5217,11 @@ void CPushMpcFilter::DelivererLoop()
     size_t depth = 0;
     while (!m_quit) {
         AdmissionTick();
+        {   // P370: log-only renderer counters (outside every lock of this filter)
+            const uint32_t sw = m_trSwapId.load(); const int lv = m_fgLevel.load(); const bool req = m_qpPollReq.exchange(false);
+            const char* why = sw != qpSwap ? "swap" : lv != qpLevel ? "FG level change" : req ? "route arm/disarm" : QpcMs(Qpc() - qpQpc) >= 1000.0 ? "1 s" : nullptr;
+            if (why) { qpSwap = sw; qpLevel = lv; qpQpc = Qpc(); qualPoll(why); }
+        }
         if (QpcMs(Qpc() - statQpc) >= 10000.0) {
             const double el = QpcMs(Qpc() - statQpc);
             const uint64_t d = m_delivered - statDelivered;
@@ -5276,7 +5309,7 @@ void CPushMpcFilter::DelivererLoop()
             const bool lateReal = it.kind != 1 && pm::LateReal(late, srcStep) && ReadySize() > 0 && !m_stepMode;
             if (lateGen || lateReal) {
                 (lateGen ? m_dropGen : m_dropReal)++;
-                if (m_csv) fprintf(m_csv, "%.3f,0,%.3f,%d,%llu,%.3f,%zu,%.3f,1,%d\n", QpcMs(Qpc()), it.start / 1e4, it.kind, it.src, late / 1e4, depth, QpcMs(Qpc() - it.copiedQpc), m_fgLevel.load());
+                if (m_csv) fprintf(m_csv, "%.3f,0,%.3f,%d,%llu,%.3f,%zu,%.3f,1,%d,%.3f\n", QpcMs(Qpc()), it.start / 1e4, it.kind, it.src, late / 1e4, depth, QpcMs(Qpc() - it.copiedQpc), m_fgLevel.load(), late / 1e4);
                 drop();
                 continue;
             }
@@ -5315,6 +5348,8 @@ void CPushMpcFilter::DelivererLoop()
         it.sample->SetDiscontinuity(m_discNext.exchange(false) ? TRUE : FALSE);
         it.sample->SetPreroll(FALSE);
         it.sample->SetActualDataLength(0);
+        REFERENCE_TIME before = 0;
+        const bool haveBefore = StreamNow(before);   // P370: fresh stamp at the hand-over (the preroll branch has no `now`)
         const int64_t q0 = Qpc();
         m_inDeliver = true;
         const HRESULT hr = m_pOutput->Deliver(it.sample);
@@ -5347,9 +5382,21 @@ void CPushMpcFilter::DelivererLoop()
         if (StreamNow(after)) {
             lateMs = double(after - it.start) / 1e4;
             const uint32_t mult = std::max<uint32_t>(1, m_mult);
-            if (it.kind == 1 && pm::LateGenerated(after - it.start, itStep > 0 ? itStep : PairStep(it.start, it.kind), mult)) m_lateDelivered++;
+            if (it.kind == 1) {
+                // P370: the old count decides unless PUSHMPC_TEST_HOLD_EXEMPT=1; both counts are kept and logged (shadow)
+                const REFERENCE_TIME step = itStep > 0 ? itStep : PairStep(it.start, it.kind);
+                const double hz = m_leadHz.load();
+                const int64_t refresh = hz > 1.0 ? int64_t(1e7 / hz) : 0;
+                const bool oldLate = pm::LateGenerated(after - it.start, step, mult);
+                const bool newLate = haveBefore ? pm::AdmissionLateGenerated(before - it.start, after - it.start, step, mult, refresh) : oldLate;
+                if (oldLate) m_lateDeliveredRaw++;
+                if (oldLate && !newLate) m_heldOnTime++;
+                if (HoldExempt() ? newLate : oldLate) m_lateDelivered++;
+            }
         }
-        if (m_csv) fprintf(m_csv, "%.3f,%.3f,%.3f,%d,%llu,%.3f,%zu,%.3f,0,%d\n", QpcMs(q0), QpcMs(q1 - q0), it.start / 1e4, it.kind, it.src, lateMs, depth, QpcMs(q0 - it.copiedQpc), m_fgLevel.load());
+        // P370: column 11 = late at the Deliver start (ms; nan when the clock was not readable)
+        if (m_csv) fprintf(m_csv, "%.3f,%.3f,%.3f,%d,%llu,%.3f,%zu,%.3f,0,%d,%.3f\n", QpcMs(q0), QpcMs(q1 - q0), it.start / 1e4, it.kind, it.src, lateMs, depth, QpcMs(q0 - it.copiedQpc), m_fgLevel.load(),
+            haveBefore ? double(before - it.start) / 1e4 : NAN);
         if (m_csv && QpcMs(q1 - m_csvFlushQpc) > 300.0) { fflush(m_csv); m_csvFlushQpc = q1; } // readable while paused/stepping
         if (FAILED(hr) && m_lastDeliverHr != hr) Log(std::format("Deliver -> 0x{:08X}", uint32_t(hr)));
         m_lastDeliverHr = hr;
@@ -5378,6 +5425,8 @@ void CPushMpcFilter::AdmissionTick()
     const uint64_t presAll = m_delGen, lateAll = m_dropGen + m_lateDelivered, dropAll = m_dropGen;
     const uint64_t pres = presAll - m_admGenPresented, late = lateAll - m_admGenLate, dropped = dropAll - m_admGenDropped;
     m_admGenPresented = presAll; m_admGenLate = lateAll; m_admGenDropped = dropAll;
+    const uint64_t rawW = m_lateDeliveredRaw - m_admRawAtLast, heldW = m_heldOnTime - m_admHeldAtLast;   // P370: this window, both counts
+    m_admRawAtLast = m_lateDeliveredRaw; m_admHeldAtLast = m_heldOnTime;
     // P282: the swap admission trace (shadow only, nothing below reads it): one "FG admission trace:" line per window while
     // a seamless swap is open and 2 s past its end, at every exit of this tick (the gate reads atomics, not m_coreLock)
     const bool trOpen = m_trSwapOpen.load();
@@ -5592,8 +5641,9 @@ void CPushMpcFilter::AdmissionTick()
         m_admHistN = 0; m_admGood = 0; m_admGrace = 2;
         m_admLastDown = q; m_admHoldUntil = q + int64_t(m_admBackoffS * QpcFreq()); m_admLastProbe = q;
         ++m_admChanges;
-        Log(std::format("FG admission: {} of {} generated frames late in {:.2f} s -> {} (next predicted step up after {:.0f} s; full groups measured {:.1f} ms{}, budget {:.1f} ms)",
-            l, p + l, 0.25 * nWin, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", m_admBackoffS, predictedFull, routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget));
+        Log(std::format("FG admission: {} of {} generated frames late in {:.2f} s -> {} (next predicted step up after {:.0f} s; full groups measured {:.1f} ms{}, budget {:.1f} ms) [P370: last window late by the old stamp {}, held on time {}; totals {} / {}; exemption {}]",
+            l, p + l, 0.25 * nWin, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", m_admBackoffS, predictedFull, routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget,
+            rawW, heldW, m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? "on" : "off (shadow)"));
         trace("stepped down", 2);
         return;
     }
@@ -6379,6 +6429,7 @@ void CPushMpcFilter::AutoLoop()
                 { std::lock_guard<std::mutex> lk(m_routeLock); ev = m_route.Observe(valid, valid && st.routeArmed != 0, rc, QpcMs(Qpc()) / 1000.0); remembered = m_route.Remembered(); term = m_route.Term(); }
                 // round 15a: an arm again in this file counts the term an earlier arm measured at once (RouteWatch::Remembered)
                 const pm::RouteCost& shown = ev == pm::RouteWatch::Event::Counted && remembered ? term : rc;
+                if (ev == pm::RouteWatch::Event::Counted || ev == pm::RouteWatch::Event::Gone) m_qpPollReq = true;   // P370: log-only renderer counters
                 if (ev == pm::RouteWatch::Event::Counted) Log(std::format("Auto: the held-frame route is armed and measured ({:.1f} ms per source frame{}: test {:.2f}, repair {:.2f} x {:.0f} %, hold compose {:.2f} x {:.0f} %{}): Auto decides again with it",
                                                                      pm::RouteMeanMs(shown), remembered ? ", the highest an earlier arm of this file measured (this arm's readings replace it when higher)" : "",
                                                                      std::max(0.0, shown.testMs), std::max(0.0, shown.repairMs), 100.0 * shown.repairShare, std::max(0.0, shown.composeMs), 100.0 * shown.composeShare, shown.lineInCompose ? ", line art in it" : ""));
@@ -6438,7 +6489,8 @@ void CPushMpcFilter::AutoLoop()
                 const int was = m_capState.cap;
                 if (lateNow && !over) m_capState.cleanMs = 0;   // late, but nothing to lower: not a clean stretch either
                 else if (m_capState.Update(over, int(ap.multiplier), QpcMs(nq - m_capWinQpc))) {
-                    if (over) Log(std::format("Auto: {} of {} generated frames came late or were dropped in 10 s at {}x although the GPU timings fit: at most {}x for now", dl, dg, ap.multiplier, m_capState.cap));
+                    if (over) Log(std::format("Auto: {} of {} generated frames came late or were dropped in 10 s at {}x although the GPU timings fit: at most {}x for now [P370: totals late by the old stamp {}, held on time {}; exemption {}]", dl, dg, ap.multiplier, m_capState.cap,
+                                              m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? "on" : "off (shadow)"));
                     else Log(std::format("Auto: delivery clean for a while at most {}x: {}", was, m_capState.cap ? std::format("up to {}x again", m_capState.cap) : std::string("no cap")));
                 }
                 m_autoCap = m_capState.cap;

@@ -37,5 +37,17 @@ inline int64_t PairSpan100ns(const Map& submitted, int64_t pts)
 // A generated frame: later than half an output interval of its pair. A real frame: later than its source interval.
 inline bool LateGenerated(int64_t late, int64_t step, uint32_t mult) { return late > step / int64_t(std::max<uint32_t>(1, mult)) / 2; }
 inline bool LateReal(int64_t late, int64_t step) { return late > step; }
+// P368/P370: a delivered generated frame for the FG admission. lateAtStart = stream time at the Deliver call's start - sample
+// start, lateAfter = the same after the call returned (the old stamp), refresh = one refresh of the window's display (all 100 ns).
+// Late at hand-over -> counted. On time after the call -> not counted. On time at the start but held by the renderer:
+// a hold up to 1.5 refreshes (MPC-VR's Present(1,0) waiting for one vblank) is NOT counted; a longer stall IS counted.
+// refresh <= 0 (display not read yet): the old rule. Never counts a frame the old rule does not.
+inline bool AdmissionLateGenerated(int64_t lateAtStart, int64_t lateAfter, int64_t step, uint32_t mult, int64_t refresh)
+{
+    if (!LateGenerated(lateAfter, step, mult)) return false;
+    if (refresh <= 0) return true;
+    if (LateGenerated(lateAtStart, step, mult)) return true;
+    return lateAfter - lateAtStart > refresh + refresh / 2;
+}
 
 } // namespace pm
