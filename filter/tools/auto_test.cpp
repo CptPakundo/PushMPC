@@ -2252,16 +2252,41 @@ int main()
                     for (size_t i = 0; i < u.fb.size(); ++i) id = id && u.pb[i] == 0.0 && u.fm[i] == 0.0f;
                     check(id, L"grain meter front end identity: a reference tile against itself: seeds 0, pb and fm exactly 0", std::format(L"{} flat blocks", u.fb.size()));
                 }
-                {
-                    gm::Worker w([&](const std::string& l) { std::lock_guard g(lm); lines.push_back(l); });
+                // one shot of the 4 reference triplets through a Worker on `threads` threads (0 = the default count); returns the threads used
+                auto runWorker = [&](int threads, std::vector<std::string>& out, std::vector<std::pair<uint64_t, gm::ref::Result>>& rs, int& acc) {
+                    gm::Worker w([&](const std::string& l) { std::lock_guard g(lm); out.push_back(l); }, {}, threads);
                     std::vector<uint8_t> st(size_t(2048) * 2 * 6144);   // the capture's stacked layout: 3 slots of 4 x 4 tiles, u16
                     for (int t = 0; t < 4; ++t) {
                         for (int s = 0; s < 3; ++s) for (int j = 0; j < 16; ++j) for (int y = 0; y < 512; ++y)
                             memcpy(st.data() + (size_t(s) * 2048 + size_t(j / 4) * 512 + y) * 4096 + size_t(j % 4) * 1024,
                                    raw.data() + ((size_t(3 * t + s) * 16 + j) * 512 + y) * 1024, 1024);
-                        accepted += w.Submit(1, t, st.data(), 4096, gm::Sample::U16Codes, nullptr);   // back to back: a shot's 4 triplets fit the queue
+                        acc += w.Submit(1, t, st.data(), 4096, gm::Sample::U16Codes, nullptr);   // back to back: a shot's 4 triplets fit the queue
                     }
-                    w.Drain(); res = w.Results();
+                    w.Drain(); rs = w.Results();
+                    return w.Threads();
+                };
+                const int nDefault = runWorker(0, lines, res, accepted);
+                // P444: the tiles of a triplet on 1 vs 4 threads: the shot's table (every band field, clip, limits) the same bytes
+                {
+                    auto bytes = [](const std::vector<std::pair<uint64_t, gm::ref::Result>>& rs) {
+                        std::string b; auto put = [&](const void* p, size_t n) { b.append(static_cast<const char*>(p), n); };
+                        for (auto& [shot, r] : rs) {
+                            put(&shot, sizeof shot);
+                            for (const gm::ref::Band& e : r.b) {
+                                put(&e.n, sizeof e.n); put(&e.nTrip, sizeof e.nTrip); put(&e.nTiles5, sizeof e.nTiles5); put(&e.decidable, sizeof e.decidable);
+                                for (double d : { e.sigma, e.ciLo, e.ciHi, e.level, e.levelOut, e.nanShare }) put(&d, sizeof d);
+                                b += e.state + '\0' + e.stateOut + '\0';
+                            }
+                            b += r.clip + '\0'; for (int v : { r.gated, r.ruleDrops, r.clippedLo, r.clippedHi }) put(&v, sizeof v);
+                        }
+                        return b;
+                    };
+                    std::vector<std::string> l1, l4; std::vector<std::pair<uint64_t, gm::ref::Result>> r1, r4; int a1 = 0, a4 = 0;
+                    const int n1 = runWorker(1, l1, r1, a1), n4 = runWorker(4, l4, r4, a4);
+                    const std::string b1 = bytes(r1), b4 = bytes(r4);
+                    check(n1 == 1 && n4 == 4 && a1 == 4 && a4 == 4 && r1.size() == 1 && r4.size() == 1 && b1 == b4 && gm::FormatResult(r1[0].second) == gm::FormatResult(r4[0].second),
+                          L"grain meter worker threads: a triplet's tiles on 1 vs 4 threads give the same table bytes (every band field, clip, limits)",
+                          std::format(L"threads {} vs {}, {} vs {} table(s), {} vs {} bytes, identical {}; default here {} thread(s)", n1, n4, r1.size(), r4.size(), b1.size(), b4.size(), b1 == b4 ? 1 : 0, nDefault));
                 }
                 struct Want { int n, nt, n5, dec; double sigma; const char* st; const char* so; double lv; };
                 const Want want[6] = { { 60, 4, 5, 1, 9.1601672389, "grain", "grain", 9.1601672389 }, { 785, 4, 9, 1, 9.2526340394, "grain", "grain", 9.2526340394 },
