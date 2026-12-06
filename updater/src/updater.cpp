@@ -20,6 +20,7 @@
 // Log: <install dir>\logs\updater.log
 #include "common/pm_common.h"
 #include "version.h"
+#include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // the core's start-up check (SelfTestCore with a runtime root)
 
 #include <objbase.h>
 #include <shellapi.h>
@@ -468,13 +469,36 @@ int SelfTestFilter(const std::wstring& ax, const std::wstring& clsidStr) {
     FreeLibrary(m);
     return 0;
 }
-int SelfTestCore(const std::wstring& dll) {
-    // mapped without running its code or resolving its imports: a valid image with the C ABI entry point
+// The core's start-up check. Without a runtime root: the image only (mapped without running its code or resolving its
+// imports: a valid image with the C ABI entry point). With the runtime root (what Apply runs): then loaded the way the
+// filter loads it (its imports resolved from its own folder, the runtime root and System32), the filter's ABI conditions,
+// and the core's own self-test entry point: its D3D11 + D3D12 devices and the bridge round trip, pixels compared
+// (flags 0: nothing recorded). 0 passed; 21/22 image; 23 does not load (missing or broken dependency); 24 ABI;
+// 25 no self-test export; 26 the GPU self-test failed; 27 no GPU adapter at all (inconclusive).
+int SelfTestCore(const std::wstring& dll, const std::wstring& runtimeRoot = L"") {
+    // a broken dependency must never raise a Windows error box (the logon task runs with nobody watching)
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX | SEM_NOGPFAULTERRORBOX);
     HMODULE m = LoadLibraryExW(dll.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
     if (!m) return 21;
     bool ok = GetProcAddress(m, "pushcore_getApi") != nullptr;
     FreeLibrary(m);
-    return ok ? 0 : 22;
+    if (!ok) return 22;
+    if (runtimeRoot.empty()) return 0;
+    DLL_DIRECTORY_COOKIE cookie = AddDllDirectory(runtimeRoot.c_str());
+    HMODULE h = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (cookie) RemoveDllDirectory(cookie);
+    if (!h) return 23;
+    auto getApi = reinterpret_cast<PushCoreGetApiFn>(GetProcAddress(h, "pushcore_getApi"));
+    const PushCoreApi* api = getApi ? getApi(PUSHCORE_ABI_VERSION) : nullptr;
+    if (!api || api->structSize < sizeof(PushCoreApi) || !api->submit2 || !api->setSettings || !api->importChainSession) return 24;
+    auto selfTest = reinterpret_cast<PushCoreSelfTestFn>(GetProcAddress(h, "pushcore_selfTest"));
+    if (!selfTest) return 25;
+    std::string report(8192, '\0');
+    const int rc = selfTest(0, runtimeRoot.c_str(), PUSHCORE_SELFTEST_BRIDGE, 0, report.data(), uint32_t(report.size()));
+    report.resize(strlen(report.c_str()));
+    Out(Widen(report));
+    if (rc == PUSHCORE_OK) return 0;
+    return report.find("\"adapter\": \"none") != std::string::npos ? 27 : 26;
 }
 bool Regsvr(const std::wstring& ax, bool unregister) {
     std::wstring cmd = QuoteArg(SystemExe(L"regsvr32.exe")) + L" /s " + (unregister ? L"/u " : L"") + QuoteArg(ax);
@@ -517,6 +541,16 @@ int Apply() {
             SetStatus(L"Error", L"The staged " + Widen(p.name) + L" is incomplete (" + bad + L"); it will be downloaded again.");
             return 1;
         }
+    }
+    // the installed core's own start-up check first: its GPU step (26, or a timeout) then fails the new version only when the
+    // installed one passes it here, so a busy or absent GPU, a driver mid-update or a remote session never rolls back (and
+    // parks) a good release; a core that does not load or does not match (21-25) always fails
+    const bool startupCheck = std::any_of(pend.begin(), pend.end(), [](const Pending& p) { return p.name == "core" || p.name == "runtime"; });
+    const std::wstring coreDll = JoinPath(Dir(L"core"), L"pushcore.dll");
+    int baseline = -1;
+    if (startupCheck && FileExists(coreDll)) {
+        baseline = RunChild(L"--selftest-core " + QuoteArg(coreDll) + L" " + QuoteArg(Dir(L"runtime")), 60000);
+        Log::Writef(L"installed core start-up check -> %d", baseline);
     }
     Prog(90, L"Installing the update");
     // swap: <c> -> previous\<c>, staging -> <c>
@@ -573,10 +607,17 @@ int Apply() {
             if (rc != 0) fail = Format(L"the new filter did not load (self-test %d)", rc);
         }
     }
-    if (fail.empty() && coreChanged) {
-        int rc = RunChild(L"--selftest-core " + QuoteArg(JoinPath(Dir(L"core"), L"pushcore.dll")), 30000);
+    bool runtimeChanged = std::any_of(done.begin(), done.end(), [](const Swapped& s) { return s.name == "runtime"; });
+    if (fail.empty() && (coreChanged || runtimeChanged)) {
+        int rc = RunChild(L"--selftest-core " + QuoteArg(coreDll) + L" " + QuoteArg(Dir(L"runtime")), 60000);
         Log::Writef(L"core self-test -> %d", rc);
-        if (rc != 0) fail = Format(L"the new core is not a valid pushcore.dll (self-test %d)", rc);
+        const bool gpuStep = rc == 26 || rc == 258, inconclusive = rc == 27 || (gpuStep && baseline != 0);
+        if (inconclusive) Log::Writef(L"core self-test %d not counted (the installed core's check gave %d: no usable GPU here now)", rc, baseline);
+        else if (rc != 0) {
+            const wchar_t* what = rc == 21 || rc == 22 ? L"is not a valid pushcore.dll" : rc == 23 ? L"does not load (a missing or broken file it needs)"
+                                : rc == 24 ? L"does not match this release" : L"failed its start-up check";
+            fail = coreChanged ? Format(L"the new core %s (self-test %d)", what, rc) : Format(L"the core does not start with the new runtime (self-test %d)", rc);
+        }
     }
     if (!fail.empty()) {
         rollback(fail);
@@ -702,7 +743,7 @@ bool Parse(int argc, wchar_t** argv) {
         if (a == L"--check" || a == L"--download" || a == L"--apply" || a == L"--auto" || a == L"--status" || a == L"--register-task" ||
             a == L"--unregister-task" || a == L"--sync-task" || a == L"--version" || a == L"--help" || a == L"/?") g.command = a;
         else if (a == L"--selftest-filter") { g.command = a; next(g.arg1); next(g.arg2); }
-        else if (a == L"--selftest-core") { g.command = a; next(g.arg1); }
+        else if (a == L"--selftest-core") { g.command = a; next(g.arg1); if (i + 1 < argc && std::wstring(argv[i + 1]).rfind(L"--", 0) != 0) next(g.arg2); }
         else if (a == L"--install-dir") next(g.installDir);
         else if (a == L"--reg-key") next(g.regKey);
         else if (a == L"--feed") next(g.feed);
@@ -731,7 +772,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (g.command.empty() || g.command == L"--help" || g.command == L"/?") { Usage(); return g.command.empty() ? 64 : 0; }
     if (g.command == L"--version") { Out(PUSHMPC_UPDATER_VERSION_W); return 0; }
     if (g.command == L"--selftest-filter") return SelfTestFilter(g.arg1, g.arg2.empty() ? kFilterClsid : g.arg2);
-    if (g.command == L"--selftest-core") return SelfTestCore(g.arg1);
+    if (g.command == L"--selftest-core") return SelfTestCore(g.arg1, g.arg2);
     if (!g.installDir.empty()) { wchar_t full[MAX_PATH * 4]; if (GetFullPathNameW(g.installDir.c_str(), MAX_PATH * 4, full, nullptr)) g.installDir = full; }
 
     SetUserAgent(L"PushMpcUpdater/" PUSHMPC_UPDATER_VERSION_W);
