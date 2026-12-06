@@ -3857,6 +3857,73 @@ int main()
                           L"P890 connected line (CPU mirror of the shader): a column-owned AA segment from held (or the dense previous column's mean) to last / mean; no mean-to-last gap after a dense column",
                           std::format(L"cov a {:.4f} (expected {:.4f}), b {:.4f} at y {:.3f}", cA, expA, cB, yb));
                 }
+                {   // P894 route 2 (line through the column-edge values), 10 columns over 10 s (x = t). (a) samples (0.75, 10) (1.75, 20)
+                    // (3.0, 30), targets = values: edge 1 sits 25 % from 10 to 20 -> 12.5; edge 2 at 0.25 / 1.25 from 20 to 30 -> 22; edge 3
+                    // exactly on the sample -> 30; after the last sample: held 30. t3: column 1 start 12.5, end 22. Line: column 0 runs
+                    // 10 -> 12.5, so (100.5, y(11.25)) is covered 1 (HEAD's flat 10 -> 10 run is 3 px away there: 0).
+                    // (b) amber spike (1.75, 40, target 10) at 240 Hz between 10 ms samples: column 0 holds 10 (next sample amber), column 1
+                    // ends at the apex 40, column 2 (held amber) ends at its last 10 and starts at 40: the P890 spike geometry.
+                    auto Pq = [](double t, double ms, double tgt) { OsdGraphPoint p; p.t = t; p.ms = ms; p.targetMs = tgt; return p; };
+                    const auto ka = OsdGraphColumns({ Pq(0.75, 10, 10), Pq(1.75, 20, 20), Pq(3.0, 30, 30) }, 10.0, 10);
+                    const auto ta = OsdGraphGpuCols(ka, OsdGraphStyles(ka, 240.0));
+                    const auto kb = OsdGraphColumns({ Pq(0.75, 10, 10), Pq(1.75, 40, 10), Pq(2.5, 10, 10), Pq(4.2, 10, 10) }, 10.0, 10);
+                    const auto tb = OsdGraphGpuCols(kb, OsdGraphStyles(kb, 240.0));
+                    const float rA[4] = { 100, 50, 110, 150 };
+                    const OsdGraphGeom gg = OsdGraphGeomFor(rA, 40.0f, 10.0f, 10, 1080);
+                    bool am = false;
+                    const float cNew = OsdGraphLine(gg, ta, 100.5f, OsdGraphY(gg, 11.25f), am);
+                    auto nr = [](float a, float b) { return std::fabs(a - b) < 1e-5f; };
+                    const bool okA = nr(ka[0].endMs, 12.5f) && nr(ka[1].endMs, 22.0f) && nr(ka[2].endMs, 30.0f) && nr(ka[3].endMs, 30.0f) && nr(ka[9].endMs, 30.0f)
+                                     && nr(ta[0].c0[3], 12.5f) && nr(ta[1].c0[0], 12.5f) && nr(ta[1].c0[3], 22.0f) && nr(ta[2].c0[0], 22.0f) && nr(cNew, 1.0f);
+                    const bool okB = nr(tb[0].c0[3], 10.0f) && nr(tb[1].c0[0], 10.0f) && nr(tb[1].c0[3], 40.0f) && nr(tb[2].c0[0], 40.0f) && nr(tb[2].c0[3], 10.0f)
+                                     && nr(kb[1].endMs, 30.0f);
+                    check(okA && okB,
+                          L"P894 route 2 known answers: column end = value at the column edge, linear between the samples around it (12.5 at 25 % from 10 to 20, 22, a sample on the edge, held after the last); t3 start = previous end; the line passes the interpolated value; amber zone keeps the step (hold before, apex, held-amber fall)",
+                          std::format(L"ends {} {} {} {} | t3 {} {} {} {} cov {:.4f} | amber {} {} {} {} {} (raw end {})", ka[0].endMs, ka[1].endMs, ka[2].endMs, ka[3].endMs,
+                                      ta[0].c0[3], ta[1].c0[0], ta[1].c0[3], ta[2].c0[0], cNew, tb[0].c0[3], tb[1].c0[0], tb[1].c0[3], tb[2].c0[0], tb[2].c0[3], kb[1].endMs));
+                }
+                {   // P894 route 2 property row on real OsdGraphColumns output: 400 columns over 10 s, jittered ~33 fps (some columns dense,
+                    // some empty), a 0.5 s gap (count-0 run), an amber 40 ms spike, a dense amber column. For every pair of adjacent data
+                    // columns the segment start == the previous end (exact, through OsdGraphSegY); every t3 float finite; outside the amber
+                    // zone each end lies between the two samples around the column edge; inside it each end == lastMs.
+                    std::vector<OsdGraphPoint> pp; double t = 0.01; int n = 0;
+                    while (t < 9.99) {
+                        OsdGraphPoint p; p.t = t; p.ms = 10.0 + 0.8 * std::sin(0.7 * n); p.targetMs = 10.0;   // +-0.8 ms: under the 240 Hz amber margin (1.04 ms)
+                        if (n == 150) p.ms = 40.0;
+                        if (!(t > 3.0 && t < 3.5)) pp.push_back(p);
+                        if (n == 200) { OsdGraphPoint q = p; q.t = t + 0.002; q.ms = 30.0; pp.push_back(q); }
+                        t += 0.03 + 0.01 * std::sin(1.3 * n); ++n;
+                    }
+                    const unsigned NC = 400;
+                    const auto kc = OsdGraphColumns(pp, 10.0, NC);
+                    const auto st = OsdGraphStyles(kc, 240.0);
+                    const auto tc = OsdGraphGpuCols(kc, st);
+                    const float rB[4] = { 0, 0, 400, 100 };
+                    const OsdGraphGeom gb = OsdGraphGeomFor(rB, 50.0f, 10.0f, NC, 1080);
+                    bool finite = true, joined = true, inBr = true, inZone = true; int nZone = 0, nInterp = 0, nDense = 0, nDenseAmber = 0, nEmpty = 0;
+                    for (const auto& gcol : tc) for (int q = 0; q < 4; ++q) finite = finite && std::isfinite(gcol.c0[q]) && std::isfinite(gcol.c1[q]);
+                    std::vector<int> nextAm(NC, 0); bool nxt = false;
+                    for (int i = int(NC) - 1; i >= 0; --i) { nextAm[size_t(i)] = nxt ? 1 : 0; if (kc[size_t(i)].count) nxt = st[size_t(i)].amber; }
+                    for (unsigned i = 0; i < NC; ++i) {
+                        const unsigned bb = unsigned(tc[i].c1[3]);
+                        if ((bb & kOsdGpuData) == 0u) continue;
+                        nDense += kc[i].count >= 2; nDenseAmber += kc[i].count >= 2 && st[i].amber; nEmpty += kc[i].count == 0;
+                        if (i > 0 && (unsigned(tc[i - 1].c1[3]) & kOsdGpuData) != 0u) {
+                            float s0 = 0, e0 = 0, s1 = 0, e1 = 0;
+                            OsdGraphSegY(gb, tc, int(i) - 1, s0, e0); OsdGraphSegY(gb, tc, int(i), s1, e1);
+                            joined = joined && s1 == e0;
+                        }
+                        const float e = tc[i].c0[3];
+                        if (st[i].amber || st[i].heldAmber || nextAm[i]) { ++nZone; inZone = inZone && e == kc[i].lastMs; continue; }
+                        const double edge = (i + 1.0) * 10.0 / NC; double va = NAN, vb = NAN;
+                        for (const auto& p : pp) { if (p.t <= edge) va = p.ms; else { vb = p.ms; break; } }
+                        if (std::isnan(vb)) vb = va;
+                        ++nInterp; inBr = inBr && e >= float(std::min(va, vb)) - 1e-4f && e <= float(std::max(va, vb)) + 1e-4f;
+                    }
+                    check(finite && joined && inBr && inZone && nZone >= 3 && nInterp > 300 && nDense > 10 && nDenseAmber >= 1 && nEmpty > 10,
+                          L"P894 route 2 properties on real column output: connected (start == previous end, exact), all t3 values finite, interpolated ends bracketed by their samples, amber-zone ends == last (spike shape kept)",
+                          std::format(L"finite {} joined {} bracket {} zone {} | zone cols {} interp {} dense {} dense amber {} empty {}", finite, joined, inBr, inZone, nZone, nInterp, nDense, nDenseAmber, nEmpty));
+                }
                 {   // P884 graph draw (CPU mirror of kHlsl OsdGraphDraw), known answers on a flat 0.2 background: A 10 x 100 px at (100, 50),
                     // 1080p (inset 1.25). Top 10 / target 5, flat 5 ms (line y 100): column 4 = a 10 ms amber spike (step 0.5), column 5 holds
                     // it (held excess 5 -> bit 256) and steps back at 0.5: its down-riser (105.5, 75) is AMBER (P879 drew it white), the run

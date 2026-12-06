@@ -145,6 +145,7 @@ struct OsdGraphColumn {
     float heldExcessMs = 0;   // P884: the held sample's own excess (held run / riser colour: no white edge after an amber spike)
     uint32_t count = 0;   // delivered samples in the column (0 = holds heldMs across the whole column)
     uint8_t colFlags = 0, frameFlags = 0, kinds = 0;   // kinds: bit (1 << kind) for every frame in the column, drops included
+    float endMs = NAN;    // P894 (route 2): the value at the column's right edge, linear between the samples around it (NaN = none)
 };
 
 // One column per pixel over [0, windowSec]. Count 0 holds the entering value (a flat step), count 1 is a step at stepFrac,
@@ -181,6 +182,24 @@ inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoi
             have = true; held = k.lastMs; heldT = k.targetMs; heldEx = lastEx[i];
         } else if (have) {
             k.minMs = k.maxMs = k.meanMs = k.lastMs = held; k.targetMs = heldT; k.excessMs = heldEx;
+        }
+    }
+    // P894 (route 2): endMs = the value at the right edge x = k + 1, linear between the last delivered sample at / before it and the
+    // first after it (none after: the last one held; none at / before: the entering value, pinned at x = 0). Drops are skipped.
+    std::vector<std::pair<double, double>> dv;   // (x, ms) of the delivered samples, in order
+    if (enter && !std::isnan(enter->ms)) dv.emplace_back(0.0, enter->ms);
+    for (const OsdGraphPoint& p : pts) if (!std::isnan(p.ms)) dv.emplace_back(p.t * columns / windowSec, p.ms);
+    size_t j = 0;
+    for (unsigned i = 0; i < columns; ++i) {
+        const double b = double(i) + 1.0;
+        while (j < dv.size() && dv[j].first <= b) ++j;
+        OsdGraphColumn& k = c[i];
+        if (k.colFlags & kOsdColNoData) continue;
+        if (j == 0) k.endMs = dv.empty() ? k.lastMs : float(dv[0].second);
+        else if (j == dv.size()) k.endMs = float(dv[j - 1].second);
+        else {
+            const double xa = dv[j - 1].first, xb = dv[j].first, f = xb > xa ? (b - xa) / (xb - xa) : 1.0;
+            k.endMs = float(dv[j - 1].second + (dv[j].second - dv[j - 1].second) * f);
         }
     }
     return c;
@@ -357,6 +376,8 @@ inline const wchar_t* OsdGraphTimeWord(OsdGraphTime t)
 // ---- P879 (R2a-1): the GPU column table (t3) and the CPU mirror of the shader's graph line (kHlsl OsdGraphLine) ----
 // t3 = Buffer<float4>, TWO float4 per A column (element 2i, 2i + 1), every value at full float precision:
 //   c0 = { heldMs, minMs, maxMs, lastMs }   c1 = { stepFrac 0..1, targetMs, meanMs, bits }   (bits = a small exact integer)
+//   P894: with route 2 (endMs set) the held slot carries the segment START, the last slot the END, and a dense non-amber column's
+//   mean slot the END too (no longer its mean); see OsdGraphGpuCols.
 // bits: 1 data (else NoData: nothing drawn), 2 count >= 1, 4 count >= 2, 8 amber, 16 purple, 32 step, 64 busy, 128 clipped.
 // Capacity: kOsdGraphGpuColsMax columns (4K A is 1166 px; R3a's histogram bins go after the columns) -> 2 x 1600 elements.
 struct OsdGraphGpuCol { float c0[4], c1[4]; };
@@ -376,6 +397,28 @@ inline std::vector<OsdGraphGpuCol> OsdGraphGpuCols(const std::vector<OsdGraphCol
         if (b && s.heldAmber) b |= kOsdGpuHeldAmber;
         if (s.busy) b |= kOsdGpuBusy;
         g[i] = { { k.heldMs, k.minMs, k.maxMs, k.lastMs }, { k.count ? k.stepFrac : 0.0f, k.targetMs, k.meanMs, float(b) } };
+    }
+    // P894 (route 2): the line runs through the column-edge values. Per data column with endMs, the end E = endMs, except in the amber
+    // zone (the column is amber, its held sample is amber, or the next column holding a sample is amber): E = lastMs (P890 step /
+    // apex unchanged). Packed so the unchanged shader reads it: last slot = E, mean slot = E when dense non-amber (OsdGraphSegY's
+    // end), held slot = START = the previous data column's E (its start; the riser extent uses it too). endMs NaN: P890 packing.
+    bool nextAmber = false;
+    std::vector<uint8_t> na(g.size(), 0);
+    for (size_t i = g.size(); i-- > 0;) {
+        na[i] = nextAmber ? 1 : 0;
+        if (cols[i].count) nextAmber = (unsigned(g[i].c1[3]) & kOsdGpuAmber) != 0u;
+    }
+    bool prevE = false; float pe = 0.0f;
+    for (size_t i = 0; i < g.size(); ++i) {
+        const OsdGraphColumn& k = cols[i];
+        const unsigned b = unsigned(g[i].c1[3]);
+        if ((b & kOsdGpuData) == 0u || std::isnan(k.endMs)) { prevE = false; continue; }
+        const bool amberZone = (b & (kOsdGpuAmber | kOsdGpuHeldAmber)) != 0u || na[i];
+        const float e = amberZone ? k.lastMs : k.endMs;
+        if (prevE) g[i].c0[0] = pe;
+        g[i].c0[3] = e;
+        if ((b & kOsdGpuTwo) != 0u && (b & kOsdGpuAmber) == 0u) g[i].c1[2] = e;
+        prevE = true; pe = e;
     }
     return g;
 }
