@@ -5,8 +5,15 @@
 //   Enable           DWORD 1/0                       default 1
 //   Smoother         Auto | Off | 2..16              default Auto   (NVIDIA VFG frame generation multiplier)
 //   Sharper          Auto | Off | 1..4               default Auto   (RTX Video Super Resolution quality)
-//   CleanUp          Off | On                        default Off    (DLSS 5 Neural Rendering, PushFPS "AI picture enhancement", NR;
-//                                                                    a stored Auto, from older versions, reads as Off: Auto never turns it on)
+//   NeuralRendering  Off | Auto | Custom             default Off    (DLSS 5 Neural Rendering, PushFPS "AI picture enhancement", NR; its own
+//                                                                    drop-down: Custom = the user's values below; Auto = Neural Rendering's own
+//                                                                    Auto, for now Custom's defaults (Strong). The general Auto never turns it on.
+//                                                                    Absent = read the legacy CleanUp)
+//   CleanUp          Off | On                        legacy name, still written (Custom = On, Auto = Auto, Off = Off) so an older build
+//                                                                    never starts NR from an Auto it does not know (it reads Auto as Off). Read
+//                                                                    alone when NeuralRendering is absent: On = Custom, a stored Auto = Off; when
+//                                                                    it no longer matches NeuralRendering (written later by an older build or a
+//                                                                    script) it wins. On a Mac the same key is the noise filter's switch
 //   SdrToHdr         Auto | Off | On                 default Auto   (SDR video as HDR10 when Windows HDR is on)
 //   HdrBoost         Auto | Off | Low | Medium | High   default Auto (highlight expansion of SDR to HDR; Off = SDR at 203 cd/m2)
 //   HdrMethod        Auto | RTX                      default Auto   (Auto: PushMPC's curve on every GPU; RTX: RTX Video HDR, NVIDIA RTX)
@@ -31,6 +38,8 @@
 //                                                   default Auto   (the anime upscaler: Auto = the best that fits the source and this GPU)
 //   UpscaleTarget    Screen | 1440p | 4K | 5K        default Screen
 //   CleanUpStrength  Subtle | Balanced | Strong      default Strong (Neural Rendering strength: PushFPS's presets; Strong is its default)
+//   NrTone           0..1                            default absent (Custom only: Neural Rendering tone; absent = from CleanUpStrength)
+//   NrStructure      0..1                            default absent (Custom only: Neural Rendering structure; absent = from CleanUpStrength)
 //   VsrStyle         Auto | Standard | HighBitrate | Streaming   default Auto (RTX VSR model family; Auto picks it by the source bitrate)
 //   Deband           Auto | Off | On                 default Auto   (PushMPC's own deband pass, 8-bit SDR sources)
 //   DebandStrength   Low | Medium | High             default Medium
@@ -59,6 +68,7 @@ namespace pm {
 
 inline constexpr const wchar_t* kSettingsKey = L"Software\\PushMPC";
 inline constexpr int kAuto = -1, kOff = 0;
+inline constexpr int kNrCustom = 1, kNrAuto = 2;   // Settings.cleanUp: Neural Rendering's own drop-down (never kAuto)
 inline constexpr int kMaxSmoother = 16;   // the largest fixed Smoother (NVIDIA VFG 16x; other methods stop lower)
 
 enum class FgQuality { Low = 0, Medium = 1, High = 2, Auto = 3 };
@@ -85,7 +95,8 @@ struct Settings {
     int smoother = kAuto;   // kAuto, kOff, 2..16
     int autoCap = 0;        // runtime only (never stored): Auto's multiplier cap after frames came late at the higher one
     int sharper = kAuto;    // kAuto, kOff, 1..4
-    int cleanUp = kOff;     // Neural Rendering: kOff, 1 = on (never kAuto: ParseNeuralRendering reads a legacy Auto as Off)
+    int cleanUp = kOff;     // Neural Rendering: kOff, kNrCustom (1, the old On), kNrAuto (its own Auto); never kAuto (a legacy Auto reads as Off)
+    float nrTone = -1.0f, nrStructure = -1.0f;   // Custom's exact values 0..1; < 0 = from strength (NrTone / NrStructure)
     int sdrToHdr = kAuto;   // kAuto, kOff, 1 = on
     HdrBoost hdrBoost = HdrBoost::Auto;
     HdrMethod hdrMethod = HdrMethod::Auto;
@@ -128,6 +139,16 @@ inline void StrengthValues(CleanStrength s, float& tone, float& structure)
     case CleanStrength::Balanced: tone = 0.7f; structure = 0.8f; break;
     default: tone = 1.0f; structure = 1.0f; break;
     }
+}
+inline bool NrUnit(float v) { return std::isfinite(v) && v >= 0.0f && v <= 1.0f; }
+// What Neural Rendering runs with: Custom = the strength preset, then the exact tone / structure where set; Auto (the
+// stub until Neural Rendering's own Auto lands) = Custom's defaults (Strong: 1 / 1), never the user's Custom values
+inline void NrLook(const Settings& s, float& tone, float& structure)
+{
+    if (s.cleanUp == kNrAuto) { StrengthValues(CleanStrength::Strong, tone, structure); return; }
+    StrengthValues(s.strength, tone, structure);
+    if (NrUnit(s.nrTone)) tone = s.nrTone;
+    if (NrUnit(s.nrStructure)) structure = s.nrStructure;
 }
 inline CleanStrength NearestStrength(float tone, float structure)
 {
@@ -219,12 +240,57 @@ inline int ParseOnOff(const std::wstring& s, int def)
     if (_wcsicmp(s.c_str(), L"On") == 0 || s == L"1") return 1;
     return def;
 }
-// Neural Rendering (CleanUp / cleanup / neural_rendering): Off or On only. Auto was a choice in older versions; it is
-// still accepted (old settings, scripts) and means Off: Auto never turns Neural Rendering on. Anything else keeps def.
+// Neural Rendering, legacy names (registry CleanUp, option cleanup): Off or On (= Custom). Auto was a choice in older
+// versions; it is still accepted (old settings, scripts) and means Off: the general Auto never turns Neural Rendering on.
+// Anything else keeps def.
 inline int ParseNeuralRendering(const std::wstring& s, int def)
 {
-    return ParseOnOff(s, def) == 1 ? 1 : kOff;
+    if (_wcsicmp(s.c_str(), L"Custom") == 0) return kNrCustom;
+    constexpr int kUnknown = 99;
+    const int v = ParseOnOff(s, kUnknown);
+    return v == kUnknown ? def : v == 1 ? kNrCustom : kOff;
 }
+// Neural Rendering's own drop-down (registry NeuralRendering, option neural_rendering): Off | Auto | Custom; On / 1 =
+// Custom, 0 = Off. Auto here is Neural Rendering's own Auto (kNrAuto). Anything else keeps def.
+inline int ParseNrMode(const std::wstring& s, int def)
+{
+    if (s.empty()) return def;
+    if (_wcsicmp(s.c_str(), L"Auto") == 0) return kNrAuto;
+    if (_wcsicmp(s.c_str(), L"Custom") == 0 || _wcsicmp(s.c_str(), L"On") == 0 || s == L"1") return kNrCustom;
+    if (_wcsicmp(s.c_str(), L"Off") == 0 || s == L"0") return kOff;
+    return def;
+}
+inline const wchar_t* NrModeStr(int v) { return v == kNrAuto ? L"Auto" : v == kNrCustom ? L"Custom" : L"Off"; }
+// The legacy mirror written next to NeuralRendering: Custom = On, NR's Auto = Auto (an older build and a Mac read that as
+// Off), Off = Off
+inline const wchar_t* NrLegacyStr(int v) { return v == kNrCustom ? L"On" : v == kNrAuto ? L"Auto" : L"Off"; }
+// The stored setting: NeuralRendering (the drop-down) when present, else the legacy CleanUp (On = Custom, Auto = Off).
+// When CleanUp no longer matches NeuralRendering's mirror, something wrote CleanUp later (an older build, a script): it wins.
+inline int NrFromStored(const std::wstring& neuralRendering, const std::wstring& cleanUp)
+{
+    if (neuralRendering.empty()) return ParseNeuralRendering(cleanUp, kOff);
+    const int m = ParseNrMode(neuralRendering, kOff);
+    constexpr int kUnknown = 99;
+    const int legacy = ParseOnOff(cleanUp, kUnknown);   // 1 On, kAuto, kOff; kUnknown = absent or another word: ignored
+    const bool matches = legacy == kUnknown || (legacy == 1 && m == kNrCustom) || (legacy == kAuto && m == kNrAuto) || (legacy == kOff && m == kOff);
+    return matches ? m : ParseNeuralRendering(cleanUp, kOff);
+}
+// The page has no controls for Custom's exact values: it keeps the stored ones while its strength is the stored strength,
+// and drops them (back to the preset's values) when the user picks another strength
+inline void KeepNrExact(Settings& page, const Settings& stored)
+{
+    const bool same = page.strength == stored.strength;
+    page.nrTone = same ? stored.nrTone : -1.0f;
+    page.nrStructure = same ? stored.nrStructure : -1.0f;
+}
+// Custom's exact tone / structure: 0..1; empty, unparsable or out of range = -1 (from the strength preset)
+inline float ParseNrUnit(const std::wstring& s)
+{
+    if (s.empty()) return -1.0f;
+    wchar_t* end = nullptr; const double v = std::wcstod(s.c_str(), &end);
+    return end != s.c_str() && NrUnit(float(v)) ? float(v) : -1.0f;
+}
+inline std::wstring NrUnitStr(float v) { if (!NrUnit(v)) return {}; wchar_t b[32]; std::swprintf(b, 32, L"%.2f", double(v)); return b; }
 
 inline std::wstring RegReadStr(HKEY k, const wchar_t* name)
 {
@@ -253,7 +319,9 @@ inline Settings LoadSettings()
     s.enable = RegReadBool(k, L"Enable", true);
     s.smoother = ParseChoice(RegReadStr(k, L"Smoother"), 2, kMaxSmoother, kAuto);
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
-    s.cleanUp = ParseNeuralRendering(RegReadStr(k, L"CleanUp"), kOff);
+    s.cleanUp = NrFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"));
+    s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
+    s.nrStructure = ParseNrUnit(RegReadStr(k, L"NrStructure"));
     s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);
     s.preset = ParseAutoPreset(RegReadStr(k, L"AutoPreset"), AutoPreset::Visuals);
     const std::wstring q = RegReadStr(k, L"FgQuality");
@@ -323,7 +391,8 @@ inline bool SaveSettings(const Settings& s)
     dw(L"Enable", s.enable);
     str(L"Smoother", ChoiceStr(s.smoother));
     str(L"Sharper", ChoiceStr(s.sharper));
-    str(L"CleanUp", OnOffStr(s.cleanUp));
+    str(L"NeuralRendering", NrModeStr(s.cleanUp));
+    str(L"CleanUp", NrLegacyStr(s.cleanUp));   // legacy mirror: an older build reads only this (Auto there = Off)
     str(L"SdrToHdr", OnOffStr(s.sdrToHdr));
     str(L"AutoPreset", AutoPresetStr(s.preset));
     str(L"FgQuality", FgQualityStr(s.fgQuality));
@@ -334,6 +403,8 @@ inline bool SaveSettings(const Settings& s)
     str(L"SettingsVersion", L"2");
     str(L"UpscaleTarget", TargetStr(s.target));
     str(L"CleanUpStrength", StrengthStr(s.strength));
+    if (NrUnit(s.nrTone)) str(L"NrTone", NrUnitStr(s.nrTone)); else RegDeleteValueW(k, L"NrTone");
+    if (NrUnit(s.nrStructure)) str(L"NrStructure", NrUnitStr(s.nrStructure)); else RegDeleteValueW(k, L"NrStructure");
     str(L"VsrStyle", VsrStyleStr(s.vsrStyle));
     str(L"Deband", OnOffStr(s.deband));
     str(L"DebandStrength", DebandStrengthStr(s.debandStrength));

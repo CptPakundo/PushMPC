@@ -1223,6 +1223,57 @@ int main()
             const Choice ca = Decide({}, low4k, d4k, {}, {});
             check(ca.predictedMs <= ca.budgetMs && !ca.nr, L"Auto's own plan for a low-bitrate 4K HDR source fits its budget, without Neural Rendering",
                   std::format(L"{}x nr {} {:.1f} of {:.1f} ms", ca.multiplier, int(ca.nr), ca.predictedMs, ca.budgetMs));
+            // NR drop-down Off | Auto | Custom (NR T1a): the stored values. NeuralRendering wins when present; absent = the
+            // legacy CleanUp (On = Custom, a legacy Auto = Off); option neural_rendering=auto is NR's own Auto
+            check(NrFromStored(L"", L"") == kOff && NrFromStored(L"", L"On") == kNrCustom && NrFromStored(L"", L"Auto") == kOff &&
+                  NrFromStored(L"", L"Off") == kOff && NrFromStored(L"Auto", L"Auto") == kNrAuto && NrFromStored(L"Custom", L"On") == kNrCustom &&
+                  NrFromStored(L"Off", L"Off") == kOff && NrFromStored(L"Auto", L"") == kNrAuto && NrFromStored(L"Custom", L"nonsense") == kNrCustom &&
+                  ParseNrMode(L"on", kOff) == kNrCustom && ParseNrMode(L"nonsense", kNrAuto) == kNrAuto &&
+                  ParseNeuralRendering(L"Custom", kOff) == kNrCustom && ParseNeuralRendering(L"nonsense", kNrAuto) == kNrAuto,
+                  L"NR drop-down: default Off; legacy CleanUp On = Custom, a legacy Auto = Off; NeuralRendering Off / Auto / Custom read first");
+            // a CleanUp written later (an older build, a test script) that no longer matches the mirror wins: Off stays off
+            check(NrFromStored(L"Custom", L"Off") == kOff && NrFromStored(L"Auto", L"Off") == kOff && NrFromStored(L"Off", L"On") == kNrCustom &&
+                  NrFromStored(L"Auto", L"On") == kNrCustom && NrFromStored(L"Custom", L"Auto") == kOff && NrLegacyStr(kNrAuto) == std::wstring(L"Auto") &&
+                  ParseNeuralRendering(NrLegacyStr(kNrAuto), kNrCustom) == kOff,
+                  L"NR drop-down: a later legacy CleanUp wins over a stale NeuralRendering; an older build reads NR's Auto as Off");
+            {   // the page keeps Custom's exact values while its strength is unchanged; another strength drops them
+                Settings stored; stored.strength = CleanStrength::Balanced; stored.nrTone = 0.6f; stored.nrStructure = 0.9f;
+                Settings same; same.strength = CleanStrength::Balanced; KeepNrExact(same, stored);
+                Settings other; other.strength = CleanStrength::Subtle; KeepNrExact(other, stored);
+                check(same.nrTone == 0.6f && same.nrStructure == 0.9f && other.nrTone < 0 && other.nrStructure < 0,
+                      L"NR drop-down: the page keeps Custom's exact values until another strength is picked");
+            }
+            {   // the saved words read back: the three modes (with their legacy mirror), Custom's exact values
+                bool rt = true;
+                for (int m : { kOff, kNrAuto, kNrCustom }) rt = rt && ParseNrMode(NrModeStr(m), -7) == m && NrFromStored(NrModeStr(m), NrLegacyStr(m)) == m;
+                rt = rt && ParseNrUnit(NrUnitStr(0.35f)) == 0.35f && ParseNrUnit(NrUnitStr(1.0f)) == 1.0f && ParseNrUnit(L"") < 0 && ParseNrUnit(L"1.5") < 0 &&
+                     ParseNrUnit(L"x") < 0 && NrUnitStr(-1.0f).empty();
+                check(rt, L"NR drop-down: Off / Auto / Custom and Custom's tone / structure survive a save and load (the words written)");
+            }
+            {   // what runs: Custom = the strength preset, then the exact values; NR's Auto = Custom's defaults (1 / 1), not the user's values
+                Settings cu; cu.cleanUp = kNrCustom; cu.strength = CleanStrength::Subtle;
+                float t0 = 0, s0 = 0; NrLook(cu, t0, s0);
+                cu.nrTone = 0.25f; float t1 = 0, s1 = 0; NrLook(cu, t1, s1);
+                Settings au = cu; au.cleanUp = kNrAuto; float t2 = 0, s2 = 0; NrLook(au, t2, s2);
+                check(t0 == 0.4f && s0 == 0.5f && t1 == 0.25f && s1 == 0.5f && t2 == 1.0f && s2 == 1.0f,
+                      L"NR drop-down: Custom runs its preset and exact values; NR's Auto runs Custom's defaults",
+                      std::format(L"custom {:.2f}/{:.2f}, exact {:.2f}/{:.2f}, auto {:.2f}/{:.2f}", t0, s0, t1, s1, t2, s2));
+            }
+            {   // the general Auto never turns NR on: both presets, at low bitrate with headroom (1080p and 4K)
+                Settings sm; sm.preset = AutoPreset::Smoothness;
+                const Choice v1 = Decide({}, low1080, d60, {}, {}), s1 = Decide(sm, low1080, d60, {}, {});
+                const Choice v4 = Decide({}, low4k, d4k, {}, {}), s4 = Decide(sm, low4k, d4k, {}, {});
+                check(!v1.nr && !s1.nr && !v4.nr && !s4.nr, L"NR drop-down Off: the general Auto never turns it on (Prefer visuals and Prefer smoothness, 1080p and 4K)",
+                      std::format(L"{} {} {} {}", int(v1.nr), int(s1.nr), int(v4.nr), int(s4.nr)));
+                // NR's own Auto: on where Custom is, and off without an NR runtime and on battery (Light)
+                Settings na; na.cleanUp = kNrAuto;
+                const Choice a1 = Decide(na, low1080, d60, {}, {});
+                const Choice ag = Decide(na, low1080, d60, {}, Family(kGtx, L"GTX 1660"));
+                const Choice ab = Decide(na, low1080, d60Battery, {}, {});
+                check(a1.nr && a1.cleanNote == L"on (Auto)" && !ag.nr && ag.cleanNote.rfind(L"off, ", 0) == 0 && !ab.nr && ab.cleanNote == L"off (on battery)",
+                      L"NR drop-down Auto: on (Custom's defaults); off without an NR runtime and on battery (Light)",
+                      a1.cleanNote + L" / " + ag.cleanNote + L" / " + ab.cleanNote);
+            }
         }
         wprintf(L"  vendor paths: %d failed\n", fails);
     }

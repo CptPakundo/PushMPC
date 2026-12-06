@@ -29,8 +29,13 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     if (key == L"enable") { s.enable = !(is(L"0") || is(L"off") || is(L"false")); return true; }
     if (key == L"smoother") { s.smoother = pm::ParseChoice(v, 2, pm::kMaxSmoother, s.smoother); if (is(L"1")) s.smoother = pm::kOff; return true; }
     if (key == L"sharper") { s.sharper = pm::ParseChoice(v, 1, 4, s.sharper); return true; }
-    // Neural Rendering: off / on (a legacy auto is off: Auto never turns it on); neural_rendering is the same key
-    if (key == L"cleanup" || key == L"neural_rendering") { s.cleanUp = pm::ParseNeuralRendering(v, s.cleanUp); return true; }
+    // Neural Rendering's drop-down: neural_rendering = off | auto | custom (on = custom; auto = Neural Rendering's own Auto).
+    // The legacy cleanup keeps its meaning: off / on (= custom), a legacy auto is off (the general Auto never turns it on)
+    if (key == L"neural_rendering") { s.cleanUp = pm::ParseNrMode(v, s.cleanUp); return true; }
+    if (key == L"cleanup") { s.cleanUp = pm::ParseNeuralRendering(v, s.cleanUp); return true; }
+    // Custom's exact values 0..1 (anything else = from the strength preset)
+    if (key == L"neural_rendering_tone") { s.nrTone = pm::ParseNrUnit(v); return true; }
+    if (key == L"neural_rendering_structure") { s.nrStructure = pm::ParseNrUnit(v); return true; }
     if (key == L"sdr_to_hdr") { s.sdrToHdr = pm::ParseOnOff(v, s.sdrToHdr); return true; }
     if (key == L"deband") { s.deband = pm::ParseOnOff(v, s.deband); return true; }
     // what Auto spends the GPU on first: visuals | smoothness (performance = smoothness, balanced = visuals; unknown words
@@ -133,7 +138,7 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     p.multiplier = 1; p.srQuality = 2; p.srTarget = PUSHCORE_SR_TARGET_4K; p.vfgQuality = 1;
     p.srFamily = PUSHCORE_SR_FAMILY_STANDARD; p.deband = 0; p.debandStrength = uint32_t(s.debandStrength);
     p.fgBackend = PUSHCORE_FG_VFG; p.fgTier = 1; p.srMethod = PUSHCORE_SR_METHOD_RTX; p.cutGuard = 1; p.fgLite = 0;
-    pm::StrengthValues(s.strength, p.nrTone, p.nrStructure);
+    pm::NrLook(s, p.nrTone, p.nrStructure);
     if (!s.enable) return p;
     p.sr = c.sr ? 1 : 0;
     p.srQuality = c.srLevel >= 1 ? uint32_t(c.srLevel) : 2u;
