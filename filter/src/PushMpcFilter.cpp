@@ -2996,6 +2996,11 @@ private:
     ComPtr<ID3D11ComputeShader> m_csRgb2P010Y, m_csRgb2P010UV, m_csP0102P010Y, m_csP0102P010UV;
     ComPtr<ID3D11Buffer> m_cbOsd;   // the OSD (b5) and its glyph atlas (t2)
     ComPtr<ID3D11ShaderResourceView> m_osdSrv;
+    // P902 (R4b): graph A live: t3 = Buffer<float4> 3 x kOsdGraphGpuColsMax (OsdGraphGpuCol), uploaded only while the box shows the
+    // graph; the ring the deliverer feeds (floor latch at Push) and the drawing thread snapshots (OsdGraphLive, ~360 KB, heap)
+    ComPtr<ID3D11Buffer> m_osdGraphBuf; ComPtr<ID3D11ShaderResourceView> m_osdGraphSrv;
+    std::unique_ptr<OsdGraphLive<>> m_osdGraph = std::make_unique<OsdGraphLive<>>();
+    double m_osdGraphTgtUs = 0.0; uint32_t m_osdGraphFile = ~0u, m_osdGraphGen = ~0u;   // deliverer only: last non-zero target, reset keys
     float m_osdGlyph[pm::kOsdAtlasGlyphs][2] = {};   // atlas x, width (pixels)
     float m_osdAtlasW = 1.0f, m_osdCellH = 1.0f;
     std::mutex m_osdLock; std::wstring m_osdText, m_osdKey;   // what the OSD says (the status thread composes it; lines joined by '\n'; P867: plain text, marks stripped; key = with marks)
@@ -3074,7 +3079,7 @@ private:
     std::atomic<double> m_osdUntilMs = 0.0;          // Brief: shown until this QpcMs
     std::atomic<bool> m_updateTried = false;         // the automatic update check ran in this playback
     void BuildOsdAtlas(ID3D11Device* dev);
-    void FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw);
+    void FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw, bool graph);
     void OsdBrief() { m_osdUntilMs = QpcMs(Qpc()) + 3000.0; }
     void ApplyMpcVrLive(DWORD nits);
     ComPtr<ID3D11Buffer> m_cbSrc, m_cbDv, m_cbDvx;   // m_cbDvx: the exact Dolby Vision P5 reshaping (b4)
@@ -3651,6 +3656,14 @@ HRESULT CPushMpcFilter::CreateDevice(UINT preferredIndex)
         D3D11_BUFFER_DESC obd = cbd; obd.ByteWidth = UINT(sizeof(OsdCb));
         dev->CreateBuffer(&obd, nullptr, &m_cbOsd);
         BuildOsdAtlas(dev.Get());
+        {   // P902: t3 (graph A columns), the same layout osd_picture binds: R32G32B32A32_FLOAT buffer SRV, 3 float4 per column
+            D3D11_BUFFER_DESC gd{}; gd.ByteWidth = UINT(kOsdGraphGpuColsMax * sizeof(OsdGraphGpuCol)); gd.Usage = D3D11_USAGE_DEFAULT; gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = UINT(kOsdGraphGpuColsMax * (sizeof(OsdGraphGpuCol) / 16));
+            if (FAILED(dev->CreateBuffer(&gd, nullptr, &m_osdGraphBuf)) || FAILED(dev->CreateShaderResourceView(m_osdGraphBuf.Get(), &sv, &m_osdGraphSrv))) {
+                m_osdGraphBuf.Reset(); m_osdGraphSrv.Reset(); Log("OSD: the graph column buffer could not be made: no graph in the status box");
+            }
+        }
         D3D11_BUFFER_DESC xbd = cbd; xbd.ByteWidth = 178 * 16;
         dev->CreateBuffer(&xbd, nullptr, &m_cbDvx);
     }
@@ -3744,10 +3757,10 @@ void CPushMpcFilter::Draw(ID3D11DeviceContext* def, CD3D11Sample* s, ID3D11Pixel
     def->PSSetShaderResources(0, b ? 2 : 1, srv);
     ID3D11SamplerState* smp = m_sampler.Get();
     def->PSSetSamplers(0, 1, &smp);
-    FillOsd(def, s->fmt.w, s->fmt.h, ps == m_psRgb.Get());
+    FillOsd(def, s->fmt.w, s->fmt.h, ps == m_psRgb.Get(), ps == m_psRgb.Get());   // P902: graph A only on the SDR draw (PS_RGB)
     ID3D11Buffer* cb[6] = { m_cb.Get(), nullptr, nullptr, m_cbDv.Get(), m_cbDvx.Get(), m_cbOsd.Get() };
     def->PSSetConstantBuffers(0, 6, cb);
-    { ID3D11ShaderResourceView* o = m_osdSrv.Get(); def->PSSetShaderResources(2, 1, &o); }
+    { ID3D11ShaderResourceView* o[2] = { m_osdSrv.Get(), m_osdGraphSrv.Get() }; def->PSSetShaderResources(2, 2, o); }   // t2 atlas, t3 graph
     def->OMSetBlendState(nullptr, nullptr, 0xffffffff);
     def->RSSetState(nullptr);
     def->Draw(3, 0);
@@ -3767,7 +3780,7 @@ void CPushMpcFilter::SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample*
         itm.on && !m_cfg.itmBypass ? 1.0f : 0.0f, { itm.gamma, itm.pw, k, itm.t }, { itm.p, itm.mix, 1.0f, 0.0f },
         { itm.rtx && !m_cfg.itmBypass ? 1.0f : 0.0f, std::clamp(k, 0.0f, 1.0f), itm.pw, 0.0f } };
     def->UpdateSubresource(m_cbSrc.Get(), 0, nullptr, &src, 0, 0);
-    FillOsd(def, s->fmt.w, s->fmt.h, sdrIn || !srcSdr);
+    FillOsd(def, s->fmt.w, s->fmt.h, sdrIn || !srcSdr, false);   // P902: the compute paths draw no graph (OsdApply pq = true)
     ID3D11Buffer* cb[6] = { m_cb.Get(), m_cbSize.Get(), m_cbSrc.Get(), m_cbDv.Get(), m_cbDvx.Get(), m_cbOsd.Get() };
     def->CSSetConstantBuffers(0, 6, cb);
     { ID3D11ShaderResourceView* o = m_osdSrv.Get(); def->CSSetShaderResources(2, 1, &o); }
@@ -3944,7 +3957,7 @@ void CPushMpcFilter::BuildOsdAtlas(ID3D11Device* dev)
     if (!m_osdSrv) Log("OSD: the glyph atlas could not be made: no on-screen status");
 }
 // the OSD's constants for one output frame of w x h (top-left, text height 2.2 % of the frame)
-void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw)
+void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw, bool graph)
 {
     if (!m_cbOsd) return;
     OsdCb o{};   // about 10 KB on this thread's stack
@@ -3964,10 +3977,16 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
     // no box until the status thread has composed the lines (F-UI3: an empty box for the first second)
     const bool visible = !lines.empty() && (mode == pm::OsdMode::Always || QpcMs(Qpc()) < m_osdUntilMs.load());
     if (visible) {
-        const pm::OsdLayout l = pm::OsdLayoutFor(lines, m_osdGlyph, m_osdCellH, w, h, m_cfg.user.osdCorner == pm::OsdCorner::TopRight);   // P873
-        pm::OsdCbFill(o, l, m_osdGlyph, m_osdAtlasW, m_osdCellH);   // P882: shared with osd_picture's GPU path; no graph (on = 0) until R4b
-        // P899: R4b builds graph A with pm::OsdGraphBuildA (OsdFrameRing snapshot, now = Qpc(), QPC frequency: the fixed absolute grid,
-        // the exact path osd_picture draws and auto_test proves) and passes its geom to OsdCbFill and its t3 to t3
+        // P902 (R4b): one shared body (pm::OsdCbFillLive, osd_picture's live arm and auto_test call it): Stats detail on the SDR draw
+        // = the graph block + graph A from the live ring (OsdGraphBuildA: snapshot, now = Qpc(), QPC frequency = the fixed absolute grid)
+        // and its t3; otherwise the old box exactly and no t3 upload
+        const bool showGraph = graph && m_osdGraphSrv && m_cfg.user.osdDetail == pm::OsdDetail::Stats;
+        std::vector<OsdGraphGpuCol> t3;
+        if (pm::OsdCbFillLive(o, lines, m_osdGlyph, m_osdAtlasW, m_osdCellH, w, h, m_cfg.user.osdCorner == pm::OsdCorner::TopRight, showGraph,
+                              m_osdGraph.get(), Qpc(), QpcFreq(), t3)) {
+            const D3D11_BOX bx{ 0, 0, 0, UINT(t3.size() * sizeof(OsdGraphGpuCol)), 1, 1 };   // from byte 0 (deferred-context safe)
+            def->UpdateSubresource(m_osdGraphBuf.Get(), 0, &bx, t3.data(), 0, 0);
+        }
     }
     def->UpdateSubresource(m_cbOsd.Get(), 0, nullptr, &o, 0, 0);
 }
@@ -5739,6 +5758,19 @@ void CPushMpcFilter::DelivererLoop()
             }
         }
         { const uint32_t fi = m_ftN.load(std::memory_order_relaxed); m_ftQpc[fi % kFtRing].store(q0, std::memory_order_relaxed); m_ftN.store(fi + 1, std::memory_order_release); }
+        // P902 (R4b): graph A's ring, only while the box can show the graph (OSD on, Stats detail; else Feed returns at once). Target =
+        // the source pair step / multiplier (the last non-zero one; none yet = no feed); the latch restarts on a new file or a seek
+        if (const bool want = m_cfg.user.osd != pm::OsdMode::Off && m_cfg.user.osdDetail == pm::OsdDetail::Stats; !want) m_osdGraph->Feed({}, 0.0, 0.0, false);
+        else {
+            if (itStep > 0) m_osdGraphTgtUs = double(itStep) / 10.0 / double(std::max<uint32_t>(1, m_mult));
+            const uint32_t fs = m_osdFileSerial.load(std::memory_order_relaxed);
+            if (fs != m_osdGraphFile || it.gen != m_osdGraphGen) { m_osdGraphFile = fs; m_osdGraphGen = it.gen; m_osdGraph->Reset(); }
+            if (m_osdGraphTgtUs > 0.0) {
+                OsdFrameSample gs; gs.qpc = q0; gs.presentQpc = q1; gs.due = it.start; gs.targetUs = uint32_t(std::lround(m_osdGraphTgtUs));
+                gs.kind = uint8_t(it.kind); gs.fgLevel = uint8_t(m_fgLevel.load()); gs.timeSrc = kOsdTsHanded | kOsdTsPresented;
+                m_osdGraph->Feed(gs, QpcFreq(), m_leadHz.load(), true);
+            }
+        }
         m_osdQueue.store(int(depth), std::memory_order_relaxed);
         // P370: column 11 = late at the Deliver start (ms; nan when the clock was not readable)
         if (m_csv) fprintf(m_csv, "%.3f,%.3f,%.3f,%d,%llu,%.3f,%zu,%.3f,0,%d,%.3f\n", QpcMs(q0), QpcMs(q1 - q0), it.start / 1e4, it.kind, it.src, lateMs, depth, QpcMs(q0 - it.copiedQpc), m_fgLevel.load(),

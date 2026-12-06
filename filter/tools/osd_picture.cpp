@@ -289,6 +289,11 @@ int wmain(int argc, wchar_t** argv)
     const int graphSeq = argc > 13 ? _wtoi(argv[13]) : 0;
     const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? OsdGraphBlockH(h) : 0.0f);
     std::vector<OsdGraphGpuCol> gcols; OsdGraphGeom ggeom;
+    // P902: PM_P902_LIVE=1 = the filter's live path: an OsdGraphLive fed in order from the UNSTAMPED frames (Feed: floor latch at
+    // Push), the GPU cbuffer + t3 from OsdCbFillLive (the filter's FillOsd body); the CPU mirror stays OsdGraphBuildA(stamped frames)
+    bool liveArm = false;
+    { char pv[8] = {}; size_t pn = 0; liveArm = getenv_s(&pn, pv, sizeof pv, "PM_P902_LIVE") == 0 && pn > 1 && pv[0] == '1'; }
+    std::unique_ptr<OsdGraphLive<>> liveG; int64_t liveNow = 0; double liveF = 0.0;
     if (graphSeq > 0 && lo.graphCols > 0) {
         const double F = 1e7; const int64_t B0 = 1000000000;
         auto Q = [&](double t) { return B0 + int64_t(std::llround(t * F)); };
@@ -319,6 +324,11 @@ int wmain(int argc, wchar_t** argv)
             const double t = k / fps + (graphSeq == 5 ? 0.0005 : dense ? 0.0 : 0.0001) * std::sin(k * 2.39996);
             if (t > nowT) break;
             add(t, tgt, dense ? uint8_t(k % 4 == 0 ? kOsdFrReal : kOsdFrGen) : uint8_t(k % 3 == 0 ? kOsdFrReal : kOsdFrGen), 0);
+        }
+        if (liveArm) {   // P902: fed before the stamping below (Feed clears flags / floor itself anyway)
+            liveG = std::make_unique<OsdGraphLive<>>();
+            for (const OsdFrameSample& s : fr) liveG->Feed(s, F, 240.0, true);
+            liveNow = Q(nowT); liveF = F;
         }
         OsdGraphStampFloors(fr, F, 240.0);   // P901: the fill floor latched in feed order (R4b's feeder does it at Push)
         bool noGrid = false;
@@ -477,9 +487,17 @@ int wmain(int argc, wchar_t** argv)
         gpuOk = passMax == 0;
         // the real draw: cbuffer O by the filter's own OsdCbFill (graph params when a sequence is drawn), t3 from OsdGraphGpuCols
         auto cb = std::make_unique<OsdCb>();
-        if (!lo.lines.empty()) OsdCbFill(*cb, lo, glyph, float(aw), cellH, ggeom.scale[3] > 0.5f ? &ggeom : nullptr);
+        std::vector<OsdGraphGpuCol> t3live; bool upload = false;
+        if (liveArm) {
+            if (!lo.lines.empty()) upload = OsdCbFillLive(*cb, lines, glyph, float(aw), cellH, w, h, rightCorner, graphSeq > 0, liveG.get(), liveNow, liveF, t3live);
+            const bool t3eq = t3live.size() == gcols.size() && (t3live.empty() || std::memcmp(t3live.data(), gcols.data(), t3live.size() * sizeof(OsdGraphGpuCol)) == 0);
+            const bool geq = std::memcmp(cb->graphA, ggeom.a, 16) == 0 && std::memcmp(cb->graphScale, ggeom.scale, 16) == 0 && std::memcmp(cb->graphStyle, ggeom.style, 16) == 0;
+            printf("LIVE arm (OsdCbFillLive): graph %s, upload %s, t3 %zu cols, live t3 bytes == BuildA t3: %s, geom == BuildA geom: %s\n",
+                   graphSeq > 0 ? "on" : "off", upload ? "yes" : "no", t3live.size(), t3eq ? "yes" : "NO", geq ? "yes" : "NO");
+        } else if (!lo.lines.empty()) OsdCbFill(*cb, lo, glyph, float(aw), cellH, ggeom.scale[3] > 0.5f ? &ggeom : nullptr);
         std::vector<uint8_t> gpu;
-        if (!GpuRender(src, *cb, atlas, aw, gcols.empty() ? nullptr : &gcols, bg, w, h, gpu, dev, L"")) { printf("GPU FAIL: %s\n", dev.c_str()); return 6; }
+        const std::vector<OsdGraphGpuCol>& gpuT3 = liveArm ? t3live : gcols;
+        if (!GpuRender(src, *cb, atlas, aw, gpuT3.empty() ? nullptr : &gpuT3, bg, w, h, gpu, dev, L"")) { printf("GPU FAIL: %s\n", dev.c_str()); return 6; }
         SavePng(named(L"-gpu", L".png"), gpu, w, h);
         // the comparison: per pixel max |diff| over channels; heat = x32 (gain), red; regions: frame, box rect, graph A rect
         std::vector<uint8_t> heat(size_t(w) * h * 3, 0);

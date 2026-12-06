@@ -908,5 +908,24 @@ inline void OsdCbFill(OsdCb& o, const OsdLayout& l, const float glyph[kOsdAtlasG
     for (int i = 0; i < int(OsdCol::Count); ++i) for (int k = 0; k < 3; ++k) o.pal[i][k] = kOsdPalette[i][k];
     if (graph) { std::memcpy(o.graphA, graph->a, sizeof(o.graphA)); std::memcpy(o.graphScale, graph->scale, sizeof(o.graphScale)); std::memcpy(o.graphStyle, graph->style, sizeof(o.graphStyle)); }
 }
+// P902 (R4b): the filter's FillOsd body for a visible box (osd_picture's PM_P902_LIVE arm and auto_test call the same function).
+// graph = the box shows graph A (Stats detail on the SDR draw): the layout gets the graph block, A is built from the live ring
+// (OsdGraphLive::Build) and its t3 goes to `t3`; returns true = upload t3. Otherwise the old box exactly, t3 untouched, false (no upload).
+template <uint32_t N>
+inline bool OsdCbFillLive(OsdCb& o, const std::vector<std::wstring>& lines, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH,
+                          unsigned w, unsigned h, bool right, bool graph, const OsdGraphLive<N>* live, int64_t nowQpc, double qpcFreq,
+                          std::vector<OsdGraphGpuCol>& t3)
+{
+    graph = graph && live != nullptr;
+    const OsdLayout l = OsdLayoutFor(lines, glyph, cellH, w, h, right, graph ? OsdGraphBlockH(h) : 0.0f);
+    if (graph && l.graphCols > 0) {
+        OsdGraphBuiltA ba = live->Build(nowQpc, qpcFreq, l.graphA, unsigned(l.graphCols), h);
+        OsdCbFill(o, l, glyph, atlasW, cellH, &ba.geom);
+        t3 = std::move(ba.t3);
+        return !t3.empty();
+    }
+    OsdCbFill(o, l, glyph, atlasW, cellH);
+    return false;
+}
 
 }   // namespace pm

@@ -460,7 +460,7 @@ inline const wchar_t* OsdGraphTimeWord(OsdGraphTime t)
 }
 
 // ---- P879 (R2a-1): the GPU column table (t3) and the CPU mirror of the shader's graph line (kHlsl OsdGraphLine) ----
-// t3 = Buffer<float4>, TWO float4 per A column (element 2i, 2i + 1), every value at full float precision:
+// t3 = Buffer<float4>, THREE float4 per A column since P901 (element 3i, 3i + 1, 3i + 2), every value at full float precision:
 //   c0 = { heldMs, minMs, maxMs, lastMs }   c1 = { stepFrac 0..1, targetMs, meanMs, bits }   (bits = a small exact integer)
 //   P894: with route 2 (endMs set) the held slot carries the segment START, the last slot the END, and a dense non-amber column's
 //   mean slot the END too (no longer its mean); see OsdGraphGpuCols.
@@ -551,6 +551,42 @@ inline OsdGraphBuiltA OsdGraphBuildA(const std::vector<OsdFrameSample>& s, int64
     }
     return r;
 }
+// P902 (R4b): the filter's live graph A. The deliverer calls Feed once per delivered (or dropped) output frame; the drawing thread
+// calls Build. Feed with want = false does nothing (zero cost while the graph is not wanted); the off -> on edge and Reset (file change,
+// seek) clear the latch and move the snapshot base, so a graph opened mid-run fills down to the target. The latch runs per delivered
+// interval of the plotted time (`which`) with OsdGraphStampFloors' chain rules (time 0 skipped, drops pushed unstamped and leave the
+// chain alone), and Build uses the refresh rate the latch last used, so an amber column always holds its run samples' floors.
+template <uint32_t N = 8192>
+struct OsdGraphLive {
+    OsdFrameRing<N> ring;
+    std::atomic<uint64_t> base{0};          // first ring index of this file / since the last seek or off -> on edge
+    std::atomic<double> refreshHz{0.0};     // the refresh rate the latch used (Build uses the same)
+    OsdGraphTime which = OsdGraphTime::Handed;   // set before the first Feed; never changed while feeding
+    // deliverer thread only
+    OsdGraphFloorLatch latch; int64_t prev = 0; bool on = false;
+    void Reset() { latch = OsdGraphFloorLatch{}; prev = 0; base.store(ring.count.load(std::memory_order_relaxed), std::memory_order_release); }
+    void Feed(OsdFrameSample s, double qpcFreq, double hz, bool want) {
+        if (!want) { on = false; return; }
+        if (!on) { on = true; Reset(); }
+        refreshHz.store(hz, std::memory_order_relaxed);
+        s.flags = uint8_t(s.flags & ~kOsdFlRun); s.floorMs = NAN;
+        if ((s.flags & kOsdFlDropped) == 0 && qpcFreq > 0) {
+            if (const int64_t tq = OsdSampleTime(s, which); tq != 0) {
+                if (prev != 0) {
+                    bool run = false;
+                    s.floorMs = latch.Next(double(tq - prev) * 1000.0 / qpcFreq, s.targetUs / 1000.0, hz, run);
+                    if (run) s.flags = uint8_t(s.flags | kOsdFlRun);
+                }
+                prev = tq;
+            }
+        }
+        ring.Push(s);
+    }
+    OsdGraphBuiltA Build(int64_t nowQpc, double qpcFreq, const float rectA[4], unsigned cols, unsigned outH) const {
+        return OsdGraphBuildA(ring.Snapshot(base.load(std::memory_order_acquire)), nowQpc, qpcFreq, 4.0, rectA, cols, outH,
+                              refreshHz.load(std::memory_order_relaxed), which);
+    }
+};
 // Mirror of kHlsl OsdSegCov / OsdGraphY / OsdGraphLine (same names, same statement order): 1-px analytic AA of an axis-aligned
 // stroke segment, coverage = saturate(half width + 0.5 - distance to the segment).
 inline float OsdSat(float v) { return std::clamp(v, 0.0f, 1.0f); }

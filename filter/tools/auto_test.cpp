@@ -4170,6 +4170,70 @@ int main()
                           std::format(L"floor {:.4f}: (a) {}/{} (b) {}/{} (c) off-edge {}/{} (c2) start gone {}/{} (d) mid-run = target {}/{}; ring round trip {}/{}",
                                       expF, oA, aA, oB, aB, oC, aC, oC2, aC2, oD, aD, rt, A.size()));
                 }
+                {   // P902 (R4b) the filter's live path: OsdGraphLive fed frame by frame (floor latch at Push) + OsdCbFillLive (the filter's
+                    // FillOsd body). 72 fps at QPC 1e13, target 27.778, line 13.9 ms, frames 0..71 every third = a 1 s run below the target,
+                    // 240 Hz. (a) on, 1080p + 4K: cbuffer + t3 byte-identical to stamp (OsdGraphStampFloors) + OsdGraphBuildA + OsdCbFill
+                    // (base 0, fewer than N - 1 samples: the re-stamped snapshot is an independent reference); (b) off: false, sentinel t3
+                    // untouched, cbuffer == the no-graph OsdCbFill, graph on = 0; on with live = nullptr: false too; (c) Reset mid-run: the
+                    // run's floor = its target, the snapshot holds only post-reset samples; (d) want = false: ring count unchanged, the
+                    // off -> on edge restarts the latch (floor = target).
+                    const double F7 = 1e7; const int64_t qe = 10000000000000LL;
+                    std::vector<OsdFrameSample> A;
+                    for (int k = -360; k <= 400; ++k) {
+                        if (k > 0 && k < 72 && k % 3 != 0) continue;
+                        OsdFrameSample s; s.qpc = qe + std::llround(k * F7 / 72.0); s.targetUs = 27778u; s.kind = kOsdFrReal; A.push_back(s);
+                    }
+                    float gl[kOsdAtlasGlyphs][2] = {};
+                    for (int i = 0; i < kOsdAtlasGlyphs; ++i) { gl[i][0] = float(i * 30); gl[i][1] = 24.0f; }
+                    const std::vector<std::wstring> ln = { L"PushMPC  graph test", L"Output\t72.000 fps", L"Frames\t13.9 ms" };
+                    auto live = std::make_unique<OsdGraphLive<>>();
+                    for (const auto& s : A) live->Feed(s, F7, 240.0, true);
+                    std::vector<OsdFrameSample> St = A; OsdGraphStampFloors(St, F7, 240.0);
+                    const int64_t nowQ = qe + std::llround(2.0 * F7);
+                    int eqOn = 0, upOn = 0; size_t colsOn = 0;
+                    for (unsigned oh : { 1080u, 2160u }) {
+                        const unsigned ow = oh * 16 / 9;
+                        auto cL = std::make_unique<OsdCb>(); auto cR = std::make_unique<OsdCb>();
+                        std::vector<OsdGraphGpuCol> tL;
+                        upOn += OsdCbFillLive(*cL, ln, gl, 4000.0f, 48.0f, ow, oh, false, true, live.get(), nowQ, F7, tL) ? 1 : 0;
+                        const OsdLayout lo = OsdLayoutFor(ln, gl, 48.0f, ow, oh, false, OsdGraphBlockH(oh));
+                        const OsdGraphBuiltA ba = OsdGraphBuildA(St, nowQ, F7, 4.0, lo.graphA, unsigned(lo.graphCols), oh, 240.0);
+                        OsdCbFill(*cR, lo, gl, 4000.0f, 48.0f, &ba.geom);
+                        colsOn += tL.size();
+                        eqOn += (std::memcmp(cL.get(), cR.get(), sizeof(OsdCb)) == 0 && tL.size() == ba.t3.size() && !tL.empty()
+                                 && std::memcmp(tL.data(), ba.t3.data(), tL.size() * sizeof(OsdGraphGpuCol)) == 0 && ba.amber >= 30 && cL->graphScale[3] > 0.5f) ? 1 : 0;
+                    }
+                    // (b) off path
+                    std::vector<OsdGraphGpuCol> sent(3); for (auto& g : sent) { g.c0[0] = 123.0f; g.c2[3] = -7.0f; }
+                    const std::vector<OsdGraphGpuCol> sent0 = sent;
+                    auto cO = std::make_unique<OsdCb>(); auto cP = std::make_unique<OsdCb>(); auto cN = std::make_unique<OsdCb>();
+                    const bool upOff = OsdCbFillLive(*cO, ln, gl, 4000.0f, 48.0f, 1920u, 1080u, false, false, live.get(), nowQ, F7, sent);
+                    const bool upNull = OsdCbFillLive<8192>(*cN, ln, gl, 4000.0f, 48.0f, 1920u, 1080u, false, true, nullptr, nowQ, F7, sent);
+                    OsdCbFill(*cP, OsdLayoutFor(ln, gl, 48.0f, 1920u, 1080u, false), gl, 4000.0f, 48.0f);
+                    const bool offOk = !upOff && !upNull && std::memcmp(sent.data(), sent0.data(), sent.size() * sizeof(OsdGraphGpuCol)) == 0
+                                       && std::memcmp(cO.get(), cP.get(), sizeof(OsdCb)) == 0 && std::memcmp(cN.get(), cP.get(), sizeof(OsdCb)) == 0 && cO->graphScale[3] == 0.0f;
+                    // (c) Reset mid-run (after frame 9 = inside the run): post-reset run samples floor = target 27.778
+                    auto lr = std::make_unique<OsdGraphLive<>>(); size_t baseIdx = 0; int runTgt = 0, runN = 0;
+                    for (const auto& s : A) { lr->Feed(s, F7, 240.0, true); if (s.qpc == qe + std::llround(9 * F7 / 72.0)) { lr->Reset(); baseIdx = size_t(lr->ring.count.load()); } }
+                    const auto sr = lr->ring.Snapshot(lr->base.load());
+                    for (const auto& s : sr) if (s.flags & kOsdFlRun) { ++runN; runTgt += s.floorMs == 27.778f ? 1 : 0; }
+                    const bool resetOk = runN >= 15 && runTgt == runN && sr.size() == A.size() - baseIdx;
+                    // (d) gate: want = false leaves the ring alone; off -> on inside the run restarts the latch
+                    auto lg = std::make_unique<OsdGraphLive<>>(); uint64_t cntOff = 0; int gRun = 0, gTgt = 0;
+                    for (const auto& s : A) {
+                        const bool want = s.qpc >= qe + std::llround(9 * F7 / 72.0);
+                        lg->Feed(s, F7, 240.0, want);
+                        if (!want) cntOff = lg->ring.count.load();
+                    }
+                    for (const auto& s : lg->ring.Snapshot(lg->base.load())) if (s.flags & kOsdFlRun) { ++gRun; gTgt += s.floorMs == 27.778f ? 1 : 0; }
+                    const bool gateOk = cntOff == 0 && gRun >= 15 && gTgt == gRun;
+                    // sensitivity: the un-reset live ring's run floor is the pre-run line (13.9), not the target
+                    int sensN = 0; for (const auto& s : live->ring.Snapshot()) if ((s.flags & kOsdFlRun) && std::fabs(s.floorMs - 13.889f) < 0.5f) ++sensN;
+                    check(eqOn == 2 && upOn == 2 && offOk && resetOk && gateOk && sensN >= 15,
+                          L"P902 live graph path: the ring fed frame by frame with the floor latch at Push + OsdCbFillLive (the filter's FillOsd body) give the same cbuffer and t3 bytes as stamping + OsdGraphBuildA + OsdCbFill at 1080p and 4K; the off path uploads nothing and keeps the old box; a reset or an off -> on edge mid-run fills down to the target",
+                          std::format(L"on: identical {}/2, upload {}/2, {} cols; off ok {}; reset run floors = target {}/{}; gate: count while off {}, run floors = target {}/{}; un-reset run floor = pre-run line {}",
+                                      eqOn, upOn, colsOn, offOk ? 1 : 0, runTgt, runN, cntOff, gTgt, gRun, sensN));
+                }
                 // (7) FG step-down 4x -> 3x at 2.5 s (target 10.417 -> 13.889 ms): two target runs, stepping at the first new frame's column
                 std::vector<OsdFrameSample> sg;
                 for (int k = -48; k < 240; ++k) sg.push_back(Fr(k / 96.0, 10417));
