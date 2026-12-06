@@ -663,7 +663,8 @@ static Runtime ResolveRuntime(const Config& cfg)
             ComPtr<IDXGIAdapter1> a;
             for (UINT i = 0; SUCCEEDED(f->EnumAdapters1(i, &a)); i++, a.Reset()) {
                 DXGI_ADAPTER_DESC1 d = {};
-                if (FAILED(a->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || d.VendorId == 0x1414) continue;
+                // known cards only (NVIDIA, AMD, Intel), as pushmpc-install.ps1 Resolve-GpuVendor: a remote or virtual adapter alone says nothing
+                if (FAILED(a->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || (d.VendorId != 0x10DE && d.VendorId != 0x1002 && d.VendorId != 0x8086)) continue;
                 any = true; nv = nv || d.VendorId == 0x10DE; amd = amd || d.VendorId == 0x1002;
             }
         }

@@ -6,7 +6,8 @@
   family, the AMD FSR SDK 2.4 offer, pmml.txt from the TensorRT-RTX EP, from a pmml-autobench.json measurement, removed
   again when DirectML is the choice, and capture mode's Start menu entry made and removed.
 #>
-param([string]$Scratch = (Join-Path ([IO.Path]::GetTempPath()) "pushmpc-autoplan-$PID"))
+# -NoWindow: skip the two checks that open a charmap window (a run that must show nothing on screen)
+param([string]$Scratch = (Join-Path ([IO.Path]::GetTempPath()) "pushmpc-autoplan-$PID"), [switch]$NoWindow)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $inst = Join-Path $here 'pushmpc-install.ps1'
@@ -106,7 +107,7 @@ Test-That (($o -join ' ') -match 'would ask, then install PushFPS') "capture lau
 # the player's window opened directly (a stand-in PushFPS 4.5.3 and a charmap window as the player)
 $fake = Join-Path $Scratch 'fake-pushfps'; New-Item -ItemType Directory -Force $fake | Out-Null
 Copy-Item "$env:SystemRoot\System32\notepad.exe" (Join-Path $fake 'PushFPS.exe'); Set-Content (Join-Path $fake 'PushFPS-VERSION.txt') 'PushFPS 4.5.3'
-$np = $null; try { $np = Start-Process (Join-Path $env:SystemRoot 'System32\charmap.exe') -PassThru; Start-Sleep 3; $np.Refresh() } catch { }
+$np = $null; if (-not $NoWindow) { try { $np = Start-Process (Join-Path $env:SystemRoot 'System32\charmap.exe') -PassThru; Start-Sleep 3; $np.Refresh() } catch { } }
 if ($np -and -not $np.HasExited -and $np.MainWindowHandle -and $np.MainWindowHandle -ne [IntPtr]::Zero) {
     $o = @(& $ps -NoProfile -ExecutionPolicy Bypass -File $cap launch -InstallDir $ci -DryRun -Machine -PushFpsDir $fake -Player charmap)
     $uri = "screen:0:$([uint64]$np.MainWindowHandle.ToInt64()):0:0:2:0:0:0:0"
@@ -114,7 +115,7 @@ if ($np -and -not $np.HasExited -and $np.MainWindowHandle -and $np.MainWindowHan
     Set-Content (Join-Path $fake 'PushFPS-VERSION.txt') 'PushFPS 9.9.9'
     $o = @(& $ps -NoProfile -ExecutionPolicy Bypass -File $cap launch -InstallDir $ci -DryRun -Machine -PushFpsDir $fake -Player charmap)
     Test-That (($o -join ' ') -match '--dialog screen' -and ($o -join ' ') -notmatch 'screen:0:') "capture launch with an untested PushFPS: the window picker ($($o -join ' | '))"
-} else { Write-Host 'skip window start checks: no desktop window on this machine' }
+} else { Write-Host 'skip window start checks: -NoWindow, or no desktop window on this machine' }
 if ($np) { Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue }
 & $ps -NoProfile -ExecutionPolicy Bypass -File $cap disable -InstallDir $ci -StartMenu $sm
 Test-That (-not (Test-Path $sm) -and -not (Test-Path (Join-Path $ci 'capture'))) 'capture disable: entry and folder removed'

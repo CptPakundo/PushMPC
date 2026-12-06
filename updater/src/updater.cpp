@@ -208,7 +208,7 @@ std::string RuntimeVendor(const Installed& in) {
         Log::Writef(L"runtime vendor: the installer script did not say (exit %d): the installed %s runtime's vendor stays", rc, Widen(in.vendor).c_str());
         return in.vendor;
     }
-    if (v != in.vendor) Log::Writef(L"graphics card changed (%s -> %s): the update takes the %s runtime", Widen(in.vendor).c_str(), Widen(v).c_str(), Widen(v).c_str());
+    if (v != in.vendor) Log::Writef(L"graphics card changed (%s -> %s): the update looks for the %s runtime", Widen(in.vendor).c_str(), Widen(v).c_str(), Widen(v).c_str());
     return v;
 }
 
@@ -276,6 +276,7 @@ bool Check(Plan& plan) {
         }
     }
     plan.vendor = RuntimeVendor(in);
+    std::wstring noRuntime;
     if (const ReleaseComponent* rt = plan.rel.find("runtime", plan.vendor)) {
         if (rt->format != "veyra-package" || !ReleaseRuntimeUrlOk(Widen(rt->url))) {
             SetStatus(L"Error", L"The update was refused: its runtime is not a reference to Veyra's package on GitHub."); return false;
@@ -283,6 +284,10 @@ bool Check(Plan& plan) {
         bool differs = !in.runtime.valid || in.runtime.get("version") != rt->version || _stricmp(in.runtime.get("package-sha256").c_str(), rt->sha256.c_str()) != 0
                        || (!rt->subset.empty() && in.runtime.get("subset") != rt->subset);
         if (differs && !older) plan.changes.insert(plan.changes.begin(), *rt);
+    } else if (plan.rel.find("runtime")) {
+        // the release has runtime packages, none for this PC's graphics card (e.g. after a swap to the other vendor): said once
+        noRuntime = Format(L" This release has no runtime package for the %s graphics card, so the installed runtime stays.", Widen(plan.vendor).c_str());
+        Log::Write(noRuntime.substr(1));
     }
     // apply order: runtime, core, filter
     std::stable_sort(plan.changes.begin(), plan.changes.end(), [](const ReleaseComponent& a, const ReleaseComponent& b) {
@@ -296,7 +301,7 @@ bool Check(Plan& plan) {
     plan.upToDate = plan.changes.empty();
     if (plan.upToDate) {
         std::wstring none;
-        SetStatus(L"UpToDate", Format(L"PushMPC %s is up to date.", Widen(in.filter.get("version")).c_str()), &none);
+        SetStatus(L"UpToDate", Format(L"PushMPC %s is up to date.", Widen(in.filter.get("version")).c_str()) + noRuntime, &none);
         return true;
     }
     std::wstring list;
@@ -307,7 +312,7 @@ bool Check(Plan& plan) {
         plan.upToDate = true;   // nothing to do automatically
         return true;
     }
-    SetStatus(L"Available", L"PushMPC " + relV + L" is available (" + list + L").", &relV);
+    SetStatus(L"Available", L"PushMPC " + relV + L" is available (" + list + L")." + noRuntime, &relV);
     return true;
 }
 

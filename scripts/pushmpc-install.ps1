@@ -1799,9 +1799,13 @@ function Test-RuntimeCurrent([string]$dir, $pkg = $Runtime) {
 function Use-EarlierChoices($state) {
     $c = Get-StateValue $state 'choices'
     if (-not $c) { return }
+    # choices made for the other vendor's card (FSR SDK offer, PushFlow runtime) are made again for this card, as on a fresh install
+    $was = if ($c.PSObject.Properties['vendor']) { "$($c.vendor)" } else { '' }
+    $again = [bool]($GpuVendorChange -or ($was -and $was -ne $GpuVendor))
+    if ($again) { Info "graphics card changed: the FSR SDK and PushFlow runtime choices are made again for the $GpuVendor card" }
     # PushFlow's runtime: kept (and fetched again after a failed download) when the first install chose it for this card
-    if ($Pmml -eq 'Auto' -and $c.pmml -ne 'Yes' -and -not (Get-StateValue $state 'pmmlInstalled')) { $script:Pmml = 'No'; Info 'PushFlow runtime: this install did not have it, so a repair or update does not download it (-Pmml Yes adds it)' }
-    if ($FidelityFx -eq 'Auto' -and $c.fsr -eq 'Package') { $script:FidelityFx = 'Package' }
+    if (-not $again -and $Pmml -eq 'Auto' -and $c.pmml -ne 'Yes' -and -not (Get-StateValue $state 'pmmlInstalled')) { $script:Pmml = 'No'; Info 'PushFlow runtime: this install did not have it, so a repair or update does not download it (-Pmml Yes adds it)' }
+    if (-not $again -and $FidelityFx -eq 'Auto' -and $c.fsr -eq 'Package') { $script:FidelityFx = 'Package' }
     if ($PlexSwap -eq 'Auto' -and $c.plex -eq 'No') { $script:PlexSwap = 'No' }
     if ($MpvBuild -eq 'Auto' -and $c.PSObject.Properties['mpvbuild'] -and $c.mpvbuild -eq 'No') { $script:MpvBuild = 'No' }
     if ($LibmpvSwap -eq 'Auto' -and $c.PSObject.Properties['libmpv'] -and $c.libmpv -eq 'No') { $script:LibmpvSwap = 'No' }
@@ -1810,7 +1814,7 @@ function Save-Choices($state) {
     $fsr = if ($FidelityFx -eq 'Package' -or $GpuVendor -ne 'AMD') { 'Package' } else { 'Auto' }
     $gi = Get-GpuInfo
     $pm = if ($Pmml -ne 'No' -and @(Get-PmmlEps (Get-GpuFamily $gi) $gi).Count) { 'Yes' } else { 'No' }
-    Set-StateValue $state 'choices' ([pscustomobject][ordered]@{ pmml = $pm; fsr = $fsr; plex = $(if ($PlexSwap -eq 'No') { 'No' } else { 'Yes' })
+    Set-StateValue $state 'choices' ([pscustomobject][ordered]@{ vendor = $GpuVendor; pmml = $pm; fsr = $fsr; plex = $(if ($PlexSwap -eq 'No') { 'No' } else { 'Yes' })
         mpvbuild = $(if ($MpvBuild -eq 'No') { 'No' } else { 'Yes' }); libmpv = $(if ($LibmpvSwap -eq 'No') { 'No' } else { 'Yes' }) })
 }
 # Builds the runtime component for install/update into staging\runtime-<version>: from a staged runtime of the same
@@ -3852,6 +3856,7 @@ switch ($Action) {
         $pending = @(); $plexNew = $false
         # the runtime first (a failed download leaves filter and core as they are)
         $relRuntime = Get-ReleaseRuntime $rel
+        if (-not $relRuntime -and @($rel.components | Where-Object { $_.name -eq 'runtime' }).Count) { Info "this release has no runtime package for the $GpuVendor card: the installed runtime stays" }
         $comps = @($rel.components | Where-Object { $_.name -ne 'runtime' })
         if ($relRuntime) { $comps = @(($rel.components | Where-Object { $_.name -eq 'runtime' -and (-not $_.vendor -or $_.vendor -eq $GpuVendor) } | Select-Object -First 1)) + $comps }
         foreach ($c in $comps) {
