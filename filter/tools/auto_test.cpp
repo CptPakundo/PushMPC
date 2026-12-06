@@ -3404,6 +3404,126 @@ int main()
             const bool sens = CapKeepCleared(keep, LadderCapMerged(0, 4));
             check(!sens, L"P618 W5 sensitivity: the ladder cap still merged while latched -> the keep holds (row FAILS on it)", std::format(L"{}", sens));
         }
+        {   // ---- P624 (FG ladder part 8, round A): the half-step helpers driven by a ladder-step simulator. Sim-owned logic = the load
+            // trace (late unless applied <= half or level >= 1) and Decide = min(k, cap); every step is a call to a real helper.
+            // 250 ms windows, Auto tick every 4 windows, a live apply lands landDelay windows after the ask (< 0 = never)
+            struct SimCfg { bool fast = true; int landDelay = 4; double loadFrom = 2.0, loadTo = 12.0, end = 60.0; int blockLiftTicks = 0;
+                            bool wrongDropRung2 = false, edgeLift = false, noGiveUp = false; };
+            struct SimOut { int normalAtK = 0, stamps = 0, finalApplied = 0, finalCap = 0, returns = 0, landedHalf = 0; double stuckMs = 0; bool capOk = true, halfDead = false, gaveUp = false; LadderPos finalPos; };
+            auto sim = [](const SimCfg& cfg) {
+                SimOut o; const int k = 8; const RungAvail av{ cfg.fast, LadderHalfPublished(0, 0, k, true, true, true) };
+                LadderCtl ctl; int applied = k, carried = 0, lastApplyCap = 0, inMult = 0, inCap = 0, inAt = -1, good = 0, lateRun = 0, prevSeen = 0, blocked = cfg.blockLiftTicks;
+                for (int w = 0; w <= int(cfg.end * 4); ++w) {
+                    const double t = w * 0.25;
+                    if (inAt >= 0 && w >= inAt) {   // TryApplyLive
+                        const int was = applied; applied = inMult;
+                        const LiveApplyReset r = LadderLiveApplyReset(was != applied, LadderMultStep(was, applied, carried, inCap));
+                        carried = inCap; lastApplyCap = inCap;
+                        if (r.newGraph) ctl = LadderCtlNewGraph();
+                        if (r.clearHist) { good = 0; lateRun = 0; }
+                        if (applied == av.half && ctl.pos.halfOn) ++o.landedHalf;
+                        inAt = -1;
+                    }
+                    const bool loadOn = t >= cfg.loadFrom && t < cfg.loadTo;
+                    const bool late = loadOn && !(applied <= av.half || ctl.pos.level >= 1);
+                    const bool pendWas = ctl.pending;
+                    ctl = LadderCtlTick(ctl, applied, cfg.noGiveUp ? 0.0 : 250.0);
+                    if (pendWas && !ctl.pending && ctl.halfDead) o.gaveUp = true;
+                    if (late) {
+                        good = 0;
+                        if (++lateRun >= 2) {
+                            lateRun = 0;
+                            if (cfg.wrongDropRung2) {   // the OLD list alone: rung 2 dropped the moment the half is asked
+                                const LadderPos n = LadderDownList(ctl.pos, LadderAvailNow(ctl, av));
+                                if (n.halfOn && !ctl.pos.halfOn && !ctl.pending) { ctl.cap = av.half; ctl.pending = true; ctl.pendingMs = 0; }
+                                if (!ctl.pending || n.halfOn) ctl.pos = n;
+                            } else ctl = LadderCtlDown(ctl, av, false);
+                        }
+                    } else {
+                        lateRun = 0;
+                        if (LadderRank(ctl.pos) > 0 && ++good >= kRung2UpCleanWins) {
+                            const LadderPos was = ctl.pos; ctl = LadderCtlUp(ctl, av); good = 0;
+                            if (LadderRung2Returned(was, ctl.pos)) ++o.returns;
+                        }
+                    }
+                    if (LadderCapSweep(ctl.pos, ctl.pending, ctl.cap)) ctl.cap = 0;
+                    if (!LadderCapOk(ctl.pos, ctl.cap)) o.capOk = false;
+                    if (loadOn && applied == k && LadderRank(ctl.pos) >= 1 && ctl.pos.level == 0 && !ctl.pos.rung2On) ++o.normalAtK;
+                    if (!loadOn && t > cfg.loadTo && ctl.cap == 0 && !ctl.pending && LadderRank(ctl.pos) <= 1 && applied < k) o.stuckMs += 250.0;
+                    if (w % 4 == 0 && inAt < 0) {   // the Auto tick: the ladder cap read ONCE
+                        const int lcap = ctl.cap;
+                        const int cap = LadderCapResolved(0, lcap, false, false, false);
+                        const int want = cap > 0 ? std::min(k, cap) : k;
+                        if (want != applied) {
+                            const bool up = want > applied;
+                            LadderLift lift = LadderLiftApply(lcap, applied, lastApplyCap, true, want);
+                            if (cfg.edgeLift) { const bool e = prevSeen > 0 && lcap <= 0; lift = { e, e, e, !e }; }   // the edge version
+                            bool go = true;
+                            if (up && blocked > 0) { --blocked; go = false; }   // one Auto `continue` (graph age / cost wait)
+                            else if (AutoUpgradeHeld(up, false, ctl.pos.rung2On) && !lift.bypassHeld) go = false;
+                            if (go) { if (up && lift.stampAllowed) ++o.stamps; inMult = want; inCap = lcap; inAt = cfg.landDelay < 0 ? (1 << 30) : w + cfg.landDelay; }
+                        }
+                        prevSeen = lcap;
+                    }
+                }
+                o.finalApplied = applied; o.finalCap = ctl.cap; o.finalPos = ctl.pos; o.halfDead = ctl.halfDead;
+                return o; };
+            auto line = [](const SimOut& o) { return std::format(L"normal@8 {} stamps {} final {}x cap {} rank {} stuck {:.2f} s capOk {} gaveUp {} dead {} returns {} landed {}",
+                o.normalAtK, o.stamps, o.finalApplied, o.finalCap, LadderRank(o.finalPos), o.stuckMs / 1000.0, o.capOk, o.gaveUp, o.halfDead, o.returns, o.landedHalf); };
+            // W1: the half lands; rung 2 (fast model) stays on until it does
+            const SimOut w1 = sim({}), w1s = [&] { SimCfg c; c.wrongDropRung2 = true; return sim(c); }();
+            check(w1.landedHalf >= 1 && w1.normalAtK == 0 && w1.capOk, L"P624 W1 fast -> half: rung 2 stays on until the half lands (no normal-model window at 8x); the half lands (twice: the sim has no P508 damping on half -> up)", line(w1));
+            check(w1s.normalAtK > 0, L"P624 W1 sensitivity: rung 2 dropped at the ask (old list) -> normal model at 8x under load (row FAILS)", line(w1s));
+            // W2: the cap lifts after the load clears, level-triggered, past one blocked Auto tick; no upgrade stamp; no stuck multiplier
+            const SimOut w2 = [&] { SimCfg c; c.blockLiftTicks = 1; return sim(c); }(), w2s = [&] { SimCfg c; c.blockLiftTicks = 1; c.edgeLift = true; return sim(c); }();
+            check(w2.finalApplied == 8 && w2.finalCap == 0 && LadderRank(w2.finalPos) == 0 && w2.stamps == 0 && w2.stuckMs <= 2500.0 && w2.capOk,
+                  L"P624 W2 the load clears: half -> fast lifts the cap, the lift lands past a blocked tick and P501, no upgrade stamp, back at 8x full", line(w2));
+            check(w2s.stamps > 0 || w2s.stuckMs > 2500.0, L"P624 W2 sensitivity: the edge-triggered lift misses the blocked tick -> held by P501 / stamped (row FAILS)", line(w2s));
+            const LadderLift dl = LadderLiftApply(0, 4, 0, true, 8);   // a DELIVERY-cap lift (no ladder cap carried) with rung 2 on
+            check(!dl.bypassHeld && dl.stampAllowed && (AutoUpgradeHeld(true, false, true) && !dl.bypassHeld),
+                  L"P624 W2 sensitivity: a delivery-cap lift with rung 2 on gets no bypass: P501 still holds it", std::format(L"owed {} bypass {} stamp {}", dl.owed, dl.bypassHeld, dl.stampAllowed));
+            // W3: the half never lands -> give up after 3 s: the cap comes off, the half is dead, 2X takes the load
+            const SimOut w3 = [&] { SimCfg c; c.landDelay = -1; c.end = 11.0; return sim(c); }(), w3s = [&] { SimCfg c; c.landDelay = -1; c.end = 11.0; c.noGiveUp = true; return sim(c); }();
+            check(w3.gaveUp && w3.halfDead && w3.finalCap == 0 && w3.finalPos.level >= 1 && w3.capOk, L"P624 W3 the half never lands: give up after 3 s -> cap 0, half dead on this graph, 2X", line(w3));
+            check(!(w3s.finalCap == 0 && w3s.finalPos.level >= 1), L"P624 W3 sensitivity: no give-up -> stuck at the half with the cap on (row FAILS)", line(w3s));
+            // W3b: the half lands AFTER the give-up (Auto had read the cap): the level-triggered lift brings 8x back, no stamp
+            const SimOut w3b = [&] { SimCfg c; c.landDelay = 14; c.blockLiftTicks = 1; return sim(c); }(), w3bs = [&] { SimCfg c; c.landDelay = 14; c.blockLiftTicks = 1; c.edgeLift = true; return sim(c); }();
+            check(w3b.gaveUp && w3b.finalApplied == 8 && w3b.stamps == 0 && w3b.finalCap == 0, L"P624 W3b the half lands after the give-up: the owed lift returns 8x (no k/2 with cap 0, no stamp)", line(w3b));
+            check(w3bs.stamps > 0 || w3bs.finalApplied != 8, L"P624 W3b sensitivity: edge lift -> the raise goes through the upgrade path (stamped) (row FAILS)", line(w3bs));
+            // W4: the swap retire (any new graph) clears the cap, the half and the pending state
+            LadderCtl h; h = LadderCtlDown(h, RungAvail{ false, 4 }, false); h = LadderCtlTick(h, 4, 250.0);
+            const LadderCtl r = LadderCtlNewGraph();
+            LadderCtl old = h; old.pos.rung2On = false; old.pos.level = AdmissionNewGraph(h.pos.level).level;   // the old Rung2NewGraph: rung 2 off only
+            check(h.cap == 4 && h.pos.halfOn && !h.pending && r.cap == 0 && !r.pos.halfOn && !r.pending && !r.halfDead && LadderCapOk(r.pos, r.cap),
+                  L"P624 W4 the swap retire clears the ladder cap, the half and the pending state (the new graph runs its own k)", std::format(L"before cap {} half {}; after cap {} half {}", h.cap, h.pos.halfOn, r.cap, r.pos.halfOn));
+            check(old.cap != 0, L"P624 W4 sensitivity: the old new-graph reset (rung 2 off only) keeps the cap on the new graph (row FAILS)", std::format(L"cap {}", old.cap));
+            // W6: latched; the swap asked at tick 0 (real swap), ticks 1-3 compare against the new choice (not a real swap any more)
+            int capT[4], capS[4];
+            for (int i = 0; i < 4; ++i) { capT[i] = LadderCapResolved(0, 4, true, i > 0, i == 0); capS[i] = LadderCapResolved(0, 4, true, false, i == 0); }
+            const bool keepSwap = CapKeepCleared(4, capT[0]), keepNon = CapKeepCleared(4, LadderCapResolved(0, 4, true, false, false));
+            check(capT[0] == 0 && capT[1] == 0 && capT[3] == 0 && keepSwap && !keepNon && LadderCapResolved(4, 4, true, true, true) == 4,
+                  L"P624 W6 latched: a real swap drops the ladder cap until the retire (sticky ask) and clears the keep; a non-swap keeps the cap merged and the keep armed",
+                  std::format(L"caps {} {} {} {}; keep cleared swap {} non-swap {}", capT[0], capT[1], capT[2], capT[3], keepSwap, keepNon));
+            check(capS[1] == 4 && CapKeepCleared(4, LadderCapMerged(0, 0)), L"P624 W6 sensitivity: no sticky ask re-merges after the ask; a plain drop clears the keep on a non-swap (row FAILS)",
+                  std::format(L"tick 1 cap {}", capS[1]));
+            // W7 (Left c): position + re-trips across a half-step live apply; the landing is not a return from rung 2
+            LadderCtl f; f.pos = { 0, true, false };
+            f = LadderCtlDown(f, RungAvail{ true, 4 }, false);
+            const LiveApplyReset lr = LadderLiveApplyReset(true, LadderMultStep(8, 4, 0, 4)), lrs = LadderLiveApplyReset(true, LadderMultStep(8, 4, 4, 4));
+            const LadderPos bef = f.pos; const LadderCtl kept = lr.newGraph ? LadderCtlNewGraph() : f; const LadderCtl land = LadderCtlTick(kept, 4, 250.0);
+            const LadderCtl reset = lrs.newGraph ? LadderCtlNewGraph() : f;
+            check(f.pending && bef.rung2On && bef.halfOn && !lr.newGraph && lr.clearHist && lr.routeHold && land.pos.halfOn && !land.pos.rung2On && !LadderRung2Returned(bef, land.pos),
+                  L"P624 W7 a half-step live apply keeps position (and re-trips: no new graph), clears history; Landed is not a return from rung 2",
+                  std::format(L"newGraph {} landed half {} rung2 {} returned {}", lr.newGraph, land.pos.halfOn, land.pos.rung2On, LadderRung2Returned(bef, land.pos)));
+            check(reset.pos.halfOn == false && (bef.rung2On && !land.pos.rung2On), L"P624 W7 sensitivity: counted as a new graph -> half lost; the old 'rung 2 went off' return rule would stamp the landing (row FAILS)",
+                  std::format(L"reset half {}", reset.pos.halfOn));
+            // Left c clamp: the swap behind the half lands Low L4 (keep cleared by the resolved cap); sens: plain merge keeps the keep -> L1
+            const int keepFor = 4;
+            const bool clr = CapKeepCleared(keepFor, LadderCapResolved(0, 4, true, true, true)), clrS = CapKeepCleared(keepFor, LadderCapMerged(0, 4));
+            const int l4 = CapKeepSrClamp(!clr, true, 4, 1), l1 = CapKeepSrClamp(!clrS, true, 4, 1);
+            check(l4 == 4, L"P624 Left c the swap behind the half-step: the keep clears -> VSR L1 -> L4 lands", std::format(L"L{}", l4));
+            check(l1 == 1, L"P624 Left c sensitivity: the ladder cap still merged -> the keep clamps the swap at L1 (row FAILS)", std::format(L"L{}", l1));
+        }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {
             Settings vis; vis.preset = AutoPreset::Visuals;

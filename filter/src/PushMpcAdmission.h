@@ -190,6 +190,93 @@ inline HalfPending HalfPendingState(int appliedMult, int halfMult, double msPend
     if (appliedMult == halfMult) return HalfPending::Landed;
     return msPending >= kHalfPendingMaxMs ? HalfPending::GiveUp : HalfPending::Wait;
 }
+// P624 (FG ladder part 8, round A: pure helpers the filter wiring calls; notes-p624). The delivery thread's half-step state:
+// pos (the rung), cap (the ladder cap it publishes, 0 = none), pending (the half asked, not landed yet), halfDead (the half gave up
+// on this graph). While pending the position is {0, rung2On kept, halfOn}: it ranks as half, but the fast model is still sent until
+// the half lands (else the normal model runs k in between).
+struct LadderCtl { LadderPos pos; int cap = 0; bool pending = false; double pendingMs = 0.0; bool halfDead = false; };
+// invariant: a ladder cap needs a position at half or below (else the multiplier sticks at k/2 on full groups)
+inline bool LadderCapOk(const LadderPos& p, int cap) { return cap <= 0 || LadderRank(p) >= 2; }
+// the one-line sweep at the top of the admission tick: full / fast with no half pending and a cap still set -> clear the cap
+inline bool LadderCapSweep(const LadderPos& p, bool pending, int cap) { return p.level == 0 && !p.halfOn && !pending && cap != 0; }
+inline RungAvail LadderAvailNow(const LadderCtl& c, RungAvail a) { if (c.halfDead) a.half = 0; return a; }
+// one step down. The backstop takes the old FG step at once (never waits for a pending half; a held cap stays, rank >= 2). Otherwise
+// nothing while the half is pending; entering the half sets the cap and the pending state and keeps rung 2 as it was.
+inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop)
+{
+    if (backstop) {
+        const LadderState s = LadderDownBackstop(c.pos.level);
+        c.pos = { s.level, false, false }; c.pending = false; c.pendingMs = 0.0;
+        return c;
+    }
+    if (c.pending) return c;
+    a = LadderAvailNow(c, a);
+    LadderPos n = LadderDownList(c.pos, a);
+    if (n.halfOn && !c.pos.halfOn) { n.rung2On = c.pos.rung2On; c.cap = a.half; c.pending = true; c.pendingMs = 0.0; }
+    c.pos = n;
+    return c;
+}
+// the pending half per admission tick: Landed -> rung 2 off (NOT a return from rung 2: no return stamp, LadderRung2Returned);
+// GiveUp (3 s) -> the cap comes off, the half is dead on this graph, the next rung (2X) is taken. The caller stores the level
+// first and rung 2 after (P498 d).
+inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs)
+{
+    if (!c.pending) return c;
+    c.pendingMs += dtMs < 0 ? 0.0 : dtMs;
+    const HalfPending h = HalfPendingState(appliedMult, c.cap, c.pendingMs);
+    if (h == HalfPending::Landed) { c.pending = false; c.pendingMs = 0.0; c.pos.rung2On = false; }
+    else if (h == HalfPending::GiveUp) { c.pending = false; c.pendingMs = 0.0; c.cap = 0; c.halfDead = true; c.pos = { 1, false, false }; }
+    return c;
+}
+// one step up (the caller's clean-time rule gates it; P508-damped from the half). No step while the half is pending. A held cap
+// returns 2X to the half (LadderUp would give the fast model with the cap on); half -> up lifts the cap (the caller counts the fast
+// entry with Rung2RetripsAtOtherEntry). Entering the half from 2X with no cap set asks it (pending).
+inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
+{
+    if (c.pending) return c;
+    a = LadderAvailNow(c, a);
+    if (c.cap > 0) a.half = c.cap;
+    const LadderPos n = LadderUpList(c.pos, a);
+    if (LadderRank(c.pos) == 2) c.cap = 0;
+    else if (n.halfOn && c.cap <= 0) { c.cap = a.half; c.pending = true; c.pendingMs = 0.0; }
+    c.pos = n;
+    return c;
+}
+// a new graph (swap retire, quick start, handover, reload, a non-ladder live change: Rung2NewGraph): everything clears
+inline LadderCtl LadderCtlNewGraph() { return {}; }
+// a real return from rung 2 (stamps m_rung2ReturnAt for P508): rung 2 off onto full groups; the half landing is not one
+inline bool LadderRung2Returned(const LadderPos& was, const LadderPos& now) { return was.rung2On && !now.rung2On && !now.halfOn && now.level == 0; }
+// the cap the Auto tick hands Decide, read AFTER the latch update. Latched with the swap asked (sticky until the retire) or the
+// dropped-cap Decide a real swap (the filter's own live-able predicate says it needs a new graph): the delivery cap alone. Latched
+// but not a real swap: the merged cap (a same-graph k/2 -> k live raise under load would reset the ladder). The P461 keep then
+// clears through CapKeepCleared(keepFor, this): a non-swap trial keeps it armed.
+inline int LadderCapResolved(int deliveryCap, int ladderCap, bool latched, bool swapAsked, bool realSwap)
+{
+    if (latched && (swapAsked || realSwap)) return deliveryCap > 0 ? deliveryCap : 0;
+    return LadderCapMerged(deliveryCap, ladderCap);
+}
+// TryApplyLive: what a landed live multiplier change resets. A ladder step (LadderMultStep on the caps the applied settings carried)
+// keeps the position, re-trips and the ladder state (no Rung2NewGraph / AdmissionNewGraph) but still clears the window history and
+// grace (the old multiplier's windows) and keeps the route hold
+struct LiveApplyReset { bool newGraph = false, clearHist = false, routeHold = false; };
+inline LiveApplyReset LadderLiveApplyReset(bool multChanged, bool ladderStep)
+{
+    if (!multChanged) return {};
+    return { !ladderStep, true, true };
+}
+// the cap lift, LEVEL-triggered: owed while the ladder cap is 0 and the applied multiplier still sits on the cap the last live apply
+// carried (survives every Auto `continue` until it lands). A cap-only raise from there bypasses P501 AutoUpgradeHeld (half -> up
+// turns rung 2 on) and the failed-upgrade block, and must NOT stamp m_lastUpgradeQpc (P333 would read rung 2 as a failed upgrade)
+struct LadderLift { bool owed = false, bypassHeld = false, bypassFailed = false, stampAllowed = true; };
+inline LadderLift LadderLiftApply(int ladderCapNow, int appliedMult, int capAtLastLiveApply, bool capOnlyRaise, int nextMult)
+{
+    const bool owed = ladderCapNow <= 0 && capAtLastLiveApply > 0 && appliedMult == capAtLastLiveApply;
+    const bool lift = owed && capOnlyRaise && nextMult > appliedMult;
+    return { owed, lift, lift, !lift };
+}
+// Left c: the P461 VSR clamp (filter ~7031) as a pure function: while the keep is armed and the graph is the same but the VSR level,
+// no raise
+inline int CapKeepSrClamp(bool keepArmed, bool sameButSr, int nextSrQ, int curSrQ) { return keepArmed && sameButSr && nextSrQ > curSrQ ? curSrQ : nextSrQ; }
 // swap rungs (VSR level down, anime upscaler -> RTX VSR) run only behind an active live rung that has held >= 10 s, never during
 // a swap and never within 3 s of a retire (P450 guard b). msSinceRetire < 0 = no retire yet
 inline constexpr double kSwapBehindLiveMs = 10000.0, kSwapAfterRetireMs = 3000.0;
