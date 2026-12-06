@@ -210,19 +210,24 @@ std::string RuntimeVendor(const Installed& in) {
     }
     if (v != in.vendor) {
         // the cards present now (the script's cards=, known vendor names only; an older script does not send it)
+        // shown as the script writes them ("AMD + Intel"); AMD's package also serves Intel and others
         const std::string cards = kv["cards"];
-        bool known = !cards.empty();
+        bool known = !cards.empty(), amdCard = false;
+        std::string shown;
         for (size_t s = 0; known && s <= cards.size();) {
             size_t e = cards.find('+', s);
             if (e == std::string::npos) e = cards.size();
             const std::string t = cards.substr(s, e - s);
             known = t == "NVIDIA" || t == "AMD" || t == "Intel";
+            amdCard = amdCard || t == "AMD";
+            shown += (shown.empty() ? "" : " + ") + t;
             s = e + 1;
         }
-        if (known)
-            Log::Writef(L"graphics card changed (now %s): the update looks for the %s runtime package instead of the %s one", Widen(cards).c_str(), Widen(v).c_str(), Widen(in.vendor).c_str());
-        else
-            Log::Writef(L"runtime package for this PC's graphics card: %s instead of %s, the update looks for the %s runtime package", Widen(v).c_str(), Widen(in.vendor).c_str(), Widen(v).c_str());
+        if (known) {
+            const std::string serves = v == "AMD" && !amdCard ? "; the AMD package also serves " + shown + " graphics cards" : "";
+            Log::Writef(L"graphics card changed (now %s): the update looks for the %s runtime package instead of the %s one%s", Widen(shown).c_str(), Widen(v).c_str(), Widen(in.vendor).c_str(), Widen(serves).c_str());
+        } else
+            Log::Writef(L"runtime package for this PC's graphics card: the update looks for the %s one instead of the %s one", Widen(v).c_str(), Widen(in.vendor).c_str());
     }
     return v;
 }
