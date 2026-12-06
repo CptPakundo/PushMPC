@@ -296,6 +296,11 @@ struct Gpu {
     bool nvidia() const { return family >= kRtx50 && family <= kGtx; }
     bool rtx() const { return family >= kRtx50 && family <= kRtx20; }
 };
+// P654: the method's name on this GPU: VFG off NVIDIA (a known AMD / Intel / other family) is the DirectML port
+inline const wchar_t* FgMethodLabel(FgMethod m, const Gpu& g)
+{
+    return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nvidia() ? L"DirectML VFG (Experimental)" : FgMethodLabel(m);
+}
 inline const wchar_t* FamilyName(uint32_t f)
 {
     static const wchar_t* n[] = { L"unknown GPU", L"RTX 50", L"RTX 40", L"RTX 30", L"RTX 20", L"GTX", L"RX 9000", L"RX 7000", L"RX 6000", L"RX 5000", L"Radeon", L"Intel", L"other GPU" };
@@ -1154,10 +1159,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
             const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
             const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
-            if (cost > r.budgetMs) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m), mm, cost, r.budgetMs, routeNote()); break; }
+            if (cost > r.budgetMs) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
             if (cost + spare > r.budgetMs) {
                 brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{}; a new frame on every refresh of a fixed {:.2f} Hz needs {:.0f} ms spare)",
-                                  FgMethodLabel(m), mm, cost, r.budgetMs, routeNote(), d.refreshHz, spare);
+                                  FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), d.refreshHz, spare);
                 break;
             }
             lastFit = mm;
@@ -1167,7 +1172,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (best == 1 || better) { best = mm; bestHold = h; bestEven = even; }
         }
         if (brk.empty()) brk = maxM < MaxMultiplier(m, g) ? std::format(L"{}x: frames came late at {}x during this file (delivery measured)", maxM, maxM + 1)
-                                                        : std::format(L"{}x, the most {} makes", maxM, FgMethodLabel(m));
+                                                        : std::format(L"{}x, the most {} makes", maxM, FgMethodLabel(m, g));
         if (best >= 2 && !bestEven) brk = std::format(L"{}x is uneven at {:.2f} Hz but holds shortest ({:.1f} ms); next: {}", best, d.refreshHz, bestHold, brk);
         else if (lastFit > best) brk = std::format(L"cadence at {:.2f} Hz ({}x would not show frames shorter); next: {}", d.refreshHz, lastFit, brk);
         stop = brk;
@@ -1196,12 +1201,12 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         if (IsWeakGpu(g.family, g.name) && !c.pfBenched && s.fgMethod == FgMethod::Auto) notes = L"cold start: FSR FG first until PushFlow's speed test has measured this GPU; ";
         if (s.fgMethod != FgMethod::Auto) {
             if (g.has(CapOf(s.fgMethod))) order.insert(order.begin(), s.fgMethod);
-            else notes = std::format(L"{} not available ({}); ", FgMethodLabel(s.fgMethod), g.reason[CapOf(s.fgMethod)]);
+            else notes = std::format(L"{} not available ({}); ", FgMethodLabel(s.fgMethod, g), g.reason[CapOf(s.fgMethod)]);
         }
         for (size_t i = 0; i < order.size(); ++i) {
             const FgMethod m = order[i];
             if (i > 0 && m == order[0] && s.fgMethod != FgMethod::Auto) continue;
-            if (!g.has(CapOf(m))) { notes += std::format(L"{} not available ({}); ", FgMethodLabel(m), g.reason[CapOf(m)]); continue; }
+            if (!g.has(CapOf(m))) { notes += std::format(L"{} not available ({}); ", FgMethodLabel(m, g), g.reason[CapOf(m)]); continue; }
             const Tiers t = TiersOf(m, s.fgQuality, g.has(kCapDlssgLite));
             std::wstring stop;
             int q = t.base;
@@ -1243,7 +1248,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                 if (!notes.empty()) p.stop = notes + p.stop;
                 return p;
             }
-            notes += std::format(L"{} cannot reach 2x ({}); ", FgMethodLabel(m), stop);
+            notes += std::format(L"{} cannot reach 2x ({}); ", FgMethodLabel(m, g), stop);
             if (s.fgMethod != FgMethod::Auto && m == s.fgMethod) break;   // a forced method: no other
         }
         p.mult = 1; p.stop = notes.empty() ? L"no frame generation method on this GPU" : notes;
@@ -1364,10 +1369,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     r.predictedMs = fixedCost + (srOn ? VsrCost(c, level, atOutput, pixOut, r.srFamily, method) : 0);
     if (srOn && !atOutput) r.sharperNote += styleNote;
     if (!methodNote.empty()) r.sharperNote += methodNote;
-    r.smootherNote = r.multiplier >= 2 ? std::format(L"{} {}x, {:.1f} fps{}", FgMethodLabel(r.fgMethod), r.multiplier, fps * r.multiplier,
+    r.smootherNote = r.multiplier >= 2 ? std::format(L"{} {}x, {:.1f} fps{}", FgMethodLabel(r.fgMethod, g), r.multiplier, fps * r.multiplier,
                                                      r.qualityNote.empty() ? std::wstring() : L", " + r.qualityNote)
                                        : (s.smoother == kOff ? L"off" : L"off, " + r.stoppedAt);
-    r.fgNote = r.multiplier >= 2 ? std::format(L"{} ({})", FgMethodLabel(r.fgMethod), QualityName(r.fgMethod, r.fgQuality)) : L"off";
+    r.fgNote = r.multiplier >= 2 ? std::format(L"{} ({})", FgMethodLabel(r.fgMethod, g), QualityName(r.fgMethod, r.fgQuality)) : L"off";
     // the cut guard's optical flow (NVIDIA RTX's optical flow engine): with frame generation, when it fits in what is
     // left of the budget; otherwise the guard runs its scene score alone (the fallback)
     if (r.multiplier >= 2) r.predictedMs += c.guardScore * c.card;   // the guard's test always runs with frame generation
@@ -1384,7 +1389,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // on battery (OnBattery = Light): frame generation 2x at most, VSR level 2 at most, no Neural Rendering / deband, SDR to HDR
     // boost Low, the cut guard without optical flow
     if (d.battery && s.onBattery == BatteryMode::Light) {
-        if (r.multiplier > 2) { r.multiplier = 2; r.smootherNote = std::format(L"{} 2x (on battery)", FgMethodLabel(r.fgMethod)); }
+        if (r.multiplier > 2) { r.multiplier = 2; r.smootherNote = std::format(L"{} 2x (on battery)", FgMethodLabel(r.fgMethod, g)); }
         if (r.sr && r.srLevel > 2) { r.srLevel = 2; r.sharperNote = std::format(L"level 2 (on battery), to {}x{}", r.outW, r.outH); }
         r.stoppedAt = L"on battery: light profile (OnBattery = Same keeps the full one)";
         if (r.nr) { r.nr = false; r.cleanNote = L"off (on battery)"; }

@@ -6822,8 +6822,8 @@ void CPushMpcFilter::AutoLoop()
                         m_gpu.available &= ~(1u << pm::CapOf(bad));
                         m_gpu.reason[pm::CapOf(bad)] = L"did not start here (" + m_fgRunNote + L")";
                         { std::lock_guard<std::mutex> sl(g_statusLock); g_gpu = m_gpu; }
-                        LogW(std::format(L"Auto: {} did not start ({}); pushcore runs {}; not chosen again in this session", pm::FgMethodLabel(bad), m_fgRunNote,
-                                         pm::FgMethodLabel(MethodOf(st.fgBackend))));
+                        LogW(std::format(L"Auto: {} did not start ({}); pushcore runs {}; not chosen again in this session", pm::FgMethodLabel(bad, m_gpu), m_fgRunNote,
+                                         pm::FgMethodLabel(MethodOf(st.fgBackend), m_gpu)));
                     }
                 }
             }
@@ -6921,13 +6921,14 @@ void CPushMpcFilter::AutoLoop()
         const double interval = 1000.0 / std::max(1.0, src.fps);
         const std::wstring gpu = m_gpuMsNow > 0 ? std::format(L"GPU {:.1f} ms per source frame ({:.0f} % of {:.1f} ms)", m_gpuMsNow, 100.0 * m_gpuMsNow / interval, interval) : L"GPU time not measured yet";
         PushCoreSettings applied;
-        { std::lock_guard<std::mutex> lk(m_autoLock); applied = m_applied; }
+        pm::Gpu labelGpu; labelGpu.family = pm::kFamUnknown;   // P654: the method's name on this GPU (DirectML VFG off NVIDIA)
+        { std::lock_guard<std::mutex> lk(m_autoLock); applied = m_applied; if (m_gpuKnown) labelGpu.family = m_gpu.family; }
         std::wstring running = L"not running";
         if (m_mode == Mode::Active) {
             const pm::FgMethod rm = MethodOf(m_fgRun);
             const int rq = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
             running = !KnownFg(m_fgRun) || applied.multiplier < 2 ? std::wstring(L"off")
-                    : std::format(L"{} {}x{}, cut guard {}", pm::FgMethodLabel(rm), std::min<int>(int(applied.multiplier), pm::MaxMultiplier(rm)),
+                    : std::format(L"{} {}x{}, cut guard {}", pm::FgMethodLabel(rm, labelGpu), std::min<int>(int(applied.multiplier), pm::MaxMultiplier(rm)),
                                   *pm::QualityName(rm, rq) ? std::wstring(L" ") + pm::QualityName(rm, rq) : std::wstring(), m_cutGuardRun ? (c.guardNote.empty() ? std::wstring(L"on") : L"on, " + c.guardNote) : std::wstring(L"off"));
             if (applied.multiplier >= 2 && KnownFg(m_fgRun) && m_subtitleState)
                 running += m_subtitleState == 1 ? (m_subtitlePixels ? std::format(L", subtitle hold on ({} px held)", m_subtitlePixels) : std::wstring(L", subtitle hold on"))

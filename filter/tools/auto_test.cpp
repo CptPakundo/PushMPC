@@ -1218,6 +1218,26 @@ int main()
                     wprintf(L"  DirectML VFG finding: %ls cap %d -> %ls %dx q%d sr %d level %d\n", gg.name.c_str(), cap, FgMethodLabel(a.fgMethod), a.multiplier, a.fgQuality, a.sr, a.srLevel);
                 }
                 check(m8, L"DirectML VFG: Auto never decides above 8x off NVIDIA");
+                // P654 probe: 120 / 240 Hz 4K SDR, 1080p and 4K sources, the card's own cold prior (name table) and x2 (print-only arm)
+                bool p1 = true, p2 = true, p3 = true;
+                for (int sm = 0; sm < 2; ++sm) for (uint32_t f : { kRdna4, kRdna2, kIntel }) for (double hz : { 120.0, 240.0 }) for (int big = 0; big < 2; ++big) for (int k2 = 0; k2 < 2; ++k2) for (int cap = 0; cap < 2; ++cap) {
+                    Gpu gg = Family(f, f == kRdna4 ? L"AMD Radeon RX 9070 XT" : f == kRdna2 ? L"AMD Radeon RX 6600" : L"Intel Arc B580");
+                    if (cap) gg.available |= 1u << kCapVfg;
+                    Costs cc; cc.card = CardFactor(gg.name, gg.family) * (k2 ? 2.0 : 1.0);
+                    const Display dh{ hz == 120.0 ? L"4K 120" : L"4K 240", hz, 3840, 2160, false };
+                    const Source sp{ big ? 3840u : 1920u, big ? 2160u : 1080u, 23.976, false, 0.5 };
+                    const Choice a = Decide(sm ? Ladder() : Settings{}, sp, dh, cc, gg);
+                    const bool vfg = a.fgMethod == FgMethod::Vfg && a.multiplier >= 2;
+                    if (!k2) { p1 = p1 && !(vfg && a.multiplier > 8); p2 = p2 && !(vfg && !cap); p3 = p3 && !(a.multiplier >= 2 && a.predictedMs > a.budgetMs + 1e-6); }
+                    wprintf(L"  DirectML VFG probe: %ls %ls card %.1f %.0f Hz %ls cap %d -> %ls %dx q%d, predicted %.1f of %.1f ms, VFG prior at this m/q %.1f ms | %ls\n",
+                            sm ? L"smoothness" : L"visuals", gg.name.c_str(), cc.card, hz, big ? L"2160p" : L"1080p", cap, a.multiplier >= 2 ? FgMethodLabel(a.fgMethod, gg) : L"off", a.multiplier, a.fgQuality, a.predictedMs, a.budgetMs,
+                            vfg ? FgCost(cc, FgMethod::Vfg, a.fgQuality, a.multiplier, 1.0) : 0.0, a.stoppedAt.c_str());
+                }
+                check(p1 && p2 && p3, L"DirectML VFG probe 120 / 240 Hz: never above 8x, no VFG without the capability, the pick within budget");
+                Gpu lab = Family(kRdna4, L"x"), labI = Family(kIntel, L"x"), unk = Family(kRtx50, L"x"); unk.family = kFamUnknown;
+                check(std::wstring(FgMethodLabel(FgMethod::Vfg, lab)) == L"DirectML VFG (Experimental)" && std::wstring(FgMethodLabel(FgMethod::Vfg, labI)) == L"DirectML VFG (Experimental)"
+                      && std::wstring(FgMethodLabel(FgMethod::Vfg, Family(kRtx50, L"x"))) == L"NVIDIA VFG" && std::wstring(FgMethodLabel(FgMethod::Vfg, unk)) == L"NVIDIA VFG"
+                      && std::wstring(FgMethodLabel(FgMethod::PushFlow, lab)) == L"PushFlow", L"labels: VFG off NVIDIA = DirectML VFG (Experimental); NVIDIA / unknown / other methods unchanged");
             }
             Gpu rtx = Family(kRtx40, L"NVIDIA GeForce RTX 4070"); rtx.available |= (1u << kCapXefg) | (1u << kCapXessSr);
             const Choice r1 = Decide({}, film, d4k, cold, rtx);
