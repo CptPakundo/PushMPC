@@ -1260,10 +1260,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
         return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) <= r.budgetMs + TierHoldMs(c, m, q, mm);   // P583 tier hold
     };
-    auto chooseFg = [&](double base) {
+    // only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
+    auto chooseFgIn = [&](double base, FgMethod only) {
         Pick p;
         if (s.smoother == kOff) { p.mult = 1; p.stop = L"off"; return p; }
-        std::vector<FgMethod> order = FgOrder(g, c);
+        std::vector<FgMethod> order = only != FgMethod::Auto ? std::vector<FgMethod>{ only } : FgOrder(g, c);
         std::wstring notes;
         // animation: DLSS-G after PushFlow. On a big jump between two drawings (a fast pan on twos, RTX 5090, 2026-11-26)
         // DLSS-G with FidelityFX flow doubled and smeared the line art, while VFG and PushFlow kept the lines whole; VFG
@@ -1327,6 +1328,20 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         }
         p.mult = 1; p.stop = notes.empty() ? L"no frame generation method on this GPU" : notes;
         return p;
+    };
+    // P837 (item 4, pick b): on an RX 9000 with FSR 4 FG, Auto (method and multiplier Auto) takes FSR 4 FG at 2x whenever it
+    // reaches 2x within the budget, unless a method earlier in the order reaches a HIGHER multiplier (PushFlow 3x+ at 240 Hz
+    // stays). The order itself is unchanged (DirectML VFG keeps its rung); a pinned multiplier or method never comes here
+    auto chooseFg = [&](double base) {
+        Pick p = chooseFgIn(base, FgMethod::Auto);
+        if (g.family != kRdna4 || !g.has(kCapFsr4Fg) || s.fgMethod != FgMethod::Auto || s.smoother != kAuto) return p;
+        if (p.m == FgMethod::Fsr || p.mult > 2) return p;
+        Pick f = chooseFgIn(base, FgMethod::Fsr);
+        if (f.m != FgMethod::Fsr || f.mult < 2) return p;
+        f.mult = 2;
+        f.stop = p.mult >= 2 ? std::format(L"FSR 4 FG first on RX 9000 ({} reaches 2x too, no higher); {}", FgMethodLabel(p.m, g), f.stop)
+                             : std::format(L"FSR 4 FG first on RX 9000; {}", f.stop);
+        return f;
     };
 
     // deband Auto must never cost a frame generation step
