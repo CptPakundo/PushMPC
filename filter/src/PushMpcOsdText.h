@@ -600,7 +600,9 @@ inline std::vector<OsdSeg> OsdAutoNowRow(const std::vector<std::wstring>& phrase
 // P871: the SDR->HDR conversion runs only for an SDR source into an HDR output with the setting on (the filter's SetItm rule);
 // the headline (OsdState.hdr) and OsdFacts.sdrToHdr both come from this one value, so the box never says SDR->HDR next to
 // "HDR pass-through"
-inline bool OsdSdrToHdrOn(bool srcHdr, bool outHdr, bool setting) { return setting && outHdr && !srcHdr; }
+// P873: outFmtHdr = the filter's OUTPUT FORMAT is HDR (IsHdrFmt(m_outFmt.fmt)), not the display's HDR flag: Windows HDR switched on
+// after the file opened leaves the format SDR, the conversion off, and so the headline quiet
+inline bool OsdSdrToHdrOn(bool srcHdr, bool outFmtHdr, bool setting) { return setting && outFmtHdr && !srcHdr; }
 inline std::wstring OsdHdrText(const OsdFacts& f)
 {
     std::wstring t = f.sdrToHdr ? std::wstring() : f.hdrIn && f.hdrOut ? std::wstring(L"HDR pass-through") : f.hdrIn ? std::wstring(L"HDR\u2192SDR") : std::wstring();
@@ -795,10 +797,11 @@ struct OsdLayout {
     std::vector<OsdGlyphPos> glyphs;          // all lines, in order
     std::vector<std::pair<int, int>> lines;   // per line: first glyph, count
 };
-inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const float (*glyph)[2], float cellH, unsigned w, unsigned h)
+// P873: right = the top-right corner (the user's setting; top-left default): the same box mirrored, its right edge one margin
+// from the output's right edge; y, size, padding and style are the same as top-left
+inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const float (*glyph)[2], float cellH, unsigned w, unsigned h, bool right = false)
 {
     OsdLayout o;
-    (void)w;
     float widest = 0.0f;
     const float tabX = float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1];
     for (const auto& l : lines) {
@@ -824,6 +827,10 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     o.box[3] = margin + 0.6f * pad + ((n >= 2 ? hp + float(n - 2) * rp : 0.0f) + cellH) * scale;   // the last line = one cell
     o.text[0] = margin + pad; o.text[1] = margin + 0.3f * pad; o.text[2] = scale; o.text[3] = 1.0f;
     o.style[0] = hp; o.style[1] = rp; o.style[2] = OsdCornerPx(h); o.style[3] = 0.0f;
+    if (right) {   // P873: mirror x (box width and the text's offset inside the box unchanged)
+        const float bw = o.box[2] - o.box[0];
+        o.box[2] = float(w) - margin; o.box[0] = o.box[2] - bw; o.text[0] = o.box[0] + pad;
+    }
     return o;
 }
 // the composed lines -> the text FillOsd draws (one '\n' between lines)

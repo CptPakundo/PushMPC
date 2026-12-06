@@ -177,7 +177,9 @@ int wmain(int argc, wchar_t** argv)
             { L"3840" + std::wstring(1, kOsdTimes) + L"2160", L"", L"" } });
     const std::vector<std::wstring> lines = FitOsdLines(segLines, [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); },
                                                         OsdMaxAdvance(w, h, cellH), kOsdCbLines);
-    const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h);
+    const bool rightCorner = argc > 12 && _wtoi(argv[12]) == 1;   // P873 argument 12: 1 = the top-right corner setting (0 / none = top-left)
+    const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner);
+    printf("corner: %s\n", rightCorner ? "top-right" : "top-left");
     for (const auto& l : lines) {
         std::string a;
         for (wchar_t ch : l)

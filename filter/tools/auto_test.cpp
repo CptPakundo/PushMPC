@@ -3624,6 +3624,44 @@ int main()
                       && OsdInRoundedBox(bx, 0.0f, 16.7f, 16.7f),
                       L"P871 rounded panel: radius 8 px at 1080p / 16 at 4K; corner pixels outside (the picture), edges and inside in; radius 0 = square", L"");
                 }
+                {   // P873 rows
+                // (1) the headline follows the OUTPUT FORMAT: Windows HDR on after the file opened (display HDR, format still SDR,
+                // setting on, SDR source) -> the conversion is off (SetItm: c.hdr && hdrFmt && !InputHdr()) and nothing says SDR->HDR
+                const bool late = OsdSdrToHdrOn(false, false, true), normal = OsdSdrToHdrOn(false, true, true);
+                OsdHeadIn hl; hl.st.hdr = late; hl.srcFps = 24.0; hl.outFps = 72.0; hl.measuredFps = 72.0;
+                OsdFacts fl; fl.hdrIn = false; fl.hdrOut = true; fl.sdrToHdr = late;   // the display IS HDR (the Picture row's own input)
+                const std::wstring headL = OsdStripMarks(FitOsdLine(OsdHeadlineSegments(hl, nv), one, wide));
+                const std::wstring picL = OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", {}, OsdHdrText(fl)), one, wide));
+                OsdHeadIn hn = hl; hn.st.hdr = normal;
+                const std::wstring headN = OsdStripMarks(FitOsdLine(OsdHeadlineSegments(hn, nv), one, wide));
+                check(!late && normal && headL.find(L"SDR\u2192HDR") == std::wstring::npos && picL.find(L"SDR\u2192HDR") == std::wstring::npos
+                      && headN.find(L"SDR\u2192HDR") != std::wstring::npos,
+                      L"P873 SDR->HDR follows the output format: Windows HDR on after opening (format SDR) -> no SDR->HDR anywhere; format HDR -> SDR->HDR",
+                      headL + L" | " + picL + L" | " + headN);
+                // (2) the top-right corner: the same box mirrored (width, height, y, text offset, style), right edge one margin from w
+                bool okC = true; std::wstring badC;
+                for (unsigned hh2 : { 1080u, 2160u }) {
+                    const unsigned ww2 = hh2 * 16 / 9;
+                    const std::vector<std::wstring> ls = { L"abc", L"abcdef", L"x" };
+                    const OsdLayout L0 = OsdLayoutFor(ls, adv, 48.0f, ww2, hh2), R0 = OsdLayoutFor(ls, adv, 48.0f, ww2, hh2, true);
+                    const float mg2 = float(hh2) * 0.015f;
+                    const bool ok = std::fabs(R0.box[2] - (float(ww2) - mg2)) < 1e-3f && std::fabs(R0.box[0] - (float(ww2) - L0.box[2])) < 1e-3f
+                        && std::fabs((R0.box[2] - R0.box[0]) - (L0.box[2] - L0.box[0])) < 1e-3f && R0.box[1] == L0.box[1] && R0.box[3] == L0.box[3]
+                        && std::fabs((R0.text[0] - R0.box[0]) - (L0.text[0] - L0.box[0])) < 1e-3f && R0.text[1] == L0.text[1] && R0.text[2] == L0.text[2]
+                        && R0.text[3] == L0.text[3] && std::memcmp(R0.style, L0.style, sizeof(R0.style)) == 0 && R0.glyphs.size() == L0.glyphs.size()
+                        && L0.box[0] == mg2;
+                    if (!ok) { okC = false; badC += std::format(L"[{}p L {:.2f}-{:.2f} R {:.2f}-{:.2f}] ", hh2, L0.box[0], L0.box[2], R0.box[0], R0.box[2]); }
+                }
+                const OsdLayout R1 = OsdLayoutFor({ L"abc" }, adv, 48.0f, 1920, 1080, true), R4 = OsdLayoutFor({ L"abc" }, adv, 48.0f, 3840, 2160, true);
+                check(okC && std::fabs((3840.0f - R4.box[0]) - 2.0f * (1920.0f - R1.box[0])) < 1e-2f && OsdLayoutFor({}, adv, 48.0f, 1920, 1080, true).box[2] == 0.0f,
+                      L"P873 top-right corner: the top-left box mirrored at 1080p and 4K (same size, y, text offset, style), right edge = width - margin, 4K = 2x, no lines = no box", badC);
+                // the setting: registry string TopRight / TopLeft, anything else = top-left (the default)
+                Settings sd;
+                check(sd.osdCorner == OsdCorner::TopLeft && ParseOsdCorner(L"TopRight") == OsdCorner::TopRight && ParseOsdCorner(L"topright") == OsdCorner::TopRight
+                      && ParseOsdCorner(L"TopLeft") == OsdCorner::TopLeft && ParseOsdCorner(L"") == OsdCorner::TopLeft && ParseOsdCorner(L"Bottom") == OsdCorner::TopLeft
+                      && ParseOsdCorner(OsdCornerStr(OsdCorner::TopRight)) == OsdCorner::TopRight && ParseOsdCorner(OsdCornerStr(OsdCorner::TopLeft)) == OsdCorner::TopLeft,
+                      L"P873 corner setting: top-left default; TopRight / TopLeft round trip (any case); an unknown value = top-left", L"");
+                }
             }
             check(std::fabs(OsdMaxAdvance(3840, 2160, 48.0f) - (0.9 * 3840 - 2 * 2160 * 0.015 - 2 * 0.35 * 2160 * 0.022)) < 1e-2,
                   L"P814b width guard: 90 % of the width less margins and padding", std::format(L"{:.1f}", OsdMaxAdvance(3840, 2160, 48.0f)));

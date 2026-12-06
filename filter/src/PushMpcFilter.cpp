@@ -3862,7 +3862,7 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
     // no box until the status thread has composed the lines (F-UI3: an empty box for the first second)
     const bool visible = !lines.empty() && (mode == pm::OsdMode::Always || QpcMs(Qpc()) < m_osdUntilMs.load());
     if (visible) {
-        const pm::OsdLayout l = pm::OsdLayoutFor(lines, m_osdGlyph, m_osdCellH, w, h);
+        const pm::OsdLayout l = pm::OsdLayoutFor(lines, m_osdGlyph, m_osdCellH, w, h, m_cfg.user.osdCorner == pm::OsdCorner::TopRight);   // P873
         std::memcpy(o.box, l.box, sizeof(o.box)); std::memcpy(o.text, l.text, sizeof(o.text)); std::memcpy(o.style, l.style, sizeof(o.style));   // P871
         for (size_t i = 0; i < l.glyphs.size() && i < size_t(pm::kOsdCbLines * pm::kOsdLineChars); ++i) {
             o.chars[i / 2][(i & 1) * 2] = l.glyphs[i].x; o.chars[i / 2][(i & 1) * 2 + 1] = float(l.glyphs[i].glyph);
@@ -7073,7 +7073,10 @@ void CPushMpcFilter::AutoLoop()
                 st.fgMethod = rm; st.multiplier = int(applied.multiplier);
                 st.fgQuality = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
                 st.sr = c.sr; st.srMethod = c.srMethod; st.srLevel = c.srLevel; st.animeModel = c.animeModel;
-                st.hdr = pm::OsdSdrToHdrOn(src.hdr, d.hdr, c.hdr); st.vrr = d.vrr;   // P871: the conversion that RUNS, not the setting st.battery = d.battery;
+                // P871: the conversion that RUNS, not the setting; P873: fed the OUTPUT FORMAT (SetItm's input), not the display's HDR
+                // flag, and st.battery restored (P871's edit had pulled it into the comment)
+                bool outFmtHdr = false; { std::lock_guard<std::mutex> fl(m_fmtLock); outFmtHdr = IsHdrFmt(m_outFmt.fmt); }
+                st.hdr = pm::OsdSdrToHdrOn(src.hdr, outFmtHdr, c.hdr); st.vrr = d.vrr; st.battery = d.battery;
                 st.fgLevel = st.fg ? std::clamp(m_fgLevel.load(), 0, 2) : 0;   // P851: the step-down level for the change line
                 ReadOsdMethodVersions(st);
                 st.fgVersion = st.fg ? m_osdFgVer : std::wstring(); st.srVersion = st.sr ? m_osdSrVer : std::wstring();
@@ -7772,6 +7775,7 @@ public:
         FillCombo(m_Dlg, IDC_PM_OSD, { L"Off", L"Brief at start", L"Always" });
         FillCombo(m_Dlg, IDC_PM_OSDDETAIL, { L"Basic", L"Detailed", L"Detailed + stats" });   // pm::OsdDetail order
         FillCombo(m_Dlg, IDC_PM_BATTERY, { L"Light", L"Same as plugged in" });
+        FillCombo(m_Dlg, IDC_PM_OSDCORNER, { L"Top left", L"Top right" });   // P873: pm::OsdCorner order
         // what Auto spends the GPU on first (pm::AutoPreset order: Visuals, Smoothness)
         FillCombo(m_Dlg, IDC_PM_PRESET, { pm::AutoPresetLabel(pm::AutoPreset::Visuals), pm::AutoPresetLabel(pm::AutoPreset::Smoothness) });
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
@@ -8000,6 +8004,7 @@ private:
         ComboSet(m_Dlg, IDC_PM_OSD, int(s.osd));
         ComboSet(m_Dlg, IDC_PM_OSDDETAIL, int(s.osdDetail));
         ComboSet(m_Dlg, IDC_PM_BATTERY, int(s.onBattery));
+        ComboSet(m_Dlg, IDC_PM_OSDCORNER, int(s.osdCorner));   // P873
         ComboSet(m_Dlg, IDC_PM_PRESET, int(s.preset));
         ComboSet(m_Dlg, IDC_PM_FGQ, s.fgQuality == pm::FgQuality::Auto ? 0 : int(s.fgQuality) + 1);
         ComboSet(m_Dlg, IDC_PM_FGMETHOD, int(s.fgMethod));
@@ -8039,6 +8044,7 @@ private:
         s.osd = pm::OsdMode(std::clamp(ComboSel(m_Dlg, IDC_PM_OSD), 0, 2));
         s.osdDetail = pm::OsdDetail(std::clamp(ComboSel(m_Dlg, IDC_PM_OSDDETAIL), 0, 2));
         s.onBattery = pm::BatteryMode(std::clamp(ComboSel(m_Dlg, IDC_PM_BATTERY), 0, 1));
+        s.osdCorner = pm::OsdCorner(std::clamp(ComboSel(m_Dlg, IDC_PM_OSDCORNER), 0, 1));   // P873
         { wchar_t b[32] = {}; GetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, b, 32); const int p = _wtoi(b); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
         { const int pr = ComboSel(m_Dlg, IDC_PM_PRESET); s.preset = pr == int(pm::AutoPreset::Smoothness) ? pm::AutoPreset::Smoothness : pm::AutoPreset::Visuals; }
         { const int q = ComboSel(m_Dlg, IDC_PM_FGQ); s.fgQuality = q <= 0 ? pm::FgQuality::Auto : pm::FgQuality(std::clamp(q - 1, 0, 2)); }
@@ -8077,7 +8083,7 @@ private:
                         IDC_PM_STYLE_LBL, IDC_PM_STYLE, IDC_PM_DEBAND_LBL, IDC_PM_DEBAND, IDC_PM_DBSTR_LBL, IDC_PM_DBSTR, IDC_PM_GRAIN_LBL, IDC_PM_GRAIN, IDC_PM_DEBAND_NOW,
                         IDC_PM_FGMETHOD_LBL, IDC_PM_FGMETHOD, IDC_PM_VRR_LBL, IDC_PM_VRR, IDC_PM_UPSCALER_LBL, IDC_PM_UPSCALER, IDC_PM_CAPS_NOTE,
                         IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK,
-                        IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_OSDDETAIL_LBL, IDC_PM_OSDDETAIL, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
+                        IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_OSDDETAIL_LBL, IDC_PM_OSDDETAIL, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_OSDCORNER_LBL, IDC_PM_OSDCORNER, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
                         IDC_PM_ANIM_LBL, IDC_PM_ANIM, IDC_PM_ANIM_NOTE, IDC_PM_ANIMMODE_LBL, IDC_PM_ANIMMODE, IDC_PM_ANIMMODE_NOTE,
                         IDC_PM_FLASH_LBL, IDC_PM_FLASH, IDC_PM_FLASH_NOTE, IDC_PM_POPIN_LBL, IDC_PM_POPIN, IDC_PM_POPIN_NOTE })
             ShowWindow(GetDlgItem(m_Dlg, id), on ? SW_SHOW : SW_HIDE);
