@@ -368,6 +368,13 @@ bool gpuMeterFlowsFeed() {
     static const bool on = gpuMeterAlignTest() && pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GPU_METER_FLOWS"));
     return on;
 }
+// TEST ONLY (P790g): PUSHMPC_TEST_GRAIN_METER_C_TILES=1 (with PUSHMPC_TEST_GRAIN_METER_C=1 and the GPU meter feed, ALIGN=1 + FLOWS=1): meter (c)
+// on meter (a)'s tiles, seeds and feed flows, each 512 tile warped on its own (clamp at the tile edge) in a 2048x2048 atlas; the frame-wide (c)
+// on the remover's flows is not dispatched. Off: unchanged.
+bool mcTiles() {
+    static const bool on = grainMeterCTest() && gpuMeterFlowsFeed() && pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER_C_TILES"));
+    return on;
+}
 // TEST ONLY (P410): PUSHMPC_TEST_GRAIN_MERGE=1 (PushCoreGrain.h). Read once per process; off: nothing created, nothing run.
 // P452 (R7b-5): PUSHMPC_TEST_GRAIN_MERGE=2 = the chain arm (seed -> GPU align -> GPU warp -> merge) on the meter tile when
 // PUSHMPC_TEST_GRAIN_MERGE_TILE=1 (the frame grid is R7b-6); 1 = the R7a path (wsin), unchanged; anything else: off.
@@ -1156,6 +1163,7 @@ struct PushCore {
         for (auto& g : gmStage) if (g.state == 3 && g.released.load(std::memory_order_acquire)) { imm->Unmap(g.tex.Get(), 0); g.state = 0; }
         // P532 TEST ONLY: the GPU meter feed ring (never-wait maps; flows attached to their staging when ready; a shot that ended first drops the triplet)
         if (gpuMeterFlowsFeed()) gmAFeedPoll(gmShot);
+        if (mcTiles()) (void)mcPoll(mcT, false);   // P790g TEST ONLY: the tile-local (c) ring (DO_NOT_WAIT), every submit
         // the read-backs (before this frame's copy: never the staging being filled)
         for (auto& g : gmStage) {
             if (g.state != 2 || gmSubmits < g.lastCopy + 2) continue;
@@ -1494,7 +1502,8 @@ struct PushCore {
         bool stLog = false;   // P551: log the strength + uploaded constants once per levels change
         if (!gmm.sdPinned && grainMeterTest()) {
             // P728g TEST ONLY: with PUSHMPC_TEST_GRAIN_METER_C=1 and meter (c) on, the levels come from meter (c)'s worker; otherwise meter (a)'s (HEAD)
-            pushmpc::grainmeter::Worker* lw = (grainMeterCTest() && mc.ok) ? mc.wk.get() : gmWorker.get();
+            const McState& lc = mcTiles() ? mcT : mc;   // P790g TEST ONLY: the tile-local (c) instance with C_TILES=1
+            pushmpc::grainmeter::Worker* lw = (grainMeterCTest() && lc.ok) ? lc.wk.get() : gmWorker.get();
             const bool on = lw && lw->Levels(gmClock.shot, gmm.sd);
             if (!lw) for (double& v : gmm.sd) v = 0;
             if (int(on) != gmm.sdLogged) {
@@ -2129,6 +2138,7 @@ struct PushCore {
     }
     void gmAFeed(GmStage& st) {
         namespace gm = pushmpc::grainmeter; namespace fe = pushmpc::grainmeter::ref::fe; namespace gq = pushmpc::grainmerge;
+        if (gmFormat != DXGI_FORMAT_P010 && mcTiles() && !mcTNv12Logged) { mcTNv12Logged = true; veyra::log::info("pushcore", "TEST ONLY meter (c) tile-local (P790g): off on NV12 (no GPU feed there); meter (a) stays on the CPU"); }
         if (gmFormat != DXGI_FORMAT_P010 || !gmAInit() || !st.dsrv || !gmA.pcGpu || gmA.broken) return;   // NV12: the GA_NV12 set is not built yet
         // P521 TEST ONLY controls (read once, default off): PUSHMPC_TEST_GPU_METER_FLOWS_WRONG=rf4 (the feed chain at RF 4) | zero (flows 0, seeds kept);
         // PUSHMPC_TEST_GPU_METER_FLOWS_DROP=<tile list> (those tiles get no flows: the worker's CPU fallback). P532: applied at the unpack (rf4 at the record).
@@ -2207,8 +2217,11 @@ struct PushCore {
             gmPMark(10);
             for (int k = 0; k < 2; ++k) {   // P532: flow k of tile j at x = ((j % 4) * 2 + k) * C, y = (j / 4) * C, no Map
                 imm->CopySubresourceRegion(e.fl.Get(), 0, UINT(((j % gm::kGrid) * 2 + k) * C), UINT((j / gm::kGrid) * C), 0, f2[k]->t.Get(), 0, nullptr); ++gmPCp; }
+            if (mcTiles() && mcTilesReady())   // P790g TEST ONLY: flow k of tile j into the (c) flow atlas cell ((j % 4) * 512, (j / 4) * 512)
+                for (int k = 0; k < 2; ++k) imm->CopySubresourceRegion(mcT.ta[1 + k].t.Get(), 0, UINT((j % gm::kGrid) * C), UINT((j / gm::kGrid) * C), 0, f2[k]->t.Get(), 0, nullptr);
             ++nRec;
         }
+        if (mcTiles() && mcT.ok && nRec == gm::kTiles && !G.broken) mcTileRun(st);   // P790g TEST ONLY: warps + (c) passes on the atlas (binds its own CS state)
         if (prof) { gmPMark(12); gmProfE = nullptr; }
         if (qRec) { imm->End(e.q1.Get()); imm->End(e.qd.Get()); e.qOn = true; e.qShot = st.shot; e.qTriplet = st.triplet; e.qFloat = flt; }
         gmTsWatch = 5; gmTsRec = gmSubmits;   // P537 TEST ONLY: time this submit() call and the next 4
@@ -2447,10 +2460,13 @@ struct PushCore {
         // P728g TEST ONLY (R7b-2): per slot shot + triplet (-1 = the dump frame, not a centre: derived and logged, never fed); own worker (same meter() + Levels())
         uint64_t rs[4] = {}; int rt[4] = {}; uint64_t dShot = 0, lastShot = 0, dropped = 0, fed = 0, refused = 0; int dTrip = -1; Clock::time_point t0{};
         Clock::time_point rt0[4]{};   // P735g: per slot shot start (the shot clock's first frame with METER=1, else the first dispatch)
-        std::unique_ptr<pushmpc::grainmeter::Worker> wk; } mc;
+        std::unique_ptr<pushmpc::grainmeter::Worker> wk;
+        // P790g TEST ONLY (C_TILES): the tile-local instance's own kernels and atlases (0 Gc R32_UINT, 1 FA / 2 FB R32G32 flows, 3 W0 / 4 W1 R32)
+        ComPtr<ID3D11ComputeShader> wt, gct; Gm2Tex ta[5]; } mc, mcT;   // mc = frame-wide (c) on the remover's flows; mcT = P790g tile-local (c)
     bool mcNoDoublesLogged = false;   // P728g: once per session (McState is reset on a size change)
+    bool mcTNv12Logged = false;   // P790g
     // P728g TEST ONLY: deliver ring slots oldest first; block = false: DO_NOT_WAIT (a slot still drawing stops the walk), true: close-time blocking map
-    int mcPoll(bool block) {
+    int mcPoll(McState& mc, bool block) {   // P790g: the instance is a parameter (mc = frame-wide, mcT = tile-local); logic unchanged
         namespace gm = pushmpc::grainmeter; int n = 0;
         if (!mc.ok) return 0;
         for (;;) {
@@ -2473,16 +2489,16 @@ struct PushCore {
         }
         return n;
     }
-    void mcRun(ID3D11ShaderResourceView* g, ID3D11ShaderResourceView* w0, ID3D11ShaderResourceView* w1, ID3D11ShaderResourceView* f0, ID3D11ShaderResourceView* f1,
-               uint32_t W, uint32_t H, const char* dump, uint64_t frame, uint64_t shot = 0, int trip = -1, uint64_t idx = 0) {
+    // P790g: mcRun split into mcInit (kernels, buffers, textures of one instance; once per size) + the passes; the tile instance mcT also gets
+    // McWarpT / McGcT and its 5 atlases. Returns the instance's ok.
+    bool mcInit(McState& mc, uint32_t W, uint32_t H) {
         namespace gq = pushmpc::grainmerge; namespace gm = pushmpc::grainmeter;
-        if (W < uint32_t(gm::kTile) || H < uint32_t(gm::kTile)) return;
         if (!mc.tried || mc.w != W || mc.h != H) {
             mc = McState{}; mc.tried = true; mc.w = W; mc.h = H;
             D3D11_FEATURE_DATA_DOUBLES fdd{};
             if (FAILED(d11->CheckFeatureSupport(D3D11_FEATURE_DOUBLES, &fdd, sizeof fdd)) || !fdd.DoublePrecisionFloatShaderOps) {
                 if (!mcNoDoublesLogged) veyra::log::info("pushcore", "TEST ONLY meter (c): this GPU has no double-precision shader support, so meter (c) stays off and the grain levels keep coming from meter (a)");
-                mcNoDoublesLogged = true; return; }
+                mcNoDoublesLogged = true; return false; }
             const D3D_SHADER_MACRO nvd[2] = {{"GM_NV12", "1"}, {nullptr, nullptr}};
             HRESULT hr = S_OK;
             auto comp = [&](const char* ep, ComPtr<ID3D11ComputeShader>& o) { ComPtr<ID3DBlob> b, err;
@@ -2490,28 +2506,66 @@ struct PushCore {
                     veyra::log::info("pushcore", std::format("TEST ONLY meter (c) GPU table: {} compile failed 0x{:08x} {}, off", ep, uint32_t(hr), err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize()) : std::string()));
                     return false; }
                 return SUCCEEDED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &o)); };
-            if (!comp("McAvg", mc.avg) || !comp("McGH", mc.gh) || !comp("McGV", mc.gv) || !comp("McHp", mc.hp) || !comp("McBlock", mc.blk)) return;
+            if (!comp("McAvg", mc.avg) || !comp("McGH", mc.gh) || !comp("McGV", mc.gv) || !comp("McHp", mc.hp) || !comp("McBlock", mc.blk)) return false;
+            const bool tl = &mc == &mcT;   // P790g TEST ONLY: the tile-local instance's own kernels
+            if (tl && (!comp("McWarpT", mc.wt) || !comp("McGcT", mc.gct))) return false;
             D3D11_BUFFER_DESC bd{}; bd.ByteWidth = sizeof(gq::McConsts); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-            if (FAILED(d11->CreateBuffer(&bd, nullptr, &mc.cb))) return;
+            if (FAILED(d11->CreateBuffer(&bd, nullptr, &mc.cb))) return false;
             D3D11_BUFFER_DESC rb{}; rb.ByteWidth = 6400 * 11 * 8; rb.Usage = D3D11_USAGE_DEFAULT; rb.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
             rb.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; rb.StructureByteStride = 8;
-            if (FAILED(d11->CreateBuffer(&rb, nullptr, &mc.rec)) || FAILED(d11->CreateUnorderedAccessView(mc.rec.Get(), nullptr, &mc.recU))) return;
+            if (FAILED(d11->CreateBuffer(&rb, nullptr, &mc.rec)) || FAILED(d11->CreateUnorderedAccessView(mc.rec.Get(), nullptr, &mc.recU))) return false;
             for (auto& r : mc.ring) { D3D11_BUFFER_DESC d{}; d.ByteWidth = 6400 * 11 * 8; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                if (FAILED(d11->CreateBuffer(&d, nullptr, &r))) return; }
+                if (FAILED(d11->CreateBuffer(&d, nullptr, &r))) return false; }
             mc.dv = std::make_unique<gm::McDerived>();
             for (auto& x : mc.t) { D3D11_TEXTURE2D_DESC d{}; d.Width = W; d.Height = H; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R32_FLOAT; d.SampleDesc = {1, 0};
                 d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-                if (FAILED(d11->CreateTexture2D(&d, nullptr, &x.t)) || FAILED(d11->CreateShaderResourceView(x.t.Get(), nullptr, &x.s)) || FAILED(d11->CreateUnorderedAccessView(x.t.Get(), nullptr, &x.u))) return;
+                if (FAILED(d11->CreateTexture2D(&d, nullptr, &x.t)) || FAILED(d11->CreateShaderResourceView(x.t.Get(), nullptr, &x.s)) || FAILED(d11->CreateUnorderedAccessView(x.t.Get(), nullptr, &x.u))) return false;
                 x.w = W; x.h = H; }
-            mc.ok = true; veyra::log::info("pushcore", std::format("TEST ONLY meter (c) GPU table (P712g): on, {}x{}, 16 tiles x 400 blocks", W, H));
+            for (int i = 0; tl && i < 5; ++i) { Gm2Tex& x = mc.ta[i]; D3D11_TEXTURE2D_DESC d{}; d.Width = W; d.Height = H; d.MipLevels = 1; d.ArraySize = 1; d.SampleDesc = {1, 0};
+                d.Format = i == 0 ? DXGI_FORMAT_R32_UINT : i < 3 ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT;   // FA / FB: the feed flows' format (copied in)
+                d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (i == 1 || i == 2 ? 0u : UINT(D3D11_BIND_UNORDERED_ACCESS));
+                if (FAILED(d11->CreateTexture2D(&d, nullptr, &x.t)) || FAILED(d11->CreateShaderResourceView(x.t.Get(), nullptr, &x.s))
+                    || ((i == 0 || i > 2) && FAILED(d11->CreateUnorderedAccessView(x.t.Get(), nullptr, &x.u)))) return false;
+                x.w = W; x.h = H; }
+            mc.ok = true; veyra::log::info("pushcore", std::format("TEST ONLY meter (c) GPU table (P712g): on, {}x{}, 16 tiles x 400 blocks{}", W, H,
+                tl ? "; P790g TILE-LOCAL atlas of 16 cells of 512 (meter (a)'s tiles, seeds and feed flows; warp clamped at each tile's edge)" : ""));
         }
-        if (!mc.ok) return;
+        return mc.ok;
+    }
+    bool mcTilesReady() { return mcInit(mcT, 2048, 2048); }   // P790g TEST ONLY: the atlas = the capture stage's 4 x 4 cells of 512
+    // P790g TEST ONLY: in gmAFeed after the 16-tile loop (the flow atlases filled): the centre slot as codes (McGcT), the two neighbours warped per
+    // cell (McWarpT, slot 0 = t-1 with FA, slot 2 = t+1 with FB), then the (c) passes on the atlas into mcT's ring tagged with the staging's shot/triplet.
+    // Dump: with PUSHMPC_TEST_GRAIN_MERGE_FULLDUMP set, the triplet whose centre index equals DUMP_FRAME (prefix + ".tiles").
+    void mcTileRun(GmStage& st) {
+        namespace gq = pushmpc::grainmerge; namespace gm = pushmpc::grainmeter;
+        constexpr uint32_t A = 2048; gq::McConsts c{}; c.W = A; c.H = A;
+        ID3D11ShaderResourceView* const nul[7] = {}; ID3D11UnorderedAccessView* const nuu[5] = {};
+        auto one = [&](ID3D11ComputeShader* cs, uint32_t row, ID3D11ShaderResourceView* fa, ID3D11UnorderedAccessView* u0, ID3D11UnorderedAccessView* u4) {
+            c.pad0 = row; imm->UpdateSubresource(mcT.cb.Get(), 0, nullptr, &c, 0, 0);
+            ID3D11ShaderResourceView* sv[4] = {st.dsrv.Get(), nullptr, nullptr, fa}; ID3D11UnorderedAccessView* uv[5] = {u0, nullptr, nullptr, nullptr, u4};
+            imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, mcT.cb.GetAddressOf()); imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, 5, uv, nullptr);
+            imm->Dispatch(A / 8, A / 8, 1); imm->CSSetShaderResources(0, 7, nul); imm->CSSetUnorderedAccessViews(0, 5, nuu, nullptr); };
+        one(mcT.gct.Get(), 2048, nullptr, nullptr, mcT.ta[0].u.Get());
+        one(mcT.wt.Get(), 0, mcT.ta[1].s.Get(), mcT.ta[3].u.Get(), nullptr);
+        one(mcT.wt.Get(), 4096, mcT.ta[2].s.Get(), mcT.ta[4].u.Get(), nullptr);
+        static const char* mdp = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULLDUMP");
+        const bool dumpNow = mdp && *mdp && st.triplet >= 0 && st.triplet < gm::kTriplets && uint64_t(gm::kCentre[st.triplet]) == gmm.dumpFrame;
+        const std::string pre = dumpNow ? std::string(mdp) + ".tiles" : std::string();
+        mcRun(mcT, mcT.ta[0].s.Get(), mcT.ta[3].s.Get(), mcT.ta[4].s.Get(), mcT.ta[1].s.Get(), mcT.ta[2].s.Get(), A, A, dumpNow ? pre.c_str() : nullptr, gmSubmits, st.shot, st.triplet,
+              st.triplet >= 0 && st.triplet < gm::kTriplets ? uint64_t(gm::kCentre[st.triplet]) : 0, true);
+    }
+    void mcRun(McState& mc, ID3D11ShaderResourceView* g, ID3D11ShaderResourceView* w0, ID3D11ShaderResourceView* w1, ID3D11ShaderResourceView* f0, ID3D11ShaderResourceView* f1,
+               uint32_t W, uint32_t H, const char* dump, uint64_t frame, uint64_t shot = 0, int trip = -1, uint64_t idx = 0, bool cells = false) {
+        namespace gq = pushmpc::grainmerge; namespace gm = pushmpc::grainmeter;
+        if (W < uint32_t(gm::kTile) || H < uint32_t(gm::kTile)) return;
+        if (!mcInit(mc, W, H)) return;
         if (!mc.wk) { mc.t0 = Clock::now(); mc.wk = std::make_unique<gm::Worker>([](const std::string& l) { veyra::log::info("pushcore", "meter (c): " + l); },
                                                                   [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); }); }
         veyra::log::info("pushcore", std::format("TEST ONLY meter (c) dispatch (P728g): centre {} shot {} index {} triplet {} ({})", frame, shot, idx, trip,
             grainMeterTest() ? "shot clock" : "no shot clock: one shot from the stream start"));
         gq::McConsts c{}; c.W = W; c.H = H; const double third = 1.0 / 3.0; std::memcpy(c.TH, &third, 8);
-        for (int j = 0; j < gm::kTiles; ++j) { int x = 0, y = 0; gm::TileOrigin(int(W), int(H), j, x, y); c.TO[j][0] = uint32_t(x); c.TO[j][1] = uint32_t(y); }
+        for (int j = 0; j < gm::kTiles; ++j) { int x = 0, y = 0; gm::TileOrigin(int(W), int(H), j, x, y); c.TO[j][0] = uint32_t(x); c.TO[j][1] = uint32_t(y);
+            if (cells) { c.TO[j][0] = uint32_t((j % gm::kGrid) * gm::kTile); c.TO[j][1] = uint32_t((j / gm::kGrid) * gm::kTile); } }   // P790g: the atlas cell of tile j
         auto taps = [&](double sg) { int n = 0; float k[32] = {}; gq::GaussTaps(sg, k, n); c.NT = uint32_t(n); c.R = uint32_t(n / 2); for (int i = 0; i < 16; ++i) c.KT[i][0] = i < n ? k[i] : 0.0f;
             imm->UpdateSubresource(mc.cb.Get(), 0, nullptr, &c, 0, 0); };
         ID3D11ShaderResourceView* const nul[7] = {}; ID3D11UnorderedAccessView* const nuu[4] = {};
@@ -2682,7 +2736,7 @@ struct PushCore {
             for (int n = 0; n < 2; ++n) { ID3D11ShaderResourceView* sv[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, src[1 + n], fl[n]->s.Get()};
                 ID3D11UnorderedAccessView* uv[3] = {nullptr, nullptr, ws[n]->u.Get()}; pass(gm2.warp.Get(), sv, uv); }
             if (grainMeterCTest()) {   // P712g TEST ONLY: meter (c) block table on the remover's flows (never gated on levels); dump on the FULLDUMP frame
-                (void)mcPoll(false);   // P728g: the ring poll every frame, separate from the dispatch
+                (void)mcPoll(this->mc, false);   // P728g: the ring poll every frame, separate from the dispatch
                 // P728g: dispatch only on capture-triplet centres (ShotClock index kCentre; the merge runs before the capture in a submit, so the centre s - 1
                 // has index gmClock.k - 1) or the dump frame; without PUSHMPC_TEST_GRAIN_METER the clock never runs: one shot from the stream start, index s - 1
                 static const char* mdp = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULLDUMP");
@@ -2690,9 +2744,9 @@ struct PushCore {
                 int trip = -1; for (int t = 0; t < pushmpc::grainmeter::kTriplets; ++t) if (idx == uint64_t(pushmpc::grainmeter::kCentre[t])) trip = t;
                 if (trip >= 0 && shot == this->mc.dShot && trip == this->mc.dTrip) trip = -1;   // at most once per (shot, triplet) (a frozen clock never re-dispatches)
                 const bool dumpNow = mdp && *mdp && s - 1 == gmm.dumpFrame;
-                if (full && (trip >= 0 || dumpNow)) {
+                if (full && (trip >= 0 || dumpNow) && !mcTiles()) {   // P790g: C_TILES=1 dispatches the tile-local (c) from gmAFeed instead
                     if (trip >= 0) { this->mc.dShot = shot; this->mc.dTrip = trip; }   // this->: a local Consts named mc shadows the member here
-                    mcRun(src[0], ws[0]->s.Get(), ws[1]->s.Get(), fl[0]->s.Get(), fl[1]->s.Get(), FW, FH, dumpNow ? mdp : nullptr, s - 1, shot, trip, idx);
+                    mcRun(this->mc, src[0], ws[0]->s.Get(), ws[1]->s.Get(), fl[0]->s.Get(), fl[1]->s.Get(), FW, FH, dumpNow ? mdp : nullptr, s - 1, shot, trip, idx);
                 }
             }
             Gm2Tex* tf[3] = {&gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT)};
@@ -7604,12 +7658,19 @@ struct PushCore {
         for (auto& s : inSlots) s = {};
         deband = pushmpc::Deband{}; debandEligible = false;
         if (grainMeterCTest() && mc.ok && !deviceLost) {   // P728g TEST ONLY: meter (c) close drain: blocking maps of the ring (at most 4 slots, close only), then its worker
-            const auto t0 = Clock::now(); const int n = mcPoll(true);
+            const auto t0 = Clock::now(); const int n = mcPoll(mc, true);
             const bool done = !mc.wk || mc.wk->DrainFor(std::chrono::milliseconds(3000));
             veyra::log::info("pushcore", std::format("TEST ONLY meter (c) close drain (P728g): {} table(s) read back at close, worker drain {} after {} ms; delivered {} fed {} dropped {} refused {} misses {}",
                 n, done ? "done" : "timed out (the open shot is dropped)", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count(), mc.got, mc.fed, mc.dropped, mc.refused, mc.miss));
         }
+        if (mcTiles() && mcT.ok && !deviceLost) {   // P790g TEST ONLY: the same close drain for the tile-local (c) instance
+            const auto t0 = Clock::now(); const int n = mcPoll(mcT, true);
+            const bool done = !mcT.wk || mcT.wk->DrainFor(std::chrono::milliseconds(3000));
+            veyra::log::info("pushcore", std::format("TEST ONLY meter (c) tile-local close drain (P790g): {} table(s) read back at close, worker drain {} after {} ms; delivered {} fed {} dropped {} refused {} misses {}",
+                n, done ? "done" : "timed out (the open shot is dropped)", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count(), mcT.got, mcT.fed, mcT.dropped, mcT.refused, mcT.miss));
+        }
         if (grainMeterCTest()) mc = McState{};   // P728g: the (c) worker goes with the stream (the shot clock restarts at shot 1)
+        if (mcTiles()) mcT = McState{};   // P790g
         if (grainMeterTest() && gmWorker) {   // TEST ONLY (P412): close waits up to 3 s for the worker to finish the shot in hand and log its table
             const auto t0 = Clock::now();
             const bool done = gmWorker->DrainFor(std::chrono::milliseconds(3000));

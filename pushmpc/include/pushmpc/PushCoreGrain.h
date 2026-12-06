@@ -846,6 +846,39 @@ RWStructuredBuffer<uint2> Rec : register(u3);
     asuint(m0, lo, hi); Rec[o + 7] = uint2(lo, hi); asuint(m1, lo, hi); Rec[o + 8] = uint2(lo, hi);
     asuint(m2, lo, hi); Rec[o + 9] = uint2(lo, hi); asuint(m3, lo, hi); Rec[o + 10] = uint2(lo, hi);
 }
+// P790g TEST ONLY (PUSHMPC_TEST_GRAIN_METER_C_TILES=1): the per-tile path on a 2048x2048 atlas of 16 cells of 512 (cell = tile, the capture
+// stage's own layout). Gt = the stacked capture stage (3 slots of 2048 rows); mp0 = the source slot's first row.
+// McGcT: Gu = the centre slot as codes (uint copy; P010 -> uint has no CopySubresourceRegion). McWarpT: GmWarp's math (Keys a = -0.5,
+// coordinate clamp then tap clamp) with both clamps at the 512 cell edge (each tile on its own, as meter (a)'s frontUnit); FA = the flows atlas.
+RWTexture2D<uint> Gu : register(u4);
+[numthreads(8, 8, 1)] void McGcT(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    Gu[id.xy] = Gt[int2(id.x, id.y + mp0)];
+}
+float KeysT(float t)
+{
+    t = abs(t); precise float t2 = t * t; precise float t3 = t2 * t;
+    if (t <= 1.0f) { precise float v = (1.5f * t3 - 2.5f * t2) + 1.0f; return v; }
+    if (t < 2.0f) { precise float v = ((-0.5f * t3 + 2.5f * t2) - 4.0f * t) + 2.0f; return v; }
+    return 0.0f;
+}
+[numthreads(8, 8, 1)] void McWarpT(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    int cx = (int)(id.x & ~511u), cy = (int)(id.y & ~511u); int ly = (int)id.y - cy, lx = (int)id.x - cx;
+    float2 f = FA[id.xy];
+    precise float sy = (float)ly + f.x; precise float sx = (float)lx + f.y;
+    sy = clamp(sy, 0.0f, 511.0f); sx = clamp(sx, 0.0f, 511.0f);
+    float fy = floor(sy), fx = floor(sx); int y0 = (int)fy, x0 = (int)fx; precise float ty = sy - fy; precise float tx = sx - fx;
+    float wy[4], wx[4];
+    [unroll] for (int k = 0; k < 4; ++k) { wy[k] = KeysT(ty - (float)(k - 1)); wx[k] = KeysT(tx - (float)(k - 1)); }
+    precise float o = 0.0f;
+    [unroll] for (int i = 0; i < 4; ++i) { int yy = (int)mp0 + cy + clamp(y0 + i - 1, 0, 511); precise float a = 0.0f;
+        [unroll] for (int j = 0; j < 4; ++j) { precise float m = wx[j] * Cd(int2(cx + clamp(x0 + j - 1, 0, 511), yy)); a = a + m; }
+        precise float mo = wy[i] * a; o = o + mo; }
+    O0[id.xy] = o;
+}
 )HLSL";
 
 } // namespace pushmpc::grainmerge

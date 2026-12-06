@@ -55,6 +55,7 @@ constexpr double FLOOR = 1.5;
 struct Block { double pb; float fm; double ge, lvl; int64_t t, j; };
 struct Band {
     int n = 0, nTrip = 0, nTiles5 = 0; bool decidable = false;
+    int tc[16] = {};   // P790g TEST ONLY: flat blocks per tile in this band (logged with PUSHMPC_TEST_GRAIN_METER_TILE_COUNTS=1)
     double sigma = NAN, ciLo = NAN, ciHi = NAN, level = 0, levelOut = 0, nanShare = 0;
     std::string state, stateOut;
 };
@@ -114,6 +115,7 @@ inline Result meter(const std::vector<Block>& all, double khp, bool g3)
         Band& e = res.b[m]; std::set<int64_t> trips; std::map<int64_t, int> tc; double sum = 0;
         for (size_t i = 0; i < k.size(); ++i) if (bi[i] == m) { ++e.n; trips.insert(k[i]->t); ++tc[k[i]->j]; sum += k[i]->pb; }
         e.nTrip = int(trips.size());
+        for (const auto& [q, c] : tc) if (q >= 0 && q < 16) e.tc[q] = c;
         for (int64_t q : tiles) if (tc[q] >= 5) ++e.nTiles5;
         e.decidable = e.n >= 20 && e.nTrip >= 3 && e.nTiles5 >= 2;
         if (e.n) {
@@ -792,6 +794,9 @@ private:
         const ref::Result res = ref::meter(blocks_, kKhp, true);
         double sdTmp[6]; const bool pub = Publishable(res, sdTmp);
         log_(std::format("TEST ONLY grain meter: shot {} measured ({} triplet(s), {} flat blocks, rule G3, levels {}){}", shot_, trips_, blocks_.size(), PublishWord(res, pub), FormatResult(res)));
+        if (const char* tce = std::getenv("PUSHMPC_TEST_GRAIN_METER_TILE_COUNTS"); tce && std::strcmp(tce, "1") == 0)   // P790g TEST ONLY: per band, flat blocks per tile 0..15
+            for (int m = 0; m < ref::NB; ++m) { std::string l; for (int q = 0; q < 16; ++q) l += std::format(" {}", res.b[m].tc[q]);
+                log_(std::format("TEST ONLY grain meter tile counts (P790g): shot {} band {} n {} tiles>=5 {}:{}", shot_, ref::NAMES[m], res.b[m].n, res.b[m].nTiles5, l)); }
         log_(std::format("TEST ONLY grain meter: shot {} table after {:.1f} s of worker time since its first tile ({} tile thread(s), front end {})", shot_, ShotSeconds(), threads_, ref::fe::FastPathName()));
         if (!firstTimed_) { firstTimed_ = true; TimeLine("first", pub); }
         TimeLine("final", pub);
