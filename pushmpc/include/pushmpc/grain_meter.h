@@ -459,6 +459,31 @@ struct ShotClock {
     }
 };
 
+// P530 (TEST ONLY): two cut sources feed the shot clock: the guard's count (FG on) and the merge's GPU cut flag. One real cut seen by both
+// must start one shot: an increment of one source within N capture submits of an unmatched increment of the other (either order) is
+// absorbed; a cut seen by one source only counts once. Two distinct cuts < N submits apart, each seen by one source only, count as one (known limit).
+struct CutDedupe {
+    static constexpr uint64_t N = 8;
+    bool init = false; uint64_t g = 0, m = 0, eff = 0, sub = 0, absorbed = 0;
+    uint64_t gPend = 0, mPend = 0, gAt = 0, mAt = 0;   // unmatched increments per source and the submit of the last one
+    void Reset() { *this = CutDedupe{}; }
+    // one call per capture submit; returns the effective cut count for ShotClock::Next; *absorbedNow = cuts absorbed in this call
+    uint64_t Next(uint64_t guardNow, uint64_t mergeNow, bool discontinuity, uint64_t* absorbedNow = nullptr)
+    {
+        uint64_t ab = 0;
+        if (!init || discontinuity) { init = true; gPend = mPend = 0; }
+        else {
+            if (gPend && sub - gAt > N) gPend = 0;
+            if (mPend && sub - mAt > N) mPend = 0;
+            for (uint64_t i = g; i < guardNow; ++i) { if (mPend) { --mPend; ++ab; } else { ++eff; ++gPend; gAt = sub; } }
+            for (uint64_t i = m; i < mergeNow; ++i) { if (gPend) { --gPend; ++ab; } else { ++eff; ++mPend; mAt = sub; } }
+        }
+        g = guardNow; m = mergeNow; ++sub; absorbed += ab;
+        if (absorbedNow) *absorbedNow = ab;
+        return eff;
+    }
+};
+
 // the per-band table as one log text: band, n, triplets, tiles>=5, decidable, sigma, CI, state, state out, level out; clip; limits
 inline std::string FormatResult(const ref::Result& r)
 {

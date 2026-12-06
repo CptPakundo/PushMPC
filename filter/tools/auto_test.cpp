@@ -2236,6 +2236,19 @@ int main()
             c.Reset(); bool n4 = false; const uint64_t k4 = c.Next(false, 7, &n4);
             check(k0 == 0 && n1 && k1 == 1 && !n2 && s1 == 1 && n3 && s2 == 2 && n4 && k4 == 0 && c.shot == 1,
                   L"grain meter shot clock: first frame = shot 1, a new cut count = next shot, after a reset (open / close) shot 1 again");
+            {   // P530 (TEST ONLY): the cut dedupe feeding the shot clock (guard count + merge flag count); shots over 60 submits; a cut seen by one source = one shot
+                struct Ev { int at; int src; };   // src 0 = guard, 1 = merge flag
+                auto shots = [](std::initializer_list<Ev> ev, uint64_t& ab) {
+                    gm::CutDedupe d; gm::ShotClock c; uint64_t g = 0, m = 0; ab = 0;
+                    for (int t = 0; t < 60; ++t) { for (const Ev& e : ev) if (e.at == t) (e.src ? m : g) += 1; c.Next(false, d.Next(g, m, false)); }
+                    ab = d.absorbed; return c.shot; };
+                uint64_t a[7] = {};
+                const uint64_t sG = shots({{10, 0}}, a[0]), sM = shots({{10, 1}}, a[1]), sMG = shots({{10, 1}, {13, 0}}, a[2]), sGM = shots({{10, 0}, {15, 1}}, a[3]),
+                               sSame = shots({{10, 0}, {10, 1}}, a[4]), sTwo = shots({{10, 0}, {13, 1}, {30, 1}, {33, 0}}, a[5]), sFar = shots({{10, 0}, {19, 1}}, a[6]);
+                check(sG == 2 && a[0] == 0 && sM == 2 && a[1] == 0 && sMG == 2 && a[2] == 1 && sGM == 2 && a[3] == 1 && sSame == 2 && a[4] == 1 && sTwo == 3 && a[5] == 2 && sFar == 3 && a[6] == 0,
+                      L"P530 cut dedupe: guard alone / merge alone = 1 cut; merge then guard +3, guard then merge +5, same submit = 1 cut (1 absorbed); two cuts 20 apart, each seen by both = 2 cuts; guard then merge +9 (outside 8) = 2 cuts",
+                      std::format(L"shots {} {} {} {} {} {} {} absorbed {} {} {} {} {} {} {}", sG, sM, sMG, sGM, sSame, sTwo, sFar, a[0], a[1], a[2], a[3], a[4], a[5], a[6]));
+            }
             check(gm::ref::selftest() == 0, L"grain meter back end: the reference's 5 synthetic cases (level, sparse, tie, gates, clean)");
             {   // P510: the TEST ONLY knob PUSHMPC_TEST_GRAIN_METER_THREADS: unset / 0 / garbage / negative = 1, a number = itself, capped at 16; unset afterwards
                 const char* had = std::getenv("PUSHMPC_TEST_GRAIN_METER_THREADS"); const std::string keep = had ? had : "";

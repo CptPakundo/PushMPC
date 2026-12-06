@@ -953,6 +953,7 @@ struct PushCore {
     GmStage gmStage[2];
     DXGI_FORMAT gmFormat = DXGI_FORMAT_UNKNOWN; uint32_t gmW = 0, gmH = 0;
     pushmpc::grainmeter::ShotClock gmClock;   // reset at open and close (the first shot of a stream is shot 1)
+    pushmpc::grainmeter::CutDedupe gmDedupe;   // P530 TEST ONLY: one cut seen by the guard and the merge flag starts one shot (reset with gmClock)
     uint64_t gmMergeCuts = 0;   // P528 TEST ONLY: cuts the merge's GPU cut flag found (w0 side, read back never-wait); monotonic, fed into gmClock with cutsSeen
     Clock::time_point gmShotT0{};   // P520: the current shot's first frame (the worker's time-to-table lines)
     std::unique_ptr<pushmpc::grainmeter::Worker> gmWorker;   // created at the first read-back
@@ -968,7 +969,11 @@ struct PushCore {
         const int vw = int(std::min<uint32_t>(sd.Width, qvsr.active() ? qvsrSrcW : stream.width)), vh = int(std::min<uint32_t>(sd.Height, qvsr.active() ? qvsrSrcH : stream.height));
         ++gmSubmits;
         // the shot: the first frame, a discontinuity or a cut the guard counted (it counts a few frames late)
-        const uint64_t cuts = cutsSeen.load(std::memory_order_relaxed) + gmMergeCuts;   // P528: + the merge cut flag (counted once, on the w0 side)
+        // P528: + the merge cut flag (counted once, on the w0 side). P530: deduped (a cut both sources saw within 8 submits counts once)
+        const uint64_t guardNow = cutsSeen.load(std::memory_order_relaxed); uint64_t absorbed = 0;
+        const uint64_t cuts = gmDedupe.Next(guardNow, gmMergeCuts, (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0, &absorbed);
+        if (absorbed) veyra::log::info("pushcore", std::format("TEST ONLY grain meter: {} cut(s) absorbed (guard and merge flag within {} submits) | guard {} merge {} effective {} absorbed total {}",
+            absorbed, pushmpc::grainmeter::CutDedupe::N, guardNow, gmMergeCuts, cuts, gmDedupe.absorbed));
         bool newShot = false;
         const uint64_t k = gmClock.Next((submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0, cuts, &newShot);
         if (newShot) { gmShotT0 = Clock::now(); for (auto& g : gmStage) if (g.state == 1) { g.state = 0; g.flows.reset(); } }   // a triplet cut short is dropped
@@ -6397,7 +6402,7 @@ struct PushCore {
                                                      std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()));
         }
         gmResetStages();   // knob unset: no worker exists; set: an open shot the drain did not finish is dropped (logged by the worker)
-        gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmClock.Reset();
+        gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmClock.Reset(); gmDedupe.Reset();
         if (grainMergeTest()) { gmHeldDrop("close"); gmm = GmmState{}; gm2 = Gm2State{}; }   // TEST ONLY (P410, P418, P452)
         if (gpuMeterAlignTest()) { gmA = Gm2State{}; gmF = Gm2State{}; gmADone = 0; }   // TEST ONLY (P515): the meter align set is rebuilt on the next capture
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
@@ -6696,7 +6701,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         if (core->quickGraph) veyra::log::info("pushcore", "quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the held-frame route measures here and never arms; the live flash / impact hold runs as on every graph");
         if (const char* e = std::getenv("PUSHMPC_TEST_OFF"); e && *e) veyra::log::info("pushcore", std::string("TEST ONLY PUSHMPC_TEST_OFF: ") + e);
         if (grainMeterTest()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_METER=1: the grain meter's tile capture and read-back, its maths on a worker thread (per-band table once per shot)");
-        core->gmClock.Reset();
+        core->gmClock.Reset(); core->gmDedupe.Reset();
         if (grainMergeTest()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_GRAIN_MERGE=1: the grain merge on the raw P010 source (test texture, not in the slot)");
         if (armedReadDefer()) veyra::log::info("pushcore", "TEST ONLY PUSHMPC_TEST_ARMED_READ_DEFER: submit's tail pump reads no held-frame test results");
         {
