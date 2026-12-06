@@ -2231,6 +2231,90 @@ int main()
                           std::format(L"carried ok {}; down new graph {}, lift new graph {}, uncarried new graph {}", c4, dn.newGraph, upl.newGraph, arm.newGraph));
                 }
             }
+            // P673 (round A, wiring off): the per-frame-cost rung as a gate in front of the frame-rate steps. Avail: fast / half 4 / cost 3
+            {
+                const RungAvail all{ true, 4, 3 }, noFast{ false, 4, 3 }, pinned{ true, 4, 0 };
+                const LadderCostSig none{}, land{ false, false, true }, same{ false, true, false }, opened{ true, false, false };
+                {
+                    // no fast model: the first action is the cost ask (pos unchanged, no cap), not the half; arm: cost 0 -> the half
+                    const LadderCtl c = LadderCtlDown({}, noFast, false), arm = LadderCtlDown({}, { false, 4, 0 }, false);
+                    check(c.costPending && c.costAsk == 3 && c.pos == LadderPos{} && c.cap == 0 && !c.pending && arm.pos.halfOn && arm.cap == 4,
+                          L"ladder cost rung (P673 no fast): the first step asks the cheaper per-frame graph, not the half (arm: cost 0 -> the half)",
+                          std::format(L"pending {} ask {} rank {} cap {}; arm half {} cap {}", c.costPending, c.costAsk, LadderRank(c.pos), c.cap, arm.pos.halfOn, arm.cap));
+                }
+                {
+                    // fast present: fast, then the cost ask, landed (taken), then the half with cost still published; arm: taken cleared -> re-asks
+                    const LadderCtl f1 = LadderCtlDown({}, all, false), f2 = LadderCtlDown(f1, all, false), l = LadderCtlTick(f2, 8, 250.0, land);
+                    const LadderCtl f3 = LadderCtlDown(l, all, false);
+                    LadderCtl armIn = l; armIn.costTaken = false; const LadderCtl arm = LadderCtlDown(armIn, all, false);
+                    check(f1.pos.rung2On && !f1.costPending && f2.costPending && f2.pos.rung2On && !f2.pos.halfOn && !l.costPending && l.costTaken && l.pos == f2.pos
+                          && f3.pos.halfOn && f3.cap == 4 && f3.pending && !f3.costPending && arm.costPending && !arm.pos.halfOn,
+                          L"ladder cost rung (P673 fast): fast, then the cost rung, landed, then the half (arm: not taken -> asks again, no half)",
+                          std::format(L"1 rung2 {}; 2 cost {} rung2 {}; landed taken {}; 3 half {} cap {}; arm cost {} half {}", f1.pos.rung2On, f2.costPending, f2.pos.rung2On, l.costTaken, f3.pos.halfOn, f3.cap, arm.costPending, arm.pos.halfOn));
+                }
+                {
+                    // pinned upscaler (cost 0): fast then the half; arm = cost published -> the cost rung at step 2
+                    const LadderCtl p1 = LadderCtlDown({}, pinned, false), p2 = LadderCtlDown(p1, pinned, false), a2 = LadderCtlDown(p1, all, false);
+                    check(p1.pos.rung2On && p2.pos.halfOn && p2.cap == 4 && !p2.costPending && a2.costPending && !a2.pos.halfOn,
+                          L"ladder cost rung (P673 pinned): cost 0 -> fast then the half (arm: cost published -> the cost rung at step 2)",
+                          std::format(L"1 rung2 {}; 2 half {} cap {} cost {}; arm cost {}", p1.pos.rung2On, p2.pos.halfOn, p2.cap, p2.costPending, a2.costPending));
+                }
+                {
+                    // cost pending: the normal down holds at rank 0, rank 1 and 2X; the backstop and the rate-change cost step (BackstopTo 1 / 2,
+                    // orchestrator decision 12-06) step with the cost pending kept and its timer counting; arm: not pending -> the half
+                    const LadderCtl p0 = LadderCtlDown({}, noFast, false), p1 = LadderCtlDown(LadderCtlDown({}, all, false), all, false);
+                    LadderCtl p2 = p0; p2.pos = { 1, false, false };
+                    const LadderCtl h0 = LadderCtlDown(p0, noFast, false), h1 = LadderCtlDown(p1, all, false), h2 = LadderCtlDown(p2, noFast, false);
+                    const bool hold = h0.pos == p0.pos && h0.costPending && h1.pos == p1.pos && !h1.pos.halfOn && h2.pos == p2.pos && h0.cap == 0 && h1.cap == 0;
+                    const LadderCtl b = LadderCtlTick(LadderCtlDown(p1, all, true), 8, 250.0), r1 = LadderCtlTick(LadderCtlBackstopTo(p1, 1), 8, 250.0),
+                                    r2 = LadderCtlTick(LadderCtlBackstopTo(p0, 2), 8, 250.0);
+                    auto ex = [](const LadderCtl& c, int lvl) { return c.pos.level == lvl && !c.pos.rung2On && c.costPending && c.costPendingMs == 250.0; };
+                    LadderCtl np = p1; np.costPending = false; np.costTaken = true; const LadderCtl arm = LadderCtlDown(np, all, false);
+                    check(hold && ex(b, 1) && ex(r1, 1) && ex(r2, 2) && arm.pos.halfOn,
+                          L"ladder cost rung (P673 pending): no half / 2X / none step while the swap is pending; the backstop and the rate-change cost step still step (arm: not pending -> the half)",
+                          std::format(L"hold {}; backstop level {} pending {} ms {}; rate 1 level {} pending {}; rate 2 level {} pending {}; arm half {}",
+                                      hold, b.pos.level, b.costPending, b.costPendingMs, r1.pos.level, r1.costPending, r2.pos.level, r2.costPending, arm.pos.halfOn));
+                }
+                {
+                    // give-up: 10 s with no swap opened -> dead -> the next down is the half; 9.75 s still pending; an opened swap waits past 10 s
+                    // (gives up at 30 s); Decide's same graph at once; give-up and landed never move pos or cap (after a backstop: 2X kept, cap kept)
+                    LadderCtl g = LadderCtlDown({}, noFast, false);
+                    for (int i = 0; i < 39; ++i) g = LadderCtlTick(g, 8, 250.0, none);
+                    const bool at975 = g.costPending && !g.costDead && LadderCtlDown(g, noFast, false).pos == LadderPos{};
+                    const LadderCtl g40 = LadderCtlTick(g, 8, 250.0, none), gh = LadderCtlDown(g40, noFast, false);
+                    const LadderCtl o40 = LadderCtlTick(g, 8, 250.0, opened);
+                    LadderCtl o = o40; for (int i = 0; i < 80; ++i) o = LadderCtlTick(o, 8, 250.0, opened);
+                    const LadderCtl s1 = LadderCtlTick(LadderCtlDown({}, noFast, false), 8, 250.0, same);
+                    LadderCtl bs = LadderCtlDown(LadderCtlDown({}, noFast, false), noFast, true); bs.cap = 4; bs.pending = false;
+                    const LadderCtl bsg = LadderCtlTick(bs, 8, 250.0, same), bsl = LadderCtlTick(bs, 8, 250.0, land);
+                    // both timers independent: a half pending (cap 4, 1 s in) with the cost pending: the cost gives up, the half keeps waiting
+                    LadderCtl both = bs; both.pos = { 0, false, true }; both.pending = true; both.pendingMs = 1000.0;
+                    const LadderCtl bg = LadderCtlTick(both, 8, 250.0, same);
+                    check(at975 && g40.costDead && !g40.costPending && gh.pos.halfOn && gh.cap == 4 && o40.costPending && !o.costPending && o.costDead
+                          && s1.costDead && bsg.costDead && bsg.pos.level == 1 && bsg.cap == 4 && bsl.costTaken && bsl.pos.level == 1 && bsl.cap == 4
+                          && bg.costDead && bg.pending && bg.pendingMs == 1250.0 && bg.cap == 4 && !bg.halfDead,
+                          L"ladder cost rung (P673 give-up): 10 s with no swap -> dead -> the half next (arm: 9.75 s holds); an opened swap waits to 30 s; same graph at once; pos / cap never moved",
+                          std::format(L"9.75 s pending {}; 10 s dead {} next half {} cap {}; opened at 10 s pending {}, at 30 s dead {}; same graph dead {}; after backstop level {} cap {} (landed level {}); both: half pending {} ms {}",
+                                      g.costPending, g40.costDead, gh.pos.halfOn, gh.cap, o40.costPending, o.costDead, s1.costDead, bsg.pos.level, bsg.cap, bsl.pos.level, bg.pending, bg.pendingMs));
+                }
+                {
+                    // regression: cost 0 = cost published but dead (or taken) over the 48 cases (down / backstop / up / flush); arm: a live cost differs
+                    // in the downs at (0, no rung 2, no fast) and (0, rung 2), half dead or not = 6 states
+                    auto same2 = [](const LadderCtl& x, const LadderCtl& y) { return x.pos == y.pos && x.cap == y.cap && x.pending == y.pending && x.costPending == y.costPending; };
+                    int diffs = 0, cases = 0, armDiff = 0;
+                    for (int lvl = 0; lvl <= 2; ++lvl) for (int r2 = 0; r2 <= (lvl == 0 ? 1 : 0); ++r2) for (int fast = 0; fast <= 1; ++fast) for (int dead = 0; dead <= 1; ++dead) {
+                        LadderCtl c; c.pos = { lvl, r2 != 0, false }; c.halfDead = dead != 0;
+                        LadderCtl cd = c; cd.costDead = true; LadderCtl ct = c; ct.costTaken = true;
+                        const RungAvail a0{ fast != 0, 4, 0 }, a3{ fast != 0, 4, 3 };
+                        diffs += !same2(LadderCtlDown(c, a0, false), LadderCtlDown(cd, a3, false)) + !same2(LadderCtlDown(c, a0, false), LadderCtlDown(ct, a3, false)); ++cases;
+                        diffs += !same2(LadderCtlDown(c, a0, true), LadderCtlDown(cd, a3, true)); ++cases;
+                        if (lvl > 0) { diffs += !same2(LadderCtlUp(c, a0), LadderCtlUp(cd, a3)); ++cases; diffs += !same2(LadderCtlFlushUp(c), LadderCtlFlushUp(cd)); ++cases; }
+                        armDiff += !same2(LadderCtlDown(c, a0, false), LadderCtlDown(c, a3, false));
+                    }
+                    check(diffs == 0 && cases == 48 && armDiff == 6, L"ladder cost rung (P673 regression): cost 0 = a dead / taken cost rung in every down / backstop / up / flush (arm: a live cost differs in 6 states)",
+                          std::format(L"diffs {} of {} cases, arm differs {} of 6", diffs, cases, armDiff));
+                }
+            }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
         // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs

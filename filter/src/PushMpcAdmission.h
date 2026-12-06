@@ -115,7 +115,8 @@ inline LadderState LadderDownBackstop(int level) { return { level + 1 > 2 ? 2 : 
 // rungs (VSR level down, anime -> VSR) never sit in this list: they run BEHIND an active live rung (SwapRungAllowed).
 struct LadderPos { int level = 0; bool rung2On = false; bool halfOn = false; };
 inline bool operator==(const LadderPos& a, const LadderPos& b) { return a.level == b.level && a.rung2On == b.rung2On && a.halfOn == b.halfOn; }
-struct RungAvail { bool fast = false; int half = 0; };   // half = the half-step multiplier (0 = none)
+struct RungAvail { bool fast = false; int half = 0;   // half = the half-step multiplier (0 = none)
+                  int cost = 0; };   // P673: the per-frame-cost rung's ask (Auto-published code, 0 = no cheaper graph at this multiplier / pinned)
 // 0 full, 1 fast, 2 half, 3 2X, 4 none
 inline int LadderRank(const LadderPos& p) { return p.level >= 2 ? 4 : p.level == 1 ? 3 : p.halfOn ? 2 : p.rung2On ? 1 : 0; }
 inline LadderPos LadderDownList(const LadderPos& p, const RungAvail& a)
@@ -206,20 +207,37 @@ inline HalfPending HalfPendingState(int appliedMult, int halfMult, double msPend
     if (appliedMult == halfMult) return HalfPending::Landed;
     return msPending >= kHalfPendingMaxMs ? HalfPending::GiveUp : HalfPending::Wait;
 }
+// P673 (round A of the per-frame-cost rung, wiring off): the pending cost rung's state per admission tick. Signals from the Auto side
+// (round B): swapOpened = a rebuild under the ask is in flight; sameGraph = Decide under the ask returned the running graph (nothing
+// cheaper: give up at once); landed = the rebuild retired at the cheaper plan. No swap opened within kCostPendingMaxMs -> give up;
+// an opened swap waits up to kCostSwapMaxMs (a hung swap must not hold the half forever; value chosen, not measured)
+inline constexpr double kCostPendingMaxMs = 10000.0;
+inline constexpr double kCostSwapMaxMs = 30000.0;
+struct LadderCostSig { bool swapOpened = false; bool sameGraph = false; bool landed = false; };
+enum class CostPending { Wait, Landed, GiveUp };
+inline CostPending CostPendingState(const LadderCostSig& s, double msPending)
+{
+    if (s.landed) return CostPending::Landed;
+    if (s.sameGraph) return CostPending::GiveUp;
+    return msPending >= (s.swapOpened ? kCostSwapMaxMs : kCostPendingMaxMs) ? CostPending::GiveUp : CostPending::Wait;
+}
 // P624 (FG ladder part 8, round A: pure helpers the filter wiring calls; notes-p624). The delivery thread's half-step state:
 // pos (the rung), cap (the ladder cap it publishes, 0 = none), pending (the half asked, not landed yet), halfDead (the half gave up
 // on this graph). While pending the position is {0, rung2On kept, halfOn}: it ranks as half, but the fast model is still sent until
 // the half lands (else the normal model runs k in between).
 struct LadderCtl { LadderPos pos; int cap = 0; bool pending = false; double pendingMs = 0.0; bool halfDead = false;
                    int halfRetrips = 0; double msSinceHalfUp = -1.0;   // P629: half re-trips (P508-style), -1 = never left the half upward
-                   int liftedCap = 0; };   // P667: the cap half -> up lifted, until the applied multiplier left it (no k/4 half meanwhile)
+                   int liftedCap = 0;   // P667: the cap half -> up lifted, until the applied multiplier left it (no k/4 half meanwhile)
+                   // P673: the per-frame-cost rung (a GATE in front of the frame-rate steps, no rank of its own): asked = pending (pos
+                   // unchanged, rate held), the ask code; taken = landed (no re-ask); dead = gave up (the next down step is the half)
+                   bool costPending = false; double costPendingMs = 0.0; int costAsk = 0; bool costTaken = false; bool costDead = false; };
 // P629 (decision 0): the clean-time rule for half -> up, damped by re-entries of the half soon after leaving it upward: 16, 64, 120 windows
 inline int LadderHalfUpWins(const LadderCtl& c) { return Rung2UpCleanWinsFor(c.halfRetrips); }
 // invariant: a ladder cap needs a position at half or below (else the multiplier sticks at k/2 on full groups)
 inline bool LadderCapOk(const LadderPos& p, int cap) { return cap <= 0 || LadderRank(p) >= 2; }
 // the one-line sweep at the top of the admission tick: full / fast with no half pending and a cap still set -> clear the cap
 inline bool LadderCapSweep(const LadderPos& p, bool pending, int cap) { return p.level == 0 && !p.halfOn && !pending && cap != 0; }
-inline RungAvail LadderAvailNow(const LadderCtl& c, RungAvail a) { if (c.halfDead) a.half = 0; return a; }
+inline RungAvail LadderAvailNow(const LadderCtl& c, RungAvail a) { if (c.halfDead) a.half = 0; if (c.costTaken || c.costDead) a.cost = 0; return a; }
 // P667: the delivery tick's rung availability (the one owner; the rows call it too). halfPub = the published half, halfFor = the applied
 // multiplier it was computed from (one load), appliedNow = the applied multiplier now. With the cap off: no half computed for another
 // multiplier (a lift landing between the two loads) and none while a lifted cap has not left the screen yet (8 -> 4 -> 2 otherwise)
@@ -241,8 +259,12 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop)
         c.pos = { s.level, false, false }; c.pending = false; c.pendingMs = 0.0;
         return c;
     }
-    if (c.pending) return c;
+    if (c.pending || c.costPending) return c;   // P673: a pending cost rung holds the rate too (only the backstop steps)
     a = LadderAvailNow(c, a);
+    {   // P673: the per-frame-cost gate: full with no fast model, or fast -> ask the cheaper per-frame graph first (pos unchanged)
+        const int r = LadderRank(c.pos);
+        if (a.cost > 0 && ((r == 0 && !a.fast) || r == 1)) { c.costPending = true; c.costPendingMs = 0.0; c.costAsk = a.cost; return c; }
+    }
     LadderPos n = LadderDownList(c.pos, a);
     if (n.halfOn && !c.pos.halfOn) {
         n.rung2On = c.pos.rung2On; c.cap = a.half; c.pending = true; c.pendingMs = 0.0;
@@ -254,10 +276,16 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop)
 // the pending half per admission tick: Landed -> rung 2 off (NOT a return from rung 2: no return stamp, LadderRung2Returned);
 // GiveUp (3 s) -> the cap comes off, the half is dead on this graph, the next rung (2X) is taken. The caller stores the level
 // first and rung 2 after (P498 d).
-inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs)
+inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs, const LadderCostSig& cs = {})
 {
     if (c.msSinceHalfUp >= 0.0) c.msSinceHalfUp += dtMs < 0 ? 0.0 : dtMs;   // P629: every tick, pending or not
     if (c.liftedCap > 0 && appliedMult != c.liftedCap) c.liftedCap = 0;     // P667: the lift landed (or another change came)
+    if (c.costPending) {   // P673: its own timer, above the half's early return (both can be pending); never moves pos or cap
+        c.costPendingMs += dtMs < 0 ? 0.0 : dtMs;
+        const CostPending h = CostPendingState(cs, c.costPendingMs);
+        if (h == CostPending::Landed) { c.costPending = false; c.costPendingMs = 0.0; c.costTaken = true; }
+        else if (h == CostPending::GiveUp) { c.costPending = false; c.costPendingMs = 0.0; c.costDead = true; }
+    }
     if (!c.pending) return c;
     c.pendingMs += dtMs < 0 ? 0.0 : dtMs;
     const HalfPending h = HalfPendingState(appliedMult, c.cap, c.pendingMs);
