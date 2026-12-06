@@ -1493,8 +1493,10 @@ struct PushCore {
         // P551: the merge strength is not the level itself: MergeStrength below makes it kGrainMergeStrengthScale (0.5) x the level.
         bool stLog = false;   // P551: log the strength + uploaded constants once per levels change
         if (!gmm.sdPinned && grainMeterTest()) {
-            const bool on = gmWorker && gmWorker->Levels(gmClock.shot, gmm.sd);
-            if (!gmWorker) for (double& v : gmm.sd) v = 0;
+            // P728g TEST ONLY: with PUSHMPC_TEST_GRAIN_METER_C=1 and meter (c) on, the levels come from meter (c)'s worker; otherwise meter (a)'s (HEAD)
+            pushmpc::grainmeter::Worker* lw = (grainMeterCTest() && mc.ok) ? mc.wk.get() : gmWorker.get();
+            const bool on = lw && lw->Levels(gmClock.shot, gmm.sd);
+            if (!lw) for (double& v : gmm.sd) v = 0;
             if (int(on) != gmm.sdLogged) {
                 gmm.sdLogged = int(on);
                 veyra::log::info("pushcore", std::format("TEST ONLY grain merge: shot {} levels {} (from the meter) {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}", gmClock.shot,
@@ -2434,16 +2436,48 @@ struct PushCore {
     // P712g TEST ONLY (R7a): meter (c) block table (PushCoreGrain.h kHlslMc). Own shaders, constants and textures (not the gm2 pool, so the pool's
     // call order is unchanged); a compile failure or no doubles logs once and turns only this off. Binds t0-t6, u0-u3, b0 (gm2Run restores them).
     struct McState { bool tried = false, ok = false; ComPtr<ID3D11ComputeShader> avg, gh, gv, hp, blk; ComPtr<ID3D11Buffer> cb, rec;
-        ComPtr<ID3D11UnorderedAccessView> recU; Gm2Tex t[10]; uint32_t w = 0, h = 0; uint64_t runs = 0; } mc;
+        ComPtr<ID3D11UnorderedAccessView> recU; Gm2Tex t[10]; uint32_t w = 0, h = 0; uint64_t runs = 0;
+        // P723g TEST ONLY (R7b): staging ring for the table, mapped with DO_NOT_WAIT (oldest first; no free slot = a counted miss), host derivation
+        ComPtr<ID3D11Buffer> ring[4]; bool busy[4] = {}; uint64_t rf[4] = {}; uint64_t miss = 0, got = 0; std::unique_ptr<pushmpc::grainmeter::McDerived> dv;
+        // P728g TEST ONLY (R7b-2): per slot shot + triplet (-1 = the dump frame, not a centre: derived and logged, never fed); own worker (same meter() + Levels())
+        uint64_t rs[4] = {}; int rt[4] = {}; uint64_t dShot = 0, lastShot = 0, dropped = 0, fed = 0, refused = 0; int dTrip = -1; Clock::time_point t0{};
+        Clock::time_point rt0[4]{};   // P735g: per slot shot start (the shot clock's first frame with METER=1, else the first dispatch)
+        std::unique_ptr<pushmpc::grainmeter::Worker> wk; } mc;
+    bool mcNoDoublesLogged = false;   // P728g: once per session (McState is reset on a size change)
+    // P728g TEST ONLY: deliver ring slots oldest first; block = false: DO_NOT_WAIT (a slot still drawing stops the walk), true: close-time blocking map
+    int mcPoll(bool block) {
+        namespace gm = pushmpc::grainmeter; int n = 0;
+        if (!mc.ok) return 0;
+        for (;;) {
+            int s = -1; for (int i = 0; i < 4; ++i) if (mc.busy[i] && (s < 0 || mc.rf[i] < mc.rf[s])) s = i;
+            if (s < 0) break;
+            D3D11_MAPPED_SUBRESOURCE m{}; const HRESULT hr = imm->Map(mc.ring[s].Get(), 0, D3D11_MAP_READ, block ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+            if (hr == DXGI_ERROR_WAS_STILL_DRAWING) break;
+            mc.busy[s] = false; if (FAILED(hr)) { ++mc.miss; continue; }
+            gm::McDerive(static_cast<const double*>(m.pData), *mc.dv); imm->Unmap(mc.ring[s].Get(), 0); ++mc.got; ++n;
+            std::string fate = "not fed (dump frame, no triplet)";
+            if (mc.rt[s] >= 0 && mc.rs[s] < mc.lastShot) { ++mc.dropped; fate = std::format("dropped (shot {} older than shot {})", mc.rs[s], mc.lastShot); }
+            else if (mc.rt[s] >= 0 && mc.wk) {
+                std::vector<gm::ref::Block> b; b.reserve(size_t(mc.dv->nflat));
+                for (int i = 0; i < 6400; ++i) if (mc.dv->flat[i]) b.push_back({mc.dv->pb[i], mc.dv->fm[i], mc.dv->ge[i], mc.dv->lvl[i], int64_t(gm::kCentre[mc.rt[s]]), int64_t(i / 400)});
+                if (mc.wk->SubmitBlocks(mc.rs[s], mc.rt[s], std::move(b), mc.rt0[s])) { ++mc.fed; mc.lastShot = mc.rs[s]; fate = std::format("fed shot {} triplet {}", mc.rs[s], mc.rt[s]); }
+                else { ++mc.refused; fate = "refused (worker full)"; }
+            }
+            veyra::log::info("pushcore", std::format("TEST ONLY meter (c) host derivation (P723g): frame {} flat {} fnv {:08x}; delivered {} misses {}; P728g {} {}; fed {} dropped {} refused {}",
+                mc.rf[s], mc.dv->nflat, gm::McFnv(*mc.dv), mc.got, mc.miss, block ? "close drain" : "ring", fate, mc.fed, mc.dropped, mc.refused));
+        }
+        return n;
+    }
     void mcRun(ID3D11ShaderResourceView* g, ID3D11ShaderResourceView* w0, ID3D11ShaderResourceView* w1, ID3D11ShaderResourceView* f0, ID3D11ShaderResourceView* f1,
-               uint32_t W, uint32_t H, const char* dump, uint64_t frame) {
+               uint32_t W, uint32_t H, const char* dump, uint64_t frame, uint64_t shot = 0, int trip = -1, uint64_t idx = 0) {
         namespace gq = pushmpc::grainmerge; namespace gm = pushmpc::grainmeter;
         if (W < uint32_t(gm::kTile) || H < uint32_t(gm::kTile)) return;
         if (!mc.tried || mc.w != W || mc.h != H) {
             mc = McState{}; mc.tried = true; mc.w = W; mc.h = H;
             D3D11_FEATURE_DATA_DOUBLES fdd{};
             if (FAILED(d11->CheckFeatureSupport(D3D11_FEATURE_DOUBLES, &fdd, sizeof fdd)) || !fdd.DoublePrecisionFloatShaderOps) {
-                veyra::log::info("pushcore", "TEST ONLY meter (c) GPU table: no D3D11 doubles on this GPU, off"); return; }
+                if (!mcNoDoublesLogged) veyra::log::info("pushcore", "TEST ONLY meter (c): this GPU has no double-precision shader support, so meter (c) stays off and the grain levels keep coming from meter (a)");
+                mcNoDoublesLogged = true; return; }
             const D3D_SHADER_MACRO nvd[2] = {{"GM_NV12", "1"}, {nullptr, nullptr}};
             HRESULT hr = S_OK;
             auto comp = [&](const char* ep, ComPtr<ID3D11ComputeShader>& o) { ComPtr<ID3DBlob> b, err;
@@ -2457,6 +2491,9 @@ struct PushCore {
             D3D11_BUFFER_DESC rb{}; rb.ByteWidth = 6400 * 11 * 8; rb.Usage = D3D11_USAGE_DEFAULT; rb.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
             rb.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; rb.StructureByteStride = 8;
             if (FAILED(d11->CreateBuffer(&rb, nullptr, &mc.rec)) || FAILED(d11->CreateUnorderedAccessView(mc.rec.Get(), nullptr, &mc.recU))) return;
+            for (auto& r : mc.ring) { D3D11_BUFFER_DESC d{}; d.ByteWidth = 6400 * 11 * 8; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                if (FAILED(d11->CreateBuffer(&d, nullptr, &r))) return; }
+            mc.dv = std::make_unique<gm::McDerived>();
             for (auto& x : mc.t) { D3D11_TEXTURE2D_DESC d{}; d.Width = W; d.Height = H; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R32_FLOAT; d.SampleDesc = {1, 0};
                 d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
                 if (FAILED(d11->CreateTexture2D(&d, nullptr, &x.t)) || FAILED(d11->CreateShaderResourceView(x.t.Get(), nullptr, &x.s)) || FAILED(d11->CreateUnorderedAccessView(x.t.Get(), nullptr, &x.u))) return;
@@ -2464,6 +2501,10 @@ struct PushCore {
             mc.ok = true; veyra::log::info("pushcore", std::format("TEST ONLY meter (c) GPU table (P712g): on, {}x{}, 16 tiles x 400 blocks", W, H));
         }
         if (!mc.ok) return;
+        if (!mc.wk) { mc.t0 = Clock::now(); mc.wk = std::make_unique<gm::Worker>([](const std::string& l) { veyra::log::info("pushcore", "meter (c): " + l); },
+                                                                  [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); }); }
+        veyra::log::info("pushcore", std::format("TEST ONLY meter (c) dispatch (P728g): centre {} shot {} index {} triplet {} ({})", frame, shot, idx, trip,
+            grainMeterTest() ? "shot clock" : "no shot clock: one shot from the stream start"));
         gq::McConsts c{}; c.W = W; c.H = H; const double third = 1.0 / 3.0; std::memcpy(c.TH, &third, 8);
         for (int j = 0; j < gm::kTiles; ++j) { int x = 0, y = 0; gm::TileOrigin(int(W), int(H), j, x, y); c.TO[j][0] = uint32_t(x); c.TO[j][1] = uint32_t(y); }
         auto taps = [&](double sg) { int n = 0; float k[32] = {}; gq::GaussTaps(sg, k, n); c.NT = uint32_t(n); c.R = uint32_t(n / 2); for (int i = 0; i < 16; ++i) c.KT[i][0] = i < n ? k[i] : 0.0f;
@@ -2486,6 +2527,9 @@ struct PushCore {
         gauss(D1, Q); go(mc.hp.Get(), {nullptr, nullptr, nullptr, nullptr, nullptr, D1.s.Get(), Q.s.Get()}, {P1.u.Get()}, gx, gy);
         go(mc.blk.Get(), {g, P0.s.Get(), P1.s.Get(), f0, f1, G15.s.Get(), G20.s.Get()}, {nullptr, nullptr, nullptr, mc.recU.Get()}, 6400 / 64, 1);
         ++mc.runs;
+        { int s = -1; for (int i = 0; i < 4 && s < 0; ++i) if (!mc.busy[i]) s = i;   // P723g: queue this frame's table; no free slot = a miss
+          if (s < 0) ++mc.miss; else { imm->CopyResource(mc.ring[s].Get(), mc.rec.Get()); mc.busy[s] = true; mc.rf[s] = frame; mc.rs[s] = shot; mc.rt[s] = trip;
+            mc.rt0[s] = grainMeterTest() && gmShotT0 != Clock::time_point{} ? gmShotT0 : mc.t0; } }
         if (!dump) return;
         // TEST ONLY blocking read-back: <prefix>.mc.bin = 6400 records x 11 doubles (gx1 gy1 gx2 gy2 sp se sl f0y f0x f1y f1x), tile-major (j, by, bx);
         // <prefix>.mcavg.f32 = Avg, <prefix>.mcp0.f32 = P0 (full frame, float32) for localising a G-BIT miss
@@ -2494,7 +2538,12 @@ struct PushCore {
         { D3D11_BUFFER_DESC d{}; d.ByteWidth = 6400 * 11 * 8; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; ComPtr<ID3D11Buffer> st;
           D3D11_MAPPED_SUBRESOURCE m{};
           if (FAILED(d11->CreateBuffer(&d, nullptr, &st))) ok = false;
-          else { imm->CopyResource(st.Get(), mc.rec.Get()); if (FAILED(imm->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) ok = false; else { wr(".mc.bin", m.pData, 6400 * 11 * 8); imm->Unmap(st.Get(), 0); } } }
+          else { imm->CopyResource(st.Get(), mc.rec.Get()); if (FAILED(imm->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) ok = false; else { wr(".mc.bin", m.pData, 6400 * 11 * 8);
+              // P723g: the same host derivation on the blocking read; <prefix>.mcd.bin = the McDerived struct bytes (em f64[6400], flat u8[6400], fm f32[6400],
+              // pb ge lvl f64[6400] each, thr f64[16], nflat i32 + padding)
+              auto dd = std::make_unique<gm::McDerived>(); gm::McDerive(static_cast<const double*>(m.pData), *dd); imm->Unmap(st.Get(), 0);
+              wr(".mcd.bin", dd.get(), sizeof(gm::McDerived));
+              veyra::log::info("pushcore", std::format("TEST ONLY meter (c) host derivation dump (P723g) of frame {}: flat {} fnv {:08x} size {}", frame, dd->nflat, gm::McFnv(*dd), sizeof(gm::McDerived))); } } }
         for (int k = 0; k < 2 && ok; ++k) { Gm2Tex& x = k == 0 ? A : P0; D3D11_TEXTURE2D_DESC d{}; x.t->GetDesc(&d); d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             ComPtr<ID3D11Texture2D> st; D3D11_MAPPED_SUBRESOURCE m{};
             if (FAILED(d11->CreateTexture2D(&d, nullptr, &st))) { ok = false; break; }
@@ -2627,9 +2676,19 @@ struct PushCore {
             gmPMark(kGmPN + 2);
             for (int n = 0; n < 2; ++n) { ID3D11ShaderResourceView* sv[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, src[1 + n], fl[n]->s.Get()};
                 ID3D11UnorderedAccessView* uv[3] = {nullptr, nullptr, ws[n]->u.Get()}; pass(gm2.warp.Get(), sv, uv); }
-            if (full && grainMeterCTest()) {   // P712g TEST ONLY: meter (c) block table on the remover's flows (never gated on levels); dump on the FULLDUMP frame
+            if (grainMeterCTest()) {   // P712g TEST ONLY: meter (c) block table on the remover's flows (never gated on levels); dump on the FULLDUMP frame
+                (void)mcPoll(false);   // P728g: the ring poll every frame, separate from the dispatch
+                // P728g: dispatch only on capture-triplet centres (ShotClock index kCentre; the merge runs before the capture in a submit, so the centre s - 1
+                // has index gmClock.k - 1) or the dump frame; without PUSHMPC_TEST_GRAIN_METER the clock never runs: one shot from the stream start, index s - 1
                 static const char* mdp = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULLDUMP");
-                mcRun(src[0], ws[0]->s.Get(), ws[1]->s.Get(), fl[0]->s.Get(), fl[1]->s.Get(), FW, FH, (mdp && *mdp && s - 1 == gmm.dumpFrame) ? mdp : nullptr, s - 1);
+                const bool clk = grainMeterTest(); const uint64_t shot = clk ? gmClock.shot : 1, idx = clk ? (gmClock.k ? gmClock.k - 1 : ~0ull) : s - 1;
+                int trip = -1; for (int t = 0; t < pushmpc::grainmeter::kTriplets; ++t) if (idx == uint64_t(pushmpc::grainmeter::kCentre[t])) trip = t;
+                if (trip >= 0 && shot == this->mc.dShot && trip == this->mc.dTrip) trip = -1;   // at most once per (shot, triplet) (a frozen clock never re-dispatches)
+                const bool dumpNow = mdp && *mdp && s - 1 == gmm.dumpFrame;
+                if (full && (trip >= 0 || dumpNow)) {
+                    if (trip >= 0) { this->mc.dShot = shot; this->mc.dTrip = trip; }   // this->: a local Consts named mc shadows the member here
+                    mcRun(src[0], ws[0]->s.Get(), ws[1]->s.Get(), fl[0]->s.Get(), fl[1]->s.Get(), FW, FH, dumpNow ? mdp : nullptr, s - 1, shot, trip, idx);
+                }
             }
             Gm2Tex* tf[3] = {&gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT)};
             if (!full) imm->CopyResource(gm2.outT.Get(), gm2.crop[0].Get());
@@ -7539,6 +7598,13 @@ struct PushCore {
         setPhase("close: buffers, command ring, D3D11-on-12 bridge, D3D12 context");
         for (auto& s : inSlots) s = {};
         deband = pushmpc::Deband{}; debandEligible = false;
+        if (grainMeterCTest() && mc.ok && !deviceLost) {   // P728g TEST ONLY: meter (c) close drain: blocking maps of the ring (at most 4 slots, close only), then its worker
+            const auto t0 = Clock::now(); const int n = mcPoll(true);
+            const bool done = !mc.wk || mc.wk->DrainFor(std::chrono::milliseconds(3000));
+            veyra::log::info("pushcore", std::format("TEST ONLY meter (c) close drain (P728g): {} table(s) read back at close, worker drain {} after {} ms; delivered {} fed {} dropped {} refused {} misses {}",
+                n, done ? "done" : "timed out (the open shot is dropped)", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count(), mc.got, mc.fed, mc.dropped, mc.refused, mc.miss));
+        }
+        if (grainMeterCTest()) mc = McState{};   // P728g: the (c) worker goes with the stream (the shot clock restarts at shot 1)
         if (grainMeterTest() && gmWorker) {   // TEST ONLY (P412): close waits up to 3 s for the worker to finish the shot in hand and log its table
             const auto t0 = Clock::now();
             const bool done = gmWorker->DrainFor(std::chrono::milliseconds(3000));

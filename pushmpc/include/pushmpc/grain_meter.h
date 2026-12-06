@@ -623,11 +623,11 @@ public:
     ~Worker()   // P404: an open shot is dropped at close, but said so in the log (shot, triplets measured, tiles done, triplets still waiting)
     {
         { std::lock_guard l(mu_); stop_ = true; abort_.store(true); } cv_.notify_all(); th_.join();
-        const size_t waiting = raw_.size() + work_.size();
+        const size_t waiting = raw_.size() + work_.size() + blk_.size();
         const int partial = work_.empty() ? 0 : work_.front().next;
         if (trips_ > 0 || waiting > 0)
             log_(std::format("TEST ONLY grain meter: shot {} dropped at close, no table ({} triplet(s) measured, {} tile(s) of the next done, {} triplet(s) waiting)",
-                             waiting ? (work_.empty() ? raw_.front().shot : work_.front().shot) : shot_, trips_, partial, waiting));
+                             waiting ? (!work_.empty() ? work_.front().shot : !raw_.empty() ? raw_.front().shot : blk_.front().shot) : shot_, trips_, partial, waiting));
     }
     Worker(const Worker&) = delete; Worker& operator=(const Worker&) = delete;
 
@@ -644,6 +644,15 @@ public:
             std::lock_guard l(mu_); if (raw_.size() + work_.size() >= size_t(kTriplets)) return false;
             if (!released) { const size_t rows = size_t(kSlots) * 2048; r.own.assign(data, data + pitch * rows); r.data = r.own.data(); }
             raw_.push_back(std::move(r)); ++inFlight_; }
+        cv_.notify_all();
+        return true;
+    }
+    // P728g TEST ONLY (meter (c)): a triplet's flat blocks already derived from the GPU table (pb, fm, ge, lvl, j; t is set to kCentre[triplet]),
+    // into the same meter() + Levels() as Submit. False when a shot's 4 triplets already wait (the caller counts it).
+    bool SubmitBlocks(uint64_t shot, int triplet, std::vector<ref::Block> blocks, std::chrono::steady_clock::time_point shotStart = {})
+    {
+        { std::lock_guard l(mu_); if (raw_.size() + work_.size() + blk_.size() >= size_t(kTriplets)) return false;
+          blk_.push_back({shot, triplet, std::move(blocks), shotStart}); ++inFlight_; }
         cv_.notify_all();
         return true;
     }
@@ -732,6 +741,15 @@ private:
     std::chrono::steady_clock::time_point shotT0_{};   // P506: the shot's first tile (worker thread only)
     std::mutex mu_; std::condition_variable cv_, done_;
     std::deque<Raw> raw_; std::deque<Trip> work_;
+    struct Blk { uint64_t shot; int triplet; std::vector<ref::Block> b; std::chrono::steady_clock::time_point shotStart; };
+    std::deque<Blk> blk_;   // P728g TEST ONLY (meter (c)): derived block lists
+    void Blocks(Blk& k)   // P728g: one derived triplet, the same shot bookkeeping as Unit / Triplet
+    {
+        if (k.shot != shot_) { CloseShot(); shot_ = k.shot; }
+        if (trips_ == 0 && blocks_.empty()) { shotT0_ = std::chrono::steady_clock::now(); shotStart_ = k.shotStart; firstTimed_ = false; gpuTiles_.store(0); cpuTiles_.store(0); }
+        for (ref::Block& b : k.b) { b.t = int64_t(kCentre[k.triplet]); blocks_.push_back(b); }
+        TripletDone(k.triplet);
+    }
     bool stop_ = false, drain_ = false; int inFlight_ = 0;   // P502: triplets submitted and not yet fully measured
     uint64_t shot_ = 0; std::vector<ref::Block> blocks_; int trips_ = 0;
     std::vector<std::pair<uint64_t, ref::Result>> results_;
@@ -833,8 +851,14 @@ private:
     {
         std::unique_lock l(mu_);
         for (;;) {
-            cv_.wait(l, [this] { return stop_ || drain_ || !raw_.empty() || !work_.empty(); });
+            cv_.wait(l, [this] { return stop_ || drain_ || !raw_.empty() || !work_.empty() || !blk_.empty(); });
             if (stop_) return;
+            if (!blk_.empty()) {   // P728g: a derived triplet (meter (c)); before the drain branch, so a drain closes the shot after it
+                Blk k = std::move(blk_.front()); blk_.pop_front();
+                l.unlock(); Blocks(k); l.lock();
+                if (inFlight_ > 0) --inFlight_; done_.notify_all();
+                continue;
+            }
             if (!raw_.empty()) {   // read the caller's buffer first, so it is released before any meter maths
                 Raw r = std::move(raw_.front()); raw_.pop_front();
                 l.unlock(); Trip t = Convert(r); l.lock();
@@ -857,5 +881,31 @@ private:
         }
     }
 };
+
+// P723g TEST ONLY (R7b, PUSHMPC_TEST_GRAIN_METER_C=1): meter (c)'s host derivation from the GPU block table (PushCoreGrain.h kHlslMc record:
+// 6400 x 11 doubles gx1 gy1 gx2 gy2 sp se sl f0y f0x f1y f1x, tile-major, 400 blocks a tile) the way meter_c.front / frontRest do it:
+// em = max of hypot over the two largest squared gradients, per tile flat = em <= numpy 40th percentile of the tile's 400 em,
+// pb / ge / lvl = sum / 256, fm = max over the 4 flow means (float of sum / 256) of |m - nearbyint(m)|.
+struct McDerived { double em[6400]; uint8_t flat[6400]; float fm[6400]; double pb[6400], ge[6400], lvl[6400]; double thr[16]; int nflat = 0; };
+inline void McDerive(const double* rec, McDerived& d)
+{
+    d.nflat = 0;
+    for (int j = 0; j < 16; ++j) {
+        std::vector<double> e(400);
+        for (int b = 0; b < 400; ++b) { const double* r = rec + size_t(j * 400 + b) * 11; e[b] = std::max(std::hypot(r[0], r[1]), std::hypot(r[2], r[3])); d.em[j * 400 + b] = e[b]; }
+        d.thr[j] = ref::fe::nppct(e, 40);
+        for (int b = 0; b < 400; ++b) { const int i = j * 400 + b; const double* r = rec + size_t(i) * 11; d.flat[i] = d.em[i] <= d.thr[j] ? 1 : 0; d.nflat += d.flat[i];
+            d.pb[i] = r[4] / 256.0; d.ge[i] = r[5] / 256.0; d.lvl[i] = r[6] / 256.0;
+            float f = 0; for (int q = 0; q < 4; ++q) { float m = (float)(r[7 + q] / 256.0); f = std::max(f, std::fabs(m - std::nearbyint(m))); } d.fm[i] = f; }
+    }
+}
+// FNV-1a over the derived flat blocks (index, pb, fm, ge, lvl in block order), for ring vs blocking-read checks
+inline uint32_t McFnv(const McDerived& d)
+{
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 6400; ++i) { if (!d.flat[i]) continue; h = Fnv1a(reinterpret_cast<const uint8_t*>(&i), 4, h); h = Fnv1a(reinterpret_cast<const uint8_t*>(&d.pb[i]), 8, h);
+        h = Fnv1a(reinterpret_cast<const uint8_t*>(&d.fm[i]), 4, h); h = Fnv1a(reinterpret_cast<const uint8_t*>(&d.ge[i]), 8, h); h = Fnv1a(reinterpret_cast<const uint8_t*>(&d.lvl[i]), 8, h); }
+    return h;
+}
 
 }   // namespace pushmpc::grainmeter
