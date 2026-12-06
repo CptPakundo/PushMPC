@@ -325,6 +325,11 @@ bool grainMergeTileOnly() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_TILE"); return e && std::strcmp(e, "1") == 0; }();
     return on;
 }
+// P560 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_FULL=1 (with =2 and TILE=1): the =2 chain on the FULL frame (seed from the tile, median = strided stand-in)
+bool grainMergeFull() {
+    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULL"); return e && std::strcmp(e, "1") == 0; }();
+    return on;
+}
 bool armedReadDefer() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_ARMED_READ_DEFER"); return e && *e && std::string(e) != "0"; }();
     return on;
@@ -1401,6 +1406,8 @@ struct PushCore {
         bool alignDbl = false, meter = false; Gm2Buf wd;   // P515: meter = the TEST ONLY GPU meter align set (gmA): align shaders + buffers only, alignDbl on
         std::deque<Gm2Tex> pool; size_t next = 0;
         uint64_t runs = 0;
+        // P560 TEST ONLY (PUSHMPC_TEST_GRAIN_MERGE_FULL=1): the chain's picture size (default the 512 crop = kGm2C); full = the frame-wide arm, meS = the strided median stand-in
+        uint32_t cw = 512, ch = 512; bool full = false, medLogged = false; ComPtr<ID3D11ComputeShader> meS;
     } gm2, gmA;   // P515: gmA = the TEST ONLY GPU meter align set (PUSHMPC_TEST_GPU_METER_ALIGN=1; gmAInit), own shaders, buffers and pool
     static constexpr uint32_t kGm2X = 1184, kGm2Y = 554, kGm2C = 512;
     static constexpr int kGm2RC = 8, kGm2RF = 4;   // search radius at the coarsest level / the finer levels (gm2Run's rf, <= RC: Bq holds 17^2 offsets)
@@ -1441,7 +1448,8 @@ struct PushCore {
         D3D11_BUFFER_DESC bd{}; bd.ByteWidth = sizeof(gq::AlignConsts); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &g.cbA))) return bad("align constants", hr);
         bd.ByteWidth = sizeof(gq::Consts); if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &g.cbM))) return bad("merge constants", hr);
-        const uint32_t C = kGm2C, T = (C / 8) * (C / 8);
+        if (g.full) { const D3D_SHADER_MACRO ms[2] = {{"GA_MED_STRIDE", "1"}, {nullptr, nullptr}}; if (!comp(gq::kHlslAlign, "GaMedian", ms, g.meS)) return bad("GaMedian stride stand-in", hr); }   // P560 TEST ONLY
+        const uint32_t C = kGm2C, T = (g.cw / 8) * (g.ch / 8);   // P560: the chain's size (512 x 512 = the crop unless the FULL knob)
         auto mkb = [&](Gm2Buf& r, UINT n, UINT stride) { D3D11_BUFFER_DESC d{}; d.ByteWidth = n * stride; d.BindFlags = D3D11_BIND_UNORDERED_ACCESS; d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; d.StructureByteStride = stride;
             return SUCCEEDED(hr = d11->CreateBuffer(&d, nullptr, &r.b)) && SUCCEEDED(hr = d11->CreateUnorderedAccessView(r.b.Get(), nullptr, &r.u)); };
         if (!mkb(g.bq, 289 * T, g.alignDbl ? 8 : 4) || (g.alignDbl && !mkb(g.wd, C * C, 8)) || !mkb(g.cl, T, 16) || !mkb(g.be, T, 16) || !mkb(g.fm, T, 8) || !mkb(g.gmd, 1, 8)) return bad("align buffers", hr);
@@ -1502,7 +1510,8 @@ struct PushCore {
     // restores the CS state and sets g.next. The =2 arm (gm2) runs the same code, the same calls and pool order as before P516.
     void gm2Chain(Gm2State& g, ID3D11ShaderResourceView* const src[3], const unsigned oy[3], const unsigned ox[3], Gm2Tex* centre, const int (*seed)[2], int rf, Gm2Tex* fl[2]) {
         namespace gq = pushmpc::grainmerge;
-        const uint32_t C = kGm2C; rf = std::clamp(rf, 1, kGm2RC); const UINT nu = g.alignDbl ? 8 : 7;
+        const uint32_t W = g.cw, H = g.ch; rf = std::clamp(rf, 1, kGm2RC);   // P560: W x H = the chain's size (the 512 crop unless FULL)
+        const UINT nu = g.alignDbl ? 8 : 7;
         ID3D11UnorderedAccessView* const nuu[8] = {}; ID3D11ShaderResourceView* const nul[7] = {};
         auto run = [&](ID3D11ComputeShader* cs, const gq::AlignConsts& c, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, ID3D11ShaderResourceView* p, ID3D11ShaderResourceView* su,
                        ID3D11UnorderedAccessView* ao, ID3D11UnorderedAccessView* po, UINT gx, UINT gy, UINT gz) {
@@ -1515,8 +1524,8 @@ struct PushCore {
             if (!g.alignDbl) return; const double p = 1e-3 + lam * 256.0; uint64_t u; std::memcpy(&u, &p, 8); c.pc0 = unsigned(u); c.pc1 = unsigned(u >> 32); c.pad0 = refine;
         };
         auto R32 = DXGI_FORMAT_R32_FLOAT, RG32 = DXGI_FORMAT_R32G32_FLOAT;
-        auto codes = [&](int k, int sy, int sx) -> Gm2Tex& { gq::AlignConsts c = gq::MakeAlignConsts(C, C, 1, 0, 1, 0, false); c.SY = float(sy); c.SX = float(sx); c.OY = oy[k]; c.OX = ox[k];
-            Gm2Tex& o = gm2Mk(g, C, C, R32); run(g.ci.Get(), c, nullptr, nullptr, nullptr, src[k], o.u.Get(), nullptr, (C + 7) / 8, (C + 7) / 8, 1); return o; };
+        auto codes = [&](int k, int sy, int sx) -> Gm2Tex& { gq::AlignConsts c = gq::MakeAlignConsts(H, W, 1, 0, 1, 0, false); c.SY = float(sy); c.SX = float(sx); c.OY = oy[k]; c.OX = ox[k];
+            Gm2Tex& o = gm2Mk(g, W, H, R32); run(g.ci.Get(), c, nullptr, nullptr, nullptr, src[k], o.u.Get(), nullptr, (W + 7) / 8, (H + 7) / 8, 1); return o; };
         auto gauss = [&](const Gm2Tex& i) -> Gm2Tex& { gq::AlignConsts c = gq::MakeAlignConsts(i.h, i.w, 1, 0, 1, 0, false); Gm2Tex& t = gm2Mk(g, i.w, i.h, R32); Gm2Tex& o = gm2Mk(g, i.w, i.h, R32);
             run(g.gh.Get(), c, i.s.Get(), nullptr, nullptr, nullptr, t.u.Get(), nullptr, (i.w + 7) / 8, (i.h + 7) / 8, 1); run(g.gv.Get(), c, t.s.Get(), nullptr, nullptr, nullptr, o.u.Get(), nullptr, (i.w + 7) / 8, (i.h + 7) / 8, 1); return o; };
         auto bmean = [&](const Gm2Tex& i) -> Gm2Tex& { uint32_t w = i.w / 2, h = i.h / 2; gq::AlignConsts c = gq::MakeAlignConsts(h, w, 1, 0, 1, 0, false); Gm2Tex& o = gm2Mk(g, w, h, R32);
@@ -1526,8 +1535,8 @@ struct PushCore {
         // the seeded inputs: GPU seed straight from Sd (t4, GA_SD_SEED) or the integers in the constants
         auto codesS = [&](int n) -> Gm2Tex& {
             if (seed) return codes(1 + n, seed[n][0], seed[n][1]);
-            gq::AlignConsts c = gq::MakeAlignConsts(C, C, 1, 0, 1, 0, false); c.OY = oy[1 + n]; c.OX = ox[1 + n]; Gm2Tex& o = gm2Mk(g, C, C, R32); ID3D11ShaderResourceView* s4 = g.sdS[n].Get();
-            imm->CSSetShaderResources(4, 1, &s4); run(g.ci2.Get(), c, nullptr, nullptr, nullptr, src[1 + n], o.u.Get(), nullptr, (C + 7) / 8, (C + 7) / 8, 1);
+            gq::AlignConsts c = gq::MakeAlignConsts(H, W, 1, 0, 1, 0, false); c.OY = oy[1 + n]; c.OX = ox[1 + n]; Gm2Tex& o = gm2Mk(g, W, H, R32); ID3D11ShaderResourceView* s4 = g.sdS[n].Get();
+            imm->CSSetShaderResources(4, 1, &s4); run(g.ci2.Get(), c, nullptr, nullptr, nullptr, src[1 + n], o.u.Get(), nullptr, (W + 7) / 8, (H + 7) / 8, 1);
             imm->CSSetShaderResources(4, 1, nul); return o; };
         // the centre pyramid (once), then per neighbour: seeded neighbour pyramid, align chain, refine, pix + seed
         Gm2Tex* lt[4]; lt[0] = &gauss(*centre); for (int l = 1; l < 4; ++l) lt[l] = &bmean(gauss(*lt[l - 1]));
@@ -1536,38 +1545,45 @@ struct PushCore {
             Gm2Tex* ln[4]; ln[0] = &gauss(codesS(n)); for (int l = 1; l < 4; ++l) ln[l] = &bmean(gauss(*ln[l - 1]));
             for (int l = 3; l >= 0; --l) {
                 gmPMark(7 - l);
-                const uint32_t sz = C >> l; const gq::AlignConsts c0 = gq::MakeAlignConsts(sz, sz, 4, 1.0, 0.98, 0, false); const int nc = l == 3 ? 1 : 3; Gm2Tex* P[3] = {};
+                const uint32_t lw = lt[l]->w, lh = lt[l]->h; const gq::AlignConsts c0 = gq::MakeAlignConsts(lh, lw, 4, 1.0, 0.98, 0, false);   // P560: per-axis (crop: 512 >> l both)
+                const int nc = l == 3 ? 1 : 3; Gm2Tex* P[3] = {};
                 if (l == 3) { P[0] = &gm2Mk(g, c0.NX, c0.NY, RG32); const float z[4] = {}; imm->ClearUnorderedAccessViewFloat(P[0]->u.Get(), z); ++gmPCp; }
                 else {
-                    gmPS(l, 0); run(g.me.Get(), c0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1);
+                    gmPS(l, 0);
+                    if (g.full) {   // P560 TEST ONLY stand-in: the median of a strided subsample (<= 1024 tiles, one group); the exact multi-group median is ship work
+                        gq::AlignConsts cs = c0; const uint32_t N = c0.PNY * c0.PNX; cs.pa1 = (N + 1023) / 1024;
+                        if (!g.medLogged) veyra::log::info("pushcore", std::format("TEST ONLY grain merge FULL: median STAND-IN at level {}: {} tiles, stride {}, {} samples", l, N, cs.pa1, (N + cs.pa1 - 1) / cs.pa1));
+                        if (l == 0) g.medLogged = true;
+                        run(g.meS.Get(), cs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1); }
+                    else run(g.me.Get(), c0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1);
                     gmPS(l, 1); for (int k = 0; k < 3; ++k) { P[k] = &gm2Mk(g, c0.NX, c0.NY, RG32); gq::AlignConsts cc = c0; cc.CI = k;
                         run(g.ca.Get(), cc, nullptr, nullptr, nullptr, nullptr, nullptr, P[k]->u.Get(), (c0.NX + 7) / 8, (c0.NY + 7) / 8, 1); }
                 }
                 for (int k = 0; k < nc; ++k) {   // search (gpuchain's): warp_bil by the candidate, block sums, pick
-                    const int R = l == 3 ? kGm2RC : rf, nn = 2 * R + 1; gq::AlignConsts c = gq::MakeAlignConsts(sz, sz, R, l == 3 ? 0.0 : 1.0, 0.98, k, l == 0); dset(c, l == 3 ? 0.0 : 1.0, 0);
-                    Gm2Tex& wn = gm2Mk(g, sz, sz, R32);
-                    gmPS(l, 2); run(g.wb.Get(), c, nullptr, ln[l]->s.Get(), P[k]->s.Get(), nullptr, wn.u.Get(), nullptr, (sz + 7) / 8, (sz + 7) / 8, 1);
-                    gmPS(l, 3); run(g.bl.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (sz / 8 + 7) / 8, (sz / 8 + 7) / 8, UINT(nn * nn));
+                    const int R = l == 3 ? kGm2RC : rf, nn = 2 * R + 1; gq::AlignConsts c = gq::MakeAlignConsts(lh, lw, R, l == 3 ? 0.0 : 1.0, 0.98, k, l == 0); dset(c, l == 3 ? 0.0 : 1.0, 0);
+                    Gm2Tex& wn = gm2Mk(g, lw, lh, R32);
+                    gmPS(l, 2); run(g.wb.Get(), c, nullptr, ln[l]->s.Get(), P[k]->s.Get(), nullptr, wn.u.Get(), nullptr, (lw + 7) / 8, (lh + 7) / 8, 1);
+                    gmPS(l, 3); run(g.bl.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (lw / 8 + 7) / 8, (lh / 8 + 7) / 8, UINT(nn * nn));
                     gmPS(l, 4); run(g.pk.Get(), c, nullptr, nullptr, P[k]->s.Get(), nullptr, nullptr, nullptr, (c.NX + 7) / 8, (c.NY + 7) / 8, 1);
                 }
-                const gq::AlignConsts cm = gq::MakeAlignConsts(sz, sz, 1, 0, 1, 0, false);
+                const gq::AlignConsts cm = gq::MakeAlignConsts(lh, lw, 1, 0, 1, 0, false);
                 gmPS(l, 5); run(g.md.Get(), cm, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, (cm.NX + 7) / 8, (cm.NY + 7) / 8, 1);
             }
             gmPMark(8);
-            gq::AlignConsts cr = gq::MakeAlignConsts(C, C, 1, 0.0, 1.0, 0, true); dset(cr, 0.0, 1); const uint32_t NY = cr.NY, NX = cr.NX;
+            gq::AlignConsts cr = gq::MakeAlignConsts(H, W, 1, 0.0, 1.0, 0, true); dset(cr, 0.0, 1); const uint32_t NY = cr.NY, NX = cr.NX;
             Gm2Tex* Fc = &gm2Mk(g, NX, NY, RG32); { gq::AlignConsts c = cr; c.CI = 0; run(g.fd.Get(), c, nullptr, nullptr, nullptr, nullptr, nullptr, Fc->u.Get(), (NX + 7) / 8, (NY + 7) / 8, 1); }
             for (int it = 0; it < 2; ++it) {
-                Gm2Tex& wn = gm2Mk(g, C, C, R32);
-                run(g.wc.Get(), cr, nullptr, ln[0]->s.Get(), Fc->s.Get(), nullptr, wn.u.Get(), nullptr, (C + 7) / 8, (C + 7) / 8, 1);
-                run(g.bl.Get(), cr, lt[0]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (C / 8 + 7) / 8, (C / 8 + 7) / 8, 9);
+                Gm2Tex& wn = gm2Mk(g, W, H, R32);
+                run(g.wc.Get(), cr, nullptr, ln[0]->s.Get(), Fc->s.Get(), nullptr, wn.u.Get(), nullptr, (W + 7) / 8, (H + 7) / 8, 1);
+                run(g.bl.Get(), cr, lt[0]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (W / 8 + 7) / 8, (H / 8 + 7) / 8, 9);
                 run(g.pk.Get(), cr, nullptr, nullptr, Fc->s.Get(), nullptr, nullptr, nullptr, (NX + 7) / 8, (NY + 7) / 8, 1);
                 Gm2Tex& Fn = gm2Mk(g, NX, NY, RG32); gq::AlignConsts c = cr; c.CI = 1; run(g.fd.Get(), c, nullptr, nullptr, nullptr, nullptr, nullptr, Fn.u.Get(), (NX + 7) / 8, (NY + 7) / 8, 1); Fc = &Fn;
             }
             gmPMark(9);
-            fl[n] = &gm2Mk(g, C, C, RG32); gq::AlignConsts cp = cr;
-            if (seed) { cp.SY = float(seed[n][0]); cp.SX = float(seed[n][1]); run(g.px.Get(), cp, nullptr, nullptr, Fc->s.Get(), nullptr, nullptr, fl[n]->u.Get(), (C + 7) / 8, (C + 7) / 8, 1); }
+            fl[n] = &gm2Mk(g, W, H, RG32); gq::AlignConsts cp = cr;
+            if (seed) { cp.SY = float(seed[n][0]); cp.SX = float(seed[n][1]); run(g.px.Get(), cp, nullptr, nullptr, Fc->s.Get(), nullptr, nullptr, fl[n]->u.Get(), (W + 7) / 8, (H + 7) / 8, 1); }
             else { ID3D11ShaderResourceView* s4 = g.sdS[n].Get(); imm->CSSetShaderResources(4, 1, &s4);
-                run(g.px2.Get(), cp, nullptr, nullptr, Fc->s.Get(), nullptr, nullptr, fl[n]->u.Get(), (C + 7) / 8, (C + 7) / 8, 1); imm->CSSetShaderResources(4, 1, nul); }
+                run(g.px2.Get(), cp, nullptr, nullptr, Fc->s.Get(), nullptr, nullptr, fl[n]->u.Get(), (W + 7) / 8, (H + 7) / 8, 1); imm->CSSetShaderResources(4, 1, nul); }
         }
     }
     // P516 (step 3b part 2, TEST ONLY, PUSHMPC_TEST_GPU_METER_ALIGN=1): once per process, the first triplet whose staging reaches state 2: tile
@@ -1990,7 +2006,12 @@ struct PushCore {
                 !grainMergeTileOnly() ? "PUSHMPC_TEST_GRAIN_MERGE_TILE=1 not set" : "picture smaller than the meter tile")); }
             return;
         }
+        if (!gm2.init && grainMergeFull()) { gm2.full = true; gm2.cw = vw; gm2.ch = vh; }   // P560 TEST ONLY: buffers sized once for the full picture
         if (!gm2.init && !gm2Init()) return;
+        if (gm2.full && !gm2.pcGpu) {   // P560: the CPU-seed ring fallback is not built: the crop arm runs (logged once)
+            gm2.full = false; gm2.cw = gm2.ch = kGm2C; veyra::log::info("pushcore", "TEST ONLY grain merge FULL: not run (no GPU phasecorr seed; the CPU-seed ring is not built), the crop arm runs"); }
+        if (gm2.full && gm2.runs == 0) veyra::log::info("pushcore", std::format("TEST ONLY grain merge FULL (P560): the =2 chain on the full frame {}x{}; seed = the GPU phasecorr of the tile ({},{}) {} (no wait) applied frame-wide; median = strided STAND-IN; output = the whole shown luma", vw, vh, kGm2X, kGm2Y, kGm2C));
+        const bool full = gm2.full; const uint32_t FW = gm2.cw, FH = gm2.ch;   // P560: the merge's size (512 x 512 unless FULL)
         const uint32_t C = kGm2C; rf = std::clamp(rf, 1, kGm2RC); const UINT nu = gm2.alignDbl ? 8 : 7;
         // host / =1 state of every slot this arm binds (t0-t6, u0-u6 (u7 with the double kernels), b0, the shader)
         ComPtr<ID3D11ComputeShader> oldCs; ComPtr<ID3D11Buffer> oldCb; ID3D11ShaderResourceView* oldSrv[7] = {}; ID3D11UnorderedAccessView* oldUav[8] = {};
@@ -2073,30 +2094,33 @@ struct PushCore {
             }
             // P516: the chain (seeded codes, pyramids, levels, refine, pix) is gm2Chain; the =2 arm: its crops, origin 0, the centre codes made above
             Gm2Tex* fl[2] = {};
-            { ID3D11ShaderResourceView* const src[3] = {gm2.cropV[0].Get(), gm2.cropV[1].Get(), gm2.cropV[2].Get()}; const unsigned o0[3] = {};
-              gm2Chain(gm2, src, o0, o0, raw[0], gpuSeed ? nullptr : seed, rf, fl); }
+            ID3D11ShaderResourceView* const srcC[3] = {gm2.cropV[0].Get(), gm2.cropV[1].Get(), gm2.cropV[2].Get()};
+            ID3D11ShaderResourceView* const srcF[3] = {gmm.ringV[ic].Get(), gmm.ringV[ip].Get(), gmm.ringV[in].Get()};   // P560 FULL: the ring frames, origin 0
+            ID3D11ShaderResourceView* const* src = full ? srcF : srcC;
+            { const unsigned o0[3] = {};
+              gm2Chain(gm2, src, o0, o0, full ? nullptr : raw[0], gpuSeed ? nullptr : seed, rf, fl); }
             // warp (gpuwarp's order) + the 4 merge passes with float Ws on the crop, into the crop out (centre crop first: chroma)
             double st2[6]; gq::MergeStrength(gmm.sd, gmm.sdPinned || !grainMeterTest(), st2);   // P551: same strength as the main merge
-            gq::Consts mc = gq::MakeConsts(st2, C, C);
+            gq::Consts mc = gq::MakeConsts(st2, FW, FH);
             if (mc.s2[3][3] != gm2.lastW) { gm2.lastW = mc.s2[3][3]; veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2 crop strength: level {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} | consts sD {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g}",
                 gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5], mc.s2[0][3], mc.s2[1][3], mc.s2[2][3], mc.s2[3][3], mc.s2[4][3], mc.s2[5][3])); }
             mc.pad0 = gmm.epConsumed; mc.pad1 = (!gmm.sdPinned && grainMeterTest()) ? 1u : 0u;   // P530: the epoch gate on the crop too (as the main merge; t7 = cutS bound above)
             imm->UpdateSubresource(gm2.cbM.Get(), 0, nullptr, &mc, 0, 0);
-            Gm2Tex* ws[2] = {&gm2Mk(C, C, R32), &gm2Mk(C, C, R32)};
+            Gm2Tex* ws[2] = {&gm2Mk(FW, FH, R32), &gm2Mk(FW, FH, R32)};
             auto pass = [&](ID3D11ComputeShader* cs, ID3D11ShaderResourceView* const sv[7], ID3D11UnorderedAccessView* const uv[3]) {
                 imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbM.GetAddressOf()); imm->CSSetShaderResources(0, 7, sv); imm->CSSetUnorderedAccessViews(0, 3, uv, nullptr);
-                imm->Dispatch((C + 7) / 8, (C + 7) / 8, 1); imm->CSSetShaderResources(0, 7, nul); imm->CSSetUnorderedAccessViews(0, 3, nuu, nullptr); };
-            for (int n = 0; n < 2; ++n) { ID3D11ShaderResourceView* sv[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, gm2.cropV[1 + n].Get(), fl[n]->s.Get()};
+                imm->Dispatch((FW + 7) / 8, (FH + 7) / 8, 1); imm->CSSetShaderResources(0, 7, nul); imm->CSSetUnorderedAccessViews(0, 3, nuu, nullptr); };
+            for (int n = 0; n < 2; ++n) { ID3D11ShaderResourceView* sv[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, src[1 + n], fl[n]->s.Get()};
                 ID3D11UnorderedAccessView* uv[3] = {nullptr, nullptr, ws[n]->u.Get()}; pass(gm2.warp.Get(), sv, uv); }
-            Gm2Tex* tf[3] = {&gm2Mk(C, C, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(C, C, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(C, C, DXGI_FORMAT_R32G32B32A32_FLOAT)};
-            imm->CopyResource(gm2.outT.Get(), gm2.crop[0].Get());
-            ID3D11ShaderResourceView* g = gm2.cropV[0].Get(); ID3D11ShaderResourceView* w0 = ws[0]->s.Get(); ID3D11ShaderResourceView* w1 = ws[1]->s.Get();
+            Gm2Tex* tf[3] = {&gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT)};
+            if (!full) imm->CopyResource(gm2.outT.Get(), gm2.crop[0].Get());
+            ID3D11ShaderResourceView* g = src[0]; ID3D11ShaderResourceView* w0 = ws[0]->s.Get(); ID3D11ShaderResourceView* w1 = ws[1]->s.Get();
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, nullptr, nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[0]->u.Get(), nullptr, nullptr}; pass(gm2.mf[0].Get(), a, u); }
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[0]->s.Get(), nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[1]->u.Get(), nullptr, nullptr}; pass(gm2.mf[1].Get(), a, u); }
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[1]->s.Get(), nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[2]->u.Get(), nullptr, nullptr}; pass(gm2.mf[2].Get(), a, u); }
             imm->CSSetShaderResources(7, 1, gmm.cutS.GetAddressOf());   // P527: the crop merge's last pass reads the frame's cut flag too
-            { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[2]->s.Get(), tf[1]->s.Get()}; ID3D11UnorderedAccessView* u[3] = {nullptr, gm2.outU.Get(), nullptr}; pass(gm2.mf[3].Get(), a, u); }
-            if (!gm2.broken) imm->CopySubresourceRegion(gmm.shown.Get(), 0, kGm2X, kGm2Y, 0, gm2.outT.Get(), 0, nullptr);
+            { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[2]->s.Get(), tf[1]->s.Get()}; ID3D11UnorderedAccessView* u[3] = {nullptr, full ? gmm.shownU.Get() : gm2.outU.Get(), nullptr}; pass(gm2.mf[3].Get(), a, u); }   // P560 FULL: straight into the shown luma
+            if (!gm2.broken && !full) imm->CopySubresourceRegion(gmm.shown.Get(), 0, kGm2X, kGm2Y, 0, gm2.outT.Get(), 0, nullptr);
             ++gm2.runs;
             if (gpuSeed && (gm2.runs <= 3 || s - 1 == 4))
                 veyra::log::info("pushcore", gHave ? std::format("TEST ONLY grain merge =2: GPU seeds (read back late: centre ring frame {}) t-1 {} {} (gap {:.4f}), t+1 {} {} (gap {:.4f}), tile pasted at frame {}",

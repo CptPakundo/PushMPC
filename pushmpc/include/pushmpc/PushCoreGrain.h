@@ -354,9 +354,16 @@ float ParaF(float mm, float pp, float c)
 groupshared float gsv[1024];
 [numthreads(1024, 1, 1)] void GaMedian(uint3 id : SV_GroupThreadID)
 {
+#ifdef GA_MED_STRIDE
+    // P560 TEST ONLY stand-in (PUSHMPC_TEST_GRAIN_MERGE_FULL=1): the median of a strided subsample Fm[i * st], st = pa1 (>= 1), n = ceil(N / st) <= 1024
+    uint st = max(pa1, 1u), n = (PNY * PNX + st - 1) / st, i = id.x; float2 md;
+    [unroll] for (int c = 0; c < 2; ++c) {
+        gsv[i] = i < n ? (c == 0 ? Fm[i * st].x : Fm[i * st].y) : asfloat(0x7f800000u);
+#else
     uint n = PNY * PNX, i = id.x; float2 md;
     [unroll] for (int c = 0; c < 2; ++c) {
         gsv[i] = i < n ? (c == 0 ? Fm[i].x : Fm[i].y) : asfloat(0x7f800000u);
+#endif
         GroupMemoryBarrierWithGroupSync();
         for (uint k = 2; k <= 1024; k <<= 1) for (uint j = k >> 1; j > 0; j >>= 1) {
             uint l = i ^ j;
