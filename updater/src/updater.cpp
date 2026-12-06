@@ -475,7 +475,8 @@ int SelfTestFilter(const std::wstring& ax, const std::wstring& clsidStr) {
 // and the core's own self-test entry point: its D3D11 + D3D12 devices and the bridge round trip, pixels compared
 // (flags 0: nothing recorded). 0 passed; 21/22 image; 23 does not load (missing or broken dependency); 24 ABI;
 // 25 no self-test export; 26 the GPU self-test failed; 27 no GPU adapter at all (inconclusive); 28 the self-test raised an
-// exception on this thread (caught; gated like 26). A crash on another thread still ends the child with a raw code (counted).
+// exception on this thread (caught; counted unless the installed core crashes there too). A crash on another thread still
+// ends the child with a raw code (counted).
 // SEH may not share a function with C++ objects that need unwinding (C2712): plain arguments only.
 static bool CallCoreSelfTest(PushCoreSelfTestFn fn, const wchar_t* root, char* report, uint32_t size, int* rc) {
     __try { *rc = fn(0, root, PUSHCORE_SELFTEST_BRIDGE, 0, report, size); return true; }
@@ -552,9 +553,10 @@ int Apply() {
             return 1;
         }
     }
-    // the installed core's own start-up check first: its GPU step (26, a caught crash 28, or a timeout) then fails the new version only when the
+    // the installed core's own start-up check first: its GPU step (26 or a timeout) then fails the new version only when the
     // installed one passes it here, so a busy or absent GPU, a driver mid-update or a remote session never rolls back (and
-    // parks) a good release; a core that does not load or does not match (21-25) always fails
+    // parks) a good release; a caught crash (28) fails it unless the installed one crashes there too; a core that does not
+    // load or does not match (21-25) always fails
     const bool startupCheck = std::any_of(pend.begin(), pend.end(), [](const Pending& p) { return p.name == "core" || p.name == "runtime"; });
     const std::wstring coreDll = JoinPath(Dir(L"core"), L"pushcore.dll");
     int baseline = -1;
@@ -621,7 +623,8 @@ int Apply() {
     if (fail.empty() && (coreChanged || runtimeChanged)) {
         int rc = RunChild(L"--selftest-core " + QuoteArg(coreDll) + L" " + QuoteArg(Dir(L"runtime")), 60000);
         Log::Writef(L"core self-test -> %d", rc);
-        const bool gpuStep = rc == 26 || rc == 28 || rc == 258, inconclusive = rc == 27 || (gpuStep && baseline != 0);
+        // 28 (a caught crash) is excused only when the installed core crashed in the same check
+        const bool gpuStep = rc == 26 || rc == 258, inconclusive = rc == 27 || (gpuStep && baseline != 0) || (rc == 28 && baseline == 28);
         if (rc == 27) Log::Writef(L"core self-test 27 not counted (no GPU adapter here now)");
         else if (inconclusive) Log::Writef(L"core self-test %d not counted (the installed core's own check did not pass here: %d, -1 = not run)", rc, baseline);
         else if (rc != 0) {
