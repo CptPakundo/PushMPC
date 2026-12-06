@@ -71,6 +71,10 @@ param(
     [string]$RuntimePackage = '',
     # a folder that may already hold Veyra's package zip (checked by SHA-256 before use); no default
     [string]$PackageCache = '',
+    # release packaging only: the previous release's runtime folder (or its manifest.txt); the DLLs it lists that the new runtime
+    # drops on purpose go into the new manifest's removed= key. No default: never the installed runtime (the updater's drop rule
+    # would then accept every missing DLL)
+    [string]$PreviousRuntimeManifest = '',
     # stage: also stage the runtime subset (developer builds; a release never contains it)
     [switch]$WithRuntime,
     [string]$ReleaseDir = '',
@@ -1456,6 +1460,7 @@ function Build-RuntimeComponent([string]$zip, [string]$dest, $pkg = $Runtime) {
     Get-ChildItem $dest -Recurse -Directory | Sort-Object FullName -Descending | Where-Object { -not (Get-ChildItem $_.FullName -Force) } | Remove-Item -Force
     $extraNote = 'none'
     if ($keep -and $extras.Count) { $extraNote = ($extras -join ';') }
+    $baseDlls = @(Get-RuntimeDlls $dest)   # the package's DLLs: required; what the add-ons below bring is optional
     Add-FidelityFxSdk $dest
     Add-XessSdk $dest
     Add-ZludaVsrFile $dest
@@ -1463,7 +1468,7 @@ function Build-RuntimeComponent([string]$zip, [string]$dest, $pkg = $Runtime) {
     Add-HelixSr $dest
     $pf = Add-PushFlow $dest
     Add-RifeRuntime $dest
-    Write-RuntimeManifest $dest $pkg $extraNote $pf
+    Write-RuntimeManifest $dest $pkg $extraNote $pf $baseDlls
     Info 'Licences: the package''s licence texts are in the runtime folder (LICENSE, THIRD_PARTY_NOTICES.md, licenses\).'
 }
 # AMD FSR SDK 2.4.0's signed DLLs over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is the fetch script's pin,
@@ -1694,11 +1699,42 @@ function Add-HelixSr([string]$dest) {
         $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + HelixSR 3.4.1"
     }
 }
-function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]$pushflow) {
+function Get-RuntimeDlls([string]$dir) {
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    $root = (Resolve-Path -LiteralPath $dir).Path.TrimEnd('\')
+    @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter *.dll | ForEach-Object { $_.FullName.Substring($root.Length + 1) })
+}
+# The runtime manifest's two lists for the updater's drop rule (|-separated relative paths):
+#  optional = the DLLs the add-ons brought (present now, not in the package's set $Base): an add-on whose download fails or
+#             that this PC skips may be missing from a later runtime, so the updater never counts such a DLL as dropped;
+#  removed  = DLLs of the previous release's runtime manifest ($Prev, a Read-Manifest result) that the new runtime does not
+#             have and that neither marks optional: dropped on purpose (a required file that is missing fails the packaging).
+function Get-RuntimeManifestLists([string[]]$Now, [string[]]$Base, $Prev) {
+    $optional = @($Now | Where-Object { $Base -notcontains $_ } | Sort-Object)
+    $removed = @()
+    if ($Prev) {
+        $prevOpt = @(if ($Prev.kv['optional']) { $Prev.kv['optional'].Split('|') })
+        foreach ($f in $Prev.files) {
+            $r = $f.Rel
+            if ($r -notlike '*.dll' -or $Now -contains $r -or $prevOpt -contains $r -or $optional -contains $r) { continue }
+            $removed += $r
+        }
+    }
+    [pscustomobject]@{ Optional = ($optional -join '|'); Removed = (@($removed | Sort-Object) -join '|') }
+}
+function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]$pushflow, [string[]]$baseDlls) {
     $src = if ($script:RuntimeSource) { $script:RuntimeSource } else { $pkg.Asset }
     $pfNote = if ($pushflow) { $pushflow } else { 'not installed' }
+    $prev = $null
+    if ($PreviousRuntimeManifest) {
+        $pd = if (Test-Path -LiteralPath $PreviousRuntimeManifest -PathType Leaf) { Split-Path -Parent $PreviousRuntimeManifest } else { $PreviousRuntimeManifest }
+        $prev = Read-Manifest $pd
+        if (-not $prev) { Fail "-PreviousRuntimeManifest: no manifest.txt in $pd" }
+    }
+    $lists = Get-RuntimeManifestLists -Now @(Get-RuntimeDlls $dest) -Base $baseDlls -Prev $prev
     Write-Manifest $dest @{ component = 'runtime'; version = $pkg.Version; vendor = $pkg.Vendor; subset = $Runtime.Subset; package = $pkg.Asset; 'package-url' = $pkg.Url
                             'package-sha256' = $pkg.Sha256; extras = $extraNote; source = $src; pushflow = $pfNote
+                            optional = $lists.Optional; removed = $lists.Removed
                             licence = 'LICENSE, THIRD_PARTY_NOTICES.md and licenses\ in this folder (NVIDIA components: licenses\nvidia-*; PushFlow: runtime\experimental\pushflow\licenses)' }
 }
 # Is the installed runtime this release's package with this installer's file list?
@@ -1738,6 +1774,7 @@ function Prepare-Runtime($pkg = $Runtime) {
     # an existing PushFPS / Veyra install with the pinned files first (no download), else the package
     if (Get-ExistingRuntime $dest $pkg) {
         if ($DryRun) { Add-PushFlow $dest | Out-Null; return $null }
+        $baseDlls = @(Get-RuntimeDlls $dest)
         Add-FidelityFxSdk $dest
         Add-XessSdk $dest
         Add-ZludaVsrFile $dest
@@ -1745,7 +1782,7 @@ function Prepare-Runtime($pkg = $Runtime) {
         Add-HelixSr $dest
         $pf = Add-PushFlow $dest
         Add-RifeRuntime $dest
-        Write-RuntimeManifest $dest $pkg 'none (from an existing install)' $pf
+        Write-RuntimeManifest $dest $pkg 'none (from an existing install)' $pf $baseDlls
         return $dest
     }
     $zip = Get-RuntimePackage $pkg
