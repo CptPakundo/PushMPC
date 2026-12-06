@@ -1553,6 +1553,8 @@ struct PushCore {
         uint32_t cw = 512, ch = 512; bool full = false, medLogged = false; ComPtr<ID3D11ComputeShader> meS;
         // P584g TEST ONLY (PUSHMPC_TEST_GRAIN_MERGE_CROP_XY="x y"): the crop / seed-tile origin (unset = kGm2X, kGm2Y = today); set once before the first init
         uint32_t cx = 1184, cy = 554; bool cxySet = false;
+        // P609g TEST ONLY: the FULLDUMP prefix while the dump frame's chain runs (else empty): gm2Chain appends every pick's Call to <prefix>.calls<n>.bin
+        std::string callDump;
     } gm2, gmA;   // P515: gmA = the TEST ONLY GPU meter align set (PUSHMPC_TEST_GPU_METER_ALIGN=1; gmAInit), own shaders, buffers and pool
     static constexpr uint32_t kGm2X = 1184, kGm2Y = 554, kGm2C = 512;
     static constexpr int kGm2RC = 8, kGm2RF = 4;   // search radius at the coarsest level / the finer levels (gm2Run's rf, <= RC: Bq holds 17^2 offsets)
@@ -1741,6 +1743,17 @@ struct PushCore {
             gq::AlignConsts c = gq::MakeAlignConsts(H, W, 1, 0, 1, 0, false); c.OY = oy[1 + n]; c.OX = ox[1 + n]; Gm2Tex& o = gm2Mk(g, W, H, R32); ID3D11ShaderResourceView* s4 = g.sdS[n].Get();
             imm->CSSetShaderResources(4, 1, &s4); run(g.ci2.Get(), c, nullptr, nullptr, nullptr, src[1 + n], o.u.Get(), nullptr, (W + 7) / 8, (H + 7) / 8, 1);
             imm->CSSetShaderResources(4, 1, nul); return o; };
+        // P609g TEST ONLY (FULLDUMP dump frame only): Call (k, bv, sv) per tile after each pick -> <prefix>.calls<n>.bin in the reference's --alignf layout
+        // {int32 ny, nx, R; int32 k[T]; f32 bv[T]; f32 sv[T]} (blocking read-back: a test-only stall); the first record of a neighbour truncates its file
+        bool cdFirst[2] = {true, true};
+        auto callDump = [&](int n, uint32_t ny, uint32_t nx, int R) { if (g.callDump.empty()) return; const uint32_t T = ny * nx; std::vector<float> v(size_t(T) * 4);
+            D3D11_BUFFER_DESC d{}; d.ByteWidth = T * 16; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; ComPtr<ID3D11Buffer> st; bool ok = SUCCEEDED(d11->CreateBuffer(&d, nullptr, &st));
+            if (ok) { D3D11_BOX bx{0, 0, 0, T * 16, 1, 1}; imm->CopySubresourceRegion(st.Get(), 0, 0, 0, 0, g.cl.b.Get(), 0, &bx); D3D11_MAPPED_SUBRESOURCE m{};
+                ok = SUCCEEDED(imm->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m)); if (ok) { std::memcpy(v.data(), m.pData, size_t(T) * 16); imm->Unmap(st.Get(), 0); } }
+            if (!ok) { veyra::log::warn("pushcore", "TEST ONLY grain pick dump (P609g): read-back failed"); return; }
+            std::vector<int32_t> k(T); std::vector<float> bv(T), sv(T); for (uint32_t t = 0; t < T; ++t) { k[t] = int32_t(v[size_t(t) * 4]); bv[t] = v[size_t(t) * 4 + 1]; sv[t] = v[size_t(t) * 4 + 2]; }
+            if (FILE* f = std::fopen((g.callDump + ".calls" + std::to_string(n) + ".bin").c_str(), cdFirst[n] ? "wb" : "ab")) { const int32_t h[3] = {int32_t(ny), int32_t(nx), R};
+                std::fwrite(h, 4, 3, f); std::fwrite(k.data(), 4, T, f); std::fwrite(bv.data(), 4, T, f); std::fwrite(sv.data(), 4, T, f); std::fclose(f); cdFirst[n] = false; } };
         // the centre pyramid (once), then per neighbour: seeded neighbour pyramid, align chain, refine, pix + seed
         Gm2Tex* lt[4]; lt[0] = &gauss(*centre); for (int l = 1; l < 4; ++l) lt[l] = &bmean(gauss(*lt[l - 1]));
         for (int n = 0; n < 2; ++n) {
@@ -1771,7 +1784,7 @@ struct PushCore {
                     gmPS(l, 2); run(g.wb.Get(), c, nullptr, ln[l]->s.Get(), P[k]->s.Get(), nullptr, wn.u.Get(), nullptr, (lw + 7) / 8, (lh + 7) / 8, 1);
                     gmPS(l, 3); if (bS(R)) run(g.blS.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (lw / 8 + 7) / 8, (lh / 8 + 7) / 8, 1);
                     else run(g.bl.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (lw / 8 + 7) / 8, (lh / 8 + 7) / 8, UINT(nn * nn));
-                    gmPS(l, 4); pick(c, P[k]->s.Get(), c.NX, c.NY, R);
+                    gmPS(l, 4); pick(c, P[k]->s.Get(), c.NX, c.NY, R); callDump(n, c.NY, c.NX, R);
                 }
                 const gq::AlignConsts cm = gq::MakeAlignConsts(lh, lw, 1, 0, 1, 0, false);
                 gmPS(l, 5); run(g.md.Get(), cm, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, (cm.NX + 7) / 8, (cm.NY + 7) / 8, 1);
@@ -1784,7 +1797,7 @@ struct PushCore {
                 run(g.wc.Get(), cr, nullptr, ln[0]->s.Get(), Fc->s.Get(), nullptr, wn.u.Get(), nullptr, (W + 7) / 8, (H + 7) / 8, 1);
                 if (bS(1)) run(g.blS.Get(), cr, lt[0]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (W / 8 + 7) / 8, (H / 8 + 7) / 8, 1);
                 else run(g.bl.Get(), cr, lt[0]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (W / 8 + 7) / 8, (H / 8 + 7) / 8, 9);
-                pick(cr, Fc->s.Get(), NX, NY, 1);
+                pick(cr, Fc->s.Get(), NX, NY, 1); callDump(n, NY, NX, 1);
                 Gm2Tex& Fn = gm2Mk(g, NX, NY, RG32); gq::AlignConsts c = cr; c.CI = 1; run(g.fd.Get(), c, nullptr, nullptr, nullptr, nullptr, nullptr, Fn.u.Get(), (NX + 7) / 8, (NY + 7) / 8, 1); Fc = &Fn;
             }
             gmPMark(9);
@@ -2351,7 +2364,9 @@ struct PushCore {
             ID3D11ShaderResourceView* const srcF[3] = {gmm.ringV[ic].Get(), gmm.ringV[ip].Get(), gmm.ringV[in].Get()};   // P560 FULL: the ring frames, origin 0
             ID3D11ShaderResourceView* const* src = full ? srcF : srcC;
             { const unsigned o0[3] = {};
-              gm2Chain(gm2, src, o0, o0, full ? nullptr : raw[0], gpuSeed ? nullptr : seed, rf, fl); }
+              static const char* cdp = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULLDUMP");   // P609g TEST ONLY: the dump frame's pick records (as the P598g dump's condition)
+              gm2.callDump = (full && cdp && *cdp && s - 1 == gmm.dumpFrame) ? std::string(cdp) : std::string();
+              gm2Chain(gm2, src, o0, o0, full ? nullptr : raw[0], gpuSeed ? nullptr : seed, rf, fl); gm2.callDump.clear(); }
             // warp (gpuwarp's order) + the 4 merge passes with float Ws on the crop, into the crop out (centre crop first: chroma)
             double st2[6]; gq::MergeStrength(gmm.sd, gmm.sdPinned || !grainMeterTest(), st2);   // P551: same strength as the main merge
             gq::Consts mc = gq::MakeConsts(st2, FW, FH);
