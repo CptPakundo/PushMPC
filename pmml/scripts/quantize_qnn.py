@@ -14,7 +14,8 @@ GPU ("qnn-gpu"): pmml backend "qnn-split".
   2. Quantisation, every variant, in the HTP's speed order: A8W8 (uint8 activations and weights: the fastest), the same
      with per-channel weights, A16W8 (uint16 activations, uint8 weights: ONNX Runtime's recommendation when 8-bit
      activations lose accuracy), A16W8 with per-channel weights, the same calibrated by percentile (99.999) instead of
-     min / max; A16W16 per-channel is measured for the record only (never written).
+     min / max (only when named in --variants: it took the runner down); A16W16 per-channel is measured for the record
+     only (never written).
   3. The gate, on frames calibration never saw (the rest of each clip): the whole pmml pipeline (pack, network, synth)
      on the CPU EP with the fp16 network (what the NPU runs otherwise) and with each int8 network: PSNR-Y against the
      true middle frames (2x at t = 0.5, 4x at t = 0.25 / 0.5 / 0.75). A variant passes when its mean PSNR is at most
@@ -279,9 +280,10 @@ def main() -> int:
     folded = constants_to_initializers(pre if qnn_preprocess_model(str(fp32), str(pre)) else fp32, src)
     print(f"{folded} Constant nodes made initializers (Resize scales and other parameters stay exact)", flush=True)
     # the variants in the HTP's speed order; the first that passes is written and the rest are not run (each costs about
-    # 2.3 minutes on the runner). --extra-variants adds two measured for the record: percentile calibration (it keeps a
-    # histogram of every activation: the runner died after A16W8-pc passed, release run 45960732290, exit 143) and
-    # A16W16 (whether the HTP runs 16-bit weights in every op of this network is not confirmed: never written).
+    # 2.3 minutes on the runner). --extra-variants adds A16W16, measured for the record (whether the HTP runs 16-bit
+    # weights in every op of this network is not confirmed: never written). Percentile calibration runs only when named
+    # in --variants: it keeps a histogram of every activation and took the runner down after A16W8-pc passed, twice
+    # (release run 45960732290 and pmml-qdq run 47679741917, both exit 143).
     from onnxruntime.quantization import CalibrationMethod
     U8, U16 = QuantType.QUInt8, QuantType.QUInt16
     mm, pct = CalibrationMethod.MinMax, CalibrationMethod.Percentile
@@ -290,13 +292,15 @@ def main() -> int:
         {"name": "A8W8-pc", "act": U8, "wt": U8, "per_channel": True, "method": mm, "ship": True},
         {"name": "A16W8", "act": U16, "wt": U8, "per_channel": False, "method": mm, "ship": True},
         {"name": "A16W8-pc", "act": U16, "wt": U8, "per_channel": True, "method": mm, "ship": True},
-        {"name": "A16W8-pc-p99999", "act": U16, "wt": U8, "per_channel": True, "method": pct, "ship": True, "extra": True},
+        {"name": "A16W8-pc-p99999", "act": U16, "wt": U8, "per_channel": True, "method": pct, "ship": True, "extra": True, "named_only": True},
         {"name": "A16W16-pc", "act": U16, "wt": U16, "per_channel": True, "method": mm, "ship": False, "extra": True},
     ]
+    named = a.variants.split(",") if a.variants else []
     if not a.extra_variants:
-        variants = [v for v in variants if not v.get("extra")]
-    if a.variants:
-        variants = [v for v in variants if v["name"] in a.variants.split(",")]
+        variants = [v for v in variants if not v.get("extra") or v["name"] in named]
+    variants = [v for v in variants if not v.get("named_only") or v["name"] in named]
+    if named:
+        variants = [v for v in variants if v["name"] in named]
 
     # 3. the gate
     gate_tier = TIERS_OF_ROLE[a.role][0]

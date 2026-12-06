@@ -62,7 +62,9 @@ version=$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$pin")
 files=$(printf '%s\n' "$block" | sed -n 's/^ *{ "name": "\([^"]*\)", "to": "\([^"]*\)", "size": \([0-9]*\), "sha256": "\([0-9A-Fa-f]*\)" }.*/\1|\2|\3|\4/p')
 [ -n "$files" ] || die "the pin lists no files for $plat"
 
-sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi | tr 'a-f' 'A-F'; }
+# the file goes in on stdin: given a name with a backslash (a Windows path under RUNNER_TEMP), GNU sha256sum prints the
+# hash with a leading "\" (its escaped-name form) and the compare can never match; from stdin it prints the hash alone
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | cut -d' ' -f1; else shasum -a 256 < "$1" | cut -d' ' -f1; fi | tr 'a-f' 'A-F'; }
 fsize() { wc -c < "$1" | tr -d ' '; }
 verify_tree() {   # $1 = root; prints the first problem
     printf '%s\n' "$files" | while IFS='|' read -r name to size hash; do

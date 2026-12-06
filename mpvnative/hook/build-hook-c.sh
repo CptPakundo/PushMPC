@@ -18,6 +18,8 @@ docker run --rm -e HOST_ID="$(id -u):$(id -g)" -v "$PWD:/w" -w /w debian:bookwor
   pk="gcc libc6-dev"; [ -d .hookc-inc/mpv ] || pk="$pk libmpv-dev"
   apt-get install -y -qq --no-install-recommends $pk >/dev/null
   mkdir -p .hookc-out
+  # unit test of the FFmpeg release-text parser the hook logs with (pushmpc_ffver.h); a miss fails the build
+  cc -O2 -Wall -Werror mpvnative/hook/test-ffver.c -o /tmp/test-ffver && /tmp/test-ffver
   cc -shared -fPIC -O2 -Wall -Werror=implicit-function-declaration -I.hookc-inc mpvnative/hook/pushmpc_hook.c -o .hookc-out/pushmpc_hook.so -ldl
   cc -shared -fPIC -O2 -Wall -Werror=implicit-function-declaration mpvnative/hook/pushmpc_preload.c -o .hookc-out/pushmpc_preload.so -ldl -lpthread
   cc -O2 -Wall mpvnative/hook/libmpv_host.c -o .hookc-out/pushmpc-plex-selftest -ldl

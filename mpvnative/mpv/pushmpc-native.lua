@@ -101,6 +101,11 @@ local function apply()
     last = spec
 end
 
+-- in mpv's on_preloaded hook too (mpv waits for it; the file's filters have not started): the filter is in the chain
+-- before the first frame, also when another script seeks at once on the first playback-restart (a "file-loaded"
+-- handler of this script can run after that, so the seek's re-open came before the filter existed: CI saw "1 2 2").
+-- Not for fruc_vulkan: its multiple needs the measured source rate, which file-loaded and the observers give.
+if mp.add_hook then mp.add_hook("on_preloaded", 50, function() if opts.engine ~= "fruc" then last_src = nil; apply() end end) end
 mp.register_event("file-loaded", function() last_src = nil; apply() end)
 mp.observe_property("estimated-vf-fps", "number", function() if last ~= nil then apply() end end)
 mp.observe_property("display-fps", "number", function() if last ~= nil or mp.get_property("path") then apply() end end)

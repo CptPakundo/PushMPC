@@ -212,8 +212,12 @@ jobs:
         run: |
           dash vlcplugin/install/pushmpc-vlc-test.sh
           bash vlcplugin/install/pushmpc-vlc-test.sh
+      # by name: with no name the step pulls every artifact of the run, and in a nested release run one of another
+      # workflow may not be downloadable yet (release-ux run 47679721880: "No artifacts found" for a Kodi artifact)
       - uses: actions/download-artifact@v4
-        with: { path: art }
+        with: { name: clips, path: art/clips }
+      - uses: actions/download-artifact@v4
+        with: { name: plugin-linux, path: art/plugin-linux }
       - name: VLC (Ubuntu 24.04), Xvfb, Mesa
         run: |
           sudo apt-get -qq update >/dev/null
@@ -396,8 +400,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # by name: with no name the step pulls every artifact of the run, and in a nested release run one of another
+      # workflow may not be downloadable yet (release-ux run 47679721880: "No artifacts found" for a Kodi artifact)
       - uses: actions/download-artifact@v4
-        with: { path: art }
+        with: { name: clips, path: art/clips }
+      - uses: actions/download-artifact@v4
+        with: { name: plugin-linux-aarch64, path: art/plugin-linux-aarch64 }
       - name: VLC (Ubuntu 24.04 arm64), Xvfb, Mesa
         run: |
           sudo apt-get -qq update >/dev/null
@@ -444,8 +452,12 @@ jobs:
     container: { image: '${{ matrix.image }}' }
     steps:
       - uses: actions/checkout@v4
+      # by name: with no name the step pulls every artifact of the run, and in a nested release run one of another
+      # workflow may not be downloadable yet (release-ux run 47679721880: "No artifacts found" for a Kodi artifact)
       - uses: actions/download-artifact@v4
-        with: { path: art }
+        with: { name: clips, path: art/clips }
+      - uses: actions/download-artifact@v4
+        with: { name: plugin-linux, path: art/plugin-linux }
       - name: Distro VLC, then the module as an ordinary user (VLC refuses to run as root)
         shell: bash
         run: |
@@ -472,8 +484,12 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      # by name: with no name the step pulls every artifact of the run, and in a nested release run one of another
+      # workflow may not be downloadable yet (release-ux run 47679721880: "No artifacts found" for a Kodi artifact)
       - uses: actions/download-artifact@v4
-        with: { path: art }
+        with: { name: clips, path: art/clips }
+      - uses: actions/download-artifact@v4
+        with: { name: plugin-linux, path: art/plugin-linux }
       - name: VLC, Xvfb, libva / libvdpau headers; a DRM render node from vgem (VLC's VA-API DRM decoder opens one)
         run: |
           set -u
@@ -570,8 +586,12 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      # by name: with no name the step pulls every artifact of the run, and in a nested release run one of another
+      # workflow may not be downloadable yet (release-ux run 47679721880: "No artifacts found" for a Kodi artifact)
       - uses: actions/download-artifact@v4
-        with: { path: art }
+        with: { name: clips, path: art/clips }
+      - uses: actions/download-artifact@v4
+        with: { name: plugin-linux, path: art/plugin-linux }
       - name: Snap VLC with the Lua bootstrap (VLC's own yuv output counts the frames)
         run: |
           set -u
@@ -754,8 +774,14 @@ jobs:
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
+      # by name: with no name the step pulls every artifact of the run, and in a nested release run one of another
+      # workflow may not be downloadable yet (release-ux run 47679721880: "No artifacts found" for a Kodi artifact)
       - uses: actions/download-artifact@v4
-        with: { path: art }
+        with: { name: clips, path: art/clips }
+      - uses: actions/download-artifact@v4
+        with: { name: plugin-win64, path: art/plugin-win64 }
+      - uses: actions/download-artifact@v4
+        with: { name: bridge-win64, path: art/bridge-win64 }
       - uses: actions/cache@v4
         with: { path: ~/vlc-dl, key: 'vlc-win64-${{ env.VLC_WIN_VERSION }}' }
       - name: Engine test

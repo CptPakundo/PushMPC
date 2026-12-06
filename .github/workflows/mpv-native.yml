@@ -487,7 +487,8 @@ jobs:
         # only recompiles vf_pushmpc.o and relinks). A branch added here goes into the hook-cache key's list too.
         group: ['n5.0 n5.1 snapshots n6.0', 'n6.1 n7.0 n7.1', 'n8.0 n8.1 n9.0 n9.1']
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    # 60: a build-hook.sh change rebuilds every tag cold (and a timed-out job saves no tree cache, so the next run is cold too)
+    timeout-minutes: 60
     env:
       ARCH: ${{ matrix.runner == 'ubuntu-24.04-arm' && 'arm64' || 'x64' }}
     steps:
@@ -540,7 +541,8 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    # 60: every distro step is judged even after a red one, and the FFmpeg 7.1.5 leg installs from snapshot.debian.org
+    timeout-minutes: 60
     env:
       HOOKLIBS_KEY: ${{ needs.hook-cache.outputs.key }}-${{ matrix.runner == 'ubuntu-24.04-arm' && 'arm64' || 'x64' }}
     steps:
@@ -562,8 +564,9 @@ jobs:
         if: needs.hook-libs.result != 'success'
         with: { path: '${{ runner.temp }}/hooklibs', key: '${{ env.HOOKLIBS_KEY }}', fail-on-cache-miss: true }
       - name: The hook and the engine module
+        id: hookdir
         run: |
-          # one file per libavfilter version (two tags of one version give the same build; copied one after another)
+          # one file per libavfilter version and link layout (tags with one file name give the same build; copied one after another)
           mkdir -p "$RUNNER_TEMP/hook"
           for d in $(ls -d "$RUNNER_TEMP"/hooklibs/*/ | sort -V); do cp "$d"*.so "$RUNNER_TEMP/hook/"; done
           # the hook on Debian 12 too (build-hook-c.sh; a runner build needed GLIBC_2.38 and Snap's Plex refused it)
@@ -580,32 +583,54 @@ jobs:
           # everything this folder ships (the hook, the engine, every libavfilter glue build): at most GLIBC_2.35
           sh mpvnative/hook/glibc-ceiling.sh "$RUNNER_TEMP"/hook/*.so
       - name: Ubuntu 24.04's mpv (FFmpeg 6.1)
-        run: sh mpvnative/hook/test-hook.sh "$RUNNER_TEMP/hook" "$RUNNER_TEMP/hook/libpushmpc_engine.so" "$RUNNER_TEMP/t-ubuntu"
+        run: |
+          r=0; sh mpvnative/hook/test-hook.sh "$RUNNER_TEMP/hook" "$RUNNER_TEMP/hook/libpushmpc_engine.so" "$RUNNER_TEMP/t-ubuntu" || r=1
+          sh mpvnative/hook/test-hook-layout.sh "$RUNNER_TEMP/hook" "$RUNNER_TEMP/t-ubuntu" any || r=1; exit $r
       - name: The engines Auto picks in the hook (software frames; the Vulkan engine on lavapipe)
         if: ${{ !inputs.release }}
         run: sh mpvnative/hook/test-hook-engines.sh "$RUNNER_TEMP/hook" "$RUNNER_TEMP/t-engines"
       - name: Setup's entry point (pushmpc-native.sh) in a fake HOME
         run: sh mpvnative/install/test-install.sh "$RUNNER_TEMP/hook" "$RUNNER_TEMP/t-install"
-      - name: Debian 13's mpv (FFmpeg 7.1)
-        if: ${{ format('{0}', inputs.tests) != 'false' }}
+      # the distro steps below are judged each on its own (!cancelled(): one red step does not skip the others), but
+      # only when the hook folder above was made. Each checks which libavfilter build the hook kept (test-hook-layout.sh).
+      - name: Debian 13's mpv (FFmpeg 7.1.6 or newer; the link layout with the cfg fields)
+        if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && format('{0}', inputs.tests) != 'false' }}
         timeout-minutes: 15
         run: |
-          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/hook:/hook" debian:trixie sh -c \
-            'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends mpv ffmpeg python3 >/dev/null && sh /w/mpvnative/hook/test-hook.sh /hook /hook/libpushmpc_engine.so /tmp/t'
+          # the work dir on the runner (t-deb13), so its logs upload even when the step times out. The wrong-layout
+          # check: the old-layout 10.5.100 build alone must be refused (it read the link 12 bytes off on 7.1.6)
+          mkdir -p "$RUNNER_TEMP/t-deb13"
+          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/hook:/hook" -v "$RUNNER_TEMP/t-deb13:/tmp/t" debian:trixie sh -c \
+            'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends mpv ffmpeg python3 >/dev/null && { r=0; sh /w/mpvnative/hook/test-hook.sh /hook /hook/libpushmpc_engine.so /tmp/t || r=1; sh /w/mpvnative/hook/test-hook-layout.sh /hook /tmp/t libpushmpc-avfilter-10.5.100-cfg.so libpushmpc-avfilter-10.5.100.so || r=1; exit $r; }'
+      - name: Debian 13 at FFmpeg 7.1.5 (snapshot.debian.org; the link layout without the cfg fields)
+        if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && format('{0}', inputs.tests) != 'false' }}
+        # a release build never waits on snapshot.debian.org: there (if run with tests on) the leg cannot fail the job;
+        # push and dispatch (inputs.release unset) keep it blocking
+        continue-on-error: ${{ inputs.release == true }}
+        timeout-minutes: 20
+        run: |
+          # Debian's 7.1.5 (trixie-security 2026-06-22 .. 2026-12-05) from an image dated before the snapshot. Only 7.1.4 and
+          # 7.1.5 are libavfilter 10.5.100 (7.1 .. 7.1.3 are 10.4.100), so the plain 10.5.100 build must be the one kept, and
+          # the cfg build alone must be refused
+          mkdir -p "$RUNNER_TEMP/t-deb13-715"
+          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/hook:/hook" -v "$RUNNER_TEMP/t-deb13-715:/tmp/t" debian:trixie-20261027 sh -c \
+            'sh /w/mpvnative/ci/debian-snapshot.sh 20261101T000000Z && apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends mpv ffmpeg python3 >/dev/null && sh /w/mpvnative/hook/test-hook-layout.sh --ffmpeg "7.1.4 7.1.5" && { r=0; sh /w/mpvnative/hook/test-hook.sh /hook /hook/libpushmpc_engine.so /tmp/t || r=1; sh /w/mpvnative/hook/test-hook-layout.sh /hook /tmp/t libpushmpc-avfilter-10.5.100.so libpushmpc-avfilter-10.5.100-cfg.so || r=1; exit $r; }'
       - name: Debian 12's mpv (FFmpeg 5.1, libavfilter 8)
-        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && format('{0}', inputs.tests) != 'false' }}
         timeout-minutes: 15
         run: |
-          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/hook:/hook" debian:bookworm sh -c \
-            'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends mpv ffmpeg python3 >/dev/null && sh /w/mpvnative/hook/test-hook.sh /hook /hook/libpushmpc_engine.so /tmp/t'
+          mkdir -p "$RUNNER_TEMP/t-deb12"
+          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/hook:/hook" -v "$RUNNER_TEMP/t-deb12:/tmp/t" debian:bookworm sh -c \
+            'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends mpv ffmpeg python3 >/dev/null && { r=0; sh /w/mpvnative/hook/test-hook.sh /hook /hook/libpushmpc_engine.so /tmp/t || r=1; sh /w/mpvnative/hook/test-hook-layout.sh /hook /tmp/t any || r=1; exit $r; }'
       - name: Arch's mpv (current FFmpeg)
-        if: ${{ matrix.runner == 'ubuntu-24.04' && format('{0}', inputs.tests) != 'false' }}
+        if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && matrix.runner == 'ubuntu-24.04' && format('{0}', inputs.tests) != 'false' }}
         timeout-minutes: 15
         run: |
-          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/hook:/hook" archlinux:latest sh -c \
-            'pacman -Syu --noconfirm --needed mpv ffmpeg python >/dev/null 2>&1 && sh /w/mpvnative/hook/test-hook.sh /hook /hook/libpushmpc_engine.so /tmp/t'
+          mkdir -p "$RUNNER_TEMP/t-arch"
+          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/hook:/hook" -v "$RUNNER_TEMP/t-arch:/tmp/t" archlinux:latest sh -c \
+            'pacman -Syu --noconfirm --needed mpv ffmpeg python >/dev/null 2>&1 && { r=0; sh /w/mpvnative/hook/test-hook.sh /hook /hook/libpushmpc_engine.so /tmp/t || r=1; sh /w/mpvnative/hook/test-hook-layout.sh /hook /tmp/t any || r=1; exit $r; }'
       - name: Arch's mpv with Vulkan frames (FFV1 Vulkan decoding on lavapipe, gpu-next under Xvfb) into the zero-copy engine
-        if: ${{ matrix.runner == 'ubuntu-24.04' && !inputs.release }}
+        if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && matrix.runner == 'ubuntu-24.04' && !inputs.release }}
         timeout-minutes: 15
         run: |
           docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/hook:/hook" archlinux:latest sh -c \
@@ -715,7 +740,8 @@ jobs:
   plex:
     if: ${{ inputs.part != 'extra' }}
     runs-on: windows-2025
-    timeout-minutes: 90
+    # 150 / 120 (step): a build-plex-libs.sh change re-keys every tree (cfgv), so each tag configures again under MSYS2
+    timeout-minutes: 150
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@v4
@@ -749,7 +775,7 @@ jobs:
         id: plexbuild
         if: steps.out-cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
-        timeout-minutes: 60
+        timeout-minutes: 120
         run: |
           R=$(cygpath -u "$RUNNER_TEMP")
           [ "${{ inputs.fresh }}" = true ] || export FFB_CACHE="$R/ffb"
