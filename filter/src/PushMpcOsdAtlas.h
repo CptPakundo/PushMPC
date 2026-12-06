@@ -23,7 +23,10 @@ inline bool BuildOsdAtlasBits(std::vector<uint8_t>& r8, int& width, float (*glyp
     HGDIOBJ oldFont = SelectObject(dc, font);
     std::vector<int> adv(chars.size());
     width = 0;
-    for (size_t i = 0; i < chars.size(); ++i) { SIZE sz{}; GetTextExtentPoint32W(dc, &chars[i], 1, &sz); adv[i] = std::max(1, int(sz.cx)); width += adv[i] + 2; }
+    // P846: 8 px of empty atlas between glyphs (was 2): with the descent now inside the cell, j's hook (negative left bearing)
+    // reached into i's cell and showed as a speck under every "i"
+    constexpr int kGap = 8;
+    for (size_t i = 0; i < chars.size(); ++i) { SIZE sz{}; GetTextExtentPoint32W(dc, &chars[i], 1, &sz); adv[i] = std::max(1, int(sz.cx)); width += adv[i] + kGap; }
     BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = width; bi.bmiHeader.biHeight = -cellH;
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
@@ -33,11 +36,16 @@ inline bool BuildOsdAtlasBits(std::vector<uint8_t>& r8, int& width, float (*glyp
         HGDIOBJ oldBmp = SelectObject(dc, bmp);
         std::memset(bits, 0, size_t(width) * cellH * 4);
         SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(255, 255, 255));
+        // P846: the cell is the line box, so the glyphs' descent (g, y, p) must end inside it: at y = 4 a 36 px Segoe UI
+        // (tmHeight ~48-49) ran past the 48-row cell. Bottom-align the font's full height (at most 4 down; up into the
+        // internal leading, which ASCII never inks, when the font is taller than the cell)
+        TEXTMETRICW tm{}; GetTextMetricsW(dc, &tm);
+        const int top = tm.tmHeight > 0 ? std::clamp(cellH - int(tm.tmHeight), -int(tm.tmInternalLeading), 4) : 4;
         int x = 0;
         for (size_t i = 0; i < chars.size(); ++i) {
-            TextOutW(dc, x + 1, 4, &chars[i], 1);
-            glyph[i][0] = float(x + 1); glyph[i][1] = float(adv[i]);
-            x += adv[i] + 2;
+            TextOutW(dc, x + kGap / 2, top, &chars[i], 1);
+            glyph[i][0] = float(x + kGap / 2); glyph[i][1] = float(adv[i]);
+            x += adv[i] + kGap;
         }
         GdiFlush();
         r8.assign(size_t(width) * cellH, 0);

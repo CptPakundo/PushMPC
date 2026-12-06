@@ -616,6 +616,7 @@ static std::wstring CheckManifestFiles(const std::wstring& dir, const Manifest& 
 }
 struct Runtime {
     std::wstring root, shaderDir, corePath, coreFolder, coreVersion, engineName, runtimeVersion, dataDir, source, error;
+    std::wstring pushfpsLayer;   // P846: the core manifest's pushfps-layer= (the PushFPS layer inside a Veyra engine), when named
     std::wstring Describe() const
     {
         if (!error.empty()) return error;
@@ -635,6 +636,7 @@ static Runtime ResolveRuntime(const Config& cfg)
     // the engine the core is built against: the manifest's engine= ("Veyra x.y.z with PushMPC changes"), else the DLL's
     // EngineName; an older core (manifest pushfps= / PushFPSVersion only) is named as PushFPS x.y.z
     rt.engineName = core.ok ? core.Get(L"engine") : std::wstring();
+    rt.pushfpsLayer = core.ok ? core.Get(L"pushfps-layer") : std::wstring();
     if (rt.engineName.empty()) rt.engineName = FileVersionString(rt.corePath, L"EngineName");
     if (rt.engineName.empty()) {
         const std::wstring pf = core.ok ? core.Get(L"pushfps") : Version3(FileVersionString(rt.corePath, L"PushFPSVersion"));
@@ -2469,6 +2471,7 @@ public:
     STDMETHODIMP Pause() override
     {
         const FILTER_STATE was = m_State;
+        if (was == State_Stopped) m_osdFileSerial.fetch_add(1);   // P846: the status box's per-file counters start over
         if (was == State_Running) { m_stepMode = true; m_stepSkips = 0; m_pauseFromRunQpc = Qpc(); }
         Log(std::format("P419 Pause entry (from {}): {}", was == State_Stopped ? "stopped" : was == State_Running ? "running" : "paused", CopierWhere()));
         bool p419Busy = false;
@@ -2901,6 +2904,7 @@ private:
         if (m_osdVerRead) return;
         m_osdVer.pushmpc = Widen(PUSHMPC_VERSION_STR);
         m_osdVer.engine = m_rt.engineName; m_osdVer.runtime = m_rt.runtimeVersion;
+        m_osdVer.pushfpsLayer = m_rt.pushfpsLayer;
         m_osdVer.engineCore.clear();   // pushcore reports no version string of its own beyond the manifest (shown as the engine)
         uint64_t luid = 0; pm::Gpu g; { std::lock_guard<std::mutex> lk(m_autoLock); luid = m_gpuLuid; g = m_gpu; }
         if (!luid) return;             // the adapter is not known yet: the driver on a later tick (once)
@@ -3213,6 +3217,12 @@ private:
     std::atomic<uint32_t> m_ftN = 0;
     std::atomic<int> m_osdQueue = -1;
     std::atomic<long long> m_rdrDrawn = -1, m_rdrDropped = -1;
+    // P846: per file (bumped when the graph starts from Stopped): the Auto loop re-takes its baselines (the counters themselves are
+    // never zeroed: the deliverer's IQualProp deltas and the Auto loop's late sums are unsigned differences of them)
+    std::atomic<uint32_t> m_osdFileSerial = 0;
+    uint32_t m_osdFileSeen = ~0u, m_osdFtBase = 0;              // Auto loop only
+    uint64_t m_osdBaseLate = 0, m_osdBaseGen = 0, m_osdBaseReal = 0, m_osdBaseSkip = 0;
+    pm::OsdRecent m_osdRecentGen, m_osdRecentReal;
     uint64_t m_heldOnTime = 0;         // P370: of those, started on time and held <= 1.5 refreshes by the renderer (P368 rule)
     uint64_t m_admRawAtLast = 0, m_admHeldAtLast = 0;   // P370: both counts at the last admission window
     // P376: the held-on-time rule's safety net (delivery thread; m_heldNetOn mirrors it for the counting and the Auto thread)
@@ -7078,6 +7088,14 @@ void CPushMpcFilter::AutoLoop()
                 if (nowMs < m_osdChangeUntil) change = pm::OsdChangeSegments(m_osdWas, st, labelGpu, m_osdChangeWhy, m_osdChangeNote);
             }
             pm::OsdLinesIn in; in.run = run; in.versions = pm::OsdVersionSegments(m_osdVer); in.change = change;
+            // P846: per-file baselines (a new file = the graph started from Stopped) and the drops over the last 10 s
+            if (const uint32_t fs = m_osdFileSerial.load(); fs != m_osdFileSeen) {
+                m_osdFileSeen = fs; m_osdFtBase = m_ftN.load(std::memory_order_acquire);
+                m_osdBaseLate = m_lateDelivered; m_osdBaseGen = m_dropGen; m_osdBaseReal = m_dropReal; m_osdBaseSkip = m_skippedIngest;
+                m_osdRecentGen.Reset(); m_osdRecentReal.Reset();
+            }
+            m_osdRecentGen.Add(QpcMs(q) / 1000.0, (long long)(m_dropGen - m_osdBaseGen));
+            m_osdRecentReal.Add(QpcMs(q) / 1000.0, (long long)(m_dropReal - m_osdBaseReal));
             // P836: the Detail setting. Detailed: "Auto now" (what Auto is doing this moment, from the state each check keeps,
             // most important first) + the facts line; Detailed + stats: + what PushMPC itself measures (never the renderer's timing)
             if (active && s.osdDetail != pm::OsdDetail::Basic) {
@@ -7097,7 +7115,7 @@ void CPushMpcFilter::AutoLoop()
                 f.srcW = src.w; f.srcH = src.h; f.srcFps = src.fps; f.cadence = pm::OsdCadence(src.fps, m_inInterlaced, false);
                 f.outW = m_oi.width; f.outH = m_oi.height; f.outFps = fps;
                 f.gpuMs = m_gpuMsNow; f.intervalMs = interval;
-                f.dropGen = (long long)m_dropGen; f.dropReal = (long long)m_dropReal;
+                f.dropGen = m_osdRecentGen.Recent((long long)(m_dropGen - m_osdBaseGen)); f.dropReal = m_osdRecentReal.Recent((long long)(m_dropReal - m_osdBaseReal));
                 f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr);
                 if (src.contentClass != 0) f.picture = Widen(pushmpc::content::ClassName(src.contentClass));
                 in.facts = pm::OsdFactsSegments(f);
@@ -7107,14 +7125,15 @@ void CPushMpcFilter::AutoLoop()
                     // the output frames' Deliver starts over the last 2 s, from the ring (newest back), as intervals oldest first
                     const uint32_t n = m_ftN.load(std::memory_order_acquire);
                     std::vector<int64_t> stamps;
-                    for (uint32_t k = 1; k <= std::min<uint32_t>(n, kFtRing - 1); ++k) {
+                    for (uint32_t k = 1; k <= std::min<uint32_t>(n - std::min(n, m_osdFtBase), kFtRing - 1); ++k) {   // P846: this file's frames only
                         const int64_t t = m_ftQpc[(n - k) % kFtRing].load(std::memory_order_relaxed);
                         if (!t || QpcMs(q - t) > 2000.0 || (!stamps.empty() && t >= stamps.back())) break;
                         stamps.push_back(t);
                     }
                     for (size_t k = stamps.size(); k-- > 1;) st2.intervalsMs.push_back(QpcMs(stamps[k - 1] - stamps[k]));
                     st2.targetMs = src.fps > 0 ? 1000.0 / (src.fps * std::max<uint32_t>(1, applied.multiplier)) : 0.0;
-                    st2.late = (long long)m_lateDelivered; st2.dropGen = (long long)m_dropGen; st2.dropReal = (long long)m_dropReal; st2.skippedIn = (long long)m_skippedIngest;
+                    st2.late = (long long)(m_lateDelivered - m_osdBaseLate); st2.dropGen = (long long)(m_dropGen - m_osdBaseGen);   // P846: since this file started
+                    st2.dropReal = (long long)(m_dropReal - m_osdBaseReal); st2.skippedIn = (long long)(m_skippedIngest - m_osdBaseSkip);
                     st2.queue = m_osdQueue.load(); st2.gpuMs = m_gpuMsNow; st2.intervalMs = interval;
                     st2.rdrDrawn = m_rdrDrawn.load(); st2.rdrDropped = m_rdrDropped.load();
                     in.stats = pm::OsdStatsLines(st2);

@@ -77,7 +77,7 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring dlssg = argc > 5 ? argv[5] : L"", vsr = argc > 6 ? argv[6] : L"", core = argc > 7 ? argv[7] : L"";
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
-    // what runs: 3x DLSS Frame Generation + RTX Video Super Resolution level 4 at 240 fps, SDR to HDR (the user's usual setup)
+    // what runs: 3x DLSS Frame Generation + RTX Video Super Resolution level 4 on a 23.976 fps film (72 fps out), SDR to HDR
     Gpu nv; nv.family = kRtx50;
     OsdState now; now.fg = true; now.fgMethod = FgMethod::Dlssg; now.multiplier = 3; now.fgQuality = 0;
     // the filter's FileVersionString(path, nullptr) order: ProductVersion, then FileVersion
@@ -105,21 +105,24 @@ int wmain(int argc, wchar_t** argv)
     if (ver.engine.empty() && !coreManifest.empty()) { const std::wstring pf = manifestKey(coreManifest, L"pushfps"); if (!pf.empty()) ver.engine = L"PushFPS " + pf; }
     if (argc > 8) ver.runtime = manifestKey(argv[8], L"version");
     Driver(ver.driver, ver.driverVendor);
-    OsdLinesIn in; in.run = OsdRunSegments(now, nv, 240.0); in.versions = OsdVersionSegments(ver);
+    if (!coreManifest.empty()) ver.pushfpsLayer = manifestKey(coreManifest, L"pushfps-layer");   // P846: shown only when the manifest names it
+    // P846: ONE story feeds every line: a 1080p 23.976 fps SDR film at 3x to 4K, HDR out -> output 71.9 fps (line 1 "72 fps")
+    const double srcFps = 23.976, outFps = srcFps * now.multiplier;
+    OsdLinesIn in; in.run = OsdRunSegments(now, nv, outFps); in.versions = OsdVersionSegments(ver);
     if (withChange) { OsdState was = now; was.multiplier = 4; in.change = OsdChangeSegments(was, now, nv, OsdWhy::GpuOver); }
     // P836: argument 9 = Detail (0 Basic, 1 Detailed, 2 Detailed + stats). No playback here: the Auto now / facts / stats inputs
     // below are FIXED SAMPLES (a 1080p 23.976 fps SDR film at 3x to 4K, HDR out); the versions and the driver above are real reads.
     const int detailArg = argc > 9 ? _wtoi(argv[9]) : 0;
     const OsdDetail detail = detailArg >= 2 ? OsdDetail::Stats : detailArg == 1 ? OsdDetail::Detailed : OsdDetail::Basic;
     if (detail != OsdDetail::Basic) {
-        in.autoNow = OsdAutoNowSegments(OsdNowPhrases({ { OsdNow::UpgradeCheck, 3 }, { OsdNow::PictureCheck, 3, 5, L"drawn animation" } }));
-        OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = 23.976; f.cadence = OsdCadence(23.976, false, false);
-        f.outW = 3840; f.outH = 2160; f.outFps = 71.9; f.gpuMs = 9.4; f.intervalMs = 41.7; f.dropGen = 2; f.dropReal = 0;
+        in.autoNow = OsdAutoNowSegments(OsdNowPhrases({ { OsdNow::UpgradeCheck }, { OsdNow::PictureCheck, 3, 5, L"drawn animation" } }));
+        OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = srcFps; f.cadence = OsdCadence(srcFps, false, false);
+        f.outW = 3840; f.outH = 2160; f.outFps = outFps; f.gpuMs = 9.4; f.intervalMs = 1000.0 / srcFps; f.dropGen = 2; f.dropReal = 0;
         f.hdrIn = false; f.hdrOut = true; f.picture = L"drawn animation";
         in.facts = OsdFactsSegments(f);
         if (detail == OsdDetail::Stats) {
-            OsdStats st; st.inFps = 23.976; st.cadence = f.cadence; st.format = L"NV12"; st.outFps = 71.9; st.queue = 2; st.gpuMs = 9.4; st.intervalMs = 41.7;
-            st.targetMs = 1000.0 / (23.976 * 3);
+            OsdStats st; st.inFps = srcFps; st.cadence = f.cadence; st.format = L"NV12"; st.outFps = outFps; st.queue = 2; st.gpuMs = 9.4; st.intervalMs = f.intervalMs;
+            st.targetMs = 1000.0 / outFps;
             for (int i = 0; i < 143; ++i) st.intervalsMs.push_back(i == 60 ? 27.8 : i == 110 ? 20.9 : 13.9);
             st.late = 3; st.dropGen = 2; st.dropReal = 0; st.skippedIn = 0; st.rdrDrawn = 41210; st.rdrDropped = 1;
             in.stats = OsdStatsLines(st);

@@ -89,7 +89,9 @@ struct OsdState {
     std::wstring srVersion;
     bool hdr = false, vrr = false, battery = false;
 };
-struct OsdVersions { std::wstring pushmpc, engine, engineCore, driver, driverVendor, runtime; };   // runtime: the runtime manifest's version ("veyra-2.2.1-nvidia")
+// runtime: the runtime manifest's version ("veyra-2.2.1-nvidia"); pushfpsLayer: the core manifest's pushfps-layer= (P846: the
+// PushFPS layer the Veyra engine carries, "4.7.1"; empty when the manifest does not name it)
+struct OsdVersions { std::wstring pushmpc, engine, engineCore, driver, driverVendor, runtime, pushfpsLayer; };
 // "veyra-2.2.1-nvidia" -> "Veyra 2.2.1" (the runtime package the engine runs from); anything else: empty
 inline std::wstring OsdRuntimeName(const std::wstring& v)
 {
@@ -142,15 +144,22 @@ inline std::vector<OsdSeg> OsdVersionSegments(const OsdVersions& ver)
     v.push_back({ L"PushMPC", OsdVer(ver.pushmpc), L"" });
     // P814b: the runtime package (Veyra) before the engine core's own name, when the runtime manifest names one
     const std::wstring rtn = OsdRuntimeName(ver.runtime);
-    if (!rtn.empty() && OsdAscii(ver.engine, 64).rfind(rtn, 0) != 0) v.push_back({ L"Veyra", rtn.substr(6), L"" });
     std::wstring e = OsdAscii(ver.engine, 64);
     if (const size_t w = e.find(L" with "); w != std::wstring::npos) e.resize(w);
+    const bool engVeyra = e.rfind(L"Veyra ", 0) == 0 && e.size() > 6 && iswdigit(e[6]);
+    if (!rtn.empty() && engVeyra && e != rtn) {
+        // P846: runtime and engine both Veyra, different versions: one labelled segment, never two bare "Veyra" entries
+        v.push_back({ L"Veyra", L"runtime " + rtn.substr(6) + L" \u00B7 engine " + e.substr(6), L"" });
+        e.clear();
+    } else if (!rtn.empty() && e.rfind(rtn, 0) != 0) v.push_back({ L"Veyra", rtn.substr(6), L"" });
     if (!e.empty()) {
         // "Veyra 2.2.4" / "PushFPS 4.5.9": the name keeps, the number is the version (dropped first by the width guard)
         const size_t sp = e.find_last_of(L' ');
         const bool num = sp != std::wstring::npos && sp + 1 < e.size() && iswdigit(e[sp + 1]);
         v.push_back(num ? OsdSeg{ e.substr(0, sp), e.substr(sp + 1), L"" } : OsdSeg{ e, L"", L"" });
     }
+    // P846: the PushFPS layer inside the Veyra engine, when the core manifest names it (not when the engine itself is PushFPS)
+    if (const std::wstring pl = OsdVer(ver.pushfpsLayer); !pl.empty() && OsdAscii(ver.engine, 64).rfind(L"PushFPS", 0) != 0) v.push_back({ L"PushFPS", pl, L"" });
     if (const std::wstring c = OsdVer(ver.engineCore); !c.empty()) v.push_back({ L"core", c, L"" });
     if (const std::wstring dv = OsdVer(ver.driver); !dv.empty()) {
         const std::wstring vendor = OsdAscii(ver.driverVendor, 16);
@@ -319,7 +328,7 @@ inline std::wstring OsdNowText(const OsdNowItem& n)
     case OsdNow::FgLevel2: return L"GPU busy: no generated frames for now";                       // the delivery ladder at level 2
     case OsdNow::FgLevel1: return L"GPU busy: 2x for now";                                         // level 1
     case OsdNow::DeliveryCap: swprintf(b, 96, L"at most %.0fx: frames came late", n.a); return b;   // a = the cap
-    case OsdNow::UpgradeCheck: swprintf(b, 96, L"checking that %.0fx holds", n.a); return b;        // a = the new multiplier
+    case OsdNow::UpgradeCheck: return L"checking that the step up holds";                          // P846: no number (the window follows any step up)
     case OsdNow::InterlaceCheck: return L"checking for interlacing";
     case OsdNow::PictureCheck:                                                                     // a = held s, b = needed s, note = class
         swprintf(b, 96, L"checking the picture: %ls (%.0f of %.0f s)", OsdAscii(n.note, 40).c_str(), std::max(0.0, n.a), std::max(0.0, n.b)); return b;
@@ -338,7 +347,7 @@ inline std::vector<std::wstring> OsdNowPhrases(const std::vector<OsdNowItem>& it
     if (v.empty()) v.push_back(OsdNowText({ OsdNow::Steady }));
     return v;
 }
-// the facts line: source, output, GPU time per source frame against the source frame's interval, drops since the file opened,
+// the facts line: source -> output, GPU time per source frame against the source frame's interval, drops over the last 10 s,
 // HDR in / out, the picture's verdict. Values PushMPC measured already; 0 / empty = not known, left out.
 struct OsdFacts {
     unsigned srcW = 0, srcH = 0; double srcFps = 0; std::wstring cadence;   // cadence: "24p", "3:2 telecine", "interlaced"
@@ -355,21 +364,43 @@ inline std::wstring OsdCadence(double fps, bool interlaced, bool telecine)
     wchar_t b[16] = {}; if (fps > 0) swprintf(b, 16, L"%.0fp", fps);
     return b;
 }
+// P846: kept <= 128 chars on the usual case so the drops show: "source -> output", GPU, drops over the last 10 s, HDR, picture.
+// The width guard drops whole segments from the end, so the drops come before HDR and the picture verdict.
 inline std::vector<OsdSeg> OsdFactsSegments(const OsdFacts& f)
 {
     std::vector<OsdSeg> v; wchar_t b[96] = {};
-    if (f.srcW && f.srcH) { swprintf(b, 96, L"source %ux%u %.3f fps", f.srcW, f.srcH, f.srcFps); v.push_back({ std::wstring(b) + (f.cadence.empty() ? L"" : L" " + OsdAscii(f.cadence, 16)), L"", L"" }); }
-    if (f.outW && f.outH) { swprintf(b, 96, L"output %ux%u %.0f fps", f.outW, f.outH, f.outFps); v.push_back({ b, L"", L"" }); }
-    if (f.gpuMs > 0 && f.intervalMs > 0) { swprintf(b, 96, L"GPU %.1f of %.1f ms per source frame", f.gpuMs, f.intervalMs); v.push_back({ b, L"", L"" }); }
+    std::wstring io;
+    if (f.srcW && f.srcH) {
+        swprintf(b, 96, L"%ux%u %.3f fps", f.srcW, f.srcH, f.srcFps); io = b;
+        const std::wstring cad = OsdAscii(f.cadence, 16);   // a plain progressive rate ("24p") repeats the fps: left out here (the stats line has it)
+        if (!cad.empty() && cad.back() != L'p') io += L" " + cad;
+    }
+    if (f.outW && f.outH) { swprintf(b, 96, L"%ux%u %.0f fps", f.outW, f.outH, f.outFps); io += (io.empty() ? std::wstring(L"output ") : std::wstring(L" \u2192 ")) + b; }
+    if (!io.empty()) v.push_back({ io, L"", L"" });
+    if (f.gpuMs > 0 && f.intervalMs > 0) { swprintf(b, 96, L"GPU %.1f of %.1f ms", f.gpuMs, f.intervalMs); v.push_back({ b, L"", L"" }); }
     else v.push_back({ L"GPU time not measured yet", L"", L"" });
-    std::wstring hdr = std::wstring(f.hdrIn ? L"HDR" : L"SDR") + L" in, " + (f.hdrOut ? L"HDR" : L"SDR") + L" out";
+    if (f.dropGen >= 0 && f.dropReal >= 0) { swprintf(b, 96, L"dropped in 10 s: %lld generated, %lld real", f.dropGen, f.dropReal); v.push_back({ b, L"", L"" }); }
+    std::wstring hdr = f.hdrIn == f.hdrOut ? std::wstring(f.hdrOut ? L"HDR" : L"SDR") : std::wstring(f.hdrIn ? L"HDR\u2192SDR" : L"SDR\u2192HDR");
     if (f.hdrOut && f.peakNits > 0) hdr += L" " + std::to_wstring(f.peakNits) + L" nits";
     v.push_back({ hdr, L"", L"" });
-    if (!f.picture.empty()) v.push_back({ L"picture: " + OsdAscii(f.picture, 40), L"", L"" });
-    // last: the width guard drops it first (the stats block has the full count)
-    if (f.dropGen >= 0 && f.dropReal >= 0) { swprintf(b, 96, L"dropped %lld generated, %lld real", f.dropGen, f.dropReal); v.push_back({ b, L"", L"" }); }
+    if (!f.picture.empty()) v.push_back({ OsdAscii(f.picture, 40), L"", L"" });
     return v;
 }
+// P846: a count over the last 10 s from a cumulative counter: one sample per second, the oldest within 10 s is the base;
+// Reset() at a new file (until 10 s have passed the count runs from the reset)
+struct OsdRecent {
+    struct S { double t; long long c; };
+    S s[16] = {}; int n = 0;
+    void Reset() { n = 0; }
+    void Add(double t, long long c)
+    {
+        if (n > 0 && t < s[n - 1].t + 1.0) return;
+        if (n == 16) { for (int i = 1; i < n; ++i) s[i - 1] = s[i]; --n; }
+        s[n++] = { t, c };
+        while (n > 1 && s[0].t < t - 10.0 - 1e-9) { for (int i = 1; i < n; ++i) s[i - 1] = s[i]; --n; }
+    }
+    long long Recent(long long now) const { return n ? std::max(0LL, now - s[0].c) : 0; }
+};
 // Detailed + stats: what PushMPC itself sees, never the renderer's present timing (that stays in the renderer's own readout)
 struct OsdStats {
     double inFps = 0; std::wstring cadence, format;                // decoder output format ("NV12", "P010")

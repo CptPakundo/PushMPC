@@ -3294,7 +3294,7 @@ int main()
                 { { OsdNow::FgLevel2 }, L"GPU busy: no generated frames for now" },
                 { { OsdNow::FgLevel1 }, L"GPU busy: 2x for now" },
                 { { OsdNow::DeliveryCap, 3 }, L"at most 3x: frames came late" },
-                { { OsdNow::UpgradeCheck, 4 }, L"checking that 4x holds" },
+                { { OsdNow::UpgradeCheck, 4 }, L"checking that the step up holds" },   // P846: no number
                 { { OsdNow::InterlaceCheck }, L"checking for interlacing" },
                 { { OsdNow::PictureCheck, 3.2, 5, L"drawn animation" }, L"checking the picture: drawn animation (3 of 5 s)" },
                 { { OsdNow::PictureMeasure }, L"measuring the picture" },
@@ -3319,11 +3319,32 @@ int main()
             OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = 23.976; f.cadence = L"24p"; f.outW = 3840; f.outH = 2160; f.outFps = 71.9;
             f.gpuMs = 9.44; f.intervalMs = 41.71; f.dropGen = 2; f.dropReal = 0; f.hdrOut = true; f.peakNits = 1000; f.picture = L"drawn animation";
             const auto fs = OsdFactsSegments(f);
-            check(fs.size() == 6 && fs[0].name == L"source 1920x1080 23.976 fps 24p" && fs[1].name == L"output 3840x2160 72 fps" && fs[2].name == L"GPU 9.4 of 41.7 ms per source frame"
-                  && fs[5].name == L"dropped 2 generated, 0 real" && fs[3].name == L"SDR in, HDR out 1000 nits" && fs[4].name == L"picture: drawn animation",
-                  L"P836 facts line: source, output, GPU per source frame, HDR, picture, drops (last)", fs.size() > 2 ? fs[2].name : L"");
+            check(fs.size() == 5 && fs[0].name == L"1920x1080 23.976 fps \u2192 3840x2160 72 fps" && fs[1].name == L"GPU 9.4 of 41.7 ms"
+                  && fs[2].name == L"dropped in 10 s: 2 generated, 0 real" && fs[3].name == L"SDR\u2192HDR 1000 nits" && fs[4].name == L"drawn animation",
+                  L"P846 facts line: source -> output, GPU, drops over 10 s (before HDR and picture), HDR, picture", fs.size() > 2 ? fs[2].name : L"");
             OsdFacts f0; const auto fs0 = OsdFactsSegments(f0);
-            check(fs0.size() == 2 && fs0[0].name == L"GPU time not measured yet" && fs0[1].name == L"SDR in, SDR out", L"P836 facts line: nothing known -> no made-up numbers", fs0.empty() ? L"" : fs0[0].name);
+            check(fs0.size() == 2 && fs0[0].name == L"GPU time not measured yet" && fs0[1].name == L"SDR", L"P836 facts line: nothing known -> no made-up numbers", fs0.empty() ? L"" : fs0[0].name);
+            {   // P846: the usual facts line fits 128 chars with the drops; a long one loses the picture / HDR before the drops
+                OsdFacts fu = f; fu.peakNits = 0;
+                const std::wstring lu = FitOsdLine(OsdFactsSegments(fu), one, 1e9);
+                OsdFacts fl = f; fl.srcW = 3840; fl.srcH = 2160; fl.srcFps = 29.97; fl.cadence = L"3:2 telecine"; fl.outFps = 239.8; fl.dropGen = 1234; fl.dropReal = 56;
+                fl.hdrIn = true; fl.gpuMs = 12.34; fl.intervalMs = 33.37;
+                const std::wstring ll = FitOsdLine(OsdFactsSegments(fl), one, 128.0);
+                check(lu.size() <= 128 && lu.find(L"dropped in 10 s: 2 generated, 0 real") != std::wstring::npos && lu.ends_with(L"drawn animation")
+                      && ll.size() <= 128 && ll.find(L"dropped in 10 s: 1234 generated, 56 real") != std::wstring::npos && ll.find(L"3:2 telecine") != std::wstring::npos,
+                      L"P846 facts line <= 128 chars with the drops (usual and long case)", std::format(L"{} / {}: {}", lu.size(), ll.size(), ll));
+                check(OsdFactsSegments([&] { OsdFacts h = f; h.hdrIn = true; h.hdrOut = false; return h; }())[3].name == L"HDR\u2192SDR"
+                      && OsdFactsSegments([&] { OsdFacts h = f; h.hdrIn = true; h.peakNits = 0; return h; }())[3].name == L"HDR",
+                      L"P846 facts HDR words: HDR->SDR, HDR", L"");
+            }
+            {   // P846: drops over the last 10 s from a cumulative count; reset per file
+                OsdRecent r; long long c = 0; bool ok = r.Recent(5) == 0;
+                for (int t = 0; t <= 30; ++t) { if (t == 3) c += 4; if (t == 20) c += 1; r.Add(100.0 + t, c);
+                    if (t == 5) ok = ok && r.Recent(c) == 4; if (t == 15) ok = ok && r.Recent(c) == 0; if (t == 22) ok = ok && r.Recent(c) == 1; }
+                r.Add(130.5, c + 9); ok = ok && r.Recent(c + 9) == 9;   // a count between samples shows at once
+                r.Reset(); r.Add(200.0, 0); ok = ok && r.Recent(3) == 3;
+                check(ok, L"P846 drops over the last 10 s: window slides, counts between samples show, reset per file", L"");
+            }
             std::vector<double> iv(80, 10.0); iv[40] = 21.0; iv[79] = 16.0;
             const std::wstring g = OsdFrameGraph(iv, 10.0);
             check(g.size() == 40 && g[20] == L'=' && g[39] == L'-' && g[0] == L'_' && OsdFrameGraph({}, 10.0).empty(), L"P836 frame-time graph: ASCII marks per slice, worst interval", g);
@@ -3376,6 +3397,20 @@ int main()
             check(r2 == L"PushMPC 1.0.0 \u00B7 Veyra 2.2.1 \u00B7 PushFPS 4.5.9 \u00B7 NVIDIA driver 591.44" && r3 == L"PushMPC 1.0.0 \u00B7 Veyra 2.2.1 \u00B7 NVIDIA driver 591.44"
                   && OsdRuntimeName(L"pushfps-4.5.9").empty() && OsdRuntimeName(L"veyra-").empty(),
                   L"P814b line 2: the Veyra runtime from its manifest (once; not twice when the engine is Veyra)", r2);
+            {   // P846: runtime and engine Veyra versions differ -> one labelled entry; equal -> one plain entry; the PushFPS layer when named
+                OsdVersions a = rv; a.runtime = L"veyra-2.2.4-nvidia"; a.engine = L"Veyra 2.2.3 with PushMPC changes";
+                const std::wstring la = FitOsdLine(OsdVersionSegments(a), one, wide);
+                OsdVersions b = a; b.engine = L"Veyra 2.2.4 with PushMPC changes"; b.pushfpsLayer = L"4.7.1";
+                const std::wstring lb = FitOsdLine(OsdVersionSegments(b), one, wide);
+                OsdVersions p = rv; p.pushfpsLayer = L"4.7.1";   // the engine itself is PushFPS: no second PushFPS entry
+                const std::wstring lp = FitOsdLine(OsdVersionSegments(p), one, wide);
+                const std::wstring lan = FitOsdLine(OsdVersionSegments(a), one, 40.0);   // narrow: the label goes with the version, never "Veyra runtime"
+                check(la == L"PushMPC 1.0.0 \u00B7 Veyra runtime 2.2.4 \u00B7 engine 2.2.3 \u00B7 NVIDIA driver 591.44"
+                      && lb == L"PushMPC 1.0.0 \u00B7 Veyra 2.2.4 \u00B7 PushFPS 4.7.1 \u00B7 NVIDIA driver 591.44"
+                      && lp == L"PushMPC 1.0.0 \u00B7 Veyra 2.2.1 \u00B7 PushFPS 4.5.9 \u00B7 NVIDIA driver 591.44"
+                      && lan.find(L"runtime") == std::wstring::npos && lan.find(L"Veyra") != std::wstring::npos,
+                      L"P846 line 2: Veyra runtime vs engine labelled (never two bare Veyra), PushFPS layer once", la + L" / " + lan);
+            }
         }
         wprintf(L"  P814: %d failed\n", osdFails);
     }
