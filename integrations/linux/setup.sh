@@ -403,6 +403,7 @@ do_mac_ml() {
 vfg_ema_table() {
     t=$pm/pmml/models/fgxema32.table
     [ -f "$t" ] && return 0
+    [ -e "${PUSHMPC_NVIDIA_PROC:-/proc/driver/nvidia/version}" ] && return 0   # NVIDIA driver: install.sh's NVIDIA step
     [ -f "$pm/nvidia-vfx/nvvfx/libs/libnvVFXVideoFrameGeneration.so" ] && return 0   # NVIDIA's runtime already has it
     [ -x "$pm/pmml/pmml_cli" ] || return 0
     f=''; for c in "$pm/nvidia-vfx-fetch.sh" "$here/nvidia-vfx-fetch.sh" "$here/scripts/nvidia-vfx-fetch.sh"; do [ -f "$c" ] && { f=$c; break; }; done
