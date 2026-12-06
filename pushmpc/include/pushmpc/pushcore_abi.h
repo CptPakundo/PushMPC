@@ -200,7 +200,44 @@ typedef struct PushCoreSettings {
        and counts on every frame and composes only while a static overlay over a moving picture is found
        (PushCoreStats.hudLockState 4 = running, waiting for an overlay); default 0 (a smaller struct). */
     int32_t hudLock;
+    /* Appended (pushcore_features2() PUSHCORE_FEATURE2_GRAIN; settings plumbing only: read and logged, no pass acts on it
+       yet): film-grain removal on the source before the graph. 0 = off, 1 = on, 2 = Auto (on while the grain meter has
+       evidence); grainStrength = the factor on the measured grain level (0 or out of range = 0.8). A smaller struct gets
+       0 / 0.8. */
+    int32_t grainRemoval;
+    float grainStrength;
+    /* Appended (E-ABI, pushcore_features2() PUSHCORE_FEATURE2_EABI): the newer engine switches. A field is honoured only when
+       pushcore_settingsExtent() covers it AND its PUSHCORE_EXT_* bit is set in extMask; extMask 0 (an older or zero-initialised
+       caller) = every engine value as before this block (bit-identical). Natural units, no +1 encodings. */
+    uint32_t extMask;          /* PUSHCORE_EXT_* */
+    uint32_t vfgFlowRes;       /* EXT_VFG_FLOW: VFG Medium / mixed flow resolution 540 | 720 | 864 | 1080 (else 540) */
+    uint32_t vfgHighFlowRes;   /* EXT_VFG_HIGH_FLOW: VFG High flow resolution 540 | 480 | 448 | 416 | 384 (else 540) */
+    uint32_t vfgMixed;         /* EXT_VFG_MIXED: bit 0 = VFG mixed tiers 3-5 allowed in vfgQuality (else clamped to 2);
+                                  bit 1 = the engine's fast fallback (High at >= 3x drops to Medium under load) */
+    uint32_t vsrStrength;      /* EXT_VSR_STRENGTH: RTX VSR model strength 0..100 % (else 100) */
+    int32_t smartSr;           /* EXT_SMART_SR: 0 off, 1 on (RTX VSR on a real NVIDIA GPU only) */
+    int32_t deblur;            /* EXT_DEBLUR: 0 off, 1..4 RTX VSR deblur tier at the source size (RTX VSR on a real NVIDIA
+                                  GPU, no upscale needed; when an upscale is needed the asked SR runs) */
+    uint32_t fsrSharpness;     /* EXT_FSR_RCAS: FSR RCAS 0..100 % (else 0 = off) */
+    uint32_t nisSharpness;     /* EXT_NIS_SHARP: NIS sharpness 0..100 % (else 25) */
+    uint32_t fgGuards;         /* EXT_FG_GUARDS: bit 0 anti-flicker, bit 1 border guard (else both off) */
+    uint32_t hudProtect;       /* EXT_HUD_PROTECT: the engine's HUD protect 0 Off, 1 Center, 2 Regions (else Off) */
+    int32_t videoDenoise;      /* EXT_VIDEO_DENOISE: the engine's video denoise 0 off, 1 on (its defaults) */
+    uint32_t extReserved[4];   /* zero */
 } PushCoreSettings;
+#define PUSHCORE_EXT_VFG_FLOW 1u
+#define PUSHCORE_EXT_VFG_HIGH_FLOW 2u
+#define PUSHCORE_EXT_VFG_MIXED 4u
+#define PUSHCORE_EXT_VSR_STRENGTH 8u
+#define PUSHCORE_EXT_SMART_SR 16u
+#define PUSHCORE_EXT_DEBLUR 32u
+#define PUSHCORE_EXT_FSR_RCAS 64u
+#define PUSHCORE_EXT_NIS_SHARP 128u
+#define PUSHCORE_EXT_FG_GUARDS 256u
+#define PUSHCORE_EXT_HUD_PROTECT 512u
+#define PUSHCORE_EXT_VIDEO_DENOISE 1024u
+#define PUSHCORE_EXT_ALL 2047u
+#define PUSHCORE_GRAIN_STRENGTH_DEFAULT 0.8f
 #define PUSHCORE_HELD_FLASH_ONLY 3
 #define PUSHCORE_ANIM_FULL 0
 #define PUSHCORE_ANIM_CAMERA_ONLY 1
@@ -219,6 +256,9 @@ typedef struct PushCoreSettings {
                                             so Flash protection Off dropped it too */
 #define PUSHCORE_SETTINGS_SIZE_BASE 44u  /* sizeof(PushCoreSettings) up to videoHdr (the first ABI 3 layout) */
 #define PUSHCORE_SETTINGS_SIZE_V2 56u    /* ... up to debandStrength (before the frame generation methods) */
+#define PUSHCORE_SETTINGS_SIZE_HUD_LOCK 120u /* ... up to hudLock (before the grain removal fields) */
+#define PUSHCORE_SETTINGS_SIZE_GRAIN 128u    /* ... up to grainStrength (= offset of extMask, the E-ABI block) */
+#define PUSHCORE_SETTINGS_SIZE_EABI 192u     /* ... up to extReserved */
 #define PUSHCORE_FG_VFG 0u         /* NVIDIA Video Effects frame generation (RTX 40/50; RTX 30 through VfgAmpereCompat) */
 #define PUSHCORE_FG_DLSSG 1u       /* NVIDIA DLSS frame generation, FidelityFX optical flow (RTX 40/50; RTX 30 unlocked) */
 #define PUSHCORE_FG_PUSHFLOW 2u    /* PushFlow (RIFE on DirectML), any DirectX 12 GPU, up to 4x (PUSHCORE_MAX_MULTIPLIER with PUSHCORE_FEATURE_PUSHFLOW16) */
@@ -285,7 +325,11 @@ typedef struct PushCoreStreamInfo {
     float masteringPeakNits, maxCllNits, maxFallNits;
     uint32_t displayHdr;       /* 1 = the renderer's swap chain presents HDR10 (PQ, BT.2020): PushFPS's rule
                                   useHdrPreview(hdrInput, displayHdr) then decides HDR10 output; 0 = SDR presenter */
+    /* 4:2:0 chroma siting, FFmpeg AVChromaLocation (0 unspecified = left, the MPEG-2 / H.264 / HEVC default; 1 left,
+       2 center, 3 topleft, 4 top, 5 bottomleft, 6 bottom). Read only when structSize covers it. */
+    int32_t chromaLocation;
 } PushCoreStreamInfo;
+#define PUSHCORE_STREAM_INFO_SIZE_BASE 56u  /* sizeof(PushCoreStreamInfo) up to displayHdr (accepted: chromaLocation = 0) */
 
 typedef struct PushCoreOutputInfo {
     uint32_t width, height;    /* output (work) size, e.g. 3840x2080 */
@@ -536,6 +580,14 @@ typedef struct PushCoreSubmitTiming {
 #define PUSHCORE_FEATURE_QUICK_VSR 4096u /* PUSHCORE_FLAG_QUICK_VSR and PushCoreStats.quickVsr (fast start, Route B) */
 #define PUSHCORE_FEATURE_FAST_START 8192u /* pushcore_prewarm / prewarm2 / prewarmRelease and PUSHCORE_FLAG_WARMUP_GPU_ONLY */
 PUSHCORE_API uint32_t pushcore_features(void); /* additive export; absent in older builds (= 0) */
+/* The SECOND feature word (pushcore_features() has no free bit left but 15, promised to the NR dials). Additive export;
+   absent in older builds (= 0). Bits in use: 0, 1. */
+#define PUSHCORE_FEATURE2_GRAIN 1u /* PushCoreSettings.grainRemoval / grainStrength (read and logged; the pass is not in yet) */
+#define PUSHCORE_FEATURE2_EABI 2u  /* PushCoreSettings.extMask block (PUSHCORE_EXT_*) and pushcore_settingsExtent() */
+PUSHCORE_API uint32_t pushcore_features2(void);
+/* Additive export (GetProcAddress; absent in older builds = nothing past PUSHCORE_SETTINGS_SIZE_GRAIN is read): the largest
+   PushCoreSettings size this core reads; a field is honoured iff offsetof(field) + sizeof(field) <= this value. */
+PUSHCORE_API uint32_t pushcore_settingsExtent(void);
 
 /* What this GPU and the installed runtime can run (PUSHCORE_FEATURE_FG_METHODS). No instance and no D3D12 device needed;
    only file and adapter checks. rootDir = the runtime root (as PushCoreConfig.pushfpsDir). */

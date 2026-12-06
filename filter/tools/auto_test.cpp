@@ -11,6 +11,9 @@
 #include "../../pushmpc/include/pushmpc/cold_groups.h"
 #include "../../pushmpc/include/pushmpc/grain_meter_capture.h"
 #include "../../pushmpc/include/pushmpc/grain_meter.h"
+#include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // P392: the grain removal ABI rows
+#include "../../pushmpc/include/pushmpc/eabi_settings.h"  // P405: the E-ABI rows
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <chrono>
@@ -507,6 +510,78 @@ int main()
             Settings hon; hon.hudLock = 1; Settings hoff; hoff.hudLock = kOff;
             check(a.hudLock == kAuto && HudLockValue(a, true) == 2 && HudLockValue(a, false) == 0 && HudLockValue(hon, true) == 1 && HudLockValue(hon, false) == 0
                   && HudLockValue(hoff, true) == 0, L"Steady logos (HUD Lock): Auto by default and gated (2) only with the core's gate; On 1, Off 0");
+        }
+        {   // R10 part 1 (P392): film-grain removal settings plumbing (no pass acts on it yet)
+            // ABI: the new tail sits after hudLock, its own size define, a smaller struct keeps the older sizes
+            check(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK && offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN
+                  && PUSHCORE_SETTINGS_SIZE_HUD_LOCK == 120u && PUSHCORE_SETTINGS_SIZE_GRAIN == 128u && PUSHCORE_GRAIN_STRENGTH_DEFAULT == 0.8f,
+                  L"grain removal ABI: grainRemoval / grainStrength appended after hudLock (120 -> 128 bytes), default strength 0.8");
+            // the second feature word: its own bit space, bit 15 of the first word stays free for the NR dials
+            check(PUSHCORE_FEATURE2_GRAIN == 1u && (PUSHCORE_FEATURE2_GRAIN & (1u << 15)) == 0,
+                  L"grain removal feature: PUSHCORE_FEATURE2_GRAIN in pushcore_features2 (bit 15 of pushcore_features untouched)");
+            // settings default + Auto presets: Auto (on while the meter has evidence) in both presets; a pinned value wins
+            Settings g; Settings gs; gs.preset = AutoPreset::Smoothness; Settings gon; gon.grainRemoval = 1; Settings goff; goff.grainRemoval = kOff;
+            Settings gonS = gon; gonS.preset = AutoPreset::Smoothness; Settings goffS = goff; goffS.preset = AutoPreset::Smoothness;
+            check(g.grainRemoval == kAuto && g.grainStrength == 0.8 && GrainRemovalValue(g, AutoPreset::Visuals) == 2 && GrainRemovalValue(gs, AutoPreset::Smoothness) == 2
+                  && GrainRemovalValue(gon, AutoPreset::Visuals) == 1 && GrainRemovalValue(gonS, AutoPreset::Smoothness) == 1
+                  && GrainRemovalValue(goff, AutoPreset::Visuals) == 0 && GrainRemovalValue(goffS, AutoPreset::Smoothness) == 0,
+                  L"grain removal Auto presets: default Auto (2) in Prefer visuals and Prefer smoothness; pinned On 1 / Off 0 win in both");
+            const Source gsrc{ 1920, 1040, 23.976, false, 0.5 };
+            const Choice gv = Decide(g, gsrc, d4k, {}, {}), gsm = Decide(gs, gsrc, d4k, {}, {}), gpin = Decide(goffS, gsrc, d4k, {}, {});
+            check(gv.grainRemoval == 2 && gsm.grainRemoval == 2 && gpin.grainRemoval == 0 && gv.grainStrength == 0.8 && !gv.grainNote.empty(),
+                  L"grain removal through Decide: Auto 2 in both presets, pinned Off 0, strength 0.8, a note", gv.grainNote + L" | " + gpin.grainNote);
+            // registry round trip (string form, no registry write): Auto / Off / On and the strength survive, junk falls back
+            check(ParseOnOff(OnOffStr(kAuto), kAuto) == kAuto && ParseOnOff(OnOffStr(kOff), kAuto) == kOff && ParseOnOff(OnOffStr(1), kAuto) == 1
+                  && ParseOnOff(L"", kAuto) == kAuto && GrainStrengthStr(0.8) == L"0.80" && ParseGrainStrength(GrainStrengthStr(0.65)) == 0.65
+                  && ParseGrainStrength(L"") == 0.8 && ParseGrainStrength(L"junk") == 0.8 && ParseGrainStrength(L"5") == 0.8 && ParseGrainStrength(L"0") == 0.8,
+                  L"grain removal registry values: GrainRemoval Auto/Off/On and GrainStrength round-trip; empty, junk or out of range = 0.8");
+        }
+        {   // P405 E-ABI: the extMask block (pushmpc/eabi_settings.h is the rule pushcore applies in buildFromPushMpc)
+            namespace ea = pushmpc::eabi;
+            check(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_EABI
+                  && PUSHCORE_SETTINGS_SIZE_GRAIN == 128u && PUSHCORE_SETTINGS_SIZE_EABI == 192u
+                  && PUSHCORE_FEATURE2_EABI == 2u && (PUSHCORE_FEATURE2_EABI & PUSHCORE_FEATURE2_GRAIN) == 0 && PUSHCORE_EXT_ALL == 2047u,
+                  L"E-ABI layout: block after grainStrength (128 -> 192 bytes), FEATURE2 bit 1, 11 EXT bits");
+            // mask 0 (zero-init caller, or garbage in the fields): no engine field set, every value as today
+            PushCoreSettings z{}; z.structSize = sizeof(PushCoreSettings);
+            PushCoreSettings junk = z; junk.vfgFlowRes = 720; junk.vsrStrength = 10; junk.smartSr = 1; junk.deblur = 2; junk.nisSharpness = 90; junk.fgGuards = 3; junk.hudProtect = 1; junk.videoDenoise = 1; junk.vfgMixed = 3;
+            const ea::Resolved r0 = ea::Resolve(z, true, true, false), rj = ea::Resolve(junk, true, true, false);
+            auto today = [](const ea::Resolved& r) { return r.mask == 0 && r.vfgFlowRes == 540 && r.vfgHighFlowRes == 540 && r.vfgQualityCap == 2 && !r.fastFallback && r.vsrStrength == 100
+                && !r.smartSr && r.deblurTier == 0 && r.fsrSharpness == 0 && r.nisSharpness == 25 && !r.antiFlicker && !r.borderGuard && r.hudProtect == 0 && !r.videoDenoise; };
+            check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
+            // an older caller (struct up to the grain fields, or a partial block): its bits are dropped
+            check(ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_GRAIN) == 0 && ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_HUD_LOCK) == 0
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == PUSHCORE_EXT_ALL
+                  && ea::ClampMask(PUSHCORE_EXT_ALL, uint32_t(offsetof(PushCoreSettings, vfgMixed))) == (PUSHCORE_EXT_VFG_FLOW | PUSHCORE_EXT_VFG_HIGH_FLOW),
+                  L"E-ABI copy rule: a struct before the block = mask 0; a partial block keeps only the bits its size covers; unknown bits dropped");
+            // each bit reaches its field
+            auto one = [&](uint32_t bit, auto set) { PushCoreSettings p = z; p.extMask = bit; set(p); return ea::Resolve(p, true, true, false); };
+            const ea::Resolved f1 = one(PUSHCORE_EXT_VFG_FLOW, [](PushCoreSettings& p) { p.vfgFlowRes = 720; });
+            const ea::Resolved f1bad = one(PUSHCORE_EXT_VFG_FLOW, [](PushCoreSettings& p) { p.vfgFlowRes = 700; });
+            const ea::Resolved f2 = one(PUSHCORE_EXT_VFG_HIGH_FLOW, [](PushCoreSettings& p) { p.vfgHighFlowRes = 448; });
+            const ea::Resolved f3 = one(PUSHCORE_EXT_VFG_MIXED, [](PushCoreSettings& p) { p.vfgMixed = 3; });
+            const ea::Resolved f4 = one(PUSHCORE_EXT_VSR_STRENGTH, [](PushCoreSettings& p) { p.vsrStrength = 60; });
+            const ea::Resolved f5 = one(PUSHCORE_EXT_SMART_SR, [](PushCoreSettings& p) { p.smartSr = 1; });
+            const ea::Resolved f6 = one(PUSHCORE_EXT_DEBLUR, [](PushCoreSettings& p) { p.deblur = 3; });
+            const ea::Resolved f7 = one(PUSHCORE_EXT_FSR_RCAS, [](PushCoreSettings& p) { p.fsrSharpness = 150; });
+            const ea::Resolved f8 = one(PUSHCORE_EXT_NIS_SHARP, [](PushCoreSettings& p) { p.nisSharpness = 40; });
+            const ea::Resolved f9 = one(PUSHCORE_EXT_FG_GUARDS, [](PushCoreSettings& p) { p.fgGuards = 2; });
+            const ea::Resolved f10 = one(PUSHCORE_EXT_HUD_PROTECT, [](PushCoreSettings& p) { p.hudProtect = 2; });
+            const ea::Resolved f11 = one(PUSHCORE_EXT_VIDEO_DENOISE, [](PushCoreSettings& p) { p.videoDenoise = 1; });
+            check(f1.mask == PUSHCORE_EXT_VFG_FLOW && f1.vfgFlowRes == 720 && f1bad.mask == 0 && f1bad.vfgFlowRes == 540
+                  && f2.mask == PUSHCORE_EXT_VFG_HIGH_FLOW && f2.vfgHighFlowRes == 448 && f2.vfgFlowRes == 540
+                  && f3.mask == PUSHCORE_EXT_VFG_MIXED && f3.vfgQualityCap == 5 && f3.fastFallback
+                  && f4.mask == PUSHCORE_EXT_VSR_STRENGTH && f4.vsrStrength == 60 && f5.mask == PUSHCORE_EXT_SMART_SR && f5.smartSr
+                  && f6.mask == PUSHCORE_EXT_DEBLUR && f6.deblurTier == 3 && f7.mask == PUSHCORE_EXT_FSR_RCAS && f7.fsrSharpness == 100
+                  && f8.mask == PUSHCORE_EXT_NIS_SHARP && f8.nisSharpness == 40 && f9.mask == PUSHCORE_EXT_FG_GUARDS && f9.borderGuard && !f9.antiFlicker
+                  && f10.mask == PUSHCORE_EXT_HUD_PROTECT && f10.hudProtect == 2 && f11.mask == PUSHCORE_EXT_VIDEO_DENOISE && f11.videoDenoise,
+                  L"E-ABI each bit reaches its field (flow 720 / high 448 / mixed cap 5 + fast fallback / VSR 60 / Smart SR / deblur 3 / RCAS 150->100 / NIS 40 / border guard / HUD Regions / denoise)");
+            // the gates: Smart SR / deblur only for RTX VSR on a real NVIDIA GPU; deblur not when an upscale is needed; mixed tiers VFG only
+            PushCoreSettings g = z; g.extMask = PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR | PUSHCORE_EXT_VFG_MIXED; g.smartSr = 1; g.deblur = 2; g.vfgMixed = 1;
+            const ea::Resolved notRtx = ea::Resolve(g, false, true, false), up = ea::Resolve(g, true, true, true), pf = ea::Resolve(g, true, false, false);
+            check(!notRtx.smartSr && notRtx.deblurTier == 0 && (notRtx.mask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) == 0
+                  && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5,
+                  L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only");
         }
         {   // NVIDIA VFG up to 16x (8x in the SDK multiplier mode, above in its timestep mode), the usual rules
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 }, low15{ 1920, 1040, 15.0, false, 0.5 };
