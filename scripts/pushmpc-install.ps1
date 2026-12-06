@@ -1575,12 +1575,12 @@ function Add-DlssgPort([string]$dest) {
 # runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), else PushFlow's pair (DirectML
 # 1.15.4 + ONNX Runtime 1.20.1, enough for the ONNX Runtime API version the core is built with), and the two models Veyra uses
 # from vs-mlrt's external-models release (archive and model SHA-256 = RifeDownload.cpp's pins): 2X rife_v4.26, 3X rife_v4.22_lite.
-# Unpacked (LZMA 7z) by, in order: Windows' tar.exe (bsdtar, as Veyra does; reads 7z only where it was built with liblzma, so not
-# on every Windows 10 / Server 2022 / older Windows 11), an installed 7-Zip, else the official 7-Zip console extractor 7zr.exe
+# Unpacked (LZMA 7z) by, in order: Windows' tar.exe (bsdtar, as Veyra does; reads 7z only where it was built with liblzma: this
+# Windows 11 build's does; older Windows 10 / Server 2022 / Windows 11 builds are believed not to), an installed 7-Zip, else the official 7-Zip console extractor 7zr.exe
 # (the 7-Zip project's GitHub release, which 7-zip.org links; pinned below, SHA-256 checked before it runs), fetched into the
 # installer's staging folder, used only here and deleted afterwards; 7-Zip is never installed. PUSHMPC_RIFE_UNPACK=tar|7zip|7zr
 # forces that one tool (tests and CI). A failure leaves RIFE unavailable; nothing else changes.
-$SevenZr = @{ Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe'   # 7-Zip 26.06, x86 console 7z extractor
+$SevenZr = @{ Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe'   # its banner: "7-Zip (r) 26.06 (x86)", 2026-11-06
               Pin = 'E80DB2DAD715A6C5ADABE292D31ED54E11F4E9B99CA349827B50573B175891BC 600064' }
 $script:SevenZrDir = ''
 $RifeModels = @(
@@ -1603,14 +1603,15 @@ function Get-RifeDllSource([string]$dest) {
 }
 function Get-SevenZr {
     # the pinned official 7zr.exe in a private staging folder (fetched once per run; Remove-SevenZr deletes it); '' when unavailable
-    if ($script:SevenZrDir) { $e = Join-Path $script:SevenZrDir '7zr.exe'; if (Test-PinnedFile $e $SevenZr.Pin) { return $e } }
-    $script:SevenZrDir = Join-Path $InstallDir ('staging\7zr-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Force $script:SevenZrDir | Out-Null
+    if (-not $script:SevenZrDir) { $script:SevenZrDir = Join-Path $InstallDir ('staging\7zr-' + [guid]::NewGuid().ToString('N')) }
     $e = Join-Path $script:SevenZrDir '7zr.exe'
+    if (Test-PinnedFile $e $SevenZr.Pin) { return $e }
+    New-Item -ItemType Directory -Force $script:SevenZrDir | Out-Null
+    Remove-Item $e -Force -ErrorAction SilentlyContinue
     Step 'Downloading 7-Zip''s console extractor 7zr.exe to unpack the RIFE models (official release, pinned; removed afterwards)'
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-    if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -s -S -o $e $SevenZr.Url; if ($LASTEXITCODE -ne 0) { Warn "7zr.exe download failed (curl exit $LASTEXITCODE)"; return '' } }
-    else { try { Invoke-WebRequest -Uri $SevenZr.Url -OutFile $e -UseBasicParsing } catch { Warn "7zr.exe download failed: $($_.Exception.Message)"; return '' } }
+    if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -s -S -o $e $SevenZr.Url; if ($LASTEXITCODE -ne 0) { Warn "7zr.exe download failed (curl exit $LASTEXITCODE)"; Remove-Item $e -Force -ErrorAction SilentlyContinue; return '' } }
+    else { try { Invoke-WebRequest -Uri $SevenZr.Url -OutFile $e -UseBasicParsing } catch { Warn "7zr.exe download failed: $($_.Exception.Message)"; Remove-Item $e -Force -ErrorAction SilentlyContinue; return '' } }
     if (-not (Test-PinnedFile $e $SevenZr.Pin)) { Warn '7zr.exe does not match its pinned SHA-256: not run'; Remove-Item $e -Force -ErrorAction SilentlyContinue; return '' }
     return $e
 }
@@ -1629,7 +1630,7 @@ function Expand-RifeModel($m, [string]$arc, [string]$out) {
         }
         if (-not (Test-Path $f) -and (-not $force -or $force -eq '7zip')) {
             $sz = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-            if ($sz) { try { & $sz x -y -bso0 -bsp0 "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }
+            if ($sz) { try { & $sz x -y "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }   # no -bso/-bsp: 7-Zip 9.20 lacks them
         }
         if (-not (Test-Path $f) -and (-not $force -or $force -eq '7zr')) {
             $zr = Get-SevenZr
