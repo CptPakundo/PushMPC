@@ -613,6 +613,7 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
     p.mlVfgOff = MlVfgSwitchedOff();
     // fg_method: the argument (Enhance's, or SelectBackend's from pushmpc.vpy), else the setting, as MlCreate
     const std::string vfgMethod = !DataArg(in, a, "fg_method").empty() ? DataArg(in, a, "fg_method") : ReadSetting("FgMethod");
+    p.mlVfgPinned = IsVfgEmaMethod(vfgMethod) && !p.mlVfgOff;   // the user's VFG-EMA pin (backend.h PickInterp, the Mac text)
     (void)vfgMethod;
 #ifdef PUSHMPC_APPLE
     // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):

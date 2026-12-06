@@ -455,6 +455,9 @@ static void DropVfgNotGated(std::vector<pmml::ProbeResult>* r)
 // Not the player's own adapter: nothing passes it to this plugin (its GPU host also opens the first high-performance
 // adapter, corehost.cpp EnsureDevice(0)). pmml's DirectML devices are listed in that same high-performance order
 // (software adapters skipped), so index 0 is that adapter for dml; other EPs number their own devices (CUDA order etc.)
+// Accepted for 1.0 (orchestrator, 12-06): device 0 (DXGI's first adapter, the primary display adapter) stands for the
+// adapter in use. Known limit: on a multi-GPU laptop the player may render on another adapter; a LUID feed from the
+// player / host into pmml::DeviceInfo would close it.
 static constexpr int kMlInUseDevice = 0;
 
 int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method)

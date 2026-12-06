@@ -64,6 +64,8 @@ struct BackendProbe {
     int srcHeight = 0;            // the clip (SelectBackend's optional width / height), 0 = unknown
     uint32_t capsAvailable = 0;   // pushcore_capabilities' available bits (PUSHCORE_CAP_*)
     bool anyGpuDisabled = false;  // PUSHMPC_DISABLE_ANYGPUCORE=1: pushcore on RTX only (the old rule)
+    bool mlVfgPinned = false;     // fg_method is a VFG word (IsVfgEmaMethod) and VFG-EMA is not switched off: the user's
+                                  // setting wins (Linux PickInterp: over the optical-flow tier; Mac text: no "fits")
 };
 inline bool IsRtxFamily(uint32_t f) { return f >= 1 && f <= 4; }
 // VFG-EMA's off switch (P60's name for the same network, every OS): environment PUSHMPC_DISABLE_DMLVFG=1, or the setting
@@ -88,12 +90,13 @@ inline bool IsVfgEmaMethod(const std::string& v)
     for (char ch : v) if (!std::isspace(static_cast<unsigned char>(ch))) l += char(std::tolower(static_cast<unsigned char>(ch)));
     return l == "dmlvfg" || l == "vfg-ema" || l == "vfgema" || l == "vfgport";
 }
-// the "Experimental" mark (P64 design 6.3): a path is unmarked only after our graphs ran and passed parity on its EP
-// build (Rule A) or GPU class (Rule B; which rule is an open decision) on this PC or CI. No CI function job (E1-E3) has
-// run yet. Under Rule A the Windows TRT-RTX build would already be unmarked (it passed parity on an RTX 5090 here), but
-// pmml's Windows VFG-EMA route is a test route (pmml_cli --vfg); no other EP / OS has a run. Until the rule is decided
-// every VFG-EMA path is marked (the conservative side); ep is the pmml EP ("trt-rtx", "webgpu", ...).
-inline bool VfgEmaExperimental(const std::string& ep) { (void)ep; return true; }
+// the "Experimental" mark (P64 design 6.3), per EP (P746, critic P730 item 5): unmarked only for the EPs whose VFG-EMA
+// graphs ran and passed the correctness gate here (Rule A, per EP build): cpu, dml (DirectML) and trt-rtx (TensorRT-RTX,
+// P725). Caveats (critic P730): the CPU gate compares the EP with itself (no second reference), and DirectML was measured
+// on an NVIDIA GPU only (Rule B, per GPU class, is not met for AMD / Intel); every PC still runs the gate before a row is
+// trusted (VfgGatePassed). Marked: webgpu, openvino, coreml, migraphx, qnn (no gate numbers yet: the CI pass before
+// release), "" (the Mac's selection text, no EP known there) and any other EP. ep is the pmml EP ("trt-rtx", "webgpu", ...).
+inline bool VfgEmaExperimental(const std::string& ep) { return !(ep == "cpu" || ep == "dml" || ep == "trt-rtx"); }
 inline std::string VfgEmaLabel(const std::string& ep) { return std::string(kVfgEmaName) + " on " + ep + (VfgEmaExperimental(ep) ? " (Experimental)" : ""); }
 // fg_method and VFG-EMA's measured candidates (tiers vfg*), the native mpv ml engines' rule (the same as vsplugin ml_vs.cpp
 // MlCreate): the off switch wins (vfg* dropped; a VFG word only logs a note); fg_method PushFlow drops vfg*; a VFG word
@@ -109,7 +112,7 @@ inline std::string VfgEmaLabel(const std::string& ep) { return std::string(kVfgE
 // the RTX 5090 (P722) and by TRT-RTX (P725, vfg384 at 2160p; earlier P696 / P704 under the single-rms rule). What does NOT hold yet: WebGPU,
 // OpenVINO, CoreML and MIGraphX have no gate numbers (the CI pass before release); held drawings keep the original ahead of
 // the generator only on the mpv-native engines (HeldPair); the VapourSynth route (and the Mac through it) has its own
-// held-drawing repair, not shown for VFG-EMA. Every VFG-EMA path stays marked Experimental (VfgEmaExperimental).
+// held-drawing repair, not shown for VFG-EMA. EPs without gate numbers stay marked Experimental (VfgEmaExperimental).
 inline constexpr bool kVfgEmaAutoEligible = true;
 // gate passed: .ok AND a recorded variant (pmml_cli writes the variant from the correctness gate, "default" at least);
 // a cache row from before the gate existed (ok, empty variant) never counts. R: .ok + .candidate.variant
@@ -250,7 +253,13 @@ inline std::string PickInterp(const BackendProbe& p, std::string* why)
     if (ml) kMl = p.mlK >= 0 ? p.mlK : (p.srcHeight > 0 && p.srcHeight > 1080 ? 1 : 2);
     std::string w;
     std::string out;
-    if (ml && kMl >= 2 && kMl >= kNv) { out = "ml"; w = "RIFE through pmml (x" + std::to_string(kMl) + (p.mlK >= 0 ? ", measured" : ", not measured yet") + ")"; }
+    // a pinned VFG-EMA (fg_method a VFG word) wins over the optical-flow tier at any multiplier (pinned values win); MlCreate
+    // runs it at x2 when it is below real time and errors out when nothing is measured at this size (the pin's own rule)
+    if (ml && p.mlVfgPinned) {
+        out = "ml";
+        w = std::string(kVfgEmaName) + " through pmml (your setting" + (p.mlK < 0 ? ", not measured yet" : p.mlK >= 2 ? ", x" + std::to_string(p.mlK) : ", no measured fit here") + ")";
+    }
+    else if (ml && kMl >= 2 && kMl >= kNv) { out = "ml"; w = "RIFE through pmml (x" + std::to_string(kMl) + (p.mlK >= 0 ? ", measured" : ", not measured yet") + ")"; }
     else if (kNv >= 2) { out = ""; w = "NVIDIA optical flow + warp (x" + std::to_string(kNv) + (ml ? ", pmml reaches x" + std::to_string(kMl) : std::string()) + ")"; }
     else if (ml && kMl >= 1) { out = "ml"; w = "RIFE through pmml"; }
     else if (p.rifeAvailable) { out = "rife"; w = "vs-rife-ncnn-vulkan"; }
@@ -311,7 +320,8 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
         r.kind = BackendKind::Ml;
         r.mlVfg = true;
         r.interp = "vfg";   // pushmpc.vpy: Enhance with backend auto makes the same choice on the clip
-        r.why = "Auto: " + not_nv + "; VFG-EMA fits on this Mac at x" + std::to_string(p.mlVfgK) + " (measured): ml (" + kVfgEmaName +
+        r.why = "Auto: " + not_nv + (p.mlVfgPinned ? "; VFG-EMA is your setting (x" + std::to_string(p.mlVfgK) + ", may not keep up on this Mac)"
+                                                   : "; VFG-EMA fits on this Mac at x" + std::to_string(p.mlVfgK) + " (measured)") + ": ml (" + kVfgEmaName +
                 (VfgEmaExperimental("") ? ", Experimental" : "") + (p.appleAvailable ? ", ahead of VideoToolbox)" : ")");
         return r;
     }
@@ -322,7 +332,7 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
             r.why += p.mlVfgOff ? " (VFG-EMA switched off: PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)" : p.mlVfgK < 0 ? " (VFG-EMA not measured yet)" : " (VFG-EMA does not fit at x2)";
         return r;
     }
-    if (p.mlBuilt && p.mlAvailable) { r.kind = BackendKind::Ml; r.why = "Auto: " + not_nv + "; the pmml runtime is installed: ml (PushFlow on the GPU)"; return r; }
+    if (p.mlBuilt && p.mlAvailable) { r.kind = BackendKind::Ml; r.why = "Auto: " + not_nv + "; the pmml runtime is installed: ml (pmml)"; return r; }
     if (p.rifeAvailable) { r.kind = BackendKind::Rife; r.why = "Auto: " + not_nv + "; vs-rife-ncnn-vulkan is installed: rife"; return r; }
     r.kind = BackendKind::Portable;
     r.why = "Auto: " + not_nv + "; vs-rife-ncnn-vulkan is not installed: portable (the GPU engine on a Vulkan device, else the CPU)";

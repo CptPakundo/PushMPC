@@ -305,6 +305,32 @@ static void TestSelection()
     c = SelectBackend("auto", ml); CHECK(c.why.find(kVfgEmaName) != std::string::npos && c.why.find("Experimental") != std::string::npos, "user-facing name + mark: %s", c.why.c_str());
     CHECK(IsVfgEmaMethod("DmlVfg") && IsVfgEmaMethod("VFG-EMA") && IsVfgEmaMethod("vfgport") && IsVfgEmaMethod(" VfgEma ") && !IsVfgEmaMethod("VFG") && !IsVfgEmaMethod("PushFlow") && !IsVfgEmaMethod(""), "fg_method words");
     CHECK(VfgEmaLabel("webgpu") == std::string(kVfgEmaName) + " on webgpu (Experimental)", "label: %s", VfgEmaLabel("webgpu").c_str());
+    // P746 (critic P730 item 5): the mark per EP: unmarked only where the gate ran here (cpu, dml, trt-rtx)
+    CHECK(!VfgEmaExperimental("cpu") && !VfgEmaExperimental("dml") && !VfgEmaExperimental("trt-rtx") && VfgEmaLabel("trt-rtx") == std::string(kVfgEmaName) + " on trt-rtx",
+          "label: measured EPs unmarked: %s", VfgEmaLabel("trt-rtx").c_str());
+    CHECK(VfgEmaExperimental("webgpu") && VfgEmaExperimental("openvino") && VfgEmaExperimental("coreml") && VfgEmaExperimental("migraphx") &&
+          VfgEmaExperimental("qnn") && VfgEmaExperimental("") && VfgEmaExperimental("cuda"), "label: unmeasured EPs and the Mac's empty EP marked");
+    {   // P746 (c): a pinned VFG-EMA on the Mac: no "fits ... (measured)", the user's setting instead
+        BackendProbe pm = ml; pm.mlVfgK = 2; pm.mlVfgPinned = true;
+        const BackendChoice cp = SelectBackend("auto", pm);
+        CHECK(cp.kind == BackendKind::Ml && cp.mlVfg && cp.why.find("your setting") != std::string::npos && cp.why.find("may not keep up") != std::string::npos &&
+              cp.why.find("fits") == std::string::npos && cp.why.find("(measured)") == std::string::npos, "Mac pinned VFG-EMA text: %s", cp.why.c_str());
+        pm.mlVfgPinned = false;
+        CHECK(SelectBackend("auto", pm).why.find("fits on this Mac at x2 (measured)") != std::string::npos, "Mac measured fit text kept when not pinned");
+    }
+    {   // P746 (a): Linux NVIDIA without VFG: a pinned VFG-EMA wins over the optical-flow tier at any multiplier
+        BackendProbe nv; nv.nvidiaBuilt = nv.pushcoreLoaded = true; nv.nvidiaNoFg = true; nv.gpuFamily = 4; nv.mlBuilt = nv.mlAvailable = true;
+        nv.nvidiaNvof = true; nv.nvofK = 5; nv.mlK = 2;
+        std::string w;
+        CHECK(PickInterp(nv, &w) == "", "no pin: optical flow x5 beats pmml x2: %s", w.c_str());
+        nv.mlVfgPinned = true;
+        for (int k : { -1, 0, 1, 2, 3 }) {
+            nv.mlK = k;
+            CHECK(PickInterp(nv, &w) == "ml" && w.find("your setting") != std::string::npos && w.find(kVfgEmaName) != std::string::npos, "pinned VFG-EMA at mlK %d: ml: %s", k, w.c_str());
+        }
+        nv.mlAvailable = false;
+        CHECK(PickInterp(nv, &w) == "", "pinned but no pmml runtime: optical flow: %s", w.c_str());
+    }
     CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
     CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");
     // P734: one VFG-EMA row rule for MlMeasuredMultiplier and MlCreate from the same fg_method (VfgRowsFor), the create-fail
@@ -486,7 +512,7 @@ static void TestSelection()
     ml.appleAvailable = false;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg, "no VT interpolator, VFG-EMA fits: %s", c.why.c_str());
     ml.mlVfgK = -1;
-    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "no VT interpolator, unmeasured: ml (PushFlow): %s", c.why.c_str());
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && !c.mlVfg && c.why.find("ml (pmml)") != std::string::npos, "no VT interpolator, unmeasured: ml (pmml): %s", c.why.c_str());
     BackendProbe win; win.mlBuilt = true; win.mlAvailable = true; win.mlVfgK = 4;
     c = SelectBackend("auto", win); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "not a Mac: the macOS rule does not apply: %s", c.why.c_str());
     BackendProbe rtxMl = rtx; rtxMl.appleBuilt = true; rtxMl.mlBuilt = true; rtxMl.mlAvailable = true; rtxMl.mlVfgK = 4;
