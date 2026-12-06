@@ -33,11 +33,12 @@ double ProbeResult::costMs(int m) const {
 bool isVfgTier(const std::string& tier) { return tier.rfind("vfg", 0) == 0; }
 
 int qualityRank(const Candidate& c) {
-    // VFG-EMA (provisional until the fidelity scorecard: P60 R14): above every PushFlow tier, 540 > 448 > 384 (the flow
-    // size; the backbone runs once per pair, exactly as upstream, so it has no flow-once penalty)
-    if (c.tier == "vfg540") return 18;
-    if (c.tier == "vfg448") return 17;
-    if (c.tier == "vfg384") return 16;
+    // VFG-EMA (fidelity scorecard P670 / P670b + critic P670c, CPU EP, 2x, real clips): as a family >= every PushFlow tier
+    // (anime camera pan +0.6..+0.9 dB vs the best PushFlow tier, fast motion +1.4..+1.9, ordinary film motion level with
+    // PushFlow fast and above balanced / quality), so it ranks above PushFlow. Its three flow sizes are a fidelity TIE
+    // (within 0.15 dB on the real clips, the order flips by clip), so they share one rank and choose() takes the
+    // cheapest that fits (its equal-rank tie-break on cost). No flow-once penalty: the backbone runs once per pair.
+    if (isVfgTier(c.tier)) return 16;
     const int tier = c.tier == "quality" ? 3 : c.tier == "balanced" ? 2 : 1;
     // O4 (qnn-split, the int8 network): just below the same tier and mode in floating point, so it is chosen only where
     // the float network does not fit (it is faster), never over it; its accuracy gate is in findModel
@@ -63,7 +64,7 @@ Choice choose(const std::vector<ProbeResult>& results, double sourceFps, int wan
             std::ostringstream ss;
             ss << pick->candidate.key() << " at " << m << "x: " << best.costMs << " ms of " << best.budgetMs << " ms per source frame";
             if (m < wantMultiplier) ss << " (" << wantMultiplier << "x does not fit)";
-            if (isVfgTier(pick->candidate.tier)) ss << "; VFG-EMA ranked above PushFlow provisionally";
+            if (isVfgTier(pick->candidate.tier)) ss << "; VFG-EMA ranked above PushFlow (fidelity scorecard), its cheapest tier that fits";
             best.why = ss.str();
             return best;
         }
@@ -133,7 +134,10 @@ std::string toJson(const ProbeResult& r) {
     ss << "{\"candidate\": \"" << jsonEscape(r.candidate.key()) << "\", \"ok\": " << (r.ok ? 1 : 0) << ", \"error\": \"" << jsonEscape(r.error)
        << "\", \"initMs\": " << r.initMs << ", \"packMs\": " << r.packMs << ", \"netMs\": " << r.netMs << ", \"synthMs\": " << r.synthMs
        << ", \"netW\": " << r.netW << ", \"netH\": " << r.netH << ", \"describe\": \"" << jsonEscape(r.describe) << "\"";
-    if (!r.candidate.variant.empty()) ss << ", \"variant\": \"" << jsonEscape(r.candidate.variant) << "\"";
+    if (!r.candidate.variant.empty()) {
+        if (isVfgTier(r.candidate.tier)) ss << ", \"gate\": " << kVfgGateRule;
+        ss << ", \"variant\": \"" << jsonEscape(r.candidate.variant) << "\"";
+    }
     ss << "}";
     return ss.str();
 }
@@ -147,6 +151,8 @@ bool fromJson(const std::string& j, ProbeResult* r) {
     p.netW = int(jsonNumber(j, "netW")); p.netH = int(jsonNumber(j, "netH"));
     p.describe = jsonString(j, "describe");
     p.candidate.variant = jsonString(j, "variant");
+    // gated under an older rule set (kVfgGateRule): pre-gate for every engine
+    if (isVfgTier(p.candidate.tier) && int(jsonNumber(j, "gate")) != kVfgGateRule) p.candidate.variant.clear();
     *r = p;
     return true;
 }

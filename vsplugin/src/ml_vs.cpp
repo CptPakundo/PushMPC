@@ -383,8 +383,8 @@ const VSFrame* VS_CC MGetFrame(int n, int reason, void* inst, void** frameData, 
     if (++d->produced - d->lastLogged >= 2400) {
         d->lastLogged = d->produced;
         const auto st = d->be.interp->stats();
-        Log(std::format("ml: {} frames out, {} generated, {} cuts; last pair {:.1f} ms (network {:.1f} ms, rebuild {:.1f} ms)", d->produced, d->be.generated,
-                        d->be.cuts, d->be.lastMs, st.netMs, st.synthMs));
+        Log(std::format("ml: {} frames out, {} generated, {} cuts, {} held pairs; last pair {:.1f} ms (network {:.1f} ms, rebuild {:.1f} ms)", d->produced, d->be.generated,
+                        d->be.cuts, d->be.heldPairs, d->be.lastMs, st.netMs, st.synthMs));
     }
     return out;
 }
@@ -397,8 +397,8 @@ void VS_CC MFree(void* inst, VSCore*, const VSAPI* a)
         d->pipe.ClearWith([a](void* f) { a->freeFrame(static_cast<const VSFrame*>(f)); });
         if (d->lastSrc) { a->freeFrame(d->lastSrc); d->lastSrc = nullptr; }
         const auto& rc = d->be.repairCounts;
-        Log(std::format("ml: instance closed after {} frames; held-drawing repair: {} frames, {} parts on {} pairs ({} by phase map), {:.1f} ms a frame, spans gated {}, over budget {}",
-            d->produced, rc.frames, rc.parts, rc.pairs, rc.mapRuns, rc.frames ? rc.ms / double(rc.frames) : 0.0, rc.gated, rc.overBudget));
+        Log(std::format("ml: instance closed after {} frames; {} held pairs (the nearer real frame, no generator); held-drawing repair: {} frames, {} parts on {} pairs ({} by phase map), {:.1f} ms a frame, spans gated {}, over budget {}",
+            d->produced, d->be.heldPairs, rc.frames, rc.parts, rc.pairs, rc.mapRuns, rc.frames ? rc.ms / double(rc.frames) : 0.0, rc.gated, rc.overBudget));
     }
     a->freeNode(d->node);
     delete d;
@@ -445,17 +445,52 @@ static void DropVfg(std::vector<pmml::ProbeResult>* r)
     r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; }), r->end());
 }
 static void DropVfgWhenOff(std::vector<pmml::ProbeResult>* r) { if (MlVfgSwitchedOff()) DropVfg(r); }
-
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly)
+// Auto (not pinned) under the policy: only vfg* rows that passed the correctness gate (backend.h VfgGatePassed)
+static void DropVfgNotGated(std::vector<pmml::ProbeResult>* r)
 {
+    r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0 && !VfgGatePassed(x); }), r->end());
+}
+
+// the pmml device index of the adapter in use, for an ml_backend pin without a device number (backend.h PinBackendMatches).
+// Not the player's own adapter: nothing passes it to this plugin (its GPU host also opens the first high-performance
+// adapter, corehost.cpp EnsureDevice(0)). pmml's DirectML devices are listed in that same high-performance order
+// (software adapters skipped), so index 0 is that adapter for dml; other EPs number their own devices (CUDA order etc.)
+// Accepted for 1.0 (orchestrator, 12-06): device 0 (DXGI's first adapter, the primary display adapter) stands for the
+// adapter in use. Known limit: on a multi-GPU laptop the player may render on another adapter; a LUID feed from the
+// player / host into pmml::DeviceInfo would close it.
+static constexpr int kMlInUseDevice = 0;
+
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method, bool* fits, int fixedK)
+{
+    if (fits) *fits = false;
     auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
     DropVfgWhenOff(&results);
-    if (vfgOnly) KeepVfg(&results);
+    // the same rule as MlCreate, from the same fg_method (the caller's argument, else the setting: backend.h VfgRowsFor);
+    // vfgOnly callers (pushmpc_vs.cpp, the Mac) applied the policy with it already
+    if (!vfgOnly) {
+        const VfgRows rows = VfgRowsFor(method, MlVfgSwitchedOff(), !pmml::vfgEmaFindWeights(runtimeDir).empty());
+        if (rows == VfgRows::None) DropVfg(&results);
+        else if (rows == VfgRows::GatePassed) DropVfgNotGated(&results);
+        else { KeepVfg(&results); DropVfgPreGate(&results); }   // pinned (MlCreate keeps only these)
+    }
+    // vfgOnly (the Mac): the rows MlCreate keeps for VFG-EMA alone (backend.h VfgOnlyRows): not pinned, gate-passed only
+    // (else a pre-gate row would select the ML route and MlCreate then drops it); vfgPinned (the caller's fg_method,
+    // argument else setting, is a VFG word): never a pre-gate row (P770: dropped BEFORE choose, so the printed xK is the
+    // one MlCreate runs; only pre-gate rows = -1, not measured since the gate existed)
+    if (vfgOnly) VfgOnlyRows(&results, vfgPinned);
     if (results.empty()) return -1;
     if (fps <= 1) fps = 23.976;
-    const int wantK = MlWantK(0, fps, displayHz);
+    // P770: MlCreate's wantK (fixedK: Enhance's smoother argument, as MlCreate reads it; 0 = Auto) and its multiplier
+    const int wantK = MlWantK(fixedK, fps, displayHz);
     const auto c = pmml::choose(results, fps, wantK);
-    return c.ok ? MlAutoK(0, c.multiplier, fps, displayHz) : 0;   // the even cadence at a fixed refresh (VRR is not known here)
+    // a pinned VFG-EMA below real time: x2 or the asked multiplier, as MlCreate runs it (backend.h VfgPinnedMultiplier;
+    // pre-gate rows never count)
+    const bool pinned = vfgOnly ? vfgPinned : VfgRowsFor(method, MlVfgSwitchedOff(), true) == VfgRows::Pinned;
+    const int pinK = fixedK >= 2 ? wantK : 2;
+    const bool gatePassed = pinned && BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); }) != nullptr;
+    // P759/P770: a real-time fit among the rows MlCreate's pin keeps (the same set as K above), not the forced pinK (the Mac text)
+    if (fits) *fits = c.ok;
+    return VfgPinnedMultiplier(c.ok ? MlAutoK(fixedK, c.multiplier, fps, displayHz) : 0, c.ok, pinned, gatePassed, pinK);   // the even cadence at a fixed refresh (VRR is not known here)
 }
 
 bool MlRuntimePresent(const std::string& dir)
@@ -566,7 +601,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     if (method.empty()) method = ReadSetting("FgMethod");
     const bool vfgOff = MlVfgSwitchedOff();
     bool vfgPinned = IsVfgEmaMethod(method) && reqBackend.empty();
-    const bool pushflowPinned = LowerAscii(method) == "pushflow";
+    const bool pushflowPinned = IsPushFlowMethod(method);
     if (vfgOff) {
         if (vfgOnly && reqBackend.empty()) return decline("switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)");
         if (reqTier.rfind("vfg", 0) == 0) return fail("ml_tier " + reqTier + ": VFG-EMA is switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)");
@@ -576,15 +611,31 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     auto results = CachedResults(rt + "/pmml-autobench.json", w, h);
     DropVfgWhenOff(&results);
     if (pushflowPinned) DropVfg(&results);
+    if (!vfgPinned && !kVfgEmaAutoEligible && !VfgPinOnBackend(method, reqBackend, reqTier, vfgOff)) DropVfg(&results);  // Auto policy (backend.h ApplyVfgMethod): off -> VFG-EMA only when pinned
+    else if (!vfgPinned) DropVfgNotGated(&results);              // ... and under the policy only gate-passed rows (VfgGatePassed)
     if (vfgPinned) {
         KeepVfg(&results);
         if (results.empty()) return fail(std::format("fg_method {}: {} is not measured at {}x{} (pmml_cli auto with the weights installed)", method, kVfgEmaName, w, h));
+        DropVfgPreGate(&results);   // never a pre-gate row, fit or not (backend.h)
+        if (results.empty()) return fail(VfgPinPreGateMessage(method));
     }
     if (vfgOnly) KeepVfg(&results);
     // VFG-EMA's weights (tiers vfg*): ml_vfg_weights, else pmml's search (PMML_VFG_WEIGHTS, the table cache, the
     // installed NVIDIA library: pmml::vfgEmaFindWeights)
     o.vfgWeights = MArg(in, a, "ml_vfg_weights");
     if (o.vfgWeights.empty()) o.vfgWeights = pmml::vfgEmaFindWeights(rt);
+    // ml_backend + a VFG word: the pin wins on that backend (backend.h VfgPinOnBackend)
+    const bool vfgBackendPin = VfgPinOnBackend(method, reqBackend, reqTier, vfgOff);
+    // Auto (not asked for): no weights = VFG-EMA cannot start, keep it out (backend.h VfgRowsFor, as MlMeasuredMultiplier)
+    if (!vfgPinned && !vfgBackendPin && o.vfgWeights.empty() && VfgRowsFor(method, vfgOff, false) == VfgRows::None) {
+        const size_t before = results.size();
+        DropVfg(&results);
+        if (results.size() != before) Log("ml: VFG-EMA left out of Auto: its weights were not found");
+    }
+    bool vfgRetried = false;
+choose_again:   // VFG-EMA picked by Auto did not start: once more without it (VfgRetryWithoutIt, below)
+    o.width = w; o.height = h;
+    int vfgRowFlowOnce = -1;   // the ml_backend + VFG pin's row (below): its flowOnce
     std::string chooseWhy;
     if (reqBackend.empty() && !results.empty()) {
         const auto c = pmml::choose(results, srcFps, wantK);
@@ -594,15 +645,14 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     // VFG-EMA alone (macOS Auto put it ahead of VideoToolbox): only its measured fit at this clip's size and rate (the
     // measured rate can differ from the one SelectBackend saw), never the unmeasured fallback below
     // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (the best-ranked candidate that passed
-    // its correctness gate), at x2 or the asked multiplier
+    // its correctness gate: backend.h BestGatePassed, the cheaper one on an equal rank), at x2 or the asked multiplier
     if (vfgPinned && decision.empty()) {
-        const pmml::ProbeResult* best = nullptr;
-        for (const auto& r : results)
-            if (r.ok && (!best || pmml::qualityRank(r.candidate) > pmml::qualityRank(best->candidate))) best = &r;
-        if (!best) return fail("fg_method " + method + ": no measurement of " + kVfgEmaName + " passed its correctness gate (" + chooseWhy + ")");
+        const int pinK = fixedK >= 2 ? wantK : 2;
+        const pmml::ProbeResult* best = BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
+        if (!best) return fail(VfgPinNoGateMessage(method, chooseWhy));
         o.backend = best->candidate.backend; o.tier = best->candidate.tier; o.vfgVariant = best->candidate.variant; flowOnce = best->candidate.flowOnce;
-        k = fixedK >= 2 ? wantK : 2;
-        decision = std::format("fg_method {} (your setting): {} x{}, below real time at the measured cost ({})", method, o.tier, k, chooseWhy);
+        k = pinK;
+        decision = std::format("fg_method {} (your setting): {} x{}, below real time at the measured cost, it may not keep up ({})", method, o.tier, k, chooseWhy);
     }
     const bool vfgAuto = vfgOnly && reqBackend.empty();
     if (vfgAuto && decision.empty())
@@ -621,11 +671,30 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
             o.tier = "fast";
             k = fixedK >= 2 ? wantK : 2;
             decision = "Auto (not measured yet: run pmml_cli auto): " + o.backend.key() + ", Fast, x" + std::to_string(k);
+        } else if (vfgBackendPin && !vfgRetried) {
+            // ml_backend + fg_method VFG-EMA (both yours): its best gate-passed row on that backend, else PushFlow there (logged).
+            // No device number in ml_backend: the rows measured on the adapter in use (backend.h PinBackendMatches)
+            const int pinK = fixedK >= 2 ? wantK : 2;
+            std::vector<pmml::ProbeResult> on;
+            for (const auto& x : results) if (x.candidate.tier.rfind("vfg", 0) == 0 && PinBackendMatches(reqBackend, o.backend, x.candidate.backend, kMlInUseDevice)) on.push_back(x);
+            const pmml::ProbeResult* best = BestGatePassed(on, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
+            if (best) {
+                o.backend = best->candidate.backend;   // the measured row's own device (the create runs where it was measured)
+                o.tier = best->candidate.tier; o.vfgVariant = best->candidate.variant;
+                k = pinK;
+                vfgRowFlowOnce = best->candidate.flowOnce ? 1 : 0;   // the row's own, as the Auto / fg_method pin paths
+                const bool keepsUp = pmml::choose(on, srcFps, wantK).ok;
+                decision = std::format("fg_method {} with ml_backend {} (your settings): {} x{}{}", method, o.backend.key(), o.tier, k, keepsUp ? "" : ", below real time at the measured cost, it may not keep up");
+            } else {
+                Log(std::format("ml: fg_method {}: {} has no measurement on ml_backend {} at {}x{} that passed its correctness gate{}: PushFlow on it", method, kVfgEmaName, o.backend.key(), w, h, o.vfgWeights.empty() ? " (and its weights were not found)" : ""));
+                o.tier = "balanced";
+                decision = "ml_backend " + o.backend.key() + " (your setting), x" + std::to_string(k);
+            }
         } else {
             o.tier = reqTier.empty() ? "balanced" : reqTier;
             decision = "ml_backend " + o.backend.key() + " (your setting), x" + std::to_string(k);
         }
-        flowOnce = k > 2;
+        flowOnce = vfgRowFlowOnce >= 0 ? vfgRowFlowOnce != 0 : k > 2;
     }
     if (!reqTier.empty()) o.tier = reqTier;
     if (const std::string v = MArg(in, a, "ml_flow_once"); !v.empty()) flowOnce = ParseBool(v, flowOnce);
@@ -648,6 +717,14 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
         else Log("ml: anime upscaler not used (" + ue + ")");
     } else if (!animeNote.empty()) Log("ml: anime upscaler " + animeNote);
     auto interp = pmml::Interpolator::create(o, &e);
+    if (!interp && !vfgAuto && !vfgRetried && VfgRetryWithoutIt(o.tier, vfgPinned || vfgBackendPin, reqTier)) {
+        // Auto picked VFG-EMA and it did not start: PushFlow instead, never an error on Enhance for this (pinned values win: above)
+        Log("ml: " + std::string(kVfgEmaName) + " did not start (" + e + "): choosing again without it");
+        DropVfg(&results);
+        vfgRetried = true;
+        o.backend = pmml::Backend{}; o.tier.clear(); o.vfgVariant.clear(); flowOnce = false; k = wantK; decision.clear();
+        goto choose_again;
+    }
     if (!interp) return vfgAuto ? decline("it did not start: " + e) : fail(e);
     Log("ml: " + decision + (o.tier.rfind("vfg", 0) == 0 ? "; " + VfgEmaLabel(o.backend.ep) : std::string()));
     Log("ml: " + interp->describe() + (flowOnce ? "; flow once" : "; network per timestep"));
@@ -673,15 +750,17 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     d->be.hudLock = hudlock::FromTri(hudTri);
     d->be.fullRange = range != 0;
     d->pipe.Init(k, vi->numFrames, SrcDur100ns(vi->fpsNum, vi->fpsDen));
-    // the held-drawing repair (HeldRepair.h; PUSHMPC_REGION_REPAIR=0 off): outputs 3 source frames late
-    { const char* rr = std::getenv("PUSHMPC_REGION_REPAIR"); d->be.regionRepair = k > 1 && !(rr && std::atoi(rr) == 0); }
+    // the held-drawing repair (HeldRepair.h; PUSHMPC_REGION_REPAIR=0 off): outputs 3 source frames late; off for VFG-EMA
+    // (backend.h RegionRepairForTier, the tier actually created)
+    { const char* rr = std::getenv("PUSHMPC_REGION_REPAIR"); d->be.regionRepair = k > 1 && RegionRepairForTier(o.tier) && !(rr && std::atoi(rr) == 0); }
     d->be.frames = vi->numFrames;
     d->pipe.SetLookahead(d->be.RepairLookahead());
     d->pipe.Reset();
     d->be.grid = d->pipe.GridOf();
     MBind(d);
     Log(std::format("HUD Lock: {}", hudlock::ModeName(d->be.hudLock)));
-    Log(std::format("ml: output YUV 4:2:0 {}-bit {}x{} at {}/{} fps (x{}); held-drawing repair {}", bits, d->vi.width, d->vi.height, outFps.num, outFps.den, k, d->be.regionRepair ? "on (lookahead 3)" : "off"));
+    Log(std::format("ml: output YUV 4:2:0 {}-bit {}x{} at {}/{} fps (x{}); held-pair bypass <= {} code; held-drawing repair {}", bits, d->vi.width, d->vi.height, outFps.num, outFps.den, k, kHeldPairMaxCodes,
+                    d->be.regionRepair ? "on (lookahead 3)" : (RegionRepairForTier(o.tier) ? "off" : "off (VFG-EMA)")));
     VSFilterDependency deps[] = { { node, rpGeneral } };
     a->createVideoFilter(out, "Enhance", &d->vi, MGetFrame, MFree, fmUnordered, deps, 1, d, core);
     return true;

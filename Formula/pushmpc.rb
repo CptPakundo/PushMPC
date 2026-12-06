@@ -82,6 +82,14 @@ class Pushmpc < Formula
     sha256 "0000000000000000000000000000000000000000000000000000000000000000"
   end
 
+  # VFG-EMA frame generation (Experimental on the Mac): its weight table, cut at install from NVIDIA's frame-generation
+  # library in NVIDIA's own nvidia-vfx wheel (scripts/nvidia-vfx-pin.json, linux_x86_64: same file and SHA-256 as
+  # Linux); only the table (about 190 MB) is installed, the library is not
+  resource "nvidia-vfx-wheel" do
+    url "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+    sha256 "0252866a7b798a6f92c8543443d88f716e8c5bbc6a7ddd77a2754728dada9fa8"
+  end
+
   # the portable GPU engine (vsplugin/engines/gpu): Vulkan-Headers and volk, the commits
   # vsplugin/engines/gpu/gpu-pins.json pins
   resource "vulkan-headers" do
@@ -251,6 +259,13 @@ class Pushmpc < Formula
     resource("pmml-graphs").stage { (pkgshare/"pmml/graphs").install Dir["*.onnx", "**/*.onnx"].uniq }
     (pkgshare/"pmml").install "scripts/ml-runtime-pin.json"
     libexec.install "packaging/homebrew/pmml-models.py"
+    # VFG-EMA's weight table (Experimental): packaging/homebrew/vfg-table.py makes the same cut as pmml_cli vfg-weights
+    # --extract; pushmpc-setup links it into the pmml models folder, where pmml looks first
+    vfg_py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"
+    resource("nvidia-vfx-wheel").stage do
+      system vfg_py, "-I", buildpath/"packaging/homebrew/vfg-table.py",
+             "nvvfx/libs/libnvVFXVideoFrameGeneration.so", pkgshare/"pmml/models/fgxema32.table"
+    end
 
     # ArtCNN (MIT): the pinned ONNX files become the Metal engine's .pmnn weights (next to the plugin, where the
     # apple backend looks first) and fragment-shader GLSL (OpenGL-only renderers); the upstream compute GLSL is used
@@ -351,6 +366,10 @@ class Pushmpc < Formula
         rm -rf "$pm/graphs"; ln -s "#{opt_pkgshare}/pmml/graphs" "$pm/graphs"
         if "#{formula_opt_bin(vs_python)}/python#{vs_python.delete_prefix("python@")}" -I "#{opt_libexec}/pmml-models.py" "$pm/models" "#{opt_pkgshare}/pmml/ml-runtime-pin.json" "$data/pushmpc/pmml-download"; then
           echo "PushFlow for the ml backend: $pm"; : > "$pm/.pushmpc-setup"
+          if [ -f "#{opt_pkgshare}/pmml/models/fgxema32.table" ]; then
+            ln -sf "#{opt_pkgshare}/pmml/models/fgxema32.table" "$pm/models/fgxema32.table"
+            echo "VFG-EMA frame generation (Experimental): weights linked into $pm/models"
+          fi
         else
           echo "PushFlow's models could not be fetched: the ml backend stays off (run pushmpc-setup install again later)"; rm -rf "$pm"
         fi

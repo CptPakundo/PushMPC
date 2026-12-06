@@ -305,27 +305,179 @@ static void TestSelection()
     c = SelectBackend("auto", ml); CHECK(c.why.find(kVfgEmaName) != std::string::npos && c.why.find("Experimental") != std::string::npos, "user-facing name + mark: %s", c.why.c_str());
     CHECK(IsVfgEmaMethod("DmlVfg") && IsVfgEmaMethod("VFG-EMA") && IsVfgEmaMethod("vfgport") && IsVfgEmaMethod(" VfgEma ") && !IsVfgEmaMethod("VFG") && !IsVfgEmaMethod("PushFlow") && !IsVfgEmaMethod(""), "fg_method words");
     CHECK(VfgEmaLabel("webgpu") == std::string(kVfgEmaName) + " on webgpu (Experimental)", "label: %s", VfgEmaLabel("webgpu").c_str());
+    // P746 (critic P730 item 5): the mark per EP: unmarked only where the gate ran here (cpu, dml, trt-rtx)
+    CHECK(!VfgEmaExperimental("cpu") && !VfgEmaExperimental("dml") && !VfgEmaExperimental("trt-rtx") && VfgEmaLabel("trt-rtx") == std::string(kVfgEmaName) + " on trt-rtx",
+          "label: measured EPs unmarked: %s", VfgEmaLabel("trt-rtx").c_str());
+    CHECK(VfgEmaExperimental("webgpu") && VfgEmaExperimental("openvino") && VfgEmaExperimental("coreml") && VfgEmaExperimental("migraphx") &&
+          VfgEmaExperimental("qnn") && VfgEmaExperimental("") && VfgEmaExperimental("cuda"), "label: unmeasured EPs and the Mac's empty EP marked");
+    {   // P746 (c): a pinned VFG-EMA on the Mac: no "fits ... (measured)", the user's setting instead
+        BackendProbe pm = ml; pm.mlVfgK = 2; pm.mlVfgPinned = true;
+        const BackendChoice cp = SelectBackend("auto", pm);
+        CHECK(cp.kind == BackendKind::Ml && cp.mlVfg && cp.why.find("your setting") != std::string::npos && cp.why.find("may not keep up") != std::string::npos &&
+              cp.why.find("fits") == std::string::npos && cp.why.find("(measured)") == std::string::npos, "Mac pinned VFG-EMA text: %s", cp.why.c_str());
+        pm.mlVfgPinned = false;
+        CHECK(SelectBackend("auto", pm).why.find("fits on this Mac at x2 (measured)") != std::string::npos, "Mac measured fit text kept when not pinned");
+        // P759: pinned and the measured row keeps up: "your setting (x2, measured)"; pinned at the x2 below real time: "may not keep up"
+        pm.mlVfgPinned = true; pm.mlVfgFits = true;
+        const std::string fit = SelectBackend("auto", pm).why;
+        CHECK(fit.find("VFG-EMA is your setting (x2, measured)") != std::string::npos && fit.find("may not keep up") == std::string::npos && fit.find("fits") == std::string::npos,
+              "Mac pinned VFG-EMA that fits: measured: %s", fit.c_str());
+        pm.mlVfgFits = false;
+        const std::string slow = SelectBackend("auto", pm).why;
+        CHECK(slow.find("VFG-EMA is your setting (x2, may not keep up on this Mac)") != std::string::npos && slow.find("measured)") == std::string::npos,
+              "Mac pinned VFG-EMA below real time: may not keep up: %s", slow.c_str());
+    }
+    {   // P746 (a): Linux NVIDIA without VFG: a pinned VFG-EMA wins over the optical-flow tier at any multiplier
+        BackendProbe nv; nv.nvidiaBuilt = nv.pushcoreLoaded = true; nv.nvidiaNoFg = true; nv.gpuFamily = 4; nv.mlBuilt = nv.mlAvailable = true;
+        nv.nvidiaNvof = true; nv.nvofK = 5; nv.mlK = 2;
+        std::string w;
+        CHECK(PickInterp(nv, &w) == "", "no pin: optical flow x5 beats pmml x2: %s", w.c_str());
+        nv.mlVfgPinned = true;
+        for (int k : { -1, 0, 1, 2, 3 }) {
+            nv.mlK = k;
+            CHECK(PickInterp(nv, &w) == "ml" && w.find("your setting") != std::string::npos && w.find(kVfgEmaName) != std::string::npos, "pinned VFG-EMA at mlK %d: ml: %s", k, w.c_str());
+        }
+        nv.mlAvailable = false;
+        CHECK(PickInterp(nv, &w) == "", "pinned but no pmml runtime: optical flow: %s", w.c_str());
+    }
     CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
     CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");
+    // P734: one VFG-EMA row rule for MlMeasuredMultiplier and MlCreate from the same fg_method (VfgRowsFor), the create-fail
+    // retry (VfgRetryWithoutIt) and ml_backend + a VFG word (VfgPinOnBackend)
+    CHECK(VfgRowsFor("PushFlow", false, true) == VfgRows::None && VfgRowsFor(" pushflow ", false, true) == VfgRows::None, "PushFlow argument: no VFG-EMA rows in the multiplier");
+    CHECK(VfgRowsFor("VFG-EMA", false, true) == VfgRows::Pinned && VfgRowsFor("DmlVfg", false, false) == VfgRows::Pinned, "VFG pin argument: kept (no weights: MlCreate's error names it)");
+    CHECK(VfgRowsFor("", false, true) == VfgRows::GatePassed && VfgRowsFor("", false, false) == VfgRows::None, "Auto: gate-passed rows; no weights: none");
+    CHECK(VfgRowsFor("VFG-EMA", true, true) == VfgRows::None && VfgRowsFor("", false, true, false) == VfgRows::None, "off switch / policy off: none");
+    CHECK(VfgRetryWithoutIt("vfg384", false, "") && !VfgRetryWithoutIt("balanced", false, ""), "Auto's VFG-EMA did not start: choose again; PushFlow failing: no retry");
+    CHECK(!VfgRetryWithoutIt("vfg384", true, "") && !VfgRetryWithoutIt("vfg384", false, "vfg384"), "pinned (fg_method / ml_backend pin, ml_tier vfg*): the error stays");
+    CHECK(VfgPinOnBackend("VFG-EMA", "dml", "", false) && VfgPinOnBackend("vfgport", "trt-rtx", "vfg448", false), "ml_backend + VFG word: the pin wins on that backend");
+    CHECK(!VfgPinOnBackend("VFG-EMA", "", "", false) && !VfgPinOnBackend("PushFlow", "dml", "", false) && !VfgPinOnBackend("VFG-EMA", "dml", "balanced", false) && !VfgPinOnBackend("VFG-EMA", "dml", "", true), "no backend / PushFlow / explicit non-vfg tier / switched off: not this pin");
+    // P739: a pinned VFG-EMA below real time routes to ml at x2 (VfgPinnedMultiplier); an ml_backend pin without a device
+    // number matches the adapter in use, with one that device only (PinBackendMatches)
+    CHECK(VfgPinnedMultiplier(0, false, true, true) == 2 && VfgPinnedMultiplier(3, true, true, true) == 3, "pinned, below real time + gate-passed row: x2; fits: the measured multiplier");
+    CHECK(VfgPinnedMultiplier(0, false, false, true) == 0 && VfgPinnedMultiplier(0, false, true, false) == 0 && VfgPinnedMultiplier(-1, false, true, false) == -1, "Auto below real time / pinned without a gate-passed row: unchanged");
+    // P770: a pin below real time runs MlCreate's pinK (the asked multiplier with a fixed setting); a fit stays the measured K
+    CHECK(VfgPinnedMultiplier(0, false, true, true, 4) == 4 && VfgPinnedMultiplier(3, true, true, true, 4) == 3 && VfgPinnedMultiplier(0, false, true, false, 4) == 0, "pinned below real time: pinK; fit: measured; no gate-passed row: unchanged");
+    {   // P770: the Mac's VFG-EMA rows (VfgOnlyRows) are MlCreate's: a pre-gate row it drops no longer changes the printed xK
+        struct Cand { std::string tier; std::string variant; };
+        struct Res { bool ok; Cand candidate; };
+        auto tiers = [](const std::vector<Res>& r) { std::string s; for (const auto& x : r) s += x.candidate.tier + " "; return s; };
+        const std::vector<Res> mix = { { true, { "balanced", "" } }, { true, { "vfg16", "default" } }, { true, { "vfg17", "" } }, { false, { "vfg18", "default" } } };
+        auto r = mix; VfgOnlyRows(&r, true);
+        CHECK(tiers(r) == "vfg16 vfg18 ", "pinned: vfg* only, pre-gate vfg17 dropped, failed-gate vfg18 kept (choose skips it): %s", tiers(r).c_str());
+        auto s = mix; s[2].candidate.variant = "default"; VfgOnlyRows(&s, true);
+        CHECK(tiers(s) == "vfg16 vfg17 vfg18 ", "sensitivity: vfg17 with its gate variant: kept: %s", tiers(s).c_str());
+        r = mix; VfgOnlyRows(&r, false);
+        CHECK(tiers(r) == "vfg16 ", "not pinned: gate-passed vfg* only: %s", tiers(r).c_str());
+        r = { { true, { "vfg17", "" } } }; VfgOnlyRows(&r, true);
+        CHECK(r.empty(), "pinned, only a pre-gate row: none (the multiplier reads -1, not measured since the gate)");
+    }
+    {
+        struct B { std::string runtime, flavor, ep; int device = 0; };
+        const B parsedShort{ "ort", "directml", "dml", 0 }, row0{ "ort", "directml", "dml", 0 }, row1{ "ort", "directml", "dml", 1 }, trt1{ "ort", "nv", "trt-rtx", 1 };
+        CHECK(PinBackendMatches("dml", parsedShort, row1, 1) && !PinBackendMatches("dml", parsedShort, row0, 1), "no device number: the adapter in use (1), not a parsed 0");
+        CHECK(PinBackendMatches("ort:directml:dml", parsedShort, row1, 1) && PinBackendMatches("dml", parsedShort, row0, 0), "three parts (no device) / in use 0: matched");
+        const B parsed1{ "ort", "directml", "dml", 1 };
+        CHECK(PinBackendMatches("ort:directml:dml:0", parsedShort, row0, 1) && !PinBackendMatches("ort:directml:dml:0", parsedShort, row1, 1) && PinBackendMatches("ort:directml:dml:1", parsed1, row1, 0), "a device number: that device only, whatever is in use");
+        CHECK(!PinBackendMatches("dml", parsedShort, trt1, 1), "another EP: never");
+    }
     // fg_method and VFG-EMA's candidates (ApplyVfgMethod / BestGatePassed: the native mpv ml engines' rule, as ml_vs.cpp).
     // Each row has a sensitivity arm: the same input with one thing wrong must give a different answer.
     {
-        struct Cand { std::string tier; int rank; };
-        struct Res { bool ok; Cand candidate; };
-        const std::vector<Res> all = { { true, { "fast", 5 } }, { true, { "balanced", 6 } }, { true, { "vfg16", 16 } }, { false, { "vfg18", 18 } } };
+        struct Cand { std::string tier; int rank; std::string variant; };
+        struct Res { bool ok; Cand candidate; double ms = 0; };   // ms: the measured cost (BestGatePassed's tie-break)
+        const std::vector<Res> all = { { true, { "fast", 5, "" } }, { true, { "balanced", 6, "" } }, { true, { "vfg16", 16, "default" } }, { false, { "vfg18", 18, "default" } } };
+        {   // P680: a pre-gate cache row (ok, no variant: written before the gate existed) never counts as gate-passed
+            std::vector<Res> pre = { { true, { "balanced", 6, "" } }, { true, { "vfg17", 17, "" } } };
+            ApplyVfgMethod(&pre, "Auto", false, false, 1920, 1080, true);
+            CHECK(pre.size() == 1 && pre[0].candidate.tier == "balanced", "pre-gate vfg row, policy on: dropped (%zu)", pre.size());
+            pre = { { true, { "balanced", 6, "" } }, { true, { "vfg17", 17, "default" } } };
+            ApplyVfgMethod(&pre, "Auto", false, false, 1920, 1080, true);
+            CHECK(pre.size() == 2, "sensitivity: same row with its gate variant, policy on: kept (%zu)", pre.size());
+            CHECK(!VfgGatePassed(Res{ true, { "vfg17", 17, "" } }) && VfgGatePassed(Res{ true, { "vfg17", 17, "default" } }) && !VfgGatePassed(Res{ false, { "vfg17", 17, "default" } }), "VfgGatePassed: ok AND a variant");
+        }
         auto hasVfg = [](const std::vector<Res>& r) { for (const auto& x : r) if (x.candidate.tier.rfind("vfg", 0) == 0) return true; return false; };
         auto onlyVfg = [](const std::vector<Res>& r) { for (const auto& x : r) if (x.candidate.tier.rfind("vfg", 0) != 0) return false; return !r.empty(); };
         auto rank = [](const Cand& c) { return c.rank; };
+        auto cost = [](const Res& x) { return x.ms; };
         // pin: only vfg* stay (Auto's choose cannot pick the faster PushFlow), the gate-passed best is vfg16 (vfg18 failed its gate)
         auto r = all; auto p = ApplyVfgMethod(&r, "VFG-EMA", false, false, 1920, 1080);
         CHECK(p.pinned && p.error.empty() && onlyVfg(r) && r.size() == 2, "pin: only vfg* kept (%zu)", r.size());
-        const Res* b = BestGatePassed(r, rank);
+        const Res* b = BestGatePassed(r, rank, cost);
         CHECK(b && b->candidate.tier == "vfg16", "pin: best gate-passed vfg16: %s", b ? b->candidate.tier.c_str() : "none");
+        {   // P685: pinned, a pre-gate row (ok, no variant) with the highest rank is never the pick; the same row with its variant is
+            std::vector<Res> pre = { { true, { "vfg16", 16, "default" }, 5 }, { true, { "vfg17", 17, "" }, 5 } };
+            b = BestGatePassed(pre, rank, cost);
+            CHECK(b && b->candidate.tier == "vfg16", "pin: pre-gate vfg17 skipped: %s", b ? b->candidate.tier.c_str() : "none");
+            pre[1].candidate.variant = "default";
+            b = BestGatePassed(pre, rank, cost);
+            CHECK(b && b->candidate.tier == "vfg17", "sensitivity: vfg17 with its gate variant: %s", b ? b->candidate.tier.c_str() : "none");
+            // equal rank (the three VFG-EMA sizes): the cheapest; flip arm: costs reversed -> the pick follows the cost
+            std::vector<Res> tie = { { true, { "vfg540", 16, "default" }, 9 }, { true, { "vfg448", 16, "default" }, 4 }, { true, { "vfg384", 16, "default" }, 6 } };
+            b = BestGatePassed(tie, rank, cost);
+            CHECK(b && b->candidate.tier == "vfg448", "rank tie: cheapest vfg448: %s", b ? b->candidate.tier.c_str() : "none");
+            tie[0].ms = 4; tie[1].ms = 9;
+            b = BestGatePassed(tie, rank, cost);
+            CHECK(b && b->candidate.tier == "vfg540", "flip: costs reversed -> vfg540: %s", b ? b->candidate.tier.c_str() : "none");
+        }
+        {   // P691 held-pair bypass (mpv-native ML engines): true -> the nearer original, false -> the generator. Real 16-bit
+            // plane buffers 64x32 4:2:0 at 8- and 10-bit code ranges
+            for (int bits : { 8, 10 }) {
+                const int W = 64, H = 32, top = (1 << bits) - 1;
+                std::vector<uint16_t> A[3], B[3];
+                for (int i = 0; i < 3; ++i) {
+                    const int w = i ? W / 2 : W, h = i ? H / 2 : H;
+                    A[i].resize(size_t(w) * h);
+                    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) A[i][size_t(y) * w + x] = uint16_t((x * top / (w - 1) + y) % (top + 1) / 2 + 1);   // a ramp, codes >= 1
+                }
+                auto held = [&](unsigned maxCodes = kHeldPairMaxCodes) {
+                    const uint16_t* const a[3] = { A[0].data(), A[1].data(), A[2].data() };
+                    const uint16_t* const b[3] = { B[0].data(), B[1].data(), B[2].data() };
+                    const size_t n[3] = { A[0].size(), A[1].size(), A[2].size() };
+                    return HeldPair(a, b, n, maxCodes);
+                };
+                for (int i = 0; i < 3; ++i) B[i] = A[i];
+                CHECK(held(), "held pair %d-bit: identical -> original", bits);
+                for (int i = 0; i < 3; ++i) for (size_t x = 0; x < B[i].size(); ++x) B[i][x] = uint16_t(A[i][x] + ((x & 1) ? 1 : -1));
+                CHECK(held(), "held pair %d-bit: every sample +-1 code -> original", bits);
+                CHECK(!held(0), "threshold arm %d-bit: the same +-1 pair at 0 codes -> generated", bits);
+                for (int i = 0; i < 3; ++i) B[i] = A[i];
+                B[2][B[2].size() - 1] += 2;
+                CHECK(!held(), "sensitivity %d-bit: one V sample +2 -> generated", bits);
+                for (int i = 0; i < 3; ++i) {   // a moving pair: the ramp shifted by 1 px
+                    const int w = i ? W / 2 : W;
+                    for (size_t x = 0; x < B[i].size(); ++x) B[i][x] = (x % w) ? A[i][x - 1] : A[i][x];
+                }
+                CHECK(!held(), "moving pair %d-bit: ramp shifted 1 px -> generated", bits);
+            }
+            CHECK(kHeldPairMaxCodes == 1, "held-pair threshold 1 code");
+            CHECK(RegionRepairForTier("balanced") && RegionRepairForTier("fast") && RegionRepairForTier("") && !RegionRepairForTier("vfg384") && !RegionRepairForTier("vfg448"),
+                  "P750: the VS route's held-drawing repair is off for VFG-EMA tiers only");
+        }
+        {   // P691: pinned, a pre-gate row (ok, no variant) never runs, even when it fits; failed-gate rows (ok false) stay
+            std::vector<Res> pin = { { true, { "balanced", 6, "" } }, { true, { "vfg16", 16, "default" } }, { true, { "vfg17", 17, "" } }, { false, { "vfg18", 18, "default" } } };
+            auto pp = ApplyVfgMethod(&pin, "VFG-EMA", false, false, 1920, 1080);
+            CHECK(pp.pinned && pp.error.empty() && pin.size() == 2 && pin[0].candidate.tier == "vfg16" && pin[1].candidate.tier == "vfg18", "pin: pre-gate vfg17 dropped, vfg16 + vfg18 kept (%zu)", pin.size());
+            pin = { { true, { "vfg16", 16, "default" } }, { true, { "vfg17", 17, "default" } } };
+            pp = ApplyVfgMethod(&pin, "VFG-EMA", false, false, 1920, 1080);
+            CHECK(pp.error.empty() && pin.size() == 2, "flip: vfg17 with its gate variant kept (%zu)", pin.size());
+            pin = { { true, { "balanced", 6, "" } }, { true, { "vfg17", 17, "" } } };
+            pp = ApplyVfgMethod(&pin, "VFG-EMA", false, false, 1920, 1080);
+            CHECK(pp.pinned && pin.empty() && pp.error.find("before its correctness gate") != std::string::npos, "pin, only a pre-gate row: an error, never an empty list without one: %s", pp.error.c_str());
+            pin = { { true, { "balanced", 6, "" } } };
+            pp = ApplyVfgMethod(&pin, "VFG-EMA", false, false, 1920, 1080);
+            CHECK(pp.pinned && pp.error.find("is not measured at") != std::string::npos, "sensitivity: no vfg row at all -> not measured: %s", pp.error.c_str());
+        }
         for (const char* wd : { "DmlVfg", "vfgema", " VfgPort ", "vfg-ema" }) { r = all; p = ApplyVfgMethod(&r, wd, false, false, 1920, 1080); CHECK(p.pinned && onlyVfg(r), "pin word %s", wd); }
+        // P665: Auto (no pin word) keeps vfg* only under the Auto policy and only gate-passed ones; the policy is on (P725)
         r = all; p = ApplyVfgMethod(&r, "Auto", false, false, 1920, 1080);
-        CHECK(!p.pinned && r.size() == all.size(), "sensitivity: no pin word (Auto): nothing dropped (%zu)", r.size());
+        CHECK(!p.pinned && r.size() == 3 && hasVfg(r), "Auto, default policy (on): gate-passed vfg16 kept, failed vfg18 dropped (%zu)", r.size());
+        r = all; p = ApplyVfgMethod(&r, "Auto", false, false, 1920, 1080, false);
+        CHECK(!p.pinned && !hasVfg(r) && r.size() == 2, "sensitivity: Auto, policy off: vfg* dropped (%zu)", r.size());
         r = all; p = ApplyVfgMethod(&r, "VFG", false, false, 1920, 1080);
-        CHECK(!p.pinned && r.size() == all.size(), "sensitivity: 'VFG' is not a pin word");
+        CHECK(!p.pinned && hasVfg(r), "'VFG' is not a pin word: Auto (policy on) keeps vfg16");
+        r = all; p = ApplyVfgMethod(&r, "VFG", false, false, 1920, 1080, false);
+        CHECK(!p.pinned && !hasVfg(r), "sensitivity: 'VFG', policy off: Auto without vfg*");
         // pin + off switch: off wins (vfg* dropped, not pinned, a note)
         r = all; p = ApplyVfgMethod(&r, "DmlVfg", true, false, 1920, 1080);
         CHECK(!p.pinned && p.error.empty() && !hasVfg(r) && r.size() == 2 && p.note.find("switched off") != std::string::npos, "pin + off: off wins: %s", p.note.c_str());
@@ -338,26 +490,56 @@ static void TestSelection()
         CHECK(!p.pinned && !hasVfg(r) && r.size() == 2, "PushFlow: vfg* dropped (%zu)", r.size());
         r = all; p = ApplyVfgMethod(&r, " pushflow ", false, false, 1920, 1080);
         CHECK(!hasVfg(r), "PushFlow any case / spaces");
-        r = all; p = ApplyVfgMethod(&r, "PushFlowX", false, false, 1920, 1080);
-        CHECK(hasVfg(r) && r.size() == all.size(), "sensitivity: another word keeps vfg*");
+        r = all; p = ApplyVfgMethod(&r, "PushFlowX", false, false, 1920, 1080, true);
+        CHECK(hasVfg(r) && r.size() == 3, "sensitivity: another word, policy on, keeps gate-passed vfg*");
+        r = all; p = ApplyVfgMethod(&r, "PushFlow", false, false, 1920, 1080, true);
+        CHECK(!p.pinned && !hasVfg(r) && r.size() == 2, "(iv) PushFlow, policy on: never vfg*");
         // pinned but unmeasured at this size: the VapourSynth route's failure message
-        std::vector<Res> pf = { { true, { "fast", 5 } } };
+        std::vector<Res> pf = { { true, { "fast", 5, "" } } };
         p = ApplyVfgMethod(&pf, "VfgPort", false, false, 1280, 720);
         CHECK(p.pinned && pf.empty() && p.error == std::string("fg_method VfgPort: ") + kVfgEmaName + " is not measured at 1280x720 (pmml_cli auto with the weights installed)", "pin unmeasured: %s", p.error.c_str());
         r = all; p = ApplyVfgMethod(&r, "VfgPort", false, false, 1280, 720);
         CHECK(p.error.empty(), "sensitivity: measured: no error");
         // pinned, measured, none passed its gate: nullptr and the VapourSynth route's message
-        std::vector<Res> bad = { { false, { "vfg16", 16 } } };
-        CHECK(BestGatePassed(bad, rank) == nullptr, "no gate-passed candidate: none");
+        std::vector<Res> bad = { { false, { "vfg16", 16, "default" } } };
+        CHECK(BestGatePassed(bad, rank, cost) == nullptr, "no gate-passed candidate: none");
         CHECK(VfgPinNoGateMessage("DmlVfg", "x") == std::string("fg_method DmlVfg: no measurement of ") + kVfgEmaName + " passed its correctness gate (x)", "no-gate message");
         // ml_backend asked: the pin does not apply (as ml_vs.cpp: vfgPinned needs no ml_backend)
         r = all; p = ApplyVfgMethod(&r, "VFG-EMA", false, true, 1920, 1080);
-        CHECK(!p.pinned && r.size() == all.size(), "ml_backend asked: pin not applied");
+        CHECK(!p.pinned && r.size() == 3 && hasVfg(r), "ml_backend asked: pin not applied (Auto policy on: gate-passed vfg16 kept, %zu)", r.size());
+        r = all; p = ApplyVfgMethod(&r, "VFG-EMA", false, true, 1920, 1080, false);
+        CHECK(!p.pinned && !hasVfg(r) && r.size() == 2, "sensitivity: ml_backend asked, policy off: vfg* dropped (%zu)", r.size());
+        // P665 rows: Auto's pick (best rank among ok, as pmml::choose when all fit) on the same fixtures
+        auto pick = [](const std::vector<Res>& v) { const Res* q = nullptr; for (const auto& x : v) if (x.ok && (!q || x.candidate.rank > q->candidate.rank)) q = &x; return q ? q->candidate.tier : std::string("none"); };
+        const std::vector<Res> noVfgFix = { { true, { "fast", 5 } }, { true, { "balanced", 6 } } };
+        const std::vector<Res> failedFix = { { true, { "fast", 5 } }, { true, { "balanced", 6 } }, { false, { "vfg18", 18 } } };
+        for (bool pol : { false, true }) {
+            // (i) gate absent / failed: the pick is today's (the vfg-free one)
+            r = noVfgFix; ApplyVfgMethod(&r, "", false, false, 1920, 1080, pol);
+            CHECK(pick(r) == pick(noVfgFix) && pick(r) == "balanced", "(i) gate absent, policy %d: %s", int(pol), pick(r).c_str());
+            r = failedFix; ApplyVfgMethod(&r, "", false, false, 1920, 1080, pol);
+            CHECK(pick(r) == pick(failedFix) && pick(r) == "balanced", "(i) gate failed, policy %d: %s", int(pol), pick(r).c_str());
+            // (iii) pin: VFG-EMA whatever the policy
+            r = all; p = ApplyVfgMethod(&r, "VFG-EMA", false, false, 1920, 1080, pol);
+            CHECK(p.pinned && onlyVfg(r) && BestGatePassed(r, rank, cost) && BestGatePassed(r, rank, cost)->candidate.tier == "vfg16", "(iii) pin, policy %d", int(pol));
+            // (iv) PushFlow: never
+            r = all; p = ApplyVfgMethod(&r, "PushFlow", false, false, 1920, 1080, pol);
+            CHECK(!hasVfg(r) && pick(r) == "balanced", "(iv) PushFlow, policy %d", int(pol));
+        }
+        // (ii) gate passed: eligible and labelled only under the policy (the default since P725); policy off keeps the PushFlow pick
+        r = all; ApplyVfgMethod(&r, "", false, false, 1920, 1080);
+        CHECK(pick(r) == "vfg16" && VfgEmaLabel("webgpu").find("(Experimental)") != std::string::npos, "(ii) gate passed, default policy (on): vfg16 picked + Experimental: %s", pick(r).c_str());
+        r = all; ApplyVfgMethod(&r, "", false, false, 1920, 1080, false);
+        CHECK(pick(r) == "balanced", "(ii') gate passed, policy off: not eligible: %s", pick(r).c_str());
+        CHECK(kVfgEmaAutoEligible, "Auto policy on (P725: gate-passed rows only, every PC gates before a row counts)");
+        CHECK(VfgEmaInAuto("") && VfgEmaInAuto("Auto") && !VfgEmaInAuto("PushFlow") && !VfgEmaInAuto(" pushflow ") && VfgEmaInAuto("VFG-EMA") && VfgEmaInAuto(" dmlvfg "), "VfgEmaInAuto, default policy: on, never with PushFlow");
+        CHECK(!VfgEmaInAuto("", false) && !VfgEmaInAuto("PushFlow", false) && VfgEmaInAuto("VFG-EMA", false) && VfgEmaInAuto("PushFlowX", true), "sensitivity: VfgEmaInAuto policy off: pin only; another word, policy on: in");
+        CHECK(IsPushFlowMethod(" PUSHFLOW ") && !IsPushFlowMethod("PushFlowX") && !IsPushFlowMethod(""), "PushFlow word: any case, spaces ignored, exact");
     }
     ml.appleAvailable = false;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg, "no VT interpolator, VFG-EMA fits: %s", c.why.c_str());
     ml.mlVfgK = -1;
-    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "no VT interpolator, unmeasured: ml (PushFlow): %s", c.why.c_str());
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && !c.mlVfg && c.why.find("ml (pmml)") != std::string::npos, "no VT interpolator, unmeasured: ml (pmml): %s", c.why.c_str());
     BackendProbe win; win.mlBuilt = true; win.mlAvailable = true; win.mlVfgK = 4;
     c = SelectBackend("auto", win); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "not a Mac: the macOS rule does not apply: %s", c.why.c_str());
     BackendProbe rtxMl = rtx; rtxMl.appleBuilt = true; rtxMl.mlBuilt = true; rtxMl.mlAvailable = true; rtxMl.mlVfgK = 4;

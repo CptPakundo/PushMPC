@@ -33,6 +33,7 @@
 #include "yuv_io.h"
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
+#include "pmml/vfg_ema.h"     // vfgEmaFindWeights: Auto without VFG-EMA when its weights are not found
 
 extern char** environ;
 
@@ -174,21 +175,51 @@ public:
         // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out; fg_method (option,
         // else the FgMethod setting) DmlVfg / VFG-EMA / VfgEma / VfgPort pins it (its measured, gate-passed candidates only)
         const std::string method = Opt(o, "fg_method", ReadSetting("FgMethod"));
-        const auto vm = pmvs::ApplyVfgMethod(&cached, method, pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg")), !reqBackend.empty(), m_w, m_h);
+        const bool vfgOff = pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg"));
+        // ml_backend + a VFG word (both yours, backend.h VfgPinOnBackend): its rows come from the measurement before the
+        // Auto policy's filter (the policy-off drop does not apply to a pin). As ml_pme_backend.cpp (P739)
+        const bool vfgBackendPin = pmvs::VfgPinOnBackend(method, reqBackend, reqTier, vfgOff);
+        const auto measuredAll = vfgBackendPin ? cached : decltype(cached){};
+        const auto vm = pmvs::ApplyVfgMethod(&cached, method, vfgOff, !reqBackend.empty(), m_w, m_h);
         if (!vm.note.empty()) Log("ml: " + vm.note);
         if (!vm.error.empty()) { why = vm.error; return false; }
+        auto isVfg = [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
+        // Auto (not asked for): no VFG-EMA weights found = it cannot start, keep it out (backend.h VfgRowsFor, as ml_vs.cpp)
+        if (!vm.pinned && pmvs::VfgRowsFor(method, vfgOff, true) == pmvs::VfgRows::GatePassed && std::any_of(cached.begin(), cached.end(), isVfg) && pmml::vfgEmaFindWeights(rt).empty()) {
+            cached.erase(std::remove_if(cached.begin(), cached.end(), isVfg), cached.end());
+            Log(std::string("ml: ") + pmvs::kVfgEmaName + "'s weights were not found: Auto without it");
+        }
+        bool vfgRetried = false;
+choose_again:   // VFG-EMA picked by Auto did not start: once more without it (backend.h VfgRetryWithoutIt, below)
         if (reqBackend.empty() && !cached.empty()) {
             const auto c = pmml::choose(cached, fps, wantK);
             if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; m_k = MlAutoK(fixedK, c.multiplier, fps, displayHz); decision = "Auto (measured by pmml_cli auto): " + c.why; }
             else if (vm.pinned) {
                 // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (never the quick PushFlow below)
-                const auto* best = pmvs::BestGatePassed(cached, [](const pmml::Candidate& x) { return pmml::qualityRank(x); });
+                const int pinK = fixedK >= 2 ? wantK : 2;
+                const auto* best = pmvs::BestGatePassed(cached, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
                 if (!best) { why = pmvs::VfgPinNoGateMessage(method, c.why); return false; }
                 po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant; m_flowOnce = best->candidate.flowOnce;
-                m_k = fixedK >= 2 ? wantK : 2;
-                decision = "fg_method " + method + " (your setting): " + po.tier + " x" + std::to_string(m_k) + ", below real time at the measured cost (" + c.why + ")";
+                m_k = pinK;
+                decision = "fg_method " + method + " (your setting): " + po.tier + " x" + std::to_string(m_k) + ", below real time at the measured cost, it may not keep up (" + c.why + ")";
             }
             else decision.clear();
+        }
+        if (decision.empty() && vfgBackendPin && !vfgRetried) {
+            // its best gate-passed row on that backend (no device number: the adapter in use, backend.h PinBackendMatches;
+            // device 0 = the first high-performance adapter), else PushFlow there (logged)
+            if (!pmml::Backend::parse(reqBackend, &po.backend)) { why = "ml_backend '" + reqBackend + "' is not a pmml backend"; return false; }
+            const int pinK = fixedK >= 2 ? wantK : 2;
+            std::vector<pmml::ProbeResult> on;
+            for (const auto& x : measuredAll) if (isVfg(x) && pmvs::PinBackendMatches(reqBackend, po.backend, x.candidate.backend, 0)) on.push_back(x);
+            const auto* best = pmvs::BestGatePassed(on, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
+            if (best) {
+                po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant; m_flowOnce = best->candidate.flowOnce;
+                m_k = pinK;
+                decision = "fg_method " + method + " with ml_backend " + po.backend.key() + " (your settings): " + po.tier + " x" + std::to_string(m_k) + (pmml::choose(on, fps, wantK).ok ? "" : ", below real time at the measured cost, it may not keep up");
+            } else {
+                Log("ml: fg_method " + method + ": " + pmvs::kVfgEmaName + " has no measurement on ml_backend " + po.backend.key() + " at " + std::to_string(m_w) + "x" + std::to_string(m_h) + " that passed its correctness gate" + (pmml::vfgEmaFindWeights(rt).empty() ? " (and its weights were not found)" : "") + ": PushFlow on it");
+            }
         }
         bool quick = false;
         if (decision.empty()) {
@@ -212,6 +243,14 @@ public:
         std::string e;
         if (po.tier.rfind("vfg", 0) == 0) decision += "; " + pmvs::VfgEmaLabel(po.backend.ep);
         m_interp = pmml::Interpolator::create(po, &e);
+        if (!m_interp && !vfgRetried && pmvs::VfgRetryWithoutIt(po.tier, vm.pinned || vfgBackendPin, reqTier)) {
+            // Auto's VFG-EMA pick did not start: choose again without it (PushFlow), logged once; asked for = the error stays
+            Log(std::string("ml: ") + pmvs::kVfgEmaName + " did not start (" + e + "): choosing again without it");
+            cached.erase(std::remove_if(cached.begin(), cached.end(), isVfg), cached.end());
+            vfgRetried = true;
+            decision.clear(); m_k = 2; po.backend = pmml::Backend{}; po.tier.clear(); po.vfgVariant.clear(); m_flowOnce = false;
+            goto choose_again;
+        }
         if (!m_interp) { why = "pmml (" + po.backend.key() + "): " + e; return false; }
         if (quick) {
             // the quick measurement: per timestep and flow once on two synthetic pictures at the real size
@@ -254,6 +293,7 @@ public:
         m_k = std::clamp(m_k, 2, kPortableMaxK);
         Log("ml: " + decision);
         Log("ml: " + m_interp->describe() + (m_flowOnce ? "; flow once" : "; network per timestep"));
+        Log("ml: held-pair bypass: <= " + std::to_string(pmvs::kHeldPairMaxCodes) + " code on every sample (the nearer real frame, no generator)");
         // HUD Lock (hud_lock=auto|on|off, the setting HudLock; default Auto) on the 16-bit planes pmml takes and gives
         m_hudMode = pmvs::hudlock::Parse(Opt(o, "hud_lock", ReadSetting("HudLock")));
         m_hud.Configure(m_hudMode, unsigned(m_bits), st.range != 2);   // AVCOL_RANGE_JPEG = full
@@ -288,10 +328,11 @@ public:
             m_hud.Real(HudIn(m_pic[cur]), HudIn(m_pic[reset ? cur : prev]), m_w, m_h, reset);
             m_hudReset = false;
         }
-        m_cut = false;
+        m_cut = m_held = false;
         if (contiguous) {
             m_cut = LooksLikeCut(m_pic[prev], m_pic[cur]);
             if (m_cut) ++m_cuts;
+            else if (Held(m_pic[prev], m_pic[cur])) { m_held = true; ++m_heldPairs; }   // a held drawing: the cut branch, never the generator (backend.h HeldPair)
             else {
                 pmml::Frame A, B;
                 for (int i = 0; i < 3; ++i) {
@@ -321,7 +362,7 @@ public:
         const int cur = int((m_seq - 1) & 1), prev = cur ^ 1;
         const float t = float(oi.subframe) / float(oi.multiplier);
         const yuv::Planes* pic = &m_pic[cur];
-        if (oi.subframe > 0 && m_cut) pic = t < 0.5f ? &m_pic[prev] : &m_pic[cur];   // never morph a cut
+        if (oi.subframe > 0 && (m_cut || m_held)) pic = t < 0.5f ? &m_pic[prev] : &m_pic[cur];   // never morph a cut or a held drawing
         else if (oi.subframe > 0) {
             pmml::OutFrame O;
             for (int i = 0; i < 3; ++i) { O.plane[i] = Words(m_out, i); O.stride[i] = i ? m_w / 2 : m_w; }
@@ -342,7 +383,7 @@ public:
     }
     int Skip() override { if (!m_q.empty()) m_q.pop_front(); return PMENG_OK; }
     uint32_t Pending() override { return uint32_t(m_q.size()); }
-    int Flush() override { m_q.clear(); m_cut = false; m_hudReset = true; return PMENG_OK; }
+    int Flush() override { m_q.clear(); m_cut = m_held = false; m_hudReset = true; return PMENG_OK; }
     std::string Stats() override
     {
         char b[384];
@@ -351,7 +392,7 @@ public:
         std::snprintf(b, sizeof(b), "ml: %llu sources, %llu outputs (%llu generated), %llu cuts held; network %.1f ms, rebuild %.1f ms; HUD Lock %s state %u (locked %u max %u, moving %u; %llu composed)",
                       (unsigned long long)m_seq, (unsigned long long)m_written, (unsigned long long)m_generated, (unsigned long long)m_cuts, s.netMs, s.synthMs,
                       pmvs::hudlock::ModeName(m_hudMode), h.state, h.locked, h.maxLocked, h.moving, (unsigned long long)h.composed);
-        return b;
+        return std::string(b) + "; " + std::to_string(m_heldPairs) + " held pairs";
     }
 
 private:
@@ -367,6 +408,14 @@ private:
             if (s.bits > 8) std::memcpy(o, s.p[i].data(), n * 2);
             else for (size_t x = 0; x < n; ++x) o[x] = s.p[i][x];
         }
+    }
+    // backend.h HeldPair on the 16-bit words (the planes are byte vectors: size / 2 samples, no row padding: yuv_io.h Resize)
+    static bool Held(const yuv::Planes& a, const yuv::Planes& b)
+    {
+        const uint16_t* const pa[3] = { Words(a, 0), Words(a, 1), Words(a, 2) };
+        const uint16_t* const pb[3] = { Words(b, 0), Words(b, 1), Words(b, 2) };
+        const size_t n[3] = { b.p[0].size() / 2, b.p[1].size() / 2, b.p[2].size() / 2 };
+        return pmvs::HeldPair(pa, pb, n);
     }
     // the mean absolute luma difference of 1/8-size pictures above 12 % of full scale (ml_backend.h LooksLikeCut)
     bool LooksLikeCut(const yuv::Planes& a, const yuv::Planes& b) const
@@ -388,8 +437,8 @@ private:
     std::unique_ptr<pmml::Interpolator> m_interp;
     uint32_t m_fmt = 0;
     int m_w = 0, m_h = 0, m_bits = 8, m_k = 2;
-    bool m_flowOnce = false, m_cut = false;
-    uint64_t m_seq = 0, m_written = 0, m_generated = 0, m_cuts = 0;
+    bool m_flowOnce = false, m_cut = false, m_held = false;
+    uint64_t m_seq = 0, m_written = 0, m_generated = 0, m_cuts = 0, m_heldPairs = 0;
     yuv::Planes m_pic[2], m_out, m_tmp;
     std::deque<pmeng_out_info> m_q;
     pmvs::hudlock::PlaneLock m_hud;

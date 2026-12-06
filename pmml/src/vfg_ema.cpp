@@ -79,15 +79,15 @@ std::string vfgEmaFindWeights(const std::string& runtimeDir, std::string* tried)
     return {};
 }
 
-bool vfgEmaTableExtent(const uint8_t* data, size_t bytes, size_t* begin, size_t* end, std::string* err) {
-    static const char magic[] = "FGXEMA32";
-    const uint8_t* h = std::search(data, data + bytes, magic, magic + 8);
-    if (h == data + bytes || size_t(data + bytes - h) < 16) { if (err) *err = "no FGXEMA32 table in the file"; return false; }
+// one candidate header at h: the table's end, or an error. NVIDIA's Linux library also holds the magic as an x86
+// immediate in its code (before the table), so a candidate that does not parse is skipped, not fatal.
+static bool vfgEmaTableAt(const uint8_t* data, size_t bytes, size_t h, size_t* end, std::string* err) {
+    if (bytes - h < 16) { if (err) *err = "no FGXEMA32 table in the file"; return false; }
     uint32_t version = 0, count = 0;
-    std::memcpy(&version, h + 8, 4);
-    std::memcpy(&count, h + 12, 4);
+    std::memcpy(&version, data + h + 8, 4);
+    std::memcpy(&count, data + h + 12, 4);
     if (version != 1 || count == 0 || count > 4096) { if (err) *err = "unsupported FGXEMA32 header"; return false; }
-    size_t pos = size_t(h - data) + 16;
+    size_t pos = h + 16;
     for (uint32_t i = 0; i < count; ++i) {
         if (bytes - pos < 84) { if (err) *err = "truncated FGXEMA32 tensor header"; return false; }
         uint32_t nameLen = 0;
@@ -98,9 +98,20 @@ bool vfgEmaTableExtent(const uint8_t* data, size_t bytes, size_t* begin, size_t*
         if (nameLen == 0 || nameLen > 512 || nameLen > bytes - pos || nbytes > bytes - pos - nameLen) { if (err) *err = "malformed FGXEMA32 tensor entry"; return false; }
         pos += nameLen + size_t(nbytes);
     }
-    *begin = size_t(h - data);
     *end = pos;
     return true;
+}
+
+bool vfgEmaTableExtent(const uint8_t* data, size_t bytes, size_t* begin, size_t* end, std::string* err) {
+    static const char magic[] = "FGXEMA32";
+    std::string first;   // the first candidate's error is the one reported when none parses
+    for (const uint8_t* h = data; (h = std::search(h, data + bytes, magic, magic + 8)) != data + bytes; ++h) {
+        std::string e;
+        if (vfgEmaTableAt(data, bytes, size_t(h - data), end, &e)) { *begin = size_t(h - data); return true; }
+        if (first.empty()) first = e;
+    }
+    if (err) *err = first.empty() ? "no FGXEMA32 table in the file" : first;
+    return false;
 }
 
 bool vfgEmaExtractTable(const std::string& src, const std::string& out, std::string* sha, size_t* tableBytes, std::string* err) {
@@ -604,7 +615,9 @@ VfgEmaBuildOptions vfgEmaVariantFor(const Backend& b) {
     const std::string ep = b.ep;
     // no com.microsoft domain (FastGelu): TensorRT-RTX, OpenVINO, CoreML, QNN; MIGraphX also lacks GridSample
     if (ep == "trt-rtx" || ep == "openvino" || ep == "coreml" || ep.rfind("qnn", 0) == 0 || ep == "migraphx") v.tanhGelu = true;
-    if (ep == "migraphx") v.gatherWarp = true;
+    // DirectML (ORT 1.24.4 as pinned and 1.20.1, DML 1.15.4): the flow head with GridSample warps does not compile on the RTX 5090
+    // (DmlGraphFusionHelper 80070057); with gather warps it builds and passes the correctness gate on NVIDIA and AMD (P704)
+    if (ep == "migraphx" || ep == "dml") v.gatherWarp = true;
     // 16-bit plane codes as float: every EP but the CPU and DirectML (TensorRT-RTX rejects a graph with UINT16 inputs whole)
     if (ep != "cpu" && ep != "dml") v.floatPlanes = true;
     // WebGPU: padded conv channels by default; vfgEmaVariantMeasured decides it by vfgEmaConvCheck on the machine.
@@ -739,6 +752,51 @@ VfgEmaBuildOptions vfgEmaVariantMeasured(const std::string& runtimeDir, const Ba
     return v;
 }
 
+VfgEmaTestPerturbFn vfgEmaTestPerturb = nullptr;
+VfgEmaTestPerturbStats vfgEmaTestPerturbStats;
+
+namespace { int vfgTarget(const std::string& tier); }
+
+void vfgEmaFlowSplit(const std::vector<float>& flow, const std::vector<float>& ref, int channels, double* bias, double* noise) {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    *bias = *noise = nan;
+    if (channels <= 0 || channels % 2 || flow.size() != ref.size() || flow.empty() || flow.size() % size_t(channels)) return;
+    const size_t plane = flow.size() / size_t(channels);
+    double sum[2] = { 0, 0 }, sq[2] = { 0, 0 }, worst = 0;
+    for (int c = 0; c < channels; ++c) {
+        double cs = 0;   // this channel's sum: warp c / 2, axis c & 1
+        for (size_t i = 0; i < plane; ++i) {
+            const size_t k = size_t(c) * plane + i;
+            const double d = double(flow[k]) - ref[k];   // NaN / inf stay NaN / inf
+            cs += d;
+            sq[c & 1] += d * d;
+        }
+        sum[c & 1] += cs;
+        const double m = std::fabs(cs / double(plane));
+        if (!std::isfinite(m)) return;
+        worst = std::max(worst, m);
+    }
+    const double n = double(plane) * (channels / 2);
+    const double mx = sum[0] / n, my = sum[1] / n;
+    if (!std::isfinite(mx) || !std::isfinite(my) || !std::isfinite(sq[0]) || !std::isfinite(sq[1])) return;
+    // per warp and axis: opposite shifts in two warps must not cancel (P722)
+    *bias = worst;
+    // rms about each axis' mean: E[d^2] - mean^2 per axis, averaged over the two axes
+    *noise = std::sqrt(std::max(0.0, (sq[0] / n - mx * mx + sq[1] / n - my * my) / 2));
+}
+
+double vfgEmaFullResPerNetPx(int width, int height, const std::string& tier) {
+    const int target = vfgTarget(tier);
+    if (!target || width <= 0 || height <= 0) return 0;
+    const auto g = vfgEmaGeometry(width, height, target);
+    if (g.flowW <= 0 || g.flowH <= 0) return 0;
+    return std::max(1.0, std::max(double(width) / g.flowW, double(height) / g.flowH));
+}
+
+bool vfgEmaGateFlowOk(double bias, double noise, double fullResPerNetPx) {
+    return fullResPerNetPx > 0 && bias * fullResPerNetPx <= kVfgGateFlowBiasFullPx && noise <= kVfgGateFlowNoise;   // false for NaN
+}
+
 VfgEmaGateResult vfgEmaCorrectnessGate(const VfgEmaWeights& w, const std::string& runtimeDir, const Backend& b, const VfgEmaBuildOptions& opt) {
     VfgEmaGateResult r;
     const int pw = 320, ph = 192;
@@ -771,8 +829,10 @@ VfgEmaGateResult vfgEmaCorrectnessGate(const VfgEmaWeights& w, const std::string
         return std::sqrt(se / double(p.size()));
     };
     r.flowRms = rms(flow, rf);
+    vfgEmaFlowSplit(flow, rf, 8, &r.flowBias, &r.flowNoise);
     r.maskRms = rms(mask, rm);
-    const bool netOk = r.flowRms <= kVfgGateFlowRms && r.maskRms <= kVfgGateMaskRms;   // false for NaN
+    // the bias at 1 full-res px per net px here (no source size); the probe checks it at the real scale
+    const bool netOk = vfgEmaGateFlowOk(r.flowBias, r.flowNoise, 1.0) && r.maskRms <= kVfgGateMaskRms;   // false for NaN
     std::string ioErr;
     const bool packRan = vfgEmaPackCheck(runtimeDir, b, opt, 320, 180, 180, true, &r.framesDb, &r.imgsDb, &ioErr);
     std::string mergeErr;
@@ -780,7 +840,8 @@ VfgEmaGateResult vfgEmaCorrectnessGate(const VfgEmaWeights& w, const std::string
     const bool ioOk = packRan && mergeRan && r.framesDb >= kVfgGateIoDb && r.imgsDb >= kVfgGateIoDb && r.mergeDb >= kVfgGateIoDb;
     std::ostringstream s;
     s.precision(4);
-    s << "gate vs the CPU EP: flow rms " << r.flowRms << " px (limit " << kVfgGateFlowRms << "), mask rms " << r.maskRms << " (limit " << kVfgGateMaskRms
+    s << "gate vs the CPU EP: flow rms " << r.flowRms << " px, bias " << r.flowBias << " px (limit " << kVfgGateFlowBiasFullPx << " full-res px), noise "
+      << r.flowNoise << " px (limit " << kVfgGateFlowNoise << "), mask rms " << r.maskRms << " (limit " << kVfgGateMaskRms
       << "); pack " << r.framesDb << " / " << r.imgsDb << " dB, merge " << r.mergeDb << " dB (limit " << kVfgGateIoDb << ")";
     r.summary = s.str();
     if (!netOk) r.reason = "the network's output differs from the CPU EP's (" + r.summary + ")";
@@ -874,6 +935,7 @@ public:
         if (!head_->run(in, &fm, err)) return false;
         stats_.netMs = detail::nowMs() - t0;
         ++stats_.networkRuns;
+        if (vfgEmaTestPerturb) testPerturb(&fm);   // test only (pmml_cli); null in the players
         std::vector<detail::GraphTensor> mi = {frames_[0], frames_[1]};
         for (auto& x : fm) mi.push_back(std::move(x));   // flow, mask
         mi.push_back(tensorOf("colour", {8}, colour_.data(), 8, true));
@@ -899,6 +961,37 @@ public:
     std::string describe() const override { return describe_; }
 
 private:
+    // vfgEmaTestPerturb on the head's flow / mask, written back in their own type; the realized change into vfgEmaTestPerturbStats
+    static void testPerturb(std::vector<detail::GraphTensor>* fm) {
+        detail::GraphTensor *ft = nullptr, *mt = nullptr;
+        for (auto& x : *fm) {
+            if (x.name == "flow") ft = &x;
+            else if (x.name == "mask") mt = &x;
+        }
+        if (!ft || !mt) return;
+        std::vector<float> f0, m0, f, m;
+        toFloats(*ft, &f0);
+        toFloats(*mt, &m0);
+        f = f0;
+        m = m0;
+        vfgEmaTestPerturb(&f, &m);
+        if (f.size() != f0.size() || m.size() != m0.size()) return;
+        auto put = [](const std::vector<float>& v, detail::GraphTensor* t) {
+            if (t->type == 1) { std::memcpy(t->data.data(), v.data(), v.size() * 4); return; }
+            for (size_t i = 0; i < v.size(); ++i) { const uint16_t h = toHalf(v[i]); std::memcpy(&t->data[i * 2], &h, 2); }
+        };
+        put(f, ft);
+        put(m, mt);
+        toFloats(*ft, &f);
+        toFloats(*mt, &m);
+        auto& s = vfgEmaTestPerturbStats;
+        for (size_t i = 0; i < f.size(); ++i) { const double d = double(f[i]) - f0[i]; s.flowSq += d * d; s.flowSum += d; }
+        for (size_t i = 0; i < m.size(); ++i) { const double d = double(m[i]) - m0[i]; s.maskSq += d * d; s.maskSum += d; }
+        s.flowN += f.size();
+        s.maskN += m.size();
+        ++s.calls;
+    }
+
     Options o_;
     VfgEmaGeometry g_;
     VfgEmaBuildOptions opt_;

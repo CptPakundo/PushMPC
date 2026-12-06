@@ -104,9 +104,12 @@ bool buildFgxPackOnnx(const FgxFlowGeometry& g, bool yuv, const FgxBuildOptions&
     const std::string fa = ioToRgb(gb, a, yuv, "colour", H, W), fb = ioToRgb(gb, b, yuv, "colour", H, W);
     gb.addNode("Identity", { fa }, "frame_a");
     gb.addNode("Identity", { fb }, "frame_b");
-    // network input: clipped (upstream samples UNORM textures), resized at pixel centres, edge-padded by index tables
-    std::string ab = gb.addNode("Concat", { fa, fb }, "", "", { makeAttrInt("axis", 0) });
-    ab = gb.addNode("Clip", { ab, ioScalar(gb, 0.0f, "io_zero"), ioScalar(gb, 1.0f, "io_one") });
+    // network input: clipped (upstream samples UNORM textures), resized at pixel centres, edge-padded by index tables.
+    // Each frame is clipped on its own before the concat: with one Clip after Concat(frame_a, frame_b), DirectML
+    // (ORT 1.24.4 as pinned and 1.20.1, DML 1.15.4, NVIDIA and AMD) returned frame_a / frame_b clipped too (P704).
+    const std::string ca = gb.addNode("Clip", { fa, ioScalar(gb, 0.0f, "io_zero"), ioScalar(gb, 1.0f, "io_one") });
+    const std::string cb = gb.addNode("Clip", { fb, ioScalar(gb, 0.0f, "io_zero"), ioScalar(gb, 1.0f, "io_one") });
+    std::string ab = gb.addNode("Concat", { ca, cb }, "", "", { makeAttrInt("axis", 0) });
     ab = gb.resizeBilinear4D(ab, 2, 3, g.flowH, g.flowW);
     std::vector<int64_t> rows(g.padH), cols(g.padW);
     for (uint32_t y = 0; y < g.padH; ++y) rows[y] = std::clamp<int64_t>(int64_t(y) - int64_t(g.padT), 0, int64_t(g.flowH) - 1);

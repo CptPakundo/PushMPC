@@ -83,6 +83,8 @@ add_executable(pmml_unit tests/pmml_unit.cpp)
 target_link_libraries(pmml_unit PRIVATE pmml)
 target_compile_definitions(pmml_unit PRIVATE amd_vfg_detail=pmml_vfg_ema_detail)   # as pmml (above)
 target_include_directories(pmml_unit PRIVATE src third_party/vfg-ema32)
+# C++20 for the test alone: it includes vsplugin/src/backend.h (VFG-EMA Auto policy rows), which pulls the filter's headers on MSVC
+set_target_properties(pmml_unit PROPERTIES CXX_STANDARD 20)
 target_compile_definitions(pmml_unit PRIVATE "PMML_PIN_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/../scripts/anime-models-pin.json\"")
 # registered only where it is built: a parent that adds pmml with EXCLUDE_FROM_ALL (the Kodi add-on, the mpv content
 # helper) builds the library alone, and a registered but unbuilt pmml_unit would fail its ctest

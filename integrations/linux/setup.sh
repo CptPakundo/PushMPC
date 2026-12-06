@@ -31,7 +31,8 @@
 #                          content model with its ONNX Runtime
 # Nothing is asked unless a download needs your yes: the Flathub mpv (Ubuntu / Debian mpv cannot run VapourSynth) and
 # NVIDIA's Video Effects (NVIDIA's licence). Both are offered once in a terminal; --yes accepts both ahead, --flatpak /
-# --nvidia-vfx answer each one. Without a terminal neither is downloaded.
+# --nvidia-vfx answer each one. Without a terminal neither is downloaded. PUSHMPC_NO_VFG_WEIGHTS=1 skips the VFG-EMA
+# weight table (about 450 MB download on AMD / Intel; Experimental), also under --yes.
 # What it changes is recorded in ${XDG_DATA_HOME:-~/.local/share}/pushmpc (setup-state, auto-plan.txt) and undone by
 # uninstall. Tests: PUSHMPC_TEST_GPU="<vendor hex>:<device hex>:<name>" stands in for the graphics card, PUSHMPC_TEST_VULKAN
 # for the Vulkan device name (empty: none), PUSHMPC_TEST_NVIDIA_DRIVER=1 for the proprietary driver;
@@ -361,8 +362,25 @@ mac_python() {   # a python3 that runs without asking: /usr/bin/python3 is only 
     done
     return 1
 }
+# VFG-EMA (Experimental) for the in-process routes (Plex, Kodi): pmml looks for <runtime>/models/fgxema32.table first.
+# Homebrew's formula cuts the table into its pkgshare (pushmpc-setup links it into ~/.local/share/pushmpc/pmml/models);
+# linked from there. Nothing is downloaded here: a Mac without the formula has no table and VFG-EMA is not offered.
+mac_vfg_table() {
+    t="$macrt/models/fgxema32.table"
+    [ -f "$t" ] && return 0
+    b=''; command -v brew >/dev/null 2>&1 && b=$(brew --prefix 2>/dev/null)
+    for s in "${b:-/nonexistent}/opt/pushmpc/share/pushmpc/pmml/models/fgxema32.table" "$HOME/.local/share/pushmpc/pmml/models/fgxema32.table"; do
+        [ -f "$s" ] || continue
+        if [ "$dry" = 1 ]; then say "  would: link the VFG-EMA (Experimental) weight table $s into $macrt/models"; return 0; fi
+        # recorded as mac-ml: uninstall removes $macrt only when that is recorded
+        mkdir -p "$macrt/models" && ln -sf "$s" "$t" && { record mac-ml; say "  VFG-EMA (Experimental) weight table linked into $macrt/models"; }
+        return 0
+    done
+    return 0
+}
 do_mac_ml() {
     [ "$os" = Darwin ] || return 0
+    mac_vfg_table   # first: it needs none of the downloads below, and their early returns would skip it
     for need in pmml/fetch_runtime.py pmml/ml-runtime-pin.json pmml/content-model-pin.json; do
         [ -f "$here/$need" ] || { say "image model (animation detection): this download has no $need: not installed (the hand-built cues decide)"; return 0; }
     done
@@ -396,6 +414,35 @@ do_mac_ml() {
     rm -rf "$macrt/ort"; mv "$macrt.part/ort" "$macrt/ort"; mv "$macrt.part/fetched.json" "$macrt/fetched.json"
     rm -rf "$macrt.part" "$dl"
     say "  installed in $macrt (IINA's bridge finds it there)"
+}
+# VFG-EMA frame generation (Experimental) on GPUs without NVIDIA's runtime (AMD, Intel, others): its weight table alone,
+# cut from NVIDIA's frame-generation library in the pinned nvidia-vfx wheel (nvidia-vfx-fetch.sh --weights-table, SHA-256
+# checked); the library and the wheel are deleted again. pmml finds the table in $pm/pmml/models/fgxema32.table.
+vfg_ema_table() {
+    t=$pm/pmml/models/fgxema32.table
+    [ -f "$t" ] && return 0
+    if [ "${PUSHMPC_NO_VFG_WEIGHTS:-0}" = 1 ]; then say "  VFG-EMA frame generation (Experimental): not set up (PUSHMPC_NO_VFG_WEIGHTS=1)"; return 0; fi
+    [ -e "${PUSHMPC_NVIDIA_PROC:-/proc/driver/nvidia/version}" ] && return 0   # NVIDIA driver: install.sh's NVIDIA step
+    [ -f "$pm/nvidia-vfx/nvvfx/libs/libnvVFXVideoFrameGeneration.so" ] && return 0   # NVIDIA's runtime already has it
+    [ -x "$pm/pmml/pmml_cli" ] || return 0
+    f=''; for c in "$pm/nvidia-vfx-fetch.sh" "$here/nvidia-vfx-fetch.sh" "$here/scripts/nvidia-vfx-fetch.sh"; do [ -f "$c" ] && { f=$c; break; }; done
+    [ -n "$f" ] || return 0
+    acc=''
+    case " $pass " in
+        *" --nvidia-vfx no "*) say "  VFG-EMA frame generation (Experimental): not set up (--nvidia-vfx no)"; return 0 ;;
+        *" --nvidia-vfx yes "*) acc=--accept-nvidia-license ;;
+    esac
+    [ "$yes" = 1 ] && acc=--accept-nvidia-license
+    if [ "$dry" = 1 ]; then say "  would: sh $f --weights-table $t --pmml-cli $pm/pmml/pmml_cli $acc"; return 0; fi
+    say "  VFG-EMA frame generation (Experimental): its weights come from NVIDIA's frame-generation library (about 450 MB"
+    say "  download; only its weight table, about 190 MB, is kept)"
+    # shellcheck disable=SC2086
+    if sh "$f" --weights-table "$t" --pmml-cli "$pm/pmml/pmml_cli" $acc; then
+        say "  VFG-EMA (Experimental) weights installed in $t"
+    else
+        say "  VFG-EMA (Experimental) not set up: the other frame generation is used; run setup.sh pmml again later"
+    fi
+    return 0
 }
 do_pmml() {
     [ "$os" = Darwin ] && return 0
@@ -461,9 +508,12 @@ PY
     [ -d "$pm/pmml/graphs/anime-sr" ] && { mkdir -p "$pm/pmml.part/graphs/anime-sr"; cp -R "$pm/pmml/graphs/anime-sr/." "$pm/pmml.part/graphs/anime-sr/"; }
     # and the content model (do_content_model, which runs before this step)
     [ -d "$pm/pmml/content-model" ] && cp -R "$pm/pmml/content-model" "$pm/pmml.part/content-model"
+    # and VFG-EMA's weight table (vfg_ema_table): a refresh does not download it again
+    [ -f "$pm/pmml/models/fgxema32.table" ] && { mkdir -p "$pm/pmml.part/models"; cp "$pm/pmml/models/fgxema32.table" "$pm/pmml.part/models/"; }
     rm -rf "$pm/pmml" "$dl"; mv "$pm/pmml.part" "$pm/pmml"
     record pmml
     say "  PushFlow runtime installed in $pm/pmml (the mpv route's ml backend finds it there)"
+    vfg_ema_table
     # Auto's measurement of every candidate at 1080p, in the background and at the lowest priority (other sizes are
     # measured the first time they play); PUSHMPC_NO_AUTOBENCH=1 skips it
     if [ -x "$pm/pmml/pmml_cli" ] && [ "${PUSHMPC_NO_AUTOBENCH:-0}" != 1 ]; then

@@ -35,9 +35,9 @@ struct ProbeResult {
 
 // Quality rank of a candidate (higher is better): the tier first (quality > balanced > fast), then per t over flow
 // once: on public clips at 4x flow once cost 0.3 to 1.6 dB against per t (one clip +0.1 dB), so it is ranked below
-// per t of the same tier and used where it lets a higher multiplier fit. VFG-EMA (vfg540 > vfg448 > vfg384) ranks
-// above every PushFlow tier, provisionally (one clip so far: racer x4 33.0 dB against 31.3 for PushFlow fast; the
-// fidelity scorecard sets it). Its cost needs no mode of its own: its probe counts the backbone in packMs (once per
+// per t of the same tier and used where it lets a higher multiplier fit. VFG-EMA ranks above every PushFlow tier
+// (fidelity scorecard P670 / P670c at 2x); vfg540 / vfg448 / vfg384 share one rank (a fidelity tie), so the cheapest
+// that fits is chosen. Its cost needs no mode of its own: its probe counts the backbone in packMs (once per
 // pair) and the flow head + merge in netMs + synthMs (per t), the per-t formula.
 int qualityRank(const Candidate& c);
 
@@ -58,6 +58,10 @@ std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices);
 std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices, bool vfg);
 bool vfgCandidateEp(const std::string& ep);
 bool isVfgTier(const std::string& tier);   // vfg540 / vfg448 / vfg384
+// the correctness gate's rule set, stamped ("gate") on cached vfg* rows that carry a gate variant; a vfg* row read back with
+// another stamp (or none) loses its variant, so every engine treats it as pre-gate and pmml_cli auto re-probes the size.
+// 2 = P717/P722: flow split into bias (full-res px, per warp and axis) + noise (was: one 0.25 px flow rms)
+constexpr int kVfgGateRule = 2;
 
 // The cache: one entry per (device name, vendor/device id, driver, size), in <cacheDir>/pmml-autobench.json.
 std::string cacheKey(const std::string& device, uint32_t vendorId, uint32_t deviceId, const std::string& driver, int w, int h);

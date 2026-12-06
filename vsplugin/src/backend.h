@@ -64,6 +64,10 @@ struct BackendProbe {
     int srcHeight = 0;            // the clip (SelectBackend's optional width / height), 0 = unknown
     uint32_t capsAvailable = 0;   // pushcore_capabilities' available bits (PUSHCORE_CAP_*)
     bool anyGpuDisabled = false;  // PUSHMPC_DISABLE_ANYGPUCORE=1: pushcore on RTX only (the old rule)
+    bool mlVfgPinned = false;     // fg_method is a VFG word (IsVfgEmaMethod) and VFG-EMA is not switched off: the user's
+                                  // setting wins (Linux PickInterp: over the optical-flow tier; Mac text: no "fits")
+    bool mlVfgFits = false;       // a measured VFG-EMA row runs this clip in real time (mlVfgK is a real fit, not the pinned
+                                  // x2 below real time): the Mac's pinned text says "measured", else "may not keep up"
 };
 inline bool IsRtxFamily(uint32_t f) { return f >= 1 && f <= 4; }
 // VFG-EMA's off switch (P60's name for the same network, every OS): environment PUSHMPC_DISABLE_DMLVFG=1, or the setting
@@ -88,46 +92,157 @@ inline bool IsVfgEmaMethod(const std::string& v)
     for (char ch : v) if (!std::isspace(static_cast<unsigned char>(ch))) l += char(std::tolower(static_cast<unsigned char>(ch)));
     return l == "dmlvfg" || l == "vfg-ema" || l == "vfgema" || l == "vfgport";
 }
-// the "Experimental" mark (P64 design 6.3): a path is unmarked only after our graphs ran and passed parity on its EP
-// build (Rule A) or GPU class (Rule B; which rule is an open decision) on this PC or CI. No CI function job (E1-E3) has
-// run yet. Under Rule A the Windows TRT-RTX build would already be unmarked (it passed parity on an RTX 5090 here), but
-// pmml's Windows VFG-EMA route is a test route (pmml_cli --vfg); no other EP / OS has a run. Until the rule is decided
-// every VFG-EMA path is marked (the conservative side); ep is the pmml EP ("trt-rtx", "webgpu", ...).
-inline bool VfgEmaExperimental(const std::string& ep) { (void)ep; return true; }
+// the "Experimental" mark (P64 design 6.3), per EP (P746, critic P730 item 5): unmarked only for the EPs whose VFG-EMA
+// graphs ran and passed the correctness gate here (Rule A, per EP build): cpu, dml (DirectML) and trt-rtx (TensorRT-RTX,
+// P725). Caveats (critic P730): the CPU gate compares the EP with itself (no second reference), and DirectML was measured
+// on an NVIDIA GPU only (Rule B, per GPU class, is not met for AMD / Intel); every PC still runs the gate before a row is
+// trusted (VfgGatePassed). Marked: webgpu, openvino, coreml, migraphx, qnn (no gate numbers yet: the CI pass before
+// release), "" (the Mac's selection text, no EP known there) and any other EP. ep is the pmml EP ("trt-rtx", "webgpu", ...).
+inline bool VfgEmaExperimental(const std::string& ep) { return !(ep == "cpu" || ep == "dml" || ep == "trt-rtx"); }
 inline std::string VfgEmaLabel(const std::string& ep) { return std::string(kVfgEmaName) + " on " + ep + (VfgEmaExperimental(ep) ? " (Experimental)" : ""); }
 // fg_method and VFG-EMA's measured candidates (tiers vfg*), the native mpv ml engines' rule (the same as vsplugin ml_vs.cpp
 // MlCreate): the off switch wins (vfg* dropped; a VFG word only logs a note); fg_method PushFlow drops vfg*; a VFG word
 // (IsVfgEmaMethod) without ml_backend pins VFG-EMA: only its candidates stay, none measured at this size = error.
 // R: any type with .candidate.tier (pmml::ProbeResult; the tests use their own)
+// Auto policy (P665): VFG-EMA's measured candidates take part in Auto only when this is true AND the candidate passed pmml's
+// per-PC correctness gate (VfgGatePassed: ok + variant; cache rows need the current rule stamp kVfgGateRule, else they read
+// back pre-gate and never count). On since P725 (orchestrator decision 12-06): every PC runs the split gate before any row
+// is trusted, so an EP that misbehaves on that PC is never picked. What holds of P680's conditions: the scorecard (P670 /
+// P670c: rank above PushFlow, the three sizes tied); the mask limit (0.012 dB mean, 0.11 dB worst frame) and the noise limit
+// (0.05 dB mean at vfg448) on anime at 1080p (P703 / P711; no 2160p clip). Only PARTLY met: at the bias limit (0.06 full-res
+// px) the signed mean is 0.13 dB, but mean |drop| and the worst frame exceed 0.2 dB (P703 / P711). Passed on this PC by DirectML on
+// the RTX 5090 (P722) and by TRT-RTX (P725, vfg384 at 2160p; earlier P696 / P704 under the single-rms rule). What does NOT hold yet: WebGPU,
+// OpenVINO, CoreML and MIGraphX have no gate numbers (the CI pass before release). Held drawings keep the original ahead of
+// the generator on every route (HeldPair: the mpv-native engines and, since P750, the VapourSynth ml route and the Mac through
+// it); the VapourSynth route's held-drawing repair is off for VFG-EMA tiers (RegionRepairForTier: it would composite generator
+// output into held parts, not shown for VFG-EMA). EPs without gate numbers stay marked Experimental (VfgEmaExperimental).
+inline constexpr bool kVfgEmaAutoEligible = true;
+// the VapourSynth ml route's held-drawing repair (HeldRepair.h) for the tier actually created: off for VFG-EMA (vfg*)
+inline bool RegionRepairForTier(const std::string& tier) { return tier.rfind("vfg", 0) != 0; }
+// gate passed: .ok AND a recorded variant (pmml_cli writes the variant from the correctness gate, "default" at least);
+// a cache row from before the gate existed (ok, empty variant) never counts. R: .ok + .candidate.variant
+template <class R> bool VfgGatePassed(const R& x) { return x.ok && !x.candidate.variant.empty(); }
+// fg_method PushFlow (any case, spaces ignored): keeps VFG-EMA out
+inline bool IsPushFlowMethod(const std::string& v)
+{
+    std::string l;
+    for (char ch : v) if (!std::isspace(static_cast<unsigned char>(ch))) l += char(std::tolower(static_cast<unsigned char>(ch)));
+    return l == "pushflow";
+}
+// does Auto (no explicit backend) keep VFG-EMA's candidates for this fg_method: a VFG word pin, or the policy unless
+// fg_method is PushFlow
+inline bool VfgEmaInAuto(const std::string& method, bool autoEligible = kVfgEmaAutoEligible) { return IsVfgEmaMethod(method) || (autoEligible && !IsPushFlowMethod(method)); }
+// a pinned VFG-EMA never runs a pre-gate cache row (ok, no gate variant: measured before the gate existed), fit or not
+// (P691; the not-fit side is BestGatePassed). Rows that failed their gate (ok false) stay: choose / BestGatePassed skip them
+template <class R> void DropVfgPreGate(std::vector<R>* r)
+{
+    r->erase(std::remove_if(r->begin(), r->end(), [](const R& x) { return x.candidate.tier.rfind("vfg", 0) == 0 && x.ok && x.candidate.variant.empty(); }), r->end());
+}
+inline std::string VfgPinPreGateMessage(const std::string& method)
+{
+    return "fg_method " + method + ": " + kVfgEmaName + " is measured here only from before its correctness gate existed (pmml_cli auto measures it again)";
+}
 struct VfgMethodPick { bool pinned = false; std::string error, note; };
 template <class R>
-VfgMethodPick ApplyVfgMethod(std::vector<R>* r, const std::string& method, bool switchedOff, bool backendAsked, int w, int h)
+VfgMethodPick ApplyVfgMethod(std::vector<R>* r, const std::string& method, bool switchedOff, bool backendAsked, int w, int h, bool autoEligible = kVfgEmaAutoEligible)
 {
     VfgMethodPick p;
     auto isVfg = [](const R& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
-    std::string l;
-    for (char ch : method) if (!std::isspace(static_cast<unsigned char>(ch))) l += char(std::tolower(static_cast<unsigned char>(ch)));
-    if (switchedOff || l == "pushflow") r->erase(std::remove_if(r->begin(), r->end(), isVfg), r->end());
+    if (switchedOff || IsPushFlowMethod(method)) r->erase(std::remove_if(r->begin(), r->end(), isVfg), r->end());
+    // not pinned: vfg* stay only under the Auto policy and only when their correctness gate passed
+    if (!IsVfgEmaMethod(method) || backendAsked || switchedOff)
+        r->erase(std::remove_if(r->begin(), r->end(), [&](const R& x) { return isVfg(x) && !(autoEligible && VfgGatePassed(x)); }), r->end());
     if (!IsVfgEmaMethod(method) || backendAsked) return p;
     if (switchedOff) { p.note = "fg_method " + method + ": VFG-EMA is switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0): Auto without it"; return p; }
     r->erase(std::remove_if(r->begin(), r->end(), [&](const R& x) { return !isVfg(x); }), r->end());
     p.pinned = true;
-    if (r->empty()) p.error = "fg_method " + method + ": " + kVfgEmaName + " is not measured at " + std::to_string(w) + "x" + std::to_string(h) + " (pmml_cli auto with the weights installed)";
+    const bool measured = !r->empty();
+    DropVfgPreGate(r);
+    if (measured && r->empty()) p.error = VfgPinPreGateMessage(method);
+    else if (r->empty()) p.error = "fg_method " + method + ": " + kVfgEmaName + " is not measured at " + std::to_string(w) + "x" + std::to_string(h) + " (pmml_cli auto with the weights installed)";
     return p;
 }
 // pinned VFG-EMA that does not keep up at the measured cost: the best-ranked candidate that passed its correctness gate
-// (.ok), nullptr when none did (then VfgPinNoGateMessage). rank: pmml::qualityRank on .candidate
-template <class R, class Rank>
-const R* BestGatePassed(const std::vector<R>& r, Rank rank)
+// (VfgGatePassed: a pre-gate cache row never counts), the cheaper one on an equal rank (the three VFG-EMA sizes share
+// one rank); nullptr when none passed (then VfgPinNoGateMessage). rank: pmml::qualityRank on .candidate; cost: on the
+// row (pmml::ProbeResult::costMs at the multiplier the pinned path runs)
+template <class R, class Rank, class Cost>
+const R* BestGatePassed(const std::vector<R>& r, Rank rank, Cost cost)
 {
     const R* best = nullptr;
-    for (const auto& x : r)
-        if (x.ok && (!best || rank(x.candidate) > rank(best->candidate))) best = &x;
+    for (const auto& x : r) {
+        if (!VfgGatePassed(x)) continue;
+        if (!best || rank(x.candidate) > rank(best->candidate) || (rank(x.candidate) == rank(best->candidate) && cost(x) < cost(*best))) best = &x;
+    }
     return best;
 }
 inline std::string VfgPinNoGateMessage(const std::string& method, const std::string& chooseWhy)
 {
     return "fg_method " + method + ": no measurement of " + kVfgEmaName + " passed its correctness gate (" + chooseWhy + ")";
+}
+// which VFG-EMA rows count (P734: one rule for the VapourSynth route's multiplier, MlMeasuredMultiplier, and MlCreate, from
+// the same fg_method: argument, else the setting): None = drop every vfg* row (the off switch, fg_method PushFlow, the
+// policy off, or no VFG-EMA weights found: Auto would pick a row that cannot start); GatePassed = Auto, only rows that
+// passed the correctness gate; Pinned = a VFG word (only vfg* rows, never a pre-gate row; with ml_backend: on that backend)
+enum class VfgRows { None, GatePassed, Pinned };
+inline VfgRows VfgRowsFor(const std::string& method, bool switchedOff, bool weightsFound, bool autoEligible = kVfgEmaAutoEligible)
+{
+    if (switchedOff) return VfgRows::None;
+    if (IsVfgEmaMethod(method)) return VfgRows::Pinned;
+    if (IsPushFlowMethod(method) || !autoEligible || !weightsFound) return VfgRows::None;
+    return VfgRows::GatePassed;
+}
+// MlCreate (P734): Auto picked a VFG-EMA row and it did not start: drop VFG-EMA and choose again (PushFlow), log once;
+// asked for (fg_method VFG word, ml_tier vfg*, or ml_backend + a VFG word) = pinned values win: the error names the cause
+inline bool VfgRetryWithoutIt(const std::string& pickedTier, bool vfgAsked, const std::string& reqTier)
+{
+    return pickedTier.rfind("vfg", 0) == 0 && !vfgAsked && reqTier.rfind("vfg", 0) != 0;
+}
+// ml_backend set + a VFG word (P734): the pin wins on that backend (its best gate-passed vfg* row); an explicit ml_tier
+// that is not vfg* wins over it (that tier on that backend)
+inline bool VfgPinOnBackend(const std::string& method, const std::string& reqBackend, const std::string& reqTier, bool switchedOff)
+{
+    return !switchedOff && IsVfgEmaMethod(method) && !reqBackend.empty() && (reqTier.empty() || reqTier.rfind("vfg", 0) == 0);
+}
+// P739: a pinned VFG-EMA (a VFG word) that no measured row runs in real time still runs at x2 when a row passed its
+// correctness gate (MlCreate's pin path: pinned values win, logged "may not keep up"); the VapourSynth route's multiplier
+// (MlMeasuredMultiplier) says 2 too, so the script routes to ml as MlCreate runs it. No gate-passed row: unchanged (MlCreate fails)
+// (P770: pinK = MlCreate's pin multiplier, x2 or the asked one: fixedK >= 2 ? MlWantK(fixedK, ...) : 2)
+inline int VfgPinnedMultiplier(int measuredK, bool chooseOk, bool pinned, bool gatePassedRow, int pinK = 2)
+{
+    return !chooseOk && pinned && gatePassedRow ? pinK : measuredK;
+}
+// P770: the rows VFG-EMA alone counts (the Mac's MlMeasuredMultiplier with vfgOnly), the ones MlCreate keeps for the same
+// clip, so the printed xK is the one that runs: vfg* only; pinned: never a pre-gate row (DropVfgPreGate, as MlCreate's pin
+// path; failed-gate rows stay, choose / BestGatePassed skip them); not pinned: gate-passed rows only (VfgGatePassed)
+template <class R> void VfgOnlyRows(std::vector<R>* r, bool pinned)
+{
+    r->erase(std::remove_if(r->begin(), r->end(), [pinned](const R& x) { return x.candidate.tier.rfind("vfg", 0) != 0 || (!pinned && !VfgGatePassed(x)); }), r->end());
+    if (pinned) DropVfgPreGate(r);
+}
+// P739: the rows an ml_backend pin matches. With a device number ("ort:directml:dml:1") that device only; without one
+// ("dml", "ort:directml:dml": parse gives device 0) the rows measured on the adapter in use (inUseDevice), never a
+// silently parsed 0. B: pmml::Backend (runtime, flavor, ep, device)
+template <class B> bool PinBackendMatches(const std::string& asked, const B& parsed, const B& row, int inUseDevice)
+{
+    if (row.runtime != parsed.runtime || row.flavor != parsed.flavor || row.ep != parsed.ep) return false;
+    const bool hasDevice = std::count(asked.begin(), asked.end(), ':') >= 3;
+    return row.device == (hasDevice ? parsed.device : inUseDevice);
+}
+// held-pair bypass (P691 on the mpv-native ML engines, since P750 on every route; every generator): a contiguous, non-cut pair whose three planes
+// differ by at most kHeldPairMaxCodes codes on EVERY sample (source bit depth: 1/255 at 8 bits, 1/1023 at 10) is a held
+// drawing: the frames between them are the nearer real frame (the cut branch), never the generator. Strict on purpose:
+// a lossy re-encode of a held drawing rarely stays within 1 code (the engines' Stats count the hits); a fade slower than
+// 1 code per source frame repeats frames (bounded at 1 code). a / b: plane pointers, n: samples per plane.
+inline constexpr unsigned kHeldPairMaxCodes = 1;
+inline bool HeldPair(const uint16_t* const a[3], const uint16_t* const b[3], const size_t n[3], unsigned maxCodes = kHeldPairMaxCodes)
+{
+    for (int i = 0; i < 3; ++i)
+        for (size_t x = 0; x < n[i]; ++x) {
+            const unsigned d = a[i][x] > b[i][x] ? unsigned(a[i][x] - b[i][x]) : unsigned(b[i][x] - a[i][x]);
+            if (d > maxCodes) return false;
+        }
+    return true;
 }
 // a DirectX 12 hardware GPU pushcore knows (families 1..12; 0 = unknown / no hardware adapter)
 inline bool IsD3d12Family(uint32_t f) { return f >= 1 && f <= 12; }
@@ -152,7 +267,13 @@ inline std::string PickInterp(const BackendProbe& p, std::string* why)
     if (ml) kMl = p.mlK >= 0 ? p.mlK : (p.srcHeight > 0 && p.srcHeight > 1080 ? 1 : 2);
     std::string w;
     std::string out;
-    if (ml && kMl >= 2 && kMl >= kNv) { out = "ml"; w = "RIFE through pmml (x" + std::to_string(kMl) + (p.mlK >= 0 ? ", measured" : ", not measured yet") + ")"; }
+    // a pinned VFG-EMA (fg_method a VFG word) wins over the optical-flow tier at any multiplier (pinned values win); MlCreate
+    // runs it at x2 when it is below real time and errors out when nothing is measured at this size (the pin's own rule)
+    if (ml && p.mlVfgPinned) {
+        out = "ml";
+        w = std::string(kVfgEmaName) + " through pmml (your setting" + (p.mlK < 0 ? ", not measured yet" : p.mlK >= 2 ? ", x" + std::to_string(p.mlK) : ", no measured fit here") + ")";
+    }
+    else if (ml && kMl >= 2 && kMl >= kNv) { out = "ml"; w = "RIFE through pmml (x" + std::to_string(kMl) + (p.mlK >= 0 ? ", measured" : ", not measured yet") + ")"; }
     else if (kNv >= 2) { out = ""; w = "NVIDIA optical flow + warp (x" + std::to_string(kNv) + (ml ? ", pmml reaches x" + std::to_string(kMl) : std::string()) + ")"; }
     else if (ml && kMl >= 1) { out = "ml"; w = "RIFE through pmml"; }
     else if (p.rifeAvailable) { out = "rife"; w = "vs-rife-ncnn-vulkan"; }
@@ -213,7 +334,9 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
         r.kind = BackendKind::Ml;
         r.mlVfg = true;
         r.interp = "vfg";   // pushmpc.vpy: Enhance with backend auto makes the same choice on the clip
-        r.why = "Auto: " + not_nv + "; VFG-EMA fits on this Mac at x" + std::to_string(p.mlVfgK) + " (measured): ml (" + kVfgEmaName +
+        // pinned: "measured" only when the measured row keeps up (mlVfgFits), "may not keep up" for the x2 below real time
+        r.why = "Auto: " + not_nv + (p.mlVfgPinned ? "; VFG-EMA is your setting (x" + std::to_string(p.mlVfgK) + (p.mlVfgFits ? ", measured)" : ", may not keep up on this Mac)")
+                                                   : "; VFG-EMA fits on this Mac at x" + std::to_string(p.mlVfgK) + " (measured)") + ": ml (" + kVfgEmaName +
                 (VfgEmaExperimental("") ? ", Experimental" : "") + (p.appleAvailable ? ", ahead of VideoToolbox)" : ")");
         return r;
     }
@@ -224,7 +347,7 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
             r.why += p.mlVfgOff ? " (VFG-EMA switched off: PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)" : p.mlVfgK < 0 ? " (VFG-EMA not measured yet)" : " (VFG-EMA does not fit at x2)";
         return r;
     }
-    if (p.mlBuilt && p.mlAvailable) { r.kind = BackendKind::Ml; r.why = "Auto: " + not_nv + "; the pmml runtime is installed: ml (PushFlow on the GPU)"; return r; }
+    if (p.mlBuilt && p.mlAvailable) { r.kind = BackendKind::Ml; r.why = "Auto: " + not_nv + "; the pmml runtime is installed: ml (pmml)"; return r; }
     if (p.rifeAvailable) { r.kind = BackendKind::Rife; r.why = "Auto: " + not_nv + "; vs-rife-ncnn-vulkan is installed: rife"; return r; }
     r.kind = BackendKind::Portable;
     r.why = "Auto: " + not_nv + "; vs-rife-ncnn-vulkan is not installed: portable (the GPU engine on a Vulkan device, else the CPU)";
