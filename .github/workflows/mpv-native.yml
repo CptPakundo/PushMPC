@@ -590,7 +590,9 @@ jobs:
         if: ${{ format('{0}', inputs.tests) != 'false' }}
         timeout-minutes: 15
         run: |
-          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/hook:/hook" debian:trixie sh -c \
+          # the work dir on the runner (t-deb13), so its logs upload even when the step times out
+          mkdir -p "$RUNNER_TEMP/t-deb13"
+          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/hook:/hook" -v "$RUNNER_TEMP/t-deb13:/tmp/t" debian:trixie sh -c \
             'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends mpv ffmpeg python3 >/dev/null && sh /w/mpvnative/hook/test-hook.sh /hook /hook/libpushmpc_engine.so /tmp/t'
       - name: Debian 12's mpv (FFmpeg 5.1, libavfilter 8)
         if: ${{ format('{0}', inputs.tests) != 'false' }}
