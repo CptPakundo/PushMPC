@@ -294,15 +294,15 @@ int wmain(int argc, wchar_t** argv)
         auto Q = [&](double t) { return B0 + int64_t(std::llround(t * F)); };
         std::vector<OsdFrameSample> fr;
         auto add = [&](double t, uint32_t tgtUs, uint8_t kind, uint8_t fl) { OsdFrameSample s; s.qpc = Q(t); s.targetUs = tgtUs; s.kind = kind; s.flags = fl; fr.push_back(s); };
-        const bool dense = graphSeq == 4;
+        const bool dense = graphSeq == 4 || graphSeq == 5;   // P890: 5 = 240 fps, times jittered 0.5 ms (intervals 4.167 +-1 ms), no spike
         const double fps = dense ? 240.0 : 72.0; const uint32_t tgt = dense ? 4167u : 13889u;
         const int n = int(4.0 * fps);
         for (int k = -3; k <= n; ++k) {
-            const double t = k / fps + (dense ? 0.0 : 0.0001 * std::sin(k * 2.39996));   // +-0.1 ms on the times -> intervals within +-0.2 ms
+            const double t = k / fps + (graphSeq == 5 ? 0.0005 : dense ? 0.0 : 0.0001) * std::sin(k * 2.39996);   // +-0.1 ms on the times -> intervals within +-0.2 ms
             const uint8_t kind = dense ? uint8_t(k % 4 == 0 ? kOsdFrReal : kOsdFrGen) : uint8_t(k % 3 == 0 ? kOsdFrReal : kOsdFrGen);
             if (graphSeq == 2 && (k == 60 || k == 150 || k == 230)) continue;                          // three 27.8 ms spikes
             if (graphSeq == 2 && (k == 100 || k == 201)) { add(t, tgt, kind, kOsdFlDropped); continue; }   // dropped generated (100), real (201)
-            if (dense && (k == 499 || k == 500)) continue;                                            // one 12.5 ms spike at 240 fps
+            if (graphSeq == 4 && (k == 499 || k == 500)) continue;                                            // one 12.5 ms spike at 240 fps
             add(t, tgt, kind, 0);
         }
         OsdGraphPoint enter;

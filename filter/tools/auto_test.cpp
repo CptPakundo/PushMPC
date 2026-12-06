@@ -3832,6 +3832,31 @@ int main()
                           L"P879 graph line (CPU mirror of the shader): y mapping with the inset, analytic AA coverage 1 / 0.25 / 0, the riser keeps a one-sample spike, amber per column, NoData draws nothing (x 109.5 gets only column 8's 0.5 px AA end = 0.75), t3 packing bits, line 1.5 px at 1080p / 3 px at 4K",
                           std::format(L"cov on {:.4f} 1px {:.4f} 2px {:.4f} riser {:.4f} beside {:.4f} nodata {:.4f}, bits {} {} {} {}", on, one, two, rise, beside, nod, b0, b5, b7, b9));
                 }
+                {   // P890 connected line (column-owned segment), geometry of the P879 row (top 10, 1080p, hw 0.75, y(5) = 100).
+                    // (a) column 3 count 1 held 5 -> last 5.2 (y 98.05): segment (103, 100) -> (104, 98.05); at (103.5, 100.025) the
+                    // capsule distance gives 1.25 - 0.4563 = 0.7937 (column 2's end cap 0.7494, column 4 starts at 98.05 -> 0); the
+                    // step line gave 1 there. (b) column 3 dense count 3 (min 4 / max 6 / mean 5 / last 6), column 4 count 0 holding 6:
+                    // column 4 starts at column 3's MEAN (y 100) and ends at 6 (y 90.25): (104.5, 95.125) covered 1 (step line: 0).
+                    const float rA[4] = { 100, 50, 110, 150 };
+                    const OsdGraphGeom gg = OsdGraphGeomFor(rA, 10.0f, 5.0f, 10, 1080);
+                    std::vector<OsdGraphColumn> ga(10), gb(10);
+                    for (auto& k : ga) { k.heldMs = k.minMs = k.maxMs = k.lastMs = k.meanMs = 5.0f; k.targetMs = 5.0f; }
+                    for (auto& k : gb) { k.heldMs = k.minMs = k.maxMs = k.lastMs = k.meanMs = 5.0f; k.targetMs = 5.0f; }
+                    ga[3].count = 1; ga[3].minMs = ga[3].maxMs = ga[3].lastMs = ga[3].meanMs = 5.2f; ga[3].stepFrac = 0.5f;
+                    for (int i = 4; i < 10; ++i) ga[size_t(i)].heldMs = ga[size_t(i)].minMs = ga[size_t(i)].maxMs = ga[size_t(i)].lastMs = ga[size_t(i)].meanMs = 5.2f;
+                    gb[3].count = 3; gb[3].minMs = 4.0f; gb[3].maxMs = 6.0f; gb[3].meanMs = 5.0f; gb[3].lastMs = 6.0f; gb[3].stepFrac = 0.2f;
+                    for (int i = 4; i < 10; ++i) gb[size_t(i)].heldMs = gb[size_t(i)].minMs = gb[size_t(i)].maxMs = gb[size_t(i)].lastMs = gb[size_t(i)].meanMs = 6.0f;
+                    const auto ta = OsdGraphGpuCols(ga, OsdGraphStyles(ga, 240.0)), tb = OsdGraphGpuCols(gb, OsdGraphStyles(gb, 240.0));
+                    const float ya = OsdGraphY(gg, 5.2f), ax = 1.0f, ay = ya - 100.0f, px = 0.5f, py = 0.025f;
+                    const float tt = OsdSat((px * ax + py * ay) / (ax * ax + ay * ay)), dd = std::sqrt((px - ax * tt) * (px - ax * tt) + (py - ay * tt) * (py - ay * tt));
+                    const float expA = OsdSat(0.75f + 0.5f - dd);
+                    bool am = false;
+                    const float cA = OsdGraphLine(gg, ta, 103.5f, 100.025f, am);
+                    const float yb = (OsdGraphY(gg, 5.0f) + OsdGraphY(gg, 6.0f)) * 0.5f, cB = OsdGraphLine(gg, tb, 104.5f, yb, am);
+                    check(std::fabs(ya - 98.05f) < 1e-4f && std::fabs(cA - expA) < 1e-5f && std::fabs(expA - 0.7937f) < 1e-3f && std::fabs(cB - 1.0f) < 1e-5f && std::fabs(yb - 95.125f) < 1e-4f,
+                          L"P890 connected line (CPU mirror of the shader): a column-owned AA segment from held (or the dense previous column's mean) to last / mean; no mean-to-last gap after a dense column",
+                          std::format(L"cov a {:.4f} (expected {:.4f}), b {:.4f} at y {:.3f}", cA, expA, cB, yb));
+                }
                 {   // P884 graph draw (CPU mirror of kHlsl OsdGraphDraw), known answers on a flat 0.2 background: A 10 x 100 px at (100, 50),
                     // 1080p (inset 1.25). Top 10 / target 5, flat 5 ms (line y 100): column 4 = a 10 ms amber spike (step 0.5), column 5 holds
                     // it (held excess 5 -> bit 256) and steps back at 0.5: its down-riser (105.5, 75) is AMBER (P879 drew it white), the run

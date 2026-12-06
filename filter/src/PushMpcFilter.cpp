@@ -1092,7 +1092,23 @@ float3 OsdPanel(float3 rgb, bool pq) {
 // P879: graph A's line: 1-px analytic AA of axis-aligned stroke segments (coverage = saturate(half width + 0.5 - distance))
 float OsdSegCov(float2 p, float2 a, float2 b, float hw) { const float2 c = (a + b) * 0.5, e = abs(b - a) * 0.5; return saturate(hw + 0.5 - length(max(abs(p - c) - e, 0.0))); }
 float OsdGraphY(float ms) { return osdGraphA.w - osdGraphStyle.y - min(max(ms, 0.0), osdGraphScale.x) / osdGraphScale.x * (osdGraphA.w - osdGraphA.y - 2.0 * osdGraphStyle.y); }
-// per column k and its two neighbours: run at held to the first step, the riser over every value (a dense column keeps its spike), run at last
+// P890: a CONNECTED line, column-owned: column k draws one segment from (x0, yS) to (x0 + 1, yE); yE = Y(mean) when dense, else
+// Y(last); yS = Y(held), or Y(mean of column k - 1) when that column is dense (its line ends at the mean). Shared by line + fill clip.
+float2 OsdGraphSegY(int k) {
+    const float4 c0 = osdGraphCols[2 * k], c1 = osdGraphCols[2 * k + 1];
+    const uint bits = uint(c1.w);
+    const bool dense = (bits & 4u) != 0u && (bits & 8u) == 0u;
+    float vS = c0.x;
+    if (k > 0) {
+        const float4 p1 = osdGraphCols[2 * k - 1];
+        const uint pb = uint(p1.w);
+        if ((pb & 1u) != 0u && (pb & 4u) != 0u && (pb & 8u) == 0u) vS = p1.z;
+    }
+    return float2(OsdGraphY(vS), OsdGraphY(dense ? c1.z : c0.w));
+}
+// AA capsule coverage of the segment a-b (any direction): saturate(half width + 0.5 - distance)
+float OsdCapCov(float2 p, float2 a, float2 b, float hw) { const float2 ab = b - a, ap = p - a; const float t = saturate(dot(ap, ab) / max(dot(ab, ab), 1e-6)); return saturate(hw + 0.5 - length(ap - ab * t)); }
+// per column k and its two neighbours: the connected segment; an amber count >= 2 column keeps its riser over held / min / max / last
 // P884: white and amber coverage apart (amber over white): no tie picks a colour (PushMpcOsdGraph.h OsdGraphLineWA)
 float OsdGraphLineWA(float2 pix, out float covA) {
     covA = 0.0; float covW = 0.0;
@@ -1103,16 +1119,15 @@ float OsdGraphLineWA(float2 pix, out float covA) {
         const float4 c0 = osdGraphCols[2 * k], c1 = osdGraphCols[2 * k + 1];
         const uint bits = uint(c1.w);
         if ((bits & 1u) == 0u) continue;
-        const bool ah = (bits & 256u) != 0u, ac = (bits & 8u) != 0u, dense = (bits & 4u) != 0u && !ac;
-        const float vEnd = dense ? c1.z : c0.w;
+        const bool ah = (bits & 256u) != 0u, ac = (bits & 8u) != 0u;
         const float x0 = osdGraphA.x + float(k), xs = x0 + c1.x, hw = osdGraphStyle.x * 0.5;
-        const float yh = OsdGraphY(c0.x), yl = OsdGraphY(vEnd);
-        const float ylo = OsdGraphY(dense ? max(c0.x, vEnd) : max(max(c0.x, c0.z), c0.w));
-        const float yhi = OsdGraphY(dense ? min(c0.x, vEnd) : min(min(c0.x, c0.y), c0.w));
-        const float cvH = OsdSegCov(pix, float2(x0, yh), float2(xs, yh), hw), cvR = OsdSegCov(pix, float2(xs, ylo), float2(xs, yhi), hw), cvL = OsdSegCov(pix, float2(xs, yl), float2(x0 + 1.0, yl), hw);
-        if (ah) covA = max(covA, cvH); else covW = max(covW, cvH);
-        if (ah || ac) covA = max(covA, cvR); else covW = max(covW, cvR);
-        if (ac) covA = max(covA, cvL); else covW = max(covW, cvL);
+        const float2 ys = OsdGraphSegY(k);
+        const float cvS = OsdCapCov(pix, float2(x0, ys.x), float2(x0 + 1.0, ys.y), hw);
+        if (ah || ac) covA = max(covA, cvS); else covW = max(covW, cvS);
+        if (ac && (bits & 4u) != 0u) {
+            const float ylo = OsdGraphY(max(max(c0.x, c0.z), c0.w)), yhi = OsdGraphY(min(min(c0.x, c0.y), c0.w));
+            covA = max(covA, OsdSegCov(pix, float2(xs, ylo), float2(xs, yhi), hw));
+        }
     }
     return covW;
 }
@@ -1135,9 +1150,9 @@ float3 OsdGraphDraw(float3 rgb, float2 pix) {
             if (ym - OsdGraphY(osdGraphScale.x) < 2.0 * s) continue;
             rgb = lerp(rgb, osdPal[1].rgb, saturate(tw * 0.5 + 0.5 - abs(pix.y - ym)) * 0.3);
         }
-        const bool ac = (bits & 8u) != 0u, dense = (bits & 4u) != 0u && !ac;
-        const bool left = pix.x < osdGraphA.x + float(i) + c1.x;
-        const float vf = left ? c0.x : (dense ? c1.z : c0.w), yf = OsdGraphY(vf), yr = OsdGraphY(c1.y > 0.0 ? c1.y : 0.5 * osdGraphScale.x);
+        const bool ac = (bits & 8u) != 0u;
+        const float2 ys = OsdGraphSegY(i);
+        const float yf = lerp(ys.x, ys.y, saturate(pix.x - osdGraphA.x - float(i))), yr = OsdGraphY(c1.y > 0.0 ? c1.y : 0.5 * osdGraphScale.x);
         const float rf = saturate((osdGraphA.w - pix.y) / max(osdGraphA.w - yr, 1.0));
         const float cf = saturate(pix.y + 0.5 - yf) * rf * rf * 0.03;
         const int fc = 0, bc = ac ? 2 : 0;

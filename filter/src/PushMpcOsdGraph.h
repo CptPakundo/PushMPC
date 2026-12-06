@@ -405,6 +405,30 @@ inline float OsdGraphY(const OsdGraphGeom& g, float ms)
 {
     return g.a[3] - g.style[1] - std::min(std::max(ms, 0.0f), g.scale[0]) / g.scale[0] * (g.a[3] - g.a[1] - 2.0f * g.style[1]);
 }
+// P890: a CONNECTED line, column-owned (mirror of kHlsl OsdGraphSegY): column k draws one segment from (x0, yS) to (x0 + 1, yE);
+// yE = Y(mean) when dense, else Y(last); yS = Y(held), or Y(mean of column k - 1) when that column is dense (its line ends at the
+// mean, so the next column starts there: no gap at the mean-to-last join). Shared by the line and the fill clip.
+inline void OsdGraphSegY(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, int k, float& yS, float& yE)
+{
+    const float* c0 = t3[size_t(k)].c0; const float* c1 = t3[size_t(k)].c1;
+    const unsigned bits = unsigned(c1[3]);
+    const bool dense = (bits & kOsdGpuTwo) != 0u && (bits & kOsdGpuAmber) == 0u;
+    float vS = c0[0];
+    if (k > 0) {
+        const float* p1 = t3[size_t(k - 1)].c1;
+        const unsigned pb = unsigned(p1[3]);
+        if ((pb & kOsdGpuData) != 0u && (pb & kOsdGpuTwo) != 0u && (pb & kOsdGpuAmber) == 0u) vS = p1[2];
+    }
+    yS = OsdGraphY(g, vS); yE = OsdGraphY(g, dense ? c1[2] : c0[3]);
+}
+// AA capsule coverage of the segment a-b (any direction), mirror of kHlsl OsdCapCov
+inline float OsdCapCov(float px, float py, float ax, float ay, float bx, float by, float hw)
+{
+    const float abx = bx - ax, aby = by - ay, apx = px - ax, apy = py - ay;
+    const float t = OsdSat((apx * abx + apy * aby) / std::max(abx * abx + aby * aby, 1e-6f));
+    const float dx = apx - abx * t, dy = apy - aby * t;
+    return OsdSat(hw + 0.5f - std::sqrt(dx * dx + dy * dy));
+}
 // Per column k (and its two neighbours, so risers on a column edge get their AA on both sides): run at heldMs from the column's
 // left edge to the first sample's step, the riser over every value in the column (held / min / max / last: a dense column keeps
 // its spike), run at lastMs to the right edge. Returns the coverage; amber = the winning segment's amber.
@@ -423,16 +447,15 @@ inline float OsdGraphLineWA(const OsdGraphGeom& g, const std::vector<OsdGraphGpu
         const float* c0 = t3[size_t(k)].c0; const float* c1 = t3[size_t(k)].c1;
         const unsigned bits = unsigned(c1[3]);
         if ((bits & kOsdGpuData) == 0u) continue;
-        const bool ah = (bits & kOsdGpuHeldAmber) != 0u, ac = (bits & kOsdGpuAmber) != 0u, dense = (bits & kOsdGpuTwo) != 0u && !ac;
-        const float vEnd = dense ? c1[2] : c0[3];
+        const bool ah = (bits & kOsdGpuHeldAmber) != 0u, ac = (bits & kOsdGpuAmber) != 0u;
         const float x0 = g.a[0] + float(k), xs = x0 + c1[0], hw = g.style[0] * 0.5f;
-        const float yh = OsdGraphY(g, c0[0]), yl = OsdGraphY(g, vEnd);
-        const float ylo = OsdGraphY(g, dense ? std::max(c0[0], vEnd) : std::max(std::max(c0[0], c0[2]), c0[3]));
-        const float yhi = OsdGraphY(g, dense ? std::min(c0[0], vEnd) : std::min(std::min(c0[0], c0[1]), c0[3]));
-        const float cvH = OsdSegCov(px, py, x0, yh, xs, yh, hw), cvR = OsdSegCov(px, py, xs, ylo, xs, yhi, hw), cvL = OsdSegCov(px, py, xs, yl, x0 + 1.0f, yl, hw);
-        if (ah) covA = std::max(covA, cvH); else covW = std::max(covW, cvH);
-        if (ah || ac) covA = std::max(covA, cvR); else covW = std::max(covW, cvR);
-        if (ac) covA = std::max(covA, cvL); else covW = std::max(covW, cvL);
+        float yS = 0.0f, yE = 0.0f; OsdGraphSegY(g, t3, k, yS, yE);
+        const float cvS = OsdCapCov(px, py, x0, yS, x0 + 1.0f, yE, hw);
+        if (ah || ac) covA = std::max(covA, cvS); else covW = std::max(covW, cvS);
+        if (ac && (bits & kOsdGpuTwo) != 0u) {
+            const float ylo = OsdGraphY(g, std::max(std::max(c0[0], c0[2]), c0[3])), yhi = OsdGraphY(g, std::min(std::min(c0[0], c0[1]), c0[3]));
+            covA = std::max(covA, OsdSegCov(px, py, xs, ylo, xs, yhi, hw));
+        }
     }
     return covW;
 }
@@ -468,9 +491,9 @@ inline void OsdGraphDraw(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol
             const float cm = OsdSat(tw * 0.5f + 0.5f - std::fabs(py - ym)) * 0.3f;
             for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (pal[1][k] - rgb[k]) * cm;
         }
-        const bool ac = (bits & kOsdGpuAmber) != 0u, dense = (bits & kOsdGpuTwo) != 0u && !ac;
-        const bool left = px < g.a[0] + float(i) + c1[0];
-        const float vf = left ? c0[0] : (dense ? c1[2] : c0[3]), yf = OsdGraphY(g, vf), yr = OsdGraphY(g, c1[1] > 0.0f ? c1[1] : 0.5f * g.scale[0]);
+        const bool ac = (bits & kOsdGpuAmber) != 0u;
+        float yS = 0.0f, yE = 0.0f; OsdGraphSegY(g, t3, i, yS, yE);
+        const float yf = yS + (yE - yS) * OsdSat(px - g.a[0] - float(i)), yr = OsdGraphY(g, c1[1] > 0.0f ? c1[1] : 0.5f * g.scale[0]);
         const float rf = OsdSat((g.a[3] - py) / std::max(g.a[3] - yr, 1.0f));
         const float cf = OsdSat(py + 0.5f - yf) * rf * rf * 0.03f;
         const int fc = 0, bc = ac ? 2 : 0;
