@@ -2508,7 +2508,7 @@ int main()
                     check(blocked && !halfL.costPending && halfL.costAsk == 3 && halfL.costTaken == 3 && LadderCostLowerOk(full) && armL.costPending && armL.costAsk == 2 && armL.costTaken == 3 && armL.pos == LadderPos{},
                           L"ladder (P756): the cost ask is not lowered at the half / level 1 / rung 2 / pending / dead / nothing taken; arm: at full + clean -> ask lowered one code (pending)",
                           std::format(L"blocked {} half pending {} ask {}; arm ok {} pending {} ask {} taken {}", blocked, halfL.costPending, halfL.costAsk, LadderCostLowerOk(full), armL.costPending, armL.costAsk, armL.costTaken));
-                    const LadderCtl landed = LadderCtlTick(armL, 2, 250.0, { false, false, true }), gave = LadderCtlTick(armL, 2, 250.0, { false, true, false });
+                    const LadderCtl landed = LadderCtlTick(armL, 2, 250.0, { false, false, true }), gave = LadderCtlTick(armL, 2, kCostPendingMaxMs, {});   // P787: a timeout (a same graph now lands)
                     check(!landed.costPending && landed.costTaken == 2 && landed.costAsk == 2 && !landed.costDead && LadderCostLowerOk(landed)
                           && !gave.costPending && gave.costAsk == 3 && gave.costTaken == 3 && !gave.costDead && gave.lowerDead && !LadderCostLowerOk(gave) && LadderCostLower(gave).costAsk == 3,
                           L"ladder (P756/P764): taken 3 -> ask 2 -> landed taken 2 (may lower again); a give-up keeps code 3 running, no re-ask, lowering dead (the rung itself alive)",
@@ -2546,13 +2546,13 @@ int main()
                         {
                             auto run = [](LadderCtl c, double ms, double base = kCostLowerRetryMs) { for (double t = 0.0; t < ms; t += 250.0) c = LadderCtlTick(c, 2, 250.0, {}, base); return c; };
                             const LadderCtl b1 = run(gave, kCostLowerRetryMs - 250.0), a1 = run(gave, kCostLowerRetryMs);
-                            const LadderCtl lo2 = LadderCostLower(a1), f2 = LadderCtlTick(lo2, 2, 250.0, { false, true, false });
+                            const LadderCtl lo2 = LadderCostLower(a1), f2 = LadderCtlTick(lo2, 2, kCostPendingMaxMs, {});
                             const LadderCtl b2 = run(f2, 2.0 * kCostLowerRetryMs - 250.0), a2 = run(f2, 2.0 * kCostLowerRetryMs);
                             const LadderCtl rsT = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemOf(run(f2, kCostLowerRetryMs), {}, 31));
                             const LadderCtl rsTa = run(rsT, kCostLowerRetryMs);
                             LadderCtl srcN = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemFor(LadderCostMemOf(f2, {}, 31), true)); srcN.costAsk = 3; srcN.costTaken = 3;
-                            const LadderCtl f3 = LadderCtlTick(LadderCostLower(srcN), 2, 250.0, { false, true, false });
-                            const LadderCtl armG = LadderCtlTick(armL, 2, 250.0, { false, true, false }, 1e300), armRun = run(armG, 64.0 * kCostLowerRetryMs, 1e300);
+                            const LadderCtl f3 = LadderCtlTick(LadderCostLower(srcN), 2, kCostPendingMaxMs, {});
+                            const LadderCtl armG = LadderCtlTick(armL, 2, kCostPendingMaxMs, {}, 1e300), armRun = run(armG, 64.0 * kCostLowerRetryMs, 1e300);
                             const bool clampOk = LadderCostLowerRetryMs(7) == 64.0 * kCostLowerRetryMs && LadderCostLowerRetryMs(1000) == LadderCostLowerRetryMs(7) && LadderCostLowerRetryMs(1) == kCostLowerRetryMs;
                             check(gave.lowerFails == 1 && gave.lowerRetryMs == kCostLowerRetryMs && !LadderCostLowerOk(b1) && LadderCostLowerOk(a1) && lo2.costPending && lo2.costAsk == 2
                                   && LadderCostEnded(lo2, f2).gaveUp && f2.lowerFails == 2 && f2.lowerRetryMs == 2.0 * kCostLowerRetryMs && !LadderCostLowerOk(b2) && LadderCostLowerOk(a2)
@@ -2583,6 +2583,69 @@ int main()
                             check(wDrop && !wNone && !wOld && wLad,
                                   L"ladder (P773): a P765 plan drop wakes Auto's tick at once (arm: no drop -> the 1 s tick); a landing / give-up still wakes it",
                                   std::format(L"drop {} none {} old-form {} landing {}", wDrop, wNone, wOld, wLad));
+                        }
+                        // P787 (a): a lowering with nothing dearer to build (same graph) lands at once: taken = ask, no retry timer, no dead
+                        // bit, no hold. Arms: a DOWN ask's same graph still gives up (costDead); a lowering's timeout is still a failure
+                        {
+                            const LadderCostSig sameS{ false, true, false };
+                            const LadderCtl ls = LadderCtlTick(armL, 2, 250.0, sameS);
+                            const LadderCostEnd eS = LadderCostEnded(armL, ls);
+                            LadderCtl t3; t3.costAsk = 3; t3.costTaken = 3;
+                            const LadderCtl dAsk = LadderCtlDown(t3, { false, 4, 4 }, false), dSame = LadderCtlTick(dAsk, 2, 250.0, sameS);
+                            const LadderCtl lTo = LadderCtlTick(armL, 2, kCostPendingMaxMs, {});
+                            check(!ls.costPending && ls.costTaken == 2 && ls.costAsk == 2 && !ls.lowerDead && ls.lowerFails == 0 && ls.lowerRetryMs == 0.0 && !ls.costDead
+                                  && eS.landed && !eS.gaveUp && !LadderCostEndHolds(eS) && LadderCostLowerSame(armL, sameS)
+                                  && dAsk.costPending && dAsk.costAsk == 4 && !LadderCostLowerSame(dAsk, sameS) && dSame.costDead && dSame.costAsk == 3 && LadderCostEnded(dAsk, dSame).gaveUp
+                                  && lTo.lowerDead && lTo.lowerFails == 1 && LadderCostEnded(armL, lTo).gaveUp,
+                                  L"ladder (P787): a lowering whose dearer code plans the running graph lands at once (taken 2, no timer, no hold); arms: a down ask's same graph gives up (dead), a lowering's timeout still fails",
+                                  std::format(L"same: pending {} taken {} ask {} lowerDead {} fails {} landed {} gaveUp {} holds {}; down: dead {} ask {}; timeout: lowerDead {} fails {}",
+                                              ls.costPending, ls.costTaken, ls.costAsk, ls.lowerDead, ls.lowerFails, eS.landed, eS.gaveUp, LadderCostEndHolds(eS), dSame.costDead, dSame.costAsk, lTo.lowerDead, lTo.lowerFails));
+                            // through LadderTickTop with a real word + Auto's seen: costSame set, the lowering lands (the filter's no-rebuild line);
+                            // arm: a down ask under the same seen gives up (costSame set, not landed)
+                            LadderWord wl; wl.epoch = 20; wl.costAsk = 2; wl.costPending = true;
+                            LadderCostMem ml; ml.ask = 2; ml.pending = true; ml.taken = 3; ml.askEpoch = 20;
+                            const uint64_t sl = LadderPack(wl);
+                            const LadderTickTopOut tl = LadderTickTop(LadderCtlReseed({}, ml), ml, false, sl, sl, 0, false, { 20, 2, true, false }, false, 2, 250.0);
+                            LadderWord wd = wl; wd.costAsk = 4; LadderCostMem md = ml; md.ask = 4;
+                            const uint64_t sd = LadderPack(wd);
+                            const LadderTickTopOut td = LadderTickTop(LadderCtlReseed({}, md), md, false, sd, sd, 0, false, { 20, 4, true, false }, false, 2, 250.0);
+                            const LadderCostEnd etl = LadderCostEnded(tl.was, tl.nc), etd = LadderCostEnded(td.was, td.nc);
+                            check(tl.costSame && etl.landed && tl.nc.costTaken == 2 && tl.nc.costAsk == 2 && !tl.nc.lowerDead && tl.publish
+                                  && td.costSame && etd.gaveUp && !etd.landed && td.nc.costDead && td.nc.deadFails == 1,
+                                  L"ladder (P787): through the tick top: a same-graph lowering lands (costSame, taken 2, republished); arm: a down ask's same graph gives up (dead, failure 1)",
+                                  std::format(L"lower: same {} landed {} taken {} ask {} lowerDead {} publish {}; down: same {} gaveUp {} dead {} fails {}",
+                                              tl.costSame, etl.landed, tl.nc.costTaken, tl.nc.costAsk, tl.nc.lowerDead, tl.publish, td.costSame, etd.gaveUp, td.nc.costDead, td.nc.deadFails));
+                        }
+                        // P787 (b): a DOWN give-up (costDead) left the cap at the taken code for the whole source (no lowering, no down ask).
+                        // Now the same timed retry: through LadderTickTop with the memory remembered every tick (as LadCostRemember)
+                        {
+                            LadderCtl t2; t2.costAsk = 2; t2.costTaken = 2;
+                            const LadderCtl g1 = LadderCtlTick(LadderCtlDown(t2, { false, 4, 3 }, false), 2, kCostPendingMaxMs, {});   // down ask 3 times out
+                            LadderWord w; w.epoch = 20; w.costAsk = 2;
+                            const uint64_t s = LadderPack(w);
+                            auto runTop = [&](LadderCtl c, int ticks) {
+                                LadderCostMem m = LadderCostMemOf(c, {}, 20);
+                                for (int i = 0; i < ticks; ++i) { const LadderTickTopOut o = LadderTickTop(c, m, false, s, s, 0, false, {}, false, 2, 250.0); c = o.nc; m = LadderCostMemOf(c, o.mem, 20); }
+                                return c;
+                            };
+                            const LadderCtl b1 = runTop(g1, 119), a1 = runTop(g1, 120);
+                            const LadderCtl dB = LadderCtlDown(b1, { false, 4, 3 }, false), dA = LadderCtlDown(a1, { false, 4, 3 }, false);
+                            const LadderCtl g2 = LadderCtlTick(dA, 2, 250.0, { false, true, false });   // the re-ask finds nothing cheaper again
+                            const LadderCtl b2 = runTop(g2, 239), a2 = runTop(g2, 240);
+                            const LadderCtl rsT = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemOf(g2, {}, 21));
+                            const LadderCtl src = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemFor(LadderCostMemOf(g2, {}, 21), true));
+                            LadderCtl armG = LadderCtlTick(LadderCtlDown(t2, { false, 4, 3 }, false), 2, kCostPendingMaxMs, {}, 1e300);
+                            for (int i = 0; i < 64 * 120; ++i) armG = LadderCtlTick(armG, 2, 250.0, {}, 1e300);
+                            check(g1.costDead && g1.deadFails == 1 && g1.deadRetryMs == kCostLowerRetryMs && g1.costAsk == 2 && LadderCostEnded(LadderCtlDown(t2, { false, 4, 3 }, false), g1).gaveUp
+                                  && b1.costDead && !LadderCostLowerOk(b1) && !dB.costPending && !a1.costDead && LadderCostLowerOk(a1) && LadderCostLower(a1).costAsk == 1
+                                  && dA.costPending && dA.costAsk == 3 && dA.pos == a1.pos
+                                  && g2.costDead && g2.deadFails == 2 && g2.deadRetryMs == 2.0 * kCostLowerRetryMs && b2.costDead && !LadderCostLowerOk(b2) && LadderCostLowerOk(a2)
+                                  && rsT.costDead && rsT.deadFails == 2 && rsT.deadRetryMs == g2.deadRetryMs && !src.costDead && src.deadFails == 0 && src.deadRetryMs == 0.0
+                                  && armG.costDead && !LadderCostLowerOk(armG) && armG.costTaken == 2,
+                                  L"ladder (P787): a down give-up retries after 30 s (no lowering, no down ask before; both after), the next failure waits 60 s, kept across the tick top's re-seed and a new graph, a source change clears; arm: the old source lifetime keeps code 2 for good",
+                                  std::format(L"g1 dead {} fails {} retry {}; 29.75s dead {} ok {} ask {}; 30s dead {} ok {} ask {} {}; g2 fails {} retry {}; 59.75s ok {} 60s ok {}; reseed {} {}; src dead {} fails {}; arm dead {} ok {}",
+                                              g1.costDead, g1.deadFails, g1.deadRetryMs, b1.costDead, LadderCostLowerOk(b1), dB.costPending, a1.costDead, LadderCostLowerOk(a1), dA.costPending, dA.costAsk,
+                                              g2.deadFails, g2.deadRetryMs, LadderCostLowerOk(b2), LadderCostLowerOk(a2), rsT.costDead, rsT.deadFails, src.costDead, src.deadFails, armG.costDead, LadderCostLowerOk(armG)));
                         }
                     }
                     LadderCtl one; one.costAsk = 1; one.costTaken = 1; const LadderCtl clr = LadderCostLower(one);

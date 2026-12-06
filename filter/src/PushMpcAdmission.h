@@ -238,7 +238,10 @@ struct LadderCtl { LadderPos pos; int cap = 0; bool pending = false; double pend
                    // the down ask (a cheaper code under load) stays alive, so the upscaler step stays the first rung
                    // P773 (orchestrator 12-06): a timed retry, not the whole source: lowerRetryMs counts down (LadderCtlTick), then
                    // lowerDead clears; each further failure on this source doubles the wait (lowerFails; only a source change clears both)
-                   bool lowerDead = false; int lowerFails = 0; double lowerRetryMs = 0.0; };
+                   bool lowerDead = false; int lowerFails = 0; double lowerRetryMs = 0.0;
+                   // P787 (orchestrator 12-06): a DOWN give-up (costDead) gets the same timed retry (deadFails, deadRetryMs): until then no
+                   // down ask and no lowering; else the cap stayed at the taken code for the whole source after the load was gone
+                   int deadFails = 0; double deadRetryMs = 0.0; };
 // P773: the wait before the retry after the n-th failed lowering: 30 s (the cap of the lowering's own damping, P756 LadderCostLowerWins:
 // kRung2DampMaxWins windows = kRung2ProbeMs), doubling per further failure on the same source, the exponent clamped at 6 (32 min)
 inline constexpr double kCostLowerRetryMs = 30000.0;
@@ -249,6 +252,9 @@ inline double LadderCostLowerRetryMs(int fails, double baseMs = kCostLowerRetryM
     const int sh = fails <= 1 ? 0 : (fails - 1 > kCostLowerRetryShiftMax ? kCostLowerRetryShiftMax : fails - 1);
     return baseMs * double(1 << sh);
 }
+// P787 (orchestrator 12-06): a LOWERING whose plan under the dearer ask is the running graph (sameGraph: nothing dearer to build) is no
+// failure: it lands at once (taken = ask), no retry timer, no dead bit, no hold. A DOWN ask's same graph still gives up (nothing cheaper)
+inline bool LadderCostLowerSame(const LadderCtl& c, const LadderCostSig& s) { return c.costAsk < c.costTaken && s.sameGraph && !s.landed; }
 // P629 (decision 0): the clean-time rule for half -> up, damped by re-entries of the half soon after leaving it upward: 16, 64, 120 windows
 inline int LadderHalfUpWins(const LadderCtl& c) { return Rung2UpCleanWinsFor(c.halfRetrips); }
 // invariant: a ladder cap needs a position at half or below (else the multiplier sticks at k/2 on full groups)
@@ -374,16 +380,24 @@ inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs, const 
         c.lowerRetryMs -= dtMs < 0 ? 0.0 : dtMs;
         if (c.lowerRetryMs <= 0.0) { c.lowerDead = false; c.lowerRetryMs = 0.0; }
     }
+    if (c.costDead) {   // P787: the down give-up's retry timer (same rules); <= 0 -> the down ask and the lowering are allowed again
+        c.deadRetryMs -= dtMs < 0 ? 0.0 : dtMs;
+        if (c.deadRetryMs <= 0.0) { c.costDead = false; c.deadRetryMs = 0.0; }
+    }
     if (c.costPending) {   // P673: its own timer, above the half's early return (both can be pending); never moves pos or cap
         c.costPendingMs += dtMs < 0 ? 0.0 : dtMs;
-        const CostPending h = CostPendingState(cs, c.costPendingMs);
+        CostPending h = CostPendingState(cs, c.costPendingMs);
+        if (h == CostPending::GiveUp && LadderCostLowerSame(c, cs)) h = CostPending::Landed;   // P787: nothing dearer to build -> lands
         if (h == CostPending::Landed) { c.costPending = false; c.costPendingMs = 0.0; c.costTaken = c.costAsk; }
         else if (h == CostPending::GiveUp) {   // P764: a lowering (ask < taken) gives up into lowerDead, a down ask into costDead
             if (c.costAsk < c.costTaken) {     // P773: lowerDead until the retry timer ran out (30 s, doubling per further failure)
                 c.lowerFails = c.lowerFails < kCostLowerFailsCap ? c.lowerFails + 1 : c.lowerFails;
                 c.lowerDead = true; c.lowerRetryMs = LadderCostLowerRetryMs(c.lowerFails, lowerRetryBaseMs);
             }
-            else c.costDead = true;
+            else {   // P787: costDead until its retry timer ran out (30 s, doubling per further down failure on this source)
+                c.deadFails = c.deadFails < kCostLowerFailsCap ? c.deadFails + 1 : c.deadFails;
+                c.costDead = true; c.deadRetryMs = LadderCostLowerRetryMs(c.deadFails, lowerRetryBaseMs);
+            }
             c.costPending = false; c.costPendingMs = 0.0; c.costAsk = c.costTaken;
         }
     }
@@ -418,14 +432,15 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
 // (the dearer graph is a rebuild; landed -> taken = ask; give-up -> ask back to taken: the cheaper graph keeps running, no new swap, no
 // re-ask; P764: the give-up sets lowerDead, which blocks only further lowering, never the down ask; P773: until its retry timer ran out,
 // 30 s doubling per further failure on the source). taken 1 -> the memory clears (ask 0: Auto plans uncapped through its own upgrade
-// path). A dead cost rung or a failed lowering still waiting for its retry lowers nothing
+// path). A dead cost rung or a failed lowering still waiting for its retry lowers nothing (P787: the dead bit has its own retry timer too;
+// a lowering with nothing dearer to build lands, LadderCostLowerSame)
 inline bool LadderCostLowerOk(const LadderCtl& c) { return c.pos == LadderPos{} && c.cap <= 0 && LadderUpOk(c) && !c.costDead && !c.lowerDead && c.costTaken > 0; }
 // P764: the cost ask's end in one tick (was = before the tick, nc = after): gave up = a dead bit newly set; landed = the pending ended otherwise
 struct LadderCostEnd { bool landed = false; bool gaveUp = false; };
 inline LadderCostEnd LadderCostEnded(const LadderCtl& was, const LadderCtl& nc)
 {
     if (!was.costPending || nc.costPending) return {};
-    const bool g = (nc.costDead && !was.costDead) || (nc.lowerDead && !was.lowerDead) || nc.lowerFails != was.lowerFails;
+    const bool g = (nc.costDead && !was.costDead) || (nc.lowerDead && !was.lowerDead) || nc.lowerFails != was.lowerFails || nc.deadFails != was.deadFails;
     return { !g, g };
 }
 // P773 (orchestrator 12-06): a cost give-up (a down ask or a lowering) starts the same after-landing hold as a landing (the filter stores
@@ -449,19 +464,20 @@ inline LadderCtl LadderCtlNewGraph() { return {}; }
 // since P721 LadderWordNewGraph keeps the word's ask unless a source change is pending). A filter member on the delivery thread; cleared on a source change. askEpoch = the word's epoch at
 // a fresh ask (pending false -> true), kept while it stays pending (B2b-2: landed = the capped plan runs on a later epoch)
 struct LadderCostMem { int ask = 0; bool pending = false; double pendingMs = 0.0; int taken = 0; bool dead = false; uint32_t askEpoch = 0;
-                       bool lowerDead = false; int lowerFails = 0; double lowerRetryMs = 0.0; };   // P764/P773: survive a new graph (the retry timer too), cleared by a source change (as dead)
+                       bool lowerDead = false; int lowerFails = 0; double lowerRetryMs = 0.0;   // P764/P773: survive a new graph (the retry timer too), cleared by a source change (as dead)
+                       int deadFails = 0; double deadRetryMs = 0.0; };   // P787: the dead bit's retry timer, the same lifetime
 inline LadderCostMem LadderCostMemOf(const LadderCtl& c, LadderCostMem m, uint32_t epoch)
 {
     if (c.costPending && !m.pending) m.askEpoch = epoch;
     m.ask = c.costAsk; m.pending = c.costPending; m.pendingMs = c.costPendingMs; m.taken = c.costTaken; m.dead = c.costDead; m.lowerDead = c.lowerDead;
-    m.lowerFails = c.lowerFails; m.lowerRetryMs = c.lowerRetryMs;
+    m.lowerFails = c.lowerFails; m.lowerRetryMs = c.lowerRetryMs; m.deadFails = c.deadFails; m.deadRetryMs = c.deadRetryMs;
     return m;
 }
 inline LadderCostMem LadderCostMemFor(const LadderCostMem& m, bool sourceChanged) { return sourceChanged ? LadderCostMem{} : m; }
 inline LadderCtl LadderCtlReseed(LadderCtl c, const LadderCostMem& m)
 {
     c.costAsk = m.ask; c.costPending = m.pending; c.costPendingMs = m.pendingMs; c.costTaken = m.taken; c.costDead = m.dead; c.lowerDead = m.lowerDead;
-    c.lowerFails = m.lowerFails; c.lowerRetryMs = m.lowerRetryMs;
+    c.lowerFails = m.lowerFails; c.lowerRetryMs = m.lowerRetryMs; c.deadFails = m.deadFails; c.deadRetryMs = m.deadRetryMs;
     return c;
 }
 // P690 (B2b-2a): Auto -> delivery: what Auto saw under the ask. epoch = the word's epoch of Auto's tick, code = the pending ask it planned
@@ -795,7 +811,8 @@ inline bool LadderTickTopReset(bool resetRaised, uint64_t seen, uint64_t now, ui
 // P721 (B2b-2b part 1b): the whole admission tick top as one pure step: reset (new graph), clear (source change), re-seed (the cost
 // memory), pos + cap from the word just read, the cost signal from Auto's seen, the tick, the cap sweep, and the publish signal
 // (anything differs from the ctl or the word just read). The filter keeps the reads (word, marker, reset, source clear) in P659 order
-struct LadderTickTopOut { LadderCtl was; LadderCtl nc; LadderCostMem mem; bool reset = false; bool publish = false; };
+// P787: costSame = the tick's cost signal said same graph (with a landing in the tick: a lowering that had nothing dearer to build)
+struct LadderTickTopOut { LadderCtl was; LadderCtl nc; LadderCostMem mem; bool reset = false; bool publish = false; bool costSame = false; };
 inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, bool resetRaised, uint64_t seen, uint64_t now, uint32_t epochOnlyTo,
                                       bool srcChanged, const LadderCostSeen& costSeen, bool swapOpen, int appliedMult, double dtMs)
 {
@@ -807,7 +824,9 @@ inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, b
     const LadderWord w = LadderUnpack(now);
     ctl.pos = w.pos; ctl.cap = w.cap;
     o.was = ctl;
-    LadderCtl nc = LadderCtlTick(ctl, appliedMult, dtMs, LadderCostSigFrom(o.mem, w.epoch, costSeen, swapOpen));
+    const LadderCostSig sig = LadderCostSigFrom(o.mem, w.epoch, costSeen, swapOpen);
+    o.costSame = sig.sameGraph;
+    LadderCtl nc = LadderCtlTick(ctl, appliedMult, dtMs, sig);
     if (LadderCapSweep(nc.pos, nc.pending, nc.cap)) nc.cap = 0;
     o.nc = nc;
     o.publish = !(nc.pos == ctl.pos) || nc.cap != ctl.cap || nc.pending != ctl.pending || nc.costPending != w.costPending || nc.costAsk != w.costAsk;
