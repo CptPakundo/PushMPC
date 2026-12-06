@@ -3115,19 +3115,57 @@ private:
     pm::AdmWin m_admHistOld[4] = {}; int m_admHistOldN = 0; uint64_t m_oldWouldStep = 0, m_oldWouldCap = 0, m_capLateOld = 0;
     pm::LogGate m_oldStepGate, m_oldCapGate;
     std::atomic<bool> m_qpPollReq = false;   // P370: read the renderer's IQualProp now (an arm / disarm, log-only)
-    std::atomic<int> m_fgLevel = 0, m_admGrace = 2;
+    std::atomic<int> m_admGrace = 2;
+    // P659: the ladder's published state is ONE word (pm::LadderWord: graph epoch, cap, level, half, rung 2). Writers: the
+    // admission tick (LadderStore: compare-exchange against the word it read) and the copier's new graph (Rung2NewGraph: epoch + 1).
+    // The read-only views below keep the old names for the readers (a write through them does not compile)
+    std::atomic<uint64_t> m_ladWord = 0;
+    uint64_t m_ladSeen = 0;   // the admission tick's view of m_ladWord (delivery thread only)
+    struct LadView {
+        const std::atomic<uint64_t>* w; int (*get)(uint64_t);
+        int load() const { return get(w->load()); }
+        operator int() const { return load(); }
+    };
+    LadView m_fgLevel{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).pos.level; } };
     // P497 (the filter ladder, rung 2): level 0 on the VFG fast model (sent as level 3, rate held) and whether the core
     // reports it loaded (pm::Rung2Available; polled by AdmissionTick, read by the submit under m_coreLock)
-    std::atomic<bool> m_rung2On = false, m_rung2Avail = false;
+    LadView m_rung2On{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).pos.rung2On ? 1 : 0; } };
+    std::atomic<bool> m_rung2Avail = false;
+    // P659 (critic): readers that combine fields take them from ONE load of the word
+    pm::LadderWord LadNow() const { return pm::LadderUnpack(m_ladWord.load()); }
+    bool LadLiveOn() const { const pm::LadderWord w = LadNow(); return w.pos.rung2On || w.pos.level > 0 || w.pos.halfOn; }   // P648 LadderLiveRungOn
     int64_t m_lateLoadT0 = 0;    // P504 TEST ONLY: the first admission tick that saw a delivered generated frame
     int64_t m_rung2Change = 0;   // P497: the last ladder change into or out of rung 2 (delivery thread)
     int64_t m_rung2ReturnAt = 0; int m_rung2Retrips = 0;   // P508 flip damping: the last return from rung 2; re-trips since (delivery thread)
     // P498 (c): a new graph (swap retire, quick retire, handover, live multiplier, reload) starts on the normal model at full
     // groups like every other admission state; rung 2 availability is re-read from the new graph's next locked window
-    void Rung2NewGraph(const char* where)
+    // P659: one atomic step: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps it: handover without a change)
+    void Rung2NewGraph(const char* where, int level)
     {
         m_rung2Avail = false;
-        if (m_rung2On.exchange(false)) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
+        m_ladderReset = true;   // P645: m_ladder at the next admission tick top (raised before the word, so the tick re-reads)
+        if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level)).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
+    }
+    // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
+    pm::LadderCtl m_ladder;
+    std::atomic<bool> m_ladderReset = false;     // P645: Rung2NewGraph's request, consumed at the admission tick top
+    LadView m_ladderCap{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).cap; } };
+    LadView m_ladderHalfOn{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).pos.halfOn ? 1 : 0; } };
+    // round a: the half is gated off (RungAvail.half = 0) until round b wires the Auto side that applies the cap
+    pm::RungAvail LadderAvailRoundA() const { return pm::LadderAvailNow(m_ladder, { m_rung2Avail.load(), 0 }); }
+    // the one store (P498 d: the submit never sees level 0 with rung 2 off in between): rung 2 turning on is stored before the level
+    // (level 1 -> rung 2), otherwise the level first (rung 2 -> level 1); then half/cap
+    // P648 (the level owner): the tick writes only what it changed against its own view (m_ladder.pos, re-read from the atomics at
+    // every tick top), each by compare-exchange; a lost exchange = the copier wrote a new graph in between: its values stay, nothing
+    // is published, and the reset is raised again so the next tick top starts from the atomics and republishes zeros
+    // P659 (review p653 findings 1-3): ONE compare-exchange of the whole word against m_ladSeen (read at the tick top): a new graph
+    // in between (epoch bumped, even with the same values: no ABA) fails it, nothing is published, m_ladder keeps its old view and
+    // the reset is raised again; the caller skips the step's bookkeeping and log on false
+    bool LadderStore(const pm::LadderCtl& c)
+    {
+        if (!pm::LadderWordStore(m_ladWord, m_ladSeen, c.pos, c.cap)) { m_ladderReset = true; return false; }
+        m_ladder = c;
+        return true;
     }
     std::atomic<double> m_leadHz{ 0.0 };   // P71: exact refresh of the window's display (LeadUs); 0 = not read yet
     std::atomic<bool> m_admFlushed = false, m_admRateChanged = false;
@@ -4242,8 +4280,8 @@ void CPushMpcFilter::RetireOld(const char* why)
         m_mult = m_swapMult ? m_swapMult : 1;
         const int was = m_fgLevel.load();
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(was);
-        Rung2NewGraph("swap retire");   // P498 (c)
-        m_fgLevel = ng.level; m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
+        Rung2NewGraph("swap retire", ng.level);   // P498 (c)
+        m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
         ++m_reloads;
         m_waitOutQpc = 0;
         Log(std::format("settings reloaded seamlessly ({}): the old graph retired {:.0f} ms after the swap started; {}; output {}x{} x{}{}", why, QpcMs(Qpc() - m_swapQpc),
@@ -4273,8 +4311,8 @@ void CPushMpcFilter::RetireOld(const char* why)
     // P289 (PushMpcAdmission.h AdmissionAtQuickRetire): the full graph starts at full groups, as after a swap's retire
     // (the quick start's grace of 8 windows above stays); one line when the level changes
     const pm::AdmQuickRetire qr = pm::AdmissionAtQuickRetire(m_cfg.admission, m_fgLevel.load(), m_admHistN, int(m_admGood));
-    Rung2NewGraph("quick start retire");   // P498 (c)
-    m_fgLevel = qr.level; m_admHistN = qr.histN; m_admGood = qr.good;
+    Rung2NewGraph("quick start retire", qr.level);   // P498 (c)
+    m_admHistN = qr.histN; m_admGood = qr.good;
     if (qr.changed) Log(qr.line);
     SwapTraceEnd();   // P289: the quick start's trace span ends 2 s from here
 }
@@ -4451,9 +4489,9 @@ void CPushMpcFilter::TrySwapHandover(REFERENCE_TIME pts, const PushCoreSubmitTim
     if (tt.fgLevel == 3) tt.fgLevel = 0;   // P498 (c): the new graph starts on the normal model (rung 2 cleared below)
     const int r = m_api->submit2(next, m_upload.Get(), 0, pts, PUSHCORE_SUBMIT_DISCONTINUITY, &tt);
     if (r != PUSHCORE_OK) { fail(std::format("the new graph refused its first frame: {} {}", r, m_api->lastError(next))); return; }
-    Rung2NewGraph("handover");
+    Rung2NewGraph("handover", ho.submitLevel);   // P659: the level the handover decided, in the same atomic step (-1 = admission off: kept)
     if (ho.changed) {
-        m_fgLevel = ho.submitLevel;
+        // P659: the level was stored by Rung2NewGraph above
         Log(ho.line);
     }
     m_trHandoverQpc = Qpc();   // P282: trace only (the trace's phase)
@@ -4958,7 +4996,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
             if (!m_core) return S_OK;
             const bool disc = m_coreDisc || pIn->IsDiscontinuity() == S_OK || rtStart <= m_lastSubmitPts;
-            PushCoreSubmitTiming t = { sizeof(t), INT64_MIN, 30000, m_cfg.admission ? pm::LadderSentConsistent(m_rung2On, m_fgLevel, m_rung2Avail) : 0 };   // P497: rung 2 = 3 where available; P498 (d): a consistent pair
+            PushCoreSubmitTiming t = { sizeof(t), INT64_MIN, 30000, m_cfg.admission ? pm::LadderSentWord(m_ladWord.load(), m_rung2Avail.load()) : 0 };   // P497: rung 2 = 3 where available; P498 (d), P659: one read of the word
             if (m_dvP5 && m_dvCur.active) {
                 t.dvP5Active = 1;
                 memcpy(t.dvP5YccToRgb, m_dvCur.ycc, sizeof(t.dvP5YccToRgb));
@@ -5257,7 +5295,7 @@ void CPushMpcFilter::CopierLoop()
             }
             {
                 std::lock_guard<std::mutex> lk(m_autoLock);
-                const int lvl = pm::LadderWanted(m_fgLevel.load(), m_rung2On.load());   // P497: fast-model (rung 2) timings tagged 3, never learned as the normal model's cost
+                const int lvl = [&] { const pm::LadderWord lw = LadNow(); return pm::LadderWanted(lw.pos.level, lw.pos.rung2On); }();   // P497: fast-model (rung 2) timings tagged 3, never learned as the normal model's cost
                 for (uint32_t i = 0; i < gn; i++) m_autoTimings.push_back({ g[i], lvl, Qpc() });
                 while (m_autoTimings.size() > 2048) m_autoTimings.pop_front();
             }
@@ -5542,7 +5580,40 @@ void CPushMpcFilter::AdmissionTick()
     const bool rateChanged = m_admRateChanged.exchange(false);
     const bool flushed = m_admFlushed.exchange(false) || rateChanged;
     if (!flushed && QpcMs(q - m_admQpc) < 250.0) return;
+    const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0;
     m_admQpc = q;
+    // P645: a new graph's ladder reset (raised off this thread by Rung2NewGraph), then the pending half's tick and the cap sweep;
+    // stored only on a change (half off: pending never set, cap 0 -> no store, as before)
+    // P648: republish zeros on the consume; the tick's view of level + rung 2 is re-read EVERY tick (the copier's writes win)
+    // P659: the word is read FIRST, then the reset consumed (the copier raises the reset before its word): a new graph after this
+    // read fails every store of this tick (epoch changed) and re-raises the reset; one read before it sees the reset here
+    // P659 (critic): an epoch moved since the last tick's view also resets m_ladder (a reset consumed against the old word)
+    {
+        const uint64_t wNow = m_ladWord.load();
+        const bool epochMoved = pm::LadderUnpack(wNow).epoch != pm::LadderUnpack(m_ladSeen).epoch;
+        m_ladSeen = wNow;
+        if (m_ladderReset.exchange(false) || epochMoved) m_ladder = pm::LadderCtlNewGraph();
+    }
+    { const pm::LadderWord w = pm::LadderUnpack(m_ladSeen); m_ladder.pos = w.pos; m_ladder.cap = w.cap; }
+    {
+        pm::LadderCtl nc = pm::LadderCtlTick(m_ladder, int(m_mult.load()), ladDtMs);
+        if (pm::LadderCapSweep(nc.pos, nc.pending, nc.cap)) nc.cap = 0;
+        const bool posOrCap = !(nc.pos == m_ladder.pos) || nc.cap != m_ladder.cap || nc.pending != m_ladder.pending;
+        const bool landed = m_ladder.pending && !nc.pending && !nc.halfDead, gaveUp = m_ladder.pending && !nc.pending && nc.halfDead;
+        const bool r2Was = m_ladder.pos.rung2On; const int capWas = m_ladder.cap;
+        bool stored = true;
+        if (posOrCap) stored = LadderStore(nc); else m_ladder = nc;
+        if (stored) {   // P659: a lost store = a new graph came in: no bookkeeping, no line
+        // P648: the pending half's bookkeeping (one line each; the on-screen kit greps "the half-step landed" / "the half-step gave up")
+        if ((landed || gaveUp) && r2Was != nc.pos.rung2On) m_rung2Change = q;
+        if (landed) Log(std::format("FG ladder: the half-step landed at {}x (the cap held) [P648]", capWas));
+        if (gaveUp) {   // GiveUp -> 2X: as a step down (history, grace, hold, change count)
+            m_admHistN = 0; m_admGood = 0; m_admGrace = 2;
+            m_admLastDown = q; m_admHoldUntil = q + int64_t(m_admBackoffS * QpcFreq()); m_admLastProbe = q; ++m_admChanges;
+            Log(std::format("FG ladder: the half-step gave up ({}x not applied within {:.0f} s) -> 2X midpoints; no half-step on this graph [P648]", capWas, pm::kHalfPendingMaxMs / 1000.0));
+        }
+        }
+    }
     const uint64_t presAll = m_delGen, lateAll = m_dropGen + m_lateDelivered, dropAll = m_dropGen;
     uint64_t pres = presAll - m_admGenPresented, late = lateAll - m_admGenLate;
     const uint64_t dropped = dropAll - m_admGenDropped;
@@ -5723,7 +5794,7 @@ void CPushMpcFilter::AdmissionTick()
         const bool avail = pm::Rung2Available(st, true);
         if (avail != m_rung2Avail.load()) Log(std::format("FG ladder: rung 2 (VFG fast model, rate held) {} [P497]", avail ? "available" : "not available on this graph"));
         m_rung2Avail = avail;
-        if (!avail && m_rung2On.load()) { m_rung2On = false; m_rung2Change = q; Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); }
+        if (!avail && m_ladder.pos.rung2On) if (pm::LadderCtl nc = m_ladder; nc.pos.rung2On = false, LadderStore(nc)) { m_rung2Change = q; Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); }
     }
     const double budget = (m_ptsStepMs > 0 ? m_ptsStepMs.load() : double(m_atpf) / 1e4) * 0.92;
     double ratio = 2.2;
@@ -5765,11 +5836,12 @@ void CPushMpcFilter::AdmissionTick()
         // budget step down before their frames go late (fix round 1: 56 of 56 late in the first 0.5 s at 0.5x -> 1.0x)
         // until the Auto thread's new graph is ready. The 15 % margin keeps graphs that still fit (2.0x at 5x: 0.6 %
         // late in fix round 1) on full groups.
-        if (rateChanged && level == 0 && predictedFull > budget * 1.15 && pm::RateChangeTakesRung2(level, m_rung2On.load(), m_rung2Avail.load())) {
+        if (rateChanged && level == 0 && predictedFull > budget * 1.15 && !m_ladder.pos.halfOn && !m_ladder.pending && pm::RateChangeTakesRung2(level, m_rung2On.load(), m_rung2Avail.load())) {
             // P498 (b): the lower per-frame cost first: rung 2 (the VFG fast model, rate held); a further confirmed bad
             // window takes the FG step-down as usual
+            { pm::LadderCtl nc = m_ladder; nc.pos = { 0, true, false }; if (!LadderStore(nc)) { trace("rate change rung 2 dropped: a new graph came in", -1); return; } }   // P645: through the one store
             m_rung2Retrips = pm::Rung2RetripsAtOtherEntry(m_rung2Retrips, m_rung2ReturnAt ? QpcMs(q - m_rung2ReturnAt) : -1.0);   // P511
-            m_rung2On = true; m_rung2Change = q; m_admGrace = 2;
+            m_rung2Change = q; m_admGrace = 2;
             m_admLastDown = q; m_admHoldUntil = q + int64_t(1.0 * QpcFreq()); m_admLastProbe = q;
             ++m_admChanges; admAction = "down (rate change, rung 2)";
             Log(std::format("FG ladder: playback rate change; full groups measured {:.1f} ms against the new budget {:.1f} ms -> rung 2: the VFG fast model, every generated frame kept (level 3 sent) [P498]",
@@ -5779,9 +5851,13 @@ void CPushMpcFilter::AdmissionTick()
         }
         if (rateChanged && level == 0 && predictedFull > budget * 1.15) {
             const double reduced = ((st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) ? st.reducedCostRecentMs : groupFull / ratio) + routeMs;
-            level = reduced <= budget ? 1 : 2;
-            m_fgLevel = level; m_admGrace = 2;
-            if (m_rung2On.exchange(false)) m_rung2Change = q;   // P497: an FG level above 0 is never on rung 2
+            // P645 (P630 decision 1): backstop-class, one backstop step per level up to the cost-sized target
+            m_ladder.pos.level = level; m_ladder.pos.rung2On = m_rung2On.load();
+            const pm::LadderCtl nc = pm::LadderCtlBackstopTo(m_ladder, reduced <= budget ? 1 : 2);
+            const bool r2Was = m_ladder.pos.rung2On;
+            if (!LadderStore(nc)) { trace("rate change step dropped: a new graph came in", -1); return; }   // P659
+            level = nc.pos.level; m_admGrace = 2;
+            if (r2Was && !nc.pos.rung2On) m_rung2Change = q;   // P497: an FG level above 0 is never on rung 2
             m_admLastDown = q; m_admHoldUntil = q + int64_t(1.0 * QpcFreq()); m_admLastProbe = q;
             ++m_admChanges; admAction = "down (rate change)";
             Log(std::format("FG admission: playback rate change; full groups measured {:.1f} ms against the new budget {:.1f} ms -> {} (reduced predicted {:.1f} ms)",
@@ -5790,8 +5866,13 @@ void CPushMpcFilter::AdmissionTick()
             return;
         }
         if (level > 0 && fullFits) {
-            m_fgLevel = 0; m_admLastUp = q; ++m_admChanges;
-            Log(std::format("FG admission: flush; full groups predicted to fit ({:.1f} of {:.1f} ms) -> full groups", predictedFull, budget));
+            // P645 (P630 decision 2): a held cap lands on the half (cap kept); none: full groups as before
+            m_ladder.pos.level = level; m_ladder.pos.rung2On = m_rung2On.load();
+            const pm::LadderCtl nc = pm::LadderCtlFlushUp(m_ladder);
+            if (LadderStore(nc)) {   // P659: a lost store (new graph) = no count, no line
+                m_admLastUp = q; ++m_admChanges;
+                Log(std::format("FG admission: flush; full groups predicted to fit ({:.1f} of {:.1f} ms) -> {}", predictedFull, budget, nc.pos.halfOn ? "the half-step (cap kept)" : "full groups"));
+            }
         } else if (level > 0) {
             Log(std::format("FG admission: flush; keeping {} (full groups predicted {:.1f} ms, budget {:.1f} ms)", level == 1 ? "2X midpoints" : "no generated frames", predictedFull, budget));
         }
@@ -5809,20 +5890,25 @@ void CPushMpcFilter::AdmissionTick()
     }
     // the step down (P455: one place for every rule; the history, the backoff and the log line as before)
     auto stepDown = [&](const char* rule, bool backstop = false) {
-        if (m_admChanges && QpcMs(q - m_admLastUp) < 3000.0) m_admBackoffS = std::min(30.0, std::max(2.0, m_admBackoffS * 2.0));
+        if (!backstop && m_ladder.pending) return;   // P648: LadderCtlDown takes no step while the half is pending: no reset, count or log either
         uint32_t p = 0, l = 0;
         const int nWin = m_admHistN;
         for (int i = 0; i < nWin; ++i) { p += m_admHist[i].pres; l += m_admHist[i].late; }
         // P497: the ladder (PushMpcAdmission.h LadderDown): rung 2 first where available, the FG step-down last
         // P498 (f): the catastrophic backstop takes the FG step at once (never delayed by a rung-2 try)
-        const pm::LadderState ls = backstop ? pm::LadderDownBackstop(level) : pm::LadderDown(level, m_rung2On.load(), m_rung2Avail.load());
-        if (ls.rung2On != m_rung2On.load()) m_rung2Change = q;
+        // P640: through the ladder controller (half gated off in round a; the position is synced from the not-yet-wired direct sites)
+        m_ladder.pos.level = level; m_ladder.pos.rung2On = m_rung2On.load();
+        const pm::LadderCtl nc = pm::LadderCtlDown(m_ladder, LadderAvailRoundA(), backstop);
+        const pm::LadderState ls{ nc.pos.level, nc.pos.rung2On };
+        const bool r2Was = m_ladder.pos.rung2On;
+        // P498 (d) / P659: the whole step in one store (the submit reads one word: never level 0 with rung 2 off in between);
+        // a lost store (a new graph came in) = no backoff, history reset, hold, count or line
+        if (!LadderStore(nc)) { trace("step down dropped: a new graph came in", -1); return; }
+        if (m_admChanges && QpcMs(q - m_admLastUp) < 3000.0) m_admBackoffS = std::min(30.0, std::max(2.0, m_admBackoffS * 2.0));
+        if (ls.rung2On != r2Was) m_rung2Change = q;
         // P508: an entry into rung 2 from the normal model soon after a return from it = a re-trip (the next return waits longer)
-        if (ls.rung2On && !m_rung2On.load() && ls.level == level && level == 0)
+        if (ls.rung2On && !r2Was && ls.level == level && level == 0)
             m_rung2Retrips = pm::Rung2RetripsAfterEntry(m_rung2Retrips, m_rung2ReturnAt ? QpcMs(q - m_rung2ReturnAt) : -1.0);
-        // P498 (d): rung 2 -> level 1 stores the level first, so the submit never sees (level 0, rung 2 off) in between
-        if (ls.level != level) m_fgLevel = ls.level;
-        m_rung2On = ls.rung2On;
         m_admHistN = 0; m_admGood = 0; m_admGrace = 2;
         m_admLastDown = q; m_admHoldUntil = q + int64_t(m_admBackoffS * QpcFreq()); m_admLastProbe = q;
         ++m_admChanges;
@@ -5940,11 +6026,33 @@ void CPushMpcFilter::AdmissionTick()
         stepDown(lateLoadHit ? "TEST ONLY PUSHMPC_TEST_LATE_LOAD window: the delivery counts decide (screen gate bypassed) [P504]" : screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)");
         return;
     }
+    // P645: half -> up (P629: damped by LadderHalfUpWins; lifts the cap; the fast entry counted as a rung-2 entry). Only at the half:
+    // unreachable while the half is gated off (round b2 turns it on together with the Auto side)
+    if (level == 0 && m_ladder.pos.halfOn && !m_ladder.pending && q >= m_admHoldUntil && m_admGood >= pm::LadderHalfUpWins(m_ladder)) {
+        const int goodWas = m_admGood;
+        const pm::LadderCtl nc = pm::LadderCtlUp(m_ladder, LadderAvailRoundA());
+        const bool r2Was = m_ladder.pos.rung2On;
+        if (!LadderStore(nc)) { trace("half up dropped: a new graph came in", -1); return; }   // P659
+        if (nc.pos.rung2On && !r2Was) m_rung2Retrips = pm::Rung2RetripsAtOtherEntry(m_rung2Retrips, m_rung2ReturnAt ? QpcMs(q - m_rung2ReturnAt) : -1.0);
+        if (nc.pos.rung2On != r2Was) m_rung2Change = q;
+        m_admGood = 0; m_admHistN = 0; m_admGrace = 0; m_scrGate.Reset(); admAction = "up (half off)";
+        m_admLastUp = q; m_admLastProbe = q;
+        ++m_admChanges;
+        Log(std::format("FG ladder: {:.2f} s clean on the half-step -> {} (the cap lifted) [P645]", goodWas * 0.25, nc.pos.rung2On ? "full groups on rung 2 (VFG fast model)" : "full groups"));
+        trace("stepped up from the half", 2);
+        return;
+    }
     const int rung2Need = pm::Rung2UpCleanWinsFor(m_rung2Retrips);   // P508 flip damping (16 = the old rule)
-    if (level == 0 && q >= m_admHoldUntil && pm::LadderRung2Up(m_rung2On.load(), m_admGood, m_rung2Change ? QpcMs(q - m_rung2Change) : 1e9, QpcMs(q - m_admLastProbe), rung2Need)) {
+    if (level == 0 && q >= m_admHoldUntil && !m_ladder.pos.halfOn && !m_ladder.pending && pm::LadderRung2Up(m_rung2On.load(), m_admGood, m_rung2Change ? QpcMs(q - m_rung2Change) : 1e9, QpcMs(q - m_admLastProbe), rung2Need)) {
         // P497: rung 2 back to the normal model after 4 s clean (its cost is not measurable while the fast model runs)
         const int goodWas = m_admGood;
-        m_rung2On = false; m_rung2Change = q; m_rung2ReturnAt = q;
+        {   // P645: through the one store; the P508 return stamp only on a real return (LadderRung2Returned)
+            pm::LadderCtl nc = m_ladder; nc.pos = { 0, false, false };
+            const pm::LadderPos was{ 0, m_ladder.pos.rung2On, false };
+            if (!LadderStore(nc)) { trace("rung 2 return dropped: a new graph came in", -1); return; }   // P659
+            m_rung2Change = q;
+            if (pm::LadderRung2Returned(was, nc.pos)) m_rung2ReturnAt = q;
+        }
         m_admGood = 0; m_admHistN = 0; m_admGrace = 0; m_scrGate.Reset(); admAction = "up (rung 2 off)";
         m_admLastUp = q; m_admLastProbe = q;
         ++m_admChanges;
@@ -5960,11 +6068,15 @@ void CPushMpcFilter::AdmissionTick()
         else if (level == 2) { up = st.reducedCostWindowMs <= 0 || st.reducedCostWindowMs + routeMs <= budget || QpcMs(q - m_admLastProbe) >= 30000.0; why = "probe"; }
         else if (QpcMs(q - m_admLastProbe) >= 30000.0) { up = true; why = "probe (30 s)"; }
         if (up) {
-            const pm::LadderState ls = pm::LadderUp(level, m_rung2Avail.load());   // P497: level 1 -> rung 2 where available
-            if (ls.rung2On && !m_rung2On.load()) m_rung2Retrips = pm::Rung2RetripsAtOtherEntry(m_rung2Retrips, m_rung2ReturnAt ? QpcMs(q - m_rung2ReturnAt) : -1.0);   // P511
-            if (ls.rung2On != m_rung2On.load()) m_rung2Change = q;
-            m_rung2On = ls.rung2On;
-            m_fgLevel = --level;
+            // P640: through the ladder controller (half gated off in round a: level 1 -> rung 2 where available, as P497)
+            m_ladder.pos.level = level; m_ladder.pos.rung2On = m_rung2On.load();
+            const pm::LadderCtl nc = pm::LadderCtlUp(m_ladder, LadderAvailRoundA());
+            const pm::LadderState ls{ nc.pos.level, nc.pos.rung2On };
+            const bool r2Was = m_ladder.pos.rung2On;
+            if (!LadderStore(nc)) { trace("step up dropped: a new graph came in", -1); return; }   // P659: one store (P498 d)
+            if (ls.rung2On && !r2Was) m_rung2Retrips = pm::Rung2RetripsAtOtherEntry(m_rung2Retrips, m_rung2ReturnAt ? QpcMs(q - m_rung2ReturnAt) : -1.0);   // P511
+            if (ls.rung2On != r2Was) m_rung2Change = q;
+            --level;
             m_admGood = 0; m_admHistN = 0; m_admGrace = 0; m_scrGate.Reset(); admAction = "up";
             m_admLastUp = q; m_admLastProbe = q;
             ++m_admChanges;
@@ -6883,7 +6995,7 @@ void CPushMpcFilter::AutoLoop()
         {   // P603 (P591 Left b): the swap behind the live rung (rung 2 on, or an FG level > 0) held >= 10 s: Auto then sees no rung 2
             // (the true tier cost -> the cheaper graph); the latch holds through the swap and clears at its retire (Rung2SwapLatch)
             const int64_t lq = Qpc();
-            const bool liveOn = m_rung2On.load() || m_fgLevel.load() > 0;
+            const bool liveOn = LadLiveOn();   // P659: one read of the word   // P648: LadderLiveRungOn (the half counts)
             const int64_t td = m_lastTeardownQpc.load();
             // P607 (R-a): live-rung time accumulated across re-entries (kept through offs < 120 s, zeroed on a new graph: the next
             // swap needs 10 s on it); the first tick only starts the clock
@@ -6980,7 +7092,8 @@ void CPushMpcFilter::AutoLoop()
         if (const int64_t ad = m_lateAdoptQpc.load(); m_lastUpgradeQpc && ad > m_lastUpgradeQpc && GraphKey(cur) == m_lastUpgradeKey) m_lastUpgradeQpc = ad;
         // an upgrade the GPU could not hold: back, and blocked for 5 minutes
         // P498 (e): rung 2 taken (the fast model absorbed the step) counts as a step down too: the upgrade did not hold either
-        if (const int lvl = m_fgLevel.load(); m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < 10000.0 && QpcMs(q - m_lastUpgradeQpc) > 2500.0 && (lvl > 0 || m_rung2On.load())) {
+        if (const pm::LadderWord lw = LadNow(); m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < 10000.0 && QpcMs(q - m_lastUpgradeQpc) > 2500.0 && (lw.pos.level > 0 || lw.pos.rung2On || lw.pos.halfOn)) {   // P648: a fall to the half too; P659: one read
+            const int lvl = lw.pos.level;
             m_failedUpgrades[m_lastUpgradeKey] = q;
             const bool inPlace = pm::StepBackInPlace(lvl);
             Log(std::format("Auto: the upgrade to {} did not hold (frame generation had to step down{}): back to {}, not tried again for 5 minutes; {}", Narrow(m_lastUpgradeKey), lvl == 0 ? " to rung 2, the VFG fast model [P498]" : "", Narrow(GraphKey(beforeUpgrade)),
@@ -7162,7 +7275,7 @@ void CPushMpcFilter::AutoLoop()
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
             // R-RATE1: the graph this rate holds (steady, full groups): kept for a later return to this rate
-            if (!inputs && rateSerial == rateSeen && m_fgLevel == 0 && !m_rung2On) m_rateGraphs[rateKey] = { cur, c, s, d };
+            if (!inputs && rateSerial == rateSeen && !LadLiveOn() && LadNow().cap == 0) m_rateGraphs[rateKey] = { cur, c, s, d };
             continue;
         }
         // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
@@ -7171,7 +7284,7 @@ void CPushMpcFilter::AutoLoop()
         const bool lateral = !growStep && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr && cur.sr &&
                              LateralRank(cur) >= 0 && pm::LateralTrade(LateralRank(cur), LateralRank(next), int(cur.srQuality), int(next.srQuality));
         // over budget admits only the trade that lowers FG quality (a raise still needs an input change or a settle)
-        const bool overNow = (m_fgLevel.load() > 0 || m_rung2On.load()) && LateralRank(next) < LateralRank(cur);
+        const bool overNow = [&] { const pm::LadderWord lw = LadNow(); return lw.pos.level > 0 || lw.pos.rung2On; }() && LateralRank(next) < LateralRank(cur);
         if (lateral && !pm::LateralApplies(inputs, contentChange, overNow)) {
             if (m_lateralLoggedKey != GraphKey(next)) {
                 m_lateralLoggedKey = GraphKey(next);
@@ -7337,8 +7450,8 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     if (multChanged) {
         const int lvl = m_fgLevel.load();
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(lvl);
-        Rung2NewGraph("live multiplier change");   // P498 (c)
-        m_fgLevel = ng.level; m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
+        Rung2NewGraph("live multiplier change", ng.level);   // P498 (c)
+        m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
         if (lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
         { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
         Log(std::format("settings applied live in {:.1f} ms, no rebuild: frame generation x{} (was x{}) on the running graph: {}; output {}x{} x{}", QpcMs(Qpc() - t0), oi.multiplier, was, oi.description, oi.width, oi.height, oi.multiplier));
@@ -7476,8 +7589,8 @@ void CPushMpcFilter::DoReload(bool forced)
         {   // round 14 (PushMpcAdmission.h AdmissionNewGraph): the new graph starts at full groups; its own windows decide
             const int was = m_fgLevel.load();
             const pm::AdmNewGraph ng = pm::AdmissionNewGraph(was);
-            Rung2NewGraph("reload");   // P498 (c)
-            m_fgLevel = ng.level; m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
+            Rung2NewGraph("reload", ng.level);   // P498 (c)
+            m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
             if (was != ng.level && m_cfg.admission)
                 Log(std::format("FG admission: the reload's new graph starts at {} (the old graph ran {}): its own windows decide", ng.level == 0 ? "full groups" : "2X midpoints", was == 1 ? "2X midpoints" : "no generated frames"));
         }

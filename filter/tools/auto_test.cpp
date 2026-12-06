@@ -2042,6 +2042,56 @@ int main()
                 check(!gap && retries > 0 && s3 == 3 && LadderSentConsistent(r2, lv, av) == 1, L"ladder (P498 d): no full normal-model group between rung 2 and level 1 (either direction)",
                       std::format(L"{} torn interleavings retried", retries));
             }
+            // P659 (review p653 finding 1): the ladder word {epoch, cap, level, half, rung 2}. The tick reads the word, the copier
+            // brings a new graph in, then the tick stores its step. Each row has a sensitivity arm: the old separate compare-exchanges
+            // (level / rung 2 atomics, P648) replayed on the same interleaving must land the step (or half of it), else the row proves nothing
+            {
+                // ABA: the copier writes exactly the values the tick read (level 0, rung 2 off); the step (level 0 -> 1) must be dropped
+                std::atomic<uint64_t> w{ LadderPack({ 7, { 0, false, false }, 0 }) };
+                uint64_t seen = w.load(); const uint64_t seenWas = seen;
+                LadderWordNewGraph(w, 0);
+                const bool newLanded = LadderWordStore(w, seen, { 1, false, false }, 0);
+                const LadderWord after = LadderUnpack(w.load());
+                std::atomic<int> oLv{ 0 }; std::atomic<bool> oR2{ false };   // the old scheme, same interleaving
+                const int oSeenLv = oLv.load(); oR2.exchange(false); oLv = 0;
+                int e = oSeenLv; const bool oldLanded = oLv.compare_exchange_strong(e, 1);
+                check(!newLanded && seen == seenWas && after.epoch == 8 && after.pos.level == 0 && !after.pos.rung2On && after.cap == 0 && oldLanded,
+                      L"ladder word (P659 ABA): a step judged on the old graph never lands on a new graph that has the same values (the old scheme lands it)",
+                      std::format(L"new scheme landed {}, word after: epoch {} level {} rung 2 {}; old scheme landed {}", newLanded, after.epoch, after.pos.level, after.pos.rung2On, oldLanded));
+            }
+            {
+                // partial publish: level 1 -> rung 2 (rung 2 on, level 0) while the copier resets to level 0: rung 2 must never be
+                // left on alone; and rung 2 -> level 1 while the copier resets: the level must not land either
+                std::atomic<uint64_t> w{ LadderPack({ 3, { 1, false, false }, 0 }) };
+                uint64_t seen = w.load();
+                LadderWordNewGraph(w, 0);
+                const bool upLanded = LadderWordStore(w, seen, { 0, true, false }, 0);
+                const LadderWord a1 = LadderUnpack(w.load());
+                std::atomic<uint64_t> w2{ LadderPack({ 3, { 0, true, false }, 0 }) };
+                uint64_t seen2 = w2.load();
+                LadderWordNewGraph(w2, 0);
+                const bool downLanded = LadderWordStore(w2, seen2, { 1, false, false }, 0);
+                const LadderWord a2 = LadderUnpack(w2.load());
+                // old scheme, up: rung 2 CAS false -> true wins (the copier wrote false), the level CAS 1 -> 0 loses (the copier wrote 0)
+                std::atomic<int> oLv{ 1 }; std::atomic<bool> oR2{ false };
+                oR2.exchange(false); oLv = 0;
+                bool eb = false; const bool oR2Won = oR2.compare_exchange_strong(eb, true); int el = 1; const bool oLvWon = oLv.compare_exchange_strong(el, 0);
+                const bool oldPartial = oR2Won && !oLvWon && oR2.load();
+                // a success path chains: two stores in one tick from the same read, then the submit's one read
+                std::atomic<uint64_t> w3{ LadderPack({ 0, { 1, false, false }, 0 }) };
+                uint64_t s3 = w3.load();
+                const bool c1 = LadderWordStore(w3, s3, { 0, true, false }, 0), c2 = LadderWordStore(w3, s3, { 0, false, false }, 0);
+                const int sent = LadderSentWord(w3.load(), true);
+                // handover without a change keeps the level (epoch + 1, rung 2 off)
+                std::atomic<uint64_t> w4{ LadderPack({ 0, { 2, true, false }, 5 }) };
+                LadderWordNewGraph(w4, -1);
+                const LadderWord a4 = LadderUnpack(w4.load());
+                check(!upLanded && !a1.pos.rung2On && a1.pos.level == 0 && !downLanded && a2.pos.level == 0 && !a2.pos.rung2On && oldPartial
+                      && c1 && c2 && sent == 0 && a4.epoch == 1 && a4.pos.level == 2 && !a4.pos.rung2On && a4.cap == 0,
+                      L"ladder word (P659 partial publish): rung 2 is never left on alone and no half of a step lands on a new graph (the old scheme leaves rung 2 on)",
+                      std::format(L"up landed {} (rung 2 after {}), down landed {} (level after {}); old scheme partial {}; chain {} {} sent {}; keep-level {}",
+                          upLanded, a1.pos.rung2On, downLanded, a2.pos.level, oldPartial, c1, c2, sent, a4.pos.level));
+            }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
         // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs

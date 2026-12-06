@@ -406,6 +406,43 @@ inline int LadderSentConsistent(const AtomicBool& rung2On, const AtomicInt& leve
         if (rung2On.load() == r1) return LadderLevelSent(LadderWanted(l, r1), rung2Avail.load());
     }
 }
+// P659 (review p653 finding 1): the ladder's published state is ONE atomic word {graph epoch, cap, level, half, rung 2}, so a
+// step judged on an old graph's windows can never land on a new graph (the copier's new graph bumps the epoch, the tick's store
+// compare-exchanges the whole word it read) and rung 2 / the level / the half / the cap are never published apart
+struct LadderWord { uint32_t epoch = 0; LadderPos pos; int cap = 0; };
+inline uint64_t LadderPack(const LadderWord& w)
+{
+    return (uint64_t(w.epoch) << 32) | (uint64_t(uint16_t(w.cap)) << 16) | (uint64_t(uint8_t(w.pos.level)) << 8) | (w.pos.halfOn ? 2u : 0u) | (w.pos.rung2On ? 1u : 0u);
+}
+inline LadderWord LadderUnpack(uint64_t v)
+{
+    LadderWord w; w.epoch = uint32_t(v >> 32); w.cap = int(uint16_t(v >> 16)); w.pos.level = int(uint8_t(v >> 8));
+    w.pos.halfOn = (v & 2u) != 0; w.pos.rung2On = (v & 1u) != 0; return w;
+}
+// the tick's store: succeeds only if the word is still exactly the one the tick read (same epoch, same values); seen is advanced
+// on success so a later store in the same tick chains from it; false = a new graph came in between: nothing is published
+template <class AtomicU64>
+inline bool LadderWordStore(AtomicU64& word, uint64_t& seen, const LadderPos& pos, int cap)
+{
+    LadderWord w = LadderUnpack(seen); w.pos = pos; w.cap = cap;
+    uint64_t expect = seen; const uint64_t next = LadderPack(w);
+    if (!word.compare_exchange_strong(expect, next)) return false;
+    seen = next; return true;
+}
+// the copier's new graph: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps the current one); one atomic step.
+// Returns the word it replaced
+template <class AtomicU64>
+inline uint64_t LadderWordNewGraph(AtomicU64& word, int level)
+{
+    uint64_t cur = word.load();
+    for (;;) {
+        const LadderWord o = LadderUnpack(cur); LadderWord n;
+        n.epoch = o.epoch + 1; n.pos.level = level < 0 ? o.pos.level : level;
+        if (word.compare_exchange_weak(cur, LadderPack(n))) return cur;
+    }
+}
+// the level sent from one read of the word (replaces LadderSentConsistent's re-read loop)
+inline int LadderSentWord(uint64_t v, bool rung2Avail) { const LadderWord w = LadderUnpack(v); return LadderLevelSent(LadderWanted(w.pos.level, w.pos.rung2On), rung2Avail); }
 inline bool AdmissionBad(const AdmWin* hist, int n, int level, bool probing)
 {
     auto lateFrac = [](const AdmWin& w) { return (w.pres + w.late) ? double(w.late) / double(w.pres + w.late) : 0.0; };
