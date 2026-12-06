@@ -515,6 +515,13 @@ inline LadderCostSeen LadderCostSeenUnpack(uint64_t v) { return { uint32_t(v >> 
 inline bool LadderCostHeldNow(bool sameAfter, bool samePre) { return sameAfter && !samePre; }
 // P795: a plan-differs tick takes a stale held / same answer back (else a held pending lowering would wait on an old answer)
 inline LadderCostSeen LadderCostSeenUnheld(LadderCostSeen s) { if (s.held) { s.held = false; s.same = false; } return s; }
+// P809 (orchestrator 12-06): a held lowering whose hold ends WITHOUT an input (route keep, holds-only keep): the plan-differs tick lands it
+// as the lowered-ask input does (no 10 s / 20 s measured-cost gates, no "did not hold" watch). Not while the swap latch holds (that tick
+// did not yield to the cost step: the latch's rebuild may be in flight); an input already takes the input path
+inline bool LadderHeldEndBypass(int heldAsk, int ask, bool pending, bool planDiffers, bool inputs, bool swapLatched)
+{
+    return planDiffers && pending && !inputs && !swapLatched && heldAsk > 0 && heldAsk == ask;
+}
 inline bool LadderCostSameNow(bool sameGraph, bool swapOpen, uint32_t epoch, int64_t appliedEpoch) { return sameGraph && !swapOpen && int64_t(epoch) != appliedEpoch; }
 inline bool LadderCostAppliedNow(uint32_t epoch, int code, int64_t appliedEpoch, int appliedAsk) { return code > 0 && appliedAsk == code && int64_t(epoch) == appliedEpoch; }
 // P694: a fresh ask (pending false -> true against the memory): the delivery side zeroes the seen word before publishing it (a seen from an

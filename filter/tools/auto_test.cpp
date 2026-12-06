@@ -2695,6 +2695,16 @@ int main()
                                   std::format(L"held {} pending {} publish {}; moved reset {} held {} pending {}; arm held {} taken {}; rt held {} un same {} un2 same {}",
                                               th.costHeld, th.nc.costPending, th.publish, tm.reset, tm.costHeld, tm.nc.costPending, ta.costHeld, ta.nc.costTaken, rt.held, un.same, un2.same));
                         }
+                        // P809 (orchestrator 12-06): a held lowering whose hold ends with no input lands as the lowered-ask input (no 10 s / 20 s gates)
+                        {
+                            const bool on = LadderHeldEndBypass(3, 3, true, true, false, false);
+                            const bool off = LadderHeldEndBypass(0, 3, true, true, false, false), other = LadderHeldEndBypass(4, 3, true, true, false, false),
+                                       notPend = LadderHeldEndBypass(3, 3, false, true, false, false), same = LadderHeldEndBypass(3, 3, true, false, false, false),
+                                       input = LadderHeldEndBypass(3, 3, true, true, true, false), latched = LadderHeldEndBypass(3, 3, true, true, false, true);
+                            check(on && !off && !other && !notPend && !same && !input && !latched,
+                                  L"ladder (P809): a held lowering's hold ends with no input -> it bypasses the measured-cost gates; arms: nothing held (bypass off), another ask, not pending, same plan, an input, the swap latch",
+                                  std::format(L"on {} off {} other {} notPend {} same {} input {} latched {}", on, off, other, notPend, same, input, latched));
+                        }
                         // P787 (b): a DOWN give-up (costDead) left the cap at the taken code for the whole source (no lowering, no down ask).
                         // Now the same timed retry: through LadderTickTop with the memory remembered every tick (as LadCostRemember)
                         {
