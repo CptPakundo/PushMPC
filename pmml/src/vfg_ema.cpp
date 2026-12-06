@@ -615,7 +615,9 @@ VfgEmaBuildOptions vfgEmaVariantFor(const Backend& b) {
     const std::string ep = b.ep;
     // no com.microsoft domain (FastGelu): TensorRT-RTX, OpenVINO, CoreML, QNN; MIGraphX also lacks GridSample
     if (ep == "trt-rtx" || ep == "openvino" || ep == "coreml" || ep.rfind("qnn", 0) == 0 || ep == "migraphx") v.tanhGelu = true;
-    if (ep == "migraphx") v.gatherWarp = true;
+    // DirectML (ORT 1.24.4 as pinned and 1.20.1, DML 1.15.4): the flow head with GridSample warps does not compile on the RTX 5090
+    // (DmlGraphFusionHelper 80070057); with gather warps it builds and passes the correctness gate on NVIDIA and AMD (P704)
+    if (ep == "migraphx" || ep == "dml") v.gatherWarp = true;
     // 16-bit plane codes as float: every EP but the CPU and DirectML (TensorRT-RTX rejects a graph with UINT16 inputs whole)
     if (ep != "cpu" && ep != "dml") v.floatPlanes = true;
     // WebGPU: padded conv channels by default; vfgEmaVariantMeasured decides it by vfgEmaConvCheck on the machine.
