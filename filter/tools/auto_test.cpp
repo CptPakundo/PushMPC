@@ -3364,6 +3364,36 @@ int main()
             check(!ok(rOld), L"P613 R3 sensitivity: the old reset-on-off rule needs 10 s again (not latched at 20 s, row FAILS)",
                   std::format(L"t20 latch {} q{}", rOld[20].first, rOld[20].second));
         }
+        // ---- P613 (Left a slice): the half-step is a live rung on the same graph: fast 0-5 s, half from 6 s -> the swap at 10 s ----
+        {
+            auto pos = [](int t) { return t < 6 ? LadderPos{ 0, true, false } : LadderPos{ 0, false, true }; };
+            // mode 0 = LadderLiveRungOn, 1 = the old liveOn (rung 2 or an FG level only), 2 = the half counted as a new graph
+            auto latchAt = [&](int mode) {
+                LiveAccum acc; bool latched = false;
+                for (int t = 0; t <= 20; ++t) {
+                    const LadderPos p = pos(t);
+                    const bool lv = mode == 1 ? (p.rung2On || p.level > 0) : LadderLiveRungOn(p);
+                    acc = LiveRungAccum(acc, lv, t ? 1000.0 : 0.0, mode == 2 && t == 6);
+                    latched = Rung2SwapLatch(latched, lv, acc.onMs, false, -1.0, false);
+                    if (latched) return t;
+                }
+                return -1; };
+            const int l0 = latchAt(0), lA = latchAt(1), lB = latchAt(2);
+            check(l0 == 10, L"P613 L1 fast 0-5 s then the half-step: the live-rung time runs on across fast -> half (same graph, live rung) -> swap at 10 s",
+                  std::format(L"latch at {} s", l0));
+            check(lA != 10 && lB != 10, L"P613 L1 sensitivity: the half not counted live (old liveOn), or counted as a new graph -> not 10 s (row FAILS)",
+                  std::format(L"half not live: {}; new graph: {}", lA, lB));
+            // L2: no no-op half rung (k 8 under a delivery cap at 4, ladder cap off); L3: the published half frozen while the ladder cap holds
+            const int h8 = LadderHalfMult(8, true, true, true);
+            check(LadderHalfAvail(h8, 4, 0) == 0 && LadderHalfAvail(h8, 8, 0) == 4 && LadderHalfAvail(h8, 4, 4) == 4,
+                  L"P613 L2 k 8 under a delivery cap at 4 (ladder cap off): no half rung (it would change nothing); at 8x the half is 4x; held under the ladder cap",
+                  std::format(L"applied 4: {}; applied 8: {}; ladder cap 4: {}", LadderHalfAvail(h8, 4, 0), LadderHalfAvail(h8, 8, 0), LadderHalfAvail(h8, 4, 4)));
+            check(h8 == 4, L"P613 L2 sensitivity: the plain LadderHalfMult(8) offers the no-op 4x rung (row FAILS on it)", std::format(L"{}", h8));
+            const int f1 = LadderHalfPublished(4, 4, 4, true, true, true), f2 = LadderHalfPublished(4, 0, 8, true, true, true), fs = LadderHalfMult(4, true, true, true);
+            check(f1 == 4 && f2 == 4, L"P613 L3 the published half stays 4x while the ladder cap holds (applied 4x), follows k 8 with the cap off",
+                  std::format(L"cap on: {}; cap off: {}", f1, f2));
+            check(fs != 4, L"P613 L3 sensitivity: recomputed from the applied 4x -> not 4 (row FAILS)", std::format(L"{}", fs));
+        }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {
             Settings vis; vis.preset = AutoPreset::Visuals;

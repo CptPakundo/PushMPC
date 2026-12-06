@@ -144,6 +144,21 @@ inline int LadderHalfMult(int k, bool autoOwnsMult, bool liveOk, bool evenCadenc
     if (!autoOwnsMult || !liveOk || !evenCadence || k < 4 || (k & 1)) return 0;
     return k / 2;
 }
+// P613: the half-step is a LIVE rung on the SAME graph (a live multiplier change stamps no teardown): the live-rung time the swap
+// needs (LiveRungAccum) keeps running across fast -> half, and with no fast model the swap runs behind the half-step
+inline bool LadderLiveRungOn(const LadderPos& p) { return LadderRank(p) > 0; }
+// P613: no half rung when it would change nothing: the ladder cap off and the applied multiplier already at or below the half
+// (a delivery cap at 4 under k 8 would make the half a no-op rung with no relief)
+inline int LadderHalfAvail(int halfMult, int appliedMult, int ladderCap)
+{
+    return ladderCap <= 0 && appliedMult > 0 && appliedMult <= halfMult ? 0 : halfMult;
+}
+// P613: the published half is frozen while the ladder cap is on (from the UNCAPPED k: after 8x -> 4x, recomputing from the applied
+// multiplier would give 2); with the cap off it follows k
+inline int LadderHalfPublished(int prevHalf, int ladderCap, int k, bool autoOwnsMult, bool liveOk, bool evenCadence)
+{
+    return ladderCap > 0 ? prevHalf : LadderHalfMult(k, autoOwnsMult, liveOk, evenCadence);
+}
 // the ladder's cap merged with the delivery check's own (both 0 = none): the lower non-zero wins. The ladder never writes into
 // the delivery check's DeliveryCap (its 60 s lift rule and failure counts stay its own)
 inline int LadderCapMerged(int deliveryCap, int ladderCap)
