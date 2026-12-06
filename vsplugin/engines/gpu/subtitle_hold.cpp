@@ -26,6 +26,16 @@ struct Norm {
     float YBack(float n) const { return n * yScale + yLo; }
     float CBack(float n) const { return n * cScale; }
 };
+// composeAt's unchanged-stroke branch (PushOverlay.h, from PushOverlayCompose.hlsl, Veyra 8665f77e): a pixel in both
+// masks whose real frames agree in every channel (Y, U, V here) within half a 10-bit step keeps lerp(A, B, t). In
+// interp.comp's form (real + shows x (generated - filled)) that is shows = 0.
+inline bool StrokeHeld(const HoldFrameYuv& a, const HoldFrameYuv& b, int x, int y)
+{
+    if (!(a.mask.at(x, y) > 0 && b.mask.at(x, y) > 0)) return false;
+    const Colour& ca = a.zone.at(x, y); const Colour& cb = b.zone.at(x, y);
+    const float eps = 0.5f / 1023.0f;
+    return std::abs(ca.r - cb.r) < eps && std::abs(ca.g - cb.g) < eps && std::abs(ca.b - cb.b) < eps;
+}
 } // namespace
 
 void SubtitleHoldYuv::Reset() { m_state = State(0); m_width = m_height = 0; }
@@ -80,7 +90,7 @@ std::shared_ptr<const HoldPairYuv> SubtitleHoldYuv::Pair(const HoldFrameYuv& a, 
             ya[i] = n.YBack(fa.at(x, y).r);
             yb[i] = n.YBack(fb.at(x, y).r);
             if (a.mask.at(x, y) > 0 || b.mask.at(x, y) > 0) {
-                shows[i] = showsThrough(a.zone, b.zone, fa, fb, a.mask, b.mask, x, y);
+                shows[i] = StrokeHeld(a, b, x, y) ? 0.0f : showsThrough(a.zone, b.zone, fa, fb, a.mask, b.mask, x, y);
                 ++out->held;
             }
         }

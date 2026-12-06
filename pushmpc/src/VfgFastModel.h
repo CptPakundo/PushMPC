@@ -1,8 +1,8 @@
 // VfgFastModel.h: the pushcore side of the per-pair VFG fast model (P453 ladder rung 2, P471), header only, no engine
 // headers (unit-tested in held_test).
 // The engine already loads a second, faster VFG model when EnhanceGraph's vfgFastFallback is set (VfgBackend.cpp,
-// initialize: mode = quality - 1, not for the mixed tier, not when the graph already runs Low, only with 4.3 GB of the
-// budget free) and runs a pair on it when the admission returns FgDecision::Fast / FastForBudget (EnhanceGraph.cpp,
+// initialize: mode = quality - 1, except on Ada (SM 8.9) High graphs, which load Low as the fast model; not for the
+// mixed tier, not when the graph already runs Low, only with 4.3 GB of the budget free) and runs a pair on it when the admission returns FgDecision::Fast / FastForBudget (EnhanceGraph.cpp,
 // out.fgFast). pushcore keeps it off for files today (PushCoreGpu.cpp, initializePreview: gd.vfgFastFallback = false).
 // This header holds the two rules the wiring needs:
 //  (a) FastModelWanted: load the fast model for a file only when it can help (VFG quality above Low, not mixed) and the

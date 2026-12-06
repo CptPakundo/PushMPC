@@ -300,7 +300,7 @@ inline Colour fillAt(const Picture& frame, const Plane& mask, int x, int y, cons
     float weight = 0; Colour sum;
     for (const auto& d : dirs) {
         const float unit = (d[0] != 0 && d[1] != 0) ? 1.41421356f : 1.0f;
-        for (int k = 1; k <= r.reach; ++k) {
+        for (int k = 1; k <= std::min(r.reach, kMaxReach); ++k) {
             const int px = x + d[0] * k, py = y + d[1] * k;
             if (!mask.inside(px, py)) break;
             if (mask.at(px, py) > 0) continue;
@@ -309,6 +309,18 @@ inline Colour fillAt(const Picture& frame, const Plane& mask, int x, int y, cons
             sum.r += c.r * w; sum.g += c.g * w; sum.b += c.b * w; weight += w;
             break;
         }
+    }
+    // Dense, outlined glyphs can cover every near sample (PushOverlayFill.hlsl, Veyra 8665f77e): search farther only
+    // for these interiors, rings reach+1 .. 3 x reach (at most kMaxReach), every direction weighted 1, first ring that hits.
+    if (!(weight > 0)) {
+        const int farthest = std::min(r.reach, kMaxReach);
+        for (int k = farthest + 1; k <= std::min(kMaxReach, 3 * farthest) && !(weight > 0); ++k)
+            for (const auto& d : dirs) {
+                const int px = x + d[0] * k, py = y + d[1] * k;
+                if (!mask.inside(px, py) || mask.at(px, py) > 0) continue;
+                const Colour& c = frame.at(px, py);
+                sum.r += c.r; sum.g += c.g; sum.b += c.b; weight += 1;
+            }
     }
     if (!(weight > 0)) return frame.at(x, y);
     return {sum.r / weight, sum.g / weight, sum.b / weight};
@@ -338,6 +350,14 @@ inline float showsThrough(const Picture& a, const Picture& b, const Picture& fa,
 inline Colour composeAt(const Picture& a, const Picture& b, const Picture& fa, const Picture& fb, const Picture& g,
                         const Plane& maskA, const Plane& maskB, int x, int y, float t) {
     if (!(maskA.at(x, y) > 0 || maskB.at(x, y) > 0)) return g.at(x, y);
+    // An unchanged stroke in both masks is opaque here (PushOverlayCompose.hlsl, Veyra 8665f77e): moving background
+    // around a thin outline must not leak into its steady centre.
+    {
+        const Colour& ca = a.at(x, y); const Colour& cb = b.at(x, y);
+        const float eps = 0.5f / 1023.0f;
+        if (maskA.at(x, y) > 0 && maskB.at(x, y) > 0 && std::abs(ca.r - cb.r) < eps && std::abs(ca.g - cb.g) < eps && std::abs(ca.b - cb.b) < eps)
+            return {ca.r + (cb.r - ca.r) * t, ca.g + (cb.g - ca.g) * t, ca.b + (cb.b - ca.b) * t};
+    }
     const float m = showsThrough(a, b, fa, fb, maskA, maskB, x, y);
     const Colour& ca = a.at(x, y); const Colour& cb = b.at(x, y); const Colour& ua = fa.at(x, y); const Colour& ub = fb.at(x, y); const Colour& cg = g.at(x, y);
     const auto one = [&](float pa, float pb, float qa, float qb, float pg) { return pa + (pb - pa) * t + m * (pg - (qa + (qb - qa) * t)); };

@@ -9,7 +9,8 @@
 //
 // PushFPS runs the rule on BGRA; here the rule's luma is the video's Y (normalised as limited range), and the fill
 // and the "shows through" measure take Y, U and V as their three channels (chroma repeated over its 2x2 luma pixels).
-// The result for a pair is the buffer interp.comp reads (code values; layout in its Hold binding).
+// The result for a pair is the buffer interp.comp reads (code values; layout in its Hold binding). The rule copy follows
+// the engine's (stroke compose branch and far fill, as the shipped overlay shaders); the stroke branch is shows = 0.
 #pragma once
 #include <memory>
 #include <vector>
