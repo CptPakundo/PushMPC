@@ -57,6 +57,10 @@ std::string vfgEmaFindWeights(const std::string& runtimeDir, std::string* tried)
     const std::string dll = "runtime/nvidia-vfg/nvVFXVideoFrameGeneration.dll";
     if (!rt.empty()) c.push_back(rt + "../" + dll);   // pmml beside runtime\ in %LOCALAPPDATA%\PushMPC
     if (!env("LOCALAPPDATA").empty()) c.push_back(env("LOCALAPPDATA") + "/PushMPC/" + dll);
+    // the AMD package (AMD, Intel and other GPUs) installs the same file (same SHA-256 pin) in runtime\amd-vfg
+    const std::string amd = "runtime/amd-vfg/nvVFXVideoFrameGeneration.dll";
+    if (!rt.empty()) c.push_back(rt + "../" + amd);
+    if (!env("LOCALAPPDATA").empty()) c.push_back(env("LOCALAPPDATA") + "/PushMPC/" + amd);
 #else
     const std::string so = "nvidia-vfx/nvvfx/libs/libnvVFXVideoFrameGeneration.so";
     if (!rt.empty()) c.push_back(rt + "../" + so);   // pmml beside nvidia-vfx in <data>/pushmpc

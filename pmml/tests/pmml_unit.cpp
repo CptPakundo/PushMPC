@@ -203,6 +203,29 @@ static void vfgWeightsSearch() {
     const std::string table = pmml::vfgEmaFindWeights(rt.string());
     CHECK(table.find("fgxema32.table") != std::string::npos);
     CHECK(none.empty() || none.find("nvVFXVideoFrameGeneration") != std::string::npos || none.find("libnvVFXVideoFrameGeneration") != std::string::npos);
+#ifdef _WIN32
+    {   // P628: AMD / Intel installs hold the weights only in runtime\amd-vfg; NVIDIA's runtime\nvidia-vfg wins when both exist
+        const fs::path root = fs::temp_directory_path() / "pmml_unit_vfgroot";
+        fs::remove_all(root);
+        fs::create_directories(root / "pmml");
+        fs::create_directories(root / "runtime" / "amd-vfg");
+        auto touch = [](const fs::path& p) { FILE* f = std::fopen(p.string().c_str(), "wb"); if (f) { std::fputs("x", f); std::fclose(f); } };
+        const std::string pm = (root / "pmml").string();
+        const char* la = std::getenv("LOCALAPPDATA");
+        const std::string keepLa = la ? la : "";
+        setEnv("LOCALAPPDATA", "");   // this PC's own install must not answer first
+        std::string t2;
+        CHECK(pmml::vfgEmaFindWeights(pm, &t2).empty());
+        CHECK(t2.find("runtime/amd-vfg/nvVFXVideoFrameGeneration.dll") != std::string::npos);
+        touch(root / "runtime" / "amd-vfg" / "nvVFXVideoFrameGeneration.dll");
+        CHECK(pmml::vfgEmaFindWeights(pm).find("../runtime/amd-vfg/") != std::string::npos);
+        fs::create_directories(root / "runtime" / "nvidia-vfg");
+        touch(root / "runtime" / "nvidia-vfg" / "nvVFXVideoFrameGeneration.dll");
+        CHECK(pmml::vfgEmaFindWeights(pm).find("../runtime/nvidia-vfg/") != std::string::npos);
+        setEnv("LOCALAPPDATA", keepLa.c_str());
+        fs::remove_all(root);
+    }
+#endif
     setEnv("PMML_VFG_WEIGHTS", "/no/such/override");   // the override wins even when missing
     CHECK(pmml::vfgEmaFindWeights(rt.string()) == "/no/such/override");
     setEnv("PMML_VFG_WEIGHTS", keep.c_str());
