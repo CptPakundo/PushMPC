@@ -993,6 +993,16 @@ static void TestComb(const pmeng_api* api)
             }
             int measured = 0, combed = 0;
             api->comb_counts(c, &measured, &combed);
+            const bool haveOrder = api->struct_size >= offsetof(pmeng_api, comb_order) + sizeof(api->comb_order) && api->comb_order;
+            CHECK(haveOrder, "the module offers the field-order counts (pmeng minor 4)");
+            if (haveOrder) {
+                int judged = -1, top = -1, bottom = -1;
+                api->comb_order(c, &judged, &top, &bottom);
+                const int dom = top > bottom ? top : bottom, other = top > bottom ? bottom : top;
+                CHECK(top >= 0 && bottom >= 0 && top + bottom <= judged, "comb order %d/%d of %d", top, bottom, judged);
+                if (v == 2) CHECK(dom * 2 >= judged && other * 3 <= dom, "woven verdict needs a dominant order: %d/%d of %d", top, bottom, judged);
+                std::printf("interlace (engine module): field order top first on %d, bottom first on %d of %d judged frames\n", top, bottom, judged);
+            }
             api->comb_free(c);
             CHECK(v == (woven ? 2 : 1), "comb %s %s: verdict %d (%d of %d combed)", woven ? "woven" : "progressive", p010 ? "p010" : "8-bit", v, combed, measured);
             std::printf("interlace (engine module): %s %s -> %s, %d of %d moving frames combed after %d frames\n", woven ? "woven" : "progressive", p010 ? "p010" : "8-bit",

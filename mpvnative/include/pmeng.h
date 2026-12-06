@@ -30,6 +30,7 @@ extern "C" {
  *   minor 1: PMENG_MEM_CUDA (pmeng_device.cuda_*, pmeng_image.cuda_*), pmeng_output.want_out_depth, the source_bits option.
  *   minor 2: comb_new / comb_push / comb_counts / comb_free (interlaced input, measured in the picture).
  *   minor 3: comb_cadence (telecine, measured in the picture).
+ *   minor 4: comb_order (the field-order counts behind the interlace verdict, for the log).
  * A module that does not know a memory kind answers through pmeng_output.mem (PMENG_MEM_CPU: the filter's copy
  * fallback) or fails open (the filter retries with PMENG_MEM_CPU). New fields of pmeng_device and pmeng_output are read
  * only when struct_size covers them; pmeng_image's CUDA fields only when mem is PMENG_MEM_CUDA (which only a filter of
@@ -178,7 +179,8 @@ typedef struct pmeng_api {
        Optional for the caller to check: present when struct_size covers it */
     int (*finish)(void* h);
     /* minor 2: interlaced input, measured in the picture with the meter every PushMPC route uses (content_detect.h
-       CombMeter: field combing on moving areas of the native luma, 24 moving frames, half or more combed = interlaced).
+       CombMeter: field order judged on moving areas of the native luma over 24 moving frames; interlaced when one order
+       holds half or more of them and the other at most a third of that).
        No engine instance is needed. The filter hands the luma of each frame in host memory (bytes_per_sample 1 or 2;
        shift: what takes a sample to 8 bits, 0 for 8-bit, 2 for 10-bit LSB-aligned words, 8 for P010) until a verdict:
        comb_push returns 0 while measuring, 1 progressive, 2 interlaced. Present when struct_size covers them. */
@@ -191,6 +193,9 @@ typedef struct pmeng_api {
        measured / combed: moving frames; phase: the first of the two phases; tff: 1 top field first, 0 bottom field first
        (measured: the field the first combed frame repeats). Present when struct_size covers it. */
     int (*comb_cadence)(void* c, int* measured, int* combed, int* phase, int* tff);
+    /* minor 4: the field-order counts the combing verdict is made of (CombMeter): moving frames judged, and those that
+       sided with top / bottom field first. For the log. Present when struct_size covers it. */
+    void (*comb_order)(void* c, int* judged, int* top, int* bottom);
 } pmeng_api;
 
 typedef const pmeng_api* (*pmeng_get_api_fn)(uint32_t abi_version);
