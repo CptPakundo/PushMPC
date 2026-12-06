@@ -1019,7 +1019,7 @@ struct PushCore {
             for (int j = 0; j < gm::kTiles; ++j) { gm::TileOrigin(vw, vh, j, x, y); at += std::format(" ({},{})", x, y); }
             veyra::log::info("pushcore", std::format("TEST ONLY grain meter capture on: {}x{} (texture {}x{}) format {}, 16 tiles 512x512 at (x,y){}; triplets at frames 3-5, 9-11, 15-17, 21-23 of each shot, 2 staging textures",
                 vw, vh, sd.Width, sd.Height, int(sd.Format), at));
-            if (gpuMeterAlignTest() && gmAInit()) veyra::log::info("pushcore", std::format("TEST ONLY GPU meter align: the double align set is ready (RC {} RF {}); the one-tile gate (P516) runs once on the first triplet",
+            if (gpuMeterAlignTest() && gmAInit()) veyra::log::info("pushcore", std::format("TEST ONLY GPU meter align: the double align set is ready (RC {} RF {}); the GPU vs CPU meter align gate (P516..P518) runs on the first N triplets",
                 pushmpc::grainmeter::ref::fe::kMeterRC, pushmpc::grainmeter::ref::fe::kMeterRF));
         }
         GmStage* g = nullptr;
@@ -1297,7 +1297,7 @@ struct PushCore {
         auto mkb = [&](Gm2Buf& r, UINT n, UINT stride) { D3D11_BUFFER_DESC d{}; d.ByteWidth = n * stride; d.BindFlags = D3D11_BIND_UNORDERED_ACCESS; d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; d.StructureByteStride = stride;
             return SUCCEEDED(hr = d11->CreateBuffer(&d, nullptr, &r.b)) && SUCCEEDED(hr = d11->CreateUnorderedAccessView(r.b.Get(), nullptr, &r.u)); };
         if (!mkb(g.bq, 289 * T, g.alignDbl ? 8 : 4) || (g.alignDbl && !mkb(g.wd, C * C, 8)) || !mkb(g.cl, T, 16) || !mkb(g.be, T, 16) || !mkb(g.fm, T, 8) || !mkb(g.gmd, 1, 8)) return bad("align buffers", hr);
-        if (g.meter) { g.init = true; return true; }   // P515: the meter set = the align shaders, constants and buffers only (its source is the capture)
+        if (!g.meter) {   // P515: the meter set = the align shaders, constants and buffers (its source is the capture); P518: + the phasecorr objects below
         D3D11_TEXTURE2D_DESC d{}; d.Width = C; d.Height = C; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_P010; d.SampleDesc = {1, 0}; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         D3D11_SHADER_RESOURCE_VIEW_DESC rv{}; rv.Format = DXGI_FORMAT_R16_UINT; rv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; rv.Texture2D.MipLevels = 1;
         for (int k = 0; k < 3; ++k) if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &g.crop[k])) || FAILED(hr = d11->CreateShaderResourceView(g.crop[k].Get(), &rv, &g.cropV[k]))) return bad("crop", hr);
@@ -1306,15 +1306,18 @@ struct PushCore {
           if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &g.outT)) || FAILED(hr = d11->CreateUnorderedAccessView(g.outT.Get(), &uv, &g.outU))) return bad("crop out", hr); }
         d.Width = C / 4; d.Height = C / 4; d.Format = DXGI_FORMAT_R32_FLOAT; d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         for (int k = 0; k < 3; ++k) if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &g.qs[k]))) return bad("means staging", hr);
+        }   // !g.meter
         {   // R7b-5e-2b (P476): the GPU seed iff doubles + extended doubles (and not PUSHMPC_TEST_GRAIN_MERGE_CPUSEED=1); any failure -> the CPU seed
             D3D11_FEATURE_DATA_DOUBLES fdd{}; D3D11_FEATURE_DATA_D3D11_OPTIONS fo{};
             const bool dbl = SUCCEEDED(d11->CheckFeatureSupport(D3D11_FEATURE_DOUBLES, &fdd, sizeof fdd)) && fdd.DoublePrecisionFloatShaderOps
                 && SUCCEEDED(d11->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &fo, sizeof fo)) && fo.ExtendedDoublesShaderInstructions;
-            const char* ce = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_CPUSEED"); const bool forceCpu = ce && std::strcmp(ce, "1") == 0;
+            const char* ce = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_CPUSEED"); const bool forceCpu = !g.meter && ce && std::strcmp(ce, "1") == 0;
             const char* why = !dbl ? "no D3D11 (extended) doubles" : forceCpu ? "PUSHMPC_TEST_GRAIN_MERGE_CPUSEED=1" : nullptr;
             if (!why) {
                 const int n = int(C / 4); std::vector<double> wtab, tw; gq::PcPhaseCorrTables(n, wtab, tw);
-                const D3D_SHADER_MACRO tex[2] = {{"PC_TEX", "1"}, {nullptr, nullptr}}, sdm[2] = {{"GA_SD_SEED", "1"}, {nullptr, nullptr}};
+                const D3D_SHADER_MACRO tex[2] = {{"PC_TEX", "1"}, {nullptr, nullptr}}, sdm1[2] = {{"GA_SD_SEED", "1"}, {nullptr, nullptr}},
+                    sdm2[3] = {{"GA_SD_SEED", "1"}, {"GA_DOUBLE", "1"}, {nullptr, nullptr}};   // P518: the meter double set's seeded kernels also GA_DOUBLE
+                const D3D_SHADER_MACRO* sdm = g.alignDbl ? sdm2 : sdm1;
                 auto mks = [&](ComPtr<ID3D11Buffer>& b, ComPtr<ID3D11ShaderResourceView>* s, ComPtr<ID3D11UnorderedAccessView>* u, UINT cnt, UINT stride, const void* init) {
                     D3D11_BUFFER_DESC bd2{}; bd2.ByteWidth = cnt * stride; bd2.Usage = init ? D3D11_USAGE_IMMUTABLE : D3D11_USAGE_DEFAULT;
                     bd2.BindFlags = (s ? D3D11_BIND_SHADER_RESOURCE : 0) | (u ? D3D11_BIND_UNORDERED_ACCESS : 0); bd2.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; bd2.StructureByteStride = stride;
@@ -1333,10 +1336,13 @@ struct PushCore {
                 else if (FAILED(hr = d11->CreateBuffer(&sbd, nullptr, &g.sdSt[0])) || FAILED(hr = d11->CreateBuffer(&sbd, nullptr, &g.sdSt[1]))) why = "seed staging";
                 else g.pcGpu = true;
             }
-            veyra::log::info("pushcore", g.pcGpu ? std::string("TEST ONLY grain merge =2: the seed is the GPU phasecorr (double), no CPU wait")
+            if (g.meter) veyra::log::info("pushcore", g.pcGpu ? std::string(g.alignDbl ? "TEST ONLY GPU meter align: the GPU seed objects are ready (double set)" : "TEST ONLY GPU meter align: the GPU seed objects are ready (float control set)")
+                : std::format("TEST ONLY GPU meter align: no GPU seed objects: {} (0x{:08x})", why ? why : "?", uint32_t(hr)));
+            else veyra::log::info("pushcore", g.pcGpu ? std::string("TEST ONLY grain merge =2: the seed is the GPU phasecorr (double), no CPU wait")
                 : std::format("TEST ONLY grain merge =2: the seed is the CPU phasecorr (waits on the means): {} (0x{:08x})", why, uint32_t(hr)));
         }
         g.init = true;
+        if (g.meter) return true;
         veyra::log::info("pushcore", std::format("TEST ONLY PUSHMPC_TEST_GRAIN_MERGE=2: the chain arm (seed, GPU align, GPU warp, merge) on the tile ({},{}) {}; the rest of the centre frame as =1", kGm2X, kGm2Y, C));
         return true;
     }
@@ -1457,35 +1463,87 @@ struct PushCore {
         for (size_t ti = 0; ti < tiles.size() && ok; ++ti) {
         const int j = tiles[ti]; const std::array<fe::Img, 3>& im = ims[ti];
         int seed[2][2] = {}; double gap[2] = {}; std::vector<float> cpu; cpu.reserve(size_t(4) * C * C); std::vector<double> es[2];
+        using clk = std::chrono::steady_clock; auto ms = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };   // P518: per-tile wall clock (info)
+        const auto tC0 = clk::now();
         for (int k = 0; k < 2; ++k) {   // frontUnit's order: neighbour 0 = slot 0, neighbour 1 = slot 2
             const fe::Img& N = im[k == 0 ? 0 : 2]; const auto s = fe::phasecorr(im[1], N, &gap[k]); seed[k][0] = s.first; seed[k][1] = s.second;
             std::vector<fe::Rec> rec; const auto f = fe::align(im[1], N, s.first, s.second, fe::kMeterRC, fe::kMeterRF, rec, &es[k]);
             for (size_t i = 0; i < f.first.size(); ++i) { cpu.push_back(f.first[i]); cpu.push_back(f.second[i]); }
         }
+        const auto tC1 = clk::now();
         // the GPU side: gm2Chain on gmA from the DEFAULT copy, origin = the tile in each slot; CS state saved / restored as gm2Run
         ID3D11ShaderResourceView* const src[3] = {st.dsrv.Get(), st.dsrv.Get(), st.dsrv.Get()};
         const unsigned ty = unsigned((j / gm::kGrid) * gm::kTile), tx = unsigned((j % gm::kGrid) * gm::kTile);
         const unsigned oy[3] = {2048 + ty, ty, 2 * 2048 + ty}, ox[3] = {tx, tx, tx};   // crop 0 = centre (slot 1), 1 = slot 0, 2 = slot 2
+        bool nullSeed = false;   // P518: true = gm2Chain's GPU-seed path (seed = nullptr: ci2 / px2 read Sd from the seed stage)
         auto chain = [&](Gm2State& gs, int rf, std::vector<float>& out) {
-            Gm2Tex* fl[2] = {}; gs.next = 0; gm2Chain(gs, src, oy, ox, nullptr, seed, rf, fl);
+            Gm2Tex* fl[2] = {}; gs.next = 0; gm2Chain(gs, src, oy, ox, nullptr, nullSeed ? nullptr : seed, rf, fl);
             out.clear(); out.reserve(size_t(4) * C * C);
             for (int n = 0; n < 2 && ok && !gs.broken; ++n) { imm->CopyResource(rb.Get(), fl[n]->t.Get()); D3D11_MAPPED_SUBRESOURCE mp{};
                 if (FAILED(imm->Map(rb.Get(), 0, D3D11_MAP_READ, 0, &mp))) { ok = false; break; }
                 for (uint32_t y = 0; y < C; ++y) { const float* r = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mp.pData) + size_t(y) * mp.RowPitch); out.insert(out.end(), r, r + 2 * C); }
                 imm->Unmap(rb.Get(), 0); }
         };
-        std::vector<float> gpu, gpu4, gpuF; if (ok) chain(gmA, fe::kMeterRF, gpu); if (ok) chain(gmA, 4, gpu4);
+        const auto tG0 = clk::now();
+        std::vector<float> gpu, gpu4, gpuF; if (ok) chain(gmA, fe::kMeterRF, gpu); const size_t k0 = gmA.next; const auto tG1 = clk::now(); if (ok) chain(gmA, 4, gpu4);
+        // P518: the GPU seed on gmA (codes from dsrv at the tile origin -> GaQuarterMean -> the double phasecorr kernels -> Sd), read back and
+        // compared with fe::phasecorr; its textures come from gmA's pool after the chain's (k0), so the pool order stays the same every tile
+        int gsd[2][2] = {}; double ggp[2] = {}; bool gOk = false; std::vector<float> gpuN; double tS = 0, tN = 0;
+        if (ok && gmA.pcGpu && !gmA.broken) {
+            namespace gq = pushmpc::grainmerge; const auto tS0 = clk::now(); const UINT n = C / 4; gmA.next = k0;
+            ID3D11UnorderedAccessView* const nuu[8] = {}; ID3D11ShaderResourceView* const nul[7] = {};
+            Gm2Tex* qm[3] = {};
+            for (int k = 0; k < 3; ++k) {
+                gq::AlignConsts c = gq::MakeAlignConsts(C, C, 1, 0, 1, 0, false); c.OY = oy[k]; c.OX = ox[k]; Gm2Tex& o = gm2Mk(gmA, C, C, DXGI_FORMAT_R32_FLOAT);
+                imm->UpdateSubresource(gmA.cbA.Get(), 0, nullptr, &c, 0, 0); imm->CSSetShader(gmA.ci.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, gmA.cbA.GetAddressOf());
+                { ID3D11ShaderResourceView* sv[4] = {nullptr, nullptr, nullptr, src[k]}; ID3D11UnorderedAccessView* uv[1] = {o.u.Get()};
+                  imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, 1, uv, nullptr); imm->Dispatch((C + 7) / 8, (C + 7) / 8, 1);
+                  imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, 8, nuu, nullptr); }
+                gq::AlignConsts cq = gq::MakeAlignConsts(C / 4, C / 4, 1, 0, 1, 0, false); Gm2Tex& m = gm2Mk(gmA, C / 4, C / 4, DXGI_FORMAT_R32_FLOAT);
+                imm->UpdateSubresource(gmA.cbA.Get(), 0, nullptr, &cq, 0, 0); imm->CSSetShader(gmA.qm.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, gmA.cbA.GetAddressOf());
+                { ID3D11ShaderResourceView* sv[1] = {o.s.Get()}; ID3D11UnorderedAccessView* uv[1] = {m.u.Get()};
+                  imm->CSSetShaderResources(0, 1, sv); imm->CSSetUnorderedAccessViews(0, 1, uv, nullptr); imm->Dispatch((C / 4 + 7) / 8, (C / 4 + 7) / 8, 1);
+                  imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, 8, nuu, nullptr); }
+                qm[k] = &m;
+            }
+            auto pc = [&](ID3D11ComputeShader* cs, UINT inv, UINT col, UINT base, UINT gx, UINT gy) {
+                const UINT cb[4] = {n, inv, col, base}; imm->UpdateSubresource(gmA.cbP.Get(), 0, nullptr, cb, 0, 0);
+                imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gmA.cbP.GetAddressOf()); imm->Dispatch(gx, gy, 1); };
+            for (int k = 0; k < 2; ++k) {   // as gm2Run: a = the centre means, b = the neighbour's (k = 0: slot 0, k = 1: slot 2)
+                ID3D11ShaderResourceView* sv[4] = {qm[0]->s.Get(), qm[1 + k]->s.Get(), gmA.winS.Get(), gmA.twS.Get()};
+                ID3D11UnorderedAccessView* uv[3] = {gmA.pcBU.Get(), gmA.pcMnU.Get(), gmA.sdU[k].Get()};
+                imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, 3, uv, nullptr);
+                pc(gmA.pcMean.Get(), 0, 0, 0, 2, 1); pc(gmA.pcPrep.Get(), 0, 0, 0, n * n / 64, 2);
+                pc(gmA.pcFft.Get(), 0, 0, 0, n, 2); pc(gmA.pcFft.Get(), 0, 1, 0, n, 2);
+                pc(gmA.pcCross.Get(), 0, 0, 0, n * n / 64, 1);
+                pc(gmA.pcFft.Get(), 1, 0, 2 * n * n, n, 1); pc(gmA.pcFft.Get(), 1, 1, 2 * n * n, n, 1);
+                pc(gmA.pcArg.Get(), 0, 0, 0, 1, 1);
+                imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, 3, nuu, nullptr);
+                imm->CopyResource(gmA.sdSt[k].Get(), gmA.sdB[k].Get());
+            }
+            gOk = true; for (int k = 0; k < 2 && gOk; ++k) { D3D11_MAPPED_SUBRESOURCE mp{};
+                if (FAILED(imm->Map(gmA.sdSt[k].Get(), 0, D3D11_MAP_READ, 0, &mp))) { gOk = false; break; }
+                uint32_t u[4]; std::memcpy(u, mp.pData, 16); imm->Unmap(gmA.sdSt[k].Get(), 0); gsd[k][0] = int(u[0]); gsd[k][1] = int(u[1]); std::memcpy(&ggp[k], &u[2], 8); }
+            const auto tS1 = clk::now(); tS = ms(tS0, tS1);
+            if (gOk) { nullSeed = true; chain(gmA, fe::kMeterRF, gpuN); nullSeed = false; }   // the null-seed path: ci2 / px2 read Sd (t4)
+            tN = ms(tS1, clk::now());
+        }
         if (ok && !gmF.init && !gmF.broken) { gmF.meter = true; gmF.alignDbl = false; gm2Init(gmF); }
         if (ok && gmF.init && !gmF.broken) chain(gmF, fe::kMeterRF, gpuF);
         if (!ok || gmA.broken || gpu.size() != cpu.size() || gpu4.size() != cpu.size()) { veyra::log::warn("pushcore", std::format("TEST ONLY GPU meter align: tile {}: the GPU run or its read-back failed, no gate", j)); ok = false; break; }
         auto ndiff = [&](const std::vector<float>& a) { size_t n = 0; for (size_t i = 0; i < a.size(); ++i) n += std::memcmp(&a[i], &cpu[i], 4) != 0; return n; };
         size_t moved = 0; for (size_t i = 0; i < gpu.size(); ++i) moved += gpu[i] != float(seed[(i / 2) / (size_t(C) * C)][i % 2]);
+        const bool sdEq = gsd[0][0] == seed[0][0] && gsd[0][1] == seed[0][1] && gsd[1][0] == seed[1][0] && gsd[1][1] == seed[1][1];
+        const std::string sdl = !gOk ? std::string("GPU seed: n/a") : std::format("GPU seed slot 0 {} {} slot 2 {} {}: {} (gap bits {}); null-seed (GPU seed) chain vs CPU align: {} differ",
+            gsd[0][0], gsd[0][1], gsd[1][0], gsd[1][1], sdEq ? "EQUAL" : "DIFFER",
+            std::memcmp(ggp, gap, sizeof gap) == 0 ? std::string("equal") : std::format("differ: GPU {} {} CPU {} {}", ggp[0], ggp[1], gap[0], gap[1]),
+            gpuN.size() == cpu.size() ? std::format("{}", ndiff(gpuN)) : std::string("n/a"));
         std::string edge; for (int k = 0; k < 2; ++k) { edge += k ? " | slot 2:" : " slot 0:"; for (double e : es[k]) edge += std::format(" {:.2f}", e); }
         veyra::log::info("pushcore", std::format("TEST ONLY GPU meter align gate: shot {} triplet {} tile {}: seeds slot 0 {} {} slot 2 {} {}; GPU (double, RF {}) vs CPU align: {} of {} floats differ; "
-            "negative control RF 4: {} differ, float kernels: {} differ; values off the seed: {}; CPU search-edge % per level (3..0):{}", st.shot, st.triplet, j, seed[0][0], seed[0][1], seed[1][0], seed[1][1],
-            fe::kMeterRF, ndiff(gpu), gpu.size(), ndiff(gpu4), gpuF.size() == cpu.size() ? std::format("{}", ndiff(gpuF)) : std::string("n/a"), moved, edge));
+            "negative control RF 4: {} differ, float kernels: {} differ; values off the seed: {}; CPU search-edge % per level (3..0):{}; {}; ms CPU {:.1f} GPU RF8 chain {:.1f} GPU seed {:.1f} null-seed chain {:.1f}", st.shot, st.triplet, j, seed[0][0], seed[0][1], seed[1][0], seed[1][1],
+            fe::kMeterRF, ndiff(gpu), gpu.size(), ndiff(gpu4), gpuF.size() == cpu.size() ? std::format("{}", ndiff(gpuF)) : std::string("n/a"), moved, edge, sdl, ms(tC0, tC1), ms(tG0, tG1), tS, tN));
         const std::string base = gmATilesSet() ? dump + std::format(".s{}.p{}.t{}", st.shot, st.triplet, j) : dump;
-        if (!dump.empty()) for (const auto& [ext, v] : {std::pair<const char*, const std::vector<float>*>{".gpu", &gpu}, {".cpu", &cpu}, {".gpu4", &gpu4}, {".gpuf", &gpuF}}) {
+        if (!dump.empty()) for (const auto& [ext, v] : {std::pair<const char*, const std::vector<float>*>{".gpu", &gpu}, {".cpu", &cpu}, {".gpu4", &gpu4}, {".gpuf", &gpuF}, {".gpun", &gpuN}}) {
             if (FILE* f = std::fopen((base + ext).c_str(), "wb")) { std::fwrite(v->data(), 4, v->size(), f); std::fclose(f); } }
         }   // tiles
         imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 7, oldSrv); imm->CSSetUnorderedAccessViews(0, 8, oldUav, nullptr);
