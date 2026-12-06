@@ -36,7 +36,7 @@
 #include "PushCoreHold.h"          // ... and their compose pass
 #include "PushCoreTimer11.h"       // the route's D3D11 passes timed (PushCoreStats route block)
 #include "StageCost.h"             // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
-#include "VfgFastModel.h"          // P477: the per-pair VFG fast model rules (TEST ONLY gate PUSHMPC_TEST_VFG_FAST=1)
+#include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
@@ -312,7 +312,8 @@ static_assert(offsetof(PushCoreStats, debandMs) == PUSHCORE_STATS_SIZE_M2C, "Pus
 static_assert(offsetof(PushCoreStats, fullCostRecentP95Ms) == PUSHCORE_STATS_SIZE_HUD_LOCK, "PushCoreStats route block offset");
 static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats stage block offset");
 static_assert(offsetof(PushCoreStats, vfgFastLoaded) == PUSHCORE_STATS_SIZE_STAGE_COST, "PushCoreStats stage block layout");
-static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_VFG_FAST, "PushCoreStats VFG fast block layout (P492)");
+static_assert(offsetof(PushCoreStats, liveMultiplierMax) == PUSHCORE_STATS_SIZE_VFG_FAST, "PushCoreStats live multiplier block offset (P663)");
+static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_LIVE_MULT, "PushCoreStats live multiplier block layout (P663)");
 // TEST ONLY (round 17: which part of the held-frame route changes a frame; no host sets it and it is no user setting):
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
@@ -332,11 +333,19 @@ bool grainMeterTest() {
     static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER"));
     return on;
 }
-// TEST ONLY (P477, ladder rung 2): PUSHMPC_TEST_VFG_FAST=1 loads the engine's per-pair VFG fast model for files
-// (VfgFastModel.h) and lets the renderer's level 3 run a pair on it. Unset: today's behaviour (no fast model, levels 0..2).
-bool vfgFastTest() {
-    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_VFG_FAST"); return e && std::string(e) == "1"; }();
-    return on;
+// P591: pin EnhancementSettings::vfgPerfOptimized = false on NVIDIA where the engine has the field (Veyra 2.2.4+); a no-op
+// on older engines. Compile-proven only on g6eng (no field there).
+template <class S> inline void PinVfgPerfOptimized(S& s, bool nvidia)
+{
+    if constexpr (requires { s.vfgPerfOptimized = false; }) { if (nvidia) s.vfgPerfOptimized = false; }
+    else { (void)s; (void)nvidia; }
+}
+// P583 (ladder rung 2 on by default): the engine's per-pair VFG fast model for files (VfgFastModel.h) is asked for on every
+// frame-generation graph but the quick-start one; the renderer's level 3 runs a pair on it. TEST ONLY knob:
+// PUSHMPC_TEST_VFG_FAST=0 turns it off (the "no rung 2" row: levels 0..2 as before P477). Read once per process.
+const char* vfgFastKnob() {
+    static const char* const v = [] { const char* e = std::getenv("PUSHMPC_TEST_VFG_FAST"); return e ? _strdup(e) : static_cast<char*>(nullptr); }();
+    return v;
 }
 // TEST ONLY (P515): PUSHMPC_TEST_GPU_METER_ALIGN=1: the meter's align on the GPU (double kernels; step 3b). Read once per process; off: nothing created.
 bool gpuMeterAlignTest() {
@@ -3138,6 +3147,9 @@ struct PushCore {
         s.nrRuntime = NrRuntime::Ampere;
         const uint32_t vendor = ctx.adapter().vendorId;
         const bool nvidia = vendor == 0x10DE, amd = vendor == 0x1002;
+        // P591 (P573/P582): the engine's DirectML VFG route (2.2.4 vfgPerfOptimized, default true) stays off on NVIDIA until its
+        // DML gates pass, so routing cannot flip silently; engines without the field (g6eng) compile this away
+        PinVfgPerfOptimized(s, nvidia);
         // frame generation method (tryFg: the asked-for one, or the next of the fallback chain)
         uint32_t cap = PUSHCORE_MAX_MULTIPLIER;   // VFG
         switch (tryFg) {
@@ -3385,6 +3397,7 @@ struct PushCore {
         if (!store.load(session)) { fail("chain session not loaded: " + narrow(store.error())); return false; }
         const auto& configuration = session.configurations[size_t(session.active)];
         configuration.apply(s);
+        PinVfgPerfOptimized(s, ctx.adapter().vendorId == 0x10DE);   // P591: the chain-session path too
         order = veyra::engine::runtimeOrder(configuration.chain);
         return true;
     }
@@ -3904,14 +3917,16 @@ struct PushCore {
 #endif
         // initializePreview(), file branch:
         gd.vfgAsyncSubmission = options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Vfg;
-        // P477 (TEST ONLY, PUSHMPC_TEST_VFG_FAST=1): the per-pair fast model for files; unset = false, as before.
+        // P583: the per-pair fast model for files, on by default (not on the quick-start graph; PUSHMPC_TEST_VFG_FAST=0 = off).
         // A coarse pre-filter before the graph and its primary model allocate; the engine's own VRAM check decides.
         {
             const uint64_t outW = gd.srOutputWidth ? gd.srOutputWidth : gd.sourceWidth, outH = gd.srOutputHeight ? gd.srOutputHeight : gd.sourceHeight;
-            fastAsked = pmvfgfast::FastModelWanted(vfgFastTest() && options.fg, gd.vfgAsyncSubmission, gd.vfgQuality,
+            const bool fastOn = pmvfgfast::FastModelEnabled(vfgFastKnob(), quickGraph, options.fg);
+            fastAsked = pmvfgfast::FastModelWanted(fastOn, gd.vfgAsyncSubmission, gd.vfgQuality,
                                                    engine::vfgMixedQuality(gd.vfgQuality), freeVideoMemory() >> 20, outW * outH);
-            if (vfgFastTest()) veyra::log::info("pushcore", std::format("VFG fast model (test): asked={} quality={} output={}x{} freeMB={}",
-                                                                         fastAsked, gd.vfgQuality, outW, outH, freeVideoMemory() >> 20));
+            if (options.fg && gd.vfgAsyncSubmission)
+                veyra::log::info("pushcore", std::format("VFG fast model: asked={} quality={} output={}x{} freeMB={}{}", fastAsked, gd.vfgQuality, outW, outH,
+                                                         freeVideoMemory() >> 20, quickGraph ? " (quick-start graph: the full graph loads it)" : !fastOn ? " (off: PUSHMPC_TEST_VFG_FAST=0, TEST ONLY)" : ""));
         }
         // live 2X sources only; E-ABI EXT_VFG_MIXED bit 1: Veyra's own rule (EngineController: async VFG, High at >= 3x or
         // auto-regulate, multiplier >= 2). rel/1.0 merge: either source asks for the fast fallback; only the P477 test path
@@ -4003,7 +4018,7 @@ struct PushCore {
         // code 5 only when the second model is really there; otherwise every pair stays on today's levels 0..2
         if (fastAsked && started) {
             fastAsked = graph->vfgFastReady();
-            veyra::log::info("pushcore", std::format("VFG fast model (test): loaded={}", fastAsked));
+            veyra::log::info("pushcore", std::format("VFG fast model: loaded={}", fastAsked));
         } else fastAsked = false;
 #ifdef VEYRA_FSRSR_PROVIDER_OVERRIDE
         if (xessSr) gfx::FsrSrBackend::setProviderOverride(nullptr);
@@ -7540,6 +7555,9 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     // P492: the VFG fast model block (ladder rung 2): loaded = the engine really loaded it on this VFG graph (fastAsked after
     // vfgFastReady; false when the graph did not start, on every other route, and with the test switch off); fgFast is counted on submit
     core->st.vfgFastLoaded = core->fastLive() ? 1u : 0u;
+    // P663: the live multiplier block: the one rule (liveMultiplierOk) is monotone in k (true for every 2..graphMultiplier once its
+    // route test passes), so its value at 2 says whether every k up to the built multiplier can be set live
+    core->st.liveMultiplierMax = core->liveMultiplierOk(2) ? core->graphMultiplier : 0u;
     core->st.cutGuardCuts = core->cutsSeen.load(std::memory_order_relaxed) + (core->xguard ? core->xguard->cuts() : 0);   // + the XeFG route's own guard
     core->st.subtitleHoldState = core->subtitleState.load(std::memory_order_relaxed);
     core->st.subtitleHoldPixels = core->subtitlePixels.load(std::memory_order_relaxed);

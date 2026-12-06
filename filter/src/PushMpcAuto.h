@@ -427,6 +427,59 @@ struct Costs {
     // not a cost: the running graph's cut guard for Decide's hysteresis (1 with optical flow, 0 scene score only, -1 no
     // graph or no frame generation). Set by the caller from the applied settings; never learned or saved.
     int guardFlowRunning = -1;
+    // P583 (E, not costs either): the running graph's frame generation for Decide's tier hysteresis (TierHoldMs): method
+    // (FgMethod as int, 0 = none), quality (as Choice::fgQuality), built multiplier. Set by the caller from the applied
+    // settings; never learned or saved. Unset (0 / -1 / 0) = no running tier: Decide as before.
+    int fgRunningMethod = 0, fgRunningQ = -1, fgRunningMult = 0;
+    // P597 (design notes-p579 3B, not a cost): the running VFG graph has rung 2 (the fast model, quality-1 per pair, live)
+    // loaded. Set by the caller from the ladder's availability; never learned or saved. False = Decide as before.
+    bool rung2Loaded = false;
+    // P676 (B1, not a cost): the FG ladder's per-frame-cost cap on Auto's own upscaler choices (runtime only, never learned or
+    // saved). Nested codes, larger = cheaper: 1 = Auto's anime upscaler off (the driver / shader upscaler instead), 2..4 = also
+    // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned), 5 = also Auto's deband off (P801, the
+    // last rung; after frame generation is planned). Pinned values ignore it. 0 = no cap.
+    int ladderUpCap = 0;
+};
+inline constexpr int kLadderUpCapMax = 5;  // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
+// P597 (B): with rung 2 loaded, the RUNNING VFG tier (q >= 1, multipliers up to the running one) is costed in the tier /
+// multiplier choice at the fast model's per-pair cost (q-1): rung 2 carries an overrun live, so Auto does not swap to a
+// q-1 graph at the same multiplier. P603: on both presets (Prefer visuals too: P603 R3, running High 4x over budget keeps
+// High 4x at the same VSR level where the gated rule stepped to 3x); the swap behind it after 10 s is Rung2SwapLatch. The VSR
+// fill, the quality upgrade and the predicted plan stay on the true cost (else the fill takes the room and rung 2 never leaves).
+inline bool Rung2Carries(const Costs& c, FgMethod m, int q, int mm)
+{
+    return c.rung2Loaded && m == FgMethod::Vfg && c.fgRunningMethod == int(FgMethod::Vfg) && q >= 1 && q == c.fgRunningQ && mm >= 2 && mm <= c.fgRunningMult;
+}
+// P583 (design notes-p579 3E): Auto's memory of the running FG tier. A candidate that LOWERS the running FG quality must beat
+// it by more than kTierHoldMs: the running (method, quality) gets that much more budget at multipliers up to the running one
+// (the cut guard's kGuardFlowHoldMs idiom). Raises get no slack (they keep the 5 % spare). 1.5 ms: the 12-06 logs showed
+// Medium 8x predicted 27.3-28.1 of 28.4 ms with sub-ms row-to-row drift of the learned terms (a knife edge of <= 0.8 ms);
+// 1.5 ms covers about twice that and is about 5 % of that budget. From logs + replay, not from a perf number on this PC.
+constexpr double kTierHoldMs = 1.5;
+inline double TierHoldMs(const Costs& c, FgMethod m, int q, int mm)
+{
+    if (c.fgRunningMethod == 0 || c.fgRunningQ < 0 || c.fgRunningMult < 2) return 0.0;
+    return int(m) == c.fgRunningMethod && q == c.fgRunningQ && mm <= c.fgRunningMult ? kTierHoldMs : 0.0;
+}
+// P583 (E): a lateral trade at the same multiplier and method: the FG quality one way and the upscaler's level the other
+// (q1 L3 -> q0 L4 and back: IsUpgrade counted both directions as an upgrade). Applies only on an input change, a content
+// settle, or while the running plan is over budget (the admission stepped down or rung 2 carries it); never from "room for
+// more" and never on a route arm alone.
+inline bool LateralTrade(int fromQ, int toQ, int fromL, int toL)
+{
+    return (toQ > fromQ && toL < fromL) || (toQ < fromQ && toL > fromL);
+}
+inline bool LateralApplies(bool inputs, bool contentSettle, bool overBudget) { return inputs || contentSettle || overBudget; }
+// P583 (E): the held-frame route's arm / disarm counts for Auto only once that state held kRouteDwellMs (the 12-06 logs: the
+// gate flapped every 2-7 s and every arm re-ran the stateless Decide). Until then the measured-cost path's pacing applies.
+constexpr double kRouteDwellMs = 10000.0;
+struct RouteDwell {
+    bool state = false; double sinceMs = -1;
+    bool Settled(bool counted, double nowMs)
+    {
+        if (sinceMs < 0 || counted != state) { state = counted; sinceMs = nowMs; }
+        return nowMs - sinceMs >= kRouteDwellMs;
+    }
 };
 
 // Round 12b: what the graph's measured rest (its span minus the timed stages, the cut guard and deband; ms at 4K per card
@@ -489,6 +542,7 @@ struct Choice {               // resolved values for pushcore and the filter
     uint32_t holdFlags = 0;   // PUSHCORE_HOLD_* bits (pushcore_abi.h)
     std::wstring animModeNote;
     double predictedMs = 0, budgetMs = 0;
+    bool rung2Carried = false;   // P597 (B): the running VFG tier kept at this multiplier because rung 2 carries its overrun live
     double routeMs = 0;       // of predictedMs: the armed held-frame route's measured work (Source.route; 0 = none; counted since round 10)
     std::wstring smootherNote, sharperNote, cleanNote, hdrNote, debandNote, stoppedAt, fgNote, qualityNote;
     bool sameGraph(const Choice& o) const { return sr == o.sr && srLevel == o.srLevel && srFamily == o.srFamily && multiplier == o.multiplier && nr == o.nr && hdr == o.hdr && outW == o.outW && outH == o.outH && fgMethod == o.fgMethod && fgQuality == o.fgQuality && srMethod == o.srMethod && animeModel == o.animeModel; }
@@ -1024,7 +1078,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     const bool asked = s.upscaler == Upscaler::Anime;
     if (g.has(kCapAnimeSr) && (asked || (r.animation && r.policy.animeUpscaler)) && !atOutput && src.h <= 1080) {
         const bool driverVsr = g.has(kCapRtxVsr) || g.has(kCapIvsr);   // the driver VSRs this Auto runs (RTX VSR, Intel VSR)
-        const bool autoWants = s.upscaler == Upscaler::Auto && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
+        const bool autoWants = s.upscaler == Upscaler::Auto && c.ladderUpCap < 1 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
                                pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, src.hdr ? 16 : 1);
         // the _DS (denoise + sharpen) variants only where the policy allows them (hand-drawn): on rendered CG they are
         // further from the master than the default scaler (measured), so the plain model even at a low bitrate
@@ -1155,6 +1209,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 
     // --- frame generation: method, multiplier (base quality), then the quality upgrade
     struct Pick { FgMethod m = FgMethod::Vfg; int mult = 1; int q = 1; std::wstring stop; };
+    // P597 (B): the FG cost the tier / multiplier choice counts (rung 2's per-pair cost for the running tier, Rung2Carries)
+    auto fgChoiceCost = [&](FgMethod m, int q, int mm) { return FgCost(c, m, Rung2Carries(c, m, q, mm) ? q - 1 : q, mm, pixFg); };
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
         // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
         // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
@@ -1171,10 +1227,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
             // the plan at mm: frame generation, the cut guard's test (always with frame generation), the renderer's work
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
-            const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
+            const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
             const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
-            if (cost > r.budgetMs) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
-            if (cost + spare > r.budgetMs) {
+            const double tierHold = TierHoldMs(c, m, q, mm);   // P583: the running tier keeps its multiplier within kTierHoldMs
+            if (cost > r.budgetMs + tierHold) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
+            if (cost + spare > r.budgetMs + tierHold) {
                 brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{}; a new frame on every refresh of a fixed {:.2f} Hz needs {:.0f} ms spare)",
                                   FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), d.refreshHz, spare);
                 break;
@@ -1197,8 +1254,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     int visTier = 0;
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
     auto fitsAt = [&](FgMethod m, int q, int mm, double base) {
-        const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
-        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) <= r.budgetMs;
+        const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
+        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) <= r.budgetMs + TierHoldMs(c, m, q, mm);   // P583 tier hold
     };
     auto chooseFg = [&](double base) {
         Pick p;
@@ -1360,6 +1417,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         } else r.qualityNote = QualityName(r.fgMethod, r.fgQuality);
     } else if (r.multiplier >= 2) r.qualityNote = std::wstring(QualityName(r.fgMethod, r.fgQuality)) + L" (your choice)";
 
+    // P801 (C2): the FG ladder's code 5 = Auto's deband off, the last per-frame-cost rung. After frame generation and its quality are
+    // planned (the freed time never raises them: LadderUpCapNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
+    // P809: not under the battery Light profile (it turns the deband off below anyway: code 5 would plan the same graph and give up once)
+    if (c.ladderUpCap >= 5 && deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
+        deband = false; debandMs = 0; r.deband = false; r.debandNote = L"off for now, to keep the frame rate";
+    }
+
     // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
     r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
     const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs;
@@ -1374,7 +1438,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             const double flowMs = r.multiplier >= 2 && g.rtx() ? c.guardFlow * c.card : 0.0;
             const double holdMs = c.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
             const double flowRes = rtxSr && flowMs > 0 && fixedCost + guardMs + flowMs + vsr(level) <= r.budgetMs + holdMs ? flowMs : 0.0;
-            if (rtxSr) while (level < 4 && fixedCost + guardMs + flowRes + vsr(level + 1) <= r.budgetMs) ++level;
+            // P676: the ladder's per-frame-cost cap (Auto's level only; a pinned level never reaches here)
+            const int lvMax = c.ladderUpCap >= 2 ? std::max(1, 5 - std::min(c.ladderUpCap, 4)) : 4;   // P801: codes 4 and 5 keep level 1
+            if (rtxSr) while (level < lvMax && fixedCost + guardMs + flowRes + vsr(level + 1) <= r.budgetMs) ++level;
+            if (rtxSr && level > lvMax) level = lvMax;
             r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);
         } else if (scale > 1.05) {
             r.sharperNote = std::format(L"off, the video already fills the {}x{} screen", d.width, d.height);
@@ -1392,6 +1459,12 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (r.artifactReduction) r.srFamily = int(VsrStyle::Standard);
     r.outW = srOn && !atOutput ? upW : src.w; r.outH = srOn && !atOutput ? upH : src.h;
     r.predictedMs = fixedCost + (srOn ? VsrCost(c, level, atOutput, pixOut, r.srFamily, method) : 0);
+    // P597 (B): the running tier kept only because rung 2 carries it: its true plan (the fit test with the fixed-refresh spare) misses
+    if (r.multiplier >= 2 && Rung2Carries(c, r.fgMethod, r.fgQuality, r.multiplier)) {
+        const double trueCost = r.predictedMs + c.guardScore * c.card;
+        r.rung2Carried = trueCost + (EveryRefresh(d, fps * r.multiplier) ? kFixedRefreshSpareMs : 0.0) > r.budgetMs + TierHoldMs(c, r.fgMethod, r.fgQuality, r.multiplier);
+        if (r.rung2Carried) r.qualityNote += std::format(L"; VFG {} per pair on demand (rung 2) instead of a {} graph", QualityName(r.fgMethod, r.fgQuality - 1), QualityName(r.fgMethod, r.fgQuality - 1));
+    }
     if (srOn && !atOutput) r.sharperNote += styleNote;
     if (!methodNote.empty()) r.sharperNote += methodNote;
     r.smootherNote = r.multiplier >= 2 ? std::format(L"{} {}x, {:.1f} fps{}", FgMethodLabel(r.fgMethod, g), r.multiplier, fps * r.multiplier,
@@ -1406,7 +1479,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         // hysteresis (P324): a running guard with optical flow keeps it unless it is more than kGuardFlowHoldMs over
         // (a guard change rebuilds the graph; a settings swap on the same clip must not flip it 3 -> 1)
         const bool fits = r.predictedMs + flowMs <= r.budgetMs;
-        r.guardFlow = fits || (c.guardFlowRunning == 1 && r.predictedMs + flowMs <= r.budgetMs + kGuardFlowHoldMs);
+        r.guardFlow = fits || (c.guardFlowRunning == 1 && (r.predictedMs + flowMs <= r.budgetMs + kGuardFlowHoldMs || r.rung2Carried));   // P597: a carried plan keeps the running guard (a guard change is a rebuild)
         if (r.guardFlow) r.predictedMs += flowMs;
         r.guardNote = r.guardFlow ? (fits ? std::wstring(L"with optical flow") : std::format(L"with optical flow (kept from the running graph, {:.1f} ms over)", r.predictedMs - r.budgetMs))
                                   : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
@@ -1515,6 +1588,21 @@ inline double BitsPerPixel(double bitsPerSecond, UINT w, UINT h, double fps, DWO
     // 4K needs about 2.8x the bits of 1080p, not 4x); the thresholds below are set at 1080p
     const double pix = double(w) * h;
     return bitsPerSecond * CodecEfficiency(fourcc) / (pix * fps) * std::pow(pix / (1920.0 * 1080.0), 0.25);
+}
+
+// P676 (B1): the FG ladder's next per-frame-cost step. base = Auto's plan this tick; trial(k) = Decide under Costs.ladderUpCap k
+// with the multiplier capped at the running one. The smallest code in (taken, kLadderUpCapMax] whose plan keeps the multiplier,
+// the FG method and quality and costs strictly less; 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a
+// pinned upscaler gives the same plan -> 0)
+// P809: a pinned upscaler with Auto's deband on goes 0 -> 5 directly (codes 1-4 change nothing there); correct, no extra rule
+template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken, Trial&& trial)
+{
+    if (base.multiplier < 2) return 0;
+    for (int k = std::max(0, taken) + 1; k <= kLadderUpCapMax; ++k) {
+        const Choice t = trial(k);
+        if (t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6) return k;
+    }
+    return 0;
 }
 
 // ------------------------------------------------------------------------------------------------ VRR (G-SYNC)

@@ -2597,6 +2597,13 @@ static void TestVfgFastModel()
     Check(!FastModelWanted(true, true, 2, true, 20000, px4k), "VFG fast: the mixed tier keeps its second slot");
     Check(!FastModelWanted(false, true, 2, false, 20000, px4k) && !FastModelWanted(true, false, 2, false, 20000, px4k), "VFG fast: off unless enabled and the backend is VFG");
     Check(!FastModelWanted(true, true, 2, false, 8000, px8k) && FastModelWanted(true, true, 2, false, 10000, px8k), "VFG fast: 8K needs 10 GB free");
+    // P583: on by default; PUSHMPC_TEST_VFG_FAST=0 is the test-off knob; never on the quick-start graph; FG off = off
+    Check(FastModelEnabled(nullptr, false, true) && FastModelEnabled("1", false, true) && FastModelEnabled("", false, true), "VFG fast (P583): on by default (unset, 1, empty)");
+    Check(!FastModelEnabled("0", false, true), "VFG fast (P583): PUSHMPC_TEST_VFG_FAST=0 turns it off");
+    Check(!FastModelEnabled(nullptr, true, true) && !FastModelEnabled(nullptr, false, false), "VFG fast (P583): not on the quick-start graph, not without FG");
+    Check(FastModelWanted(FastModelEnabled(nullptr, false, true), true, 1, false, 8000, px4k) && !FastModelWanted(FastModelEnabled(nullptr, false, true), true, 0, false, 20000, px4k)
+          && !FastModelWanted(FastModelEnabled(nullptr, false, true), true, 2, true, 20000, px4k) && !FastModelWanted(FastModelEnabled(nullptr, false, true), true, 1, false, 4299, px4k),
+          "VFG fast (P583): default on loads at Medium/High; Low, mixed and short VRAM still none");
     // levels 0..2 keep today's admit(); level 3 = fast pair, or the full group without the fast model (never a step-down)
     bool same = true;
     for (int w = 0; w < 2; ++w) for (int c = 0; c < 2; ++c) for (int h = 0; h < 2; ++h) for (int m = 1; m <= 10; ++m) for (int l = 0; l <= 2; ++l) for (int f = 0; f < 2; ++f) {
