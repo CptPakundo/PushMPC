@@ -480,12 +480,19 @@ typedef struct PushCoreStats {
     uint32_t vfgFastLoaded;
     uint32_t vfgFastReserved;
     uint64_t fgFast;
+    /* Appended (P663, the live multiplier block; present when the returned structSize >= PUSHCORE_STATS_SIZE_LIVE_MULT; an older
+       core returns a smaller structSize and leaves it as the caller set it): liveMultiplierMax = the graph's built multiplier when
+       this graph can change its multiplier live (no rebuild) for every k from 2 up to it, else 0; a live change to k is possible
+       exactly when 2 <= k <= liveMultiplierMax (the core's own rule, liveMultiplierOk, is the one owner). */
+    uint32_t liveMultiplierMax;
+    uint32_t liveMultiplierReserved;
 } PushCoreStats;
 #define PUSHCORE_STATS_SIZE_M2C 144u        /* sizeof(PushCoreStats) before the deband fields (x64) */
 #define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to hudLockReserved (x64): before the route block */
 #define PUSHCORE_STATS_SIZE_ROUTE_COST 552u /* sizeof(PushCoreStats) up to routeCostReserved (x64): before the stage block */
 #define PUSHCORE_STATS_SIZE_STAGE_COST 752u /* sizeof(PushCoreStats) up to stageReserved (x64): before the VFG fast block */
-#define PUSHCORE_STATS_SIZE_VFG_FAST 768u   /* sizeof(PushCoreStats) with the VFG fast block (x64, P492) */
+#define PUSHCORE_STATS_SIZE_VFG_FAST 768u   /* sizeof(PushCoreStats) up to fgFast (x64, P492): before the live multiplier block */
+#define PUSHCORE_STATS_SIZE_LIVE_MULT 776u  /* sizeof(PushCoreStats) with the live multiplier block (x64, P663) */
 
 /* Per-source-frame GPU timestamp sample (D3D12 queue timestamps; ms, < 0 = not measured). */
 typedef struct PushCoreGpuTiming {

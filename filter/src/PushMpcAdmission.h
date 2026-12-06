@@ -159,6 +159,22 @@ inline int LadderHalfPublished(int prevHalf, int ladderCap, int k, bool autoOwns
 {
     return ladderCap > 0 ? prevHalf : LadderHalfMult(k, autoOwnsMult, liveOk, evenCadence);
 }
+// P663: the half-step's inputs from their sources. k = the APPLIED multiplier (on screen, m_mult), not the built one.
+// liveMultMax: PushCoreStats.liveMultiplierMax as the delivery tick cached it (0 = an older core, a failed call, no live path);
+// statsOk: that cache was taken on this graph (its ladder epoch); handover: an old graph was still attached when it was taken
+// (the stats then describe the NEW graph while m_mult is still the old one's: no half). autoOwnsMult: Auto's s.smoother == kAuto
+// (pinned values win). evenFor: the applied multiplier whose half Auto found even on the display (Decide's own test at k/2:
+// d.vrr || CadenceEven(refresh, fps * k/2)), 0 = none; a value for another multiplier (a stale Auto tick) counts as uneven.
+struct LadderHalfSrc { int appliedMult = 0; bool statsOk = false; int liveMultMax = 0; bool handover = false; bool autoOwnsMult = false; int evenFor = 0; };
+// the one reader of the core field: 0 for a failed call or an older core (structSize below the live multiplier block, liveMultSize =
+// PUSHCORE_STATS_SIZE_LIVE_MULT), which never half-steps
+inline int LadderLiveMultMax(bool statsOk, uint32_t structSize, uint32_t liveMultSize, uint32_t liveMultiplierMax) { return statsOk && structSize >= liveMultSize ? int(liveMultiplierMax) : 0; }
+inline bool LadderHalfLiveOk(const LadderHalfSrc& s) { return s.statsOk && !s.handover && s.appliedMult >= 2 && s.appliedMult <= s.liveMultMax; }
+inline bool LadderHalfEven(const LadderHalfSrc& s) { return s.evenFor > 0 && s.evenFor == s.appliedMult; }
+inline int LadderHalfFromSrc(int prevHalf, int ladderCap, const LadderHalfSrc& s)
+{
+    return LadderHalfPublished(prevHalf, ladderCap, s.appliedMult, s.autoOwnsMult, LadderHalfLiveOk(s), LadderHalfEven(s));
+}
 // the ladder's cap merged with the delivery check's own (both 0 = none): the lower non-zero wins. The ladder never writes into
 // the delivery check's DeliveryCap (its 60 s lift rule and failure counts stay its own)
 inline int LadderCapMerged(int deliveryCap, int ladderCap)

@@ -2092,6 +2092,49 @@ int main()
                       std::format(L"up landed {} (rung 2 after {}), down landed {} (level after {}); old scheme partial {}; chain {} {} sent {}; keep-level {}",
                           upLanded, a1.pos.rung2On, downLanded, a2.pos.level, oldPartial, c1, c2, sent, a4.pos.level));
             }
+            // P663: the half-step's inputs from their sources (LadderHalfFromSrc). Base = every input says yes at applied 8x -> half 4;
+            // each row flips ONE input and keeps the base as its sensitivity arm (the base must give 4, else the row proves nothing)
+            {
+                const LadderHalfSrc base{ 8, true, 8, false, true, 8 };
+                const int hBase = LadderHalfFromSrc(0, 0, base);
+                {
+                    // liveOk from the core field: live up to 7 (k 8 not live) -> none; up to 8 -> 4; an older core (structSize 768
+                    // < 776) or a failed call reads 0 -> none
+                    LadderHalfSrc a = base; a.liveMultMax = 7; LadderHalfSrc z = base; z.liveMultMax = 0;
+                    const int older = LadderLiveMultMax(true, 768u, 776u, 8u), failed = LadderLiveMultMax(false, 776u, 776u, 8u), now = LadderLiveMultMax(true, 776u, 776u, 8u);
+                    check(hBase == 4 && LadderHalfFromSrc(0, 0, a) == 0 && LadderHalfFromSrc(0, 0, z) == 0 && older == 0 && failed == 0 && now == 8,
+                          L"ladder half (P663 liveOk): from the core's liveMultiplierMax: k above it, no live path, an older core or a failed call give no half (the field at k gives 4)",
+                          std::format(L"base {}, live 7 -> {}, live 0 -> {}; reader older {} failed {} new {}", hBase, LadderHalfFromSrc(0, 0, a), LadderHalfFromSrc(0, 0, z), older, failed, now));
+                }
+                {
+                    // the swap handover window: the new graph's stats say live up to 8 while the applied multiplier is still the old
+                    // graph's; and a cache taken on another ladder epoch (statsOk false): both no half; the same inputs without -> 4
+                    LadderHalfSrc ho = base; ho.handover = true; LadderHalfSrc ep = base; ep.statsOk = false;
+                    LadderHalfSrc old6 = base; old6.appliedMult = 6; old6.evenFor = 6; old6.handover = true;   // old graph at 6x, new one live up to 8
+                    LadderHalfSrc old6Arm = old6; old6Arm.handover = false;
+                    check(LadderHalfFromSrc(0, 0, ho) == 0 && LadderHalfFromSrc(0, 0, ep) == 0 && LadderHalfFromSrc(0, 0, old6) == 0 && hBase == 4 && LadderHalfFromSrc(0, 0, old6Arm) == 3,
+                          L"ladder half (P663 handover): no half while an old graph is attached (stats = new graph, m_mult = old) or from another epoch's stats (without: 4 / 3)",
+                          std::format(L"handover {}, other epoch {}, old 6x in handover {} (arm {})", LadderHalfFromSrc(0, 0, ho), LadderHalfFromSrc(0, 0, ep), LadderHalfFromSrc(0, 0, old6), LadderHalfFromSrc(0, 0, old6Arm)));
+                }
+                {
+                    // pinned values win: a pinned multiplier never half-steps; Auto owning it gives 4
+                    LadderHalfSrc pin = base; pin.autoOwnsMult = false;
+                    check(LadderHalfFromSrc(0, 0, pin) == 0 && hBase == 4, L"ladder half (P663 autoOwnsMult): a pinned multiplier never half-steps (Auto's own: 4)",
+                          std::format(L"pinned {}, auto {}", LadderHalfFromSrc(0, 0, pin), hBase));
+                }
+                {
+                    // evenCadence: Auto found the half uneven (0) or its value is for another multiplier (a stale tick: 4) -> none; and
+                    // the Auto-side test itself: 8x of 23.976 at 120 Hz (half 4 = 95.9 fps) is uneven, at 96 Hz even, VRR always even
+                    LadderHalfSrc un = base; un.evenFor = 0; LadderHalfSrc st = base; st.evenFor = 4;
+                    const bool e120 = CadenceEven(120.0, 23.976 * 4), e96 = CadenceEven(95.904, 23.976 * 4);
+                    check(LadderHalfFromSrc(0, 0, un) == 0 && LadderHalfFromSrc(0, 0, st) == 0 && hBase == 4 && !e120 && e96,
+                          L"ladder half (P663 evenCadence): an uneven half or a stale Auto value blocks the half (even, for this multiplier: 4); Decide's test at k/2",
+                          std::format(L"uneven {}, stale {}, even {}; 95.9 fps at 120 Hz even {}, at 95.904 Hz {}", LadderHalfFromSrc(0, 0, un), LadderHalfFromSrc(0, 0, st), hBase, e120, e96));
+                }
+                // the cap on keeps the frozen half whatever the inputs say now (P613), cap off follows them
+                check(LadderHalfFromSrc(4, 4, LadderHalfSrc{ 4, true, 8, true, false, 0 }) == 4 && LadderHalfFromSrc(4, 0, LadderHalfSrc{ 4, true, 8, true, false, 0 }) == 0,
+                      L"ladder half (P663): with the ladder cap on the published half stays frozen; with it off it follows the sources", L"");
+            }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
         // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs
