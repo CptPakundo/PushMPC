@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 #include "vrr_probe.h"   // LinuxVrrActive: VRR for Auto's cadence (DecidePortableK callers)
 
 namespace pmvs {
@@ -94,6 +95,40 @@ inline bool IsVfgEmaMethod(const std::string& v)
 // every VFG-EMA path is marked (the conservative side); ep is the pmml EP ("trt-rtx", "webgpu", ...).
 inline bool VfgEmaExperimental(const std::string& ep) { (void)ep; return true; }
 inline std::string VfgEmaLabel(const std::string& ep) { return std::string(kVfgEmaName) + " on " + ep + (VfgEmaExperimental(ep) ? " (Experimental)" : ""); }
+// fg_method and VFG-EMA's measured candidates (tiers vfg*), the native mpv ml engines' rule (the same as vsplugin ml_vs.cpp
+// MlCreate): the off switch wins (vfg* dropped; a VFG word only logs a note); fg_method PushFlow drops vfg*; a VFG word
+// (IsVfgEmaMethod) without ml_backend pins VFG-EMA: only its candidates stay, none measured at this size = error.
+// R: any type with .candidate.tier (pmml::ProbeResult; the tests use their own)
+struct VfgMethodPick { bool pinned = false; std::string error, note; };
+template <class R>
+VfgMethodPick ApplyVfgMethod(std::vector<R>* r, const std::string& method, bool switchedOff, bool backendAsked, int w, int h)
+{
+    VfgMethodPick p;
+    auto isVfg = [](const R& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
+    std::string l;
+    for (char ch : method) if (!std::isspace(static_cast<unsigned char>(ch))) l += char(std::tolower(static_cast<unsigned char>(ch)));
+    if (switchedOff || l == "pushflow") r->erase(std::remove_if(r->begin(), r->end(), isVfg), r->end());
+    if (!IsVfgEmaMethod(method) || backendAsked) return p;
+    if (switchedOff) { p.note = "fg_method " + method + ": VFG-EMA is switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0): Auto without it"; return p; }
+    r->erase(std::remove_if(r->begin(), r->end(), [&](const R& x) { return !isVfg(x); }), r->end());
+    p.pinned = true;
+    if (r->empty()) p.error = "fg_method " + method + ": " + kVfgEmaName + " is not measured at " + std::to_string(w) + "x" + std::to_string(h) + " (pmml_cli auto with the weights installed)";
+    return p;
+}
+// pinned VFG-EMA that does not keep up at the measured cost: the best-ranked candidate that passed its correctness gate
+// (.ok), nullptr when none did (then VfgPinNoGateMessage). rank: pmml::qualityRank on .candidate
+template <class R, class Rank>
+const R* BestGatePassed(const std::vector<R>& r, Rank rank)
+{
+    const R* best = nullptr;
+    for (const auto& x : r)
+        if (x.ok && (!best || rank(x.candidate) > rank(best->candidate))) best = &x;
+    return best;
+}
+inline std::string VfgPinNoGateMessage(const std::string& method, const std::string& chooseWhy)
+{
+    return "fg_method " + method + ": no measurement of " + kVfgEmaName + " passed its correctness gate (" + chooseWhy + ")";
+}
 // a DirectX 12 hardware GPU pushcore knows (families 1..12; 0 = unknown / no hardware adapter)
 inline bool IsD3d12Family(uint32_t f) { return f >= 1 && f <= 12; }
 // PUSHCORE_CAP_PUSHFLOW 2, PUSHCORE_CAP_FSR_FG 3, PUSHCORE_CAP_AMDFRC 5 (pushcore_abi.h; this header has no OS includes)

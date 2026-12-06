@@ -307,6 +307,53 @@ static void TestSelection()
     CHECK(VfgEmaLabel("webgpu") == std::string(kVfgEmaName) + " on webgpu (Experimental)", "label: %s", VfgEmaLabel("webgpu").c_str());
     CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
     CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");
+    // fg_method and VFG-EMA's candidates (ApplyVfgMethod / BestGatePassed: the native mpv ml engines' rule, as ml_vs.cpp).
+    // Each row has a sensitivity arm: the same input with one thing wrong must give a different answer.
+    {
+        struct Cand { std::string tier; int rank; };
+        struct Res { bool ok; Cand candidate; };
+        const std::vector<Res> all = { { true, { "fast", 5 } }, { true, { "balanced", 6 } }, { true, { "vfg16", 16 } }, { false, { "vfg18", 18 } } };
+        auto hasVfg = [](const std::vector<Res>& r) { for (const auto& x : r) if (x.candidate.tier.rfind("vfg", 0) == 0) return true; return false; };
+        auto onlyVfg = [](const std::vector<Res>& r) { for (const auto& x : r) if (x.candidate.tier.rfind("vfg", 0) != 0) return false; return !r.empty(); };
+        auto rank = [](const Cand& c) { return c.rank; };
+        // pin: only vfg* stay (Auto's choose cannot pick the faster PushFlow), the gate-passed best is vfg16 (vfg18 failed its gate)
+        auto r = all; auto p = ApplyVfgMethod(&r, "VFG-EMA", false, false, 1920, 1080);
+        CHECK(p.pinned && p.error.empty() && onlyVfg(r) && r.size() == 2, "pin: only vfg* kept (%zu)", r.size());
+        const Res* b = BestGatePassed(r, rank);
+        CHECK(b && b->candidate.tier == "vfg16", "pin: best gate-passed vfg16: %s", b ? b->candidate.tier.c_str() : "none");
+        for (const char* wd : { "DmlVfg", "vfgema", " VfgPort ", "vfg-ema" }) { r = all; p = ApplyVfgMethod(&r, wd, false, false, 1920, 1080); CHECK(p.pinned && onlyVfg(r), "pin word %s", wd); }
+        r = all; p = ApplyVfgMethod(&r, "Auto", false, false, 1920, 1080);
+        CHECK(!p.pinned && r.size() == all.size(), "sensitivity: no pin word (Auto): nothing dropped (%zu)", r.size());
+        r = all; p = ApplyVfgMethod(&r, "VFG", false, false, 1920, 1080);
+        CHECK(!p.pinned && r.size() == all.size(), "sensitivity: 'VFG' is not a pin word");
+        // pin + off switch: off wins (vfg* dropped, not pinned, a note)
+        r = all; p = ApplyVfgMethod(&r, "DmlVfg", true, false, 1920, 1080);
+        CHECK(!p.pinned && p.error.empty() && !hasVfg(r) && r.size() == 2 && p.note.find("switched off") != std::string::npos, "pin + off: off wins: %s", p.note.c_str());
+        r = all; p = ApplyVfgMethod(&r, "DmlVfg", false, false, 1920, 1080);
+        CHECK(p.pinned && hasVfg(r) && p.note.empty(), "sensitivity: same pin, off false: pinned");
+        r = all; p = ApplyVfgMethod(&r, "", true, false, 1920, 1080);
+        CHECK(!p.pinned && !hasVfg(r) && r.size() == 2 && p.note.empty(), "off alone: vfg* dropped, no note");
+        // PushFlow: no vfg*, never pinned
+        r = all; p = ApplyVfgMethod(&r, "PushFlow", false, false, 1920, 1080);
+        CHECK(!p.pinned && !hasVfg(r) && r.size() == 2, "PushFlow: vfg* dropped (%zu)", r.size());
+        r = all; p = ApplyVfgMethod(&r, " pushflow ", false, false, 1920, 1080);
+        CHECK(!hasVfg(r), "PushFlow any case / spaces");
+        r = all; p = ApplyVfgMethod(&r, "PushFlowX", false, false, 1920, 1080);
+        CHECK(hasVfg(r) && r.size() == all.size(), "sensitivity: another word keeps vfg*");
+        // pinned but unmeasured at this size: the VapourSynth route's failure message
+        std::vector<Res> pf = { { true, { "fast", 5 } } };
+        p = ApplyVfgMethod(&pf, "VfgPort", false, false, 1280, 720);
+        CHECK(p.pinned && pf.empty() && p.error == std::string("fg_method VfgPort: ") + kVfgEmaName + " is not measured at 1280x720 (pmml_cli auto with the weights installed)", "pin unmeasured: %s", p.error.c_str());
+        r = all; p = ApplyVfgMethod(&r, "VfgPort", false, false, 1280, 720);
+        CHECK(p.error.empty(), "sensitivity: measured: no error");
+        // pinned, measured, none passed its gate: nullptr and the VapourSynth route's message
+        std::vector<Res> bad = { { false, { "vfg16", 16 } } };
+        CHECK(BestGatePassed(bad, rank) == nullptr, "no gate-passed candidate: none");
+        CHECK(VfgPinNoGateMessage("DmlVfg", "x") == std::string("fg_method DmlVfg: no measurement of ") + kVfgEmaName + " passed its correctness gate (x)", "no-gate message");
+        // ml_backend asked: the pin does not apply (as ml_vs.cpp: vfgPinned needs no ml_backend)
+        r = all; p = ApplyVfgMethod(&r, "VFG-EMA", false, true, 1920, 1080);
+        CHECK(!p.pinned && r.size() == all.size(), "ml_backend asked: pin not applied");
+    }
     ml.appleAvailable = false;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg, "no VT interpolator, VFG-EMA fits: %s", c.why.c_str());
     ml.mlVfgK = -1;

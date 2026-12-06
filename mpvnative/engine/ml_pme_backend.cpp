@@ -130,13 +130,24 @@ public:
         const std::string reqBackend = Opt(o, "ml_backend"), reqTier = Opt(o, "ml_tier");
         std::string measuredAt;
         auto results = Measured(rt + "/pmml-autobench.json", m_w, m_h, measuredAt);
-        // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules): its off switch (backend.h VfgEmaSwitchedOff:
-        // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out
-        if (pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg")) || pmvs::LowerAscii(Opt(o, "fg_method")) == "pushflow")
-            results.erase(std::remove_if(results.begin(), results.end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; }), results.end());
+        // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules: backend.h ApplyVfgMethod): its off switch (VfgEmaSwitchedOff:
+        // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out; fg_method (option,
+        // else the FgMethod setting) DmlVfg / VFG-EMA / VfgEma / VfgPort pins it (its measured, gate-passed candidates only)
+        const std::string method = Opt(o, "fg_method", pmvs::ReadSetting("FgMethod"));
+        const auto vm = pmvs::ApplyVfgMethod(&results, method, pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg")), !reqBackend.empty(), m_w, m_h);
+        if (!vm.note.empty()) Log("ml: " + vm.note);
+        if (!vm.error.empty()) { why = vm.error; return false; }
         if (reqBackend.empty() && !results.empty()) {
             const auto c = pmml::choose(results, srcFps, wantK);
             if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; k = pmvs::MlAutoK(fixedK, c.multiplier, srcFps, displayHz); decision = "Auto (measured at " + measuredAt + "): " + c.why; }
+            else if (vm.pinned) {
+                // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (the best-ranked gate-passed candidate)
+                const auto* best = pmvs::BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); });
+                if (!best) { why = pmvs::VfgPinNoGateMessage(method, c.why); return false; }
+                po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant; m_flowOnce = best->candidate.flowOnce;
+                k = fixedK >= 2 ? wantK : 2;
+                decision = "fg_method " + method + " (your setting): " + po.tier + " x" + std::to_string(k) + ", below real time at the measured cost (" + c.why + ")";
+            }
             else if (!explicitChoice) { why = "pmml's measured candidates do not fit this clip's frame budget (" + c.why + ")"; return false; }
         }
         if (decision.empty()) {
