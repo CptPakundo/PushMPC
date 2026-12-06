@@ -100,16 +100,30 @@ inline std::string VfgEmaLabel(const std::string& ep) { return std::string(kVfgE
 // (IsVfgEmaMethod) without ml_backend pins VFG-EMA: only its candidates stay, none measured at this size = error.
 // R: any type with .candidate.tier (pmml::ProbeResult; the tests use their own)
 // Auto policy (P665): VFG-EMA's measured candidates take part in Auto only when this is true AND the candidate passed pmml's
-// per-PC correctness gate (VfgGatePassed). The fidelity scorecard now exists (P670 / P670c: rank above PushFlow, the three
-// sizes tied); false until (P680) the gate's limits are shown tighter than ~0.2 dB end to end and held drawings keep the
-// original ahead of the generator on every route that can pick VFG-EMA (not so on any route yet): opt-in (FgMethod = a
-// VFG word) on every route.
-inline constexpr bool kVfgEmaAutoEligible = false;
+// per-PC correctness gate (VfgGatePassed: ok + variant; cache rows need the current rule stamp kVfgGateRule, else they read
+// back pre-gate and never count). On since P725 (orchestrator decision 12-06): every PC runs the split gate before any row
+// is trusted, so an EP that misbehaves on that PC is never picked. What holds of P680's conditions: the scorecard (P670 /
+// P670c: rank above PushFlow, the three sizes tied); the mask limit (0.012 dB mean, 0.11 dB worst frame) and the noise limit
+// (0.05 dB mean at vfg448) on anime at 1080p (P703 / P711; no 2160p clip). Only PARTLY met: at the bias limit (0.06 full-res
+// px) the signed mean is 0.13 dB, but mean |drop| and the worst frame exceed 0.2 dB (P703 / P711). Passed on this PC by DirectML on
+// the RTX 5090 (P722) and by TRT-RTX (P725, vfg384 at 2160p; earlier P696 / P704 under the single-rms rule). What does NOT hold yet: WebGPU,
+// OpenVINO, CoreML and MIGraphX have no gate numbers (the CI pass before release); held drawings keep the original ahead of
+// the generator only on the mpv-native engines (HeldPair); the VapourSynth route (and the Mac through it) has its own
+// held-drawing repair, not shown for VFG-EMA. Every VFG-EMA path stays marked Experimental (VfgEmaExperimental).
+inline constexpr bool kVfgEmaAutoEligible = true;
 // gate passed: .ok AND a recorded variant (pmml_cli writes the variant from the correctness gate, "default" at least);
 // a cache row from before the gate existed (ok, empty variant) never counts. R: .ok + .candidate.variant
 template <class R> bool VfgGatePassed(const R& x) { return x.ok && !x.candidate.variant.empty(); }
-// does Auto (no explicit backend) keep VFG-EMA's candidates for this fg_method: the policy, or a VFG word pin
-inline bool VfgEmaInAuto(const std::string& method, bool autoEligible = kVfgEmaAutoEligible) { return autoEligible || IsVfgEmaMethod(method); }
+// fg_method PushFlow (any case, spaces ignored): keeps VFG-EMA out
+inline bool IsPushFlowMethod(const std::string& v)
+{
+    std::string l;
+    for (char ch : v) if (!std::isspace(static_cast<unsigned char>(ch))) l += char(std::tolower(static_cast<unsigned char>(ch)));
+    return l == "pushflow";
+}
+// does Auto (no explicit backend) keep VFG-EMA's candidates for this fg_method: a VFG word pin, or the policy unless
+// fg_method is PushFlow
+inline bool VfgEmaInAuto(const std::string& method, bool autoEligible = kVfgEmaAutoEligible) { return IsVfgEmaMethod(method) || (autoEligible && !IsPushFlowMethod(method)); }
 // a pinned VFG-EMA never runs a pre-gate cache row (ok, no gate variant: measured before the gate existed), fit or not
 // (P691; the not-fit side is BestGatePassed). Rows that failed their gate (ok false) stay: choose / BestGatePassed skip them
 template <class R> void DropVfgPreGate(std::vector<R>* r)
@@ -126,9 +140,7 @@ VfgMethodPick ApplyVfgMethod(std::vector<R>* r, const std::string& method, bool 
 {
     VfgMethodPick p;
     auto isVfg = [](const R& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
-    std::string l;
-    for (char ch : method) if (!std::isspace(static_cast<unsigned char>(ch))) l += char(std::tolower(static_cast<unsigned char>(ch)));
-    if (switchedOff || l == "pushflow") r->erase(std::remove_if(r->begin(), r->end(), isVfg), r->end());
+    if (switchedOff || IsPushFlowMethod(method)) r->erase(std::remove_if(r->begin(), r->end(), isVfg), r->end());
     // not pinned: vfg* stay only under the Auto policy and only when their correctness gate passed
     if (!IsVfgEmaMethod(method) || backendAsked || switchedOff)
         r->erase(std::remove_if(r->begin(), r->end(), [&](const R& x) { return isVfg(x) && !(autoEligible && VfgGatePassed(x)); }), r->end());

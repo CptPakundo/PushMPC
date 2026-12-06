@@ -358,30 +358,31 @@ static void vfgAutoRealCache() {
     const auto isVfg = [](const pmml::ProbeResult& x) { return pmml::isVfgTier(x.candidate.tier); };
     const double fps = 23.976;
     const int k = 2;
-    CHECK(!pmvs::kVfgEmaAutoEligible);   // opt-in until a fidelity scorecard (backend.h)
+    CHECK(pmvs::kVfgEmaAutoEligible);   // Auto-eligible since P725 (gate-passed rows only; backend.h)
     // the pick Auto makes without VFG-EMA (filtered here, independently of ApplyVfgMethod)
     std::vector<pmml::ProbeResult> noVfg;
     for (const auto& x : all) if (!isVfg(x)) noVfg.push_back(x);
     const auto today = pmml::choose(noVfg, fps, k);
     CHECK(today.ok && today.candidate.key() == "ort:core:webgpu:0|balanced|pert");
-    // default policy, no pin (every route's Auto, Windows on Arm's included): no vfg* left, the same pick as today
+    // policy off (the pre-P725 opt-in), no pin: no vfg* left, the same pick as today
     {
         auto r = all;
-        const auto p = pmvs::ApplyVfgMethod(&r, "", false, false, 640, 360);
+        const auto p = pmvs::ApplyVfgMethod(&r, "", false, false, 640, 360, false);
         CHECK(!p.pinned && p.error.empty());
         CHECK(std::none_of(r.begin(), r.end(), isVfg) && r.size() == noVfg.size());
         const auto c = pmml::choose(r, fps, k);
         CHECK(c.ok && c.candidate.key() == today.candidate.key());
     }
-    // flip arm (policy on): only the gate-passed vfg* join; the pick is choose() over that set, never the failed vfg540
+    // the shipped default (policy on, P725; every route's Auto, Windows on Arm's included): only the gate-passed vfg* join;
+    // the pick is choose() over that set, never the failed vfg540
     {
         std::vector<pmml::ProbeResult> want;
         for (const auto& x : all) if (!isVfg(x) || x.ok) want.push_back(x);
         auto r = all;
-        const auto p = pmvs::ApplyVfgMethod(&r, "", false, false, 640, 360, true);
+        const auto p = pmvs::ApplyVfgMethod(&r, "", false, false, 640, 360);
         CHECK(!p.pinned && r.size() == want.size() && r.size() == 4);
         CHECK(std::all_of(r.begin(), r.end(), [&](const pmml::ProbeResult& x) { return !isVfg(x) || x.ok; }));
-        CHECK(std::count_if(r.begin(), r.end(), isVfg) == 2);   // the survivor set differs from the default arm's
+        CHECK(std::count_if(r.begin(), r.end(), isVfg) == 2);   // the survivor set differs from the policy-off arm's
         const auto c = pmml::choose(r, fps, k), w = pmml::choose(want, fps, k);
         CHECK(c.ok && c.candidate.key() == w.candidate.key() && c.candidate.key() != bad);
     }

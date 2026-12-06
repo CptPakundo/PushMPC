@@ -455,7 +455,7 @@ int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, d
 {
     auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
     DropVfgWhenOff(&results);
-    // Auto policy (backend.h kVfgEmaAutoEligible): opt-in only; vfgOnly callers (pushmpc_vs.cpp, the Mac) applied it with the fg_method argument
+    // Auto policy (backend.h kVfgEmaAutoEligible, VfgEmaInAuto: on, never with fg_method PushFlow); vfgOnly callers (pushmpc_vs.cpp, the Mac) applied it with the fg_method argument
     if (!vfgOnly && !VfgEmaInAuto(ReadSetting("FgMethod"))) DropVfg(&results);
     else if (!vfgOnly && !IsVfgEmaMethod(ReadSetting("FgMethod"))) DropVfgNotGated(&results);   // Auto under the policy: gate-passed only
     // vfgOnly not pinned (the Mac's Auto under the policy): gate-passed only too, as MlCreate (else a pre-gate row would
@@ -577,7 +577,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     if (method.empty()) method = ReadSetting("FgMethod");
     const bool vfgOff = MlVfgSwitchedOff();
     bool vfgPinned = IsVfgEmaMethod(method) && reqBackend.empty();
-    const bool pushflowPinned = LowerAscii(method) == "pushflow";
+    const bool pushflowPinned = IsPushFlowMethod(method);
     if (vfgOff) {
         if (vfgOnly && reqBackend.empty()) return decline("switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)");
         if (reqTier.rfind("vfg", 0) == 0) return fail("ml_tier " + reqTier + ": VFG-EMA is switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)");
@@ -587,7 +587,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     auto results = CachedResults(rt + "/pmml-autobench.json", w, h);
     DropVfgWhenOff(&results);
     if (pushflowPinned) DropVfg(&results);
-    if (!vfgPinned && !kVfgEmaAutoEligible) DropVfg(&results);   // Auto policy (backend.h ApplyVfgMethod): VFG-EMA opt-in only
+    if (!vfgPinned && !kVfgEmaAutoEligible) DropVfg(&results);   // Auto policy (backend.h ApplyVfgMethod): off -> VFG-EMA only when pinned
     else if (!vfgPinned) DropVfgNotGated(&results);              // ... and under the policy only gate-passed rows (VfgGatePassed)
     if (vfgPinned) {
         KeepVfg(&results);
