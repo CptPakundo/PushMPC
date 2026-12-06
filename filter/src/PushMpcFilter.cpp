@@ -1128,6 +1128,15 @@ float OsdGraphLineWA(float2 pix, out float covA) {
             const float ylo = OsdGraphY(max(max(c0.x, c0.z), c0.w)), yhi = OsdGraphY(min(min(c0.x, c0.y), c0.w));
             covA = max(covA, OsdSegCov(pix, float2(xs, ylo), float2(xs, yhi), hw));
         }
+        // P898: a spike (amber) column is SOLID: amber from its line down to the line level before the spike = the end of the last
+        // non-amber data column (up to 64 back; none: the target, else half the top), + half the line width (no notch at the foot)
+        if ((ah || ac) && d == 0) {
+            float yb = OsdGraphY(c1.y > 0.0 ? c1.y : 0.5 * osdGraphScale.x); int kb = -1;
+            [loop] for (int j = 1; j <= 64; ++j) { if (kb >= 0 || k - j < 0) break; const uint bj = uint(osdGraphCols[2 * (k - j) + 1].w); if ((bj & 1u) != 0u && (bj & 264u) == 0u) kb = k - j; }
+            if (kb >= 0) yb = OsdGraphSegY(kb).y;
+            const float yf = lerp(ys.x, ys.y, saturate(pix.x - x0));
+            covA = max(covA, saturate(pix.y + 0.5 - yf) * saturate(yb + hw + 0.5 - pix.y));
+        }
     }
     return covW;
 }

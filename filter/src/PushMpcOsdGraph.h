@@ -534,6 +534,15 @@ inline float OsdGraphLineWA(const OsdGraphGeom& g, const std::vector<OsdGraphGpu
             const float ylo = OsdGraphY(g, std::max(std::max(c0[0], c0[2]), c0[3])), yhi = OsdGraphY(g, std::min(std::min(c0[0], c0[1]), c0[3]));
             covA = std::max(covA, OsdSegCov(px, py, xs, ylo, xs, yhi, hw));
         }
+        // P898: a spike (amber) column is SOLID: amber from its line down to the line level before the spike = the end of the last
+        // non-amber data column (up to 64 back; none: the target, else half the top), + half the line width (no notch at the foot)
+        if ((ah || ac) && d == 0) {
+            float yb = OsdGraphY(g, c1[1] > 0.0f ? c1[1] : 0.5f * g.scale[0]); int kb = -1;
+            for (int j = 1; j <= 64; ++j) { if (kb >= 0 || k - j < 0) break; const unsigned bj = unsigned(t3[size_t(k - j)].c1[3]); if ((bj & kOsdGpuData) != 0u && (bj & (kOsdGpuAmber | kOsdGpuHeldAmber)) == 0u) kb = k - j; }
+            if (kb >= 0) { float sb = 0.0f, eb = 0.0f; OsdGraphSegY(g, t3, kb, sb, eb); yb = eb; }
+            const float yf = yS + (yE - yS) * OsdSat(px - x0);
+            covA = std::max(covA, OsdSat(py + 0.5f - yf) * OsdSat(yb + hw + 0.5f - py));
+        }
     }
     return covW;
 }

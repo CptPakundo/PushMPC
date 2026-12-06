@@ -4043,6 +4043,43 @@ int main()
                           L"P897 absolute column index: a sample exactly on an absolute column edge (and one QPC tick either side) lands in the same grid column in all 4000 frames at QPC 1e13",
                           std::format(L"samples {}, column hops new {} (P896 window-relative formula: {})", seen, hopNew, hopOld));
                 }
+                {   // P898 solid spike fill (CPU mirror of kHlsl OsdGraphLineWA), 4K line (3 px, hw 1.5), A 0..200 x 0..400, top 100, target 13.9.
+                    // Per amber column k at its pixel centre: every px centre from the line y + 1 down to base + hw - 0.5 has amber
+                    // coverage >= 0.999 (solid, foot closed), and none from base + hw + 1 down (no overshoot). base = the pre-spike line.
+                    // (1) real path (OsdGraphColumns -> Styles -> GpuCols): flat 5 ms (line BELOW the target), one 60 ms value, one sample per column: base = Y(5).
+                    // (2) hand t3: 5 ms up to column 9, then an amber 30 ms run to the end: column 40 (30 back) base = Y(5); column 100
+                    //     (90 back, past the 64-column walk) falls back to the target: base = Y(13.9).
+                    const float rS[4] = { 0, 0, 200, 400 };
+                    const OsdGraphGeom gs = OsdGraphGeomFor(rS, 100.0f, 13.9f, 200, 2160);
+                    const float hwS = gs.style[0] * 0.5f;
+                    auto solidCol = [&](const std::vector<OsdGraphGpuCol>& t3, int k, float yb, int& bad, int& nIn, int& nOut) {
+                        float yS = 0.0f, yE = 0.0f; OsdGraphSegY(gs, t3, k, yS, yE);
+                        const float px = float(k) + 0.5f, yf = yS + (yE - yS) * 0.5f;
+                        for (int r = 0; r < 400; ++r) {
+                            const float py = float(r) + 0.5f; float cA = 0.0f; OsdGraphLineWA(gs, t3, px, py, cA);
+                            if (py >= yf + 1.0f && py <= yb + hwS - 0.5f) { ++nIn; bad += cA < 0.999f; }
+                            if (py >= yb + hwS + 1.0f) { ++nOut; bad += cA != 0.0f; }
+                        }
+                    };
+                    std::vector<OsdGraphPoint> ps;
+                    for (int n = 0; n < 200; ++n) { OsdGraphPoint p; p.t = 0.01 + n * 0.02; p.ms = n == 100 ? 60.0 : 5.0; p.targetMs = 13.9; ps.push_back(p); }   // one sample per column (two = dense: the riser draws the spike)
+                    const auto ks = OsdGraphColumns(ps, 4.0, 200);
+                    const auto ts = OsdGraphGpuCols(ks, OsdGraphStyles(ks, 240.0));
+                    int bad1 = 0, in1 = 0, out1 = 0, nAm = 0;
+                    for (int k = 0; k < 200; ++k)
+                        if ((unsigned(ts[size_t(k)].c1[3]) & (kOsdGpuAmber | kOsdGpuHeldAmber)) != 0u) { ++nAm; solidCol(ts, k, OsdGraphY(gs, 5.0f), bad1, in1, out1); }
+                    std::vector<OsdGraphGpuCol> th(200);
+                    for (int k = 0; k < 200; ++k) {
+                        const bool am = k >= 10; const float v = am ? 30.0f : 5.0f;
+                        th[size_t(k)] = { { k == 10 ? 5.0f : v, v, v, v }, { 0.0f, 13.9f, v, float(kOsdGpuData | kOsdGpuOne | (am ? kOsdGpuAmber | kOsdGpuHeldAmber : 0u)) } };
+                    }
+                    int bad2 = 0, in2 = 0, out2 = 0, bad3 = 0, in3 = 0, out3 = 0;
+                    solidCol(th, 40, OsdGraphY(gs, 5.0f), bad2, in2, out2);
+                    solidCol(th, 100, OsdGraphY(gs, 13.9f), bad3, in3, out3);
+                    check(bad1 == 0 && bad2 == 0 && bad3 == 0 && nAm >= 1 && in1 > 10 * nAm && out1 > 0 && in2 > 50 && out2 > 0 && in3 > 50 && out3 > 0,
+                          L"P898 solid spike fill: an amber column is amber from its line down to the pre-spike line + half the line width (no foot notch, no overshoot), on a line below the target (real column path) and in a long amber run (base 30 columns back; 90 back = past the 64-column walk -> the target)",
+                          std::format(L"real: amber cols {}, solid px {}, below px {}, bad {} | run col 40: {} / {} bad {} | col 100: {} / {} bad {}", nAm, in1, out1, bad1, in2, out2, bad2, in3, out3, bad3));
+                }
                 // (7) FG step-down 4x -> 3x at 2.5 s (target 10.417 -> 13.889 ms): two target runs, stepping at the first new frame's column
                 std::vector<OsdFrameSample> sg;
                 for (int k = -48; k < 240; ++k) sg.push_back(Fr(k / 96.0, 10417));
