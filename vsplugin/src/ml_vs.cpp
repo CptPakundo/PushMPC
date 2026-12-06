@@ -592,6 +592,8 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     if (vfgPinned) {
         KeepVfg(&results);
         if (results.empty()) return fail(std::format("fg_method {}: {} is not measured at {}x{} (pmml_cli auto with the weights installed)", method, kVfgEmaName, w, h));
+        DropVfgPreGate(&results);   // never a pre-gate row, fit or not (backend.h)
+        if (results.empty()) return fail(VfgPinPreGateMessage(method));
     }
     if (vfgOnly) KeepVfg(&results);
     // VFG-EMA's weights (tiers vfg*): ml_vfg_weights, else pmml's search (PMML_VFG_WEIGHTS, the table cache, the

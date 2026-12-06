@@ -110,6 +110,16 @@ inline constexpr bool kVfgEmaAutoEligible = false;
 template <class R> bool VfgGatePassed(const R& x) { return x.ok && !x.candidate.variant.empty(); }
 // does Auto (no explicit backend) keep VFG-EMA's candidates for this fg_method: the policy, or a VFG word pin
 inline bool VfgEmaInAuto(const std::string& method, bool autoEligible = kVfgEmaAutoEligible) { return autoEligible || IsVfgEmaMethod(method); }
+// a pinned VFG-EMA never runs a pre-gate cache row (ok, no gate variant: measured before the gate existed), fit or not
+// (P691; the not-fit side is BestGatePassed). Rows that failed their gate (ok false) stay: choose / BestGatePassed skip them
+template <class R> void DropVfgPreGate(std::vector<R>* r)
+{
+    r->erase(std::remove_if(r->begin(), r->end(), [](const R& x) { return x.candidate.tier.rfind("vfg", 0) == 0 && x.ok && x.candidate.variant.empty(); }), r->end());
+}
+inline std::string VfgPinPreGateMessage(const std::string& method)
+{
+    return "fg_method " + method + ": " + kVfgEmaName + " is measured here only from before its correctness gate existed (pmml_cli auto measures it again)";
+}
 struct VfgMethodPick { bool pinned = false; std::string error, note; };
 template <class R>
 VfgMethodPick ApplyVfgMethod(std::vector<R>* r, const std::string& method, bool switchedOff, bool backendAsked, int w, int h, bool autoEligible = kVfgEmaAutoEligible)
@@ -126,7 +136,10 @@ VfgMethodPick ApplyVfgMethod(std::vector<R>* r, const std::string& method, bool 
     if (switchedOff) { p.note = "fg_method " + method + ": VFG-EMA is switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0): Auto without it"; return p; }
     r->erase(std::remove_if(r->begin(), r->end(), [&](const R& x) { return !isVfg(x); }), r->end());
     p.pinned = true;
-    if (r->empty()) p.error = "fg_method " + method + ": " + kVfgEmaName + " is not measured at " + std::to_string(w) + "x" + std::to_string(h) + " (pmml_cli auto with the weights installed)";
+    const bool measured = !r->empty();
+    DropVfgPreGate(r);
+    if (measured && r->empty()) p.error = VfgPinPreGateMessage(method);
+    else if (r->empty()) p.error = "fg_method " + method + ": " + kVfgEmaName + " is not measured at " + std::to_string(w) + "x" + std::to_string(h) + " (pmml_cli auto with the weights installed)";
     return p;
 }
 // pinned VFG-EMA that does not keep up at the measured cost: the best-ranked candidate that passed its correctness gate

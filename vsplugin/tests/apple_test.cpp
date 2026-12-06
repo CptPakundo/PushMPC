@@ -378,6 +378,20 @@ static void TestSelection()
             }
             CHECK(kHeldPairMaxCodes == 1, "held-pair threshold 1 code");
         }
+        {   // P691: pinned, a pre-gate row (ok, no variant) never runs, even when it fits; failed-gate rows (ok false) stay
+            std::vector<Res> pin = { { true, { "balanced", 6, "" } }, { true, { "vfg16", 16, "default" } }, { true, { "vfg17", 17, "" } }, { false, { "vfg18", 18, "default" } } };
+            auto pp = ApplyVfgMethod(&pin, "VFG-EMA", false, false, 1920, 1080);
+            CHECK(pp.pinned && pp.error.empty() && pin.size() == 2 && pin[0].candidate.tier == "vfg16" && pin[1].candidate.tier == "vfg18", "pin: pre-gate vfg17 dropped, vfg16 + vfg18 kept (%zu)", pin.size());
+            pin = { { true, { "vfg16", 16, "default" } }, { true, { "vfg17", 17, "default" } } };
+            pp = ApplyVfgMethod(&pin, "VFG-EMA", false, false, 1920, 1080);
+            CHECK(pp.error.empty() && pin.size() == 2, "flip: vfg17 with its gate variant kept (%zu)", pin.size());
+            pin = { { true, { "balanced", 6, "" } }, { true, { "vfg17", 17, "" } } };
+            pp = ApplyVfgMethod(&pin, "VFG-EMA", false, false, 1920, 1080);
+            CHECK(pp.pinned && pin.empty() && pp.error.find("before its correctness gate") != std::string::npos, "pin, only a pre-gate row: an error, never an empty list without one: %s", pp.error.c_str());
+            pin = { { true, { "balanced", 6, "" } } };
+            pp = ApplyVfgMethod(&pin, "VFG-EMA", false, false, 1920, 1080);
+            CHECK(pp.pinned && pp.error.find("is not measured at") != std::string::npos, "sensitivity: no vfg row at all -> not measured: %s", pp.error.c_str());
+        }
         for (const char* wd : { "DmlVfg", "vfgema", " VfgPort ", "vfg-ema" }) { r = all; p = ApplyVfgMethod(&r, wd, false, false, 1920, 1080); CHECK(p.pinned && onlyVfg(r), "pin word %s", wd); }
         // P665: Auto (no pin word) keeps vfg* only under the Auto policy and only gate-passed ones; the policy is off (opt-in)
         r = all; p = ApplyVfgMethod(&r, "Auto", false, false, 1920, 1080);
