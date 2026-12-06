@@ -30,6 +30,7 @@
 #include "region_repair.h"
 #include "pushmpc/content_detect.h"   // CombMeter (interlacing)
 #include "pushmpc/cadence_detect.h"   // CadenceMeter (telecine)
+#include "pushmpc/interlace_verdict.h" // InterlaceMeter (both, with the give-up)
 #include "../../tests/comb_synth.h"
 
 using namespace pmvs;
@@ -681,6 +682,37 @@ static void TestTelecine()
     }
 }
 
+#ifdef PM_TEST_VS_CONTENT
+// The VapourSynth routes' flag (vs_content.h IlFlag): _FieldBased 1 / 2 -> interlaced, 0 and not set -> unknown (0 is
+// what mpv and the source filters write on any frame not marked interlaced). A 1-line-per-field roll (the same pixels as a
+// line-doubled progressive scroll) through InterlaceMeter: flagged interlaced -> interlaced; _FieldBased 0 -> the give-up
+// as progressive, said as doubled-ambiguous (GiveUpWhy), not as a still.
+static void TestInterlaceFlagVs()
+{
+    using pushmpc::content::CombMeter;
+    using pushmpc::content::InterlaceMeter;
+    CHECK(IlFlag(0) == -1 && IlFlag(-1) == -1 && IlFlag(1) == 1 && IlFlag(2) == 1, "IlFlag: 0 / unset -> unknown, 1 / 2 -> interlaced (%d %d %d %d)",
+          IlFlag(0), IlFlag(-1), IlFlag(1), IlFlag(2));
+    const int w = 720, h = 480;
+    auto sv = [](int x, int y) { const double v = 128 + 50 * std::sin(x * 0.05 + y * 0.11) * std::cos(y * 0.3) + 25 * std::sin(y * 0.9 + x * 0.013);
+                                 return uint8_t(v < 16 ? 16 : v > 235 ? 235 : v); };
+    std::vector<uint8_t> f(size_t(w) * h);
+    auto roll = [&](int fr) {   // top field first, rolling down: field k shows the still k lines further on (content_test's roll)
+        for (int y = 0; y < h; ++y) { const int k = 2 * fr + (y & 1); for (int x = 0; x < w; ++x) f[size_t(y) * w + x] = sv(x, y - k); } };
+    for (int fb : { 2, 0 }) {
+        InterlaceMeter im;
+        for (int i = 0; i < InterlaceMeter::kGiveUp && im.verdict() == InterlaceMeter::kMeasuring; ++i) { roll(i); im.Push(f.data(), w, w, h, 0, IlFlag(fb)); }
+        if (fb == 2)
+            CHECK(im.verdict() == InterlaceMeter::kInterlaced && !im.still(), "roll, _FieldBased 2: interlaced (verdict %d after %d frames)", int(im.verdict()), im.frames());
+        else
+            CHECK(im.verdict() == InterlaceMeter::kProgressive && im.frames() == InterlaceMeter::kGiveUp && im.doubledAmbiguous() &&
+                      std::strstr(GiveUpWhy(im.comb()), "doubled-ambiguous") != nullptr,
+                  "roll, _FieldBased 0: give-up as progressive, doubled-ambiguous (verdict %d after %d frames, skipped doubled %d)", int(im.verdict()), im.frames(),
+                  im.comb().skippedDoubled());
+    }
+}
+#endif
+
 int main()
 {
     TestMeasuredRate();
@@ -699,6 +731,9 @@ int main()
     TestRepairGate();
     TestTransitions();
     TestInterlace();
+#ifdef PM_TEST_VS_CONTENT
+    TestInterlaceFlagVs();
+#endif
     TestTelecine();
     TestCalibrate();
     std::printf("portable_test: %d passed, %d failed\n", g_pass, g_fail);

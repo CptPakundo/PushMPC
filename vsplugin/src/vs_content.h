@@ -162,4 +162,17 @@ private:
 #endif
 };
 
+// _FieldBased as the interlace meters' flag (+1 interlaced, -1 unknown; never 0): 1 / 2 -> +1. 0 counts as unknown, not
+// progressive: mpv's vf_vapoursynth writes 0 on every frame its decoder did not mark interlaced (the y4m files mpv plays
+// say progressive for all) and source filters fill it the same way, so a 0 cannot be told from a stated progressive.
+// A wrong progressive call latches for the whole file, so only a stated interlaced flag is believed.
+inline int IlFlag(int fieldBased) { return fieldBased == 1 || fieldBased == 2 ? 1 : -1; }
+// the give-up's reason: line-doubled frames left unjudged for want of a flag, or a still stretch
+inline const char* GiveUpWhy(const pushmpc::content::CombMeter& c)
+{
+    return c.skippedDoubled() >= pushmpc::content::CombMeter::kNeed
+               ? " (doubled-ambiguous: line-doubled frames with no field order and no interlaced flag, treated as progressive)"
+               : " (too little motion to tell: treated as progressive)";
+}
+
 } // namespace pmvs

@@ -6,8 +6,9 @@
 // unchanged at the source rate (frame generation and upscaling on combed pictures would smear the combs).
 //
 // A VapourSynth filter fixes its length and rate when it is created, so the decision is made there:
-//   - a clip of known length (vspipe, an encode script): the first frames are read at once (kProbeFlagged of them
-//     when frame 0 says progressive, else kProbe; the Kodi add-on's look) and decide, the field combing and the 2:3
+//   - a clip of known length (vspipe, an encode script): the first frames are read at once (kProbe of them, always:
+//     a _FieldBased 0 is what sources write on any frame not marked interlaced, not a stated progressive, so it never
+//     shortens the look as Kodi's stated field order does) and decide, the field combing and the 2:3
 //     pulldown cadence together (interlace_verdict.h InterlaceMeter, telecine first, as on the other routes):
 //     interlaced or telecine, the output is the clip itself, N of N frames. Telecine steps aside as the routes that
 //     decide once at the start do (the DirectShow filter, the Kodi add-on): VapourSynth's core has no field matcher
@@ -68,14 +69,7 @@ inline auto PushLuma(Meter& m, const VSAPI* a, const VSFrame* f, int flag)
     if (vf->bytesPerSample == 1) return m.Push(a->getReadPtr(f, 0), a->getStride(f, 0), w, h, 0, flag);
     return m.Push(reinterpret_cast<const uint16_t*>(a->getReadPtr(f, 0)), a->getStride(f, 0) / 2, w, h, std::max(0, vf->bitsPerSample - 8), flag);
 }
-// _FieldBased as the meters' flag: 0 -> 0 (progressive), 1 / 2 -> +1 (interlaced), not set -> -1 (unknown)
-inline int IlFlag(int fieldBased) { return fieldBased < 0 ? -1 : fieldBased == 0 ? 0 : 1; }
-// the give-up's reason: line-doubled frames left unjudged for want of a flag, or a still stretch
-inline const char* GiveUpWhy(const CombMeter& c)
-{
-    return c.skippedDoubled() >= CombMeter::kNeed ? " (doubled-ambiguous: line-doubled frames with no field order and no flag, treated as progressive)"
-                                                  : " (too little motion to tell: treated as progressive)";
-}
+// IlFlag (_FieldBased as the meters' flag) and GiveUpWhy (the give-up's reason): vs_content.h, where the tests reach them
 // _FieldBased: 0 progressive, 1 bottom field first, 2 top field first; -1 not set
 inline int FieldBased(const VSAPI* a, const VSFrame* f)
 {
@@ -134,7 +128,7 @@ struct IlWatch {
         if (!giveUp && (v == CombMeter::kMeasuring || cv == pushmpc::content::CadenceMeter::kMeasuring)) return;
         done = true;
         const bool telecine = cv == pushmpc::content::CadenceMeter::kTelecine;
-        if (v == CombMeter::kMeasuring && !telecine) {   // a still stretch (a seek into one): nothing measured, the instance stays as it was made
+        if (v == CombMeter::kMeasuring && !telecine) {   // a still stretch (a seek into one) or doubled-ambiguous frames: no verdict, the instance stays as it was made
             Log(ProgressiveWhy(comb, v, flagged, seen) + (aside ? "; the stream keeps passing through (the earlier verdict stands)" : ""));
             return;
         }
@@ -167,13 +161,13 @@ inline IlProbe ProbeInterlace(VSNode* node, const VSAPI* a)
     IlProbe r;
     InterlaceMeter im;
     const VSVideoInfo* vi = a->getVideoInfo(node);
-    int budget = CombMeter::kProbe;
+    const int budget = CombMeter::kProbe;   // never the shorter look: _FieldBased 0 is no stated progressive (vs_content.h IlFlag)
     for (int n = 0; n < vi->numFrames && n < budget && im.verdict() == InterlaceMeter::kMeasuring; ++n) {
         char err[256] = "";
         const VSFrame* f = a->getFrame(n, node, err, sizeof err);
         if (!f) { r.error = err; break; }
         const int fb = FieldBased(a, f);
-        if (n == 0) { r.firstFb = fb; if (fb == 0) budget = CombMeter::kProbeFlagged; }   // flagged progressive: the shorter look
+        if (n == 0) r.firstFb = fb;
         if (fb > 0) ++r.flagged;
         ++r.seen;
         PushLuma(im, a, f, IlFlag(fb));
@@ -227,7 +221,7 @@ inline IlDecision DecideInterlace(VSNode* node, VSCore* core, const VSAPI* a)
     } else {
         Log(std::format("progressive (measured): {} of {} moving frames combed (field order: top first on {}, bottom first on {} of {} judged frames){} in the first {} frames; _FieldBased {} on frame 0, {} flagged interlaced (a prior){}",
                         p.combed, p.measured, p.top, p.bottom, p.judged,
-                        p.doubled ? " (doubled-ambiguous: line-doubled frames with no field order and no flag, treated as progressive)"
+                        p.doubled ? " (doubled-ambiguous: line-doubled frames with no field order and no interlaced flag, treated as progressive)"
                                   : p.still ? " (too little motion to tell: treated as progressive)" : "", p.seen, p.firstFb, p.flagged,
                         p.error.empty() ? std::string() : "; reading stopped: " + p.error));
     }
