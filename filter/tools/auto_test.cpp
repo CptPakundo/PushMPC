@@ -3260,17 +3260,21 @@ int main()
         check(!(n1 == 4 && n2 == 4), L"P597 R4 sensitivity: autoCap 0 -> not 4x (row FAILS)", std::format(L"{}x then {}x", n1, n2));
         // ---- P603 (P591 Left b): the swap behind the live rung (Rung2SwapLatch -> Costs.rung2Loaded off), replayed 1 s ticks like the Auto loop ----
         // live(t), swapping(t), retire time (s, -1 none) -> per tick: latch and Decide's FG quality with rung2Loaded = !latch (the R1 inputs)
-        auto replay = [&](auto live, auto swapping, double retireAt, bool useLatch) {
-            std::vector<std::pair<bool, int>> out; bool latched = false; double since = -1, latchAt = -1;
-            for (int t = 0; t <= 20; ++t) {
+        // P607: the live-rung time is LiveRungAccum (as the filter: first tick dt 0, a retire = new graph zeroes it); accMode 0 = the
+        // helper, 1 = the old rule (zeroed whenever the live rung is off), 2 = a 30 s gap reset; askAt = the tick of an Auto apply made
+        // while latched (-1 none; it holds the latch from the next tick, as the filter sets it after the latch in the same tick)
+        auto replay = [&](auto live, auto swapping, double retireAt, bool useLatch, int horizon = 20, int accMode = 0, double askAt = -1) {
+            std::vector<std::pair<bool, int>> out; bool latched = false; double latchAt = -1; LiveAccum acc;
+            for (int t = 0; t <= horizon; ++t) {
                 const bool lv = live(t), sw = swapping(t);
-                if (!lv) since = -1; else if (since < 0) since = t;
+                acc = LiveRungAccum(acc, lv, t ? 1000.0 : 0.0, retireAt >= 0 && t == retireAt);
+                if ((accMode == 1 && !lv) || (accMode == 2 && acc.offMs >= 30000.0)) acc.onMs = 0.0;
                 const double msRet = retireAt >= 0 && t >= retireAt ? (t - retireAt) * 1000.0 : -1.0;
+                const double msAsk = askAt >= 0 && t > askAt ? (t - askAt) * 1000.0 : -1.0;
                 const bool was = latched;
-                latched = useLatch ? Rung2SwapLatch(was, lv, since >= 0 ? (t - since) * 1000.0 : 0.0, sw, msRet, was && retireAt >= 0 && t >= retireAt && retireAt > latchAt)
-                                   : SwapRungAllowed(lv, since >= 0 ? (t - since) * 1000.0 : 0.0, sw, msRet);
+                latched = useLatch ? Rung2SwapLatch(was, lv, acc.onMs, sw, msRet, was && retireAt >= 0 && t >= retireAt && retireAt > latchAt, msAsk)
+                                   : SwapRungAllowed(lv, acc.onMs, sw, msRet);
                 if (latched && !was) latchAt = t;
-                if (!latched && was && retireAt >= 0 && t >= retireAt) since = lv ? t : -1;
                 out.push_back({ latched, at(st, sc2, 1, M, !latched, 1).fgQuality });
             }
             return out; };
@@ -3295,6 +3299,35 @@ int main()
             bool ok = true; for (auto& x : a) ok &= !x.first; return ok && b[11].first && !b[12].first && b[12].second == 1; };
         check(b3(rB3a, rB3b), L"P603 B3 clean return: off at 5 s -> never latched; latched at 10 s, off at 12 s with no swap -> cleared (Medium carried again)");
         check(!b3(rB3a, rB1), L"P603 B3 sensitivity: the live rung still on at 12 s -> still latched (row FAILS)");
+        // ---- P607 (R-a): a load that comes and goes: the live rung on 7 s, off 35 s (past the P508 30 s re-trip window, so each entry is
+        // a fresh 4 s dwell + a late burst), 1 s Auto ticks, 120 s: the summed live time reaches 10 s at 45 s (2nd entry) -> the swap ----
+        {
+            auto rec = [](int t) { return t % 42 < 7; };
+            auto firstLatch = [](const std::vector<std::pair<bool, int>>& r) { for (size_t i = 0; i < r.size(); ++i) if (r[i].first) return int(i); return -1; };
+            const auto c1 = replay(rec, off, -1, true, 120), c1Old = replay(rec, off, -1, true, 120, 1), c1Gap30 = replay(rec, off, -1, true, 120, 2);
+            const int f = firstLatch(c1), fo = firstLatch(c1Old), fg = firstLatch(c1Gap30);
+            check(f == 45 && c1[45].second == 0 && c1[44].second == 1, L"P607 C1 recurring load (7 s on / 35 s off): live time summed over re-entries -> the swap at 45 s (2nd entry), not endless bouncing",
+                  std::format(L"latch at {} s (old reset-on-off rule: {}; 30 s gap: {})", f, fo, fg));
+            check(!(fo == 45) && !(fg == 45) && fo < 0 && fg < 0, L"P607 C1 sensitivity: the old reset-on-off rule and a 30 s gap reset never swap in 120 s (row FAILS)",
+                  std::format(L"old {}, gap 30 s {}", fo, fg));
+            // C1b: the sum is per graph and bounded: a stalled 60 s tick adds 1.5 s, a 120 s gap and a new graph zero it
+            const LiveAccum s1 = LiveRungAccum({}, true, 60000.0, false), s2 = LiveRungAccum({ 9000.0, 119000.0 }, false, 1000.0, false), s3 = LiveRungAccum({ 9000.0, 0.0 }, true, 1000.0, true);
+            check(!SwapRungAllowed(true, s1.onMs, false, -1) && s2.onMs == 0.0 && s3.onMs == 1000.0 && LiveRungAccum({ 9000.0, 118000.0 }, false, 1000.0, false).onMs == 9000.0,
+                  L"P607 C1b: dt clamped (a 60 s stall adds 1.5 s, no swap), off 120 s zeroes the sum (119 s keeps it), a new graph restarts it",
+                  std::format(L"stall {} ms, gap {} ms, new graph {} ms", s1.onMs, s2.onMs, s3.onMs));
+            check(SwapRungAllowed(true, 60000.0, false, -1), L"P607 C1b sensitivity: the unclamped 60 s tick would swap at once (row FAILS without the clamp)");
+        }
+        // ---- P607 (R-b): latched at 10 s, Auto applies the Low graph at 10 s, the live rung ends clean at 11 s, the swap opens only at
+        // 13 s and retires at 16 s: the apply holds the latch 11..15 (Auto stays on Low), the retire clears it (latch + Decide level only) ----
+        {
+            auto lv11 = [](int t) { return t < 11; }; auto sw13 = [](int t) { return t >= 13 && t < 16; };
+            auto c3ok = [&](const std::vector<std::pair<bool, int>>& r) { bool ok = !r[9].first && !r[16].first; for (int t = 10; t <= 15; ++t) ok &= r[t].first && r[t].second == 0; return ok; };
+            const auto c3 = replay(lv11, sw13, 16, true, 20, 0, 10), c3s = replay(lv11, sw13, 16, true, 20, 0, -1);
+            check(c3ok(c3), L"P607 C3 clean return after the latch, before the swap opens: the asked apply holds the latch (Low kept 11-15 s), cleared at the retire",
+                  std::format(L"t11 latch {} q{}; t16 latch {}", c3[11].first, c3[11].second, c3[16].first));
+            check(!c3ok(c3s), L"P607 C3 sensitivity: no apply hold (the P603 rule) -> cleared at 11 s, Decide flips back to Medium (row FAILS)",
+                  std::format(L"t11 latch {} q{}", c3s[11].first, c3s[11].second));
+        }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {
             Settings vis; vis.preset = AutoPreset::Visuals;

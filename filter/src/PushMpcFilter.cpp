@@ -6710,7 +6710,8 @@ void CPushMpcFilter::AutoLoop()
     uint32_t tick = 0, benchSeen = g_benchSerial.load();
     uint64_t lastDelivered = m_delivered.load();
     int64_t lastQpc = Qpc();
-    int64_t ladLiveSince = 0, ladLatchTd = 0; bool ladSwapLatch = false;   // P603: the swap behind the live rung (Auto loop only)
+    int64_t ladLatchTd = 0; bool ladSwapLatch = false;   // P603: the swap behind the live rung (Auto loop only)
+    pm::LiveAccum ladAcc; int64_t ladPrevQ = 0, ladTdSeen = 0, ladAskQpc = 0;   // P607: accumulated live-rung time; apply asked while latched
     PushCoreSettings beforeUpgrade = {};
     uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen;
     // one tick a second; a playback-rate change wakes it within 50 ms (round 2, F9: it waited up to 1 s on the old graph)
@@ -6883,13 +6884,16 @@ void CPushMpcFilter::AutoLoop()
             // (the true tier cost -> the cheaper graph); the latch holds through the swap and clears at its retire (Rung2SwapLatch)
             const int64_t lq = Qpc();
             const bool liveOn = m_rung2On.load() || m_fgLevel.load() > 0;
-            if (!liveOn) ladLiveSince = 0; else if (!ladLiveSince) ladLiveSince = lq;
             const int64_t td = m_lastTeardownQpc.load();
+            // P607 (R-a): live-rung time accumulated across re-entries (kept through offs < 120 s, zeroed on a new graph: the next
+            // swap needs 10 s on it); the first tick only starts the clock
+            ladAcc = pm::LiveRungAccum(ladAcc, liveOn, ladPrevQ ? QpcMs(lq - ladPrevQ) : 0.0, td != ladTdSeen);
+            ladPrevQ = lq; ladTdSeen = td;
             const bool was = ladSwapLatch;
-            ladSwapLatch = pm::Rung2SwapLatch(was, liveOn, ladLiveSince ? QpcMs(lq - ladLiveSince) : 0.0, m_trSwapOpen.load(), td ? QpcMs(lq - td) : -1.0, was && td != ladLatchTd);
-            if (ladSwapLatch && !was) { ladLatchTd = td; Log(std::format("FG ladder: live rung held {:.0f} s -> Auto costs the running tier without rung 2 (the swap to a cheaper graph runs behind it) [P603]", QpcMs(lq - ladLiveSince) / 1000.0)); }
-            if (!ladSwapLatch && was && td != ladLatchTd) ladLiveSince = liveOn ? lq : 0;   // the next swap needs the live rung held 10 s on the new graph
-            if (!ladSwapLatch && was) Log(std::format("FG ladder: swap latch cleared ({}) [P603]", td != ladLatchTd ? "the swap retired" : "the live rung ended with no swap open"));
+            ladSwapLatch = pm::Rung2SwapLatch(was, liveOn, ladAcc.onMs, m_trSwapOpen.load(), td ? QpcMs(lq - td) : -1.0, was && td != ladLatchTd,
+                                              ladAskQpc ? QpcMs(lq - ladAskQpc) : -1.0);   // P607 (R-b): an apply made while latched holds it
+            if (ladSwapLatch && !was) { ladLatchTd = td; ladAskQpc = 0; Log(std::format("FG ladder: live rung held {:.0f} s (summed over re-entries) -> Auto costs the running tier without rung 2 (the swap to a cheaper graph runs behind it) [P603/P607]", ladAcc.onMs / 1000.0)); }
+            if (!ladSwapLatch && was) { ladAskQpc = 0; Log(std::format("FG ladder: swap latch cleared ({}) [P603]", td != ladLatchTd ? "the swap retired" : "the live rung ended with no swap open or asked")); }
         }
         {
             pm::Costs costs; pm::Gpu g;
@@ -7210,6 +7214,7 @@ void CPushMpcFilter::AutoLoop()
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
         LogChoice(why, c);
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
+        if (ladSwapLatch && !ladAskQpc) ladAskQpc = Qpc();   // P607 (R-b): the swap was asked; it holds the latch until it opens / retires
         OsdBrief();
         m_routeSeen.Take(rw);
         { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }

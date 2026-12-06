@@ -182,10 +182,28 @@ inline bool SwapRungAllowed(bool liveRungOn, double msLiveRungOn, bool swapping,
 // while swapping: without the latch Auto would flip back to the carried graph mid-swap). Cleared at the first retire after it was set
 // (the swap retire: the ladder cap comes off there too) or when the live rung is off with no swap open (a clean return to full groups
 // on the normal model before any swap started). While set, Auto sees no rung 2 (Costs.rung2Loaded false): the true tier cost decides.
-inline bool Rung2SwapLatch(bool latched, bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire, bool retiredSinceLatch)
+// P607 (R-b): an Auto apply made while latched (m_applied changes at once, the swap opens later) counts as swapping until the
+// retire or kSwapAskHoldMs (msSinceAsk < 0 = no apply since the latch set), so a clean return in that gap cannot flip Auto back.
+inline constexpr double kSwapAskHoldMs = 10000.0;
+inline bool Rung2SwapLatch(bool latched, bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire, bool retiredSinceLatch,
+                           double msSinceAsk = -1.0)
 {
-    if (latched) return !retiredSinceLatch && (liveRungOn || swapping);
+    if (latched) return !retiredSinceLatch && (liveRungOn || swapping || (msSinceAsk >= 0 && msSinceAsk < kSwapAskHoldMs));
     return SwapRungAllowed(liveRungOn, msLiveRungOn, swapping, msSinceRetire);
+}
+// P607 (R-a): the live-rung time that SwapRungAllowed needs is ACCUMULATED across re-entries: added while the live rung is on
+// (dt clamped, so a stalled tick cannot latch at once), kept through offs shorter than kLiveGapResetMs (longer than the P508 30 s
+// re-trip window: a load that comes back every 35 s with a 4 s dwell each time still reaches 10 s), zeroed after a 120 s off gap
+// and on any new graph (the caller passes newGraph on a teardown stamp change). Loads recurring slower than every 2 min still bounce.
+inline constexpr double kLiveGapResetMs = 120000.0, kLiveAccumMaxDtMs = 1500.0;
+struct LiveAccum { double onMs = 0.0, offMs = 0.0; };
+inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGraph)
+{
+    if (newGraph) a = {};
+    const double dt = dtMs < 0 ? 0.0 : dtMs > kLiveAccumMaxDtMs ? kLiveAccumMaxDtMs : dtMs;
+    if (liveOn) { a.onMs += dt; a.offMs = 0.0; }
+    else { a.offMs += dt; if (a.offMs >= kLiveGapResetMs) a.onMs = 0.0; }
+    return a;
 }
 // P501: no Auto upgrade while rung 2 (the fast model) carries the load: the upgrade waits (re-decided on a later tick) instead of
 // counting as "not an upgrade" (which would skip the budget check and the 5-minute block). User input changes still apply.
