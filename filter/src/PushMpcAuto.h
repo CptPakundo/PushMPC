@@ -294,12 +294,14 @@ struct Gpu {
     bool has(uint32_t cap) const { return (available >> cap) & 1u; }
     bool hw(uint32_t cap) const { return (hardware >> cap) & 1u; }
     bool nvidia() const { return family >= kRtx50 && family <= kGtx; }
+    // P832: native (NVIDIA) VFG: RTX 30 / 40 / 50; RTX 20 and GTX take VFG through DirectML (Experimental) like AMD / Intel
+    bool nativeVfg() const { return family >= kRtx50 && family <= kRtx30; }
     bool rtx() const { return family >= kRtx50 && family <= kRtx20; }
 };
-// P654: the method's name on this GPU: VFG off NVIDIA (a known AMD / Intel / other family) is the DirectML port
+// P654: the method's name on this GPU: VFG without native VFG (a known AMD / Intel / other family; P832: RTX 20, GTX) is the DirectML port
 inline const wchar_t* FgMethodLabel(FgMethod m, const Gpu& g)
 {
-    return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nvidia() ? L"DirectML VFG (Experimental)" : FgMethodLabel(m);
+    return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nativeVfg() ? L"DirectML VFG (Experimental)" : FgMethodLabel(m);
 }
 inline const wchar_t* FamilyName(uint32_t f)
 {
@@ -808,14 +810,15 @@ inline std::vector<FgMethod> FgOrderFamily(const Gpu& g);
 inline std::vector<FgMethod> FgOrder(const Gpu& g)
 {
     std::vector<FgMethod> o = FgOrderFamily(g);
-    if (!g.nvidia() && g.has(kCapVfg) && std::find(o.begin(), o.end(), FgMethod::Vfg) == o.end()) {
+    // P832: also RTX 20 / GTX (no native VFG): there it lands after DLSS-G, right before PushFlow
+    if (!g.nativeVfg() && g.has(kCapVfg) && std::find(o.begin(), o.end(), FgMethod::Vfg) == o.end()) {
         const auto pf = std::find(o.begin(), o.end(), FgMethod::PushFlow);
         o.insert(pf, FgMethod::Vfg);
     }
     return o;
 }
-// DirectML VFG makes at most 8x (the engine's limit); NVIDIA VFG up to VfgCeiling()
-inline int MaxMultiplier(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && !g.nvidia() ? std::min(MaxMultiplier(m), 8) : MaxMultiplier(m); }
+// DirectML VFG makes at most 8x (the engine's limit); native NVIDIA VFG (RTX 30+) up to VfgCeiling()
+inline int MaxMultiplier(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && !g.nativeVfg() ? std::min(MaxMultiplier(m), 8) : MaxMultiplier(m); }
 inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 {
     switch (g.family) {
@@ -875,7 +878,7 @@ inline Tiers TiersOf(FgMethod m, FgQuality q, bool lite = false)
 }
 // P657: pushcore runs DirectML VFG (VFG on a known non-NVIDIA family, as FgMethodLabel) at quality 1..2 only
 // (pushmpc::dmlvfg::ClampQuality), so Auto plans, costs and applies that quality; NVIDIA and an unknown GPU unchanged
-inline bool DmlVfg(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nvidia(); }
+inline bool DmlVfg(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nativeVfg(); }   // P832: + RTX 20 / GTX
 inline int RunQuality(FgMethod m, int q, const Gpu& g) { return DmlVfg(m, g) ? std::clamp(q, 1, 2) : q; }
 inline Tiers TiersOf(FgMethod m, FgQuality q, const Gpu& g)
 {
@@ -1374,7 +1377,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // a pinned multiplier: RTX VSR level 4 first; where even VFG Low does not fit there, VSR comes down a level at a time
     if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother >= 2 && fg.m == FgMethod::Vfg && fg.mult >= 2)
         while (level > 1 && !fitsAt(FgMethod::Vfg, fg.q, fg.mult, baseCost(nr))) { --level; fg = chooseFg(baseCost(nr)); }
-    if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
+    // P832: on RTX 20 DLSS-G comes before DirectML VFG in the order: a DLSS-G pick at 2x+ stays (RTX VSR is not lowered for VFG)
+    const bool dlssgAheadOfVfg = g.family == kRtx20 && fg.m == FgMethod::Dlssg && fg.mult >= 2;
+    if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !dlssgAheadOfVfg && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
         auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
         const Pick fg4 = fg;
         // the notes name the VFG qualities the loop below tried (visTier 0 / 1 / 2 = TiersOf's upgrade / base / fallback),

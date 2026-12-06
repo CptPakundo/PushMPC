@@ -13,6 +13,7 @@
 #include "../../pushmpc/include/pushmpc/grain_meter.h"
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // P392: the grain removal ABI rows
 #include "../../pushmpc/include/pushmpc/eabi_settings.h"  // P405: the E-ABI rows
+#include "../../pushmpc/include/pushmpc/dmlvfg_caps.h"   // P832: the DirectML VFG decision rows
 #include <cstddef>
 #include "../../pushmpc/include/pushmpc/PushCoreGrain.h"   // P499: MakeConsts (merge levels 0 = passthrough)
 #include <cstdio>
@@ -1273,8 +1274,36 @@ int main()
                 check(ok, L"DirectML VFG: AMD / Intel / other with the capability: VFG right before PushFlow, the rest unchanged");
                 check(sens, L"DirectML VFG: without the capability no VFG rung (sensitivity arm); at most 8x off NVIDIA");
                 bool nv = true;
-                for (uint32_t f : { kRtx50, kRtx40, kRtx30, kRtx20, kGtx }) { Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg; nv = nv && FgOrder(a) == FgOrderFamily(a) && FgOrder(b) == FgOrderFamily(b); }
-                check(nv && MaxMultiplier(FgMethod::Vfg, Family(kRtx50, L"x")) == VfgCeiling() && VfgCeiling() > 8, L"DirectML VFG: NVIDIA orders and VFG ceiling unchanged (above 8x, sensitivity arm)");
+                for (uint32_t f : { kRtx50, kRtx40, kRtx30 }) { Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg; nv = nv && FgOrder(a) == FgOrderFamily(a) && FgOrder(b) == FgOrderFamily(b) && b.nativeVfg() && !DmlVfg(FgMethod::Vfg, b); }
+                check(nv && MaxMultiplier(FgMethod::Vfg, Family(kRtx50, L"x")) == VfgCeiling() && VfgCeiling() > 8, L"DirectML VFG: RTX 30 / 40 / 50 orders and native VFG ceiling unchanged (above 8x, sensitivity arm)");
+                {   // P832: RTX 20 and GTX (no native VFG) with the capability: DirectML VFG right after DLSS-G, before PushFlow; 8x; q 1..2; label
+                    bool nn = true;
+                    for (uint32_t f : { kRtx20, kGtx }) {
+                        Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg;
+                        std::vector<FgMethod> o = FgOrder(b); const std::vector<FgMethod> base = FgOrder(a);
+                        const auto v = std::find(o.begin(), o.end(), FgMethod::Vfg);
+                        nn = nn && !b.nativeVfg() && b.nvidia() && v != o.end() && v != o.begin() && v[-1] == FgMethod::Dlssg && v + 1 != o.end() && v[1] == FgMethod::PushFlow
+                             && std::erase(o, FgMethod::Vfg) == 1 && o == base && std::find(base.begin(), base.end(), FgMethod::Vfg) == base.end()
+                             && MaxMultiplier(FgMethod::Vfg, b) == 8 && DmlVfg(FgMethod::Vfg, b) && RunQuality(FgMethod::Vfg, 0, b) == 1 && RunQuality(FgMethod::Vfg, 5, b) == 2
+                             && std::wstring(FgMethodLabel(FgMethod::Vfg, b)) == L"DirectML VFG (Experimental)";
+                    }
+                    check(nn, L"DirectML VFG (P832): RTX 20 / GTX with the capability: VFG right after DLSS-G, before PushFlow, 8x, quality 1..2, DirectML label; none without it");
+                    // P832 blind spot: RTX 20 with DLSS-G, RTX VSR and DirectML VFG: Prefer visuals keeps the DLSS-G pick and RTX VSR's level
+                    Gpu r0 = Family(kRtx20, L"NVIDIA GeForce RTX 2080 Ti"); r0.available |= (1u << kCapDlssg) | (1u << kCapRtxVsr); r0.reason[kCapRtxVsr].clear();
+                    Gpu r1 = r0; r1.available |= 1u << kCapVfg;
+                    const Choice c0 = Decide({}, film, d144, cold, r0), c1 = Decide({}, film, d144, cold, r1);
+                    check(c0.fgMethod == FgMethod::Dlssg && c0.multiplier >= 2 && c1.fgMethod == c0.fgMethod && c1.multiplier == c0.multiplier && c1.srLevel == c0.srLevel && c1.sr == c0.sr,
+                          L"DirectML VFG (P832): RTX 20 DLSS-G pick and RTX VSR level kept with VFG on",
+                          std::format(L"(off {} {}x L{}, on {} {}x L{}) {} | {}", FgMethodLabel(c0.fgMethod), c0.multiplier, c0.srLevel, FgMethodLabel(c1.fgMethod), c1.multiplier, c1.srLevel, c0.smootherNote, c1.smootherNote));
+                    // the pushcore decision (dmlvfg_caps.h): NVIDIA RTX 20 / GTX route (allow-list), RTX 30 / 40 / 50 refused, AMD unchanged
+                    namespace dv = pushmpc::dmlvfg;
+                    const dv::Files all{ true, true, true, true };
+                    bool dr = true;
+                    for (uint32_t fam : { 4u, 5u }) { const dv::Decision d = dv::Decide(0x10DE, false, all, false, true, !dv::NvidiaNoNativeVfg(0x10DE, fam)); dr = dr && d.route && d.hardware && d.available; }
+                    for (uint32_t fam : { 0u, 1u, 2u, 3u }) { const dv::Decision d = dv::Decide(0x10DE, false, all, false, true, !dv::NvidiaNoNativeVfg(0x10DE, fam)); dr = dr && !d.route && !d.hardware && !d.available; }
+                    dr = dr && dv::Decide(0x1002, false, all, false, true, false).available && !dv::NvidiaNoNativeVfg(0x1002, 4u) && !dv::Decide(0x10DE, true, all, false, true, false).route;
+                    check(dr, L"DirectML VFG (P832): pushcore decision: NVIDIA RTX 20 / GTX route, RTX 30 / 40 / 50 and unknown NVIDIA refused, AMD routes, software refused");
+                }
                 bool m8 = true;   // what Auto decides with the capability on / off (findings: the cost prior off NVIDIA is NVIDIA's)
                 for (uint32_t f : { kRdna4, kRdna2, kIntel }) for (int cap = 0; cap < 2; ++cap) {
                     Gpu gg = Family(f, f == kRdna4 ? L"AMD Radeon RX 9070 XT" : f == kRdna2 ? L"AMD Radeon RX 6600" : L"Intel Arc B580");
@@ -1327,6 +1356,7 @@ int main()
                 for (uint32_t f : { kRtx50, kRtx40, kRtx30, kRtx20, kGtx, kFamUnknown }) for (int lite = 0; lite < 2; ++lite)
                     for (FgMethod m : { FgMethod::Vfg, FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::Fsr })
                         for (FgQuality q : { FgQuality::Auto, FgQuality::Low, FgQuality::Medium, FgQuality::High }) {
+                            if ((f == kRtx20 || f == kGtx) && m == FgMethod::Vfg) continue;   // P832: DirectML VFG there (its own rows)
                             Gpu gg = Family(kRtx50, L"x"); gg.family = f; if (!lite) gg.available &= ~(1u << kCapDlssgLite);
                             const Tiers a = TiersOf(m, q, gg), b = TiersOf(m, q, gg.has(kCapDlssgLite));
                             nvId = nvId && a.base == b.base && a.upgrade == b.upgrade && a.fallback == b.fallback && RunQuality(m, 0, gg) == 0 && !DmlVfg(m, gg);
