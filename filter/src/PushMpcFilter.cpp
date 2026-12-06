@@ -560,9 +560,9 @@ static std::wstring DetectInstalledPushFps(std::wstring* how)
 }
 // The deployed layout (pushmpc-install.ps1), one versioned component per folder, each with a manifest.txt:
 //   %LOCALAPPDATA%\PushMPC\filter\   PushMpcFilter.ax, PushMpcExit.dll
-//   %LOCALAPPDATA%\PushMPC\core\     pushcore.dll, shaders\*.dxil (built from the PushFPS source named in its manifest)
+//   %LOCALAPPDATA%\PushMPC\core\     pushcore.dll, shaders\*.dxil (built from the engine named in its manifest)
 //   %LOCALAPPDATA%\PushMPC\runtime\  the subset of Veyra's official runtime package (FFmpeg, NVIDIA components)
-// manifest.txt: "key=value" lines (component, version, pushfps, requires-runtime, package, package-sha256, ...), then one
+// manifest.txt: "key=value" lines (component, version, engine, engine-version, requires-runtime, package, package-sha256, ...), then one
 // "file <sha256> <size> <relative path>" line per file. Here only presence and size are checked (a full hash check of
 // ~0.5 GB is the installer's "status"); core's requires-runtime must equal the runtime's version.
 struct Manifest {
@@ -612,12 +612,12 @@ static std::wstring CheckManifestFiles(const std::wstring& dir, const Manifest& 
     return bad;
 }
 struct Runtime {
-    std::wstring root, shaderDir, corePath, coreFolder, coreVersion, pushfpsVersion, runtimeVersion, dataDir, source, error;
+    std::wstring root, shaderDir, corePath, coreFolder, coreVersion, engineName, runtimeVersion, dataDir, source, error;
     std::wstring Describe() const
     {
         if (!error.empty()) return error;
-        return std::format(L"runtime {} at {} ({}); core {} (PushFPS {}) at {}; settings {}", runtimeVersion, root, source, coreVersion,
-            pushfpsVersion, corePath, dataDir.empty() ? std::wstring(L"PushMPC") : L"PushFPS chain session " + dataDir);
+        return std::format(L"runtime {} at {} ({}); core {} (engine {}) at {}; settings {}", runtimeVersion, root, source, coreVersion,
+            engineName, corePath, dataDir.empty() ? std::wstring(L"PushMPC") : L"PushFPS chain session " + dataDir);
     }
 };
 static Runtime ResolveRuntime(const Config& cfg)
@@ -629,7 +629,14 @@ static Runtime ResolveRuntime(const Config& cfg)
     if (!FileExists(rt.corePath)) { rt.error = L"PushMPC's core is not installed (no pushcore.dll in " + rt.coreFolder + L"): run pushmpc-install.ps1 install"; return rt; }
     const Manifest core = ReadManifest(rt.coreFolder);
     rt.coreVersion = core.ok ? core.Get(L"version") : L"(no manifest)";
-    rt.pushfpsVersion = core.ok ? core.Get(L"pushfps") : Version3(FileVersionString(rt.corePath, L"PushFPSVersion"));
+    // the engine the core is built against: the manifest's engine= ("Veyra x.y.z with PushMPC changes"), else the DLL's
+    // EngineName; an older core (manifest pushfps= / PushFPSVersion only) is named as PushFPS x.y.z
+    rt.engineName = core.ok ? core.Get(L"engine") : std::wstring();
+    if (rt.engineName.empty()) rt.engineName = FileVersionString(rt.corePath, L"EngineName");
+    if (rt.engineName.empty()) {
+        const std::wstring pf = core.ok ? core.Get(L"pushfps") : Version3(FileVersionString(rt.corePath, L"PushFPSVersion"));
+        if (!pf.empty()) rt.engineName = L"PushFPS " + pf;
+    }
     rt.dataDir = cfg.dataDir;
     if (!cfg.folder.empty()) {
         // developer route: a PushFPS folder as the root, with its own shaders (no manifest check)
@@ -729,7 +736,7 @@ static const PushCoreApi* LoadApi(const Runtime& rt, std::wstring& err)
     g_swapOpenFn = reinterpret_cast<int (*)(int)>(GetProcAddress(h, "pushcore_swap_next_open"));
     if (g_coreFeatures & PUSHCORE_FEATURE_DRAIN) g_drainFn = reinterpret_cast<PushCoreDrainFn>(GetProcAddress(h, "pushcore_drain"));
     if (g_coreFeatures & PUSHCORE_FEATURE_QUICK_GRAPH) g_routeHandoverFn = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(h, "pushcore_routeHandover"));
-    Log(std::format("loaded {} (ABI {}, core {}, PushFPS {}), runtime root {}", Narrow(rt.corePath), api->abiVersionFn(), Narrow(rt.coreVersion), Narrow(rt.pushfpsVersion), Narrow(rt.root)));
+    Log(std::format("loaded {} (ABI {}, core {}, engine {}), runtime root {}", Narrow(rt.corePath), api->abiVersionFn(), Narrow(rt.coreVersion), Narrow(rt.engineName), Narrow(rt.root)));
     return api;
 }
 // F-T1 diagnostics: pushcore's reload / close step (optional export pushcore_debugPhase; nullptr = the holder of its
@@ -7915,7 +7922,8 @@ static std::wstring ComponentLine(const wchar_t* name, const std::wstring& dir)
     const Manifest m = ReadManifest(dir);
     if (!m.ok) return std::format(L"{}: not installed ({})", name, dir);
     std::wstring extra;
-    if (!m.Get(L"pushfps").empty()) extra += L", built from PushFPS " + m.Get(L"pushfps");
+    if (!m.Get(L"engine").empty()) extra += L", engine " + m.Get(L"engine");
+    else if (!m.Get(L"pushfps").empty()) extra += L", built from PushFPS " + m.Get(L"pushfps");
     if (!m.Get(L"package").empty()) extra += L", from " + m.Get(L"package");
     return std::format(L"{} {}{}", name, m.Get(L"version"), extra);
 }

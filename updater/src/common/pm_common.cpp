@@ -343,7 +343,7 @@ int CompareVersions(const std::string& a0, const std::string& b0) {
     if (int c = CompareNums(Numbers(am), Numbers(bm))) return c;
     if (ap.empty() != bp.empty()) return ap.empty() ? 1 : -1;      // 0.6.0 > 0.6.0-beta.1
     if (int c = CompareNums(Numbers(ap), Numbers(bp))) return c;
-    return CompareNums(Numbers(ab), Numbers(bb));                  // +pushfps4.3.2 > +pushfps4.3.1
+    return CompareNums(Numbers(ab), Numbers(bb));                  // +veyra2.2.5 > +veyra2.2.4 (the core's engine build)
 }
 
 // ================================================================== log

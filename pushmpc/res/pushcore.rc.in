@@ -1,5 +1,5 @@
-// pushcore.dll version resource (configured by CMake). The MPC-VR fork reads "PushFPSVersion" with
-// GetFileVersionInfo before loading the DLL, to refuse an installed PushFPS of another version.
+// pushcore.dll version resource (configured by CMake). EngineVersion / EngineName name the engine the core is built
+// against (Veyra x.y.z with PushMPC changes); PushFPSVersion keeps the same number for older readers.
 #include <winver.h>
 
 VS_VERSION_INFO VERSIONINFO
@@ -16,13 +16,15 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "PushMPC (local build)"
-            VALUE "FileDescription", "PushMPC core: PushFPS enhancement graph for MPC Video Renderer"
-            VALUE "FileVersion", "@PUSHMPC_PUSHFPS_VERSION@"
+            VALUE "FileDescription", "PushMPC core: the Veyra enhancement graph with PushMPC changes"
+            VALUE "FileVersion", "@PUSHMPC_ENGINE_VERSION@"
             VALUE "InternalName", "pushcore"
             VALUE "OriginalFilename", "pushcore.dll"
             VALUE "ProductName", "PushMPC"
-            VALUE "ProductVersion", "@PUSHMPC_PUSHFPS_VERSION@"
-            VALUE "PushFPSVersion", "@PUSHMPC_PUSHFPS_VERSION@"
+            VALUE "ProductVersion", "@PUSHMPC_ENGINE_VERSION@"
+            VALUE "EngineVersion", "@PUSHMPC_ENGINE_VERSION@"
+            VALUE "EngineName", "@PUSHMPC_ENGINE_NAME@"
+            VALUE "PushFPSVersion", "@PUSHMPC_ENGINE_VERSION@"
             VALUE "PushFPSCommit", "@PUSHMPC_PUSHFPS_COMMIT@"
             VALUE "PushCoreAbi", "@PUSHMPC_ABI@"
             VALUE "PushCoreFeatures", "@PUSHMPC_FEATURES@"

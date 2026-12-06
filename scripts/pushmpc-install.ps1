@@ -1164,7 +1164,7 @@ function Component-Summary([string]$dir) {
     $m = Read-Manifest $dir
     if (-not $m) { return 'not installed' }
     $s = "version $($m.kv['version'])"
-    if ($m.kv['pushfps']) { $s += ", PushFPS $($m.kv['pushfps'])" }
+    if ($m.kv['engine']) { $s += ", engine $($m.kv['engine'])" } elseif ($m.kv['pushfps']) { $s += ", PushFPS $($m.kv['pushfps'])" }
     if ($m.kv['requires-runtime']) { $s += ", needs runtime $($m.kv['requires-runtime'])" }
     if ($m.kv['package']) { $s += ", from $($m.kv['package']) (SHA-256 $($m.kv['package-sha256']))" }
     if ($m.kv['subset']) { $s += ", file list $($m.kv['subset'])" }
@@ -1715,7 +1715,9 @@ function Invoke-Stage {
     foreach ($p in @((Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll'), $CoreDll, $ShaderDir)) { if (-not (Test-Path $p)) { Fail "Build output missing: $p" } }
     $verHeader = Join-Path $repo 'filter\src\version.h'
     $filterVersion = ([regex]::Match([IO.File]::ReadAllText($verHeader), 'PUSHMPC_VERSION_STR "([^"]+)"')).Groups[1].Value
-    $pushfps = (Get-Item $CoreDll).VersionInfo.ProductVersion
+    # the engine the core is built against (pushcore.dll's version resource): x.y.z and "Veyra x.y.z with PushMPC changes"
+    $engineVer = (Get-Item $CoreDll).VersionInfo.ProductVersion
+    $engineName = "Veyra $engineVer with PushMPC changes"
     Step "Staging PushMPC $filterVersion into $StageDir"
     if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
     $f = Join-Path $StageDir 'filter'; $c = Join-Path $StageDir 'core'; $r = Join-Path $StageDir 'runtime'
@@ -1769,7 +1771,7 @@ function Invoke-Stage {
     elseif ($RequireNvof) { Fail "pushcore.dll was built WITHOUT NVIDIA optical flow (no NVOF SDK headers): NVIDIA VFG would not start. Not staged (-RequireNvof)." }
     else { Warn "pushcore.dll was built WITHOUT NVIDIA optical flow (no NVOF SDK headers): NVIDIA VFG will not start, Auto falls back to DLSS-G." }
     # RC2 F6: the core is the same for every GPU: both runtime packages are named (the install picks one by vendor)
-    Write-Manifest $c @{ component = 'core'; version = "$filterVersion+pushfps$pushfps"; pushfps = $pushfps; 'requires-runtime' = ($Packages.NVIDIA.Version + '|' + $Packages.AMD.Version)
+    Write-Manifest $c @{ component = 'core'; version = "$filterVersion+veyra$engineVer"; engine = $engineName; 'engine-version' = $engineVer; 'requires-runtime' = ($Packages.NVIDIA.Version + '|' + $Packages.AMD.Version)
                          'runtime-package-nvidia' = $Packages.NVIDIA.Url; 'runtime-sha256-nvidia' = $Packages.NVIDIA.Sha256
                          'runtime-package-amd' = $Packages.AMD.Url; 'runtime-sha256-amd' = $Packages.AMD.Sha256
                          'runtime-subset' = $Runtime.Subset; abi = '3'; nvof = $(if ($nvof) { '1' } else { '0' }) }
@@ -1949,7 +1951,7 @@ function Invoke-Package {
         channel = $(if ($Prerelease) { 'beta' } else { 'stable' })
         components = @(
             [ordered]@{ name = 'filter'; version = $zips.filter.version; url = $zips.filter.file; sha256 = $zips.filter.sha; manifestSha256 = $zips.filter.msha },
-            [ordered]@{ name = 'core'; version = $zips.core.version; pushfps = $cm.kv['pushfps']; nvof = $cm.kv['nvof']; requiresRuntime = ($Packages.NVIDIA.Version + '|' + $Packages.AMD.Version); url = $zips.core.file; sha256 = $zips.core.sha; manifestSha256 = $zips.core.msha }
+            [ordered]@{ name = 'core'; version = $zips.core.version; engine = $cm.kv['engine']; nvof = $cm.kv['nvof']; requiresRuntime = ($Packages.NVIDIA.Version + '|' + $Packages.AMD.Version); url = $zips.core.file; sha256 = $zips.core.sha; manifestSha256 = $zips.core.msha }
         ) + @(if ($zips.vsplugin) { [ordered]@{ name = 'vsplugin'; version = $zips.vsplugin.version; optional = $true; url = $zips.vsplugin.file; sha256 = $zips.vsplugin.sha; manifestSha256 = $zips.vsplugin.msha } }) + @(if ($zips.plexnative) { [ordered]@{ name = 'plexnative'; version = $zips.plexnative.version; optional = $true; url = $zips.plexnative.file; sha256 = $zips.plexnative.sha; manifestSha256 = $zips.plexnative.msha } }) + $runtimes
         note = 'Component URLs are relative to this release (https://github.com/CptPakundo/PushMPC/releases/download/<tag>/). The runtime is a reference to Veyra''s package on Veyra''s GitHub release; PushMPC hosts no NVIDIA file.'
         signature = 'release.json.sig next to this file: base64 RSA-SHA256 over the file bytes, checked with release-key.xml'
@@ -2933,7 +2935,7 @@ function Show-AutoPlan($p) {
     Info "AMD FSR SDK 2.4: $($p.fsrSdk240)"
 }
 # pmml.txt beside PushFlow's models (<InstallDir>\runtime\runtime\experimental\pushflow: the runtime component keeps the
-# package's runtime\ folder): pushcore reads runtime= and backend= from it (patches/pushfps-4.5.9-pushmpc.patch,
+# package's runtime\ folder): pushcore reads runtime= and backend= from it (patches/engine/veyra-2.2.4-pushmpc.patch,
 # pmmlChoice); without it, or with dml, PushFlow runs on its own DirectML session.
 function Write-PmmlChoice($p, $state) {
     $dir = Join-Path (Join-Path $InstallDir 'runtime') $PushFlow.Rel

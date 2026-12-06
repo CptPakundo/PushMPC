@@ -16,13 +16,15 @@ target_link_options(pushcore_harness PRIVATE /STACK:8388608)
 
 # pushcore.dll: GPU-in, GPU-out core behind the C ABI (include/pushmpc/pushcore_abi.h).
 # Static CRT (/MT) like the rest of the tree; loaded by full path from the PushFPS folder.
-# The PushFPS version this core is built against goes into the DLL's version resource ("PushFPSVersion");
-# the renderer compares it with the installed PushFPS.exe before loading anything (version skew guard).
-string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" PUSHMPC_PUSHFPS_VERSION "${VEYRA_DISPLAY_VERSION}")
-if(NOT PUSHMPC_PUSHFPS_VERSION)
-  set(PUSHMPC_PUSHFPS_VERSION "0.0.0")
+# The engine version this core is built against (Veyra x.y.z, from the engine tree's display version) goes into the DLL's
+# version resource: "EngineVersion" and "EngineName" ("Veyra x.y.z with PushMPC changes"). The staging step names the core
+# "<PushMPC version>+veyra<x.y.z>" from it. "PushFPSVersion" keeps the same number for older readers.
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" PUSHMPC_ENGINE_VERSION "${VEYRA_DISPLAY_VERSION}")
+if(NOT PUSHMPC_ENGINE_VERSION)
+  set(PUSHMPC_ENGINE_VERSION "0.0.0")
 endif()
-string(REPLACE "." "," PUSHMPC_VER_COMMA "${PUSHMPC_PUSHFPS_VERSION},0")
+set(PUSHMPC_ENGINE_NAME "Veyra ${PUSHMPC_ENGINE_VERSION} with PushMPC changes")
+string(REPLACE "." "," PUSHMPC_VER_COMMA "${PUSHMPC_ENGINE_VERSION},0")
 set(PUSHMPC_ABI 3)
 # what this core is built with (version resource "PushCoreFeatures"): "nvof" when the NVIDIA Optical Flow SDK headers were
 # found (the same test as PushFPS's veyra_nvof target), else "no-nvof" (NVIDIA VFG cannot start; release.yml refuses it)
@@ -73,7 +75,7 @@ target_link_options(pushcore_gpu_harness PRIVATE /DELAYLOAD:avformat-63.dll /DEL
 
 # G10: Intel XeSS frame generation (headless swap chain) and XeSS SR need the XeSS SDK headers (PushFPS's VEYRA_XESS_ROOT,
 # fetched by release.yml); without them pushcore builds and reports both as "built without the Intel XeSS SDK"
-# (PushCoreXessStub.cpp). XeSS SR also needs the FsrSrBackend provider slot (the XeSS hunks of patches/pushfps-4.5.9-pushmpc.patch).
+# (PushCoreXessStub.cpp). XeSS SR also needs the FsrSrBackend provider slot (the XeSS hunks of patches/engine/veyra-2.2.4-pushmpc.patch).
 if(VEYRA_XESS_ROOT AND EXISTS "${VEYRA_XESS_ROOT}/inc/xess_fg/xefg_swapchain_d3d12.h" AND EXISTS "${VEYRA_XESS_ROOT}/inc/xess/xess_d3d12.h")
   target_sources(pushcore_dll PRIVATE src/PushCoreXefg.cpp src/PushCoreXessSr.cpp)
   target_include_directories(pushcore_dll PRIVATE "${VEYRA_XESS_ROOT}/inc")
