@@ -278,6 +278,9 @@ $RuntimeFilesByVendor = @{
         'runtime_local\amd\fidelityfx\amd_fidelityfx_framegeneration_dx12.dll'
     )
 }
+# Runtime DLLs this release drops on purpose (relative paths as in the manifest): written into removed= so the updater does not
+# roll the update back for them. A release that drops a DLL adds it here; empty for 1.0.0.
+$RuntimeRemovedDlls = @()
 $RuntimeDirsByVendor = @{
     NVIDIA = @('runtime\experimental\nr-ampere',              # Neural Rendering (NR): the community SF build (RTX 20-50), PushFPS's default slot
                'runtime\experimental\dlssg-lite',             # DLSS-G performance mode (RTX 50)
@@ -1707,10 +1710,13 @@ function Get-RuntimeDlls([string]$dir) {
 # The runtime manifest's two lists for the updater's drop rule (|-separated relative paths):
 #  optional = the DLLs the add-ons brought (present now, not in the package's set $Base): an add-on whose download fails or
 #             that this PC skips may be missing from a later runtime, so the updater never counts such a DLL as dropped;
-#             plus every DLL that is not in every vendor's file list ($Common): a GPU vendor change swaps those on purpose;
+#  vendor-only = the package's DLLs that are not in every vendor's file list ($Common): the updater exempts them only when
+#             the new runtime names another GPU vendor (a vendor change swaps them on purpose); same vendor -> still guarded;
 #  removed  = DLLs of the previous release's runtime manifest ($Prev, a Read-Manifest result) that the new runtime does not
-#             have and that neither marks optional: dropped on purpose (a required file that is missing fails the packaging).
-# The DLLs every vendor's runtime has (FFmpeg, the VC++ runtime, FidelityFX): the only ones the drop rule guards.
+#             have and that neither marks optional (nor vendor-only when $Prev is another vendor's), plus this release's
+#             deliberate drops ($Dropped = $RuntimeRemovedDlls) that are absent now: dropped on purpose (a required file that is
+#             missing fails the packaging).
+# The DLLs every vendor's runtime has (FFmpeg, the VC++ runtime, FidelityFX).
 function Get-CommonRuntimeDlls([hashtable]$ByVendor) {
     $common = $null
     foreach ($list in $ByVendor.Values) {
@@ -1719,18 +1725,23 @@ function Get-CommonRuntimeDlls([hashtable]$ByVendor) {
     }
     @($common)
 }
-function Get-RuntimeManifestLists([string[]]$Now, [string[]]$Base, $Prev, [string[]]$Common) {
-    $optional = @($Now | Where-Object { $Base -notcontains $_ -or $Common -notcontains $_ } | Sort-Object)
+function Get-RuntimeManifestLists([string[]]$Now, [string[]]$Base, $Prev, [string[]]$Common, [string]$Vendor, [string[]]$Dropped) {
+    $optional = @($Now | Where-Object { $Base -notcontains $_ } | Sort-Object)
+    $vendorOnly = @($Now | Where-Object { $Base -contains $_ -and $Common -notcontains $_ } | Sort-Object)
     $removed = @()
     if ($Prev) {
         $prevOpt = @(if ($Prev.kv['optional']) { $Prev.kv['optional'].Split('|') })
+        $prevVendor = if ($Prev.kv['vendor']) { $Prev.kv['vendor'] } else { 'NVIDIA' }
+        $otherVendor = $Vendor -and $prevVendor -ne $Vendor
         foreach ($f in $Prev.files) {
             $r = $f.Rel
             if ($r -notlike '*.dll' -or $Now -contains $r -or $prevOpt -contains $r -or $optional -contains $r) { continue }
+            if ($otherVendor -and $Common -notcontains $r) { continue }   # the other vendor's own DLLs: the updater's vendor rule
             $removed += $r
         }
     }
-    [pscustomobject]@{ Optional = ($optional -join '|'); Removed = (@($removed | Sort-Object) -join '|') }
+    foreach ($r in @($Dropped)) { if ($r -and $Now -notcontains $r -and $removed -notcontains $r) { $removed += $r } }
+    [pscustomobject]@{ Optional = ($optional -join '|'); VendorOnly = ($vendorOnly -join '|'); Removed = (@($removed | Sort-Object) -join '|') }
 }
 function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]$pushflow, [string[]]$baseDlls) {
     $src = if ($script:RuntimeSource) { $script:RuntimeSource } else { $pkg.Asset }
@@ -1741,10 +1752,10 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
         $prev = Read-Manifest $pd
         if (-not $prev) { Fail "-PreviousRuntimeManifest: no manifest.txt in $pd" }
     }
-    $lists = Get-RuntimeManifestLists -Now @(Get-RuntimeDlls $dest) -Base $baseDlls -Prev $prev -Common (Get-CommonRuntimeDlls $RuntimeFilesByVendor)
+    $lists = Get-RuntimeManifestLists -Now @(Get-RuntimeDlls $dest) -Base $baseDlls -Prev $prev -Common (Get-CommonRuntimeDlls $RuntimeFilesByVendor) -Vendor $pkg.Vendor -Dropped $RuntimeRemovedDlls
     Write-Manifest $dest @{ component = 'runtime'; version = $pkg.Version; vendor = $pkg.Vendor; subset = $Runtime.Subset; package = $pkg.Asset; 'package-url' = $pkg.Url
                             'package-sha256' = $pkg.Sha256; extras = $extraNote; source = $src; pushflow = $pfNote
-                            optional = $lists.Optional; removed = $lists.Removed
+                            optional = $lists.Optional; 'vendor-only' = $lists.VendorOnly; removed = $lists.Removed
                             licence = 'LICENSE, THIRD_PARTY_NOTICES.md and licenses\ in this folder (NVIDIA components: licenses\nvidia-*; PushFlow: runtime\experimental\pushflow\licenses)' }
 }
 # Is the installed runtime this release's package with this installer's file list?

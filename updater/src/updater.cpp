@@ -593,12 +593,30 @@ std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const st
         }
     };
     addList(newM.get("removed")); addList(newM.get("optional")); addList(oldM.get("optional"));
+    // a GPU vendor change swaps the installed runtime's vendor-only= DLLs on purpose: exempt them ONLY when the vendors differ
+    // (both manifests name a vendor= and they differ); same vendor or a missing vendor= -> a vendor DLL that vanishes still
+    // counts. A DLL every vendor's runtime has (not in vendor-only=) always counts.
+    std::set<std::wstring> vendorSwap;
+    {
+        const std::string ov = oldM.get("vendor"), nv = newM.get("vendor");
+        if (!ov.empty() && !nv.empty() && _stricmp(ov.c_str(), nv.c_str()) != 0) {
+            const std::wstring vo = Widen(oldM.get("vendor-only"));
+            for (size_t p = 0; p <= vo.size();) {
+                size_t e = vo.find(L'|', p);
+                if (e == std::wstring::npos) e = vo.size();
+                if (e > p) vendorSwap.insert(Lower(vo.substr(p, e - p)));
+                p = e + 1;
+            }
+            Log::Writef(L"runtime load check: GPU vendor change (%s -> %s): the installed runtime's %zu vendor-only DLLs do not count as dropped",
+                        Widen(ov).c_str(), Widen(nv).c_str(), vendorSwap.size());
+        }
+    }
     const bool shipped = oldM.valid && oldM.get("component") == "runtime" && oldM.get("source").rfind("existing install", 0) != 0 &&
                          oldM.get("extras").find("from an existing install") == std::string::npos;
     if (!shipped)
         Log::Write(L"runtime load check: the installed runtime was not packaged by PushMPC (no manifest of ours, or taken over from an existing install): files it may lack are not checked this time");
     else for (auto& f : oldM.files)
-        if (IsDll(f.rel) && !have.count(Lower(f.rel)) && !removed.count(Lower(f.rel))) return L"the new runtime lacks " + f.rel + L" (self-test 29)";
+        if (IsDll(f.rel) && !have.count(Lower(f.rel)) && !removed.count(Lower(f.rel)) && !vendorSwap.count(Lower(f.rel))) return L"the new runtime lacks " + f.rel + L" (self-test 29)";
     bool oldDone = false, newDone = false;
     auto o = ReadLoadList(oldList, &oldDone), n = ReadLoadList(newList, &newDone);
     if (!newDone) Log::Writef(L"runtime load check: the list of the new runtime is incomplete (%zu files)", n.size());
