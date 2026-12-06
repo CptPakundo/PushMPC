@@ -294,6 +294,9 @@ static void TestSelection()
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg && c.why.find("not measured yet") != std::string::npos, "unmeasured: apple: %s", c.why.c_str());
     ml.mlVfgK = 0;   // also the probe Enhance asks again with when MlCreate declined VFG-EMA for the clip (pushmpc_vs.cpp)
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && c.why.find("does not fit") != std::string::npos, "does not fit: apple: %s", c.why.c_str());
+    ml.mlVfgK = 1;   // P791: VfgOnlyEstimate's x1 (display rate not above the clip's): say so, not "does not fit at x2"
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && c.why.find("x1 at this rate") != std::string::npos && c.why.find("does not fit") == std::string::npos, "x1: apple: %s", c.why.c_str());
+    ml.mlVfgK = 0;
     ml.mlVfgK = 2;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg && c.interp == "vfg" && c.why.find("ahead of VideoToolbox") != std::string::npos, "fits: VFG-EMA: %s", c.why.c_str());
     c = SelectBackend("apple", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg, "apple asked: apple");
@@ -339,6 +342,19 @@ static void TestSelection()
         }
         nv.mlAvailable = false;
         CHECK(PickInterp(nv, &w) == "", "pinned but no pmml runtime: optical flow: %s", w.c_str());
+    }
+    {   // P791: the Linux x1 check (MlMeasuredMultiplier's non-VFG path returns 1 when MlPassesThrough, before the cache)
+        CHECK(MlPassesThrough(0, 50, 60) && MlPassesThrough(0, 60, 60), "Auto, 50 / 60 fps on 60 Hz: x1 (the clip passes through)");
+        CHECK(!MlPassesThrough(0, 24, 60) && !MlPassesThrough(0, 23.976, 48), "Auto, 24 on 60 Hz / 23.976 on 48 Hz: not x1");
+        CHECK(!MlPassesThrough(3, 60, 60) && !MlPassesThrough(0, 60, 0), "smoother 3 at 60 / 60, or the display unknown (x2): not x1");
+        CHECK(MlPassesThrough(0, 0, 23.976) && !MlPassesThrough(0, 0, 48), "no rate: MlCreate's 23.976 (x1 on 23.976 Hz, x2 on 48 Hz)");
+        // what the 1 does in PickInterp (Linux, no VFG): not pinned, no optical-flow fit -> pmml passes through; pinned: says x1
+        BackendProbe nv; nv.nvidiaBuilt = nv.pushcoreLoaded = true; nv.nvidiaNoFg = true; nv.gpuFamily = 4; nv.mlBuilt = nv.mlAvailable = true;
+        nv.nvidiaNvof = true; nv.nvofK = 1; nv.mlK = 1;
+        std::string w;
+        CHECK(PickInterp(nv, &w) == "ml" && w == "RIFE through pmml", "mlK 1, optical flow x1: pmml (passes through): %s", w.c_str());
+        nv.mlVfgPinned = true;
+        CHECK(PickInterp(nv, &w) == "ml" && w.find("x1 at this rate") != std::string::npos && w.find("no measured fit") == std::string::npos, "pinned, mlK 1: x1 at this rate: %s", w.c_str());
     }
     CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
     CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");

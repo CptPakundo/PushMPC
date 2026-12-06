@@ -654,12 +654,13 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
         } else if (VSNode* n = a->mapGetNode(in, "clip", 0, nullptr)) {
             const VSVideoInfo* vi = a->getVideoInfo(n);
             w = vi->width, h = vi->height;
-            if (vi->fpsNum > 0 && vi->fpsDen > 0) fps = double(vi->fpsNum) / double(vi->fpsDen);
+            fps = pmvs::RunFps(*vi);   // MlCreate's rate: the stream's measured one when remembered, else the declared (P791)
             a->freeNode(n);
         }
         // fixedK above; ml_backend / ml_tier / ml_vfg_weights as MlCreate reads them (Enhance's; SelectBackend has none: the
         // script's Enhance(backend auto) then chooses again with them). Rows: MlCreate's (pinned or not: VfgOnlyEstimate).
-        // Rate: the clip's declared one here; MlCreate uses the stream's measured rate when one is remembered (limit)
+        // Rate: Enhance's clip through pmvs::RunFps, as MlCreate (the measured rate when remembered); SelectBackend has no
+        // clip (no bit depth for the stream key): the declared fpsnum / fpsden (limit)
         const std::string reqBackend = forScript ? std::string() : DataArg(in, a, "ml_backend"), reqTier = forScript ? std::string() : DataArg(in, a, "ml_tier"),
                           vfgWeights = forScript ? std::string() : DataArg(in, a, "ml_vfg_weights");
         if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true, IsVfgEmaMethod(vfgMethod), vfgMethod, &p.mlVfgFits, fixedK, reqBackend, reqTier, vfgWeights);

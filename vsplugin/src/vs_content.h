@@ -68,6 +68,19 @@ inline std::string ApplyMeasuredRate(VSVideoInfo& vi, std::string* note = nullpt
     }
     return key;
 }
+// P791: the source rate MlCreate runs a clip at, for MlCreate and Choose's estimate alike: the stream's measured rate when an
+// earlier instance remembered one (ApplyMeasuredRate), else the declared; neither: 23.976 (MlCreate's default).
+// MlCreate applies the rate to its own vi once (it needs the key and the note) and reads RateOf from it
+inline double RateOf(const VSVideoInfo& applied)
+{
+    return applied.fpsNum > 0 && applied.fpsDen > 0 ? double(applied.fpsNum) / double(applied.fpsDen) : 23.976;
+}
+inline double RunFps(const VSVideoInfo& declared)
+{
+    VSVideoInfo v = declared;
+    ApplyMeasuredRate(v);
+    return RateOf(v);
+}
 
 class VsContent {
 public:

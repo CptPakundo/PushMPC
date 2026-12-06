@@ -587,6 +587,14 @@ static void TestMeasuredRate()
     { std::lock_guard<std::mutex> lk(pmvs::MemoLock()); pmvs::Memo()[key] = pmvs::StreamMemo{ 29.95, 3 }; }
     VSVideoInfo c = vi; pmvs::ApplyMeasuredRate(c);
     CHECK(c.fpsNum == 30000 && c.fpsDen == 1001 && pmvs::Recall(key).cls == 3, "a measurement within 5 %% keeps the exact declared fraction");
+    {   // P791: RunFps, the one rate MlCreate and Choose's estimate use (own stream key: 1280x720)
+        VSVideoInfo r{}; r.width = 1280; r.height = 720; r.format.bitsPerSample = 10; r.fpsNum = 30000; r.fpsDen = 1001;
+        CHECK(std::fabs(pmvs::RunFps(r) - 29.97) < 0.01, "RunFps, nothing remembered: the declared 29.97 (%.3f)", pmvs::RunFps(r));
+        { std::lock_guard<std::mutex> lk(pmvs::MemoLock()); pmvs::Memo()[pmvs::StreamKey(r)] = pmvs::StreamMemo{ 23.98, 1 }; }
+        CHECK(std::fabs(pmvs::RunFps(r) - 23.976) < 0.01 && r.fpsNum == 30000, "RunFps, a 24p body remembered under a 29.97 tag: 23.976, the declared vi untouched (%.3f)", pmvs::RunFps(r));
+        VSVideoInfo z{}; z.width = 640; z.height = 360; z.format.bitsPerSample = 8;
+        CHECK(std::fabs(pmvs::RunFps(z) - 23.976) < 0.001, "RunFps, no rate declared or remembered: 23.976 (%.3f)", pmvs::RunFps(z));
+    }
 #endif
 }
 

@@ -59,7 +59,7 @@ struct BackendProbe {
     bool nvidiaNvof = false;      // ... but NVIDIA optical-flow hardware for its own fast tier (NVOFA + warp)
     int nvofK = 0;                // the multiplier that tier reaches here (its measured / prior cost; 0 = unknown or none)
     int mlK = -1;                 // pmml's measured multiplier for this clip (autobench cache; 0 = none fits, -1 = not measured)
-    int mlVfgK = -1;              // ... of VFG-EMA alone (the autobench cache's vfg* tiers; macOS Auto: ahead of VideoToolbox when >= 2)
+    int mlVfgK = -1;              // ... of VFG-EMA alone (the autobench cache's vfg* tiers; macOS Auto: ahead of VideoToolbox when >= 2; 1 = x1 at this rate)
     bool mlVfgOff = false;        // VFG-EMA switched off (VfgEmaSwitchedOff): never picked, whatever mlVfgK says
     int srcHeight = 0;            // the clip (SelectBackend's optional width / height), 0 = unknown
     uint32_t capsAvailable = 0;   // pushcore_capabilities' available bits (PUSHCORE_CAP_*)
@@ -271,7 +271,7 @@ inline std::string PickInterp(const BackendProbe& p, std::string* why)
     // runs it at x2 when it is below real time and errors out when nothing is measured at this size (the pin's own rule)
     if (ml && p.mlVfgPinned) {
         out = "ml";
-        w = std::string(kVfgEmaName) + " through pmml (your setting" + (p.mlK < 0 ? ", not measured yet" : p.mlK >= 2 ? ", x" + std::to_string(p.mlK) : ", no measured fit here") + ")";
+        w = std::string(kVfgEmaName) + " through pmml (your setting" + (p.mlK < 0 ? ", not measured yet" : p.mlK >= 2 ? ", x" + std::to_string(p.mlK) : p.mlK == 1 ? ", x1 at this rate: passes through" : ", no measured fit here") + ")";
     }
     else if (ml && kMl >= 2 && kMl >= kNv) { out = "ml"; w = "RIFE through pmml (x" + std::to_string(kMl) + (p.mlK >= 0 ? ", measured" : ", not measured yet") + ")"; }
     else if (kNv >= 2) { out = ""; w = "NVIDIA optical flow + warp (x" + std::to_string(kNv) + (ml ? ", pmml reaches x" + std::to_string(kMl) : std::string()) + ")"; }
@@ -344,7 +344,8 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
         r.kind = BackendKind::Apple;
         r.why = "Auto: " + not_nv + "; this Mac offers " + p.appleWhy + ": apple";
         if (p.mlBuilt && p.mlAvailable)
-            r.why += p.mlVfgOff ? " (VFG-EMA switched off: PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)" : p.mlVfgK < 0 ? " (VFG-EMA not measured yet)" : " (VFG-EMA does not fit at x2)";
+            r.why += p.mlVfgOff ? " (VFG-EMA switched off: PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)" : p.mlVfgK < 0 ? " (VFG-EMA not measured yet)"
+                     : p.mlVfgK == 1 ? " (VFG-EMA: x1 at this rate, it would only pass the clip through)" : " (VFG-EMA does not fit at x2)";
         return r;
     }
     if (p.mlBuilt && p.mlAvailable) { r.kind = BackendKind::Ml; r.why = "Auto: " + not_nv + "; the pmml runtime is installed: ml (pmml)"; return r; }
@@ -393,6 +394,13 @@ inline int MlWantK(int fixedK, double srcFps, double displayHz)
     if (srcFps <= 1) srcFps = 23.976;
     return displayHz > 0 ? std::clamp(int(std::floor(displayHz / srcFps + 0.02)), 1, kPortableMaxK) : 2;
 }
+// P791: MlCreate's "x1: the clip passes through" (wantK <= 1, before any row; fps <= 1: its 23.976), for both estimates
+// (VfgOnlyEstimate, the Mac; MlMeasuredMultiplier's non-VFG path, Linux: then mlK 1, PickInterp's last pmml rung, which
+// passes the clip through)
+inline bool MlPassesThrough(int fixedK, double srcFps, double displayHz)
+{
+    return MlWantK(fixedK, srcFps > 1 ? srcFps : 23.976, displayHz) <= 1;
+}
 // Auto's multiplier from the measured one (pmml::choose's c.multiplier): the even cadence at a fixed refresh, as
 // MlMeasuredMultiplier; a fixed setting stays as it is
 inline int MlAutoK(int fixedK, int measuredK, double srcFps, double displayHz)
@@ -419,8 +427,8 @@ int VfgOnlyEstimate(std::vector<R> rows, const VfgOnlyAsk& q, Choose choose, OnB
 {
     if (fits) *fits = false;
     const double fps = q.fps > 1 ? q.fps : 23.976;
+    if (MlPassesThrough(q.fixedK, fps, q.displayHz)) return 1;   // MlCreate: "x1: the clip passes through", before any row is read
     const int wantK = MlWantK(q.fixedK, fps, q.displayHz);
-    if (wantK <= 1) return 1;   // MlCreate: "x1: the clip passes through", before any row is read
     const int pinK = q.fixedK >= 2 ? wantK : 2;   // MlCreate's pin multiplier (x2 or the asked one)
     auto isVfg = [](const R& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
     if (!q.reqBackend.empty()) {

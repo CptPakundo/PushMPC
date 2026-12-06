@@ -482,7 +482,7 @@ int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, d
     }
     if (fps <= 1) fps = 23.976;
     // P783: MlCreate passes the clip through at wantK <= 1 (before any row): x1, not the x2 choose starts from
-    if (MlWantK(fixedK, fps, displayHz) <= 1) return 1;
+    if (MlPassesThrough(fixedK, fps, displayHz)) return 1;   // backend.h, the rule VfgOnlyEstimate uses (P791: tested there)
     // the same rule as MlCreate, from the same fg_method (the caller's argument, else the setting: backend.h VfgRowsFor)
     {
         const VfgRows rows = VfgRowsFor(method, MlVfgSwitchedOff(), !pmml::vfgEmaFindWeights(runtimeDir).empty());
@@ -550,7 +550,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     const std::string rt = MlRuntimeDir(in, a);
     if (!MlRuntimePresent(rt)) return fail("no pmml runtime (graphs/synth-yuv.onnx) in '" + rt + "'");
     const int w = vi->width, h = vi->height, bits = vi->format.bitsPerSample;
-    const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
+    const double srcFps = pmvs::RateOf(viM);   // viM: ApplyMeasuredRate above (P791: = pmvs::RunFps, which Choose's estimate uses)
     int err = 0;
     const double displayHz = a->mapGetFloat(in, "display_fps", 0, &err);
     // playback (mpv's script passes playback=1): Auto's anime pick is checked against real time; an encode never is (an
