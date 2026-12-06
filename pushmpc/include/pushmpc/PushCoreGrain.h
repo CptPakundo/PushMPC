@@ -323,6 +323,9 @@ groupshared float GbW[80 * 89];
             precise float d1 = av - GbW[(r1 + yy) * 89 + e1 + (e1 >> 3)]; s1 = s1 + d1 * d1;
             precise float d2 = av - GbW[(r2 + yy) * 89 + e2 + (e2 >> 3)]; s2 = s2 + d2 * d2;
             precise float d3 = av - GbW[(r3 + yy) * 89 + e3 + (e3 >> 3)]; s3 = s3 + d3 * d3; } }
+#ifdef GA_BLK_PERTURB
+        s0 = asfloat(asuint(s0) + 1u); s1 = asfloat(asuint(s1) + 1u); s2 = asfloat(asuint(s2) + 1u); s3 = asfloat(asuint(s3) + 1u);   // P564 TEST ONLY negative control: +1 ulp
+#endif
         Bq[((uint)q0 * BY + id.y) * BX + id.x] = s0;
         if (q0 + 1 < nn) Bq[((uint)(q0 + 1) * BY + id.y) * BX + id.x] = s1;
         if (q0 + 2 < nn) Bq[((uint)(q0 + 2) * BY + id.y) * BX + id.x] = s2;
@@ -374,6 +377,52 @@ float ParaF(float mm, float pp, float c)
     Call[t] = float4((float)k, bv, sv, 0.0f);
     if (CI == 0 || bv < Best[t].x) Best[t] = float4(bv, fc.x, fc.y, 0.0f);
 }
+// P564 A2: GaPickP = GaPick with GA_PK_L lanes per cell (64 / GA_PK_L cells per 64-thread group; float set only). Each lane scans q = lane, lane + L, ...
+// (lane-local first min, strict <), then a group-shared tree reduce with the lowest index on ties = the serial strict-< first min (no NaN costs);
+// the second best = min over q != k (order-free: no NaN, no -0); lane 0 then does GaPick's parabola and writes. Cost() unchanged: bit-identical Call/Best.
+// Groups: linear index gid.y * 32768 + gid.x.
+#ifndef GA_DOUBLE
+#ifndef GA_PK_L
+#define GA_PK_L 64
+#endif
+groupshared float GpV[64];
+groupshared int GpK[64];
+[numthreads(64, 1, 1)] void GaPickP(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    const uint L = GA_PK_L, cpg = 64 / GA_PK_L, lane = gi % L, base = gi - lane;
+    uint cell = (gid.y * 32768u + gid.x) * cpg + gi / L; bool ok = cell < NX * NY;
+    uint tx = ok ? cell % NX : 0, ty = ok ? cell / NX : 0;
+    int n = 2 * R + 1, nn = n * n, k = 0x7fffffff; float bv = asfloat(0x7f800000u);
+    if (ok) { for (int q = (int)lane; q < nn; q += (int)L) { float v = Cost(q, tx, ty); if (k == 0x7fffffff || v < bv) { bv = v; k = q; } } }
+    GpV[gi] = bv; GpK[gi] = k;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint s = L / 2; s > 0; s >>= 1) {
+        if (lane < s) { float v2 = GpV[gi + s]; int k2 = GpK[gi + s]; float v1 = GpV[gi]; int k1 = GpK[gi];
+            if (v2 < v1 || (v2 == v1 && k2 < k1)) { GpV[gi] = v2; GpK[gi] = k2; } }
+        GroupMemoryBarrierWithGroupSync(); }
+    bv = GpV[base]; k = GpK[base];
+    GroupMemoryBarrierWithGroupSync();
+    float sv = asfloat(0x7f800000u);
+    if (ok) { for (int q2 = (int)lane; q2 < nn; q2 += (int)L) if (q2 != k) { float v = Cost(q2, tx, ty); if (v < sv) sv = v; } }
+    GpV[gi] = sv;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint s2 = L / 2; s2 > 0; s2 >>= 1) {
+        if (lane < s2) { float v2 = GpV[gi + s2]; if (v2 < GpV[gi]) GpV[gi] = v2; }
+        GroupMemoryBarrierWithGroupSync(); }
+    sv = GpV[base];
+    if (!ok || lane != 0) return;
+    int jy = k / n, jx = k % n, n2 = 2 * R, jyc = clamp(jy, 1, n2 - 1), jxc = clamp(jx, 1, n2 - 1);
+    float2 p = float2(0.0f, 0.0f);
+    if (DOPARA != 0) { float c = Cost(jyc * n + jxc, tx, ty);
+        if (jy > 0 && jy < n2) p.x = ParaF(Cost((jyc - 1) * n + jxc, tx, ty), Cost((jyc + 1) * n + jxc, tx, ty), c);
+        if (jx > 0 && jx < n2) p.y = ParaF(Cost(jyc * n + jxc - 1, tx, ty), Cost(jyc * n + jxc + 1, tx, ty), c); }
+    precise float2 fc = Pc[int2(tx, ty)] + float2((float)(jy - R), (float)(jx - R));
+    if (DOPARA != 0) fc = fc + p;
+    uint t = ty * NX + tx;
+    Call[t] = float4((float)k, bv, sv, 0.0f);
+    if (CI == 0 || bv < Best[t].x) Best[t] = float4(bv, fc.x, fc.y, 0.0f);
+}
+#endif
 [numthreads(8, 8, 1)] void GaMed3(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= NX || id.y >= NY) return;
