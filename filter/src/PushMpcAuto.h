@@ -1449,6 +1449,12 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         if (r.hdr && (r.hdrBoost == HdrBoost::Medium || r.hdrBoost == HdrBoost::High)) { r.hdrBoost = HdrBoost::Low; r.rtxHdrPeak = 500; }
         if (r.guardFlow) { r.guardFlow = false; r.guardNote = L"scene score only (on battery)"; }
         r.batteryNote = L"on battery: light profile";
+        // P820: the predicted cost describes the plan that runs (it was the pre-clamp plan's, so the FG ladder's base, Decide under
+        // the resolved / hold cap, could cost a higher multiplier than every 2x trial). Same terms as fixedCost / VSR / the guard above
+        debandMs = 0;
+        r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
+        r.predictedMs = baseCost(false) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs
+                      + (r.sr ? VsrCost(c, r.srLevel, atOutput, pixOut, r.srFamily, method) : 0.0) + (r.multiplier >= 2 ? c.guardScore * c.card : 0.0);
     }
     // --- HDR to SDR: decided for the multiplier in use (the filter applies it when the player connects)
     r.coreToneMap = coreTmAt(r.multiplier);

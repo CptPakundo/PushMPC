@@ -747,12 +747,39 @@ int main()
                     auto nextBat = [&](BatteryMode m) {
                         Settings bs; bs.onBattery = m;
                         Settings ts = bs; ts.autoCap = Decide(bs, lb, db, capC(4), rtx50).multiplier;
-                        const Choice b = Decide(ts, lb, db, capC(4), rtx50);   // the base under the same cap (Light clamps 2x after costing: its predictedMs is not 2x's)
+                        const Choice b = Decide(ts, lb, db, capC(4), rtx50);   // the base under the same cap (P820: Light re-costs the 2x plan; the uncapped base has its own row below)
                         return LadderUpCapNext(b, 4, [&](int k) { return Decide(ts, lb, db, capC(k), rtx50); });
                     };
                     const int light = nextBat(BatteryMode::Light), same = nextBat(BatteryMode::Same);
                     check(light == 0 && same == 5, L"ladder upscaler cap (P809): battery Light (deband off anyway) offers no code 5 after 4 (arm: OnBattery = Same -> 5)",
                           std::format(L"Light taken 4 -> {}, Same taken 4 -> {}", light, same));
+                    // P820: Light re-costs predictedMs for the plan that runs (2x, level 2, no deband / NR / guard optical flow).
+                    // Known answer: a plan Light leaves alone (live, no deband, 2x cap, code 4: level 1) costs Same's minus the guard's flow
+                    {
+                        Settings ls; ls.onBattery = BatteryMode::Light; ls.autoCap = 2;
+                        Settings ss = ls; ss.onBattery = BatteryMode::Same;
+                        const Choice cl = Decide(ls, live, db, capC(4), rtx50), cs = Decide(ss, live, db, capC(4), rtx50);
+                        const Costs kc = capC(4);
+                        const double want = cs.guardFlow ? kc.guardFlow * kc.card : 0.0;
+                        check(cl.multiplier == 2 && cs.multiplier == 2 && cl.srLevel == 1 && cs.srLevel == 1 && !cl.deband && !cs.deband && cl.fgMethod == cs.fgMethod && cl.fgQuality == cs.fgQuality
+                              && cs.guardFlow && std::abs((cs.predictedMs - cl.predictedMs) - want) < 1e-6,
+                              L"battery Light (P820): predictedMs is the plan that runs: Same's 2x level-1 plan minus the guard's optical flow (arm: costed before the clamp -> no difference)",
+                              std::format(L"Same {:.3f} ms (flow {}), Light {:.3f} ms, want a {:.3f} ms difference", cs.predictedMs, cs.guardFlow, cl.predictedMs, want));
+                    }
+                    // P820: the filter-shaped base (Decide under the resolved / hold cap, here none, not the running multiplier): under Light
+                    // its cost is the 2x plan's, so codes that change nothing under Light (1-3: the level is clamped to 2 anyway) are skipped
+                    {
+                        Settings bs; bs.onBattery = BatteryMode::Light;
+                        const Choice fb = Decide(bs, lb, db, {}, rtx50);
+                        Settings ts = bs; ts.autoCap = fb.multiplier;
+                        const Choice t0 = Decide(ts, lb, db, {}, rtx50);
+                        const int nb = LadderUpCapNext(fb, 0, [&](int k) { return Decide(ts, lb, db, capC(k), rtx50); });
+                        check(fb.multiplier == 2 && t0.multiplier == 2 && fb.fgMethod == t0.fgMethod && fb.fgQuality == t0.fgQuality && fb.srLevel == t0.srLevel
+                              && std::abs(fb.predictedMs - t0.predictedMs) < 1e-6 && nb == 4,
+                              L"ladder upscaler cap (P820): battery Light, the filter's uncapped base costs the 2x plan that runs: taken 0 -> 4 (arm: costed before the clamp -> 1)",
+                              std::format(L"base {}x m{} q{} level {} {:.3f} ms ({}); 2x trial m{} q{} level {} {:.3f} ms; taken 0 -> {}", fb.multiplier, int(fb.fgMethod), fb.fgQuality, fb.srLevel,
+                                          fb.predictedMs, fb.smootherNote, int(t0.fgMethod), t0.fgQuality, t0.srLevel, t0.predictedMs, nb));
+                    }
                 }
             }
             Settings pinRtx; pinRtx.upscaler = Upscaler::Rtx;
