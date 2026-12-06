@@ -58,6 +58,10 @@ std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices);
 std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices, bool vfg);
 bool vfgCandidateEp(const std::string& ep);
 bool isVfgTier(const std::string& tier);   // vfg540 / vfg448 / vfg384
+// the correctness gate's rule set, stamped ("gate") on cached vfg* rows that carry a gate variant; a vfg* row read back with
+// another stamp (or none) loses its variant, so every engine treats it as pre-gate and pmml_cli auto re-probes the size.
+// 2 = P717/P722: flow split into bias (full-res px, per warp and axis) + noise (was: one 0.25 px flow rms)
+constexpr int kVfgGateRule = 2;
 
 // The cache: one entry per (device name, vendor/device id, driver, size), in <cacheDir>/pmml-autobench.json.
 std::string cacheKey(const std::string& device, uint32_t vendorId, uint32_t deviceId, const std::string& driver, int w, int h);

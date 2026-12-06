@@ -289,6 +289,20 @@ static void cache() {
     CHECK(pmml::cacheLoad(file, k2, &back) && back.size() == 1);
     CHECK(!pmml::cacheLoad(file, "missing", &back));
     std::remove(file.c_str());
+    // P722: a gated vfg row round-trips with the current rule stamp; without it (gated under an older rule) it reads back
+    // pre-gate (empty variant); a PushFlow row is never stamped and keeps its fields
+    {
+        auto v = result("ort:core:webgpu:0|vfg448|pert", 20, 7, 4);
+        v.candidate.variant = "default";
+        const std::string j = pmml::toJson(v);
+        CHECK(j.find("\"gate\": 2") != std::string::npos);
+        pmml::ProbeResult r2;
+        CHECK(pmml::fromJson(j, &r2) && r2.ok && r2.candidate.variant == "default");
+        std::string old = j;
+        old.erase(old.find(", \"gate\": 2"), 11);
+        CHECK(pmml::fromJson(old, &r2) && r2.ok && r2.candidate.variant.empty());
+        CHECK(pmml::toJson(rs[0]).find("\"gate\"") == std::string::npos);
+    }
 }
 
 // P678: VFG-EMA's Auto policy on the real cache path: a pmml_cli auto cache (rows of a real 640x360 run on WebGPU, describe
@@ -325,9 +339,9 @@ static void vfgAutoRealCache() {
   "schema": 1,
   "entries": {
     "NVIDIA GeForce RTX 5090 0000-0000 drv  640x360": {"time": 1796331491, "pmml": "0.1.0", "results": {
-      "ort:core:webgpu:0|vfg540|pert": {"candidate": "ort:core:webgpu:0|vfg540|pert", "ok": 0, "error": "correctness gate: flow rms 11.2 px (limit 0.25)", "initMs": 538.297, "packMs": 1, "netMs": 1, "synthMs": 1, "netW": 640, "netH": 360, "describe": "EDITED: gate failed", "variant": "float-planes"},
-      "ort:core:webgpu:2|vfg448|pert": {"candidate": "ort:core:webgpu:2|vfg448|pert", "ok": 1, "error": "", "initMs": 327.545, "packMs": 20.7001, "netMs": 7.1654, "synthMs": 4.0387, "netW": 640, "netH": 360, "describe": "pmml VFG-EMA vfg448 (passed the correctness gate in the probe)", "variant": "float-planes,pad-channels"},
-      "ort:core:webgpu:2|vfg384|pert": {"candidate": "ort:core:webgpu:2|vfg384|pert", "ok": 1, "error": "", "initMs": 375.045, "packMs": 19.1185, "netMs": 8.3322, "synthMs": 3.6545, "netW": 640, "netH": 360, "describe": "pmml VFG-EMA vfg384 (passed the correctness gate in the probe)", "variant": "float-planes,pad-channels"},
+      "ort:core:webgpu:0|vfg540|pert": {"candidate": "ort:core:webgpu:0|vfg540|pert", "ok": 0, "error": "correctness gate: flow rms 11.2 px (limit 0.25)", "initMs": 538.297, "packMs": 1, "netMs": 1, "synthMs": 1, "netW": 640, "netH": 360, "describe": "EDITED: gate failed", "gate": 2, "variant": "float-planes"},
+      "ort:core:webgpu:2|vfg448|pert": {"candidate": "ort:core:webgpu:2|vfg448|pert", "ok": 1, "error": "", "initMs": 327.545, "packMs": 20.7001, "netMs": 7.1654, "synthMs": 4.0387, "netW": 640, "netH": 360, "describe": "pmml VFG-EMA vfg448 (passed the correctness gate in the probe)", "gate": 2, "variant": "float-planes,pad-channels"},
+      "ort:core:webgpu:2|vfg384|pert": {"candidate": "ort:core:webgpu:2|vfg384|pert", "ok": 1, "error": "", "initMs": 375.045, "packMs": 19.1185, "netMs": 8.3322, "synthMs": 3.6545, "netW": 640, "netH": 360, "describe": "pmml VFG-EMA vfg384 (passed the correctness gate in the probe)", "gate": 2, "variant": "float-planes,pad-channels"},
       "ort:core:webgpu:0|balanced|pert": {"candidate": "ort:core:webgpu:0|balanced|pert", "ok": 1, "error": "", "initMs": 119.212, "packMs": 5, "netMs": 6, "synthMs": 2, "netW": 640, "netH": 360, "describe": "EDITED: PushFlow balanced"},
       "ort:core:webgpu:0|fast|pert": {"candidate": "ort:core:webgpu:0|fast|pert", "ok": 0, "error": "no PushFlow model pushflow-fast.onnx", "initMs": 110.314, "packMs": 0, "netMs": 0, "synthMs": 0, "netW": 0, "netH": 0, "describe": ""}
     }}
@@ -803,6 +817,19 @@ static void vfgGateSplit() {
     pmml::vfgEmaFlowSplit(with(0, 0.018), ref, ch, &b, &n);
     NEAR(n, 0.018, 1e-5);
     CHECK(pmml::vfgEmaGateFlowOk(b, n, s2160));
+    // P722 identity: ref against itself -> exactly 0 / 0
+    pmml::vfgEmaFlowSplit(ref, ref, ch, &b, &n);
+    CHECK(b == 0 && n == 0);
+    // P722 opposite shifts per warp: warp 0 x +0.07, warp 1 x -0.07 -> bias 0.07 (the axis mean alone would be 0),
+    // noise 0.035 (under 0.05): fails at scale 1 on the bias term alone
+    {
+        auto f = ref;
+        for (int i = 0; i < plane; ++i) { f[size_t(0) * plane + i] += 0.07f; f[size_t(2) * plane + i] -= 0.07f; }
+        pmml::vfgEmaFlowSplit(f, ref, ch, &b, &n);
+        NEAR(b, 0.07, 1e-6);
+        NEAR(n, 0.035, 1e-5);
+        CHECK(!pmml::vfgEmaGateFlowOk(b, n, 1.0) && pmml::vfgEmaGateFlowOk(0.0, n, 1.0));
+    }
     // NaN (in a y channel) and a size mismatch fail
     auto bad = ref;
     bad[size_t(3) * plane + 5] = std::numeric_limits<float>::quiet_NaN();

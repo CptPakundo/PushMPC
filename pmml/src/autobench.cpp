@@ -134,7 +134,10 @@ std::string toJson(const ProbeResult& r) {
     ss << "{\"candidate\": \"" << jsonEscape(r.candidate.key()) << "\", \"ok\": " << (r.ok ? 1 : 0) << ", \"error\": \"" << jsonEscape(r.error)
        << "\", \"initMs\": " << r.initMs << ", \"packMs\": " << r.packMs << ", \"netMs\": " << r.netMs << ", \"synthMs\": " << r.synthMs
        << ", \"netW\": " << r.netW << ", \"netH\": " << r.netH << ", \"describe\": \"" << jsonEscape(r.describe) << "\"";
-    if (!r.candidate.variant.empty()) ss << ", \"variant\": \"" << jsonEscape(r.candidate.variant) << "\"";
+    if (!r.candidate.variant.empty()) {
+        if (isVfgTier(r.candidate.tier)) ss << ", \"gate\": " << kVfgGateRule;
+        ss << ", \"variant\": \"" << jsonEscape(r.candidate.variant) << "\"";
+    }
     ss << "}";
     return ss.str();
 }
@@ -148,6 +151,8 @@ bool fromJson(const std::string& j, ProbeResult* r) {
     p.netW = int(jsonNumber(j, "netW")); p.netH = int(jsonNumber(j, "netH"));
     p.describe = jsonString(j, "describe");
     p.candidate.variant = jsonString(j, "variant");
+    // gated under an older rule set (kVfgGateRule): pre-gate for every engine
+    if (isVfgTier(p.candidate.tier) && int(jsonNumber(j, "gate")) != kVfgGateRule) p.candidate.variant.clear();
     *r = p;
     return true;
 }

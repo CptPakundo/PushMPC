@@ -762,18 +762,25 @@ void vfgEmaFlowSplit(const std::vector<float>& flow, const std::vector<float>& r
     *bias = *noise = nan;
     if (channels <= 0 || channels % 2 || flow.size() != ref.size() || flow.empty() || flow.size() % size_t(channels)) return;
     const size_t plane = flow.size() / size_t(channels);
-    double sum[2] = { 0, 0 }, sq[2] = { 0, 0 };
-    for (int c = 0; c < channels; ++c)
+    double sum[2] = { 0, 0 }, sq[2] = { 0, 0 }, worst = 0;
+    for (int c = 0; c < channels; ++c) {
+        double cs = 0;   // this channel's sum: warp c / 2, axis c & 1
         for (size_t i = 0; i < plane; ++i) {
             const size_t k = size_t(c) * plane + i;
             const double d = double(flow[k]) - ref[k];   // NaN / inf stay NaN / inf
-            sum[c & 1] += d;
+            cs += d;
             sq[c & 1] += d * d;
         }
+        sum[c & 1] += cs;
+        const double m = std::fabs(cs / double(plane));
+        if (!std::isfinite(m)) return;
+        worst = std::max(worst, m);
+    }
     const double n = double(plane) * (channels / 2);
     const double mx = sum[0] / n, my = sum[1] / n;
     if (!std::isfinite(mx) || !std::isfinite(my) || !std::isfinite(sq[0]) || !std::isfinite(sq[1])) return;
-    *bias = std::max(std::fabs(mx), std::fabs(my));
+    // per warp and axis: opposite shifts in two warps must not cancel (P722)
+    *bias = worst;
     // rms about each axis' mean: E[d^2] - mean^2 per axis, averaged over the two axes
     *noise = std::sqrt(std::max(0.0, (sq[0] / n - mx * mx + sq[1] / n - my * my) / 2));
 }

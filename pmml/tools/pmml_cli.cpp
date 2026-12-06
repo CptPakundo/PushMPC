@@ -444,7 +444,11 @@ int cmdAuto(const Args& a, const char* argv0) {
         }
         if (!a.has("--refresh") && !cacheKeyText.empty() && results.empty()) {
             std::vector<pmml::ProbeResult> cached;
-            if (pmml::cacheLoad(cacheFile, cacheKeyText, &cached)) { std::printf("cache   %s (%zu results)\n", cacheKeyText.c_str(), cached.size()); results = cached; break; }
+            // a vfg* row that ran but lost its gate variant (gated under an older rule, kVfgGateRule) re-probes the size
+            const bool hit = pmml::cacheLoad(cacheFile, cacheKeyText, &cached);
+            const bool stale = hit && std::any_of(cached.begin(), cached.end(), [](const pmml::ProbeResult& x) { return pmml::isVfgTier(x.candidate.tier) && x.ok && x.candidate.variant.empty(); });
+            if (stale) std::printf("cache   %s: a VFG-EMA row was gated under an older rule, probing again\n", cacheKeyText.c_str());
+            else if (hit) { std::printf("cache   %s (%zu results)\n", cacheKeyText.c_str(), cached.size()); results = cached; break; }
         }
         for (const auto& c : pmml::candidatesFor(devs, vfg)) {
             const std::string cmd = q(self) + " probe --backend " + c.backend.key() + " --tier " + c.tier + (c.flowOnce ? " --flow-once" : "") + " --size " + size +
