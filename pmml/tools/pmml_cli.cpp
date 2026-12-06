@@ -65,6 +65,50 @@ double psnr(const uint16_t* a, const uint16_t* b, size_t n, double peak) {
     return mse < 1e-10 ? 99.0 : 10.0 * std::log10(peak * peak / mse);
 }
 
+// TEST ONLY: run --vfg-fbx X --vfg-fby Y (flow bias, network px, added to every warp's x / y), --vfg-fnoise S (iid Gaussian flow
+// noise rms), --vfg-mbias c0,c1,c2,c3 (mask logit bias per channel; softmax ignores a uniform one), --vfg-mnoise S, --vfg-seed N:
+// changes VFG-EMA's flow / mask before the merge (pmml::vfgEmaTestPerturb) to measure what the correctness gate's limits allow
+struct Perturb {
+    double fbx = 0, fby = 0, fnoise = 0, mnoise = 0, mbias[4] = {0, 0, 0, 0};
+    uint64_t seed = 1, calls = 0;
+} g_perturb;
+double perturbGauss(uint64_t* s) {   // splitmix64 + Box-Muller: the same numbers on every platform
+    auto next = [&]() { uint64_t z = (*s += 0x9E3779B97F4A7C15ull); z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; z = (z ^ (z >> 27)) * 0x94D049BB133111EBull; return z ^ (z >> 31); };
+    const double u1 = (double(next() >> 11) + 1.0) / 9007199254740993.0, u2 = double(next() >> 11) / 9007199254740992.0;
+    return std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
+}
+void perturbApply(std::vector<float>* flow, std::vector<float>* mask) {
+    const Perturb& p = g_perturb;
+    uint64_t s = p.seed * 0x100000001B3ull + (++g_perturb.calls);
+    const size_t fp = flow->size() / 8, mp = mask->size() / 4;
+    for (size_t i = 0; i < flow->size(); ++i)
+        (*flow)[i] += float(((i / fp) % 2 == 0 ? p.fbx : p.fby) + (p.fnoise > 0 ? p.fnoise * perturbGauss(&s) : 0.0));
+    for (size_t i = 0; i < mask->size(); ++i) (*mask)[i] += float(p.mbias[std::min<size_t>(i / mp, 3)] + (p.mnoise > 0 ? p.mnoise * perturbGauss(&s) : 0.0));
+}
+bool perturbSetup(const Args& a) {
+    const char* keys[] = {"--vfg-fbx", "--vfg-fby", "--vfg-fnoise", "--vfg-mbias", "--vfg-mnoise"};
+    if (std::none_of(std::begin(keys), std::end(keys), [&](const char* k) { return a.has(k); })) return false;
+    g_perturb.fbx = std::atof(a.get("--vfg-fbx", "0").c_str());
+    g_perturb.fby = std::atof(a.get("--vfg-fby", "0").c_str());
+    g_perturb.fnoise = std::atof(a.get("--vfg-fnoise", "0").c_str());
+    g_perturb.mnoise = std::atof(a.get("--vfg-mnoise", "0").c_str());
+    g_perturb.seed = std::strtoull(a.get("--vfg-seed", "1").c_str(), nullptr, 10);
+    std::stringstream mb(a.get("--vfg-mbias", "0,0,0,0"));
+    std::string c;
+    for (int i = 0; i < 4 && std::getline(mb, c, ','); ++i) g_perturb.mbias[i] = std::atof(c.c_str());
+    pmml::vfgEmaTestPerturb = perturbApply;
+    return true;
+}
+void perturbReport() {
+    const auto& s = pmml::vfgEmaTestPerturbStats;
+    const auto& p = g_perturb;
+    auto rms = [](double sq, size_t n) { return n ? std::sqrt(sq / double(n)) : 0.0; };
+    std::printf("PMML_PERTURB {\"fbx\": %g, \"fby\": %g, \"fnoise\": %g, \"mbias\": [%g, %g, %g, %g], \"mnoise\": %g, \"seed\": %llu, \"calls\": %d, "
+                "\"flow_rms\": %.6f, \"flow_mean\": %.6f, \"mask_rms\": %.6f, \"mask_mean\": %.6f}\n",
+                p.fbx, p.fby, p.fnoise, p.mbias[0], p.mbias[1], p.mbias[2], p.mbias[3], p.mnoise, (unsigned long long)p.seed, s.calls,
+                rms(s.flowSq, s.flowN), s.flowN ? s.flowSum / double(s.flowN) : 0.0, rms(s.maskSq, s.maskN), s.maskN ? s.maskSum / double(s.maskN) : 0.0);
+}
+
 std::string exePath(const char* argv0) {
 #ifdef _WIN32
     char buf[MAX_PATH * 2];
@@ -141,6 +185,7 @@ int cmdRun(const Args& a) {
     if (!clip.read(a.get("--clip"), std::atoi(a.get("--frames", "9").c_str()), &err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
     o.width = clip.w; o.height = clip.h;
     o.colour = pmml::Colour::limited(clip.bits);
+    const bool perturbed = perturbSetup(a);   // test only
     auto ip = pmml::Interpolator::create(o, &err);
     if (!ip) { std::fprintf(stderr, "create: %s\n", err.c_str()); return 3; }
     std::printf("%s\n", ip->describe().c_str());
@@ -196,6 +241,7 @@ int cmdRun(const Args& a) {
         }
     }
     auto mean = [](const std::vector<double>& v) { double s = 0; for (double x : v) s += x; return v.empty() ? 0 : s / double(v.size()); };
+    if (perturbed) perturbReport();
     const auto st = ip->stats();
     std::printf("PMML_RUN {\"backend\": \"%s\", \"tier\": \"%s\", \"mult\": %d, \"flowOnce\": %d, \"psnr_y\": %.2f, \"blend_y\": %.2f, \"repeat_y\": %.2f, "
                 "\"vs_reference_min\": %.2f, \"outputs\": %d, \"ms_per_output\": %.2f, \"pack_ms\": %.2f, \"net_ms\": %.2f, \"synth_ms\": %.2f, \"network\": \"%dx%d\"}\n",

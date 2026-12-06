@@ -750,6 +750,9 @@ VfgEmaBuildOptions vfgEmaVariantMeasured(const std::string& runtimeDir, const Ba
     return v;
 }
 
+VfgEmaTestPerturbFn vfgEmaTestPerturb = nullptr;
+VfgEmaTestPerturbStats vfgEmaTestPerturbStats;
+
 VfgEmaGateResult vfgEmaCorrectnessGate(const VfgEmaWeights& w, const std::string& runtimeDir, const Backend& b, const VfgEmaBuildOptions& opt) {
     VfgEmaGateResult r;
     const int pw = 320, ph = 192;
@@ -885,6 +888,7 @@ public:
         if (!head_->run(in, &fm, err)) return false;
         stats_.netMs = detail::nowMs() - t0;
         ++stats_.networkRuns;
+        if (vfgEmaTestPerturb) testPerturb(&fm);   // test only (pmml_cli); null in the players
         std::vector<detail::GraphTensor> mi = {frames_[0], frames_[1]};
         for (auto& x : fm) mi.push_back(std::move(x));   // flow, mask
         mi.push_back(tensorOf("colour", {8}, colour_.data(), 8, true));
@@ -910,6 +914,37 @@ public:
     std::string describe() const override { return describe_; }
 
 private:
+    // vfgEmaTestPerturb on the head's flow / mask, written back in their own type; the realized change into vfgEmaTestPerturbStats
+    static void testPerturb(std::vector<detail::GraphTensor>* fm) {
+        detail::GraphTensor *ft = nullptr, *mt = nullptr;
+        for (auto& x : *fm) {
+            if (x.name == "flow") ft = &x;
+            else if (x.name == "mask") mt = &x;
+        }
+        if (!ft || !mt) return;
+        std::vector<float> f0, m0, f, m;
+        toFloats(*ft, &f0);
+        toFloats(*mt, &m0);
+        f = f0;
+        m = m0;
+        vfgEmaTestPerturb(&f, &m);
+        if (f.size() != f0.size() || m.size() != m0.size()) return;
+        auto put = [](const std::vector<float>& v, detail::GraphTensor* t) {
+            if (t->type == 1) { std::memcpy(t->data.data(), v.data(), v.size() * 4); return; }
+            for (size_t i = 0; i < v.size(); ++i) { const uint16_t h = toHalf(v[i]); std::memcpy(&t->data[i * 2], &h, 2); }
+        };
+        put(f, ft);
+        put(m, mt);
+        toFloats(*ft, &f);
+        toFloats(*mt, &m);
+        auto& s = vfgEmaTestPerturbStats;
+        for (size_t i = 0; i < f.size(); ++i) { const double d = double(f[i]) - f0[i]; s.flowSq += d * d; s.flowSum += d; }
+        for (size_t i = 0; i < m.size(); ++i) { const double d = double(m[i]) - m0[i]; s.maskSq += d * d; s.maskSum += d; }
+        s.flowN += f.size();
+        s.maskN += m.size();
+        ++s.calls;
+    }
+
     Options o_;
     VfgEmaGeometry g_;
     VfgEmaBuildOptions opt_;

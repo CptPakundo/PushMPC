@@ -125,6 +125,20 @@ struct VfgEmaGateResult {
 };
 VfgEmaGateResult vfgEmaCorrectnessGate(const VfgEmaWeights& w, const std::string& runtimeDir, const Backend& b, const VfgEmaBuildOptions& opt);
 
+// TEST ONLY (what end-to-end difference the gate limits allow): pmml_cli run --vfg-fbx / --vfg-fby / --vfg-fnoise / --vfg-mbias /
+// --vfg-mnoise sets this; nothing else does (the players never set it, so their path is one null check). When set, the VFG-EMA
+// interpolator's render hands it the flow head's flow [8][padH][padW] (warp k: x = channel 2k, y = 2k + 1, network pixels = the
+// gate's unit) and mask [4][padH][padW] (softmax logits) as float before the merge, and writes back what it leaves in the tensor's
+// own type. vfgEmaTestPerturbStats: the realized change (the written-back tensor read again, minus the original).
+using VfgEmaTestPerturbFn = void (*)(std::vector<float>* flow, std::vector<float>* mask);
+extern VfgEmaTestPerturbFn vfgEmaTestPerturb;
+struct VfgEmaTestPerturbStats {
+    double flowSq = 0, flowSum = 0, maskSq = 0, maskSum = 0;
+    size_t flowN = 0, maskN = 0;
+    int calls = 0;
+};
+extern VfgEmaTestPerturbStats vfgEmaTestPerturbStats;
+
 // the network on one backend: setPair runs the backbone on the padded pair, flow the head for one t
 class VfgEmaFlowRunner {
 public:
