@@ -3885,7 +3885,7 @@ struct PushCore {
             veyra::log::warn("pushcore", std::format("anime upscaler {} stopped ({}): RTX VSR / FSR from the next graph rebuild", animeSr->name(), animeSr->error()));
         }
 #endif
-        cutsSeen.store(cutBase + graph->cutGuardCuts(), std::memory_order_relaxed);
+        cutsSeen.store(cutBase + graph->cutGuardCuts() + (vplOn ? vpl.cuts() : 0), std::memory_order_relaxed);   // P525: keeps the VPL route's cuts (the store above)
         for (const auto& t : graph->takeGpuTimings()) {
             using veyra::diagnostics::GpuStage;
             // round 15a: a pair given to the graph before a live multiplier change was made at the old multiplier: its
