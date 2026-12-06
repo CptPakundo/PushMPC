@@ -1273,6 +1273,18 @@ int main()
                 check(std::wstring(FgMethodLabel(FgMethod::Vfg, lab)) == L"DirectML VFG (Experimental)" && std::wstring(FgMethodLabel(FgMethod::Vfg, labI)) == L"DirectML VFG (Experimental)"
                       && std::wstring(FgMethodLabel(FgMethod::Vfg, Family(kRtx50, L"x"))) == L"NVIDIA VFG" && std::wstring(FgMethodLabel(FgMethod::Vfg, unk)) == L"NVIDIA VFG"
                       && std::wstring(FgMethodLabel(FgMethod::PushFlow, lab)) == L"PushFlow", L"labels: VFG off NVIDIA = DirectML VFG (Experimental); NVIDIA / unknown / other methods unchanged");
+                {   // P669: Prefer visuals' "cannot reach 2x at any RTX VSR level" note names only the VFG qualities tried: DirectML
+                    // runs 1..2 (no Low); NVIDIA keeps "High, Medium and Low" (sensitivity arm). RTX VSR is forced on the AMD card to reach the branch
+                    Gpu da = Family(kRdna2, L"AMD Radeon RX 6600"); da.available |= (1u << kCapVfg) | (1u << kCapRtxVsr); da.reason[kCapRtxVsr].clear();
+                    Gpu nv = Family(kRtx50, L"NVIDIA GeForce RTX 5090"); nv.available |= 1u << kCapVfg;
+                    Costs heavyCard; heavyCard.card = 60.0;
+                    const Source s1080{ 1920, 1080, 23.976, false, 0.5 };
+                    const Choice ca = Decide({}, s1080, d4k, heavyCard, da), cn = Decide({}, s1080, d4k, heavyCard, nv);
+                    const bool dOk = ca.multiplier < 2 && ca.stoppedAt.find(L"VFG High and Medium cannot reach 2x at any RTX VSR level") == 0 && ca.stoppedAt.find(L"Low cannot") == std::wstring::npos;
+                    const bool nOk = cn.multiplier < 2 && cn.stoppedAt.find(L"VFG High, Medium and Low cannot reach 2x at any RTX VSR level") == 0;
+                    check(dOk && nOk, L"Prefer visuals note: DirectML VFG names High and Medium only; NVIDIA High, Medium and Low (sensitivity arm)",
+                          std::format(L"DML: {} | NVIDIA: {}", ca.stoppedAt.substr(0, 80), cn.stoppedAt.substr(0, 80)));
+                }
             }
             Gpu rtx = Family(kRtx40, L"NVIDIA GeForce RTX 4070"); rtx.available |= (1u << kCapXefg) | (1u << kCapXessSr);
             const Choice r1 = Decide({}, film, d4k, cold, rtx);

@@ -1320,15 +1320,26 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
         auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
         const Pick fg4 = fg;
+        // the notes name the VFG qualities the loop below tried (visTier 0 / 1 / 2 = TiersOf's upgrade / base / fallback),
+        // each once: "VFG High, Medium and Low"; DirectML VFG runs 1..2 only (P657, tiers 2 / 1 / 1), so there "VFG High and Medium"
+        const Tiers vt = TiersOf(FgMethod::Vfg, FgQuality::Auto, g);
+        auto tried = [&](int n) {
+            const int qs[3] = { vt.upgrade, vt.base, vt.fallback };
+            std::vector<std::wstring> v;
+            for (int i = 0; i < n; ++i) { std::wstring q = QualityName(FgMethod::Vfg, qs[i]); if (std::find(v.begin(), v.end(), q) == v.end()) v.push_back(q); }
+            std::wstring o = L"VFG";
+            for (size_t i = 0; i < v.size(); ++i) o += (i == 0 ? L" " : i + 1 == v.size() ? L" and " : L", ") + v[i];
+            return o;
+        };
         while (level > 1 && !vfg2()) { --level; fg = chooseFg(baseCost(nr)); }
         for (int tier = 1; tier <= 2 && !vfg2(); ++tier) {
             visTier = tier; level = 4; fg = chooseFg(baseCost(nr));
             while (level > 1 && !vfg2()) { --level; fg = chooseFg(baseCost(nr)); }
         }
         if (visTier > 0 && vfg2())
-            fg.stop = std::format(L"{} cannot reach 2x; VFG {} {}x at RTX VSR level {}; {}", visTier == 2 ? L"VFG High and Medium" : L"VFG High",
+            fg.stop = std::format(L"{} cannot reach 2x; VFG {} {}x at RTX VSR level {}; {}", tried(visTier),
                                   QualityName(fg.m, fg.q), fg.mult, level, fg.stop);
-        else if (!vfg2()) { level = 4; fg = fg4; fg.stop = L"VFG High, Medium and Low cannot reach 2x at any RTX VSR level; " + fg.stop; }
+        else if (!vfg2()) { level = 4; fg = fg4; fg.stop = tried(3) + L" cannot reach 2x at any RTX VSR level; " + fg.stop; }
         visTier = 0;
     }
     // no frame generation next to RTX VSR's top level (Prefer visuals): RTX VSR takes the highest level whose
