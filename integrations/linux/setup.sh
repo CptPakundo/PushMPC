@@ -362,8 +362,24 @@ mac_python() {   # a python3 that runs without asking: /usr/bin/python3 is only 
     done
     return 1
 }
+# VFG-EMA (Experimental) for the in-process routes (Plex, Kodi): pmml looks for <runtime>/models/fgxema32.table first.
+# Homebrew's formula cuts the table into its pkgshare (pushmpc-setup links it into ~/.local/share/pushmpc/pmml/models);
+# linked from there. Nothing is downloaded here: a Mac without the formula has no table and VFG-EMA is not offered.
+mac_vfg_table() {
+    t="$macrt/models/fgxema32.table"
+    [ -f "$t" ] && return 0
+    b=''; command -v brew >/dev/null 2>&1 && b=$(brew --prefix 2>/dev/null)
+    for s in "${b:-/nonexistent}/opt/pushmpc/share/pushmpc/pmml/models/fgxema32.table" "$HOME/.local/share/pushmpc/pmml/models/fgxema32.table"; do
+        [ -f "$s" ] || continue
+        if [ "$dry" = 1 ]; then say "  would: link the VFG-EMA (Experimental) weight table $s into $macrt/models"; return 0; fi
+        mkdir -p "$macrt/models" && ln -sf "$s" "$t" && say "  VFG-EMA (Experimental) weight table linked into $macrt/models"
+        return 0
+    done
+    return 0
+}
 do_mac_ml() {
     [ "$os" = Darwin ] || return 0
+    mac_vfg_table   # first: it needs none of the downloads below, and their early returns would skip it
     for need in pmml/fetch_runtime.py pmml/ml-runtime-pin.json pmml/content-model-pin.json; do
         [ -f "$here/$need" ] || { say "image model (animation detection): this download has no $need: not installed (the hand-built cues decide)"; return 0; }
     done
