@@ -5971,8 +5971,8 @@ void CPushMpcFilter::AdmissionTick()
         m_capScrValidA = m_capScr.valid; m_capScrConfA = m_capScr.confirmed; m_capScrExpA = m_capScr.expected; m_capScrMissA = m_capScr.missing;
     }
     // the step down (P455: one place for every rule; the history, the backoff and the log line as before)
-    auto stepDown = [&](const char* rule, bool backstop = false) {
-        if (pm::LadderStepHeld(m_ladder, backstop)) return;   // P648: LadderCtlDown takes no step while the half is pending: no reset, count or log either; P681: nor while the cost rung is
+    auto stepDown = [&](const char* rule, bool backstop = false, bool costRelease = false) {
+        if (pm::LadderStepHeld(m_ladder, backstop, costRelease)) return;   // P648: LadderCtlDown takes no step while the half is pending: no reset, count or log either; P681: nor while the cost rung is
         uint32_t p = 0, l = 0;
         const int nWin = m_admHistN;
         for (int i = 0; i < nWin; ++i) { p += m_admHist[i].pres; l += m_admHist[i].late; }
@@ -5980,19 +5980,23 @@ void CPushMpcFilter::AdmissionTick()
         // P498 (f): the catastrophic backstop takes the FG step at once (never delayed by a rung-2 try)
         // P640: through the ladder controller (half gated off in round a; the position is synced from the not-yet-wired direct sites)
         m_ladder.pos.level = level; m_ladder.pos.rung2On = m_rung2On.load();
-        const pm::LadderCtl nc = pm::LadderCtlDown(m_ladder, LadderAvailRoundA(trOpen || swapOpen), backstop);
+        const pm::LadderCtl before = m_ladder;
+        const pm::LadderCtl nc = pm::LadderCtlDown(m_ladder, LadderAvailRoundA(trOpen || swapOpen), backstop, costRelease);
         const pm::LadderState ls{ nc.pos.level, nc.pos.rung2On };
         const bool r2Was = m_ladder.pos.rung2On;
         // P498 (d) / P659: the whole step in one store (the submit reads one word: never level 0 with rung 2 off in between);
         // a lost store (a new graph came in) = no backoff, history reset, hold, count or line
         if (!LadderStore(nc)) { trace("step down dropped: a new graph came in", -1); return; }
-        if (!backstop && nc.costPending) {   // P681 (B2a): a fresh cost ask (LadderStepHeld returned on a pending one): pos and rate unchanged.
+        if (!backstop && costRelease && nc.costPending)
+            Log(std::format("FG ladder: a severe window with the upscaler step pending and its swap open past the {:.0f} ms swap hold -> the next rung is taken; the upscaler step stays pending (give-up after {:.0f} s) [P738]",
+                pm::kSwapHoldMaxMs, pm::kCostSwapMaxMs / 1000.0));
+        if (!backstop && pm::LadderCostAskedNow(before, nc)) {   // P681 (B2a): a fresh cost ask (LadderStepHeld returned on a pending one): pos and rate unchanged.
             // Bookkeeping as a step (history reset, grace, hold, count) so the windows judged before the ask cannot step again at once;
             // NO backoff doubling (not a frame-rate flip), no rung-2 stamp or re-trip
             m_admHistN = 0; m_admGood = 0; m_admGrace = 2;
             m_admLastDown = q; m_admHoldUntil = q + int64_t(m_admBackoffS * QpcFreq()); m_admLastProbe = q;
             ++m_admChanges;
-            Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> upscaler step asked (cap code {}: a cheaper per-frame graph at the same frame rate; no frame-rate step while it is pending, give-up after {:.0f} s) [P681: {}]",
+            Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> upscaler step asked (cap code {}: a cheaper per-frame graph at the same frame rate; no frame-rate step while it is pending except a severe window past the swap hold [P738], give-up after {:.0f} s) [P681: {}]",
                 l, p + l, 0.25 * nWin, nc.costAsk, pm::kCostPendingMaxMs / 1000.0, rule));
             m_scrGate.Reset();
             admAction = "down (upscaler step)";
@@ -6137,7 +6141,8 @@ void CPushMpcFilter::AdmissionTick()
     if (bad && level < 2) {
         // P455 decision (4): a cheaper per-frame cost first (the cost rung, P456/P457); today it relieves nothing
         if (gate != pm::ScrWhy::Catastrophic && CostRungDown()) { admAction = "cost rung"; trace("cost rung down (FG kept)", 2); return; }
-        stepDown(lateLoadHit ? "TEST ONLY PUSHMPC_TEST_LATE_LOAD window: the delivery counts decide (screen gate bypassed) [P504]" : screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)");
+        stepDown(lateLoadHit ? "TEST ONLY PUSHMPC_TEST_LATE_LOAD window: the delivery counts decide (screen gate bypassed) [P504]" : screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)",
+                 false, pm::LadderCostHoldReleased(m_ladder.costPending, trOpen || swapOpen, swapOpenMs, pm::GraceSevere(pres, late)));   // P738
         return;
     }
     // P645: half -> up (P629: damped by LadderHalfUpWins; lifts the cap; the fast entry counted as a rung-2 entry). Only at the half:

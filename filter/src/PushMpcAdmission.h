@@ -281,8 +281,19 @@ inline LadderWinPath LadderWindowPath(bool screenOn, int level, bool catastrophi
     if (screenOn && level < 2 && catastrophic) return LadderWinPath::Backstop;
     return anySwapOpen && msOpen >= 0.0 && msOpen < kSwapHoldMaxMs ? LadderWinPath::SwapHold : LadderWinPath::Judge;
 }
-// P681: stepDown's early return: no ordinary step while the half or the cost rung is pending (the backstop still steps)
-inline bool LadderStepHeld(const LadderCtl& c, bool backstop) { return !backstop && (c.pending || c.costPending); }
+// P738 (orchestrator 12-06 14:31): a pending cost ask whose swap is open past kSwapHoldMaxMs (or of unknown age, as P729) stays pending
+// (the swap is not cancelled; kCostSwapMaxMs still ends it), but a SEVERE window (GraceSevere: the P289 meaning, excuse ordinary windows,
+// never severe ones) releases its hold for that step: the down step may take the next rung (LadderDownList: rung 2, half, 2X or the
+// frame-rate step); an ordinary window still waits for the landing. A pending half still holds
+inline bool LadderCostHoldReleased(bool costPending, bool anySwapOpen, double msOpen, bool severe)
+{
+    return costPending && anySwapOpen && !(msOpen >= 0.0 && msOpen < kSwapHoldMaxMs) && severe;
+}
+// P681: stepDown's early return: no ordinary step while the half or the cost rung is pending (the backstop still steps); P738: a released
+// cost hold (LadderCostHoldReleased) no longer holds
+inline bool LadderStepHeld(const LadderCtl& c, bool backstop, bool costRelease = false) { return !backstop && (c.pending || (c.costPending && !costRelease)); }
+// P738: a FRESH cost ask (stepDown's "upscaler step asked" branch): pending after the step, not before (a released step keeps it pending)
+inline bool LadderCostAskedNow(const LadderCtl& before, const LadderCtl& after) { return !before.costPending && after.costPending; }
 // P681 (rebuild rule, orchestrator 12-06): never two rebuilds at once. A pending cost rung goes first (no frame-rate change): the swap
 // latch (next = Rung2SwapLatch's value) yields to it unless its own rebuild is already in flight (asked or a swap open); Auto publishes
 // no cost code while a latch rebuild is in flight (the filter's Auto tick)
@@ -291,7 +302,7 @@ inline bool LadderSwapLatchCostFirst(bool next, bool costPending, bool rebuildIn
 inline int LadderCapCarried(int raw, int resolved) { return raw > 0 && resolved == raw ? raw : 0; }
 // one step down. The backstop takes the old FG step at once (never waits for a pending half; a held cap stays, rank >= 2). Otherwise
 // nothing while the half is pending; entering the half sets the cap and the pending state and keeps rung 2 as it was.
-inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop)
+inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop, bool costRelease = false)
 {
     if (backstop) {
         const LadderState s = LadderDownBackstop(c.pos.level);
@@ -299,11 +310,11 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop)
         c.pos = { s.level, false, false }; c.pending = false; c.pendingMs = 0.0;
         return c;
     }
-    if (c.pending || c.costPending) return c;   // P673: a pending cost rung holds the rate too (only the backstop steps)
+    if (c.pending || (c.costPending && !costRelease)) return c;   // P673: a pending cost rung holds the rate too (only the backstop steps); P738: unless released (severe, past the swap hold)
     a = LadderAvailNow(c, a);
-    {   // P673: the per-frame-cost gate: full with no fast model, or fast -> ask the cheaper per-frame graph first (pos unchanged)
+    {   // P673: the per-frame-cost gate: full with no fast model, or fast -> ask the cheaper per-frame graph first (pos unchanged); P738: never a re-ask while one is pending
         const int r = LadderRank(c.pos);
-        if (a.cost > 0 && ((r == 0 && !a.fast) || r == 1)) { c.costPending = true; c.costPendingMs = 0.0; c.costAsk = a.cost; return c; }
+        if (!c.costPending && a.cost > 0 && ((r == 0 && !a.fast) || r == 1)) { c.costPending = true; c.costPendingMs = 0.0; c.costAsk = a.cost; return c; }
     }
     LadderPos n = LadderDownList(c.pos, a);
     if (n.halfOn && !c.pos.halfOn) {

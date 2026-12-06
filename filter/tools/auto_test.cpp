@@ -2505,7 +2505,8 @@ int main()
                       std::format(L"mem {} {} ask {} pending {} publish {} | arm ask {} pending {} publish {}", sc.mem.ask, sc.mem.pending, sc.nc.costAsk, sc.nc.costPending, sc.publish, sk.nc.costAsk, sk.nc.costPending, sk.publish));
                 // (6) stuck swap (orchestrator 14:22): past the 3.5 s hold the window is judged, no cost code is delivered while the swap is open,
                 // the down step takes a frame-rate rung; arm: the swap closed -> the cost rung is asked first. Pinned: a cost ask already
-                // pending holds every ordinary step until it lands or kCostSwapMaxMs (the backstop still steps)
+                // pending holds every ordinary step until it lands or kCostSwapMaxMs (the backstop still steps); P738: a severe window
+                // past the hold releases it (row below)
                 const LadderWinPath pj = LadderWindowPath(true, 0, false, true, 3600.0), ph = LadderWindowPath(true, 0, false, true, 1000.0);
                 const LadderCtl c0;
                 const LadderCtl dOpen = LadderCtlDown(c0, LadderAvailLive(c0, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, true)), false);
@@ -2516,6 +2517,23 @@ int main()
                       L"ladder (P733 stuck swap): past the 3.5 s hold the window is judged; no cost code while the swap is open -> a frame-rate rung; arm: swap closed -> cost ask 3 first; a pending ask holds (backstop steps)",
                       std::format(L"path {} / {} | open: pending {} level {} | shut: pending {} ask {} level {} | held level {} pending {} | backstop level {}", int(pj), int(ph), dOpen.costPending, dOpen.pos.level,
                                   dShut.costPending, dShut.costAsk, dShut.pos.level, dHeld.pos.level, dHeld.costPending, dBack.pos.level));
+                // (7) P738 (orchestrator 14:31): the pending ask's swap past the 3.5 s hold: a SEVERE window releases the hold, the down step
+                // takes the next rung (no fast model -> 2X), the ask stays pending (ask kept, no fresh-ask branch); arms: ordinary window,
+                // under the cap, no swap open, no ask pending -> no release; unknown age -> released; a pending half still holds
+                const bool rel = LadderCostHoldReleased(ctl.costPending, true, 3600.0, true);
+                const bool aOrd = LadderCostHoldReleased(ctl.costPending, true, 3600.0, false), aCap = LadderCostHoldReleased(ctl.costPending, true, 3000.0, true);
+                const bool aShut = LadderCostHoldReleased(ctl.costPending, false, -1.0, true), aNone = LadderCostHoldReleased(false, true, 3600.0, true);
+                const bool aAge = LadderCostHoldReleased(ctl.costPending, true, -1.0, true);
+                const RungAvail av = LadderAvailLive(ctl, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, true));
+                const LadderCtl dRel = LadderCtlDown(ctl, av, false, rel), dOrd = LadderCtlDown(ctl, av, false, aOrd);
+                LadderCtl hp = ctl; hp.pending = true;
+                const bool halfHolds = LadderStepHeld(hp, false, true) && LadderCtlDown(hp, av, false, true).pos == hp.pos;
+                check(ctl.costPending && rel && !LadderStepHeld(ctl, false, rel) && !(dRel.pos == ctl.pos) && dRel.costPending && dRel.costAsk == ctl.costAsk
+                      && !LadderCostAskedNow(ctl, dRel) && LadderCostAskedNow(c0, dShut)
+                      && !aOrd && LadderStepHeld(ctl, false, aOrd) && dOrd.pos == ctl.pos && !aCap && !aShut && !aNone && aAge && halfHolds,
+                      L"ladder (P738 stuck cost swap): past the 3.5 s hold a severe window releases the pending ask's hold -> the next rung, ask kept pending; arms: ordinary / under cap / no swap / no ask -> held; unknown age -> released; a pending half holds",
+                      std::format(L"rel {} level {} -> {} pending {} ask {} | ord {} cap {} shut {} none {} age {} half {}", rel, ctl.pos.level, dRel.pos.level, dRel.costPending, dRel.costAsk,
+                                  aOrd, aCap, aShut, aNone, aAge, halfHolds));
             }
             {   // P726 (orchestrator 12-06): while any swap is open the ladder takes no step (window not counted); only the backstop steps
                 using P = LadderWinPath;
