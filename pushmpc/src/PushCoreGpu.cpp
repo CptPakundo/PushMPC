@@ -1110,7 +1110,7 @@ struct PushCore {
     // run on luma with centre t = the previous frame and neighbours t-1 / t+1 = the frame before it / this frame, into a test
     // texture. NOT copied into the ingress slot yet (the direct path has no t+1 when t is handed over: the next step).
     // Levels: PUSHMPC_TEST_GRAIN_MERGE_SD (6 numbers, bands 64-192..704-940; default 2 2 3 3 4 4). PUSHMPC_TEST_GRAIN_MERGE_DUMP
-    // (a file path): the 512x512 tile at (1184,554) of centre frame 4 is read back (DO_NOT_WAIT, later submits) and written there.
+    // (a file path): the 512x512 tile at (1184,554) (P556: PUSHMPC_TEST_GRAIN_MERGE_DUMP_XY) of centre frame 4 is read back (DO_NOT_WAIT, later submits) and written there.
     struct GmmState {
         bool init = false, broken = false; uint32_t w = 0, h = 0;
         ComPtr<ID3D11Texture2D> ring[3]; ComPtr<ID3D11ShaderResourceView> ringV[3];
@@ -1118,6 +1118,7 @@ struct PushCore {
         ComPtr<ID3D11Texture2D> out; ComPtr<ID3D11UnorderedAccessView> outU; ComPtr<ID3D11Buffer> cb; ComPtr<ID3D11ComputeShader> cs[4];
         ComPtr<ID3D11Texture2D> stage; int stageState = 0; /* 0 none, 1 copied, 2 written */ int misses = 0;
         uint64_t frames = 0, runs = 0; int64_t centrePts = 0, prevPts = 0; double sd[6] = {2, 2, 3, 3, 4, 4}; std::string dump; uint64_t dumpFrame = 4;   // P502: PUSHMPC_TEST_GRAIN_MERGE_DUMP_FRAME
+        uint32_t dx = 1184, dy = 554;   // P556 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_DUMP_XY (the dump box origin; unset = 1184,554)
         bool sdPinned = false; int sdLogged = -1;   // P499: PUSHMPC_TEST_GRAIN_MERGE_SD set (pinned wins); the last logged meter state (-1 none, 0 off, 1 on)
         double sdLast[6] = {};   // P510: the levels last logged while on (a change while on is logged as "levels refined")
         ComPtr<ID3D11Texture2D> shown; ComPtr<ID3D11UnorderedAccessView> shownU; bool merged = false;   // P418: the centre frame with the merged luma (for its slot)
@@ -1189,6 +1190,7 @@ struct PushCore {
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_SD")) { double v[6]; if (std::sscanf(e, "%lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) { for (int b = 0; b < 6; ++b) gmm.sd[b] = v[b]; gmm.sdPinned = true; } }
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP")) gmm.dump = e;
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP_FRAME")) gmm.dumpFrame = uint64_t(std::max(2, std::atoi(e)));   // P502 TEST ONLY (default 4)
+            if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP_XY")) { unsigned x = 0, y = 0; if (std::sscanf(e, "%u %u", &x, &y) == 2) { gmm.dx = x & ~1u; gmm.dy = y & ~1u; } }   // P556 TEST ONLY (even; the box must fit or nothing is dumped)
             const char* eps[4] = {"GmH1", "GmV1", "GmH2", "GmV2"};
             for (int i = 0; i < 4; ++i) {
                 ComPtr<ID3DBlob> b, err;
@@ -1237,7 +1239,7 @@ struct PushCore {
             if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &gmm.cb))) return bad("constant buffer", hr);
             gmm.init = true; gmm.w = sd.Width; gmm.h = sd.Height;
             veyra::log::info("pushcore", std::format("TEST ONLY grain merge on: {}x{} P010 luma (texture {}x{}), levels {} {} {} {} {} {}, centre = the previous frame, test texture only (not in the slot){}",
-                vw, vh, sd.Width, sd.Height, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5], gmm.dump.empty() ? std::string() : std::format(", tile (1184,554) of centre frame {} read back", gmm.dumpFrame)));
+                vw, vh, sd.Width, sd.Height, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5], gmm.dump.empty() ? std::string() : std::format(", tile ({},{}) of centre frame {} read back", gmm.dx, gmm.dy, gmm.dumpFrame)));
         }
         // the read-back of an earlier tile copy (never waits)
         if (gmm.stageState == 1) {
@@ -1269,8 +1271,9 @@ struct PushCore {
         const uint64_t s = gmm.frames++;   // this frame; the centre is s - 1
         const int64_t centrePts = gmm.prevPts; gmm.prevPts = pts;
         if (s < 2) return;
-        // P499 (2b-2): with the meter on and no pinned levels, the strength = the meter's per-band levels of the current shot (one
-        // frame-wide vector, both arms); before that shot's table (frame ~23 + worker time), on another shot and on clip abstain: 0 (passthrough)
+        // P499 (2b-2): with the meter on and no pinned levels, gmm.sd = the meter's per-band published levels of the current shot (one
+        // frame-wide vector, both arms); before that shot's table (frame ~23 + worker time), on another shot and on clip abstain: 0 (passthrough).
+        // P551: the merge strength is not the level itself: MergeStrength below makes it kGrainMergeStrengthScale (0.5) x the level.
         bool stLog = false;   // P551: log the strength + uploaded constants once per levels change
         if (!gmm.sdPinned && grainMeterTest()) {
             const bool on = gmWorker && gmWorker->Levels(gmClock.shot, gmm.sd);
@@ -1352,8 +1355,8 @@ struct PushCore {
         for (auto* v : oldSrv) if (v) v->Release();
         for (auto* v : oldUav) if (v) v->Release();
         ++gmm.runs;
-        if (s - 1 == gmm.dumpFrame && !gmm.dump.empty() && gmm.stageState == 0 && vw >= 1184 + 512 && vh >= 554 + 512) {
-            const D3D11_BOX box{1184, 554, 0, 1184 + 512, 554 + 512, 1};
+        if (s - 1 == gmm.dumpFrame && !gmm.dump.empty() && gmm.stageState == 0 && vw >= gmm.dx + 512 && vh >= gmm.dy + 512) {
+            const D3D11_BOX box{gmm.dx, gmm.dy, 0, gmm.dx + 512, gmm.dy + 512, 1};
             imm->CopySubresourceRegion(gmm.stage.Get(), 0, 0, 0, 0, gmm.out.Get(), 0, &box);
             gmm.stageState = 1; gmm.centrePts = centrePts;
         }
@@ -4339,8 +4342,8 @@ struct PushCore {
             const D3D11_BOX box{0, 0, 0, std::min(hd.Width, gmm.w) & ~1u, std::min(hd.Height, gmm.h) & ~1u, 1};
             imm->CopySubresourceRegion(inSlots[gmHeld.slot].tex.Get(), 0, 0, 0, 0, gmm.shown.Get(), 0, &box);
             gmSlotMerged = true;
-            if (gmm.slotState == 0 && !gmm.dump.empty() && gmm.stageState >= 1 && gmm.centrePts == gmHeld.pts && box.right >= 1184 + 512 && box.bottom >= 554 + 512) {   // P423: the shown slot's tile
-                const D3D11_BOX tb{1184, 554, 0, 1184 + 512, 554 + 512, 1};
+            if (gmm.slotState == 0 && !gmm.dump.empty() && gmm.stageState >= 1 && gmm.centrePts == gmHeld.pts && box.right >= gmm.dx + 512 && box.bottom >= gmm.dy + 512) {   // P423: the shown slot's tile (P556: at gmm.dx/dy)
+                const D3D11_BOX tb{gmm.dx, gmm.dy, 0, gmm.dx + 512, gmm.dy + 512, 1};
                 imm->CopySubresourceRegion(gmm.slotStage.Get(), 0, 0, 0, 0, inSlots[gmHeld.slot].tex.Get(), 0, &tb);
                 imm->CopySubresourceRegion(gmm.origStage.Get(), 0, 0, 0, 0, gmm.ring[(gmm.frames - 2) % 3].Get(), 0, &tb);
                 gmm.slotState = 1; gmm.slotPts = gmHeld.pts;
