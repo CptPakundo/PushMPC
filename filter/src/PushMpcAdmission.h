@@ -178,6 +178,15 @@ inline bool SwapRungAllowed(bool liveRungOn, double msLiveRungOn, bool swapping,
 {
     return liveRungOn && msLiveRungOn >= kSwapBehindLiveMs && !swapping && (msSinceRetire < 0 || msSinceRetire >= kSwapAfterRetireMs);
 }
+// P603 (P591 Left b): the swap behind the live rung. Set when SwapRungAllowed; then it HOLDS through the swap (SwapRungAllowed is false
+// while swapping: without the latch Auto would flip back to the carried graph mid-swap). Cleared at the first retire after it was set
+// (the swap retire: the ladder cap comes off there too) or when the live rung is off with no swap open (a clean return to full groups
+// on the normal model before any swap started). While set, Auto sees no rung 2 (Costs.rung2Loaded false): the true tier cost decides.
+inline bool Rung2SwapLatch(bool latched, bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire, bool retiredSinceLatch)
+{
+    if (latched) return !retiredSinceLatch && (liveRungOn || swapping);
+    return SwapRungAllowed(liveRungOn, msLiveRungOn, swapping, msSinceRetire);
+}
 // P501: no Auto upgrade while rung 2 (the fast model) carries the load: the upgrade waits (re-decided on a later tick) instead of
 // counting as "not an upgrade" (which would skip the budget check and the 5-minute block). User input changes still apply.
 // true = hold the upgrade now

@@ -6710,6 +6710,7 @@ void CPushMpcFilter::AutoLoop()
     uint32_t tick = 0, benchSeen = g_benchSerial.load();
     uint64_t lastDelivered = m_delivered.load();
     int64_t lastQpc = Qpc();
+    int64_t ladLiveSince = 0, ladLatchTd = 0; bool ladSwapLatch = false;   // P603: the swap behind the live rung (Auto loop only)
     PushCoreSettings beforeUpgrade = {};
     uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen;
     // one tick a second; a playback-rate change wakes it within 50 ms (round 2, F9: it waited up to 1 s on the old graph)
@@ -6878,11 +6879,23 @@ void CPushMpcFilter::AutoLoop()
         }
         pm::Choice c;
         bool weakPf = false;   // a weak GPU with PushFlow installed (its speed test decides PushFlow vs FSR FG)
+        {   // P603 (P591 Left b): the swap behind the live rung (rung 2 on, or an FG level > 0) held >= 10 s: Auto then sees no rung 2
+            // (the true tier cost -> the cheaper graph); the latch holds through the swap and clears at its retire (Rung2SwapLatch)
+            const int64_t lq = Qpc();
+            const bool liveOn = m_rung2On.load() || m_fgLevel.load() > 0;
+            if (!liveOn) ladLiveSince = 0; else if (!ladLiveSince) ladLiveSince = lq;
+            const int64_t td = m_lastTeardownQpc.load();
+            const bool was = ladSwapLatch;
+            ladSwapLatch = pm::Rung2SwapLatch(was, liveOn, ladLiveSince ? QpcMs(lq - ladLiveSince) : 0.0, m_trSwapOpen.load(), td ? QpcMs(lq - td) : -1.0, was && td != ladLatchTd);
+            if (ladSwapLatch && !was) { ladLatchTd = td; Log(std::format("FG ladder: live rung held {:.0f} s -> Auto costs the running tier without rung 2 (the swap to a cheaper graph runs behind it) [P603]", QpcMs(lq - ladLiveSince) / 1000.0)); }
+            if (!ladSwapLatch && was && td != ladLatchTd) ladLiveSince = liveOn ? lq : 0;   // the next swap needs the live rung held 10 s on the new graph
+            if (!ladSwapLatch && was) Log(std::format("FG ladder: swap latch cleared ({}) [P603]", td != ladLatchTd ? "the swap retired" : "the live rung ended with no swap open"));
+        }
         {
             pm::Costs costs; pm::Gpu g;
             { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d;
               costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1;   // P324: the guard's hysteresis
-              if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load(); } }   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it
+              if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load() && !ladSwapLatch; } }   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it; P603: not while the swap latch holds
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
             c = pm::Decide(s, src, d, costs, g);
         }

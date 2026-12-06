@@ -432,11 +432,12 @@ struct Costs {
 };
 // P597 (B): with rung 2 loaded, the RUNNING VFG tier (q >= 1, multipliers up to the running one) is costed in the tier /
 // multiplier choice at the fast model's per-pair cost (q-1): rung 2 carries an overrun live, so Auto does not swap to a
-// q-1 graph at the same multiplier (Prefer smoothness and its pinned multiplier only; Prefer visuals is unchanged). The VSR
+// q-1 graph at the same multiplier. P603: on both presets (Prefer visuals too: P603 R3, running High 4x over budget keeps
+// High 4x at the same VSR level where the gated rule stepped to 3x); the swap behind it after 10 s is Rung2SwapLatch. The VSR
 // fill, the quality upgrade and the predicted plan stay on the true cost (else the fill takes the room and rung 2 never leaves).
-inline bool Rung2Carries(const Costs& c, bool smoothness, FgMethod m, int q, int mm)
+inline bool Rung2Carries(const Costs& c, FgMethod m, int q, int mm)
 {
-    return c.rung2Loaded && smoothness && m == FgMethod::Vfg && c.fgRunningMethod == int(FgMethod::Vfg) && q >= 1 && q == c.fgRunningQ && mm >= 2 && mm <= c.fgRunningMult;
+    return c.rung2Loaded && m == FgMethod::Vfg && c.fgRunningMethod == int(FgMethod::Vfg) && q >= 1 && q == c.fgRunningQ && mm >= 2 && mm <= c.fgRunningMult;
 }
 // P583 (design notes-p579 3E): Auto's memory of the running FG tier. A candidate that LOWERS the running FG quality must beat
 // it by more than kTierHoldMs: the running (method, quality) gets that much more budget at multipliers up to the running one
@@ -1168,8 +1169,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // --- frame generation: method, multiplier (base quality), then the quality upgrade
     struct Pick { FgMethod m = FgMethod::Vfg; int mult = 1; int q = 1; std::wstring stop; };
     // P597 (B): the FG cost the tier / multiplier choice counts (rung 2's per-pair cost for the running tier, Rung2Carries)
-    const bool smoothnessPreset = s.preset == AutoPreset::Smoothness;
-    auto fgChoiceCost = [&](FgMethod m, int q, int mm) { return FgCost(c, m, Rung2Carries(c, smoothnessPreset, m, q, mm) ? q - 1 : q, mm, pixFg); };
+    auto fgChoiceCost = [&](FgMethod m, int q, int mm) { return FgCost(c, m, Rung2Carries(c, m, q, mm) ? q - 1 : q, mm, pixFg); };
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
         // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
         // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
@@ -1398,7 +1398,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     r.outW = srOn && !atOutput ? upW : src.w; r.outH = srOn && !atOutput ? upH : src.h;
     r.predictedMs = fixedCost + (srOn ? VsrCost(c, level, atOutput, pixOut, r.srFamily, method) : 0);
     // P597 (B): the running tier kept only because rung 2 carries it: its true plan (the fit test with the fixed-refresh spare) misses
-    if (r.multiplier >= 2 && Rung2Carries(c, smoothnessPreset, r.fgMethod, r.fgQuality, r.multiplier)) {
+    if (r.multiplier >= 2 && Rung2Carries(c, r.fgMethod, r.fgQuality, r.multiplier)) {
         const double trueCost = r.predictedMs + c.guardScore * c.card;
         r.rung2Carried = trueCost + (EveryRefresh(d, fps * r.multiplier) ? kFixedRefreshSpareMs : 0.0) > r.budgetMs + TierHoldMs(c, r.fgMethod, r.fgQuality, r.multiplier);
         if (r.rung2Carried) r.qualityNote += std::format(L"; VFG {} per pair on demand (rung 2) instead of a {} graph", QualityName(r.fgMethod, r.fgQuality - 1), QualityName(r.fgMethod, r.fgQuality - 1));

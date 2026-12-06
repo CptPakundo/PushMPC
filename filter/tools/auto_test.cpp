@@ -3258,6 +3258,61 @@ int main()
         check(M == 8 && c1 == 4 && c2 == 4, L"P597 R4 autoCap 4 (running Medium 8x, rung 2): 4x on two consecutive Decides (multiplier only; the quality / VSR keep is the filter's P461 block)",
               std::format(L"{}x then {}x", c1, c2));
         check(!(n1 == 4 && n2 == 4), L"P597 R4 sensitivity: autoCap 0 -> not 4x (row FAILS)", std::format(L"{}x then {}x", n1, n2));
+        // ---- P603 (P591 Left b): the swap behind the live rung (Rung2SwapLatch -> Costs.rung2Loaded off), replayed 1 s ticks like the Auto loop ----
+        // live(t), swapping(t), retire time (s, -1 none) -> per tick: latch and Decide's FG quality with rung2Loaded = !latch (the R1 inputs)
+        auto replay = [&](auto live, auto swapping, double retireAt, bool useLatch) {
+            std::vector<std::pair<bool, int>> out; bool latched = false; double since = -1, latchAt = -1;
+            for (int t = 0; t <= 20; ++t) {
+                const bool lv = live(t), sw = swapping(t);
+                if (!lv) since = -1; else if (since < 0) since = t;
+                const double msRet = retireAt >= 0 && t >= retireAt ? (t - retireAt) * 1000.0 : -1.0;
+                const bool was = latched;
+                latched = useLatch ? Rung2SwapLatch(was, lv, since >= 0 ? (t - since) * 1000.0 : 0.0, sw, msRet, was && retireAt >= 0 && t >= retireAt && retireAt > latchAt)
+                                   : SwapRungAllowed(lv, since >= 0 ? (t - since) * 1000.0 : 0.0, sw, msRet);
+                if (latched && !was) latchAt = t;
+                if (!latched && was && retireAt >= 0 && t >= retireAt) since = lv ? t : -1;
+                out.push_back({ latched, at(st, sc2, 1, M, !latched, 1).fgQuality });
+            }
+            return out; };
+        auto on = [](int) { return true; }; auto off = [](int) { return false; };
+        auto b1 = [&](const std::vector<std::pair<bool, int>>& r) { bool ok = true; for (int t = 0; t <= 20; ++t) ok &= t < 10 ? (!r[t].first && r[t].second == 1) : (r[t].first && r[t].second == 0); return ok; };
+        const auto rB1 = replay(on, off, -1, true), rB1s = replay(off, off, -1, true), rB1n = replay([](int t) { return t < 9; }, off, -1, true);
+        check(b1(rB1), L"P603 B1 replay: live rung on from 0 s -> Medium carried before 10 s, the Low graph (swap) from 10 s",
+              std::format(L"t9 latch {} q{}; t10 latch {} q{}", rB1[9].first, rB1[9].second, rB1[10].first, rB1[10].second));
+        check(!b1(rB1s) && !b1(rB1n), L"P603 B1 sensitivity: live rung off, or held only 9 s -> no swap (row FAILS)",
+              std::format(L"off: t10 q{}; 9 s: t10 q{}", rB1s[10].second, rB1n[10].second));
+        // B2: the swap opens at 11 s and retires at 14 s: the latch holds 10..13 s (Auto stays on the Low graph), clears at the retire
+        auto swp = [](int t) { return t >= 11 && t < 14; };
+        auto b2 = [&](const std::vector<std::pair<bool, int>>& r) { bool ok = !r[9].first && !r[14].first; for (int t = 10; t <= 13; ++t) ok &= r[t].first && r[t].second == 0; return ok; };
+        const auto rB2 = replay(on, swp, 14, true), rB2s = replay(on, swp, 14, false);
+        check(b2(rB2), L"P603 B2 the latch holds through the swap (11-13 s on the Low graph) and clears at the swap retire (14 s)",
+              std::format(L"t12 latch {} q{}; t14 latch {}; t20 latch {} (live rung needs 10 s on the new graph)", rB2[12].first, rB2[12].second, rB2[14].first, rB2[20].first));
+        check(!b2(rB2s), L"P603 B2 sensitivity: plain SwapRungAllowed (no latch) flips back to Medium mid-swap (row FAILS)",
+              std::format(L"t12 q{}", rB2s[12].second));
+        // B3: a clean return (live rung off, no swap open) before / after the latch
+        const auto rB3a = replay([](int t) { return t < 5; }, off, -1, true), rB3b = replay([](int t) { return t < 12; }, off, -1, true);
+        auto b3 = [&](const std::vector<std::pair<bool, int>>& a, const std::vector<std::pair<bool, int>>& b) {
+            bool ok = true; for (auto& x : a) ok &= !x.first; return ok && b[11].first && !b[12].first && b[12].second == 1; };
+        check(b3(rB3a, rB3b), L"P603 B3 clean return: off at 5 s -> never latched; latched at 10 s, off at 12 s with no swap -> cleared (Medium carried again)");
+        check(!b3(rB3a, rB1), L"P603 B3 sensitivity: the live rung still on at 12 s -> still latched (row FAILS)");
+        // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
+        {
+            Settings vis; vis.preset = AutoPreset::Visuals;
+            const Choice v0 = at(vis, sc2, -1, 0, false);
+            auto atV = [&](int runM, bool r2, bool all) { Costs c; c.fgScale[kKeyVfgMed] = sc2; c.fgLearned[kKeyVfgMed] = true;
+                c.fgRunningMethod = int(FgMethod::Vfg); c.fgRunningQ = v0.fgQuality; c.fgRunningMult = runM; c.rung2Loaded = r2 || all; c.guardFlowRunning = 1;
+                return Decide(vis, src, d, c, g); };
+            int runM = 0; Choice off0, on0;
+            for (int m = v0.multiplier + 1; m <= 8 && !runM; ++m) { off0 = atV(m, false, false); on0 = atV(m, true, false);
+                if (!(off0.fgQuality == v0.fgQuality && off0.multiplier == m)) runM = m; }
+            auto line = [](const Choice& x) { return std::format(L"q{} {}x L{} {:.2f}/{:.2f} carried {}", x.fgQuality, x.multiplier, x.srLevel, x.predictedMs, x.budgetMs, x.rung2Carried); };
+            check(runM > 0 && v0.fgQuality == 2 && on0.fgQuality == v0.fgQuality && on0.multiplier == runM && on0.rung2Carried && on0.srLevel >= off0.srLevel && off0.multiplier < runM,
+                  L"P603 R3 real: Visuals running High above its pick, over budget: rung 2 loaded keeps q, multiplier and VSR level (no rung 2: steps down)",
+                  std::format(L"pick {}; running {}x: no rung 2 {} | rung 2 {}", line(v0), runM, line(off0), line(on0)));
+            const Choice uOff = atV(v0.multiplier, false, false), uOn = atV(v0.multiplier, true, false);
+            check(!(uOn.multiplier == v0.multiplier && uOn.rung2Carried) && uOff.multiplier == uOn.multiplier && uOff.srLevel == uOn.srLevel, L"P603 R3 sensitivity: running at Visuals' own pick (under budget): the same row FAILS (no carry, no difference)",
+                  std::format(L"no rung 2 {} | rung 2 {}", line(uOff), line(uOn)));
+        }
         wprintf(L"  P597: %d failed\n", p597Fails);
     }
     Display real = QueryDisplay(PlayerWindow());
