@@ -21,6 +21,7 @@
 #include <vector>
 #include "../portable/hud_planes.h"   // HUD Lock (first path to the rule: it sets how the rule compiles)
 #include "pmml/pmml.h"
+#include "../../src/backend.h"    // HeldPair (held-pair bypass)
 // the held-drawing repair (pushmpc/src/HeldRepair.h); a tree without it builds without the repair
 #if __has_include("../../../pushmpc/src/HeldRepair.h")
 #include "../../../pushmpc/src/HeldRepair.h"
@@ -84,6 +85,18 @@ inline bool LooksLikeCut(const Planes16& a, const Planes16& b, int bits, double 
     return sum / (double(w) * h) / double((1 << bits) - 1) > threshold;
 }
 
+// a held drawing (backend.h HeldPair, source codes: ToPlanes16 keeps them): the pair's frames are the nearer real frame,
+// never the generator; planes of different sizes are never held
+inline bool LooksHeld(const Planes16& a, const Planes16& b)
+{
+    const uint16_t* pa[3]; const uint16_t* pb[3]; size_t n[3];
+    for (int i = 0; i < 3; ++i) {
+        if (a.p[i].size() != b.p[i].size()) return false;
+        pa[i] = a.p[i].data(); pb[i] = b.p[i].data(); n[i] = a.p[i].size();
+    }
+    return HeldPair(pa, pb, n);
+}
+
 template <class Frame> class MlBackend : public Backend<Frame> {
 public:
     std::function<bool(int64_t s, YuvView& v)> source;
@@ -98,7 +111,7 @@ public:
     int hudLock = 2;            // HUD Lock: pushmpc::hud::Mode (set before the first Submit)
     bool fullRange = false;     // the planes' range (HUD Lock's scale)
     const hudlock::Stats& HudStat() const { return m_hud.Stat(); }
-    uint64_t generated = 0, cuts = 0;
+    uint64_t generated = 0, cuts = 0, heldPairs = 0;   // heldPairs: pairs within backend.h kHeldPairMaxCodes (LooksHeld)
     double lastMs = 0;
     // The held-drawing repair (HeldRepair.h): frames go out kLookahead (3) source frames late; before frame q goes out
     // its held parts are laid in from their own pair (pmml renderMap: one network run per pair, a phase per pixel; or
@@ -133,19 +146,21 @@ public:
         HudReal(m_cur, contiguous ? &m_prev : nullptr);
         if (contiguous && grid.k > 1) {
             const bool cut = LooksLikeCut(m_prev, m_cur, bits);
+            const bool held = !cut && LooksHeld(m_prev, m_cur);   // a held drawing: the cut branch, never the generator
             if (cut) ++cuts;
+            if (held) ++heldPairs;
             pmml::Frame A, B;
             for (int i = 0; i < 3; ++i) {
                 A.plane[i] = m_prev.p[i].data(); B.plane[i] = m_cur.p[i].data();
                 A.stride[i] = B.stride[i] = i ? m_cur.w / 2 : m_cur.w;
             }
             const auto t0 = std::chrono::steady_clock::now();
-            if (!cut && !interp->setPair(A, B, flowOnce ? grid.k - 1 : 1, &err)) return false;
+            if (!cut && !held && !interp->setPair(A, B, flowOnce ? grid.k - 1 : 1, &err)) return false;
             for (int j = 1; j < grid.k; ++j) {
                 Frame f{}; YuvOut o;
                 if (!alloc(o, f)) { err = "ml: could not allocate an output frame"; return false; }
                 const float t = float(j) / float(grid.k);
-                if (cut) FromPlanes16(HudCompose(t < 0.5f ? m_prev : m_cur, m_prev), bits, o);
+                if (cut || held) FromPlanes16(HudCompose(t < 0.5f ? m_prev : m_cur, m_prev), bits, o);
                 else {
                     m_out.w = m_cur.w; m_out.h = m_cur.h;
                     for (int i = 0; i < 3; ++i) m_out.p[i].resize(m_cur.p[i].size());
@@ -224,16 +239,18 @@ private:
         HudReal(b, a);
         if (a && grid.k > 1) {
             const bool cut = LooksLikeCut(*a, b, bits);
+            const bool held = !cut && LooksHeld(*a, b);   // a held drawing: the cut branch, never the generator
             if (cut) ++cuts;
+            if (held) ++heldPairs;
             pmml::Frame A, B;
             for (int i = 0; i < 3; ++i) { A.plane[i] = a->p[i].data(); B.plane[i] = b.p[i].data(); A.stride[i] = B.stride[i] = i ? b.w / 2 : b.w; }
             const auto t0 = std::chrono::steady_clock::now();
-            if (!cut && !interp->setPair(A, B, flowOnce ? grid.k - 1 : 1, &err)) return false;
+            if (!cut && !held && !interp->setPair(A, B, flowOnce ? grid.k - 1 : 1, &err)) return false;
             for (int j = 1; j < grid.k; ++j) {
                 Frame f{}; YuvOut o;
                 if (!alloc(o, f)) { err = "ml: could not allocate an output frame"; return false; }
                 const float t = float(j) / float(grid.k);
-                if (cut) FromPlanes16(HudCompose(t < 0.5f ? *a : b, *a), bits, o);
+                if (cut || held) FromPlanes16(HudCompose(t < 0.5f ? *a : b, *a), bits, o);
                 else {
                     m_out.w = b.w; m_out.h = b.h;
                     for (int i = 0; i < 3; ++i) m_out.p[i].resize(b.p[i].size());

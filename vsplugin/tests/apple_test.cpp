@@ -426,6 +426,8 @@ static void TestSelection()
                 CHECK(!held(), "moving pair %d-bit: ramp shifted 1 px -> generated", bits);
             }
             CHECK(kHeldPairMaxCodes == 1, "held-pair threshold 1 code");
+            CHECK(RegionRepairForTier("balanced") && RegionRepairForTier("fast") && RegionRepairForTier("") && !RegionRepairForTier("vfg384") && !RegionRepairForTier("vfg448"),
+                  "P750: the VS route's held-drawing repair is off for VFG-EMA tiers only");
         }
         {   // P691: pinned, a pre-gate row (ok, no variant) never runs, even when it fits; failed-gate rows (ok false) stay
             std::vector<Res> pin = { { true, { "balanced", 6, "" } }, { true, { "vfg16", 16, "default" } }, { true, { "vfg17", 17, "" } }, { false, { "vfg18", 18, "default" } } };

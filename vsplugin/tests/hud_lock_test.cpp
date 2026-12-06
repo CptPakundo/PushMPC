@@ -353,7 +353,8 @@ static void TestRelease()
 class BlendInterp : public pmml::Interpolator {
 public:
     int w = 0, h = 0;
-    bool setPair(const pmml::Frame& a, const pmml::Frame& b, int, std::string*) override { m_a = a; m_b = b; return true; }
+    int* pairs = nullptr;   // counts setPair calls when set
+    bool setPair(const pmml::Frame& a, const pmml::Frame& b, int, std::string*) override { m_a = a; m_b = b; if (pairs) ++*pairs; return true; }
     bool render(float t, const pmml::OutFrame& o, std::string*) override
     {
         for (int i = 0; i < 3; ++i) {
@@ -385,11 +386,12 @@ static I420 MlFrame(const scn::HudScene& s, int k, int kCut)
     scn::RgbToI420(rgb, s.W, s.H, f.y, f.u, f.v);
     return f;
 }
-static std::vector<MlOut> RunMl(int mode, bool repair, const std::vector<I420>& frames, uint64_t& cuts, hudlock::Stats& hs)
+static std::vector<MlOut> RunMl(int mode, bool repair, const std::vector<I420>& frames, uint64_t& cuts, hudlock::Stats& hs,
+                                 uint64_t* heldPairs = nullptr, int* setPairs = nullptr)
 {
     ml::MlBackend<int> be;
     auto interp = std::make_unique<BlendInterp>();
-    interp->w = int(W); interp->h = int(H);
+    interp->w = int(W); interp->h = int(H); interp->pairs = setPairs;
     be.interp = std::move(interp);
     Grid g; g.k = 2; g.srcDur100ns = 1e7 / 30.0;
     be.grid = g; be.bits = 8; be.hudLock = mode; be.regionRepair = repair; be.frames = int64_t(frames.size());
@@ -424,8 +426,32 @@ static std::vector<MlOut> RunMl(int mode, bool repair, const std::vector<I420>& 
     be.End(int64_t(frames.size()), err);
     drain();
     cuts = be.cuts;
+    if (heldPairs) *heldPairs = be.heldPairs;
     hs = be.HudStat();
     return outs;
+}
+// P750 known answer: frames [F, F, G] at x2, HUD Lock off, both paths: the held pair (F, F) is the nearer real frame
+// (byte-equal to F, no setPair); only (F, G) runs the generator
+static void TestMlHeld()
+{
+    const auto sc = Scene("logo");
+    const I420 F = MlFrame(sc, 0, 1000), G = MlFrame(sc, 3, 1000);
+    const P16 f16 = Widen(F, 8);
+    for (bool repair : { false, true }) {
+        const char* path = repair ? "EmitPair (the repair path)" : "Submit";
+        uint64_t cuts = 0, held = 0;
+        int setPairs = 0;
+        hudlock::Stats hs;
+        const auto outs = RunMl(hud::kOff, repair, { F, F, G }, cuts, hs, &held, &setPairs);
+        const MlOut* gen01 = nullptr;
+        for (const auto& o : outs) if (o.generated && o.idx == 1) gen01 = &o;
+        std::printf("HUD ml held %s: %zu outputs, held pairs %llu, setPair calls %d, cuts %llu\n", path, outs.size(), (unsigned long long)held, setPairs,
+                    (unsigned long long)cuts);
+        CHECK(outs.size() == 5, "ml held %s: 5 outputs (%zu)", path, outs.size());
+        CHECK(held == 1 && cuts == 0, "ml held %s: one held pair, no cut (%llu, %llu)", path, (unsigned long long)held, (unsigned long long)cuts);
+        CHECK(setPairs == 1, "ml held %s: the generator runs only on (F, G) (%d setPair calls)", path, setPairs);
+        CHECK(gen01 && gen01->pic.y == f16.y && gen01->pic.u == f16.u && gen01->pic.v == f16.v, "ml held %s: the held pair's frame is F byte for byte", path);
+    }
 }
 static void TestMl()
 {
@@ -489,6 +515,7 @@ int main()
 #endif
 #ifdef HUD_LOCK_TEST_ML
     TestMl();
+    TestMlHeld();
 #endif
     std::printf("hud_lock_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

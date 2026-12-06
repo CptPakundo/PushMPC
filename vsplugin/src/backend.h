@@ -110,10 +110,13 @@ inline std::string VfgEmaLabel(const std::string& ep) { return std::string(kVfgE
 // (0.05 dB mean at vfg448) on anime at 1080p (P703 / P711; no 2160p clip). Only PARTLY met: at the bias limit (0.06 full-res
 // px) the signed mean is 0.13 dB, but mean |drop| and the worst frame exceed 0.2 dB (P703 / P711). Passed on this PC by DirectML on
 // the RTX 5090 (P722) and by TRT-RTX (P725, vfg384 at 2160p; earlier P696 / P704 under the single-rms rule). What does NOT hold yet: WebGPU,
-// OpenVINO, CoreML and MIGraphX have no gate numbers (the CI pass before release); held drawings keep the original ahead of
-// the generator only on the mpv-native engines (HeldPair); the VapourSynth route (and the Mac through it) has its own
-// held-drawing repair, not shown for VFG-EMA. EPs without gate numbers stay marked Experimental (VfgEmaExperimental).
+// OpenVINO, CoreML and MIGraphX have no gate numbers (the CI pass before release). Held drawings keep the original ahead of
+// the generator on every route (HeldPair: the mpv-native engines and, since P750, the VapourSynth ml route and the Mac through
+// it); the VapourSynth route's held-drawing repair is off for VFG-EMA tiers (RegionRepairForTier: it would composite generator
+// output into held parts, not shown for VFG-EMA). EPs without gate numbers stay marked Experimental (VfgEmaExperimental).
 inline constexpr bool kVfgEmaAutoEligible = true;
+// the VapourSynth ml route's held-drawing repair (HeldRepair.h) for the tier actually created: off for VFG-EMA (vfg*)
+inline bool RegionRepairForTier(const std::string& tier) { return tier.rfind("vfg", 0) != 0; }
 // gate passed: .ok AND a recorded variant (pmml_cli writes the variant from the correctness gate, "default" at least);
 // a cache row from before the gate existed (ok, empty variant) never counts. R: .ok + .candidate.variant
 template <class R> bool VfgGatePassed(const R& x) { return x.ok && !x.candidate.variant.empty(); }

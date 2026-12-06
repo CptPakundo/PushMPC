@@ -383,8 +383,8 @@ const VSFrame* VS_CC MGetFrame(int n, int reason, void* inst, void** frameData, 
     if (++d->produced - d->lastLogged >= 2400) {
         d->lastLogged = d->produced;
         const auto st = d->be.interp->stats();
-        Log(std::format("ml: {} frames out, {} generated, {} cuts; last pair {:.1f} ms (network {:.1f} ms, rebuild {:.1f} ms)", d->produced, d->be.generated,
-                        d->be.cuts, d->be.lastMs, st.netMs, st.synthMs));
+        Log(std::format("ml: {} frames out, {} generated, {} cuts, {} held pairs; last pair {:.1f} ms (network {:.1f} ms, rebuild {:.1f} ms)", d->produced, d->be.generated,
+                        d->be.cuts, d->be.heldPairs, d->be.lastMs, st.netMs, st.synthMs));
     }
     return out;
 }
@@ -397,8 +397,8 @@ void VS_CC MFree(void* inst, VSCore*, const VSAPI* a)
         d->pipe.ClearWith([a](void* f) { a->freeFrame(static_cast<const VSFrame*>(f)); });
         if (d->lastSrc) { a->freeFrame(d->lastSrc); d->lastSrc = nullptr; }
         const auto& rc = d->be.repairCounts;
-        Log(std::format("ml: instance closed after {} frames; held-drawing repair: {} frames, {} parts on {} pairs ({} by phase map), {:.1f} ms a frame, spans gated {}, over budget {}",
-            d->produced, rc.frames, rc.parts, rc.pairs, rc.mapRuns, rc.frames ? rc.ms / double(rc.frames) : 0.0, rc.gated, rc.overBudget));
+        Log(std::format("ml: instance closed after {} frames; {} held pairs (the nearer real frame, no generator); held-drawing repair: {} frames, {} parts on {} pairs ({} by phase map), {:.1f} ms a frame, spans gated {}, over budget {}",
+            d->produced, d->be.heldPairs, rc.frames, rc.parts, rc.pairs, rc.mapRuns, rc.frames ? rc.ms / double(rc.frames) : 0.0, rc.gated, rc.overBudget));
     }
     a->freeNode(d->node);
     delete d;
@@ -743,15 +743,17 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
     d->be.hudLock = hudlock::FromTri(hudTri);
     d->be.fullRange = range != 0;
     d->pipe.Init(k, vi->numFrames, SrcDur100ns(vi->fpsNum, vi->fpsDen));
-    // the held-drawing repair (HeldRepair.h; PUSHMPC_REGION_REPAIR=0 off): outputs 3 source frames late
-    { const char* rr = std::getenv("PUSHMPC_REGION_REPAIR"); d->be.regionRepair = k > 1 && !(rr && std::atoi(rr) == 0); }
+    // the held-drawing repair (HeldRepair.h; PUSHMPC_REGION_REPAIR=0 off): outputs 3 source frames late; off for VFG-EMA
+    // (backend.h RegionRepairForTier, the tier actually created)
+    { const char* rr = std::getenv("PUSHMPC_REGION_REPAIR"); d->be.regionRepair = k > 1 && RegionRepairForTier(o.tier) && !(rr && std::atoi(rr) == 0); }
     d->be.frames = vi->numFrames;
     d->pipe.SetLookahead(d->be.RepairLookahead());
     d->pipe.Reset();
     d->be.grid = d->pipe.GridOf();
     MBind(d);
     Log(std::format("HUD Lock: {}", hudlock::ModeName(d->be.hudLock)));
-    Log(std::format("ml: output YUV 4:2:0 {}-bit {}x{} at {}/{} fps (x{}); held-drawing repair {}", bits, d->vi.width, d->vi.height, outFps.num, outFps.den, k, d->be.regionRepair ? "on (lookahead 3)" : "off"));
+    Log(std::format("ml: output YUV 4:2:0 {}-bit {}x{} at {}/{} fps (x{}); held-pair bypass <= {} code; held-drawing repair {}", bits, d->vi.width, d->vi.height, outFps.num, outFps.den, k, kHeldPairMaxCodes,
+                    d->be.regionRepair ? "on (lookahead 3)" : (RegionRepairForTier(o.tier) ? "off" : "off (VFG-EMA)")));
     VSFilterDependency deps[] = { { node, rpGeneral } };
     a->createVideoFilter(out, "Enhance", &d->vi, MGetFrame, MFree, fmUnordered, deps, 1, d, core);
     return true;
