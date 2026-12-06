@@ -148,7 +148,26 @@ int wmain(int argc, wchar_t** argv)
     std::vector<uint8_t> atlas; int aw = 0; float glyph[kOsdAtlasGlyphs][2] = {};
     if (!BuildOsdAtlasBits(atlas, aw, glyph)) { wprintf(L"FAIL: no atlas\n"); return 3; }
     const float cellH = float(kOsdAtlasCellH), scale = OsdScale(h, cellH);
-    std::vector<std::vector<OsdSeg>> segLines = OsdLinesFor(detail, in);
+    // P865: the redesign's composer (headline, label / value rows, change row last). Same fixed sample story; the 10 s window had
+    // 2 dropped frames (the facts sample), so the status dot and the measured rate show amber. Basic: Versions shown (the first 5 s).
+    OsdLinesV2In v2;
+    {
+        OsdHeadIn hi; hi.st = now; hi.srcFps = srcFps; hi.outFps = outFps; hi.measuredFps = 71.9; hi.late10s = true;
+        v2.head = OsdHeadlineSegments(hi, nv);
+        if (withChange) { OsdState was = now; was.multiplier = 4; v2.change = OsdChangeRowSegments(was, now, nv, OsdWhy::GpuOver); }
+        v2.versions = OsdVersionsRow(ver); v2.versionsInBasic = true;
+        OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = srcFps; f.cadence = OsdCadence(srcFps, false, false);
+        f.outW = 3840; f.outH = 2160; f.outFps = outFps; f.picture = L"live action";
+        const std::vector<std::wstring> ph = OsdNowPhrases({ { OsdNow::UpgradeCheck }, { OsdNow::GpuMeasure } });
+        v2.video = OsdVideoRow(f); v2.gpu = OsdGpuRow(9.4, 1000.0 / srcFps); v2.autoNow = OsdAutoNowRow(ph); v2.picture = OsdPictureRow(f.picture, ph);
+        v2.stats = in.stats;
+    }
+    std::vector<std::vector<OsdSeg>> segLines = OsdLinesV2(detail, v2);
+    {   // P865: the longest label must end before the label column on the real atlas
+        const float lab = [&] { float x = 0; for (wchar_t ch : std::wstring(L"PushMPC GPU")) x += glyph[OsdGlyphIndex(ch)][1]; return x; }();
+        printf("label check: 'PushMPC GPU' %.1f < column %.1f atlas px: %s\n", lab, float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1],
+               lab < float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1] ? "OK" : "FAIL");
+    }
     // P864 argument 11 = 1: a PLUMBING PROOF line (not the redesign's layout): every new glyph in every palette colour, so the
     // picture shows the atlas marks and the colour path end to end
     if (argc > 11 && _wtoi(argv[11]) == 1)
@@ -165,7 +184,7 @@ int wmain(int argc, wchar_t** argv)
         for (wchar_t ch : l)
             a += ch == 0x00B7 ? std::string("|") : ch == 0x2192 ? std::string("->") : OsdIsColMark(ch) ? std::format("<c{}>", int(ch - kOsdColMark))
                : ch == kOsdTimes ? std::string("x") : ch == kOsdDot ? std::string("(dot)") : ch == kOsdUp ? std::string("(up)") : ch == kOsdDown ? std::string("(down)")
-               : ch == kOsdBusy ? std::string("(busy)") : std::string(1, char(ch));
+               : ch == kOsdBusy ? std::string("(busy)") : ch == kOsdTab ? std::string("<tab>") : std::string(1, char(ch));
         printf("line: %s%s\n", a.c_str(), OsdGlyphsOk(l) ? "" : "  [glyph outside the atlas]");
     }
     printf("box: %.1f,%.1f - %.1f,%.1f (output %ux%u, scale %.4f, max line %.1f px)\n", lo.box[0], lo.box[1], lo.box[2], lo.box[3], w, h, scale, OsdMaxAdvance(w, h, cellH));

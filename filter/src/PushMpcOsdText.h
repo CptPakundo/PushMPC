@@ -110,6 +110,18 @@ enum class OsdCol { Text = 0, Dim, Warn, Bad, Busy, Off, Count };
 constexpr wchar_t kOsdColMark = 0xE000;
 inline bool OsdIsColMark(wchar_t ch) { return ch >= kOsdColMark && ch < kOsdColMark + wchar_t(OsdCol::Count); }
 inline std::wstring OsdColMark(OsdCol c) { return std::wstring(1, wchar_t(kOsdColMark + wchar_t(c))); }
+// P865: the tab mark (zero glyph, never drawn): the text after it starts at the label column (8.5 x the advance of 'M'), or one space
+// after the label when the label is longer
+constexpr wchar_t kOsdTab = 0xE010;
+constexpr double kOsdLabelCol = 8.5;   // in advances of 'M'
+inline bool OsdIsMark(wchar_t ch) { return OsdIsColMark(ch) || ch == kOsdTab; }
+// the text without colour / tab marks (for any reader other than the box: logs, status pages); the tab reads as ": "
+inline std::wstring OsdStripMarks(const std::wstring& t)
+{
+    std::wstring o;
+    for (wchar_t ch : t) { if (ch == kOsdTab) o += L": "; else if (!OsdIsColMark(ch)) o += ch; }
+    return o;
+}
 // the palette (SDR sRGB, 0..1): text (today's 0.93 white), label/dim #9AA0A6, warn amber #F2AE2E, bad reddish purple #CC79A7
 // (with "!"), busy sky blue #62BDF0, off #7A7F86 (Okabe-Ito based; blue vs orange is the safe colourblind pair)
 constexpr float kOsdPalette[int(OsdCol::Count)][3] = { { 0.93f, 0.93f, 0.93f }, { 0x9A / 255.f, 0xA0 / 255.f, 0xA6 / 255.f }, { 0xF2 / 255.f, 0xAE / 255.f, 0x2E / 255.f },
@@ -117,7 +129,7 @@ constexpr float kOsdPalette[int(OsdCol::Count)][3] = { { 0.93f, 0.93f, 0.93f }, 
 // P864: the new glyphs (atlas entries 97..101): multiplication sign, filled dot (status), up / down triangle (stepped up / down),
 // quarter-filled circle (busy). "!" (the error mark) is ASCII.
 constexpr wchar_t kOsdTimes = 0x00D7, kOsdDot = 0x25CF, kOsdUp = 0x25B2, kOsdDown = 0x25BC, kOsdBusy = 0x25D4;
-struct OsdSeg { std::wstring name, version, tail; bool keep = false; OsdCol colour = OsdCol::Text; };   // shown as name [version] [tail]; keep: never dropped (the change line's why); colour: the whole segment's (P864)
+struct OsdSeg { std::wstring name, version, tail; bool keep = false; OsdCol colour = OsdCol::Text; std::wstring sep; };   // shown as name [version] [tail]; keep: never dropped (the change line's why); colour: the whole segment's (P864); sep: the separator BEFORE it (P865; empty = " . ")
 inline std::wstring OsdSegText(const OsdSeg& s, bool withVersion)
 {
     std::wstring t = s.name;
@@ -191,12 +203,16 @@ inline std::wstring FitOsdLine(const std::vector<OsdSeg>& segs, const std::funct
     std::vector<size_t> idx; for (size_t i = 0; i < segs.size(); ++i) idx.push_back(i);
     auto join = [&](size_t versionsUpTo) {   // the segments in idx; versions kept on segments [0, versionsUpTo)
         std::wstring t;
-        for (size_t k = 0; k < idx.size(); ++k) t += (k ? sep : std::wstring()) + OsdSegText(segs[idx[k]], idx[k] < versionsUpTo);
+        for (size_t k = 0; k < idx.size(); ++k) t += (k ? (segs[idx[k]].sep.empty() ? sep : segs[idx[k]].sep) : std::wstring()) + OsdSegText(segs[idx[k]], idx[k] < versionsUpTo);
         return t;
     };
-    auto fits = [&](const std::wstring& t) {   // P864: colour marks take no width and no glyph
+    const double tabX = kOsdLabelCol * advance(L'M');
+    auto fits = [&](const std::wstring& t) {   // P864: colour marks take no width and no glyph; P865: the tab jumps to the label column
         int n = 0; double w = 0;
-        for (wchar_t ch : t) if (!OsdIsColMark(ch)) { ++n; w += advance(ch); }
+        for (wchar_t ch : t) {
+            if (ch == kOsdTab) w = std::max(w + advance(L' '), tabX);
+            else if (!OsdIsColMark(ch)) { ++n; w += advance(ch); }
+        }
         return n <= maxChars && w <= maxAdvance;
     };
     for (size_t keep = segs.size() + 1; keep-- > 0;) {   // 1: versions dropped from the end first (all segments kept)
@@ -218,7 +234,7 @@ inline std::wstring FitOsdLine(const std::vector<OsdSeg>& segs, const std::funct
         const size_t sp = t.find_last_of(L' ');
         if (sp == std::wstring::npos || sp == 0) return std::wstring();
         t.resize(sp);
-        while (!t.empty() && (t.back() == L' ' || t.back() == L':' || t.back() == 0x00B7 || OsdIsColMark(t.back()))) t.pop_back();
+        while (!t.empty() && (t.back() == L' ' || t.back() == L':' || t.back() == 0x00B7 || OsdIsMark(t.back()))) t.pop_back();
         if (fits(t + L"...")) return t + L"...";
     }
     return {};
@@ -498,11 +514,146 @@ inline std::vector<std::vector<OsdSeg>> OsdStatsLines(const OsdStats& s)
     return l;
 }
 
+// ---- P865: the redesign's composer (design 6b wins over 2-6). New functions; the old ones above stay as they are (the filter still uses
+// them until it is wired). Colour marks events only: white = fine, amber = warn, purple "!" = error, blue = busy; labels dim; no green.
+inline const std::wstring& OsdHeadSep() { static const std::wstring s = L"   "; return s; }                          // three spaces between headline items
+inline const std::wstring& OsdRowSep() { static const std::wstring s = OsdColMark(OsdCol::Dim) + L" \u00B7 " + OsdColMark(OsdCol::Text); return s; }   // a dim dot inside rows
+struct OsdHeadIn {
+    OsdState st;
+    double srcFps = 0, outFps = 0;   // the source rate and the target output rate
+    double measuredFps = 0;          // PushMPC's measured output rate (shown, amber, once late / dropped > 0 in the last 10 s)
+    bool late10s = false;            // late or dropped frames in the last 10 s
+    bool off = false, offEnabled = true; std::wstring offWhy;   // off: by choice (offEnabled false) or for an error (offWhy)
+};
+// the headline: status dot (white fine; amber when stepped down or late / dropped in the last 10 s), what runs WITHOUT versions,
+// "24 -> 72 fps", SDR->HDR, VRR, battery. Off: "PushMPC off" (off-grey dot) or a purple "!" + "PushMPC off: <reason>"
+inline std::vector<OsdSeg> OsdHeadlineSegments(const OsdHeadIn& h, const Gpu& g)
+{
+    std::vector<OsdSeg> v;
+    if (h.off) {
+        if (!h.offEnabled || h.offWhy.empty()) return { { OsdColMark(OsdCol::Off) + std::wstring(1, kOsdDot) + OsdColMark(OsdCol::Text) + L" PushMPC off", L"", L"" } };
+        return { { OsdColMark(OsdCol::Bad) + L"!" + OsdColMark(OsdCol::Text) + L" PushMPC off: " + OsdAscii(h.offWhy, 200), L"", L"" } };
+    }
+    const bool warn = h.st.fgLevel > 0 || h.late10s;
+    const std::wstring dot = warn ? OsdColMark(OsdCol::Warn) + std::wstring(1, kOsdDot) + OsdColMark(OsdCol::Text) : std::wstring(1, kOsdDot);
+    if (h.st.fg) { const std::wstring q = FgQualityText(h.st); v.push_back({ FgText(h.st, g, true) + (q.empty() ? std::wstring() : L" " + q), L"", L"" }); }
+    if (h.st.sr) v.push_back({ SrFullName(h.st.srMethod, h.st.animeModel), L"", SrTail(h.st), false, OsdCol::Text, OsdHeadSep() });
+    wchar_t b[64] = {};
+    std::wstring rate;
+    if (h.srcFps > 0) { swprintf(b, 64, L"%.0f \u2192 ", h.srcFps); rate = b; }
+    if (h.late10s && h.measuredFps > 0) { swprintf(b, 64, L"%.1f fps", h.measuredFps); rate += OsdColMark(OsdCol::Warn) + b + OsdColMark(OsdCol::Text); }
+    else { swprintf(b, 64, L"%.0f fps", h.outFps); rate += b; }
+    v.push_back({ rate, L"", L"", false, OsdCol::Text, OsdHeadSep() });
+    if (h.st.hdr) v.push_back({ L"SDR\u2192HDR", L"", L"", false, OsdCol::Text, OsdHeadSep() });
+    if (h.st.vrr) v.push_back({ L"VRR", L"", L"", false, OsdCol::Text, OsdHeadSep() });
+    if (h.st.battery) v.push_back({ L"battery", L"", L"", false, OsdCol::Text, OsdHeadSep() });
+    v[0].name = dot + L" " + v[0].name; v[0].sep.clear();
+    return v;
+}
+// a label / value row: the dim label (segment 0, kept), the tab mark, then the values with a dim dot between them; no values: no row
+inline std::vector<OsdSeg> OsdRow(const std::wstring& label, std::vector<OsdSeg> values)
+{
+    std::vector<OsdSeg> v;
+    for (auto& s : values) if (!s.name.empty()) { s.sep = v.empty() ? std::wstring(1, kOsdTab) : OsdRowSep(); v.push_back(std::move(s)); }
+    if (v.empty()) return v;
+    v.insert(v.begin(), OsdSeg{ label, L"", L"", true, OsdCol::Dim });
+    return v;
+}
+// Video: the sizes (multiplication sign) and the source rate only (the output rate and SDR / HDR are in the headline)
+inline std::vector<OsdSeg> OsdVideoRow(const OsdFacts& f)
+{
+    std::wstring io; wchar_t b[96] = {};
+    if (f.srcW && f.srcH) {
+        swprintf(b, 96, L"%u\u00D7%u %.3f fps", f.srcW, f.srcH, f.srcFps); io = b;
+        const std::wstring cad = OsdAscii(f.cadence, 16);
+        if (!cad.empty() && cad.back() != L'p') io += L" " + cad;
+    }
+    if (f.outW && f.outH) { swprintf(b, 96, L"%u\u00D7%u", f.outW, f.outH); io += (io.empty() ? std::wstring(L"output ") : std::wstring(L" \u2192 ")) + b; }
+    return io.empty() ? std::vector<OsdSeg>{} : OsdRow(L"Video", { { io, L"", L"" } });
+}
+// PushMPC GPU: "9.4 of 41.7 ms per source frame", amber from 70 % of the source interval; "-" when not measured (never an empty bar)
+inline std::vector<OsdSeg> OsdGpuRow(double gpuMs, double intervalMs)
+{
+    if (!(gpuMs > 0 && intervalMs > 0)) return OsdRow(L"PushMPC GPU", { { L"-", L"", L"" } });
+    wchar_t b[96] = {}; swprintf(b, 96, L"%.1f of %.1f ms per source frame", gpuMs, intervalMs);
+    return OsdRow(L"PushMPC GPU", { { b, L"", L"", false, gpuMs >= 0.7 * intervalMs ? OsdCol::Warn : OsdCol::Text } });
+}
+// Auto now: up to two phrases, blue (busy) unless Auto is steady
+inline std::vector<OsdSeg> OsdAutoNowRow(const std::vector<std::wstring>& phrases)
+{
+    std::vector<OsdSeg> vals;
+    const std::wstring steady = OsdNowText({ OsdNow::Steady });
+    for (const auto& p : phrases) {
+        const std::wstring t = OsdAscii(p, 80);
+        if (t.empty()) continue;
+        vals.push_back({ t, L"", L"", false, t == steady ? OsdCol::Text : OsdCol::Busy });
+        if (vals.size() == 2) break;
+    }
+    return OsdRow(L"Auto now", std::move(vals));
+}
+// Picture: the content verdict, only when Auto now does not already say it
+inline std::vector<OsdSeg> OsdPictureRow(const std::wstring& picture, const std::vector<std::wstring>& phrases)
+{
+    const std::wstring p = OsdAscii(picture, 40);
+    if (p.empty()) return {};
+    for (const auto& a : phrases) if (a.find(p) != std::wstring::npos) return {};
+    return OsdRow(L"Picture", { { p, L"", L"" } });
+}
+// Versions: the whole row dim (Basic shows it only for the first 5 s after opening; Detailed always)
+inline std::vector<OsdSeg> OsdVersionsRow(const OsdVersions& ver)
+{
+    std::vector<OsdSeg> vals = OsdVersionSegments(ver);
+    for (auto& s : vals) s.colour = OsdCol::Dim;
+    return OsdRow(L"Versions", std::move(vals));
+}
+// the change row: a direction mark (amber down triangle = stepped down, up triangle = stepped up, blue dot = a setting or another
+// change), the A -> B parts (amber for a step-down), then the reason in text colour after three spaces (no "why:")
+enum class OsdDir { Down = 0, Up, Other };
+inline OsdDir OsdChangeDir(const OsdState& was, const OsdState& now, OsdWhy why)
+{
+    if (why == OsdWhy::Setting) return OsdDir::Other;
+    if (was.fg && now.fg && now.fgLevel != was.fgLevel) return now.fgLevel > was.fgLevel ? OsdDir::Down : OsdDir::Up;
+    if (was.fg != now.fg) return now.fg ? OsdDir::Up : OsdDir::Down;
+    if (was.fg && now.fg && was.multiplier != now.multiplier) return now.multiplier < was.multiplier ? OsdDir::Down : OsdDir::Up;
+    if (was.sr != now.sr) return now.sr ? OsdDir::Up : OsdDir::Down;
+    return OsdDir::Other;
+}
+inline std::vector<OsdSeg> OsdChangeRowSegments(const OsdState& was, const OsdState& now, const Gpu& g, OsdWhy why, const std::wstring& whyNote = {})
+{
+    std::vector<OsdSeg> v = OsdChangeSegments(was, now, g, why, whyNote);
+    if (v.empty()) return v;
+    const OsdDir d = OsdChangeDir(was, now, why);
+    for (auto& s : v) {
+        if (s.keep && s.name.rfind(L"why: ", 0) == 0) { s.name = s.name.substr(5); s.sep = OsdHeadSep(); }   // the reason: text colour, no "why:"
+        else if (d == OsdDir::Down) s.colour = OsdCol::Warn;
+    }
+    const std::wstring mark = d == OsdDir::Down ? std::wstring(1, kOsdDown) : d == OsdDir::Up ? std::wstring(1, kOsdUp)
+                            : OsdColMark(OsdCol::Busy) + std::wstring(1, kOsdDot) + OsdColMark(OsdCol::Text);
+    v[0].name = mark + L" " + v[0].name;   // a step-down's mark takes the segment's amber
+    return v;
+}
+// the lines per Detail level: headline; Basic: (Versions while versionsInBasic) + change; Detailed: Video, PushMPC GPU, Auto now, Picture,
+// Versions; Detailed + stats: the stats lines; the change row last (empty rows skipped by FitOsdLines)
+struct OsdLinesV2In {
+    std::vector<OsdSeg> head, change, video, gpu, autoNow, picture, versions;
+    bool versionsInBasic = false;               // the first 5 s after opening
+    std::vector<std::vector<OsdSeg>> stats;
+};
+inline std::vector<std::vector<OsdSeg>> OsdLinesV2(OsdDetail d, const OsdLinesV2In& in)
+{
+    std::vector<std::vector<OsdSeg>> l = { in.head };
+    if (d == OsdDetail::Basic) { if (in.versionsInBasic) l.push_back(in.versions); }
+    else { l.push_back(in.video); l.push_back(in.gpu); l.push_back(in.autoNow); l.push_back(in.picture); l.push_back(in.versions); }
+    if (d >= OsdDetail::Stats) for (const auto& s : in.stats) l.push_back(s);
+    l.push_back(in.change);
+    return l;
+}
+
 // every glyph the atlas has (ASCII 32..126, U+00B7, U+2192, P864: the five new ones) and the colour marks
 inline bool OsdGlyphsOk(const std::wstring& t)
 {
     for (wchar_t ch : t)
-        if (!((ch >= 32 && ch < 127) || ch == 0x00B7 || ch == 0x2192 || ch == kOsdTimes || ch == kOsdDot || ch == kOsdUp || ch == kOsdDown || ch == kOsdBusy || OsdIsColMark(ch))) return false;
+        if (!((ch >= 32 && ch < 127) || ch == 0x00B7 || ch == 0x2192 || ch == kOsdTimes || ch == kOsdDot || ch == kOsdUp || ch == kOsdDown || ch == kOsdBusy || OsdIsMark(ch))) return false;
     return true;
 }
 
@@ -533,12 +684,14 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     OsdLayout o;
     (void)w;
     float widest = 0.0f;
+    const float tabX = float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1];
     for (const auto& l : lines) {
         if (int(o.lines.size()) >= kOsdCbLines) break;
         const int first = int(o.glyphs.size());
         float x = 0.0f; int col = 0;   // P864: each line starts in colour 0; a colour mark switches it and takes no glyph
         for (wchar_t ch : l) {
             if (OsdIsColMark(ch)) { col = int(ch - kOsdColMark); continue; }
+            if (ch == kOsdTab) { x = std::max(x + glyph[0][1], tabX); continue; }   // P865: to the label column (glyph 0 = space)
             if (int(o.glyphs.size()) - first >= kOsdLineChars) break;
             const int g = OsdGlyphIndex(ch);
             o.glyphs.push_back({ x, g + 256 * col });

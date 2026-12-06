@@ -3436,6 +3436,87 @@ int main()
                 for (const auto& p : kOsdPalette) green = green || (p[1] > p[0] + 0.05f && p[1] > p[2] + 0.05f);
                 check(!green, L"P864 palette: no green entry", L"");
             }
+            {   // P865: the redesign's composer (new functions; the old rows above unchanged)
+                const std::wstring W = OsdColMark(OsdCol::Warn), T = OsdColMark(OsdCol::Text), D = OsdColMark(OsdCol::Dim), B = OsdColMark(OsdCol::Busy);
+                const std::wstring tab(1, kOsdTab), dsep = D + L" \u00B7 " + T, dot(1, kOsdDot);
+                // tab: positional width (8.5 x 'M' = 170 at 20 per glyph), zero glyph in the layout, stripped for other readers
+                const std::wstring tl = L"ab" + tab + L"c";
+                const OsdLayout lt = OsdLayoutFor({ tl, std::wstring(12, L'a') + tab + L"c" }, adv, 48.0f, 1920, 1080);
+                check(lt.glyphs.size() == 3 + 13 && lt.glyphs[2].x == 170.0f && lt.glyphs[2].glyph == OsdGlyphIndex(L'c') && lt.glyphs[15].x == 260.0f
+                      && FitOsdLine({ { tl, L"", L"" } }, one20, 190.0) == tl && FitOsdLine({ { tl, L"", L"" } }, one20, 189.0).empty()
+                      && FitOsdLine({ { tl, L"", L"" } }, one20, 190.0, 3) == tl && OsdGlyphsOk(tl) && !OsdIsColMark(kOsdTab) && OsdIsMark(kOsdTab),
+                      L"P865 tab mark: jumps to the label column (or one space past a long label), no glyph, no char count", std::format(L"x {}", lt.glyphs.size() > 2 ? lt.glyphs[2].x : -1.0f));
+                check(OsdStripMarks(W + L"a" + T + L"b" + tab + L"c" + D) == L"ab: c" && OsdStripMarks(L"plain") == L"plain",
+                      L"P865 strip: colour marks gone and the tab reads ': ' for logs / status pages", OsdStripMarks(W + L"a" + T + L"b" + tab + L"c"));
+                // the headline
+                OsdState hs = d3; hs.sr = true; hs.srMethod = Upscaler::Rtx; hs.srLevel = 4; hs.hdr = true;
+                OsdHeadIn hi; hi.st = hs; hi.srcFps = 23.976; hi.outFps = 71.928; hi.measuredFps = 71.9;
+                const std::wstring h1 = FitOsdLine(OsdHeadlineSegments(hi, nv), one, wide);
+                check(h1 == dot + L" 3x DLSS Frame Generation   RTX Video Super Resolution level 4   24 \u2192 72 fps   SDR\u2192HDR" && h1.find(L"310") == std::wstring::npos,
+                      L"P865 headline: white dot, what runs WITHOUT versions, 24 -> 72 fps, SDR->HDR, three spaces between items", h1);
+                OsdHeadIn hl = hi; hl.late10s = true; hl.st.vrr = true; hl.st.battery = true;
+                const std::wstring h2 = FitOsdLine(OsdHeadlineSegments(hl, nv), one, wide);
+                check(h2 == W + dot + T + L" 3x DLSS Frame Generation   RTX Video Super Resolution level 4   24 \u2192 " + W + L"71.9 fps" + T + L"   SDR\u2192HDR   VRR   battery",
+                      L"P865 headline: late / dropped in 10 s -> amber dot and the measured rate in amber; VRR, battery", OsdStripMarks(h2));
+                OsdHeadIn hd = hi; hd.st.fgLevel = 1;
+                const std::wstring h3 = FitOsdLine(OsdHeadlineSegments(hd, nv), one, wide);
+                OsdHeadIn ho; ho.off = true; ho.offEnabled = false;
+                OsdHeadIn he; he.off = true; he.offWhy = L"the engine failed to start";
+                const std::wstring h4 = FitOsdLine(OsdHeadlineSegments(ho, nv), one, wide), h5 = FitOsdLine(OsdHeadlineSegments(he, nv), one, wide);
+                check(h3.starts_with(W + dot + T + L" 3x") && h3.ends_with(L"24 \u2192 72 fps   SDR\u2192HDR") && h4 == OsdColMark(OsdCol::Off) + dot + T + L" PushMPC off",
+                      L"P865 headline: stepped down -> amber dot (target rate kept); off by choice: grey dot", OsdStripMarks(h4));
+                check(h5 == OsdColMark(OsdCol::Bad) + L"!" + T + L" PushMPC off: the engine failed to start", L"P865 headline: off for an error: purple '!', the reason in text colour", OsdStripMarks(h5));
+                OsdHeadIn hn; hn.srcFps = 24; hn.outFps = 24;
+                const std::wstring h6 = FitOsdLine(OsdHeadlineSegments(hn, nv), one, wide);
+                check(h6 == dot + L" 24 \u2192 24 fps", L"P865 headline: nothing runs -> dot + the rate (no leading separator)", h6);
+                // the rows
+                OsdFacts vf; vf.srcW = 1920; vf.srcH = 1080; vf.srcFps = 23.976; vf.cadence = L"24p"; vf.outW = 3840; vf.outH = 2160; vf.outFps = 71.9;
+                const std::wstring rv1 = FitOsdLine(OsdVideoRow(vf), one, wide);
+                OsdFacts vt = vf; vt.cadence = L"3:2 telecine";
+                const std::wstring rv2 = FitOsdLine(OsdVideoRow(vt), one, wide);
+                check(rv1 == D + L"Video" + T + tab + L"1920\u00D71080 23.976 fps \u2192 3840\u00D72160" && rv2.find(L"23.976 fps 3:2 telecine \u2192") != std::wstring::npos
+                      && OsdVideoRow(OsdFacts{}).empty(),
+                      L"P865 Video row: dim label, tab, sizes with the multiplication sign + source rate only (cadence when not plain)", OsdStripMarks(rv1));
+                const std::wstring g1 = FitOsdLine(OsdGpuRow(9.4, 41.7), one, wide), g2 = FitOsdLine(OsdGpuRow(30.0, 41.7), one, wide), g3 = FitOsdLine(OsdGpuRow(0, 41.7), one, wide);
+                check(g1 == D + L"PushMPC GPU" + T + tab + L"9.4 of 41.7 ms per source frame" && g2 == D + L"PushMPC GPU" + T + tab + W + L"30.0 of 41.7 ms per source frame" + T
+                      && g3 == D + L"PushMPC GPU" + T + tab + L"-" && FitOsdLine(OsdGpuRow(29.2, 41.7), one, wide) == D + L"PushMPC GPU" + T + tab + W + L"29.2 of 41.7 ms per source frame" + T,
+                      L"P865 PushMPC GPU row: per source frame, amber from 70 %, a dash when not measured", OsdStripMarks(g2));
+                const std::wstring an = FitOsdLine(OsdAutoNowRow({ L"checking that the step up holds", L"measuring the picture", L"third" }), one, wide);
+                const std::wstring as = FitOsdLine(OsdAutoNowRow(OsdNowPhrases({})), one, wide);
+                check(an == D + L"Auto now" + T + tab + B + L"checking that the step up holds" + T + dsep + B + L"measuring the picture" + T
+                      && as == D + L"Auto now" + T + tab + L"steady, nothing to check" && OsdAutoNowRow({}).empty(),
+                      L"P865 Auto now row: blue while Auto works (two phrases, dim dot), text colour when steady", OsdStripMarks(an));
+                check(FitOsdLine(OsdPictureRow(L"drawn animation", { L"measuring the picture" }), one, wide) == D + L"Picture" + T + tab + L"drawn animation"
+                      && OsdPictureRow(L"drawn animation", { L"checking the picture: drawn animation (3 of 5 s)" }).empty() && OsdPictureRow(L"", {}).empty(),
+                      L"P865 Picture row: only when Auto now does not already say it", L"");
+                OsdVersions vv; vv.pushmpc = L"1.0.0"; vv.engine = L"Veyra 2.2.4 with PushMPC changes"; vv.driver = L"591.44"; vv.driverVendor = L"NVIDIA";
+                const std::wstring vr1 = FitOsdLine(OsdVersionsRow(vv), one, wide);
+                check(vr1 == D + L"Versions" + T + tab + D + L"PushMPC 1.0.0" + T + dsep + D + L"Veyra 2.2.4" + T + dsep + D + L"NVIDIA driver 591.44" + T
+                      && FitOsdLine(OsdVersionsRow(vv), one, 30.0) == D + L"Versions" + T + tab + D + L"PushMPC" + T + dsep + D + L"Veyra" + T,
+                      L"P865 Versions row: all dim, dim dots; the width guard still drops versions first", OsdStripMarks(vr1));
+                // the change row
+                const std::wstring ch1 = FitOsdLine(OsdChangeRowSegments(d3, d2, nv, OsdWhy::GpuOver), one, wide);
+                const std::wstring ch2 = FitOsdLine(OsdChangeRowSegments(d2, d3, nv, OsdWhy::GpuRoom), one, wide);
+                const std::wstring ch3 = FitOsdLine(OsdChangeRowSegments(d2, d3, nv, OsdWhy::Setting), one, wide);
+                OsdState l1 = d3; l1.fgLevel = 1;
+                const std::wstring ch4 = FitOsdLine(OsdChangeRowSegments(d3, l1, nv, OsdWhy::DeliveryCheck), one, wide);
+                check(ch1 == W + std::wstring(1, kOsdDown) + L" 3x \u2192 2x DLSS Frame Generation" + T + L"   the GPU could not keep up"
+                      && ch2 == std::wstring(1, kOsdUp) + L" 2x \u2192 3x DLSS Frame Generation   the GPU has room for more"
+                      && ch3 == B + dot + T + L" 2x \u2192 3x DLSS Frame Generation   you changed a setting" && ch1.find(L"why") == std::wstring::npos
+                      && ch4.starts_with(W + std::wstring(1, kOsdDown) + L" step-down level 0 \u2192 1: 2x for now" + T) && ch4.ends_with(L"   frames were not delivered in time")
+                      && OsdChangeRowSegments(d3, d3, nv, OsdWhy::GpuOver).empty(),
+                      L"P865 change row: amber down triangle for a step-down, up triangle, blue dot for a setting; no 'why:', reason in text colour", OsdStripMarks(ch1));
+                // the line plan per Detail level
+                OsdLinesV2In li; li.head = { { L"h", L"", L"" } }; li.video = { { L"v", L"", L"" } }; li.gpu = { { L"g", L"", L"" } }; li.autoNow = { { L"a", L"", L"" } };
+                li.versions = { { L"r", L"", L"" } }; li.change = { { L"c", L"", L"" } }; li.stats = { { { L"s", L"", L"" } } };
+                const auto pb = FitOsdLines(OsdLinesV2(OsdDetail::Basic, li), one, wide, kOsdCbLines);
+                OsdLinesV2In li5 = li; li5.versionsInBasic = true;
+                const auto pb5 = FitOsdLines(OsdLinesV2(OsdDetail::Basic, li5), one, wide, kOsdCbLines);
+                const auto pd = FitOsdLines(OsdLinesV2(OsdDetail::Detailed, li), one, wide, kOsdCbLines);
+                const auto ps = FitOsdLines(OsdLinesV2(OsdDetail::Stats, li), one, wide, kOsdCbLines);
+                check(OsdJoin(pb) == L"h\nc" && OsdJoin(pb5) == L"h\nr\nc" && OsdJoin(pd) == L"h\nv\ng\na\nr\nc" && OsdJoin(ps) == L"h\nv\ng\na\nr\ns\nc",
+                      L"P865 lines: Basic = headline + change (Versions only the first 5 s); Detailed rows; stats; the change row last", OsdJoin(pd));
+            }
             check(std::fabs(OsdMaxAdvance(3840, 2160, 48.0f) - (0.9 * 3840 - 2 * 2160 * 0.015 - 2 * 0.35 * 2160 * 0.022)) < 1e-2,
                   L"P814b width guard: 90 % of the width less margins and padding", std::format(L"{:.1f}", OsdMaxAdvance(3840, 2160, 48.0f)));
             const std::wstring j = OsdJoin({ L"one", L"two", L"three" });
