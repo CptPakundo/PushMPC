@@ -3,7 +3,7 @@
 // (PushMpcOsdAtlas.h) and the shader's sampling (pixel centres, bilinear, clamped; box darkens the picture to 40 %, SDR white
 // 0.93). No window, no GPU. Versions shown are read from files (pushcore.dll's EngineName, the DLSS-G / NGX VSR DLL's file
 // version, the adapter's driver), never typed in; an unreadable one shows the name alone.
-//   osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [pushcore dll]
+//   osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [pushcore dll] [runtime manifest] [detail 0|1|2]
 #include "../src/PushMpcOsdText.h"
 #include "../src/PushMpcOsdAtlas.h"
 #include "../src/version.h"
@@ -107,11 +107,30 @@ int wmain(int argc, wchar_t** argv)
     Driver(ver.driver, ver.driverVendor);
     OsdLinesIn in; in.run = OsdRunSegments(now, nv, 240.0); in.versions = OsdVersionSegments(ver);
     if (withChange) { OsdState was = now; was.multiplier = 4; in.change = OsdChangeSegments(was, now, nv, OsdWhy::GpuOver); }
+    // P836: argument 9 = Detail (0 Basic, 1 Detailed, 2 Detailed + stats). No playback here: the Auto now / facts / stats inputs
+    // below are FIXED SAMPLES (a 1080p 23.976 fps SDR film at 3x to 4K, HDR out); the versions and the driver above are real reads.
+    const int detailArg = argc > 9 ? _wtoi(argv[9]) : 0;
+    const OsdDetail detail = detailArg >= 2 ? OsdDetail::Stats : detailArg == 1 ? OsdDetail::Detailed : OsdDetail::Basic;
+    if (detail != OsdDetail::Basic) {
+        in.autoNow = OsdAutoNowSegments(OsdNowPhrases({ { OsdNow::UpgradeCheck, 3 }, { OsdNow::PictureCheck, 3, 5, L"drawn animation" } }));
+        OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = 23.976; f.cadence = OsdCadence(23.976, false, false);
+        f.outW = 3840; f.outH = 2160; f.outFps = 71.9; f.gpuMs = 9.4; f.intervalMs = 41.7; f.dropGen = 2; f.dropReal = 0;
+        f.hdrIn = false; f.hdrOut = true; f.picture = L"drawn animation";
+        in.facts = OsdFactsSegments(f);
+        if (detail == OsdDetail::Stats) {
+            OsdStats st; st.inFps = 23.976; st.cadence = f.cadence; st.format = L"NV12"; st.outFps = 71.9; st.queue = 2; st.gpuMs = 9.4; st.intervalMs = 41.7;
+            st.targetMs = 1000.0 / (23.976 * 3);
+            for (int i = 0; i < 143; ++i) st.intervalsMs.push_back(i == 60 ? 27.8 : i == 110 ? 20.9 : 13.9);
+            st.late = 3; st.dropGen = 2; st.dropReal = 0; st.skippedIn = 0; st.rdrDrawn = 41210; st.rdrDropped = 1;
+            in.stats = OsdStatsLines(st);
+        }
+        printf("detail %d: the Auto now / facts / stats values are fixed samples; versions and driver are real reads\n", int(detail));
+    }
 
     std::vector<uint8_t> atlas; int aw = 0; float glyph[kOsdAtlasGlyphs][2] = {};
     if (!BuildOsdAtlasBits(atlas, aw, glyph)) { wprintf(L"FAIL: no atlas\n"); return 3; }
     const float cellH = float(kOsdAtlasCellH), scale = OsdScale(h, cellH);
-    const std::vector<std::wstring> lines = FitOsdLines(OsdLinesFor(OsdDetail::Basic, in), [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); },
+    const std::vector<std::wstring> lines = FitOsdLines(OsdLinesFor(detail, in), [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); },
                                                         OsdMaxAdvance(w, h, cellH), kOsdCbLines);
     const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h);
     for (const auto& l : lines) {

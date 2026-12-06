@@ -20,7 +20,7 @@
 
 namespace pm {
 
-constexpr int kOsdLineChars = 128;   // per line (the FillOsd cbuffer holds kOsdMaxLines x kOsdLineChars glyphs)
+constexpr int kOsdLineChars = 160;   // per line (the FillOsd cbuffer holds kOsdCbLines x kOsdLineChars glyphs; P836: 128 -> 160 for the facts line)
 constexpr int kOsdMaxLines = 5;      // Basic: up to 3 (run, versions, change); Detailed: + "Auto now", facts; Detailed + stats passes its own maxLines
 constexpr int kOsdVersionChars = 24;
 
@@ -292,8 +292,7 @@ inline std::vector<std::wstring> FitOsdLines(const std::vector<std::vector<OsdSe
 }
 
 // the user's two settings (12-06 16:23): Show (Off / Brief / Always, pm::OsdMode: WHEN the box is visible, the filter's business) and
-// Detail (WHAT it holds, this enum; registry OsdDetail, wired in a later round). The change line is in every Detail level.
-enum class OsdDetail { Basic = 0, Detailed = 1, Stats = 2 };
+// Detail (WHAT it holds, pm::OsdDetail in PushMpcSettings.h; registry OsdDetail). The change line is in every Detail level.
 struct OsdLinesIn {
     std::vector<OsdSeg> run, versions, change;   // Basic (+ change while its window lasts; empty otherwise)
     std::vector<OsdSeg> autoNow, facts;          // Detailed
@@ -304,6 +303,134 @@ inline std::vector<std::vector<OsdSeg>> OsdLinesFor(OsdDetail d, const OsdLinesI
     std::vector<std::vector<OsdSeg>> l = { in.run, in.versions, in.change };
     if (d >= OsdDetail::Detailed) { l.push_back(in.autoNow); l.push_back(in.facts); }
     if (d >= OsdDetail::Stats) for (const auto& s : in.stats) l.push_back(s);
+    return l;
+}
+
+// ---- P836: the Detailed level. "Auto now:" = what Auto is doing / checking / measuring at this moment, one value per state the
+// filter really has (each set where that state lives in the filter; auto_test pins every phrase). Numbers: a, b as noted.
+enum class OsdNow { None = 0, Steady, FgLevel2, FgLevel1, DeliveryCap, UpgradeCheck, InterlaceCheck, PictureCheck, PictureMeasure,
+                    GpuMeasure, SpeedTest, UpgradeBlocked };
+struct OsdNowItem { OsdNow kind = OsdNow::None; double a = 0, b = 0; std::wstring note; };
+inline std::wstring OsdNowText(const OsdNowItem& n)
+{
+    wchar_t b[96] = {};
+    switch (n.kind) {
+    case OsdNow::Steady: return L"steady, nothing to check";
+    case OsdNow::FgLevel2: return L"GPU busy: no generated frames for now";                       // the delivery ladder at level 2
+    case OsdNow::FgLevel1: return L"GPU busy: 2x for now";                                         // level 1
+    case OsdNow::DeliveryCap: swprintf(b, 96, L"at most %.0fx: frames came late", n.a); return b;   // a = the cap
+    case OsdNow::UpgradeCheck: swprintf(b, 96, L"checking that %.0fx holds", n.a); return b;        // a = the new multiplier
+    case OsdNow::InterlaceCheck: return L"checking for interlacing";
+    case OsdNow::PictureCheck:                                                                     // a = held s, b = needed s, note = class
+        swprintf(b, 96, L"checking the picture: %ls (%.0f of %.0f s)", OsdAscii(n.note, 40).c_str(), std::max(0.0, n.a), std::max(0.0, n.b)); return b;
+    case OsdNow::PictureMeasure: return L"measuring the picture";
+    case OsdNow::GpuMeasure: return L"measuring the GPU time";
+    case OsdNow::SpeedTest: return L"testing PushFlow's speed";
+    case OsdNow::UpgradeBlocked: swprintf(b, 96, L"waiting to retry the step up (%.0f min)", std::max(1.0, n.a)); return b;   // a = minutes left
+    default: return L"";
+    }
+}
+// the filter lists what is true now, most important first; the line shows the first two, "steady" when none
+inline std::vector<std::wstring> OsdNowPhrases(const std::vector<OsdNowItem>& items)
+{
+    std::vector<std::wstring> v;
+    for (const auto& i : items) { std::wstring t = OsdNowText(i); if (!t.empty()) v.push_back(std::move(t)); if (v.size() == 2) break; }
+    if (v.empty()) v.push_back(OsdNowText({ OsdNow::Steady }));
+    return v;
+}
+// the facts line: source, output, GPU time per source frame against the source frame's interval, drops since the file opened,
+// HDR in / out, the picture's verdict. Values PushMPC measured already; 0 / empty = not known, left out.
+struct OsdFacts {
+    unsigned srcW = 0, srcH = 0; double srcFps = 0; std::wstring cadence;   // cadence: "24p", "3:2 telecine", "interlaced"
+    unsigned outW = 0, outH = 0; double outFps = 0;
+    double gpuMs = 0, intervalMs = 0;
+    long long dropGen = -1, dropReal = -1;
+    bool hdrIn = false, hdrOut = false; int peakNits = 0;
+    std::wstring picture;                                                   // the content verdict ("drawn animation")
+};
+inline std::wstring OsdCadence(double fps, bool interlaced, bool telecine)
+{
+    if (interlaced) return L"interlaced";
+    if (telecine) return L"3:2 telecine";
+    wchar_t b[16] = {}; if (fps > 0) swprintf(b, 16, L"%.0fp", fps);
+    return b;
+}
+inline std::vector<OsdSeg> OsdFactsSegments(const OsdFacts& f)
+{
+    std::vector<OsdSeg> v; wchar_t b[96] = {};
+    if (f.srcW && f.srcH) { swprintf(b, 96, L"source %ux%u %.3f fps", f.srcW, f.srcH, f.srcFps); v.push_back({ std::wstring(b) + (f.cadence.empty() ? L"" : L" " + OsdAscii(f.cadence, 16)), L"", L"" }); }
+    if (f.outW && f.outH) { swprintf(b, 96, L"output %ux%u %.0f fps", f.outW, f.outH, f.outFps); v.push_back({ b, L"", L"" }); }
+    if (f.gpuMs > 0 && f.intervalMs > 0) { swprintf(b, 96, L"GPU %.1f of %.1f ms per source frame", f.gpuMs, f.intervalMs); v.push_back({ b, L"", L"" }); }
+    else v.push_back({ L"GPU time not measured yet", L"", L"" });
+    std::wstring hdr = std::wstring(f.hdrIn ? L"HDR" : L"SDR") + L" in, " + (f.hdrOut ? L"HDR" : L"SDR") + L" out";
+    if (f.hdrOut && f.peakNits > 0) hdr += L" " + std::to_wstring(f.peakNits) + L" nits";
+    v.push_back({ hdr, L"", L"" });
+    if (!f.picture.empty()) v.push_back({ L"picture: " + OsdAscii(f.picture, 40), L"", L"" });
+    // last: the width guard drops it first (the stats block has the full count)
+    if (f.dropGen >= 0 && f.dropReal >= 0) { swprintf(b, 96, L"dropped %lld generated, %lld real", f.dropGen, f.dropReal); v.push_back({ b, L"", L"" }); }
+    return v;
+}
+// Detailed + stats: what PushMPC itself sees, never the renderer's present timing (that stays in the renderer's own readout)
+struct OsdStats {
+    double inFps = 0; std::wstring cadence, format;                // decoder output format ("NV12", "P010")
+    double outFps = 0;
+    std::vector<double> intervalsMs;                               // PushMPC's output frame intervals over the last 2 s (oldest first)
+    double targetMs = 0;                                           // the output's ideal interval (1000 / output rate)
+    long long late = -1, dropGen = -1, dropReal = -1, skippedIn = -1;   // since the file opened: generated frames late, dropped (out); source frames skipped (in)
+    int queue = -1;                                                // frames waiting in PushMPC's output queue
+    double gpuMs = 0, intervalMs = 0;                              // GPU time of PushMPC's passes per source frame vs the source interval
+    long long rdrDrawn = -1, rdrDropped = -1;                      // the renderer's own counters as it reports them to PushMPC (IQualProp)
+};
+// a small frame-time graph: one ASCII mark per slice of the 2 s window, its worst interval against the target:
+// '_' on time (<= 1.25x), '-' up to 1.75x, '=' up to 2.5x, '#' longer (a frame shown at least twice as long)
+inline std::wstring OsdFrameGraph(const std::vector<double>& ms, double targetMs, int cols = 40)
+{
+    if (ms.empty() || targetMs <= 0 || cols <= 0) return {};
+    std::wstring g;
+    const int n = int(ms.size()), c = std::min(cols, n);
+    for (int i = 0; i < c; ++i) {
+        double worst = 0;
+        for (int k = i * n / c; k < (i + 1) * n / c; ++k) worst = std::max(worst, ms[size_t(k)]);
+        const double r = worst / targetMs;
+        g += r <= 1.25 ? L'_' : r <= 1.75 ? L'-' : r <= 2.5 ? L'=' : L'#';
+    }
+    return g;
+}
+// four lines; with a change line showing, the box's eight lines leave room for three (the last, the renderer note, goes)
+inline std::vector<std::vector<OsdSeg>> OsdStatsLines(const OsdStats& s)
+{
+    std::vector<std::vector<OsdSeg>> l; wchar_t b[128] = {};
+    {   // input and output rates
+        std::vector<OsdSeg> v;
+        swprintf(b, 128, L"in %.3f fps", s.inFps);
+        v.push_back({ std::wstring(b) + (s.cadence.empty() ? L"" : L" " + OsdAscii(s.cadence, 16)) + (s.format.empty() ? L"" : L" " + OsdAscii(s.format, 20)), L"", L"" });
+        swprintf(b, 128, L"out %.1f fps", s.outFps); v.push_back({ b, L"", L"" });
+        if (s.queue >= 0) v.push_back({ L"queue " + std::to_wstring(s.queue), L"", L"" });
+        if (s.gpuMs > 0 && s.intervalMs > 0) { swprintf(b, 128, L"GPU %.1f of %.1f ms", s.gpuMs, s.intervalMs); v.push_back({ b, L"", L"" }); }
+        l.push_back(v);
+    }
+    {   // frame times over the last 2 s
+        std::vector<OsdSeg> v;
+        if (s.intervalsMs.size() >= 2) {
+            double mn = s.intervalsMs[0], mx = mn, sum = 0;
+            for (double x : s.intervalsMs) { mn = std::min(mn, x); mx = std::max(mx, x); sum += x; }
+            swprintf(b, 128, L"frame time 2 s: min %.2f avg %.2f max %.2f ms", mn, sum / double(s.intervalsMs.size()), mx);
+            v.push_back({ b, L"", L"" });
+            const std::wstring g = OsdFrameGraph(s.intervalsMs, s.targetMs);
+            if (!g.empty()) v.push_back({ g, L"", L"" });
+        } else v.push_back({ L"frame time: not measured yet", L"", L"" });
+        l.push_back(v);
+    }
+    {   // late and dropped, in and out of PushMPC; the renderer's counters labelled as the renderer's
+        std::vector<OsdSeg> v;
+        if (s.skippedIn >= 0) v.push_back({ L"in: " + std::to_wstring(s.skippedIn) + L" skipped", L"", L"" });
+        if (s.late >= 0 && s.dropGen >= 0 && s.dropReal >= 0) {
+            swprintf(b, 128, L"out: %lld late, %lld + %lld dropped", s.late, s.dropGen, s.dropReal); v.push_back({ b, L"", L"" });
+        }
+        if (s.rdrDrawn >= 0 && s.rdrDropped >= 0) { swprintf(b, 128, L"renderer says: %lld drawn, %lld dropped", s.rdrDrawn, s.rdrDropped); v.push_back({ b, L"", L"" }); }
+        l.push_back(v);
+    }
+    l.push_back({ { L"display timing: see the renderer's own readout (not visible to PushMPC)", L"", L"" } });
     return l;
 }
 

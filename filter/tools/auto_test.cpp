@@ -3287,6 +3287,64 @@ int main()
         const size_t nb = FitOsdLines(OsdLinesFor(OsdDetail::Basic, li), one, wide).size(), nd = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, li), one, wide).size(),
                      ns = FitOsdLines(OsdLinesFor(OsdDetail::Stats, li), one, wide, 8).size();
         check(nb == 2 && nd == 4 && ns == 5, L"P814 Detail levels: Basic 2 (no change now), Detailed + Auto now + facts, Stats + its block", std::format(L"{} {} {}", nb, nd, ns));
+        // P836: every "Auto now" phrase, one per state the filter has
+        {
+            const std::pair<OsdNowItem, const wchar_t*> rows[] = {
+                { { OsdNow::Steady }, L"steady, nothing to check" },
+                { { OsdNow::FgLevel2 }, L"GPU busy: no generated frames for now" },
+                { { OsdNow::FgLevel1 }, L"GPU busy: 2x for now" },
+                { { OsdNow::DeliveryCap, 3 }, L"at most 3x: frames came late" },
+                { { OsdNow::UpgradeCheck, 4 }, L"checking that 4x holds" },
+                { { OsdNow::InterlaceCheck }, L"checking for interlacing" },
+                { { OsdNow::PictureCheck, 3.2, 5, L"drawn animation" }, L"checking the picture: drawn animation (3 of 5 s)" },
+                { { OsdNow::PictureMeasure }, L"measuring the picture" },
+                { { OsdNow::GpuMeasure }, L"measuring the GPU time" },
+                { { OsdNow::SpeedTest }, L"testing PushFlow's speed" },
+                { { OsdNow::UpgradeBlocked, 4 }, L"waiting to retry the step up (4 min)" },
+                { { OsdNow::None }, L"" },
+            };
+            for (const auto& [item, want] : rows) {
+                const std::wstring got = OsdNowText(item);
+                const std::wstring name = std::format(L"P836 Auto now phrase {}: \"{}\"", int(item.kind), want);
+                check(got == want && OsdGlyphsOk(got), name.c_str(), got);
+            }
+            const auto ph0 = OsdNowPhrases({});
+            check(ph0.size() == 1 && ph0[0] == L"steady, nothing to check", L"P836 Auto now: nothing true -> steady", ph0.empty() ? L"" : ph0[0]);
+            const auto ph = OsdNowPhrases({ { OsdNow::FgLevel1 }, { OsdNow::None }, { OsdNow::InterlaceCheck }, { OsdNow::GpuMeasure } });
+            check(ph.size() == 2 && ph[0] == L"GPU busy: 2x for now" && ph[1] == L"checking for interlacing", L"P836 Auto now: the first two true states, in order", ph.empty() ? L"" : ph[0]);
+            const auto an = FitOsdLine(OsdAutoNowSegments(ph), one, wide);
+            check(an.starts_with(L"Auto now: GPU busy: 2x for now") && an.ends_with(L"checking for interlacing"), L"P836 Auto now line", an);
+            check(OsdCadence(23.976, false, false) == L"24p" && OsdCadence(59.94, true, false) == L"interlaced" && OsdCadence(29.97, false, true) == L"3:2 telecine"
+                  && OsdCadence(0, false, false).empty(), L"P836 cadence words", OsdCadence(23.976, false, false));
+            OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = 23.976; f.cadence = L"24p"; f.outW = 3840; f.outH = 2160; f.outFps = 71.9;
+            f.gpuMs = 9.44; f.intervalMs = 41.71; f.dropGen = 2; f.dropReal = 0; f.hdrOut = true; f.peakNits = 1000; f.picture = L"drawn animation";
+            const auto fs = OsdFactsSegments(f);
+            check(fs.size() == 6 && fs[0].name == L"source 1920x1080 23.976 fps 24p" && fs[1].name == L"output 3840x2160 72 fps" && fs[2].name == L"GPU 9.4 of 41.7 ms per source frame"
+                  && fs[5].name == L"dropped 2 generated, 0 real" && fs[3].name == L"SDR in, HDR out 1000 nits" && fs[4].name == L"picture: drawn animation",
+                  L"P836 facts line: source, output, GPU per source frame, HDR, picture, drops (last)", fs.size() > 2 ? fs[2].name : L"");
+            OsdFacts f0; const auto fs0 = OsdFactsSegments(f0);
+            check(fs0.size() == 2 && fs0[0].name == L"GPU time not measured yet" && fs0[1].name == L"SDR in, SDR out", L"P836 facts line: nothing known -> no made-up numbers", fs0.empty() ? L"" : fs0[0].name);
+            std::vector<double> iv(80, 10.0); iv[40] = 21.0; iv[79] = 16.0;
+            const std::wstring g = OsdFrameGraph(iv, 10.0);
+            check(g.size() == 40 && g[20] == L'=' && g[39] == L'-' && g[0] == L'_' && OsdFrameGraph({}, 10.0).empty(), L"P836 frame-time graph: ASCII marks per slice, worst interval", g);
+            OsdStats st; st.inFps = 23.976; st.cadence = L"24p"; st.format = L"NV12"; st.outFps = 71.9; st.queue = 2; st.gpuMs = 9.4; st.intervalMs = 41.7;
+            st.intervalsMs = { 10.0, 10.0, 20.0, 12.0 }; st.targetMs = 10.0; st.late = 3; st.dropGen = 2; st.dropReal = 0; st.skippedIn = 0;
+            const auto sl = OsdStatsLines(st);
+            const auto j = [&](size_t i) { return i < sl.size() ? FitOsdLine(sl[i], one, wide) : std::wstring(); };
+            check(sl.size() == 4 && j(0).starts_with(L"in 23.976 fps 24p NV12") && j(0).find(L"out 71.9 fps") != std::wstring::npos && j(0).find(L"queue 2") != std::wstring::npos
+                  && j(1).starts_with(L"frame time 2 s: min 10.00 avg 13.00 max 20.00 ms") && j(2).find(L"out: 3 late, 2 + 0 dropped") != std::wstring::npos
+                  && j(2).find(L"renderer") == std::wstring::npos && j(3).find(L"not visible to PushMPC") != std::wstring::npos,
+                  L"P836 stats block: PushMPC's own numbers; no renderer counters unless read; display timing named as not visible", j(1));
+            st.rdrDrawn = 100; st.rdrDropped = 1; st.intervalsMs.clear();
+            const auto sl2 = OsdStatsLines(st);
+            check(FitOsdLine(sl2[1], one, wide) == L"frame time: not measured yet" && FitOsdLine(sl2[2], one, wide).ends_with(L"renderer says: 100 drawn, 1 dropped"),
+                  L"P836 stats block: the renderer's counters labelled as the renderer's; no frame times -> said so", FitOsdLine(sl2[2], one, wide));
+            OsdLinesIn l8; l8.run = OsdRunSegments(d3, nv, 240.0); l8.versions = OsdVersionSegments(ver); l8.change = OsdChangeSegments(d3, d2, nv, OsdWhy::GpuOver);
+            l8.autoNow = an.empty() ? std::vector<OsdSeg>{} : OsdAutoNowSegments(ph); l8.facts = fs; l8.stats = sl;
+            const auto all = FitOsdLines(OsdLinesFor(OsdDetail::Stats, l8), one, wide, kOsdCbLines);
+            check(all.size() == size_t(kOsdCbLines) && all[2].find(L"why:") != std::wstring::npos && all.back().starts_with(L"in: 0 skipped"),
+                  L"P836 Detailed + stats with a change line: 8 lines, the change line kept, the display-timing note is the one left out", all.empty() ? L"" : all.back());
+        }
         // P814b: the box layout FillOsd and the picture tool share (advance 20 atlas px per glyph, cell 48, 1920x1080)
         {
             float adv[kOsdAtlasGlyphs][2] = {};

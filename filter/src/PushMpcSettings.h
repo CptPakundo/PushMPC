@@ -78,6 +78,7 @@ enum class HdrBoost { Auto = 0, Off = 1, Low = 2, Medium = 3, High = 4 };
 enum class HdrMethod { Auto = 0, Rtx = 1 };
 enum class HdrToSdr { Auto = 0, Player = 1, PushMpc = 2 };   // HDR source, Windows HDR off: who tone-maps (registry only)
 enum class OsdMode { Off = 0, Brief = 1, Always = 2 };
+enum class OsdDetail { Basic = 0, Detailed = 1, Stats = 2 };   // P836: what the box holds (registry OsdDetail: Basic, Detailed, Stats)
 enum class BatteryMode { Light = 0, Same = 1 };
 
 struct Settings {
@@ -93,6 +94,7 @@ struct Settings {
     HdrToSdr hdrToSdr = HdrToSdr::Auto;   // registry only (HdrToSdr), like SdrGamma
     bool hdrLimit = true;      // SDR to HDR: the bright-scene limiter (both methods)
     OsdMode osd = OsdMode::Brief;
+    OsdDetail osdDetail = OsdDetail::Basic;
     BatteryMode onBattery = BatteryMode::Light;
     int displayPeak = 0;       // cd/m2; 0 = Auto (DXGI MaxLuminance). QD-OLED "True Black 400" modes report the same as
                                // their 1000-nit mode: set 400 there
@@ -308,6 +310,7 @@ inline Settings LoadSettings()
     s.hdrLimit = RegReadBool(k, L"HdrLimit", true);
     { const int p = _wtoi(RegReadStr(k, L"DisplayPeak").c_str()); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
     { const std::wstring o = RegReadStr(k, L"Osd"); s.osd = _wcsicmp(o.c_str(), L"Off") == 0 ? OsdMode::Off : _wcsicmp(o.c_str(), L"Always") == 0 ? OsdMode::Always : OsdMode::Brief; }
+    { const std::wstring o = RegReadStr(k, L"OsdDetail"); s.osdDetail = _wcsicmp(o.c_str(), L"Detailed") == 0 ? OsdDetail::Detailed : _wcsicmp(o.c_str(), L"Stats") == 0 ? OsdDetail::Stats : OsdDetail::Basic; }
     s.onBattery = _wcsicmp(RegReadStr(k, L"OnBattery").c_str(), L"Same") == 0 ? BatteryMode::Same : BatteryMode::Light;
     s.frameLog = RegReadBool(k, L"FrameLog", false);
     RegCloseKey(k);
@@ -351,6 +354,7 @@ inline bool SaveSettings(const Settings& s)
     dw(L"HdrLimit", s.hdrLimit);
     str(L"DisplayPeak", s.displayPeak ? std::to_wstring(s.displayPeak) : std::wstring(L"Auto"));
     str(L"Osd", s.osd == OsdMode::Off ? L"Off" : s.osd == OsdMode::Always ? L"Always" : L"Brief");
+    str(L"OsdDetail", s.osdDetail == OsdDetail::Stats ? L"Stats" : s.osdDetail == OsdDetail::Detailed ? L"Detailed" : L"Basic");
     str(L"OnBattery", s.onBattery == BatteryMode::Same ? L"Same" : L"Light");
     // SdrGamma and HdrToSdr are registry-only (never written here, so the page keeps them)
     dw(L"FrameLog", s.frameLog);

@@ -30,6 +30,7 @@
 #include <mmsystem.h>
 #include <avrt.h>
 #include <tlhelp32.h>
+#include <array>
 #include <atomic>
 #include <algorithm>
 #include <condition_variable>
@@ -985,7 +986,7 @@ cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 // per line its first character and count (P814b: up to 8 lines, one atlas cell each); osdChars: per character its start
 // within its line (atlas pixels) and glyph, two per float4 (sizes as the filter's OsdCb: 97, kOsdCbLines, 8 x 128 / 2)
 Texture2D osdAtlas : register(t2);
-cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[97]; float4 osdLines[8]; float4 osdChars[512]; };
+cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[97]; float4 osdLines[8]; float4 osdChars[640]; };
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VSOut VS(uint id : SV_VertexID) {
     VSOut o; float2 uv = float2((id << 1) & 2, id & 2);
@@ -2886,6 +2887,7 @@ private:
     // the cbuffer (b5): box, text, params (glyphs, atlas w, cell h, lines), glyph atlas table, per-line (first, count), glyphs (2 per float4)
     struct OsdCb { float box[4], text[4], params[4], glyph[pm::kOsdAtlasGlyphs][4], lines[pm::kOsdCbLines][4], chars[pm::kOsdCbLines * pm::kOsdLineChars / 2][4]; };
     static_assert(sizeof(OsdCb) % 16 == 0 && sizeof(OsdCb) / 16 <= 4096, "the OSD cbuffer: whole float4s, within D3D11's 4096");
+    static_assert(pm::kOsdCbLines == 8 && pm::kOsdCbLines * pm::kOsdLineChars / 2 == 640, "the HLSL cbuffer O declares osdLines[8] and osdChars[640]");
     // the change line (Auto loop only): the shown state before the switch, its reason, until when it shows
     pm::OsdState m_osdShown; bool m_osdShownSet = false;
     pm::OsdState m_osdWas; pm::OsdWhy m_osdWhy = pm::OsdWhy::None; std::wstring m_osdWhyNote; double m_osdChangeUntil = 0.0;
@@ -3204,6 +3206,13 @@ private:
     std::atomic<int64_t> m_qLateSum = 0, m_qN = 0;
     uint64_t m_delReal = 0, m_delGen = 0, m_delSrc = 0, m_dropGen = 0, m_dropReal = 0, m_lateDelivered = 0;
     uint64_t m_lateDeliveredRaw = 0;   // P370: generated frames late by the old stamp (after Deliver returns)
+    // P836 (the status box's Detailed + stats): when each output frame's Deliver started (a ring the Auto loop reads), the
+    // output queue's depth then, and the renderer's own drawn / dropped counters at its last IQualProp read (-1 = not read)
+    static constexpr uint32_t kFtRing = 1024;
+    std::array<std::atomic<int64_t>, kFtRing> m_ftQpc{};
+    std::atomic<uint32_t> m_ftN = 0;
+    std::atomic<int> m_osdQueue = -1;
+    std::atomic<long long> m_rdrDrawn = -1, m_rdrDropped = -1;
     uint64_t m_heldOnTime = 0;         // P370: of those, started on time and held <= 1.5 refreshes by the renderer (P368 rule)
     uint64_t m_admRawAtLast = 0, m_admHeldAtLast = 0;   // P370: both counts at the last admission window
     // P376: the held-on-time rule's safety net (delivery thread; m_heldNetOn mirrors it for the counting and the Auto thread)
@@ -5399,6 +5408,7 @@ void CPushMpcFilter::DelivererLoop()
             if (!qpFailLogged) { qpFailLogged = true; Log("renderer IQualProp: not available on the downstream filter (log-only poll off for now)"); }
             return;
         }
+        m_rdrDrawn = drawn; m_rdrDropped = dropped;
         const bool reset = qpLast.drawn >= 0 && (drawn < qpLast.drawn || dropped < qpLast.dropped);
         Log(std::format("renderer IQualProp ({}) at qpc {:.3f} ms: drawn {} (+{}), dropped in renderer {} (+{}){}; this filter since the last read: generated delivered +{}, dropped late +{}, late by the old stamp +{}, held on time +{} (exemption {})",
             why, QpcMs(Qpc()), drawn, qpLast.drawn >= 0 && !reset ? drawn - qpLast.drawn : 0, dropped, qpLast.dropped >= 0 && !reset ? dropped - qpLast.dropped : 0,
@@ -5597,6 +5607,8 @@ void CPushMpcFilter::DelivererLoop()
                 if ((HoldExempt() && !m_heldNetOn.load(std::memory_order_relaxed)) ? newLate : oldLate) m_lateDelivered++;   // P376: the net counts held rows again
             }
         }
+        { const uint32_t fi = m_ftN.load(std::memory_order_relaxed); m_ftQpc[fi % kFtRing].store(q0, std::memory_order_relaxed); m_ftN.store(fi + 1, std::memory_order_release); }
+        m_osdQueue.store(int(depth), std::memory_order_relaxed);
         // P370: column 11 = late at the Deliver start (ms; nan when the clock was not readable)
         if (m_csv) fprintf(m_csv, "%.3f,%.3f,%.3f,%d,%llu,%.3f,%zu,%.3f,0,%d,%.3f\n", QpcMs(q0), QpcMs(q1 - q0), it.start / 1e4, it.kind, it.src, lateMs, depth, QpcMs(q0 - it.copiedQpc), m_fgLevel.load(),
             haveBefore ? double(before - it.start) / 1e4 : NAN);
@@ -6373,6 +6385,7 @@ void CPushMpcFilter::SaveLearned()
 // first file plays on the priors). The result goes to HKCU\Software\PushMPC\Learned (PfFirst/PfNext per tier, ms per
 // generated frame at 4K) and replaces PushFlow's priors from then on (the next Auto decision).
 static std::atomic<bool> g_benchStarted = false;
+static std::atomic<bool> g_benchRunning = false;   // P836: the status box's "testing PushFlow's speed"
 static std::atomic<uint32_t> g_benchSerial = 0;
 void CPushMpcFilter::MaybeBenchPushFlow(UINT w, UINT h)
 {
@@ -6391,6 +6404,8 @@ void CPushMpcFilter::MaybeBenchPushFlow(UINT w, UINT h)
             PushCoreFlowBench b = {};
             b.structSize = sizeof(b); b.width = c->w; b.height = c->h; b.pairs = 12; b.tierMask = 7;
             const int64_t q0 = Qpc();
+            g_benchRunning = true;
+            struct BenchDone { ~BenchDone() { g_benchRunning = false; } } benchDone;
             Log(std::format("PushFlow speed test on {} at {}x{} (session {})", Narrow(c->gpu), b.width, b.height, c->session));
             const int r = SehBench(c->luid, c->root.c_str(), &b);
             // p95, the statistic the priors were derived with (the median is logged; switching needs priors re-derived on a free PC)
@@ -6955,9 +6970,13 @@ void CPushMpcFilter::AutoLoop()
         int planContent; { std::lock_guard<std::mutex> lk(m_autoLock); planContent = m_planContent; }
         const int contentKey = src.contentClass * 2 + (src.contentCg ? 1 : 0);
         bool contentChange = false;
+        pm::OsdNowItem osdPicture;   // P836: the status box's picture check (the settle gate's own numbers)
+        if (contentKey / 2 == 0) osdPicture.kind = pm::OsdNow::PictureMeasure;
         if (contentKey != planContent) {
             pm::ContentSettleGate::Verdict v; int gateKey;
             { std::lock_guard<std::mutex> g(m_settleMx); gateKey = m_settle.Key(); v = m_settle.Evaluate(planContent / 2 == 0); }
+            if (gateKey == contentKey && !v.settled && contentKey / 2 != 0)
+                osdPicture = { pm::OsdNow::PictureCheck, v.heldSec, v.needSec, Widen(pushmpc::content::ClassName(contentKey / 2)) };
             if (gateKey == contentKey && v.settled) contentChange = true;
             else { src.contentClass = planContent / 2; src.contentCg = (planContent & 1) != 0; }
             if (gateKey == contentKey && m_settleLogged[v.settled ? 1 : 0] != v.stamp) {   // once per class change and verdict
@@ -7059,7 +7078,49 @@ void CPushMpcFilter::AutoLoop()
                 if (nowMs < m_osdChangeUntil) change = pm::OsdChangeSegments(m_osdWas, st, labelGpu, m_osdChangeWhy, m_osdChangeNote);
             }
             pm::OsdLinesIn in; in.run = run; in.versions = pm::OsdVersionSegments(m_osdVer); in.change = change;
-            const std::vector<std::vector<pm::OsdSeg>> segs = pm::OsdLinesFor(pm::OsdDetail::Basic, in);
+            // P836: the Detail setting. Detailed: "Auto now" (what Auto is doing this moment, from the state each check keeps,
+            // most important first) + the facts line; Detailed + stats: + what PushMPC itself measures (never the renderer's timing)
+            if (active && s.osdDetail != pm::OsdDetail::Basic) {
+                std::vector<pm::OsdNowItem> now;
+                if (const int lv = m_fgLevel.load(); lv >= 2) now.push_back({ pm::OsdNow::FgLevel2 }); else if (lv == 1) now.push_back({ pm::OsdNow::FgLevel1 });
+                if (m_autoCap > 0) now.push_back({ pm::OsdNow::DeliveryCap, double(m_autoCap) });
+                if (m_lastUpgradeQpc && QpcMs(q - m_lastUpgradeQpc) < 10000.0) now.push_back({ pm::OsdNow::UpgradeCheck, double(applied.multiplier) });
+                if (!m_ilDecided && m_ilSeen > 0) now.push_back({ pm::OsdNow::InterlaceCheck });
+                if (osdPicture.kind != pm::OsdNow::None) now.push_back(osdPicture);
+                if (m_gpuMsNow <= 0) now.push_back({ pm::OsdNow::GpuMeasure });
+                if (g_benchRunning.load()) now.push_back({ pm::OsdNow::SpeedTest });
+                double blockedMs = 0;
+                for (const auto& [k, t] : m_failedUpgrades) { const double left = 300000.0 - QpcMs(q - t); if (left > 0) blockedMs = std::max(blockedMs, left); }
+                if (blockedMs > 0) now.push_back({ pm::OsdNow::UpgradeBlocked, std::ceil(blockedMs / 60000.0) });
+                in.autoNow = pm::OsdAutoNowSegments(pm::OsdNowPhrases(now));
+                pm::OsdFacts f;
+                f.srcW = src.w; f.srcH = src.h; f.srcFps = src.fps; f.cadence = pm::OsdCadence(src.fps, m_inInterlaced, false);
+                f.outW = m_oi.width; f.outH = m_oi.height; f.outFps = fps;
+                f.gpuMs = m_gpuMsNow; f.intervalMs = interval;
+                f.dropGen = (long long)m_dropGen; f.dropReal = (long long)m_dropReal;
+                f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr);
+                if (src.contentClass != 0) f.picture = Widen(pushmpc::content::ClassName(src.contentClass));
+                in.facts = pm::OsdFactsSegments(f);
+                if (s.osdDetail == pm::OsdDetail::Stats) {
+                    pm::OsdStats st2;
+                    st2.inFps = src.fps; st2.cadence = f.cadence; st2.format = m_inP010 ? L"P010" : L"NV12"; st2.outFps = fps;
+                    // the output frames' Deliver starts over the last 2 s, from the ring (newest back), as intervals oldest first
+                    const uint32_t n = m_ftN.load(std::memory_order_acquire);
+                    std::vector<int64_t> stamps;
+                    for (uint32_t k = 1; k <= std::min<uint32_t>(n, kFtRing - 1); ++k) {
+                        const int64_t t = m_ftQpc[(n - k) % kFtRing].load(std::memory_order_relaxed);
+                        if (!t || QpcMs(q - t) > 2000.0 || (!stamps.empty() && t >= stamps.back())) break;
+                        stamps.push_back(t);
+                    }
+                    for (size_t k = stamps.size(); k-- > 1;) st2.intervalsMs.push_back(QpcMs(stamps[k - 1] - stamps[k]));
+                    st2.targetMs = src.fps > 0 ? 1000.0 / (src.fps * std::max<uint32_t>(1, applied.multiplier)) : 0.0;
+                    st2.late = (long long)m_lateDelivered; st2.dropGen = (long long)m_dropGen; st2.dropReal = (long long)m_dropReal; st2.skippedIn = (long long)m_skippedIngest;
+                    st2.queue = m_osdQueue.load(); st2.gpuMs = m_gpuMsNow; st2.intervalMs = interval;
+                    st2.rdrDrawn = m_rdrDrawn.load(); st2.rdrDropped = m_rdrDropped.load();
+                    in.stats = pm::OsdStatsLines(st2);
+                }
+            }
+            const std::vector<std::vector<pm::OsdSeg>> segs = pm::OsdLinesFor(s.osdDetail, in);
             // the plain joined text (no width guard; FillOsd fits it to the output): what "has something to show" means
             std::vector<std::wstring> plain;
             for (const auto& l : segs) { std::wstring t; for (const auto& sg : l) { if (!t.empty()) t += L" \u00B7 "; t += pm::OsdSegText(sg, true); } if (!t.empty()) plain.push_back(t); }
@@ -7917,6 +7978,7 @@ private:
         s.hdrMethod = pm::HdrMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRMETHOD), 0, 1));
         s.sdrGamma24 = pm::LoadSettings().sdrGamma24;   // registry only
         s.osd = pm::OsdMode(std::clamp(ComboSel(m_Dlg, IDC_PM_OSD), 0, 2));
+        s.osdDetail = pm::LoadSettings().osdDetail;   // P836: registry only until the page has its Detail combo
         s.onBattery = pm::BatteryMode(std::clamp(ComboSel(m_Dlg, IDC_PM_BATTERY), 0, 1));
         { wchar_t b[32] = {}; GetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, b, 32); const int p = _wtoi(b); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
         { const int pr = ComboSel(m_Dlg, IDC_PM_PRESET); s.preset = pr == int(pm::AutoPreset::Smoothness) ? pm::AutoPreset::Smoothness : pm::AutoPreset::Visuals; }
