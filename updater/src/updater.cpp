@@ -474,7 +474,13 @@ int SelfTestFilter(const std::wstring& ax, const std::wstring& clsidStr) {
 // filter loads it (its imports resolved from its own folder, the runtime root and System32), the filter's ABI conditions,
 // and the core's own self-test entry point: its D3D11 + D3D12 devices and the bridge round trip, pixels compared
 // (flags 0: nothing recorded). 0 passed; 21/22 image; 23 does not load (missing or broken dependency); 24 ABI;
-// 25 no self-test export; 26 the GPU self-test failed; 27 no GPU adapter at all (inconclusive).
+// 25 no self-test export; 26 the GPU self-test failed; 27 no GPU adapter at all (inconclusive); 28 the self-test raised an
+// exception on this thread (caught; gated like 26). A crash on another thread still ends the child with a raw code (counted).
+// SEH may not share a function with C++ objects that need unwinding (C2712): plain arguments only.
+static bool CallCoreSelfTest(PushCoreSelfTestFn fn, const wchar_t* root, char* report, uint32_t size, int* rc) {
+    __try { *rc = fn(0, root, PUSHCORE_SELFTEST_BRIDGE, 0, report, size); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 int SelfTestCore(const std::wstring& dll, const std::wstring& runtimeRoot = L"") {
     // a broken dependency must never raise a Windows error box (the logon task runs with nobody watching)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX | SEM_NOGPFAULTERRORBOX);
@@ -494,9 +500,13 @@ int SelfTestCore(const std::wstring& dll, const std::wstring& runtimeRoot = L"")
     auto selfTest = reinterpret_cast<PushCoreSelfTestFn>(GetProcAddress(h, "pushcore_selfTest"));
     if (!selfTest) return 25;
     std::string report(8192, '\0');
-    const int rc = selfTest(0, runtimeRoot.c_str(), PUSHCORE_SELFTEST_BRIDGE, 0, report.data(), uint32_t(report.size()));
+    int rc = -1;
+    const bool returned = CallCoreSelfTest(selfTest, runtimeRoot.c_str(), report.data(), uint32_t(report.size()), &rc);
+    report.back() = '\0';
     report.resize(strlen(report.c_str()));
     Out(Widen(report));
+    // after a caught crash the core's state is unknown: end here, without unloading it or running its detach code
+    if (!returned) { Out(L"core self-test crashed"); TerminateProcess(GetCurrentProcess(), 28); }
     if (rc == PUSHCORE_OK) return 0;
     return report.find("\"adapter\": \"none") != std::string::npos ? 27 : 26;
 }
@@ -542,7 +552,7 @@ int Apply() {
             return 1;
         }
     }
-    // the installed core's own start-up check first: its GPU step (26, or a timeout) then fails the new version only when the
+    // the installed core's own start-up check first: its GPU step (26, a caught crash 28, or a timeout) then fails the new version only when the
     // installed one passes it here, so a busy or absent GPU, a driver mid-update or a remote session never rolls back (and
     // parks) a good release; a core that does not load or does not match (21-25) always fails
     const bool startupCheck = std::any_of(pend.begin(), pend.end(), [](const Pending& p) { return p.name == "core" || p.name == "runtime"; });
@@ -611,11 +621,12 @@ int Apply() {
     if (fail.empty() && (coreChanged || runtimeChanged)) {
         int rc = RunChild(L"--selftest-core " + QuoteArg(coreDll) + L" " + QuoteArg(Dir(L"runtime")), 60000);
         Log::Writef(L"core self-test -> %d", rc);
-        const bool gpuStep = rc == 26 || rc == 258, inconclusive = rc == 27 || (gpuStep && baseline != 0);
-        if (inconclusive) Log::Writef(L"core self-test %d not counted (the installed core's check gave %d: no usable GPU here now)", rc, baseline);
+        const bool gpuStep = rc == 26 || rc == 28 || rc == 258, inconclusive = rc == 27 || (gpuStep && baseline != 0);
+        if (rc == 27) Log::Writef(L"core self-test 27 not counted (no GPU adapter here now)");
+        else if (inconclusive) Log::Writef(L"core self-test %d not counted (the installed core's own check did not pass here: %d, -1 = not run)", rc, baseline);
         else if (rc != 0) {
             const wchar_t* what = rc == 21 || rc == 22 ? L"is not a valid pushcore.dll" : rc == 23 ? L"does not load (a missing or broken file it needs)"
-                                : rc == 24 ? L"does not match this release" : L"failed its start-up check";
+                                : rc == 24 ? L"does not match this release" : rc == 28 ? L"crashed in its start-up check" : L"failed its start-up check";
             fail = coreChanged ? Format(L"the new core %s (self-test %d)", what, rc) : Format(L"the core does not start with the new runtime (self-test %d)", rc);
         }
     }
