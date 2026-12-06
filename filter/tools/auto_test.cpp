@@ -3853,6 +3853,9 @@ int main()
                     const float cDown = OsdGraphLine(gg, g3, 105.5f, 75.0f, aDown), cRun = OsdGraphLine(gg, g3, 106.5f, 100.0f, aRun), cBand = OsdGraphLine(gg, g3, 107.5f, 80.5f, aBand);
                     // P886: fill = 3 % x r^2, r = (150 - 130.5) / (150 - 100) = 0.39 at (102.5, 130.5)
                     const float fillB = at(gg, g3, 102.5f, 130.5f), fillE = mixL(0.2f, kOsdPalette[0][0], 0.03f * 0.39f * 0.39f), above = at(gg, g3, 102.5f, 70.5f);
+                    // P888: the amber spike column 4 right of its step (104.5, 130.5): the same fill as its neighbour (one reference = the
+                    // target's y 100, text colour); P886 gave r = 19.5 / 98.75 there (own line 51.25) = the darker stripe
+                    const float fillS = at(gg, g3, 104.5f, 130.5f);
                     const float band = at(gg, g3, 107.5f, 80.5f), bandE = mixL(0.2f, kOsdPalette[0][0], 0.3f);
                     std::vector<OsdGraphColumn> gt(10);
                     for (auto& k : gt) { k.heldMs = k.minMs = k.maxMs = k.lastMs = k.meanMs = 2.0f; k.targetMs = 5.0f; }
@@ -3873,12 +3876,12 @@ int main()
                     const auto hc = OsdGraphColumns(hp, 10.0, 10);
                     const unsigned b5 = unsigned(g3[5].c1[3]), b6 = unsigned(g3[6].c1[3]), b7 = unsigned(g3[7].c1[3]);
                     check(std::fabs(cDown - 1.0f) < 1e-5f && aDown && std::fabs(cRun - 1.0f) < 1e-5f && !aRun && cBand == 0.0f
-                          && std::fabs(fillB - fillE) < 1e-5f && above == 0.2f && std::fabs(band - bandE) < 1e-5f
+                          && std::fabs(fillB - fillE) < 1e-5f && std::fabs(fillS - fillE) < 1e-5f && above == 0.2f && std::fabs(band - bandE) < 1e-5f
                           && std::fabs(tOn - (0.2f + (dim - 0.2f) * 0.85f * 0.875f)) < 1e-5f && tOff == 0.2f && std::fabs(x2 - (0.2f + (dim - 0.2f) * 0.3f)) < 1e-5f
                           && std::fabs(x3 - (0.2f + (dim - 0.2f) * 0.3f)) < 1e-5f && n3 == 0.2f && std::fabs(onT - onTE) < 1e-5f && n2 == 0.2f
                           && (b5 & kOsdGpuHeldAmber) != 0u && (b6 & kOsdGpuHeldAmber) == 0u && b7 == (kOsdGpuData | kOsdGpuOne | kOsdGpuTwo)
                           && hc[5].heldExcessMs == 5.0f && hc[7].heldExcessMs == 5.0f && hc[8].heldExcessMs == 0.0f && std::fabs(gg.style[2] - 1.0f) < 1e-6f,
-                          L"P884 graph draw (CPU mirror of the shader): the down-riser after an amber spike is amber (no white edge), the run after it white; fill (P886: 3 % x r^2 gradient) and band 30 % in linear light; a dense column draws the mean, not its min..max riser; dashed target on / off on the line's own y, hidden where the line lies on it, faint 2x / 3x at 30 %, none within 2 px of the top; held excess carried by OsdGraphColumns + bit 256",
+                          L"P884 graph draw (CPU mirror of the shader): the down-riser after an amber spike is amber (no white edge), the run after it white; fill (P886: 3 % x r^2 gradient; P888: one depth reference, a spike column's fill = its neighbours') and band 30 % in linear light; a dense column draws the mean, not its min..max riser; dashed target on / off on the line's own y, hidden where the line lies on it, faint 2x / 3x at 30 %, none within 2 px of the top; held excess carried by OsdGraphColumns + bit 256",
                           std::format(L"down {:.4f} {} run {:.4f} {} bandLine {:.4f}, fill {:.5f} vs {:.5f}, above {:.5f}, band {:.5f} vs {:.5f}, target on {:.5f} off {:.5f}, 2x {:.5f} 3x {:.5f} none {:.5f}, line on target {:.5f} vs {:.5f}, 2x near top {:.5f}, bits {} {} {}, held ex {} {} {}",
                                       cDown, aDown, cRun, aRun, cBand, fillB, fillE, above, band, bandE, tOn, tOff, x2, x3, n3, onT, onTE, n2, b5, b6, b7, hc[5].heldExcessMs, hc[7].heldExcessMs, hc[8].heldExcessMs));
                 }

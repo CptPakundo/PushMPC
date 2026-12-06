@@ -1120,6 +1120,8 @@ float OsdGraphLineWA(float2 pix, out float covA) {
 // the top), fill (P886: vertical gradient in the line colour, strongest just under the line, fading to 0 at A's bottom) + band 30 % in
 // LINEAR light (gamma 2.2), dashed target (Dim 85 %, 4 on / 4 off x px scale osdGraphStyle.z; P886: on the line's own y, masked by 2 x
 // the line's coverage so the line hides it where it lies on it), then the line; 2x / 3x snapped to a pixel centre; held amber = bit 256
+// P888: the fill's depth r has ONE reference for every column (the target's y, else half the top), not the column's own line, and the
+// fill is always the text colour: a spike column's fill equals its neighbours' (P886's darker stripe under each spike is gone)
 float3 OsdGraphDraw(float3 rgb, float2 pix) {
     const int i = int(floor(pix.x - osdGraphA.x));
     if (i < 0 || i >= int(osdGraphScale.z)) return rgb;
@@ -1133,11 +1135,12 @@ float3 OsdGraphDraw(float3 rgb, float2 pix) {
             if (ym - OsdGraphY(osdGraphScale.x) < 2.0 * s) continue;
             rgb = lerp(rgb, osdPal[1].rgb, saturate(tw * 0.5 + 0.5 - abs(pix.y - ym)) * 0.3);
         }
-        const bool ah = (bits & 256u) != 0u, ac = (bits & 8u) != 0u, dense = (bits & 4u) != 0u && !ac;
+        const bool ac = (bits & 8u) != 0u, dense = (bits & 4u) != 0u && !ac;
         const bool left = pix.x < osdGraphA.x + float(i) + c1.x;
-        const float vf = left ? c0.x : (dense ? c1.z : c0.w), yf = OsdGraphY(vf), rf = saturate((osdGraphA.w - pix.y) / max(osdGraphA.w - yf, 1.0));
+        const float vf = left ? c0.x : (dense ? c1.z : c0.w), yf = OsdGraphY(vf), yr = OsdGraphY(c1.y > 0.0 ? c1.y : 0.5 * osdGraphScale.x);
+        const float rf = saturate((osdGraphA.w - pix.y) / max(osdGraphA.w - yr, 1.0));
         const float cf = saturate(pix.y + 0.5 - yf) * rf * rf * 0.03;
-        const int fc = (left ? ah : ac) ? 2 : 0, bc = ac ? 2 : 0;
+        const int fc = 0, bc = ac ? 2 : 0;
         const float cb = (bits & 4u) != 0u ? saturate(min(pix.y + 0.5, OsdGraphY(c0.y)) - max(pix.y - 0.5, OsdGraphY(c0.z))) * 0.3 : 0.0;
         if (cf + cb > 0.0) {
             float3 lin = pow(saturate(rgb), 2.2);

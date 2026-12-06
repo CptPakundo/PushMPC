@@ -445,6 +445,9 @@ inline float OsdGraphLine(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCo
 // P886: fill = vertical gradient, 3 % linear x r^2 (r = 1 just under the line .. 0 at A's bottom; 3 % squared chosen by viewing the
 // bright + dark stills: linear 3 % read as a slab on the dark still, squared 5 % heavier); target on the line's own y (unsnapped),
 // masked by 2 x the line's coverage (no ragged edge where the line lies on it); 2x / 3x skipped within 2 px x scale of the top.
+// P888: r = (A.bottom - y) / (A.bottom - y of the target, else of half the top) = ONE reference for every column (P886 used the
+// column's own line, so a spike column's fill was ~1/4 of its neighbours' = a darker stripe), clipped below the column's own line;
+// the fill is always the text colour (an amber-tinted spike column still read as a faint brown stripe on the dark still).
 // P884: one graph A pixel, mirror of kHlsl OsdGraphDraw (same names, same statement order). Layers: faint 2x / 3x target lines (Dim,
 // 30 %, only strictly inside the scale), then in LINEAR light (gamma 2.2) the fill under the line (18 % of the line colour) and the
 // band min..max of a dense column (30 %, area coverage = 0.5 px soft edges), then the dashed target (Dim, 85 %, 4 on / 4 off x the px
@@ -465,11 +468,12 @@ inline void OsdGraphDraw(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol
             const float cm = OsdSat(tw * 0.5f + 0.5f - std::fabs(py - ym)) * 0.3f;
             for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (pal[1][k] - rgb[k]) * cm;
         }
-        const bool ah = (bits & kOsdGpuHeldAmber) != 0u, ac = (bits & kOsdGpuAmber) != 0u, dense = (bits & kOsdGpuTwo) != 0u && !ac;
+        const bool ac = (bits & kOsdGpuAmber) != 0u, dense = (bits & kOsdGpuTwo) != 0u && !ac;
         const bool left = px < g.a[0] + float(i) + c1[0];
-        const float vf = left ? c0[0] : (dense ? c1[2] : c0[3]), yf = OsdGraphY(g, vf), rf = OsdSat((g.a[3] - py) / std::max(g.a[3] - yf, 1.0f));
+        const float vf = left ? c0[0] : (dense ? c1[2] : c0[3]), yf = OsdGraphY(g, vf), yr = OsdGraphY(g, c1[1] > 0.0f ? c1[1] : 0.5f * g.scale[0]);
+        const float rf = OsdSat((g.a[3] - py) / std::max(g.a[3] - yr, 1.0f));
         const float cf = OsdSat(py + 0.5f - yf) * rf * rf * 0.03f;
-        const int fc = (left ? ah : ac) ? 2 : 0, bc = ac ? 2 : 0;
+        const int fc = 0, bc = ac ? 2 : 0;
         const float cb = (bits & kOsdGpuTwo) != 0u ? OsdSat(std::min(py + 0.5f, OsdGraphY(g, c0[1])) - std::max(py - 0.5f, OsdGraphY(g, c0[2]))) * 0.3f : 0.0f;
         if (cf + cb > 0.0f)
             for (int k = 0; k < 3; ++k) {
