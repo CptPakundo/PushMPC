@@ -2583,10 +2583,48 @@ int main()
                           L"ladder cost rung (P713 landing): the landing resets the screen gate (no catastrophic step from pre-landing windows; arm: no landing -> still catastrophic)",
                           std::format(L"before {} landed {} kept {}", before, gl.Catastrophic(), gk.Catastrophic()));
                 }
-                // P713 (d): the R-RATE1 restore is off under a cost ask or a latched hold (inert at HEAD: the store is commented out, see notes)
+                // P713 (d): the R-RATE1 restore is off under a cost ask or a latched hold (P718: the store is live again and gated the same way)
                 check(LadderRateRestoreOk(0, 0) && !LadderRateRestoreOk(4, 0) && !LadderRateRestoreOk(0, 4) && LadderRateRestoreOk(0, 1),
                       L"ladder cost rung (P713 R-RATE1 gate): no rate-graph restore while the word carries a cost ask or the hold is latched (arm: no ask, no hold -> restore ok)",
                       std::format(L"{} {} {} {}", LadderRateRestoreOk(0, 0), LadderRateRestoreOk(4, 0), LadderRateRestoreOk(0, 4), LadderRateRestoreOk(0, 1)));
+                // P718 R1: the same-graph tick always leaves (never reaches the change path), over all 64 combinations of its six inputs;
+                // arm: the store is true in exactly one of them (so a tick whose exit were the store's condition, the P667 shape, fails)
+                {
+                    int leaves = 0, stores = 0;
+                    for (int m = 0; m < 64; ++m) {
+                        const LadderSameGraphOut o = LadderSameGraphTick((m & 1) != 0, (m & 2) == 0, (m & 4) != 0, (m & 8) ? 2 : 0, (m & 16) ? 4 : 0, (m & 32) ? 4 : 0);
+                        leaves += o.leave ? 1 : 0; stores += o.store ? 1 : 0;
+                    }
+                    check(leaves == 64 && stores == 1,
+                          L"ladder cost rung (P718 same graph): the same-graph tick always ends there, store or not (arm: the store holds in exactly 1 of 64 cases)",
+                          std::format(L"leaves {} stores {}", leaves, stores));
+                }
+                // P718 R2: no store of a graph planned under a cost ask or a latched hold (arm: no ask, no hold -> stored)
+                {
+                    const bool a = LadderSameGraphTick(false, true, false, 0, 4, 0).store, h = LadderSameGraphTick(false, true, false, 0, 0, 4).store;
+                    const bool ok = LadderSameGraphTick(false, true, false, 0, 0, 0).store, h1 = LadderSameGraphTick(false, true, false, 0, 0, 1).store;
+                    check(!a && !h && ok && h1,
+                          L"ladder cost rung (P718 store gate): the R-RATE1 store skips a graph planned under a cost ask or a latched hold (arm: no ask, no hold -> stored)",
+                          std::format(L"ask {} hold {} clear {} hold1 {}", a, h, ok, h1));
+                }
+                // P718 R3: a return to a stored rate restores its graph: steady same-graph ticks at 1.00x (graph 10) and 1.50x (graph 15),
+                // back at 1.00x the recall gives graph 10; arms: the 1.00x tick ran under a cost ask (nothing stored) -> none; other settings -> none
+                {
+                    struct RG { int graph = 0; int settings = 0; int display = 0; };
+                    auto run = [](int askAt100) {
+                        std::map<int, RG> g;
+                        if (LadderSameGraphTick(false, true, false, 0, askAt100, 0).store) g[100] = { 10, 1, 1 };
+                        if (LadderSameGraphTick(false, true, false, 0, 0, 0).store) g[150] = { 15, 1, 1 };
+                        return g;
+                    };
+                    const std::map<int, RG> gs = run(0), ga = run(4);
+                    const RG* back = RateGraphRecall(gs, 100, 1, 1);
+                    const RG* underAsk = RateGraphRecall(ga, 100, 1, 1);
+                    const RG* otherS = RateGraphRecall(gs, 100, 2, 1);
+                    check(back && back->graph == 10 && !underAsk && !otherS && RateGraphRecall(ga, 150, 1, 1),
+                          L"ladder cost rung (P718 rate return): back at a rate stored before, its graph is restored (arms: stored under a cost ask -> none; other settings -> none)",
+                          std::format(L"back {} underAsk {} otherS {}", back ? back->graph : -1, underAsk != nullptr, otherS != nullptr));
+                }
             }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }

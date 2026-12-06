@@ -461,6 +461,22 @@ inline LadderAdmReset LadderCostLandAdm(bool costLanded, int histN, int good, in
 // P713 (orchestrator 12-06 (d)): the R-RATE1 rate-graph restore and store bypass the upscaler cap and the hold: off while the word
 // carries a cost ask; also while the hold is latched (P713 addition: the new-graph gap, where the word's ask reads 0)
 inline bool LadderRateRestoreOk(int costAsk, int holdLatched) { return costAsk <= 0 && holdLatched < 2; }
+// P718 (orchestrator 12-06, revive): Auto's same-graph tick. store: the R-RATE1 store of the graph this rate holds (steady, full groups,
+// no live rung, no ladder cap, and not planned under a cost ask or a latched hold: the P713 gate). leave: the tick always ends there
+// (pre-P667 shape; P667 had put the store inside a comment, which made the tick's exit the store's condition and let the other ticks
+// fall through into the change path)
+struct LadderSameGraphOut { bool store = false, leave = true; };
+inline LadderSameGraphOut LadderSameGraphTick(bool inputs, bool rateSame, bool liveRungOn, int cap, int costAsk, int holdLatched)
+{
+    return { !inputs && rateSame && !liveRungOn && cap == 0 && LadderRateRestoreOk(costAsk, holdLatched), true };
+}
+// P718: the R-RATE1 restore's lookup: the graph stored for this rate key, only when it was decided for the same settings and display
+template <class Map, class S, class D>
+inline const typename Map::mapped_type* RateGraphRecall(const Map& m, int key, const S& s, const D& d)
+{
+    const auto it = m.find(key);
+    return it != m.end() && it->second.settings == s && it->second.display == d ? &it->second : nullptr;
+}
 // P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is live-able when it is the same graph
 // once its multiplier is set to the running one, and its multiplier is no higher than the graph's built one (the ~7080 rule pushcore
 // applySettings enforces). sameGraph = the filter's SameGraph (static there; it compares the multiplier first, hence the substitution)

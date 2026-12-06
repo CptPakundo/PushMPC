@@ -7272,8 +7272,8 @@ void CPushMpcFilter::AutoLoop()
         if (inputsBase && rateSerial != rateSeen && s == appliedS && d == appliedD && pm::LadderRateRestoreOk(ladTickWord.costAsk, m_ladMultHold.latched)) {   // P713 (d)
             // R-RATE1: back at a rate this playback ran before, with the same settings and display: its graph again (it
             // was measured there), not a decision from the costs learned at the other rate
-            if (auto it = m_rateGraphs.find(rateKey); it != m_rateGraphs.end() && it->second.settings == s && it->second.display == d) {
-                next = it->second.graph; c = it->second.choice;
+            if (const RateGraph* rg = pm::RateGraphRecall(m_rateGraphs, rateKey, s, d)) {   // P718: the lookup as a pure helper (row)
+                next = rg->graph; c = rg->choice;
                 why = "playback rate (the graph this rate ran before)";
             }
         }
@@ -7436,8 +7436,12 @@ void CPushMpcFilter::AutoLoop()
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
             // R-RATE1: the graph this rate holds (steady, full groups): kept for a later return to this rate
-            if (!inputs && rateSerial == rateSeen && !pm::LadderLiveRungOn(ladTickWord.pos) && ladTickWord.cap == 0)   // P667: the tick's one read m_rateGraphs[rateKey] = { cur, c, s, d };
-            continue;
+            // P667: the tick's one ladder-word read. P718: the store revived (P667 had left it inside this comment, so the tick's exit
+            // had become the store's condition) and gated as the restore is (P713: not under a cost ask or a latched hold)
+            const pm::LadderSameGraphOut sg = pm::LadderSameGraphTick(inputs, rateSerial == rateSeen, pm::LadderLiveRungOn(ladTickWord.pos),
+                                                                      ladTickWord.cap, ladTickWord.costAsk, m_ladMultHold.latched);
+            if (sg.store) m_rateGraphs[rateKey] = { cur, c, s, d };
+            if (sg.leave) continue;
         }
         // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
         // P583 (E): a lateral trade (FG quality one way, VSR level the other, same multiplier and method) is no upgrade; it applies
