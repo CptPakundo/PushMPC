@@ -6,6 +6,7 @@
 #include "../src/PushMpcAdmission.h"
 #include <atomic>
 #include "../src/PushMpcPacing.h"
+#include "../src/PushMpcOsdText.h"   // P814: the on-screen status text rows
 #include "../../pushmpc/include/pushmpc/unlocks.h"
 #include "../../pushmpc/include/pushmpc/dlssg_route.h"
 #include "../../pushmpc/include/pushmpc/cold_groups.h"
@@ -3152,7 +3153,139 @@ int main()
         }
         wprintf(L"  P71: %d failed\n", p71Fails);
     }
+    // P814: the on-screen status text (PushMpcOsdText.h): full names, versions, the width guard, the off path, the change line
+    int osdFails = 0;
+    {
+        wprintf(L"P814 on-screen status text:\n");
+        auto check = [&](bool ok, const wchar_t* what, const std::wstring& got) { wprintf(L"  %-74ls [%ls]  %ls\n", what, ok ? L"PASS" : L"FAIL", got.c_str()); osdFails += ok ? 0 : 1; };
+        auto one = [](wchar_t) { return 1.0; };
+        const double wide = 1e9;
+        Gpu nv;   // RTX 50 (default)
+        Gpu amd = Family(kRdna4, L"Radeon");
+        auto fgOnly = [](FgMethod m, int mult, int q, const wchar_t* ver) { OsdState s; s.fg = true; s.fgMethod = m; s.multiplier = mult; s.fgQuality = q; s.fgVersion = ver; return s; };
+        struct FgRow { FgMethod m; int q; const Gpu* g; const wchar_t* ver; const wchar_t* want; };
+        const FgRow fgRows[] = {
+            { FgMethod::Dlssg, 0, &nv, L"310.2.1", L"3x DLSS Frame Generation 310.2.1 \u00B7 240 fps" },
+            { FgMethod::Dlssg, kDlssgLiteQ, &nv, L"310.2.1", L"3x DLSS Frame Generation 310.2.1 FG Lite \u00B7 240 fps" },
+            { FgMethod::Vfg, 2, &nv, L"TensorRT", L"3x NVIDIA Frame Generation (VFG) TensorRT High \u00B7 240 fps" },
+            { FgMethod::Vfg, 1, &amd, L"", L"3x DirectML VFG (Experimental) Medium \u00B7 240 fps" },
+            { FgMethod::PushFlow, 2, &nv, L"", L"3x PushFlow Quality \u00B7 240 fps" },
+            { FgMethod::Fsr, 0, &nv, L"3.1.4", L"3x AMD FSR Frame Generation 3.1.4 \u00B7 240 fps" },
+            { FgMethod::AmdFrc, 0, &amd, L"", L"3x AMD Fluid Motion \u00B7 240 fps" },
+            { FgMethod::Nvof, 0, &nv, L"", L"3x NVIDIA Optical Flow FG \u00B7 240 fps" },
+            { FgMethod::XeFg, 0, &nv, L"2.1.0", L"3x Intel XeSS Frame Generation 2.1.0 \u00B7 240 fps" },
+            { FgMethod::Vpl, 0, &nv, L"", L"3x Intel VPL Frame Interpolation \u00B7 240 fps" },
+            { FgMethod::HelixFg, 0, &nv, L"", L"3x HelixSR Frame Generation \u00B7 240 fps" },
+        };
+        for (const auto& r : fgRows) {
+            const std::wstring t = FitOsdLine(OsdRunSegments(fgOnly(r.m, 3, r.q, r.ver), *r.g, 240.0), one, wide);
+            check(t == r.want, L"P814 frame generation: full name + version + quality", t);
+        }
+        auto srOnly = [](Upscaler u, int lvl, int model, const wchar_t* ver) { OsdState s; s.sr = true; s.srMethod = u; s.srLevel = lvl; s.animeModel = model; s.srVersion = ver; return s; };
+        struct SrRow { Upscaler u; int lvl, model; const wchar_t* ver; const wchar_t* want; };
+        const SrRow srRows[] = {
+            { Upscaler::Rtx, 4, -1, L"1.5.2", L"RTX Video Super Resolution 1.5.2 level 4 \u00B7 60 fps" },
+            { Upscaler::Rtx, 3, -1, L"", L"RTX Video Super Resolution level 3 \u00B7 60 fps" },
+            { Upscaler::Fsr, 0, -1, L"1.0", L"AMD FSR 1.0 \u00B7 60 fps" },
+            { Upscaler::Nis, 0, -1, L"", L"NVIDIA Image Scaling \u00B7 60 fps" },
+            { Upscaler::Xess, 0, -1, L"2, 1, 0, 0", L"Intel XeSS Super Resolution 2.1.0.0 \u00B7 60 fps" },
+            { Upscaler::IntelVsr, 0, -1, L"", L"Intel Video Super Resolution \u00B7 60 fps" },
+            { Upscaler::Anime, 0, 3, L"pmml 1", L"ArtCNN C4F32 pmml 1 \u00B7 60 fps" },
+        };
+        for (const auto& r : srRows) {
+            const std::wstring t = FitOsdLine(OsdRunSegments(srOnly(r.u, r.lvl, r.model, r.ver), nv, 60.0), one, wide);
+            check(t == r.want, L"P814 upscaler: full name + version (+ RTX VSR level, never as a version)", t);
+        }
+        OsdState full = fgOnly(FgMethod::Dlssg, 3, 0, L"310.2.1"); full.sr = true; full.srMethod = Upscaler::Rtx; full.srLevel = 4; full.srVersion = L"1.5.2";
+        full.hdr = true; full.vrr = true; full.battery = true;
+        const std::wstring fl = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, wide);
+        check(fl == L"3x DLSS Frame Generation 310.2.1 \u00B7 RTX Video Super Resolution 1.5.2 level 4 \u00B7 240 fps \u00B7 SDR\u2192HDR \u00B7 VRR \u00B7 battery"
+              && int(fl.size()) <= kOsdLineChars && OsdGlyphsOk(fl), L"P814 everything on: one line under the cap, atlas glyphs only", fl);
+        // width guard: versions from the end first, then whole segments, never a cut name
+        const std::wstring g1 = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, double(fl.size() - 1));
+        check(g1 == L"3x DLSS Frame Generation 310.2.1 \u00B7 RTX Video Super Resolution level 4 \u00B7 240 fps \u00B7 SDR\u2192HDR \u00B7 VRR \u00B7 battery", L"P814 width guard: the last version goes first", g1);
+        const std::wstring g2 = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, double(g1.size() - 1));
+        check(g2 == L"3x DLSS Frame Generation \u00B7 RTX Video Super Resolution level 4 \u00B7 240 fps \u00B7 SDR\u2192HDR \u00B7 VRR \u00B7 battery", L"P814 width guard: then the earlier version", g2);
+        const std::wstring g3 = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, double(g2.size() - 1));
+        check(g3 == L"3x DLSS Frame Generation \u00B7 RTX Video Super Resolution level 4 \u00B7 240 fps \u00B7 SDR\u2192HDR \u00B7 VRR", L"P814 width guard: then whole segments from the end", g3);
+        const std::wstring g4 = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, 30.0);
+        check(g4 == L"3x DLSS Frame Generation", L"P814 width guard: narrow: the first name whole", g4);
+        const std::wstring g5 = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, wide, 40);
+        check(g5 == L"3x DLSS Frame Generation", L"P814 width guard: the character cap uses the same order", g5);
+        // off path, line 2
+        const std::wstring off1 = FitOsdLine(OsdOffSegments(false, L""), one, wide);
+        check(off1 == L"PushMPC \u00B7 off", L"P814 off (disabled): unchanged", off1);
+        const std::wstring off2 = FitOsdLine(OsdOffSegments(true, L"the source is not supported: 4:4:4 \u2026 10-bit"), one, 40.0);
+        check(off2 == L"PushMPC \u00B7 off: the source is not..." && OsdGlyphsOk(off2), L"P814 off (reason): shortened at a word, ASCII only", off2);
+        OsdVersions ver; ver.pushmpc = L"1.0.0"; ver.engine = L"Veyra 2.2.4 with PushMPC changes"; ver.driver = L"591.44"; ver.driverVendor = L"NVIDIA";
+        const std::wstring l2 = FitOsdLine(OsdVersionSegments(ver), one, wide);
+        check(l2 == L"PushMPC 1.0.0 \u00B7 Veyra 2.2.4 \u00B7 NVIDIA driver 591.44", L"P814 line 2: PushMPC, the engine (suffix dropped), the driver", l2);
+        OsdVersions v2; v2.pushmpc = L"1.0.0"; v2.engine = L"PushFPS 4.5.9"; v2.engineCore = L"pc-17";
+        const std::wstring l2b = FitOsdLine(OsdVersionSegments(v2), one, wide);
+        check(l2b == L"PushMPC 1.0.0 \u00B7 PushFPS 4.5.9 \u00B7 core pc-17", L"P814 line 2: an older core's PushFPS name, the engine's own string", l2b);
+        OsdVersions v3; v3.pushmpc = L"1.0.0";
+        const std::wstring l2c = FitOsdLine(OsdVersionSegments(v3), one, wide);
+        check(l2c == L"PushMPC 1.0.0", L"P814 line 2: engine and driver unknown: nothing made up", l2c);
+        const std::wstring l2d = FitOsdLine(OsdVersionSegments(ver), one, 30.0);
+        check(l2d == L"PushMPC \u00B7 Veyra", L"P814 line 2 width guard: versions from the end, then segments", l2d);
+        // the change line: only what changed, "was \u2192 now", plus the plain reason
+        const OsdState d3 = fgOnly(FgMethod::Dlssg, 3, 0, L"310.2.1");
+        OsdState d2 = d3; d2.multiplier = 2;
+        OsdState a = d3; a.sr = true; a.srMethod = Upscaler::Rtx; a.srLevel = 4; OsdState b = d2; b.sr = true; b.srMethod = Upscaler::Rtx; b.srLevel = 3;
+        const std::wstring c1 = FitOsdLine(OsdChangeSegments(a, b, nv, OsdWhy::GpuOver), one, wide);
+        check(c1 == L"3x \u2192 2x DLSS Frame Generation \u00B7 RTX Video Super Resolution level 4 \u2192 3 \u00B7 why: the GPU could not keep up", L"P814 change: multiplier and VSR level, the reason", c1);
+        const OsdState pf = fgOnly(FgMethod::PushFlow, 3, 2, L"");
+        const std::wstring c2 = FitOsdLine(OsdChangeSegments(pf, d3, nv, OsdWhy::Setting), one, wide);
+        check(c2 == L"3x PushFlow Quality \u2192 3x DLSS Frame Generation \u00B7 why: you changed a setting", L"P814 change: method switch, full names on both sides", c2);
+        OsdState pfb = pf; pfb.fgQuality = 1;
+        const std::wstring c3 = FitOsdLine(OsdChangeSegments(pf, pfb, nv, OsdWhy::GpuCost), one, wide);
+        check(c3 == L"3x PushFlow Quality \u2192 Balanced \u00B7 why: the GPU's measured load changed", L"P814 change: quality only", c3);
+        OsdState none; OsdState an = none; an.sr = true; an.srMethod = Upscaler::Anime; an.animeModel = 0; an.hdr = true;
+        const std::wstring c4 = FitOsdLine(OsdChangeSegments(none, an, nv, OsdWhy::Content), one, wide);
+        check(c4 == L"upscaling off \u2192 ArtCNN C4F16 \u00B7 SDR\u2192HDR off \u2192 on \u00B7 why: the picture's content changed", L"P814 change: upscaler on, SDR to HDR on", c4);
+        const std::wstring c5 = FitOsdLine(OsdChangeSegments(d3, OsdState{}, nv, OsdWhy::Display), one, wide);
+        check(c5 == L"3x DLSS Frame Generation \u2192 frame generation off \u00B7 why: the display changed", L"P814 change: frame generation off", c5);
+        OsdState v1 = d3; v1.fgVersion = L"other";
+        check(OsdChangeSegments(d3, v1, nv, OsdWhy::GpuRoom).empty(), L"P814 change: nothing shown changed (a version only): no change line", L"(empty)");
+        struct WhyRow { OsdWhy w; const wchar_t* want; };
+        const WhyRow whys[] = { { OsdWhy::Setting, L"you changed a setting" }, { OsdWhy::Display, L"the display changed" }, { OsdWhy::SourceRate, L"the video's frame rate changed" },
+                                { OsdWhy::GpuOver, L"the GPU could not keep up" }, { OsdWhy::GpuRoom, L"the GPU has room for more" }, { OsdWhy::GpuCost, L"the GPU's measured load changed" },
+                                { OsdWhy::Content, L"the picture's content changed" }, { OsdWhy::HeldArmed, L"repeated frames found in the video" },
+                                { OsdWhy::HeldDisarmed, L"no more repeated frames in the video" }, { OsdWhy::HeldGrew, L"handling repeated frames costs more now" },
+                                { OsdWhy::Open, L"a new video started" } };
+        for (const auto& r : whys) {
+            const std::wstring t = FitOsdLine(OsdChangeSegments(d3, d2, nv, r.w), one, wide);
+            check(t == std::wstring(L"3x \u2192 2x DLSS Frame Generation \u00B7 why: ") + r.want && OsdGlyphsOk(t), L"P814 change reason: plain words, one per path", t);
+        }
+        check(OsdVer(L"  3, 10, 2, 1 ") == L"3.10.2.1" && OsdVer(L"5\u00E9.1") == L"5.1" && OsdVer(std::wstring(40, L'9')).empty()
+              && OsdVer(L"31.0.15.5222-hotfix-build-777") == L"31.0.15.5222-hotfix",
+              L"P814 version text: ASCII, trimmed, dotted, capped at a separator (never a cut number)", OsdVer(L"  3, 10, 2, 1 "));
+        const std::wstring offc = FitOsdLine(OsdOffSegments(true, L"3840x2160, 60 fps is not supported"), one, wide);
+        check(offc == L"PushMPC \u00B7 off: 3840x2160, 60 fps is not supported", L"P814 off reason: commas stay (dotting is for versions only)", offc);
+        const OsdState dl = fgOnly(FgMethod::Dlssg, 3, kDlssgLiteQ, L"");
+        const std::wstring q1 = FitOsdLine(OsdChangeSegments(d3, dl, nv, OsdWhy::GpuOver), one, wide);
+        check(q1 == L"3x DLSS Frame Generation \u2192 3x DLSS Frame Generation FG Lite \u00B7 why: the GPU could not keep up", L"P814 change: FG Lite on (an empty quality name: full form)", q1);
+        const std::wstring q2 = FitOsdLine(OsdChangeSegments(dl, d3, nv, OsdWhy::GpuRoom), one, wide);
+        check(q2 == L"3x DLSS Frame Generation FG Lite \u2192 3x DLSS Frame Generation \u00B7 why: the GPU has room for more", L"P814 change: FG Lite off", q2);
+        const OsdState fs1 = fgOnly(FgMethod::Fsr, 2, 1, L""), fs2 = fgOnly(FgMethod::Fsr, 2, 2, L"");
+        check(OsdChangeSegments(fs1, fs2, nv, OsdWhy::GpuCost).empty(), L"P814 change: a quality number the method does not show: no change line", L"(empty)");
+        OsdState big = fgOnly(FgMethod::PushFlow, 4, 2, L""); big.sr = true; big.srMethod = Upscaler::Rtx; big.srLevel = 4;
+        OsdState big2 = d2; big2.sr = true; big2.srMethod = Upscaler::Anime; big2.animeModel = 3; big2.hdr = true;
+        const std::wstring cw = FitOsdLine(OsdChangeSegments(big, big2, nv, OsdWhy::Content), one, 90.0);
+        check(cw.size() <= 90 && cw.ends_with(L"why: the picture's content changed") && cw.starts_with(L"4x PushFlow Quality \u2192 2x DLSS"),
+              L"P814 change width guard: parts dropped from the end, the why always kept", cw);
+        const auto an2 = FitOsdLine(OsdAutoNowSegments({ L"", L"measuring the GPU cost of 3x", L"anime check: 0.92, anime", L"third" }), one, wide);
+        check(an2 == L"Auto now: measuring the GPU cost of 3x \u00B7 anime check: 0.92, anime", L"P814 Auto now line: at most two phrases, empty ones skipped", an2);
+        const auto ls = FitOsdLines({ OsdRunSegments(d3, nv, 240.0), {}, OsdVersionSegments(ver), OsdChangeSegments(d3, d2, nv, OsdWhy::GpuOver) }, one, wide);
+        check(ls.size() == 3 && ls[1] == l2 && ls[2] == L"3x \u2192 2x DLSS Frame Generation \u00B7 why: the GPU could not keep up", L"P814 lines: in order, an empty line skipped", ls.empty() ? L"" : ls[0]);
+        OsdLinesIn li; li.run = OsdRunSegments(d3, nv, 240.0); li.versions = OsdVersionSegments(ver); li.autoNow = OsdAutoNowSegments({ L"steady, nothing to check" });
+        li.facts = { { L"1920x1080 23.976 fps", L"", L"" } }; li.stats = { { { L"frame time", L"", L"" } } };
+        const size_t nb = FitOsdLines(OsdLinesFor(OsdDetail::Basic, li), one, wide).size(), nd = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, li), one, wide).size(),
+                     ns = FitOsdLines(OsdLinesFor(OsdDetail::Stats, li), one, wide, 8).size();
+        check(nb == 2 && nd == 4 && ns == 5, L"P814 Detail levels: Basic 2 (no change now), Detailed + Auto now + facts, Stats + its block", std::format(L"{} {} {}", nb, nd, ns));
+        wprintf(L"  P814: %d failed\n", osdFails);
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails ? 1 : 0;
+    return learnFails || routeFails || p71Fails || osdFails ? 1 : 0;
 }
