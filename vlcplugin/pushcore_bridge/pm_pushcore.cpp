@@ -106,6 +106,8 @@ struct pm_pc {
     pm::Choice c;
     uint32_t target = PUSHCORE_SR_TARGET_4K;
     int updates = 0;
+    bool reopened = false;           // pm_pc_reopen_drawn ran once (P431: also for an sr 1 open without the anime upscaler)
+    int testOpenMaxK = 0;            // P427 test hook (PUSHMPC_TEST_PC_OPEN_MAX_K, WARP only): the open's multiplier capped
     // measure: ContentDetect on the textures pushed (zero copy)
     std::unique_ptr<pme::ContentTap> cdTap;
     pme::D3D11ContentTap cdGpu;
@@ -282,7 +284,9 @@ static pm::Upscaler DefaultSr(const pm::Gpu& g)
 // Auto for this stream: the user's PushMPC settings, the measured content (content_class / content_cg), and what the
 // route allows (the output size, real frames of the player's or of pushcore's, the caller's own switches). open: the
 // first decision; else pm_pc_update, which keeps the frame generation side of the open (multiplier, method, guard).
-static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, PushCoreSettings& ps)
+// lowerOnly (pm_pc_reopen_drawn): a first decision again, but frame generation never above the running multiplier (the
+// caller's pictures are made for it): a higher one keeps the running frame generation side, a lower one is taken.
+static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, PushCoreSettings& ps, bool lowerOnly = false)
 {
     CoreHost& host = CoreHost::Get();
     const uint32_t features = host.Features();
@@ -298,16 +302,28 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     pm::UpscaleTarget t = pm::UpscaleTarget::K4;
     pc->target = cfg.sr ? TargetFor(cfg.out_width, cfg.out_height, t) : PUSHCORE_SR_TARGET_4K;
     if (cfg.sr) s.target = t; else s.sharper = pm::kOff;
-    c = pm::Decide(WithToneMapBy(s, false), src, pc->real, pc->costs, pc->g);
-    if (!cfg.sr) c.sr = false;
-    else {
+    // P416 guard: a caller without pushcore's upscaler (sr 0) never takes the anime upscaler's frame generation step
+    // (Prefer visuals can lower it for the anime upscaler, PushMpcAuto.h AnimeSrOrFgStep): Auto decides as on a GPU
+    // without the anime upscaler, the whole plan (multiplier, method, quality) of that decision
+    // P427: the same with sr 1 wherever the anime upscaler will not run (anime_model NONE, as Kodi opens; a core or GPU
+    // without it): an anime-lowered step is never applied unless the anime upscaler really runs. Decided up front where the
+    // inputs say so; and when Auto still picks it but it cannot run (no model), decided once more without it
+    const bool animeCan = pc->g.has(pm::kCapAnimeSr) && (features & PUSHCORE_FEATURE_ANIME_SR);
+    const bool animePinned = cfg.anime_model >= 0 && cfg.anime_model < pm::kAnimeSrModels;
+    pm::Gpu g = pc->g;
+    if (!cfg.sr || !animeCan || !(animePinned || cfg.anime_model == PM_PC_ANIME_AUTO)) g.available &= ~(1u << pm::kCapAnimeSr);
+    for (int pass = 0; pass < 2; ++pass) {
+        c = pm::Decide(WithToneMapBy(s, false), src, pc->real, pc->costs, g);
+        if (!cfg.sr) { c.sr = false; break; }
+        const bool autoAnime = c.sr && c.srMethod == pm::Upscaler::Anime;
         // the output size is fixed for the stream: pushcore's upscaler always runs (Auto would only leave it out to make
         // room for frame generation, and the player shows this size anyway)
         if (!c.sr) { c.sr = true; c.srLevel = std::max(1, c.srLevel); }
-        const bool animeCan = pc->g.has(pm::kCapAnimeSr) && (features & PUSHCORE_FEATURE_ANIME_SR);
-        if (cfg.anime_model >= 0 && cfg.anime_model < pm::kAnimeSrModels && animeCan) { c.srMethod = pm::Upscaler::Anime; c.animeModel = cfg.anime_model; }
+        if (animePinned && animeCan) { c.srMethod = pm::Upscaler::Anime; c.animeModel = cfg.anime_model; }
         else if (cfg.anime_model != PM_PC_ANIME_AUTO && c.srMethod == pm::Upscaler::Anime) c.animeModel = -1;
         if (c.srMethod == pm::Upscaler::Anime && c.animeModel < 0) c.srMethod = DefaultSr(pc->g);
+        if (autoAnime && c.srMethod != pm::Upscaler::Anime && g.has(pm::kCapAnimeSr)) { g.available &= ~(1u << pm::kCapAnimeSr); continue; }
+        break;
     }
     c.nr = false; c.hdr = false;
     if (!realOut) c.deband = false;
@@ -324,13 +340,14 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
         ps.srMethod = PUSHCORE_SR_METHOD_RTX; ps.animeSrModel = 0; ps.srQuality = 2; ps.srFamily = PUSHCORE_SR_FAMILY_STANDARD;
         ps.srTarget = PUSHCORE_SR_TARGET_4K;
     }
-    if (!open) {
+    if (open && !lowerOnly && pc->testOpenMaxK >= 1 && ps.multiplier > uint32_t(pc->testOpenMaxK)) ps.multiplier = uint32_t(pc->testOpenMaxK);
+    if (!open || lowerOnly) {
         const PushCoreSettings& o = pc->ps;
-        if (ps.sr && ps.srMethod == o.srMethod) ps.srQuality = o.srQuality;
+        if (!lowerOnly && ps.sr && ps.srMethod == o.srMethod) ps.srQuality = o.srQuality;
         // the multiplier stays as opened (the caller's pictures are made for it), and with another one the frame
         // generation method Auto chose with it; at the same multiplier the method follows the class (animation: DLSS-G
         // after PushFlow, PushMpcAuto.h)
-        if (ps.multiplier != o.multiplier) {
+        if (lowerOnly ? ps.multiplier > o.multiplier : ps.multiplier != o.multiplier) {
             ps.multiplier = o.multiplier; ps.fgBackend = o.fgBackend; ps.vfgQuality = o.vfgQuality; ps.fgTier = o.fgTier;
             ps.fgLite = o.fgLite; ps.cutGuard = o.cutGuard; ps.subtitleHold = o.subtitleHold; ps.hudLock = o.hudLock;
         }
@@ -434,6 +451,17 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
     // Auto with the user's PushMPC settings; the route's limits are applied in Build
     pm::Settings& s = pc->s;
     s = pm::LoadSettings();
+    // P416 test hook (tests only: honoured on WARP, cfg.warp 1, which no player sets outside its tests): the Auto preset
+    // from PUSHMPC_TEST_PC_PRESET (Visuals / Smoothness) in place of the registry's, so the stub-core tests run both
+    // presets without writing the user's settings. Read on every open (GetEnvironmentVariableW: the test sets it at run time)
+    if (cfg->warp == 1) {
+        const std::wstring p = EnvStr(L"PUSHMPC_TEST_PC_PRESET");
+        if (!p.empty()) { s.preset = pm::ParseAutoPreset(p, s.preset); Log("VLC: test hook: Auto preset " + Narrow(pm::AutoPresetStr(s.preset))); }
+    }
+    // P427 test hook (WARP only, read at the open alone): the open's frame generation multiplier capped, so a reopen row
+    // can see the lower-only rule keep the open's step when the new decision asks for more
+    pc->testOpenMaxK = cfg->warp == 1 ? _wtoi(EnvStr(L"PUSHMPC_TEST_PC_OPEN_MAX_K").c_str()) : 0;
+    const bool testNoAnime = cfg->warp == 1 && EnvStr(L"PUSHMPC_TEST_PC_NO_ANIME_SR") == L"1";   // the same, for the guard's row: a GPU without the anime upscaler
     if (cfg->smoother == 1) s.smoother = pm::kOff;
     else if (cfg->smoother >= 2) s.smoother = std::clamp(cfg->smoother, 2, std::max(2, pm::VfgCeiling()));   // the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8)
     if (cfg->hud_lock == 1) s.hudLock = 1; else if (cfg->hud_lock == 2) s.hudLock = pm::kOff;   // 0: the PushMPC setting
@@ -445,6 +473,7 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
         g.family = caps.family; g.available = caps.available; g.hardware = caps.hardware; g.name = Widen(caps.adapter);
         for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(caps.reason[i]);
         pm::ReadMeasured(g);   // the Intel methods' self-test numbers
+        if (testNoAnime) g.available &= ~(1u << pm::kCapAnimeSr);
     }
     pc->costs.card = pm::CardFactor(g.name, g.family);
     LoadLearned(pc->costs, g.name);
@@ -610,6 +639,105 @@ extern "C" int pm_pc_update(pm_pc* pc, const pm_pc_cfg* cfgIn, char* err, size_t
     return 0;
 }
 
+// P416: the one reopen at the first "drawn" verdict (pm_pushcore.h pm_pc_reopen_drawn). The open ran without pushcore's
+// upscaler (sr 0: the player's own upscaler, the right one for live action); once the picture is measured as drawn the
+// same instance is opened again with sr 1 at the caller's output size, Auto's anime upscaler and the preset's frame
+// generation step, never above the open's. Only when that decision runs the anime upscaler; else nothing is touched.
+extern "C" int pm_pc_reopen_drawn(pm_pc* pc, const pm_pc_cfg* cfgIn, int* kOut, char* err, size_t errsize)
+{
+    if (kOut) *kOut = pc ? pc->k : 1;
+    if (!pc || pc->measureOnly) { SetErr(err, errsize, "no instance"); return -1; }
+    pm_pc_cfg cfg;
+    std::string e;
+    if (!ReadCfg(cfgIn, cfg, e)) { SetErr(err, errsize, e); return -1; }
+    const pm_pc_cfg& o = pc->cfg;
+    if (cfg.width != o.width || cfg.height != o.height || cfg.bits != o.bits || cfg.fps_num != o.fps_num || cfg.fps_den != o.fps_den ||
+        cfg.matrix != o.matrix || cfg.transfer != o.transfer || cfg.primaries != o.primaries || cfg.range != o.range) {
+        SetErr(err, errsize, "the source differs from the open's: open again"); return -1;
+    }
+    if (!cfg.sr) { SetErr(err, errsize, "the reopen is for pushcore's upscaler (sr 1 with the output size)"); return -1; }
+    // P431: an sr 1 open without the anime upscaler (Kodi: pushcore's upscaler at the screen size, the driver's Video Super
+    // Resolution until the drawn verdict) is reopened too, at the caller's output size; once the anime upscaler runs, or
+    // after one reopen, nothing is done
+    if (pc->reopened || (o.sr && pc->ps.sr && pc->ps.srMethod == PUSHCORE_SR_METHOD_PMML)) {
+        SetErr(err, errsize, "the anime upscaler runs already or the stream was reopened (the reopen is once per stream)"); return 1;
+    }
+    // what the reopen changes: the upscaler and its size, the measured content, the caller's drawn switches; the rest
+    // (the user's settings as read at the open, measuring, the display) stays the open's
+    pm_pc_cfg next = o;
+    next.sr = 1; next.out_width = cfg.out_width; next.out_height = cfg.out_height; next.real_out = 1;
+    next.anime_model = cfg.anime_model; next.content_class = cfg.content_class; next.content_cg = cfg.content_cg;
+    next.held_frames = cfg.held_frames; next.deband = cfg.deband; next.held_wait = cfg.held_wait;
+    CoreHost& host = CoreHost::Get();
+    std::lock_guard<std::mutex> lk(host.Lock());
+    if (!host.Owns(pc->token)) { SetErr(err, errsize, "pushcore was taken over by another instance"); return -1; }
+    const uint32_t oldTarget = pc->target;
+    pm::Choice c;
+    PushCoreSettings ps;
+    Build(pc, next, true, c, ps, true);   // first decision at the new size, the multiplier never above the open's
+    if (!(ps.sr && ps.srMethod == PUSHCORE_SR_METHOD_PMML)) {
+        pc->target = oldTarget;
+        const std::string why = c.animeSrNote.empty() ? std::string("Auto picks no anime upscaler for this picture") : Narrow(c.animeSrNote);
+        SetErr(err, errsize, "not reopened, the open keeps running: " + why);
+        Log("VLC: reopen at the drawn verdict: not reopened (" + why + ")");
+        return 1;
+    }
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    MutexLock vlc(pc->zc ? pc->zc->mutex : nullptr);
+    const PushCoreSettings oldPs = pc->ps; const pm::Choice oldC = pc->c; const pm_pc_cfg oldCfg = pc->cfg;
+    const int oldK = pc->k;
+    host.Release(pc->token);
+    pc->ps = ps; pc->c = c; pc->cfg = next; pc->realOut = true;
+    Reuse how = Reuse::Open; double ms = 0;
+    bool ok = AcquireFor(pc, how, ms, e);
+    const PushCoreOutputInfo oi = ok ? host.OutInfo() : PushCoreOutputInfo{};
+    if (ok && ((oi.width & 1) || (oi.height & 1) || oi.width < 16 || oi.height < 16)) {
+        ok = false; e = std::format("pushcore output {}x{} cannot be handed out as 4:2:0", oi.width, oi.height); host.Release(pc->token);
+    }
+    std::unique_ptr<Zc> nz;
+    if (ok && pc->zc) {   // the zero-copy conversion target at the new output size, swapped in only once it exists
+        nz = std::make_unique<Zc>();
+        nz->mutex = pc->zc->mutex;
+        nz->hdrMatrix = oi.hdrOutput != 0;
+        nz->sdMatrix = !nz->hdrMatrix && Sd601(pc->cfg.matrix);
+        if (!ZcSetup(*nz, host.Device(), oi.width, oi.height, pc->bits > 8, e)) { ok = false; e = "zero copy: " + e; host.Release(pc->token); }
+    }
+    if (ok && !pc->zc && !host.ConfigureEgress(pc->bits > 8 || oi.hdrOutput ? OutFmt::Yuv420P10 : OutFmt::Yuv420P8, oi.hdrOutput != 0, e, Sd601(pc->cfg.matrix))) {
+        ok = false; e = "egress: " + e; host.Release(pc->token);
+    }
+    if (!ok) {
+        // back to what ran (the core reloads with it); the caller keeps playing as opened
+        pc->ps = oldPs; pc->c = oldC; pc->cfg = oldCfg; pc->realOut = oldCfg.real_out != 0; pc->target = oldTarget;
+        std::string e2;
+        if (!AcquireFor(pc, how, ms, e2)) { SetErr(err, errsize, "reopen failed (" + e + ") and the open settings did not come back: " + e2); return -2; }
+        if (!pc->zc) {
+            const PushCoreOutputInfo& o2 = host.OutInfo();
+            host.ConfigureEgress(pc->bits > 8 || o2.hdrOutput ? OutFmt::Yuv420P10 : OutFmt::Yuv420P8, o2.hdrOutput != 0, e2, Sd601(pc->cfg.matrix));
+        }
+        SetErr(err, errsize, "reopen not applied: " + e);
+        Log("VLC: reopen at the drawn verdict failed, the open settings run again: " + e);
+        return -1;
+    }
+    if (nz) { delete pc->zc; pc->zc = nz.release(); }
+    pc->reopened = true;
+    pc->ow = oi.width; pc->oh = oi.height;
+    pc->k = int(std::clamp<uint32_t>(oi.multiplier ? oi.multiplier : pc->ps.multiplier, 1, PUSHCORE_MAX_MULTIPLIER));
+    Hook(pc);   // the zero-copy objects are new
+    QueryPerformanceCounter(&t1);
+    const double wall = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
+    // warm: the same stream key (source, display, adapter) with other settings = setSettings + reload on the loaded core;
+    // cold: the core closed and opened again (a reload pushcore refused, or another stream key)
+    const bool warm = how == Reuse::Reload || how == Reuse::Flush;
+    Describe(pc, ReuseName(how), ms, pc->zc != nullptr);
+    const std::string sum = std::format("reopened {} ({}): {:.1f} ms in the host, {:.1f} ms in all; x{} -> x{}; output {}x{}",
+                                        warm ? "warm" : "cold", ReuseName(how), ms, wall, oldK, pc->k, pc->ow, pc->oh);
+    Log("VLC: reopen at the drawn verdict: " + sum + "; " + pc->describe);
+    SetErr(err, errsize, sum);
+    if (kOut) *kOut = pc->k;
+    return 0;
+}
+
 extern "C" int pm_pc_output(pm_pc* pc, pm_pc_info* info)
 {
     if (!pc || !info || info->struct_size < sizeof(pm_pc_info)) return -1;
@@ -769,6 +897,30 @@ extern "C" int pm_pc_decide(const pm_pc_cfg* cfgIn, int* kOut, char* err, size_t
     SetErr(err, errsize, std::format("Auto: x{} {}", k, Narrow(pm::FgMethodLabel(pc->c.fgMethod))));
     Log(std::format("VLC: decided without opening: x{} {}", k, Narrow(pm::FgMethodLabel(pc->c.fgMethod))));
     return 0;
+}
+
+// Auto's anime upscaler against a frame generation step, by the preset (pm_pushcore.h pm_pc_anime_step): the open's
+// inputs with the picture measured as drawn, decided by the shared pm::Decide (it runs AnimeSrOrFgStep itself) under
+// the user's preset and under Prefer visuals. Only a step lost for the anime upscaler under Prefer smoothness says no;
+// a decline for any other reason (no model fits, DVD size, HDR) is left to the caller's own rules, as before.
+extern "C" int pm_pc_anime_step(pm_pc* pc, char* err, size_t errsize)
+{
+    if (!pc) { SetErr(err, errsize, "no instance"); return -1; }
+    if (pc->s.preset != pm::AutoPreset::Smoothness || pc->s.upscaler != pm::Upscaler::Auto) return 1;
+    pm::Source src = pc->src;
+    src.contentClass = pushmpc::content::kDrawn; src.contentCg = false; src.contentConf = 1.0f;
+    pm::Settings s = pc->s;
+    pm::UpscaleTarget t = pm::UpscaleTarget::K4;
+    if (pc->cfg.sr) { TargetFor(pc->cfg.out_width, pc->cfg.out_height, t); s.target = t; } else s.sharper = pm::kOff;   // as Build
+    pm::Settings sv = s; sv.preset = pm::AutoPreset::Visuals;
+    const pm::Choice smooth = pm::Decide(WithToneMapBy(s, false), src, pc->real, pc->costs, pc->g);
+    const pm::Choice vis = pm::Decide(WithToneMapBy(sv, false), src, pc->real, pc->costs, pc->g);
+    if (vis.srMethod == pm::Upscaler::Anime && smooth.srMethod != pm::Upscaler::Anime && smooth.multiplier > vis.multiplier) {
+        SetErr(err, errsize, std::format("Prefer smoothness keeps {}x with the driver's Video Super Resolution (the anime upscaler would lower frame generation to {}x)",
+                                         smooth.multiplier, vis.multiplier));
+        return 0;
+    }
+    return 1;
 }
 
 extern "C" int pm_pc_busy(void) { return CoreHost::Get().Busy() ? 1 : 0; }

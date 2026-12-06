@@ -11,6 +11,8 @@
 //   PUSHCORE_STUB_SR=1          : PushCoreSettings.sr is honoured: the output is the source fitted into the srTarget box
 //                                 (nearest pixel), and the features include held frames, the anime upscaler and the
 //                                 anime holds (the settings are logged: "settings sr .. method .. model .. held ..")
+//   PUSHCORE_STUB_FAIL=1 or 2   : (read at each call) 1: pushcore_open and pushcore_reload fail for settings with sr 1;
+//                                 2: they always fail (the hosts' failure paths after a release)
 //   PUSHCORE_STUB_ROUTE="test repair repairShare compose composeShare": pushcore_stats reports the held-frame route
 //                                 armed with these medians (ms) and shares (read at each call; unset or empty: not armed)
 // Every call is logged to PUSHCORE_STUB_LOG when set (the tests count opens, flushes and submits there).
@@ -186,6 +188,11 @@ PUSHCORE_API PushCore* pushcore_open(const PushCoreConfig* cfg, const PushCoreSt
     if (const int ms = EnvInt("PUSHCORE_STUB_OPEN_MS", 0)) Sleep(DWORD(ms));
     if (cfg->flags & PUSHCORE_FLAG_WARMUP_GPU_ONLY) if (const int ms = EnvInt("PUSHCORE_STUB_FULL_OPEN_MS", 0)) Sleep(DWORD(ms));
     if ((cfg->flags & PUSHCORE_FLAG_WARMUP_GPU_ONLY) && EnvInt("PUSHCORE_STUB_FULL_FAIL", 0)) { if (eb && ebn) strcpy_s(eb, ebn, "stub: the full graph fails (PUSHCORE_STUB_FULL_FAIL)"); return nullptr; }
+    if (const int fm = EnvInt("PUSHCORE_STUB_FAIL", 0); fm == 2 || (fm == 1 && cfg->settings && cfg->settings->sr)) {
+        StubLog("open fails (PUSHCORE_STUB_FAIL %d)", fm);
+        if (eb && ebn) strcpy_s(eb, ebn, "stub: open fails (PUSHCORE_STUB_FAIL)");
+        return nullptr;
+    }
     auto* c = new PushCore();
     c->quickFlag = (cfg->flags & PUSHCORE_FLAG_QUICK_GRAPH) != 0;
     if (c->quickFlag) ++g_quickOpens;
@@ -279,6 +286,7 @@ PUSHCORE_API int pushcore_reload(PushCore* c)
 {
     if (!c) return PUSHCORE_ERROR;
     if (!c->leased.empty()) return PUSHCORE_BUSY;
+    if (const int fm = EnvInt("PUSHCORE_STUB_FAIL", 0); fm == 2 || (fm == 1 && c->ps.sr)) { StubLog("reload fails (PUSHCORE_STUB_FAIL %d)", fm); return PUSHCORE_ERROR; }
     c->k = std::clamp<uint32_t>(c->ps.multiplier, 1, 8); c->oi.multiplier = c->k;
     c->builtK = c->k; c->builtPs = c->ps; c->draining = false;
     c->queue.clear(); c->havePrev = false;

@@ -76,6 +76,8 @@ struct Bridge {
     // ABI 3 (absent in an older bridge: the source size only)
     pm_pc_update_fn update = nullptr;
     pm_pc_output_fn output = nullptr;
+    pm_pc_anime_step_fn animeStep = nullptr;   // additive: absent = Auto's anime upscaler armed as before
+    pm_pc_reopen_drawn_fn reopenDrawn = nullptr;   // additive (P431): absent = the anime model armed through pm_pc_update
     uint32_t abi = 2;
     std::string why;
     bool Load()
@@ -95,7 +97,9 @@ struct Bridge {
         const auto abiFn = reinterpret_cast<pm_pc_abi_fn>(GetProcAddress(dll, "pm_pc_abi"));
         update = reinterpret_cast<pm_pc_update_fn>(GetProcAddress(dll, "pm_pc_update"));
         output = reinterpret_cast<pm_pc_output_fn>(GetProcAddress(dll, "pm_pc_output"));
-        abi = abiFn && update && output ? std::min<uint32_t>(abiFn(), PM_PC_ABI) : 2u;
+        animeStep = reinterpret_cast<pm_pc_anime_step_fn>(GetProcAddress(dll, "pm_pc_anime_step"));
+        reopenDrawn = reinterpret_cast<pm_pc_reopen_drawn_fn>(GetProcAddress(dll, "pm_pc_reopen_drawn"));
+        abi =abiFn && update && output ? std::min<uint32_t>(abiFn(), PM_PC_ABI) : 2u;
         return true;
     }
 };
@@ -370,6 +374,16 @@ void PushcoreRoute::WithDevice(const std::function<void(void*, void*)>& fn)
     fn(m->dev.Get(), m->ctx.Get());
 }
 
+bool PushcoreRoute::AnimeStepOk(std::string& why) const
+{
+    Bridge& b = TheBridge();
+    if (!m->pc || !b.animeStep) return true;
+    char err[256] = {};
+    if (b.animeStep(m->pc, err, sizeof(err)) != 0) return true;   // 1 yes; an error keeps the older behaviour
+    why = err;
+    return false;
+}
+
 bool PushcoreRoute::Update(int contentClass, bool contentCg, int animeModel, bool drawn, std::string& why)
 {
     Bridge& b = TheBridge();
@@ -405,6 +419,57 @@ bool PushcoreRoute::Update(int contentClass, bool contentCg, int animeModel, boo
     if (r == 0) m_desc = std::string(b.describe(m->pc));
     if (animeModel >= 0 && m_anime != animeModel) { why = "pushcore cannot run that anime upscaler on this GPU"; return false; }
     return true;
+}
+
+bool PushcoreRoute::CanReopenDrawn() const { return m->pc && TheBridge().reopenDrawn && TheBridge().abi >= 3; }
+
+int PushcoreRoute::ReopenDrawn(int contentClass, bool contentCg, bool drawn, std::string& why)
+{
+    Bridge& b = TheBridge();
+    if (!CanReopenDrawn()) { why = "the bridge has no reopen at the drawn verdict"; return -1; }
+    // the open's source exactly (the bridge refuses another one), pushcore's upscaler at the open's output size, Auto's
+    // anime model, the measured class and the drawn switches
+    pm_pc_cfg pcc{};
+    pcc.abi = PM_PC_ABI; pcc.struct_size = sizeof(pcc);
+    pcc.width = uint32_t(m_w); pcc.height = uint32_t(m_h); pcc.bits = m_bits;
+    pcc.fps_num = m_cfg.fpsNum; pcc.fps_den = m_cfg.fpsDen;
+    pcc.matrix = m_cfg.matrix; pcc.transfer = m_cfg.transfer; pcc.primaries = m_cfg.primaries; pcc.range = m_cfg.range;
+    pcc.smoother = m_cfg.smoother; pcc.display_hz = m_cfg.displayHz; pcc.hud_lock = m_cfg.hudLock;
+    pcc.sr = 1;
+    pcc.out_width = uint32_t(std::max(0, m_cfg.outW)); pcc.out_height = uint32_t(std::max(0, m_cfg.outH));
+    pcc.anime_model = PM_PC_ANIME_AUTO;
+    pcc.content_class = contentClass; pcc.content_cg = contentCg ? 1 : 0;
+    pcc.held_frames = drawn ? PM_PC_AUTO : 0;
+    pcc.deband = drawn ? PM_PC_AUTO : 0;
+    pcc.held_wait = drawn ? 1 : 0;
+    pcc.real_out = 1;
+    char err[256] = {};
+    int k = m_k;
+    const int r = b.reopenDrawn(m->pc, &pcc, &k, err, sizeof(err));
+    why = err[0] ? err : (r == 0 ? "reopened" : "refused");
+    if (r != 0) return r;   // 1: the open keeps running; < 0: rolled back to the open's settings (-2: they did not come back)
+    m_k = std::max(1, k);
+    m_cfg.drawn = drawn;
+    pm_pc_info info{};
+    info.struct_size = sizeof(info);
+    if (b.output(m->pc, &info) == 0) {
+        m_sr = info.sr != 0; m_srMethod = info.sr_method; m_anime = info.anime_model;
+        m_held = info.held_frames > 0; m_allOut = info.real_out != 0;
+        if (int(info.width) != m_ow || int(info.height) != m_oh) {
+            // the rings and Kodi's buffers are at the open's output size: this cannot run (the bridge keeps the caller's size)
+            why = "the reopen changed the output size (" + std::to_string(info.width) + "x" + std::to_string(info.height) + ")";
+            return -3;
+        }
+        std::string rw;
+        if (!Rings(rw)) {   // no room for the held pictures: no held frames (the open's pair-by-pair wait), as in Update
+            m_held = false; m_cfg.drawn = false;
+            pm_pc_cfg u = pcc; u.anime_model = m_anime >= 0 ? m_anime : PM_PC_ANIME_NONE; u.held_frames = 0; u.held_wait = 0;
+            b.update(m->pc, &u, err, sizeof(err));
+            why += "; held frames off: " + rw;
+        }
+    }
+    m_desc = std::string(b.describe(m->pc));
+    return 0;
 }
 
 int PushcoreRoute::PushTexture(void* texture, unsigned slice, int64_t ptsUs, bool contiguous, std::string& err)

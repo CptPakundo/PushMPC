@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <d3d11_4.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -315,6 +316,539 @@ static void TestSrZeroCopy()
     CloseHandle(mutex);
 }
 
+// ---- P416: the guard, the preset test hook and the one reopen at the first drawn verdict (pm_pc_reopen_drawn)
+static pm_pc_reopen_drawn_fn reopen_; static pm_pc_anime_step_fn animeStep_;
+static const uint32_t W2 = 1920, H2 = 1080;
+// a 1080p stream at 24 fps on a 240 Hz display with the multiplier left to Auto (smoother 0): where the anime upscaler to
+// 4K can cost a frame generation step (P305: 10x -> 9x by the cost estimate on an RTX 5090 class card)
+static pm_pc_cfg Base1080()
+{
+    pm_pc_cfg c = Base(0);
+    c.width = W2; c.height = H2;
+    return c;
+}
+static pm_pc_cfg DrawnSr(pm_pc_cfg c)
+{
+    c.sr = 1; c.out_width = 3840; c.out_height = 2160; c.anime_model = PM_PC_ANIME_AUTO;
+    c.content_class = 1; c.real_out = 1; c.held_wait = 1; c.held_frames = PM_PC_AUTO; c.deband = PM_PC_AUTO;
+    return c;
+}
+static void Preset(const wchar_t* p) { SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", p); }
+struct Opened { int k = 0; pm_pc_info i{}; std::string d; bool ok = false; };
+static Opened OpenInfo(const pm_pc_cfg& c, const char* what)
+{
+    Opened o; char err[256] = "";
+    pm_pc* pc = open_(&c, &o.k, err, sizeof(err));
+    CHECK(pc != nullptr, "%s: open: %s", what, err);
+    if (!pc) return o;
+    o.i = Info(pc); o.d = describe_(pc); o.ok = true;
+    std::printf("  %s: k %d sr %d method %u anime %d out %ux%u\n    %s\n", what, o.k, o.i.sr, o.i.sr_method, o.i.anime_model, o.i.width, o.i.height, o.d.c_str());
+    close_(pc);
+    return o;
+}
+
+static void TestP416()
+{
+    std::printf("== 6. P416: preset hook, guard, reopen at the drawn verdict\n");
+    char err[512] = "";
+    // (a) the hook: both presets on the same drawn 1080p -> 4K stream with Auto's anime upscaler (the reference)
+    Preset(L"Visuals");
+    const Opened v = OpenInfo(DrawnSr(Base1080()), "Prefer visuals, sr 1 anime Auto, drawn");
+    Preset(L"Smoothness");
+    const Opened s = OpenInfo(DrawnSr(Base1080()), "Prefer smoothness, sr 1 anime Auto, drawn");
+    if (!v.ok || !s.ok) return;
+    CHECK(v.i.sr_method == PUSHCORE_SR_METHOD_PMML, "Prefer visuals runs the anime upscaler (%u)", v.i.sr_method);
+    // Prefer smoothness drops the anime upscaler only when it costs a step (AnimeSrOrFgStep); the presets also differ in
+    // other ways (Prefer visuals plans the upscaler's top level and the higher frame generation quality first), so the
+    // multipliers alone do not say whether a step was lost: the upscaler under Prefer smoothness does
+    const bool stepLost = s.i.sr_method != PUSHCORE_SR_METHOD_PMML;
+    std::printf("  a frame generation step lost for the anime upscaler here: %s (x%d visuals, x%d smoothness)\n", stepLost ? "yes" : "no (the Prefer-smoothness refusal row is not exercised)", v.k, s.k);
+    if (stepLost) CHECK(s.k > v.k, "Prefer smoothness keeps the higher step with Video Super Resolution (x%d vs x%d)", s.k, v.k);
+    CHECK(s.k >= v.k, "Prefer smoothness never below Prefer visuals (x%d vs x%d)", s.k, v.k);
+    // pm_pc_anime_step (P399's export) through the hook: under Prefer smoothness it says no exactly when a step is lost
+    if (animeStep_) {
+        pm_pc_cfg c0 = Base1080(); int k = 0;
+        pm_pc* pc = open_(&c0, &k, err, sizeof(err));
+        CHECK(pc != nullptr, "open: %s", err);
+        if (pc) {
+            const int r = animeStep_(pc, err, sizeof(err));
+            std::printf("  pm_pc_anime_step under Prefer smoothness -> %d (%s)\n", r, err);
+            close_(pc);
+            Preset(L"Visuals");
+            pc = open_(&c0, &k, err, sizeof(err));
+            const int rv = pc ? animeStep_(pc, err, sizeof(err)) : -9;
+            if (pc) close_(pc);
+            std::printf("  pm_pc_anime_step under Prefer visuals -> %d\n", rv);
+            CHECK(rv == 1, "Prefer visuals always arms (%d)", rv);
+            (void)r;   // sr 0 instance: P399's export decides at the 4K default target, not at this test's output: reported only
+        }
+    }
+
+    // (b) the guard: without pushcore's upscaler (sr 0) the drawn picture never costs the step under Prefer visuals
+    Preset(L"Visuals");
+    pm_pc_cfg g0 = Base1080(); g0.content_class = 1;
+    const Opened gv = OpenInfo(g0, "sr 0, drawn, Prefer visuals");
+    Preset(L"Smoothness");
+    const Opened gs = OpenInfo(g0, "sr 0, drawn, Prefer smoothness");
+    if (gv.ok && gs.ok) CHECK(gv.i.sr == 0 && gv.i.sr_method != PUSHCORE_SR_METHOD_PMML, "sr 0: no upscaler");
+    // the guard's row: on drawn video without pushcore's upscaler, each preset's multiplier equals the one Auto gives on a
+    // GPU without the anime upscaler (PUSHMPC_TEST_PC_NO_ANIME_SR hook), on several streams
+    {
+        const uint32_t srcs[][2] = { { 1920, 1080 }, { 1280, 720 }, { 960, 540 } };
+        const int fpss[] = { 24, 60 };
+        int differs = 0, rows = 0;
+        for (const wchar_t* pr : { L"Visuals", L"Smoothness" }) for (auto& sz : srcs) for (int fps : fpss) {
+            pm_pc_cfg c = Base1080(); c.width = sz[0]; c.height = sz[1]; c.fps_num = fps; c.content_class = 1;
+            Preset(pr);
+            int ka = 0, kn = 0;
+            pm_pc* p = open_(&c, &ka, err, sizeof(err));
+            if (p) close_(p);
+            SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_NO_ANIME_SR", L"1");
+            p = open_(&c, &kn, err, sizeof(err));
+            if (p) close_(p);
+            SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_NO_ANIME_SR", nullptr);
+            ++rows; if (ka != kn) ++differs;
+            CHECK(ka == kn, "guard: sr 0 drawn %ux%u %d fps %ls: x%d, without the anime upscaler x%d", sz[0], sz[1], fps, pr, ka, kn);
+        }
+        std::printf("  guard rows: %d streams x presets, %d differ from the no-anime decision\n", rows, differs);
+    }
+
+    // (c) the reopen under Prefer visuals: opened as VLC does today (sr 0, nothing measured), then the drawn verdict;
+    // through the planes and through the zero-copy path (its conversion target is made again at the new size)
+    for (int zc = 0; zc < 2; ++zc) {
+        Preset(L"Visuals");
+        pm_pc_cfg c = Base1080();
+        int k = 0; pm_pc* pc = nullptr;
+        ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; HANDLE mutex = nullptr;
+        if (zc) {
+            const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+            if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, fl, 2, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) { CHECK(false, "no WARP device"); return; }
+            mutex = CreateMutexExW(nullptr, nullptr, 0, SYNCHRONIZE);
+            pc = openD_(&c, dev.Get(), mutex, &k, err, sizeof(err));
+        } else {
+            pc = open_(&c, &k, err, sizeof(err));
+        }
+        const char* path = zc ? "zero copy" : "planes";
+        CHECK(pc != nullptr, "open (%s): %s", path, err);
+        if (!pc) { if (mutex) CloseHandle(mutex); return; }
+        const pm_pc_info i0 = Info(pc);
+        std::printf("  [%s] open: x%d %ux%u sr %d\n", path, k, i0.width, i0.height, i0.sr);
+        CHECK(i0.sr == 0 && i0.width == W2 && i0.height == H2, "the open runs at the source size, no upscaler");
+        pm_pc_cfg bad = DrawnSr(c); bad.sr = 0;
+        CHECK(reopen_(pc, &bad, &k, err, sizeof(err)) < 0, "a reopen without sr is refused");
+        bad = DrawnSr(c); bad.width = 1280; bad.height = 720;
+        CHECK(reopen_(pc, &bad, &k, err, sizeof(err)) < 0, "a reopen with another source is refused");
+        CHECK(Info(pc).sr == 0 && Info(pc).k == i0.k, "refusals leave the open running");
+        const size_t logBefore = StubLog().size();
+        int k2 = 0;
+        const pm_pc_cfg u = DrawnSr(c);
+        const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+        const pm_pc_info i1 = Info(pc);
+        std::printf("  [%s] reopen -> %d, x%d -> x%d (%s)\n    %s\n", path, r, i0.k, k2, err, describe_(pc));
+        CHECK(r == 0, "the reopen under Prefer visuals runs (%d: %s)", r, err);
+        CHECK(i1.sr == 1 && i1.sr_method == PUSHCORE_SR_METHOD_PMML && i1.width == 3840 && i1.height == 2160 && i1.real_out == 1,
+              "after the reopen: the anime upscaler to 3840x2160, every picture from pushcore (sr %d method %u %ux%u)", i1.sr, i1.sr_method, i1.width, i1.height);
+        CHECK(k2 == i1.k && k2 <= i0.k, "lower-only: x%d after x%d", k2, i0.k);
+        if (v.k < i0.k) CHECK(k2 == v.k, "the preset's lower step is taken (x%d, Prefer visuals' x%d)", k2, v.k);
+        else std::printf("  (the open's x%d is not above Prefer visuals' x%d: no lowering to see)\n", i0.k, v.k);
+        const std::string after = StubLog().substr(logBefore);
+        CHECK(after.find("settings reload sr 1") != std::string::npos && after.find("method 6") != std::string::npos,
+              "the stub core was reloaded warm with the anime upscaler (setSettings + reload)");
+        CHECK(std::string(err).find("warm") != std::string::npos, "the summary says warm: %s", err);
+        CHECK(reopen_(pc, &u, &k2, err, sizeof(err)) == 1, "a second reopen does nothing");
+        if (!zc) {
+            Planes a = Flat(W2, H2, 60), b = Flat(W2, H2, 180);
+            CHECK(push_(pc, &a.p, 0, 1, err, sizeof(err)) == 0 && push_(pc, &b.p, 417083, 0, err, sizeof(err)) == 0, "push after the reopen: %s", err);
+            Sink sk; sk.w = i1.width; sk.h = i1.height;
+            Pump(pc, sk, 2);
+            for (int g = 0; g < 4; ++g) poll_(pc, 20, SinkDest, SinkDone, &sk, err, sizeof(err));
+            CHECK(sk.done >= 2, "pictures at 3840x2160 after the reopen (%d)", sk.done);
+            if (sk.done >= 2) CHECK(std::fabs(MeanY(sk.bufs[0], sk.w, sk.h) - 60) < 1.5, "the first real picture (luma %.1f)", MeanY(sk.bufs[0], sk.w, sk.h));
+        } else {
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = W2; td.Height = H2; td.MipLevels = 1; td.ArraySize = 2; td.Format = DXGI_FORMAT_NV12; td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            std::vector<uint8_t> f0(size_t(W2) * H2 * 3 / 2, 128), f1(f0.size(), 128);
+            memset(f0.data(), 60, size_t(W2) * H2); memset(f1.data(), 180, size_t(W2) * H2);
+            D3D11_SUBRESOURCE_DATA init[2] = { { f0.data(), W2, 0 }, { f1.data(), W2, 0 } };
+            ComPtr<ID3D11Texture2D> src;
+            CHECK(SUCCEEDED(dev->CreateTexture2D(&td, init, &src)), "source");
+            struct D { std::vector<ComPtr<ID3D11Texture2D>> t; pm_pc_tex x{}; int done = 0; ID3D11Device* dev; uint32_t w, h; } d;
+            d.dev = dev.Get(); d.w = i1.width; d.h = i1.height;
+            auto dest = [](void* ud, int64_t) -> const pm_pc_tex* {
+                auto* dd = static_cast<D*>(ud);
+                D3D11_TEXTURE2D_DESC o = {};
+                o.Width = dd->w; o.Height = dd->h; o.MipLevels = 1; o.ArraySize = 1; o.Format = DXGI_FORMAT_NV12; o.SampleDesc.Count = 1;
+                o.Usage = D3D11_USAGE_DEFAULT; o.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                ComPtr<ID3D11Texture2D> t;
+                if (FAILED(dd->dev->CreateTexture2D(&o, nullptr, &t))) return nullptr;
+                dd->t.push_back(t); dd->x = { t.Get(), 0 };
+                return &dd->x;
+            };
+            auto done = [](void* ud, int64_t) { static_cast<D*>(ud)->done++; };
+            CHECK(pushD_(pc, src.Get(), 0, 0, 1, err, sizeof(err)) == 0 && pushD_(pc, src.Get(), 1, 417083, 0, err, sizeof(err)) == 0, "push after the reopen: %s", err);
+            for (int n = 0; n < 40 && d.done < 2; ++n) if (pollD_(pc, 50, dest, done, &d, err, sizeof(err)) < 0) { std::printf("poll: %s\n", err); break; }
+            CHECK(d.done >= 2, "zero copy: pictures into 3840x2160 textures after the reopen (%d)", d.done);
+            if (d.done >= 1) {
+                D3D11_TEXTURE2D_DESC sd = {}; d.t[0]->GetDesc(&sd);
+                sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                ComPtr<ID3D11Texture2D> st; dev->CreateTexture2D(&sd, nullptr, &st);
+                ctx->CopyResource(st.Get(), d.t[0].Get());
+                D3D11_MAPPED_SUBRESOURCE m = {}; double sum = 0;
+                if (SUCCEEDED(ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+                    for (uint32_t rr = 0; rr < d.h; rr += 4) for (uint32_t x = 0; x < d.w; x += 4) sum += static_cast<const uint8_t*>(m.pData)[size_t(rr) * m.RowPitch + x];
+                    ctx->Unmap(st.Get(), 0);
+                }
+                const double y = sum / (double(d.h / 4) * (d.w / 4));
+                CHECK(std::fabs(y - 60) < 3, "zero copy: the first real picture at 4K (luma %.1f)", y);
+            }
+        }
+        pm_pc_cfg u2 = u; u2.content_cg = 1;
+        CHECK(update_(pc, &u2, err, sizeof(err)) >= 0 && Info(pc).width == 3840 && Info(pc).k == k2, "an update after the reopen keeps size and step: %s", err);
+        close_(pc);
+        if (mutex) CloseHandle(mutex);
+    }
+
+    // (d) the reopen under Prefer smoothness: when the anime upscaler would cost a step, nothing is touched. A stream where
+    // it does is searched for (source, rate, display, output size): the rows below say which one, or that none was found
+    pm_pc_cfg lost = Base1080(); bool found = stepLost;
+    {
+        const uint32_t srcs[][2] = { { 1920, 1080 }, { 1280, 720 }, { 1440, 1080 } };
+        const int fpss[] = { 24, 30, 60 };
+        const double hzs[] = { 240, 165, 144, 120 };
+        const uint32_t outs[][2] = { { 3840, 2160 }, { 5120, 2880 }, { 2560, 1440 } };
+        for (auto& sz : srcs) for (int fps : fpss) for (double hz : hzs) for (auto& o : outs) {
+            if (found) break;
+            pm_pc_cfg c = Base1080(); c.width = sz[0]; c.height = sz[1]; c.fps_num = fps; c.display_hz = hz;
+            pm_pc_cfg d = DrawnSr(c); d.out_width = o[0]; d.out_height = o[1];
+            int kk = 0;
+            Preset(L"Smoothness");
+            pm_pc* p = open_(&d, &kk, err, sizeof(err));
+            if (!p) continue;
+            const pm_pc_info is = Info(p); close_(p);
+            if (is.sr_method == PUSHCORE_SR_METHOD_PMML) continue;
+            Preset(L"Visuals");
+            int kv = 0;
+            p = open_(&d, &kv, err, sizeof(err));
+            if (!p) continue;
+            const pm_pc_info iv = Info(p); close_(p);
+            if (iv.sr_method != PUSHCORE_SR_METHOD_PMML) continue;
+            std::printf("  a stream where the anime upscaler costs a step: %ux%u at %d fps, %.0f Hz, to %ux%u: x%d visuals (anime) vs x%d smoothness (method %u)\n",
+                        sz[0], sz[1], fps, hz, o[0], o[1], kv, kk, is.sr_method);
+            CHECK(kk > kv, "the step lost is real (x%d vs x%d)", kk, kv);
+            lost = c; lost.sr = 0; lost.out_width = o[0]; lost.out_height = o[1]; found = true;
+        }
+        if (!found) std::printf("  NOT EXERCISED: no searched stream loses a step for the anime upscaler on the stub core (the Prefer-smoothness refusal row runs without a lost step)\n");
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        // pass 0: the 1080p stream (above); pass 1: the stream that loses a step (when one was found)
+        if (pass == 1 && !found) break;
+        Preset(L"Smoothness");
+        pm_pc_cfg c = pass ? lost : Base1080();
+        const bool lose = pass ? true : stepLost;
+        int k = 0;
+        pm_pc* pc = open_(&c, &k, err, sizeof(err));
+        CHECK(pc != nullptr, "open: %s", err);
+        if (pc) {
+            const pm_pc_info i0 = Info(pc);
+            const size_t logBefore = StubLog().size();
+            int k2 = 0;
+            pm_pc_cfg u = DrawnSr(c);
+            if (pass) { u.out_width = lost.out_width; u.out_height = lost.out_height; }
+            const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+            const pm_pc_info i1 = Info(pc);
+            std::printf("  Prefer smoothness (%ux%u): reopen -> %d, x%d -> x%d (%s)\n", c.width, c.height, r, i0.k, k2, err);
+            if (lose) {
+                CHECK(r == 1 && i1.sr == 0 && i1.k == i0.k && i1.width == c.width && k2 == i0.k, "Prefer smoothness: not reopened, the open keeps running");
+                CHECK(StubLog().size() == logBefore, "Prefer smoothness: the core is not touched");
+            } else {
+                CHECK(r == 0 && i1.sr_method == PUSHCORE_SR_METHOD_PMML && k2 <= i0.k, "no step lost: the reopen runs under Prefer smoothness too");
+            }
+            close_(pc);
+        }
+        if (pass == 1) {   // report only (not guarded in P416): sr 1 with anime_model NONE on drawn video (Kodi's open)
+            Preset(L"Visuals");
+            pm_pc_cfg n = DrawnSr(c); n.out_width = lost.out_width; n.out_height = lost.out_height; n.anime_model = PM_PC_ANIME_NONE;
+            int kn = 0;
+            pm_pc* pn = open_(&n, &kn, err, sizeof(err));
+            if (pn) { std::printf("  REPORT sr 1, anime_model NONE, drawn, Prefer visuals: x%d method %u (Prefer smoothness above: x%d)\n", kn, Info(pn).sr_method, k); close_(pn); }
+        }
+        if (pass == 1) {   // the same stream under Prefer visuals: reopened, the anime upscaler at the lower step
+            Preset(L"Visuals");
+            int kv = 0;
+            pm_pc* pv = open_(&c, &kv, err, sizeof(err));
+            if (pv) {
+                int k2 = 0;
+                pm_pc_cfg u = DrawnSr(c); u.out_width = lost.out_width; u.out_height = lost.out_height;
+                const int r = reopen_(pv, &u, &k2, err, sizeof(err));
+                std::printf("  Prefer visuals on that stream: reopen -> %d, x%d -> x%d (%s)\n", r, kv, k2, err);
+                CHECK(r == 0 && Info(pv).sr_method == PUSHCORE_SR_METHOD_PMML && k2 <= kv, "Prefer visuals: reopened with the anime upscaler, lower-only");
+                close_(pv);
+            }
+        }
+    }
+
+    // (e) a pinned multiplier (x2) stays x2 through the reopen, with the anime upscaler
+    {
+        Preset(L"Visuals");
+        pm_pc_cfg c = Base1080(); c.smoother = 2;
+        int k = 0;
+        pm_pc* pc = open_(&c, &k, err, sizeof(err));
+        CHECK(pc != nullptr, "open: %s", err);
+        if (pc) {
+            int k2 = 0;
+            const pm_pc_cfg u = DrawnSr(c);
+            const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+            std::printf("  x2 pinned: reopen -> %d, x%d -> x%d (%s)\n", r, k, k2, err);
+            CHECK(r == 0 && k2 == 2 && k == 2, "x2 pinned stays x2 with the anime upscaler (%d)", r);
+            close_(pc);
+        }
+    }
+    SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", nullptr);
+}
+
+// ---- P427: sr 1 with anime_model NONE (how Kodi opens), the lower-only rule keeping the open's step, the two failure
+// paths of the reopen after the release
+static void TestP427()
+{
+    std::printf("== 7. P427: anime NONE guard, lower-only keep, reopen failures\n");
+    char err[512] = "";
+    // (a) sr 1 + anime NONE on drawn video, 720p60 -> 5120x2880 at 240 Hz (P416's stream where the anime upscaler costs a
+    // step): each preset's open equals the decision on a GPU without the anime upscaler (PUSHMPC_TEST_PC_NO_ANIME_SR)
+    for (const wchar_t* pr : { L"Visuals", L"Smoothness" }) {
+        pm_pc_cfg c = Base1080(); c.width = 1280; c.height = 720; c.fps_num = 60; c.display_hz = 240;
+        pm_pc_cfg d = DrawnSr(c); d.out_width = 5120; d.out_height = 2880; d.anime_model = PM_PC_ANIME_NONE;
+        Preset(pr);
+        int kn = 0, kr = 0, ka = 0;
+        pm_pc* p = open_(&d, &kn, err, sizeof(err));
+        CHECK(p != nullptr, "open: %s", err);
+        if (!p) continue;
+        const pm_pc_info in = Info(p); close_(p);
+        pm_pc_cfg da = d; da.anime_model = PM_PC_ANIME_AUTO;
+        p = open_(&da, &ka, err, sizeof(err));
+        const pm_pc_info ia = p ? Info(p) : pm_pc_info{};
+        if (p) close_(p);
+        SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_NO_ANIME_SR", L"1");
+        p = open_(&d, &kr, err, sizeof(err));
+        const pm_pc_info ir = p ? Info(p) : pm_pc_info{};
+        if (p) close_(p);
+        SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_NO_ANIME_SR", nullptr);
+        std::printf("  %ls: sr 1 anime NONE x%d method %u; without the anime upscaler x%d method %u; anime Auto x%d method %u\n",
+                    pr, kn, in.sr_method, kr, ir.sr_method, ka, ia.sr_method);
+        CHECK(in.sr == 1 && in.sr_method != PUSHCORE_SR_METHOD_PMML, "%ls: anime NONE runs no anime upscaler (%u)", pr, in.sr_method);
+        CHECK(kn == kr, "%ls: sr 1 anime NONE x%d equals the no-anime decision x%d (no anime-lowered step without the anime upscaler)", pr, kn, kr);
+        CHECK(kn >= ka, "%ls: anime NONE never below anime Auto (x%d vs x%d)", pr, kn, ka);
+    }
+    // the same over many streams (source, rate, display, output size, preset): sr 1 + anime NONE == the no-anime decision
+    {
+        const uint32_t srcs[][2] = { { 1920, 1080 }, { 1280, 720 }, { 1440, 1080 }, { 960, 540 } };
+        const int fpss[] = { 24, 30, 60 };
+        const double hzs[] = { 240, 165, 144, 120 };
+        const uint32_t outs[][2] = { { 3840, 2160 }, { 5120, 2880 }, { 2560, 1440 } };
+        int rows = 0, differs = 0, autoLower = 0;
+        for (const wchar_t* pr : { L"Visuals", L"Smoothness" }) for (auto& sz : srcs) for (int fps : fpss) for (double hz : hzs) for (auto& o : outs) {
+            pm_pc_cfg c = Base1080(); c.width = sz[0]; c.height = sz[1]; c.fps_num = fps; c.display_hz = hz;
+            pm_pc_cfg d = DrawnSr(c); d.out_width = o[0]; d.out_height = o[1]; d.anime_model = PM_PC_ANIME_NONE;
+            Preset(pr);
+            int kn = 0, kr = 0, ka = 0;
+            pm_pc* p = open_(&d, &kn, err, sizeof(err)); if (p) close_(p);
+            pm_pc_cfg da = d; da.anime_model = PM_PC_ANIME_AUTO;
+            p = open_(&da, &ka, err, sizeof(err)); if (p) close_(p);
+            SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_NO_ANIME_SR", L"1");
+            p = open_(&d, &kr, err, sizeof(err)); if (p) close_(p);
+            SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_NO_ANIME_SR", nullptr);
+            ++rows; if (kn != kr) ++differs; if (ka < kr) ++autoLower;
+            CHECK(kn == kr, "anime NONE %ux%u %d fps %.0f Hz -> %ux%u %ls: x%d, without the anime upscaler x%d", sz[0], sz[1], fps, hz, o[0], o[1], pr, kn, kr);
+        }
+        std::printf("  anime NONE rows: %d, %d differ from the no-anime decision; anime Auto below it on %d (the step the anime upscaler costs)\n", rows, differs, autoLower);
+    }
+
+    // (b) the lower-only rule keeps the open's step when the new decision asks for more: the open's multiplier capped at
+    // x2 (test hook, at the open only), the reopen under Prefer visuals on 1080p24 -> 4K decides above it
+    {
+        Preset(L"Visuals");
+        int kf = 0;
+        const pm_pc_cfg fd = DrawnSr(Base1080());
+        pm_pc* f = open_(&fd, &kf, err, sizeof(err));
+        if (f) close_(f);
+        pm_pc_cfg c = Base1080();
+        SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_OPEN_MAX_K", L"2");
+        int k = 0;
+        pm_pc* pc = open_(&c, &k, err, sizeof(err));
+        SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_OPEN_MAX_K", nullptr);
+        CHECK(pc != nullptr, "open: %s", err);
+        if (pc) {
+            int k2 = 0;
+            const size_t logBefore = StubLog().size();
+            const pm_pc_cfg u = DrawnSr(c);
+            const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+            const pm_pc_info i1 = Info(pc);
+            std::printf("  open capped at x%d, the drawn decision alone x%d: reopen -> %d, x%d -> x%d (%s)\n", k, kf, r, k, k2, err);
+            CHECK(k == 2 && kf > 2, "the new decision asks for more than the open's step (x%d > x%d)", kf, k);
+            CHECK(r == 0 && k2 == 2 && i1.k == 2 && i1.sr_method == PUSHCORE_SR_METHOD_PMML && i1.width == 3840,
+                  "lower-only: the open's x2 is kept, with the anime upscaler to 4K (r %d x%d method %u)", r, k2, i1.sr_method);
+            CHECK(StubLog().substr(logBefore).find("reload k 2") != std::string::npos, "the core runs x2 after the reopen");
+            close_(pc);
+        }
+    }
+
+    // (c) the two failure paths after the release: the core refuses the new settings (rolled back, the open runs again,
+    // -1), and the core refuses everything (-2, the open's settings kept as the instance's)
+    {
+        Preset(L"Visuals");
+        pm_pc_cfg c = Base1080();
+        int k = 0;
+        pm_pc* pc = open_(&c, &k, err, sizeof(err));
+        CHECK(pc != nullptr, "open: %s", err);
+        if (pc) {
+            const pm_pc_info i0 = Info(pc);
+            const std::string d0 = describe_(pc);
+            SetEnvironmentVariableW(L"PUSHCORE_STUB_FAIL", L"1");
+            int k2 = 0;
+            const pm_pc_cfg u = DrawnSr(c);
+            const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+            SetEnvironmentVariableW(L"PUSHCORE_STUB_FAIL", nullptr);
+            const pm_pc_info i1 = Info(pc);
+            std::printf("  the core refuses sr 1: reopen -> %d, x%d (%s)\n", r, k2, err);
+            CHECK(r == -1 && k2 == i0.k, "a failed reopen returns -1 with the open's step (r %d x%d)", r, k2);
+            CHECK(i1.sr == 0 && i1.k == i0.k && i1.width == W2 && i1.height == H2 && i1.real_out == i0.real_out && i1.sr_method == i0.sr_method &&
+                  i1.content_class == i0.content_class, "rolled back fully: sr %d x%d %ux%u", i1.sr, i1.k, i1.width, i1.height);
+            CHECK(std::string(describe_(pc)) == d0, "the description is the open's again");
+            Planes a = Flat(W2, H2, 60), b = Flat(W2, H2, 180);
+            CHECK(push_(pc, &a.p, 0, 1, err, sizeof(err)) == 0 && push_(pc, &b.p, 417083, 0, err, sizeof(err)) == 0, "push after the rollback: %s", err);
+            Sink sk; sk.w = W2; sk.h = H2;
+            Pump(pc, sk, 2);
+            for (int g = 0; g < 4; ++g) poll_(pc, 20, SinkDest, SinkDone, &sk, err, sizeof(err));
+            CHECK(sk.done >= 2, "pictures at the source size after the rollback (%d)", sk.done);
+            const int r2 = reopen_(pc, &u, &k2, err, sizeof(err));
+            CHECK(r2 == 0 && Info(pc).sr_method == PUSHCORE_SR_METHOD_PMML, "the reopen runs once the core takes it (%d: %s)", r2, err);
+            close_(pc);
+        }
+        pc = open_(&c, &k, err, sizeof(err));
+        CHECK(pc != nullptr, "open: %s", err);
+        if (pc) {
+            const pm_pc_info i0 = Info(pc);
+            SetEnvironmentVariableW(L"PUSHCORE_STUB_FAIL", L"2");
+            int k2 = 0;
+            const pm_pc_cfg u = DrawnSr(c);
+            const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+            SetEnvironmentVariableW(L"PUSHCORE_STUB_FAIL", nullptr);
+            const pm_pc_info i1 = Info(pc);
+            std::printf("  the core refuses everything: reopen -> %d (%s)\n", r, err);
+            CHECK(r == -2 && std::string(err).find("did not come back") != std::string::npos, "both failing: -2 (r %d)", r);
+            CHECK(i1.sr == 0 && i1.k == i0.k && i1.width == W2 && i1.height == H2 && i1.real_out == i0.real_out,
+                  "-2 keeps the open's settings as the instance's (sr %d x%d %ux%u)", i1.sr, i1.k, i1.width, i1.height);
+            close_(pc);
+        }
+        pc = open_(&c, &k, err, sizeof(err));
+        CHECK(pc != nullptr, "an open after -2 works: %s", err);
+        if (pc) close_(pc);
+    }
+    SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", nullptr);
+}
+
+// ---- P431: Kodi's sequence. Kodi opens pushcore's upscaler at the screen size with anime_model NONE (the driver's Video
+// Super Resolution, nothing measured yet), and at the first drawn verdict reopens once (pm_pc_reopen_drawn: anime Auto,
+// the drawn switches). The step after the reopen is never above the open's and equals Auto's own budget with the anime
+// upscaler (a fresh anime-Auto open of the same drawn stream), capped at the open's.
+static pm_pc_cfg KodiOpen(pm_pc_cfg c, uint32_t ow, uint32_t oh)
+{
+    c.sr = 1; c.out_width = ow; c.out_height = oh; c.anime_model = PM_PC_ANIME_NONE;
+    c.content_class = 0; c.real_out = 1; c.held_wait = 0; c.held_frames = 0; c.deband = 0;
+    return c;
+}
+static void TestP431()
+{
+    std::printf("== 8. P431: Kodi's open (sr 1, anime NONE) -> drawn verdict -> one reopen\n");
+    char err[512] = "";
+    // (a) the stream where Prefer visuals' anime step is below the no-anime step (P427: 1080p24 240 Hz -> 4K), both presets
+    for (const wchar_t* pr : { L"Visuals", L"Smoothness" }) {
+        Preset(pr);
+        const pm_pc_cfg c = Base1080();
+        int ka = 0;
+        const pm_pc_cfg da = DrawnSr(c);
+        pm_pc* f = open_(&da, &ka, err, sizeof(err));
+        const pm_pc_info ia = f ? Info(f) : pm_pc_info{};
+        if (f) close_(f);
+        int kn = 0;
+        const pm_pc_cfg ko = KodiOpen(c, 3840, 2160);
+        pm_pc* pc = open_(&ko, &kn, err, sizeof(err));
+        CHECK(pc != nullptr, "%ls: Kodi's open: %s", pr, err);
+        if (!pc) continue;
+        const pm_pc_info i0 = Info(pc);
+        CHECK(i0.sr == 1 && i0.sr_method != PUSHCORE_SR_METHOD_PMML && i0.width == 3840, "%ls: Kodi's open runs no anime upscaler (method %u)", pr, i0.sr_method);
+        int k2 = 0;
+        const pm_pc_cfg u = DrawnSr(c);
+        const int r = reopen_(pc, &u, &k2, err, sizeof(err));
+        const pm_pc_info i1 = Info(pc);
+        std::printf("  %ls: open x%d method %u; anime-Auto open x%d method %u; reopen -> %d, x%d method %u %ux%u (%s)\n", pr, kn, i0.sr_method,
+                    ka, ia.sr_method, r, k2, i1.sr_method, i1.width, i1.height, err);
+        if (ia.sr_method == PUSHCORE_SR_METHOD_PMML) {
+            CHECK(r == 0 && i1.sr_method == PUSHCORE_SR_METHOD_PMML && i1.width == 3840 && i1.height == 2160, "%ls: reopened with the anime upscaler (r %d)", pr, r);
+            CHECK(k2 == i1.k && k2 <= kn, "%ls: never above the open's step (x%d after x%d)", pr, k2, kn);
+            CHECK(k2 == std::min(kn, ka), "%ls: the step equals Auto's budget with the anime upscaler (x%d, expected x%d)", pr, k2, std::min(kn, ka));
+            if (ka < kn) std::printf("  %ls: the open's x%d is lowered to x%d (the old update path would have kept x%d)\n", pr, kn, k2, kn);
+            else std::printf("  %ls: NOT EXERCISED: the open's x%d is not above the anime budget x%d\n", pr, kn, ka);
+            // the later switches stay on pm_pc_update and keep the reopened step: back to VSR, the anime model again
+            pm_pc_cfg v = u; v.anime_model = PM_PC_ANIME_NONE;
+            CHECK(update_(pc, &v, err, sizeof(err)) >= 0 && Info(pc).k == k2 && Info(pc).sr_method != PUSHCORE_SR_METHOD_PMML,
+                  "%ls: an update back to VSR keeps x%d (%s)", pr, k2, err);
+            pm_pc_cfg m = u; m.anime_model = i1.anime_model;
+            CHECK(update_(pc, &m, err, sizeof(err)) >= 0 && Info(pc).k == k2 && Info(pc).sr_method == PUSHCORE_SR_METHOD_PMML,
+                  "%ls: an update to the anime model again keeps x%d (%s)", pr, k2, err);
+            CHECK(reopen_(pc, &u, &k2, err, sizeof(err)) == 1, "%ls: a second reopen does nothing (%s)", pr, err);
+            Planes a = Flat(W2, H2, 60), b = Flat(W2, H2, 180);
+            CHECK(push_(pc, &a.p, 0, 1, err, sizeof(err)) == 0 && push_(pc, &b.p, 417083, 0, err, sizeof(err)) == 0, "%ls: push after the reopen: %s", pr, err);
+            Sink sk; sk.w = 3840; sk.h = 2160;
+            Pump(pc, sk, 2);
+            for (int g = 0; g < 4; ++g) poll_(pc, 20, SinkDest, SinkDone, &sk, err, sizeof(err));
+            CHECK(sk.done >= 2, "%ls: pictures at 3840x2160 after the reopen (%d)", pr, sk.done);
+        } else {
+            CHECK(r == 1 && i1.k == kn && i1.sr_method == i0.sr_method, "%ls: Auto picks no anime upscaler: nothing changes (r %d)", pr, r);
+        }
+        close_(pc);
+    }
+    // (b) the same over P427's streams: reopen 0 -> x == min(open, anime Auto) with the anime upscaler; 1 -> the anime-Auto
+    // open runs no anime upscaler and the open is untouched; never above the open's
+    {
+        const uint32_t srcs[][2] = { { 1920, 1080 }, { 1280, 720 }, { 1440, 1080 }, { 960, 540 } };
+        const int fpss[] = { 24, 30, 60 };
+        const double hzs[] = { 240, 165, 144, 120 };
+        const uint32_t outs[][2] = { { 3840, 2160 }, { 5120, 2880 }, { 2560, 1440 } };
+        int rows = 0, reopened = 0, lowered = 0, kept = 0;
+        for (const wchar_t* pr : { L"Visuals", L"Smoothness" }) for (auto& sz : srcs) for (int fps : fpss) for (double hz : hzs) for (auto& o : outs) {
+            pm_pc_cfg c = Base1080(); c.width = sz[0]; c.height = sz[1]; c.fps_num = fps; c.display_hz = hz;
+            Preset(pr);
+            pm_pc_cfg da = DrawnSr(c); da.out_width = o[0]; da.out_height = o[1];
+            int ka = 0, kn = 0, k2 = 0;
+            pm_pc* f = open_(&da, &ka, err, sizeof(err));
+            const pm_pc_info ia = f ? Info(f) : pm_pc_info{};
+            if (f) close_(f);
+            const pm_pc_cfg ko = KodiOpen(c, o[0], o[1]);
+            pm_pc* pc = open_(&ko, &kn, err, sizeof(err));
+            if (!pc) { CHECK(false, "Kodi's open %ux%u: %s", sz[0], sz[1], err); continue; }
+            const pm_pc_info i0 = Info(pc);
+            const int r = reopen_(pc, &da, &k2, err, sizeof(err));
+            const pm_pc_info i1 = Info(pc);
+            close_(pc);
+            ++rows;
+            CHECK(i1.k <= i0.k, "%ux%u %d fps %.0f Hz -> %ux%u %ls: x%d above the open's x%d", sz[0], sz[1], fps, hz, o[0], o[1], pr, i1.k, i0.k);
+            if (r == 0) {
+                ++reopened; if (i1.k < i0.k) ++lowered;
+                CHECK(i1.sr_method == PUSHCORE_SR_METHOD_PMML && i1.k == std::min(kn, ka), "%ux%u %d fps %.0f Hz -> %ux%u %ls: reopen x%d method %u, expected x%d (open x%d, anime Auto x%d)",
+                      sz[0], sz[1], fps, hz, o[0], o[1], pr, i1.k, i1.sr_method, std::min(kn, ka), kn, ka);
+            } else {
+                ++kept;
+                CHECK(r == 1 && ia.sr_method != PUSHCORE_SR_METHOD_PMML && i1.k == i0.k && i1.sr_method == i0.sr_method,
+                      "%ux%u %d fps %.0f Hz -> %ux%u %ls: not reopened (r %d) although anime Auto runs method %u", sz[0], sz[1], fps, hz, o[0], o[1], pr, r, ia.sr_method);
+            }
+        }
+        std::printf("  Kodi sequence rows: %d; reopened %d (step lowered on %d), kept the open %d%s\n", rows, reopened, lowered, kept,
+                    lowered ? "" : "; NOT EXERCISED: no row lowered the step");
+    }
+    SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", nullptr);
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc < 4) { std::printf("usage: pm_pc_abi_test <pm_pushcore.dll> <stub core folder> <scratch folder>\n"); return 2; }
@@ -323,6 +857,7 @@ int wmain(int argc, wchar_t** argv)
     DeleteFileW(g_log.c_str());
     SetEnvironmentVariableW(L"PUSHCORE_STUB_LOG", g_log.c_str());
     SetEnvironmentVariableW(L"PUSHCORE_STUB_SR", L"1");
+    SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_PRESET", nullptr);   // rows 1-5 as every caller before P416 (no hook)
     HMODULE b = LoadLibraryW(argv[1]);
     if (!b) { std::printf("cannot load %ls\n", argv[1]); return 1; }
 #define GET(v, t, n) v = reinterpret_cast<t>(GetProcAddress(b, n))
@@ -336,6 +871,11 @@ int wmain(int argc, wchar_t** argv)
     TestSrPlanes();
     TestDrawn();
     TestSrZeroCopy();
+    GET(reopen_, pm_pc_reopen_drawn_fn, "pm_pc_reopen_drawn"); GET(animeStep_, pm_pc_anime_step_fn, "pm_pc_anime_step");
+    CHECK(reopen_ != nullptr, "pm_pc_reopen_drawn exported");
+    if (reopen_) TestP416();
+    if (reopen_) TestP427();
+    if (reopen_) TestP431();
     std::printf(fails ? "pm_pc_abi_test: %d of %d checks FAILED\n" : "pm_pc_abi_test: %d checks passed\n", fails ? fails : checks, checks);
     return fails ? 1 : 0;
 }
