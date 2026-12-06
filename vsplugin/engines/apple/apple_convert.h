@@ -243,6 +243,8 @@ struct AppleK { int k = 1; std::string why; };
 // accepted all four configurations at 720p, 1080p and 4K), so x = 4 is x16's native grid, and frame-rate conversion
 // takes any phase. The engine's self-test still decides whether a grid really runs here.
 inline constexpr int kAppleMaxK = 16;
+// the multiplier Engine::Configure runs: 1..kAppleMaxK (it once stopped at 8, so x9-x16 ran as x8)
+inline int EngineK(int k) { return std::clamp(k, 1, kAppleMaxK); }
 // smoother: 0 Auto, 1 off, 2..16 fixed; displayHz <= 0 unknown (Auto then aims at x2)
 inline AppleK DecideAppleK(int smoother, double srcFps, double displayHz)
 {
@@ -371,6 +373,27 @@ inline SrOrderResult DecideSrOrder(const SrInputs& in)
     }
     (void)editingOk;
     return r;
+}
+// Auto's content hint for the upscaler order (SrInputs::anime), from the picture: a pinned setting (Content = anime |
+// live) wins; otherwise the measured class (content_detect.h: 1 drawn = anime; 0 still measuring and every other
+// class = live action, the safe side until the first decision)
+struct SrContent { bool anime = false, pinned = false; };
+inline SrContent SrContentFor(std::string setting, int measuredCls)
+{
+    for (auto& c : setting) c = char(std::tolower(static_cast<unsigned char>(c)));
+    SrContent r;
+    if (setting == "anime" || setting == "live") { r.pinned = true; r.anime = setting == "anime"; return r; }
+    r.anime = measuredCls == 1;
+    return r;
+}
+// a running upscaler was chosen with 'used'; the measured class has since decided otherwise: true when setting the
+// engine up again would change Auto's order (super resolution running, mode auto or x2, the hint not pinned)
+inline bool SrContentRedo(const SrContent& used, int measuredCls, std::string srMode, bool srRunning)
+{
+    for (auto& c : srMode) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (!srMode.empty() && srMode[0] == 'x') srMode = srMode.substr(1);
+    const bool orderFollowsContent = srMode.empty() || srMode == "auto" || srMode == "2";
+    return !used.pinned && srRunning && orderFollowsContent && measuredCls != 0 && (measuredCls == 1) != used.anime;
 }
 // Configure's real-time check: per source frame the chain runs one interpolation call (fiMs, for all phases), the
 // optical flow (flowMs) and k super-resolution calls (srMs each); it must fit Ladder's share of the frame interval

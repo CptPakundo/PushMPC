@@ -240,6 +240,30 @@ static void TestDecisions()
     CHECK(kAppleMaxK == 16 && DecideAppleK(16, 24, 60).k == 16 && DecideAppleK(20, 24, 60).k == 16 && DecideAppleK(12, 24, 60).k == 12, "fixed up to x16 (the other engines' ceiling)");
     CHECK(DecideAppleK(0, 24, 400).k == 16, "Auto 24 -> 400 Hz: x16 (shortest hold, no even cadence below it)");
     CHECK(DecideAppleK(0, 23.976, 480).k == 10, "Auto 24 -> 480 Hz: x10, the even cadence (x16 holds as long)");
+    // the engine runs what was decided, up to x16 (Configure once clamped to 8: 24p at 240 Hz ran x8, x16's grid never)
+    CHECK(EngineK(DecideAppleK(0, 23.976, 240).k) == 10 && EngineK(16) == 16 && EngineK(9) == 9 && EngineK(40) == 16 && EngineK(0) == 1 && EngineK(-3) == 1, "engine k: 1..16");
+    { bool g4 = true; for (int k = 9; k <= 16; ++k) g4 &= ExponentFor(k) == 4; CHECK(g4, "x9-x16: the sixteenth grid"); }
+    {   // held frames at x16: a span of 8 makes 127 frames (the engine's largest pair), exact under FRC
+        const PhasePlan h = MakePlan(16 * 8, 0, true);
+        CHECK(int(h.slot.size()) == 127 && int(h.phases.size()) == 127 && h.maxError < 1e-6, "x16 span 8: 127 exact phases");
+        const PhasePlan g = MakePlan(16 * 8, 4);
+        CHECK(int(g.slot.size()) == 127 && g.maxError <= 1.0 / 32 + 1e-9, "x16 span 8 on the sixteenth grid: max error %.4f", g.maxError);
+    }
+    // the upscaler order's content hint: pinned setting wins, else the measured class (1 drawn = anime)
+    CHECK(SrContentFor("", 0).anime == false && !SrContentFor("", 0).pinned, "measuring: live action, not pinned");
+    CHECK(SrContentFor("auto", 1).anime && !SrContentFor("auto", 1).pinned, "measured drawn: anime");
+    CHECK(!SrContentFor("", 3).anime && !SrContentFor("", 2).anime, "measured not drawn / CG class: live action");
+    CHECK(SrContentFor("Anime", 3).anime && SrContentFor("Anime", 3).pinned && !SrContentFor("LIVE", 1).anime && SrContentFor("LIVE", 1).pinned, "pinned setting wins over the measurement");
+    {
+        const SrContent live = SrContentFor("", 0), pin = SrContentFor("live", 0);
+        CHECK(SrContentRedo(live, 1, "auto", true), "chosen while measuring, then anime: set up again");
+        CHECK(!SrContentRedo(live, 0, "auto", true) && !SrContentRedo(live, 3, "auto", true), "still measuring / live: no change");
+        CHECK(!SrContentRedo(live, 1, "auto", false), "no super resolution running: nothing to change");
+        CHECK(!SrContentRedo(pin, 1, "auto", true), "pinned: the measurement does not change it");
+        CHECK(SrContentRedo(live, 1, "x2", true) && SrContentRedo(live, 1, "", true) && !SrContentRedo(live, 1, "4", true) && !SrContentRedo(live, 1, "artcnn", true) && !SrContentRedo(live, 1, "off", true),
+              "only Auto's / x2's order follows the content");
+        CHECK(SrContentRedo(SrContentFor("", 1), 3, "auto", true), "chosen for anime, then measured live: set up again");
+    }
     const std::vector<float> f24 = { 2.0f, 4.0f };
     CHECK(DecideSr("auto", 1920, 1080, f24).factor == 2, "Auto SR 1080p -> x2");
     CHECK(DecideSr("auto", 1280, 720, f24).factor == 2, "Auto SR 720p -> x2");

@@ -1098,7 +1098,7 @@ bool Engine::Configure(const Config& c, std::string& err, std::string& info)
     @autoreleasepool {
         Impl& d = *m;
         d.cfg = c;
-        d.cfg.k = std::clamp(c.k, 1, 8);
+        d.cfg.k = EngineK(c.k);   // up to kAppleMaxK: x16's own grid, FRC for x9-x15 (the candidate order below)
         d.colour = c.colour;
         const Caps& caps = Probe();
         const int w = c.width, h = c.height;
