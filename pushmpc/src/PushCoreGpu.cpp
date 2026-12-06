@@ -2379,7 +2379,8 @@ struct PushCore {
         }
         imm->CSSetUnorderedAccessViews(0, nu, oldUav, nullptr); for (auto* v : oldUav) if (v) v->Release();
         static bool sfLogged = false;   // P644g TEST ONLY: one blocking read-back of the float seed (and the integer seed), first call only
-        if (!sfLogged) {
+        static const bool sfAll = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_SEEDLOG"); return e && std::strcmp(e, "1") == 0; }();   // P647g TEST ONLY: =1 logs every call
+        if (!sfLogged || sfAll) {
             sfLogged = true; D3D11_BUFFER_DESC sbd{}; sbd.ByteWidth = 16; sbd.Usage = D3D11_USAGE_STAGING; sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             ComPtr<ID3D11Buffer> st; float f[2][4] = {}; int q[2][2] = {}; bool rd = SUCCEEDED(d11->CreateBuffer(&sbd, nullptr, &st));
             for (int k = 0; rd && k < 2; ++k) {
