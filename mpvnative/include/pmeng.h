@@ -31,11 +31,12 @@ extern "C" {
  *   minor 2: comb_new / comb_push / comb_counts / comb_free (interlaced input, measured in the picture).
  *   minor 3: comb_cadence (telecine, measured in the picture).
  *   minor 4: comb_order (the field-order counts behind the interlace verdict, for the log).
+ *   minor 5: comb_flag (the frame's own interlace flag for the meter), comb_skipped (doubled-ambiguous frames, for the log).
  * A module that does not know a memory kind answers through pmeng_output.mem (PMENG_MEM_CPU: the filter's copy
  * fallback) or fails open (the filter retries with PMENG_MEM_CPU). New fields of pmeng_device and pmeng_output are read
  * only when struct_size covers them; pmeng_image's CUDA fields only when mem is PMENG_MEM_CUDA (which only a filter of
  * minor 1 or later sends). */
-#define PMENG_ABI_MINOR 3u
+#define PMENG_ABI_MINOR 5u
 
 #if defined(_WIN32)
 #define PMENG_EXPORT __declspec(dllexport)
@@ -196,6 +197,14 @@ typedef struct pmeng_api {
     /* minor 4: the field-order counts the combing verdict is made of (CombMeter): moving frames judged, and those that
        sided with top / bottom field first. For the log. Present when struct_size covers it. */
     void (*comb_order)(void* c, int* judged, int* top, int* bottom);
+    /* minor 5: comb_flag: the stream's own interlace flag for the frame the NEXT comb_push hands over (+1 interlaced,
+       0 a progressive the stream states, -1 unknown); it applies to that one push, so set it before every push. It only
+       breaks the tie on line-doubled frames that a 1-line-per-field roll shares with a doubled progressive scroll
+       (content_detect.h CombMeter); a filter that never calls it (older than minor 5) gives the meter -1.
+       comb_skipped: those frames left unjudged for want of a flag (CombMeter::skippedDoubled); 24 or more at the give-up
+       = doubled-ambiguous, not a still. Present when struct_size covers them. */
+    void (*comb_flag)(void* c, int flag);
+    int (*comb_skipped)(void* c);
 } pmeng_api;
 
 typedef const pmeng_api* (*pmeng_get_api_fn)(uint32_t abi_version);

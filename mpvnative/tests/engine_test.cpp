@@ -1030,6 +1030,45 @@ static void TestComb(const pmeng_api* api)
         std::printf("telecine (engine module): %s -> %s, %d of %d moving frames combed after %d frames\n", video ? "60i video" : "2:3 pulldown",
                     cv == 2 ? "telecine" : cv == 1 ? "no telecine" : "measuring", cc, cm, n);
     }
+    // the frame's flag (minor 5): a 720x480 top-field-first roll of one line per field (the same pixels as a line-doubled
+    // progressive scroll, portable_test's P792 row). comb_flag(+1) on every frame -> interlaced; no comb_flag (what an
+    // older filter does) -> the meter sees -1: still measuring at the give-up, the frames counted by comb_skipped
+    // (doubled-ambiguous). The filter's size check (vf_pushmpc have_flag) fails on a struct that ends before comb_skipped.
+    const bool haveFlag = api->struct_size >= offsetof(pmeng_api, comb_skipped) + sizeof(api->comb_skipped) && api->comb_flag && api->comb_skipped;
+    CHECK(haveFlag, "the module offers the frame's flag and the doubled-ambiguous count (pmeng minor 5)");
+    if (!haveFlag) return;
+    {
+        pmeng_api old = *api;
+        old.struct_size = uint32_t(offsetof(pmeng_api, comb_flag));
+        CHECK(!(old.struct_size >= offsetof(pmeng_api, comb_skipped) + sizeof(old.comb_skipped)), "a minor-4 struct size does not cover comb_flag / comb_skipped");
+    }
+    const int rw = 720, rh = 480;
+    std::vector<uint8_t> f(size_t(rw) * rh);
+    auto roll = [&](int fr) {
+        for (int r = 0; r < rh; ++r) {
+            const int k = 2 * fr + (r & 1);
+            for (int x = 0; x < rw; ++x) {
+                const int yy = r - k;
+                const double s = 128 + 50 * std::sin(x * 0.05 + yy * 0.11) * std::cos(yy * 0.3) + 25 * std::sin(yy * 0.9 + x * 0.013);
+                f[size_t(r) * rw + x] = uint8_t(s < 16 ? 16 : s > 235 ? 235 : s);
+            }
+        }
+    };
+    for (int flagged = 1; flagged >= 0; --flagged) {
+        void* c = api->comb_new();
+        int v = 0, n = 0;
+        for (; n < 240 && v == 0; ++n) {
+            roll(n);
+            if (flagged) api->comb_flag(c, 1);
+            v = api->comb_push(c, f.data(), rw, rw, rh, 1, 0);
+        }
+        const int skipped = api->comb_skipped(c);
+        api->comb_free(c);
+        if (flagged) CHECK(v == 2, "roll, flagged interlaced: verdict %d after %d frames (want 2)", v, n);
+        else CHECK(v == 0 && n == 240 && skipped >= 24, "roll, no flag: verdict %d after %d frames, %d doubled frames unjudged (want 0 at 240, >= 24)", v, n, skipped);
+        std::printf("interlace (engine module): 1-line-per-field roll, %s -> %s after %d frames, %d doubled frames unjudged\n", flagged ? "flag +1" : "no flag",
+                    v == 2 ? "interlaced" : v == 1 ? "progressive" : "measuring", n, skipped);
+    }
 }
 
 int main()

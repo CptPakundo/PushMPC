@@ -8,6 +8,7 @@
 using pushmpc::content::CadenceMeter;
 using pushmpc::content::CombMeter;
 static_assert(CombMeter::kGiveUp == PM_COMB_GIVE_UP, "pm_comb.h's give-up count is CombMeter's");
+static_assert(CombMeter::kNeed == PM_COMB_NEED, "pm_comb.h's moving-frame count is CombMeter's");
 static_assert(int(CombMeter::kInterlaced) == PM_COMB_INTERLACED && int(CombMeter::kProgressive) == PM_COMB_PROGRESSIVE, "verdict codes");
 static_assert(int(CadenceMeter::kTelecine) == PM_CADENCE_TELECINE && int(CadenceMeter::kNone) == PM_CADENCE_NONE, "cadence codes");
 
@@ -54,5 +55,10 @@ extern "C" int pm_comb_cadence(void *c, int *measured, int *combed, int *phase, 
     if (tff) *tff = s ? (s->cad.topFieldFirst() ? 1 : 0) : 1;
     if (frames) *frames = s ? s->pushed : 0;
     return s ? int(s->cad.verdict()) : PM_CADENCE_MEASURING;
+}
+extern "C" int pm_comb_skipped(void *c)
+{
+    auto *s = static_cast<State *>(c);
+    return s ? s->comb.skippedDoubled() : 0;
 }
 extern "C" void pm_comb_free(void *c) { delete static_cast<State *>(c); }

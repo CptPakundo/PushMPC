@@ -268,6 +268,122 @@ int main()
                   ", R " + std::to_string(bob.combed()) + "/" + std::to_string(bob.measured()) + ", top/bottom first " + std::to_string(bob.topFirst()) + "/" +
                   std::to_string(bob.bottomFirst()) + " of " + std::to_string(bob.parityMeasured()));
         }
+        {   // line doubling: a 1-line-per-field roll of interlaced video and a nearest-neighbour line-doubled progressive scroll
+            // give the same pixels (every woven frame has equal row pairs); the stream's flag breaks the tie (+1 interlaced,
+            // 0 progressive, -1 unknown = not judged). sv: a still with vertical detail, any row (negative rows too)
+            auto sv = [](int x, int y) { const double v = 128 + 50 * std::sin(x * 0.05 + y * 0.11) * std::cos(y * 0.3) + 25 * std::sin(y * 0.9 + x * 0.013);
+                                         return uint8_t(v < 16 ? 16 : v > 235 ? 235 : v); };
+            // roll: field k shows the still k lines further on; top field first = even rows from field 2f
+            auto roll = [&](std::vector<uint8_t>& f, int fr, bool tff, bool up) {
+                for (int y = 0; y < h; ++y) { const int k = 2 * fr + ((y & 1) == (tff ? 1 : 0)); for (int x = 0; x < w; ++x) f[size_t(y) * w + x] = sv(x, up ? y + k : y - k); } };
+            // doubled: a 240-row progressive picture moving v source lines per frame, each row shown twice
+            auto dbl = [&](std::vector<uint8_t>& f, int fr, int v) { for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) f[size_t(y) * w + x] = sv(x, (y >> 1) + v * fr); };
+            struct Run { CombMeter::Verdict v; int at; CombMeter c; };
+            // gen(i) fills wv for push i; the result after n pushes (at = the push index the verdict landed on, -1 none)
+            auto runc = [&](int n, int flag, auto&& gen) {
+                Run r{ CombMeter::kMeasuring, -1, CombMeter() };
+                for (int i = 0; i < n; ++i) { gen(i); if (r.c.Push(wv.data(), w, w, h, 0, flag) != CombMeter::kMeasuring && r.at < 0) r.at = i; }
+                r.v = r.c.verdict(); return r;
+            };
+            auto desc = [](const Run& r) { return std::string(r.v == CombMeter::kInterlaced ? "interlaced" : r.v == CombMeter::kProgressive ? "progressive" : "measuring") +
+                " @" + std::to_string(r.at) + ", top/bottom first " + std::to_string(r.c.topFirst()) + "/" + std::to_string(r.c.bottomFirst()) + " of " +
+                std::to_string(r.c.parityMeasured()) + ", doubled " + std::to_string(r.c.doubledFrames()) + ", skipped " + std::to_string(r.c.skippedDoubled()); };
+            for (int tff = 0; tff < 2; ++tff)
+                for (int up = 0; up < 2; ++up) {
+                    const std::string nm = std::string("doubling: a 1-line-per-field roll (") + (tff ? "top" : "bottom") + " first, " + (up ? "up" : "down") + ")";
+                    const auto g = [&](int i) { roll(wv, i, tff != 0, up != 0); };
+                    const Run p = runc(80, 1, g), z = runc(80, 0, g), u = runc(80, -1, g);
+                    Check(p.v == CombMeter::kInterlaced && p.at == 25 && std::max(p.c.topFirst(), p.c.bottomFirst()) == 24, nm + " flagged interlaced -> interlaced at 25", desc(p));
+                    Check(z.v == CombMeter::kProgressive && z.at == 25, nm + " flagged progressive -> progressive at 25", desc(z));
+                    Check(u.v == CombMeter::kMeasuring && u.c.skippedDoubled() == 78 && u.c.parityMeasured() == 0, nm + " flag unknown -> not judged (the route gives up)", desc(u));
+                }
+            {   // the flag of the JUDGED frame (the one pushed before) is the one used: flags alternate unknown / interlaced
+                Run r{ CombMeter::kMeasuring, -1, CombMeter() };
+                for (int i = 0; i < 80; ++i) { roll(wv, i, true, false); if (r.c.Push(wv.data(), w, w, h, 0, (i & 1) ? 1 : -1) != CombMeter::kMeasuring && r.at < 0) r.at = i; }
+                r.v = r.c.verdict();
+                Check(r.v == CombMeter::kInterlaced && r.at == 48 && r.c.skippedDoubled() == 23, "doubling: alternating flags -> each frame judged on its own flag (interlaced at 48, 23 skipped)", desc(r));
+                // a rejected frame (no picture) between frames: its flag must not reach the frame judged next
+                Run a{ CombMeter::kMeasuring, -1, CombMeter() }, b{ CombMeter::kMeasuring, -1, CombMeter() };
+                for (int i = 0; i < 40; ++i) {
+                    roll(wv, i, true, false);
+                    a.c.Push(wv.data(), w, w, h, 0, -1);
+                    b.c.Push(wv.data(), w, w, h, 0, -1); b.c.Push<uint8_t>(nullptr, w, w, h, 0, 1);
+                }
+                a.v = a.c.verdict(); b.v = b.c.verdict();
+                Check(b.v == a.v && b.c.skippedDoubled() == a.c.skippedDoubled() && b.c.parityMeasured() == a.c.parityMeasured(),
+                      "doubling: a rejected frame's flag does not reach the next judged frame", desc(a) + " | with rejected frames: " + desc(b));
+            }
+            for (int k = 0; k < 3; ++k) {
+                const int v = k == 0 ? 1 : k == 1 ? -1 : -8;   // v1 up (the picture moves up), v1 down, v8 down
+                const std::string nm = "doubling: a line-doubled progressive scroll " + std::to_string(std::abs(v)) + (v > 0 ? " line up" : " line(s) down");
+                const auto g = [&](int i) { dbl(wv, i, v); };
+                const Run p = runc(80, 1, g), z = runc(80, 0, g), u = runc(80, -1, g);
+                Check(z.v == CombMeter::kProgressive && z.at == 25, nm + " flagged progressive -> progressive at 25", desc(z));
+                if (k < 2) {
+                    Check(p.v == CombMeter::kInterlaced && p.at == 25, nm + " flagged interlaced -> interlaced at 25 (the flag is believed)", desc(p));
+                    Check(u.v == CombMeter::kMeasuring && u.c.skippedDoubled() >= 24, nm + " flag unknown -> not judged", desc(u));
+                } else {
+                    Check(p.v == CombMeter::kProgressive && p.at == 25, nm + " flagged interlaced -> progressive at 25 (no order as measured either)", desc(p));
+                    Check(u.v != CombMeter::kInterlaced, nm + " flag unknown -> never interlaced", desc(u));
+                }
+            }
+            for (int rl : { 24, 60 }) {   // a roll, then 60i video (the woven pan above)
+                const auto g = [&](int i) {
+                    if (i < rl) { roll(wv, i, true, false); return; }
+                    frame(f0, i / 60.0); frame(f1, (i + 0.5) / 60.0);
+                    for (int y = 0; y < h; ++y) std::copy_n((y & 1 ? f1 : f0).data() + size_t(y) * w, w, wv.data() + size_t(y) * w);
+                };
+                const std::string nm = "doubling: a " + std::to_string(rl) + "-frame roll then 60i video";
+                const Run p = runc(rl + 60, 1, g), z = runc(rl + 60, 0, g), u = runc(rl + 60, -1, g);
+                Check(u.v == CombMeter::kInterlaced && u.at >= rl + 24 && u.at <= rl + 28, nm + ", flag unknown -> interlaced on the video's first 24 frames", desc(u));
+                Check(p.v == CombMeter::kInterlaced && p.at == 25, nm + ", flagged interlaced -> interlaced at 25", desc(p));
+                Check(z.v == CombMeter::kProgressive && z.at == 25, nm + ", flagged progressive (a wrong flag) -> progressive at 25", desc(z));
+            }
+            {   // a 240-frame roll through the verdict the DirectShow filter and Kodi decide with (flag unknown: no stated interlaced flag)
+                InterlaceMeter im;
+                for (int i = 0; i < 270 && im.verdict() == InterlaceMeter::kMeasuring; ++i) {
+                    if (i < 240) roll(wv, i, true, false);
+                    else { frame(f0, i / 60.0); frame(f1, (i + 0.5) / 60.0); for (int y = 0; y < h; ++y) std::copy_n((y & 1 ? f1 : f0).data() + size_t(y) * w, w, wv.data() + size_t(y) * w); }
+                    im.Push(wv.data(), w, w, h);
+                }
+                Check(im.verdict() == InterlaceMeter::kProgressive && im.frames() == InterlaceMeter::kGiveUp && im.comb().skippedDoubled() >= 200,
+                      "doubling: a roll filling the whole look gives up as progressive; the skipped doubled count tells it from a still",
+                      std::string(InterlaceVerdictName(im.verdict())) + " after " + std::to_string(im.frames()) + " frames, still " + std::to_string(im.still()) +
+                      ", skipped doubled " + std::to_string(im.comb().skippedDoubled()));
+                Check(im.still() && im.doubledAmbiguous(), "doubling: that give-up is doubled-ambiguous, not a still", "still " + std::to_string(im.still()));
+                for (int fl : { 1, 0 }) {   // the flag passed through InterlaceMeter
+                    InterlaceMeter jm;
+                    for (int i = 0; i < 240 && jm.verdict() == InterlaceMeter::kMeasuring; ++i) { roll(wv, i, true, false); jm.Push(wv.data(), w, w, h, 0, fl); }
+                    const InterlaceMeter::Verdict want = fl ? InterlaceMeter::kInterlaced : InterlaceMeter::kProgressive;
+                    Check(jm.verdict() == want && !jm.still() && !jm.doubledAmbiguous(), std::string("doubling: the roll through InterlaceMeter flagged ") + (fl ? "interlaced -> interlaced" : "progressive -> progressive"),
+                          std::string(InterlaceVerdictName(jm.verdict())) + " after " + std::to_string(jm.frames()) + " frames");
+                }
+            }
+            {   // a doubled progressive scroll, then native progressive motion
+                const auto g = [&](int i) { if (i < 30) dbl(wv, i, -1); else { frame(f0, i / 60.0); wv = f0; } };
+                const Run p = runc(90, 1, g), z = runc(90, 0, g), u = runc(90, -1, g);
+                Check(u.v == CombMeter::kProgressive && u.at >= 54 && u.at <= 58, "doubling: a doubled scroll then native motion, flag unknown -> progressive after the native frames", desc(u));
+                Check(z.v == CombMeter::kProgressive && z.at == 25, "doubling: a doubled scroll then native motion, flagged progressive -> progressive at 25", desc(z));
+                Check(p.v == CombMeter::kInterlaced && p.at == 25, "doubling: a doubled scroll then native motion, flagged interlaced (a wrong flag) -> interlaced at 25", desc(p));
+            }
+            {   // 60i video line-doubled (nearest, both axes, 1440 x 960; the meter reads the centre 1280 x 720): its rows before
+                // the doubling show the field order, so it stays interlaced whatever the flag
+                const int W2 = 2 * w, H2 = 2 * h;
+                std::vector<uint8_t> big(size_t(W2) * H2);
+                for (int flag : { 1, 0, -1 }) {
+                    CombMeter c; int at = -1;
+                    for (int i = 0; i < 60; ++i) {
+                        frame(f0, i / 60.0); frame(f1, (i + 0.5) / 60.0);
+                        for (int y = 0; y < H2; ++y) { const uint8_t* s = ((y >> 1) & 1 ? f1 : f0).data() + size_t(y >> 1) * w; for (int x = 0; x < W2; ++x) big[size_t(y) * W2 + x] = s[x >> 1]; }
+                        if (c.Push(big.data(), W2, W2, H2, 0, flag) != CombMeter::kMeasuring && at < 0) at = i;
+                    }
+                    Check(c.verdict() == CombMeter::kInterlaced && c.doubledFrames() > 0 && c.topFirst() * 2 >= c.parityMeasured(),
+                          "doubling: line-doubled 60i video stays interlaced, top field first (flag " + std::to_string(flag) + ")",
+                          "@" + std::to_string(at) + ", top/bottom first " + std::to_string(c.topFirst()) + "/" + std::to_string(c.bottomFirst()) + " of " +
+                          std::to_string(c.parityMeasured()) + ", doubled " + std::to_string(c.doubledFrames()));
+                }
+            }
+        }
         IntervalMeter iv; double t = 0;
         for (int i = 0; i < 40; ++i) { t += (i % 2 ? 0.042 : 0.041); iv.Push(t, false); }   // Matroska ms rounding of 24p
         Check(std::fabs(iv.fps() - 23.98) < 0.4, "interval: a 24p body (ms timestamps) measures 24 fps whatever the tag", std::to_string(iv.fps()));
@@ -311,6 +427,7 @@ int main()
         Check(alone.verdict() == CombMeter::kInterlaced, "telecine: the field order alone calls 2:3 pulldown interlaced (the cadence wins below)",
               std::string(alone.verdict() == CombMeter::kInterlaced ? "interlaced" : "progressive") + ", R " + std::to_string(alone.combed()) + "/" + std::to_string(alone.measured()) +
               ", top/bottom first " + std::to_string(alone.topFirst()) + "/" + std::to_string(alone.bottomFirst()) + " of " + std::to_string(alone.parityMeasured()));
+        Check(alone.doubledFrames() == 0, "telecine: field-repeat frames are not taken for line doubling", std::to_string(alone.doubledFrames()));
         Check(m.verdict() == InterlaceMeter::kTelecine && m.cadence().topFieldFirst(), "telecine: 2:3 pulldown (8-bit) is telecine, top field first", counts(m));
         m = run(kFilm, true, nullptr, InterlaceMeter::kGiveUp);
         Check(m.verdict() == InterlaceMeter::kTelecine, "telecine: 2:3 pulldown in P010 words (the filter's 10-bit input) is telecine", counts(m));
@@ -322,6 +439,17 @@ int main()
         Check(m.verdict() == InterlaceMeter::kProgressive && m.still() && m.frames() == InterlaceMeter::kGiveUp, "telecine: a still picture gives up as progressive after kGiveUp frames", counts(m));
         m = run(kVideo, false, nullptr, 30);   // a short probe: the combing decided, the cadence not yet
         Check(m.verdict() == InterlaceMeter::kInterlaced, "telecine: a probe that ends early keeps the combing verdict (Finish)", counts(m));
+        {   // the DirectShow filter's give-up counts samples the meter never got, so it can come while the meter still
+            // measures: 30 frames of 60i video (no flag, as the filter passes an unflagged sample) leave the combing decided
+            // and the cadence pending; Finish() then gives interlaced, not a still
+            InterlaceMeter g;
+            for (int n = 0; n < 30; ++n) { frame(kVideo, n); g.Push(y.data(), w, w, h, 0, -1); }
+            const bool pending = g.verdict() == InterlaceMeter::kMeasuring && g.comb().verdict() == CombMeter::kInterlaced &&
+                                 g.cadence().verdict() == CadenceMeter::kMeasuring;
+            const InterlaceMeter::Verdict f = g.Finish();
+            Check(pending && f == InterlaceMeter::kInterlaced && !g.still() && !g.doubledAmbiguous(),
+                  "telecine: the filter's early give-up (combing decided, cadence pending) -> Finish -> interlaced", std::string(pending ? "pending, " : "NOT pending, ") + counts(g));
+        }
     }
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
