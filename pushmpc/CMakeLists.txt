@@ -170,6 +170,11 @@ target_compile_options(zluda_vsr_test PRIVATE /utf-8)
 target_compile_definitions(zluda_vsr_test PRIVATE UNICODE _UNICODE)
 target_include_directories(zluda_vsr_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(zluda_vsr_test PRIVATE d3d12 dxgi advapi32 user32)
+# P639: DirectML VFG's pure capability / clamp rows (compile-time; no GPU)
+add_executable(dmlvfg_caps_test tools/dmlvfg_caps_test.cpp)
+target_compile_features(dmlvfg_caps_test PRIVATE cxx_std_20)
+target_compile_options(dmlvfg_caps_test PRIVATE /utf-8)
+target_include_directories(dmlvfg_caps_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 # G11: AMD's GPU EP for PushFlow (pmml): asks Windows ML's EP catalog for AMDGPUExecutionProvider and writes
 # eps\amdgpu\ep.json (Setup runs it; shipped in core\). No build dependency: the catalog's C API is loaded at run time.

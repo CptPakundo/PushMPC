@@ -6822,8 +6822,8 @@ void CPushMpcFilter::AutoLoop()
                         m_gpu.available &= ~(1u << pm::CapOf(bad));
                         m_gpu.reason[pm::CapOf(bad)] = L"did not start here (" + m_fgRunNote + L")";
                         { std::lock_guard<std::mutex> sl(g_statusLock); g_gpu = m_gpu; }
-                        LogW(std::format(L"Auto: {} did not start ({}); pushcore runs {}; not chosen again in this session", pm::FgMethodLabel(bad), m_fgRunNote,
-                                         pm::FgMethodLabel(MethodOf(st.fgBackend))));
+                        LogW(std::format(L"Auto: {} did not start ({}); pushcore runs {}; not chosen again in this session", pm::FgMethodLabel(bad, m_gpu), m_fgRunNote,
+                                         pm::FgMethodLabel(MethodOf(st.fgBackend), m_gpu)));
                     }
                 }
             }
@@ -6921,13 +6921,14 @@ void CPushMpcFilter::AutoLoop()
         const double interval = 1000.0 / std::max(1.0, src.fps);
         const std::wstring gpu = m_gpuMsNow > 0 ? std::format(L"GPU {:.1f} ms per source frame ({:.0f} % of {:.1f} ms)", m_gpuMsNow, 100.0 * m_gpuMsNow / interval, interval) : L"GPU time not measured yet";
         PushCoreSettings applied;
-        { std::lock_guard<std::mutex> lk(m_autoLock); applied = m_applied; }
+        pm::Gpu labelGpu; labelGpu.family = pm::kFamUnknown;   // P654: the method's name on this GPU (DirectML VFG off NVIDIA)
+        { std::lock_guard<std::mutex> lk(m_autoLock); applied = m_applied; if (m_gpuKnown) labelGpu.family = m_gpu.family; }
         std::wstring running = L"not running";
         if (m_mode == Mode::Active) {
             const pm::FgMethod rm = MethodOf(m_fgRun);
             const int rq = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
             running = !KnownFg(m_fgRun) || applied.multiplier < 2 ? std::wstring(L"off")
-                    : std::format(L"{} {}x{}, cut guard {}", pm::FgMethodLabel(rm), std::min<int>(int(applied.multiplier), pm::MaxMultiplier(rm)),
+                    : std::format(L"{} {}x{}, cut guard {}", pm::FgMethodLabel(rm, labelGpu), std::min<int>(int(applied.multiplier), pm::MaxMultiplier(rm)),
                                   *pm::QualityName(rm, rq) ? std::wstring(L" ") + pm::QualityName(rm, rq) : std::wstring(), m_cutGuardRun ? (c.guardNote.empty() ? std::wstring(L"on") : L"on, " + c.guardNote) : std::wstring(L"off"));
             if (applied.multiplier >= 2 && KnownFg(m_fgRun) && m_subtitleState)
                 running += m_subtitleState == 1 ? (m_subtitlePixels ? std::format(L", subtitle hold on ({} px held)", m_subtitlePixels) : std::wstring(L", subtitle hold on"))
@@ -7702,7 +7703,7 @@ private:
         // a GPU limit and missing files are told apart (pushcore's hardware bit: the GPU could run it with its files)
         auto item = [&](const wchar_t* label, uint32_t cap) {
             return std::wstring(label) + (!m_capsKnown || m_capsGpu.has(cap) ? L"" : m_capsGpu.hw(cap) ? L" (files missing)" : L" (not on this GPU)"); };
-        const std::wstring f[] = { L"Auto", item(L"NVIDIA VFG", pm::kCapVfg), item(L"DLSS-G", pm::kCapDlssg), item(L"PushFlow", pm::kCapPushFlow),
+        const std::wstring f[] = { L"Auto", item(m_capsKnown && !m_capsGpu.nvidia() ? L"DirectML VFG (Experimental)" : L"NVIDIA VFG", pm::kCapVfg), item(L"DLSS-G", pm::kCapDlssg), item(L"PushFlow", pm::kCapPushFlow),
                                    item(m_capsGpu.family == pm::kRdna4 ? L"FSR 4 FG" : L"FSR 3.1 FG", pm::kCapFsrFg), item(L"AMD FRC", pm::kCapFrc), item(L"NVOF FG (NVIDIA optical flow + FSR)", pm::kCapNvofFg),
                                    item(L"XeSS FG (Intel)", pm::kCapXefg), item(L"Intel VPL frame interpolation", pm::kCapVplFi) };
         SendDlgItemMessageW(m_Dlg, IDC_PM_FGMETHOD, CB_RESETCONTENT, 0, 0);
@@ -7730,7 +7731,7 @@ private:
             const int f = ComboSel(m_Dlg, IDC_PM_FGMETHOD), u = ComboSel(m_Dlg, IDC_PM_UPSCALER);
             const uint32_t fc[] = { 0, pm::kCapVfg, pm::kCapDlssg, pm::kCapPushFlow, pm::kCapFsrFg, pm::kCapFrc, pm::kCapNvofFg, pm::kCapXefg, pm::kCapVplFi };
             const uint32_t uc[] = { 0, pm::kCapRtxVsr, pm::kCapFsrSr, pm::kCapNis, pm::kCapXessSr, pm::kCapIvsr, pm::kCapAnimeSr };
-            if (f > 0 && f < int(std::size(fc)) && !m_capsGpu.has(fc[f])) note += std::format(L"{}: {}; Auto's method is used. ", pm::FgMethodLabel(pm::FgMethod(f)), m_capsGpu.reason[fc[f]]);
+            if (f > 0 && f < int(std::size(fc)) && !m_capsGpu.has(fc[f])) note += std::format(L"{}: {}; Auto's method is used. ", f == 1 && !m_capsGpu.nvidia() ? L"DirectML VFG (Experimental)" : pm::FgMethodLabel(pm::FgMethod(f)), m_capsGpu.reason[fc[f]]);
             if (u > 0 && u < int(std::size(uc)) && !m_capsGpu.has(uc[u])) note += std::format(L"Upscaler: {}; Auto's is used. ", m_capsGpu.reason[uc[u]]);
             if (!m_capsGpu.has(pm::kCapVsrFamilies)) note += L"Upscale style: " + m_capsGpu.reason[pm::kCapVsrFamilies] + L". ";
             if (!m_capsGpu.has(pm::kCapNr)) note += L"Neural Rendering: " + m_capsGpu.reason[pm::kCapNr] + L". ";

@@ -56,6 +56,8 @@
 #include "veyra/ngx/FgCompatibilitySession.h"   // processHealthy: Transfusion's in-process patches rolled back cleanly
 #include "veyra/pipeline/VfxSrBackend.h"     // runtimeAvailable: the VFX VideoSuperRes files (high bitrate / streaming)
 #include "veyra/pipeline/VfgBackend.h"
+#include "veyra/pipeline/VfgAmdDmlBackend.h"   // P633: DirectML VFG (AmdVfg) file probes
+#include "pushmpc/dmlvfg_caps.h"
 #include "veyra/pipeline/Rdna3NrBackend.h"
 #include "PushCoreIntel.h"                   // Intel VSR (before the graph) and Intel VPL frame interpolation (after it)
 #include "PushCoreIntelVsr.h"
@@ -571,6 +573,40 @@ pmu::UnlockDecision communityDecision(pmu::Unlock u, uint32_t vendor, uint32_t d
 // HLX FSR 4 is loaded once per process (the FidelityFX loader finds its provider by name): the folder this process uses
 std::atomic<int> gHlxFsr4Process{0};   // 0 = not decided, 1 = HLX FSR 4, 2 = AMD's (after a failed HLX self-test)
 
+// P643: TEST ONLY switch PUSHMPC_TEST_DMLVFG_ANY=1 (the engine reads the same one): DirectML VFG on an NVIDIA adapter too,
+// to prove the backend on a card here. Read in this one place; unset = no change. Logged once when active.
+bool dmlVfgTestAny() {
+    static const bool on = [] {
+        wchar_t v[4] = {};
+        const bool set = GetEnvironmentVariableW(L"PUSHMPC_TEST_DMLVFG_ANY", v, 4) == 1 && v[0] == L'1';
+        if (set) veyra::log::info("pushcore", "PUSHMPC_TEST_DMLVFG_ANY=1: DirectML VFG allowed on NVIDIA adapters (TEST ONLY)");
+        return set;
+    }();
+    return on;
+}
+// P633: DirectML VFG on a non-NVIDIA adapter (pushmpc/dmlvfg_caps.h): the engine's own file probes + the unlock decision
+pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, const LUID& luid, const std::wstring& rt) {
+    // P643: under the test switch an NVIDIA adapter is decided as a non-NVIDIA one (the self-test key keeps the real ids)
+    const uint32_t vendor = (realVendor == 0x10DE && dmlVfgTestAny()) ? 0x1002u : realVendor;
+    using veyra::pipeline::VfgAmdDmlBackend;
+    pushmpc::dmlvfg::Files f;
+    f.compiledIn = VfgAmdDmlBackend::compiledIn();
+    f.dmlOrt = f.compiledIn && VfgAmdDmlBackend::dmlRuntimeAvailable(rt);
+    f.modelDll = f.compiledIn && VfgAmdDmlBackend::modelDllAvailable(rt);
+    f.shaders = f.compiledIn && VfgAmdDmlBackend::shadersAvailable();
+    const bool files = f.compiledIn && f.dmlOrt && f.modelDll && f.shaders;
+    const bool off = pmu::ReadUnlockMode(pmu::Unlock::DmlVfg) == pmu::UnlockMode::Off;
+    bool allows = false;
+    if (vendor != 0x10DE && !off && files) {
+        const pmu::UnlockDecision u = communityDecision(pmu::Unlock::DmlVfg, realVendor, device, luid, true, L"DirectML VFG is not installed");
+        allows = u.on || u.runSelfTest;
+    }
+    return pushmpc::dmlvfg::Decide(vendor, false, f, off, allows);
+}
+pushmpc::dmlvfg::Decision dmlVfgDecide(const DXGI_ADAPTER_DESC1& d, const std::wstring& rt) {
+    return dmlVfgDecide(d.VendorId, d.DeviceId, d.AdapterLuid, rt);
+}
+
 void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeDir, PushCoreCaps& c) {
     const std::wstring name = d.Description;
     const uint32_t v = d.VendorId, fam = familyOf(v, name);
@@ -607,8 +643,17 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         if (xc.srOn && xc.srMs4k > 0) std::snprintf(c.reason[PUSHCORE_CAP_XESS_SR], sizeof(c.reason[0]), "ms4k=%.2f", xc.srMs4k);
         if (xc.fgOn && xc.fgMs4k > 0) std::snprintf(c.reason[PUSHCORE_CAP_XEFG], sizeof(c.reason[0]), "ms4k=%.2f", xc.fgMs4k);
     }
-    set(PUSHCORE_CAP_VFG, vfgHw, veyra::pipeline::VfgBackend::runtimeAvailable(rt), "needs an NVIDIA RTX 30, 40 or 50 card",
-        "the VFG files are not installed (runtime\\nvidia-vfg)");
+    if (nvidia) {
+        set(PUSHCORE_CAP_VFG, vfgHw, veyra::pipeline::VfgBackend::runtimeAvailable(rt), "needs an NVIDIA RTX 30, 40 or 50 card",
+            "the VFG files are not installed (runtime\\nvidia-vfg)");
+    } else {
+        // P633: AMD, Intel and other GPUs: VFG through the engine's DirectML backend (AmdVfg, runtime\amd-vfg), Experimental
+        // behind its self-test (unlock DmlVfg: the first VFG graph on this adapter + driver; a failure falls back to the next
+        // method and turns it off until a new driver; off switch PUSHMPC_DISABLE_DMLVFG=1 / Unlocks\DmlVfg = 0)
+        const pushmpc::dmlvfg::Decision dv = dmlVfgDecide(d, rt);
+        set(PUSHCORE_CAP_VFG, dv.hardware, dv.available, dv.reason, dv.reason);
+        if (dv.route) veyra::log::info("pushcore", std::format("unlock DmlVfg: {}", dv.available ? "available (Experimental)" : dv.reason));
+    }
     if (turingPortGpu(v, d.DeviceId, fam)) {
         // RTX 20 / GTX 16: the community port (unlock TuringDlssg); available while its self-test is pending (the first DLSS-G
         // open runs it; a failure falls back to the next method and turns it off for this adapter + driver) or passed
@@ -3154,6 +3199,9 @@ struct PushCore {
             break;
         default:
             s.frameGenerationBackend = FrameGenerationBackend::Vfg;
+            // P633: AMD / Intel / other GPUs ask for the DirectML backend explicitly (not Veyra's AMD-only reroute), at most 8x,
+            // only where it is allowed (files + unlock on or its self-test pending); else Vfg as before (cleared below: !nvidia)
+            if (dmlVfgAllowed()) { s.frameGenerationBackend = FrameGenerationBackend::AmdVfg; cap = pushmpc::dmlvfg::RungCap(true, cap); }
             break;
         }
         cap = std::min(cap, tryMultiplierCap);
@@ -3161,6 +3209,7 @@ struct PushCore {
         // (E-ABI EXT_VFG_MIXED bit 0 lifts the VFG clamp to the mixed tiers 3-5; eabi is resolved again below with the SR facts)
         eabi = pushmpc::eabi::Resolve(settings, false, tryFg == PUSHCORE_FG_VFG, true);
         s.vfgQuality = tryFg == PUSHCORE_FG_PUSHFLOW ? std::min<uint32_t>(settings.fgTier, 2u) : std::min<uint32_t>(settings.vfgQuality, eabi.vfgQualityCap);
+        s.vfgQuality = pushmpc::dmlvfg::ClampQuality(s.frameGenerationBackend == FrameGenerationBackend::AmdVfg, s.vfgQuality);   // P633/P639: 1..2, no mixed tiers
         s.multiplier = settings.multiplier >= 2 && tryFg != PUSHCORE_FG_NONE ? std::min<uint32_t>(settings.multiplier, cap) : 1u;
         if (settingsProbe) { if (vplOn || vplWanted) s.multiplier = 1; }   // a live settings check: the stages stay as built
         else {
@@ -3482,6 +3531,13 @@ struct PushCore {
     struct CommunityTest { pmu::Unlock u; bool active = false, recorded = false, guard = false; uint64_t count = 0, seen = 0; };
     CommunityTest helixFgTest{pmu::Unlock::HelixFg}, hlxFsrTest{pmu::Unlock::HlxFsr4};
     bool helixFgGraph = false, hlxGraph = false;
+    // P633: DirectML VFG's self-test (unlock DmlVfg): 240 valid generated frames, the same crash guard
+    CommunityTest dmlVfgTest{pmu::Unlock::DmlVfg};
+    bool dmlVfgGraph = false;
+    bool dmlVfgAllowed() const {
+        if ((ctx.adapter().vendorId == 0x10DE && !dmlVfgTestAny()) || ctx.adapter().isSoftware) return false;
+        return dmlVfgDecide(ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid(), runtimeDir).available;
+    }
     bool communityAllowed(pmu::Unlock u, bool files) const {
         const pmu::UnlockDecision d = communityDecision(u, ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid(), files, L"not installed");
         return d.on || d.runSelfTest;
@@ -3613,7 +3669,8 @@ struct PushCore {
         if (m < 2) { c.push_back({settings.fgBackend, PUSHCORE_MAX_MULTIPLIER}); return c; }
         const bool nvidia = ctx.adapter().vendorId == 0x10DE, amd = ctx.adapter().vendorId == 0x1002;
         auto add = [&](uint32_t b, uint32_t cap) {
-            if ((b == PUSHCORE_FG_VFG || b == PUSHCORE_FG_DLSSG || b == PUSHCORE_FG_NVOF) && !nvidia) return;
+            if (b == PUSHCORE_FG_VFG && !nvidia && !dmlVfgAllowed()) return;   // P633: DirectML VFG on AMD / Intel / other
+            if ((b == PUSHCORE_FG_DLSSG || b == PUSHCORE_FG_NVOF) && !nvidia) return;
             if (b == PUSHCORE_FG_DLSSG && portUnlock() == pmu::Unlock::TuringDlssg && !portDlssgAllowed()) return;
             if (b == PUSHCORE_FG_VPL && ctx.adapter().vendorId != 0x8086) return;
             if (b == PUSHCORE_FG_HELIXFG && !helixFgAllowed()) return;
@@ -3694,7 +3751,9 @@ struct PushCore {
         if (cfgSr >= 0) options.sr = cfgSr != 0;
         if (cfgFg >= 0) options.fg = cfgFg != 0;
         if (cfgMultiplier >= 2) options.fgMultiplier = uint32_t(std::clamp(cfgMultiplier, 2, int(PUSHCORE_MAX_MULTIPLIER)));
-        if (cfgVfgQuality >= 0) options.settings.vfgQuality = uint32_t(cfgVfgQuality);
+        if (options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg)   // P633: DirectML VFG at most 8x
+            options.fgMultiplier = std::min(options.fgMultiplier, pushmpc::dmlvfg::kMaxMultiplier);
+        if (cfgVfgQuality >= 0) options.settings.vfgQuality = pushmpc::dmlvfg::ClampQuality(options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg, uint32_t(cfgVfgQuality));   // P639
         // XeSS presents on its own swap chain: only pushcore's XeFG route (XefgStage, the headless shim) takes it
         const bool xefgRoute = options.fg && engine::presentSinkFrameGeneration(options.settings.frameGenerationBackend);
         if (xefgRoute && !(haveSettings && tryFg == PUSHCORE_FG_XEFG))
@@ -3811,6 +3870,11 @@ struct PushCore {
         // HelixSR frame generation: the provider's root (anr\nvngx_dlssg.dll) and DLSS-G's motion convention (patch hunk
         // EnhanceGraphDesc::pushMpcDirectFgRoot / pushMpcDirectFgNvidiaMotion); the first graph on this adapter + driver is
         // its self-test
+        dmlVfgGraph = false;
+        if (options.fg && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg) {
+            if (!testBegin(dmlVfgTest)) { lastFailed = engine::FailedBackend::Fg; return fail("DirectML VFG: an earlier self-test did not finish"); }
+            dmlVfgGraph = true;
+        }
         helixFgGraph = false;
         if (options.fg && tryFg == PUSHCORE_FG_HELIXFG && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Anr) {
             if (!testBegin(helixFgTest)) { lastFailed = engine::FailedBackend::Fg; return fail("HelixSR frame generation: an earlier self-test did not finish"); }
@@ -3957,6 +4021,7 @@ struct PushCore {
                 lastRouteFailed = routeGraph;
                 dlssgFailed(std::format("the DLSS-G graph did not start (failed backend {})", int(lastFailed)));
                 if (helixFgGraph) testRecord(helixFgTest, false, std::format("HelixSR frame generation did not start (failed backend {})", int(lastFailed)));
+                if (dmlVfgGraph) testRecord(dmlVfgTest, false, std::format("DirectML VFG did not start (failed backend {})", int(lastFailed)));
             }
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML && PUSHMPC_HAVE_EXTERNAL_SR
             if (animeRun && !animeSrFailed && lastFailed == engine::FailedBackend::Sr) {   // the anime upscaler did not start: again without it
@@ -3985,6 +4050,7 @@ struct PushCore {
             lastRouteFailed = routeGraph;
             dlssgFailed("DLSS-G did not start");
             if (helixFgGraph) testRecord(helixFgTest, false, "HelixSR frame generation did not start");
+            if (dmlVfgGraph) testRecord(dmlVfgTest, false, "DirectML VFG did not start");
             return fail("frame generation did not start");
         }
         if (xefgRoute) {
@@ -5038,6 +5104,8 @@ struct PushCore {
             if (routeGraph != pmu::DlssgRoute::None) routeFailed(std::format("DLSS-G failed while running (failed backend {})", int(graph->failedBackend())));
             if (helixFgGraph && helixFgTest.count < kPortSelfTestFrames)
                 testRecord(helixFgTest, false, std::format("HelixSR frame generation failed after {} generated frames (failed backend {})", helixFgTest.count, int(graph->failedBackend())));
+            if (dmlVfgGraph && dmlVfgTest.count < kPortSelfTestFrames)
+                testRecord(dmlVfgTest, false, std::format("DirectML VFG failed after {} generated frames (failed backend {})", dmlVfgTest.count, int(graph->failedBackend())));
             return fail(std::format("graph process failed (failed backend {})", int(graph->failedBackend())));
         }
         if (!useAdmission) decision = fg ? 0 : 2;
@@ -6451,6 +6519,8 @@ struct PushCore {
             }
             if (helixFgGraph && f.kind == FrameKind::Generated && !helixFgTest.recorded && ++helixFgTest.count == kPortSelfTestFrames)
                 testRecord(helixFgTest, true, std::format("HelixSR frame generation ran: {} valid generated frames", kPortSelfTestFrames));
+            if (dmlVfgGraph && f.kind == FrameKind::Generated && !dmlVfgTest.recorded && ++dmlVfgTest.count == kPortSelfTestFrames)
+                testRecord(dmlVfgTest, true, std::format("DirectML VFG ran: {} valid generated frames", kPortSelfTestFrames));
             if (portGraph && f.kind == FrameKind::Generated && !portRecorded && ++portValidGenerated == kPortSelfTestFrames)
                 recordPortSelfTest(true, std::format("DLSS-G ran on the community port: {} valid generated frames", kPortSelfTestFrames));
             int outSlot = -1;
@@ -6640,6 +6710,7 @@ struct PushCore {
         if (portGuardSet && !portRecorded) { setPortRunning(portUnlock(), {}); portGuardSet = false; }
         routeGraphEnded();
         testEnd(helixFgTest); helixFgGraph = false;
+        testEnd(dmlVfgTest); dmlVfgGraph = false;
         testEnd(hlxFsrTest); hlxGraph = false;
         setPhase("teardown: draining the graph queue (GPU work of the old graph)");
         if (ring.initialized()) ring.drainQueue();
@@ -6769,7 +6840,7 @@ struct PushCore {
             veyra::log::info("pushcore", "settings change needs a graph rebuild (stages or HDR output)");
             return PUSHCORE_NEEDS_REBUILD;
         }
-        if (cfgVfgQuality >= 0) s.vfgQuality = uint32_t(cfgVfgQuality);
+        if (cfgVfgQuality >= 0) s.vfgQuality = pushmpc::dmlvfg::ClampQuality(dmlVfgGraph, uint32_t(cfgVfgQuality));   // P639: the running graph's route
         const bool videoChanged = !s.sameActiveVideoParameters(loadedSettings);
         if (videoChanged && !graph->applySettings(s)) {
             veyra::log::info("pushcore", "EnhanceGraph::applySettings refused the change: graph rebuild");
@@ -6800,6 +6871,7 @@ struct PushCore {
         // VFG: every multiplier per pair (the held-frame re-timing's span calls ran VFG at per-pair multipliers up to 16);
         // PushFlow: within the range PushFPS's own adaptive frame generation switches it per pair on real hardware
         // (veyra/engine/DisplayFgBudget.h displayFgMultiplierSelectable: 2..4); above it, a rebuild as before
+        if (runFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId != 0x10DE) return false;   // P633: DirectML VFG rebuilds
         return runFg == PUSHCORE_FG_VFG || (runFg == PUSHCORE_FG_PUSHFLOW && graphMultiplier <= 4);
     }
     void setLiveMultiplier(uint32_t k) {

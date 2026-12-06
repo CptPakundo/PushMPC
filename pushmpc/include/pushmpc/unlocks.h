@@ -22,10 +22,10 @@ namespace pmu {
 // the registry root of the unlock values (tests point it at a scratch key so the user's settings stay untouched)
 inline std::wstring& RegBase() { static std::wstring b = L"Software\\PushMPC"; return b; }
 
-enum class Unlock : int { Gtx16Vsr, ZludaVsr, XessFg, VplFi, VplSr, NvofWarp, Fsr4Int8, SubtitleHoldAuto, XessSr, IntelVsr, TuringDlssg, AmpereDlssg, HelixFg, HlxFsr4, Count };
+enum class Unlock : int { Gtx16Vsr, ZludaVsr, XessFg, VplFi, VplSr, NvofWarp, Fsr4Int8, SubtitleHoldAuto, XessSr, IntelVsr, TuringDlssg, AmpereDlssg, HelixFg, HlxFsr4, DmlVfg, Count };
 inline const wchar_t* UnlockName(Unlock u)
 {
-    static const wchar_t* n[] = { L"Gtx16Vsr", L"ZludaVsr", L"XessFg", L"VplFi", L"VplSr", L"NvofWarp", L"Fsr4Int8", L"SubtitleHoldAuto", L"XessSr", L"IntelVsr", L"TuringDlssg", L"AmpereDlssg", L"HelixFg", L"HlxFsr4" };
+    static const wchar_t* n[] = { L"Gtx16Vsr", L"ZludaVsr", L"XessFg", L"VplFi", L"VplSr", L"NvofWarp", L"Fsr4Int8", L"SubtitleHoldAuto", L"XessSr", L"IntelVsr", L"TuringDlssg", L"AmpereDlssg", L"HelixFg", L"HlxFsr4", L"DmlVfg" };
     static_assert(std::size(n) == size_t(Unlock::Count), "one name per unlock");
     const int i = int(u);
     return i >= 0 && i < int(Unlock::Count) ? n[i] : L"?";
@@ -39,7 +39,8 @@ inline const wchar_t* UnlockLabel(Unlock u)
         L"Intel XeSS super resolution", L"Intel Video Super Resolution (driver video processor)",
         L"DLSS frame generation on RTX 20 / GTX 16 (community port sdli1995/dlssg_for_sm86, SM75 kernels)",
         L"DLSS frame generation on RTX 30 (community port sdli1995/dlssg_for_sm86)",
-        L"HelixSR frame generation (community; GTX, Radeon, Intel)", L"HelixSR HLX FSR 4 upscaling (community; RX 5000, GTX 16 / 10)" };
+        L"HelixSR frame generation (community; GTX, Radeon, Intel)", L"HelixSR HLX FSR 4 upscaling (community; RX 5000, GTX 16 / 10)",
+        L"VFG frame generation through DirectML on AMD, Intel and other GPUs (Experimental)" };
     static_assert(std::size(n) == size_t(Unlock::Count), "one label per unlock");
     const int i = int(u);
     return i >= 0 && i < int(Unlock::Count) ? n[i] : L"?";
