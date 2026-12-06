@@ -1140,8 +1140,8 @@ struct PushCore {
     // P418 (TEST ONLY): hold-one-frame on the direct path while the merge knob is on: frame t waits for t+1's submit, gets the merged
     // luma in its slot there and goes to the graph then (same pts/flags/timing). EOF/pause: poll hands it out unmerged after 250 ms;
     // seek/reload/close drop it. Counts in pendingOut().
-    struct GmHeld { bool on = false; uint32_t slot = 0; uint64_t copyValue = 0, seq = 0; int64_t pts = 0; uint32_t flags = 0; bool haveTiming = false; PushCoreSubmitTiming timing{}; } gmHeld;
-    uint64_t gmHeldMerged = 0, gmHeldPlain = 0; bool gmNv12DebandLogged = false;   // P566
+    struct GmHeld { bool on = false, debandPending = false; uint32_t slot = 0; uint64_t copyValue = 0, seq = 0; int64_t pts = 0; uint32_t flags = 0; bool haveTiming = false; PushCoreSubmitTiming timing{}; } gmHeld;
+    uint64_t gmHeldMerged = 0, gmHeldPlain = 0, gmDebandHeldRuns = 0; bool gmNv12DebandLogged = false;   // P566; P567: deband runs on held frames
     void gmHeldDrop(const char* why) {
         if (!gmHeld.on) return;
         veyra::log::info("pushcore", std::format("TEST ONLY grain merge: held frame (pts {}) dropped: {}", gmHeld.pts, why));
@@ -1157,7 +1157,19 @@ struct PushCore {
         if (dropIfBusy) gmHeldDrop(std::format("{} (graph slot busy)", why).c_str());
         return false;
     }
+    // P567 (N12): NV12 with the deband on and the hold: the held frame's slot holds the merged centre (or the raw frame) and the deband
+    // has not run on it yet; it runs once now, on the slot, with the frame's pts, and the slot takes its output (merge first, then the deband).
+    bool gmDebandHeld() {
+        if (!gmHeld.on || !gmHeld.debandPending) return false;
+        gmHeld.debandPending = false;
+        if (!deband.ready()) return false;
+        D3D11_TEXTURE2D_DESC hd{}; inSlots[gmHeld.slot].tex->GetDesc(&hd);
+        if (!deband.run(imm.Get(), inSlots[gmHeld.slot].tex.Get(), 0, hd.Width, hd.Height, settings.debandStrength, gmHeld.pts)) return false;
+        imm->CopySubresourceRegion(inSlots[gmHeld.slot].tex.Get(), 0, 0, 0, 0, deband.out(), 0, nullptr);
+        ++gmDebandHeldRuns; return true;
+    }
     int gmHeldOut(bool merged, uint64_t copyValue, Clock::time_point t0) {
+        if (gmHeld.debandPending && gmDebandHeld()) { if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(held deband)")) return PUSHCORE_ERROR; copyValue = value11; }   // P567 (N12): flush paths
         const GmHeld h = gmHeld; gmHeld = GmHeld{};
         ++(merged ? gmHeldMerged : gmHeldPlain);
         return processFrame(h.slot, copyValue, h.pts, h.flags, h.haveTiming ? &h.timing : nullptr, multiplier, 1, h.seq, t0);
@@ -4432,9 +4444,9 @@ struct PushCore {
         if (slice >= sd.ArraySize) return fail("array slice out of range");
 
         // P418 (TEST ONLY): hold-one-frame on the direct path (knob on, P010, no quick VSR, no held-frame test, not the warm-up)
-        // P566 (N11): NV12 too, but only while the deband is not wanted (the merge -> deband order on 8-bit is N12, not built yet: the merged centre would bypass it)
-        const bool gmNv12Ok = sd.Format == DXGI_FORMAT_NV12 && !debandWanted();
-        if (grainMergeTest() && sd.Format == DXGI_FORMAT_NV12 && debandWanted() && !gmNv12DebandLogged) { gmNv12DebandLogged = true; veyra::log::info("pushcore", "TEST ONLY grain merge: NV12 with the deband on: hold off (merge -> deband order not built yet), the shown picture is not merged"); }
+        // P566 (N11): NV12 too. P567 (N12): with the deband wanted, merge first, then the deband: the frame goes into its slot raw, and the deband
+        // runs once on the held frame (the merged centre, or the raw frame when it was not merged) with its pts before it goes out (gmDebandHeld)
+        const bool gmNv12Ok = sd.Format == DXGI_FORMAT_NV12;
         const bool gmHold = grainMergeTest() && !gpuOnlyInput && !warming && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok) && !qvsr.active() && !queueOn() && !heldDetecting();
         if (gmHeld.on && !gmHold) {   // the conditions went off: the held frame goes out now, as it is
             // P423: one frame into the graph per submit (P151): only the held frame goes on now (slot free), this frame is
@@ -4444,7 +4456,7 @@ struct PushCore {
             if (const int r = gmHeldOut(false, gmHeld.copyValue, t0); r != PUSHCORE_OK) return r;
             ++st.busy; return PUSHCORE_BUSY;
         }
-        bool gmSlotMerged = false;
+        bool gmSlotMerged = false, gmDebandAfterHeld = false;   // P567 (N12)
         const uint32_t slotIndex = uint32_t(inIndex % kIngressSlots);
         auto& slot = inSlots[slotIndex];
         ++inIndex;
@@ -4456,13 +4468,16 @@ struct PushCore {
         UINT copySub = srcSub;
         if (grainMergeTest() && !warming) grainMergeRun(src, srcSub, sd, pts, submitFlags, gmHold);   // TEST ONLY (P410), before the deband; off: this test only
         const bool debandNow = debandWanted() && deband.ready();
+        const bool gmDebandAfter = gmHold && debandNow && sd.Format == DXGI_FORMAT_NV12;   // P567 (N12): this frame's deband runs when it is the held frame
+        gmDebandAfterHeld = gmDebandAfter;
+        if (gmDebandAfter && !gmNv12DebandLogged) { gmNv12DebandLogged = true; veyra::log::info("pushcore", "TEST ONLY grain merge: NV12 with the deband on: merge first, then the deband on the held frame"); }
         bool debanded = false;
-        if (debandNow && deband.run(imm.Get(), src, copySub, sd.Width, sd.Height, settings.debandStrength, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
+        if (debandNow && !gmDebandAfter && deband.run(imm.Get(), src, copySub, sd.Width, sd.Height, settings.debandStrength, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
         // round 19 (HeldFrames.h SourceRing): the tests read the source, not the deband's output (with the driver's quick VSR
         // in the slot, a test-only A/B path, the slot's own picture as before)
         if (debanded && !qvsr.active() && heldEligible) keepSource(src, srcSub, ingestSeq);
         {
-            const int state = debandNow && copySrc != src ? 1 + int(std::min<uint32_t>(settings.debandStrength, 2)) : 0;
+            const int state = debandNow && (copySrc != src || gmDebandAfter) ? 1 + int(std::min<uint32_t>(settings.debandStrength, 2)) : 0;
             if (state != debandLogged) {
                 debandLogged = state;
                 veyra::log::info("pushcore", state ? std::format("deband on ({}): {} iteration(s) on the {}x{} NV12 source before the graph",
@@ -4483,13 +4498,14 @@ struct PushCore {
             const D3D11_BOX box{0, 0, 0, std::min(hd.Width, gmm.w) & ~1u, std::min(hd.Height, gmm.h) & ~1u, 1};
             imm->CopySubresourceRegion(inSlots[gmHeld.slot].tex.Get(), 0, 0, 0, 0, gmm.shown.Get(), 0, &box);
             gmSlotMerged = true;
+            gmDebandHeld();   // P567 (N12): the deband on the merged centre (no-op unless the held frame's deband is pending)
             if (gmm.slotState == 0 && !gmm.dump.empty() && gmm.stageState >= 1 && gmm.centrePts == gmHeld.pts && box.right >= gmm.dx + 512 && box.bottom >= gmm.dy + 512) {   // P423: the shown slot's tile (P556: at gmm.dx/dy)
                 const D3D11_BOX tb{gmm.dx, gmm.dy, 0, gmm.dx + 512, gmm.dy + 512, 1};
                 imm->CopySubresourceRegion(gmm.slotStage.Get(), 0, 0, 0, 0, inSlots[gmHeld.slot].tex.Get(), 0, &tb);
                 imm->CopySubresourceRegion(gmm.origStage.Get(), 0, 0, 0, 0, gmm.ring[(gmm.frames - 2) % 3].Get(), 0, &tb);
                 gmm.slotState = 1; gmm.slotPts = gmHeld.pts;
             }
-        }
+        } else if (gmHold && gmHeld.on) gmDebandHeld();   // P567 (N12): not merged: the deband on the raw held frame
         if (grainMeterTest() && !gmBroken && !warming) { if (gmTsWatch) gmTsCap0 = Clock::now(); grainMeterCapture(src, srcSub, sd, submitFlags); if (gmTsWatch) gmTsCap1 = Clock::now(); }   // TEST ONLY (P384); off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1)
         if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(ingress)")) return PUSHCORE_ERROR;
         }   // gpuOnlyInput (PUSHCORE_FLAG_WARMUP_GPU_ONLY warm-up): the slot as it is, no D3D11 work, no new fence value
@@ -4576,7 +4592,7 @@ struct PushCore {
         if (gmHold) {   // P418: the held frame t goes out (merged when this submit's merge ran), this frame waits for the next submit
             int rc = PUSHCORE_OK;
             if (gmHeld.on) rc = gmHeldOut(gmSlotMerged, copyValue, t0);
-            gmHeld.on = true; gmHeld.slot = slotIndex; gmHeld.copyValue = copyValue; gmHeld.seq = seq; gmHeld.pts = pts; gmHeld.flags = submitFlags;
+            gmHeld.on = true; gmHeld.debandPending = gmDebandAfterHeld; gmHeld.slot = slotIndex; gmHeld.copyValue = copyValue; gmHeld.seq = seq; gmHeld.pts = pts; gmHeld.flags = submitFlags;
             gmHeld.haveTiming = timing != nullptr; gmHeld.timing = {};
             if (timing) std::memcpy(&gmHeld.timing, timing, std::min<size_t>(sizeof(gmHeld.timing), timing->structSize));
             return rc;
