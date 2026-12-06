@@ -3149,6 +3149,7 @@ private:
         // P721: the new graph keeps the cost ask + pending unless a source change is pending (closes the one-tick gap where Auto read ask 0
         // between the landing swap's retire and the next admission tick's re-seed; the re-seed brought the same bits back)
         if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level, !m_ladCostClear.load())).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
+        m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
     }
     // P699 (orchestrator 12-06): the per-frame-cost step's live landing keeps the FG graph: the epoch only (no ladder reset, rung 2
     // availability, the half-dead flag, the carried cap and the half's evenness kept); Auto republishes its next cost code
@@ -3157,7 +3158,9 @@ private:
     {
         m_ladderCostNext = 0;
         pm::LadderWordEpochOnly(m_ladWord, m_ladEpochOnlyTo);
+        m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
     }
+    std::atomic<uint32_t> m_ladWakeSerial = 0;   // P745: bumped at every ladder new graph / epoch-only landing; wakes Auto's tick (as m_rateSerial does)
     // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
     pm::LadderCtl m_ladder;
     std::atomic<bool> m_ladderReset = false;     // P645: Rung2NewGraph's request, consumed at the admission tick top
@@ -6945,12 +6948,14 @@ void CPushMpcFilter::AutoLoop()
     pm::LiveAccum ladAcc; int64_t ladPrevQ = 0, ladTdSeen = 0, ladAskQpc = 0;   // P607: accumulated live-rung time; apply asked while latched
     PushCoreSettings beforeUpgrade = {};
     pm::LadderWord ladTickWord; pm::LadderCapRead ladCapRead; int builtMultNow = 0;   // P667: the tick's one ladder-word read, the cap Decide got, the built multiplier
-    uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen;
-    // one tick a second; a playback-rate change wakes it within 50 ms (round 2, F9: it waited up to 1 s on the old graph)
+    uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen, ladWoke = m_ladWakeSerial.load();
+    // one tick a second; a playback-rate change wakes it within 50 ms (round 2, F9: it waited up to 1 s on the old graph); P745: so does a
+    // ladder new graph / epoch-only landing (the cost code it zeroed is republished at once, not up to 1 s later)
     auto tickWait = [&]() {
         for (int i = 0; i < 20; ++i) {
             if (WaitForSingleObject(m_hAutoStop, 50) != WAIT_TIMEOUT) return false;
-            if (m_rateSerial.load() != rateWoke) { rateWoke = m_rateSerial.load(); return true; }
+            const uint32_t rNow = m_rateSerial.load(), lNow = m_ladWakeSerial.load();
+            if (pm::AutoTickWakes(rateWoke, rNow, ladWoke, lNow)) { rateWoke = rNow; ladWoke = lNow; return true; }
         }
         return true;
     };

@@ -260,6 +260,9 @@ inline constexpr bool kLadderCostLive = true;
 // cost rung waits until it closes (never two rebuilds at once); past the 3.5 s hold cap a counted window follows the P289 / P302 rules and
 // may take a frame-rate rung as the stuck-swap fallback (Auto's LadderCostCodeBlocked is the publish side; this closes the publish lag)
 inline int LadderCostDeliverCode(bool live, int next, bool swapOpen) { return live && !swapOpen ? next : 0; }
+// P745 (retire lag): Auto's 1 s tick wakes early on a playback-rate change OR a ladder new graph / epoch-only landing (the cost code is
+// zeroed there and republished only by Auto's tick: waking it within ~50 ms keeps the first post-landing step from skipping the cost rung)
+inline bool AutoTickWakes(uint32_t rateWoke, uint32_t rateNow, uint32_t ladWoke, uint32_t ladNow) { return rateNow != rateWoke || ladNow != ladWoke; }
 // P726 (orchestrator 12-06): while ANY swap is open (start..retire or abandon, the quick start included) the ladder takes no step at all
 // (no cost rung, half, 2X, rung 2 or frame-rate rung, no up-step) and the window is not counted (it measures the swap transient); only the
 // catastrophic backstop (screen gate on, level < 2) steps, checked first. After the landing the windows are judged again, the cost rung first.

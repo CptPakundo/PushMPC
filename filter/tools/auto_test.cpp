@@ -2447,6 +2447,11 @@ int main()
                 check(kLadderCostLive && LadderCostDeliverCode(kLadderCostLive, 3, false) == 3 && LadderCostDeliverCode(false, 3, false) == 0,
                       L"ladder (P733): the cost rung's delivery switch is ON (Auto plans under the ask, the memory survives the new graph, the five switch rows pass); arm: switch off -> code 0",
                       std::format(L"live {} code {} off {}", kLadderCostLive, LadderCostDeliverCode(kLadderCostLive, 3, false), LadderCostDeliverCode(false, 3, false)));
+                // P745 (retire lag): a ladder new graph / epoch-only landing wakes Auto's tick (republishes the zeroed cost code at once)
+                const bool wLad = AutoTickWakes(5, 5, 7, 8), wRate = AutoTickWakes(5, 6, 7, 7), wNone = AutoTickWakes(5, 5, 7, 7);
+                check(wLad && wRate && !wNone,
+                      L"ladder (P745): a landing (ladder serial moved) wakes Auto's tick like a rate change; arm: nothing moved -> no early tick",
+                      std::format(L"ladder {} rate {} none {}", wLad, wRate, wNone));
             }
             {   // P733: the five switch rows through LadderTickTop (each with a flipping arm), plus the stuck-swap row
                 LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;
