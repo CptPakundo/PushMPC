@@ -1119,7 +1119,7 @@ struct PushCore {
         ComPtr<ID3D11Texture2D> stage; int stageState = 0; /* 0 none, 1 copied, 2 written */ int misses = 0;
         uint64_t frames = 0, runs = 0; int64_t centrePts = 0, prevPts = 0; double sd[6] = {2, 2, 3, 3, 4, 4}; std::string dump; uint64_t dumpFrame = 4;   // P502: PUSHMPC_TEST_GRAIN_MERGE_DUMP_FRAME
         uint32_t dx = 1184, dy = 554;   // P556 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_DUMP_XY (the dump box origin; unset = 1184,554)
-        bool sdPinned = false; int sdLogged = -1;   // P499: PUSHMPC_TEST_GRAIN_MERGE_SD set (pinned wins); the last logged meter state (-1 none, 0 off, 1 on)
+        bool sdPinned = false; int sdLogged = -1; int workLogged = -1;  /* P558 */   // P499: PUSHMPC_TEST_GRAIN_MERGE_SD set (pinned wins); the last logged meter state (-1 none, 0 off, 1 on)
         double sdLast[6] = {};   // P510: the levels last logged while on (a change while on is logged as "levels refined")
         ComPtr<ID3D11Texture2D> shown; ComPtr<ID3D11UnorderedAccessView> shownU; bool merged = false;   // P418: the centre frame with the merged luma (for its slot)
         ComPtr<ID3D11Texture2D> slotStage, origStage; int slotState = 0; int64_t slotPts = 0;   // P423: tile of the SHOWN slot + of the raw centre (P010) read back
@@ -1178,7 +1178,7 @@ struct PushCore {
         gmm.slotState = 2;
         veyra::log::info("pushcore", std::format("TEST ONLY grain merge: tile of the SHOWN slot of frame pts {} (+ raw centre) read back, written: {}", gmm.slotPts, ok ? "yes" : "NO"));
     }
-    void grainMergeRun(ID3D11Texture2D* src, UINT srcSub, const D3D11_TEXTURE2D_DESC& sd, int64_t pts, uint32_t submitFlags) {
+    void grainMergeRun(ID3D11Texture2D* src, UINT srcSub, const D3D11_TEXTURE2D_DESC& sd, int64_t pts, uint32_t submitFlags, bool shownUsed) {
         namespace gq = pushmpc::grainmerge;
         gmm.merged = false;
         if (gmm.broken || sd.Format != DXGI_FORMAT_P010) return;
@@ -1341,16 +1341,31 @@ struct PushCore {
             imm->CSSetShader(gmm.cs[e].Get(), nullptr, 0); imm->CSSetShaderResources(0, 5, sv); imm->CSSetUnorderedAccessViews(0, 2, uv, nullptr); imm->Dispatch(gx, gy, 1);
             imm->CSSetShaderResources(0, 5, nul); imm->CSSetUnorderedAccessViews(0, 2, nuu, nullptr);
         };
-        pass(0, nullptr, nullptr, gmm.tfu[0].Get(), nullptr);              // T1
-        pass(1, gmm.tfs[0].Get(), nullptr, gmm.tfu[1].Get(), nullptr);     // T2 = (g, r0, r1)
-        pass(2, gmm.tfs[1].Get(), nullptr, gmm.tfu[2].Get(), nullptr);     // T3
+        // P558 (bit-exact savings): gmm.out (the first last pass) is read only by the dump, so it runs only with the dump knob; all levels 0 =
+        // passthrough (P525 ceiling: merge == centre byte for byte), so the shown centre stays the raw copy; the shown picture unused (no hold:
+        // FG + held frames / quick VSR / ...): no merge at all. The ring, the cut statistic and the epoch above always run (the meter's shot clock).
+        const bool needOut = !gmm.dump.empty();
+        const bool zero = std::all_of(st, st + 6, [](double v) { return v == 0.0; });
+        const bool needShown = shownUsed || needOut;
+        if (needOut || (needShown && !zero)) {
+            pass(0, nullptr, nullptr, gmm.tfu[0].Get(), nullptr);              // T1
+            pass(1, gmm.tfs[0].Get(), nullptr, gmm.tfu[1].Get(), nullptr);     // T2 = (g, r0, r1)
+            pass(2, gmm.tfs[1].Get(), nullptr, gmm.tfu[2].Get(), nullptr);     // T3
+        }
         imm->CSSetShaderResources(7, 1, gmm.cutS.GetAddressOf());          // P527: the cut flag for both last passes (and the =2 crop merge)
-        pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.outU.Get());   // merged luma
-        // P418: the centre frame as it is (chroma, padding), then the same last pass into its luma: the picture its slot gets
-        imm->CopySubresourceRegion(gmm.shown.Get(), 0, 0, 0, 0, gmm.ring[(s - 1) % 3].Get(), 0, nullptr);
-        pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.shownU.Get());
-        if (grainMergeMode() == 2) gm2Run(s, vw, vh);   // P452 TEST ONLY: the chain arm on the meter tile, pasted over the shown centre
-        gmm.merged = true;
+        if (needOut) pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.outU.Get());   // merged luma (dump only)
+        if (needShown) {
+            // P418: the centre frame as it is (chroma, padding), then the same last pass into its luma: the picture its slot gets
+            imm->CopySubresourceRegion(gmm.shown.Get(), 0, 0, 0, 0, gmm.ring[(s - 1) % 3].Get(), 0, nullptr);
+            if (!zero) pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.shownU.Get());
+            if (grainMergeMode() == 2) gm2Run(s, vw, vh);   // P452 TEST ONLY: the chain arm on the meter tile, pasted over the shown centre
+        }
+        {   // P558: one line when the work set changes (TEST ONLY knob path)
+            const int ws = int(needOut) | int(needShown) << 1 | int(zero) << 2;
+            if (ws != gmm.workLogged) { gmm.workLogged = ws; veyra::log::info("pushcore", std::format("TEST ONLY grain merge work: dump pass {}, shown {}, levels {} (centre {})",
+                needOut ? "on" : "off", needShown ? (zero ? "passthrough copy" : "merged") : "skipped (unused: no hold)", zero ? "all 0" : "on", s - 1)); }
+        }
+        gmm.merged = needShown;
         imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 8, oldSrv); imm->CSSetUnorderedAccessViews(0, 4, oldUav, nullptr);
         for (auto* v : oldSrv) if (v) v->Release();
         for (auto* v : oldUav) if (v) v->Release();
@@ -4313,7 +4328,7 @@ struct PushCore {
         ID3D11Texture2D* copySrc = src;
         const UINT srcSub = D3D11CalcSubresource(0, slice, sd.MipLevels);
         UINT copySub = srcSub;
-        if (grainMergeTest() && !warming) grainMergeRun(src, srcSub, sd, pts, submitFlags);   // TEST ONLY (P410), before the deband; off: this test only
+        if (grainMergeTest() && !warming) grainMergeRun(src, srcSub, sd, pts, submitFlags, gmHold);   // TEST ONLY (P410), before the deband; off: this test only
         const bool debandNow = debandWanted() && deband.ready();
         bool debanded = false;
         if (debandNow && deband.run(imm.Get(), src, copySub, sd.Width, sd.Height, settings.debandStrength, pts)) { copySrc = deband.out(); copySub = 0; debanded = true; }
