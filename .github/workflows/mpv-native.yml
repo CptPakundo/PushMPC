@@ -604,6 +604,9 @@ jobs:
             'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends mpv ffmpeg python3 >/dev/null && { r=0; sh /w/mpvnative/hook/test-hook.sh /hook /hook/libpushmpc_engine.so /tmp/t || r=1; sh /w/mpvnative/hook/test-hook-layout.sh /hook /tmp/t libpushmpc-avfilter-10.5.100-cfg.so libpushmpc-avfilter-10.5.100.so || r=1; exit $r; }'
       - name: Debian 13 at FFmpeg 7.1.5 (snapshot.debian.org; the link layout without the cfg fields)
         if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && format('{0}', inputs.tests) != 'false' }}
+        # a release build never waits on snapshot.debian.org: there (if run with tests on) the leg cannot fail the job;
+        # push and dispatch (inputs.release unset) keep it blocking
+        continue-on-error: ${{ inputs.release == true }}
         timeout-minutes: 20
         run: |
           # Debian's 7.1.5 (trixie-security 2026-06-22 .. 2026-12-05) from an image dated before the snapshot. Only 7.1.4 and
