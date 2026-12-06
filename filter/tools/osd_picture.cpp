@@ -178,7 +178,41 @@ int wmain(int argc, wchar_t** argv)
     const std::vector<std::wstring> lines = FitOsdLines(segLines, [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); },
                                                         OsdMaxAdvance(w, h, cellH), kOsdCbLines);
     const bool rightCorner = argc > 12 && _wtoi(argv[12]) == 1;   // P873 argument 12: 1 = the top-right corner setting (0 / none = top-left)
-    const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner);
+    // P879 argument 13: graph A sequence (design-graphs.md section 4): 0 / none = no graph; 1 steady 72 fps +-0.2 ms; 2 = 1 + three
+    // 27.8 ms spikes + one dropped generated + one dropped real frame (each drop also leaves a 27.8 ms interval: the frame is not
+    // delivered); 4 = 240 fps with one 12.5 ms spike. Window 4 s, QPC 1e7, now = 4 s, display refresh 240 Hz (the amber rule).
+    // Deterministic jitter (sin), frames from before the window so the pre-window value is held into the left edge.
+    const int graphSeq = argc > 13 ? _wtoi(argv[13]) : 0;
+    const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? OsdGraphBlockH(h) : 0.0f);
+    std::vector<OsdGraphGpuCol> gcols; OsdGraphGeom ggeom;
+    if (graphSeq > 0 && lo.graphCols > 0) {
+        const double F = 1e7; const int64_t B0 = 1000000000;
+        auto Q = [&](double t) { return B0 + int64_t(std::llround(t * F)); };
+        std::vector<OsdFrameSample> fr;
+        auto add = [&](double t, uint32_t tgtUs, uint8_t kind, uint8_t fl) { OsdFrameSample s; s.qpc = Q(t); s.targetUs = tgtUs; s.kind = kind; s.flags = fl; fr.push_back(s); };
+        const bool dense = graphSeq == 4;
+        const double fps = dense ? 240.0 : 72.0; const uint32_t tgt = dense ? 4167u : 13889u;
+        const int n = int(4.0 * fps);
+        for (int k = -3; k <= n; ++k) {
+            const double t = k / fps + (dense ? 0.0 : 0.0001 * std::sin(k * 2.39996));   // +-0.1 ms on the times -> intervals within +-0.2 ms
+            const uint8_t kind = dense ? uint8_t(k % 4 == 0 ? kOsdFrReal : kOsdFrGen) : uint8_t(k % 3 == 0 ? kOsdFrReal : kOsdFrGen);
+            if (graphSeq == 2 && (k == 60 || k == 150 || k == 230)) continue;                          // three 27.8 ms spikes
+            if (graphSeq == 2 && (k == 100 || k == 201)) { add(t, tgt, kind, kOsdFlDropped); continue; }   // dropped generated (100), real (201)
+            if (dense && (k == 499 || k == 500)) continue;                                            // one 12.5 ms spike at 240 fps
+            add(t, tgt, kind, 0);
+        }
+        OsdGraphPoint enter;
+        const auto pts = OsdGraphPoints(fr, Q(4.0), F, 4.0, OsdGraphTime::Handed, &enter);
+        auto cols = OsdGraphColumns(pts, 4.0, unsigned(lo.graphCols), &enter);
+        const OsdGraphScale sc = OsdGraphScaleFor(cols, tgt / 1000.0);
+        gcols = OsdGraphGpuCols(cols, OsdGraphStyles(cols, 240.0));
+        ggeom = OsdGraphGeomFor(lo.graphA, sc.topMs, sc.targetMs, unsigned(gcols.size()), h);
+        unsigned amb = 0, noData = 0, two = 0;
+        for (const auto& c : gcols) { const unsigned b = unsigned(c.c1[3]); amb += (b & kOsdGpuAmber) ? 1 : 0; noData += (b & kOsdGpuData) ? 0 : 1; two += (b & kOsdGpuTwo) ? 1 : 0; }
+        printf("graph: seq %d, A %.0f,%.0f - %.0f,%.0f (%d cols), %zu points, enter %.3f ms, top %.3f ms (%.1fx target %.3f), line %.2f px, "
+               "amber cols %u, no-data cols %u, dense cols %u\n", graphSeq, lo.graphA[0], lo.graphA[1], lo.graphA[2], lo.graphA[3], lo.graphCols,
+               pts.size(), enter.ms, sc.topMs, sc.mult, sc.targetMs, ggeom.style[0], amb, noData, two);
+    }
     printf("corner: %s\n", rightCorner ? "top-right" : "top-left");
     for (const auto& l : lines) {
         std::string a;
@@ -230,6 +264,15 @@ int wmain(int argc, wchar_t** argv)
                 float c[3] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f };
                 const float oldY = yLin(c[0] * 0.4f, c[1] * 0.4f, c[2] * 0.4f);
                 ++boxPx; capHits += OsdPanelSdr(c) ? 1 : 0;
+                // P879: graph A, as the shader's OsdApply (after the panel, before the text; SDR): CPU mirror OsdGraphLine
+                if (ggeom.scale[3] > 0.5f && px >= ggeom.a[0] && px < ggeom.a[2] && py >= ggeom.a[1] && py < ggeom.a[3]) {
+                    bool amber = false; const float gcov = OsdGraphLine(ggeom, gcols, px, py, amber);
+                    const int gc = amber ? int(OsdCol::Warn) : int(OsdCol::Text);
+                    const float gink[3] = { kOsdPalette[gc][2], kOsdPalette[gc][1], kOsdPalette[gc][0] };
+                    for (int k = 0; k < 3; ++k) c[k] = c[k] + (gink[k] - c[k]) * gcov;
+                    p[0] = uint8_t(c[0] * 255.0f + 0.5f); p[1] = uint8_t(c[1] * 255.0f + 0.5f); p[2] = uint8_t(c[2] * 255.0f + 0.5f);
+                    continue;
+                }
                 const float lx = (px - lo.text[0]) / lo.text[2], lyAll = (py - lo.text[1]) / lo.text[2];
                 float cov = 0.0f; int col = 0;
                 if (lx >= 0.0f && lyAll >= 0.0f) {
@@ -271,6 +314,14 @@ int wmain(int argc, wchar_t** argv)
     }
     const bool ok = SavePng(out, img, w, h);
     printf("%s\n", ok ? "PNG-OK" : "FAIL: PNG not written");
+    if (ok && ggeom.scale[3] > 0.5f) {   // P879: a 100 % crop of the graph block (+ 8 px) next to the PNG: <out>-graph.png
+        const int x0 = std::max(0, int(lo.graph[0]) - 8), y0 = std::max(0, int(lo.graph[1]) - 8);
+        const int x1 = std::min(int(w), int(lo.graph[2]) + 8), y1 = std::min(int(h), int(lo.graph[3]) + 8);
+        std::vector<uint8_t> crop(size_t(x1 - x0) * size_t(y1 - y0) * 3);
+        for (int y = y0; y < y1; ++y) std::copy_n(&img[(size_t(y) * w + x0) * 3], size_t(x1 - x0) * 3, &crop[size_t(y - y0) * size_t(x1 - x0) * 3]);
+        std::wstring co = out; const size_t dot = co.rfind(L'.'); co.insert(dot == std::wstring::npos ? co.size() : dot, L"-graph");
+        printf("graph crop %dx%d at %d,%d: %s\n", x1 - x0, y1 - y0, x0, y0, SavePng(co, crop, UINT(x1 - x0), UINT(y1 - y0)) ? "PNG-OK" : "FAIL");
+    }
     CoUninitialize();
     return ok ? 0 : 4;
 }

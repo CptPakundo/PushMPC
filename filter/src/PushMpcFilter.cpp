@@ -989,7 +989,12 @@ cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 // within its line (atlas pixels) and glyph + 256 x colour, two per float4 (sizes as the filter's OsdCb: kOsdAtlasGlyphs 102,
 // kOsdCbLines 10, 10 x 160 / 2); P864: osdPal: the colour palette (SDR sRGB; entry 0 = the text white, drawn exactly as before)
 Texture2D osdAtlas : register(t2);
-cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[6]; float4 osdStyle; };
+cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[6]; float4 osdStyle; float4 osdGraphA; float4 osdGraphScale; float4 osdGraphStyle; };
+// P879 (graph R2a-1): osdGraphA = graph A rect (l, t, r, b px); osdGraphScale = { topMs, targetMs, cols, on }; osdGraphStyle = { line
+// width px, y inset px, 0, 0 }; osdGraphCols = TWO float4 per A column: { heldMs, minMs, maxMs, lastMs }, { stepFrac, targetMs, meanMs,
+// bits: 1 data, 2 count >= 1, 4 count >= 2, 8 amber, 16 purple, 32 step, 64 busy, 128 clipped } (PushMpcOsdGraph.h OsdGraphGpuCol, the
+// CPU mirror OsdGraphLine with the same names and statement order). SDR (PS_RGB) only this round; on = 0 = no graph (the filter today).
+Buffer<float4> osdGraphCols : register(t3);
 // P871: osdStyle = headline pitch, row pitch (atlas px), panel corner radius (output px), 0 (PushMpcOsdText.h OsdRowAt / OsdInRoundedBox)
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VSOut VS(uint id : SV_VertexID) {
@@ -1084,6 +1089,27 @@ float3 OsdPanel(float3 rgb, bool pq) {
     if (m > cap) lin *= cap / m;
     return pq ? PqOetf(lin) : pow(lin, 1.0 / 2.2);
 }
+// P879: graph A's line: 1-px analytic AA of axis-aligned stroke segments (coverage = saturate(half width + 0.5 - distance))
+float OsdSegCov(float2 p, float2 a, float2 b, float hw) { const float2 c = (a + b) * 0.5, e = abs(b - a) * 0.5; return saturate(hw + 0.5 - length(max(abs(p - c) - e, 0.0))); }
+float OsdGraphY(float ms) { return osdGraphA.w - osdGraphStyle.y - min(max(ms, 0.0), osdGraphScale.x) / osdGraphScale.x * (osdGraphA.w - osdGraphA.y - 2.0 * osdGraphStyle.y); }
+// per column k and its two neighbours: run at held to the first step, the riser over every value (a dense column keeps its spike), run at last
+float OsdGraphLine(float2 pix, out bool amber) {
+    amber = false; float cov = 0.0;
+    const int i = int(floor(pix.x - osdGraphA.x));
+    [unroll] for (int d = -1; d <= 1; ++d) {
+        const int k = i + d;
+        if (k < 0 || k >= int(osdGraphScale.z)) continue;
+        const float4 c0 = osdGraphCols[2 * k], c1 = osdGraphCols[2 * k + 1];
+        const uint bits = uint(c1.w);
+        if ((bits & 1u) == 0u) continue;
+        const float x0 = osdGraphA.x + float(k), xs = x0 + c1.x, hw = osdGraphStyle.x * 0.5;
+        const float yh = OsdGraphY(c0.x), yl = OsdGraphY(c0.w);
+        const float ylo = OsdGraphY(max(max(c0.x, c0.z), c0.w)), yhi = OsdGraphY(min(min(c0.x, c0.y), c0.w));
+        const float cv = max(max(OsdSegCov(pix, float2(x0, yh), float2(xs, yh), hw), OsdSegCov(pix, float2(xs, ylo), float2(xs, yhi), hw)), OsdSegCov(pix, float2(xs, yl), float2(x0 + 1.0, yl), hw));
+        if (cv > cov) { cov = cv; amber = (bits & 8u) != 0u; }
+    }
+    return cov;
+}
 // the OSD over one output pixel: a dark translucent box, white text (HDR10 outputs: 203 cd/m2 white, in the PQ signal)
 float3 OsdApply(float3 rgb, float2 pix, bool pq) {
     if (osdText.w < 0.5 || pix.x < osdBox.x || pix.y < osdBox.y || pix.x >= osdBox.z || pix.y >= osdBox.w) return rgb;
@@ -1091,6 +1117,11 @@ float3 OsdApply(float3 rgb, float2 pix, bool pq) {
     if (dot(pix - cc, pix - cc) > osdStyle.z * osdStyle.z) return rgb;
     const float3 white = pq ? PqOetf(float3(203.0, 203.0, 203.0) / 10000.0) : float3(0.93, 0.93, 0.93);
     rgb = OsdPanel(rgb, pq);
+    // P879: graph A (SDR only this round; the rect lies below the last text row, so the text path never sees graph pixels)
+    if (!pq && osdGraphScale.w > 0.5 && pix.x >= osdGraphA.x && pix.x < osdGraphA.z && pix.y >= osdGraphA.y && pix.y < osdGraphA.w) {
+        bool amber; const float gcov = OsdGraphLine(pix, amber);
+        return lerp(rgb, amber ? osdPal[2].rgb : white, gcov);
+    }
     const float lx = (pix.x - osdText.x) / osdText.z, lyAll = (pix.y - osdText.y) / osdText.z;
     if (lyAll < 0.0 || lx < 0.0) return rgb;
     // P871: the pitch split: row 0 = the headline (osdStyle.x), then one row pitch (osdStyle.y) each; the gap below a cell = panel only
@@ -2908,8 +2939,12 @@ private:
     std::vector<std::wstring> m_osdFit; uint32_t m_osdFitSerial = ~0u; UINT m_osdFitW = 0, m_osdFitH = 0;
     // the cbuffer (b5): box, text, params (glyphs, atlas w, cell h, lines), glyph atlas table, per-line (first, count), glyphs (2 per float4)
     struct OsdCb { float box[4], text[4], params[4], glyph[pm::kOsdAtlasGlyphs][4], lines[pm::kOsdCbLines][4], chars[pm::kOsdCbLines * pm::kOsdLineChars / 2][4],
-                   pal[int(pm::OsdCol::Count)][4], style[4]; };   // P864: the palette, P871: the style last, so the earlier offsets stay
-    static_assert(sizeof(OsdCb) / 16 == 922, "the HLSL cbuffer O: 3 + 102 + 10 + 800 + 6 + osdStyle = 922 float4s");
+                   pal[int(pm::OsdCol::Count)][4], style[4], graphA[4], graphScale[4], graphStyle[4]; };   // P864: the palette, P871: the style, P879: graph params last
+    static_assert(sizeof(OsdCb) / 16 == 925, "the HLSL cbuffer O: 3 + 102 + 10 + 800 + 6 + osdStyle + osdGraphA / Scale / Style = 925 float4s");
+    static_assert(sizeof(OsdGraphGeom) == 3 * 16, "OsdCb graphA / graphScale / graphStyle = OsdGraphGeom (PushMpcOsdGraph.h)");
+    // P879: the last 64 osdChars glyph slots are reserved for the graph's axis labels (R3a: 8 labels; Stats uses about 9 x 80 of 1600)
+    static constexpr int kOsdGraphLabelSlots = 64;
+    static_assert(pm::kOsdCbLines * pm::kOsdLineChars - kOsdGraphLabelSlots >= 9 * 80, "the label slots leave the Stats text its room");
     static_assert(sizeof(OsdCb) % 16 == 0 && sizeof(OsdCb) / 16 <= 4096, "the OSD cbuffer: whole float4s, within D3D11's 4096");
     static_assert(pm::kOsdCbLines == 10 && pm::kOsdCbLines * pm::kOsdLineChars / 2 == 800, "the HLSL cbuffer O declares osdLines[10] and osdChars[800]");
     static_assert(pm::kOsdAtlasGlyphs == 102 && int(pm::OsdCol::Count) == 6, "the HLSL cbuffer O declares osdGlyph[102] and osdPal[6] (and clamps to 101 / 5)");

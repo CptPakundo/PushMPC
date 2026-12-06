@@ -3787,6 +3787,51 @@ int main()
                       && OsdGraphPoints({}, Q(4.0), 0.0, 4.0).empty() && OsdGraphColumns({}, 4.0, 0).empty(),
                       L"P875 empty / one frame / drops: no data columns, 2.5x scale, no target line; a drop is a mark and never breaks the interval chain",
                       std::format(L"{} points with a drop", pd.size()));
+                {   // P879 carry-over: 24 fps at k / 24 + 20 ms on 640 columns (first in-window frame at 0.02 s = column 3.2). Without
+                    // `enter` columns 0..2 are NoData (old behaviour); with it they hold the pre-window 41.667 ms (count 0) and column 3
+                    // holds it in; the points (stats) are identical; one frame before the window = no interval = no enter (NoData kept)
+                    std::vector<OsdFrameSample> sc;
+                    for (int k = -3; k <= 95; ++k) sc.push_back(Fr(k / 24.0 + 0.02, 41667));
+                    OsdGraphPoint en;
+                    const auto pa = OsdGraphPoints(sc, Q(4.0), F, 4.0), pb = OsdGraphPoints(sc, Q(4.0), F, 4.0, OsdGraphTime::Handed, &en);
+                    const auto ca = OsdGraphColumns(pa, 4.0, 640); auto cb = OsdGraphColumns(pb, 4.0, 640, &en);
+                    bool okB = true;
+                    for (int i = 0; i <= 2; ++i) okB = okB && !(cb[size_t(i)].colFlags & kOsdColNoData) && cb[size_t(i)].count == 0 && std::fabs(cb[size_t(i)].heldMs - 41.667f) < 1e-3f
+                                                       && std::fabs(cb[size_t(i)].maxMs - 41.667f) < 1e-3f && std::fabs(cb[size_t(i)].targetMs - 41.667f) < 1e-3f;
+                    std::vector<OsdFrameSample> s1 = { Fr(-0.02, 41667) };
+                    for (int k = 0; k <= 95; ++k) s1.push_back(Fr(k / 24.0 + 0.02, 41667));
+                    OsdGraphPoint e1;
+                    const auto p1c = OsdGraphPoints(s1, Q(4.0), F, 4.0, OsdGraphTime::Handed, &e1);
+                    const auto c1c = OsdGraphColumns(p1c, 4.0, 640, &e1);
+                    check((ca[0].colFlags & kOsdColNoData) && (ca[2].colFlags & kOsdColNoData) && okB && cb[3].count == 1 && std::fabs(cb[3].heldMs - 41.667f) < 1e-3f
+                          && std::fabs(en.ms - 41.667) < 1e-3 && pa.size() == pb.size() && pa.size() == 96 && std::isnan(e1.ms) && (c1c[0].colFlags & kOsdColNoData)
+                          && OsdGraphScaleFor(cb, 41.667).mult == 2.5f,
+                          L"P879 carry-over: the pre-window interval is held into the columns before the first in-window sample (not NoData); points unchanged; no pre-window interval = NoData as before",
+                          std::format(L"enter {:.3f} ms, points {} / {}, col 3 count {}", en.ms, pa.size(), pb.size(), cb[3].count));
+                }
+                {   // P879 graph line (the CPU mirror of kHlsl OsdGraphLine), known answers: A 10 x 100 px at (100, 50), top 10 ms, 1080p (line
+                    // 1.5 px, inset 1.25 px) -> y(5 ms) = 100 exactly. Flat 5 ms: coverage 1 on the line, 0.25 at 1 px off, 0 at 2 px off.
+                    // Column 5: one sample 10 ms (top) at stepFrac 0.5 -> a riser at x 105.5 from y 51.25 to 100 (cov 1 at y 75 on it,
+                    // 0 at x 102.5); amber (excess 5 ms at 240 Hz); column 9 NoData -> nothing; packing bits; graph off when top = 0.
+                    std::vector<OsdGraphColumn> gc(10);
+                    for (auto& k : gc) { k.heldMs = k.minMs = k.maxMs = k.lastMs = k.meanMs = 5.0f; k.targetMs = 5.0f; }
+                    gc[5].count = 1; gc[5].minMs = gc[5].maxMs = gc[5].lastMs = gc[5].meanMs = 10.0f; gc[5].stepFrac = 0.5f; gc[5].excessMs = 5.0f;
+                    gc[6].heldMs = 10.0f; gc[7].count = 3; gc[9].colFlags = kOsdColNoData;
+                    const auto g3 = OsdGraphGpuCols(gc, OsdGraphStyles(gc, 240.0));
+                    const float rA[4] = { 100, 50, 110, 150 };
+                    const OsdGraphGeom gg = OsdGraphGeomFor(rA, 10.0f, 5.0f, 10, 1080), off = OsdGraphGeomFor(rA, 0.0f, 5.0f, 10, 1080);
+                    bool a0 = false, a1 = false, a2 = false;
+                    const float on = OsdGraphLine(gg, g3, 102.5f, 100.0f, a0), one = OsdGraphLine(gg, g3, 102.5f, 101.0f, a0), two = OsdGraphLine(gg, g3, 102.5f, 102.0f, a0);
+                    const float rise = OsdGraphLine(gg, g3, 105.5f, 75.0f, a1), beside = OsdGraphLine(gg, g3, 102.5f, 75.0f, a2), nod = OsdGraphLine(gg, g3, 109.5f, 100.0f, a2);
+                    const unsigned b5 = unsigned(g3[5].c1[3]), b7 = unsigned(g3[7].c1[3]), b9 = unsigned(g3[9].c1[3]), b0 = unsigned(g3[0].c1[3]);
+                    check(std::fabs(OsdGraphY(gg, 5.0f) - 100.0f) < 1e-4f && std::fabs(OsdGraphY(gg, 10.0f) - 51.25f) < 1e-4f && std::fabs(OsdGraphY(gg, 0.0f) - 148.75f) < 1e-4f
+                          && std::fabs(on - 1.0f) < 1e-5f && std::fabs(one - 0.25f) < 1e-5f && two == 0.0f && std::fabs(rise - 1.0f) < 1e-5f && a1 && !a0 && beside == 0.0f && std::fabs(nod - 0.75f) < 1e-5f
+                          && b0 == kOsdGpuData && b5 == (kOsdGpuData | kOsdGpuOne | kOsdGpuAmber) && b7 == (kOsdGpuData | kOsdGpuOne | kOsdGpuTwo) && b9 == 0u
+                          && g3[5].c1[0] == 0.5f && g3[0].c1[0] == 0.0f && gg.scale[3] == 1.0f && off.scale[3] == 0.0f && std::fabs(gg.style[0] - 1.5f) < 1e-6f
+                          && std::fabs(OsdGraphGeomFor(rA, 10.0f, 5.0f, 10, 2160).style[0] - 3.0f) < 1e-6f,
+                          L"P879 graph line (CPU mirror of the shader): y mapping with the inset, analytic AA coverage 1 / 0.25 / 0, the riser keeps a one-sample spike, amber per column, NoData draws nothing (x 109.5 gets only column 8's 0.5 px AA end = 0.75), t3 packing bits, line 1.5 px at 1080p / 3 px at 4K",
+                          std::format(L"cov on {:.4f} 1px {:.4f} 2px {:.4f} riser {:.4f} beside {:.4f} nodata {:.4f}, bits {} {} {} {}", on, one, two, rise, beside, nod, b0, b5, b7, b9));
+                }
                 // (7) FG step-down 4x -> 3x at 2.5 s (target 10.417 -> 13.889 ms): two target runs, stepping at the first new frame's column
                 std::vector<OsdFrameSample> sg;
                 for (int k = -48; k < 240; ++k) sg.push_back(Fr(k / 96.0, 10417));

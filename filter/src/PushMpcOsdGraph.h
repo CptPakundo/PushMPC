@@ -105,10 +105,13 @@ struct OsdGraphPoint {
 // delivered frame of the snapshot has no interval (no point); drops never break the delivered-to-delivered chain.
 // `which` picks the time plotted (handed = q0, presented = q1 when the renderer presents on our thread, shown = later); a
 // delivered entry without that time is skipped (no point, chain untouched); drops are always placed at their drop point (q0).
+// P879: `enter` (optional) receives the last delivered interval BEFORE the window start (t = 0, ms NaN when there is none), so
+// OsdGraphColumns can hold it into the columns before the first in-window sample; it is never part of the returned points (stats).
 inline std::vector<OsdGraphPoint> OsdGraphPoints(const std::vector<OsdFrameSample>& s, int64_t nowQpc, double qpcFreq, double windowSec,
-                                                 OsdGraphTime which = OsdGraphTime::Handed)
+                                                 OsdGraphTime which = OsdGraphTime::Handed, OsdGraphPoint* enter = nullptr)
 {
     std::vector<OsdGraphPoint> out;
+    if (enter) *enter = OsdGraphPoint{};
     if (qpcFreq <= 0 || windowSec <= 0) return out;
     const double start = double(nowQpc) - windowSec * qpcFreq;
     int64_t prev = 0; bool havePrev = false;
@@ -123,6 +126,9 @@ inline std::vector<OsdGraphPoint> OsdGraphPoints(const std::vector<OsdFrameSampl
             p.ms = drop ? NAN : double(tq - prev) * 1000.0 / qpcFreq;
             p.targetMs = e.targetUs / 1000.0; p.kind = e.kind; p.flags = e.flags; p.fgLevel = e.fgLevel;
             out.push_back(p);
+        } else if (enter && !drop && double(tq) < start) {
+            enter->t = 0; enter->ms = double(tq - prev) * 1000.0 / qpcFreq;
+            enter->targetMs = e.targetUs / 1000.0; enter->kind = e.kind; enter->flags = e.flags; enter->fgLevel = e.fgLevel;
         }
         if (!drop) prev = tq;
     }
@@ -143,7 +149,9 @@ struct OsdGraphColumn {
 // One column per pixel over [0, windowSec]. Count 0 holds the entering value (a flat step), count 1 is a step at stepFrac,
 // count >= 2 keeps min / max / mean / last (the band), so one spike is never lost to decimation. Columns before the first
 // sample are kOsdColNoData.
-inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoint>& pts, double windowSec, unsigned columns)
+// P879: `enter` (from OsdGraphPoints) seeds the held value, so the left edge holds the pre-window interval instead of NoData.
+inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoint>& pts, double windowSec, unsigned columns,
+                                                   const OsdGraphPoint* enter = nullptr)
 {
     std::vector<OsdGraphColumn> c(columns);
     if (!columns || windowSec <= 0) return c;
@@ -162,6 +170,7 @@ inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoi
         sum[i] += v; k.lastMs = v; k.targetMs = float(p.targetMs); lastEx[i] = ex; ++k.count;
     }
     bool have = false; float held = 0, heldT = 0, heldEx = 0;
+    if (enter && !std::isnan(enter->ms)) { have = true; held = float(enter->ms); heldT = float(enter->targetMs); heldEx = float(enter->ms - enter->targetMs); }
     for (unsigned i = 0; i < columns; ++i) {
         OsdGraphColumn& k = c[i];
         if (have) { k.heldMs = held; k.colFlags &= uint8_t(~kOsdColNoData); }
@@ -341,4 +350,76 @@ inline const wchar_t* OsdGraphTimeWord(OsdGraphTime t)
     case OsdGraphTime::Shown: return L"shown";
     default: return L"handed to the renderer";
     }
+}
+
+// ---- P879 (R2a-1): the GPU column table (t3) and the CPU mirror of the shader's graph line (kHlsl OsdGraphLine) ----
+// t3 = Buffer<float4>, TWO float4 per A column (element 2i, 2i + 1), every value at full float precision:
+//   c0 = { heldMs, minMs, maxMs, lastMs }   c1 = { stepFrac 0..1, targetMs, meanMs, bits }   (bits = a small exact integer)
+// bits: 1 data (else NoData: nothing drawn), 2 count >= 1, 4 count >= 2, 8 amber, 16 purple, 32 step, 64 busy, 128 clipped.
+// Capacity: kOsdGraphGpuColsMax columns (4K A is 1166 px; R3a's histogram bins go after the columns) -> 2 x 1600 elements.
+struct OsdGraphGpuCol { float c0[4], c1[4]; };
+static_assert(sizeof(OsdGraphGpuCol) == 32, "t3: two float4 per column (kHlsl osdGraphCols[2 k], [2 k + 1])");
+constexpr unsigned kOsdGraphGpuColsMax = 1600;
+enum : unsigned { kOsdGpuData = 1, kOsdGpuOne = 2, kOsdGpuTwo = 4, kOsdGpuAmber = 8, kOsdGpuPurple = 16, kOsdGpuStep = 32, kOsdGpuBusy = 64,
+                  kOsdGpuClip = 128 };
+inline std::vector<OsdGraphGpuCol> OsdGraphGpuCols(const std::vector<OsdGraphColumn>& cols, const std::vector<OsdGraphStyle>& st)
+{
+    std::vector<OsdGraphGpuCol> g(std::min<size_t>(cols.size(), kOsdGraphGpuColsMax));
+    for (size_t i = 0; i < g.size(); ++i) {
+        const OsdGraphColumn& k = cols[i];
+        const OsdGraphStyle s = i < st.size() ? st[i] : OsdGraphStyle{};
+        unsigned b = (k.colFlags & kOsdColNoData) ? 0u : kOsdGpuData;
+        if (b) b |= (k.count >= 1 ? kOsdGpuOne : 0u) | (k.count >= 2 ? kOsdGpuTwo : 0u) | (s.amber ? kOsdGpuAmber : 0u) | (s.purple ? kOsdGpuPurple : 0u)
+                  | (s.step ? kOsdGpuStep : 0u) | ((k.colFlags & kOsdColClip) ? kOsdGpuClip : 0u);
+        if (s.busy) b |= kOsdGpuBusy;
+        g[i] = { { k.heldMs, k.minMs, k.maxMs, k.lastMs }, { k.count ? k.stepFrac : 0.0f, k.targetMs, k.meanMs, float(b) } };
+    }
+    return g;
+}
+// The graph params (cbuffer O after osdStyle): osdGraphA = A rect (l, t, r, b output px), osdGraphScale = { topMs, targetMs, cols, on },
+// osdGraphStyle = { line width px, y inset px (half the line + 0.5, so a value at 0 or at the top is not cut by the rect edge), 0, 0 }.
+struct OsdGraphGeom { float a[4] = {}; float scale[4] = {}; float style[4] = {}; };
+inline float OsdGraphLineW(unsigned outH) { return 1.5f * float(outH) / 1080.0f; }   // 1.5 px at 1080p, 3 px at 4K
+inline OsdGraphGeom OsdGraphGeomFor(const float rectA[4], float topMs, float targetMs, unsigned cols, unsigned outH)
+{
+    OsdGraphGeom g;
+    for (int i = 0; i < 4; ++i) g.a[i] = rectA[i];
+    const float w = OsdGraphLineW(outH);
+    g.scale[0] = topMs; g.scale[1] = targetMs; g.scale[2] = float(cols); g.scale[3] = (cols && topMs > 0) ? 1.0f : 0.0f;
+    g.style[0] = w; g.style[1] = w * 0.5f + 0.5f;
+    return g;
+}
+// Mirror of kHlsl OsdSegCov / OsdGraphY / OsdGraphLine (same names, same statement order): 1-px analytic AA of an axis-aligned
+// stroke segment, coverage = saturate(half width + 0.5 - distance to the segment).
+inline float OsdSat(float v) { return std::clamp(v, 0.0f, 1.0f); }
+inline float OsdSegCov(float px, float py, float ax, float ay, float bx, float by, float hw)
+{
+    const float cx = (ax + bx) * 0.5f, cy = (ay + by) * 0.5f, ex = std::fabs(bx - ax) * 0.5f, ey = std::fabs(by - ay) * 0.5f;
+    const float dx = std::max(std::fabs(px - cx) - ex, 0.0f), dy = std::max(std::fabs(py - cy) - ey, 0.0f);
+    return OsdSat(hw + 0.5f - std::sqrt(dx * dx + dy * dy));
+}
+inline float OsdGraphY(const OsdGraphGeom& g, float ms)
+{
+    return g.a[3] - g.style[1] - std::min(std::max(ms, 0.0f), g.scale[0]) / g.scale[0] * (g.a[3] - g.a[1] - 2.0f * g.style[1]);
+}
+// Per column k (and its two neighbours, so risers on a column edge get their AA on both sides): run at heldMs from the column's
+// left edge to the first sample's step, the riser over every value in the column (held / min / max / last: a dense column keeps
+// its spike), run at lastMs to the right edge. Returns the coverage; amber = the winning column's amber flag.
+inline float OsdGraphLine(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, float px, float py, bool& amber)
+{
+    amber = false; float cov = 0.0f;
+    const int i = int(std::floor(px - g.a[0]));
+    for (int d = -1; d <= 1; ++d) {
+        const int k = i + d;
+        if (k < 0 || k >= int(g.scale[2]) || k >= int(t3.size())) continue;
+        const float* c0 = t3[size_t(k)].c0; const float* c1 = t3[size_t(k)].c1;
+        const unsigned bits = unsigned(c1[3]);
+        if ((bits & kOsdGpuData) == 0u) continue;
+        const float x0 = g.a[0] + float(k), xs = x0 + c1[0], hw = g.style[0] * 0.5f;
+        const float yh = OsdGraphY(g, c0[0]), yl = OsdGraphY(g, c0[3]);
+        const float ylo = OsdGraphY(g, std::max(std::max(c0[0], c0[2]), c0[3])), yhi = OsdGraphY(g, std::min(std::min(c0[0], c0[1]), c0[3]));
+        const float cv = std::max(std::max(OsdSegCov(px, py, x0, yh, xs, yh, hw), OsdSegCov(px, py, xs, ylo, xs, yhi, hw)), OsdSegCov(px, py, xs, yl, x0 + 1.0f, yl, hw));
+        if (cv > cov) { cov = cv; amber = (bits & kOsdGpuAmber) != 0u; }
+    }
+    return cov;
 }
