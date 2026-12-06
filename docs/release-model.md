@@ -173,6 +173,7 @@ In this order:
 | `runtime\experimental\nr-original\nvngx_dlssnr.dll`, `nr-ampere\` | DLSS 5 Neural Rendering: NVIDIA's original runtime (RTX 50), the SF build (RTX 20-50) |
 | `runtime\nvidia-vfg\*` (7 files) | NVIDIA VFG frame generation and the RTX VSR styles (Video Effects SDK) |
 | `runtime\amd-nr\`, `runtime\amd-nr-rdna3\` | Neural Rendering on RX 9000 (lmxxf) and RX 7000 (RedDuke worker process) (AMD) |
+| `runtime\amd-vfg\*` (4 files, AMD package: AMD, Intel and other GPUs) | DirectML frame generation: the VFG model DLL with ONNX Runtime 1.24.4 and DirectML 1.15.4 |
 | `runtime\experimental\pushflow\*` (20 files, from PushFPS) | PushFlow frame generation (any DirectX 12 GPU) |
 | `LICENSE`, `NOTICE.md`, `THIRD_PARTY_NOTICES.md`, `licenses\*` | the package's licence texts |
 ## Building a release
