@@ -62,6 +62,8 @@
 #include "PushMpcSettings.h"
 #include "PushMpcShows.h"
 #include "PushMpcAuto.h"
+#include "PushMpcOsdText.h"         // P814: the on-screen status text (full names, versions, the change line) and its box layout
+#include "PushMpcOsdAtlas.h"        // P814b: the OSD glyph atlas (GDI), shared with the picture tool
 #include <commctrl.h>
 #include <shellapi.h>
 #include <fstream>
@@ -979,10 +981,11 @@ SamplerState s0 : register(s0);
 cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 // on-screen status (OSD): a glyph atlas (R8, white on black) and its layout; drawn into every output frame after frame
 // generation (never interpolated). osdBox: the box in output pixels; osdText: text origin x / y, output pixels per atlas
-// pixel, visible; osdParams: characters, atlas width / height; osdGlyph: atlas x and width per glyph; osdChars: per
-// character its start (atlas pixels) and glyph, two per float4
+// pixel, visible; osdParams: characters, atlas width / height, lines; osdGlyph: atlas x and width per glyph; osdLines:
+// per line its first character and count (P814b: up to 8 lines, one atlas cell each); osdChars: per character its start
+// within its line (atlas pixels) and glyph, two per float4 (sizes as the filter's OsdCb: 97, kOsdCbLines, 8 x 128 / 2)
 Texture2D osdAtlas : register(t2);
-cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[97]; float4 osdChars[32]; };
+cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[97]; float4 osdLines[8]; float4 osdChars[512]; };
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VSOut VS(uint id : SV_VertexID) {
     VSOut o; float2 uv = float2((id << 1) & 2, id & 2);
@@ -1073,10 +1076,14 @@ float3 OsdApply(float3 rgb, float2 pix, bool pq) {
     if (osdText.w < 0.5 || pix.x < osdBox.x || pix.y < osdBox.y || pix.x >= osdBox.z || pix.y >= osdBox.w) return rgb;
     const float3 white = pq ? PqOetf(float3(203.0, 203.0, 203.0) / 10000.0) : float3(0.93, 0.93, 0.93);
     rgb *= 0.4;
-    const float lx = (pix.x - osdText.x) / osdText.z, ly = (pix.y - osdText.y) / osdText.z;
-    if (ly < 0.0 || ly >= osdParams.z || lx < 0.0) return rgb;
+    const float lx = (pix.x - osdText.x) / osdText.z, lyAll = (pix.y - osdText.y) / osdText.z;
+    if (lyAll < 0.0 || lx < 0.0) return rgb;
+    const uint row = uint(lyAll / osdParams.z);
+    if (row >= uint(osdParams.w) || row >= 8u) return rgb;
+    const float ly = lyAll - float(row) * osdParams.z;
     float cov = 0.0;
-    for (uint i = 0; i < uint(osdParams.x); ++i) {
+    const uint first = uint(osdLines[row].x), last = first + uint(osdLines[row].y);
+    for (uint i = first; i < last; ++i) {
         const float4 cp = osdChars[i / 2];
         const float start = (i & 1u) ? cp.z : cp.x, code = (i & 1u) ? cp.w : cp.y;
         const float4 g = osdGlyph[uint(code)];
@@ -2871,7 +2878,69 @@ private:
     ComPtr<ID3D11ShaderResourceView> m_osdSrv;
     float m_osdGlyph[97][2] = {};   // atlas x, width (pixels)
     float m_osdAtlasW = 1.0f, m_osdCellH = 1.0f;
-    std::mutex m_osdLock; std::wstring m_osdText;   // what the OSD says (the status thread composes it)
+    std::mutex m_osdLock; std::wstring m_osdText;   // what the OSD says (the status thread composes it; lines joined by '\n')
+    // P814b: the composed lines as segments (the Auto loop) and their width-guarded text for the last output size (FillOsd,
+    // refit only when the serial or the size changes); all under m_osdLock
+    std::vector<std::vector<pm::OsdSeg>> m_osdSegs; uint32_t m_osdSerial = 0;
+    std::vector<std::wstring> m_osdFit; uint32_t m_osdFitSerial = ~0u; UINT m_osdFitW = 0, m_osdFitH = 0;
+    // the cbuffer (b5): box, text, params (glyphs, atlas w, cell h, lines), glyph atlas table, per-line (first, count), glyphs (2 per float4)
+    struct OsdCb { float box[4], text[4], params[4], glyph[pm::kOsdAtlasGlyphs][4], lines[pm::kOsdCbLines][4], chars[pm::kOsdCbLines * pm::kOsdLineChars / 2][4]; };
+    static_assert(sizeof(OsdCb) % 16 == 0 && sizeof(OsdCb) / 16 <= 4096, "the OSD cbuffer: whole float4s, within D3D11's 4096");
+    // the change line (Auto loop only): the shown state before the switch, its reason, until when it shows
+    pm::OsdState m_osdShown; bool m_osdShownSet = false;
+    pm::OsdState m_osdWas; pm::OsdWhy m_osdWhy = pm::OsdWhy::None; std::wstring m_osdWhyNote; double m_osdChangeUntil = 0.0;
+    pm::OsdWhy m_osdChangeWhy = pm::OsdWhy::None; std::wstring m_osdChangeNote; double m_osdWhyMs = 0.0;
+    void OsdWhyIs(pm::OsdWhy w, std::wstring note = {}) { m_osdWhy = w; m_osdWhyNote = std::move(note); m_osdWhyMs = QpcMs(Qpc()); }
+    pm::OsdVersions m_osdVer; bool m_osdVerRead = false;
+    std::wstring m_osdFgVer, m_osdSrVer; int m_osdVerFor = -1;   // the loaded DLL's version for the running method (read on a method change)
+    // line 2, once per session: PushMPC, the engine (manifest / EngineName), the core's version string, the adapter's driver
+    void ReadOsdVersions()
+    {
+        if (m_osdVerRead) return;
+        m_osdVer.pushmpc = Widen(PUSHMPC_VERSION_STR);
+        m_osdVer.engine = m_rt.engineName; m_osdVer.runtime = m_rt.runtimeVersion;
+        m_osdVer.engineCore.clear();   // pushcore reports no version string of its own beyond the manifest (shown as the engine)
+        uint64_t luid = 0; pm::Gpu g; { std::lock_guard<std::mutex> lk(m_autoLock); luid = m_gpuLuid; g = m_gpu; }
+        if (!luid) return;             // the adapter is not known yet: the driver on a later tick (once)
+        m_osdVerRead = true;
+        ComPtr<IDXGIFactory1> f;
+        if (luid && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) {
+            ComPtr<IDXGIAdapter1> a;
+            for (UINT i = 0; SUCCEEDED(f->EnumAdapters1(i, &a)); i++, a.Reset()) {
+                DXGI_ADAPTER_DESC1 ad{}; a->GetDesc1(&ad);
+                if ((uint64_t(uint32_t(ad.AdapterLuid.HighPart)) << 32 | ad.AdapterLuid.LowPart) != luid) continue;
+                LARGE_INTEGER umd{};
+                if (SUCCEEDED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd))) {
+                    // NVIDIA's own numbering is the last five digits of the Windows driver version (32.0.15.9144 -> 591.44)
+                    const unsigned v3 = LOWORD(umd.LowPart), v2 = HIWORD(umd.LowPart);
+                    m_osdVer.driver = ad.VendorId == 0x10DE ? std::format(L"{}.{:02}", (v2 % 10) * 100 + v3 / 100, v3 % 100)
+                                                            : std::format(L"{}.{}.{}.{}", HIWORD(umd.HighPart), LOWORD(umd.HighPart), v2, v3);
+                }
+                m_osdVer.driverVendor = ad.VendorId == 0x10DE ? L"NVIDIA" : ad.VendorId == 0x1002 ? L"AMD" : ad.VendorId == 0x8086 ? L"Intel" : L"";
+                break;
+            }
+        }
+        (void)g;
+    }
+    // the running method's own DLL version: the module this process loaded (never a guess from a folder); read again only when the
+    // method changes, and while not yet loaded (a module lookup, no file read until it is there)
+    static std::wstring LoadedDllVersion(const wchar_t* name)
+    {
+        HMODULE m = name ? GetModuleHandleW(name) : nullptr;
+        wchar_t path[MAX_PATH] = {};
+        if (!m || !GetModuleFileNameW(m, path, MAX_PATH)) return {};
+        return FileVersionString(path, nullptr);
+    }
+    void ReadOsdMethodVersions(const pm::OsdState& st)
+    {
+        const int key = (st.fg ? int(st.fgMethod) + 1 : 0) * 64 + (st.sr ? int(st.srMethod) + 1 : 0);
+        if (key != m_osdVerFor) { m_osdVerFor = key; m_osdFgVer.clear(); m_osdSrVer.clear(); }
+        if (st.fg && m_osdFgVer.empty())
+            m_osdFgVer = LoadedDllVersion(st.fgMethod == pm::FgMethod::Dlssg ? L"nvngx_dlssg.dll" : st.fgMethod == pm::FgMethod::Fsr ? L"amd_fidelityfx_framegeneration_dx12.dll" : nullptr);
+        if (st.sr && m_osdSrVer.empty())
+            m_osdSrVer = LoadedDllVersion(st.srMethod == pm::Upscaler::Rtx ? L"nvngx_vsr.dll" : st.srMethod == pm::Upscaler::Xess ? L"libxess.dll"
+                                          : st.srMethod == pm::Upscaler::Fsr ? L"amd_fidelityfx_upscaler_dx12.dll" : nullptr);
+    }
     std::atomic<double> m_osdUntilMs = 0.0;          // Brief: shown until this QpcMs
     std::atomic<bool> m_updateTried = false;         // the automatic update check ran in this playback
     void BuildOsdAtlas(ID3D11Device* dev);
@@ -3435,7 +3504,7 @@ HRESULT CPushMpcFilter::CreateDevice(UINT preferredIndex)
         dev->CreateBuffer(&sbd, nullptr, &m_cbSrc);
         D3D11_BUFFER_DESC dbd = cbd; dbd.ByteWidth = 112; // 7 float4: the Dolby Vision profile 5 block
         dev->CreateBuffer(&dbd, nullptr, &m_cbDv);
-        D3D11_BUFFER_DESC obd = cbd; obd.ByteWidth = (3 + 97 + 32) * 16;
+        D3D11_BUFFER_DESC obd = cbd; obd.ByteWidth = UINT(sizeof(OsdCb));
         dev->CreateBuffer(&obd, nullptr, &m_cbOsd);
         BuildOsdAtlas(dev.Get());
         D3D11_BUFFER_DESC xbd = cbd; xbd.ByteWidth = 178 * 16;
@@ -3718,69 +3787,47 @@ void CPushMpcFilter::ConvEnd()
 // 48-pixel cells (sampled bilinearly: about 1:1 at 4K, 2:1 at 1080p)
 void CPushMpcFilter::BuildOsdAtlas(ID3D11Device* dev)
 {
-    const int cellH = 48;
-    std::vector<wchar_t> chars;
-    for (wchar_t c = 32; c < 127; ++c) chars.push_back(c);
-    chars.push_back(0x00B7); chars.push_back(0x2192);
-    HDC dc = CreateCompatibleDC(nullptr);
-    HFONT font = CreateFontW(-36, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    HGDIOBJ oldFont = SelectObject(dc, font);
-    std::vector<int> adv(chars.size());
-    int width = 0;
-    for (size_t i = 0; i < chars.size(); ++i) { SIZE sz{}; GetTextExtentPoint32W(dc, &chars[i], 1, &sz); adv[i] = std::max(1, int(sz.cx)); width += adv[i] + 2; }
-    BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = width; bi.bmiHeader.biHeight = -cellH;
-    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (bmp && bits) {
-        HGDIOBJ oldBmp = SelectObject(dc, bmp);
-        std::memset(bits, 0, size_t(width) * cellH * 4);
-        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(255, 255, 255));
-        int x = 0;
-        for (size_t i = 0; i < chars.size(); ++i) {
-            TextOutW(dc, x + 1, 4, &chars[i], 1);
-            m_osdGlyph[i][0] = float(x + 1); m_osdGlyph[i][1] = float(adv[i]);
-            x += adv[i] + 2;
-        }
-        GdiFlush();
-        std::vector<uint8_t> r8(size_t(width) * cellH);
-        for (size_t p = 0; p < r8.size(); ++p) r8[p] = static_cast<const uint8_t*>(bits)[p * 4 + 2];
+    // P814b: the GDI part lives in PushMpcOsdAtlas.h (the picture tool draws with the same atlas)
+    std::vector<uint8_t> r8; int width = 0;
+    if (pm::BuildOsdAtlasBits(r8, width, m_osdGlyph)) {
+        const int cellH = pm::kOsdAtlasCellH;
         D3D11_TEXTURE2D_DESC td{ UINT(width), UINT(cellH), 1, 1, DXGI_FORMAT_R8_UNORM, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE };
         D3D11_SUBRESOURCE_DATA sd{ r8.data(), UINT(width), 0 };
         ComPtr<ID3D11Texture2D> tex;
         if (SUCCEEDED(dev->CreateTexture2D(&td, &sd, &tex))) dev->CreateShaderResourceView(tex.Get(), nullptr, &m_osdSrv);
         m_osdAtlasW = float(width); m_osdCellH = float(cellH);
-        SelectObject(dc, oldBmp);
-        DeleteObject(bmp);
     }
-    SelectObject(dc, oldFont);
-    DeleteObject(font);
-    DeleteDC(dc);
     if (!m_osdSrv) Log("OSD: the glyph atlas could not be made: no on-screen status");
 }
 // the OSD's constants for one output frame of w x h (top-left, text height 2.2 % of the frame)
 void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw)
 {
     if (!m_cbOsd) return;
-    struct { float box[4], text[4], params[4], glyph[97][4], chars[32][4]; } o{};
+    OsdCb o{};   // about 10 KB on this thread's stack
     const pm::OsdMode mode = m_cfg.user.osd;
-    std::wstring text;
-    if (draw && m_osdSrv && m_mode == Mode::Active && mode != pm::OsdMode::Off) { std::lock_guard<std::mutex> lk(m_osdLock); text = m_osdText; }
-    // no box until the status thread has composed the line (F-UI3: an empty box for the first second)
-    const bool visible = !text.empty() && (mode == pm::OsdMode::Always || QpcMs(Qpc()) < m_osdUntilMs.load());
-    if (visible) {
-        float x = 0.0f; int n = 0;
-        for (wchar_t ch : text) {
-            if (n >= 64) break;
-            const int g = ch >= 32 && ch < 127 ? ch - 32 : ch == 0x00B7 ? 95 : ch == 0x2192 ? 96 : ('?' - 32);
-            o.chars[n / 2][(n & 1) * 2] = x; o.chars[n / 2][(n & 1) * 2 + 1] = float(g);
-            x += m_osdGlyph[g][1]; ++n;
+    std::vector<std::wstring> lines;
+    if (draw && m_osdSrv && m_mode == Mode::Active && mode != pm::OsdMode::Off) {
+        std::lock_guard<std::mutex> lk(m_osdLock);
+        // P814b: the width guard runs when the composed lines or the output size change, never per frame
+        if (m_osdFitSerial != m_osdSerial || m_osdFitW != w || m_osdFitH != h) {
+            const float scale = pm::OsdScale(h, m_osdCellH);
+            m_osdFit = pm::FitOsdLines(m_osdSegs, [&](wchar_t ch) { return double(m_osdGlyph[pm::OsdGlyphIndex(ch)][1] * scale); },
+                                       pm::OsdMaxAdvance(w, h, m_osdCellH), pm::kOsdCbLines);
+            m_osdFitSerial = m_osdSerial; m_osdFitW = w; m_osdFitH = h;
         }
-        const float scale = float(h) * 0.022f / m_osdCellH, pad = 0.35f * m_osdCellH * scale, margin = float(h) * 0.015f;
-        o.box[0] = margin; o.box[1] = margin; o.box[2] = margin + 2.0f * pad + x * scale; o.box[3] = margin + m_osdCellH * scale + 0.6f * pad;
-        o.text[0] = margin + pad; o.text[1] = margin + 0.3f * pad; o.text[2] = scale; o.text[3] = 1.0f;
-        o.params[0] = float(n); o.params[1] = m_osdAtlasW; o.params[2] = m_osdCellH;
-        for (int i = 0; i < 97; ++i) { o.glyph[i][0] = m_osdGlyph[i][0]; o.glyph[i][1] = m_osdGlyph[i][1]; }
+        lines = m_osdFit;
+    }
+    // no box until the status thread has composed the lines (F-UI3: an empty box for the first second)
+    const bool visible = !lines.empty() && (mode == pm::OsdMode::Always || QpcMs(Qpc()) < m_osdUntilMs.load());
+    if (visible) {
+        const pm::OsdLayout l = pm::OsdLayoutFor(lines, m_osdGlyph, m_osdCellH, w, h);
+        std::memcpy(o.box, l.box, sizeof(o.box)); std::memcpy(o.text, l.text, sizeof(o.text));
+        for (size_t i = 0; i < l.glyphs.size() && i < size_t(pm::kOsdCbLines * pm::kOsdLineChars); ++i) {
+            o.chars[i / 2][(i & 1) * 2] = l.glyphs[i].x; o.chars[i / 2][(i & 1) * 2 + 1] = float(l.glyphs[i].glyph);
+        }
+        for (size_t i = 0; i < l.lines.size(); ++i) { o.lines[i][0] = float(l.lines[i].first); o.lines[i][1] = float(l.lines[i].second); }
+        o.params[0] = float(l.glyphs.size()); o.params[1] = m_osdAtlasW; o.params[2] = m_osdCellH; o.params[3] = float(l.lines.size());
+        for (int i = 0; i < pm::kOsdAtlasGlyphs; ++i) { o.glyph[i][0] = m_osdGlyph[i][0]; o.glyph[i][1] = m_osdGlyph[i][1]; }
     }
     def->UpdateSubresource(m_cbOsd.Get(), 0, nullptr, &o, 0, 0);
 }
@@ -4643,7 +4690,7 @@ bool CPushMpcFilter::TryActivate(REFERENCE_TIME pts)
     m_api->outputInfo(m_core, &m_oi);
     m_mult = m_oi.multiplier ? m_oi.multiplier : 1;
     m_activeQpc = Qpc();
-    { std::lock_guard<std::mutex> ol(m_osdLock); m_osdText.clear(); }   // the status thread composes this session's line
+    { std::lock_guard<std::mutex> ol(m_osdLock); m_osdText.clear(); m_osdSegs.clear(); ++m_osdSerial; }   // the status thread composes this session's lines (P814b: no previous file's box)
     OsdBrief();
     { std::lock_guard<std::mutex> al(m_autoLock); m_graphQpc = m_activeQpc; m_autoTimings.clear(); }
     m_coreDisc = true;
@@ -6962,28 +7009,66 @@ void CPushMpcFilter::AutoLoop()
             if (!m_fgRunNote.empty()) running += L" (" + m_fgRunNote + L")";
         }
         {
-            // the OSD's line: what runs, the output rate, SDR to HDR / VRR / battery when they apply
-            std::wstring osd = L"PushMPC";
-            if (!s.enable) osd += L" \u00B7 off";
-            else if (m_mode == Mode::Active) {
+            // P814b: the OSD's lines through the composer (PushMpcOsdText.h): 1 what runs now with full names and versions,
+            // 2 PushMPC / engine / core / driver versions (read once per session), 3 the change line for the brief window after a switch
+            ReadOsdVersions();
+            std::vector<pm::OsdSeg> run;
+            const bool active = s.enable && m_mode == Mode::Active;
+            pm::OsdState st;
+            if (!s.enable) run = pm::OsdOffSegments(false, {});
+            else if (active) {
                 const pm::FgMethod rm = MethodOf(m_fgRun);
-                const int rq = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
-                if (applied.multiplier >= 2 && KnownFg(m_fgRun)) osd += std::format(L" \u00B7 {}x {}", applied.multiplier, pm::QualityName(rm, rq));
-                if (c.sr) osd += c.srMethod == pm::Upscaler::Rtx ? std::format(L" \u00B7 VSR {}", c.srLevel)
-                               : c.srMethod == pm::Upscaler::Anime && c.animeModel >= 0 ? std::wstring(L" \u00B7 ") + pm::AnimeSrModel(c.animeModel).label
-                               : std::wstring(c.srMethod == pm::Upscaler::Fsr ? L" \u00B7 FSR" : c.srMethod == pm::Upscaler::Xess ? L" \u00B7 XeSS"
-                                              : c.srMethod == pm::Upscaler::IntelVsr ? L" \u00B7 Intel VSR" : L" \u00B7 NIS");
-                osd += std::format(L" \u00B7 {:.0f} fps", fps);
-                if (c.hdr) osd += L" \u00B7 SDR\u2192HDR";
-                if (d.vrr) osd += L" \u00B7 VRR";
-                if (d.battery) osd += L" \u00B7 battery";
+                st.fg = applied.multiplier >= 2 && KnownFg(m_fgRun);
+                st.fgMethod = rm; st.multiplier = int(applied.multiplier);
+                st.fgQuality = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
+                st.sr = c.sr; st.srMethod = c.srMethod; st.srLevel = c.srLevel; st.animeModel = c.animeModel;
+                st.hdr = c.hdr; st.vrr = d.vrr; st.battery = d.battery;
+                ReadOsdMethodVersions(st);
+                st.fgVersion = st.fg ? m_osdFgVer : std::wstring(); st.srVersion = st.sr ? m_osdSrVer : std::wstring();
+                run = pm::OsdRunSegments(st, labelGpu, fps);
             } else {
                 std::wstring why; { std::lock_guard<std::mutex> lk(g_statusLock); why = g_page.state; }
-                if (why.size() > 48) why = why.substr(0, 47) + L"\u2026";
-                osd += L" \u00B7 off: " + why;
+                run = pm::OsdOffSegments(true, why);
             }
+            // the change line: latched at the first tick the shown state differs (the reason comes from the switch's path, or
+            // from the display state when no switch named one), recomputed against the current state until its window ends
+            const double nowMs = QpcMs(Qpc());
+            std::vector<pm::OsdSeg> change;
+            bool firstText = false;
+            { std::lock_guard<std::mutex> ol(m_osdLock); firstText = m_osdText.empty(); }
+            if (!active || firstText || !m_osdShownSet) {
+                m_osdShown = st; m_osdShownSet = active; m_osdChangeUntil = 0.0; m_osdWhy = pm::OsdWhy::None; m_osdWhyNote.clear();
+            } else {
+                if (!pm::OsdChangeSegments(m_osdShown, st, labelGpu, pm::OsdWhy::None).empty()) {
+                    // a reason from a switch more than 15 s back belongs to a switch that never showed (a rebuild that did not happen)
+                    const bool fresh = nowMs - m_osdWhyMs < 15000.0;
+                    pm::OsdWhy why = fresh ? m_osdWhy : pm::OsdWhy::None;
+                    if (!fresh) m_osdWhyNote.clear();
+                    if (why == pm::OsdWhy::None)
+                        why = m_osdShown.battery != st.battery ? (st.battery ? pm::OsdWhy::Battery : pm::OsdWhy::Mains)
+                            : m_osdShown.vrr != st.vrr ? pm::OsdWhy::Vrr : pm::OsdWhy::None;
+                    // a second step inside the window (the multiplier first, the running method a tick later): one line from
+                    // the state before the first step, its reason kept unless this step names its own
+                    if (nowMs >= m_osdChangeUntil) { m_osdWas = m_osdShown; m_osdChangeWhy = why; m_osdChangeNote = m_osdWhyNote; }
+                    else if (why != pm::OsdWhy::None) { m_osdChangeWhy = why; m_osdChangeNote = m_osdWhyNote; }
+                    m_osdShown = st;
+                    m_osdWhy = pm::OsdWhy::None; m_osdWhyNote.clear();
+                    m_osdChangeUntil = nowMs + 3000.0;
+                    OsdBrief();   // the window starts when the switch shows (a rebuild may have used the apply's 3 s)
+                }
+                if (nowMs < m_osdChangeUntil) change = pm::OsdChangeSegments(m_osdWas, st, labelGpu, m_osdChangeWhy, m_osdChangeNote);
+            }
+            pm::OsdLinesIn in; in.run = run; in.versions = pm::OsdVersionSegments(m_osdVer); in.change = change;
+            const std::vector<std::vector<pm::OsdSeg>> segs = pm::OsdLinesFor(pm::OsdDetail::Basic, in);
+            // the plain joined text (no width guard; FillOsd fits it to the output): what "has something to show" means
+            std::vector<std::wstring> plain;
+            for (const auto& l : segs) { std::wstring t; for (const auto& sg : l) { if (!t.empty()) t += L" \u00B7 "; t += pm::OsdSegText(sg, true); } if (!t.empty()) plain.push_back(t); }
+            const std::wstring osd = pm::OsdJoin(plain);
             bool first = false;
-            { std::lock_guard<std::mutex> ol(m_osdLock); first = m_osdText.empty(); m_osdText = osd; }
+            {
+                std::lock_guard<std::mutex> ol(m_osdLock); first = m_osdText.empty();
+                if (osd != m_osdText) { m_osdText = osd; m_osdSegs = segs; ++m_osdSerial; }
+            }
             // Brief: the full three seconds count from when there is something to show
             if (first && QpcMs(Qpc()) < m_osdUntilMs.load()) OsdBrief();
         }
@@ -7022,10 +7107,11 @@ void CPushMpcFilter::AutoLoop()
             // rebuild cost a second native upscaler create and about 1.3 s at the source rate)
             m_noSwapOnce = inPlace;
             m_holdsOnlyPending = false;
+            OsdWhyIs(pm::OsdWhy::GpuOver);   // P814b: the change line's reason (the window starts when the step back shows)
             m_settingsPending = true; SetEvent(m_hSubmit);
             continue;
         }
-        const bool inputs = !(s == appliedS) || !(d == appliedD) || (appliedFps > 0 && std::fabs(src.fps - appliedFps) / appliedFps > 0.03);
+        const bool inputs =!(s == appliedS) || !(d == appliedD) || (appliedFps > 0 && std::fabs(src.fps - appliedFps) / appliedFps > 0.03);
         const uint32_t rateSerial = m_rateSerial.load();
         const char* why = !(s == appliedS) ? (s.autoCap != appliedS.autoCap ? "delivery check" : "settings") : !(d == appliedD) ? "display" : rateSerial != rateSeen ? "playback rate" : "measured frame rate";
         const int rateKey = int(std::lround(m_rate.load() * 100.0));
@@ -7205,6 +7291,20 @@ void CPushMpcFilter::AutoLoop()
             why = contentChange ? "content measured in the picture (settled)" : up ? "measured GPU cost: room for more" : IsUpgrade(next, cur) ? "measured GPU cost: over budget" : "measured GPU cost";
             m_lastCostChangeQpc = q;
         }
+        // P814b: the on-screen change line's plain reason for this path (shown when the switch reaches the screen)
+        if (!inputs && routeDue) OsdWhyIs(routeCounted ? pm::OsdWhy::HeldArmed : pm::OsdWhy::HeldDisarmed);
+        else if (growStep) OsdWhyIs(pm::OsdWhy::HeldGrew);
+        else if (!inputs) {
+            static const wchar_t* const kContentWhat[] = { L"", L"hand-drawn animation", L"3D CG animation", L"live action", L"game footage" };
+            if (contentChange) OsdWhyIs(pm::OsdWhy::Content, src.contentClass >= 1 && src.contentClass <= 4 ? kContentWhat[src.contentClass] : L"");
+            else OsdWhyIs(up ? pm::OsdWhy::GpuRoom : IsUpgrade(next, cur) ? pm::OsdWhy::GpuOver : pm::OsdWhy::GpuCost);
+        } else if (!(s == appliedS)) {
+            // the delivery check's cap: set or lowered = frames were late; lifted or raised = delivered in time again
+            const bool capDown = s.autoCap != 0 && (appliedS.autoCap == 0 || s.autoCap < appliedS.autoCap);
+            OsdWhyIs(s.autoCap == appliedS.autoCap ? pm::OsdWhy::Setting : capDown ? pm::OsdWhy::DeliveryCheck : pm::OsdWhy::DeliveryOk);
+        }
+        else if (!(d == appliedD)) OsdWhyIs(d.battery != appliedD.battery ? (d.battery ? pm::OsdWhy::Battery : pm::OsdWhy::Mains) : d.vrr != appliedD.vrr ? pm::OsdWhy::Vrr : pm::OsdWhy::Display);
+        else OsdWhyIs(rateSerial != rateSeen ? pm::OsdWhy::PlaybackRate : pm::OsdWhy::SourceRate);
         if (up && !inputs) { beforeUpgrade = cur; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
         LogChoice(why, c);

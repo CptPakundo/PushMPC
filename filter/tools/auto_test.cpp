@@ -3241,8 +3241,8 @@ int main()
         const std::wstring c3 = FitOsdLine(OsdChangeSegments(pf, pfb, nv, OsdWhy::GpuCost), one, wide);
         check(c3 == L"3x PushFlow Quality \u2192 Balanced \u00B7 why: the GPU's measured load changed", L"P814 change: quality only", c3);
         OsdState none; OsdState an = none; an.sr = true; an.srMethod = Upscaler::Anime; an.animeModel = 0; an.hdr = true;
-        const std::wstring c4 = FitOsdLine(OsdChangeSegments(none, an, nv, OsdWhy::Content), one, wide);
-        check(c4 == L"upscaling off \u2192 ArtCNN C4F16 \u00B7 SDR\u2192HDR off \u2192 on \u00B7 why: the picture's content changed", L"P814 change: upscaler on, SDR to HDR on", c4);
+        const std::wstring c4 = FitOsdLine(OsdChangeSegments(none, an, nv, OsdWhy::Content, L"hand-drawn animation"), one, wide);
+        check(c4 == L"upscaling off \u2192 ArtCNN C4F16 \u00B7 SDR\u2192HDR off \u2192 on \u00B7 why: the picture was measured: hand-drawn animation", L"P814 change: upscaler on, SDR to HDR on (P814b: the measurement's finding)", c4);
         const std::wstring c5 = FitOsdLine(OsdChangeSegments(d3, OsdState{}, nv, OsdWhy::Display), one, wide);
         check(c5 == L"3x DLSS Frame Generation \u2192 frame generation off \u00B7 why: the display changed", L"P814 change: frame generation off", c5);
         OsdState v1 = d3; v1.fgVersion = L"other";
@@ -3250,9 +3250,13 @@ int main()
         struct WhyRow { OsdWhy w; const wchar_t* want; };
         const WhyRow whys[] = { { OsdWhy::Setting, L"you changed a setting" }, { OsdWhy::Display, L"the display changed" }, { OsdWhy::SourceRate, L"the video's frame rate changed" },
                                 { OsdWhy::GpuOver, L"the GPU could not keep up" }, { OsdWhy::GpuRoom, L"the GPU has room for more" }, { OsdWhy::GpuCost, L"the GPU's measured load changed" },
-                                { OsdWhy::Content, L"the picture's content changed" }, { OsdWhy::HeldArmed, L"repeated frames found in the video" },
+                                { OsdWhy::Content, L"the picture was measured" }, { OsdWhy::HeldArmed, L"repeated frames found in the video" },
                                 { OsdWhy::HeldDisarmed, L"no more repeated frames in the video" }, { OsdWhy::HeldGrew, L"handling repeated frames costs more now" },
-                                { OsdWhy::Open, L"a new video started" } };
+                                { OsdWhy::Open, L"a new video started" },
+                                // P814b: the paths split out (delivery check, playback speed, battery / mains, VRR)
+                                { OsdWhy::DeliveryCheck, L"frames were not delivered in time" }, { OsdWhy::PlaybackRate, L"the playback speed changed" },
+                                { OsdWhy::Battery, L"switched to battery" }, { OsdWhy::Mains, L"back on mains power" }, { OsdWhy::Vrr, L"variable refresh (VRR) changed" },
+                                { OsdWhy::DeliveryOk, L"frames are delivered in time again" } };
         for (const auto& r : whys) {
             const std::wstring t = FitOsdLine(OsdChangeSegments(d3, d2, nv, r.w), one, wide);
             check(t == std::wstring(L"3x \u2192 2x DLSS Frame Generation \u00B7 why: ") + r.want && OsdGlyphsOk(t), L"P814 change reason: plain words, one per path", t);
@@ -3272,7 +3276,7 @@ int main()
         OsdState big = fgOnly(FgMethod::PushFlow, 4, 2, L""); big.sr = true; big.srMethod = Upscaler::Rtx; big.srLevel = 4;
         OsdState big2 = d2; big2.sr = true; big2.srMethod = Upscaler::Anime; big2.animeModel = 3; big2.hdr = true;
         const std::wstring cw = FitOsdLine(OsdChangeSegments(big, big2, nv, OsdWhy::Content), one, 90.0);
-        check(cw.size() <= 90 && cw.ends_with(L"why: the picture's content changed") && cw.starts_with(L"4x PushFlow Quality \u2192 2x DLSS"),
+        check(cw.size() <= 90 && cw.ends_with(L"why: the picture was measured") && cw.starts_with(L"4x PushFlow Quality \u2192 2x DLSS"),
               L"P814 change width guard: parts dropped from the end, the why always kept", cw);
         const auto an2 = FitOsdLine(OsdAutoNowSegments({ L"", L"measuring the GPU cost of 3x", L"anime check: 0.92, anime", L"third" }), one, wide);
         check(an2 == L"Auto now: measuring the GPU cost of 3x \u00B7 anime check: 0.92, anime", L"P814 Auto now line: at most two phrases, empty ones skipped", an2);
@@ -3283,6 +3287,38 @@ int main()
         const size_t nb = FitOsdLines(OsdLinesFor(OsdDetail::Basic, li), one, wide).size(), nd = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, li), one, wide).size(),
                      ns = FitOsdLines(OsdLinesFor(OsdDetail::Stats, li), one, wide, 8).size();
         check(nb == 2 && nd == 4 && ns == 5, L"P814 Detail levels: Basic 2 (no change now), Detailed + Auto now + facts, Stats + its block", std::format(L"{} {} {}", nb, nd, ns));
+        // P814b: the box layout FillOsd and the picture tool share (advance 20 atlas px per glyph, cell 48, 1920x1080)
+        {
+            float adv[kOsdAtlasGlyphs][2] = {};
+            for (auto& a : adv) { a[0] = 0.0f; a[1] = 20.0f; }
+            const OsdLayout lo = OsdLayoutFor({ L"abc", L"abcdef", L"x" }, adv, 48.0f, 1920, 1080);
+            const float sc = 1080.0f * 0.022f / 48.0f, pad = 0.35f * 48.0f * sc, mg = 1080.0f * 0.015f;
+            check(lo.lines.size() == 3 && lo.lines[1].first == 3 && lo.lines[1].second == 6 && lo.glyphs.size() == 10 && lo.glyphs[4].x == 20.0f
+                  && std::fabs(lo.box[2] - (mg + 2 * pad + 120.0f * sc)) < 1e-3f && std::fabs(lo.box[3] - (mg + 3 * 48.0f * sc + 0.6f * pad)) < 1e-3f,
+                  L"P814b layout: one cell per line, the box as wide as the longest line", std::format(L"{} lines, box {:.1f} x {:.1f}", lo.lines.size(), lo.box[2], lo.box[3]));
+            std::vector<std::wstring> many(12, L"a");
+            check(OsdLayoutFor(many, adv, 48.0f, 1920, 1080).lines.size() == size_t(kOsdCbLines) && OsdLayoutFor({}, adv, 48.0f, 1920, 1080).box[2] == 0.0f
+                  && OsdLayoutFor({ std::wstring(300, L'a') }, adv, 48.0f, 1920, 1080).glyphs.size() == size_t(kOsdLineChars),
+                  L"P814b layout: at most the cbuffer's lines and glyphs; nothing to show = no box", L"");
+            check(OsdGlyphIndex(L'A') == 33 && OsdGlyphIndex(0x00B7) == 95 && OsdGlyphIndex(0x2192) == 96 && OsdGlyphIndex(0x00E9) == '?' - 32,
+                  L"P814b glyph index: ASCII, the dot, the arrow, else '?'", L"");
+            check(std::fabs(OsdMaxAdvance(3840, 2160, 48.0f) - (0.9 * 3840 - 2 * 2160 * 0.015 - 2 * 0.35 * 2160 * 0.022)) < 1e-2,
+                  L"P814b width guard: 90 % of the width less margins and padding", std::format(L"{:.1f}", OsdMaxAdvance(3840, 2160, 48.0f)));
+            const std::wstring j = OsdJoin({ L"one", L"two", L"three" });
+            const auto sp = OsdSplit(j);
+            check(j == L"one\ntwo\nthree" && sp.size() == 3 && sp[2] == L"three" && OsdSplit(L"").empty(), L"P814b lines joined and split", j);
+            const std::wstring bt = FitOsdLine(OsdChangeSegments(d3, [&] { OsdState b = d3; b.battery = true; return b; }(), nv, OsdWhy::Battery), one, wide);
+            check(bt == L"battery saving off \u2192 on \u00B7 why: switched to battery", L"P814b change: battery has its own reason (not the display)", bt);
+            const std::wstring vr = FitOsdLine(OsdChangeSegments(d3, [&] { OsdState b = d3; b.vrr = !d3.vrr; return b; }(), nv, OsdWhy::Vrr), one, wide);
+            check(vr.ends_with(L"why: variable refresh (VRR) changed") && vr.starts_with(L"VRR "), L"P814b change: VRR has its own reason", vr);
+            OsdVersions rv; rv.pushmpc = L"1.0.0"; rv.engine = L"PushFPS 4.5.9"; rv.runtime = L"veyra-2.2.1-nvidia"; rv.driver = L"591.44"; rv.driverVendor = L"NVIDIA";
+            const std::wstring r2 = FitOsdLine(OsdVersionSegments(rv), one, wide);
+            OsdVersions rv2 = rv; rv2.engine = L"Veyra 2.2.1 with PushMPC changes";
+            const std::wstring r3 = FitOsdLine(OsdVersionSegments(rv2), one, wide);
+            check(r2 == L"PushMPC 1.0.0 \u00B7 Veyra 2.2.1 \u00B7 PushFPS 4.5.9 \u00B7 NVIDIA driver 591.44" && r3 == L"PushMPC 1.0.0 \u00B7 Veyra 2.2.1 \u00B7 NVIDIA driver 591.44"
+                  && OsdRuntimeName(L"pushfps-4.5.9").empty() && OsdRuntimeName(L"veyra-").empty(),
+                  L"P814b line 2: the Veyra runtime from its manifest (once; not twice when the engine is Veyra)", r2);
+        }
         wprintf(L"  P814: %d failed\n", osdFails);
     }
     Display real = QueryDisplay(PlayerWindow());

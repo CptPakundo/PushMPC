@@ -12,7 +12,9 @@
 // versions from its end first, then whole segments from its end; the first segment is shortened at a word boundary
 // ("...") only if it alone does not fit. A name is never cut mid-word.
 #include "PushMpcAuto.h"
+#include <algorithm>
 #include <functional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -87,7 +89,16 @@ struct OsdState {
     std::wstring srVersion;
     bool hdr = false, vrr = false, battery = false;
 };
-struct OsdVersions { std::wstring pushmpc, engine, engineCore, driver, driverVendor; };
+struct OsdVersions { std::wstring pushmpc, engine, engineCore, driver, driverVendor, runtime; };   // runtime: the runtime manifest's version ("veyra-2.2.1-nvidia")
+// "veyra-2.2.1-nvidia" -> "Veyra 2.2.1" (the runtime package the engine runs from); anything else: empty
+inline std::wstring OsdRuntimeName(const std::wstring& v)
+{
+    const std::wstring a = OsdAscii(v, 40);
+    if (a.size() < 7 || _wcsnicmp(a.c_str(), L"veyra-", 6) != 0) return {};
+    const size_t e = a.find(L'-', 6);
+    const std::wstring num = a.substr(6, e == std::wstring::npos ? std::wstring::npos : e - 6);
+    return num.empty() || !iswdigit(num[0]) ? std::wstring() : L"Veyra " + num;
+}
 
 // one segment of a line: the name part is never cut mid-word; the version part is the first thing the width guard drops
 struct OsdSeg { std::wstring name, version, tail; bool keep = false; };   // shown as name [version] [tail]; keep: never dropped (the change line's why)
@@ -129,6 +140,9 @@ inline std::vector<OsdSeg> OsdVersionSegments(const OsdVersions& ver)
 {
     std::vector<OsdSeg> v;
     v.push_back({ L"PushMPC", OsdVer(ver.pushmpc), L"" });
+    // P814b: the runtime package (Veyra) before the engine core's own name, when the runtime manifest names one
+    const std::wstring rtn = OsdRuntimeName(ver.runtime);
+    if (!rtn.empty() && OsdAscii(ver.engine, 64).rfind(rtn, 0) != 0) v.push_back({ L"Veyra", rtn.substr(6), L"" });
     std::wstring e = OsdAscii(ver.engine, 64);
     if (const size_t w = e.find(L" with "); w != std::wstring::npos) e.resize(w);
     if (!e.empty()) {
@@ -187,7 +201,10 @@ inline std::wstring FitOsdLine(const std::vector<OsdSeg>& segs, const std::funct
 }
 
 // why a switch happened, in plain words (one per path in the filter's Auto loop; auto_test pins each)
-enum class OsdWhy { None = 0, Setting, Display, SourceRate, GpuOver, GpuRoom, GpuCost, Content, HeldArmed, HeldDisarmed, HeldGrew, Open };
+// (P814b: Display split into Battery / Mains / Vrr; DeliveryCheck and PlaybackRate are their own paths; Content fires when the
+// picture's measurement settles)
+enum class OsdWhy { None = 0, Setting, Display, SourceRate, GpuOver, GpuRoom, GpuCost, Content, HeldArmed, HeldDisarmed, HeldGrew, Open,
+                    DeliveryCheck, PlaybackRate, Battery, Mains, Vrr, DeliveryOk };
 inline const wchar_t* OsdWhyText(OsdWhy w)
 {
     switch (w) {
@@ -197,7 +214,13 @@ inline const wchar_t* OsdWhyText(OsdWhy w)
     case OsdWhy::GpuOver: return L"the GPU could not keep up";
     case OsdWhy::GpuRoom: return L"the GPU has room for more";
     case OsdWhy::GpuCost: return L"the GPU's measured load changed";
-    case OsdWhy::Content: return L"the picture's content changed";
+    case OsdWhy::Content: return L"the picture was measured";
+    case OsdWhy::DeliveryCheck: return L"frames were not delivered in time";
+    case OsdWhy::PlaybackRate: return L"the playback speed changed";
+    case OsdWhy::Battery: return L"switched to battery";
+    case OsdWhy::Mains: return L"back on mains power";
+    case OsdWhy::Vrr: return L"variable refresh (VRR) changed";
+    case OsdWhy::DeliveryOk: return L"frames are delivered in time again";
     case OsdWhy::HeldArmed: return L"repeated frames found in the video";
     case OsdWhy::HeldDisarmed: return L"no more repeated frames in the video";
     case OsdWhy::HeldGrew: return L"handling repeated frames costs more now";
@@ -208,7 +231,7 @@ inline const wchar_t* OsdWhyText(OsdWhy w)
 
 // the change line: only the parts that changed, "was \u2192 now" with full names (no versions), then "why: <reason>";
 // empty when nothing shown on line 1 changed
-inline std::vector<OsdSeg> OsdChangeSegments(const OsdState& was, const OsdState& now, const Gpu& g, OsdWhy why)
+inline std::vector<OsdSeg> OsdChangeSegments(const OsdState& was, const OsdState& now, const Gpu& g, OsdWhy why, const std::wstring& whyNote = {})
 {
     const std::wstring ar = L" \u2192 ";
     std::vector<OsdSeg> v;
@@ -238,7 +261,9 @@ inline std::vector<OsdSeg> OsdChangeSegments(const OsdState& was, const OsdState
     if (was.vrr != now.vrr) v.push_back({ std::wstring(L"VRR ") + (was.vrr ? L"on" : L"off") + ar + (now.vrr ? L"on" : L"off"), L"", L"" });
     if (was.battery != now.battery) v.push_back({ std::wstring(L"battery saving ") + (was.battery ? L"on" : L"off") + ar + (now.battery ? L"on" : L"off"), L"", L"" });
     if (v.empty()) return v;
-    if (*OsdWhyText(why)) v.push_back({ std::wstring(L"why: ") + OsdWhyText(why), L"", L"", true });   // kept by the width guard
+    // whyNote: what the measurement found ("anime"), after the reason: "why: the picture was measured: anime"
+    const std::wstring note = OsdAscii(whyNote, 32);
+    if (*OsdWhyText(why)) v.push_back({ std::wstring(L"why: ") + OsdWhyText(why) + (note.empty() ? std::wstring() : L": " + note), L"", L"", true });   // kept by the width guard
     return v;
 }
 
@@ -287,6 +312,69 @@ inline bool OsdGlyphsOk(const std::wstring& t)
 {
     for (wchar_t ch : t) if (!((ch >= 32 && ch < 127) || ch == 0x00B7 || ch == 0x2192)) return false;
     return true;
+}
+
+// ---- the box layout (P814b), shared by FillOsd and the picture tool: top-left, text height 2.2 % of the frame, 1.5 % margin,
+// one atlas cell (cellH atlas pixels) per line; the box is as wide as the longest line
+constexpr int kOsdAtlasGlyphs = 97;
+constexpr int kOsdCbLines = 8;   // the cbuffer's line table (Basic 3, Detailed 5, Detailed + stats up to 8)
+inline int OsdGlyphIndex(wchar_t ch) { return ch >= 32 && ch < 127 ? ch - 32 : ch == 0x00B7 ? 95 : ch == 0x2192 ? 96 : ('?' - 32); }
+inline float OsdScale(unsigned h, float cellH) { return float(h) * 0.022f / cellH; }
+// the widest a line may be, in output pixels (90 % of the width less the margin and the box padding on both sides)
+inline double OsdMaxAdvance(unsigned w, unsigned h, float cellH)
+{
+    const float scale = OsdScale(h, cellH), pad = 0.35f * cellH * scale, margin = float(h) * 0.015f;
+    return 0.9 * double(w) - 2.0 * margin - 2.0 * pad;
+}
+struct OsdGlyphPos { float x; int glyph; };   // start within its line (atlas pixels), atlas glyph
+struct OsdLayout {
+    float box[4] = {}, text[4] = {};          // box: left, top, right, bottom (output pixels); text: origin x, y, scale, visible
+    std::vector<OsdGlyphPos> glyphs;          // all lines, in order
+    std::vector<std::pair<int, int>> lines;   // per line: first glyph, count
+};
+inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const float (*glyph)[2], float cellH, unsigned w, unsigned h)
+{
+    OsdLayout o;
+    (void)w;
+    float widest = 0.0f;
+    for (const auto& l : lines) {
+        if (int(o.lines.size()) >= kOsdCbLines) break;
+        const int first = int(o.glyphs.size());
+        float x = 0.0f;
+        for (wchar_t ch : l) {
+            if (int(o.glyphs.size()) - first >= kOsdLineChars) break;
+            const int g = OsdGlyphIndex(ch);
+            o.glyphs.push_back({ x, g });
+            x += glyph[g][1];
+        }
+        widest = std::max(widest, x);
+        o.lines.push_back({ first, int(o.glyphs.size()) - first });
+    }
+    if (o.lines.empty()) return o;
+    const float scale = OsdScale(h, cellH), pad = 0.35f * cellH * scale, margin = float(h) * 0.015f;
+    o.box[0] = margin; o.box[1] = margin; o.box[2] = margin + 2.0f * pad + widest * scale;
+    o.box[3] = margin + float(o.lines.size()) * cellH * scale + 0.6f * pad;
+    o.text[0] = margin + pad; o.text[1] = margin + 0.3f * pad; o.text[2] = scale; o.text[3] = 1.0f;
+    return o;
+}
+// the composed lines -> the text FillOsd draws (one '\n' between lines)
+inline std::wstring OsdJoin(const std::vector<std::wstring>& lines)
+{
+    std::wstring t;
+    for (const auto& l : lines) { if (!t.empty()) t += L'\n'; t += l; }
+    return t;
+}
+inline std::vector<std::wstring> OsdSplit(const std::wstring& t)
+{
+    std::vector<std::wstring> v;
+    size_t a = 0;
+    while (a <= t.size() && !t.empty()) {
+        const size_t b = t.find(L'\n', a);
+        v.push_back(t.substr(a, b == std::wstring::npos ? std::wstring::npos : b - a));
+        if (b == std::wstring::npos) break;
+        a = b + 1;
+    }
+    return v;
 }
 
 }   // namespace pm

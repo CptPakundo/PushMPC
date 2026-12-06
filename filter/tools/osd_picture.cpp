@@ -1,0 +1,168 @@
+// osd_picture (P814b): renders the on-screen status box into a PNG on the CPU, exactly as the filter draws it: the same
+// composer (PushMpcOsdText.h), the same width guard and box layout (OsdLayoutFor / OsdMaxAdvance), the same GDI glyph atlas
+// (PushMpcOsdAtlas.h) and the shader's sampling (pixel centres, bilinear, clamped; box darkens the picture to 40 %, SDR white
+// 0.93). No window, no GPU. Versions shown are read from files (pushcore.dll's EngineName, the DLSS-G / NGX VSR DLL's file
+// version, the adapter's driver), never typed in; an unreadable one shows the name alone.
+//   osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [pushcore dll]
+#include "../src/PushMpcOsdText.h"
+#include "../src/PushMpcOsdAtlas.h"
+#include "../src/version.h"
+#include <windows.h>
+#include <wincodec.h>
+#include <dxgi.h>
+#include <cmath>
+#include <cstdio>
+#include <format>
+#include <string>
+#include <vector>
+
+using namespace pm;
+
+static std::wstring FileVer(const std::wstring& path, const wchar_t* key)
+{
+    DWORD dummy = 0; const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &dummy);
+    if (!size) return {};
+    std::vector<BYTE> buf(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, buf.data())) return {};
+    struct LangCp { WORD lang, cp; }; LangCp* tr = nullptr; UINT trLen = 0;
+    std::vector<std::wstring> blocks;
+    if (VerQueryValueW(buf.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&tr), &trLen) && tr)
+        for (UINT i = 0; i < trLen / sizeof(LangCp); ++i) blocks.push_back(std::format(L"{:04x}{:04x}", tr[i].lang, tr[i].cp));
+    blocks.push_back(L"040904b0");
+    for (const auto& b : blocks) {
+        wchar_t* v = nullptr; UINT n = 0;
+        if (VerQueryValueW(buf.data(), (L"\\StringFileInfo\\" + b + L"\\" + key).c_str(), reinterpret_cast<void**>(&v), &n) && v && n > 1) return std::wstring(v);
+    }
+    return {};
+}
+static void Driver(std::wstring& ver, std::wstring& vendor)
+{
+    IDXGIFactory1* f = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f)))) return;
+    IDXGIAdapter1* a = nullptr;
+    if (SUCCEEDED(f->EnumAdapters1(0, &a))) {   // the primary adapter (the filter reads the one it runs on)
+        DXGI_ADAPTER_DESC1 ad{}; a->GetDesc1(&ad);
+        LARGE_INTEGER umd{};
+        if (SUCCEEDED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd))) {
+            const unsigned v3 = LOWORD(umd.LowPart), v2 = HIWORD(umd.LowPart);
+            ver = ad.VendorId == 0x10DE ? std::format(L"{}.{:02}", (v2 % 10) * 100 + v3 / 100, v3 % 100)
+                                        : std::format(L"{}.{}.{}.{}", HIWORD(umd.HighPart), LOWORD(umd.HighPart), v2, v3);
+        }
+        vendor = ad.VendorId == 0x10DE ? L"NVIDIA" : ad.VendorId == 0x1002 ? L"AMD" : ad.VendorId == 0x8086 ? L"Intel" : L"";
+        a->Release();
+    }
+    f->Release();
+}
+static bool SavePng(const std::wstring& path, const std::vector<uint8_t>& bgr, UINT w, UINT h)
+{
+    IWICImagingFactory* fac = nullptr; IWICStream* st = nullptr; IWICBitmapEncoder* enc = nullptr; IWICBitmapFrameEncode* fr = nullptr;
+    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)))
+           && SUCCEEDED(fac->CreateStream(&st)) && SUCCEEDED(st->InitializeFromFilename(path.c_str(), GENERIC_WRITE))
+           && SUCCEEDED(fac->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && SUCCEEDED(enc->Initialize(st, WICBitmapEncoderNoCache))
+           && SUCCEEDED(enc->CreateNewFrame(&fr, nullptr)) && SUCCEEDED(fr->Initialize(nullptr)) && SUCCEEDED(fr->SetSize(w, h));
+    WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR;
+    ok = ok && SUCCEEDED(fr->SetPixelFormat(&pf)) && pf == GUID_WICPixelFormat24bppBGR
+            && SUCCEEDED(fr->WritePixels(h, w * 3, UINT(bgr.size()), const_cast<BYTE*>(bgr.data()))) && SUCCEEDED(fr->Commit()) && SUCCEEDED(enc->Commit());
+    if (fr) fr->Release(); if (enc) enc->Release(); if (st) st->Release(); if (fac) fac->Release();
+    return ok;
+}
+
+int wmain(int argc, wchar_t** argv)
+{
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    if (argc < 5) { wprintf(L"usage: osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [pushcore dll]\n"); return 2; }
+    const std::wstring out = argv[1];
+    const UINT w = UINT(_wtoi(argv[2])), h = UINT(_wtoi(argv[3]));
+    const bool withChange = _wtoi(argv[4]) != 0;
+    const std::wstring dlssg = argc > 5 ? argv[5] : L"", vsr = argc > 6 ? argv[6] : L"", core = argc > 7 ? argv[7] : L"";
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    // what runs: 3x DLSS Frame Generation + RTX Video Super Resolution level 4 at 240 fps, SDR to HDR (the user's usual setup)
+    Gpu nv; nv.family = kRtx50;
+    OsdState now; now.fg = true; now.fgMethod = FgMethod::Dlssg; now.multiplier = 3; now.fgQuality = 0;
+    // the filter's FileVersionString(path, nullptr) order: ProductVersion, then FileVersion
+    auto anyVer = [](const std::wstring& p) { if (p.empty()) return std::wstring(); std::wstring v = FileVer(p, L"ProductVersion"); return v.empty() ? FileVer(p, L"FileVersion") : v; };
+    now.fgVersion = anyVer(dlssg);
+    now.sr = true; now.srMethod = Upscaler::Rtx; now.srLevel = 4; now.srVersion = anyVer(vsr);
+    now.hdr = true;
+    OsdVersions ver; ver.pushmpc = L"" PUSHMPC_VERSION_STR;
+    // the filter's engine name, in ResolveRuntime's order: the core manifest's engine=, pushcore.dll's EngineName, "PushFPS " + pushfps=;
+    // the runtime: the runtime manifest's version= (argument 8)
+    auto manifestKey = [](const std::wstring& file, const std::wstring& key) {
+        FILE* f = nullptr; std::wstring v;
+        if (_wfopen_s(&f, file.c_str(), L"rt") || !f) return v;
+        char line[1024];
+        while (fgets(line, sizeof line, f)) {
+            std::string s(line); while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+            const std::string k(key.begin(), key.end());
+            if (s.rfind(k + "=", 0) == 0) { const std::string x = s.substr(k.size() + 1); v.assign(x.begin(), x.end()); break; }
+        }
+        fclose(f); return v;
+    };
+    const std::wstring coreManifest = core.empty() ? L"" : core.substr(0, core.find_last_of(L"\\/") + 1) + L"manifest.txt";
+    ver.engine = coreManifest.empty() ? L"" : manifestKey(coreManifest, L"engine");
+    if (ver.engine.empty() && !core.empty()) ver.engine = FileVer(core, L"EngineName");
+    if (ver.engine.empty() && !coreManifest.empty()) { const std::wstring pf = manifestKey(coreManifest, L"pushfps"); if (!pf.empty()) ver.engine = L"PushFPS " + pf; }
+    if (argc > 8) ver.runtime = manifestKey(argv[8], L"version");
+    Driver(ver.driver, ver.driverVendor);
+    OsdLinesIn in; in.run = OsdRunSegments(now, nv, 240.0); in.versions = OsdVersionSegments(ver);
+    if (withChange) { OsdState was = now; was.multiplier = 4; in.change = OsdChangeSegments(was, now, nv, OsdWhy::GpuOver); }
+
+    std::vector<uint8_t> atlas; int aw = 0; float glyph[kOsdAtlasGlyphs][2] = {};
+    if (!BuildOsdAtlasBits(atlas, aw, glyph)) { wprintf(L"FAIL: no atlas\n"); return 3; }
+    const float cellH = float(kOsdAtlasCellH), scale = OsdScale(h, cellH);
+    const std::vector<std::wstring> lines = FitOsdLines(OsdLinesFor(OsdDetail::Basic, in), [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); },
+                                                        OsdMaxAdvance(w, h, cellH), kOsdCbLines);
+    const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h);
+    for (const auto& l : lines) {
+        std::string a; for (wchar_t ch : l) a += ch == 0x00B7 ? std::string("|") : ch == 0x2192 ? std::string("->") : std::string(1, char(ch));
+        printf("line: %s%s\n", a.c_str(), OsdGlyphsOk(l) ? "" : "  [glyph outside the atlas]");
+    }
+    printf("box: %.1f,%.1f - %.1f,%.1f (output %ux%u, scale %.4f, max line %.1f px)\n", lo.box[0], lo.box[1], lo.box[2], lo.box[3], w, h, scale, OsdMaxAdvance(w, h, cellH));
+
+    // the picture under the box: a plain dusk gradient with a soft horizon (no media read)
+    std::vector<uint8_t> img(size_t(w) * h * 3);
+    for (UINT y = 0; y < h; ++y)
+        for (UINT x = 0; x < w; ++x) {
+            const float fy = float(y) / h, fx = float(x) / w;
+            float r = 0.20f + 0.55f * fy, g = 0.25f + 0.30f * fy, b = 0.55f - 0.25f * fy;
+            if (fy > 0.62f) { r *= 0.35f; g *= 0.40f; b *= 0.45f; }
+            const float sun = std::exp(-((fx - 0.7f) * (fx - 0.7f) + (fy - 0.58f) * (fy - 0.58f)) * 60.0f);
+            r += 0.6f * sun; g += 0.45f * sun; b += 0.2f * sun;
+            uint8_t* p = &img[(size_t(y) * w + x) * 3];
+            p[2] = uint8_t(std::min(255.0f, r * 255.0f)); p[1] = uint8_t(std::min(255.0f, g * 255.0f)); p[0] = uint8_t(std::min(255.0f, b * 255.0f));
+        }
+    // the shader (OsdApply), per pixel inside the box
+    auto atlasAt = [&](float u, float v) {   // bilinear, clamped, texel centres at +0.5
+        const float x = u - 0.5f, y = v - 0.5f;
+        const int x0 = int(std::floor(x)), y0 = int(std::floor(y)); const float fx = x - x0, fy = y - y0;
+        auto t = [&](int xx, int yy) { xx = std::clamp(xx, 0, aw - 1); yy = std::clamp(yy, 0, kOsdAtlasCellH - 1); return atlas[size_t(yy) * aw + xx] / 255.0f; };
+        return (t(x0, y0) * (1 - fx) + t(x0 + 1, y0) * fx) * (1 - fy) + (t(x0, y0 + 1) * (1 - fx) + t(x0 + 1, y0 + 1) * fx) * fy;
+    };
+    if (!lo.lines.empty())
+        for (UINT y = UINT(lo.box[1]); y < h && float(y) + 0.5f < lo.box[3]; ++y)
+            for (UINT x = UINT(lo.box[0]); x < w && float(x) + 0.5f < lo.box[2]; ++x) {
+                const float px = x + 0.5f, py = y + 0.5f;
+                if (px < lo.box[0] || py < lo.box[1]) continue;
+                uint8_t* p = &img[(size_t(y) * w + x) * 3];
+                float c[3] = { p[0] / 255.0f * 0.4f, p[1] / 255.0f * 0.4f, p[2] / 255.0f * 0.4f };
+                const float lx = (px - lo.text[0]) / lo.text[2], lyAll = (py - lo.text[1]) / lo.text[2];
+                float cov = 0.0f;
+                if (lx >= 0.0f && lyAll >= 0.0f) {
+                    const size_t line = size_t(lyAll / cellH);
+                    if (line < lo.lines.size()) {
+                        const float ly = lyAll - float(line) * cellH;
+                        for (int i = lo.lines[line].first; i < lo.lines[line].first + lo.lines[line].second; ++i) {
+                            const auto& gp = lo.glyphs[size_t(i)];
+                            if (lx >= gp.x && lx < gp.x + glyph[gp.glyph][1]) { cov = atlasAt(glyph[gp.glyph][0] + lx - gp.x, ly); break; }
+                        }
+                    }
+                }
+                for (float& v : c) v = v + (0.93f - v) * cov;
+                p[0] = uint8_t(c[0] * 255.0f + 0.5f); p[1] = uint8_t(c[1] * 255.0f + 0.5f); p[2] = uint8_t(c[2] * 255.0f + 0.5f);
+            }
+    const bool ok = SavePng(out, img, w, h);
+    printf("%s\n", ok ? "PNG-OK" : "FAIL: PNG not written");
+    CoUninitialize();
+    return ok ? 0 : 4;
+}
