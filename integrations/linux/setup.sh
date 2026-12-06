@@ -31,7 +31,8 @@
 #                          content model with its ONNX Runtime
 # Nothing is asked unless a download needs your yes: the Flathub mpv (Ubuntu / Debian mpv cannot run VapourSynth) and
 # NVIDIA's Video Effects (NVIDIA's licence). Both are offered once in a terminal; --yes accepts both ahead, --flatpak /
-# --nvidia-vfx answer each one. Without a terminal neither is downloaded.
+# --nvidia-vfx answer each one. Without a terminal neither is downloaded. PUSHMPC_NO_VFG_WEIGHTS=1 skips the VFG-EMA
+# weight table (about 450 MB download on AMD / Intel; Experimental), also under --yes.
 # What it changes is recorded in ${XDG_DATA_HOME:-~/.local/share}/pushmpc (setup-state, auto-plan.txt) and undone by
 # uninstall. Tests: PUSHMPC_TEST_GPU="<vendor hex>:<device hex>:<name>" stands in for the graphics card, PUSHMPC_TEST_VULKAN
 # for the Vulkan device name (empty: none), PUSHMPC_TEST_NVIDIA_DRIVER=1 for the proprietary driver;
@@ -403,6 +404,7 @@ do_mac_ml() {
 vfg_ema_table() {
     t=$pm/pmml/models/fgxema32.table
     [ -f "$t" ] && return 0
+    if [ "${PUSHMPC_NO_VFG_WEIGHTS:-0}" = 1 ]; then say "  VFG-EMA frame generation (Experimental): not set up (PUSHMPC_NO_VFG_WEIGHTS=1)"; return 0; fi
     [ -e "${PUSHMPC_NVIDIA_PROC:-/proc/driver/nvidia/version}" ] && return 0   # NVIDIA driver: install.sh's NVIDIA step
     [ -f "$pm/nvidia-vfx/nvvfx/libs/libnvVFXVideoFrameGeneration.so" ] && return 0   # NVIDIA's runtime already has it
     [ -x "$pm/pmml/pmml_cli" ] || return 0
