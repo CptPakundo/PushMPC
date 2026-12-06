@@ -1554,7 +1554,7 @@ struct PushCore {
         std::deque<Gm2Tex> pool; size_t next = 0;
         uint64_t runs = 0;
         // P560 TEST ONLY (PUSHMPC_TEST_GRAIN_MERGE_FULL=1): the chain's picture size (default the 512 crop = kGm2C); full = the frame-wide arm, meS = the strided median stand-in
-        uint32_t cw = 512, ch = 512; bool full = false, medLogged = false; ComPtr<ID3D11ComputeShader> meS;
+        uint32_t cw = 512, ch = 512; bool full = false, medLogged = false; uint64_t splits = 0; bool splitLogged = false;   /* P619g */ ComPtr<ID3D11ComputeShader> meS;
         // P584g TEST ONLY (PUSHMPC_TEST_GRAIN_MERGE_CROP_XY="x y"): the crop / seed-tile origin (unset = kGm2X, kGm2Y = today); set once before the first init
         uint32_t cx = 1184, cy = 554; bool cxySet = false;
         // P609g TEST ONLY: the FULLDUMP prefix while the dump frame's chain runs (else empty): gm2Chain appends every pick's Call to <prefix>.calls<n>.bin
@@ -1758,11 +1758,17 @@ struct PushCore {
             std::vector<int32_t> k(T); std::vector<float> bv(T), sv(T); for (uint32_t t = 0; t < T; ++t) { k[t] = int32_t(v[size_t(t) * 4]); bv[t] = v[size_t(t) * 4 + 1]; sv[t] = v[size_t(t) * 4 + 2]; }
             if (FILE* f = std::fopen((g.callDump + ".calls" + std::to_string(n) + ".bin").c_str(), cdFirst[n] ? "wb" : "ab")) { const int32_t h[3] = {int32_t(ny), int32_t(nx), R};
                 std::fwrite(h, 4, 3, f); std::fwrite(k.data(), 4, T, f); std::fwrite(bv.data(), 4, T, f); std::fwrite(sv.data(), 4, T, f); std::fclose(f); cdFirst[n] = false; } };
+        // P619g (R3a item 2): the FULL chain is cut into submits (imm->Flush) per dispatch group: centre pyramid, each neighbour pyramid, each level,
+        // each refine iteration, the pix pass. Output unchanged (a Flush only hands the queued work to the GPU). PUSHMPC_TEST_GRAIN_MERGE_NOSPLIT=1 = one submit (A/B for R2).
+        static const bool noSplit = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_NOSPLIT"); return e && std::strcmp(e, "1") == 0; }();
+        auto split = [&] { if (g.full && !noSplit) { imm->Flush(); ++g.splits; } };
         // the centre pyramid (once), then per neighbour: seeded neighbour pyramid, align chain, refine, pix + seed
         Gm2Tex* lt[4]; lt[0] = &gauss(*centre); for (int l = 1; l < 4; ++l) lt[l] = &bmean(gauss(*lt[l - 1]));
+        split();
         for (int n = 0; n < 2; ++n) {
             gmPMark(3);
             Gm2Tex* ln[4]; ln[0] = &gauss(codesS(n)); for (int l = 1; l < 4; ++l) ln[l] = &bmean(gauss(*ln[l - 1]));
+            split();
             for (int l = 3; l >= 0; --l) {
                 gmPMark(7 - l);
                 const uint32_t lw = lt[l]->w, lh = lt[l]->h; const gq::AlignConsts c0 = gq::MakeAlignConsts(lh, lw, 4, 1.0, 0.98, 0, false);   // P560: per-axis (crop: 512 >> l both)
@@ -1792,6 +1798,7 @@ struct PushCore {
                 }
                 const gq::AlignConsts cm = gq::MakeAlignConsts(lh, lw, 1, 0, 1, 0, false);
                 gmPS(l, 5); run(g.md.Get(), cm, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, (cm.NX + 7) / 8, (cm.NY + 7) / 8, 1);
+                split();
             }
             gmPMark(8);
             gq::AlignConsts cr = gq::MakeAlignConsts(H, W, 1, 0.0, 1.0, 0, true); dset(cr, 0.0, 1); const uint32_t NY = cr.NY, NX = cr.NX;
@@ -1803,12 +1810,14 @@ struct PushCore {
                 else run(g.bl.Get(), cr, lt[0]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (W / 8 + 7) / 8, (H / 8 + 7) / 8, 9);
                 pick(cr, Fc->s.Get(), NX, NY, 1); callDump(n, NY, NX, 1);
                 Gm2Tex& Fn = gm2Mk(g, NX, NY, RG32); gq::AlignConsts c = cr; c.CI = 1; run(g.fd.Get(), c, nullptr, nullptr, nullptr, nullptr, nullptr, Fn.u.Get(), (NX + 7) / 8, (NY + 7) / 8, 1); Fc = &Fn;
+                split();
             }
             gmPMark(9);
             fl[n] = &gm2Mk(g, W, H, RG32); gq::AlignConsts cp = cr;
             if (seed) { cp.SY = float(seed[n][0]); cp.SX = float(seed[n][1]); run(g.px.Get(), cp, nullptr, nullptr, Fc->s.Get(), nullptr, nullptr, fl[n]->u.Get(), (W + 7) / 8, (H + 7) / 8, 1); }
             else { ID3D11ShaderResourceView* s4 = g.sdS[n].Get(); imm->CSSetShaderResources(4, 1, &s4);
                 run(g.px2.Get(), cp, nullptr, nullptr, Fc->s.Get(), nullptr, nullptr, fl[n]->u.Get(), (W + 7) / 8, (H + 7) / 8, 1); imm->CSSetShaderResources(4, 1, nul); }
+            split();
         }
     }
     // P516 (step 3b part 2, TEST ONLY, PUSHMPC_TEST_GPU_METER_ALIGN=1): once per process, the first triplet whose staging reaches state 2: tile
@@ -2371,7 +2380,8 @@ struct PushCore {
             { const unsigned o0[3] = {};
               static const char* cdp = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULLDUMP");   // P609g TEST ONLY: the dump frame's pick records (as the P598g dump's condition)
               gm2.callDump = (full && cdp && *cdp && s - 1 == gmm.dumpFrame) ? std::string(cdp) : std::string();
-              gm2Chain(gm2, src, o0, o0, full ? nullptr : raw[0], gpuSeed ? nullptr : seed, rf, fl); gm2.callDump.clear(); }
+              const uint64_t sp0 = gm2.splits; gm2Chain(gm2, src, o0, o0, full ? nullptr : raw[0], gpuSeed ? nullptr : seed, rf, fl); gm2.callDump.clear();
+              if (full && !gm2.splitLogged) { gm2.splitLogged = true; veyra::log::info("pushcore", std::format("grain merge FULL (P619g): the chain ran as {} submits (one per dispatch group){}", gm2.splits - sp0 + 1, gm2.splits == sp0 ? " (NOSPLIT=1: one submit)" : "")); } }
             // warp (gpuwarp's order) + the 4 merge passes with float Ws on the crop, into the crop out (centre crop first: chroma)
             double st2[6]; gq::MergeStrength(gmm.sd, gmm.sdPinned || !grainMeterTest(), st2);   // P551: same strength as the main merge
             gq::Consts mc = gq::MakeConsts(st2, FW, FH);
