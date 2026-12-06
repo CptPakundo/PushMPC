@@ -1540,6 +1540,8 @@ struct PushCore {
         uint64_t runs = 0;
         // P560 TEST ONLY (PUSHMPC_TEST_GRAIN_MERGE_FULL=1): the chain's picture size (default the 512 crop = kGm2C); full = the frame-wide arm, meS = the strided median stand-in
         uint32_t cw = 512, ch = 512; bool full = false, medLogged = false; ComPtr<ID3D11ComputeShader> meS;
+        // P584g TEST ONLY (PUSHMPC_TEST_GRAIN_MERGE_CROP_XY="x y"): the crop / seed-tile origin (unset = kGm2X, kGm2Y = today); set once before the first init
+        uint32_t cx = 1184, cy = 554; bool cxySet = false;
     } gm2, gmA;   // P515: gmA = the TEST ONLY GPU meter align set (PUSHMPC_TEST_GPU_METER_ALIGN=1; gmAInit), own shaders, buffers and pool
     static constexpr uint32_t kGm2X = 1184, kGm2Y = 554, kGm2C = 512;
     static constexpr int kGm2RC = 8, kGm2RF = 4;   // search radius at the coarsest level / the finer levels (gm2Run's rf, <= RC: Bq holds 17^2 offsets)
@@ -1643,7 +1645,7 @@ struct PushCore {
         }
         g.init = true;
         if (g.meter) return true;
-        veyra::log::info("pushcore", std::format("TEST ONLY PUSHMPC_TEST_GRAIN_MERGE=2: the chain arm (seed, GPU align, GPU warp, merge) on the tile ({},{}) {}; the rest of the centre frame as =1", kGm2X, kGm2Y, C));
+        veyra::log::info("pushcore", std::format("TEST ONLY PUSHMPC_TEST_GRAIN_MERGE=2: the chain arm (seed, GPU align, GPU warp, merge) on the tile ({},{}) {}; the rest of the centre frame as =1", g.cx, g.cy, C));
         return true;
     }
     bool gm2Init() { return gm2Init(gm2); }
@@ -2194,7 +2196,10 @@ struct PushCore {
     void gm2Run(uint64_t s, uint32_t vw, uint32_t vh, int rf = kGm2RF) {
         namespace gq = pushmpc::grainmerge;
         if (gm2.broken) return;
-        if (!grainMergeTileOnly() || vw < kGm2X + kGm2C || vh < kGm2Y + kGm2C) {
+        if (!gm2.init && !gm2.cxySet) { gm2.cxySet = true;   // P584g TEST ONLY: crop origin knob (even; must fit, else =1 as for a small picture)
+            if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_CROP_XY")) { unsigned x = 0, y = 0; if (std::sscanf(e, "%u %u", &x, &y) == 2) { gm2.cx = x & ~1u; gm2.cy = y & ~1u;
+                veyra::log::info("pushcore", std::format("TEST ONLY PUSHMPC_TEST_GRAIN_MERGE_CROP_XY (P584g): the =2 crop / seed tile at ({},{})", gm2.cx, gm2.cy)); } } }
+        if (!grainMergeTileOnly() || vw < gm2.cx + kGm2C || vh < gm2.cy + kGm2C) {
             if (!gm2.logged) { gm2.logged = true; veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2: runs as =1 here ({}): the frame-wide tile grid is R7b-6",
                 !grainMergeTileOnly() ? "PUSHMPC_TEST_GRAIN_MERGE_TILE=1 not set" : "picture smaller than the meter tile")); }
             return;
@@ -2203,7 +2208,7 @@ struct PushCore {
         if (!gm2.init && !gm2Init()) return;
         if (gm2.full && !gm2.pcGpu) {   // P560: the CPU-seed ring fallback is not built: the crop arm runs (logged once)
             gm2.full = false; gm2.cw = gm2.ch = kGm2C; veyra::log::info("pushcore", "TEST ONLY grain merge FULL: not run (no GPU phasecorr seed; the CPU-seed ring is not built), the crop arm runs"); }
-        if (gm2.full && gm2.runs == 0) veyra::log::info("pushcore", std::format("TEST ONLY grain merge FULL (P560): the =2 chain on the full frame {}x{}; seed = the GPU phasecorr of the tile ({},{}) {} (no wait) applied frame-wide; median = strided STAND-IN; output = the whole shown luma", vw, vh, kGm2X, kGm2Y, kGm2C));
+        if (gm2.full && gm2.runs == 0) veyra::log::info("pushcore", std::format("TEST ONLY grain merge FULL (P560): the =2 chain on the full frame {}x{}; seed = the GPU phasecorr of the tile ({},{}) {} (no wait) applied frame-wide; median = strided STAND-IN; output = the whole shown luma", vw, vh, gm2.cx, gm2.cy, kGm2C));
         const bool full = gm2.full; const uint32_t FW = gm2.cw, FH = gm2.ch;   // P560: the merge's size (512 x 512 unless FULL)
         const uint32_t C = kGm2C; rf = std::clamp(rf, 1, kGm2RC); const UINT nu = gm2.alignDbl ? 8 : 7;
         // host / =1 state of every slot this arm binds (t0-t6, u0-u6 (u7 with the double kernels), b0, the shader)
@@ -2223,7 +2228,7 @@ struct PushCore {
             }
             gmPMark(kGmPN + 0);
         }
-        const D3D11_BOX box{kGm2X, kGm2Y, 0, kGm2X + C, kGm2Y + C, 1};
+        const D3D11_BOX box{gm2.cx, gm2.cy, 0, gm2.cx + C, gm2.cy + C, 1};
         imm->CopySubresourceRegion(gm2.crop[0].Get(), 0, 0, 0, 0, gmm.ring[ic].Get(), 0, &box);
         imm->CopySubresourceRegion(gm2.crop[1].Get(), 0, 0, 0, 0, gmm.ring[ip].Get(), 0, &box);
         imm->CopySubresourceRegion(gm2.crop[2].Get(), 0, 0, 0, 0, gmm.ring[in].Get(), 0, &box);
@@ -2332,7 +2337,7 @@ struct PushCore {
             gmPMark(kGmPN + 6);
             imm->CSSetShaderResources(7, 1, gmm.cutS.GetAddressOf());   // P527: the crop merge's last pass reads the frame's cut flag too
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[2]->s.Get(), tf[1]->s.Get()}; ID3D11UnorderedAccessView* u[3] = {nullptr, full ? gmm.shownU.Get() : gm2.outU.Get(), nullptr}; pass(gm2.mf[3].Get(), a, u); }   // P560 FULL: straight into the shown luma
-            if (!gm2.broken && !full) imm->CopySubresourceRegion(gmm.shown.Get(), 0, kGm2X, kGm2Y, 0, gm2.outT.Get(), 0, nullptr);
+            if (!gm2.broken && !full) imm->CopySubresourceRegion(gmm.shown.Get(), 0, gm2.cx, gm2.cy, 0, gm2.outT.Get(), 0, nullptr);
             ++gm2.runs;
             if (gpuSeed && (gm2.runs <= 3 || s - 1 == 4))
                 veyra::log::info("pushcore", gHave ? std::format("TEST ONLY grain merge =2: GPU seeds (read back late: centre ring frame {}) t-1 {} {} (gap {:.4f}), t+1 {} {} (gap {:.4f}), tile pasted at frame {}",
