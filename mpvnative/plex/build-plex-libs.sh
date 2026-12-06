@@ -12,7 +12,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 src=$1; out=$2
 mkdir -p "$out"
 # the proxy compiles first, so a mistake in it fails in seconds, not after every tree rebuilt
-gcc -O2 -Wall -c "$here/avfilter_proxy.c" -o "$out/avfilter_proxy.o" && rm -f "$out/avfilter_proxy.o"
+gcc -O2 -Wall -c "$here/avfilter_proxy.c" -o "$out/avfilter_proxy.o"
+rm -f "$out/avfilter_proxy.o"
 cc=gcc; command -v ccache >/dev/null && cc="ccache gcc"
 pins="$here/../pins.json"
 . "$here/../ci/fetch-commit.sh"
@@ -56,7 +57,8 @@ build_tree() {   # build_tree <label> <commit>: the tree in $src is checked out
     mic=$(sed -n 's/^#define LIBAVFILTER_VERSION_MICRO *\([0-9]*\).*/\1/p' "${vdir}version.h" | head -1)
     name="pushmpc-avfilter-$maj.$min.$mic$layout.dll"
     cp "$src/libavfilter/avfilter-$maj.dll" "$out/$name"
-    objdump -p "$out/$name" | grep -q 'avfilter_pushmpc_layout_ok' || { echo "::error::$label: $name does not export the layout probe"; exit 1; }
+    # grep reads to the end (no -q): under pipefail an early exit could fail objdump on the closed pipe
+    objdump -p "$out/$name" | grep 'avfilter_pushmpc_layout_ok' >/dev/null || { echo "::error::$label: $name does not export the layout probe"; exit 1; }
     echo "$label -> $name (imports: $(objdump -p "$out/$name" | sed -n 's/^\s*DLL Name: //p' | grep -v '^api-ms-win-crt' | tr '\n' ' '))"
     ref="$out/$name"
 }
