@@ -371,19 +371,23 @@ int grainMergeMode() {
     return m;
 }
 bool grainMergeTest() { return grainMergeMode() != 0; }
-bool grainMergeTileOnly() {
+// P619g (R3a): the PRODUCT path = =2 WITHOUT the TILE=1 test knob: the aligned FULL chain with the EXACT median (was: =2 alone ran as =1).
+// The test arms keep their old spelling and meaning, reachable only with TILE=1: crop arm (TILE=1), FULL stand-in (+ FULL=1), FULL exact (+ MEDIAN=exact).
+bool grainMergeTileKnob() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_TILE"); return e && std::strcmp(e, "1") == 0; }();
     return on;
 }
+bool grainMergeProduct() { return grainMergeMode() == 2 && !grainMergeTileKnob(); }
+bool grainMergeTileOnly() { return grainMergeTileKnob() || grainMergeProduct(); }
 // P560 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_FULL=1 (with =2 and TILE=1): the =2 chain on the FULL frame (seed from the tile, median = strided stand-in)
 bool grainMergeFull() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULL"); return e && std::strcmp(e, "1") == 0; }();
-    return on;
+    return on || grainMergeProduct();
 }
 // P588g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDIAN=exact (with FULL=1): the exact median of the whole previous-level field instead of the strided stand-in
 bool grainMergeMedExact() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_MEDIAN"); return e && std::strcmp(e, "exact") == 0; }();
-    return on;
+    return on || grainMergeProduct();
 }
 // P594g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDSYN=1 (with FULL=1): before each FULL median dispatch of the first 40 chain runs, Fm is overwritten
 // with a synthetic field of distinct shuffled values (the median known-answer arm; the output after it is garbage by design)
@@ -2263,6 +2267,7 @@ struct PushCore {
         if (gm2.full && !gm2.pcGpu) {   // P560: the CPU-seed ring fallback is not built: the crop arm runs (logged once)
             gm2.full = false; gm2.cw = gm2.ch = kGm2C; veyra::log::info("pushcore", "TEST ONLY grain merge FULL: not run (no GPU phasecorr seed; the CPU-seed ring is not built), the crop arm runs"); }
         if (gm2.full && gm2.runs == 0) veyra::log::info("pushcore", std::format("TEST ONLY grain merge FULL (P560): the =2 chain on the full frame {}x{}; seed = the GPU phasecorr of the tile ({},{}) {} (no wait) applied frame-wide; median = {}; output = the whole shown luma", vw, vh, gm2.cx, gm2.cy, kGm2C, grainMergeMedExact() ? "EXACT (MEDIAN=exact)" : "strided STAND-IN"));
+        if (gm2.full && gm2.runs == 0 && grainMergeProduct()) veyra::log::info("pushcore", "grain merge =2: PRODUCT path (P619g): the aligned FULL chain with the EXACT median (crop arm and stand-in are TEST arms, TILE=1)");
         const bool full = gm2.full; const uint32_t FW = gm2.cw, FH = gm2.ch;   // P560: the merge's size (512 x 512 unless FULL)
         const uint32_t C = kGm2C; rf = std::clamp(rf, 1, kGm2RC); const UINT nu = gm2.alignDbl ? 8 : 7;
         // host / =1 state of every slot this arm binds (t0-t6, u0-u6 (u7 with the double kernels), b0, the shader)
