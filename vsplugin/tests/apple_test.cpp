@@ -412,6 +412,16 @@ static void TestSelection()
         r = { { true, { "vfg17", "" } } }; VfgOnlyRows(&r, true);
         CHECK(r.empty(), "pinned, only a pre-gate row: none (the multiplier reads -1, not measured since the gate)");
     }
+    {   // P830: VFG-EMA alone through the mpv-native ml engine (the Mac's module Auto and the IINA bridge, ahead of VideoToolbox)
+        CHECK(VfgOnlyBlock("", false, false, false).empty() && VfgOnlyBlock("VFG-EMA", false, false, false).empty(), "vfg only: Auto and a VFG pin may run");
+        CHECK(VfgOnlyBlock("", true, false, false).find("switched off") != std::string::npos, "vfg only: switched off blocks");
+        CHECK(!VfgOnlyBlock("PushFlow", false, false, false).empty(), "vfg only: fg_method PushFlow keeps it out (VfgEmaInAuto)");
+        CHECK(!VfgOnlyBlock("", false, true, false).empty() && VfgOnlyBlock("VFG-EMA", false, true, true).empty(), "vfg only: ml_backend without a VFG word blocks, with one runs");
+        CHECK(VfgOnlyAccepts("vfg16", 2) && VfgOnlyAccepts("vfg17", 8) && !VfgOnlyAccepts("vfg16", 1) && !VfgOnlyAccepts("balanced", 4) && !VfgOnlyAccepts("", 2),
+              "vfg only: a vfg* tier at x2+ only (PushFlow or x1: the next engine)");
+        CHECK(BridgeTriesVfgFirst(2, "") && BridgeTriesVfgFirst(10, "") && !BridgeTriesVfgFirst(1, "") && !BridgeTriesVfgFirst(4, "apple"),
+              "IINA bridge: VFG-EMA first at x2+, not at x1 nor with a forced engine");
+    }
     {   // P783: the Mac's whole VFG-EMA estimate (VfgOnlyEstimate, MlMeasuredMultiplier's vfgOnly body) = what MlCreate runs
         struct Cand { std::string tier, variant, backend; };
         struct Res { bool ok; Cand candidate; double perT; };   // cost at m: (m - 1) x perT (pmml's per-t form, no pack)
