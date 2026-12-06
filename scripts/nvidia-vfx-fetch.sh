@@ -47,7 +47,9 @@ die() { echo "nvidia-vfx-fetch: $*" >&2; exit 1; }
 
 case "$(uname -m)" in
     x86_64|amd64) plat=linux_x86_64 ;;
-    *) echo "nvidia-vfx-fetch: NVIDIA publishes no Linux $(uname -m) wheel of the Video Effects runtime" >&2; exit 3 ;;
+    # the weight table is CPU-arch independent (pmml_cli only reads the library as data): the x86_64 wheel on any arch
+    *) if [ "$mode" = table ]; then plat=linux_x86_64
+       else echo "nvidia-vfx-fetch: NVIDIA publishes no Linux $(uname -m) wheel of the Video Effects runtime" >&2; exit 3; fi ;;
 esac
 [ -f "$pin" ] || die "pin file $pin not found"
 
