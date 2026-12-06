@@ -207,9 +207,18 @@ inline bool VfgPinOnBackend(const std::string& method, const std::string& reqBac
 // P739: a pinned VFG-EMA (a VFG word) that no measured row runs in real time still runs at x2 when a row passed its
 // correctness gate (MlCreate's pin path: pinned values win, logged "may not keep up"); the VapourSynth route's multiplier
 // (MlMeasuredMultiplier) says 2 too, so the script routes to ml as MlCreate runs it. No gate-passed row: unchanged (MlCreate fails)
-inline int VfgPinnedMultiplier(int measuredK, bool chooseOk, bool pinned, bool gatePassedRow)
+// (P770: pinK = MlCreate's pin multiplier, x2 or the asked one: fixedK >= 2 ? MlWantK(fixedK, ...) : 2)
+inline int VfgPinnedMultiplier(int measuredK, bool chooseOk, bool pinned, bool gatePassedRow, int pinK = 2)
 {
-    return !chooseOk && pinned && gatePassedRow ? 2 : measuredK;
+    return !chooseOk && pinned && gatePassedRow ? pinK : measuredK;
+}
+// P770: the rows VFG-EMA alone counts (the Mac's MlMeasuredMultiplier with vfgOnly), the ones MlCreate keeps for the same
+// clip, so the printed xK is the one that runs: vfg* only; pinned: never a pre-gate row (DropVfgPreGate, as MlCreate's pin
+// path; failed-gate rows stay, choose / BestGatePassed skip them); not pinned: gate-passed rows only (VfgGatePassed)
+template <class R> void VfgOnlyRows(std::vector<R>* r, bool pinned)
+{
+    r->erase(std::remove_if(r->begin(), r->end(), [pinned](const R& x) { return x.candidate.tier.rfind("vfg", 0) != 0 || (!pinned && !VfgGatePassed(x)); }), r->end());
+    if (pinned) DropVfgPreGate(r);
 }
 // P739: the rows an ml_backend pin matches. With a device number ("ort:directml:dml:1") that device only; without one
 // ("dml", "ort:directml:dml": parse gives device 0) the rows measured on the adapter in use (inUseDevice), never a

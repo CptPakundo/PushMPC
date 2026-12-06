@@ -88,7 +88,7 @@ bool MlRuntimePresent(const std::string& dir);
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a);
 // method: fg_method (the argument, else the FgMethod setting), the same one MlCreate decides from
 // fits (optional): true when a measured row MlCreate keeps runs in real time (false for the pinned x2 below real time)
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method, bool* fits = nullptr);
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method, bool* fits = nullptr, int fixedK = 0);
 bool MlVfgSwitchedOff();   // VFG-EMA's off switch (ml_vs.cpp)
 }
 #endif
@@ -636,7 +636,10 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
             if (vi->fpsNum > 0 && vi->fpsDen > 0) fps = double(vi->fpsNum) / double(vi->fpsDen);
             a->freeNode(n);
         }
-        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true, IsVfgEmaMethod(vfgMethod), vfgMethod, &p.mlVfgFits);   // not pinned: gate-passed rows only
+        // P770: Enhance's smoother argument as MlCreate reads it (atoi, the same map), so the printed xK is the one it runs;
+        // SelectBackend has no smoother argument (0 = Auto; pushmpc.vpy does not print its why)
+        const int fixedK = forScript ? 0 : std::atoi(DataArg(in, a, "smoother").c_str());
+        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true, IsVfgEmaMethod(vfgMethod), vfgMethod, &p.mlVfgFits, fixedK);   // not pinned: gate-passed rows only
     }
 #endif
 #endif

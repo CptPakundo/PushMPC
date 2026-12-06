@@ -356,6 +356,22 @@ static void TestSelection()
     // number matches the adapter in use, with one that device only (PinBackendMatches)
     CHECK(VfgPinnedMultiplier(0, false, true, true) == 2 && VfgPinnedMultiplier(3, true, true, true) == 3, "pinned, below real time + gate-passed row: x2; fits: the measured multiplier");
     CHECK(VfgPinnedMultiplier(0, false, false, true) == 0 && VfgPinnedMultiplier(0, false, true, false) == 0 && VfgPinnedMultiplier(-1, false, true, false) == -1, "Auto below real time / pinned without a gate-passed row: unchanged");
+    // P770: a pin below real time runs MlCreate's pinK (the asked multiplier with a fixed setting); a fit stays the measured K
+    CHECK(VfgPinnedMultiplier(0, false, true, true, 4) == 4 && VfgPinnedMultiplier(3, true, true, true, 4) == 3 && VfgPinnedMultiplier(0, false, true, false, 4) == 0, "pinned below real time: pinK; fit: measured; no gate-passed row: unchanged");
+    {   // P770: the Mac's VFG-EMA rows (VfgOnlyRows) are MlCreate's: a pre-gate row it drops no longer changes the printed xK
+        struct Cand { std::string tier; std::string variant; };
+        struct Res { bool ok; Cand candidate; };
+        auto tiers = [](const std::vector<Res>& r) { std::string s; for (const auto& x : r) s += x.candidate.tier + " "; return s; };
+        const std::vector<Res> mix = { { true, { "balanced", "" } }, { true, { "vfg16", "default" } }, { true, { "vfg17", "" } }, { false, { "vfg18", "default" } } };
+        auto r = mix; VfgOnlyRows(&r, true);
+        CHECK(tiers(r) == "vfg16 vfg18 ", "pinned: vfg* only, pre-gate vfg17 dropped, failed-gate vfg18 kept (choose skips it): %s", tiers(r).c_str());
+        auto s = mix; s[2].candidate.variant = "default"; VfgOnlyRows(&s, true);
+        CHECK(tiers(s) == "vfg16 vfg17 vfg18 ", "sensitivity: vfg17 with its gate variant: kept: %s", tiers(s).c_str());
+        r = mix; VfgOnlyRows(&r, false);
+        CHECK(tiers(r) == "vfg16 ", "not pinned: gate-passed vfg* only: %s", tiers(r).c_str());
+        r = { { true, { "vfg17", "" } } }; VfgOnlyRows(&r, true);
+        CHECK(r.empty(), "pinned, only a pre-gate row: none (the multiplier reads -1, not measured since the gate)");
+    }
     {
         struct B { std::string runtime, flavor, ep; int device = 0; };
         const B parsedShort{ "ort", "directml", "dml", 0 }, row0{ "ort", "directml", "dml", 0 }, row1{ "ort", "directml", "dml", 1 }, trt1{ "ort", "nv", "trt-rtx", 1 };
