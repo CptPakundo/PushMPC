@@ -75,7 +75,9 @@ Choice choose(const std::vector<ProbeResult>& results, double sourceFps, int wan
 
 std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices) { return candidatesFor(devices, false); }
 
-bool vfgCandidateEp(const std::string& ep) { return ep == "trt-rtx" || ep == "webgpu" || ep == "openvino" || ep == "coreml" || ep == "migraphx"; }
+// DirectML too (frontier-first Auto, 12-06): its graphs (the Gather warp variant) passed the correctness gate here (P725 /
+// P746); the autobench + the VFG-EMA gate still decide per PC
+bool vfgCandidateEp(const std::string& ep) { return ep == "trt-rtx" || ep == "webgpu" || ep == "openvino" || ep == "coreml" || ep == "migraphx" || ep == "dml"; }
 
 std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices, bool vfg) {
     std::vector<Candidate> v;
