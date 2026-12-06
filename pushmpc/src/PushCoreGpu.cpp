@@ -2557,6 +2557,25 @@ struct PushCore {
         const std::string pre = dumpNow ? std::string(mdp) + ".tiles" : std::string();
         mcRun(mcT, mcT.ta[0].s.Get(), mcT.ta[3].s.Get(), mcT.ta[4].s.Get(), mcT.ta[1].s.Get(), mcT.ta[2].s.Get(), A, A, dumpNow ? pre.c_str() : nullptr, gmSubmits, st.shot, st.triplet,
               st.triplet >= 0 && st.triplet < gm::kTriplets ? uint64_t(gm::kCentre[st.triplet]) : 0, true);
+        if (!dumpNow) return;
+        // P818g TEST ONLY (dump frame only): the self-test's inputs, blocking read-back. <prefix>.gc/.fa/.fb/.w0/.w1.raw = mcT.ta[0..4] (Gc codes R32_UINT,
+        // FA / FB flows R32G32_FLOAT (x = fy, y = fx), W0 / W1 R32_FLOAT); <prefix>.stage.raw = the capture stage's luma plane (slot 0 = t-1 rows 0-2047,
+        // slot 1 = centre 2048-4095, slot 2 = t+1 4096-6143; P010 2 bytes, NV12 1 byte). Each file: u32 w, h, DXGI format, bytes per pixel, then h packed rows.
+        bool ok = true;
+        auto rb = [&](ID3D11Texture2D* t, uint32_t bpp, const char* ext) {
+            if (!t) { ok = false; return; }
+            D3D11_TEXTURE2D_DESC d{}; t->GetDesc(&d); d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
+            ComPtr<ID3D11Texture2D> sx; D3D11_MAPPED_SUBRESOURCE m{};
+            if (FAILED(d11->CreateTexture2D(&d, nullptr, &sx))) { ok = false; return; }
+            imm->CopyResource(sx.Get(), t); if (FAILED(imm->Map(sx.Get(), 0, D3D11_MAP_READ, 0, &m))) { ok = false; return; }
+            const uint32_t hd[4] = {d.Width, d.Height, uint32_t(d.Format), bpp}; const size_t rw = size_t(d.Width) * bpp;
+            std::vector<uint8_t> v(16 + rw * d.Height); std::memcpy(v.data(), hd, 16);
+            for (uint32_t y = 0; y < d.Height; ++y) std::memcpy(v.data() + 16 + size_t(y) * rw, static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch, rw);
+            imm->Unmap(sx.Get(), 0);
+            if (FILE* f = std::fopen((pre + ext).c_str(), "wb")) { ok = std::fwrite(v.data(), 1, v.size(), f) == v.size() && ok; std::fclose(f); } else ok = false; };
+        rb(mcT.ta[0].t.Get(), 4, ".gc.raw"); rb(mcT.ta[1].t.Get(), 8, ".fa.raw"); rb(mcT.ta[2].t.Get(), 8, ".fb.raw");
+        rb(mcT.ta[3].t.Get(), 4, ".w0.raw"); rb(mcT.ta[4].t.Get(), 4, ".w1.raw"); rb(st.dtex.Get(), gmFormat == DXGI_FORMAT_P010 ? 2u : 1u, ".stage.raw");
+        veyra::log::info("pushcore", std::format("TEST ONLY tile-dump inputs (P818g) of shot {} triplet {}: {}", st.shot, st.triplet, ok ? "written" : "FAILED"));
     }
     void mcRun(McState& mc, ID3D11ShaderResourceView* g, ID3D11ShaderResourceView* w0, ID3D11ShaderResourceView* w1, ID3D11ShaderResourceView* f0, ID3D11ShaderResourceView* f1,
                uint32_t W, uint32_t H, const char* dump, uint64_t frame, uint64_t shot = 0, int trip = -1, uint64_t idx = 0, bool cells = false) {
