@@ -265,8 +265,8 @@ do_native() {
     fi
 }
 # PushFlow's models: from PushFPS's release zip (the same files and pins as the Windows Setup takes)
-PF_ZIP_URL=https://github.com/DosukaSOL/PushFPS/releases/download/v4.5.9/PushFPS-4.5.9-win64.zip
-PF_ZIP_SHA=0e9036eccd8c3fab9335e8bf9b39a579a619a0f6b4d0a833666674da4df28968
+PF_ZIP_URL=https://github.com/DosukaSOL/PushFPS/releases/download/v4.7.1/PushFPS-4.7.1-win64.zip
+PF_ZIP_SHA=e65b90673b1163461fb0e808577d4aa5880bd829971237c5cb9f783ba68f243a
 # the runtime candidates for this GPU, "<ONNX Runtime flavors> <EPs> <ncnn: 1/0>" ('-' = none), or nothing; Auto
 # (pmml_cli auto, every candidate measured in its own process) then picks the one that does the most here
 pmml_eps() {

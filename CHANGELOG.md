@@ -101,7 +101,7 @@ sets itself up for your graphics card and display.
   is waiting). After a Plex or player update, PushMPC sets that player up again the next time a player with PushMPC
   starts.
 
-Engine: Veyra 2.2.4 with PushMPC changes (it carries the frame generation and sharpening parts of PushFPS 4.5.9).
+Engine: Veyra 2.2.4 with PushMPC changes (it carries the frame generation and sharpening parts of PushFPS 4.7.1).
 
 ### Known limits
 

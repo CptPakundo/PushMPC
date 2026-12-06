@@ -2,7 +2,7 @@ The first release of **PushMPC**: smoother, sharper video in the player you alre
 generation and upscaling to MPC-HC, MPC-BE, PotPlayer, mpv, VLC, Kodi, Plex, Jellyfin, Stremio and more, and sets
 itself up for your graphics card and display.
 
-Engine: Veyra 2.2.4 with PushMPC changes (it carries the frame generation and sharpening parts of PushFPS 4.5.9).
+Engine: Veyra 2.2.4 with PushMPC changes (it carries the frame generation and sharpening parts of PushFPS 4.7.1).
 
 ## Highlights
 

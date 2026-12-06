@@ -8,13 +8,13 @@
   },
   "pushfpsLayer": {
     "repository": "DosukaSOL/PushFPS",
-    "tag": "v4.5.9",
-    "commit": "200b85de73d4351213d75b9761650b33c8e9542f",
+    "tag": "v4.7.1",
+    "commit": "1cddf19ba2c17e2344400c7502b830dae06fb3c4",
     "closure": "patches/engine/pushfps-closure.txt"
   },
   "displayVersion": "2.2.4-pushmpc",
   "engineName": "Veyra 2.2.4 with PushMPC changes",
-  "pushfpsVersion": "4.5.9",
+  "pushfpsVersion": "4.7.1",
   "sdk": {
     "source": "engine:scripts/ci/fetch-sdks.ps1",
     "overrides": {
