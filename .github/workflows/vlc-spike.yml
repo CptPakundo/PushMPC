@@ -183,9 +183,10 @@ jobs:
       - name: Real displays (direct3d11 and direct3d9 on WARP, glwin32)
         timeout-minutes: 10
         run: |
+          # 12 cases x 30 s fit the 10 minutes; why VLC never exits here is unknown (-I dummy is no substitute: the counts come from rc `stats`)
           export VLC="$RUNNER_TEMP/vlcwin/vlc-${VLC_WIN_VERSION}/vlc.exe" PLUGDIR="$(cygpath -w "$LOCALAPPDATA/pushspike")" \
                  CLIP=art/clip/clip.mkv OUT=res/windows-display VOUTS="direct3d11 direct3d9 glwin32" HWARGS="--avcodec-hw=none" \
-                 RCARGS="--rc-quiet" LABEL="Windows, VLC ${VLC_WIN_VERSION}"
+                 RCARGS="--rc-quiet" LABEL="Windows, VLC ${VLC_WIN_VERSION}" CASE_TIMEOUT=30
           bash vlcplugin/spike/run-display.sh
       - name: direct3d11 display (real vout on the runner's WARP adapter) with d3d11va and the static filter
         run: |
