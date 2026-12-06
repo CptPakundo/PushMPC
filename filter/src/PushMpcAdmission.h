@@ -230,14 +230,16 @@ struct LadderCtl { LadderPos pos; int cap = 0; bool pending = false; double pend
                    int liftedCap = 0;   // P667: the cap half -> up lifted, until the applied multiplier left it (no k/4 half meanwhile)
                    // P673: the per-frame-cost rung (a GATE in front of the frame-rate steps, no rank of its own): asked = pending (pos
                    // unchanged, rate held), the ask code; taken = landed (no re-ask); dead = gave up (the next down step is the half)
-                   bool costPending = false; double costPendingMs = 0.0; int costAsk = 0; bool costTaken = false; bool costDead = false; };
+                   // P676: taken is the landed CODE (0 = none): a tighter (larger) code published later re-arms the rung, bounded by
+                   // kLadderUpCapMax; after landed the ask (the cap) stays in force, after a give-up it falls back to the last landed code (0 = withdrawn)
+                   bool costPending = false; double costPendingMs = 0.0; int costAsk = 0; int costTaken = 0; bool costDead = false; };
 // P629 (decision 0): the clean-time rule for half -> up, damped by re-entries of the half soon after leaving it upward: 16, 64, 120 windows
 inline int LadderHalfUpWins(const LadderCtl& c) { return Rung2UpCleanWinsFor(c.halfRetrips); }
 // invariant: a ladder cap needs a position at half or below (else the multiplier sticks at k/2 on full groups)
 inline bool LadderCapOk(const LadderPos& p, int cap) { return cap <= 0 || LadderRank(p) >= 2; }
 // the one-line sweep at the top of the admission tick: full / fast with no half pending and a cap still set -> clear the cap
 inline bool LadderCapSweep(const LadderPos& p, bool pending, int cap) { return p.level == 0 && !p.halfOn && !pending && cap != 0; }
-inline RungAvail LadderAvailNow(const LadderCtl& c, RungAvail a) { if (c.halfDead) a.half = 0; if (c.costTaken || c.costDead) a.cost = 0; return a; }
+inline RungAvail LadderAvailNow(const LadderCtl& c, RungAvail a) { if (c.halfDead) a.half = 0; if (c.costDead || a.cost <= c.costTaken) a.cost = 0; return a; }
 // P667: the delivery tick's rung availability (the one owner; the rows call it too). halfPub = the published half, halfFor = the applied
 // multiplier it was computed from (one load), appliedNow = the applied multiplier now. With the cap off: no half computed for another
 // multiplier (a lift landing between the two loads) and none while a lifted cap has not left the screen yet (8 -> 4 -> 2 otherwise)
@@ -283,8 +285,8 @@ inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs, const 
     if (c.costPending) {   // P673: its own timer, above the half's early return (both can be pending); never moves pos or cap
         c.costPendingMs += dtMs < 0 ? 0.0 : dtMs;
         const CostPending h = CostPendingState(cs, c.costPendingMs);
-        if (h == CostPending::Landed) { c.costPending = false; c.costPendingMs = 0.0; c.costTaken = true; }
-        else if (h == CostPending::GiveUp) { c.costPending = false; c.costPendingMs = 0.0; c.costDead = true; }
+        if (h == CostPending::Landed) { c.costPending = false; c.costPendingMs = 0.0; c.costTaken = c.costAsk; }
+        else if (h == CostPending::GiveUp) { c.costPending = false; c.costPendingMs = 0.0; c.costDead = true; c.costAsk = c.costTaken; }
     }
     if (!c.pending) return c;
     c.pendingMs += dtMs < 0 ? 0.0 : dtMs;

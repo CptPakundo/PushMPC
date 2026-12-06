@@ -689,6 +689,36 @@ int main()
             const Choice fp = Decide({}, pal, d, {}, rtx50);
             check(fd.srMethod == Upscaler::Rtx && fd.animeSrNote.find(L"candidate") == 0 && fd.animeSrNote.find(L"DVD size and below") != std::wstring::npos && fp.srMethod == Upscaler::Rtx,
                   L"anime SR (P302): DVD size (480 / 576 lines) on RTX: the driver's VSR stays first; the candidate is named", fd.animeSrNote);
+            {   // P676 (B1): the FG ladder's upscaler cap (Costs.ladderUpCap) as a Decide input; each row with a flipping arm
+                auto capC = [](int k) { Costs c; c.ladderUpCap = k; return c; };
+                const Choice l0 = Decide({}, live, d, {}, rtx50), l2 = Decide({}, live, d, capC(2), rtx50), l3 = Decide({}, live, d, capC(3), rtx50), l4 = Decide({}, live, d, capC(4), rtx50);
+                auto sameFg = [&](const Choice& x) { return x.multiplier == l0.multiplier && x.fgMethod == l0.fgMethod && x.fgQuality == l0.fgQuality; };
+                check(l0.srMethod == Upscaler::Rtx && l0.srLevel > 3 && l2.srLevel <= 3 && l3.srLevel <= 2 && l4.srLevel == 1 && sameFg(l2) && sameFg(l3) && sameFg(l4)
+                      && l4.predictedMs < l0.predictedMs && l0.multiplier >= 2,
+                      L"ladder upscaler cap (P676): codes 2 / 3 / 4 clamp Auto's RTX VSR level to 3 / 2 / 1 at the same multiplier, method and quality (arm: code 0 -> level 4)",
+                      std::format(L"levels {} / {} / {} / {}; {}x q {} ms {:.2f} -> {:.2f}", l0.srLevel, l2.srLevel, l3.srLevel, l4.srLevel, l0.multiplier, l0.fgQuality, l0.predictedMs, l4.predictedMs));
+                Settings sh4; sh4.sharper = 4;
+                const Choice p4 = Decide(sh4, live, d, capC(4), rtx50);
+                check(p4.srLevel == 4 && l4.srLevel == 1, L"ladder upscaler cap (P676): a pinned RTX VSR level ignores the cap (arm: Auto's level under code 4 -> 1)",
+                      std::format(L"pinned level {} under code 4; Auto level {}", p4.srLevel, l4.srLevel));
+                Settings pinAn; pinAn.upscaler = Upscaler::Anime;
+                const Choice a1 = Decide({}, bd, d, capC(1), rtx50), pa1 = Decide(pinAn, bd, d, capC(1), rtx50);
+                check(f.srMethod == Upscaler::Anime && a1.srMethod == Upscaler::Rtx && a1.animeModel < 0 && pa1.srMethod == Upscaler::Anime,
+                      L"ladder upscaler cap (P676): code 1 turns Auto's anime upscaler off (RTX VSR instead); a pinned anime upscaler keeps it (arm: code 0 -> anime)",
+                      std::format(L"code 0 {}, code 1 {}, pinned under code 1 {}", int(f.srMethod), int(a1.srMethod), int(pa1.srMethod)));
+                // the availability Auto publishes: the next code above the taken one with a cheaper plan at the same multiplier
+                auto next = [&](const Settings& st, int taken) {
+                    const Choice b = Decide(st, live, d, {}, rtx50);
+                    Settings ts = st; ts.autoCap = b.multiplier;
+                    return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, live, d, capC(k), rtx50); });
+                };
+                const int n0 = next({}, 0), n2 = next({}, 2), n4 = next({}, 4), np = next(sh4, 0);
+                check(n0 == 2 && n2 == 3 && n4 == 0 && np == 0,
+                      L"ladder upscaler cap (P676): the published code skips a same-plan code (anime off on live action), re-arms per taken code, ends at the last level; pinned -> 0 (arm: Auto -> 2)",
+                      std::format(L"taken 0 -> {}, taken 2 -> {}, taken 4 -> {}, pinned level -> {}; drawn 1080p (info) -> {}", n0, n2, n4, np,
+                                  [&] { const Choice b = Decide({}, bd, d, {}, rtx50); Settings ts; ts.autoCap = b.multiplier;
+                                        return LadderUpCapNext(b, 0, [&](int k) { return Decide(ts, bd, d, capC(k), rtx50); }); }()));
+            }
             Settings pinRtx; pinRtx.upscaler = Upscaler::Rtx;
             Settings pinAnime; pinAnime.upscaler = Upscaler::Anime;
             check(Decide(pinRtx, bd, d, {}, rtx50).srMethod == Upscaler::Rtx && Decide(pinAnime, dvd, d, {}, rtx50).srMethod == Upscaler::Anime,
@@ -2269,7 +2299,7 @@ int main()
                     const LadderCtl b = LadderCtlTick(LadderCtlDown(p1, all, true), 8, 250.0), r1 = LadderCtlTick(LadderCtlBackstopTo(p1, 1), 8, 250.0),
                                     r2 = LadderCtlTick(LadderCtlBackstopTo(p0, 2), 8, 250.0);
                     auto ex = [](const LadderCtl& c, int lvl) { return c.pos.level == lvl && !c.pos.rung2On && c.costPending && c.costPendingMs == 250.0; };
-                    LadderCtl np = p1; np.costPending = false; np.costTaken = true; const LadderCtl arm = LadderCtlDown(np, all, false);
+                    LadderCtl np = p1; np.costPending = false; np.costTaken = 3; const LadderCtl arm = LadderCtlDown(np, all, false);
                     check(hold && ex(b, 1) && ex(r1, 1) && ex(r2, 2) && arm.pos.halfOn,
                           L"ladder cost rung (P673 pending): no half / 2X / none step while the swap is pending; the backstop and the rate-change cost step still step (arm: not pending -> the half)",
                           std::format(L"hold {}; backstop level {} pending {} ms {}; rate 1 level {} pending {}; rate 2 level {} pending {}; arm half {}",
@@ -2304,7 +2334,7 @@ int main()
                     int diffs = 0, cases = 0, armDiff = 0;
                     for (int lvl = 0; lvl <= 2; ++lvl) for (int r2 = 0; r2 <= (lvl == 0 ? 1 : 0); ++r2) for (int fast = 0; fast <= 1; ++fast) for (int dead = 0; dead <= 1; ++dead) {
                         LadderCtl c; c.pos = { lvl, r2 != 0, false }; c.halfDead = dead != 0;
-                        LadderCtl cd = c; cd.costDead = true; LadderCtl ct = c; ct.costTaken = true;
+                        LadderCtl cd = c; cd.costDead = true; LadderCtl ct = c; ct.costTaken = 3;   // P676: taken = the landed code
                         const RungAvail a0{ fast != 0, 4, 0 }, a3{ fast != 0, 4, 3 };
                         diffs += !same2(LadderCtlDown(c, a0, false), LadderCtlDown(cd, a3, false)) + !same2(LadderCtlDown(c, a0, false), LadderCtlDown(ct, a3, false)); ++cases;
                         diffs += !same2(LadderCtlDown(c, a0, true), LadderCtlDown(cd, a3, true)); ++cases;
@@ -2314,6 +2344,22 @@ int main()
                     check(diffs == 0 && cases == 48 && armDiff == 6, L"ladder cost rung (P673 regression): cost 0 = a dead / taken cost rung in every down / backstop / up / flush (arm: a live cost differs in 6 states)",
                           std::format(L"diffs {} of {} cases, arm differs {} of 6", diffs, cases, armDiff));
                 }
+            }
+            {   // P676 (B1): taken is keyed to the code: a tighter code re-arms the rung; landed keeps the cap (costAsk), a give-up withdraws it
+                const LadderCostSig land{ false, false, true }, same{ false, true, false };
+                LadderCtl t; t.costTaken = 2;
+                const LadderCtl re = LadderCtlDown(t, { false, 4, 3 }, false), st = LadderCtlDown(t, { false, 4, 2 }, false);
+                const bool avail = LadderAvailNow(t, { false, 4, 2 }).cost == 0 && LadderAvailNow(t, { false, 4, 3 }).cost == 3;
+                check(avail && re.costPending && re.costAsk == 3 && !re.pos.halfOn && !st.costPending && st.pos.halfOn,
+                      L"ladder cost rung (P676 several steps): taken code 2, Auto publishes 3 -> asks again (arm: 2 again -> the half)",
+                      std::format(L"avail {}; code 3 ask {} {}; code 2 ask {} half {}", avail, re.costPending, re.costAsk, st.costPending, st.pos.halfOn));
+                const LadderCtl ask = LadderCtlDown({}, { false, 4, 3 }, false), l = LadderCtlTick(ask, 8, 250.0, land), g = LadderCtlTick(ask, 8, 250.0, same);
+                // a later step that gives up keeps the earlier landed cap: taken 2 (ask 2), re-ask 3, same graph -> ask back to 2
+                LadderCtl t2; t2.costTaken = 2; t2.costAsk = 2;
+                const LadderCtl g2 = LadderCtlTick(LadderCtlDown(t2, { false, 4, 3 }, false), 8, 250.0, same);
+                check(l.costTaken == 3 && l.costAsk == 3 && !l.costPending && g.costDead && g.costAsk == 0 && ask.costAsk == 3 && g2.costDead && g2.costAsk == 2 && g2.costTaken == 2,
+                      L"ladder cost rung (P676 ask after the pending): landed keeps the cap in force (ask 3, taken 3); a give-up withdraws it, back to the last landed code (arm: landed -> kept)",
+                      std::format(L"landed ask {} taken {}; give-up ask {} dead {}; later give-up ask {} taken {}", l.costAsk, l.costTaken, g.costAsk, g.costDead, g2.costAsk, g2.costTaken));
             }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }

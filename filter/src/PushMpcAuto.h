@@ -429,7 +429,12 @@ struct Costs {
     // P597 (design notes-p579 3B, not a cost): the running VFG graph has rung 2 (the fast model, quality-1 per pair, live)
     // loaded. Set by the caller from the ladder's availability; never learned or saved. False = Decide as before.
     bool rung2Loaded = false;
+    // P676 (B1, not a cost): the FG ladder's per-frame-cost cap on Auto's own upscaler choices (runtime only, never learned or
+    // saved). Nested codes, larger = cheaper: 1 = Auto's anime upscaler off (the driver / shader upscaler instead), 2..4 = also
+    // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned). Pinned values ignore it. 0 = no cap.
+    int ladderUpCap = 0;
 };
+inline constexpr int kLadderUpCapMax = 4;   // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
 // P597 (B): with rung 2 loaded, the RUNNING VFG tier (q >= 1, multipliers up to the running one) is costed in the tier /
 // multiplier choice at the fast model's per-pair cost (q-1): rung 2 carries an overrun live, so Auto does not swap to a
 // q-1 graph at the same multiplier. P603: on both presets (Prefer visuals too: P603 R3, running High 4x over budget keeps
@@ -1037,7 +1042,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     const bool asked = s.upscaler == Upscaler::Anime;
     if (g.has(kCapAnimeSr) && (asked || (r.animation && r.policy.animeUpscaler)) && !atOutput && src.h <= 1080) {
         const bool driverVsr = g.has(kCapRtxVsr) || g.has(kCapIvsr);   // the driver VSRs this Auto runs (RTX VSR, Intel VSR)
-        const bool autoWants = s.upscaler == Upscaler::Auto && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
+        const bool autoWants = s.upscaler == Upscaler::Auto && c.ladderUpCap < 1 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
                                pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, src.hdr ? 16 : 1);
         // the _DS (denoise + sharpen) variants only where the policy allows them (hand-drawn): on rendered CG they are
         // further from the master than the default scaler (measured), so the plain model even at a low bitrate
@@ -1379,7 +1384,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             const double flowMs = r.multiplier >= 2 && g.rtx() ? c.guardFlow * c.card : 0.0;
             const double holdMs = c.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
             const double flowRes = rtxSr && flowMs > 0 && fixedCost + guardMs + flowMs + vsr(level) <= r.budgetMs + holdMs ? flowMs : 0.0;
-            if (rtxSr) while (level < 4 && fixedCost + guardMs + flowRes + vsr(level + 1) <= r.budgetMs) ++level;
+            // P676: the ladder's per-frame-cost cap (Auto's level only; a pinned level never reaches here)
+            const int lvMax = c.ladderUpCap >= 2 ? std::max(1, 5 - std::min(c.ladderUpCap, kLadderUpCapMax)) : 4;
+            if (rtxSr) while (level < lvMax && fixedCost + guardMs + flowRes + vsr(level + 1) <= r.budgetMs) ++level;
+            if (rtxSr && level > lvMax) level = lvMax;
             r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);
         } else if (scale > 1.05) {
             r.sharperNote = std::format(L"off, the video already fills the {}x{} screen", d.width, d.height);
@@ -1526,6 +1534,20 @@ inline double BitsPerPixel(double bitsPerSecond, UINT w, UINT h, double fps, DWO
     // 4K needs about 2.8x the bits of 1080p, not 4x); the thresholds below are set at 1080p
     const double pix = double(w) * h;
     return bitsPerSecond * CodecEfficiency(fourcc) / (pix * fps) * std::pow(pix / (1920.0 * 1080.0), 0.25);
+}
+
+// P676 (B1): the FG ladder's next per-frame-cost step. base = Auto's plan this tick; trial(k) = Decide under Costs.ladderUpCap k
+// with the multiplier capped at the running one. The smallest code in (taken, kLadderUpCapMax] whose plan keeps the multiplier,
+// the FG method and quality and costs strictly less; 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a
+// pinned upscaler gives the same plan -> 0)
+template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken, Trial&& trial)
+{
+    if (base.multiplier < 2) return 0;
+    for (int k = std::max(0, taken) + 1; k <= kLadderUpCapMax; ++k) {
+        const Choice t = trial(k);
+        if (t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6) return k;
+    }
+    return 0;
 }
 
 // ------------------------------------------------------------------------------------------------ VRR (G-SYNC)

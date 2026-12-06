@@ -3144,7 +3144,7 @@ private:
     {
         m_rung2Avail = false;
         m_ladderReset = true;   // P645: m_ladder at the next admission tick top (raised before the word, so the tick re-reads)
-        m_capAtLastLiveApply = 0; m_halfEvenFor = 0;   // P667: no carried cap and no evenness from the old graph
+        m_capAtLastLiveApply = 0; m_halfEvenFor = 0; m_ladderCostNext = 0;   // P667: no carried cap and no evenness from the old graph; P676: no cost step either
         if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level)).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
     }
     // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
@@ -3154,6 +3154,9 @@ private:
     // display and source are read); the delivery tick caches its last locked stats (its stats call runs only with the lock)
     std::atomic<bool> m_autoOwnsMult = false;    // Auto: s.smoother == pm::kAuto (a pinned multiplier never half-steps)
     std::atomic<int> m_halfEvenFor = 0;          // Auto: the applied multiplier whose half is even on the display, 0 = none
+    // P676 (B1): Auto's next per-frame-cost cap code (pm::LadderUpCapNext: a cheaper plan at the running multiplier, method and
+    // quality), 0 = none / pinned / not running FG. Written every Auto tick; the deliverer does not read it yet (B2: RungAvail.cost)
+    std::atomic<int> m_ladderCostNext = 0;
     int m_halfLiveMax = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
     int m_ladHalfPub = 0; int m_ladHalfFor = 0;  // delivery thread: the last published half (prevHalf) and the applied multiplier it came from (P667)
     std::atomic<int> m_capAtLastLiveApply = 0;   // P667: the ladder cap the last live multiplier change carried (copier; Rung2NewGraph zeroes)
@@ -7063,6 +7066,16 @@ void CPushMpcFilter::AutoLoop()
             ladCapRead = pm::LadderCapReadOnce(m_autoCap, ladTickWord.cap, ladSwapLatch, ladAskQpc != 0, realSwap);
             s.autoCap = ladCapRead.resolved;
             c = pm::Decide(s, src, d, costs, g);
+            {   // P676 (B1): trial Decide under the next ladder upscaler cap at the running multiplier -> the cost availability
+                // (published only; the delivery side still passes cost 0). The taken code comes from the ladder memory in B2 (0 here)
+                int nextCode = 0;
+                const int runMult = int(m_mult.load());   // the applied multiplier (as m_halfEvenFor reads it)
+                if (m_mode == Mode::Active && runMult >= 2 && c.multiplier == runMult) {
+                    pm::Settings ts = s; ts.autoCap = runMult;
+                    nextCode = pm::LadderUpCapNext(c, 0, [&](int k) { pm::Costs ct = costs; ct.ladderUpCap = k; return pm::Decide(ts, src, d, ct, g); });
+                }
+                m_ladderCostNext = nextCode;
+            }
         }
         PublishNotes(s, c);
         // the speed test also runs on the cold start of a weak GPU (FSR FG first): its result decides PushFlow vs FSR FG
