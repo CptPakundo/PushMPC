@@ -3702,8 +3702,8 @@ int main()
                 for (int k = -72; k <= 72 * 11; ++k) if (k < 356 || k > 359) s72.push_back(Fr(k / 72.0, 13889));
                 auto ScaleAt = [&](double now) { auto cc = OsdGraphColumns(OsdGraphPoints(s72, Q(now), F, 4.0), 4.0, 640); return OsdGraphScaleFor(cc, 13.889); };
                 const OsdGraphScale a1 = ScaleAt(4.99), a2 = ScaleAt(5.0), a3 = ScaleAt(8.999), a4 = ScaleAt(9.001);
-                check(a1.mult == 2 && a2.mult == 6 && a3.mult == 6 && a4.mult == 2 && std::fabs(a2.topMs - 83.334f) < 1e-2f && !a2.clipped,
-                      L"P875 y scale: 2x target, grows to 6x the moment a 69 ms frame arrives, holds while it is in the 4 s window, back to 2x once it left",
+                check(a1.mult == 2.5f && a2.mult == 6 && a3.mult == 6 && a4.mult == 2.5f && std::fabs(a2.topMs - 83.334f) < 1e-2f && !a2.clipped,
+                      L"P875 y scale (P876: default 2.5x): 2.5x target, grows to 6x the moment a 69 ms frame arrives, holds while it is in the 4 s window, back to 2.5x once it left",
                       std::format(L"{}x {}x {}x {}x", a1.mult, a2.mult, a3.mult, a4.mult));
                 // (4) clip: a 208 ms stall at 72 fps is above 8x (111 ms): scale 8x; clipped = its column plus the columns its step
                 // holds through until the next frame (2.2 columns later), value kept for the label, nothing else clipped
@@ -3739,10 +3739,10 @@ int main()
                 bool allNo = true; for (auto& kc : ce) allNo = allNo && (kc.colFlags & kOsdColNoData);
                 const auto p1 = OsdGraphPoints({ Fr(3.0, 13889) }, Q(4.0), F, 4.0);
                 const auto pd = OsdGraphPoints({ Fr(3.0, 13889), Fr(3.005, 13889, kOsdFlDropped), Fr(3.0 + 0.013889, 13889) }, Q(4.0), F, 4.0);
-                check(allNo && se.mult == 2 && std::fabs(se.topMs - 27.778f) < 1e-3f && !se.clipped && OsdGraphTargetRuns(ce).empty() && p1.empty()
+                check(allNo && se.mult == 2.5f && std::fabs(se.topMs - 34.7225f) < 1e-3f && !se.clipped && OsdGraphTargetRuns(ce).empty() && p1.empty()
                       && pd.size() == 2 && std::isnan(pd[0].ms) && (pd[0].flags & kOsdFlDropped) && std::fabs(pd[1].ms - 13.889) < 1e-3
                       && OsdGraphPoints({}, Q(4.0), 0.0, 4.0).empty() && OsdGraphColumns({}, 4.0, 0).empty(),
-                      L"P875 empty / one frame / drops: no data columns, 2x scale, no target line; a drop is a mark and never breaks the interval chain",
+                      L"P875 empty / one frame / drops: no data columns, 2.5x scale, no target line; a drop is a mark and never breaks the interval chain",
                       std::format(L"{} points with a drop", pd.size()));
                 // (7) FG step-down 4x -> 3x at 2.5 s (target 10.417 -> 13.889 ms): two target runs, stepping at the first new frame's column
                 std::vector<OsdFrameSample> sg;
@@ -3754,7 +3754,7 @@ int main()
                 const unsigned cNew = unsigned((Q(tNew) - B) / F * 160.0);
                 const OsdGraphScale sgs = OsdGraphScaleFor(cg, 13.889);
                 check(runs.size() == 2 && runs[0].from == 0 && runs[0].to == cNew && runs[1].from == cNew && runs[1].to == 640
-                      && std::fabs(runs[0].targetMs - 10.417f) < 1e-3f && std::fabs(runs[1].targetMs - 13.889f) < 1e-3f && sgs.mult == 2 && cNew == 400,
+                      && std::fabs(runs[0].targetMs - 10.417f) < 1e-3f && std::fabs(runs[1].targetMs - 13.889f) < 1e-3f && sgs.mult == 2.5f && cNew == 400,
                       L"P875 target line: FG 4x -> 3x at 2.5 s gives two runs (10.417 / 13.889 ms) stepping at the first new frame's column; scale from the newest target",
                       std::format(L"{} runs, step at column {}", runs.size(), cNew));
                 // (8) time source: handed (q0) every 13.889 ms, presented (q1) after a varying present time (2 / 5 / 2 ms ...):
@@ -3768,6 +3768,78 @@ int main()
                       && std::fabs(pp[1].ms - 10.889) < 1e-3 && std::fabs(pp[2].ms - 2 * 13.889) < 1e-3 && ps.empty(),
                       L"P875 time source: handed (q0) vs presented (q1) intervals; a frame without a presented time is skipped, chain kept; no shown time yet = no points",
                       std::format(L"handed {} presented {} pts", ph.size(), pp.size()));
+                // ---- P876 rows (R1b-1): expected values are hand-computed literals ----
+                // (9) equal fits: hand-made columns, target 10 ms: a value exactly at a step fits it, a hair above takes the next step
+                auto Col = [](float v) { OsdGraphColumn k; k.minMs = k.maxMs = k.meanMs = k.lastMs = k.heldMs = v; k.count = 1; k.targetMs = 10.0f; return k; };
+                auto ScaleOf = [&](float v) { std::vector<OsdGraphColumn> cc = { Col(5.0f), Col(v) }; return OsdGraphScaleFor(cc, 10.0); };
+                const bool eqOk = ScaleOf(20.0f).mult == 2.5f && ScaleOf(25.0f).mult == 2.5f && !ScaleOf(25.0f).clipped && ScaleOf(25.01f).mult == 3.0f
+                    && ScaleOf(30.0f).mult == 3.0f && ScaleOf(30.01f).mult == 4.0f && ScaleOf(40.0f).mult == 4.0f && ScaleOf(60.0f).mult == 6.0f
+                    && ScaleOf(80.0f).mult == 8.0f && !ScaleOf(80.0f).clipped && ScaleOf(80.01f).mult == 8.0f && ScaleOf(80.01f).clipped
+                    && ScaleOf(25.0f).topMs == 25.0f && ScaleOf(5.0f).mult == 2.5f;
+                check(eqOk, L"P876 y scale steps 2.5 / 3 / 4 / 6 / 8x: a missed frame (2x) sits inside 2.5x; a value exactly at a step fits it, a hair above takes the next; 8x exactly is not clipped",
+                      std::format(L"25 -> {}x, 25.01 -> {}x, 80.01 clipped {}", ScaleOf(25.0f).mult, ScaleOf(25.01f).mult, ScaleOf(80.01f).clipped));
+                // (10) step positions with independent literals: 640 columns over 4 s = 160 per s; frames at 0.5 (x 80.0),
+                // 1.003125 (160.5), 2.0015625 (320.25), 3.9984375 (639.75); the gap after 0.5 holds 600 ms (from -0.1)
+                std::vector<OsdFrameSample> sx = { Fr(-0.1, 13889), Fr(0.5, 13889), Fr(1.003125, 13889), Fr(2.0015625, 13889), Fr(3.9984375, 13889) };
+                auto cx = OsdGraphColumns(OsdGraphPoints(sx, Q(4.0), F, 4.0), 4.0, 640);
+                check(cx[80].count == 1 && cx[80].stepFrac == 0.0f && cx[160].count == 1 && std::fabs(cx[160].stepFrac - 0.5f) < 1e-5f
+                      && cx[320].count == 1 && std::fabs(cx[320].stepFrac - 0.25f) < 1e-5f && cx[639].count == 1 && std::fabs(cx[639].stepFrac - 0.75f) < 1e-5f
+                      && cx[81].count == 0 && std::fabs(cx[81].heldMs - 600.0f) < 1e-3f && (cx[79].colFlags & kOsdColNoData) && !(cx[80].colFlags & kOsdColNoData),
+                      L"P876 step positions: frames at 0.5 / 1.003125 / 2.0015625 / 3.9984375 s land at columns 80 / 160 / 320 / 639 with fractions 0 / 0.5 / 0.25 / 0.75",
+                      std::format(L"fracs {:.4f} {:.4f} {:.4f}", cx[160].stepFrac, cx[320].stepFrac, cx[639].stepFrac));
+                // (11) percentiles, nearest rank, on shuffled known sets (k x 41 mod N is a permutation: 41 is prime to 99, 100, 999, 1000);
+                // drop marks are not samples
+                auto Set = [](int n, int drops) { std::vector<OsdGraphPoint> v; for (int k = 0; k < n; ++k) { OsdGraphPoint p; p.ms = (k * 41) % n + 1; v.push_back(p); }
+                    for (int k = 0; k < drops; ++k) { OsdGraphPoint p; p.flags = kOsdFlDropped; v.insert(v.begin() + k * 7, p); } return v; };
+                const OsdGraphStats s100 = OsdGraphStatsFor(Set(100, 5), Set(100, 5)), s99 = OsdGraphStatsFor(Set(99, 0), Set(99, 0));
+                const OsdGraphStats s1k = OsdGraphStatsFor(Set(1000, 3), Set(1000, 3)), s999 = OsdGraphStatsFor(Set(999, 0), Set(999, 0)), s0 = OsdGraphStatsFor({}, {});
+                check(s100.n4 == 100 && s100.avgMs == 50.5 && s100.low1Ms == 99.0 && s100.maxMs == 100.0 && std::isnan(s100.low01Ms)
+                      && s99.avgMs == 50.0 && s99.maxMs == 99.0 && std::isnan(s99.low1Ms) && s1k.n30 == 1000 && s1k.low1Ms == 990.0 && s1k.low01Ms == 999.0
+                      && std::isnan(s999.low01Ms) && s999.low1Ms == 990.0 && std::isnan(s0.avgMs) && std::isnan(s0.maxMs)
+                      && OsdGraphStatsText(s100) == L"avg 50.50  1 % low 99.00  max 100.00 ms  30 s 0.1 % low -" && OsdGraphStatsText(s0) == L"avg -  1 % low -  max - ms  30 s 0.1 % low -",
+                      L"P876 percentiles: 1..100 ms -> avg 50.5, 1 % low 99, max 100; 99 samples -> 1 % low '-'; 1..1000 -> 0.1 % low 999; 999 -> '-'; drops ignored",
+                      OsdGraphStatsText(s100) + L" | " + OsdGraphStatsText(s1k));
+                // (12) histogram: 64 px graph -> 32 bins of 1 ms on a 32 ms top; 13.0 on an edge goes up (bin 13), 12.999 -> 12,
+                // 32.0 (= top) -> last bin not clipped, 40 -> last bin clipped; 95 x 20.5 -> bin 20; a drop is not counted; sum = N
+                std::vector<OsdGraphPoint> ph2;
+                for (double v : { 13.0, 12.999, 32.0, 40.0, 0.5 }) { OsdGraphPoint p; p.ms = v; ph2.push_back(p); }
+                for (int k = 0; k < 95; ++k) { OsdGraphPoint p; p.ms = 20.5; ph2.push_back(p); }
+                { OsdGraphPoint p; p.flags = kOsdFlDropped; ph2.push_back(p); }
+                const OsdGraphHist hg = OsdGraphHistogram(ph2, 32.0f, OsdGraphHistBins(64.0f));
+                uint32_t hsum = 0; for (uint32_t c : hg.counts) hsum += c;
+                check(hg.counts.size() == 32 && hg.n == 100 && hsum == 100 && hg.counts[13] == 1 && hg.counts[12] == 1 && hg.counts[31] == 2 && hg.clipped == 1
+                      && hg.counts[0] == 1 && hg.counts[20] == 95 && std::fabs(hg.len[20] - 0.974679f) < 1e-5f && std::fabs(hg.len[13] - 0.1f) < 1e-6f
+                      && std::fabs(hg.len[31] - 0.141421f) < 1e-5f && hg.len[5] == 0.0f && OsdGraphHistBins(95.0f) == 47 && OsdGraphHistBins(500.0f) == 96
+                      && OsdGraphHistBins(1.0f) == 1 && OsdGraphHistogram(ph2, 0.0f, 32).counts.empty(),
+                      L"P876 histogram: one bin per 2 px (1..96) on A's scale, edge values go up, top and above in the last bin (above = clipped), bars sqrt(share), sum = N",
+                      std::format(L"{} bins, n {}, clipped {}", hg.counts.size(), hg.n, hg.clipped));
+                // (13) colours: amber over target + max(1 ms, 25 % of a refresh): 240 Hz -> 1.0417, 60 Hz -> 4.1667, 500 Hz / unknown -> 1.
+                // Six 1 s columns: (0) 13.889 on its own target after a step (not amber; vs the old 10.417 it would be), step marker;
+                // (1) 15.0 late (amber at 240 Hz, not at 60 Hz; purple); (2) a drop while busy (purple, busy, holds 15.0 amber);
+                // (3) empty (busy carried); (4) 13.889 normal (busy ends); (5) empty
+                auto Pt = [](double t, double ms, double tgt, uint8_t fl) { OsdGraphPoint p; p.t = t; p.ms = ms; p.targetMs = tgt; p.flags = fl; return p; };
+                const auto cc6 = OsdGraphColumns({ Pt(0.5, 13.889, 13.889, kOsdFlStep), Pt(1.5, 15.0, 13.889, kOsdFlLate), Pt(2.5, NAN, 13.889, kOsdFlDropped | kOsdFlBusy),
+                                                   Pt(4.5, 13.889, 13.889, 0) }, 6.0, 6);
+                const auto y240 = OsdGraphStyles(cc6, 240.0), y60 = OsdGraphStyles(cc6, 60.0);
+                const bool colOk = !y240[0].amber && y240[0].step && !y240[0].purple && !y240[0].busy && y240[1].amber && y240[1].purple && !y240[1].step
+                    && y240[2].purple && y240[2].busy && y240[2].amber && y240[3].busy && !y240[3].purple && !y240[4].busy && !y240[4].amber && !y240[5].busy
+                    && !y60[1].amber && y60[1].purple && OsdGraphSampleAmber(13.889, 10.417, 240.0) && !OsdGraphSampleAmber(13.889, 13.889, 240.0)
+                    && std::fabs(OsdGraphAmberOverMs(240.0) - 1.041667) < 1e-5 && std::fabs(OsdGraphAmberOverMs(60.0) - 4.166667) < 1e-5
+                    && OsdGraphAmberOverMs(500.0) == 1.0 && OsdGraphAmberOverMs(0.0) == 1.0 && !OsdGraphSampleAmber(11.0, 10.0, 0.0) && OsdGraphSampleAmber(11.01, 10.0, 0.0)
+                    && !OsdGraphSampleAmber(NAN, 13.889, 240.0);
+                check(colOk, L"P876 colours: amber only over the sample's own target + max(1 ms, 25 % refresh) (strict), purple for dropped / late, step marker, busy band carried over empty columns",
+                      std::format(L"amber {} {} {} {} {} {}", int(y240[0].amber), int(y240[1].amber), int(y240[2].amber), int(y240[3].amber), int(y240[4].amber), int(y240[5].amber)));
+                // (14) labels: axis "34.7" / "13.9" / "0" at the 2.5x default; clipped stall: "111" / "13.9" / "0" / "208"; one decimal
+                // below 100 ms, whole ms from 100; ASCII only, within the 64 glyph slots; the time-source word per renderer
+                const auto lb = OsdGraphAxisLabels(se), lc = OsdGraphAxisLabels(sc);
+                size_t lcN = 0; bool ascii = true; for (const auto& s : lc) { lcN += s.size(); for (wchar_t ch : s) ascii = ascii && ch < 128; }
+                for (wchar_t ch : OsdGraphStatsText(s100)) ascii = ascii && ch < 128;
+                check(lb == std::vector<std::wstring>{ L"34.7", L"13.9", L"0" } && lc == std::vector<std::wstring>{ L"111", L"13.9", L"0", L"208" } && lcN <= 64 && ascii
+                      && OsdGraphAxisLabel(99.94) == L"99.9" && OsdGraphAxisLabel(99.96) == L"100" && OsdGraphAxisLabel(0.0) == L"0"
+                      && std::wstring(OsdGraphTimeWord(OsdGraphTimeFor(true))) == L"presented" && std::wstring(OsdGraphTimeWord(OsdGraphTimeFor(false))) == L"handed to the renderer"
+                      && OsdGraphTimeFor(true) == OsdGraphTime::Presented && OsdGraphTimeFor(false) == OsdGraphTime::Handed,
+                      L"P876 labels: axis top / target / 0 (+ clipped value), one decimal below 100 ms, ASCII within 64 slots; 'presented' with MPC Video Renderer, else 'handed to the renderer'",
+                      lc[0] + L" " + lc[3]);
                 }
             }
             check(std::fabs(OsdMaxAdvance(3840, 2160, 48.0f) - (0.9 * 3840 - 2 * 2160 * 0.015 - 2 * 0.35 * 2160 * 0.022)) < 1e-2,

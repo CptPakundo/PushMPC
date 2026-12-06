@@ -1,19 +1,27 @@
 #pragma once
-// P875 (graph programme R1a): the status-box graph DATA MODEL, part 1. CPU only and pure (no clock, no Windows calls):
+// P875 / P876 (graph programme R1a / R1b): the status-box graph DATA MODEL. CPU only and pure (no clock, no Windows calls):
 // every time comes in as a parameter so auto_test can drive it. Not wired into the filter or the shader yet (R2 / R4).
-//  - OsdFrameRing: frame ring v2, one entry per output frame handed to the renderer (and one per drop, at its drop point),
-//    single writer (the deliverer), readers snapshot by index and drop the slots the writer may have overwritten meanwhile.
-//  - OsdGraphPoints: ms between consecutive DELIVERED frames (drops = marks without a value), cut at a base index (file change).
+//  - OsdFrameRing: frame ring v2, one entry per output frame handed to the renderer (and one per drop, at its drop point):
+//    q0 = handed (Deliver start), q1 = presented (Deliver returned; MPC-VR presents on the delivery thread), a spare shown time,
+//    and timeSrc bits saying which times an entry has. Single writer (the deliverer); readers snapshot by index and drop the
+//    slots the writer may have overwritten meanwhile.
+//  - OsdGraphPoints: ms between consecutive DELIVERED frames for the chosen time source (handed / presented / shown); drops =
+//    marks without a value; cut at a base index (file change).
 //  - OsdGraphColumns: per pixel column min / max / mean / last + the value held into the column + the exact step position,
 //    so a single spike survives when frames outnumber columns, and steps stay exact when they do not.
-//  - OsdGraphScaleFor: top = 2x the newest target, growing in steps (3, 4, 6, 8x) at once; computed from the visible window,
-//    so it shrinks exactly when the tall frame leaves it; above 8x the column is clipped and its value kept for the label.
+//  - OsdGraphScaleFor: top = 2.5x the newest target (one missed frame = 2x sits inside with headroom), growing in steps
+//    (3, 4, 6, 8x) at once; computed from the visible window, so it shrinks exactly when the tall frame leaves it; a value
+//    exactly at a step fits; above 8x the column is clipped and its value kept for the label.
 //  - OsdGraphTargetRuns: the target line per FG level (it steps where the level changed).
+//  - P876: OsdGraphStatsFor (avg / 1 % low / max over 4 s, 0.1 % low over 30 s), OsdGraphHistogram (30 s, square-root bars),
+//    OsdGraphStyles (amber / purple / step / busy per column), label strings and the time-source word.
 #include <atomic>
 #include <cstdint>
 #include <cmath>
 #include <vector>
 #include <algorithm>
+#include <string>
+#include <cwchar>
 
 enum : uint8_t { kOsdFrReal = 0, kOsdFrGen = 1, kOsdFrSrc = 2 };                               // frame kind (deliverer it.kind)
 enum : uint8_t { kOsdFlLate = 1, kOsdFlDropped = 2, kOsdFlStep = 4, kOsdFlBusy = 8 };           // per-frame flags
@@ -38,7 +46,7 @@ inline int64_t OsdSampleTime(const OsdFrameSample& s, OsdGraphTime t)
     }
 }
 
-// Single writer, many readers. Each slot = three relaxed atomics (no torn multi-field copy); the count is published with
+// Single writer, many readers. Each slot = five relaxed atomics (q0, q1, shown, due, packed) (no torn multi-field copy); the count is published with
 // release. A reader copies, re-reads the count and keeps only indices the writer cannot have touched (> count2 - N):
 // usable depth N - 1 (as today's kFtRing - 1).
 template <uint32_t N = 8192>
@@ -126,7 +134,8 @@ struct OsdGraphColumn {
     float heldMs = 0;      // the value held into the column from the left (the previous sample)
     float stepFrac = 0;    // where the first sample of the column starts its step, 0..1 across the column (count >= 1)
     float targetMs = 0;    // target of the last sample in the column (or the held one)
-    uint32_t count = 0;    // delivered samples in the column (0 = holds heldMs across the whole column)
+    float excessMs = 0;    // P876: max (sample - ITS OWN target) in the column (count 0: the held sample's) -> amber rule
+    uint32_t count = 0;   // delivered samples in the column (0 = holds heldMs across the whole column)
     uint8_t colFlags = 0, frameFlags = 0, kinds = 0;   // kinds: bit (1 << kind) for every frame in the column, drops included
 };
 
@@ -139,27 +148,28 @@ inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoi
     if (!columns || windowSec <= 0) return c;
     for (auto& k : c) k.colFlags = kOsdColNoData;
     std::vector<double> sum(columns, 0.0);
+    std::vector<float> lastEx(columns, 0.0f);
     for (const OsdGraphPoint& p : pts) {
         const double x = p.t * columns / windowSec;   // exact on column boundaries (t = 2.0 of 4 s on 240 columns = 120)
         const unsigned i = unsigned(std::clamp(x, 0.0, double(columns) - 1e-9));
         OsdGraphColumn& k = c[i];
         k.frameFlags |= p.flags; k.kinds |= uint8_t(1u << (p.kind & 7));
         if (std::isnan(p.ms)) continue;
-        const float v = float(p.ms);
-        if (k.count == 0) { k.minMs = k.maxMs = k.heldMs = v; k.stepFrac = float(std::clamp(x - i, 0.0, 1.0)); }
-        else { k.minMs = std::min(k.minMs, v); k.maxMs = std::max(k.maxMs, v); }
-        sum[i] += v; k.lastMs = v; k.targetMs = float(p.targetMs); ++k.count;
+        const float v = float(p.ms), ex = float(p.ms - p.targetMs);
+        if (k.count == 0) { k.minMs = k.maxMs = k.heldMs = v; k.stepFrac = float(std::clamp(x - i, 0.0, 1.0)); k.excessMs = ex; }
+        else { k.minMs = std::min(k.minMs, v); k.maxMs = std::max(k.maxMs, v); k.excessMs = std::max(k.excessMs, ex); }
+        sum[i] += v; k.lastMs = v; k.targetMs = float(p.targetMs); lastEx[i] = ex; ++k.count;
     }
-    bool have = false; float held = 0, heldT = 0;
+    bool have = false; float held = 0, heldT = 0, heldEx = 0;
     for (unsigned i = 0; i < columns; ++i) {
         OsdGraphColumn& k = c[i];
         if (have) { k.heldMs = held; k.colFlags &= uint8_t(~kOsdColNoData); }
         if (k.count) {
             k.meanMs = float(sum[i] / k.count);
             k.colFlags &= uint8_t(~kOsdColNoData);
-            have = true; held = k.lastMs; heldT = k.targetMs;
+            have = true; held = k.lastMs; heldT = k.targetMs; heldEx = lastEx[i];
         } else if (have) {
-            k.minMs = k.maxMs = k.meanMs = k.lastMs = held; k.targetMs = heldT;
+            k.minMs = k.maxMs = k.meanMs = k.lastMs = held; k.targetMs = heldT; k.excessMs = heldEx;
         }
     }
     return c;
@@ -167,7 +177,7 @@ inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoi
 
 struct OsdGraphScale {
     float topMs = 0;       // the graph's top edge
-    int mult = 2;          // top = mult x target
+    float mult = 2.5f;     // top = mult x target, mult in {2.5, 3, 4, 6, 8}
     float targetMs = 0;    // the target the scale multiplies (the newest sample's)
     bool clipped = false;  // some visible value is above 8x target
     float clipMaxMs = 0;   // the tallest clipped value (printed at the top edge)
@@ -183,9 +193,9 @@ inline OsdGraphScale OsdGraphScaleFor(std::vector<OsdGraphColumn>& cols, double 
     if (newestTargetMs <= 0) return s;
     float mx = 0;
     for (const auto& k : cols) if (!(k.colFlags & kOsdColNoData)) mx = std::max(mx, std::max(k.maxMs, k.heldMs));
-    static const int steps[] = { 2, 3, 4, 6, 8 };
-    s.mult = 8;
-    for (int m : steps) if (mx <= m * newestTargetMs * (1.0 + 1e-6)) { s.mult = m; break; }
+    static const float steps[] = { 2.5f, 3.0f, 4.0f, 6.0f, 8.0f };
+    s.mult = 8.0f;
+    for (float m : steps) if (mx <= m * newestTargetMs * (1.0 + 1e-6)) { s.mult = m; break; }
     s.topMs = float(s.mult * newestTargetMs);
     for (size_t i = 0; i < cols.size(); ++i) {
         OsdGraphColumn& k = cols[i];
@@ -210,4 +220,122 @@ inline std::vector<OsdGraphTargetRun> OsdGraphTargetRuns(const std::vector<OsdGr
         r.push_back({ i, i + 1, cols[i].targetMs });
     }
     return r;
+}
+
+// ---- P876 (R1b-1) ----
+// Percentiles (ms, never fps): avg / "1 % low" (99th-percentile interval, nearest rank) / max over the 4 s points, "0.1 % low"
+// (99.9th) over the 30 s points. Drop marks (NaN) are not samples. 1 % low needs >= 100 samples, 0.1 % low >= 1000; else NaN ("-").
+// Note: at 24 fps 4 s holds ~95 points (1 % low stays "-"); the ring's 8191 entries make "30 s" shorter above ~273 fps.
+struct OsdGraphStats {
+    unsigned n4 = 0, n30 = 0;
+    double avgMs = NAN, low1Ms = NAN, maxMs = NAN, low01Ms = NAN;
+};
+inline std::vector<double> OsdGraphValues(const std::vector<OsdGraphPoint>& p)
+{
+    std::vector<double> v; v.reserve(p.size());
+    for (const OsdGraphPoint& q : p) if (!std::isnan(q.ms)) v.push_back(q.ms);
+    std::sort(v.begin(), v.end());
+    return v;
+}
+// Nearest rank on a sorted set: rank = ceil(N x num / den), in integers.
+inline double OsdGraphNearestRank(const std::vector<double>& sorted, uint64_t num, uint64_t den)
+{
+    if (sorted.empty()) return NAN;
+    const uint64_t n = sorted.size(), rank = (n * num + den - 1) / den;
+    return sorted[size_t(std::clamp<uint64_t>(rank, 1, n) - 1)];
+}
+inline OsdGraphStats OsdGraphStatsFor(const std::vector<OsdGraphPoint>& p4, const std::vector<OsdGraphPoint>& p30)
+{
+    OsdGraphStats s;
+    const std::vector<double> a = OsdGraphValues(p4), b = OsdGraphValues(p30);
+    s.n4 = unsigned(a.size()); s.n30 = unsigned(b.size());
+    if (!a.empty()) {
+        double sum = 0; for (double v : a) sum += v;
+        s.avgMs = sum / a.size(); s.maxMs = a.back();
+    }
+    if (a.size() >= 100) s.low1Ms = OsdGraphNearestRank(a, 99, 100);
+    if (b.size() >= 1000) s.low01Ms = OsdGraphNearestRank(b, 999, 1000);
+    return s;
+}
+
+// Marginal histogram (B): 30 s points on A's y scale [0, topMs], one bin per 2 px of graph height (1..96). Bin k holds
+// [k, k + 1) x topMs / bins (a value on an edge goes up); a value at the top goes to the last bin (equal fits), above it too
+// (counted in `clipped`). Bar length = sqrt(count / N), 0..1 of B's width, so a 1 % bin still shows at 10 %.
+struct OsdGraphHist { std::vector<uint32_t> counts; std::vector<float> len; uint32_t n = 0, clipped = 0; float topMs = 0; };
+inline unsigned OsdGraphHistBins(float graphHpx) { return unsigned(std::clamp(int(graphHpx / 2.0f), 1, 96)); }
+inline OsdGraphHist OsdGraphHistogram(const std::vector<OsdGraphPoint>& p30, float topMs, unsigned bins)
+{
+    OsdGraphHist h; h.topMs = topMs;
+    if (!bins || topMs <= 0) return h;
+    h.counts.assign(bins, 0); h.len.assign(bins, 0.0f);
+    for (const OsdGraphPoint& q : p30) {
+        if (std::isnan(q.ms)) continue;
+        const double x = q.ms / topMs * bins;
+        if (q.ms > topMs * (1.0 + 1e-6)) ++h.clipped;
+        ++h.counts[size_t(std::clamp(x, 0.0, double(bins) - 1.0))];   // floor; top and above -> last bin
+        ++h.n;
+    }
+    if (h.n) for (unsigned i = 0; i < bins; ++i) h.len[i] = float(std::sqrt(double(h.counts[i]) / h.n));
+    return h;
+}
+
+// Colour rules (no green). Amber: a sample more than max(1 ms, 25 % of a refresh period) over ITS OWN target (strictly greater;
+// refresh unknown -> 1 ms). Purple mark: a dropped or late frame in the column. Step marker: a FG step-down / up in the column.
+// Busy band: a reload / swap in progress; carried across columns without any frame until a frame says otherwise.
+inline double OsdGraphAmberOverMs(double refreshHz) { return std::max(1.0, refreshHz > 0 ? 250.0 / refreshHz : 0.0); }
+inline bool OsdGraphSampleAmber(double ms, double targetMs, double refreshHz) { return !std::isnan(ms) && ms - targetMs > OsdGraphAmberOverMs(refreshHz); }
+struct OsdGraphStyle { bool amber = false, purple = false, step = false, busy = false; };
+inline std::vector<OsdGraphStyle> OsdGraphStyles(const std::vector<OsdGraphColumn>& cols, double refreshHz)
+{
+    std::vector<OsdGraphStyle> st(cols.size());
+    const double over = OsdGraphAmberOverMs(refreshHz);
+    bool busy = false;
+    for (size_t i = 0; i < cols.size(); ++i) {
+        const OsdGraphColumn& k = cols[i];
+        if (k.kinds) busy = (k.frameFlags & kOsdFlBusy) != 0;
+        OsdGraphStyle& s = st[i];
+        s.busy = busy;
+        if (k.colFlags & kOsdColNoData) continue;
+        s.amber = double(k.excessMs) > over;
+        s.purple = (k.frameFlags & (kOsdFlDropped | kOsdFlLate)) != 0;
+        s.step = (k.frameFlags & kOsdFlStep) != 0;
+    }
+    return st;
+}
+
+// Label strings (ASCII; the shader's label array has 8 labels / 64 glyph slots). Axis numbers: "0", one decimal below 100 ms,
+// whole ms from 100 (a clipped stall prints "208"). Stats numbers: two decimals, "-" when missing.
+inline std::wstring OsdGraphAxisLabel(double ms)
+{
+    if (!(ms > 0)) return L"0";
+    wchar_t b[32]; swprintf(b, 32, ms < 99.95 ? L"%.1f" : L"%.0f", ms);
+    return b;
+}
+inline std::vector<std::wstring> OsdGraphAxisLabels(const OsdGraphScale& s)   // top, target, 0 (+ the clipped value)
+{
+    std::vector<std::wstring> v = { OsdGraphAxisLabel(s.topMs), OsdGraphAxisLabel(s.targetMs), L"0" };
+    if (s.clipped) v.push_back(OsdGraphAxisLabel(s.clipMaxMs));
+    return v;
+}
+inline std::wstring OsdGraphMsText(double ms)
+{
+    if (std::isnan(ms)) return L"-";
+    wchar_t b[32]; swprintf(b, 32, L"%.2f", ms);
+    return b;
+}
+inline std::wstring OsdGraphStatsText(const OsdGraphStats& s)
+{
+    return L"avg " + OsdGraphMsText(s.avgMs) + L"  1 % low " + OsdGraphMsText(s.low1Ms) + L"  max " + OsdGraphMsText(s.maxMs)
+         + L" ms  30 s 0.1 % low " + OsdGraphMsText(s.low01Ms);
+}
+// Which time the graph plots and the word for it: MPC Video Renderer presents on the delivery thread, so q1 = "presented";
+// any other renderer: q0 = "handed to the renderer".
+inline OsdGraphTime OsdGraphTimeFor(bool rendererPresentsOnDeliveryThread) { return rendererPresentsOnDeliveryThread ? OsdGraphTime::Presented : OsdGraphTime::Handed; }
+inline const wchar_t* OsdGraphTimeWord(OsdGraphTime t)
+{
+    switch (t) {
+    case OsdGraphTime::Presented: return L"presented";
+    case OsdGraphTime::Shown: return L"shown";
+    default: return L"handed to the renderer";
+    }
 }
