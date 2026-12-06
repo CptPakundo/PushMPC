@@ -112,6 +112,8 @@ Built on PushFPS 4.5.9 and Veyra 2.2.3.
   example with vspipe), interlaced video and film in a TV signal pass through unchanged.
 - In mpv, deinterlacing or restoring film starts a few seconds into the file, once the picture is measured, and not
   when saving a video with mpv (`--o`).
+- Mac noise reduction (`CleanUp=On`, macOS 26) is new and hasn't run on a real Mac yet. It is off by default and not
+  used in VLC.
 - Capture mode is a little behind the sound (set the player's audio delay to about +80 ms) and can't show
   copy-protected video.
 - In mpv through VapourSynth, very high multipliers at 4K can be limited by copying frames; PushMPC's own mpv and the
