@@ -399,6 +399,48 @@ inline int MlAutoK(int fixedK, int measuredK, double srcFps, double displayHz)
 {
     return fixedK >= 2 ? std::min(fixedK, kPortableMaxK) : CadenceK(std::min(measuredK, kPortableMaxK), srcFps, displayHz);
 }
+// P783: the Mac's VFG-EMA multiplier (MlMeasuredMultiplier with vfgOnly) as MlCreate's vfgOnly path runs it, step by step,
+// so the printed xK is the one that runs. rows: the measured rows at this size (off switch applied); choose(rows, fps,
+// wantK) -> .ok / .multiplier (pmml::choose); onBackend(row): the row is on the asked ml_backend (PinBackendMatches);
+// rank(candidate) / costAt(row, k): pmml::qualityRank / ProbeResult::costMs. Returns -1 not measured, 0 VFG-EMA does not
+// run, 1 the clip passes through, else the multiplier. Known limits (not mirrored): ml_backend + an ml_tier vfg* without a
+// VFG word (MlCreate runs that tier: here 0), a non-vfg ml_tier without ml_backend (it overrides the picked tier), the
+// anime upscaler at x1 (MlCreate upscales), an ml_backend that does not parse (MlCreate errors: here 0)
+struct VfgOnlyAsk {
+    int fixedK = 0;                   // Enhance's smoother argument as MlCreate reads it (atoi; 0 = Auto)
+    double fps = 0, displayHz = 0;    // fps <= 1: 23.976 (MlCreate's default); displayHz <= 0: unknown
+    bool pinned = false;              // fg_method (argument, else setting) is a VFG word
+    bool weightsFound = true;         // ml_vfg_weights, else pmml::vfgEmaFindWeights
+    bool switchedOff = false;
+    std::string method, reqBackend, reqTier;   // fg_method, ml_backend, ml_tier
+};
+template <class R, class Choose, class OnBackend, class Rank, class CostAt>
+int VfgOnlyEstimate(std::vector<R> rows, const VfgOnlyAsk& q, Choose choose, OnBackend onBackend, Rank rank, CostAt costAt, bool* fits = nullptr)
+{
+    if (fits) *fits = false;
+    const double fps = q.fps > 1 ? q.fps : 23.976;
+    const int wantK = MlWantK(q.fixedK, fps, q.displayHz);
+    if (wantK <= 1) return 1;   // MlCreate: "x1: the clip passes through", before any row is read
+    const int pinK = q.fixedK >= 2 ? wantK : 2;   // MlCreate's pin multiplier (x2 or the asked one)
+    auto isVfg = [](const R& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
+    if (!q.reqBackend.empty()) {
+        // ml_backend set: MlCreate skips choose; a VFG word runs its best gate-passed row on that backend at pinK, else
+        // PushFlow runs there (not VFG-EMA: the Mac takes VideoToolbox)
+        if (!VfgPinOnBackend(q.method, q.reqBackend, q.reqTier, q.switchedOff)) return 0;
+        std::vector<R> on;
+        for (const auto& x : rows) if (isVfg(x) && VfgGatePassed(x) && onBackend(x)) on.push_back(x);
+        if (!BestGatePassed(on, rank, [&](const R& x) { return costAt(x, pinK); })) return 0;
+        if (fits) *fits = choose(on, fps, wantK).ok;
+        return pinK;
+    }
+    VfgOnlyRows(&rows, q.pinned);
+    if (!q.pinned && !q.weightsFound) rows.clear();   // MlCreate: Auto without VFG-EMA's weights keeps it out (then declines)
+    if (rows.empty()) return -1;
+    const auto c = choose(rows, fps, wantK);
+    const bool gatePassed = q.pinned && BestGatePassed(rows, rank, [&](const R& x) { return costAt(x, pinK); }) != nullptr;
+    if (fits) *fits = c.ok;
+    return VfgPinnedMultiplier(c.ok ? MlAutoK(q.fixedK, c.multiplier, fps, q.displayHz) : 0, c.ok, q.pinned, gatePassed, pinK);
+}
 // smoother: 0 Auto, 1 off, 2..kPortableMaxK fixed (the same words as the registry's Smoother); displayHz <= 0: unknown (Auto then
 // aims at x2)
 // gpu: the GPU engine (no cap at 2 above 1080p: its costs are measured the same way, the cap was the CPU's)

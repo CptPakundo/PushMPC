@@ -133,6 +133,10 @@ def _rife(c, args):
 _selargs = {_k: _args[_k] for _k in ("core_dir", "runtime_dir", "display_fps") if _k in _args}
 if _args.get("fg_method"):   # the same fg_method Enhance's ml route decides from (Auto's multiplier for "ml")
     _selargs["fg_method"] = _args["fg_method"]
+# the same smoother (halved on deinterlaced input) Enhance's ml route runs: a fixed multiplier, not Auto's, decides the route
+for _k in ("smoother", "deinterlaced"):
+    if _k in _args:
+        _selargs[_k] = _args[_k]
 _sel = core.pushmpc.SelectBackend(backend=_args.pop("backend", "") or "", width=clip.width, height=clip.height, fpsnum=clip.fps.numerator, fpsden=clip.fps.denominator, **_selargs)
 _backend = _text(_sel["backend"])
 # interp: no VFG on this GPU (Linux: RTX 20, or RTX 30 before its self-test): Auto compared the measured interpolators;

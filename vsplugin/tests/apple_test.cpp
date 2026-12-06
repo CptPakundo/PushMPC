@@ -372,6 +372,62 @@ static void TestSelection()
         r = { { true, { "vfg17", "" } } }; VfgOnlyRows(&r, true);
         CHECK(r.empty(), "pinned, only a pre-gate row: none (the multiplier reads -1, not measured since the gate)");
     }
+    {   // P783: the Mac's whole VFG-EMA estimate (VfgOnlyEstimate, MlMeasuredMultiplier's vfgOnly body) = what MlCreate runs
+        struct Cand { std::string tier, variant, backend; };
+        struct Res { bool ok; Cand candidate; double perT; };   // cost at m: (m - 1) x perT (pmml's per-t form, no pack)
+        struct Ch { bool ok = false; int multiplier = 1; };
+        auto cost = [](const Res& x, int m) { return (m - 1) * x.perT; };
+        // pmml::choose's loop: from max(2, wantK) down to 2, the best rank (vfg* all equal) then the cheaper, within 0.8 of the frame
+        auto choose = [&](const std::vector<Res>& rs, double fps, int wantK) {
+            Ch c; const double budget = 0.8 * 1000.0 / fps;
+            for (int m = std::max(2, wantK); m >= 2; --m) {
+                const Res* pick = nullptr;
+                for (const auto& x : rs) if (x.ok && cost(x, m) <= budget && (!pick || cost(x, m) < cost(*pick, m))) pick = &x;
+                if (pick) { c.ok = true; c.multiplier = m; return c; }
+            }
+            return c;
+        };
+        auto rank = [](const Cand&) { return 16; };
+        auto est = [&](const std::vector<Res>& rs, const VfgOnlyAsk& q, bool* fits = nullptr) {
+            return VfgOnlyEstimate(rs, q, choose, [&](const Res& x) { return x.candidate.backend == q.reqBackend; }, rank, cost, fits);
+        };
+        const std::vector<Res> fast = { { true, { "vfg384", "default", "coreml" }, 2.0 } };    // fits x5 at 24 fps (budget 33.3 ms)
+        const std::vector<Res> slow = { { true, { "vfg384", "default", "coreml" }, 100.0 } };  // fits nothing
+        VfgOnlyAsk q; q.fps = 24; q.displayHz = 120; q.method = "Auto";
+        bool fits = false;
+        CHECK(est(fast, q, &fits) == 5 && fits, "Auto, a fit at 24 fps on 120 Hz: x5 measured");
+        // (1a) Auto without VFG-EMA's weights: MlCreate drops its rows and declines -> -1; arm: the pin keeps its rows
+        q.weightsFound = false;
+        CHECK(est(fast, q) == -1, "Auto, weights missing: -1 (MlCreate declines: VideoToolbox)");
+        q.pinned = true; q.method = "VFG-EMA";
+        CHECK(est(fast, q) == 5, "pinned, weights missing: the pin still runs (MlCreate does not drop a pin's rows)");
+        q.pinned = false; q.method = "Auto"; q.weightsFound = true;
+        // (1b) ml_backend set: MlCreate skips choose; a VFG word runs its best gate-passed row there at pinK (x2), not x5
+        q.method = "VFG-EMA"; q.reqBackend = "coreml";
+        CHECK(est(fast, q, &fits) == 2 && fits, "ml_backend + VFG word, a gate-passed row there: pinK x2 (keeps up), not choose's x5");
+        q.fixedK = 3;
+        CHECK(est(slow, q, &fits) == 3 && !fits, "ml_backend + VFG word, smoother 3, below real time: x3, may not keep up");
+        q.fixedK = 0;
+        q.reqBackend = "webgpu";
+        CHECK(est(fast, q) == 0, "ml_backend + VFG word, no row on that backend: 0 (MlCreate runs PushFlow there, not VFG-EMA)");
+        q.reqBackend = "coreml"; q.method = "Auto";
+        CHECK(est(fast, q) == 0, "ml_backend without a VFG word: 0 (PushFlow on that backend)");
+        q.method = "VFG-EMA"; q.reqTier = "balanced";
+        CHECK(est(fast, q) == 0, "ml_backend + VFG word + ml_tier balanced: 0 (that tier, not VFG-EMA)");
+        q.reqTier.clear(); q.reqBackend.clear(); q.method = "Auto";
+        // (2) x1: MlCreate passes the clip through at wantK <= 1 (choose would start at x2)
+        q.fps = 50; q.displayHz = 60;
+        CHECK(est(fast, q) == 1, "Auto, 50 fps on 60 Hz: x1 pass-through (without the rule CadenceK(2, 50, 60) = 2)");
+        q.fps = 60; q.pinned = true; q.method = "VFG-EMA";
+        CHECK(est(slow, q) == 1, "pinned, 60 fps on 60 Hz, below real time: x1 pass-through (without the rule: pinK 2)");
+        q.fps = 24; q.displayHz = 120;
+        // (5) the pinned rules through the estimate: below real time + a gate-passed row = pinK; only pre-gate rows = -1
+        CHECK(est(slow, q, &fits) == 2 && !fits, "pinned below real time: x2, may not keep up");
+        const std::vector<Res> preGate = { { true, { "vfg384", "", "coreml" }, 2.0 } };
+        CHECK(est(preGate, q) == -1, "pinned, only a pre-gate row: -1 (MlCreate fails: not measured since the gate)");
+        q.pinned = false; q.method = "Auto";
+        CHECK(est(preGate, q) == -1, "Auto, only a pre-gate row: -1");
+    }
     {
         struct B { std::string runtime, flavor, ep; int device = 0; };
         const B parsedShort{ "ort", "directml", "dml", 0 }, row0{ "ort", "directml", "dml", 0 }, row1{ "ort", "directml", "dml", 1 }, trt1{ "ort", "nv", "trt-rtx", 1 };
