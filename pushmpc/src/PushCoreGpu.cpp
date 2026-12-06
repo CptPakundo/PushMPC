@@ -385,6 +385,12 @@ bool grainMergeMedExact() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_MEDIAN"); return e && std::strcmp(e, "exact") == 0; }();
     return on;
 }
+// P594g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDSYN=1 (with FULL=1): before each FULL median dispatch of the first 40 chain runs, Fm is overwritten
+// with a synthetic field of distinct shuffled values (the median known-answer arm; the output after it is garbage by design)
+bool grainMergeMedSyn() {
+    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_MEDSYN"); return e && std::strcmp(e, "1") == 0; }();
+    return on;
+}
 bool armedReadDefer() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_ARMED_READ_DEFER"); return e && *e && std::string(e) != "0"; }();
     return on;
@@ -1674,6 +1680,18 @@ struct PushCore {
         if (FILE* f = std::fopen(path, "ab")) { std::fwrite(rec.data(), 4, rec.size(), f); std::fclose(f); }
         if (say) veyra::log::info("pushcore", std::format("TEST ONLY grain median dump: neighbour {} level {} ({} x {} tiles) written (first run; up to 40 runs)", n, l, pnx, pny));
     }
+    // P594g TEST ONLY (MEDSYN=1): overwrite Fm (N float2) with distinct values (rank - N/2) / 16 + (rank^2 mod 97 + c) / 4096 + offset (uneven), shuffled per component by a fixed LCG
+    void gm2MedSyn(Gm2State& g, int n, int l, uint32_t N) {
+        static int left = 6 * 40; static int no = 0; if (left <= 0) return; --left; const int r = no++;
+        std::vector<float> v(size_t(N) * 2); uint64_t st = 0x9E3779B97F4A7C15ull ^ (uint64_t(r) << 20) ^ (uint64_t(n) << 8) ^ uint64_t(l);
+        auto rnd = [&] { st = st * 6364136223846793005ull + 1442695040888963407ull; return uint32_t(st >> 33); };
+        for (int c = 0; c < 2; ++c) { std::vector<float> a(N); const float off = float(int(rnd() % 64u) - 32) / 8.0f;
+            for (uint32_t i = 0; i < N; ++i) a[i] = float(int(i) - int(N / 2)) / 16.0f + float((uint64_t(i) * i) % 97u + uint32_t(c)) / 4096.0f + off;   // strictly increasing, uneven spacing
+            for (uint32_t i = N; i > 1; --i) std::swap(a[i - 1], a[rnd() % i]);
+            for (uint32_t i = 0; i < N; ++i) v[size_t(i) * 2 + c] = a[i]; }
+        D3D11_BOX bx{0, 0, 0, N * 8, 1, 1}; imm->UpdateSubresource(g.fm.b.Get(), 0, &bx, v.data(), 0, 0);
+        if (r == 0) veyra::log::info("pushcore", std::format("TEST ONLY grain median KNOWN-ANSWER field (MEDSYN=1): Fm overwritten with {} distinct shuffled values per component before the median (first 40 runs; output invalid)", N));
+    }
     void gm2Chain(Gm2State& g, ID3D11ShaderResourceView* const src[3], const unsigned oy[3], const unsigned ox[3], Gm2Tex* centre, const int (*seed)[2], int rf, Gm2Tex* fl[2]) {
         namespace gq = pushmpc::grainmerge;
         const uint32_t W = g.cw, H = g.ch; rf = std::clamp(rf, 1, kGm2RC);   // P560: W x H = the chain's size (the 512 crop unless FULL)
@@ -1740,6 +1758,7 @@ struct PushCore {
                         if (!g.medLogged) veyra::log::info("pushcore", grainMergeMedExact() ? std::format("TEST ONLY grain merge FULL: EXACT median at level {}: {} tiles (radix select, one group)", l, N)
                             : std::format("TEST ONLY grain merge FULL: median STAND-IN at level {}: {} tiles, stride {}, {} samples", l, N, cs.pa1, (N + cs.pa1 - 1) / cs.pa1));
                         if (l == 0) g.medLogged = true;
+                        if (grainMergeMedSyn()) gm2MedSyn(g, n, l, N);   // P594g TEST ONLY known-answer field
                         run(g.meS.Get(), cs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1);
                         gm2MedDump(g, n, l, c0.PNY, c0.PNX); }
                     else run(g.me.Get(), c0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1);
@@ -2230,7 +2249,7 @@ struct PushCore {
         if (!gm2.init && !gm2Init()) return;
         if (gm2.full && !gm2.pcGpu) {   // P560: the CPU-seed ring fallback is not built: the crop arm runs (logged once)
             gm2.full = false; gm2.cw = gm2.ch = kGm2C; veyra::log::info("pushcore", "TEST ONLY grain merge FULL: not run (no GPU phasecorr seed; the CPU-seed ring is not built), the crop arm runs"); }
-        if (gm2.full && gm2.runs == 0) veyra::log::info("pushcore", std::format("TEST ONLY grain merge FULL (P560): the =2 chain on the full frame {}x{}; seed = the GPU phasecorr of the tile ({},{}) {} (no wait) applied frame-wide; median = strided STAND-IN; output = the whole shown luma", vw, vh, gm2.cx, gm2.cy, kGm2C));
+        if (gm2.full && gm2.runs == 0) veyra::log::info("pushcore", std::format("TEST ONLY grain merge FULL (P560): the =2 chain on the full frame {}x{}; seed = the GPU phasecorr of the tile ({},{}) {} (no wait) applied frame-wide; median = {}; output = the whole shown luma", vw, vh, gm2.cx, gm2.cy, kGm2C, grainMergeMedExact() ? "EXACT (MEDIAN=exact)" : "strided STAND-IN"));
         const bool full = gm2.full; const uint32_t FW = gm2.cw, FH = gm2.ch;   // P560: the merge's size (512 x 512 unless FULL)
         const uint32_t C = kGm2C; rf = std::clamp(rf, 1, kGm2RC); const UINT nu = gm2.alignDbl ? 8 : 7;
         // host / =1 state of every slot this arm binds (t0-t6, u0-u6 (u7 with the double kernels), b0, the shader)
