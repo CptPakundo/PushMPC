@@ -1,14 +1,14 @@
 # Builds a PushMPC release on a hosted Windows runner and publishes it on GitHub.
 #
-#   PushFPS (the pinned tag from scripts/pushfps-pin.json, plus patches/<patch>; once route C is merged: Veyra +
-#   patches/engine/10 + 20 from scripts/engine-pin.json) -> pushcore.dll, the shaders and
+#   The engine (Veyra at the tag pinned in scripts/engine-pin.json plus patches/engine/, the PushFPS engine layer and
+#   PushMPC's changes in one patch; scripts/engine-tree.ps1) -> pushcore.dll, the shaders and
 #   pushcore_hip_preflight.exe; MPC Video Renderer's DirectShow base classes (pinned commit) -> PushMpcFilter.ax and
 #   PushMpcExit.dll; PushMpcUpdater.exe (release build: unsigned feeds refused); then
 #   "pushmpc-install.ps1 stage" and "package": PushMPC-Setup.exe, the component zips, release.json and release.json.sig.
 #   Nothing of NVIDIA's is built into or shipped with a release (package refuses NVIDIA files).
 #
 # Triggers: a tag vX.Y.Z (stable) or vX.Y.Z-beta.N (pre-release, the updater's Beta channel); "Run workflow" by hand;
-# or a call from pushfps-watch.yml (a PushFPS bump on a branch, built as a beta).
+# or a call from another workflow (a branch built as a beta). New Veyra / PushFPS releases: engine-watch.yml.
 #
 # Secrets (Settings > Secrets and variables > Actions):
 #   PUSHMPC_SIGNING_KEY  the RSA private key XML that signs release.json (scripts/new-signing-key.ps1); required to publish
@@ -671,6 +671,8 @@ jobs:
             ${plex:+--plex "$plex" --plex-url "$base/pushmpc-plex-mac-$ver.tar.gz"} \
             ${kodi:+--kodi "$kodi" --kodi-url "$base/pushmpc-kodi-macos-$ver.tar.gz"}
           git diff --quiet && { echo "the formula on main is already at $TAG"; exit 0; }
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -am "Homebrew formula: PushMPC $TAG"
+          # the project's own identity (the repository owner, as every commit of this repository), not the bot
+          git config user.name "${{ github.repository_owner }}"; git config user.email "${{ github.repository_owner }}@users.noreply.github.com"
+          git commit -q -am "Homebrew formula: PushMPC $TAG"
           git push -q origin HEAD:main
           echo "::notice title=Homebrew formula::Formula/pushmpc.rb on main points at $TAG"
