@@ -86,7 +86,8 @@ namespace pmvs {
 bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why, bool vfgOnly = false);
 bool MlRuntimePresent(const std::string& dir);
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a);
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly = false, bool vfgPinned = false);
+// method: fg_method (the argument, else the FgMethod setting), the same one MlCreate decides from
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method);
 bool MlVfgSwitchedOff();   // VFG-EMA's off switch (ml_vs.cpp)
 }
 #endif
@@ -610,10 +611,12 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
     p.mlBuilt = true;
     if (lreq == "auto" || lreq == "ml" || (p.nvidiaNoFg && forScript)) p.mlAvailable = MlRuntimePresent(MlRuntimeDir(forScript ? nullptr : in, a));
     p.mlVfgOff = MlVfgSwitchedOff();
+    // fg_method: the argument (Enhance's, or SelectBackend's from pushmpc.vpy), else the setting, as MlCreate
+    const std::string vfgMethod = !DataArg(in, a, "fg_method").empty() ? DataArg(in, a, "fg_method") : ReadSetting("FgMethod");
+    (void)vfgMethod;
 #ifdef PUSHMPC_APPLE
     // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):
     // the clip's size and rate from SelectBackend's optional arguments, or from Enhance's clip
-    const std::string vfgMethod = !DataArg(in, a, "fg_method").empty() ? DataArg(in, a, "fg_method") : ReadSetting("FgMethod");
     if (lreq == "auto" && p.mlAvailable && (noVfg || p.mlVfgOff || !VfgEmaInAuto(vfgMethod))) p.mlVfgK = 0;   // the Auto policy or a VFG pin (fg_method argument, else the setting, as MlCreate)
     else if (lreq == "auto" && p.mlAvailable) {
         int w = 0, h = 0, e5 = 0;
@@ -631,7 +634,7 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
             if (vi->fpsNum > 0 && vi->fpsDen > 0) fps = double(vi->fpsNum) / double(vi->fpsDen);
             a->freeNode(n);
         }
-        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true, IsVfgEmaMethod(vfgMethod));   // not pinned: gate-passed rows only
+        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true, IsVfgEmaMethod(vfgMethod), vfgMethod);   // not pinned: gate-passed rows only
     }
 #endif
 #endif
@@ -653,7 +656,7 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
                 p.srcHeight = h;
                 if (p.nvidiaNvof) p.nvofK = NvLinuxNvofMultiplier(in, a, w, h, fps, e5 ? 0.0 : disp);
 #if PMVS_HAVE_PMML
-                if (p.mlAvailable) p.mlK = MlMeasuredMultiplier(MlRuntimeDir(nullptr, a), w, h, fps, e5 ? 0.0 : disp);
+                if (p.mlAvailable) p.mlK = MlMeasuredMultiplier(MlRuntimeDir(nullptr, a), w, h, fps, e5 ? 0.0 : disp, false, false, vfgMethod);   // the fg_method MlCreate sees (backend.h VfgRowsFor)
 #endif
             }
         }
@@ -842,5 +845,5 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "clip:vnode;", EnhanceCreate, nullptr, plugin);
     vspapi->registerFunction("Interlace", "clip:vnode;", "clip:vnode;interlaced:int;telecine:int;why:data;", InterlaceCreate, nullptr, plugin);
     vspapi->registerFunction("MpvColour", "clip:vnode;mpvver:data:opt;", "ok:int;matrix:int;transfer:int;primaries:int;range:int;why:data;", MpvColourCreate, nullptr, plugin);
-    vspapi->registerFunction("SelectBackend", "backend:data:opt;rife:int:opt;core_dir:data:opt;runtime_dir:data:opt;cuda_device:int:opt;width:int:opt;height:int:opt;fpsnum:int:opt;fpsden:int:opt;display_fps:float:opt;", "backend:data;why:data;interp:data;", SelectCreate, nullptr, plugin);
+    vspapi->registerFunction("SelectBackend", "backend:data:opt;rife:int:opt;core_dir:data:opt;runtime_dir:data:opt;cuda_device:int:opt;width:int:opt;height:int:opt;fpsnum:int:opt;fpsden:int:opt;display_fps:float:opt;fg_method:data:opt;", "backend:data;why:data;interp:data;", SelectCreate, nullptr, plugin);
 }

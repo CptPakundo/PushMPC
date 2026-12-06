@@ -172,6 +172,30 @@ inline std::string VfgPinNoGateMessage(const std::string& method, const std::str
 {
     return "fg_method " + method + ": no measurement of " + kVfgEmaName + " passed its correctness gate (" + chooseWhy + ")";
 }
+// which VFG-EMA rows count (P734: one rule for the VapourSynth route's multiplier, MlMeasuredMultiplier, and MlCreate, from
+// the same fg_method: argument, else the setting): None = drop every vfg* row (the off switch, fg_method PushFlow, the
+// policy off, or no VFG-EMA weights found: Auto would pick a row that cannot start); GatePassed = Auto, only rows that
+// passed the correctness gate; Pinned = a VFG word (only vfg* rows, never a pre-gate row; with ml_backend: on that backend)
+enum class VfgRows { None, GatePassed, Pinned };
+inline VfgRows VfgRowsFor(const std::string& method, bool switchedOff, bool weightsFound, bool autoEligible = kVfgEmaAutoEligible)
+{
+    if (switchedOff) return VfgRows::None;
+    if (IsVfgEmaMethod(method)) return VfgRows::Pinned;
+    if (IsPushFlowMethod(method) || !autoEligible || !weightsFound) return VfgRows::None;
+    return VfgRows::GatePassed;
+}
+// MlCreate (P734): Auto picked a VFG-EMA row and it did not start: drop VFG-EMA and choose again (PushFlow), log once;
+// asked for (fg_method VFG word, ml_tier vfg*, or ml_backend + a VFG word) = pinned values win: the error names the cause
+inline bool VfgRetryWithoutIt(const std::string& pickedTier, bool vfgAsked, const std::string& reqTier)
+{
+    return pickedTier.rfind("vfg", 0) == 0 && !vfgAsked && reqTier.rfind("vfg", 0) != 0;
+}
+// ml_backend set + a VFG word (P734): the pin wins on that backend (its best gate-passed vfg* row); an explicit ml_tier
+// that is not vfg* wins over it (that tier on that backend)
+inline bool VfgPinOnBackend(const std::string& method, const std::string& reqBackend, const std::string& reqTier, bool switchedOff)
+{
+    return !switchedOff && IsVfgEmaMethod(method) && !reqBackend.empty() && (reqTier.empty() || reqTier.rfind("vfg", 0) == 0);
+}
 // held-pair bypass (P691, the mpv-native ML engines; every generator there): a contiguous, non-cut pair whose three planes
 // differ by at most kHeldPairMaxCodes codes on EVERY sample (source bit depth: 1/255 at 8 bits, 1/1023 at 10) is a held
 // drawing: the frames between them are the nearer real frame (the cut branch), never the generator. Strict on purpose:

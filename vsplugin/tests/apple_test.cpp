@@ -307,6 +307,16 @@ static void TestSelection()
     CHECK(VfgEmaLabel("webgpu") == std::string(kVfgEmaName) + " on webgpu (Experimental)", "label: %s", VfgEmaLabel("webgpu").c_str());
     CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
     CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");
+    // P734: one VFG-EMA row rule for MlMeasuredMultiplier and MlCreate from the same fg_method (VfgRowsFor), the create-fail
+    // retry (VfgRetryWithoutIt) and ml_backend + a VFG word (VfgPinOnBackend)
+    CHECK(VfgRowsFor("PushFlow", false, true) == VfgRows::None && VfgRowsFor(" pushflow ", false, true) == VfgRows::None, "PushFlow argument: no VFG-EMA rows in the multiplier");
+    CHECK(VfgRowsFor("VFG-EMA", false, true) == VfgRows::Pinned && VfgRowsFor("DmlVfg", false, false) == VfgRows::Pinned, "VFG pin argument: kept (no weights: MlCreate's error names it)");
+    CHECK(VfgRowsFor("", false, true) == VfgRows::GatePassed && VfgRowsFor("", false, false) == VfgRows::None, "Auto: gate-passed rows; no weights: none");
+    CHECK(VfgRowsFor("VFG-EMA", true, true) == VfgRows::None && VfgRowsFor("", false, true, false) == VfgRows::None, "off switch / policy off: none");
+    CHECK(VfgRetryWithoutIt("vfg384", false, "") && !VfgRetryWithoutIt("balanced", false, ""), "Auto's VFG-EMA did not start: choose again; PushFlow failing: no retry");
+    CHECK(!VfgRetryWithoutIt("vfg384", true, "") && !VfgRetryWithoutIt("vfg384", false, "vfg384"), "pinned (fg_method / ml_backend pin, ml_tier vfg*): the error stays");
+    CHECK(VfgPinOnBackend("VFG-EMA", "dml", "", false) && VfgPinOnBackend("vfgport", "trt-rtx", "vfg448", false), "ml_backend + VFG word: the pin wins on that backend");
+    CHECK(!VfgPinOnBackend("VFG-EMA", "", "", false) && !VfgPinOnBackend("PushFlow", "dml", "", false) && !VfgPinOnBackend("VFG-EMA", "dml", "balanced", false) && !VfgPinOnBackend("VFG-EMA", "dml", "", true), "no backend / PushFlow / explicit non-vfg tier / switched off: not this pin");
     // fg_method and VFG-EMA's candidates (ApplyVfgMethod / BestGatePassed: the native mpv ml engines' rule, as ml_vs.cpp).
     // Each row has a sensitivity arm: the same input with one thing wrong must give a different answer.
     {

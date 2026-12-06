@@ -451,13 +451,18 @@ static void DropVfgNotGated(std::vector<pmml::ProbeResult>* r)
     r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0 && !VfgGatePassed(x); }), r->end());
 }
 
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned)
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method)
 {
     auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
     DropVfgWhenOff(&results);
-    // Auto policy (backend.h kVfgEmaAutoEligible, VfgEmaInAuto: on, never with fg_method PushFlow); vfgOnly callers (pushmpc_vs.cpp, the Mac) applied it with the fg_method argument
-    if (!vfgOnly && !VfgEmaInAuto(ReadSetting("FgMethod"))) DropVfg(&results);
-    else if (!vfgOnly && !IsVfgEmaMethod(ReadSetting("FgMethod"))) DropVfgNotGated(&results);   // Auto under the policy: gate-passed only
+    // the same rule as MlCreate, from the same fg_method (the caller's argument, else the setting: backend.h VfgRowsFor);
+    // vfgOnly callers (pushmpc_vs.cpp, the Mac) applied the policy with it already
+    if (!vfgOnly) {
+        const VfgRows rows = VfgRowsFor(method, MlVfgSwitchedOff(), !pmml::vfgEmaFindWeights(runtimeDir).empty());
+        if (rows == VfgRows::None) DropVfg(&results);
+        else if (rows == VfgRows::GatePassed) DropVfgNotGated(&results);
+        else { KeepVfg(&results); DropVfgPreGate(&results); }   // pinned (MlCreate keeps only these)
+    }
     // vfgOnly not pinned (the Mac's Auto under the policy): gate-passed only too, as MlCreate (else a pre-gate row would
     // select the ML route and MlCreate then drops it); vfgPinned: the caller's fg_method (argument, else setting) is a VFG word
     if (vfgOnly && !vfgPinned) DropVfgNotGated(&results);
@@ -587,7 +592,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     auto results = CachedResults(rt + "/pmml-autobench.json", w, h);
     DropVfgWhenOff(&results);
     if (pushflowPinned) DropVfg(&results);
-    if (!vfgPinned && !kVfgEmaAutoEligible) DropVfg(&results);   // Auto policy (backend.h ApplyVfgMethod): off -> VFG-EMA only when pinned
+    if (!vfgPinned && !kVfgEmaAutoEligible && !VfgPinOnBackend(method, reqBackend, reqTier, vfgOff)) DropVfg(&results);  // Auto policy (backend.h ApplyVfgMethod): off -> VFG-EMA only when pinned
     else if (!vfgPinned) DropVfgNotGated(&results);              // ... and under the policy only gate-passed rows (VfgGatePassed)
     if (vfgPinned) {
         KeepVfg(&results);
@@ -600,6 +605,18 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     // installed NVIDIA library: pmml::vfgEmaFindWeights)
     o.vfgWeights = MArg(in, a, "ml_vfg_weights");
     if (o.vfgWeights.empty()) o.vfgWeights = pmml::vfgEmaFindWeights(rt);
+    // ml_backend + a VFG word: the pin wins on that backend (backend.h VfgPinOnBackend)
+    const bool vfgBackendPin = VfgPinOnBackend(method, reqBackend, reqTier, vfgOff);
+    // Auto (not asked for): no weights = VFG-EMA cannot start, keep it out (backend.h VfgRowsFor, as MlMeasuredMultiplier)
+    if (!vfgPinned && !vfgBackendPin && o.vfgWeights.empty() && VfgRowsFor(method, vfgOff, false) == VfgRows::None) {
+        const size_t before = results.size();
+        DropVfg(&results);
+        if (results.size() != before) Log("ml: VFG-EMA left out of Auto: its weights were not found");
+    }
+    bool vfgRetried = false;
+choose_again:   // VFG-EMA picked by Auto did not start: once more without it (VfgRetryWithoutIt, below)
+    o.width = w; o.height = h;
+    int vfgRowFlowOnce = -1;   // the ml_backend + VFG pin's row (below): its flowOnce
     std::string chooseWhy;
     if (reqBackend.empty() && !results.empty()) {
         const auto c = pmml::choose(results, srcFps, wantK);
@@ -635,11 +652,27 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
             o.tier = "fast";
             k = fixedK >= 2 ? wantK : 2;
             decision = "Auto (not measured yet: run pmml_cli auto): " + o.backend.key() + ", Fast, x" + std::to_string(k);
+        } else if (vfgBackendPin && !vfgRetried) {
+            // ml_backend + fg_method VFG-EMA (both yours): its best gate-passed row on that backend, else PushFlow there (logged)
+            const int pinK = fixedK >= 2 ? wantK : 2;
+            std::vector<pmml::ProbeResult> on;
+            for (const auto& x : results) if (x.candidate.tier.rfind("vfg", 0) == 0 && x.candidate.backend.key() == o.backend.key()) on.push_back(x);
+            const pmml::ProbeResult* best = BestGatePassed(on, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
+            if (best) {
+                o.tier = best->candidate.tier; o.vfgVariant = best->candidate.variant;
+                k = pinK;
+                vfgRowFlowOnce = best->candidate.flowOnce ? 1 : 0;   // the row's own, as the Auto / fg_method pin paths
+                decision = std::format("fg_method {} with ml_backend {} (your settings): {} x{}", method, o.backend.key(), o.tier, k);
+            } else {
+                Log(std::format("ml: fg_method {}: {} has no measurement on ml_backend {} at {}x{} that passed its correctness gate{}: PushFlow on it", method, kVfgEmaName, o.backend.key(), w, h, o.vfgWeights.empty() ? " (and its weights were not found)" : ""));
+                o.tier = "balanced";
+                decision = "ml_backend " + o.backend.key() + " (your setting), x" + std::to_string(k);
+            }
         } else {
             o.tier = reqTier.empty() ? "balanced" : reqTier;
             decision = "ml_backend " + o.backend.key() + " (your setting), x" + std::to_string(k);
         }
-        flowOnce = k > 2;
+        flowOnce = vfgRowFlowOnce >= 0 ? vfgRowFlowOnce != 0 : k > 2;
     }
     if (!reqTier.empty()) o.tier = reqTier;
     if (const std::string v = MArg(in, a, "ml_flow_once"); !v.empty()) flowOnce = ParseBool(v, flowOnce);
@@ -662,6 +695,14 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
         else Log("ml: anime upscaler not used (" + ue + ")");
     } else if (!animeNote.empty()) Log("ml: anime upscaler " + animeNote);
     auto interp = pmml::Interpolator::create(o, &e);
+    if (!interp && !vfgAuto && !vfgRetried && VfgRetryWithoutIt(o.tier, vfgPinned || vfgBackendPin, reqTier)) {
+        // Auto picked VFG-EMA and it did not start: PushFlow instead, never an error on Enhance for this (pinned values win: above)
+        Log("ml: " + std::string(kVfgEmaName) + " did not start (" + e + "): choosing again without it");
+        DropVfg(&results);
+        vfgRetried = true;
+        o.backend = pmml::Backend{}; o.tier.clear(); o.vfgVariant.clear(); flowOnce = false; k = wantK; decision.clear();
+        goto choose_again;
+    }
     if (!interp) return vfgAuto ? decline("it did not start: " + e) : fail(e);
     Log("ml: " + decision + (o.tier.rfind("vfg", 0) == 0 ? "; " + VfgEmaLabel(o.backend.ep) : std::string()));
     Log("ml: " + interp->describe() + (flowOnce ? "; flow once" : "; network per timestep"));
