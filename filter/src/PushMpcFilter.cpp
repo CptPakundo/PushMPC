@@ -3289,6 +3289,9 @@ private:
     // its generation too, so a term that grew after it was counted is decided again)
     pm::RouteWatch m_route;
     pm::RouteSeen m_routeSeen;
+    pm::RouteDwell m_routeDwell;                  // P583: the route's arm / disarm counts after pm::kRouteDwellMs in that state (Auto thread)
+    bool m_routeDwellLogged = false;              // P583: the dwell wait was logged for this state (Auto thread)
+    std::wstring m_lateralLoggedKey;              // P583: the lateral trade kept last logged (Auto thread)
     std::mutex m_routeLock;
     pushmpc::content::ContentDetector m_content;     // streaming thread only
     pushmpc::content::InterlaceMeter m_comb;         // streaming thread only (combing + 2:3 cadence)
@@ -6059,6 +6062,20 @@ static uint32_t CoreFg(pm::FgMethod m) { return m == pm::FgMethod::Auto ? PUSHCO
 // a frame generation method this filter knows (PUSHCORE_FG_NONE and unknown ids: none)
 static bool KnownFg(uint32_t coreFg) { return coreFg <= PUSHCORE_FG_VPL || coreFg == PUSHCORE_FG_HELIXFG; }
 static pm::FgMethod MethodOf(uint32_t coreFg) { return KnownFg(coreFg) ? pm::FgMethod(int(coreFg) + 1) : pm::FgMethod::Auto; }
+// P583 (E): the running graph's FG tier for Decide's tier hysteresis (pm::TierHoldMs): method, quality as Decide's terms, multiplier
+static void SetRunningTier(pm::Costs& c, const PushCoreSettings& a)
+{
+    const pm::FgMethod m = a.multiplier >= 2 ? MethodOf(a.fgBackend) : pm::FgMethod::Auto;
+    c.fgRunningMethod = m == pm::FgMethod::Auto ? 0 : int(m);
+    c.fgRunningQ = m == pm::FgMethod::PushFlow ? int(a.fgTier) : m == pm::FgMethod::Dlssg ? (a.fgLite ? pm::kDlssgLiteQ : 0) : int(a.vfgQuality);
+    c.fgRunningMult = int(a.multiplier);
+}
+// P583 (E): FG quality as an "up is better" rank for the lateral rule (VFG and PushFlow only; other methods: -1 = no lateral)
+static int LateralRank(const PushCoreSettings& a)
+{
+    const pm::FgMethod m = MethodOf(a.fgBackend);
+    return m == pm::FgMethod::Vfg ? int(a.vfgQuality) : m == pm::FgMethod::PushFlow ? int(a.fgTier) : -1;
+}
 PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice& c)
 {
     PushCoreSettings p = {};
@@ -6858,7 +6875,8 @@ void CPushMpcFilter::AutoLoop()
         {
             pm::Costs costs; pm::Gpu g;
             { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d;
-              costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1; }   // P324: the guard's hysteresis
+              costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1;   // P324: the guard's hysteresis
+              if (m_mode == Mode::Active && KnownFg(m_fgRun)) SetRunningTier(costs, m_applied); }   // P583: the running FG tier's hysteresis
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
             c = pm::Decide(s, src, d, costs, g);
         }
@@ -7048,7 +7066,14 @@ void CPushMpcFilter::AutoLoop()
             x.fgQuality = x.fgMethod == pm::FgMethod::PushFlow ? int(p.fgTier) : x.fgMethod == pm::FgMethod::Dlssg ? (p.fgLite ? pm::kDlssgLiteQ : 0) : int(p.vfgQuality);
             return x;
         };
-        const pm::RouteSeen::Due routeKind = m_routeSeen.Check(rw);
+        pm::RouteSeen::Due routeKind = m_routeSeen.Check(rw);
+        // P583 (E): an arm / disarm counts only once the gate's state held pm::kRouteDwellMs (it flapped every 2-7 s on 12-06);
+        // until then nothing is taken and the measured-cost path's pacing applies. An input change still decides at once.
+        if (const bool dwellOk = m_routeDwell.Settled(rw.Counted(), QpcMs(q));
+            !dwellOk && !inputs && (routeKind == pm::RouteSeen::Due::Switch || routeKind == pm::RouteSeen::Due::Gone)) {
+            if (!m_routeDwellLogged) { m_routeDwellLogged = true; Log(std::format("Auto: held-frame route {} {:.1f} s ago: counted for Auto after {:.0f} s in that state [P583]", rw.Counted() ? "armed" : "disarmed", (QpcMs(q) - m_routeDwell.sinceMs) / 1000.0, pm::kRouteDwellMs / 1000.0)); }
+            routeKind = pm::RouteSeen::Due::None;
+        } else if (dwellOk) m_routeDwellLogged = false;
         const bool routeCounted = rw.Counted();
         const bool routeDue = routeKind == pm::RouteSeen::Due::Switch;
         const bool routeGrew = routeKind == pm::RouteSeen::Due::Grew && s.smoother == pm::kAuto && !inputs;
@@ -7097,6 +7122,18 @@ void CPushMpcFilter::AutoLoop()
             m_lastCostChangeQpc = q;
             continue;
         }
+        // P583 (E): a route switch re-decides the multiplier only: FG quality, upscaler and holds stay as they run (unless an input
+        // changed at the same tick); the measured-cost path may change them later, paced
+        if (routeDue && !inputs && next.multiplier >= 2 && cur.multiplier >= 2 && next.fgBackend == cur.fgBackend) {
+            PushCoreSettings kept = cur; kept.multiplier = next.multiplier;
+            if (!SameGraph(kept, next)) {
+                Log(std::format("Auto ({}): only the multiplier is re-decided ({}x -> {}x); quality q{} t{} lite{}, VSR level {} and holds {} kept as they run (the plan wanted q{} t{} lite{} level {} holds {}) [P583]",
+                                routeWhy, cur.multiplier, next.multiplier, cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality, next.holdFlags));
+                KeepRunningSr();
+                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; c.multiplier = int(next.multiplier);
+            }
+            next = kept;
+        }
         if (SameGraph(next, cur)) {
             if (routeDue) LogChoice((routeWhy + "; the choice stays").c_str(), c);
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
@@ -7106,7 +7143,21 @@ void CPushMpcFilter::AutoLoop()
             continue;
         }
         // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
-        const bool up = !growStep && IsUpgrade(cur, next);
+        // P583 (E): a lateral trade (FG quality one way, VSR level the other, same multiplier and method) is no upgrade; it applies
+        // only on an input change, a content settle, or while the running plan is over budget (admission level > 0 or rung 2)
+        const bool lateral = !growStep && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr && cur.sr &&
+                             LateralRank(cur) >= 0 && pm::LateralTrade(LateralRank(cur), LateralRank(next), int(cur.srQuality), int(next.srQuality));
+        const bool overNow = m_fgLevel.load() > 0 || m_rung2On.load();
+        if (lateral && !pm::LateralApplies(inputs, contentChange, overNow)) {
+            if (m_lateralLoggedKey != GraphKey(next)) {
+                m_lateralLoggedKey = GraphKey(next);
+                Log(std::format("Auto: {} -> {} is a lateral trade (FG quality and VSR level move opposite ways): kept as it runs; only an input change, a content settle or over budget applies one [P583]", Narrow(GraphKey(cur)), Narrow(GraphKey(next))));
+            }
+            if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
+            { std::lock_guard<std::mutex> lk(m_autoLock); m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
+            continue;
+        }
+        const bool up = !growStep && !lateral && IsUpgrade(cur, next);
         if (pm::AutoUpgradeHeld(up, inputs, m_rung2On.load())) continue;   // P501: no upgrade while rung 2 (the VFG fast model) carries the load
         if (!inputs && routeDue) {
             // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
@@ -7132,7 +7183,7 @@ void CPushMpcFilter::AutoLoop()
                 if (c.predictedMs > c.budgetMs * 0.95) continue;
                 if (auto it = m_failedUpgrades.find(GraphKey(next)); it != m_failedUpgrades.end() && QpcMs(q - it->second) < 300000.0) continue;
             }
-            why = contentChange ? "content measured in the picture (settled)" : up ? "measured GPU cost: room for more" : IsUpgrade(next, cur) ? "measured GPU cost: over budget" : "measured GPU cost";
+            why = contentChange ? "content measured in the picture (settled)" : lateral ? "measured GPU cost: over budget, lateral trade [P583]" : up ? "measured GPU cost: room for more" : IsUpgrade(next, cur) ? "measured GPU cost: over budget" : "measured GPU cost";
             m_lastCostChangeQpc = q;
         }
         if (up && !inputs) { beforeUpgrade = cur; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;

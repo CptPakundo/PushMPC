@@ -11,7 +11,7 @@
 //  (b) Admit: the per-pair admission from the renderer's level. Levels 0..2 are today's mapping (PushCoreGpu.cpp admit());
 //      level 3 is new: "lower the cost, keep the rate": FastForBudget when the fast model was asked for, otherwise the
 //      full group (the next level, the FG step-down, is the renderer's to send: user rule, step-downs last).
-// Nothing here is wired to Auto or to the renderer yet: the renderer still clamps its level to 0..2.
+// P583: on by default (FastModelEnabled); PUSHMPC_TEST_VFG_FAST=0 turns it off for a test row.
 #pragma once
 #include <cstdint>
 
@@ -33,6 +33,16 @@ inline bool FastModelWanted(bool enabled, bool vfgBackend, uint32_t vfgQuality, 
 {
     if (!enabled || !vfgBackend || mixed || vfgQuality == 0 || outPixels == 0) return false;
     return freeMB >= FastModelNeedMB(outPixels);
+}
+
+// P583 (design notes-p579 3A): the fast model is asked for by default on every frame-generation graph (FastModelWanted still
+// declines Low, mixed and a short VRAM budget). knob = PUSHMPC_TEST_VFG_FAST (nullptr unset): "0" is the test-off switch, any
+// other value or unset = on. Never on the quick-start graph: its load would delay the first frame; the full graph after the
+// handover loads it.
+inline bool FastModelEnabled(const char* knob, bool quickGraph, bool fg)
+{
+    if (!fg || quickGraph) return false;
+    return !(knob && knob[0] == '0' && knob[1] == 0);
 }
 
 enum class Admit { Evaluate, Reduced, Skip, FastForBudget };

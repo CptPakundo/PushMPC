@@ -422,6 +422,41 @@ struct Costs {
     // not a cost: the running graph's cut guard for Decide's hysteresis (1 with optical flow, 0 scene score only, -1 no
     // graph or no frame generation). Set by the caller from the applied settings; never learned or saved.
     int guardFlowRunning = -1;
+    // P583 (E, not costs either): the running graph's frame generation for Decide's tier hysteresis (TierHoldMs): method
+    // (FgMethod as int, 0 = none), quality (as Choice::fgQuality), built multiplier. Set by the caller from the applied
+    // settings; never learned or saved. Unset (0 / -1 / 0) = no running tier: Decide as before.
+    int fgRunningMethod = 0, fgRunningQ = -1, fgRunningMult = 0;
+};
+// P583 (design notes-p579 3E): Auto's memory of the running FG tier. A candidate that LOWERS the running FG quality must beat
+// it by more than kTierHoldMs: the running (method, quality) gets that much more budget at multipliers up to the running one
+// (the cut guard's kGuardFlowHoldMs idiom). Raises get no slack (they keep the 5 % spare). 1.5 ms: the 12-06 logs showed
+// Medium 8x predicted 27.3-28.1 of 28.4 ms with sub-ms row-to-row drift of the learned terms (a knife edge of <= 0.8 ms);
+// 1.5 ms covers about twice that and is about 5 % of that budget. From logs + replay, not from a perf number on this PC.
+constexpr double kTierHoldMs = 1.5;
+inline double TierHoldMs(const Costs& c, FgMethod m, int q, int mm)
+{
+    if (c.fgRunningMethod == 0 || c.fgRunningQ < 0 || c.fgRunningMult < 2) return 0.0;
+    return int(m) == c.fgRunningMethod && q == c.fgRunningQ && mm <= c.fgRunningMult ? kTierHoldMs : 0.0;
+}
+// P583 (E): a lateral trade at the same multiplier and method: the FG quality one way and the upscaler's level the other
+// (q1 L3 -> q0 L4 and back: IsUpgrade counted both directions as an upgrade). Applies only on an input change, a content
+// settle, or while the running plan is over budget (the admission stepped down or rung 2 carries it); never from "room for
+// more" and never on a route arm alone.
+inline bool LateralTrade(int fromQ, int toQ, int fromL, int toL)
+{
+    return (toQ > fromQ && toL < fromL) || (toQ < fromQ && toL > fromL);
+}
+inline bool LateralApplies(bool inputs, bool contentSettle, bool overBudget) { return inputs || contentSettle || overBudget; }
+// P583 (E): the held-frame route's arm / disarm counts for Auto only once that state held kRouteDwellMs (the 12-06 logs: the
+// gate flapped every 2-7 s and every arm re-ran the stateless Decide). Until then the measured-cost path's pacing applies.
+constexpr double kRouteDwellMs = 10000.0;
+struct RouteDwell {
+    bool state = false; double sinceMs = -1;
+    bool Settled(bool counted, double nowMs)
+    {
+        if (sinceMs < 0 || counted != state) { state = counted; sinceMs = nowMs; }
+        return nowMs - sinceMs >= kRouteDwellMs;
+    }
 };
 
 // Round 12b: what the graph's measured rest (its span minus the timed stages, the cut guard and deband; ms at 4K per card
@@ -1138,8 +1173,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
             const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
             const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
-            if (cost > r.budgetMs) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m), mm, cost, r.budgetMs, routeNote()); break; }
-            if (cost + spare > r.budgetMs) {
+            const double tierHold = TierHoldMs(c, m, q, mm);   // P583: the running tier keeps its multiplier within kTierHoldMs
+            if (cost > r.budgetMs + tierHold) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m), mm, cost, r.budgetMs, routeNote()); break; }
+            if (cost + spare > r.budgetMs + tierHold) {
                 brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{}; a new frame on every refresh of a fixed {:.2f} Hz needs {:.0f} ms spare)",
                                   FgMethodLabel(m), mm, cost, r.budgetMs, routeNote(), d.refreshHz, spare);
                 break;
@@ -1163,7 +1199,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
     auto fitsAt = [&](FgMethod m, int q, int mm, double base) {
         const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
-        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) <= r.budgetMs;
+        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) <= r.budgetMs + TierHoldMs(c, m, q, mm);   // P583 tier hold
     };
     auto chooseFg = [&](double base) {
         Pick p;

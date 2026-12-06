@@ -3061,7 +3061,102 @@ int main()
         }
         wprintf(L"  P71: %d failed\n", p71Fails);
     }
+    // ---- P583: Auto hysteresis (design notes-p579 3E): tier hold, lateral trades, route dwell ----
+    int p583Fails = 0;
+    {
+        wprintf(L"\n[P583: FG tier hold, lateral trades, route arm/disarm dwell]\n");
+        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p583Fails += ok ? 0 : 1; };
+        // truth table: lateral = FG quality and VSR level move opposite ways
+        check(LateralTrade(1, 0, 3, 4) && LateralTrade(0, 1, 4, 3) && !LateralTrade(1, 1, 3, 4) && !LateralTrade(1, 0, 3, 3) && !LateralTrade(1, 2, 3, 4) && !LateralTrade(1, 0, 4, 3) && !LateralTrade(1, 1, 3, 3),
+              L"P583 lateral truth table: q1L3<->q0L4 lateral; one-sided or both-same-way moves are not");
+        check(!LateralApplies(false, false, false) && LateralApplies(true, false, false) && LateralApplies(false, true, false) && LateralApplies(false, false, true),
+              L"P583 lateral applies only on input change, content settle or over budget");
+        // replay (b): Decide alternates q1L3 / q0L4 every 20 s for 5 minutes from "room for more" (no input, no settle, on budget);
+        // over budget once at minute 4 -> exactly one apply
+        {
+            int applies = 0, runQ = 1, runL = 3;
+            for (int t = 0; t < 15; ++t) {
+                const int nq = (t % 2) ? 1 : 0, nl = nq ? 3 : 4;
+                const bool over = t == 12;
+                if (nq == runQ && nl == runL) continue;
+                if (LateralTrade(runQ, nq, runL, nl) && !LateralApplies(false, false, over)) continue;
+                ++applies; runQ = nq; runL = nl;
+            }
+            check(applies == 1, L"P583 replay (b): q1L3<->q0L4 every 20 s for 5 min, room for more -> no apply; over budget once -> one", std::format(L"applies {}", applies));
+        }
+        // replay (c): the route gate flaps every 2-7 s for 60 s (fixed pseudo-random), Auto ticks every 0.5 s -> at most one apply;
+        // sensitivity: the same flaps without the dwell apply many times; a steady arm after the flaps applies once, 10 s later
+        {
+            auto run = [&](bool dwell, double steadyAfterS, int& applies, double& lastApplyS) {
+                RouteDwell rd; bool counted = false, seen = false; applies = 0; lastApplyS = -1;
+                uint32_t rng = 12345u; double nextFlip = 2.0;
+                for (double t = 0; t <= 80.0; t += 0.5) {
+                    if (t >= nextFlip && t < steadyAfterS) { counted = !counted; rng = rng * 1103515245u + 12345u; nextFlip = t + 2.0 + double((rng >> 16) % 11) * 0.5; }
+                    const bool ok = rd.Settled(counted, t * 1000.0);
+                    if (counted != seen && (!dwell || ok)) { ++applies; seen = counted; lastApplyS = t; }
+                }
+            };
+            int a1, a2, a3; double l1, l2, l3;
+            run(true, 60.0, a1, l1); run(false, 60.0, a2, l2); run(true, 1e9, a3, l3);
+            check(a1 <= 1 && a3 == 0 && a2 > 5, L"P583 replay (c): arm/disarm every 2-7 s for 60 s -> at most one apply (no dwell: many)",
+                  std::format(L"dwell {} applies (last at {:.1f} s), no dwell {}, flapping for 80 s {}", a1, l1, a2, a3));
+            RouteDwell rd; const bool early = rd.Settled(true, 0.0) || rd.Settled(true, 9999.0); const bool late = rd.Settled(true, 10000.0);
+            check(!early && late, L"P583 route dwell: a state counts after exactly 10 s held");
+        }
+        // replay (d): knife edge. Prefer smoothness, 29.97 fps -> 4K, 240 Hz fixed (budget 28.4 ms), RTX 5090. The Medium scale at
+        // which Decide (no running tier) gives up Medium is found by bisection; the cost is then swept +-0.5 ms around it for 60
+        // ticks (1 s each) with the running tier fed back as the filter does -> no tier flip. Sensitivity: no running tier flips.
+        {
+            const Source src{ 1920, 1080, 29.97, false, 0.5 };
+            Display d; d.refreshHz = 240; d.width = 3840; d.height = 2160;
+            const Gpu g = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
+            const Settings st = Ladder();
+            auto at = [&](double sc, int runQ, int runM) { Costs c; c.fgScale[kKeyVfgMed] = sc; c.fgLearned[kKeyVfgMed] = true;
+                if (runQ >= 0) { c.fgRunningMethod = int(FgMethod::Vfg); c.fgRunningQ = runQ; c.fgRunningMult = runM; }
+                return Decide(st, src, d, c, g); };
+            const Choice c0 = at(1.0, -1, 0);
+            double lo = 0.2, hi = 4.0; bool found = false;
+            const Choice clo = at(lo, -1, 0), chi = at(hi, -1, 0);
+            if (clo.fgMethod == FgMethod::Vfg && clo.fgQuality == 1 && !(chi.fgQuality == 1 && chi.multiplier == clo.multiplier)) {
+                for (int i = 0; i < 40; ++i) { const double mid = 0.5 * (lo + hi); const Choice m = at(mid, -1, 0); if (m.fgQuality == 1 && m.multiplier == clo.multiplier) lo = mid; else hi = mid; }
+                found = true;
+            }
+            const int M = clo.multiplier;
+            // ms per scale unit at the edge: Medium pinned (LadderMed) at the same multiplier
+            double msPer = 0;
+            { Settings sm = LadderMed(); sm.smoother = M; Costs a; a.fgScale[kKeyVfgMed] = lo; a.fgLearned[kKeyVfgMed] = true; Costs b = a; b.fgScale[kKeyVfgMed] = lo * 1.1;
+              const Choice pa = Decide(sm, src, d, a, g), pb = Decide(sm, src, d, b, g); msPer = (pb.predictedMs - pa.predictedMs) / (lo * 0.1); }
+            int flipsHold = 0, flipsNone = 0, levelChanges = 0, levelApplied = 0; int runQ = 1, runM = M, runL = -1, prevNoneQ = -1, appL = -1;
+            for (int t = 0; t < 60 && found && msPer > 0; ++t) {
+                const double dms = (t % 2 ? 0.5 : -0.5) * (0.5 + 0.5 * ((t * 7) % 10) / 9.0);   // 0.25..0.5 ms either side
+                const double sc = lo + dms / msPer;
+                const Choice h = at(sc, runQ, runM);
+                if (h.fgQuality != runQ) ++flipsHold;
+                if (runL >= 0 && h.srLevel != runL) ++levelChanges;
+                // the filter's measured-cost path: a lower level applies (paced), a higher one only with 5 % spare (room for more)
+                if (appL < 0) appL = h.srLevel;
+                else if (h.srLevel < appL || (h.srLevel > appL && h.predictedMs <= h.budgetMs * 0.95)) { if (h.srLevel != appL) ++levelApplied; appL = h.srLevel; }
+                runQ = h.fgQuality; runM = h.multiplier; runL = h.srLevel;
+                const Choice n = at(sc, -1, 0);
+                if (prevNoneQ >= 0 && n.fgQuality != prevNoneQ) ++flipsNone;
+                prevNoneQ = n.fgQuality;
+            }
+            check(found && msPer > 0 && flipsHold == 0 && flipsNone >= 30, L"P583 replay (d): knife edge +-0.5 ms around the budget for 60 s -> no tier flip with the running tier (sensitivity: without it flips)",
+                  std::format(L"edge scale {:.4f} at {}x ({:.2f} ms per unit, budget {:.1f}, default q{} {}x), flips with hold {}, without {}, VSR level changes with hold {} (Decide) / {} (through the filter's 5 % spare for a raise)", lo, M, msPer, c0.budgetMs, c0.fgQuality, c0.multiplier, flipsHold, flipsNone, levelChanges, levelApplied));
+            // beyond the hold: 2 ms over -> the lower tier wins; a raise gets no slack (running q0: q1 needs the plain budget)
+            const double over2 = lo + 2.0 / std::max(1e-9, msPer), under02 = lo - 0.2 / std::max(1e-9, msPer), over02 = lo + 0.2 / std::max(1e-9, msPer);
+            const Choice b2 = at(over2, 1, M), r1 = at(over02, 0, M), r2 = at(under02, 0, M);
+            check(found && b2.fgQuality == 0 && r1.fgQuality == 0 && r2.fgQuality == 1, L"P583 tier hold bounded: 2 ms over -> Low wins; a raise from Low gets no slack (0.2 ms over stays Low, 0.2 under goes Medium)",
+                  std::format(L"2 ms over q{}; from q0 at +0.2 ms q{}, at -0.2 ms q{}", b2.fgQuality, r1.fgQuality, r2.fgQuality));
+            // (a) the 12-06 row 07 shape: running Medium 8x, the settle adds ~0.7 ms (Medium at 28.1 + 0.7 of 28.4) -> stays Medium
+            const Choice a7 = at(lo + 0.4 / std::max(1e-9, msPer), 1, M);
+            check(found && a7.fgQuality == 1 && a7.multiplier == M, L"P583 replay (a)-shape: running Medium, the plan 0.4 ms over the edge -> Medium kept at the same multiplier",
+                  std::format(L"q{} {}x VSR level {} predicted {:.2f} of {:.2f} ms", a7.fgQuality, a7.multiplier, a7.srLevel, a7.predictedMs, a7.budgetMs));
+        }
+        wprintf(L"  P583: %d failed\n", p583Fails);
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails ? 1 : 0;
+    return learnFails || routeFails || p71Fails || p583Fails ? 1 : 0;
 }
