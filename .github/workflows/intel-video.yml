@@ -90,10 +90,9 @@ jobs:
       - name: Paths and pins
         run: |
           $deps = Join-Path $env:RUNNER_TEMP 'deps'; New-Item -ItemType Directory -Force $deps | Out-Null
-          # two engine routes until route C is merged, as in .github/actions/pushmpc-core: pushfps-pin.json while it exists
-          if (Test-Path repo/scripts/pushfps-pin.json) { $route = 'pushfps'; $src = (Get-Content repo/scripts/pushfps-pin.json -Raw | ConvertFrom-Json).pushfps }
-          else { $route = 'engine'; $e = Get-Content repo/scripts/engine-pin.json -Raw | ConvertFrom-Json
-                 $src = [pscustomobject]@{ repository = $e.engine.repository; tag = $e.engine.tag; commit = $e.engine.commit; patch = ''; displayVersion = $e.displayVersion } }
+          # the engine (Veyra + patches/engine), as in .github/actions/pushmpc-core
+          $route = 'engine'; $e = Get-Content repo/scripts/engine-pin.json -Raw | ConvertFrom-Json
+          $src = [pscustomobject]@{ repository = $e.engine.repository; tag = $e.engine.tag; commit = $e.engine.commit; patch = ''; displayVersion = $e.displayVersion }
           @("DEPS=$deps", "BUILD=$(Join-Path $env:RUNNER_TEMP 'b')", "PUSHFPS_REPO=$($src.repository)", "PUSHFPS_TAG=$($src.tag)",
             "PUSHFPS_COMMIT=$($src.commit)", "PUSHFPS_PATCH=$($src.patch)", "PUSHFPS_DISPLAY_VERSION=$($src.displayVersion)", "ENGINE_ROUTE=$route") | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
@@ -120,24 +119,12 @@ jobs:
             "$f parses"
           }
 
-      - name: PushFPS source with the PushMPC patches
+      - name: Engine source (Veyra + the engine patch)
         timeout-minutes: 10
         run: |
           git config --global advice.detachedHead false; git config --global core.autocrlf false
-          if ($env:ENGINE_ROUTE -eq 'engine') {
-            & repo/scripts/engine-tree.ps1 -Out PushFPS -Strict; if ($LASTEXITCODE -ne 0) { exit 1 }
-            & repo/scripts/engine-sdks.ps1 -EngineRoot PushFPS -EnvFile $env:GITHUB_ENV; exit $LASTEXITCODE
-          }
-          git clone -q --depth 1 --branch $env:PUSHFPS_TAG https://github.com/$env:PUSHFPS_REPO.git PushFPS
-          if ((git -C PushFPS rev-parse HEAD) -ne $env:PUSHFPS_COMMIT) { Write-Host "::error::tag moved"; exit 1 }
-          git -C PushFPS apply --whitespace=nowarn "$env:GITHUB_WORKSPACE/repo/$env:PUSHFPS_PATCH"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          # the combined patch carries XeSS SR's slot (FsrSrBackend provider) and the other PushMPC hunks
-          $wf = Get-Content PushFPS/.github/workflows/build-windows.yml -Raw
-          foreach ($n in 'VCPKG_COMMIT', 'DLSS_TAG', 'NVCODEC_TAG', 'CUDART_ZIP', 'XESS_TAG', 'FFX1_TAG', 'FFX2_TAG', 'AMF_COMMIT') {
-            $m = [regex]::Match($wf, "(?m)^\s+$($n):\s*(\S+)"); if (-not $m.Success) { exit 1 }
-            "$n=$($m.Groups[1].Value)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          }
+          & repo/scripts/engine-tree.ps1 -Out PushFPS -Strict; if ($LASTEXITCODE -ne 0) { exit 1 }
+          & repo/scripts/engine-sdks.ps1 -EngineRoot PushFPS -EnvFile $env:GITHUB_ENV; exit $LASTEXITCODE
 
       - name: SDK headers (as release.yml)
         timeout-minutes: 15

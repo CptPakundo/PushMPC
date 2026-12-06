@@ -24,67 +24,42 @@ runs:
       run: |
         $deps = Join-Path $env:RUNNER_TEMP 'deps'
         New-Item -ItemType Directory -Force $deps | Out-Null
-        # Two engine routes until route C is merged: while scripts/pushfps-pin.json exists, the core is built from PushFPS
-        # + patches/pushfps-*.patch as before (ENGINE_ROUTE=pushfps); without it, from scripts/engine-pin.json (Veyra +
-        # patches/engine/, ENGINE_ROUTE=engine; the route since 1.0). The engine tree goes into the folder PushFPS either way, and the
-        # PUSHFPS_* names stay, so the steps below read the same variables.
-        if (Test-Path repo/scripts/pushfps-pin.json) {
-          $pin = Get-Content repo/scripts/pushfps-pin.json -Raw | ConvertFrom-Json
-          $route = 'pushfps'; $src = $pin.pushfps
-        } else {
-          $pin = Get-Content repo/scripts/engine-pin.json -Raw | ConvertFrom-Json
-          $route = 'engine'; $src = [pscustomobject]@{ repository = $pin.engine.repository; tag = $pin.engine.tag; commit = $pin.engine.commit; patch = ''; displayVersion = $pin.displayVersion }
-        }
+        # The engine: Veyra at the tag pinned in scripts/engine-pin.json + patches/engine/ (the PushFPS engine layer and
+        # PushMPC's changes). The engine tree goes into the folder PushFPS and the PUSHFPS_* names stay (the steps below and
+        # the cache keys read them); PUSHFPS_COMMIT is the engine commit.
+        $pin = Get-Content repo/scripts/engine-pin.json -Raw | ConvertFrom-Json
         @(
           "DEPS=$deps"
           "BUILD=$(Join-Path $env:RUNNER_TEMP 'b')"
-          "PUSHFPS_REPO=$($src.repository)"
-          "PUSHFPS_TAG=$($src.tag)"
-          "PUSHFPS_COMMIT=$($src.commit)"
-          "PUSHFPS_PATCH=$($src.patch)"
-          "PUSHFPS_DISPLAY_VERSION=$($src.displayVersion)"
+          "PUSHFPS_REPO=$($pin.engine.repository)"
+          "PUSHFPS_TAG=$($pin.engine.tag)"
+          "PUSHFPS_COMMIT=$($pin.engine.commit)"
+          "PUSHFPS_DISPLAY_VERSION=$($pin.displayVersion)"
           "MPCVR_REPO=$($pin.mpcvr.repository)"
           "MPCVR_COMMIT=$($pin.mpcvr.commit)"
-          "ENGINE_ROUTE=$route"
+          "ENGINE_ROUTE=engine"
         ) | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-        Write-Host "$route route: $($src.repository) $($src.tag) + $(if ($src.patch) { $src.patch } else { 'patches/engine (engine-pin.json)' }); MPC-VR $($pin.mpcvr.commit)"
+        Write-Host "engine: $($pin.engine.repository) $($pin.engine.tag) + $($pin.engine.patch); MPC-VR $($pin.mpcvr.commit)"
 
-    # The engine tree: PushFPS at the pinned tag (checked against the pinned commit) with our patch set, or (engine
-    # route) scripts/engine-tree.ps1: Veyra's tag, the engine patch, the pinned tree. The same tree as a local build.
-    - name: PushFPS source with the PushMPC patches
+    # The engine tree: scripts/engine-tree.ps1 (Veyra's tag checked against the pinned commit, the engine patch, the pinned
+    # tree). The same tree as a local build.
+    - name: Engine source (Veyra + the engine patch)
       shell: pwsh
       run: |
         git config --global advice.detachedHead false
         git config --global core.autocrlf false
-        if ($env:ENGINE_ROUTE -eq 'engine') {
-          & repo/scripts/engine-tree.ps1 -Out PushFPS -Strict
-          exit $LASTEXITCODE
-        }
-        git clone -q --depth 1 --branch $env:PUSHFPS_TAG https://github.com/$env:PUSHFPS_REPO.git PushFPS
-        $head = git -C PushFPS rev-parse HEAD
-        if ($env:PUSHFPS_COMMIT -and $head -ne $env:PUSHFPS_COMMIT) { Write-Host "::error::$env:PUSHFPS_TAG is $head, pinned $env:PUSHFPS_COMMIT (tag moved?)"; exit 1 }
-        git -C PushFPS apply --whitespace=nowarn "$env:GITHUB_WORKSPACE/repo/$env:PUSHFPS_PATCH"
-        if ($LASTEXITCODE -ne 0) { Write-Host "::error::$env:PUSHFPS_PATCH does not apply to $env:PUSHFPS_TAG"; exit 1 }
+        & repo/scripts/engine-tree.ps1 -Out PushFPS -Strict
+        exit $LASTEXITCODE
 
-    # PushFPS's own CI is the reference for its dependencies: the pins below are read from its workflow file at this
-    # tag, so a PushFPS bump brings its own versions (FFmpeg baseline, DLSS, XeSS, FidelityFX, AMF). pushcore uses only
-    # PushFPS's enhancement engine: the streaming clients (Remote Play / Chiaki, Moonlight, Xbox), their static vcpkg
-    # tree and the QML UI (Qt) are not configured, fetched or built here. Engine route: the same names from the engine's
-    # own scripts/ci/fetch-sdks.ps1 at its tag plus engine-pin.json's overrides and extras (scripts/engine-sdks.ps1).
-    - name: Dependency pins from PushFPS's own workflow
+    # The dependency pins: the engine's own scripts/ci/fetch-sdks.ps1 at its tag plus engine-pin.json's overrides and extras
+    # (scripts/engine-sdks.ps1): VCPKG_COMMIT (FFmpeg baseline), DLSS, NVCODEC, CUDART, XeSS, FidelityFX, AMF. pushcore uses
+    # only the enhancement engine: the streaming clients (Remote Play / Chiaki, Moonlight, Xbox), their static vcpkg tree and
+    # the QML UI (Qt) are not configured, fetched or built here.
+    - name: Dependency pins from the engine
       shell: pwsh
       run: |
-        if ($env:ENGINE_ROUTE -eq 'engine') {
-          & repo/scripts/engine-sdks.ps1 -EngineRoot PushFPS -EnvFile $env:GITHUB_ENV
-          exit $LASTEXITCODE
-        }
-        $wf = Get-Content PushFPS/.github/workflows/build-windows.yml -Raw
-        foreach ($n in 'UPSTREAM_REPO', 'UPSTREAM_TAG', 'VCPKG_COMMIT', 'DLSS_TAG', 'NVCODEC_TAG', 'CUDART_ZIP', 'XESS_TAG', 'FFX1_TAG', 'FFX2_TAG', 'AMF_COMMIT') {
-          $m = [regex]::Match($wf, "(?m)^\s+$($n):\s*(\S+)")
-          if (-not $m.Success) { Write-Host "::error::$n not found in PushFPS's build-windows.yml"; exit 1 }
-          "$n=$($m.Groups[1].Value)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          Write-Host "$n = $($m.Groups[1].Value)"
-        }
+        & repo/scripts/engine-sdks.ps1 -EngineRoot PushFPS -EnvFile $env:GITHUB_ENV
+        exit $LASTEXITCODE
 
     - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
       with:
@@ -374,7 +349,7 @@ runs:
     - name: Compiler cache key
       id: sccache-key
       shell: bash
-      run: echo "key=pushmpc-sccache-core-$PUSHFPS_COMMIT-${{ hashFiles('repo/pushmpc/**', 'repo/patches/**', 'repo/scripts/pushfps-pin.json', 'repo/scripts/engine-pin.json', 'repo/scripts/engine-tree.ps1', 'repo/filter/**', 'repo/updater/**', 'repo/vsplugin/**') }}" >> "$GITHUB_OUTPUT"
+      run: echo "key=pushmpc-sccache-core-$PUSHFPS_COMMIT-${{ hashFiles('repo/pushmpc/**', 'repo/patches/**', 'repo/scripts/engine-pin.json', 'repo/scripts/engine-tree.ps1', 'repo/filter/**', 'repo/updater/**', 'repo/vsplugin/**') }}" >> "$GITHUB_OUTPUT"
 
     - name: Restore the compiler cache
       id: sccache-cache

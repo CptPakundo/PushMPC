@@ -209,7 +209,7 @@ def write_licence(models: Path, out: Path, report: dict) -> None:
         "Made from: the RIFE models PushFPS ships (Practical-RIFE v4.25 lite and v4.26 weights by hzwer, MIT, see",
         "RIFE_LICENSE.txt; ONNX conversions by vs-mlrt, https://github.com/AmusementClub/vs-mlrt, GPL-3.0; prepared by",
         "PushFPS's scripts/pushflow/prepare_runtime.py, GPL-3.0, https://github.com/DosukaSOL/PushFPS, at the tag pinned",
-        "in PushMPC's scripts/pushfps-pin.json).",
+        "in PushMPC's scripts/engine-pin.json, pushfpsLayer).",
         "Made by: PushMPC's pmml/scripts/quantize_qnn.py with ONNX Runtime's QNN quantisation tools, calibrated on public",
         "Xiph test clips; built by .github/workflows/pmml-qdq.yml.",
         "These files are distributed under the GPL-3.0-or-later with PushMPC (the conversions they derive from are",

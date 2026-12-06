@@ -276,7 +276,7 @@
   },
   "models": {
     "pushflow": {
-      "what": "PushFlow's RIFE models exactly as PushFPS ships them: scripts/pushflow/prepare_runtime.py at the PushFPS tag in scripts/pushfps-pin.json (vs-mlrt external-models rife_v4.25_lite / rife_v4.26, MIT weights by hzwer, with the grid and mask outputs added). An installed PushFPS (runtime/experimental/pushflow) is used as is when its models.json hashes match.",
+      "what": "PushFlow's RIFE models exactly as PushFPS ships them: scripts/pushflow/prepare_runtime.py at the PushFPS layer tag in scripts/engine-pin.json (pushfpsLayer) (vs-mlrt external-models rife_v4.25_lite / rife_v4.26, MIT weights by hzwer, with the grid and mask outputs added). An installed PushFPS (runtime/experimental/pushflow) is used as is when its models.json hashes match.",
       "fast": {
         "file": "pushflow-fast.onnx",
         "sha256": "d352aa847c9a88cdc006616d5727c5f57d470caf2352673eda813bc4bebef111",

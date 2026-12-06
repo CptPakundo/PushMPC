@@ -17,7 +17,7 @@ releases are made. For using PushMPC, see the [README](../README.md) and the [us
 
 | Folder | What |
 |---|---|
-| `pushmpc/` | **pushcore**: PushFPS's engine behind a C interface, built inside PushFPS's CMake tree (`patches/` holds the small patch set on the pinned PushFPS tag, `scripts/pushfps-pin.json`) |
+| `pushmpc/` | **pushcore**: the engine (Veyra 2.2.4 with PushMPC changes) behind a C interface, built inside the engine's CMake tree. The engine is Veyra at the tag pinned in `scripts/engine-pin.json` plus one patch, `patches/engine/`, that carries PushFPS's engine parts (PushFlow frame generation, NIS sharpening, HUD and subtitle hold) and PushMPC's changes |
 | `filter/` | the DirectShow filter for MPC-HC, MPC-BE and PotPlayer (settings page, on-screen status, Auto) |
 | `vsplugin/` | `pushmpc.Enhance`, the VapourSynth filter for the mpv family, with its backends: pushcore (Windows), NVIDIA Video Effects (Linux), the portable CPU and Vulkan engines, the ML backend (pmml), Apple VideoToolbox |
 | `mpvnative/` | the native mpv route: `vf_pushmpc` in PushMPC's own mpv build (Windows) and a runtime hook for distro mpv and Plex's libmpv (Linux, Windows proxy, macOS) |
@@ -37,18 +37,19 @@ upscaling with the time left; Neural Rendering only when the user turns it on) a
 
 Clone into a folder **without spaces** in its path (FFmpeg/vcpkg and MSYS tools break on spaces). Layout:
 
-    <repo>\PushFPS            PushFPS 4.5.9 source (tag v4.5.9) with patches\pushfps-4.5.9-pushmpc.patch applied
+    <repo>\PushFPS            the engine source: Veyra 2.2.4 (tag v2.2.4) with patches\engine applied (made by scripts\engine-tree.ps1;
+                              the folder keeps the name PushFPS, which the build scripts expect)
     <repo>\MpcVideoRenderer   MPC Video Renderer source (DirectShow base classes and interfaces)
-    <repo>\pushmpc            pushcore (C ABI, built inside PushFPS's CMake tree)
+    <repo>\pushmpc            pushcore (C ABI, built inside the engine's CMake tree)
     <repo>\filter             the DirectShow filter
     <repo>\updater            PushMpcUpdater.exe (and the helpers Setup shares), release-key.xml (the public release key)
     <repo>\installer          PushMPC-Setup.exe
-    <repo>\deps               PushFPS's dependencies (Qt, vcpkg FFmpeg, SDKs), see PushFPS's build workflow
+    <repo>\deps               the engine's dependencies (vcpkg FFmpeg, SDKs): scripts\engine-sdks.ps1 -EngineRoot PushFPS lists the pins
     <repo>\scripts            build and install scripts
 
 Tools: Visual Studio 2022 or newer with C++ (found with vswhere; `PUSHMPC_VS` overrides), CMake and Ninja (bundled with VS).
 
-    git -C PushFPS apply ..\patches\pushfps-4.5.9-pushmpc.patch
+    powershell -File scripts\engine-tree.ps1 -Out PushFPS     (Veyra's tag + patches\engine; checks the pinned tree)
     scripts\build-pushmpc.cmd release         (the shaders, pushcore.dll and its helpers; pushcore only, no PushFPS app)
     filter\build.cmd                          (PushMpcFilter.ax, PushMpcExit.dll, auto_test.exe)
     updater\build.cmd                         (PushMpcUpdater.exe; developer build: unsigned feeds allowed)
@@ -57,7 +58,7 @@ Tools: Visual Studio 2022 or newer with C++ (found with vswhere; `PUSHMPC_VS` ov
     powershell -File scripts\pushmpc-install.ps1 package                    (release\: PushMPC-Setup.exe, zips, release.json + .sig)
 
 `scripts\build-pushmpc.cmd <targets>` builds single targets (for example `pushcore_dll`). `scripts\build-pushfps.cmd`
-builds the whole PushFPS app (with Qt and its streaming clients) and is only needed for that.
+builds the whole engine app (with Qt and its streaming clients) and is only needed for that.
 
 The build scripts are incremental: CMake runs only for a new build tree or changed options, and Visual Studio's
 environment is set up once and then reused (kept in `%TEMP%`). For faster rebuilds, install [ccache](https://ccache.dev)
@@ -95,7 +96,7 @@ with a release signed by the old key that ships the new public key.
 ## GitHub Actions
 
 `.github/workflows/release.yml` builds a release on `windows-latest` from a tag (`v1.0.1`, or `v1.0.1-beta.1` for the
-Beta channel) and publishes it; `pushfps-watch.yml` follows PushFPS's releases when started by hand (see
+Beta channel) and publishes it; `engine-watch.yml` follows Veyra's and PushFPS's releases when started by hand (see
 [release model](release-model.md#build-pipeline-github-actions)). The steps of a release, from the merge into `main`
 to the tag: [release checklist](release-model.md#release-checklist). Repository settings they use:
 
@@ -126,7 +127,7 @@ and approve pull requests", for the watch's branch and pull request.
 | `pmml.yml`, `nvidia-vfx.yml`, `vendor-paths.yml` | the PushFlow runtime layer, NVIDIA Video Effects on Linux, the vendor routes |
 | `apple.yml`, `apple-metal.yml` | the Homebrew formula, IINA bridge and Apple backends on macOS |
 | `pins.yml`, `runtime-pins.yml` | the pinned downloads (VapourSynth, Veyra's packages) against their official sources |
-| `pushfps-watch.yml` | follows PushFPS's releases and tries the patch on each new one |
+| `engine-watch.yml` | follows Veyra's and PushFPS's releases: a new Veyra tag, or PushFPS changes in the engine layer's files, opens an issue (the engine patch is carried over by hand); a PushFPS release that leaves those files alone opens a pull request that moves the pin |
 
 Hosted runners have no GPU, so these run on synthetic clips, stand-in GPUs or software Vulkan (lavapipe); the real-GPU
 checks run on a self-hosted runner (below) or by hand.

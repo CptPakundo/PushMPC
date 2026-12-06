@@ -56,7 +56,7 @@ jobs:
         with:
           path: qdq-data
           # the graphs come from make_graphs.py with the anime SR wrappers in anime_sr_graphs.py: both in the key
-          key: pmml-qdq-data-v1-${{ hashFiles('scripts/pushfps-pin.json', 'scripts/engine-pin.json', 'scripts/ml-runtime-pin.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py', '.github/workflows/pmml-qdq.yml') }}
+          key: pmml-qdq-data-v1-${{ hashFiles('scripts/engine-pin.json', 'scripts/ml-runtime-pin.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py', '.github/workflows/pmml-qdq.yml') }}
       - name: Python packages (PushFPS's model preparation pins; ONNX Runtime with the QNN quantisation tools)
         timeout-minutes: 8
         run: |
@@ -70,8 +70,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}   # prepare_runtime.py lists a public release with `gh release view` (read only)
         run: |
           set -euo pipefail
-          # two engine routes until route C is merged: PushFPS from scripts/pushfps-pin.json while it exists, else engine-pin.json's pushfpsLayer
-          if [ -f scripts/pushfps-pin.json ]; then pin=scripts/pushfps-pin.json; k=.pushfps; else pin=scripts/engine-pin.json; k=.pushfpsLayer; fi
+          # PushFlow's models as PushFPS prepares them, at the PushFPS layer's pinned tag (scripts/engine-pin.json pushfpsLayer)
+          pin=scripts/engine-pin.json; k=.pushfpsLayer
           repo=$(jq -r "$k.repository" "$pin"); tag=$(jq -r "$k.tag" "$pin"); commit=$(jq -r "$k.commit" "$pin")
           git clone -q --depth 1 --branch "$tag" "https://github.com/$repo.git" "$RUNNER_TEMP/PushFPS"
           [ "$(git -C "$RUNNER_TEMP/PushFPS" rev-parse HEAD)" = "$commit" ] || { echo "::error::PushFPS $tag is not $commit"; exit 1; }
