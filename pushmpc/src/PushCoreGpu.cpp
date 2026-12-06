@@ -3738,6 +3738,8 @@ struct PushCore {
         if (cfgSr >= 0) options.sr = cfgSr != 0;
         if (cfgFg >= 0) options.fg = cfgFg != 0;
         if (cfgMultiplier >= 2) options.fgMultiplier = uint32_t(std::clamp(cfgMultiplier, 2, int(PUSHCORE_MAX_MULTIPLIER)));
+        if (options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg)   // P633: DirectML VFG at most 8x
+            options.fgMultiplier = std::min(options.fgMultiplier, pushmpc::dmlvfg::kMaxMultiplier);
         if (cfgVfgQuality >= 0) options.settings.vfgQuality = uint32_t(cfgVfgQuality);
         // XeSS presents on its own swap chain: only pushcore's XeFG route (XefgStage, the headless shim) takes it
         const bool xefgRoute = options.fg && engine::presentSinkFrameGeneration(options.settings.frameGenerationBackend);
