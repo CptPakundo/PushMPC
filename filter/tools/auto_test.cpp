@@ -2441,7 +2441,7 @@ int main()
                 check(le.sameGraph && !g.costPending && g.costDead && g.costAsk == 0 && !so.sameGraph && so.swapOpened && w.costPending && !w.costDead,
                       L"ladder cost rung (P690 asked -> same graph -> gave up): Auto same under code 3 on the ask's graph, no swap -> dead, ask back to 0 (arm: a swap open -> waits)",
                       std::format(L"same {} -> pending {} dead {} ask {}; swap open same {} opened {} -> pending {} dead {}", le.sameGraph, g.costPending, g.costDead, g.costAsk, so.sameGraph, so.swapOpened, w.costPending, w.costDead));
-                const LadderCostSig ap = LadderCostSigFrom(m, 7, { 7, 3, false }, false), none = LadderCostSigFrom(m, 7, {}, false);
+                const LadderCostSig ap = LadderCostSigFrom(m, 7, { 7, 3, false, true }, false), none = LadderCostSigFrom(m, 7, {}, false);   // P694: the applied bit
                 LadderCtl a = ask, n = ask;
                 for (int i = 0; i < 40; ++i) { a = LadderCtlTick(a, 8, 250.0, ap); n = LadderCtlTick(n, 8, 250.0, none); }
                 check(ap.swapOpened && !ap.sameGraph && a.costPending && !a.costDead && !n.costPending && n.costDead,
@@ -2456,6 +2456,28 @@ int main()
                 check(r && r2 && !dn && !eq,
                       L"ladder cost rung (P690 ask input): a raised ask is an Auto input (0 -> 3, 3 -> 4) (arms: 3 -> 0, the new graph's gap or a give-up, is none; unchanged is none)",
                       std::format(L"0->3 {} 3->4 {} 3->0 {} 3->3 {}", r, r2, dn, eq));
+                // P694 (pre-flip hole 1): the applied bit round-trips; swapOpened keys on it, not on "not same"
+                const LadderCostSeen ra = LadderCostSeenUnpack(LadderCostSeenPack({ 7, 3, false, true })), rn = LadderCostSeenUnpack(LadderCostSeenPack({ 7, 3, true, false }));
+                const LadderCostSig lat = LadderCostSigFrom(m, 7, { 7, 3, false, false }, false), apb = LadderCostSigFrom(m, 7, { 7, 3, false, true }, false);
+                LadderCtl lt = ask, at = ask;
+                for (int i = 0; i < 40; ++i) { lt = LadderCtlTick(lt, 8, 250.0, lat); at = LadderCtlTick(at, 8, 250.0, apb); }
+                const bool an = LadderCostAppliedNow(7, 3, 7, 3), ao = LadderCostAppliedNow(7, 3, 6, 3), ac = LadderCostAppliedNow(7, 3, 7, 0), a0 = LadderCostAppliedNow(7, 0, 7, 0);
+                check(ra.applied && !ra.same && ra.code == 3 && !rn.applied && rn.same && !lat.swapOpened && !lat.sameGraph && !lt.costPending && lt.costDead &&
+                      apb.swapOpened && at.costPending && !at.costDead && an && !ao && !ac && !a0,
+                      L"ladder cost rung (P694 applied bit): the latched epoch with no apply under the ask (same blocked) is NOT swap opened -> gives up at 10 s (arm: the applied bit -> swap opened, pending past 10 s); applied only for this ask on this epoch",
+                      std::format(L"rt applied {} {} code {}; latch opened {} same {} -> pending {} dead {}; applied opened {} -> pending {} dead {}; now {} other epoch {} no ask {} code 0 {}",
+                                  ra.applied, rn.applied, ra.code, lat.swapOpened, lat.sameGraph, lt.costPending, lt.costDead, apb.swapOpened, at.costPending, at.costDead, an, ao, ac, a0));
+                // P694 (hole 3): a fresh ask zeroes the seen word (a stale seen from an earlier ask / source cannot answer it)
+                const bool fr = LadderCostFreshAsk(ask, {}), kp = LadderCostFreshAsk(ask, m), na = LadderCostFreshAsk(LadderCtl{}, {});
+                const LadderCostSig stale = LadderCostSigFrom(m, 9, { 9, 3, true }, false), zeroed = LadderCostSigFrom(m, 9, LadderCostSeenUnpack(0), false);
+                check(fr && !kp && !na && stale.landed && !zeroed.landed,
+                      L"ladder cost rung (P694 fresh ask): a fresh ask zeroes the seen word, the zero gives no landing (arm: a kept stale seen would land); a kept pending ask or no ask is not fresh",
+                      std::format(L"fresh {} kept {} none {}; stale landed {} zeroed landed {}", fr, kp, na, stale.landed, zeroed.landed));
+                // P694 (hole 2): a live apply with no multiplier change under the pending cost ask is a new graph (the epoch moves)
+                const LiveApplyReset lva = LadderLiveApplyReset(false, false, true), lvn = LadderLiveApplyReset(false, false, false), lvm = LadderLiveApplyReset(true, false, true);
+                check(lva.newGraph && !lva.clearHist && !lva.routeHold && !lvn.newGraph && !lvn.clearHist && lvm.newGraph && lvm.clearHist && lvm.routeHold,
+                      L"ladder cost rung (P694 live landing): a live apply with no multiplier change under the pending cost ask is a new graph (arm: no ask -> none; a multiplier change as before)",
+                      std::format(L"ask {} {} {}; none {} {}; mult {} {} {}", lva.newGraph, lva.clearHist, lva.routeHold, lvn.newGraph, lvn.clearHist, lvm.newGraph, lvm.clearHist, lvm.routeHold));
             }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }

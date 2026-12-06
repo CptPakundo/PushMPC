@@ -3166,6 +3166,7 @@ private:
     // last applied on (Auto thread only; -1 = none): no "same" on it (the in-place / live apply clears the settings flag before the epoch moves)
     std::atomic<uint64_t> m_ladCostSeen = 0;
     int64_t m_ladAppliedEpoch = -1;
+    int m_ladAppliedAsk = 0;   // P694: the pending cost ask that apply was made under (0 = none; Auto thread, with m_ladAppliedEpoch)
     int m_ladAskActed = 0;   // P690: the cost ask Auto last took as an input (Auto thread; follows a lower ask down silently)
     void LadCostRemember() { m_ladCostMem = pm::LadderCostMemOf(m_ladder, m_ladCostMem, pm::LadderUnpack(m_ladSeen).epoch); }
     int m_halfLiveMax = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
@@ -3187,6 +3188,7 @@ private:
     // the reset is raised again; the caller skips the step's bookkeeping and log on false
     bool LadderStore(const pm::LadderCtl& c)
     {
+        if (pm::LadderCostFreshAsk(c, m_ladCostMem)) m_ladCostSeen = 0;   // P694: before the publish (Auto may answer the fresh ask at once); a failed store: Auto republishes
         if (!pm::LadderWordStore(m_ladWord, m_ladSeen, c.pos, c.cap, c.costAsk, c.costPending)) { m_ladderReset = true; return false; }   // P681: + the cost ask (m_ladder owns it)
         m_ladder = c; LadCostRemember();   // P683: the cost rung's memory follows every published step
         return true;
@@ -7222,6 +7224,7 @@ void CPushMpcFilter::AutoLoop()
             m_noSwapOnce = inPlace;
             m_holdsOnlyPending = false;
             m_ladAppliedEpoch = ladTickWord.epoch;   // P690: an apply on this epoch (no "same" on it)
+            m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: under the pending ask -> its rebuild is outstanding
             m_settingsPending = true; SetEvent(m_hSubmit);
             continue;
         }
@@ -7396,8 +7399,9 @@ void CPushMpcFilter::AutoLoop()
         }
         if (SameGraph(next, cur)) {
             // P690 (B2b-2a): Auto's view under the pending ask: the plan equals the running graph (no swap open, not the epoch it applied on)
-            m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, ladTickWord.costPending ? ladTickWord.costAsk : 0,
-                                                     pm::LadderCostSameNow(true, m_trSwapOpen.load(), ladTickWord.epoch, m_ladAppliedEpoch) });
+            const int seenCode = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: + applied (an apply under this ask on this epoch)
+            m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, seenCode, pm::LadderCostSameNow(true, m_trSwapOpen.load(), ladTickWord.epoch, m_ladAppliedEpoch),
+                                                     pm::LadderCostAppliedNow(ladTickWord.epoch, seenCode, m_ladAppliedEpoch, m_ladAppliedAsk) });
             if (routeDue) LogChoice((routeWhy + "; the choice stays").c_str(), c);
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
@@ -7459,7 +7463,8 @@ void CPushMpcFilter::AutoLoop()
         m_routeSeen.Take(rw);
         // P690 (B2b-2a): an apply under the pending ask (its rebuild is outstanding: the delivery side waits on the 30 s timer)
         m_ladAppliedEpoch = ladTickWord.epoch;
-        m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, ladTickWord.costPending ? ladTickWord.costAsk : 0, false });
+        m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: the applied bit (only an apply under the ask)
+        m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, m_ladAppliedAsk, false, m_ladAppliedAsk > 0 });
         { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; m_pendingLadCap = pm::LadderCapCarried(ladCapRead.raw, ladCapRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
         // P464: a change of the delivery cap alone is no reason to try the hold flags' swap again (the cap step kept them)
         const bool capOnly = [&] { pm::Settings t = s; t.autoCap = appliedS.autoCap; return s.autoCap != appliedS.autoCap && t == appliedS && d == appliedD; }();
@@ -7583,7 +7588,7 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     { std::lock_guard<std::mutex> lk(m_autoLock); carried = m_pendingLadCap; carriedEpoch = m_pendingLadEpoch; }
     const pm::LadderWord lwA = LadNow();   // one read: the same graph AND the word still holds the cap carried (a raise under the swap latch drops it: no ladder step)
     const bool ladderStep = multChanged && lwA.epoch == carriedEpoch && lwA.cap == carried && pm::LadderMultStep(int(was), int(oi.multiplier), m_capAtLastLiveApply.load(), carried);
-    const pm::LiveApplyReset rs = pm::LadderLiveApplyReset(multChanged, ladderStep);
+    const pm::LiveApplyReset rs = pm::LadderLiveApplyReset(multChanged, ladderStep, lwA.costPending);   // P694: + a live apply under the cost ask
     if (multChanged) {
         const int lvl = m_fgLevel.load();
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(lvl);
@@ -7594,7 +7599,11 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         if (rs.newGraph && lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
         { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
         Log(std::format("settings applied live in {:.1f} ms, no rebuild: frame generation x{} (was x{}) on the running graph: {}; output {}x{} x{}", QpcMs(Qpc() - t0), oi.multiplier, was, oi.description, oi.width, oi.height, oi.multiplier));
-    } else Log(std::format("settings applied live in {:.1f} ms, no rebuild", QpcMs(Qpc() - t0)));
+    } else {
+        // P694: a live apply under the FG ladder's pending upscaler step is a new graph (the epoch moves so the ask can land; the level is kept)
+        if (rs.newGraph) { Rung2NewGraph("live settings change under the upscaler step", -1); Log("FG ladder: the upscaler step's plan applied live: a new graph for the ladder (the step can land) [P694]"); }
+        Log(std::format("settings applied live in {:.1f} ms, no rebuild", QpcMs(Qpc() - t0)));
+    }
     SetStatus(L"active: " + Widen(m_oi.description) + std::format(L" (settings applied {}x)", m_reloads));
     return true;
 }

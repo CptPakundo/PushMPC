@@ -340,15 +340,21 @@ inline LadderCtl LadderCtlReseed(LadderCtl c, const LadderCostMem& m)
 // P690 (B2b-2a): Auto -> delivery: what Auto saw under the ask. epoch = the word's epoch of Auto's tick, code = the pending ask it planned
 // under (0 = none), same = its plan equals the RUNNING graph with nothing outstanding (no swap open, not on the epoch it applied on: an
 // in-place / live apply clears the settings flag before the epoch moves). One 64-bit atomic; 0 = inert (code 0 never matches an ask)
-struct LadderCostSeen { uint32_t epoch = 0; int code = 0; bool same = false; };
-inline uint64_t LadderCostSeenPack(const LadderCostSeen& s) { return (uint64_t(s.epoch) << 32) | (uint64_t(uint8_t(s.code)) << 1) | (s.same ? 1u : 0u); }
-inline LadderCostSeen LadderCostSeenUnpack(uint64_t v) { return { uint32_t(v >> 32), int(uint8_t(v >> 1)), (v & 1u) != 0 }; }
+// P694: applied = Auto applied under THIS ask (code) on this epoch (its rebuild / live apply is outstanding)
+struct LadderCostSeen { uint32_t epoch = 0; int code = 0; bool same = false; bool applied = false; };
+inline uint64_t LadderCostSeenPack(const LadderCostSeen& s) { return (uint64_t(s.epoch) << 32) | (s.applied ? 0x200u : 0u) | (uint64_t(uint8_t(s.code)) << 1) | (s.same ? 1u : 0u); }
+inline LadderCostSeen LadderCostSeenUnpack(uint64_t v) { return { uint32_t(v >> 32), int(uint8_t(v >> 1)), (v & 1u) != 0, (v & 0x200u) != 0 }; }
 inline bool LadderCostSameNow(bool sameGraph, bool swapOpen, uint32_t epoch, int64_t appliedEpoch) { return sameGraph && !swapOpen && int64_t(epoch) != appliedEpoch; }
+inline bool LadderCostAppliedNow(uint32_t epoch, int code, int64_t appliedEpoch, int appliedAsk) { return code > 0 && appliedAsk == code && int64_t(epoch) == appliedEpoch; }
+// P694: a fresh ask (pending false -> true against the memory): the delivery side zeroes the seen word before publishing it (a seen from an
+// earlier ask, e.g. before a source change, cannot answer it)
+inline bool LadderCostFreshAsk(const LadderCtl& c, const LadderCostMem& m) { return c.costPending && !m.pending; }
 // P690: only a RAISED ask is an Auto input (acted = the ask last taken; the filter lets it follow a lower ask down without an input)
 inline bool LadderAskRaised(int ask, int acted) { return ask > acted; }
 // the delivery tick's signal for the pending cost rung: landed = the capped plan runs on a later graph than the ask's; sameGraph = Auto's
 // plan under the ask is the graph that ran at the ask (nothing cheaper: give up); swapOpened = a swap is open, the graph moved, or Auto
-// applied under the ask on the ask's graph (its rebuild is outstanding: the 30 s timer, not the 10 s one)
+// applied under the ask on the ask's graph (its rebuild is outstanding: the 30 s timer, not the 10 s one; P694: the explicit applied bit,
+// not "not same": another apply on the epoch only blocks "same" and the 10 s timer gives up)
 inline LadderCostSig LadderCostSigFrom(const LadderCostMem& m, uint32_t epochNow, const LadderCostSeen& seen, bool swapOpen)
 {
     LadderCostSig s;
@@ -356,7 +362,7 @@ inline LadderCostSig LadderCostSigFrom(const LadderCostMem& m, uint32_t epochNow
     const bool match = seen.code == m.ask;
     s.landed = match && seen.same && seen.epoch == epochNow && epochNow != m.askEpoch;
     s.sameGraph = match && seen.same && seen.epoch == m.askEpoch && epochNow == m.askEpoch && !swapOpen;
-    s.swapOpened = swapOpen || epochNow != m.askEpoch || (match && !seen.same && seen.epoch == m.askEpoch);
+    s.swapOpened = swapOpen || epochNow != m.askEpoch || (match && seen.applied && seen.epoch == m.askEpoch);
     return s;
 }
 // P630 (1): the playback-rate-change cost step (level 1 or 2) is backstop-class: one backstop step per level up to the target. A
@@ -398,9 +404,11 @@ inline LadderCapRead LadderCapReadOnce(int deliveryCap, int ladderCap, bool latc
 // keeps the position, re-trips and the ladder state (no Rung2NewGraph / AdmissionNewGraph) but still clears the window history and
 // grace (the old multiplier's windows) and keeps the route hold
 struct LiveApplyReset { bool newGraph = false, clearHist = false, routeHold = false; };
-inline LiveApplyReset LadderLiveApplyReset(bool multChanged, bool ladderStep)
+// P694: no multiplier change with the ladder's cost ask pending = a new graph (the capped plan applied live, e.g. a VSR level: the epoch
+// moves so the ask can land; window history and route hold stay)
+inline LiveApplyReset LadderLiveApplyReset(bool multChanged, bool ladderStep, bool costPending = false)
 {
-    if (!multChanged) return {};
+    if (!multChanged) return { costPending, false, false };
     return { !ladderStep, true, true };
 }
 // P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is live-able when it is the same graph
