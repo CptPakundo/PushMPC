@@ -4829,6 +4829,94 @@ int main()
                   L"grain meter SD seed: a noise pair shifted by (8, -12) -> (8, -12) kept; an identical pair -> (0, 0)",
                   std::format(L"({}, {}) fb {} / ({}, {})", sh.s[0], sh.s[1], int(sh.fallback), id.s[0], id.s[1]));
         }
+        // P826g (grain SD path R2): the worker's SD shots (SubmitSd: one unit per triplet = the whole picture, 14 triplets, t = SdCentre, 2x2 labels),
+        // early reads after every triplet from the 3rd with the first decided table published, the SD queue limit, a shot change. Synthetic 720x480
+        // (smooth texture + iid noise sigma 3, integer codes); expected values from frontUnitSd / meter run here by hand (wiring; the offline match is R3's gate).
+        {
+            namespace gm = pushmpc::grainmeter; namespace fe = pushmpc::grainmeter::ref::fe;
+            wprintf(L"\n[P826g: grain meter SD shots on the worker (queue, schedule, publish)]\n");
+            auto bitsD = [](double a, double b) { return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b); };
+            auto sameRes = [&](const gm::ref::Result& a, const gm::ref::Result& b) {
+                bool e = a.clip == b.clip && a.gated == b.gated && a.ruleDrops == b.ruleDrops && a.clippedLo == b.clippedLo && a.clippedHi == b.clippedHi;
+                for (int m = 0; m < 6; ++m) { const gm::ref::Band& x = a.b[m]; const gm::ref::Band& y = b.b[m];
+                    e = e && x.n == y.n && x.nTrip == y.nTrip && x.nTiles5 == y.nTiles5 && x.decidable == y.decidable && bitsD(x.sigma, y.sigma) && bitsD(x.ciLo, y.ciLo)
+                          && bitsD(x.ciHi, y.ciHi) && bitsD(x.level, y.level) && bitsD(x.levelOut, y.levelOut) && bitsD(x.nanShare, y.nanShare) && x.state == y.state && x.stateOut == y.stateOut; }
+                return e; };
+            auto sameList = [&](const std::vector<gm::ref::Block>& a, const std::vector<gm::ref::Block>& b) {
+                if (a.size() != b.size()) return false;
+                for (size_t i = 0; i < a.size(); ++i) { const gm::ref::Block& x = a[i]; const gm::ref::Block& y = b[i];
+                    if (!(bitsD(x.pb, y.pb) && std::bit_cast<uint32_t>(x.fm) == std::bit_cast<uint32_t>(y.fm) && bitsD(x.ge, y.ge) && bitsD(x.lvl, y.lvl) && x.t == y.t && x.j == y.j)) return false; }
+                return true; };
+            const int W = 720, H = 480, NF = 3 * gm::kSdTriplets;
+            std::vector<fe::Img> fr(NF);
+            for (int f = 0; f < NF; ++f) { std::mt19937_64 r(826000 + uint64_t(f)); std::normal_distribution<double> nd(0.0, 3.0); fr[f] = fe::Img{H, W, std::vector<float>(size_t(W) * H)};
+                for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x)
+                    fr[f].v[size_t(y) * W + x] = float(std::clamp(std::rint(400.0 + 2.0 * y / 3.0 + 60.0 * std::sin(x / 41.0) * std::cos(y / 37.0) + nd(r)), 0.0, 1023.0)); }
+            auto pics = [&](int t) { return std::array<fe::Img, 3>{ fr[3 * t], fr[3 * t + 1], fr[3 * t + 2] }; };
+            {   // identity: the SD unit against itself: seeds 0, pb and fm exactly 0; a picture under 208 px: no blocks (no crash)
+                std::vector<int64_t> jj, js; const fe::Unit u = fe::frontUnitSd(fr[1], fr[1], fr[1], jj);
+                bool id = !u.fb.empty() && jj.size() == u.fb.size() && u.seed[0][0] == 0 && u.seed[0][1] == 0 && u.seed[1][0] == 0 && u.seed[1][1] == 0;
+                for (size_t i = 0; id && i < u.fb.size(); ++i) id = u.pb[i] == 0.0 && u.fm[i] == 0.0f && jj[i] >= 0 && jj[i] < 4;
+                const fe::Img sm{160, 160, std::vector<float>(size_t(160) * 160, 500.0f)}; const fe::Unit us = fe::frontUnitSd(sm, sm, sm, js);
+                check(id && us.fb.empty() && js.empty(), L"grain meter SD unit identity: a 720x480 picture against itself: seeds 0, pb and fm exactly 0, labels 0..3; 160x160: no blocks",
+                      std::format(L"{} flat blocks", u.fb.size()));
+            }
+            // the expected block list by hand: frontUnitSd per triplet (14 at once), t = SdCentre(t), j = its 2x2 label
+            std::vector<std::vector<gm::ref::Block>> hb(gm::kSdTriplets);
+            { std::vector<std::thread> th;
+              for (int t = 0; t < gm::kSdTriplets; ++t) th.emplace_back([&, t] { std::vector<int64_t> jj; const fe::Unit u = fe::frontUnitSd(fr[3 * t + 1], fr[3 * t], fr[3 * t + 2], jj);
+                  for (size_t i = 0; i < u.fb.size(); ++i) hb[t].push_back({u.pb[i], u.fm[i], u.ge[i], u.lvl[i], int64_t(gm::SdCentre(t)), jj[i]}); });
+              for (auto& x : th) x.join(); }
+            auto prefix = [&](int k) { std::vector<gm::ref::Block> p; for (int t = 0; t < k; ++t) p.insert(p.end(), hb[t].begin(), hb[t].end()); return p; };
+            int kd = -1; for (int k = 3; k < gm::kSdTriplets && kd < 0; ++k) if (gm::ref::meter(prefix(k), gm::kKhp, true).clip != "abstain") kd = k;
+            double sdD[6] = {}; const bool pubD = kd > 0 && gm::Worker::Publishable(gm::ref::meter(prefix(kd), gm::kKhp, true), sdD);
+            const gm::ref::Result fin = gm::ref::meter(prefix(gm::kSdTriplets), gm::kKhp, true); double sdF[6]; const bool pubF = gm::Worker::Publishable(fin, sdF);
+            // (a) + (b): one SD shot, 14 triplets one at a time (1 thread), Levels after each
+            std::vector<std::string> la; std::mutex ma; std::vector<std::pair<uint64_t, gm::ref::Result>> resA; std::vector<gm::Worker::EarlyTable> earlyA;
+            std::vector<std::pair<uint64_t, std::vector<gm::ref::Block>>> blkA; int accA = 0; bool lvAt[gm::kSdTriplets] = {}; double sdAt[gm::kSdTriplets][6] = {}; bool lvEnd = false; double sdEnd[6] = {};
+            {
+                gm::Worker w([&](const std::string& l) { std::lock_guard g(ma); la.push_back(l); }, {}, 1); w.KeepBlocks();
+                for (int t = 0; t < gm::kSdTriplets; ++t) { accA += w.SubmitSd(1, t, pics(t)); if (t < gm::kSdTriplets - 1) { w.WaitIdleFor(std::chrono::milliseconds(600000)); lvAt[t] = w.Levels(1, sdAt[t]); } }
+                w.Drain(); resA = w.Results(); earlyA = w.Early(); blkA = w.ShotBlocks(); lvEnd = w.Levels(1, sdEnd);
+            }
+            bool tj = blkA.size() == 1; if (tj) for (const auto& b : blkA[0].second) tj = tj && b.j >= 0 && b.j < 4 && (b.t - 4) % 3 == 0 && b.t >= 4 && b.t <= 43;
+            const bool aOk = accA == gm::kSdTriplets && resA.size() == 1 && resA[0].first == 1 && sameRes(resA[0].second, fin) && blkA.size() == 1 && sameList(blkA[0].second, prefix(gm::kSdTriplets)) && tj;
+            check(aOk, L"P826g grain meter SD shot: 14 triplets accepted, one unit each (t = SdCentre, 2x2 labels); the shot's blocks and final table == frontUnitSd + meter by hand bit for bit",
+                  std::format(L"{} of 14 accepted, {} table(s), {} blocks (hand {}), final clip {}", accA, resA.size(), blkA.empty() ? 0 : blkA[0].second.size(), prefix(gm::kSdTriplets).size(),
+                              std::wstring(fin.clip.begin(), fin.clip.end())));
+            bool eOk = earlyA.size() == size_t(gm::kSdTriplets - 3);
+            for (size_t i = 0; eOk && i < earlyA.size(); ++i) eOk = earlyA[i].shot == 1 && earlyA[i].trips == int(i) + 3 && sameRes(earlyA[i].res, gm::ref::meter(prefix(int(i) + 3), gm::kKhp, true));
+            bool pOk = true; int fired = 0;
+            for (int t = 0; t < gm::kSdTriplets - 1; ++t) { const int k = t + 1; const bool want = kd > 0 && k >= kd && pubD; pOk = pOk && lvAt[t] == want;
+                for (int b = 0; b < 6; ++b) pOk = pOk && bitsD(sdAt[t][b], want ? sdD[b] : 0.0); fired += lvAt[t]; }
+            bool fOk = lvEnd == pubF; for (int b = 0; b < 6; ++b) fOk = fOk && bitsD(sdEnd[b], sdF[b]);
+            check(eOk && pOk && fOk, L"P826g grain meter SD early reads: a table after every triplet 3..13 == meter(prefix) bit for bit; only the first decided one publishes (kept until close); the 14th re-publishes the final",
+                  std::format(L"{} early tables, first decided at {} triplet(s) ({}), published before close at {} of 13 reads{}, final published {}", earlyA.size(), kd, pubD ? L"publishable" : L"not publishable",
+                              fired, fired ? L"" : L" (VACUOUS: the publish-before-close arm did not fire)", int(lvEnd)));
+            for (auto& l : la) if (l.find("early levels (") != std::string::npos || l.find(" measured (") != std::string::npos) printf("  %.300s\n", l.c_str());
+            // (c) shot change: SD shot 1 (triplet 0) then shot 2 (triplets 0-2), 4 threads (the SD unit runs alone): tables of 1 and 3 triplets == the prefixes
+            {
+                std::vector<std::pair<uint64_t, std::vector<gm::ref::Block>>> blkC; std::vector<std::pair<uint64_t, gm::ref::Result>> resC; int accC = 0;
+                { gm::Worker w([](const std::string&) {}, {}, 4); w.KeepBlocks();
+                  accC += w.SubmitSd(1, 0, pics(0)); for (int t = 0; t < 3; ++t) accC += w.SubmitSd(2, t, pics(t));
+                  w.Drain(); blkC = w.ShotBlocks(); resC = w.Results(); }
+                const bool cOk = accC == 4 && blkC.size() == 2 && blkC[0].first == 1 && blkC[1].first == 2 && sameList(blkC[0].second, prefix(1)) && sameList(blkC[1].second, prefix(3))
+                                 && resC.size() == 2 && sameRes(resC[0].second, gm::ref::meter(prefix(1), gm::kKhp, true)) && sameRes(resC[1].second, gm::ref::meter(prefix(3), gm::kKhp, true));
+                check(cOk, L"P826g grain meter SD shot change (4 threads): shot 1 (triplet 0) and shot 2 (triplets 0-2) blocks and tables == the prefixes bit for bit",
+                      std::format(L"{} of 4 accepted, {} shot(s), {} table(s)", accC, blkC.size(), resC.size()));
+            }
+            // (d) the SD queue limit: the worker held on a latch, 15 SD submits (160x160, no blocks): 14 taken, the 15th refused; a tile Submit then refused too
+            {
+                std::atomic<bool> go{false}; int accD = 0, refD = 0, refAt = -1; bool tileRef = false;
+                { gm::Worker w([](const std::string&) {}, [&] { go.wait(false); }, 1);
+                  const fe::Img sm{160, 160, std::vector<float>(size_t(160) * 160, 500.0f)};
+                  for (int i = 0; i < 15; ++i) { if (w.SubmitSd(1, i % gm::kSdTriplets, {sm, sm, sm})) ++accD; else { ++refD; refAt = i; } }
+                  std::vector<uint8_t> st(size_t(2048) * 2 * 6144); tileRef = !w.Submit(2, 0, st.data(), 4096, gm::Sample::U16Codes, nullptr);
+                  go.store(true); go.notify_all(); w.Drain(); }
+                check(accD == 14 && refD == 1 && refAt == 14 && tileRef, L"P826g grain meter SD queue: 14 SD triplets wait, the 15th is refused (false); a tile Submit behind them is refused too",
+                      std::format(L"{} taken, {} refused (at {}), tile refused {}", accD, refD, refAt + 1, int(tileRef)));
+            }
+        }
         // P386 (TEST ONLY, grain_meter.h): the shot clock restarts at 1 after a reset (open / close); the back end's own self-test;
         // the worker on the reference tiles (P359 dump: PUSHMPC_TEST_GRAIN_TILES = its tiles-u16.raw) reproduces the reference tool's
         // per-band table (grain_meter_ref.cpp --front + back end, rule G3: P365 out-G3.txt): states exact, sigma and levels within 1e-6
