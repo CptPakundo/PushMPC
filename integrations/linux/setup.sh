@@ -372,7 +372,8 @@ mac_vfg_table() {
     for s in "${b:-/nonexistent}/opt/pushmpc/share/pushmpc/pmml/models/fgxema32.table" "$HOME/.local/share/pushmpc/pmml/models/fgxema32.table"; do
         [ -f "$s" ] || continue
         if [ "$dry" = 1 ]; then say "  would: link the VFG-EMA (Experimental) weight table $s into $macrt/models"; return 0; fi
-        mkdir -p "$macrt/models" && ln -sf "$s" "$t" && say "  VFG-EMA (Experimental) weight table linked into $macrt/models"
+        # recorded as mac-ml: uninstall removes $macrt only when that is recorded
+        mkdir -p "$macrt/models" && ln -sf "$s" "$t" && { record mac-ml; say "  VFG-EMA (Experimental) weight table linked into $macrt/models"; }
         return 0
     done
     return 0
