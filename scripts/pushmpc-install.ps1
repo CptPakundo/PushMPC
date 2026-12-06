@@ -200,33 +200,36 @@ $ProgressPreference = 'SilentlyContinue'
 $PushMpcRepo = 'https://github.com/CptPakundo/PushMPC'
 # Future update feed (not used yet: "update" takes a local -ReleaseManifest for now).
 $UpdateFeed = "$PushMpcRepo/releases/latest/download/release.json"
-# Veyra's runtime packages, tag v2.2.3 (PushFPS 4.5.3 to 4.5.9 are built on v2.2.1, 4.1.0 to 4.4.0 on v2.1.9), pinned like
-# PushFPS's installer pins them (package SHA-256 = the digest of Veyra's GitHub release asset). 2.2.3 against 2.2.1 on the
-# NVIDIA package: every file PushMPC takes is byte-identical (nvVFXVideoFrameGeneration.dll and runtime\experimental\
-# nvngx_vsr.dll included) except FFmpeg 9.0.2's avutil-61.dll and swscale-10.dll (same major versions); 2.2.1 had the same
-# vendor runtimes as 2.1.9 (FFmpeg 9.0.1 rebuilt). Since 2.2.1 the package's program sits under
-# Veyra-<version>-<vendor>-win64-portable\versions\<version>\ (a Veyra.exe launcher at the top): the root is still found by
+# Veyra's runtime packages, tag v2.2.4 (PushFPS 4.5.3 to 4.5.9 are built on v2.2.1, 4.1.0 to 4.4.0 on v2.1.9), pinned like
+# PushFPS's installer pins them (package SHA-256 = the digest of Veyra's GitHub release asset). 2.2.4 against 2.2.3 (both
+# packages' zip directories compared by name, size and CRC-32, NVIDIA and AMD): every file PushMPC takes, every file under
+# $RuntimeDirs included, is byte-identical; only licence texts changed (THIRD_PARTY_NOTICES.md, three new files under
+# licenses\). The 2.2.4 packages are larger (GameSub's Python libraries; on NVIDIA also runtime\vfg-dml, DirectML + ONNX
+# Runtime, the same files as the AMD package's runtime\amd-vfg): PushMPC takes neither. 2.2.3 against 2.2.1 changed only
+# FFmpeg 9.0.2's avutil-61.dll and swscale-10.dll (same major versions); 2.2.1 had the same vendor runtimes as 2.1.9.
+# The package's program sits under Veyra-<version>-<vendor>-win64-portable\app\ since 2.2.4 (versions\<version>\ in 2.2.1
+# to 2.2.3; a Veyra.exe launcher at the top): the root is still found by
 # veyra_qml_ui.exe, and an installed PushFPS has the program flat in its folder as before. The runtime component's version IS this package reference; Subset counts
 # the revisions of the file list below (an installed runtime from an older list is extracted again from the same package).
 # -Gpu picks the package as PushFPS's installer does (Auto: NVIDIA when a video controller's name says NVIDIA, else AMD;
 # the AMD package also serves Intel and other GPUs: FSR, PushFlow and AMD FRC need no vendor files).
 $Packages = @{
     NVIDIA = @{
-        Version = 'veyra-2.2.3-nvidia'; Vendor = 'NVIDIA'
+        Version = 'veyra-2.2.4-nvidia'; Vendor = 'NVIDIA'
         Repo    = 'Likely7/Veyra-NRVideo'
-        Tag     = 'v2.2.3'
-        Asset   = 'Veyra-2.2.3-NVIDIA-win64-portable.zip'
-        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.3/Veyra-2.2.3-NVIDIA-win64-portable.zip'
-        Sha256  = 'B002E3D9379BAD47551C904DC43B86FACF6B4A1759AACFF577C7F3FD634C93E2'   # 755,023,446 B
+        Tag     = 'v2.2.4'
+        Asset   = 'Veyra-2.2.4-NVIDIA-win64-portable.zip'
+        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.4/Veyra-2.2.4-NVIDIA-win64-portable.zip'
+        Sha256  = 'B3DEAF80BCD6CDD060ED99A9A2ACBB0B4CE1C0FAA3FE1D0D8FD46C403AFB9A6B'   # 1,087,704,997 B
         Subset  = '3'   # 1: first list; 2: + VSR styles; 3: + DLSS-G (and its RTX 30/40 unlock files), FidelityFX, PushFlow
     }
     AMD = @{
-        Version = 'veyra-2.2.3-amd'; Vendor = 'AMD'
+        Version = 'veyra-2.2.4-amd'; Vendor = 'AMD'
         Repo    = 'Likely7/Veyra-NRVideo'
-        Tag     = 'v2.2.3'
-        Asset   = 'Veyra-2.2.3-AMD-win64-portable.zip'
-        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.3/Veyra-2.2.3-AMD-win64-portable.zip'
-        Sha256  = '5B8E80C5F19FBB062B40A4BB8B602C9F726218B663E2533B4DF4A1E3085E545F'   # 956,930,963 B
+        Tag     = 'v2.2.4'
+        Asset   = 'Veyra-2.2.4-AMD-win64-portable.zip'
+        Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.4/Veyra-2.2.4-AMD-win64-portable.zip'
+        Sha256  = '3FDA91CB73E539186C738B24F5D07480538318BB99488DA22642ABC051D7344F'   # 1,273,516,146 B
         Subset  = '3'
     }
 }
@@ -285,6 +288,8 @@ $RuntimeDirs = $RuntimeDirsByVendor[$GpuVendor]
 # changed (FFmpeg 9.0.2); every other pinned file and every file under the four $RuntimeDirs is byte-identical to 2.2.1.
 # v2.2.3 AMD read from the official package 2026-12-03 (684 files): avutil-61.dll / swscale-10.dll and three
 # runtime\amd-nr-rdna3 files (veyra_amd_nr_worker.exe and its two manifests) changed; the other 679 are byte-identical to 2.2.1.
+# v2.2.4 NVIDIA and AMD against 2.2.3, read from the official packages' zip directories 2026-12-06 (name, size, CRC-32): every
+# pinned file and every file under $RuntimeDirs is identical, so the values below are unchanged.
 # Files reused from an existing PushFPS / Veyra install, and files extracted from a package, must match.
 $RuntimeFileHashesAmd = @{
     'avutil-61.dll' = '5D5F254A13A66AC15723740ED2A68F879A103F88B9B18F0C29C95914A1AFCBA2 1224704'

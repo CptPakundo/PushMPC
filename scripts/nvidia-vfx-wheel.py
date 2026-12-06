@@ -153,7 +153,7 @@ def cmd_compare(wheel, ps1):
         wheelfiles.setdefault(os.path.basename(e["name"]).lower(), []).append(e)
     rows = []
     vfx = [k for k in pins if "nvidia-vfg" in k or base(k) in ("nvngx_truehdr.dll", "nvngx_vsr.dll")]
-    print("| PushMPC pin (Veyra 2.2.3 package) | pinned SHA-256 / size | wheel member | wheel SHA-256 / size | result |")
+    print("| PushMPC pin (Veyra 2.2.4 package) | pinned SHA-256 / size | wheel member | wheel SHA-256 / size | result |")
     print("|---|---|---|---|---|")
     matched = 0
     for k in sorted(vfx):
