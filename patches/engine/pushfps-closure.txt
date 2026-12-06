@@ -1,5 +1,6 @@
-# PushFPS engine-layer files carried in patches/engine/veyra-2.2.4-pushmpc.patch (added from PushFPS, pushfpsLayer tag).
-# scripts/engine-watch.ps1 compares these paths between the pinned PushFPS commit and a new release: A = added from PushFPS.
+# PushFPS engine-layer files carried in patches/engine/veyra-2.2.4-pushmpc.patch (from the pushfpsLayer tag).
+# scripts/engine-watch.ps1 compares these paths between the pinned PushFPS commit and a new release:
+# A = added from PushFPS, M = Veyra files the layer changed with PushFPS code (from the layer commits on the engine line).
 A include/veyra/engine/PushResponse.h
 A include/veyra/pipeline/NisPass.h
 A include/veyra/pipeline/NisSettings.h
@@ -41,3 +42,13 @@ A tests/unit/PushHudStillTests.cpp
 A tests/unit/PushOverlayTests.cpp
 A third_party/nis/LICENSE.txt
 A third_party/nis/PUSHFPS_ORIGIN.md
+M CMakeLists.txt
+M include/veyra/engine/EnhancementSettings.h
+M include/veyra/engine/ExportFeaturePolicy.h
+M include/veyra/engine/GraphDescription.h
+M include/veyra/ngx/NvOfSession.h
+M include/veyra/pipeline/EnhanceGraph.h
+M include/veyra/pipeline/SubtitleHoldRule.h
+M src/ngx/NvOfSession.cpp
+M src/ngx/NvOfSessionStub.cpp
+M src/pipeline/EnhanceGraph.cpp
