@@ -1662,8 +1662,14 @@ inline std::vector<uint32_t> PackedClipRef(const T* y, ptrdiff_t yStride, const 
 // predicted by the frame before and by the frame after. Woven fields side with one neighbour per parity (one field order
 // on 440 of 448 frames of a 60p clip woven to 60i); progressive pictures side with neither (0.16 % of 6873 moving frames on the title set,
 // never 12 in any 24). Interlaced = one field order on half or more of the first kNeed moving frames, and the other order on
-// at most a third as many (real weaves show 24/0, telecine 15/0; a bob alternates parity and can reach 12/12, which stays
-// progressive); R stays as a count. A progressive picture line-doubled by a nearest-neighbour 2x scale combs at one-line
+// at most a third as many (real weaves show 24/0; a bob alternates parity and can reach 12/12, which stays progressive);
+// R stays as a count. A frame votes for an order only when the pooled ratio says so AND neither row parity on its own sides
+// with the wrong neighbour by kParityT: the moving gate (|m - p| > 6) is one-sided, so on plain progressive motion both
+// parities lean towards the frame after, and on a test pattern with edges on even lines (ffmpeg's testsrc2) the even rows
+// lean harder, which pooled to a top-first vote on every frame (24/0 with 0 combed) and turned frame generation off.
+// A real weave has the parities on opposite sides and keeps its votes. 2:3 pulldown keeps fewer: 10 of 24 top first on the
+// synthetic pan (10 of 25 combed) -> progressive on the field order alone; one real telecine source measured 15 of 24;
+// the cadence meter decides telecine. A progressive picture line-doubled by a nearest-neighbour 2x scale combs at one-line
 // distance while it scrolls (called interlaced at 1-5 source lines per frame), so a frame whose row pairs are equal is
 // judged on one row of each pair instead (a doubled weave stays interlaced; bilinear / bicubic scrolls of a progressive
 // picture were never flagged on the test set, though one frame of a real woven game capture came close: pair ratio 0.224).
@@ -1730,6 +1736,8 @@ public:
             // measure taken on the rows of one phase only (neighbours two rows apart = the picture before the doubling): b[][].
             const uint8_t *p = m_prev2.data(), *m = m_prev.data(), *n = cur.data();
             double a0 = 0, a1 = 0, e[2] = { 0, 0 }, b[2][2] = { { 0, 0 }, { 0, 0 } }; size_t moving = 0, md[2] = { 0, 0 };
+            // per row parity: error vs the frame before [0] and after [1] (s: all rows; bs: one phase's rows by (r >> 1) & 1)
+            double s[2][2] = { { 0, 0 }, { 0, 0 } }, bs[2][2][2] = {}; const double (*S)[2] = s;
             for (int r = 1; r + 1 < chh; ++r)
                 for (int c = 0; c < cw; ++c) {
                     const size_t i = size_t(r) * cw + c;
@@ -1737,6 +1745,7 @@ public:
                     ++moving;
                     const int a = int(m[i - cw]) + int(m[i + cw]), ep = std::abs(a - 2 * int(p[i])), en = std::abs(a - 2 * int(n[i]));
                     if (r & 1) { a0 += en; a1 += ep; } else { a0 += ep; a1 += en; }
+                    s[r & 1][0] += ep; s[r & 1][1] += en;
                     // both pairs the pixel belongs to (a field-repeat frame moves on one row parity only)
                     e[r & 1] += std::abs(int(m[i]) - int(m[i + cw])); e[(r - 1) & 1] += std::abs(int(m[i - cw]) - int(m[i]));
                     if (r >= 2 && r + 2 < chh) {
@@ -1744,6 +1753,7 @@ public:
                         const int fp = std::abs(a2 - 2 * int(p[i])), fn = std::abs(a2 - 2 * int(n[i]));
                         ++md[ph];
                         if ((r >> 1) & 1) { b[ph][0] += fn; b[ph][1] += fp; } else { b[ph][0] += fp; b[ph][1] += fn; }
+                        bs[ph][(r >> 1) & 1][0] += fp; bs[ph][(r >> 1) & 1][1] += fn;
                     }
                 }
             if (moving >= 2000) {
@@ -1755,12 +1765,16 @@ public:
                     const int ph = e[0] <= e[1] ? 0 : 1;
                     ++m_doubled;
                     if (md[ph] < 1000) a0 = a1 = -1;
-                    else if (b[ph][0] > kParityT * b[ph][1] || b[ph][1] > kParityT * b[ph][0] || judgedFlag == 0) { a0 = b[ph][0]; a1 = b[ph][1]; }
+                    else if (b[ph][0] > kParityT * b[ph][1] || b[ph][1] > kParityT * b[ph][0] || judgedFlag == 0) { a0 = b[ph][0]; a1 = b[ph][1]; S = bs[ph]; }
                     else if (judgedFlag < 0) { a0 = a1 = -1; ++m_skipDoubled; }
                 }
             }
             if (moving >= 2000 && a0 >= 0) {
-                ++m_pn; m_tff += a0 > kParityT * a1; m_bff += a1 > kParityT * a0;
+                // top first: even rows nearer the frame after and odd rows nearer the frame before; neither parity may side
+                // with the wrong neighbour (S[parity][0 before, 1 after]; an empty or tied parity abstains)
+                ++m_pn;
+                m_tff += a0 > kParityT * a1 && !(S[1][0] > kParityT * S[1][1]) && !(S[0][1] > kParityT * S[0][0]);
+                m_bff += a1 > kParityT * a0 && !(S[0][0] > kParityT * S[0][1]) && !(S[1][1] > kParityT * S[1][0]);
                 const int dom = std::max(m_tff, m_bff), other = std::min(m_tff, m_bff);
                 if (m_pn >= kNeed) m_v = dom * 2 >= m_pn && other * 3 <= dom ? kInterlaced : kProgressive;
             }

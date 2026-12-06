@@ -424,7 +424,12 @@ int main()
         };
         CombMeter alone;
         InterlaceMeter m = run(kFilm, false, &alone, InterlaceMeter::kGiveUp);
-        Check(alone.verdict() == CombMeter::kInterlaced, "telecine: the field order alone calls 2:3 pulldown interlaced (the cadence wins below)",
+        // Restated 12-06 by the user's choice ("apply the fix"): the field-order vote no longer counts frames where one row parity
+        // sides with the wrong neighbour (the fix for progressive test patterns called interlaced), so on this synthetic pan
+        // 10 of 24 frames vote top first, 0 bottom first (10 of 25 combed), and the field order alone says progressive, as it did
+        // before the field-order verdict existed; the cadence meter decides telecine. One real telecine source measured 15 of 24.
+        Check(alone.verdict() == CombMeter::kProgressive && alone.bottomFirst() == 0 && alone.topFirst() >= 8,
+              "telecine: the field order alone sees only the combed pulldown frames (top first, progressive; the cadence wins below)",
               std::string(alone.verdict() == CombMeter::kInterlaced ? "interlaced" : "progressive") + ", R " + std::to_string(alone.combed()) + "/" + std::to_string(alone.measured()) +
               ", top/bottom first " + std::to_string(alone.topFirst()) + "/" + std::to_string(alone.bottomFirst()) + " of " + std::to_string(alone.parityMeasured()));
         Check(alone.doubledFrames() == 0, "telecine: field-repeat frames are not taken for line doubling", std::to_string(alone.doubledFrames()));
@@ -437,6 +442,8 @@ int main()
         Check(m.verdict() == InterlaceMeter::kProgressive && !m.still(), "telecine: whole frames stay progressive (frame generation goes on)", counts(m));
         m = run(kStill, false, nullptr, InterlaceMeter::kGiveUp);
         Check(m.verdict() == InterlaceMeter::kProgressive && m.still() && m.frames() == InterlaceMeter::kGiveUp, "telecine: a still picture gives up as progressive after kGiveUp frames", counts(m));
+        m = run(kFilm, false, nullptr, 30);   // the synthetic pulldown pan cut to 30 frames: cadence not locked, field order 10/0
+        Check(m.verdict() == InterlaceMeter::kProgressive, "telecine: a 30-frame probe of the synthetic pulldown pan stays progressive (accepted 12-06, as before the field-order verdict)", counts(m));
         m = run(kVideo, false, nullptr, 30);   // a short probe: the combing decided, the cadence not yet
         Check(m.verdict() == InterlaceMeter::kInterlaced, "telecine: a probe that ends early keeps the combing verdict (Finish)", counts(m));
         {   // the DirectShow filter's give-up counts samples the meter never got, so it can come while the meter still
@@ -450,6 +457,58 @@ int main()
             Check(pending && f == InterlaceMeter::kInterlaced && !g.still() && !g.doubledAmbiguous(),
                   "telecine: the filter's early give-up (combing decided, cadence pending) -> Finish -> interlaced", std::string(pending ? "pending, " : "NOT pending, ") + counts(g));
         }
+    }
+    {   // 5. the CI test clip: ffmpeg testsrc2 640x360 at 24000/1001 (progressive), the parts that move: six colour bars under the
+        //    16-line oblique gradient band that bounces vertically (rectangles start on even lines, as 4:2:0 drawing rounds them)
+        //    and the random-alpha checker; luma BT.601 limited. CI saw it called interlaced (top first 24 of 24, 0 combed) and
+        //    frame generation off; it must stay progressive in 8-bit and 10-bit words, flag unknown and flag progressive.
+        const int w = 640, h = 360;
+        auto luma = [](uint32_t rgb) { return 16.0 + (65.481 * double((rgb >> 16) & 255) + 128.553 * double((rgb >> 8) & 255) + 24.966 * double(rgb & 255)) / 255.0; };
+        auto gradient = [](unsigned g) -> uint32_t { const unsigned si = g & 255, sd = 255 - si;
+            switch (g >> 8) { case 0: return 0xFF0000 + (si << 8); case 1: return 0x00FF00 + (sd << 16); case 2: return 0x00FF00 + si;
+                              case 3: return 0x0000FF + (sd << 8); case 4: return 0x0000FF + (si << 16); default: return 0xFF0000 + sd; } };
+        std::vector<double> pic(size_t(w) * h);
+        auto make = [&](int n) {
+            const double t = n * 1001.0 / 24000.0;
+            for (int i = 1, x = 0; i < 7; ++i) {
+                const int x2 = (i * w / 6) & ~1;
+                const double v = luma(((i & 1) ? 0xFF0000u : 0u) | ((i & 2) ? 0x00FF00u : 0u) | ((i & 4) ? 0x0000FFu : 0u));
+                for (int r = 0; r < h; ++r) for (int c = x; c < x2; ++c) pic[size_t(r) * w + c] = v;
+                x = x2;
+            }
+            const unsigned y0 = unsigned(t * (h - 16) / 2.0), g0 = unsigned(t * 128.0);
+            for (int x = 0; x < w; x += 2) {
+                const double v = luma(gradient((unsigned(x) * 6u * 256u / unsigned(w) + g0) % (6u * 256u)));
+                unsigned yy = (y0 + unsigned(x) * unsigned(h / 2) / unsigned(w)) % unsigned(2 * (h - 16));
+                if (yy > unsigned(h - 16)) yy = unsigned(2 * (h - 16)) - yy;
+                yy &= ~1u;
+                for (int r = int(yy); r < int(yy) + 16 && r < h; ++r) { pic[size_t(r) * w + x] = v; pic[size_t(r) * w + x + 1] = v; }
+            }
+            uint32_t rnd = uint32_t(n);   // random-alpha checker in the lower right (a new pattern every frame)
+            const double fg = luma(0x00FF80);
+            for (int yb = 5 * h / 8; yb + 15 < 7 * h / 8; yb += 16)
+                for (int xb = 5 * w / 8; xb + 15 < 7 * w / 8; xb += 16) {
+                    if ((xb ^ yb) & 16) continue;
+                    for (int i = 0; i < 256; ++i) {
+                        rnd = rnd * 1664525u + 1013904223u;
+                        double& p = pic[size_t(yb + i / 16) * w + xb + i % 16];
+                        p += (fg - p) * double(rnd >> 24) / 255.0;
+                    }
+                }
+        };
+        for (int bits : { 8, 10 })
+            for (int flag : { -1, 0 }) {
+                CombMeter cm; std::vector<uint8_t> y8(size_t(w) * h); std::vector<uint16_t> y16(size_t(w) * h);
+                for (int n = 0; n < 96 && cm.verdict() == CombMeter::kMeasuring; ++n) {
+                    make(n);
+                    for (size_t i = 0; i < pic.size(); ++i) { const int v = int(pic[i] + 0.5); y8[i] = uint8_t(v); y16[i] = uint16_t(v << 2); }
+                    if (bits == 8) cm.Push(y8.data(), w, w, h, 0, flag); else cm.Push(y16.data(), w, w, h, 2, flag);
+                }
+                Check(cm.verdict() == CombMeter::kProgressive, "CI clip (testsrc2-like, " + std::to_string(bits) + "-bit, flag " + std::to_string(flag) + "): progressive, frame generation stays on",
+                      std::string(cm.verdict() == CombMeter::kInterlaced ? "interlaced" : cm.verdict() == CombMeter::kProgressive ? "progressive" : "measuring") +
+                      ", R " + std::to_string(cm.combed()) + "/" + std::to_string(cm.measured()) + ", top/bottom first " + std::to_string(cm.topFirst()) + "/" +
+                      std::to_string(cm.bottomFirst()) + " of " + std::to_string(cm.parityMeasured()));
+            }
     }
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
