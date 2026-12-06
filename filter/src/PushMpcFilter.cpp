@@ -989,7 +989,8 @@ cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 // within its line (atlas pixels) and glyph + 256 x colour, two per float4 (sizes as the filter's OsdCb: kOsdAtlasGlyphs 102,
 // kOsdCbLines 10, 10 x 160 / 2); P864: osdPal: the colour palette (SDR sRGB; entry 0 = the text white, drawn exactly as before)
 Texture2D osdAtlas : register(t2);
-cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[6]; };
+cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[6]; float4 osdStyle; };
+// P871: osdStyle = headline pitch, row pitch (atlas px), panel corner radius (output px), 0 (PushMpcOsdText.h OsdRowAt / OsdInRoundedBox)
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VSOut VS(uint id : SV_VertexID) {
     VSOut o; float2 uv = float2((id << 1) & 2, id & 2);
@@ -1086,13 +1087,17 @@ float3 OsdPanel(float3 rgb, bool pq) {
 // the OSD over one output pixel: a dark translucent box, white text (HDR10 outputs: 203 cd/m2 white, in the PQ signal)
 float3 OsdApply(float3 rgb, float2 pix, bool pq) {
     if (osdText.w < 0.5 || pix.x < osdBox.x || pix.y < osdBox.y || pix.x >= osdBox.z || pix.y >= osdBox.w) return rgb;
+    const float2 cc = clamp(pix, osdBox.xy + osdStyle.z, osdBox.zw - osdStyle.z);   // P871: rounded corners, outside = the picture
+    if (dot(pix - cc, pix - cc) > osdStyle.z * osdStyle.z) return rgb;
     const float3 white = pq ? PqOetf(float3(203.0, 203.0, 203.0) / 10000.0) : float3(0.93, 0.93, 0.93);
     rgb = OsdPanel(rgb, pq);
     const float lx = (pix.x - osdText.x) / osdText.z, lyAll = (pix.y - osdText.y) / osdText.z;
     if (lyAll < 0.0 || lx < 0.0) return rgb;
-    const uint row = uint(lyAll / osdParams.z);
+    // P871: the pitch split: row 0 = the headline (osdStyle.x), then one row pitch (osdStyle.y) each; the gap below a cell = panel only
+    const uint row = lyAll < osdStyle.x ? 0u : 1u + uint((lyAll - osdStyle.x) / osdStyle.y);
     if (row >= uint(osdParams.w) || row >= 10u) return rgb;
-    const float ly = lyAll - float(row) * osdParams.z;
+    const float ly = row == 0u ? lyAll : lyAll - osdStyle.x - float(row - 1u) * osdStyle.y;
+    if (ly >= osdParams.z) return rgb;
     float cov = 0.0; uint col = 0u;
     const uint first = uint(osdLines[row].x), last = first + uint(osdLines[row].y);
     for (uint i = first; i < last; ++i) {
@@ -2903,7 +2908,8 @@ private:
     std::vector<std::wstring> m_osdFit; uint32_t m_osdFitSerial = ~0u; UINT m_osdFitW = 0, m_osdFitH = 0;
     // the cbuffer (b5): box, text, params (glyphs, atlas w, cell h, lines), glyph atlas table, per-line (first, count), glyphs (2 per float4)
     struct OsdCb { float box[4], text[4], params[4], glyph[pm::kOsdAtlasGlyphs][4], lines[pm::kOsdCbLines][4], chars[pm::kOsdCbLines * pm::kOsdLineChars / 2][4],
-                   pal[int(pm::OsdCol::Count)][4]; };   // P864: the palette last, so the earlier offsets stay
+                   pal[int(pm::OsdCol::Count)][4], style[4]; };   // P864: the palette, P871: the style last, so the earlier offsets stay
+    static_assert(sizeof(OsdCb) / 16 == 922, "the HLSL cbuffer O: 3 + 102 + 10 + 800 + 6 + osdStyle = 922 float4s");
     static_assert(sizeof(OsdCb) % 16 == 0 && sizeof(OsdCb) / 16 <= 4096, "the OSD cbuffer: whole float4s, within D3D11's 4096");
     static_assert(pm::kOsdCbLines == 10 && pm::kOsdCbLines * pm::kOsdLineChars / 2 == 800, "the HLSL cbuffer O declares osdLines[10] and osdChars[800]");
     static_assert(pm::kOsdAtlasGlyphs == 102 && int(pm::OsdCol::Count) == 6, "the HLSL cbuffer O declares osdGlyph[102] and osdPal[6] (and clamps to 101 / 5)");
@@ -3857,7 +3863,7 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
     const bool visible = !lines.empty() && (mode == pm::OsdMode::Always || QpcMs(Qpc()) < m_osdUntilMs.load());
     if (visible) {
         const pm::OsdLayout l = pm::OsdLayoutFor(lines, m_osdGlyph, m_osdCellH, w, h);
-        std::memcpy(o.box, l.box, sizeof(o.box)); std::memcpy(o.text, l.text, sizeof(o.text));
+        std::memcpy(o.box, l.box, sizeof(o.box)); std::memcpy(o.text, l.text, sizeof(o.text)); std::memcpy(o.style, l.style, sizeof(o.style));   // P871
         for (size_t i = 0; i < l.glyphs.size() && i < size_t(pm::kOsdCbLines * pm::kOsdLineChars); ++i) {
             o.chars[i / 2][(i & 1) * 2] = l.glyphs[i].x; o.chars[i / 2][(i & 1) * 2 + 1] = float(l.glyphs[i].glyph);
         }
@@ -7067,7 +7073,7 @@ void CPushMpcFilter::AutoLoop()
                 st.fgMethod = rm; st.multiplier = int(applied.multiplier);
                 st.fgQuality = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
                 st.sr = c.sr; st.srMethod = c.srMethod; st.srLevel = c.srLevel; st.animeModel = c.animeModel;
-                st.hdr = c.hdr; st.vrr = d.vrr; st.battery = d.battery;
+                st.hdr = pm::OsdSdrToHdrOn(src.hdr, d.hdr, c.hdr); st.vrr = d.vrr;   // P871: the conversion that RUNS, not the setting st.battery = d.battery;
                 st.fgLevel = st.fg ? std::clamp(m_fgLevel.load(), 0, 2) : 0;   // P851: the step-down level for the change line
                 ReadOsdMethodVersions(st);
                 st.fgVersion = st.fg ? m_osdFgVer : std::wstring(); st.srVersion = st.sr ? m_osdSrVer : std::wstring();
@@ -7144,7 +7150,7 @@ void CPushMpcFilter::AutoLoop()
                 f.outW = m_oi.width; f.outH = m_oi.height; f.outFps = fps;
                 f.gpuMs = m_gpuMsNow; f.intervalMs = interval;
                 f.dropGen = m_osdRecentGen.Recent((long long)(m_dropGen - m_osdBaseGen)); f.dropReal = m_osdRecentReal.Recent((long long)(m_dropReal - m_osdBaseReal));
-                f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr);
+                f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr); f.sdrToHdr = st.hdr;   // P871: one bool for headline + Picture
                 if (src.contentClass != 0) f.picture = Widen(pushmpc::content::ClassName(src.contentClass));
                 f.format = m_inP010 ? L"P010" : L"NV12";   // P869: Video row (Detailed); peak nits: no display-peak value is held here yet (left 0 = not shown)
                 in.video = pm::OsdVideoRow(f); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases, pm::OsdHdrText(f));

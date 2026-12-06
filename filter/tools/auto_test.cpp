@@ -3402,8 +3402,8 @@ int main()
             const OsdLayout lo = OsdLayoutFor({ L"abc", L"abcdef", L"x" }, adv, 48.0f, 1920, 1080);
             const float sc = 1080.0f * 0.022f / 48.0f, pad = 0.35f * 48.0f * sc, mg = 1080.0f * 0.015f;
             check(lo.lines.size() == 3 && lo.lines[1].first == 3 && lo.lines[1].second == 6 && lo.glyphs.size() == 10 && lo.glyphs[4].x == 20.0f
-                  && std::fabs(lo.box[2] - (mg + 2 * pad + 120.0f * sc)) < 1e-3f && std::fabs(lo.box[3] - (mg + 3 * 48.0f * sc + 0.6f * pad)) < 1e-3f,
-                  L"P814b layout: one cell per line, the box as wide as the longest line", std::format(L"{} lines, box {:.1f} x {:.1f}", lo.lines.size(), lo.box[2], lo.box[3]));
+                  && std::fabs(lo.box[2] - (mg + 2 * pad + 120.0f * sc)) < 1e-3f && std::fabs(lo.box[3] - (mg + 0.6f * pad + (OsdPitchAtlas(30.0f, 48.0f) + OsdPitchAtlas(26.0f, 48.0f) + 48.0f) * sc)) < 1e-3f,
+                  L"P814b layout: the box as wide as the longest line; height (P871): headline pitch + row pitch + one cell for the last line", std::format(L"{} lines, box {:.1f} x {:.1f}", lo.lines.size(), lo.box[2], lo.box[3]));
             std::vector<std::wstring> many(12, L"a");
             check(OsdLayoutFor(many, adv, 48.0f, 1920, 1080).lines.size() == size_t(kOsdCbLines) && OsdLayoutFor({}, adv, 48.0f, 1920, 1080).box[2] == 0.0f
                   && OsdLayoutFor({ std::wstring(300, L'a') }, adv, 48.0f, 1920, 1080).glyphs.size() == size_t(kOsdLineChars),
@@ -3583,6 +3583,46 @@ int main()
                       && std::fabs(OsdPanelPqNits(1000.0) - 6.09) < 1e-5 && std::fabs(OsdPanelPqNits(20.0) - 2.0) < 1e-5,   // float constants: 1e-5 tolerance
                       L"P869 panel: linear x0.10, capped at 3 % of the white (SDR white -> cap, mid grey x0.10 uncapped; PQ 1000 nits -> 6.09, 20 -> 2)",
                       std::format(L"white {:.4f} mid {:.4f} pq1000 {:.3f}", pw[0], pm2[1], OsdPanelPqNits(1000.0)));
+                }
+                {   // P871 rows
+                // (1) the whole headline + Picture row for all 8 (source HDR, output HDR, setting): never SDR->HDR next to pass-through;
+                // the headline says SDR->HDR exactly for an SDR source into an HDR output with the setting on (the filter's SetItm rule)
+                bool okAll = true; std::wstring bad;
+                for (int m = 0; m < 8; ++m) {
+                    const bool sIn = m & 1, sOut = (m >> 1) & 1, set = (m >> 2) & 1;
+                    OsdHeadIn hh; hh.st.hdr = OsdSdrToHdrOn(sIn, sOut, set); hh.srcFps = 24.0; hh.outFps = 72.0; hh.measuredFps = 72.0;
+                    OsdFacts ff; ff.hdrIn = sIn; ff.hdrOut = sOut && (sIn || set); ff.sdrToHdr = hh.st.hdr;
+                    const std::wstring head = OsdStripMarks(FitOsdLine(OsdHeadlineSegments(hh, nv), one, wide));
+                    const std::wstring pic = OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", {}, OsdHdrText(ff)), one, wide));
+                    const bool says = head.find(L"SDR\u2192HDR") != std::wstring::npos, pass = pic.find(L"pass-through") != std::wstring::npos;
+                    const bool ok = !(says && pass) && says == (!sIn && sOut && set) && pass == (sIn && sOut);
+                    if (!ok) { okAll = false; bad += std::format(L"[{}{}{}: {} | {}] ", int(sIn), int(sOut), int(set), head, pic); }
+                }
+                OsdFacts fc; fc.hdrIn = true; fc.hdrOut = true; fc.sdrToHdr = true;   // a caller passing both anyway: the Picture row stays quiet
+                check(okAll && OsdHdrText(fc).empty(), L"P871 HDR words: all 8 source / output / setting cases, SDR->HDR only when it runs, never next to HDR pass-through", bad);
+                // (3) the pitch split: atlas-px pitches (30 / 26 px at 1080p), rows from OsdRowAt, the gap below a cell = no line
+                const float hp = OsdPitchAtlas(30.0f, 48.0f), rp = OsdPitchAtlas(26.0f, 48.0f), sc = 1080.0f * 0.022f / 48.0f;
+                int r0 = -1, r1 = -1, r2 = -1, rg = -1; float y0 = -1, y1 = -1, y2 = -1, yg = -1;
+                const bool in0 = OsdRowAt(10.0f, hp, rp, 48.0f, r0, y0), in1 = OsdRowAt(hp + 5.0f, hp, rp, 48.0f, r1, y1);
+                const bool in2 = OsdRowAt(hp + rp + 1.0f, hp, rp, 48.0f, r2, y2), gap = OsdRowAt(hp - 1.0f, hp, rp, 48.0f, rg, yg);
+                const OsdLayout l4 = OsdLayoutFor({ L"a", L"b", L"c", L"d" }, adv, 48.0f, 1920, 1080), l1 = OsdLayoutFor({ L"a" }, adv, 48.0f, 1920, 1080);
+                const OsdLayout k4 = OsdLayoutFor({ L"a", L"b", L"c", L"d" }, adv, 48.0f, 3840, 2160);
+                const float pad = 0.35f * 48.0f * sc, mg = 1080.0f * 0.015f;
+                check(std::fabs(hp * sc - 30.0f) < 1e-3f && std::fabs(rp * sc - 26.0f) < 1e-3f && l4.style[0] == hp && l4.style[1] == rp && k4.style[0] == hp
+                      && in0 && r0 == 0 && y0 == 10.0f && in1 && r1 == 1 && std::fabs(y1 - 5.0f) < 1e-4f && in2 && r2 == 2 && std::fabs(y2 - 1.0f) < 1e-3f
+                      && !gap && rg == 0 && !OsdRowAt(-1.0f, hp, rp, 48.0f, rg, yg)
+                      && std::fabs(l4.box[3] - (mg + 0.6f * pad + (hp + 2 * rp + 48.0f) * sc)) < 1e-3f && std::fabs(l1.box[3] - (mg + 0.6f * pad + 48.0f * sc)) < 1e-3f
+                      && std::fabs((k4.box[3] - k4.box[1]) - 2.0f * (l4.box[3] - l4.box[1])) < 1e-2f,
+                      L"P871 pitch split: headline 30 / rows 26 px at 1080p, rows by pitch, the gap under a cell is panel only, box = pitches + one cell, 4K = 2x",
+                      std::format(L"hp {:.3f} rp {:.3f} box 4 lines {:.2f} px", hp, rp, l4.box[3] - l4.box[1]));
+                // (2) rounded corners: radius 8 px at 1080p, 16 at 4K; the corner pixel outside, inset and edge midpoints inside
+                const float bx[4] = { 16.2f, 16.2f, 400.0f, 120.0f };
+                check(l4.style[2] == 8.0f && k4.style[2] == 16.0f && OsdCornerPx(1440) == 8.0f * 1440.0f / 1080.0f
+                      && !OsdInRoundedBox(bx, 8.0f, 16.7f, 16.7f) && !OsdInRoundedBox(bx, 8.0f, 399.5f, 119.5f) && !OsdInRoundedBox(bx, 8.0f, 16.7f, 119.5f)
+                      && OsdInRoundedBox(bx, 8.0f, 16.2f + 8.0f, 16.7f) && OsdInRoundedBox(bx, 8.0f, 16.7f, 16.2f + 8.0f) && OsdInRoundedBox(bx, 8.0f, 208.0f, 16.7f)
+                      && OsdInRoundedBox(bx, 8.0f, 21.0f, 21.0f) && OsdInRoundedBox(bx, 8.0f, 200.0f, 70.0f) && !OsdInRoundedBox(bx, 8.0f, 400.5f, 70.0f)
+                      && OsdInRoundedBox(bx, 0.0f, 16.7f, 16.7f),
+                      L"P871 rounded panel: radius 8 px at 1080p / 16 at 4K; corner pixels outside (the picture), edges and inside in; radius 0 = square", L"");
                 }
             }
             check(std::fabs(OsdMaxAdvance(3840, 2160, 48.0f) - (0.9 * 3840 - 2 * 2160 * 0.015 - 2 * 0.35 * 2160 * 0.022)) < 1e-2,

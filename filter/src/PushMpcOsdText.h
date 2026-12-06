@@ -406,7 +406,8 @@ struct OsdFacts {
     double gpuMs = 0, intervalMs = 0;
     long long dropGen = -1, dropReal = -1;
     bool hdrIn = false, hdrOut = false; int peakNits = 0;
-    std::wstring picture;                                                   // the content verdict ("drawn animation")
+    bool sdrToHdr = false;                                                  // P871: the SDR->HDR conversion RUNS (OsdSdrToHdrOn), the headline's word
+    std::wstring picture;                                                  // the content verdict ("drawn animation")
     std::wstring format;                                                    // P869: decoder output format ("NV12", "P010"; Detailed Video row)
 };
 inline std::wstring OsdCadence(double fps, bool interlaced, bool telecine)
@@ -596,9 +597,13 @@ inline std::vector<OsdSeg> OsdAutoNowRow(const std::vector<std::wstring>& phrase
 }
 // P869: the HDR words for the Picture row: "HDR pass-through" (HDR in and out), "HDR\u2192SDR"; "peak N nits" when the output is
 // HDR and the peak is known; SDR->HDR is in the headline, so it is not repeated here
+// P871: the SDR->HDR conversion runs only for an SDR source into an HDR output with the setting on (the filter's SetItm rule);
+// the headline (OsdState.hdr) and OsdFacts.sdrToHdr both come from this one value, so the box never says SDR->HDR next to
+// "HDR pass-through"
+inline bool OsdSdrToHdrOn(bool srcHdr, bool outHdr, bool setting) { return setting && outHdr && !srcHdr; }
 inline std::wstring OsdHdrText(const OsdFacts& f)
 {
-    std::wstring t = f.hdrIn && f.hdrOut ? std::wstring(L"HDR pass-through") : f.hdrIn ? std::wstring(L"HDR\u2192SDR") : std::wstring();
+    std::wstring t = f.sdrToHdr ? std::wstring() : f.hdrIn && f.hdrOut ? std::wstring(L"HDR pass-through") : f.hdrIn ? std::wstring(L"HDR\u2192SDR") : std::wstring();
     if (f.hdrOut && f.peakNits > 0) t += (t.empty() ? std::wstring(L"peak ") : std::wstring(L", peak ")) + std::to_wstring(f.peakNits) + L" nits";
     return t;
 }
@@ -762,8 +767,31 @@ inline double OsdMaxAdvance(unsigned w, unsigned h, float cellH)
     return 0.9 * double(w) - 2.0 * margin - 2.0 * pad;
 }
 struct OsdGlyphPos { float x; int glyph; };   // start within its line (atlas pixels), atlas glyph + 256 x colour (P864; the shader splits it)
+// P871 (design section 4): the headline pitch 30 px and the row pitch 26 px at 1080p (24 before = one atlas cell), both scaling
+// with the height, kept in ATLAS pixels (the scale is h x 0.022 / cellH, so these do not depend on the height); the panel's corner
+// radius 8 px at 1080p (16 at 4K) in OUTPUT pixels; the shader's osdStyle carries all three
+constexpr float kOsdHeadPitch1080 = 30.0f, kOsdRowPitch1080 = 26.0f, kOsdCorner1080 = 8.0f;
+inline float OsdPitchAtlas(float px1080, float cellH) { return px1080 / 1080.0f * cellH / 0.022f; }
+inline float OsdCornerPx(unsigned h) { return kOsdCorner1080 * float(h) / 1080.0f; }
+// the line under a text-space y (atlas px from the text origin): row 0 while y < the headline pitch, then one row pitch each; ly =
+// y within that line; false = the gap between a line's cell and the next line (the shader draws the panel only there)
+inline bool OsdRowAt(float lyAll, float headPitch, float rowPitch, float cellH, int& row, float& ly)
+{
+    if (lyAll < 0.0f) return false;
+    if (lyAll < headPitch) { row = 0; ly = lyAll; }
+    else { row = 1 + int((lyAll - headPitch) / rowPitch); ly = lyAll - headPitch - float(row - 1) * rowPitch; }
+    return ly < cellH;
+}
+// the rounded panel: a pixel centre inside the box AND within the radius of the nearest corner's centre (outside = the picture, untouched)
+inline bool OsdInRoundedBox(const float box[4], float r, float px, float py)
+{
+    if (px < box[0] || py < box[1] || px >= box[2] || py >= box[3]) return false;
+    const float cx = std::clamp(px, box[0] + r, box[2] - r), cy = std::clamp(py, box[1] + r, box[3] - r);
+    return (px - cx) * (px - cx) + (py - cy) * (py - cy) <= r * r;
+}
 struct OsdLayout {
     float box[4] = {}, text[4] = {};          // box: left, top, right, bottom (output pixels); text: origin x, y, scale, visible
+    float style[4] = {};                      // P871: headline pitch, row pitch (atlas px), corner radius (output px), 0 = the shader's osdStyle
     std::vector<OsdGlyphPos> glyphs;          // all lines, in order
     std::vector<std::pair<int, int>> lines;   // per line: first glyph, count
 };
@@ -791,8 +819,11 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     if (o.lines.empty()) return o;
     const float scale = OsdScale(h, cellH), pad = 0.35f * cellH * scale, margin = float(h) * 0.015f;
     o.box[0] = margin; o.box[1] = margin; o.box[2] = margin + 2.0f * pad + widest * scale;
-    o.box[3] = margin + float(o.lines.size()) * cellH * scale + 0.6f * pad;
+    const float hp = OsdPitchAtlas(kOsdHeadPitch1080, cellH), rp = OsdPitchAtlas(kOsdRowPitch1080, cellH);   // P871: the pitch split
+    const size_t n = o.lines.size();
+    o.box[3] = margin + 0.6f * pad + ((n >= 2 ? hp + float(n - 2) * rp : 0.0f) + cellH) * scale;   // the last line = one cell
     o.text[0] = margin + pad; o.text[1] = margin + 0.3f * pad; o.text[2] = scale; o.text[3] = 1.0f;
+    o.style[0] = hp; o.style[1] = rp; o.style[2] = OsdCornerPx(h); o.style[3] = 0.0f;
     return o;
 }
 // the composed lines -> the text FillOsd draws (one '\n' between lines)

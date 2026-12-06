@@ -147,12 +147,14 @@ int wmain(int argc, wchar_t** argv)
     OsdLinesV2In v2;
     {
         OsdHeadIn hi; hi.st = now; hi.srcFps = srcFps; hi.outFps = outFps; hi.measuredFps = 71.9; hi.late10s = true;
+        hi.st.hdr = OsdSdrToHdrOn(true, true, now.hdr);   // P871: the sample is an HDR source into HDR -> no SDR->HDR in the headline (the filter's rule)
         v2.head = OsdHeadlineSegments(hi, nv);
         if (withChange) { OsdState was = now; was.multiplier = 4; v2.change = OsdChangeRowSegments(was, now, nv, OsdWhy::GpuOver); }
         v2.versions = OsdVersionsRow(ver); v2.versionsInBasic = true;
         OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = srcFps; f.cadence = OsdCadence(srcFps, false, false);
         f.outW = 3840; f.outH = 2160; f.outFps = outFps; f.picture = L"live action";
         f.hdrIn = true; f.hdrOut = true; f.peakNits = 1000; f.format = L"P010";   // P869: sample HDR pass-through + peak (Picture row), decoder format (Video row)
+        f.sdrToHdr = hi.st.hdr;   // P871: the same bool as the headline
         // P867: no "measuring the GPU time" next to a measured GPU row (advisor on P865); the picture check names the verdict
         const std::vector<std::wstring> ph = OsdNowPhrases({ { OsdNow::UpgradeCheck }, { OsdNow::PictureCheck, 3, 5, L"live action" } });
         v2.video = OsdVideoRow(f); v2.gpu = OsdGpuRow(9.4, 1000.0 / srcFps); v2.autoNow = OsdAutoNowRow(ph); v2.picture = OsdPictureRow(f.picture, ph, OsdHdrText(f));
@@ -185,6 +187,8 @@ int wmain(int argc, wchar_t** argv)
         printf("line: %s%s\n", a.c_str(), OsdGlyphsOk(l) ? "" : "  [glyph outside the atlas]");
     }
     printf("box: %.1f,%.1f - %.1f,%.1f (output %ux%u, scale %.4f, max line %.1f px)\n", lo.box[0], lo.box[1], lo.box[2], lo.box[3], w, h, scale, OsdMaxAdvance(w, h, cellH));
+    printf("style: headline pitch %.3f, row pitch %.3f atlas px (%.2f / %.2f output px), corner radius %.1f px\n", lo.style[0], lo.style[1],
+           lo.style[0] * scale, lo.style[1] * scale, lo.style[2]);   // P871
 
     // the picture under the box: a plain dusk gradient with a soft horizon (no media read)
     std::vector<uint8_t> img(size_t(w) * h * 3);
@@ -219,7 +223,7 @@ int wmain(int argc, wchar_t** argv)
         for (UINT y = UINT(lo.box[1]); y < h && float(y) + 0.5f < lo.box[3]; ++y)
             for (UINT x = UINT(lo.box[0]); x < w && float(x) + 0.5f < lo.box[2]; ++x) {
                 const float px = x + 0.5f, py = y + 0.5f;
-                if (px < lo.box[0] || py < lo.box[1]) continue;
+                if (!OsdInRoundedBox(lo.box, lo.style[2], px, py)) continue;   // P871: rounded corners (outside = the still, untouched, not counted)
                 uint8_t* p = &img[(size_t(y) * w + x) * 3];
                 float c[3] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f };
                 const float oldY = yLin(c[0] * 0.4f, c[1] * 0.4f, c[2] * 0.4f);
@@ -227,9 +231,10 @@ int wmain(int argc, wchar_t** argv)
                 const float lx = (px - lo.text[0]) / lo.text[2], lyAll = (py - lo.text[1]) / lo.text[2];
                 float cov = 0.0f; int col = 0;
                 if (lx >= 0.0f && lyAll >= 0.0f) {
-                    const size_t line = size_t(lyAll / cellH);
-                    if (line < lo.lines.size()) {
-                        const float ly = lyAll - float(line) * cellH;
+                    int lineI = 0; float ly = 0.0f;   // P871: the pitch split, as the shader (OsdRowAt)
+                    const bool inCell = OsdRowAt(lyAll, lo.style[0], lo.style[1], cellH, lineI, ly);
+                    const size_t line = size_t(lineI);
+                    if (inCell && line < lo.lines.size()) {
                         for (int i = lo.lines[line].first; i < lo.lines[line].first + lo.lines[line].second; ++i) {
                             const auto& gp = lo.glyphs[size_t(i)];
                             const int gi = std::min(gp.glyph & 255, kOsdAtlasGlyphs - 1);   // P864: glyph + 256 x colour, as the shader splits it
