@@ -431,10 +431,11 @@ struct Costs {
     bool rung2Loaded = false;
     // P676 (B1, not a cost): the FG ladder's per-frame-cost cap on Auto's own upscaler choices (runtime only, never learned or
     // saved). Nested codes, larger = cheaper: 1 = Auto's anime upscaler off (the driver / shader upscaler instead), 2..4 = also
-    // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned). Pinned values ignore it. 0 = no cap.
+    // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned), 5 = also Auto's deband off (P801, the
+    // last rung; after frame generation is planned). Pinned values ignore it. 0 = no cap.
     int ladderUpCap = 0;
 };
-inline constexpr int kLadderUpCapMax = 4;   // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
+inline constexpr int kLadderUpCapMax = 5;  // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
 // P597 (B): with rung 2 loaded, the RUNNING VFG tier (q >= 1, multipliers up to the running one) is costed in the tier /
 // multiplier choice at the fast model's per-pair cost (q-1): rung 2 carries an overrun live, so Auto does not swap to a
 // q-1 graph at the same multiplier. P603: on both presets (Prefer visuals too: P603 R3, running High 4x over budget keeps
@@ -1370,6 +1371,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         } else r.qualityNote = QualityName(r.fgMethod, r.fgQuality);
     } else if (r.multiplier >= 2) r.qualityNote = std::wstring(QualityName(r.fgMethod, r.fgQuality)) + L" (your choice)";
 
+    // P801 (C2): the FG ladder's code 5 = Auto's deband off, the last per-frame-cost rung. After frame generation and its quality are
+    // planned (the freed time never raises them: LadderUpCapNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
+    if (c.ladderUpCap >= 5 && deband && s.deband == kAuto) { deband = false; debandMs = 0; r.deband = false; r.debandNote = L"off, the FG ladder's per-frame-cost step (code 5)"; }
+
     // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
     r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
     const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs;
@@ -1385,7 +1390,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             const double holdMs = c.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
             const double flowRes = rtxSr && flowMs > 0 && fixedCost + guardMs + flowMs + vsr(level) <= r.budgetMs + holdMs ? flowMs : 0.0;
             // P676: the ladder's per-frame-cost cap (Auto's level only; a pinned level never reaches here)
-            const int lvMax = c.ladderUpCap >= 2 ? std::max(1, 5 - std::min(c.ladderUpCap, kLadderUpCapMax)) : 4;
+            const int lvMax = c.ladderUpCap >= 2 ? std::max(1, 5 - std::min(c.ladderUpCap, 4)) : 4;   // P801: codes 4 and 5 keep level 1
             if (rtxSr) while (level < lvMax && fixedCost + guardMs + flowRes + vsr(level + 1) <= r.budgetMs) ++level;
             if (rtxSr && level > lvMax) level = lvMax;
             r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);

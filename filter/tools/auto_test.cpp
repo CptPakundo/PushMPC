@@ -707,8 +707,10 @@ int main()
                       L"ladder upscaler cap (P676): code 1 turns Auto's anime upscaler off (RTX VSR instead); a pinned anime upscaler keeps it (arm: code 0 -> anime)",
                       std::format(L"code 0 {}, code 1 {}, pinned under code 1 {}", int(f.srMethod), int(a1.srMethod), int(pa1.srMethod)));
                 // the availability Auto publishes: the next code above the taken one with a cheaper plan at the same multiplier
+                // (P801: the base is Auto's plan under the taken code, as the filter's Decide under the word's ask; it was the
+                // uncapped plan, which offered a same-plan code 5 at taken 4)
                 auto next = [&](const Settings& st, int taken) {
-                    const Choice b = Decide(st, live, d, {}, rtx50);
+                    const Choice b = Decide(st, live, d, capC(taken), rtx50);
                     Settings ts = st; ts.autoCap = b.multiplier;
                     return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, live, d, capC(k), rtx50); });
                 };
@@ -718,6 +720,27 @@ int main()
                       std::format(L"taken 0 -> {}, taken 2 -> {}, taken 4 -> {}, pinned level -> {}; drawn 1080p (info) -> {}", n0, n2, n4, np,
                                   [&] { const Choice b = Decide({}, bd, d, {}, rtx50); Settings ts; ts.autoCap = b.multiplier;
                                         return LadderUpCapNext(b, 0, [&](int k) { return Decide(ts, bd, d, capC(k), rtx50); }); }()));
+                // P801 (C2): code 5 = Auto's deband off, the last per-frame-cost rung (low-bitrate 8-bit live action: Auto deband on)
+                Source lb = live; lb.bppEq = 0.2;
+                const Choice b4 = Decide({}, lb, d, capC(4), rtx50), b5 = Decide({}, lb, d, capC(5), rtx50), b0 = Decide({}, lb, d, {}, rtx50);
+                check(!live.tenBit && !l4.deband && b0.deband && b4.deband && !b5.deband && b5.srLevel == 1 && b4.srLevel == 1 && b5.multiplier == b4.multiplier && b5.fgMethod == b4.fgMethod &&
+                      b5.fgQuality == b4.fgQuality && b5.guardFlow == b4.guardFlow && b5.predictedMs < b4.predictedMs - 1e-6 && b5.debandNote.find(L"code 5") != std::wstring::npos,
+                      L"ladder upscaler cap (P801): code 5 turns Auto's deband off at level 1, the same multiplier, method, quality and guard, cheaper (arm: code 4 -> deband on)",
+                      std::format(L"deband code 0/4/5 {}/{}/{}; levels {} / {}; {}x q {} guard {}/{}; ms {:.3f} -> {:.3f}; {}", b0.deband, b4.deband, b5.deband, b4.srLevel, b5.srLevel,
+                                  b5.multiplier, b5.fgQuality, b4.guardFlow, b5.guardFlow, b4.predictedMs, b5.predictedMs, b5.debandNote));
+                Settings pinDb; pinDb.deband = 1;
+                const Choice pd5 = Decide(pinDb, lb, d, capC(5), rtx50);
+                check(pd5.deband && !b5.deband, L"ladder upscaler cap (P801): a pinned deband ignores code 5 (arm: Auto's deband under code 5 -> off)",
+                      std::format(L"pinned {}, Auto {}", pd5.deband, b5.deband));
+                auto nextOn = [&](const Source& sr, int taken) {
+                    const Choice b = Decide({}, sr, d, capC(taken), rtx50);   // the filter's base: Auto's plan under the taken code
+                    Settings ts; ts.autoCap = b.multiplier;
+                    return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, sr, d, capC(k), rtx50); });
+                };
+                const int lb4 = nextOn(lb, 4), lb5 = nextOn(lb, 5), bd4 = nextOn(bd, 4);
+                check(lb4 == 5 && lb5 == 0 && bd4 == 5 && n4 == 0,
+                      L"ladder upscaler cap (P801): the published code goes on to 5 where Auto debands (live low bitrate, drawn), ends after 5 (arm: live action at 0.5 bits per pixel, no deband -> taken 4 -> 0)",
+                      std::format(L"low-bitrate live taken 4 -> {}, taken 5 -> {}; drawn taken 4 -> {}; no-deband live taken 4 -> {}", lb4, lb5, bd4, n4));
             }
             Settings pinRtx; pinRtx.upscaler = Upscaler::Rtx;
             Settings pinAnime; pinAnime.upscaler = Upscaler::Anime;
