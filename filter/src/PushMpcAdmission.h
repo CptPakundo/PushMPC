@@ -16,6 +16,7 @@
 // a stall that lasts is a real fault, and the admission sees it. Masked holds (objects held on the armed route, often
 // on every few pairs) never start it.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <format>
@@ -407,10 +408,48 @@ struct LiveApplyReset { bool newGraph = false, clearHist = false, routeHold = fa
 // P694: no multiplier change with the ladder's cost ask pending: the capped plan applied live (e.g. a VSR level) moves the epoch so the
 // ask can land; window history and route hold stay. P699 (orchestrator 12-06): the EPOCH ONLY (LadderWordEpochOnly), not a new graph:
 // the FG graph keeps its model, so rung 2 and the half-dead flag stay true
-inline LiveApplyReset LadderLiveApplyReset(bool multChanged, bool ladderStep, bool costPending = false)
+// P707 (orchestrator 12-06): the epoch-only bump only when FG method, FG quality and multiplier are unchanged (fgSame); any other live
+// apply under the ask (e.g. an FG quality change) is a real new graph (the P694 route: Rung2NewGraph, window history kept)
+inline LiveApplyReset LadderLiveApplyReset(bool multChanged, bool ladderStep, bool costPending = false, bool fgSame = true)
 {
-    if (!multChanged) return { false, false, false, costPending };
+    if (!multChanged) return { costPending && !fgSame, false, false, costPending && fgSame };
     return { !ladderStep, true, true, false };
+}
+// P707: FG method (backend), FG quality (VFG quality, PushFlow tier, DLSS-G lite) and multiplier equal (S = PushCoreSettings)
+template <class S>
+inline bool LadderFgSame(const S& a, const S& b)
+{
+    return a.fgBackend == b.fgBackend && a.vfgQuality == b.vfgQuality && a.fgTier == b.fgTier && a.fgLite == b.fgLite && a.multiplier == b.multiplier;
+}
+// P707 (B2b-2a part 2): the multiplier hold. Auto latches the running multiplier (>= 2) at a fresh or raised PENDING cost ask and caps
+// Decide's copy of the settings at it while the ask stays > 0 (pending or landed; a give-up that falls back to a lower code keeps it, no
+// re-latch), so the cheaper per-frame plan does not raise the frame rate. Ask 0 clears only after kLadderMultHoldClearMs with no ask (the
+// new-graph gap: the word's ask is 0 until the delivery tick re-seeds it; askSeen survives the gap, so the re-seeded ask is not fresh);
+// clearNow (a new source) clears at once
+inline constexpr double kLadderMultHoldClearMs = 2500.0;   // > two Auto ticks (one a second)
+struct LadderMultHold { int latched = 0, askSeen = 0; double lastAskMs = 0.0; };
+inline LadderMultHold LadderMultHoldTick(LadderMultHold h, int ask, bool pending, int runMult, double nowMs, bool clearNow = false)
+{
+    if (clearNow) h = {};
+    if (ask > 0) {
+        if (pending && ask > h.askSeen && runMult >= 2) h.latched = runMult;
+        h.askSeen = ask;   // a give-up's lower code is seen (no re-latch); a later raise above it re-latches
+        h.lastAskMs = nowMs;
+    } else if (h.askSeen > 0 && nowMs - h.lastAskMs >= kLadderMultHoldClearMs) h = {};
+    return h;
+}
+inline int LadderMultHoldCap(int resolved, const LadderMultHold& h)
+{
+    if (h.latched < 2) return resolved;
+    return resolved >= 2 ? std::min(resolved, h.latched) : h.latched;
+}
+// P707 (orchestrator 12-06): on the cost rung's LANDING the window history and good count clear (the cheaper plan is judged on fresh
+// windows) and grace 2 leaves out the window that straddles the landing unless severe (the half's give-up reset)
+struct LadderAdmReset { int histN = 0, good = 0, grace = 0; };
+inline LadderAdmReset LadderCostLandAdm(bool costLanded, int histN, int good, int grace)
+{
+    if (!costLanded) return { histN, good, grace };
+    return { 0, 0, std::max(grace, 2) };
 }
 // P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is live-able when it is the same graph
 // once its multiplier is set to the running one, and its multiplier is no higher than the graph's built one (the ~7080 rule pushcore

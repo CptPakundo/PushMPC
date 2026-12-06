@@ -2317,7 +2317,7 @@ public:
     HRESULT CompleteConnect(PIN_DIRECTION dir, IPin* pReceivePin) override
     {
         if (dir == PINDIR_INPUT && m_teardownTail.watch) { SetEvent(m_teardownTail.watch); CloseHandle(m_teardownTail.watch); m_teardownTail.watch = nullptr; }
-        if (dir == PINDIR_INPUT) m_ladCostClear = true;   // P683: a (re)connected source clears the cost rung's memory (taken / dead are per source)
+        if (dir == PINDIR_INPUT) { m_ladCostClear = true; m_ladMultHoldClear = true; }   // P683: a (re)connected source clears the cost rung's memory (taken / dead are per source); P707: and Auto's multiplier hold
         if (dir != PINDIR_OUTPUT) return S_OK;
         const CMediaType& mt = m_pOutput->CurrentMediaType();
         if (IsPassType(&mt)) {
@@ -3170,6 +3170,8 @@ private:
     // (CompleteConnect on the input pin) raises the clear, consumed at the next admission tick top
     pm::LadderCostMem m_ladCostMem;
     std::atomic<bool> m_ladCostClear = false;
+    std::atomic<bool> m_ladMultHoldClear = false;   // P707: a new source clears Auto's multiplier hold at once (consumed by Auto)
+    pm::LadderMultHold m_ladMultHold;               // P707: Auto thread only
     // P690 (B2b-2a): Auto's view under the ask (pm::LadderCostSeen, written by the Auto thread, read by the delivery tick) + the epoch Auto
     // last applied on (Auto thread only; -1 = none): no "same" on it (the in-place / live apply clears the settings flag before the epoch moves)
     std::atomic<uint64_t> m_ladCostSeen = 0;
@@ -5665,7 +5667,12 @@ void CPushMpcFilter::AdmissionTick()
             Log(std::format("FG ladder: the half-step gave up ({}x not applied within {:.0f} s) -> 2X midpoints; no half-step on this graph [P648]", capWas, pm::kHalfPendingMaxMs / 1000.0));
         }
         // P681 (B2a): the per-frame-cost rung's end (the next confirmed bad window takes the frame-rate step after a give-up)
-        if (costLanded) Log(std::format("FG ladder: upscaler step landed (cap code {}: the cheaper per-frame graph runs at the same frame rate) [P681]", nc.costTaken));
+        if (costLanded) {
+            // P707 (orchestrator 12-06): the cheaper plan is judged on fresh windows (no frame-rate step from windows before the landing)
+            const pm::LadderAdmReset ar = pm::LadderCostLandAdm(true, m_admHistN, m_admGood, m_admGrace.load());
+            m_admHistN = ar.histN; m_admGood = ar.good; m_admGrace = ar.grace;
+            Log(std::format("FG ladder: upscaler step landed (cap code {}: the cheaper per-frame graph runs at the same frame rate; window history cleared [P707]) [P681]", nc.costTaken));
+        }
         if (costGaveUp) Log(std::format("FG ladder: upscaler step gave up (cap code {}: no cheaper graph landed; the ask falls back to code {}) -> the next step down is the frame rate [P681]", costAskWas, nc.costAsk));
         }
     }
@@ -7117,19 +7124,27 @@ void CPushMpcFilter::AutoLoop()
             // P683 (B2b-1): Auto plans under the ladder word's cost ask (pending or landed; 0 with the switch off). The multiplier hold
             // (autoCap latched at the ask) is B2b-2
             if (m_mode == Mode::Active && ladTickWord.costAsk > 0) costs.ladderUpCap = ladTickWord.costAsk;
+            // P707 (B2b-2a part 2): the multiplier hold, latched at the ask; fed ONLY to Decide's settings copies (s.autoCap stays the
+            // resolved cap for every settings compare: the P461/P464 keeps, "delivery check", capOnly)
+            {
+                const bool act = m_mode == Mode::Active;
+                const int hw = m_ladMultHold.latched;
+                m_ladMultHold = pm::LadderMultHoldTick(m_ladMultHold, act ? ladTickWord.costAsk : 0, act && ladTickWord.costPending, int(m_mult.load()), QpcMs(Qpc()), m_ladMultHoldClear.exchange(false));
+                if (m_ladMultHold.latched != hw) Log(std::format("FG ladder: multiplier hold {} (the upscaler step does not raise the frame rate) [P707]", m_ladMultHold.latched ? std::format("at {}x", m_ladMultHold.latched) : std::string("cleared")));
+            }
             // P667: the ladder cap (the same read as liveOn) merged into Auto's cap AFTER the latch update: Decide never plans above it, so
             // Auto does not re-raise the half until the ladder's own up-step lifts the cap. Latched, no swap asked, cap on: a trial with the
             // delivery cap only says whether dropping the ladder cap would need a new graph (LadderTrialIsSwap; built multiplier 0 = a swap)
             bool realSwap = false;
             if (ladSwapLatch && !ladAskQpc && ladTickWord.cap > 0) {
-                pm::Settings ts = s; ts.autoCap = m_autoCap;
+                pm::Settings ts = s; ts.autoCap = pm::LadderMultHoldCap(m_autoCap, m_ladMultHold);   // P707: + the hold
                 const pm::Choice tc = pm::Decide(ts, src, d, costs, g);
                 PushCoreSettings curA; { std::lock_guard<std::mutex> lk(m_autoLock); curA = m_applied; }
                 realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc), builtMultNow, SameGraph);
             }
             ladCapRead = pm::LadderCapReadOnce(m_autoCap, ladTickWord.cap, ladSwapLatch, ladAskQpc != 0, realSwap);
             s.autoCap = ladCapRead.resolved;
-            c = pm::Decide(s, src, d, costs, g);
+            { pm::Settings sd = s; sd.autoCap = pm::LadderMultHoldCap(ladCapRead.resolved, m_ladMultHold); c = pm::Decide(sd, src, d, costs, g); }   // P707: the hold, Decide's copy only
             {   // P676 (B1): trial Decide under the next ladder upscaler cap at the running multiplier -> the cost availability
                 // (published only; the delivery side still passes cost 0). P683: taken = the word's ask (= the landed code after landed / give-up)
                 int nextCode = 0;
@@ -7602,7 +7617,15 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
     { std::lock_guard<std::mutex> lk(m_autoLock); carried = m_pendingLadCap; carriedEpoch = m_pendingLadEpoch; }
     const pm::LadderWord lwA = LadNow();   // one read: the same graph AND the word still holds the cap carried (a raise under the swap latch drops it: no ladder step)
     const bool ladderStep = multChanged && lwA.epoch == carriedEpoch && lwA.cap == carried && pm::LadderMultStep(int(was), int(oi.multiplier), m_capAtLastLiveApply.load(), carried);
-    const pm::LiveApplyReset rs = pm::LadderLiveApplyReset(multChanged, ladderStep, lwA.costPending);   // P694: + a live apply under the cost ask
+    // P707 (orchestrator 12-06): the epoch-only bump only when the FG method, quality and multiplier stay (the graph's old settings are
+    // m_runSettings until the copier stamps the new ones after this; m_pending is what setSettings got); core lock, then the Auto lock
+    bool fgSame = false;
+    {
+        std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__);
+        std::lock_guard<std::mutex> al(m_autoLock);
+        fgSame = m_haveRunSettings && pm::LadderFgSame(m_runSettings, m_pending);
+    }
+    const pm::LiveApplyReset rs = pm::LadderLiveApplyReset(multChanged, ladderStep, lwA.costPending, fgSame);   // P694: + a live apply under the cost ask
     if (multChanged) {
         const int lvl = m_fgLevel.load();
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(lvl);
@@ -7617,6 +7640,8 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         // P694: a live apply under the FG ladder's pending upscaler step moves the epoch so the ask can land. P699 (orchestrator 12-06): the
         // epoch ONLY (the FG graph keeps its model: rung 2, the half-dead flag, the level, grace and window history stay)
         if (rs.epochOnly) { LadderEpochOnly(); Log("FG ladder: the upscaler step's plan applied live: the ladder's epoch moved, its rung kept (the step can land) [P699]"); }
+        // P707: an FG method / quality change under the ask is a real new graph (the P694 route; level kept, grace and window history kept)
+        if (rs.newGraph) { Rung2NewGraph("live FG change under the upscaler step", -1); Log("FG ladder: a live FG change under the upscaler step: a new graph for the ladder (the step can land) [P707]"); }
         Log(std::format("settings applied live in {:.1f} ms, no rebuild", QpcMs(Qpc() - t0)));
     }
     SetStatus(L"active: " + Widen(m_oi.description) + std::format(L" (settings applied {}x)", m_reloads));

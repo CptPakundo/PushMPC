@@ -2502,6 +2502,52 @@ int main()
                                       ue.epoch, mk.load(), ue.pos.rung2On, ue.pos.level, ue.costAsk, ue.costPending, re, ce.halfDead, ce.costPending, sl.landed, cl.costPending, cl.costTaken, cl.halfDead,
                                       rg, cg.halfDead, ug.pos.rung2On, ug.costAsk, r2, rm, rr, rs0));
                 }
+                // P707 (orchestrator 12-06): the epoch-only bump only with the FG method, quality and multiplier unchanged; arm: an FG
+                // quality change under the ask is a new graph (reset), not epoch-only
+                {
+                    struct FgS { unsigned fgBackend = 0, vfgQuality = 1, fgTier = 1, multiplier = 4; int fgLite = 0; };
+                    FgS a, q = a, t = a, b = a, l = a, mm = a; q.vfgQuality = 2; t.fgTier = 0; b.fgBackend = 2; l.fgLite = 1; mm.multiplier = 2;
+                    const bool sa = LadderFgSame(a, a), sq = LadderFgSame(a, q), st = LadderFgSame(a, t), sb = LadderFgSame(a, b), sl2 = LadderFgSame(a, l), sm = LadderFgSame(a, mm);
+                    const LiveApplyReset same = LadderLiveApplyReset(false, false, true, sa), qch = LadderLiveApplyReset(false, false, true, sq), noAsk = LadderLiveApplyReset(false, false, false, sq);
+                    check(sa && !sq && !st && !sb && !sl2 && !sm && same.epochOnly && !same.newGraph && qch.newGraph && !qch.epochOnly && !qch.clearHist && !noAsk.newGraph && !noAsk.epochOnly,
+                          L"ladder cost rung (P707 live landing): epoch only when FG method / quality / multiplier stay; an FG quality change under the ask is a new graph (arm: quality changed -> not epoch-only); no ask -> none",
+                          std::format(L"same {} q {} t {} b {} lite {} mult {}; same -> epoch {} new {}; quality -> new {} epoch {} hist {}; no ask -> new {} epoch {}",
+                                      sa, sq, st, sb, sl2, sm, same.epochOnly, same.newGraph, qch.newGraph, qch.epochOnly, qch.clearHist, noAsk.newGraph, noAsk.epochOnly));
+                }
+                // P707 (B2b-2a part 2): the multiplier hold (latched at the pending ask, Decide's copy only)
+                {
+                    LadderMultHold h0; const LadderMultHold h1 = LadderMultHoldTick(h0, 3, true, 4, 1000.0);   // ask 3 pending at 4x -> latched 4
+                    const int c40 = LadderMultHoldCap(0, h1), c42 = LadderMultHoldCap(2, h1), cNo = LadderMultHoldCap(0, h0), c48 = LadderMultHoldCap(8, h1);
+                    // the new-graph gap: ask 0 at +1 s and +2 s (two Auto ticks) while 2x runs; the re-seeded ask 3 at +2.2 s is not fresh
+                    LadderMultHold g = LadderMultHoldTick(h1, 0, false, 2, 2000.0); g = LadderMultHoldTick(g, 0, false, 2, 3000.0);
+                    const int gapCap = LadderMultHoldCap(0, g); g = LadderMultHoldTick(g, 3, true, 2, 3200.0);
+                    LadderMultHold ga = h1; ga.askSeen = 0; ga = LadderMultHoldTick(ga, 3, true, 2, 3200.0);   // arm: the gap forgot the ask -> re-latches 2
+                    const LadderMultHold gc = LadderMultHoldTick(h1, 0, false, 2, 3600.0);                    // 2.6 s with no ask -> cleared
+                    // a raised ask's give-up 4 -> 3 (not pending) keeps the latch; a later raised pending ask re-latches the running multiplier
+                    LadderMultHold r = LadderMultHoldTick(h0, 4, true, 4, 0.0); r = LadderMultHoldTick(r, 3, false, 2, 500.0);
+                    const LadderMultHold rr2 = LadderMultHoldTick(r, 4, true, 2, 900.0);
+                    // a new source clears at once (arm: no clear -> still 4 within the time bound); no latch below 2x
+                    const LadderMultHold sc = LadderMultHoldTick(h1, 0, false, 2, 1100.0, true), sn = LadderMultHoldTick(h1, 0, false, 2, 1100.0), lo = LadderMultHoldTick(h0, 3, true, 1, 0.0);
+                    check(h1.latched == 4 && c40 == 4 && c42 == 2 && cNo == 0 && c48 == 4 && gapCap == 4 && g.latched == 4 && ga.latched == 2 && gc.latched == 0 && LadderMultHoldCap(0, gc) == 0 &&
+                          r.latched == 4 && rr2.latched == 2 && sc.latched == 0 && sn.latched == 4 && lo.latched == 0,
+                          L"ladder cost rung (P707 multiplier hold): resolved 0 / running 2 / latched 4 -> 4 (arms: no ask -> resolved; resolved 2 -> 2); the gap across two Auto ticks holds 4 (arm: the gap forgetting the ask re-latches 2); "
+                          L"2.5 s with no ask clears; a give-up 4 -> 3 keeps, a later raise re-latches; a new source clears at once (arm: no clear keeps); no latch below 2x",
+                          std::format(L"latched {} caps {} {} {} {}; gap {} {} arm {} cleared {}; give-up {} raise {}; source {} arm {} low {}",
+                                      h1.latched, c40, c42, cNo, c48, gapCap, g.latched, ga.latched, gc.latched, r.latched, rr2.latched, sc.latched, sn.latched, lo.latched));
+                }
+                // P707 (orchestrator 12-06): the landing clears the window history: one stale bad window + one fresh bad window step down
+                // without the clear; with it the fresh one alone does not (arm: no landing keeps the stale window -> steps down)
+                {
+                    AdmWin hist[4] = { { 20, 20 }, { 0, 0 }, { 0, 0 }, { 0, 0 } }; int n = 1;   // one bad window before the landing
+                    auto push = [](AdmWin* h, int& hn) { for (int i = 3; i > 0; --i) h[i] = h[i - 1]; h[0] = { 20, 20 }; hn = std::min(hn + 1, 4); };
+                    AdmWin hk[4]; std::copy(hist, hist + 4, hk); int nk = n;
+                    const LadderAdmReset al = LadderCostLandAdm(true, n, 5, 0), ak = LadderCostLandAdm(false, nk, 5, 0);
+                    n = al.histN; nk = ak.histN; push(hist, n); push(hk, nk);
+                    const bool downL = AdmissionBad(hist, n, 1, false), downK = AdmissionBad(hk, nk, 1, false);
+                    check(!downL && downK && al.histN == 0 && al.good == 0 && al.grace == 2 && ak.histN == 1 && ak.good == 5 && ak.grace == 0 && LadderCostLandAdm(true, 3, 1, 8).grace == 8,
+                          L"ladder cost rung (P707 landing): the landing clears the window history and good count (grace 2): a fresh bad window alone does not step down (arm: no clear -> the stale one + the fresh one step down)",
+                          std::format(L"landed: down {} hist {} good {} grace {}; kept: down {} hist {} good {} grace {}", downL, al.histN, al.good, al.grace, downK, ak.histN, ak.good, ak.grace));
+                }
             }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
