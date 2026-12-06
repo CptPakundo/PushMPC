@@ -959,6 +959,8 @@ struct PushCore {
     Clock::time_point gmShotT0{};   // P520: the current shot's first frame (the worker's time-to-table lines)
     std::unique_ptr<pushmpc::grainmeter::Worker> gmWorker;   // created at the first read-back
     uint64_t gmCuts = 0, gmSubmits = 0, gmSkipped = 0, gmRead = 0; bool gmBroken = false;
+    // P537 TEST ONLY: wall split of submit() for the call that records a GPU meter feed and the 4 after it (set by gmAFeed)
+    int gmTsWatch = 0; uint64_t gmTsRec = 0, gmTsCall = 0; Clock::time_point gmTsCap0{}, gmTsCap1{}, gmTsPf0{}, gmTsRet{};
     void gmResetStages() {   // the worker first (it may read a mapped staging), then unmap and drop the textures
         gmWorker.reset();
         gmAFeedReset();   // P532: the feed ring (joins an unpack thread, unmaps)
@@ -1048,7 +1050,10 @@ struct PushCore {
         GmStage* g = nullptr;
         if (slot == 0) {
             for (auto& c : gmStage) if (c.state == 0) { g = &c; break; }
-            if (!g) { ++gmSkipped; return; }
+            if (!g) { ++gmSkipped;   // P537 TEST ONLY: this path was silent (only the counter)
+                std::string ss; for (const auto& c : gmStage) ss += std::format(" {}:{}/{}", c.state, c.shot, c.triplet);
+                veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} skipped (no free capture staging; state/shot/triplet:{}) at submit {}, {} skipped", gmShot, t, ss, gmSubmits, gmSkipped));
+                return; }
             g->state = 1; g->shot = gmShot; g->triplet = t; g->misses = 0; g->flows.reset(); g->t0 = gmShotT0;
         } else {
             for (auto& c : gmStage) if (c.state == 1 && c.shot == gmShot && c.triplet == t) { g = &c; break; }
@@ -1673,6 +1678,7 @@ struct PushCore {
     struct GmAFeedEnt { ComPtr<ID3D11Texture2D> fl; ComPtr<ID3D11Buffer> sd; int state = 0; /* 0 free, 1 recorded, 2 mapped (unpacking), 3 unpacked */
                         uint64_t shot = 0; int triplet = -1; int stage = -1; uint64_t rec = 0, mapAt = 0; int misses = 0; double recMs = 0, mapMs = 0; int nOk = 0;
                         std::shared_ptr<pushmpc::grainmeter::TripFlows> out; std::thread th; std::atomic<int> done{0};
+                        ComPtr<ID3D11Query> qd, q0, q1; bool qOn = false; uint64_t qShot = 0; int qTriplet = -1;   // P537 TEST ONLY: the feed chain's GPU time (timestamps, read never-wait)
                         ~GmAFeedEnt() { if (th.joinable()) th.join(); } };
     static constexpr int kGmAFeedRing = 3;
     GmAFeedEnt gmAF[kGmAFeedRing];
@@ -1707,6 +1713,12 @@ struct PushCore {
         ID3D11ShaderResourceView* const src[3] = {st.dsrv.Get(), st.dsrv.Get(), st.dsrv.Get()};
         ID3D11UnorderedAccessView* const nuu[8] = {}; ID3D11ShaderResourceView* const nul[7] = {};
         int nRec = 0;
+        bool qRec = false;   // P537 TEST ONLY: timestamp pair around the 16-tile chain (read in gmAFeedPoll with DONOTFLUSH)
+        if (!e.qOn) {
+            if (!e.qd) { D3D11_QUERY_DESC qdd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}, qt{D3D11_QUERY_TIMESTAMP, 0};
+                if (FAILED(d11->CreateQuery(&qdd, &e.qd)) || FAILED(d11->CreateQuery(&qt, &e.q0)) || FAILED(d11->CreateQuery(&qt, &e.q1))) { e.qd.Reset(); e.q0.Reset(); e.q1.Reset(); } }
+            if (e.qd) { imm->Begin(e.qd.Get()); imm->End(e.q0.Get()); qRec = true; }
+        }
         for (int j = 0; j < gm::kTiles && !gmA.broken; ++j) {
             const unsigned ty = unsigned((j / gm::kGrid) * gm::kTile), tx = unsigned((j % gm::kGrid) * gm::kTile);
             const unsigned oy[3] = {2048 + ty, ty, 2 * 2048 + ty}, ox[3] = {tx, tx, tx};   // crop 0 = centre (slot 1), 1 = slot 0, 2 = slot 2
@@ -1747,6 +1759,8 @@ struct PushCore {
                 imm->CopySubresourceRegion(e.fl.Get(), 0, UINT(((j % gm::kGrid) * 2 + k) * C), UINT((j / gm::kGrid) * C), 0, f2[k]->t.Get(), 0, nullptr);
             ++nRec;
         }
+        if (qRec) { imm->End(e.q1.Get()); imm->End(e.qd.Get()); e.qOn = true; e.qShot = st.shot; e.qTriplet = st.triplet; }
+        gmTsWatch = 5; gmTsRec = gmSubmits;   // P537 TEST ONLY: time this submit() call and the next 4
         imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 7, oldSrv); imm->CSSetUnorderedAccessViews(0, 8, oldUav, nullptr);
         for (auto* v : oldSrv) if (v) v->Release();
         for (auto* v : oldUav) if (v) v->Release();
@@ -1764,6 +1778,15 @@ struct PushCore {
         namespace gm = pushmpc::grainmeter;
         for (int i = 0; i < kGmAFeedRing; ++i) {
             GmAFeedEnt& e = gmAF[i];
+            if (e.qOn) {   // P537 TEST ONLY: the feed chain's GPU time, never-wait
+                D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{}; UINT64 a = 0, b = 0;
+                if (imm->GetData(e.qd.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+                    imm->GetData(e.q0.Get(), &a, sizeof(a), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && imm->GetData(e.q1.Get(), &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
+                    e.qOn = false;
+                    veyra::log::info("pushcore", std::format("TEST ONLY GPU meter flows: shot {} triplet {}: feed chain GPU time {:.3f} ms ({}; freq {}), read at submit {}",
+                        e.qShot, e.qTriplet, (dj.Frequency && b >= a) ? double(b - a) * 1000.0 / double(dj.Frequency) : -1.0, dj.Disjoint ? "DISJOINT, invalid" : "valid", dj.Frequency, gmSubmits));
+                }
+            }
             if (e.state == 0) continue;
             GmStage* st = (e.stage >= 0 && e.stage < int(std::size(gmStage))) ? &gmStage[e.stage] : nullptr;
             if (!st || st->feedEnt != i || st->state != 2 || st->shot != e.shot || st->triplet != e.triplet) {   // its staging was dropped or reused
@@ -4118,6 +4141,20 @@ struct PushCore {
     }
 
     int submit(ID3D11Texture2D* src, uint32_t slice, int64_t pts, uint32_t submitFlags, const PushCoreSubmitTiming* timing = nullptr) {
+        if (!gmTsWatch) return submitImpl(src, slice, pts, submitFlags, timing);   // P537 TEST ONLY wrapper: only armed by a GPU meter feed record
+        const auto e0 = Clock::now(); gmTsCap0 = gmTsCap1 = gmTsPf0 = Clock::time_point{}; const uint64_t s0 = gmSubmits;
+        const int rc = submitImpl(src, slice, pts, submitFlags, timing);
+        const auto e1 = Clock::now(); ++gmTsCall;
+        auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        const bool cap = gmTsCap0 != Clock::time_point{} && gmTsCap1 != Clock::time_point{}, pf = gmTsPf0 != Clock::time_point{};
+        veyra::log::info("pushcore", std::format("TEST ONLY submit split: call {} gm submit {} ({} after the feed record at {}): rc {}, in-call {:.3f} ms = before capture {:.3f} + capture {:.3f} + capture->processFrame {:.3f} + processFrame..return {:.3f}; outside pushcore since the previous return {:.3f} ms",
+            gmTsCall, gmSubmits, gmSubmits - gmTsRec, gmTsRec, rc, ms(e0, e1), cap ? ms(e0, gmTsCap0) : -1.0, cap ? ms(gmTsCap0, gmTsCap1) : -1.0, (cap && pf) ? ms(gmTsCap1, gmTsPf0) : -1.0, pf ? ms(gmTsPf0, e1) : -1.0,
+            gmTsRet != Clock::time_point{} ? ms(gmTsRet, e0) : -1.0));
+        gmTsRet = e1;
+        if (gmSubmits != s0 && --gmTsWatch <= 0) { gmTsWatch = 0; gmTsRet = Clock::time_point{}; }
+        return rc;
+    }
+    int submitImpl(ID3D11Texture2D* src, uint32_t slice, int64_t pts, uint32_t submitFlags, const PushCoreSubmitTiming* timing) {
         using namespace veyra;
         if (!graph) return fail("not open");
         if (!src) return fail("no texture");
@@ -4193,7 +4230,7 @@ struct PushCore {
                 gmm.slotState = 1; gmm.slotPts = gmHeld.pts;
             }
         }
-        if (grainMeterTest() && !gmBroken && !warming) grainMeterCapture(src, srcSub, sd, submitFlags);   // TEST ONLY (P384); off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1)
+        if (grainMeterTest() && !gmBroken && !warming) { if (gmTsWatch) gmTsCap0 = Clock::now(); grainMeterCapture(src, srcSub, sd, submitFlags); if (gmTsWatch) gmTsCap1 = Clock::now(); }   // TEST ONLY (P384); off: this branch only. P412: never the warm-up's synthetic frames (they started shot 1)
         if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(ingress)")) return PUSHCORE_ERROR;
         }   // gpuOnlyInput (PUSHCORE_FLAG_WARMUP_GPU_ONLY warm-up): the slot as it is, no D3D11 work, no new fence value
         const uint64_t copyValue = value11;
@@ -4284,6 +4321,7 @@ struct PushCore {
             if (timing) std::memcpy(&gmHeld.timing, timing, std::min<size_t>(sizeof(gmHeld.timing), timing->structSize));
             return rc;
         }
+        if (gmTsWatch) gmTsPf0 = Clock::now();
         const int rc = processFrame(slotIndex, copyValue, pts, submitFlags, timing, multiplier, 1, seq, t0);
         if (detect && rc == PUSHCORE_OK) detectorRead();
         return rc;
