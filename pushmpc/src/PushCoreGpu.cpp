@@ -1209,6 +1209,11 @@ struct PushCore {
                     gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
             }
         }
+        {   // P525 TEST ONLY: one line per merge centre (shot, cuts, levels) for the cut gate; knob unset: nothing
+            static const bool lvLog = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_LEVELS_LOG"); return e && *e == '1'; }();
+            if (lvLog) veyra::log::info("pushcore", std::format("TEST ONLY grain merge levels: centre {} shot {} k {} cutsSeen {} levels {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g}",
+                s - 1, gmClock.shot, gmClock.k, cutsSeen.load(std::memory_order_relaxed), gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
+        }
         const gq::Consts c = gq::MakeConsts(gmm.sd, vw, vh);
         imm->UpdateSubresource(gmm.cb.Get(), 0, nullptr, &c, 0, 0);
         // the host's compute state is kept (the immediate context is the caller's)
