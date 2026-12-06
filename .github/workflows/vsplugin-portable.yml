@@ -2,7 +2,7 @@
 # CPU) on hosted runners with no GPU, on Windows, Linux and macOS:
 #   - builds the portable engine (a static library) and portable_test with CMake (MSVC, gcc, Apple clang) and runs it:
 #     backend selection, the CPU budget, settings.ini and folders, the engine on synthetic frames (a moving box, a hard
-#     cut, a seek), the calibration;
+#     cut, a seek), the calibration; artifact_meter_test (pushmpc/artifact_meter.h on synthetic frames);
 #   - HUD Lock (every OS): hud_lock_test (the rule's golden hash on this compiler, the CPU engine against the rule bit
 #     for bit, Auto, the release order); Linux: the CPU engine's fidelity run (tests/hud-lock-run-engine.sh: the
 #     synthetic scenes of intel-video's "Live HUD Lock on WARP", scored by tests/hud-lock-score.py) and the lock's cost
@@ -17,9 +17,10 @@ name: vsplugin-portable
 on:
   push:
     paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-portable.yml',
-            'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*']
+            'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*', 'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp']
   pull_request:
-    paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*']
+    paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*',
+            'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp']
   workflow_dispatch:
 
 jobs:
@@ -41,11 +42,11 @@ jobs:
         shell: bash
         run: |
           cmake -S vsplugin -B build-portable -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-portable --config Release --target portable_test apple_test hud_lock_test hud_harness --parallel
+          cmake --build build-portable --config Release --target portable_test apple_test hud_lock_test hud_harness artifact_meter_test --parallel
 
       - name: Unit tests
         shell: bash
-        run: ctest --test-dir build-portable -C Release -R "portable_test|apple_test|hud_lock_test" --output-on-failure
+        run: ctest --test-dir build-portable -C Release -R "portable_test|apple_test|hud_lock_test|artifact_meter_test" --output-on-failure
 
       - name: HUD Lock unit test's lines (golden hash on this compiler and CPU)
         if: always()
