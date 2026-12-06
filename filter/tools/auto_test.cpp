@@ -3408,13 +3408,26 @@ int main()
             // trace (late unless applied <= half or level >= 1) and Decide = min(k, cap); every step is a call to a real helper.
             // 250 ms windows, Auto tick every 4 windows, a live apply lands landDelay windows after the ask (< 0 = never)
             struct SimCfg { bool fast = true; int landDelay = 4; double loadFrom = 2.0, loadTo = 12.0, end = 60.0; int blockLiftTicks = 0;
-                            bool wrongDropRung2 = false, edgeLift = false, noGiveUp = false; };
-            struct SimOut { int normalAtK = 0, stamps = 0, finalApplied = 0, finalCap = 0, returns = 0, landedHalf = 0; double stuckMs = 0; bool capOk = true, halfDead = false, gaveUp = false; LadderPos finalPos; };
+                            bool wrongDropRung2 = false, edgeLift = false, noGiveUp = false;
+                            bool oldHalfUp = false;   // P629 0 sensitivity: half -> up after 16 clean windows always (no half re-trip damping)
+                            double latchAt = -1.0; bool realSwap = false, noSticky = false, oldRetireReset = false; int retireDelay = 4; bool loadEndsAtRetire = false; };   // P629 R
+            struct SimOut { int normalAtK = 0, stamps = 0, finalApplied = 0, finalCap = 0, returns = 0, landedHalf = 0; double stuckMs = 0; bool capOk = true, halfDead = false, gaveUp = false; LadderPos finalPos;
+                            int changesLoad = 0; std::vector<int> holds;   // P629 0: multiplier changes under load, completed k/2 holds (windows)
+                            int askW = -1, retireW = -1, maxResAsk = -1, changesAfterRetire = 0, latchedCapTicks = 0; bool keepClearedAtAsk = false, nonSwapMerged = true;
+                            bool capAtRetire = false, halfAtRetire = false, pendAtRetire = false; };
             auto sim = [](const SimCfg& cfg) {
                 SimOut o; const int k = 8; const RungAvail av{ cfg.fast, LadderHalfPublished(0, 0, k, true, true, true) };
                 LadderCtl ctl; int applied = k, carried = 0, lastApplyCap = 0, inMult = 0, inCap = 0, inAt = -1, good = 0, lateRun = 0, prevSeen = 0, blocked = cfg.blockLiftTicks;
+                bool asked = false, retired = false, latchOn = false; int holdFrom = -1;
                 for (int w = 0; w <= int(cfg.end * 4); ++w) {
                     const double t = w * 0.25;
+                    if (asked && !retired && w >= o.askW + cfg.retireDelay) {   // P629 R: the swap retire = a new graph (cancels an in-flight live apply)
+                        retired = true; asked = false; o.retireW = w;
+                        if (cfg.oldRetireReset) { ctl.pos.rung2On = false; ctl.pos.level = AdmissionNewGraph(ctl.pos.level).level; ctl.pending = false; }
+                        else ctl = LadderCtlNewGraph();
+                        o.capAtRetire = ctl.cap != 0; o.halfAtRetire = ctl.pos.halfOn; o.pendAtRetire = ctl.pending;
+                        applied = k; carried = 0; lastApplyCap = 0; inAt = -1; good = 0; lateRun = 0;
+                    }
                     if (inAt >= 0 && w >= inAt) {   // TryApplyLive
                         const int was = applied; applied = inMult;
                         const LiveApplyReset r = LadderLiveApplyReset(was != applied, LadderMultStep(was, applied, carried, inCap));
@@ -3423,8 +3436,15 @@ int main()
                         if (r.clearHist) { good = 0; lateRun = 0; }
                         if (applied == av.half && ctl.pos.halfOn) ++o.landedHalf;
                         inAt = -1;
+                        if (was != applied) {
+                            if (t >= cfg.loadFrom && t < cfg.loadTo) {
+                                ++o.changesLoad;
+                                if (applied == av.half) holdFrom = w; else if (holdFrom >= 0) { o.holds.push_back(w - holdFrom); holdFrom = -1; }
+                            }
+                            if (o.retireW >= 0) ++o.changesAfterRetire;
+                        }
                     }
-                    const bool loadOn = t >= cfg.loadFrom && t < cfg.loadTo;
+                    const bool loadOn = t >= cfg.loadFrom && t < cfg.loadTo && !(cfg.loadEndsAtRetire && retired);
                     const bool late = loadOn && !(applied <= av.half || ctl.pos.level >= 1);
                     const bool pendWas = ctl.pending;
                     ctl = LadderCtlTick(ctl, applied, cfg.noGiveUp ? 0.0 : 250.0);
@@ -3441,7 +3461,8 @@ int main()
                         }
                     } else {
                         lateRun = 0;
-                        if (LadderRank(ctl.pos) > 0 && ++good >= kRung2UpCleanWins) {
+                        const int need = LadderRank(ctl.pos) == 2 && !cfg.oldHalfUp ? LadderHalfUpWins(ctl) : kRung2UpCleanWins;   // P629 0
+                        if (LadderRank(ctl.pos) > 0 && ++good >= need) {
                             const LadderPos was = ctl.pos; ctl = LadderCtlUp(ctl, av); good = 0;
                             if (LadderRung2Returned(was, ctl.pos)) ++o.returns;
                         }
@@ -3452,11 +3473,18 @@ int main()
                     if (!loadOn && t > cfg.loadTo && ctl.cap == 0 && !ctl.pending && LadderRank(ctl.pos) <= 1 && applied < k) o.stuckMs += 250.0;
                     if (w % 4 == 0 && inAt < 0) {   // the Auto tick: the ladder cap read ONCE
                         const int lcap = ctl.cap;
-                        const int cap = LadderCapResolved(0, lcap, false, false, false);
+                        if (!latchOn && !retired && cfg.latchAt >= 0 && t >= cfg.latchAt && ctl.pos.halfOn && !ctl.pending) latchOn = true;   // latch with the half landed
+                        const bool latched = latchOn && !retired;
+                        const bool realNow = latched && cfg.realSwap && !asked;   // after the ask the new choice is the asked one (no real swap any more)
+                        const LadderCapRead rd = LadderCapReadOnce(0, lcap, latched, asked && !cfg.noSticky, realNow);
+                        if (latched && !cfg.realSwap && lcap > 0) { ++o.latchedCapTicks; if (rd.resolved != lcap || CapKeepCleared(lcap, rd.resolved)) o.nonSwapMerged = false; }
+                        if (realNow) { asked = true; o.askW = w; o.keepClearedAtAsk = CapKeepCleared(4, rd.resolved); }
+                        if (asked) o.maxResAsk = std::max(o.maxResAsk, rd.resolved);
+                        const int cap = rd.resolved;
                         const int want = cap > 0 ? std::min(k, cap) : k;
-                        if (want != applied) {
+                        if (want != applied && !asked) {   // a swap asked: the swap is the change (no live apply until the retire)
                             const bool up = want > applied;
-                            LadderLift lift = LadderLiftApply(lcap, applied, lastApplyCap, true, want);
+                            LadderLift lift = LadderLiftApply(rd, applied, lastApplyCap, true, want);
                             if (cfg.edgeLift) { const bool e = prevSeen > 0 && lcap <= 0; lift = { e, e, e, !e }; }   // the edge version
                             bool go = true;
                             if (up && blocked > 0) { --blocked; go = false; }   // one Auto `continue` (graph age / cost wait)
@@ -3472,14 +3500,14 @@ int main()
                 o.normalAtK, o.stamps, o.finalApplied, o.finalCap, LadderRank(o.finalPos), o.stuckMs / 1000.0, o.capOk, o.gaveUp, o.halfDead, o.returns, o.landedHalf); };
             // W1: the half lands; rung 2 (fast model) stays on until it does
             const SimOut w1 = sim({}), w1s = [&] { SimCfg c; c.wrongDropRung2 = true; return sim(c); }();
-            check(w1.landedHalf >= 1 && w1.normalAtK == 0 && w1.capOk, L"P624 W1 fast -> half: rung 2 stays on until the half lands (no normal-model window at 8x); the half lands (twice: the sim has no P508 damping on half -> up)", line(w1));
+            check(w1.landedHalf >= 1 && w1.normalAtK == 0 && w1.capOk, L"P624 W1 fast -> half: rung 2 stays on until the half lands (no normal-model window at 8x); the half lands (twice: the second entry is a P629 re-trip, damped up-wait)", line(w1));
             check(w1s.normalAtK > 0, L"P624 W1 sensitivity: rung 2 dropped at the ask (old list) -> normal model at 8x under load (row FAILS)", line(w1s));
             // W2: the cap lifts after the load clears, level-triggered, past one blocked Auto tick; no upgrade stamp; no stuck multiplier
             const SimOut w2 = [&] { SimCfg c; c.blockLiftTicks = 1; return sim(c); }(), w2s = [&] { SimCfg c; c.blockLiftTicks = 1; c.edgeLift = true; return sim(c); }();
             check(w2.finalApplied == 8 && w2.finalCap == 0 && LadderRank(w2.finalPos) == 0 && w2.stamps == 0 && w2.stuckMs <= 2500.0 && w2.capOk,
                   L"P624 W2 the load clears: half -> fast lifts the cap, the lift lands past a blocked tick and P501, no upgrade stamp, back at 8x full", line(w2));
             check(w2s.stamps > 0 || w2s.stuckMs > 2500.0, L"P624 W2 sensitivity: the edge-triggered lift misses the blocked tick -> held by P501 / stamped (row FAILS)", line(w2s));
-            const LadderLift dl = LadderLiftApply(0, 4, 0, true, 8);   // a DELIVERY-cap lift (no ladder cap carried) with rung 2 on
+            const LadderLift dl = LadderLiftApply(LadderCapRead{}, 4, 0, true, 8);   // a DELIVERY-cap lift (no ladder cap carried) with rung 2 on
             check(!dl.bypassHeld && dl.stampAllowed && (AutoUpgradeHeld(true, false, true) && !dl.bypassHeld),
                   L"P624 W2 sensitivity: a delivery-cap lift with rung 2 on gets no bypass: P501 still holds it", std::format(L"owed {} bypass {} stamp {}", dl.owed, dl.bypassHeld, dl.stampAllowed));
             // W3: the half never lands -> give up after 3 s: the cap comes off, the half is dead, 2X takes the load
@@ -3523,6 +3551,49 @@ int main()
             const int l4 = CapKeepSrClamp(!clr, true, 4, 1), l1 = CapKeepSrClamp(!clrS, true, 4, 1);
             check(l4 == 4, L"P624 Left c the swap behind the half-step: the keep clears -> VSR L1 -> L4 lands", std::format(L"L{}", l4));
             check(l1 == 1, L"P624 Left c sensitivity: the ladder cap still merged -> the keep clamps the swap at L1 (row FAILS)", std::format(L"L{}", l1));
+            // ---- P629 (FG ladder part 8a: the P624 advisor review fixes; notes-p629) ----
+            // 0: a 60 s load only the half absorbs: re-entering the half soon after leaving it upward is a re-trip (16 -> 64 -> 120 windows)
+            auto holdsTxt = [](const SimOut& o) { std::wstring s; for (int h : o.holds) s += std::format(L"{} ", h); return s; };
+            auto grow = [](const SimOut& o) { for (size_t i = 1; i < o.holds.size(); ++i) if (o.holds[i] < o.holds[i - 1]) return false; return true; };
+            const SimOut f0 = [&] { SimCfg c; c.loadTo = 62.0; c.end = 70.0; return sim(c); }(), f0s = [&] { SimCfg c; c.loadTo = 62.0; c.end = 70.0; c.oldHalfUp = true; return sim(c); }();
+            const bool f0ok = f0.changesLoad <= 8 && grow(f0), f0sok = f0s.changesLoad <= 8 && grow(f0s);
+            check(f0ok && f0.capOk, L"P629 0 a load only the half absorbs: half re-entries are damped (<= 8 multiplier changes in 60 s, the k/2 holds grow)",
+                  std::format(L"changes {} holds(win) {}", f0.changesLoad, holdsTxt(f0)));
+            check(!f0sok && f0s.changesLoad >= 12, L"P629 0 sensitivity: no half re-trip damping -> 8x/4x flips about every 5 s (row FAILS)",
+                  std::format(L"changes {} holds(win) {}", f0s.changesLoad, holdsTxt(f0s)));
+            // R: the sim's latch + swap retire; W4 / W6 on the trace (latch at 6 s with the half held, real swap, retire 8 windows later)
+            auto latchCfg = [](bool real) { SimCfg c; c.latchAt = 6.0; c.realSwap = real; c.loadTo = 30.0; c.loadEndsAtRetire = true; c.retireDelay = 6; c.end = 30.0; return c; };
+            const SimOut r4 = sim(latchCfg(true)), r4s = [&] { SimCfg c = latchCfg(true); c.oldRetireReset = true; return sim(c); }();
+            check(r4.askW >= 0 && r4.retireW >= 0 && !r4.capAtRetire && !r4.halfAtRetire && !r4.pendAtRetire && r4.changesAfterRetire == 0 && r4.finalApplied == 8 && r4.capOk,
+                  L"P629 R W4 on the trace: the swap retire clears cap / half / pending; the new graph holds k with no further change",
+                  std::format(L"ask w{} retire w{} cap {} half {} changes after {} final {}x", r4.askW, r4.retireW, r4.capAtRetire, r4.halfAtRetire, r4.changesAfterRetire, r4.finalApplied));
+            check(r4s.retireW >= 0 && r4s.changesAfterRetire > 0, L"P629 R W4 sensitivity: the old reset (rung 2 off only) keeps the cap -> an 8x -> 4x drop with no late window (row FAILS)",
+                  std::format(L"changes after retire {} cap at retire {}", r4s.changesAfterRetire, r4s.capAtRetire));
+            const SimOut r6n = sim(latchCfg(false)), r6s = [&] { SimCfg c = latchCfg(true); c.noSticky = true; return sim(c); }();
+            check(r4.maxResAsk == 0 && r4.keepClearedAtAsk && r6n.latchedCapTicks > 0 && r6n.nonSwapMerged && r6n.askW < 0,
+                  L"P629 R W6 on the trace: latched + real swap -> resolved cap 0 from the ask to the retire, keep cleared; latched non-swap -> merged, keep armed",
+                  std::format(L"max resolved ask..retire {} keep cleared {}; non-swap ticks {} merged {}", r4.maxResAsk, r4.keepClearedAtAsk, r6n.latchedCapTicks, r6n.nonSwapMerged));
+            check(r6s.maxResAsk > 0, L"P629 R W6 sensitivity: no sticky ask -> a tick after the ask re-merges the ladder cap (row FAILS)", std::format(L"max resolved {}", r6s.maxResAsk));
+            // L: the lift reads the RAW ladder cap: latched + swap asked resolves to 0, which must not read as "lift owed" at k/2
+            const LadderCapRead lr4 = LadderCapReadOnce(0, 4, true, true, false);
+            const LadderLift lOk = LadderLiftApply(lr4, 4, 4, true, 8), lBad = LadderLiftApply(LadderCapRead{ lr4.resolved, lr4.resolved }, 4, 4, true, 8);
+            check(lr4.raw == 4 && lr4.resolved == 0 && !lOk.owed && !lOk.bypassHeld && lOk.stampAllowed, L"P629 L latched + swap asked, ladder cap 4 at k/2: the raw read -> no lift owed",
+                  std::format(L"raw {} resolved {} owed {}", lr4.raw, lr4.resolved, lOk.owed));
+            check(lBad.owed && lBad.bypassHeld, L"P629 L sensitivity: the resolved cap fed to the lift -> 'lift owed' under load (row FAILS)", std::format(L"owed {}", lBad.owed));
+            // B: a backstop while the half is pending clears the cap; 2X -> up re-asks the half (pending, timer from 0)
+            const RungAvail bav{ true, 4 };
+            LadderCtl b; b.pos = { 0, true, false }; b = LadderCtlDown(b, bav, false);
+            const bool bPend = b.pending && b.cap == 4;
+            LadderCtl bOld = b; bOld.pos = { LadderDownBackstop(bOld.pos.level).level, false, false }; bOld.pending = false; bOld.pendingMs = 0.0;   // the P624 backstop
+            b = LadderCtlDown(b, bav, true);
+            const bool bMid = b.cap == 0 && !b.pending && b.pos.level == 1 && LadderCapOk(b.pos, b.cap);
+            b = LadderCtlUp(b, bav); bOld = LadderCtlUp(bOld, bav);
+            const LadderLift bLand = LadderLiftApply(LadderCapRead{}, 4, 4, true, 8);   // cost: an ask already in flight lands at 4 with the cap off
+            check(bPend && bMid && b.pos.halfOn && b.pending && b.pendingMs == 0.0 && b.cap == 4 && LadderCapOk(b.pos, b.cap) && bLand.owed,
+                  L"P629 B backstop during a pending half: the cap clears; 2X -> up re-asks the half with the give-up timer; an in-flight landing is lifted",
+                  std::format(L"mid cap {} level {}; up half {} pending {} cap {}; in-flight lift owed {}", bMid ? 0 : -1, 1, b.pos.halfOn, b.pending, b.cap, bLand.owed));
+            check(bOld.pos.halfOn && !bOld.pending && bOld.cap == 4, L"P629 B sensitivity: the P624 backstop keeps the cap -> 2X -> half capped with no give-up timer at 8x (row FAILS)",
+                  std::format(L"half {} pending {} cap {}", bOld.pos.halfOn, bOld.pending, bOld.cap));
         }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {

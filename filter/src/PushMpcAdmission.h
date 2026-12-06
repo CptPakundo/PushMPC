@@ -194,7 +194,10 @@ inline HalfPending HalfPendingState(int appliedMult, int halfMult, double msPend
 // pos (the rung), cap (the ladder cap it publishes, 0 = none), pending (the half asked, not landed yet), halfDead (the half gave up
 // on this graph). While pending the position is {0, rung2On kept, halfOn}: it ranks as half, but the fast model is still sent until
 // the half lands (else the normal model runs k in between).
-struct LadderCtl { LadderPos pos; int cap = 0; bool pending = false; double pendingMs = 0.0; bool halfDead = false; };
+struct LadderCtl { LadderPos pos; int cap = 0; bool pending = false; double pendingMs = 0.0; bool halfDead = false;
+                   int halfRetrips = 0; double msSinceHalfUp = -1.0; };   // P629: half re-trips (P508-style), -1 = never left the half upward
+// P629 (decision 0): the clean-time rule for half -> up, damped by re-entries of the half soon after leaving it upward: 16, 64, 120 windows
+inline int LadderHalfUpWins(const LadderCtl& c) { return Rung2UpCleanWinsFor(c.halfRetrips); }
 // invariant: a ladder cap needs a position at half or below (else the multiplier sticks at k/2 on full groups)
 inline bool LadderCapOk(const LadderPos& p, int cap) { return cap <= 0 || LadderRank(p) >= 2; }
 // the one-line sweep at the top of the admission tick: full / fast with no half pending and a cap still set -> clear the cap
@@ -206,13 +209,17 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop)
 {
     if (backstop) {
         const LadderState s = LadderDownBackstop(c.pos.level);
+        if (c.pending) c.cap = 0;   // P629 B: a half that had not landed gives its cap up (else 2X -> half returns capped with no timer)
         c.pos = { s.level, false, false }; c.pending = false; c.pendingMs = 0.0;
         return c;
     }
     if (c.pending) return c;
     a = LadderAvailNow(c, a);
     LadderPos n = LadderDownList(c.pos, a);
-    if (n.halfOn && !c.pos.halfOn) { n.rung2On = c.pos.rung2On; c.cap = a.half; c.pending = true; c.pendingMs = 0.0; }
+    if (n.halfOn && !c.pos.halfOn) {
+        n.rung2On = c.pos.rung2On; c.cap = a.half; c.pending = true; c.pendingMs = 0.0;
+        c.halfRetrips = Rung2RetripsAfterEntry(c.halfRetrips, c.msSinceHalfUp);   // P629: a down entry soon after leaving it upward
+    }
     c.pos = n;
     return c;
 }
@@ -221,6 +228,7 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop)
 // first and rung 2 after (P498 d).
 inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs)
 {
+    if (c.msSinceHalfUp >= 0.0) c.msSinceHalfUp += dtMs < 0 ? 0.0 : dtMs;   // P629: every tick, pending or not
     if (!c.pending) return c;
     c.pendingMs += dtMs < 0 ? 0.0 : dtMs;
     const HalfPending h = HalfPendingState(appliedMult, c.cap, c.pendingMs);
@@ -237,8 +245,8 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
     a = LadderAvailNow(c, a);
     if (c.cap > 0) a.half = c.cap;
     const LadderPos n = LadderUpList(c.pos, a);
-    if (LadderRank(c.pos) == 2) c.cap = 0;
-    else if (n.halfOn && c.cap <= 0) { c.cap = a.half; c.pending = true; c.pendingMs = 0.0; }
+    if (LadderRank(c.pos) == 2) { c.cap = 0; c.msSinceHalfUp = 0.0; }   // P629: left the half upward (gate: LadderHalfUpWins)
+    else if (n.halfOn && c.cap <= 0) { c.cap = a.half; c.pending = true; c.pendingMs = 0.0; c.halfRetrips = Rung2RetripsAtOtherEntry(c.halfRetrips, c.msSinceHalfUp); }
     c.pos = n;
     return c;
 }
@@ -255,6 +263,13 @@ inline int LadderCapResolved(int deliveryCap, int ladderCap, bool latched, bool 
     if (latched && (swapAsked || realSwap)) return deliveryCap > 0 ? deliveryCap : 0;
     return LadderCapMerged(deliveryCap, ladderCap);
 }
+// P629 L: the Auto tick reads the ladder cap ONCE and keeps both values: raw (the lift reads it) and resolved (Decide reads it).
+// LadderLiftApply takes this pair, never a bare int: a resolved 0 (latched + swap asked) must not read as "lift owed" at k/2
+struct LadderCapRead { int raw = 0, resolved = 0; };
+inline LadderCapRead LadderCapReadOnce(int deliveryCap, int ladderCap, bool latched, bool swapAsked, bool realSwap)
+{
+    return { ladderCap > 0 ? ladderCap : 0, LadderCapResolved(deliveryCap, ladderCap, latched, swapAsked, realSwap) };
+}
 // TryApplyLive: what a landed live multiplier change resets. A ladder step (LadderMultStep on the caps the applied settings carried)
 // keeps the position, re-trips and the ladder state (no Rung2NewGraph / AdmissionNewGraph) but still clears the window history and
 // grace (the old multiplier's windows) and keeps the route hold
@@ -268,9 +283,9 @@ inline LiveApplyReset LadderLiveApplyReset(bool multChanged, bool ladderStep)
 // carried (survives every Auto `continue` until it lands). A cap-only raise from there bypasses P501 AutoUpgradeHeld (half -> up
 // turns rung 2 on) and the failed-upgrade block, and must NOT stamp m_lastUpgradeQpc (P333 would read rung 2 as a failed upgrade)
 struct LadderLift { bool owed = false, bypassHeld = false, bypassFailed = false, stampAllowed = true; };
-inline LadderLift LadderLiftApply(int ladderCapNow, int appliedMult, int capAtLastLiveApply, bool capOnlyRaise, int nextMult)
+inline LadderLift LadderLiftApply(const LadderCapRead& capRead, int appliedMult, int capAtLastLiveApply, bool capOnlyRaise, int nextMult)
 {
-    const bool owed = ladderCapNow <= 0 && capAtLastLiveApply > 0 && appliedMult == capAtLastLiveApply;
+    const bool owed = capRead.raw <= 0 && capAtLastLiveApply > 0 && appliedMult == capAtLastLiveApply;
     const bool lift = owed && capOnlyRaise && nextMult > appliedMult;
     return { owed, lift, lift, !lift };
 }
