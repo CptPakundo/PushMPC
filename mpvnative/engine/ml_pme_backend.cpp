@@ -24,6 +24,7 @@
 #include "backend.h"           // MlWantK / MlAutoK: the multiplier asked of pmml and Auto's pick from its measurement (every PushFlow route)
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
+#include "pmml/vfg_ema.h"     // vfgEmaFindWeights: Auto without VFG-EMA when its weights are not found
 
 namespace pme {
 namespace {
@@ -134,9 +135,23 @@ public:
         // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out; fg_method (option,
         // else the FgMethod setting) DmlVfg / VFG-EMA / VfgEma / VfgPort pins it (its measured, gate-passed candidates only)
         const std::string method = Opt(o, "fg_method", pmvs::ReadSetting("FgMethod"));
-        const auto vm = pmvs::ApplyVfgMethod(&results, method, pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg")), !reqBackend.empty(), m_w, m_h);
+        const bool vfgOff = pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg"));
+        // ml_backend + a VFG word (both yours, backend.h VfgPinOnBackend): its rows come from the measurement before the
+        // Auto policy's filter (the policy-off drop does not apply to a pin)
+        const bool vfgBackendPin = pmvs::VfgPinOnBackend(method, reqBackend, reqTier, vfgOff);
+        const auto measuredAll = vfgBackendPin ? results : decltype(results){};
+        const auto vm = pmvs::ApplyVfgMethod(&results, method, vfgOff, !reqBackend.empty(), m_w, m_h);
         if (!vm.note.empty()) Log("ml: " + vm.note);
         if (!vm.error.empty()) { why = vm.error; return false; }
+        auto isVfg = [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
+        // Auto (not asked for): no VFG-EMA weights found = it cannot start, keep it out (backend.h VfgRowsFor, as ml_vs.cpp)
+        if (!vm.pinned && pmvs::VfgRowsFor(method, vfgOff, true) == pmvs::VfgRows::GatePassed && std::any_of(results.begin(), results.end(), isVfg) && pmml::vfgEmaFindWeights(rt).empty()) {
+            results.erase(std::remove_if(results.begin(), results.end(), isVfg), results.end());
+            Log(std::string("ml: ") + pmvs::kVfgEmaName + "'s weights were not found: Auto without it");
+        }
+        bool vfgRetried = false;
+        int vfgRowFlowOnce = -1;   // the ml_backend + VFG pin's row: its flowOnce
+choose_again:   // VFG-EMA picked by Auto did not start: once more without it (backend.h VfgRetryWithoutIt, below)
         if (reqBackend.empty() && !results.empty()) {
             const auto c = pmml::choose(results, srcFps, wantK);
             if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; k = pmvs::MlAutoK(fixedK, c.multiplier, srcFps, displayHz); decision = "Auto (measured at " + measuredAt + "): " + c.why; }
@@ -147,7 +162,7 @@ public:
                 if (!best) { why = pmvs::VfgPinNoGateMessage(method, c.why); return false; }
                 po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant; m_flowOnce = best->candidate.flowOnce;
                 k = pinK;
-                decision = "fg_method " + method + " (your setting): " + po.tier + " x" + std::to_string(k) + ", below real time at the measured cost (" + c.why + ")";
+                decision = "fg_method " + method + " (your setting): " + po.tier + " x" + std::to_string(k) + ", below real time at the measured cost, it may not keep up (" + c.why + ")";
             }
             else if (!explicitChoice) { why = "pmml's measured candidates do not fit this clip's frame budget (" + c.why + ")"; return false; }
         }
@@ -156,6 +171,22 @@ public:
                 if (!pmml::Backend::parse(reqBackend, &po.backend)) { why = "ml_backend '" + reqBackend + "' is not a pmml backend"; return false; }
                 po.tier = reqTier.empty() ? "balanced" : reqTier;
                 decision = "ml_backend " + po.backend.key() + " (your setting), x" + std::to_string(k);
+                if (vfgBackendPin && !vfgRetried) {
+                    // its best gate-passed row on that backend (no device number: the adapter in use, backend.h
+                    // PinBackendMatches; device 0 = the first high-performance adapter, pmml's DirectML order), else PushFlow there
+                    const int pinK = fixedK >= 2 ? wantK : 2;
+                    std::vector<pmml::ProbeResult> on;
+                    for (const auto& x : measuredAll) if (isVfg(x) && pmvs::PinBackendMatches(reqBackend, po.backend, x.candidate.backend, 0)) on.push_back(x);
+                    const auto* best = pmvs::BestGatePassed(on, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
+                    if (best) {
+                        po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant;
+                        k = pinK;
+                        vfgRowFlowOnce = best->candidate.flowOnce ? 1 : 0;
+                        decision = "fg_method " + method + " with ml_backend " + po.backend.key() + " (your settings): " + po.tier + " x" + std::to_string(k) + (pmml::choose(on, srcFps, wantK).ok ? "" : ", below real time at the measured cost, it may not keep up");
+                    } else {
+                        Log("ml: fg_method " + method + ": " + pmvs::kVfgEmaName + " has no measurement on ml_backend " + po.backend.key() + " at " + std::to_string(m_w) + "x" + std::to_string(m_h) + " that passed its correctness gate" + (pmml::vfgEmaFindWeights(rt).empty() ? " (and its weights were not found)" : "") + ": PushFlow on it");
+                    }
+                }
             } else {
                 // Auto never runs an unmeasured network in playback (it could miss the frame budget): the next engine runs and
                 // Setup's pmml_cli auto measures this card. backend=ml without a measurement: the first accelerated EP this
@@ -174,13 +205,21 @@ public:
                 k = fixedK >= 2 ? wantK : 2;
                 decision = "backend=ml, not measured yet: " + po.backend.key() + ", Fast, x" + std::to_string(k);
             }
-            m_flowOnce = k > 2;
+            m_flowOnce = vfgRowFlowOnce >= 0 ? vfgRowFlowOnce != 0 : k > 2;
         }
         if (!reqTier.empty()) po.tier = reqTier;
         if (const std::string v = Opt(o, "ml_flow_once"); !v.empty()) m_flowOnce = pmvs::ParseBool(v, m_flowOnce);
         std::string e;
         if (po.tier.rfind("vfg", 0) == 0) decision += "; " + pmvs::VfgEmaLabel(po.backend.ep);
         m_interp = pmml::Interpolator::create(po, &e);
+        if (!m_interp && !vfgRetried && pmvs::VfgRetryWithoutIt(po.tier, vm.pinned || vfgBackendPin, reqTier)) {
+            // Auto's VFG-EMA pick did not start: choose again without it (PushFlow), logged once; asked for = the error stays
+            Log(std::string("ml: ") + pmvs::kVfgEmaName + " did not start (" + e + "): choosing again without it");
+            results.erase(std::remove_if(results.begin(), results.end(), isVfg), results.end());
+            vfgRetried = true;
+            decision.clear(); k = wantK; po.backend = pmml::Backend{}; po.tier.clear(); po.vfgVariant.clear(); m_flowOnce = false; vfgRowFlowOnce = -1;
+            goto choose_again;
+        }
         if (!m_interp) { why = "pmml: " + e; return false; }
         m_k = std::clamp(k, 2, pmvs::kPortableMaxK);
         m_cur.w = m_prev.w = m_out.w = m_w; m_cur.h = m_prev.h = m_out.h = m_h;

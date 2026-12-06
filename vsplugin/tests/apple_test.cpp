@@ -317,6 +317,19 @@ static void TestSelection()
     CHECK(!VfgRetryWithoutIt("vfg384", true, "") && !VfgRetryWithoutIt("vfg384", false, "vfg384"), "pinned (fg_method / ml_backend pin, ml_tier vfg*): the error stays");
     CHECK(VfgPinOnBackend("VFG-EMA", "dml", "", false) && VfgPinOnBackend("vfgport", "trt-rtx", "vfg448", false), "ml_backend + VFG word: the pin wins on that backend");
     CHECK(!VfgPinOnBackend("VFG-EMA", "", "", false) && !VfgPinOnBackend("PushFlow", "dml", "", false) && !VfgPinOnBackend("VFG-EMA", "dml", "balanced", false) && !VfgPinOnBackend("VFG-EMA", "dml", "", true), "no backend / PushFlow / explicit non-vfg tier / switched off: not this pin");
+    // P739: a pinned VFG-EMA below real time routes to ml at x2 (VfgPinnedMultiplier); an ml_backend pin without a device
+    // number matches the adapter in use, with one that device only (PinBackendMatches)
+    CHECK(VfgPinnedMultiplier(0, false, true, true) == 2 && VfgPinnedMultiplier(3, true, true, true) == 3, "pinned, below real time + gate-passed row: x2; fits: the measured multiplier");
+    CHECK(VfgPinnedMultiplier(0, false, false, true) == 0 && VfgPinnedMultiplier(0, false, true, false) == 0 && VfgPinnedMultiplier(-1, false, true, false) == -1, "Auto below real time / pinned without a gate-passed row: unchanged");
+    {
+        struct B { std::string runtime, flavor, ep; int device = 0; };
+        const B parsedShort{ "ort", "directml", "dml", 0 }, row0{ "ort", "directml", "dml", 0 }, row1{ "ort", "directml", "dml", 1 }, trt1{ "ort", "nv", "trt-rtx", 1 };
+        CHECK(PinBackendMatches("dml", parsedShort, row1, 1) && !PinBackendMatches("dml", parsedShort, row0, 1), "no device number: the adapter in use (1), not a parsed 0");
+        CHECK(PinBackendMatches("ort:directml:dml", parsedShort, row1, 1) && PinBackendMatches("dml", parsedShort, row0, 0), "three parts (no device) / in use 0: matched");
+        const B parsed1{ "ort", "directml", "dml", 1 };
+        CHECK(PinBackendMatches("ort:directml:dml:0", parsedShort, row0, 1) && !PinBackendMatches("ort:directml:dml:0", parsedShort, row1, 1) && PinBackendMatches("ort:directml:dml:1", parsed1, row1, 0), "a device number: that device only, whatever is in use");
+        CHECK(!PinBackendMatches("dml", parsedShort, trt1, 1), "another EP: never");
+    }
     // fg_method and VFG-EMA's candidates (ApplyVfgMethod / BestGatePassed: the native mpv ml engines' rule, as ml_vs.cpp).
     // Each row has a sensitivity arm: the same input with one thing wrong must give a different answer.
     {

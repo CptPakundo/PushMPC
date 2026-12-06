@@ -451,6 +451,12 @@ static void DropVfgNotGated(std::vector<pmml::ProbeResult>* r)
     r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0 && !VfgGatePassed(x); }), r->end());
 }
 
+// the pmml device index of the adapter in use, for an ml_backend pin without a device number (backend.h PinBackendMatches).
+// Not the player's own adapter: nothing passes it to this plugin (its GPU host also opens the first high-performance
+// adapter, corehost.cpp EnsureDevice(0)). pmml's DirectML devices are listed in that same high-performance order
+// (software adapters skipped), so index 0 is that adapter for dml; other EPs number their own devices (CUDA order etc.)
+static constexpr int kMlInUseDevice = 0;
+
 int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method)
 {
     auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
@@ -471,7 +477,10 @@ int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, d
     if (fps <= 1) fps = 23.976;
     const int wantK = MlWantK(0, fps, displayHz);
     const auto c = pmml::choose(results, fps, wantK);
-    return c.ok ? MlAutoK(0, c.multiplier, fps, displayHz) : 0;   // the even cadence at a fixed refresh (VRR is not known here)
+    // a pinned VFG-EMA below real time: x2, as MlCreate runs it (backend.h VfgPinnedMultiplier; pre-gate rows never count)
+    const bool pinned = vfgOnly ? vfgPinned : VfgRowsFor(method, MlVfgSwitchedOff(), true) == VfgRows::Pinned;
+    const bool gatePassed = pinned && BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [](const pmml::ProbeResult& x) { return x.costMs(2); }) != nullptr;
+    return VfgPinnedMultiplier(c.ok ? MlAutoK(0, c.multiplier, fps, displayHz) : 0, c.ok, pinned, gatePassed);   // the even cadence at a fixed refresh (VRR is not known here)
 }
 
 bool MlRuntimePresent(const std::string& dir)
@@ -633,7 +642,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
         if (!best) return fail(VfgPinNoGateMessage(method, chooseWhy));
         o.backend = best->candidate.backend; o.tier = best->candidate.tier; o.vfgVariant = best->candidate.variant; flowOnce = best->candidate.flowOnce;
         k = pinK;
-        decision = std::format("fg_method {} (your setting): {} x{}, below real time at the measured cost ({})", method, o.tier, k, chooseWhy);
+        decision = std::format("fg_method {} (your setting): {} x{}, below real time at the measured cost, it may not keep up ({})", method, o.tier, k, chooseWhy);
     }
     const bool vfgAuto = vfgOnly && reqBackend.empty();
     if (vfgAuto && decision.empty())
@@ -653,16 +662,19 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
             k = fixedK >= 2 ? wantK : 2;
             decision = "Auto (not measured yet: run pmml_cli auto): " + o.backend.key() + ", Fast, x" + std::to_string(k);
         } else if (vfgBackendPin && !vfgRetried) {
-            // ml_backend + fg_method VFG-EMA (both yours): its best gate-passed row on that backend, else PushFlow there (logged)
+            // ml_backend + fg_method VFG-EMA (both yours): its best gate-passed row on that backend, else PushFlow there (logged).
+            // No device number in ml_backend: the rows measured on the adapter in use (backend.h PinBackendMatches)
             const int pinK = fixedK >= 2 ? wantK : 2;
             std::vector<pmml::ProbeResult> on;
-            for (const auto& x : results) if (x.candidate.tier.rfind("vfg", 0) == 0 && x.candidate.backend.key() == o.backend.key()) on.push_back(x);
+            for (const auto& x : results) if (x.candidate.tier.rfind("vfg", 0) == 0 && PinBackendMatches(reqBackend, o.backend, x.candidate.backend, kMlInUseDevice)) on.push_back(x);
             const pmml::ProbeResult* best = BestGatePassed(on, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
             if (best) {
+                o.backend = best->candidate.backend;   // the measured row's own device (the create runs where it was measured)
                 o.tier = best->candidate.tier; o.vfgVariant = best->candidate.variant;
                 k = pinK;
                 vfgRowFlowOnce = best->candidate.flowOnce ? 1 : 0;   // the row's own, as the Auto / fg_method pin paths
-                decision = std::format("fg_method {} with ml_backend {} (your settings): {} x{}", method, o.backend.key(), o.tier, k);
+                const bool keepsUp = pmml::choose(on, srcFps, wantK).ok;
+                decision = std::format("fg_method {} with ml_backend {} (your settings): {} x{}{}", method, o.backend.key(), o.tier, k, keepsUp ? "" : ", below real time at the measured cost, it may not keep up");
             } else {
                 Log(std::format("ml: fg_method {}: {} has no measurement on ml_backend {} at {}x{} that passed its correctness gate{}: PushFlow on it", method, kVfgEmaName, o.backend.key(), w, h, o.vfgWeights.empty() ? " (and its weights were not found)" : ""));
                 o.tier = "balanced";

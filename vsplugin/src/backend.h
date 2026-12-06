@@ -196,6 +196,22 @@ inline bool VfgPinOnBackend(const std::string& method, const std::string& reqBac
 {
     return !switchedOff && IsVfgEmaMethod(method) && !reqBackend.empty() && (reqTier.empty() || reqTier.rfind("vfg", 0) == 0);
 }
+// P739: a pinned VFG-EMA (a VFG word) that no measured row runs in real time still runs at x2 when a row passed its
+// correctness gate (MlCreate's pin path: pinned values win, logged "may not keep up"); the VapourSynth route's multiplier
+// (MlMeasuredMultiplier) says 2 too, so the script routes to ml as MlCreate runs it. No gate-passed row: unchanged (MlCreate fails)
+inline int VfgPinnedMultiplier(int measuredK, bool chooseOk, bool pinned, bool gatePassedRow)
+{
+    return !chooseOk && pinned && gatePassedRow ? 2 : measuredK;
+}
+// P739: the rows an ml_backend pin matches. With a device number ("ort:directml:dml:1") that device only; without one
+// ("dml", "ort:directml:dml": parse gives device 0) the rows measured on the adapter in use (inUseDevice), never a
+// silently parsed 0. B: pmml::Backend (runtime, flavor, ep, device)
+template <class B> bool PinBackendMatches(const std::string& asked, const B& parsed, const B& row, int inUseDevice)
+{
+    if (row.runtime != parsed.runtime || row.flavor != parsed.flavor || row.ep != parsed.ep) return false;
+    const bool hasDevice = std::count(asked.begin(), asked.end(), ':') >= 3;
+    return row.device == (hasDevice ? parsed.device : inUseDevice);
+}
 // held-pair bypass (P691, the mpv-native ML engines; every generator there): a contiguous, non-cut pair whose three planes
 // differ by at most kHeldPairMaxCodes codes on EVERY sample (source bit depth: 1/255 at 8 bits, 1/1023 at 10) is a held
 // drawing: the frames between them are the nearer real frame (the cut branch), never the generator. Strict on purpose:
