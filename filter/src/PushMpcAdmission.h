@@ -427,10 +427,16 @@ inline bool LadderFgSame(const S& a, const S& b)
 // new-graph gap: the word's ask is 0 until the delivery tick re-seeds it; askSeen survives the gap, so the re-seeded ask is not fresh);
 // clearNow (a new source) clears at once
 inline constexpr double kLadderMultHoldClearMs = 2500.0;   // > two Auto ticks (one a second)
-struct LadderMultHold { int latched = 0, askSeen = 0; double lastAskMs = 0.0; };
-inline LadderMultHold LadderMultHoldTick(LadderMultHold h, int ask, bool pending, int runMult, double nowMs, bool clearNow = false)
+// P713 (orchestrator 12-06 (a)): after a source clear the old source's ask may still be on the word (the delivery tick clears it later):
+// suppress = no latch and no "seen" until Auto has read ask 0 once (Active or not). (b): the clear clock runs only while Active (not
+// Active: frozen, nothing latches; clearNow and the ask-0 read still apply)
+struct LadderMultHold { int latched = 0, askSeen = 0; double lastAskMs = 0.0; bool suppress = false; };
+inline LadderMultHold LadderMultHoldTick(LadderMultHold h, int ask, bool pending, int runMult, double nowMs, bool clearNow = false, bool active = true)
 {
-    if (clearNow) h = {};
+    if (clearNow) { h = {}; h.suppress = true; }
+    if (ask <= 0) h.suppress = false;
+    if (!active) { if (h.askSeen > 0) h.lastAskMs = nowMs; return h; }
+    if (h.suppress) return h;
     if (ask > 0) {
         if (pending && ask > h.askSeen && runMult >= 2) h.latched = runMult;
         h.askSeen = ask;   // a give-up's lower code is seen (no re-latch); a later raise above it re-latches
@@ -445,12 +451,16 @@ inline int LadderMultHoldCap(int resolved, const LadderMultHold& h)
 }
 // P707 (orchestrator 12-06): on the cost rung's LANDING the window history and good count clear (the cheaper plan is judged on fresh
 // windows) and grace 2 leaves out the window that straddles the landing unless severe (the half's give-up reset)
-struct LadderAdmReset { int histN = 0, good = 0, grace = 0; };
+// P713 (orchestrator 12-06 (c)): and the screen gate resets (Catastrophic() must not fire from the 8 pre-landing windows)
+struct LadderAdmReset { int histN = 0, good = 0, grace = 0; bool scrReset = false; };
 inline LadderAdmReset LadderCostLandAdm(bool costLanded, int histN, int good, int grace)
 {
-    if (!costLanded) return { histN, good, grace };
-    return { 0, 0, std::max(grace, 2) };
+    if (!costLanded) return { histN, good, grace, false };
+    return { 0, 0, std::max(grace, 2), true };
 }
+// P713 (orchestrator 12-06 (d)): the R-RATE1 rate-graph restore and store bypass the upscaler cap and the hold: off while the word
+// carries a cost ask; also while the hold is latched (P713 addition: the new-graph gap, where the word's ask reads 0)
+inline bool LadderRateRestoreOk(int costAsk, int holdLatched) { return costAsk <= 0 && holdLatched < 2; }
 // P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is live-able when it is the same graph
 // once its multiplier is set to the running one, and its multiplier is no higher than the graph's built one (the ~7080 rule pushcore
 // applySettings enforces). sameGraph = the filter's SameGraph (static there; it compares the multiplier first, hence the substitution)

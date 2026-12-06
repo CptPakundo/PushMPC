@@ -2548,6 +2548,45 @@ int main()
                           L"ladder cost rung (P707 landing): the landing clears the window history and good count (grace 2): a fresh bad window alone does not step down (arm: no clear -> the stale one + the fresh one step down)",
                           std::format(L"landed: down {} hist {} good {} grace {}; kept: down {} hist {} good {} grace {}", downL, al.histN, al.good, al.grace, downK, ak.histN, ak.good, ak.grace));
                 }
+                // P713 (a): a source clear while the word still carries the old ask 4 (pending) latches nothing until Auto reads ask 0
+                // (arm: suppress forced off after the clear -> re-latches 2); clear + ask 0 in one tick is not suppressed (a later fresh ask latches)
+                {
+                    LadderMultHold h0; const LadderMultHold h1 = LadderMultHoldTick(h0, 4, true, 4, 0.0);
+                    LadderMultHold s = LadderMultHoldTick(h1, 4, true, 2, 1000.0, true); const LadderMultHold s2 = LadderMultHoldTick(s, 4, true, 2, 2000.0);
+                    LadderMultHold sa = s; sa.suppress = false; sa = LadderMultHoldTick(sa, 4, true, 2, 2000.0);
+                    LadderMultHold sz = LadderMultHoldTick(s2, 0, false, 2, 3000.0); sz = LadderMultHoldTick(sz, 3, true, 2, 4000.0);
+                    LadderMultHold c0 = LadderMultHoldTick(h0, 0, false, 2, 0.0, true); const bool c0s = c0.suppress; c0 = LadderMultHoldTick(c0, 2, true, 3, 1000.0);
+                    check(s.latched == 0 && s2.latched == 0 && s2.askSeen == 0 && sa.latched == 2 && sz.latched == 2 && !sz.suppress && !c0s && c0.latched == 3,
+                          L"ladder cost rung (P713 hold source race): after a source clear the old ask on the word latches nothing until ask 0 is read (arm: no suppression -> re-latches 2); clear + ask 0 together is not suppressed",
+                          std::format(L"clear {} next {} seen {} arm {}; after 0 {} sup {}; clear+0 sup {} then {}", s.latched, s2.latched, s2.askSeen, sa.latched, sz.latched, sz.suppress, c0s, c0.latched));
+                }
+                // P713 (b): the 2.5 s clear clock runs only while Active: latched 4, 10 s not Active with ask 0, then Active ask 4 not
+                // pending -> still 4 (arm: the same 10 s Active clears and the re-seeded landed ask does not re-latch -> 0)
+                {
+                    LadderMultHold h0; const LadderMultHold h1 = LadderMultHoldTick(h0, 4, true, 4, 0.0);
+                    LadderMultHold i = h1; LadderMultHold a = h1;
+                    for (int t = 1; t <= 10; ++t) { i = LadderMultHoldTick(i, 0, false, 2, t * 1000.0, false, false); a = LadderMultHoldTick(a, 0, false, 2, t * 1000.0); }
+                    i = LadderMultHoldTick(i, 4, false, 2, 11000.0); a = LadderMultHoldTick(a, 4, false, 2, 11000.0);
+                    const LadderMultHold ip = LadderMultHoldTick(h0, 4, true, 4, 0.0, false, false);   // not Active: nothing latches
+                    check(i.latched == 4 && a.latched == 0 && ip.latched == 0,
+                          L"ladder cost rung (P713 hold Active guard): time outside Active does not count toward the clear (arm: Active the whole time -> cleared, no re-latch); nothing latches while not Active",
+                          std::format(L"inactive {} active arm {} latch-inactive {}", i.latched, a.latched, ip.latched));
+                }
+                // P713 (c): the landing resets the screen gate: 8 missing pre-landing windows are Catastrophic; after the landing reset not (arm: no landing)
+                {
+                    ScreenGate gl, gk; ScrWin bad{}; bad.expected = 100; bad.drawn = 0; bad.qpOk = true;
+                    for (int k = 0; k < kScrWins; ++k) { gl.Push(bad); gk.Push(bad); }
+                    const bool before = gl.Catastrophic();
+                    if (LadderCostLandAdm(true, 4, 1, 0).scrReset) gl.Reset();
+                    if (LadderCostLandAdm(false, 4, 1, 0).scrReset) gk.Reset();
+                    check(before && !gl.Catastrophic() && gk.Catastrophic(),
+                          L"ladder cost rung (P713 landing): the landing resets the screen gate (no catastrophic step from pre-landing windows; arm: no landing -> still catastrophic)",
+                          std::format(L"before {} landed {} kept {}", before, gl.Catastrophic(), gk.Catastrophic()));
+                }
+                // P713 (d): the R-RATE1 restore is off under a cost ask or a latched hold (inert at HEAD: the store is commented out, see notes)
+                check(LadderRateRestoreOk(0, 0) && !LadderRateRestoreOk(4, 0) && !LadderRateRestoreOk(0, 4) && LadderRateRestoreOk(0, 1),
+                      L"ladder cost rung (P713 R-RATE1 gate): no rate-graph restore while the word carries a cost ask or the hold is latched (arm: no ask, no hold -> restore ok)",
+                      std::format(L"{} {} {} {}", LadderRateRestoreOk(0, 0), LadderRateRestoreOk(4, 0), LadderRateRestoreOk(0, 4), LadderRateRestoreOk(0, 1)));
             }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }

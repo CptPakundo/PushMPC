@@ -5671,6 +5671,7 @@ void CPushMpcFilter::AdmissionTick()
             // P707 (orchestrator 12-06): the cheaper plan is judged on fresh windows (no frame-rate step from windows before the landing)
             const pm::LadderAdmReset ar = pm::LadderCostLandAdm(true, m_admHistN, m_admGood, m_admGrace.load());
             m_admHistN = ar.histN; m_admGood = ar.good; m_admGrace = ar.grace;
+            if (ar.scrReset) m_scrGate.Reset();   // P713 (c): no catastrophic step from pre-landing windows
             Log(std::format("FG ladder: upscaler step landed (cap code {}: the cheaper per-frame graph runs at the same frame rate; window history cleared [P707]) [P681]", nc.costTaken));
         }
         if (costGaveUp) Log(std::format("FG ladder: upscaler step gave up (cap code {}: no cheaper graph landed; the ask falls back to code {}) -> the next step down is the frame rate [P681]", costAskWas, nc.costAsk));
@@ -7129,7 +7130,7 @@ void CPushMpcFilter::AutoLoop()
             {
                 const bool act = m_mode == Mode::Active;
                 const int hw = m_ladMultHold.latched;
-                m_ladMultHold = pm::LadderMultHoldTick(m_ladMultHold, act ? ladTickWord.costAsk : 0, act && ladTickWord.costPending, int(m_mult.load()), QpcMs(Qpc()), m_ladMultHoldClear.exchange(false));
+                m_ladMultHold = pm::LadderMultHoldTick(m_ladMultHold, ladTickWord.costAsk, ladTickWord.costPending, int(m_mult.load()), QpcMs(Qpc()), m_ladMultHoldClear.exchange(false), act);   // P713: the real ask; Active gates the latch + clock
                 if (m_ladMultHold.latched != hw) Log(std::format("FG ladder: multiplier hold {} (the upscaler step does not raise the frame rate) [P707]", m_ladMultHold.latched ? std::format("at {}x", m_ladMultHold.latched) : std::string("cleared")));
             }
             // P667: the ladder cap (the same read as liveOn) merged into Auto's cap AFTER the latch update: Decide never plans above it, so
@@ -7268,7 +7269,7 @@ void CPushMpcFilter::AutoLoop()
         const char* why = !(s == appliedS) ? (s.autoCap != appliedS.autoCap ? "delivery check" : "settings") : !(d == appliedD) ? "display" : rateSerial != rateSeen ? "playback rate"
                         : !inputsBase && askInput ? "the FG ladder's upscaler step (cheaper per-frame plan, same multiplier) [P690]" : "measured frame rate";
         const int rateKey = int(std::lround(m_rate.load() * 100.0));
-        if (inputsBase && rateSerial != rateSeen && s == appliedS && d == appliedD) {
+        if (inputsBase && rateSerial != rateSeen && s == appliedS && d == appliedD && pm::LadderRateRestoreOk(ladTickWord.costAsk, m_ladMultHold.latched)) {   // P713 (d)
             // R-RATE1: back at a rate this playback ran before, with the same settings and display: its graph again (it
             // was measured there), not a decision from the costs learned at the other rate
             if (auto it = m_rateGraphs.find(rateKey); it != m_rateGraphs.end() && it->second.settings == s && it->second.display == d) {
