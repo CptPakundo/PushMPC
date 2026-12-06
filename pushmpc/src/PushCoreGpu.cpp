@@ -1824,7 +1824,9 @@ struct PushCore {
             { ID3D11ShaderResourceView* const src[3] = {gm2.cropV[0].Get(), gm2.cropV[1].Get(), gm2.cropV[2].Get()}; const unsigned o0[3] = {};
               gm2Chain(gm2, src, o0, o0, raw[0], gpuSeed ? nullptr : seed, rf, fl); }
             // warp (gpuwarp's order) + the 4 merge passes with float Ws on the crop, into the crop out (centre crop first: chroma)
-            const gq::Consts mc = gq::MakeConsts(gmm.sd, C, C); imm->UpdateSubresource(gm2.cbM.Get(), 0, nullptr, &mc, 0, 0);
+            gq::Consts mc = gq::MakeConsts(gmm.sd, C, C);
+            mc.pad0 = gmm.epConsumed; mc.pad1 = (!gmm.sdPinned && grainMeterTest()) ? 1u : 0u;   // P530: the epoch gate on the crop too (as the main merge; t7 = cutS bound above)
+            imm->UpdateSubresource(gm2.cbM.Get(), 0, nullptr, &mc, 0, 0);
             Gm2Tex* ws[2] = {&gm2Mk(C, C, R32), &gm2Mk(C, C, R32)};
             auto pass = [&](ID3D11ComputeShader* cs, ID3D11ShaderResourceView* const sv[7], ID3D11UnorderedAccessView* const uv[3]) {
                 imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbM.GetAddressOf()); imm->CSSetShaderResources(0, 7, sv); imm->CSSetUnorderedAccessViews(0, 3, uv, nullptr);
