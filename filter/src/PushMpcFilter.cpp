@@ -6882,7 +6882,7 @@ void CPushMpcFilter::AutoLoop()
             pm::Costs costs; pm::Gpu g;
             { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d;
               costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1;   // P324: the guard's hysteresis
-              if (m_mode == Mode::Active && KnownFg(m_fgRun)) SetRunningTier(costs, m_applied); }   // P583: the running FG tier's hysteresis
+              if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load(); } }   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
             c = pm::Decide(s, src, d, costs, g);
         }

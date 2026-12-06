@@ -3209,7 +3209,58 @@ int main()
         }
         wprintf(L"  P591: %d failed\n", p591Fails);
     }
+    // ---- P597: B (design notes-p579 3B): rung 2 loaded is a Decide input; each row has a sensitivity arm (a wrong input -> FAIL) ----
+    int p597Fails = 0;
+    {
+        wprintf(L"\n[P597: rung 2 loaded keeps the running tier (B), true-cost VSR fill, autoCap under the ladder]\n");
+        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p597Fails += ok ? 0 : 1; };
+        const Source src{ 1920, 1080, 29.97, false, 0.5 };
+        Display d; d.refreshHz = 240; d.width = 3840; d.height = 2160;
+        const Gpu g = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
+        auto at = [&](const Settings& st, double sc, int runQ, int runM, bool r2, int guardRun = -1) { Costs c; c.fgScale[kKeyVfgMed] = sc; c.fgLearned[kKeyVfgMed] = true;
+            if (runQ >= 0) { c.fgRunningMethod = int(FgMethod::Vfg); c.fgRunningQ = runQ; c.fgRunningMult = runM; }
+            c.rung2Loaded = r2; c.guardFlowRunning = guardRun; return Decide(st, src, d, c, g); };
+        // the Medium edge (no running tier, no rung 2), as P583 replay (d)
+        const Settings st = Ladder();
+        double lo = 0.2, hi = 4.0; const Choice clo = at(st, lo, -1, 0, false), chi = at(st, hi, -1, 0, false);
+        const bool found = clo.fgMethod == FgMethod::Vfg && clo.fgQuality == 1 && !(chi.fgQuality == 1 && chi.multiplier == clo.multiplier);
+        for (int i = 0; i < 40 && found; ++i) { const double mid = 0.5 * (lo + hi); const Choice m = at(st, mid, -1, 0, false); if (m.fgQuality == 1 && m.multiplier == clo.multiplier) lo = mid; else hi = mid; }
+        const int M = clo.multiplier;
+        double msPer = 0;
+        { Settings sm = LadderMed(); sm.smoother = M; Costs a; a.fgScale[kKeyVfgMed] = lo; a.fgLearned[kKeyVfgMed] = true; Costs b = a; b.fgScale[kKeyVfgMed] = lo * 1.1;
+          msPer = (Decide(sm, src, d, b, g).predictedMs - Decide(sm, src, d, a, g).predictedMs) / (lo * 0.1); }
+        const double sc2 = lo + 2.0 / std::max(1e-9, msPer);   // the true Medium plan 2 ms over the edge (past the 1.5 ms tier hold)
+        // R1 replay (a): running q1 Mx with rung 2 loaded -> q1 Mx carried, the running guard kept
+        auto r1 = [&](const Choice& x) { return x.fgMethod == FgMethod::Vfg && x.fgQuality == 1 && x.multiplier == M && x.rung2Carried && x.guardFlow; };
+        const Choice withR2 = at(st, sc2, 1, M, true, 1), noR2 = at(st, sc2, 1, M, false, 1), runQ0 = at(st, sc2, 0, M, true, 1);
+        check(found && msPer > 0 && r1(withR2), L"P597 R1 replay (a): running Medium + rung 2 loaded, 2 ms over -> Medium kept at the same multiplier (carried, guard kept)",
+              std::format(L"{}x edge {:.4f}; with rung 2 q{} {}x L{} carried {} flow {} predicted {:.2f} of {:.2f}", M, lo, withR2.fgQuality, withR2.multiplier, withR2.srLevel, withR2.rung2Carried, withR2.guardFlow, withR2.predictedMs, withR2.budgetMs));
+        check(!r1(noR2) && noR2.fgQuality == 0 && !r1(runQ0), L"P597 R1 sensitivity: same inputs without rung 2 -> Low (row FAILS); running Low + rung 2 -> no carry (row FAILS)",
+              std::format(L"no rung 2: q{} {}x L{}; running q0: q{} {}x carried {}", noR2.fgQuality, noR2.multiplier, noR2.srLevel, runQ0.fgQuality, runQ0.multiplier, runQ0.rung2Carried));
+        // R2: the VSR fill and the predicted plan on the TRUE Medium cost: equal to Medium pinned at Mx (no rung 2), and below a Low graph's fill
+        Settings pin = LadderMed(); pin.smoother = M;
+        const Choice ref = at(pin, sc2, -1, 0, false), carriedNg = at(st, sc2, 1, M, true);   // no running guard on either side (its hold is P324's)
+        auto r2 = [&](const Choice& x) { return x.srLevel == ref.srLevel && std::fabs(x.predictedMs - ref.predictedMs) < 1e-6; };
+        check(r2(carriedNg) && carriedNg.rung2Carried && noR2.srLevel > carriedNg.srLevel, L"P597 R2 VSR fill on the true Medium cost (= Medium pinned at the same multiplier; a Low graph fills higher)",
+              std::format(L"carried L{} {:.2f} ms; reference L{} {:.2f} ms; Low graph L{}", carriedNg.srLevel, carriedNg.predictedMs, ref.srLevel, ref.predictedMs, noR2.srLevel));
+        check(!r2(noR2), L"P597 R2 sensitivity: the row on the Low graph's choice FAILS", std::format(L"Low graph L{} {:.2f} ms", noR2.srLevel, noR2.predictedMs));
+        // R3: Prefer visuals is unchanged by rung 2 (High running at its multiplier)
+        Settings vis; vis.preset = AutoPreset::Visuals;
+        const Choice v0 = at(vis, sc2, -1, 0, false); const Choice vR = at(vis, sc2, v0.fgQuality, v0.multiplier, true, 1), vN = at(vis, sc2, v0.fgQuality, v0.multiplier, false, 1);
+        auto same = [](const Choice& a, const Choice& b) { return a.fgQuality == b.fgQuality && a.multiplier == b.multiplier && a.srLevel == b.srLevel && a.rung2Carried == b.rung2Carried && std::fabs(a.predictedMs - b.predictedMs) < 1e-6; };
+        check(same(vR, vN) && !vR.rung2Carried, L"P597 R3 Prefer visuals: rung 2 loaded changes nothing (q, multiplier, VSR level, plan)",
+              std::format(L"q{} {}x L{} {:.2f} ms", vR.fgQuality, vR.multiplier, vR.srLevel, vR.predictedMs));
+        check(!same(withR2, noR2), L"P597 R3 sensitivity: the same comparison on Prefer smoothness differs (row FAILS there)");
+        // R4: autoCap 4 under the ladder: 4x, and again with the running tier fed back as the filter runs it (Medium at 4x)
+        auto r4 = [&](int capV) { Settings s4 = st; s4.autoCap = capV; const Choice a = at(s4, sc2, 1, M, true, 1); const Choice b = at(s4, sc2, 1, a.multiplier, true, 1); return std::pair{ a.multiplier, b.multiplier }; };
+        const auto [c1, c2] = r4(4); const auto [n1, n2] = r4(0);
+        check(M == 8 && c1 == 4 && c2 == 4, L"P597 R4 autoCap 4 (running Medium 8x, rung 2): 4x on two consecutive Decides (multiplier only; the quality / VSR keep is the filter's P461 block)",
+              std::format(L"{}x then {}x", c1, c2));
+        check(!(n1 == 4 && n2 == 4), L"P597 R4 sensitivity: autoCap 0 -> not 4x (row FAILS)", std::format(L"{}x then {}x", n1, n2));
+        wprintf(L"  P597: %d failed\n", p597Fails);
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails || p583Fails || p591Fails ? 1 : 0;
+    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails ? 1 : 0;
 }
