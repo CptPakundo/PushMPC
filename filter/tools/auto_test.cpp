@@ -13,6 +13,7 @@
 #include "../../pushmpc/include/pushmpc/grain_meter.h"
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // P392: the grain removal ABI rows
 #include "../../pushmpc/include/pushmpc/eabi_settings.h"  // P405: the E-ABI rows
+#include "../../pushmpc/include/pushmpc/dmlvfg_caps.h"   // P832: the DirectML VFG decision rows
 #include <cstddef>
 #include "../../pushmpc/include/pushmpc/PushCoreGrain.h"   // P499: MakeConsts (merge levels 0 = passthrough)
 #include <cstdio>
@@ -1300,8 +1301,97 @@ int main()
                 check(ok, L"DirectML VFG: AMD / Intel / other with the capability: VFG right before PushFlow, the rest unchanged");
                 check(sens, L"DirectML VFG: without the capability no VFG rung (sensitivity arm); at most 8x off NVIDIA");
                 bool nv = true;
-                for (uint32_t f : { kRtx50, kRtx40, kRtx30, kRtx20, kGtx }) { Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg; nv = nv && FgOrder(a) == FgOrderFamily(a) && FgOrder(b) == FgOrderFamily(b); }
-                check(nv && MaxMultiplier(FgMethod::Vfg, Family(kRtx50, L"x")) == VfgCeiling() && VfgCeiling() > 8, L"DirectML VFG: NVIDIA orders and VFG ceiling unchanged (above 8x, sensitivity arm)");
+                for (uint32_t f : { kRtx50, kRtx40, kRtx30 }) { Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg; nv = nv && FgOrder(a) == FgOrderFamily(a) && FgOrder(b) == FgOrderFamily(b) && b.nativeVfg() && !DmlVfg(FgMethod::Vfg, b); }
+                check(nv && MaxMultiplier(FgMethod::Vfg, Family(kRtx50, L"x")) == VfgCeiling() && VfgCeiling() > 8, L"DirectML VFG: RTX 30 / 40 / 50 orders and native VFG ceiling unchanged (above 8x, sensitivity arm)");
+                {   // P832: RTX 20 and GTX (no native VFG) with the capability: DirectML VFG right after DLSS-G, before PushFlow; 8x; q 1..2; label
+                    bool nn = true;
+                    for (uint32_t f : { kRtx20, kGtx }) {
+                        Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg;
+                        std::vector<FgMethod> o = FgOrder(b); const std::vector<FgMethod> base = FgOrder(a);
+                        const auto v = std::find(o.begin(), o.end(), FgMethod::Vfg);
+                        nn = nn && !b.nativeVfg() && b.nvidia() && v != o.end() && v != o.begin() && v[-1] == FgMethod::Dlssg && v + 1 != o.end() && v[1] == FgMethod::PushFlow
+                             && std::erase(o, FgMethod::Vfg) == 1 && o == base && std::find(base.begin(), base.end(), FgMethod::Vfg) == base.end()
+                             && MaxMultiplier(FgMethod::Vfg, b) == 8 && DmlVfg(FgMethod::Vfg, b) && RunQuality(FgMethod::Vfg, 0, b) == 1 && RunQuality(FgMethod::Vfg, 5, b) == 2
+                             && std::wstring(FgMethodLabel(FgMethod::Vfg, b)) == L"DirectML VFG (Experimental)";
+                    }
+                    check(nn, L"DirectML VFG (P832): RTX 20 / GTX with the capability: VFG right after DLSS-G, before PushFlow, 8x, quality 1..2, DirectML label; none without it");
+                    // P832 blind spot: RTX 20 with DLSS-G, RTX VSR and DirectML VFG: Prefer visuals keeps the DLSS-G pick and RTX VSR's level
+                    Gpu r0 = Family(kRtx20, L"NVIDIA GeForce RTX 2080 Ti"); r0.available |= (1u << kCapDlssg) | (1u << kCapRtxVsr); r0.reason[kCapRtxVsr].clear();
+                    Gpu r1 = r0; r1.available |= 1u << kCapVfg;
+                    const Choice c0 = Decide({}, film, d144, cold, r0), c1 = Decide({}, film, d144, cold, r1);
+                    check(c0.fgMethod == FgMethod::Dlssg && c0.multiplier >= 2 && c1.fgMethod == c0.fgMethod && c1.multiplier == c0.multiplier && c1.srLevel == c0.srLevel && c1.sr == c0.sr,
+                          L"DirectML VFG (P832): RTX 20 DLSS-G pick and RTX VSR level kept with VFG on",
+                          std::format(L"(off {} {}x L{}, on {} {}x L{}) {} | {}", FgMethodLabel(c0.fgMethod), c0.multiplier, c0.srLevel, FgMethodLabel(c1.fgMethod), c1.multiplier, c1.srLevel, c0.smootherNote, c1.smootherNote));
+                    // P837: the guard's own row. Without it the Prefer visuals VFG block runs on the DLSS-G pick (DLSS-G stays first in
+                    // the order, so VFG never becomes the pick there) and reverts with "VFG ... cannot reach 2x at any RTX VSR level" in
+                    // the stop note; with it the plan and its note are the VFG-off ones. Also with a fast VFG cost (VFG would fit at 2x)
+                    Costs fastVfg = cold; for (auto& v : fastVfg.vfgMedium) v = 0.01; for (auto& v : fastVfg.vfgHigh) v = 0.01;
+                    bool gd = c1.stoppedAt == c0.stoppedAt && c1.qualityNote == c0.qualityNote;
+                    const Choice f0 = Decide({}, film, d144, fastVfg, r0), f1 = Decide({}, film, d144, fastVfg, r1);
+                    gd = gd && f0.fgMethod == FgMethod::Dlssg && f0.multiplier >= 2 && f1.fgMethod == f0.fgMethod && f1.multiplier == f0.multiplier && f1.srLevel == f0.srLevel && f1.stoppedAt == f0.stoppedAt;
+                    check(gd, L"DirectML VFG (P837): RTX 20 Prefer visuals with a DLSS-G 2x+ pick: VFG on leaves the plan and its stop note as with VFG off (guard row)",
+                          std::format(L"off: {} | on: {} | fast VFG on: {} {}x | {}", c0.stoppedAt, c1.stoppedAt, FgMethodLabel(f1.fgMethod), f1.multiplier, f1.stoppedAt));
+                  {   // P837 (item 4, pick b): RX 9000 with FSR 4 FG: FSR 4 FG at 2x unless an earlier method reaches a higher multiplier.
+                    // The arm without kCapFsr4Fg is the old pick (the capability only changes the label elsewhere: sensitivity arm)
+                    int nI = 0, nII = 0, nIII = 0, nV = 0, nPin = 0; bool okR = true, okOther = true, okPin = true;
+                    std::wstring bad;
+                    const Display dRows[] = { d60, d144, d120, d4k };
+                    for (const Display& dd : dRows) for (double card : { 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0 }) for (int big = 0; big < 2; ++big) for (int vfgCap = 0; vfgCap < 2; ++vfgCap) {
+                        const Source sp{ big ? 3840u : 1920u, big ? 2160u : 1080u, 23.976, false, 0.5 };
+                        Costs cc; cc.card = card;
+                        Gpu on = Family(kRdna4, L"AMD Radeon RX 9070 XT"); if (vfgCap) on.available |= 1u << kCapVfg;
+                        Gpu off = on; off.available &= ~(1u << kCapFsr4Fg);
+                        for (int pre = 0; pre < 2; ++pre) {
+                            const Settings st = pre ? Ladder() : Settings{};
+                            const Choice a = Decide(st, sp, dd, cc, on), o = Decide(st, sp, dd, cc, off);
+                            Settings fo = st; fo.fgMethod = FgMethod::Fsr;   // what FSR alone reaches here
+                            const Choice fs = Decide(fo, sp, dd, cc, off);
+                            const bool fsr2 = fs.fgMethod == FgMethod::Fsr && fs.multiplier >= 2;
+                            bool row = true;
+                            if (o.multiplier > 2) { row = a.fgMethod == o.fgMethod && a.multiplier == o.multiplier; if (row && o.fgMethod != FgMethod::Fsr) ++nII; }   // (ii)
+                            else if (o.fgMethod == FgMethod::Vfg && o.multiplier == 2) {   // (v) P841: a VFG 2x pick (DirectML VFG / VFG-EMA) stays VFG
+                                row = a.fgMethod == o.fgMethod && a.multiplier == o.multiplier && a.srLevel == o.srLevel;
+                                if (row && fsr2) ++nV;   // counted only where FSR alone reaches 2x (where the give-way could act)
+                            }
+                            else if (fsr2) {   // (i) / (iii): FSR 4 FG at 2x
+                                row = a.fgMethod == FgMethod::Fsr && a.multiplier == 2;
+                                if (row && o.fgMethod != FgMethod::Fsr) { if (dd.refreshHz < 3 * 23.976) ++nI; else ++nIII; }
+                            } else row = a.fgMethod == o.fgMethod && a.multiplier == o.multiplier;
+                            if (!row && bad.empty()) bad = std::format(L"{:.0f} Hz card {} {} vfg {} {}: now {} {}x, old {} {}x, FSR alone {} {}x | {}", dd.refreshHz, card, big ? L"2160p" : L"1080p", vfgCap,
+                                                                      pre ? L"smoothness" : L"visuals", FgMethodLabel(a.fgMethod, on), a.multiplier, FgMethodLabel(o.fgMethod, off), o.multiplier,
+                                                                      FgMethodLabel(fs.fgMethod, off), fs.multiplier, a.stoppedAt);
+                            okR = okR && row;
+                            // a pinned multiplier (3x) or a pinned method never becomes FSR 4 FG at 2x
+                            Settings p3 = st; p3.smoother = 3; Settings pmeth = st; pmeth.fgMethod = FgMethod::PushFlow;
+                            const Choice ap = Decide(p3, sp, dd, cc, on), op = Decide(p3, sp, dd, cc, off), am = Decide(pmeth, sp, dd, cc, on), om = Decide(pmeth, sp, dd, cc, off);
+                            const bool pinRow = ap.fgMethod == op.fgMethod && ap.multiplier == op.multiplier && !(ap.fgMethod == FgMethod::Fsr && ap.multiplier == 2 && op.multiplier >= 3)
+                                                && am.fgMethod == om.fgMethod && am.multiplier == om.multiplier;
+                            okPin = okPin && pinRow; if (pinRow && op.multiplier >= 3) ++nPin;
+                        }
+                        // (iv) other families: the capability (forced on) changes nothing
+                        for (uint32_t f : { kRdna3, kRdna2, kIntel, kRtx50 }) {
+                            Gpu g0 = Family(f, L"x"), g1 = g0; g1.available |= 1u << kCapFsr4Fg;
+                            const Choice b0 = Decide({}, sp, dd, cc, g0), b1 = Decide({}, sp, dd, cc, g1);
+                            okOther = okOther && b0.fgMethod == b1.fgMethod && b0.multiplier == b1.multiplier && b0.stoppedAt == b1.stoppedAt;
+                        }
+                    }
+                    check(okR && nI > 0, L"RX 9000 FSR 4 FG first (P837): (i) where 2x is the most the display takes, FSR 4 FG 2x instead of the old 2x pick", std::format(L"{} rows; {}", nI, bad));
+                    check(okR && nII > 0, L"RX 9000 FSR 4 FG first (P837): (ii) a method reaching 3x+ keeps its pick", std::format(L"{} rows", nII));
+                    check(okR && nIII > 0, L"RX 9000 FSR 4 FG first (P837): (iii) a 3x+ display where nothing reaches above 2x: FSR 4 FG 2x", std::format(L"{} rows", nIII));
+                    check(okOther, L"RX 9000 FSR 4 FG first (P837): (iv) RX 7000 / RX 6000 / Intel / RTX 50 unchanged with the capability forced on");
+                    check(okR && nV > 0, L"RX 9000 FSR 4 FG first (P841): (v) a VFG 2x pick (DirectML VFG / VFG-EMA) stays VFG; the fidelity re-measure decides FSR 4 FG vs VFG",
+                          std::format(L"{} rows; (i) {} (iii) {}; {}", nV, nI, nIII, bad));
+                    check(okPin && nPin > 0, L"RX 9000 FSR 4 FG first (P837): a pinned 3x or a pinned method is never turned into FSR 4 FG at 2x", std::format(L"{} pinned 3x+ rows", nPin));
+                  }
+                    // the pushcore decision (dmlvfg_caps.h): NVIDIA RTX 20 / GTX route (allow-list), RTX 30 / 40 / 50 refused, AMD unchanged
+                    namespace dv = pushmpc::dmlvfg;
+                    const dv::Files all{ true, true, true, true };
+                    bool dr = true;
+                    for (uint32_t fam : { 4u, 5u }) { const dv::Decision d = dv::Decide(0x10DE, false, all, false, true, !dv::NvidiaNoNativeVfg(0x10DE, fam)); dr = dr && d.route && d.hardware && d.available; }
+                    for (uint32_t fam : { 0u, 1u, 2u, 3u }) { const dv::Decision d = dv::Decide(0x10DE, false, all, false, true, !dv::NvidiaNoNativeVfg(0x10DE, fam)); dr = dr && !d.route && !d.hardware && !d.available; }
+                    dr = dr && dv::Decide(0x1002, false, all, false, true, false).available && !dv::NvidiaNoNativeVfg(0x1002, 4u) && !dv::Decide(0x10DE, true, all, false, true, false).route;
+                    check(dr, L"DirectML VFG (P832): pushcore decision: NVIDIA RTX 20 / GTX route, RTX 30 / 40 / 50 and unknown NVIDIA refused, AMD routes, software refused");
+                }
                 bool m8 = true;   // what Auto decides with the capability on / off (findings: the cost prior off NVIDIA is NVIDIA's)
                 for (uint32_t f : { kRdna4, kRdna2, kIntel }) for (int cap = 0; cap < 2; ++cap) {
                     Gpu gg = Family(f, f == kRdna4 ? L"AMD Radeon RX 9070 XT" : f == kRdna2 ? L"AMD Radeon RX 6600" : L"Intel Arc B580");
@@ -1354,6 +1444,7 @@ int main()
                 for (uint32_t f : { kRtx50, kRtx40, kRtx30, kRtx20, kGtx, kFamUnknown }) for (int lite = 0; lite < 2; ++lite)
                     for (FgMethod m : { FgMethod::Vfg, FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::Fsr })
                         for (FgQuality q : { FgQuality::Auto, FgQuality::Low, FgQuality::Medium, FgQuality::High }) {
+                            if ((f == kRtx20 || f == kGtx) && m == FgMethod::Vfg) continue;   // P832: DirectML VFG there (its own rows)
                             Gpu gg = Family(kRtx50, L"x"); gg.family = f; if (!lite) gg.available &= ~(1u << kCapDlssgLite);
                             const Tiers a = TiersOf(m, q, gg), b = TiersOf(m, q, gg.has(kCapDlssgLite));
                             nvId = nvId && a.base == b.base && a.upgrade == b.upgrade && a.fallback == b.fallback && RunQuality(m, 0, gg) == 0 && !DmlVfg(m, gg);

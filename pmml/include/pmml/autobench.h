@@ -54,7 +54,7 @@ Choice choose(const std::vector<ProbeResult>& results, double sourceFps, int wan
 // The candidates worth measuring for a device list (pmml::listDevices of each flavor).
 std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices);
 // vfg: VFG-EMA's tiers too (the caller found its weights), per t, on the GPU EPs its graphs are built and gated for:
-// TensorRT-RTX, WebGPU, OpenVINO, CoreML, MIGraphX (the Gather warp variant) (not the CPU, DirectML, ncnn, qnn-split)
+// TensorRT-RTX, WebGPU, OpenVINO, CoreML, MIGraphX and DirectML (the Gather warp variant) (not the CPU, ncnn, qnn-split)
 std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices, bool vfg);
 bool vfgCandidateEp(const std::string& ep);
 bool isVfgTier(const std::string& tier);   // vfg540 / vfg448 / vfg384

@@ -593,8 +593,9 @@ bool dmlVfgTestAny() {
     }();
     return on;
 }
-// P633: DirectML VFG on a non-NVIDIA adapter (pushmpc/dmlvfg_caps.h): the engine's own file probes + the unlock decision
-pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, const LUID& luid, const std::wstring& rt) {
+// P633: DirectML VFG on a non-NVIDIA adapter (pushmpc/dmlvfg_caps.h): the engine's own file probes + the unlock decision;
+// P832: also on NVIDIA without native VFG (RTX 20, GTX; family = PUSHCORE_FAMILY_*)
+pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, const LUID& luid, const std::wstring& rt, uint32_t family) {
     // P643: under the test switch an NVIDIA adapter is decided as a non-NVIDIA one (the self-test key keeps the real ids)
     const uint32_t vendor = (realVendor == 0x10DE && dmlVfgTestAny()) ? 0x1002u : realVendor;
     using veyra::pipeline::VfgAmdDmlBackend;
@@ -606,14 +607,15 @@ pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, con
     const bool files = f.compiledIn && f.dmlOrt && f.modelDll && f.shaders;
     const bool off = pmu::ReadUnlockMode(pmu::Unlock::DmlVfg) == pmu::UnlockMode::Off;
     bool allows = false;
-    if (vendor != 0x10DE && !off && files) {
+    const bool nativeVfg = vendor == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(vendor, family);
+    if (!nativeVfg && !off && files) {
         const pmu::UnlockDecision u = communityDecision(pmu::Unlock::DmlVfg, realVendor, device, luid, true, L"DirectML VFG is not installed");
         allows = u.on || u.runSelfTest;
     }
-    return pushmpc::dmlvfg::Decide(vendor, false, f, off, allows);
+    return pushmpc::dmlvfg::Decide(vendor, false, f, off, allows, nativeVfg);
 }
 pushmpc::dmlvfg::Decision dmlVfgDecide(const DXGI_ADAPTER_DESC1& d, const std::wstring& rt) {
-    return dmlVfgDecide(d.VendorId, d.DeviceId, d.AdapterLuid, rt);
+    return dmlVfgDecide(d.VendorId, d.DeviceId, d.AdapterLuid, rt, familyOf(d.VendorId, d.Description));
 }
 
 void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeDir, PushCoreCaps& c) {
@@ -652,11 +654,11 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         if (xc.srOn && xc.srMs4k > 0) std::snprintf(c.reason[PUSHCORE_CAP_XESS_SR], sizeof(c.reason[0]), "ms4k=%.2f", xc.srMs4k);
         if (xc.fgOn && xc.fgMs4k > 0) std::snprintf(c.reason[PUSHCORE_CAP_XEFG], sizeof(c.reason[0]), "ms4k=%.2f", xc.fgMs4k);
     }
-    if (nvidia) {
+    if (nvidia && !pushmpc::dmlvfg::NvidiaNoNativeVfg(v, fam)) {
         set(PUSHCORE_CAP_VFG, vfgHw, veyra::pipeline::VfgBackend::runtimeAvailable(rt), "needs an NVIDIA RTX 30, 40 or 50 card",
             "the VFG files are not installed (runtime\\nvidia-vfg)");
     } else {
-        // P633: AMD, Intel and other GPUs: VFG through the engine's DirectML backend (AmdVfg, runtime\amd-vfg), Experimental
+        // P633: AMD, Intel and other GPUs (P832: and NVIDIA RTX 20 / GTX, no native VFG): VFG through the engine's DirectML backend (AmdVfg, runtime\amd-vfg), Experimental
         // behind its self-test (unlock DmlVfg: the first VFG graph on this adapter + driver; a failure falls back to the next
         // method and turns it off until a new driver; off switch PUSHMPC_DISABLE_DMLVFG=1 / Unlocks\DmlVfg = 0)
         const pushmpc::dmlvfg::Decision dv = dmlVfgDecide(d, rt);
@@ -2978,7 +2980,8 @@ struct PushCore {
     // this graph will run the source repair (decided before the build: the graph is then built at k)
     bool repairPlanned() const {
         if (!heldRoute() || !heldEligible || repairEnvOff()) return false;
-        return (tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE) || veyra::pushflow::runtimeInstalled(runtimeDir) || midStreamPossible();
+        // P832: native VFG only (RTX 20 / GTX run DirectML VFG: no NvVFX span stream there)
+        return (tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family)) || veyra::pushflow::runtimeInstalled(runtimeDir) || midStreamPossible();
     }
     // a midpoint span stream can start: AMD FRC on an AMD GPU with the AMF runtime, else FSR 3.1's pair call
     bool midStreamPossible() const {
@@ -3548,8 +3551,9 @@ struct PushCore {
     CommunityTest dmlVfgTest{pmu::Unlock::DmlVfg};
     bool dmlVfgGraph = false;
     bool dmlVfgAllowed() const {
-        if ((ctx.adapter().vendorId == 0x10DE && !dmlVfgTestAny()) || ctx.adapter().isSoftware) return false;
-        return dmlVfgDecide(ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid(), runtimeDir).available;
+        // P832: NVIDIA only without native VFG (RTX 20, GTX), or under the test switch
+        if ((ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family) && !dmlVfgTestAny()) || ctx.adapter().isSoftware) return false;
+        return dmlVfgDecide(ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid(), runtimeDir, family).available;
     }
     bool communityAllowed(pmu::Unlock u, bool files) const {
         const pmu::UnlockDecision d = communityDecision(u, ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid(), files, L"not installed");
@@ -3682,7 +3686,8 @@ struct PushCore {
         if (m < 2) { c.push_back({settings.fgBackend, PUSHCORE_MAX_MULTIPLIER}); return c; }
         const bool nvidia = ctx.adapter().vendorId == 0x10DE, amd = ctx.adapter().vendorId == 0x1002;
         auto add = [&](uint32_t b, uint32_t cap) {
-            if (b == PUSHCORE_FG_VFG && !nvidia && !dmlVfgAllowed()) return;   // P633: DirectML VFG on AMD / Intel / other
+            // P633: DirectML VFG on AMD / Intel / other; P832: and on NVIDIA without native VFG (RTX 20, GTX)
+            if (b == PUSHCORE_FG_VFG && (!nvidia || pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family)) && !dmlVfgAllowed()) return;
             if ((b == PUSHCORE_FG_DLSSG || b == PUSHCORE_FG_NVOF) && !nvidia) return;
             if (b == PUSHCORE_FG_DLSSG && portUnlock() == pmu::Unlock::TuringDlssg && !portDlssgAllowed()) return;
             if (b == PUSHCORE_FG_VPL && ctx.adapter().vendorId != 0x8086) return;
@@ -3887,6 +3892,9 @@ struct PushCore {
         if (options.fg && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg) {
             if (!testBegin(dmlVfgTest)) { lastFailed = engine::FailedBackend::Fg; return fail("DirectML VFG: an earlier self-test did not finish"); }
             dmlVfgGraph = true;
+            // P832: an NVIDIA card without native VFG (RTX 20, GTX): the engine's DirectML VFG eligibility needs the host's word
+            // (patch hunk EnhanceGraphDesc::pushMpcNoNativeVfg); RTX 30+ under the test switch keeps the engine's own knob
+            gd.pushMpcNoNativeVfg = pushmpc::dmlvfg::NvidiaNoNativeVfg(ctx.adapter().vendorId, family);
         }
         helixFgGraph = false;
         if (options.fg && tryFg == PUSHCORE_FG_HELIXFG && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Anr) {
@@ -5802,7 +5810,8 @@ struct PushCore {
         // round 8: the quick-start graph never arms the route (HeldFrames.h RouteArmed), so it never repairs: no span stream
         // (a second VFG effect at the source size, at 4K behind the driver's VSR) in its open, its build or its memory
         if (quickGraph) { veyra::log::info("pushcore", "source repair off on the quick-start graph (the held-frame route never arms here; the full graph has it)"); return; }
-        bool useVfg = tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE;   // tryFg: what this graph runs (runFg is set after the build)
+        // tryFg: what this graph runs (runFg is set after the build); P832: native VFG only (RTX 20 / GTX run DirectML VFG, PushFlow's stream as on AMD)
+        bool useVfg = tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family);
         // PUSHMPC_SPAN_STREAM=fsr | frc (tests: a midpoint stream on any GPU) or flow (PushFlow where VFG would run)
         const char* force = std::getenv("PUSHMPC_SPAN_STREAM");
         const std::string forced = force ? force : "";

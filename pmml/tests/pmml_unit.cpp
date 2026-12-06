@@ -178,7 +178,7 @@ static void vfgAuto() {
     for (auto& r : rs) if (pmml::isVfgTier(r.candidate.tier)) r.ok = false;
     c = pmml::choose(rs, 23.976, 2);
     CHECK(c.ok && c.candidate.tier == "quality");
-    // candidates: GPU EPs with the graphs, only when asked (weights found); never the CPU or DirectML
+    // candidates: GPU EPs with the graphs (DirectML included, 12-06), only when asked (weights found); never the CPU
     std::vector<pmml::DeviceInfo> devs(4);
     devs[0].backend.ep = "webgpu"; devs[0].type = "GPU";
     devs[1].backend.ep = "trt-rtx"; devs[1].type = "GPU";
@@ -186,8 +186,9 @@ static void vfgAuto() {
     devs[3].backend.ep = "dml"; devs[3].type = "GPU";
     auto isV = [](const pmml::Candidate& x) { return pmml::isVfgTier(x.tier); };
     auto cands = pmml::candidatesFor(devs, true);
-    CHECK(std::count_if(cands.begin(), cands.end(), isV) == 6);
-    CHECK(std::none_of(cands.begin(), cands.end(), [&](const pmml::Candidate& x) { return isV(x) && (x.backend.ep == "cpu" || x.backend.ep == "dml" || x.flowOnce); }));
+    CHECK(std::count_if(cands.begin(), cands.end(), isV) == 9);
+    CHECK(std::count_if(cands.begin(), cands.end(), [&](const pmml::Candidate& x) { return isV(x) && x.backend.ep == "dml"; }) == 3);
+    CHECK(std::none_of(cands.begin(), cands.end(), [&](const pmml::Candidate& x) { return isV(x) && (x.backend.ep == "cpu" || x.flowOnce); }));
     cands = pmml::candidatesFor(devs);
     CHECK(std::none_of(cands.begin(), cands.end(), isV));
 }
