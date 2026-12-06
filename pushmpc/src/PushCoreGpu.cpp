@@ -573,8 +573,21 @@ pmu::UnlockDecision communityDecision(pmu::Unlock u, uint32_t vendor, uint32_t d
 // HLX FSR 4 is loaded once per process (the FidelityFX loader finds its provider by name): the folder this process uses
 std::atomic<int> gHlxFsr4Process{0};   // 0 = not decided, 1 = HLX FSR 4, 2 = AMD's (after a failed HLX self-test)
 
+// P643: TEST ONLY switch PUSHMPC_TEST_DMLVFG_ANY=1 (the engine reads the same one): DirectML VFG on an NVIDIA adapter too,
+// to prove the backend on a card here. Read in this one place; unset = no change. Logged once when active.
+bool dmlVfgTestAny() {
+    static const bool on = [] {
+        wchar_t v[4] = {};
+        const bool set = GetEnvironmentVariableW(L"PUSHMPC_TEST_DMLVFG_ANY", v, 4) == 1 && v[0] == L'1';
+        if (set) veyra::log::info("pushcore", "PUSHMPC_TEST_DMLVFG_ANY=1: DirectML VFG allowed on NVIDIA adapters (TEST ONLY)");
+        return set;
+    }();
+    return on;
+}
 // P633: DirectML VFG on a non-NVIDIA adapter (pushmpc/dmlvfg_caps.h): the engine's own file probes + the unlock decision
-pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t vendor, uint32_t device, const LUID& luid, const std::wstring& rt) {
+pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, const LUID& luid, const std::wstring& rt) {
+    // P643: under the test switch an NVIDIA adapter is decided as a non-NVIDIA one (the self-test key keeps the real ids)
+    const uint32_t vendor = (realVendor == 0x10DE && dmlVfgTestAny()) ? 0x1002u : realVendor;
     using veyra::pipeline::VfgAmdDmlBackend;
     pushmpc::dmlvfg::Files f;
     f.compiledIn = VfgAmdDmlBackend::compiledIn();
@@ -585,7 +598,7 @@ pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t vendor, uint32_t device, const L
     const bool off = pmu::ReadUnlockMode(pmu::Unlock::DmlVfg) == pmu::UnlockMode::Off;
     bool allows = false;
     if (vendor != 0x10DE && !off && files) {
-        const pmu::UnlockDecision u = communityDecision(pmu::Unlock::DmlVfg, vendor, device, luid, true, L"DirectML VFG is not installed");
+        const pmu::UnlockDecision u = communityDecision(pmu::Unlock::DmlVfg, realVendor, device, luid, true, L"DirectML VFG is not installed");
         allows = u.on || u.runSelfTest;
     }
     return pushmpc::dmlvfg::Decide(vendor, false, f, off, allows);
@@ -3522,7 +3535,7 @@ struct PushCore {
     CommunityTest dmlVfgTest{pmu::Unlock::DmlVfg};
     bool dmlVfgGraph = false;
     bool dmlVfgAllowed() const {
-        if (ctx.adapter().vendorId == 0x10DE || ctx.adapter().isSoftware) return false;
+        if ((ctx.adapter().vendorId == 0x10DE && !dmlVfgTestAny()) || ctx.adapter().isSoftware) return false;
         return dmlVfgDecide(ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid(), runtimeDir).available;
     }
     bool communityAllowed(pmu::Unlock u, bool files) const {
