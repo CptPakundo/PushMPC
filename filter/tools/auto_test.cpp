@@ -2474,10 +2474,34 @@ int main()
                       L"ladder cost rung (P694 fresh ask): a fresh ask zeroes the seen word, the zero gives no landing (arm: a kept stale seen would land); a kept pending ask or no ask is not fresh",
                       std::format(L"fresh {} kept {} none {}; stale landed {} zeroed landed {}", fr, kp, na, stale.landed, zeroed.landed));
                 // P694 (hole 2): a live apply with no multiplier change under the pending cost ask is a new graph (the epoch moves)
+                // P699: ... the epoch only (orchestrator 12-06), not a new graph
                 const LiveApplyReset lva = LadderLiveApplyReset(false, false, true), lvn = LadderLiveApplyReset(false, false, false), lvm = LadderLiveApplyReset(true, false, true);
-                check(lva.newGraph && !lva.clearHist && !lva.routeHold && !lvn.newGraph && !lvn.clearHist && lvm.newGraph && lvm.clearHist && lvm.routeHold,
-                      L"ladder cost rung (P694 live landing): a live apply with no multiplier change under the pending cost ask is a new graph (arm: no ask -> none; a multiplier change as before)",
-                      std::format(L"ask {} {} {}; none {} {}; mult {} {} {}", lva.newGraph, lva.clearHist, lva.routeHold, lvn.newGraph, lvn.clearHist, lvm.newGraph, lvm.clearHist, lvm.routeHold));
+                check(lva.epochOnly && !lva.newGraph && !lva.clearHist && !lva.routeHold && !lvn.epochOnly && !lvn.newGraph && !lvn.clearHist && lvm.newGraph && !lvm.epochOnly && lvm.clearHist && lvm.routeHold,
+                      L"ladder cost rung (P694/P699 live landing): a live apply with no multiplier change under the pending cost ask moves the epoch only (arm: no ask -> none; a multiplier change is a new graph as before)",
+                      std::format(L"ask only {} new {} {} {}; none {} {} {}; mult {} {} {} {}", lva.epochOnly, lva.newGraph, lva.clearHist, lva.routeHold, lvn.epochOnly, lvn.newGraph, lvn.clearHist, lvm.newGraph, lvm.epochOnly, lvm.clearHist, lvm.routeHold));
+                // P699 (orchestrator 12-06): the live landing's epoch-only bump keeps rung 2 and the half-dead flag (the FG graph keeps its fast
+                // model), keeps the cost ask in the word (no gap) and still lands the ask; arm: a real new graph resets (half-dead gone, rung 2 off)
+                {
+                    LadderWord lw0{ 7, { 1, true, false }, 0, 3, true };
+                    std::atomic<uint64_t> we{ LadderPack(lw0) }, wg{ LadderPack(lw0) }, w2{ LadderPack(lw0) }; std::atomic<uint32_t> mk{ 0 }, mk2{ 0 };
+                    const uint64_t seen0 = we.load();
+                    LadderWordEpochOnly(we, mk); LadderWordNewGraph(wg, -1); LadderWordEpochOnly(w2, mk2); LadderWordEpochOnly(w2, mk2);
+                    const LadderWord ue = LadderUnpack(we.load()), ug = LadderUnpack(wg.load());
+                    LadderCtl ce = ask; ce.halfDead = true; ce.pos = ue.pos; LadderCtl cg = ce;
+                    const bool re = LadderTickTopReset(false, seen0, we.load(), mk.load()), rg = LadderTickTopReset(false, seen0, wg.load(), mk.load()),
+                               r2 = LadderTickTopReset(false, seen0, w2.load(), mk2.load()), rm = LadderTickTopReset(false, seen0, we.load(), mk.load() + 1),
+                               rr = LadderTickTopReset(true, seen0, we.load(), mk.load()), rs0 = LadderTickTopReset(false, seen0, seen0, 0);
+                    if (re) ce = LadderCtlNewGraph(); ce.pos = ue.pos;
+                    if (rg) cg = LadderCtlNewGraph(); cg.pos = ug.pos;
+                    const LadderCostSig sl = LadderCostSigFrom(m, ue.epoch, { ue.epoch, 3, true }, false);
+                    const LadderCtl cl = LadderCtlTick(ce, 8, 250.0, sl);
+                    check(ue.epoch == 8 && mk.load() == 8 && ue.pos.rung2On && ue.pos.level == 1 && ue.costAsk == 3 && ue.costPending && !re && ce.halfDead && ce.costPending &&
+                          sl.landed && !cl.costPending && cl.costTaken == 3 && cl.halfDead && rg && !cg.halfDead && !ug.pos.rung2On && ug.costAsk == 0 && r2 && rm && rr && !rs0,
+                          L"ladder cost rung (P699 live landing = epoch only): rung 2, the half-dead flag and the cost ask stay, the ask lands on the new epoch (arm: a real new graph resets: half-dead gone, rung 2 off, ask cleared; two bumps / a wrong marker / a raised reset reset too)",
+                          std::format(L"epoch {} mark {} r2 {} lvl {} ask {} {}; reset {} halfDead {} pending {}; landed {} -> pending {} taken {} halfDead {}; new graph reset {} halfDead {} r2 {} ask {}; two {} mark {} raised {} none {}",
+                                      ue.epoch, mk.load(), ue.pos.rung2On, ue.pos.level, ue.costAsk, ue.costPending, re, ce.halfDead, ce.costPending, sl.landed, cl.costPending, cl.costTaken, cl.halfDead,
+                                      rg, cg.halfDead, ug.pos.rung2On, ug.costAsk, r2, rm, rr, rs0));
+                }
             }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }

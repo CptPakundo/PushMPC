@@ -3148,6 +3148,14 @@ private:
         m_capAtLastLiveApply = 0; m_halfEvenFor = 0; m_ladderCostNext = 0;   // P667: no carried cap and no evenness from the old graph; P676: no cost step either
         if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level)).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
     }
+    // P699 (orchestrator 12-06): the per-frame-cost step's live landing keeps the FG graph: the epoch only (no ladder reset, rung 2
+    // availability, the half-dead flag, the carried cap and the half's evenness kept); Auto republishes its next cost code
+    std::atomic<uint32_t> m_ladEpochOnlyTo = 0;
+    void LadderEpochOnly()
+    {
+        m_ladderCostNext = 0;
+        pm::LadderWordEpochOnly(m_ladWord, m_ladEpochOnlyTo);
+    }
     // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
     pm::LadderCtl m_ladder;
     std::atomic<bool> m_ladderReset = false;     // P645: Rung2NewGraph's request, consumed at the admission tick top
@@ -3189,7 +3197,11 @@ private:
     bool LadderStore(const pm::LadderCtl& c)
     {
         if (pm::LadderCostFreshAsk(c, m_ladCostMem)) m_ladCostSeen = 0;   // P694: before the publish (Auto may answer the fresh ask at once); a failed store: Auto republishes
-        if (!pm::LadderWordStore(m_ladWord, m_ladSeen, c.pos, c.cap, c.costAsk, c.costPending)) { m_ladderReset = true; return false; }   // P681: + the cost ask (m_ladder owns it)
+        if (!pm::LadderWordStore(m_ladWord, m_ladSeen, c.pos, c.cap, c.costAsk, c.costPending)) {   // P681: + the cost ask (m_ladder owns it)
+            const uint64_t now = m_ladWord.load();   // P699: word first, then the marker; an epoch-only bump keeps the ctl (the next tick redoes the step)
+            if (!pm::LadderEpochOnlyMove(m_ladSeen, now, m_ladEpochOnlyTo.load())) m_ladderReset = true;
+            return false;
+        }
         m_ladder = c; LadCostRemember();   // P683: the cost rung's memory follows every published step
         return true;
     }
@@ -5616,9 +5628,11 @@ void CPushMpcFilter::AdmissionTick()
     // P659 (critic): an epoch moved since the last tick's view also resets m_ladder (a reset consumed against the old word)
     {
         const uint64_t wNow = m_ladWord.load();
-        const bool epochMoved = pm::LadderUnpack(wNow).epoch != pm::LadderUnpack(m_ladSeen).epoch;
+        const uint32_t epochOnlyTo = m_ladEpochOnlyTo.load();   // P699: after the word (the bump stores the marker first)
+        const bool resetRaised = m_ladderReset.exchange(false);
+        const bool reset = pm::LadderTickTopReset(resetRaised, m_ladSeen, wNow, epochOnlyTo);   // P699: an epoch-only bump is no reset
         m_ladSeen = wNow;
-        if (m_ladderReset.exchange(false) || epochMoved) { m_ladder = pm::LadderCtlNewGraph(); m_ladHalfPub = 0; }   // P663: no frozen half survives a new graph
+        if (reset) { m_ladder = pm::LadderCtlNewGraph(); m_ladHalfPub = 0; }   // P663: no frozen half survives a new graph
         // P683 (B2b-1): a source change clears the cost memory (consumed every tick); then the memory re-seeds the cost fields
         // (identity on a ctl that kept them; after a reset the ask, pending + its timer, taken and dead come back)
         const bool srcChanged = m_ladCostClear.exchange(false);
@@ -7600,8 +7614,9 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
         Log(std::format("settings applied live in {:.1f} ms, no rebuild: frame generation x{} (was x{}) on the running graph: {}; output {}x{} x{}", QpcMs(Qpc() - t0), oi.multiplier, was, oi.description, oi.width, oi.height, oi.multiplier));
     } else {
-        // P694: a live apply under the FG ladder's pending upscaler step is a new graph (the epoch moves so the ask can land; the level is kept)
-        if (rs.newGraph) { Rung2NewGraph("live settings change under the upscaler step", -1); Log("FG ladder: the upscaler step's plan applied live: a new graph for the ladder (the step can land) [P694]"); }
+        // P694: a live apply under the FG ladder's pending upscaler step moves the epoch so the ask can land. P699 (orchestrator 12-06): the
+        // epoch ONLY (the FG graph keeps its model: rung 2, the half-dead flag, the level, grace and window history stay)
+        if (rs.epochOnly) { LadderEpochOnly(); Log("FG ladder: the upscaler step's plan applied live: the ladder's epoch moved, its rung kept (the step can land) [P699]"); }
         Log(std::format("settings applied live in {:.1f} ms, no rebuild", QpcMs(Qpc() - t0)));
     }
     SetStatus(L"active: " + Widen(m_oi.description) + std::format(L" (settings applied {}x)", m_reloads));

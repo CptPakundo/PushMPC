@@ -403,13 +403,14 @@ inline LadderCapRead LadderCapReadOnce(int deliveryCap, int ladderCap, bool latc
 // TryApplyLive: what a landed live multiplier change resets. A ladder step (LadderMultStep on the caps the applied settings carried)
 // keeps the position, re-trips and the ladder state (no Rung2NewGraph / AdmissionNewGraph) but still clears the window history and
 // grace (the old multiplier's windows) and keeps the route hold
-struct LiveApplyReset { bool newGraph = false, clearHist = false, routeHold = false; };
-// P694: no multiplier change with the ladder's cost ask pending = a new graph (the capped plan applied live, e.g. a VSR level: the epoch
-// moves so the ask can land; window history and route hold stay)
+struct LiveApplyReset { bool newGraph = false, clearHist = false, routeHold = false, epochOnly = false; };
+// P694: no multiplier change with the ladder's cost ask pending: the capped plan applied live (e.g. a VSR level) moves the epoch so the
+// ask can land; window history and route hold stay. P699 (orchestrator 12-06): the EPOCH ONLY (LadderWordEpochOnly), not a new graph:
+// the FG graph keeps its model, so rung 2 and the half-dead flag stay true
 inline LiveApplyReset LadderLiveApplyReset(bool multChanged, bool ladderStep, bool costPending = false)
 {
-    if (!multChanged) return { costPending, false, false };
-    return { !ladderStep, true, true };
+    if (!multChanged) return { false, false, false, costPending };
+    return { !ladderStep, true, true, false };
 }
 // P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is live-able when it is the same graph
 // once its multiplier is set to the running one, and its multiplier is no higher than the graph's built one (the ~7080 rule pushcore
@@ -559,6 +560,33 @@ inline uint64_t LadderWordNewGraph(AtomicU64& word, int level)
         n.epoch = o.epoch + 1; n.pos.level = level < 0 ? o.pos.level : level;
         if (word.compare_exchange_weak(cur, LadderPack(n))) return cur;
     }
+}
+// P699 (orchestrator 12-06): the live landing of the per-frame-cost step keeps the FG graph (a live VSR-level / upscaler apply does not
+// change it): the EPOCH ONLY moves (the ask can land), every other field stays (rung 2, the half, the cap, the cost ask). The marker
+// (epochOnlyTo = the new epoch) is stored BEFORE each exchange; readers read the word first, then the marker
+template <class AtomicU64, class AtomicU32>
+inline uint64_t LadderWordEpochOnly(AtomicU64& word, AtomicU32& epochOnlyTo)
+{
+    uint64_t cur = word.load();
+    for (;;) {
+        LadderWord n = LadderUnpack(cur); n.epoch += 1;
+        epochOnlyTo = n.epoch;
+        const uint64_t next = LadderPack(n);
+        if (word.compare_exchange_weak(cur, next)) return next;
+    }
+}
+// the word moved by exactly one epoch-only bump since seen (every other bit equal, the marker names the new epoch)
+inline bool LadderEpochOnlyMove(uint64_t seen, uint64_t now, uint32_t epochOnlyTo)
+{
+    const uint32_t es = uint32_t(seen >> 32), en = uint32_t(now >> 32);
+    return en == es + 1 && en == epochOnlyTo && uint32_t(seen) == uint32_t(now);
+}
+// the admission tick top's reset: the copier's request, or the epoch moved by anything but one epoch-only bump (the ctl keeps halfDead,
+// the cost fields and the re-trip counts across an epoch-only bump; rung 2 / the half / the cap are re-read from the word, which kept them)
+inline bool LadderTickTopReset(bool resetRaised, uint64_t seen, uint64_t now, uint32_t epochOnlyTo)
+{
+    if (resetRaised) return true;
+    return uint32_t(seen >> 32) != uint32_t(now >> 32) && !LadderEpochOnlyMove(seen, now, epochOnlyTo);
 }
 // the level sent from one read of the word (replaces LadderSentConsistent's re-read loop)
 inline int LadderSentWord(uint64_t v, bool rung2Avail) { const LadderWord w = LadderUnpack(v); return LadderLevelSent(LadderWanted(w.pos.level, w.pos.rung2On), rung2Avail); }
