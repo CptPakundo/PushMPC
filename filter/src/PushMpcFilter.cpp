@@ -3149,6 +3149,7 @@ private:
         // P721: the new graph keeps the cost ask + pending unless a source change is pending (closes the one-tick gap where Auto read ask 0
         // between the landing swap's retire and the next admission tick's re-seed; the re-seed brought the same bits back)
         if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level, !m_ladCostClear.load())).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
+        m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial (the delivery side reads them the other way round)
         m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
     }
     // P699 (orchestrator 12-06): the per-frame-cost step's live landing keeps the FG graph: the epoch only (no ladder reset, rung 2
@@ -3158,9 +3159,13 @@ private:
     {
         m_ladderCostNext = 0;
         pm::LadderWordEpochOnly(m_ladWord, m_ladEpochOnlyTo);
+        m_ladLandQpc = Qpc();   // P749: the landing clock first, then the serial
         m_ladWakeSerial++;   // P745: Auto republishes the cost code within ~50 ms (not up to 1 s)
     }
     std::atomic<uint32_t> m_ladWakeSerial = 0;   // P745: bumped at every ladder new graph / epoch-only landing; wakes Auto's tick (as m_rateSerial does)
+    std::atomic<int64_t> m_ladLandQpc = 0;       // P749: the last landing's clock (stored before the serial bump)
+    std::atomic<uint32_t> m_ladCostPubFor = 0;   // P749: the landing serial Auto read at the top of the tick that last published the cost code
+    uint32_t m_ladHoldLogged = 0;                // P749: delivery thread: the landing serial the hold line was logged for (once per landing)
     // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
     pm::LadderCtl m_ladder;
     std::atomic<bool> m_ladderReset = false;     // P645: Rung2NewGraph's request, consumed at the admission tick top
@@ -5975,6 +5980,13 @@ void CPushMpcFilter::AdmissionTick()
     }
     // the step down (P455: one place for every rule; the history, the backoff and the log line as before)
     auto stepDown = [&](const char* rule, bool backstop = false, bool costRelease = false) {
+        {   // P749: no rung after a landing until Auto republished the cost code for it (or 1 s); serial first, then the clock
+            const uint32_t landSer = m_ladWakeSerial.load(); const int64_t landQ = m_ladLandQpc.load();
+            if (pm::LadderPostLandHeld(backstop, landSer, m_ladCostPubFor.load(), landQ ? QpcMs(q - landQ) : pm::kPostLandHoldMs)) {
+                if (m_ladHoldLogged != landSer) { m_ladHoldLogged = landSer; Log("FG ladder: a landing came in and Auto has not republished the upscaler step yet -> no rung for up to 1 s [P749]"); }
+                return;   // as LadderStepHeld: no step, reset, count or trace row
+            }
+        }
         if (pm::LadderStepHeld(m_ladder, backstop, costRelease)) return;   // P648: LadderCtlDown takes no step while the half is pending: no reset, count or log either; P681: nor while the cost rung is
         uint32_t p = 0, l = 0;
         const int nWin = m_admHistN;
@@ -6948,7 +6960,7 @@ void CPushMpcFilter::AutoLoop()
     pm::LiveAccum ladAcc; int64_t ladPrevQ = 0, ladTdSeen = 0, ladAskQpc = 0;   // P607: accumulated live-rung time; apply asked while latched
     PushCoreSettings beforeUpgrade = {};
     pm::LadderWord ladTickWord; pm::LadderCapRead ladCapRead; int builtMultNow = 0;   // P667: the tick's one ladder-word read, the cap Decide got, the built multiplier
-    uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen, ladWoke = m_ladWakeSerial.load();
+    uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen, ladWoke = m_ladWakeSerial.load(), ladSerTick = 0;
     // one tick a second; a playback-rate change wakes it within 50 ms (round 2, F9: it waited up to 1 s on the old graph); P745: so does a
     // ladder new graph / epoch-only landing (the cost code it zeroed is republished at once, not up to 1 s later)
     auto tickWait = [&]() {
@@ -7130,6 +7142,7 @@ void CPushMpcFilter::AutoLoop()
         {   // P603 (P591 Left b): the swap behind the live rung (rung 2 on, or an FG level > 0) held >= 10 s: Auto then sees no rung 2
             // (the true tier cost -> the cheaper graph); the latch holds through the swap and clears at its retire (Rung2SwapLatch)
             const int64_t lq = Qpc();
+            ladSerTick = m_ladWakeSerial.load();   // P749: the landing serial BEFORE the word read (published with the cost code)
             ladTickWord = LadNow();   // P659/P667: ONE read of the word per tick: the live rung (the half counts) and the ladder cap
             const bool liveOn = pm::LadderLiveRungOn(ladTickWord.pos);
             const int64_t td = m_lastTeardownQpc.load();
@@ -7190,6 +7203,7 @@ void CPushMpcFilter::AutoLoop()
                     nextCode = pm::LadderUpCapNext(c, ladTickWord.costAsk, [&](int k) { pm::Costs ct = costs; ct.ladderUpCap = k; return pm::Decide(ts, src, d, ct, g); });
                 }
                 m_ladderCostNext = nextCode;
+                m_ladCostPubFor = ladSerTick;   // P749: after the code (the delivery side's hold ends on this)
             }
         }
         PublishNotes(s, c);

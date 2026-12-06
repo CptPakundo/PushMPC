@@ -263,6 +263,12 @@ inline int LadderCostDeliverCode(bool live, int next, bool swapOpen) { return li
 // P745 (retire lag): Auto's 1 s tick wakes early on a playback-rate change OR a ladder new graph / epoch-only landing (the cost code is
 // zeroed there and republished only by Auto's tick: waking it within ~50 ms keeps the first post-landing step from skipping the cost rung)
 inline bool AutoTickWakes(uint32_t rateWoke, uint32_t rateNow, uint32_t ladWoke, uint32_t ladNow) { return rateNow != rateWoke || ladNow != ladWoke; }
+// P749 (hold until republished): after a ladder landing (new graph or epoch-only; landSerial = m_ladWakeSerial) the step-down takes no
+// rung (frame-rate, half, 2X or rung 2) until Auto has published its cost code for that landing (pubFor = the serial Auto read at the
+// top of the tick that published) or kPostLandHoldMs passed; the catastrophic backstop still steps. A negative age (the landing came in
+// after the window's clock was read) counts as 0 (held)
+inline constexpr double kPostLandHoldMs = 1000.0;
+inline bool LadderPostLandHeld(bool backstop, uint32_t landSerial, uint32_t pubFor, double sinceLandMs) { return !backstop && landSerial != pubFor && std::max(0.0, sinceLandMs) < kPostLandHoldMs; }
 // P726 (orchestrator 12-06): while ANY swap is open (start..retire or abandon, the quick start included) the ladder takes no step at all
 // (no cost rung, half, 2X, rung 2 or frame-rate rung, no up-step) and the window is not counted (it measures the swap transient); only the
 // catastrophic backstop (screen gate on, level < 2) steps, checked first. After the landing the windows are judged again, the cost rung first.

@@ -2452,6 +2452,12 @@ int main()
                 check(wLad && wRate && !wNone,
                       L"ladder (P745): a landing (ladder serial moved) wakes Auto's tick like a rate change; arm: nothing moved -> no early tick",
                       std::format(L"ladder {} rate {} none {}", wLad, wRate, wNone));
+                // P749 (hold until republished): no rung after a landing until Auto published for it or 1 s passed; the backstop steps
+                const bool hHeld = LadderPostLandHeld(false, 8, 7, 200.0), hNeg = LadderPostLandHeld(false, 8, 7, -5.0), hPub = LadderPostLandHeld(false, 8, 8, 200.0),
+                           hOld = LadderPostLandHeld(false, 8, 7, kPostLandHoldMs), hBack = LadderPostLandHeld(true, 8, 7, 200.0);
+                check(hHeld && hNeg && !hPub && !hOld && !hBack,
+                      L"ladder (P749): after a landing no rung until Auto republished the cost code (or 1 s); arms: republished / 1 s / backstop -> not held",
+                      std::format(L"held {} neg {} republished {} 1s {} backstop {}", hHeld, hNeg, hPub, hOld, hBack));
             }
             {   // P733: the five switch rows through LadderTickTop (each with a flipping arm), plus the stuck-swap row
                 LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;
