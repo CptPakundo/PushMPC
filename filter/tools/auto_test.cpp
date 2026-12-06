@@ -3365,6 +3365,35 @@ int main()
             const auto all = FitOsdLines(OsdLinesFor(OsdDetail::Stats, l8), one, wide, kOsdCbLines);
             check(all.size() == size_t(kOsdCbLines) && all[2].find(L"why:") != std::wstring::npos && all.back().starts_with(L"in: 0 skipped"),
                   L"P836 Detailed + stats with a change line: 8 lines, the change line kept, the display-timing note is the one left out", all.empty() ? L"" : all.back());
+            // P851: each fact once: GPU time only in the facts line; the picture class not in the facts line while "Auto now" checks it
+            check(j(0).find(L"GPU") == std::wstring::npos, L"P851 stats line 1 has no GPU time (the facts line has it)", j(0));
+            {
+                OsdLinesIn lp; lp.facts = fs; lp.autoNow = OsdAutoNowSegments({ L"checking that the step up holds", L"checking the picture: drawn animation (3 of 5 s)" });
+                const auto fp = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, lp), one, 1e9);
+                lp.autoNow = OsdAutoNowSegments({ L"steady, nothing to check" });
+                const auto fq = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, lp), one, 1e9);
+                const auto count = [](const std::vector<std::wstring>& v, const wchar_t* w) { size_t n = 0; for (const auto& t : v) for (size_t p = t.find(w); p != std::wstring::npos; p = t.find(w, p + 1)) ++n; return n; };
+                check(fp.size() == 2 && count(fp, L"drawn animation") == 1 && fp[1].find(L"GPU 9.4 of 41.7 ms") != std::wstring::npos
+                      && fq.size() == 2 && count(fq, L"drawn animation") == 1 && fq[1].ends_with(L"drawn animation"),
+                      L"P851 picture class once: left out of the facts while Auto now checks it, kept otherwise", fp.size() > 1 ? fp[1] : L"");
+                OsdLinesIn lh; lh.run = { { L"72 fps", L"", L"" }, { L"SDR\u2192HDR", L"", L"" } };
+                lh.facts = OsdFactsSegments([&] { OsdFacts h = f; h.peakNits = 0; return h; }());
+                const auto fh = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, lh), one, 1e9);
+                check(fh.size() == 2 && count(fh, L"SDR\u2192HDR") == 1 && fh[1].ends_with(L"drawn animation") && fh[1].find(L"GPU 9.4") != std::wstring::npos,
+                      L"P851 SDR->HDR once: line 1 has it, the facts line leaves it out", fh.size() > 1 ? fh[1] : L"");
+            }
+        }
+        {   // P851: the step-down level in the change line, with a plain reason
+            OsdState a; a.fg = true; a.fgMethod = FgMethod::Dlssg; a.multiplier = 3;
+            OsdState b1 = a; b1.fgLevel = 1; OsdState b2 = a; b2.fgLevel = 2;
+            const std::wstring s1 = FitOsdLine(OsdChangeSegments(a, b1, nv, OsdWhy::GpuOver), one, 1e9);
+            const std::wstring s2 = FitOsdLine(OsdChangeSegments(b1, b2, nv, OsdWhy::GpuOver), one, 1e9);
+            const std::wstring s0 = FitOsdLine(OsdChangeSegments(b2, a, nv, OsdWhy::DeliveryOk), one, 1e9);
+            check(s1 == L"step-down level 0 \u2192 1: 2x for now \u00B7 why: the GPU could not keep up"
+                  && s2 == L"step-down level 1 \u2192 2: no generated frames for now \u00B7 why: the GPU could not keep up"
+                  && s0 == L"step-down level 2 \u2192 0: back to 3x \u00B7 why: frames are delivered in time again"
+                  && OsdChangeSegments(a, a, nv, OsdWhy::GpuOver).empty() && OsdGlyphsOk(s1),
+                  L"P851 change line: step-down level with a plain reason; no level change -> nothing", s1 + L" / " + s0);
         }
         // P814b: the box layout FillOsd and the picture tool share (advance 20 atlas px per glyph, cell 48, 1920x1080)
         {

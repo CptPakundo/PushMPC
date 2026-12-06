@@ -72,6 +72,8 @@
 #define IDC_PM_PRESET        1117
 #define IDC_PM_GRAIN_LBL     1118
 #define IDC_PM_GRAIN         1119
+#define IDC_PM_OSDDETAIL_LBL 1120
+#define IDC_PM_OSDDETAIL     1121
 #define IDC_AB_DIAG          1106
 #define IDC_AB_DIAG_NOTE     1107
 #define IDC_AB_UPDATE        1108

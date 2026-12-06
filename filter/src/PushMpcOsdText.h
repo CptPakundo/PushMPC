@@ -88,6 +88,7 @@ struct OsdState {
     int animeModel = -1;
     std::wstring srVersion;
     bool hdr = false, vrr = false, battery = false;
+    int fgLevel = 0;                   // P851: the delivery ladder's step-down level (0 none, 1 = 2x for now, 2 = no generated frames for now)
 };
 // runtime: the runtime manifest's version ("veyra-2.2.1-nvidia"); pushfpsLayer: the core manifest's pushfps-layer= (P846: the
 // PushFPS layer the Veyra engine carries, "4.7.1"; empty when the manifest does not name it)
@@ -256,6 +257,13 @@ inline std::vector<OsdSeg> OsdChangeSegments(const OsdState& was, const OsdState
             v.push_back({ FgText(now, g, true) + L" " + FgQualityText(was) + ar + FgQualityText(now), L"", L"" });
         else v.push_back({ fgFull(was) + ar + fgFull(now), L"", L"" });
     }
+    // P851: the step-down level (line 1 keeps the set multiplier; this says what is delivered for now)
+    if (was.fg && now.fg && was.fgLevel != now.fgLevel) {
+        const int lv = std::clamp(now.fgLevel, 0, 2);
+        const std::wstring what = lv == 1 ? std::wstring(L"2x for now") : lv == 2 ? std::wstring(L"no generated frames for now")
+                                : L"back to " + std::to_wstring(now.multiplier) + L"x";
+        v.push_back({ L"step-down level " + std::to_wstring(std::clamp(was.fgLevel, 0, 2)) + ar + std::to_wstring(lv) + L": " + what, L"", L"" });
+    }
     auto srFull = [&](const OsdState& s) {
         if (!s.sr) return std::wstring(L"upscaling off");
         const std::wstring tail = SrTail(s); return SrFullName(s.srMethod, s.animeModel) + (tail.empty() ? std::wstring() : L" " + tail); };
@@ -310,7 +318,18 @@ struct OsdLinesIn {
 inline std::vector<std::vector<OsdSeg>> OsdLinesFor(OsdDetail d, const OsdLinesIn& in)
 {
     std::vector<std::vector<OsdSeg>> l = { in.run, in.versions, in.change };
-    if (d >= OsdDetail::Detailed) { l.push_back(in.autoNow); l.push_back(in.facts); }
+    if (d >= OsdDetail::Detailed) {
+        // P851: each fact once: a facts segment "Auto now" already says (the picture class while its check runs) or line 1 already
+        // shows as the same segment (SDR->HDR) is left out
+        std::vector<OsdSeg> facts;
+        for (const auto& f : in.facts) {
+            bool said = false;
+            for (const auto& a : in.autoNow) said = said || (!f.name.empty() && a.name.find(f.name) != std::wstring::npos);
+            for (const auto& r : in.run) said = said || (!f.name.empty() && r.name == f.name);
+            if (!said) facts.push_back(f);
+        }
+        l.push_back(in.autoNow); l.push_back(facts);
+    }
     if (d >= OsdDetail::Stats) for (const auto& s : in.stats) l.push_back(s);
     return l;
 }
@@ -437,7 +456,7 @@ inline std::vector<std::vector<OsdSeg>> OsdStatsLines(const OsdStats& s)
         v.push_back({ std::wstring(b) + (s.cadence.empty() ? L"" : L" " + OsdAscii(s.cadence, 16)) + (s.format.empty() ? L"" : L" " + OsdAscii(s.format, 20)), L"", L"" });
         swprintf(b, 128, L"out %.1f fps", s.outFps); v.push_back({ b, L"", L"" });
         if (s.queue >= 0) v.push_back({ L"queue " + std::to_wstring(s.queue), L"", L"" });
-        if (s.gpuMs > 0 && s.intervalMs > 0) { swprintf(b, 128, L"GPU %.1f of %.1f ms", s.gpuMs, s.intervalMs); v.push_back({ b, L"", L"" }); }
+        // P851: GPU time is in the facts line (always shown with the stats), not repeated here
         l.push_back(v);
     }
     {   // frame times over the last 2 s

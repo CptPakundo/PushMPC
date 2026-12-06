@@ -7052,6 +7052,7 @@ void CPushMpcFilter::AutoLoop()
                 st.fgQuality = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
                 st.sr = c.sr; st.srMethod = c.srMethod; st.srLevel = c.srLevel; st.animeModel = c.animeModel;
                 st.hdr = c.hdr; st.vrr = d.vrr; st.battery = d.battery;
+                st.fgLevel = st.fg ? std::clamp(m_fgLevel.load(), 0, 2) : 0;   // P851: the step-down level for the change line
                 ReadOsdMethodVersions(st);
                 st.fgVersion = st.fg ? m_osdFgVer : std::wstring(); st.srVersion = st.sr ? m_osdSrVer : std::wstring();
                 run = pm::OsdRunSegments(st, labelGpu, fps);
@@ -7075,7 +7076,9 @@ void CPushMpcFilter::AutoLoop()
                     if (!fresh) m_osdWhyNote.clear();
                     if (why == pm::OsdWhy::None)
                         why = m_osdShown.battery != st.battery ? (st.battery ? pm::OsdWhy::Battery : pm::OsdWhy::Mains)
-                            : m_osdShown.vrr != st.vrr ? pm::OsdWhy::Vrr : pm::OsdWhy::None;
+                            : m_osdShown.vrr != st.vrr ? pm::OsdWhy::Vrr
+                            : m_osdShown.fgLevel != st.fgLevel ? (st.fgLevel > m_osdShown.fgLevel ? pm::OsdWhy::GpuOver : pm::OsdWhy::DeliveryOk)   // P851: the step-down ladder
+                            : pm::OsdWhy::None;
                     // a second step inside the window (the multiplier first, the running method a tick later): one line from
                     // the state before the first step, its reason kept unless this step names its own
                     if (nowMs >= m_osdChangeUntil) { m_osdWas = m_osdShown; m_osdChangeWhy = why; m_osdChangeNote = m_osdWhyNote; }
@@ -7732,6 +7735,7 @@ public:
         FillCombo(m_Dlg, IDC_PM_HDRMETHOD, { L"Auto (PushMPC curve)", L"RTX Video HDR" });
         FillCombo(m_Dlg, IDC_PM_DISPPEAK, { L"Auto", L"400", L"600", L"1000" });
         FillCombo(m_Dlg, IDC_PM_OSD, { L"Off", L"Brief at start", L"Always" });
+        FillCombo(m_Dlg, IDC_PM_OSDDETAIL, { L"Basic", L"Detailed", L"Detailed + stats" });   // pm::OsdDetail order
         FillCombo(m_Dlg, IDC_PM_BATTERY, { L"Light", L"Same as plugged in" });
         // what Auto spends the GPU on first (pm::AutoPreset order: Visuals, Smoothness)
         FillCombo(m_Dlg, IDC_PM_PRESET, { pm::AutoPresetLabel(pm::AutoPreset::Visuals), pm::AutoPresetLabel(pm::AutoPreset::Smoothness) });
@@ -7959,6 +7963,7 @@ private:
         ComboSet(m_Dlg, IDC_PM_HDRMETHOD, int(s.hdrMethod));
         SetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, s.displayPeak ? std::to_wstring(s.displayPeak).c_str() : L"Auto");
         ComboSet(m_Dlg, IDC_PM_OSD, int(s.osd));
+        ComboSet(m_Dlg, IDC_PM_OSDDETAIL, int(s.osdDetail));
         ComboSet(m_Dlg, IDC_PM_BATTERY, int(s.onBattery));
         ComboSet(m_Dlg, IDC_PM_PRESET, int(s.preset));
         ComboSet(m_Dlg, IDC_PM_FGQ, s.fgQuality == pm::FgQuality::Auto ? 0 : int(s.fgQuality) + 1);
@@ -7997,7 +8002,7 @@ private:
         s.hdrMethod = pm::HdrMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRMETHOD), 0, 1));
         s.sdrGamma24 = pm::LoadSettings().sdrGamma24;   // registry only
         s.osd = pm::OsdMode(std::clamp(ComboSel(m_Dlg, IDC_PM_OSD), 0, 2));
-        s.osdDetail = pm::LoadSettings().osdDetail;   // P836: registry only until the page has its Detail combo
+        s.osdDetail = pm::OsdDetail(std::clamp(ComboSel(m_Dlg, IDC_PM_OSDDETAIL), 0, 2));
         s.onBattery = pm::BatteryMode(std::clamp(ComboSel(m_Dlg, IDC_PM_BATTERY), 0, 1));
         { wchar_t b[32] = {}; GetDlgItemTextW(m_Dlg, IDC_PM_DISPPEAK, b, 32); const int p = _wtoi(b); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
         { const int pr = ComboSel(m_Dlg, IDC_PM_PRESET); s.preset = pr == int(pm::AutoPreset::Smoothness) ? pm::AutoPreset::Smoothness : pm::AutoPreset::Visuals; }
@@ -8037,7 +8042,7 @@ private:
                         IDC_PM_STYLE_LBL, IDC_PM_STYLE, IDC_PM_DEBAND_LBL, IDC_PM_DEBAND, IDC_PM_DBSTR_LBL, IDC_PM_DBSTR, IDC_PM_GRAIN_LBL, IDC_PM_GRAIN, IDC_PM_DEBAND_NOW,
                         IDC_PM_FGMETHOD_LBL, IDC_PM_FGMETHOD, IDC_PM_VRR_LBL, IDC_PM_VRR, IDC_PM_UPSCALER_LBL, IDC_PM_UPSCALER, IDC_PM_CAPS_NOTE,
                         IDC_PM_HDRMETHOD_LBL, IDC_PM_HDRMETHOD, IDC_PM_HDRLIMIT, IDC_PM_DISPPEAK_LBL, IDC_PM_DISPPEAK,
-                        IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
+                        IDC_PM_OSD_LBL, IDC_PM_OSD, IDC_PM_OSDDETAIL_LBL, IDC_PM_OSDDETAIL, IDC_PM_BATTERY_LBL, IDC_PM_BATTERY, IDC_PM_GSYNC_NOTE, IDC_PM_SUBHOLD_LBL, IDC_PM_SUBHOLD, IDC_PM_SUBHOLD_NOTE, IDC_PM_HUDLOCK_LBL, IDC_PM_HUDLOCK, IDC_PM_HUDLOCK_NOTE,
                         IDC_PM_ANIM_LBL, IDC_PM_ANIM, IDC_PM_ANIM_NOTE, IDC_PM_ANIMMODE_LBL, IDC_PM_ANIMMODE, IDC_PM_ANIMMODE_NOTE,
                         IDC_PM_FLASH_LBL, IDC_PM_FLASH, IDC_PM_FLASH_NOTE, IDC_PM_POPIN_LBL, IDC_PM_POPIN, IDC_PM_POPIN_NOTE })
             ShowWindow(GetDlgItem(m_Dlg, id), on ? SW_SHOW : SW_HIDE);

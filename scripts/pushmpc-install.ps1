@@ -2018,10 +2018,17 @@ function Invoke-Stage {
     elseif ($RequireNvof) { Fail "pushcore.dll was built WITHOUT NVIDIA optical flow (no NVOF SDK headers): NVIDIA VFG would not start. Not staged (-RequireNvof)." }
     else { Warn "pushcore.dll was built WITHOUT NVIDIA optical flow (no NVOF SDK headers): NVIDIA VFG will not start, Auto falls back to DLSS-G." }
     # RC2 F6: the core is the same for every GPU: both runtime packages are named (the install picks one by vendor)
-    Write-Manifest $c @{ component = 'core'; version = "$filterVersion+veyra$engineVer"; engine = $engineName; 'engine-version' = $engineVer; 'requires-runtime' = ($Packages.NVIDIA.Version + '|' + $Packages.AMD.Version)
-                         'runtime-package-nvidia' = $Packages.NVIDIA.Url; 'runtime-sha256-nvidia' = $Packages.NVIDIA.Sha256
-                         'runtime-package-amd' = $Packages.AMD.Url; 'runtime-sha256-amd' = $Packages.AMD.Sha256
-                         'runtime-subset' = $Runtime.Subset; abi = '3'; nvof = $(if ($nvof) { '1' } else { '0' }) }
+    $coreKv = @{ component = 'core'; version = "$filterVersion+veyra$engineVer"; engine = $engineName; 'engine-version' = $engineVer; 'requires-runtime' = ($Packages.NVIDIA.Version + '|' + $Packages.AMD.Version)
+                 'runtime-package-nvidia' = $Packages.NVIDIA.Url; 'runtime-sha256-nvidia' = $Packages.NVIDIA.Sha256
+                 'runtime-package-amd' = $Packages.AMD.Url; 'runtime-sha256-amd' = $Packages.AMD.Sha256
+                 'runtime-subset' = $Runtime.Subset; abi = '3'; nvof = $(if ($nvof) { '1' } else { '0' }) }
+    # the PushFPS layer inside the engine (the status box names it): engine-pin.json's pushfpsVersion, never a constant
+    $pinFile = Join-Path $here 'engine-pin.json'
+    if (Test-Path -LiteralPath $pinFile) {
+        $pfv = [string](Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).pushfpsVersion
+        if ($pfv) { $coreKv['pushfps-layer'] = $pfv }
+    }
+    Write-Manifest $c $coreKv
     # The runtime is never part of a release. -WithRuntime stages it too, for a developer's local install from a
     # package already on disk (-PackageCache / -RuntimePackage); "package" leaves it out either way.
     if ($WithRuntime) {
