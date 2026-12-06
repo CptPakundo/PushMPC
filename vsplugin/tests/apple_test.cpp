@@ -294,6 +294,9 @@ static void TestSelection()
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg && c.why.find("not measured yet") != std::string::npos, "unmeasured: apple: %s", c.why.c_str());
     ml.mlVfgK = 0;   // also the probe Enhance asks again with when MlCreate declined VFG-EMA for the clip (pushmpc_vs.cpp)
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && c.why.find("does not fit") != std::string::npos, "does not fit: apple: %s", c.why.c_str());
+    ml.mlVfgK = 1;   // P791: VfgOnlyEstimate's x1 (display rate not above the clip's): say so, not "does not fit at x2"
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && c.why.find("x1 at this rate") != std::string::npos && c.why.find("does not fit") == std::string::npos, "x1: apple: %s", c.why.c_str());
+    ml.mlVfgK = 0;
     ml.mlVfgK = 2;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg && c.interp == "vfg" && c.why.find("ahead of VideoToolbox") != std::string::npos, "fits: VFG-EMA: %s", c.why.c_str());
     c = SelectBackend("apple", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg, "apple asked: apple");
@@ -340,6 +343,19 @@ static void TestSelection()
         nv.mlAvailable = false;
         CHECK(PickInterp(nv, &w) == "", "pinned but no pmml runtime: optical flow: %s", w.c_str());
     }
+    {   // P791: the Linux x1 check (MlMeasuredMultiplier's non-VFG path returns 1 when MlPassesThrough, before the cache)
+        CHECK(MlPassesThrough(0, 50, 60) && MlPassesThrough(0, 60, 60), "Auto, 50 / 60 fps on 60 Hz: x1 (the clip passes through)");
+        CHECK(!MlPassesThrough(0, 24, 60) && !MlPassesThrough(0, 23.976, 48), "Auto, 24 on 60 Hz / 23.976 on 48 Hz: not x1");
+        CHECK(!MlPassesThrough(3, 60, 60) && !MlPassesThrough(0, 60, 0), "smoother 3 at 60 / 60, or the display unknown (x2): not x1");
+        CHECK(MlPassesThrough(0, 0, 23.976) && !MlPassesThrough(0, 0, 48), "no rate: MlCreate's 23.976 (x1 on 23.976 Hz, x2 on 48 Hz)");
+        // what the 1 does in PickInterp (Linux, no VFG): not pinned, no optical-flow fit -> pmml passes through; pinned: says x1
+        BackendProbe nv; nv.nvidiaBuilt = nv.pushcoreLoaded = true; nv.nvidiaNoFg = true; nv.gpuFamily = 4; nv.mlBuilt = nv.mlAvailable = true;
+        nv.nvidiaNvof = true; nv.nvofK = 1; nv.mlK = 1;
+        std::string w;
+        CHECK(PickInterp(nv, &w) == "ml" && w == "RIFE through pmml", "mlK 1, optical flow x1: pmml (passes through): %s", w.c_str());
+        nv.mlVfgPinned = true;
+        CHECK(PickInterp(nv, &w) == "ml" && w.find("x1 at this rate") != std::string::npos && w.find("no measured fit") == std::string::npos, "pinned, mlK 1: x1 at this rate: %s", w.c_str());
+    }
     CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
     CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");
     // P734: one VFG-EMA row rule for MlMeasuredMultiplier and MlCreate from the same fg_method (VfgRowsFor), the create-fail
@@ -371,6 +387,62 @@ static void TestSelection()
         CHECK(tiers(r) == "vfg16 ", "not pinned: gate-passed vfg* only: %s", tiers(r).c_str());
         r = { { true, { "vfg17", "" } } }; VfgOnlyRows(&r, true);
         CHECK(r.empty(), "pinned, only a pre-gate row: none (the multiplier reads -1, not measured since the gate)");
+    }
+    {   // P783: the Mac's whole VFG-EMA estimate (VfgOnlyEstimate, MlMeasuredMultiplier's vfgOnly body) = what MlCreate runs
+        struct Cand { std::string tier, variant, backend; };
+        struct Res { bool ok; Cand candidate; double perT; };   // cost at m: (m - 1) x perT (pmml's per-t form, no pack)
+        struct Ch { bool ok = false; int multiplier = 1; };
+        auto cost = [](const Res& x, int m) { return (m - 1) * x.perT; };
+        // pmml::choose's loop: from max(2, wantK) down to 2, the best rank (vfg* all equal) then the cheaper, within 0.8 of the frame
+        auto choose = [&](const std::vector<Res>& rs, double fps, int wantK) {
+            Ch c; const double budget = 0.8 * 1000.0 / fps;
+            for (int m = std::max(2, wantK); m >= 2; --m) {
+                const Res* pick = nullptr;
+                for (const auto& x : rs) if (x.ok && cost(x, m) <= budget && (!pick || cost(x, m) < cost(*pick, m))) pick = &x;
+                if (pick) { c.ok = true; c.multiplier = m; return c; }
+            }
+            return c;
+        };
+        auto rank = [](const Cand&) { return 16; };
+        auto est = [&](const std::vector<Res>& rs, const VfgOnlyAsk& q, bool* fits = nullptr) {
+            return VfgOnlyEstimate(rs, q, choose, [&](const Res& x) { return x.candidate.backend == q.reqBackend; }, rank, cost, fits);
+        };
+        const std::vector<Res> fast = { { true, { "vfg384", "default", "coreml" }, 2.0 } };    // fits x5 at 24 fps (budget 33.3 ms)
+        const std::vector<Res> slow = { { true, { "vfg384", "default", "coreml" }, 100.0 } };  // fits nothing
+        VfgOnlyAsk q; q.fps = 24; q.displayHz = 120; q.method = "Auto";
+        bool fits = false;
+        CHECK(est(fast, q, &fits) == 5 && fits, "Auto, a fit at 24 fps on 120 Hz: x5 measured");
+        // (1a) Auto without VFG-EMA's weights: MlCreate drops its rows and declines -> -1; arm: the pin keeps its rows
+        q.weightsFound = false;
+        CHECK(est(fast, q) == -1, "Auto, weights missing: -1 (MlCreate declines: VideoToolbox)");
+        q.pinned = true; q.method = "VFG-EMA";
+        CHECK(est(fast, q) == 5, "pinned, weights missing: the pin still runs (MlCreate does not drop a pin's rows)");
+        q.pinned = false; q.method = "Auto"; q.weightsFound = true;
+        // (1b) ml_backend set: MlCreate skips choose; a VFG word runs its best gate-passed row there at pinK (x2), not x5
+        q.method = "VFG-EMA"; q.reqBackend = "coreml";
+        CHECK(est(fast, q, &fits) == 2 && fits, "ml_backend + VFG word, a gate-passed row there: pinK x2 (keeps up), not choose's x5");
+        q.fixedK = 3;
+        CHECK(est(slow, q, &fits) == 3 && !fits, "ml_backend + VFG word, smoother 3, below real time: x3, may not keep up");
+        q.fixedK = 0;
+        q.reqBackend = "webgpu";
+        CHECK(est(fast, q) == 0, "ml_backend + VFG word, no row on that backend: 0 (MlCreate runs PushFlow there, not VFG-EMA)");
+        q.reqBackend = "coreml"; q.method = "Auto";
+        CHECK(est(fast, q) == 0, "ml_backend without a VFG word: 0 (PushFlow on that backend)");
+        q.method = "VFG-EMA"; q.reqTier = "balanced";
+        CHECK(est(fast, q) == 0, "ml_backend + VFG word + ml_tier balanced: 0 (that tier, not VFG-EMA)");
+        q.reqTier.clear(); q.reqBackend.clear(); q.method = "Auto";
+        // (2) x1: MlCreate passes the clip through at wantK <= 1 (choose would start at x2)
+        q.fps = 50; q.displayHz = 60;
+        CHECK(est(fast, q) == 1, "Auto, 50 fps on 60 Hz: x1 pass-through (without the rule CadenceK(2, 50, 60) = 2)");
+        q.fps = 60; q.pinned = true; q.method = "VFG-EMA";
+        CHECK(est(slow, q) == 1, "pinned, 60 fps on 60 Hz, below real time: x1 pass-through (without the rule: pinK 2)");
+        q.fps = 24; q.displayHz = 120;
+        // (5) the pinned rules through the estimate: below real time + a gate-passed row = pinK; only pre-gate rows = -1
+        CHECK(est(slow, q, &fits) == 2 && !fits, "pinned below real time: x2, may not keep up");
+        const std::vector<Res> preGate = { { true, { "vfg384", "", "coreml" }, 2.0 } };
+        CHECK(est(preGate, q) == -1, "pinned, only a pre-gate row: -1 (MlCreate fails: not measured since the gate)");
+        q.pinned = false; q.method = "Auto";
+        CHECK(est(preGate, q) == -1, "Auto, only a pre-gate row: -1");
     }
     {
         struct B { std::string runtime, flavor, ep; int device = 0; };

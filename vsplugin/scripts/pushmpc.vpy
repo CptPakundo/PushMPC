@@ -133,7 +133,19 @@ def _rife(c, args):
 _selargs = {_k: _args[_k] for _k in ("core_dir", "runtime_dir", "display_fps") if _k in _args}
 if _args.get("fg_method"):   # the same fg_method Enhance's ml route decides from (Auto's multiplier for "ml")
     _selargs["fg_method"] = _args["fg_method"]
-_sel = core.pushmpc.SelectBackend(backend=_args.pop("backend", "") or "", width=clip.width, height=clip.height, fpsnum=clip.fps.numerator, fpsden=clip.fps.denominator, **_selargs)
+# the same smoother (halved on deinterlaced input) Enhance's ml route runs: a fixed multiplier, not Auto's, decides the route
+for _k in ("smoother", "deinterlaced"):
+    if _k in _args:
+        _selargs[_k] = _args[_k]
+# the clip's bit depth: with it, SelectBackend's estimate reads the frame rate Enhance measured on this stream before (its
+# stream key: size, depth, rate). Only when the plugin takes it: a newer script on an older plugin passes nothing new
+try:
+    _selsig = str(getattr(core.pushmpc.SelectBackend, "signature", "") or "")
+except Exception:
+    _selsig = ""
+if any(_p.strip().startswith("bits:") for _p in _selsig.split(";")):
+    _selargs["bits"] = clip.format.bits_per_sample
+_sel =core.pushmpc.SelectBackend(backend=_args.pop("backend", "") or "", width=clip.width, height=clip.height, fpsnum=clip.fps.numerator, fpsden=clip.fps.denominator, **_selargs)
 _backend = _text(_sel["backend"])
 # interp: no VFG on this GPU (Linux: RTX 20, or RTX 30 before its self-test): Auto compared the measured interpolators;
 # ml (RIFE through pmml), rife or portable interpolates first, at the source size, then nvidia upscales every frame;

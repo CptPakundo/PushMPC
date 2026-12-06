@@ -587,6 +587,27 @@ static void TestMeasuredRate()
     { std::lock_guard<std::mutex> lk(pmvs::MemoLock()); pmvs::Memo()[key] = pmvs::StreamMemo{ 29.95, 3 }; }
     VSVideoInfo c = vi; pmvs::ApplyMeasuredRate(c);
     CHECK(c.fpsNum == 30000 && c.fpsDen == 1001 && pmvs::Recall(key).cls == 3, "a measurement within 5 %% keeps the exact declared fraction");
+    {   // P791: RunFps, the one rate MlCreate and Choose's estimate use (own stream key: 1280x720)
+        VSVideoInfo r{}; r.width = 1280; r.height = 720; r.format.bitsPerSample = 10; r.fpsNum = 30000; r.fpsDen = 1001;
+        CHECK(std::fabs(pmvs::RunFps(r) - 29.97) < 0.01, "RunFps, nothing remembered: the declared 29.97 (%.3f)", pmvs::RunFps(r));
+        { std::lock_guard<std::mutex> lk(pmvs::MemoLock()); pmvs::Memo()[pmvs::StreamKey(r)] = pmvs::StreamMemo{ 23.98, 1 }; }
+        CHECK(std::fabs(pmvs::RunFps(r) - 23.976) < 0.01 && r.fpsNum == 30000, "RunFps, a 24p body remembered under a 29.97 tag: 23.976, the declared vi untouched (%.3f)", pmvs::RunFps(r));
+        VSVideoInfo z{}; z.width = 640; z.height = 360; z.format.bitsPerSample = 8;
+        CHECK(std::fabs(pmvs::RunFps(z) - 23.976) < 0.001, "RunFps, no rate declared or remembered: 23.976 (%.3f)", pmvs::RunFps(z));
+    }
+    {   // P798: RunFpsOf, SelectBackend's numbers (pushmpc.vpy passes bits): the rate MlCreate remembered for the node's stream
+        // (own stream key: 3840x2160 10-bit; the memo set from a full vi, as MlCreate's node has it)
+        VSVideoInfo n{}; n.width = 3840; n.height = 2160; n.format.bitsPerSample = 10; n.format.colorFamily = cfYUV;
+        n.format.subSamplingW = n.format.subSamplingH = 1; n.fpsNum = 30000; n.fpsDen = 1001; n.numFrames = 100000;
+        CHECK(std::fabs(pmvs::RunFpsOf(3840, 2160, 10, 30000, 1001) - 29.97) < 0.01, "RunFpsOf, nothing remembered: the declared 29.97");
+        { std::lock_guard<std::mutex> lk(pmvs::MemoLock()); pmvs::Memo()[pmvs::StreamKey(n)] = pmvs::StreamMemo{ 23.98, 1 }; }
+        const double withBits = pmvs::RunFpsOf(3840, 2160, 10, 30000, 1001), noBits = pmvs::RunFpsOf(3840, 2160, 0, 30000, 1001);
+        CHECK(std::fabs(withBits - 23.976) < 0.01, "RunFpsOf with bits: the 24p rate remembered under the node's key (%.3f)", withBits);
+        CHECK(std::fabs(withBits - pmvs::RunFps(n)) < 1e-9, "RunFpsOf = RunFps of the node itself (MlCreate's rate) (%.3f vs %.3f)", withBits, pmvs::RunFps(n));
+        CHECK(std::fabs(noBits - 29.97) < 0.01, "RunFpsOf without bits (an older script): no stream matches, the declared 29.97 (%.3f)", noBits);
+        CHECK(std::fabs(pmvs::RunFpsOf(3840, 2160, 10, 0, 1) - 23.976) < 0.001 && std::fabs(pmvs::RunFpsOf(3840, 2160, 10, 0, 0) - 23.976) < 0.001,
+              "RunFpsOf, no rate given: 23.976");
+    }
 #endif
 }
 

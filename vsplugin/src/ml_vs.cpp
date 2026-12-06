@@ -460,32 +460,43 @@ static void DropVfgNotGated(std::vector<pmml::ProbeResult>* r)
 // player / host into pmml::DeviceInfo would close it.
 static constexpr int kMlInUseDevice = 0;
 
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method, bool* fits, int fixedK)
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method, bool* fits, int fixedK,
+                         const std::string& reqBackend, const std::string& reqTier, const std::string& vfgWeights)
 {
     if (fits) *fits = false;
     auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
     DropVfgWhenOff(&results);
-    // the same rule as MlCreate, from the same fg_method (the caller's argument, else the setting: backend.h VfgRowsFor);
-    // vfgOnly callers (pushmpc_vs.cpp, the Mac) applied the policy with it already
-    if (!vfgOnly) {
+    // vfgOnly (the Mac): MlCreate's vfgOnly path step by step (P783, backend.h VfgOnlyEstimate: x1 pass-through, the
+    // ml_backend branch, the rows it keeps (VfgOnlyRows: not pinned gate-passed only; pinned never a pre-gate row), Auto
+    // without weights, its wantK / pinK / MlAutoK); the caller applied the fg_method policy already
+    if (vfgOnly) {
+        VfgOnlyAsk q;
+        q.fixedK = fixedK; q.fps = fps; q.displayHz = displayHz; q.pinned = vfgPinned; q.switchedOff = MlVfgSwitchedOff();
+        q.weightsFound = !vfgWeights.empty() || !pmml::vfgEmaFindWeights(runtimeDir).empty();
+        q.method = method; q.reqBackend = reqBackend; q.reqTier = reqTier;
+        pmml::Backend parsed;
+        const bool parsedOk = !reqBackend.empty() && pmml::Backend::parse(reqBackend, &parsed);
+        return VfgOnlyEstimate(results, q, [](const std::vector<pmml::ProbeResult>& r, double f, int k) { return pmml::choose(r, f, k); },
+            [&](const pmml::ProbeResult& x) { return parsedOk && PinBackendMatches(reqBackend, parsed, x.candidate.backend, kMlInUseDevice); },
+            [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [](const pmml::ProbeResult& x, int k) { return x.costMs(k); }, fits);
+    }
+    if (fps <= 1) fps = 23.976;
+    // P783: MlCreate passes the clip through at wantK <= 1 (before any row): x1, not the x2 choose starts from
+    if (MlPassesThrough(fixedK, fps, displayHz)) return 1;   // backend.h, the rule VfgOnlyEstimate uses (P791: tested there)
+    // the same rule as MlCreate, from the same fg_method (the caller's argument, else the setting: backend.h VfgRowsFor)
+    {
         const VfgRows rows = VfgRowsFor(method, MlVfgSwitchedOff(), !pmml::vfgEmaFindWeights(runtimeDir).empty());
         if (rows == VfgRows::None) DropVfg(&results);
         else if (rows == VfgRows::GatePassed) DropVfgNotGated(&results);
         else { KeepVfg(&results); DropVfgPreGate(&results); }   // pinned (MlCreate keeps only these)
     }
-    // vfgOnly (the Mac): the rows MlCreate keeps for VFG-EMA alone (backend.h VfgOnlyRows): not pinned, gate-passed only
-    // (else a pre-gate row would select the ML route and MlCreate then drops it); vfgPinned (the caller's fg_method,
-    // argument else setting, is a VFG word): never a pre-gate row (P770: dropped BEFORE choose, so the printed xK is the
-    // one MlCreate runs; only pre-gate rows = -1, not measured since the gate existed)
-    if (vfgOnly) VfgOnlyRows(&results, vfgPinned);
     if (results.empty()) return -1;
-    if (fps <= 1) fps = 23.976;
     // P770: MlCreate's wantK (fixedK: Enhance's smoother argument, as MlCreate reads it; 0 = Auto) and its multiplier
     const int wantK = MlWantK(fixedK, fps, displayHz);
     const auto c = pmml::choose(results, fps, wantK);
     // a pinned VFG-EMA below real time: x2 or the asked multiplier, as MlCreate runs it (backend.h VfgPinnedMultiplier;
     // pre-gate rows never count)
-    const bool pinned = vfgOnly ? vfgPinned : VfgRowsFor(method, MlVfgSwitchedOff(), true) == VfgRows::Pinned;
+    const bool pinned = VfgRowsFor(method, MlVfgSwitchedOff(), true) == VfgRows::Pinned;
     const int pinK = fixedK >= 2 ? wantK : 2;
     const bool gatePassed = pinned && BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); }) != nullptr;
     // P759/P770: a real-time fit among the rows MlCreate's pin keeps (the same set as K above), not the forced pinK (the Mac text)
@@ -539,7 +550,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     const std::string rt = MlRuntimeDir(in, a);
     if (!MlRuntimePresent(rt)) return fail("no pmml runtime (graphs/synth-yuv.onnx) in '" + rt + "'");
     const int w = vi->width, h = vi->height, bits = vi->format.bitsPerSample;
-    const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
+    const double srcFps = pmvs::RateOf(viM);   // viM: ApplyMeasuredRate above (P791: = pmvs::RunFps, which Choose's estimate uses)
     int err = 0;
     const double displayHz = a->mapGetFloat(in, "display_fps", 0, &err);
     // playback (mpv's script passes playback=1): Auto's anime pick is checked against real time; an encode never is (an

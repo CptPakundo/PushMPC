@@ -88,7 +88,8 @@ bool MlRuntimePresent(const std::string& dir);
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a);
 // method: fg_method (the argument, else the FgMethod setting), the same one MlCreate decides from
 // fits (optional): true when a measured row MlCreate keeps runs in real time (false for the pinned x2 below real time)
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method, bool* fits = nullptr, int fixedK = 0);
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method, bool* fits = nullptr, int fixedK = 0,
+                         const std::string& reqBackend = {}, const std::string& reqTier = {}, const std::string& vfgWeights = {});
 bool MlVfgSwitchedOff();   // VFG-EMA's off switch (ml_vs.cpp)
 }
 #endif
@@ -590,6 +591,39 @@ std::string DataArg(const VSMap* in, const VSAPI* a, const char* key)
     return err || !v ? std::string() : std::string(v);
 }
 
+// deinterlaced input (deinterlaced=1): a fixed Smoother (the argument, else the setting) asks for the output rate over the
+// source it was set for, so it is halved on the fields (x4 of 30i = x2 of 60p, at least x2). Returns the halved
+// multiplier, 0 = not halved; k: the Smoother it came from. EnhanceCreate passes it on as smoother (MlCreate reads it);
+// Choose's script path (SelectBackend) reads the same (P783)
+int DeinterlacedSmoother(const VSMap* in, const VSAPI* a, int* k = nullptr)
+{
+    if (pmvs::IlArgInt(in, a, "deinterlaced", 0) != 1) return 0;
+    int e = 0;
+    const char* sv = a->mapGetData(in, "smoother", 0, &e);
+    int kk = pmvs::ParseSmoother(e || !sv ? std::string() : std::string(sv), 0);
+    if (kk == 0) kk = pmvs::ParseSmoother(pmvs::ReadSetting("Smoother"), 0);
+    if (k) *k = kk;
+    return kk >= 2 ? std::max(2, (kk + 1) / 2) : 0;
+}
+
+// P798: the clip pushmpc.SelectBackend describes (width, height, bits, fpsnum, fpsden from pushmpc.vpy; the clip Enhance
+// gets): its size (0 = not given), the declared rate (0 = none) and the rate MlCreate runs it at (pmvs::RunFpsOf: the
+// stream's measured rate when an earlier instance remembered one, else the declared; a script without bits: the declared)
+struct ScriptClip { int w = 0, h = 0; double declared = 0, run = 23.976; };
+ScriptClip ScriptClipArgs(const VSMap* in, const VSAPI* a)
+{
+    ScriptClip c;
+    int e1 = 0, e2 = 0, e3 = 0, e4 = 0, eb = 0;
+    const int w = int(a->mapGetInt(in, "width", 0, &e1)), h = int(a->mapGetInt(in, "height", 0, &e2));
+    const int64_t fn = a->mapGetInt(in, "fpsnum", 0, &e3), fd = a->mapGetInt(in, "fpsden", 0, &e4);
+    const int bits = int(a->mapGetInt(in, "bits", 0, &eb));
+    if (!e1 && !e2 && w > 0 && h > 0) { c.w = w; c.h = h; }
+    const bool rate = !e3 && !e4 && fn > 0 && fd > 0;
+    if (rate) c.declared = double(fn) / double(fd);
+    c.run = pmvs::RunFpsOf(c.w, c.h, eb ? 0 : bits, rate ? fn : 0, rate ? fd : 0);
+    return c;
+}
+
 // backend: the argument, else the Backend setting (registry / settings.ini), else auto
 // noVfg: Auto without VFG-EMA (its MlCreate declined this clip: the rule then answers as for "does not fit")
 BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScript, bool noVfg = false)
@@ -616,6 +650,11 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
     const std::string vfgMethod = !DataArg(in, a, "fg_method").empty() ? DataArg(in, a, "fg_method") : ReadSetting("FgMethod");
     p.mlVfgPinned = IsVfgEmaMethod(vfgMethod) && !p.mlVfgOff;   // the user's VFG-EMA pin (backend.h PickInterp, the Mac text)
     (void)vfgMethod;
+    // P770 / P783: the smoother argument as MlCreate reads it (atoi), so the printed xK is the one it runs. Enhance's map is
+    // already halved on deinterlaced input (EnhanceCreate); SelectBackend gets smoother / deinterlaced from pushmpc.vpy
+    // (when given) and halves the same way here
+    const int halfK = forScript ? DeinterlacedSmoother(in, a) : 0;
+    [[maybe_unused]] const int fixedK = halfK ? halfK : std::atoi(DataArg(in, a, "smoother").c_str());
 #ifdef PUSHMPC_APPLE
     // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):
     // the clip's size and rate from SelectBackend's optional arguments, or from Enhance's clip
@@ -625,21 +664,22 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
         double fps = 0;
         const double disp = a->mapGetFloat(in, "display_fps", 0, &e5);
         if (forScript) {
-            int e1 = 0, e2 = 0, e3 = 0, e4 = 0;
-            w = int(a->mapGetInt(in, "width", 0, &e1)), h = int(a->mapGetInt(in, "height", 0, &e2));
-            const int64_t fn = a->mapGetInt(in, "fpsnum", 0, &e3), fd = a->mapGetInt(in, "fpsden", 0, &e4);
-            if (e1 || e2) w = h = 0;
-            if (!e3 && !e4 && fn > 0 && fd > 0) fps = double(fn) / double(fd);
+            const ScriptClip sc = ScriptClipArgs(in, a);
+            w = sc.w, h = sc.h;
+            fps = sc.run;   // MlCreate's rate for this stream (P798: pushmpc.vpy passes bits, the stream key's last field)
         } else if (VSNode* n = a->mapGetNode(in, "clip", 0, nullptr)) {
             const VSVideoInfo* vi = a->getVideoInfo(n);
             w = vi->width, h = vi->height;
-            if (vi->fpsNum > 0 && vi->fpsDen > 0) fps = double(vi->fpsNum) / double(vi->fpsDen);
+            fps = pmvs::RunFps(*vi);   // MlCreate's rate: the stream's measured one when remembered, else the declared (P791)
             a->freeNode(n);
         }
-        // P770: Enhance's smoother argument as MlCreate reads it (atoi, the same map), so the printed xK is the one it runs;
-        // SelectBackend has no smoother argument (0 = Auto; pushmpc.vpy does not print its why)
-        const int fixedK = forScript ? 0 : std::atoi(DataArg(in, a, "smoother").c_str());
-        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true, IsVfgEmaMethod(vfgMethod), vfgMethod, &p.mlVfgFits, fixedK);   // not pinned: gate-passed rows only
+        // fixedK above; ml_backend / ml_tier / ml_vfg_weights as MlCreate reads them (Enhance's; SelectBackend has none: the
+        // script's Enhance(backend auto) then chooses again with them). Rows: MlCreate's (pinned or not: VfgOnlyEstimate).
+        // Rate: as MlCreate (the measured rate when remembered): Enhance's clip through pmvs::RunFps; SelectBackend's
+        // numbers (with bits) through pmvs::RunFpsOf (P798; without bits: the declared fpsnum / fpsden)
+        const std::string reqBackend = forScript ? std::string() : DataArg(in, a, "ml_backend"), reqTier = forScript ? std::string() : DataArg(in, a, "ml_tier"),
+                          vfgWeights = forScript ? std::string() : DataArg(in, a, "ml_vfg_weights");
+        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true, IsVfgEmaMethod(vfgMethod), vfgMethod, &p.mlVfgFits, fixedK, reqBackend, reqTier, vfgWeights);
     }
 #endif
 #endif
@@ -652,16 +692,17 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
         // no VFG here: the clip's size and rate (SelectBackend's optional arguments) let Auto compare the measured
         // interpolators (pmml's autobench, the optical-flow tier's own measurements) before the script chains one
         if (p.nvidiaNoFg) {
-            int e1 = 0, e2 = 0, e3 = 0, e4 = 0, e5 = 0;
-            const int w = int(a->mapGetInt(in, "width", 0, &e1)), h = int(a->mapGetInt(in, "height", 0, &e2));
-            const int64_t fn = a->mapGetInt(in, "fpsnum", 0, &e3), fd = a->mapGetInt(in, "fpsden", 0, &e4);
+            int e5 = 0;
+            const ScriptClip sc = ScriptClipArgs(in, a);
+            const int w = sc.w, h = sc.h;
             const double disp = a->mapGetFloat(in, "display_fps", 0, &e5);
-            const double fps = !e3 && !e4 && fn > 0 && fd > 0 ? double(fn) / double(fd) : 23.976;
-            if (!e1 && !e2 && w > 0 && h > 0) {
+            const double fps = sc.declared > 0 ? sc.declared : 23.976;   // the optical-flow tier runs the declared rate (NvLinuxCreate)
+            if (w > 0 && h > 0) {
                 p.srcHeight = h;
                 if (p.nvidiaNvof) p.nvofK = NvLinuxNvofMultiplier(in, a, w, h, fps, e5 ? 0.0 : disp);
 #if PMVS_HAVE_PMML
-                if (p.mlAvailable) p.mlK = MlMeasuredMultiplier(MlRuntimeDir(nullptr, a), w, h, fps, e5 ? 0.0 : disp, false, false, vfgMethod);   // the fg_method MlCreate sees (backend.h VfgRowsFor)
+                // the fg_method MlCreate sees (backend.h VfgRowsFor), at the rate it runs (P798: the remembered one, sc.run)
+                if (p.mlAvailable) p.mlK = MlMeasuredMultiplier(MlRuntimeDir(nullptr, a), w, h, sc.run, e5 ? 0.0 : disp, false, false, vfgMethod);
 #endif
             }
         }
@@ -699,15 +740,12 @@ void VS_CC EnhanceCreate(const VSMap* in, VSMap* out, void*, VSCore* core, const
     // deinterlaced in front (pushmpc.lua's deinterlaced=1: mpv's double-rate deinterlacer): a fixed Smoother is the
     // output rate over the source it was set for, so it is halved on the fields (x4 of 30i = x2 of 60p, at least x2)
     struct MapFree { const VSAPI* api; VSMap* m; ~MapFree() { if (m) api->freeMap(m); } } inCopy{ a, nullptr };
-    if (pmvs::IlArgInt(in, a, "deinterlaced", 0) == 1) {
-        int e = 0;
-        const char* sv = a->mapGetData(in, "smoother", 0, &e);
-        int k = pmvs::ParseSmoother(e || !sv ? std::string() : std::string(sv), 0);
-        if (k == 0) k = pmvs::ParseSmoother(pmvs::ReadSetting("Smoother"), 0);
-        if (k >= 2) {
+    {
+        int k = 0;
+        if (const int halfK = DeinterlacedSmoother(in, a, &k)) {   // the same rule SelectBackend applies (Choose)
             inCopy.m = a->createMap();
             a->copyMap(in, inCopy.m);
-            const std::string half = std::to_string(std::max(2, (k + 1) / 2));
+            const std::string half = std::to_string(halfK);
             a->mapSetData(inCopy.m, "smoother", half.c_str(), -1, dtUtf8, maReplace);
             Log("deinterlaced input: Smoother x" + std::to_string(k) + " of the source = x" + half + " of its fields");
             in = inCopy.m;
@@ -743,7 +781,8 @@ void VS_CC EnhanceCreate(const VSMap* in, VSMap* out, void*, VSCore* core, const
 #endif
 }
 
-// pushmpc.SelectBackend([backend, rife, core_dir, runtime_dir]) -> {backend: "nvidia"|"apple"|"portable"|"rife", why}
+// pushmpc.SelectBackend([backend, rife, core_dir, runtime_dir, cuda_device, width, height, fpsnum, fpsden, display_fps, fg_method,
+// smoother, deinterlaced, bits]) -> {backend: "nvidia"|"apple"|"ml"|"portable"|"rife", why, interp}
 void VS_CC SelectCreate(const VSMap* in, VSMap* out, void*, VSCore* core, const VSAPI* a)
 {
     const BackendChoice c = Choose(in, core, a, true);
@@ -850,5 +889,5 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "clip:vnode;", EnhanceCreate, nullptr, plugin);
     vspapi->registerFunction("Interlace", "clip:vnode;", "clip:vnode;interlaced:int;telecine:int;why:data;", InterlaceCreate, nullptr, plugin);
     vspapi->registerFunction("MpvColour", "clip:vnode;mpvver:data:opt;", "ok:int;matrix:int;transfer:int;primaries:int;range:int;why:data;", MpvColourCreate, nullptr, plugin);
-    vspapi->registerFunction("SelectBackend", "backend:data:opt;rife:int:opt;core_dir:data:opt;runtime_dir:data:opt;cuda_device:int:opt;width:int:opt;height:int:opt;fpsnum:int:opt;fpsden:int:opt;display_fps:float:opt;fg_method:data:opt;", "backend:data;why:data;interp:data;", SelectCreate, nullptr, plugin);
+    vspapi->registerFunction("SelectBackend", "backend:data:opt;rife:int:opt;core_dir:data:opt;runtime_dir:data:opt;cuda_device:int:opt;width:int:opt;height:int:opt;fpsnum:int:opt;fpsden:int:opt;display_fps:float:opt;fg_method:data:opt;smoother:data:opt;deinterlaced:int:opt;bits:int:opt;", "backend:data;why:data;interp:data;", SelectCreate, nullptr, plugin);
 }
