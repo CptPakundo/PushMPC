@@ -331,6 +331,7 @@ int wmain(int argc, wchar_t** argv) {
     uint64_t cutAt = 0; bool checkMotion = false, selfTestRecord = false;
     uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     uint64_t nrDialsAt = 0; PushCoreSettings nrDialsAtSet{};   // TEST ONLY --nr-dials-at: the NR dials (only those fields are read)
+    uint64_t discAt = 0;   // P675g TEST ONLY (--disc-at N): source frame N is submitted with PUSHCORE_SUBMIT_DISCONTINUITY (a cut at that frame)
     PushCoreSettings ps{};
     ps.structSize = sizeof(ps); ps.source = PUSHCORE_SETTINGS_PUSHMPC; ps.sr = 1; ps.srQuality = 4; ps.srTarget = PUSHCORE_SR_TARGET_4K;
     ps.multiplier = 4; ps.vfgQuality = 1; ps.nrTone = ps.nrStructure = 1; ps.fgBackend = PUSHCORE_FG_VFG; ps.fgTier = 1;
@@ -449,6 +450,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
         else if (k == L"--two-graph-mode") twoGraphMode = unsigned(_wtoi(v.c_str()));   // P301, see above
         else if (k == L"--step-at") stepAt = uint64_t(_wtoi64(v.c_str()));   // P423 TEST ONLY: after source N, step --step-mode
+        else if (k == L"--disc-at") discAt = uint64_t(_wtoi64(v.c_str()));   // P675g TEST ONLY, see discAt
         else if (k == L"--step-mode") stepMode = unsigned(_wtoi(v.c_str()));   // 1 seek (flush), 2 drain + reload (seamless swap), 3 drain before the close
         else if (k == L"--idle") idleMs = unsigned(_wtoi(v.c_str()));   // keep the open core idle this long before the close (idle cost)
         else if (k == L"--save") {
@@ -992,6 +994,7 @@ int wmain(int argc, wchar_t** argv) {
     while (!failed) {
         // ingest: one decoded frame at a time, as soon as the graph has a free slot
         if (haveFrame && submitted < maxFrames && api->canSubmit(core)) {
+            if (discAt && submitted == discAt && !stepDone) nextDisc = true;   // P675g TEST ONLY (--disc-at): stays set over BUSY resubmits until OK
             const int64_t pts = synthetic ? (fine > 1 ? int64_t(synIndex) * 10000000 / (30 * int64_t(fine)) : int64_t(synIndex) * 333333) + 10000000 : av_rescale_q(decoded->best_effort_timestamp, st->time_base, AVRational{1, 10000000});
             const auto t = Clock::now();
             int r;
