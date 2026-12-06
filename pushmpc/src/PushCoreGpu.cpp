@@ -972,6 +972,7 @@ struct PushCore {
         bool newShot = false;
         const uint64_t k = gmClock.Next((submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0, cuts, &newShot);
         if (newShot) { gmShotT0 = Clock::now(); for (auto& g : gmStage) if (g.state == 1) { g.state = 0; g.flows.reset(); } }   // a triplet cut short is dropped
+        gmm.epConsumed = gmm.epSeen;   // P529: the next merge's levels belong to this cut count (merge runs before capture in a submit)
         const uint64_t gmShot = gmClock.shot;
         // stagings the worker has taken: unmap
         for (auto& g : gmStage) if (g.state == 3 && g.released.load(std::memory_order_acquire)) { imm->Unmap(g.tex.Get(), 0); g.state = 0; }
@@ -1074,6 +1075,9 @@ struct PushCore {
         // P527: the cut statistic (GmCut -> 3 uints: active, changed vs w0, changed vs w1), read by GmV2 (t7); TEST ONLY staging ring for the levels log
         ComPtr<ID3D11ComputeShader> csCut; ComPtr<ID3D11Buffer> cutB, cutSt[8]; ComPtr<ID3D11ShaderResourceView> cutS; ComPtr<ID3D11UnorderedAccessView> cutU;
         int64_t cutTag[8] = {-1, -1, -1, -1, -1, -1, -1, -1}; uint64_t cutAt[8] = {}; int cutNext = 0; uint64_t cutDropped = 0;   // P528: unconditional ring (centre tag, merge index of the copy)
+        // P529: GPU cut epoch (cutB element 3, GmEpoch); epSeen = the newest epoch read back, epConsumed = epSeen when the shot clock last ran (the host count
+        // the levels belong to, cbuffer p0); cutU3 clears elements 0..2 only; per ring slot the host count and gate-enable this centre's merge used (log)
+        ComPtr<ID3D11ComputeShader> csEp; ComPtr<ID3D11UnorderedAccessView> cutU3; uint32_t epSeen = 0, epConsumed = 0, epHost[8] = {}; bool epEn[8] = {};
     } gmm;
     // P418 (TEST ONLY): hold-one-frame on the direct path while the merge knob is on: frame t waits for t+1's submit, gets the merged
     // luma in its slot there and goes to the graph then (same pts/flags/timing). EOF/pause: poll hands it out unmerged after 250 ms;
@@ -1150,6 +1154,10 @@ struct PushCore {
                 D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = DXGI_FORMAT_R32_UINT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = 4;
                 D3D11_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.Format = DXGI_FORMAT_R32_UINT; uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; uv.Buffer.FirstElement = 0; uv.Buffer.NumElements = 4;
                 if (FAILED(hr = d11->CreateShaderResourceView(gmm.cutB.Get(), &sv, &gmm.cutS)) || FAILED(hr = d11->CreateUnorderedAccessView(gmm.cutB.Get(), &uv, &gmm.cutU))) return bad("cut views", hr);
+                uv.Buffer.NumElements = 3; if (FAILED(hr = d11->CreateUnorderedAccessView(gmm.cutB.Get(), &uv, &gmm.cutU3))) return bad("cut view 0..2", hr);   // P529
+                { const UINT z[4] = {}; imm->ClearUnorderedAccessViewUint(gmm.cutU.Get(), z); }   // P529: the epoch starts at 0 with the host count
+                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", nullptr, nullptr, "GmEpoch", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmEpoch", hr);
+                if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.csEp))) return bad("CreateComputeShader GmEpoch", hr);
                 cd.Usage = D3D11_USAGE_STAGING; cd.BindFlags = 0; cd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
                 for (auto& st : gmm.cutSt) if (FAILED(hr = d11->CreateBuffer(&cd, nullptr, &st))) return bad("cut staging", hr);
             }
@@ -1204,6 +1212,7 @@ struct PushCore {
             veyra::log::info("pushcore", std::format("TEST ONLY grain merge: discontinuity after {} frame(s), the count starts again", gmm.frames));
             gmm.frames = 0; if (gmm.stageState == 1) gmm.stageState = 0;
             for (auto& t : gmm.cutTag) t = -1;   // P528: a centre from before the reset never feeds the clock
+            if (gmm.cutU) { const UINT z[4] = {}; imm->ClearUnorderedAccessViewUint(gmm.cutU.Get(), z); } gmm.epSeen = gmm.epConsumed = 0;   // P529: epoch and host count reset together
         }
         const int i = int(gmm.frames % 3);
         imm->CopySubresourceRegion(gmm.ring[i].Get(), 0, 0, 0, 0, src, srcSub, nullptr);
@@ -1231,7 +1240,9 @@ struct PushCore {
             if (lvLog) veyra::log::info("pushcore", std::format("TEST ONLY grain merge levels: centre {} shot {} k {} cutsSeen {} mergeCuts {} levels {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g}",
                 s - 1, gmClock.shot, gmClock.k, cutsSeen.load(std::memory_order_relaxed), gmMergeCuts, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
         }
-        const gq::Consts c = gq::MakeConsts(gmm.sd, vw, vh);
+        gq::Consts c = gq::MakeConsts(gmm.sd, vw, vh);
+        const bool epEn = !gmm.sdPinned && grainMeterTest();   // P529: the epoch gate only when the levels come from the meter (pinned: shot-independent, the clock never runs)
+        c.pad0 = gmm.epConsumed; c.pad1 = epEn ? 1u : 0u;
         imm->UpdateSubresource(gmm.cb.Get(), 0, nullptr, &c, 0, 0);
         // the host's compute state is kept (the immediate context is the caller's)
         ComPtr<ID3D11ComputeShader> oldCs; ComPtr<ID3D11Buffer> oldCb; ID3D11ShaderResourceView* oldSrv[8] = {}; ID3D11UnorderedAccessView* oldUav[4] = {};
@@ -1246,22 +1257,23 @@ struct PushCore {
                 if (gmm.cutTag[k] < 0) continue;
                 D3D11_MAPPED_SUBRESOURCE m{};
                 if (FAILED(imm->Map(gmm.cutSt[k].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) continue;
-                const auto* u = static_cast<const uint32_t*>(m.pData); const uint32_t a = u[0], c0 = u[1], c1 = u[2]; imm->Unmap(gmm.cutSt[k].Get(), 0);
+                const auto* u = static_cast<const uint32_t*>(m.pData); const uint32_t a = u[0], c0 = u[1], c1 = u[2], ep = u[3]; imm->Unmap(gmm.cutSt[k].Get(), 0);
                 const bool f0 = gq::CutTrip(a, c0), f1 = gq::CutTrip(a, c1);
-                if (f0) ++gmMergeCuts;
-                if (cutLog || f0) veyra::log::info("pushcore", std::format("TEST ONLY grain merge cut: centre {} active {} changed_w0 {} changed_w1 {} trip_w0 {} trip_w1 {} passthrough {} lag {} mergeCuts {}",
-                    gmm.cutTag[k], a, c0, c1, int(f0), int(f1), int(f0 || f1), s - gmm.cutAt[k], gmMergeCuts));
+                if (ep > gmm.epSeen) { gmMergeCuts += ep - gmm.epSeen; gmm.epSeen = ep; }   // P529: from the GPU epoch (a dropped ring slot never leaves the host behind)
+                if (cutLog || f0) veyra::log::info("pushcore", std::format("TEST ONLY grain merge cut: centre {} active {} changed_w0 {} changed_w1 {} trip_w0 {} trip_w1 {} passthrough {} lag {} mergeCuts {} epoch {} host {} gated {}",
+                    gmm.cutTag[k], a, c0, c1, int(f0), int(f1), int(f0 || f1), s - gmm.cutAt[k], gmMergeCuts, ep, gmm.epHost[k], int(gmm.epEn[k] && ep != gmm.epHost[k])));
                 gmm.cutTag[k] = -1;
             }
-            const UINT z[4] = {}; imm->ClearUnorderedAccessViewUint(gmm.cutU.Get(), z);
+            const UINT z[4] = {}; imm->ClearUnorderedAccessViewUint(gmm.cutU3.Get(), z);   // P529: elements 0..2 (the epoch stays)
             ID3D11ShaderResourceView* sv[3] = {gt, w0, w1}; ID3D11UnorderedAccessView* uv[4] = {nullptr, nullptr, nullptr, gmm.cutU.Get()};
             ID3D11ShaderResourceView* nul[3] = {}; ID3D11UnorderedAccessView* nuu[4] = {};
             imm->CSSetShader(gmm.csCut.Get(), nullptr, 0); imm->CSSetShaderResources(0, 3, sv); imm->CSSetUnorderedAccessViews(0, 4, uv, nullptr);
             imm->Dispatch((vw + 15) / 16, (vh + 15) / 16, 1);
+            imm->CSSetShader(gmm.csEp.Get(), nullptr, 0); imm->Dispatch(1, 1, 1);   // P529: the epoch (+1 on a trip vs w0)
             imm->CSSetShaderResources(0, 3, nul); imm->CSSetUnorderedAccessViews(0, 4, nuu, nullptr);
             { const int k = gmm.cutNext; gmm.cutNext = (k + 1) % 8;   // P528: unconditional (the shot clock needs every centre's flag)
                 if (gmm.cutTag[k] >= 0) { ++gmm.cutDropped; veyra::log::info("pushcore", std::format("TEST ONLY grain merge cut: centre {} not read back (ring full), {} dropped", gmm.cutTag[k], gmm.cutDropped)); }
-                imm->CopyResource(gmm.cutSt[k].Get(), gmm.cutB.Get()); gmm.cutTag[k] = int64_t(s - 1); gmm.cutAt[k] = s; }
+                imm->CopyResource(gmm.cutSt[k].Get(), gmm.cutB.Get()); gmm.cutTag[k] = int64_t(s - 1); gmm.cutAt[k] = s; gmm.epHost[k] = c.pad0; gmm.epEn[k] = epEn; }
         }
         auto pass = [&](int e, ID3D11ShaderResourceView* ti, ID3D11ShaderResourceView* t2, ID3D11UnorderedAccessView* to, ID3D11UnorderedAccessView* o) {
             ID3D11ShaderResourceView* sv[5] = {gt, w0, w1, ti, t2}; ID3D11UnorderedAccessView* uv[2] = {to, o};

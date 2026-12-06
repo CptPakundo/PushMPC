@@ -28,7 +28,7 @@ struct Consts {
     float k1[8][4];    // gauss sigma 1 taps (7) in .x
     float k2[16][4];   // gauss sigma 2 taps (13) in .x
     float s2[8][4];    // per band: .x = sD^2, .y = sD^2 / 2, .z = 3 sD, .w = sD
-    unsigned W, H, pad0, pad1;
+    unsigned W, H, pad0, pad1;   // P529: pad0 = the host cut count the levels belong to (HLSL p0), pad1 = epoch gate on (p1)
     float cutAct, cutDiff; unsigned cutNum, cutDen;   // P528: the cut constants (kCut*)
 };
 
@@ -103,6 +103,9 @@ groupshared float GsG[256], GsA[256], GsB[256];
     if (abs(mg - ma) > CD) InterlockedAdd(Cc[1], 1u, o);
     if (abs(mg - mb) > CD) InterlockedAdd(Cc[2], 1u, o);
 }
+// P529: GmEpoch (1 thread, after GmCut): Cc[3] = the persistent cut epoch (never cleared per merge; cleared with the host count on a discontinuity);
+// +1 on a trip vs W0 (the host CutTrip rule). GmV2 passes the centre through while p1 (enable) and Cf[3] != p0 (the host count its levels belong to).
+[numthreads(1, 1, 1)] void GmEpoch(uint3 id : SV_DispatchThreadID) { uint a = Cc[0]; if (a > 0u && CN * Cc[1] > CK * a) Cc[3] = Cc[3] + 1u; }
 float Keys(float t)
 {
     t = abs(t); precise float t2 = t * t; precise float t3 = t2 * t;
@@ -156,6 +159,7 @@ float Keys(float t)
     [unroll] for (int i = 0; i < 13; ++i) { float4 v = Ti[C2((int)id.x, (int)id.y + i - 6)]; float k = K2[i].x; e0 = e0 + (k * v.x); e1 = e1 + (k * v.y); }
     float4 gr = T2[id.xy]; int2 p = int2(id.xy); uint gt = Gt[p];
     { uint ca = Cf[0]; if (ca > 0u && (CN * Cf[1] > CK * ca || CN * Cf[2] > CK * ca)) { Out[p] = gt; return; } }   // P527: cut => passthrough
+    if (p1 != 0u && Cf[3] != p0) { Out[p] = gt; return; }   // P529: GPU cut epoch ahead of the host count the levels belong to (read-back lag) => passthrough
     float g = gr.x; int b = 0;
     if (g >= 192.0f) b = 1; if (g >= 320.0f) b = 2; if (g >= 448.0f) b = 3; if (g >= 576.0f) b = 4; if (g >= 704.0f) b = 5;
     float4 s = SB[b];
