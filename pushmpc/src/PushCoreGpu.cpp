@@ -338,6 +338,11 @@ bool grainMeterTest() {
     static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER"));
     return on;
 }
+// TEST ONLY (P712g, R7a): PUSHMPC_TEST_GRAIN_METER_C=1 = meter (c)'s block table on the GPU (FULL merge arm). Off: nothing created or run.
+bool grainMeterCTest() {
+    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_METER_C"); return e && std::strcmp(e, "1") == 0; }();
+    return on;
+}
 // P591: pin EnhancementSettings::vfgPerfOptimized = false on NVIDIA where the engine has the field (Veyra 2.2.4+); a no-op
 // on older engines. Compile-proven only on g6eng (no field there).
 template <class S> inline void PinVfgPerfOptimized(S& s, bool nvidia)
@@ -2426,6 +2431,78 @@ struct PushCore {
         }
         return true;
     }
+    // P712g TEST ONLY (R7a): meter (c) block table (PushCoreGrain.h kHlslMc). Own shaders, constants and textures (not the gm2 pool, so the pool's
+    // call order is unchanged); a compile failure or no doubles logs once and turns only this off. Binds t0-t6, u0-u3, b0 (gm2Run restores them).
+    struct McState { bool tried = false, ok = false; ComPtr<ID3D11ComputeShader> avg, gh, gv, hp, blk; ComPtr<ID3D11Buffer> cb, rec;
+        ComPtr<ID3D11UnorderedAccessView> recU; Gm2Tex t[10]; uint32_t w = 0, h = 0; uint64_t runs = 0; } mc;
+    void mcRun(ID3D11ShaderResourceView* g, ID3D11ShaderResourceView* w0, ID3D11ShaderResourceView* w1, ID3D11ShaderResourceView* f0, ID3D11ShaderResourceView* f1,
+               uint32_t W, uint32_t H, const char* dump, uint64_t frame) {
+        namespace gq = pushmpc::grainmerge; namespace gm = pushmpc::grainmeter;
+        if (W < uint32_t(gm::kTile) || H < uint32_t(gm::kTile)) return;
+        if (!mc.tried || mc.w != W || mc.h != H) {
+            mc = McState{}; mc.tried = true; mc.w = W; mc.h = H;
+            D3D11_FEATURE_DATA_DOUBLES fdd{};
+            if (FAILED(d11->CheckFeatureSupport(D3D11_FEATURE_DOUBLES, &fdd, sizeof fdd)) || !fdd.DoublePrecisionFloatShaderOps) {
+                veyra::log::info("pushcore", "TEST ONLY meter (c) GPU table: no D3D11 doubles on this GPU, off"); return; }
+            const D3D_SHADER_MACRO nvd[2] = {{"GM_NV12", "1"}, {nullptr, nullptr}};
+            HRESULT hr = S_OK;
+            auto comp = [&](const char* ep, ComPtr<ID3D11ComputeShader>& o) { ComPtr<ID3DBlob> b, err;
+                if (FAILED(hr = D3DCompile(gq::kHlslMc, std::strlen(gq::kHlslMc), "PushCoreGrainMc", gmm.nv12 ? nvd : nullptr, nullptr, ep, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) {
+                    veyra::log::info("pushcore", std::format("TEST ONLY meter (c) GPU table: {} compile failed 0x{:08x} {}, off", ep, uint32_t(hr), err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize()) : std::string()));
+                    return false; }
+                return SUCCEEDED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &o)); };
+            if (!comp("McAvg", mc.avg) || !comp("McGH", mc.gh) || !comp("McGV", mc.gv) || !comp("McHp", mc.hp) || !comp("McBlock", mc.blk)) return;
+            D3D11_BUFFER_DESC bd{}; bd.ByteWidth = sizeof(gq::McConsts); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            if (FAILED(d11->CreateBuffer(&bd, nullptr, &mc.cb))) return;
+            D3D11_BUFFER_DESC rb{}; rb.ByteWidth = 6400 * 11 * 8; rb.Usage = D3D11_USAGE_DEFAULT; rb.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+            rb.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; rb.StructureByteStride = 8;
+            if (FAILED(d11->CreateBuffer(&rb, nullptr, &mc.rec)) || FAILED(d11->CreateUnorderedAccessView(mc.rec.Get(), nullptr, &mc.recU))) return;
+            for (auto& x : mc.t) { D3D11_TEXTURE2D_DESC d{}; d.Width = W; d.Height = H; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R32_FLOAT; d.SampleDesc = {1, 0};
+                d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                if (FAILED(d11->CreateTexture2D(&d, nullptr, &x.t)) || FAILED(d11->CreateShaderResourceView(x.t.Get(), nullptr, &x.s)) || FAILED(d11->CreateUnorderedAccessView(x.t.Get(), nullptr, &x.u))) return;
+                x.w = W; x.h = H; }
+            mc.ok = true; veyra::log::info("pushcore", std::format("TEST ONLY meter (c) GPU table (P712g): on, {}x{}, 16 tiles x 400 blocks", W, H));
+        }
+        if (!mc.ok) return;
+        gq::McConsts c{}; c.W = W; c.H = H; const double third = 1.0 / 3.0; std::memcpy(c.TH, &third, 8);
+        for (int j = 0; j < gm::kTiles; ++j) { int x = 0, y = 0; gm::TileOrigin(int(W), int(H), j, x, y); c.TO[j][0] = uint32_t(x); c.TO[j][1] = uint32_t(y); }
+        auto taps = [&](double sg) { int n = 0; float k[32] = {}; gq::GaussTaps(sg, k, n); c.NT = uint32_t(n); c.R = uint32_t(n / 2); for (int i = 0; i < 16; ++i) c.KT[i][0] = i < n ? k[i] : 0.0f;
+            imm->UpdateSubresource(mc.cb.Get(), 0, nullptr, &c, 0, 0); };
+        ID3D11ShaderResourceView* const nul[7] = {}; ID3D11UnorderedAccessView* const nuu[4] = {};
+        auto go = [&](ID3D11ComputeShader* cs, std::array<ID3D11ShaderResourceView*, 7> sv, std::array<ID3D11UnorderedAccessView*, 4> uv, UINT gx, UINT gy) {
+            imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, mc.cb.GetAddressOf()); imm->CSSetShaderResources(0, 7, sv.data()); imm->CSSetUnorderedAccessViews(0, 4, uv.data(), nullptr);
+            imm->Dispatch(gx, gy, 1); imm->CSSetShaderResources(0, 7, nul); imm->CSSetUnorderedAccessViews(0, 4, nuu, nullptr); };
+        const UINT gx = (W + 7) / 8, gy = (H + 7) / 8;
+        Gm2Tex& A = mc.t[0]; Gm2Tex& D0 = mc.t[1]; Gm2Tex& D1 = mc.t[2]; Gm2Tex& T = mc.t[3]; Gm2Tex& G15 = mc.t[4]; Gm2Tex& G20 = mc.t[5];
+        Gm2Tex& Q = mc.t[6]; Gm2Tex& P0 = mc.t[7]; Gm2Tex& P1 = mc.t[8];
+        taps(1.5);
+        go(mc.avg.Get(), {g, w0, w1}, {A.u.Get(), D0.u.Get(), D1.u.Get()}, gx, gy);
+        auto gauss = [&](Gm2Tex& in, Gm2Tex& out) { go(mc.gh.Get(), {nullptr, nullptr, nullptr, nullptr, nullptr, in.s.Get()}, {T.u.Get()}, gx, gy);
+            go(mc.gv.Get(), {nullptr, nullptr, nullptr, nullptr, nullptr, T.s.Get()}, {out.u.Get()}, gx, gy); };
+        gauss(A, G15);
+        taps(2.0);
+        gauss(A, G20);
+        gauss(D0, Q); go(mc.hp.Get(), {nullptr, nullptr, nullptr, nullptr, nullptr, D0.s.Get(), Q.s.Get()}, {P0.u.Get()}, gx, gy);
+        gauss(D1, Q); go(mc.hp.Get(), {nullptr, nullptr, nullptr, nullptr, nullptr, D1.s.Get(), Q.s.Get()}, {P1.u.Get()}, gx, gy);
+        go(mc.blk.Get(), {g, P0.s.Get(), P1.s.Get(), f0, f1, G15.s.Get(), G20.s.Get()}, {nullptr, nullptr, nullptr, mc.recU.Get()}, 6400 / 64, 1);
+        ++mc.runs;
+        if (!dump) return;
+        // TEST ONLY blocking read-back: <prefix>.mc.bin = 6400 records x 11 doubles (gx1 gy1 gx2 gy2 sp se sl f0y f0x f1y f1x), tile-major (j, by, bx);
+        // <prefix>.mcavg.f32 = Avg, <prefix>.mcp0.f32 = P0 (full frame, float32) for localising a G-BIT miss
+        bool ok = true; const std::string pre = dump;
+        auto wr = [&](const char* ext, const void* p, size_t n) { if (FILE* f = std::fopen((pre + ext).c_str(), "wb")) { ok = ok && std::fwrite(p, 1, n, f) == n; std::fclose(f); } else ok = false; };
+        { D3D11_BUFFER_DESC d{}; d.ByteWidth = 6400 * 11 * 8; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; ComPtr<ID3D11Buffer> st;
+          D3D11_MAPPED_SUBRESOURCE m{};
+          if (FAILED(d11->CreateBuffer(&d, nullptr, &st))) ok = false;
+          else { imm->CopyResource(st.Get(), mc.rec.Get()); if (FAILED(imm->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) ok = false; else { wr(".mc.bin", m.pData, 6400 * 11 * 8); imm->Unmap(st.Get(), 0); } } }
+        for (int k = 0; k < 2 && ok; ++k) { Gm2Tex& x = k == 0 ? A : P0; D3D11_TEXTURE2D_DESC d{}; x.t->GetDesc(&d); d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Texture2D> st; D3D11_MAPPED_SUBRESOURCE m{};
+            if (FAILED(d11->CreateTexture2D(&d, nullptr, &st))) { ok = false; break; }
+            imm->CopyResource(st.Get(), x.t.Get()); if (FAILED(imm->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) { ok = false; break; }
+            std::vector<uint8_t> v(size_t(W) * 4 * H); for (uint32_t y = 0; y < H; ++y) std::memcpy(v.data() + size_t(y) * W * 4, static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch, W * 4);
+            imm->Unmap(st.Get(), 0); wr(k == 0 ? ".mcavg.f32" : ".mcp0.f32", v.data(), v.size()); }
+        veyra::log::info("pushcore", std::format("TEST ONLY meter (c) GPU table dump (P712g) of centre frame {}: {}", frame, ok ? "written" : "FAILED"));
+    }
     void gm2Run(uint64_t s, uint32_t vw, uint32_t vh, int rf = kGm2RF) {
         namespace gq = pushmpc::grainmerge;
         if (!gm2Ready(vw, vh)) return;
@@ -2550,6 +2627,10 @@ struct PushCore {
             gmPMark(kGmPN + 2);
             for (int n = 0; n < 2; ++n) { ID3D11ShaderResourceView* sv[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, src[1 + n], fl[n]->s.Get()};
                 ID3D11UnorderedAccessView* uv[3] = {nullptr, nullptr, ws[n]->u.Get()}; pass(gm2.warp.Get(), sv, uv); }
+            if (full && grainMeterCTest()) {   // P712g TEST ONLY: meter (c) block table on the remover's flows (never gated on levels); dump on the FULLDUMP frame
+                static const char* mdp = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULLDUMP");
+                mcRun(src[0], ws[0]->s.Get(), ws[1]->s.Get(), fl[0]->s.Get(), fl[1]->s.Get(), FW, FH, (mdp && *mdp && s - 1 == gmm.dumpFrame) ? mdp : nullptr, s - 1);
+            }
             Gm2Tex* tf[3] = {&gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT)};
             if (!full) imm->CopyResource(gm2.outT.Get(), gm2.crop[0].Get());
             ID3D11ShaderResourceView* g = src[0]; ID3D11ShaderResourceView* w0 = ws[0]->s.Get(); ID3D11ShaderResourceView* w1 = ws[1]->s.Get();
