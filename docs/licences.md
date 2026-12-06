@@ -50,7 +50,7 @@ The licence texts of these two are installed with pushcore in `core\licenses\` (
 - **Intel XeSS** 3.0.2 runtime (XeSS super resolution, XeSS frame generation, XeLL), from Intel's GitHub repository, on
   Intel graphics cards: Intel Simplified Software License. Intel's licence and third-party notices are installed with
   the files in `runtime\licenses\intel-xess\`.
-- **DLSS frame generation on older GeForce cards** (RTX 20, GTX 16 and RTX 30 only): the community port sdli1995/dlssg_for_sm86 0.4.3
+- **DLSS frame generation on older GeForce cards** (RTX 20, GTX 16 and RTX 30 only): the community port sdli1995/dlssg_for_sm86 0.4.3-bugfix
   from its GitHub release, checked against fixed hashes. Its code is MIT; it carries NVIDIA's unmodified DLSS frame
   generation runtime (under NVIDIA's terms) and its own RTX 30 and Turing kernels (the Turing ones from Coldwood1026/dlssg_for_sm75; binary only).
   Its `LICENSE.md` and `THIRD_PARTY_NOTICES.txt` are installed with it.
