@@ -500,7 +500,7 @@ int wmain(int argc, wchar_t** argv)
             for (UINT x = UINT(lo.box[0]); x < w && float(x) + 0.5f < lo.box[2]; ++x) {
                 const float px = x + 0.5f, py = y + 0.5f;
                 if (!OsdInRoundedBox(lo.box, lo.style[2], px, py)) continue;   // P871: rounded corners (outside = the still, untouched, not counted)
-                hIn[size_t(y) * w + x] = 1;   // P904 (graph pixels keep cov 0: the PQ OsdApply skips the graph, no text row there)
+                hIn[size_t(y) * w + x] = 1;   // P904 (graph pixels keep cov 0: no text row there; P905: the PQ OsdApply draws the graph after the panel, marked hIn = 2 below)
                 uint8_t* p = &img[(size_t(y) * w + x) * 3];
                 float c[3] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f };
                 const float oldY = yLin(c[0] * 0.4f, c[1] * 0.4f, c[2] * 0.4f);
@@ -648,6 +648,7 @@ int wmain(int argc, wchar_t** argv)
             float inkF[int(OsdCol::Count)][3];   // P905: the PQ inks (RGB, float) for the graph mirror
             for (int c = 0; c < int(OsdCol::Count); ++c) for (int k = 0; k < 3; ++k) inkF[c][k] = float(ink[c][k]);
             double gWhiteY = -1.0, gWhiteRef = -1.0;   // P905 anchor: a full-coverage graph white pixel's Y code vs the text white's code
+            double gAmb[3] = { -1.0, -1.0, -1.0 }, gAmbRef[3] = { -1.0, -1.0, -1.0 };   // P906 amber anchor (Y, Cb, Cr codes)
             const int qc[3] = { 1, 0, 2 };                     // Y416 channel of Y, Cb, Cr
             for (size_t i = 0; i < size_t(w) * h; ++i) {
                 double c[3] = { bg[i * 3 + 2] / 255.0, bg[i * 3 + 1] / 255.0, bg[i * 3] / 255.0 }, l[3], e[3], codes[3];
@@ -671,6 +672,12 @@ int wmain(int argc, wchar_t** argv)
                 const int cl = hIn[i] == 2 ? 3 : cov <= 0.0 ? 0 : cov > 0.999 ? 1 : 2; ++clsC[cl];
                 if (cl == 3 && std::fabs(e[0] - ink[0][0]) < 1e-6 && std::fabs(e[1] - ink[0][1]) < 1e-6 && std::fabs(e[2] - ink[0][2]) < 1e-6) gWhiteY = ho[i * 4 + 1] / 64.0;
                 if (cl == 1 && col == 0) gWhiteRef = ho[i * 4 + 1] / 64.0;
+                {   // P906 amber anchor: a full-coverage graph amber pixel's Y / Cb / Cr codes vs a full-coverage text amber pixel's
+                    const int wa = int(OsdCol::Warn);
+                    if (cl == 3 && std::fabs(e[0] - ink[wa][0]) < 1e-6 && std::fabs(e[1] - ink[wa][1]) < 1e-6 && std::fabs(e[2] - ink[wa][2]) < 1e-6)
+                        for (int k = 0; k < 3; ++k) gAmb[k] = ho[i * 4 + qc[k]] / 64.0;
+                    if (cl == 1 && col == wa) for (int k = 0; k < 3; ++k) gAmbRef[k] = ho[i * 4 + qc[k]] / 64.0;
+                }
                 float gn[3]; DecodeY416A(&ho[i * 4], gn);
                 for (int k = 0; k < 3; ++k) {
                     cls[cl][k] = std::max(cls[cl][k], std::fabs(ho[i * 4 + qc[k]] / 64.0 - codes[k]));
@@ -681,6 +688,8 @@ int wmain(int argc, wchar_t** argv)
             printf("HDR S2 pass-through floor (zero cbuffer GPU vs CPU SdrToPq, whole frame): max |d| %.4f 10-bit codes -> %s\n", s2, s2 <= 0.5 ? "PASS" : "FAIL");
             const char* cn[4] = { "A panel (cov 0)", "B full ink (cov 1)", "C glyph edge (0<cov<1)", "G graph (P905)" };
             printf("HDR anchor (P905): GPU Y code of a full-coverage graph white pixel %.4f, of a full-coverage text white pixel %.4f\n", gWhiteY, gWhiteRef);
+            printf("HDR amber anchor (P906): graph amber full-coverage Y/Cb/Cr %.4f %.4f %.4f; text amber full-coverage %.4f %.4f %.4f (-1 = none)\n",
+                   gAmb[0], gAmb[1], gAmb[2], gAmbRef[0], gAmbRef[1], gAmbRef[2]);
             for (int c = 0; c < 4; ++c)
                 printf("HDR box class %s: %zu px, max |d| 10-bit codes Y %.4f Cb %.4f Cr %.4f, max |d| nits (BT.2020 RGB, decode A) %.4f\n",
                        cn[c], clsC[c], cls[c][0], cls[c][1], cls[c][2], clsN[c]);

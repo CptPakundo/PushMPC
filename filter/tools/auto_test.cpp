@@ -3532,11 +3532,21 @@ int main()
                 const auto sr7 = OsdStatsRows(s7);
                 const std::wstring r70 = sr7.size() == 3 ? FitOsdLine(sr7[0], one, wide) : L"", r71 = sr7.size() == 3 ? FitOsdLine(sr7[1], one, wide) : L"",
                                    r72 = sr7.size() == 3 ? FitOsdLine(sr7[2], one, wide) : L"";
-                check(r70.starts_with(D + L"Delivery" + T + tab + L"interval, last 2 s: min 10.00 avg 15.00 max 20.00 ms" + dsep) && r70.ends_with(dsep + L"queue 2")
+                check(r70 == D + L"Delivery" + T + tab + L"interval, last 2 s: min 10.00 avg 15.00 max 20.00 ms" + dsep + L"queue 2"   // P906: exact (no text-art graph)
                       && r71 == D + L"Frames" + T + tab + W + L"since open: 3 late, 2 generated + 0 real dropped" + T
                       && r72 == D + L"Renderer" + T + tab + L"says 100 drawn, 1 dropped since open"
                       && OsdPlainText(sr7).find(L"isplay") == std::wstring::npos,
                       L"P867 stats rows: Delivery (last 2 s), Frames (since open, amber), Renderer (its own words); no Display row", OsdStripMarks(r70));
+                {   // P906: a full 2 s window (osd_picture's 143 intervals, two spikes): numbers + queue only, no text-art graph marks
+                    OsdStats s9; s9.targetMs = 1000.0 / (23.976 * 3.0); s9.queue = 2;
+                    for (int i = 0; i < 143; ++i) s9.intervalsMs.push_back(i == 60 ? 27.8 : i == 110 ? 20.9 : 13.9);
+                    const auto sr9 = OsdStatsRows(s9);
+                    const std::wstring r90 = sr9.empty() ? L"" : FitOsdLine(sr9[0], one, wide), p90 = OsdStripMarks(r90);
+                    check(!OsdFrameGraph(s9.intervalsMs, s9.targetMs).empty()
+                          && r90 == D + L"Delivery" + T + tab + L"interval, last 2 s: min 13.90 avg 14.05 max 27.80 ms" + dsep + L"queue 2"
+                          && p90.find_first_of(L"_=#") == std::wstring::npos,
+                          L"P906 Delivery row: min / avg / max + queue, no text-art graph (graph A draws the intervals)", p90);
+                }
                 OsdStats s8; s8.late = 0; s8.dropGen = 0; s8.dropReal = 0; s8.skippedIn = 4;
                 const auto sr8 = OsdStatsRows(s8);
                 check(sr8.size() == 2 && OsdStripMarks(FitOsdLine(sr8[0], one, wide)) == L"Delivery: interval, last 2 s: not measured yet"

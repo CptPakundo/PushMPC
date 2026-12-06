@@ -682,15 +682,16 @@ inline std::vector<OsdSeg> OsdDropsRow(long long late, long long dropGen, long l
 inline std::vector<std::vector<OsdSeg>> OsdStatsRows(const OsdStats& s)
 {
     std::vector<std::vector<OsdSeg>> l; wchar_t b[128] = {};
-    {   // Delivery: PushMPC's output frame intervals over the last 2 s (the ASCII graph until Round B's bars), the queue
+    {   // Delivery: PushMPC's output frame intervals over the last 2 s (min / avg / max), the queue. P906: no text-art graph here
+        // (the user dislikes text-art graphs; graph A under the rows draws the intervals on Stats). Everywhere, not only with graph A:
+        // the row is composed on the status thread, graph A is decided per draw, and a visible Stats box lacks graph A only when its
+        // buffer could not be made (logged), so a text fallback would be a cross-thread guess for a failure case.
         std::vector<OsdSeg> vals;
         if (s.intervalsMs.size() >= 2) {
             double mn = s.intervalsMs[0], mx = mn, sum = 0;
             for (double x : s.intervalsMs) { mn = std::min(mn, x); mx = std::max(mx, x); sum += x; }
             swprintf(b, 128, L"interval, last 2 s: min %.2f avg %.2f max %.2f ms", mn, sum / double(s.intervalsMs.size()), mx);
             vals.push_back({ b, L"", L"", true });
-            const std::wstring g = OsdFrameGraph(s.intervalsMs, s.targetMs);
-            if (!g.empty()) vals.push_back({ g, L"", L"" });
         } else vals.push_back({ L"interval, last 2 s: not measured yet", L"", L"", true });
         if (s.queue >= 0) vals.push_back({ L"queue " + std::to_wstring(s.queue), L"", L"" });
         l.push_back(OsdRow(L"Delivery", std::move(vals)));
