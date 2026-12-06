@@ -169,10 +169,14 @@ public:
 
         std::string decision;
         const std::string reqBackend = Opt(o, "ml_backend"), reqTier = Opt(o, "ml_tier");
-        const auto cached = CachedResults(rt + "/pmml-autobench.json", m_w, m_h);
+        auto cached = CachedResults(rt + "/pmml-autobench.json", m_w, m_h);
+        // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules): its off switch (backend.h VfgEmaSwitchedOff:
+        // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out
+        if (pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg")) || pmvs::LowerAscii(Opt(o, "fg_method")) == "pushflow")
+            cached.erase(std::remove_if(cached.begin(), cached.end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; }), cached.end());
         if (reqBackend.empty() && !cached.empty()) {
             const auto c = pmml::choose(cached, fps, wantK);
-            if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; m_flowOnce = c.candidate.flowOnce; m_k = MlAutoK(fixedK, c.multiplier, fps, displayHz); decision = "Auto (measured by pmml_cli auto): " + c.why; }
+            if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; m_k = MlAutoK(fixedK, c.multiplier, fps, displayHz); decision = "Auto (measured by pmml_cli auto): " + c.why; }
             else decision.clear();
         }
         bool quick = false;
@@ -195,6 +199,7 @@ public:
         }
         if (!reqTier.empty()) po.tier = reqTier;
         std::string e;
+        if (po.tier.rfind("vfg", 0) == 0) decision += "; " + pmvs::VfgEmaLabel(po.backend.ep);
         m_interp = pmml::Interpolator::create(po, &e);
         if (!m_interp) { why = "pmml (" + po.backend.key() + "): " + e; return false; }
         if (quick) {
@@ -251,7 +256,8 @@ public:
         out.range = st.range; out.matrix = st.matrix; out.primaries = st.primaries; out.transfer = st.transfer;
         out.keep_dynamic_hdr = 1;
         std::snprintf(out.engine, sizeof(out.engine), "ml");
-        std::snprintf(out.description, sizeof(out.description), "PushFlow (RIFE) through pmml: %s, %s tier%s, x%d; %s", m_interp->describe().c_str(), po.tier.c_str(),
+        std::snprintf(out.description, sizeof(out.description), "%s through pmml: %s, %s tier%s, x%d; %s", po.tier.rfind("vfg", 0) == 0 ? pmvs::kVfgEmaName : "PushFlow (RIFE)",
+                      m_interp->describe().c_str(), po.tier.c_str(),
                       m_flowOnce ? ", flow once" : "", m_k, decision.c_str());
         return true;
     }

@@ -289,6 +289,32 @@ static void TestSelection()
     BackendProbe rtx; rtx.nvidiaBuilt = true; rtx.pushcoreLoaded = true; rtx.gpuFamily = 1; rtx.appleAvailable = true;
     c = SelectBackend("auto", rtx); CHECK(c.kind == BackendKind::Nvidia, "nvidia first");
     c = SelectBackend("metal", mac); CHECK(!c.ok, "unknown backend is an error");
+    // VFG-EMA through pmml ahead of VideoToolbox only when this Mac's measurement shows it fits at x2 or more
+    BackendProbe ml = mac; ml.mlBuilt = true; ml.mlAvailable = true;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg && c.why.find("not measured yet") != std::string::npos, "unmeasured: apple: %s", c.why.c_str());
+    ml.mlVfgK = 0;   // also the probe Enhance asks again with when MlCreate declined VFG-EMA for the clip (pushmpc_vs.cpp)
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && c.why.find("does not fit") != std::string::npos, "does not fit: apple: %s", c.why.c_str());
+    ml.mlVfgK = 2;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg && c.interp == "vfg" && c.why.find("ahead of VideoToolbox") != std::string::npos, "fits: VFG-EMA: %s", c.why.c_str());
+    c = SelectBackend("apple", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg, "apple asked: apple");
+    c = SelectBackend("ml", ml); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "ml asked: ml's own Auto");
+    // the off switch wins over a measured fit
+    ml.mlVfgOff = true;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Apple && !c.mlVfg && c.why.find("switched off") != std::string::npos, "off: apple: %s", c.why.c_str());
+    ml.mlVfgOff = false;
+    c = SelectBackend("auto", ml); CHECK(c.why.find(kVfgEmaName) != std::string::npos && c.why.find("Experimental") != std::string::npos, "user-facing name + mark: %s", c.why.c_str());
+    CHECK(IsVfgEmaMethod("DmlVfg") && IsVfgEmaMethod("VFG-EMA") && IsVfgEmaMethod("vfgport") && IsVfgEmaMethod(" VfgEma ") && !IsVfgEmaMethod("VFG") && !IsVfgEmaMethod("PushFlow") && !IsVfgEmaMethod(""), "fg_method words");
+    CHECK(VfgEmaLabel("webgpu") == std::string(kVfgEmaName) + " on webgpu (Experimental)", "label: %s", VfgEmaLabel("webgpu").c_str());
+    CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
+    CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");
+    ml.appleAvailable = false;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg, "no VT interpolator, VFG-EMA fits: %s", c.why.c_str());
+    ml.mlVfgK = -1;
+    c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "no VT interpolator, unmeasured: ml (PushFlow): %s", c.why.c_str());
+    BackendProbe win; win.mlBuilt = true; win.mlAvailable = true; win.mlVfgK = 4;
+    c = SelectBackend("auto", win); CHECK(c.kind == BackendKind::Ml && !c.mlVfg, "not a Mac: the macOS rule does not apply: %s", c.why.c_str());
+    BackendProbe rtxMl = rtx; rtxMl.appleBuilt = true; rtxMl.mlBuilt = true; rtxMl.mlAvailable = true; rtxMl.mlVfgK = 4;
+    c = SelectBackend("auto", rtxMl); CHECK(c.kind == BackendKind::Nvidia, "pushcore still first");
 }
 
 static void PutU32(std::vector<uint8_t>& v, uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back(uint8_t(x >> (8 * i))); }

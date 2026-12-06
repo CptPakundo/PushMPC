@@ -82,10 +82,12 @@ int NvLinuxNvofMultiplier(const VSMap* in, const VSAPI* a, int width, int height
 #endif
 #if PMVS_HAVE_PMML
 namespace pmvs {
-void MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why);
+// false: vfgOnly and VFG-EMA cannot run this clip; nothing was set and the node is still the caller's (ml_vs.cpp)
+bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why, bool vfgOnly = false);
 bool MlRuntimePresent(const std::string& dir);
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a);
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz);
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly = false);
+bool MlVfgSwitchedOff();   // VFG-EMA's off switch (ml_vs.cpp)
 }
 #endif
 
@@ -587,7 +589,8 @@ std::string DataArg(const VSMap* in, const VSAPI* a, const char* key)
 }
 
 // backend: the argument, else the Backend setting (registry / settings.ini), else auto
-BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScript)
+// noVfg: Auto without VFG-EMA (its MlCreate declined this clip: the rule then answers as for "does not fit")
+BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScript, bool noVfg = false)
 {
     std::string req = DataArg(in, a, "backend");
     if (req.empty()) req = ReadSetting("Backend");
@@ -606,6 +609,30 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
 #if PMVS_HAVE_PMML
     p.mlBuilt = true;
     if (lreq == "auto" || lreq == "ml" || (p.nvidiaNoFg && forScript)) p.mlAvailable = MlRuntimePresent(MlRuntimeDir(forScript ? nullptr : in, a));
+    p.mlVfgOff = MlVfgSwitchedOff();
+#ifdef PUSHMPC_APPLE
+    // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):
+    // the clip's size and rate from SelectBackend's optional arguments, or from Enhance's clip
+    if (lreq == "auto" && p.mlAvailable && (noVfg || p.mlVfgOff)) p.mlVfgK = 0;
+    else if (lreq == "auto" && p.mlAvailable) {
+        int w = 0, h = 0, e5 = 0;
+        double fps = 0;
+        const double disp = a->mapGetFloat(in, "display_fps", 0, &e5);
+        if (forScript) {
+            int e1 = 0, e2 = 0, e3 = 0, e4 = 0;
+            w = int(a->mapGetInt(in, "width", 0, &e1)), h = int(a->mapGetInt(in, "height", 0, &e2));
+            const int64_t fn = a->mapGetInt(in, "fpsnum", 0, &e3), fd = a->mapGetInt(in, "fpsden", 0, &e4);
+            if (e1 || e2) w = h = 0;
+            if (!e3 && !e4 && fn > 0 && fd > 0) fps = double(fn) / double(fd);
+        } else if (VSNode* n = a->mapGetNode(in, "clip", 0, nullptr)) {
+            const VSVideoInfo* vi = a->getVideoInfo(n);
+            w = vi->width, h = vi->height;
+            if (vi->fpsNum > 0 && vi->fpsDen > 0) fps = double(vi->fpsNum) / double(vi->fpsDen);
+            a->freeNode(n);
+        }
+        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true);
+    }
+#endif
 #endif
     // Enhance itself cannot run rife (a script preset): only SelectBackend reports it
     if (forScript) {
@@ -677,15 +704,24 @@ void VS_CC EnhanceCreate(const VSMap* in, VSMap* out, void*, VSCore* core, const
             in = inCopy.m;
         }
     }
-    const BackendChoice c = Choose(in, core, a, false);
-    if (!c.ok) { a->freeNode(node); return fail(c.why); }
-    if (c.kind == BackendKind::Portable) return PortableCreate(in, out, core, a, node, c.why);   // both wrap an unknown-length source (eof_guard.h)
+    BackendChoice c = Choose(in, core, a, false);
+    for (int attempt = 0;; ++attempt) {
+        if (!c.ok) { a->freeNode(node); return fail(c.why); }
+        if (c.kind == BackendKind::Portable) return PortableCreate(in, out, core, a, node, c.why);   // both wrap an unknown-length source (eof_guard.h)
 #ifdef PUSHMPC_APPLE
-    if (c.kind == BackendKind::Apple) return AppleCreate(in, out, core, a, node, c.why);
+        if (c.kind == BackendKind::Apple) return AppleCreate(in, out, core, a, node, c.why);
 #endif
 #if PMVS_HAVE_PMML
-    if (c.kind == BackendKind::Ml) return MlCreate(in, out, core, a, node, c.why);
+        if (c.kind == BackendKind::Ml) {
+            if (MlCreate(in, out, core, a, node, c.why, c.mlVfg && attempt == 0)) return;
+            // VFG-EMA declined this clip (MlCreate logged why; the node is still ours): Auto again without it, as when it
+            // does not fit (a Mac: VideoToolbox), never PushFlow unmeasured in its place
+            c = Choose(in, core, a, false, true);
+            continue;
+        }
 #endif
+        break;
+    }
     if (c.kind == BackendKind::Rife) { a->freeNode(node); return fail("rife is a script preset: use pushmpc.vpy (it chains core.rife)"); }
 #if defined(PMVS_NVIDIA_VFX)
     NvLinuxCreate(in, out, core, a, node, c.why);
@@ -800,7 +836,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "matrix:int:opt;transfer:int:opt;primaries:int:opt;range:int:opt;wait_ms:int:opt;"
         "backend:data:opt;portable_quality:data:opt;portable_threads:data:opt;portable_device:data:opt;dedup:data:opt;motion:data:opt;sharpness:float:opt;"
         "display_w:int:opt;display_h:int:opt;display_fs:int:opt;apple_sr:data:opt;apple_fi:data:opt;cuda_device:int:opt;hdr_peak:data:opt;display_peak:float:opt;"
-        "ml_runtime:data:opt;ml_models:data:opt;ml_backend:data:opt;ml_tier:data:opt;ml_flow_once:data:opt;ml_line_art:data:opt;anime_model:data:opt;animation:data:opt;playback:int:opt;"
+        "ml_runtime:data:opt;ml_models:data:opt;ml_backend:data:opt;ml_tier:data:opt;ml_flow_once:data:opt;ml_line_art:data:opt;ml_vfg_weights:data:opt;anime_model:data:opt;animation:data:opt;playback:int:opt;"
         "interlace_check:int:opt;deinterlaced:int:opt;file:data:opt;",
         "clip:vnode;", EnhanceCreate, nullptr, plugin);
     vspapi->registerFunction("Interlace", "clip:vnode;", "clip:vnode;interlaced:int;telecine:int;why:data;", InterlaceCreate, nullptr, plugin);

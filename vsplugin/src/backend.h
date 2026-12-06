@@ -15,9 +15,11 @@
 //
 // Auto: pushcore present and the GPU an NVIDIA RTX -> nvidia; pushcore present on any other DirectX 12 hardware GPU
 // with at least one GPU frame generation method installed (PushFlow, FSR FG, AMD FRC) -> nvidia (pushcore) as well;
+// otherwise, on a Mac, ml with VFG-EMA when this Mac's measurement shows it fits at x2 or more (BackendProbe.mlVfgK);
 // otherwise apple when this Mac offers it; otherwise ml when the pmml runtime is installed;
 // otherwise rife when available; otherwise portable. Off switch for the
 // non-RTX part: PUSHMPC_DISABLE_ANYGPUCORE=1 (BackendProbe.anyGpuDisabled), then such GPUs go on down the list.
+// Off switch for VFG-EMA (every OS): VfgEmaSwitchedOff (BackendProbe.mlVfgOff; ml_vs.cpp drops its candidates).
 #pragma once
 #include <algorithm>
 #include <cctype>
@@ -56,11 +58,42 @@ struct BackendProbe {
     bool nvidiaNvof = false;      // ... but NVIDIA optical-flow hardware for its own fast tier (NVOFA + warp)
     int nvofK = 0;                // the multiplier that tier reaches here (its measured / prior cost; 0 = unknown or none)
     int mlK = -1;                 // pmml's measured multiplier for this clip (autobench cache; 0 = none fits, -1 = not measured)
+    int mlVfgK = -1;              // ... of VFG-EMA alone (the autobench cache's vfg* tiers; macOS Auto: ahead of VideoToolbox when >= 2)
+    bool mlVfgOff = false;        // VFG-EMA switched off (VfgEmaSwitchedOff): never picked, whatever mlVfgK says
     int srcHeight = 0;            // the clip (SelectBackend's optional width / height), 0 = unknown
     uint32_t capsAvailable = 0;   // pushcore_capabilities' available bits (PUSHCORE_CAP_*)
     bool anyGpuDisabled = false;  // PUSHMPC_DISABLE_ANYGPUCORE=1: pushcore on RTX only (the old rule)
 };
 inline bool IsRtxFamily(uint32_t f) { return f >= 1 && f <= 4; }
+// VFG-EMA's off switch (P60's name for the same network, every OS): environment PUSHMPC_DISABLE_DMLVFG=1, or the setting
+// DmlVfg = 0 (Windows: HKCU\Software\PushMPC\Unlocks DWORD DmlVfg; elsewhere settings.ini DmlVfg). Only 0 switches it
+// off: 1 does not skip anything here (pmml's correctness gate still decides), absent = Auto. env / setting: the raw values.
+inline bool VfgEmaSwitchedOff(const std::string& env, const std::string& setting)
+{
+    auto trim = [](std::string s) {
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+        size_t i = 0;
+        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        return s.substr(i);
+    };
+    return trim(env) == "1" || trim(setting) == "0";
+}
+// VFG-EMA's name in logs and on the settings page, and its fg_method words: DmlVfg (P60's, accepted on every OS) and the
+// aliases VFG-EMA, VfgEma, VfgPort (any case)
+inline constexpr const char* kVfgEmaName = "VFG High model (community port)";
+inline bool IsVfgEmaMethod(const std::string& v)
+{
+    std::string l;
+    for (char ch : v) if (!std::isspace(static_cast<unsigned char>(ch))) l += char(std::tolower(static_cast<unsigned char>(ch)));
+    return l == "dmlvfg" || l == "vfg-ema" || l == "vfgema" || l == "vfgport";
+}
+// the "Experimental" mark (P64 design 6.3): a path is unmarked only after our graphs ran and passed parity on its EP
+// build (Rule A) or GPU class (Rule B; which rule is an open decision) on this PC or CI. No CI function job (E1-E3) has
+// run yet. Under Rule A the Windows TRT-RTX build would already be unmarked (it passed parity on an RTX 5090 here), but
+// pmml's Windows VFG-EMA route is a test route (pmml_cli --vfg); no other EP / OS has a run. Until the rule is decided
+// every VFG-EMA path is marked (the conservative side); ep is the pmml EP ("trt-rtx", "webgpu", ...).
+inline bool VfgEmaExperimental(const std::string& ep) { (void)ep; return true; }
+inline std::string VfgEmaLabel(const std::string& ep) { return std::string(kVfgEmaName) + " on " + ep + (VfgEmaExperimental(ep) ? " (Experimental)" : ""); }
 // a DirectX 12 hardware GPU pushcore knows (families 1..12; 0 = unknown / no hardware adapter)
 inline bool IsD3d12Family(uint32_t f) { return f >= 1 && f <= 12; }
 // PUSHCORE_CAP_PUSHFLOW 2, PUSHCORE_CAP_FSR_FG 3, PUSHCORE_CAP_AMDFRC 5 (pushcore_abi.h; this header has no OS includes)
@@ -94,7 +127,8 @@ inline std::string PickInterp(const BackendProbe& p, std::string* why)
 }
 
 // interp: with kind nvidia, the interpolator the script chains before it ("rife" or "portable"; empty = nvidia does it)
-struct BackendChoice { BackendKind kind = BackendKind::Portable; bool ok = true; std::string why; std::string interp; };
+// mlVfg: with kind ml, VFG-EMA only (its measured candidates); interp is then "vfg" (pushmpc.SelectBackend's answer)
+struct BackendChoice { BackendKind kind = BackendKind::Portable; bool ok = true; std::string why; std::string interp; bool mlVfg = false; };
 
 // requested: "auto" (or empty), "nvidia", "portable", "rife" (case-insensitive; anything else is an error)
 inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
@@ -139,7 +173,22 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
                        : !IsD3d12Family(p.gpuFamily) ? gpu + " is not a DirectX 12 hardware GPU pushcore knows"
                        : p.anyGpuDisabled ? gpu + " is not an NVIDIA RTX GPU (pushcore on other GPUs is switched off: PUSHMPC_DISABLE_ANYGPUCORE)"
                        : gpu + " has no GPU frame generation method installed for pushcore (PushFlow, FSR FG, AMD FRC)";
-    if (p.appleAvailable) { r.kind = BackendKind::Apple; r.why = "Auto: " + not_nv + "; this Mac offers " + p.appleWhy + ": apple"; return r; }
+    // a Mac: VFG-EMA through pmml first when this Mac's measurement shows it fits (x2 or more), VideoToolbox otherwise
+    if (p.appleBuilt && p.mlBuilt && p.mlAvailable && !p.mlVfgOff && p.mlVfgK >= 2) {
+        r.kind = BackendKind::Ml;
+        r.mlVfg = true;
+        r.interp = "vfg";   // pushmpc.vpy: Enhance with backend auto makes the same choice on the clip
+        r.why = "Auto: " + not_nv + "; VFG-EMA fits on this Mac at x" + std::to_string(p.mlVfgK) + " (measured): ml (" + kVfgEmaName +
+                (VfgEmaExperimental("") ? ", Experimental" : "") + (p.appleAvailable ? ", ahead of VideoToolbox)" : ")");
+        return r;
+    }
+    if (p.appleAvailable) {
+        r.kind = BackendKind::Apple;
+        r.why = "Auto: " + not_nv + "; this Mac offers " + p.appleWhy + ": apple";
+        if (p.mlBuilt && p.mlAvailable)
+            r.why += p.mlVfgOff ? " (VFG-EMA switched off: PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)" : p.mlVfgK < 0 ? " (VFG-EMA not measured yet)" : " (VFG-EMA does not fit at x2)";
+        return r;
+    }
     if (p.mlBuilt && p.mlAvailable) { r.kind = BackendKind::Ml; r.why = "Auto: " + not_nv + "; the pmml runtime is installed: ml (PushFlow on the GPU)"; return r; }
     if (p.rifeAvailable) { r.kind = BackendKind::Rife; r.why = "Auto: " + not_nv + "; vs-rife-ncnn-vulkan is installed: rife"; return r; }
     r.kind = BackendKind::Portable;

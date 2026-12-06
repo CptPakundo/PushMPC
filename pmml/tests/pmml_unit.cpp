@@ -4,12 +4,17 @@
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
 #include "pmml/upscale.h"
+#include "VfgEma32OnnxBuilder.h"
+#include "pmml/vfg_ema.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -56,6 +61,16 @@ static void parsing() {
     pmml::Candidate c;
     CHECK(pmml::Candidate::parse("ort:core:openvino:0|quality|once", &c) && c.tier == "quality" && c.flowOnce && c.backend.ep == "openvino");
     CHECK(c.key() == "ort:core:openvino:0|quality|once");
+    {   // VFG-EMA: the variant that passed the gate travels with the result, outside the key
+        pmml::ProbeResult pr, back;
+        pmml::Candidate::parse("ort:core:webgpu:0|vfg540|pert", &pr.candidate);
+        pr.candidate.variant = "float-planes,pad-channels";
+        CHECK(pmml::fromJson(pmml::toJson(pr), &back) && back.candidate.variant == "float-planes,pad-channels" && back.candidate.key() == "ort:core:webgpu:0|vfg540|pert");
+        pr.candidate.variant.clear();
+        CHECK(pmml::fromJson(pmml::toJson(pr), &back) && back.candidate.variant.empty());
+        CHECK(pmml::vfgEmaVariantName(pmml::vfgEmaVariantParse("float-planes,pad-channels")) == "float-planes,pad-channels");
+        CHECK(pmml::vfgEmaVariantName(pmml::VfgEmaBuildOptions{}) == "default");
+    }
     const std::string j = "{\"a\": {\"b.c\": 1, \"d\": [\"x\", \"y\"]}, \"e\": \"f\\\"g\"}";
     CHECK(pmml::detail::jsonStrings(j, "a.d").size() == 2);
     CHECK(pmml::detail::jsonString(j, "e") == "f\"g");
@@ -119,6 +134,101 @@ static void int8Split() {
     devs.pop_back();
     cands = pmml::candidatesFor(devs);
     CHECK(std::none_of(cands.begin(), cands.end(), [](const pmml::Candidate& x) { return x.backend.ep == "qnn-split"; }));
+}
+
+// D1: VFG-EMA's candidates: ranked 540 > 448 > 384 > PushFlow quality; per-t cost with the backbone in pack; never
+// picked unmeasured or failed
+static void vfgAuto() {
+    pmml::Candidate c540, c448, c384, q;
+    pmml::Candidate::parse("ort:core:webgpu:0|vfg540|pert", &c540);
+    pmml::Candidate::parse("ort:core:webgpu:0|vfg448|pert", &c448);
+    pmml::Candidate::parse("ort:core:webgpu:0|vfg384|pert", &c384);
+    pmml::Candidate::parse("ort:core:trt-rtx:0|quality|pert", &q);
+    CHECK(pmml::qualityRank(c540) > pmml::qualityRank(c448) && pmml::qualityRank(c448) > pmml::qualityRank(c384) && pmml::qualityRank(c384) > pmml::qualityRank(q));
+    // pack 20 (pack + backbone, once per pair), head 3 + merge 2 per t: 2x 25 ms, 4x 35 ms
+    auto r540 = result("ort:core:webgpu:0|vfg540|pert", 20, 3, 2);
+    CHECK(std::fabs(r540.costMs(2) - 25) < 1e-9 && std::fabs(r540.costMs(4) - 35) < 1e-9);
+    std::vector<pmml::ProbeResult> rife = {result("ort:core:trt-rtx:0|quality|pert", 1, 10, 1), result("ort:core:trt-rtx:0|fast|pert", 1, 2, 1)};
+    // unmeasured: VFG-EMA is not in the results, PushFlow is picked
+    auto c = pmml::choose(rife, 23.976, 2);
+    CHECK(c.ok && !pmml::isVfgTier(c.candidate.tier));
+    // all three fit at 2x (33.4 ms): 540 wins over 448 / 384 and PushFlow quality, even where cheaper ones exist
+    std::vector<pmml::ProbeResult> rs = rife;
+    rs.push_back(result("ort:core:webgpu:0|vfg384|pert", 8, 1, 1));
+    rs.push_back(r540);
+    rs.push_back(result("ort:core:webgpu:0|vfg448|pert", 12, 2, 1));
+    c = pmml::choose(rs, 23.976, 2);
+    CHECK(c.ok && c.multiplier == 2 && c.candidate.tier == "vfg540" && c.why.find("provisionally") != std::string::npos);
+    // 4x: 540 (35 ms) does not fit 33.4 ms; 448 (12 + 3 x 3 = 21 ms) does
+    c = pmml::choose(rs, 23.976, 4);
+    CHECK(c.ok && c.multiplier == 4 && c.candidate.tier == "vfg448");
+    // failed gates: every vfg result not ok -> PushFlow
+    for (auto& r : rs) if (pmml::isVfgTier(r.candidate.tier)) r.ok = false;
+    c = pmml::choose(rs, 23.976, 2);
+    CHECK(c.ok && c.candidate.tier == "quality");
+    // candidates: GPU EPs with the graphs, only when asked (weights found); never the CPU or DirectML
+    std::vector<pmml::DeviceInfo> devs(4);
+    devs[0].backend.ep = "webgpu"; devs[0].type = "GPU";
+    devs[1].backend.ep = "trt-rtx"; devs[1].type = "GPU";
+    devs[2].backend.ep = "cpu"; devs[2].type = "CPU";
+    devs[3].backend.ep = "dml"; devs[3].type = "GPU";
+    auto isV = [](const pmml::Candidate& x) { return pmml::isVfgTier(x.tier); };
+    auto cands = pmml::candidatesFor(devs, true);
+    CHECK(std::count_if(cands.begin(), cands.end(), isV) == 6);
+    CHECK(std::none_of(cands.begin(), cands.end(), [&](const pmml::Candidate& x) { return isV(x) && (x.backend.ep == "cpu" || x.backend.ep == "dml" || x.flowOnce); }));
+    cands = pmml::candidatesFor(devs);
+    CHECK(std::none_of(cands.begin(), cands.end(), isV));
+}
+
+// A10: the weight search order: the override, then the table cache in the runtime, then nothing here
+static void vfgWeightsSearch() {
+    auto setEnv = [](const char* k, const char* v) {
+#ifdef _WIN32
+        _putenv_s(k, v);
+#else
+        if (*v) setenv(k, v, 1); else unsetenv(k);
+#endif
+    };
+    const char* old = std::getenv("PMML_VFG_WEIGHTS");
+    const std::string keep = old ? old : "";
+    namespace fs = std::filesystem;
+    const fs::path rt = fs::temp_directory_path() / "pmml_unit_vfgrt";
+    fs::remove_all(rt);
+    fs::create_directories(rt / "models");
+    setEnv("PMML_VFG_WEIGHTS", "");
+    std::string tried;
+    const std::string none = pmml::vfgEmaFindWeights(rt.string(), &tried);
+    CHECK(tried.find("fgxema32.table") != std::string::npos);
+    { FILE* f = std::fopen((rt / "models" / "fgxema32.table").string().c_str(), "wb"); if (f) { std::fputs("x", f); std::fclose(f); } }
+    const std::string table = pmml::vfgEmaFindWeights(rt.string());
+    CHECK(table.find("fgxema32.table") != std::string::npos);
+    CHECK(none.empty() || none.find("nvVFXVideoFrameGeneration") != std::string::npos || none.find("libnvVFXVideoFrameGeneration") != std::string::npos);
+    setEnv("PMML_VFG_WEIGHTS", "/no/such/override");   // the override wins even when missing
+    CHECK(pmml::vfgEmaFindWeights(rt.string()) == "/no/such/override");
+    setEnv("PMML_VFG_WEIGHTS", keep.c_str());
+    // the table extent: junk, the header (version 1, 2 tensors), each 84-byte header + name + payload, junk
+    std::vector<uint8_t> f(37, 0xAB);
+    const size_t start = f.size();
+    auto put32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) f.push_back(uint8_t(v >> (8 * i))); };
+    for (char ch : std::string("FGXEMA32")) f.push_back(uint8_t(ch));
+    put32(1); put32(2);
+    for (int t = 0; t < 2; ++t) {
+        const std::string name = t ? "b.weight" : "a";
+        const size_t h = f.size();
+        f.resize(h + 84, 0);
+        const uint32_t nl = uint32_t(name.size()), nd = 1, dt = 2;
+        const uint64_t dim = 3, nb = 6;
+        std::memcpy(&f[h], &nl, 4); std::memcpy(&f[h + 4], &nd, 4); std::memcpy(&f[h + 8], &dim, 8); std::memcpy(&f[h + 72], &dt, 4); std::memcpy(&f[h + 76], &nb, 8);
+        for (char ch : name) f.push_back(uint8_t(ch));
+        for (int i = 0; i < 6; ++i) f.push_back(uint8_t(i));
+    }
+    const size_t stop = f.size();
+    f.insert(f.end(), 50, 0xCD);
+    size_t b = 0, e = 0;
+    CHECK(pmml::vfgEmaTableExtent(f.data(), f.size(), &b, &e, nullptr) && b == start && e == stop);
+    f[stop - 7 - 84 + 76] = 0xFF;   // the second tensor's payload size past the end
+    CHECK(!pmml::vfgEmaTableExtent(f.data(), f.size(), &b, &e, nullptr));
+    fs::remove_all(rt);
 }
 
 static void cache() {
@@ -240,6 +350,178 @@ static void upscaleTable() {
     CHECK(!pmml::Upscaler::create(o, &err) && !err.empty());
 }
 
+// VFG-EMA (third_party/vfg-ema32): the flow geometry and the weight container parser on malformed input
+namespace vfgema_test {
+using veyra::pipeline::amd_vfg_detail::FgxTensor;
+struct Container {
+    std::vector<uint8_t> b;
+    void u32(uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i))); }
+    void u64(uint64_t v) { for (int i = 0; i < 8; ++i) b.push_back(uint8_t(v >> (8 * i))); }
+    explicit Container(uint32_t count, uint32_t version = 1, size_t junk = 40) {
+        b.assign(junk, 0x5a);   // the table sits somewhere inside a library
+        for (char c : std::string("FGXEMA32")) b.push_back(uint8_t(c));
+        u32(version); u32(count);
+    }
+    // one tensor: 84-byte header (name length, ndim, 8 dims, dtype, byte count), the name, the payload
+    void tensor(const std::string& name, std::vector<uint64_t> dims, uint32_t dtype = 2, int64_t nbytes = -1, uint16_t fill = 0x3c00) {
+        uint64_t n = 1;
+        for (auto d : dims) n *= d;
+        const uint64_t bytes = nbytes < 0 ? n * 2 : uint64_t(nbytes);
+        u32(uint32_t(name.size())); u32(uint32_t(dims.size()));
+        for (size_t i = 0; i < 8; ++i) u64(i < dims.size() ? dims[i] : 0);
+        u32(dtype); u64(bytes);
+        b.insert(b.end(), name.begin(), name.end());
+        for (uint64_t i = 0; i < bytes / 2; ++i) { b.push_back(uint8_t(fill)); b.push_back(uint8_t(fill >> 8)); }
+    }
+    bool parse(std::unordered_map<std::string, FgxTensor>* w, std::string* e) const {
+        return veyra::pipeline::amd_vfg_detail::parseFgxEma32Container(b.data(), b.size(), *w, *e);
+    }
+};
+}   // namespace vfgema_test
+
+static void vfgEma32() {
+    using namespace veyra::pipeline::amd_vfg_detail;
+    using vfgema_test::Container;
+    // geometry: the short side scaled to the target, rounded, padded to 32 and centred
+    auto g = computeFgxFlowGeometry(1920, 1080, 540);
+    CHECK(g.flowW == 960 && g.flowH == 540 && g.padW == 960 && g.padH == 544 && g.padT == 2 && g.padB == 2 && g.padL == 0 && g.padR == 0);
+    g = computeFgxFlowGeometry(3840, 2160, 540);
+    CHECK(g.flowW == 960 && g.flowH == 540 && g.padH == 544);
+    g = computeFgxFlowGeometry(1920, 1080, 384);
+    CHECK(g.flowW == 683 && g.flowH == 384 && g.padW == 704 && g.padH == 384 && g.padL == 10 && g.padR == 11 && g.padT == 0);
+    g = computeFgxFlowGeometry(1280, 720, 1080);   // never enlarged
+    CHECK(g.flowW == 1280 && g.flowH == 720 && g.padW == 1280 && g.padH == 736 && g.padT == 8 && g.padB == 8);
+    g = computeFgxFlowGeometry(16, 16, 540);       // at least 32
+    CHECK(g.flowW == 32 && g.flowH == 32 && g.padW == 32);
+
+    std::unordered_map<std::string, FgxTensor> w;
+    std::string e;
+    // a well-formed table: 200 used tensors; the CUTLASS duplicates and unet.* are skipped
+    Container ok(203);
+    for (int i = 0; i < 200; ++i) ok.tensor("t" + std::to_string(i), {2, 3});
+    ok.tensor("t0.__fgx_packed", {4});
+    ok.tensor("unet.x", {1}, 7);   // another dtype: skipped before the dtype check
+    ok.tensor("t200", {1, 1, 2, 2}, 2, -1, 0x4000);
+    CHECK(ok.parse(&w, &e) && w.size() == 201 && w.count("t0.__fgx_packed") == 0 && w.count("unet.x") == 0);
+    CHECK(w.count("t200") && w["t200"].dims == std::vector<int64_t>({1, 1, 2, 2}) && w["t200"].fp16.size() == 4 && w["t200"].fp16[3] == 0x4000);
+    // malformed: each must fail with an error and leave no weights
+    auto bad = [&](const Container& c, const char* what) {
+        w.clear(); e.clear();
+        const bool r = c.parse(&w, &e);
+        CHECK(!r && w.empty() && !e.empty());
+        if (r) std::printf("  vfgEma32: %s parsed\n", what);
+    };
+    { Container c(0); c.b.erase(c.b.begin() + 40, c.b.begin() + 48); c.b.resize(64, 0); bad(c, "no magic"); }
+    { Container c(1, 2); c.tensor("a", {1}); bad(c, "version 2"); }
+    { Container c(0); c.b.resize(64, 0); bad(c, "count 0"); }
+    { Container c(5000); c.b.resize(64, 0); bad(c, "count 5000"); }
+    { Container c(1); c.tensor("a", {2}); c.b.resize(c.b.size() - 50); bad(c, "truncated header"); }
+    { Container c(1); c.tensor("a", {2}); c.b.resize(c.b.size() - 2); bad(c, "truncated payload"); }
+    { Container c(1); c.tensor("", {1}); bad(c, "empty name"); }
+    { Container c(1); c.tensor("a", {1, 1, 1, 1, 1, 1, 1, 1, 1}); bad(c, "9 dims"); }
+    { Container c(1); c.tensor("a", {2}, 1); bad(c, "fp32 dtype"); }
+    { Container c(1); c.tensor("a", {3}, 2, 5); c.b.push_back(0); bad(c, "odd byte count"); }
+    { Container c(1); c.tensor("a", {3}, 2, 4); bad(c, "shape larger than payload"); }
+    { Container c(1); c.tensor("a", {0, 2}, 2, 0); bad(c, "zero dim"); }
+    { Container c(1); c.tensor("a", {}, 2, 2); bad(c, "no dims"); }
+    { Container c(2); c.tensor("a", {1}); c.tensor("a", {1}); bad(c, "duplicate"); }
+    { Container c(10); for (int i = 0; i < 10; ++i) c.tensor("t" + std::to_string(i), {1}); bad(c, "incomplete set"); }
+    { Container c(1); c.tensor("a", {uint64_t(1) << 62, 4}, 2, 2); bad(c, "dim overflow"); }
+    CHECK(!parseFgxEma32Container(nullptr, 0, w, e));
+    // the builders fail cleanly on a table without the network's tensors
+    w.clear();
+    std::vector<uint8_t> bytes;
+    e.clear();
+    CHECK(!buildFgxEma32BackboneOnnx(w, 544, 960, bytes, e) && e.find("Missing FGXEMA32 tensor") != std::string::npos);
+    e.clear();
+    CHECK(!buildFgxEma32FlowHeadOnnx(w, 544, 960, bytes, e) && e.find("Missing FGXEMA32 tensor") != std::string::npos);
+}
+
+// VFG-EMA golden graphs: the builders must give the same bytes on every compiler and OS. A synthetic table of the real
+// layout (tests/vfg_ema32_layout.inc, names + shapes only) runs everywhere; PMML_TEST_VFG_WEIGHTS=<the library>
+// checks the real graphs too (the pinned 1.2.0 library's table)
+static void vfgEma32Golden() {
+    using namespace veyra::pipeline::amd_vfg_detail;
+    CHECK(pmml::sha256Hex("", 0) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK(pmml::sha256Hex("abc", 3) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    const char* m56 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    CHECK(pmml::sha256Hex(m56, 56) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    static const std::pair<const char*, std::vector<int64_t>> layout[] = {
+#include "vfg_ema32_layout.inc"
+    };
+    std::unordered_map<std::string, FgxTensor> w;
+    uint32_t seed = 1;
+    for (const auto& t : layout) {
+        FgxTensor& x = w[t.first];
+        x.dims = t.second;
+        size_t n = 1;
+        for (auto d : t.second) n *= size_t(d);
+        x.fp16.resize(n);
+        for (auto& v : x.fp16) { seed = seed * 1664525u + 1013904223u; v = uint16_t(0x2000u | ((seed >> 16) & 0x0fffu) | ((seed >> 4) & 0x8000u)); }
+    }
+    struct Golden { uint32_t padW, padH; const char *backbone, *flowhead; };
+    auto check = [&](const std::unordered_map<std::string, FgxTensor>& table, const Golden& g, const char* what) {
+        std::vector<uint8_t> b;
+        std::string e;
+        const bool okB = buildFgxEma32BackboneOnnx(table, g.padH, g.padW, b, e);
+        const std::string hb = okB ? pmml::sha256Hex(b.data(), b.size()) : e;
+        const bool okF = buildFgxEma32FlowHeadOnnx(table, g.padH, g.padW, b, e);
+        const std::string hf = okF ? pmml::sha256Hex(b.data(), b.size()) : e;
+        CHECK(hb == g.backbone && hf == g.flowhead);
+        if (hb != g.backbone || hf != g.flowhead) std::printf("  %s %ux%u: backbone %s flowhead %s\n", what, g.padW, g.padH, hb.c_str(), hf.c_str());
+    };
+    static const Golden synthetic[] = {
+        {960, 544, "9a8784aaf8cc76f981df25b8180df26176fd3b27963f7b14be56fd5e4ea757d7", "35f4f1e054f615f7c85c21dab56128c79741e69260f2c2f35cf7c5d6001f1890"},
+        {704, 384, "8301457b75e39b40c25a38c7278c340994a99384785d0640cb2fba00116549ca", "8680ab335e0f7c4b0f70c288eb0d9a6a93f38e36d4777aeb18891194ff02ad6f"},
+    };
+    for (const auto& g : synthetic) check(w, g, "synthetic");
+    // A3: the tanh-formula GELU: no com.microsoft domain or FastGelu anywhere, its own golden
+    {
+        FgxBuildOptions tanhOpt;
+        tanhOpt.tanhGelu = true;
+        std::vector<uint8_t> b;
+        std::string e;
+        CHECK(buildFgxEma32BackboneOnnx(w, 544, 960, tanhOpt, b, e));
+        const std::string s(b.begin(), b.end());
+        CHECK(s.find("com.microsoft") == std::string::npos && s.find("FastGelu") == std::string::npos && s.find("Tanh") != std::string::npos);
+        const std::string h = pmml::sha256Hex(b.data(), b.size());
+        CHECK(h == "06d293a76d6e6ebfbc3a5bb4c60c586fd45871c8eca2fee1095a58fd29ca53c5");
+        if (h != "06d293a76d6e6ebfbc3a5bb4c60c586fd45871c8eca2fee1095a58fd29ca53c5") std::printf("  synthetic tanh-gelu 960x544 backbone %s\n", h.c_str());
+        CHECK(buildFgxGeluProbeOnnx(tanhOpt, 16, b) && std::string(b.begin(), b.end()).find("com.microsoft") == std::string::npos);
+        CHECK(buildFgxGeluProbeOnnx(FgxBuildOptions{}, 16, b) && std::string(b.begin(), b.end()).find("com.microsoft") != std::string::npos);
+    }
+    // A4: the Gather warp: no GridSample in the flow head or the merge graph (MIGraphX has none), GatherElements instead
+    {
+        FgxBuildOptions g;
+        g.gatherWarp = true;
+        std::vector<uint8_t> b;
+        std::string e;
+        CHECK(buildFgxEma32FlowHeadOnnx(w, 384, 704, g, b, e));
+        std::string s(b.begin(), b.end());
+        CHECK(s.find("GridSample") == std::string::npos && s.find("GatherElements") != std::string::npos);
+        CHECK(buildFgxEma32FlowHeadOnnx(w, 384, 704, FgxBuildOptions{}, b, e) && std::string(b.begin(), b.end()).find("GridSample") != std::string::npos);
+        // A5: fp32: the same backbone with every FP16 weight as FP32 (about twice the bytes); the default bytes unchanged
+        std::vector<uint8_t> b16, b32;
+        FgxBuildOptions f32;
+        f32.fp32 = true;
+        CHECK(buildFgxEma32BackboneOnnx(w, 384, 704, FgxBuildOptions{}, b16, e) && buildFgxEma32BackboneOnnx(w, 384, 704, f32, b32, e));
+        CHECK(b32.size() > b16.size() * 18 / 10 && pmml::sha256Hex(b16.data(), b16.size()) == "8301457b75e39b40c25a38c7278c340994a99384785d0640cb2fba00116549ca");
+        const auto geo = computeFgxFlowGeometry(1280, 720, 384);
+        CHECK(buildFgxMergeOnnx(geo, true, g, b, e));
+        s.assign(b.begin(), b.end());
+        CHECK(s.find("GridSample") == std::string::npos && s.find("GatherElements") != std::string::npos);
+    }
+    const char* lib = std::getenv("PMML_TEST_VFG_WEIGHTS");
+    if (!lib || !*lib) { std::printf("vfg-ema golden: real weights skipped (PMML_TEST_VFG_WEIGHTS not set)\n"); return; }
+    std::string e;
+    CHECK(loadFgxEma32Weights(std::filesystem::u8path(lib), w, e) && w.size() == 226);
+    static const Golden real[] = {   // 1080p and 4K at 540 (the same network size), 1080p at 384
+        {960, 544, "7a7284f81b4c183ca71853c77b2e120f49ade48fbcb56c23c34f969e8ea227db", "3e463d465df234ea8dded117aee26fa547e304bea401aae2baa8d9401465a7cf"},
+        {704, 384, "8221e9483e5f004db60dae2c227861ccd6b72f0fa60d070396f77125c31312d4", "0e703a0c5814af790c2ad3b0c8ed3a8a7a18d821c91188438ab69b16b77eb052"},
+    };
+    for (const auto& g : real) check(w, g, "real");
+}
+
 static void upscaleRun() {
     const char* rt = std::getenv("PMML_TEST_RUNTIME");
     const char* graphs = std::getenv("PMML_TEST_GRAPHS");
@@ -355,10 +637,14 @@ int main() {
     parsing();
     autoChoice();
     int8Split();
+    vfgAuto();
+    vfgWeightsSearch();
     cache();
     cpuGraphs();
     upscaleTable();
     upscaleRun();
+    vfgEma32();
+    vfgEma32Golden();
     std::printf(failures ? "pmml_unit: %d FAILED\n" : "pmml_unit: all passed%.0d\n", failures);
     return failures ? 1 : 0;
 }

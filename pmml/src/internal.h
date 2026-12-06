@@ -68,6 +68,24 @@ std::vector<DeviceInfo> listOrt(const std::string& runtimeDir, std::string* log)
 std::unique_ptr<RawSession> createOrtRaw(const std::string& runtimeDir, const Backend& b, const std::string& model,
                                          const std::vector<std::pair<std::string, int64_t>>& dims, const std::string& cacheDir, std::string* err);
 std::unique_ptr<Upscaler> createOrtUpscaler(const UpscaleOptions& o, std::string* err);   // the anime upscalers
+// One in-memory ONNX graph with named host tensors (VFG-EMA): inputs and outputs of any element type, host memory.
+struct GraphTensor {
+    std::string name;
+    int type = 1;                    // ONNX element type: 1 float, 10 float16, 7 int64
+    std::vector<int64_t> shape;
+    std::vector<uint8_t> data;
+};
+class GraphSession {
+public:
+    virtual ~GraphSession() = default;
+    virtual std::vector<std::string> outputNames() const = 0;
+    virtual bool run(const std::vector<GraphTensor>& inputs, std::vector<GraphTensor>* outputs, std::string* err) = 0;
+    virtual std::string describe() const = 0;
+};
+// VFG-EMA (vfg_ema.cpp): tiers vfg540 / vfg448 / vfg384 (the flow size's short side)
+std::unique_ptr<Interpolator> createVfgEma(const Options& o, std::string* err);
+std::unique_ptr<GraphSession> createOrtGraph(const std::string& runtimeDir, const Backend& b, const std::vector<uint8_t>& model, const std::string& cacheDir,
+                                             std::string* err, bool strict = false);   // strict: PMML_NO_CPU_FALLBACK=1 applies
 #if PMML_WITH_NCNN
 std::unique_ptr<Interpolator> createNcnn(const Options& o, std::string* err);
 std::vector<DeviceInfo> listNcnn(const std::string& runtimeDir, std::string* log);

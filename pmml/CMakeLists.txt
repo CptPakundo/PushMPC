@@ -41,8 +41,14 @@ else()
   message(STATUS "pmml: ONNX Runtime headers API ${PMML_ORT_API} (plugin EPs built in)")
 endif()
 
-add_library(pmml STATIC src/common.cpp src/platform.cpp src/cpu.cpp src/ort.cpp src/autobench.cpp src/upscale.cpp)
-target_include_directories(pmml PUBLIC include PRIVATE src ${PMML_ORT_INCLUDE})
+add_library(pmml STATIC src/common.cpp src/platform.cpp src/cpu.cpp src/ort.cpp src/autobench.cpp src/upscale.cpp
+            src/vfg_ema.cpp third_party/vfg-ema32/VfgEma32OnnxBuilder.cpp)
+target_include_directories(pmml PUBLIC include PRIVATE src third_party/vfg-ema32 ${PMML_ORT_INCLUDE})
+# VFG-EMA (third_party/vfg-ema32): the FP16 weights become graph constants bit for bit on every OS; no FMA contraction
+# in the builder (its float tables, e.g. the warp grid, must match across compilers)
+if(NOT MSVC)
+  set_source_files_properties(third_party/vfg-ema32/VfgEma32OnnxBuilder.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 find_package(Threads REQUIRED)
 target_link_libraries(pmml PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)
@@ -72,7 +78,7 @@ add_executable(pmml_cli tools/pmml_cli.cpp tools/y4m.h)
 target_link_libraries(pmml_cli PRIVATE pmml)
 add_executable(pmml_unit tests/pmml_unit.cpp)
 target_link_libraries(pmml_unit PRIVATE pmml)
-target_include_directories(pmml_unit PRIVATE src)
+target_include_directories(pmml_unit PRIVATE src third_party/vfg-ema32)
 target_compile_definitions(pmml_unit PRIVATE "PMML_PIN_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/../scripts/anime-models-pin.json\"")
 # registered only where it is built: a parent that adds pmml with EXCLUDE_FROM_ALL (the Kodi add-on, the mpv content
 # helper) builds the library alone, and a registered but unbuilt pmml_unit would fail its ctest

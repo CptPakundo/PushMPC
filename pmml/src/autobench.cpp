@@ -30,7 +30,14 @@ double ProbeResult::costMs(int m) const {
     return candidate.flowOnce ? packMs + (extra > 0 ? netMs : 0) + extra * synthMs : packMs + extra * (netMs + synthMs);
 }
 
+bool isVfgTier(const std::string& tier) { return tier.rfind("vfg", 0) == 0; }
+
 int qualityRank(const Candidate& c) {
+    // VFG-EMA (provisional until the fidelity scorecard: P60 R14): above every PushFlow tier, 540 > 448 > 384 (the flow
+    // size; the backbone runs once per pair, exactly as upstream, so it has no flow-once penalty)
+    if (c.tier == "vfg540") return 18;
+    if (c.tier == "vfg448") return 17;
+    if (c.tier == "vfg384") return 16;
     const int tier = c.tier == "quality" ? 3 : c.tier == "balanced" ? 2 : 1;
     // O4 (qnn-split, the int8 network): just below the same tier and mode in floating point, so it is chosen only where
     // the float network does not fit (it is faster), never over it; its accuracy gate is in findModel
@@ -56,6 +63,7 @@ Choice choose(const std::vector<ProbeResult>& results, double sourceFps, int wan
             std::ostringstream ss;
             ss << pick->candidate.key() << " at " << m << "x: " << best.costMs << " ms of " << best.budgetMs << " ms per source frame";
             if (m < wantMultiplier) ss << " (" << wantMultiplier << "x does not fit)";
+            if (isVfgTier(pick->candidate.tier)) ss << "; VFG-EMA ranked above PushFlow provisionally";
             best.why = ss.str();
             return best;
         }
@@ -64,8 +72,22 @@ Choice choose(const std::vector<ProbeResult>& results, double sourceFps, int wan
     return best;
 }
 
-std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices) {
+std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices) { return candidatesFor(devices, false); }
+
+bool vfgCandidateEp(const std::string& ep) { return ep == "trt-rtx" || ep == "webgpu" || ep == "openvino" || ep == "coreml" || ep == "migraphx"; }
+
+std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices, bool vfg) {
     std::vector<Candidate> v;
+    if (vfg)
+        for (const auto& d : devices) {
+            if (!vfgCandidateEp(d.backend.ep) || d.type == "CPU") continue;
+            for (const char* tier : {"vfg540", "vfg448", "vfg384"}) {
+                Candidate c;
+                c.backend = d.backend;
+                c.tier = tier;
+                v.push_back(c);
+            }
+        }
     for (const auto& d : devices) {
         // the CPU only as a last resort, and only the Fast tier
         const bool cpu = d.backend.ep == "cpu" || d.type == "CPU";
@@ -110,7 +132,9 @@ std::string toJson(const ProbeResult& r) {
     std::ostringstream ss;
     ss << "{\"candidate\": \"" << jsonEscape(r.candidate.key()) << "\", \"ok\": " << (r.ok ? 1 : 0) << ", \"error\": \"" << jsonEscape(r.error)
        << "\", \"initMs\": " << r.initMs << ", \"packMs\": " << r.packMs << ", \"netMs\": " << r.netMs << ", \"synthMs\": " << r.synthMs
-       << ", \"netW\": " << r.netW << ", \"netH\": " << r.netH << ", \"describe\": \"" << jsonEscape(r.describe) << "\"}";
+       << ", \"netW\": " << r.netW << ", \"netH\": " << r.netH << ", \"describe\": \"" << jsonEscape(r.describe) << "\"";
+    if (!r.candidate.variant.empty()) ss << ", \"variant\": \"" << jsonEscape(r.candidate.variant) << "\"";
+    ss << "}";
     return ss.str();
 }
 
@@ -122,6 +146,7 @@ bool fromJson(const std::string& j, ProbeResult* r) {
     p.initMs = jsonNumber(j, "initMs"); p.packMs = jsonNumber(j, "packMs"); p.netMs = jsonNumber(j, "netMs"); p.synthMs = jsonNumber(j, "synthMs");
     p.netW = int(jsonNumber(j, "netW")); p.netH = int(jsonNumber(j, "netH"));
     p.describe = jsonString(j, "describe");
+    p.candidate.variant = jsonString(j, "variant");
     *r = p;
     return true;
 }
