@@ -138,7 +138,7 @@ static void int8Split() {
     CHECK(std::none_of(cands.begin(), cands.end(), [](const pmml::Candidate& x) { return x.backend.ep == "qnn-split"; }));
 }
 
-// D1: VFG-EMA's candidates: ranked 540 > 448 > 384 > PushFlow quality; per-t cost with the backbone in pack; never
+// D1: VFG-EMA's candidates: one rank (540 = 448 = 384, cheapest that fits) > PushFlow quality; per-t cost with the backbone in pack; never
 // picked unmeasured or failed
 static void vfgAuto() {
     pmml::Candidate c540, c448, c384, q;
@@ -146,7 +146,8 @@ static void vfgAuto() {
     pmml::Candidate::parse("ort:core:webgpu:0|vfg448|pert", &c448);
     pmml::Candidate::parse("ort:core:webgpu:0|vfg384|pert", &c384);
     pmml::Candidate::parse("ort:core:trt-rtx:0|quality|pert", &q);
-    CHECK(pmml::qualityRank(c540) > pmml::qualityRank(c448) && pmml::qualityRank(c448) > pmml::qualityRank(c384) && pmml::qualityRank(c384) > pmml::qualityRank(q));
+    // P680: the three flow sizes are a fidelity tie (one rank), the family above every PushFlow tier
+    CHECK(pmml::qualityRank(c540) == pmml::qualityRank(c448) && pmml::qualityRank(c448) == pmml::qualityRank(c384) && pmml::qualityRank(c384) > pmml::qualityRank(q));
     // pack 20 (pack + backbone, once per pair), head 3 + merge 2 per t: 2x 25 ms, 4x 35 ms
     auto r540 = result("ort:core:webgpu:0|vfg540|pert", 20, 3, 2);
     CHECK(std::fabs(r540.costMs(2) - 25) < 1e-9 && std::fabs(r540.costMs(4) - 35) < 1e-9);
@@ -154,16 +155,25 @@ static void vfgAuto() {
     // unmeasured: VFG-EMA is not in the results, PushFlow is picked
     auto c = pmml::choose(rife, 23.976, 2);
     CHECK(c.ok && !pmml::isVfgTier(c.candidate.tier));
-    // all three fit at 2x (33.4 ms): 540 wins over 448 / 384 and PushFlow quality, even where cheaper ones exist
+    // all three fit at 2x (33.4 ms): VFG over PushFlow quality, and among the tied tiers the cheapest (384: 10 ms)
     std::vector<pmml::ProbeResult> rs = rife;
     rs.push_back(result("ort:core:webgpu:0|vfg384|pert", 8, 1, 1));
     rs.push_back(r540);
     rs.push_back(result("ort:core:webgpu:0|vfg448|pert", 12, 2, 1));
     c = pmml::choose(rs, 23.976, 2);
-    CHECK(c.ok && c.multiplier == 2 && c.candidate.tier == "vfg540" && c.why.find("provisionally") != std::string::npos);
-    // 4x: 540 (35 ms) does not fit 33.4 ms; 448 (12 + 3 x 3 = 21 ms) does
+    CHECK(c.ok && c.multiplier == 2 && c.candidate.tier == "vfg384" && c.why.find("fidelity scorecard") != std::string::npos);
+    // 4x: 384 (8 + 3 x 2 = 14 ms) is the cheapest that fits
     c = pmml::choose(rs, 23.976, 4);
-    CHECK(c.ok && c.multiplier == 4 && c.candidate.tier == "vfg448");
+    CHECK(c.ok && c.multiplier == 4 && c.candidate.tier == "vfg384");
+    {   // flip arm: the costs decide, not the size: 540 made the cheapest -> 540; 384 then too slow at 4x -> 448 (21 ms)
+        auto rc = rs;
+        for (auto& r : rc) if (r.candidate.tier == "vfg540") { r.packMs = 5; r.netMs = 1; r.synthMs = 1; }
+        c = pmml::choose(rc, 23.976, 2);
+        CHECK(c.ok && c.candidate.tier == "vfg540");
+        for (auto& r : rc) if (r.candidate.tier != "vfg448" && pmml::isVfgTier(r.candidate.tier)) r.packMs = 40;
+        c = pmml::choose(rc, 23.976, 4);
+        CHECK(c.ok && c.multiplier == 4 && c.candidate.tier == "vfg448");
+    }
     // failed gates: every vfg result not ok -> PushFlow
     for (auto& r : rs) if (pmml::isVfgTier(r.candidate.tier)) r.ok = false;
     c = pmml::choose(rs, 23.976, 2);
