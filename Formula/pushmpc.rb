@@ -82,9 +82,9 @@ class Pushmpc < Formula
     sha256 "0000000000000000000000000000000000000000000000000000000000000000"
   end
 
-  # VFG-EMA frame generation (Experimental on the Mac): its weight table, cut at install from NVIDIA's frame-generation
-  # library in NVIDIA's own nvidia-vfx wheel (scripts/nvidia-vfx-pin.json, linux_x86_64: same file and SHA-256 as
-  # Linux); only the table (about 190 MB) is installed, the library is not
+  # VFG-EMA frame generation (Experimental on the Mac): its weight table, cut at install from NVIDIA's
+  # frame-generation library in NVIDIA's own nvidia-vfx wheel (scripts/nvidia-vfx-pin.json, linux_x86_64: same file
+  # and SHA-256 as Linux); only the table (about 190 MB) is installed, the library is not
   resource "nvidia-vfx-wheel" do
     url "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
     sha256 "0252866a7b798a6f92c8543443d88f716e8c5bbc6a7ddd77a2754728dada9fa8"
@@ -137,7 +137,8 @@ class Pushmpc < Formula
     end
     inc = File.join(inc, "vapoursynth") if !inc.empty? && !File.exist?(File.join(inc, "VapourSynth4.h"))
     if inc.empty? || !File.exist?(File.join(inc, "VapourSynth4.h"))
-      hdr = Dir["#{formula_opt_prefix("vapoursynth").realpath}/**/VapourSynth4.h"].first
+      vs_prefix_real = formula_opt_prefix("vapoursynth").realpath
+      hdr = Dir["#{vs_prefix_real}/**/VapourSynth4.h"].first
       odie "VapourSynth4.h not found in the vapoursynth formula" unless hdr
       inc = File.dirname(hdr)
     end
@@ -149,9 +150,10 @@ class Pushmpc < Formula
     # pushmpc-iina-av<libavutil major>.so; a bridge
     # refuses to patch anything when the app's FFmpeg majors differ from its own, so pushmpc-apps-mac.sh picks per app
     bridge = if OS.mac?
+      iina_ffmpeg_includes = IINA_FFMPEG_EXTRA.map { |f| formula_opt_include(f) }.join(";")
       ["-DPUSHMPC_IINA_BRIDGE=ON", "-DFFMPEG_INCLUDE=#{formula_opt_include("ffmpeg")}",
        "-DMPV_INCLUDE=#{formula_opt_include("mpv")}",
-       "-DPUSHMPC_IINA_FFMPEG_INCLUDES=#{IINA_FFMPEG_EXTRA.map { |f| formula_opt_include(f) }.join(";")}"]
+       "-DPUSHMPC_IINA_FFMPEG_INCLUDES=#{iina_ffmpeg_includes}"]
     else
       []
     end
@@ -259,8 +261,8 @@ class Pushmpc < Formula
     resource("pmml-graphs").stage { (pkgshare/"pmml/graphs").install Dir["*.onnx", "**/*.onnx"].uniq }
     (pkgshare/"pmml").install "scripts/ml-runtime-pin.json"
     libexec.install "packaging/homebrew/pmml-models.py"
-    # VFG-EMA's weight table (Experimental): packaging/homebrew/vfg-table.py makes the same cut as pmml_cli vfg-weights
-    # --extract; pushmpc-setup links it into the pmml models folder, where pmml looks first
+    # VFG-EMA's weight table (Experimental): packaging/homebrew/vfg-table.py makes the same cut as pmml_cli
+    # vfg-weights --extract; pushmpc-setup links it into the pmml models folder, where pmml looks first
     vfg_py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"
     resource("nvidia-vfx-wheel").stage do
       # Homebrew stages a .whl as is (copied, not unpacked): take only the library out of it first
@@ -313,8 +315,15 @@ class Pushmpc < Formula
     vs_real = formula_opt_prefix("vapoursynth").realpath
     # VapourSynth R7x+ names it libvsscript (mpv tries libvsscript first, then libvapoursynth-script)
     vsscript = Dir["#{vs_real}/**/lib{vsscript,vapoursynth-script}.{dylib,so}"].min_by(&:length)
-    opoo "no VSScript library in vapoursynth: #{Dir["#{vs_real}/**/*.{dylib,so}"].join(", ")}" unless vsscript
-    vsscript_opt = vsscript ? formula_opt_prefix("vapoursynth")/Pathname(vsscript).relative_path_from(vs_real) : ""
+    unless vsscript
+      vs_libs = Dir["#{vs_real}/**/*.{dylib,so}"].join(", ")
+      opoo "no VSScript library in vapoursynth: #{vs_libs}"
+    end
+    vsscript_opt = if vsscript
+      formula_opt_prefix("vapoursynth")/Pathname(vsscript).relative_path_from(vs_real)
+    else
+      ""
+    end
     ohai "VSScript library: #{vsscript_opt}"
     (pkgshare/"mpv/pushmpc-vsscript.lua").write <<~LUA
       -- PushMPC (Homebrew): tells mpv's vf=vapoursynth where Homebrew's VSScript library is. Inert when PushMPC or
