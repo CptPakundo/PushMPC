@@ -106,6 +106,78 @@ inline bool RateChangeTakesRung2(int level, bool rung2On, bool rung2Avail) { ret
 // P498 (f): the catastrophic backstop never waits for rung 2 (a failing rung 2 would need another 2 s of screen history
 // before the FG step): it takes the old step (rung 2 off) at once
 inline LadderState LadderDownBackstop(int level) { return { level + 1 > 2 ? 2 : level + 1, false }; }
+// P591 (C, design notes-p579 s3C; orchestrator order 12-06): the generic rung list. Live rungs only; a position is one of
+//   full (level 0, normal model, built multiplier) -> fast (rung 2: level 0 on the VFG fast model) -> half (level 0 at the live
+//   half-step k/2, normal model) -> 2X midpoints (level 1) -> none (level 2).
+// Rungs that do not exist on this graph are skipped: no fast model (q0 graph, Ada High, VRAM gate, VPL, knob 0) -> full -> half;
+// no half-step (k/2 < 2, odd k, uneven cadence, a pinned multiplier, no live multiplier path) -> the old path. The half-step is
+// a live multiplier change through the delivery cap (the ladder publishes a cap, the Auto loop merges it: LadderCapMerged); swap
+// rungs (VSR level down, anime -> VSR) never sit in this list: they run BEHIND an active live rung (SwapRungAllowed).
+struct LadderPos { int level = 0; bool rung2On = false; bool halfOn = false; };
+inline bool operator==(const LadderPos& a, const LadderPos& b) { return a.level == b.level && a.rung2On == b.rung2On && a.halfOn == b.halfOn; }
+struct RungAvail { bool fast = false; int half = 0; };   // half = the half-step multiplier (0 = none)
+// 0 full, 1 fast, 2 half, 3 2X, 4 none
+inline int LadderRank(const LadderPos& p) { return p.level >= 2 ? 4 : p.level == 1 ? 3 : p.halfOn ? 2 : p.rung2On ? 1 : 0; }
+inline LadderPos LadderDownList(const LadderPos& p, const RungAvail& a)
+{
+    const int r = LadderRank(p);
+    if (r == 0 && a.fast) return { 0, true, false };
+    if (r <= 1 && a.half >= 2) return { 0, false, true };
+    if (r <= 2) return { 1, false, false };
+    return { 2, false, false };
+}
+// one rung up: none -> 2X -> half (where it exists) -> fast (where it exists) -> full; the caller gates each step with its own
+// clean-time rule (P508 damping on the returns from a live rung: Rung2UpCleanWinsFor)
+inline LadderPos LadderUpList(const LadderPos& p, const RungAvail& a)
+{
+    const int r = LadderRank(p);
+    if (r == 4) return { 1, false, false };
+    if (r == 3) return a.half >= 2 ? LadderPos{ 0, false, true } : LadderPos{ 0, a.fast, false };
+    if (r == 2) return { 0, a.fast, false };
+    return { 0, false, false };
+}
+// the half-step multiplier for a built (or Auto-chosen) multiplier k: k/2 when k is even and k/2 >= 2, Auto owns the multiplier
+// (not pinned), the backend can change it live (pushcore liveMultiplierOk) and the half-step's cadence is even on the display
+// (Decide's EveryRefresh / cadence rule, passed in); else 0 (no half-step on this graph)
+inline int LadderHalfMult(int k, bool autoOwnsMult, bool liveOk, bool evenCadence)
+{
+    if (!autoOwnsMult || !liveOk || !evenCadence || k < 4 || (k & 1)) return 0;
+    return k / 2;
+}
+// the ladder's cap merged with the delivery check's own (both 0 = none): the lower non-zero wins. The ladder never writes into
+// the delivery check's DeliveryCap (its 60 s lift rule and failure counts stay its own)
+inline int LadderCapMerged(int deliveryCap, int ladderCap)
+{
+    if (deliveryCap <= 0) return ladderCap > 0 ? ladderCap : 0;
+    if (ladderCap <= 0) return deliveryCap;
+    return deliveryCap < ladderCap ? deliveryCap : ladderCap;
+}
+// a live multiplier change that the ladder itself asked for (TryApplyLive keeps the ladder position and the P508 re-trip count
+// for it: no Rung2NewGraph / AdmissionNewGraph reset): down = the ladder cap went on and the multiplier landed on it; up = the
+// ladder cap came off and the multiplier went back above the cap it had
+inline bool LadderMultStep(int was, int now, int ladderCapBefore, int ladderCapNow)
+{
+    if (was == now || now <= 0) return false;
+    if (ladderCapNow > 0 && ladderCapBefore != ladderCapNow && now == ladderCapNow && now < was) return true;
+    return ladderCapNow <= 0 && ladderCapBefore > 0 && was == ladderCapBefore && now > was;
+}
+// the half-step is asked on the delivery thread and lands later (the Auto loop applies it): while it is pending the ladder
+// takes no further step (the 8x windows stay late until it lands); after kHalfPendingMaxMs it gives up: the cap comes off,
+// the half-step counts as unavailable on this graph and the next step (2X) is taken. The backstop never waits.
+inline constexpr double kHalfPendingMaxMs = 3000.0;
+enum class HalfPending { Wait, Landed, GiveUp };
+inline HalfPending HalfPendingState(int appliedMult, int halfMult, double msPending)
+{
+    if (appliedMult == halfMult) return HalfPending::Landed;
+    return msPending >= kHalfPendingMaxMs ? HalfPending::GiveUp : HalfPending::Wait;
+}
+// swap rungs (VSR level down, anime upscaler -> RTX VSR) run only behind an active live rung that has held >= 10 s, never during
+// a swap and never within 3 s of a retire (P450 guard b). msSinceRetire < 0 = no retire yet
+inline constexpr double kSwapBehindLiveMs = 10000.0, kSwapAfterRetireMs = 3000.0;
+inline bool SwapRungAllowed(bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire)
+{
+    return liveRungOn && msLiveRungOn >= kSwapBehindLiveMs && !swapping && (msSinceRetire < 0 || msSinceRetire >= kSwapAfterRetireMs);
+}
 // P501: no Auto upgrade while rung 2 (the fast model) carries the load: the upgrade waits (re-decided on a later tick) instead of
 // counting as "not an upgrade" (which would skip the budget check and the 5-minute block). User input changes still apply.
 // true = hold the upgrade now
@@ -113,7 +185,10 @@ inline bool AutoUpgradeHeld(bool up, bool inputs, bool rung2On) { return up && !
 // P504 TEST ONLY: PUSHMPC_TEST_LATE_LOAD="<startS>:<durS>:<pct>[:persist]" counts pct % of a window's generated frames late
 // from +start s for dur s after the first delivered frame, so a test row can show the ladder (rung 2) without a real load.
 // Unset or invalid = off (identity). Not on rung 2 unless persist (models a load the fast model absorbs).
-struct LateLoadCfg { bool on = false; double startMs = 0, durMs = 0; int pct = 0; bool persist = false; };
+// P591 (F): ":persist=rung2" = the load persists on rung 2 (the fast model) and the half-step absorbs it; ":persist=half" = it
+// persists on rung 2 and the half-step too (the 2X step absorbs it); ":persist" = everywhere (as before). No persist = the first
+// live rung (rung 2 or the half-step) absorbs it.
+struct LateLoadCfg { bool on = false; double startMs = 0, durMs = 0; int pct = 0; bool persist = false, persistRung2 = false, persistHalf = false; };
 inline LateLoadCfg LateLoadFromEnv(const char* e)
 {
     LateLoadCfg c; int v[3] = {}; int i = 0;
@@ -123,15 +198,17 @@ inline LateLoadCfg LateLoadFromEnv(const char* e)
         while (*e >= '0' && *e <= '9') { if (v[i] > 100000) return c; v[i] = v[i] * 10 + (*e++ - '0'); }
         if (i < 2 && *e++ != ':') return c;
     }
-    const bool persist = *e == ':' && std::string_view(e + 1) == "persist";
-    if ((*e && !persist) || v[1] <= 0 || v[2] <= 0 || v[2] > 100) return c;
+    const std::string_view tail = *e == ':' ? std::string_view(e + 1) : std::string_view();
+    const bool persist = tail == "persist", pRung2 = tail == "persist=rung2", pHalf = tail == "persist=half";
+    if ((*e && !persist && !pRung2 && !pHalf) || v[1] <= 0 || v[2] <= 0 || v[2] > 100) return c;
     c.on = true; c.startMs = 1000.0 * v[0]; c.durMs = 1000.0 * v[1]; c.pct = v[2]; c.persist = persist;
+    c.persistRung2 = persist || pRung2 || pHalf; c.persistHalf = persist || pHalf;
     return c;
 }
 // late' for one window: gen = the window's generated frames (pres + late); msSinceFirst < 0 = no frame delivered yet
-inline uint64_t TestLateInject(uint64_t late, uint64_t gen, double msSinceFirst, const LateLoadCfg& c, bool onRung2)
+inline uint64_t TestLateInject(uint64_t late, uint64_t gen, double msSinceFirst, const LateLoadCfg& c, bool onRung2, bool onHalf = false)
 {
-    if (!c.on || msSinceFirst < c.startMs || msSinceFirst >= c.startMs + c.durMs || (onRung2 && !c.persist)) return late;
+    if (!c.on || msSinceFirst < c.startMs || msSinceFirst >= c.startMs + c.durMs || (onRung2 && !c.persistRung2) || (onHalf && !c.persistHalf)) return late;
     const uint64_t want = gen * uint64_t(c.pct) / 100;   // P508: rounded down, so a small window never exceeds pct
     return want > late ? want : late;
 }

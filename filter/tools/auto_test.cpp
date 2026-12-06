@@ -3156,7 +3156,60 @@ int main()
         }
         wprintf(L"  P583: %d failed\n", p583Fails);
     }
+    // ---- P591: the generic FG rung list (design notes-p579 3C) + per-rung late-load exemptions (3F) ----
+    int p591Fails = 0;
+    {
+        wprintf(L"\n[P591: FG rung list (fast -> half-step -> 2X -> none), half-step cap, late-load per rung]\n");
+        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p591Fails += ok ? 0 : 1; };
+        auto walk = [](RungAvail a, bool up, LadderPos from) {
+            std::wstring s = std::to_wstring(LadderRank(from));
+            for (int i = 0; i < 6; ++i) { const LadderPos n = up ? LadderUpList(from, a) : LadderDownList(from, a); if (n == from) break; from = n; s += L">" + std::to_wstring(LadderRank(from)); }
+            return s; };
+        const LadderPos full{}, none{ 2, false, false };
+        // ranks: 0 full, 1 fast, 2 half, 3 2X, 4 none
+        check(walk({ true, 4 }, false, full) == L"0>1>2>3>4", L"P591 down, fast on: full -> fast -> half -> 2X -> none", walk({ true, 4 }, false, full));
+        check(walk({ false, 4 }, false, full) == L"0>2>3>4", L"P591 down, fast off (Ada High / VRAM / VPL / knob 0): full -> half -> 2X", walk({ false, 4 }, false, full));
+        // q0 graph: FastModelWanted(quality 0) = false (held_test), so the list it gets is the fast-off one
+        check(walk({ false, 4 }, false, full) == walk(RungAvail{ false, 4 }, false, full) && walk({ false, 0 }, false, full) == L"0>3>4",
+              L"P591 q0 graph = fast off; no half-step either = the old 0 -> 2X -> none", walk({ false, 0 }, false, full));
+        check(walk({ true, 4 }, true, none) == L"4>3>2>1>0" && walk({ false, 4 }, true, none) == L"4>3>2>0" && walk({ true, 0 }, true, none) == L"4>3>1>0" && walk({ false, 0 }, true, none) == L"4>3>0",
+              L"P591 up mirrors down (none -> 2X -> half -> fast -> full, missing rungs skipped)", walk({ true, 4 }, true, none) + L" / " + walk({ false, 4 }, true, none));
+        bool same = true;   // with no half-step the list IS the P497 ladder (LadderDown / LadderUp) for every state
+        for (int lv = 0; lv <= 2; ++lv) for (int r2 = 0; r2 <= (lv == 0 ? 1 : 0); ++r2) for (int av = 0; av <= 1; ++av) {
+            const LadderState o = LadderDown(lv, r2 != 0, av != 0); const LadderPos n = LadderDownList({ lv, r2 != 0, false }, { av != 0, 0 });
+            same &= o.level == n.level && o.rung2On == n.rung2On && !n.halfOn;
+            if (lv > 0) { const LadderState u = LadderUp(lv, av != 0); const LadderPos m = LadderUpList({ lv, false, false }, { av != 0, 0 }); same &= u.level == m.level && u.rung2On == m.rung2On && !m.halfOn; }
+        }
+        check(same, L"P591 no half-step: the list equals the P497 LadderDown/LadderUp for every state");
+        bool sent = true;   // the core still sees levels 0..3 only (the half-step is a multiplier, not a level)
+        for (const LadderPos p : { LadderPos{ 0, false, false }, LadderPos{ 0, true, false }, LadderPos{ 0, false, true }, LadderPos{ 1, false, false }, LadderPos{ 2, false, false } }) {
+            const int l = LadderLevelSent(LadderWanted(p.level, p.rung2On), true); sent &= l >= 0 && l <= 3 && (p.halfOn ? l == 0 : true); }
+        check(sent && LadderLevelSent(3, true) == 3 && LadderLevelSent(3, false) == 0 && LadderLevelSent(2, true) == 2, L"P591 LadderLevelSent/SubmitLevel unchanged for 0..3; the half-step sends level 0");
+        check(LadderHalfMult(8, true, true, true) == 4 && LadderHalfMult(4, true, true, true) == 2 && LadderHalfMult(2, true, true, true) == 0 && LadderHalfMult(7, true, true, true) == 0
+              && LadderHalfMult(8, false, true, true) == 0 && LadderHalfMult(8, true, false, true) == 0 && LadderHalfMult(8, true, true, false) == 0,
+              L"P591 half-step: k/2 for even k >= 4 only, Auto-owned, live path, even cadence; pinned / 2x / odd = none");
+        check(LadderCapMerged(0, 0) == 0 && LadderCapMerged(0, 4) == 4 && LadderCapMerged(5, 0) == 5 && LadderCapMerged(3, 4) == 3 && LadderCapMerged(7, 4) == 4,
+              L"P591 ladder cap merged with the delivery cap: lower non-zero wins (DeliveryCap untouched)");
+        check(LadderMultStep(8, 4, 0, 4) && LadderMultStep(4, 8, 4, 0) && !LadderMultStep(8, 6, 0, 0) && !LadderMultStep(8, 4, 4, 4) && !LadderMultStep(8, 8, 0, 4) && !LadderMultStep(4, 6, 4, 4),
+              L"P591 TryApplyLive keeps ladder position + re-trips only for a ladder half-step (down on, up off); Auto/user changes reset");
+        check(HalfPendingState(8, 4, 0) == HalfPending::Wait && HalfPendingState(4, 4, 100) == HalfPending::Landed && HalfPendingState(8, 4, kHalfPendingMaxMs) == HalfPending::GiveUp,
+              L"P591 half-step pending: wait for the live apply; landed; give up after 3 s (next rung)");
+        check(!SwapRungAllowed(false, 1e9, false, -1) && !SwapRungAllowed(true, 9999, false, -1) && SwapRungAllowed(true, 10000, false, -1) && !SwapRungAllowed(true, 20000, true, -1)
+              && !SwapRungAllowed(true, 20000, false, 2999) && SwapRungAllowed(true, 20000, false, 3000),
+              L"P591 swap rungs only behind a live rung held 10 s; never during a swap or within 3 s of a retire");
+        {
+            const LateLoadCfg n = LateLoadFromEnv("22:10:20"), r = LateLoadFromEnv("22:10:20:persist=rung2"), h = LateLoadFromEnv("22:10:20:persist=half"), a = LateLoadFromEnv("22:10:20:persist");
+            const bool parse = n.on && r.on && h.on && a.on && !LateLoadFromEnv("22:10:20:persist=x").on && !LateLoadFromEnv("22:10:20:persist=").on
+                && !n.persistRung2 && !n.persistHalf && r.persistRung2 && !r.persistHalf && h.persistRung2 && h.persistHalf && a.persist && a.persistRung2 && a.persistHalf;
+            auto inj = [](const LateLoadCfg& c, bool r2, bool hf) { return TestLateInject(0, 30, 25000.0, c, r2, hf); };
+            const bool ex = inj(n, false, false) == 6 && inj(n, true, false) == 0 && inj(n, false, true) == 0
+                && inj(r, true, false) == 6 && inj(r, false, true) == 0 && inj(h, true, false) == 6 && inj(h, false, true) == 6 && inj(a, false, true) == 6;
+            check(parse && ex, L"P591 late-load per rung: persist=rung2 -> the half-step absorbs; persist=half -> 2X absorbs; persist = everywhere");
+        }
+        wprintf(L"  P591: %d failed\n", p591Fails);
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails || p583Fails ? 1 : 0;
+    return learnFails || routeFails || p71Fails || p583Fails || p591Fails ? 1 : 0;
 }

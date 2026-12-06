@@ -330,6 +330,13 @@ bool grainMeterTest() {
     static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER"));
     return on;
 }
+// P591: pin EnhancementSettings::vfgPerfOptimized = false on NVIDIA where the engine has the field (Veyra 2.2.4+); a no-op
+// on older engines. Compile-proven only on g6eng (no field there).
+template <class S> inline void PinVfgPerfOptimized(S& s, bool nvidia)
+{
+    if constexpr (requires { s.vfgPerfOptimized = false; }) { if (nvidia) s.vfgPerfOptimized = false; }
+    else { (void)s; (void)nvidia; }
+}
 // P583 (ladder rung 2 on by default): the engine's per-pair VFG fast model for files (VfgFastModel.h) is asked for on every
 // frame-generation graph but the quick-start one; the renderer's level 3 runs a pair on it. TEST ONLY knob:
 // PUSHMPC_TEST_VFG_FAST=0 turns it off (the "no rung 2" row: levels 0..2 as before P477). Read once per process.
@@ -3094,6 +3101,9 @@ struct PushCore {
         s.nrRuntime = NrRuntime::Ampere;
         const uint32_t vendor = ctx.adapter().vendorId;
         const bool nvidia = vendor == 0x10DE, amd = vendor == 0x1002;
+        // P591 (P573/P582): the engine's DirectML VFG route (2.2.4 vfgPerfOptimized, default true) stays off on NVIDIA until its
+        // DML gates pass, so routing cannot flip silently; engines without the field (g6eng) compile this away
+        PinVfgPerfOptimized(s, nvidia);
         // frame generation method (tryFg: the asked-for one, or the next of the fallback chain)
         uint32_t cap = PUSHCORE_MAX_MULTIPLIER;   // VFG
         switch (tryFg) {
