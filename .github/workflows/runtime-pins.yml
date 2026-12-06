@@ -1,7 +1,7 @@
 name: runtime-pins
 # Checks the Veyra runtime pins in scripts/pushmpc-install.ps1 against Veyra's official packages:
 # package SHA-256, then every pinned file (SHA-256 and size) inside the extracted package, for NVIDIA and AMD.
-# Plus PushFPS's release zip that PushFlow and capture mode take (job pushflow).
+# Plus PushFPS's release zip that PushFlow and capture mode take (job pushflow) and RIFE's model archives (job rife-models).
 on:
   workflow_dispatch:
   push:
@@ -126,3 +126,36 @@ jobs:
           }
           "$n PushFlow files checked in $(Split-Path -Leaf $zip), $bad problems"
           if ($n -lt 10 -or $bad) { exit 1 }
+
+  # RIFE's models (scripts/pushmpc-install.ps1 $RifeModels): each vs-mlrt archive's SHA-256, then the model inside it, unpacked with
+  # Windows' tar.exe as the installer does (Expand-RifeModel), against its SHA-256 and size.
+  rife-models:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 1 }
+      - name: Download and check the RIFE model archives and models
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $inst = Get-Content scripts/pushmpc-install.ps1 -Raw
+          $t = [regex]::Match($inst, "\`$RifeModels = @\(([\s\S]*?)\r?\n\)")
+          if (-not $t.Success) { throw 'no $RifeModels table' }
+          $rows = [regex]::Matches($t.Groups[1].Value, "File = '([^']+)'; Asset = '([^']+)'; Member = '([^']+)'\s+Url = '([^']+)'\s+Sha256 = '([0-9A-Fa-f]{64})'[^\r\n]*\s+Pin = '([0-9A-Fa-f]{64}) (\d+)'")
+          if ($rows.Count -lt 2) { throw "RifeModels table too small: $($rows.Count)" }
+          $bad = 0
+          foreach ($r in $rows) {
+            $file, $asset, $member, $url, $sha, $msha, $msize = $r.Groups[1..7].Value
+            $arc = Join-Path $env:RUNNER_TEMP $asset
+            curl.exe -sSfL --retry 3 -o $arc $url
+            $h = (Get-FileHash $arc -Algorithm SHA256).Hash
+            if ($h -ne $sha) { "MISMATCH $asset actual $h"; $bad++; continue }
+            $x = Join-Path $env:RUNNER_TEMP "x-$file"; New-Item -ItemType Directory -Force $x | Out-Null
+            & "$env:SystemRoot\System32\tar.exe" -xf $arc -C $x $member
+            $f = Join-Path $x $member.Replace('/', '\')
+            if (-not (Test-Path -LiteralPath $f)) { "tar.exe did not unpack $member from $asset"; $bad++; continue }
+            $fh = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash; $fl = (Get-Item -LiteralPath $f).Length
+            if ($fh -ne $msha -or $fl -ne [int64]$msize) { "MISMATCH $file actual $fh $fl"; $bad++ } else { "OK $asset -> $file" }
+          }
+          if ($bad) { exit 1 }

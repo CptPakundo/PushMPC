@@ -174,6 +174,8 @@ In this order:
 | `runtime\nvidia-vfg\*` (7 files) | NVIDIA VFG frame generation and the RTX VSR styles (Video Effects SDK) |
 | `runtime\amd-nr\`, `runtime\amd-nr-rdna3\` | Neural Rendering on RX 9000 (lmxxf) and RX 7000 (RedDuke worker process) (AMD) |
 | `runtime\amd-vfg\*` (4 files, AMD package: AMD, Intel and other GPUs) | DirectML frame generation: the VFG model DLL with ONNX Runtime 1.24.4 and DirectML 1.15.4 |
+| `runtime\vfg-dml\*` (3 files, NVIDIA package) | ONNX Runtime 1.24.4 and DirectML 1.15.4 (the source of `runtime\rife`'s pair on NVIDIA; frame generation stays on the CUDA route) |
+| `runtime\rife\*` (5 files, every vendor; 4 when PushFlow's pair is the source) | RIFE frame generation (SDR, 2X / 3X): a copy of the runtime's ONNX Runtime + DirectML pair and vs-mlrt's `rife_v4.26` / `rife_v4.22_lite` models (pinned download) |
 | `runtime\experimental\pushflow\*` (20 files, from PushFPS) | PushFlow frame generation (any DirectX 12 GPU) |
 | `LICENSE`, `NOTICE.md`, `THIRD_PARTY_NOTICES.md`, `licenses\*` | the package's licence texts |
 ## Building a release

@@ -206,8 +206,9 @@ $UpdateFeed = "$PushMpcRepo/releases/latest/download/release.json"
 # $RuntimeDirs included, is byte-identical; only licence texts changed (THIRD_PARTY_NOTICES.md, three new files under
 # licenses\). The 2.2.4 packages are larger (GameSub's Python libraries; on NVIDIA also runtime\vfg-dml, DirectML + ONNX
 # Runtime, the same files as the AMD package's runtime\amd-vfg): PushMPC takes the AMD package's runtime\amd-vfg (AMD
-# DirectML frame generation's model DLL with ONNX Runtime 1.24.4 + DirectML 1.15.4, AMD subset 4), not NVIDIA's runtime\vfg-dml
-# (NVIDIA finds the model DLL in runtime\nvidia-vfg and ONNX Runtime + DirectML in PushFlow's folder). 2.2.3 against 2.2.1 changed only
+# DirectML frame generation's model DLL with ONNX Runtime 1.24.4 + DirectML 1.15.4, AMD subset 4) and NVIDIA's runtime\vfg-dml
+# (the same ONNX Runtime 1.24.4 + DirectML 1.15.4 pair Veyra tests, NVIDIA subset 4; NVIDIA frame generation stays on the CUDA
+# route by default). Either pair is also copied into runtime\rife for RIFE (Add-RifeRuntime). 2.2.3 against 2.2.1 changed only
 # FFmpeg 9.0.2's avutil-61.dll and swscale-10.dll (same major versions); 2.2.1 had the same vendor runtimes as 2.1.9.
 # The package's program sits under Veyra-<version>-<vendor>-win64-portable\app\ since 2.2.4 (versions\<version>\ in 2.2.1
 # to 2.2.3; a Veyra.exe launcher at the top): the root is still found by
@@ -223,7 +224,7 @@ $Packages = @{
         Asset   = 'Veyra-2.2.4-NVIDIA-win64-portable.zip'
         Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.4/Veyra-2.2.4-NVIDIA-win64-portable.zip'
         Sha256  = 'B3DEAF80BCD6CDD060ED99A9A2ACBB0B4CE1C0FAA3FE1D0D8FD46C403AFB9A6B'   # 1,087,704,997 B
-        Subset  = '3'   # 1: first list; 2: + VSR styles; 3: + DLSS-G (and its RTX 30/40 unlock files), FidelityFX, PushFlow
+        Subset  = '4'   # 1: first list; 2: + VSR styles; 3: + DLSS-G (and its RTX 30/40 unlock files), FidelityFX, PushFlow; 4: + runtime\vfg-dml, runtime\rife
     }
     AMD = @{
         Version = 'veyra-2.2.4-amd'; Vendor = 'AMD'
@@ -232,7 +233,7 @@ $Packages = @{
         Asset   = 'Veyra-2.2.4-AMD-win64-portable.zip'
         Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.4/Veyra-2.2.4-AMD-win64-portable.zip'
         Sha256  = '3FDA91CB73E539186C738B24F5D07480538318BB99488DA22642ABC051D7344F'   # 1,273,516,146 B
-        Subset  = '4'   # as NVIDIA's 1-3; 4: + runtime\amd-vfg (AMD DirectML frame generation on AMD, Intel and other GPUs)
+        Subset  = '5'   # as NVIDIA's 1-3; 4: + runtime\amd-vfg (AMD DirectML frame generation on AMD, Intel and other GPUs); 5: its model DLL required, + runtime\rife
     }
 }
 function Resolve-GpuVendor {
@@ -267,6 +268,7 @@ $RuntimeFilesByVendor = @{
     )
     AMD = @(
         'avutil-61.dll', 'swscale-10.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll',
+        'runtime\amd-vfg\nvVFXVideoFrameGeneration.dll',                     # DirectML frame generation's model DLL (required: an existing install without it is not reused)
         'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll',      # FSR 4.1 / 3.1 upscaling, FSR 3.1 / FSR 4 ML frame generation
         'runtime_local\amd\fidelityfx\amd_fidelityfx_upscaler_dx12.dll',
         'runtime_local\amd\fidelityfx\amd_fidelityfx_framegeneration_dx12.dll'
@@ -276,7 +278,8 @@ $RuntimeDirsByVendor = @{
     NVIDIA = @('runtime\experimental\nr-ampere',              # Neural Rendering (NR): the community SF build (RTX 20-50), PushFPS's default slot
                'runtime\experimental\dlssg-lite',             # DLSS-G performance mode (RTX 50)
                'runtime\experimental\fallback-dlssg-310.7',   # DLSS-G 310.7 for AdaMfgUnlock / AmpereMfgUnlock (RTX 40 / 30)
-               'runtime\experimental\dlssg-kernels')          # DlssgTransfusion's kernels (RTX 30 / 40 DLSS-G)
+               'runtime\experimental\dlssg-kernels',          # DlssgTransfusion's kernels (RTX 30 / 40 DLSS-G)
+               'runtime\vfg-dml')                             # ONNX Runtime 1.24.4 + DirectML 1.15.4 (Veyra 2.2.4+): runtime\rife's pair; frame generation stays on CUDA
     AMD    = @('runtime\amd-nr',                              # NR on RX 9000 (lmxxf, HIP)
                'runtime\amd-nr-rdna3',                        # NR on RX 7000 (RedDuke ZLUDA worker process)
                'runtime\amd-vfg')                             # DirectML frame generation: nvVFXVideoFrameGeneration.dll + ONNX Runtime 1.24.4 + DirectML
@@ -975,8 +978,11 @@ $RuntimeFileHashesAmd = @{
     'runtime\amd-nr-rdna3\zluda\zluda_real.dll' = 'EE1D9215B3F2BAEDC8BC1AD29412B2FD3B27D15693FD3594D620C87378D14C43 70823424'
     # runtime\amd-vfg (subset 4): DirectML.dll = DirectML 1.15.4 x64 (CRC-32 92489BC5 in the package = the NuGet file's, SHA-256 below);
     # nvVFXVideoFrameGeneration.dll: same size and CRC-32 (033C0E0E) as NVIDIA's runtime\nvidia-vfg copy pinned below. onnxruntime.dll and
-    # onnxruntime_providers_shared.dll (ONNX Runtime 1.24.4) are taken unpinned until runtime-pins.yml reads them from the package.
+    # onnxruntime_providers_shared.dll (ONNX Runtime 1.24.4): SHA-256 = Veyra's RifeDownload.cpp pins (NuGet 1.24.4), proved 2026-12-06 on
+    # NVIDIA 2.2.4's runtime\vfg-dml members (bytes read and hashed); the AMD members have the same size and CRC-32 (C44E532D, EF428BFA).
     'runtime\amd-vfg\DirectML.dll' = '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776'
+    'runtime\amd-vfg\onnxruntime.dll' = 'E7EEDEC6A6F26DC39DC948276A75EF6D2BEE3FFF944D874CEED0BBD3B97BFF40 17328152'
+    'runtime\amd-vfg\onnxruntime_providers_shared.dll' = '265C8DAF29637CB259CAC8BE9F08F2CD45F3883F0F0E4949CBFDDD5B4CBEC3B6 22040'
     'runtime\amd-vfg\nvVFXVideoFrameGeneration.dll' = '270CF4FFF9329908F9770D306CB51B910EE04323AF5520CD02A98A2E22ABA795 207321712'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_framegeneration_dx12.dll' = '02297BEEDD285E822D3A64F314CF00FAF378DCEC0EDC47FF0C4DD71B3A8C2F18 40085776'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll' = 'E2D85AA05A9BD9ED8B38935FDF5199372CCA6F74C12015143BB6F945EE1608AA 26376'
@@ -1032,6 +1038,11 @@ $RuntimeFileHashesNvidia = @{
     'runtime\nvidia-vfg\nvVFXVideoFrameGeneration.dll' = '270CF4FFF9329908F9770D306CB51B910EE04323AF5520CD02A98A2E22ABA795 207321712'
     'runtime\nvidia-vfg\nvVFXVideoSuperRes.dll' = '93601175949D0F5B5C033D6C9E58CA465A45EF1DD961EAEA34D4FFB979F72850 42608'
     'runtime\nvidia-vfg\NVVideoEffects.dll' = 'C6B042FC57BDB6BEA88C9C52CB951582377D3F1643ACF52A52D197195A1EA8F4 104560'
+    # runtime\vfg-dml (subset 4; Veyra 2.2.4): ONNX Runtime 1.24.4 read from the package and hashed 2026-12-06 (= RifeDownload.cpp's pins);
+    # DirectML.dll has the same size and CRC-32 (92489BC5) as the NuGet DirectML 1.15.4 file pinned for AMD and PushFlow.
+    'runtime\vfg-dml\DirectML.dll' = '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776'
+    'runtime\vfg-dml\onnxruntime.dll' = 'E7EEDEC6A6F26DC39DC948276A75EF6D2BEE3FFF944D874CEED0BBD3B97BFF40 17328152'
+    'runtime\vfg-dml\onnxruntime_providers_shared.dll' = '265C8DAF29637CB259CAC8BE9F08F2CD45F3883F0F0E4949CBFDDD5B4CBEC3B6 22040'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_framegeneration_dx12.dll' = '02297BEEDD285E822D3A64F314CF00FAF378DCEC0EDC47FF0C4DD71B3A8C2F18 40085776'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll' = 'E2D85AA05A9BD9ED8B38935FDF5199372CCA6F74C12015143BB6F945EE1608AA 26376'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_upscaler_dx12.dll' = 'D0DCCCC74A43C44BA435B7A369B456E0970D8A4464E4BD683119B374F2C9FB46 28761864'
@@ -1451,6 +1462,7 @@ function Build-RuntimeComponent([string]$zip, [string]$dest, $pkg = $Runtime) {
     Add-DlssgPort $dest
     Add-HelixSr $dest
     $pf = Add-PushFlow $dest
+    Add-RifeRuntime $dest
     Write-RuntimeManifest $dest $pkg $extraNote $pf
     Info 'Licences: the package''s licence texts are in the runtime folder (LICENSE, THIRD_PARTY_NOTICES.md, licenses\).'
 }
@@ -1557,6 +1569,76 @@ function Add-DlssgPort([string]$dest) {
 #   HLX FSR 4 (AMD's FSR 4 network as compute shaders) as the FSR upscaler on RX 5000 (Full) and GTX (Lite; unlock HlxFsr4).
 # pushcore runs each only after its self-test on the card; a failure falls back (FSR FG / PushFlow; AMD's FSR 3.1).
 # Off: -ExperimentalExtras No, PUSHMPC_DISABLE_HELIXFG=1 / PUSHMPC_DISABLE_HLXFSR4=1, or HKCU\Software\PushMPC\Unlocks HelixFg / HlxFsr4 = 0.
+# RIFE (Veyra's DirectML RIFE, SDR, 2X / 3X): the engine looks for DirectML.dll + onnxruntime.dll and the models only in
+# <userData>\components\rife and <appRoot>\runtime\rife (RifeDmlBackend.cpp); no Veyra package ships them (Veyra's own UI downloads
+# them, RifeDownload.cpp). PushMPC fills runtime\rife: the runtime's own ONNX Runtime 1.24.4 + DirectML 1.15.4 trio (AMD package:
+# runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), else PushFlow's pair (DirectML
+# 1.15.4 + ONNX Runtime 1.20.1, enough for the ONNX Runtime API version the core is built with), and the two models Veyra uses
+# from vs-mlrt's external-models release (archive and model SHA-256 = RifeDownload.cpp's pins): 2X rife_v4.26, 3X rife_v4.22_lite.
+# Extracted with Windows' tar.exe (bsdtar, as Veyra does), else 7-Zip. A failure leaves RIFE unavailable; nothing else changes.
+$RifeModels = @(
+    @{ File = 'rife_v4.26.onnx'; Asset = 'rife_v4.26.7z'; Member = 'rife_v2/rife_v4.26.onnx'
+       Url = 'https://github.com/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.26.7z'
+       Sha256 = 'DFDABD84A2A3DB773F87604B8CC255E94A6A72F13550D910CCD3B4EE2606CD4F'   # 19,591,599 B
+       Pin = 'AF25762DFEC02A4BBB949DECEA63988B01FA56C46C0FF9DC66AC8E2F12CBB661 22748049' }
+    @{ File = 'rife_v4.22_lite.onnx'; Asset = 'rife_v4.22_lite.7z'; Member = 'rife_v2/rife_v4.22_lite.onnx'
+       Url = 'https://github.com/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.22_lite.7z'
+       Sha256 = 'E7C3872FD217663911F0B89A5940BDC314F5A061FD5FA8639FD1674D31D2F1CF'   # 16,745,789 B
+       Pin = '2A1ECA144923E6F5D9B10C07F8355883361AE378D67539E50BBA1616EFFAA0CC 19539632' }
+)
+$RifeDlls = @('DirectML.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll')
+function Get-RifeDllSource([string]$dest) {
+    foreach ($s in 'runtime\amd-vfg', 'runtime\vfg-dml', $PushFlow.Rel) {
+        $d = Join-Path $dest $s
+        if ((Test-Path (Join-Path $d 'DirectML.dll')) -and (Test-Path (Join-Path $d 'onnxruntime.dll'))) { return $s }
+    }
+    return ''
+}
+function Expand-RifeModel($m, [string]$arc, [string]$out) {
+    $x = Join-Path $InstallDir ('staging\rife-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $x | Out-Null
+    try {
+        $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native tool's stderr into a terminating error
+        try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $arc -C $x $m.Member 2>&1 | Out-Null } catch { }
+        $f = Join-Path $x $m.Member.Replace('/', '\')
+        if (-not (Test-Path $f)) {
+            $sz = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+            if ($sz) { try { & $sz x -y "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }
+        }
+        $ErrorActionPreference = 'Stop'
+        if (-not (Test-PinnedFile $f $m.Pin)) { return $false }
+        New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
+        Move-Item $f $out -Force
+        return $true
+    } finally { $ErrorActionPreference = 'Stop'; Remove-Item $x -Recurse -Force -ErrorAction SilentlyContinue }
+}
+function Add-RifeRuntime([string]$dest) {
+    $target = Join-Path $dest 'runtime\rife'
+    if ($DryRun) { Dry "would fill runtime\rife: ONNX Runtime + DirectML from the runtime's own pair, $(@($RifeModels | ForEach-Object { $_.File }) -join ' + ') from vs-mlrt's release (pinned)"; return }
+    $src = Get-RifeDllSource $dest
+    if (-not $src) { Warn 'RIFE: the runtime has no ONNX Runtime + DirectML pair; RIFE stays unavailable'; return }
+    foreach ($n in $RifeDlls) { $p = Join-Path (Join-Path $dest $src) $n; if (Test-Path $p) { Copy-Existing $p (Join-Path $target $n) } }
+    $cache = if ($PackageCache) { Join-Path $PackageCache 'rife-models' } else { Join-Path $InstallDir 'download\rife-models' }
+    $prev = Join-Path $InstallDir 'runtime\runtime\rife'
+    $ok = 0
+    foreach ($m in $RifeModels) {
+        $out = Join-Path $target $m.File
+        $old = Join-Path $prev $m.File
+        if ((Test-Path $old) -and (Test-PinnedFile $old $m.Pin)) { Copy-Item $old $out -Force; $ok++; continue }   # repair / update: the installed copy
+        $arc = Join-Path $cache $m.Asset
+        if (-not ((Test-Path $arc) -and (Get-Sha256 $arc) -ieq $m.Sha256)) {
+            Step "Downloading the RIFE model $($m.Asset) (vs-mlrt's release, pinned)"
+            New-Item -ItemType Directory -Force $cache | Out-Null
+            $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+            if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -s -S -o $arc $m.Url; if ($LASTEXITCODE -ne 0) { Warn "RIFE model download failed (curl exit $LASTEXITCODE)"; continue } }
+            else { try { Invoke-WebRequest -Uri $m.Url -OutFile $arc -UseBasicParsing } catch { Warn "RIFE model download failed: $($_.Exception.Message)"; continue } }
+        }
+        if ((Get-Sha256 $arc) -ine $m.Sha256) { Warn "$($m.Asset) does not match its pinned SHA-256: not used"; Remove-Item $arc -Force -ErrorAction SilentlyContinue; continue }
+        if (Expand-RifeModel $m $arc $out) { $ok++ } else { Warn "$($m.Asset): $($m.File) could not be unpacked or does not match its pin" }
+    }
+    if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $src; RIFE 4.26 for 2X, 4.22 lite for 3X)" }
+    else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier (a repair fetches them again)" }
+}
 function Add-HelixSr([string]$dest) {
     if ($ExperimentalExtras -eq 'No') { return }
     $gi = Get-GpuInfo
@@ -1630,7 +1712,9 @@ function Prepare-Runtime($pkg = $Runtime) {
         Add-ZludaVsrFile $dest
         Add-DlssgPort $dest
         Add-HelixSr $dest
-        Write-RuntimeManifest $dest $pkg 'none (from an existing install)' (Add-PushFlow $dest)
+        $pf = Add-PushFlow $dest
+        Add-RifeRuntime $dest
+        Write-RuntimeManifest $dest $pkg 'none (from an existing install)' $pf
         return $dest
     }
     $zip = Get-RuntimePackage $pkg
