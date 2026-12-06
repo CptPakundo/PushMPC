@@ -1663,12 +1663,20 @@ inline std::vector<uint32_t> PackedClipRef(const T* y, ptrdiff_t yStride, const 
 // on 440 of 448 frames of a 60p clip woven to 60i); progressive pictures side with neither (0.16 % of 6873 moving frames on the title set,
 // never 12 in any 24). Interlaced = one field order on half or more of the first kNeed moving frames, and the other order on
 // at most a third as many (real weaves show 24/0, telecine 15/0; a bob alternates parity and can reach 12/12, which stays
-// progressive); R stays as a count.
+// progressive); R stays as a count. A progressive picture line-doubled by a nearest-neighbour 2x scale combs at one-line
+// distance while it scrolls (called interlaced at 1-5 source lines per frame), so a frame whose row pairs are equal is
+// judged on one row of each pair instead (a doubled weave stays interlaced; bilinear / bicubic scrolls of a progressive
+// picture were never flagged on the test set, though one frame of a real woven game capture came close: pair ratio 0.224).
+// Interlaced video that rolls exactly one line per field gives the same pixels as such a doubled scroll at one source line
+// per frame, so no measure on the picture can tell them apart; when the rows before the doubling show no field order
+// either, the stream's own flag for the frame decides: flagged interlaced -> judged as it is (a weave), flagged progressive
+// -> judged on the rows before the doubling (no order: a progressive vote), unknown -> not judged (skippedDoubled()).
 class CombMeter {
 public:
     static constexpr float kCombR = 1.0f;
     static constexpr float kParityT = 1.10f;   // one parity's prediction error this far above the other's = that field order
     static constexpr int kNeed = 24;           // measurable (moving) frames for a verdict
+    static constexpr double kDoubledQ = 0.25;  // line-doubled frame: one row phase's pair difference this far below the other's
     // the routes that measure while playing (the DirectShow filter, mpv, VLC): a still picture shows no combing whatever
     // its fields, so after this many frames without a verdict (~10 s) the stream counts as progressive. The routes that
     // probe ahead (Kodi, a VapourSynth clip of known length) read kProbeFlagged frames when the stream's own flags say
@@ -1683,12 +1691,21 @@ public:
     int parityMeasured() const { return m_pn; }
     int topFirst() const { return m_tff; }
     int bottomFirst() const { return m_bff; }
+    // moving frames found line-doubled (equal row pairs)
+    int doubledFrames() const { return m_doubled; }
+    // line-doubled moving frames that showed no field order before the doubling either and were left unjudged because the
+    // stream did not say whether they are interlaced (flag -1); a route that gives up on these says "doubled-ambiguous"
+    int skippedDoubled() const { return m_skipDoubled; }
     // y: luma of one frame (8-bit, or 16-bit words: shift = bits to drop for 8-bit codes); a centre crop of at most
     // 1280 x 720 is read (field parity kept: the crop starts on an even line). The field order of a frame needs the frame
-    // after it, so a frame is judged when the next one arrives.
+    // after it, so a frame is judged when the next one arrives. flag: the stream's own interlace flag for this frame
+    // (+1 interlaced, 0 progressive, -1 unknown); it only breaks the tie on line-doubled frames (see above), and the flag of
+    // the frame being judged (the one pushed before this one) is the one used.
     template <class T>
-    Verdict Push(const T* y, ptrdiff_t stride, int w, int h, int shift = 0)
+    Verdict Push(const T* y, ptrdiff_t stride, int w, int h, int shift = 0, int flag = -1)
     {
+        const int judgedFlag = m_prevFlag;
+        m_prevFlag = flag;
         if (m_v != kMeasuring || !y || w < 64 || h < 64) return m_v;
         const int cw = std::min(w, 1280), chh = std::min(h, 720) & ~1, x0 = (w - cw) / 2, y0 = ((h - chh) / 2) & ~1;
         std::vector<uint8_t> cur(size_t(cw) * chh);
@@ -1708,8 +1725,11 @@ public:
         if (m_prev2.size() == cur.size() && m_prev.size() == cur.size()) {
             // the middle frame m_prev against its neighbours: a = Y[y-1] + Y[y+1] of the middle frame, compared with 2 Y[y] of
             // the frame before (p) and after (n); even lines vs p plus odd lines vs n (a0), and the other way round (a1)
+            // Line-doubled pictures (a progressive picture scaled 2x by nearest neighbour: row pairs equal) comb at one-line
+            // distance whenever they scroll, so the pair differences e[] of each row phase are kept as well, and the same
+            // measure taken on the rows of one phase only (neighbours two rows apart = the picture before the doubling): b[][].
             const uint8_t *p = m_prev2.data(), *m = m_prev.data(), *n = cur.data();
-            double a0 = 0, a1 = 0; size_t moving = 0;
+            double a0 = 0, a1 = 0, e[2] = { 0, 0 }, b[2][2] = { { 0, 0 }, { 0, 0 } }; size_t moving = 0, md[2] = { 0, 0 };
             for (int r = 1; r + 1 < chh; ++r)
                 for (int c = 0; c < cw; ++c) {
                     const size_t i = size_t(r) * cw + c;
@@ -1717,8 +1737,29 @@ public:
                     ++moving;
                     const int a = int(m[i - cw]) + int(m[i + cw]), ep = std::abs(a - 2 * int(p[i])), en = std::abs(a - 2 * int(n[i]));
                     if (r & 1) { a0 += en; a1 += ep; } else { a0 += ep; a1 += en; }
+                    // both pairs the pixel belongs to (a field-repeat frame moves on one row parity only)
+                    e[r & 1] += std::abs(int(m[i]) - int(m[i + cw])); e[(r - 1) & 1] += std::abs(int(m[i - cw]) - int(m[i]));
+                    if (r >= 2 && r + 2 < chh) {
+                        const int ph = r & 1, a2 = int(m[i - 2 * size_t(cw)]) + int(m[i + 2 * size_t(cw)]);
+                        const int fp = std::abs(a2 - 2 * int(p[i])), fn = std::abs(a2 - 2 * int(n[i]));
+                        ++md[ph];
+                        if ((r >> 1) & 1) { b[ph][0] += fn; b[ph][1] += fp; } else { b[ph][0] += fp; b[ph][1] += fn; }
+                    }
                 }
             if (moving >= 2000) {
+                // doubled: one phase's pair difference at most kDoubledQ of the other's, with real detail (>= 1 code per moving
+                // pixel). Such a frame is judged on the rows of its equal pairs' first line; when those show no field order,
+                // the frame's flag decides (+1: the vote as measured, 0: that progressive vote, -1: not judged)
+                const double eHi = std::max(e[0], e[1]), eLo = std::min(e[0], e[1]);
+                if (eHi >= double(moving) && eLo <= kDoubledQ * eHi) {
+                    const int ph = e[0] <= e[1] ? 0 : 1;
+                    ++m_doubled;
+                    if (md[ph] < 1000) a0 = a1 = -1;
+                    else if (b[ph][0] > kParityT * b[ph][1] || b[ph][1] > kParityT * b[ph][0] || judgedFlag == 0) { a0 = b[ph][0]; a1 = b[ph][1]; }
+                    else if (judgedFlag < 0) { a0 = a1 = -1; ++m_skipDoubled; }
+                }
+            }
+            if (moving >= 2000 && a0 >= 0) {
                 ++m_pn; m_tff += a0 > kParityT * a1; m_bff += a1 > kParityT * a0;
                 const int dom = std::max(m_tff, m_bff), other = std::min(m_tff, m_bff);
                 if (m_pn >= kNeed) m_v = dom * 2 >= m_pn && other * 3 <= dom ? kInterlaced : kProgressive;
@@ -1730,7 +1771,7 @@ public:
     }
 private:
     std::vector<uint8_t> m_prev, m_prev2;
-    int m_n = 0, m_comb = 0, m_pn = 0, m_tff = 0, m_bff = 0;
+    int m_n = 0, m_comb = 0, m_pn = 0, m_tff = 0, m_bff = 0, m_doubled = 0, m_skipDoubled = 0, m_prevFlag = -1;
     Verdict m_v = kMeasuring;
 };
 
