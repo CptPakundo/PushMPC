@@ -19,12 +19,17 @@ namespace pushmpc::grainmerge {
 // Knob: exactly "1" = on; anything else (or unset) = off.
 inline bool KnobOn(const char* v) { return v && std::strcmp(v, "1") == 0; }
 
+// P528: GmCut / GmV2 cut constants (cbuffer row CA, CD, CN, CK): a block is active iff a block mean > kCutAct; changed iff |mean(Gt) - mean(Wk)| > kCutDiff;
+// a centre is a cut vs Wk iff kCutNum * changed > kCutDen * active (0.30 as an exact integer ratio). The host read-back uses the same values.
+inline constexpr float kCutAct = 72.0f, kCutDiff = 16.0f; inline constexpr unsigned kCutNum = 10, kCutDen = 3;
+inline bool CutTrip(unsigned active, unsigned changed) { return active && 1ull * kCutNum * changed > 1ull * kCutDen * active; }
 // Constant buffer layout (matches cbuffer GM in kHlsl). 16-byte rows.
 struct Consts {
     float k1[8][4];    // gauss sigma 1 taps (7) in .x
     float k2[16][4];   // gauss sigma 2 taps (13) in .x
     float s2[8][4];    // per band: .x = sD^2, .y = sD^2 / 2, .z = 3 sD, .w = sD
     unsigned W, H, pad0, pad1;
+    float cutAct, cutDiff; unsigned cutNum, cutDen;   // P528: the cut constants (kCut*)
 };
 
 // numpy pairwise_sum order for n <= 128 (as the reference), so the float taps match the reference bit for bit.
@@ -47,7 +52,7 @@ inline Consts MakeConsts(const double sD[6], unsigned W, unsigned H)
     GaussTaps(1.0, t, n); for (int i = 0; i < n; ++i) c.k1[i][0] = t[i];
     GaussTaps(2.0, t, n); for (int i = 0; i < n; ++i) c.k2[i][0] = t[i];
     for (int b = 0; b < 6; ++b) { c.s2[b][0] = (float)(sD[b] * sD[b]); c.s2[b][1] = (float)(sD[b] * sD[b] / 2); c.s2[b][2] = (float)(3.0 * sD[b]); c.s2[b][3] = (float)sD[b]; }
-    c.W = W; c.H = H; return c;
+    c.W = W; c.H = H; c.cutAct = kCutAct; c.cutDiff = kCutDiff; c.cutNum = kCutNum; c.cutDen = kCutDen; return c;
 }
 inline bool AllZero(const double sD[6]) { for (int b = 0; b < 6; ++b) if (sD[b] != 0) return false; return true; }
 
@@ -58,7 +63,7 @@ inline bool AllZero(const double sD[6]) { for (int b = 0; b < 6; ++b) if (sD[b] 
 //  GmV2: e = vertical sigma-2 of T3; band, weights, merge; Out = clamp(round(out), 0, 1023) << 6
 //  GmWarp (R7b): Wo = warp_bic(Ns, Fl); with GM_WSF the passes above take Wo-style float W0/W1.
 inline const char* kHlsl = R"HLSL(
-cbuffer GM : register(b0) { float4 K1[8]; float4 K2[16]; float4 SB[8]; uint W, H, p0, p1; };
+cbuffer GM : register(b0) { float4 K1[8]; float4 K2[16]; float4 SB[8]; uint W, H, p0, p1; float CA, CD; uint CN, CK; };
 Texture2D<uint>   Gt : register(t0);
 #ifdef GM_WSF
 Texture2D<float>  W0 : register(t1);
@@ -79,8 +84,8 @@ Texture2D<uint>   Ns : register(t5);   // GmWarp source (codes << 6)
 Texture2D<float2> Fl : register(t6);   // GmWarp flow: .x = dy, .y = dx (source position = pixel + flow)
 RWTexture2D<float> Wo : register(u2);  // GmWarp out
 // P527 (cut safety Step 1 (i)): whole-frame cut statistic. GmCut: one 16x16 group per block of the active picture; block means of Gt, W0, W1
-// (codes); active iff any mean > 64 + 8 (black bars masked); changed vs Wk iff |mean(Gt) - mean(Wk)| > 16; InterlockedAdd into Cc
-// (0 active, 1 changed vs W0, 2 changed vs W1; cleared each merge). GmV2 reads it as Cf: 10 x changed > 3 x active on either side => Out = Gt.
+// (codes); active iff any mean > CA (72 = 64 + 8, black bars masked); changed vs Wk iff |mean(Gt) - mean(Wk)| > CD (16); InterlockedAdd into Cc
+// (0 active, 1 changed vs W0, 2 changed vs W1; cleared each merge). GmV2 reads it as Cf: CN x changed > CK x active (10, 3) on either side => Out = Gt.
 Buffer<uint>   Cf : register(t7);
 RWBuffer<uint> Cc : register(u3);
 groupshared float GsG[256], GsA[256], GsB[256];
@@ -93,10 +98,10 @@ groupshared float GsG[256], GsA[256], GsB[256];
     if (gi != 0) return;
     float n = (float)(min(16u, W - gid.x * 16u) * min(16u, H - gid.y * 16u));
     float mg = GsG[0] / n, ma = GsA[0] / n, mb = GsB[0] / n;
-    if (!(mg > 72.0f || ma > 72.0f || mb > 72.0f)) return;
+    if (!(mg > CA || ma > CA || mb > CA)) return;
     uint o; InterlockedAdd(Cc[0], 1u, o);
-    if (abs(mg - ma) > 16.0f) InterlockedAdd(Cc[1], 1u, o);
-    if (abs(mg - mb) > 16.0f) InterlockedAdd(Cc[2], 1u, o);
+    if (abs(mg - ma) > CD) InterlockedAdd(Cc[1], 1u, o);
+    if (abs(mg - mb) > CD) InterlockedAdd(Cc[2], 1u, o);
 }
 float Keys(float t)
 {
@@ -150,7 +155,7 @@ float Keys(float t)
     precise float e0 = 0.0f, e1 = 0.0f;
     [unroll] for (int i = 0; i < 13; ++i) { float4 v = Ti[C2((int)id.x, (int)id.y + i - 6)]; float k = K2[i].x; e0 = e0 + (k * v.x); e1 = e1 + (k * v.y); }
     float4 gr = T2[id.xy]; int2 p = int2(id.xy); uint gt = Gt[p];
-    { uint ca = Cf[0]; if (ca > 0u && (10u * Cf[1] > 3u * ca || 10u * Cf[2] > 3u * ca)) { Out[p] = gt; return; } }   // P527: cut => passthrough
+    { uint ca = Cf[0]; if (ca > 0u && (CN * Cf[1] > CK * ca || CN * Cf[2] > CK * ca)) { Out[p] = gt; return; } }   // P527: cut => passthrough
     float g = gr.x; int b = 0;
     if (g >= 192.0f) b = 1; if (g >= 320.0f) b = 2; if (g >= 448.0f) b = 3; if (g >= 576.0f) b = 4; if (g >= 704.0f) b = 5;
     float4 s = SB[b];
