@@ -78,6 +78,26 @@ float Cd(Texture2D<uint> t, int2 p) { return (float)(t[p] >> 6); }
 Texture2D<uint>   Ns : register(t5);   // GmWarp source (codes << 6)
 Texture2D<float2> Fl : register(t6);   // GmWarp flow: .x = dy, .y = dx (source position = pixel + flow)
 RWTexture2D<float> Wo : register(u2);  // GmWarp out
+// P527 (cut safety Step 1 (i)): whole-frame cut statistic. GmCut: one 16x16 group per block of the active picture; block means of Gt, W0, W1
+// (codes); active iff any mean > 64 + 8 (black bars masked); changed vs Wk iff |mean(Gt) - mean(Wk)| > 16; InterlockedAdd into Cc
+// (0 active, 1 changed vs W0, 2 changed vs W1; cleared each merge). GmV2 reads it as Cf: 10 x changed > 3 x active on either side => Out = Gt.
+Buffer<uint>   Cf : register(t7);
+RWBuffer<uint> Cc : register(u3);
+groupshared float GsG[256], GsA[256], GsB[256];
+[numthreads(16, 16, 1)] void GmCut(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    bool inside = id.x < W && id.y < H;
+    GsG[gi] = inside ? Cd(Gt, int2(id.xy)) : 0.0f; GsA[gi] = inside ? CW(W0, int2(id.xy)) : 0.0f; GsB[gi] = inside ? CW(W1, int2(id.xy)) : 0.0f;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint k = 128; k > 0; k >>= 1) { if (gi < k) { GsG[gi] += GsG[gi + k]; GsA[gi] += GsA[gi + k]; GsB[gi] += GsB[gi + k]; } GroupMemoryBarrierWithGroupSync(); }
+    if (gi != 0) return;
+    float n = (float)(min(16u, W - gid.x * 16u) * min(16u, H - gid.y * 16u));
+    float mg = GsG[0] / n, ma = GsA[0] / n, mb = GsB[0] / n;
+    if (!(mg > 72.0f || ma > 72.0f || mb > 72.0f)) return;
+    uint o; InterlockedAdd(Cc[0], 1u, o);
+    if (abs(mg - ma) > 16.0f) InterlockedAdd(Cc[1], 1u, o);
+    if (abs(mg - mb) > 16.0f) InterlockedAdd(Cc[2], 1u, o);
+}
 float Keys(float t)
 {
     t = abs(t); precise float t2 = t * t; precise float t3 = t2 * t;
@@ -130,6 +150,7 @@ float Keys(float t)
     precise float e0 = 0.0f, e1 = 0.0f;
     [unroll] for (int i = 0; i < 13; ++i) { float4 v = Ti[C2((int)id.x, (int)id.y + i - 6)]; float k = K2[i].x; e0 = e0 + (k * v.x); e1 = e1 + (k * v.y); }
     float4 gr = T2[id.xy]; int2 p = int2(id.xy); uint gt = Gt[p];
+    { uint ca = Cf[0]; if (ca > 0u && (10u * Cf[1] > 3u * ca || 10u * Cf[2] > 3u * ca)) { Out[p] = gt; return; } }   // P527: cut => passthrough
     float g = gr.x; int b = 0;
     if (g >= 192.0f) b = 1; if (g >= 320.0f) b = 2; if (g >= 448.0f) b = 3; if (g >= 576.0f) b = 4; if (g >= 704.0f) b = 5;
     float4 s = SB[b];

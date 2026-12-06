@@ -1070,6 +1070,9 @@ struct PushCore {
         double sdLast[6] = {};   // P510: the levels last logged while on (a change while on is logged as "levels refined")
         ComPtr<ID3D11Texture2D> shown; ComPtr<ID3D11UnorderedAccessView> shownU; bool merged = false;   // P418: the centre frame with the merged luma (for its slot)
         ComPtr<ID3D11Texture2D> slotStage, origStage; int slotState = 0; int64_t slotPts = 0;   // P423: tile of the SHOWN slot + of the raw centre (P010) read back
+        // P527: the cut statistic (GmCut -> 3 uints: active, changed vs w0, changed vs w1), read by GmV2 (t7); TEST ONLY staging ring for the levels log
+        ComPtr<ID3D11ComputeShader> csCut; ComPtr<ID3D11Buffer> cutB, cutSt[4]; ComPtr<ID3D11ShaderResourceView> cutS; ComPtr<ID3D11UnorderedAccessView> cutU;
+        int64_t cutTag[4] = {-1, -1, -1, -1}; int cutNext = 0;
     } gmm;
     // P418 (TEST ONLY): hold-one-frame on the direct path while the merge knob is on: frame t waits for t+1's submit, gets the merged
     // luma in its slot there and goes to the graph then (same pts/flags/timing). EOF/pause: poll hands it out unmerged after 250 ms;
@@ -1136,6 +1139,18 @@ struct PushCore {
                 ComPtr<ID3DBlob> b, err;
                 if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", nullptr, nullptr, eps[i], "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile", hr);
                 if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.cs[i]))) return bad("CreateComputeShader", hr);
+            }
+            {   // P527: the cut statistic pass and its 3-uint buffer (+ the TEST ONLY staging ring)
+                ComPtr<ID3DBlob> b, err;
+                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", nullptr, nullptr, "GmCut", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmCut", hr);
+                if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.csCut))) return bad("CreateComputeShader GmCut", hr);
+                D3D11_BUFFER_DESC cd{}; cd.ByteWidth = 16; cd.Usage = D3D11_USAGE_DEFAULT; cd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                if (FAILED(hr = d11->CreateBuffer(&cd, nullptr, &gmm.cutB))) return bad("cut buffer", hr);
+                D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = DXGI_FORMAT_R32_UINT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = 4;
+                D3D11_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.Format = DXGI_FORMAT_R32_UINT; uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; uv.Buffer.FirstElement = 0; uv.Buffer.NumElements = 4;
+                if (FAILED(hr = d11->CreateShaderResourceView(gmm.cutB.Get(), &sv, &gmm.cutS)) || FAILED(hr = d11->CreateUnorderedAccessView(gmm.cutB.Get(), &uv, &gmm.cutU))) return bad("cut views", hr);
+                cd.Usage = D3D11_USAGE_STAGING; cd.BindFlags = 0; cd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                for (auto& st : gmm.cutSt) if (FAILED(hr = d11->CreateBuffer(&cd, nullptr, &st))) return bad("cut staging", hr);
             }
             D3D11_TEXTURE2D_DESC d{}; d.Width = sd.Width; d.Height = sd.Height; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_P010; d.SampleDesc = {1, 0};
             d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -1217,11 +1232,32 @@ struct PushCore {
         const gq::Consts c = gq::MakeConsts(gmm.sd, vw, vh);
         imm->UpdateSubresource(gmm.cb.Get(), 0, nullptr, &c, 0, 0);
         // the host's compute state is kept (the immediate context is the caller's)
-        ComPtr<ID3D11ComputeShader> oldCs; ComPtr<ID3D11Buffer> oldCb; ID3D11ShaderResourceView* oldSrv[5] = {}; ID3D11UnorderedAccessView* oldUav[2] = {};
-        imm->CSGetShader(&oldCs, nullptr, nullptr); imm->CSGetConstantBuffers(0, 1, &oldCb); imm->CSGetShaderResources(0, 5, oldSrv); imm->CSGetUnorderedAccessViews(0, 2, oldUav);
+        ComPtr<ID3D11ComputeShader> oldCs; ComPtr<ID3D11Buffer> oldCb; ID3D11ShaderResourceView* oldSrv[8] = {}; ID3D11UnorderedAccessView* oldUav[4] = {};
+        imm->CSGetShader(&oldCs, nullptr, nullptr); imm->CSGetConstantBuffers(0, 1, &oldCb); imm->CSGetShaderResources(0, 8, oldSrv); imm->CSGetUnorderedAccessViews(0, 4, oldUav);
         imm->CSSetConstantBuffers(0, 1, gmm.cb.GetAddressOf());
         const UINT gx = (vw + 7) / 8, gy = (vh + 7) / 8;
         ID3D11ShaderResourceView* gt = gmm.ringV[(s - 1) % 3].Get(); ID3D11ShaderResourceView* w0 = gmm.ringV[(s - 2) % 3].Get(); ID3D11ShaderResourceView* w1 = gmm.ringV[s % 3].Get();
+        {   // P527: the whole-frame cut statistic of this centre (no lag: the last pass reads it below as t7)
+            static const bool cutLog = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_LEVELS_LOG"); return e && *e == '1'; }();
+            if (cutLog) for (int k = 0; k < 4; ++k) {   // TEST ONLY: earlier centres' counts, never waits (may log late, with the centre they belong to)
+                if (gmm.cutTag[k] < 0) continue;
+                D3D11_MAPPED_SUBRESOURCE m{};
+                if (FAILED(imm->Map(gmm.cutSt[k].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) continue;
+                const auto* u = static_cast<const uint32_t*>(m.pData); const uint32_t a = u[0], c0 = u[1], c1 = u[2]; imm->Unmap(gmm.cutSt[k].Get(), 0);
+                const bool f0 = a && 10ull * c0 > 3ull * a, f1 = a && 10ull * c1 > 3ull * a;
+                veyra::log::info("pushcore", std::format("TEST ONLY grain merge cut: centre {} active {} changed_w0 {} changed_w1 {} trip_w0 {} trip_w1 {} passthrough {}", gmm.cutTag[k], a, c0, c1, int(f0), int(f1), int(f0 || f1)));
+                gmm.cutTag[k] = -1;
+            }
+            const UINT z[4] = {}; imm->ClearUnorderedAccessViewUint(gmm.cutU.Get(), z);
+            ID3D11ShaderResourceView* sv[3] = {gt, w0, w1}; ID3D11UnorderedAccessView* uv[4] = {nullptr, nullptr, nullptr, gmm.cutU.Get()};
+            ID3D11ShaderResourceView* nul[3] = {}; ID3D11UnorderedAccessView* nuu[4] = {};
+            imm->CSSetShader(gmm.csCut.Get(), nullptr, 0); imm->CSSetShaderResources(0, 3, sv); imm->CSSetUnorderedAccessViews(0, 4, uv, nullptr);
+            imm->Dispatch((vw + 15) / 16, (vh + 15) / 16, 1);
+            imm->CSSetShaderResources(0, 3, nul); imm->CSSetUnorderedAccessViews(0, 4, nuu, nullptr);
+            if (cutLog) { const int k = gmm.cutNext; gmm.cutNext = (k + 1) % 4;
+                if (gmm.cutTag[k] >= 0) veyra::log::info("pushcore", std::format("TEST ONLY grain merge cut: centre {} not read back (ring full)", gmm.cutTag[k]));
+                imm->CopyResource(gmm.cutSt[k].Get(), gmm.cutB.Get()); gmm.cutTag[k] = int64_t(s - 1); }
+        }
         auto pass = [&](int e, ID3D11ShaderResourceView* ti, ID3D11ShaderResourceView* t2, ID3D11UnorderedAccessView* to, ID3D11UnorderedAccessView* o) {
             ID3D11ShaderResourceView* sv[5] = {gt, w0, w1, ti, t2}; ID3D11UnorderedAccessView* uv[2] = {to, o};
             ID3D11ShaderResourceView* nul[5] = {}; ID3D11UnorderedAccessView* nuu[2] = {};
@@ -1231,13 +1267,14 @@ struct PushCore {
         pass(0, nullptr, nullptr, gmm.tfu[0].Get(), nullptr);              // T1
         pass(1, gmm.tfs[0].Get(), nullptr, gmm.tfu[1].Get(), nullptr);     // T2 = (g, r0, r1)
         pass(2, gmm.tfs[1].Get(), nullptr, gmm.tfu[2].Get(), nullptr);     // T3
+        imm->CSSetShaderResources(7, 1, gmm.cutS.GetAddressOf());          // P527: the cut flag for both last passes (and the =2 crop merge)
         pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.outU.Get());   // merged luma
         // P418: the centre frame as it is (chroma, padding), then the same last pass into its luma: the picture its slot gets
         imm->CopySubresourceRegion(gmm.shown.Get(), 0, 0, 0, 0, gmm.ring[(s - 1) % 3].Get(), 0, nullptr);
         pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.shownU.Get());
         if (grainMergeMode() == 2) gm2Run(s, vw, vh);   // P452 TEST ONLY: the chain arm on the meter tile, pasted over the shown centre
         gmm.merged = true;
-        imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 5, oldSrv); imm->CSSetUnorderedAccessViews(0, 2, oldUav, nullptr);
+        imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 8, oldSrv); imm->CSSetUnorderedAccessViews(0, 4, oldUav, nullptr);
         for (auto* v : oldSrv) if (v) v->Release();
         for (auto* v : oldUav) if (v) v->Release();
         ++gmm.runs;
@@ -1783,6 +1820,7 @@ struct PushCore {
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, nullptr, nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[0]->u.Get(), nullptr, nullptr}; pass(gm2.mf[0].Get(), a, u); }
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[0]->s.Get(), nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[1]->u.Get(), nullptr, nullptr}; pass(gm2.mf[1].Get(), a, u); }
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[1]->s.Get(), nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[2]->u.Get(), nullptr, nullptr}; pass(gm2.mf[2].Get(), a, u); }
+            imm->CSSetShaderResources(7, 1, gmm.cutS.GetAddressOf());   // P527: the crop merge's last pass reads the frame's cut flag too
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[2]->s.Get(), tf[1]->s.Get()}; ID3D11UnorderedAccessView* u[3] = {nullptr, gm2.outU.Get(), nullptr}; pass(gm2.mf[3].Get(), a, u); }
             if (!gm2.broken) imm->CopySubresourceRegion(gmm.shown.Get(), 0, kGm2X, kGm2Y, 0, gm2.outT.Get(), 0, nullptr);
             ++gm2.runs;
