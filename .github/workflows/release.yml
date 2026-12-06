@@ -1,6 +1,7 @@
 # Builds a PushMPC release on a hosted Windows runner and publishes it on GitHub.
 #
-#   PushFPS (the pinned tag from scripts/pushfps-pin.json, plus patches/<patch>) -> pushcore.dll, the shaders and
+#   PushFPS (the pinned tag from scripts/pushfps-pin.json, plus patches/<patch>; once route C is merged: Veyra +
+#   patches/engine/10 + 20 from scripts/engine-pin.json) -> pushcore.dll, the shaders and
 #   pushcore_hip_preflight.exe; MPC Video Renderer's DirectShow base classes (pinned commit) -> PushMpcFilter.ax and
 #   PushMpcExit.dll; PushMpcUpdater.exe (release build: unsigned feeds refused); then
 #   "pushmpc-install.ps1 stage" and "package": PushMPC-Setup.exe, the component zips, release.json and release.json.sig.

@@ -12,6 +12,9 @@ filter/tools/dshow_graph_test.cpp
 filter/tools/held_test.cpp
 filter/tools/content_test.cpp
 filter/tools/content_trace.inc
+filter/tools/reload_test.cpp
+filter/tools/logs_test.cpp
+filter/tools/fence_wait_test.cpp
 pushmpc/CMakeLists.txt
 pushmpc/include/**
 pushmpc/src/**
@@ -26,6 +29,10 @@ scripts/release-components.txt
 patches/**
 scripts/new-signing-key.ps1
 scripts/pushfps-pin.json
+scripts/engine-pin.json
+scripts/engine-tree.ps1
+scripts/engine-sdks.ps1
+scripts/engine-watch.ps1
 updater/CMakeLists.txt
 updater/build.cmd
 updater/release-key.xml

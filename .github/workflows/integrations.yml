@@ -50,7 +50,7 @@ env:
 jobs:
   # ---------------------------------------------------------------------------------------------------- Windows
   # the filter and the VapourSynth plugin from this commit (the SDK headers are in the repository; MPC-VR's base
-  # classes at the commit pinned in scripts/pushfps-pin.json), for the player jobs
+  # classes at the commit pinned in scripts/pushfps-pin.json, or scripts/engine-pin.json once route C is merged), for the player jobs
   win-build:
     runs-on: windows-2025
     timeout-minutes: 25
@@ -61,7 +61,7 @@ jobs:
       - name: Filter (PushMpcFilter.ax, PushMpcExit.dll) and pushmpc_vs.dll
         timeout-minutes: 20
         run: |
-          $pin = Get-Content scripts/pushfps-pin.json -Raw | ConvertFrom-Json
+          $pin = Get-Content $(if (Test-Path scripts/pushfps-pin.json) { 'scripts/pushfps-pin.json' } else { 'scripts/engine-pin.json' }) -Raw | ConvertFrom-Json   # both carry .mpcvr until route C is merged
           git init -q MpcVideoRenderer
           git -C MpcVideoRenderer remote add origin "https://github.com/$($pin.mpcvr.repository).git"
           git -C MpcVideoRenderer fetch -q --depth 1 origin $pin.mpcvr.commit

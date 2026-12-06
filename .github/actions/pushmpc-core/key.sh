@@ -10,7 +10,7 @@ h=$(git -C "$r" ls-tree -r HEAD -- \
       vsplugin/CMakeLists.txt vsplugin/src vsplugin/engines vsplugin/stub vsplugin/third_party \
       integrations/mpv/content-helper \
       pmml/CMakeLists.txt pmml/include pmml/src pmml/tools pmml/scripts/fetch_runtime.py \
-      scripts/pushfps-pin.json scripts/ml-runtime-pin.json \
+      scripts/pushfps-pin.json scripts/engine-pin.json scripts/engine-tree.ps1 scripts/engine-sdks.ps1 scripts/ml-runtime-pin.json \
       .github/workflows/core.yml .github/actions/pushmpc-core \
     | sha256sum | cut -c1-40)
 echo "pushmpc-core-out-v2-nvof$2-$h"
