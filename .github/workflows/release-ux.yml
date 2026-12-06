@@ -546,7 +546,7 @@ jobs:
           $vendor = if ($v) { $v.Matches[0].Groups[1].Value } else { '(none)' }
           $fxDir = Get-ChildItem "$pm\runtime" -Recurse -Directory -Filter fidelityfx -ErrorAction SilentlyContinue | Where-Object FullName -match 'runtime_local\\amd\\fidelityfx$' | Select-Object -First 1
           $fx = @(if ($fxDir) { Get-ChildItem $fxDir.FullName -Filter '*.dll' })
-          $st = (Get-ItemProperty 'HKCU:\Software\PushMPC\SelfTest' -Name Fsr4Int8 -ErrorAction SilentlyContinue).Fsr4Int8
+          $fs = Get-ItemProperty 'HKCU:\Software\PushMPC\SelfTest\Fsr4Int8' -ErrorAction SilentlyContinue; $st = $fs.Result
           $after = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$pm\filter\pushmpc-install.ps1" gpu-vendor -Machine 2>&1 | Out-String)
           $row = ($after -split "`r?`n" | Where-Object { $_ -match 'plan\|vendor=' }) -join ' '
           "after Repair: runtime vendor $vendor; FidelityFX DLLs $($fx.Count); SelfTest\Fsr4Int8 '$st'; gpu-vendor: $row" | Tee-Object -Append $log
@@ -556,7 +556,7 @@ jobs:
           if ($text -notmatch 'graphics card changed') { $bad += 'no "graphics card changed" line in the log' }
           if ($text -match 'FSR SDK 2\.4\.0 not installed') { $bad += 'FSR SDK 2.4.0 not installed' }
           if (-not $fx.Count) { $bad += 'no FidelityFX DLLs under runtime_local\amd\fidelityfx' }
-          if (-not $st) { $bad += 'no SelfTest\Fsr4Int8 record' }
+          if ($st -ne 'pass') { $bad += "SelfTest\Fsr4Int8 Result '$st' (want pass; reason: $($fs.Reason))" }
           # before Repair the plan names the change (plan|cards=AMD); after it AMD's package is installed, so no change is left
           if ($plan -notmatch 'plan\|cards=') { $bad += 'gpu-vendor before Repair: no plan|cards= row (the swap was not detected)' }
           if ($row -notmatch 'vendor=AMD' -or $after -match 'plan\|cards=') { $bad += "gpu-vendor after Repair: $row$(if ($after -match 'plan\|cards=') { ' (still a cards= change row)' })" }
