@@ -2317,6 +2317,7 @@ public:
     HRESULT CompleteConnect(PIN_DIRECTION dir, IPin* pReceivePin) override
     {
         if (dir == PINDIR_INPUT && m_teardownTail.watch) { SetEvent(m_teardownTail.watch); CloseHandle(m_teardownTail.watch); m_teardownTail.watch = nullptr; }
+        if (dir == PINDIR_INPUT) m_ladCostClear = true;   // P683: a (re)connected source clears the cost rung's memory (taken / dead are per source)
         if (dir != PINDIR_OUTPUT) return S_OK;
         const CMediaType& mt = m_pOutput->CurrentMediaType();
         if (IsPassType(&mt)) {
@@ -3157,6 +3158,11 @@ private:
     // P676 (B1): Auto's next per-frame-cost cap code (pm::LadderUpCapNext: a cheaper plan at the running multiplier, method and
     // quality), 0 = none / pinned / not running FG. Written every Auto tick; the deliverer does not read it yet (B2: RungAvail.cost)
     std::atomic<int> m_ladderCostNext = 0;
+    // P683 (B2b-1): the cost rung's memory beyond a new graph (delivery thread; re-seeds m_ladder after every reset); a source change
+    // (CompleteConnect on the input pin) raises the clear, consumed at the next admission tick top
+    pm::LadderCostMem m_ladCostMem;
+    std::atomic<bool> m_ladCostClear = false;
+    void LadCostRemember() { m_ladCostMem = pm::LadderCostMemOf(m_ladder, m_ladCostMem, pm::LadderUnpack(m_ladSeen).epoch); }
     int m_halfLiveMax = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
     int m_ladHalfPub = 0; int m_ladHalfFor = 0;  // delivery thread: the last published half (prevHalf) and the applied multiplier it came from (P667)
     std::atomic<int> m_capAtLastLiveApply = 0;   // P667: the ladder cap the last live multiplier change carried (copier; Rung2NewGraph zeroes)
@@ -3177,7 +3183,7 @@ private:
     bool LadderStore(const pm::LadderCtl& c)
     {
         if (!pm::LadderWordStore(m_ladWord, m_ladSeen, c.pos, c.cap, c.costAsk, c.costPending)) { m_ladderReset = true; return false; }   // P681: + the cost ask (m_ladder owns it)
-        m_ladder = c;
+        m_ladder = c; LadCostRemember();   // P683: the cost rung's memory follows every published step
         return true;
     }
     std::atomic<double> m_leadHz{ 0.0 };   // P71: exact refresh of the window's display (LeadUs); 0 = not read yet
@@ -5606,19 +5612,26 @@ void CPushMpcFilter::AdmissionTick()
         const bool epochMoved = pm::LadderUnpack(wNow).epoch != pm::LadderUnpack(m_ladSeen).epoch;
         m_ladSeen = wNow;
         if (m_ladderReset.exchange(false) || epochMoved) { m_ladder = pm::LadderCtlNewGraph(); m_ladHalfPub = 0; }   // P663: no frozen half survives a new graph
+        // P683 (B2b-1): a source change clears the cost memory (consumed every tick); then the memory re-seeds the cost fields
+        // (identity on a ctl that kept them; after a reset the ask, pending + its timer, taken and dead come back)
+        const bool srcChanged = m_ladCostClear.exchange(false);
+        m_ladCostMem = pm::LadderCostMemFor(m_ladCostMem, srcChanged);
+        m_ladder = pm::LadderCtlReseed(m_ladder, m_ladCostMem);
     }
-    { const pm::LadderWord w = pm::LadderUnpack(m_ladSeen); m_ladder.pos = w.pos; m_ladder.cap = w.cap; }
+    const pm::LadderWord ladWordNow = pm::LadderUnpack(m_ladSeen);
+    { m_ladder.pos = ladWordNow.pos; m_ladder.cap = ladWordNow.cap; }
     {
         pm::LadderCtl nc = pm::LadderCtlTick(m_ladder, int(m_mult.load()), ladDtMs);
         if (pm::LadderCapSweep(nc.pos, nc.pending, nc.cap)) nc.cap = 0;
+        // P683: the cost terms compare against the word just read (a new graph cleared its ask; the re-seeded ask is published again)
         const bool posOrCap = !(nc.pos == m_ladder.pos) || nc.cap != m_ladder.cap || nc.pending != m_ladder.pending
-                           || nc.costPending != m_ladder.costPending || nc.costAsk != m_ladder.costAsk;   // P681: the cost ask is in the word too
+                           || nc.costPending != ladWordNow.costPending || nc.costAsk != ladWordNow.costAsk;   // P681: the cost ask is in the word too
         const bool landed = m_ladder.pending && !nc.pending && !nc.halfDead, gaveUp = m_ladder.pending && !nc.pending && nc.halfDead;
         const bool costLanded = m_ladder.costPending && !nc.costPending && !nc.costDead, costGaveUp = m_ladder.costPending && !nc.costPending && nc.costDead;
         const int costAskWas = m_ladder.costAsk;
         const bool r2Was = m_ladder.pos.rung2On; const int capWas = m_ladder.cap;
         bool stored = true;
-        if (posOrCap) stored = LadderStore(nc); else m_ladder = nc;
+        if (posOrCap) stored = LadderStore(nc); else { m_ladder = nc; LadCostRemember(); }   // P683: the pending timer too
         if (stored) {   // P659: a lost store = a new graph came in: no bookkeeping, no line
         // P648: the pending half's bookkeeping (one line each; the on-screen kit greps "the half-step landed" / "the half-step gave up")
         if ((landed || gaveUp) && r2Was != nc.pos.rung2On) m_rung2Change = q;
@@ -7078,6 +7091,9 @@ void CPushMpcFilter::AutoLoop()
               costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1;   // P324: the guard's hysteresis
               if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load() && !ladSwapLatch; } }   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it; P603: not while the swap latch holds
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
+            // P683 (B2b-1): Auto plans under the ladder word's cost ask (pending or landed; 0 with the switch off). The multiplier hold
+            // (autoCap latched at the ask) is B2b-2
+            if (m_mode == Mode::Active && ladTickWord.costAsk > 0) costs.ladderUpCap = ladTickWord.costAsk;
             // P667: the ladder cap (the same read as liveOn) merged into Auto's cap AFTER the latch update: Decide never plans above it, so
             // Auto does not re-raise the half until the ladder's own up-step lifts the cap. Latched, no swap asked, cap on: a trial with the
             // delivery cap only says whether dropping the ladder cap would need a new graph (LadderTrialIsSwap; built multiplier 0 = a swap)
@@ -7092,14 +7108,14 @@ void CPushMpcFilter::AutoLoop()
             s.autoCap = ladCapRead.resolved;
             c = pm::Decide(s, src, d, costs, g);
             {   // P676 (B1): trial Decide under the next ladder upscaler cap at the running multiplier -> the cost availability
-                // (published only; the delivery side still passes cost 0). The taken code comes from the ladder memory in B2 (0 here)
+                // (published only; the delivery side still passes cost 0). P683: taken = the word's ask (= the landed code after landed / give-up)
                 int nextCode = 0;
                 const int runMult = int(m_mult.load());   // the applied multiplier (as m_halfEvenFor reads it)
                 // P681 (rebuild rule): no cost code while a latch rebuild is in flight (asked or a swap open): never two rebuilds at once
                 const bool latchRebuildNow = ladSwapLatch && (ladAskQpc != 0 || m_trSwapOpen.load());
                 if (m_mode == Mode::Active && runMult >= 2 && c.multiplier == runMult && !latchRebuildNow) {
                     pm::Settings ts = s; ts.autoCap = runMult;
-                    nextCode = pm::LadderUpCapNext(c, 0, [&](int k) { pm::Costs ct = costs; ct.ladderUpCap = k; return pm::Decide(ts, src, d, ct, g); });
+                    nextCode = pm::LadderUpCapNext(c, ladTickWord.costAsk, [&](int k) { pm::Costs ct = costs; ct.ladderUpCap = k; return pm::Decide(ts, src, d, ct, g); });
                 }
                 m_ladderCostNext = nextCode;
             }

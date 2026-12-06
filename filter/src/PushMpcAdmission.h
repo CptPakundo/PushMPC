@@ -321,6 +321,22 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
 }
 // a new graph (swap retire, quick start, handover, reload, a non-ladder live change: Rung2NewGraph): everything clears
 inline LadderCtl LadderCtlNewGraph() { return {}; }
+// P683 (B2b-1): the per-frame-cost rung's memory beyond a new graph (the landing swap is itself one: LadderCtlNewGraph wipes the ctl,
+// LadderWordNewGraph the word's ask). A filter member on the delivery thread; cleared on a source change. askEpoch = the word's epoch at
+// a fresh ask (pending false -> true), kept while it stays pending (B2b-2: landed = the capped plan runs on a later epoch)
+struct LadderCostMem { int ask = 0; bool pending = false; double pendingMs = 0.0; int taken = 0; bool dead = false; uint32_t askEpoch = 0; };
+inline LadderCostMem LadderCostMemOf(const LadderCtl& c, LadderCostMem m, uint32_t epoch)
+{
+    if (c.costPending && !m.pending) m.askEpoch = epoch;
+    m.ask = c.costAsk; m.pending = c.costPending; m.pendingMs = c.costPendingMs; m.taken = c.costTaken; m.dead = c.costDead;
+    return m;
+}
+inline LadderCostMem LadderCostMemFor(const LadderCostMem& m, bool sourceChanged) { return sourceChanged ? LadderCostMem{} : m; }
+inline LadderCtl LadderCtlReseed(LadderCtl c, const LadderCostMem& m)
+{
+    c.costAsk = m.ask; c.costPending = m.pending; c.costPendingMs = m.pendingMs; c.costTaken = m.taken; c.costDead = m.dead;
+    return c;
+}
 // P630 (1): the playback-rate-change cost step (level 1 or 2) is backstop-class: one backstop step per level up to the target. A
 // pending half gives its cap up (P629 B); a landed half keeps it (rank >= 2, LadderCapOk holds). Always takes one step, even at the
 // target: the filter calls it only at level 0 (the rate-change branch requires level == 0)

@@ -2398,6 +2398,29 @@ int main()
                       std::format(L"yield {} keep {} sets {} off {}", yield, keep, sets, off));
                 check(!kLadderCostLive, L"ladder (P681): the cost rung's delivery switch is OFF until Auto plans under the ask and the memory survives the new graph (B2b)");
             }
+            {   // P683 (B2b-1): the cost memory survives a new graph (the landing swap), the ask epoch is set only on a fresh ask, a source change clears it
+                LadderCtl asked = LadderCtlDown({}, { false, 4, 3 }, false); asked.costPendingMs = 750.0;
+                const LadderCostMem m = LadderCostMemOf(asked, {}, 7);
+                const LadderCtl wiped = LadderCtlNewGraph(), back = LadderCtlReseed(wiped, m);
+                check(m.pending && m.ask == 3 && m.askEpoch == 7 && back.costPending && back.costAsk == 3 && back.costPendingMs == 750.0 && back.pos == LadderPos{} && back.cap == 0
+                      && !wiped.costPending && wiped.costAsk == 0,
+                      L"ladder cost rung (P683 persistence): a pending ask 3 (750 ms) survives the new graph through the memory (arm: no re-seed -> cleared)",
+                      std::format(L"mem {} {} ep {}; re-seeded {} {} {} ms; wiped {} {}", m.pending, m.ask, m.askEpoch, back.costPending, back.costAsk, back.costPendingMs, wiped.costPending, wiped.costAsk));
+                const LadderCostMem still = LadderCostMemOf(asked, m, 8), fresh = LadderCostMemOf(asked, {}, 8);
+                LadderCtl landed = asked; landed.costPending = false; landed.costTaken = 3;
+                const LadderCostMem lm = LadderCostMemOf(landed, m, 9);
+                const LadderCtl lre = LadderCtlReseed({}, lm);
+                check(still.askEpoch == 7 && fresh.askEpoch == 8 && !lm.pending && lm.taken == 3 && lm.ask == 3 && lre.costTaken == 3 && lre.costAsk == 3 && !lre.costPending,
+                      L"ladder cost rung (P683 ask epoch): kept while the ask stays pending, set on a fresh ask (arm: fresh at 8 -> 8); a landed cap (ask 3, taken 3) re-seeds too",
+                      std::format(L"pending ep {} fresh ep {}; landed taken {} ask {} pending {}; re-seeded taken {} ask {}", still.askEpoch, fresh.askEpoch, lm.taken, lm.ask, lm.pending, lre.costTaken, lre.costAsk));
+                const LadderCostMem kept = LadderCostMemFor(m, false), cleared = LadderCostMemFor(m, true);
+                const LadderCtl cre = LadderCtlReseed(LadderCtlNewGraph(), cleared), kre = LadderCtlReseed(LadderCtlNewGraph(), kept);
+                LadderCtl dead; dead.costDead = true;
+                const LadderCtl dcl = LadderCtlReseed(dead, LadderCostMemFor(LadderCostMemOf(dead, {}, 3), true));
+                check(!cre.costPending && cre.costAsk == 0 && kre.costPending && kre.costAsk == 3 && !dcl.costDead,
+                      L"ladder cost rung (P683 source change): the clear empties the memory and the re-seed zeroes the cost fields, dead included (arm: no source change -> the ask kept)",
+                      std::format(L"cleared {} {}; kept {} {}; dead after clear {}", cre.costPending, cre.costAsk, kre.costPending, kre.costAsk, dcl.costDead));
+            }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
         // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs
