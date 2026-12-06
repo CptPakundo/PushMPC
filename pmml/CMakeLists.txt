@@ -43,6 +43,9 @@ endif()
 
 add_library(pmml STATIC src/common.cpp src/platform.cpp src/cpu.cpp src/ort.cpp src/autobench.cpp src/upscale.cpp
             src/vfg_ema.cpp third_party/vfg-ema32/VfgEma32OnnxBuilder.cpp)
+# the vendored VFG-EMA builder keeps Veyra's namespace (veyra::pipeline::amd_vfg_detail); the engine library linked into
+# pushcore has its own copy of the same functions, so pmml's copy is renamed (one-definition rule, LNK2005 otherwise)
+target_compile_definitions(pmml PRIVATE amd_vfg_detail=pmml_vfg_ema_detail)
 target_include_directories(pmml PUBLIC include PRIVATE src third_party/vfg-ema32 ${PMML_ORT_INCLUDE})
 # VFG-EMA (third_party/vfg-ema32): the FP16 weights become graph constants bit for bit on every OS; no FMA contraction
 # in the builder (its float tables, e.g. the warp grid, must match across compilers)
@@ -78,6 +81,7 @@ add_executable(pmml_cli tools/pmml_cli.cpp tools/y4m.h)
 target_link_libraries(pmml_cli PRIVATE pmml)
 add_executable(pmml_unit tests/pmml_unit.cpp)
 target_link_libraries(pmml_unit PRIVATE pmml)
+target_compile_definitions(pmml_unit PRIVATE amd_vfg_detail=pmml_vfg_ema_detail)   # as pmml (above)
 target_include_directories(pmml_unit PRIVATE src third_party/vfg-ema32)
 target_compile_definitions(pmml_unit PRIVATE "PMML_PIN_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/../scripts/anime-models-pin.json\"")
 # registered only where it is built: a parent that adds pmml with EXCLUDE_FROM_ALL (the Kodi add-on, the mpv content
