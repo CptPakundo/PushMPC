@@ -205,7 +205,9 @@ $UpdateFeed = "$PushMpcRepo/releases/latest/download/release.json"
 # packages' zip directories compared by name, size and CRC-32, NVIDIA and AMD): every file PushMPC takes, every file under
 # $RuntimeDirs included, is byte-identical; only licence texts changed (THIRD_PARTY_NOTICES.md, three new files under
 # licenses\). The 2.2.4 packages are larger (GameSub's Python libraries; on NVIDIA also runtime\vfg-dml, DirectML + ONNX
-# Runtime, the same files as the AMD package's runtime\amd-vfg): PushMPC takes neither. 2.2.3 against 2.2.1 changed only
+# Runtime, the same files as the AMD package's runtime\amd-vfg): PushMPC takes the AMD package's runtime\amd-vfg (AMD
+# DirectML frame generation's model DLL with ONNX Runtime 1.24.4 + DirectML 1.15.4, AMD subset 4), not NVIDIA's runtime\vfg-dml
+# (NVIDIA finds the model DLL in runtime\nvidia-vfg and ONNX Runtime + DirectML in PushFlow's folder). 2.2.3 against 2.2.1 changed only
 # FFmpeg 9.0.2's avutil-61.dll and swscale-10.dll (same major versions); 2.2.1 had the same vendor runtimes as 2.1.9.
 # The package's program sits under Veyra-<version>-<vendor>-win64-portable\app\ since 2.2.4 (versions\<version>\ in 2.2.1
 # to 2.2.3; a Veyra.exe launcher at the top): the root is still found by
@@ -230,7 +232,7 @@ $Packages = @{
         Asset   = 'Veyra-2.2.4-AMD-win64-portable.zip'
         Url     = 'https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.4/Veyra-2.2.4-AMD-win64-portable.zip'
         Sha256  = '3FDA91CB73E539186C738B24F5D07480538318BB99488DA22642ABC051D7344F'   # 1,273,516,146 B
-        Subset  = '3'
+        Subset  = '4'   # as NVIDIA's 1-3; 4: + runtime\amd-vfg (AMD DirectML frame generation on AMD, Intel and other GPUs)
     }
 }
 function Resolve-GpuVendor {
@@ -276,7 +278,8 @@ $RuntimeDirsByVendor = @{
                'runtime\experimental\fallback-dlssg-310.7',   # DLSS-G 310.7 for AdaMfgUnlock / AmpereMfgUnlock (RTX 40 / 30)
                'runtime\experimental\dlssg-kernels')          # DlssgTransfusion's kernels (RTX 30 / 40 DLSS-G)
     AMD    = @('runtime\amd-nr',                              # NR on RX 9000 (lmxxf, HIP)
-               'runtime\amd-nr-rdna3')                        # NR on RX 7000 (RedDuke ZLUDA worker process)
+               'runtime\amd-nr-rdna3',                        # NR on RX 7000 (RedDuke ZLUDA worker process)
+               'runtime\amd-vfg')                             # DirectML frame generation: nvVFXVideoFrameGeneration.dll + ONNX Runtime 1.24.4 + DirectML
 }
 $RuntimeFiles = $RuntimeFilesByVendor[$GpuVendor]
 $RuntimeDirs = $RuntimeDirsByVendor[$GpuVendor]
@@ -970,6 +973,11 @@ $RuntimeFileHashesAmd = @{
     'runtime\amd-nr-rdna3\zluda\nvngx.dll' = '5E7FA7A752AE4FF36EBEB155312F0EC3BB11F7018C2DF1947262D0A390DC75CE 264704'
     'runtime\amd-nr-rdna3\zluda\zluda_nvapi.dll' = 'A7ADB0431ED69F7245312634F08990704D839AAE46F075D80F28FE85B409CAEB 215040'
     'runtime\amd-nr-rdna3\zluda\zluda_real.dll' = 'EE1D9215B3F2BAEDC8BC1AD29412B2FD3B27D15693FD3594D620C87378D14C43 70823424'
+    # runtime\amd-vfg (subset 4): DirectML.dll = DirectML 1.15.4 x64 (CRC-32 92489BC5 in the package = the NuGet file's, SHA-256 below);
+    # nvVFXVideoFrameGeneration.dll: same size and CRC-32 (033C0E0E) as NVIDIA's runtime\nvidia-vfg copy pinned below. onnxruntime.dll and
+    # onnxruntime_providers_shared.dll (ONNX Runtime 1.24.4) are taken unpinned until runtime-pins.yml reads them from the package.
+    'runtime\amd-vfg\DirectML.dll' = '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776'
+    'runtime\amd-vfg\nvVFXVideoFrameGeneration.dll' = '270CF4FFF9329908F9770D306CB51B910EE04323AF5520CD02A98A2E22ABA795 207321712'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_framegeneration_dx12.dll' = '02297BEEDD285E822D3A64F314CF00FAF378DCEC0EDC47FF0C4DD71B3A8C2F18 40085776'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll' = 'E2D85AA05A9BD9ED8B38935FDF5199372CCA6F74C12015143BB6F945EE1608AA 26376'
     'runtime_local\amd\fidelityfx\amd_fidelityfx_upscaler_dx12.dll' = 'D0DCCCC74A43C44BA435B7A369B456E0970D8A4464E4BD683119B374F2C9FB46 28761864'

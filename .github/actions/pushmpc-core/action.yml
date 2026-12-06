@@ -378,6 +378,12 @@ runs:
         else { Write-Host '::warning::libdovi was not built: no Dolby Vision RPU parsing in this build' }
         $nvof = @(); if ($env:NVOF_SDK_ROOT) { $nvof = @("-DVEYRA_NVOF_SDK_ROOT=$env:NVOF_SDK_ROOT") }
         $vpl = @(); if (Test-Path "$env:DEPS\vpl\lib\vpl.lib") { $vpl = @("-DPUSHMPC_VPL_ROOT=$($env:DEPS.Replace('\','/'))/vpl") } else { Write-Host '::warning::no libvpl: Intel VPL frame interpolation not in this build' }
+        # AMD DirectML frame generation and RIFE compile only with the ONNX Runtime DirectML + DirectML headers (the PushFlow
+        # runtime step's NuGet output); without them the engine silently builds stubs, so a missing header fails the job here
+        foreach ($h in @('ort/build/native/include/dml_provider_factory.h', 'dml/include/DirectML.h')) {
+          if (-not (Test-Path "$env:DEPS\pushflow\$h")) { Write-Host "::error::$env:DEPS\pushflow\$h missing: AMD DirectML frame generation and RIFE would not be built"; exit 1 }
+        }
+        $cfgLog = Join-Path $env:RUNNER_TEMP 'core-configure.log'
         cmake -S PushFPS -B $env:BUILD -G Ninja -DCMAKE_BUILD_TYPE=Release `
           "-DCMAKE_PREFIX_PATH=$ffmpeg" "-DCMAKE_C_COMPILER_LAUNCHER=$env:SCCACHE_EXE" "-DCMAKE_CXX_COMPILER_LAUNCHER=$env:SCCACHE_EXE" `
           -DVEYRA_BUILD_QML_UI=OFF -DVEYRA_BUILD_QT_PROBE=OFF -DVEYRA_ENABLE_EXPERIMENTAL_DLSSNR=ON -DVEYRA_ENABLE_D3D12_DEBUG=OFF `
@@ -391,11 +397,14 @@ runs:
           "-DVEYRA_FIDELITYFX_ROOT=$env:FFX1_ROOT" `
           "-DVEYRA_FIDELITYFX2_ROOT=$env:DEPS\ffx2\Kits\FidelityFX" `
           "-DVEYRA_AMF_SDK_ROOT=$env:DEPS\amf\amf\public" `
-          "-DVEYRA_ONNXRUNTIME_ROOT=$env:DEPS\pushflow\ort" "-DVEYRA_DIRECTML_ROOT=$env:DEPS\pushflow\dml" `
+          "-DVEYRA_ONNXRUNTIME_ROOT=$env:DEPS\pushflow\ort" "-DVEYRA_DIRECTML_ROOT=$env:DEPS\pushflow\dml" "-DVEYRA_ORT_DML_ROOT=$($env:DEPS.Replace('\','/'))/pushflow" `
           "-DPUSHMPC_SOURCE_DIR=$($env:GITHUB_WORKSPACE.Replace('\','/'))/repo/pushmpc" `
           "-DCMAKE_PROJECT_INCLUDE=$($env:GITHUB_WORKSPACE.Replace('\','/'))/repo/cmake/msvc-loop-guard.cmake" `
-          "-DPUSHMPC_PMML_ORT_INCLUDE=$($env:DEPS.Replace('\','/'))/pmml/ort/core/include" -DPMML_REQUIRE_PLUGIN_EPS=ON @nvof @dovi @vpl
+          "-DPUSHMPC_PMML_ORT_INCLUDE=$($env:DEPS.Replace('\','/'))/pmml/ort/core/include" -DPMML_REQUIRE_PLUGIN_EPS=ON @nvof @dovi @vpl | Tee-Object -FilePath $cfgLog
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # the engine prints these when VEYRA_ORT_DML_ROOT lacks the headers: never let the 1.0 core drop them silently
+        $drop = @(Select-String -Path $cfgLog -Pattern 'AMD VFG DirectML is unavailable|RIFE is unavailable' | ForEach-Object { $_.Line.Trim() })
+        if ($drop.Count) { $drop | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
 
     # only what PushMPC ships: every PushFPS shader target (the .dxil set), pushcore.dll, the HIP preflight child and
     # the GPU harness; nothing of the PushFPS app
