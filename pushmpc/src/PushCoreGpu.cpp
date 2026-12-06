@@ -2380,6 +2380,42 @@ struct PushCore {
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[2]->s.Get(), tf[1]->s.Get()}; ID3D11UnorderedAccessView* u[3] = {nullptr, full ? gmm.shownU.Get() : gm2.outU.Get(), nullptr}; pass(gm2.mf[3].Get(), a, u); }   // P560 FULL: straight into the shown luma
             if (!gm2.broken && !full) imm->CopySubresourceRegion(gmm.shown.Get(), 0, gm2.cx, gm2.cy, 0, gm2.outT.Get(), 0, nullptr);
             ++gm2.runs;
+            // P598g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_FULLDUMP=prefix (FULL arm): the reference gate's per-stage dump of centre frame DUMP_FRAME (blocking
+            // read-backs: a test-only stall, own textures, not the pool): .frames.f32 = GaCodesIn (seed 0) of t-1, centre, t+1 (the --mergeR order), .seeds.txt =
+            // this frame's Sd buffers + cut flag + pad0/pad1, .fl.f32 = fl[0], fl[1] (RG32), .ws.f32 = ws[0], ws[1], .out.u16 = the shown luma, .ring.u16 = the raw centre luma
+            static const char* fdp = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULLDUMP");
+            if (full && !gm2.broken && fdp && *fdp && s - 1 == gmm.dumpFrame) {
+                const std::string pre = fdp; bool okd = true; std::vector<uint8_t> v;
+                auto rdT = [&](ID3D11Texture2D* t, uint32_t rowBytes, uint32_t rows) { D3D11_TEXTURE2D_DESC d{}; t->GetDesc(&d); d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0;
+                    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0; ComPtr<ID3D11Texture2D> st; if (FAILED(d11->CreateTexture2D(&d, nullptr, &st))) return false;
+                    imm->CopyResource(st.Get(), t); D3D11_MAPPED_SUBRESOURCE m{}; if (FAILED(imm->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+                    v.resize(size_t(rowBytes) * rows); for (uint32_t y = 0; y < rows; ++y) std::memcpy(v.data() + size_t(y) * rowBytes, static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch, rowBytes);
+                    imm->Unmap(st.Get(), 0); return true; };
+                auto rdB = [&](ID3D11Buffer* b, UINT bytes, void* dst) { D3D11_BUFFER_DESC d{}; d.ByteWidth = bytes; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                    ComPtr<ID3D11Buffer> st; if (FAILED(d11->CreateBuffer(&d, nullptr, &st))) return false; D3D11_BOX bx{0, 0, 0, bytes, 1, 1};
+                    imm->CopySubresourceRegion(st.Get(), 0, 0, 0, 0, b, 0, &bx); D3D11_MAPPED_SUBRESOURCE m{}; if (FAILED(imm->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+                    std::memcpy(dst, m.pData, bytes); imm->Unmap(st.Get(), 0); return true; };
+                auto put = [&](const char* ext, bool app) { if (!okd) return; if (FILE* f = std::fopen((pre + ext).c_str(), app ? "ab" : "wb")) { std::fwrite(v.data(), 1, v.size(), f); std::fclose(f); } else okd = false; };
+                for (int j = 0; j < 3 && okd; ++j) { const int k = j == 0 ? 1 : j == 1 ? 0 : 2;
+                    D3D11_TEXTURE2D_DESC d{}; d.Width = FW; d.Height = FH; d.MipLevels = 1; d.ArraySize = 1; d.Format = R32; d.SampleDesc = {1, 0}; d.Usage = D3D11_USAGE_DEFAULT;
+                    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS; ComPtr<ID3D11Texture2D> t; ComPtr<ID3D11UnorderedAccessView> u;
+                    if (FAILED(d11->CreateTexture2D(&d, nullptr, &t)) || FAILED(d11->CreateUnorderedAccessView(t.Get(), nullptr, &u))) { okd = false; break; }
+                    gq::AlignConsts c = gq::MakeAlignConsts(FH, FW, 1, 0, 1, 0, false); c.SY = 0.0f; c.SX = 0.0f; c.OY = 0; c.OX = 0;
+                    run(gm2.ci.Get(), c, nullptr, nullptr, nullptr, src[k], u.Get(), nullptr, (FW + 7) / 8, (FH + 7) / 8, 1);
+                    okd = rdT(t.Get(), FW * 4, FH); put(".frames.f32", j > 0); }
+                for (int n = 0; n < 2 && okd; ++n) { okd = rdT(fl[n]->t.Get(), FW * 8, FH); put(".fl.f32", n > 0); }
+                for (int n = 0; n < 2 && okd; ++n) { okd = rdT(ws[n]->t.Get(), FW * 4, FH); put(".ws.f32", n > 0); }
+                if (okd) { okd = rdT(gmm.shown.Get(), FW * 2, FH); put(".out.u16", false); }
+                if (okd) { okd = rdT(gmm.ring[ic].Get(), FW * 2, FH); put(".ring.u16", false); }
+                uint32_t sdv[2][4] = {}, cut[4] = {};
+                for (int n = 0; n < 2 && okd; ++n) okd = rdB(gm2.sdB[n].Get(), 16, sdv[n]);
+                if (okd) okd = rdB(gmm.cutB.Get(), 16, cut);
+                if (okd) if (FILE* f = std::fopen((pre + ".seeds.txt").c_str(), "wb")) { double gp[2]; std::memcpy(&gp[0], &sdv[0][2], 8); std::memcpy(&gp[1], &sdv[1][2], 8);
+                    std::fprintf(f, "frame %llu W %u H %u\nseed0 %d %d gap %.6f\nseed1 %d %d gap %.6f\ncut %u %u %u %u pad0 %u pad1 %u\nsD %.9g %.9g %.9g %.9g %.9g %.9g\n",
+                        (unsigned long long)(s - 1), FW, FH, int(sdv[0][0]), int(sdv[0][1]), gp[0], int(sdv[1][0]), int(sdv[1][1]), gp[1], cut[0], cut[1], cut[2], cut[3], mc.pad0, mc.pad1,
+                        mc.s2[0][3], mc.s2[1][3], mc.s2[2][3], mc.s2[3][3], mc.s2[4][3], mc.s2[5][3]); std::fclose(f); }
+                veyra::log::info("pushcore", std::format("TEST ONLY grain merge FULL reference dump (P598g) of centre frame {}: {}", s - 1, okd ? "written" : "FAILED"));
+            }
             if (gpuSeed && (gm2.runs <= 3 || s - 1 == 4))
                 veyra::log::info("pushcore", gHave ? std::format("TEST ONLY grain merge =2: GPU seeds (read back late: centre ring frame {}) t-1 {} {} (gap {:.4f}), t+1 {} {} (gap {:.4f}), tile pasted at frame {}",
                     gFrame, gseed[0][0], gseed[0][1], ggap[0], gseed[1][0], gseed[1][1], ggap[1], s - 1) : std::format("TEST ONLY grain merge =2: centre ring frame {}, GPU seeds not read back yet, tile pasted", s - 1));
