@@ -68,6 +68,8 @@ inline void MergeStrength(const double lv[6], bool asIs, double sD[6]) { for (in
 //  GmH2: T3 = horizontal sigma-2 of (r0^2, r1^2)
 //  GmV2: e = vertical sigma-2 of T3; band, weights, merge; Out = clamp(round(out), 0, 1023) << 6
 //  GmWarp (R7b): Wo = warp_bic(Ns, Fl); with GM_WSF the passes above take Wo-style float W0/W1.
+//  P566 (N6): with GM_NV12 the textures are NV12 luma (R8_UINT, 8-bit codes): Cd() = code << 2 (10-bit units, so bands, cut constants and sD
+//  stay as they are); GmV2 Out = clamp(round((o / d) * 0.25), 0, 255); passthrough = the raw 8-bit code. Without GM_NV12 the P010 text is unchanged.
 inline const char* kHlsl = R"HLSL(
 cbuffer GM : register(b0) { float4 K1[8]; float4 K2[16]; float4 SB[8]; uint W, H, p0, p1; float CA, CD; uint CN, CK; };
 Texture2D<uint>   Gt : register(t0);
@@ -85,7 +87,11 @@ Texture2D<float4> T2 : register(t4);
 RWTexture2D<float4> To : register(u0);
 RWTexture2D<uint>   Out : register(u1);
 int2 C2(int x, int y) { return int2(clamp(x, 0, (int)W - 1), clamp(y, 0, (int)H - 1)); }
+#ifdef GM_NV12
+float Cd(Texture2D<uint> t, int2 p) { return (float)(t[p] << 2); }   // P566 (N6): 8-bit NV12 luma (R8_UINT) in 10-bit code units (x4, exact)
+#else
 float Cd(Texture2D<uint> t, int2 p) { return (float)(t[p] >> 6); }
+#endif
 Texture2D<uint>   Ns : register(t5);   // GmWarp source (codes << 6)
 Texture2D<float2> Fl : register(t6);   // GmWarp flow: .x = dy, .y = dx (source position = pixel + flow)
 RWTexture2D<float> Wo : register(u2);  // GmWarp out
@@ -172,11 +178,20 @@ float Keys(float t)
     if (s.w == 0.0f) { Out[p] = gt; return; }
     precise float w0 = s.y / (s.y + max(0.0f, e0 - s.x)); if (!(abs(gr.y) <= s.z)) w0 = 0.0f;
     precise float w1 = s.y / (s.y + max(0.0f, e1 - s.x)); if (!(abs(gr.z) <= s.z)) w1 = 0.0f;
+#ifdef GM_NV12
+    float G = (float)(gt << 2);
+    precise float o = G + (w0 * CW(W0, p)); precise float d = 1.0f + w0;
+    o = o + (w1 * CW(W1, p)); d = d + w1;
+    precise float q = o / d; precise float q4 = q * 0.25f;   // P566 (N6): 8-bit output = round(q / 4) (x 0.25 exact), the only new quantisation
+    float r = clamp(round(q4), 0.0f, 255.0f);
+    Out[p] = (uint)r;
+#else
     float G = (float)(gt >> 6);
     precise float o = G + (w0 * CW(W0, p)); precise float d = 1.0f + w0;
     o = o + (w1 * CW(W1, p)); d = d + w1;
     float r = clamp(round(o / d), 0.0f, 1023.0f);
     Out[p] = ((uint)r) << 6;
+#endif
 }
 )HLSL";
 

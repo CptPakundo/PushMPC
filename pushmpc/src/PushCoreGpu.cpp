@@ -1119,6 +1119,7 @@ struct PushCore {
     // (a file path): the 512x512 tile at (1184,554) (P556: PUSHMPC_TEST_GRAIN_MERGE_DUMP_XY) of centre frame 4 is read back (DO_NOT_WAIT, later submits) and written there.
     struct GmmState {
         bool init = false, broken = false; uint32_t w = 0, h = 0;
+        DXGI_FORMAT fmt = DXGI_FORMAT_P010; bool nv12 = false, m2Logged = false;   // P566 (N7): the stream format the set was built for (NV12 = the GM_NV12 shaders, R8_UINT views)
         ComPtr<ID3D11Texture2D> ring[3]; ComPtr<ID3D11ShaderResourceView> ringV[3];
         ComPtr<ID3D11Texture2D> tf[3]; ComPtr<ID3D11ShaderResourceView> tfs[3]; ComPtr<ID3D11UnorderedAccessView> tfu[3];
         ComPtr<ID3D11Texture2D> out; ComPtr<ID3D11UnorderedAccessView> outU; ComPtr<ID3D11Buffer> cb; ComPtr<ID3D11ComputeShader> cs[4];
@@ -1140,7 +1141,7 @@ struct PushCore {
     // luma in its slot there and goes to the graph then (same pts/flags/timing). EOF/pause: poll hands it out unmerged after 250 ms;
     // seek/reload/close drop it. Counts in pendingOut().
     struct GmHeld { bool on = false; uint32_t slot = 0; uint64_t copyValue = 0, seq = 0; int64_t pts = 0; uint32_t flags = 0; bool haveTiming = false; PushCoreSubmitTiming timing{}; } gmHeld;
-    uint64_t gmHeldMerged = 0, gmHeldPlain = 0;
+    uint64_t gmHeldMerged = 0, gmHeldPlain = 0; bool gmNv12DebandLogged = false;   // P566
     void gmHeldDrop(const char* why) {
         if (!gmHeld.on) return;
         veyra::log::info("pushcore", std::format("TEST ONLY grain merge: held frame (pts {}) dropped: {}", gmHeld.pts, why));
@@ -1173,8 +1174,9 @@ struct PushCore {
             bool ok = false;
             if (FILE* f = std::fopen(path.c_str(), "wb")) {
                 ok = true; const auto* p = static_cast<const uint8_t*>(m.pData);
-                for (int y = 0; y < 512; ++y) ok = ok && std::fwrite(p + size_t(y) * m.RowPitch, 2, 512, f) == 512;
-                for (int y = 0; y < 256; ++y) ok = ok && std::fwrite(p + size_t(512 + y) * m.RowPitch, 2, 512, f) == 512;
+                const size_t bs = gmm.nv12 ? 1 : 2;   // P566: NV12 = 1 byte a sample
+                for (int y = 0; y < 512; ++y) ok = ok && std::fwrite(p + size_t(y) * m.RowPitch, bs, 512, f) == 512;
+                for (int y = 0; y < 256; ++y) ok = ok && std::fwrite(p + size_t(512 + y) * m.RowPitch, bs, 512, f) == 512;
                 ok = std::fclose(f) == 0 && ok;
             }
             return ok;
@@ -1187,12 +1189,26 @@ struct PushCore {
     void grainMergeRun(ID3D11Texture2D* src, UINT srcSub, const D3D11_TEXTURE2D_DESC& sd, int64_t pts, uint32_t submitFlags, bool shownUsed) {
         namespace gq = pushmpc::grainmerge;
         gmm.merged = false;
-        if (gmm.broken || sd.Format != DXGI_FORMAT_P010) return;
+        if (gmm.broken || (sd.Format != DXGI_FORMAT_P010 && sd.Format != DXGI_FORMAT_NV12)) return;   // P566 (N7): NV12 too
         const uint32_t vw = std::min<uint32_t>(sd.Width, qvsr.active() ? qvsrSrcW : stream.width), vh = std::min<uint32_t>(sd.Height, qvsr.active() ? qvsrSrcH : stream.height);
         auto bad = [&](const char* what, HRESULT hr) { veyra::log::warn("pushcore", std::format("TEST ONLY grain merge: {} failed 0x{:08x}, merge off", what, uint32_t(hr))); gmm.broken = true; };
         HRESULT hr = S_OK;
-        if (!gmm.init || gmm.w != sd.Width || gmm.h != sd.Height) {
+        if (!gmm.init || gmm.w != sd.Width || gmm.h != sd.Height || gmm.fmt != sd.Format) {
             gmm = GmmState{};
+            gmm.fmt = sd.Format; gmm.nv12 = sd.Format == DXGI_FORMAT_NV12;
+            // P566 (N6/N7): NV12 = the same kHlsl text compiled with GM_NV12 (8-bit codes x4 in, round(q / 4) out); P010: no macro (unchanged)
+            static const D3D_SHADER_MACRO kNv12[] = {{"GM_NV12", "1"}, {nullptr, nullptr}};
+            const D3D_SHADER_MACRO* mac = gmm.nv12 ? kNv12 : nullptr;
+            const DXGI_FORMAT lv = gmm.nv12 ? DXGI_FORMAT_R8_UINT : DXGI_FORMAT_R16_UINT;   // the luma plane's view format
+            if (gmm.nv12) {   // P566 (N8): typed-UAV support on this device, logged (the CreateUnorderedAccessView result below is the off switch)
+                D3D11_FEATURE_DATA_FORMAT_SUPPORT f1{DXGI_FORMAT_NV12, 0}, r1{DXGI_FORMAT_R8_UINT, 0};
+                D3D11_FEATURE_DATA_FORMAT_SUPPORT2 f2{DXGI_FORMAT_NV12, 0}, r2{DXGI_FORMAT_R8_UINT, 0};
+                const HRESULT h1 = d11->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT, &f1, sizeof f1), h2 = d11->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &f2, sizeof f2);
+                const HRESULT h3 = d11->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT, &r1, sizeof r1), h4 = d11->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &r2, sizeof r2);
+                veyra::log::info("pushcore", std::format("TEST ONLY grain merge NV12 typed UAV: NV12 typed-UAV {} typed-store {} (0x{:08x}/0x{:08x}) | R8_UINT typed-UAV {} typed-store {} (0x{:08x}/0x{:08x})",
+                    SUCCEEDED(h1) && (f1.OutFormatSupport & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW) ? "yes" : "no", SUCCEEDED(h2) && (f2.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) ? "yes" : "no", uint32_t(h1), uint32_t(h2),
+                    SUCCEEDED(h3) && (r1.OutFormatSupport & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW) ? "yes" : "no", SUCCEEDED(h4) && (r2.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) ? "yes" : "no", uint32_t(h3), uint32_t(h4)));
+            }
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_SD")) { double v[6]; if (std::sscanf(e, "%lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) { for (int b = 0; b < 6; ++b) gmm.sd[b] = v[b]; gmm.sdPinned = true; } }
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP")) gmm.dump = e;
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_DUMP_FRAME")) gmm.dumpFrame = uint64_t(std::max(2, std::atoi(e)));   // P502 TEST ONLY (default 4)
@@ -1200,12 +1216,12 @@ struct PushCore {
             const char* eps[4] = {"GmH1", "GmV1", "GmH2", "GmV2"};
             for (int i = 0; i < 4; ++i) {
                 ComPtr<ID3DBlob> b, err;
-                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", nullptr, nullptr, eps[i], "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile", hr);
+                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", mac, nullptr, eps[i], "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile", hr);
                 if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.cs[i]))) return bad("CreateComputeShader", hr);
             }
             {   // P527: the cut statistic pass and its 3-uint buffer (+ the TEST ONLY staging ring)
                 ComPtr<ID3DBlob> b, err;
-                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", nullptr, nullptr, "GmCut", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmCut", hr);
+                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", mac, nullptr, "GmCut", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmCut", hr);
                 if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.csCut))) return bad("CreateComputeShader GmCut", hr);
                 D3D11_BUFFER_DESC cd{}; cd.ByteWidth = 16; cd.Usage = D3D11_USAGE_DEFAULT; cd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
                 if (FAILED(hr = d11->CreateBuffer(&cd, nullptr, &gmm.cutB))) return bad("cut buffer", hr);
@@ -1214,38 +1230,38 @@ struct PushCore {
                 if (FAILED(hr = d11->CreateShaderResourceView(gmm.cutB.Get(), &sv, &gmm.cutS)) || FAILED(hr = d11->CreateUnorderedAccessView(gmm.cutB.Get(), &uv, &gmm.cutU))) return bad("cut views", hr);
                 uv.Buffer.NumElements = 3; if (FAILED(hr = d11->CreateUnorderedAccessView(gmm.cutB.Get(), &uv, &gmm.cutU3))) return bad("cut view 0..2", hr);   // P529
                 { const UINT z[4] = {}; imm->ClearUnorderedAccessViewUint(gmm.cutU.Get(), z); }   // P529: the epoch starts at 0 with the host count
-                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", nullptr, nullptr, "GmEpoch", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmEpoch", hr);
+                if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", mac, nullptr, "GmEpoch", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmEpoch", hr);
                 if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.csEp))) return bad("CreateComputeShader GmEpoch", hr);
                 cd.Usage = D3D11_USAGE_STAGING; cd.BindFlags = 0; cd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
                 for (auto& st : gmm.cutSt) if (FAILED(hr = d11->CreateBuffer(&cd, nullptr, &st))) return bad("cut staging", hr);
             }
-            D3D11_TEXTURE2D_DESC d{}; d.Width = sd.Width; d.Height = sd.Height; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_P010; d.SampleDesc = {1, 0};
+            D3D11_TEXTURE2D_DESC d{}; d.Width = sd.Width; d.Height = sd.Height; d.MipLevels = 1; d.ArraySize = 1; d.Format = gmm.fmt; d.SampleDesc = {1, 0};
             d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            D3D11_SHADER_RESOURCE_VIEW_DESC rv{}; rv.Format = DXGI_FORMAT_R16_UINT; rv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; rv.Texture2D.MipLevels = 1;
+            D3D11_SHADER_RESOURCE_VIEW_DESC rv{}; rv.Format = lv; rv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; rv.Texture2D.MipLevels = 1;
             for (int k = 0; k < 3; ++k) {
                 if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.ring[k]))) return bad("ring texture", hr);
                 if (FAILED(hr = d11->CreateShaderResourceView(gmm.ring[k].Get(), &rv, &gmm.ringV[k]))) return bad("ring luma view", hr);
             }
             d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;   // P418: the shown centre frame (P010, luma written by the last pass)
             if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.shown))) return bad("shown texture", hr);
-            { D3D11_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.Format = DXGI_FORMAT_R16_UINT; uv.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+            { D3D11_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.Format = lv; uv.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
               if (FAILED(hr = d11->CreateUnorderedAccessView(gmm.shown.Get(), &uv, &gmm.shownU))) return bad("shown luma UAV", hr); }
             d.Width = vw; d.Height = vh; d.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
             for (int k = 0; k < 3; ++k) {
                 if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.tf[k]))) return bad("temp texture", hr);
                 if (FAILED(hr = d11->CreateShaderResourceView(gmm.tf[k].Get(), nullptr, &gmm.tfs[k])) || FAILED(hr = d11->CreateUnorderedAccessView(gmm.tf[k].Get(), nullptr, &gmm.tfu[k]))) return bad("temp views", hr);
             }
-            d.Format = DXGI_FORMAT_R16_UINT; d.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+            d.Format = lv; d.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
             if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.out)) || FAILED(hr = d11->CreateUnorderedAccessView(gmm.out.Get(), nullptr, &gmm.outU))) return bad("output texture", hr);
             d.Width = 512; d.Height = 512; d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.stage))) return bad("staging texture", hr);
-            d.Format = DXGI_FORMAT_P010;   // P423: P010 stagings for the shown slot's tile and the raw centre's tile
+            d.Format = gmm.fmt;   // P423: P010 (P566: NV12) stagings for the shown slot's tile and the raw centre's tile
             if (FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.slotStage)) || FAILED(hr = d11->CreateTexture2D(&d, nullptr, &gmm.origStage))) return bad("slot staging", hr);
             D3D11_BUFFER_DESC bd{}; bd.ByteWidth = sizeof(gq::Consts); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &gmm.cb))) return bad("constant buffer", hr);
             gmm.init = true; gmm.w = sd.Width; gmm.h = sd.Height;
-            veyra::log::info("pushcore", std::format("TEST ONLY grain merge on: {}x{} P010 luma (texture {}x{}), levels {} {} {} {} {} {}, centre = the previous frame, test texture only (not in the slot){}",
-                vw, vh, sd.Width, sd.Height, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5], gmm.dump.empty() ? std::string() : std::format(", tile ({},{}) of centre frame {} read back", gmm.dx, gmm.dy, gmm.dumpFrame)));
+            veyra::log::info("pushcore", std::format("TEST ONLY grain merge on: {}x{} {} luma (texture {}x{}), levels {} {} {} {} {} {}, centre = the previous frame, test texture only (not in the slot){}",
+                vw, vh, gmm.nv12 ? "NV12 (8-bit, GM_NV12)" : "P010", sd.Width, sd.Height, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5], gmm.dump.empty() ? std::string() : std::format(", tile ({},{}) of centre frame {} read back", gmm.dx, gmm.dy, gmm.dumpFrame)));
         }
         // the read-back of an earlier tile copy (never waits)
         if (gmm.stageState == 1) {
@@ -1257,7 +1273,7 @@ struct PushCore {
                 bool ok = false;
                 if (FILE* f = std::fopen(gmm.dump.c_str(), "wb")) {
                     ok = true;
-                    for (int y = 0; y < 512; ++y) ok = ok && std::fwrite(static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch, 2, 512, f) == 512;
+                    for (int y = 0; y < 512; ++y) ok = ok && std::fwrite(static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch, gmm.nv12 ? 1 : 2, 512, f) == 512;   // P566: 1 byte a sample on NV12
                     ok = std::fclose(f) == 0 && ok;
                 }
                 imm->Unmap(gmm.stage.Get(), 0);
@@ -1364,7 +1380,8 @@ struct PushCore {
             // P418: the centre frame as it is (chroma, padding), then the same last pass into its luma: the picture its slot gets
             imm->CopySubresourceRegion(gmm.shown.Get(), 0, 0, 0, 0, gmm.ring[(s - 1) % 3].Get(), 0, nullptr);
             if (!zero) pass(3, gmm.tfs[2].Get(), gmm.tfs[1].Get(), nullptr, gmm.shownU.Get());
-            if (grainMergeMode() == 2) gm2Run(s, vw, vh);   // P452 TEST ONLY: the chain arm on the meter tile, pasted over the shown centre
+            if (grainMergeMode() == 2 && gmm.nv12 && !gmm.m2Logged) { gmm.m2Logged = true; veyra::log::info("pushcore", "TEST ONLY grain merge: =2 (chain / full-frame) is P010-only for now; NV12 runs the =1 merge"); }   // P566 (N10 open)
+            if (grainMergeMode() == 2 && !gmm.nv12) gm2Run(s, vw, vh);   // P452 TEST ONLY: the chain arm on the meter tile, pasted over the shown centre
         }
         {   // P558: one line when the work set changes (TEST ONLY knob path)
             const int ws = int(needOut) | int(needShown) << 1 | int(zero) << 2;
@@ -4415,7 +4432,10 @@ struct PushCore {
         if (slice >= sd.ArraySize) return fail("array slice out of range");
 
         // P418 (TEST ONLY): hold-one-frame on the direct path (knob on, P010, no quick VSR, no held-frame test, not the warm-up)
-        const bool gmHold = grainMergeTest() && !gpuOnlyInput && !warming && sd.Format == DXGI_FORMAT_P010 && !qvsr.active() && !queueOn() && !heldDetecting();
+        // P566 (N11): NV12 too, but only while the deband is not wanted (the merge -> deband order on 8-bit is N12, not built yet: the merged centre would bypass it)
+        const bool gmNv12Ok = sd.Format == DXGI_FORMAT_NV12 && !debandWanted();
+        if (grainMergeTest() && sd.Format == DXGI_FORMAT_NV12 && debandWanted() && !gmNv12DebandLogged) { gmNv12DebandLogged = true; veyra::log::info("pushcore", "TEST ONLY grain merge: NV12 with the deband on: hold off (merge -> deband order not built yet), the shown picture is not merged"); }
+        const bool gmHold = grainMergeTest() && !gpuOnlyInput && !warming && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok) && !qvsr.active() && !queueOn() && !heldDetecting();
         if (gmHeld.on && !gmHold) {   // the conditions went off: the held frame goes out now, as it is
             // P423: one frame into the graph per submit (P151): only the held frame goes on now (slot free), this frame is
             // not ingested and the submit answers BUSY, so the host hands it again with the next submit
