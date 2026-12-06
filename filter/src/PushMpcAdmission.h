@@ -252,6 +252,23 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
 }
 // a new graph (swap retire, quick start, handover, reload, a non-ladder live change: Rung2NewGraph): everything clears
 inline LadderCtl LadderCtlNewGraph() { return {}; }
+// P630 (1): the playback-rate-change cost step (level 1 or 2) is backstop-class: one backstop step per level up to the target. A
+// pending half gives its cap up (P629 B); a landed half keeps it (rank >= 2, LadderCapOk holds). Always takes one step, even at the
+// target: the filter calls it only at level 0 (the rate-change branch requires level == 0)
+inline LadderCtl LadderCtlBackstopTo(LadderCtl c, int targetLevel)
+{
+    c = LadderCtlDown(c, {}, true);
+    while (c.pos.level < targetLevel && c.pos.level < 2) c = LadderCtlDown(c, {}, true);
+    return c;
+}
+// P630 (2): the flush up (level > 0, "full groups fit"). With a held cap the applied multiplier is k/2, so the fit was measured at
+// the half: land on the half with the cap kept (half -> up then waits LadderHalfUpWins); no cap: full groups as before
+inline LadderCtl LadderCtlFlushUp(LadderCtl c)
+{
+    c.pos = c.cap > 0 ? LadderPos{ 0, false, true } : LadderPos{ 0, false, false };
+    c.pending = false; c.pendingMs = 0.0;
+    return c;
+}
 // a real return from rung 2 (stamps m_rung2ReturnAt for P508): rung 2 off onto full groups; the half landing is not one
 inline bool LadderRung2Returned(const LadderPos& was, const LadderPos& now) { return was.rung2On && !now.rung2On && !now.halfOn && now.level == 0; }
 // the cap the Auto tick hands Decide, read AFTER the latch update. Latched with the swap asked (sticky until the retire) or the
@@ -279,6 +296,15 @@ inline LiveApplyReset LadderLiveApplyReset(bool multChanged, bool ladderStep)
     if (!multChanged) return {};
     return { !ladderStep, true, true };
 }
+// P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is live-able when it is the same graph
+// once its multiplier is set to the running one, and its multiplier is no higher than the graph's built one (the ~7080 rule pushcore
+// applySettings enforces). sameGraph = the filter's SameGraph (static there; it compares the multiplier first, hence the substitution)
+template <class S, class SameG>
+inline bool LadderTrialIsSwap(const S& cur, const S& trial, int builtMult, SameG sameGraph)
+{
+    S t = trial; t.multiplier = cur.multiplier;
+    return !(sameGraph(t, cur) && trial.multiplier <= builtMult);
+}
 // the cap lift, LEVEL-triggered: owed while the ladder cap is 0 and the applied multiplier still sits on the cap the last live apply
 // carried (survives every Auto `continue` until it lands). A cap-only raise from there bypasses P501 AutoUpgradeHeld (half -> up
 // turns rung 2 on) and the failed-upgrade block, and must NOT stamp m_lastUpgradeQpc (P333 would read rung 2 as a failed upgrade)
@@ -288,6 +314,14 @@ inline LadderLift LadderLiftApply(const LadderCapRead& capRead, int appliedMult,
     const bool owed = capRead.raw <= 0 && capAtLastLiveApply > 0 && appliedMult == capAtLastLiveApply;
     const bool lift = owed && capOnlyRaise && nextMult > appliedMult;
     return { owed, lift, lift, !lift };
+}
+// P640 (3): which Auto `continue`s an owed cap lift skips: only P501 (bypassHeld) and both failed-upgrade blocks (bypassFailed). Every
+// other wait (disarm, same graph, lateral, graph age 10 s / cost change 20 s, predicted > 0.95 budget) still holds it. Known limit:
+// the 0.95-budget wait can mean "never" (a plan at k in the 0.95-1.0 band stays at k/2 after a transient load); the later
+// headroom-gated up-step round owns it
+inline bool LadderAutoWaits(const LadderLift& l, bool p501Held, bool failedBlock, bool otherWait)
+{
+    return otherWait || (p501Held && !l.bypassHeld) || (failedBlock && !l.bypassFailed);
 }
 // Left c: the P461 VSR clamp (filter ~7031) as a pure function: while the keep is armed and the graph is the same but the VSR level,
 // no raise

@@ -3488,7 +3488,7 @@ int main()
                             if (cfg.edgeLift) { const bool e = prevSeen > 0 && lcap <= 0; lift = { e, e, e, !e }; }   // the edge version
                             bool go = true;
                             if (up && blocked > 0) { --blocked; go = false; }   // one Auto `continue` (graph age / cost wait)
-                            else if (AutoUpgradeHeld(up, false, ctl.pos.rung2On) && !lift.bypassHeld) go = false;
+                            else if (LadderAutoWaits(lift, AutoUpgradeHeld(up, false, ctl.pos.rung2On), false, false)) go = false;
                             if (go) { if (up && lift.stampAllowed) ++o.stamps; inMult = want; inCap = lcap; inAt = cfg.landDelay < 0 ? (1 << 30) : w + cfg.landDelay; }
                         }
                         prevSeen = lcap;
@@ -3594,6 +3594,52 @@ int main()
                   std::format(L"mid cap {} level {}; up half {} pending {} cap {}; in-flight lift owed {}", bMid ? 0 : -1, 1, b.pos.halfOn, b.pending, b.cap, bLand.owed));
             check(bOld.pos.halfOn && !bOld.pending && bOld.cap == 4, L"P629 B sensitivity: the P624 backstop keeps the cap -> 2X -> half capped with no give-up timer at 8x (row FAILS)",
                   std::format(L"half {} pending {} cap {}", bOld.pos.halfOn, bOld.pending, bOld.cap));
+            // ---- P630 (FG ladder part 8b decisions 1 and 2; notes-p630) ----
+            // (1) the rate-change cost step during a pending half = backstop-class (LadderCtlBackstopTo)
+            LadderCtl r1; r1.pos = { 0, true, false }; r1 = LadderCtlDown(r1, bav, false);   // pending half, cap 4
+            LadderCtl r1Old = r1; r1Old.pos = { 2, false, false }; r1Old.pending = false; r1Old.pendingMs = 0.0;   // the old direct m_fgLevel = 2 (cap kept)
+            r1 = LadderCtlBackstopTo(r1, 2);
+            LadderCtl r1Land; r1Land.pos = { 0, false, true }; r1Land.cap = 4; r1Land = LadderCtlBackstopTo(r1Land, 1);   // a landed half
+            check(r1.pos.level == 2 && r1.cap == 0 && !r1.pending && r1Land.pos.level == 1 && r1Land.cap == 4 && LadderCapOk(r1Land.pos, r1Land.cap),
+                  L"P630 1 rate-change cost step during a pending half: the cap clears (backstop-class); a landed half keeps its cap at 2X",
+                  std::format(L"pending: level {} cap {}; landed: level {} cap {}", r1.pos.level, r1.cap, r1Land.pos.level, r1Land.cap));
+            r1Old = LadderCtlUp(r1Old, bav); r1Old = LadderCtlUp(r1Old, bav);   // none -> 2X -> "half" with the old cap still held
+            check(r1Old.pos.halfOn && !r1Old.pending && r1Old.cap == 4, L"P630 1 sensitivity: the direct level write keeps a pending half's cap -> back up to a capped half with no give-up timer (row FAILS)",
+                  std::format(L"half {} pending {} cap {}", r1Old.pos.halfOn, r1Old.pending, r1Old.cap));
+            // (2) the flush up with a held cap lands on the half (the fit was measured at k/2)
+            LadderCtl f2; f2.pos = { 1, false, false }; f2.cap = 4;
+            LadderCtl f2Old = f2; f2Old.pos = { 0, false, false };   // the old m_fgLevel = 0
+            f2 = LadderCtlFlushUp(f2);
+            LadderCtl f2None; f2None.pos = { 2, false, false }; f2None = LadderCtlFlushUp(f2None);
+            check(f2.pos.halfOn && f2.cap == 4 && LadderCapOk(f2.pos, f2.cap) && f2None.pos == LadderPos{} && f2None.cap == 0,
+                  L"P630 2 flush up with a held cap: lands on the half, cap kept (cap ok); no cap: full groups as before",
+                  std::format(L"half {} cap {}; no cap: level {}", f2.pos.halfOn, f2.cap, f2None.pos.level));
+            check(!LadderCapOk(f2Old.pos, f2Old.cap), L"P630 2 sensitivity: the old flush lands on full with the cap on (cap invariant broken, row FAILS)",
+                  std::format(L"cap ok {}", LadderCapOk(f2Old.pos, f2Old.cap)));
+            // ---- P640 (decisions 3 and 4; notes-p640) ----
+            // (3) an owed cap lift skips only P501 and the failed-upgrade blocks; every other wait holds it
+            const LadderLift l3 = LadderLiftApply(LadderCapRead{}, 4, 4, true, 8), l3Plain = LadderLiftApply(LadderCapRead{}, 4, 0, true, 8);
+            const LadderLift l3Old = { l3.owed, false, false, true };   // the chain without the bypass
+            check(l3.owed && !l3.stampAllowed && !LadderAutoWaits(l3, true, true, false) && LadderAutoWaits(l3Plain, true, false, false)
+                  && LadderAutoWaits(l3Plain, false, true, false),
+                  L"P640 3 owed cap lift: passes P501 held + the failed-upgrade block, stamps nothing; a plain raise still waits on each",
+                  std::format(L"owed {} stamp {} waits {}", l3.owed, l3.stampAllowed, LadderAutoWaits(l3, true, true, false)));
+            check(LadderAutoWaits(l3Old, true, true, false), L"P640 3 sensitivity: the chain without the bypass holds the owed lift (row FAILS)",
+                  std::format(L"waits {}", LadderAutoWaits(l3Old, true, true, false)));
+            check(LadderAutoWaits(l3, false, false, true), L"P640 3 known limit (by construction, not a sensitivity arm): the 0.95-budget wait still holds an owed lift",
+                  std::format(L"waits {}", LadderAutoWaits(l3, false, false, true)));
+            // (4) realSwap = the trial is not live-able (same graph at the running multiplier, multiplier <= built)
+            struct TS { int multiplier = 0, method = 0; };
+            auto sg = [](const TS& a, const TS& b) { return a.multiplier == b.multiplier && a.method == b.method; };   // multiplier first, like SameGraph
+            const TS c4{ 4, 1 };
+            const bool lowerSame = LadderTrialIsSwap(c4, TS{ 2, 1 }, 8, sg), upToBuilt = LadderTrialIsSwap(c4, TS{ 8, 1 }, 8, sg),
+                       aboveBuilt = LadderTrialIsSwap(c4, TS{ 8, 1 }, 4, sg), otherMethod = LadderTrialIsSwap(c4, TS{ 4, 2 }, 8, sg);
+            check(!lowerSame && !upToBuilt && aboveBuilt && otherMethod,
+                  L"P640 4 realSwap: a lower or up-to-built multiplier on the same graph is live (no swap); above built or another method is a swap",
+                  std::format(L"lower {} upToBuilt {} aboveBuilt {} otherMethod {}", lowerSame, upToBuilt, aboveBuilt, otherMethod));
+            const bool lowerPlain = !(sg(TS{ 2, 1 }, c4) && 2 <= 8);
+            check(lowerPlain, L"P640 4 sensitivity: plain SameGraph without the multiplier substitution calls a live lower multiplier a swap (row FAILS)",
+                  std::format(L"swap {}", lowerPlain));
         }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {
