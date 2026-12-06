@@ -755,6 +755,41 @@ VfgEmaBuildOptions vfgEmaVariantMeasured(const std::string& runtimeDir, const Ba
 VfgEmaTestPerturbFn vfgEmaTestPerturb = nullptr;
 VfgEmaTestPerturbStats vfgEmaTestPerturbStats;
 
+namespace { int vfgTarget(const std::string& tier); }
+
+void vfgEmaFlowSplit(const std::vector<float>& flow, const std::vector<float>& ref, int channels, double* bias, double* noise) {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    *bias = *noise = nan;
+    if (channels <= 0 || channels % 2 || flow.size() != ref.size() || flow.empty() || flow.size() % size_t(channels)) return;
+    const size_t plane = flow.size() / size_t(channels);
+    double sum[2] = { 0, 0 }, sq[2] = { 0, 0 };
+    for (int c = 0; c < channels; ++c)
+        for (size_t i = 0; i < plane; ++i) {
+            const size_t k = size_t(c) * plane + i;
+            const double d = double(flow[k]) - ref[k];   // NaN / inf stay NaN / inf
+            sum[c & 1] += d;
+            sq[c & 1] += d * d;
+        }
+    const double n = double(plane) * (channels / 2);
+    const double mx = sum[0] / n, my = sum[1] / n;
+    if (!std::isfinite(mx) || !std::isfinite(my) || !std::isfinite(sq[0]) || !std::isfinite(sq[1])) return;
+    *bias = std::max(std::fabs(mx), std::fabs(my));
+    // rms about each axis' mean: E[d^2] - mean^2 per axis, averaged over the two axes
+    *noise = std::sqrt(std::max(0.0, (sq[0] / n - mx * mx + sq[1] / n - my * my) / 2));
+}
+
+double vfgEmaFullResPerNetPx(int width, int height, const std::string& tier) {
+    const int target = vfgTarget(tier);
+    if (!target || width <= 0 || height <= 0) return 0;
+    const auto g = vfgEmaGeometry(width, height, target);
+    if (g.flowW <= 0 || g.flowH <= 0) return 0;
+    return std::max(1.0, std::max(double(width) / g.flowW, double(height) / g.flowH));
+}
+
+bool vfgEmaGateFlowOk(double bias, double noise, double fullResPerNetPx) {
+    return fullResPerNetPx > 0 && bias * fullResPerNetPx <= kVfgGateFlowBiasFullPx && noise <= kVfgGateFlowNoise;   // false for NaN
+}
+
 VfgEmaGateResult vfgEmaCorrectnessGate(const VfgEmaWeights& w, const std::string& runtimeDir, const Backend& b, const VfgEmaBuildOptions& opt) {
     VfgEmaGateResult r;
     const int pw = 320, ph = 192;
@@ -787,8 +822,10 @@ VfgEmaGateResult vfgEmaCorrectnessGate(const VfgEmaWeights& w, const std::string
         return std::sqrt(se / double(p.size()));
     };
     r.flowRms = rms(flow, rf);
+    vfgEmaFlowSplit(flow, rf, 8, &r.flowBias, &r.flowNoise);
     r.maskRms = rms(mask, rm);
-    const bool netOk = r.flowRms <= kVfgGateFlowRms && r.maskRms <= kVfgGateMaskRms;   // false for NaN
+    // the bias at 1 full-res px per net px here (no source size); the probe checks it at the real scale
+    const bool netOk = vfgEmaGateFlowOk(r.flowBias, r.flowNoise, 1.0) && r.maskRms <= kVfgGateMaskRms;   // false for NaN
     std::string ioErr;
     const bool packRan = vfgEmaPackCheck(runtimeDir, b, opt, 320, 180, 180, true, &r.framesDb, &r.imgsDb, &ioErr);
     std::string mergeErr;
@@ -796,7 +833,8 @@ VfgEmaGateResult vfgEmaCorrectnessGate(const VfgEmaWeights& w, const std::string
     const bool ioOk = packRan && mergeRan && r.framesDb >= kVfgGateIoDb && r.imgsDb >= kVfgGateIoDb && r.mergeDb >= kVfgGateIoDb;
     std::ostringstream s;
     s.precision(4);
-    s << "gate vs the CPU EP: flow rms " << r.flowRms << " px (limit " << kVfgGateFlowRms << "), mask rms " << r.maskRms << " (limit " << kVfgGateMaskRms
+    s << "gate vs the CPU EP: flow rms " << r.flowRms << " px, bias " << r.flowBias << " px (limit " << kVfgGateFlowBiasFullPx << " full-res px), noise "
+      << r.flowNoise << " px (limit " << kVfgGateFlowNoise << "), mask rms " << r.maskRms << " (limit " << kVfgGateMaskRms
       << "); pack " << r.framesDb << " / " << r.imgsDb << " dB, merge " << r.mergeDb << " dB (limit " << kVfgGateIoDb << ")";
     r.summary = s.str();
     if (!netOk) r.reason = "the network's output differs from the CPU EP's (" + r.summary + ")";

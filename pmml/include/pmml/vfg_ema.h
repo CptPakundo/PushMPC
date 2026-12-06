@@ -114,12 +114,27 @@ bool vfgEmaMergeCheck(const std::string& runtimeDir, const Backend& b, const Vfg
 // before any timing). On a small fixed pair (a texture moved 12 px right and 5 px down, network size 320x192, t = 0.5)
 // the network in the backend's variant against the CPU EP running upstream's graphs (flow rms in px, mask rms in logits,
 // every value finite), and the pack and merge graphs against their CPU references (320x180, YUV 4:2:0, PSNR).
-// Limits from the 12-03 parity runs at 704x384: right backends 0.018 px / 0.007 (WebGPU padded) and below; a wrong one
-// 9.4 to 9.96 px / 1.5 to 1.7 (WebGPU unpadded); pack 79.7 dB and merge 88 dB on the CPU EP.
-constexpr double kVfgGateFlowRms = 0.25, kVfgGateMaskRms = 0.1, kVfgGateIoDb = 60.0;
+// The 12-03 parity runs at 704x384: right backends 0.018 px total flow rms / 0.007 mask rms (WebGPU padded) and below; a
+// wrong one 9.4 to 9.96 px / 1.5 to 1.7 (WebGPU unpadded); pack 79.7 dB and merge 88 dB on the CPU EP.
+// The flow difference d = flow - CPU flow is split per axis (x = even channels, y = odd): bias = max(|mean x|, |mean y|) and
+// noise = rms of d minus its axis mean. A bias shifts every output pixel the same way, so its cost follows FULL-RES px
+// (P703 / P711 ladders: a bias of unknown sign costs ~0.09 dB at 0.06 full-res px on anime, 0.13 dB in the worse direction;
+// at equal full-res px vfg384 and vfg448 cost about the same); noise costs ~0.05 dB at 0.05 net px (anime clip). The gate pair has no
+// source size, so the gate checks the bias at 1 full-res px per net px; the probe checks it again at the real scale
+// (vfgEmaFullResPerNetPx: 1080/384 = 2.81 for vfg384 at 1080p, 5.63 at 2160p), so a backend can pass for 1080p and fail for 2160p.
+// Mask: 0.1 logits costs <= 0.012 dB mean / 0.11 dB worst frame on every P711 arm (no split needed).
+// IO: 60 dB costs ~0.04 dB on 39 dB content (independent rounding error); 70 dB is under review (WebGPU pack / merge dB not recorded).
+constexpr double kVfgGateFlowBiasFullPx = 0.06, kVfgGateFlowNoise = 0.05, kVfgGateMaskRms = 0.1, kVfgGateIoDb = 60.0;
+// bias / noise of a flow [channels][h][w] (x = channel 2k, y = 2k + 1) against a reference of the same size; NaN for a size
+// mismatch, an empty tensor, an odd channel count or a non-finite value
+void vfgEmaFlowSplit(const std::vector<float>& flow, const std::vector<float>& ref, int channels, double* bias, double* noise);
+// full-res px per network px for a source size and tier (the larger axis scale; 1 when not scaled; 0 for an unknown tier)
+double vfgEmaFullResPerNetPx(int width, int height, const std::string& tier);
+// the gate's flow terms at a given scale (false for NaN)
+bool vfgEmaGateFlowOk(double bias, double noise, double fullResPerNetPx);
 struct VfgEmaGateResult {
     bool pass = false;
-    double flowRms = -1, maskRms = -1, framesDb = -1, imgsDb = -1, mergeDb = -1;
+    double flowRms = -1, flowBias = -1, flowNoise = -1, maskRms = -1, framesDb = -1, imgsDb = -1, mergeDb = -1;   // flow: network px
     std::string reason;    // why it failed (empty when it passed)
     std::string summary;   // the numbers, for logs and the probe result
 };

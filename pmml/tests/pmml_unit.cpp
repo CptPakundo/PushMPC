@@ -768,7 +768,53 @@ static void rgbaBytes() {
     CHECK(pmml::rgbaTensorBytes(1920, 1080) == size_t(7680) * 1080);   // pitch = width: the two agree (why 1080p worked)
 }
 
+// P717: the gate's flow split (bias in full-res px at the probe's scale, noise in network px) on synthetic flow pairs
+static void vfgGateSplit() {
+    const int ch = 8, plane = 64;
+    std::vector<float> ref(size_t(ch) * plane);
+    for (size_t i = 0; i < ref.size(); ++i) ref[i] = 0.5f * float(i % 13) - 3.f;
+    auto with = [&](double biasX, double alt) {   // x channels + biasX; every pixel +-alt (mean 0 per axis)
+        std::vector<float> f = ref;
+        for (int c = 0; c < ch; ++c)
+            for (int i = 0; i < plane; ++i) f[size_t(c) * plane + i] += float((c % 2 == 0 ? biasX : 0.0) + (i % 2 ? alt : -alt));
+        return f;
+    };
+    double b = 0, n = 0;
+    const double s1080 = pmml::vfgEmaFullResPerNetPx(1920, 1080, "vfg384"), s2160 = pmml::vfgEmaFullResPerNetPx(3840, 2160, "vfg384");
+    const double s448 = pmml::vfgEmaFullResPerNetPx(1920, 1080, "vfg448");
+    NEAR(s1080, 1080.0 / 384, 0.01);
+    NEAR(s2160, 2160.0 / 384, 0.01);
+    NEAR(s448, 1080.0 / 448, 0.01);
+    CHECK(pmml::vfgEmaFullResPerNetPx(640, 360, "vfg448") == 1.0);   // never enlarged
+    CHECK(pmml::vfgEmaFullResPerNetPx(1920, 1080, "quality") == 0);
+    // pure bias 0.02 network px: passes at 1080p (vfg448 0.048, vfg384 0.056 full-res px), fails at 2160p (0.1125)
+    pmml::vfgEmaFlowSplit(with(0.02, 0), ref, ch, &b, &n);
+    NEAR(b, 0.02, 1e-6);
+    NEAR(n, 0, 1e-5);
+    CHECK(pmml::vfgEmaGateFlowOk(b, n, s448) && pmml::vfgEmaGateFlowOk(b, n, s1080) && !pmml::vfgEmaGateFlowOk(b, n, s2160));
+    pmml::vfgEmaFlowSplit(with(0.07, 0), ref, ch, &b, &n);   // over the limit even at 1 full-res px per network px (the gate's own check)
+    CHECK(!pmml::vfgEmaGateFlowOk(b, n, 1.0));
+    // pure noise 0.06 network px: fails the noise term, passes the bias term
+    pmml::vfgEmaFlowSplit(with(0, 0.06), ref, ch, &b, &n);
+    NEAR(b, 0, 1e-6);
+    NEAR(n, 0.06, 1e-5);
+    CHECK(!pmml::vfgEmaGateFlowOk(b, n, 1.0));
+    // the WebGPU-padded-like case: 0.018 rms, mean 0 -> passes at every scale
+    pmml::vfgEmaFlowSplit(with(0, 0.018), ref, ch, &b, &n);
+    NEAR(n, 0.018, 1e-5);
+    CHECK(pmml::vfgEmaGateFlowOk(b, n, s2160));
+    // NaN (in a y channel) and a size mismatch fail
+    auto bad = ref;
+    bad[size_t(3) * plane + 5] = std::numeric_limits<float>::quiet_NaN();
+    pmml::vfgEmaFlowSplit(bad, ref, ch, &b, &n);
+    CHECK(!pmml::vfgEmaGateFlowOk(b, n, 1.0));
+    bad.pop_back();
+    pmml::vfgEmaFlowSplit(bad, ref, ch, &b, &n);
+    CHECK(!pmml::vfgEmaGateFlowOk(b, n, 1.0));
+}
+
 int main() {
+    vfgGateSplit();
     epNames();
     rgbaBytes();
     sizes();

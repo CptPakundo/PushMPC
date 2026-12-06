@@ -283,6 +283,15 @@ int cmdProbe(const Args& a) {
                 g = pmml::vfgEmaCorrectnessGate(*w, o.runtimeDir, o.backend, v);
             }
             r.candidate.variant = pmml::vfgEmaVariantName(v);
+            // the flow bias at this source size and tier (the gate itself checked it at 1 full-res px per net px)
+            const double scale = pmml::vfgEmaFullResPerNetPx(o.width, o.height, o.tier);
+            if (g.pass && !pmml::vfgEmaGateFlowOk(g.flowBias, g.flowNoise, scale)) {
+                g.pass = false;
+                g.reason = "the flow bias " + std::to_string(g.flowBias) + " px x " + std::to_string(scale) + " full-res px per px is over "
+                         + std::to_string(pmml::kVfgGateFlowBiasFullPx) + " full-res px at " + std::to_string(o.width) + "x" + std::to_string(o.height)
+                         + " (" + g.summary + ")";
+            }
+            g.summary += "; " + std::to_string(scale) + " full-res px per network px at this size";
             r.describe = "variant " + r.candidate.variant + (note.empty() ? "" : " (" + note + ")") + "; " + g.summary;
             std::printf("PMML_VFG_GATE %s %s: %s\n", o.backend.key().c_str(), g.pass ? "pass" : "FAIL", g.pass ? g.summary.c_str() : g.reason.c_str());
             if (!g.pass) err = "correctness gate: " + g.reason;
