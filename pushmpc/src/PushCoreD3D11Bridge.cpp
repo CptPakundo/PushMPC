@@ -432,7 +432,9 @@ std::string bridgeRoundTripTest(bool warp, uint64_t adapterLuid, bool& ok)
         nv[size_t(y) * sw + x] = uint8_t(16 + 219.0 * (0.5 + 0.5 * std::sin(x * 0.07) * std::cos(y * 0.05)));
     std::fill(nv.begin() + size_t(sw) * sh, nv.end(), uint8_t(128));
     D3D11_TEXTURE2D_DESC sd{}; sd.Width = sw; sd.Height = sh; sd.MipLevels = 1; sd.ArraySize = 1; sd.Format = DXGI_FORMAT_NV12; sd.SampleDesc = {1, 0};
-    sd.Usage = D3D11_USAGE_DEFAULT; sd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    // a video processor input needs DECODER, VIDEO_ENCODER, RENDER_TARGET, UNORDERED_ACCESS or no bind flag: SHADER_RESOURCE
+    // alone is not valid (the driver rejects CreateVideoProcessorInputView with E_INVALIDARG)
+    sd.Usage = D3D11_USAGE_DEFAULT; sd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA init{nv.data(), sw, 0};
     ComPtr<ID3D11Texture2D> nsrc;
     hr = b.device()->CreateTexture2D(&sd, &init, &nsrc);
@@ -444,7 +446,7 @@ std::string bridgeRoundTripTest(bool warp, uint64_t adapterLuid, bool& ok)
         if (!up2.init(b, sw, sh, DXGI_FORMAT_NV12, dw, dh, DXGI_FORMAT_NV12, why)) return "bridge test: VP NV12 " + why;
         up2.setColor(true, true, true, true, true);
         hr = up2.blit(nsrc.Get(), 0, ndst.tex.Get());
-        if (FAILED(hr)) return "bridge test: NV12 VideoProcessorBlt " + hx(hr);
+        if (FAILED(hr)) return "bridge test: NV12 video processor step (input view, output view or Blt) " + hx(hr);
     } else {
         b.context()->CopyResource(ndst.tex.Get(), nsrc.Get());
     }
