@@ -324,6 +324,7 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
     uint64_t cutAt = 0; bool checkMotion = false, selfTestRecord = false;
+    uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     PushCoreSettings ps{};
     ps.structSize = sizeof(ps); ps.source = PUSHCORE_SETTINGS_PUSHMPC; ps.sr = 1; ps.srQuality = 4; ps.srTarget = PUSHCORE_SR_TARGET_4K;
     ps.multiplier = 4; ps.vfgQuality = 1; ps.nrTone = ps.nrStructure = 1; ps.fgBackend = PUSHCORE_FG_VFG; ps.fgTier = 1;
@@ -410,6 +411,8 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
         else if (k == L"--two-graph-mode") twoGraphMode = unsigned(_wtoi(v.c_str()));   // P301, see above
+        else if (k == L"--step-at") stepAt = uint64_t(_wtoi64(v.c_str()));   // P423 TEST ONLY: after source N, step --step-mode
+        else if (k == L"--step-mode") stepMode = unsigned(_wtoi(v.c_str()));   // 1 seek (flush), 2 drain + reload (seamless swap), 3 drain before the close
         else if (k == L"--idle") idleMs = unsigned(_wtoi(v.c_str()));   // keep the open core idle this long before the close (idle cost)
         else if (k == L"--save") {
             save.clear();
@@ -901,6 +904,41 @@ int wmain(int argc, wchar_t** argv) {
     };
 
     PushCoreFrame got[32];
+    // P423 TEST ONLY (--step-at/--step-mode): a seek, a seamless swap (drain + reload) or a drain before the close in the run
+    uint64_t srcBase = 0, flushAt = 0; bool nextDisc = false, stepDone = false;
+    auto drainFn = reinterpret_cast<int (*)(PushCore*, uint32_t)>(GetProcAddress(dll, "pushcore_drain"));
+    auto pumpOut = [&]() -> bool {
+        uint32_t n = 0; if (api->poll(core, got, 32, &n, 2) != PUSHCORE_OK) return false;
+        for (uint32_t i = 0; i < n; ++i) { got[i].sourceIndex += srcBase; if (!present(got[i])) return false; }
+        return true;
+    };
+    auto pending = [&] { PushCoreStats s{}; s.structSize = sizeof(s); api->stats(core, &s); return s.pendingFrames; };
+    auto step = [&]() -> bool {
+        const auto t0 = Clock::now();
+        if (stepMode == 1) {   // seek: out until only the held frame (if any) is inside, then flush
+            while (pending() > 1 && msBetween(t0, Clock::now()) < 200) if (!pumpOut()) return false;
+            const uint64_t left = pending();
+            if (api->flush(core) != PUSHCORE_OK) return false;
+            flushAt = submitted; nextDisc = true;
+            std::cout << std::format("STEP seek after source {}: {} frame(s) inside at the flush ({:.0f} ms)\n", submitted, left, msBetween(t0, Clock::now()));
+            return true;
+        }
+        if (!drainFn) { std::cout << "STEP: no pushcore_drain\n"; return false; }
+        int r = PUSHCORE_BUSY;
+        while (msBetween(t0, Clock::now()) < 3000) {
+            r = drainFn(core, 1); if (r == PUSHCORE_ERROR) return false;
+            if (!pumpOut()) return false;
+            if (r == PUSHCORE_OK && pending() == 0) break;
+        }
+        std::cout << std::format("STEP drain after source {}: {} ({} inside, {:.0f} ms)\n", submitted, r == PUSHCORE_OK ? "done" : "NOT DONE", pending(), msBetween(t0, Clock::now()));
+        if (stepMode == 2) {
+            const int rr = api->reload(core);
+            srcBase = submitted; nextDisc = true;
+            std::cout << std::format("STEP reload: {}\n", rr);
+            return rr == PUSHCORE_OK;
+        }
+        return true;   // 3: the close follows at the end of the run
+    };
     while (!failed) {
         // ingest: one decoded frame at a time, as soon as the graph has a free slot
         if (haveFrame && submitted < maxFrames && api->canSubmit(core)) {
@@ -916,17 +954,18 @@ int wmain(int argc, wchar_t** argv) {
                 tm.streamNow100ns = clockBasePts + std::chrono::duration_cast<std::chrono::nanoseconds>(t - clockStart).count() / 100;
                 tm.presentLead100ns = 0; tm.fgLevel = fgLevelOpt;
                 for (const auto& [at, lv] : fgLevelAt) if (submitted >= at) tm.fgLevel = lv;   // P490: live level schedule
-                r = synthetic ? api->submit2(core, synTex.Get(), 0, pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm)
+                r = synthetic ? api->submit2(core, synTex.Get(), 0, pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm)
                               : api->submit2(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
-                                             pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm);
+                                             pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0, &tm);
             } else
-            r = synthetic ? api->submit(core, synTex.Get(), 0, pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0)
+            r = synthetic ? api->submit(core, synTex.Get(), 0, pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0)
                                     : api->submit(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
-                                                  pts, submitted == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0);
+                                                  pts, submitted == 0 || nextDisc ? PUSHCORE_SUBMIT_DISCONTINUITY : 0);
             submitMs += msBetween(t, Clock::now());
             if (r == PUSHCORE_ERROR) { std::cout << "SUBMIT FAILED at " << submitted << ": " << api->lastError(core) << "\n"; failed = true; break; }
             if (r == PUSHCORE_OK) {
-                sourcePts.push_back(pts); perSource.push_back(0); ++submitted;
+                sourcePts.push_back(pts); perSource.push_back(0); ++submitted; nextDisc = false;
+                if (stepAt && stepMode && !stepDone && submitted == stepAt) { stepDone = true; if (!step()) { std::cout << "STEP FAILED: " << api->lastError(core) << "\n"; failed = true; break; } }
                 if (donor && submitted == twoGraphAt) {   // P294: the handover, as HandOverVideoSr runs it (release old, upgrade new, close old)
                     const int rr = releaseSr(donor), ur = twoGraphMode == 4 ? -9 : upgradeSr(core);
                     std::cout << "two-graph: handover after " << submitted << " frames: release " << rr << " upgrade " << ur << std::endl;
@@ -955,7 +994,7 @@ int wmain(int argc, wchar_t** argv) {
         const bool moreToSubmit = haveFrame && submitted < maxFrames;
         uint32_t n = 0;
         if (api->poll(core, got, 32, &n, queue.empty() ? 2 : 0) != PUSHCORE_OK) { std::cout << "POLL FAILED: " << api->lastError(core) << "\n"; failed = true; break; }
-        for (uint32_t i = 0; i < n; ++i) queue.push_back(got[i]);
+        for (uint32_t i = 0; i < n; ++i) { got[i].sourceIndex += srcBase; queue.push_back(got[i]); }
         // present
         while (!queue.empty()) {
             if (paced && !clockRunning && queue.front().sourceIndex >= pacedFrom) { clockRunning = true; clockStart = Clock::now(); clockOrigin = queue.front().pts100ns; }
@@ -1006,8 +1045,13 @@ int wmain(int argc, wchar_t** argv) {
     if (gray) fclose(gray);
     if (dump) fclose(dump);
     uint64_t countMismatch = 0;
-    if (!heldOn) for (size_t i = 0; i < perSource.size(); ++i) if (perSource[i] != (i == 0 ? 1u : m)) ++countMismatch;
-    const uint64_t expected = heldOn ? presentedCount : submitted ? 1 + (submitted - 1) * m : 0;
+    uint64_t seekDropped = 0;   // P423: sources from before the seek that never came out (the frames inside at the flush)
+    if (!heldOn) for (size_t i = 0; i < perSource.size(); ++i) {
+        if (flushAt && i < flushAt && perSource[i] == 0) { ++seekDropped; std::cout << std::format("STEP seek dropped source {} (pts {})\n", i, sourcePts[i]); continue; }
+        if (perSource[i] != (i == 0 || (flushAt && i == flushAt) || (stepMode == 2 && srcBase && i == srcBase) ? 1u : m)) ++countMismatch;
+    }
+    if (stepMode) std::cout << std::format("STEP summary mode {} at {}: seekDropped {}\n", stepMode, stepAt, seekDropped);
+    const uint64_t expected = heldOn ? presentedCount : submitted ? 1 + (submitted - 1) * m - seekDropped : 0;   // P423: minus the sources a TEST ONLY seek dropped
     if (heldOn) {
         // output steps on the 1/k grid of the source interval: on-grid share, the step histogram
         const double grid = sourcePts.size() > 1 ? double(sourcePts.back() - sourcePts.front()) / double(sourcePts.size() - 1) / m : 1;
