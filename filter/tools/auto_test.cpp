@@ -4080,6 +4080,45 @@ int main()
                           L"P898 solid spike fill: an amber column is amber from its line down to the pre-spike line + half the line width (no foot notch, no overshoot), on a line below the target (real column path) and in a long amber run (base 30 columns back; 90 back = past the 64-column walk -> the target)",
                           std::format(L"real: amber cols {}, solid px {}, below px {}, bad {} | run col 40: {} / {} bad {} | col 100: {} / {} bad {}", nAm, in1, out1, bad1, in2, out2, bad2, in3, out3, bad3));
                 }
+                {   // P899 live builder OsdGraphBuildA (the filter's call for graph A; osd_picture draws through it), 4K A rect 1432 cols,
+                    // QPC 1e13 (11.6 days). A 72 fps ring with frames -2 / -1 missing, so frame 0 (q = 1e13, EXACTLY on absolute column edge
+                    // n = 358,000,000) carries a 41.67 ms amber interval. Over 50 nows (1 s after it + odd steps): (a) known answer: that
+                    // value is in buffer column n - org (org = ceil(a(now)) - 1432), amber, one sample, and not in the column before;
+                    // (b) the builder equals the grid pipeline by hand byte-for-byte; (c) sensitivity: the grid-less pipeline differs in >= 1 now.
+                    const double F7 = 1e7; const unsigned NC = 1432; const int64_t qe = 10000000000000LL, nE = 358000000LL;
+                    const float rA[4] = { 327, 521, 1759, 711 };
+                    std::vector<OsdFrameSample> ring;
+                    for (int k = -360; k <= 216; ++k) {
+                        if (k == -2 || k == -1) continue;
+                        OsdFrameSample s; s.qpc = qe + std::llround(k * F7 / 72.0); s.targetUs = 13889; s.kind = kOsdFrReal; ring.push_back(s);
+                    }
+                    int known = 0, same = 0, differ = 0;
+                    for (int st = 0; st < 50; ++st) {
+                        const int64_t nq = qe + 10000000 + int64_t(st) * 997;
+                        const OsdGraphBuiltA ba = OsdGraphBuildA(ring, nq, F7, 4.0, rA, NC, 2160, 240.0);
+                        const int64_t org = int64_t(std::ceil(OsdGraphAbsCol(nq, F7, 4.0, NC))) - int64_t(NC);
+                        const int64_t i = nE - org;
+                        if (i >= 1 && i < int64_t(ba.t3.size())) {
+                            const auto& c = ba.t3[size_t(i)]; const auto& b = ba.t3[size_t(i - 1)]; const unsigned bits = unsigned(c.c1[3]);
+                            if ((bits & kOsdGpuOne) && (bits & kOsdGpuAmber) && std::fabs(c.c0[2] - 41.6667f) < 0.01f && b.c0[2] < 20.0f) ++known;
+                        }
+                        OsdGraphPoint en; const auto pts = OsdGraphPoints(ring, nq, F7, 4.0, OsdGraphTime::Handed, &en);
+                        OsdGraphGrid gr; gr.nowQpc = nq; gr.qpcFreq = F7;
+                        auto cg = OsdGraphColumns(pts, 4.0, NC, &en, &gr);
+                        const OsdGraphScale sg2 = OsdGraphScaleFor(cg, 13.889);
+                        const auto tg = OsdGraphGpuCols(cg, OsdGraphStyles(cg, 240.0));
+                        const OsdGraphGeom gg = OsdGraphGeomFor(rA, sg2.topMs, sg2.targetMs, unsigned(tg.size()), 2160);
+                        if (tg.size() == ba.t3.size() && std::memcmp(tg.data(), ba.t3.data(), tg.size() * sizeof(tg[0])) == 0
+                            && std::memcmp(&gg, &ba.geom, sizeof gg) == 0 && ba.points == pts.size()) ++same;
+                        auto cn = OsdGraphColumns(pts, 4.0, NC, &en, nullptr);
+                        OsdGraphScaleFor(cn, 13.889);
+                        const auto tn = OsdGraphGpuCols(cn, OsdGraphStyles(cn, 240.0));
+                        if (tn.size() != ba.t3.size() || std::memcmp(tn.data(), ba.t3.data(), tn.size() * sizeof(tn[0])) != 0) ++differ;
+                    }
+                    check(known == 50 && same == 50 && differ >= 1,
+                          L"P899 live builder OsdGraphBuildA: a frame exactly on an absolute column edge at QPC 1e13 lands in the hand-computed grid column (amber, one sample) in all 50 frames; the builder equals the grid pipeline byte-for-byte; the grid-less pipeline gives different columns",
+                          std::format(L"known answer {} / 50, equal to the grid pipeline {} / 50, grid-less differs {} / 50", known, same, differ));
+                }
                 // (7) FG step-down 4x -> 3x at 2.5 s (target 10.417 -> 13.889 ms): two target runs, stepping at the first new frame's column
                 std::vector<OsdFrameSample> sg;
                 for (int k = -48; k < 240; ++k) sg.push_back(Fr(k / 96.0, 10417));

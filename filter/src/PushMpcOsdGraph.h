@@ -470,6 +470,33 @@ inline OsdGraphGeom OsdGraphGeomFor(const float rectA[4], float topMs, float tar
     g.style[0] = w; g.style[1] = w * 0.5f + 0.5f; g.style[2] = float(outH) / 1080.0f;   // P884: style.z = px scale (dashes, thin lines)
     return g;
 }
+// P899: graph A for drawing, one call (the filter's live path must use this; osd_picture draws through it): samples (an OsdFrameRing
+// Snapshot) -> points -> columns on the FIXED absolute grid (now + QPC frequency, absolute integer column index; always on) ->
+// scale (newest target = the last point's, else the entering one's) -> styles -> t3 + cbuffer geometry.
+struct OsdGraphBuiltA {
+    std::vector<OsdGraphGpuCol> t3; OsdGraphGeom geom; OsdGraphScale scale;
+    size_t points = 0; double enterMs = NAN; unsigned amber = 0, noData = 0, dense = 0;
+};
+inline OsdGraphBuiltA OsdGraphBuildA(const std::vector<OsdFrameSample>& s, int64_t nowQpc, double qpcFreq, double windowSec,
+                                     const float rectA[4], unsigned cols, unsigned outH, double refreshHz,
+                                     OsdGraphTime which = OsdGraphTime::Handed)
+{
+    OsdGraphBuiltA r;
+    OsdGraphPoint enter;
+    const auto pts = OsdGraphPoints(s, nowQpc, qpcFreq, windowSec, which, &enter);
+    OsdGraphGrid grid; grid.nowQpc = nowQpc; grid.qpcFreq = qpcFreq;
+    auto c = OsdGraphColumns(pts, windowSec, cols, &enter, &grid);
+    const double newestT = !pts.empty() ? pts.back().targetMs : enter.targetMs;
+    r.scale = OsdGraphScaleFor(c, newestT);
+    r.t3 = OsdGraphGpuCols(c, OsdGraphStyles(c, refreshHz));
+    r.geom = OsdGraphGeomFor(rectA, r.scale.topMs, r.scale.targetMs, unsigned(r.t3.size()), outH);
+    r.points = pts.size(); r.enterMs = enter.ms;
+    for (const auto& g : r.t3) {
+        const unsigned b = unsigned(g.c1[3]);
+        r.amber += (b & kOsdGpuAmber) ? 1 : 0; r.noData += (b & kOsdGpuData) ? 0 : 1; r.dense += (b & kOsdGpuTwo) ? 1 : 0;
+    }
+    return r;
+}
 // Mirror of kHlsl OsdSegCov / OsdGraphY / OsdGraphLine (same names, same statement order): 1-px analytic AA of an axis-aligned
 // stroke segment, coverage = saturate(half width + 0.5 - distance to the segment).
 inline float OsdSat(float v) { return std::clamp(v, 0.0f, 1.0f); }

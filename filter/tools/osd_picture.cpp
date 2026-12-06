@@ -295,7 +295,10 @@ int wmain(int argc, wchar_t** argv)
         std::vector<OsdFrameSample> fr;
         auto add = [&](double t, uint32_t tgtUs, uint8_t kind, uint8_t fl) { OsdFrameSample s; s.qpc = Q(t); s.targetUs = tgtUs; s.kind = kind; s.flags = fl; fr.push_back(s); };
         const bool dense = graphSeq == 4 || graphSeq == 5;   // P890: 5 = 240 fps, times jittered 0.5 ms (intervals 4.167 +-1 ms), no spike
-        const double fps = dense ? 240.0 : 72.0; const uint32_t tgt = dense ? 4167u : 13889u;
+        // P899: 6 = 72 fps with a sustained amber run (frames 144..215: odd ones missing -> 27.8 ms = 2x the target for 1 s);
+        // 7 = 72 fps, target 27.8 ms (line at HALF the target), one 55.6 ms spike (72..74 missing) and a 1 s run at 41.7 ms (160..231:
+        // only every third frame) = amber run starting BELOW the target (shows the fill floor past the 64-column walk)
+        const double fps = dense ? 240.0 : 72.0; const uint32_t tgt = dense ? 4167u : graphSeq == 7 ? 27778u : 13889u;
         const int n = int(4.0 * fps);
         for (int k = -3; k <= n; ++k) {
             const double t = k / fps + (graphSeq == 5 ? 0.0005 : dense ? 0.0 : 0.0001) * std::sin(k * 2.39996);   // +-0.1 ms on the times -> intervals within +-0.2 ms
@@ -303,6 +306,8 @@ int wmain(int argc, wchar_t** argv)
             if (graphSeq == 2 && (k == 60 || k == 150 || k == 230)) continue;                          // three 27.8 ms spikes
             if (graphSeq == 2 && (k == 100 || k == 201)) { add(t, tgt, kind, kOsdFlDropped); continue; }   // dropped generated (100), real (201)
             if (graphSeq == 4 && (k == 499 || k == 500)) continue;                                            // one 12.5 ms spike at 240 fps
+            if (graphSeq == 6 && k >= 144 && k < 216 && (k & 1)) continue;                                    // P899: 1 s at 2x the target
+            if (graphSeq == 7 && ((k >= 72 && k <= 74) || (k >= 160 && k < 232 && k % 3 != 0))) continue;     // P899: spike + 1 s run
             add(t, tgt, kind, 0);
         }
         // P896: `--now=<columns>` (any argument after 13) moves now by that many column widths (scroll check); frames past 4 s are
@@ -320,18 +325,24 @@ int wmain(int argc, wchar_t** argv)
         const double gshift = noGrid ? 0.0 : OsdGraphGridShift(Q(nowT), F, 4.0, unsigned(lo.graphCols));
         printf("grid: now %.7f s (%+.3f cols), ceil(u) %.0f, shift %.6f cols%s\n", nowT, nowCols,
                std::ceil(double(Q(nowT)) * lo.graphCols / (4.0 * F)), gshift, noGrid ? " (NOGRID control)" : "");
-        OsdGraphPoint enter;
-        const auto pts = OsdGraphPoints(fr, Q(nowT), F, 4.0, OsdGraphTime::Handed, &enter);
-        OsdGraphGrid grid; grid.nowQpc = Q(nowT); grid.qpcFreq = F;   // P897: absolute integer column index (NOGRID: none)
-        auto cols = OsdGraphColumns(pts, 4.0, unsigned(lo.graphCols), &enter, noGrid ? nullptr : &grid);
-        const OsdGraphScale sc = OsdGraphScaleFor(cols, tgt / 1000.0);
-        gcols = OsdGraphGpuCols(cols, OsdGraphStyles(cols, 240.0));
-        ggeom = OsdGraphGeomFor(lo.graphA, sc.topMs, sc.targetMs, unsigned(gcols.size()), h);
-        unsigned amb = 0, noData = 0, two = 0;
-        for (const auto& c : gcols) { const unsigned b = unsigned(c.c1[3]); amb += (b & kOsdGpuAmber) ? 1 : 0; noData += (b & kOsdGpuData) ? 0 : 1; two += (b & kOsdGpuTwo) ? 1 : 0; }
+        // P899: the grid arm draws through the product's one-call builder OsdGraphBuildA (the filter's live path); the NOGRID control
+        // arm keeps the window-relative columns by hand
+        OsdGraphBuiltA ba;
+        if (!noGrid) ba = OsdGraphBuildA(fr, Q(nowT), F, 4.0, lo.graphA, unsigned(lo.graphCols), h, 240.0);
+        else {
+            OsdGraphPoint enter;
+            const auto pts = OsdGraphPoints(fr, Q(nowT), F, 4.0, OsdGraphTime::Handed, &enter);
+            auto cols = OsdGraphColumns(pts, 4.0, unsigned(lo.graphCols), &enter, nullptr);
+            ba.scale = OsdGraphScaleFor(cols, tgt / 1000.0);
+            ba.t3 = OsdGraphGpuCols(cols, OsdGraphStyles(cols, 240.0));
+            ba.geom = OsdGraphGeomFor(lo.graphA, ba.scale.topMs, ba.scale.targetMs, unsigned(ba.t3.size()), h);
+            ba.points = pts.size(); ba.enterMs = enter.ms;
+            for (const auto& c : ba.t3) { const unsigned b = unsigned(c.c1[3]); ba.amber += (b & kOsdGpuAmber) ? 1 : 0; ba.noData += (b & kOsdGpuData) ? 0 : 1; ba.dense += (b & kOsdGpuTwo) ? 1 : 0; }
+        }
+        gcols = ba.t3; ggeom = ba.geom; const OsdGraphScale& sc = ba.scale;
         printf("graph: seq %d, A %.0f,%.0f - %.0f,%.0f (%d cols), %zu points, enter %.3f ms, top %.3f ms (%.1fx target %.3f), line %.2f px, "
                "amber cols %u, no-data cols %u, dense cols %u\n", graphSeq, lo.graphA[0], lo.graphA[1], lo.graphA[2], lo.graphA[3], lo.graphCols,
-               pts.size(), enter.ms, sc.topMs, sc.mult, sc.targetMs, ggeom.style[0], amb, noData, two);
+               ba.points, ba.enterMs, sc.topMs, sc.mult, sc.targetMs, ggeom.style[0], ba.amber, ba.noData, ba.dense);
     }
     printf("corner: %s\n", rightCorner ? "top-right" : "top-left");
     for (const auto& l : lines) {

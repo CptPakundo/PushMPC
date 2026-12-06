@@ -3968,6 +3968,8 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
     if (visible) {
         const pm::OsdLayout l = pm::OsdLayoutFor(lines, m_osdGlyph, m_osdCellH, w, h, m_cfg.user.osdCorner == pm::OsdCorner::TopRight);   // P873
         pm::OsdCbFill(o, l, m_osdGlyph, m_osdAtlasW, m_osdCellH);   // P882: shared with osd_picture's GPU path; no graph (on = 0) until R4b
+        // P899: R4b builds graph A with pm::OsdGraphBuildA (OsdFrameRing snapshot, now = Qpc(), QPC frequency: the fixed absolute grid,
+        // the exact path osd_picture draws and auto_test proves) and passes its geom to OsdCbFill and its t3 to t3
     }
     def->UpdateSubresource(m_cbOsd.Get(), 0, nullptr, &o, 0, 0);
 }
