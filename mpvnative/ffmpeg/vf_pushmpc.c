@@ -512,6 +512,11 @@ static int have_cadence(const pmeng_api *a)   /* minor 3: telecine */
     return have_comb(a) && a->struct_size >= offsetof(pmeng_api, comb_cadence) + sizeof(a->comb_cadence) && a->comb_cadence;
 }
 
+static int have_order(const pmeng_api *a)   /* minor 4: the field-order counts, for the log */
+{
+    return have_comb(a) && a->struct_size >= offsetof(pmeng_api, comb_order) + sizeof(a->comb_order) && a->comb_order;
+}
+
 static int il_memo_is(AVFilterContext *ctx)
 {
     PushMPCContext *s = ctx->priv;
@@ -606,6 +611,11 @@ static void il_measure(AVFilterContext *ctx, AVFrame *in, const AVFrame *src)
     if (v == 0 && s->aside) {   /* a still stretch (a seek into one): nothing measured, the earlier verdict stands */
         av_log(ctx, AV_LOG_INFO, "interlacing: too little motion to tell in %d frames; the source frames go on at the source rate\n", s->il_seen);
         return;
+    }
+    if (have_order(s->api)) {
+        int judged = 0, top = 0, bottom = 0;
+        s->api->comb_order(s->comb, &judged, &top, &bottom);
+        av_log(ctx, AV_LOG_INFO, "interlacing: field order: top first on %d, bottom first on %d of %d judged frames\n", top, bottom, judged);
     }
     g_il_memo.w = s->in_w; g_il_memo.h = s->in_h; g_il_memo.fmt = (int)s->sw_fmt; g_il_memo.fr = PM_FRAME_RATE(ctx->inputs[0]);
     g_il_memo.il = v == 2 ? 2 : 1; g_il_memo.measured = measured; g_il_memo.combed = combed;

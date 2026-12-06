@@ -1017,8 +1017,9 @@ static void IlDecide(filter_t *f, struct filter_sys_t *sys, int v)
 #endif
         return;
     }
-    int measured = 0, combed = 0;
+    int measured = 0, combed = 0, judged = 0, top = 0, bottom = 0;
     pm_comb_counts(sys->comb, &measured, &combed);
+    pm_comb_order(sys->comb, &judged, &top, &bottom);
     pm_comb_free(sys->comb);
     sys->comb = NULL;
     sys->il_done = true;
@@ -1026,12 +1027,13 @@ static void IlDecide(filter_t *f, struct filter_sys_t *sys, int v)
     if (sys->il_stage) { ID3D11Texture2D_Release(sys->il_stage); sys->il_stage = NULL; }
 #endif
     if (v == PM_COMB_INTERLACED) {
-        msg_Info(f, "PushMPC: interlaced: interlaced input (field combing measured on %d of %d moving frames): the pictures pass through at the source rate",
-                 combed, measured);
+        msg_Info(f, "PushMPC: interlaced: interlaced input (field combing measured on %d of %d moving frames; field order: top first on %d, bottom first on %d of %d judged frames): the pictures pass through at the source rate",
+                 combed, measured, top, bottom, judged);
         sys->il_aside = true;
         return;
     }
-    msg_Info(f, "PushMPC: progressive (measured): %d of %d moving frames combed%s; flags said %d of %d pictures interlaced", combed, measured,
+    msg_Info(f, "PushMPC: progressive (measured): %d of %d moving frames combed (field order: top first on %d, bottom first on %d of %d judged frames)%s; flags said %d of %d pictures interlaced",
+             combed, measured, top, bottom, judged,
              v == PM_COMB_MEASURING ? " (too little motion to tell: treated as progressive)" : "", sys->il_flagged, sys->il_seen);
 }
 /* a CPU picture of format fmt (planar, LSB-aligned samples of sys->bits) */

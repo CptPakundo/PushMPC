@@ -791,7 +791,8 @@ private:
         avformat_flush(m_fmt);
         m_probeFps = iv.fps();
         comb.Finish();
-        Log(ADDON_LOG_INFO, "interlacing measured: %d of %d moving frames combed -> %s (field_order flag %d, a prior)", comb.combed(), comb.measured(),
+        Log(ADDON_LOG_INFO, "interlacing measured: %d of %d moving frames combed (field order: top first on %d, bottom first on %d of %d judged frames) -> %s (field_order flag %d, a prior)",
+            comb.combed(), comb.measured(), comb.comb().topFirst(), comb.comb().bottomFirst(), comb.comb().parityMeasured(),
             pushmpc::content::InterlaceVerdictName(comb.verdict()), int(st->codecpar->field_order));
         av_frame_free(&frm);
         av_packet_free(&pkt);

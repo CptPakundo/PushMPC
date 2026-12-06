@@ -32,6 +32,13 @@ extern "C" int pm_comb_push(void *c, const void *luma, ptrdiff_t stride, int w, 
         return s->comb.verdict() == CombMeter::kMeasuring ? int(s->comb.Push(y, stride, w, h, 0)) : int(s->comb.verdict());
     } catch (...) { return int(s->comb.verdict()); }
 }
+extern "C" void pm_comb_order(void *c, int *judged, int *top, int *bottom)
+{
+    auto *s = static_cast<State *>(c);
+    if (judged) *judged = s ? s->comb.parityMeasured() : 0;
+    if (top) *top = s ? s->comb.topFirst() : 0;
+    if (bottom) *bottom = s ? s->comb.bottomFirst() : 0;
+}
 extern "C" void pm_comb_counts(void *c, int *measured, int *combed)
 {
     auto *s = static_cast<State *>(c);

@@ -505,9 +505,16 @@ int CombCadence(void* c, int* measured, int* combed, int* phase, int* tff)
     if (tff) *tff = s ? (s->cad.topFieldFirst() ? 1 : 0) : 1;
     return s ? int(s->cad.verdict()) : 0;
 }
+void CombOrder(void* c, int* judged, int* top, int* bottom)   // minor 4
+{
+    auto* s = static_cast<CombState*>(c);
+    if (judged) *judged = s ? s->comb.parityMeasured() : 0;
+    if (top) *top = s ? s->comb.topFirst() : 0;
+    if (bottom) *bottom = s ? s->comb.bottomFirst() : 0;
+}
 
 const pmeng_api kApi = { sizeof(pmeng_api), PMENG_ABI_VERSION, Version, Open, Submit, Peek, Write, Skip, Pending, Flush, Close, LastError, Stats, Finish,
-                         CombNew, CombPush, CombCounts, CombFree, CombCadence };
+                         CombNew, CombPush, CombCounts, CombFree, CombCadence, CombOrder };
 
 } // namespace
 

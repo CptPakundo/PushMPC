@@ -6555,7 +6555,8 @@ void CPushMpcFilter::CheckInterlace(IMediaSample* pIn)
     if (v == InterlaceMeter::kMeasuring && m_ilSeen < InterlaceMeter::kGiveUp) return;
     m_ilDecided = true;
     if (v != InterlaceMeter::kInterlaced && v != InterlaceMeter::kTelecine) {
-        Log(std::format("progressive (measured): {} of {} moving frames combed{}; flags said {} of {} samples interlaced", m_comb.combed(), m_comb.measured(),
+        Log(std::format("progressive (measured): {} of {} moving frames combed (field order: top first on {}, bottom first on {} of {} judged frames){}; flags said {} of {} samples interlaced",
+                        m_comb.combed(), m_comb.measured(), m_comb.comb().topFirst(), m_comb.comb().bottomFirst(), m_comb.comb().parityMeasured(),
                         v == InterlaceMeter::kMeasuring || m_comb.still() ? " (too little motion to tell: treated as progressive)" : "", m_ilCount, m_ilSeen));
         return;
     }
@@ -6581,7 +6582,8 @@ void CPushMpcFilter::CheckInterlace(IMediaSample* pIn)
         return;
     }
     if (!file.empty()) { std::lock_guard<std::mutex> lk(g_ilLock); g_interlacedFiles.insert(file); }
-    const std::wstring why = std::format(L"interlaced input (field combing measured on {} of {} moving frames)", m_comb.combed(), m_comb.measured());
+    const std::wstring why = std::format(L"interlaced input (field combing measured on {} of {} moving frames; field order: top first on {}, bottom first on {} of {} judged frames)",
+                                         m_comb.combed(), m_comb.measured(), m_comb.comb().topFirst(), m_comb.comb().bottomFirst(), m_comb.comb().parityMeasured());
     LogW(L"interlaced: " + why);
 #if PM_HAVE_LAV
     if (m_lav) {   // combed even with LAV's deinterlacer on: no second reopen, the source frames go on

@@ -609,7 +609,8 @@ static void TestInterlace()
     };
     int at = 0;
     CombMeter c = run8(1, 0, 60, at);
-    CHECK(c.verdict() == CombMeter::kInterlaced && at == CombMeter::kNeed, "woven fields: interlaced after %d frames (%d of %d combed)", at, c.combed(), c.measured());
+    // the field order of a frame needs the frame after it: the kNeed-th judged frame is decided one push later
+    CHECK(c.verdict() == CombMeter::kInterlaced && at == CombMeter::kNeed + 1, "woven fields: interlaced after %d frames (%d of %d combed, top/bottom first %d/%d of %d)", at, c.combed(), c.measured(), c.topFirst(), c.bottomFirst(), c.parityMeasured());
     std::printf("interlace: woven 8-bit -> %s, %d of %d moving frames combed\n", c.verdict() == CombMeter::kInterlaced ? "interlaced" : "not interlaced", c.combed(), c.measured());
     c = run8(0, 0, 60, at);
     CHECK(c.verdict() == CombMeter::kProgressive && c.combed() == 0, "progressive motion: progressive (%d of %d combed)", c.combed(), c.measured());

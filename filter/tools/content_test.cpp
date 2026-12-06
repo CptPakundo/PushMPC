@@ -210,7 +210,64 @@ int main()
             inter.Push(wv.data(), w, w, h);
         }
         Check(prog.verdict() == CombMeter::kProgressive, "comb meter: progressive motion is progressive", std::to_string(prog.combed()) + "/" + std::to_string(prog.measured()));
-        Check(inter.verdict() == CombMeter::kInterlaced, "comb meter: fields woven from two moments are interlaced", std::to_string(inter.combed()) + "/" + std::to_string(inter.measured()));
+        Check(inter.verdict() == CombMeter::kInterlaced && inter.topFirst() * 2 >= inter.parityMeasured(), "comb meter: fields woven from two moments are interlaced, top field first",
+              std::to_string(inter.combed()) + "/" + std::to_string(inter.measured()) + ", top first " + std::to_string(inter.topFirst()) + "/" + std::to_string(inter.parityMeasured()));
+        // a soft opening: fine vertical detail (a 4-line texture) hides the combing from R (0 of 25 combed in the numpy
+        // mirror), the two fields a quarter frame apart; the field order still shows (24 of 24 top first there)
+        auto textured = [&](std::vector<uint8_t>& f, double t) { for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x)
+            f[size_t(y) * w + x] = uint8_t(128 + 70 * std::sin((x + t * 300) * 0.05) * std::cos(y * 0.03) + 15 * std::cos(y * 1.5707963267948966 + (x + t * 300) * 0.02)); };
+        CombMeter soft;
+        for (int i = 0; i < 60 && soft.verdict() == CombMeter::kMeasuring; ++i) {
+            textured(f0, i / 60.0); textured(f1, (i + 0.25) / 60.0);
+            for (int y = 0; y < h; ++y) std::copy_n((y & 1 ? f1 : f0).data() + size_t(y) * w, w, wv.data() + size_t(y) * w);
+            soft.Push(wv.data(), w, w, h);
+        }
+        Check(soft.verdict() == CombMeter::kInterlaced, "comb meter: a softly moving interlaced opening is interlaced from the field order",
+              "R " + std::to_string(soft.combed()) + "/" + std::to_string(soft.measured()) + ", top first " + std::to_string(soft.topFirst()) + "/" + std::to_string(soft.parityMeasured()));
+        Check(prog.topFirst() + prog.bottomFirst() < 12, "comb meter: progressive motion shows no field order",
+              std::to_string(prog.topFirst()) + "+" + std::to_string(prog.bottomFirst()) + "/" + std::to_string(prog.parityMeasured()));
+        {   // the same soft opening through InterlaceMeter: no cadence (R too low for telecine), field order interlaced -> interlaced
+            InterlaceMeter im;
+            for (int i = 0; i < InterlaceMeter::kGiveUp && im.verdict() == InterlaceMeter::kMeasuring; ++i) {
+                textured(f0, i / 60.0); textured(f1, (i + 0.25) / 60.0);
+                for (int y = 0; y < h; ++y) std::copy_n((y & 1 ? f1 : f0).data() + size_t(y) * w, w, wv.data() + size_t(y) * w);
+                im.Push(wv.data(), w, w, h);
+            }
+            Check(im.verdict() == InterlaceMeter::kInterlaced && im.combed() * 2 < im.measured(), "interlace verdict: no cadence, field order interlaced (R alone would not) -> interlaced",
+                  std::string(InterlaceVerdictName(im.verdict())) + ", R " + std::to_string(im.combed()) + "/" + std::to_string(im.measured()) + ", top/bottom first " +
+                  std::to_string(im.comb().topFirst()) + "/" + std::to_string(im.comb().bottomFirst()) + " of " + std::to_string(im.comb().parityMeasured()) + ", after " + std::to_string(im.frames()) + " frames");
+        }
+        {   // bottom field first: the odd lines carry the earlier moment
+            CombMeter bff;
+            for (int i = 0; i < 40; ++i) {
+                frame(f0, i / 60.0); frame(f1, (i + 0.5) / 60.0);
+                for (int y = 0; y < h; ++y) std::copy_n((y & 1 ? f0 : f1).data() + size_t(y) * w, w, wv.data() + size_t(y) * w);
+                bff.Push(wv.data(), w, w, h);
+            }
+            Check(bff.verdict() == CombMeter::kInterlaced && bff.bottomFirst() * 2 >= bff.parityMeasured() && bff.topFirst() < 12, "comb meter: fields woven bottom first are interlaced, bottom field first",
+                  "top/bottom first " + std::to_string(bff.topFirst()) + "/" + std::to_string(bff.bottomFirst()) + " of " + std::to_string(bff.parityMeasured()));
+        }
+        {   // a bob (field-rate deinterlace, e.g. a 50p/60p TV recording): each frame one field of a moving progressive picture,
+            // parity alternating, the missing lines the mean of their neighbours (ideal symmetric bob, not a yadif stand-in);
+            // on the 4-line texture, so the interpolated lines differ from the real ones and the field-order test is exercised
+            CombMeter bob;
+            for (int i = 0; i < 60 && bob.verdict() == CombMeter::kMeasuring; ++i) {
+                textured(f0, i / 60.0);
+                const int keep = i & 1;
+                for (int y = 0; y < h; ++y) {
+                    uint8_t* o = wv.data() + size_t(y) * w;
+                    if ((y & 1) == keep) { std::copy_n(f0.data() + size_t(y) * w, w, o); continue; }
+                    const uint8_t* a = f0.data() + size_t(y > 0 ? y - 1 : y + 1) * w;
+                    const uint8_t* b = f0.data() + size_t(y + 1 < h ? y + 1 : y - 1) * w;
+                    for (int x = 0; x < w; ++x) o[x] = uint8_t((a[x] + b[x] + 1) / 2);
+                }
+                bob.Push(wv.data(), w, w, h);
+            }
+            Check(bob.verdict() == CombMeter::kProgressive, "comb meter: a bob (alternating parity, missing lines interpolated) stays progressive",
+                  std::string(bob.verdict() == CombMeter::kProgressive ? "progressive" : bob.verdict() == CombMeter::kInterlaced ? "interlaced" : "measuring") +
+                  ", R " + std::to_string(bob.combed()) + "/" + std::to_string(bob.measured()) + ", top/bottom first " + std::to_string(bob.topFirst()) + "/" +
+                  std::to_string(bob.bottomFirst()) + " of " + std::to_string(bob.parityMeasured()));
+        }
         IntervalMeter iv; double t = 0;
         for (int i = 0; i < 40; ++i) { t += (i % 2 ? 0.042 : 0.041); iv.Push(t, false); }   // Matroska ms rounding of 24p
         Check(std::fabs(iv.fps() - 23.98) < 0.4, "interval: a 24p body (ms timestamps) measures 24 fps whatever the tag", std::to_string(iv.fps()));
@@ -251,7 +308,9 @@ int main()
         };
         CombMeter alone;
         InterlaceMeter m = run(kFilm, false, &alone, InterlaceMeter::kGiveUp);
-        Check(alone.verdict() == CombMeter::kProgressive, "telecine: the combing alone calls 2:3 pulldown progressive (the gap the cadence closes)", std::to_string(alone.combed()) + "/" + std::to_string(alone.measured()));
+        Check(alone.verdict() == CombMeter::kInterlaced, "telecine: the field order alone calls 2:3 pulldown interlaced (the cadence wins below)",
+              std::string(alone.verdict() == CombMeter::kInterlaced ? "interlaced" : "progressive") + ", R " + std::to_string(alone.combed()) + "/" + std::to_string(alone.measured()) +
+              ", top/bottom first " + std::to_string(alone.topFirst()) + "/" + std::to_string(alone.bottomFirst()) + " of " + std::to_string(alone.parityMeasured()));
         Check(m.verdict() == InterlaceMeter::kTelecine && m.cadence().topFieldFirst(), "telecine: 2:3 pulldown (8-bit) is telecine, top field first", counts(m));
         m = run(kFilm, true, nullptr, InterlaceMeter::kGiveUp);
         Check(m.verdict() == InterlaceMeter::kTelecine, "telecine: 2:3 pulldown in P010 words (the filter's 10-bit input) is telecine", counts(m));
