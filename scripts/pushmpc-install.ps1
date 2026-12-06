@@ -39,6 +39,11 @@
     pushmpc-install.ps1 stage     [-StageDir <dir>] [-WithRuntime -PackageCache <dir> | -RuntimePackage <zip>] [-RequireNvof]
                                   (-RequireNvof: fail when pushcore.dll is built without NVIDIA optical flow; release.yml)
     pushmpc-install.ps1 package   [-StageDir <dir>] [-ReleaseDir <dir>]
+    pushmpc-install.ps1 repack-runtime  -Gpu NVIDIA|AMD -RuntimePackage <Veyra portable zip> -OutDir <dir>
+    pushmpc-install.ps1 repack-pushflow -RuntimePackage <PushFPS win64 zip> -OutDir <dir>
+                                  the pinned upstream parts as PushMPC's own release assets: only the files PushMPC uses, each
+                                  checked against its per-file pin (one that differs or is missing: all listed, nothing written),
+                                  read back after writing; pushmpc-parts.json inside, <zip>.sha256 beside it
 
   Release model: PushMPC never ships NVIDIA's files. A PushMPC release holds the filter, the core and this installer.
   The runtime (FFmpeg and the NVIDIA components pushcore loads) comes from Veyra's official runtime package, which
@@ -65,11 +70,13 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('stage', 'package', 'install', 'update', 'apply-pending', 'rollback', 'uninstall', 'status', 'plan', 'prepare-runtime', 'mpcbe-apply', 'mpcbe-remove', 'potplayer-apply', 'potplayer-remove', 'mpv-apply', 'mpv-remove', 'autoplan', 'recheck', 'gpu-vendor')]
+    [ValidateSet('stage', 'package', 'install', 'update', 'apply-pending', 'rollback', 'uninstall', 'status', 'plan', 'prepare-runtime', 'mpcbe-apply', 'mpcbe-remove', 'potplayer-apply', 'potplayer-remove', 'mpv-apply', 'mpv-remove', 'autoplan', 'recheck', 'gpu-vendor', 'repack-runtime', 'repack-pushflow')]
     [string]$Action,
     [string]$StageDir = '',
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'PushMPC'),
     [string]$RuntimePackage = '',
+    # repack-runtime / repack-pushflow: where PushMPC's own release assets are written (release packaging only)
+    [string]$OutDir = '',
     # a folder that may already hold Veyra's package zip (checked by SHA-256 before use); no default
     [string]$PackageCache = '',
     # release packaging only: the previous release's runtime folder (or its manifest.txt); the DLLs it lists that the new runtime
@@ -1462,6 +1469,153 @@ function Expand-RuntimeSubset([string]$zip, [string]$dest) {
         }
         foreach ($r in $RuntimeFiles) { if (-not $got.ContainsKey($r)) { Fail "The runtime package lacks $r." } }
         foreach ($r in $got.Keys) { if ($RuntimeFileHashes.ContainsKey($r) -and -not (Test-PinnedFile (Join-Path $dest $r) $RuntimeFileHashes[$r])) { Fail "$r does not match its pinned SHA-256." } }
+    } finally { $z.Dispose() }
+}
+# ------------------------------------------------------------------------------------------------ own release assets (repack)
+# PushMPC's own copies of the pinned upstream parts (release packaging, CI). $sel: the entries to take, each
+# { E = source zip entry; Rel = path in the new zip ('/'); Pin = '<SHA-256> <size>' or ''; Notice = licence text (unpinned,
+# its SHA-256 recorded) }. Pass 1 hashes every selected source entry and lists every pinned file that differs or is missing
+# and every non-licence file without a pin; only with an empty list is the zip written (sorted entries, the source's times),
+# and pass 3 reads every written entry back against what pass 1 measured. No staging folder, nothing extracted to disk.
+# The NVIDIA signature check stays where it is (install, after extraction); here the per-file SHA-256 pin is the check.
+function Get-StreamSha256($stream) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '') } finally { $sha.Dispose(); $stream.Dispose() }
+}
+function Write-PartsZip([string]$name, $sel, [string[]]$missing, [string]$root, $source) {
+    $bad = @($missing | Where-Object { $_ } | ForEach-Object { "missing: $_" })
+    $files = @()
+    foreach ($s in $sel) {
+        $h = Get-StreamSha256 $s.E.Open()
+        if ($s.Pin) {
+            $psha, $psize = $s.Pin.Split(' ')
+            if ($h -ine $psha -or $s.E.Length -ne [int64]$psize) { $bad += "differs: $($s.Rel) ($h $($s.E.Length); pinned $($s.Pin))"; continue }
+        } elseif (-not $s.Notice) { $bad += "unpinned: $($s.Rel)"; continue }
+        $files += [pscustomobject]@{ Rel = $s.Rel; Sha = $h.ToUpperInvariant(); Size = [int64]$s.E.Length; Pinned = [bool]$s.Pin; E = $s.E }
+    }
+    if ($bad.Count) { foreach ($b in $bad) { Warn "$name : $b" }; Fail "$name not written: $($bad.Count) file(s) differ from their pins, are missing or have no pin." }
+    $files = @($files | Sort-Object { $_.Rel.ToLowerInvariant() })
+    $mf = [ordered]@{
+        format = 1; asset = $name; source = $source
+        files  = @($files | ForEach-Object { [ordered]@{ path = $_.Rel; sha256 = $_.Sha; size = $_.Size; pinned = $_.Pinned } })
+    }
+    $mfBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes(($mf | ConvertTo-Json -Depth 6))
+    New-Item -ItemType Directory -Force $OutDir | Out-Null
+    $zp = Join-Path $OutDir $name
+    $part = "$zp.part"
+    if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+    $stamp = ($files | ForEach-Object { $_.E.LastWriteTime } | Sort-Object | Select-Object -Last 1)
+    $fs = [IO.File]::Open($part, [IO.FileMode]::CreateNew)
+    $za = New-Object IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $i = 0
+        foreach ($f in $files) {
+            $i++; Progress ([int](100 * $i / $files.Count)) "Packing $($f.Rel)"
+            $ne = $za.CreateEntry($f.Rel, [IO.Compression.CompressionLevel]::Optimal); $ne.LastWriteTime = $f.E.LastWriteTime
+            $in = $f.E.Open(); $o = $ne.Open()
+            try { $in.CopyTo($o) } finally { $o.Dispose(); $in.Dispose() }
+        }
+        $ne = $za.CreateEntry("$($root)pushmpc-parts.json", [IO.Compression.CompressionLevel]::Optimal); $ne.LastWriteTime = $stamp
+        $o = $ne.Open(); try { $o.Write($mfBytes, 0, $mfBytes.Length) } finally { $o.Dispose() }
+    } finally { $za.Dispose(); $fs.Dispose() }
+    # pass 3: read back
+    $rz = [IO.Compression.ZipFile]::OpenRead($part)
+    try {
+        $by = @{}; foreach ($e in $rz.Entries) { $by[$e.FullName] = $e }
+        if ($rz.Entries.Count -ne $files.Count + 1) { Fail "$name : $($rz.Entries.Count) entries read back, $($files.Count + 1) written." }
+        foreach ($f in $files) {
+            $e = $by[$f.Rel]
+            if (-not $e -or $e.Length -ne $f.Size -or (Get-StreamSha256 $e.Open()) -ine $f.Sha) { Fail "$name : $($f.Rel) does not read back as written." }
+        }
+        $packed = [int64](($rz.Entries | ForEach-Object { $_.CompressedLength } | Measure-Object -Sum).Sum)
+    } finally { $rz.Dispose() }
+    if (Test-Path -LiteralPath $zp) { Remove-Item -LiteralPath $zp -Force }
+    Move-Item -LiteralPath $part -Destination $zp
+    $zsha = (Get-Sha256 $zp).ToLowerInvariant(); $zsize = (Get-Item -LiteralPath $zp).Length
+    [IO.File]::WriteAllText("$zp.sha256", "$zsha  $name`n", (New-Object System.Text.UTF8Encoding($false)))
+    $unpacked = [int64](($files | Measure-Object -Property Size -Sum).Sum)
+    $pinned = @($files | Where-Object { $_.Pinned }).Count
+    Info ("{0}: {1} files ({2} pinned, {3} licence texts), {4:N1} MiB unpacked, {5:N1} MiB packed ({6:N0} B zip), every file read back" -f $name, $files.Count, $pinned, ($files.Count - $pinned), ($unpacked / 1MB), ($packed / 1MB), $zsize)
+    Info "  SHA-256 $zsha"
+    if ($Machine) { M "repack|$name|files=$($files.Count)|pinned=$pinned|unpacked=$unpacked|zip=$zsize|sha256=$zsha" }
+}
+# repack-runtime: PushMPC-runtime-<vendor>-<Veyra version>.zip, laid out as the package root ($RuntimeFilesByVendor,
+# $RuntimeDirsByVendor, the licence texts); pushmpc-parts.json at its root
+function Invoke-RepackRuntime {
+    if ($Gpu -notin @('NVIDIA', 'AMD')) { Fail 'repack-runtime needs -Gpu NVIDIA or -Gpu AMD.' }
+    if (-not $RuntimePackage -or -not (Test-Path -LiteralPath $RuntimePackage -PathType Leaf)) { Fail 'repack-runtime needs -RuntimePackage <Veyra portable zip>.' }
+    if (-not $OutDir) { Fail 'repack-runtime needs -OutDir <dir>.' }
+    $pkg = $Packages[$Gpu]
+    $pins = if ($Gpu -eq 'AMD') { $RuntimeFileHashesAmd } else { $RuntimeFileHashesNvidia }
+    $files = $RuntimeFilesByVendor[$Gpu]; $dirs = $RuntimeDirsByVendor[$Gpu]
+    $zipSha = Get-Sha256 $RuntimePackage
+    $isPinned = $zipSha -ieq $pkg.Sha256
+    if (-not $isPinned) { Warn "$(Split-Path $RuntimePackage -Leaf) is not the pinned $($pkg.Asset): every file is checked against its pin" }
+    $name = "PushMPC-runtime-$($Gpu.ToLowerInvariant())-$($pkg.Tag.TrimStart('v')).zip"
+    Step "Repacking PushMPC's $Gpu runtime subset into $name"
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $z = [IO.Compression.ZipFile]::OpenRead($RuntimePackage)
+    try {
+        $exe = $z.Entries | Where-Object { $_.FullName.Replace('\', '/') -match '(^|/)veyra_qml_ui\.exe$' } | Select-Object -First 1
+        if (-not $exe) { Fail 'The runtime package has an unexpected layout (veyra_qml_ui.exe not found).' }
+        $full = $exe.FullName.Replace('\', '/'); $prefix = $full.Substring(0, $full.Length - 'veyra_qml_ui.exe'.Length)
+        $sel = @(); $seen = @{}
+        foreach ($e in $z.Entries) {
+            $p = $e.FullName.Replace('\', '/')
+            if (-not $e.Name -or -not $p.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $rel = $p.Substring($prefix.Length).Replace('/', '\')
+            $take = ($files -contains $rel); $notice = $false
+            if (-not $take -and $RuntimeNotices -contains $rel) { $take = $true; $notice = $true }
+            if (-not $take) { foreach ($d in $dirs) { if ($rel.StartsWith("$d\", [StringComparison]::OrdinalIgnoreCase)) { $take = $true } } }
+            if (-not $take) { foreach ($d in $RuntimeNoticeDirs) { if ($rel.StartsWith("$d\", [StringComparison]::OrdinalIgnoreCase)) { $take = $true; $notice = $true } } }
+            if (-not $take) { continue }
+            $pin = ''; if ($pins.ContainsKey($rel)) { $pin = $pins[$rel]; $seen[$rel] = $true }
+            $sel += [pscustomobject]@{ E = $e; Rel = $rel.Replace('\', '/'); Pin = $pin; Notice = $notice }
+        }
+        $missing = @($pins.Keys | Where-Object { -not $seen.ContainsKey($_) } | Sort-Object)
+        $took = @{}; foreach ($s in $sel) { $took[$s.Rel] = $true }
+        $missing += @($files | Where-Object { -not $pins.ContainsKey($_) -and -not $took.ContainsKey($_.Replace('\', '/')) })
+        $source = [ordered]@{ asset = $pkg.Asset; url = $pkg.Url; sha256 = $zipSha.ToUpperInvariant(); pinnedPackage = $isPinned; vendor = $Gpu; subset = $pkg.Subset }
+        Write-PartsZip $name $sel $missing '' $source
+    } finally { $z.Dispose() }
+}
+# repack-pushflow: PushMPC-pushflow-<PushFPS version>.zip (Windows: the 20 pinned PushFlow files) and
+# PushMPC-pushflow-models-<version>.zip (Linux / Mac: the two RIFE models named in ml-runtime-pin.json, their .onnx.txt
+# settings, models.json and RIFE's licence: setup.sh's and pmml-models.py's keep list). Both under one top folder, at
+# <top>/runtime/experimental/pushflow/ as in PushFPS's zip, so the existing extractors (Add-PushFlow, setup.sh,
+# pmml-models.py) find them as they find PushFPS's.
+function Invoke-RepackPushFlow {
+    if (-not $RuntimePackage -or -not (Test-Path -LiteralPath $RuntimePackage -PathType Leaf)) { Fail 'repack-pushflow needs -RuntimePackage <PushFPS win64 zip>.' }
+    if (-not $OutDir) { Fail 'repack-pushflow needs -OutDir <dir>.' }
+    if ($PushFlow.Asset -notmatch '^PushFPS-(.+)-win64\.zip$') { Fail "Unexpected PushFlow asset name $($PushFlow.Asset)." }
+    $ver = $Matches[1]
+    $pinFile = Join-Path $here 'ml-runtime-pin.json'
+    if (-not (Test-Path -LiteralPath $pinFile)) { Fail "ml-runtime-pin.json is not next to the installer ($pinFile)." }
+    $mp = (Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).models.pushflow
+    $zipSha = Get-Sha256 $RuntimePackage
+    $isPinned = $zipSha -ieq $PushFlow.Sha256
+    if (-not $isPinned) { Warn "$(Split-Path $RuntimePackage -Leaf) is not the pinned $($PushFlow.Asset): every file is checked against its pin" }
+    $source = [ordered]@{ asset = $PushFlow.Asset; url = $PushFlow.Url; sha256 = $zipSha.ToUpperInvariant(); pinnedPackage = $isPinned }
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $z = [IO.Compression.ZipFile]::OpenRead($RuntimePackage)
+    try {
+        $all = @{}
+        foreach ($e in $z.Entries) {
+            $m = [regex]::Match($e.FullName.Replace('\', '/'), '(?i)(^|/)runtime/experimental/pushflow/(.+)$')
+            if ($m.Success -and $e.Name) { $all[$m.Groups[2].Value.Replace('/', '\')] = $e }
+        }
+        $models = @("models\$($mp.fast.file)", "models\$($mp.fast.file).txt", "models\$($mp.quality.file)", "models\$($mp.quality.file).txt", 'models.json', 'licenses\RIFE_LICENSE.txt')
+        foreach ($m in @("models\$($mp.fast.file)=$($mp.fast.sha256)", "models\$($mp.quality.file)=$($mp.quality.sha256)")) {
+            $k, $v = $m.Split('=')
+            if (-not $PushFlow.Files.ContainsKey($k) -or -not $PushFlow.Files[$k].StartsWith($v, [StringComparison]::OrdinalIgnoreCase)) { Fail "ml-runtime-pin.json and `$PushFlow disagree on $k." }
+        }
+        foreach ($set in @(@{ Name = "PushMPC-pushflow-$ver.zip"; Keys = @($PushFlow.Files.Keys) }, @{ Name = "PushMPC-pushflow-models-$ver.zip"; Keys = $models })) {
+            $root = "$($set.Name -replace '\.zip$', '')/"
+            Step "Repacking PushFlow ($($set.Keys.Count) files) into $($set.Name)"
+            $sel = @($set.Keys | Where-Object { $all.ContainsKey($_) } | ForEach-Object { [pscustomobject]@{ E = $all[$_]; Rel = "$($root)runtime/experimental/pushflow/$($_.Replace('\', '/'))"; Pin = $PushFlow.Files[$_]; Notice = $false } })
+            $missing = @($set.Keys | Where-Object { -not $all.ContainsKey($_) })
+            Write-PartsZip $set.Name $sel $missing $root $source
+        }
     } finally { $z.Dispose() }
 }
 # The runtime component in $dest from the package: the subset, then the licence rule of PushFPS's installer:
@@ -4080,6 +4234,8 @@ switch ($Action) {
             try { Stop-Transcript | Out-Null } catch { }
         } finally { $mx.ReleaseMutex(); $mx.Dispose() }
     }
+    'repack-runtime' { Invoke-RepackRuntime }
+    'repack-pushflow' { Invoke-RepackPushFlow }
     'gpu-vendor' {
         # which vendor's runtime package this PC takes (Resolve-GpuVendor); nothing is changed. -Machine: "@@plan|vendor=X",
         # after a card change also "@@plan|cards=<vendors present>" (e.g. "Intel", "Intel+NVIDIA") for the updater's log line
