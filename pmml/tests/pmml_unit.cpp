@@ -6,6 +6,7 @@
 #include "pmml/upscale.h"
 #include "VfgEma32OnnxBuilder.h"
 #include "pmml/vfg_ema.h"
+#include "../../vsplugin/src/backend.h"   // pmvs::ApplyVfgMethod / BestGatePassed: VFG-EMA's Auto policy on the real cache path
 
 #include <algorithm>
 #include <cmath>
@@ -20,6 +21,7 @@
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
+#undef NEAR   // windows.h (through backend.h on MSVC)
 #define NEAR(a, b, eps) CHECK(std::fabs(double(a) - double(b)) <= (eps))
 
 static void sizes() {
@@ -277,6 +279,105 @@ static void cache() {
     CHECK(pmml::cacheLoad(file, k2, &back) && back.size() == 1);
     CHECK(!pmml::cacheLoad(file, "missing", &back));
     std::remove(file.c_str());
+}
+
+// P678: VFG-EMA's Auto policy on the real cache path: a pmml_cli auto cache (rows of a real 640x360 run on WebGPU, describe
+// shortened, paths taken out of the errors) read back as the engines do (CachedResults, copied from ml_vs.cpp /
+// mpvnative ml_backend.cpp, file-local there), then pmvs::ApplyVfgMethod and pmml::choose. EDITED rows: webgpu:0 vfg540
+// ok 0 with a gate-fail error and cheap (top rank and fits: a pick that ignored .ok would take it); webgpu:0 balanced ok 1
+// with fitting times (the real run had no PushFlow model). Windows on Arm's --vfg cache goes through the same default-policy
+// call (ml_pme_backend.cpp), so the default arm covers it too.
+static std::vector<pmml::ProbeResult> cachedResultsCopy(const std::string& file, int w, int h) {
+    std::vector<pmml::ProbeResult> r;
+    const std::string suffix = " " + std::to_string(w) + "x" + std::to_string(h);
+    std::string text;
+    if (FILE* f = std::fopen(file.c_str(), "rb")) {
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+        std::fclose(f);
+    }
+    for (size_t p = 0; (p = text.find(suffix + "\"", p)) != std::string::npos; ++p) {
+        const size_t q = text.rfind('"', p);
+        if (q == std::string::npos) continue;
+        if (pmml::cacheLoad(file, text.substr(q + 1, p + suffix.size() - q - 1), &r)) return r;
+    }
+    return r;
+}
+
+static void vfgAutoRealCache() {
+    const std::string file = "pmml_unit_vfg_cache.json";
+    {
+        std::FILE* f = std::fopen(file.c_str(), "wb");
+        CHECK(f != nullptr);
+        if (!f) return;
+        std::fputs(R"J({
+  "schema": 1,
+  "entries": {
+    "NVIDIA GeForce RTX 5090 0000-0000 drv  640x360": {"time": 1796331491, "pmml": "0.1.0", "results": {
+      "ort:core:webgpu:0|vfg540|pert": {"candidate": "ort:core:webgpu:0|vfg540|pert", "ok": 0, "error": "correctness gate: flow rms 11.2 px (limit 0.25)", "initMs": 538.297, "packMs": 1, "netMs": 1, "synthMs": 1, "netW": 640, "netH": 360, "describe": "EDITED: gate failed", "variant": "float-planes"},
+      "ort:core:webgpu:2|vfg448|pert": {"candidate": "ort:core:webgpu:2|vfg448|pert", "ok": 1, "error": "", "initMs": 327.545, "packMs": 20.7001, "netMs": 7.1654, "synthMs": 4.0387, "netW": 640, "netH": 360, "describe": "pmml VFG-EMA vfg448 (passed the correctness gate in the probe)", "variant": "float-planes,pad-channels"},
+      "ort:core:webgpu:2|vfg384|pert": {"candidate": "ort:core:webgpu:2|vfg384|pert", "ok": 1, "error": "", "initMs": 375.045, "packMs": 19.1185, "netMs": 8.3322, "synthMs": 3.6545, "netW": 640, "netH": 360, "describe": "pmml VFG-EMA vfg384 (passed the correctness gate in the probe)", "variant": "float-planes,pad-channels"},
+      "ort:core:webgpu:0|balanced|pert": {"candidate": "ort:core:webgpu:0|balanced|pert", "ok": 1, "error": "", "initMs": 119.212, "packMs": 5, "netMs": 6, "synthMs": 2, "netW": 640, "netH": 360, "describe": "EDITED: PushFlow balanced"},
+      "ort:core:webgpu:0|fast|pert": {"candidate": "ort:core:webgpu:0|fast|pert", "ok": 0, "error": "no PushFlow model pushflow-fast.onnx", "initMs": 110.314, "packMs": 0, "netMs": 0, "synthMs": 0, "netW": 0, "netH": 0, "describe": ""}
+    }}
+  }
+}
+)J", f);
+        std::fclose(f);
+    }
+    const auto all = cachedResultsCopy(file, 640, 360);
+    CHECK(all.size() == 5);   // identity: every stored row read back
+    CHECK(cachedResultsCopy(file, 1280, 720).empty());
+    std::remove(file.c_str());
+    const std::string bad = "ort:core:webgpu:0|vfg540|pert";
+    const auto isVfg = [](const pmml::ProbeResult& x) { return pmml::isVfgTier(x.candidate.tier); };
+    const double fps = 23.976;
+    const int k = 2;
+    CHECK(!pmvs::kVfgEmaAutoEligible);   // opt-in until a fidelity scorecard (backend.h)
+    // the pick Auto makes without VFG-EMA (filtered here, independently of ApplyVfgMethod)
+    std::vector<pmml::ProbeResult> noVfg;
+    for (const auto& x : all) if (!isVfg(x)) noVfg.push_back(x);
+    const auto today = pmml::choose(noVfg, fps, k);
+    CHECK(today.ok && today.candidate.key() == "ort:core:webgpu:0|balanced|pert");
+    // default policy, no pin (every route's Auto, Windows on Arm's included): no vfg* left, the same pick as today
+    {
+        auto r = all;
+        const auto p = pmvs::ApplyVfgMethod(&r, "", false, false, 640, 360);
+        CHECK(!p.pinned && p.error.empty());
+        CHECK(std::none_of(r.begin(), r.end(), isVfg) && r.size() == noVfg.size());
+        const auto c = pmml::choose(r, fps, k);
+        CHECK(c.ok && c.candidate.key() == today.candidate.key());
+    }
+    // flip arm (policy on): only the gate-passed vfg* join; the pick is choose() over that set, never the failed vfg540
+    {
+        std::vector<pmml::ProbeResult> want;
+        for (const auto& x : all) if (!isVfg(x) || x.ok) want.push_back(x);
+        auto r = all;
+        const auto p = pmvs::ApplyVfgMethod(&r, "", false, false, 640, 360, true);
+        CHECK(!p.pinned && r.size() == want.size() && r.size() == 4);
+        CHECK(std::all_of(r.begin(), r.end(), [&](const pmml::ProbeResult& x) { return !isVfg(x) || x.ok; }));
+        CHECK(std::count_if(r.begin(), r.end(), isVfg) == 2);   // the survivor set differs from the default arm's
+        const auto c = pmml::choose(r, fps, k), w = pmml::choose(want, fps, k);
+        CHECK(c.ok && c.candidate.key() == w.candidate.key() && c.candidate.key() != bad);
+    }
+    // FgMethod = VFG-EMA pin, both policies: only vfg* remain; the pick and the best gate-passed row are ok=1 vfg rows
+    for (bool eligible : {false, true}) {
+        auto r = all;
+        const auto p = pmvs::ApplyVfgMethod(&r, "VFG-EMA", false, false, 640, 360, eligible);
+        CHECK(p.pinned && p.error.empty());
+        CHECK(!r.empty() && std::all_of(r.begin(), r.end(), isVfg));
+        const auto c = pmml::choose(r, fps, k);
+        CHECK(c.ok && pmml::isVfgTier(c.candidate.tier) && c.candidate.key() != bad);
+        const auto* best = pmvs::BestGatePassed(r, [](const pmml::Candidate& x) { return pmml::qualityRank(x); });
+        CHECK(best && best->ok && best->candidate.key() != bad);
+    }
+    // fg_method PushFlow, and the off switch with a VFG word: never vfg*, either policy
+    for (const char* m : {"PushFlow", "VFG-EMA"}) {
+        auto r = all;
+        pmvs::ApplyVfgMethod(&r, m, std::string(m) == "VFG-EMA", false, 640, 360, true);
+        CHECK(std::none_of(r.begin(), r.end(), isVfg));
+    }
 }
 
 static void cpuGraphs() {
@@ -666,6 +767,7 @@ int main() {
     vfgAuto();
     vfgWeightsSearch();
     cache();
+    vfgAutoRealCache();
     cpuGraphs();
     upscaleTable();
     upscaleRun();
