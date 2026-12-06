@@ -7016,7 +7016,7 @@ void CPushMpcFilter::AutoLoop()
             c.srMethod = running.srMethod; c.animeModel = running.animeModel; c.srFamily = running.srFamily; c.srLevel = int(cur.srQuality);
             c.sharperNote = running.sharperNote; c.animeSrNote = running.animeSrNote;
         };
-        if (m_capKeepFor && s.autoCap != m_capKeepFor) { m_capKeepFor = 0; m_capKeepLogged = false; }
+        if (pm::CapKeepCleared(m_capKeepFor, s.autoCap)) { m_capKeepFor = 0; m_capKeepLogged = false; }
         else if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && pm::CapHoldUpscaler(cur, next, PUSHCORE_SR_METHOD_PMML)) {
             KeepRunningSr();
             // the plan's FG quality was costed for the anime upscaler: it stays as it runs too (no new pairing of the two)

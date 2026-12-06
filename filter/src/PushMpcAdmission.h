@@ -167,6 +167,10 @@ inline int LadderCapMerged(int deliveryCap, int ladderCap)
     if (ladderCap <= 0) return deliveryCap;
     return deliveryCap < ladderCap ? deliveryCap : ladderCap;
 }
+// P618 (P613 gap 1): the P461/P464 keep (quality / VSR level held at the cap step) is keyed to the cap that armed it and clears
+// once the merged cap Auto sees differs. With the ladder cap dropped from the merge while the swap latch holds, a keep armed by a
+// ladder half-step clears, so the swap behind it is not clamped (VSR L1 -> L4 can land); a delivery cap still in force keeps it
+inline bool CapKeepCleared(int capKeepFor, int mergedCapNow) { return capKeepFor > 0 && mergedCapNow != capKeepFor; }
 // a live multiplier change that the ladder itself asked for (TryApplyLive keeps the ladder position and the P508 re-trip count
 // for it: no Rung2NewGraph / AdmissionNewGraph reset): down = the ladder cap went on and the multiplier landed on it; up = the
 // ladder cap came off and the multiplier went back above the cap it had

@@ -3394,6 +3394,16 @@ int main()
                   std::format(L"cap on: {}; cap off: {}", f1, f2));
             check(fs != 4, L"P613 L3 sensitivity: recomputed from the applied 4x -> not 4 (row FAILS)", std::format(L"{}", fs));
         }
+        {   // ---- P618 W5 (P613 gap 1): a keep armed by the ladder half-step (merged cap 4, delivery cap 0) clears when the latch
+            // drops the ladder cap from the merge (merged 0): the keep clears, so its VSR clamp (filter ~7027) no longer applies to the swap
+            // (the landing itself is read from the filter, not measured here; a clamp row needs the Left c helper)
+            const int keep = LadderCapMerged(0, 4);
+            const bool dropped = CapKeepCleared(keep, LadderCapMerged(0, 0));
+            check(keep == 4 && dropped, L"P618 W5 latched: the ladder cap leaves the merge -> the P461 keep clears",
+                  std::format(L"keep {} cleared {}", keep, dropped));
+            const bool sens = CapKeepCleared(keep, LadderCapMerged(0, 4));
+            check(!sens, L"P618 W5 sensitivity: the ladder cap still merged while latched -> the keep holds (row FAILS on it)", std::format(L"{}", sens));
+        }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {
             Settings vis; vis.preset = AutoPreset::Visuals;
