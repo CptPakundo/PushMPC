@@ -77,7 +77,9 @@ IvsrSelfTest intelVsrSelfTest(D3D11Bridge& b, bool requireExtension)
 
     std::string why;
     D3D11_TEXTURE2D_DESC sd{}; sd.Width = sw; sd.Height = sh; sd.MipLevels = 1; sd.ArraySize = 1; sd.Format = DXGI_FORMAT_NV12; sd.SampleDesc = {1, 0};
-    sd.Usage = D3D11_USAGE_DEFAULT; sd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    // a video processor input needs DECODER, VIDEO_ENCODER, RENDER_TARGET, UNORDERED_ACCESS or no bind flag: SHADER_RESOURCE
+    // alone is not valid (strict drivers reject CreateVideoProcessorInputView with E_INVALIDARG)
+    sd.Usage = D3D11_USAGE_DEFAULT; sd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA init{src.data(), sw, 0};
     ComPtr<ID3D11Texture2D> in, out, staging;
     HRESULT hr = b.device()->CreateTexture2D(&sd, &init, &in);
