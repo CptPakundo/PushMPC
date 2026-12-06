@@ -2359,7 +2359,12 @@ struct PushCore {
         if (gm2.broken) return false;
         if (!gm2.init && !gm2.cxySet) { gm2.cxySet = true;   // P584g TEST ONLY: crop origin knob (even; must fit, else =1 as for a small picture)
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_CROP_XY")) { unsigned x = 0, y = 0; if (std::sscanf(e, "%u %u", &x, &y) == 2) { gm2.cx = x & ~1u; gm2.cy = y & ~1u;
-                veyra::log::info("pushcore", std::format("TEST ONLY PUSHMPC_TEST_GRAIN_MERGE_CROP_XY (P584g): the =2 crop / seed tile at ({},{})", gm2.cx, gm2.cy)); } } }
+                veyra::log::info("pushcore", std::format("TEST ONLY PUSHMPC_TEST_GRAIN_MERGE_CROP_XY (P584g): the =2 crop / seed tile at ({},{})", gm2.cx, gm2.cy)); } }
+            // P753g TEST ONLY (with PUSHMPC_TEST_GRAIN_METER_C=1, CROP_XY unset): a picture >= 512 x 512 that the default seed tile does not fit
+            // (e.g. 2048x858 scope) gets the seed tile moved inside it, so the frame-wide chain and meter (c) run; the default origin is kept where it fits
+            else if (grainMeterCTest() && vw >= kGm2C && vh >= kGm2C && (vw < gm2.cx + kGm2C || vh < gm2.cy + kGm2C)) {
+                gm2.cx = std::min(gm2.cx, vw - kGm2C) & ~1u; gm2.cy = std::min(gm2.cy, vh - kGm2C) & ~1u;
+                veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2 (P753g): seed tile moved inside the {}x{} picture to ({},{})", vw, vh, gm2.cx, gm2.cy)); } }
         if (!grainMergeTileOnly() || vw < gm2.cx + kGm2C || vh < gm2.cy + kGm2C) {
             if (!gm2.logged) { gm2.logged = true; veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2: runs as =1 here ({}): the frame-wide tile grid is R7b-6",
                 !grainMergeTileOnly() ? "PUSHMPC_TEST_GRAIN_MERGE_TILE=1 not set" : "picture smaller than the meter tile")); }
