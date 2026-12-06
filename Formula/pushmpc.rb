@@ -85,12 +85,12 @@ class Pushmpc < Formula
   # the portable GPU engine (vsplugin/engines/gpu): Vulkan-Headers and volk, the commits
   # vsplugin/engines/gpu/gpu-pins.json pins
   resource "vulkan-headers" do
-    url "https://github.com/KhronosGroup/Vulkan-Headers/archive/b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2.tar.gz"
-    sha256 "7937d8ec21785736436d9ff52564db7d55992070b5ac98324472cce6e425a7ba"
+    url "https://github.com/KhronosGroup/Vulkan-Headers/archive/6802bb4733b63ed5efd3adb308a6c885ef180ea1.tar.gz"
+    sha256 "9044fbb356160e43201dc2094acb44c8a906722a63a35f48fc0f051579db9bb6"
   end
   resource "volk" do
-    url "https://github.com/zeux/volk/archive/d979819fd03de3a7606d6e23d6ff4968942599da.tar.gz"
-    sha256 "ff6facfca90161325a1f817c08c7edb6f892bd3bf4745449b735d7e13585ec4c"
+    url "https://github.com/zeux/volk/archive/54fc0d7a72887cbfc5b030d26897b2b40ac53fb8.tar.gz"
+    sha256 "4944450dc3943871a28ce993eaf995309eb29e7000e091309968dba4cd321648"
   end
 
   # ArtCNN (MIT, github.com/Artoriuz/ArtCNN), pinned to one commit (vsplugin/models/artcnn.lock.json)
