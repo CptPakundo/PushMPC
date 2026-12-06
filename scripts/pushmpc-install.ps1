@@ -2968,8 +2968,10 @@ function Complete-PmmlArm64([string]$dir, $state, [switch]$Fresh) {
     # (or, -Fresh, a new ONNX Runtime / QNN EP). Its probes also write the QNN EP context cache (<pmml>/ep-context: the
     # compiled NPU / GPU graphs, keyed by model, device + driver, EP and ONNX Runtime versions), so playback skips the compile
     Progress 95 'Measuring PushFlow on this PC (NPU and GPU)'
+    # --vfg: VFG-EMA's candidates too (Experimental; pushcore's x64 route has no VFG off NVIDIA): pmml finds its weights in
+    # the AMD package's runtime\amd-vfg (installed on every non-NVIDIA GPU); each candidate must pass its correctness gate
     foreach ($size in '1280x720', '1920x1080', '3840x2160') {
-        $o = & $cli auto --runtime $dir --models $models --graphs (Join-Path $dir 'graphs') --size $size --fps 23.976 --mult 4 --cache $dir @(if ($Fresh) { '--refresh' }) 2>&1
+        $o = & $cli auto --runtime $dir --models $models --graphs (Join-Path $dir 'graphs') --size $size --fps 23.976 --mult 4 --cache $dir --vfg @(if ($Fresh) { '--refresh' }) 2>&1
         $rc = $LASTEXITCODE
         foreach ($l in @($o) | Select-Object -Last 3) { Info "  pmml_cli auto $size`: $l" }
         if ($rc -ne 0) { Info "  pmml_cli auto $size`: exit $rc (no candidate ran: the portable GPU engine runs at this size)" }
