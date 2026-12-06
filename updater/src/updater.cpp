@@ -286,7 +286,7 @@ bool Check(Plan& plan) {
         if (differs && !older) plan.changes.insert(plan.changes.begin(), *rt);
     } else if (plan.rel.find("runtime")) {
         // the release has runtime packages, none for this PC's graphics card (e.g. after a swap to the other vendor): said once
-        noRuntime = Format(L" This release has no runtime package for the %s graphics card, so the installed runtime stays.", Widen(plan.vendor).c_str());
+        noRuntime = Format(L" This release has no %s runtime package for this PC's graphics card, so the installed runtime stays.", Widen(plan.vendor).c_str());
         Log::Write(noRuntime.substr(1));
     }
     // apply order: runtime, core, filter

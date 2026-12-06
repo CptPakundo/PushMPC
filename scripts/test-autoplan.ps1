@@ -14,6 +14,10 @@ $inst = Join-Path $here 'pushmpc-install.ps1'
 $cap = Join-Path $here 'pushmpc-capture.ps1'
 $ps = (Get-Process -Id $PID).Path
 $fail = 0; $n = 0
+# the plans must not see this PC's own settings: a key that is never created, and no PMML_RUNTIME / PUSHMPC_DISABLE_* from outside
+$env:PUSHMPC_TEST_REGKEY = "HKCU:\Software\PushMPC-autoplan-test-$PID"
+Remove-Item Env:PMML_RUNTIME -ErrorAction SilentlyContinue
+Get-ChildItem Env: | Where-Object { $_.Name -like 'PUSHMPC_DISABLE_*' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 function Test-That([bool]$ok, [string]$what) { $script:n++; if ($ok) { Write-Host "ok   $what" } else { Write-Host "FAIL $what" -ForegroundColor Red; $script:fail++ } }
 function Get-Plan([string]$gpu, [string]$dir, [string[]]$more = @()) {
     $env:PUSHMPC_TEST_GPU = $gpu
@@ -160,6 +164,7 @@ Test-That ($got -match '@@plan\|vendor=NVIDIA') "runtime vendor, -Gpu NVIDIA on 
 Remove-Item Env:PUSHMPC_TEST_CONTROLLERS -ErrorAction SilentlyContinue
 
 Remove-Item Env:PUSHMPC_TEST_GPU -ErrorAction SilentlyContinue
+Remove-Item Env:PUSHMPC_TEST_REGKEY -ErrorAction SilentlyContinue
 Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "$($n - $fail)/$n passed"
 if ($fail) { exit 1 }

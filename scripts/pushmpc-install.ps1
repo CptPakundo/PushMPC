@@ -199,6 +199,9 @@ $ErrorActionPreference = 'Stop'
 # A registry key, created only when it is missing: New-Item -Force on an existing key replaces it with an EMPTY key
 # (every value and subkey goes; R-REG1 wiped HKCU\Software\PushMPC this way). Never call New-Item -Force on a key directly.
 function New-RegKey([string]$Key) { if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null } }
+# Setup's own settings key (MlRuntime, MlModels, Unlocks). Tests only: PUSHMPC_TEST_REGKEY="HKCU:\Software\<test key>" reads
+# and writes that key instead, so a test run never sees (or changes) this PC's own values.
+$PmKey = if ("$env:PUSHMPC_TEST_REGKEY" -match '^HKCU:\\Software\\[^\\]+') { $env:PUSHMPC_TEST_REGKEY } else { 'HKCU:\Software\PushMPC' }
 $ProgressPreference = 'SilentlyContinue'
 
 # ------------------------------------------------------------------------------------------------ constants
@@ -1508,7 +1511,7 @@ function Add-FidelityFxSdk([string]$dest) {
     $want = $FidelityFx
     if ($want -eq 'Auto') {
         $off = $env:PUSHMPC_DISABLE_FSR4INT8 -match '^(1|true|yes|on)$'
-        try { if ((Get-ItemProperty 'HKCU:\Software\PushMPC\Unlocks' -Name Fsr4Int8 -ErrorAction Stop).Fsr4Int8 -eq 0) { $off = $true } } catch {}
+        try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name Fsr4Int8 -ErrorAction Stop).Fsr4Int8 -eq 0) { $off = $true } } catch {}
         $want = if ($GpuVendor -eq 'AMD' -and -not $off) { 'Sdk240' } else { 'Package' }
         if ($GpuVendor -eq 'AMD' -and $off) { Info 'FSR SDK 2.4.0: switched off (unlock Fsr4Int8): the package''s FidelityFX 2.3.0 stays' }
     }
@@ -1530,7 +1533,7 @@ function Test-XessWanted {
     $off = 0
     foreach ($u in 'XessFg', 'XessSr') {
         $o = [Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($u.ToUpper())") -match '^(1|true|yes|on)$'
-        try { if ((Get-ItemProperty 'HKCU:\Software\PushMPC\Unlocks' -Name $u -ErrorAction Stop).$u -eq 0) { $o = $true } } catch {}
+        try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name $u -ErrorAction Stop).$u -eq 0) { $o = $true } } catch {}
         if ($o) { $off++ }
     }
     if ($off -ge 2) { return $false }
@@ -1558,7 +1561,7 @@ function Add-ZludaVsrFile([string]$dest) {
     $fam = Get-GpuFamily (Get-GpuInfo)
     if ($fam -notin 'RX 7000', 'RX 9000') { return }
     $off = $env:PUSHMPC_DISABLE_ZLUDAVSR -match '^(1|true|yes|on)$'
-    try { if ((Get-ItemProperty 'HKCU:\Software\PushMPC\Unlocks' -Name ZludaVsr -ErrorAction Stop).ZludaVsr -eq 0) { $off = $true } } catch {}
+    try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name ZludaVsr -ErrorAction Stop).ZludaVsr -eq 0) { $off = $true } } catch {}
     if ($off) { Info 'RTX VSR on AMD (ZLUDA): switched off (unlock ZludaVsr)'; return }
     $fetch = Join-Path $PSScriptRoot 'nvidia-vfx-fetch.ps1'
     if (-not (Test-Path $fetch)) { Warn 'nvidia-vfx-fetch.ps1 is not next to the installer: RTX VSR on AMD is not installed (FSR upscaling)'; return }
@@ -1584,7 +1587,7 @@ function Add-DlssgPort([string]$dest) {
     if ($fam -ne 'RTX 20' -and $fam -ne 'RTX 30' -and -not $tu11x) { return }
     $unlock = if ($fam -eq 'RTX 30') { 'AmpereDlssg' } else { 'TuringDlssg' }
     $off = $ExperimentalExtras -eq 'No' -or [Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($unlock.ToUpperInvariant())") -match '^(1|true|yes|on)$'
-    try { if ((Get-ItemProperty 'HKCU:\Software\PushMPC\Unlocks' -Name $unlock -ErrorAction Stop).$unlock -eq 0) { $off = $true } } catch {}
+    try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name $unlock -ErrorAction Stop).$unlock -eq 0) { $off = $true } } catch {}
     if ($off) { Info "DLSS-G port: switched off (unlock $unlock or -ExperimentalExtras No)"; return }
     $fetch = Join-Path $PSScriptRoot 'dlssg-port-fetch.ps1'
     if (-not (Test-Path $fetch)) { Warn 'dlssg-port-fetch.ps1 is not next to the installer: no DLSS-G on this card'; return }
@@ -1711,7 +1714,7 @@ function Add-HelixSr([string]$dest) {
     $gi = Get-GpuInfo
     $fam = Get-GpuFamily $gi
     $isOff = { param($u) ([Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($u.ToUpperInvariant())") -match '^(1|true|yes|on)$') -or
-                         ($(try { (Get-ItemProperty 'HKCU:\Software\PushMPC\Unlocks' -Name $u -ErrorAction Stop).$u -eq 0 } catch { $false })) }
+                         ($(try { (Get-ItemProperty "$PmKey\Unlocks" -Name $u -ErrorAction Stop).$u -eq 0 } catch { $false })) }
     $parts = @()
     if ($fam -in 'GTX', 'RX 9000', 'RX 7000', 'RX 6000', 'RX 5000', 'Radeon', 'Intel', 'other' -and -not (& $isOff 'HelixFg')) { $parts += 'Fg' }
     if (-not (& $isOff 'HlxFsr4')) { if ($fam -eq 'RX 5000') { $parts += 'Fsr4Full' } elseif ($fam -eq 'GTX') { $parts += 'Fsr4Lite' } }
@@ -1794,15 +1797,38 @@ function Test-RuntimeCurrent([string]$dir, $pkg = $Runtime) {
     if ((Test-XessWanted) -and -not (Test-Path -LiteralPath (Join-Path $dir 'runtime_local\intel\experimental\libxess.dll'))) { return $false }   # XeSS added later
     return -not (Test-ComponentFiles $dir)
 }
+# the installed runtime's vendor= (NVIDIA or AMD), '' when there is none
+function Get-InstalledRuntimeVendor {
+    $m = Read-Manifest (Join-Path $InstallDir 'runtime')
+    if ($m -and $m.kv['vendor'] -in @('NVIDIA', 'AMD')) { return $m.kv['vendor'] }
+    return ''
+}
+# Before a runtime swap (update, the updater's prepare-runtime): a choices record without a vendor gets the installed runtime's
+# vendor written into state.json, so a later Repair on the new runtime knows the choices were made for the other card.
+function Set-ChoicesVendor {
+    if ($DryRun -or -not (Test-Path (Join-Path $InstallDir 'state.json'))) { return }
+    try {   # never stops an update: without the stamp a later Repair only keeps the earlier choices
+        $state = Read-State
+        $c = Get-StateValue $state 'choices'
+        if (-not $c -or $c.PSObject.Properties['vendor']) { return }
+        $v = Get-InstalledRuntimeVendor
+        if (-not $v) { return }
+        $c | Add-Member -NotePropertyName vendor -NotePropertyValue $v -Force
+        Write-State $state
+        Info "earlier choices: recorded as made for the $v runtime"
+    } catch { Info "earlier choices: the vendor could not be recorded ($($_.Exception.Message))" }
+}
 # A repair or update (quiet ones too) keeps what the first install chose and downloads only what it had: an optional
 # download the caller left at Auto follows the recorded choice (state "choices", written by every install).
 function Use-EarlierChoices($state) {
     $c = Get-StateValue $state 'choices'
     if (-not $c) { return }
     # choices made for the other vendor's card (FSR SDK offer, PushFlow runtime) are made again for this card, as on a fresh install
-    $was = if ($c.PSObject.Properties['vendor']) { "$($c.vendor)" } else { '' }
+    # a record saved before choices had a vendor counts as made for the installed runtime's vendor (Set-ChoicesVendor stamps it
+    # before an update swaps the runtime, so an updater-first swap followed by a Repair still makes them again)
+    $was = if ($c.PSObject.Properties['vendor']) { "$($c.vendor)" } else { Get-InstalledRuntimeVendor }
     $again = [bool]($GpuVendorChange -or ($was -and $was -ne $GpuVendor))
-    if ($again) { Info "graphics card changed: the FSR SDK and PushFlow runtime choices are made again for the $GpuVendor card" }
+    if ($again) { Info "graphics card changed: the FSR SDK and PushFlow runtime choices are made again for this PC's graphics card ($GpuVendor runtime package)" }
     # PushFlow's runtime: kept (and fetched again after a failed download) when the first install chose it for this card
     if (-not $again -and $Pmml -eq 'Auto' -and $c.pmml -ne 'Yes' -and -not (Get-StateValue $state 'pmmlInstalled')) { $script:Pmml = 'No'; Info 'PushFlow runtime: this install did not have it, so a repair or update does not download it (-Pmml Yes adds it)' }
     if (-not $again -and $FidelityFx -eq 'Auto' -and $c.fsr -eq 'Package') { $script:FidelityFx = 'Package' }
@@ -2890,7 +2916,7 @@ function Test-Nvofa($g, [string]$fam) {
 }
 # the pmml runtime (PushFlow on other ONNX Runtime EPs; optional): -PmmlRuntime, PMML_RUNTIME, HKCU MlRuntime, <InstallDir>\pmml
 function Find-PmmlRuntime {
-    $c = @($PmmlRuntime, $env:PMML_RUNTIME, (Get-ItemProperty 'HKCU:\Software\PushMPC' -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime, (Join-Path $InstallDir 'pmml'))
+    $c = @($PmmlRuntime, $env:PMML_RUNTIME, (Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime, (Join-Path $InstallDir 'pmml'))
     # pushcore needs ONNX Runtime and the EP (ort\core); the mpv route's ml backend also its graphs
     foreach ($d in $c) { if ($d -and ((Test-Path -LiteralPath (Join-Path $d 'ort\core\onnxruntime.dll')) -or (Test-Path -LiteralPath (Join-Path $d 'graphs\synth-yuv.onnx')))) { return $d } }
     return ''
@@ -3048,10 +3074,10 @@ function Complete-PmmlArm64([string]$dir, $state, [switch]$Fresh) {
     $models = Join-Path (Join-Path (Join-Path $InstallDir 'runtime') $PushFlow.Rel) 'models'
     if (-not (Test-Path -LiteralPath (Join-Path $models 'pushflow-fast.onnx'))) { Warn "PushFlow on this PC's NPU: the PushFlow models are not installed ($models): the portable GPU engine runs"; return }
     if (-not $NoRegister) {
-        New-RegKey 'HKCU:\Software\PushMPC'
+        New-RegKey $PmKey
         foreach ($kv in @(@('MlModels', $models, 'mlModelsSet'), @('MlRuntime', $dir, 'mlRuntimeSet'))) {
-            $cur = (Get-ItemProperty 'HKCU:\Software\PushMPC' -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])
-            if (-not $cur) { Set-ItemProperty 'HKCU:\Software\PushMPC' -Name $kv[0] -Value $kv[1]; Set-StateValue $state $kv[2] $kv[1] }
+            $cur = (Get-ItemProperty $PmKey -Name $kv[0] -ErrorAction SilentlyContinue).($kv[0])
+            if (-not $cur) { Set-ItemProperty $PmKey -Name $kv[0] -Value $kv[1]; Set-StateValue $state $kv[2] $kv[1] }
         }
     }
     # pmml_cli keeps its results per device + driver + size: a measured PC is not measured again until its driver changes
@@ -3170,8 +3196,8 @@ function Write-PmmlChoice($p, $state) {
     Info "pmml.txt written: backend=$($p.pmmlBackend), runtime=$($p.pmmlRuntime)"
     # the mpv route's ml backend finds the same runtime (vsplugin ReadSetting MlRuntime)
     if (-not $NoRegister) {
-        $cur = (Get-ItemProperty 'HKCU:\Software\PushMPC' -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime
-        if (-not $cur) { New-RegKey 'HKCU:\Software\PushMPC'; Set-ItemProperty 'HKCU:\Software\PushMPC' -Name MlRuntime -Value $p.pmmlRuntime; Set-StateValue $state 'mlRuntimeSet' $p.pmmlRuntime }
+        $cur = (Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime
+        if (-not $cur) { New-RegKey $PmKey; Set-ItemProperty $PmKey -Name MlRuntime -Value $p.pmmlRuntime; Set-StateValue $state 'mlRuntimeSet' $p.pmmlRuntime }
     }
 }
 function Save-AutoPlan($p) {
@@ -3856,7 +3882,8 @@ switch ($Action) {
         $pending = @(); $plexNew = $false
         # the runtime first (a failed download leaves filter and core as they are)
         $relRuntime = Get-ReleaseRuntime $rel
-        if (-not $relRuntime -and @($rel.components | Where-Object { $_.name -eq 'runtime' }).Count) { Info "this release has no runtime package for the $GpuVendor card: the installed runtime stays" }
+        if (-not $relRuntime -and @($rel.components | Where-Object { $_.name -eq 'runtime' }).Count) { Info "this release has no $GpuVendor runtime package for this PC's graphics card: the installed runtime stays" }
+        if ($relRuntime) { Set-ChoicesVendor }
         $comps = @($rel.components | Where-Object { $_.name -ne 'runtime' })
         if ($relRuntime) { $comps = @(($rel.components | Where-Object { $_.name -eq 'runtime' -and (-not $_.vendor -or $_.vendor -eq $GpuVendor) } | Select-Object -First 1)) + $comps }
         foreach ($c in $comps) {
@@ -3970,10 +3997,10 @@ switch ($Action) {
         if ((Get-StateValue $state 'capture') -or (Test-Path (Join-Path $InstallDir 'capture'))) { Invoke-Capture 'disable' }
         # the PushFlow models path Setup gave the ARM64 mpv's ml engine (G15; only when Setup set it)
         $mm = Get-StateValue $state 'mlModelsSet'
-        if ($mm -and -not $DryRun -and (Get-ItemProperty 'HKCU:\Software\PushMPC' -Name MlModels -ErrorAction SilentlyContinue).MlModels -eq $mm) { Remove-ItemProperty 'HKCU:\Software\PushMPC' -Name MlModels -ErrorAction SilentlyContinue }
+        if ($mm -and -not $DryRun -and (Get-ItemProperty $PmKey -Name MlModels -ErrorAction SilentlyContinue).MlModels -eq $mm) { Remove-ItemProperty $PmKey -Name MlModels -ErrorAction SilentlyContinue }
         # the pmml runtime path Setup gave the mpv route (only when Setup set it)
         $ml = Get-StateValue $state 'mlRuntimeSet'
-        if ($ml -and -not $DryRun -and (Get-ItemProperty 'HKCU:\Software\PushMPC' -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime -eq $ml) { Remove-ItemProperty 'HKCU:\Software\PushMPC' -Name MlRuntime -ErrorAction SilentlyContinue }
+        if ($ml -and -not $DryRun -and (Get-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue).MlRuntime -eq $ml) { Remove-ItemProperty $PmKey -Name MlRuntime -ErrorAction SilentlyContinue }
         # the updater and its logon task (the elevated tasks of earlier builds went at the start)
         Progress 40 'Removing the updater'
         $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
@@ -4092,6 +4119,7 @@ switch ($Action) {
         $pkg = Get-ReleaseRuntime (Get-Content (Resolve-Path $ReleaseManifest).Path -Raw | ConvertFrom-Json)
         if (-not $pkg) { Fail 'The release manifest has no runtime for this GPU.' }
         if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg) { Info "runtime $($pkg.Version) is current"; if ($Machine) { M 'result|current=1' }; break }
+        Set-ChoicesVendor
         if (-not $DryRun) { New-Item -ItemType Directory -Force (Join-Path $InstallDir 'staging') | Out-Null }
         $src = Prepare-Runtime $pkg
         if ($src) { Info "runtime staged in $src"; if ($Machine) { M "result|staging=$src" } }
