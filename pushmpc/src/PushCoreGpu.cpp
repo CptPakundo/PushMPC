@@ -395,6 +395,18 @@ bool grainMergeCutRaw() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_CUT"); return e && std::strcmp(e, "raw") == 0; }();
     return on;
 }
+// P632g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_CUT=g (F2): on ring-stage centres that do not defer to the FULL chain, GmCut reads each neighbour at
+// pixel + that neighbour's GPU phasecorr seed of this centre (computed on the ring stage, no read-back). Unset = as before.
+bool grainMergeCutG() {
+    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_CUT"); return e && std::strcmp(e, "g") == 0; }();
+    return on;
+}
+// P637g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_NOHOLD=<k> = the first k non-warm-up submits run without the hold (the merge runs with the shown frame unused,
+// as under frame generation); later submits hold as usual. Unset = 0 = unchanged. A harness driver for the no-hold path on clips where FG does not open.
+int grainMergeNoHold() {
+    static const int k = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_NOHOLD"); return e ? std::max(0, std::atoi(e)) : 0; }();
+    return k;
+}
 // P594g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDSYN=1 (with FULL=1): before each FULL median dispatch of the first 40 chain runs, Fm is overwritten
 // with a synthetic field of distinct shuffled values (the median known-answer arm; the output after it is garbage by design)
 bool grainMergeMedSyn() {
@@ -1254,7 +1266,7 @@ struct PushCore {
         ComPtr<ID3D11Texture2D> shown; ComPtr<ID3D11UnorderedAccessView> shownU; bool merged = false;   // P418: the centre frame with the merged luma (for its slot)
         ComPtr<ID3D11Texture2D> slotStage, origStage; int slotState = 0; int64_t slotPts = 0;   // P423: tile of the SHOWN slot + of the raw centre (P010) read back
         // P527: the cut statistic (GmCut -> 3 uints: active, changed vs w0, changed vs w1), read by GmV2 (t7); TEST ONLY staging ring for the levels log
-        ComPtr<ID3D11ComputeShader> csCut; ComPtr<ID3D11Buffer> cutB, cutSt[8]; ComPtr<ID3D11ShaderResourceView> cutS; ComPtr<ID3D11UnorderedAccessView> cutU;
+        int cutGRaw = 0; ComPtr<ID3D11ComputeShader> csCut, csCutG; ComPtr<ID3D11Buffer> cutB, cutSt[8]; ComPtr<ID3D11ShaderResourceView> cutS; ComPtr<ID3D11UnorderedAccessView> cutU;
         int64_t cutTag[8] = {-1, -1, -1, -1, -1, -1, -1, -1}; uint64_t cutAt[8] = {}; int cutNext = 0; uint64_t cutDropped = 0;   // P528: unconditional ring (centre tag, merge index of the copy)
         // P529: GPU cut epoch (cutB element 3, GmEpoch); epSeen = the newest epoch read back, epConsumed = epSeen when the shot clock last ran (the host count
         // the levels belong to, cbuffer p0); cutU3 clears elements 0..2 only; per ring slot the host count and gate-enable this centre's merge used (log)
@@ -1266,6 +1278,7 @@ struct PushCore {
     // luma in its slot there and goes to the graph then (same pts/flags/timing). EOF/pause: poll hands it out unmerged after 250 ms;
     // seek/reload/close drop it. Counts in pendingOut().
     struct GmHeld { bool on = false, debandPending = false; uint32_t slot = 0; uint64_t copyValue = 0, seq = 0; int64_t pts = 0; uint32_t flags = 0; bool haveTiming = false; PushCoreSubmitTiming timing{}; } gmHeld;
+    int gmNoHoldSeen = 0;   // P637g TEST ONLY: non-warm-up submits counted for PUSHMPC_TEST_GRAIN_MERGE_NOHOLD
     uint64_t gmHeldMerged = 0, gmHeldPlain = 0, gmDebandHeldRuns = 0; bool gmNv12DebandLogged = false;   // P566; P567: deband runs on held frames
     void gmHeldDrop(const char* why) {
         if (!gmHeld.on) return;
@@ -1367,6 +1380,11 @@ struct PushCore {
                 ComPtr<ID3DBlob> b, err;
                 if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", mac, nullptr, "GmCut", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err))) return bad("compile GmCut", hr);
                 if (FAILED(hr = d11->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &gmm.csCut))) return bad("CreateComputeShader GmCut", hr);
+                if (grainMergeCutG() && !gmm.nv12) {   // P632g TEST ONLY: the seed-shifted statistic (P010 only)
+                    const D3D_SHADER_MACRO sh[2] = {{"GM_SHIFT", "1"}, {nullptr, nullptr}}; ComPtr<ID3DBlob> b2, e2;
+                    if (FAILED(hr = D3DCompile(gq::kHlsl, std::strlen(gq::kHlsl), "PushCoreGrain", sh, nullptr, "GmCut", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b2, &e2))) return bad("compile GmCut GM_SHIFT", hr);
+                    if (FAILED(hr = d11->CreateComputeShader(b2->GetBufferPointer(), b2->GetBufferSize(), nullptr, &gmm.csCutG))) return bad("CreateComputeShader GmCut GM_SHIFT", hr);
+                }
                 D3D11_BUFFER_DESC cd{}; cd.ByteWidth = 16; cd.Usage = D3D11_USAGE_DEFAULT; cd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
                 if (FAILED(hr = d11->CreateBuffer(&cd, nullptr, &gmm.cutB))) return bad("cut buffer", hr);
                 D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = DXGI_FORMAT_R32_UINT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = 4;
@@ -1490,16 +1508,24 @@ struct PushCore {
                     gmm.cutTag[k], a, c0, c1, int(f0), int(f1), int(f0 || f1), s - gmm.cutAt[k], gmMergeCuts, ep, gmm.epHost[k], int(gmm.epEn[k] && ep != gmm.epHost[k])));
                 gmm.cutTag[k] = -1;
             }
-            const UINT z[4] = {}; imm->ClearUnorderedAccessViewUint(gmm.cutU3.Get(), z);   // P529: elements 0..2 (the epoch stays)
-            ID3D11ShaderResourceView* sv[3] = {gt, w0, w1}; ID3D11UnorderedAccessView* uv[4] = {nullptr, nullptr, nullptr, gmm.cutU.Get()};
-            ID3D11ShaderResourceView* nul[3] = {}; ID3D11UnorderedAccessView* nuu[4] = {};
-            imm->CSSetShader(gmm.csCut.Get(), nullptr, 0); imm->CSSetShaderResources(0, 3, sv); imm->CSSetUnorderedAccessViews(0, 4, uv, nullptr);
-            imm->Dispatch((vw + 15) / 16, (vh + 15) / 16, 1);
             // P620g: the FULL product chain will run on this centre -> its post-warp statistic replaces this one (gate, epoch, read-back); this raw one
             // still feeds the =1 passes below (dump / the picture the chain then overwrites). CUT=raw or any other path: as HEAD.
             const bool defer = !grainMergeCutRaw() && grainMergeMode() == 2 && !gmm.nv12 && (shownUsed || !gmm.dump.empty()) && grainMergeFull() && !gm2.broken && (!gm2.init || gm2.full);   // not reached: the late fallback below
+            // P632g TEST ONLY (CUT=g): the other centres read the neighbours at pixel + this centre's GPU phasecorr seed (P010, product mode, tile fits)
+            const bool shift = !defer && grainMergeCutG() && gmm.csCutG && grainMergeMode() == 2 && gm2SeedOnly(s, vw, vh);
+            if (grainMergeCutG() && !defer && !shift && ++gmm.cutGRaw <= 3) veyra::log::info("pushcore", std::format("grain merge cut guard (P632g): centre {}: CUT=g but no seed here (NV12 / small picture / no GPU seed / not mode 2): raw statistic ({} so far)", s - 1, gmm.cutGRaw));
+            if (shift) imm->CSSetConstantBuffers(0, 1, gmm.cb.GetAddressOf());   // the seed stage bound its own constants
+            const UINT z[4] = {}; imm->ClearUnorderedAccessViewUint(gmm.cutU3.Get(), z);   // P529: elements 0..2 (the epoch stays)
+            ID3D11ShaderResourceView* sv[3] = {gt, w0, w1}; ID3D11UnorderedAccessView* uv[4] = {nullptr, nullptr, nullptr, gmm.cutU.Get()};
+            ID3D11ShaderResourceView* nul[3] = {}; ID3D11UnorderedAccessView* nuu[4] = {};
+            imm->CSSetShader(shift ? gmm.csCutG.Get() : gmm.csCut.Get(), nullptr, 0); imm->CSSetShaderResources(0, 3, sv); imm->CSSetUnorderedAccessViews(0, 4, uv, nullptr);
+            ID3D11ShaderResourceView* old89[2] = {};
+            if (shift) { imm->CSGetShaderResources(8, 2, old89); ID3D11ShaderResourceView* ss[2] = {gm2.sfS[0].Get(), gm2.sfS[1].Get()}; imm->CSSetShaderResources(8, 2, ss); }
+            imm->Dispatch((vw + 15) / 16, (vh + 15) / 16, 1);
+            if (shift) { imm->CSSetShaderResources(8, 2, old89); for (auto* v : old89) if (v) v->Release(); }
             if (!gmm.cutLogged) { gmm.cutLogged = true; veyra::log::info("pushcore", std::format("grain merge cut guard (P620g): statistic = {}", grainMergeCutRaw()
-                ? "RAW neighbours everywhere (PUSHMPC_TEST_GRAIN_MERGE_CUT=raw)" : "WARPED neighbours in the FULL chain (after the warp); raw neighbours on the other paths")); }
+                ? "RAW neighbours everywhere (PUSHMPC_TEST_GRAIN_MERGE_CUT=raw)" : grainMergeCutG() ? "WARPED neighbours in the FULL chain; SEED-SHIFTED neighbours on the other centres (PUSHMPC_TEST_GRAIN_MERGE_CUT=g, P632g)"
+                : "WARPED neighbours in the FULL chain (after the warp); raw neighbours on the other paths")); }
             if (!defer) { imm->CSSetShader(gmm.csEp.Get(), nullptr, 0); imm->Dispatch(1, 1, 1); }   // P529: the epoch (+1 on a trip vs w0)
             imm->CSSetShaderResources(0, 3, nul); imm->CSSetUnorderedAccessViews(0, 4, nuu, nullptr);
             gmm.cutPend = defer; gmm.cutPad = c.pad0; gmm.cutEpEnP = epEn;
@@ -1571,6 +1597,7 @@ struct PushCore {
         ComPtr<ID3D11ComputeShader> pcMean, pcPrep, pcFft, pcCross, pcArg, ci2, px2;
         ComPtr<ID3D11Buffer> cbP, winB, twB, pcB, pcMn, sdB[2], sdSt[2];
         ComPtr<ID3D11ShaderResourceView> winS, twS, sdS[2]; ComPtr<ID3D11UnorderedAccessView> pcBU, pcMnU, sdU[2];
+        ComPtr<ID3D11ComputeShader> pcSub; ComPtr<ID3D11Buffer> sfB[2]; ComPtr<ID3D11ShaderResourceView> sfS[2]; ComPtr<ID3D11UnorderedAccessView> sfU[2];   // P641g TEST ONLY (CUT=g)
         ComPtr<ID3D11Buffer> cbA, cbM;
         ComPtr<ID3D11Texture2D> crop[3], outT, qs[3]; ComPtr<ID3D11ShaderResourceView> cropV[3]; ComPtr<ID3D11UnorderedAccessView> outU;
         Gm2Buf bq, cl, be, fm, gmd;
@@ -1674,12 +1701,14 @@ struct PushCore {
                 D3D11_BUFFER_DESC cbd{}; cbd.ByteWidth = 16; cbd.Usage = D3D11_USAGE_DEFAULT; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
                 D3D11_BUFFER_DESC sbd{}; sbd.ByteWidth = 16; sbd.Usage = D3D11_USAGE_STAGING; sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
                 if (!comp(gq::kHlslPhaseCorr, "PcMean", tex, g.pcMean) || !comp(gq::kHlslPhaseCorr, "PcPrep", tex, g.pcPrep) || !comp(gq::kHlslPhaseCorr, "PcFft", tex, g.pcFft)
-                    || !comp(gq::kHlslPhaseCorr, "PcCross", tex, g.pcCross) || !comp(gq::kHlslPhaseCorr, "PcArg", tex, g.pcArg)) why = "phasecorr compile";
+                    || !comp(gq::kHlslPhaseCorr, "PcCross", tex, g.pcCross) || !comp(gq::kHlslPhaseCorr, "PcArg", tex, g.pcArg)
+                    || (grainMergeCutG() && !comp(gq::kHlslPhaseCorr, "PcSub", tex, g.pcSub))) why = "phasecorr compile";   // P644g: PcSub only with CUT=g
                 else if (!comp(gq::kHlslAlign, "GaCodesIn", sdm, g.ci2) || !comp(gq::kHlslAlign, "GaPix", sdm, g.px2)) why = "seeded align compile";
                 else if (FAILED(hr = d11->CreateBuffer(&cbd, nullptr, &g.cbP))) why = "phasecorr constants";
                 else if (!mks(g.winB, &g.winS, nullptr, UINT(n), 16, wtab.data()) || !mks(g.twB, &g.twS, nullptr, UINT(2 * (n - 1)), 16, tw.data())
                     || !mks(g.pcB, nullptr, &g.pcBU, UINT(3 * n * n), 16, nullptr) || !mks(g.pcMn, nullptr, &g.pcMnU, 2, 8, nullptr)
-                    || !mks(g.sdB[0], &g.sdS[0], &g.sdU[0], 1, 16, nullptr) || !mks(g.sdB[1], &g.sdS[1], &g.sdU[1], 1, 16, nullptr)) why = "phasecorr buffers";
+                    || !mks(g.sdB[0], &g.sdS[0], &g.sdU[0], 1, 16, nullptr) || !mks(g.sdB[1], &g.sdS[1], &g.sdU[1], 1, 16, nullptr)
+                    || (grainMergeCutG() && (!mks(g.sfB[0], &g.sfS[0], &g.sfU[0], 1, 16, nullptr) || !mks(g.sfB[1], &g.sfS[1], &g.sfU[1], 1, 16, nullptr)))) why = "phasecorr buffers";   // P644g: sfB only with CUT=g
                 else if (FAILED(hr = d11->CreateBuffer(&sbd, nullptr, &g.sdSt[0])) || FAILED(hr = d11->CreateBuffer(&sbd, nullptr, &g.sdSt[1]))) why = "seed staging";
                 else g.pcGpu = true;
             }
@@ -2287,21 +2316,87 @@ struct PushCore {
             veyra::log::info("pushcore", ln);
         }
     }
-    void gm2Run(uint64_t s, uint32_t vw, uint32_t vh, int rf = kGm2RF) {
-        namespace gq = pushmpc::grainmerge;
-        if (gm2.broken) return;
+    // P632g: gm2Run's preamble (crop origin knob, size check, FULL sizing, init, no-GPU-seed fallback), shared with gm2SeedOnly; false = gm2Run returns
+    bool gm2Ready(uint32_t vw, uint32_t vh) {
+        if (gm2.broken) return false;
         if (!gm2.init && !gm2.cxySet) { gm2.cxySet = true;   // P584g TEST ONLY: crop origin knob (even; must fit, else =1 as for a small picture)
             if (const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_CROP_XY")) { unsigned x = 0, y = 0; if (std::sscanf(e, "%u %u", &x, &y) == 2) { gm2.cx = x & ~1u; gm2.cy = y & ~1u;
                 veyra::log::info("pushcore", std::format("TEST ONLY PUSHMPC_TEST_GRAIN_MERGE_CROP_XY (P584g): the =2 crop / seed tile at ({},{})", gm2.cx, gm2.cy)); } } }
         if (!grainMergeTileOnly() || vw < gm2.cx + kGm2C || vh < gm2.cy + kGm2C) {
             if (!gm2.logged) { gm2.logged = true; veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2: runs as =1 here ({}): the frame-wide tile grid is R7b-6",
                 !grainMergeTileOnly() ? "PUSHMPC_TEST_GRAIN_MERGE_TILE=1 not set" : "picture smaller than the meter tile")); }
-            return;
+            return false;
         }
         if (!gm2.init && grainMergeFull()) { gm2.full = true; gm2.cw = vw; gm2.ch = vh; }   // P560 TEST ONLY: buffers sized once for the full picture
-        if (!gm2.init && !gm2Init()) return;
+        if (!gm2.init && !gm2Init()) return false;
         if (gm2.full && !gm2.pcGpu) {   // P560: the CPU-seed ring fallback is not built: the crop arm runs (logged once)
             gm2.full = false; gm2.cw = gm2.ch = kGm2C; veyra::log::info("pushcore", "TEST ONLY grain merge FULL: not run (no GPU phasecorr seed; the CPU-seed ring is not built), the crop arm runs"); }
+        return true;
+    }
+    // P632g TEST ONLY (CUT=g): this centre's GPU phasecorr seeds of both neighbours on the tile, as gm2Run makes them (crops, unseeded codes, quarter
+    // means, pcMean..pcArg -> sdB[0] (t-1), sdB[1] (t+1)); no read-back, no staging copy. Binds its own state (the caller re-binds its constants).
+    bool gm2SeedOnly(uint64_t s, uint32_t vw, uint32_t vh) {
+        namespace gq = pushmpc::grainmerge;
+        if (!gm2Ready(vw, vh) || !gm2.pcGpu || gm2.broken || !gm2.pcSub) return false;
+        const uint32_t C = kGm2C; const UINT nu = gm2.alignDbl ? 8 : 7, n = C / 4;
+        const int ic = int((s - 1) % 3), ip = int((s - 2) % 3), in = int(s % 3);
+        const D3D11_BOX box{gm2.cx, gm2.cy, 0, gm2.cx + C, gm2.cy + C, 1};
+        imm->CopySubresourceRegion(gm2.crop[0].Get(), 0, 0, 0, 0, gmm.ring[ic].Get(), 0, &box);
+        imm->CopySubresourceRegion(gm2.crop[1].Get(), 0, 0, 0, 0, gmm.ring[ip].Get(), 0, &box);
+        imm->CopySubresourceRegion(gm2.crop[2].Get(), 0, 0, 0, 0, gmm.ring[in].Get(), 0, &box);
+        gm2.next = 0;
+        ID3D11UnorderedAccessView* const nuu[8] = {}; ID3D11ShaderResourceView* const nul[7] = {};
+        auto run = [&](ID3D11ComputeShader* cs, const gq::AlignConsts& c, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* su, ID3D11UnorderedAccessView* ao, UINT gx, UINT gy) {
+            imm->UpdateSubresource(gm2.cbA.Get(), 0, nullptr, &c, 0, 0); imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbA.GetAddressOf());
+            ID3D11ShaderResourceView* sv[4] = {a, nullptr, nullptr, su}; ID3D11UnorderedAccessView* uv[8] = {ao, gm2.bq.u.Get(), gm2.cl.u.Get(), gm2.be.u.Get(), gm2.fm.u.Get(), nullptr, gm2.gmd.u.Get(), gm2.wd.u.Get()};
+            imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, nu, uv, nullptr); imm->Dispatch(gx, gy, 1);
+            imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, nu, nuu, nullptr);
+        };
+        const auto R32 = DXGI_FORMAT_R32_FLOAT; Gm2Tex* qmt[3] = {}; Gm2Tex* raw[3] = {};
+        ID3D11UnorderedAccessView* oldUav[8] = {}; imm->CSGetUnorderedAccessViews(0, nu, oldUav);   // the host's u0..u7 (the caller keeps only u0..u3)
+        for (int k = 0; k < 3; ++k) {   // the pool order of gm2Run (gm2Mk hands out by call index): the 3 codes first, then the 3 quarter means
+            gq::AlignConsts c = gq::MakeAlignConsts(C, C, 1, 0, 1, 0, false); c.SY = 0.0f; c.SX = 0.0f;
+            raw[k] = &gm2Mk(C, C, R32); run(gm2.ci.Get(), c, nullptr, gm2.cropV[k].Get(), raw[k]->u.Get(), (C + 7) / 8, (C + 7) / 8);
+        }
+        for (int k = 0; k < 3; ++k) {
+            gq::AlignConsts c4 = gq::MakeAlignConsts(C / 4, C / 4, 1, 0, 1, 0, false); Gm2Tex& m = gm2Mk(C / 4, C / 4, R32);
+            run(gm2.qm.Get(), c4, raw[k]->s.Get(), nullptr, m.u.Get(), (C / 4 + 7) / 8, (C / 4 + 7) / 8); qmt[k] = &m;
+        }
+        auto pc = [&](ID3D11ComputeShader* cs, UINT inv, UINT col, UINT base, UINT gx, UINT gy) {
+            const UINT cb[4] = {n, inv, col, base}; imm->UpdateSubresource(gm2.cbP.Get(), 0, nullptr, cb, 0, 0);
+            imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbP.GetAddressOf()); imm->Dispatch(gx, gy, 1); };
+        for (int k = 0; k < 2; ++k) {
+            ID3D11ShaderResourceView* sv[4] = {qmt[0]->s.Get(), qmt[1 + k]->s.Get(), gm2.winS.Get(), gm2.twS.Get()};
+            ID3D11UnorderedAccessView* uv[3] = {gm2.pcBU.Get(), gm2.pcMnU.Get(), gm2.sdU[k].Get()};
+            imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, 3, uv, nullptr);
+            pc(gm2.pcMean.Get(), 0, 0, 0, 2, 1); pc(gm2.pcPrep.Get(), 0, 0, 0, n * n / 64, 2);
+            pc(gm2.pcFft.Get(), 0, 0, 0, n, 2); pc(gm2.pcFft.Get(), 0, 1, 0, n, 2);
+            pc(gm2.pcCross.Get(), 0, 0, 0, n * n / 64, 1);
+            pc(gm2.pcFft.Get(), 1, 0, 2 * n * n, n, 1); pc(gm2.pcFft.Get(), 1, 1, 2 * n * n, n, 1);
+            pc(gm2.pcArg.Get(), 0, 0, 0, 1, 1);
+            { ID3D11UnorderedAccessView* u3 = gm2.sfU[k].Get(); imm->CSSetUnorderedAccessViews(3, 1, &u3, nullptr); pc(gm2.pcSub.Get(), 0, 0, 0, 1, 1); }   // P641g: sub-pixel seed
+            imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, 4, nuu, nullptr);
+        }
+        imm->CSSetUnorderedAccessViews(0, nu, oldUav, nullptr); for (auto* v : oldUav) if (v) v->Release();
+        static bool sfLogged = false;   // P644g TEST ONLY: one blocking read-back of the float seed (and the integer seed), first call only
+        if (!sfLogged) {
+            sfLogged = true; D3D11_BUFFER_DESC sbd{}; sbd.ByteWidth = 16; sbd.Usage = D3D11_USAGE_STAGING; sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Buffer> st; float f[2][4] = {}; int q[2][2] = {}; bool rd = SUCCEEDED(d11->CreateBuffer(&sbd, nullptr, &st));
+            for (int k = 0; rd && k < 2; ++k) {
+                D3D11_MAPPED_SUBRESOURCE mp{};
+                imm->CopyResource(st.Get(), gm2.sfB[k].Get()); if (FAILED(imm->Map(st.Get(), 0, D3D11_MAP_READ, 0, &mp))) { rd = false; break; }
+                std::memcpy(f[k], mp.pData, 16); imm->Unmap(st.Get(), 0);
+                imm->CopyResource(st.Get(), gm2.sdB[k].Get()); if (FAILED(imm->Map(st.Get(), 0, D3D11_MAP_READ, 0, &mp))) { rd = false; break; }
+                std::memcpy(q[k], mp.pData, 8); imm->Unmap(st.Get(), 0);
+            }
+            veyra::log::info("pushcore", rd ? std::format("grain merge cut guard (P644g): centre {}: float seed (sy, sx) W0 ({:.3f}, {:.3f}) W1 ({:.3f}, {:.3f}); integer seed W0 ({}, {}) W1 ({}, {})",
+                s - 1, f[0][0], f[0][1], f[1][0], f[1][1], q[0][0], q[0][1], q[1][0], q[1][1]) : std::string("grain merge cut guard (P644g): float seed read-back failed"));
+        }
+        return true;
+    }
+    void gm2Run(uint64_t s, uint32_t vw, uint32_t vh, int rf = kGm2RF) {
+        namespace gq = pushmpc::grainmerge;
+        if (!gm2Ready(vw, vh)) return;
         if (gm2.full && gm2.runs == 0) veyra::log::info("pushcore", std::format("TEST ONLY grain merge FULL (P560): the =2 chain on the full frame {}x{}; seed = the GPU phasecorr of the tile ({},{}) {} (no wait) applied frame-wide; median = {}; output = the whole shown luma", vw, vh, gm2.cx, gm2.cy, kGm2C, grainMergeMedExact() ? "EXACT (MEDIAN=exact)" : "strided STAND-IN"));
         if (gm2.full && gm2.runs == 0 && grainMergeProduct()) veyra::log::info("pushcore", "grain merge =2: PRODUCT path (P619g): the aligned FULL chain with the EXACT median (crop arm and stand-in are TEST arms, TILE=1)");
         const bool full = gm2.full; const uint32_t FW = gm2.cw, FH = gm2.ch;   // P560: the merge's size (512 x 512 unless FULL)
@@ -4834,7 +4929,8 @@ struct PushCore {
         // P566 (N11): NV12 too. P567 (N12): with the deband wanted, merge first, then the deband: the frame goes into its slot raw, and the deband
         // runs once on the held frame (the merged centre, or the raw frame when it was not merged) with its pts before it goes out (gmDebandHeld)
         const bool gmNv12Ok = sd.Format == DXGI_FORMAT_NV12;
-        const bool gmHold = grainMergeTest() && !gpuOnlyInput && !warming && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok) && !qvsr.active() && !queueOn() && !heldDetecting();
+        const bool gmHold = grainMergeTest() && !gpuOnlyInput && !warming && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok) && !qvsr.active() && !queueOn() && !heldDetecting()
+            && !(grainMergeTest() && !warming && grainMergeNoHold() > 0 && gmNoHoldSeen++ < grainMergeNoHold());   // P637g TEST ONLY driver
         if (gmHeld.on && !gmHold) {   // the conditions went off: the held frame goes out now, as it is
             // P423: one frame into the graph per submit (P151): only the held frame goes on now (slot free), this frame is
             // not ingested and the submit answers BUSY, so the host hands it again with the next submit

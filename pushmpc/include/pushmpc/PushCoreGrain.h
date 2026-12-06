@@ -101,10 +101,30 @@ RWTexture2D<float> Wo : register(u2);  // GmWarp out
 Buffer<uint>   Cf : register(t7);
 RWBuffer<uint> Cc : register(u3);
 groupshared float GsG[256], GsA[256], GsB[256];
+#ifdef GM_SHIFT
+StructuredBuffer<float4> S0 : register(t8);   // P641g: the sub-pixel GPU phasecorr seed {sy, sx} (PcSub) of W0 (t-1) / W1 (t+1)
+StructuredBuffer<float4> S1 : register(t9);
+#ifdef GM_WSF
+float Bl0(float x, float y) { float fx = floor(x), fy = floor(y), ax = x - fx, ay = y - fy; int ix = (int)fx, iy = (int)fy;
+    return lerp(lerp(CW(W0, C2(ix, iy)), CW(W0, C2(ix + 1, iy)), ax), lerp(CW(W0, C2(ix, iy + 1)), CW(W0, C2(ix + 1, iy + 1)), ax), ay); }
+float Bl1(float x, float y) { float fx = floor(x), fy = floor(y), ax = x - fx, ay = y - fy; int ix = (int)fx, iy = (int)fy;
+    return lerp(lerp(CW(W1, C2(ix, iy)), CW(W1, C2(ix + 1, iy)), ax), lerp(CW(W1, C2(ix, iy + 1)), CW(W1, C2(ix + 1, iy + 1)), ax), ay); }
+#else
+float Bl0(float x, float y) { float fx = floor(x), fy = floor(y), ax = x - fx, ay = y - fy; int ix = (int)fx, iy = (int)fy;
+    return lerp(lerp(Cd(W0, C2(ix, iy)), Cd(W0, C2(ix + 1, iy)), ax), lerp(Cd(W0, C2(ix, iy + 1)), Cd(W0, C2(ix + 1, iy + 1)), ax), ay); }
+float Bl1(float x, float y) { float fx = floor(x), fy = floor(y), ax = x - fx, ay = y - fy; int ix = (int)fx, iy = (int)fy;
+    return lerp(lerp(Cd(W1, C2(ix, iy)), Cd(W1, C2(ix + 1, iy)), ax), lerp(Cd(W1, C2(ix, iy + 1)), Cd(W1, C2(ix + 1, iy + 1)), ax), ay); }
+#endif
+#endif
 [numthreads(16, 16, 1)] void GmCut(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 {
     bool inside = id.x < W && id.y < H;
+#ifdef GM_SHIFT
+    float4 sd = float4(S0[0].x, S0[0].y, S1[0].x, S1[0].y);   // P641g: neighbour k bilinear at pixel + its sub-pixel phasecorr seed (sy, sx), taps clamped
+    GsG[gi] = inside ? Cd(Gt, int2(id.xy)) : 0.0f; GsA[gi] = inside ? Bl0((float)id.x + sd.y, (float)id.y + sd.x) : 0.0f; GsB[gi] = inside ? Bl1((float)id.x + sd.w, (float)id.y + sd.z) : 0.0f;
+#else
     GsG[gi] = inside ? Cd(Gt, int2(id.xy)) : 0.0f; GsA[gi] = inside ? CW(W0, int2(id.xy)) : 0.0f; GsB[gi] = inside ? CW(W1, int2(id.xy)) : 0.0f;
+#endif
     GroupMemoryBarrierWithGroupSync();
     [unroll] for (uint k = 128; k > 0; k >>= 1) { if (gi < k) { GsG[gi] += GsG[gi + k]; GsA[gi] += GsA[gi + k]; GsB[gi] += GsB[gi + k]; } GroupMemoryBarrierWithGroupSync(); }
     if (gi != 0) return;
@@ -681,6 +701,17 @@ uint Rev(uint i) { return reversebits(i) >> (32 - firstbithigh(N)); }
         for (uint y = 0; y < N; ++y) { if (pb1[y] > c1) { c2 = max(c1, pb2[y]); c1 = pb1[y]; ci = pbi[y]; } else c2 = max(c2, pb1[y]); }
         int iy = (int)(ci / N), ix = (int)(ci % N); int n2 = (int)N / 2; int dy = iy < n2 ? iy : iy - (int)N, dx = ix < n2 ? ix : ix - (int)N;
         precise double gp = c1 - c2; Sd[0] = uint4(asuint(4 * dy), asuint(4 * dx), U(gp)); }
+}
+// P641g TEST ONLY (CUT=g ring stage): sub-pixel refinement of the PcArg peak: 3-point parabola per axis on the real part of X around the peak (wrapped),
+// offset clamped to [-0.5, 0.5] (0 if the peak is not a strict local maximum); Sf = float4(4 (dy + fy), 4 (dx + fx), 0, 0) in full-res px. Sd unchanged.
+RWStructuredBuffer<float4> Sf : register(u3);
+float PcV(int y, int x) { int n = (int)N; uint i = (uint)(((y % n) + n) % n) * N + (uint)(((x % n) + n) % n); return (float)LdC(2 * N * N + i).x; }
+float PcPara(float a, float b, float c) { float d = a - 2.0f * b + c; return d < 0.0f ? clamp(0.5f * (a - c) / d, -0.5f, 0.5f) : 0.0f; }
+[numthreads(1, 1, 1)] void PcSub(uint t : SV_GroupIndex)
+{
+    int dy = asint(Sd[0].x) / 4, dx = asint(Sd[0].y) / 4; float v0 = PcV(dy, dx);
+    float fy = PcPara(PcV(dy - 1, dx), v0, PcV(dy + 1, dx)), fx = PcPara(PcV(dy, dx - 1), v0, PcV(dy, dx + 1));
+    Sf[0] = float4(4.0f * ((float)dy + fy), 4.0f * ((float)dx + fx), 0.0f, 0.0f);
 }
 )HLSL";
 
