@@ -255,6 +255,7 @@ public:
         m_k = std::clamp(m_k, 2, kPortableMaxK);
         Log("ml: " + decision);
         Log("ml: " + m_interp->describe() + (m_flowOnce ? "; flow once" : "; network per timestep"));
+        Log("ml: held-pair bypass: <= " + std::to_string(pmvs::kHeldPairMaxCodes) + " code on every sample (the nearer real frame, no generator)");
         // HUD Lock (hud_lock=auto|on|off, the setting HudLock; default Auto) on the 16-bit planes pmml takes and gives
         m_hudMode = pmvs::hudlock::Parse(Opt(o, "hud_lock", ReadSetting("HudLock")));
         m_hud.Configure(m_hudMode, unsigned(m_bits), st.range != 2);   // AVCOL_RANGE_JPEG = full
@@ -289,10 +290,11 @@ public:
             m_hud.Real(HudIn(m_pic[cur]), HudIn(m_pic[reset ? cur : prev]), m_w, m_h, reset);
             m_hudReset = false;
         }
-        m_cut = false;
+        m_cut = m_held = false;
         if (contiguous) {
             m_cut = LooksLikeCut(m_pic[prev], m_pic[cur]);
             if (m_cut) ++m_cuts;
+            else if (Held(m_pic[prev], m_pic[cur])) { m_held = true; ++m_heldPairs; }   // a held drawing: the cut branch, never the generator (backend.h HeldPair)
             else {
                 pmml::Frame A, B;
                 for (int i = 0; i < 3; ++i) {
@@ -322,7 +324,7 @@ public:
         const int cur = int((m_seq - 1) & 1), prev = cur ^ 1;
         const float t = float(oi.subframe) / float(oi.multiplier);
         const yuv::Planes* pic = &m_pic[cur];
-        if (oi.subframe > 0 && m_cut) pic = t < 0.5f ? &m_pic[prev] : &m_pic[cur];   // never morph a cut
+        if (oi.subframe > 0 && (m_cut || m_held)) pic = t < 0.5f ? &m_pic[prev] : &m_pic[cur];   // never morph a cut or a held drawing
         else if (oi.subframe > 0) {
             pmml::OutFrame O;
             for (int i = 0; i < 3; ++i) { O.plane[i] = Words(m_out, i); O.stride[i] = i ? m_w / 2 : m_w; }
@@ -343,7 +345,7 @@ public:
     }
     int Skip() override { if (!m_q.empty()) m_q.pop_front(); return PMENG_OK; }
     uint32_t Pending() override { return uint32_t(m_q.size()); }
-    int Flush() override { m_q.clear(); m_cut = false; m_hudReset = true; return PMENG_OK; }
+    int Flush() override { m_q.clear(); m_cut = m_held = false; m_hudReset = true; return PMENG_OK; }
     std::string Stats() override
     {
         char b[384];
@@ -352,7 +354,7 @@ public:
         std::snprintf(b, sizeof(b), "ml: %llu sources, %llu outputs (%llu generated), %llu cuts held; network %.1f ms, rebuild %.1f ms; HUD Lock %s state %u (locked %u max %u, moving %u; %llu composed)",
                       (unsigned long long)m_seq, (unsigned long long)m_written, (unsigned long long)m_generated, (unsigned long long)m_cuts, s.netMs, s.synthMs,
                       pmvs::hudlock::ModeName(m_hudMode), h.state, h.locked, h.maxLocked, h.moving, (unsigned long long)h.composed);
-        return b;
+        return std::string(b) + "; " + std::to_string(m_heldPairs) + " held pairs";
     }
 
 private:
@@ -368,6 +370,14 @@ private:
             if (s.bits > 8) std::memcpy(o, s.p[i].data(), n * 2);
             else for (size_t x = 0; x < n; ++x) o[x] = s.p[i][x];
         }
+    }
+    // backend.h HeldPair on the 16-bit words (the planes are byte vectors: size / 2 samples, no row padding: yuv_io.h Resize)
+    static bool Held(const yuv::Planes& a, const yuv::Planes& b)
+    {
+        const uint16_t* const pa[3] = { Words(a, 0), Words(a, 1), Words(a, 2) };
+        const uint16_t* const pb[3] = { Words(b, 0), Words(b, 1), Words(b, 2) };
+        const size_t n[3] = { b.p[0].size() / 2, b.p[1].size() / 2, b.p[2].size() / 2 };
+        return pmvs::HeldPair(pa, pb, n);
     }
     // the mean absolute luma difference of 1/8-size pictures above 12 % of full scale (ml_backend.h LooksLikeCut)
     bool LooksLikeCut(const yuv::Planes& a, const yuv::Planes& b) const
@@ -389,8 +399,8 @@ private:
     std::unique_ptr<pmml::Interpolator> m_interp;
     uint32_t m_fmt = 0;
     int m_w = 0, m_h = 0, m_bits = 8, m_k = 2;
-    bool m_flowOnce = false, m_cut = false;
-    uint64_t m_seq = 0, m_written = 0, m_generated = 0, m_cuts = 0;
+    bool m_flowOnce = false, m_cut = false, m_held = false;
+    uint64_t m_seq = 0, m_written = 0, m_generated = 0, m_cuts = 0, m_heldPairs = 0;
     yuv::Planes m_pic[2], m_out, m_tmp;
     std::deque<pmeng_out_info> m_q;
     pmvs::hudlock::PlaneLock m_hud;

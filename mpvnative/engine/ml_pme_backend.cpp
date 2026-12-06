@@ -198,6 +198,7 @@ public:
         std::snprintf(out.description, sizeof(out.description), "%s through pmml: %s, tier %s, %s, x%d, %dx%d %d-bit; %s", po.tier.rfind("vfg", 0) == 0 ? pmvs::kVfgEmaName : "PushFlow",
                       m_interp->describe().c_str(), po.tier.c_str(), m_flowOnce ? "flow once" : "network per timestep", m_k, m_w, m_h, m_bits, decision.c_str());
         Log(std::string("ml: ") + out.description);
+        Log("ml: held-pair bypass: <= " + std::to_string(pmvs::kHeldPairMaxCodes) + " code on every sample (the nearer real frame, no generator)");
         // HUD Lock (hud_lock=auto|on|off, the setting HudLock; default Auto) on the 16-bit planes pmml takes and gives
         m_hudMode = pmvs::hudlock::Parse(Opt(o, "hud_lock", pmvs::ReadSetting("HudLock")));
         m_hud.Configure(m_hudMode, unsigned(m_bits), st.range != 2);   // AVCOL_RANGE_JPEG = full
@@ -214,10 +215,11 @@ public:
         const bool contiguous = !(flags & PMENG_SUBMIT_DISCONTINUITY) && m_seq > 0;
         // HUD Lock learns from A -> B before any frame between them goes out (no A: start over)
         if (m_hud.On()) m_hud.Real(HudIn(m_cur), HudIn(contiguous ? m_prev : m_cur), m_w & ~1, m_h & ~1, !contiguous);
-        m_pairCut = false;
+        m_pairCut = m_pairHeld = false;
         if (contiguous) {
             m_pairCut = pmvs::ml::LooksLikeCut(m_prev, m_cur, m_bits);
             if (m_pairCut) ++m_cuts;
+            else if (Held()) { m_pairHeld = true; ++m_held; }   // a held drawing: the cut branch, never the generator (backend.h HeldPair)
             else {
                 pmml::Frame A, B;
                 for (int i = 0; i < 3; ++i) {
@@ -249,7 +251,7 @@ public:
         if (dst.mem != PMENG_MEM_CPU || dst.fmt != m_fmt) { err = "ml engine: unexpected output memory / format"; return PMENG_ERROR; }
         if (oi.subframe == 0) { OutPlanes(m_cur, dst); ++m_written; return PMENG_OK; }
         const float t = float(oi.subframe) / float(oi.multiplier);
-        if (m_pairCut) {   // the nearer real frame; HUD Lock composes into a copy (the real frames stay as they are)
+        if (m_pairCut || m_pairHeld) {   // the nearer real frame; HUD Lock composes into a copy (the real frames stay as they are)
             const Planes16& held = t < 0.5f ? m_prev : m_cur;
             if (m_hud.Composing()) { for (int i = 0; i < 3; ++i) m_out.p[i] = held.p[i]; m_hud.Compose(HudOut(m_out), HudIn(m_prev)); OutPlanes(m_out, dst); }
             else OutPlanes(held, dst);
@@ -268,7 +270,7 @@ public:
     }
     int Skip() override { if (!m_q.empty()) m_q.pop_front(); return PMENG_OK; }
     uint32_t Pending() override { return uint32_t(m_q.size()); }
-    int Flush() override { m_q.clear(); m_seq = 0; return PMENG_OK; }
+    int Flush() override { m_q.clear(); m_seq = 0; m_pairCut = m_pairHeld = false; return PMENG_OK; }
     std::string Stats() override
     {
         char b[448];
@@ -278,10 +280,17 @@ public:
                       "HUD Lock %s state %u (locked %u max %u, moving %u; %llu composed)",
                       (unsigned long long)m_seq, (unsigned long long)m_written, (unsigned long long)m_generated, (unsigned long long)m_cuts, m_pairMs, s.netMs, m_renderMs,
                       (unsigned long long)s.networkRuns, pmvs::hudlock::ModeName(m_hudMode), h.state, h.locked, h.maxLocked, h.moving, (unsigned long long)h.composed);
-        return b;
+        return std::string(b) + "; " + std::to_string(m_held) + " held pairs";
     }
 
 private:
+    bool Held() const
+    {
+        const uint16_t* const a[3] = { m_prev.p[0].data(), m_prev.p[1].data(), m_prev.p[2].data() };
+        const uint16_t* const b[3] = { m_cur.p[0].data(), m_cur.p[1].data(), m_cur.p[2].data() };
+        const size_t n[3] = { m_cur.p[0].size(), m_cur.p[1].size(), m_cur.p[2].size() };
+        return pmvs::HeldPair(a, b, n);
+    }
     pmvs::hudlock::Planes<uint16_t> HudIn(const Planes16& p) const { return pmvs::hudlock::Packed(p.p[0].data(), p.p[1].data(), p.p[2].data(), m_w, m_w / 2); }
     pmvs::hudlock::OutPlanes<uint16_t> HudOut(Planes16& p) const { return pmvs::hudlock::PackedOut(p.p[0].data(), p.p[1].data(), p.p[2].data(), m_w, m_w / 2); }
     // the caller's format -> 16-bit planes (codes 0 .. (1 << bits) - 1; P010's MSB alignment removed)
@@ -336,8 +345,8 @@ private:
     std::unique_ptr<pmml::Interpolator> m_interp;
     uint32_t m_fmt = 0;
     int m_w = 0, m_h = 0, m_bits = 8, m_k = 2;
-    bool m_flowOnce = false, m_pairCut = false;
-    uint64_t m_seq = 0, m_written = 0, m_generated = 0, m_cuts = 0;
+    bool m_flowOnce = false, m_pairCut = false, m_pairHeld = false;
+    uint64_t m_seq = 0, m_written = 0, m_generated = 0, m_cuts = 0, m_held = 0;
     double m_pairMs = 0, m_renderMs = 0;
     Planes16 m_prev, m_cur, m_out;
     std::deque<pmeng_out_info> m_q;

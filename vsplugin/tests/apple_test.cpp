@@ -346,6 +346,38 @@ static void TestSelection()
             b = BestGatePassed(tie, rank, cost);
             CHECK(b && b->candidate.tier == "vfg540", "flip: costs reversed -> vfg540: %s", b ? b->candidate.tier.c_str() : "none");
         }
+        {   // P691 held-pair bypass (mpv-native ML engines): true -> the nearer original, false -> the generator. Real 16-bit
+            // plane buffers 64x32 4:2:0 at 8- and 10-bit code ranges
+            for (int bits : { 8, 10 }) {
+                const int W = 64, H = 32, top = (1 << bits) - 1;
+                std::vector<uint16_t> A[3], B[3];
+                for (int i = 0; i < 3; ++i) {
+                    const int w = i ? W / 2 : W, h = i ? H / 2 : H;
+                    A[i].resize(size_t(w) * h);
+                    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) A[i][size_t(y) * w + x] = uint16_t((x * top / (w - 1) + y) % (top + 1) / 2 + 1);   // a ramp, codes >= 1
+                }
+                auto held = [&](unsigned maxCodes = kHeldPairMaxCodes) {
+                    const uint16_t* const a[3] = { A[0].data(), A[1].data(), A[2].data() };
+                    const uint16_t* const b[3] = { B[0].data(), B[1].data(), B[2].data() };
+                    const size_t n[3] = { A[0].size(), A[1].size(), A[2].size() };
+                    return HeldPair(a, b, n, maxCodes);
+                };
+                for (int i = 0; i < 3; ++i) B[i] = A[i];
+                CHECK(held(), "held pair %d-bit: identical -> original", bits);
+                for (int i = 0; i < 3; ++i) for (size_t x = 0; x < B[i].size(); ++x) B[i][x] = uint16_t(A[i][x] + ((x & 1) ? 1 : -1));
+                CHECK(held(), "held pair %d-bit: every sample +-1 code -> original", bits);
+                CHECK(!held(0), "threshold arm %d-bit: the same +-1 pair at 0 codes -> generated", bits);
+                for (int i = 0; i < 3; ++i) B[i] = A[i];
+                B[2][B[2].size() - 1] += 2;
+                CHECK(!held(), "sensitivity %d-bit: one V sample +2 -> generated", bits);
+                for (int i = 0; i < 3; ++i) {   // a moving pair: the ramp shifted by 1 px
+                    const int w = i ? W / 2 : W;
+                    for (size_t x = 0; x < B[i].size(); ++x) B[i][x] = (x % w) ? A[i][x - 1] : A[i][x];
+                }
+                CHECK(!held(), "moving pair %d-bit: ramp shifted 1 px -> generated", bits);
+            }
+            CHECK(kHeldPairMaxCodes == 1, "held-pair threshold 1 code");
+        }
         for (const char* wd : { "DmlVfg", "vfgema", " VfgPort ", "vfg-ema" }) { r = all; p = ApplyVfgMethod(&r, wd, false, false, 1920, 1080); CHECK(p.pinned && onlyVfg(r), "pin word %s", wd); }
         // P665: Auto (no pin word) keeps vfg* only under the Auto policy and only gate-passed ones; the policy is off (opt-in)
         r = all; p = ApplyVfgMethod(&r, "Auto", false, false, 1920, 1080);

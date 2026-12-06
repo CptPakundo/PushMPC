@@ -147,6 +147,21 @@ inline std::string VfgPinNoGateMessage(const std::string& method, const std::str
 {
     return "fg_method " + method + ": no measurement of " + kVfgEmaName + " passed its correctness gate (" + chooseWhy + ")";
 }
+// held-pair bypass (P691, the mpv-native ML engines; every generator there): a contiguous, non-cut pair whose three planes
+// differ by at most kHeldPairMaxCodes codes on EVERY sample (source bit depth: 1/255 at 8 bits, 1/1023 at 10) is a held
+// drawing: the frames between them are the nearer real frame (the cut branch), never the generator. Strict on purpose:
+// a lossy re-encode of a held drawing rarely stays within 1 code (the engines' Stats count the hits); a fade slower than
+// 1 code per source frame repeats frames (bounded at 1 code). a / b: plane pointers, n: samples per plane.
+inline constexpr unsigned kHeldPairMaxCodes = 1;
+inline bool HeldPair(const uint16_t* const a[3], const uint16_t* const b[3], const size_t n[3], unsigned maxCodes = kHeldPairMaxCodes)
+{
+    for (int i = 0; i < 3; ++i)
+        for (size_t x = 0; x < n[i]; ++x) {
+            const unsigned d = a[i][x] > b[i][x] ? unsigned(a[i][x] - b[i][x]) : unsigned(b[i][x] - a[i][x]);
+            if (d > maxCodes) return false;
+        }
+    return true;
+}
 // a DirectX 12 hardware GPU pushcore knows (families 1..12; 0 = unknown / no hardware adapter)
 inline bool IsD3d12Family(uint32_t f) { return f >= 1 && f <= 12; }
 // PUSHCORE_CAP_PUSHFLOW 2, PUSHCORE_CAP_FSR_FG 3, PUSHCORE_CAP_AMDFRC 5 (pushcore_abi.h; this header has no OS includes)
