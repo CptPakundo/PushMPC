@@ -2448,18 +2448,48 @@ int main()
             {   // P726 (orchestrator 12-06): while any swap is open the ladder takes no step (window not counted); only the backstop steps
                 using P = LadderWinPath;
                 bool holds = true;
-                for (int lv = 0; lv <= 2; ++lv) for (int so = 0; so <= 1; ++so) holds &= LadderWindowPath(so != 0, lv, false, true) == P::SwapHold;
-                const bool noScreen = LadderWindowPath(false, 0, true, true) == P::SwapHold;      // no screen gate -> no backstop inside a swap
-                const bool lv2 = LadderWindowPath(true, 2, true, true) == P::SwapHold;            // level 2: no backstop step
-                const bool back = LadderWindowPath(true, 1, true, true) == P::Backstop;           // the backstop first, even inside a swap
-                const bool closed = LadderWindowPath(true, 0, false, false) == P::Judge;           // after the landing: judged again
+                for (int lv = 0; lv <= 2; ++lv) for (int so = 0; so <= 1; ++so) holds &= LadderWindowPath(so != 0, lv, false, true, 1000.0) == P::SwapHold;
+                const bool noScreen = LadderWindowPath(false, 0, true, true, 1000.0) == P::SwapHold;      // no screen gate -> no backstop inside a swap
+                const bool lv2 = LadderWindowPath(true, 2, true, true, 1000.0) == P::SwapHold;            // level 2: no backstop step
+                const bool back = LadderWindowPath(true, 1, true, true, 1000.0) == P::Backstop;           // the backstop first, even inside a swap
+                const bool closed = LadderWindowPath(true, 0, false, false, -1.0) == P::Judge;            // after the landing: judged again
                 // arms: the P721 order (no swap hold) judges the swap window; the reversed order (hold first) would hold the catastrophic window
-                const bool armP721 = LadderWindowPath(true, 0, false, false) != P::SwapHold;
-                const auto rev = [](bool s, int l, bool c, bool o) { return o ? P::SwapHold : LadderWindowPath(s, l, c, o); };
-                const bool armOrder = rev(true, 1, true, true) != LadderWindowPath(true, 1, true, true);
+                const bool armP721 = LadderWindowPath(true, 0, false, false, 1000.0) != P::SwapHold;
+                const auto rev = [](bool s, int l, bool c, bool o) { return o ? P::SwapHold : LadderWindowPath(s, l, c, o, 1000.0); };
+                const bool armOrder = rev(true, 1, true, true) != LadderWindowPath(true, 1, true, true, 1000.0);
                 check(holds && noScreen && lv2 && back && closed && armP721 && armOrder,
                       L"ladder (P726): swap open -> no step, window not counted (all levels, screen on/off); swap + catastrophic + screen + level < 2 -> backstop; closed -> judged (arms: no hold -> judged; hold first -> backstop lost)",
                       std::format(L"holds {} noScreen {} lv2 {} back {} closed {} armP721 {}", holds, noScreen, lv2, back, closed, armP721));
+            }
+            {   // P729 (orchestrator 12-06 14:15, decision 1): the swap hold is capped at 3.5 s per open swap (the P289 excuse limit)
+                using P = LadderWinPath;
+                static_assert(kSwapHoldMaxMs == kSwapExcuseBeforeHandoverMs, "P729: the swap hold cap is the P289 excuse limit");
+                const bool in0 = LadderWindowPath(true, 0, false, true, 0.0) == P::SwapHold;
+                const bool in1 = LadderWindowPath(false, 1, false, true, 3499.0) == P::SwapHold;
+                const bool at = LadderWindowPath(true, 0, false, true, 3500.0) == P::Judge;           // the cap: the P289 / P302 rules again
+                const bool late = LadderWindowPath(false, 0, true, true, 10000.0) == P::Judge;        // no screen gate: bounded too
+                const bool unknown = LadderWindowPath(true, 0, false, true, -1.0) == P::Judge;        // open, no known age: no hold
+                const bool back = LadderWindowPath(true, 0, true, true, 100.0) == P::Backstop;        // the backstop still first
+                // arm: the P726 helper (no cap: open -> hold) holds at 3500 ms (outcome flips)
+                const auto p726 = [](bool s, int l, bool c, bool o) { return (s && l < 2 && c) ? P::Backstop : o ? P::SwapHold : P::Judge; };
+                const bool arm = p726(true, 0, false, true) != LadderWindowPath(true, 0, false, true, 3500.0);
+                check(in0 && in1 && at && late && unknown && back && arm,
+                      L"ladder (P729): the swap hold lasts < 3.5 s per open swap; at 3.5 s (any screen state), or with no known age, the window is judged again; backstop first (arm: uncapped hold flips)",
+                      std::format(L"in0 {} in1 {} at {} late {} unknown {} back {} arm {}", in0, in1, at, late, unknown, back, arm));
+            }
+            {   // P729 (decision 2): the quick start counts as a swap, capped the same way (its age from the traced start = the quick handover)
+                using P = LadderWinPath;
+                const double qIn = LadderSwapOpenAgeMs(true, 1000.0, false, -1.0), qOut = LadderSwapOpenAgeMs(true, 3600.0, false, -1.0);
+                const bool held = LadderWindowPath(true, 0, false, true, qIn) == P::SwapHold;
+                const bool capped = LadderWindowPath(true, 0, false, true, qOut) == P::Judge;
+                const bool both = LadderSwapOpenAgeMs(true, 3600.0, true, 200.0) == 3600.0 && LadderSwapOpenAgeMs(true, 200.0, true, 3600.0) == 3600.0;
+                const bool none = LadderSwapOpenAgeMs(false, 5000.0, false, 5000.0) < 0.0;
+                const bool coreOnly = LadderSwapOpenAgeMs(false, -1.0, true, 800.0) == 800.0;
+                // arm: the age from the core's m_swap only (quick start: no m_swap) is unknown -> the quick start would not be held (flips)
+                const bool arm = LadderWindowPath(true, 0, false, true, LadderSwapOpenAgeMs(false, 1000.0, false, -1.0)) != LadderWindowPath(true, 0, false, true, qIn);
+                check(held && capped && both && none && coreOnly && arm,
+                      L"ladder (P729): the quick start is held like a swap (age from its traced start), capped at 3.5 s; the age is the larger of the traced and core spans (arm: core-only age flips)",
+                      std::format(L"held {} capped {} both {} none {} coreOnly {} arm {}", held, capped, both, none, coreOnly, arm));
             }
             {   // P683 (B2b-1): the cost memory survives a new graph (the landing swap), the ask epoch is set only on a fresh ask, a source change clears it
                 LadderCtl asked = LadderCtlDown({}, { false, 4, 3 }, false); asked.costPendingMs = 750.0;

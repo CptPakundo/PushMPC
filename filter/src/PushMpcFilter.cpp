@@ -3244,6 +3244,7 @@ private:
     std::atomic<bool> m_trQuick = false;   // P289: the traced span is a quick start's overlap (quick handover -> quick retire)
     uint32_t m_trSeenId = 0, m_trLines = 0;
     uint32_t m_admOverlapCapLoggedId = 0;   // P302: the overlap cap line, once per handover
+    uint32_t m_admHoldCapLoggedId = 0;      // P729: the swap hold cap line, once per swap
     bool m_trRetired = false;
     pm::AdmShadow m_trBuilt, m_trDesigned;
     void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) { m_trEndQpc = Qpc(); MarkTeardown("the swap or quick start ended (retire or abandon)"); } }   // the swap ends (retire or abandon)
@@ -6023,8 +6024,17 @@ void CPushMpcFilter::AdmissionTick()
         trace("stepped down", 2);
     };
     const bool screenOn = m_admQpState == 1 && !m_scrCnt.fallback;   // P456: the screen gate decides (not fallen back)
-    // P726: the backstop first (it steps even inside a swap); a swap hold is taken just before the window would be counted (below)
-    const pm::LadderWinPath winPath = pm::LadderWindowPath(screenOn, level, m_scrGate.Catastrophic(), trOpen || swapOpen);
+    // P726: the backstop first (it steps even inside a swap); a swap hold is taken just before the window would be counted (below).
+    // P729: the hold lasts at most kSwapHoldMaxMs per open swap (quick start included); past it the pre-P726 rules apply again
+    const double swapOpenMs = pm::LadderSwapOpenAgeMs(trOpen, trOpen && trStart ? QpcMs(q - trStart) : -1.0, swapOpen, swapMs);
+    const pm::LadderWinPath winPath = pm::LadderWindowPath(screenOn, level, m_scrGate.Catastrophic(), trOpen || swapOpen, swapOpenMs);
+    if ((trOpen || swapOpen) && winPath == pm::LadderWinPath::Judge && m_admHoldCapLoggedId != trId) {
+        m_admHoldCapLoggedId = trId;
+        Log(swapOpenMs >= 0.0
+            ? std::format("FG admission: {} open for {:.0f} ms, past the {:.0f} ms swap hold: windows judged by the P289 / P302 rules again (severe and late windows count) [P729]",
+                  trQuick ? "quick start" : "swap", swapOpenMs, pm::kSwapHoldMaxMs)
+            : std::string("FG admission: a swap is open but its age is unknown: no swap hold, windows judged by the P289 / P302 rules [P729]"));
+    }
     if (winPath == pm::LadderWinPath::Backstop) {
         row.gate = pm::ScrWhy::Catastrophic; ++m_scrCatastrophic;
         stepDown("catastrophic backstop: more than half the frames missing on screen for 2 s (steps even inside a swap)", true);
@@ -6034,8 +6044,8 @@ void CPushMpcFilter::AdmissionTick()
     if (pm::AdmissionOverlapPastCap(oldAttached, msSinceHandover) && m_admOverlapCapLoggedId != trId) {
         // P302 (P299 review 5): an old graph still attached past the cap: its windows are judged normally from here
         m_admOverlapCapLoggedId = trId;
-        Log(std::format("FG admission: {} overlap past the {:.0f} ms cap ({:.0f} ms since the handover, old graph still attached): windows judged by the normal rules once the swap closes (no ladder step while it is open, the backstop excepted) [P726]",
-            trQuick ? "quick start" : "swap", pm::kOverlapLeftOutCapMs, msSinceHandover));
+        Log(std::format("FG admission: {} overlap past the {:.0f} ms cap ({:.0f} ms since the handover, old graph still attached): windows judged by the normal rules (the swap hold ended {:.0f} ms after the swap start) [P729]",
+            trQuick ? "quick start" : "swap", pm::kOverlapLeftOutCapMs, msSinceHandover, pm::kSwapHoldMaxMs));
         if (trOn) Log(std::format("FG admission trace: overlap cap {:.0f} ms reached, judged normally from here", pm::kOverlapLeftOutCapMs));
     }
     if (const char* overlapWhy = pm::AdmissionOverlapLeftOut(oldAttached, swapOpen, msSinceHandover)) {
@@ -6082,7 +6092,7 @@ void CPushMpcFilter::AdmissionTick()
     if (winPath == pm::LadderWinPath::SwapHold) {
         // P726 (orchestrator 12-06): a swap is open (any: start..retire or abandon, the quick start included): the ladder takes no step at all
         // (no cost rung, half, 2X, rung 2, frame-rate rung or up-step) and this window is not counted (it measures the swap transient);
-        // supersedes the P289 3.5 s / severe and P302 past-cap rules while the swap stays open. The backstop above stays armed
+        // supersedes the P289 3.5 s / severe and P302 past-cap rules while the swap stays open, for at most kSwapHoldMaxMs (P729). The backstop above stays armed
         m_admGood = 0;
         trace("left out: a swap is open, the ladder takes no step [P726]", 2);
         return;

@@ -256,12 +256,24 @@ inline RungAvail LadderAvailLive(const LadderCtl& c, bool fast, int halfPub, int
 inline constexpr bool kLadderCostLive = false;
 // P726 (orchestrator 12-06): while ANY swap is open (start..retire or abandon, the quick start included) the ladder takes no step at all
 // (no cost rung, half, 2X, rung 2 or frame-rate rung, no up-step) and the window is not counted (it measures the swap transient); only the
-// catastrophic backstop (screen gate on, level < 2) steps, checked first. After the landing the windows are judged again, the cost rung first
+// catastrophic backstop (screen gate on, level < 2) steps, checked first. After the landing the windows are judged again, the cost rung first.
+// P729 (orchestrator 12-06 14:15): the hold is CAPPED at kSwapHoldMaxMs per open swap (the P289 excuse limit, = kSwapExcuseBeforeHandoverMs,
+// asserted in auto_test): past it, or with no known age, the windows take the pre-P726 path again (P289: severe and past-3.5 s windows count;
+// P302: an old graph attached past the overlap cap is judged normally). This also bounds the no-screen-gate case (no backstop) and the
+// handover-to-retire span, which no timer ends. The quick start counts as a swap, capped the same way (its age from the quick handover)
+inline constexpr double kSwapHoldMaxMs = 3500.0;
 enum class LadderWinPath { Judge, Backstop, SwapHold };
-inline LadderWinPath LadderWindowPath(bool screenOn, int level, bool catastrophic, bool anySwapOpen)
+// the open swap's age: the larger known age of the traced span (m_trSwapOpen from m_trSwapQpc: swap start, or the quick handover for the
+// quick start) and the core's overlap (m_swap from m_swapQpc); -1 if none is open or no age is known
+inline double LadderSwapOpenAgeMs(bool trOpen, double msSinceTrStart, bool swapOpen, double swapMs)
+{
+    const double a = trOpen ? msSinceTrStart : -1.0, b = swapOpen ? swapMs : -1.0;
+    return a > b ? a : b;
+}
+inline LadderWinPath LadderWindowPath(bool screenOn, int level, bool catastrophic, bool anySwapOpen, double msOpen)
 {
     if (screenOn && level < 2 && catastrophic) return LadderWinPath::Backstop;
-    return anySwapOpen ? LadderWinPath::SwapHold : LadderWinPath::Judge;
+    return anySwapOpen && msOpen >= 0.0 && msOpen < kSwapHoldMaxMs ? LadderWinPath::SwapHold : LadderWinPath::Judge;
 }
 // P681: stepDown's early return: no ordinary step while the half or the cost rung is pending (the backstop still steps)
 inline bool LadderStepHeld(const LadderCtl& c, bool backstop) { return !backstop && (c.pending || c.costPending); }
