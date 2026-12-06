@@ -6849,6 +6849,12 @@ void CPushMpcFilter::AutoLoop()
         }
         s.autoCap = m_autoCap;
         pm::Source src = SourceInfo();
+        // P583 (E): until an arm / disarm held pm::kRouteDwellMs, Decide sees the route term Auto last settled on (not the live
+        // one), so neither the measured-cost path nor an upgrade at a disarm acts on a state that may flap back
+        {
+            pm::RouteWatch rw0; { std::lock_guard<std::mutex> lk(m_routeLock); rw0 = m_route; }
+            if (!m_routeDwell.Settled(rw0.Counted(), QpcMs(Qpc())) && rw0.Counted() != m_routeSeen.counted) src.route = m_routeSeen.term;
+        }
         // P258/P264: a content class the running plan was not made with drives a plan change only once settled
         // (pm::ContentSettleGate: held long enough, a running majority of its windows, the image model agreeing when
         // present); until then Decide sees the plan's class, so a passing false reading never fires, and a real step-down
@@ -7147,7 +7153,8 @@ void CPushMpcFilter::AutoLoop()
         // only on an input change, a content settle, or while the running plan is over budget (admission level > 0 or rung 2)
         const bool lateral = !growStep && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr && cur.sr &&
                              LateralRank(cur) >= 0 && pm::LateralTrade(LateralRank(cur), LateralRank(next), int(cur.srQuality), int(next.srQuality));
-        const bool overNow = m_fgLevel.load() > 0 || m_rung2On.load();
+        // over budget admits only the trade that lowers FG quality (a raise still needs an input change or a settle)
+        const bool overNow = (m_fgLevel.load() > 0 || m_rung2On.load()) && LateralRank(next) < LateralRank(cur);
         if (lateral && !pm::LateralApplies(inputs, contentChange, overNow)) {
             if (m_lateralLoggedKey != GraphKey(next)) {
                 m_lateralLoggedKey = GraphKey(next);
