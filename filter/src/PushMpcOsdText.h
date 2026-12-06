@@ -12,6 +12,7 @@
 // versions from its end first, then whole segments from its end; the first segment is shortened at a word boundary
 // ("...") only if it alone does not fit. A name is never cut mid-word.
 #include "PushMpcAuto.h"
+#include "PushMpcOsdGraph.h"   // P878: OsdGraphHistBins for the layout's graph block
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -796,10 +797,25 @@ struct OsdLayout {
     float style[4] = {};                      // P871: headline pitch, row pitch (atlas px), corner radius (output px), 0 = the shader's osdStyle
     std::vector<OsdGlyphPos> glyphs;          // all lines, in order
     std::vector<std::pair<int, int>> lines;   // per line: first glyph, count
+    // P878 (graph programme R1b-2): the Stats graph block below the last text row, all edges in whole output px (left, top, right,
+    // bottom); all zero when graphH = 0. graph = the whole block (label gutter included); A = main graph, B = histogram (right of A,
+    // same y range), C = cadence strip, D = GPU track (both under A, A's x range). cols = A's width in px (one column per px),
+    // bins = OsdGraphHistBins(A's height).
+    float graph[4] = {}, graphA[4] = {}, graphB[4] = {}, graphC[4] = {}, graphD[4] = {};
+    int graphCols = 0, graphBins = 0;
 };
+// P878: U = one text line height (0.022 x output height). The block: gap .25 U + A + gap .25 U + C .6 U + gap .25 U + D .4 U;
+// OsdGraphBlockH(h) = the spec's 5.75 U with A = 4 U (aU = 3 gives the open-question-6 variant).
+inline float OsdGraphU(unsigned h) { return float(h) * 0.022f; }
+inline float OsdGraphBlockH(unsigned h, float aU = 4.0f) { return (aU + 1.75f) * OsdGraphU(h); }
 // P873: right = the top-right corner (the user's setting; top-left default): the same box mirrored, its right edge one margin
 // from the output's right edge; y, size, padding and style are the same as top-left
-inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const float (*glyph)[2], float cellH, unsigned w, unsigned h, bool right = false)
+// P878: graphH (output px, 0 = no graph = exactly the old layout) grows the box by graphH below the last text row; A's height =
+// graphH - 1.75 U. x: A starts one label gutter (kOsdLabelCol x 'M', where the axis numbers go) right of the text origin; B is 5 U
+// wide and ends at the text's right edge, 0.25 U right of A. Sizes are rounded once and placed from one rounded origin, so both
+// corners get the same px sizes. A is never narrower than 8 U: a narrower text block widens the box (before the corner mirror).
+inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const float (*glyph)[2], float cellH, unsigned w, unsigned h, bool right = false,
+                              float graphH = 0.0f)
 {
     OsdLayout o;
     float widest = 0.0f;
@@ -827,9 +843,28 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     o.box[3] = margin + 0.6f * pad + ((n >= 2 ? hp + float(n - 2) * rp : 0.0f) + cellH) * scale;   // the last line = one cell
     o.text[0] = margin + pad; o.text[1] = margin + 0.3f * pad; o.text[2] = scale; o.text[3] = 1.0f;
     o.style[0] = hp; o.style[1] = rp; o.style[2] = OsdCornerPx(h); o.style[3] = 0.0f;
+    const bool hasGraph = graphH > 0.0f;
+    const float U = OsdGraphU(h), gGap = std::round(0.25f * U), gBw = std::round(5.0f * U), gGut = std::round(tabX * scale);
+    const float gAh = std::max(1.0f, std::round(graphH - 1.75f * U)), gCh = std::round(0.6f * U), gDh = std::round(0.4f * U);
+    float gAw = 0.0f, gTop = 0.0f;
+    if (hasGraph) {   // P878: sizes + y (corner independent); the text bottom = the old box bottom minus its 0.3 pad
+        gAw = std::round(widest * scale) - gGut - gGap - gBw;
+        const float minA = std::round(8.0f * U);
+        if (gAw < minA) { o.box[2] += minA - gAw; gAw = minA; }
+        gTop = std::round(o.box[3] - 0.3f * pad);
+        o.box[3] += graphH;
+    }
     if (right) {   // P873: mirror x (box width and the text's offset inside the box unchanged)
         const float bw = o.box[2] - o.box[0];
         o.box[2] = float(w) - margin; o.box[0] = o.box[2] - bw; o.text[0] = o.box[0] + pad;
+    }
+    if (hasGraph) {   // P878: x from one rounded origin (the text's left edge)
+        const float x0 = std::round(o.text[0]), ax0 = x0 + gGut, ax1 = ax0 + gAw, bx0 = ax1 + gGap, bx1 = bx0 + gBw;
+        const float ay0 = gTop + gGap, ay1 = ay0 + gAh, cy0 = ay1 + gGap, cy1 = cy0 + gCh, dy0 = cy1 + gGap, dy1 = dy0 + gDh;
+        const float r[5][4] = { { x0, gTop, bx1, dy1 }, { ax0, ay0, ax1, ay1 }, { bx0, ay0, bx1, ay1 }, { ax0, cy0, ax1, cy1 }, { ax0, dy0, ax1, dy1 } };
+        float* dst[5] = { o.graph, o.graphA, o.graphB, o.graphC, o.graphD };
+        for (int i = 0; i < 5; ++i) for (int j = 0; j < 4; ++j) dst[i][j] = r[i][j];
+        o.graphCols = int(gAw); o.graphBins = int(OsdGraphHistBins(gAh));
     }
     return o;
 }

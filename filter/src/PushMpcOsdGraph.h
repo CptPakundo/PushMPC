@@ -13,8 +13,9 @@
 //    (3, 4, 6, 8x) at once; computed from the visible window, so it shrinks exactly when the tall frame leaves it; a value
 //    exactly at a step fits; above 8x the column is clipped and its value kept for the label.
 //  - OsdGraphTargetRuns: the target line per FG level (it steps where the level changed).
-//  - P876: OsdGraphStatsFor (avg / 1 % low / max over 4 s, 0.1 % low over 30 s), OsdGraphHistogram (30 s, square-root bars),
-//    OsdGraphStyles (amber / purple / step / busy per column), label strings and the time-source word.
+//  - P876: OsdGraphStatsFor (P878: avg / max over 4 s, 1 % low and 0.1 % low over 30 s), OsdGraphHistogram (30 s, square-root
+//    bars), OsdGraphStyles (amber / purple = dropped only / step / busy per column), label strings and the time-source word.
+//  - The ring holds 8191 usable entries: the "30 s" window covers 30 s up to ~273 fps and gets shorter above (8191 / fps s).
 #include <atomic>
 #include <cstdint>
 #include <cmath>
@@ -223,9 +224,10 @@ inline std::vector<OsdGraphTargetRun> OsdGraphTargetRuns(const std::vector<OsdGr
 }
 
 // ---- P876 (R1b-1) ----
-// Percentiles (ms, never fps): avg / "1 % low" (99th-percentile interval, nearest rank) / max over the 4 s points, "0.1 % low"
-// (99.9th) over the 30 s points. Drop marks (NaN) are not samples. 1 % low needs >= 100 samples, 0.1 % low >= 1000; else NaN ("-").
-// Note: at 24 fps 4 s holds ~95 points (1 % low stays "-"); the ring's 8191 entries make "30 s" shorter above ~273 fps.
+// Percentiles (ms, never fps): avg / max over the 4 s points; "1 % low" (99th-percentile interval, nearest rank) and "0.1 % low"
+// (99.9th) over the 30 s points (P878: 1 % low moved to 30 s, since 4 s at 24 fps holds only ~95 points). Drop marks (NaN) are not
+// samples. 1 % low needs >= 100 samples, 0.1 % low >= 1000; else NaN ("-"); 0.1 % low stays "-" at <= 33 fps (30 s < 1000 points).
+// The ring's 8191 entries make "30 s" shorter above ~273 fps.
 struct OsdGraphStats {
     unsigned n4 = 0, n30 = 0;
     double avgMs = NAN, low1Ms = NAN, maxMs = NAN, low01Ms = NAN;
@@ -253,7 +255,7 @@ inline OsdGraphStats OsdGraphStatsFor(const std::vector<OsdGraphPoint>& p4, cons
         double sum = 0; for (double v : a) sum += v;
         s.avgMs = sum / a.size(); s.maxMs = a.back();
     }
-    if (a.size() >= 100) s.low1Ms = OsdGraphNearestRank(a, 99, 100);
+    if (b.size() >= 100) s.low1Ms = OsdGraphNearestRank(b, 99, 100);   // P878: over 30 s
     if (b.size() >= 1000) s.low01Ms = OsdGraphNearestRank(b, 999, 1000);
     return s;
 }
@@ -280,7 +282,8 @@ inline OsdGraphHist OsdGraphHistogram(const std::vector<OsdGraphPoint>& p30, flo
 }
 
 // Colour rules (no green). Amber: a sample more than max(1 ms, 25 % of a refresh period) over ITS OWN target (strictly greater;
-// refresh unknown -> 1 ms). Purple mark: a dropped or late frame in the column. Step marker: a FG step-down / up in the column.
+// refresh unknown -> 1 ms). Purple mark: a DROPPED frame in the column only (P878: a late one is already amber by the excess rule;
+// one meaning per colour). Step marker: a FG step-down / up in the column.
 // Busy band: a reload / swap in progress; carried across columns without any frame until a frame says otherwise.
 inline double OsdGraphAmberOverMs(double refreshHz) { return std::max(1.0, refreshHz > 0 ? 250.0 / refreshHz : 0.0); }
 inline bool OsdGraphSampleAmber(double ms, double targetMs, double refreshHz) { return !std::isnan(ms) && ms - targetMs > OsdGraphAmberOverMs(refreshHz); }
@@ -297,7 +300,7 @@ inline std::vector<OsdGraphStyle> OsdGraphStyles(const std::vector<OsdGraphColum
         s.busy = busy;
         if (k.colFlags & kOsdColNoData) continue;
         s.amber = double(k.excessMs) > over;
-        s.purple = (k.frameFlags & (kOsdFlDropped | kOsdFlLate)) != 0;
+        s.purple = (k.frameFlags & kOsdFlDropped) != 0;   // P878: drops only
         s.step = (k.frameFlags & kOsdFlStep) != 0;
     }
     return st;
@@ -325,8 +328,8 @@ inline std::wstring OsdGraphMsText(double ms)
 }
 inline std::wstring OsdGraphStatsText(const OsdGraphStats& s)
 {
-    return L"avg " + OsdGraphMsText(s.avgMs) + L"  1 % low " + OsdGraphMsText(s.low1Ms) + L"  max " + OsdGraphMsText(s.maxMs)
-         + L" ms  30 s 0.1 % low " + OsdGraphMsText(s.low01Ms);
+    return L"avg " + OsdGraphMsText(s.avgMs) + L"  max " + OsdGraphMsText(s.maxMs) + L" ms  30 s: 1 % low " + OsdGraphMsText(s.low1Ms)
+         + L"  0.1 % low " + OsdGraphMsText(s.low01Ms);   // P878: avg / max over 4 s, both lows over 30 s
 }
 // Which time the graph plots and the word for it: MPC Video Renderer presents on the delivery thread, so q1 = "presented";
 // any other renderer: q0 = "handed to the renderer".

@@ -3656,6 +3656,49 @@ int main()
                 const OsdLayout R1 = OsdLayoutFor({ L"abc" }, adv, 48.0f, 1920, 1080, true), R4 = OsdLayoutFor({ L"abc" }, adv, 48.0f, 3840, 2160, true);
                 check(okC && std::fabs((3840.0f - R4.box[0]) - 2.0f * (1920.0f - R1.box[0])) < 1e-2f && OsdLayoutFor({}, adv, 48.0f, 1920, 1080, true).box[2] == 0.0f,
                       L"P873 top-right corner: the top-left box mirrored at 1080p and 4K (same size, y, text offset, style), right edge = width - margin, 4K = 2x, no lines = no box", badC);
+                // P878 (R1b-2): the graph block. Advance 20, cell 48; one 80-char line + 8 short ones (a Stats-like 9 rows).
+                // Hand-computed px sizes: 1080p U 23.76 -> gap 6, A 95 high, C 14, D 10, B 119 wide, gutter round(170 x .495) = 84,
+                // A wide round(792) - 84 - 6 - 119 = 583 (bins 47); 4K U 47.52 -> gap 12, A 190, C 29, D 19, B 238, gutter 168,
+                // A 1584 - 168 - 12 - 238 = 1166 (bins 95). 4K is NOT 2x 1080p after snapping (C 14 / 29, D 10 / 19).
+                // graphH 0 = the old layout exactly (the six layout rows above run with it) and no graph rects.
+                bool okG = true; std::wstring badG;
+                std::vector<std::wstring> gl = { std::wstring(80, L'a') };
+                for (int k = 0; k < 8; ++k) gl.push_back(L"bb");
+                struct GE { unsigned h; float gap, ah, ch, dh, bw, gut, aw; int bins; };
+                for (const GE e : { GE{ 1080u, 6, 95, 14, 10, 119, 84, 583, 47 }, GE{ 2160u, 12, 190, 29, 19, 238, 168, 1166, 95 } }) {
+                    const unsigned ww = e.h * 16 / 9;
+                    const float gh = OsdGraphBlockH(e.h), sc2 = float(e.h) * 0.022f / 48.0f, pd = 0.35f * 48.0f * sc2;
+                    const OsdLayout L0 = OsdLayoutFor(gl, adv, 48.0f, ww, e.h), Lz = OsdLayoutFor(gl, adv, 48.0f, ww, e.h, false, 0.0f);
+                    const OsdLayout LG = OsdLayoutFor(gl, adv, 48.0f, ww, e.h, false, gh), RG = OsdLayoutFor(gl, adv, 48.0f, ww, e.h, true, gh);
+                    const float zero[4] = {};
+                    bool ok = std::memcmp(L0.box, Lz.box, sizeof(L0.box)) == 0 && std::memcmp(L0.text, Lz.text, sizeof(L0.text)) == 0
+                        && std::memcmp(L0.graph, zero, sizeof(zero)) == 0 && std::memcmp(L0.graphA, zero, sizeof(zero)) == 0 && L0.graphCols == 0 && L0.graphBins == 0;
+                    for (const OsdLayout* p : { &LG, &RG }) {
+                        const OsdLayout& G = *p;
+                        const float* A = G.graphA; const float* B = G.graphB; const float* C = G.graphC; const float* D = G.graphD;
+                        const float gTop = std::round(L0.box[3] - 0.3f * pd);
+                        ok = ok && G.box[1] == L0.box[1] && std::fabs(G.box[3] - (L0.box[3] + gh)) < 1e-3f && std::fabs((G.box[2] - G.box[0]) - (L0.box[2] - L0.box[0])) < 1e-3f
+                            && std::memcmp(G.text + 1, L0.text + 1, 3 * sizeof(float)) == 0 && G.glyphs.size() == L0.glyphs.size()
+                            && G.graph[1] == gTop && A[1] - gTop == e.gap && A[3] - A[1] == e.ah && A[2] - A[0] == e.aw && A[0] - G.graph[0] == e.gut
+                            && G.graph[0] == std::round(G.text[0]) && B[0] - A[2] == e.gap && B[2] - B[0] == e.bw && B[1] == A[1] && B[3] == A[3]
+                            && C[0] == A[0] && C[2] == A[2] && C[1] - A[3] == e.gap && C[3] - C[1] == e.ch && D[0] == A[0] && D[2] == A[2]
+                            && D[1] - C[3] == e.gap && D[3] - D[1] == e.dh && G.graph[2] == B[2] && G.graph[3] == D[3] && D[3] <= G.box[3]
+                            && std::fabs(B[2] - (G.box[2] - pd)) <= 1.0f && G.graphCols == int(e.aw) && G.graphBins == e.bins;
+                        for (const float* r : { G.graph, A, B, C, D }) for (int j = 0; j < 4; ++j) ok = ok && r[j] == std::round(r[j]);
+                    }
+                    ok = ok && std::fabs(RG.box[2] - (float(ww) - float(e.h) * 0.015f)) < 1e-3f && LG.box[0] == L0.box[0];
+                    if (!ok) { okG = false; badG += std::format(L"[{}p A {}x{} at {},{} B {} C {} D {} cols {} bins {} box {:.2f}-{:.2f}] ", e.h, LG.graphA[2] - LG.graphA[0],
+                        LG.graphA[3] - LG.graphA[1], LG.graphA[0], LG.graphA[1], LG.graphB[2] - LG.graphB[0], LG.graphC[3] - LG.graphC[1], LG.graphD[3] - LG.graphD[1],
+                        LG.graphCols, LG.graphBins, LG.box[1], LG.box[3]); }
+                }
+                // a narrow text block ("abc") widens the box so A keeps 8 U (190 px at 1080p), both corners; A = 3 U variant (graphH 4.75 U)
+                const OsdLayout N0 = OsdLayoutFor({ L"abc" }, adv, 48.0f, 1920, 1080), NL = OsdLayoutFor({ L"abc" }, adv, 48.0f, 1920, 1080, false, OsdGraphBlockH(1080));
+                const OsdLayout NR = OsdLayoutFor({ L"abc" }, adv, 48.0f, 1920, 1080, true, OsdGraphBlockH(1080)), N3 = OsdLayoutFor(gl, adv, 48.0f, 1920, 1080, false, OsdGraphBlockH(1080, 3.0f));
+                const bool okN = NL.graphCols == 190 && NR.graphCols == 190 && std::fabs(NL.box[2] - (N0.box[2] + 369.0f)) < 1e-3f && NL.box[0] == N0.box[0]
+                    && std::fabs(NR.box[2] - (1920.0f - 16.2f)) < 1e-3f && std::fabs((NR.box[2] - NR.box[0]) - (NL.box[2] - NL.box[0])) < 1e-3f
+                    && NR.graphA[3] - NR.graphA[1] == 95.0f && N3.graphA[3] - N3.graphA[1] == 71.0f && N3.graphBins == 35 && N3.graphCols == 583;
+                check(okG && okN, L"P878 graph layout: graphH 0 = the old box and no graph; 1080p / 4K px sizes (A 4 U x text width - gutter - gap - B, B 5 U, C .6 U, D .4 U, gaps .25 U), whole px, same sizes in both corners, cols = A px, bins = A px / 2; narrow text widens to A = 8 U; A = 3 U variant",
+                      badG + std::format(L"narrow cols {} / {} box {:.2f} vs {:.2f}; 3U A {} bins {}", NL.graphCols, NR.graphCols, NL.box[2], N0.box[2], N3.graphA[3] - N3.graphA[1], N3.graphBins));
                 // the setting: registry string TopRight / TopLeft, anything else = top-left (the default)
                 Settings sd;
                 check(sd.osdCorner == OsdCorner::TopLeft && ParseOsdCorner(L"TopRight") == OsdCorner::TopRight && ParseOsdCorner(L"topright") == OsdCorner::TopRight
@@ -3793,12 +3836,20 @@ int main()
                     for (int k = 0; k < drops; ++k) { OsdGraphPoint p; p.flags = kOsdFlDropped; v.insert(v.begin() + k * 7, p); } return v; };
                 const OsdGraphStats s100 = OsdGraphStatsFor(Set(100, 5), Set(100, 5)), s99 = OsdGraphStatsFor(Set(99, 0), Set(99, 0));
                 const OsdGraphStats s1k = OsdGraphStatsFor(Set(1000, 3), Set(1000, 3)), s999 = OsdGraphStatsFor(Set(999, 0), Set(999, 0)), s0 = OsdGraphStatsFor({}, {});
+                // P878: avg / max over 4 s, both lows over 30 s; DIFFERENT 4 s and 30 s sets so a swap of the two inputs fails:
+                // 4 s = 1..100, 30 s = 1001..2000 -> avg 50.5, max 100, 1 % low 1990, 0.1 % low 1999; the 24 fps case: 4 s = 95
+                // points (1..95), 30 s = 720 points (1..720) -> 1 % low 713 (rank ceil(712.8)), 0.1 % low '-'
+                auto AddMs = [](std::vector<OsdGraphPoint> v, double d) { for (auto& p : v) p.ms += d; return v; };
+                const OsdGraphStats sDj = OsdGraphStatsFor(Set(100, 2), AddMs(Set(1000, 4), 1000.0)), st24 = OsdGraphStatsFor(Set(95, 0), Set(720, 0));
                 check(s100.n4 == 100 && s100.avgMs == 50.5 && s100.low1Ms == 99.0 && s100.maxMs == 100.0 && std::isnan(s100.low01Ms)
                       && s99.avgMs == 50.0 && s99.maxMs == 99.0 && std::isnan(s99.low1Ms) && s1k.n30 == 1000 && s1k.low1Ms == 990.0 && s1k.low01Ms == 999.0
                       && std::isnan(s999.low01Ms) && s999.low1Ms == 990.0 && std::isnan(s0.avgMs) && std::isnan(s0.maxMs)
-                      && OsdGraphStatsText(s100) == L"avg 50.50  1 % low 99.00  max 100.00 ms  30 s 0.1 % low -" && OsdGraphStatsText(s0) == L"avg -  1 % low -  max - ms  30 s 0.1 % low -",
-                      L"P876 percentiles: 1..100 ms -> avg 50.5, 1 % low 99, max 100; 99 samples -> 1 % low '-'; 1..1000 -> 0.1 % low 999; 999 -> '-'; drops ignored",
-                      OsdGraphStatsText(s100) + L" | " + OsdGraphStatsText(s1k));
+                      && sDj.n4 == 100 && sDj.n30 == 1000 && sDj.avgMs == 50.5 && sDj.maxMs == 100.0 && sDj.low1Ms == 1990.0 && sDj.low01Ms == 1999.0
+                      && st24.avgMs == 48.0 && st24.maxMs == 95.0 && st24.low1Ms == 713.0 && std::isnan(st24.low01Ms)
+                      && OsdGraphStatsText(s100) == L"avg 50.50  max 100.00 ms  30 s: 1 % low 99.00  0.1 % low -" && OsdGraphStatsText(s0) == L"avg -  max - ms  30 s: 1 % low -  0.1 % low -"
+                      && OsdGraphStatsText(sDj) == L"avg 50.50  max 100.00 ms  30 s: 1 % low 1990.00  0.1 % low 1999.00",
+                      L"P876 / P878 percentiles: avg / max over 4 s, 1 % low and 0.1 % low over 30 s (different sets: a swap fails); 99 samples -> '-'; 24 fps (95 in 4 s, 720 in 30 s) -> 1 % low 713, 0.1 % low '-'; drops ignored",
+                      OsdGraphStatsText(sDj) + L" | " + OsdGraphStatsText(st24));
                 // (12) histogram: 64 px graph -> 32 bins of 1 ms on a 32 ms top; 13.0 on an edge goes up (bin 13), 12.999 -> 12,
                 // 32.0 (= top) -> last bin not clipped, 40 -> last bin clipped; 95 x 20.5 -> bin 20; a drop is not counted; sum = N
                 std::vector<OsdGraphPoint> ph2;
@@ -3821,14 +3872,23 @@ int main()
                 const auto cc6 = OsdGraphColumns({ Pt(0.5, 13.889, 13.889, kOsdFlStep), Pt(1.5, 15.0, 13.889, kOsdFlLate), Pt(2.5, NAN, 13.889, kOsdFlDropped | kOsdFlBusy),
                                                    Pt(4.5, 13.889, 13.889, 0) }, 6.0, 6);
                 const auto y240 = OsdGraphStyles(cc6, 240.0), y60 = OsdGraphStyles(cc6, 60.0);
-                const bool colOk = !y240[0].amber && y240[0].step && !y240[0].purple && !y240[0].busy && y240[1].amber && y240[1].purple && !y240[1].step
+                // P878: purple = dropped only (the late frame in column 1 is amber, not purple). Mixed targets inside ONE column (a FG
+                // step within it): col 0 = 13.0 on 10.417 then 13.889 on 13.889 -> excess 2.583 (amber at 240 Hz); col 1 = 13.889 on
+                // 13.889 then 10.5 on 10.417 -> excess 0.083, not amber (column max - column target would wrongly say 3.472)
+                const auto ccM = OsdGraphColumns({ Pt(0.2, 13.0, 10.417, 0), Pt(0.6, 13.889, 13.889, kOsdFlStep), Pt(1.2, 13.889, 13.889, 0),
+                                                   Pt(1.6, 10.5, 10.417, kOsdFlStep) }, 2.0, 2);
+                const auto yM = OsdGraphStyles(ccM, 240.0);
+                const bool mixOk = ccM.size() == 2 && ccM[0].count == 2 && ccM[1].count == 2 && std::fabs(ccM[0].excessMs - 2.583f) < 1e-3f
+                    && std::fabs(ccM[1].excessMs - 0.083f) < 1e-3f && yM[0].amber && !yM[1].amber && yM[0].step && yM[1].step && !yM[0].purple && !yM[1].purple;
+                const bool colOk = mixOk && !y240[0].amber && y240[0].step && !y240[0].purple && !y240[0].busy && y240[1].amber && !y240[1].purple && !y240[1].step
                     && y240[2].purple && y240[2].busy && y240[2].amber && y240[3].busy && !y240[3].purple && !y240[4].busy && !y240[4].amber && !y240[5].busy
-                    && !y60[1].amber && y60[1].purple && OsdGraphSampleAmber(13.889, 10.417, 240.0) && !OsdGraphSampleAmber(13.889, 13.889, 240.0)
+                    && !y60[1].amber && !y60[1].purple && y60[2].purple && OsdGraphSampleAmber(13.889, 10.417, 240.0) && !OsdGraphSampleAmber(13.889, 13.889, 240.0)
                     && std::fabs(OsdGraphAmberOverMs(240.0) - 1.041667) < 1e-5 && std::fabs(OsdGraphAmberOverMs(60.0) - 4.166667) < 1e-5
                     && OsdGraphAmberOverMs(500.0) == 1.0 && OsdGraphAmberOverMs(0.0) == 1.0 && !OsdGraphSampleAmber(11.0, 10.0, 0.0) && OsdGraphSampleAmber(11.01, 10.0, 0.0)
                     && !OsdGraphSampleAmber(NAN, 13.889, 240.0);
-                check(colOk, L"P876 colours: amber only over the sample's own target + max(1 ms, 25 % refresh) (strict), purple for dropped / late, step marker, busy band carried over empty columns",
-                      std::format(L"amber {} {} {} {} {} {}", int(y240[0].amber), int(y240[1].amber), int(y240[2].amber), int(y240[3].amber), int(y240[4].amber), int(y240[5].amber)));
+                check(colOk, L"P876 / P878 colours: amber only over the sample's own target + max(1 ms, 25 % refresh) (strict), also with two targets in one column; purple for dropped only (late = amber); step marker, busy band carried over empty columns",
+                      std::format(L"amber {} {} {} {} {} {}, mixed excess {:.4f} / {:.4f}", int(y240[0].amber), int(y240[1].amber), int(y240[2].amber), int(y240[3].amber), int(y240[4].amber), int(y240[5].amber),
+                                  ccM.empty() ? 0.0f : ccM[0].excessMs, ccM.size() < 2 ? 0.0f : ccM[1].excessMs));
                 // (14) labels: axis "34.7" / "13.9" / "0" at the 2.5x default; clipped stall: "111" / "13.9" / "0" / "208"; one decimal
                 // below 100 ms, whole ms from 100; ASCII only, within the 64 glyph slots; the time-source word per renderer
                 const auto lb = OsdGraphAxisLabels(se), lc = OsdGraphAxisLabels(sc);
