@@ -944,14 +944,14 @@ struct PushCore {
     bool debandWanted() const { return debandEligible && haveSettings && settings.deband != 0; }
     // ---- TEST ONLY (P384, PUSHMPC_TEST_GRAIN_METER=1, grain_meter_capture.h): the grain meter's tile capture ----
     // The 16 tiles of the source frames of up to 4 triplets per shot are copied (the caller's slice, before the deband) into
-    // one of 2 staging textures (3 slots of 4 x 4 tiles stacked: 2048 x 6144, the source's format) and read back with
+    // one of 3 staging textures (P533; was 2) (3 slots of 4 x 4 tiles stacked: 2048 x 6144, the source's format) and read back with
     // DO_NOT_WAIT from 2 submits after the triplet's last copy on. P386: the mapped staging goes to the meter's worker thread
     // (grain_meter.h), which checksums and converts it, releases it (unmapped here on a later submit) and runs the meter maths.
     struct GmStage { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11Texture2D> dtex; ComPtr<ID3D11ShaderResourceView> dsrv; /* P515 TEST ONLY: GPU meter align source (DEFAULT, luma SRV) */ int state = 0; /* 0 free, 1 filling, 2 waiting, 3 mapped (worker reading) */ uint64_t shot = 0; int triplet = -1; uint64_t lastCopy = 0; int misses = 0;
                      std::shared_ptr<pushmpc::grainmeter::TripFlows> flows; /* P520 TEST ONLY: this triplet's GPU flows for the worker */ Clock::time_point t0{}; /* P520: its shot's first frame */
                      int feedEnt = -1; /* P532 TEST ONLY: the GPU meter feed ring entry whose flows this staging waits for (-1 none) */
                      std::atomic<int> released{0}; GmStage() = default; GmStage& operator=(GmStage&&) = delete; };
-    GmStage gmStage[2];
+    GmStage gmStage[3];   // P533: 3 (was 2): with the never-wait GPU feed a staging waits for its flows; at a real submit rate 2 skipped triplets (P533 PGSN)
     DXGI_FORMAT gmFormat = DXGI_FORMAT_UNKNOWN; uint32_t gmW = 0, gmH = 0;
     pushmpc::grainmeter::ShotClock gmClock;   // reset at open and close (the first shot of a stream is shot 1)
     pushmpc::grainmeter::CutDedupe gmDedupe;   // P530 TEST ONLY: one cut seen by the guard and the merge flag starts one shot (reset with gmClock)
@@ -1040,8 +1040,8 @@ struct PushCore {
             }
             std::string at;
             for (int j = 0; j < gm::kTiles; ++j) { gm::TileOrigin(vw, vh, j, x, y); at += std::format(" ({},{})", x, y); }
-            veyra::log::info("pushcore", std::format("TEST ONLY grain meter capture on: {}x{} (texture {}x{}) format {}, 16 tiles 512x512 at (x,y){}; triplets at frames 3-5, 9-11, 15-17, 21-23 of each shot, 2 staging textures",
-                vw, vh, sd.Width, sd.Height, int(sd.Format), at));
+            veyra::log::info("pushcore", std::format("TEST ONLY grain meter capture on: {}x{} (texture {}x{}) format {}, 16 tiles 512x512 at (x,y){}; triplets at frames 3-5, 9-11, 15-17, 21-23 of each shot, {} staging textures",
+                vw, vh, sd.Width, sd.Height, int(sd.Format), at, std::size(gmStage)));
             if (gpuMeterAlignTest() && gmAInit()) veyra::log::info("pushcore", std::format("TEST ONLY GPU meter align: the double align set is ready (RC {} RF {}); the GPU vs CPU meter align gate (P516..P518) runs on the first N triplets",
                 pushmpc::grainmeter::ref::fe::kMeterRC, pushmpc::grainmeter::ref::fe::kMeterRF));
         }
@@ -1765,7 +1765,7 @@ struct PushCore {
         for (int i = 0; i < kGmAFeedRing; ++i) {
             GmAFeedEnt& e = gmAF[i];
             if (e.state == 0) continue;
-            GmStage* st = (e.stage >= 0 && e.stage < 2) ? &gmStage[e.stage] : nullptr;
+            GmStage* st = (e.stage >= 0 && e.stage < int(std::size(gmStage))) ? &gmStage[e.stage] : nullptr;
             if (!st || st->feedEnt != i || st->state != 2 || st->shot != e.shot || st->triplet != e.triplet) {   // its staging was dropped or reused
                 veyra::log::info("pushcore", std::format("TEST ONLY GPU meter flows: shot {} triplet {}: feed ring entry {} freed (its staging is gone)", e.shot, e.triplet, i));
                 if (st && st->feedEnt == i) st->feedEnt = -1;
