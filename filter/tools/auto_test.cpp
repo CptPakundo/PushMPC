@@ -1296,6 +1296,24 @@ int main()
                       L"NR drop-down: an Import keeps PushFPS's exact tone / structure until another strength is picked",
                       std::format(L"{:.2f}/{:.2f} other {:.2f}", same.nrTone, same.nrStructure, other.nrTone));
             }
+            {   // Import -> Apply uses the import up: the saved exact values still read back, but after another strength is applied,
+                // going back to the imported strength no longer restores PushFPS's values (an uncleared import would)
+                NrImported in{ true, NearestStrength(0.55f, 0.65f), 0.55f, 0.65f };
+                const NrImported kept = in;
+                Settings none; none.strength = in.strength;                                     // nothing exact stored yet
+                Settings page; page.strength = in.strength; KeepNrExact(page, none); KeepNrImported(page, in);
+                Settings stored = page; NrImportApplied(in);                                    // Apply: saved, import used up
+                const CleanStrength imp = kept.strength;                                         // the cleared import no longer names it
+                Settings again; again.strength = imp; KeepNrExact(again, stored); KeepNrImported(again, in);
+                Settings other; other.strength = imp == CleanStrength::Strong ? CleanStrength::Subtle : CleanStrength::Strong;
+                KeepNrExact(other, stored); KeepNrImported(other, in); stored = other;          // another strength applied
+                Settings back; back.strength = imp; KeepNrExact(back, stored); KeepNrImported(back, in);
+                Settings backOld; backOld.strength = imp; KeepNrExact(backOld, stored); KeepNrImported(backOld, kept);
+                check(page.nrTone == 0.55f && !in.valid && again.nrTone == 0.55f && again.nrStructure == 0.65f && back.nrTone < 0 && back.nrStructure < 0 &&
+                      backOld.nrTone == 0.55f,
+                      L"NR drop-down: Apply uses up an Import (saved values stay; another strength and back drops them)",
+                      std::format(L"again {:.2f}/{:.2f} back {:.2f}/{:.2f} uncleared {:.2f}", again.nrTone, again.nrStructure, back.nrTone, back.nrStructure, backOld.nrTone));
+            }
             {   // the general Auto never turns NR on: both presets, at low bitrate with headroom (1080p and 4K)
                 Settings sm; sm.preset = AutoPreset::Smoothness;
                 const Choice v1 = Decide({}, low1080, d60, {}, {}), s1 = Decide(sm, low1080, d60, {}, {});

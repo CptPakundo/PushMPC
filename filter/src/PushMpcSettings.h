@@ -291,6 +291,9 @@ inline void KeepNrImported(Settings& page, const NrImported& in)
     page.nrTone = NrUnit(in.tone) ? in.tone : -1.0f;
     page.nrStructure = NrUnit(in.structure) ? in.structure : -1.0f;
 }
+// After a successful Apply: the import's exact values are saved now (KeepNrExact keeps them), so the import is used up;
+// a later strength change and back no longer restores PushFPS's values
+inline void NrImportApplied(NrImported& in) { in = {}; }
 // Custom's exact tone / structure: 0..1; empty, unparsable or out of range = -1 (from the strength preset)
 inline float ParseNrUnit(const std::wstring& s)
 {

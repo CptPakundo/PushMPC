@@ -300,7 +300,7 @@ Experimental means built in, but not yet confirmed on the hardware it is for:
   frame generation model through a community port, where its files are installed. Auto picks it only when its
   measurement shows it keeps up with your video.
 
-Auto never turns Neural Rendering on (see Settings). It runs on Windows (not in VLC or Kodi). GeForce RTX 50 cards
+The general Auto never turns Neural Rendering on (see Settings). It runs on Windows (not in VLC or Kodi). GeForce RTX 50 cards
 can use NVIDIA's own version; RTX 20 to 40 and the Radeon cards use community builds, which Setup installs. It is
 heavy on every card.
 

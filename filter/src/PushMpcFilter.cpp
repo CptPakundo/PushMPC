@@ -8239,7 +8239,7 @@ public:
     HRESULT ApplyImpl()
     {
         const pm::Settings s = Read();
-        pm::SaveSettings(s);
+        if (pm::SaveSettings(s)) pm::NrImportApplied(m_nrImported);   // saved: the import's exact values live in the registry now
         g_settingsSerial++;
         Log(std::format("property page: settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, clean up {}, SDR to HDR {}, FG quality {}, upscale to {}, clean-up strength {}, "
             "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {})",
