@@ -80,6 +80,10 @@ Modify > Update). On Linux, run the new release's `setup.sh`; on a Mac, `brew up
 - Capture mode (for players PushMPC can't plug into) is a preview. It is a little behind the sound and can't show
   copy-protected video.
 - Mac support is a preview.
+- Mac noise reduction (off by default) is Experimental: it hasn't run on a real Mac yet.
+- Experimental, not yet confirmed on the hardware it is for: DLSS frame generation on RTX 20 (a community build,
+  kept only if its first try works), the VFG High model (community port; Auto picks it only when its measurement
+  shows it keeps up), and on RTX 40 the faster Low model a late frame can use at High.
 - Steady logos is Auto on a Mac and with NVIDIA cards on Linux too, but hasn't been tried on that hardware yet.
 - In mpv older than 0.39, the first few frames of each video play without PushMPC.
 - When saving a video with mpv (`mpv --o=...`), mpv ignores your `mpv.conf`: add `--include=<path to your mpv.conf>`

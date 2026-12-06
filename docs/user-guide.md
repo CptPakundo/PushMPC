@@ -110,7 +110,7 @@ gets a short test picture to check that PushMPC really makes extra frames there:
 - In mpv, IINA, VLC and Plex, PushMPC uses Apple's own frame interpolation (macOS 15.4 or newer) when your Mac can run
   it. Otherwise it uses the graphics chip, and if that isn't possible, the processor.
 - **Auto aims for** (Prefer visuals or Prefer smoothness) isn't available on a Mac yet, in any of these players.
-- Noise reduction (experimental, off by default): on macOS 26, mpv, IINA and Plex can use Apple's own video noise
+- Noise reduction (Experimental, off by default): on macOS 26, mpv, IINA and Plex can use Apple's own video noise
   filter. Turn it on with `CleanUp=On` in `~/.config/pushmpc/settings.ini`; `CleanUpStrength=Subtle`, `Balanced` (the
   default) or `Strong` sets how hard it works. It stays off unless you turn it on, because film grain is part of the
   picture. It hasn't run on a real Mac yet. VLC doesn't use it, and neither does IINA when it plays without hardware
@@ -281,7 +281,7 @@ Auto tries the methods in this order and uses the best one your card keeps up wi
 | GeForce RTX 50 | NVIDIA frame generation, then DLSS frame generation, PushFlow, FSR | RTX Video Super Resolution | yes |
 | GeForce RTX 40 🧪 | NVIDIA frame generation, then DLSS frame generation, PushFlow, FSR | RTX Video Super Resolution | yes |
 | GeForce RTX 30 🧪 | NVIDIA frame generation, then DLSS frame generation, PushFlow, FSR | RTX Video Super Resolution | yes |
-| GeForce RTX 20 🧪 | DLSS frame generation, then PushFlow, NVIDIA optical flow, FSR | RTX Video Super Resolution | yes |
+| GeForce RTX 20 🧪 | DLSS frame generation (community build, Experimental), then PushFlow, NVIDIA optical flow, FSR | RTX Video Super Resolution | yes |
 | GeForce GTX 16 / 10 🧪 | PushFlow, then NVIDIA optical flow (GTX 16), FSR | RTX Video Super Resolution on GTX 16, else NIS | – |
 | Intel 🧪 | PushFlow, then FSR | NIS | – |
 | Radeon RX 9000 🧪 | PushFlow, then FSR 4, AMD Fluid Motion | FSR | yes |
@@ -289,6 +289,16 @@ Auto tries the methods in this order and uses the best one your card keeps up wi
 
 So far PushMPC has been tried by hand only on a GeForce RTX 50 card, on Windows. The cards marked 🧪 are a preview:
 Auto checks what your card runs well and picks from that, but PushMPC hasn't been tried on such a card yet.
+
+Experimental means built in, but not yet confirmed on the hardware it is for:
+
+- **DLSS frame generation on RTX 20** comes from a community build that Setup installs. PushMPC tries it once and keeps
+  it only if that first try works; otherwise it uses the next method in the list.
+- **RTX 40, NVIDIA frame generation at High:** a late frame can use the faster Low model. Not yet tried on an RTX 40
+  card.
+- **VFG High model (community port):** in mpv and the players that use PushMPC's mpv route, PushMPC can run NVIDIA's
+  frame generation model through a community port, where its files are installed. Auto picks it only when its
+  measurement shows it keeps up with your video.
 
 Auto never turns Neural Rendering on (see Settings). It runs on Windows (not in VLC or Kodi). GeForce RTX 50 cards
 can use NVIDIA's own version; RTX 20 to 40 and the Radeon cards use community builds, which Setup installs. It is
