@@ -263,8 +263,10 @@ class Pushmpc < Formula
     # --extract; pushmpc-setup links it into the pmml models folder, where pmml looks first
     vfg_py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"
     resource("nvidia-vfx-wheel").stage do
-      system vfg_py, "-I", buildpath/"packaging/homebrew/vfg-table.py",
-             "nvvfx/libs/libnvVFXVideoFrameGeneration.so", pkgshare/"pmml/models/fgxema32.table"
+      # Homebrew stages a .whl as is (copied, not unpacked): take only the library out of it first
+      vfg_lib = "nvvfx/libs/libnvVFXVideoFrameGeneration.so"
+      system "/usr/bin/unzip", "-q", "-o", Dir["*.whl"].first, vfg_lib unless File.exist?(vfg_lib)
+      system vfg_py, "-I", buildpath/"packaging/homebrew/vfg-table.py", vfg_lib, pkgshare/"pmml/models/fgxema32.table"
     end
 
     # ArtCNN (MIT): the pinned ONNX files become the Metal engine's .pmnn weights (next to the plugin, where the
