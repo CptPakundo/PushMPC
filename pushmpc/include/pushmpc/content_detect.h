@@ -1679,8 +1679,9 @@ public:
     static constexpr double kDoubledQ = 0.25;  // line-doubled frame: one row phase's pair difference this far below the other's
     // the routes that measure while playing (the DirectShow filter, mpv, VLC): a still picture shows no combing whatever
     // its fields, so after this many frames without a verdict (~10 s) the stream counts as progressive. The routes that
-    // probe ahead (Kodi, a VapourSynth clip of known length) read kProbeFlagged frames when the stream's own flags say
-    // progressive, kProbe otherwise (the flags are a prior that sizes the look, never the verdict).
+    // probe ahead (Kodi, a VapourSynth clip of known length) read kProbe frames; kProbeFlagged when the stream STATES
+    // progressive (Kodi: the stream's field_order AV_FIELD_PROGRESSIVE; a decoder default never counts). The flags are a
+    // prior that sizes the look, never the verdict.
     static constexpr int kGiveUp = 240, kProbe = 400, kProbeFlagged = 120;
     enum Verdict { kMeasuring = 0, kProgressive = 1, kInterlaced = 2 };
     void Reset() { *this = CombMeter(); }

@@ -974,7 +974,8 @@ static picture_t *HwIn(filter_t *f, struct filter_sys_t *sys, picture_t *cur)
 /* ---- interlaced input. Measured in the picture as every PushMPC route measures it (pm_comb.h: content_detect.h's
  * CombMeter on the native luma, 24 moving frames, half or more combed = interlaced; PM_COMB_GIVE_UP pictures without
  * enough motion count as progressive); the decoder's b_progressive is only logged (encoders flag progressive pictures
- * as interlaced too). VLC's own deinterlacer runs after this filter in the static chain (the deinterlace probe,
+ * as interlaced too, and VLC's default is false = interlaced: only its avcodec decoder sets it from the stream), so the
+ * meter gets no flag (-1: line-doubled frames with no field order stay unjudged: doubled-ambiguous). VLC's own deinterlacer runs after this filter in the static chain (the deinterlace probe,
  * run 46133199291: the module measured every woven clip as interlaced with --deinterlace 0, 1 bwdif, 1 yadif2x and -1),
  * so it cannot deinterlace for us; a deinterlacer of our own in front of the engine is the way to generate here (VLC 3
  * gives modules no libavfilter). Read from: the CPU picture
@@ -1020,6 +1021,7 @@ static void IlDecide(filter_t *f, struct filter_sys_t *sys, int v)
     int measured = 0, combed = 0, judged = 0, top = 0, bottom = 0;
     pm_comb_counts(sys->comb, &measured, &combed);
     pm_comb_order(sys->comb, &judged, &top, &bottom);
+    const bool ambiguous = pm_comb_skipped(sys->comb) >= PM_COMB_NEED;
     pm_comb_free(sys->comb);
     sys->comb = NULL;
     sys->il_done = true;
@@ -1034,7 +1036,9 @@ static void IlDecide(filter_t *f, struct filter_sys_t *sys, int v)
     }
     msg_Info(f, "PushMPC: progressive (measured): %d of %d moving frames combed (field order: top first on %d, bottom first on %d of %d judged frames)%s; flags said %d of %d pictures interlaced",
              combed, measured, top, bottom, judged,
-             v == PM_COMB_MEASURING ? " (too little motion to tell: treated as progressive)" : "", sys->il_flagged, sys->il_seen);
+             v != PM_COMB_MEASURING ? ""
+             : ambiguous ? " (doubled-ambiguous: line-doubled frames with no field order and no interlaced flag, treated as progressive)"
+                         : " (too little motion to tell: treated as progressive)", sys->il_flagged, sys->il_seen);
 }
 /* a CPU picture of format fmt (planar, LSB-aligned samples of sys->bits) */
 static int IlPushPlanar(struct filter_sys_t *sys, const picture_t *p, const video_format_t *fmt)

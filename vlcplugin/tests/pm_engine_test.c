@@ -232,6 +232,33 @@ static int TestComb(void)
                    v == PM_COMB_INTERLACED ? "interlaced" : v == PM_COMB_PROGRESSIVE ? "progressive" : "measuring", combed, measured, top, bottom, judged, n);
             if (v != want) { printf("FAIL interlace verdict %d, want %d\n", v, want); fails++; }
         }
+    /* a 720x480 top-field-first roll of one line per field (the same pixels as a line-doubled progressive scroll,
+     * portable_test's P792 row): VLC gives the meter no flag, so the frames stay unjudged and the give-up is
+     * doubled-ambiguous (pm_comb_skipped >= PM_COMB_NEED), not a still */
+    {
+        enum { RW = 720, RH = 480 };
+        static uint8_t f[RW * RH];
+        void *c = pm_comb_new();
+        int v = PM_COMB_MEASURING, i = 0;
+        for (; i < PM_COMB_GIVE_UP && v == PM_COMB_MEASURING; i++) {
+            for (int y = 0; y < RH; y++) {
+                const int k = 2 * i + (y & 1);
+                for (int x = 0; x < RW; x++) {
+                    const double s = 128 + 50 * sin(x * 0.05 + (y - k) * 0.11) * cos((y - k) * 0.3) + 25 * sin((y - k) * 0.9 + x * 0.013);
+                    f[y * RW + x] = (uint8_t)(s < 16 ? 16 : s > 235 ? 235 : s);
+                }
+            }
+            v = pm_comb_push(c, f, RW, RW, RH, 1, 0);
+        }
+        const int skipped = pm_comb_skipped(c);
+        pm_comb_free(c);
+        printf("interlace (VLC): 1-line-per-field roll, no flag -> %s after %d pictures, %d doubled frames unjudged\n",
+               v == PM_COMB_INTERLACED ? "interlaced" : v == PM_COMB_PROGRESSIVE ? "progressive" : "measuring", i, skipped);
+        if (v != PM_COMB_MEASURING || i != PM_COMB_GIVE_UP || skipped < PM_COMB_NEED) {
+            printf("FAIL roll without a flag: verdict %d after %d, skipped %d (want measuring to the give-up, skipped >= %d)\n", v, i, skipped, PM_COMB_NEED);
+            fails++;
+        }
+    }
     return fails;
 }
 

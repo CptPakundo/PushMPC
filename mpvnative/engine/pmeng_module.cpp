@@ -473,21 +473,34 @@ int Stats(void* h, char* buf, uint32_t size)
 // interlaced input (minor 2) and telecine (minor 3): the meters of content_detect.h (field combing) and
 // cadence_detect.h (2:3 pulldown), one pair per filter instance, no engine needed. comb_push feeds both while either
 // measures; it returns the combing verdict, comb_cadence the cadence verdict
-struct CombState { pushmpc::content::CombMeter comb; pushmpc::content::CadenceMeter cad; };
+// flag (minor 5, comb_flag): the stream's flag for the next push only, -1 again after it
+struct CombState { pushmpc::content::CombMeter comb; pushmpc::content::CadenceMeter cad; int flag = -1; };
 void* CombNew() { try { return new CombState(); } catch (...) { return nullptr; } }
 int CombPush(void* c, const uint8_t* luma, ptrdiff_t stride, uint32_t w, uint32_t h, uint32_t bps, uint32_t shift)
 {
     auto* s = static_cast<CombState*>(c);
-    if (!s || !luma) return 0;
+    if (!s) return 0;
+    const int flag = s->flag;
+    s->flag = -1;
+    if (!luma) return 0;
     try {
         if (bps > 1) {
             const auto* y = reinterpret_cast<const uint16_t*>(luma);
             if (s->cad.verdict() == pushmpc::content::CadenceMeter::kMeasuring) s->cad.Push(y, stride / 2, int(w), int(h), int(shift));
-            return int(s->comb.Push(y, stride / 2, int(w), int(h), int(shift)));
+            return int(s->comb.Push(y, stride / 2, int(w), int(h), int(shift), flag));
         }
         if (s->cad.verdict() == pushmpc::content::CadenceMeter::kMeasuring) s->cad.Push(luma, stride, int(w), int(h), 0);
-        return int(s->comb.Push(luma, stride, int(w), int(h), 0));
+        return int(s->comb.Push(luma, stride, int(w), int(h), 0, flag));
     } catch (...) { return int(s->comb.verdict()); }
+}
+void CombFlag(void* c, int flag)   // minor 5
+{
+    if (auto* s = static_cast<CombState*>(c)) s->flag = flag > 0 ? 1 : flag == 0 ? 0 : -1;
+}
+int CombSkipped(void* c)   // minor 5
+{
+    auto* s = static_cast<CombState*>(c);
+    return s ? s->comb.skippedDoubled() : 0;
 }
 void CombCounts(void* c, int* measured, int* combed)
 {
@@ -514,7 +527,7 @@ void CombOrder(void* c, int* judged, int* top, int* bottom)   // minor 4
 }
 
 const pmeng_api kApi = { sizeof(pmeng_api), PMENG_ABI_VERSION, Version, Open, Submit, Peek, Write, Skip, Pending, Flush, Close, LastError, Stats, Finish,
-                         CombNew, CombPush, CombCounts, CombFree, CombCadence, CombOrder };
+                         CombNew, CombPush, CombCounts, CombFree, CombCadence, CombOrder, CombFlag, CombSkipped };
 
 } // namespace
 

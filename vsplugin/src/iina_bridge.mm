@@ -68,6 +68,9 @@ extern "C" {
 #else
 #define PM_INTERLACED(fr) ((fr)->interlaced_frame != 0)
 #endif
+// the interlace meter's flag (content_detect.h CombMeter: it only breaks the tie on line-doubled frames): +1 when the
+// frame says interlaced, -1 otherwise (mpv's frames carry no stated field order; a missing flag is the decoder's default)
+#define PM_IL_FLAG(fr) (PM_INTERLACED(fr) ? 1 : -1)
 }
 #include "apple_engine.h"
 #include "backend.h"        // pmvs::kPortableMaxK: the built-in portable engine's ceiling
@@ -469,9 +472,9 @@ bool Feed(Bridge& b, AVFrame* f)
             c = f->format == AV_PIX_FMT_YUV420P
                 ? CellsFromYuv(static_cast<const uint8_t*>(f->data[0]), f->linesize[0], static_cast<const uint8_t*>(f->data[1]), static_cast<const uint8_t*>(f->data[2]), f->linesize[1], f->width, f->height, 8, true)
                 : CellsFromYuv(reinterpret_cast<const uint16_t*>(f->data[0]), f->linesize[0] / 2, reinterpret_cast<const uint16_t*>(f->data[1]), reinterpret_cast<const uint16_t*>(f->data[2]), f->linesize[1] / 2, f->width, f->height, 10, true);
-            if (!g_ilDone) {
-                if (f->format == AV_PIX_FMT_YUV420P) g_comb.Push(static_cast<const uint8_t*>(f->data[0]), ptrdiff_t(f->linesize[0]), f->width, f->height, 0);
-                else g_comb.Push(reinterpret_cast<const uint16_t*>(f->data[0]), ptrdiff_t(f->linesize[0] / 2), f->width, f->height, 2);
+            if (!g_ilDone) {   // the meter's flag (PM_IL_FLAG): +1 when the frame says interlaced, else -1 (a missing flag is a default)
+                if (f->format == AV_PIX_FMT_YUV420P) g_comb.Push(static_cast<const uint8_t*>(f->data[0]), ptrdiff_t(f->linesize[0]), f->width, f->height, 0, PM_IL_FLAG(f));
+                else g_comb.Push(reinterpret_cast<const uint16_t*>(f->data[0]), ptrdiff_t(f->linesize[0] / 2), f->width, f->height, 2, PM_IL_FLAG(f));
             }
         } else if (f->format == AV_PIX_FMT_VIDEOTOOLBOX && f->data[3]) {
             CVPixelBufferRef pb = reinterpret_cast<CVPixelBufferRef>(f->data[3]);
@@ -484,8 +487,8 @@ bool Feed(Bridge& b, AVFrame* f)
                 c = p10 ? CellsFromYuv(static_cast<const uint16_t*>(y), ys / 2, static_cast<const uint16_t*>(uv), static_cast<const uint16_t*>(nullptr), cs / 2, w, h, 16, true)
                         : CellsFromYuv(static_cast<const uint8_t*>(y), ys, static_cast<const uint8_t*>(uv), static_cast<const uint8_t*>(nullptr), cs, w, h, 8, true);
                 if (!g_ilDone) {   // P010-style words: the sample in the high bits
-                    if (p10) g_comb.Push(static_cast<const uint16_t*>(y), ys / 2, w, h, 8);
-                    else g_comb.Push(static_cast<const uint8_t*>(y), ys, w, h, 0);
+                    if (p10) g_comb.Push(static_cast<const uint16_t*>(y), ys / 2, w, h, 8, PM_IL_FLAG(f));
+                    else g_comb.Push(static_cast<const uint8_t*>(y), ys, w, h, 0, PM_IL_FLAG(f));
                 }
 #if defined(PUSHMPC_CONTENT_MODEL) && PUSHMPC_CONTENT_MODEL
                 static double vtNext = -1; const double tt = double(f->pts) / 1e6;
@@ -525,10 +528,12 @@ bool Feed(Bridge& b, AVFrame* f)
         if (g_comb.verdict() != CombMeter::kMeasuring || g_ilSeen >= CombMeter::kGiveUp) {
             g_ilDone = true;
             const bool il = g_comb.verdict() == CombMeter::kInterlaced;
-            char why[200];
+            char why[320];
             if (il) snprintf(why, sizeof(why), "interlaced input (field combing measured on %d of %d moving frames)", g_comb.combed(), g_comb.measured());
             else snprintf(why, sizeof(why), "progressive (measured): %d of %d moving frames combed%s; flags said %d of %d frames interlaced", g_comb.combed(), g_comb.measured(),
-                          g_comb.verdict() == CombMeter::kMeasuring ? " (too little motion to tell: treated as progressive)" : "", g_ilFlagged, g_ilSeen);
+                          g_comb.verdict() != CombMeter::kMeasuring ? ""
+                          : g_comb.skippedDoubled() >= CombMeter::kNeed ? " (doubled-ambiguous: line-doubled frames with no field order and no interlaced flag, treated as progressive)"
+                                                                        : " (too little motion to tell: treated as progressive)", g_ilFlagged, g_ilSeen);
             g_ilWhy = why;
             g_ilVerdict.store(il ? 2 : 1);
             if (il) { Log("interlaced: %s: pass-through at the source rate from here", why); b.mode = Bridge::Mode::Pass; return false; }

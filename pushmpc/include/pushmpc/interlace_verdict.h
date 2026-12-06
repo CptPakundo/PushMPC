@@ -4,7 +4,8 @@
 // fed together. Telecined film combs 2 of every 5 frames, so CombMeter alone calls it progressive and frame generation
 // would run on its combed pictures: the verdict waits for both meters, and telecine wins over the combing verdict (as
 // on the mpv and VLC routes: vsplugin/src/vs_interlace.h IlWatch, vf_pushmpc il_measure, pushmpc_vlc.c IlDecide).
-// kGiveUp frames without both verdicts: what CombMeter has (progressive when it has none: a still picture).
+// kGiveUp frames without both verdicts: what CombMeter has (progressive when it has none: a still picture, or line-doubled
+// frames left unjudged for want of a flag: doubledAmbiguous()).
 // Pure C++17, header only.
 #pragma once
 #include "content_detect.h"

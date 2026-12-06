@@ -18,6 +18,11 @@ int pm_comb_push(void *c, const void *luma, ptrdiff_t stride_bytes, int width, i
 void pm_comb_counts(void *c, int *measured, int *combed);
 /* the field order judged so far: judged frames, of them top field first, bottom field first */
 void pm_comb_order(void *c, int *judged, int *top, int *bottom);
+/* line-doubled frames left unjudged for want of a flag (CombMeter::skippedDoubled; pm_comb_push gives the meter no flag:
+ * VLC's b_progressive is false by default, picture_Reset, and only its avcodec decoder sets it from the stream, so it
+ * cannot be told from a default here); PM_COMB_NEED or more at the give-up = doubled-ambiguous, not a still */
+#define PM_COMB_NEED 24   /* CombMeter::kNeed */
+int pm_comb_skipped(void *c);
 /* telecine (2:3 pulldown, pushmpc/cadence_detect.h), measured on the same frames: PM_CADENCE_*; phase: the first of the two
  * combed positions of the cycle of five (frame index % 5, counted from the first frame pushed); tff: the field order
  * measured; frames: the frames pushed so far (the next one has position frames % 5) */

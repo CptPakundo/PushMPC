@@ -486,7 +486,9 @@ static int alloc_hw_pool(AVFilterContext *ctx, AVBufferRef *device_ref, enum AVP
 /* ------------------------------------------------------------------------------------------- interlaced input */
 /* Measured in the picture as every PushMPC route measures it (the engine module's comb_*: content_detect.h CombMeter,
  * field combing on moving areas of the native luma, 24 moving frames, half or more combed = interlaced); the frames'
- * interlace flag is only logged (a prior: encoders flag progressive pictures too). Hardware frames are downloaded for it
+ * interlace flag is a prior (encoders flag progressive pictures too): logged, and handed to the meter (pmeng minor 5,
+ * comb_flag) only to break the tie on line-doubled frames: +1 when the frame says interlaced, -1 otherwise (a missing
+ * flag is the decoder's default, and an AVFrame carries no stated field order). Hardware frames are downloaded for it
  * only while measuring. Interlaced: the filter steps aside, the generated outputs are dropped and the source frames go
  * on at the source rate (the graph's formats stay what they were negotiated as, so the real frame is the engine's real
  * output: no frame is generated from combed pictures). The verdict is kept for the stream (size, format, rate) in the
@@ -515,6 +517,11 @@ static int have_cadence(const pmeng_api *a)   /* minor 3: telecine */
 static int have_order(const pmeng_api *a)   /* minor 4: the field-order counts, for the log */
 {
     return have_comb(a) && a->struct_size >= offsetof(pmeng_api, comb_order) + sizeof(a->comb_order) && a->comb_order;
+}
+
+static int have_flag(const pmeng_api *a)   /* minor 5: the frame's flag for the meter, the doubled-ambiguous count */
+{
+    return have_comb(a) && a->struct_size >= offsetof(pmeng_api, comb_skipped) + sizeof(a->comb_skipped) && a->comb_flag && a->comb_skipped;
 }
 
 static int il_memo_is(AVFilterContext *ctx)
@@ -554,7 +561,8 @@ static void il_measure(AVFilterContext *ctx, AVFrame *in, const AVFrame *src)
     PushMPCContext *s = ctx->priv;
     const AVFrame *c = src;
     uint32_t bps, shift;
-    int v, cv, measured = 0, combed = 0;
+    int v, cv, measured = 0, combed = 0, ambiguous;
+    const char *why;
     if (s->il_done || !s->comb)
         return;
     if (s->il_seen < 3)
@@ -585,6 +593,8 @@ static void il_measure(AVFilterContext *ctx, AVFrame *in, const AVFrame *src)
         s->il_done = 1;
         return;
     }
+    if (have_flag(s->api))
+        s->api->comb_flag(s->comb, PM_FRAME_INTERLACED(in) ? 1 : -1);
     v = s->api->comb_push(s->comb, c->data[0], c->linesize[0], (uint32_t)c->width, (uint32_t)c->height, bps, shift);
     /* telecine (pmeng minor 3): measured on the same frames, and decided before the combing verdict counts (telecined
        film combs 2 of 5 frames: it must not be taken for interlaced video) */
@@ -608,8 +618,13 @@ static void il_measure(AVFilterContext *ctx, AVFrame *in, const AVFrame *src)
     s->il_done = 1;
     av_frame_free(&s->il_cpu);
     s->api->comb_counts(s->comb, &measured, &combed);
-    if (v == 0 && s->aside) {   /* a still stretch (a seek into one): nothing measured, the earlier verdict stands */
-        av_log(ctx, AV_LOG_INFO, "interlacing: too little motion to tell in %d frames; the source frames go on at the source rate\n", s->il_seen);
+    /* the give-up without a combing verdict: line-doubled frames left unjudged for want of a flag, or a still stretch */
+    ambiguous = v == 0 && have_flag(s->api) && s->api->comb_skipped(s->comb) >= 24;   /* CombMeter::kNeed */
+    why = ambiguous ?" (doubled-ambiguous: line-doubled frames with no field order and no interlaced flag, treated as progressive)"
+                                : " (too little motion to tell: treated as progressive)";
+    if (v == 0 && s->aside) {   /* a still stretch (a seek into one) or doubled-ambiguous frames: no evidence, the earlier verdict stands */
+        av_log(ctx, AV_LOG_INFO, "interlacing: %s in %d frames; the source frames go on at the source rate\n",
+               ambiguous ? "doubled-ambiguous frames (no field order, no interlaced flag)" : "too little motion to tell", s->il_seen);
         return;
     }
     if (have_order(s->api)) {
@@ -626,7 +641,7 @@ static void il_measure(AVFilterContext *ctx, AVFrame *in, const AVFrame *src)
         return;
     }
     av_log(ctx, AV_LOG_INFO, "progressive (measured): %d of %d moving frames combed%s; flags said %d of %d frames interlaced%s\n",
-           combed, measured, v == 0 ? " (too little motion to tell: treated as progressive)" : "", s->il_flagged, s->il_seen,
+           combed, measured, v == 0 ? why : "", s->il_flagged, s->il_seen,
            s->aside ? "; frame generation again (the earlier verdict was another stream's)" : "");
     s->aside = 0;
 }

@@ -78,6 +78,12 @@ extern "C" double pm_display_hz(void);
 #ifndef PM_KODI22
 #define PM_KODI22 0
 #endif
+// the decoder's interlace flag (a prior only): AVFrame.flags from libavutil 58.7, interlaced_frame before
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 7, 100)
+#define PM_INTERLACED(fr) (((fr)->flags & AV_FRAME_FLAG_INTERLACED) != 0)
+#else
+#define PM_INTERLACED(fr) ((fr)->interlaced_frame != 0)
+#endif
 
 namespace {
 
@@ -778,8 +784,11 @@ private:
                         if (frm->best_effort_timestamp != AV_NOPTS_VALUE) iv.Push(double(frm->best_effort_timestamp) * av_q2d(st->time_base), false);
                         const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(AVPixelFormat(frm->format));
                         if (d && !(d->flags & AV_PIX_FMT_FLAG_HWACCEL) && frm->data[0]) {
-                            if (d->comp[0].depth > 8) comb.Push(reinterpret_cast<const uint16_t*>(frm->data[0]), ptrdiff_t(frm->linesize[0] / 2), frm->width, frm->height, d->comp[0].depth - 8);
-                            else comb.Push(static_cast<const uint8_t*>(frm->data[0]), ptrdiff_t(frm->linesize[0]), frm->width, frm->height, 0);
+                            // the meters' flag (it only breaks the tie on line-doubled frames): +1 the frame says interlaced,
+                            // 0 the stream states progressive (field_order), -1 otherwise (a missing flag is a default)
+                            const int flag = PM_INTERLACED(frm) ? 1 : st->codecpar->field_order == AV_FIELD_PROGRESSIVE ? 0 : -1;
+                            if (d->comp[0].depth > 8) comb.Push(reinterpret_cast<const uint16_t*>(frm->data[0]), ptrdiff_t(frm->linesize[0] / 2), frm->width, frm->height, d->comp[0].depth - 8, flag);
+                            else comb.Push(static_cast<const uint8_t*>(frm->data[0]), ptrdiff_t(frm->linesize[0]), frm->width, frm->height, 0, flag);
                         }
                         av_frame_unref(frm);
                     }
@@ -791,9 +800,12 @@ private:
         avformat_flush(m_fmt);
         m_probeFps = iv.fps();
         comb.Finish();
-        Log(ADDON_LOG_INFO, "interlacing measured: %d of %d moving frames combed (field order: top first on %d, bottom first on %d of %d judged frames) -> %s (field_order flag %d, a prior)",
+        Log(ADDON_LOG_INFO, "interlacing measured: %d of %d moving frames combed (field order: top first on %d, bottom first on %d of %d judged frames) -> %s%s (field_order flag %d, a prior)",
             comb.combed(), comb.measured(), comb.comb().topFirst(), comb.comb().bottomFirst(), comb.comb().parityMeasured(),
-            pushmpc::content::InterlaceVerdictName(comb.verdict()), int(st->codecpar->field_order));
+            pushmpc::content::InterlaceVerdictName(comb.verdict()),
+            !comb.still() ? "" : comb.doubledAmbiguous() ? " (doubled-ambiguous: line-doubled frames with no field order and no interlaced flag, treated as progressive)"
+                                                         : " (too little motion to tell: treated as progressive)",
+            int(st->codecpar->field_order));
         av_frame_free(&frm);
         av_packet_free(&pkt);
         avcodec_free_context(&ctx);
