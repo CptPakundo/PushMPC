@@ -123,27 +123,21 @@ int wmain(int argc, wchar_t** argv)
     if (!coreManifest.empty()) ver.pushfpsLayer = manifestKey(coreManifest, L"pushfps-layer");   // P846: shown only when the manifest names it
     // P846: ONE story feeds every line: a 1080p 23.976 fps SDR film at 3x to 4K, HDR out -> output 71.9 fps (line 1 "72 fps")
     const double srcFps = 23.976, outFps = srcFps * now.multiplier;
-    OsdLinesIn in; in.run = OsdRunSegments(now, nv, outFps); in.versions = OsdVersionSegments(ver);
-    if (withChange) { OsdState was = now; was.multiplier = 4; in.change = OsdChangeSegments(was, now, nv, OsdWhy::GpuOver); }
-    // P836: argument 9 = Detail (0 Basic, 1 Detailed, 2 Detailed + stats). No playback here: the Auto now / facts / stats inputs
+    // P836: argument 9 = Detail (0 Basic, 1 Detailed, 2 Detailed + stats). No playback here: the Auto now / video / stats inputs
     // below are FIXED SAMPLES (a 1080p 23.976 fps SDR film at 3x to 4K, HDR out); the versions and the driver above are real reads.
     const int detailArg = argc > 9 ? _wtoi(argv[9]) : 0;
     const OsdDetail detail = detailArg >= 2 ? OsdDetail::Stats : detailArg == 1 ? OsdDetail::Detailed : OsdDetail::Basic;
-    if (detail != OsdDetail::Basic) {
-        in.autoNow = OsdAutoNowSegments(OsdNowPhrases({ { OsdNow::UpgradeCheck }, { OsdNow::PictureCheck, 3, 5, L"drawn animation" } }));
-        OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = srcFps; f.cadence = OsdCadence(srcFps, false, false);
-        f.outW = 3840; f.outH = 2160; f.outFps = outFps; f.gpuMs = 9.4; f.intervalMs = 1000.0 / srcFps; f.dropGen = 2; f.dropReal = 0;
-        f.hdrIn = false; f.hdrOut = true; f.picture = L"drawn animation";
-        in.facts = OsdFactsSegments(f);
-        if (detail == OsdDetail::Stats) {
-            OsdStats st; st.inFps = srcFps; st.cadence = f.cadence; st.format = L"NV12"; st.outFps = outFps; st.queue = 2; st.gpuMs = 9.4; st.intervalMs = f.intervalMs;
-            st.targetMs = 1000.0 / outFps;
-            for (int i = 0; i < 143; ++i) st.intervalsMs.push_back(i == 60 ? 27.8 : i == 110 ? 20.9 : 13.9);
-            st.late = 3; st.dropGen = 2; st.dropReal = 0; st.skippedIn = 0; st.rdrDrawn = 41210; st.rdrDropped = 1;
-            in.stats = OsdStatsLines(st);
-        }
-        printf("detail %d: the Auto now / facts / stats values are fixed samples; versions and driver are real reads\n", int(detail));
+    // P867: the stats sample through the redesign's rows (named windows, no Display row); the same 3 late + 2 dropped feed the
+    // Detailed drops row, the amber dot and the measured rate
+    std::vector<std::vector<OsdSeg>> statsRows;
+    {
+        OsdStats st; st.inFps = srcFps; st.cadence = OsdCadence(srcFps, false, false); st.format = L"NV12"; st.outFps = outFps; st.queue = 2; st.gpuMs = 9.4;
+        st.intervalMs = 1000.0 / srcFps; st.targetMs = 1000.0 / outFps;
+        for (int i = 0; i < 143; ++i) st.intervalsMs.push_back(i == 60 ? 27.8 : i == 110 ? 20.9 : 13.9);
+        st.late = 3; st.dropGen = 2; st.dropReal = 0; st.skippedIn = 0; st.rdrDrawn = 41210; st.rdrDropped = 1;
+        statsRows = OsdStatsRows(st);
     }
+    if (detail != OsdDetail::Basic) printf("detail %d: the Auto now / video / stats values are fixed samples; versions and driver are real reads\n", int(detail));
 
     std::vector<uint8_t> atlas; int aw = 0; float glyph[kOsdAtlasGlyphs][2] = {};
     if (!BuildOsdAtlasBits(atlas, aw, glyph)) { wprintf(L"FAIL: no atlas\n"); return 3; }
@@ -158,14 +152,16 @@ int wmain(int argc, wchar_t** argv)
         v2.versions = OsdVersionsRow(ver); v2.versionsInBasic = true;
         OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = srcFps; f.cadence = OsdCadence(srcFps, false, false);
         f.outW = 3840; f.outH = 2160; f.outFps = outFps; f.picture = L"live action";
-        const std::vector<std::wstring> ph = OsdNowPhrases({ { OsdNow::UpgradeCheck }, { OsdNow::GpuMeasure } });
+        // P867: no "measuring the GPU time" next to a measured GPU row (advisor on P865); the picture check names the verdict
+        const std::vector<std::wstring> ph = OsdNowPhrases({ { OsdNow::UpgradeCheck }, { OsdNow::PictureCheck, 3, 5, L"live action" } });
         v2.video = OsdVideoRow(f); v2.gpu = OsdGpuRow(9.4, 1000.0 / srcFps); v2.autoNow = OsdAutoNowRow(ph); v2.picture = OsdPictureRow(f.picture, ph);
-        v2.stats = in.stats;
+        v2.drops = OsdDropsRow(3, 2, 0, 0);
+        v2.stats = statsRows;
     }
     std::vector<std::vector<OsdSeg>> segLines = OsdLinesV2(detail, v2);
-    {   // P865: the longest label must end before the label column on the real atlas
-        const float lab = [&] { float x = 0; for (wchar_t ch : std::wstring(L"PushMPC GPU")) x += glyph[OsdGlyphIndex(ch)][1]; return x; }();
-        printf("label check: 'PushMPC GPU' %.1f < column %.1f atlas px: %s\n", lab, float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1],
+    for (const wchar_t* name : { L"PushMPC GPU", L"Auto now", L"Versions", L"Delivery", L"Frames", L"Renderer" }) {   // every label ends before the label column
+        const float lab = [&] { float x = 0; for (wchar_t ch : std::wstring(name)) x += glyph[OsdGlyphIndex(ch)][1]; return x; }();
+        printf("label check: '%ls' %.1f < column %.1f atlas px: %s\n", name, lab, float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1],
                lab < float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1] ? "OK" : "FAIL");
     }
     // P864 argument 11 = 1: a PLUMBING PROOF line (not the redesign's layout): every new glyph in every palette colour, so the

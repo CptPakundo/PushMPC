@@ -985,11 +985,11 @@ cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 // on-screen status (OSD): a glyph atlas (R8, white on black) and its layout; drawn into every output frame after frame
 // generation (never interpolated). osdBox: the box in output pixels; osdText: text origin x / y, output pixels per atlas
 // pixel, visible; osdParams: characters, atlas width / height, lines; osdGlyph: atlas x and width per glyph; osdLines:
-// per line its first character and count (P814b: up to 8 lines, one atlas cell each); osdChars: per character its start
+// per line its first character and count (P867: up to 10 lines, one atlas cell each); osdChars: per character its start
 // within its line (atlas pixels) and glyph + 256 x colour, two per float4 (sizes as the filter's OsdCb: kOsdAtlasGlyphs 102,
-// kOsdCbLines, 8 x 160 / 2); P864: osdPal: the colour palette (SDR sRGB; entry 0 = the text white, drawn exactly as before)
+// kOsdCbLines 10, 10 x 160 / 2); P864: osdPal: the colour palette (SDR sRGB; entry 0 = the text white, drawn exactly as before)
 Texture2D osdAtlas : register(t2);
-cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[8]; float4 osdChars[640]; float4 osdPal[6]; };
+cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[6]; };
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VSOut VS(uint id : SV_VertexID) {
     VSOut o; float2 uv = float2((id << 1) & 2, id & 2);
@@ -1083,7 +1083,7 @@ float3 OsdApply(float3 rgb, float2 pix, bool pq) {
     const float lx = (pix.x - osdText.x) / osdText.z, lyAll = (pix.y - osdText.y) / osdText.z;
     if (lyAll < 0.0 || lx < 0.0) return rgb;
     const uint row = uint(lyAll / osdParams.z);
-    if (row >= uint(osdParams.w) || row >= 8u) return rgb;
+    if (row >= uint(osdParams.w) || row >= 10u) return rgb;
     const float ly = lyAll - float(row) * osdParams.z;
     float cov = 0.0; uint col = 0u;
     const uint first = uint(osdLines[row].x), last = first + uint(osdLines[row].y);
@@ -2888,7 +2888,7 @@ private:
     ComPtr<ID3D11ShaderResourceView> m_osdSrv;
     float m_osdGlyph[pm::kOsdAtlasGlyphs][2] = {};   // atlas x, width (pixels)
     float m_osdAtlasW = 1.0f, m_osdCellH = 1.0f;
-    std::mutex m_osdLock; std::wstring m_osdText;   // what the OSD says (the status thread composes it; lines joined by '\n')
+    std::mutex m_osdLock; std::wstring m_osdText, m_osdKey;   // what the OSD says (the status thread composes it; lines joined by '\n'; P867: plain text, marks stripped; key = with marks)
     // P814b: the composed lines as segments (the Auto loop) and their width-guarded text for the last output size (FillOsd,
     // refit only when the serial or the size changes); all under m_osdLock
     std::vector<std::vector<pm::OsdSeg>> m_osdSegs; uint32_t m_osdSerial = 0;
@@ -2897,7 +2897,7 @@ private:
     struct OsdCb { float box[4], text[4], params[4], glyph[pm::kOsdAtlasGlyphs][4], lines[pm::kOsdCbLines][4], chars[pm::kOsdCbLines * pm::kOsdLineChars / 2][4],
                    pal[int(pm::OsdCol::Count)][4]; };   // P864: the palette last, so the earlier offsets stay
     static_assert(sizeof(OsdCb) % 16 == 0 && sizeof(OsdCb) / 16 <= 4096, "the OSD cbuffer: whole float4s, within D3D11's 4096");
-    static_assert(pm::kOsdCbLines == 8 && pm::kOsdCbLines * pm::kOsdLineChars / 2 == 640, "the HLSL cbuffer O declares osdLines[8] and osdChars[640]");
+    static_assert(pm::kOsdCbLines == 10 && pm::kOsdCbLines * pm::kOsdLineChars / 2 == 800, "the HLSL cbuffer O declares osdLines[10] and osdChars[800]");
     static_assert(pm::kOsdAtlasGlyphs == 102 && int(pm::OsdCol::Count) == 6, "the HLSL cbuffer O declares osdGlyph[102] and osdPal[6] (and clamps to 101 / 5)");
     // the change line (Auto loop only): the shown state before the switch, its reason, until when it shows
     pm::OsdState m_osdShown; bool m_osdShownSet = false;
@@ -3229,6 +3229,7 @@ private:
     // never zeroed: the deliverer's IQualProp deltas and the Auto loop's late sums are unsigned differences of them)
     std::atomic<uint32_t> m_osdFileSerial = 0;
     uint32_t m_osdFileSeen = ~0u, m_osdFtBase = 0;              // Auto loop only
+    double m_osdOpenMs = -1e18;                                  // P867: when this file's status box started (Basic shows Versions the first 5 s)
     uint64_t m_osdBaseLate = 0, m_osdBaseGen = 0, m_osdBaseReal = 0, m_osdBaseSkip = 0;
     pm::OsdRecent m_osdRecentGen, m_osdRecentReal;
     uint64_t m_heldOnTime = 0;         // P370: of those, started on time and held <= 1.5 refreshes by the renderer (P368 rule)
@@ -4718,7 +4719,7 @@ bool CPushMpcFilter::TryActivate(REFERENCE_TIME pts)
     m_api->outputInfo(m_core, &m_oi);
     m_mult = m_oi.multiplier ? m_oi.multiplier : 1;
     m_activeQpc = Qpc();
-    { std::lock_guard<std::mutex> ol(m_osdLock); m_osdText.clear(); m_osdSegs.clear(); ++m_osdSerial; }   // the status thread composes this session's lines (P814b: no previous file's box)
+    { std::lock_guard<std::mutex> ol(m_osdLock); m_osdText.clear(); m_osdKey.clear(); m_osdSegs.clear(); ++m_osdSerial; }   // the status thread composes this session's lines (P814b: no previous file's box)
     OsdBrief();
     { std::lock_guard<std::mutex> al(m_autoLock); m_graphQpc = m_activeQpc; m_autoTimings.clear(); }
     m_coreDisc = true;
@@ -7097,17 +7098,28 @@ void CPushMpcFilter::AutoLoop()
                     m_osdChangeUntil = nowMs + 3000.0;
                     OsdBrief();   // the window starts when the switch shows (a rebuild may have used the apply's 3 s)
                 }
-                if (nowMs < m_osdChangeUntil) change = pm::OsdChangeSegments(m_osdWas, st, labelGpu, m_osdChangeWhy, m_osdChangeNote);
+                if (nowMs < m_osdChangeUntil) change = pm::OsdChangeRowSegments(m_osdWas, st, labelGpu, m_osdChangeWhy, m_osdChangeNote);   // P867: the redesign's change row
             }
-            pm::OsdLinesIn in; in.run = run; in.versions = pm::OsdVersionSegments(m_osdVer); in.change = change;
+            // P867: the redesign's composer (OsdLinesV2): headline, label / value rows, the change row last (never cut by the cap)
+            (void)run;
+            pm::OsdLinesV2In in; in.versions = pm::OsdVersionsRow(m_osdVer); in.change = change;
             // P846: per-file baselines (a new file = the graph started from Stopped) and the drops over the last 10 s
             if (const uint32_t fs = m_osdFileSerial.load(); fs != m_osdFileSeen) {
-                m_osdFileSeen = fs; m_osdFtBase = m_ftN.load(std::memory_order_acquire);
+                m_osdFileSeen = fs; m_osdFtBase = m_ftN.load(std::memory_order_acquire); m_osdOpenMs = nowMs;   // P867: Basic shows Versions the first 5 s
                 m_osdBaseLate = m_lateDelivered; m_osdBaseGen = m_dropGen; m_osdBaseReal = m_dropReal; m_osdBaseSkip = m_skippedIngest;
                 m_osdRecentGen.Reset(); m_osdRecentReal.Reset();
             }
             m_osdRecentGen.Add(QpcMs(q) / 1000.0, (long long)(m_dropGen - m_osdBaseGen));
             m_osdRecentReal.Add(QpcMs(q) / 1000.0, (long long)(m_dropReal - m_osdBaseReal));
+            in.versionsInBasic = nowMs - m_osdOpenMs < 5000.0;
+            {   // the headline: off (by choice / for an error) or what runs, "24 -> 72 fps" (the measured rate in amber when frames were late / dropped in 10 s)
+                pm::OsdHeadIn hi;
+                if (!s.enable) { hi.off = true; hi.offEnabled = false; }
+                else if (!active) { hi.off = true; std::lock_guard<std::mutex> lk(g_statusLock); hi.offWhy = g_page.state; }
+                hi.st = st; hi.srcFps = src.fps; hi.outFps = src.fps > 0 && st.fgLevel == 0 ? src.fps * std::max<uint32_t>(1, st.fg ? applied.multiplier : 1) : fps; hi.measuredFps = fps;   // stepped down: the measured rate (the multiplier stays the target)
+                hi.late10s = m_osdRecentGen.Recent((long long)(m_dropGen - m_osdBaseGen)) + m_osdRecentReal.Recent((long long)(m_dropReal - m_osdBaseReal)) > 0;
+                in.head = pm::OsdHeadlineSegments(hi, labelGpu);
+            }
             // P836: the Detail setting. Detailed: "Auto now" (what Auto is doing this moment, from the state each check keeps,
             // most important first) + the facts line; Detailed + stats: + what PushMPC itself measures (never the renderer's timing)
             if (active && s.osdDetail != pm::OsdDetail::Basic) {
@@ -7122,7 +7134,8 @@ void CPushMpcFilter::AutoLoop()
                 double blockedMs = 0;
                 for (const auto& [k, t] : m_failedUpgrades) { const double left = 300000.0 - QpcMs(q - t); if (left > 0) blockedMs = std::max(blockedMs, left); }
                 if (blockedMs > 0) now.push_back({ pm::OsdNow::UpgradeBlocked, std::ceil(blockedMs / 60000.0) });
-                in.autoNow = pm::OsdAutoNowSegments(pm::OsdNowPhrases(now));
+                const std::vector<std::wstring> phrases = pm::OsdNowPhrases(now);
+                in.autoNow = pm::OsdAutoNowRow(phrases);
                 pm::OsdFacts f;
                 f.srcW = src.w; f.srcH = src.h; f.srcFps = src.fps; f.cadence = pm::OsdCadence(src.fps, m_inInterlaced, false);
                 f.outW = m_oi.width; f.outH = m_oi.height; f.outFps = fps;
@@ -7130,7 +7143,11 @@ void CPushMpcFilter::AutoLoop()
                 f.dropGen = m_osdRecentGen.Recent((long long)(m_dropGen - m_osdBaseGen)); f.dropReal = m_osdRecentReal.Recent((long long)(m_dropReal - m_osdBaseReal));
                 f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr);
                 if (src.contentClass != 0) f.picture = Widen(pushmpc::content::ClassName(src.contentClass));
-                in.facts = pm::OsdFactsSegments(f);
+                in.video = pm::OsdVideoRow(f); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases);
+                {   // P867: Detailed explains an amber dot: the late / dropped row (since open) when any
+                    const long long late = (long long)(m_lateDelivered - m_osdBaseLate), gen = (long long)(m_dropGen - m_osdBaseGen), real = (long long)(m_dropReal - m_osdBaseReal);
+                    if (late + gen + real > 0) in.drops = pm::OsdDropsRow(late, gen, real, (long long)(m_skippedIngest - m_osdBaseSkip));
+                }
                 if (s.osdDetail == pm::OsdDetail::Stats) {
                     pm::OsdStats st2;
                     st2.inFps = src.fps; st2.cadence = f.cadence; st2.format = m_inP010 ? L"P010" : L"NV12"; st2.outFps = fps;
@@ -7148,18 +7165,17 @@ void CPushMpcFilter::AutoLoop()
                     st2.dropReal = (long long)(m_dropReal - m_osdBaseReal); st2.skippedIn = (long long)(m_skippedIngest - m_osdBaseSkip);
                     st2.queue = m_osdQueue.load(); st2.gpuMs = m_gpuMsNow; st2.intervalMs = interval;
                     st2.rdrDrawn = m_rdrDrawn.load(); st2.rdrDropped = m_rdrDropped.load();
-                    in.stats = pm::OsdStatsLines(st2);
+                    in.stats = pm::OsdStatsRows(st2);   // P867: named windows, no Display row
                 }
             }
-            const std::vector<std::vector<pm::OsdSeg>> segs = pm::OsdLinesFor(s.osdDetail, in);
-            // the plain joined text (no width guard; FillOsd fits it to the output): what "has something to show" means
-            std::vector<std::wstring> plain;
-            for (const auto& l : segs) { std::wstring t; for (const auto& sg : l) { if (!t.empty()) t += L" \u00B7 "; t += pm::OsdSegText(sg, true); } if (!t.empty()) plain.push_back(t); }
-            const std::wstring osd = pm::OsdJoin(plain);
+            const std::vector<std::vector<pm::OsdSeg>> segs = pm::OsdLinesV2(s.osdDetail, in);
+            // the plain joined text (no width guard; FillOsd fits it to the output): what "has something to show" means; P867: each
+            // segment's own separator, colour / tab marks stripped, so any reader of m_osdText gets plain text
+            const std::wstring osd = pm::OsdPlainText(segs), key = pm::OsdPlainText(segs, false);   // key keeps the marks: a colour-only change redraws
             bool first = false;
             {
                 std::lock_guard<std::mutex> ol(m_osdLock); first = m_osdText.empty();
-                if (osd != m_osdText) { m_osdText = osd; m_osdSegs = segs; ++m_osdSerial; }
+                if (key != m_osdKey) { m_osdText = osd; m_osdKey = key; m_osdSegs = segs; ++m_osdSerial; }
             }
             // Brief: the full three seconds count from when there is something to show
             if (first && QpcMs(Qpc()) < m_osdUntilMs.load()) OsdBrief();

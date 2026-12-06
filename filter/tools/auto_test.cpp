@@ -3362,8 +3362,8 @@ int main()
                   L"P836 stats block: the renderer's counters labelled as the renderer's; no frame times -> said so", FitOsdLine(sl2[2], one, wide));
             OsdLinesIn l8; l8.run = OsdRunSegments(d3, nv, 240.0); l8.versions = OsdVersionSegments(ver); l8.change = OsdChangeSegments(d3, d2, nv, OsdWhy::GpuOver);
             l8.autoNow = an.empty() ? std::vector<OsdSeg>{} : OsdAutoNowSegments(ph); l8.facts = fs; l8.stats = sl;
-            const auto all = FitOsdLines(OsdLinesFor(OsdDetail::Stats, l8), one, wide, kOsdCbLines);
-            check(all.size() == size_t(kOsdCbLines) && all[2].find(L"why:") != std::wstring::npos && all.back().starts_with(L"in: 0 skipped"),
+            const auto all = FitOsdLines(OsdLinesFor(OsdDetail::Stats, l8), one, wide, 8);   // P867: the old composer's cap (kOsdCbLines is 10 now)
+            check(all.size() == 8 && all[2].find(L"why:") != std::wstring::npos && all.back().starts_with(L"in: 0 skipped"),
                   L"P836 Detailed + stats with a change line: 8 lines, the change line kept, the display-timing note is the one left out", all.empty() ? L"" : all.back());
             // P851: each fact once: GPU time only in the facts line; the picture class not in the facts line while "Auto now" checks it
             check(j(0).find(L"GPU") == std::wstring::npos, L"P851 stats line 1 has no GPU time (the facts line has it)", j(0));
@@ -3516,6 +3516,46 @@ int main()
                 const auto ps = FitOsdLines(OsdLinesV2(OsdDetail::Stats, li), one, wide, kOsdCbLines);
                 check(OsdJoin(pb) == L"h\nc" && OsdJoin(pb5) == L"h\nr\nc" && OsdJoin(pd) == L"h\nv\ng\na\nr\nc" && OsdJoin(ps) == L"h\nv\ng\na\nr\ns\nc",
                       L"P865 lines: Basic = headline + change (Versions only the first 5 s); Detailed rows; stats; the change row last", OsdJoin(pd));
+                // P867: the line cap (10) never cuts the change row; Detailed shows the drops row, stats do not repeat it
+                OsdLinesV2In lc = li; lc.drops = { { L"d", L"", L"" } }; lc.picture = { { L"p", L"", L"" } };
+                for (int k = 0; k < 8; ++k) lc.stats.push_back({ { L"s" + std::to_wstring(k), L"", L"" } });
+                const auto pc = FitOsdLines(OsdLinesV2(OsdDetail::Stats, lc), one, wide, kOsdCbLines);
+                const auto pcd = FitOsdLines(OsdLinesV2(OsdDetail::Detailed, lc), one, wide, kOsdCbLines);
+                check(kOsdCbLines == 10 && pc.size() == 10 && pc.front() == L"h" && pc.back() == L"c" && pc[8] == L"s1" && OsdJoin(pc).find(L"\nd\n") == std::wstring::npos
+                      && OsdJoin(pcd) == L"h\nv\ng\na\np\nr\nd\nc" && FitOsdLines(OsdLinesV2(OsdDetail::Stats, lc, 3), one, wide, kOsdCbLines).size() == 3
+                      && OsdJoin(FitOsdLines(OsdLinesV2(OsdDetail::Stats, lc, 3), one, wide, kOsdCbLines)) == L"h\nv\nc",
+                      L"P867 cap 10: headline first, change row last, stats cut from the end; Detailed has the drops row, stats do not repeat it", OsdJoin(pc));
+                // P867: the stats rows with named windows, no Display row
+                OsdStats s7; s7.intervalsMs = { 10.0, 20.0 }; s7.targetMs = 13.0; s7.queue = 2; s7.late = 3; s7.dropGen = 2; s7.dropReal = 0; s7.skippedIn = 0;
+                s7.rdrDrawn = 100; s7.rdrDropped = 1;
+                const auto sr7 = OsdStatsRows(s7);
+                const std::wstring r70 = sr7.size() == 3 ? FitOsdLine(sr7[0], one, wide) : L"", r71 = sr7.size() == 3 ? FitOsdLine(sr7[1], one, wide) : L"",
+                                   r72 = sr7.size() == 3 ? FitOsdLine(sr7[2], one, wide) : L"";
+                check(r70.starts_with(D + L"Delivery" + T + tab + L"interval, last 2 s: min 10.00 avg 15.00 max 20.00 ms" + dsep) && r70.ends_with(dsep + L"queue 2")
+                      && r71 == D + L"Frames" + T + tab + W + L"since open: 3 late, 2 generated + 0 real dropped" + T
+                      && r72 == D + L"Renderer" + T + tab + L"says 100 drawn, 1 dropped since open"
+                      && OsdPlainText(sr7).find(L"isplay") == std::wstring::npos,
+                      L"P867 stats rows: Delivery (last 2 s), Frames (since open, amber), Renderer (its own words); no Display row", OsdStripMarks(r70));
+                OsdStats s8; s8.late = 0; s8.dropGen = 0; s8.dropReal = 0; s8.skippedIn = 4;
+                const auto sr8 = OsdStatsRows(s8);
+                check(sr8.size() == 2 && OsdStripMarks(FitOsdLine(sr8[0], one, wide)) == L"Delivery: interval, last 2 s: not measured yet"
+                      && FitOsdLine(sr8[1], one, wide) == D + L"Frames" + T + tab + L"since open: 0 late, 0 generated + 0 real dropped" + dsep + W + L"4 source frames skipped" + T
+                      && OsdDropsRow(-1, 0, 0).empty(),
+                      L"P867 stats rows: not measured said so; no drops = text colour; skipped source frames amber; no renderer counters = no row", FitOsdLine(sr8[1], one, wide));
+                // P867: the plain text for other readers: each segment's own separator, marks stripped (tab -> ": ")
+                const std::vector<std::vector<OsdSeg>> pl = { { { L"x", L"", L"" }, { L"y", L"", L"", false, OsdCol::Text, L"   " }, { L"z", L"", L"" } },
+                                                              OsdRow(L"Auto now", { { L"a", L"", L"" }, { L"b", L"", L"", false, OsdCol::Busy } }) };
+                check(OsdPlainText(pl) == L"x   y \u00B7 z\nAuto now: a \u00B7 b" && OsdPlainText(pl, false).find(B + L"b" + T) != std::wstring::npos && OsdPlainText({}).empty(),
+                      L"P867 plain text: each segment's separator, colour and tab marks stripped; the key keeps them", OsdPlainText(pl));
+                // advisor gaps on P865: the Video row's output-only branch; the change direction for FG / SR on and off and a falling level
+                OsdFacts fo; fo.outW = 3840; fo.outH = 2160;
+                OsdState fOff = d3; fOff.fg = false; OsdState sA = d3; sA.sr = false; OsdState sB = sA; sB.sr = true;
+                OsdState lv2 = d3; lv2.fgLevel = 2; OsdState lv1 = d3; lv1.fgLevel = 1;
+                check(OsdStripMarks(FitOsdLine(OsdVideoRow(fo), one, wide)) == L"Video: output 3840\u00D72160" && OsdVideoRow(OsdFacts{}).empty()
+                      && OsdChangeDir(fOff, d3, OsdWhy::None) == OsdDir::Up && OsdChangeDir(d3, fOff, OsdWhy::None) == OsdDir::Down
+                      && OsdChangeDir(sA, sB, OsdWhy::None) == OsdDir::Up && OsdChangeDir(sB, sA, OsdWhy::None) == OsdDir::Down
+                      && OsdChangeDir(lv2, lv1, OsdWhy::None) == OsdDir::Up && OsdChangeDir(lv1, lv2, OsdWhy::None) == OsdDir::Down,
+                      L"P867 Video row without a source size; change direction: FG on / off, SR on / off, step-down level falling = up", OsdStripMarks(FitOsdLine(OsdVideoRow(fo), one, wide)));
             }
             check(std::fabs(OsdMaxAdvance(3840, 2160, 48.0f) - (0.9 * 3840 - 2 * 2160 * 0.015 - 2 * 0.35 * 2160 * 0.022)) < 1e-2,
                   L"P814b width guard: 90 % of the width less margins and padding", std::format(L"{:.1f}", OsdMaxAdvance(3840, 2160, 48.0f)));

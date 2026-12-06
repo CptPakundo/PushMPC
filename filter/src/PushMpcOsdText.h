@@ -21,6 +21,7 @@
 namespace pm {
 
 constexpr int kOsdLineChars = 160;   // per line (the FillOsd cbuffer holds kOsdCbLines x kOsdLineChars glyphs; P836: 128 -> 160 for the facts line)
+constexpr int kOsdCbLines = 10;      // the cbuffer's line table (P867: 8 -> 10; Detailed 6, Detailed + stats up to 10, the change row always kept)
 constexpr int kOsdMaxLines = 5;      // Basic: up to 3 (run, versions, change); Detailed: + "Auto now", facts; Detailed + stats passes its own maxLines
 constexpr int kOsdVersionChars = 24;
 
@@ -634,19 +635,83 @@ inline std::vector<OsdSeg> OsdChangeRowSegments(const OsdState& was, const OsdSt
 }
 // the lines per Detail level: headline; Basic: (Versions while versionsInBasic) + change; Detailed: Video, PushMPC GPU, Auto now, Picture,
 // Versions; Detailed + stats: the stats lines; the change row last (empty rows skipped by FitOsdLines)
+// P867: the stats rows with named windows (design 6b-5/6; no Display row: the display's timing is not visible to PushMPC).
+// Frames: late / dropped since the file opened, amber when any; also shown in Detailed when any (the amber dot's explaining line)
+inline std::vector<OsdSeg> OsdDropsRow(long long late, long long dropGen, long long dropReal, long long skippedIn = -1)
+{
+    if (late < 0 || dropGen < 0 || dropReal < 0) return {};
+    wchar_t b[128] = {};
+    swprintf(b, 128, L"since open: %lld late, %lld generated + %lld real dropped", late, dropGen, dropReal);
+    std::vector<OsdSeg> vals = { { b, L"", L"", true, late + dropGen + dropReal > 0 ? OsdCol::Warn : OsdCol::Text } };
+    if (skippedIn > 0) { swprintf(b, 128, L"%lld source frames skipped", skippedIn); vals.push_back({ b, L"", L"", false, OsdCol::Warn }); }
+    return OsdRow(L"Frames", std::move(vals));
+}
+inline std::vector<std::vector<OsdSeg>> OsdStatsRows(const OsdStats& s)
+{
+    std::vector<std::vector<OsdSeg>> l; wchar_t b[128] = {};
+    {   // Delivery: PushMPC's output frame intervals over the last 2 s (the ASCII graph until Round B's bars), the queue
+        std::vector<OsdSeg> vals;
+        if (s.intervalsMs.size() >= 2) {
+            double mn = s.intervalsMs[0], mx = mn, sum = 0;
+            for (double x : s.intervalsMs) { mn = std::min(mn, x); mx = std::max(mx, x); sum += x; }
+            swprintf(b, 128, L"interval, last 2 s: min %.2f avg %.2f max %.2f ms", mn, sum / double(s.intervalsMs.size()), mx);
+            vals.push_back({ b, L"", L"", true });
+            const std::wstring g = OsdFrameGraph(s.intervalsMs, s.targetMs);
+            if (!g.empty()) vals.push_back({ g, L"", L"" });
+        } else vals.push_back({ L"interval, last 2 s: not measured yet", L"", L"", true });
+        if (s.queue >= 0) vals.push_back({ L"queue " + std::to_wstring(s.queue), L"", L"" });
+        l.push_back(OsdRow(L"Delivery", std::move(vals)));
+    }
+    l.push_back(OsdDropsRow(s.late, s.dropGen, s.dropReal, s.skippedIn));
+    if (s.rdrDrawn >= 0 && s.rdrDropped >= 0) {   // the renderer's own counters, named as the renderer's
+        swprintf(b, 128, L"says %lld drawn, %lld dropped since open", s.rdrDrawn, s.rdrDropped);
+        l.push_back(OsdRow(L"Renderer", { { b, L"", L"", true } }));
+    }
+    return l;
+}
 struct OsdLinesV2In {
     std::vector<OsdSeg> head, change, video, gpu, autoNow, picture, versions;
+    std::vector<OsdSeg> drops;                  // P867: Detailed only, when any frame was late / dropped (stats have their own)
     bool versionsInBasic = false;               // the first 5 s after opening
     std::vector<std::vector<OsdSeg>> stats;
 };
-inline std::vector<std::vector<OsdSeg>> OsdLinesV2(OsdDetail d, const OsdLinesV2In& in)
+// P867: the change row is never the one the cap cuts: body rows go from the end (stats first, then Detailed rows; never the headline)
+// until headline + body + change fit maxLines non-empty rows
+inline std::vector<std::vector<OsdSeg>> OsdLinesV2(OsdDetail d, const OsdLinesV2In& in, int maxLines = kOsdCbLines)
 {
+    std::vector<std::vector<OsdSeg>> body;
+    if (d == OsdDetail::Basic) { if (in.versionsInBasic) body.push_back(in.versions); }
+    else {
+        body.push_back(in.video); body.push_back(in.gpu); body.push_back(in.autoNow); body.push_back(in.picture); body.push_back(in.versions);
+        if (d == OsdDetail::Detailed) body.push_back(in.drops);
+    }
+    if (d >= OsdDetail::Stats) for (const auto& s : in.stats) body.push_back(s);
+    int n = (in.head.empty() ? 0 : 1) + (in.change.empty() ? 0 : 1);
+    for (const auto& r : body) n += r.empty() ? 0 : 1;
+    while (n > maxLines && !body.empty()) { if (!body.back().empty()) --n; body.pop_back(); }
     std::vector<std::vector<OsdSeg>> l = { in.head };
-    if (d == OsdDetail::Basic) { if (in.versionsInBasic) l.push_back(in.versions); }
-    else { l.push_back(in.video); l.push_back(in.gpu); l.push_back(in.autoNow); l.push_back(in.picture); l.push_back(in.versions); }
-    if (d >= OsdDetail::Stats) for (const auto& s : in.stats) l.push_back(s);
+    for (auto& r : body) l.push_back(std::move(r));
     l.push_back(in.change);
     return l;
+}
+// P867: the plain text of composed lines for every reader other than the shader: each segment with its own separator, marks stripped
+inline std::wstring OsdPlainText(const std::vector<std::vector<OsdSeg>>& lines, bool strip = true)
+{
+    std::vector<std::wstring> plain;
+    for (const auto& l : lines) {
+        std::wstring t;
+        for (const auto& sg : l) {
+            const std::wstring x = OsdSegText(sg, true);
+            if (x.empty()) continue;
+            if (!t.empty()) t += sg.sep.empty() ? std::wstring(L" \u00B7 ") : sg.sep;
+            t += x;
+        }
+        if (strip) t = OsdStripMarks(t);
+        if (!t.empty()) plain.push_back(t);
+    }
+    std::wstring o;
+    for (const auto& p : plain) { if (!o.empty()) o += L'\n'; o += p; }
+    return o;
 }
 
 // every glyph the atlas has (ASCII 32..126, U+00B7, U+2192, P864: the five new ones) and the colour marks
@@ -660,7 +725,6 @@ inline bool OsdGlyphsOk(const std::wstring& t)
 // ---- the box layout (P814b), shared by FillOsd and the picture tool: top-left, text height 2.2 % of the frame, 1.5 % margin,
 // one atlas cell (cellH atlas pixels) per line; the box is as wide as the longest line
 constexpr int kOsdAtlasGlyphs = 102;   // P864: 97 + multiplication sign, dot, up / down triangle, busy (the HLSL declares osdGlyph[102])
-constexpr int kOsdCbLines = 8;   // the cbuffer's line table (Basic 3, Detailed 5, Detailed + stats up to 8)
 inline int OsdGlyphIndex(wchar_t ch)
 {
     return ch >= 32 && ch < 127 ? ch - 32 : ch == 0x00B7 ? 95 : ch == 0x2192 ? 96 : ch == kOsdTimes ? 97 : ch == kOsdDot ? 98 : ch == kOsdUp ? 99
