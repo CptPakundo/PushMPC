@@ -510,7 +510,8 @@ jobs:
           github-token: '${{ github.token }}'
       - name: Setup /S on a simulated RTX 4090 (NVIDIA's runtime package)
         timeout-minutes: 25
-        env: { PUSHMPC_TEST_GPU: '10DE:2684:NVIDIA GeForce RTX 4090' }
+        # PUSHMPC_TEST_GPU = the adapter (family, plan); PUSHMPC_TEST_CONTROLLERS = the cards present (the runtime vendor)
+        env: { PUSHMPC_TEST_GPU: '10DE:2684:NVIDIA GeForce RTX 4090', PUSHMPC_TEST_CONTROLLERS: '10DE:2684:NVIDIA GeForce RTX 4090' }
         run: |
           $log = "$env:RUNNER_TEMP\swap.txt"
           # as win-setup: Setup's PowerShell 5.1 without pwsh's module path; PushMPC's own mpv (--mpv-build, the artifact's zip)
@@ -528,7 +529,7 @@ jobs:
           if (-not $v -or $v.Matches[0].Groups[1].Value -ne 'NVIDIA') { throw 'Setup on an RTX 4090 did not install NVIDIA''s runtime package' }
       - name: Repair on a simulated RX 7900 XTX swaps in AMD's runtime package and FSR SDK 2.4.0
         timeout-minutes: 30
-        env: { PUSHMPC_TEST_GPU: '1002:744C:AMD Radeon RX 7900 XTX' }
+        env: { PUSHMPC_TEST_GPU: '1002:744C:AMD Radeon RX 7900 XTX', PUSHMPC_TEST_CONTROLLERS: '1002:744C:AMD Radeon RX 7900 XTX' }
         run: |
           $log = "$env:RUNNER_TEMP\swap.txt"; $pm = "$env:LOCALAPPDATA\PushMPC"
           $plan = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$pm\filter\pushmpc-install.ps1" gpu-vendor -Machine 2>&1 | Out-String)
