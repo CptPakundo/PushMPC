@@ -439,6 +439,17 @@ int main()
         Check(m.verdict() == InterlaceMeter::kProgressive && m.still() && m.frames() == InterlaceMeter::kGiveUp, "telecine: a still picture gives up as progressive after kGiveUp frames", counts(m));
         m = run(kVideo, false, nullptr, 30);   // a short probe: the combing decided, the cadence not yet
         Check(m.verdict() == InterlaceMeter::kInterlaced, "telecine: a probe that ends early keeps the combing verdict (Finish)", counts(m));
+        {   // the DirectShow filter's give-up counts samples the meter never got, so it can come while the meter still
+            // measures: 30 frames of 60i video (no flag, as the filter passes an unflagged sample) leave the combing decided
+            // and the cadence pending; Finish() then gives interlaced, not a still
+            InterlaceMeter g;
+            for (int n = 0; n < 30; ++n) { frame(kVideo, n); g.Push(y.data(), w, w, h, 0, -1); }
+            const bool pending = g.verdict() == InterlaceMeter::kMeasuring && g.comb().verdict() == CombMeter::kInterlaced &&
+                                 g.cadence().verdict() == CadenceMeter::kMeasuring;
+            const InterlaceMeter::Verdict f = g.Finish();
+            Check(pending && f == InterlaceMeter::kInterlaced && !g.still() && !g.doubledAmbiguous(),
+                  "telecine: the filter's early give-up (combing decided, cadence pending) -> Finish -> interlaced", std::string(pending ? "pending, " : "NOT pending, ") + counts(g));
+        }
     }
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

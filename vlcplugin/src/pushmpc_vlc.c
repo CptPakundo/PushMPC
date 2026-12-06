@@ -974,7 +974,8 @@ static picture_t *HwIn(filter_t *f, struct filter_sys_t *sys, picture_t *cur)
 /* ---- interlaced input. Measured in the picture as every PushMPC route measures it (pm_comb.h: content_detect.h's
  * CombMeter on the native luma, 24 moving frames, half or more combed = interlaced; PM_COMB_GIVE_UP pictures without
  * enough motion count as progressive); the decoder's b_progressive is only logged (encoders flag progressive pictures
- * as interlaced too, and VLC's default is false = interlaced: only its avcodec decoder sets it from the stream), so the
+ * as interlaced too, and VLC's default is false = interlaced: its avcodec decoder sets it from the frame's flag, other
+ * decoder modules were not checked), so the
  * meter gets no flag (-1: line-doubled frames with no field order stay unjudged: doubled-ambiguous). VLC's own deinterlacer runs after this filter in the static chain (the deinterlace probe,
  * run 46133199291: the module measured every woven clip as interlaced with --deinterlace 0, 1 bwdif, 1 yadif2x and -1),
  * so it cannot deinterlace for us; a deinterlacer of our own in front of the engine is the way to generate here (VLC 3

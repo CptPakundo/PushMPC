@@ -494,7 +494,8 @@ static int alloc_hw_pool(AVFilterContext *ctx, AVBufferRef *device_ref, enum AVP
  * output: no frame is generated from combed pictures). The verdict is kept for the stream (size, format, rate) in the
  * process: mpv rebuilds the graph on every seek, and the next instance starts aside; every instance measures again,
  * so a progressive stream of the same size and rate gets its frame generation back. After PM_IL_GIVE_UP frames without
- * a verdict (a still: no combing whatever its fields) the stream counts as progressive (CombMeter::kGiveUp). */
+ * a verdict (a still: no combing whatever its fields; or line-doubled frames left unjudged for want of a flag:
+ * doubled-ambiguous) the stream counts as progressive (CombMeter::kGiveUp). */
 #define PM_IL_GIVE_UP 240
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 7, 100)
 #define PM_FRAME_INTERLACED(f) (((f)->flags & AV_FRAME_FLAG_INTERLACED) != 0)
