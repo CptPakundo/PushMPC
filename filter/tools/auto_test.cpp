@@ -3410,6 +3410,32 @@ int main()
                   L"P814b layout: at most the cbuffer's lines and glyphs; nothing to show = no box", L"");
             check(OsdGlyphIndex(L'A') == 33 && OsdGlyphIndex(0x00B7) == 95 && OsdGlyphIndex(0x2192) == 96 && OsdGlyphIndex(0x00E9) == '?' - 32,
                   L"P814b glyph index: ASCII, the dot, the arrow, else '?'", L"");
+            // P864: colour marks + the five new glyphs
+            check(OsdGlyphIndex(kOsdTimes) == 97 && OsdGlyphIndex(kOsdDot) == 98 && OsdGlyphIndex(kOsdUp) == 99 && OsdGlyphIndex(kOsdDown) == 100
+                  && OsdGlyphIndex(kOsdBusy) == 101 && kOsdAtlasGlyphs == 102 && OsdGlyphIndex(0x25A0) == '?' - 32,
+                  L"P864 glyph index: multiplication sign, dot, up, down, busy at 97..101; an unknown shape still '?'", L"");
+            const std::wstring cm = OsdColMark(OsdCol::Warn) + L"ab" + OsdColMark(OsdCol::Text) + L"c";
+            const OsdLayout lc = OsdLayoutFor({ cm, std::wstring(1, kOsdDot) + L"d" }, adv, 48.0f, 1920, 1080);
+            check(lc.lines.size() == 2 && lc.lines[0].second == 3 && lc.glyphs.size() == 5 && lc.glyphs[0].glyph == OsdGlyphIndex(L'a') + 256 * 2
+                  && lc.glyphs[1].glyph == OsdGlyphIndex(L'b') + 256 * 2 && lc.glyphs[1].x == 20.0f && lc.glyphs[2].glyph == OsdGlyphIndex(L'c')
+                  && lc.glyphs[3].glyph == 98 && lc.glyphs[4].glyph == OsdGlyphIndex(L'd'),
+                  L"P864 layout: a colour mark takes no glyph and no width, the code is glyph + 256 x colour, each line starts in colour 0",
+                  std::format(L"{} glyphs, first code {}", lc.glyphs.size(), lc.glyphs.empty() ? -1 : lc.glyphs[0].glyph));
+            auto one20 = [](wchar_t) { return 20.0; };
+            const std::vector<OsdSeg> cs = { { L"ab", L"", L"" }, { L"cd", L"", L"", false, OsdCol::Warn } };
+            const std::wstring cf = FitOsdLine(cs, one20, 20.0 * 7);   // "ab . cd" = 7 glyphs: fits only if the marks are free
+            check(cf == L"ab \u00B7 " + OsdColMark(OsdCol::Warn) + L"cd" + OsdColMark(OsdCol::Text) && OsdGlyphsOk(cf)
+                  && FitOsdLine(cs, one20, 20.0 * 7, 7) == cf && FitOsdLine(cs, one20, 20.0 * 6) == L"ab"
+                  && OsdSegText({ L"x", L"", L"" }, true) == L"x" && OsdSegText({ L"", L"", L"", false, OsdCol::Bad }, true).empty(),
+                  L"P864 width guard: colour marks count neither width nor characters; colour 0 adds no mark; an empty segment no stray marks", cf);
+            check(OsdGlyphsOk(std::wstring(1, kOsdBusy) + kOsdUp + kOsdDown + kOsdTimes + kOsdDot + wchar_t(kOsdColMark + 5)) && !OsdGlyphsOk(std::wstring(1, wchar_t(kOsdColMark + 6)))
+                  && kOsdPalette[0][0] == 0.93f && kOsdPalette[0][1] == 0.93f && kOsdPalette[0][2] == 0.93f,
+                  L"P864 glyph check: the new glyphs and the six colour marks pass, a seventh mark does not; colour 0 = today's white", L"");
+            {   // no green in the palette (design 6b-9): no entry whose green clearly beats both red and blue
+                bool green = false;
+                for (const auto& p : kOsdPalette) green = green || (p[1] > p[0] + 0.05f && p[1] > p[2] + 0.05f);
+                check(!green, L"P864 palette: no green entry", L"");
+            }
             check(std::fabs(OsdMaxAdvance(3840, 2160, 48.0f) - (0.9 * 3840 - 2 * 2160 * 0.015 - 2 * 0.35 * 2160 * 0.022)) < 1e-2,
                   L"P814b width guard: 90 % of the width less margins and padding", std::format(L"{:.1f}", OsdMaxAdvance(3840, 2160, 48.0f)));
             const std::wstring j = OsdJoin({ L"one", L"two", L"three" });

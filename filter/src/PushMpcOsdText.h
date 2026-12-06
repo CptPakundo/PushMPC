@@ -104,12 +104,26 @@ inline std::wstring OsdRuntimeName(const std::wstring& v)
 }
 
 // one segment of a line: the name part is never cut mid-word; the version part is the first thing the width guard drops
-struct OsdSeg { std::wstring name, version, tail; bool keep = false; };   // shown as name [version] [tail]; keep: never dropped (the change line's why)
+// P864: colour by meaning (design 6b-9): an in-band marker U+E000 + index switches the colour of the glyphs after it (zero width,
+// never drawn); each line starts in colour 0. Colour only marks events and always pairs with a word or a glyph; no green.
+enum class OsdCol { Text = 0, Dim, Warn, Bad, Busy, Off, Count };
+constexpr wchar_t kOsdColMark = 0xE000;
+inline bool OsdIsColMark(wchar_t ch) { return ch >= kOsdColMark && ch < kOsdColMark + wchar_t(OsdCol::Count); }
+inline std::wstring OsdColMark(OsdCol c) { return std::wstring(1, wchar_t(kOsdColMark + wchar_t(c))); }
+// the palette (SDR sRGB, 0..1): text (today's 0.93 white), label/dim #9AA0A6, warn amber #F2AE2E, bad reddish purple #CC79A7
+// (with "!"), busy sky blue #62BDF0, off #7A7F86 (Okabe-Ito based; blue vs orange is the safe colourblind pair)
+constexpr float kOsdPalette[int(OsdCol::Count)][3] = { { 0.93f, 0.93f, 0.93f }, { 0x9A / 255.f, 0xA0 / 255.f, 0xA6 / 255.f }, { 0xF2 / 255.f, 0xAE / 255.f, 0x2E / 255.f },
+                                                         { 0xCC / 255.f, 0x79 / 255.f, 0xA7 / 255.f }, { 0x62 / 255.f, 0xBD / 255.f, 0xF0 / 255.f }, { 0x7A / 255.f, 0x7F / 255.f, 0x86 / 255.f } };
+// P864: the new glyphs (atlas entries 97..101): multiplication sign, filled dot (status), up / down triangle (stepped up / down),
+// quarter-filled circle (busy). "!" (the error mark) is ASCII.
+constexpr wchar_t kOsdTimes = 0x00D7, kOsdDot = 0x25CF, kOsdUp = 0x25B2, kOsdDown = 0x25BC, kOsdBusy = 0x25D4;
+struct OsdSeg { std::wstring name, version, tail; bool keep = false; OsdCol colour = OsdCol::Text; };   // shown as name [version] [tail]; keep: never dropped (the change line's why); colour: the whole segment's (P864)
 inline std::wstring OsdSegText(const OsdSeg& s, bool withVersion)
 {
     std::wstring t = s.name;
     if (withVersion && !s.version.empty()) t += L" " + s.version;
     if (!s.tail.empty()) t += L" " + s.tail;
+    if (s.colour != OsdCol::Text && !t.empty()) t = OsdColMark(s.colour) + t + OsdColMark(OsdCol::Text);   // scoped: the next segment starts in text colour
     return t;
 }
 inline std::wstring FgText(const OsdState& st, const Gpu& g, bool withMult)
@@ -180,10 +194,10 @@ inline std::wstring FitOsdLine(const std::vector<OsdSeg>& segs, const std::funct
         for (size_t k = 0; k < idx.size(); ++k) t += (k ? sep : std::wstring()) + OsdSegText(segs[idx[k]], idx[k] < versionsUpTo);
         return t;
     };
-    auto fits = [&](const std::wstring& t) {
-        if (int(t.size()) > maxChars) return false;
-        double w = 0; for (wchar_t ch : t) w += advance(ch);
-        return w <= maxAdvance;
+    auto fits = [&](const std::wstring& t) {   // P864: colour marks take no width and no glyph
+        int n = 0; double w = 0;
+        for (wchar_t ch : t) if (!OsdIsColMark(ch)) { ++n; w += advance(ch); }
+        return n <= maxChars && w <= maxAdvance;
     };
     for (size_t keep = segs.size() + 1; keep-- > 0;) {   // 1: versions dropped from the end first (all segments kept)
         if (keep < segs.size() && segs[keep].version.empty()) continue;
@@ -204,7 +218,7 @@ inline std::wstring FitOsdLine(const std::vector<OsdSeg>& segs, const std::funct
         const size_t sp = t.find_last_of(L' ');
         if (sp == std::wstring::npos || sp == 0) return std::wstring();
         t.resize(sp);
-        while (!t.empty() && (t.back() == L' ' || t.back() == L':' || t.back() == 0x00B7)) t.pop_back();
+        while (!t.empty() && (t.back() == L' ' || t.back() == L':' || t.back() == 0x00B7 || OsdIsColMark(t.back()))) t.pop_back();
         if (fits(t + L"...")) return t + L"...";
     }
     return {};
@@ -484,18 +498,23 @@ inline std::vector<std::vector<OsdSeg>> OsdStatsLines(const OsdStats& s)
     return l;
 }
 
-// every glyph the atlas has (ASCII 32..126, U+00B7, U+2192)
+// every glyph the atlas has (ASCII 32..126, U+00B7, U+2192, P864: the five new ones) and the colour marks
 inline bool OsdGlyphsOk(const std::wstring& t)
 {
-    for (wchar_t ch : t) if (!((ch >= 32 && ch < 127) || ch == 0x00B7 || ch == 0x2192)) return false;
+    for (wchar_t ch : t)
+        if (!((ch >= 32 && ch < 127) || ch == 0x00B7 || ch == 0x2192 || ch == kOsdTimes || ch == kOsdDot || ch == kOsdUp || ch == kOsdDown || ch == kOsdBusy || OsdIsColMark(ch))) return false;
     return true;
 }
 
 // ---- the box layout (P814b), shared by FillOsd and the picture tool: top-left, text height 2.2 % of the frame, 1.5 % margin,
 // one atlas cell (cellH atlas pixels) per line; the box is as wide as the longest line
-constexpr int kOsdAtlasGlyphs = 97;
+constexpr int kOsdAtlasGlyphs = 102;   // P864: 97 + multiplication sign, dot, up / down triangle, busy (the HLSL declares osdGlyph[102])
 constexpr int kOsdCbLines = 8;   // the cbuffer's line table (Basic 3, Detailed 5, Detailed + stats up to 8)
-inline int OsdGlyphIndex(wchar_t ch) { return ch >= 32 && ch < 127 ? ch - 32 : ch == 0x00B7 ? 95 : ch == 0x2192 ? 96 : ('?' - 32); }
+inline int OsdGlyphIndex(wchar_t ch)
+{
+    return ch >= 32 && ch < 127 ? ch - 32 : ch == 0x00B7 ? 95 : ch == 0x2192 ? 96 : ch == kOsdTimes ? 97 : ch == kOsdDot ? 98 : ch == kOsdUp ? 99
+         : ch == kOsdDown ? 100 : ch == kOsdBusy ? 101 : ('?' - 32);
+}
 inline float OsdScale(unsigned h, float cellH) { return float(h) * 0.022f / cellH; }
 // the widest a line may be, in output pixels (90 % of the width less the margin and the box padding on both sides)
 inline double OsdMaxAdvance(unsigned w, unsigned h, float cellH)
@@ -503,7 +522,7 @@ inline double OsdMaxAdvance(unsigned w, unsigned h, float cellH)
     const float scale = OsdScale(h, cellH), pad = 0.35f * cellH * scale, margin = float(h) * 0.015f;
     return 0.9 * double(w) - 2.0 * margin - 2.0 * pad;
 }
-struct OsdGlyphPos { float x; int glyph; };   // start within its line (atlas pixels), atlas glyph
+struct OsdGlyphPos { float x; int glyph; };   // start within its line (atlas pixels), atlas glyph + 256 x colour (P864; the shader splits it)
 struct OsdLayout {
     float box[4] = {}, text[4] = {};          // box: left, top, right, bottom (output pixels); text: origin x, y, scale, visible
     std::vector<OsdGlyphPos> glyphs;          // all lines, in order
@@ -517,11 +536,12 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     for (const auto& l : lines) {
         if (int(o.lines.size()) >= kOsdCbLines) break;
         const int first = int(o.glyphs.size());
-        float x = 0.0f;
+        float x = 0.0f; int col = 0;   // P864: each line starts in colour 0; a colour mark switches it and takes no glyph
         for (wchar_t ch : l) {
+            if (OsdIsColMark(ch)) { col = int(ch - kOsdColMark); continue; }
             if (int(o.glyphs.size()) - first >= kOsdLineChars) break;
             const int g = OsdGlyphIndex(ch);
-            o.glyphs.push_back({ x, g });
+            o.glyphs.push_back({ x, g + 256 * col });
             x += glyph[g][1];
         }
         widest = std::max(widest, x);

@@ -986,9 +986,10 @@ cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 // generation (never interpolated). osdBox: the box in output pixels; osdText: text origin x / y, output pixels per atlas
 // pixel, visible; osdParams: characters, atlas width / height, lines; osdGlyph: atlas x and width per glyph; osdLines:
 // per line its first character and count (P814b: up to 8 lines, one atlas cell each); osdChars: per character its start
-// within its line (atlas pixels) and glyph, two per float4 (sizes as the filter's OsdCb: 97, kOsdCbLines, 8 x 128 / 2)
+// within its line (atlas pixels) and glyph + 256 x colour, two per float4 (sizes as the filter's OsdCb: kOsdAtlasGlyphs 102,
+// kOsdCbLines, 8 x 160 / 2); P864: osdPal: the colour palette (SDR sRGB; entry 0 = the text white, drawn exactly as before)
 Texture2D osdAtlas : register(t2);
-cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[97]; float4 osdLines[8]; float4 osdChars[640]; };
+cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[8]; float4 osdChars[640]; float4 osdPal[6]; };
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VSOut VS(uint id : SV_VertexID) {
     VSOut o; float2 uv = float2((id << 1) & 2, id & 2);
@@ -1084,15 +1085,20 @@ float3 OsdApply(float3 rgb, float2 pix, bool pq) {
     const uint row = uint(lyAll / osdParams.z);
     if (row >= uint(osdParams.w) || row >= 8u) return rgb;
     const float ly = lyAll - float(row) * osdParams.z;
-    float cov = 0.0;
+    float cov = 0.0; uint col = 0u;
     const uint first = uint(osdLines[row].x), last = first + uint(osdLines[row].y);
     for (uint i = first; i < last; ++i) {
         const float4 cp = osdChars[i / 2];
         const float start = (i & 1u) ? cp.z : cp.x, code = (i & 1u) ? cp.w : cp.y;
-        const float4 g = osdGlyph[uint(code)];
-        if (lx >= start && lx < start + g.y) { cov = osdAtlas.SampleLevel(s0, float2((g.x + lx - start) / osdParams.y, ly / osdParams.z), 0).r; break; }
+        const uint c = uint(code);   // P864: glyph + 256 x colour
+        const float4 g = osdGlyph[min(c & 255u, 101u)];
+        if (lx >= start && lx < start + g.y) { cov = osdAtlas.SampleLevel(s0, float2((g.x + lx - start) / osdParams.y, ly / osdParams.z), 0).r; col = min(c >> 8, 5u); break; }
     }
-    return lerp(rgb, white, cov);
+    // colour 0 = the white above, unchanged; other colours on PQ: sRGB-ish (gamma 2.2) -> linear at the white's scale
+    // (0.93 -> 203 cd/m2) -> BT.2020 -> PQ (never raw sRGB values in a PQ signal)
+    float3 ink = white;
+    if (col != 0u) ink = pq ? PqOetf(mul(M709to2020, pow(saturate(osdPal[col].rgb / 0.93), 2.2)) * (203.0 / 10000.0)) : osdPal[col].rgb;
+    return lerp(rgb, ink, cov);
 }
 // pushcore RGBA8 (sRGB-encoded) -> the BGRA render target (the format swizzles), scaled when the sizes differ
 float4 PS_RGB(VSOut i) : SV_Target { return float4(OsdApply(t0.Sample(s0, i.uv).rgb, i.pos.xy, false), 1); }
@@ -2880,7 +2886,7 @@ private:
     ComPtr<ID3D11ComputeShader> m_csRgb2P010Y, m_csRgb2P010UV, m_csP0102P010Y, m_csP0102P010UV;
     ComPtr<ID3D11Buffer> m_cbOsd;   // the OSD (b5) and its glyph atlas (t2)
     ComPtr<ID3D11ShaderResourceView> m_osdSrv;
-    float m_osdGlyph[97][2] = {};   // atlas x, width (pixels)
+    float m_osdGlyph[pm::kOsdAtlasGlyphs][2] = {};   // atlas x, width (pixels)
     float m_osdAtlasW = 1.0f, m_osdCellH = 1.0f;
     std::mutex m_osdLock; std::wstring m_osdText;   // what the OSD says (the status thread composes it; lines joined by '\n')
     // P814b: the composed lines as segments (the Auto loop) and their width-guarded text for the last output size (FillOsd,
@@ -2888,9 +2894,11 @@ private:
     std::vector<std::vector<pm::OsdSeg>> m_osdSegs; uint32_t m_osdSerial = 0;
     std::vector<std::wstring> m_osdFit; uint32_t m_osdFitSerial = ~0u; UINT m_osdFitW = 0, m_osdFitH = 0;
     // the cbuffer (b5): box, text, params (glyphs, atlas w, cell h, lines), glyph atlas table, per-line (first, count), glyphs (2 per float4)
-    struct OsdCb { float box[4], text[4], params[4], glyph[pm::kOsdAtlasGlyphs][4], lines[pm::kOsdCbLines][4], chars[pm::kOsdCbLines * pm::kOsdLineChars / 2][4]; };
+    struct OsdCb { float box[4], text[4], params[4], glyph[pm::kOsdAtlasGlyphs][4], lines[pm::kOsdCbLines][4], chars[pm::kOsdCbLines * pm::kOsdLineChars / 2][4],
+                   pal[int(pm::OsdCol::Count)][4]; };   // P864: the palette last, so the earlier offsets stay
     static_assert(sizeof(OsdCb) % 16 == 0 && sizeof(OsdCb) / 16 <= 4096, "the OSD cbuffer: whole float4s, within D3D11's 4096");
     static_assert(pm::kOsdCbLines == 8 && pm::kOsdCbLines * pm::kOsdLineChars / 2 == 640, "the HLSL cbuffer O declares osdLines[8] and osdChars[640]");
+    static_assert(pm::kOsdAtlasGlyphs == 102 && int(pm::OsdCol::Count) == 6, "the HLSL cbuffer O declares osdGlyph[102] and osdPal[6] (and clamps to 101 / 5)");
     // the change line (Auto loop only): the shown state before the switch, its reason, until when it shows
     pm::OsdState m_osdShown; bool m_osdShownSet = false;
     pm::OsdState m_osdWas; pm::OsdWhy m_osdWhy = pm::OsdWhy::None; std::wstring m_osdWhyNote; double m_osdChangeUntil = 0.0;
@@ -3847,6 +3855,7 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
         for (size_t i = 0; i < l.lines.size(); ++i) { o.lines[i][0] = float(l.lines[i].first); o.lines[i][1] = float(l.lines[i].second); }
         o.params[0] = float(l.glyphs.size()); o.params[1] = m_osdAtlasW; o.params[2] = m_osdCellH; o.params[3] = float(l.lines.size());
         for (int i = 0; i < pm::kOsdAtlasGlyphs; ++i) { o.glyph[i][0] = m_osdGlyph[i][0]; o.glyph[i][1] = m_osdGlyph[i][1]; }
+        for (int i = 0; i < int(pm::OsdCol::Count); ++i) for (int k = 0; k < 3; ++k) o.pal[i][k] = pm::kOsdPalette[i][k];
     }
     def->UpdateSubresource(m_cbOsd.Get(), 0, nullptr, &o, 0, 0);
 }

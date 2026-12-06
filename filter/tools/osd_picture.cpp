@@ -4,6 +4,7 @@
 // 0.93). No window, no GPU. Versions shown are read from files (pushcore.dll's EngineName, the DLSS-G / NGX VSR DLL's file
 // version, the adapter's driver), never typed in; an unreadable one shows the name alone.
 //   osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [pushcore dll] [runtime manifest] [detail 0|1|2]
+//               [still.png of width x height, or -] [proof line 0|1]   (P864: colours + new glyphs; the box darkening stays 40 %)
 #include "../src/PushMpcOsdText.h"
 #include "../src/PushMpcOsdAtlas.h"
 #include "../src/version.h"
@@ -64,6 +65,20 @@ static bool SavePng(const std::wstring& path, const std::vector<uint8_t>& bgr, U
     ok = ok && SUCCEEDED(fr->SetPixelFormat(&pf)) && pf == GUID_WICPixelFormat24bppBGR
             && SUCCEEDED(fr->WritePixels(h, w * 3, UINT(bgr.size()), const_cast<BYTE*>(bgr.data()))) && SUCCEEDED(fr->Commit()) && SUCCEEDED(enc->Commit());
     if (fr) fr->Release(); if (enc) enc->Release(); if (st) st->Release(); if (fac) fac->Release();
+    return ok;
+}
+// P864: a still to draw on (read only), converted to 24-bit BGR; it must be exactly w x h
+static bool LoadPng(const std::wstring& path, std::vector<uint8_t>& bgr, UINT w, UINT h)
+{
+    IWICImagingFactory* fac = nullptr; IWICBitmapDecoder* dec = nullptr; IWICBitmapFrameDecode* fr = nullptr; IWICFormatConverter* cv = nullptr;
+    UINT iw = 0, ih = 0;
+    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)))
+           && SUCCEEDED(fac->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec))
+           && SUCCEEDED(dec->GetFrame(0, &fr)) && SUCCEEDED(fr->GetSize(&iw, &ih)) && iw == w && ih == h
+           && SUCCEEDED(fac->CreateFormatConverter(&cv))
+           && SUCCEEDED(cv->Initialize(fr, GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom));
+    if (ok) { bgr.assign(size_t(w) * h * 3, 0); ok = SUCCEEDED(cv->CopyPixels(nullptr, w * 3, UINT(bgr.size()), bgr.data())); }
+    if (cv) cv->Release(); if (fr) fr->Release(); if (dec) dec->Release(); if (fac) fac->Release();
     return ok;
 }
 
@@ -133,17 +148,34 @@ int wmain(int argc, wchar_t** argv)
     std::vector<uint8_t> atlas; int aw = 0; float glyph[kOsdAtlasGlyphs][2] = {};
     if (!BuildOsdAtlasBits(atlas, aw, glyph)) { wprintf(L"FAIL: no atlas\n"); return 3; }
     const float cellH = float(kOsdAtlasCellH), scale = OsdScale(h, cellH);
-    const std::vector<std::wstring> lines = FitOsdLines(OsdLinesFor(detail, in), [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); },
+    std::vector<std::vector<OsdSeg>> segLines = OsdLinesFor(detail, in);
+    // P864 argument 11 = 1: a PLUMBING PROOF line (not the redesign's layout): every new glyph in every palette colour, so the
+    // picture shows the atlas marks and the colour path end to end
+    if (argc > 11 && _wtoi(argv[11]) == 1)
+        segLines.insert(segLines.begin(), std::vector<OsdSeg>{
+            { std::wstring(1, kOsdDot) + L" fine", L"", L"" }, { std::wstring(1, kOsdDown) + L" stepped down", L"", L"", false, OsdCol::Warn },
+            { L"! error", L"", L"", false, OsdCol::Bad }, { std::wstring(1, kOsdBusy) + L" checking", L"", L"", false, OsdCol::Busy },
+            { std::wstring(1, kOsdUp) + L" up", L"", L"" }, { L"label", L"", L"", false, OsdCol::Dim }, { L"off", L"", L"", false, OsdCol::Off },
+            { L"3840" + std::wstring(1, kOsdTimes) + L"2160", L"", L"" } });
+    const std::vector<std::wstring> lines = FitOsdLines(segLines, [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); },
                                                         OsdMaxAdvance(w, h, cellH), kOsdCbLines);
     const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h);
     for (const auto& l : lines) {
-        std::string a; for (wchar_t ch : l) a += ch == 0x00B7 ? std::string("|") : ch == 0x2192 ? std::string("->") : std::string(1, char(ch));
+        std::string a;
+        for (wchar_t ch : l)
+            a += ch == 0x00B7 ? std::string("|") : ch == 0x2192 ? std::string("->") : OsdIsColMark(ch) ? std::format("<c{}>", int(ch - kOsdColMark))
+               : ch == kOsdTimes ? std::string("x") : ch == kOsdDot ? std::string("(dot)") : ch == kOsdUp ? std::string("(up)") : ch == kOsdDown ? std::string("(down)")
+               : ch == kOsdBusy ? std::string("(busy)") : std::string(1, char(ch));
         printf("line: %s%s\n", a.c_str(), OsdGlyphsOk(l) ? "" : "  [glyph outside the atlas]");
     }
     printf("box: %.1f,%.1f - %.1f,%.1f (output %ux%u, scale %.4f, max line %.1f px)\n", lo.box[0], lo.box[1], lo.box[2], lo.box[3], w, h, scale, OsdMaxAdvance(w, h, cellH));
 
     // the picture under the box: a plain dusk gradient with a soft horizon (no media read)
     std::vector<uint8_t> img(size_t(w) * h * 3);
+    // P864 argument 10: a still of exactly w x h to draw on (read only); "-" or none = the gradient below
+    const std::wstring bgPath = argc > 10 ? argv[10] : L"-";
+    if (bgPath != L"-") { if (!LoadPng(bgPath, img, w, h)) { wprintf(L"FAIL: the still is not a readable %ux%u PNG\n", w, h); return 5; } printf("background: a still, read only\n"); }
+    else
     for (UINT y = 0; y < h; ++y)
         for (UINT x = 0; x < w; ++x) {
             const float fy = float(y) / h, fx = float(x) / w;
@@ -169,18 +201,21 @@ int wmain(int argc, wchar_t** argv)
                 uint8_t* p = &img[(size_t(y) * w + x) * 3];
                 float c[3] = { p[0] / 255.0f * 0.4f, p[1] / 255.0f * 0.4f, p[2] / 255.0f * 0.4f };
                 const float lx = (px - lo.text[0]) / lo.text[2], lyAll = (py - lo.text[1]) / lo.text[2];
-                float cov = 0.0f;
+                float cov = 0.0f; int col = 0;
                 if (lx >= 0.0f && lyAll >= 0.0f) {
                     const size_t line = size_t(lyAll / cellH);
                     if (line < lo.lines.size()) {
                         const float ly = lyAll - float(line) * cellH;
                         for (int i = lo.lines[line].first; i < lo.lines[line].first + lo.lines[line].second; ++i) {
                             const auto& gp = lo.glyphs[size_t(i)];
-                            if (lx >= gp.x && lx < gp.x + glyph[gp.glyph][1]) { cov = atlasAt(glyph[gp.glyph][0] + lx - gp.x, ly); break; }
+                            const int gi = std::min(gp.glyph & 255, kOsdAtlasGlyphs - 1);   // P864: glyph + 256 x colour, as the shader splits it
+                            if (lx >= gp.x && lx < gp.x + glyph[gi][1]) { cov = atlasAt(glyph[gi][0] + lx - gp.x, ly); col = std::min(gp.glyph >> 8, int(OsdCol::Count) - 1); break; }
                         }
                     }
                 }
-                for (float& v : c) v = v + (0.93f - v) * cov;
+                // BGR order here; colour 0 = the 0.93 white, as before
+                const float ink[3] = { kOsdPalette[col][2], kOsdPalette[col][1], kOsdPalette[col][0] };
+                for (int k = 0; k < 3; ++k) c[k] = c[k] + (ink[k] - c[k]) * cov;
                 p[0] = uint8_t(c[0] * 255.0f + 0.5f); p[1] = uint8_t(c[1] * 255.0f + 0.5f); p[2] = uint8_t(c[2] * 255.0f + 0.5f);
             }
     const bool ok = SavePng(out, img, w, h);
