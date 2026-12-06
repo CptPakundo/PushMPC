@@ -24,6 +24,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <set>
@@ -396,14 +397,31 @@ static double nppct(std::vector<double> v, double q)   // numpy 'linear' percent
     double t = vi - pv, a = v[lo], b = v[hi], d = b - a; return t >= 0.5 ? b - d * (1 - t) : a + d * t;
 }
 struct Unit { int seed[2][2]; double pcgap[2]; double edgeMax = 0; std::vector<double> em; std::vector<int> fb; std::vector<float> fm; std::vector<double> pb, ge, lvl;
-              std::vector<float> fl[2][2]; Img W[2], Avg; std::vector<double> S; Img hpG; };
+              std::vector<float> fl[2][2]; Img W[2], Avg; std::vector<double> S; Img hpG; std::vector<double> es[2]; };
+// P520 (step 3c): frontUnit = phasecorr + align per neighbour (CPU, the default and the reference), then frontRest; frontUnitFlows = flows
+// from outside (the GPU chain's read-back) + frontRest. frontRest: the warp, Avg, sobel / flat mask, hp, per-block pb / fm / ge / lvl.
+inline Unit frontRest(Unit u, const Img& G, const Img& N0, const Img& N1, bool full);
 inline Unit frontUnit(const Img& G, const Img& N0, const Img& N1, bool full)
 {
-    const int B = 16, EV = 96, H = G.H, Wd = G.W; Unit u; const Img* N[2] = {&N0, &N1};
+    Unit u; const Img* N[2] = {&N0, &N1};
     for (int k = 0; k < 2; ++k) {
-        auto s = phasecorr(G, *N[k], &u.pcgap[k]); u.seed[k][0] = s.first; u.seed[k][1] = s.second; std::vector<Rec> rec; std::vector<double> es;
+        auto s = phasecorr(G, *N[k], &u.pcgap[k]); u.seed[k][0] = s.first; u.seed[k][1] = s.second; std::vector<Rec> rec; std::vector<double>& es = u.es[k];
         auto fl = align(G, *N[k], s.first, s.second, kMeterRC, kMeterRF, rec, &es); for (double e : es) u.edgeMax = std::max(u.edgeMax, e);
-        u.fl[k][0] = fl.first; u.fl[k][1] = fl.second; u.W[k] = warp_bic(*N[k], fl.first, fl.second); }
+        u.fl[k][0] = std::move(fl.first); u.fl[k][1] = std::move(fl.second); }
+    return frontRest(std::move(u), G, N0, N1, full);
+}
+// seeds / gaps as the GPU seed stage read them back; fl[k][0] = fy, fl[k][1] = fx of neighbour k (0 = N0, 1 = N1), H x W each (moved in).
+// edgeMax = -1 and es empty: the search-edge share is not read back from the GPU (the worker does not use it).
+inline Unit frontUnitFlows(const Img& G, const Img& N0, const Img& N1, const int seed[2][2], const double gap[2], std::vector<float> fl[2][2], bool full)
+{
+    Unit u; u.edgeMax = -1;
+    for (int k = 0; k < 2; ++k) { u.seed[k][0] = seed[k][0]; u.seed[k][1] = seed[k][1]; u.pcgap[k] = gap[k]; u.fl[k][0] = std::move(fl[k][0]); u.fl[k][1] = std::move(fl[k][1]); }
+    return frontRest(std::move(u), G, N0, N1, full);
+}
+inline Unit frontRest(Unit u, const Img& G, const Img& N0, const Img& N1, bool full)
+{
+    const int B = 16, EV = 96, H = G.H, Wd = G.W; const Img* N[2] = {&N0, &N1};
+    for (int k = 0; k < 2; ++k) u.W[k] = warp_bic(*N[k], u.fl[k][0], u.fl[k][1]);
     u.Avg = Img{H, Wd, std::vector<float>(G.v.size())};
     for (size_t i = 0; i < G.v.size(); ++i) u.Avg.v[i] = ((G.v[i] + u.W[0].v[i]) + u.W[1].v[i]) / 3.0f;
     u.S = sobel(u.Avg); std::vector<std::pair<int, int>> bl;
@@ -455,6 +473,10 @@ inline std::string FormatResult(const ref::Result& r)
 }
 
 enum class Sample { U16Codes, P010, NV12 };   // 10-bit codes as u16 (the reference dump) / P010 (codes << 6) / NV12 (8-bit, x 4)
+// P520 (step 3c, TEST ONLY feed): a triplet's align flows from outside (the GPU chain's read-back), per tile: ok, the seeds and gaps of
+// neighbour 0 (slot 0) and 1 (slot 2), fl[k][0] = fy, fl[k][1] = fx (512 x 512 each). A tile without ok runs the CPU phasecorr + align.
+struct TileFlows { bool ok = false; int seed[2][2] = {}; double gap[2] = {}; std::vector<float> fl[2][2]; };
+using TripFlows = std::vector<TileFlows>;   // kTiles entries
 
 class Worker {
 public:
@@ -479,9 +501,12 @@ public:
     // a triplet (shot, triplet 0..3) in the capture's stacked layout (slot s, tile j at row s * 2048 + (j / 4) * 512, column (j % 4) * 512,
     // pitch bytes a row). The worker reads `data` until it stores 1 in *released (soon: before any meter maths); with released null it copies
     // first (tests). False (and nothing read) when a shot's 4 triplets already wait (about 50 MB of floats each): the caller counts it as skipped.
-    bool Submit(uint64_t shot, int triplet, const uint8_t* data, size_t pitch, Sample fmt, std::atomic<int>* released)
+    // P520: flows (optional) = the triplet's align flows from outside (TileFlows); shotStart (optional) = the shot's first frame: the worker then
+    // logs the time from it to the shot's first (early) table and to its final table, with a bit-level checksum of the block list.
+    bool Submit(uint64_t shot, int triplet, const uint8_t* data, size_t pitch, Sample fmt, std::atomic<int>* released,
+                std::shared_ptr<TripFlows> flows = {}, std::chrono::steady_clock::time_point shotStart = {})
     {
-        Raw r{shot, triplet, data, pitch, fmt, released, {}};
+        Raw r{shot, triplet, data, pitch, fmt, released, {}, std::move(flows), shotStart};
         if (!released) { const size_t rows = size_t(kSlots) * 2048; r.own.assign(data, data + pitch * rows); r.data = r.own.data(); }
         { std::lock_guard l(mu_); if (raw_.size() + work_.size() >= size_t(kTriplets)) return false; raw_.push_back(std::move(r)); ++inFlight_; }
         cv_.notify_all();
@@ -538,8 +563,33 @@ public:
     static const char* PublishWord(const ref::Result& r, bool ok) { return ok ? "published" : r.clip == "abstain" ? "not published (clip abstain)" : "not published (clean: every level 0)"; }
 
 private:
-    struct Raw { uint64_t shot; int triplet; const uint8_t* data; size_t pitch; Sample fmt; std::atomic<int>* released; std::vector<uint8_t> own; };
-    struct Trip { uint64_t shot; int triplet; std::vector<ref::fe::Img> slot[kSlots]; int next = 0; };
+    struct Raw { uint64_t shot; int triplet; const uint8_t* data; size_t pitch; Sample fmt; std::atomic<int>* released; std::vector<uint8_t> own;
+                 std::shared_ptr<TripFlows> flows; std::chrono::steady_clock::time_point shotStart; };
+    struct Trip { uint64_t shot; int triplet; std::vector<ref::fe::Img> slot[kSlots]; int next = 0; std::shared_ptr<TripFlows> flows; std::chrono::steady_clock::time_point shotStart{}; };
+    std::chrono::steady_clock::time_point shotStart_{}; std::atomic<int> gpuTiles_{0}, cpuTiles_{0}; bool firstTimed_ = false;   // P520 (worker thread; counters also helpers)
+    ref::fe::Unit TileUnit(Trip& t, int j)   // P520: the GPU flows when the tile has them, else the CPU phasecorr + align (the default)
+    {
+        if (t.flows && size_t(j) < t.flows->size() && (*t.flows)[size_t(j)].ok) {
+            TileFlows& f = (*t.flows)[size_t(j)]; gpuTiles_.fetch_add(1);
+            return ref::fe::frontUnitFlows(t.slot[1][j], t.slot[0][j], t.slot[2][j], f.seed, f.gap, f.fl, false);
+        }
+        cpuTiles_.fetch_add(1);
+        return ref::fe::frontUnit(t.slot[1][j], t.slot[0][j], t.slot[2][j], false);
+    }
+    void ShotStartOf(const Trip& t) { shotStart_ = t.shotStart; firstTimed_ = false; gpuTiles_.store(0); cpuTiles_.store(0); }
+    // P520: one line per table (the first, early or final, and the final) when the shot start is known: seconds since it, the tiles on GPU / CPU
+    // flows, and FNV-1a over the block list's bytes (pb, fm, ge, lvl, t, j per block) so two runs compare bit for bit
+    void TimeLine(const char* what, bool pub)
+    {
+        if (shotStart_ == std::chrono::steady_clock::time_point{}) return;
+        uint32_t h = 2166136261u;
+        for (const ref::Block& b : blocks_) { h = Fnv1a(reinterpret_cast<const uint8_t*>(&b.pb), 8, h); h = Fnv1a(reinterpret_cast<const uint8_t*>(&b.fm), 4, h);
+            h = Fnv1a(reinterpret_cast<const uint8_t*>(&b.ge), 8, h); h = Fnv1a(reinterpret_cast<const uint8_t*>(&b.lvl), 8, h);
+            h = Fnv1a(reinterpret_cast<const uint8_t*>(&b.t), 8, h); h = Fnv1a(reinterpret_cast<const uint8_t*>(&b.j), 8, h); }
+        log_(std::format("TEST ONLY grain meter: shot {} {} table ({} triplet(s)) {:.3f} s after the shot start, levels {}; tiles on GPU flows {} CPU {}; {} blocks fnv {:08x}",
+                         shot_, what, trips_, std::chrono::duration<double>(std::chrono::steady_clock::now() - shotStart_).count(), pub ? "published" : "not published",
+                         gpuTiles_.load(), cpuTiles_.load(), blocks_.size(), h));
+    }
     Log log_;
     std::function<void()> onStart_; int threads_ = 1; std::atomic<bool> abort_{false};   // P506
     std::vector<EarlyTable> early_; bool keepBlocks_ = false; std::vector<std::pair<uint64_t, std::vector<ref::Block>>> shotBlocks_;   // P506 tests (under mu_)
@@ -554,7 +604,7 @@ private:
 
     Trip Convert(const Raw& r)
     {
-        Trip t{r.shot, r.triplet, {}, 0};
+        Trip t{r.shot, r.triplet, {}, 0, r.flows, r.shotStart};
         const size_t bpp = r.fmt == Sample::NV12 ? 1 : 2;
         std::string sums;
         for (int s = 0; s < kSlots; ++s) {
@@ -589,6 +639,8 @@ private:
         double sdTmp[6]; const bool pub = Publishable(res, sdTmp);
         log_(std::format("TEST ONLY grain meter: shot {} measured ({} triplet(s), {} flat blocks, rule G3, levels {}){}", shot_, trips_, blocks_.size(), PublishWord(res, pub), FormatResult(res)));
         log_(std::format("TEST ONLY grain meter: shot {} table after {:.1f} s of worker time since its first tile ({} tile thread(s))", shot_, ShotSeconds(), threads_));
+        if (!firstTimed_) { firstTimed_ = true; TimeLine("first", pub); }
+        TimeLine("final", pub);
         { std::lock_guard l(mu_); results_.emplace_back(shot_, res); lvShot_ = shot_; lvOk_ = Publishable(res, lvSd_); if (keepBlocks_) shotBlocks_.emplace_back(shot_, blocks_); }
         blocks_.clear(); trips_ = 0;
     }
@@ -603,15 +655,16 @@ private:
         double sdTmp[6]; const bool pub = Publishable(res, sdTmp);   // P513: the same rule as the final table (abstain or every level 0 -> nothing)
         log_(std::format("TEST ONLY grain meter: shot {} early levels ({} triplet(s), {} flat blocks, rule G3, {:.1f} s since its first tile, {} tile thread(s)): {}{}", shot_, trips_,
                          blocks_.size(), ShotSeconds(), threads_, PublishWord(res, pub), FormatResult(res)));
+        if (!firstTimed_) { firstTimed_ = true; TimeLine("first", pub); }
         std::lock_guard l(mu_); early_.push_back({shot_, trips_, res});
         if (pub) { lvShot_ = shot_; lvOk_ = Publishable(res, lvSd_); }
     }
     void Unit(Trip& t)   // one tile of the triplet: centre slot 1, neighbours slots 0 and 2
     {
         if (t.shot != shot_) { CloseShot(); shot_ = t.shot; }
-        if (trips_ == 0 && t.next == 0 && blocks_.empty()) shotT0_ = std::chrono::steady_clock::now();
+        if (trips_ == 0 && t.next == 0 && blocks_.empty()) { shotT0_ = std::chrono::steady_clock::now(); ShotStartOf(t); }
         const int j = t.next;
-        const ref::fe::Unit u = ref::fe::frontUnit(t.slot[1][j], t.slot[0][j], t.slot[2][j], false);
+        const ref::fe::Unit u = TileUnit(t, j);
         for (size_t i = 0; i < u.fb.size(); ++i) blocks_.push_back({u.pb[i], u.fm[i], u.ge[i], u.lvl[i], int64_t(kCentre[t.triplet]), int64_t(j)});
         if (++t.next == kTiles) TripletDone(t.triplet);
     }
@@ -621,11 +674,11 @@ private:
     bool Triplet(Trip& t)
     {
         if (t.shot != shot_) { CloseShot(); shot_ = t.shot; }
-        if (trips_ == 0 && blocks_.empty()) shotT0_ = std::chrono::steady_clock::now();
+        if (trips_ == 0 && blocks_.empty()) { shotT0_ = std::chrono::steady_clock::now(); ShotStartOf(t); }
         std::vector<std::vector<ref::Block>> per(kTiles); std::atomic<int> next{0}, done{0};
         auto body = [&] {
             for (int j; !abort_.load() && (j = next.fetch_add(1)) < kTiles;) {
-                const ref::fe::Unit u = ref::fe::frontUnit(t.slot[1][j], t.slot[0][j], t.slot[2][j], false);
+                const ref::fe::Unit u = TileUnit(t, j);
                 for (size_t i = 0; i < u.fb.size(); ++i) per[j].push_back({u.pb[i], u.fm[i], u.ge[i], u.lvl[i], int64_t(kCentre[t.triplet]), int64_t(j)});
                 done.fetch_add(1);
             }
