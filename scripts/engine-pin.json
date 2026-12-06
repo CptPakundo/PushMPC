@@ -1,29 +1,35 @@
 {
   "engine": {
     "repository": "Likely7/Veyra-NRVideo",
-    "tag": "v2.2.3",
-    "commit": "a5934c853bcd4235401e70f4af0a9e1bac09de5d",
-    "tree": null
+    "tag": "v2.2.4",
+    "commit": "d4f731fe9e5cd136c024aa57fcd74299b9b9804e",
+    "tree": "d62694901574cd0b2d404349524f1b7d6a16ce6d",
+    "patch": "patches/engine/veyra-2.2.4-pushmpc.patch"
   },
   "pushfpsLayer": {
     "repository": "DosukaSOL/PushFPS",
     "tag": "v4.5.9",
     "commit": "200b85de73d4351213d75b9761650b33c8e9542f",
-    "patch": "patches/engine/10-pushfps-engine-layer.patch",
     "closure": "patches/engine/pushfps-closure.txt"
   },
-  "pushmpc": {
-    "patch": "patches/engine/20-pushmpc.patch"
-  },
-  "displayVersion": "2.2.3-pushmpc",
+  "displayVersion": "2.2.4-pushmpc",
+  "engineName": "Veyra 2.2.4 with PushMPC changes",
   "pushfpsVersion": "4.5.9",
   "sdk": {
     "source": "engine:scripts/ci/fetch-sdks.ps1",
     "overrides": {
-      "NVIDIA/DLSS": { "tag": "v310.7.0" },
-      "FFmpeg/nv-codec-headers": { "tag": "n13.0.19.0" },
-      "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK": { "tag": "v2.3.0" },
-      "intel/xess": { "tag": "v3.0.2" }
+      "NVIDIA/DLSS": {
+        "tag": "v310.7.0"
+      },
+      "FFmpeg/nv-codec-headers": {
+        "tag": "n13.0.19.0"
+      },
+      "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK": {
+        "tag": "v2.3.0"
+      },
+      "intel/xess": {
+        "tag": "v3.0.2"
+      }
     },
     "extra": {
       "CUDART_ZIP": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip",
@@ -35,5 +41,5 @@
     "repository": "Aleksoid1978/VideoRenderer",
     "commit": "39a5fe00a9a619a7aed3cc279aeb86bc0892b962"
   },
-  "note": "The engine pin: Veyra at engine.tag (checked against engine.commit), then pushfpsLayer.patch (the PushFPS engine layer), then pushmpc.patch; engine.tree is the git tree of the result (scripts/engine-tree.ps1 checks it). The SDK pins are read from the engine's own scripts/ci/fetch-sdks.ps1 at the tag (scripts/engine-sdks.ps1); sdk.overrides replaces single entries by repository, sdk.extra adds what that file does not pin. While scripts/pushfps-pin.json exists, CI still builds from it (PushFPS + patches/pushfps-*.patch) and this file only feeds the cache keys."
+  "note": "The engine pin: Veyra (engine.repository) at engine.tag, checked against engine.commit, then engine.patch: one combined patch (git diff --binary from the tag to the PushMPC engine line) that carries the PushFPS engine layer and PushMPC's changes; engine.tree is the git tree of the result (scripts/engine-tree.ps1 checks it). pushfpsLayer names where the PushFPS layer comes from (the PushFlow models are prepared from it; scripts/engine-watch.ps1 compares its closure list on a PushFPS release). The SDK pins are read from the engine's own scripts/ci/fetch-sdks.ps1 at the tag (scripts/engine-sdks.ps1); sdk.overrides replaces single entries by repository, sdk.extra adds what that file does not pin. engineName is how the about text and release notes name the engine."
 }

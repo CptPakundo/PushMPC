@@ -28,7 +28,6 @@ scripts/build-pushfps.cmd
 scripts/release-components.txt
 patches/**
 scripts/new-signing-key.ps1
-scripts/pushfps-pin.json
 scripts/engine-pin.json
 scripts/engine-tree.ps1
 scripts/engine-sdks.ps1

@@ -81,14 +81,18 @@ jobs:
           echo "SLANG_DIR=$RUNNER_TEMP/slang" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/slang/bin/slangc" -v || true
           grep -nE "struct (RW)?ByteAddressBuffer" -A4 "$RUNNER_TEMP/slang/include/slang-cuda-prelude.h" | head -20
-          # one source for both platforms: the vendored HLSL must be the pinned PushFPS tag + its patch (scripts/pushfps-pin.json)
-          tag=$(python -c "import json; print(json.load(open('scripts/pushfps-pin.json'))['pushfps']['tag'])")
+          # provenance of the vendored HLSL: PushFPS's shot-change shader at the PushFPS layer's pinned tag (scripts/engine-pin.json
+          # pushfpsLayer) + the cut-guard shader patch (patches/nvidia-linux, the shader part of the PushFPS 4.5.9 patch). The engine
+          # (Veyra + patches/engine) carries the same shader with one atomic per wave instead of one per thread (same integer totals);
+          # the Linux copy keeps the per-thread form that this Slang/CUDA build was proven with.
+          tag=$(python -c "import json; print(json.load(open('scripts/engine-pin.json'))['pushfpsLayer']['tag'])")
+          repo=$(python -c "import json; print(json.load(open('scripts/engine-pin.json'))['pushfpsLayer']['repository'])")
           up="$RUNNER_TEMP/upstream"; mkdir -p "$up/shaders"
-          for f in VfgShotChange.hlsl; do curl -fsSL --retry 3 -o "$up/shaders/$f" "https://raw.githubusercontent.com/DosukaSOL/PushFPS/$tag/shaders/$f"; done
-          patch=$(python -c "import json; print(json.load(open('scripts/pushfps-pin.json'))['pushfps']['patch'])")   # read here: the subshell below runs in $up
+          for f in VfgShotChange.hlsl; do curl -fsSL --retry 3 -o "$up/shaders/$f" "https://raw.githubusercontent.com/$repo/$tag/shaders/$f"; done
+          patch=patches/nvidia-linux/pushfps-4.5.9-cut-guard-shaders.patch
           (cd "$up" && git init -q && git apply --include='shaders/VfgShotChange.hlsl' --include='shaders/VfgFourierMellin.hlsl' "$GITHUB_WORKSPACE/$patch")
           for f in VfgShotChange.hlsl VfgFourierMellin.hlsl; do cmp "$up/shaders/$f" "vsplugin/engines/nvidia-linux/shaders/$f"; done
-          echo "vendored HLSL = PushFPS $tag + PushMPC's patch"
+          echo "vendored HLSL = PushFPS $tag + the cut-guard shader patch"
 
       - name: Build (plugin with the nvidia backend, self-test, tests)
         timeout-minutes: 25

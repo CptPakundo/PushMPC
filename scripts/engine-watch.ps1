@@ -4,7 +4,7 @@
     decision=none       the tag is the pinned one, or not newer
     decision=move-tag   PushFPS: none of the layer's files (pushfpsLayer.closure, A and M lines) changed between the
                         pinned commit and the new one; -Write moves pushfpsLayer.tag/commit (no engine build needed)
-    decision=port       Veyra: a newer tag (patches 10 + 20 go onto it with git apply --3way); PushFPS: closure files
+    decision=port       Veyra: a newer tag (the engine patch goes onto it with git apply --3way); PushFPS: closure files
                         changed (listed as changed=<path>); both need a port, which the workflow reports as an issue
     engine-watch.ps1 -Source veyra|pushfps -NewTag <tag> [-Repo <git URL or local repository>] [-Pin <file>]
                      [-Closure <file>] [-OldRef <ref>] [-NewRef <ref>] [-ChangedFiles <file>] [-Work <folder>] [-Write]
@@ -51,9 +51,9 @@ if (-not $OldRef -and -not $NewRef -and -not $ChangedFiles) {
 }
 
 if ($Source -eq 'veyra') {
-    # the port itself (git apply --3way of patches 10 and 20 on the new tag, both files regenerated, a new tree) runs
+    # the port itself (git apply --3way of the engine patch on the new tag, the patch regenerated, a new tree) runs
     # in the workflow's port job; here only the decision
-    Say 'decision' 'port'; Say 'why' "Veyra $NewTag is newer than ${pinned}: patches 10 and 20 must be carried over"
+    Say 'decision' 'port'; Say 'why' "Veyra $NewTag is newer than ${pinned}: the engine patch (patches/engine) must be carried over"
     Done
 }
 
@@ -88,7 +88,7 @@ $set = [Collections.Generic.HashSet[string]]::new([string[]]$take, [StringCompar
 $hit = @($changed | Where-Object { $set.Contains($_) } | Sort-Object -Unique)
 Say 'closure-changed' "$($hit.Count)"
 foreach ($h in $hit) { Say 'changed' $h }
-if ($hit.Count) { Say 'decision' 'port'; Say 'why' "$($hit.Count) of the layer's files changed: patch 10 must be regenerated"; Done }
+if ($hit.Count) { Say 'decision' 'port'; Say 'why' "$($hit.Count) of the layer's files changed: the engine patch must be regenerated"; Done }
 
 Say 'decision' 'move-tag'; Say 'why' "0 closure files changed: move pushfpsLayer to $NewTag"
 if ($Write) {

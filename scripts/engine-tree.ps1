@@ -1,8 +1,8 @@
 <#
   engine-tree.ps1: makes the engine source tree that pushcore is built in, from scripts/engine-pin.json:
     1. Veyra at engine.tag into a new folder (fetched from -Source; the commit must equal engine.commit),
-    2. git apply pushfpsLayer.patch (the PushFPS engine layer), then pushmpc.patch (PushMPC's changes): no --3way,
-       no rejects, in that order,
+    2. git apply engine.patch (one combined patch: the PushFPS engine layer and PushMPC's changes; pins without it:
+       pushfpsLayer.patch, then pushmpc.patch): no --3way, no rejects, in that order,
     3. the tree check: `git write-tree` of the result must equal engine.tree.
   A patch file that is not there yet is skipped with a note, and the tree is then printed but not checked; -Strict
   (CI) fails on a missing patch or an unset engine.tree instead.
@@ -45,7 +45,8 @@ Invoke-Git -c advice.detachedHead=false checkout -q --detach $commit
 Write-Host "engine-tree: $($p.engine.repository) $tag = $commit"
 
 # 2. the patches, in order
-if (-not $Patch.Count) { $Patch = @($p.pushfpsLayer.patch, $p.pushmpc.patch) }
+# engine.patch (one combined patch) when the pin has it, else the older pair pushfpsLayer.patch + pushmpc.patch
+if (-not $Patch.Count) { $Patch = if ($p.engine.patch) { @($p.engine.patch) } else { @($p.pushfpsLayer.patch, $p.pushmpc.patch) } }
 $applied = 0; $missing = @()
 foreach ($f in $Patch) {
     if (-not $f) { $missing += '(unset)'; continue }

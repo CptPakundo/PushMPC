@@ -26,7 +26,7 @@ runs:
         New-Item -ItemType Directory -Force $deps | Out-Null
         # Two engine routes until route C is merged: while scripts/pushfps-pin.json exists, the core is built from PushFPS
         # + patches/pushfps-*.patch as before (ENGINE_ROUTE=pushfps); without it, from scripts/engine-pin.json (Veyra +
-        # patches/engine/10 + 20, ENGINE_ROUTE=engine). The engine tree goes into the folder PushFPS either way, and the
+        # patches/engine/, ENGINE_ROUTE=engine; the route since 1.0). The engine tree goes into the folder PushFPS either way, and the
         # PUSHFPS_* names stay, so the steps below read the same variables.
         if (Test-Path repo/scripts/pushfps-pin.json) {
           $pin = Get-Content repo/scripts/pushfps-pin.json -Raw | ConvertFrom-Json
@@ -50,7 +50,7 @@ runs:
         Write-Host "$route route: $($src.repository) $($src.tag) + $(if ($src.patch) { $src.patch } else { 'patches/engine (engine-pin.json)' }); MPC-VR $($pin.mpcvr.commit)"
 
     # The engine tree: PushFPS at the pinned tag (checked against the pinned commit) with our patch set, or (engine
-    # route) scripts/engine-tree.ps1: Veyra's tag, patches 10 + 20, the pinned tree. The same tree as a local build.
+    # route) scripts/engine-tree.ps1: Veyra's tag, the engine patch, the pinned tree. The same tree as a local build.
     - name: PushFPS source with the PushMPC patches
       shell: pwsh
       run: |
