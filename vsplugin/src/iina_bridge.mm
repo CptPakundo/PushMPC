@@ -382,8 +382,10 @@ uint32_t PmFormat(int f)
 }
 
 // software frames (or VideoToolbox frames, downloaded) through the engine module: Auto picks apple, then
-// portable-vulkan (MoltenVK), then portable-cpu
-bool ConfigureModule(Bridge& b, const AVFrame* f)
+// portable-vulkan (MoltenVK), then portable-cpu. vfgOnly (P830): VFG-EMA alone through the module's ml engine (backend=ml,
+// ml_vfg_only: measured at this size, gate passed, x2 or more), tried ahead of the zero-copy apple engine; no engine = no
+// change (logged, b.why untouched)
+bool ConfigureModule(Bridge& b, const AVFrame* f, bool vfgOnly = false)
 {
     const pmeng_api* api = EngineModule();
     if (!api) { b.why += "; no engine module"; return false; }
@@ -398,11 +400,23 @@ bool ConfigureModule(Bridge& b, const AVFrame* f)
     if (fps > 0) { st.fps_num = int32_t(std::lround(fps * 1000)); st.fps_den = 1000; }
     st.range = f->color_range; st.matrix = f->colorspace; st.primaries = f->color_primaries; st.transfer = f->color_trc;
     pmeng_output out{}; out.struct_size = sizeof(out);
-    std::string opts = "smoother=" + std::to_string(b.k) + "\n";
-    if (const char* be = getenv("PUSHMPC_IINA_BACKEND"); be && *be) opts += std::string("backend=") + be + "\n";
+    std::string opts;
+    if (vfgOnly) {
+        // the measured multiplier decides (the display's rate: the even cadence); a pinned Smoother or PUSHMPC_IINA_K stays fixed
+        const char* ek = getenv("PUSHMPC_IINA_K");
+        if ((ek && *ek) || g_smoother >= 2) opts += "smoother=" + std::to_string(b.k) + "\n";
+        if (const double d = MpvDouble("display-fps"); d > 0) opts += "display_fps=" + std::to_string(d) + "\n";
+        opts += "backend=ml\nml_vfg_only=1\n";
+    } else {
+        opts += "smoother=" + std::to_string(b.k) + "\n";
+        if (const char* be = getenv("PUSHMPC_IINA_BACKEND"); be && *be) opts += std::string("backend=") + be + "\n";
+    }
     opts += "cleanup=off\n";   // no denoise here: this path shows the source itself as the real frame (subframe 0 is skipped)
     char err[512] = {};
     void* h = api->open(&dev, &st, opts.c_str(), &out, err, sizeof(err));
+    if (!h && vfgOnly) { Log("VFG-EMA not used: %s", err); return false; }
+    // a module built without the ml engine answers backend=ml with another engine: only the ml engine counts here
+    if (vfgOnly && std::strcmp(out.engine, "ml") != 0) { api->close(h); Log("VFG-EMA not used: the engine module has no ml engine (%s)", out.engine); return false; }
     if (!h) { b.why += std::string("; engine module: ") + err; return false; }
     if (out.mem != PMENG_MEM_CPU || out.fmt != fmt || out.width != st.width || out.height != st.height) {
         api->close(h); b.why += "; engine module: unexpected output"; return false;
@@ -479,7 +493,15 @@ bool Feed(Bridge& b, AVFrame* f)
     if (b.mode == Bridge::Mode::Unset) {
         b.decidedFps = SourceFps();
         b.k = b.wantK = DecideK(b.decidedFps);
-        if (f->format == AV_PIX_FMT_VIDEOTOOLBOX && f->data[3] && ConfigureApple(b, f, reinterpret_cast<CVPixelBufferRef>(f->data[3]))) { b.mode = Bridge::Mode::Apple; Log("engine: apple (VideoToolbox, zero copy)"); }
+        // P830: VFG-EMA first (the Apple route's rule: measured, gate passed, x2 or more), else the apple engine as before
+        bool vfgOn = false;
+        if (pmvs::BridgeTriesVfgFirst(b.k, getenv("PUSHMPC_IINA_BACKEND") ? getenv("PUSHMPC_IINA_BACKEND") : "")) {
+            const std::string w = b.why;
+            vfgOn = ConfigureModule(b, f, true);
+            if (!vfgOn) b.why = w;
+        }
+        if (vfgOn) { b.mode = Bridge::Mode::Module; Log("engine: VFG-EMA through the engine module, ahead of VideoToolbox"); }
+        else if (f->format == AV_PIX_FMT_VIDEOTOOLBOX && f->data[3] && ConfigureApple(b, f, reinterpret_cast<CVPixelBufferRef>(f->data[3]))) { b.mode = Bridge::Mode::Apple; Log("engine: apple (VideoToolbox, zero copy)"); }
         else if (b.k >= 2 && ConfigureModule(b, f)) b.mode = Bridge::Mode::Module;
         else if (ConfigurePortable(b, f)) { b.mode = Bridge::Mode::Portable; Log("engine: portable-cpu (built in)"); }
         else { b.mode = Bridge::Mode::Pass; Log("pass-through: %s", b.why.c_str()); return false; }
