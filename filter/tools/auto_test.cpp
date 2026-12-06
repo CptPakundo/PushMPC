@@ -2458,6 +2458,41 @@ int main()
                 check(hHeld && hNeg && !hPub && !hOld && !hBack,
                       L"ladder (P749): after a landing no rung until Auto republished the cost code (or 1 s); arms: republished / 1 s / backstop -> not held",
                       std::format(L"held {} neg {} republished {} 1s {} backstop {}", hHeld, hNeg, hPub, hOld, hBack));
+                // P756 (C1, recovery order): the upscaler ask comes down one code at a time, only at full with nothing pending
+                {
+                    LadderCtl full; full.costAsk = 3; full.costTaken = 3;
+                    LadderCtl half = full; half.pos.halfOn = true; half.cap = 4;
+                    LadderCtl lv1 = full; lv1.pos.level = 1; LadderCtl r2 = full; r2.pos.rung2On = true; LadderCtl pend = full; pend.pending = true;
+                    LadderCtl cp = full; cp.costPending = true; LadderCtl dead = full; dead.costDead = true; LadderCtl none;
+                    const LadderCtl armL = LadderCostLower(full), halfL = LadderCostLower(half);
+                    const bool blocked = !LadderCostLowerOk(half) && !LadderCostLowerOk(lv1) && !LadderCostLowerOk(r2) && !LadderCostLowerOk(pend)
+                                         && !LadderCostLowerOk(cp) && !LadderCostLowerOk(dead) && !LadderCostLowerOk(none);
+                    check(blocked && !halfL.costPending && halfL.costAsk == 3 && halfL.costTaken == 3 && LadderCostLowerOk(full) && armL.costPending && armL.costAsk == 2 && armL.costTaken == 3 && armL.pos == LadderPos{},
+                          L"ladder (P756): the cost ask is not lowered at the half / level 1 / rung 2 / pending / dead / nothing taken; arm: at full + clean -> ask lowered one code (pending)",
+                          std::format(L"blocked {} half pending {} ask {}; arm ok {} pending {} ask {} taken {}", blocked, halfL.costPending, halfL.costAsk, LadderCostLowerOk(full), armL.costPending, armL.costAsk, armL.costTaken));
+                    const LadderCtl landed = LadderCtlTick(armL, 2, 250.0, { false, false, true }), gave = LadderCtlTick(armL, 2, 250.0, { false, true, false });
+                    check(!landed.costPending && landed.costTaken == 2 && landed.costAsk == 2 && !landed.costDead && LadderCostLowerOk(landed)
+                          && !gave.costPending && gave.costAsk == 3 && gave.costTaken == 3 && gave.costDead && !LadderCostLowerOk(gave) && LadderCostLower(gave).costAsk == 3,
+                          L"ladder (P756): taken 3 -> ask 2 -> landed taken 2 (may lower again); a give-up keeps code 3 running, the rung dead, no re-ask",
+                          std::format(L"landed pending {} taken {} ask {}; gave pending {} ask {} taken {} dead {}", landed.costPending, landed.costTaken, landed.costAsk, gave.costPending, gave.costAsk, gave.costTaken, gave.costDead));
+                    LadderCtl one; one.costAsk = 1; one.costTaken = 1; const LadderCtl clr = LadderCostLower(one);
+                    const int w0 = LadderCostLowerWins(one, 0), w1 = LadderCostLowerWins(one, 1);
+                    check(clr.costAsk == 0 && clr.costTaken == 0 && !clr.costPending && !clr.costDead && !LadderCostLowerOk(clr) && w0 == LadderHalfUpWins(one) && w1 > w0,
+                          L"ladder (P756): taken 1 -> the memory clears (ask 0, nothing pending: Auto plans uncapped through its own path); a re-ask soon after a lowering damps the next (more clean windows)",
+                          std::format(L"ask {} taken {} pending {} dead {}; wins {} -> {}", clr.costAsk, clr.costTaken, clr.costPending, clr.costDead, w0, w1));
+                    const bool inLow = LadderAskInput(2, 3, true), inUp = LadderAskInput(3, 0, true), inFall = LadderAskInput(3, 2, false), inSame = LadderAskInput(3, 3, true), inClr = LadderAskInput(0, 1, false);
+                    check(inLow && inUp && !inFall && !inSame && !inClr,
+                          L"ladder (P756): the cost ask is an Auto input only while pending and moved (lowered / raised); a fall back, a clear or no move follows silently",
+                          std::format(L"lowered {} raised {} fallback {} same {} clear {}", inLow, inUp, inFall, inSame, inClr));
+                    // AutoUpgradeHeldLadder(up, inputs, capOnly, rung2OrHalf, offFull): the P501 / P667 cases unchanged at full
+                    const bool hOld1 = AutoUpgradeHeldLadder(true, false, false, true, false), hOld2 = !AutoUpgradeHeldLadder(true, true, true, true, false),
+                               hOld3 = !AutoUpgradeHeldLadder(true, false, false, false, false), hOff = AutoUpgradeHeldLadder(true, false, false, false, true),
+                               hCap = AutoUpgradeHeldLadder(true, true, true, false, true), hUser = !AutoUpgradeHeldLadder(true, true, false, false, true),
+                               hDown = !AutoUpgradeHeldLadder(false, false, false, true, true);
+                    check(hOld1 && hOld2 && hOld3 && hOff && hCap && hUser && hDown,
+                          L"ladder (P756): Auto holds an upgrade off full (level > 0) and a cap-only input does not bypass it there; arms: other inputs / at full / not an upgrade -> not held",
+                          std::format(L"rung2 {} lift-at-full {} full {} off {} cap-only-off {} user {} down {}", hOld1, hOld2, hOld3, hOff, hCap, hUser, hDown));
+                }
             }
             {   // P733: the five switch rows through LadderTickTop (each with a flipping arm), plus the stuck-swap row
                 LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;

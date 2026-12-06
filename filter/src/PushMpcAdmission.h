@@ -372,6 +372,22 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
     c.pos = n;
     return c;
 }
+// P756 (C1, recovery order): the per-frame-cost ask comes back down one code at a time, LAST in the recovery (at full: level 0, no rung 2,
+// no half, no cap, nothing pending; the caller's clean-time rule gates it). taken N > 1 -> ask N-1 through the same pending / landed path
+// (the dearer graph is a rebuild; landed -> taken = ask; give-up -> ask back to taken and the rung dead = the existing backoff: the cheaper
+// graph keeps running, no new swap, no re-ask; orchestrator 12-06). taken 1 -> the memory clears (ask 0: Auto plans uncapped through its own
+// upgrade path). A dead cost rung lowers nothing
+inline bool LadderCostLowerOk(const LadderCtl& c) { return c.pos == LadderPos{} && c.cap <= 0 && LadderUpOk(c) && !c.costDead && c.costTaken > 0; }
+// the clean time a lowering needs: the half's rule, damped (P508-style 16, 64, 120 windows) by down asks soon after a lowering (critic: else
+// lower -> land -> re-ask -> land -> lower loops with two rebuilds per cycle)
+inline int LadderCostLowerWins(const LadderCtl& c, int lowerRetrips) { const int a = LadderHalfUpWins(c), b = Rung2UpCleanWinsFor(lowerRetrips); return a > b ? a : b; }
+inline LadderCtl LadderCostLower(LadderCtl c)
+{
+    if (!LadderCostLowerOk(c)) return c;
+    if (c.costTaken <= 1) { c.costAsk = 0; c.costTaken = 0; c.costPendingMs = 0.0; return c; }
+    c.costAsk = c.costTaken - 1; c.costPending = true; c.costPendingMs = 0.0;
+    return c;
+}
 // a new graph (swap retire, quick start, handover, reload, a non-ladder live change: Rung2NewGraph): everything clears
 inline LadderCtl LadderCtlNewGraph() { return {}; }
 // P683 (B2b-1): the per-frame-cost rung's memory beyond a new graph (the landing swap is itself one: LadderCtlNewGraph wipes the ctl;
@@ -404,6 +420,10 @@ inline bool LadderCostAppliedNow(uint32_t epoch, int code, int64_t appliedEpoch,
 inline bool LadderCostFreshAsk(const LadderCtl& c, const LadderCostMem& m) { return c.costPending && !m.pending; }
 // P690: only a RAISED ask is an Auto input (acted = the ask last taken; the filter lets it follow a lower ask down without an input)
 inline bool LadderAskRaised(int ask, int acted) { return ask > acted; }
+// P756 (C1): the Auto input from the ladder's cost ask: only while it is PENDING and differs from the ask acted on (a fresh down ask, or the
+// recovery's lowered ask: its dearer graph applies at once, else the measured-cost path's 10 s / 20 s gates outlast the 10 s pending timer).
+// A move with nothing pending (a give-up's fall back, a landing, a source change, taken 1 -> 0) follows silently: no new swap at once
+inline bool LadderAskInput(int ask, int acted, bool pending) { return pending && ask != acted; }
 // the delivery tick's signal for the pending cost rung: landed = the capped plan runs on a later graph than the ask's; sameGraph = Auto's
 // plan under the ask is the graph that ran at the ask (nothing cheaper: give up); swapOpened = a swap is open, the graph moved, or Auto
 // applied under the ask on the ask's graph (its rebuild is outstanding: the 30 s timer, not the 10 s one; P694: the explicit applied bit,
@@ -597,6 +617,12 @@ inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGr
 // counting as "not an upgrade" (which would skip the budget check and the 5-minute block). User input changes still apply.
 // true = hold the upgrade now
 inline bool AutoUpgradeHeld(bool up, bool inputs, bool rung2On) { return up && !inputs && rung2On; }
+// P756 (C1): + the ladder off full (level > 0: 2X or no generated frames) holds the upgrade too, and an input that is ONLY the delivery
+// cap's change (a ladder cap lift) does not bypass it while off full; any other input (settings, display, frame rate, the cost ask) still applies
+inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, bool rung2OrHalf, bool offFull)
+{
+    return up && (inputs ? (capOnlyInput && offFull) : (rung2OrHalf || offFull));
+}
 // P504 TEST ONLY: PUSHMPC_TEST_LATE_LOAD="<startS>:<durS>:<pct>[:persist]" counts pct % of a window's generated frames late
 // from +start s for dur s after the first delivered frame, so a test row can show the ladder (rung 2) without a real load.
 // Unset or invalid = off (identity). Not on rung 2 unless persist (models a load the fast model absorbs).
