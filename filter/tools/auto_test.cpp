@@ -1286,6 +1286,71 @@ int main()
                       L"NR drop-down: Custom runs its preset and exact values",
                       std::format(L"custom {:.2f}/{:.2f}, exact {:.2f}/{:.2f}", t0, s0, t1, s1));
             }
+            // NR Auto presets (W1): the table, the stored words, the option words, the per-content rule
+            const NrPreset allP[4] = { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum };
+            {   // A1: every field of the four presets, against literals written here (not against the table itself)
+                const NrDials want[4] = { { 0.5f, 0.55f, 0.7f, 0.3f, 1.0f, 0, 1, true, 1, true }, { 1.0f, 0.55f, 0.7f, 0.3f, 1.0f, 0, 1, true, 1, true },
+                                          { 1.0f, 0.85f, 1.0f, 0.25f, 1.0f, 0, 1, true, 1, true }, { 1.0f, 1.0f, 1.0f, 0.5f, 1.3f, 0, 1, true, 1, true } };
+                bool ok = kNrSizeNative == 1;
+                std::wstring det;
+                for (int i = 0; i < 4; ++i) {
+                    const NrDials d = NrPresetDials(allP[i]);
+                    ok = ok && d.intensity == want[i].intensity && d.tone == want[i].tone && d.structure == want[i].structure && d.skin == want[i].skin &&
+                         d.residual == want[i].residual && d.style == want[i].style && d.autoMask == want[i].autoMask && d.temporal == want[i].temporal &&
+                         d.size == want[i].size && d.modelB == want[i].modelB;
+                    det += std::format(L"{} {}/{}/{}/{} r{} ", NrPresetStr(allP[i]), d.intensity, d.tone, d.structure, d.skin, d.residual);
+                }
+                check(ok, L"NR presets: the four presets' values exact (every field)", det);
+            }
+            {   // A2: all six menu entries survive a save and load through the words written (NeuralRendering, CleanUp, NrAutoPreset)
+                bool rt = true;
+                auto trip = [&](int m, NrPreset p) {
+                    int m2 = -7; NrPreset p2 = NrPreset(-1);
+                    NrMenuFromStored(NrModeStr(m), NrLegacyStr(m), NrPresetStr(p), m2, p2);
+                    return m2 == m && p2 == p;
+                };
+                rt = rt && trip(kOff, NrPreset::Maximum) && trip(kNrCustom, NrPreset::Subtle);   // the preset survives Off and Custom
+                for (NrPreset p : allP) rt = rt && trip(kNrAuto, p);
+                check(rt, L"NR presets: Off, the four Auto presets and Custom survive a save and load (the words written)");
+            }
+            {   // A3: a stored Auto from before the presets (no NrAutoPreset) = Auto - Balanced; an unknown preset word = Balanced
+                int m = -7; NrPreset p = NrPreset::Maximum; NrMenuFromStored(L"Auto", L"Auto", L"", m, p);
+                int m2 = -7; NrPreset p2 = NrPreset::Maximum; NrMenuFromStored(L"Auto", L"Auto", L"nonsense", m2, p2);
+                check(m == kNrAuto && p == NrPreset::Balanced && m2 == kNrAuto && p2 == NrPreset::Balanced && Settings{}.nrPreset == NrPreset::Balanced,
+                      L"NR presets: a stored Auto without a preset reads as Auto - Balanced (also an unknown word; the default)");
+            }
+            {   // A4: the legacy CleanUp mirror is "Auto" for every preset, and NrFromStored keeps them as Auto
+                bool ok = true;
+                for (NrPreset p : allP) { int m = -7; NrPreset q = NrPreset(-1); NrMenuFromStored(L"Auto", NrLegacyStr(kNrAuto), NrPresetStr(p), m, q);
+                                          ok = ok && NrLegacyStr(kNrAuto) == std::wstring(L"Auto") && m == kNrAuto && NrFromStored(L"Auto", L"Auto") == kNrAuto && q == p; }
+                check(ok, L"NR presets: the legacy CleanUp mirror is Auto for every preset and reads back as Auto");
+            }
+            {   // A5: the per-content rule, classes 0 / 1 / 1+CG / 2 / 3 / 4 x the four presets
+                struct Cls { int c; bool cg; } cls[6] = { { 0, false }, { 1, false }, { 1, true }, { 2, false }, { 3, false }, { 4, false } };
+                bool ok = true; std::wstring bad;
+                for (const Cls& k : cls)
+                    for (NrPreset p : allP) {
+                        const NrAutoChoice a = NrAutoPick(p, k.c, k.cg);
+                        const bool handDrawn = k.c == 1 && !k.cg;
+                        const bool wantOn = !handDrawn || p == NrPreset::Maximum;
+                        const bool cell = a.on == wantOn && a.d == NrPresetDials(p) && a.why && *a.why;
+                        if (!cell) bad += std::format(L"class {}{} {} ", k.c, k.cg ? L"+CG" : L"", NrPresetStr(p));
+                        ok = ok && cell;
+                    }
+                const NrAutoChoice mx = NrAutoPick(NrPreset::Maximum, 1, false);
+                ok = ok && mx.on && mx.d.intensity == 1.0f && mx.d.tone == 1.0f && mx.d.structure == 1.0f && mx.d.skin == 0.5f && mx.d.residual == 1.3f;
+                check(ok, L"NR presets: hand-drawn animation runs only Maximum (its exact dials); every other class runs the preset", bad);
+            }
+            {   // A6: the option words (neural_rendering): modes, preset words bare and as auto-<preset>, bad words keep both
+                auto menu = [](const wchar_t* w, int m0, NrPreset p0, int wm, NrPreset wp) { int m = m0; NrPreset p = p0; ParseNrMenu(w, m, p); return m == wm && p == wp; };
+                const bool ok = menu(L"maximum", kOff, NrPreset::Balanced, kNrAuto, NrPreset::Maximum) && menu(L"Auto-Subtle", kNrCustom, NrPreset::Balanced, kNrAuto, NrPreset::Subtle) &&
+                                menu(L"auto", kOff, NrPreset::Transformative, kNrAuto, NrPreset::Transformative) && menu(L"custom", kNrAuto, NrPreset::Maximum, kNrCustom, NrPreset::Maximum) &&
+                                menu(L"on", kOff, NrPreset::Subtle, kNrCustom, NrPreset::Subtle) && menu(L"off", kNrAuto, NrPreset::Subtle, kOff, NrPreset::Subtle) &&
+                                menu(L"auto-foo", kNrCustom, NrPreset::Subtle, kNrCustom, NrPreset::Subtle) && menu(L"auto-", kNrCustom, NrPreset::Subtle, kNrCustom, NrPreset::Subtle) &&
+                                menu(L"nonsense", kNrAuto, NrPreset::Maximum, kNrAuto, NrPreset::Maximum) && ParseNrPreset(L"x", NrPreset::Subtle) == NrPreset::Subtle &&
+                                ParseNrMode(L"maximum", kOff) == kOff;   // ParseNrMode itself unchanged
+                check(ok, L"NR presets: neural_rendering words (modes, presets, auto-<preset>); unknown words keep mode and preset");
+            }
             {   // an Import keeps PushFPS's exact tone / structure while the page's strength is the imported one; another strength drops them
                 const NrImported in{ true, NearestStrength(0.55f, 0.65f), 0.55f, 0.65f };
                 Settings stored; stored.strength = in.strength;   // nothing exact stored yet

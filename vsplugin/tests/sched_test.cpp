@@ -535,6 +535,23 @@ static void TestAuto()
         CHECK(ApplyOverride(n, L"cleanup", L"off") && n.cleanUp == pm::kOff);
         CHECK(ApplyOverride(n, L"neural_rendering_strength", L"Subtle") && n.strength == pm::CleanStrength::Subtle);
         CHECK(ApplyOverride(n, L"cleanup_strength", L"Balanced") && n.strength == pm::CleanStrength::Balanced);
+        // NR Auto presets (W1): neural_rendering takes a preset word (bare or auto-<preset>); neural_rendering_preset sets
+        // only the preset; unknown words keep the values; auto and a preset in either order give the same result
+        {
+            pm::Settings q;
+            CHECK(q.nrPreset == pm::NrPreset::Balanced);
+            CHECK(ApplyOverride(q, L"neural_rendering", L"maximum") && q.cleanUp == pm::kNrAuto && q.nrPreset == pm::NrPreset::Maximum);
+            CHECK(ApplyOverride(q, L"neural_rendering", L"off") && q.cleanUp == pm::kOff && q.nrPreset == pm::NrPreset::Maximum);
+            CHECK(ApplyOverride(q, L"neural_rendering", L"auto-subtle") && q.cleanUp == pm::kNrAuto && q.nrPreset == pm::NrPreset::Subtle);
+            CHECK(ApplyOverride(q, L"neural_rendering", L"custom") && ApplyOverride(q, L"neural_rendering_preset", L"transformative") &&
+                  q.cleanUp == pm::kNrCustom && q.nrPreset == pm::NrPreset::Transformative);
+            CHECK(ApplyOverride(q, L"neural_rendering_preset", L"nonsense") && q.nrPreset == pm::NrPreset::Transformative && q.cleanUp == pm::kNrCustom);
+            CHECK(ApplyOverride(q, L"neural_rendering", L"auto-nonsense") && q.cleanUp == pm::kNrCustom && q.nrPreset == pm::NrPreset::Transformative);
+            pm::Settings a1, a2;
+            CHECK(ApplyOverride(a1, L"neural_rendering", L"auto") && ApplyOverride(a1, L"neural_rendering_preset", L"maximum"));
+            CHECK(ApplyOverride(a2, L"neural_rendering_preset", L"maximum") && ApplyOverride(a2, L"neural_rendering", L"auto"));
+            CHECK(a1.cleanUp == pm::kNrAuto && a1.nrPreset == pm::NrPreset::Maximum && a1 == a2);
+        }
         // the plan: a legacy auto never sets nr; on does where the GPU has an NR runtime (the test GPU has every cap)
         pm::Settings la; CHECK(ApplyOverride(la, L"cleanup", L"auto"));
         pm::Source lowSrc = src; lowSrc.bppEq = 0.10;

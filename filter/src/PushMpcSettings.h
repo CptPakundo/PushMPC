@@ -7,8 +7,12 @@
 //   Sharper          Auto | Off | 1..4               default Auto   (RTX Video Super Resolution quality)
 //   NeuralRendering  Off | Auto | Custom             default Off    (DLSS 5 Neural Rendering, PushFPS "AI picture enhancement", NR; its own
 //                                                                    drop-down: Custom = the user's values below; Auto = Neural Rendering's own
-//                                                                    Auto, for now Custom's defaults (Strong). The general Auto never turns it on.
+//                                                                    Auto with the preset in NrAutoPreset (NrPresetDials; it still runs as Off
+//                                                                    until the filter wiring lands). The general Auto never turns it on.
 //                                                                    Absent = read the legacy CleanUp)
+//   NrAutoPreset     Subtle | Balanced | Transformative | Maximum   default Balanced (Neural Rendering Auto's preset; absent or unknown =
+//                                                                    Balanced, so a stored Auto from before the presets reads as Auto - Balanced.
+//                                                                    Always written, so the preset survives Off and Custom)
 //   CleanUp          Off | On                        legacy name, still written (Custom = On, Auto = Auto, Off = Off) so an older build
 //                                                                    never starts NR from an Auto it does not know (it reads Auto as Off). Read
 //                                                                    alone when NeuralRendering is absent: On = Custom, a stored Auto = Off; when
@@ -79,6 +83,34 @@ enum class VrrMode { Auto = 0, On = 1, Off = 2 };
 enum class Upscaler { Auto = 0, Rtx = 1, Fsr = 2, Nis = 3, Xess = 4, IntelVsr = 5, Anime = 7 };   // index - 1 = PUSHCORE_SR_METHOD_* (6: ZLUDA VSR, pushcore-side only)
 enum class UpscaleTarget { Screen = 0, P1440 = 1, K4 = 2, K5 = 3 };
 enum class CleanStrength { Subtle = 0, Balanced = 1, Strong = 2 };
+// Neural Rendering Auto's presets (registry NrAutoPreset). Name clash, kept on purpose for now: Custom's strength words
+// Subtle / Balanced (CleanStrength, StrengthValues below) mean other tone / structure values than these presets.
+enum class NrPreset { Subtle = 0, Balanced = 1, Transformative = 2, Maximum = 3 };
+// NR size policy as the engine numbers it (pipeline::NrSizePolicy): Native = 1. Must equal the engine's value; the
+// pushcore wiring checks it at compile time against every engine it builds with.
+inline constexpr int kNrSizeNative = 1;
+// Every Neural Rendering value a preset sets. residual = the residual total (the engine accepts 0..5); size = an
+// NrSizePolicy value; modelB = the performance model (B), else A
+struct NrDials {
+    float intensity, tone, structure, skin, residual;
+    int style, autoMask;
+    bool temporal;
+    int size;
+    bool modelB;
+    bool operator==(const NrDials&) const = default;
+};
+// The presets' values: the ONLY copy. Intensity / tone / structure / skin and the residual total are the approved looks;
+// style 0, auto mask on and model B for every preset. Temporal on and size Native are derived from how the approved clips
+// were rendered (they ran with NR temporal on at native size), not a separate choice: kept so the shipped look matches.
+inline constexpr NrDials NrPresetDials(NrPreset p)
+{
+    switch (p) {
+    case NrPreset::Subtle:         return { 0.5f, 0.55f, 0.7f, 0.3f, 1.0f, 0, 1, true, kNrSizeNative, true };
+    case NrPreset::Transformative: return { 1.0f, 0.85f, 1.0f, 0.25f, 1.0f, 0, 1, true, kNrSizeNative, true };
+    case NrPreset::Maximum:        return { 1.0f, 1.0f, 1.0f, 0.5f, 1.3f, 0, 1, true, kNrSizeNative, true };
+    default:                       return { 1.0f, 0.55f, 0.7f, 0.3f, 1.0f, 0, 1, true, kNrSizeNative, true };   // Balanced
+    }
+}
 // RTX VSR model family (pushcore PUSHCORE_SR_FAMILY_*): Standard = RTX Video SDK (balanced); High bitrate keeps clean
 // detail (no compression clean-up, for Blu-ray-class sources); Streaming cleans hardest (web video; Ampere or newer).
 enum class VsrStyle { Standard = 0, HighBitrate = 1, Streaming = 2, Auto = 3 };
@@ -97,6 +129,7 @@ struct Settings {
     int sharper = kAuto;    // kAuto, kOff, 1..4
     int cleanUp = kOff;     // Neural Rendering: kOff, kNrCustom (1, the old On), kNrAuto (its own Auto); never kAuto (a legacy Auto reads as Off)
     float nrTone = -1.0f, nrStructure = -1.0f;   // Custom's exact values 0..1; < 0 = from strength (NrTone / NrStructure)
+    NrPreset nrPreset = NrPreset::Balanced;      // Neural Rendering Auto's preset (NrAutoPreset); kept while Off / Custom
     int sdrToHdr = kAuto;   // kAuto, kOff, 1 = on
     HdrBoost hdrBoost = HdrBoost::Auto;
     HdrMethod hdrMethod = HdrMethod::Auto;
@@ -274,6 +307,46 @@ inline int NrFromStored(const std::wstring& neuralRendering, const std::wstring&
     const bool matches = legacy == kUnknown || (legacy == 1 && m == kNrCustom) || (legacy == kAuto && m == kNrAuto) || (legacy == kOff && m == kOff);
     return matches ? m : ParseNeuralRendering(cleanUp, kOff);
 }
+// Neural Rendering Auto's preset words (registry NrAutoPreset, option neural_rendering_preset); anything else keeps def
+inline NrPreset ParseNrPreset(const std::wstring& s, NrPreset def)
+{
+    auto is = [&](const wchar_t* w) { return _wcsicmp(s.c_str(), w) == 0; };
+    return is(L"Subtle") ? NrPreset::Subtle : is(L"Balanced") ? NrPreset::Balanced : is(L"Transformative") ? NrPreset::Transformative
+         : is(L"Maximum") ? NrPreset::Maximum : def;
+}
+inline const wchar_t* NrPresetStr(NrPreset p)
+{
+    return p == NrPreset::Subtle ? L"Subtle" : p == NrPreset::Transformative ? L"Transformative" : p == NrPreset::Maximum ? L"Maximum" : L"Balanced";
+}
+// The whole menu in one word (option neural_rendering): off | auto | custom | on (= custom), or a preset word, bare or as
+// auto-<preset> (= Auto with that preset). Plain auto keeps the preset; anything else keeps both.
+inline void ParseNrMenu(const std::wstring& s, int& mode, NrPreset& preset)
+{
+    constexpr NrPreset kNone = NrPreset(-1);
+    const std::wstring w = s.size() > 5 && _wcsnicmp(s.c_str(), L"auto-", 5) == 0 ? s.substr(5) : s;
+    const NrPreset p = ParseNrPreset(w, kNone);
+    if (p != kNone) { mode = kNrAuto; preset = p; return; }
+    if (w.size() == s.size()) mode = ParseNrMode(s, mode);   // auto-<unknown> keeps both
+}
+// The stored menu: NeuralRendering / CleanUp (NrFromStored) and NrAutoPreset (absent or unknown = Balanced)
+inline void NrMenuFromStored(const std::wstring& neuralRendering, const std::wstring& cleanUp, const std::wstring& autoPreset, int& mode, NrPreset& preset)
+{
+    mode = NrFromStored(neuralRendering, cleanUp);
+    preset = ParseNrPreset(autoPreset, NrPreset::Balanced);
+}
+// Neural Rendering Auto's ONE per-content rule (called from the plan only; keyed on the measured content, never on the
+// Animation setting, which a user can force). Hand-drawn animation (class 1, not 3D CG): on only for Maximum (its dials as
+// they are); Subtle / Balanced / Transformative skip it. Every other class runs the preset: 2 3D CG animation, 3 live action,
+// 4 game, drawn-but-CG, and 0 (still measuring: the user picked Neural Rendering, so it runs; live action is the common
+// case). When measuring later finds hand-drawn animation for a preset that skips it, the switch-off is to be applied at the
+// next scene cut (filter wiring), so the change hides in the cut rather than showing mid-shot.
+struct NrAutoChoice { bool on; NrDials d; const wchar_t* why; };
+inline NrAutoChoice NrAutoPick(NrPreset p, int contentClass, bool contentCg)
+{
+    const NrDials d = NrPresetDials(p);
+    if (contentClass == 1 && !contentCg && p != NrPreset::Maximum) return { false, d, L"hand-drawn animation (only Maximum runs on it)" };
+    return { true, d, contentClass == 0 ? L"content still measuring" : contentClass == 1 && !contentCg ? L"hand-drawn animation, Maximum" : L"the preset" };
+}
 // The page has no controls for Custom's exact values: it keeps the stored ones while its strength is the stored strength,
 // and drops them (back to the preset's values) when the user picks another strength
 inline void KeepNrExact(Settings& page, const Settings& stored)
@@ -330,7 +403,7 @@ inline Settings LoadSettings()
     s.enable = RegReadBool(k, L"Enable", true);
     s.smoother = ParseChoice(RegReadStr(k, L"Smoother"), 2, kMaxSmoother, kAuto);
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
-    s.cleanUp = NrFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"));
+    NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
     s.nrStructure = ParseNrUnit(RegReadStr(k, L"NrStructure"));
     s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);
@@ -403,7 +476,8 @@ inline bool SaveSettings(const Settings& s)
     str(L"Smoother", ChoiceStr(s.smoother));
     str(L"Sharper", ChoiceStr(s.sharper));
     str(L"NeuralRendering", NrModeStr(s.cleanUp));
-    str(L"CleanUp", NrLegacyStr(s.cleanUp));   // legacy mirror: an older build reads only this (Auto there = Off)
+    str(L"CleanUp", NrLegacyStr(s.cleanUp));   // legacy mirror: an older build reads only this (Auto there = Off), every preset
+    str(L"NrAutoPreset", NrPresetStr(s.nrPreset));   // always written: the preset survives Off and Custom
     str(L"SdrToHdr", OnOffStr(s.sdrToHdr));
     str(L"AutoPreset", AutoPresetStr(s.preset));
     str(L"FgQuality", FgQualityStr(s.fgQuality));

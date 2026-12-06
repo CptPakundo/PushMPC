@@ -29,9 +29,12 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     if (key == L"enable") { s.enable = !(is(L"0") || is(L"off") || is(L"false")); return true; }
     if (key == L"smoother") { s.smoother = pm::ParseChoice(v, 2, pm::kMaxSmoother, s.smoother); if (is(L"1")) s.smoother = pm::kOff; return true; }
     if (key == L"sharper") { s.sharper = pm::ParseChoice(v, 1, 4, s.sharper); return true; }
-    // Neural Rendering's drop-down: neural_rendering = off | auto | custom (on = custom; auto = Neural Rendering's own Auto).
+    // Neural Rendering's drop-down: neural_rendering = off | auto | custom (on = custom; auto = Neural Rendering's own Auto,
+    // its preset unchanged) | subtle | balanced | transformative | maximum (also auto-<preset>: Auto with that preset);
+    // neural_rendering_preset = the preset alone (the mode unchanged). Unknown words keep the values.
     // The legacy cleanup keeps its meaning: off / on (= custom), a legacy auto is off (the general Auto never turns it on)
-    if (key == L"neural_rendering") { s.cleanUp = pm::ParseNrMode(v, s.cleanUp); return true; }
+    if (key == L"neural_rendering") { pm::ParseNrMenu(v, s.cleanUp, s.nrPreset); return true; }
+    if (key == L"neural_rendering_preset") { s.nrPreset = pm::ParseNrPreset(v, s.nrPreset); return true; }
     if (key == L"cleanup") { s.cleanUp = pm::ParseNeuralRendering(v, s.cleanUp); return true; }
     // Custom's exact values 0..1 (anything else = from the strength preset)
     if (key == L"neural_rendering_tone") { s.nrTone = pm::ParseNrUnit(v); return true; }
