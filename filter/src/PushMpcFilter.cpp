@@ -3189,7 +3189,8 @@ private:
     LadView m_ladderHalfOn{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).pos.halfOn ? 1 : 0; } };
     // P667: the half is on: Auto merges the published cap (LadderCapReadOnce), TryApplyLive keeps the ladder for its own step
     // P681 (B2a): + Auto's per-frame-cost code, behind the one switch (off: cost 0 as before)
-    pm::RungAvail LadderAvailRoundA() const { return pm::LadderAvailLive(m_ladder, m_rung2Avail.load(), m_ladHalfPub, m_ladHalfFor, int(m_mult.load()), pm::kLadderCostLive ? m_ladderCostNext.load() : 0); }
+    // P733: swapOpen = the span LadderWindowPath sees (trOpen || swapOpen): no cost code while it is open
+    pm::RungAvail LadderAvailRoundA(bool swapOpen) const { return pm::LadderAvailLive(m_ladder, m_rung2Avail.load(), m_ladHalfPub, m_ladHalfFor, int(m_mult.load()), pm::LadderCostDeliverCode(pm::kLadderCostLive, m_ladderCostNext.load(), swapOpen)); }
     // the one store (P498 d: the submit never sees level 0 with rung 2 off in between): rung 2 turning on is stored before the level
     // (level 1 -> rung 2), otherwise the level first (rung 2 -> level 1); then half/cap
     // P648 (the level owner): the tick writes only what it changed against its own view (m_ladder.pos, re-read from the atomics at
@@ -5979,7 +5980,7 @@ void CPushMpcFilter::AdmissionTick()
         // P498 (f): the catastrophic backstop takes the FG step at once (never delayed by a rung-2 try)
         // P640: through the ladder controller (half gated off in round a; the position is synced from the not-yet-wired direct sites)
         m_ladder.pos.level = level; m_ladder.pos.rung2On = m_rung2On.load();
-        const pm::LadderCtl nc = pm::LadderCtlDown(m_ladder, LadderAvailRoundA(), backstop);
+        const pm::LadderCtl nc = pm::LadderCtlDown(m_ladder, LadderAvailRoundA(trOpen || swapOpen), backstop);
         const pm::LadderState ls{ nc.pos.level, nc.pos.rung2On };
         const bool r2Was = m_ladder.pos.rung2On;
         // P498 (d) / P659: the whole step in one store (the submit reads one word: never level 0 with rung 2 off in between);
@@ -6143,7 +6144,7 @@ void CPushMpcFilter::AdmissionTick()
     // unreachable while the half is gated off (round b2 turns it on together with the Auto side)
     if (level == 0 && m_ladder.pos.halfOn && pm::LadderUpOk(m_ladder) && q >= m_admHoldUntil && m_admGood >= pm::LadderHalfUpWins(m_ladder)) {
         const int goodWas = m_admGood;
-        const pm::LadderCtl nc = pm::LadderCtlUp(m_ladder, LadderAvailRoundA());
+        const pm::LadderCtl nc = pm::LadderCtlUp(m_ladder, LadderAvailRoundA(trOpen || swapOpen));
         const bool r2Was = m_ladder.pos.rung2On;
         if (!LadderStore(nc)) { trace("half up dropped: a new graph came in", -1); return; }   // P659
         if (nc.pos.rung2On && !r2Was) m_rung2Retrips = pm::Rung2RetripsAtOtherEntry(m_rung2Retrips, m_rung2ReturnAt ? QpcMs(q - m_rung2ReturnAt) : -1.0);
@@ -6183,7 +6184,7 @@ void CPushMpcFilter::AdmissionTick()
         if (up) {
             // P640: through the ladder controller (half gated off in round a: level 1 -> rung 2 where available, as P497)
             m_ladder.pos.level = level; m_ladder.pos.rung2On = m_rung2On.load();
-            const pm::LadderCtl nc = pm::LadderCtlUp(m_ladder, LadderAvailRoundA());
+            const pm::LadderCtl nc = pm::LadderCtlUp(m_ladder, LadderAvailRoundA(trOpen || swapOpen));
             const pm::LadderState ls{ nc.pos.level, nc.pos.rung2On };
             const bool r2Was = m_ladder.pos.rung2On;
             if (!LadderStore(nc)) { trace("step up dropped: a new graph came in", -1); return; }   // P659: one store (P498 d)
@@ -7168,7 +7169,7 @@ void CPushMpcFilter::AutoLoop()
             s.autoCap = ladCapRead.resolved;
             { pm::Settings sd = s; sd.autoCap = pm::LadderMultHoldCap(ladCapRead.resolved, m_ladMultHold); c = pm::Decide(sd, src, d, costs, g); }   // P707: the hold, Decide's copy only
             {   // P676 (B1): trial Decide under the next ladder upscaler cap at the running multiplier -> the cost availability
-                // (published only; the delivery side still passes cost 0). P683: taken = the word's ask (= the landed code after landed / give-up)
+                // (P733: the delivery side passes it, kLadderCostLive on, none while a swap is open). P683: taken = the word's ask (= the landed code after landed / give-up)
                 int nextCode = 0;
                 const int runMult = int(m_mult.load());   // the applied multiplier (as m_halfEvenFor reads it)
                 // P681 (rebuild rule): no cost code while a latch rebuild is in flight: never two rebuilds at once

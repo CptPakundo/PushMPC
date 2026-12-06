@@ -251,9 +251,15 @@ inline RungAvail LadderAvailLive(const LadderCtl& c, bool fast, int halfPub, int
     if (c.cap <= 0 && (halfFor != appliedNow || (c.liftedCap > 0 && appliedNow == c.liftedCap))) half = 0;
     return LadderAvailNow(c, { fast, half, cost });
 }
-// P681 (B2a): THE switch of the per-frame-cost rung's delivery side. Off: the deliverer passes cost 0 (identical behaviour). It stays off
-// until Auto plans under the ladder word's ask and the taken / dead memory survives the new graph the landing itself makes (B2b)
-inline constexpr bool kLadderCostLive = false;
+// P681 (B2a): THE switch of the per-frame-cost rung's delivery side. Off: the deliverer passes cost 0 (identical behaviour).
+// P733: ON. Auto plans under the ladder word's ask (P690/P694), the taken / dead memory survives the new graph the landing makes
+// (P683/P721 keepCost + re-seed), and the five switch rows (asked -> landed, same graph / timeout -> gave up, the landing keeps the cap,
+// a source change clears) pass through LadderTickTop
+inline constexpr bool kLadderCostLive = true;
+// P733 (orchestrator 12-06 14:22): the code the delivery side passes. While ANY swap is open (the same span LadderWindowPath holds) the
+// cost rung waits until it closes (never two rebuilds at once); past the 3.5 s hold cap a counted window follows the P289 / P302 rules and
+// may take a frame-rate rung as the stuck-swap fallback (Auto's LadderCostCodeBlocked is the publish side; this closes the publish lag)
+inline int LadderCostDeliverCode(bool live, int next, bool swapOpen) { return live && !swapOpen ? next : 0; }
 // P726 (orchestrator 12-06): while ANY swap is open (start..retire or abandon, the quick start included) the ladder takes no step at all
 // (no cost rung, half, 2X, rung 2 or frame-rate rung, no up-step) and the window is not counted (it measures the swap transient); only the
 // catastrophic backstop (screen gate on, level < 2) steps, checked first. After the landing the windows are judged again, the cost rung first.

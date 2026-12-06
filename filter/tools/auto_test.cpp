@@ -2443,7 +2443,79 @@ int main()
                 check(yield && keep && sets && off,
                       L"ladder (P681 rebuild rule): cost pending + no latch rebuild -> the latch waits (arms: rebuild in flight -> kept; no cost pending -> sets)",
                       std::format(L"yield {} keep {} sets {} off {}", yield, keep, sets, off));
-                check(!kLadderCostLive, L"ladder (P681): the cost rung's delivery switch is OFF until Auto plans under the ask and the memory survives the new graph (B2b)");
+                static_assert(kLadderCostLive, "P733: the cost rung's delivery switch is ON");
+                check(kLadderCostLive && LadderCostDeliverCode(kLadderCostLive, 3, false) == 3 && LadderCostDeliverCode(false, 3, false) == 0,
+                      L"ladder (P733): the cost rung's delivery switch is ON (Auto plans under the ask, the memory survives the new graph, the five switch rows pass); arm: switch off -> code 0",
+                      std::format(L"live {} code {} off {}", kLadderCostLive, LadderCostDeliverCode(kLadderCostLive, 3, false), LadderCostDeliverCode(false, 3, false)));
+            }
+            {   // P733: the five switch rows through LadderTickTop (each with a flipping arm), plus the stuck-swap row
+                LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;
+                LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20;
+                const LadderCtl ctl = LadderCtlReseed({}, m);
+                const uint64_t seen = LadderPack(w0);
+                // (1a) asked -> landed, swap landing: new graph keepCost + Auto's seen {new epoch, code, same}; arm: a seen of the ask epoch -> still pending
+                std::atomic<uint64_t> wk{ seen }; LadderWordNewGraph(wk, 0, true); const uint64_t nk = wk.load();
+                const LadderTickTopOut sl = LadderTickTop(ctl, m, true, seen, nk, 0, false, { 21, 4, true, false }, false, 2, 250.0);
+                const LadderTickTopOut so = LadderTickTop(ctl, m, true, seen, nk, 0, false, { 20, 4, true, false }, false, 2, 250.0);
+                check(sl.reset && !sl.nc.costPending && !sl.nc.costDead && sl.nc.costTaken == 4 && sl.nc.costAsk == 4 && sl.publish && so.nc.costPending && !so.nc.costDead,
+                      L"ladder (P733 switch 1a): asked -> landed on the swap landing (new graph keeps the ask, Auto's seen on the new epoch lands it, taken 4); arm: a seen of the ask epoch -> still pending",
+                      std::format(L"reset {} pending {} dead {} taken {} ask {} publish {} | arm pending {} dead {}", sl.reset, sl.nc.costPending, sl.nc.costDead, sl.nc.costTaken, sl.nc.costAsk, sl.publish, so.nc.costPending, so.nc.costDead));
+                // (1b) live landing: epoch only (no reset; the ctl keeps halfDead); arm: a stale seen -> still pending; a new graph instead -> reset
+                LadderCtl ctlH = ctl; ctlH.halfDead = true;
+                std::atomic<uint64_t> we{ seen }; std::atomic<uint32_t> mk{ 0 }; LadderWordEpochOnly(we, mk); const uint64_t ne = we.load();
+                const LadderTickTopOut ll = LadderTickTop(ctlH, m, false, seen, ne, mk.load(), false, { 21, 4, true, false }, false, 2, 250.0);
+                const LadderTickTopOut lo = LadderTickTop(ctlH, m, false, seen, ne, mk.load(), false, { 20, 4, true, false }, false, 2, 250.0);
+                const LadderTickTopOut lg = LadderTickTop(ctlH, m, false, seen, nk, 0, false, { 21, 4, true, false }, false, 2, 250.0);
+                check(!ll.reset && ll.nc.halfDead && !ll.nc.costPending && ll.nc.costTaken == 4 && ll.nc.costAsk == 4 && lo.nc.costPending && lg.reset && !lg.nc.halfDead,
+                      L"ladder (P733 switch 1b): asked -> landed on the live landing (epoch only: no reset, halfDead kept, taken 4); arms: stale seen -> pending; a new graph -> reset",
+                      std::format(L"reset {} halfDead {} pending {} taken {} | arm pending {} | graph reset {} halfDead {}", ll.reset, ll.nc.halfDead, ll.nc.costPending, ll.nc.costTaken, lo.nc.costPending, lg.reset, lg.nc.halfDead));
+                // (2) same graph -> gave up (Auto's plan under the ask = the running graph, no swap open); arm: a swap open -> wait
+                const LadderTickTopOut sg = LadderTickTop(ctl, m, false, seen, seen, 0, false, { 20, 4, true, false }, false, 2, 250.0);
+                const LadderTickTopOut sw = LadderTickTop(ctl, m, false, seen, seen, 0, false, { 20, 4, true, false }, true, 2, 250.0);
+                check(!sg.nc.costPending && sg.nc.costDead && sg.nc.costAsk == sg.nc.costTaken && sg.nc.costAsk == 0 && sg.publish && sw.nc.costPending && !sw.nc.costDead,
+                      L"ladder (P733 switch 2): same graph -> gave up (dead, ask = taken 0, republished); arm: a swap open -> still waiting",
+                      std::format(L"pending {} dead {} ask {} taken {} publish {} | arm pending {} dead {}", sg.nc.costPending, sg.nc.costDead, sg.nc.costAsk, sg.nc.costTaken, sg.publish, sw.nc.costPending, sw.nc.costDead));
+                // (3) timeout -> gave up: kCostPendingMaxMs with no swap, kCostSwapMaxMs with one open; arms: just under each -> wait
+                LadderCostMem m10 = m; m10.pendingMs = kCostPendingMaxMs - 200.0;
+                LadderCostMem m30 = m; m30.pendingMs = kCostSwapMaxMs - 200.0;
+                const LadderTickTopOut t10 = LadderTickTop(LadderCtlReseed({}, m10), m10, false, seen, seen, 0, false, {}, false, 2, 250.0);
+                const LadderTickTopOut u10 = LadderTickTop(LadderCtlReseed({}, m10), m10, false, seen, seen, 0, false, {}, false, 2, 100.0);
+                const LadderTickTopOut s10 = LadderTickTop(LadderCtlReseed({}, m10), m10, false, seen, seen, 0, false, {}, true, 2, 250.0);
+                const LadderTickTopOut t30 = LadderTickTop(LadderCtlReseed({}, m30), m30, false, seen, seen, 0, false, {}, true, 2, 250.0);
+                const LadderTickTopOut u30 = LadderTickTop(LadderCtlReseed({}, m30), m30, false, seen, seen, 0, false, {}, true, 2, 100.0);
+                check(t10.nc.costDead && !t10.nc.costPending && t10.nc.costAsk == t10.nc.costTaken && t10.publish && u10.nc.costPending && s10.nc.costPending
+                      && t30.nc.costDead && !t30.nc.costPending && t30.nc.costAsk == t30.nc.costTaken && t30.publish && u30.nc.costPending,
+                      L"ladder (P733 switch 3): timeout -> gave up at 10 s with no swap, 30 s with one open (dead, ask = taken, republished); arms: just under each, or 10 s with a swap open -> wait",
+                      std::format(L"10s dead {} pending {} publish {} | under {} swap {} | 30s dead {} pending {} publish {} | under {}", t10.nc.costDead, t10.nc.costPending, t10.publish, u10.nc.costPending, s10.nc.costPending, t30.nc.costDead, t30.nc.costPending, t30.publish, u30.nc.costPending));
+                // (4) landing keeps the cap over the next tick (the filter's memory step LadderCostMemOf, the word republished: ask 4, not pending);
+                // arm: a word that lost the ask -> republish
+                const LadderCostMem m2 = LadderCostMemOf(sl.nc, sl.mem, 21);
+                LadderWord w1; w1.epoch = 21; w1.costAsk = 4; w1.costPending = false;
+                LadderWord w1c = w1; w1c.costAsk = 0;
+                const LadderTickTopOut k2 = LadderTickTop(sl.nc, m2, false, LadderPack(w1), LadderPack(w1), 0, false, { 21, 4, true, false }, false, 2, 250.0);
+                const LadderTickTopOut k2c = LadderTickTop(sl.nc, m2, false, LadderPack(w1c), LadderPack(w1c), 0, false, { 21, 4, true, false }, false, 2, 250.0);
+                check(!k2.reset && k2.nc.costAsk == 4 && k2.nc.costTaken == 4 && !k2.nc.costPending && !k2.nc.costDead && !k2.publish && LadderAvailNow(k2.nc, { false, 0, 4 }).cost == 0 && k2c.publish,
+                      L"ladder (P733 switch 4): the landing keeps the cap over the next tick (ask 4, taken 4, nothing to republish, no re-ask of 4); arm: a word without the ask -> republish",
+                      std::format(L"reset {} ask {} taken {} pending {} dead {} publish {} | arm publish {}", k2.reset, k2.nc.costAsk, k2.nc.costTaken, k2.nc.costPending, k2.nc.costDead, k2.publish, k2c.publish));
+                // (5) a source change clears (memory 0, the ask republished as 0); arm: no change keeps ask 4 with nothing to republish
+                const LadderTickTopOut sc = LadderTickTop(ctl, m, false, seen, seen, 0, true, {}, false, 2, 250.0);
+                const LadderTickTopOut sk = LadderTickTop(ctl, m, false, seen, seen, 0, false, {}, false, 2, 250.0);
+                check(sc.mem.ask == 0 && !sc.mem.pending && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.publish && sk.nc.costAsk == 4 && sk.nc.costPending && !sk.publish,
+                      L"ladder (P733 switch 5): a source change clears the cost memory (ask 0, republished); arm: no change keeps ask 4",
+                      std::format(L"mem {} {} ask {} pending {} publish {} | arm ask {} pending {} publish {}", sc.mem.ask, sc.mem.pending, sc.nc.costAsk, sc.nc.costPending, sc.publish, sk.nc.costAsk, sk.nc.costPending, sk.publish));
+                // (6) stuck swap (orchestrator 14:22): past the 3.5 s hold the window is judged, no cost code is delivered while the swap is open,
+                // the down step takes a frame-rate rung; arm: the swap closed -> the cost rung is asked first. Pinned: a cost ask already
+                // pending holds every ordinary step until it lands or kCostSwapMaxMs (the backstop still steps)
+                const LadderWinPath pj = LadderWindowPath(true, 0, false, true, 3600.0), ph = LadderWindowPath(true, 0, false, true, 1000.0);
+                const LadderCtl c0;
+                const LadderCtl dOpen = LadderCtlDown(c0, LadderAvailLive(c0, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, true)), false);
+                const LadderCtl dShut = LadderCtlDown(c0, LadderAvailLive(c0, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, false)), false);
+                const LadderCtl dHeld = LadderCtlDown(ctl, LadderAvailLive(ctl, false, 0, 8, 8, 0), false), dBack = LadderCtlDown(ctl, LadderAvailLive(ctl, false, 0, 8, 8, 0), true);
+                check(pj == LadderWinPath::Judge && ph == LadderWinPath::SwapHold && !dOpen.costPending && !(dOpen.pos == c0.pos)
+                      && dShut.costPending && dShut.costAsk == 3 && dShut.pos == c0.pos && dHeld.pos == ctl.pos && dHeld.costPending && !(dBack.pos == ctl.pos),
+                      L"ladder (P733 stuck swap): past the 3.5 s hold the window is judged; no cost code while the swap is open -> a frame-rate rung; arm: swap closed -> cost ask 3 first; a pending ask holds (backstop steps)",
+                      std::format(L"path {} / {} | open: pending {} level {} | shut: pending {} ask {} level {} | held level {} pending {} | backstop level {}", int(pj), int(ph), dOpen.costPending, dOpen.pos.level,
+                                  dShut.costPending, dShut.costAsk, dShut.pos.level, dHeld.pos.level, dHeld.costPending, dBack.pos.level));
             }
             {   // P726 (orchestrator 12-06): while any swap is open the ladder takes no step (window not counted); only the backstop steps
                 using P = LadderWinPath;
