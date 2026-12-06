@@ -1503,7 +1503,9 @@ struct PushCore {
         if (!gmm.sdPinned && grainMeterTest()) {
             // P728g TEST ONLY: with PUSHMPC_TEST_GRAIN_METER_C=1 and meter (c) on, the levels come from meter (c)'s worker; otherwise meter (a)'s (HEAD)
             const McState& lc = mcTiles() ? mcT : mc;   // P790g TEST ONLY: the tile-local (c) instance with C_TILES=1
-            pushmpc::grainmeter::Worker* lw = (grainMeterCTest() && lc.ok) ? lc.wk.get() : gmWorker.get();
+            // P800g: (c)'s worker only once its instance has run (frame-wide: ok, wk and the first run come from one mcRun call, so unchanged;
+            // tile-local: a feed that never completes 16 tiles keeps meter (a)'s levels instead of an unfed worker's zeros)
+            pushmpc::grainmeter::Worker* lw = (grainMeterCTest() && lc.ok && lc.runs > 0) ? lc.wk.get() : gmWorker.get();
             const bool on = lw && lw->Levels(gmClock.shot, gmm.sd);
             if (!lw) for (double& v : gmm.sd) v = 0;
             if (int(on) != gmm.sdLogged) {
@@ -2465,6 +2467,7 @@ struct PushCore {
         ComPtr<ID3D11ComputeShader> wt, gct; Gm2Tex ta[5]; } mc, mcT;   // mc = frame-wide (c) on the remover's flows; mcT = P790g tile-local (c)
     bool mcNoDoublesLogged = false;   // P728g: once per session (McState is reset on a size change)
     bool mcTNv12Logged = false;   // P790g
+    bool mcTDumped = false;   // P800g: the tile dump once per session (outside McState, which the close resets)
     // P728g TEST ONLY: deliver ring slots oldest first; block = false: DO_NOT_WAIT (a slot still drawing stops the walk), true: close-time blocking map
     int mcPoll(McState& mc, bool block) {   // P790g: the instance is a parameter (mc = frame-wide, mcT = tile-local); logic unchanged
         namespace gm = pushmpc::grainmeter; int n = 0;
@@ -2549,7 +2552,8 @@ struct PushCore {
         one(mcT.wt.Get(), 0, mcT.ta[1].s.Get(), mcT.ta[3].u.Get(), nullptr);
         one(mcT.wt.Get(), 4096, mcT.ta[2].s.Get(), mcT.ta[4].u.Get(), nullptr);
         static const char* mdp = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULLDUMP");
-        const bool dumpNow = mdp && *mdp && st.triplet >= 0 && st.triplet < gm::kTriplets && uint64_t(gm::kCentre[st.triplet]) == gmm.dumpFrame;
+        const bool dumpNow = !mcTDumped && mdp && *mdp && st.triplet >= 0 && st.triplet < gm::kTriplets && uint64_t(gm::kCentre[st.triplet]) == gmm.dumpFrame;
+        if (dumpNow) mcTDumped = true;   // P800g: once (was every shot's matching triplet: a blocking read-back per shot)
         const std::string pre = dumpNow ? std::string(mdp) + ".tiles" : std::string();
         mcRun(mcT, mcT.ta[0].s.Get(), mcT.ta[3].s.Get(), mcT.ta[4].s.Get(), mcT.ta[1].s.Get(), mcT.ta[2].s.Get(), A, A, dumpNow ? pre.c_str() : nullptr, gmSubmits, st.shot, st.triplet,
               st.triplet >= 0 && st.triplet < gm::kTriplets ? uint64_t(gm::kCentre[st.triplet]) : 0, true);
