@@ -1195,6 +1195,30 @@ int main()
             check(g2.sr && g2.srMethod == Upscaler::Xess, L"GTX 1080, 4K screen: XeSS SR (DP4a, measured) over FSR", g2.sharperNote);
             Gpu rx5 = Family(kRdna1, L"AMD Radeon RX 5700 XT"); rx5.available |= 1u << kCapXefg;
             check(FgOrder(rx5)[1] == FgMethod::XeFg && FgOrder(Family(kOtherGpu, L"x"))[1] == FgMethod::XeFg, L"RX 5000 and other GPUs: XeSS FG right after PushFlow");
+            {   // P639: DirectML VFG (kCapVfg off NVIDIA = self-test pending or passed) right before PushFlow, at most 8x; NVIDIA unchanged
+                bool ok = true, sens = true;
+                for (uint32_t f : { kRdna4, kRdna3, kRdna2, kRdna1, kAmdOther, kIntel, kOtherGpu }) {
+                    Gpu off = Family(f, L"x"); Gpu on = off; on.available |= 1u << kCapVfg;
+                    std::vector<FgMethod> o = FgOrder(on), base = FgOrder(off);
+                    const auto v = std::find(o.begin(), o.end(), FgMethod::Vfg);
+                    ok = ok && v != o.end() && v + 1 != o.end() && v[1] == FgMethod::PushFlow && std::erase(o, FgMethod::Vfg) == 1 && o == base;
+                    sens = sens && std::find(base.begin(), base.end(), FgMethod::Vfg) == base.end() && MaxMultiplier(FgMethod::Vfg, on) == 8;
+                }
+                check(ok, L"DirectML VFG: AMD / Intel / other with the capability: VFG right before PushFlow, the rest unchanged");
+                check(sens, L"DirectML VFG: without the capability no VFG rung (sensitivity arm); at most 8x off NVIDIA");
+                bool nv = true;
+                for (uint32_t f : { kRtx50, kRtx40, kRtx30, kRtx20, kGtx }) { Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg; nv = nv && FgOrder(a) == FgOrderFamily(a) && FgOrder(b) == FgOrderFamily(b); }
+                check(nv && MaxMultiplier(FgMethod::Vfg, Family(kRtx50, L"x")) == VfgCeiling() && VfgCeiling() > 8, L"DirectML VFG: NVIDIA orders and VFG ceiling unchanged (above 8x, sensitivity arm)");
+                bool m8 = true;   // what Auto decides with the capability on / off (findings: the cost prior off NVIDIA is NVIDIA's)
+                for (uint32_t f : { kRdna4, kRdna2, kIntel }) for (int cap = 0; cap < 2; ++cap) {
+                    Gpu gg = Family(f, f == kRdna4 ? L"AMD Radeon RX 9070 XT" : f == kRdna2 ? L"AMD Radeon RX 6600" : L"Intel Arc B580");
+                    if (cap) gg.available |= 1u << kCapVfg;
+                    const Choice a = Decide({}, film, d4k, cold, gg);
+                    m8 = m8 && !(a.fgMethod == FgMethod::Vfg && a.multiplier > 8);
+                    wprintf(L"  DirectML VFG finding: %ls cap %d -> %ls %dx q%d sr %d level %d\n", gg.name.c_str(), cap, FgMethodLabel(a.fgMethod), a.multiplier, a.fgQuality, a.sr, a.srLevel);
+                }
+                check(m8, L"DirectML VFG: Auto never decides above 8x off NVIDIA");
+            }
             Gpu rtx = Family(kRtx40, L"NVIDIA GeForce RTX 4070"); rtx.available |= (1u << kCapXefg) | (1u << kCapXessSr);
             const Choice r1 = Decide({}, film, d4k, cold, rtx);
             Gpu rx7 = Family(kRdna3, L"AMD Radeon RX 7800 XT"); rx7.available |= (1u << kCapXefg) | (1u << kCapXessSr);

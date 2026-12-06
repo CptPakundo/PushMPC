@@ -7702,7 +7702,7 @@ private:
         // a GPU limit and missing files are told apart (pushcore's hardware bit: the GPU could run it with its files)
         auto item = [&](const wchar_t* label, uint32_t cap) {
             return std::wstring(label) + (!m_capsKnown || m_capsGpu.has(cap) ? L"" : m_capsGpu.hw(cap) ? L" (files missing)" : L" (not on this GPU)"); };
-        const std::wstring f[] = { L"Auto", item(L"NVIDIA VFG", pm::kCapVfg), item(L"DLSS-G", pm::kCapDlssg), item(L"PushFlow", pm::kCapPushFlow),
+        const std::wstring f[] = { L"Auto", item(m_capsKnown && !m_capsGpu.nvidia() ? L"DirectML VFG (Experimental)" : L"NVIDIA VFG", pm::kCapVfg), item(L"DLSS-G", pm::kCapDlssg), item(L"PushFlow", pm::kCapPushFlow),
                                    item(m_capsGpu.family == pm::kRdna4 ? L"FSR 4 FG" : L"FSR 3.1 FG", pm::kCapFsrFg), item(L"AMD FRC", pm::kCapFrc), item(L"NVOF FG (NVIDIA optical flow + FSR)", pm::kCapNvofFg),
                                    item(L"XeSS FG (Intel)", pm::kCapXefg), item(L"Intel VPL frame interpolation", pm::kCapVplFi) };
         SendDlgItemMessageW(m_Dlg, IDC_PM_FGMETHOD, CB_RESETCONTENT, 0, 0);
@@ -7730,7 +7730,7 @@ private:
             const int f = ComboSel(m_Dlg, IDC_PM_FGMETHOD), u = ComboSel(m_Dlg, IDC_PM_UPSCALER);
             const uint32_t fc[] = { 0, pm::kCapVfg, pm::kCapDlssg, pm::kCapPushFlow, pm::kCapFsrFg, pm::kCapFrc, pm::kCapNvofFg, pm::kCapXefg, pm::kCapVplFi };
             const uint32_t uc[] = { 0, pm::kCapRtxVsr, pm::kCapFsrSr, pm::kCapNis, pm::kCapXessSr, pm::kCapIvsr, pm::kCapAnimeSr };
-            if (f > 0 && f < int(std::size(fc)) && !m_capsGpu.has(fc[f])) note += std::format(L"{}: {}; Auto's method is used. ", pm::FgMethodLabel(pm::FgMethod(f)), m_capsGpu.reason[fc[f]]);
+            if (f > 0 && f < int(std::size(fc)) && !m_capsGpu.has(fc[f])) note += std::format(L"{}: {}; Auto's method is used. ", f == 1 && !m_capsGpu.nvidia() ? L"DirectML VFG (Experimental)" : pm::FgMethodLabel(pm::FgMethod(f)), m_capsGpu.reason[fc[f]]);
             if (u > 0 && u < int(std::size(uc)) && !m_capsGpu.has(uc[u])) note += std::format(L"Upscaler: {}; Auto's is used. ", m_capsGpu.reason[uc[u]]);
             if (!m_capsGpu.has(pm::kCapVsrFamilies)) note += L"Upscale style: " + m_capsGpu.reason[pm::kCapVsrFamilies] + L". ";
             if (!m_capsGpu.has(pm::kCapNr)) note += L"Neural Rendering: " + m_capsGpu.reason[pm::kCapNr] + L". ";

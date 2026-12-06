@@ -40,5 +40,7 @@ constexpr Decision Decide(uint32_t vendor, bool software, const Files& f, bool u
 
 // the multiplier cap of the VFG rung: native VFG keeps the caller's cap, DirectML VFG at most 8x
 constexpr uint32_t RungCap(bool dml, uint32_t cap) { return dml && cap > kMaxMultiplier ? kMaxMultiplier : cap; }
+// P639: DirectML VFG's quality is 1 or 2 only (no mixed tiers); native VFG keeps the caller's value
+constexpr uint32_t ClampQuality(bool dml, uint32_t q) { return !dml ? q : q < 1 ? 1u : q > 2 ? 2u : q; }
 
 }  // namespace pushmpc::dmlvfg

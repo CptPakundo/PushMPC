@@ -741,7 +741,23 @@ inline std::vector<FgMethod> FgOrder(const Gpu& g, const Costs& c)
     if (IsWeakGpu(g.family, g.name) && !c.pfBenched) return { FgMethod::Nvof, FgMethod::HelixFg, FgMethod::Fsr, FgMethod::Vpl, FgMethod::XeFg, FgMethod::PushFlow, FgMethod::AmdFrc };
     return FgOrder(g);
 }
+inline std::vector<FgMethod> FgOrderFamily(const Gpu& g);
+// P639: DirectML VFG (AMD / Intel / other GPUs, Experimental). pushcore offers kCapVfg there only while its self-test is pending
+// or passed (the RTX 20 community-port precedent; a failure turns it off for this adapter + driver), so the rung is gated on the
+// capability alone and goes right before PushFlow (VFG ahead of PushFlow is the order measured on NVIDIA; its cost prior off
+// NVIDIA is unmeasured, the live costs correct it)
 inline std::vector<FgMethod> FgOrder(const Gpu& g)
+{
+    std::vector<FgMethod> o = FgOrderFamily(g);
+    if (!g.nvidia() && g.has(kCapVfg) && std::find(o.begin(), o.end(), FgMethod::Vfg) == o.end()) {
+        const auto pf = std::find(o.begin(), o.end(), FgMethod::PushFlow);
+        o.insert(pf, FgMethod::Vfg);
+    }
+    return o;
+}
+// DirectML VFG makes at most 8x (the engine's limit); NVIDIA VFG up to VfgCeiling()
+inline int MaxMultiplier(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && !g.nvidia() ? std::min(MaxMultiplier(m), 8) : MaxMultiplier(m); }
+inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 {
     switch (g.family) {
     // NVOF FG (NVIDIA's optical-flow hardware + FSR 3.1 interpolation) before FSR FG where the card has NVOFA: on held-out
@@ -1130,7 +1146,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         double bestHold = HoldMs(d, fps);
         bool bestEven = true;
         std::wstring brk;
-        const int maxM = s.autoCap >= 2 ? std::min(MaxMultiplier(m), s.autoCap) : MaxMultiplier(m);
+        const int maxM = s.autoCap >= 2 ? std::min(MaxMultiplier(m, g), s.autoCap) : MaxMultiplier(m, g);
         for (int mm = 2; mm <= maxM; ++mm) {
             const double out = fps * mm;
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
@@ -1150,7 +1166,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             const bool better = h < bestHold - 0.05 || (std::fabs(h - bestHold) <= 0.05 && (even && !bestEven || even == bestEven));
             if (best == 1 || better) { best = mm; bestHold = h; bestEven = even; }
         }
-        if (brk.empty()) brk = maxM < MaxMultiplier(m) ? std::format(L"{}x: frames came late at {}x during this file (delivery measured)", maxM, maxM + 1)
+        if (brk.empty()) brk = maxM < MaxMultiplier(m, g) ? std::format(L"{}x: frames came late at {}x during this file (delivery measured)", maxM, maxM + 1)
                                                         : std::format(L"{}x, the most {} makes", maxM, FgMethodLabel(m));
         if (best >= 2 && !bestEven) brk = std::format(L"{}x is uneven at {:.2f} Hz but holds shortest ({:.1f} ms); next: {}", best, d.refreshHz, bestHold, brk);
         else if (lastFit > best) brk = std::format(L"cadence at {:.2f} Hz ({}x would not show frames shorter); next: {}", d.refreshHz, lastFit, brk);
@@ -1189,7 +1205,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             const Tiers t = TiersOf(m, s.fgQuality, g.has(kCapDlssgLite));
             std::wstring stop;
             int q = t.base;
-            int mult = s.smoother != kAuto ? std::min(s.smoother, MaxMultiplier(m)) : pickFor(m, q, base, stop);
+            int mult = s.smoother != kAuto ? std::min(s.smoother, MaxMultiplier(m, g)) : pickFor(m, q, base, stop);
             // Prefer visuals: the method's top quality at the highest multiplier that fits. VFG runs at High (the user,
             // 2026-12-02: "Prefer Visuals goes for VFG at high"); where High cannot reach 2x here, Decide lowers RTX VSR's
             // level below until it does. Other methods (PushFlow Quality): the top quality where it reaches 2x, else their

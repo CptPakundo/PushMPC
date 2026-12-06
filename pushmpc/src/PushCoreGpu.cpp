@@ -3196,7 +3196,7 @@ struct PushCore {
         // (E-ABI EXT_VFG_MIXED bit 0 lifts the VFG clamp to the mixed tiers 3-5; eabi is resolved again below with the SR facts)
         eabi = pushmpc::eabi::Resolve(settings, false, tryFg == PUSHCORE_FG_VFG, true);
         s.vfgQuality = tryFg == PUSHCORE_FG_PUSHFLOW ? std::min<uint32_t>(settings.fgTier, 2u) : std::min<uint32_t>(settings.vfgQuality, eabi.vfgQualityCap);
-        if (s.frameGenerationBackend == FrameGenerationBackend::AmdVfg) s.vfgQuality = std::min<uint32_t>(s.vfgQuality, 2u);   // P633: no mixed tiers
+        s.vfgQuality = pushmpc::dmlvfg::ClampQuality(s.frameGenerationBackend == FrameGenerationBackend::AmdVfg, s.vfgQuality);   // P633/P639: 1..2, no mixed tiers
         s.multiplier = settings.multiplier >= 2 && tryFg != PUSHCORE_FG_NONE ? std::min<uint32_t>(settings.multiplier, cap) : 1u;
         if (settingsProbe) { if (vplOn || vplWanted) s.multiplier = 1; }   // a live settings check: the stages stay as built
         else {
@@ -3740,7 +3740,7 @@ struct PushCore {
         if (cfgMultiplier >= 2) options.fgMultiplier = uint32_t(std::clamp(cfgMultiplier, 2, int(PUSHCORE_MAX_MULTIPLIER)));
         if (options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg)   // P633: DirectML VFG at most 8x
             options.fgMultiplier = std::min(options.fgMultiplier, pushmpc::dmlvfg::kMaxMultiplier);
-        if (cfgVfgQuality >= 0) options.settings.vfgQuality = uint32_t(cfgVfgQuality);
+        if (cfgVfgQuality >= 0) options.settings.vfgQuality = pushmpc::dmlvfg::ClampQuality(options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg, uint32_t(cfgVfgQuality));   // P639
         // XeSS presents on its own swap chain: only pushcore's XeFG route (XefgStage, the headless shim) takes it
         const bool xefgRoute = options.fg && engine::presentSinkFrameGeneration(options.settings.frameGenerationBackend);
         if (xefgRoute && !(haveSettings && tryFg == PUSHCORE_FG_XEFG))
@@ -6827,7 +6827,7 @@ struct PushCore {
             veyra::log::info("pushcore", "settings change needs a graph rebuild (stages or HDR output)");
             return PUSHCORE_NEEDS_REBUILD;
         }
-        if (cfgVfgQuality >= 0) s.vfgQuality = uint32_t(cfgVfgQuality);
+        if (cfgVfgQuality >= 0) s.vfgQuality = pushmpc::dmlvfg::ClampQuality(dmlVfgGraph, uint32_t(cfgVfgQuality));   // P639: the running graph's route
         const bool videoChanged = !s.sameActiveVideoParameters(loadedSettings);
         if (videoChanged && !graph->applySettings(s)) {
             veyra::log::info("pushcore", "EnhanceGraph::applySettings refused the change: graph rebuild");

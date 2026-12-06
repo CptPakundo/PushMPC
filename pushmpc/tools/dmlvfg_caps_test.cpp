@@ -45,6 +45,9 @@ VENDOR_ROWS(kQualcomm)
 static_assert(RungCap(true, 16) == 8 && RungCap(true, 8) == 8 && RungCap(true, 4) == 4 && RungCap(true, 2) == 2);
 static_assert(RungCap(false, 16) == 16 && RungCap(false, 4) == 4);
 static_assert(kMaxMultiplier == 8);
+// P639: the quality clamp: DirectML VFG 1..2, native VFG untouched (sensitivity arm)
+static_assert(ClampQuality(true, 0) == 1 && ClampQuality(true, 1) == 1 && ClampQuality(true, 2) == 2 && ClampQuality(true, 5) == 2);
+static_assert(ClampQuality(false, 0) == 0 && ClampQuality(false, 5) == 5);
 }  // namespace
 
 int main() {
