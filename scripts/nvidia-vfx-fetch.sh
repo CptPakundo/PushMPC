@@ -15,13 +15,16 @@
 # NVIDIA's licence (NVIDIA Software License Agreement + Product-Specific Terms for NVIDIA AI Products) must be accepted:
 # --accept-nvidia-license, or interactively. Exit codes: 0 done / skipped, 1 failed, 3 no wheel for this machine,
 # 4 licence not accepted. The installer (T4's install.sh) calls it as a separate step.
+#   sh nvidia-vfx-fetch.sh --weights-table OUT --pmml-cli EXE [--accept-nvidia-license]
+# any GPU (VFG-EMA, Experimental, on AMD/Intel/other): takes only the frame-generation library from the pinned wheel,
+# writes its weight table alone to OUT with `EXE vfg-weights --extract` and deletes the library and the wheel again.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 pin="$here/nvidia-vfx-pin.json"
 dest="${PUSHMPC_NVVFX_DIR:-}"
 [ -n "$dest" ] || { if [ -n "${XDG_DATA_HOME:-}" ]; then dest="$XDG_DATA_HOME/pushmpc/nvidia-vfx"; else dest="$HOME/.local/share/pushmpc/nvidia-vfx"; fi; }
-accept=0; force=0; keep=0; quiet=0; mode=install
+accept=0; force=0; keep=0; quiet=0; mode=install; table=''; pmmlcli=''
 while [ $# -gt 0 ]; do
     case "$1" in
         --dest) dest=$2; shift ;;
@@ -32,6 +35,8 @@ while [ $# -gt 0 ]; do
         --quiet) quiet=1 ;;
         --check) mode=check ;;
         --uninstall) mode=uninstall ;;
+        --weights-table) mode=table; table=$2; shift ;;
+        --pmml-cli) pmmlcli=$2; shift ;;
         -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "nvidia-vfx-fetch: unknown option $1" >&2; exit 1 ;;
     esac
@@ -74,13 +79,13 @@ if [ "$mode" = check ]; then
 fi
 
 # an NVIDIA driver (the proprietary one: libcuda.so.1) or nothing to do
-if [ "$force" != 1 ]; then
+if [ "$force" != 1 ] && [ "$mode" != table ]; then
     if ! { [ -e /proc/driver/nvidia/version ] || command -v nvidia-smi >/dev/null 2>&1; }; then
         say "no NVIDIA proprietary driver found: skipped (PushMPC uses its other backends)"; exit 0
     fi
 fi
 # already there and intact
-if [ -d "$dest" ] && verify_tree "$dest" >/dev/null 2>&1 && [ "$(cat "$dest/.version" 2>/dev/null || true)" = "$version" ]; then
+if [ "$mode" != table ] && [ -d "$dest" ] && verify_tree "$dest" >/dev/null 2>&1 && [ "$(cat "$dest/.version" 2>/dev/null || true)" = "$version" ]; then
     say "runtime $version already installed and verified in $dest"; exit 0
 fi
 
@@ -123,6 +128,23 @@ fi
 got=$(sha256 "$whl")
 [ "$got" = "$wsha" ] || { rm -f "$whl"; die "SHA-256 mismatch for $wheel: $got (pin $wsha)"; }
 say "wheel verified ($wsha)"
+
+if [ "$mode" = table ]; then   # the weight table alone: the library is extracted, checked, read and deleted again
+    [ -n "$table" ] && [ -n "$pmmlcli" ] && [ -x "$pmmlcli" ] || { rm -f "$whl"; die "--weights-table needs --pmml-cli EXE (an executable pmml_cli)"; }
+    lib=$(printf '%s\n' "$files" | grep '/libnvVFXVideoFrameGeneration\.so|' | head -n 1)
+    [ -n "$lib" ] || { rm -f "$whl"; die "the pin lists no frame-generation library for $plat"; }
+    lname=$(printf '%s' "$lib" | cut -d'|' -f1); lhash=$(printf '%s' "$lib" | cut -d'|' -f4 | tr 'a-f' 'A-F')
+    tx="${table}.x.$$"; rm -rf "$tx"; mkdir -p "$tx" "$(dirname "$table")"
+    trap 'rm -rf "$tx"; rm -f "$whl"' EXIT
+    if command -v unzip >/dev/null 2>&1; then unzip -q -o "$whl" "$lname" -d "$tx" || die "unzip failed"
+    elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf "$whl" -C "$tx" "$lname" || die "bsdtar failed"
+    elif command -v python3 >/dev/null 2>&1; then python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2], sys.argv[3])' "$whl" "$lname" "$tx" || die "python3 extraction failed"
+    else die "need unzip, bsdtar or python3 to extract the wheel"; fi
+    [ "$(sha256 "$tx/$lname")" = "$lhash" ] || die "SHA-256 of $lname does not match the pin"
+    "$pmmlcli" vfg-weights --extract "$tx/$lname" --out "$table" || die "pmml_cli could not extract the weight table"
+    say "VFG-EMA weight table (Experimental) written to $table; NVIDIA's library and the wheel deleted"
+    exit 0
+fi
 
 stage="$dest.new.$$"
 rm -rf "$stage"; mkdir -p "$stage"

@@ -229,8 +229,11 @@ static void vfgWeightsSearch() {
     setEnv("PMML_VFG_WEIGHTS", "/no/such/override");   // the override wins even when missing
     CHECK(pmml::vfgEmaFindWeights(rt.string()) == "/no/such/override");
     setEnv("PMML_VFG_WEIGHTS", keep.c_str());
-    // the table extent: junk, the header (version 1, 2 tensors), each 84-byte header + name + payload, junk
+    // the table extent: junk, a decoy magic (NVIDIA's Linux library holds it as a code immediate before the table),
+    // junk, the header (version 1, 2 tensors), each 84-byte header + name + payload, junk
     std::vector<uint8_t> f(37, 0xAB);
+    for (char ch : std::string("FGXEMA32")) f.push_back(uint8_t(ch));
+    f.insert(f.end(), 29, 0x89);
     const size_t start = f.size();
     auto put32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) f.push_back(uint8_t(v >> (8 * i))); };
     for (char ch : std::string("FGXEMA32")) f.push_back(uint8_t(ch));

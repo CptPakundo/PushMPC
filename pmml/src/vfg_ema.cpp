@@ -79,15 +79,15 @@ std::string vfgEmaFindWeights(const std::string& runtimeDir, std::string* tried)
     return {};
 }
 
-bool vfgEmaTableExtent(const uint8_t* data, size_t bytes, size_t* begin, size_t* end, std::string* err) {
-    static const char magic[] = "FGXEMA32";
-    const uint8_t* h = std::search(data, data + bytes, magic, magic + 8);
-    if (h == data + bytes || size_t(data + bytes - h) < 16) { if (err) *err = "no FGXEMA32 table in the file"; return false; }
+// one candidate header at h: the table's end, or an error. NVIDIA's Linux library also holds the magic as an x86
+// immediate in its code (before the table), so a candidate that does not parse is skipped, not fatal.
+static bool vfgEmaTableAt(const uint8_t* data, size_t bytes, size_t h, size_t* end, std::string* err) {
+    if (bytes - h < 16) { if (err) *err = "no FGXEMA32 table in the file"; return false; }
     uint32_t version = 0, count = 0;
-    std::memcpy(&version, h + 8, 4);
-    std::memcpy(&count, h + 12, 4);
+    std::memcpy(&version, data + h + 8, 4);
+    std::memcpy(&count, data + h + 12, 4);
     if (version != 1 || count == 0 || count > 4096) { if (err) *err = "unsupported FGXEMA32 header"; return false; }
-    size_t pos = size_t(h - data) + 16;
+    size_t pos = h + 16;
     for (uint32_t i = 0; i < count; ++i) {
         if (bytes - pos < 84) { if (err) *err = "truncated FGXEMA32 tensor header"; return false; }
         uint32_t nameLen = 0;
@@ -98,9 +98,20 @@ bool vfgEmaTableExtent(const uint8_t* data, size_t bytes, size_t* begin, size_t*
         if (nameLen == 0 || nameLen > 512 || nameLen > bytes - pos || nbytes > bytes - pos - nameLen) { if (err) *err = "malformed FGXEMA32 tensor entry"; return false; }
         pos += nameLen + size_t(nbytes);
     }
-    *begin = size_t(h - data);
     *end = pos;
     return true;
+}
+
+bool vfgEmaTableExtent(const uint8_t* data, size_t bytes, size_t* begin, size_t* end, std::string* err) {
+    static const char magic[] = "FGXEMA32";
+    std::string first;   // the first candidate's error is the one reported when none parses
+    for (const uint8_t* h = data; (h = std::search(h, data + bytes, magic, magic + 8)) != data + bytes; ++h) {
+        std::string e;
+        if (vfgEmaTableAt(data, bytes, size_t(h - data), end, &e)) { *begin = size_t(h - data); return true; }
+        if (first.empty()) first = e;
+    }
+    if (err) *err = first.empty() ? "no FGXEMA32 table in the file" : first;
+    return false;
 }
 
 bool vfgEmaExtractTable(const std::string& src, const std::string& out, std::string* sha, size_t* tableBytes, std::string* err) {

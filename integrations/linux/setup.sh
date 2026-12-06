@@ -397,6 +397,33 @@ do_mac_ml() {
     rm -rf "$macrt.part" "$dl"
     say "  installed in $macrt (IINA's bridge finds it there)"
 }
+# VFG-EMA frame generation (Experimental) on GPUs without NVIDIA's runtime (AMD, Intel, others): its weight table alone,
+# cut from NVIDIA's frame-generation library in the pinned nvidia-vfx wheel (nvidia-vfx-fetch.sh --weights-table, SHA-256
+# checked); the library and the wheel are deleted again. pmml finds the table in $pm/pmml/models/fgxema32.table.
+vfg_ema_table() {
+    t=$pm/pmml/models/fgxema32.table
+    [ -f "$t" ] && return 0
+    [ -f "$pm/nvidia-vfx/nvvfx/libs/libnvVFXVideoFrameGeneration.so" ] && return 0   # NVIDIA's runtime already has it
+    [ -x "$pm/pmml/pmml_cli" ] || return 0
+    f=''; for c in "$pm/nvidia-vfx-fetch.sh" "$here/nvidia-vfx-fetch.sh" "$here/scripts/nvidia-vfx-fetch.sh"; do [ -f "$c" ] && { f=$c; break; }; done
+    [ -n "$f" ] || return 0
+    acc=''
+    case " $pass " in
+        *" --nvidia-vfx no "*) say "  VFG-EMA frame generation (Experimental): not set up (--nvidia-vfx no)"; return 0 ;;
+        *" --nvidia-vfx yes "*) acc=--accept-nvidia-license ;;
+    esac
+    [ "$yes" = 1 ] && acc=--accept-nvidia-license
+    if [ "$dry" = 1 ]; then say "  would: sh $f --weights-table $t --pmml-cli $pm/pmml/pmml_cli $acc"; return 0; fi
+    say "  VFG-EMA frame generation (Experimental): its weights come from NVIDIA's frame-generation library (about 450 MB"
+    say "  download; only its weight table, about 190 MB, is kept)"
+    # shellcheck disable=SC2086
+    if sh "$f" --weights-table "$t" --pmml-cli "$pm/pmml/pmml_cli" $acc; then
+        say "  VFG-EMA (Experimental) weights installed in $t"
+    else
+        say "  VFG-EMA (Experimental) not set up: the other frame generation is used; run setup.sh pmml again later"
+    fi
+    return 0
+}
 do_pmml() {
     [ "$os" = Darwin ] && return 0
     sel=$(pmml_eps)
@@ -461,9 +488,12 @@ PY
     [ -d "$pm/pmml/graphs/anime-sr" ] && { mkdir -p "$pm/pmml.part/graphs/anime-sr"; cp -R "$pm/pmml/graphs/anime-sr/." "$pm/pmml.part/graphs/anime-sr/"; }
     # and the content model (do_content_model, which runs before this step)
     [ -d "$pm/pmml/content-model" ] && cp -R "$pm/pmml/content-model" "$pm/pmml.part/content-model"
+    # and VFG-EMA's weight table (vfg_ema_table): a refresh does not download it again
+    [ -f "$pm/pmml/models/fgxema32.table" ] && { mkdir -p "$pm/pmml.part/models"; cp "$pm/pmml/models/fgxema32.table" "$pm/pmml.part/models/"; }
     rm -rf "$pm/pmml" "$dl"; mv "$pm/pmml.part" "$pm/pmml"
     record pmml
     say "  PushFlow runtime installed in $pm/pmml (the mpv route's ml backend finds it there)"
+    vfg_ema_table
     # Auto's measurement of every candidate at 1080p, in the background and at the lowest priority (other sizes are
     # measured the first time they play); PUSHMPC_NO_AUTOBENCH=1 skips it
     if [ -x "$pm/pmml/pmml_cli" ] && [ "${PUSHMPC_NO_AUTOBENCH:-0}" != 1 ]; then
