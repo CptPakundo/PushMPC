@@ -214,7 +214,9 @@ inline HalfPending HalfPendingState(int appliedMult, int halfMult, double msPend
 // an opened swap waits up to kCostSwapMaxMs (a hung swap must not hold the half forever; value chosen, not measured)
 inline constexpr double kCostPendingMaxMs = 10000.0;
 inline constexpr double kCostSwapMaxMs = 30000.0;
-struct LadderCostSig { bool swapOpened = false; bool sameGraph = false; bool landed = false; };
+// P795: held = Auto's plan under the ask is the running graph only because one of its holds (P464 / P461 cap keep, holds-only keep,
+// P583 route keep) keeps the dearer plan back (from the seen alone: it survives an epoch move)
+struct LadderCostSig { bool swapOpened = false; bool sameGraph = false; bool landed = false; bool held = false; };
 enum class CostPending { Wait, Landed, GiveUp };
 inline CostPending CostPendingState(const LadderCostSig& s, double msPending)
 {
@@ -241,7 +243,10 @@ struct LadderCtl { LadderPos pos; int cap = 0; bool pending = false; double pend
                    bool lowerDead = false; int lowerFails = 0; double lowerRetryMs = 0.0;
                    // P787 (orchestrator 12-06): a DOWN give-up (costDead) gets the same timed retry (deadFails, deadRetryMs): until then no
                    // down ask and no lowering; else the cap stayed at the taken code for the whole source after the load was gone
-                   int deadFails = 0; double deadRetryMs = 0.0; };
+                   int deadFails = 0; double deadRetryMs = 0.0;
+                   // P795 (orchestrator 12-06): costHeld = a pending LOWERING whose dearer plan Auto holds back (set fresh every tick); it
+                   // waits with no timer, never blocks a step-down; costWithdrawn = this step withdrew it (no failure: ask back to taken)
+                   bool costHeld = false; bool costWithdrawn = false; };
 // P773: the wait before the retry after the n-th failed lowering: 30 s (the cap of the lowering's own damping, P756 LadderCostLowerWins:
 // kRung2DampMaxWins windows = kRung2ProbeMs), doubling per further failure on the same source, the exponent clamped at 6 (32 min)
 inline constexpr double kCostLowerRetryMs = 30000.0;
@@ -254,7 +259,13 @@ inline double LadderCostLowerRetryMs(int fails, double baseMs = kCostLowerRetryM
 }
 // P787 (orchestrator 12-06): a LOWERING whose plan under the dearer ask is the running graph (sameGraph: nothing dearer to build) is no
 // failure: it lands at once (taken = ask), no retry timer, no dead bit, no hold. A DOWN ask's same graph still gives up (nothing cheaper)
-inline bool LadderCostLowerSame(const LadderCtl& c, const LadderCostSig& s) { return c.costAsk < c.costTaken && s.sameGraph && !s.landed; }
+inline bool LadderCostLowerSame(const LadderCtl& c, const LadderCostSig& s) { return c.costAsk < c.costTaken && s.sameGraph && !s.landed && !s.held; }
+// P795 (orchestrator 12-06): "nothing dearer to build" is judged BEFORE Auto's holds: a lowering whose dearer plan is only HELD back does
+// not land (P787 would have moved taken down onto the held graph, then the next lowering, ... and the full graph all at once when the
+// hold ended); it waits pending with no timer, no dead bit and no hold, and is re-checked when the hold ends (one code at a time). It
+// overrides landed and both timers. Only at full: off full (a backstop step, a half) the tick withdraws it (no failure)
+inline bool LadderCostLowerHeld(const LadderCtl& c, const LadderCostSig& s) { return c.costPending && c.costAsk < c.costTaken && s.held; }
+inline LadderCtl LadderCostWithdraw(LadderCtl c) { c.costPending = false; c.costPendingMs = 0.0; c.costAsk = c.costTaken; c.costHeld = false; c.costWithdrawn = true; return c; }
 // P629 (decision 0): the clean-time rule for half -> up, damped by re-entries of the half soon after leaving it upward: 16, 64, 120 windows
 inline int LadderHalfUpWins(const LadderCtl& c) { return Rung2UpCleanWinsFor(c.halfRetrips); }
 // invariant: a ladder cap needs a position at half or below (else the multiplier sticks at k/2 on full groups)
@@ -322,7 +333,8 @@ inline bool LadderCostHoldReleased(bool costPending, bool anySwapOpen, double ms
 }
 // P681: stepDown's early return: no ordinary step while the half or the cost rung is pending (the backstop still steps); P738: a released
 // cost hold (LadderCostHoldReleased) no longer holds
-inline bool LadderStepHeld(const LadderCtl& c, bool backstop, bool costRelease = false) { return !backstop && (c.pending || (c.costPending && !costRelease)); }
+// P795: a HELD pending lowering holds nothing (no swap is coming): the window goes to LadderCtlDown, which withdraws it
+inline bool LadderStepHeld(const LadderCtl& c, bool backstop, bool costRelease = false) { return !backstop && (c.pending || (c.costPending && !c.costHeld && !costRelease)); }
 // P738: a FRESH cost ask (stepDown's "upscaler step asked" branch): pending after the step, not before (a released step keeps it pending)
 inline bool LadderCostAskedNow(const LadderCtl& before, const LadderCtl& after) { return !before.costPending && after.costPending; }
 // P681 (rebuild rule, orchestrator 12-06): never two rebuilds at once. A pending cost rung goes first (no frame-rate change): the swap
@@ -355,6 +367,9 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop, bool cos
         c.pos = { s.level, false, false }; c.pending = false; c.pendingMs = 0.0;
         return c;
     }
+    // P795: a bad window while a lowering is held: withdraw it only (no step, no ask: Auto republishes its code for the taken ask first,
+    // the filter runs the P773 end path); the next bad window asks a cheaper code fresh
+    if (!c.pending && c.costPending && c.costHeld) return LadderCostWithdraw(c);
     if (c.pending || (c.costPending && !costRelease)) return c;   // P673: a pending cost rung holds the rate too (only the backstop steps); P738: unless released (severe, past the swap hold)
     a = LadderAvailNow(c, a);
     {   // P673: the per-frame-cost gate: full with no fast model, or fast -> ask the cheaper per-frame graph first (pos unchanged); P738: never a re-ask while one is pending
@@ -384,7 +399,12 @@ inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs, const 
         c.deadRetryMs -= dtMs < 0 ? 0.0 : dtMs;
         if (c.deadRetryMs <= 0.0) { c.costDead = false; c.deadRetryMs = 0.0; }
     }
-    if (c.costPending) {   // P673: its own timer, above the half's early return (both can be pending); never moves pos or cap
+    c.costHeld = false; c.costWithdrawn = false;   // P795: fresh every tick
+    if (LadderCostLowerHeld(c, cs)) {   // P795: held back by Auto: at full it waits (no timer, no failure); off full it is withdrawn
+        if (c.pos == LadderPos{} && c.cap <= 0 && !c.pending) { c.costHeld = true; c.costPendingMs = 0.0; }
+        else c = LadderCostWithdraw(c);
+    }
+    else if (c.costPending) {   // P673: its own timer, above the half's early return (both can be pending); never moves pos or cap
         c.costPendingMs += dtMs < 0 ? 0.0 : dtMs;
         CostPending h = CostPendingState(cs, c.costPendingMs);
         if (h == CostPending::GiveUp && LadderCostLowerSame(c, cs)) h = CostPending::Landed;   // P787: nothing dearer to build -> lands
@@ -436,10 +456,12 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
 // a lowering with nothing dearer to build lands, LadderCostLowerSame)
 inline bool LadderCostLowerOk(const LadderCtl& c) { return c.pos == LadderPos{} && c.cap <= 0 && LadderUpOk(c) && !c.costDead && !c.lowerDead && c.costTaken > 0; }
 // P764: the cost ask's end in one tick (was = before the tick, nc = after): gave up = a dead bit newly set; landed = the pending ended otherwise
-struct LadderCostEnd { bool landed = false; bool gaveUp = false; };
+// P795: withdrawn = a held lowering taken back (no landing, no failure: no window reset, no timer)
+struct LadderCostEnd { bool landed = false; bool gaveUp = false; bool withdrawn = false; };
 inline LadderCostEnd LadderCostEnded(const LadderCtl& was, const LadderCtl& nc)
 {
     if (!was.costPending || nc.costPending) return {};
+    if (nc.costWithdrawn) return { false, false, true };
     const bool g = (nc.costDead && !was.costDead) || (nc.lowerDead && !was.lowerDead) || nc.lowerFails != was.lowerFails || nc.deadFails != was.deadFails;
     return { !g, g };
 }
@@ -447,7 +469,8 @@ inline LadderCostEnd LadderCostEnded(const LadderCtl& was, const LadderCtl& nc)
 // m_ladLandQpc and bumps m_ladWakeSerial: Auto wakes within ~50 ms, LadderPostLandHeld holds every rung but the backstop until Auto
 // republished or 1 s). Until then Auto's published code was computed above the pending ask (a lowering: = the taken code, which
 // LadderAvailNow zeroes), so a bad window in that gap would take a frame-rate rung instead of the upscaler step
-inline bool LadderCostEndHolds(const LadderCostEnd& e) { return e.gaveUp; }
+// P795: a withdrawn held lowering too (Auto's code was computed above the pending lower ask: it republishes for the taken ask first)
+inline bool LadderCostEndHolds(const LadderCostEnd& e) { return e.gaveUp || e.withdrawn; }
 // the clean time a lowering needs: the half's rule, damped (P508-style 16, 64, 120 windows) by down asks soon after a lowering (critic: else
 // lower -> land -> re-ask -> land -> lower loops with two rebuilds per cycle)
 inline int LadderCostLowerWins(const LadderCtl& c, int lowerRetrips) { const int a = LadderHalfUpWins(c), b = Rung2UpCleanWinsFor(lowerRetrips); return a > b ? a : b; }
@@ -484,9 +507,14 @@ inline LadderCtl LadderCtlReseed(LadderCtl c, const LadderCostMem& m)
 // under (0 = none), same = its plan equals the RUNNING graph with nothing outstanding (no swap open, not on the epoch it applied on: an
 // in-place / live apply clears the settings flag before the epoch moves). One 64-bit atomic; 0 = inert (code 0 never matches an ask)
 // P694: applied = Auto applied under THIS ask (code) on this epoch (its rebuild / live apply is outstanding)
-struct LadderCostSeen { uint32_t epoch = 0; int code = 0; bool same = false; bool applied = false; };
-inline uint64_t LadderCostSeenPack(const LadderCostSeen& s) { return (uint64_t(s.epoch) << 32) | (s.applied ? 0x200u : 0u) | (uint64_t(uint8_t(s.code)) << 1) | (s.same ? 1u : 0u); }
-inline LadderCostSeen LadderCostSeenUnpack(uint64_t v) { return { uint32_t(v >> 32), int(uint8_t(v >> 1)), (v & 1u) != 0, (v & 0x200u) != 0 }; }
+// P795: held = the plan is the running graph only after Auto's holds (LadderCostHeldNow: the plan before the holds differs)
+struct LadderCostSeen { uint32_t epoch = 0; int code = 0; bool same = false; bool applied = false; bool held = false; };
+inline uint64_t LadderCostSeenPack(const LadderCostSeen& s) { return (uint64_t(s.epoch) << 32) | (s.held ? 0x400u : 0u) | (s.applied ? 0x200u : 0u) | (uint64_t(uint8_t(s.code)) << 1) | (s.same ? 1u : 0u); }
+inline LadderCostSeen LadderCostSeenUnpack(uint64_t v) { return { uint32_t(v >> 32), int(uint8_t(v >> 1)), (v & 1u) != 0, (v & 0x200u) != 0, (v & 0x400u) != 0 }; }
+// P795: Auto's same-graph tick: held when the plan made before the holds was NOT the running graph (samePre = SameGraph(preHold, cur))
+inline bool LadderCostHeldNow(bool sameAfter, bool samePre) { return sameAfter && !samePre; }
+// P795: a plan-differs tick takes a stale held / same answer back (else a held pending lowering would wait on an old answer)
+inline LadderCostSeen LadderCostSeenUnheld(LadderCostSeen s) { if (s.held) { s.held = false; s.same = false; } return s; }
 inline bool LadderCostSameNow(bool sameGraph, bool swapOpen, uint32_t epoch, int64_t appliedEpoch) { return sameGraph && !swapOpen && int64_t(epoch) != appliedEpoch; }
 inline bool LadderCostAppliedNow(uint32_t epoch, int code, int64_t appliedEpoch, int appliedAsk) { return code > 0 && appliedAsk == code && int64_t(epoch) == appliedEpoch; }
 // P694: a fresh ask (pending false -> true against the memory): the delivery side zeroes the seen word before publishing it (a seen from an
@@ -510,6 +538,7 @@ inline LadderCostSig LadderCostSigFrom(const LadderCostMem& m, uint32_t epochNow
     s.landed = match && seen.same && seen.epoch == epochNow && epochNow != m.askEpoch;
     s.sameGraph = match && seen.same && seen.epoch == m.askEpoch && epochNow == m.askEpoch && !swapOpen;
     s.swapOpened = swapOpen || epochNow != m.askEpoch || (match && seen.applied && seen.epoch == m.askEpoch);
+    s.held = match && seen.same && seen.held && seen.epoch == epochNow && !swapOpen;   // P795: from the seen alone (survives an epoch move)
     return s;
 }
 // P630 (1): the playback-rate-change cost step (level 1 or 2) is backstop-class: one backstop step per level up to the target. A
@@ -812,7 +841,7 @@ inline bool LadderTickTopReset(bool resetRaised, uint64_t seen, uint64_t now, ui
 // memory), pos + cap from the word just read, the cost signal from Auto's seen, the tick, the cap sweep, and the publish signal
 // (anything differs from the ctl or the word just read). The filter keeps the reads (word, marker, reset, source clear) in P659 order
 // P787: costSame = the tick's cost signal said same graph (with a landing in the tick: a lowering that had nothing dearer to build)
-struct LadderTickTopOut { LadderCtl was; LadderCtl nc; LadderCostMem mem; bool reset = false; bool publish = false; bool costSame = false; };
+struct LadderTickTopOut { LadderCtl was; LadderCtl nc; LadderCostMem mem; bool reset = false; bool publish = false; bool costSame = false; bool costHeld = false; };
 inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, bool resetRaised, uint64_t seen, uint64_t now, uint32_t epochOnlyTo,
                                       bool srcChanged, const LadderCostSeen& costSeen, bool swapOpen, int appliedMult, double dtMs)
 {
@@ -825,7 +854,7 @@ inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, b
     ctl.pos = w.pos; ctl.cap = w.cap;
     o.was = ctl;
     const LadderCostSig sig = LadderCostSigFrom(o.mem, w.epoch, costSeen, swapOpen);
-    o.costSame = sig.sameGraph;
+    o.costSame = sig.sameGraph; o.costHeld = sig.held;
     LadderCtl nc = LadderCtlTick(ctl, appliedMult, dtMs, sig);
     if (LadderCapSweep(nc.pos, nc.pending, nc.cap)) nc.cap = 0;
     o.nc = nc;

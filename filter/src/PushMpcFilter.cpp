@@ -3188,6 +3188,7 @@ private:
     int64_t m_ladAppliedEpoch = -1;
     int m_ladAppliedAsk = 0;   // P694: the pending cost ask that apply was made under (0 = none; Auto thread, with m_ladAppliedEpoch)
     int m_ladAskActed = 0;   // P690: the cost ask Auto last took as an input (Auto thread; follows a lower ask down silently)
+    int m_ladHeldAsk = 0;    // P795: the pending ask Auto last answered "same only after the holds" (Auto thread; the swap latch does not yield to it)
     void LadCostRemember() { m_ladCostMem = pm::LadderCostMemOf(m_ladder, m_ladCostMem, pm::LadderUnpack(m_ladSeen).epoch); }
     int m_halfLiveMax = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
     int m_ladHalfPub = 0; int m_ladHalfFor = 0;  // delivery thread: the last published half (prevHalf) and the applied multiplier it came from (P667)
@@ -5715,6 +5716,10 @@ void CPushMpcFilter::AdmissionTick()
         }
         if (costGaveUp && costAskWas < nc.costAsk) Log(std::format("FG ladder: upscaler step gave up (recovery: cap code {} did not land; the cheaper graph at code {} keeps running, no new swap; the next lowering waits {:.0f} s (failure {} on this source) [P773], the upscaler step down stays the first rung [P764]) [P756]", costAskWas, nc.costAsk, nc.lowerRetryMs / 1000.0, nc.lowerFails));
         else if (costGaveUp) Log(std::format("FG ladder: upscaler step gave up (cap code {}: no cheaper graph landed; the ask falls back to code {}) -> the next step down is the frame rate [P681]; the upscaler step and its lowering come back in {:.0f} s (failure {} on this source) [P787]", costAskWas, nc.costAsk, nc.deadRetryMs / 1000.0, nc.deadFails));
+        if (nc.costHeld && !ladTop.was.costHeld)   // P795: once per held stretch
+            Log(std::format("FG ladder: upscaler ask lowering waits (cap code {} -> {}: Auto holds the dearer plan back for now; no timer, no failure, re-checked when the hold ends) [P795]", nc.costTaken, nc.costAsk));
+        if (costEnd.withdrawn)
+            Log(std::format("FG ladder: the held upscaler ask lowering was withdrawn (off full; cap code {} keeps running, no failure) [P795]", nc.costTaken));
         if (pm::LadderCostEndHolds(costEnd)) {   // P773: as a landing: Auto republishes at once (P745) and no rung until it did or 1 s (P749)
             m_ladLandQpc = Qpc();   // the clock first, then the serial (as Rung2NewGraph)
             m_ladWakeSerial++;
@@ -6035,6 +6040,15 @@ void CPushMpcFilter::AdmissionTick()
         // P498 (d) / P659: the whole step in one store (the submit reads one word: never level 0 with rung 2 off in between);
         // a lost store (a new graph came in) = no backoff, history reset, hold, count or line
         if (!LadderStore(nc)) { trace("step down dropped: a new graph came in", -1); return; }
+        if (!backstop && pm::LadderCostEnded(before, nc).withdrawn) {   // P795: a bad window withdrew a held lowering: no step; the P773 end path
+            m_ladLandQpc = Qpc();   // the clock first, then the serial (as Rung2NewGraph): Auto republishes for the taken ask, no rung until then or 1 s
+            m_ladWakeSerial++;
+            Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> the held upscaler ask lowering is withdrawn (cap code {} keeps running, no failure); the next bad window asks the upscaler step first [P795]",
+                l, p + l, 0.25 * nWin, nc.costTaken));
+            admAction = "down (held lowering withdrawn)";
+            trace("held upscaler lowering withdrawn (rate held)", 2);
+            return;
+        }
         if (!backstop && costRelease && nc.costPending)
             Log(std::format("FG ladder: a severe window with the upscaler step pending and its swap open past the {:.0f} ms swap hold -> the next rung is taken; the upscaler step stays pending (give-up after {:.0f} s) [P738]",
                 pm::kSwapHoldMaxMs, pm::kCostSwapMaxMs / 1000.0));
@@ -7211,7 +7225,7 @@ void CPushMpcFilter::AutoLoop()
             // P681 (rebuild rule): a pending cost rung goes first; the latch yields to it unless its own rebuild is in flight
             const bool latchRebuild = ladAskQpc != 0 || m_trSwapOpen.load();
             const bool latchRaw = ladSwapLatch;
-            ladSwapLatch = pm::LadderSwapLatchCostFirst(ladSwapLatch, ladTickWord.costPending, latchRebuild);
+            ladSwapLatch = pm::LadderSwapLatchCostFirst(ladSwapLatch, ladTickWord.costPending && !(m_ladHeldAsk > 0 && m_ladHeldAsk == ladTickWord.costAsk), latchRebuild);   // P795: a held lowering builds nothing
             if (was && latchRaw && !ladSwapLatch) { ladAskQpc = 0; Log("FG ladder: swap latch cleared (the upscaler step is pending and goes first; no latch rebuild was in flight) [P681]"); }
             if (ladSwapLatch && !was) { ladLatchTd = td; ladAskQpc = 0; Log(std::format("FG ladder: live rung held {:.0f} s (summed over re-entries) -> Auto costs the running tier without rung 2 (the swap to a cheaper graph runs behind it) [P603/P607]", ladAcc.onMs / 1000.0)); }
             if (!ladSwapLatch && was && !latchRaw) { ladAskQpc = 0; Log(std::format("FG ladder: swap latch cleared ({}) [P603]", td != ladLatchTd ? "the swap retired" : "the live rung ended with no swap open or asked")); }
@@ -7397,6 +7411,7 @@ void CPushMpcFilter::AutoLoop()
             c.srMethod = running.srMethod; c.animeModel = running.animeModel; c.srFamily = running.srFamily; c.srLevel = int(cur.srQuality);
             c.sharperNote = running.sharperNote; c.animeSrNote = running.animeSrNote;
         };
+        const PushCoreSettings preHold = next;   // P795: the plan before Auto's holds (P464 / P461 cap keep, holds-only keep, P583 route keep)
         if (pm::CapKeepCleared(m_capKeepFor, s.autoCap)) { m_capKeepFor = 0; m_capKeepLogged = false; }
         else if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && pm::CapHoldUpscaler(cur, next, PUSHCORE_SR_METHOD_PMML)) {
             KeepRunningSr();
@@ -7542,8 +7557,10 @@ void CPushMpcFilter::AutoLoop()
         if (SameGraph(next, cur)) {
             // P690 (B2b-2a): Auto's view under the pending ask: the plan equals the running graph (no swap open, not the epoch it applied on)
             const int seenCode = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: + applied (an apply under this ask on this epoch)
+            const bool heldNow = pm::LadderCostHeldNow(true, SameGraph(preHold, cur));   // P795: same only after the holds
             m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, seenCode, pm::LadderCostSameNow(true, m_trSwapOpen.load(), ladTickWord.epoch, m_ladAppliedEpoch),
-                                                     pm::LadderCostAppliedNow(ladTickWord.epoch, seenCode, m_ladAppliedEpoch, m_ladAppliedAsk) });
+                                                     pm::LadderCostAppliedNow(ladTickWord.epoch, seenCode, m_ladAppliedEpoch, m_ladAppliedAsk), seenCode > 0 && heldNow });
+            m_ladHeldAsk = seenCode > 0 && heldNow ? seenCode : 0;
             if (routeDue) LogChoice((routeWhy + "; the choice stays").c_str(), c);
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
@@ -7555,6 +7572,10 @@ void CPushMpcFilter::AutoLoop()
             if (sg.store) m_rateGraphs[rateKey] = { cur, c, s, d };
             if (sg.leave) continue;
         }
+        // P795: the plan differs from the running graph now: a held answer from an earlier tick is taken back (the pending timer runs again)
+        m_ladHeldAsk = 0;
+        if (uint64_t sv = m_ladCostSeen.load(), nv = pm::LadderCostSeenPack(pm::LadderCostSeenUnheld(pm::LadderCostSeenUnpack(sv))); nv != sv)
+            m_ladCostSeen.compare_exchange_strong(sv, nv);   // never over a fresh ask's zero (the delivery side's P694 store)
         // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
         // P583 (E): a lateral trade (FG quality one way, VSR level the other, same multiplier and method) is no upgrade; it applies
         // only on an input change, a content settle, or while the running plan is over budget (admission level > 0 or rung 2)

@@ -2616,6 +2616,62 @@ int main()
                                   std::format(L"lower: same {} landed {} taken {} ask {} lowerDead {} publish {}; down: same {} gaveUp {} dead {} fails {}",
                                               tl.costSame, etl.landed, tl.nc.costTaken, tl.nc.costAsk, tl.nc.lowerDead, tl.publish, td.costSame, etd.gaveUp, td.nc.costDead, td.nc.deadFails));
                         }
+                        // P795 (orchestrator 12-06): "nothing dearer to build" is judged BEFORE Auto's holds. A lowering whose dearer plan is only
+                        // HELD back (seen same + held) does not land: it waits pending at full (no timer, no failure, no dead bit), also when the
+                        // epoch moved; the arm without held lands (P787). A down ask's held same graph still gives up
+                        {
+                            const LadderCostSig heldS{ false, true, false, true }, unheldS{ false, true, false, false };
+                            LadderCtl h = armL; for (int i = 0; i < 80; ++i) h = LadderCtlTick(h, 2, 250.0, heldS);   // 20 s held
+                            const LadderCtl sameArm = LadderCtlTick(armL, 2, 250.0, unheldS);
+                            const LadderCtl hMoved = LadderCtlTick(armL, 2, 250.0, { true, false, true, true }), mArm = LadderCtlTick(armL, 2, 250.0, { true, false, true, false });
+                            LadderCtl t3; t3.costAsk = 3; t3.costTaken = 3;
+                            const LadderCtl dAsk = LadderCtlDown(t3, { false, 4, 4 }, false), dHeld = LadderCtlTick(dAsk, 2, 250.0, heldS);
+                            const LadderCostEnd eH = LadderCostEnded(armL, h);
+                            check(h.costPending && h.costHeld && h.costPendingMs == 0.0 && h.costAsk == 2 && h.costTaken == 3 && !h.lowerDead && h.lowerFails == 0 && !h.costDead
+                                  && !eH.landed && !eH.gaveUp && !eH.withdrawn && LadderCostLowerHeld(armL, heldS) && !LadderCostLowerSame(armL, heldS)
+                                  && !sameArm.costPending && sameArm.costTaken == 2
+                                  && hMoved.costPending && hMoved.costHeld && hMoved.costTaken == 3 && !mArm.costPending && mArm.costTaken == 2
+                                  && dHeld.costDead && !dHeld.costPending && dHeld.costAsk == 3 && !dHeld.costHeld,
+                                  L"ladder (P795): a lowering whose dearer plan Auto only HOLDS back waits pending (20 s: no timer, no failure, taken 3), an epoch move too; arms: unheld lands, a down ask gives up",
+                                  std::format(L"held: pending {} held {} ms {} ask {} taken {} lowerDead {} fails {}; unheld: taken {}; moved: pending {} arm taken {}; down: dead {} ask {}",
+                                              h.costPending, h.costHeld, h.costPendingMs, h.costAsk, h.costTaken, h.lowerDead, h.lowerFails, sameArm.costTaken, hMoved.costPending, mArm.costTaken, dHeld.costDead, dHeld.costAsk));
+                            // the hold ends: Auto applies under the still-pending ask (swap opened, then landed) -> taken 2, one code (never 0 / 1)
+                            LadderCtl e = h; for (int i = 0; i < 20; ++i) e = LadderCtlTick(e, 2, 250.0, { true, false, false, false });
+                            const LadderCtl eL = LadderCtlTick(e, 2, 250.0, { false, false, true, false });
+                            // a bad window while held: no step hold; LadderCtlDown withdraws only (no ask, no step), the next bad window asks fresh;
+                            // arm: an unheld pending lowering still holds the step. Off full (the backstop) the tick withdraws it, no failure
+                            const LadderCtl unh = LadderCtlTick(armL, 2, 250.0, {});
+                            const LadderCtl w1 = LadderCtlDown(h, { false, 4, 4 }, false), w2 = LadderCtlDown(w1, { false, 4, 4 }, false);
+                            const LadderCostEnd eW = LadderCostEnded(h, w1);
+                            const LadderCtl bs = LadderCtlDown(h, {}, true), bsT = LadderCtlTick(bs, 2, 250.0, heldS);
+                            check(e.costPending && !e.costHeld && e.costPendingMs == 5000.0 && eL.costTaken == 2 && !eL.costPending && LadderCostEnded(e, eL).landed
+                                  && !LadderStepHeld(h, false) && LadderStepHeld(unh, false)
+                                  && !w1.costPending && w1.costAsk == 3 && w1.costTaken == 3 && w1.costWithdrawn && w1.pos == h.pos && w1.lowerFails == 0 && !w1.lowerDead
+                                  && eW.withdrawn && !eW.landed && !eW.gaveUp && LadderCostEndHolds(eW)
+                                  && w2.costPending && w2.costAsk == 4 && LadderCostAskedNow(w1, w2) && w2.pos == h.pos
+                                  && bs.pos.level > 0 && !bsT.costPending && bsT.costAsk == 3 && bsT.costWithdrawn && bsT.lowerFails == 0 && LadderCostEnded(bs, bsT).withdrawn,
+                                  L"ladder (P795): the hold ends -> swap, landed at code 2 (one code); a bad window while held withdraws it (no failure, P773 hold), the next asks code 4; arm: unheld holds the step; off full the tick withdraws",
+                                  std::format(L"end: pending {} ms {} taken {}; held step {} unheld step {}; w1 pending {} ask {} withdrawn {}; w2 ask {} fresh {}; bs level {} pending {} withdrawn {}",
+                                              e.costPending, e.costPendingMs, eL.costTaken, LadderStepHeld(h, false), LadderStepHeld(unh, false), w1.costPending, w1.costAsk, w1.costWithdrawn,
+                                              w2.costAsk, LadderCostAskedNow(w1, w2), bs.pos.level, bsT.costPending, bsT.costWithdrawn));
+                            // through LadderTickTop with a real word + Auto's held seen: costHeld, still pending, nothing to republish; after an epoch
+                            // move (a new graph) still held; arm: the same seen without held lands. Seen pack round trip + the plan-differs take-back
+                            LadderWord wh; wh.epoch = 20; wh.costAsk = 2; wh.costPending = true;
+                            LadderCostMem mh; mh.ask = 2; mh.pending = true; mh.taken = 3; mh.askEpoch = 20;
+                            const uint64_t shw = LadderPack(wh);
+                            const LadderTickTopOut th = LadderTickTop(LadderCtlReseed({}, mh), mh, false, shw, shw, 0, false, { 20, 2, true, false, true }, false, 2, 250.0);
+                            LadderWord wm = wh; wm.epoch = 21; const uint64_t smw = LadderPack(wm);
+                            const LadderTickTopOut tm = LadderTickTop(LadderCtlReseed({}, mh), mh, false, shw, smw, 0, false, { 21, 2, true, false, true }, false, 2, 250.0);
+                            const LadderTickTopOut ta = LadderTickTop(LadderCtlReseed({}, mh), mh, false, shw, smw, 0, false, { 21, 2, true, false, false }, false, 2, 250.0);
+                            const LadderCostSeen rt = LadderCostSeenUnpack(LadderCostSeenPack({ 7, 7, true, true, true })), un = LadderCostSeenUnheld(rt), un2 = LadderCostSeenUnheld({ 7, 7, true, true, false });
+                            check(th.costHeld && th.nc.costHeld && th.nc.costPending && th.nc.costAsk == 2 && !th.publish && !LadderCostEnded(th.was, th.nc).landed
+                                  && tm.reset && tm.costHeld && tm.nc.costPending && tm.nc.costTaken == 3 && !ta.costHeld && !ta.nc.costPending && ta.nc.costTaken == 2
+                                  && rt.epoch == 7 && rt.code == 7 && rt.same && rt.applied && rt.held && !un.held && !un.same && un.applied && un2.same
+                                  && LadderCostHeldNow(true, false) && !LadderCostHeldNow(true, true) && !LadderCostHeldNow(false, false),
+                                  L"ladder (P795): through the tick top: a held seen keeps the lowering pending (no republish), after an epoch move too; arm: unheld lands; seen held bit round trip",
+                                  std::format(L"held {} pending {} publish {}; moved reset {} held {} pending {}; arm held {} taken {}; rt held {} un same {} un2 same {}",
+                                              th.costHeld, th.nc.costPending, th.publish, tm.reset, tm.costHeld, tm.nc.costPending, ta.costHeld, ta.nc.costTaken, rt.held, un.same, un2.same));
+                        }
                         // P787 (b): a DOWN give-up (costDead) left the cap at the taken code for the whole source (no lowering, no down ask).
                         // Now the same timed retry: through LadderTickTop with the memory remembered every tick (as LadCostRemember)
                         {
