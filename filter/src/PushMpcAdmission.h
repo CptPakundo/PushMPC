@@ -309,9 +309,14 @@ inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs, const 
 // one step up (the caller's clean-time rule gates it; P508-damped from the half). No step while the half is pending. A held cap
 // returns 2X to the half (LadderUp would give the fast model with the cap on); half -> up lifts the cap (the caller counts the fast
 // entry with Rung2RetripsAtOtherEntry). Entering the half from 2X with no cap set asks it (pending).
+// P721 (B2b-2b part 1b): no up-step while the half OR the per-frame-cost step is pending (the up would fight the step still landing);
+// one predicate for every up-step caller (half up, rung-2 return, level > 0 up)
+inline bool LadderUpOk(const LadderCtl& c) { return !c.pending && !c.costPending; }
+// P721: no cost code while ANY swap is open (two rebuilds never at once), or while the latch's own rebuild is asked
+inline bool LadderCostCodeBlocked(bool latch, bool asked, bool swapOpen) { return swapOpen || (latch && asked); }
 inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
 {
-    if (c.pending) return c;
+    if (!LadderUpOk(c)) return c;
     a = LadderAvailNow(c, a);
     if (c.cap > 0) a.half = c.cap;
     const LadderPos n = LadderUpList(c.pos, a);
@@ -616,13 +621,16 @@ inline bool LadderWordStore(AtomicU64& word, uint64_t& seen, const LadderPos& po
 }
 // the copier's new graph: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps the current one); one atomic step.
 // Returns the word it replaced
+// P721: keepCost carries the cost ask + pending into the new graph (the landing swap keeps the cap: Auto never reads ask 0 between the
+// swap's retire and the next admission tick's re-seed); false (a source change pending) clears them as before
 template <class AtomicU64>
-inline uint64_t LadderWordNewGraph(AtomicU64& word, int level)
+inline uint64_t LadderWordNewGraph(AtomicU64& word, int level, bool keepCost = false)
 {
     uint64_t cur = word.load();
     for (;;) {
         const LadderWord o = LadderUnpack(cur); LadderWord n;
         n.epoch = o.epoch + 1; n.pos.level = level < 0 ? o.pos.level : level;
+        if (keepCost) { n.costAsk = o.costAsk; n.costPending = o.costPending; }
         if (word.compare_exchange_weak(cur, LadderPack(n))) return cur;
     }
 }
@@ -652,6 +660,27 @@ inline bool LadderTickTopReset(bool resetRaised, uint64_t seen, uint64_t now, ui
 {
     if (resetRaised) return true;
     return uint32_t(seen >> 32) != uint32_t(now >> 32) && !LadderEpochOnlyMove(seen, now, epochOnlyTo);
+}
+// P721 (B2b-2b part 1b): the whole admission tick top as one pure step: reset (new graph), clear (source change), re-seed (the cost
+// memory), pos + cap from the word just read, the cost signal from Auto's seen, the tick, the cap sweep, and the publish signal
+// (anything differs from the ctl or the word just read). The filter keeps the reads (word, marker, reset, source clear) in P659 order
+struct LadderTickTopOut { LadderCtl was; LadderCtl nc; LadderCostMem mem; bool reset = false; bool publish = false; };
+inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, bool resetRaised, uint64_t seen, uint64_t now, uint32_t epochOnlyTo,
+                                      bool srcChanged, const LadderCostSeen& costSeen, bool swapOpen, int appliedMult, double dtMs)
+{
+    LadderTickTopOut o;
+    o.reset = LadderTickTopReset(resetRaised, seen, now, epochOnlyTo);
+    if (o.reset) ctl = LadderCtlNewGraph();
+    o.mem = LadderCostMemFor(mem, srcChanged);
+    ctl = LadderCtlReseed(ctl, o.mem);
+    const LadderWord w = LadderUnpack(now);
+    ctl.pos = w.pos; ctl.cap = w.cap;
+    o.was = ctl;
+    LadderCtl nc = LadderCtlTick(ctl, appliedMult, dtMs, LadderCostSigFrom(o.mem, w.epoch, costSeen, swapOpen));
+    if (LadderCapSweep(nc.pos, nc.pending, nc.cap)) nc.cap = 0;
+    o.nc = nc;
+    o.publish = !(nc.pos == ctl.pos) || nc.cap != ctl.cap || nc.pending != ctl.pending || nc.costPending != w.costPending || nc.costAsk != w.costAsk;
+    return o;
 }
 // the level sent from one read of the word (replaces LadderSentConsistent's re-read loop)
 inline int LadderSentWord(uint64_t v, bool rung2Avail) { const LadderWord w = LadderUnpack(v); return LadderLevelSent(LadderWanted(w.pos.level, w.pos.rung2On), rung2Avail); }

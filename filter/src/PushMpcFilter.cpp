@@ -3146,7 +3146,9 @@ private:
         m_rung2Avail = false;
         m_ladderReset = true;   // P645: m_ladder at the next admission tick top (raised before the word, so the tick re-reads)
         m_capAtLastLiveApply = 0; m_halfEvenFor = 0; m_ladderCostNext = 0;   // P667: no carried cap and no evenness from the old graph; P676: no cost step either
-        if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level)).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
+        // P721: the new graph keeps the cost ask + pending unless a source change is pending (closes the one-tick gap where Auto read ask 0
+        // between the landing swap's retire and the next admission tick's re-seed; the re-seed brought the same bits back)
+        if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level, !m_ladCostClear.load())).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
     }
     // P699 (orchestrator 12-06): the per-frame-cost step's live landing keeps the FG graph: the epoch only (no ladder reset, rung 2
     // availability, the half-dead flag, the carried cap and the half's evenness kept); Auto republishes its next cost code
@@ -5628,29 +5630,27 @@ void CPushMpcFilter::AdmissionTick()
     // P659: the word is read FIRST, then the reset consumed (the copier raises the reset before its word): a new graph after this
     // read fails every store of this tick (epoch changed) and re-raises the reset; one read before it sees the reset here
     // P659 (critic): an epoch moved since the last tick's view also resets m_ladder (a reset consumed against the old word)
+    pm::LadderTickTopOut ladTop;
     {
         const uint64_t wNow = m_ladWord.load();
         const uint32_t epochOnlyTo = m_ladEpochOnlyTo.load();   // P699: after the word (the bump stores the marker first)
         const bool resetRaised = m_ladderReset.exchange(false);
-        const bool reset = pm::LadderTickTopReset(resetRaised, m_ladSeen, wNow, epochOnlyTo);   // P699: an epoch-only bump is no reset
-        m_ladSeen = wNow;
-        if (reset) { m_ladder = pm::LadderCtlNewGraph(); m_ladHalfPub = 0; }   // P663: no frozen half survives a new graph
         // P683 (B2b-1): a source change clears the cost memory (consumed every tick); then the memory re-seeds the cost fields
         // (identity on a ctl that kept them; after a reset the ask, pending + its timer, taken and dead come back)
         const bool srcChanged = m_ladCostClear.exchange(false);
-        m_ladCostMem = pm::LadderCostMemFor(m_ladCostMem, srcChanged);
-        m_ladder = pm::LadderCtlReseed(m_ladder, m_ladCostMem);
+        // P721: reset (P699: an epoch-only bump is no reset), clear, re-seed, pos + cap from the word, the cost signal (P690: inert
+        // unless a cost ask is pending), the tick, the sweep and the publish signal: one pure step (LadderTickTop)
+        ladTop = pm::LadderTickTop(m_ladder, m_ladCostMem, resetRaised, m_ladSeen, wNow, epochOnlyTo, srcChanged,
+                                   pm::LadderCostSeenUnpack(m_ladCostSeen.load()), m_trSwapOpen.load(), int(m_mult.load()), ladDtMs);
+        m_ladSeen = wNow;
+        if (ladTop.reset) m_ladHalfPub = 0;   // P663: no frozen half survives a new graph
+        m_ladCostMem = ladTop.mem;
+        m_ladder = ladTop.was;
     }
-    const pm::LadderWord ladWordNow = pm::LadderUnpack(m_ladSeen);
-    { m_ladder.pos = ladWordNow.pos; m_ladder.cap = ladWordNow.cap; }
     {
-        // P690 (B2b-2a): the cost rung's signals from Auto's view under the ask (inert unless a cost ask is pending: switch off -> never)
-        const pm::LadderCostSig ladCs = pm::LadderCostSigFrom(m_ladCostMem, ladWordNow.epoch, pm::LadderCostSeenUnpack(m_ladCostSeen.load()), m_trSwapOpen.load());
-        pm::LadderCtl nc = pm::LadderCtlTick(m_ladder, int(m_mult.load()), ladDtMs, ladCs);
-        if (pm::LadderCapSweep(nc.pos, nc.pending, nc.cap)) nc.cap = 0;
+        pm::LadderCtl nc = ladTop.nc;
         // P683: the cost terms compare against the word just read (a new graph cleared its ask; the re-seeded ask is published again)
-        const bool posOrCap = !(nc.pos == m_ladder.pos) || nc.cap != m_ladder.cap || nc.pending != m_ladder.pending
-                           || nc.costPending != ladWordNow.costPending || nc.costAsk != ladWordNow.costAsk;   // P681: the cost ask is in the word too
+        const bool posOrCap = ladTop.publish;   // P681: the cost ask is in the word too
         const bool landed = m_ladder.pending && !nc.pending && !nc.halfDead, gaveUp = m_ladder.pending && !nc.pending && nc.halfDead;
         const bool costLanded = m_ladder.costPending && !nc.costPending && !nc.costDead, costGaveUp = m_ladder.costPending && !nc.costPending && nc.costDead;
         const int costAskWas = m_ladder.costAsk;
@@ -6120,7 +6120,7 @@ void CPushMpcFilter::AdmissionTick()
     }
     // P645: half -> up (P629: damped by LadderHalfUpWins; lifts the cap; the fast entry counted as a rung-2 entry). Only at the half:
     // unreachable while the half is gated off (round b2 turns it on together with the Auto side)
-    if (level == 0 && m_ladder.pos.halfOn && !m_ladder.pending && q >= m_admHoldUntil && m_admGood >= pm::LadderHalfUpWins(m_ladder)) {
+    if (level == 0 && m_ladder.pos.halfOn && pm::LadderUpOk(m_ladder) && q >= m_admHoldUntil && m_admGood >= pm::LadderHalfUpWins(m_ladder)) {
         const int goodWas = m_admGood;
         const pm::LadderCtl nc = pm::LadderCtlUp(m_ladder, LadderAvailRoundA());
         const bool r2Was = m_ladder.pos.rung2On;
@@ -6135,7 +6135,7 @@ void CPushMpcFilter::AdmissionTick()
         return;
     }
     const int rung2Need = pm::Rung2UpCleanWinsFor(m_rung2Retrips);   // P508 flip damping (16 = the old rule)
-    if (level == 0 && q >= m_admHoldUntil && !m_ladder.pos.halfOn && !m_ladder.pending && pm::LadderRung2Up(m_rung2On.load(), m_admGood, m_rung2Change ? QpcMs(q - m_rung2Change) : 1e9, QpcMs(q - m_admLastProbe), rung2Need)) {
+    if (level == 0 && q >= m_admHoldUntil && !m_ladder.pos.halfOn && pm::LadderUpOk(m_ladder) && pm::LadderRung2Up(m_rung2On.load(), m_admGood, m_rung2Change ? QpcMs(q - m_rung2Change) : 1e9, QpcMs(q - m_admLastProbe), rung2Need)) {
         // P497: rung 2 back to the normal model after 4 s clean (its cost is not measurable while the fast model runs)
         const int goodWas = m_admGood;
         {   // P645: through the one store; the P508 return stamp only on a real return (LadderRung2Returned)
@@ -6153,7 +6153,7 @@ void CPushMpcFilter::AdmissionTick()
         trace("stepped up from rung 2", 2);
         return;
     }
-    if (level > 0 && m_admGood >= 4 && q >= m_admHoldUntil) {
+    if (level > 0 && m_admGood >= 4 && q >= m_admHoldUntil && !m_ladder.costPending) {   // P721: no up while the cost step is pending (LadderUpOk's cost half; the half's pending is not checked here, as before)
         bool up = false;
         const char* why = "";
         if (level == 1 && fullFits) { up = true; why = "predicted to fit"; }
@@ -7150,8 +7150,9 @@ void CPushMpcFilter::AutoLoop()
                 // (published only; the delivery side still passes cost 0). P683: taken = the word's ask (= the landed code after landed / give-up)
                 int nextCode = 0;
                 const int runMult = int(m_mult.load());   // the applied multiplier (as m_halfEvenFor reads it)
-                // P681 (rebuild rule): no cost code while a latch rebuild is in flight (asked or a swap open): never two rebuilds at once
-                const bool latchRebuildNow = ladSwapLatch && (ladAskQpc != 0 || m_trSwapOpen.load());
+                // P681 (rebuild rule): no cost code while a latch rebuild is in flight: never two rebuilds at once
+                // P721: ANY open swap blocks it (not only the latch's), as does the latch's own asked rebuild
+                const bool latchRebuildNow = pm::LadderCostCodeBlocked(ladSwapLatch, ladAskQpc != 0, m_trSwapOpen.load());
                 if (m_mode == Mode::Active && runMult >= 2 && c.multiplier == runMult && !latchRebuildNow) {
                     pm::Settings ts = s; ts.autoCap = runMult;
                     nextCode = pm::LadderUpCapNext(c, ladTickWord.costAsk, [&](int k) { pm::Costs ct = costs; ct.ladderUpCap = k; return pm::Decide(ts, src, d, ct, g); });

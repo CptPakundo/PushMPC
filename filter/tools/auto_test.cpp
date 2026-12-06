@@ -2369,12 +2369,59 @@ int main()
                 std::atomic<uint64_t> w{ LadderPack(base) }; uint64_t seen = w.load();
                 const bool st = LadderWordStore(w, seen, { 0, true, false }, 0, 3, true);
                 const LadderWord ws = LadderUnpack(w.load());
+                std::atomic<uint64_t> wk{ w.load() };
                 LadderWordNewGraph(w, -1); const LadderWord wn = LadderUnpack(w.load());
+                LadderWordNewGraph(wk, -1, true); const LadderWord wkn = LadderUnpack(wk.load());   // P721: keepCost (no source change pending)
                 check(LadderPack(base) == oldVal && LadderPack(wc) != oldVal && u.costAsk == 5 && u.costPending && u.epoch == 9 && u.cap == 4 && u.pos == base.pos
-                      && u7.costAsk == 7 && !u7.costPending && st && ws.costAsk == 3 && ws.costPending && wn.costAsk == 0 && !wn.costPending && wn.epoch == 10,
-                      L"ladder word (P681): cost ask + pending round-trip, other fields intact; no cost = the old value (arm: cost bits set differ); a new graph clears the ask",
-                      std::format(L"old {} cost {}; ask {} pending {}; ask 7 {}; stored {} ask {} {}; new graph ask {} {} epoch {}", LadderPack(base) == oldVal, LadderPack(wc) != oldVal,
-                                  u.costAsk, u.costPending, u7.costAsk, st, ws.costAsk, ws.costPending, wn.costAsk, wn.costPending, wn.epoch));
+                      && u7.costAsk == 7 && !u7.costPending && st && ws.costAsk == 3 && ws.costPending && wn.costAsk == 0 && !wn.costPending && wn.epoch == 10
+                      && wkn.costAsk == 3 && wkn.costPending && wkn.epoch == 10 && wkn.cap == 0 && !wkn.pos.rung2On && !wkn.pos.halfOn,
+                      L"ladder word (P681/P721): cost ask + pending round-trip, other fields intact; no cost = the old value (arm: cost bits set differ); a new graph with a source change pending clears the ask, otherwise keeps it (rung 2 / half / cap cleared)",
+                      std::format(L"old {} cost {}; ask {} pending {}; ask 7 {}; stored {} ask {} {}; new graph ask {} {} epoch {}; kept ask {} {} epoch {} cap {}", LadderPack(base) == oldVal, LadderPack(wc) != oldVal,
+                                  u.costAsk, u.costPending, u7.costAsk, st, ws.costAsk, ws.costPending, wn.costAsk, wn.costPending, wn.epoch, wkn.costAsk, wkn.costPending, wkn.epoch, wkn.cap));
+            }
+            {   // P721 (B2b-2b part 1b) T1: no cost code while ANY swap is open; arm: the P681 rule (latch && (asked || open)) lets an open swap without the latch through
+                int bad = 0, armDiff = 0;
+                for (int l = 0; l <= 1; ++l) for (int a = 0; a <= 1; ++a) for (int s = 0; s <= 1; ++s) {
+                    const bool b = LadderCostCodeBlocked(l != 0, a != 0, s != 0);
+                    bad += b != (s != 0 || (l != 0 && a != 0));
+                    armDiff += b != (l != 0 && (a != 0 || s != 0));
+                }
+                const bool openNoLatch = LadderCostCodeBlocked(false, false, true), idle = LadderCostCodeBlocked(false, false, false);
+                check(bad == 0 && openNoLatch && !idle && armDiff == 2, L"ladder (P721): no cost code while any swap is open (latch or not); the latch's asked rebuild blocks too; arm: the P681 rule differs in 2 of 8",
+                      std::format(L"bad {} open/no latch {} idle {} arm diffs {}", bad, openNoLatch, idle, armDiff));
+            }
+            {   // P721 T2: no up-step while the cost step is pending; arm: the same ctl with nothing pending steps up
+                LadderCtl c; c.pos = { 1, false, false }; c.costPending = true; c.costAsk = 4;
+                LadderCtl cf = c; cf.costPending = false;
+                const RungAvail av{ true, 4, 0 };
+                const LadderCtl u = LadderCtlUp(c, av), uf = LadderCtlUp(cf, av);
+                check(!LadderUpOk(c) && u.pos == c.pos && u.cap == c.cap && !u.pending && LadderUpOk(cf) && !(uf.pos == cf.pos),
+                      L"ladder (P721): no up-step while the per-frame-cost step is pending (LadderUpOk, every up caller); arm: nothing pending -> the up moves",
+                      std::format(L"ok {} pos {} {} | arm ok {} level {} rung2 {} half {}", LadderUpOk(c), u.pos.level, u.pos.rung2On, LadderUpOk(cf), uf.pos.level, uf.pos.rung2On, uf.pos.halfOn));
+            }
+            {   // P721 T3: the landing swap keeps the cap: the tick top as one pure step (reset, clear, re-seed, signal, tick)
+                LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;
+                LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20;
+                LadderCtl ctl = LadderCtlReseed({}, m);
+                std::atomic<uint64_t> wk{ LadderPack(w0) }, wc{ LadderPack(w0) };
+                const uint64_t seen = wk.load();
+                LadderWordNewGraph(wk, 0, true); LadderWordNewGraph(wc, 0, false);
+                const uint64_t nk = wk.load(), nc0 = wc.load();
+                // before Auto answers on the new epoch (seen 0): keep -> nothing to republish (the word already carries the ask); arm: cleared word -> republish (the gap)
+                const LadderTickTopOut a = LadderTickTop(ctl, m, true, seen, nk, 0, false, {}, false, 2, 250.0);
+                const LadderTickTopOut g = LadderTickTop(ctl, m, true, seen, nc0, 0, false, {}, false, 2, 250.0);
+                // Auto answered on the new epoch (code 4, same): Landed, the cap (ask 4) kept, taken 4
+                const LadderTickTopOut l = LadderTickTop(ctl, m, true, seen, nk, 0, false, { 21, 4, true, false }, false, 2, 250.0);
+                // arm: a source change clears it (ask 0; the kept word is republished to 0)
+                const LadderTickTopOut sc = LadderTickTop(ctl, m, true, seen, nk, 0, true, { 21, 4, true, false }, false, 2, 250.0);
+                check(LadderUnpack(nk).costAsk == 4 && LadderUnpack(nk).costPending && a.reset && a.was.costAsk == 4 && a.nc.costPending && !a.publish
+                      && g.reset && LadderUnpack(nc0).costAsk == 0 && g.publish
+                      && l.reset && !l.nc.costPending && !l.nc.costDead && l.nc.costAsk == 4 && l.nc.costTaken == 4 && l.publish
+                      && sc.reset && sc.was.costAsk == 0 && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.mem.ask == 0 && sc.publish,
+                      L"ladder (P721): the landing swap keeps the cap: the new graph carries ask 4, the tick top re-seeds it with nothing to republish; Auto's answer on the new epoch lands it (ask 4 kept, taken 4); arms: a cleared word needs a republish (the gap); a source change clears it",
+                      std::format(L"kept {} {} | pre: reset {} ask {} pending {} publish {} | gap: word ask {} publish {} | landed: pending {} dead {} ask {} taken {} | src: ask {} mem {} publish {}",
+                                  LadderUnpack(nk).costAsk, LadderUnpack(nk).costPending, a.reset, a.was.costAsk, a.nc.costPending, a.publish, LadderUnpack(nc0).costAsk, g.publish,
+                                  l.nc.costPending, l.nc.costDead, l.nc.costAsk, l.nc.costTaken, sc.was.costAsk, sc.mem.ask, sc.publish));
             }
             {   // P681 (B2a): the delivery tick passes the published code; dead / taken zero it; the hold and the rebuild rule
                 LadderCtl c, dead, taken; dead.costDead = true; taken.costTaken = 3;
