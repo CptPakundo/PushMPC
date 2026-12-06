@@ -128,6 +128,36 @@ if (Test-Path $vlcInst) {
     }
 }
 
+# 5. the runtime package's vendor (Resolve-GpuVendor, action gpu-vendor): kept while a card of the installed vendor is there,
+#    switched after a swap to the other vendor (update and Setup's Repair follow it)
+$nv = '10DE:2B85:NVIDIA GeForce RTX 5090'; $amd = '1002:7550:AMD Radeon RX 9070 XT'; $igpu = '1002:13C0:AMD Radeon(TM) Graphics'
+$intel = '8086:7D55:Intel(R) Arc(TM) Graphics'; $basic = '1414:008C:Microsoft Basic Display Adapter'
+$vd = Join-Path $Scratch 'vendor'
+foreach ($c in @(
+        @('', $nv, 'NVIDIA', 'fresh install, NVIDIA card'), @('', $amd, 'AMD', 'fresh install, AMD card'), @('', $intel, 'AMD', 'fresh install, Intel only'),
+        @('', "$igpu;$nv", 'NVIDIA', 'fresh install, AMD iGPU + NVIDIA'),
+        @('NVIDIA', $nv, 'NVIDIA', 'NVIDIA installed, NVIDIA card'), @('NVIDIA', $amd, 'AMD', 'NVIDIA installed, swapped to AMD'),
+        @('NVIDIA', "$igpu;$nv", 'NVIDIA', 'NVIDIA installed, AMD iGPU + NVIDIA'), @('NVIDIA', $intel, 'AMD', 'NVIDIA installed, Intel only'),
+        @('NVIDIA', $basic, 'NVIDIA', 'NVIDIA installed, only a software adapter'), @('NVIDIA', '', 'NVIDIA', 'NVIDIA installed, no controller'),
+        @('NVIDIA', '1AB8:0001:Remote Display Adapter', 'NVIDIA', 'NVIDIA installed, only an unknown adapter'),
+        @('AMD', $amd, 'AMD', 'AMD installed, AMD card'), @('AMD', $nv, 'NVIDIA', 'AMD installed, swapped to NVIDIA'),
+        @('AMD', "$amd;$nv", 'AMD', 'AMD installed, AMD + NVIDIA'), @('AMD', $intel, 'AMD', 'AMD installed, Intel only'),
+        @('AMD', "$intel;$nv", 'NVIDIA', 'AMD installed (Intel PC), NVIDIA card added'))) {
+    if (Test-Path $vd) { Remove-Item $vd -Recurse -Force }
+    New-Item -ItemType Directory -Force (Join-Path $vd 'runtime') | Out-Null
+    if ($c[0]) { [IO.File]::WriteAllLines((Join-Path $vd 'runtime\manifest.txt'), [string[]]@('component=runtime', "vendor=$($c[0])")) }
+    $env:PUSHMPC_TEST_CONTROLLERS = if ($c[1]) { $c[1] } else { ';' }   # ';' = a list with no controller in it
+    $lines = @(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst gpu-vendor -Machine -NoRegister -InstallDir $vd)
+    $got = ($lines | Where-Object { "$_" -match '^@@plan\|vendor=' } | ForEach-Object { "$_" -replace '^@@plan\|vendor=', '' }) -join ','
+    $said = @($lines | Where-Object { "$_" -match 'graphics card changed' }).Count
+    $wantSaid = [int]($c[0] -and $c[0] -ne $c[2])
+    Test-That ($got -eq $c[2] -and $said -eq $wantSaid) "runtime vendor, $($c[3]): $got (want $($c[2])), change line $said (want $wantSaid)"
+}
+$env:PUSHMPC_TEST_CONTROLLERS = $amd
+$got = "$(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst gpu-vendor -Machine -NoRegister -InstallDir $vd -Gpu NVIDIA)"
+Test-That ($got -match '@@plan\|vendor=NVIDIA') "runtime vendor, -Gpu NVIDIA on an AMD card: $got"
+Remove-Item Env:PUSHMPC_TEST_CONTROLLERS -ErrorAction SilentlyContinue
+
 Remove-Item Env:PUSHMPC_TEST_GPU -ErrorAction SilentlyContinue
 Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "$($n - $fail)/$n passed"

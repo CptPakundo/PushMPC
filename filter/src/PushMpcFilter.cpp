@@ -653,6 +653,24 @@ static Runtime ResolveRuntime(const Config& cfg)
     const Manifest run = ReadManifest(rt.root);
     if (!run.ok) { rt.error = L"PushMPC's runtime is not installed (no manifest.txt in " + rt.root + L"): run pushmpc-install.ps1 install"; return rt; }
     rt.runtimeVersion = run.Get(L"version");
+    // a graphics card swapped to the other vendor: the runtime is still the old vendor's package (PushMPC's next update or
+    // Setup's Repair installs the right one, pushmpc-install.ps1 Resolve-GpuVendor). One plain log line, no message box.
+    if (static std::atomic<bool> said{ false }; !said.exchange(true)) {
+        const std::wstring rv = run.Get(L"vendor");
+        bool any = false, nv = false, amd = false;
+        ComPtr<IDXGIFactory1> f;
+        if (!rv.empty() && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) {
+            ComPtr<IDXGIAdapter1> a;
+            for (UINT i = 0; SUCCEEDED(f->EnumAdapters1(i, &a)); i++, a.Reset()) {
+                DXGI_ADAPTER_DESC1 d = {};
+                if (FAILED(a->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || d.VendorId == 0x1414) continue;
+                any = true; nv = nv || d.VendorId == 0x10DE; amd = amd || d.VendorId == 0x1002;
+            }
+        }
+        if (any && ((rv == L"NVIDIA" && !nv) || (rv == L"AMD" && nv && !amd)))
+            LogW(std::format(L"the installed runtime is the {} package and this PC has no {} graphics card now: PushMPC's next update or a "
+                             L"Repair in PushMPC setup installs the {} package", rv, rv, nv ? L"NVIDIA" : L"AMD"));
+    }
     // requires-runtime: one version, or several separated by '|' (the NVIDIA and the AMD package of one Veyra release)
     const std::wstring need = core.ok ? core.Get(L"requires-runtime") : std::wstring();
     bool runtimeMatches = need.empty();

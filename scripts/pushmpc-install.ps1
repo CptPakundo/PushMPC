@@ -12,6 +12,7 @@
   Used by PushMPC-Setup.exe and PushMpcUpdater.exe (-Machine: "@@kind|text" lines instead of coloured text):
     pushmpc-install.ps1 plan            [-ReleaseManifest <json>]   what install/update needs from the network (no change)
     pushmpc-install.ps1 prepare-runtime -ReleaseManifest <json> [-PackageCache <dir>]   stage the release's runtime
+    pushmpc-install.ps1 gpu-vendor      which vendor's runtime package this PC takes (a swapped graphics card included)
     pushmpc-install.ps1 autoplan [-Apply]  Auto's engine choice for this PC per player route (-Apply: write auto-plan.json
                                         and pmml.txt as install does, e.g. after a GPU change)
   What install does on its own, with no questions: every player it finds gets PushMPC's native route (MPC-HC, MPC-BE,
@@ -64,7 +65,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('stage', 'package', 'install', 'update', 'apply-pending', 'rollback', 'uninstall', 'status', 'plan', 'prepare-runtime', 'mpcbe-apply', 'mpcbe-remove', 'potplayer-apply', 'potplayer-remove', 'mpv-apply', 'mpv-remove', 'autoplan', 'recheck')]
+    [ValidateSet('stage', 'package', 'install', 'update', 'apply-pending', 'rollback', 'uninstall', 'status', 'plan', 'prepare-runtime', 'mpcbe-apply', 'mpcbe-remove', 'potplayer-apply', 'potplayer-remove', 'mpv-apply', 'mpv-remove', 'autoplan', 'recheck', 'gpu-vendor')]
     [string]$Action,
     [string]$StageDir = '',
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'PushMPC'),
@@ -240,14 +241,40 @@ $Packages = @{
         Subset  = '5'   # as NVIDIA's 1-3; 4: + runtime\amd-vfg (AMD DirectML frame generation on AMD, Intel and other GPUs); 5: its model DLL required, + runtime\rife
     }
 }
+# The video controllers' vendors (NVIDIA, AMD, Intel, Other), from the PCI vendor id or the name.
+# Tests: PUSHMPC_TEST_CONTROLLERS="<vendor hex>:<device hex>:<name>[;...]" stands in for them (';' alone: none).
+function Get-GpuVendorsPresent {
+    $list = if ($env:PUSHMPC_TEST_CONTROLLERS) {
+        @($env:PUSHMPC_TEST_CONTROLLERS.Split(';') | Where-Object { $_ } | ForEach-Object { $p = $_.Split(':', 3); [pscustomobject]@{ Ven = $p[0]; Name = "$($p[2])" } })
+    } else {
+        @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
+            $ven = if ("$($_.PNPDeviceID)" -match 'VEN_([0-9A-Fa-f]{4})') { $Matches[1] } else { '' }
+            [pscustomobject]@{ Ven = $ven; Name = "$($_.Name) $($_.AdapterCompatibility)" } })
+    }
+    @($list | ForEach-Object {
+        if ($_.Ven -eq '10DE' -or $_.Name -match 'NVIDIA') { 'NVIDIA' }
+        elseif ($_.Ven -eq '1002' -or $_.Name -match '\bAMD\b|Radeon|Advanced Micro Devices') { 'AMD' }
+        elseif ($_.Ven -eq '8086' -or $_.Name -match 'Intel') { 'Intel' }
+        elseif ($_.Ven -eq '1414' -or $_.Name -match 'Microsoft Basic') { }   # a software adapter is no card
+        else { 'Other' } } | Sort-Object -Unique)
+}
+# The runtime package's vendor: NVIDIA's package when an NVIDIA card is there, else AMD's (it serves AMD, Intel and others).
+# An installed runtime keeps its vendor while a card of that vendor is still there (a laptop with NVIDIA and AMD keeps the one
+# it has); after a swap to the other vendor (no card of the installed vendor left) an update or repair takes the new one.
+$GpuVendorChange = ''
 function Resolve-GpuVendor {
     if ($Gpu -ne 'Auto') { return $Gpu }
-    # an installed runtime keeps its vendor (update, status); a new install looks at the video controllers
+    $have = @(Get-GpuVendorsPresent)
+    $fresh = if ($have -contains 'NVIDIA') { 'NVIDIA' } else { 'AMD' }
     $installed = Join-Path $InstallDir 'runtime\manifest.txt'
-    if (Test-Path $installed) { $v = (Select-String -Path $installed -Pattern '^vendor=(.+)$' | Select-Object -First 1); if ($v -and $v.Matches[0].Groups[1].Value -in @('NVIDIA', 'AMD')) { return $v.Matches[0].Groups[1].Value } }
-    $names = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
-    if ($names -match 'NVIDIA') { return 'NVIDIA' }
-    return 'AMD'
+    $old = ''
+    if (Test-Path $installed) { $v = (Select-String -Path $installed -Pattern '^vendor=(.+)$' | Select-Object -First 1); if ($v -and $v.Matches[0].Groups[1].Value -in @('NVIDIA', 'AMD')) { $old = $v.Matches[0].Groups[1].Value } }
+    if (-not $old) { return $fresh }
+    if (-not @($have | Where-Object { $_ -ne 'Other' }).Count) { return $old }   # no known card found: keep what is installed
+    $keep = if ($old -eq 'NVIDIA') { $have -contains 'NVIDIA' } else { $have -contains 'AMD' -or $have -notcontains 'NVIDIA' }
+    if ($keep) { return $old }
+    $script:GpuVendorChange = "graphics card changed ($old -> $fresh): the $fresh runtime replaces the $old one"
+    return $fresh
 }
 $GpuVendor = Resolve-GpuVendor
 $Runtime = $Packages[$GpuVendor]
@@ -1121,6 +1148,7 @@ function Step([string]$t) { if ($Machine) { M "step|$t"; return }; Write-Host ''
 function Info([string]$t) { if ($Machine) { M "info|$t"; return }; Write-Host "    $t" }
 function Warn([string]$t) { if ($Machine) { M "warn|$t"; return }; Write-Host "    $t" -ForegroundColor Yellow }
 function Fail([string]$t) { if ($Machine) { M "fail|$t"; exit 1 }; Write-Host ''; Write-Host "  $t" -ForegroundColor Red; exit 1 }
+if ($GpuVendorChange -and $Action -in @('plan', 'gpu-vendor', 'install', 'update', 'prepare-runtime', 'status')) { Info $GpuVendorChange }
 function Dry([string]$t) { if ($DryRun) { if ($Machine) { M "dry|$t"; return }; Write-Host "    [dry run] $t" -ForegroundColor Cyan } }
 # progress of this script's own work, 0..100 (PushMPC-Setup.exe maps it into its bar)
 function Progress([int]$pct, [string]$t) { if ($Machine) { M "progress|$pct|$t" } }
@@ -4012,6 +4040,10 @@ switch ($Action) {
             if (-not $DryRun) { Write-State $state }
             try { Stop-Transcript | Out-Null } catch { }
         } finally { $mx.ReleaseMutex(); $mx.Dispose() }
+    }
+    'gpu-vendor' {
+        # which vendor's runtime package this PC takes (Resolve-GpuVendor); nothing is changed. -Machine: "@@plan|vendor=X"
+        if ($Machine) { M "plan|vendor=$GpuVendor" } else { Info "runtime package: $GpuVendor" }
     }
     'autoplan' {
         # Auto's engine choice for this PC (nothing is changed); with -Machine "@@plan|key=value" lines

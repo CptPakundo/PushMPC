@@ -192,7 +192,25 @@ struct Plan {
     Release rel;
     std::vector<ReleaseComponent> changes;   // in apply order: runtime, core, filter
     bool upToDate = true;
+    std::string vendor;                      // the runtime package's GPU vendor for this PC (RuntimeVendor)
 };
+
+int RunScript(const std::wstring& script, const std::wstring& args, std::map<std::string, std::string>& kv);
+// The runtime package's GPU vendor: the installed script decides (pushmpc-install.ps1 gpu-vendor), so a graphics card swapped
+// to the other vendor takes that vendor's runtime and a PC with both keeps the installed one; one rule for the updater, Setup
+// and Repair. The installed runtime's vendor= when the script cannot say (an older script without the action).
+std::string RuntimeVendor(const Installed& in) {
+    const std::wstring script = JoinPath(Dir(L"filter"), L"pushmpc-install.ps1");
+    std::map<std::string, std::string> kv;
+    const int rc = FileExists(script) ? RunScript(script, L"gpu-vendor", kv) : -1;
+    const std::string v = kv["vendor"];
+    if (rc != 0 || (v != "NVIDIA" && v != "AMD")) {
+        Log::Writef(L"runtime vendor: the installer script did not say (exit %d): the installed %s runtime's vendor stays", rc, Widen(in.vendor).c_str());
+        return in.vendor;
+    }
+    if (v != in.vendor) Log::Writef(L"graphics card changed (%s -> %s): the update takes the %s runtime", Widen(in.vendor).c_str(), Widen(v).c_str(), Widen(v).c_str());
+    return v;
+}
 
 bool ReleaseRuntimeUrlOk(const std::wstring& u) {
     if (StartsWithI(u, L"https://github.com/")) {
@@ -257,7 +275,8 @@ bool Check(Plan& plan) {
             }
         }
     }
-    if (const ReleaseComponent* rt = plan.rel.find("runtime", in.vendor)) {
+    plan.vendor = RuntimeVendor(in);
+    if (const ReleaseComponent* rt = plan.rel.find("runtime", plan.vendor)) {
         if (rt->format != "veyra-package" || !ReleaseRuntimeUrlOk(Widen(rt->url))) {
             SetStatus(L"Error", L"The update was refused: its runtime is not a reference to Veyra's package on GitHub."); return false;
         }
@@ -398,7 +417,7 @@ bool Download(Plan& plan) {
         for (auto& p : pend) if (p.name == "filter") script = JoinPath(Widen(p.staging), L"pushmpc-install.ps1");
         if (!FileExists(script)) { SetStatus(L"Error", L"The installer script is missing: " + script); return false; }
         const std::wstring relJson = JoinPath(st, L"release.json");
-        const std::wstring vendorArg = L" -Gpu " + Widen(ReadInstalled().vendor);
+        const std::wstring vendorArg = L" -Gpu " + Widen(plan.vendor.empty() ? ReadInstalled().vendor : plan.vendor);
         std::map<std::string, std::string> kv;
         Prog(26, L"Looking for the runtime package");
         int rc = RunScript(script, L"plan -ReleaseManifest " + QuoteArg(relJson) + vendorArg, kv);
