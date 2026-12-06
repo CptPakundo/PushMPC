@@ -581,13 +581,18 @@ std::map<std::wstring, std::string> ReadLoadList(const std::wstring& file, bool*
 std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const std::wstring& oldList, const std::wstring& newList) {
     std::set<std::wstring> have, removed;
     for (auto& f : newM.files) have.insert(Lower(f.rel));
-    const std::wstring rm = Widen(newM.get("removed"));
-    for (size_t p = 0; p <= rm.size();) {
-        size_t e = rm.find(L'|', p);
-        if (e == std::wstring::npos) e = rm.size();
-        if (e > p) removed.insert(Lower(rm.substr(p, e - p)));
-        p = e + 1;
-    }
+    // removed= (dropped on purpose) and optional= of either manifest (an add-on that may fail to download or be skipped here):
+    // neither counts as dropped; a failed add-on is absent from the new manifest, so the installed one's optional= matters most
+    auto addList = [&](const std::string& v) {
+        const std::wstring rm = Widen(v);
+        for (size_t p = 0; p <= rm.size();) {
+            size_t e = rm.find(L'|', p);
+            if (e == std::wstring::npos) e = rm.size();
+            if (e > p) removed.insert(Lower(rm.substr(p, e - p)));
+            p = e + 1;
+        }
+    };
+    addList(newM.get("removed")); addList(newM.get("optional")); addList(oldM.get("optional"));
     const bool shipped = oldM.valid && oldM.get("component") == "runtime" && oldM.get("source").rfind("existing install", 0) != 0 &&
                          oldM.get("extras").find("from an existing install") == std::string::npos;
     if (!shipped)
@@ -777,7 +782,13 @@ int Apply() {
     RegSetStr(HKEY_CURRENT_USER, g.regKey, L"InstalledVersion", Widen(fm.get("version")));
     RegSetStr(HKEY_CURRENT_USER, g.regKey, L"LastApply", UtcNowIso());
     std::wstring none;
-    SetStatus(L"UpToDate", L"Updated to PushMPC " + rv + L".", &none);
+    // InstalledVersion (setup, the check and this apply) is the filter component's version, i.e. PushMPC's own: an update
+    // without a new filter (runtime and/or core only) says what it swapped instead of "Updated to PushMPC <release>"
+    std::wstring what;
+    bool filterSwapped = false;
+    for (auto& d : done) { if (d.name == "filter") filterSwapped = true; else if (d.name == "runtime" || d.name == "core") what += (what.empty() ? L"" : L" and ") + Widen(d.name); }
+    if (filterSwapped || what.empty()) SetStatus(L"UpToDate", L"Updated to PushMPC " + rv + L".", &none);
+    else SetStatus(L"UpToDate", L"PushMPC " + Widen(fm.get("version")) + L": its " + what + L" updated to release " + rv + L".", &none);
     Prog(100, L"Updated");
     return 0;
 }
