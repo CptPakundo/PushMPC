@@ -991,8 +991,8 @@ cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 Texture2D osdAtlas : register(t2);
 cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[6]; float4 osdStyle; float4 osdGraphA; float4 osdGraphScale; float4 osdGraphStyle; };
 // P879 (graph R2a-1): osdGraphA = graph A rect (l, t, r, b px); osdGraphScale = { topMs, targetMs, cols, on }; osdGraphStyle = { line
-// width px, y inset px, 0, 0 }; osdGraphCols = TWO float4 per A column: { heldMs, minMs, maxMs, lastMs }, { stepFrac, targetMs, meanMs,
-// bits: 1 data, 2 count >= 1, 4 count >= 2, 8 amber, 16 purple, 32 step, 64 busy, 128 clipped } (PushMpcOsdGraph.h OsdGraphGpuCol, the
+// width px, y inset px, 0, 0 }; osdGraphCols = THREE float4 per A column: { heldMs, minMs, maxMs, lastMs }, { stepFrac, targetMs, meanMs,
+// bits: 1 data, 2 count >= 1, 4 count >= 2, 8 amber, 16 purple, 32 step, 64 busy, 128 clipped }, P901 { floorMs, 0, 0, 0 } (PushMpcOsdGraph.h OsdGraphGpuCol, the
 // CPU mirror OsdGraphLine with the same names and statement order). SDR (PS_RGB) only this round; on = 0 = no graph (the filter today).
 Buffer<float4> osdGraphCols : register(t3);
 // P871: osdStyle = headline pitch, row pitch (atlas px), panel corner radius (output px), 0 (PushMpcOsdText.h OsdRowAt / OsdInRoundedBox)
@@ -1095,12 +1095,12 @@ float OsdGraphY(float ms) { return osdGraphA.w - osdGraphStyle.y - min(max(ms, 0
 // P890: a CONNECTED line, column-owned: column k draws one segment from (x0, yS) to (x0 + 1, yE); yE = Y(mean) when dense, else
 // Y(last); yS = Y(held), or Y(mean of column k - 1) when that column is dense (its line ends at the mean). Shared by line + fill clip.
 float2 OsdGraphSegY(int k) {
-    const float4 c0 = osdGraphCols[2 * k], c1 = osdGraphCols[2 * k + 1];
+    const float4 c0 = osdGraphCols[3 * k], c1 = osdGraphCols[3 * k + 1];
     const uint bits = uint(c1.w);
     const bool dense = (bits & 4u) != 0u && (bits & 8u) == 0u;
     float vS = c0.x;
     if (k > 0) {
-        const float4 p1 = osdGraphCols[2 * k - 1];
+        const float4 p1 = osdGraphCols[3 * k - 2];
         const uint pb = uint(p1.w);
         if ((pb & 1u) != 0u && (pb & 4u) != 0u && (pb & 8u) == 0u) vS = p1.z;
     }
@@ -1116,7 +1116,7 @@ float OsdGraphLineWA(float2 pix, out float covA) {
     [unroll] for (int d = -1; d <= 1; ++d) {
         const int k = i + d;
         if (k < 0 || k >= int(osdGraphScale.z)) continue;
-        const float4 c0 = osdGraphCols[2 * k], c1 = osdGraphCols[2 * k + 1];
+        const float4 c0 = osdGraphCols[3 * k], c1 = osdGraphCols[3 * k + 1];
         const uint bits = uint(c1.w);
         if ((bits & 1u) == 0u) continue;
         const bool ah = (bits & 256u) != 0u, ac = (bits & 8u) != 0u;
@@ -1128,12 +1128,10 @@ float OsdGraphLineWA(float2 pix, out float covA) {
             const float ylo = OsdGraphY(max(max(c0.x, c0.z), c0.w)), yhi = OsdGraphY(min(min(c0.x, c0.y), c0.w));
             covA = max(covA, OsdSegCov(pix, float2(xs, ylo), float2(xs, yhi), hw));
         }
-        // P898: a spike (amber) column is SOLID: amber from its line down to the line level before the spike = the end of the last
-        // non-amber data column (up to 64 back; none: the target, else half the top), + half the line width (no notch at the foot)
+        // P898: a spike (amber) column is SOLID: amber from its line down to the floor, + half the line width (no notch at the foot)
+        // P901: the floor is the column's latched run floor (c2.x = the run's start level, data): no column walk, no fallback
         if ((ah || ac) && d == 0) {
-            float yb = OsdGraphY(c1.y > 0.0 ? c1.y : 0.5 * osdGraphScale.x); int kb = -1;
-            [loop] for (int j = 1; j <= 64; ++j) { if (kb >= 0 || k - j < 0) break; const uint bj = uint(osdGraphCols[2 * (k - j) + 1].w); if ((bj & 1u) != 0u && (bj & 264u) == 0u) kb = k - j; }
-            if (kb >= 0) yb = OsdGraphSegY(kb).y;
+            const float yb = OsdGraphY(osdGraphCols[3 * k + 2].x);
             const float yf = lerp(ys.x, ys.y, saturate(pix.x - x0));
             covA = max(covA, saturate(pix.y + 0.5 - yf) * saturate(yb + hw + 0.5 - pix.y));
         }
@@ -1149,7 +1147,7 @@ float OsdGraphLineWA(float2 pix, out float covA) {
 float3 OsdGraphDraw(float3 rgb, float2 pix) {
     const int i = int(floor(pix.x - osdGraphA.x));
     if (i < 0 || i >= int(osdGraphScale.z)) return rgb;
-    const float4 c0 = osdGraphCols[2 * i], c1 = osdGraphCols[2 * i + 1];
+    const float4 c0 = osdGraphCols[3 * i], c1 = osdGraphCols[3 * i + 1];
     const uint bits = uint(c1.w);
     const float s = osdGraphStyle.z, tw = max(1.0, round(s));
     float covA; const float covW = OsdGraphLineWA(pix, covA);

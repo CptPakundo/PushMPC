@@ -25,7 +25,8 @@
 #include <cwchar>
 
 enum : uint8_t { kOsdFrReal = 0, kOsdFrGen = 1, kOsdFrSrc = 2 };                               // frame kind (deliverer it.kind)
-enum : uint8_t { kOsdFlLate = 1, kOsdFlDropped = 2, kOsdFlStep = 4, kOsdFlBusy = 8 };           // per-frame flags
+enum : uint8_t { kOsdFlLate = 1, kOsdFlDropped = 2, kOsdFlStep = 4, kOsdFlBusy = 8,           // per-frame flags
+                 kOsdFlRun = 16 };   // P901: the interval ending at this frame is part of an amber run (OsdGraphFloorLatch)
 
 enum : uint8_t { kOsdTsHanded = 1, kOsdTsPresented = 2, kOsdTsShown = 4 };                   // which times a sample has
 enum class OsdGraphTime : uint8_t { Handed, Presented, Shown };                                 // which one the graph plots
@@ -37,6 +38,7 @@ struct OsdFrameSample {
     int64_t due = 0;        // due time (REFERENCE_TIME, 100 ns)
     uint32_t targetUs = 0;  // ideal output interval at this frame (1e6 / output rate), us
     uint8_t kind = kOsdFrReal, flags = 0, fgLevel = 0, timeSrc = kOsdTsHanded;
+    float floorMs = NAN;    // P901: amber fill floor latched at feed time (OsdGraphFloorLatch); NaN = not stamped / no interval
 };
 inline int64_t OsdSampleTime(const OsdFrameSample& s, OsdGraphTime t)
 {
@@ -56,6 +58,7 @@ struct OsdFrameRing {
     static constexpr uint32_t kSize = N;
     std::atomic<int64_t> qpc[N]{}, presentQpc[N]{}, shownQpc[N]{}, due[N]{};
     std::atomic<uint64_t> packed[N]{};   // targetUs | kind << 32 | flags << 40 | fgLevel << 48 | timeSrc << 56
+    std::atomic<float> floorMs[N]{};     // P901: the sample's latched fill floor
     std::atomic<uint64_t> count{0};
 
     void Push(const OsdFrameSample& s) {
@@ -66,6 +69,7 @@ struct OsdFrameRing {
         due[i % N].store(s.due, std::memory_order_relaxed);
         packed[i % N].store(uint64_t(s.targetUs) | uint64_t(s.kind) << 32 | uint64_t(s.flags) << 40 | uint64_t(s.fgLevel) << 48
                             | uint64_t(s.timeSrc) << 56, std::memory_order_relaxed);
+        floorMs[i % N].store(s.floorMs, std::memory_order_relaxed);
         count.store(i + 1, std::memory_order_release);
     }
     // The entries with index >= fromIndex (e.g. the file-change base), oldest first; at most N - 1.
@@ -84,6 +88,7 @@ struct OsdFrameRing {
             const uint64_t p = packed[i % N].load(std::memory_order_relaxed);
             s.targetUs = uint32_t(p); s.kind = uint8_t(p >> 32); s.flags = uint8_t(p >> 40); s.fgLevel = uint8_t(p >> 48);
             s.timeSrc = uint8_t(p >> 56);
+            s.floorMs = floorMs[i % N].load(std::memory_order_relaxed);
             out.push_back(s);
         }
         std::atomic_thread_fence(std::memory_order_acquire);
@@ -100,6 +105,7 @@ struct OsdGraphPoint {
     double targetMs = 0;   // the later frame's target
     uint8_t kind = 0, flags = 0, fgLevel = 0;
     int64_t q = 0;         // P897: the plotted time as absolute QPC (OsdGraphPoints sets it; OsdGraphColumns reads it only with a grid)
+    float floorMs = NAN;   // P901: the sample's latched fill floor (copied from OsdFrameSample; flags & kOsdFlRun = part of a run)
 };
 
 // Points inside [nowQpc - windowSec, nowQpc] from a snapshot (oldest first, already cut at the base index). The first
@@ -125,12 +131,13 @@ inline std::vector<OsdGraphPoint> OsdGraphPoints(const std::vector<OsdFrameSampl
             OsdGraphPoint p;
             p.t = (double(tq) - start) / qpcFreq; p.q = tq;
             p.ms = drop ? NAN : double(tq - prev) * 1000.0 / qpcFreq;
-            p.targetMs = e.targetUs / 1000.0; p.kind = e.kind; p.flags = e.flags; p.fgLevel = e.fgLevel;
+            p.targetMs = e.targetUs / 1000.0; p.kind = e.kind; p.flags = e.flags; p.fgLevel = e.fgLevel; p.floorMs = e.floorMs;
             out.push_back(p);
         } else if (enter && !drop && double(tq) < start) {
             enter->t = (double(tq) - start) / qpcFreq; enter->q = tq;   // P896: its TRUE time (negative), so the left edge slope is right
             enter->ms = double(tq - prev) * 1000.0 / qpcFreq;
             enter->targetMs = e.targetUs / 1000.0; enter->kind = e.kind; enter->flags = e.flags; enter->fgLevel = e.fgLevel;
+            enter->floorMs = e.floorMs;
         }
         if (!drop) prev = tq;
     }
@@ -149,6 +156,8 @@ struct OsdGraphColumn {
     uint8_t colFlags = 0, frameFlags = 0, kinds = 0;   // kinds: bit (1 << kind) for every frame in the column, drops included
     float endMs = NAN;    // P894 (route 2): the value at the column's right edge, linear between the samples around it (NaN = none)
     float startMs = NAN;  // P896: the value at the column's LEFT edge (same rule); the packer uses it when no data column is before
+    float floorMs = NAN;  // P901: amber fill floor = min latched floor of the run samples in the column (+ the held one if it is a
+                          // run sample); no run sample: the floor of the last / held sample (= the line); NaN = unstamped
 };
 
 // P896 fixed grid: columns are tied to absolute time (QPC 0 + n x column width), so the picture scrolls by WHOLE columns and the
@@ -182,6 +191,8 @@ inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoi
     for (auto& k : c) k.colFlags = kOsdColNoData;
     std::vector<double> sum(columns, 0.0);
     std::vector<float> lastEx(columns, 0.0f);
+    std::vector<float> runFl(columns, NAN), lastFl(columns, NAN);   // P901: min run floor / last sample's floor per column
+    std::vector<uint8_t> lastRun(columns, 0);
     // P897: with a grid, x = a(q) - org (org = ceil(a(now)) - cols, an integer: the subtraction is exact) and the column index is
     // floor(a(q)) - org; without one, the window-relative x as before (exact on column boundaries: t = 2.0 of 4 s on 240 cols = 120)
     const bool g = grid && grid->qpcFreq > 0;
@@ -202,16 +213,25 @@ inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoi
         if (k.count == 0) { k.minMs = k.maxMs = k.heldMs = v; k.stepFrac = float(std::clamp(x - i, 0.0, 1.0)); k.excessMs = ex; }
         else { k.minMs = std::min(k.minMs, v); k.maxMs = std::max(k.maxMs, v); k.excessMs = std::max(k.excessMs, ex); }
         sum[i] += v; k.lastMs = v; k.targetMs = float(p.targetMs); lastEx[i] = ex; ++k.count;
+        const bool run = (p.flags & kOsdFlRun) != 0;
+        if (run && !std::isnan(p.floorMs)) runFl[i] = std::isnan(runFl[i]) ? p.floorMs : std::min(runFl[i], p.floorMs);
+        lastFl[i] = p.floorMs; lastRun[i] = run ? 1 : 0;
     }
-    bool have = false; float held = 0, heldT = 0, heldEx = 0;
-    if (!std::isnan(seed.ms)) { have = true; held = float(seed.ms); heldT = float(seed.targetMs); heldEx = float(seed.ms - seed.targetMs); }
+    bool have = false; float held = 0, heldT = 0, heldEx = 0, heldFl = NAN; bool heldRun = false;
+    if (!std::isnan(seed.ms)) { have = true; held = float(seed.ms); heldT = float(seed.targetMs); heldEx = float(seed.ms - seed.targetMs);
+                                heldFl = seed.floorMs; heldRun = (seed.flags & kOsdFlRun) != 0; }
     for (unsigned i = 0; i < columns; ++i) {
         OsdGraphColumn& k = c[i];
         if (have) { k.heldMs = held; k.heldExcessMs = heldEx; k.colFlags &= uint8_t(~kOsdColNoData); }
+        // P901: the floor (held run sample + run samples in the column; else the last / held sample's own floor)
+        float fl = runFl[i];
+        if (have && heldRun && !std::isnan(heldFl)) fl = std::isnan(fl) ? heldFl : std::min(fl, heldFl);
+        if (std::isnan(fl)) fl = k.count ? lastFl[i] : (have ? heldFl : NAN);
+        k.floorMs = fl;
         if (k.count) {
             k.meanMs = float(sum[i] / k.count);
             k.colFlags &= uint8_t(~kOsdColNoData);
-            have = true; held = k.lastMs; heldT = k.targetMs; heldEx = lastEx[i];
+            have = true; held = k.lastMs; heldT = k.targetMs; heldEx = lastEx[i]; heldFl = lastFl[i]; heldRun = lastRun[i] != 0;
         } else if (have) {
             k.minMs = k.maxMs = k.meanMs = k.lastMs = held; k.targetMs = heldT; k.excessMs = heldEx;
         }
@@ -350,6 +370,38 @@ inline OsdGraphHist OsdGraphHistogram(const std::vector<OsdGraphPoint>& p30, flo
 // Busy band: a reload / swap in progress; carried across columns without any frame until a frame says otherwise.
 inline double OsdGraphAmberOverMs(double refreshHz) { return std::max(1.0, refreshHz > 0 ? 250.0 / refreshHz : 0.0); }
 inline bool OsdGraphSampleAmber(double ms, double targetMs, double refreshHz) { return !std::isnan(ms) && ms - targetMs > OsdGraphAmberOverMs(refreshHz); }
+// P901: the amber fill floor is DATA latched at feed time: the first sample of an amber run (own excess over the amber margin, the
+// same float expression OsdGraphStyles applies) latches the last non-run interval (float, = that column's lastMs); none since the
+// latch started (opened mid-run) = the sample's own target; every run sample holds it; a non-run sample's floor = its own value and
+// ends the run. The floor travels with the sample, so window size, run length, scroll position and ring depth do not change it.
+struct OsdGraphFloorLatch {
+    bool inRun = false; float floor = NAN, lastLine = NAN;
+    float Next(double ms, double targetMs, double refreshHz, bool& run) {
+        run = double(float(ms - targetMs)) > OsdGraphAmberOverMs(refreshHz);
+        if (run) { if (!inRun) { inRun = true; floor = std::isnan(lastLine) ? float(targetMs) : lastLine; } return floor; }
+        inRun = false; lastLine = float(ms);
+        return lastLine;
+    }
+};
+// Stamps floorMs + kOsdFlRun on samples in feed order with OsdGraphPoints' chain rules (time 0 skipped, drops leave the chain and the
+// latch alone, the first delivered frame has no interval). The live feeder calls OsdGraphFloorLatch::Next at Push instead.
+inline void OsdGraphStampFloors(std::vector<OsdFrameSample>& s, double qpcFreq, double refreshHz, OsdGraphTime which = OsdGraphTime::Handed,
+                                OsdGraphFloorLatch* latch = nullptr)
+{
+    OsdGraphFloorLatch own; OsdGraphFloorLatch& L = latch ? *latch : own;
+    int64_t prev = 0; bool havePrev = false;
+    for (OsdFrameSample& e : s) {
+        e.flags = uint8_t(e.flags & ~kOsdFlRun); e.floorMs = NAN;
+        if ((e.flags & kOsdFlDropped) != 0 || qpcFreq <= 0) continue;
+        const int64_t tq = OsdSampleTime(e, which);
+        if (tq == 0) continue;
+        if (!havePrev) { prev = tq; havePrev = true; continue; }
+        bool run = false;
+        e.floorMs = L.Next(double(tq - prev) * 1000.0 / qpcFreq, e.targetUs / 1000.0, refreshHz, run);
+        if (run) e.flags = uint8_t(e.flags | kOsdFlRun);
+        prev = tq;
+    }
+}
 struct OsdGraphStyle { bool amber = false, purple = false, step = false, busy = false, heldAmber = false; };
 inline std::vector<OsdGraphStyle> OsdGraphStyles(const std::vector<OsdGraphColumn>& cols, double refreshHz)
 {
@@ -413,9 +465,10 @@ inline const wchar_t* OsdGraphTimeWord(OsdGraphTime t)
 //   P894: with route 2 (endMs set) the held slot carries the segment START, the last slot the END, and a dense non-amber column's
 //   mean slot the END too (no longer its mean); see OsdGraphGpuCols.
 // bits: 1 data (else NoData: nothing drawn), 2 count >= 1, 4 count >= 2, 8 amber, 16 purple, 32 step, 64 busy, 128 clipped.
-// Capacity: kOsdGraphGpuColsMax columns (4K A is 1166 px; R3a's histogram bins go after the columns) -> 2 x 1600 elements.
-struct OsdGraphGpuCol { float c0[4], c1[4]; };
-static_assert(sizeof(OsdGraphGpuCol) == 32, "t3: two float4 per column (kHlsl osdGraphCols[2 k], [2 k + 1])");
+// P901: THREE float4 per column (element 3i, 3i + 1, 3i + 2): c2 = { floorMs (amber fill floor, always finite), 0, 0, 0 }.
+// Capacity: kOsdGraphGpuColsMax columns (4K A is 1166 px; R3a's histogram bins go after the columns) -> 3 x 1600 elements.
+struct OsdGraphGpuCol { float c0[4], c1[4], c2[4]; };
+static_assert(sizeof(OsdGraphGpuCol) == 48, "t3: three float4 per column (kHlsl osdGraphCols[3 k], [3 k + 1], [3 k + 2])");
 constexpr unsigned kOsdGraphGpuColsMax = 1600;
 enum : unsigned { kOsdGpuData = 1, kOsdGpuOne = 2, kOsdGpuTwo = 4, kOsdGpuAmber = 8, kOsdGpuPurple = 16, kOsdGpuStep = 32, kOsdGpuBusy = 64,
                   kOsdGpuClip = 128, kOsdGpuHeldAmber = 256 };   // P884: 256 = the held value is amber (its own excess)
@@ -430,7 +483,8 @@ inline std::vector<OsdGraphGpuCol> OsdGraphGpuCols(const std::vector<OsdGraphCol
                   | (s.step ? kOsdGpuStep : 0u) | ((k.colFlags & kOsdColClip) ? kOsdGpuClip : 0u);
         if (b && s.heldAmber) b |= kOsdGpuHeldAmber;
         if (s.busy) b |= kOsdGpuBusy;
-        g[i] = { { k.heldMs, k.minMs, k.maxMs, k.lastMs }, { k.count ? k.stepFrac : 0.0f, k.targetMs, k.meanMs, float(b) } };
+        g[i] = { { k.heldMs, k.minMs, k.maxMs, k.lastMs }, { k.count ? k.stepFrac : 0.0f, k.targetMs, k.meanMs, float(b) },
+                 { std::isnan(k.floorMs) ? k.targetMs : k.floorMs, 0.0f, 0.0f, 0.0f } };   // P901: unstamped = the target
     }
     // P894 (route 2): the line runs through the column-edge values. Per data column with endMs, the end E = endMs, except in the amber
     // zone (the column is amber, its held sample is amber, or the next column holding a sample is amber): E = lastMs (P890 step /
@@ -561,12 +615,10 @@ inline float OsdGraphLineWA(const OsdGraphGeom& g, const std::vector<OsdGraphGpu
             const float ylo = OsdGraphY(g, std::max(std::max(c0[0], c0[2]), c0[3])), yhi = OsdGraphY(g, std::min(std::min(c0[0], c0[1]), c0[3]));
             covA = std::max(covA, OsdSegCov(px, py, xs, ylo, xs, yhi, hw));
         }
-        // P898: a spike (amber) column is SOLID: amber from its line down to the line level before the spike = the end of the last
-        // non-amber data column (up to 64 back; none: the target, else half the top), + half the line width (no notch at the foot)
+        // P898: a spike (amber) column is SOLID: amber from its line down to the floor, + half the line width (no notch at the foot)
+        // P901: the floor is the column's latched run floor (t3 c2.x = the run's start level, data): no column walk, no fallback
         if ((ah || ac) && d == 0) {
-            float yb = OsdGraphY(g, c1[1] > 0.0f ? c1[1] : 0.5f * g.scale[0]); int kb = -1;
-            for (int j = 1; j <= 64; ++j) { if (kb >= 0 || k - j < 0) break; const unsigned bj = unsigned(t3[size_t(k - j)].c1[3]); if ((bj & kOsdGpuData) != 0u && (bj & (kOsdGpuAmber | kOsdGpuHeldAmber)) == 0u) kb = k - j; }
-            if (kb >= 0) { float sb = 0.0f, eb = 0.0f; OsdGraphSegY(g, t3, kb, sb, eb); yb = eb; }
+            const float yb = OsdGraphY(g, t3[size_t(k)].c2[0]);
             const float yf = yS + (yE - yS) * OsdSat(px - x0);
             covA = std::max(covA, OsdSat(py + 0.5f - yf) * OsdSat(yb + hw + 0.5f - py));
         }

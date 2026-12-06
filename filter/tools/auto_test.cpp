@@ -4062,7 +4062,7 @@ int main()
                         }
                     };
                     std::vector<OsdGraphPoint> ps;
-                    for (int n = 0; n < 200; ++n) { OsdGraphPoint p; p.t = 0.01 + n * 0.02; p.ms = n == 100 ? 60.0 : 5.0; p.targetMs = 13.9; ps.push_back(p); }   // one sample per column (two = dense: the riser draws the spike)
+                    for (int n = 0; n < 200; ++n) { OsdGraphPoint p; p.t = 0.01 + n * 0.02; p.ms = n == 100 ? 60.0 : 5.0; p.targetMs = 13.9; p.floorMs = 5.0f; p.flags = n == 100 ? kOsdFlRun : 0; ps.push_back(p); }   // one sample per column (two = dense: the riser draws the spike); P901: stamped floors
                     const auto ks = OsdGraphColumns(ps, 4.0, 200);
                     const auto ts = OsdGraphGpuCols(ks, OsdGraphStyles(ks, 240.0));
                     int bad1 = 0, in1 = 0, out1 = 0, nAm = 0;
@@ -4071,13 +4071,13 @@ int main()
                     std::vector<OsdGraphGpuCol> th(200);
                     for (int k = 0; k < 200; ++k) {
                         const bool am = k >= 10; const float v = am ? 30.0f : 5.0f;
-                        th[size_t(k)] = { { k == 10 ? 5.0f : v, v, v, v }, { 0.0f, 13.9f, v, float(kOsdGpuData | kOsdGpuOne | (am ? kOsdGpuAmber | kOsdGpuHeldAmber : 0u)) } };
+                        th[size_t(k)] = { { k == 10 ? 5.0f : v, v, v, v }, { 0.0f, 13.9f, v, float(kOsdGpuData | kOsdGpuOne | (am ? kOsdGpuAmber | kOsdGpuHeldAmber : 0u)) }, { 5.0f, 0, 0, 0 } };
                     }
                     int bad2 = 0, in2 = 0, out2 = 0, bad3 = 0, in3 = 0, out3 = 0;
                     solidCol(th, 40, OsdGraphY(gs, 5.0f), bad2, in2, out2);
-                    solidCol(th, 100, OsdGraphY(gs, 13.9f), bad3, in3, out3);
+                    solidCol(th, 100, OsdGraphY(gs, 5.0f), bad3, in3, out3);   // P901: the floor is data (c2.x), 90 back included
                     check(bad1 == 0 && bad2 == 0 && bad3 == 0 && nAm >= 1 && in1 > 10 * nAm && out1 > 0 && in2 > 50 && out2 > 0 && in3 > 50 && out3 > 0,
-                          L"P898 solid spike fill: an amber column is amber from its line down to the pre-spike line + half the line width (no foot notch, no overshoot), on a line below the target (real column path) and in a long amber run (base 30 columns back; 90 back = past the 64-column walk -> the target)",
+                          L"P898 solid spike fill: an amber column is amber from its line down to the pre-spike line + half the line width (no foot notch, no overshoot), on a line below the target (real column path) and in a long amber run (30 and 90 columns in: P901 floor = the run's start level carried in t3)",
                           std::format(L"real: amber cols {}, solid px {}, below px {}, bad {} | run col 40: {} / {} bad {} | col 100: {} / {} bad {}", nAm, in1, out1, bad1, in2, out2, bad2, in3, out3, bad3));
                 }
                 {   // P899 live builder OsdGraphBuildA (the filter's call for graph A; osd_picture draws through it), 4K A rect 1432 cols,
@@ -4118,6 +4118,57 @@ int main()
                     check(known == 50 && same == 50 && differ >= 1,
                           L"P899 live builder OsdGraphBuildA: a frame exactly on an absolute column edge at QPC 1e13 lands in the hand-computed grid column (amber, one sample) in all 50 frames; the builder equals the grid pipeline byte-for-byte; the grid-less pipeline gives different columns",
                           std::format(L"known answer {} / 50, equal to the grid pipeline {} / 50, grid-less differs {} / 50", known, same, differ));
+                }
+                {   // P901 fill floor = the run's START level, carried as data (latched at feed time, t3 c2.x). 72 fps at QPC 1e13, 4K rect
+                    // 1432 cols, 240 Hz. Ring A: line 13.9 ms, target 27.778, frames 0..71 keep every third (41.7 ms) = a 1 s run
+                    // starting BELOW the target; ring B: target 13.889, odd frames 0..71 missing (27.8 ms) = run from an on-target line.
+                    // Expected floor = the pre-run interval (frame 0 - frame -1, as float). Arms: (a) A, now 2 s after the run start; (b) B;
+                    // (c) A, now 4.5 s after (start off the left edge, 0.5 s of the run on screen); (c2) A stamped, THEN the samples up to
+                    // frame 6 erased (start gone from the snapshot): floor unchanged; (d) A erased first, then stamped (opened mid-run):
+                    // floor = the target; (r) A through OsdFrameRing<1024> Push / Snapshot keeps floor + run flag.
+                    const double F7 = 1e7; const unsigned NC = 1432; const int64_t qe = 10000000000000LL;
+                    const float rA[4] = { 327, 521, 1759, 711 };
+                    auto mk = [&](bool b) {
+                        std::vector<OsdFrameSample> v;
+                        for (int k = -360; k <= 400; ++k) {
+                            if (k > 0 && k < 72 && (b ? (k & 1) != 0 : k % 3 != 0)) continue;
+                            OsdFrameSample s; s.qpc = qe + std::llround(k * F7 / 72.0); s.targetUs = b ? 13889u : 27778u; s.kind = kOsdFrReal; v.push_back(s);
+                        }
+                        return v;
+                    };
+                    const float expF = float(double(std::llround(0 * F7 / 72.0) - std::llround(-1 * F7 / 72.0)) * 1000.0 / F7);
+                    // per arm: amber columns, columns whose floor equals `want` within 1e-3 ms
+                    auto arm = [&](const std::vector<OsdFrameSample>& v, int64_t nq, float want, int& nAm, int& nOk) {
+                        const OsdGraphBuiltA ba = OsdGraphBuildA(v, nq, F7, 4.0, rA, NC, 2160, 240.0);
+                        nAm = 0; nOk = 0;
+                        for (const auto& c : ba.t3) {
+                            const unsigned bits = unsigned(c.c1[3]);
+                            if ((bits & kOsdGpuData) == 0u || (bits & (kOsdGpuAmber | kOsdGpuHeldAmber)) == 0u) continue;
+                            ++nAm; nOk += std::fabs(c.c2[0] - want) < 1e-3f;
+                        }
+                    };
+                    auto A = mk(false), B = mk(true);
+                    OsdGraphStampFloors(A, F7, 240.0); OsdGraphStampFloors(B, F7, 240.0);
+                    auto cut = [&](std::vector<OsdFrameSample> v) { const int64_t q6 = qe + std::llround(6 * F7 / 72.0); v.erase(std::remove_if(v.begin(), v.end(), [&](const OsdFrameSample& s) { return s.qpc <= q6; }), v.end()); return v; };
+                    auto C2 = cut(A); auto D = cut(mk(false)); OsdGraphStampFloors(D, F7, 240.0);
+                    int aA, oA, aB, oB, aC, oC, aC2, oC2, aD, oD;
+                    arm(A, qe + 20000000, expF, aA, oA);
+                    arm(B, qe + 20000000, expF, aB, oB);
+                    arm(A, qe + 45000000, expF, aC, oC);
+                    arm(C2, qe + 20000000, expF, aC2, oC2);
+                    arm(D, qe + 20000000, 27.778f, aD, oD);
+                    auto* rr = new OsdFrameRing<1024>();
+                    for (const auto& s : A) rr->Push(s);
+                    const auto snap = rr->Snapshot(); delete rr;
+                    int rt = 0;
+                    for (size_t k = 0; k < snap.size() && k < A.size(); ++k)
+                        rt += ((snap[k].flags == A[k].flags) && ((std::isnan(snap[k].floorMs) && std::isnan(A[k].floorMs)) || snap[k].floorMs == A[k].floorMs)) ? 1 : 0;
+                    const bool sens = std::fabs(expF - 27.778f) > 10.0f;
+                    check(aA >= 30 && oA == aA && aB >= 30 && oB == aB && aC >= 30 && oC == aC && aC2 >= 30 && oC2 == aC2 && aD >= 30 && oD == aD
+                          && sens && snap.size() == A.size() && rt == int(A.size()),
+                          L"P901 fill floor as data: a run starting below the target, one starting on the target, one whose start scrolled off the left edge and one whose start left the snapshot keep the pre-run line level in every amber column; a graph opened mid-run uses the target; the ring keeps floor + run flag",
+                          std::format(L"floor {:.4f}: (a) {}/{} (b) {}/{} (c) off-edge {}/{} (c2) start gone {}/{} (d) mid-run = target {}/{}; ring round trip {}/{}",
+                                      expF, oA, aA, oB, aB, oC, aC, oC2, aC2, oD, aD, rt, A.size()));
                 }
                 // (7) FG step-down 4x -> 3x at 2.5 s (target 10.417 -> 13.889 ms): two target runs, stepping at the first new frame's column
                 std::vector<OsdFrameSample> sg;

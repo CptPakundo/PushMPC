@@ -144,13 +144,13 @@ static bool GpuRender(const std::wstring& src, const OsdCb& cb, const std::vecto
     ComPtr<ID3D11Buffer> cbo;
     if (FAILED(d3d->CreateBuffer(&cbd, nullptr, &cbo))) { dev += " (cbuffer failed)"; return false; }
     ctx->UpdateSubresource(cbo.Get(), 0, nullptr, &cb, 0, 0);
-    // t3: the graph columns (NEW here: the filter has no upload yet; R4b must match: R32G32B32A32_FLOAT buffer SRV, 2 x cols elements)
+    // t3: the graph columns (NEW here: the filter has no upload yet; R4b must match: R32G32B32A32_FLOAT buffer SRV, 3 x cols elements, P901)
     ComPtr<ID3D11Buffer> gb; ComPtr<ID3D11ShaderResourceView> gv;
     if (t3 && !t3->empty()) {
         D3D11_BUFFER_DESC gd{}; gd.ByteWidth = UINT(t3->size() * sizeof(OsdGraphGpuCol)); gd.Usage = D3D11_USAGE_IMMUTABLE; gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         D3D11_SUBRESOURCE_DATA gsd{ t3->data(), 0, 0 };
         D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-        sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = UINT(t3->size() * 2);
+        sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = UINT(t3->size() * (sizeof(OsdGraphGpuCol) / 16));
         if (FAILED(d3d->CreateBuffer(&gd, &gsd, &gb)) || FAILED(d3d->CreateShaderResourceView(gb.Get(), &sv, &gv))) { dev += " (t3 failed)"; return false; }
     }
     // the sampler: the filter's (linear, clamp, MaxLOD max)
@@ -320,6 +320,7 @@ int wmain(int argc, wchar_t** argv)
             if (t > nowT) break;
             add(t, tgt, dense ? uint8_t(k % 4 == 0 ? kOsdFrReal : kOsdFrGen) : uint8_t(k % 3 == 0 ? kOsdFrReal : kOsdFrGen), 0);
         }
+        OsdGraphStampFloors(fr, F, 240.0);   // P901: the fill floor latched in feed order (R4b's feeder does it at Push)
         bool noGrid = false;
         { char pv[8] = {}; size_t pn = 0; noGrid = getenv_s(&pn, pv, sizeof pv, "PM_P896_NOGRID") == 0 && pn > 1 && pv[0] == '1'; }
         const double gshift = noGrid ? 0.0 : OsdGraphGridShift(Q(nowT), F, 4.0, unsigned(lo.graphCols));
