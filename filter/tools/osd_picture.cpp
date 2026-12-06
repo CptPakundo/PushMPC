@@ -189,7 +189,7 @@ static bool GpuRender(const std::wstring& src, const OsdCb& cb, const std::vecto
 // SDR pushcore output (cbuffer S: sdrIn = 1, itmOn = 0, itm2.x = 0 -> PushRgb = SdrToPq): t0 the still as RGBA8, t2 atlas, s0, b1 size,
 // b2 S, b5 O (b0 / b3 / b4 unbound: not read on this path), u3 R16G16B16A16_UNORM; out = 4 x uint16 per pixel (R = Cb, G = Y', B = Cr, A)
 static bool GpuRenderHdr(const std::wstring& src, const OsdCb& cb, const std::vector<uint8_t>& atlas, int aw, const std::vector<uint8_t>& bg,
-                         UINT w, UINT h, std::vector<uint16_t>& out, std::string& dev)
+                         UINT w, UINT h, std::vector<uint16_t>& out, std::string& dev, const std::vector<OsdGraphGpuCol>* t3 = nullptr)
 {
     std::ifstream f(src, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); const std::string all = ss.str();
     const std::string m0 = "static const char* kHlsl = R\"(";
@@ -232,7 +232,16 @@ static bool GpuRenderHdr(const std::wstring& src, const OsdCb& cb, const std::ve
     ComPtr<ID3D11Texture2D> ot; ComPtr<ID3D11UnorderedAccessView> ou;
     if (FAILED(d3d->CreateTexture2D(&od, nullptr, &ot)) || FAILED(d3d->CreateUnorderedAccessView(ot.Get(), nullptr, &ou))) { dev = "u3 failed"; return false; }
     ID3D11Buffer* cbs[6] = { nullptr, b1.Get(), b2.Get(), nullptr, nullptr, b5.Get() }; ctx->CSSetConstantBuffers(0, 6, cbs);
-    ID3D11ShaderResourceView* srv[3] = { t0v.Get(), nullptr, atv.Get() }; ctx->CSSetShaderResources(0, 3, srv);
+    // P905: t3 the graph columns at CS slot 3, as the filter's SetComputeConstants (same buffer layout as GpuRender's t3)
+    ComPtr<ID3D11Buffer> gb; ComPtr<ID3D11ShaderResourceView> gv;
+    if (t3 && !t3->empty()) {
+        D3D11_BUFFER_DESC gd{}; gd.ByteWidth = UINT(t3->size() * sizeof(OsdGraphGpuCol)); gd.Usage = D3D11_USAGE_IMMUTABLE; gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA gsd{ t3->data(), 0, 0 };
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = UINT(t3->size() * (sizeof(OsdGraphGpuCol) / 16));
+        if (FAILED(d3d->CreateBuffer(&gd, &gsd, &gb)) || FAILED(d3d->CreateShaderResourceView(gb.Get(), &sv, &gv))) { dev = "t3 failed"; return false; }
+    }
+    ID3D11ShaderResourceView* srv[4] = { t0v.Get(), nullptr, atv.Get(), gv.Get() }; ctx->CSSetShaderResources(0, 4, srv);
     ID3D11SamplerState* sp = smp.Get(); ctx->CSSetSamplers(0, 1, &sp);
     ID3D11UnorderedAccessView* u = ou.Get(); ctx->CSSetUnorderedAccessViews(3, 1, &u, nullptr);
     ctx->CSSetShader(cs.Get(), nullptr, 0);
@@ -499,6 +508,7 @@ int wmain(int argc, wchar_t** argv)
                 // P879: graph A, as the shader's OsdApply (after the panel, before the text; SDR): CPU mirror OsdGraphLine
                 if (ggeom.scale[3] > 0.5f && px >= ggeom.a[0] && px < ggeom.a[2] && py >= ggeom.a[1] && py < ggeom.a[3]) {
                     OsdGraphDraw(gcpu, gcols, gpal, px, py, c);   // P884: the whole graph pixel (2x / 3x, fill, band, target, line)
+                    hIn[size_t(y) * w + x] = 2;   // P905: a graph pixel (class G of the HDR mirror; no SDR value depends on it)
                     p[0] = uint8_t(c[0] * 255.0f + 0.5f); p[1] = uint8_t(c[1] * 255.0f + 0.5f); p[2] = uint8_t(c[2] * 255.0f + 0.5f);
                     continue;
                 }
@@ -612,7 +622,7 @@ int wmain(int argc, wchar_t** argv)
         { char pv[8] = {}; size_t pn = 0; hdrPerturb = getenv_s(&pn, pv, sizeof pv, "PM_P904_HDRPERTURB") == 0 && pn > 1 && pv[0] == '1'; }
         if (hdrArm) {
             std::vector<uint16_t> hz, ho; std::string hd;
-            if (!GpuRenderHdr(src, *zero, atlas, aw, bg, w, h, hz, hd) || !GpuRenderHdr(src, *cb, atlas, aw, bg, w, h, ho, hd)) { printf("HDR GPU FAIL: %s\n", hd.c_str()); return 7; }
+            if (!GpuRenderHdr(src, *zero, atlas, aw, bg, w, h, hz, hd) || !GpuRenderHdr(src, *cb, atlas, aw, bg, w, h, ho, hd, &gpuT3)) { printf("HDR GPU FAIL: %s\n", hd.c_str()); return 7; }
             if (hdrPerturb) printf("HDR PERTURB: CPU mirror white 209 nits (known-answer arm)\n");
             // S1 identity: outside the box rect the OSD render == the zero-cbuffer render, exactly
             int s1 = 0;
@@ -634,7 +644,10 @@ int wmain(int argc, wchar_t** argv)
             }
             const double cap = 0.03 * 203.0 / 10000.0;
             double s2 = 0.0;                                   // pass-through floor, 10-bit codes
-            double cls[3][3] = {}, clsN[3] = {}; size_t clsC[3] = {};   // per class (A cov 0, B cov 1, C edge): max |d| codes Y/Cb/Cr, max |d| nits
+            double cls[4][3] = {}, clsN[4] = {}; size_t clsC[4] = {};   // per class (A cov 0, B cov 1, C edge, P905 G graph): max |d| codes Y/Cb/Cr, max |d| nits
+            float inkF[int(OsdCol::Count)][3];   // P905: the PQ inks (RGB, float) for the graph mirror
+            for (int c = 0; c < int(OsdCol::Count); ++c) for (int k = 0; k < 3; ++k) inkF[c][k] = float(ink[c][k]);
+            double gWhiteY = -1.0, gWhiteRef = -1.0;   // P905 anchor: a full-coverage graph white pixel's Y code vs the text white's code
             const int qc[3] = { 1, 0, 2 };                     // Y416 channel of Y, Cb, Cr
             for (size_t i = 0; i < size_t(w) * h; ++i) {
                 double c[3] = { bg[i * 3 + 2] / 255.0, bg[i * 3 + 1] / 255.0, bg[i * 3] / 255.0 }, l[3], e[3], codes[3];
@@ -649,8 +662,15 @@ int wmain(int argc, wchar_t** argv)
                 if (m > cap) for (int k = 0; k < 3; ++k) lin[k] *= cap / m;
                 const double cov = hCov[i]; const int col = hCol[i];
                 for (int k = 0; k < 3; ++k) { e[k] = PqOetfD(lin[k]); e[k] = e[k] + (ink[col][k] - e[k]) * cov; }
+                if (hIn[i] == 2) {   // P905: class G, the graph pixel as OsdGraphDrawPq (after the panel, no text)
+                    float gc[3] = { float(e[0]), float(e[1]), float(e[2]) };
+                    OsdGraphDrawPq(gcpu, gcols, inkF, float(i % w) + 0.5f, float(i / w) + 0.5f, gc);
+                    for (int k = 0; k < 3; ++k) e[k] = gc[k];
+                }
                 Enc2020D(e, codes);
-                const int cl = cov <= 0.0 ? 0 : cov > 0.999 ? 1 : 2; ++clsC[cl];
+                const int cl = hIn[i] == 2 ? 3 : cov <= 0.0 ? 0 : cov > 0.999 ? 1 : 2; ++clsC[cl];
+                if (cl == 3 && std::fabs(e[0] - ink[0][0]) < 1e-6 && std::fabs(e[1] - ink[0][1]) < 1e-6 && std::fabs(e[2] - ink[0][2]) < 1e-6) gWhiteY = ho[i * 4 + 1] / 64.0;
+                if (cl == 1 && col == 0) gWhiteRef = ho[i * 4 + 1] / 64.0;
                 float gn[3]; DecodeY416A(&ho[i * 4], gn);
                 for (int k = 0; k < 3; ++k) {
                     cls[cl][k] = std::max(cls[cl][k], std::fabs(ho[i * 4 + qc[k]] / 64.0 - codes[k]));
@@ -659,8 +679,9 @@ int wmain(int argc, wchar_t** argv)
             }
             printf("HDR device: %s; S1 identity (outside the box rect, OSD vs zero cbuffer, 16-bit): max-abs %d -> %s\n", hd.c_str(), s1, s1 == 0 ? "PASS" : "FAIL");
             printf("HDR S2 pass-through floor (zero cbuffer GPU vs CPU SdrToPq, whole frame): max |d| %.4f 10-bit codes -> %s\n", s2, s2 <= 0.5 ? "PASS" : "FAIL");
-            const char* cn[3] = { "A panel (cov 0)", "B full ink (cov 1)", "C glyph edge (0<cov<1)" };
-            for (int c = 0; c < 3; ++c)
+            const char* cn[4] = { "A panel (cov 0)", "B full ink (cov 1)", "C glyph edge (0<cov<1)", "G graph (P905)" };
+            printf("HDR anchor (P905): GPU Y code of a full-coverage graph white pixel %.4f, of a full-coverage text white pixel %.4f\n", gWhiteY, gWhiteRef);
+            for (int c = 0; c < 4; ++c)
                 printf("HDR box class %s: %zu px, max |d| 10-bit codes Y %.4f Cb %.4f Cr %.4f, max |d| nits (BT.2020 RGB, decode A) %.4f\n",
                        cn[c], clsC[c], cls[c][0], cls[c][1], cls[c][2], clsN[c]);
             for (double T : { 0.25, 0.5, 1.0, 2.0, 4.0 })

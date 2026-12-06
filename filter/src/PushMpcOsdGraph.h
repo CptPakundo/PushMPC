@@ -723,3 +723,44 @@ inline void OsdGraphDraw(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol
     for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (pal[0][k] - rgb[k]) * covW;
     for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (pal[2][k] - rgb[k]) * covA;
 }
+// P905: kHlsl PqOetf / PqEotf (the shader's literal constants), per channel
+inline float OsdPqOetfF(float y) { const float p = std::pow(std::max(y, 0.0f), 0.1593017578125f); return std::pow((0.8359375f + 18.8515625f * p) / (1.0f + 18.6875f * p), 78.84375f); }
+inline float OsdPqEotfF(float e) { const float p = std::pow(OsdSat(e), 1.0f / 78.84375f); return std::pow(std::max(p - 0.8359375f, 0.0f) / (18.8515625f - 18.6875f * p), 1.0f / 0.1593017578125f); }
+// P905: mirror of kHlsl OsdGraphDrawPq (HDR10 output): ink = the PQ-encoded inks in the caller's channel order (0 Text, 1 Dim, 2 Warn,
+// encoded as the box text); fill / band in linear light through PQ, every other blend in the signal domain (encoded PQ)
+inline void OsdGraphDrawPq(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, const float ink[][3], float px, float py, float rgb[3])
+{
+    const int i = int(std::floor(px - g.a[0]));
+    if (i < 0 || i >= int(g.scale[2]) || i >= int(t3.size())) return;
+    const float* c0 = t3[size_t(i)].c0; const float* c1 = t3[size_t(i)].c1;
+    const unsigned bits = unsigned(c1[3]);
+    const float s = g.style[2], tw = std::max(1.0f, std::round(s));
+    float covA = 0.0f; const float covW = OsdGraphLineWA(g, t3, px, py, covA);
+    if ((bits & kOsdGpuData) != 0u) {
+        for (int m = 2; m <= 3; ++m) {
+            const float ym = std::floor(OsdGraphY(g, float(m) * c1[1])) + 0.5f;
+            if (ym - OsdGraphY(g, g.scale[0]) < 2.0f * s) continue;
+            const float cm = OsdSat(tw * 0.5f + 0.5f - std::fabs(py - ym)) * 0.3f;
+            for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (ink[1][k] - rgb[k]) * cm;
+        }
+        const bool ac = (bits & kOsdGpuAmber) != 0u;
+        float yS = 0.0f, yE = 0.0f; OsdGraphSegY(g, t3, i, yS, yE);
+        const float yf = yS + (yE - yS) * OsdSat(px - g.a[0] - float(i)), yr = OsdGraphY(g, c1[1] > 0.0f ? c1[1] : 0.5f * g.scale[0]);
+        const float rf = OsdSat((g.a[3] - py) / std::max(g.a[3] - yr, 1.0f));
+        const float cf = OsdSat(py + 0.5f - yf) * rf * rf * 0.03f;
+        const int bc = ac ? 2 : 0;
+        const float cb = (bits & kOsdGpuTwo) != 0u ? OsdSat(std::min(py + 0.5f, OsdGraphY(g, c0[1])) - std::max(py - 0.5f, OsdGraphY(g, c0[2]))) * 0.3f : 0.0f;
+        if (cf + cb > 0.0f)
+            for (int k = 0; k < 3; ++k) {
+                float lin = OsdPqEotfF(rgb[k]);
+                lin = lin + (OsdPqEotfF(ink[0][k]) - lin) * cf;
+                lin = lin + (OsdPqEotfF(ink[bc][k]) - lin) * cb;
+                rgb[k] = OsdPqOetfF(lin);
+            }
+        const float yt = OsdGraphY(g, c1[1]);
+        const float ct = (std::fmod(px - g.a[0], 8.0f * s) < 4.0f * s ? 1.0f : 0.0f) * OsdSat(OsdSat(tw * 0.5f + 0.5f - std::fabs(py - yt)) - 2.0f * std::max(covW, covA)) * 0.85f;
+        for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (ink[1][k] - rgb[k]) * ct;
+    }
+    for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (ink[0][k] - rgb[k]) * covW;
+    for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (ink[2][k] - rgb[k]) * covA;
+}

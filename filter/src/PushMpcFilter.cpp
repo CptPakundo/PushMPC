@@ -1144,6 +1144,43 @@ float OsdGraphLineWA(float2 pix, out float covA) {
 // the line's coverage so the line hides it where it lies on it), then the line; 2x / 3x snapped to a pixel centre; held amber = bit 256
 // P888: the fill's depth r has ONE reference for every column (the target's y, else half the top), not the column's own line, and the
 // fill is always the text colour: a spike column's fill equals its neighbours' (P886's darker stripe under each spike is gone)
+// P905: pq = HDR10 output: inks encoded as the box text (white 203 cd/m2; others gamma 2.2 -> linear at the white's scale -> BT.2020 -> PQ),
+// fill / band blended in linear light through PqEotf / PqOetf; the 2x / 3x lines, the dashed target and the line lerp in the signal
+// domain (encoded PQ), as the glyph edges of OsdApply. The SDR branch (pq = false) is the P884-P901 text, unchanged.
+float3 OsdGraphInkPq(uint c) { return c == 0u ? PqOetf(float3(203.0, 203.0, 203.0) / 10000.0) : PqOetf(mul(M709to2020, pow(saturate(osdPal[c].rgb / 0.93), 2.2)) * (203.0 / 10000.0)); }
+float3 OsdGraphDrawPq(float3 rgb, float2 pix) {
+    const int i = int(floor(pix.x - osdGraphA.x));
+    if (i < 0 || i >= int(osdGraphScale.z)) return rgb;
+    const float4 c0 = osdGraphCols[3 * i], c1 = osdGraphCols[3 * i + 1];
+    const uint bits = uint(c1.w);
+    const float s = osdGraphStyle.z, tw = max(1.0, round(s));
+    const float3 k0 = OsdGraphInkPq(0u), k1 = OsdGraphInkPq(1u), k2 = OsdGraphInkPq(2u);
+    float covA; const float covW = OsdGraphLineWA(pix, covA);
+    if ((bits & 1u) != 0u) {
+        [unroll] for (int m = 2; m <= 3; ++m) {
+            const float ym = floor(OsdGraphY(float(m) * c1.y)) + 0.5;
+            if (ym - OsdGraphY(osdGraphScale.x) < 2.0 * s) continue;
+            rgb = lerp(rgb, k1, saturate(tw * 0.5 + 0.5 - abs(pix.y - ym)) * 0.3);
+        }
+        const bool ac = (bits & 8u) != 0u;
+        const float2 ys = OsdGraphSegY(i);
+        const float yf = lerp(ys.x, ys.y, saturate(pix.x - osdGraphA.x - float(i))), yr = OsdGraphY(c1.y > 0.0 ? c1.y : 0.5 * osdGraphScale.x);
+        const float rf = saturate((osdGraphA.w - pix.y) / max(osdGraphA.w - yr, 1.0));
+        const float cf = saturate(pix.y + 0.5 - yf) * rf * rf * 0.03;
+        const float cb = (bits & 4u) != 0u ? saturate(min(pix.y + 0.5, OsdGraphY(c0.y)) - max(pix.y - 0.5, OsdGraphY(c0.z))) * 0.3 : 0.0;
+        if (cf + cb > 0.0) {
+            float3 lin = PqEotf(rgb);
+            lin = lerp(lin, PqEotf(k0), cf);
+            lin = lerp(lin, PqEotf(ac ? k2 : k0), cb);
+            rgb = PqOetf(lin);
+        }
+        const float yt = OsdGraphY(c1.y);
+        const float ct = (fmod(pix.x - osdGraphA.x, 8.0 * s) < 4.0 * s ? 1.0 : 0.0) * saturate(saturate(tw * 0.5 + 0.5 - abs(pix.y - yt)) - 2.0 * max(covW, covA)) * 0.85;
+        rgb = lerp(rgb, k1, ct);
+    }
+    rgb = lerp(rgb, k0, covW);
+    return lerp(rgb, k2, covA);
+}
 float3 OsdGraphDraw(float3 rgb, float2 pix) {
     const int i = int(floor(pix.x - osdGraphA.x));
     if (i < 0 || i >= int(osdGraphScale.z)) return rgb;
@@ -1184,9 +1221,9 @@ float3 OsdApply(float3 rgb, float2 pix, bool pq) {
     if (dot(pix - cc, pix - cc) > osdStyle.z * osdStyle.z) return rgb;
     const float3 white = pq ? PqOetf(float3(203.0, 203.0, 203.0) / 10000.0) : float3(0.93, 0.93, 0.93);
     rgb = OsdPanel(rgb, pq);
-    // P879: graph A (SDR only this round; the rect lies below the last text row, so the text path never sees graph pixels)
-    if (!pq && osdGraphScale.w > 0.5 && pix.x >= osdGraphA.x && pix.x < osdGraphA.z && pix.y >= osdGraphA.y && pix.y < osdGraphA.w) {
-        return OsdGraphDraw(rgb, pix);
+    // P879: graph A (the rect lies below the last text row, so the text path never sees graph pixels); P905: on PQ outputs too
+    if (osdGraphScale.w > 0.5 && pix.x >= osdGraphA.x && pix.x < osdGraphA.z && pix.y >= osdGraphA.y && pix.y < osdGraphA.w) {
+        return pq ? OsdGraphDrawPq(rgb, pix) : OsdGraphDraw(rgb, pix);
     }
     const float lx = (pix.x - osdText.x) / osdText.z, lyAll = (pix.y - osdText.y) / osdText.z;
     if (lyAll < 0.0 || lx < 0.0) return rgb;
@@ -2893,7 +2930,7 @@ private:
     void Draw(ID3D11DeviceContext* def, CD3D11Sample* s, ID3D11PixelShader* ps, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b);
     void DrawSource(CD3D11Sample* s);
     void SetYuvConstants(ID3D11DeviceContext* def, bool hdrToSdr);
-    void SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample* s, bool sdrIn, bool srcSdr);
+    void SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample* s, bool sdrIn, bool srcSdr, bool graph = true);   // P905: false = the ITM statistics pass (no OsdApply)
     // --- pushcore
     void StartOpen(IMediaSample* first);
     bool ShouldDeferOpen();
@@ -3773,7 +3810,7 @@ void CPushMpcFilter::Draw(ID3D11DeviceContext* def, CD3D11Sample* s, ID3D11Pixel
     m_ctx->ExecuteCommandList(cl.Get(), TRUE);
 }
 // constants of the HDR10 compute shaders (cbuffer C: output size; cbuffer S: source size, code scale, SDR flags)
-void CPushMpcFilter::SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample* s, bool sdrIn, bool srcSdr)
+void CPushMpcFilter::SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample* s, bool sdrIn, bool srcSdr, bool graph)
 {
     const UINT size[4] = { s->fmt.w, s->fmt.h, 0, 0 };
     def->UpdateSubresource(m_cbSize.Get(), 0, nullptr, size, 0, 0);
@@ -3784,10 +3821,10 @@ void CPushMpcFilter::SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample*
         itm.on && !m_cfg.itmBypass ? 1.0f : 0.0f, { itm.gamma, itm.pw, k, itm.t }, { itm.p, itm.mix, 1.0f, 0.0f },
         { itm.rtx && !m_cfg.itmBypass ? 1.0f : 0.0f, std::clamp(k, 0.0f, 1.0f), itm.pw, 0.0f } };
     def->UpdateSubresource(m_cbSrc.Get(), 0, nullptr, &src, 0, 0);
-    FillOsd(def, s->fmt.w, s->fmt.h, sdrIn || !srcSdr, false);   // P902: the compute paths draw no graph (OsdApply pq = true)
+    FillOsd(def, s->fmt.w, s->fmt.h, sdrIn || !srcSdr, graph && (sdrIn || !srcSdr));   // P905: graph A on the compute (PQ) paths too
     ID3D11Buffer* cb[6] = { m_cb.Get(), m_cbSize.Get(), m_cbSrc.Get(), m_cbDv.Get(), m_cbDvx.Get(), m_cbOsd.Get() };
     def->CSSetConstantBuffers(0, 6, cb);
-    { ID3D11ShaderResourceView* o = m_osdSrv.Get(); def->CSSetShaderResources(2, 1, &o); }
+    { ID3D11ShaderResourceView* o[2] = { m_osdSrv.Get(), m_osdGraphSrv.Get() }; def->CSSetShaderResources(2, 2, o); }   // t2 atlas, t3 graph
     ID3D11SamplerState* smp = m_sampler.Get();
     def->CSSetSamplers(0, 1, &smp);
 }
@@ -3878,7 +3915,7 @@ void CPushMpcFilter::ItmLimit(ID3D11ShaderResourceView* srv, CD3D11Sample* s, bo
     // this real frame's statistics
     const UINT zero[4] = {};
     m_ctx->ClearUnorderedAccessViewUint(m_lim.uav.Get(), zero);
-    SetComputeConstants(m_ctx.Get(), s, !hdrIn, false);
+    SetComputeConstants(m_ctx.Get(), s, !hdrIn, false, false);   // P905: no graph fill on the statistics pass
     m_ctx->CSSetShader(m_lim.cs.Get(), nullptr, 0);
     m_ctx->CSSetShaderResources(0, 1, &srv);
     ID3D11UnorderedAccessView* uav = m_lim.uav.Get();
