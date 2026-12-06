@@ -1331,11 +1331,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     };
     // P837 (item 4, pick b): on an RX 9000 with FSR 4 FG, Auto (method and multiplier Auto) takes FSR 4 FG at 2x whenever it
     // reaches 2x within the budget, unless a method earlier in the order reaches a HIGHER multiplier (PushFlow 3x+ at 240 Hz
-    // stays). The order itself is unchanged (DirectML VFG keeps its rung); a pinned multiplier or method never comes here
+    // stays). The order itself is unchanged (DirectML VFG keeps its rung); a pinned multiplier or method never comes here.
+    // P841 (orchestrator): a VFG pick (DirectML VFG / VFG-EMA) is exempt and stays: the frontier audit ranked FSR 4 FG above
+    // PushFlow / HelixFG, not above our VFG model; between FSR 4 FG and VFG the fidelity re-measure decides later
     auto chooseFg = [&](double base) {
         Pick p = chooseFgIn(base, FgMethod::Auto);
         if (g.family != kRdna4 || !g.has(kCapFsr4Fg) || s.fgMethod != FgMethod::Auto || s.smoother != kAuto) return p;
-        if (p.m == FgMethod::Fsr || p.mult > 2) return p;
+        if (p.m == FgMethod::Fsr || p.mult > 2 || (p.m == FgMethod::Vfg && p.mult >= 2)) return p;
         Pick f = chooseFgIn(base, FgMethod::Fsr);
         if (f.m != FgMethod::Fsr || f.mult < 2) return p;
         f.mult = 2;

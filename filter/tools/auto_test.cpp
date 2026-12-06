@@ -1306,7 +1306,7 @@ int main()
                           std::format(L"off: {} | on: {} | fast VFG on: {} {}x | {}", c0.stoppedAt, c1.stoppedAt, FgMethodLabel(f1.fgMethod), f1.multiplier, f1.stoppedAt));
                   {   // P837 (item 4, pick b): RX 9000 with FSR 4 FG: FSR 4 FG at 2x unless an earlier method reaches a higher multiplier.
                     // The arm without kCapFsr4Fg is the old pick (the capability only changes the label elsewhere: sensitivity arm)
-                    int nI = 0, nII = 0, nIII = 0, nPin = 0; bool okR = true, okOther = true, okPin = true;
+                    int nI = 0, nII = 0, nIII = 0, nV = 0, nPin = 0; bool okR = true, okOther = true, okPin = true;
                     std::wstring bad;
                     const Display dRows[] = { d60, d144, d120, d4k };
                     for (const Display& dd : dRows) for (double card : { 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0 }) for (int big = 0; big < 2; ++big) for (int vfgCap = 0; vfgCap < 2; ++vfgCap) {
@@ -1322,6 +1322,10 @@ int main()
                             const bool fsr2 = fs.fgMethod == FgMethod::Fsr && fs.multiplier >= 2;
                             bool row = true;
                             if (o.multiplier > 2) { row = a.fgMethod == o.fgMethod && a.multiplier == o.multiplier; if (row && o.fgMethod != FgMethod::Fsr) ++nII; }   // (ii)
+                            else if (o.fgMethod == FgMethod::Vfg && o.multiplier == 2) {   // (v) P841: a VFG 2x pick (DirectML VFG / VFG-EMA) stays VFG
+                                row = a.fgMethod == o.fgMethod && a.multiplier == o.multiplier && a.srLevel == o.srLevel;
+                                if (row && fsr2) ++nV;   // counted only where FSR alone reaches 2x (where the give-way could act)
+                            }
                             else if (fsr2) {   // (i) / (iii): FSR 4 FG at 2x
                                 row = a.fgMethod == FgMethod::Fsr && a.multiplier == 2;
                                 if (row && o.fgMethod != FgMethod::Fsr) { if (dd.refreshHz < 3 * 23.976) ++nI; else ++nIII; }
@@ -1348,6 +1352,8 @@ int main()
                     check(okR && nII > 0, L"RX 9000 FSR 4 FG first (P837): (ii) a method reaching 3x+ keeps its pick", std::format(L"{} rows", nII));
                     check(okR && nIII > 0, L"RX 9000 FSR 4 FG first (P837): (iii) a 3x+ display where nothing reaches above 2x: FSR 4 FG 2x", std::format(L"{} rows", nIII));
                     check(okOther, L"RX 9000 FSR 4 FG first (P837): (iv) RX 7000 / RX 6000 / Intel / RTX 50 unchanged with the capability forced on");
+                    check(okR && nV > 0, L"RX 9000 FSR 4 FG first (P841): (v) a VFG 2x pick (DirectML VFG / VFG-EMA) stays VFG; the fidelity re-measure decides FSR 4 FG vs VFG",
+                          std::format(L"{} rows; (i) {} (iii) {}; {}", nV, nI, nIII, bad));
                     check(okPin && nPin > 0, L"RX 9000 FSR 4 FG first (P837): a pinned 3x or a pinned method is never turned into FSR 4 FG at 2x", std::format(L"{} pinned 3x+ rows", nPin));
                   }
                     // the pushcore decision (dmlvfg_caps.h): NVIDIA RTX 20 / GTX route (allow-list), RTX 30 / 40 / 50 refused, AMD unchanged
