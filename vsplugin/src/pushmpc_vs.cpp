@@ -613,7 +613,7 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
 #ifdef PUSHMPC_APPLE
     // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):
     // the clip's size and rate from SelectBackend's optional arguments, or from Enhance's clip
-    if (lreq == "auto" && p.mlAvailable && (noVfg || p.mlVfgOff)) p.mlVfgK = 0;
+    if (lreq == "auto" && p.mlAvailable && (noVfg || p.mlVfgOff || !VfgEmaInAuto(ReadSetting("FgMethod")))) p.mlVfgK = 0;   // VfgEmaInAuto: the Auto policy or a VFG pin
     else if (lreq == "auto" && p.mlAvailable) {
         int w = 0, h = 0, e5 = 0;
         double fps = 0;

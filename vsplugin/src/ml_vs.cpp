@@ -450,6 +450,7 @@ int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, d
 {
     auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
     DropVfgWhenOff(&results);
+    if (!VfgEmaInAuto(ReadSetting("FgMethod"))) DropVfg(&results);   // Auto policy (backend.h kVfgEmaAutoEligible): opt-in only
     if (vfgOnly) KeepVfg(&results);
     if (results.empty()) return -1;
     if (fps <= 1) fps = 23.976;
@@ -576,6 +577,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     auto results = CachedResults(rt + "/pmml-autobench.json", w, h);
     DropVfgWhenOff(&results);
     if (pushflowPinned) DropVfg(&results);
+    if (!vfgPinned && !kVfgEmaAutoEligible) DropVfg(&results);   // Auto policy (backend.h ApplyVfgMethod): VFG-EMA opt-in only
     if (vfgPinned) {
         KeepVfg(&results);
         if (results.empty()) return fail(std::format("fg_method {}: {} is not measured at {}x{} (pmml_cli auto with the weights installed)", method, kVfgEmaName, w, h));

@@ -99,15 +99,24 @@ inline std::string VfgEmaLabel(const std::string& ep) { return std::string(kVfgE
 // MlCreate): the off switch wins (vfg* dropped; a VFG word only logs a note); fg_method PushFlow drops vfg*; a VFG word
 // (IsVfgEmaMethod) without ml_backend pins VFG-EMA: only its candidates stay, none measured at this size = error.
 // R: any type with .candidate.tier (pmml::ProbeResult; the tests use their own)
+// Auto policy (P665): VFG-EMA's measured candidates take part in Auto only when this is true AND the candidate passed pmml's
+// per-PC correctness gate (.ok; pmml_cli probe: vfgEmaCorrectnessGate vs the CPU EP). false while its rank above PushFlow
+// (pmml::qualityRank, "provisional") has no fidelity scorecard: VFG-EMA is opt-in (FgMethod = a VFG word) on every route.
+inline constexpr bool kVfgEmaAutoEligible = false;
+// does Auto (no explicit backend) keep VFG-EMA's candidates for this fg_method: the policy, or a VFG word pin
+inline bool VfgEmaInAuto(const std::string& method, bool autoEligible = kVfgEmaAutoEligible) { return autoEligible || IsVfgEmaMethod(method); }
 struct VfgMethodPick { bool pinned = false; std::string error, note; };
 template <class R>
-VfgMethodPick ApplyVfgMethod(std::vector<R>* r, const std::string& method, bool switchedOff, bool backendAsked, int w, int h)
+VfgMethodPick ApplyVfgMethod(std::vector<R>* r, const std::string& method, bool switchedOff, bool backendAsked, int w, int h, bool autoEligible = kVfgEmaAutoEligible)
 {
     VfgMethodPick p;
     auto isVfg = [](const R& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
     std::string l;
     for (char ch : method) if (!std::isspace(static_cast<unsigned char>(ch))) l += char(std::tolower(static_cast<unsigned char>(ch)));
     if (switchedOff || l == "pushflow") r->erase(std::remove_if(r->begin(), r->end(), isVfg), r->end());
+    // not pinned: vfg* stay only under the Auto policy and only when their correctness gate passed
+    if (!IsVfgEmaMethod(method) || backendAsked || switchedOff)
+        r->erase(std::remove_if(r->begin(), r->end(), [&](const R& x) { return isVfg(x) && !(autoEligible && x.ok); }), r->end());
     if (!IsVfgEmaMethod(method) || backendAsked) return p;
     if (switchedOff) { p.note = "fg_method " + method + ": VFG-EMA is switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0): Auto without it"; return p; }
     r->erase(std::remove_if(r->begin(), r->end(), [&](const R& x) { return !isVfg(x); }), r->end());

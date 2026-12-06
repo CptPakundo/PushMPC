@@ -322,10 +322,15 @@ static void TestSelection()
         const Res* b = BestGatePassed(r, rank);
         CHECK(b && b->candidate.tier == "vfg16", "pin: best gate-passed vfg16: %s", b ? b->candidate.tier.c_str() : "none");
         for (const char* wd : { "DmlVfg", "vfgema", " VfgPort ", "vfg-ema" }) { r = all; p = ApplyVfgMethod(&r, wd, false, false, 1920, 1080); CHECK(p.pinned && onlyVfg(r), "pin word %s", wd); }
+        // P665: Auto (no pin word) keeps vfg* only under the Auto policy and only gate-passed ones; the policy is off (opt-in)
         r = all; p = ApplyVfgMethod(&r, "Auto", false, false, 1920, 1080);
-        CHECK(!p.pinned && r.size() == all.size(), "sensitivity: no pin word (Auto): nothing dropped (%zu)", r.size());
+        CHECK(!p.pinned && !hasVfg(r) && r.size() == 2, "Auto, default policy (opt-in): vfg* dropped (%zu)", r.size());
+        r = all; p = ApplyVfgMethod(&r, "Auto", false, false, 1920, 1080, true);
+        CHECK(!p.pinned && r.size() == 3 && hasVfg(r), "sensitivity: Auto, policy on: gate-passed vfg16 kept, failed vfg18 dropped (%zu)", r.size());
         r = all; p = ApplyVfgMethod(&r, "VFG", false, false, 1920, 1080);
-        CHECK(!p.pinned && r.size() == all.size(), "sensitivity: 'VFG' is not a pin word");
+        CHECK(!p.pinned && !hasVfg(r), "'VFG' is not a pin word: Auto without vfg*");
+        r = all; p = ApplyVfgMethod(&r, "VFG", false, false, 1920, 1080, true);
+        CHECK(!p.pinned && hasVfg(r), "sensitivity: 'VFG', policy on: Auto keeps vfg16");
         // pin + off switch: off wins (vfg* dropped, not pinned, a note)
         r = all; p = ApplyVfgMethod(&r, "DmlVfg", true, false, 1920, 1080);
         CHECK(!p.pinned && p.error.empty() && !hasVfg(r) && r.size() == 2 && p.note.find("switched off") != std::string::npos, "pin + off: off wins: %s", p.note.c_str());
@@ -338,8 +343,10 @@ static void TestSelection()
         CHECK(!p.pinned && !hasVfg(r) && r.size() == 2, "PushFlow: vfg* dropped (%zu)", r.size());
         r = all; p = ApplyVfgMethod(&r, " pushflow ", false, false, 1920, 1080);
         CHECK(!hasVfg(r), "PushFlow any case / spaces");
-        r = all; p = ApplyVfgMethod(&r, "PushFlowX", false, false, 1920, 1080);
-        CHECK(hasVfg(r) && r.size() == all.size(), "sensitivity: another word keeps vfg*");
+        r = all; p = ApplyVfgMethod(&r, "PushFlowX", false, false, 1920, 1080, true);
+        CHECK(hasVfg(r) && r.size() == 3, "sensitivity: another word, policy on, keeps gate-passed vfg*");
+        r = all; p = ApplyVfgMethod(&r, "PushFlow", false, false, 1920, 1080, true);
+        CHECK(!p.pinned && !hasVfg(r) && r.size() == 2, "(iv) PushFlow, policy on: never vfg*");
         // pinned but unmeasured at this size: the VapourSynth route's failure message
         std::vector<Res> pf = { { true, { "fast", 5 } } };
         p = ApplyVfgMethod(&pf, "VfgPort", false, false, 1280, 720);
@@ -352,7 +359,31 @@ static void TestSelection()
         CHECK(VfgPinNoGateMessage("DmlVfg", "x") == std::string("fg_method DmlVfg: no measurement of ") + kVfgEmaName + " passed its correctness gate (x)", "no-gate message");
         // ml_backend asked: the pin does not apply (as ml_vs.cpp: vfgPinned needs no ml_backend)
         r = all; p = ApplyVfgMethod(&r, "VFG-EMA", false, true, 1920, 1080);
-        CHECK(!p.pinned && r.size() == all.size(), "ml_backend asked: pin not applied");
+        CHECK(!p.pinned && !hasVfg(r) && r.size() == 2, "ml_backend asked: pin not applied (Auto policy: vfg* dropped)");
+        // P665 rows: Auto's pick (best rank among ok, as pmml::choose when all fit) on the same fixtures
+        auto pick = [](const std::vector<Res>& v) { const Res* q = nullptr; for (const auto& x : v) if (x.ok && (!q || x.candidate.rank > q->candidate.rank)) q = &x; return q ? q->candidate.tier : std::string("none"); };
+        const std::vector<Res> noVfgFix = { { true, { "fast", 5 } }, { true, { "balanced", 6 } } };
+        const std::vector<Res> failedFix = { { true, { "fast", 5 } }, { true, { "balanced", 6 } }, { false, { "vfg18", 18 } } };
+        for (bool pol : { false, true }) {
+            // (i) gate absent / failed: the pick is today's (the vfg-free one)
+            r = noVfgFix; ApplyVfgMethod(&r, "", false, false, 1920, 1080, pol);
+            CHECK(pick(r) == pick(noVfgFix) && pick(r) == "balanced", "(i) gate absent, policy %d: %s", int(pol), pick(r).c_str());
+            r = failedFix; ApplyVfgMethod(&r, "", false, false, 1920, 1080, pol);
+            CHECK(pick(r) == pick(failedFix) && pick(r) == "balanced", "(i) gate failed, policy %d: %s", int(pol), pick(r).c_str());
+            // (iii) pin: VFG-EMA whatever the policy
+            r = all; p = ApplyVfgMethod(&r, "VFG-EMA", false, false, 1920, 1080, pol);
+            CHECK(p.pinned && onlyVfg(r) && BestGatePassed(r, rank) && BestGatePassed(r, rank)->candidate.tier == "vfg16", "(iii) pin, policy %d", int(pol));
+            // (iv) PushFlow: never
+            r = all; p = ApplyVfgMethod(&r, "PushFlow", false, false, 1920, 1080, pol);
+            CHECK(!hasVfg(r) && pick(r) == "balanced", "(iv) PushFlow, policy %d", int(pol));
+        }
+        // (ii) gate passed: eligible and labelled only under the policy; the default policy keeps today's PushFlow pick
+        r = all; ApplyVfgMethod(&r, "", false, false, 1920, 1080, true);
+        CHECK(pick(r) == "vfg16" && VfgEmaLabel("webgpu").find("(Experimental)") != std::string::npos, "(ii) gate passed, policy on: vfg16 picked + Experimental: %s", pick(r).c_str());
+        r = all; ApplyVfgMethod(&r, "", false, false, 1920, 1080);
+        CHECK(pick(r) == "balanced", "(ii') gate passed, default policy: not eligible: %s", pick(r).c_str());
+        CHECK(!kVfgEmaAutoEligible, "Auto policy is opt-in (P665: no fidelity scorecard for the rank above PushFlow)");
+        CHECK(!VfgEmaInAuto("") && !VfgEmaInAuto("PushFlow") && VfgEmaInAuto("VFG-EMA") && VfgEmaInAuto(" dmlvfg ") && VfgEmaInAuto("", true), "VfgEmaInAuto: policy or pin");
     }
     ml.appleAvailable = false;
     c = SelectBackend("auto", ml); CHECK(c.kind == BackendKind::Ml && c.mlVfg, "no VT interpolator, VFG-EMA fits: %s", c.why.c_str());
