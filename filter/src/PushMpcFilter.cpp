@@ -2653,6 +2653,8 @@ public:
     {
         HRESULT hr = CTransformFilter::Run(t);
         m_resumedQpc = Qpc();
+        m_osdResumeQpc.store(m_resumedQpc);   // P903: before the bump: the deliverer skips frames handed over before the resume
+        m_osdRunSerial.fetch_add(1);   // P903: the deliverer restarts graph A (no single huge pause interval plotted)
         m_admGrace = std::max(m_admGrace.load(), 2);
         WakeAll();
         Log(std::format("Run (tStart {})", t));
@@ -3000,7 +3002,9 @@ private:
     // graph; the ring the deliverer feeds (floor latch at Push) and the drawing thread snapshots (OsdGraphLive, ~360 KB, heap)
     ComPtr<ID3D11Buffer> m_osdGraphBuf; ComPtr<ID3D11ShaderResourceView> m_osdGraphSrv;
     std::unique_ptr<OsdGraphLive<>> m_osdGraph = std::make_unique<OsdGraphLive<>>();
-    double m_osdGraphTgtUs = 0.0; uint32_t m_osdGraphFile = ~0u, m_osdGraphGen = ~0u;   // deliverer only: last non-zero target, reset keys
+    double m_osdGraphTgtUs = 0.0; OsdGraphResetKeys m_osdGraphKeys;   // deliverer only: last non-zero target, reset keys (file, seek, resume)
+    std::atomic<uint32_t> m_osdRunSerial = 0;   // P903: bumped by Run(): pause -> resume restarts graph A (the deliverer resets the ring)
+    std::atomic<int64_t> m_osdResumeQpc = 0;    // P903: Run()'s QPC, stored before the bump (frames handed over before it are not fed)
     float m_osdGlyph[pm::kOsdAtlasGlyphs][2] = {};   // atlas x, width (pixels)
     float m_osdAtlasW = 1.0f, m_osdCellH = 1.0f;
     std::mutex m_osdLock; std::wstring m_osdText, m_osdKey;   // what the OSD says (the status thread composes it; lines joined by '\n'; P867: plain text, marks stripped; key = with marks)
@@ -5764,8 +5768,8 @@ void CPushMpcFilter::DelivererLoop()
         else {
             if (itStep > 0) m_osdGraphTgtUs = double(itStep) / 10.0 / double(std::max<uint32_t>(1, m_mult));
             const uint32_t fs = m_osdFileSerial.load(std::memory_order_relaxed);
-            if (fs != m_osdGraphFile || it.gen != m_osdGraphGen) { m_osdGraphFile = fs; m_osdGraphGen = it.gen; m_osdGraph->Reset(); }
-            if (m_osdGraphTgtUs > 0.0) {
+            if (m_osdGraphKeys.Changed(fs, it.gen, m_osdRunSerial.load())) m_osdGraph->Reset();   // P903: + resume
+            if (m_osdGraphTgtUs > 0.0 && !OsdGraphResetKeys::BeforeResume(q0, m_osdResumeQpc.load())) {   // P903: read after the serial
                 OsdFrameSample gs; gs.qpc = q0; gs.presentQpc = q1; gs.due = it.start; gs.targetUs = uint32_t(std::lround(m_osdGraphTgtUs));
                 gs.kind = uint8_t(it.kind); gs.fgLevel = uint8_t(m_fgLevel.load()); gs.timeSrc = kOsdTsHanded | kOsdTsPresented;
                 m_osdGraph->Feed(gs, QpcFreq(), m_leadHz.load(), true);

@@ -551,6 +551,15 @@ inline OsdGraphBuiltA OsdGraphBuildA(const std::vector<OsdFrameSample>& s, int64
     }
     return r;
 }
+// P903: the deliverer's graph restart keys: a new file (status-box file serial), a seek (the copier's generation) or a resume after a
+// pause (the filter's Run serial: no huge pause interval plotted). Any change = true and the new keys are kept; the first call is true.
+struct OsdGraphResetKeys {
+    uint32_t file = ~0u, gen = ~0u, run = ~0u;
+    bool Changed(uint32_t f, uint32_t g, uint32_t r) { const bool c = f != file || g != gen || r != run; file = f; gen = g; run = r; return c; }
+    // a frame handed over BEFORE the resume (a renderer holds Deliver across a pause) is not fed: its pre-pause time would seed the
+    // restarted ring and plot the whole pause as one interval (resumeQpc 0 = no resume yet)
+    static bool BeforeResume(int64_t q0, int64_t resumeQpc) { return resumeQpc != 0 && q0 < resumeQpc; }
+};
 // P902 (R4b): the filter's live graph A. The deliverer calls Feed once per delivered (or dropped) output frame; the drawing thread
 // calls Build. Feed with want = false does nothing (zero cost while the graph is not wanted); the off -> on edge and Reset (file change,
 // seek) clear the latch and move the snapshot base, so a graph opened mid-run fills down to the target. The latch runs per delivered

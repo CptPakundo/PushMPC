@@ -4234,6 +4234,49 @@ int main()
                           std::format(L"on: identical {}/2, upload {}/2, {} cols; off ok {}; reset run floors = target {}/{}; gate: count while off {}, run floors = target {}/{}; un-reset run floor = pre-run line {}",
                                       eqOn, upOn, colsOn, offOk ? 1 : 0, runTgt, runN, cntOff, gTgt, gRun, sensN));
                 }
+                {   // P903 pause -> resume restarts graph A: 72 fps for 1 s, a 2 s pause, 1 s after (all inside the 4 s window). The deliverer's
+                    // OsdGraphResetKeys (file, seek gen, Run serial): (a) first call true, same keys false, a Run bump true; (b) reset at the
+                    // resume: snapshot(base) max interval < 20 ms and the plotted (t3 c0.z / c0.w of data columns) max < 30 ms; (c) sensitivity:
+                    // no reset -> the 2 s interval is in the snapshot (>= 1900 ms) and plotted (> 100 ms)
+                    const double F7 = 1e7; const int64_t qe = 10000000000000LL;
+                    OsdGraphResetKeys keys;
+                    const bool k1 = keys.Changed(3, 5, 0), k2 = keys.Changed(3, 5, 0), k3 = keys.Changed(3, 5, 1), k4 = keys.Changed(3, 5, 1);
+                    const bool keysOk = k1 && !k2 && k3 && !k4;
+                    auto lr = std::make_unique<OsdGraphLive<>>(); auto ln = std::make_unique<OsdGraphLive<>>();
+                    OsdGraphResetKeys kr; uint32_t runSerial = 0;
+                    for (int k = 0; k <= 144; ++k) {
+                        const double t = k < 72 ? k / 72.0 : 2.0 + k / 72.0;   // frames 72.. after the 2 s pause
+                        if (k == 72) ++runSerial;                              // Run() at the resume
+                        OsdFrameSample s; s.qpc = qe + std::llround(t * F7); s.targetUs = 13889u; s.kind = kOsdFrReal;
+                        if (kr.Changed(1, 1, runSerial)) lr->Reset();
+                        lr->Feed(s, F7, 240.0, true); ln->Feed(s, F7, 240.0, true);
+                    }
+                    const int64_t nowQ = qe + std::llround(4.0 * F7);
+                    auto maxGap = [&](const OsdGraphLive<>& L) { double m = 0; const auto sn = L.ring.Snapshot(L.base.load());
+                        for (size_t i = 1; i < sn.size(); ++i) m = std::max(m, double(sn[i].qpc - sn[i - 1].qpc) * 1000.0 / F7); return m; };
+                    const float rect[4] = { 100.0f, 100.0f, 816.0f, 200.0f };
+                    auto maxPlot = [&](const OsdGraphLive<>& L) { float m = 0; const OsdGraphBuiltA b = L.Build(nowQ, F7, rect, 716u, 1080u);
+                        for (const auto& g : b.t3) if (unsigned(g.c1[3]) & 1u) m = std::max({ m, g.c0[2], g.c0[3] }); return m; };
+                    const double gR = maxGap(*lr), gN = maxGap(*ln); const float pR = maxPlot(*lr), pN = maxPlot(*ln);
+                    // (d) a frame held in Deliver across the pause (pre-pause q0 = 1.0 s) fed right after the reset: the guard skips it
+                    // (lg); reset alone (lh) plots the pause
+                    auto lg = std::make_unique<OsdGraphLive<>>(); auto lh = std::make_unique<OsdGraphLive<>>();
+                    const int64_t resumeQ = qe + std::llround(3.0 * F7) - 1000; int skipped = 0;
+                    for (int k = 0; k <= 145; ++k) {
+                        const double t = k < 72 ? k / 72.0 : k == 72 ? 1.0 : 2.0 + (k - 1) / 72.0;   // k = 72: the held frame
+                        OsdFrameSample s; s.qpc = qe + std::llround(t * F7); s.targetUs = 13889u; s.kind = kOsdFrReal;
+                        if (k == 72) { lg->Reset(); lh->Reset(); }
+                        const int64_t rq = k >= 72 ? resumeQ : 0;
+                        if (!OsdGraphResetKeys::BeforeResume(s.qpc, rq)) lg->Feed(s, F7, 240.0, true); else ++skipped;
+                        lh->Feed(s, F7, 240.0, true);
+                    }
+                    const double gG = maxGap(*lg), gH = maxGap(*lh); const float pG = maxPlot(*lg), pH = maxPlot(*lh);
+                    const bool heldOk = skipped == 1 && gG < 20.0 && pG < 30.0f && pG > 0.0f && gH >= 1900.0 && pH > 100.0f;
+                    check(keysOk && gR < 20.0 && pR < 30.0f && pR > 0.0f && gN >= 1900.0 && pN > 100.0f && heldOk,
+                          L"P903 pause reset: the deliverer's reset keys (file, seek, Run serial) restart graph A at a resume, so the pause is never plotted as one huge interval; without the reset it would be",
+                          std::format(L"keys {}{}{}{}; reset: snapshot max {:.1f} ms, plotted max {:.1f} ms; no reset: snapshot max {:.1f} ms, plotted max {:.1f} ms; held frame: skipped {}, guard {:.1f} / {:.1f} ms, reset only {:.1f} / {:.1f} ms",
+                                      k1 ? 1 : 0, k2 ? 1 : 0, k3 ? 1 : 0, k4 ? 1 : 0, gR, pR, gN, pN, skipped, gG, pG, gH, pH));
+                }
                 // (7) FG step-down 4x -> 3x at 2.5 s (target 10.417 -> 13.889 ms): two target runs, stepping at the first new frame's column
                 std::vector<OsdFrameSample> sg;
                 for (int k = -48; k < 240; ++k) sg.push_back(Fr(k / 96.0, 10417));
