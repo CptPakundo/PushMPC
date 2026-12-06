@@ -31,6 +31,7 @@
 #include <security.h>
 #include <algorithm>
 #include <cstdio>
+#include <set>
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
@@ -476,7 +477,7 @@ int SelfTestFilter(const std::wstring& ax, const std::wstring& clsidStr) {
 // (flags 0: nothing recorded). 0 passed; 21/22 image; 23 does not load (missing or broken dependency); 24 ABI;
 // 25 no self-test export; 26 the GPU self-test failed; 27 no GPU adapter at all (inconclusive); 28 the self-test raised an
 // exception on this thread (caught; counted unless the installed core crashes there too). A crash on another thread still
-// ends the child with a raw code (counted).
+// ends the child with a raw code (counted). A new runtime also gets its own load check (29, SelfTestRuntime below).
 // SEH may not share a function with C++ objects that need unwinding (C2712): plain arguments only.
 static bool CallCoreSelfTest(PushCoreSelfTestFn fn, const wchar_t* root, char* report, uint32_t size, int* rc) {
     __try { *rc = fn(0, root, PUSHCORE_SELFTEST_BRIDGE, 0, report, size); return true; }
@@ -510,6 +511,99 @@ int SelfTestCore(const std::wstring& dll, const std::wstring& runtimeRoot = L"")
     if (!returned) { Out(L"core self-test crashed"); TerminateProcess(GetCurrentProcess(), 28); }
     if (rc == PUSHCORE_OK) return 0;
     return report.find("\"adapter\": \"none") != std::string::npos ? 27 : 26;
+}
+// The runtime's load check (29): every DLL its manifest lists is loaded from its own folder (its imports from that folder and
+// System32 only: no PATH, no ML-runtime folder, no setting read) and freed. One line per file into outFile, flushed as it goes,
+// "done" at the end: "ok <rel>", "fail <error> <rel>", "crash <rel>" (an exception on this thread: the child ends there, the
+// loader's state is unknown). 0 every DLL loads; 29 one does not; 30 no manifest or no list file. Loaded, not exercised: a fault
+// that shows only in a playback session is not seen here.
+static bool LoadFreeGuarded(const wchar_t* path, DWORD* err) {
+    __try {
+        HMODULE h = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        *err = h ? 0 : GetLastError();
+        if (h) FreeLibrary(h);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool IsDll(const std::wstring& rel) { return rel.size() > 4 && _wcsicmp(rel.c_str() + rel.size() - 4, L".dll") == 0; }
+int SelfTestRuntime(const std::wstring& dir, const std::wstring& outFile) {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX | SEM_NOGPFAULTERRORBOX);
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);   // a DLL's own LoadLibrary calls: System32 only, never PATH
+    Manifest m = ReadManifest(dir);
+    FILE* f = nullptr;
+    if (!m.valid || _wfopen_s(&f, outFile.c_str(), L"wb") != 0 || !f) return 30;
+    int rc = 0;
+    for (auto& mf : m.files) {
+        if (!IsDll(mf.rel)) continue;
+        const std::string rel = Narrow(mf.rel);
+        DWORD err = 0;
+        if (!LoadFreeGuarded(JoinPath(dir, mf.rel).c_str(), &err)) {
+            fprintf(f, "crash %s\n", rel.c_str()); fflush(f); fclose(f);
+            TerminateProcess(GetCurrentProcess(), 29);
+        }
+        if (err) { fprintf(f, "fail %lu %s\n", err, rel.c_str()); rc = 29; }
+        else fprintf(f, "ok %s\n", rel.c_str());
+        fflush(f);
+    }
+    fputs("done\n", f);
+    fclose(f);
+    return rc;
+}
+// a load-check list: lower-case relative path -> "ok" / "fail <error>" / "crash"; done = the list is complete
+std::map<std::wstring, std::string> ReadLoadList(const std::wstring& file, bool* done) {
+    std::map<std::wstring, std::string> r;
+    std::string text;
+    *done = false;
+    if (!ReadFileBytes(file, text)) return r;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t e = text.find('\n', pos);
+        if (e == std::string::npos) e = text.size();
+        std::string line = text.substr(pos, e - pos), verdict;
+        pos = e + 1;
+        if (line == "done") { *done = true; continue; }
+        size_t a = line.find(' ');
+        if (a == std::string::npos) continue;
+        verdict = line.substr(0, a); line = line.substr(a + 1);
+        if (verdict == "fail") { size_t b = line.find(' '); if (b == std::string::npos) continue; verdict += " " + line.substr(0, b); line = line.substr(b + 1); }
+        r[Lower(Widen(line))] = verdict;
+    }
+    return r;
+}
+// what the runtime check counts (empty = passed): a DLL of the installed runtime that the new manifest lacks and does not name
+// in its removed= key (|-separated relative paths); a DLL of the new runtime that does not load where the installed runtime's
+// same file did load or was absent. The same file failing in both = "not loadable here" (e.g. another vendor's driver DLL):
+// logged, not counted. A list cut short (a timeout or a crash on another thread) counts only through a fail line written before.
+// The first rule compares manifests only (files on disk that the installed manifest does not list are never looked at) and holds only
+// when the installed runtime's manifest is our packaging's own: a runtime taken over from an existing install (source "existing
+// install ...", extras "... from an existing install") or one without a manifest has no shipped file list to compare against, so
+// files it may lack are not checked for that update (one log line says so).
+std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const std::wstring& oldList, const std::wstring& newList) {
+    std::set<std::wstring> have, removed;
+    for (auto& f : newM.files) have.insert(Lower(f.rel));
+    const std::wstring rm = Widen(newM.get("removed"));
+    for (size_t p = 0; p <= rm.size();) {
+        size_t e = rm.find(L'|', p);
+        if (e == std::wstring::npos) e = rm.size();
+        if (e > p) removed.insert(Lower(rm.substr(p, e - p)));
+        p = e + 1;
+    }
+    const bool shipped = oldM.valid && oldM.get("component") == "runtime" && oldM.get("source").rfind("existing install", 0) != 0 &&
+                         oldM.get("extras").find("from an existing install") == std::string::npos;
+    if (!shipped)
+        Log::Write(L"runtime load check: the installed runtime was not packaged by PushMPC (no manifest of ours, or taken over from an existing install): files it may lack are not checked this time");
+    else for (auto& f : oldM.files)
+        if (IsDll(f.rel) && !have.count(Lower(f.rel)) && !removed.count(Lower(f.rel))) return L"the new runtime lacks " + f.rel + L" (self-test 29)";
+    bool oldDone = false, newDone = false;
+    auto o = ReadLoadList(oldList, &oldDone), n = ReadLoadList(newList, &newDone);
+    if (!newDone) Log::Writef(L"runtime load check: the list of the new runtime is incomplete (%zu files)", n.size());
+    for (auto& [rel, v] : n) {
+        if (v == "ok") continue;
+        auto it = o.find(rel);
+        if (it != o.end() && it->second != "ok") { Log::Write(L"runtime load check: " + rel + L" is not loadable here (" + Widen(v) + L"; the installed runtime: " + Widen(it->second) + L"): not counted"); continue; }
+        return L"a file of the new runtime does not load (self-test 29: " + rel + L", " + Widen(v) + L")";
+    }
+    return L"";
 }
 bool Regsvr(const std::wstring& ax, bool unregister) {
     std::wstring cmd = QuoteArg(SystemExe(L"regsvr32.exe")) + L" /s " + (unregister ? L"/u " : L"") + QuoteArg(ax);
@@ -564,6 +658,13 @@ int Apply() {
         baseline = RunChild(L"--selftest-core " + QuoteArg(coreDll) + L" " + QuoteArg(Dir(L"runtime")), 60000);
         Log::Writef(L"installed core start-up check -> %d", baseline);
     }
+    // a new runtime: the installed one's load check first (its list tells which files cannot load on this PC at all)
+    const bool runtimePending = std::any_of(pend.begin(), pend.end(), [](const Pending& p) { return p.name == "runtime"; });
+    const std::wstring rtOldList = JoinPath(Dir(L"staging"), L"runtime-check-installed.txt"), rtNewList = JoinPath(Dir(L"staging"), L"runtime-check-new.txt");
+    DeleteFileW(rtOldList.c_str()); DeleteFileW(rtNewList.c_str());
+    const Manifest rtOld = runtimePending ? ReadManifest(Dir(L"runtime")) : Manifest{};
+    if (runtimePending && rtOld.valid)
+        Log::Writef(L"installed runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(Dir(L"runtime")) + L" " + QuoteArg(rtOldList), 120000));
     Prog(90, L"Installing the update");
     // swap: <c> -> previous\<c>, staging -> <c>
     struct Swapped { std::string name; std::wstring dst, prev; bool hadOld; };
@@ -633,6 +734,11 @@ int Apply() {
             fail = coreChanged ? Format(L"the new core %s (self-test %d)", what, rc) : Format(L"the core does not start with the new runtime (self-test %d)", rc);
         }
     }
+    if (fail.empty() && runtimeChanged) {
+        Log::Writef(L"runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(Dir(L"runtime")) + L" " + QuoteArg(rtNewList), 120000));
+        fail = RuntimeVerdict(rtOld, ReadManifest(Dir(L"runtime")), rtOldList, rtNewList);
+    }
+    DeleteFileW(rtOldList.c_str()); DeleteFileW(rtNewList.c_str());
     if (!fail.empty()) {
         rollback(fail);
         DeleteFileW(Dir(L"pending.json").c_str());
@@ -756,7 +862,7 @@ bool Parse(int argc, wchar_t** argv) {
         auto next = [&](std::wstring& v) { if (i + 1 < argc) { v = argv[++i]; return true; } return false; };
         if (a == L"--check" || a == L"--download" || a == L"--apply" || a == L"--auto" || a == L"--status" || a == L"--register-task" ||
             a == L"--unregister-task" || a == L"--sync-task" || a == L"--version" || a == L"--help" || a == L"/?") g.command = a;
-        else if (a == L"--selftest-filter") { g.command = a; next(g.arg1); next(g.arg2); }
+        else if (a == L"--selftest-filter" || a == L"--selftest-runtime") { g.command = a; next(g.arg1); next(g.arg2); }
         else if (a == L"--selftest-core") { g.command = a; next(g.arg1); if (i + 1 < argc && std::wstring(argv[i + 1]).rfind(L"--", 0) != 0) next(g.arg2); }
         else if (a == L"--install-dir") next(g.installDir);
         else if (a == L"--reg-key") next(g.regKey);
@@ -787,6 +893,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (g.command == L"--version") { Out(PUSHMPC_UPDATER_VERSION_W); return 0; }
     if (g.command == L"--selftest-filter") return SelfTestFilter(g.arg1, g.arg2.empty() ? kFilterClsid : g.arg2);
     if (g.command == L"--selftest-core") return SelfTestCore(g.arg1, g.arg2);
+    if (g.command == L"--selftest-runtime") return SelfTestRuntime(g.arg1, g.arg2);
     if (!g.installDir.empty()) { wchar_t full[MAX_PATH * 4]; if (GetFullPathNameW(g.installDir.c_str(), MAX_PATH * 4, full, nullptr)) g.installDir = full; }
 
     SetUserAgent(L"PushMpcUpdater/" PUSHMPC_UPDATER_VERSION_W);
