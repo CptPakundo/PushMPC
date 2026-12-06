@@ -233,7 +233,10 @@ struct LadderCtl { LadderPos pos; int cap = 0; bool pending = false; double pend
                    // unchanged, rate held), the ask code; taken = landed (no re-ask); dead = gave up (the next down step is the half)
                    // P676: taken is the landed CODE (0 = none): a tighter (larger) code published later re-arms the rung, bounded by
                    // kLadderUpCapMax; after landed the ask (the cap) stays in force, after a give-up it falls back to the last landed code (0 = withdrawn)
-                   bool costPending = false; double costPendingMs = 0.0; int costAsk = 0; int costTaken = 0; bool costDead = false; };
+                   bool costPending = false; double costPendingMs = 0.0; int costAsk = 0; int costTaken = 0; bool costDead = false;
+                   // P764 (orchestrator 12-06): a failed LOWERING (the recovery's dearer ask gave up) blocks only further lowering on
+                   // this source; the down ask (a cheaper code under load) stays alive, so the upscaler step stays the first rung
+                   bool lowerDead = false; };
 // P629 (decision 0): the clean-time rule for half -> up, damped by re-entries of the half soon after leaving it upward: 16, 64, 120 windows
 inline int LadderHalfUpWins(const LadderCtl& c) { return Rung2UpCleanWinsFor(c.halfRetrips); }
 // invariant: a ladder cap needs a position at half or below (else the multiplier sticks at k/2 on full groups)
@@ -344,7 +347,10 @@ inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs, const 
         c.costPendingMs += dtMs < 0 ? 0.0 : dtMs;
         const CostPending h = CostPendingState(cs, c.costPendingMs);
         if (h == CostPending::Landed) { c.costPending = false; c.costPendingMs = 0.0; c.costTaken = c.costAsk; }
-        else if (h == CostPending::GiveUp) { c.costPending = false; c.costPendingMs = 0.0; c.costDead = true; c.costAsk = c.costTaken; }
+        else if (h == CostPending::GiveUp) {   // P764: a lowering (ask < taken) gives up into lowerDead, a down ask into costDead
+            if (c.costAsk < c.costTaken) c.lowerDead = true; else c.costDead = true;
+            c.costPending = false; c.costPendingMs = 0.0; c.costAsk = c.costTaken;
+        }
     }
     if (!c.pending) return c;
     c.pendingMs += dtMs < 0 ? 0.0 : dtMs;
@@ -374,10 +380,18 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
 }
 // P756 (C1, recovery order): the per-frame-cost ask comes back down one code at a time, LAST in the recovery (at full: level 0, no rung 2,
 // no half, no cap, nothing pending; the caller's clean-time rule gates it). taken N > 1 -> ask N-1 through the same pending / landed path
-// (the dearer graph is a rebuild; landed -> taken = ask; give-up -> ask back to taken and the rung dead = the existing backoff: the cheaper
-// graph keeps running, no new swap, no re-ask; orchestrator 12-06). taken 1 -> the memory clears (ask 0: Auto plans uncapped through its own
-// upgrade path). A dead cost rung lowers nothing
-inline bool LadderCostLowerOk(const LadderCtl& c) { return c.pos == LadderPos{} && c.cap <= 0 && LadderUpOk(c) && !c.costDead && c.costTaken > 0; }
+// (the dearer graph is a rebuild; landed -> taken = ask; give-up -> ask back to taken: the cheaper graph keeps running, no new swap, no
+// re-ask; P764: the give-up sets lowerDead, which blocks only further lowering on this source, never the down ask). taken 1 -> the memory
+// clears (ask 0: Auto plans uncapped through its own upgrade path). A dead cost rung or a failed lowering lowers nothing
+inline bool LadderCostLowerOk(const LadderCtl& c) { return c.pos == LadderPos{} && c.cap <= 0 && LadderUpOk(c) && !c.costDead && !c.lowerDead && c.costTaken > 0; }
+// P764: the cost ask's end in one tick (was = before the tick, nc = after): gave up = a dead bit newly set; landed = the pending ended otherwise
+struct LadderCostEnd { bool landed = false; bool gaveUp = false; };
+inline LadderCostEnd LadderCostEnded(const LadderCtl& was, const LadderCtl& nc)
+{
+    if (!was.costPending || nc.costPending) return {};
+    const bool g = (nc.costDead && !was.costDead) || (nc.lowerDead && !was.lowerDead);
+    return { !g, g };
+}
 // the clean time a lowering needs: the half's rule, damped (P508-style 16, 64, 120 windows) by down asks soon after a lowering (critic: else
 // lower -> land -> re-ask -> land -> lower loops with two rebuilds per cycle)
 inline int LadderCostLowerWins(const LadderCtl& c, int lowerRetrips) { const int a = LadderHalfUpWins(c), b = Rung2UpCleanWinsFor(lowerRetrips); return a > b ? a : b; }
@@ -393,17 +407,18 @@ inline LadderCtl LadderCtlNewGraph() { return {}; }
 // P683 (B2b-1): the per-frame-cost rung's memory beyond a new graph (the landing swap is itself one: LadderCtlNewGraph wipes the ctl;
 // since P721 LadderWordNewGraph keeps the word's ask unless a source change is pending). A filter member on the delivery thread; cleared on a source change. askEpoch = the word's epoch at
 // a fresh ask (pending false -> true), kept while it stays pending (B2b-2: landed = the capped plan runs on a later epoch)
-struct LadderCostMem { int ask = 0; bool pending = false; double pendingMs = 0.0; int taken = 0; bool dead = false; uint32_t askEpoch = 0; };
+struct LadderCostMem { int ask = 0; bool pending = false; double pendingMs = 0.0; int taken = 0; bool dead = false; uint32_t askEpoch = 0;
+                       bool lowerDead = false; };   // P764: survives a new graph, cleared by a source change (as dead)
 inline LadderCostMem LadderCostMemOf(const LadderCtl& c, LadderCostMem m, uint32_t epoch)
 {
     if (c.costPending && !m.pending) m.askEpoch = epoch;
-    m.ask = c.costAsk; m.pending = c.costPending; m.pendingMs = c.costPendingMs; m.taken = c.costTaken; m.dead = c.costDead;
+    m.ask = c.costAsk; m.pending = c.costPending; m.pendingMs = c.costPendingMs; m.taken = c.costTaken; m.dead = c.costDead; m.lowerDead = c.lowerDead;
     return m;
 }
 inline LadderCostMem LadderCostMemFor(const LadderCostMem& m, bool sourceChanged) { return sourceChanged ? LadderCostMem{} : m; }
 inline LadderCtl LadderCtlReseed(LadderCtl c, const LadderCostMem& m)
 {
-    c.costAsk = m.ask; c.costPending = m.pending; c.costPendingMs = m.pendingMs; c.costTaken = m.taken; c.costDead = m.dead;
+    c.costAsk = m.ask; c.costPending = m.pending; c.costPendingMs = m.pendingMs; c.costTaken = m.taken; c.costDead = m.dead; c.lowerDead = m.lowerDead;
     return c;
 }
 // P690 (B2b-2a): Auto -> delivery: what Auto saw under the ask. epoch = the word's epoch of Auto's tick, code = the pending ask it planned

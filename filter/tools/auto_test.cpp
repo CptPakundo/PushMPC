@@ -2472,9 +2472,38 @@ int main()
                           std::format(L"blocked {} half pending {} ask {}; arm ok {} pending {} ask {} taken {}", blocked, halfL.costPending, halfL.costAsk, LadderCostLowerOk(full), armL.costPending, armL.costAsk, armL.costTaken));
                     const LadderCtl landed = LadderCtlTick(armL, 2, 250.0, { false, false, true }), gave = LadderCtlTick(armL, 2, 250.0, { false, true, false });
                     check(!landed.costPending && landed.costTaken == 2 && landed.costAsk == 2 && !landed.costDead && LadderCostLowerOk(landed)
-                          && !gave.costPending && gave.costAsk == 3 && gave.costTaken == 3 && gave.costDead && !LadderCostLowerOk(gave) && LadderCostLower(gave).costAsk == 3,
-                          L"ladder (P756): taken 3 -> ask 2 -> landed taken 2 (may lower again); a give-up keeps code 3 running, the rung dead, no re-ask",
-                          std::format(L"landed pending {} taken {} ask {}; gave pending {} ask {} taken {} dead {}", landed.costPending, landed.costTaken, landed.costAsk, gave.costPending, gave.costAsk, gave.costTaken, gave.costDead));
+                          && !gave.costPending && gave.costAsk == 3 && gave.costTaken == 3 && !gave.costDead && gave.lowerDead && !LadderCostLowerOk(gave) && LadderCostLower(gave).costAsk == 3,
+                          L"ladder (P756/P764): taken 3 -> ask 2 -> landed taken 2 (may lower again); a give-up keeps code 3 running, no re-ask, lowering dead (the rung itself alive)",
+                          std::format(L"landed pending {} taken {} ask {}; gave pending {} ask {} taken {} dead {} lowerDead {}", landed.costPending, landed.costTaken, landed.costAsk, gave.costPending, gave.costAsk, gave.costTaken, gave.costDead, gave.lowerDead));
+                    // P764 (orchestrator 12-06): a failed lowering must not take away the upscaler step-down. The real chain: give-up ->
+                    // memory -> new graph -> re-seed -> overload (no fast model, a half available, Auto's cheaper code 4)
+                    {
+                        const LadderCostMem gm = LadderCostMemOf(gave, {}, 30);
+                        const LadderCtl rs = LadderCtlReseed(LadderCtlNewGraph(), gm);
+                        const RungAvail av{ false, 4, 4 };
+                        const LadderCtl dn = LadderCtlDown(rs, av, false);
+                        LadderCtl rsDead = rs; rsDead.costDead = true; const LadderCtl dnDead = LadderCtlDown(rsDead, av, false);   // arm: the old rung-wide dead
+                        check(rs.lowerDead && !rs.costDead && dn.costPending && dn.costAsk == 4 && dn.costAsk > dn.costTaken && dn.pos == rs.pos
+                              && !dnDead.costPending && !(dnDead.pos == rsDead.pos),
+                              L"ladder (P764): a failed lowering -> a later overload still asks a cheaper upscaler code before any frame-rate step (across a new graph); arm: a dead cost rung takes the next rung",
+                              std::format(L"reseed lowerDead {} dead {}; down pending {} ask {} taken {} pos kept {}; arm pending {} pos moved {}", rs.lowerDead, rs.costDead, dn.costPending, dn.costAsk, dn.costTaken, dn.pos == rs.pos, dnDead.costPending, !(dnDead.pos == rsDead.pos)));
+                        const LadderCostMem clr2 = LadderCostMemFor(gm, true);
+                        const LadderCtl rsSrc = LadderCtlReseed(LadderCtlNewGraph(), clr2);
+                        LadderCtl after = rsSrc; after.costAsk = 3; after.costTaken = 3;   // the same taken code on the new source
+                        // a down ask that later lands keeps the lowering blocked (lowerDead survives a landing); still no lowering
+                        const LadderCtl dnLand = LadderCtlTick(dn, 2, 250.0, { false, false, true });
+                        check(!LadderCostLowerOk(rs) && !LadderCostLowerOk(LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemFor(gm, false)))
+                              && dnLand.costTaken == 4 && dnLand.lowerDead && !LadderCostLowerOk(dnLand) && LadderCostLower(dnLand).costAsk == 4
+                              && !clr2.lowerDead && !rsSrc.lowerDead && LadderCostLowerOk(after) && LadderCostLower(after).costAsk == 2,
+                              L"ladder (P764): a failed lowering -> no new lowering on this source (after a re-seed and after a later down ask landed); arm: a source change clears it -> lowering again",
+                              std::format(L"reseed ok {}; landed taken {} lowerDead {} ok {}; source change lowerDead {} ok {}", LadderCostLowerOk(rs), dnLand.costTaken, dnLand.lowerDead, LadderCostLowerOk(dnLand), rsSrc.lowerDead, LadderCostLowerOk(after)));
+                        const LadderCostEnd eFail = LadderCostEnded(armL, gave), eLow = LadderCostEnded(armL, landed), eDown = LadderCostEnded(dn, dnLand);
+                        LadderCtl dnD = dn; const LadderCtl dnGave = LadderCtlTick(dnD, 2, 250.0, { false, true, false });
+                        const LadderCostEnd eDownGave = LadderCostEnded(dn, dnGave), eNone = LadderCostEnded(rs, rs);
+                        check(eFail.gaveUp && !eFail.landed && eLow.landed && !eLow.gaveUp && eDown.landed && !eDown.gaveUp && eDownGave.gaveUp && dnGave.costDead && !eDownGave.landed && !eNone.landed && !eNone.gaveUp,
+                              L"ladder (P764): the cost ask's end: a failed lowering reads as gave up (not landed); a down ask landing with lowering already dead reads as landed; a down give-up sets the rung dead",
+                              std::format(L"fail {}/{} lower-landed {}/{} down-landed {}/{} down-gave {}/{} dead {} none {}/{}", eFail.landed, eFail.gaveUp, eLow.landed, eLow.gaveUp, eDown.landed, eDown.gaveUp, eDownGave.landed, eDownGave.gaveUp, dnGave.costDead, eNone.landed, eNone.gaveUp));
+                    }
                     LadderCtl one; one.costAsk = 1; one.costTaken = 1; const LadderCtl clr = LadderCostLower(one);
                     const int w0 = LadderCostLowerWins(one, 0), w1 = LadderCostLowerWins(one, 1);
                     check(clr.costAsk == 0 && clr.costTaken == 0 && !clr.costPending && !clr.costDead && !LadderCostLowerOk(clr) && w0 == LadderHalfUpWins(one) && w1 > w0,

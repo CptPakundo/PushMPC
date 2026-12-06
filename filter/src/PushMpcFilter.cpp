@@ -5664,7 +5664,8 @@ void CPushMpcFilter::AdmissionTick()
         // that differs from the word is published again)
         const bool posOrCap = ladTop.publish;   // P681: the cost ask is in the word too
         const bool landed = m_ladder.pending && !nc.pending && !nc.halfDead, gaveUp = m_ladder.pending && !nc.pending && nc.halfDead;
-        const bool costLanded = m_ladder.costPending && !nc.costPending && !nc.costDead, costGaveUp = m_ladder.costPending && !nc.costPending && nc.costDead;
+        const pm::LadderCostEnd costEnd = pm::LadderCostEnded(m_ladder, nc);   // P764: from the transition (a failed lowering sets lowerDead, not costDead)
+        const bool costLanded = costEnd.landed, costGaveUp = costEnd.gaveUp;
         const int costAskWas = m_ladder.costAsk, costTakenWas = m_ladder.costTaken;   // P756: before the store (it overwrites m_ladder)
         const bool r2Was = m_ladder.pos.rung2On; const int capWas = m_ladder.cap;
         bool stored = true;
@@ -5687,7 +5688,7 @@ void CPushMpcFilter::AdmissionTick()
             if (nc.costTaken < costTakenWas) Log(std::format("FG ladder: upscaler step landed (recovery: cap code {} -> {}, the dearer per-frame graph runs at the same frame rate; window history cleared [P707]) [P756]", costTakenWas, nc.costTaken));
             else Log(std::format("FG ladder: upscaler step landed (cap code {}: the cheaper per-frame graph runs at the same frame rate; window history cleared [P707]) [P681]", nc.costTaken));
         }
-        if (costGaveUp && costAskWas < nc.costAsk) Log(std::format("FG ladder: upscaler step gave up (recovery: cap code {} did not land; the cheaper graph at code {} keeps running, the cost rung is dead on this source, no new swap) [P756]", costAskWas, nc.costAsk));
+        if (costGaveUp && costAskWas < nc.costAsk) Log(std::format("FG ladder: upscaler step gave up (recovery: cap code {} did not land; the cheaper graph at code {} keeps running, no new swap; no further lowering on this source, the upscaler step down stays the first rung [P764]) [P756]", costAskWas, nc.costAsk));
         else if (costGaveUp) Log(std::format("FG ladder: upscaler step gave up (cap code {}: no cheaper graph landed; the ask falls back to code {}) -> the next step down is the frame rate [P681]", costAskWas, nc.costAsk));
         }
     }
