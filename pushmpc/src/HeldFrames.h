@@ -1020,6 +1020,46 @@ inline std::vector<RepairGroup> PlanRepairs(uint64_t s, FrameAt frameAt, GridAt 
             std::vector<std::pair<std::pair<int, int>, uint32_t>> votes;
             for (uint32_t c : members) { bool f = false; for (auto& v : votes) if (v.first == k2[c]) { ++v.second; f = true; break; } if (!f) votes.push_back({k2[c], 1u}); }
             auto major = std::max_element(votes.begin(), votes.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
+            // the object's span must be one the group loop below can plan (its cadence cap, the gates over (d0, d1], the
+            // phase): measured on the engine test's held disc, the majority key's span crossed a cut frame and the whole
+            // drawing was lost while a key with a later d0 passed. When the majority's span fails and another voted key's
+            // passes, the best-voted passing key leads and the failing keys get no vote (else the cells holding them keep
+            // their dead key); when none passes nothing changes.
+            {
+                auto spanOk = [&](std::pair<int, int> kk) {
+                    const int a0 = kk.first, a1 = kk.second;
+                    if (uint64_t(a0) > s) return false;
+                    uint64_t d0 = s - uint64_t(a0); const uint64_t d1 = s + uint64_t(a1);
+                    uint32_t cap = kCadenceCap;
+                    if (hist) {
+                        // the object's own cells only (every third index, as the group loop's Median samples): the same
+                        // value as a scan over all n cells, without a full-grid pass per tried key
+                        std::vector<float> cv;
+                        for (uint32_t c : members) if (c % 3 == 0 && k2[c] == kk) { const float x = hist->At(c, s); if (x > 0.f) cv.push_back(x); }
+                        if (!cv.empty()) {
+                            std::nth_element(cv.begin(), cv.begin() + cv.size() / 2, cv.end());
+                            const float cc = cv[cv.size() / 2];
+                            if (cc >= 1.5f) cap = std::clamp<uint32_t>(uint32_t(std::lround(cc)) + 1, 2u, kCadenceCap);
+                        }
+                    }
+                    if (uint32_t(a0 + a1) > cap) { if (uint64_t(a1) >= cap) return false; d0 = d1 - cap; }
+                    for (uint64_t j = d0 + 1; j <= d1; ++j) { const RegionFrame* f = rfAt(j); if (!f || bad(f)) return false; }
+                    const float t = float(double(s - d0) / double(d1 - d0));
+                    return t > 0.f && t < 1.f;
+                };
+                if (!spanOk(major)) {
+                    std::vector<uint8_t> pass(votes.size(), 0);
+                    int bestPass = -1;
+                    for (size_t q = 0; q < votes.size(); ++q) {
+                        pass[q] = (votes[q].first != major && spanOk(votes[q].first)) ? 1 : 0;   // the majority already failed
+                        if (pass[q] && (bestPass < 0 || votes[q].second > votes[size_t(bestPass)].second)) bestPass = int(q);
+                    }
+                    if (bestPass >= 0) {
+                        major = votes[size_t(bestPass)].first;
+                        for (size_t q = 0; q < votes.size(); ++q) if (!pass[q]) votes[q].second = 0;
+                    }
+                }
+            }
             const uint32_t keepApart = std::max<uint32_t>(kLayerCells, uint32_t(members.size() / 4));
             // with the cadence history a second layer is kept apart only when its own cadence differs (two characters in
             // contact on twos and threes); the same cadence is the same object split by threshold flicker
