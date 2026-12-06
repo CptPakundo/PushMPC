@@ -156,7 +156,10 @@ foreach ($c in @(
     $got = ($lines | Where-Object { "$_" -match '^@@plan\|vendor=' } | ForEach-Object { "$_" -replace '^@@plan\|vendor=', '' }) -join ','
     $said = @($lines | Where-Object { "$_" -match 'graphics card changed' }).Count
     $wantSaid = [int]($c[0] -and $c[0] -ne $c[2])
-    Test-That ($got -eq $c[2] -and $said -eq $wantSaid) "runtime vendor, $($c[3]): $got (want $($c[2])), change line $said (want $wantSaid)"
+    # the change line names the cards present now (Intel too), not a fixed package pair
+    $cards = @(@($c[1].Split(';') | Where-Object { $_ } | ForEach-Object { @{ '10DE' = 'NVIDIA'; '1002' = 'AMD'; '8086' = 'Intel' }[$_.Split(':')[0]] }) | Where-Object { $_ } | Sort-Object -Unique) -join ' + '
+    $named = -not $wantSaid -or @($lines | Where-Object { "$_" -match [regex]::Escape("graphics card changed (now $cards)") }).Count -eq 1
+    Test-That ($got -eq $c[2] -and $said -eq $wantSaid -and $named) "runtime vendor, $($c[3]): $got (want $($c[2])), change line $said (want $wantSaid)$(if ($wantSaid) { ", names '$cards': $named" })"
 }
 $env:PUSHMPC_TEST_CONTROLLERS = $amd
 $got = "$(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst gpu-vendor -Machine -NoRegister -InstallDir $vd -Gpu NVIDIA)"

@@ -264,7 +264,7 @@ function Get-GpuVendorsPresent {
 # The runtime package's vendor: NVIDIA's package when an NVIDIA card is there, else AMD's (it serves AMD, Intel and others).
 # An installed runtime keeps its vendor while a card of that vendor is still there (a laptop with NVIDIA and AMD keeps the one
 # it has); after a swap to the other vendor (no card of the installed vendor left) an update or repair takes the new one.
-$GpuVendorChange = ''
+$GpuVendorChange = ''; $GpuCards = ''
 function Resolve-GpuVendor {
     if ($Gpu -ne 'Auto') { return $Gpu }
     $have = @(Get-GpuVendorsPresent)
@@ -276,7 +276,10 @@ function Resolve-GpuVendor {
     if (-not @($have | Where-Object { $_ -ne 'Other' }).Count) { return $old }   # no known card found: keep what is installed
     $keep = if ($old -eq 'NVIDIA') { $have -contains 'NVIDIA' } else { $have -contains 'AMD' -or $have -notcontains 'NVIDIA' }
     if ($keep) { return $old }
-    $script:GpuVendorChange = "graphics card changed ($old -> $fresh): the $fresh runtime replaces the $old one"
+    # named by the cards present now (the old card is not known, only the old package); AMD's package also serves Intel and others
+    $script:GpuCards = @($have | Where-Object { $_ -ne 'Other' }) -join ' + '
+    $serves = if ($fresh -eq 'AMD' -and $have -notcontains 'AMD') { "; it also serves $script:GpuCards graphics cards" } else { '' }
+    $script:GpuVendorChange = "graphics card changed (now $script:GpuCards): the $fresh runtime package replaces the $old one$serves"
     return $fresh
 }
 $GpuVendor = Resolve-GpuVendor
@@ -4074,8 +4077,9 @@ switch ($Action) {
         } finally { $mx.ReleaseMutex(); $mx.Dispose() }
     }
     'gpu-vendor' {
-        # which vendor's runtime package this PC takes (Resolve-GpuVendor); nothing is changed. -Machine: "@@plan|vendor=X"
-        if ($Machine) { M "plan|vendor=$GpuVendor" } else { Info "runtime package: $GpuVendor" }
+        # which vendor's runtime package this PC takes (Resolve-GpuVendor); nothing is changed. -Machine: "@@plan|vendor=X",
+        # after a card change also "@@plan|cards=<vendors present>" (e.g. "Intel", "Intel+NVIDIA") for the updater's log line
+        if ($Machine) { M "plan|vendor=$GpuVendor"; if ($GpuVendorChange -and $GpuCards) { M "plan|cards=$($GpuCards -replace ' \+ ', '+')" } } else { Info "runtime package: $GpuVendor" }
     }
     'autoplan' {
         # Auto's engine choice for this PC (nothing is changed); with -Machine "@@plan|key=value" lines

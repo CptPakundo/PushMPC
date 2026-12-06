@@ -208,7 +208,22 @@ std::string RuntimeVendor(const Installed& in) {
         Log::Writef(L"runtime vendor: the installer script did not say (exit %d): the installed %s runtime's vendor stays", rc, Widen(in.vendor).c_str());
         return in.vendor;
     }
-    if (v != in.vendor) Log::Writef(L"graphics card changed (%s -> %s): the update looks for the %s runtime", Widen(in.vendor).c_str(), Widen(v).c_str(), Widen(v).c_str());
+    if (v != in.vendor) {
+        // the cards present now (the script's cards=, known vendor names only; an older script does not send it)
+        const std::string cards = kv["cards"];
+        bool known = !cards.empty();
+        for (size_t s = 0; known && s <= cards.size();) {
+            size_t e = cards.find('+', s);
+            if (e == std::string::npos) e = cards.size();
+            const std::string t = cards.substr(s, e - s);
+            known = t == "NVIDIA" || t == "AMD" || t == "Intel";
+            s = e + 1;
+        }
+        if (known)
+            Log::Writef(L"graphics card changed (now %s): the update looks for the %s runtime package instead of the %s one", Widen(cards).c_str(), Widen(v).c_str(), Widen(in.vendor).c_str());
+        else
+            Log::Writef(L"runtime package for this PC's graphics card: %s instead of %s, the update looks for the %s runtime package", Widen(v).c_str(), Widen(in.vendor).c_str(), Widen(v).c_str());
+    }
     return v;
 }
 
