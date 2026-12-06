@@ -379,8 +379,10 @@ static void vfgAutoRealCache() {
         CHECK(!r.empty() && std::all_of(r.begin(), r.end(), isVfg));
         const auto c = pmml::choose(r, fps, k);
         CHECK(c.ok && pmml::isVfgTier(c.candidate.tier) && c.candidate.key() != bad);
-        const auto* best = pmvs::BestGatePassed(r, [](const pmml::Candidate& x) { return pmml::qualityRank(x); });
+        const auto* best = pmvs::BestGatePassed(r, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [](const pmml::ProbeResult& x) { return x.costMs(2); });
         CHECK(best && best->ok && best->candidate.key() != bad);
+        // P685: equal rank (the three sizes) -> the cheapest gate-passed row at the pinned multiplier
+        CHECK(best && std::none_of(r.begin(), r.end(), [&](const pmml::ProbeResult& x) { return pmvs::VfgGatePassed(x) && pmml::qualityRank(x.candidate) == pmml::qualityRank(best->candidate) && x.costMs(2) < best->costMs(2); }));
     }
     // fg_method PushFlow, and the off switch with a VFG word: never vfg*, either policy
     for (const char* m : {"PushFlow", "VFG-EMA"}) {

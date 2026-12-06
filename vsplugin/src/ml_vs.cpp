@@ -451,13 +451,16 @@ static void DropVfgNotGated(std::vector<pmml::ProbeResult>* r)
     r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0 && !VfgGatePassed(x); }), r->end());
 }
 
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly)
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned)
 {
     auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
     DropVfgWhenOff(&results);
     // Auto policy (backend.h kVfgEmaAutoEligible): opt-in only; vfgOnly callers (pushmpc_vs.cpp, the Mac) applied it with the fg_method argument
     if (!vfgOnly && !VfgEmaInAuto(ReadSetting("FgMethod"))) DropVfg(&results);
     else if (!vfgOnly && !IsVfgEmaMethod(ReadSetting("FgMethod"))) DropVfgNotGated(&results);   // Auto under the policy: gate-passed only
+    // vfgOnly not pinned (the Mac's Auto under the policy): gate-passed only too, as MlCreate (else a pre-gate row would
+    // select the ML route and MlCreate then drops it); vfgPinned: the caller's fg_method (argument, else setting) is a VFG word
+    if (vfgOnly && !vfgPinned) DropVfgNotGated(&results);
     if (vfgOnly) KeepVfg(&results);
     if (results.empty()) return -1;
     if (fps <= 1) fps = 23.976;
@@ -604,14 +607,13 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     // VFG-EMA alone (macOS Auto put it ahead of VideoToolbox): only its measured fit at this clip's size and rate (the
     // measured rate can differ from the one SelectBackend saw), never the unmeasured fallback below
     // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (the best-ranked candidate that passed
-    // its correctness gate), at x2 or the asked multiplier
+    // its correctness gate: backend.h BestGatePassed, the cheaper one on an equal rank), at x2 or the asked multiplier
     if (vfgPinned && decision.empty()) {
-        const pmml::ProbeResult* best = nullptr;
-        for (const auto& r : results)
-            if (r.ok && (!best || pmml::qualityRank(r.candidate) > pmml::qualityRank(best->candidate))) best = &r;
-        if (!best) return fail("fg_method " + method + ": no measurement of " + kVfgEmaName + " passed its correctness gate (" + chooseWhy + ")");
+        const int pinK = fixedK >= 2 ? wantK : 2;
+        const pmml::ProbeResult* best = BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
+        if (!best) return fail(VfgPinNoGateMessage(method, chooseWhy));
         o.backend = best->candidate.backend; o.tier = best->candidate.tier; o.vfgVariant = best->candidate.variant; flowOnce = best->candidate.flowOnce;
-        k = fixedK >= 2 ? wantK : 2;
+        k = pinK;
         decision = std::format("fg_method {} (your setting): {} x{}, below real time at the measured cost ({})", method, o.tier, k, chooseWhy);
     }
     const bool vfgAuto = vfgOnly && reqBackend.empty();

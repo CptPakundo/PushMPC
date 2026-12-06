@@ -182,10 +182,11 @@ public:
             if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; m_k = MlAutoK(fixedK, c.multiplier, fps, displayHz); decision = "Auto (measured by pmml_cli auto): " + c.why; }
             else if (vm.pinned) {
                 // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (never the quick PushFlow below)
-                const auto* best = pmvs::BestGatePassed(cached, [](const pmml::Candidate& x) { return pmml::qualityRank(x); });
+                const int pinK = fixedK >= 2 ? wantK : 2;
+                const auto* best = pmvs::BestGatePassed(cached, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
                 if (!best) { why = pmvs::VfgPinNoGateMessage(method, c.why); return false; }
                 po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant; m_flowOnce = best->candidate.flowOnce;
-                m_k = fixedK >= 2 ? wantK : 2;
+                m_k = pinK;
                 decision = "fg_method " + method + " (your setting): " + po.tier + " x" + std::to_string(m_k) + ", below real time at the measured cost (" + c.why + ")";
             }
             else decision.clear();

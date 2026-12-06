@@ -142,10 +142,11 @@ public:
             if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; k = pmvs::MlAutoK(fixedK, c.multiplier, srcFps, displayHz); decision = "Auto (measured at " + measuredAt + "): " + c.why; }
             else if (vm.pinned) {
                 // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (the best-ranked gate-passed candidate)
-                const auto* best = pmvs::BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); });
+                const int pinK = fixedK >= 2 ? wantK : 2;
+                const auto* best = pmvs::BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
                 if (!best) { why = pmvs::VfgPinNoGateMessage(method, c.why); return false; }
                 po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant; m_flowOnce = best->candidate.flowOnce;
-                k = fixedK >= 2 ? wantK : 2;
+                k = pinK;
                 decision = "fg_method " + method + " (your setting): " + po.tier + " x" + std::to_string(k) + ", below real time at the measured cost (" + c.why + ")";
             }
             else if (!explicitChoice) { why = "pmml's measured candidates do not fit this clip's frame budget (" + c.why + ")"; return false; }

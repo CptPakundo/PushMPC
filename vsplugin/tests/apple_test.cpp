@@ -311,7 +311,7 @@ static void TestSelection()
     // Each row has a sensitivity arm: the same input with one thing wrong must give a different answer.
     {
         struct Cand { std::string tier; int rank; std::string variant; };
-        struct Res { bool ok; Cand candidate; };
+        struct Res { bool ok; Cand candidate; double ms = 0; };   // ms: the measured cost (BestGatePassed's tie-break)
         const std::vector<Res> all = { { true, { "fast", 5, "" } }, { true, { "balanced", 6, "" } }, { true, { "vfg16", 16, "default" } }, { false, { "vfg18", 18, "default" } } };
         {   // P680: a pre-gate cache row (ok, no variant: written before the gate existed) never counts as gate-passed
             std::vector<Res> pre = { { true, { "balanced", 6, "" } }, { true, { "vfg17", 17, "" } } };
@@ -325,11 +325,27 @@ static void TestSelection()
         auto hasVfg = [](const std::vector<Res>& r) { for (const auto& x : r) if (x.candidate.tier.rfind("vfg", 0) == 0) return true; return false; };
         auto onlyVfg = [](const std::vector<Res>& r) { for (const auto& x : r) if (x.candidate.tier.rfind("vfg", 0) != 0) return false; return !r.empty(); };
         auto rank = [](const Cand& c) { return c.rank; };
+        auto cost = [](const Res& x) { return x.ms; };
         // pin: only vfg* stay (Auto's choose cannot pick the faster PushFlow), the gate-passed best is vfg16 (vfg18 failed its gate)
         auto r = all; auto p = ApplyVfgMethod(&r, "VFG-EMA", false, false, 1920, 1080);
         CHECK(p.pinned && p.error.empty() && onlyVfg(r) && r.size() == 2, "pin: only vfg* kept (%zu)", r.size());
-        const Res* b = BestGatePassed(r, rank);
+        const Res* b = BestGatePassed(r, rank, cost);
         CHECK(b && b->candidate.tier == "vfg16", "pin: best gate-passed vfg16: %s", b ? b->candidate.tier.c_str() : "none");
+        {   // P685: pinned, a pre-gate row (ok, no variant) with the highest rank is never the pick; the same row with its variant is
+            std::vector<Res> pre = { { true, { "vfg16", 16, "default" }, 5 }, { true, { "vfg17", 17, "" }, 5 } };
+            b = BestGatePassed(pre, rank, cost);
+            CHECK(b && b->candidate.tier == "vfg16", "pin: pre-gate vfg17 skipped: %s", b ? b->candidate.tier.c_str() : "none");
+            pre[1].candidate.variant = "default";
+            b = BestGatePassed(pre, rank, cost);
+            CHECK(b && b->candidate.tier == "vfg17", "sensitivity: vfg17 with its gate variant: %s", b ? b->candidate.tier.c_str() : "none");
+            // equal rank (the three VFG-EMA sizes): the cheapest; flip arm: costs reversed -> the pick follows the cost
+            std::vector<Res> tie = { { true, { "vfg540", 16, "default" }, 9 }, { true, { "vfg448", 16, "default" }, 4 }, { true, { "vfg384", 16, "default" }, 6 } };
+            b = BestGatePassed(tie, rank, cost);
+            CHECK(b && b->candidate.tier == "vfg448", "rank tie: cheapest vfg448: %s", b ? b->candidate.tier.c_str() : "none");
+            tie[0].ms = 4; tie[1].ms = 9;
+            b = BestGatePassed(tie, rank, cost);
+            CHECK(b && b->candidate.tier == "vfg540", "flip: costs reversed -> vfg540: %s", b ? b->candidate.tier.c_str() : "none");
+        }
         for (const char* wd : { "DmlVfg", "vfgema", " VfgPort ", "vfg-ema" }) { r = all; p = ApplyVfgMethod(&r, wd, false, false, 1920, 1080); CHECK(p.pinned && onlyVfg(r), "pin word %s", wd); }
         // P665: Auto (no pin word) keeps vfg* only under the Auto policy and only gate-passed ones; the policy is off (opt-in)
         r = all; p = ApplyVfgMethod(&r, "Auto", false, false, 1920, 1080);
@@ -364,7 +380,7 @@ static void TestSelection()
         CHECK(p.error.empty(), "sensitivity: measured: no error");
         // pinned, measured, none passed its gate: nullptr and the VapourSynth route's message
         std::vector<Res> bad = { { false, { "vfg16", 16, "default" } } };
-        CHECK(BestGatePassed(bad, rank) == nullptr, "no gate-passed candidate: none");
+        CHECK(BestGatePassed(bad, rank, cost) == nullptr, "no gate-passed candidate: none");
         CHECK(VfgPinNoGateMessage("DmlVfg", "x") == std::string("fg_method DmlVfg: no measurement of ") + kVfgEmaName + " passed its correctness gate (x)", "no-gate message");
         // ml_backend asked: the pin does not apply (as ml_vs.cpp: vfgPinned needs no ml_backend)
         r = all; p = ApplyVfgMethod(&r, "VFG-EMA", false, true, 1920, 1080);
@@ -381,7 +397,7 @@ static void TestSelection()
             CHECK(pick(r) == pick(failedFix) && pick(r) == "balanced", "(i) gate failed, policy %d: %s", int(pol), pick(r).c_str());
             // (iii) pin: VFG-EMA whatever the policy
             r = all; p = ApplyVfgMethod(&r, "VFG-EMA", false, false, 1920, 1080, pol);
-            CHECK(p.pinned && onlyVfg(r) && BestGatePassed(r, rank) && BestGatePassed(r, rank)->candidate.tier == "vfg16", "(iii) pin, policy %d", int(pol));
+            CHECK(p.pinned && onlyVfg(r) && BestGatePassed(r, rank, cost) && BestGatePassed(r, rank, cost)->candidate.tier == "vfg16", "(iii) pin, policy %d", int(pol));
             // (iv) PushFlow: never
             r = all; p = ApplyVfgMethod(&r, "PushFlow", false, false, 1920, 1080, pol);
             CHECK(!hasVfg(r) && pick(r) == "balanced", "(iv) PushFlow, policy %d", int(pol));

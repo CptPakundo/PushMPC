@@ -130,13 +130,17 @@ VfgMethodPick ApplyVfgMethod(std::vector<R>* r, const std::string& method, bool 
     return p;
 }
 // pinned VFG-EMA that does not keep up at the measured cost: the best-ranked candidate that passed its correctness gate
-// (.ok), nullptr when none did (then VfgPinNoGateMessage). rank: pmml::qualityRank on .candidate
-template <class R, class Rank>
-const R* BestGatePassed(const std::vector<R>& r, Rank rank)
+// (VfgGatePassed: a pre-gate cache row never counts), the cheaper one on an equal rank (the three VFG-EMA sizes share
+// one rank); nullptr when none passed (then VfgPinNoGateMessage). rank: pmml::qualityRank on .candidate; cost: on the
+// row (pmml::ProbeResult::costMs at the multiplier the pinned path runs)
+template <class R, class Rank, class Cost>
+const R* BestGatePassed(const std::vector<R>& r, Rank rank, Cost cost)
 {
     const R* best = nullptr;
-    for (const auto& x : r)
-        if (x.ok && (!best || rank(x.candidate) > rank(best->candidate))) best = &x;
+    for (const auto& x : r) {
+        if (!VfgGatePassed(x)) continue;
+        if (!best || rank(x.candidate) > rank(best->candidate) || (rank(x.candidate) == rank(best->candidate) && cost(x) < cost(*best))) best = &x;
+    }
     return best;
 }
 inline std::string VfgPinNoGateMessage(const std::string& method, const std::string& chooseWhy)

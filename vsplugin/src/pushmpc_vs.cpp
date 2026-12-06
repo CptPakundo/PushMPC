@@ -86,7 +86,7 @@ namespace pmvs {
 bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why, bool vfgOnly = false);
 bool MlRuntimePresent(const std::string& dir);
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a);
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly = false);
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly = false, bool vfgPinned = false);
 bool MlVfgSwitchedOff();   // VFG-EMA's off switch (ml_vs.cpp)
 }
 #endif
@@ -613,7 +613,8 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
 #ifdef PUSHMPC_APPLE
     // a Mac: VFG-EMA's measured fit for this clip (Auto puts it ahead of VideoToolbox when it fits at x2 or more):
     // the clip's size and rate from SelectBackend's optional arguments, or from Enhance's clip
-    if (lreq == "auto" && p.mlAvailable && (noVfg || p.mlVfgOff || !VfgEmaInAuto(!DataArg(in, a, "fg_method").empty() ? DataArg(in, a, "fg_method") : ReadSetting("FgMethod")))) p.mlVfgK = 0;   // the Auto policy or a VFG pin (fg_method argument, else the setting, as MlCreate)
+    const std::string vfgMethod = !DataArg(in, a, "fg_method").empty() ? DataArg(in, a, "fg_method") : ReadSetting("FgMethod");
+    if (lreq == "auto" && p.mlAvailable && (noVfg || p.mlVfgOff || !VfgEmaInAuto(vfgMethod))) p.mlVfgK = 0;   // the Auto policy or a VFG pin (fg_method argument, else the setting, as MlCreate)
     else if (lreq == "auto" && p.mlAvailable) {
         int w = 0, h = 0, e5 = 0;
         double fps = 0;
@@ -630,7 +631,7 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
             if (vi->fpsNum > 0 && vi->fpsDen > 0) fps = double(vi->fpsNum) / double(vi->fpsDen);
             a->freeNode(n);
         }
-        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true);
+        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true, IsVfgEmaMethod(vfgMethod));   // not pinned: gate-passed rows only
     }
 #endif
 #endif
