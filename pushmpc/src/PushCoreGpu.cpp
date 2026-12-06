@@ -1271,6 +1271,7 @@ struct PushCore {
         if (s < 2) return;
         // P499 (2b-2): with the meter on and no pinned levels, the strength = the meter's per-band levels of the current shot (one
         // frame-wide vector, both arms); before that shot's table (frame ~23 + worker time), on another shot and on clip abstain: 0 (passthrough)
+        bool stLog = false;   // P551: log the strength + uploaded constants once per levels change
         if (!gmm.sdPinned && grainMeterTest()) {
             const bool on = gmWorker && gmWorker->Levels(gmClock.shot, gmm.sd);
             if (!gmWorker) for (double& v : gmm.sd) v = 0;
@@ -1279,10 +1280,12 @@ struct PushCore {
                 veyra::log::info("pushcore", std::format("TEST ONLY grain merge: shot {} levels {} (from the meter) {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}", gmClock.shot,
                     on ? "on" : "off (no table for this shot yet / abstain / clean)", gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
                 for (int b = 0; b < 6; ++b) gmm.sdLast[b] = gmm.sd[b];
+                stLog = true;
             } else if (on && !std::equal(gmm.sd, gmm.sd + 6, gmm.sdLast)) {   // P510: the 4th triplet refines the early (3-triplet) levels: a driver reads the final ones here
                 for (int b = 0; b < 6; ++b) gmm.sdLast[b] = gmm.sd[b];
                 veyra::log::info("pushcore", std::format("TEST ONLY grain merge: shot {} levels refined (from the meter) {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}", gmClock.shot,
                     gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
+                stLog = true;
             }
         }
         {   // P525 TEST ONLY: one line per merge centre (shot, cuts, levels) for the cut gate; knob unset: nothing
@@ -1290,7 +1293,11 @@ struct PushCore {
             if (lvLog) veyra::log::info("pushcore", std::format("TEST ONLY grain merge levels: centre {} shot {} k {} cutsSeen {} mergeCuts {} levels {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g}",
                 s - 1, gmClock.shot, gmClock.k, cutsSeen.load(std::memory_order_relaxed), gmMergeCuts, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
         }
-        gq::Consts c = gq::MakeConsts(gmm.sd, vw, vh);
+        double st[6]; gq::MergeStrength(gmm.sd, gmm.sdPinned || !grainMeterTest(), st);   // P551: the merge's sD = kGrainMergeStrengthScale x the meter level
+        gq::Consts c = gq::MakeConsts(st, vw, vh);
+        if (stLog) veyra::log::info("pushcore", std::format("TEST ONLY grain merge strength: shot {} scale {:.17g} level {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} | consts sD {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} | 3sD {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g}",
+            gmClock.shot, gq::kGrainMergeStrengthScale, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5],
+            c.s2[0][3], c.s2[1][3], c.s2[2][3], c.s2[3][3], c.s2[4][3], c.s2[5][3], c.s2[0][2], c.s2[1][2], c.s2[2][2], c.s2[3][2], c.s2[4][2], c.s2[5][2]));
         const bool epEn = !gmm.sdPinned && grainMeterTest();   // P529: the epoch gate only when the levels come from the meter (pinned: shot-independent, the clock never runs)
         c.pad0 = gmm.epConsumed; c.pad1 = epEn ? 1u : 0u;
         imm->UpdateSubresource(gmm.cb.Get(), 0, nullptr, &c, 0, 0);
@@ -1361,6 +1368,7 @@ struct PushCore {
     struct Gm2Buf { ComPtr<ID3D11Buffer> b; ComPtr<ID3D11UnorderedAccessView> u; };
     struct Gm2State {
         bool init = false, broken = false, logged = false;
+        float lastW = -1.0f;   // P551: the =2 crop's last uploaded band-3 sD (strength log once per change)
         ComPtr<ID3D11ComputeShader> gh, gv, bm, wb, bl, pk, md, me, ca, fd, wc, px, qm, ci, warp, mf[4];
         // R7b-5e-2b (P476): the GPU phasecorr seed (kHlslPhaseCorr PC_TEX), only with D3D11 doubles + extended doubles; else the CPU seed
         bool pcGpu = false, sdPending = false; uint64_t sdFrame = 0;
@@ -2050,7 +2058,10 @@ struct PushCore {
             { ID3D11ShaderResourceView* const src[3] = {gm2.cropV[0].Get(), gm2.cropV[1].Get(), gm2.cropV[2].Get()}; const unsigned o0[3] = {};
               gm2Chain(gm2, src, o0, o0, raw[0], gpuSeed ? nullptr : seed, rf, fl); }
             // warp (gpuwarp's order) + the 4 merge passes with float Ws on the crop, into the crop out (centre crop first: chroma)
-            gq::Consts mc = gq::MakeConsts(gmm.sd, C, C);
+            double st2[6]; gq::MergeStrength(gmm.sd, gmm.sdPinned || !grainMeterTest(), st2);   // P551: same strength as the main merge
+            gq::Consts mc = gq::MakeConsts(st2, C, C);
+            if (mc.s2[3][3] != gm2.lastW) { gm2.lastW = mc.s2[3][3]; veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2 crop strength: level {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} | consts sD {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g}",
+                gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5], mc.s2[0][3], mc.s2[1][3], mc.s2[2][3], mc.s2[3][3], mc.s2[4][3], mc.s2[5][3])); }
             mc.pad0 = gmm.epConsumed; mc.pad1 = (!gmm.sdPinned && grainMeterTest()) ? 1u : 0u;   // P530: the epoch gate on the crop too (as the main merge; t7 = cutS bound above)
             imm->UpdateSubresource(gm2.cbM.Get(), 0, nullptr, &mc, 0, 0);
             Gm2Tex* ws[2] = {&gm2Mk(C, C, R32), &gm2Mk(C, C, R32)};

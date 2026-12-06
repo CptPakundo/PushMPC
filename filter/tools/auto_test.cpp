@@ -2328,6 +2328,15 @@ int main()
                 const pushmpc::grainmerge::Consts c0 = pushmpc::grainmerge::MakeConsts(sdZero, 64, 64);
                 bool g1 = true; for (int b = 0; b < 6; ++b) g1 = g1 && c0.s2[b][3] == 0.0f && c0.s2[b][0] == 0.0f;
                 check(g1, L"P499 G1 merge levels 0: every band's constant sD (.w) is 0 -> the merge pass takes its exact passthrough branch (GmV2: s.w == 0 -> Out = Gt)");
+                {   // P551: the merge strength = kGrainMergeStrengthScale (0.5) x the meter level on the WHOLE sD, bit for bit (power-of-two scale); a TEST sD (asIs) unchanged
+                    namespace gq = pushmpc::grainmerge; const double lvF[6] = {1, 2.5, 3.25, 9.3143495813, 0.75, 6}; double sh[6], sp[6];
+                    gq::MergeStrength(lvF, false, sh); gq::MergeStrength(lvF, true, sp);
+                    const gq::Consts cl = gq::MakeConsts(lvF, 64, 64), ch = gq::MakeConsts(sh, 64, 64), cp = gq::MakeConsts(sp, 64, 64);
+                    bool g6 = gq::kGrainMergeStrengthScale == 0.5 && std::memcmp(cp.s2, cl.s2, sizeof cl.s2) == 0;
+                    for (int b = 0; b < 6; ++b) g6 = g6 && ch.s2[b][3] == 0.5f * cl.s2[b][3] && ch.s2[b][2] == 0.5f * cl.s2[b][2] && ch.s2[b][0] == 0.25f * cl.s2[b][0] && ch.s2[b][1] == 0.25f * cl.s2[b][1] && ch.s2[b][3] > 0.0f;
+                    check(g6, L"P551 merge strength: 0.5 x level on all four constants (sD, 3 sD exactly half; sD^2, sD^2/2 exactly a quarter); a TEST sD as is",
+                          std::format(L"band 3 level {:.9g} -> sD {:.9g}, 3 sD {:.9g}", cl.s2[3][3], ch.s2[3][3], ch.s2[3][2]));
+                }
                 // P506: the worker on 4 tile threads (blocks appended in (t, j) order) + early publish once rule A decides (3 triplets)
                 {
                     auto bitsD = [](double a, double b) { return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b); };
