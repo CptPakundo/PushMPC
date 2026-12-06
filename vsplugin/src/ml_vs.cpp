@@ -450,7 +450,8 @@ int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, d
 {
     auto results = CachedResults(runtimeDir + "/pmml-autobench.json", width, height);
     DropVfgWhenOff(&results);
-    if (!VfgEmaInAuto(ReadSetting("FgMethod"))) DropVfg(&results);   // Auto policy (backend.h kVfgEmaAutoEligible): opt-in only
+    // Auto policy (backend.h kVfgEmaAutoEligible): opt-in only; vfgOnly callers (pushmpc_vs.cpp, the Mac) applied it with the fg_method argument
+    if (!vfgOnly && !VfgEmaInAuto(ReadSetting("FgMethod"))) DropVfg(&results);
     if (vfgOnly) KeepVfg(&results);
     if (results.empty()) return -1;
     if (fps <= 1) fps = 23.976;
