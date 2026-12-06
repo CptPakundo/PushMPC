@@ -87,7 +87,8 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
 bool MlRuntimePresent(const std::string& dir);
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a);
 // method: fg_method (the argument, else the FgMethod setting), the same one MlCreate decides from
-int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method);
+// fits (optional): true when a measured row MlCreate keeps runs in real time (false for the pinned x2 below real time)
+int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly, bool vfgPinned, const std::string& method, bool* fits = nullptr);
 bool MlVfgSwitchedOff();   // VFG-EMA's off switch (ml_vs.cpp)
 }
 #endif
@@ -635,7 +636,7 @@ BackendChoice Choose(const VSMap* in, VSCore* core, const VSAPI* a, bool forScri
             if (vi->fpsNum > 0 && vi->fpsDen > 0) fps = double(vi->fpsNum) / double(vi->fpsDen);
             a->freeNode(n);
         }
-        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true, IsVfgEmaMethod(vfgMethod), vfgMethod);   // not pinned: gate-passed rows only
+        if (w > 0 && h > 0) p.mlVfgK = MlMeasuredMultiplier(MlRuntimeDir(forScript ? nullptr : in, a), w, h, fps, e5 ? 0.0 : disp, true, IsVfgEmaMethod(vfgMethod), vfgMethod, &p.mlVfgFits);   // not pinned: gate-passed rows only
     }
 #endif
 #endif

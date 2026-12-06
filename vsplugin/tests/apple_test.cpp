@@ -317,6 +317,15 @@ static void TestSelection()
               cp.why.find("fits") == std::string::npos && cp.why.find("(measured)") == std::string::npos, "Mac pinned VFG-EMA text: %s", cp.why.c_str());
         pm.mlVfgPinned = false;
         CHECK(SelectBackend("auto", pm).why.find("fits on this Mac at x2 (measured)") != std::string::npos, "Mac measured fit text kept when not pinned");
+        // P759: pinned and the measured row keeps up: "your setting (x2, measured)"; pinned at the x2 below real time: "may not keep up"
+        pm.mlVfgPinned = true; pm.mlVfgFits = true;
+        const std::string fit = SelectBackend("auto", pm).why;
+        CHECK(fit.find("VFG-EMA is your setting (x2, measured)") != std::string::npos && fit.find("may not keep up") == std::string::npos && fit.find("fits") == std::string::npos,
+              "Mac pinned VFG-EMA that fits: measured: %s", fit.c_str());
+        pm.mlVfgFits = false;
+        const std::string slow = SelectBackend("auto", pm).why;
+        CHECK(slow.find("VFG-EMA is your setting (x2, may not keep up on this Mac)") != std::string::npos && slow.find("measured)") == std::string::npos,
+              "Mac pinned VFG-EMA below real time: may not keep up: %s", slow.c_str());
     }
     {   // P746 (a): Linux NVIDIA without VFG: a pinned VFG-EMA wins over the optical-flow tier at any multiplier
         BackendProbe nv; nv.nvidiaBuilt = nv.pushcoreLoaded = true; nv.nvidiaNoFg = true; nv.gpuFamily = 4; nv.mlBuilt = nv.mlAvailable = true;

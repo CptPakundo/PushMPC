@@ -66,6 +66,8 @@ struct BackendProbe {
     bool anyGpuDisabled = false;  // PUSHMPC_DISABLE_ANYGPUCORE=1: pushcore on RTX only (the old rule)
     bool mlVfgPinned = false;     // fg_method is a VFG word (IsVfgEmaMethod) and VFG-EMA is not switched off: the user's
                                   // setting wins (Linux PickInterp: over the optical-flow tier; Mac text: no "fits")
+    bool mlVfgFits = false;       // a measured VFG-EMA row runs this clip in real time (mlVfgK is a real fit, not the pinned
+                                  // x2 below real time): the Mac's pinned text says "measured", else "may not keep up"
 };
 inline bool IsRtxFamily(uint32_t f) { return f >= 1 && f <= 4; }
 // VFG-EMA's off switch (P60's name for the same network, every OS): environment PUSHMPC_DISABLE_DMLVFG=1, or the setting
@@ -218,7 +220,7 @@ template <class B> bool PinBackendMatches(const std::string& asked, const B& par
     const bool hasDevice = std::count(asked.begin(), asked.end(), ':') >= 3;
     return row.device == (hasDevice ? parsed.device : inUseDevice);
 }
-// held-pair bypass (P691, the mpv-native ML engines; every generator there): a contiguous, non-cut pair whose three planes
+// held-pair bypass (P691 on the mpv-native ML engines, since P750 on every route; every generator): a contiguous, non-cut pair whose three planes
 // differ by at most kHeldPairMaxCodes codes on EVERY sample (source bit depth: 1/255 at 8 bits, 1/1023 at 10) is a held
 // drawing: the frames between them are the nearer real frame (the cut branch), never the generator. Strict on purpose:
 // a lossy re-encode of a held drawing rarely stays within 1 code (the engines' Stats count the hits); a fade slower than
@@ -323,7 +325,8 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
         r.kind = BackendKind::Ml;
         r.mlVfg = true;
         r.interp = "vfg";   // pushmpc.vpy: Enhance with backend auto makes the same choice on the clip
-        r.why = "Auto: " + not_nv + (p.mlVfgPinned ? "; VFG-EMA is your setting (x" + std::to_string(p.mlVfgK) + ", may not keep up on this Mac)"
+        // pinned: "measured" only when the measured row keeps up (mlVfgFits), "may not keep up" for the x2 below real time
+        r.why = "Auto: " + not_nv + (p.mlVfgPinned ? "; VFG-EMA is your setting (x" + std::to_string(p.mlVfgK) + (p.mlVfgFits ? ", measured)" : ", may not keep up on this Mac)")
                                                    : "; VFG-EMA fits on this Mac at x" + std::to_string(p.mlVfgK) + " (measured)") + ": ml (" + kVfgEmaName +
                 (VfgEmaExperimental("") ? ", Experimental" : "") + (p.appleAvailable ? ", ahead of VideoToolbox)" : ")");
         return r;
