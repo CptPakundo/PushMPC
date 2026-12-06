@@ -1972,6 +1972,31 @@ int main()
                           L"flip damping (P508): a steady load the fast model absorbs: after the first return, at most 1 return per 30 s (>= 3 returns seen), no FG step",
                           std::format(L"120 s: returns new {} at {}(transitions {}); old rule {} at {}(transitions {}); factor 2: {} at {}(worst 30 s after the first: {})",
                               rn.size(), retStr(rn), flips(sNew, 0, 480), ro.size(), retStr(ro), flips(sOld, 0, 480), r2v.size(), retStr(r2v), worst30(r2v)));
+                    // P613 (P607 carried 2): time to the swap from the REAL replay trace: live(t) = the level sent at window 4t is rung 2 or an FG
+                    // step (the filter's liveOn), 1 s ticks into LiveRungAccum + Rung2SwapLatch (no swap open); oldRule = zeroed whenever off
+                    auto swapAt = [](const std::vector<int>& tr, bool oldRule) {
+                        LiveAccum acc; bool latched = false;
+                        for (int t = 0; 4 * t < int(tr.size()); ++t) {
+                            const bool lv = tr[size_t(4 * t)] != 0;
+                            acc = LiveRungAccum(acc, lv, t ? 1000.0 : 0.0, false);
+                            if (oldRule && !lv) acc.onMs = 0.0;
+                            latched = Rung2SwapLatch(latched, lv, acc.onMs, false, -1.0, false);
+                            if (latched) return t;
+                        }
+                        return -1; };
+                    const int aNew = swapAt(sNew, false), aOld = swapAt(sNew, true);
+                    check(aNew >= 12 && aNew < 112 && (aOld < 0 || aNew <= aOld),
+                          L"P613 T-A time to swap on the P508 12:100:20 replay (120 s): the summed live time swaps while the load runs, never later than the old rule",
+                          std::format(L"swap at {} s (old reset-on-off rule: {}){}", aNew, aOld, aNew == aOld ? L"; same tick: this trace does not discriminate (T-B does)" : L""));
+                    // T-B recurring: the real 12:3:20 trace (one short rung-2 visit) 3x back to back (60 s each; the gap > 30 s resets P508 anyway)
+                    std::vector<int> rec3; for (int rep = 0; rep < 3; ++rep) rec3.insert(rec3.end(), i3.begin(), i3.end());
+                    int v1end = 0; for (size_t i = 0; i < i3.size(); ++i) if (i3[i]) v1end = int(i / 4);
+                    int dwell = 0; for (size_t i = 0; i < i3.size(); i += 4) dwell += i3[i] != 0;
+                    const int bNew = swapAt(rec3, false), bOld = swapAt(rec3, true);
+                    check(bNew > v1end && bNew < 180, L"P613 T-B a recurring real load (the 12:3:20 replay every 60 s): the summed live time swaps on a later visit",
+                          std::format(L"live per visit {} s (1 s ticks), 1st visit ends {} s; swap at {} s (old rule {})", dwell, v1end, bNew, bOld));
+                    check(!(bOld > v1end && bOld < 180), L"P613 T-B sensitivity: the old reset-on-off rule never swaps on the recurring load (row FAILS)",
+                          std::format(L"old rule {}", bOld));
                 }
                 const int p1 = firstAt(fPer, 1), endPer = lastNonZero(fPer);
                 bool perStays = p1 >= 0; for (int i = p1; perStays && i < 88; ++i) perStays &= fPer[size_t(i)] == 1;
@@ -3327,6 +3352,17 @@ int main()
                   std::format(L"t11 latch {} q{}; t16 latch {}", c3[11].first, c3[11].second, c3[16].first));
             check(!c3ok(c3s), L"P607 C3 sensitivity: no apply hold (the P603 rule) -> cleared at 11 s, Decide flips back to Medium (row FAILS)",
                   std::format(L"t11 latch {} q{}", c3s[11].first, c3s[11].second));
+        }
+        // ---- P613 (P607 carried 3): a clean return clears the latch, but the summed live time stays: a returning load re-latches at the
+        // first tick back (live 0-11 s, latched 10 s, clean 12-19 s, live again from 20 s) ----
+        {
+            auto ret = [](int t) { return t < 12 || t >= 20; };
+            const auto r = replay(ret, off, -1, true, 25), rOld = replay(ret, off, -1, true, 25, 1);
+            auto ok = [](const std::vector<std::pair<bool, int>>& v) { return v[10].first && v[11].first && !v[12].first && !v[19].first && v[20].first && v[20].second == 0; };
+            check(ok(r), L"P613 R3 a returning load re-latches at the first tick back (cleared at 12 s on the clean return, latched again at 20 s, Low)",
+                  std::format(L"t12 latch {}; t20 latch {} q{}", r[12].first, r[20].first, r[20].second));
+            check(!ok(rOld), L"P613 R3 sensitivity: the old reset-on-off rule needs 10 s again (not latched at 20 s, row FAILS)",
+                  std::format(L"t20 latch {} q{}", rOld[20].first, rOld[20].second));
         }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {
