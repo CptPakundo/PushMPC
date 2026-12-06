@@ -243,12 +243,22 @@ inline RungAvail LadderAvailNow(const LadderCtl& c, RungAvail a) { if (c.halfDea
 // P667: the delivery tick's rung availability (the one owner; the rows call it too). halfPub = the published half, halfFor = the applied
 // multiplier it was computed from (one load), appliedNow = the applied multiplier now. With the cap off: no half computed for another
 // multiplier (a lift landing between the two loads) and none while a lifted cap has not left the screen yet (8 -> 4 -> 2 otherwise)
-inline RungAvail LadderAvailLive(const LadderCtl& c, bool fast, int halfPub, int halfFor, int appliedNow)
+// P681 (B2a): cost = Auto's published per-frame-cost code (m_ladderCostNext), through LadderAvailNow (dead / <= taken -> 0)
+inline RungAvail LadderAvailLive(const LadderCtl& c, bool fast, int halfPub, int halfFor, int appliedNow, int cost = 0)
 {
     int half = LadderHalfAvail(halfPub, appliedNow, c.cap);
     if (c.cap <= 0 && (halfFor != appliedNow || (c.liftedCap > 0 && appliedNow == c.liftedCap))) half = 0;
-    return LadderAvailNow(c, { fast, half });
+    return LadderAvailNow(c, { fast, half, cost });
 }
+// P681 (B2a): THE switch of the per-frame-cost rung's delivery side. Off: the deliverer passes cost 0 (identical behaviour). It stays off
+// until Auto plans under the ladder word's ask and the taken / dead memory survives the new graph the landing itself makes (B2b)
+inline constexpr bool kLadderCostLive = false;
+// P681: stepDown's early return: no ordinary step while the half or the cost rung is pending (the backstop still steps)
+inline bool LadderStepHeld(const LadderCtl& c, bool backstop) { return !backstop && (c.pending || c.costPending); }
+// P681 (rebuild rule, orchestrator 12-06): never two rebuilds at once. A pending cost rung goes first (no frame-rate change): the swap
+// latch (next = Rung2SwapLatch's value) yields to it unless its own rebuild is already in flight (asked or a swap open); Auto publishes
+// no cost code while a latch rebuild is in flight (the filter's Auto tick)
+inline bool LadderSwapLatchCostFirst(bool next, bool costPending, bool rebuildInFlight) { return next && (!costPending || rebuildInFlight); }
 // P667: the ladder cap a live apply carries (TryApplyLive's LadderMultStep): the raw ladder cap when it is the cap Decide got, else 0
 inline int LadderCapCarried(int raw, int resolved) { return raw > 0 && resolved == raw ? raw : 0; }
 // one step down. The backstop takes the old FG step at once (never waits for a pending half; a held cap stays, rank >= 2). Otherwise
@@ -468,22 +478,26 @@ inline int LadderSentConsistent(const AtomicBool& rung2On, const AtomicInt& leve
 // P659 (review p653 finding 1): the ladder's published state is ONE atomic word {graph epoch, cap, level, half, rung 2}, so a
 // step judged on an old graph's windows can never land on a new graph (the copier's new graph bumps the epoch, the tick's store
 // compare-exchanges the whole word it read) and rung 2 / the level / the half / the cap are never published apart
-struct LadderWord { uint32_t epoch = 0; LadderPos pos; int cap = 0; };
+// P681 (B2a): + the per-frame-cost rung's ask (costAsk, 0..7 in bits 2-4; codes <= kLadderUpCapMax) and whether it is pending (bit 5);
+// those bits were free, so a word with no cost packs to the same value as before
+struct LadderWord { uint32_t epoch = 0; LadderPos pos; int cap = 0; int costAsk = 0; bool costPending = false; };
 inline uint64_t LadderPack(const LadderWord& w)
 {
-    return (uint64_t(w.epoch) << 32) | (uint64_t(uint16_t(w.cap)) << 16) | (uint64_t(uint8_t(w.pos.level)) << 8) | (w.pos.halfOn ? 2u : 0u) | (w.pos.rung2On ? 1u : 0u);
+    return (uint64_t(w.epoch) << 32) | (uint64_t(uint16_t(w.cap)) << 16) | (uint64_t(uint8_t(w.pos.level)) << 8) | (w.costPending ? 0x20u : 0u)
+         | (uint64_t(w.costAsk & 7) << 2) | (w.pos.halfOn ? 2u : 0u) | (w.pos.rung2On ? 1u : 0u);
 }
 inline LadderWord LadderUnpack(uint64_t v)
 {
     LadderWord w; w.epoch = uint32_t(v >> 32); w.cap = int(uint16_t(v >> 16)); w.pos.level = int(uint8_t(v >> 8));
+    w.costAsk = int((v >> 2) & 7u); w.costPending = (v & 0x20u) != 0;
     w.pos.halfOn = (v & 2u) != 0; w.pos.rung2On = (v & 1u) != 0; return w;
 }
 // the tick's store: succeeds only if the word is still exactly the one the tick read (same epoch, same values); seen is advanced
 // on success so a later store in the same tick chains from it; false = a new graph came in between: nothing is published
 template <class AtomicU64>
-inline bool LadderWordStore(AtomicU64& word, uint64_t& seen, const LadderPos& pos, int cap)
+inline bool LadderWordStore(AtomicU64& word, uint64_t& seen, const LadderPos& pos, int cap, int costAsk = 0, bool costPending = false)
 {
-    LadderWord w = LadderUnpack(seen); w.pos = pos; w.cap = cap;
+    LadderWord w = LadderUnpack(seen); w.pos = pos; w.cap = cap; w.costAsk = costAsk; w.costPending = costPending;
     uint64_t expect = seen; const uint64_t next = LadderPack(w);
     if (!word.compare_exchange_strong(expect, next)) return false;
     seen = next; return true;

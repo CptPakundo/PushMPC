@@ -2361,6 +2361,43 @@ int main()
                       L"ladder cost rung (P676 ask after the pending): landed keeps the cap in force (ask 3, taken 3); a give-up withdraws it, back to the last landed code (arm: landed -> kept)",
                       std::format(L"landed ask {} taken {}; give-up ask {} dead {}; later give-up ask {} taken {}", l.costAsk, l.costTaken, g.costAsk, g.costDead, g2.costAsk, g2.costTaken));
             }
+            {   // P681 (B2a): the ladder word carries the cost ask; a word with no cost packs to the old value; a new graph clears the ask
+                const LadderWord base{ 9, { 1, true, true }, 4 };
+                const uint64_t oldVal = (uint64_t(9) << 32) | (uint64_t(4) << 16) | (uint64_t(1) << 8) | 2u | 1u;
+                LadderWord wc = base; wc.costAsk = 5; wc.costPending = true;
+                const LadderWord u = LadderUnpack(LadderPack(wc)), u7 = LadderUnpack(LadderPack({ 9, { 1, true, true }, 4, 7, false }));
+                std::atomic<uint64_t> w{ LadderPack(base) }; uint64_t seen = w.load();
+                const bool st = LadderWordStore(w, seen, { 0, true, false }, 0, 3, true);
+                const LadderWord ws = LadderUnpack(w.load());
+                LadderWordNewGraph(w, -1); const LadderWord wn = LadderUnpack(w.load());
+                check(LadderPack(base) == oldVal && LadderPack(wc) != oldVal && u.costAsk == 5 && u.costPending && u.epoch == 9 && u.cap == 4 && u.pos == base.pos
+                      && u7.costAsk == 7 && !u7.costPending && st && ws.costAsk == 3 && ws.costPending && wn.costAsk == 0 && !wn.costPending && wn.epoch == 10,
+                      L"ladder word (P681): cost ask + pending round-trip, other fields intact; no cost = the old value (arm: cost bits set differ); a new graph clears the ask",
+                      std::format(L"old {} cost {}; ask {} pending {}; ask 7 {}; stored {} ask {} {}; new graph ask {} {} epoch {}", LadderPack(base) == oldVal, LadderPack(wc) != oldVal,
+                                  u.costAsk, u.costPending, u7.costAsk, st, ws.costAsk, ws.costPending, wn.costAsk, wn.costPending, wn.epoch));
+            }
+            {   // P681 (B2a): the delivery tick passes the published code; dead / taken zero it; the hold and the rebuild rule
+                LadderCtl c, dead, taken; dead.costDead = true; taken.costTaken = 3;
+                const RungAvail a = LadderAvailLive(c, false, 0, 8, 8, 3), a0 = LadderAvailLive(c, false, 0, 8, 8);
+                const bool pass = a.cost == 3 && a0.cost == 0 && LadderAvailLive(dead, false, 0, 8, 8, 3).cost == 0 && LadderAvailLive(taken, false, 0, 8, 8, 3).cost == 0
+                                  && LadderAvailLive(taken, false, 0, 8, 8, 4).cost == 4;
+                const LadderCtl asked = LadderCtlDown(c, a, false), plain = LadderCtlDown(c, a0, false);
+                check(pass && asked.costPending && asked.costAsk == 3 && asked.pos == LadderPos{} && !plain.costPending,
+                      L"ladder cost rung (P681 delivery): the published code reaches the gate (full, no fast -> ask 3); dead / taken 3 -> 0, code 4 re-arms (arm: cost 0 -> no ask)",
+                      std::format(L"cost {} (none {}); dead {} taken {} / 4: {}; asked {} {}; arm {}", a.cost, a0.cost, LadderAvailLive(dead, false, 0, 8, 8, 3).cost,
+                                  LadderAvailLive(taken, false, 0, 8, 8, 3).cost, LadderAvailLive(taken, false, 0, 8, 8, 4).cost, asked.costPending, asked.costAsk, plain.costPending));
+                LadderCtl half; half.pending = true;
+                check(LadderStepHeld(asked, false) && !LadderStepHeld(asked, true) && LadderStepHeld(half, false) && !LadderStepHeld(c, false),
+                      L"ladder (P681 stepDown hold): no ordinary step while the cost rung (or the half) is pending; the backstop steps (arm: nothing pending -> steps)",
+                      std::format(L"cost {} backstop {} half {} none {}", LadderStepHeld(asked, false), LadderStepHeld(asked, true), LadderStepHeld(half, false), LadderStepHeld(c, false)));
+                // rebuild rule: the latch yields to a pending cost rung unless its own rebuild is in flight
+                const bool yield = !LadderSwapLatchCostFirst(true, true, false), keep = LadderSwapLatchCostFirst(true, true, true),
+                           sets = LadderSwapLatchCostFirst(true, false, false), off = !LadderSwapLatchCostFirst(false, false, true);
+                check(yield && keep && sets && off,
+                      L"ladder (P681 rebuild rule): cost pending + no latch rebuild -> the latch waits (arms: rebuild in flight -> kept; no cost pending -> sets)",
+                      std::format(L"yield {} keep {} sets {} off {}", yield, keep, sets, off));
+                check(!kLadderCostLive, L"ladder (P681): the cost rung's delivery switch is OFF until Auto plans under the ask and the memory survives the new graph (B2b)");
+            }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
         // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs
