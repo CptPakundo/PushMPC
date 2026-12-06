@@ -152,9 +152,14 @@ jobs:
             $h = (Get-FileHash $arc -Algorithm SHA256).Hash
             if ($h -ne $sha) { "MISMATCH $asset actual $h"; $bad++; continue }
             $x = Join-Path $env:RUNNER_TEMP "x-$file"; New-Item -ItemType Directory -Force $x | Out-Null
-            & "$env:SystemRoot\System32\tar.exe" -xf $arc -C $x $member
+            $tar = "$env:SystemRoot\System32\tar.exe"
+            "stock $((& $tar --version) -join ' ')"
+            & $tar -xf $arc -C $x $member 2>&1 | Out-Host
             $f = Join-Path $x $member.Replace('/', '\')
-            if (-not (Test-Path -LiteralPath $f)) { "tar.exe did not unpack $member from $asset"; $bad++; continue }
+            # stock tar.exe reads LZMA 7z only with liblzma (Windows 11 23H2+); the installer then needs 7-Zip: say which tool unpacked
+            if (Test-Path -LiteralPath $f) { "unpacked by stock tar.exe: $asset" }
+            else { "::warning::stock tar.exe could not unpack $asset on this image (the installer needs 7-Zip here)"; 7z x -y "-o$x" $arc $member | Out-Null; if (Test-Path -LiteralPath $f) { "unpacked by 7z: $asset" } }
+            if (-not (Test-Path -LiteralPath $f)) { "neither tar.exe nor 7z unpacked $member from $asset"; $bad++; continue }
             $fh = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash; $fl = (Get-Item -LiteralPath $f).Length
             if ($fh -ne $msha -or $fl -ne [int64]$msize) { "MISMATCH $file actual $fh $fl"; $bad++ } else { "OK $asset -> $file" }
           }

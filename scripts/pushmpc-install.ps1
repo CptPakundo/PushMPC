@@ -979,7 +979,7 @@ $RuntimeFileHashesAmd = @{
     # runtime\amd-vfg (subset 4): DirectML.dll = DirectML 1.15.4 x64 (CRC-32 92489BC5 in the package = the NuGet file's, SHA-256 below);
     # nvVFXVideoFrameGeneration.dll: same size and CRC-32 (033C0E0E) as NVIDIA's runtime\nvidia-vfg copy pinned below. onnxruntime.dll and
     # onnxruntime_providers_shared.dll (ONNX Runtime 1.24.4): SHA-256 = Veyra's RifeDownload.cpp pins (NuGet 1.24.4), proved 2026-12-06 on
-    # NVIDIA 2.2.4's runtime\vfg-dml members (bytes read and hashed); the AMD members have the same size and CRC-32 (C44E532D, EF428BFA).
+    # AMD 2.2.4's runtime\amd-vfg members and NVIDIA 2.2.4's runtime\vfg-dml members (bytes range-read from the packages and hashed).
     'runtime\amd-vfg\DirectML.dll' = '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776'
     'runtime\amd-vfg\onnxruntime.dll' = 'E7EEDEC6A6F26DC39DC948276A75EF6D2BEE3FFF944D874CEED0BBD3B97BFF40 17328152'
     'runtime\amd-vfg\onnxruntime_providers_shared.dll' = '265C8DAF29637CB259CAC8BE9F08F2CD45F3883F0F0E4949CBFDDD5B4CBEC3B6 22040'
@@ -1039,7 +1039,7 @@ $RuntimeFileHashesNvidia = @{
     'runtime\nvidia-vfg\nvVFXVideoSuperRes.dll' = '93601175949D0F5B5C033D6C9E58CA465A45EF1DD961EAEA34D4FFB979F72850 42608'
     'runtime\nvidia-vfg\NVVideoEffects.dll' = 'C6B042FC57BDB6BEA88C9C52CB951582377D3F1643ACF52A52D197195A1EA8F4 104560'
     # runtime\vfg-dml (subset 4; Veyra 2.2.4): ONNX Runtime 1.24.4 read from the package and hashed 2026-12-06 (= RifeDownload.cpp's pins);
-    # DirectML.dll has the same size and CRC-32 (92489BC5) as the NuGet DirectML 1.15.4 file pinned for AMD and PushFlow.
+    # DirectML.dll read and hashed the same day: the NuGet DirectML 1.15.4 file pinned for AMD and PushFlow.
     'runtime\vfg-dml\DirectML.dll' = '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776'
     'runtime\vfg-dml\onnxruntime.dll' = 'E7EEDEC6A6F26DC39DC948276A75EF6D2BEE3FFF944D874CEED0BBD3B97BFF40 17328152'
     'runtime\vfg-dml\onnxruntime_providers_shared.dll' = '265C8DAF29637CB259CAC8BE9F08F2CD45F3883F0F0E4949CBFDDD5B4CBEC3B6 22040'
@@ -1637,7 +1637,7 @@ function Add-RifeRuntime([string]$dest) {
         if (Expand-RifeModel $m $arc $out) { $ok++ } else { Warn "$($m.Asset): $($m.File) could not be unpacked or does not match its pin" }
     }
     if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $src; RIFE 4.26 for 2X, 4.22 lite for 3X)" }
-    else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier (a repair fetches them again)" }
+    else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier until the runtime is built again (its next update; 7z needs Windows 11 23H2+ tar.exe or 7-Zip)" }
 }
 function Add-HelixSr([string]$dest) {
     if ($ExperimentalExtras -eq 'No') { return }
