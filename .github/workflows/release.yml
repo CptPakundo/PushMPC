@@ -78,7 +78,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The component workflows (except VLC: its module tests run) run with tests: false here: only their build and package jobs plus a smoke test per
+  # The component workflows (except VLC part release: its module tests run) run with tests: false here: only their build and package jobs plus a smoke test per
   # artifact (their full test suites run on push and dispatch of those workflows). Each is called twice:
   #   part release: what the build and linux jobs take (they wait only for these);
   #   part extra:   the pieces that are separate release assets (macOS VLC module, the mpv AppImage, Plex for Mac,
@@ -94,7 +94,7 @@ jobs:
   vlc-extra:
     if: ${{ format('{0}', inputs.components) != 'false' }}
     uses: ./.github/workflows/vlc-plugin.yml
-    with: { tests: true, part: extra }     # the macOS VLC module cases (step-level tests gate in vlc-plugin.yml's macos job)
+    with: { tests: false, part: extra }    # stays false: its macos test steps download the clips artifact, and clips does not run in part extra
 
   # the native mpv route (mpv-native.yml): the runtime hook for distro mpv (Linux tarballs), PushMPC's own mpv build
   # for Windows (a release asset) and the Plex proxy; extra: the Linux AppImage and the Plex for Mac bundle
