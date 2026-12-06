@@ -23,7 +23,12 @@ sets itself up for your graphics card and display.
 ### Picture
 
 - Frame generation up to 16x: NVIDIA frame generation, DLSS frame generation, PushFlow (PushFPS's AI frame generation),
-  FSR and AMD Fluid Motion, whichever your card runs best.
+  FSR and AMD Fluid Motion, whichever your card runs best. On RTX 20 cards, DLSS frame generation comes from a community
+  build (Experimental): PushMPC tries it once and keeps it only if that works.
+- VFG High model (community port, Experimental): in mpv and the players on PushMPC's mpv route, NVIDIA's frame
+  generation model can run where its files are installed; Auto picks it only when its measurement shows it keeps up.
+- On Windows, Setup installs RIFE (its models and runtime) automatically.
+- PushMPC measures compression damage in the picture and writes it to its log. It doesn't change any setting yet.
 - A scene-cut guard for every method, so a new shot starts on its own frame. Sudden changes of the picture's shape are
   handled like cuts. A sudden change of light across a picture that is otherwise still (a flash to white, a blackout)
   is held and then switched, never blended; when the camera or the picture moves, new frames keep coming through
@@ -112,8 +117,10 @@ Engine: Veyra 2.2.4 with PushMPC changes (it carries the frame generation and sh
   example with vspipe), interlaced video and film in a TV signal pass through unchanged.
 - In mpv, deinterlacing or restoring film starts a few seconds into the file, once the picture is measured, and not
   when saving a video with mpv (`--o`).
-- Mac noise reduction (`CleanUp=On`, macOS 26) is new and hasn't run on a real Mac yet. It is off by default and not
-  used in VLC.
+- Mac noise reduction (`CleanUp=On`, macOS 26) is Experimental: it hasn't run on a real Mac yet. It is off by default
+  and not used in VLC.
+- Experimental, not yet confirmed on the hardware it is for: DLSS frame generation on RTX 20 (community build), the
+  VFG High model (community port), and on RTX 40 the faster Low model a late frame can use at High.
 - Capture mode is a little behind the sound (set the player's audio delay to about +80 ms) and can't show
   copy-protected video.
 - In mpv through VapourSynth, very high multipliers at 4K can be limited by copying frames; PushMPC's own mpv and the

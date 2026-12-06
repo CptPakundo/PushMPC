@@ -89,12 +89,16 @@ PushMPC works on any graphics card that runs DirectX 12 (Windows) or Vulkan (Lin
 |---|---|---|
 | **GeForce RTX 50** | NVIDIA frame generation up to 16x | RTX Video Super Resolution |
 | **GeForce RTX 40** 🧪 | NVIDIA frame generation up to 16x | RTX Video Super Resolution |
-| **GeForce RTX 30 / 20** 🧪 | NVIDIA frame generation (RTX 30), DLSS frame generation, PushFlow | RTX Video Super Resolution |
+| **GeForce RTX 30 / 20** 🧪 | NVIDIA frame generation (RTX 30), DLSS frame generation (on RTX 20 through a community build, Experimental), PushFlow | RTX Video Super Resolution |
 | **GeForce GTX 16 / 10** 🧪 | PushFlow, FSR | RTX Video Super Resolution (GTX 16) or NIS |
 | **Radeon RX 6000 / 7000 / 9000** 🧪 | PushFlow, FSR, AMD Fluid Motion | FSR |
 | **Radeon RX 5000, Intel Arc, Snapdragon X** 🧪 | PushFlow, FSR | FSR or NIS |
 
-PushFlow is PushFPS's AI frame generation. If your card can run a feature, you get it; Auto picks the best mix. So far
+PushFlow is PushFPS's AI frame generation. If your card can run a feature, you get it; Auto picks the best mix. On RTX 20
+cards, DLSS frame generation comes from a community build: PushMPC tries it once and keeps it only if that first try
+works, otherwise it uses PushFlow. In mpv, PushMPC can also run the VFG High model, a community port of NVIDIA's frame
+generation model, where its files are installed; Auto picks it only when its measurement shows it keeps up. Both are Experimental:
+built in, but not yet confirmed on the hardware they are for. So far
 PushMPC has been tried by hand only on a GeForce RTX 50 card, on Windows. The cards marked 🧪 are a preview: Auto
 checks what your card runs well and picks from that, but PushMPC hasn't been tried on such a card yet. On Linux, RTX
 cards use NVIDIA's frame generation and Super Resolution when the driver offers them, and other cards get PushFlow or
@@ -259,9 +263,11 @@ More in the [changelog](CHANGELOG.md).
 
 PushMPC stands on the work of others:
 
-- **[PushFPS](https://github.com/DosukaSOL/PushFPS)** by DosukaSOL: the video engine at PushMPC's heart (GPL-3.0).
-- **[Veyra](https://github.com/Likely7/Veyra-NRVideo)** by Likely7: the runtime package with the NVIDIA and AMD parts
-  (GPL-3.0). Setup downloads it from Veyra's own release.
+- **[Veyra](https://github.com/Likely7/Veyra-NRVideo)** by Likely7: the video engine at PushMPC's heart (Veyra 2.2.4 with
+  PushMPC changes) and the runtime package with the NVIDIA and AMD parts (GPL-3.0). Setup downloads the runtime from
+  Veyra's own release.
+- **[PushFPS](https://github.com/DosukaSOL/PushFPS)** by DosukaSOL: the frame generation and sharpening parts the engine
+  carries, PushFlow, and capture mode (GPL-3.0).
 - **[MPC-HC](https://github.com/clsid2/mpc-hc)**, **[MPC Video Renderer](https://github.com/Aleksoid1978/VideoRenderer)**,
   **[LAV Filters](https://github.com/Nevcairiel/LAVFilters)**, **[mpv](https://mpv.io)**, **[VLC](https://www.videolan.org)**,
   **[Kodi](https://kodi.tv)** and **[VapourSynth](https://www.vapoursynth.com)**: the players and tools PushMPC plugs
