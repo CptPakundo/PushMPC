@@ -81,6 +81,16 @@ inline double RunFps(const VSVideoInfo& declared)
     ApplyMeasuredRate(v);
     return RateOf(v);
 }
+// P798: RunFps for a clip known only by its numbers (pushmpc.SelectBackend's width / height / bits / fpsnum / fpsden): the
+// fields StreamKey reads, so the script's estimate finds the rate MlCreate remembered for the same stream. bits 0 (a script
+// without it) matches no stream: the declared rate, as before. A rate missing on either side: 0/0 (none declared)
+inline double RunFpsOf(int width, int height, int bits, int64_t fpsNum, int64_t fpsDen)
+{
+    VSVideoInfo v{};
+    v.width = width; v.height = height; v.format.bitsPerSample = bits;
+    if (fpsNum > 0 && fpsDen > 0) { v.fpsNum = fpsNum; v.fpsDen = fpsDen; }
+    return RunFps(v);
+}
 
 class VsContent {
 public:
