@@ -50,6 +50,11 @@ tags=$(python3 -c "import json,sys,re; print(' '.join(t['tag'] for t in json.loa
 for tag in $tags; do
     commit=$(python3 -c "import json,sys; print([t['commit'] for t in json.load(open(sys.argv[1]))['hookTags'] if t['tag']==sys.argv[2]][0])" "$pins" "$tag")
     fetch_commit "$src" "$commit" https://git.ffmpeg.org/ffmpeg.git "$tag" || exit 1   # by commit (the pin), never by tag name alone
+    # n5.1.11 added cfg_format / cfg_w / cfg_h to the link with no libavfilter version bump; the proxy here picks its build
+    # by version alone, so such a tree would replace the 8.44.100 build that FFmpeg 5.1 .. 5.1.10 need: skipped
+    if grep -qs 'int cfg_format, cfg_w, cfg_h;' "$src/libavfilter/avfilter.h" "$src/libavfilter/avfilter_internal.h"; then
+        echo "$tag: skipped (the link layout with the cfg fields; this proxy has no layout selector)"; continue
+    fi
     build_tree "$tag" "$commit"
 done
 # master snapshots (by commit, from the GitHub mirror, which serves single commits)

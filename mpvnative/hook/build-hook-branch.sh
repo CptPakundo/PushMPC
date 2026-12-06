@@ -1,7 +1,9 @@
 #!/bin/bash
 # build-hook-branch.sh <branch, e.g. n6.1> <src dir> <out dir>: the hook's private libavfilter for EVERY tag of one FFmpeg
 # branch pinned in mpvnative/pins.json (hookTags), one after another in one tree. Each tag gives
-# libpushmpc-avfilter-<its libavfilter version>.so; tags of the same version give the same file (the later one stays).
+# libpushmpc-avfilter-<its libavfilter version><layout>.so (build-hook.sh: "-cfg" for the trees with the link's cfg fields,
+# FFmpeg n5.1.11 / n6.1.7 / n7.1.6 and newer): one file per (version, link layout); tags with the same file name give the
+# same file (the later one stays; build-hook.sh fails if their link structs differ).
 # FFB_CACHE (optional): a folder that keeps each tag's built tree between runs (ffbuild-cache.sh), so a filter change
 # recompiles vf_pushmpc.o and relinks instead of configuring and building the whole tag again.
 set -euo pipefail
