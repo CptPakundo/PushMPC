@@ -1787,9 +1787,11 @@ struct PushCore {
     // group 13 + level * 6 + kernel. Unset: the P545 marks only.
     static constexpr int kGmPN = 13 + 4 * 6;
     static bool gmProfSplit() { static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GPU_METER_PROFILE_SPLIT")); return on; }
-    void gmPS(int l, int k) { if (gmProfE && gmProfSplit()) gmPMark(13 + l * 6 + k); }
+    void gmPS(int l, int k) { if (gmProfE && (gmProfSplit() || gm2PSplit)) gmPMark(13 + l * 6 + k); }
+    bool gm2PSplit = false;   // P561 TEST ONLY: the =2 arm's split profile (PUSHMPC_TEST_GRAIN_MERGE_PROFILE=split) is recording
     static std::string gmPNm(int g) { static constexpr const char* kk[6] = {"me (1 group)", "ca (candidates)", "warp", "block sums", "pick", "md"};
-        return g < 13 ? std::string(kGmPName[g]) : std::format("L{} {}", (g - 13) / 6, kk[(g - 13) % 6]); }
+        static constexpr const char* m2[8] = {"m2 crop copies + seed codes + quarter means", "m2 phasecorr seed (GPU)", "m2 warp (2 neighbours)", "m2 merge pass 0", "m2 merge pass 1", "m2 merge pass 2", "m2 merge pass 3", "m2 end"};
+        return g < 13 ? std::string(kGmPName[g]) : g < kGmPN ? std::format("L{} {}", (g - 13) / 6, kk[(g - 13) % 6]) : std::string(m2[std::clamp(g - kGmPN, 0, 7)]); }
     GmAFeedEnt* gmProfE = nullptr; uint64_t gmPD = 0, gmPCp = 0, gmPU = 0, gmPG = 0;   // dispatches, copies + clears, cb updates, thread groups
     void gmPMark(int grp) {
         if (!gmProfE) return; GmAFeedEnt& e = *gmProfE;
@@ -1998,6 +2000,32 @@ struct PushCore {
         }
     }
     // s = this frame's ring count (centre = s - 1, neighbours s - 2 / s); called inside grainMergeRun after the =1 passes, before its state restore
+    // P561 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_PROFILE = outer (a disjoint + timestamp pair around gm2Run's GPU work) | 1 (+ the pass-group marks:
+    // seed, phasecorr, codes + pyramid, search L3..L0, refine, pix, warp, merge passes) | split (+ the P548 per-kernel marks per level). A ring of 4
+    // entries read never-wait (DONOTFLUSH) at later calls; a busy entry = that frame is not recorded (counted). One log line per frame. Unset: nothing.
+    static int gm2ProfMode() { static const int m = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_PROFILE"); if (!e || !*e) return 0;
+        return std::strcmp(e, "outer") == 0 ? 1 : std::strcmp(e, "split") == 0 ? 3 : std::strcmp(e, "1") == 0 ? 2 : 0; }(); return m; }
+    static constexpr int kGm2PRing = 4;
+    GmAFeedEnt gm2PE[kGm2PRing]; uint64_t gm2PNext = 0, gm2PSkip = 0, gm2PDone = 0;
+    void gm2ProfPoll(uint32_t FW, uint32_t FH) {
+        for (auto& e : gm2PE) {
+            if (!e.qOn) continue;
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+            if (imm->GetData(e.qd.Get(), &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+            uint64_t t0 = 0, t1 = 0; bool ok = imm->GetData(e.q0.Get(), &t0, 8, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && imm->GetData(e.q1.Get(), &t1, 8, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+            std::vector<uint64_t> ts(e.pn); for (size_t i = 0; i < e.pn && ok; ++i) ok = imm->GetData(e.pq[i].Get(), &ts[i], 8, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+            if (!ok) continue;
+            e.qOn = false; ++gm2PDone;
+            const double f = dj.Frequency ? 1000.0 / double(dj.Frequency) : 0.0;
+            std::string ln = std::format("TEST ONLY grain merge profile (P561): frame {} {}x{} mode {} disjoint {} | outer {:.4f} ms", e.qShot, FW, FH, gm2ProfMode(), dj.Disjoint ? 1 : 0, t1 >= t0 ? double(t1 - t0) * f : -1.0);
+            double ms[kGmPN + 8] = {}; uint64_t dp[kGmPN + 8] = {}, tg[kGmPN + 8] = {}; int nm[kGmPN + 8] = {}; double tot = 0;
+            for (size_t i = 0; i + 1 < e.pn; ++i) { const int g = std::clamp(e.pg[i], 0, kGmPN + 7); const double d = ts[i + 1] >= ts[i] ? double(ts[i + 1] - ts[i]) * f : 0.0;
+                ms[g] += d; tot += d; ++nm[g]; dp[g] += e.pc[i + 1][0] - e.pc[i][0]; tg[g] += e.pc[i + 1][3] - e.pc[i][3]; }
+            ln += std::format(" | marks {} sum {:.4f} ms", e.pn, tot);
+            for (int g = 0; g < kGmPN + 8; ++g) if (nm[g]) ln += std::format(" | g{} {} = {:.4f} ms d {} tg {} n {}", g, gmPNm(g), ms[g], dp[g], tg[g], nm[g]);
+            veyra::log::info("pushcore", ln);
+        }
+    }
     void gm2Run(uint64_t s, uint32_t vw, uint32_t vh, int rf = kGm2RF) {
         namespace gq = pushmpc::grainmerge;
         if (gm2.broken) return;
@@ -2017,6 +2045,19 @@ struct PushCore {
         ComPtr<ID3D11ComputeShader> oldCs; ComPtr<ID3D11Buffer> oldCb; ID3D11ShaderResourceView* oldSrv[7] = {}; ID3D11UnorderedAccessView* oldUav[8] = {};
         imm->CSGetShader(&oldCs, nullptr, nullptr); imm->CSGetConstantBuffers(0, 1, &oldCb); imm->CSGetShaderResources(0, 7, oldSrv); imm->CSGetUnorderedAccessViews(0, nu, oldUav);
         const int ic = int((s - 1) % 3), ip = int((s - 2) % 3), in = int(s % 3);   // crop 0 = centre, 1 = t-1, 2 = t+1
+        GmAFeedEnt* pe = nullptr;   // P561 TEST ONLY profile entry (null: not recording)
+        if (const int pm = gm2ProfMode()) {
+            gm2ProfPoll(FW, FH);
+            GmAFeedEnt& e = gm2PE[gm2PNext % kGm2PRing];
+            if (e.qOn) { if (++gm2PSkip <= 3) veyra::log::info("pushcore", std::format("TEST ONLY grain merge profile: frame {} not recorded (ring entry busy)", s - 1)); }
+            else {
+                if (!e.qd) { D3D11_QUERY_DESC qdd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}, qt{D3D11_QUERY_TIMESTAMP, 0};
+                    if (FAILED(d11->CreateQuery(&qdd, &e.qd)) || FAILED(d11->CreateQuery(&qt, &e.q0)) || FAILED(d11->CreateQuery(&qt, &e.q1))) { e.qd.Reset(); e.q0.Reset(); e.q1.Reset(); } }
+                if (e.qd) { pe = &e; imm->Begin(e.qd.Get()); imm->End(e.q0.Get()); e.pn = 0; gmPD = gmPCp = gmPU = gmPG = 0;
+                    if (pm >= 2) { gmProfE = &e; gm2PSplit = pm == 3; } }
+            }
+            gmPMark(kGmPN + 0);
+        }
         const D3D11_BOX box{kGm2X, kGm2Y, 0, kGm2X + C, kGm2Y + C, 1};
         imm->CopySubresourceRegion(gm2.crop[0].Get(), 0, 0, 0, 0, gmm.ring[ic].Get(), 0, &box);
         imm->CopySubresourceRegion(gm2.crop[1].Get(), 0, 0, 0, 0, gmm.ring[ip].Get(), 0, &box);
@@ -2027,7 +2068,7 @@ struct PushCore {
                        ID3D11UnorderedAccessView* ao, ID3D11UnorderedAccessView* po, UINT gx, UINT gy, UINT gz) {
             imm->UpdateSubresource(gm2.cbA.Get(), 0, nullptr, &c, 0, 0); imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbA.GetAddressOf());
             ID3D11ShaderResourceView* sv[4] = {a, b, p, su}; ID3D11UnorderedAccessView* uv[8] = {ao, gm2.bq.u.Get(), gm2.cl.u.Get(), gm2.be.u.Get(), gm2.fm.u.Get(), po, gm2.gmd.u.Get(), gm2.wd.u.Get()};
-            imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, nu, uv, nullptr); imm->Dispatch(gx, gy, gz);
+            imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, nu, uv, nullptr); imm->Dispatch(gx, gy, gz); ++gmPD; gmPG += uint64_t(gx) * gy * gz;   // P561 counts
             imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, nu, nuu, nullptr);
         };
         auto R32 = DXGI_FORMAT_R32_FLOAT;
@@ -2045,6 +2086,7 @@ struct PushCore {
             qmt[k] = &m;
         }
         int gseed[2][2] = {}; double ggap[2] = {}; bool gHave = false; uint64_t gFrame = 0;
+        gmPMark(kGmPN + 1);   // P561 TEST ONLY (no-op unless profiling)
         if (gpuSeed) {
             const UINT n = C / 4;
             if (gm2.sdPending && !seedCheck) {   // the previous frame's seeds, lagged and without waiting (log only)
@@ -2055,7 +2097,7 @@ struct PushCore {
             }
             auto pc = [&](ID3D11ComputeShader* cs, UINT inv, UINT col, UINT base, UINT gx, UINT gy) {
                 const UINT cb[4] = {n, inv, col, base}; imm->UpdateSubresource(gm2.cbP.Get(), 0, nullptr, cb, 0, 0);
-                imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbP.GetAddressOf()); imm->Dispatch(gx, gy, 1); };
+                imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbP.GetAddressOf()); imm->Dispatch(gx, gy, 1); ++gmPD; gmPG += uint64_t(gx) * gy; };
             for (int k = 0; k < 2; ++k) {   // a = the centre means, b = the neighbour's (PcSeedFromMeans(q[0], q[1 + k]))
                 ID3D11ShaderResourceView* sv[4] = {qmt[0]->s.Get(), qmt[1 + k]->s.Get(), gm2.winS.Get(), gm2.twS.Get()};
                 ID3D11UnorderedAccessView* uv[3] = {gm2.pcBU.Get(), gm2.pcMnU.Get(), gm2.sdU[k].Get()};
@@ -2109,15 +2151,20 @@ struct PushCore {
             Gm2Tex* ws[2] = {&gm2Mk(FW, FH, R32), &gm2Mk(FW, FH, R32)};
             auto pass = [&](ID3D11ComputeShader* cs, ID3D11ShaderResourceView* const sv[7], ID3D11UnorderedAccessView* const uv[3]) {
                 imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gm2.cbM.GetAddressOf()); imm->CSSetShaderResources(0, 7, sv); imm->CSSetUnorderedAccessViews(0, 3, uv, nullptr);
-                imm->Dispatch((FW + 7) / 8, (FH + 7) / 8, 1); imm->CSSetShaderResources(0, 7, nul); imm->CSSetUnorderedAccessViews(0, 3, nuu, nullptr); };
+                imm->Dispatch((FW + 7) / 8, (FH + 7) / 8, 1); ++gmPD; gmPG += uint64_t((FW + 7) / 8) * ((FH + 7) / 8); imm->CSSetShaderResources(0, 7, nul); imm->CSSetUnorderedAccessViews(0, 3, nuu, nullptr); };
+            gmPMark(kGmPN + 2);
             for (int n = 0; n < 2; ++n) { ID3D11ShaderResourceView* sv[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, src[1 + n], fl[n]->s.Get()};
                 ID3D11UnorderedAccessView* uv[3] = {nullptr, nullptr, ws[n]->u.Get()}; pass(gm2.warp.Get(), sv, uv); }
             Gm2Tex* tf[3] = {&gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT), &gm2Mk(FW, FH, DXGI_FORMAT_R32G32B32A32_FLOAT)};
             if (!full) imm->CopyResource(gm2.outT.Get(), gm2.crop[0].Get());
             ID3D11ShaderResourceView* g = src[0]; ID3D11ShaderResourceView* w0 = ws[0]->s.Get(); ID3D11ShaderResourceView* w1 = ws[1]->s.Get();
+            gmPMark(kGmPN + 3);
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, nullptr, nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[0]->u.Get(), nullptr, nullptr}; pass(gm2.mf[0].Get(), a, u); }
+            gmPMark(kGmPN + 4);
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[0]->s.Get(), nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[1]->u.Get(), nullptr, nullptr}; pass(gm2.mf[1].Get(), a, u); }
+            gmPMark(kGmPN + 5);
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[1]->s.Get(), nullptr}; ID3D11UnorderedAccessView* u[3] = {tf[2]->u.Get(), nullptr, nullptr}; pass(gm2.mf[2].Get(), a, u); }
+            gmPMark(kGmPN + 6);
             imm->CSSetShaderResources(7, 1, gmm.cutS.GetAddressOf());   // P527: the crop merge's last pass reads the frame's cut flag too
             { ID3D11ShaderResourceView* a[7] = {g, w0, w1, tf[2]->s.Get(), tf[1]->s.Get()}; ID3D11UnorderedAccessView* u[3] = {nullptr, full ? gmm.shownU.Get() : gm2.outU.Get(), nullptr}; pass(gm2.mf[3].Get(), a, u); }   // P560 FULL: straight into the shown luma
             if (!gm2.broken && !full) imm->CopySubresourceRegion(gmm.shown.Get(), 0, kGm2X, kGm2Y, 0, gm2.outT.Get(), 0, nullptr);
@@ -2129,6 +2176,7 @@ struct PushCore {
                 veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2: centre ring frame {} seeds t-1 {} {} (gap {:.4f}), t+1 {} {} (gap {:.4f}), tile pasted",
                     s - 1, seed[0][0], seed[0][1], gap[0], seed[1][0], seed[1][1], gap[1]));
         }
+        if (pe) { gmPMark(kGmPN + 7); gmProfE = nullptr; gm2PSplit = false; imm->End(pe->q1.Get()); imm->End(pe->qd.Get()); pe->qOn = true; pe->qShot = s - 1; ++gm2PNext; }   // P561 TEST ONLY
         imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 7, oldSrv); imm->CSSetUnorderedAccessViews(0, nu, oldUav, nullptr);
         for (auto* v : oldSrv) if (v) v->Release();
         for (auto* v : oldUav) if (v) v->Release();
