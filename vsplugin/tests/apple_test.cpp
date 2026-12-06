@@ -310,9 +310,18 @@ static void TestSelection()
     // fg_method and VFG-EMA's candidates (ApplyVfgMethod / BestGatePassed: the native mpv ml engines' rule, as ml_vs.cpp).
     // Each row has a sensitivity arm: the same input with one thing wrong must give a different answer.
     {
-        struct Cand { std::string tier; int rank; };
+        struct Cand { std::string tier; int rank; std::string variant; };
         struct Res { bool ok; Cand candidate; };
-        const std::vector<Res> all = { { true, { "fast", 5 } }, { true, { "balanced", 6 } }, { true, { "vfg16", 16 } }, { false, { "vfg18", 18 } } };
+        const std::vector<Res> all = { { true, { "fast", 5, "" } }, { true, { "balanced", 6, "" } }, { true, { "vfg16", 16, "default" } }, { false, { "vfg18", 18, "default" } } };
+        {   // P680: a pre-gate cache row (ok, no variant: written before the gate existed) never counts as gate-passed
+            std::vector<Res> pre = { { true, { "balanced", 6, "" } }, { true, { "vfg17", 17, "" } } };
+            ApplyVfgMethod(&pre, "Auto", false, false, 1920, 1080, true);
+            CHECK(pre.size() == 1 && pre[0].candidate.tier == "balanced", "pre-gate vfg row, policy on: dropped (%zu)", pre.size());
+            pre = { { true, { "balanced", 6, "" } }, { true, { "vfg17", 17, "default" } } };
+            ApplyVfgMethod(&pre, "Auto", false, false, 1920, 1080, true);
+            CHECK(pre.size() == 2, "sensitivity: same row with its gate variant, policy on: kept (%zu)", pre.size());
+            CHECK(!VfgGatePassed(Res{ true, { "vfg17", 17, "" } }) && VfgGatePassed(Res{ true, { "vfg17", 17, "default" } }) && !VfgGatePassed(Res{ false, { "vfg17", 17, "default" } }), "VfgGatePassed: ok AND a variant");
+        }
         auto hasVfg = [](const std::vector<Res>& r) { for (const auto& x : r) if (x.candidate.tier.rfind("vfg", 0) == 0) return true; return false; };
         auto onlyVfg = [](const std::vector<Res>& r) { for (const auto& x : r) if (x.candidate.tier.rfind("vfg", 0) != 0) return false; return !r.empty(); };
         auto rank = [](const Cand& c) { return c.rank; };
@@ -348,13 +357,13 @@ static void TestSelection()
         r = all; p = ApplyVfgMethod(&r, "PushFlow", false, false, 1920, 1080, true);
         CHECK(!p.pinned && !hasVfg(r) && r.size() == 2, "(iv) PushFlow, policy on: never vfg*");
         // pinned but unmeasured at this size: the VapourSynth route's failure message
-        std::vector<Res> pf = { { true, { "fast", 5 } } };
+        std::vector<Res> pf = { { true, { "fast", 5, "" } } };
         p = ApplyVfgMethod(&pf, "VfgPort", false, false, 1280, 720);
         CHECK(p.pinned && pf.empty() && p.error == std::string("fg_method VfgPort: ") + kVfgEmaName + " is not measured at 1280x720 (pmml_cli auto with the weights installed)", "pin unmeasured: %s", p.error.c_str());
         r = all; p = ApplyVfgMethod(&r, "VfgPort", false, false, 1280, 720);
         CHECK(p.error.empty(), "sensitivity: measured: no error");
         // pinned, measured, none passed its gate: nullptr and the VapourSynth route's message
-        std::vector<Res> bad = { { false, { "vfg16", 16 } } };
+        std::vector<Res> bad = { { false, { "vfg16", 16, "default" } } };
         CHECK(BestGatePassed(bad, rank) == nullptr, "no gate-passed candidate: none");
         CHECK(VfgPinNoGateMessage("DmlVfg", "x") == std::string("fg_method DmlVfg: no measurement of ") + kVfgEmaName + " passed its correctness gate (x)", "no-gate message");
         // ml_backend asked: the pin does not apply (as ml_vs.cpp: vfgPinned needs no ml_backend)

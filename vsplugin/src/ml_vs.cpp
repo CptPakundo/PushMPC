@@ -445,6 +445,11 @@ static void DropVfg(std::vector<pmml::ProbeResult>* r)
     r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; }), r->end());
 }
 static void DropVfgWhenOff(std::vector<pmml::ProbeResult>* r) { if (MlVfgSwitchedOff()) DropVfg(r); }
+// Auto (not pinned) under the policy: only vfg* rows that passed the correctness gate (backend.h VfgGatePassed)
+static void DropVfgNotGated(std::vector<pmml::ProbeResult>* r)
+{
+    r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0 && !VfgGatePassed(x); }), r->end());
+}
 
 int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, double fps, double displayHz, bool vfgOnly)
 {
@@ -452,6 +457,7 @@ int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, d
     DropVfgWhenOff(&results);
     // Auto policy (backend.h kVfgEmaAutoEligible): opt-in only; vfgOnly callers (pushmpc_vs.cpp, the Mac) applied it with the fg_method argument
     if (!vfgOnly && !VfgEmaInAuto(ReadSetting("FgMethod"))) DropVfg(&results);
+    else if (!vfgOnly && !IsVfgEmaMethod(ReadSetting("FgMethod"))) DropVfgNotGated(&results);   // Auto under the policy: gate-passed only
     if (vfgOnly) KeepVfg(&results);
     if (results.empty()) return -1;
     if (fps <= 1) fps = 23.976;
@@ -579,6 +585,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     DropVfgWhenOff(&results);
     if (pushflowPinned) DropVfg(&results);
     if (!vfgPinned && !kVfgEmaAutoEligible) DropVfg(&results);   // Auto policy (backend.h ApplyVfgMethod): VFG-EMA opt-in only
+    else if (!vfgPinned) DropVfgNotGated(&results);              // ... and under the policy only gate-passed rows (VfgGatePassed)
     if (vfgPinned) {
         KeepVfg(&results);
         if (results.empty()) return fail(std::format("fg_method {}: {} is not measured at {}x{} (pmml_cli auto with the weights installed)", method, kVfgEmaName, w, h));
