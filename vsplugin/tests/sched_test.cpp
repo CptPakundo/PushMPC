@@ -542,6 +542,9 @@ static void TestAuto()
         CHECK(!pm::Decide(la, lowSrc, dn, costs, g).nr);
         pm::Settings lo; CHECK(ApplyOverride(lo, L"neural_rendering", L"on"));
         CHECK(pm::Decide(lo, lowSrc, dn, costs, g).nr && g.has(pm::kCapNr));
+        // NR's own Auto runs as Off until it passes its gate
+        pm::Settings na; CHECK(ApplyOverride(na, L"neural_rendering", L"auto"));
+        CHECK(!pm::Decide(na, lowSrc, dn, costs, g).nr);
     }
     // disabled: pass-through settings
     const PushCoreSettings off = ToCore(o, c, d, src.w, src.h, false, false, nullptr);

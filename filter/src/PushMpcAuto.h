@@ -1358,11 +1358,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 
     // --- Neural Rendering (DLSS 5 NR, the AMD ports): only when the user turns it on (and this GPU has an NR runtime).
     // The general Auto never turns it on: it changes the look of the picture and is very heavy; a legacy Auto (kAuto) is
-    // Off. Neural Rendering's own drop-down: Custom (kNrCustom) or its own Auto (kNrAuto, for now Custom's defaults).
+    // Off. Neural Rendering's own drop-down: Custom (kNrCustom) runs it. Its own Auto (kNrAuto) is kept as the user's pick
+    // but runs as Off until the tuned per-scene Auto passes its gate (NR track N2 replaces this line).
     bool nr = false;
-    if (s.cleanUp != kNrCustom && s.cleanUp != kNrAuto) { r.cleanNote = L"off"; }
+    if (s.cleanUp == kNrAuto) { r.cleanNote = L"off (Auto is not ready yet)"; }
+    else if (s.cleanUp != kNrCustom) { r.cleanNote = L"off"; }
     else if (!g.has(kCapNr)) { r.cleanNote = L"off, " + g.reason[kCapNr]; }
-    else { nr = true; r.cleanNote = s.cleanUp == kNrAuto ? L"on (Auto)" : L"on"; }
+    else { nr = true; r.cleanNote = L"on"; }
     r.nr = nr;
     Pick fg = chooseFg(baseCost(nr));
     // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,

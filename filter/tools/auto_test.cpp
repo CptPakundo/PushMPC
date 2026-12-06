@@ -1250,14 +1250,23 @@ int main()
                      ParseNrUnit(L"x") < 0 && NrUnitStr(-1.0f).empty();
                 check(rt, L"NR drop-down: Off / Auto / Custom and Custom's tone / structure survive a save and load (the words written)");
             }
-            {   // what runs: Custom = the strength preset, then the exact values; NR's Auto = Custom's defaults (1 / 1), not the user's values
+            {   // what runs: Custom = the strength preset, then the exact values
                 Settings cu; cu.cleanUp = kNrCustom; cu.strength = CleanStrength::Subtle;
                 float t0 = 0, s0 = 0; NrLook(cu, t0, s0);
                 cu.nrTone = 0.25f; float t1 = 0, s1 = 0; NrLook(cu, t1, s1);
-                Settings au = cu; au.cleanUp = kNrAuto; float t2 = 0, s2 = 0; NrLook(au, t2, s2);
-                check(t0 == 0.4f && s0 == 0.5f && t1 == 0.25f && s1 == 0.5f && t2 == 1.0f && s2 == 1.0f,
-                      L"NR drop-down: Custom runs its preset and exact values; NR's Auto runs Custom's defaults",
-                      std::format(L"custom {:.2f}/{:.2f}, exact {:.2f}/{:.2f}, auto {:.2f}/{:.2f}", t0, s0, t1, s1, t2, s2));
+                check(t0 == 0.4f && s0 == 0.5f && t1 == 0.25f && s1 == 0.5f,
+                      L"NR drop-down: Custom runs its preset and exact values",
+                      std::format(L"custom {:.2f}/{:.2f}, exact {:.2f}/{:.2f}", t0, s0, t1, s1));
+            }
+            {   // an Import keeps PushFPS's exact tone / structure while the page's strength is the imported one; another strength drops them
+                const NrImported in{ true, NearestStrength(0.55f, 0.65f), 0.55f, 0.65f };
+                Settings stored; stored.strength = in.strength;   // nothing exact stored yet
+                Settings same; same.strength = in.strength; KeepNrExact(same, stored); KeepNrImported(same, in);
+                Settings other; other.strength = in.strength == CleanStrength::Strong ? CleanStrength::Subtle : CleanStrength::Strong; KeepNrExact(other, stored); KeepNrImported(other, in);
+                Settings none; none.strength = in.strength; KeepNrExact(none, stored); KeepNrImported(none, NrImported{});
+                check(same.nrTone == 0.55f && same.nrStructure == 0.65f && other.nrTone < 0 && other.nrStructure < 0 && none.nrTone < 0,
+                      L"NR drop-down: an Import keeps PushFPS's exact tone / structure until another strength is picked",
+                      std::format(L"{:.2f}/{:.2f} other {:.2f}", same.nrTone, same.nrStructure, other.nrTone));
             }
             {   // the general Auto never turns NR on: both presets, at low bitrate with headroom (1080p and 4K)
                 Settings sm; sm.preset = AutoPreset::Smoothness;
@@ -1265,14 +1274,16 @@ int main()
                 const Choice v4 = Decide({}, low4k, d4k, {}, {}), s4 = Decide(sm, low4k, d4k, {}, {});
                 check(!v1.nr && !s1.nr && !v4.nr && !s4.nr, L"NR drop-down Off: the general Auto never turns it on (Prefer visuals and Prefer smoothness, 1080p and 4K)",
                       std::format(L"{} {} {} {}", int(v1.nr), int(s1.nr), int(v4.nr), int(s4.nr)));
-                // NR's own Auto: on where Custom is, and off without an NR runtime and on battery (Light)
+                // NR's own Auto runs as Off until it passes its gate (where Custom runs); Custom: off without an NR runtime and on battery (Light)
                 Settings na; na.cleanUp = kNrAuto;
+                Settings nc; nc.cleanUp = kNrCustom;
                 const Choice a1 = Decide(na, low1080, d60, {}, {});
-                const Choice ag = Decide(na, low1080, d60, {}, Family(kGtx, L"GTX 1660"));
-                const Choice ab = Decide(na, low1080, d60Battery, {}, {});
-                check(a1.nr && a1.cleanNote == L"on (Auto)" && !ag.nr && ag.cleanNote.rfind(L"off, ", 0) == 0 && !ab.nr && ab.cleanNote == L"off (on battery)",
-                      L"NR drop-down Auto: on (Custom's defaults); off without an NR runtime and on battery (Light)",
-                      a1.cleanNote + L" / " + ag.cleanNote + L" / " + ab.cleanNote);
+                const Choice c1 = Decide(nc, low1080, d60, {}, {});
+                const Choice cg = Decide(nc, low1080, d60, {}, Family(kGtx, L"GTX 1660"));
+                const Choice cb = Decide(nc, low1080, d60Battery, {}, {});
+                check(!a1.nr && a1.cleanNote == L"off (Auto is not ready yet)" && c1.nr && c1.cleanNote == L"on" && !cg.nr && cg.cleanNote.rfind(L"off, ", 0) == 0 && !cb.nr && cb.cleanNote == L"off (on battery)",
+                      L"NR drop-down Auto: off until it passes its gate (Custom on); Custom off without an NR runtime and on battery",
+                      a1.cleanNote + L" / " + c1.cleanNote + L" / " + cg.cleanNote + L" / " + cb.cleanNote);
             }
         }
         wprintf(L"  vendor paths: %d failed\n", fails);

@@ -141,11 +141,10 @@ inline void StrengthValues(CleanStrength s, float& tone, float& structure)
     }
 }
 inline bool NrUnit(float v) { return std::isfinite(v) && v >= 0.0f && v <= 1.0f; }
-// What Neural Rendering runs with: Custom = the strength preset, then the exact tone / structure where set; Auto (the
-// stub until Neural Rendering's own Auto lands) = Custom's defaults (Strong: 1 / 1), never the user's Custom values
+// What Neural Rendering runs with (Custom; its own Auto runs as Off until it passes its gate): the strength preset,
+// then the exact tone / structure where set
 inline void NrLook(const Settings& s, float& tone, float& structure)
 {
-    if (s.cleanUp == kNrAuto) { StrengthValues(CleanStrength::Strong, tone, structure); return; }
     StrengthValues(s.strength, tone, structure);
     if (NrUnit(s.nrTone)) tone = s.nrTone;
     if (NrUnit(s.nrStructure)) structure = s.nrStructure;
@@ -282,6 +281,15 @@ inline void KeepNrExact(Settings& page, const Settings& stored)
     const bool same = page.strength == stored.strength;
     page.nrTone = same ? stored.nrTone : -1.0f;
     page.nrStructure = same ? stored.nrStructure : -1.0f;
+}
+// After an import from PushFPS: its exact tone / structure win (call after KeepNrExact) while the page's strength is still
+// the strength the import mapped to; another strength drops them like KeepNrExact does
+struct NrImported { bool valid = false; CleanStrength strength = CleanStrength::Strong; float tone = -1.0f, structure = -1.0f; };
+inline void KeepNrImported(Settings& page, const NrImported& in)
+{
+    if (!in.valid || page.strength != in.strength) return;
+    page.nrTone = NrUnit(in.tone) ? in.tone : -1.0f;
+    page.nrStructure = NrUnit(in.structure) ? in.structure : -1.0f;
 }
 // Custom's exact tone / structure: 0..1; empty, unparsable or out of range = -1 (from the strength preset)
 inline float ParseNrUnit(const std::wstring& s)

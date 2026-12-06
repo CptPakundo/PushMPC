@@ -8083,7 +8083,7 @@ public:
     {
         FillCombo(m_Dlg, IDC_PM_SMOOTH, { L"Auto", L"Off", L"2x", L"3x", L"4x", L"5x", L"6x", L"7x", L"8x", L"9x", L"10x", L"11x", L"12x", L"13x", L"14x", L"15x", L"16x" });
         FillCombo(m_Dlg, IDC_PM_SHARP, { L"Auto", L"Off", L"Level 1", L"Level 2", L"Level 3", L"Level 4" });
-        FillCombo(m_Dlg, IDC_PM_CLEAN, { L"Off", L"Auto", L"Custom" });   // Neural Rendering's own drop-down (the general Auto never turns it on)
+        FillCombo(m_Dlg, IDC_PM_CLEAN, { L"Off", L"Auto (coming)", L"Custom" });   // Neural Rendering's own drop-down (the general Auto never turns it on); its Auto runs as Off until it passes its gate
         FillCombo(m_Dlg, IDC_PM_HDR, { L"Auto", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_HDRBOOST, { L"Auto", L"Off", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_HDRMETHOD, { L"Auto (PushMPC curve)", L"RTX Video HDR" });
@@ -8112,6 +8112,7 @@ public:
         for (int id : { IDC_PM_STYLE, IDC_PM_DEBAND, IDC_PM_DBSTR, IDC_PM_GRAIN, IDC_PM_VRR }) SendDlgItemMessageW(m_Dlg, id, CB_SETDROPPEDWIDTH, Dlu(95), 0);
         for (int id : { IDC_PM_FGMETHOD, IDC_PM_UPSCALER, IDC_PM_HDRMETHOD }) SendDlgItemMessageW(m_Dlg, id, CB_SETDROPPEDWIDTH, Dlu(175), 0);
         m_scrollY = 0;
+        m_nrImported = {};
         Show(pm::LoadSettings());
         m_pushFpsData = PushFpsDataDir();
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_IMPORT), m_pushFpsData.empty() ? SW_HIDE : SW_SHOW);
@@ -8226,7 +8227,7 @@ public:
                 ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), pm::NvGsyncState() == 0 && m_advanced ? SW_SHOW : SW_HIDE);
                 return TRUE;
             }
-            if ((code == BN_CLICKED && (id == IDC_PM_ENABLE || id == IDC_PM_FRAMELOG || id == IDC_PM_HDRLIMIT)) || code == CBN_SELCHANGE || (code == CBN_EDITCHANGE && id == IDC_PM_DISPPEAK)) { Dirty(); if (code == CBN_SELCHANGE) UpdateCapsNote(); return TRUE; }
+            if ((code == BN_CLICKED && (id == IDC_PM_ENABLE || id == IDC_PM_FRAMELOG || id == IDC_PM_HDRLIMIT)) || code == CBN_SELCHANGE || (code == CBN_EDITCHANGE && id == IDC_PM_DISPPEAK)) { Dirty(); if (code == CBN_SELCHANGE) { UpdateCapsNote(); if (id == IDC_PM_CLEAN) UpdateNrRows(); } return TRUE; }
         }
         return CBasePropertyPage::OnReceiveMessage(hwnd, msg, w, l);
     }
@@ -8254,6 +8255,14 @@ private:
     // file has been played the GPU is not known yet: everything is listed as is.
     pm::Gpu m_capsGpu; bool m_capsKnown = false;
     bool m_gsyncOffer = false;
+    pm::NrImported m_nrImported;   // PushFPS's exact tone / structure from the last Import (Read keeps them while the strength is unchanged)
+    // Neural Rendering's strength applies to Custom only: greyed for Off and Auto
+    void UpdateNrRows()
+    {
+        const bool custom = ComboSel(m_Dlg, IDC_PM_CLEAN) == 2;
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH), custom);
+        EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH_LBL), custom);
+    }
     void FillCapsCombos()
     {
         { std::lock_guard<std::mutex> lk(g_statusLock); m_capsGpu = g_gpu; m_capsKnown = g_gpuKnown; }
@@ -8341,6 +8350,7 @@ private:
         }
         CheckDlgButton(m_Dlg, IDC_PM_FRAMELOG, s.frameLog ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(m_Dlg, IDC_PM_HDRLIMIT, s.hdrLimit ? BST_CHECKED : BST_UNCHECKED);
+        UpdateNrRows();
     }
     pm::Settings Read() const
     {
@@ -8367,6 +8377,7 @@ private:
         s.target = pm::UpscaleTarget(std::clamp(ComboSel(m_Dlg, IDC_PM_TARGET), 0, 3));
         s.strength = pm::CleanStrength(std::clamp(ComboSel(m_Dlg, IDC_PM_STRENGTH), 0, 2));
         pm::KeepNrExact(s, pm::LoadSettings());   // registry only: Custom's exact NrTone / NrStructure, while the strength is unchanged
+        pm::KeepNrImported(s, m_nrImported);      // after an Import: PushFPS's exact values win, while the strength is the imported one
         { const int v = ComboSel(m_Dlg, IDC_PM_STYLE); s.vsrStyle = v <= 0 ? pm::VsrStyle::Auto : pm::VsrStyle(std::clamp(v - 1, 0, 2)); }
         s.deband = OnOffVal(ComboSel(m_Dlg, IDC_PM_DEBAND));
         s.grainRemoval = OnOffVal(ComboSel(m_Dlg, IDC_PM_GRAIN));
@@ -8467,7 +8478,10 @@ private:
         s.sdrToHdr = in.videoHdr ? 1 : pm::kOff;
         s.fgQuality = pm::FgQuality(std::min(in.vfgQuality, 2u));
         s.target = in.srTarget == PUSHCORE_SR_TARGET_1440P ? pm::UpscaleTarget::P1440 : in.srTarget == PUSHCORE_SR_TARGET_5K ? pm::UpscaleTarget::K5 : pm::UpscaleTarget::K4;
-        s.strength = pm::NearestStrength(in.nrTone, in.nrStructure);        s.vsrStyle = in.srFamily == PUSHCORE_SR_FAMILY_HIGH_BITRATE ? pm::VsrStyle::HighBitrate : in.srFamily == PUSHCORE_SR_FAMILY_STREAMING ? pm::VsrStyle::Streaming : pm::VsrStyle::Standard;
+        s.strength = pm::NearestStrength(in.nrTone, in.nrStructure);
+        m_nrImported = {};
+        if (in.nr) { m_nrImported = { true, s.strength, in.nrTone, in.nrStructure }; pm::KeepNrImported(s, m_nrImported); }   // PushFPS's exact look, not just the nearest preset
+        s.vsrStyle = in.srFamily == PUSHCORE_SR_FAMILY_HIGH_BITRATE ? pm::VsrStyle::HighBitrate : in.srFamily == PUSHCORE_SR_FAMILY_STREAMING ? pm::VsrStyle::Streaming : pm::VsrStyle::Standard;
         m_loading = true; Show(s); m_loading = false;
         Dirty();
         SetDlgItemTextW(m_Dlg, IDC_PM_IMPORT_NOTE, L"Imported. Press Apply to keep them.");
