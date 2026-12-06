@@ -170,13 +170,24 @@ public:
         std::string decision;
         const std::string reqBackend = Opt(o, "ml_backend"), reqTier = Opt(o, "ml_tier");
         auto cached = CachedResults(rt + "/pmml-autobench.json", m_w, m_h);
-        // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules): its off switch (backend.h VfgEmaSwitchedOff:
-        // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out
-        if (pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg")) || pmvs::LowerAscii(Opt(o, "fg_method")) == "pushflow")
-            cached.erase(std::remove_if(cached.begin(), cached.end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; }), cached.end());
+        // VFG-EMA (tiers vfg*; vsplugin ml_vs.cpp, the same rules: backend.h ApplyVfgMethod): its off switch (VfgEmaSwitchedOff:
+        // PUSHMPC_DISABLE_DMLVFG=1 / Unlocks DmlVfg = 0) and fg_method PushFlow keep its candidates out; fg_method (option,
+        // else the FgMethod setting) DmlVfg / VFG-EMA / VfgEma / VfgPort pins it (its measured, gate-passed candidates only)
+        const std::string method = Opt(o, "fg_method", ReadSetting("FgMethod"));
+        const auto vm = pmvs::ApplyVfgMethod(&cached, method, pmvs::VfgEmaSwitchedOff(pmvs::EnvA("PUSHMPC_DISABLE_DMLVFG"), pmvs::ReadUnlockSetting("DmlVfg")), !reqBackend.empty(), m_w, m_h);
+        if (!vm.note.empty()) Log("ml: " + vm.note);
+        if (!vm.error.empty()) { why = vm.error; return false; }
         if (reqBackend.empty() && !cached.empty()) {
             const auto c = pmml::choose(cached, fps, wantK);
             if (c.ok) { po.backend = c.candidate.backend; po.tier = c.candidate.tier; po.vfgVariant = c.candidate.variant; m_flowOnce = c.candidate.flowOnce; m_k = MlAutoK(fixedK, c.multiplier, fps, displayHz); decision = "Auto (measured by pmml_cli auto): " + c.why; }
+            else if (vm.pinned) {
+                // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (never the quick PushFlow below)
+                const auto* best = pmvs::BestGatePassed(cached, [](const pmml::Candidate& x) { return pmml::qualityRank(x); });
+                if (!best) { why = pmvs::VfgPinNoGateMessage(method, c.why); return false; }
+                po.backend = best->candidate.backend; po.tier = best->candidate.tier; po.vfgVariant = best->candidate.variant; m_flowOnce = best->candidate.flowOnce;
+                m_k = fixedK >= 2 ? wantK : 2;
+                decision = "fg_method " + method + " (your setting): " + po.tier + " x" + std::to_string(m_k) + ", below real time at the measured cost (" + c.why + ")";
+            }
             else decision.clear();
         }
         bool quick = false;
