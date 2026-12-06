@@ -3144,6 +3144,7 @@ private:
     {
         m_rung2Avail = false;
         m_ladderReset = true;   // P645: m_ladder at the next admission tick top (raised before the word, so the tick re-reads)
+        m_capAtLastLiveApply = 0; m_halfEvenFor = 0;   // P667: no carried cap and no evenness from the old graph
         if (pm::LadderUnpack(pm::LadderWordNewGraph(m_ladWord, level)).pos.rung2On) Log(std::format("FG ladder: rung 2 -> normal model ({}: the new graph starts at full groups on the normal model) [P498]", where));
     }
     // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
@@ -3154,11 +3155,13 @@ private:
     std::atomic<bool> m_autoOwnsMult = false;    // Auto: s.smoother == pm::kAuto (a pinned multiplier never half-steps)
     std::atomic<int> m_halfEvenFor = 0;          // Auto: the applied multiplier whose half is even on the display, 0 = none
     int m_halfLiveMax = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
-    int m_ladHalfPub = 0;                        // delivery thread: the last published half (prevHalf); the half is still OFF (not in RungAvail)
+    int m_ladHalfPub = 0; int m_ladHalfFor = 0;  // delivery thread: the last published half (prevHalf) and the applied multiplier it came from (P667)
+    std::atomic<int> m_capAtLastLiveApply = 0;   // P667: the ladder cap the last live multiplier change carried (copier; Rung2NewGraph zeroes)
+    int m_pendingLadCap = 0; uint32_t m_pendingLadEpoch = 0;   // P667 (m_autoLock, with m_pending): the ladder cap that apply carried + the word's epoch
     LadView m_ladderCap{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).cap; } };
     LadView m_ladderHalfOn{ &m_ladWord, [](uint64_t v) { return pm::LadderUnpack(v).pos.halfOn ? 1 : 0; } };
-    // round a: the half is gated off (RungAvail.half = 0) until round b wires the Auto side that applies the cap
-    pm::RungAvail LadderAvailRoundA() const { return pm::LadderAvailNow(m_ladder, { m_rung2Avail.load(), 0 }); }
+    // P667: the half is on: Auto merges the published cap (LadderCapReadOnce), TryApplyLive keeps the ladder for its own step
+    pm::RungAvail LadderAvailRoundA() const { return pm::LadderAvailLive(m_ladder, m_rung2Avail.load(), m_ladHalfPub, m_ladHalfFor, int(m_mult.load())); }
     // the one store (P498 d: the submit never sees level 0 with rung 2 off in between): rung 2 turning on is stored before the level
     // (level 1 -> rung 2), otherwise the level first (rung 2 -> level 1); then half/cap
     // P648 (the level owner): the tick writes only what it changed against its own view (m_ladder.pos, re-read from the atomics at
@@ -5809,14 +5812,14 @@ void CPushMpcFilter::AdmissionTick()
     }
     {
         // P663: the half-step from its sources (k = the applied multiplier, one load; a busy-lock window uses the last locked
-        // stats while the ladder epoch is the same). The half is still OFF: m_ladHalfPub is not in RungAvail (LadderAvailRoundA)
+        // stats while the ladder epoch is the same). P667: the half is on (LadderAvailRoundA reads m_ladHalfPub with m_ladHalfFor)
         const pm::LadderHalfSrc hs{ int(m_mult.load()), m_halfStatsOk && m_halfStatsEpoch == pm::LadderUnpack(m_ladSeen).epoch, m_halfLiveMax,
                                     m_halfHandover, m_autoOwnsMult.load(), m_halfEvenFor.load() };
         const int half = pm::LadderHalfFromSrc(m_ladHalfPub, m_ladder.cap, hs);
-        if (half != m_ladHalfPub) Log(std::format("FG ladder: half-step would be {} (applied {}x, live up to {}x{}, Auto owns the multiplier {}, even half for {}x) [P663, half off]",
+        if (half != m_ladHalfPub) Log(std::format("FG ladder: half-step available: {} (applied {}x, live up to {}x{}, Auto owns the multiplier {}, even half for {}x) [P667]",
                                                   half > 0 ? std::format("{}x", half) : std::string("none"), hs.appliedMult, hs.liveMultMax, hs.statsOk ? "" : " (stale stats)",
                                                   hs.autoOwnsMult ? "yes" : "no", hs.evenFor));
-        m_ladHalfPub = half;
+        m_ladHalfPub = half; m_ladHalfFor = hs.appliedMult;
     }
     const double budget = (m_ptsStepMs > 0 ? m_ptsStepMs.load() : double(m_atpf) / 1e4) * 0.92;
     double ratio = 2.2;
@@ -6847,6 +6850,7 @@ void CPushMpcFilter::AutoLoop()
     int64_t ladLatchTd = 0; bool ladSwapLatch = false;   // P603: the swap behind the live rung (Auto loop only)
     pm::LiveAccum ladAcc; int64_t ladPrevQ = 0, ladTdSeen = 0, ladAskQpc = 0;   // P607: accumulated live-rung time; apply asked while latched
     PushCoreSettings beforeUpgrade = {};
+    pm::LadderWord ladTickWord; pm::LadderCapRead ladCapRead; int builtMultNow = 0;   // P667: the tick's one ladder-word read, the cap Decide got, the built multiplier
     uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen;
     // one tick a second; a playback-rate change wakes it within 50 ms (round 2, F9: it waited up to 1 s on the old graph)
     auto tickWait = [&]() {
@@ -6877,6 +6881,7 @@ void CPushMpcFilter::AutoLoop()
             bool ok = false;
             { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core && !m_faulted) ok = m_api->stats(m_core, &st) == PUSHCORE_OK; }
             m_debandMsNow = ok && st.debandActive ? st.debandMs : -1.0;
+            builtMultNow = ok ? int(st.heldGraphMultiplier) : 0;   // P667: LadderTrialIsSwap's built multiplier
             const bool animeSrRuns = ok && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) && st.animeSrModel < uint32_t(pm::kAnimeSrModels) && st.animeSrMs > 0;
             m_animeSrModelNow = animeSrRuns ? int(st.animeSrModel) : -1; m_animeSrMsNow = animeSrRuns ? double(st.animeSrMs) : -1.0;
             {
@@ -7026,7 +7031,8 @@ void CPushMpcFilter::AutoLoop()
         {   // P603 (P591 Left b): the swap behind the live rung (rung 2 on, or an FG level > 0) held >= 10 s: Auto then sees no rung 2
             // (the true tier cost -> the cheaper graph); the latch holds through the swap and clears at its retire (Rung2SwapLatch)
             const int64_t lq = Qpc();
-            const bool liveOn = LadLiveOn();   // P659: one read of the word   // P648: LadderLiveRungOn (the half counts)
+            ladTickWord = LadNow();   // P659/P667: ONE read of the word per tick: the live rung (the half counts) and the ladder cap
+            const bool liveOn = pm::LadderLiveRungOn(ladTickWord.pos);
             const int64_t td = m_lastTeardownQpc.load();
             // P607 (R-a): live-rung time accumulated across re-entries (kept through offs < 120 s, zeroed on a new graph: the next
             // swap needs 10 s on it); the first tick only starts the clock
@@ -7044,6 +7050,18 @@ void CPushMpcFilter::AutoLoop()
               costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1;   // P324: the guard's hysteresis
               if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load() && !ladSwapLatch; } }   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it; P603: not while the swap latch holds
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
+            // P667: the ladder cap (the same read as liveOn) merged into Auto's cap AFTER the latch update: Decide never plans above it, so
+            // Auto does not re-raise the half until the ladder's own up-step lifts the cap. Latched, no swap asked, cap on: a trial with the
+            // delivery cap only says whether dropping the ladder cap would need a new graph (LadderTrialIsSwap; built multiplier 0 = a swap)
+            bool realSwap = false;
+            if (ladSwapLatch && !ladAskQpc && ladTickWord.cap > 0) {
+                pm::Settings ts = s; ts.autoCap = m_autoCap;
+                const pm::Choice tc = pm::Decide(ts, src, d, costs, g);
+                PushCoreSettings curA; { std::lock_guard<std::mutex> lk(m_autoLock); curA = m_applied; }
+                realSwap = pm::LadderTrialIsSwap(curA, ToCore(ts, tc), builtMultNow, SameGraph);
+            }
+            ladCapRead = pm::LadderCapReadOnce(m_autoCap, ladTickWord.cap, ladSwapLatch, ladAskQpc != 0, realSwap);
+            s.autoCap = ladCapRead.resolved;
             c = pm::Decide(s, src, d, costs, g);
         }
         PublishNotes(s, c);
@@ -7119,6 +7137,9 @@ void CPushMpcFilter::AutoLoop()
             std::lock_guard<std::mutex> lk(m_autoLock);
             cur = m_applied; appliedS = m_appliedSettings; appliedD = m_appliedDisplay; appliedFps = m_appliedFps;
         }
+        // P667: a new graph or a ladder cap change since this tick's one read: the plan is stale (a k/2 apply would be classed against
+        // the wrong graph); decided again at the next tick, BEFORE anything below takes the inputs as seen (m_appliedSettings)
+        if (const pm::LadderWord lw = LadNow(); lw.epoch != ladTickWord.epoch || lw.cap != ladTickWord.cap) continue;
         // a late reload of this upgrade was taken over: its "did not hold" window starts at the take-over, not at the decision
         if (const int64_t ad = m_lateAdoptQpc.load(); m_lastUpgradeQpc && ad > m_lastUpgradeQpc && GraphKey(cur) == m_lastUpgradeKey) m_lastUpgradeQpc = ad;
         // an upgrade the GPU could not hold: back, and blocked for 5 minutes
@@ -7130,7 +7151,7 @@ void CPushMpcFilter::AutoLoop()
             Log(std::format("Auto: the upgrade to {} did not hold (frame generation had to step down{}): back to {}, not tried again for 5 minutes; {}", Narrow(m_lastUpgradeKey), lvl == 0 ? " to rung 2, the VFG fast model [P498]" : "", Narrow(GraphKey(beforeUpgrade)),
                 inPlace ? "rebuilt in place (no generated frames now: no second graph beside it)" : lvl == 0 ? "through a seamless swap when one can open (full groups on the VFG fast model meanwhile) [P501]" : "through a seamless swap when one can open (the 2X midpoints run meanwhile)"));
             m_lastUpgradeQpc = 0;
-            { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = beforeUpgrade; m_applied = beforeUpgrade; m_choice = c; }
+            { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = beforeUpgrade; m_applied = beforeUpgrade; m_choice = c; m_pendingLadCap = 0; }   // P667: not a ladder step
             m_lastCostChangeQpc = q;
             // P259: a step back from an upgrade the GPU could not hold rebuilt in place (no second graph). P333: only with no
             // generated frames left (level 2); at the 2X midpoints the GPU has room for the swap (run r3-07: the in-place
@@ -7306,7 +7327,7 @@ void CPushMpcFilter::AutoLoop()
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
             // R-RATE1: the graph this rate holds (steady, full groups): kept for a later return to this rate
-            if (!inputs && rateSerial == rateSeen && !LadLiveOn() && LadNow().cap == 0) m_rateGraphs[rateKey] = { cur, c, s, d };
+            if (!inputs && rateSerial == rateSeen && !pm::LadderLiveRungOn(ladTickWord.pos) && ladTickWord.cap == 0)   // P667: the tick's one read m_rateGraphs[rateKey] = { cur, c, s, d };
             continue;
         }
         // a step-down for a grown term is never an upgrade (no "did not hold" check can bring the higher multiplier back)
@@ -7326,7 +7347,7 @@ void CPushMpcFilter::AutoLoop()
             continue;
         }
         const bool up = !growStep && !lateral && IsUpgrade(cur, next);
-        if (pm::AutoUpgradeHeld(up, inputs, m_rung2On.load())) continue;   // P501: no upgrade while rung 2 (the VFG fast model) carries the load
+        if (pm::AutoUpgradeHeld(up, inputs, ladTickWord.pos.rung2On || ladTickWord.pos.halfOn)) continue;   // P667: the half too (the lift comes as an input change)   // P501: no upgrade while rung 2 (the VFG fast model) carries the load
         if (!inputs && routeDue) {
             // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
             const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();
@@ -7361,7 +7382,7 @@ void CPushMpcFilter::AutoLoop()
         if (ladSwapLatch && !ladAskQpc) ladAskQpc = Qpc();   // P607 (R-b): the swap was asked; it holds the latch until it opens / retires
         OsdBrief();
         m_routeSeen.Take(rw);
-        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
+        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; m_pendingLadCap = pm::LadderCapCarried(ladCapRead.raw, ladCapRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
         // P464: a change of the delivery cap alone is no reason to try the hold flags' swap again (the cap step kept them)
         const bool capOnly = [&] { pm::Settings t = s; t.autoCap = appliedS.autoCap; return s.autoCap != appliedS.autoCap && t == appliedS && d == appliedD; }();
         if (inputs && !capOnly) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }
@@ -7478,12 +7499,21 @@ bool CPushMpcFilter::TryApplyLive(int64_t t0)
         m_oi = oi;
         m_mult = oi.multiplier ? oi.multiplier : 1;
     }
+    // P667: the ladder's own half-step (down: its cap landed; up: its lift) keeps the ladder (no Rung2NewGraph / AdmissionNewGraph level),
+    // only on the graph (word epoch) whose cap Auto carried; the window history and grace still clear (LadderLiveApplyReset)
+    int carried = 0; uint32_t carriedEpoch = 0;
+    { std::lock_guard<std::mutex> lk(m_autoLock); carried = m_pendingLadCap; carriedEpoch = m_pendingLadEpoch; }
+    const pm::LadderWord lwA = LadNow();   // one read: the same graph AND the word still holds the cap carried (a raise under the swap latch drops it: no ladder step)
+    const bool ladderStep = multChanged && lwA.epoch == carriedEpoch && lwA.cap == carried && pm::LadderMultStep(int(was), int(oi.multiplier), m_capAtLastLiveApply.load(), carried);
+    const pm::LiveApplyReset rs = pm::LadderLiveApplyReset(multChanged, ladderStep);
     if (multChanged) {
         const int lvl = m_fgLevel.load();
         const pm::AdmNewGraph ng = pm::AdmissionNewGraph(lvl);
-        Rung2NewGraph("live multiplier change", ng.level);   // P498 (c)
+        if (rs.newGraph) Rung2NewGraph("live multiplier change", ng.level);   // P498 (c)
+        m_capAtLastLiveApply = ladderStep ? carried : 0;   // P667: after Rung2NewGraph (which zeroes it)
         m_admGrace = ng.grace; m_admHistN = ng.histN; m_admGood = ng.good;
-        if (lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
+        if (ladderStep) Log(std::format("FG ladder: half-step {}x -> {}x landed live (the ladder keeps its rung; history and grace cleared) [P667]", was, oi.multiplier));
+        if (rs.newGraph && lvl != ng.level && m_cfg.admission) Log(std::format("FG admission: the new multiplier starts at full groups (the old one ran {}): its own windows decide", lvl == 1 ? "2X midpoints" : "no generated frames"));
         { std::lock_guard<std::mutex> lk(m_routeLock); m_route.Hold(QpcMs(Qpc()) / 1000.0); }
         Log(std::format("settings applied live in {:.1f} ms, no rebuild: frame generation x{} (was x{}) on the running graph: {}; output {}x{} x{}", QpcMs(Qpc() - t0), oi.multiplier, was, oi.description, oi.width, oi.height, oi.multiplier));
     } else Log(std::format("settings applied live in {:.1f} ms, no rebuild", QpcMs(Qpc() - t0)));

@@ -2135,6 +2135,102 @@ int main()
                 check(LadderHalfFromSrc(4, 4, LadderHalfSrc{ 4, true, 8, true, false, 0 }) == 4 && LadderHalfFromSrc(4, 0, LadderHalfSrc{ 4, true, 8, true, false, 0 }) == 0,
                       L"ladder half (P663): with the ladder cap on the published half stays frozen; with it off it follows the sources", L"");
             }
+            // P667: the half ON, through the delivery tick's chain: sources -> LadderHalfFromSrc -> LadderAvailLive -> LadderCtlDown (a
+            // pending half lands with LadderCtlTick at the applied multiplier = the cap). Base = every source says yes at applied 8x.
+            {
+                const LadderHalfSrc base{ 8, true, 8, false, true, 8 };
+                auto down = [](LadderCtl c, const LadderHalfSrc& s, bool fast, int steps) {
+                    int halfPub = 0, applied = s.appliedMult;
+                    for (int i = 0; i < steps; ++i) {
+                        LadderHalfSrc t = s; t.appliedMult = applied;
+                        halfPub = LadderHalfFromSrc(halfPub, c.cap, t);
+                        c = LadderCtlDown(c, LadderAvailLive(c, fast, halfPub, applied, applied), false);
+                        if (c.pending) { applied = c.cap; c = LadderCtlTick(c, applied, 250.0); }
+                    }
+                    return c;
+                };
+                {
+                    // order: with the fast model the first step is rung 2, the half only the second (rank 1 -> 2), 2X the third; with no fast
+                    // model the half is the first rung; with no half the second step is 2X (arm)
+                    const LadderCtl f1 = down({}, base, true, 1), f2 = down({}, base, true, 2), f3 = down({}, base, true, 3), n1 = down({}, base, false, 1);
+                    LadderHalfSrc nh = base; nh.liveMultMax = 0; const LadderCtl a2 = down({}, nh, true, 2);
+                    check(f1.pos.rung2On && !f1.pos.halfOn && f1.cap == 0 && f2.pos.halfOn && !f2.pos.rung2On && f2.cap == 4 && !f2.pending && f3.pos.level == 1 && f3.cap == 4
+                          && n1.pos.halfOn && n1.cap == 4 && a2.pos.level == 1 && a2.cap == 0,
+                          L"ladder half ON (P667 order): fast model first, the half second (landed at 4x), 2X third keeps the cap; no fast model -> the half first; no half -> 2X second",
+                          std::format(L"fast: 1 rung2 {} half {} cap {}; 2 half {} cap {} pending {}; 3 level {} cap {}; no fast: half {} cap {}; no half: level {} cap {}",
+                                      f1.pos.rung2On, f1.pos.halfOn, f1.cap, f2.pos.halfOn, f2.cap, f2.pending, f3.pos.level, f3.cap, n1.pos.halfOn, n1.cap, a2.pos.level, a2.cap));
+                }
+                {
+                    // never: pinned multiplier, uneven half, handover window, older core (structSize 768 -> live max 0); each with its arm
+                    // (the same source with that one input back to yes takes the half at the second step)
+                    LadderHalfSrc pin = base; pin.autoOwnsMult = false;
+                    LadderHalfSrc un = base; un.evenFor = 0;
+                    LadderHalfSrc ho = base; ho.handover = true;
+                    LadderHalfSrc old = base; old.liveMultMax = LadderLiveMultMax(true, 768u, 776u, 8u);
+                    LadderHalfSrc nw = base; nw.liveMultMax = LadderLiveMultMax(true, 776u, 776u, 8u);
+                    const LadderCtl cp = down({}, pin, true, 2), cu = down({}, un, true, 2), ch = down({}, ho, true, 2), co = down({}, old, true, 2), cn = down({}, nw, true, 2);
+                    auto no = [](const LadderCtl& c) { return c.pos.level == 1 && !c.pos.halfOn && c.cap == 0; };
+                    check(no(cp) && no(cu) && no(ch) && no(co) && cn.pos.halfOn && cn.cap == 4 && down({}, base, true, 2).pos.halfOn,
+                          L"ladder half ON (P667 never): pinned multiplier, uneven half, swap handover window, older core -> 2X at the second step, no cap (arm: new core / all yes -> the half)",
+                          std::format(L"pinned {}/{}, uneven {}/{}, handover {}/{}, older core {}/{}; new core half {} cap {}", cp.pos.level, cp.cap, cu.pos.level, cu.cap, ch.pos.level, ch.cap, co.pos.level, co.cap, cn.pos.halfOn, cn.cap));
+                }
+                {
+                    // flush with a held cap (decision 2): half landed, backstop to 2X keeps the cap, flush lands on the half with the cap;
+                    // arm: no cap -> full groups
+                    const LadderCtl h = down({}, base, false, 1);
+                    const LadderCtl b = LadderCtlBackstopTo(h, 1), fl = LadderCtlFlushUp(b);
+                    LadderCtl bz = b; bz.cap = 0; const LadderCtl flz = LadderCtlFlushUp(bz);
+                    check(b.pos.level == 1 && b.cap == 4 && fl.pos.halfOn && fl.cap == 4 && !flz.pos.halfOn && flz.pos.level == 0 && flz.cap == 0,
+                          L"ladder half ON (P667 flush): a held cap survives the backstop and the flush lands on the half with it (no cap: full groups)",
+                          std::format(L"backstop level {} cap {}; flush half {} cap {}; no-cap flush half {} level {}", b.pos.level, b.cap, fl.pos.halfOn, fl.cap, flz.pos.halfOn, flz.pos.level));
+                }
+                {
+                    // half unavailable (published 0, or a dead half) = the old ladder exactly: every valid state against LadderDown /
+                    // LadderUp / LadderDownBackstop / the flush to full; arm: the half available makes the (0, rung 2) down differ
+                    int diffs = 0, cases = 0, armDiff = 0;
+                    for (int lvl = 0; lvl <= 2; ++lvl) for (int r2 = 0; r2 <= (lvl == 0 ? 1 : 0); ++r2) for (int fast = 0; fast <= 1; ++fast) for (int dead = 0; dead <= 1; ++dead) {
+                        LadderCtl c; c.pos = { lvl, r2 != 0, false }; c.halfDead = dead != 0;
+                        const RungAvail a = LadderAvailLive(c, fast != 0, dead ? 4 : 0, 8, 8);
+                        const LadderState od = LadderDown(lvl, r2 != 0, fast != 0); const LadderCtl nd = LadderCtlDown(c, a, false);
+                        diffs += !(nd.pos.level == od.level && nd.pos.rung2On == od.rung2On && !nd.pos.halfOn && nd.cap == 0); ++cases;
+                        const LadderState ob = LadderDownBackstop(lvl); const LadderCtl nb = LadderCtlDown(c, a, true);
+                        diffs += !(nb.pos.level == ob.level && nb.pos.rung2On == ob.rung2On && nb.cap == 0); ++cases;
+                        if (lvl > 0) {
+                            const LadderState ou = LadderUp(lvl, fast != 0); const LadderCtl nu = LadderCtlUp(c, a);
+                            diffs += !(nu.pos.level == ou.level && nu.pos.rung2On == ou.rung2On && !nu.pos.halfOn && nu.cap == 0); ++cases;
+                            const LadderCtl nf = LadderCtlFlushUp(c);
+                            diffs += !(nf.pos.level == 0 && !nf.pos.rung2On && !nf.pos.halfOn && nf.cap == 0); ++cases;
+                        }
+                        if (lvl == 0 && r2 && !dead) { const LadderCtl h = LadderCtlDown(c, LadderAvailLive(c, fast != 0, 4, 8, 8), false); armDiff += h.pos.halfOn; }
+                    }
+                    check(diffs == 0 && cases == 48 && armDiff == 2, L"ladder half ON (P667 half-off regression): with the half unavailable every down / backstop / up / flush equals the old ladder (arm: half available differs)",
+                          std::format(L"diffs {} of {} cases, arm differs {} of 2", diffs, cases, armDiff));
+                }
+                {
+                    // the lift window: half -> up lifts cap 4 while 4x still runs: the sources now give half 2 (of 4) but no half is offered until
+                    // the applied multiplier left 4 (else 8 -> 4 -> 2); the lift landing at 8 clears it; a half computed for another multiplier is 0
+                    LadderCtl h = down({}, base, false, 1); h.pos = { 0, false, true };
+                    const LadderCtl u = LadderCtlUp(h, { false, 4 });
+                    LadderHalfSrc at4 = base; at4.appliedMult = 4; at4.evenFor = 4; const int pub4 = LadderHalfFromSrc(0, u.cap, at4);
+                    LadderCtl noGuard = u; noGuard.liftedCap = 0;
+                    const LadderCtl landed = LadderCtlTick(u, 8, 250.0);
+                    check(u.cap == 0 && u.liftedCap == 4 && pub4 == 2 && LadderAvailLive(u, false, pub4, 4, 4).half == 0 && LadderAvailLive(noGuard, false, pub4, 4, 4).half == 2
+                          && landed.liftedCap == 0 && LadderAvailLive(landed, false, 4, 8, 8).half == 4 && LadderAvailLive(landed, false, 4, 8, 4).half == 0 && LadderAvailLive(landed, false, 2, 4, 8).half == 0,
+                          L"ladder half ON (P667 lift window): no k/4 half while the lifted cap still runs (arm without the guard: 2); after the lift lands 4 again; a half for another multiplier: 0",
+                          std::format(L"lift cap {} lifted {}; pub at 4x {}; offered {} (no guard {}); landed lifted {} offered {}", u.cap, u.liftedCap, pub4, LadderAvailLive(u, false, pub4, 4, 4).half,
+                                      LadderAvailLive(noGuard, false, pub4, 4, 4).half, landed.liftedCap, LadderAvailLive(landed, false, 4, 8, 8).half));
+                }
+                {
+                    // the carried cap (Auto -> TryApplyLive): the ladder cap is carried only when it is the cap Decide got; 8 -> 4 with it carried
+                    // and 4 -> 8 at its lift are ladder steps (no new graph); arm: nothing carried -> a new graph (the ladder resets)
+                    const bool c4 = LadderCapCarried(4, 4) == 4 && LadderCapCarried(4, 3) == 0 && LadderCapCarried(4, 0) == 0 && LadderCapCarried(0, 3) == 0;
+                    const LiveApplyReset dn = LadderLiveApplyReset(true, LadderMultStep(8, 4, 0, 4)), upl = LadderLiveApplyReset(true, LadderMultStep(4, 8, 4, 0)),
+                                         arm = LadderLiveApplyReset(true, LadderMultStep(8, 4, 0, 0));
+                    check(c4 && !dn.newGraph && dn.clearHist && !upl.newGraph && upl.clearHist && arm.newGraph,
+                          L"ladder half ON (P667 carried cap): the k/2 apply and its lift keep the ladder (history cleared); an uncarried change is a new graph",
+                          std::format(L"carried ok {}; down new graph {}, lift new graph {}, uncarried new graph {}", c4, dn.newGraph, upl.newGraph, arm.newGraph));
+                }
+            }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
         // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs
