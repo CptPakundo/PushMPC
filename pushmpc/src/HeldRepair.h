@@ -24,7 +24,10 @@ public:
     {
         auto prev = m_grids.find(s - 1);
         if (prev != m_grids.end()) {
-            if (dup) { m_noise.Push(CellChangeP99(prev->second, g)); g = prev->second; }
+            // a dup is the last distinct frame again: its copy keeps the cell means and colour, but the sub-cell field is
+            // that frame's change against ITS previous frame (stale; measured: every dup read ~92 % changed, so no span
+            // crossed a dup); against the frame it repeats nothing changed
+            if (dup) { m_noise.Push(CellChangeP99(prev->second, g)); g = prev->second; std::fill(g.sub.begin(), g.sub.end(), 0.f); }
             m_regions[s] = CompareRegions(prev->second, g, m_noise.Threshold());
             m_hist.Push(uint64_t(s), m_regions[s]);
         }

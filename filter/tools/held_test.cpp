@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "HeldFrames.h"
+#include "HeldRepair.h"
 #include "PushCoreHeld.h"
 #include "HoldPlan.h"
 #include "PushCoreHold.h"
@@ -1547,6 +1548,33 @@ static void TestSourceRing()
     r.Reset();
     Check(r.Find(23) < 0, "source ring: a reset (warm-up, seek, new stream) forgets every copy");
 }
+// The portable routes' scheduler (HeldRepair.h) on a wholly repeated frame (Dedup): the dup is stored as a copy of the frame
+// it repeats; that copy's sub-cell field must read "nothing changed" (the copy's own field is its change against ITS previous
+// frame, stale for the dup), else every cell of the dup reads changed and no span crosses it.
+static void TestSchedulerDup()
+{
+    std::mt19937 rng(815);
+    std::uniform_real_distribution<float> val(20.f, 230.f);
+    CellGrid a;
+    a.w = 64; a.h = 36; a.cell = 4;
+    const size_t n = size_t(a.w) * a.h;
+    a.v.resize(n); a.cb.resize(n); a.cr.resize(n);
+    for (size_t i = 0; i < n; ++i) { a.v[i] = val(rng); a.cb[i] = 128.f; a.cr[i] = 128.f; }
+    a.sub.assign(n, 40.f);   // frame 1 changed a lot against frame 0
+    const RegionFrame stale = CompareRegions(a, a, kCellChangeCodes);
+    Check(stale.valid && stale.changedCells > 0,"scheduler dup (control): a frame against itself with the stale sub-cell field reads changed (" +
+          std::to_string(stale.changedCells) + " of " + std::to_string(n) + " cells)");
+    RepairScheduler rs;
+    rs.Push(1, a, false);
+    CellGrid copy = a;
+    for (auto& s : copy.sub) s = 3.f;   // what the capture measured for the dup itself (ignored: the stored grid is frame 1's)
+    rs.Push(2, copy, true);
+    const CellGrid* d = rs.Grid(2);
+    const bool subZero = d && d->hasSub() && std::all_of(d->sub.begin(), d->sub.end(), [](float x) { return x == 0.f; });
+    Check(d && d->v == a.v && subZero, "scheduler dup: the stored dup is frame 1's cells with the sub-cell field zeroed");
+    const RegionFrame r = d ? CompareRegions(*rs.Grid(1), *d, kCellChangeCodes) : RegionFrame{};
+    Check(r.valid && r.changedCells == 0 && !r.cut, "scheduler dup: the dup against the frame it repeats reads 0 changed cells (" + std::to_string(r.changedCells) + ")");
+}
 static void TestRepeatCadence()
 {
     std::mt19937 rng(16);
@@ -2636,6 +2664,7 @@ int main()
     TestRouteGate();
     TestRepeatCadence();
     TestSourceRing();
+    TestSchedulerDup();
     TestHoldShed();
     TestQuickGraph();
     TestPlanReady();
