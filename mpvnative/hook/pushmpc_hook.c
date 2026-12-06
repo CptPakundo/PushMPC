@@ -7,7 +7,11 @@
  *     x86_64 and aarch64), RTLD_LOCAL | RTLD_DEEPBIND, so its internal ff_* functions bind to themselves while
  *     libavutil (NEEDED by soname) binds to the copy mpv already loaded. The filter's code then runs on graph / link /
  *     frame structures the system libavfilter allocated: valid because both are the same branch (the version must
- *     match exactly; the system's libavutil must be the same major and at least the minor the copy was built with).
+ *     match exactly; the system's libavutil must be the same major and at least the minor the copy was built with)
+ *     AND the same private link layout: FFmpeg n7.1.6 / n6.1.7 / n5.1.11 moved link fields with no version bump, so
+ *     every build of the version (libpushmpc-avfilter-<ver>.so, -<ver>-cfg.so) runs its own structural probe on the
+ *     system libavfilter (avfilter_pushmpc_layout_ok, pushmpc_hook_glue.c) and only a build that matches is kept;
+ *     none matching = the hook refuses with a log line instead of loading a mismatched build.
  *  2. Rebinds every loaded object's imports (GOT slots: JUMP_SLOT, GLOB_DAT, ABS64) of
  *       avfilter_get_by_name   -> our filter for "pushmpc" (mpv's direct `vf=pushmpc`, filters/f_lavfi.c);
  *       avfilter_graph_parse2  -> for strings naming pushmpc, the system's segment parser with our filter pre-created,
@@ -34,6 +38,7 @@
 #ifndef PUSHMPC_PRELOAD
 #include <mpv/client.h>
 #endif
+#include "pushmpc_ffver.h"
 
 typedef const void *(*get_by_name_fn)(const char *);
 typedef unsigned (*version_fn)(void);
@@ -296,12 +301,74 @@ static void *loaded_lib(const char *stem, const char *sym)
     return f.path[0] ? dlopen(f.path, RTLD_NOW | RTLD_NOLOAD) : NULL;
 }
 
+/* must match pushmpc_hook_glue.c: the system libavfilter's public functions, for the build's layout probe */
+typedef struct PushmpcProbeApi {
+    void *get_by_name, *graph_alloc, *create_filter, *link, *graph_config, *graph_free;
+} PushmpcProbeApi;
+typedef int (*layout_ok_fn)(const PushmpcProbeApi *api);
+
+/* one candidate build: 1 = kept (g_priv_handle, g_priv), 0 = not usable here (closed again; the log says why).
+ * *opened counts the files that exist and load. The build's own probe decides (avfilter_pushmpc_layout_ok): the
+ * libavfilter version alone cannot, FFmpeg n7.1.6 / n6.1.7 / n5.1.11 moved private link fields without a bump. */
+static int try_build(const char *path, unsigned v, version_fn sys_avutil, const PushmpcProbeApi *probe, int *opened)
+{
+    const char *base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+    version_fn pv, pav;
+    layout_ok_fn ok;
+    int r;
+    if (!h) {   /* a file found in the folder that does not load: say why (a missing file needs no line) */
+        if (base != path)
+            logf_("%s does not load (%s); ", base, dlerror());
+        return 0;
+    }
+    (*opened)++;
+    pv = (version_fn)dlsym(h, "avfilter_version");
+    pav = (version_fn)dlsym(h, "avfilter_pushmpc_avutil_built");
+    ok = (layout_ok_fn)dlsym(h, "avfilter_pushmpc_layout_ok");
+    if (!pv || !dlsym(h, "avfilter_get_by_name")) {
+        logf_("%s lacks libavfilter symbols; ", base);
+        goto no;
+    }
+    if (pv() != v) {
+        logf_("%s is libavfilter %u.%u.%u; ", base, pv() >> 16, (pv() >> 8) & 255, pv() & 255);
+        goto no;
+    }
+    if (sys_avutil && pav) {
+        const unsigned s = sys_avutil(), b = pav();
+        if ((s >> 16) != (b >> 16) || ((s >> 8) & 255) < ((b >> 8) & 255)) {
+            logf_("%s: libavutil %u.%u is older than the %u.%u it expects; ", base, s >> 16, (s >> 8) & 255, b >> 16,
+                  (b >> 8) & 255);
+            goto no;
+        }
+    }
+    if (!ok) {   /* builds from before the probe: their layout cannot be checked, so they are never loaded */
+        logf_("%s has no layout probe (an older build); ", base);
+        goto no;
+    }
+    r = ok(probe);
+    if (r != 1) {
+        logf_(r == 0 ? "%s: its link layout is not this FFmpeg's; " : "%s: the layout probe could not run; ", base);
+        goto no;
+    }
+    g_priv_handle = h;
+    g_priv = (get_by_name_fn)dlsym(h, "avfilter_get_by_name");
+    logf_("%s: link layout matches; ", base);
+    return 1;
+no:
+    dlclose(h);
+    return 0;
+}
+
 static int install(void)
 {
     char dir[1024] = "", path[1200];
     Dl_info di;
-    version_fn sys_ver, priv_ver, sys_avutil, priv_avutil;
+    version_fn sys_ver, sys_avutil;
+    const char *(*ff_text)(void);
     const char *env = getenv("PUSHMPC_AVFILTER");
+    PushmpcProbeApi probe;
+    int found = 0, opened = 0;
     unsigned v;
 
 #ifndef PUSHMPC_PRELOAD
@@ -323,6 +390,7 @@ static int install(void)
     {
         void *u = loaded_lib("libavutil.so", "avutil_version");
         sys_avutil = (version_fn)(u ? dlsym(u, "avutil_version") : dlsym(RTLD_DEFAULT, "avutil_version"));
+        ff_text = (const char *(*)(void))(u ? dlsym(u, "av_version_info") : dlsym(RTLD_DEFAULT, "av_version_info"));
     }
     if (!g_real || !sys_ver) { logf_("missing libavfilter symbols; "); return -1; }
     v = sys_ver();
@@ -332,31 +400,59 @@ static int install(void)
         if (slash)
             snprintf(dir, sizeof(dir), "%.*s", (int)(slash - di.dli_fname + 1), di.dli_fname);
     }
-    if (env && *env)
+    {   /* FFmpeg's release text, for the log only (pushmpc_ffver.h: distros keep the old text over cherry-picked fixes) */
+        const char *t = ff_text ? ff_text() : NULL;
+        int a, b, c;
+        switch (pm_ffver_parse(t, &a, &b, &c)) {
+        case PM_FFVER_RELEASE: logf_("FFmpeg %d.%d.%d (\"%.40s\"); ", a, b, c, t); break;
+        case PM_FFVER_AFTER:   logf_("FFmpeg after %d.%d.%d (\"%.40s\"); ", a, b, c, t); break;
+        default:               logf_("FFmpeg release unknown (\"%.40s\"); ", t ? t : "");
+        }
+    }
+    probe.get_by_name = (void *)g_real;
+    probe.graph_alloc = dlsym(g_sys_handle, "avfilter_graph_alloc");
+    probe.create_filter = dlsym(g_sys_handle, "avfilter_graph_create_filter");
+    probe.link = dlsym(g_sys_handle, "avfilter_link");
+    probe.graph_config = dlsym(g_sys_handle, "avfilter_graph_config");
+    probe.graph_free = dlsym(g_sys_handle, "avfilter_graph_free");
+    if (env && *env) {
         snprintf(path, sizeof(path), "%s", env);
-    else
-        snprintf(path, sizeof(path), "%slibpushmpc-avfilter-%u.%u.%u.so", dir, v >> 16, (v >> 8) & 255, v & 255);
-    g_priv_handle = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
-    if (!g_priv_handle) {
-        logf_("no build for this mpv's libavfilter %u.%u.%u (%s); ", v >> 16, (v >> 8) & 255, v & 255, dlerror());
+        found = try_build(path, v, sys_avutil, &probe, &opened);
+    } else {
+        /* every build of this libavfilter version, one per link layout: libpushmpc-avfilter-<v>.so, -<v>-<layout>.so */
+        char want[64];
+        const size_t wl = (size_t)snprintf(want, sizeof(want), "libpushmpc-avfilter-%u.%u.%u", v >> 16, (v >> 8) & 255, v & 255);
+        DIR *d = dir[0] ? opendir(dir) : NULL;
+        int pass;
+        for (pass = 0; pass < 2 && !found; pass++) {   /* the plain name first, then the layout variants */
+            struct dirent *e;
+            if (!d) {   /* no folder known: the loader's search path, the names build-hook.sh gives */
+                snprintf(path, sizeof(path), pass ? "%s-cfg.so" : "%s.so", want);
+                found = try_build(path, v, sys_avutil, &probe, &opened);
+                continue;
+            }
+            rewinddir(d);
+            while (!found && (e = readdir(d))) {
+                const size_t nl = strlen(e->d_name);
+                if (strncmp(e->d_name, want, wl) || nl < wl + 3 || strcmp(e->d_name + nl - 3, ".so"))
+                    continue;
+                if (pass ? e->d_name[wl] != '-' : strcmp(e->d_name + wl, ".so"))
+                    continue;
+                snprintf(path, sizeof(path), "%s%s", dir, e->d_name);
+                found = try_build(path, v, sys_avutil, &probe, &opened);
+            }
+        }
+        if (d)
+            closedir(d);
+    }
+    if (!found) {
+        if (!opened)   /* the phrase pushmpc-apps-linux.sh looks for */
+            logf_("no build for this mpv's libavfilter %u.%u.%u; ", v >> 16, (v >> 8) & 255, v & 255);
+        else
+            logf_("none of the %d build(s) for libavfilter %u.%u.%u matches this FFmpeg's link layout: not loading a "
+                  "mismatched build; ", opened, v >> 16, (v >> 8) & 255, v & 255);
         list_builds(dir);
         return -1;
-    }
-    g_priv = (get_by_name_fn)dlsym(g_priv_handle, "avfilter_get_by_name");
-    priv_ver = (version_fn)dlsym(g_priv_handle, "avfilter_version");
-    priv_avutil = (version_fn)dlsym(g_priv_handle, "avfilter_pushmpc_avutil_built");
-    if (!g_priv || !priv_ver) { logf_("%s lacks libavfilter symbols; ", path); return -1; }
-    if (priv_ver() != v) {
-        logf_("libavfilter version mismatch: system %u.%u.%u, %s is %u.%u.%u; ", v >> 16, (v >> 8) & 255, v & 255, path,
-              priv_ver() >> 16, (priv_ver() >> 8) & 255, priv_ver() & 255);
-        return -1;
-    }
-    if (sys_avutil && priv_avutil) {
-        const unsigned s = sys_avutil(), b = priv_avutil();
-        if ((s >> 16) != (b >> 16) || ((s >> 8) & 255) < ((b >> 8) & 255)) {
-            logf_("libavutil %u.%u is older than the %u.%u the build expects; ", s >> 16, (s >> 8) & 255, b >> 16, (b >> 8) & 255);
-            return -1;
-        }
     }
     g_filter = g_priv("pushmpc");
     if (!g_filter) { logf_("%s has no pushmpc filter; ", path); return -1; }
