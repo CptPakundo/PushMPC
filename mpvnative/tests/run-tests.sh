@@ -93,9 +93,11 @@ if [ "$OS" = linux ] || [ "${PM_TEST_VULKAN:-0}" = 1 ]; then
     "$FF" -v error -y -f lavfi -i "testsrc2=size=640x360:rate=24:duration=4" -vf "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='eq(n,48)'" -pix_fmt yuv420p -c:v ffv1 "$T/flash.mkv"
     "$FF" -v error -y -f lavfi -i "testsrc2=size=640x360:rate=24:duration=3" -f lavfi -i "smptehdbars=size=640x360:rate=24:duration=3" \
         -filter_complex "[0][1]xfade=transition=fade:duration=1.5:offset=0.75,format=yuv420p" -c:v ffv1 "$T/dissolve.mkv"
+    # Flash protection is off by default (12-03): the flash case switches it on itself; the dissolve case keeps the default
     for c in flash dissolve; do
+        x=; [ "$c" = flash ] && x=':extra=flash_protection\=1'
         PUSHMPC_ENGINE_LOG="$T/engine-$c.log" "$FF" -v info -y -init_hw_device vulkan=vk -filter_hw_device vk -i "$T/$c.mkv" \
-            -vf "format=nv12,hwupload,pushmpc=smoother=2,hwdownload,format=nv12" -c:v ffv1 "$T/$c-vk.mkv" > "$T/$c-vk.log" 2>&1 || tail -10 "$T/$c-vk.log"
+            -vf "format=nv12,hwupload,pushmpc=smoother=2$x,hwdownload,format=nv12" -c:v ffv1 "$T/$c-vk.mkv" > "$T/$c-vk.log" 2>&1 || tail -10 "$T/$c-vk.log"
         grep -h "close:" "$T/engine-$c.log" | tail -1 | sed "s/^/$c: /"
     done
     fl=$(grep -ho "[0-9]* flashes held" "$T/engine-flash.log" | tail -1 | tr -dc 0-9)
