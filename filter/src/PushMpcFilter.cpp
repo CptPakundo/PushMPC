@@ -6549,15 +6549,25 @@ void CPushMpcFilter::CheckInterlace(IMediaSample* pIn)
     // and the 2:3 pulldown cadence on the same frames (interlace_verdict.h: telecined film combs 2 of 5 frames, which the
     // combing alone calls progressive; the verdict waits for both)
     using pushmpc::content::InterlaceMeter;
-    const InterlaceMeter::Verdict v = m_inP010 ? m_comb.Push(reinterpret_cast<const uint16_t*>(src), ptrdiff_t(m_inStride / 2), int(m_inW), int(m_inH), 8)
-                                               : m_comb.Push(src, ptrdiff_t(m_inStride), int(m_inW), int(m_inH), 0);
+    // the meters' flag (it only breaks the tie on line-doubled frames that a 1-line-per-field roll shares with a doubled
+    // progressive scroll): +1 only when the type says interlaced and the sample is an interlaced frame or a field; else -1
+    // (unknown). Never 0: LAV marks every sample once the type flag is on, and the weave flag it puts on a progressive
+    // sample cannot be told from a default. A wrong call sticks either way (an interlaced verdict is remembered for the
+    // process), but a wrong progressive one also runs frame generation on combed frames for the whole file; the +1 can be
+    // wrong too (encoders flag progressive pictures interlaced, RC1 F6), costing frame generation, not the picture
+    const int flag = have && m_typeInterlaced && il ? 1 : -1;
+    const InterlaceMeter::Verdict v = m_inP010 ? m_comb.Push(reinterpret_cast<const uint16_t*>(src), ptrdiff_t(m_inStride / 2), int(m_inW), int(m_inH), 8, flag)
+                                               : m_comb.Push(src, ptrdiff_t(m_inStride), int(m_inW), int(m_inH), 0, flag);
     // a still picture shows no combing whatever its fields: after ~10 s without enough motion it counts as progressive
     if (v == InterlaceMeter::kMeasuring && m_ilSeen < InterlaceMeter::kGiveUp) return;
     m_ilDecided = true;
     if (v != InterlaceMeter::kInterlaced && v != InterlaceMeter::kTelecine) {
         Log(std::format("progressive (measured): {} of {} moving frames combed (field order: top first on {}, bottom first on {} of {} judged frames){}; flags said {} of {} samples interlaced",
                         m_comb.combed(), m_comb.measured(), m_comb.comb().topFirst(), m_comb.comb().bottomFirst(), m_comb.comb().parityMeasured(),
-                        v == InterlaceMeter::kMeasuring || m_comb.still() ? " (too little motion to tell: treated as progressive)" : "", m_ilCount, m_ilSeen));
+                        v != InterlaceMeter::kMeasuring && !m_comb.still() ? ""
+                        : m_comb.comb().skippedDoubled() >= pushmpc::content::CombMeter::kNeed
+                            ? " (doubled-ambiguous: line-doubled frames with no field order and no interlaced flag, treated as progressive)"
+                            : " (too little motion to tell: treated as progressive)", m_ilCount, m_ilSeen));
         return;
     }
     const std::wstring file = SourceFile();

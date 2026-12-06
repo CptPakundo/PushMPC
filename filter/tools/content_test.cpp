@@ -339,7 +339,7 @@ int main()
                 Check(p.v == CombMeter::kInterlaced && p.at == 25, nm + ", flagged interlaced -> interlaced at 25", desc(p));
                 Check(z.v == CombMeter::kProgressive && z.at == 25, nm + ", flagged progressive (a wrong flag) -> progressive at 25", desc(z));
             }
-            {   // a 240-frame roll through the verdict the DirectShow filter and Kodi decide with (flag unknown there for now)
+            {   // a 240-frame roll through the verdict the DirectShow filter and Kodi decide with (flag unknown: no stated interlaced flag)
                 InterlaceMeter im;
                 for (int i = 0; i < 270 && im.verdict() == InterlaceMeter::kMeasuring; ++i) {
                     if (i < 240) roll(wv, i, true, false);
