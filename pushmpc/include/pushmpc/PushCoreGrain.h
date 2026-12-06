@@ -297,6 +297,39 @@ float2 PixF(int y, int x)
     Bq[((uint)q * BY + id.y) * BX + id.x] = s;
 #endif
 }
+// P562 B1: GaBlockS = GaBlock's sums (float set only, R <= 8), one 8x8 group per 8x8 blocks: the clamped Bn window (64 + 2R)^2 once in groupshared
+// (row stride 89, +1 pad per 8 columns: conflict-free), the thread's 64 A pixels in registers, all offsets q in one dispatch (4 interleaved sums).
+// Each sum keeps GaBlock's exact order (y outer, x inner, s = s + d * d, precise): bit-identical Bq. Window (wy, wx) = Bn[clamp(X0 + wx), clamp(Y0 + wy)].
+#ifndef GA_DOUBLE
+groupshared float GbW[80 * 89];
+[numthreads(8, 8, 1)] void GaBlockS(uint3 id : SV_DispatchThreadID, uint3 gt : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint BY = H / 8, BX = W / 8; int n = 2 * R + 1, nn = n * n, ww = 64 + 2 * R;
+    int X0 = (int)gid.x * 64 - R, Y0 = (int)gid.y * 64 - R;
+    for (int i = (int)gi; i < ww * ww; i += 64) { int wy = i / ww, wx = i % ww;
+        GbW[wy * 89 + wx + (wx >> 3)] = Bn[int2(clamp(X0 + wx, 0, (int)W - 1), clamp(Y0 + wy, 0, (int)H - 1))]; }
+    GroupMemoryBarrierWithGroupSync();
+    if (id.x >= BX || id.y >= BY) return;
+    float a[64];
+    [unroll] for (int ay = 0; ay < 8; ++ay) { [unroll] for (int ax = 0; ax < 8; ++ax) a[ay * 8 + ax] = A[int2((int)id.x * 8 + ax, (int)id.y * 8 + ay)]; }
+    int ry = (int)gt.y * 8, rx = (int)gt.x * 8;
+    for (int q0 = 0; q0 < nn; q0 += 4) {
+        int q1 = min(q0 + 1, nn - 1), q2 = min(q0 + 2, nn - 1), q3 = min(q0 + 3, nn - 1);
+        int r0 = ry + q0 / n, r1 = ry + q1 / n, r2 = ry + q2 / n, r3 = ry + q3 / n, c0 = rx + q0 % n, c1 = rx + q1 % n, c2 = rx + q2 % n, c3 = rx + q3 % n;
+        precise float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+        [unroll] for (int yy = 0; yy < 8; ++yy) { [unroll] for (int xx = 0; xx < 8; ++xx) { float av = a[yy * 8 + xx];
+            int e0 = c0 + xx, e1 = c1 + xx, e2 = c2 + xx, e3 = c3 + xx;
+            precise float d0 = av - GbW[(r0 + yy) * 89 + e0 + (e0 >> 3)]; s0 = s0 + d0 * d0;
+            precise float d1 = av - GbW[(r1 + yy) * 89 + e1 + (e1 >> 3)]; s1 = s1 + d1 * d1;
+            precise float d2 = av - GbW[(r2 + yy) * 89 + e2 + (e2 >> 3)]; s2 = s2 + d2 * d2;
+            precise float d3 = av - GbW[(r3 + yy) * 89 + e3 + (e3 >> 3)]; s3 = s3 + d3 * d3; } }
+        Bq[((uint)q0 * BY + id.y) * BX + id.x] = s0;
+        if (q0 + 1 < nn) Bq[((uint)(q0 + 1) * BY + id.y) * BX + id.x] = s1;
+        if (q0 + 2 < nn) Bq[((uint)(q0 + 2) * BY + id.y) * BX + id.x] = s2;
+        if (q0 + 3 < nn) Bq[((uint)(q0 + 3) * BY + id.y) * BX + id.x] = s3;
+    }
+}
+#endif
 float Cost(int q, uint tx, uint ty)
 {
     uint BY = H / 8, BX = W / 8, o = (uint)q * BY * BX; int n = 2 * R + 1, dy = q / n - R, dx = q % n - R;

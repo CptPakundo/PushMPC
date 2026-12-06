@@ -1392,7 +1392,7 @@ struct PushCore {
     struct Gm2State {
         bool init = false, broken = false, logged = false;
         float lastW = -1.0f;   // P551: the =2 crop's last uploaded band-3 sD (strength log once per change)
-        ComPtr<ID3D11ComputeShader> gh, gv, bm, wb, bl, pk, md, me, ca, fd, wc, px, qm, ci, warp, mf[4];
+        ComPtr<ID3D11ComputeShader> gh, gv, bm, wb, bl, blS, pk, md, me, ca, fd, wc, px, qm, ci, warp, mf[4];
         // R7b-5e-2b (P476): the GPU phasecorr seed (kHlslPhaseCorr PC_TEX), only with D3D11 doubles + extended doubles; else the CPU seed
         bool pcGpu = false, sdPending = false; uint64_t sdFrame = 0;
         ComPtr<ID3D11ComputeShader> pcMean, pcPrep, pcFft, pcCross, pcArg, ci2, px2;
@@ -1441,6 +1441,7 @@ struct PushCore {
             {"GaPix", &g.px}, {"GaQuarterMean", &g.qm}, {"GaCodesIn", &g.ci}};
         const D3D_SHADER_MACRO gad[2] = {{"GA_DOUBLE", "1"}, {nullptr, nullptr}};
         for (const auto& a : al) if (!comp(gq::kHlslAlign, a.ep, g.alignDbl ? gad : nullptr, *a.o)) return bad(a.ep, hr);
+        if (!g.alignDbl && !comp(gq::kHlslAlign, "GaBlockS", nullptr, g.blS)) return bad("GaBlockS", hr);   // P562 B1 (float set)
         if (!g.meter && !comp(gq::kHlsl, "GmWarp", nullptr, g.warp)) return bad("GmWarp", hr);
         const D3D_SHADER_MACRO wsf[2] = {{"GM_WSF", "1"}, {nullptr, nullptr}};
         const char* eps[4] = {"GmH1", "GmV1", "GmH2", "GmV2"};
@@ -1523,6 +1524,8 @@ struct PushCore {
         auto dset = [&](gq::AlignConsts& c, double lam, int refine) {   // notes-p512 gpuchain dset(): the double PEND bits + the refine flag
             if (!g.alignDbl) return; const double p = 1e-3 + lam * 256.0; uint64_t u; std::memcpy(&u, &p, 8); c.pc0 = unsigned(u); c.pc1 = unsigned(u >> 32); c.pad0 = refine;
         };
+        static const bool blOld = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_BLOCK_OLD"); return e && std::strcmp(e, "1") == 0; }();   // P562 TEST ONLY: the old GaBlock (A/B)
+        auto bS = [&](int R) { return !g.alignDbl && !blOld && g.blS && R >= 1 && R <= 8; };   // P562 B1: group-shared block sums (bit-identical)
         auto R32 = DXGI_FORMAT_R32_FLOAT, RG32 = DXGI_FORMAT_R32G32_FLOAT;
         auto codes = [&](int k, int sy, int sx) -> Gm2Tex& { gq::AlignConsts c = gq::MakeAlignConsts(H, W, 1, 0, 1, 0, false); c.SY = float(sy); c.SX = float(sx); c.OY = oy[k]; c.OX = ox[k];
             Gm2Tex& o = gm2Mk(g, W, H, R32); run(g.ci.Get(), c, nullptr, nullptr, nullptr, src[k], o.u.Get(), nullptr, (W + 7) / 8, (H + 7) / 8, 1); return o; };
@@ -1563,7 +1566,8 @@ struct PushCore {
                     const int R = l == 3 ? kGm2RC : rf, nn = 2 * R + 1; gq::AlignConsts c = gq::MakeAlignConsts(lh, lw, R, l == 3 ? 0.0 : 1.0, 0.98, k, l == 0); dset(c, l == 3 ? 0.0 : 1.0, 0);
                     Gm2Tex& wn = gm2Mk(g, lw, lh, R32);
                     gmPS(l, 2); run(g.wb.Get(), c, nullptr, ln[l]->s.Get(), P[k]->s.Get(), nullptr, wn.u.Get(), nullptr, (lw + 7) / 8, (lh + 7) / 8, 1);
-                    gmPS(l, 3); run(g.bl.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (lw / 8 + 7) / 8, (lh / 8 + 7) / 8, UINT(nn * nn));
+                    gmPS(l, 3); if (bS(R)) run(g.blS.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (lw / 8 + 7) / 8, (lh / 8 + 7) / 8, 1);
+                    else run(g.bl.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (lw / 8 + 7) / 8, (lh / 8 + 7) / 8, UINT(nn * nn));
                     gmPS(l, 4); run(g.pk.Get(), c, nullptr, nullptr, P[k]->s.Get(), nullptr, nullptr, nullptr, (c.NX + 7) / 8, (c.NY + 7) / 8, 1);
                 }
                 const gq::AlignConsts cm = gq::MakeAlignConsts(lh, lw, 1, 0, 1, 0, false);
@@ -1575,7 +1579,8 @@ struct PushCore {
             for (int it = 0; it < 2; ++it) {
                 Gm2Tex& wn = gm2Mk(g, W, H, R32);
                 run(g.wc.Get(), cr, nullptr, ln[0]->s.Get(), Fc->s.Get(), nullptr, wn.u.Get(), nullptr, (W + 7) / 8, (H + 7) / 8, 1);
-                run(g.bl.Get(), cr, lt[0]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (W / 8 + 7) / 8, (H / 8 + 7) / 8, 9);
+                if (bS(1)) run(g.blS.Get(), cr, lt[0]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (W / 8 + 7) / 8, (H / 8 + 7) / 8, 1);
+                else run(g.bl.Get(), cr, lt[0]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (W / 8 + 7) / 8, (H / 8 + 7) / 8, 9);
                 run(g.pk.Get(), cr, nullptr, nullptr, Fc->s.Get(), nullptr, nullptr, nullptr, (NX + 7) / 8, (NY + 7) / 8, 1);
                 Gm2Tex& Fn = gm2Mk(g, NX, NY, RG32); gq::AlignConsts c = cr; c.CI = 1; run(g.fd.Get(), c, nullptr, nullptr, nullptr, nullptr, nullptr, Fn.u.Get(), (NX + 7) / 8, (NY + 7) / 8, 1); Fc = &Fn;
             }
