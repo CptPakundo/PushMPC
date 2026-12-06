@@ -3041,6 +3041,7 @@ private:
     std::unique_ptr<OsdGraphLive<>> m_osdGraph = std::make_unique<OsdGraphLive<>>();
     double m_osdGraphTgtUs = 0.0; OsdGraphResetKeys m_osdGraphKeys;   // deliverer only: last non-zero target, reset keys (file, seek, resume)
     std::atomic<uint32_t> m_osdRunSerial = 0;   // P903: bumped by Run(): pause -> resume restarts graph A (the deliverer resets the ring)
+    pm::OsdWidthLatch m_osdWidthLatch;          // P907: FillOsd only (the drawing thread): the Stats box width only grows per playback
     std::atomic<int64_t> m_osdResumeQpc = 0;    // P903: Run()'s QPC, stored before the bump (frames handed over before it are not fed)
     float m_osdGlyph[pm::kOsdAtlasGlyphs][2] = {};   // atlas x, width (pixels)
     float m_osdAtlasW = 1.0f, m_osdCellH = 1.0f;
@@ -4024,7 +4025,7 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
         const bool showGraph = graph && m_osdGraphSrv && m_cfg.user.osdDetail == pm::OsdDetail::Stats;
         std::vector<OsdGraphGpuCol> t3;
         if (pm::OsdCbFillLive(o, lines, m_osdGlyph, m_osdAtlasW, m_osdCellH, w, h, m_cfg.user.osdCorner == pm::OsdCorner::TopRight, showGraph,
-                              m_osdGraph.get(), Qpc(), QpcFreq(), t3)) {
+                              m_osdGraph.get(), Qpc(), QpcFreq(), t3, &m_osdWidthLatch)) {   // P907: the box only grows per playback
             const D3D11_BOX bx{ 0, 0, 0, UINT(t3.size() * sizeof(OsdGraphGpuCol)), 1, 1 };   // from byte 0 (deferred-context safe)
             def->UpdateSubresource(m_osdGraphBuf.Get(), 0, &bx, t3.data(), 0, 0);
         }

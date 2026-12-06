@@ -805,6 +805,7 @@ struct OsdLayout {
     // bins = OsdGraphHistBins(A's height).
     float graph[4] = {}, graphA[4] = {}, graphB[4] = {}, graphC[4] = {}, graphD[4] = {};
     int graphCols = 0, graphBins = 0;
+    float contentW = 0.0f;                    // P907: box width less 2 pads (output px): the value OsdWidthLatch keeps
 };
 // P878: U = one text line height (0.022 x output height). The block: gap .25 U + A + gap .25 U + C .6 U + gap .25 U + D .4 U;
 // OsdGraphBlockH(h) = the spec's 5.75 U with A = 4 U (aU = 3 gives the open-question-6 variant).
@@ -815,9 +816,18 @@ inline float OsdGraphBlockH(unsigned h, float aU = 4.0f) { return (aU + 1.75f) *
 // P878: graphH (output px, 0 = no graph = exactly the old layout) grows the box by graphH below the last text row; A's height =
 // graphH - 1.75 U. x: A starts one label gutter (kOsdLabelCol x 'M', where the axis numbers go) right of the text origin; B is 5 U
 // wide and ends at the text's right edge, 0.25 U right of A. Sizes are rounded once and placed from one rounded origin, so both
-// corners get the same px sizes. A is never narrower than 8 U: a narrower text block widens the box (before the corner mirror).
+// corners get the same px sizes.
+// P907: A's width is FIXED per output height (716 px at 1080p, 1432 at 4K: its pre-P906 width), clamped so the graph block fits the
+// width guard's max advance (portrait outputs) and never under 8 U; it no longer follows the text, so it never changes while the
+// Auto now phrases come and go. With the graph the box content width = max(widest text row, graph block, minContentW (the
+// caller's latched width, OsdWidthLatch)); graphH 0 = exactly the old text-only box (minContentW ignored).
+inline float OsdGraphAWidth(unsigned w, unsigned h, float cellH, float gGut, float gGap, float gBw)
+{
+    const float U = OsdGraphU(h), fit = std::floor(float(OsdMaxAdvance(w, h, cellH))) - gGut - gGap - gBw;
+    return std::max(std::round(8.0f * U), std::min(std::round(716.0f * float(h) / 1080.0f), fit));
+}
 inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const float (*glyph)[2], float cellH, unsigned w, unsigned h, bool right = false,
-                              float graphH = 0.0f)
+                              float graphH = 0.0f, float minContentW = 0.0f)
 {
     OsdLayout o;
     float widest = 0.0f;
@@ -839,7 +849,7 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     }
     if (o.lines.empty()) return o;
     const float scale = OsdScale(h, cellH), pad = 0.35f * cellH * scale, margin = float(h) * 0.015f;
-    o.box[0] = margin; o.box[1] = margin; o.box[2] = margin + 2.0f * pad + widest * scale;
+    o.box[0] = margin; o.box[1] = margin; o.box[2] = margin + 2.0f * pad + widest * scale; o.contentW = widest * scale;
     const float hp = OsdPitchAtlas(kOsdHeadPitch1080, cellH), rp = OsdPitchAtlas(kOsdRowPitch1080, cellH);   // P871: the pitch split
     const size_t n = o.lines.size();
     o.box[3] = margin + 0.6f * pad + ((n >= 2 ? hp + float(n - 2) * rp : 0.0f) + cellH) * scale;   // the last line = one cell
@@ -850,9 +860,9 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     const float gAh = std::max(1.0f, std::round(graphH - 1.75f * U)), gCh = std::round(0.6f * U), gDh = std::round(0.4f * U);
     float gAw = 0.0f, gTop = 0.0f;
     if (hasGraph) {   // P878: sizes + y (corner independent); the text bottom = the old box bottom minus its 0.3 pad
-        gAw = std::round(widest * scale) - gGut - gGap - gBw;
-        const float minA = std::round(8.0f * U);
-        if (gAw < minA) { o.box[2] += minA - gAw; gAw = minA; }
+        gAw = OsdGraphAWidth(w, h, cellH, gGut, gGap, gBw);   // P907: fixed per output size
+        o.contentW = std::max({ widest * scale, gGut + gAw + gGap + gBw, minContentW });
+        o.box[2] = margin + 2.0f * pad + o.contentW;
         gTop = std::round(o.box[3] - 0.3f * pad);
         o.box[3] += graphH;
     }
@@ -912,13 +922,26 @@ inline void OsdCbFill(OsdCb& o, const OsdLayout& l, const float glyph[kOsdAtlasG
 // P902 (R4b): the filter's FillOsd body for a visible box (osd_picture's PM_P902_LIVE arm and auto_test call the same function).
 // graph = the box shows graph A (Stats detail on the SDR draw): the layout gets the graph block, A is built from the live ring
 // (OsdGraphLive::Build) and its t3 goes to `t3`; returns true = upload t3. Otherwise the old box exactly, t3 untouched, false (no upload).
+// P907: the Stats box's width latch: during one playback the box only grows (the Auto now phrases come and go; any on-screen
+// width jump is noticed). Cleared when the reset key changes (OsdGraphLive::resets: new file, seek, resume after a pause, the
+// off -> on edge = Basic -> Stats) or the output size changes. Drawing thread only.
+struct OsdWidthLatch {
+    float w = 0.0f; uint32_t key = ~0u; unsigned ow = 0, oh = 0;
+    float Min(uint32_t k, unsigned outW, unsigned outH) {   // the minimum content width for this draw (0 after a reset)
+        if (k != key || outW != ow || outH != oh) { w = 0.0f; key = k; ow = outW; oh = outH; }
+        return w;
+    }
+    void Keep(float contentW) { w = std::max(w, contentW); }
+};
 template <uint32_t N>
 inline bool OsdCbFillLive(OsdCb& o, const std::vector<std::wstring>& lines, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH,
                           unsigned w, unsigned h, bool right, bool graph, const OsdGraphLive<N>* live, int64_t nowQpc, double qpcFreq,
-                          std::vector<OsdGraphGpuCol>& t3)
+                          std::vector<OsdGraphGpuCol>& t3, OsdWidthLatch* latch = nullptr)
 {
     graph = graph && live != nullptr;
-    const OsdLayout l = OsdLayoutFor(lines, glyph, cellH, w, h, right, graph ? OsdGraphBlockH(h) : 0.0f);
+    const float minW = graph && latch ? latch->Min(live->resets.load(std::memory_order_acquire), w, h) : 0.0f;   // P907
+    const OsdLayout l = OsdLayoutFor(lines, glyph, cellH, w, h, right, graph ? OsdGraphBlockH(h) : 0.0f, minW);
+    if (graph && latch && !l.lines.empty()) latch->Keep(l.contentW);
     if (graph && l.graphCols > 0) {
         OsdGraphBuiltA ba = live->Build(nowQpc, qpcFreq, l.graphA, unsigned(l.graphCols), h);
         OsdCbFill(o, l, glyph, atlasW, cellH, &ba.geom);

@@ -573,7 +573,8 @@ struct OsdGraphLive {
     OsdGraphTime which = OsdGraphTime::Handed;   // set before the first Feed; never changed while feeding
     // deliverer thread only
     OsdGraphFloorLatch latch; int64_t prev = 0; bool on = false;
-    void Reset() { latch = OsdGraphFloorLatch{}; prev = 0; base.store(ring.count.load(std::memory_order_relaxed), std::memory_order_release); }
+    std::atomic<uint32_t> resets{0};        // P907: bumped by every Reset (the drawing thread's box width latch key, OsdWidthLatch)
+    void Reset() { latch = OsdGraphFloorLatch{}; prev = 0; base.store(ring.count.load(std::memory_order_relaxed), std::memory_order_release); resets.fetch_add(1, std::memory_order_release); }
     void Feed(OsdFrameSample s, double qpcFreq, double hz, bool want) {
         if (!want) { on = false; return; }
         if (!on) { on = true; Reset(); }

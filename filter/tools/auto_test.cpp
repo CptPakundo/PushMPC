@@ -3675,7 +3675,9 @@ int main()
                 std::vector<std::wstring> gl = { std::wstring(80, L'a') };
                 for (int k = 0; k < 8; ++k) gl.push_back(L"bb");
                 struct GE { unsigned h; float gap, ah, ch, dh, bw, gut, aw; int bins; };
-                for (const GE e : { GE{ 1080u, 6, 95, 14, 10, 119, 84, 583, 47 }, GE{ 2160u, 12, 190, 29, 19, 238, 168, 1166, 95 } }) {
+                // P907: A is fixed per output height (716 at 1080p, 1432 at 4K); the graph block (gutter + A + gap + B = 925 / 1850 px)
+                // is wider than this 80-'a' text (792 / 1584 px), so the box widens to it and B ends at the box's right pad
+                for (const GE e : { GE{ 1080u, 6, 95, 14, 10, 119, 84, 716, 47 }, GE{ 2160u, 12, 190, 29, 19, 238, 168, 1432, 95 } }) {
                     const unsigned ww = e.h * 16 / 9;
                     const float gh = OsdGraphBlockH(e.h), sc2 = float(e.h) * 0.022f / 48.0f, pd = 0.35f * 48.0f * sc2;
                     const OsdLayout L0 = OsdLayoutFor(gl, adv, 48.0f, ww, e.h), Lz = OsdLayoutFor(gl, adv, 48.0f, ww, e.h, false, 0.0f);
@@ -3687,7 +3689,9 @@ int main()
                         const OsdLayout& G = *p;
                         const float* A = G.graphA; const float* B = G.graphB; const float* C = G.graphC; const float* D = G.graphD;
                         const float gTop = std::round(L0.box[3] - 0.3f * pd);
-                        ok = ok && G.box[1] == L0.box[1] && std::fabs(G.box[3] - (L0.box[3] + gh)) < 1e-3f && std::fabs((G.box[2] - G.box[0]) - (L0.box[2] - L0.box[0])) < 1e-3f
+                        const float blk = e.gut + e.aw + e.gap + e.bw;   // P907: the box widens to the graph block
+                        ok = ok && G.box[1] == L0.box[1] && std::fabs(G.box[3] - (L0.box[3] + gh)) < 1e-3f
+                            && std::fabs((G.box[2] - G.box[0]) - (L0.box[2] - L0.box[0]) - (blk - L0.contentW)) < 1e-2f && G.contentW == blk
                             && std::memcmp(G.text + 1, L0.text + 1, 3 * sizeof(float)) == 0 && G.glyphs.size() == L0.glyphs.size()
                             && G.graph[1] == gTop && A[1] - gTop == e.gap && A[3] - A[1] == e.ah && A[2] - A[0] == e.aw && A[0] - G.graph[0] == e.gut
                             && G.graph[0] == std::round(G.text[0]) && B[0] - A[2] == e.gap && B[2] - B[0] == e.bw && B[1] == A[1] && B[3] == A[3]
@@ -3704,11 +3708,36 @@ int main()
                 // a narrow text block ("abc") widens the box so A keeps 8 U (190 px at 1080p), both corners; A = 3 U variant (graphH 4.75 U)
                 const OsdLayout N0 = OsdLayoutFor({ L"abc" }, adv, 48.0f, 1920, 1080), NL = OsdLayoutFor({ L"abc" }, adv, 48.0f, 1920, 1080, false, OsdGraphBlockH(1080));
                 const OsdLayout NR = OsdLayoutFor({ L"abc" }, adv, 48.0f, 1920, 1080, true, OsdGraphBlockH(1080)), N3 = OsdLayoutFor(gl, adv, 48.0f, 1920, 1080, false, OsdGraphBlockH(1080, 3.0f));
-                const bool okN = NL.graphCols == 190 && NR.graphCols == 190 && std::fabs(NL.box[2] - (N0.box[2] + 369.0f)) < 1e-3f && NL.box[0] == N0.box[0]
+                const bool okN = NL.graphCols == 716 && NR.graphCols == 716 && std::fabs(NL.box[2] - (N0.box[2] + 925.0f - N0.contentW)) < 1e-2f && NL.box[0] == N0.box[0]
                     && std::fabs(NR.box[2] - (1920.0f - 16.2f)) < 1e-3f && std::fabs((NR.box[2] - NR.box[0]) - (NL.box[2] - NL.box[0])) < 1e-3f
-                    && NR.graphA[3] - NR.graphA[1] == 95.0f && N3.graphA[3] - N3.graphA[1] == 71.0f && N3.graphBins == 35 && N3.graphCols == 583;
-                check(okG && okN, L"P878 graph layout: graphH 0 = the old box and no graph; 1080p / 4K px sizes (A 4 U x text width - gutter - gap - B, B 5 U, C .6 U, D .4 U, gaps .25 U), whole px, same sizes in both corners, cols = A px, bins = A px / 2; narrow text widens to A = 8 U; A = 3 U variant",
+                    && NR.graphA[3] - NR.graphA[1] == 95.0f && N3.graphA[3] - N3.graphA[1] == 71.0f && N3.graphBins == 35 && N3.graphCols == 716;
+                check(okG && okN, L"P878 graph layout: graphH 0 = the old box and no graph; 1080p / 4K px sizes (P907: A 4 U x FIXED 716 / 1432 px, B 5 U, C .6 U, D .4 U, gaps .25 U), whole px, same sizes in both corners, cols = A px, bins = A px / 2; a narrower text widens the box to the graph block; A = 3 U variant",
                       badG + std::format(L"narrow cols {} / {} box {:.2f} vs {:.2f}; 3U A {} bins {}", NL.graphCols, NR.graphCols, NL.box[2], N0.box[2], N3.graphA[3] - N3.graphA[1], N3.graphBins));
+                {   // P907: the Stats box width latch (OsdWidthLatch + OsdLayoutFor's minContentW, as OsdCbFillLive runs them)
+                    OsdWidthLatch wl; const float gh1 = OsdGraphBlockH(1080);
+                    auto step = [&](const std::wstring& t, uint32_t key, unsigned ow, unsigned oh) {
+                        const OsdLayout l = OsdLayoutFor({ L"head", t }, adv, 48.0f, ow, oh, false, OsdGraphBlockH(oh), wl.Min(key, ow, oh));
+                        wl.Keep(l.contentW); return l; };
+                    const std::wstring sS = L"abc", sL(150, L'a'), sM(100, L'a');
+                    const OsdLayout a1 = step(sS, 1, 1920, 1080), a2 = step(sL, 1, 1920, 1080), a3 = step(sS, 1, 1920, 1080), a4 = step(sM, 1, 1920, 1080);
+                    const bool grows = a2.box[2] > a1.box[2] && a3.box[2] == a2.box[2] && a4.box[2] == a2.box[2] && a1.contentW == 925.0f;
+                    const bool cols = a1.graphCols == 716 && a2.graphCols == 716 && a3.graphCols == 716 && a4.graphCols == 716
+                        && std::memcmp(a1.graphA, a3.graphA, sizeof(a1.graphA)) == 0 && std::memcmp(a1.graphA, a2.graphA, sizeof(a1.graphA)) == 0;
+                    const OsdLayout r1 = step(sS, 2, 1920, 1080);                 // a reset (new file / seek / resume / Basic -> Stats)
+                    const OsdLayout s1 = step(sL, 2, 1920, 1080), s2 = step(sS, 2, 3840, 2160);   // an output size change
+                    const bool resets = r1.box[2] == a1.box[2] && s1.box[2] == a2.box[2] && s2.contentW == 1850.0f && s2.graphCols == 1432;
+                    const OsdLayout n0 = OsdLayoutFor({ L"head", sS }, adv, 48.0f, 1920, 1080), nz = OsdLayoutFor({ L"head", sS }, adv, 48.0f, 1920, 1080, false, 0.0f, 2000.0f);
+                    const bool noGraph = std::memcmp(n0.box, nz.box, sizeof(n0.box)) == 0;   // graphH 0: the latch never touches the box
+                    // portrait output: A clamped so the graph block fits the width guard (box right within the output)
+                    const OsdLayout pt = OsdLayoutFor({ L"head", sS }, adv, 48.0f, 1080, 1920, false, OsdGraphBlockH(1920));
+                    const bool portrait = pt.graphCols < 1273 && pt.box[2] <= 1080.0f && pt.graphCols >= int(std::round(8.0f * OsdGraphU(1920)));
+                    (void)gh1;
+                    check(grows && cols && resets && noGraph && portrait,
+                          L"P907 box width latch: short -> long -> short -> medium Auto now texts: the box grows once and never shrinks; graph A 716 cols and the same rect throughout; a reset key or an output size change clears it (4K: block 1850, A 1432); graphH 0 ignores it; portrait A clamped to fit",
+                          std::format(L"box {:.2f} {:.2f} {:.2f} {:.2f} cw1 {:.2f}; cols {} {} {} {}; reset {:.2f} size {:.2f}/{}; portrait cols {} right {:.2f}",
+                                      a1.box[2], a2.box[2], a3.box[2], a4.box[2], a1.contentW, a1.graphCols, a2.graphCols, a3.graphCols, a4.graphCols,
+                                      r1.box[2], s2.contentW, s2.graphCols, pt.graphCols, pt.box[2]));
+                }
                 // the setting: registry string TopRight / TopLeft, anything else = top-left (the default)
                 Settings sd;
                 check(sd.osdCorner == OsdCorner::TopLeft && ParseOsdCorner(L"TopRight") == OsdCorner::TopRight && ParseOsdCorner(L"topright") == OsdCorner::TopRight

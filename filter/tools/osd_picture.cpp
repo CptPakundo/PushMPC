@@ -377,7 +377,31 @@ int wmain(int argc, wchar_t** argv)
     // delivered); 4 = 240 fps with one 12.5 ms spike. Window 4 s, QPC 1e7, now = 4 s, display refresh 240 Hz (the amber rule).
     // Deterministic jitter (sin), frames from before the window so the pre-window value is held into the left edge.
     const int graphSeq = argc > 13 ? _wtoi(argv[13]) : 0;
-    const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? OsdGraphBlockH(h) : 0.0f);
+    // P907: PM_P907_LATCH=1 (graph on, non-live arms): the box width latch (OsdWidthLatch, as the filter's FillOsd runs it): the
+    // Auto now row replaced by a short text, then a long one, then the real lines (shorter); the third layout is drawn (GPU and CPU
+    // mirror alike) and must keep the second's width
+    float latchMin = 0.0f;
+    {
+        char pv[8] = {}; size_t pn = 0;
+        if (graphSeq > 0 && getenv_s(&pn, pv, sizeof pv, "PM_P907_LATCH") == 0 && pn > 1 && pv[0] == '1') {
+            size_t row = lines.size();
+            for (size_t i = 0; i < lines.size(); ++i) if (lines[i].find(L"Auto now") != std::wstring::npos) { row = i; break; }
+            if (row == lines.size()) printf("LATCH arm: no Auto now row (FAIL)\n");
+            else {
+                OsdWidthLatch wl; std::vector<std::wstring> v = lines; const float gh = OsdGraphBlockH(h);
+                v[row] = L"Auto now: short"; const OsdLayout l1 = OsdLayoutFor(v, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h)); wl.Keep(l1.contentW);
+                v[row] = std::wstring(kOsdLineChars, L'W'); const OsdLayout l2 = OsdLayoutFor(v, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h)); wl.Keep(l2.contentW);
+                latchMin = wl.Min(0, w, h);
+                const OsdLayout nat = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, gh);
+                printf("LATCH arm: box width call1 %.4f call2 %.4f (call2 > call1: %s); call3 natural %.4f, latched min %.4f; graph cols %d %d %d\n",
+                       l1.box[2] - l1.box[0], l2.box[2] - l2.box[0], l2.box[2] - l2.box[0] > l1.box[2] - l1.box[0] ? "yes" : "NO",
+                       nat.box[2] - nat.box[0], latchMin, l1.graphCols, l2.graphCols, nat.graphCols);
+            }
+        }
+    }
+    const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? OsdGraphBlockH(h) : 0.0f, latchMin);
+    if (latchMin > 0.0f) printf("LATCH arm: call3 drawn box width %.4f (== call2: %s), graph cols %d\n", lo.box[2] - lo.box[0],
+                                std::fabs((lo.box[2] - lo.box[0]) - (2.0f * 0.35f * cellH * OsdScale(h, cellH) + latchMin)) < 1e-3f ? "yes" : "NO", lo.graphCols);
     std::vector<OsdGraphGpuCol> gcols; OsdGraphGeom ggeom;
     // P902: PM_P902_LIVE=1 = the filter's live path: an OsdGraphLive fed in order from the UNSTAMPED frames (Feed: floor latch at
     // Push), the GPU cbuffer + t3 from OsdCbFillLive (the filter's FillOsd body); the CPU mirror stays OsdGraphBuildA(stamped frames)
