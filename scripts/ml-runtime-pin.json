@@ -159,7 +159,8 @@
           "sha256": "00853e242f74f4b9072e1620bce9222547c2f988265eb674b5749680c8d62fb9",
           "size": 18122790,
           "extract": ["**/*.dll", "**/LICENSE*", "**/ThirdPartyNotices*"],
-          "note": "Checks only (VFG-EMA parity on a Windows PC): Windows playback uses pushcore. Holds onnxruntime_providers_webgpu.dll and dxcompiler.dll."
+          "keepDirs": ["D3D12"],
+          "note": "Checks only (VFG-EMA parity on a Windows PC): Windows playback uses pushcore. Holds onnxruntime_providers_webgpu.dll, dxcompiler.dll and, in onnxruntime_ep_webgpu/D3D12/, a preview D3D12 Agility SDK runtime (D3D12Core.dll, d3d12SDKLayers.dll). keepDirs keeps that D3D12 folder next to the provider (eps/webgpu/D3D12/), the only layout the PyPI description documents; the rest is flattened. The provider uses the Agility runtime only with Windows Developer Mode on (it logs an Info line and uses the system D3D12 otherwise); the Agility path is untested here, the system-D3D12 path gives identical results in both layouts."
         }
       },
       "extract": [

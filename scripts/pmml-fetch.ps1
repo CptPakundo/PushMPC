@@ -60,8 +60,10 @@ function Get-Pinned([string]$url, [string]$sha, [string]$alg = 'SHA256') {
     Write-Host "$($alg.ToLowerInvariant())  $($got.ToLowerInvariant())  $(Split-Path $file -Leaf)"
     return $file
 }
-# the members matching the patterns, flattened into $dest (unsafe names refused); licence files into $licDir
-function Expand-Pinned([string]$archive, [string[]]$patterns, [string]$dest, [string]$licDir) {
+# the members matching the patterns, flattened into $dest (unsafe names refused); licence files into $licDir. A member
+# whose folder is named in $keepDirs (the pin's keepDirs) keeps that one folder: onnxruntime-ep-webgpu 0.6.0 ships its
+# D3D12 Agility runtime in onnxruntime_ep_webgpu/D3D12/, the layout its PyPI description documents (next to the provider)
+function Expand-Pinned([string]$archive, [string[]]$patterns, [string]$dest, [string]$licDir, [string[]]$keepDirs = @()) {
     New-Item -ItemType Directory -Force $dest, $licDir | Out-Null
     $got = @()
     $z = [IO.Compression.ZipFile]::OpenRead($archive)
@@ -76,8 +78,14 @@ function Expand-Pinned([string]$archive, [string[]]$patterns, [string]$dest, [st
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $licDir "$stem-$($e.Name)"), $true)
             }
             if (-not (Test-Glob $n $patterns)) { continue }
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $dest $e.Name), $true)
-            $got += $e.Name
+            $rel = $e.Name
+            $parts = $n -split '/'
+            if ($parts.Count -ge 2 -and $keepDirs -ccontains $parts[-2]) {
+                $rel = "$($parts[-2])/$($e.Name)"
+                New-Item -ItemType Directory -Force (Join-Path $dest $parts[-2]) | Out-Null
+            }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $dest $rel), $true)
+            $got += $rel
         }
     } finally { $z.Dispose() }
     return $got
@@ -117,7 +125,7 @@ foreach ($ep in $Eps) {
     if ($DryRun) { continue }
     $pat = if ($spec.extract) { @($spec.extract) } else { @($entry.extract) }
     $dest = Join-Path $part "eps\$ep"
-    $files = @(Expand-Pinned $arc $pat $dest (Join-Path $part 'licenses'))
+    $files = @(Expand-Pinned $arc $pat $dest (Join-Path $part 'licenses') @($spec.keepDirs | Where-Object { $_ }))
     # the pin's library patterns in priority order (pattern first, then file): in file order a dependency whose name
     # fits a later pattern wins (onnxruntime-qnn 2.8.0: QnnHtpPrepare.dll fitted *qnn*ep* before
     # onnxruntime_providers_qnn.dll fitted the first pattern; pmml then found no CreateEpFactories, CI run 45940733396)
