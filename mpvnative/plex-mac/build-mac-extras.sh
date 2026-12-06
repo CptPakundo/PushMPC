@@ -44,7 +44,7 @@ for rev in 20 21 22 23 24; do
 done
 cmake -S "$root/vlcplugin" -B "$work/vlc" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64' \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=$min -DVLC_PLUGIN_INCLUDE="$inc" -DPM_FETCH_GPU_DEPS=ON -DPM_CONTENT_LIB=ON ${PUSHMPC_ORT_INCLUDE:+-DPMML_ORT_INCLUDE=$PUSHMPC_ORT_INCLUDE} > "$work/vlc.log" 2>&1 \
-    && cmake --build "$work/vlc" --target pushmpc_plugin pushmpc_macosx_plugin pushmpc_content >> "$work/vlc.log" 2>&1 || { tail -40 "$work/vlc.log"; exit 1; }
+    && cmake --build "$work/vlc" --target pushmpc_plugin pushmpc_macosx_plugin pushmpc_content >> "$work/vlc.log" 2>&1 || { grep -n -C2 'error:' "$work/vlc.log" || true; tail -40 "$work/vlc.log"; exit 1; }
 grep -E "GPU engine|no GPU engine|Vulkan" "$work/vlc.log" | head -3 || true
 for p in libpushmpc_plugin.dylib libpushmpc_macosx_plugin.dylib; do
     cp "$work/vlc/$p" "$out/vlc/"; codesign -f -s - "$out/vlc/$p"

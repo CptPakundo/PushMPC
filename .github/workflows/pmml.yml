@@ -169,6 +169,19 @@ jobs:
           cmake --build build --parallel
       - name: Unit tests
         run: build/pmml_unit
+      # pmml_unit with the real VFG-EMA weights (the weight table from NVIDIA's pinned wheel, the same cut Setup makes):
+      # the golden. Every "skipped" line is listed in the step summary and fails the step, except the upscale run: the
+      # anime models' fetch script is Windows-only (System32 curl), so the upscale run with real weights is the Windows leg's.
+      - name: Unit tests with the real weights (VFG-EMA golden; a skip fails)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sh scripts/nvidia-vfx-fetch.sh --weights-table "$RUNNER_TEMP/vfg/fgxema32.table" --pmml-cli build/pmml_cli --accept-nvidia-license
+          PMML_TEST_VFG_WEIGHTS="$RUNNER_TEMP/vfg/fgxema32.table" build/pmml_unit | tee "$RUNNER_TEMP/unit-real.log"
+          grep -i 'skipped' "$RUNNER_TEMP/unit-real.log" > "$RUNNER_TEMP/skipped.txt" || true
+          { echo "### pmml_unit with the real weights (linux): skipped rows"; echo '```'; cat "$RUNNER_TEMP/skipped.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          bad=$(grep -v -E '^upscale run: skipped \(PMML_TEST_RUNTIME / PMML_TEST_GRAPHS not set\)$' "$RUNNER_TEMP/skipped.txt" || true)
+          [ -z "$bad" ] || { echo "::error::pmml_unit skipped real-weights rows: $(echo "$bad" | tr '\n' ';')"; exit 1; }
       - name: Devices (core flavor with the plugin EPs; the MIGraphX flavor)
         run: |
           build/pmml_cli list --runtime rt --flavor core || true
@@ -304,6 +317,24 @@ jobs:
           cmake --build build --parallel
       - name: Unit tests
         run: build/pmml_unit.exe
+      # as on Linux: the VFG-EMA golden + the upscale run (CPU EP) with the real weights; a skip fails, AnimeSR v2 excepted.
+      # The weight table is CPU-arch independent: nvidia-vfx-fetch.sh's table mode takes it from the pinned linux wheel.
+      - name: Unit tests with the real weights (VFG-EMA golden, upscale run; a skip fails)
+        timeout-minutes: 15
+        env: { PMML_TEST_RUNTIME: rt, PMML_TEST_GRAPHS: pmml-data/graphs, PMML_TEST_SKIP_MISSING: '1' }
+        run: |
+          set -euo pipefail
+          # the script extracts with unzip, bsdtar or python3: Git Bash may have none of those names, the runner's python does
+          if ! command -v unzip >/dev/null && ! command -v python3 >/dev/null; then
+            mkdir -p "$RUNNER_TEMP/shim"; printf '#!/bin/sh\nexec python "$@"\n' > "$RUNNER_TEMP/shim/python3"; chmod +x "$RUNNER_TEMP/shim/python3"; export PATH="$RUNNER_TEMP/shim:$PATH"
+          fi
+          sh scripts/nvidia-vfx-fetch.sh --weights-table "$RUNNER_TEMP/vfg/fgxema32.table" --pmml-cli build/pmml_cli.exe --accept-nvidia-license
+          pwsh -NoProfile -File scripts/anime-models-fetch.ps1 -Pin scripts/anime-models-pin.json -Dest pmml-data/graphs/anime-sr -Only artcnn,cunny -Cache "$RUNNER_TEMP/anime-dl"
+          PMML_TEST_VFG_WEIGHTS="$RUNNER_TEMP/vfg/fgxema32.table" build/pmml_unit.exe | tee "$RUNNER_TEMP/unit-real.log"
+          grep -i 'skipped' "$RUNNER_TEMP/unit-real.log" | tr -d '\r' > "$RUNNER_TEMP/skipped.txt" || true
+          { echo "### pmml_unit with the real weights (windows): skipped rows"; echo '```'; cat "$RUNNER_TEMP/skipped.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          bad=$(grep -v -E '^upscale animesr-v2: skipped \(weights not fetched\)$' "$RUNNER_TEMP/skipped.txt" || true)
+          [ -z "$bad" ] || { echo "::error::pmml_unit skipped real-weights rows: $(echo "$bad" | tr '\n' ';')"; exit 1; }
       - name: Devices
         env: { PMML_DML_WARP: '1' }
         run: |
