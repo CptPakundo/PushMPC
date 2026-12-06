@@ -453,7 +453,8 @@ bool appendEp(Ort* ort, OrtSessionOptions* so, const Options& o, EpChoice* choic
                 const auto size = fs::file_size(f, ec);
                 if (ec) return std::string("?");
                 const auto t = fs::last_write_time(f, ec);
-                return std::to_string(size) + "@" + (ec ? std::string("?") : std::to_string(t.time_since_epoch().count()));
+                // static_cast: Apple libc++ file_time_type has an __int128 rep (to_string is ambiguous); same digits elsewhere
+                return std::to_string(size) + "@" + (ec ? std::string("?") : std::to_string(static_cast<long long>(t.time_since_epoch().count())));
             };
             const OrtKeyValuePairs* md = ort->api->HardwareDevice_Metadata(hw);
             std::string trtId = it->epName + "|" + it->version + "|" + it->library + "|" + ort->api->HardwareDevice_Vendor(hw) + "|" +
@@ -1226,7 +1227,7 @@ private:
                 const auto size = fs::file_size(i->path(), fec);
                 if (fec || size == 0) continue;
                 const auto t = fs::last_write_time(i->path(), fec);
-                files.push_back({n, std::to_string(size) + "@" + (fec ? std::string("?") : std::to_string(t.time_since_epoch().count()))});
+                files.push_back({n, std::to_string(size) + "@" + (fec ? std::string("?") : std::to_string(static_cast<long long>(t.time_since_epoch().count())))});
             }
             std::sort(files.begin(), files.end());
             return files;
