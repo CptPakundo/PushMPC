@@ -519,15 +519,19 @@ static void TestAuto()
     CHECK(ApplyOverride(o, L"target", L"1440p") && o.target == pm::UpscaleTarget::P1440);
     CHECK(ApplyOverride(o, L"enable", L"0") && !o.enable);
     CHECK(!ApplyOverride(o, L"nonsense", L"1"));
-    // Neural Rendering: off by default; cleanup / neural_rendering on and off; a legacy auto is off (even over an on)
+    // Neural Rendering: off by default; the legacy cleanup on and off, a legacy cleanup=auto is off (even over an on);
+    // neural_rendering is the drop-down: off | auto (NR's own Auto) | custom (on = custom)
     {
         pm::Settings n;
         CHECK(n.cleanUp == pm::kOff);
-        CHECK(ApplyOverride(n, L"cleanup", L"on") && n.cleanUp == 1);
+        CHECK(ApplyOverride(n, L"cleanup", L"on") && n.cleanUp == pm::kNrCustom);
         CHECK(ApplyOverride(n, L"cleanup", L"auto") && n.cleanUp == pm::kOff);
-        CHECK(ApplyOverride(n, L"neural_rendering", L"On") && n.cleanUp == 1);
-        CHECK(ApplyOverride(n, L"neural_rendering", L"Auto") && n.cleanUp == pm::kOff);
-        CHECK(ApplyOverride(n, L"neural_rendering", L"1") && n.cleanUp == 1);
+        CHECK(ApplyOverride(n, L"neural_rendering", L"On") && n.cleanUp == pm::kNrCustom);
+        CHECK(ApplyOverride(n, L"neural_rendering", L"Auto") && n.cleanUp == pm::kNrAuto);
+        CHECK(ApplyOverride(n, L"cleanup", L"auto") && n.cleanUp == pm::kOff);
+        CHECK(ApplyOverride(n, L"neural_rendering", L"custom") && n.cleanUp == pm::kNrCustom);
+        CHECK(ApplyOverride(n, L"neural_rendering", L"1") && n.cleanUp == pm::kNrCustom);
+        CHECK(ApplyOverride(n, L"neural_rendering_tone", L"0.3") && n.nrTone == 0.3f && ApplyOverride(n, L"neural_rendering_structure", L"2") && n.nrStructure < 0);
         CHECK(ApplyOverride(n, L"cleanup", L"off") && n.cleanUp == pm::kOff);
         CHECK(ApplyOverride(n, L"neural_rendering_strength", L"Subtle") && n.strength == pm::CleanStrength::Subtle);
         CHECK(ApplyOverride(n, L"cleanup_strength", L"Balanced") && n.strength == pm::CleanStrength::Balanced);
@@ -538,6 +542,9 @@ static void TestAuto()
         CHECK(!pm::Decide(la, lowSrc, dn, costs, g).nr);
         pm::Settings lo; CHECK(ApplyOverride(lo, L"neural_rendering", L"on"));
         CHECK(pm::Decide(lo, lowSrc, dn, costs, g).nr && g.has(pm::kCapNr));
+        // NR's own Auto runs as Off until it passes its gate
+        pm::Settings na; CHECK(ApplyOverride(na, L"neural_rendering", L"auto"));
+        CHECK(!pm::Decide(na, lowSrc, dn, costs, g).nr);
     }
     // disabled: pass-through settings
     const PushCoreSettings off = ToCore(o, c, d, src.w, src.h, false, false, nullptr);

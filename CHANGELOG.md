@@ -37,6 +37,9 @@ sets itself up for your graphics card and display.
   the same fine grain every time a scene plays.
 - DLSS 5 Neural Rendering on GeForce RTX cards, and on Radeon RX 7000 and 9000 through community builds: AI adds
   detail and texture. It changes the look of the picture and needs a lot of GPU power, so it is off unless you turn it on.
+  It has its own setting: Off (the default), Auto (coming: until it is ready it does the same as Off) or Custom, which runs
+  it with the strength you choose. Settings imported from PushFPS keep their exact look. The old Clean up setting still
+  works (On means Custom).
 - HDR10, HDR10+ and HLG stay HDR, and in MPC-HC Dolby Vision (profiles 7 and 8) keeps its Dolby Vision data. On an
   SDR display, HDR video is converted to fit your screen.
 - Subtitle Hold keeps subtitles that are burned into the picture steady.

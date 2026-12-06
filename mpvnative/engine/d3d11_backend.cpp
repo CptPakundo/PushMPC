@@ -282,7 +282,7 @@ public:
         // settings: registry, then the options (same words as the VapourSynth route's arguments)
         pm::Settings s = pm::LoadSettings();
         static const char* keys[] = { "enable", "auto_preset", "smoother", "sharper", "cleanup", "sdr_to_hdr", "deband", "fg_quality", "fg_method", "vrr", "upscaler", "target", "vsr_style", "cleanup_strength", "on_battery", "subtitle_hold", "hud_lock",
-                                      "neural_rendering", "neural_rendering_strength", "flash_protection", "popin_protection" };
+                                      "neural_rendering", "neural_rendering_strength", "neural_rendering_tone", "neural_rendering_structure", "flash_protection", "popin_protection" };
         std::string overrides;
         for (const char* k : keys)
             if (const std::string v = Opt(o, k); !v.empty() && pmvs::ApplyOverride(s, Widen(k), Widen(v))) overrides += std::format(" {}={}", k, v);
