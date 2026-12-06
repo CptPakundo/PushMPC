@@ -524,6 +524,9 @@ int mergeRMode(char** a)
     for (int k = 0; k < 2; ++k) { const Img& Nb = I[k == 0 ? 0 : 2]; std::vector<Rec> rec; std::vector<double> es;
         auto fv = align(Gt, Nb, sd[k][0], sd[k][1], kRemoverRC, kRemoverRF, rec, &es); Img cw = warp_bic(Nb, fv.first, fv.second);
         fl.write((char*)fv.first.data(), (std::streamsize)(P * 4)); fl.write((char*)fv.second.data(), (std::streamsize)(P * 4)); ws.write((char*)cw.v.data(), (std::streamsize)(P * 4));
+        { std::ofstream c(pre + ".cppR.calls" + std::to_string(k) + ".bin", std::ios::binary);   // P604g: pick records (as --alignf) for the near-tie attribution
+          for (auto& r : rec) { int32_t h[3] = {r.ny, r.nx, r.R}; c.write((char*)h, 12); c.write((char*)r.k.data(), (std::streamsize)(r.k.size() * 4));
+            c.write((char*)r.bc.data(), (std::streamsize)(r.bc.size() * 4)); c.write((char*)r.sc.data(), (std::streamsize)(r.sc.size() * 4)); } }
         double em = 0; for (double e : es) em = std::max(em, e); std::printf("FLOWR\t%d\t%dx%d\tRC %d RF %d\tseed %d %d (given)\tedge_max %.2f\n", k, W, H, kRemoverRC, kRemoverRF, sd[k][0], sd[k][1], em); }
     std::fflush(stdout); return 0;
 }
