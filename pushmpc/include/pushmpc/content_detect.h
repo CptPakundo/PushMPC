@@ -1704,8 +1704,7 @@ public:
     template <class T>
     Verdict Push(const T* y, ptrdiff_t stride, int w, int h, int shift = 0, int flag = -1)
     {
-        const int judgedFlag = m_prevFlag;
-        m_prevFlag = flag;
+        const int judgedFlag = m_prevFlag;   // moves on only with a stored frame (a rejected frame's flag never applies)
         if (m_v != kMeasuring || !y || w < 64 || h < 64) return m_v;
         const int cw = std::min(w, 1280), chh = std::min(h, 720) & ~1, x0 = (w - cw) / 2, y0 = ((h - chh) / 2) & ~1;
         std::vector<uint8_t> cur(size_t(cw) * chh);
@@ -1767,6 +1766,7 @@ public:
         }
         m_prev2.swap(m_prev);
         m_prev.swap(cur);
+        m_prevFlag = flag;
         return m_v;
     }
 private:

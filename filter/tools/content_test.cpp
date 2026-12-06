@@ -295,8 +295,24 @@ int main()
                     const Run p = runc(80, 1, g), z = runc(80, 0, g), u = runc(80, -1, g);
                     Check(p.v == CombMeter::kInterlaced && p.at == 25 && std::max(p.c.topFirst(), p.c.bottomFirst()) == 24, nm + " flagged interlaced -> interlaced at 25", desc(p));
                     Check(z.v == CombMeter::kProgressive && z.at == 25, nm + " flagged progressive -> progressive at 25", desc(z));
-                    Check(u.v == CombMeter::kMeasuring && u.c.skippedDoubled() >= 24 && u.c.parityMeasured() == 0, nm + " flag unknown -> not judged (the route gives up)", desc(u));
+                    Check(u.v == CombMeter::kMeasuring && u.c.skippedDoubled() == 78 && u.c.parityMeasured() == 0, nm + " flag unknown -> not judged (the route gives up)", desc(u));
                 }
+            {   // the flag of the JUDGED frame (the one pushed before) is the one used: flags alternate unknown / interlaced
+                Run r{ CombMeter::kMeasuring, -1, CombMeter() };
+                for (int i = 0; i < 80; ++i) { roll(wv, i, true, false); if (r.c.Push(wv.data(), w, w, h, 0, (i & 1) ? 1 : -1) != CombMeter::kMeasuring && r.at < 0) r.at = i; }
+                r.v = r.c.verdict();
+                Check(r.v == CombMeter::kInterlaced && r.at == 48 && r.c.skippedDoubled() == 23, "doubling: alternating flags -> each frame judged on its own flag (interlaced at 48, 23 skipped)", desc(r));
+                // a rejected frame (no picture) between frames: its flag must not reach the frame judged next
+                Run a{ CombMeter::kMeasuring, -1, CombMeter() }, b{ CombMeter::kMeasuring, -1, CombMeter() };
+                for (int i = 0; i < 40; ++i) {
+                    roll(wv, i, true, false);
+                    a.c.Push(wv.data(), w, w, h, 0, -1);
+                    b.c.Push(wv.data(), w, w, h, 0, -1); b.c.Push<uint8_t>(nullptr, w, w, h, 0, 1);
+                }
+                a.v = a.c.verdict(); b.v = b.c.verdict();
+                Check(b.v == a.v && b.c.skippedDoubled() == a.c.skippedDoubled() && b.c.parityMeasured() == a.c.parityMeasured(),
+                      "doubling: a rejected frame's flag does not reach the next judged frame", desc(a) + " | with rejected frames: " + desc(b));
+            }
             for (int k = 0; k < 3; ++k) {
                 const int v = k == 0 ? 1 : k == 1 ? -1 : -8;   // v1 up (the picture moves up), v1 down, v8 down
                 const std::string nm = "doubling: a line-doubled progressive scroll " + std::to_string(std::abs(v)) + (v > 0 ? " line up" : " line(s) down");
@@ -334,6 +350,14 @@ int main()
                       "doubling: a roll filling the whole look gives up as progressive; the skipped doubled count tells it from a still",
                       std::string(InterlaceVerdictName(im.verdict())) + " after " + std::to_string(im.frames()) + " frames, still " + std::to_string(im.still()) +
                       ", skipped doubled " + std::to_string(im.comb().skippedDoubled()));
+                Check(im.still() && im.doubledAmbiguous(), "doubling: that give-up is doubled-ambiguous, not a still", "still " + std::to_string(im.still()));
+                for (int fl : { 1, 0 }) {   // the flag passed through InterlaceMeter
+                    InterlaceMeter jm;
+                    for (int i = 0; i < 240 && jm.verdict() == InterlaceMeter::kMeasuring; ++i) { roll(wv, i, true, false); jm.Push(wv.data(), w, w, h, 0, fl); }
+                    const InterlaceMeter::Verdict want = fl ? InterlaceMeter::kInterlaced : InterlaceMeter::kProgressive;
+                    Check(jm.verdict() == want && !jm.still() && !jm.doubledAmbiguous(), std::string("doubling: the roll through InterlaceMeter flagged ") + (fl ? "interlaced -> interlaced" : "progressive -> progressive"),
+                          std::string(InterlaceVerdictName(jm.verdict())) + " after " + std::to_string(jm.frames()) + " frames");
+                }
             }
             {   // a doubled progressive scroll, then native progressive motion
                 const auto g = [&](int i) { if (i < 30) dbl(wv, i, -1); else { frame(f0, i / 60.0); wv = f0; } };

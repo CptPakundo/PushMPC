@@ -26,13 +26,16 @@ public:
     int frames() const { return m_frames; }
     // progressive only because nothing moved enough to tell (the give-up)
     bool still() const { return m_still; }
-    // one frame's luma (8-bit, or 16-bit words: shift = bits to drop for 8-bit codes); frames in presentation order
+    // the give-up came from line-doubled frames left unjudged for want of a flag (CombMeter::skippedDoubled), not a still
+    bool doubledAmbiguous() const { return m_still && m_comb.skippedDoubled() >= CombMeter::kNeed; }
+    // one frame's luma (8-bit, or 16-bit words: shift = bits to drop for 8-bit codes); frames in presentation order.
+    // flag: the stream's interlace flag for the frame (+1 interlaced, 0 progressive, -1 unknown), passed to CombMeter
     template <class T>
-    Verdict Push(const T* y, ptrdiff_t stride, int w, int h, int shift = 0)
+    Verdict Push(const T* y, ptrdiff_t stride, int w, int h, int shift = 0, int flag = -1)
     {
         if (m_v != kMeasuring) return m_v;
         ++m_frames;
-        const CombMeter::Verdict v = m_comb.verdict() == CombMeter::kMeasuring ? m_comb.Push(y, stride, w, h, shift) : m_comb.verdict();
+        const CombMeter::Verdict v = m_comb.verdict() == CombMeter::kMeasuring ? m_comb.Push(y, stride, w, h, shift, flag) : m_comb.verdict();
         const CadenceMeter::Verdict c = m_cad.verdict() == CadenceMeter::kMeasuring ? m_cad.Push(y, stride, w, h, shift) : m_cad.verdict();
         if ((v == CombMeter::kMeasuring || c == CadenceMeter::kMeasuring) && m_frames < kGiveUp) return m_v;
         return Finish();
