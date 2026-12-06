@@ -310,6 +310,20 @@ inline bool LadderCostAskedNow(const LadderCtl& before, const LadderCtl& after) 
 // latch (next = Rung2SwapLatch's value) yields to it unless its own rebuild is already in flight (asked or a swap open); Auto publishes
 // no cost code while a latch rebuild is in flight (the filter's Auto tick)
 inline bool LadderSwapLatchCostFirst(bool next, bool costPending, bool rebuildInFlight) { return next && (!costPending || rebuildInFlight); }
+// P757/P765: the ladder word's cost ask or its pending bit moved since a plan was made (the plan's word vs now)
+inline bool LadderPlanAskMoved(int askT, bool pendT, int askN, bool pendN) { return askN != askT || pendN != pendT; }
+// P757: the Auto tick's plan is stale when the ladder word moved since its one read (P667: epoch or cap; P757: the cost ask or its pending
+// bit too). Else a cost ask made between the word read and the apply misses the latch's yield (LadderSwapLatchCostFirst read the old
+// bit) and the apply goes out without it: the ask's own rebuild then follows the latch's swap back to back. Scalars (LadderWord is
+// defined further down)
+inline bool LadderPlanStale(uint32_t epT, int capT, int askT, bool pendT, uint32_t epN, int capN, int askN, bool pendN)
+{
+    return epN != epT || capN != capT || LadderPlanAskMoved(askT, pendT, askN, pendN);
+}
+// P765 (orchestrator 12-06): the second check, at the swap start (the copier, a seamless swap would open now): a cost ask or its pending
+// bit moved since the plan was made (an ask between the Auto tick's re-read and the copier's pickup) -> the plan is dropped (no swap, no
+// frame-rate rung, no delivery hold); Auto's next tick plans under the ask (a pending moved ask is an input: LadderAskInput) and swaps once
+inline bool LadderSwapStartDrop(bool swapNow, int planAsk, bool planPend, int askN, bool pendN) { return swapNow && LadderPlanAskMoved(planAsk, planPend, askN, pendN); }
 // P667: the ladder cap a live apply carries (TryApplyLive's LadderMultStep): the raw ladder cap when it is the cap Decide got, else 0
 inline int LadderCapCarried(int raw, int resolved) { return raw > 0 && resolved == raw ? raw : 0; }
 // one step down. The backstop takes the old FG step at once (never waits for a pending half; a held cap stays, rank >= 2). Otherwise

@@ -2443,6 +2443,44 @@ int main()
                 check(yield && keep && sets && off,
                       L"ladder (P681 rebuild rule): cost pending + no latch rebuild -> the latch waits (arms: rebuild in flight -> kept; no cost pending -> sets)",
                       std::format(L"yield {} keep {} sets {} off {}", yield, keep, sets, off));
+                // P757: a cost ask between the Auto tick's word read and its apply makes the plan stale (the tick ends, the next one yields
+                // the latch); a cost ask leaves epoch and cap as they were (LadderWordStore), so the ask case differs in ask + pending only
+                {
+                    const bool askNew = LadderPlanStale(7, 0, 0, false, 7, 0, 3, true), landed = LadderPlanStale(7, 0, 3, true, 7, 0, 3, false),
+                               quiet = !LadderPlanStale(7, 4, 3, true, 7, 4, 3, true), epoch = LadderPlanStale(7, 0, 0, false, 8, 0, 0, false);
+                    check(askNew && landed && quiet && epoch,
+                          L"ladder (P757): an ask / landing since the tick's word read -> plan stale (no apply this tick); unchanged word -> not stale; epoch moved -> stale (P667 kept)",
+                          std::format(L"ask {} landed {} quiet {} epoch {}", askNew, landed, quiet, epoch));
+                }
+                // P765: the swap-start re-check as a sequence (the real helpers): a plan made at ask 0; the delivery side asks code 3 (pending)
+                // between Auto's re-read and the copier's pickup -> dropped at the swap start; the next tick takes the ask as an input
+                // (LadderAskInput, acted = the old tick's ask) and its plan under 3 swaps once. Flipping arm: the ask does not move -> the
+                // swap starts at once as before
+                {
+                    struct Run { int swaps = 0, swapAsk = -1, drops = 0; };
+                    const auto run = [](bool askMoves) {
+                        Run r; int acted = 0, planAsk = 0; bool planPend = false;   // tick T: word read at ask 0, nothing pending; plan made
+                        const int askN = askMoves ? 3 : 0; const bool pendN = askMoves;   // the word at the copier's pickup
+                        for (int tick = 0; tick < 3 && r.swaps == 0; ++tick) {
+                            if (tick > 0) {   // Auto's next tick: one word read; replans only on an input (the moved pending ask)
+                                if (!LadderAskInput(askN, acted, pendN)) break;
+                                acted = askN; planAsk = askN; planPend = pendN;
+                            }
+                            if (LadderSwapStartDrop(true, planAsk, planPend, askN, pendN)) ++r.drops;
+                            else { ++r.swaps; r.swapAsk = planAsk; }
+                        }
+                        return r;
+                    };
+                    const Run moved = run(true), still = run(false);
+                    // model arm (labelled a model, not the filter): no swap-start check -> the stale plan swaps, then the ask's input swaps again
+                    const int modelNoDrop = 1 + (LadderAskInput(3, 0, true) ? 1 : 0);
+                    const bool raised = LadderSwapStartDrop(true, 3, true, 4, true), noSwap = !LadderSwapStartDrop(false, 0, false, 3, true);
+                    check(moved.drops == 1 && moved.swaps == 1 && moved.swapAsk == 3 && still.drops == 0 && still.swaps == 1 && still.swapAsk == 0
+                              && modelNoDrop == 2 && raised && noSwap,
+                          L"ladder (P765): ask moved between the plan and the swap start -> no swap, the next tick swaps once under the ask (arm: ask unchanged -> swaps as before; model without the check: 2 swaps); a raised pending ask drops too; no swap -> no drop",
+                          std::format(L"moved drops {} swaps {} under {}; still drops {} swaps {} under {}; model {}; raised {} noSwap {}",
+                                      moved.drops, moved.swaps, moved.swapAsk, still.drops, still.swaps, still.swapAsk, modelNoDrop, raised, noSwap));
+                }
                 static_assert(kLadderCostLive, "P733: the cost rung's delivery switch is ON");
                 check(kLadderCostLive && LadderCostDeliverCode(kLadderCostLive, 3, false) == 3 && LadderCostDeliverCode(false, 3, false) == 0,
                       L"ladder (P733): the cost rung's delivery switch is ON (Auto plans under the ask, the memory survives the new graph, the five switch rows pass); arm: switch off -> code 0",
