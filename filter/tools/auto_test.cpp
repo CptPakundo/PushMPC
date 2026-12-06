@@ -3832,6 +3832,47 @@ int main()
                           L"P879 graph line (CPU mirror of the shader): y mapping with the inset, analytic AA coverage 1 / 0.25 / 0, the riser keeps a one-sample spike, amber per column, NoData draws nothing (x 109.5 gets only column 8's 0.5 px AA end = 0.75), t3 packing bits, line 1.5 px at 1080p / 3 px at 4K",
                           std::format(L"cov on {:.4f} 1px {:.4f} 2px {:.4f} riser {:.4f} beside {:.4f} nodata {:.4f}, bits {} {} {} {}", on, one, two, rise, beside, nod, b0, b5, b7, b9));
                 }
+                {   // P884 graph draw (CPU mirror of kHlsl OsdGraphDraw), known answers on a flat 0.2 background: A 10 x 100 px at (100, 50),
+                    // 1080p (inset 1.25). Top 10 / target 5, flat 5 ms (line y 100): column 4 = a 10 ms amber spike (step 0.5), column 5 holds
+                    // it (held excess 5 -> bit 256) and steps back at 0.5: its down-riser (105.5, 75) is AMBER (P879 drew it white), the run
+                    // after it (106.5, 100) white. Fill 18 % linear below the line (102.5, 130.5), nothing above (102.5, 70.5); column 7 dense
+                    // min 2 / max 8 / mean 5: band 30 % linear at (107.5, 80.5) and no line there (the mean leads). Top 20 / target 5 / flat
+                    // 2 ms: dashed target row 124.5 (on at x 100.5, off at 104.5), 2x row 100.5 + 3x row 75.5 at 30 %; top 15: no 3x (3x = top).
+                    // OsdGraphColumns sets heldExcessMs from the held sample (10 ms at 4.5 s -> columns 5..7 hold excess 5, column 8 not).
+                    std::vector<OsdGraphColumn> gc(10);
+                    for (auto& k : gc) { k.heldMs = k.minMs = k.maxMs = k.lastMs = k.meanMs = 5.0f; k.targetMs = 5.0f; }
+                    gc[4].count = 1; gc[4].minMs = gc[4].maxMs = gc[4].lastMs = gc[4].meanMs = 10.0f; gc[4].stepFrac = 0.5f; gc[4].excessMs = 5.0f;
+                    gc[5].count = 1; gc[5].heldMs = 10.0f; gc[5].heldExcessMs = 5.0f; gc[5].stepFrac = 0.5f;
+                    gc[7].count = 3; gc[7].minMs = 2.0f; gc[7].maxMs = 8.0f;
+                    const auto g3 = OsdGraphGpuCols(gc, OsdGraphStyles(gc, 240.0));
+                    const float rA[4] = { 100, 50, 110, 150 };
+                    const OsdGraphGeom gg = OsdGraphGeomFor(rA, 10.0f, 5.0f, 10, 1080);
+                    auto at = [](const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t, float x, float y) { float c[3] = { 0.2f, 0.2f, 0.2f }; OsdGraphDraw(g, t, kOsdPalette, x, y, c); return c[0]; };
+                    auto mixL = [](float bg, float ink, float a) { return std::pow(std::pow(bg, 2.2f) + (std::pow(ink, 2.2f) - std::pow(bg, 2.2f)) * a, 1.0f / 2.2f); };
+                    bool aDown = false, aRun = true, aBand = true;
+                    const float cDown = OsdGraphLine(gg, g3, 105.5f, 75.0f, aDown), cRun = OsdGraphLine(gg, g3, 106.5f, 100.0f, aRun), cBand = OsdGraphLine(gg, g3, 107.5f, 80.5f, aBand);
+                    const float fillB = at(gg, g3, 102.5f, 130.5f), fillE = mixL(0.2f, kOsdPalette[0][0], 0.18f), above = at(gg, g3, 102.5f, 70.5f);
+                    const float band = at(gg, g3, 107.5f, 80.5f), bandE = mixL(0.2f, kOsdPalette[0][0], 0.3f);
+                    std::vector<OsdGraphColumn> gt(10);
+                    for (auto& k : gt) { k.heldMs = k.minMs = k.maxMs = k.lastMs = k.meanMs = 2.0f; k.targetMs = 5.0f; }
+                    const auto t3t = OsdGraphGpuCols(gt, OsdGraphStyles(gt, 240.0));
+                    const OsdGraphGeom g20 = OsdGraphGeomFor(rA, 20.0f, 5.0f, 10, 1080), g15 = OsdGraphGeomFor(rA, 15.0f, 5.0f, 10, 1080);
+                    const float dim = kOsdPalette[1][0];
+                    const float tOn = at(g20, t3t, 100.5f, 124.5f), tOff = at(g20, t3t, 104.5f, 124.5f), x2 = at(g20, t3t, 100.5f, 100.5f), x3 = at(g20, t3t, 100.5f, 75.5f), n3 = at(g15, t3t, 100.5f, 51.5f);
+                    std::vector<OsdGraphPoint> hp(3);
+                    hp[0].t = 0.5; hp[0].ms = 5.0; hp[0].targetMs = 5.0; hp[1].t = 4.5; hp[1].ms = 10.0; hp[1].targetMs = 5.0; hp[2].t = 7.5; hp[2].ms = 5.0; hp[2].targetMs = 5.0;
+                    const auto hc = OsdGraphColumns(hp, 10.0, 10);
+                    const unsigned b5 = unsigned(g3[5].c1[3]), b6 = unsigned(g3[6].c1[3]), b7 = unsigned(g3[7].c1[3]);
+                    check(std::fabs(cDown - 1.0f) < 1e-5f && aDown && std::fabs(cRun - 1.0f) < 1e-5f && !aRun && cBand == 0.0f
+                          && std::fabs(fillB - fillE) < 1e-5f && above == 0.2f && std::fabs(band - bandE) < 1e-5f
+                          && std::fabs(tOn - (0.2f + (dim - 0.2f) * 0.85f)) < 1e-5f && tOff == 0.2f && std::fabs(x2 - (0.2f + (dim - 0.2f) * 0.3f)) < 1e-5f
+                          && std::fabs(x3 - (0.2f + (dim - 0.2f) * 0.3f)) < 1e-5f && n3 == 0.2f
+                          && (b5 & kOsdGpuHeldAmber) != 0u && (b6 & kOsdGpuHeldAmber) == 0u && b7 == (kOsdGpuData | kOsdGpuOne | kOsdGpuTwo)
+                          && hc[5].heldExcessMs == 5.0f && hc[7].heldExcessMs == 5.0f && hc[8].heldExcessMs == 0.0f && std::fabs(gg.style[2] - 1.0f) < 1e-6f,
+                          L"P884 graph draw (CPU mirror of the shader): the down-riser after an amber spike is amber (no white edge), the run after it white; fill 18 % and band 30 % in linear light; a dense column draws the mean, not its min..max riser; dashed target on / off, faint 2x / 3x at 30 %, no 3x at the top; held excess carried by OsdGraphColumns + bit 256",
+                          std::format(L"down {:.4f} {} run {:.4f} {} bandLine {:.4f}, fill {:.5f} vs {:.5f}, above {:.5f}, band {:.5f} vs {:.5f}, target on {:.5f} off {:.5f}, 2x {:.5f} 3x {:.5f} none {:.5f}, bits {} {} {}, held ex {} {} {}",
+                                      cDown, aDown, cRun, aRun, cBand, fillB, fillE, above, band, bandE, tOn, tOff, x2, x3, n3, b5, b6, b7, hc[5].heldExcessMs, hc[7].heldExcessMs, hc[8].heldExcessMs));
+                }
                 // (7) FG step-down 4x -> 3x at 2.5 s (target 10.417 -> 13.889 ms): two target runs, stepping at the first new frame's column
                 std::vector<OsdFrameSample> sg;
                 for (int k = -48; k < 240; ++k) sg.push_back(Fr(k / 96.0, 10417));

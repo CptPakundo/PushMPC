@@ -1093,8 +1093,9 @@ float3 OsdPanel(float3 rgb, bool pq) {
 float OsdSegCov(float2 p, float2 a, float2 b, float hw) { const float2 c = (a + b) * 0.5, e = abs(b - a) * 0.5; return saturate(hw + 0.5 - length(max(abs(p - c) - e, 0.0))); }
 float OsdGraphY(float ms) { return osdGraphA.w - osdGraphStyle.y - min(max(ms, 0.0), osdGraphScale.x) / osdGraphScale.x * (osdGraphA.w - osdGraphA.y - 2.0 * osdGraphStyle.y); }
 // per column k and its two neighbours: run at held to the first step, the riser over every value (a dense column keeps its spike), run at last
-float OsdGraphLine(float2 pix, out bool amber) {
-    amber = false; float cov = 0.0;
+// P884: white and amber coverage apart (amber over white): no tie picks a colour (PushMpcOsdGraph.h OsdGraphLineWA)
+float OsdGraphLineWA(float2 pix, out float covA) {
+    covA = 0.0; float covW = 0.0;
     const int i = int(floor(pix.x - osdGraphA.x));
     [unroll] for (int d = -1; d <= 1; ++d) {
         const int k = i + d;
@@ -1102,13 +1103,53 @@ float OsdGraphLine(float2 pix, out bool amber) {
         const float4 c0 = osdGraphCols[2 * k], c1 = osdGraphCols[2 * k + 1];
         const uint bits = uint(c1.w);
         if ((bits & 1u) == 0u) continue;
+        const bool ah = (bits & 256u) != 0u, ac = (bits & 8u) != 0u, dense = (bits & 4u) != 0u && !ac;
+        const float vEnd = dense ? c1.z : c0.w;
         const float x0 = osdGraphA.x + float(k), xs = x0 + c1.x, hw = osdGraphStyle.x * 0.5;
-        const float yh = OsdGraphY(c0.x), yl = OsdGraphY(c0.w);
-        const float ylo = OsdGraphY(max(max(c0.x, c0.z), c0.w)), yhi = OsdGraphY(min(min(c0.x, c0.y), c0.w));
-        const float cv = max(max(OsdSegCov(pix, float2(x0, yh), float2(xs, yh), hw), OsdSegCov(pix, float2(xs, ylo), float2(xs, yhi), hw)), OsdSegCov(pix, float2(xs, yl), float2(x0 + 1.0, yl), hw));
-        if (cv > cov) { cov = cv; amber = (bits & 8u) != 0u; }
+        const float yh = OsdGraphY(c0.x), yl = OsdGraphY(vEnd);
+        const float ylo = OsdGraphY(dense ? max(c0.x, vEnd) : max(max(c0.x, c0.z), c0.w));
+        const float yhi = OsdGraphY(dense ? min(c0.x, vEnd) : min(min(c0.x, c0.y), c0.w));
+        const float cvH = OsdSegCov(pix, float2(x0, yh), float2(xs, yh), hw), cvR = OsdSegCov(pix, float2(xs, ylo), float2(xs, yhi), hw), cvL = OsdSegCov(pix, float2(xs, yl), float2(x0 + 1.0, yl), hw);
+        if (ah) covA = max(covA, cvH); else covW = max(covW, cvH);
+        if (ah || ac) covA = max(covA, cvR); else covW = max(covW, cvR);
+        if (ac) covA = max(covA, cvL); else covW = max(covW, cvL);
     }
-    return cov;
+    return covW;
+}
+// P884: one graph A pixel (PushMpcOsdGraph.h OsdGraphDraw mirrors it): faint 2x / 3x (Dim 30 %, inside the scale only), fill 18 % +
+// band 30 % in LINEAR light (gamma 2.2), dashed target (Dim 85 %, 4 on / 4 off x px scale osdGraphStyle.z), then the line; target /
+// 2x / 3x via OsdGraphY snapped to a pixel centre; held amber = bit 256, the dense non-amber line = the column mean
+float3 OsdGraphDraw(float3 rgb, float2 pix) {
+    const int i = int(floor(pix.x - osdGraphA.x));
+    if (i < 0 || i >= int(osdGraphScale.z)) return rgb;
+    const float4 c0 = osdGraphCols[2 * i], c1 = osdGraphCols[2 * i + 1];
+    const uint bits = uint(c1.w);
+    const float s = osdGraphStyle.z, tw = max(1.0, round(s));
+    if ((bits & 1u) != 0u) {
+        [unroll] for (int m = 2; m <= 3; ++m) {
+            if (float(m) * c1.y >= osdGraphScale.x) continue;
+            const float ym = floor(OsdGraphY(float(m) * c1.y)) + 0.5, cm = saturate(tw * 0.5 + 0.5 - abs(pix.y - ym)) * 0.3;
+            rgb = lerp(rgb, osdPal[1].rgb, cm);
+        }
+        const bool ah = (bits & 256u) != 0u, ac = (bits & 8u) != 0u, dense = (bits & 4u) != 0u && !ac;
+        const bool left = pix.x < osdGraphA.x + float(i) + c1.x;
+        const float vf = left ? c0.x : (dense ? c1.z : c0.w);
+        const float cf = saturate(pix.y + 0.5 - OsdGraphY(vf)) * 0.18;
+        const int fc = (left ? ah : ac) ? 2 : 0, bc = ac ? 2 : 0;
+        const float cb = (bits & 4u) != 0u ? saturate(min(pix.y + 0.5, OsdGraphY(c0.y)) - max(pix.y - 0.5, OsdGraphY(c0.z))) * 0.3 : 0.0;
+        if (cf + cb > 0.0) {
+            float3 lin = pow(saturate(rgb), 2.2);
+            lin = lerp(lin, pow(osdPal[fc].rgb, 2.2), cf);
+            lin = lerp(lin, pow(osdPal[bc].rgb, 2.2), cb);
+            rgb = pow(lin, 1.0 / 2.2);
+        }
+        const float yt = floor(OsdGraphY(c1.y)) + 0.5;
+        const float ct = (fmod(pix.x - osdGraphA.x, 8.0 * s) < 4.0 * s ? 1.0 : 0.0) * saturate(tw * 0.5 + 0.5 - abs(pix.y - yt)) * 0.85;
+        rgb = lerp(rgb, osdPal[1].rgb, ct);
+    }
+    float covA; const float covW = OsdGraphLineWA(pix, covA);
+    rgb = lerp(rgb, osdPal[0].rgb, covW);
+    return lerp(rgb, osdPal[2].rgb, covA);
 }
 // the OSD over one output pixel: a dark translucent box, white text (HDR10 outputs: 203 cd/m2 white, in the PQ signal)
 float3 OsdApply(float3 rgb, float2 pix, bool pq) {
@@ -1119,8 +1160,7 @@ float3 OsdApply(float3 rgb, float2 pix, bool pq) {
     rgb = OsdPanel(rgb, pq);
     // P879: graph A (SDR only this round; the rect lies below the last text row, so the text path never sees graph pixels)
     if (!pq && osdGraphScale.w > 0.5 && pix.x >= osdGraphA.x && pix.x < osdGraphA.z && pix.y >= osdGraphA.y && pix.y < osdGraphA.w) {
-        bool amber; const float gcov = OsdGraphLine(pix, amber);
-        return lerp(rgb, amber ? osdPal[2].rgb : white, gcov);
+        return OsdGraphDraw(rgb, pix);
     }
     const float lx = (pix.x - osdText.x) / osdText.z, lyAll = (pix.y - osdText.y) / osdText.z;
     if (lyAll < 0.0 || lx < 0.0) return rgb;

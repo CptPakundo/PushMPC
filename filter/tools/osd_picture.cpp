@@ -362,6 +362,8 @@ int wmain(int argc, wchar_t** argv)
     const std::vector<uint8_t> bg = img;
     OsdGraphGeom gcpu = ggeom;
     { char pv[8] = {}; size_t pn = 0; if (getenv_s(&pn, pv, sizeof pv, "PM_P882_PERTURB") == 0 && pn > 1 && pv[0] == '1') { gcpu.style[0] += 1.0f; printf("PERTURB: CPU graph line +1 px (known-answer arm)\n"); } }
+    float gpal[int(OsdCol::Count)][3];   // P884: osdPal in this buffer's BGR order, for OsdGraphDraw
+    for (int i = 0; i < int(OsdCol::Count); ++i) for (int k = 0; k < 3; ++k) gpal[i][k] = kOsdPalette[i][2 - k];
     std::vector<float> oldLab, newLab; size_t boxPx = 0, capHits = 0;
     if (!lo.lines.empty())
         for (UINT y = UINT(lo.box[1]); y < h && float(y) + 0.5f < lo.box[3]; ++y)
@@ -374,10 +376,7 @@ int wmain(int argc, wchar_t** argv)
                 ++boxPx; capHits += OsdPanelSdr(c) ? 1 : 0;
                 // P879: graph A, as the shader's OsdApply (after the panel, before the text; SDR): CPU mirror OsdGraphLine
                 if (ggeom.scale[3] > 0.5f && px >= ggeom.a[0] && px < ggeom.a[2] && py >= ggeom.a[1] && py < ggeom.a[3]) {
-                    bool amber = false; const float gcov = OsdGraphLine(gcpu, gcols, px, py, amber);
-                    const int gc = amber ? int(OsdCol::Warn) : int(OsdCol::Text);
-                    const float gink[3] = { kOsdPalette[gc][2], kOsdPalette[gc][1], kOsdPalette[gc][0] };
-                    for (int k = 0; k < 3; ++k) c[k] = c[k] + (gink[k] - c[k]) * gcov;
+                    OsdGraphDraw(gcpu, gcols, gpal, px, py, c);   // P884: the whole graph pixel (2x / 3x, fill, band, target, line)
                     p[0] = uint8_t(c[0] * 255.0f + 0.5f); p[1] = uint8_t(c[1] * 255.0f + 0.5f); p[2] = uint8_t(c[2] * 255.0f + 0.5f);
                     continue;
                 }
