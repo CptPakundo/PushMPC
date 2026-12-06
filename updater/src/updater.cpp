@@ -192,7 +192,40 @@ struct Plan {
     Release rel;
     std::vector<ReleaseComponent> changes;   // in apply order: runtime, core, filter
     bool upToDate = true;
+    std::string vendor;                      // the runtime package's GPU vendor for this PC (RuntimeVendor)
 };
+
+int RunScript(const std::wstring& script, const std::wstring& args, std::map<std::string, std::string>& kv);
+// The runtime package's GPU vendor: the installed script decides (pushmpc-install.ps1 gpu-vendor), so a graphics card swapped
+// to the other vendor takes that vendor's runtime and a PC with both keeps the installed one; one rule for the updater, Setup
+// and Repair. The installed runtime's vendor= when the script cannot say (an older script without the action).
+std::string RuntimeVendor(const Installed& in) {
+    const std::wstring script = JoinPath(Dir(L"filter"), L"pushmpc-install.ps1");
+    std::map<std::string, std::string> kv;
+    const int rc = FileExists(script) ? RunScript(script, L"gpu-vendor", kv) : -1;
+    const std::string v = kv["vendor"];
+    if (rc != 0 || (v != "NVIDIA" && v != "AMD")) {
+        Log::Writef(L"runtime vendor: the installer script did not say (exit %d): the installed %s runtime's vendor stays", rc, Widen(in.vendor).c_str());
+        return in.vendor;
+    }
+    if (v != in.vendor) {
+        // the cards present now (the script's cards=, known vendor names only; an older script does not send it)
+        const std::string cards = kv["cards"];
+        bool known = !cards.empty();
+        for (size_t s = 0; known && s <= cards.size();) {
+            size_t e = cards.find('+', s);
+            if (e == std::string::npos) e = cards.size();
+            const std::string t = cards.substr(s, e - s);
+            known = t == "NVIDIA" || t == "AMD" || t == "Intel";
+            s = e + 1;
+        }
+        if (known)
+            Log::Writef(L"graphics card changed (now %s): the update looks for the %s runtime package instead of the %s one", Widen(cards).c_str(), Widen(v).c_str(), Widen(in.vendor).c_str());
+        else
+            Log::Writef(L"runtime package for this PC's graphics card: %s instead of %s, the update looks for the %s runtime package", Widen(v).c_str(), Widen(in.vendor).c_str(), Widen(v).c_str());
+    }
+    return v;
+}
 
 bool ReleaseRuntimeUrlOk(const std::wstring& u) {
     if (StartsWithI(u, L"https://github.com/")) {
@@ -257,13 +290,19 @@ bool Check(Plan& plan) {
             }
         }
     }
-    if (const ReleaseComponent* rt = plan.rel.find("runtime", in.vendor)) {
+    plan.vendor = RuntimeVendor(in);
+    std::wstring noRuntime;
+    if (const ReleaseComponent* rt = plan.rel.find("runtime", plan.vendor)) {
         if (rt->format != "veyra-package" || !ReleaseRuntimeUrlOk(Widen(rt->url))) {
             SetStatus(L"Error", L"The update was refused: its runtime is not a reference to Veyra's package on GitHub."); return false;
         }
         bool differs = !in.runtime.valid || in.runtime.get("version") != rt->version || _stricmp(in.runtime.get("package-sha256").c_str(), rt->sha256.c_str()) != 0
                        || (!rt->subset.empty() && in.runtime.get("subset") != rt->subset);
         if (differs && !older) plan.changes.insert(plan.changes.begin(), *rt);
+    } else if (plan.rel.find("runtime")) {
+        // the release has runtime packages, none for this PC's graphics card (e.g. after a swap to the other vendor): said once
+        noRuntime = Format(L" This release has no %s runtime package for this PC's graphics card, so the installed runtime stays.", Widen(plan.vendor).c_str());
+        Log::Write(noRuntime.substr(1));
     }
     // apply order: runtime, core, filter
     std::stable_sort(plan.changes.begin(), plan.changes.end(), [](const ReleaseComponent& a, const ReleaseComponent& b) {
@@ -277,7 +316,7 @@ bool Check(Plan& plan) {
     plan.upToDate = plan.changes.empty();
     if (plan.upToDate) {
         std::wstring none;
-        SetStatus(L"UpToDate", Format(L"PushMPC %s is up to date.", Widen(in.filter.get("version")).c_str()), &none);
+        SetStatus(L"UpToDate", Format(L"PushMPC %s is up to date.", Widen(in.filter.get("version")).c_str()) + noRuntime, &none);
         return true;
     }
     std::wstring list;
@@ -288,7 +327,7 @@ bool Check(Plan& plan) {
         plan.upToDate = true;   // nothing to do automatically
         return true;
     }
-    SetStatus(L"Available", L"PushMPC " + relV + L" is available (" + list + L").", &relV);
+    SetStatus(L"Available", L"PushMPC " + relV + L" is available (" + list + L")." + noRuntime, &relV);
     return true;
 }
 
@@ -398,7 +437,7 @@ bool Download(Plan& plan) {
         for (auto& p : pend) if (p.name == "filter") script = JoinPath(Widen(p.staging), L"pushmpc-install.ps1");
         if (!FileExists(script)) { SetStatus(L"Error", L"The installer script is missing: " + script); return false; }
         const std::wstring relJson = JoinPath(st, L"release.json");
-        const std::wstring vendorArg = L" -Gpu " + Widen(ReadInstalled().vendor);
+        const std::wstring vendorArg = L" -Gpu " + Widen(plan.vendor.empty() ? ReadInstalled().vendor : plan.vendor);
         std::map<std::string, std::string> kv;
         Prog(26, L"Looking for the runtime package");
         int rc = RunScript(script, L"plan -ReleaseManifest " + QuoteArg(relJson) + vendorArg, kv);
@@ -593,12 +632,30 @@ std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const st
         }
     };
     addList(newM.get("removed")); addList(newM.get("optional")); addList(oldM.get("optional"));
+    // a GPU vendor change swaps the installed runtime's vendor-only= DLLs on purpose: exempt them ONLY when the vendors differ
+    // (both manifests name a vendor= and they differ); same vendor or a missing vendor= -> a vendor DLL that vanishes still
+    // counts. A DLL every vendor's runtime has (not in vendor-only=) always counts.
+    std::set<std::wstring> vendorSwap;
+    {
+        const std::string ov = oldM.get("vendor"), nv = newM.get("vendor");
+        if (!ov.empty() && !nv.empty() && _stricmp(ov.c_str(), nv.c_str()) != 0) {
+            const std::wstring vo = Widen(oldM.get("vendor-only"));
+            for (size_t p = 0; p <= vo.size();) {
+                size_t e = vo.find(L'|', p);
+                if (e == std::wstring::npos) e = vo.size();
+                if (e > p) vendorSwap.insert(Lower(vo.substr(p, e - p)));
+                p = e + 1;
+            }
+            Log::Writef(L"runtime load check: GPU vendor change (%s -> %s): the installed runtime's %zu vendor-only DLLs do not count as dropped",
+                        Widen(ov).c_str(), Widen(nv).c_str(), vendorSwap.size());
+        }
+    }
     const bool shipped = oldM.valid && oldM.get("component") == "runtime" && oldM.get("source").rfind("existing install", 0) != 0 &&
                          oldM.get("extras").find("from an existing install") == std::string::npos;
     if (!shipped)
         Log::Write(L"runtime load check: the installed runtime was not packaged by PushMPC (no manifest of ours, or taken over from an existing install): files it may lack are not checked this time");
     else for (auto& f : oldM.files)
-        if (IsDll(f.rel) && !have.count(Lower(f.rel)) && !removed.count(Lower(f.rel))) return L"the new runtime lacks " + f.rel + L" (self-test 29)";
+        if (IsDll(f.rel) && !have.count(Lower(f.rel)) && !removed.count(Lower(f.rel)) && !vendorSwap.count(Lower(f.rel))) return L"the new runtime lacks " + f.rel + L" (self-test 29)";
     bool oldDone = false, newDone = false;
     auto o = ReadLoadList(oldList, &oldDone), n = ReadLoadList(newList, &newDone);
     if (!newDone) Log::Writef(L"runtime load check: the list of the new runtime is incomplete (%zu files)", n.size());

@@ -6,13 +6,18 @@
   family, the AMD FSR SDK 2.4 offer, pmml.txt from the TensorRT-RTX EP, from a pmml-autobench.json measurement, removed
   again when DirectML is the choice, and capture mode's Start menu entry made and removed.
 #>
-param([string]$Scratch = (Join-Path ([IO.Path]::GetTempPath()) "pushmpc-autoplan-$PID"))
+# -NoWindow: skip the two checks that open a charmap window (a run that must show nothing on screen)
+param([string]$Scratch = (Join-Path ([IO.Path]::GetTempPath()) "pushmpc-autoplan-$PID"), [switch]$NoWindow)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $inst = Join-Path $here 'pushmpc-install.ps1'
 $cap = Join-Path $here 'pushmpc-capture.ps1'
 $ps = (Get-Process -Id $PID).Path
 $fail = 0; $n = 0
+# the plans must not see this PC's own settings: a key that is never created, and no PMML_RUNTIME / PUSHMPC_DISABLE_* from outside
+$env:PUSHMPC_TEST_REGKEY = "HKCU:\Software\PushMPC-autoplan-test-$PID"
+Remove-Item Env:PMML_RUNTIME -ErrorAction SilentlyContinue
+Get-ChildItem Env: | Where-Object { $_.Name -like 'PUSHMPC_DISABLE_*' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 function Test-That([bool]$ok, [string]$what) { $script:n++; if ($ok) { Write-Host "ok   $what" } else { Write-Host "FAIL $what" -ForegroundColor Red; $script:fail++ } }
 function Get-Plan([string]$gpu, [string]$dir, [string[]]$more = @()) {
     $env:PUSHMPC_TEST_GPU = $gpu
@@ -106,7 +111,7 @@ Test-That (($o -join ' ') -match 'would ask, then install PushFPS') "capture lau
 # the player's window opened directly (a stand-in PushFPS 4.5.3 and a charmap window as the player)
 $fake = Join-Path $Scratch 'fake-pushfps'; New-Item -ItemType Directory -Force $fake | Out-Null
 Copy-Item "$env:SystemRoot\System32\notepad.exe" (Join-Path $fake 'PushFPS.exe'); Set-Content (Join-Path $fake 'PushFPS-VERSION.txt') 'PushFPS 4.5.3'
-$np = $null; try { $np = Start-Process (Join-Path $env:SystemRoot 'System32\charmap.exe') -PassThru; Start-Sleep 3; $np.Refresh() } catch { }
+$np = $null; if (-not $NoWindow) { try { $np = Start-Process (Join-Path $env:SystemRoot 'System32\charmap.exe') -PassThru; Start-Sleep 3; $np.Refresh() } catch { } }
 if ($np -and -not $np.HasExited -and $np.MainWindowHandle -and $np.MainWindowHandle -ne [IntPtr]::Zero) {
     $o = @(& $ps -NoProfile -ExecutionPolicy Bypass -File $cap launch -InstallDir $ci -DryRun -Machine -PushFpsDir $fake -Player charmap)
     $uri = "screen:0:$([uint64]$np.MainWindowHandle.ToInt64()):0:0:2:0:0:0:0"
@@ -114,7 +119,7 @@ if ($np -and -not $np.HasExited -and $np.MainWindowHandle -and $np.MainWindowHan
     Set-Content (Join-Path $fake 'PushFPS-VERSION.txt') 'PushFPS 9.9.9'
     $o = @(& $ps -NoProfile -ExecutionPolicy Bypass -File $cap launch -InstallDir $ci -DryRun -Machine -PushFpsDir $fake -Player charmap)
     Test-That (($o -join ' ') -match '--dialog screen' -and ($o -join ' ') -notmatch 'screen:0:') "capture launch with an untested PushFPS: the window picker ($($o -join ' | '))"
-} else { Write-Host 'skip window start checks: no desktop window on this machine' }
+} else { Write-Host 'skip window start checks: -NoWindow, or no desktop window on this machine' }
 if ($np) { Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue }
 & $ps -NoProfile -ExecutionPolicy Bypass -File $cap disable -InstallDir $ci -StartMenu $sm
 Test-That (-not (Test-Path $sm) -and -not (Test-Path (Join-Path $ci 'capture'))) 'capture disable: entry and folder removed'
@@ -128,7 +133,41 @@ if (Test-Path $vlcInst) {
     }
 }
 
+# 5. the runtime package's vendor (Resolve-GpuVendor, action gpu-vendor): kept while a card of the installed vendor is there,
+#    switched after a swap to the other vendor (update and Setup's Repair follow it)
+$nv = '10DE:2B85:NVIDIA GeForce RTX 5090'; $amd = '1002:7550:AMD Radeon RX 9070 XT'; $igpu = '1002:13C0:AMD Radeon(TM) Graphics'
+$intel = '8086:7D55:Intel(R) Arc(TM) Graphics'; $basic = '1414:008C:Microsoft Basic Display Adapter'
+$vd = Join-Path $Scratch 'vendor'
+foreach ($c in @(
+        @('', $nv, 'NVIDIA', 'fresh install, NVIDIA card'), @('', $amd, 'AMD', 'fresh install, AMD card'), @('', $intel, 'AMD', 'fresh install, Intel only'),
+        @('', "$igpu;$nv", 'NVIDIA', 'fresh install, AMD iGPU + NVIDIA'),
+        @('NVIDIA', $nv, 'NVIDIA', 'NVIDIA installed, NVIDIA card'), @('NVIDIA', $amd, 'AMD', 'NVIDIA installed, swapped to AMD'),
+        @('NVIDIA', "$igpu;$nv", 'NVIDIA', 'NVIDIA installed, AMD iGPU + NVIDIA'), @('NVIDIA', $intel, 'AMD', 'NVIDIA installed, Intel only'),
+        @('NVIDIA', $basic, 'NVIDIA', 'NVIDIA installed, only a software adapter'), @('NVIDIA', '', 'NVIDIA', 'NVIDIA installed, no controller'),
+        @('NVIDIA', '1AB8:0001:Remote Display Adapter', 'NVIDIA', 'NVIDIA installed, only an unknown adapter'),
+        @('AMD', $amd, 'AMD', 'AMD installed, AMD card'), @('AMD', $nv, 'NVIDIA', 'AMD installed, swapped to NVIDIA'),
+        @('AMD', "$amd;$nv", 'AMD', 'AMD installed, AMD + NVIDIA'), @('AMD', $intel, 'AMD', 'AMD installed, Intel only'),
+        @('AMD', "$intel;$nv", 'NVIDIA', 'AMD installed (Intel PC), NVIDIA card added'))) {
+    if (Test-Path $vd) { Remove-Item $vd -Recurse -Force }
+    New-Item -ItemType Directory -Force (Join-Path $vd 'runtime') | Out-Null
+    if ($c[0]) { [IO.File]::WriteAllLines((Join-Path $vd 'runtime\manifest.txt'), [string[]]@('component=runtime', "vendor=$($c[0])")) }
+    $env:PUSHMPC_TEST_CONTROLLERS = if ($c[1]) { $c[1] } else { ';' }   # ';' = a list with no controller in it
+    $lines = @(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst gpu-vendor -Machine -NoRegister -InstallDir $vd)
+    $got = ($lines | Where-Object { "$_" -match '^@@plan\|vendor=' } | ForEach-Object { "$_" -replace '^@@plan\|vendor=', '' }) -join ','
+    $said = @($lines | Where-Object { "$_" -match 'graphics card changed' }).Count
+    $wantSaid = [int]($c[0] -and $c[0] -ne $c[2])
+    # the change line names the cards present now (Intel too), not a fixed package pair
+    $cards = @(@($c[1].Split(';') | Where-Object { $_ } | ForEach-Object { @{ '10DE' = 'NVIDIA'; '1002' = 'AMD'; '8086' = 'Intel' }[$_.Split(':')[0]] }) | Where-Object { $_ } | Sort-Object -Unique) -join ' + '
+    $named = -not $wantSaid -or @($lines | Where-Object { "$_" -match [regex]::Escape("graphics card changed (now $cards)") }).Count -eq 1
+    Test-That ($got -eq $c[2] -and $said -eq $wantSaid -and $named) "runtime vendor, $($c[3]): $got (want $($c[2])), change line $said (want $wantSaid)$(if ($wantSaid) { ", names '$cards': $named" })"
+}
+$env:PUSHMPC_TEST_CONTROLLERS = $amd
+$got = "$(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst gpu-vendor -Machine -NoRegister -InstallDir $vd -Gpu NVIDIA)"
+Test-That ($got -match '@@plan\|vendor=NVIDIA') "runtime vendor, -Gpu NVIDIA on an AMD card: $got"
+Remove-Item Env:PUSHMPC_TEST_CONTROLLERS -ErrorAction SilentlyContinue
+
 Remove-Item Env:PUSHMPC_TEST_GPU -ErrorAction SilentlyContinue
+Remove-Item Env:PUSHMPC_TEST_REGKEY -ErrorAction SilentlyContinue
 Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "$($n - $fail)/$n passed"
 if ($fail) { exit 1 }
