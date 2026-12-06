@@ -1,7 +1,7 @@
 // PushMPC for IINA: the best picture IINA's own player can give without a VapourSynth-enabled libmpv.
 //  - Upscaling: GLSL user shaders through mpv's glsl-shaders (IINA renders through OpenGL 4.1, so fragment and
 //    textureGather shaders only). Auto picks by chip: base M1 / M2 -> FSR 1, base M3+ -> RAVU-Lite r3,
-//    Pro -> FSRCNNX 8 (anime: RAVU-Lite r4), Max / Ultra and M4+ Pro -> FSRCNNX 16 (anime: RAVU-Lite r4). Each shader
+//    Pro -> FSRCNNX 8 (anime: ArtCNN C4F16), Max / Ultra and M4+ Pro -> FSRCNNX 16 (anime: ArtCNN C4F32). Each shader
 //    only runs when the video is drawn larger than its size (the shaders' own WHEN conditions).
 //  - Smooth motion: video-sync=display-resample + interpolation with tscale=oversample (each video frame shown for
 //    its exact share of display refreshes, blending only at the boundaries: no judder, no soap-opera look). That is

@@ -150,6 +150,7 @@ mpv_handle* g_mpv = nullptr;
 // user-data/pushmpc/content by the event thread: the filter thread never calls into mpv)
 std::atomic<int> g_contentClass{0};
 pushmpc::content::ContentDetector g_content;   // filter thread only
+int g_smoother = -1;                            // settings.ini Smoother for DecideK (-1: not read yet); filter thread only
 std::vector<float> g_vtThumb;                   // the image model's thumbnail of a VideoToolbox frame (filter thread)
 
 void ReleasePixelBuffer(void* opaque, uint8_t*) { CVPixelBufferRelease(static_cast<CVPixelBufferRef>(opaque)); }
@@ -187,6 +188,8 @@ struct Bridge {
     int wantK = 0;                          // what DecideK asked for at the engine's set-up (before the engine's own ceiling)
     double decidedFps = 0;                  // the source rate it was decided with
     bool redecided = false;                 // set up again once for the measured rate (never more per graph)
+    apple::SrContent srContent;             // the content hint the apple engine's upscaler order was chosen with
+    bool contentRedone = false;             // set up again once for the measured content (never more per graph)
     int64_t lastPts = AV_NOPTS_VALUE, prevPts = AV_NOPTS_VALUE;
     AVFrame* prevFrame = nullptr;           // props template of the previous source frame
     AVBufferRef* outFrames = nullptr;       // our AVHWFramesContext (super resolution changes the size)
@@ -256,9 +259,10 @@ int DecideK(double srcFps)
     if (const char* e = getenv("PUSHMPC_IINA_K"); e && *e) return std::clamp(atoi(e), 1, kBridgeMaxK);
     const double disp = MpvDouble("display-fps");
     if (srcFps <= 0) srcFps = SourceFps();
-    if (srcFps <= 0) srcFps = 23.976;
-    if (disp <= 0) return 2;
-    return std::clamp(int(std::floor(disp / srcFps + 0.02)), 1, kBridgeMaxK);
+    // the Apple route's rule (settings.ini Smoother pinned wins; Auto: the even cadence, 24p at 240 Hz x10, 120 Hz x5;
+    // display unknown: x2). The setting is read once per file (the rate check may ask on every frame)
+    if (g_smoother < 0) g_smoother = pmvs::ParseSmoother(pmvs::ReadSetting("Smoother"), 0);
+    return std::clamp(apple::DecideAppleK(g_smoother, srcFps, disp).k, 1, kBridgeMaxK);
 }
 
 // an output AVFrame from a CVPixelBuffer (retained by the frame)
@@ -276,6 +280,10 @@ AVFrame* WrapPixelBuffer(Bridge& b, const AVFrame* tmpl, CVPixelBufferRef pb, in
     const bool sameSize = tmpl->hw_frames_ctx && f->width == tmpl->width && f->height == tmpl->height;
     if (sameSize) f->hw_frames_ctx = g_av.buffer_ref(tmpl->hw_frames_ctx);
     else {
+        if (b.outFrames) {   // made for another output size (the engine was set up again with another upscaler)
+            const auto* oc = reinterpret_cast<const AVHWFramesContext*>(b.outFrames->data);
+            if (oc->width != f->width || oc->height != f->height) g_av.buffer_unref(&b.outFrames);
+        }
         if (!b.outFrames) {
             AVBufferRef* dev = tmpl->hw_frames_ctx ? reinterpret_cast<AVHWFramesContext*>(tmpl->hw_frames_ctx->data)->device_ref : nullptr;
             if (!dev && !b.device && g_av.hwdevice_ctx_create(&b.device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0) < 0) { Log("no VideoToolbox device"); }
@@ -306,7 +314,11 @@ bool ConfigureApple(Bridge& b, const AVFrame* f, CVPixelBufferRef pb)
     c.k = std::min(b.k, kBridgeAppleMaxK);
     c.colour = ColourOf(f);
     if (const char* sr = getenv("PUSHMPC_IINA_SR")) c.sr = sr;
-    if (const char* ct = getenv("PUSHMPC_IINA_CONTENT")) c.anime = std::string(ct) == "anime";
+    // Auto's upscaler order follows the picture: settings.ini Content (anime | live) pinned wins, else the class measured
+    // so far (ContentDetect; until its first decision: live action); PUSHMPC_IINA_CONTENT pins it for tests
+    const char* ct = getenv("PUSHMPC_IINA_CONTENT");
+    b.srContent = apple::SrContentFor(ct && *ct ? std::string(ct) : pmvs::ReadSetting("Content"), g_contentClass.load());
+    c.anime = b.srContent.anime;
     // the temporal noise filter: settings.ini CleanUp / CleanUpStrength (Auto = off), PUSHMPC_IINA_CLEANUP overrides
     c.denoise = pmvs::ReadSetting("CleanUp"); c.denoiseStrength = pmvs::ReadSetting("CleanUpStrength");
     if (const char* cu = getenv("PUSHMPC_IINA_CLEANUP"); cu && *cu) c.denoise = cu;
@@ -431,6 +443,7 @@ bool Feed(Bridge& b, AVFrame* f)
         if (g_rateReset.exchange(false)) {
             g_rate.Reset(); g_measuredFps.store(0);
             g_comb.Reset(); g_ilSeen = g_ilFlagged = 0; g_ilDone = false; g_ilVerdict.store(0); g_ilWhy.clear();
+            g_smoother = -1;   // settings.ini Smoother: read again for the new file
         }
         const bool disc = f->pts == AV_NOPTS_VALUE || b.lastPts == AV_NOPTS_VALUE || f->pts <= b.lastPts;
         if (f->pts != AV_NOPTS_VALUE && g_rate.Push(double(f->pts) / 1e6, disc)) {
@@ -446,6 +459,17 @@ bool Feed(Bridge& b, AVFrame* f)
             Log("the measured %.3f fps asks for x%d (set up with %.3f fps: x%d): the engine is set up again", m, DecideK(m), b.decidedFps, b.wantK);
             b.apple.reset(); b.port.reset();
             if (b.api && b.eng) { b.api->close(b.eng); b.eng = nullptr; b.api = nullptr; }
+            b.mode = Bridge::Mode::Unset; b.why.clear();
+            b.lastPts = b.prevPts = AV_NOPTS_VALUE;   // no pair across the new set-up
+        }
+        // the apple engine chose its upscaler before the picture was measured (or a scene since then decided otherwise):
+        // once per graph, set it up again so Auto's order follows the measured class (ArtCNN first for anime)
+        if (!b.contentRedone && b.mode == Bridge::Mode::Apple && b.apple &&
+            apple::SrContentRedo(b.srContent, g_contentClass.load(), getenv("PUSHMPC_IINA_SR") ? getenv("PUSHMPC_IINA_SR") : "auto", b.apple->OutWidth() != f->width)) {
+            b.contentRedone = true;
+            Log("the picture measures as %s (the upscaler was chosen for %s): the engine is set up again", g_contentClass.load() == 1 ? "anime" : "live action",
+                b.srContent.anime ? "anime" : "live action");
+            b.apple.reset();
             b.mode = Bridge::Mode::Unset; b.why.clear();
             b.lastPts = b.prevPts = AV_NOPTS_VALUE;   // no pair across the new set-up
         }
