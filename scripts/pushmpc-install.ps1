@@ -1575,7 +1575,14 @@ function Add-DlssgPort([string]$dest) {
 # runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), else PushFlow's pair (DirectML
 # 1.15.4 + ONNX Runtime 1.20.1, enough for the ONNX Runtime API version the core is built with), and the two models Veyra uses
 # from vs-mlrt's external-models release (archive and model SHA-256 = RifeDownload.cpp's pins): 2X rife_v4.26, 3X rife_v4.22_lite.
-# Extracted with Windows' tar.exe (bsdtar, as Veyra does), else 7-Zip. A failure leaves RIFE unavailable; nothing else changes.
+# Unpacked (LZMA 7z) by, in order: Windows' tar.exe (bsdtar, as Veyra does; reads 7z only where it was built with liblzma, so not
+# on every Windows 10 / Server 2022 / older Windows 11), an installed 7-Zip, else the official 7-Zip console extractor 7zr.exe
+# (the 7-Zip project's GitHub release, which 7-zip.org links; pinned below, SHA-256 checked before it runs), fetched into the
+# installer's staging folder, used only here and deleted afterwards; 7-Zip is never installed. PUSHMPC_RIFE_UNPACK=tar|7zip|7zr
+# forces that one tool (tests and CI). A failure leaves RIFE unavailable; nothing else changes.
+$SevenZr = @{ Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe'   # 7-Zip 26.06, x86 console 7z extractor
+              Pin = 'E80DB2DAD715A6C5ADABE292D31ED54E11F4E9B99CA349827B50573B175891BC 600064' }
+$script:SevenZrDir = ''
 $RifeModels = @(
     @{ File = 'rife_v4.26.onnx'; Asset = 'rife_v4.26.7z'; Member = 'rife_v2/rife_v4.26.onnx'
        Url = 'https://github.com/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.26.7z'
@@ -1594,16 +1601,39 @@ function Get-RifeDllSource([string]$dest) {
     }
     return ''
 }
+function Get-SevenZr {
+    # the pinned official 7zr.exe in a private staging folder (fetched once per run; Remove-SevenZr deletes it); '' when unavailable
+    if ($script:SevenZrDir) { $e = Join-Path $script:SevenZrDir '7zr.exe'; if (Test-PinnedFile $e $SevenZr.Pin) { return $e } }
+    $script:SevenZrDir = Join-Path $InstallDir ('staging\7zr-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $script:SevenZrDir | Out-Null
+    $e = Join-Path $script:SevenZrDir '7zr.exe'
+    Step 'Downloading 7-Zip''s console extractor 7zr.exe to unpack the RIFE models (official release, pinned; removed afterwards)'
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if (Test-Path $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -s -S -o $e $SevenZr.Url; if ($LASTEXITCODE -ne 0) { Warn "7zr.exe download failed (curl exit $LASTEXITCODE)"; return '' } }
+    else { try { Invoke-WebRequest -Uri $SevenZr.Url -OutFile $e -UseBasicParsing } catch { Warn "7zr.exe download failed: $($_.Exception.Message)"; return '' } }
+    if (-not (Test-PinnedFile $e $SevenZr.Pin)) { Warn '7zr.exe does not match its pinned SHA-256: not run'; Remove-Item $e -Force -ErrorAction SilentlyContinue; return '' }
+    return $e
+}
+function Remove-SevenZr {
+    if ($script:SevenZrDir) { Remove-Item $script:SevenZrDir -Recurse -Force -ErrorAction SilentlyContinue; $script:SevenZrDir = '' }
+}
 function Expand-RifeModel($m, [string]$arc, [string]$out) {
     $x = Join-Path $InstallDir ('staging\rife-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force $x | Out-Null
     try {
         $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native tool's stderr into a terminating error
-        try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $arc -C $x $m.Member 2>&1 | Out-Null } catch { }
+        $force = "$env:PUSHMPC_RIFE_UNPACK".Trim().ToLowerInvariant()   # tar | 7zip | 7zr: only that tool (tests, CI)
         $f = Join-Path $x $m.Member.Replace('/', '\')
-        if (-not (Test-Path $f)) {
+        if (-not $force -or $force -eq 'tar') {
+            try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $arc -C $x $m.Member 2>&1 | Out-Null } catch { }
+        }
+        if (-not (Test-Path $f) -and (-not $force -or $force -eq '7zip')) {
             $sz = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-            if ($sz) { try { & $sz x -y "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }
+            if ($sz) { try { & $sz x -y -bso0 -bsp0 "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }
+        }
+        if (-not (Test-Path $f) -and (-not $force -or $force -eq '7zr')) {
+            $zr = Get-SevenZr
+            if ($zr) { try { & $zr x -y -bso0 -bsp0 "-o$x" $arc $m.Member 2>&1 | Out-Null } catch { } }
         }
         $ErrorActionPreference = 'Stop'
         if (-not (Test-PinnedFile $f $m.Pin)) { return $false }
@@ -1621,7 +1651,7 @@ function Add-RifeRuntime([string]$dest) {
     $cache = if ($PackageCache) { Join-Path $PackageCache 'rife-models' } else { Join-Path $InstallDir 'download\rife-models' }
     $prev = Join-Path $InstallDir 'runtime\runtime\rife'
     $ok = 0
-    foreach ($m in $RifeModels) {
+    try { foreach ($m in $RifeModels) {
         $out = Join-Path $target $m.File
         $old = Join-Path $prev $m.File
         if ((Test-Path $old) -and (Test-PinnedFile $old $m.Pin)) { Copy-Item $old $out -Force; $ok++; continue }   # repair / update: the installed copy
@@ -1635,9 +1665,9 @@ function Add-RifeRuntime([string]$dest) {
         }
         if ((Get-Sha256 $arc) -ine $m.Sha256) { Warn "$($m.Asset) does not match its pinned SHA-256: not used"; Remove-Item $arc -Force -ErrorAction SilentlyContinue; continue }
         if (Expand-RifeModel $m $arc $out) { $ok++ } else { Warn "$($m.Asset): $($m.File) could not be unpacked or does not match its pin" }
-    }
+    } } finally { Remove-SevenZr }
     if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $src; RIFE 4.26 for 2X, 4.22 lite for 3X)" }
-    else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier until the runtime is built again (its next update; 7z needs Windows 11 23H2+ tar.exe or 7-Zip)" }
+    else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier until the runtime is built again (its next update)" }
 }
 function Add-HelixSr([string]$dest) {
     if ($ExperimentalExtras -eq 'No') { return }
