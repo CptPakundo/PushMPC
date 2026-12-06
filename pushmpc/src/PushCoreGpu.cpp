@@ -109,6 +109,7 @@
 #include <map>
 #include <array>
 #include <set>
+#include <tuple>
 #include <memory>
 #include <mutex>
 #include <condition_variable>
@@ -1451,7 +1452,7 @@ struct PushCore {
             const bool po = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_PICK_OLD"); return e && std::strcmp(e, "1") == 0; }();
             veyra::log::info("pushcore", std::format("TEST ONLY grain align kernels ({}): block sums {}; pick {}", g.alignDbl ? "double meter set" : g.meter ? "float meter control set" : "float merge set",
                 g.alignDbl ? "GaBlock (double)" : bo ? "GaBlock OLD (PUSHMPC_TEST_GRAIN_BLOCK_OLD=1; GaBlockS for none)" : blPert ? "GaBlockS PERTURBED +1 ulp (PUSHMPC_TEST_GRAIN_BLOCK_PERTURB=1, negative control)" : "GaBlockS (group-shared, R 1..8; GaBlock above R 8)",
-                g.alignDbl ? "GaPick (double)" : po ? "GaPick OLD serial (PUSHMPC_TEST_GRAIN_PICK_OLD=1)" : "GaPickP parallel (64 lanes at nn > 128, 16 at nn > 32; serial GaPick at R <= 2)"));
+                g.alignDbl ? "GaPick (double)" : po ? "GaPick OLD serial (PUSHMPC_TEST_GRAIN_PICK_OLD=1)" : "GaPickP parallel at <= 16384 cells per dispatch (64 lanes at nn > 128, 16 at nn > 32); serial GaPick above 16384 cells and at R <= 2"));
         }
         if (!g.meter && !comp(gq::kHlsl, "GmWarp", nullptr, g.warp)) return bad("GmWarp", hr);
         const D3D_SHADER_MACRO wsf[2] = {{"GM_WSF", "1"}, {nullptr, nullptr}};
@@ -1539,8 +1540,17 @@ struct PushCore {
         auto bS = [&](int R) { return !g.alignDbl && !blOld && g.blS && R >= 1 && R <= 8; };   // P562 B1: group-shared block sums (bit-identical)
         static const bool pkOld = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_PICK_OLD"); return e && std::strcmp(e, "1") == 0; }();   // P564 TEST ONLY: the serial GaPick (A/B)
         auto pick = [&](const gq::AlignConsts& c, ID3D11ShaderResourceView* pc, uint32_t nx, uint32_t ny, int R) {   // P564 A2: parallel pick (bit-identical)
-            const int nn = (2 * R + 1) * (2 * R + 1); const uint32_t L = nn > 128 ? 64u : nn > 32 ? 16u : 0u;
+            // P565: GaPickP only on dispatches with few cells (4K L3/L2); serial GaPick fills the GPU above that (P564 profile: L1 32K cells 1.07x, L0 130K 2.5x slower parallel)
+            constexpr uint64_t kPkMaxCells = 16384;
+            const int nn = (2 * R + 1) * (2 * R + 1); const uint32_t L = (uint64_t(nx) * ny <= kPkMaxCells) ? (nn > 128 ? 64u : nn > 32 ? 16u : 0u) : 0u;
             ID3D11ComputeShader* cs = (!g.alignDbl && !pkOld && L) ? (L == 64 ? g.pkP64.Get() : g.pkP16.Get()) : nullptr;
+            {   // P565 TEST ONLY: name the pick kernel once per (set, cells, R): the per-level choice is visible in the log
+                static std::mutex mx; static std::set<std::tuple<int, uint32_t, uint32_t, int>> seen;
+                const int set = g.alignDbl ? 2 : g.meter ? 1 : 0; std::lock_guard<std::mutex> lk(mx);
+                if (seen.size() < 64 && seen.insert({set, nx, ny, R}).second)
+                    veyra::log::info("pushcore", std::format("TEST ONLY grain pick ({}): {}x{} = {} cells, R {}: {}", set == 2 ? "double meter set" : set == 1 ? "float meter control set" : "float merge set",
+                        nx, ny, uint64_t(nx) * ny, R, cs ? std::format("GaPickP {} lanes (<= {} cells)", L, kPkMaxCells) : g.alignDbl ? std::string("GaPick (double)") : pkOld ? std::string("GaPick serial (PUSHMPC_TEST_GRAIN_PICK_OLD=1)") : std::format("GaPick serial ({})", nn > 32 ? std::format("> {} cells", kPkMaxCells) : std::string("R <= 2"))));
+            }
             if (!cs) { run(g.pk.Get(), c, nullptr, nullptr, pc, nullptr, nullptr, nullptr, (nx + 7) / 8, (ny + 7) / 8, 1); return; }
             const uint32_t G = (nx * ny + (64 / L) - 1) / (64 / L);
             run(cs, c, nullptr, nullptr, pc, nullptr, nullptr, nullptr, std::min<uint32_t>(G, 32768u), (G + 32767u) / 32768u, 1);
