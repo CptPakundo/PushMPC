@@ -99,6 +99,7 @@ struct OsdGraphPoint {
     double ms = NAN;       // interval to the previous delivered frame; NaN for a drop mark
     double targetMs = 0;   // the later frame's target
     uint8_t kind = 0, flags = 0, fgLevel = 0;
+    int64_t q = 0;         // P897: the plotted time as absolute QPC (OsdGraphPoints sets it; OsdGraphColumns reads it only with a grid)
 };
 
 // Points inside [nowQpc - windowSec, nowQpc] from a snapshot (oldest first, already cut at the base index). The first
@@ -122,12 +123,13 @@ inline std::vector<OsdGraphPoint> OsdGraphPoints(const std::vector<OsdFrameSampl
         if (!drop && !havePrev) { prev = tq; havePrev = true; continue; }
         if (double(tq) >= start && tq <= nowQpc) {
             OsdGraphPoint p;
-            p.t = (double(tq) - start) / qpcFreq;
+            p.t = (double(tq) - start) / qpcFreq; p.q = tq;
             p.ms = drop ? NAN : double(tq - prev) * 1000.0 / qpcFreq;
             p.targetMs = e.targetUs / 1000.0; p.kind = e.kind; p.flags = e.flags; p.fgLevel = e.fgLevel;
             out.push_back(p);
         } else if (enter && !drop && double(tq) < start) {
-            enter->t = 0; enter->ms = double(tq - prev) * 1000.0 / qpcFreq;
+            enter->t = (double(tq) - start) / qpcFreq; enter->q = tq;   // P896: its TRUE time (negative), so the left edge slope is right
+            enter->ms = double(tq - prev) * 1000.0 / qpcFreq;
             enter->targetMs = e.targetUs / 1000.0; enter->kind = e.kind; enter->flags = e.flags; enter->fgLevel = e.fgLevel;
         }
         if (!drop) prev = tq;
@@ -146,23 +148,53 @@ struct OsdGraphColumn {
     uint32_t count = 0;   // delivered samples in the column (0 = holds heldMs across the whole column)
     uint8_t colFlags = 0, frameFlags = 0, kinds = 0;   // kinds: bit (1 << kind) for every frame in the column, drops included
     float endMs = NAN;    // P894 (route 2): the value at the column's right edge, linear between the samples around it (NaN = none)
+    float startMs = NAN;  // P896: the value at the column's LEFT edge (same rule); the packer uses it when no data column is before
 };
+
+// P896 fixed grid: columns are tied to absolute time (QPC 0 + n x column width), so the picture scrolls by WHOLE columns and the
+// pattern translates instead of crawling as `now` moves inside a column. Returns the shift in columns (0..1) to subtract from a
+// sample's window x: ceil(u) - u, u = now in column units (computed as now x cols / (W x F), exact for whole-second windows).
+inline double OsdGraphGridShift(int64_t nowQpc, double qpcFreq, double windowSec, unsigned columns)
+{
+    if (qpcFreq <= 0 || windowSec <= 0 || !columns) return 0.0;
+    const double u = double(nowQpc) * double(columns) / (windowSec * qpcFreq);
+    const double s = std::ceil(u) - u;
+    return (s >= 0.0 && s < 1.0) ? s : 0.0;
+}
+// P897: the fixed grid in ABSOLUTE column units, one expression for samples and now: a(q) = q x cols / (W x F). A sample's column is
+// floor(a(q)) - (ceil(a(now)) - cols), an integer subtraction, so the same sample lands in the same grid column in every frame (no hop
+// at a rounding edge). OsdGraphColumns uses it when given a grid (else the window-relative x, unchanged).
+struct OsdGraphGrid { int64_t nowQpc = 0; double qpcFreq = 0; };
+inline double OsdGraphAbsCol(int64_t q, double qpcFreq, double windowSec, unsigned columns)
+{
+    return double(q) * double(columns) / (windowSec * qpcFreq);
+}
 
 // One column per pixel over [0, windowSec]. Count 0 holds the entering value (a flat step), count 1 is a step at stepFrac,
 // count >= 2 keeps min / max / mean / last (the band), so one spike is never lost to decimation. Columns before the first
 // sample are kOsdColNoData.
 // P879: `enter` (from OsdGraphPoints) seeds the held value, so the left edge holds the pre-window interval instead of NoData.
 inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoint>& pts, double windowSec, unsigned columns,
-                                                   const OsdGraphPoint* enter = nullptr)
+                                                   const OsdGraphPoint* enter = nullptr, const OsdGraphGrid* grid = nullptr)
 {
     std::vector<OsdGraphColumn> c(columns);
     if (!columns || windowSec <= 0) return c;
     for (auto& k : c) k.colFlags = kOsdColNoData;
     std::vector<double> sum(columns, 0.0);
     std::vector<float> lastEx(columns, 0.0f);
+    // P897: with a grid, x = a(q) - org (org = ceil(a(now)) - cols, an integer: the subtraction is exact) and the column index is
+    // floor(a(q)) - org; without one, the window-relative x as before (exact on column boundaries: t = 2.0 of 4 s on 240 cols = 120)
+    const bool g = grid && grid->qpcFreq > 0;
+    const int64_t org = g ? int64_t(std::ceil(OsdGraphAbsCol(grid->nowQpc, grid->qpcFreq, windowSec, columns))) - int64_t(columns) : 0;
+    auto X = [&](const OsdGraphPoint& p) { return g ? OsdGraphAbsCol(p.q, grid->qpcFreq, windowSec, columns) - double(org) : p.t * columns / windowSec; };
+    // P896: a sample left of the fixed grid (x' < 0) is not binned; the last delivered one seeds the held value like `enter`
+    OsdGraphPoint seed = enter ? *enter : OsdGraphPoint{};
+    if (!enter) seed.ms = NAN;
     for (const OsdGraphPoint& p : pts) {
-        const double x = p.t * columns / windowSec;   // exact on column boundaries (t = 2.0 of 4 s on 240 columns = 120)
-        const unsigned i = unsigned(std::clamp(x, 0.0, double(columns) - 1e-9));
+        const double x = X(p);
+        const int64_t ix = g ? int64_t(std::floor(OsdGraphAbsCol(p.q, grid->qpcFreq, windowSec, columns))) - org : int64_t(std::floor(x));
+        if (ix < 0) { if (!std::isnan(p.ms)) seed = p; continue; }
+        const unsigned i = unsigned(std::min<int64_t>(ix, int64_t(columns) - 1));
         OsdGraphColumn& k = c[i];
         k.frameFlags |= p.flags; k.kinds |= uint8_t(1u << (p.kind & 7));
         if (std::isnan(p.ms)) continue;
@@ -172,7 +204,7 @@ inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoi
         sum[i] += v; k.lastMs = v; k.targetMs = float(p.targetMs); lastEx[i] = ex; ++k.count;
     }
     bool have = false; float held = 0, heldT = 0, heldEx = 0;
-    if (enter && !std::isnan(enter->ms)) { have = true; held = float(enter->ms); heldT = float(enter->targetMs); heldEx = float(enter->ms - enter->targetMs); }
+    if (!std::isnan(seed.ms)) { have = true; held = float(seed.ms); heldT = float(seed.targetMs); heldEx = float(seed.ms - seed.targetMs); }
     for (unsigned i = 0; i < columns; ++i) {
         OsdGraphColumn& k = c[i];
         if (have) { k.heldMs = held; k.heldExcessMs = heldEx; k.colFlags &= uint8_t(~kOsdColNoData); }
@@ -186,21 +218,23 @@ inline std::vector<OsdGraphColumn> OsdGraphColumns(const std::vector<OsdGraphPoi
     }
     // P894 (route 2): endMs = the value at the right edge x = k + 1, linear between the last delivered sample at / before it and the
     // first after it (none after: the last one held; none at / before: the entering value, pinned at x = 0). Drops are skipped.
+    // P896: the entering sample sits at its TRUE x (was pinned at 0); pre-grid samples join at their x' (< 0).
     std::vector<std::pair<double, double>> dv;   // (x, ms) of the delivered samples, in order
-    if (enter && !std::isnan(enter->ms)) dv.emplace_back(0.0, enter->ms);
-    for (const OsdGraphPoint& p : pts) if (!std::isnan(p.ms)) dv.emplace_back(p.t * columns / windowSec, p.ms);
-    size_t j = 0;
-    for (unsigned i = 0; i < columns; ++i) {
-        const double b = double(i) + 1.0;
+    if (enter && !std::isnan(enter->ms)) dv.emplace_back(X(*enter), enter->ms);
+    for (const OsdGraphPoint& p : pts) if (!std::isnan(p.ms)) dv.emplace_back(X(p), p.ms);
+    auto valueAt = [&](double b, size_t& j, float fallback) {
         while (j < dv.size() && dv[j].first <= b) ++j;
+        if (j == 0) return dv.empty() ? fallback : float(dv[0].second);
+        if (j == dv.size()) return float(dv[j - 1].second);
+        const double xa = dv[j - 1].first, xb = dv[j].first, f = xb > xa ? (b - xa) / (xb - xa) : 1.0;
+        return float(dv[j - 1].second + (dv[j].second - dv[j - 1].second) * f);
+    };
+    size_t j = 0, js = 0;
+    for (unsigned i = 0; i < columns; ++i) {
         OsdGraphColumn& k = c[i];
+        const float s = valueAt(double(i), js, k.lastMs), e = valueAt(double(i) + 1.0, j, k.lastMs);
         if (k.colFlags & kOsdColNoData) continue;
-        if (j == 0) k.endMs = dv.empty() ? k.lastMs : float(dv[0].second);
-        else if (j == dv.size()) k.endMs = float(dv[j - 1].second);
-        else {
-            const double xa = dv[j - 1].first, xb = dv[j].first, f = xb > xa ? (b - xa) / (xb - xa) : 1.0;
-            k.endMs = float(dv[j - 1].second + (dv[j].second - dv[j - 1].second) * f);
-        }
+        k.startMs = s; k.endMs = e;
     }
     return c;
 }
@@ -416,6 +450,7 @@ inline std::vector<OsdGraphGpuCol> OsdGraphGpuCols(const std::vector<OsdGraphCol
         const bool amberZone = (b & (kOsdGpuAmber | kOsdGpuHeldAmber)) != 0u || na[i];
         const float e = amberZone ? k.lastMs : k.endMs;
         if (prevE) g[i].c0[0] = pe;
+        else if (!amberZone && !std::isnan(k.startMs)) g[i].c0[0] = k.startMs;   // P896: first data column starts on the line (no x = 0 pin)
         g[i].c0[3] = e;
         if ((b & kOsdGpuTwo) != 0u && (b & kOsdGpuAmber) == 0u) g[i].c1[2] = e;
         prevE = true; pe = e;

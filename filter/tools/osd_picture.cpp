@@ -305,9 +305,25 @@ int wmain(int argc, wchar_t** argv)
             if (graphSeq == 4 && (k == 499 || k == 500)) continue;                                            // one 12.5 ms spike at 240 fps
             add(t, tgt, kind, 0);
         }
+        // P896: `--now=<columns>` (any argument after 13) moves now by that many column widths (scroll check); frames past 4 s are
+        // added only when they are at / before the new now. PM_P896_NOGRID=1 = control arm: no fixed grid (shift 0, re-binning).
+        double nowCols = 0.0;
+        for (int a = 14; a < argc; ++a) if (wcsncmp(argv[a], L"--now=", 6) == 0) nowCols = _wtof(argv[a] + 6);
+        const double nowT = 4.0 + nowCols * 4.0 / double(lo.graphCols);
+        for (int k = n + 1; k <= n + 64; ++k) {
+            const double t = k / fps + (graphSeq == 5 ? 0.0005 : dense ? 0.0 : 0.0001) * std::sin(k * 2.39996);
+            if (t > nowT) break;
+            add(t, tgt, dense ? uint8_t(k % 4 == 0 ? kOsdFrReal : kOsdFrGen) : uint8_t(k % 3 == 0 ? kOsdFrReal : kOsdFrGen), 0);
+        }
+        bool noGrid = false;
+        { char pv[8] = {}; size_t pn = 0; noGrid = getenv_s(&pn, pv, sizeof pv, "PM_P896_NOGRID") == 0 && pn > 1 && pv[0] == '1'; }
+        const double gshift = noGrid ? 0.0 : OsdGraphGridShift(Q(nowT), F, 4.0, unsigned(lo.graphCols));
+        printf("grid: now %.7f s (%+.3f cols), ceil(u) %.0f, shift %.6f cols%s\n", nowT, nowCols,
+               std::ceil(double(Q(nowT)) * lo.graphCols / (4.0 * F)), gshift, noGrid ? " (NOGRID control)" : "");
         OsdGraphPoint enter;
-        const auto pts = OsdGraphPoints(fr, Q(4.0), F, 4.0, OsdGraphTime::Handed, &enter);
-        auto cols = OsdGraphColumns(pts, 4.0, unsigned(lo.graphCols), &enter);
+        const auto pts = OsdGraphPoints(fr, Q(nowT), F, 4.0, OsdGraphTime::Handed, &enter);
+        OsdGraphGrid grid; grid.nowQpc = Q(nowT); grid.qpcFreq = F;   // P897: absolute integer column index (NOGRID: none)
+        auto cols = OsdGraphColumns(pts, 4.0, unsigned(lo.graphCols), &enter, noGrid ? nullptr : &grid);
         const OsdGraphScale sc = OsdGraphScaleFor(cols, tgt / 1000.0);
         gcols = OsdGraphGpuCols(cols, OsdGraphStyles(cols, 240.0));
         ggeom = OsdGraphGeomFor(lo.graphA, sc.topMs, sc.targetMs, unsigned(gcols.size()), h);

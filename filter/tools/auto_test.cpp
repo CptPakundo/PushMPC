@@ -3977,6 +3977,72 @@ int main()
                           std::format(L"down {:.4f} {} run {:.4f} {} bandLine {:.4f}, fill {:.5f} vs {:.5f}, above {:.5f}, band {:.5f} vs {:.5f}, target on {:.5f} off {:.5f}, 2x {:.5f} 3x {:.5f} none {:.5f}, line on target {:.5f} vs {:.5f}, 2x near top {:.5f}, bits {} {} {}, held ex {} {} {}",
                                       cDown, aDown, cRun, aRun, cBand, fillB, fillE, above, band, bandE, tOn, tOff, x2, x3, n3, onT, onTE, n2, b5, b6, b7, hc[5].heldExcessMs, hc[7].heldExcessMs, hc[8].heldExcessMs));
                 }
+                {   // P896 fixed grid + enter pin. (a) shift = ceil(u) - u: 0 at now 1.04e9 QPC (1e7 Hz, 4 s) for 1432 / 716 columns,
+                    // ~0.7 at +0.3 column. (b) known answer, 10 columns over 10 s: enter at t = -0.5 (10 ms), first sample t = 1.5 (30 ms):
+                    // column 0 start = 15 (at x = 0), end = 25 (at x = 1), packed START 15 / END 25 (no pin at x = 0 -> would be 10).
+                    // (c) CPU translation: the same 72 fps frames at now + 0.3 / 0.6 / 1.3 columns (640 cols): interior columns equal
+                    // after shifting by the change of ceil(u) (count exact, values 1e-4).
+                    const double s0a = OsdGraphGridShift(1040000000, 1e7, 4.0, 1432), s0b = OsdGraphGridShift(1040000000, 1e7, 4.0, 716);
+                    const double s03 = OsdGraphGridShift(1040000000 + std::llround(0.3 * 4e7 / 1432.0), 1e7, 4.0, 1432);
+                    OsdGraphPoint ep; ep.t = -0.5; ep.ms = 10.0; ep.targetMs = 10.0;
+                    OsdGraphPoint fp; fp.t = 1.5; fp.ms = 30.0; fp.targetMs = 30.0;
+                    const auto pc = OsdGraphColumns({ fp }, 10.0, 10, &ep);
+                    const auto pg = OsdGraphGpuCols(pc, OsdGraphStyles(pc, 240.0));
+                    const bool pinOk = std::fabs(pc[0].startMs - 15.0f) < 1e-4f && std::fabs(pc[0].endMs - 25.0f) < 1e-4f && std::fabs(pg[0].c0[0] - 15.0f) < 1e-4f
+                                       && std::fabs(pg[0].c0[3] - 25.0f) < 1e-4f && std::fabs(pc[1].startMs - 25.0f) < 1e-4f && std::fabs(pc[1].endMs - 30.0f) < 1e-4f;
+                    std::vector<OsdFrameSample> sv;
+                    for (int k = -8; k <= 300; ++k) sv.push_back(Fr(k / 72.0 + 0.0001 * std::sin(k * 2.39996), 13889));
+                    const unsigned NC = 640; const double dtc = 4.0 / NC;
+                    auto At = [&](double off, double& ku) {
+                        const int64_t nq = Q(4.0 + off * dtc);
+                        ku = std::ceil(double(nq) * NC / (4.0 * F));
+                        OsdGraphPoint en; const auto pp = OsdGraphPoints(sv, nq, F, 4.0, OsdGraphTime::Handed, &en);
+                        OsdGraphGrid gr; gr.nowQpc = nq; gr.qpcFreq = F;
+                        return OsdGraphColumns(pp, 4.0, NC, &en, &gr); };
+                    double ka = 0, kb = 0, kc = 0;
+                    const auto ca3 = At(0.3, ka), cb6 = At(0.6, kb), cc13 = At(1.3, kc);
+                    auto Same = [&](const std::vector<OsdGraphColumn>& x, double kx, int& bad) {
+                        const int d = int(kx - ka); float mx = 0.0f;
+                        for (int i = 13; i < int(NC) - 9; ++i) {
+                            const OsdGraphColumn &p = ca3[size_t(i)], &q = x[size_t(i - d)];
+                            if (p.count != q.count) { ++bad; continue; }
+                            mx = std::max({ mx, std::fabs(p.endMs - q.endMs), std::fabs(p.startMs - q.startMs), std::fabs(p.lastMs - q.lastMs), std::fabs(p.heldMs - q.heldMs) });
+                        }
+                        return mx; };
+                    int badB = 0, badC = 0;
+                    const float mB = Same(cb6, kb, badB), mC = Same(cc13, kc, badC);
+                    check(s0a == 0.0 && s0b == 0.0 && std::fabs(s03 - 0.7) < 0.01 && pinOk && badB == 0 && badC == 0 && mB < 1e-4f && mC < 1e-4f && kc - ka == 1.0,
+                          L"P896 fixed grid: shift 0 at the default now (1432 / 716 cols), ~0.7 at +0.3 column; enter at its true x (column 0 starts at the interpolated 15, not the pinned 10); the same frames at now +0.3 / +0.6 / +1.3 columns give identical interior columns, shifted by whole columns",
+                          std::format(L"shift {:.6f} {:.6f} {:.4f}, col0 start {:.3f} end {:.3f} packed {:.3f} / {:.3f}, ceil(u) steps {} {}, bad {} {}, max diff {:.6f} {:.6f}",
+                                      s0a, s0b, s03, pc[0].startMs, pc[0].endMs, pg[0].c0[0], pg[0].c0[3], kb - ka, kc - ka, badB, badC, mB, mC));
+                }
+                {   // P897 absolute integer column index, known answer at a realistic uptime (QPC 1e13 at 1e7 Hz = 11.6 days), 1432 cols
+                    // over 4 s: absolute column edge n x 4e7 / 1432 is an integer QPC for n = 179 m, so q = 1e13 lies EXACTLY on edge
+                    // n = 358,000,000. Samples at q - 1 / q / q + 1 over 4000 nows (q + 1 s .. + ~1.4 s, odd step): the grid column
+                    // (index + origin) must be n - 1 / n / n in every frame; P896's formula (window-relative x minus the shift) is counted too.
+                    const double F7 = 1e7; const unsigned NC = 1432; const int64_t qe = 10000000000000LL, nE = 358000000LL;
+                    int hopNew = 0, hopOld = 0, seen = 0;
+                    for (int s = 0; s < 4000; ++s) {
+                        const int64_t nq = qe + 10000000 + int64_t(s) * 997;
+                        const int64_t org = int64_t(std::ceil(OsdGraphAbsCol(nq, F7, 4.0, NC))) - int64_t(NC);
+                        const double start = double(nq) - 4.0 * F7, sh = OsdGraphGridShift(nq, F7, 4.0, NC);
+                        OsdGraphGrid gr; gr.nowQpc = nq; gr.qpcFreq = F7;
+                        for (int d = -1; d <= 1; ++d) {
+                            OsdGraphPoint p; p.q = qe + d; p.t = (double(p.q) - start) / F7; p.ms = 10.0; p.targetMs = 10.0;
+                            const int64_t want = d < 0 ? nE - 1 : nE;
+                            const auto cc = OsdGraphColumns({ p }, 4.0, NC, nullptr, &gr);
+                            int64_t got = -1;
+                            for (unsigned i = 0; i < NC; ++i) if (cc[i].count == 1) got = int64_t(i) + org;
+                            if (got != want) ++hopNew;
+                            const double xo = p.t * NC / 4.0 - sh;   // P896 formula
+                            if (xo >= 0.0 && int64_t(std::floor(xo)) + org != want) ++hopOld;
+                            ++seen;
+                        }
+                    }
+                    check(hopNew == 0 && seen == 12000,
+                          L"P897 absolute column index: a sample exactly on an absolute column edge (and one QPC tick either side) lands in the same grid column in all 4000 frames at QPC 1e13",
+                          std::format(L"samples {}, column hops new {} (P896 window-relative formula: {})", seen, hopNew, hopOld));
+                }
                 // (7) FG step-down 4x -> 3x at 2.5 s (target 10.417 -> 13.889 ms): two target runs, stepping at the first new frame's column
                 std::vector<OsdFrameSample> sg;
                 for (int k = -48; k < 240; ++k) sg.push_back(Fr(k / 96.0, 10417));
