@@ -483,6 +483,45 @@ inline std::pair<int, int> phasecorr(const Img& A, const Img& Bm, double* gap = 
     if (gap) *gap = b1 - b2;
     int iy = int(bi / qw), ix = int(bi % qw); int dy = iy < qh / 2 ? iy : iy - qh, dx = ix < qw / 2 ? ix : ix - qw; return {4 * dy, 4 * dx};
 }
+// P810g (grain SD path R1; NOTHING calls it yet): the SD seed of s784.py (s775.seed_fix): phasecorr on the centred power-of-two crop of the
+// active picture, then a cost check on the quarter-mean grid overlap: candidates {seed, (0,0)}; (0,0) only when its mean squared difference
+// is strictly lower (ties and an empty overlap keep the seed). cost = s775.cost: quarter means (4x4, as phasecorr: double sum, then float),
+// the neighbour shifted by shift_int (edge clamp), margin max(|s|) // 4 + 1 quarter pixels per candidate, float difference squared in double,
+// numpy pairwise mean. The tile path keeps plain phasecorr (its seeds feed the 4K / 1080p fnv gates).
+static double nppairwise(const double* a, size_t n)   // numpy pairwise_sum (float64, contiguous): blocks of <= 128 as npsum, halves split at a multiple of 8
+{
+    if (n < 8) { double r = 0; for (size_t i = 0; i < n; ++i) r += a[i]; return r; }
+    if (n <= 128) { double r[8]; for (int k = 0; k < 8; ++k) r[k] = a[k]; size_t i = 8;
+        for (; i < n - (n % 8); i += 8) for (int k = 0; k < 8; ++k) r[k] += a[i + k];
+        double res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7])); for (; i < n; ++i) res += a[i]; return res; }
+    size_t n2 = n / 2; n2 -= n2 % 8; return nppairwise(a, n2) + nppairwise(a + n2, n - n2);
+}
+inline std::vector<float> sdQmean(const Img& Z, int sy, int sx)   // quarter means of Z shifted by (sy, sx) with edge clamp (m0c.shift_int)
+{
+    const int qh = Z.H / 4, qw = Z.W / 4; std::vector<float> q((size_t)qh * qw);
+    for (int y = 0; y < qh; ++y) for (int x = 0; x < qw; ++x) { double s = 0;
+        for (int a = 0; a < 4; ++a) for (int b = 0; b < 4; ++b) s += Z.at(clampi(4 * y + a + sy, 0, Z.H - 1), clampi(4 * x + b + sx, 0, Z.W - 1));
+        q[(size_t)y * qw + x] = (float)(s / 16.0); }
+    return q;
+}
+inline double sdSeedCost(const Img& A, const Img& Bm, int sy, int sx)
+{
+    const int qh = A.H / 4, qw = A.W / 4, m = std::max(std::abs(sy), std::abs(sx)) / 4 + 1;
+    if (qh - 2 * m <= 0 || qw - 2 * m <= 0) return NAN;   // numpy: the mean of an empty overlap is nan (never lower)
+    const std::vector<float> qa = sdQmean(A, 0, 0), qb = sdQmean(Bm, sy, sx); std::vector<double> d;
+    d.reserve((size_t)(qh - 2 * m) * (qw - 2 * m));
+    for (int y = m; y < qh - m; ++y) for (int x = m; x < qw - m; ++x) { const double v = (double)(float)(qa[(size_t)y * qw + x] - qb[(size_t)y * qw + x]); d.push_back(v * v); }
+    return nppairwise(d.data(), d.size()) / double(d.size());
+}
+struct SdSeedOut { int s[2] = {}; bool fallback = false; int raw[2] = {}; double gap = 0; };
+inline SdSeedOut SdSeed(const Img& A, const Img& Bm)
+{
+    const Crop c = Pow2Crop(A.W, A.H); Img ca{c.h, c.w, std::vector<float>((size_t)c.h * c.w)}, cb = ca;
+    for (int y = 0; y < c.h; ++y) for (int x = 0; x < c.w; ++x) { ca.v[(size_t)y * c.w + x] = A.at(c.y + y, c.x + x); cb.v[(size_t)y * c.w + x] = Bm.at(c.y + y, c.x + x); }
+    SdSeedOut o; const auto s = phasecorr(ca, cb, &o.gap); o.raw[0] = o.s[0] = s.first; o.raw[1] = o.s[1] = s.second;
+    if (s != std::pair<int, int>{0, 0} && sdSeedCost(A, Bm, 0, 0) < sdSeedCost(A, Bm, s.first, s.second)) { o.s[0] = o.s[1] = 0; o.fallback = true; }
+    return o;
+}
 // np.gradient (edge_order 1, unit spacing) along y and x; T = float (float32 input) or double.
 template <class T> void gradient(const std::vector<T>& f, int H, int W, std::vector<T>& gy, std::vector<T>& gx)
 {

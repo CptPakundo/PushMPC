@@ -4790,6 +4790,45 @@ int main()
             check(gm::Fnv1a(&a, 1) == 0xe40c292cu && gm::Fnv1a(ab + 1, 1, gm::Fnv1a(ab, 1)) == gm::Fnv1a(ab, 2),
                   L"grain meter checksum: FNV-1a 32 known answer (\"a\"), row by row = in one go");
         }
+        // P810g (grain SD path R1, header-only; nothing calls these yet): SD size test, 14-triplet schedule, active rect, pow2 crop,
+        // 2x2 label, SD seed (s784.py seed_fix). The tile path's checks above stay as they were.
+        {
+            namespace gm = pushmpc::grainmeter;
+            wprintf(L"\n[P810g: grain meter SD path pieces, not called yet]\n");
+            check(gm::IsSd(720, 480) && gm::IsSd(720, 576) && !gm::IsSd(1920, 1080) && !gm::IsSd(3840, 2160) && !gm::IsSd(1280, 720) && !gm::IsSd(768, 576)
+                  && !gm::IsSd(960, 540) && !gm::IsSd(1024, 576),
+                  L"grain meter SD: 720x480 and 720x576 SD; 1080p, 4K and 768x576 .. 1280x720 stay on the tile path");
+            int caught = 0, trip[gm::kSdTriplets] = {}, t = -1; bool order = true, each = true;
+            for (uint64_t k = 0; k < 200; ++k) { const int s = gm::SdSlotOf(k, t); if (s >= 0) { ++caught; ++trip[t]; order = order && int(k) == gm::SdCentre(t) - 1 + s; } }
+            for (int q = 0; q < gm::kSdTriplets; ++q) each = each && trip[q] == 3;
+            check(caught == 42 && each && order && gm::SdSlotOf(2, t) < 0 && t == -1 && gm::SdSlotOf(45, t) < 0 && gm::SdCentre(13) == 43 && gm::SdSlotRow(2, 480) == 960,
+                  L"grain meter SD schedule: 14 triplets per shot, frames 3-5 ... 42-44, slots stacked every H rows", std::format(L"{} frames", caught));
+            std::vector<uint16_t> pl[3]; std::mt19937 rg(810);
+            for (int i = 0; i < 3; ++i) { pl[i].assign(size_t(720) * 480, 64);
+                for (int y = 60; y < 420; ++y) for (int x = 0; x < 720; ++x) pl[i][size_t(y) * 720 + x] = uint16_t(200 + rg() % 600); }
+            const uint16_t* pp[3] = { pl[0].data(), pl[1].data(), pl[2].data() };
+            const gm::Rect r10 = gm::ActiveRect(pp, 3, 720, 480, 720, 10);
+            std::vector<uint8_t> p8(size_t(720) * 480); for (size_t i = 0; i < p8.size(); ++i) p8[i] = uint8_t(pl[0][i] >> 2);
+            const uint8_t* p8p[1] = { p8.data() }; const gm::Rect r8 = gm::ActiveRect(p8p, 1, 720, 480, 720, 8);
+            std::vector<uint16_t> blk(size_t(720) * 480, 70); const uint16_t* bp[1] = { blk.data() }; const gm::Rect rd = gm::ActiveRect(bp, 1, 720, 480, 720, 10);
+            check(r10.y0 == 60 && r10.y1 == 420 && r10.x0 == 0 && r10.x1 == 720 && r10.bars && !r10.dark && r8.y0 == 60 && r8.y1 == 420 && r8.x0 == 0 && r8.x1 == 720
+                  && rd.dark && rd.y0 == 0 && rd.y1 == 480 && rd.x0 == 0 && rd.x1 == 720,
+                  L"grain meter SD active rect: 720x480 with 60-row bars -> rows 60..420 (10 and 8 bit); all black -> full frame, dark",
+                  std::format(L"y {}..{} x {}..{}", r10.y0, r10.y1, r10.x0, r10.x1));
+            const gm::Crop c480 = gm::Pow2Crop(720, 480), c576 = gm::Pow2Crop(720, 576), c358 = gm::Pow2Crop(720, 358);
+            check(c480.w == 512 && c480.h == 256 && c480.x == 104 && c480.y == 112 && c576.w == 512 && c576.h == 512 && c576.y == 32 && c358.w == 512 && c358.h == 256 && c358.y == 51,
+                  L"grain meter SD seed crop: centred powers of two, 512x256 at 480 lines, 512x512 at 576, 512x256 at 358");
+            check(gm::SdLabel(0, 0, 16, 720, 480) == 0 && gm::SdLabel(704, 0, 16, 720, 480) == 1 && gm::SdLabel(0, 464, 16, 720, 480) == 2 && gm::SdLabel(704, 464, 16, 720, 480) == 3,
+                  L"grain meter SD label: the four corners of the active rect in cells 0, 1, 2, 3");
+            namespace fe = pushmpc::grainmeter::ref::fe;
+            fe::Img A{480, 720, std::vector<float>(size_t(720) * 480)}, Bs = A;
+            for (auto& v : A.v) v = float(64 + rg() % 800);
+            for (int y = 0; y < 480; ++y) for (int x = 0; x < 720; ++x) Bs.v[size_t(y) * 720 + x] = A.at(std::clamp(y - 8, 0, 479), std::clamp(x + 12, 0, 719));
+            const fe::SdSeedOut sh = fe::SdSeed(A, Bs), id = fe::SdSeed(A, A);
+            check(sh.s[0] == 8 && sh.s[1] == -12 && !sh.fallback && id.s[0] == 0 && id.s[1] == 0 && !id.fallback,
+                  L"grain meter SD seed: a noise pair shifted by (8, -12) -> (8, -12) kept; an identical pair -> (0, 0)",
+                  std::format(L"({}, {}) fb {} / ({}, {})", sh.s[0], sh.s[1], int(sh.fallback), id.s[0], id.s[1]));
+        }
         // P386 (TEST ONLY, grain_meter.h): the shot clock restarts at 1 after a reset (open / close); the back end's own self-test;
         // the worker on the reference tiles (P359 dump: PUSHMPC_TEST_GRAIN_TILES = its tiles-u16.raw) reproduces the reference tool's
         // per-band table (grain_meter_ref.cpp --front + back end, rule G3: P365 out-G3.txt): states exact, sigma and levels within 1e-6
