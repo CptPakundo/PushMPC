@@ -104,7 +104,9 @@ public:
             d.Width = sd.Width; d.Height = sd.Height; d.MipLevels = 1; d.ArraySize = 1; d.Format = m_fmt;
             d.SampleDesc = { 1, 0 }; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_DECODER;
             HRESULT hr = m_dev->CreateTexture2D(&d, nullptr, &m_in);
-            if (FAILED(hr)) { d.BindFlags = D3D11_BIND_SHADER_RESOURCE; hr = m_dev->CreateTexture2D(&d, nullptr, &m_in); }
+            // a video processor input needs DECODER, VIDEO_ENCODER, RENDER_TARGET, UNORDERED_ACCESS or no bind flag: SHADER_RESOURCE
+            // alone is not valid (strict drivers reject CreateVideoProcessorInputView with E_INVALIDARG)
+            if (FAILED(hr)) { d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; hr = m_dev->CreateTexture2D(&d, nullptr, &m_in); }
             if (SUCCEEDED(hr)) {
                 D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv = {};
                 iv.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
@@ -224,7 +226,8 @@ private:
         D3D11_SUBRESOURCE_DATA sr = { pic.data(), pitch, 0 };
         ComPtr<ID3D11Texture2D> in, outA, outB, stA, stB;
         HRESULT hr = m_dev->CreateTexture2D(&d, &sr, &in);
-        if (FAILED(hr)) { d.BindFlags = D3D11_BIND_SHADER_RESOURCE; hr = m_dev->CreateTexture2D(&d, &sr, &in); }
+        // same rule as blit(): RENDER_TARGET | SHADER_RESOURCE, never SHADER_RESOURCE alone, for a video processor input
+        if (FAILED(hr)) { d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; hr = m_dev->CreateTexture2D(&d, &sr, &in); }
         if (FAILED(hr)) { note = std::format("test picture 0x{:08X}", uint32_t(hr)); return false; }
         d.Width = m_outW; d.Height = m_outH; d.BindFlags = D3D11_BIND_RENDER_TARGET;
         if (FAILED(hr = m_dev->CreateTexture2D(&d, nullptr, &outA)) || FAILED(hr = m_dev->CreateTexture2D(&d, nullptr, &outB))) { note = std::format("test output 0x{:08X}", uint32_t(hr)); return false; }
