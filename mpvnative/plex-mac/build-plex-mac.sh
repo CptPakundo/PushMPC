@@ -76,8 +76,11 @@ nm -gU "$out/libavfilter.8.dylib" | grep -E ' _(avfilter_get_by_name|pushmpc_pro
 
 # the engine module, universal: the CPU engine, the portable GPU engine on its own Vulkan device (MoltenVK, below) and
 # libpushmpc_engine_apple.dylib (VideoToolbox, macOS 13.3+); Auto: apple, then Vulkan, then CPU. Needs glslang (brew).
+# With PUSHMPC_ORT_INCLUDE (ONNX Runtime's C API headers; nothing linked, the runtime loads from pmml's folder): the ml
+# engine too, and Auto tries VFG-EMA first when it is measured and fits at x2 or more (P830), then apple
 command -v glslangValidator >/dev/null || brew install glslang >/dev/null
 cmake -S "$here/../engine" -B "$work/engine" -DCMAKE_BUILD_TYPE=Release -DPME_FETCH_GPU_DEPS=ON \
+    ${PUSHMPC_ORT_INCLUDE:+-DPMML_ORT_INCLUDE=$PUSHMPC_ORT_INCLUDE} \
     -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=$min > "$work/engine.log" 2>&1 \
     && cmake --build "$work/engine" --parallel --target pushmpc_engine pushmpc_engine_apple >> "$work/engine.log" 2>&1 || { tail -40 "$work/engine.log"; exit 1; }
 grep -q 'no Vulkan engine' "$work/engine.log" && { grep 'no Vulkan engine' "$work/engine.log"; echo "::error::the engine was built without Vulkan"; exit 1; }

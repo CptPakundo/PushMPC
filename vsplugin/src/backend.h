@@ -220,6 +220,20 @@ template <class R> void VfgOnlyRows(std::vector<R>* r, bool pinned)
     r->erase(std::remove_if(r->begin(), r->end(), [pinned](const R& x) { return x.candidate.tier.rfind("vfg", 0) != 0 || (!pinned && !VfgGatePassed(x)); }), r->end());
     if (pinned) DropVfgPreGate(r);
 }
+// P830: VFG-EMA alone through the mpv-native ml engine (option ml_vfg_only: the Mac's module Auto and the IINA bridge try it
+// ahead of VideoToolbox, SelectBackend's rule on the VapourSynth route). Why it may not run ("" = it may): switched off, the
+// Auto policy keeps it out (VfgEmaInAuto: fg_method PushFlow), an ml_backend without a VFG word (PushFlow would run there)
+inline std::string VfgOnlyBlock(const std::string& method, bool switchedOff, bool reqBackendSet, bool vfgBackendPin)
+{
+    if (switchedOff) return "VFG-EMA is switched off (PUSHMPC_DISABLE_DMLVFG / DmlVfg = 0)";
+    if (!VfgEmaInAuto(method)) return "fg_method " + method + " keeps VFG-EMA out";
+    if (reqBackendSet && !vfgBackendPin) return "ml_backend without a VFG word runs PushFlow, not VFG-EMA";
+    return {};
+}
+// ... and what opened counts only when it is a vfg* tier at x2 or more (else the next engine, VideoToolbox, runs)
+inline bool VfgOnlyAccepts(const std::string& tier, int k) { return tier.rfind("vfg", 0) == 0 && k >= 2; }
+// the IINA bridge tries it first when the file asks for x2 or more and no engine is forced (PUSHMPC_IINA_BACKEND, tests)
+inline bool BridgeTriesVfgFirst(int k, const std::string& forcedBackend) { return k >= 2 && forcedBackend.empty(); }
 // P739: the rows an ml_backend pin matches. With a device number ("ort:directml:dml:1") that device only; without one
 // ("dml", "ort:directml:dml": parse gives device 0) the rows measured on the adapter in use (inUseDevice), never a
 // silently parsed 0. B: pmml::Backend (runtime, flavor, ep, device)

@@ -190,7 +190,9 @@ pme::Backend* OpenNvlCuda(const pmeng_device& dev, const pmeng_stream& st, const
 
 #ifndef PME_SIDECAR
 // software frames: backend=auto tries, in order, what can do best on this machine.
-//   macOS: the apple engine (VideoToolbox), then the portable GPU engine on its own Vulkan device (MoltenVK), then the CPU.
+//   macOS: VFG-EMA through pmml when the build has the ml engine and it is measured, gate-passed and fits at x2+ (P830),
+//          the apple engine (VideoToolbox), PushFlow through pmml, the portable GPU engine on its own Vulkan device
+//          (MoltenVK), then the CPU.
 //   Linux: NVIDIA's engine (RTX VSR, RTX Video HDR, VFG; libpushmpc_engine_nvl.so) when the card, the driver and NVIDIA's
 //          files are there; else PushFlow through pmml (libpushmpc_engine_ml.so, when its runtime is installed) and the
 //          portable GPU engine on its own Vulkan device, both opened and measured: the higher multiplier wins (RIFE on a
@@ -214,8 +216,18 @@ pme::Backend* OpenSoftware(const pmeng_stream& st, const pme::Options& o, pmeng_
         return b;
     };
     pme::Backend* b = nullptr;
+#if defined(__APPLE__) && defined(PME_ML)
+    // P830: VFG-EMA through pmml first when it is measured at this size, passed its correctness gate and fits at x2 or more
+    // (ml_vfg_only: backend.h VfgOnlyRows / VfgOnlyAccepts), ahead of VideoToolbox: the VapourSynth route's rule (SelectBackend)
+    if (autoPick)
+        b = attempt("ml (VFG-EMA)", [](const pmeng_stream& s, const pme::Options& op, pmeng_output& ou, std::string& w) {
+            pme::Options v = op;
+            v["ml_vfg_only"] = "1";
+            return pme::OpenMl(s, v, ou, false, w);
+        });
+#endif
 #ifdef __APPLE__
-    if (autoPick || backend == "apple") b = attempt("apple", OpenApple);
+    if (!b && (autoPick || backend == "apple")) b = attempt("apple", OpenApple);
 #endif
 #ifdef PME_HAVE_SIDECARS
     if (!b && (autoPick || backend == "nvidia")) b = attempt("nvidia", OpenNvl);
