@@ -380,6 +380,11 @@ bool grainMergeFull() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_FULL"); return e && std::strcmp(e, "1") == 0; }();
     return on;
 }
+// P588g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDIAN=exact (with FULL=1): the exact median of the whole previous-level field instead of the strided stand-in
+bool grainMergeMedExact() {
+    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_MEDIAN"); return e && std::strcmp(e, "exact") == 0; }();
+    return on;
+}
 bool armedReadDefer() {
     static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_ARMED_READ_DEFER"); return e && *e && std::string(e) != "0"; }();
     return on;
@@ -1594,7 +1599,8 @@ struct PushCore {
         D3D11_BUFFER_DESC bd{}; bd.ByteWidth = sizeof(gq::AlignConsts); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &g.cbA))) return bad("align constants", hr);
         bd.ByteWidth = sizeof(gq::Consts); if (FAILED(hr = d11->CreateBuffer(&bd, nullptr, &g.cbM))) return bad("merge constants", hr);
-        if (g.full) { const D3D_SHADER_MACRO ms[2] = {{"GA_MED_STRIDE", "1"}, {nullptr, nullptr}}; if (!comp(gq::kHlslAlign, "GaMedian", ms, g.meS)) return bad("GaMedian stride stand-in", hr); }   // P560 TEST ONLY
+        if (g.full) { const D3D_SHADER_MACRO ms[2] = {{grainMergeMedExact() ? "GA_MED_EXACT" : "GA_MED_STRIDE", "1"}, {nullptr, nullptr}};   // P560 / P588g TEST ONLY
+            if (!comp(gq::kHlslAlign, "GaMedian", ms, g.meS)) return bad(grainMergeMedExact() ? "GaMedian exact" : "GaMedian stride stand-in", hr); }
         const uint32_t C = kGm2C, T = (g.cw / 8) * (g.ch / 8);   // P560: the chain's size (512 x 512 = the crop unless the FULL knob)
         auto mkb = [&](Gm2Buf& r, UINT n, UINT stride) { D3D11_BUFFER_DESC d{}; d.ByteWidth = n * stride; d.BindFlags = D3D11_BIND_UNORDERED_ACCESS; d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; d.StructureByteStride = stride;
             return SUCCEEDED(hr = d11->CreateBuffer(&d, nullptr, &r.b)) && SUCCEEDED(hr = d11->CreateUnorderedAccessView(r.b.Get(), nullptr, &r.u)); };
@@ -1654,6 +1660,20 @@ struct PushCore {
     // = the source of crop k (0 = centre); only GaCodesIn reads the origin. seed: the integer seeds in the constants, or null = the =2 arm's GPU
     // seed (Sd at t4, ci2 / px2). centre: the centre's unseeded codes if the caller has them (the =2 arm), else made here. The caller saves and
     // restores the CS state and sets g.next. The =2 arm (gm2) runs the same code, the same calls and pool order as before P516.
+    // P588g TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE_MEDDUMP=path (FULL arm): the chain runs' Fm (the previous level's field) and Gm (the median candidate)
+    // per neighbour and level (the first 40 runs), appended as {u32 n, l, PNY, PNX; float2 Fm[PNY*PNX]; float2 Gm} after the median dispatch (blocking Map: a test-only stall)
+    void gm2MedDump(Gm2State& g, int n, int l, uint32_t pny, uint32_t pnx) {
+        static const char* path = std::getenv("PUSHMPC_TEST_GRAIN_MERGE_MEDDUMP"); static int left = 6 * 40;   // the first 40 chain runs (both neighbours, levels 2..0)
+        if (!path || !*path || left <= 0) return; const bool say = left > 6 * 40 - 6; --left;
+        const uint32_t N = pny * pnx; std::vector<uint32_t> rec{uint32_t(n), uint32_t(l), pny, pnx}; rec.resize(4 + 2 * N + 2);
+        auto rd = [&](ID3D11Buffer* b, UINT bytes, void* dst) { D3D11_BUFFER_DESC d{}; d.ByteWidth = bytes; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Buffer> s; if (FAILED(d11->CreateBuffer(&d, nullptr, &s))) return false; D3D11_BOX bx{0, 0, 0, bytes, 1, 1};
+            imm->CopySubresourceRegion(s.Get(), 0, 0, 0, 0, b, 0, &bx); D3D11_MAPPED_SUBRESOURCE m{}; if (FAILED(imm->Map(s.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+            std::memcpy(dst, m.pData, bytes); imm->Unmap(s.Get(), 0); return true; };
+        if (!rd(g.fm.b.Get(), N * 8, rec.data() + 4) || !rd(g.gmd.b.Get(), 8, rec.data() + 4 + 2 * N)) { veyra::log::warn("pushcore", "TEST ONLY grain median dump: read-back failed"); return; }
+        if (FILE* f = std::fopen(path, "ab")) { std::fwrite(rec.data(), 4, rec.size(), f); std::fclose(f); }
+        if (say) veyra::log::info("pushcore", std::format("TEST ONLY grain median dump: neighbour {} level {} ({} x {} tiles) written (first run; up to 40 runs)", n, l, pnx, pny));
+    }
     void gm2Chain(Gm2State& g, ID3D11ShaderResourceView* const src[3], const unsigned oy[3], const unsigned ox[3], Gm2Tex* centre, const int (*seed)[2], int rf, Gm2Tex* fl[2]) {
         namespace gq = pushmpc::grainmerge;
         const uint32_t W = g.cw, H = g.ch; rf = std::clamp(rf, 1, kGm2RC);   // P560: W x H = the chain's size (the 512 crop unless FULL)
@@ -1715,11 +1735,13 @@ struct PushCore {
                 if (l == 3) { P[0] = &gm2Mk(g, c0.NX, c0.NY, RG32); const float z[4] = {}; imm->ClearUnorderedAccessViewFloat(P[0]->u.Get(), z); ++gmPCp; }
                 else {
                     gmPS(l, 0);
-                    if (g.full) {   // P560 TEST ONLY stand-in: the median of a strided subsample (<= 1024 tiles, one group); the exact multi-group median is ship work
+                    if (g.full) {   // P560 TEST ONLY stand-in: the median of a strided subsample (<= 1024 tiles, one group); P588g: MEDIAN=exact = the exact median of all N
                         gq::AlignConsts cs = c0; const uint32_t N = c0.PNY * c0.PNX; cs.pa1 = (N + 1023) / 1024;
-                        if (!g.medLogged) veyra::log::info("pushcore", std::format("TEST ONLY grain merge FULL: median STAND-IN at level {}: {} tiles, stride {}, {} samples", l, N, cs.pa1, (N + cs.pa1 - 1) / cs.pa1));
+                        if (!g.medLogged) veyra::log::info("pushcore", grainMergeMedExact() ? std::format("TEST ONLY grain merge FULL: EXACT median at level {}: {} tiles (radix select, one group)", l, N)
+                            : std::format("TEST ONLY grain merge FULL: median STAND-IN at level {}: {} tiles, stride {}, {} samples", l, N, cs.pa1, (N + cs.pa1 - 1) / cs.pa1));
                         if (l == 0) g.medLogged = true;
-                        run(g.meS.Get(), cs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1); }
+                        run(g.meS.Get(), cs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1);
+                        gm2MedDump(g, n, l, c0.PNY, c0.PNX); }
                     else run(g.me.Get(), c0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1);
                     gmPS(l, 1); for (int k = 0; k < 3; ++k) { P[k] = &gm2Mk(g, c0.NX, c0.NY, RG32); gq::AlignConsts cc = c0; cc.CI = k;
                         run(g.ca.Get(), cc, nullptr, nullptr, nullptr, nullptr, nullptr, P[k]->u.Get(), (c0.NX + 7) / 8, (c0.NY + 7) / 8, 1); }

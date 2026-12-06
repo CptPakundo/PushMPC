@@ -449,6 +449,39 @@ groupshared int GpK[64];
     Fm[id.y * NX + id.x] = o;
 }
 groupshared float gsv[1024];
+#ifdef GA_MED_EXACT
+// P588g TEST ONLY (PUSHMPC_TEST_GRAIN_MERGE_MEDIAN=exact with FULL=1): the EXACT median of all PNY*PNX tiles of Fm (any N), one group of 1024:
+// radix select on order-preserving float keys (4 passes x 8 bits, group-shared histogram, thread 0 scans the 256 bins), k = n/2 (+ n/2-1 for even n),
+// m = medianf (even n: (a+b)/2), Gm[0] = 2 * m. Values equal the reference's std::sort median (only -0 vs +0 order may differ).
+groupshared uint gmh[256]; groupshared uint gms[2];
+uint GaMedKey(float f) { uint u = asuint(f); return (u & 0x80000000u) ? ~u : (u | 0x80000000u); }
+float GaMedVal(uint k) { return asfloat((k & 0x80000000u) ? (k & 0x7fffffffu) : ~k); }
+float GaMedSel(uint n, uint kth, int c, uint i)
+{
+    uint pre = 0, msk = 0, k = kth;
+    for (int sh = 24; sh >= 0; sh -= 8) {
+        if (i < 256) gmh[i] = 0;
+        GroupMemoryBarrierWithGroupSync();
+        for (uint t = i; t < n; t += 1024) { uint key = GaMedKey(c == 0 ? Fm[t].x : Fm[t].y); if ((key & msk) == pre) InterlockedAdd(gmh[(key >> (uint)sh) & 255u], 1u); }
+        GroupMemoryBarrierWithGroupSync();
+        if (i == 0) { uint acc = 0, b = 0; for (; b < 255u; ++b) { uint h = gmh[b]; if (acc + h > k) break; acc += h; } gms[0] = b; gms[1] = k - acc; }
+        GroupMemoryBarrierWithGroupSync();
+        pre |= gms[0] << (uint)sh; k = gms[1]; msk |= 255u << (uint)sh;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    return GaMedVal(pre);
+}
+[numthreads(1024, 1, 1)] void GaMedian(uint3 id : SV_GroupThreadID)
+{
+    uint n = PNY * PNX, i = id.x; float2 md;
+    [unroll] for (int c = 0; c < 2; ++c) {
+        float hi = GaMedSel(n, n / 2, c, i);
+        precise float m = hi;
+        if ((n & 1u) == 0u) { float lo = GaMedSel(n, n / 2 - 1, c, i); precise float s = (lo + hi) / 2.0f; m = s; }
+        md[c] = 2.0f * m; }
+    if (i == 0) Gm[0] = md;
+}
+#else
 [numthreads(1024, 1, 1)] void GaMedian(uint3 id : SV_GroupThreadID)
 {
 #ifdef GA_MED_STRIDE
@@ -471,6 +504,7 @@ groupshared float gsv[1024];
         GroupMemoryBarrierWithGroupSync(); }
     if (i == 0) Gm[0] = md;
 }
+#endif
 [numthreads(8, 8, 1)] void GaCand(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= NX || id.y >= NY) return;
