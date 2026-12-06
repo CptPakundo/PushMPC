@@ -2938,8 +2938,9 @@ private:
     std::vector<std::vector<pm::OsdSeg>> m_osdSegs; uint32_t m_osdSerial = 0;
     std::vector<std::wstring> m_osdFit; uint32_t m_osdFitSerial = ~0u; UINT m_osdFitW = 0, m_osdFitH = 0;
     // the cbuffer (b5): box, text, params (glyphs, atlas w, cell h, lines), glyph atlas table, per-line (first, count), glyphs (2 per float4)
-    struct OsdCb { float box[4], text[4], params[4], glyph[pm::kOsdAtlasGlyphs][4], lines[pm::kOsdCbLines][4], chars[pm::kOsdCbLines * pm::kOsdLineChars / 2][4],
-                   pal[int(pm::OsdCol::Count)][4], style[4], graphA[4], graphScale[4], graphStyle[4]; };   // P864: the palette, P871: the style, P879: graph params last
+    // P864: the palette, P871: the style, P879: graph params last; P882: the struct and its packing (OsdCbFill) live in PushMpcOsdText.h,
+    // shared with osd_picture's GPU path (the real PS_RGB)
+    using OsdCb = pm::OsdCb;
     static_assert(sizeof(OsdCb) / 16 == 925, "the HLSL cbuffer O: 3 + 102 + 10 + 800 + 6 + osdStyle + osdGraphA / Scale / Style = 925 float4s");
     static_assert(sizeof(OsdGraphGeom) == 3 * 16, "OsdCb graphA / graphScale / graphStyle = OsdGraphGeom (PushMpcOsdGraph.h)");
     // P879: the last 64 osdChars glyph slots are reserved for the graph's axis labels (R3a: 8 labels; Stats uses about 9 x 80 of 1600)
@@ -3898,14 +3899,7 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
     const bool visible = !lines.empty() && (mode == pm::OsdMode::Always || QpcMs(Qpc()) < m_osdUntilMs.load());
     if (visible) {
         const pm::OsdLayout l = pm::OsdLayoutFor(lines, m_osdGlyph, m_osdCellH, w, h, m_cfg.user.osdCorner == pm::OsdCorner::TopRight);   // P873
-        std::memcpy(o.box, l.box, sizeof(o.box)); std::memcpy(o.text, l.text, sizeof(o.text)); std::memcpy(o.style, l.style, sizeof(o.style));   // P871
-        for (size_t i = 0; i < l.glyphs.size() && i < size_t(pm::kOsdCbLines * pm::kOsdLineChars); ++i) {
-            o.chars[i / 2][(i & 1) * 2] = l.glyphs[i].x; o.chars[i / 2][(i & 1) * 2 + 1] = float(l.glyphs[i].glyph);
-        }
-        for (size_t i = 0; i < l.lines.size(); ++i) { o.lines[i][0] = float(l.lines[i].first); o.lines[i][1] = float(l.lines[i].second); }
-        o.params[0] = float(l.glyphs.size()); o.params[1] = m_osdAtlasW; o.params[2] = m_osdCellH; o.params[3] = float(l.lines.size());
-        for (int i = 0; i < pm::kOsdAtlasGlyphs; ++i) { o.glyph[i][0] = m_osdGlyph[i][0]; o.glyph[i][1] = m_osdGlyph[i][1]; }
-        for (int i = 0; i < int(pm::OsdCol::Count); ++i) for (int k = 0; k < 3; ++k) o.pal[i][k] = pm::kOsdPalette[i][k];
+        pm::OsdCbFill(o, l, m_osdGlyph, m_osdAtlasW, m_osdCellH);   // P882: shared with osd_picture's GPU path; no graph (on = 0) until R4b
     }
     def->UpdateSubresource(m_cbOsd.Get(), 0, nullptr, &o, 0, 0);
 }

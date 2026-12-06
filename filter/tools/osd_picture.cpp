@@ -1,16 +1,26 @@
 // osd_picture (P814b): renders the on-screen status box into a PNG on the CPU, exactly as the filter draws it: the same
 // composer (PushMpcOsdText.h), the same width guard and box layout (OsdLayoutFor / OsdMaxAdvance), the same GDI glyph atlas
 // (PushMpcOsdAtlas.h) and the shader's sampling (pixel centres, bilinear, clamped; box darkens the picture to 40 %, SDR white
-// 0.93). No window, no GPU. Versions shown are read from files (pushcore.dll's EngineName, the DLSS-G / NGX VSR DLL's file
+// 0.93). No window. Versions shown are read from files (pushcore.dll's EngineName, the DLSS-G / NGX VSR DLL's file
 // version, the adapter's driver), never typed in; an unreadable one shows the name alone.
 //   osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [pushcore dll] [runtime manifest] [detail 0|1|2]
-//               [still.png of width x height, or -] [proof line 0|1]   (P864: colours + new glyphs; the box darkening stays 40 %)
+//               [still.png of width x height, or -] [proof line 0|1] [corner 0|1] [graph seq 0|1|2|4] [--gpu=<PushMpcFilter.cpp>]
+// P882 --gpu: ALSO renders the REAL shader offscreen (kHlsl read from the given source between the filter's markers, compiled as
+// the filter compiles it: D3DCompile "pushmpcfilter", no defines, OPTIMIZATION_LEVEL3; VS + PS_RGB; cbuffer O by the filter's own
+// OsdCbFill; t3 from OsdGraphGpuCols; adapter 0, WARP fallback; offscreen texture, no window / swap chain), writes <out>-gpu.png,
+// <out>-diff.png (max |diff| over channels x 32) and crops, and prints max-abs / count > 2/255 per region (frame, box, graph A).
 #include "../src/PushMpcOsdText.h"
 #include "../src/PushMpcOsdAtlas.h"
 #include "../src/version.h"
 #include <windows.h>
 #include <wincodec.h>
 #include <dxgi.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <fstream>
+#include <memory>
+#include <sstream>
 #include <cmath>
 #include <cstdio>
 #include <format>
@@ -80,6 +90,100 @@ static bool LoadPng(const std::wstring& path, std::vector<uint8_t>& bgr, UINT w,
     if (ok) { bgr.assign(size_t(w) * h * 3, 0); ok = SUCCEEDED(cv->CopyPixels(nullptr, w * 3, UINT(bgr.size()), bgr.data())); }
     if (cv) cv->Release(); if (fr) fr->Release(); if (dec) dec->Release(); if (fac) fac->Release();
     return ok;
+}
+
+// P882: the REAL PS_RGB offscreen. src = PushMpcFilter.cpp (kHlsl between the filter's markers, as hlsl_check.py); bg = the BGR
+// picture under the box (w x h), out = the BGR result; t3 = the graph columns or nullptr (unbound, as the live filter today).
+using Microsoft::WRL::ComPtr;
+static bool GpuRender(const std::wstring& src, const OsdCb& cb, const std::vector<uint8_t>& atlas, int aw, const std::vector<OsdGraphGpuCol>* t3,
+                      const std::vector<uint8_t>& bg, UINT w, UINT h, std::vector<uint8_t>& out, std::string& dev, const std::wstring& dumpHlsl)
+{
+    std::ifstream f(src, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); const std::string all = ss.str();
+    const std::string m0 = "static const char* kHlsl = R\"(";
+    const size_t a = all.find(m0); const size_t b = a == std::string::npos ? a : all.find(")\";", a + m0.size());
+    if (a == std::string::npos || b == std::string::npos) { dev = "kHlsl markers not found"; return false; }
+    const std::string hlsl = all.substr(a + m0.size(), b - a - m0.size());
+    if (!dumpHlsl.empty()) { std::ofstream d(dumpHlsl, std::ios::binary); d << hlsl; }
+    ComPtr<ID3D11Device> d3d; ComPtr<ID3D11DeviceContext> ctx;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, &ctx);
+    bool warp = false;
+    if (FAILED(hr)) { warp = true; hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, &ctx); }
+    if (FAILED(hr)) { dev = "no D3D11 device"; return false; }
+    {
+        ComPtr<IDXGIDevice> xd; ComPtr<IDXGIAdapter> ad; DXGI_ADAPTER_DESC desc{};
+        if (SUCCEEDED(d3d.As(&xd)) && SUCCEEDED(xd->GetAdapter(&ad)) && SUCCEEDED(ad->GetDesc(&desc))) {
+            dev = warp ? "WARP: " : "hardware: ";
+            for (const wchar_t* p = desc.Description; *p; ++p) dev += char(*p < 128 ? *p : '?');
+        }
+    }
+    auto compile = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& blob) {   // as the filter's Compile / PushMpcFastStart.h
+        ComPtr<ID3DBlob> err;
+        const HRESULT r = D3DCompile(hlsl.data(), hlsl.size(), "pushmpcfilter", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
+        if (FAILED(r) && err) printf("shader compile %s: %s\n", entry, (const char*)err->GetBufferPointer());
+        return SUCCEEDED(r);
+    };
+    ComPtr<ID3DBlob> vsb, psb;
+    if (!compile("VS", "vs_5_0", vsb) || !compile("PS_RGB", "ps_5_0", psb)) { dev += " (compile failed)"; return false; }
+    ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps;
+    d3d->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs);
+    d3d->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps);
+    // t0: pushcore's RGBA8 (UNORM, sRGB-encoded values, no _SRGB format), from the BGR still
+    std::vector<uint8_t> rgba(size_t(w) * h * 4);
+    for (size_t i = 0; i < size_t(w) * h; ++i) { rgba[i * 4] = bg[i * 3 + 2]; rgba[i * 4 + 1] = bg[i * 3 + 1]; rgba[i * 4 + 2] = bg[i * 3]; rgba[i * 4 + 3] = 255; }
+    D3D11_TEXTURE2D_DESC td{ w, h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE };
+    D3D11_SUBRESOURCE_DATA sd{ rgba.data(), w * 4, 0 };
+    ComPtr<ID3D11Texture2D> t0; ComPtr<ID3D11ShaderResourceView> t0v;
+    if (FAILED(d3d->CreateTexture2D(&td, &sd, &t0)) || FAILED(d3d->CreateShaderResourceView(t0.Get(), nullptr, &t0v))) { dev += " (t0 failed)"; return false; }
+    // t2: the atlas, as the filter's BuildOsdAtlas
+    D3D11_TEXTURE2D_DESC ad{ UINT(aw), UINT(kOsdAtlasCellH), 1, 1, DXGI_FORMAT_R8_UNORM, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE };
+    D3D11_SUBRESOURCE_DATA asd{ atlas.data(), UINT(aw), 0 };
+    ComPtr<ID3D11Texture2D> at; ComPtr<ID3D11ShaderResourceView> atv;
+    if (FAILED(d3d->CreateTexture2D(&ad, &asd, &at)) || FAILED(d3d->CreateShaderResourceView(at.Get(), nullptr, &atv))) { dev += " (atlas failed)"; return false; }
+    // b5: cbuffer O (the filter: DEFAULT usage, filled by UpdateSubresource)
+    D3D11_BUFFER_DESC cbd{}; cbd.ByteWidth = UINT(sizeof(OsdCb)); cbd.Usage = D3D11_USAGE_DEFAULT; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    ComPtr<ID3D11Buffer> cbo;
+    if (FAILED(d3d->CreateBuffer(&cbd, nullptr, &cbo))) { dev += " (cbuffer failed)"; return false; }
+    ctx->UpdateSubresource(cbo.Get(), 0, nullptr, &cb, 0, 0);
+    // t3: the graph columns (NEW here: the filter has no upload yet; R4b must match: R32G32B32A32_FLOAT buffer SRV, 2 x cols elements)
+    ComPtr<ID3D11Buffer> gb; ComPtr<ID3D11ShaderResourceView> gv;
+    if (t3 && !t3->empty()) {
+        D3D11_BUFFER_DESC gd{}; gd.ByteWidth = UINT(t3->size() * sizeof(OsdGraphGpuCol)); gd.Usage = D3D11_USAGE_IMMUTABLE; gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA gsd{ t3->data(), 0, 0 };
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = UINT(t3->size() * 2);
+        if (FAILED(d3d->CreateBuffer(&gd, &gsd, &gb)) || FAILED(d3d->CreateShaderResourceView(gb.Get(), &sv, &gv))) { dev += " (t3 failed)"; return false; }
+    }
+    // the sampler: the filter's (linear, clamp, MaxLOD max)
+    D3D11_SAMPLER_DESC smd{}; smd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    smd.AddressU = smd.AddressV = smd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; smd.MaxLOD = D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> smp; d3d->CreateSamplerState(&smd, &smp);
+    // the render target: BGRA8 UNORM (the filter's BGRA output), offscreen
+    D3D11_TEXTURE2D_DESC rd{ w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET };
+    ComPtr<ID3D11Texture2D> rt; ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(d3d->CreateTexture2D(&rd, nullptr, &rt)) || FAILED(d3d->CreateRenderTargetView(rt.Get(), nullptr, &rtv))) { dev += " (target failed)"; return false; }
+    // the filter's Draw: viewport w x h, triangle list, no input layout, VS + PS, t0 (+ t2 atlas, t3 graph), s0, b5, default states, Draw(3, 0)
+    D3D11_VIEWPORT vp = { 0, 0, float(w), float(h), 0, 1 };
+    ID3D11RenderTargetView* r = rtv.Get(); ctx->OMSetRenderTargets(1, &r, nullptr); ctx->RSSetViewports(1, &vp);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); ctx->IASetInputLayout(nullptr);
+    ctx->VSSetShader(vs.Get(), nullptr, 0); ctx->PSSetShader(ps.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* srv[4] = { t0v.Get(), nullptr, atv.Get(), gv.Get() }; ctx->PSSetShaderResources(0, 4, srv);
+    ID3D11SamplerState* s = smp.Get(); ctx->PSSetSamplers(0, 1, &s);
+    ID3D11Buffer* c = cbo.Get(); ctx->PSSetConstantBuffers(5, 1, &c);
+    ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff); ctx->RSSetState(nullptr);
+    ctx->Draw(3, 0);
+    D3D11_TEXTURE2D_DESC st = rd; st.Usage = D3D11_USAGE_STAGING; st.BindFlags = 0; st.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> stg;
+    if (FAILED(d3d->CreateTexture2D(&st, nullptr, &stg))) { dev += " (staging failed)"; return false; }
+    ctx->CopyResource(stg.Get(), rt.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx->Map(stg.Get(), 0, D3D11_MAP_READ, 0, &m))) { dev += " (map failed)"; return false; }
+    out.assign(size_t(w) * h * 3, 0);
+    for (UINT y = 0; y < h; ++y) {
+        const uint8_t* row = static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;   // BGRA -> BGR
+        for (UINT x = 0; x < w; ++x) { uint8_t* o = &out[(size_t(y) * w + x) * 3]; o[0] = row[x * 4]; o[1] = row[x * 4 + 1]; o[2] = row[x * 4 + 2]; }
+    }
+    ctx->Unmap(stg.Get(), 0);
+    return true;
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -254,6 +358,10 @@ int wmain(int argc, wchar_t** argv)
     auto yLin = [](float b, float g, float r) { return 0.2126f * std::pow(r, 2.2f) + 0.7152f * std::pow(g, 2.2f) + 0.0722f * std::pow(b, 2.2f); };
     auto ratio = [](float a, float b) { return (std::max(a, b) + 0.05f) / (std::min(a, b) + 0.05f); };
     const float labelColX = lo.text[0] + float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1] * lo.text[2];
+    // P882: the picture under the box, kept for the GPU path; PM_P882_PERTURB=1 = the comparator's known-answer arm (CPU line +1 px)
+    const std::vector<uint8_t> bg = img;
+    OsdGraphGeom gcpu = ggeom;
+    { char pv[8] = {}; size_t pn = 0; if (getenv_s(&pn, pv, sizeof pv, "PM_P882_PERTURB") == 0 && pn > 1 && pv[0] == '1') { gcpu.style[0] += 1.0f; printf("PERTURB: CPU graph line +1 px (known-answer arm)\n"); } }
     std::vector<float> oldLab, newLab; size_t boxPx = 0, capHits = 0;
     if (!lo.lines.empty())
         for (UINT y = UINT(lo.box[1]); y < h && float(y) + 0.5f < lo.box[3]; ++y)
@@ -266,7 +374,7 @@ int wmain(int argc, wchar_t** argv)
                 ++boxPx; capHits += OsdPanelSdr(c) ? 1 : 0;
                 // P879: graph A, as the shader's OsdApply (after the panel, before the text; SDR): CPU mirror OsdGraphLine
                 if (ggeom.scale[3] > 0.5f && px >= ggeom.a[0] && px < ggeom.a[2] && py >= ggeom.a[1] && py < ggeom.a[3]) {
-                    bool amber = false; const float gcov = OsdGraphLine(ggeom, gcols, px, py, amber);
+                    bool amber = false; const float gcov = OsdGraphLine(gcpu, gcols, px, py, amber);
                     const int gc = amber ? int(OsdCol::Warn) : int(OsdCol::Text);
                     const float gink[3] = { kOsdPalette[gc][2], kOsdPalette[gc][1], kOsdPalette[gc][0] };
                     for (int k = 0; k < 3; ++k) c[k] = c[k] + (gink[k] - c[k]) * gcov;
@@ -322,6 +430,53 @@ int wmain(int argc, wchar_t** argv)
         std::wstring co = out; const size_t dot = co.rfind(L'.'); co.insert(dot == std::wstring::npos ? co.size() : dot, L"-graph");
         printf("graph crop %dx%d at %d,%d: %s\n", x1 - x0, y1 - y0, x0, y0, SavePng(co, crop, UINT(x1 - x0), UINT(y1 - y0)) ? "PNG-OK" : "FAIL");
     }
+    bool gpuOk = true;
+    if (argc > 14 && wcsncmp(argv[14], L"--gpu=", 6) == 0) {   // P882: the REAL shader, offscreen, vs the CPU copy above
+        const std::wstring src = argv[14] + 6;
+        auto named = [&](const wchar_t* suffix, const wchar_t* ext) { std::wstring co = out; const size_t dot = co.rfind(L'.'); co = co.substr(0, dot) + suffix + ext; return co; };
+        auto cropSave = [&](const std::vector<uint8_t>& im, const float r[4], int pad, const wchar_t* suffix) {
+            const int x0 = std::max(0, int(r[0]) - pad), y0 = std::max(0, int(r[1]) - pad), x1 = std::min(int(w), int(r[2]) + pad), y1 = std::min(int(h), int(r[3]) + pad);
+            if (x1 <= x0 || y1 <= y0) return;
+            std::vector<uint8_t> c(size_t(x1 - x0) * size_t(y1 - y0) * 3);
+            for (int y = y0; y < y1; ++y) std::copy_n(&im[(size_t(y) * w + x0) * 3], size_t(x1 - x0) * 3, &c[size_t(y - y0) * size_t(x1 - x0) * 3]);
+            printf("crop %ls %dx%d at %d,%d: %s\n", suffix, x1 - x0, y1 - y0, x0, y0, SavePng(named(suffix, L".png"), c, UINT(x1 - x0), UINT(y1 - y0)) ? "PNG-OK" : "FAIL");
+        };
+        // self-test 1 (pass-through): a zero cbuffer (osdText.w = 0) -> the GPU output must be the still exactly
+        auto zero = std::make_unique<OsdCb>();
+        std::vector<uint8_t> pass; std::string dev;
+        if (!GpuRender(src, *zero, atlas, aw, nullptr, bg, w, h, pass, dev, named(L"-khlsl", L".hlsl"))) { printf("GPU FAIL: %s\n", dev.c_str()); return 6; }
+        int passMax = 0; for (size_t i = 0; i < bg.size(); ++i) passMax = std::max(passMax, std::abs(int(pass[i]) - int(bg[i])));
+        printf("gpu device: %s\nself-test pass-through (zero cbuffer): max-abs %d -> %s\n", dev.c_str(), passMax, passMax == 0 ? "PASS" : "FAIL");
+        gpuOk = passMax == 0;
+        // the real draw: cbuffer O by the filter's own OsdCbFill (graph params when a sequence is drawn), t3 from OsdGraphGpuCols
+        auto cb = std::make_unique<OsdCb>();
+        if (!lo.lines.empty()) OsdCbFill(*cb, lo, glyph, float(aw), cellH, ggeom.scale[3] > 0.5f ? &ggeom : nullptr);
+        std::vector<uint8_t> gpu;
+        if (!GpuRender(src, *cb, atlas, aw, gcols.empty() ? nullptr : &gcols, bg, w, h, gpu, dev, L"")) { printf("GPU FAIL: %s\n", dev.c_str()); return 6; }
+        SavePng(named(L"-gpu", L".png"), gpu, w, h);
+        // the comparison: per pixel max |diff| over channels; heat = x32 (gain), red; regions: frame, box rect, graph A rect
+        std::vector<uint8_t> heat(size_t(w) * h * 3, 0);
+        struct Reg { const char* name; float r[4]; int maxAbs = 0; size_t over2 = 0, n = 0; std::vector<size_t> hist = std::vector<size_t>(8, 0); };
+        Reg regs[3] = { { "frame", { 0, 0, float(w), float(h) } }, { "box", { lo.box[0], lo.box[1], lo.box[2], lo.box[3] } },
+                        { "graphA", { ggeom.a[0], ggeom.a[1], ggeom.a[2], ggeom.a[3] } } };
+        for (UINT y = 0; y < h; ++y)
+            for (UINT x = 0; x < w; ++x) {
+                const size_t i = (size_t(y) * w + x) * 3; int d = 0;
+                for (int k = 0; k < 3; ++k) d = std::max(d, std::abs(int(gpu[i + k]) - int(img[i + k])));
+                heat[i + 2] = uint8_t(std::min(255, d * 32));
+                const float px = x + 0.5f, py = y + 0.5f;
+                for (Reg& g : regs)
+                    if (px >= g.r[0] && px < g.r[2] && py >= g.r[1] && py < g.r[3]) { ++g.n; g.maxAbs = std::max(g.maxAbs, d); g.over2 += d > 2 ? 1 : 0; ++g.hist[size_t(std::min(d, 7))]; }
+            }
+        for (const Reg& g : regs) {
+            if (!g.n) { printf("diff %s: no pixels\n", g.name); continue; }
+            printf("diff %s (%zu px): max-abs %d, count > 2/255 %zu, |d| histogram 0..7+: %zu %zu %zu %zu %zu %zu %zu %zu\n", g.name, g.n, g.maxAbs, g.over2,
+                   g.hist[0], g.hist[1], g.hist[2], g.hist[3], g.hist[4], g.hist[5], g.hist[6], g.hist[7]);
+        }
+        SavePng(named(L"-diff", L".png"), heat, w, h);
+        cropSave(gpu, lo.box, 8, L"-gpu-box"); cropSave(heat, lo.box, 8, L"-diff-box");
+        if (ggeom.scale[3] > 0.5f) { cropSave(gpu, lo.graph, 8, L"-gpu-graph"); cropSave(heat, lo.graph, 8, L"-diff-graph"); }
+    }
     CoUninitialize();
-    return ok ? 0 : 4;
+    return ok && gpuOk ? 0 : 4;
 }

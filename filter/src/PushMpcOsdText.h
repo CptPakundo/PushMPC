@@ -15,6 +15,7 @@
 #include "PushMpcOsdGraph.h"   // P878: OsdGraphHistBins for the layout's graph block
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <utility>
 #include <string>
@@ -886,6 +887,26 @@ inline std::vector<std::wstring> OsdSplit(const std::wstring& t)
         a = b + 1;
     }
     return v;
+}
+
+// P882: the OSD cbuffer (kHlsl cbuffer O, b5) and its packing, hoisted from the filter's FillOsd so the filter and osd_picture's
+// GPU path (the real PS_RGB) fill it with the same code: box, text, params (glyphs, atlas w, cell h, lines), glyph atlas table,
+// per-line (first, count), glyphs (2 per float4: start, glyph + 256 x colour), palette, style, then the graph params (P879).
+struct OsdCb { float box[4], text[4], params[4], glyph[kOsdAtlasGlyphs][4], lines[kOsdCbLines][4], chars[kOsdCbLines * kOsdLineChars / 2][4],
+               pal[int(OsdCol::Count)][4], style[4], graphA[4], graphScale[4], graphStyle[4]; };
+static_assert(sizeof(OsdCb) / 16 == 925 && sizeof(OsdGraphGeom) == 3 * 16, "OsdCb = the HLSL cbuffer O (925 float4s); graph params = OsdGraphGeom");
+// fills o (zero it first: OsdCb o{}) for a visible box; graph = nullptr keeps the graph off (on = 0)
+inline void OsdCbFill(OsdCb& o, const OsdLayout& l, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH, const OsdGraphGeom* graph = nullptr)
+{
+    std::memcpy(o.box, l.box, sizeof(o.box)); std::memcpy(o.text, l.text, sizeof(o.text)); std::memcpy(o.style, l.style, sizeof(o.style));   // P871
+    for (size_t i = 0; i < l.glyphs.size() && i < size_t(kOsdCbLines * kOsdLineChars); ++i) {
+        o.chars[i / 2][(i & 1) * 2] = l.glyphs[i].x; o.chars[i / 2][(i & 1) * 2 + 1] = float(l.glyphs[i].glyph);
+    }
+    for (size_t i = 0; i < l.lines.size(); ++i) { o.lines[i][0] = float(l.lines[i].first); o.lines[i][1] = float(l.lines[i].second); }
+    o.params[0] = float(l.glyphs.size()); o.params[1] = atlasW; o.params[2] = cellH; o.params[3] = float(l.lines.size());
+    for (int i = 0; i < kOsdAtlasGlyphs; ++i) { o.glyph[i][0] = glyph[i][0]; o.glyph[i][1] = glyph[i][1]; }
+    for (int i = 0; i < int(OsdCol::Count); ++i) for (int k = 0; k < 3; ++k) o.pal[i][k] = kOsdPalette[i][k];
+    if (graph) { std::memcpy(o.graphA, graph->a, sizeof(o.graphA)); std::memcpy(o.graphScale, graph->scale, sizeof(o.graphScale)); std::memcpy(o.graphStyle, graph->style, sizeof(o.graphStyle)); }
 }
 
 }   // namespace pm
