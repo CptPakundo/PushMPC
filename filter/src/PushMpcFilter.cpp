@@ -5649,7 +5649,8 @@ void CPushMpcFilter::AdmissionTick()
     }
     {
         pm::LadderCtl nc = ladTop.nc;
-        // P683: the cost terms compare against the word just read (a new graph cleared its ask; the re-seeded ask is published again)
+        // P683: the cost terms compare against the word just read (P721: a new graph keeps its ask, a source change clears it; a re-seeded ask
+        // that differs from the word is published again)
         const bool posOrCap = ladTop.publish;   // P681: the cost ask is in the word too
         const bool landed = m_ladder.pending && !nc.pending && !nc.halfDead, gaveUp = m_ladder.pending && !nc.pending && nc.halfDead;
         const bool costLanded = m_ladder.costPending && !nc.costPending && !nc.costDead, costGaveUp = m_ladder.costPending && !nc.costPending && nc.costDead;
@@ -6022,7 +6023,9 @@ void CPushMpcFilter::AdmissionTick()
         trace("stepped down", 2);
     };
     const bool screenOn = m_admQpState == 1 && !m_scrCnt.fallback;   // P456: the screen gate decides (not fallen back)
-    if (screenOn && level < 2 && m_scrGate.Catastrophic()) {
+    // P726: the backstop first (it steps even inside a swap); a swap hold is taken just before the window would be counted (below)
+    const pm::LadderWinPath winPath = pm::LadderWindowPath(screenOn, level, m_scrGate.Catastrophic(), trOpen || swapOpen);
+    if (winPath == pm::LadderWinPath::Backstop) {
         row.gate = pm::ScrWhy::Catastrophic; ++m_scrCatastrophic;
         stepDown("catastrophic backstop: more than half the frames missing on screen for 2 s (steps even inside a swap)", true);
         return;
@@ -6031,7 +6034,7 @@ void CPushMpcFilter::AdmissionTick()
     if (pm::AdmissionOverlapPastCap(oldAttached, msSinceHandover) && m_admOverlapCapLoggedId != trId) {
         // P302 (P299 review 5): an old graph still attached past the cap: its windows are judged normally from here
         m_admOverlapCapLoggedId = trId;
-        Log(std::format("FG admission: {} overlap past the {:.0f} ms cap ({:.0f} ms since the handover, old graph still attached): windows judged by the normal rules",
+        Log(std::format("FG admission: {} overlap past the {:.0f} ms cap ({:.0f} ms since the handover, old graph still attached): windows judged by the normal rules once the swap closes (no ladder step while it is open, the backstop excepted) [P726]",
             trQuick ? "quick start" : "swap", pm::kOverlapLeftOutCapMs, msSinceHandover));
         if (trOn) Log(std::format("FG admission trace: overlap cap {:.0f} ms reached, judged normally from here", pm::kOverlapLeftOutCapMs));
     }
@@ -6074,6 +6077,14 @@ void CPushMpcFilter::AdmissionTick()
                 late, pres + late, dropped, busyJudged ? m_admLastPredictedFull : predictedFull, busyJudged ? m_admLastBudget : budget, m_admSwapLate, m_admSwapWins,
                 busyJudged ? " [core lock busy: live swap flags, last locked cost figures]" : ""));
         trace(busyJudged ? "left out: swap excuse (lock busy: live swap flags, last locked costs)" : "left out: swap excuse", 2);
+        return;
+    }
+    if (winPath == pm::LadderWinPath::SwapHold) {
+        // P726 (orchestrator 12-06): a swap is open (any: start..retire or abandon, the quick start included): the ladder takes no step at all
+        // (no cost rung, half, 2X, rung 2, frame-rate rung or up-step) and this window is not counted (it measures the swap transient);
+        // supersedes the P289 3.5 s / severe and P302 past-cap rules while the swap stays open. The backstop above stays armed
+        m_admGood = 0;
+        trace("left out: a swap is open, the ladder takes no step [P726]", 2);
         return;
     }
     for (int i = 3; i > 0; --i) m_admHist[i] = m_admHist[i - 1];
@@ -7261,7 +7272,7 @@ void CPushMpcFilter::AutoLoop()
         }
         const bool inputsBase = !(s == appliedS) || !(d == appliedD) || (appliedFps > 0 && std::fabs(src.fps - appliedFps) / appliedFps > 0.03);
         // P690 (B2b-2a): a RAISED ladder cost ask is an Auto input (the capped plan applies at once, not after the measured-cost path's
-        // 10 s / 20 s gates). Only a raise: N -> 0 (the tick after a new graph cleared the word's ask, a give-up's fall back) follows down
+        // 10 s / 20 s gates). Only a raise: N -> 0 (a source change clearing the word's ask, a give-up's fall back; P721: a new graph keeps it) follows down
         // silently (lifting the cap is round C). The P259 in-place rule, the boost line and the holds reset keep inputsBase
         if (ladTickWord.costAsk < m_ladAskActed) m_ladAskActed = ladTickWord.costAsk;
         const bool askInput = pm::LadderAskRaised(ladTickWord.costAsk, m_ladAskActed);

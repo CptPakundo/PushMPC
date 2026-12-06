@@ -2445,6 +2445,22 @@ int main()
                       std::format(L"yield {} keep {} sets {} off {}", yield, keep, sets, off));
                 check(!kLadderCostLive, L"ladder (P681): the cost rung's delivery switch is OFF until Auto plans under the ask and the memory survives the new graph (B2b)");
             }
+            {   // P726 (orchestrator 12-06): while any swap is open the ladder takes no step (window not counted); only the backstop steps
+                using P = LadderWinPath;
+                bool holds = true;
+                for (int lv = 0; lv <= 2; ++lv) for (int so = 0; so <= 1; ++so) holds &= LadderWindowPath(so != 0, lv, false, true) == P::SwapHold;
+                const bool noScreen = LadderWindowPath(false, 0, true, true) == P::SwapHold;      // no screen gate -> no backstop inside a swap
+                const bool lv2 = LadderWindowPath(true, 2, true, true) == P::SwapHold;            // level 2: no backstop step
+                const bool back = LadderWindowPath(true, 1, true, true) == P::Backstop;           // the backstop first, even inside a swap
+                const bool closed = LadderWindowPath(true, 0, false, false) == P::Judge;           // after the landing: judged again
+                // arms: the P721 order (no swap hold) judges the swap window; the reversed order (hold first) would hold the catastrophic window
+                const bool armP721 = LadderWindowPath(true, 0, false, false) != P::SwapHold;
+                const auto rev = [](bool s, int l, bool c, bool o) { return o ? P::SwapHold : LadderWindowPath(s, l, c, o); };
+                const bool armOrder = rev(true, 1, true, true) != LadderWindowPath(true, 1, true, true);
+                check(holds && noScreen && lv2 && back && closed && armP721 && armOrder,
+                      L"ladder (P726): swap open -> no step, window not counted (all levels, screen on/off); swap + catastrophic + screen + level < 2 -> backstop; closed -> judged (arms: no hold -> judged; hold first -> backstop lost)",
+                      std::format(L"holds {} noScreen {} lv2 {} back {} closed {} armP721 {}", holds, noScreen, lv2, back, closed, armP721));
+            }
             {   // P683 (B2b-1): the cost memory survives a new graph (the landing swap), the ask epoch is set only on a fresh ask, a source change clears it
                 LadderCtl asked = LadderCtlDown({}, { false, 4, 3 }, false); asked.costPendingMs = 750.0;
                 const LadderCostMem m = LadderCostMemOf(asked, {}, 7);

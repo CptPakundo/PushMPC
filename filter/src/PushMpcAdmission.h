@@ -254,6 +254,15 @@ inline RungAvail LadderAvailLive(const LadderCtl& c, bool fast, int halfPub, int
 // P681 (B2a): THE switch of the per-frame-cost rung's delivery side. Off: the deliverer passes cost 0 (identical behaviour). It stays off
 // until Auto plans under the ladder word's ask and the taken / dead memory survives the new graph the landing itself makes (B2b)
 inline constexpr bool kLadderCostLive = false;
+// P726 (orchestrator 12-06): while ANY swap is open (start..retire or abandon, the quick start included) the ladder takes no step at all
+// (no cost rung, half, 2X, rung 2 or frame-rate rung, no up-step) and the window is not counted (it measures the swap transient); only the
+// catastrophic backstop (screen gate on, level < 2) steps, checked first. After the landing the windows are judged again, the cost rung first
+enum class LadderWinPath { Judge, Backstop, SwapHold };
+inline LadderWinPath LadderWindowPath(bool screenOn, int level, bool catastrophic, bool anySwapOpen)
+{
+    if (screenOn && level < 2 && catastrophic) return LadderWinPath::Backstop;
+    return anySwapOpen ? LadderWinPath::SwapHold : LadderWinPath::Judge;
+}
 // P681: stepDown's early return: no ordinary step while the half or the cost rung is pending (the backstop still steps)
 inline bool LadderStepHeld(const LadderCtl& c, bool backstop) { return !backstop && (c.pending || c.costPending); }
 // P681 (rebuild rule, orchestrator 12-06): never two rebuilds at once. A pending cost rung goes first (no frame-rate change): the swap
@@ -327,8 +336,8 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
 }
 // a new graph (swap retire, quick start, handover, reload, a non-ladder live change: Rung2NewGraph): everything clears
 inline LadderCtl LadderCtlNewGraph() { return {}; }
-// P683 (B2b-1): the per-frame-cost rung's memory beyond a new graph (the landing swap is itself one: LadderCtlNewGraph wipes the ctl,
-// LadderWordNewGraph the word's ask). A filter member on the delivery thread; cleared on a source change. askEpoch = the word's epoch at
+// P683 (B2b-1): the per-frame-cost rung's memory beyond a new graph (the landing swap is itself one: LadderCtlNewGraph wipes the ctl;
+// since P721 LadderWordNewGraph keeps the word's ask unless a source change is pending). A filter member on the delivery thread; cleared on a source change. askEpoch = the word's epoch at
 // a fresh ask (pending false -> true), kept while it stays pending (B2b-2: landed = the capped plan runs on a later epoch)
 struct LadderCostMem { int ask = 0; bool pending = false; double pendingMs = 0.0; int taken = 0; bool dead = false; uint32_t askEpoch = 0; };
 inline LadderCostMem LadderCostMemOf(const LadderCtl& c, LadderCostMem m, uint32_t epoch)
