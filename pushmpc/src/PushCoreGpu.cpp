@@ -3347,6 +3347,7 @@ struct PushCore {
         if (!store.load(session)) { fail("chain session not loaded: " + narrow(store.error())); return false; }
         const auto& configuration = session.configurations[size_t(session.active)];
         configuration.apply(s);
+        PinVfgPerfOptimized(s, ctx.adapter().vendorId == 0x10DE);   // P591: the chain-session path too
         order = veyra::engine::runtimeOrder(configuration.chain);
         return true;
     }

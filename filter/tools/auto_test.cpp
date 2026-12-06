@@ -3171,8 +3171,8 @@ int main()
         check(walk({ true, 4 }, false, full) == L"0>1>2>3>4", L"P591 down, fast on: full -> fast -> half -> 2X -> none", walk({ true, 4 }, false, full));
         check(walk({ false, 4 }, false, full) == L"0>2>3>4", L"P591 down, fast off (Ada High / VRAM / VPL / knob 0): full -> half -> 2X", walk({ false, 4 }, false, full));
         // q0 graph: FastModelWanted(quality 0) = false (held_test), so the list it gets is the fast-off one
-        check(walk({ false, 4 }, false, full) == walk(RungAvail{ false, 4 }, false, full) && walk({ false, 0 }, false, full) == L"0>3>4",
-              L"P591 q0 graph = fast off; no half-step either = the old 0 -> 2X -> none", walk({ false, 0 }, false, full));
+        // q0 graph: no fast model there is held_test's FastModelWanted(quality 0) = false row; here: no fast model and no half-step
+        check(walk({ false, 0 }, false, full) == L"0>3>4", L"P591 no fast model, no half-step = the old 0 -> 2X -> none", walk({ false, 0 }, false, full));
         check(walk({ true, 4 }, true, none) == L"4>3>2>1>0" && walk({ false, 4 }, true, none) == L"4>3>2>0" && walk({ true, 0 }, true, none) == L"4>3>1>0" && walk({ false, 0 }, true, none) == L"4>3>0",
               L"P591 up mirrors down (none -> 2X -> half -> fast -> full, missing rungs skipped)", walk({ true, 4 }, true, none) + L" / " + walk({ false, 4 }, true, none));
         bool same = true;   // with no half-step the list IS the P497 ladder (LadderDown / LadderUp) for every state
