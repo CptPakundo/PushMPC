@@ -7,6 +7,7 @@
 #include <atomic>
 #include "../src/PushMpcPacing.h"
 #include "../src/PushMpcOsdText.h"   // P814: the on-screen status text rows
+#include "../src/PushMpcOsdGraph.h"  // P875: the status-box graph data model
 #include "../../pushmpc/include/pushmpc/unlocks.h"
 #include "../../pushmpc/include/pushmpc/dlssg_route.h"
 #include "../../pushmpc/include/pushmpc/cold_groups.h"
@@ -3661,6 +3662,112 @@ int main()
                       && ParseOsdCorner(L"TopLeft") == OsdCorner::TopLeft && ParseOsdCorner(L"") == OsdCorner::TopLeft && ParseOsdCorner(L"Bottom") == OsdCorner::TopLeft
                       && ParseOsdCorner(OsdCornerStr(OsdCorner::TopRight)) == OsdCorner::TopRight && ParseOsdCorner(OsdCornerStr(OsdCorner::TopLeft)) == OsdCorner::TopLeft,
                       L"P873 corner setting: top-left default; TopRight / TopLeft round trip (any case); an unknown value = top-left", L"");
+                }
+                {   // P875 rows: the graph data model part 1 (PushMpcOsdGraph.h). QPC 1e7 / s; window [now - 4 s, now]; times in s.
+                const double F = 1e7; const int64_t B = 1000000000;
+                auto Q = [&](double t) { return B + int64_t(std::llround(t * F)); };
+                auto Fr = [&](double t, uint32_t tgtUs, uint8_t fl = 0) { OsdFrameSample s; s.qpc = Q(t); s.targetUs = tgtUs; s.flags = fl; return s; };
+                // (1) 240 fps on 240 columns (4 frames per column): 12.5 ms spikes in the first column, mid-column, ON a column
+                // boundary (t = 2.0 -> column 120) and the last frame (t = 4.0 -> last column) each survive as the column max
+                std::vector<OsdFrameSample> d;
+                const std::vector<int> drop = { 0, -1, 299, 300, 478, 479, 958, 959 };   // the two frames before each spike
+                for (int k = -24; k <= 960; ++k) if (std::find(drop.begin(), drop.end(), k) == drop.end()) d.push_back(Fr(k / 240.0, 4167));
+                auto cd = OsdGraphColumns(OsdGraphPoints(d, Q(4.0), F, 4.0), 4.0, 240);
+                std::vector<unsigned> tall; bool bandOk = true;
+                for (unsigned i = 0; i < cd.size(); ++i) if (cd[i].maxMs > 10.0f) { tall.push_back(i); bandOk = bandOk && std::fabs(cd[i].maxMs - 12.5f) < 1e-3f && cd[i].minMs < 4.2f && cd[i].count >= 2; }
+                const OsdGraphScale sd1 = OsdGraphScaleFor(cd, 4.167);
+                check(tall == std::vector<unsigned>{ 0, 75, 120, 239 } && bandOk && sd1.mult == 3 && !sd1.clipped,
+                      L"P875 spike survives 4:1 decimation: 12.5 ms in the first column, mid, on a column boundary and in the last column = column max, band min kept",
+                      std::format(L"tall {} cols, scale {}x", tall.size(), sd1.mult));
+                // (2) 24 fps on 640 columns (sparse): each frame a step at its exact sub-column position; empty columns hold the value
+                std::vector<OsdFrameSample> s24;
+                for (int k = -1; k <= 96; ++k) s24.push_back(Fr(k / 24.0 + (k == 50 ? 0.010 : 0.0), 41667));
+                auto c24 = OsdGraphColumns(OsdGraphPoints(s24, Q(4.0), F, 4.0), 4.0, 640);
+                bool stepOk = true; unsigned ones = 0;
+                for (int k = 0; k <= 95; ++k) {
+                    const double x = (Q(k / 24.0 + (k == 50 ? 0.010 : 0.0)) - B) / F * 160.0;
+                    const OsdGraphColumn& kc = c24[unsigned(x)];
+                    stepOk = stepOk && kc.count == 1 && std::fabs(kc.stepFrac - float(x - std::floor(x))) < 1e-4f;
+                }
+                for (auto& kc : c24) ones += kc.count == 1;
+                const unsigned c50 = unsigned((Q(50 / 24.0 + 0.010) - B) / F * 160.0);
+                check(stepOk && ones == 97 && c24[0].count == 1 && c24[0].stepFrac == 0.0f && c24[1].count == 0 && std::fabs(c24[1].heldMs - 41.667f) < 1e-2f
+                      && std::fabs(c24[6].stepFrac - 0.6667f) < 1e-3f && std::fabs(c24[c50 + 1].heldMs - 51.667f) < 1e-2f && c24[c50 + 1].count == 0
+                      && std::fabs(c24[c50].heldMs - 41.667f) < 1e-2f && !(c24[1].colFlags & kOsdColNoData),
+                      L"P875 sparse steps: 24 fps on 640 columns, every frame a step at its exact sub-column position, empty columns hold the previous value",
+                      std::format(L"{} one-sample columns, col 6 frac {:.4f}", ones, c24[6].stepFrac));
+                // (3) scale: 72 fps (target 13.889 ms) with one 69.4 ms frame at t = 5.0: 2x before, 6x the moment it arrives,
+                // still 6x at now = 8.999 (it is in the window), 2x at now = 9.001 (it has left)
+                std::vector<OsdFrameSample> s72;
+                for (int k = -72; k <= 72 * 11; ++k) if (k < 356 || k > 359) s72.push_back(Fr(k / 72.0, 13889));
+                auto ScaleAt = [&](double now) { auto cc = OsdGraphColumns(OsdGraphPoints(s72, Q(now), F, 4.0), 4.0, 640); return OsdGraphScaleFor(cc, 13.889); };
+                const OsdGraphScale a1 = ScaleAt(4.99), a2 = ScaleAt(5.0), a3 = ScaleAt(8.999), a4 = ScaleAt(9.001);
+                check(a1.mult == 2 && a2.mult == 6 && a3.mult == 6 && a4.mult == 2 && std::fabs(a2.topMs - 83.334f) < 1e-2f && !a2.clipped,
+                      L"P875 y scale: 2x target, grows to 6x the moment a 69 ms frame arrives, holds while it is in the 4 s window, back to 2x once it left",
+                      std::format(L"{}x {}x {}x {}x", a1.mult, a2.mult, a3.mult, a4.mult));
+                // (4) clip: a 208 ms stall at 72 fps is above 8x (111 ms): scale 8x; clipped = its column plus the columns its step
+                // holds through until the next frame (2.2 columns later), value kept for the label, nothing else clipped
+                std::vector<OsdFrameSample> st;
+                for (int k = -72; k <= 288; ++k) if (k < 131 || k > 144) st.push_back(Fr(k / 72.0, 13889));
+                auto cs = OsdGraphColumns(OsdGraphPoints(st, Q(4.0), F, 4.0), 4.0, 640);
+                const OsdGraphScale sc = OsdGraphScaleFor(cs, 13.889);
+                unsigned clipN = 0; for (auto& kc : cs) clipN += (kc.colFlags & kOsdColClip) != 0;
+                check(sc.mult == 8 && sc.clipped && std::fabs(sc.clipMaxMs - 208.33f) < 1e-2f && sc.clipColumn == 322 && clipN == 3
+                      && (cs[322].colFlags & kOsdColClip) && (cs[324].colFlags & kOsdColClip) && !(cs[325].colFlags & kOsdColClip),
+                      L"P875 clip: a 208 ms stall above 8x target -> scale 8x, its step's columns clipped (322-324), its value kept for the top-edge label",
+                      std::format(L"{}x clip {:.2f} ms col {} ({} cols)", sc.mult, sc.clipMaxMs, sc.clipColumn, clipN));
+                // (5) ring wrap: 20000 writes into 8192 slots -> the newest 8191 in order with every field; base index cut; small ring edges
+                static OsdFrameRing<8192> rg;
+                for (uint32_t i = 0; i < 20000; ++i) { OsdFrameSample s; s.qpc = i; s.due = -int64_t(i); s.targetUs = i % 1000; s.kind = uint8_t(i % 3); s.flags = uint8_t(i % 16); s.fgLevel = uint8_t(i % 5);
+                    s.presentQpc = int64_t(i) + 7; s.shownQpc = int64_t(i) * 3; s.timeSrc = uint8_t(i % 8); rg.Push(s); }
+                const auto sn = rg.Snapshot();
+                bool ringOk = sn.size() == 8191;
+                for (size_t i = 0; ringOk && i < sn.size(); ++i) { const uint32_t v = uint32_t(20000 - 8191 + i);
+                    ringOk = sn[i].qpc == v && sn[i].due == -int64_t(v) && sn[i].targetUs == v % 1000 && sn[i].kind == v % 3 && sn[i].flags == v % 16 && sn[i].fgLevel == v % 5
+                        && sn[i].presentQpc == int64_t(v) + 7 && sn[i].shownQpc == int64_t(v) * 3 && sn[i].timeSrc == v % 8; }
+                OsdFrameRing<16> r16; for (int i = 0; i < 15; ++i) r16.Push(Fr(i, 1));
+                const size_t n15 = r16.Snapshot().size(); const int64_t f15 = r16.Snapshot()[0].qpc;
+                r16.Push(Fr(15, 1));
+                check(ringOk && rg.Snapshot(19990).size() == 10 && rg.Snapshot(19990)[0].qpc == 19990 && rg.Snapshot(25000).empty()
+                      && n15 == 15 && f15 == Q(0) && r16.Snapshot().size() == 15 && r16.Snapshot()[0].qpc == Q(1),
+                      L"P875 ring wrap: 20000 writes in 8192 slots -> newest 8191 in order, all fields; base cut; 16-slot ring keeps 15 at the boundary",
+                      std::format(L"{} entries", sn.size()));
+                // (6) empty / one frame / drops: no points, all columns no data, scale 2x, no target runs; a drop is a mark that never
+                // breaks the delivered chain (interval 13.9 ms across it, not 5 ms)
+                auto ce = OsdGraphColumns(OsdGraphPoints({}, Q(4.0), F, 4.0), 4.0, 640);
+                const OsdGraphScale se = OsdGraphScaleFor(ce, 13.889);
+                bool allNo = true; for (auto& kc : ce) allNo = allNo && (kc.colFlags & kOsdColNoData);
+                const auto p1 = OsdGraphPoints({ Fr(3.0, 13889) }, Q(4.0), F, 4.0);
+                const auto pd = OsdGraphPoints({ Fr(3.0, 13889), Fr(3.005, 13889, kOsdFlDropped), Fr(3.0 + 0.013889, 13889) }, Q(4.0), F, 4.0);
+                check(allNo && se.mult == 2 && std::fabs(se.topMs - 27.778f) < 1e-3f && !se.clipped && OsdGraphTargetRuns(ce).empty() && p1.empty()
+                      && pd.size() == 2 && std::isnan(pd[0].ms) && (pd[0].flags & kOsdFlDropped) && std::fabs(pd[1].ms - 13.889) < 1e-3
+                      && OsdGraphPoints({}, Q(4.0), 0.0, 4.0).empty() && OsdGraphColumns({}, 4.0, 0).empty(),
+                      L"P875 empty / one frame / drops: no data columns, 2x scale, no target line; a drop is a mark and never breaks the interval chain",
+                      std::format(L"{} points with a drop", pd.size()));
+                // (7) FG step-down 4x -> 3x at 2.5 s (target 10.417 -> 13.889 ms): two target runs, stepping at the first new frame's column
+                std::vector<OsdFrameSample> sg;
+                for (int k = -48; k < 240; ++k) sg.push_back(Fr(k / 96.0, 10417));
+                const double tNew = 239 / 96.0 + 0.013889;
+                for (int k = 0; tNew + k * 0.013889 <= 4.0; ++k) sg.push_back(Fr(tNew + k * 0.013889, 13889));
+                auto cg = OsdGraphColumns(OsdGraphPoints(sg, Q(4.0), F, 4.0), 4.0, 640);
+                const auto runs = OsdGraphTargetRuns(cg);
+                const unsigned cNew = unsigned((Q(tNew) - B) / F * 160.0);
+                const OsdGraphScale sgs = OsdGraphScaleFor(cg, 13.889);
+                check(runs.size() == 2 && runs[0].from == 0 && runs[0].to == cNew && runs[1].from == cNew && runs[1].to == 640
+                      && std::fabs(runs[0].targetMs - 10.417f) < 1e-3f && std::fabs(runs[1].targetMs - 13.889f) < 1e-3f && sgs.mult == 2 && cNew == 400,
+                      L"P875 target line: FG 4x -> 3x at 2.5 s gives two runs (10.417 / 13.889 ms) stepping at the first new frame's column; scale from the newest target",
+                      std::format(L"{} runs, step at column {}", runs.size(), cNew));
+                // (8) time source: handed (q0) every 13.889 ms, presented (q1) after a varying present time (2 / 5 / 2 ms ...):
+                // presented intervals follow q1; an entry without a presented time is skipped without breaking the chain
+                std::vector<OsdFrameSample> sp;
+                for (int k = 0; k < 6; ++k) { OsdFrameSample s = Fr(3.0 + k * 0.013889, 13889); s.presentQpc = s.qpc + (k % 2 ? 50000 : 20000);
+                    s.timeSrc = uint8_t(kOsdTsHanded | (k == 3 ? 0 : kOsdTsPresented)); sp.push_back(s); }
+                const auto ph = OsdGraphPoints(sp, Q(4.0), F, 4.0), pp = OsdGraphPoints(sp, Q(4.0), F, 4.0, OsdGraphTime::Presented);
+                const auto ps = OsdGraphPoints(sp, Q(4.0), F, 4.0, OsdGraphTime::Shown);
+                check(ph.size() == 5 && std::fabs(ph[2].ms - 13.889) < 1e-3 && pp.size() == 4 && std::fabs(pp[0].ms - 16.889) < 1e-3
+                      && std::fabs(pp[1].ms - 10.889) < 1e-3 && std::fabs(pp[2].ms - 2 * 13.889) < 1e-3 && ps.empty(),
+                      L"P875 time source: handed (q0) vs presented (q1) intervals; a frame without a presented time is skipped, chain kept; no shown time yet = no points",
+                      std::format(L"handed {} presented {} pts", ph.size(), pp.size()));
                 }
             }
             check(std::fabs(OsdMaxAdvance(3840, 2160, 48.0f) - (0.9 * 3840 - 2 * 2160 * 0.015 - 2 * 0.35 * 2160 * 0.022)) < 1e-2,
