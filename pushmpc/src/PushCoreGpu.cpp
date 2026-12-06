@@ -1280,7 +1280,8 @@ struct PushCore {
     // luma in its slot there and goes to the graph then (same pts/flags/timing). EOF/pause: poll hands it out unmerged after 250 ms;
     // seek/reload/close drop it. Counts in pendingOut().
     int64_t gmSkipPts = INT64_MIN;   // P664g: the frame whose merge already ran in the hold-off branch (its BUSY resubmit skips it)
-    struct GmHeld { bool on = false, debandPending = false; uint32_t slot = 0; uint64_t copyValue = 0, seq = 0; int64_t pts = 0; uint32_t flags = 0; bool haveTiming = false; PushCoreSubmitTiming timing{}; } gmHeld;
+    // P686g (route Q, TEST ONLY): q = the held frame entered on the queue path; it leaves into pendingIn (gmQOut), never straight to the graph
+    struct GmHeld { bool on = false, debandPending = false, q = false; uint32_t slot = 0; uint64_t copyValue = 0, seq = 0; int64_t pts = 0; uint32_t flags = 0; bool haveTiming = false; PushCoreSubmitTiming timing{}; } gmHeld;
     int gmNoHoldSeen = 0;   // P637g TEST ONLY: non-warm-up submits counted for PUSHMPC_TEST_GRAIN_MERGE_NOHOLD
     uint64_t gmHeldMerged = 0, gmHeldPlain = 0, gmDebandHeldRuns = 0; bool gmNv12DebandLogged = false;   // P566; P567: deband runs on held frames
     uint64_t gmHeldEntered = 0, gmHeldDropped = 0, gmSwitchMerged = 0, gmSwitchCut = 0, gmBusySite[6] = {};   // P671g TEST ONLY: closed hold totals + BUSY per site (knob on)
@@ -1288,11 +1289,28 @@ struct PushCore {
     void gmHeldDrop(const char* why) {
         if (!gmHeld.on) return;
         veyra::log::info("pushcore", std::format("TEST ONLY grain merge: held frame (pts {}) dropped: {}", gmHeld.pts, why));
-        gmHeld = GmHeld{}; gmSkipPts = INT64_MIN; ++gmHeldDropped;
+        gmHeld = GmHeld{}; gmQPending = {}; gmSkipPts = INT64_MIN; ++gmHeldDropped;
+    }
+    uint64_t gmQHeldRefused = 0;   // P686g TEST ONLY: canSubmit refusals the q held frame decided (cap or slot)
+    size_t gmQHeldN() const { return gmHeld.on && gmHeld.q ? 1u : 0u; }   // P686g: the q held frame (its test result is unread, its slot is live)
+    // P686g (route Q): the q held frame goes into the queue (pendingIn) behind the frames before it; merged or as it is
+    int gmQOut(bool merged, uint64_t copyValue) {
+        if (gmHeld.debandPending && gmDebandHeld()) { if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(held deband)")) return PUSHCORE_ERROR; copyValue = value11; }
+        const GmHeld h = gmHeld; Pending p = gmQPending; gmHeld = GmHeld{}; gmQPending = {};
+        ++(merged ? gmHeldMerged : gmHeldPlain);
+        if (!merged)
+            veyra::log::info("pushcore", std::format("TEST ONLY grain merge: unmerged hold frame pts {} seq {} (its own discontinuity flag {}); unmerged {} so far (queue)", h.pts, h.seq, (h.flags & PUSHCORE_SUBMIT_DISCONTINUITY) ? 1 : 0, gmHeldPlain));
+        p.copyValue = copyValue;
+        pendingIn.push_back(p);
+        return PUSHCORE_OK;
     }
     // P423: drain (seamless swap), reload, close: the held frame goes on unmerged when the graph slot is free, else it is dropped
     bool gmHeldHandOn(const char* why, bool dropIfBusy) {
         if (!gmHeld.on) return true;
+        if (gmHeld.q) {   // P686g: into the queue, the drain pump takes it (no graph slot needed)
+            veyra::log::info("pushcore", std::format("TEST ONLY grain merge: {}: the held frame (pts {}) goes into the queue unmerged; merged {} unmerged {} so far", why, gmHeld.pts, gmHeldMerged, gmHeldPlain + 1));
+            return gmQOut(false, gmHeld.copyValue) == PUSHCORE_OK;
+        }
         if (graph && graph->nextFrameSlotAvailable()) {
             veyra::log::info("pushcore", std::format("TEST ONLY grain merge: {}: the held frame (pts {}) goes on unmerged; merged {} unmerged {} so far", why, gmHeld.pts, gmHeldMerged, gmHeldPlain + 1));
             return gmHeldOut(false, gmHeld.copyValue, Clock::now()) == PUSHCORE_OK;
@@ -1312,6 +1330,7 @@ struct PushCore {
         ++gmDebandHeldRuns; return true;
     }
     int gmHeldOut(bool merged, uint64_t copyValue, Clock::time_point t0) {
+        if (gmHeld.q) return gmQOut(merged, copyValue);   // P686g: a queue-entered held frame never goes straight to the graph
         if (gmHeld.debandPending && gmDebandHeld()) { if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(held deband)")) return PUSHCORE_ERROR; copyValue = value11; }   // P567 (N12): flush paths
         const GmHeld h = gmHeld; gmHeld = GmHeld{};
         ++(merged ? gmHeldMerged : gmHeldPlain);
@@ -2663,6 +2682,7 @@ struct PushCore {
     bool held2Ok = false;
     int prevIngestSlot2 = -1;              // the slot of the frame two before (-1: a discontinuity between)
     std::deque<Pending> pendingIn;         // ingested, the test result not read yet
+    Pending gmQPending;                    // P686g TEST ONLY (route Q): the q held frame's queue entry, built at its own ingest
     std::map<uint64_t, Pending> waiting;   // tested: waiting for the next distinct frame, or for the graph
     struct ReadyGraph { uint64_t seq; uint32_t multiplier, gap; };
     std::deque<ReadyGraph> readyGraph;     // to the graph, in order, when it has a slot
@@ -2903,7 +2923,8 @@ struct PushCore {
     // the frame whose repair is under way (round 7, repJob) counts: it is queued until it went to the graph
     size_t queuedFrames() const { return pendingIn.size() + waiting.size() + (repJob.active ? 1u : 0u); }
     bool slotQueued(uint32_t slot) const { return pushmpc::held::IngressSlotQueued(slot, pendingIn, waiting, repJob.active, repJob.p.slot); }
-    void clearHeldQueues() { srcRing.Reset(); pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); gmSkipPts = INT64_MIN; retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repJob = {}; repSeq.Reset(); layIn = {}; clearRegions(); }
+    void clearHeldQueues() { if (gmHeld.on && gmHeld.q) gmHeldDrop("queues cleared");   // P686g: the q held frame's slot/seq context dies with the queue
+        srcRing.Reset(); pendingIn.clear(); waiting.clear(); readyGraph.clear(); detPending.clear(); gmSkipPts = INT64_MIN; retimer.Reset(); prevIngestSlot = prevIngestSlot2 = -1; tStat.clear(); tMarks.clear(); tGated.clear(); tStill.clear(); tAnyStat = false; tLastStat = 0; anySent = false; repJob = {}; repSeq.Reset(); layIn = {}; clearRegions(); }
 
     // ---- per-region re-timing: source repair (HeldFrames.h PlanRepairs, PushCoreRegion.h) ----
     // Before a source frame goes to the graph, each part of it that is held between two of its drawings (d0 < s < d1, both
@@ -4745,6 +4766,13 @@ struct PushCore {
         }
         // the flash test alone (route not armed) holds at most its look-ahead + the frame being tested + the new one
         const size_t cap = transientOnly() ? size_t(pushmpc::held::kTransientLookahead) + 3 : kMaxQueued;
+        if (gmQHeldN()) {   // P686g (decision 2): the q held frame counts toward the cap (11 + 1 held) and its slot is not the next one
+            const uint32_t next = uint32_t(inIndex % kIngressSlots);
+            const bool base = !slotQueued(next) && (!xefg || xefg->canSubmit());
+            const bool ok = base && queuedFrames() + 1 < cap && next != gmHeld.slot;
+            if (!ok && base && queuedFrames() < cap) ++gmQHeldRefused;   // the answer without the held frame would have let it in
+            return ok;
+        }
         return queuedFrames() < cap && !slotQueued(uint32_t(inIndex % kIngressSlots)) && (!xefg || xefg->canSubmit());   // the ring (17) keeps d0 alive behind the queue
     }
 
@@ -4953,9 +4981,36 @@ struct PushCore {
         // P566 (N11): NV12 too. P567 (N12): with the deband wanted, merge first, then the deband: the frame goes into its slot raw, and the deband
         // runs once on the held frame (the merged centre, or the raw frame when it was not merged) with its pts before it goes out (gmDebandHeld)
         const bool gmNv12Ok = sd.Format == DXGI_FORMAT_NV12;
-        const bool gmHold = grainMergeTest() && !gpuOnlyInput && !warming && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok) && !qvsr.active() && !queueOn()
+        const bool gmHold = grainMergeTest() && !gpuOnlyInput && !warming && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok) && !qvsr.active()   // P686g (route Q): the queue path holds too
             && !(grainMergeTest() && !warming && grainMergeNoHold() > 0 && gmNoHoldSeen++ < grainMergeNoHold());   // P637g TEST ONLY driver
-        if (gmHeld.on && !gmHold) {   // the conditions went off: the held frame goes out now, as it is
+        if (gmHeld.on && (!gmHold || gmHeld.q != queueOn())) {   // the conditions went off or the route switched: the held frame goes out now
+            if (gmHeld.q) {   // P686g (route Q): the queue-entered held frame goes into the queue, never straight to the graph
+                const bool disarm = !queueOn(), disc = (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0;
+                const bool canMerge = !gpuOnlyInput && !warming && !qvsr.active() && (sd.Format == DXGI_FORMAT_P010 || gmNv12Ok);
+                bool merged = false; uint64_t cv = gmHeld.copyValue;
+                if (disarm && !disc && canMerge) {   // the route switch to direct: merged with this frame as its neighbour (mirror of the arm)
+                    const int64_t centre = gmm.prevPts;
+                    grainMergeRun(src, D3D11CalcSubresource(0, slice, sd.MipLevels), sd, pts, submitFlags, true);
+                    gmSkipPts = pts;
+                    if (gmm.merged && centre == gmHeld.pts) {
+                        D3D11_TEXTURE2D_DESC hd{}; inSlots[gmHeld.slot].tex->GetDesc(&hd);
+                        const D3D11_BOX box{0, 0, 0, std::min(hd.Width, gmm.w) & ~1u, std::min(hd.Height, gmm.h) & ~1u, 1};
+                        imm->CopySubresourceRegion(inSlots[gmHeld.slot].tex.Get(), 0, 0, 0, 0, gmm.shown.Get(), 0, &box);
+                        gmDebandHeld();
+                        if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(held merge)")) return PUSHCORE_ERROR;
+                        cv = value11; merged = true;
+                    }
+                }
+                const bool sw = disarm && (canMerge || disc);
+                if (sw) {
+                    veyra::log::info("pushcore", std::format("TEST ONLY grain merge: hold off (route switch to direct), the held frame (pts {}) goes into the queue {}; this frame (pts {}) waits: BUSY", gmHeld.pts, merged ? "merged" : disc ? "unmerged (cut: discontinuity)" : "unmerged (cut)", pts));
+                    ++(merged ? gmSwitchMerged : gmSwitchCut);
+                } else
+                    veyra::log::info("pushcore", std::format("TEST ONLY grain merge: hold off, the held frame (pts {}) goes into the queue unmerged; this frame (pts {}) waits: BUSY", gmHeld.pts, pts));
+                if (const int r = gmQOut(merged, cv); r != PUSHCORE_OK) return r;
+                if (disarm) { if (const int r = pumpHeld(true); r != PUSHCORE_OK) return r; }   // the queue is off: it drains (the held frame last)
+                return busyAt(sw ? 4 : 5, pts);
+            }
             // P423: one frame into the graph per submit (P151): only the held frame goes on now (slot free), this frame is
             // not ingested and the submit answers BUSY, so the host hands it again with the next submit
             if (!graph->nextFrameSlotAvailable()) return busyAt(3, pts);
@@ -5093,6 +5148,13 @@ struct PushCore {
                     "it arms at {:.0f} % held drawings over the last frames (at least 48, up to 240) and disarms below {:.0f} %", pushmpc::held::kTransientLookahead,
                     100.0 * pushmpc::held::CadenceEvidence::kOpen, 100.0 * pushmpc::held::CadenceEvidence::kClose) + quickWaitNote());
             }
+            if (gmHold) {   // P686g (route Q): the held frame t goes into the queue (merged when this submit merged it); this frame waits as the held frame
+                if (gmHeld.on) { if (const int r = gmQOut(gmSlotMerged, copyValue); r != PUSHCORE_OK) return r; }
+                gmHeld.on = true; gmHeld.q = true; ++gmHeldEntered; gmHeld.debandPending = gmDebandAfterHeld; gmHeld.slot = slotIndex; gmHeld.copyValue = copyValue; gmHeld.seq = seq; gmHeld.pts = pts; gmHeld.flags = submitFlags;
+                gmHeld.haveTiming = timing != nullptr; gmHeld.timing = {};
+                if (timing) std::memcpy(&gmHeld.timing, timing, std::min<size_t>(sizeof(gmHeld.timing), timing->structSize));
+                gmQPending = p;
+            } else
             pendingIn.push_back(p);
             ++st.submitted;
             st.submitCpuMs += msSince(t0);
@@ -5594,8 +5656,8 @@ struct PushCore {
                 // round 9: the rule one source interval ahead of the deadline, unless the test-only switch takes it out
                 // (readAheadOn: the reads then wait at the deadline itself, final)
                 const bool ahead = !final && readAheadOn() && pastDeadline(sourceIntervalMs());
-                const bool wait = TransientReadMustWait(final, ahead, pendingIn.size(), pushmpc::HeldDetector::kResults);
-                readAheadWaits += ahead && !TransientReadMustWait(final, false, pendingIn.size(), pushmpc::HeldDetector::kResults);
+                const bool wait = TransientReadMustWait(final, ahead, pendingIn.size() + gmQHeldN(), pushmpc::HeldDetector::kResults);
+                readAheadWaits += ahead && !TransientReadMustWait(final, false, pendingIn.size() + gmQHeldN(), pushmpc::HeldDetector::kResults);
                 auto r1 = [&](DiffStats& x, bool w) { return testRead(held, p.seq, p.test11, x, w); };
                 auto r2 = [&](DiffStats& x, bool w) { return testRead(held2, p.seq, p.test11, x, w); };
                 if (!ReadTransientPair(p.tread, p.compared, p.compared2, wait, r1, r2, d, d2, have2)) break;
@@ -5614,7 +5676,7 @@ struct PushCore {
                 // P351 (HeldFrames.h ArmedReadModeOf): in the deadline state (deadlineOnly) no read waits: a result not in
                 // yet keeps the frame at the head while older frames are queued, else the frame goes as not comparable
                 const bool oldestQueued = waiting.empty() && !repJob.active;
-                const ArmedReadMode mode = ArmedReadModeOf(final, deadlineOnly, oldestQueued, pendingIn.size(), pushmpc::HeldDetector::kResults);
+                const ArmedReadMode mode = ArmedReadModeOf(final, deadlineOnly, oldestQueued, pendingIn.size() + gmQHeldN(), pushmpc::HeldDetector::kResults);
                 const bool wait = mode == ArmedReadMode::Wait;
                 CellGrid grid;
                 const bool wantGrid = (spanVfgOk || holdOn) && retimingOn();
@@ -6958,7 +7020,7 @@ struct PushCore {
         // outputs of what it submitted are out, the VapourSynth route, needs no further submit for that); final = the
         // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
         // (HeldFrames.h PastDeadline, with the caller's clock), or no source frame for 250 ms (end of stream, pause)
-        if (gmHeld.on && msSince(lastIngest) > 250.0 && graph && graph->nextFrameSlotAvailable()) {   // P418 (TEST ONLY): end of stream / pause: the held frame goes out as it is (P423: slot free only)
+        if (gmHeld.on && msSince(lastIngest) > 250.0 && graph && (gmHeld.q || graph->nextFrameSlotAvailable())) {   // P686g: the q held frame goes into the queue (no slot needed)   // P418 (TEST ONLY): end of stream / pause: the held frame goes out as it is (P423: slot free only)
             veyra::log::info("pushcore", std::format("TEST ONLY grain merge: no submit for 250 ms, the held frame (pts {}) goes out unmerged (end/pause flush); merged {} unmerged {} so far", gmHeld.pts, gmHeldMerged, gmHeldPlain + 1));
             if (gmHeldOut(false, gmHeld.copyValue, Clock::now()) != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
@@ -7122,9 +7184,9 @@ struct PushCore {
             veyra::log::info("pushcore", std::format("route disarms by pump (this instance so far): canSubmit {}, poll {}, submit tail {}, drain {}, other {}; canSubmit's own pump switched the queue off {} time(s), the slot rule refused {} of them ({} the answer before the fix let in); direct-path slot guard BUSY {}",
                 disarmsBy[kSiteCanSubmit], disarmsBy[kSitePoll], disarmsBy[kSiteSubmitTail], disarmsBy[kSiteDrain], disarmsBy[kSiteOther], canSubmitQueueOff, canSubmitQueueOffRefused, canSubmitQueueOffOldYes, directSlotBusy));
         if (grainMergeTest())   // P671g TEST ONLY: the hold's closed totals at the end of the stream (entered = merged + unmerged + dropped + held now)
-            veyra::log::info("pushcore", std::format("TEST ONLY grain merge totals (this instance): entered {} = merged {} + unmerged {} + dropped {} + held now {} ({}); route-switch merged {} cut {}; BUSY by site 1..5: {} {} {} {} {} (sum {}, st.busy {})",
+            veyra::log::info("pushcore", std::format("TEST ONLY grain merge totals (this instance): entered {} = merged {} + unmerged {} + dropped {} + held now {} ({}); route-switch merged {} cut {}; BUSY by site 1..5: {} {} {} {} {} (sum {}, st.busy {}); canSubmit refusals by the queue-held frame {}",
                 gmHeldEntered, gmHeldMerged, gmHeldPlain, gmHeldDropped, gmHeld.on ? 1 : 0, gmHeldEntered == gmHeldMerged + gmHeldPlain + gmHeldDropped + (gmHeld.on ? 1u : 0u) ? "closed" : "OPEN: count mismatch",
-                gmSwitchMerged, gmSwitchCut, gmBusySite[1], gmBusySite[2], gmBusySite[3], gmBusySite[4], gmBusySite[5], gmBusySite[1] + gmBusySite[2] + gmBusySite[3] + gmBusySite[4] + gmBusySite[5], uint64_t(st.busy)));
+                gmSwitchMerged, gmSwitchCut, gmBusySite[1], gmBusySite[2], gmBusySite[3], gmBusySite[4], gmBusySite[5], gmBusySite[1] + gmBusySite[2] + gmBusySite[3] + gmBusySite[4] + gmBusySite[5], uint64_t(st.busy), gmQHeldRefused));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
         stage.clear(); stageLogNext = {};
         if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || armedDeadlineDeferred || deadlineFlushes != deadlineGraphBase || planDeadlineGone)   // round 12: this graph's armed reads
