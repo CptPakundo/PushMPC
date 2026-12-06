@@ -952,6 +952,14 @@ struct PushCore {
                      int feedEnt = -1; /* P532 TEST ONLY: the GPU meter feed ring entry whose flows this staging waits for (-1 none) */
                      std::atomic<int> released{0}; GmStage() = default; GmStage& operator=(GmStage&&) = delete; };
     uint64_t gmFullKey = ~0ull, gmFullWaits = 0;   // P545 TEST ONLY: the last triplet logged as waiting for a worker slot; how many waited
+    // P548 TEST ONLY: PUSHMPC_TEST_GRAIN_WORKER_REFUSE=1: the first Submit attempt of each triplet is treated as refused (Submit not called), so the
+    // P545 worker-full path (the staging waits in state 2 with its flows) runs once per triplet. Unset: no change.
+    std::vector<uint64_t> gmRefused;
+    bool gmRefuseOnce(uint64_t shot, uint64_t triplet) {
+        static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_WORKER_REFUSE")); if (!on) return false;
+        const uint64_t k = (shot << 8) | (triplet & 0xff); if (std::find(gmRefused.begin(), gmRefused.end(), k) != gmRefused.end()) return false;
+        gmRefused.push_back(k); veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {}: forced worker refusal (WORKER_REFUSE)", shot, triplet)); return true;
+    }
     GmStage gmStage[3];   // P533: 3 (was 2): with the never-wait GPU feed a staging waits for its flows; at a real submit rate 2 skipped triplets (P533 PGSN)
     DXGI_FORMAT gmFormat = DXGI_FORMAT_UNKNOWN; uint32_t gmW = 0, gmH = 0;
     pushmpc::grainmeter::ShotClock gmClock;   // reset at open and close (the first shot of a stream is shot 1)
@@ -1018,7 +1026,7 @@ struct PushCore {
                                                                    [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); });
             g.released.store(0);
             const bool hadFlows = g.flows != nullptr;   // P541 TEST ONLY
-            if (!gmWorker->Submit(g.shot, g.triplet, static_cast<const uint8_t*>(m.pData), m.RowPitch, gmFormat == DXGI_FORMAT_P010 ? gm::Sample::P010 : gm::Sample::NV12, &g.released,
+            if (gmRefuseOnce(uint64_t(g.shot), uint64_t(g.triplet)) || !gmWorker->Submit(g.shot, g.triplet, static_cast<const uint8_t*>(m.pData), m.RowPitch, gmFormat == DXGI_FORMAT_P010 ? gm::Sample::P010 : gm::Sample::NV12, &g.released,
                                   g.flows, g.t0)) {   // P545: flows passed as a copy (a refused Submit drops its copy, the staging keeps its own)
                 // P545 TEST ONLY: the worker has 4 triplets waiting: the staging stays waiting (state 2, never-wait) with its flows and is handed over
                 // when the worker frees a slot; bounded by the release-after-N guard above (was: dropped as skipped-worker-full)
@@ -1505,19 +1513,19 @@ struct PushCore {
                 const uint32_t sz = C >> l; const gq::AlignConsts c0 = gq::MakeAlignConsts(sz, sz, 4, 1.0, 0.98, 0, false); const int nc = l == 3 ? 1 : 3; Gm2Tex* P[3] = {};
                 if (l == 3) { P[0] = &gm2Mk(g, c0.NX, c0.NY, RG32); const float z[4] = {}; imm->ClearUnorderedAccessViewFloat(P[0]->u.Get(), z); ++gmPCp; }
                 else {
-                    run(g.me.Get(), c0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1);
-                    for (int k = 0; k < 3; ++k) { P[k] = &gm2Mk(g, c0.NX, c0.NY, RG32); gq::AlignConsts cc = c0; cc.CI = k;
+                    gmPS(l, 0); run(g.me.Get(), c0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 1, 1);
+                    gmPS(l, 1); for (int k = 0; k < 3; ++k) { P[k] = &gm2Mk(g, c0.NX, c0.NY, RG32); gq::AlignConsts cc = c0; cc.CI = k;
                         run(g.ca.Get(), cc, nullptr, nullptr, nullptr, nullptr, nullptr, P[k]->u.Get(), (c0.NX + 7) / 8, (c0.NY + 7) / 8, 1); }
                 }
                 for (int k = 0; k < nc; ++k) {   // search (gpuchain's): warp_bil by the candidate, block sums, pick
                     const int R = l == 3 ? kGm2RC : rf, nn = 2 * R + 1; gq::AlignConsts c = gq::MakeAlignConsts(sz, sz, R, l == 3 ? 0.0 : 1.0, 0.98, k, l == 0); dset(c, l == 3 ? 0.0 : 1.0, 0);
                     Gm2Tex& wn = gm2Mk(g, sz, sz, R32);
-                    run(g.wb.Get(), c, nullptr, ln[l]->s.Get(), P[k]->s.Get(), nullptr, wn.u.Get(), nullptr, (sz + 7) / 8, (sz + 7) / 8, 1);
-                    run(g.bl.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (sz / 8 + 7) / 8, (sz / 8 + 7) / 8, UINT(nn * nn));
-                    run(g.pk.Get(), c, nullptr, nullptr, P[k]->s.Get(), nullptr, nullptr, nullptr, (c.NX + 7) / 8, (c.NY + 7) / 8, 1);
+                    gmPS(l, 2); run(g.wb.Get(), c, nullptr, ln[l]->s.Get(), P[k]->s.Get(), nullptr, wn.u.Get(), nullptr, (sz + 7) / 8, (sz + 7) / 8, 1);
+                    gmPS(l, 3); run(g.bl.Get(), c, lt[l]->s.Get(), wn.s.Get(), nullptr, nullptr, nullptr, nullptr, (sz / 8 + 7) / 8, (sz / 8 + 7) / 8, UINT(nn * nn));
+                    gmPS(l, 4); run(g.pk.Get(), c, nullptr, nullptr, P[k]->s.Get(), nullptr, nullptr, nullptr, (c.NX + 7) / 8, (c.NY + 7) / 8, 1);
                 }
                 const gq::AlignConsts cm = gq::MakeAlignConsts(sz, sz, 1, 0, 1, 0, false);
-                run(g.md.Get(), cm, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, (cm.NX + 7) / 8, (cm.NY + 7) / 8, 1);
+                gmPS(l, 5); run(g.md.Get(), cm, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, (cm.NX + 7) / 8, (cm.NY + 7) / 8, 1);
             }
             gmPMark(8);
             gq::AlignConsts cr = gq::MakeAlignConsts(C, C, 1, 0.0, 1.0, 0, true); dset(cr, 0.0, 1); const uint32_t NY = cr.NY, NX = cr.NX;
@@ -1733,6 +1741,13 @@ struct PushCore {
     static int gmProfTiles() { static const int n = [] { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_PROFILE_TILES"); const int v = e ? std::atoi(e) : 0; return v > 0 ? std::min(v, pushmpc::grainmeter::kTiles) : pushmpc::grainmeter::kTiles; }(); return n; }
     static constexpr const char* kGmPName[13] = {"seed-input (codes + quarter mean)", "phasecorr seed", "seed copy", "codes + pyramid", "search L3 (coarsest, R 8)", "search L2", "search L1",
                                                  "search L0 (full)", "refine (2 iterations)", "pix (flows out)", "flows copy to ring", "warm-up chain (first triplet)", "end"};
+    // P548 TEST ONLY: PUSHMPC_TEST_GPU_METER_PROFILE_SPLIT=1 (with _PROFILE=1): a mark before each search kernel (me, ca, warp, block sums, pick, md) per level;
+    // group 13 + level * 6 + kernel. Unset: the P545 marks only.
+    static constexpr int kGmPN = 13 + 4 * 6;
+    static bool gmProfSplit() { static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GPU_METER_PROFILE_SPLIT")); return on; }
+    void gmPS(int l, int k) { if (gmProfE && gmProfSplit()) gmPMark(13 + l * 6 + k); }
+    static std::string gmPNm(int g) { static constexpr const char* kk[6] = {"me (1 group)", "ca (candidates)", "warp", "block sums", "pick", "md"};
+        return g < 13 ? std::string(kGmPName[g]) : std::format("L{} {}", (g - 13) / 6, kk[(g - 13) % 6]); }
     GmAFeedEnt* gmProfE = nullptr; uint64_t gmPD = 0, gmPCp = 0, gmPU = 0, gmPG = 0;   // dispatches, copies + clears, cb updates, thread groups
     void gmPMark(int grp) {
         if (!gmProfE) return; GmAFeedEnt& e = *gmProfE;
@@ -1855,13 +1870,13 @@ struct PushCore {
                         std::vector<UINT64> ts(e.pn); bool ok = true;
                         for (size_t i = 0; i < e.pn && ok; ++i) ok = imm->GetData(e.pq[i].Get(), &ts[i], sizeof(UINT64), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
                         if (ok) {
-                            double ms[13] = {}; uint64_t cnt[13][4] = {}; int nm[13] = {}; double tot = 0;
-                            for (size_t i = 0; i + 1 < e.pn; ++i) { const int gI = std::clamp(e.pg[i], 0, 12); const double d = ts[i + 1] >= ts[i] ? double(ts[i + 1] - ts[i]) * 1000.0 / double(dj.Frequency) : 0.0;
+                            double ms[kGmPN] = {}; uint64_t cnt[kGmPN][4] = {}; int nm[kGmPN] = {}; double tot = 0;
+                            for (size_t i = 0; i + 1 < e.pn; ++i) { const int gI = std::clamp(e.pg[i], 0, kGmPN - 1); const double d = ts[i + 1] >= ts[i] ? double(ts[i + 1] - ts[i]) * 1000.0 / double(dj.Frequency) : 0.0;
                                 ms[gI] += d; tot += d; ++nm[gI]; for (int c = 0; c < 4; ++c) cnt[gI][c] += e.pc[i + 1][c] - e.pc[i][c]; }
                             const double head = ts[0] >= a ? double(ts[0] - a) * 1000.0 / double(dj.Frequency) : 0.0, tail = b >= ts[e.pn - 1] ? double(b - ts[e.pn - 1]) * 1000.0 / double(dj.Frequency) : 0.0;
-                            for (int gI = 0; gI < 12; ++gI) if (nm[gI])
+                            for (int gI = 0; gI < kGmPN; ++gI) if (nm[gI] && gI != 12)
                                 veyra::log::info("pushcore", std::format("TEST ONLY GPU meter profile: shot {} triplet {} chain {} tiles {}: group {} | {} | GPU {:.3f} ms | share {:.1f} % | dispatches {} | copies+clears {} | cb updates {} | thread groups {} | intervals {}",
-                                    e.qShot, e.qTriplet, e.qFloat ? "float" : "double", e.pTiles, gI, kGmPName[gI], ms[gI], tot > 0 ? 100.0 * ms[gI] / tot : 0.0, cnt[gI][0], cnt[gI][1], cnt[gI][2], cnt[gI][3], nm[gI]));
+                                    e.qShot, e.qTriplet, e.qFloat ? "float" : "double", e.pTiles, gI, gmPNm(gI), ms[gI], tot > 0 ? 100.0 * ms[gI] / tot : 0.0, cnt[gI][0], cnt[gI][1], cnt[gI][2], cnt[gI][3], nm[gI]));
                             veyra::log::info("pushcore", std::format("TEST ONLY GPU meter profile: shot {} triplet {} chain {} tiles {}: SUM {:.3f} ms over {} marks; head {:.3f} ms, tail {:.3f} ms; chain {:.3f} ms",
                                 e.qShot, e.qTriplet, e.qFloat ? "float" : "double", e.pTiles, tot, e.pn, head, tail, b >= a ? double(b - a) * 1000.0 / double(dj.Frequency) : -1.0));
                         } else veyra::log::info("pushcore", std::format("TEST ONLY GPU meter profile: shot {} triplet {}: marks not ready with the pair, no profile", e.qShot, e.qTriplet));
