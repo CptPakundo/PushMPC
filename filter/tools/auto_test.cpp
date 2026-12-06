@@ -3556,6 +3556,34 @@ int main()
                       && OsdChangeDir(sA, sB, OsdWhy::None) == OsdDir::Up && OsdChangeDir(sB, sA, OsdWhy::None) == OsdDir::Down
                       && OsdChangeDir(lv2, lv1, OsdWhy::None) == OsdDir::Up && OsdChangeDir(lv1, lv2, OsdWhy::None) == OsdDir::Down,
                       L"P867 Video row without a source size; change direction: FG on / off, SR on / off, step-down level falling = up", OsdStripMarks(FitOsdLine(OsdVideoRow(fo), one, wide)));
+                {   // P869 rows (own scope: the names below are taken further up)
+                // P869 (orchestrator decision 1): the headline's 10 s warning counts late OR dropped frames
+                check(OsdLate10s(1, 0, 0) && OsdLate10s(0, 1, 0) && OsdLate10s(0, 0, 1) && !OsdLate10s(0, 0, 0),
+                      L"P869 headline 10 s warning: late alone, generated dropped alone, real dropped alone each turn it amber; none = fine", L"");
+                // P869 (decision 2): HDR pass-through / HDR->SDR and peak nits in the Picture row; SDR->HDR stays in the headline only
+                OsdFacts hp; hp.hdrIn = true; hp.hdrOut = true; hp.peakNits = 1000;
+                OsdFacts hs; hs.hdrIn = true; OsdFacts ho; ho.hdrOut = true; OsdFacts hn = ho; hn.peakNits = 800;
+                const std::wstring pr1 = OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", {}, OsdHdrText(hp)), one, wide));
+                const std::wstring pr2 = OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", { L"checking the picture: live action" }, OsdHdrText(hp)), one, wide));
+                check(OsdHdrText(hp) == L"HDR pass-through, peak 1000 nits" && OsdHdrText(hs) == L"HDR\u2192SDR" && OsdHdrText(ho).empty()
+                      && OsdHdrText(hn) == L"peak 800 nits" && OsdHdrText(OsdFacts{}).empty()
+                      && pr1 == L"Picture: live action \u00B7 HDR pass-through, peak 1000 nits" && pr2 == L"Picture: HDR pass-through, peak 1000 nits"
+                      && OsdPictureRow(L"", {}, L"").empty() && OsdPictureRow(L"live action", { L"checking the picture: live action" }).empty(),
+                      L"P869 Picture row: HDR pass-through + peak (verdict left out when Auto now says it), HDR->SDR, SDR->HDR not repeated, no row when empty", pr1 + L" | " + pr2);
+                // P869 (decision 2): the decoder format in the Video row (Detailed)
+                OsdFacts vf; vf.srcW = 1920; vf.srcH = 1080; vf.srcFps = 24.0; vf.cadence = L"24p"; vf.outW = 3840; vf.outH = 2160; vf.format = L"P010";
+                const std::wstring vr = OsdStripMarks(FitOsdLine(OsdVideoRow(vf), one, wide));
+                check(vr == L"Video: 1920\u00D71080 24.000 fps \u2192 3840\u00D72160 \u00B7 P010", L"P869 Video row ends with the decoder format", vr);
+                // P869 Round B: the panel in linear light, x0.10 then the brightest channel capped at 3 % of the text white (mirror of the shader's OsdPanel)
+                float pw[3] = { 1.0f, 1.0f, 1.0f }, pk[3] = { 0.0f, 0.0f, 0.0f }, pm2[3] = { 0.2f, 0.2f, 0.2f };
+                const bool capW = OsdPanelSdr(pw), capK = OsdPanelSdr(pk), capM = OsdPanelSdr(pm2);
+                const float capLin = 0.03f * std::pow(0.93f, 2.2f), midWant = std::pow(std::pow(0.2f, 2.2f) * 0.10f, 1.0f / 2.2f);
+                check(kOsdPanelGain == 0.10f && kOsdPanelCapFrac == 0.03f && capW && !capK && !capM
+                      && std::fabs(std::pow(pw[0], 2.2f) - capLin) < 1e-4f * capLin && pk[0] == 0.0f && std::fabs(pm2[1] - midWant) < 1e-5f
+                      && std::fabs(OsdPanelPqNits(1000.0) - 6.09) < 1e-5 && std::fabs(OsdPanelPqNits(20.0) - 2.0) < 1e-5,   // float constants: 1e-5 tolerance
+                      L"P869 panel: linear x0.10, capped at 3 % of the white (SDR white -> cap, mid grey x0.10 uncapped; PQ 1000 nits -> 6.09, 20 -> 2)",
+                      std::format(L"white {:.4f} mid {:.4f} pq1000 {:.3f}", pw[0], pm2[1], OsdPanelPqNits(1000.0)));
+                }
             }
             check(std::fabs(OsdMaxAdvance(3840, 2160, 48.0f) - (0.9 * 3840 - 2 * 2160 * 0.015 - 2 * 0.35 * 2160 * 0.022)) < 1e-2,
                   L"P814b width guard: 90 % of the width less margins and padding", std::format(L"{:.1f}", OsdMaxAdvance(3840, 2160, 48.0f)));

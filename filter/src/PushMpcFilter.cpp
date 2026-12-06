@@ -1075,11 +1075,19 @@ float3 DoviP5ToPq(float3 code) { // code: full-range normalised Y, Cb, Cr of the
     const float3 pq = saturate(mul(float3x3(dv0.xyz, dv1.xyz, dv2.xyz), ipt));
     return PqOetf(mul(float3x3(dv3.xyz, dv4.xyz, dv5.xyz), PqEotf(pq)));
 }
+// P869: the panel in LINEAR light: x0.10, the brightest channel capped at 3 % of the text white (SDR: gamma 2.2 like the palette
+// path, cap 0.03 x 0.93^2.2; PQ: cap 0.03 x 203 cd/m2), re-encoded; PushMpcOsdText.h kOsdPanelGain / OsdPanelSdr mirror it
+float3 OsdPanel(float3 rgb, bool pq) {
+    float3 lin = (pq ? PqEotf(rgb) : pow(saturate(rgb), 2.2)) * 0.10;
+    const float cap = 0.03 * (pq ? 203.0 / 10000.0 : pow(0.93, 2.2)), m = max(max(lin.r, lin.g), lin.b);
+    if (m > cap) lin *= cap / m;
+    return pq ? PqOetf(lin) : pow(lin, 1.0 / 2.2);
+}
 // the OSD over one output pixel: a dark translucent box, white text (HDR10 outputs: 203 cd/m2 white, in the PQ signal)
 float3 OsdApply(float3 rgb, float2 pix, bool pq) {
     if (osdText.w < 0.5 || pix.x < osdBox.x || pix.y < osdBox.y || pix.x >= osdBox.z || pix.y >= osdBox.w) return rgb;
     const float3 white = pq ? PqOetf(float3(203.0, 203.0, 203.0) / 10000.0) : float3(0.93, 0.93, 0.93);
-    rgb *= 0.4;
+    rgb = OsdPanel(rgb, pq);
     const float lx = (pix.x - osdText.x) / osdText.z, lyAll = (pix.y - osdText.y) / osdText.z;
     if (lyAll < 0.0 || lx < 0.0) return rgb;
     const uint row = uint(lyAll / osdParams.z);
@@ -3231,7 +3239,7 @@ private:
     uint32_t m_osdFileSeen = ~0u, m_osdFtBase = 0;              // Auto loop only
     double m_osdOpenMs = -1e18;                                  // P867: when this file's status box started (Basic shows Versions the first 5 s)
     uint64_t m_osdBaseLate = 0, m_osdBaseGen = 0, m_osdBaseReal = 0, m_osdBaseSkip = 0;
-    pm::OsdRecent m_osdRecentGen, m_osdRecentReal;
+    pm::OsdRecent m_osdRecentGen, m_osdRecentReal, m_osdRecentLate;   // P869: + late (the headline's 10 s warning)
     uint64_t m_heldOnTime = 0;         // P370: of those, started on time and held <= 1.5 refreshes by the renderer (P368 rule)
     uint64_t m_admRawAtLast = 0, m_admHeldAtLast = 0;   // P370: both counts at the last admission window
     // P376: the held-on-time rule's safety net (delivery thread; m_heldNetOn mirrors it for the counting and the Auto thread)
@@ -7051,11 +7059,9 @@ void CPushMpcFilter::AutoLoop()
             // P814b: the OSD's lines through the composer (PushMpcOsdText.h): 1 what runs now with full names and versions,
             // 2 PushMPC / engine / core / driver versions (read once per session), 3 the change line for the brief window after a switch
             ReadOsdVersions();
-            std::vector<pm::OsdSeg> run;
-            const bool active = s.enable && m_mode == Mode::Active;
+            const bool active = s.enable && m_mode == Mode::Active;   // P869: the old composer's run line is gone (the headline says off / what runs)
             pm::OsdState st;
-            if (!s.enable) run = pm::OsdOffSegments(false, {});
-            else if (active) {
+            if (active) {
                 const pm::FgMethod rm = MethodOf(m_fgRun);
                 st.fg = applied.multiplier >= 2 && KnownFg(m_fgRun);
                 st.fgMethod = rm; st.multiplier = int(applied.multiplier);
@@ -7065,10 +7071,6 @@ void CPushMpcFilter::AutoLoop()
                 st.fgLevel = st.fg ? std::clamp(m_fgLevel.load(), 0, 2) : 0;   // P851: the step-down level for the change line
                 ReadOsdMethodVersions(st);
                 st.fgVersion = st.fg ? m_osdFgVer : std::wstring(); st.srVersion = st.sr ? m_osdSrVer : std::wstring();
-                run = pm::OsdRunSegments(st, labelGpu, fps);
-            } else {
-                std::wstring why; { std::lock_guard<std::mutex> lk(g_statusLock); why = g_page.state; }
-                run = pm::OsdOffSegments(true, why);
             }
             // the change line: latched at the first tick the shown state differs (the reason comes from the switch's path, or
             // from the display state when no switch named one), recomputed against the current state until its window ends
@@ -7101,14 +7103,14 @@ void CPushMpcFilter::AutoLoop()
                 if (nowMs < m_osdChangeUntil) change = pm::OsdChangeRowSegments(m_osdWas, st, labelGpu, m_osdChangeWhy, m_osdChangeNote);   // P867: the redesign's change row
             }
             // P867: the redesign's composer (OsdLinesV2): headline, label / value rows, the change row last (never cut by the cap)
-            (void)run;
             pm::OsdLinesV2In in; in.versions = pm::OsdVersionsRow(m_osdVer); in.change = change;
             // P846: per-file baselines (a new file = the graph started from Stopped) and the drops over the last 10 s
             if (const uint32_t fs = m_osdFileSerial.load(); fs != m_osdFileSeen) {
                 m_osdFileSeen = fs; m_osdFtBase = m_ftN.load(std::memory_order_acquire); m_osdOpenMs = nowMs;   // P867: Basic shows Versions the first 5 s
                 m_osdBaseLate = m_lateDelivered; m_osdBaseGen = m_dropGen; m_osdBaseReal = m_dropReal; m_osdBaseSkip = m_skippedIngest;
-                m_osdRecentGen.Reset(); m_osdRecentReal.Reset();
+                m_osdRecentGen.Reset(); m_osdRecentReal.Reset(); m_osdRecentLate.Reset();
             }
+            m_osdRecentLate.Add(QpcMs(q) / 1000.0, (long long)(m_lateDelivered - m_osdBaseLate));   // P869: late counts for the 10 s warning too
             m_osdRecentGen.Add(QpcMs(q) / 1000.0, (long long)(m_dropGen - m_osdBaseGen));
             m_osdRecentReal.Add(QpcMs(q) / 1000.0, (long long)(m_dropReal - m_osdBaseReal));
             in.versionsInBasic = nowMs - m_osdOpenMs < 5000.0;
@@ -7117,7 +7119,8 @@ void CPushMpcFilter::AutoLoop()
                 if (!s.enable) { hi.off = true; hi.offEnabled = false; }
                 else if (!active) { hi.off = true; std::lock_guard<std::mutex> lk(g_statusLock); hi.offWhy = g_page.state; }
                 hi.st = st; hi.srcFps = src.fps; hi.outFps = src.fps > 0 && st.fgLevel == 0 ? src.fps * std::max<uint32_t>(1, st.fg ? applied.multiplier : 1) : fps; hi.measuredFps = fps;   // stepped down: the measured rate (the multiplier stays the target)
-                hi.late10s = m_osdRecentGen.Recent((long long)(m_dropGen - m_osdBaseGen)) + m_osdRecentReal.Recent((long long)(m_dropReal - m_osdBaseReal)) > 0;
+                hi.late10s = pm::OsdLate10s(m_osdRecentLate.Recent((long long)(m_lateDelivered - m_osdBaseLate)), m_osdRecentGen.Recent((long long)(m_dropGen - m_osdBaseGen)),
+                                            m_osdRecentReal.Recent((long long)(m_dropReal - m_osdBaseReal)));   // P869: late OR dropped
                 in.head = pm::OsdHeadlineSegments(hi, labelGpu);
             }
             // P836: the Detail setting. Detailed: "Auto now" (what Auto is doing this moment, from the state each check keeps,
@@ -7143,7 +7146,8 @@ void CPushMpcFilter::AutoLoop()
                 f.dropGen = m_osdRecentGen.Recent((long long)(m_dropGen - m_osdBaseGen)); f.dropReal = m_osdRecentReal.Recent((long long)(m_dropReal - m_osdBaseReal));
                 f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr);
                 if (src.contentClass != 0) f.picture = Widen(pushmpc::content::ClassName(src.contentClass));
-                in.video = pm::OsdVideoRow(f); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases);
+                f.format = m_inP010 ? L"P010" : L"NV12";   // P869: Video row (Detailed); peak nits: no display-peak value is held here yet (left 0 = not shown)
+                in.video = pm::OsdVideoRow(f); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases, pm::OsdHdrText(f));
                 {   // P867: Detailed explains an amber dot: the late / dropped row (since open) when any
                     const long long late = (long long)(m_lateDelivered - m_osdBaseLate), gen = (long long)(m_dropGen - m_osdBaseGen), real = (long long)(m_dropReal - m_osdBaseReal);
                     if (late + gen + real > 0) in.drops = pm::OsdDropsRow(late, gen, real, (long long)(m_skippedIngest - m_osdBaseSkip));

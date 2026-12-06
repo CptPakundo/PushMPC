@@ -13,6 +13,7 @@
 // ("...") only if it alone does not fit. A name is never cut mid-word.
 #include "PushMpcAuto.h"
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <utility>
 #include <string>
@@ -406,6 +407,7 @@ struct OsdFacts {
     long long dropGen = -1, dropReal = -1;
     bool hdrIn = false, hdrOut = false; int peakNits = 0;
     std::wstring picture;                                                   // the content verdict ("drawn animation")
+    std::wstring format;                                                    // P869: decoder output format ("NV12", "P010"; Detailed Video row)
 };
 inline std::wstring OsdCadence(double fps, bool interlaced, bool telecine)
 {
@@ -570,7 +572,7 @@ inline std::vector<OsdSeg> OsdVideoRow(const OsdFacts& f)
         if (!cad.empty() && cad.back() != L'p') io += L" " + cad;
     }
     if (f.outW && f.outH) { swprintf(b, 96, L"%u\u00D7%u", f.outW, f.outH); io += (io.empty() ? std::wstring(L"output ") : std::wstring(L" \u2192 ")) + b; }
-    return io.empty() ? std::vector<OsdSeg>{} : OsdRow(L"Video", { { io, L"", L"" } });
+    return io.empty() ? std::vector<OsdSeg>{} : OsdRow(L"Video", { { io, L"", L"" }, { OsdAscii(f.format, 8), L"", L"" } });   // P869: + the decoder format
 }
 // PushMPC GPU: "9.4 of 41.7 ms per source frame", amber from 70 % of the source interval; "-" when not measured (never an empty bar)
 inline std::vector<OsdSeg> OsdGpuRow(double gpuMs, double intervalMs)
@@ -592,14 +594,36 @@ inline std::vector<OsdSeg> OsdAutoNowRow(const std::vector<std::wstring>& phrase
     }
     return OsdRow(L"Auto now", std::move(vals));
 }
-// Picture: the content verdict, only when Auto now does not already say it
-inline std::vector<OsdSeg> OsdPictureRow(const std::wstring& picture, const std::vector<std::wstring>& phrases)
+// P869: the HDR words for the Picture row: "HDR pass-through" (HDR in and out), "HDR\u2192SDR"; "peak N nits" when the output is
+// HDR and the peak is known; SDR->HDR is in the headline, so it is not repeated here
+inline std::wstring OsdHdrText(const OsdFacts& f)
 {
-    const std::wstring p = OsdAscii(picture, 40);
-    if (p.empty()) return {};
-    for (const auto& a : phrases) if (a.find(p) != std::wstring::npos) return {};
-    return OsdRow(L"Picture", { { p, L"", L"" } });
+    std::wstring t = f.hdrIn && f.hdrOut ? std::wstring(L"HDR pass-through") : f.hdrIn ? std::wstring(L"HDR\u2192SDR") : std::wstring();
+    if (f.hdrOut && f.peakNits > 0) t += (t.empty() ? std::wstring(L"peak ") : std::wstring(L", peak ")) + std::to_wstring(f.peakNits) + L" nits";
+    return t;
 }
+// Picture: the content verdict, only when Auto now does not already say it; P869: + the HDR words (shown even when the verdict is not)
+inline std::vector<OsdSeg> OsdPictureRow(const std::wstring& picture, const std::vector<std::wstring>& phrases, const std::wstring& hdr = {})
+{
+    std::wstring p = OsdAscii(picture, 40);
+    for (const auto& a : phrases) if (!p.empty() && a.find(p) != std::wstring::npos) p.clear();
+    return OsdRow(L"Picture", { { p, L"", L"" }, { hdr, L"", L"" } });
+}
+// P869: the headline's 10 s warning: late OR dropped frames in the last 10 s (the design's rule; P867 counted dropped only)
+inline bool OsdLate10s(long long late10, long long dropGen10, long long dropReal10) { return late10 + dropGen10 + dropReal10 > 0; }
+// P869: the box's panel in LINEAR light: x0.10, then the brightest channel capped at 3 % of the text white's linear level, so bright
+// frames cannot bleed through. The shader's OsdPanel uses the same constants (SDR: gamma 2.2 like the palette path; PQ: 203-nit white).
+constexpr float kOsdPanelGain = 0.10f, kOsdPanelCapFrac = 0.03f;
+inline float OsdPanelCapSdrLin() { return kOsdPanelCapFrac * std::pow(0.93f, 2.2f); }
+inline bool OsdPanelSdr(float c[3])   // encoded 0..1 in / out; returns true when the cap acted
+{
+    float l[3], m = 0.0f;
+    for (int k = 0; k < 3; ++k) { l[k] = std::pow(std::clamp(c[k], 0.0f, 1.0f), 2.2f) * kOsdPanelGain; m = std::max(m, l[k]); }
+    const float cap = OsdPanelCapSdrLin(), sc = m > cap ? cap / m : 1.0f;
+    for (int k = 0; k < 3; ++k) c[k] = std::pow(l[k] * sc, 1.0f / 2.2f);
+    return m > cap;
+}
+inline double OsdPanelPqNits(double maxChannelNits) { return std::min(maxChannelNits * kOsdPanelGain, kOsdPanelCapFrac * 203.0); }   // PQ: nits in -> out
 // Versions: the whole row dim (Basic shows it only for the first 5 s after opening; Detailed always)
 inline std::vector<OsdSeg> OsdVersionsRow(const OsdVersions& ver)
 {

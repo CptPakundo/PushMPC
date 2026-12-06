@@ -152,9 +152,10 @@ int wmain(int argc, wchar_t** argv)
         v2.versions = OsdVersionsRow(ver); v2.versionsInBasic = true;
         OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = srcFps; f.cadence = OsdCadence(srcFps, false, false);
         f.outW = 3840; f.outH = 2160; f.outFps = outFps; f.picture = L"live action";
+        f.hdrIn = true; f.hdrOut = true; f.peakNits = 1000; f.format = L"P010";   // P869: sample HDR pass-through + peak (Picture row), decoder format (Video row)
         // P867: no "measuring the GPU time" next to a measured GPU row (advisor on P865); the picture check names the verdict
         const std::vector<std::wstring> ph = OsdNowPhrases({ { OsdNow::UpgradeCheck }, { OsdNow::PictureCheck, 3, 5, L"live action" } });
-        v2.video = OsdVideoRow(f); v2.gpu = OsdGpuRow(9.4, 1000.0 / srcFps); v2.autoNow = OsdAutoNowRow(ph); v2.picture = OsdPictureRow(f.picture, ph);
+        v2.video = OsdVideoRow(f); v2.gpu = OsdGpuRow(9.4, 1000.0 / srcFps); v2.autoNow = OsdAutoNowRow(ph); v2.picture = OsdPictureRow(f.picture, ph, OsdHdrText(f));
         v2.drops = OsdDropsRow(3, 2, 0, 0);
         v2.stats = statsRows;
     }
@@ -208,13 +209,21 @@ int wmain(int argc, wchar_t** argv)
         auto t = [&](int xx, int yy) { xx = std::clamp(xx, 0, aw - 1); yy = std::clamp(yy, 0, kOsdAtlasCellH - 1); return atlas[size_t(yy) * aw + xx] / 255.0f; };
         return (t(x0, y0) * (1 - fx) + t(x0 + 1, y0) * fx) * (1 - fy) + (t(x0, y0 + 1) * (1 - fx) + t(x0 + 1, y0 + 1) * fx) * fy;
     };
+    // P869: the panel is OsdPanelSdr (linear x0.10 + cap, as the shader's OsdPanel); the contrast instrument compares the OLD panel
+    // (x0.4 encoded) and the NEW one on the same uncovered pixels: linear BT.709 Y (gamma 2.2), ratio (L1 + 0.05) / (L2 + 0.05)
+    auto yLin = [](float b, float g, float r) { return 0.2126f * std::pow(r, 2.2f) + 0.7152f * std::pow(g, 2.2f) + 0.0722f * std::pow(b, 2.2f); };
+    auto ratio = [](float a, float b) { return (std::max(a, b) + 0.05f) / (std::min(a, b) + 0.05f); };
+    const float labelColX = lo.text[0] + float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1] * lo.text[2];
+    std::vector<float> oldLab, newLab; size_t boxPx = 0, capHits = 0;
     if (!lo.lines.empty())
         for (UINT y = UINT(lo.box[1]); y < h && float(y) + 0.5f < lo.box[3]; ++y)
             for (UINT x = UINT(lo.box[0]); x < w && float(x) + 0.5f < lo.box[2]; ++x) {
                 const float px = x + 0.5f, py = y + 0.5f;
                 if (px < lo.box[0] || py < lo.box[1]) continue;
                 uint8_t* p = &img[(size_t(y) * w + x) * 3];
-                float c[3] = { p[0] / 255.0f * 0.4f, p[1] / 255.0f * 0.4f, p[2] / 255.0f * 0.4f };
+                float c[3] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f };
+                const float oldY = yLin(c[0] * 0.4f, c[1] * 0.4f, c[2] * 0.4f);
+                ++boxPx; capHits += OsdPanelSdr(c) ? 1 : 0;
                 const float lx = (px - lo.text[0]) / lo.text[2], lyAll = (py - lo.text[1]) / lo.text[2];
                 float cov = 0.0f; int col = 0;
                 if (lx >= 0.0f && lyAll >= 0.0f) {
@@ -228,11 +237,31 @@ int wmain(int argc, wchar_t** argv)
                         }
                     }
                 }
+                if (cov == 0.0f && px < labelColX) { oldLab.push_back(oldY); newLab.push_back(yLin(c[0], c[1], c[2])); }
                 // BGR order here; colour 0 = the 0.93 white, as before
                 const float ink[3] = { kOsdPalette[col][2], kOsdPalette[col][1], kOsdPalette[col][0] };
                 for (int k = 0; k < 3; ++k) c[k] = c[k] + (ink[k] - c[k]) * cov;
                 p[0] = uint8_t(c[0] * 255.0f + 0.5f); p[1] = uint8_t(c[1] * 255.0f + 0.5f); p[2] = uint8_t(c[2] * 255.0f + 0.5f);
             }
+    {   // P869: contrast report (dim label ink at full coverage vs the panel under the label column)
+        const float inkY = yLin(kOsdPalette[int(OsdCol::Dim)][2], kOsdPalette[int(OsdCol::Dim)][1], kOsdPalette[int(OsdCol::Dim)][0]);
+        // known-answer self-test: flat white 1.0 -> old panel 0.4 encoded (Y = 0.4^2.2), new = the cap (Y = cap); analytic ratios
+        float wc[3] = { 1.0f, 1.0f, 1.0f }; OsdPanelSdr(wc);
+        const float capY = OsdPanelCapSdrLin();
+        printf("contrast self-test: white in -> new panel Y %.5f (cap %.5f, |d| %.1e), old Y %.5f (0.4^2.2 %.5f); ratio vs dim ink new %.3f old %.3f\n",
+               yLin(wc[0], wc[1], wc[2]), capY, std::fabs(yLin(wc[0], wc[1], wc[2]) - capY), yLin(0.4f, 0.4f, 0.4f), std::pow(0.4f, 2.2f),
+               ratio(inkY, capY), ratio(inkY, std::pow(0.4f, 2.2f)));
+        auto stat = [&](std::vector<float> v, const char* name) {
+            if (v.empty()) { printf("contrast %s: no pixels\n", name); return; }
+            std::sort(v.begin(), v.end());
+            const float med = v[v.size() / 2], worst = v.back();
+            printf("contrast %s: panel Y median %.4f worst %.4f -> dim label ratio median %.2f worst %.2f (%zu px under the label column)\n",
+                   name, med, worst, ratio(inkY, med), ratio(inkY, worst), v.size());
+        };
+        stat(oldLab, "OLD x0.4 encoded"); stat(newLab, "NEW x0.10 linear + cap");
+        printf("contrast floor (dim ink vs the cap, any content): %.2f; cap hit rate %.1f %% of %zu box pixels (by design on bright frames)\n",
+               ratio(inkY, capY), boxPx ? 100.0 * double(capHits) / double(boxPx) : 0.0, boxPx);
+    }
     const bool ok = SavePng(out, img, w, h);
     printf("%s\n", ok ? "PNG-OK" : "FAIL: PNG not written");
     CoUninitialize();
