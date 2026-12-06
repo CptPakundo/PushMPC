@@ -208,7 +208,7 @@ $ProgressPreference = 'SilentlyContinue'
 $PushMpcRepo = 'https://github.com/CptPakundo/PushMPC'
 # Future update feed (not used yet: "update" takes a local -ReleaseManifest for now).
 $UpdateFeed = "$PushMpcRepo/releases/latest/download/release.json"
-# Veyra's runtime packages, tag v2.2.4 (PushFPS 4.5.3 to 4.5.9 are built on v2.2.1, 4.1.0 to 4.4.0 on v2.1.9), pinned like
+# Veyra's runtime packages, tag v2.2.4 (PushFPS 4.5.3 to 4.7.1 are built on v2.2.1, 4.1.0 to 4.4.0 on v2.1.9), pinned like
 # PushFPS's installer pins them (package SHA-256 = the digest of Veyra's GitHub release asset). 2.2.4 against 2.2.3 (both
 # packages' zip directories compared by name, size and CRC-32, NVIDIA and AMD): every file PushMPC takes, every file under
 # $RuntimeDirs included, is byte-identical; only licence texts changed (THIRD_PARTY_NOTICES.md, three new files under
@@ -1097,12 +1097,14 @@ $RuntimeFileHashes = if ($GpuVendor -eq 'AMD') { $RuntimeFileHashesAmd } else { 
 # files; 4.5.4 checked in its release zip by runtime-pins.yml, job pushflow; 4.5.5 changes no PushFlow file (v4.5.4..v4.5.5 diff:
 # interface, virtual camera, capture-card list), its zip checked by the same job). 4.5.6-4.5.9 change no PushFlow or packaging
 # file either (v4.5.5..v4.5.9 diff: mouse and keyboard, voice chat, Discord status, HUD boxes on Linux and macOS, Xbox
-# streaming mouse and keyboard); the 4.5.9 zip below is checked by the same job. Sources, in order: an
-# installed PushFPS, a PushFPS-<v>-win64.zip in -PackageCache or the own download folder, else PushFPS's GitHub release.
+# streaming mouse and keyboard). 4.6.0-4.7.1 change no PushFlow file and not PushFlow's preparation (scripts/pushflow): all
+# 20 files of the 4.7.1 zip are byte-identical to 4.5.9's (per-file SHA-256); the 4.7.1 zip below is checked by the same job.
+# Sources, in order: an installed PushFPS, a PushFPS-<v>-win64.zip in -PackageCache or the own download folder, else
+# PushFPS's GitHub release.
 $PushFlow = @{
-    Asset = 'PushFPS-4.5.9-win64.zip'
-    Url   = 'https://github.com/DosukaSOL/PushFPS/releases/download/v4.5.9/PushFPS-4.5.9-win64.zip'
-    Sha256 = '0E9036ECCD8C3FAB9335E8BF9B39A579A619A0F6B4D0A833666674DA4DF28968'   # the zip itself (Setup and the updater check it when they download it; runtime-pins.yml checks the pin)
+    Asset = 'PushFPS-4.7.1-win64.zip'
+    Url   = 'https://github.com/DosukaSOL/PushFPS/releases/download/v4.7.1/PushFPS-4.7.1-win64.zip'
+    Sha256 = 'E65B90673B1163461FB0E808577D4AA5880BD829971237C5CB9F783BA68F243A'   # the zip itself (Setup and the updater check it when they download it; runtime-pins.yml checks the pin)
     Rel   = 'runtime\experimental\pushflow'
     Files = @{
         'DirectML.dll' = '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1 18527776'
