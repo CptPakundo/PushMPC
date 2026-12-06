@@ -1707,10 +1707,20 @@ function Get-RuntimeDlls([string]$dir) {
 # The runtime manifest's two lists for the updater's drop rule (|-separated relative paths):
 #  optional = the DLLs the add-ons brought (present now, not in the package's set $Base): an add-on whose download fails or
 #             that this PC skips may be missing from a later runtime, so the updater never counts such a DLL as dropped;
+#             plus every DLL that is not in every vendor's file list ($Common): a GPU vendor change swaps those on purpose;
 #  removed  = DLLs of the previous release's runtime manifest ($Prev, a Read-Manifest result) that the new runtime does not
 #             have and that neither marks optional: dropped on purpose (a required file that is missing fails the packaging).
-function Get-RuntimeManifestLists([string[]]$Now, [string[]]$Base, $Prev) {
-    $optional = @($Now | Where-Object { $Base -notcontains $_ } | Sort-Object)
+# The DLLs every vendor's runtime has (FFmpeg, the VC++ runtime, FidelityFX): the only ones the drop rule guards.
+function Get-CommonRuntimeDlls([hashtable]$ByVendor) {
+    $common = $null
+    foreach ($list in $ByVendor.Values) {
+        $d = @($list | Where-Object { $_ -like '*.dll' })
+        $common = if ($null -eq $common) { $d } else { @($common | Where-Object { $d -contains $_ }) }
+    }
+    @($common)
+}
+function Get-RuntimeManifestLists([string[]]$Now, [string[]]$Base, $Prev, [string[]]$Common) {
+    $optional = @($Now | Where-Object { $Base -notcontains $_ -or $Common -notcontains $_ } | Sort-Object)
     $removed = @()
     if ($Prev) {
         $prevOpt = @(if ($Prev.kv['optional']) { $Prev.kv['optional'].Split('|') })
@@ -1731,7 +1741,7 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
         $prev = Read-Manifest $pd
         if (-not $prev) { Fail "-PreviousRuntimeManifest: no manifest.txt in $pd" }
     }
-    $lists = Get-RuntimeManifestLists -Now @(Get-RuntimeDlls $dest) -Base $baseDlls -Prev $prev
+    $lists = Get-RuntimeManifestLists -Now @(Get-RuntimeDlls $dest) -Base $baseDlls -Prev $prev -Common (Get-CommonRuntimeDlls $RuntimeFilesByVendor)
     Write-Manifest $dest @{ component = 'runtime'; version = $pkg.Version; vendor = $pkg.Vendor; subset = $Runtime.Subset; package = $pkg.Asset; 'package-url' = $pkg.Url
                             'package-sha256' = $pkg.Sha256; extras = $extraNote; source = $src; pushflow = $pfNote
                             optional = $lists.Optional; removed = $lists.Removed
