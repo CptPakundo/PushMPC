@@ -6,6 +6,7 @@
 #include "../src/PushMpcAdmission.h"
 #include <atomic>
 #include "../src/PushMpcPacing.h"
+#include "../src/PushMpcSideTrace.h"   // HDV2: the side data trace and the Dolby Vision RPU rule
 #include "../../pushmpc/include/pushmpc/unlocks.h"
 #include "../../pushmpc/include/pushmpc/dlssg_route.h"
 #include "../../pushmpc/include/pushmpc/cold_groups.h"
@@ -5050,7 +5051,32 @@ int main()
         }
         wprintf(L"  P597: %d failed\n", p597Fails);
     }
+    // ---- HDV2: the side data trace (off by default, the line format) and the Dolby Vision RPU rule (8.4 HLG base) ----
+    int hdv2Fails = 0;
+    {
+        auto check = [&](bool ok, const char* what, const std::string& detail = {}) {
+            printf("  %-74s [%s]%s%s\n", what, ok ? "PASS" : "FAIL", detail.empty() ? "" : "  ", detail.c_str()); hdv2Fails += ok ? 0 : 1; };
+        printf("\n[HDV2 side data trace + Dolby Vision RPU rule]\n");
+        check(pm::SideTracePath(nullptr).empty() && pm::SideTracePath("").empty(), "HDV2 trace off by default: no variable / empty value -> no trace file");
+        check(pm::SideTracePath("C:/x/side.csv") == "C:/x/side.csv", "HDV2 trace on: the variable's value is the file");
+        check(pm::SideTracePath(std::getenv("PUSHMPC_SIDE_TRACE")).empty(), "HDV2 this run's environment has no PUSHMPC_SIDE_TRACE (off)");
+        const uint32_t abc = pm::Fnv1a32("abc", 3), empty = pm::Fnv1a32("", 0);
+        check(abc == 0x1a47e90bu && empty == 0x811c9dc5u, "HDV2 payload hash: FNV-1a 32 known answers (\"abc\", empty)", std::format("{:08x} {:08x}", abc, empty));
+        pm::SideTraceRec g; g.kind = "gen"; g.ptsMs = 1020.854; g.srcPtsMs = 1001.0; g.h10p = true; g.h10pHash = 0x0badf00du; g.h10pMaxscl = 0.00551;
+        g.rpu = true; g.rpuHash = 0x1234abcdu; g.l1MaxPq = 2081; g.maxCll = 551; g.maxFall = 120; g.mdlMax = 1000.0;
+        const std::string want = "gen,1020.854,1001.000,0badf00d,0.005510,-,1234abcd,2081,551,120,1000.0000";
+        check(pm::SideTraceLine(g) == want, "HDV2 trace line format (generated frame, HDR10+ + RPU, no parsed DV metadata)", pm::SideTraceLine(g));
+        pm::SideTraceRec n;
+        check(pm::SideTraceLine(n) == "in,0.000,-1.000,-,-1.000000,-,-,-1,0,0,0.0000", "HDV2 trace line format (no side data: every field absent)", pm::SideTraceLine(n));
+        check(std::string(pm::kSideTraceHeader).find("h10p_maxscl") != std::string::npos && std::count(want.begin(), want.end(), ',') == std::count(pm::kSideTraceHeader, pm::kSideTraceHeader + std::strlen(pm::kSideTraceHeader), ','),
+              "HDV2 trace header has as many columns as a line");
+        check(pm::DvRpuRule(false, true) == pm::DvRpu::StripHlgBase, "HDV2 Dolby Vision 8.4 (HLG base, output PQ): RPU removed");
+        check(pm::DvRpuRule(false, false) == pm::DvRpu::Keep, "HDV2 Dolby Vision 8.1 / 7 (HDR10 base): RPU kept on every sample");
+        check(pm::DvRpuRule(true, false) == pm::DvRpu::P5Convert && pm::DvRpuRule(true, true) == pm::DvRpu::P5Convert, "HDV2 Dolby Vision 5: converted (removed at submit), whatever the transfer flag");
+        check(pm::DvRpuRule(false, true) != pm::DvRpuRule(false, false), "HDV2 sensitivity: the HLG-to-PQ flag alone changes the rule (8.4 row FAILS without it)");
+        printf("  HDV2: %d failed\n", hdv2Fails);
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails ? 1 : 0;
+    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails || hdv2Fails ? 1 : 0;
 }

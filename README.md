@@ -33,8 +33,8 @@ and sets itself up for your graphics card and display.
 - **DLSS 5 Neural Rendering, if you want it.** On GeForce RTX cards, and on Radeon RX 7000 and 9000 through community
   builds, Neural Rendering uses AI to add detail and texture. It changes the look of the picture rather than restoring
   the original, and it needs a lot of GPU power, so it stays off until you pick Custom (the general Auto never turns it on).
-- **HDR done right.** HDR10, HDR10+ and HLG stay HDR (in MPC-HC also Dolby Vision, profiles 7 and 8). On an
-  SDR display, HDR video is converted to fit your screen.
+- **HDR done right.** HDR10, HDR10+ and HLG stay HDR (in MPC-HC also Dolby Vision: profiles 7 and 8, and profile 5
+  converted to HDR10). On an SDR display, HDR video is converted to fit your screen.
 - **Made for animation.** In MPC-HC, PushMPC tells cartoons and anime from live action by looking at the picture
   itself and protects what matters in them: signs and credits drawn into the picture stay steady while the camera pans. On video taller than DVD size, Auto can use an anime upscaler for them in place of the graphics driver's
   Super Resolution, and you can always switch it on yourself (tested with 1080p video). If it would cost frame generation a step, Prefer visuals keeps the anime upscaler and Prefer smoothness keeps the extra frames.
@@ -182,7 +182,9 @@ PushMPC. In PotPlayer, choose MPC Video Renderer and a "copy-back" decoder (see 
 <details><summary><b>Do I need an HDR display?</b></summary>
 
 No. On an SDR display you get smoother motion and upscaling, and HDR video is converted to fit your screen. PushMPC
-keeps HDR10, HDR10+ and HLG in HDR, and in MPC-HC also Dolby Vision (profiles 7 and 8). In mpv 0.39 and newer,
+keeps HDR10, HDR10+ and HLG in HDR, and in MPC-HC also Dolby Vision (profiles 7 and 8, and profile 5 converted to
+HDR10). MPC Video Renderer uses the Dolby Vision data only with its "prefer Dolby Vision" option on; otherwise it
+shows the HDR10 picture, as plain MPC-HC does. In mpv 0.39 and newer,
 PushMPC reads each video's colour (SDR, HDR10 or HLG) from its very first frame, so HDR is recognised from the start.
 </details>
 
