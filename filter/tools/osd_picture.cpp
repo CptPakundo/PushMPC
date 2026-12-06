@@ -185,6 +185,87 @@ static bool GpuRender(const std::wstring& src, const OsdCb& cb, const std::vecto
     ctx->Unmap(stg.Get(), 0);
     return true;
 }
+// P904: the REAL HDR10 output offscreen: CS_RGB2Y416 (kHlsl as GpuRender), bound as the filter's SetComputeConstants / Dispatch for an
+// SDR pushcore output (cbuffer S: sdrIn = 1, itmOn = 0, itm2.x = 0 -> PushRgb = SdrToPq): t0 the still as RGBA8, t2 atlas, s0, b1 size,
+// b2 S, b5 O (b0 / b3 / b4 unbound: not read on this path), u3 R16G16B16A16_UNORM; out = 4 x uint16 per pixel (R = Cb, G = Y', B = Cr, A)
+static bool GpuRenderHdr(const std::wstring& src, const OsdCb& cb, const std::vector<uint8_t>& atlas, int aw, const std::vector<uint8_t>& bg,
+                         UINT w, UINT h, std::vector<uint16_t>& out, std::string& dev)
+{
+    std::ifstream f(src, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); const std::string all = ss.str();
+    const std::string m0 = "static const char* kHlsl = R\"(";
+    const size_t a = all.find(m0); const size_t b = a == std::string::npos ? a : all.find(")\";", a + m0.size());
+    if (a == std::string::npos || b == std::string::npos) { dev = "kHlsl markers not found"; return false; }
+    const std::string hlsl = all.substr(a + m0.size(), b - a - m0.size());
+    ComPtr<ID3D11Device> d3d; ComPtr<ID3D11DeviceContext> ctx;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, &ctx))) { dev = "no hardware D3D11 device"; return false; }
+    ComPtr<ID3DBlob> csb, err;
+    if (FAILED(D3DCompile(hlsl.data(), hlsl.size(), "pushmpcfilter", nullptr, nullptr, "CS_RGB2Y416", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &csb, &err))) {
+        if (err) printf("shader compile CS_RGB2Y416: %s\n", (const char*)err->GetBufferPointer());
+        dev = "CS compile failed"; return false;
+    }
+    ComPtr<ID3D11ComputeShader> cs; d3d->CreateComputeShader(csb->GetBufferPointer(), csb->GetBufferSize(), nullptr, &cs);
+    std::vector<uint8_t> rgba(size_t(w) * h * 4);
+    for (size_t i = 0; i < size_t(w) * h; ++i) { rgba[i * 4] = bg[i * 3 + 2]; rgba[i * 4 + 1] = bg[i * 3 + 1]; rgba[i * 4 + 2] = bg[i * 3]; rgba[i * 4 + 3] = 255; }
+    D3D11_TEXTURE2D_DESC td{ w, h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE };
+    D3D11_SUBRESOURCE_DATA sd{ rgba.data(), w * 4, 0 };
+    ComPtr<ID3D11Texture2D> t0; ComPtr<ID3D11ShaderResourceView> t0v;
+    if (FAILED(d3d->CreateTexture2D(&td, &sd, &t0)) || FAILED(d3d->CreateShaderResourceView(t0.Get(), nullptr, &t0v))) { dev = "t0 failed"; return false; }
+    D3D11_TEXTURE2D_DESC ad{ UINT(aw), UINT(kOsdAtlasCellH), 1, 1, DXGI_FORMAT_R8_UNORM, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE };
+    D3D11_SUBRESOURCE_DATA asd{ atlas.data(), UINT(aw), 0 };
+    ComPtr<ID3D11Texture2D> at; ComPtr<ID3D11ShaderResourceView> atv;
+    if (FAILED(d3d->CreateTexture2D(&ad, &asd, &at)) || FAILED(d3d->CreateShaderResourceView(at.Get(), nullptr, &atv))) { dev = "atlas failed"; return false; }
+    auto cbuf = [&](const void* data, UINT bytes, ComPtr<ID3D11Buffer>& o) {
+        D3D11_BUFFER_DESC d{}; d.ByteWidth = bytes; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(d3d->CreateBuffer(&d, nullptr, &o))) return false;
+        ctx->UpdateSubresource(o.Get(), 0, nullptr, data, 0, 0); return true;
+    };
+    const UINT size[4] = { w, h, 0, 0 };
+    struct { UINT w, h; float codeScale, sdrIn, srcSdr, dvP5, dvNorm, itmOn; float itm0[4], itm1[4], itm2[4]; } s{};
+    static_assert(sizeof(s) == 80, "cbuffer S: 80 bytes");
+    s.w = w; s.h = h; s.codeScale = 255.0f * 4.0f; s.sdrIn = 1.0f; s.dvNorm = 1.0f;
+    ComPtr<ID3D11Buffer> b1, b2, b5;
+    if (!cbuf(size, 16, b1) || !cbuf(&s, 80, b2) || !cbuf(&cb, UINT(sizeof(OsdCb)), b5)) { dev = "cbuffer failed"; return false; }
+    D3D11_SAMPLER_DESC smd{}; smd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    smd.AddressU = smd.AddressV = smd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; smd.MaxLOD = D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> smp; d3d->CreateSamplerState(&smd, &smp);
+    D3D11_TEXTURE2D_DESC od{ w, h, 1, 1, DXGI_FORMAT_R16G16B16A16_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS };
+    ComPtr<ID3D11Texture2D> ot; ComPtr<ID3D11UnorderedAccessView> ou;
+    if (FAILED(d3d->CreateTexture2D(&od, nullptr, &ot)) || FAILED(d3d->CreateUnorderedAccessView(ot.Get(), nullptr, &ou))) { dev = "u3 failed"; return false; }
+    ID3D11Buffer* cbs[6] = { nullptr, b1.Get(), b2.Get(), nullptr, nullptr, b5.Get() }; ctx->CSSetConstantBuffers(0, 6, cbs);
+    ID3D11ShaderResourceView* srv[3] = { t0v.Get(), nullptr, atv.Get() }; ctx->CSSetShaderResources(0, 3, srv);
+    ID3D11SamplerState* sp = smp.Get(); ctx->CSSetSamplers(0, 1, &sp);
+    ID3D11UnorderedAccessView* u = ou.Get(); ctx->CSSetUnorderedAccessViews(3, 1, &u, nullptr);
+    ctx->CSSetShader(cs.Get(), nullptr, 0);
+    ctx->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+    D3D11_TEXTURE2D_DESC st = od; st.Usage = D3D11_USAGE_STAGING; st.BindFlags = 0; st.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> stg;
+    if (FAILED(d3d->CreateTexture2D(&st, nullptr, &stg))) { dev = "staging failed"; return false; }
+    ctx->CopyResource(stg.Get(), ot.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx->Map(stg.Get(), 0, D3D11_MAP_READ, 0, &m))) { dev = "map failed"; return false; }
+    out.assign(size_t(w) * h * 4, 0);
+    for (UINT y = 0; y < h; ++y) std::memcpy(&out[size_t(y) * w * 4], static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch, size_t(w) * 8);
+    ctx->Unmap(stg.Get(), 0);
+    dev = "hardware";
+    return true;
+}
+// P904: the CPU PQ mirror (double, the shader's literal constants)
+static double PqOetfD(double y) { const double p = std::pow(std::max(y, 0.0), 0.1593017578125); return std::pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375); }
+static double PqEotfD(double e) { const double p = std::pow(std::clamp(e, 0.0, 1.0), 1.0 / 78.84375); return std::pow(std::max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125); }
+static const double kM709to2020[9] = { 0.6274, 0.3293, 0.0433, 0.0691, 0.9195, 0.0114, 0.0164, 0.0880, 0.8956 };
+static const double kM2020to709[9] = { 1.6605, -0.5876, -0.0728, -0.1246, 1.1329, -0.0083, -0.0182, -0.1006, 1.1187 };
+static void Mul3(const double* m, const double* v, double* o) { for (int r = 0; r < 3; ++r) o[r] = m[r * 3] * v[0] + m[r * 3 + 1] * v[1] + m[r * 3 + 2] * v[2]; }
+static void Enc2020D(const double* c, double* codes)   // R'G'B' PQ -> 10-bit studio Y, Cb, Cr (float, unrounded)
+{
+    const double y = c[0] * 0.2627 + c[1] * 0.6780 + c[2] * 0.0593;
+    codes[0] = 64.0 + 876.0 * y; codes[1] = 512.0 + 896.0 * (c[2] - y) / 1.8814; codes[2] = 512.0 + 896.0 * (c[0] - y) / 1.4746;
+}
+static void DecodeY416A(const uint16_t* q, float nits[3])   // decode path A: closed form; q = (Cb, Y', Cr, A) 16-bit -> BT.2020 RGB nits
+{
+    const double Y = (q[1] / 64.0 - 64.0) / 876.0, Cb = (q[0] / 64.0 - 512.0) / 896.0, Cr = (q[2] / 64.0 - 512.0) / 896.0;
+    const double R = Y + 1.4746 * Cr, B = Y + 1.8814 * Cb, G = (Y - 0.2627 * R - 0.0593 * B) / 0.6780;
+    nits[0] = float(PqEotfD(R) * 10000.0); nits[1] = float(PqEotfD(G) * 10000.0); nits[2] = float(PqEotfD(B) * 10000.0);
+}
 
 int wmain(int argc, wchar_t** argv)
 {
@@ -403,11 +484,14 @@ int wmain(int argc, wchar_t** argv)
     float gpal[int(OsdCol::Count)][3];   // P884: osdPal in this buffer's BGR order, for OsdGraphDraw
     for (int i = 0; i < int(OsdCol::Count); ++i) for (int k = 0; k < 3; ++k) gpal[i][k] = kOsdPalette[i][2 - k];
     std::vector<float> oldLab, newLab; size_t boxPx = 0, capHits = 0;
+    // P904: recorded for the HDR mirror (no SDR value depends on them): in the rounded box, text coverage, colour index
+    std::vector<uint8_t> hIn(size_t(w) * h, 0), hCol(size_t(w) * h, 0); std::vector<float> hCov(size_t(w) * h, 0.0f);
     if (!lo.lines.empty())
         for (UINT y = UINT(lo.box[1]); y < h && float(y) + 0.5f < lo.box[3]; ++y)
             for (UINT x = UINT(lo.box[0]); x < w && float(x) + 0.5f < lo.box[2]; ++x) {
                 const float px = x + 0.5f, py = y + 0.5f;
                 if (!OsdInRoundedBox(lo.box, lo.style[2], px, py)) continue;   // P871: rounded corners (outside = the still, untouched, not counted)
+                hIn[size_t(y) * w + x] = 1;   // P904 (graph pixels keep cov 0: the PQ OsdApply skips the graph, no text row there)
                 uint8_t* p = &img[(size_t(y) * w + x) * 3];
                 float c[3] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f };
                 const float oldY = yLin(c[0] * 0.4f, c[1] * 0.4f, c[2] * 0.4f);
@@ -432,6 +516,7 @@ int wmain(int argc, wchar_t** argv)
                         }
                     }
                 }
+                hCov[size_t(y) * w + x] = cov; hCol[size_t(y) * w + x] = uint8_t(col);   // P904
                 if (cov == 0.0f && px < labelColX) { oldLab.push_back(oldY); newLab.push_back(yLin(c[0], c[1], c[2])); }
                 // BGR order here; colour 0 = the 0.93 white, as before
                 const float ink[3] = { kOsdPalette[col][2], kOsdPalette[col][1], kOsdPalette[col][0] };
@@ -521,6 +606,86 @@ int wmain(int argc, wchar_t** argv)
         SavePng(named(L"-diff", L".png"), heat, w, h);
         cropSave(gpu, lo.box, 8, L"-gpu-box"); cropSave(heat, lo.box, 8, L"-diff-box");
         if (ggeom.scale[3] > 0.5f) { cropSave(gpu, lo.graph, 8, L"-gpu-graph"); cropSave(heat, lo.graph, 8, L"-diff-graph"); }
+        // P904: the HDR arm (PM_P904_HDR=1): CS_RGB2Y416 vs the CPU PQ mirror; PM_P904_HDRPERTURB=1 = known-answer (mirror white 209 nits)
+        bool hdrArm = false, hdrPerturb = false;
+        { char pv[8] = {}; size_t pn = 0; hdrArm = getenv_s(&pn, pv, sizeof pv, "PM_P904_HDR") == 0 && pn > 1 && pv[0] == '1'; }
+        { char pv[8] = {}; size_t pn = 0; hdrPerturb = getenv_s(&pn, pv, sizeof pv, "PM_P904_HDRPERTURB") == 0 && pn > 1 && pv[0] == '1'; }
+        if (hdrArm) {
+            std::vector<uint16_t> hz, ho; std::string hd;
+            if (!GpuRenderHdr(src, *zero, atlas, aw, bg, w, h, hz, hd) || !GpuRenderHdr(src, *cb, atlas, aw, bg, w, h, ho, hd)) { printf("HDR GPU FAIL: %s\n", hd.c_str()); return 7; }
+            if (hdrPerturb) printf("HDR PERTURB: CPU mirror white 209 nits (known-answer arm)\n");
+            // S1 identity: outside the box rect the OSD render == the zero-cbuffer render, exactly
+            int s1 = 0;
+            for (UINT y = 0; y < h; ++y)
+                for (UINT x = 0; x < w; ++x) {
+                    const float px = x + 0.5f, py = y + 0.5f;
+                    if (px >= lo.box[0] && px < lo.box[2] && py >= lo.box[1] && py < lo.box[3]) continue;
+                    for (int k = 0; k < 4; ++k) { const size_t i = (size_t(y) * w + x) * 4 + k; s1 = std::max(s1, std::abs(int(ho[i]) - int(hz[i]))); }
+                }
+            // the CPU mirror inks (RGB, PQ): colour 0 = the white; others as OsdApply
+            const double white = PqOetfD((hdrPerturb ? 209.0 : 203.0) / 10000.0);
+            double ink[int(OsdCol::Count)][3];
+            for (int c = 0; c < int(OsdCol::Count); ++c) {
+                if (c == 0) { ink[c][0] = ink[c][1] = ink[c][2] = white; continue; }
+                double v[3], l[3];
+                for (int k = 0; k < 3; ++k) v[k] = std::pow(std::clamp(double(kOsdPalette[c][k]) / 0.93, 0.0, 1.0), 2.2);
+                Mul3(kM709to2020, v, l);
+                for (int k = 0; k < 3; ++k) ink[c][k] = PqOetfD(l[k] * 203.0 / 10000.0);
+            }
+            const double cap = 0.03 * 203.0 / 10000.0;
+            double s2 = 0.0;                                   // pass-through floor, 10-bit codes
+            double cls[3][3] = {}, clsN[3] = {}; size_t clsC[3] = {};   // per class (A cov 0, B cov 1, C edge): max |d| codes Y/Cb/Cr, max |d| nits
+            const int qc[3] = { 1, 0, 2 };                     // Y416 channel of Y, Cb, Cr
+            for (size_t i = 0; i < size_t(w) * h; ++i) {
+                double c[3] = { bg[i * 3 + 2] / 255.0, bg[i * 3 + 1] / 255.0, bg[i * 3] / 255.0 }, l[3], e[3], codes[3];
+                for (int k = 0; k < 3; ++k) c[k] = std::pow(c[k], 2.4);
+                Mul3(kM709to2020, c, l);
+                for (int k = 0; k < 3; ++k) e[k] = PqOetfD(l[k] * 203.0 / 10000.0);
+                Enc2020D(e, codes);
+                for (int k = 0; k < 3; ++k) s2 = std::max(s2, std::fabs(hz[i * 4 + qc[k]] / 64.0 - codes[k]));
+                if (!hIn[i]) continue;
+                double lin[3]; for (int k = 0; k < 3; ++k) lin[k] = PqEotfD(e[k]) * 0.10;
+                const double m = std::max(std::max(lin[0], lin[1]), lin[2]);
+                if (m > cap) for (int k = 0; k < 3; ++k) lin[k] *= cap / m;
+                const double cov = hCov[i]; const int col = hCol[i];
+                for (int k = 0; k < 3; ++k) { e[k] = PqOetfD(lin[k]); e[k] = e[k] + (ink[col][k] - e[k]) * cov; }
+                Enc2020D(e, codes);
+                const int cl = cov <= 0.0 ? 0 : cov > 0.999 ? 1 : 2; ++clsC[cl];
+                float gn[3]; DecodeY416A(&ho[i * 4], gn);
+                for (int k = 0; k < 3; ++k) {
+                    cls[cl][k] = std::max(cls[cl][k], std::fabs(ho[i * 4 + qc[k]] / 64.0 - codes[k]));
+                    clsN[cl] = std::max(clsN[cl], std::fabs(double(gn[k]) - PqEotfD(e[k]) * 10000.0));
+                }
+            }
+            printf("HDR device: %s; S1 identity (outside the box rect, OSD vs zero cbuffer, 16-bit): max-abs %d -> %s\n", hd.c_str(), s1, s1 == 0 ? "PASS" : "FAIL");
+            printf("HDR S2 pass-through floor (zero cbuffer GPU vs CPU SdrToPq, whole frame): max |d| %.4f 10-bit codes -> %s\n", s2, s2 <= 0.5 ? "PASS" : "FAIL");
+            const char* cn[3] = { "A panel (cov 0)", "B full ink (cov 1)", "C glyph edge (0<cov<1)" };
+            for (int c = 0; c < 3; ++c)
+                printf("HDR box class %s: %zu px, max |d| 10-bit codes Y %.4f Cb %.4f Cr %.4f, max |d| nits (BT.2020 RGB, decode A) %.4f\n",
+                       cn[c], clsC[c], cls[c][0], cls[c][1], cls[c][2], clsN[c]);
+            for (double T : { 0.25, 0.5, 1.0, 2.0, 4.0 })
+                printf("HDR ladder T %.2f codes = %.3f nits on the 203-nit white (Y step)\n", T, PqEotfD(PqOetfD(0.0203) + T / 876.0) * 10000.0 - 203.0);
+            gpuOk = gpuOk && s1 == 0 && s2 <= 0.5;
+            // dumps for the decode cross-check (box crop + 8 px): raw Y416 (uint16 x4) + decode-A nits (float32 x3); the SDR view + heat
+            const int x0 = std::max(0, int(lo.box[0]) - 8), y0 = std::max(0, int(lo.box[1]) - 8), x1 = std::min(int(w), int(lo.box[2]) + 8), y1 = std::min(int(h), int(lo.box[3]) + 8);
+            if (x1 > x0 && y1 > y0) {
+                const size_t cw = size_t(x1 - x0), ch = size_t(y1 - y0);
+                std::vector<uint16_t> rq(cw * ch * 4); std::vector<float> rn(cw * ch * 3); std::vector<uint8_t> view(cw * ch * 3);
+                for (int y = y0; y < y1; ++y)
+                    for (int x = x0; x < x1; ++x) {
+                        const size_t si = size_t(y) * w + x, di = size_t(y - y0) * cw + size_t(x - x0);
+                        std::copy_n(&ho[si * 4], 4, &rq[di * 4]);
+                        float n[3]; DecodeY416A(&ho[si * 4], n); std::copy_n(n, 3, &rn[di * 3]);
+                        double n2[3] = { n[0], n[1], n[2] }, v[3]; Mul3(kM2020to709, n2, v);
+                        for (int k = 0; k < 3; ++k) view[di * 3 + 2 - k] = uint8_t(std::pow(std::clamp(v[k] / 203.0, 0.0, 1.0), 1.0 / 2.2) * 255.0 + 0.5);
+                    }
+                const std::wstring rqp = named(L"-hdr-y416-box", L".raw"), rnp = named(L"-hdr-nitsA-box", L".f32");
+                { std::ofstream o(rqp, std::ios::binary); o.write(reinterpret_cast<const char*>(rq.data()), std::streamsize(rq.size() * 2)); }
+                { std::ofstream o(rnp, std::ios::binary); o.write(reinterpret_cast<const char*>(rn.data()), std::streamsize(rn.size() * 4)); }
+                printf("HDR box crop %zux%zu at %d,%d: raw + nitsA written; SDR view (2020->709, /203, clip 1, pow 1/2.2): %s\n", cw, ch, x0, y0,
+                       SavePng(named(L"-hdr-sdrview-box", L".png"), view, UINT(cw), UINT(ch)) ? "PNG-OK" : "FAIL");
+            }
+        }
     }
     CoUninitialize();
     return ok && gpuOk ? 0 : 4;
