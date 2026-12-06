@@ -16,6 +16,8 @@ void *pm_comb_new(void);
 /* one frame's luma (bps 1 or 2 bytes per sample; shift: what takes a sample to 8 bits); returns the verdict so far */
 int pm_comb_push(void *c, const void *luma, ptrdiff_t stride_bytes, int width, int height, int bps, int shift);
 void pm_comb_counts(void *c, int *measured, int *combed);
+/* the field order judged so far: judged frames, of them top field first, bottom field first */
+void pm_comb_order(void *c, int *judged, int *top, int *bottom);
 /* telecine (2:3 pulldown, pushmpc/cadence_detect.h), measured on the same frames: PM_CADENCE_*; phase: the first of the two
  * combed positions of the cycle of five (frame index % 5, counted from the first frame pushed); tff: the field order
  * measured; frames: the frames pushed so far (the next one has position frames % 5) */

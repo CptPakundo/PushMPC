@@ -1657,9 +1657,17 @@ inline std::vector<uint32_t> PackedClipRef(const T* y, ptrdiff_t yStride, const 
 // R = sum |Y[y-1] - 2Y[y] + Y[y+1]| / sum |Y[y-2] - 2Y[y] + Y[y+2]| over pixels that moved against the frame before.
 // Progressive pictures are smooth at one-line distance (R 0.35-0.66 on 51 titles, one frame in 2237 above 1.0);
 // two fields from different moments disagree line by line (woven 50/60p captures: R 1.4-4.3, 92 % of frames > 1.0).
+// R alone misses interlaced video whose opening moves softly (R < 1 on most of the first 24 moving frames), so the verdict
+// comes from the field order instead (FFmpeg idet's measure): per moving frame, how well the lines of each parity are
+// predicted by the frame before and by the frame after. Woven fields side with one neighbour per parity (one field order
+// on 440 of 448 frames of a 60p clip woven to 60i); progressive pictures side with neither (0.16 % of 6873 moving frames on the title set,
+// never 12 in any 24). Interlaced = one field order on half or more of the first kNeed moving frames, and the other order on
+// at most a third as many (real weaves show 24/0, telecine 15/0; a bob alternates parity and can reach 12/12, which stays
+// progressive); R stays as a count.
 class CombMeter {
 public:
     static constexpr float kCombR = 1.0f;
+    static constexpr float kParityT = 1.10f;   // one parity's prediction error this far above the other's = that field order
     static constexpr int kNeed = 24;           // measurable (moving) frames for a verdict
     // the routes that measure while playing (the DirectShow filter, mpv, VLC): a still picture shows no combing whatever
     // its fields, so after this many frames without a verdict (~10 s) the stream counts as progressive. The routes that
@@ -1671,8 +1679,13 @@ public:
     Verdict verdict() const { return m_v; }
     int measured() const { return m_n; }
     int combed() const { return m_comb; }
+    // the field-order counts the verdict is made of: moving frames judged, and those that sided with top / bottom field first
+    int parityMeasured() const { return m_pn; }
+    int topFirst() const { return m_tff; }
+    int bottomFirst() const { return m_bff; }
     // y: luma of one frame (8-bit, or 16-bit words: shift = bits to drop for 8-bit codes); a centre crop of at most
-    // 1280 x 720 is read (field parity kept: the crop starts on an even line)
+    // 1280 x 720 is read (field parity kept: the crop starts on an even line). The field order of a frame needs the frame
+    // after it, so a frame is judged when the next one arrives.
     template <class T>
     Verdict Push(const T* y, ptrdiff_t stride, int w, int h, int shift = 0)
     {
@@ -1690,17 +1703,34 @@ public:
                     d1 += std::abs(int(cur[i - cw]) - 2 * int(cur[i]) + int(cur[i + cw]));
                     d2 += std::abs(int(cur[i - 2 * size_t(cw)]) - 2 * int(cur[i]) + int(cur[i + 2 * size_t(cw)]));
                 }
+            if (moving >= 2000) { ++m_n; m_comb += d1 / (d2 + 1e-6) > kCombR; }
+        }
+        if (m_prev2.size() == cur.size() && m_prev.size() == cur.size()) {
+            // the middle frame m_prev against its neighbours: a = Y[y-1] + Y[y+1] of the middle frame, compared with 2 Y[y] of
+            // the frame before (p) and after (n); even lines vs p plus odd lines vs n (a0), and the other way round (a1)
+            const uint8_t *p = m_prev2.data(), *m = m_prev.data(), *n = cur.data();
+            double a0 = 0, a1 = 0; size_t moving = 0;
+            for (int r = 1; r + 1 < chh; ++r)
+                for (int c = 0; c < cw; ++c) {
+                    const size_t i = size_t(r) * cw + c;
+                    if (std::abs(int(m[i]) - int(p[i])) <= 6) continue;
+                    ++moving;
+                    const int a = int(m[i - cw]) + int(m[i + cw]), ep = std::abs(a - 2 * int(p[i])), en = std::abs(a - 2 * int(n[i]));
+                    if (r & 1) { a0 += en; a1 += ep; } else { a0 += ep; a1 += en; }
+                }
             if (moving >= 2000) {
-                ++m_n; m_comb += d1 / (d2 + 1e-6) > kCombR;
-                if (m_n >= kNeed) m_v = m_comb * 2 >= m_n ? kInterlaced : kProgressive;
+                ++m_pn; m_tff += a0 > kParityT * a1; m_bff += a1 > kParityT * a0;
+                const int dom = std::max(m_tff, m_bff), other = std::min(m_tff, m_bff);
+                if (m_pn >= kNeed) m_v = dom * 2 >= m_pn && other * 3 <= dom ? kInterlaced : kProgressive;
             }
         }
+        m_prev2.swap(m_prev);
         m_prev.swap(cur);
         return m_v;
     }
 private:
-    std::vector<uint8_t> m_prev;
-    int m_n = 0, m_comb = 0;
+    std::vector<uint8_t> m_prev, m_prev2;
+    int m_n = 0, m_comb = 0, m_pn = 0, m_tff = 0, m_bff = 0;
     Verdict m_v = kMeasuring;
 };
 

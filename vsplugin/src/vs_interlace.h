@@ -65,13 +65,19 @@ inline int FieldBased(const VSAPI* a, const VSFrame* f)
     const int64_t v = a->mapGetInt(a->getFramePropertiesRO(f), "_FieldBased", 0, &e);
     return e ? -1 : int(v);
 }
-inline std::string IlWhy(int combed, int measured)
+// the field order the meter judged ("" when not known, e.g. a verdict remembered from an earlier instance)
+inline std::string OrderWhy(int top, int bottom, int judged)
 {
-    return std::format("interlaced input (field combing measured on {} of {} moving frames)", combed, measured);
+    return judged < 0 ? std::string() : std::format("; field order: top first on {}, bottom first on {} of {} judged frames", top, bottom, judged);
+}
+inline std::string IlWhy(int combed, int measured, int top = 0, int bottom = 0, int judged = -1)
+{
+    return std::format("interlaced input (field combing measured on {} of {} moving frames{})", combed, measured, OrderWhy(top, bottom, judged));
 }
 inline std::string ProgressiveWhy(const CombMeter& c, CombMeter::Verdict v, int flagged, int seen)
 {
-    return std::format("progressive (measured): {} of {} moving frames combed{}; flags said {} of {} frames interlaced", c.combed(), c.measured(),
+    return std::format("progressive (measured): {} of {} moving frames combed (field order: top first on {}, bottom first on {} of {} judged frames){}; flags said {} of {} frames interlaced",
+                       c.combed(), c.measured(), c.topFirst(), c.bottomFirst(), c.parityMeasured(),
                        v == CombMeter::kMeasuring ? " (too little motion to tell: treated as progressive)" : "", flagged, seen);
 }
 inline void RememberInterlace(const std::string& key, int il, int measured, int combed)
@@ -120,7 +126,7 @@ struct IlWatch {
                                               cad.combed(), cad.measured(), 100 * cad.phaseShare(), cad.phase(), (cad.phase() + 1) % 5,
                                               cad.topFieldFirst() ? "top field first" : "bottom field first");
         if (telecine) Log(tcWhy + "; pushmpc.lua puts field matching and decimation in front of the filter");
-        else if (il) Log("interlaced: " + IlWhy(comb.combed(), comb.measured()));
+        else if (il) Log("interlaced: " + IlWhy(comb.combed(), comb.measured(), comb.topFirst(), comb.bottomFirst(), comb.parityMeasured()));
         else Log(ProgressiveWhy(comb, v, flagged, seen));
         const bool reload = telecine || il != aside;
         if (reload && !telecine) Log(il ? "interlaced: this instance generates frames; pushmpc.lua deinterlaces the stream (mpv's own deinterlacer, double rate) or lets the next instance pass it through"
@@ -129,7 +135,7 @@ struct IlWatch {
         if (FILE* sf = std::fopen(StatusPath().c_str(), "w")) {
             std::fprintf(sf, "fps=%.4f\ndeclared=%.4f\nclass=%d\nclass_name=%s\ncg=%d\nreload=0\ninterlaced=%d\ntelecine=%d\ntelecine_order=%s\ninterlace_reload=%d\nwhy=%s\n", m.fps, declared, m.cls,
                          pushmpc::content::ClassName(m.cls), m.cg ? 1 : 0, il ? kIlInterlaced : kIlProgressive, telecine ? 1 : 0, cad.topFieldFirst() ? "tff" : "bff", reload ? 1 : 0,
-                         (telecine ? tcWhy : il ? IlWhy(comb.combed(), comb.measured()) : ProgressiveWhy(comb, v, flagged, seen)).c_str());
+                         (telecine ? tcWhy : il ? IlWhy(comb.combed(), comb.measured(), comb.topFirst(), comb.bottomFirst(), comb.parityMeasured()) : ProgressiveWhy(comb, v, flagged, seen)).c_str());
             std::fclose(sf);
         }
     }
@@ -137,7 +143,7 @@ struct IlWatch {
 
 // the first frames of a clip of known length, read at once: the combing and the cadence on the same frames until both
 // have a verdict (InterlaceMeter: telecine wins), at most the look's budget, then Finish() (a short clip, a still)
-struct IlProbe { InterlaceMeter::Verdict v = InterlaceMeter::kMeasuring; int measured = 0, combed = 0, seen = 0, flagged = 0, firstFb = -1; bool still = false; std::string error, cadence; };
+struct IlProbe { InterlaceMeter::Verdict v = InterlaceMeter::kMeasuring; int measured = 0, combed = 0, top = 0, bottom = 0, judged = 0, seen = 0, flagged = 0, firstFb = -1; bool still = false; std::string error, cadence; };
 inline IlProbe ProbeInterlace(VSNode* node, const VSAPI* a)
 {
     IlProbe r;
@@ -156,6 +162,7 @@ inline IlProbe ProbeInterlace(VSNode* node, const VSAPI* a)
         a->freeFrame(f);
     }
     r.v = im.Finish(); r.measured = im.measured(); r.combed = im.combed(); r.still = im.still();
+    r.top = im.comb().topFirst(); r.bottom = im.comb().bottomFirst(); r.judged = im.comb().parityMeasured();
     if (r.v == InterlaceMeter::kTelecine) {
         const auto& c = im.cadence();
         r.cadence = std::format("{} of {} moving frames combed, {:.0f} % of them on phases {}-{} of the cycle of five, {}", c.combed(), c.measured(),
@@ -196,11 +203,12 @@ inline IlDecision DecideInterlace(VSNode* node, VSCore* core, const VSAPI* a)
                         "the script first, e.g. VIVTC's VFM + VDecimate, for frame generation on the film's own frames); _FieldBased {} on frame 0, {} of {} "
                         "frames flagged (a prior)", d.why, vi->numFrames, vi->fpsNum, vi->fpsDen, p.firstFb, p.flagged, p.seen));
     } else if (d.aside) {
-        d.why = IlWhy(p.combed, p.measured);
+        d.why = IlWhy(p.combed, p.measured, p.top, p.bottom, p.judged);
         Log(std::format("interlaced: {}: the clip passes through unchanged ({} frames at {}/{} fps); _FieldBased {} on frame 0, {} of {} frames flagged (a prior)", d.why,
                         vi->numFrames, vi->fpsNum, vi->fpsDen, p.firstFb, p.flagged, p.seen));
     } else {
-        Log(std::format("progressive (measured): {} of {} moving frames combed{} in the first {} frames; _FieldBased {} on frame 0, {} flagged interlaced (a prior){}", p.combed, p.measured,
+        Log(std::format("progressive (measured): {} of {} moving frames combed (field order: top first on {}, bottom first on {} of {} judged frames){} in the first {} frames; _FieldBased {} on frame 0, {} flagged interlaced (a prior){}",
+                        p.combed, p.measured, p.top, p.bottom, p.judged,
                         p.still ? " (too little motion to tell: treated as progressive)" : "", p.seen, p.firstFb, p.flagged,
                         p.error.empty() ? std::string() : "; reading stopped: " + p.error));
     }
