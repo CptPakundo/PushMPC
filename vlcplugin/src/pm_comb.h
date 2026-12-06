@@ -32,6 +32,19 @@ int pm_comb_skipped(void *c);
 #define PM_CADENCE_TELECINE 2
 int pm_comb_cadence(void *c, int *measured, int *combed, int *phase, int *tff, int *frames);
 void pm_comb_free(void *c);
+/* after a seek a telecine verdict waits for its cycle's position again (pushmpc_vlc.c Flush). A measurement with no
+ * evidence against telecine does not overturn it: the cadence's NONE at the give-up is forced even with 0 moving frames,
+ * a share-rule NONE stops counting at its verdict (moving frames from 40, under 120), and telecine combs under half the
+ * frames (comb PROGRESSIVE). Only a comb INTERLACED verdict, a new TELECINE verdict or 120 cadence moving frames without
+ * the pattern decide at once; the prior is measured again at most PM_IL_PRIOR_REARMS times, then the give-up's verdict is
+ * taken. prior: a telecine verdict is pending; rearms: measurements started again for it; v: the comb verdict; cad /
+ * cad_measured: pm_comb_cadence's verdict and moving frames. Returns 1: keep the prior and measure again, 0: decide */
+#define PM_IL_PRIOR_NEED 120
+#define PM_IL_PRIOR_REARMS 3
+static inline int pm_il_keep_prior(int prior, int rearms, int v, int cad, int cad_measured)
+{
+    return prior && rearms < PM_IL_PRIOR_REARMS && cad != PM_CADENCE_TELECINE && v != PM_COMB_INTERLACED && cad_measured < PM_IL_PRIOR_NEED;
+}
 #ifdef __cplusplus
 }
 #endif

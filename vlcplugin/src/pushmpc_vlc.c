@@ -526,6 +526,8 @@ struct filter_sys_t {
     /* telecine (pm_comb_cadence, pm_ivtc.h): the phase and field order measured, the pulldown removal, its watchdog */
     bool il_telecine, il_ivtc, il_ivtc_tried;
     int il_phase, il_tff, il_cad_frames;
+    bool il_tc_prior, il_tc_noted;   /* after a seek: the telecine verdict waits for its cycle again (pm_il_keep_prior); its keep logged */
+    int il_tc_rearms;                /* measurements started again for that prior */
     pm_ivtc *ivtc;
     void *ivtc_watch;
     mtime_t ivtc_date, ivtc_last;
@@ -1007,6 +1009,20 @@ static void IlDecide(filter_t *f, struct filter_sys_t *sys, int v)
     int cm = 0, cc = 0, ph = 0, tff = 1, fr = 0;
     const int cad = pm_comb_cadence(sys->comb, &cm, &cc, &ph, &tff, &fr);
     if ((v == PM_COMB_MEASURING || cad == PM_CADENCE_MEASURING) && sys->il_seen < PM_COMB_GIVE_UP) return;
+    /* after a seek (Flush): a measurement with no evidence against the earlier telecine verdict keeps it and starts again */
+    if (pm_il_keep_prior(sys->il_tc_prior, sys->il_tc_rearms, v, cad, cm)) {
+        if (!sys->il_tc_noted)
+            msg_Info(f, "PushMPC: telecine: no evidence after the seek (%d cadence moving frames%s): the earlier telecine verdict stands, its cycle looked for again",
+                     cm, v == PM_COMB_MEASURING ? "; a still, or doubled-ambiguous frames" : "");
+        sys->il_tc_noted = true;
+        sys->il_tc_rearms++;
+        pm_comb_free(sys->comb); sys->comb = NULL;   /* IlBegin starts a new meter with the next picture */
+        sys->il_seen = sys->il_flagged = 0;
+        return;
+    }
+    if (pm_il_keep_prior(sys->il_tc_prior, 0, v, cad, cm))
+        msg_Info(f, "PushMPC: telecine: still no evidence after %d measurements since the seek: the give-up's verdict is taken", sys->il_tc_rearms + 1);
+    sys->il_tc_prior = false; sys->il_tc_noted = false;
     if (cad == PM_CADENCE_TELECINE) {
         msg_Info(f, "PushMPC: telecine: 2:3 pulldown measured (%d of %d moving frames combed, on positions %d-%d of the cycle of five, %s)", cc, cm, ph, (ph + 1) % 5,
                  tff ? "top field first" : "bottom field first");
@@ -2340,9 +2356,13 @@ static void Flush(filter_t *f)
     PcLagDrop(sys);
     sys->content_disc = true;            /* the detector's window starts over (its decision stays) */
     if (sys->deint) pm_deint_reset(sys->deint);   /* the deinterlacer's neighbours start over */
-    if (sys->ivtc) {   /* the cycle's position is lost: the cadence is measured again (the pictures generate as they are meanwhile) */
-        pm_ivtc_free(sys->ivtc); sys->ivtc = NULL;
+    if (sys->ivtc || sys->il_tc_prior) {   /* the cycle's position is lost: the cadence is measured again (the pictures generate as they are meanwhile);
+                                            * the telecine verdict stays a prior until the pictures give evidence against it (IlDecide) */
+        if (sys->ivtc) { sys->il_tc_rearms = 0; sys->il_tc_noted = false; }   /* a new prior (a seek while one waits keeps its count) */
+        sys->il_tc_prior = true;
+        if (sys->ivtc) { pm_ivtc_free(sys->ivtc); sys->ivtc = NULL; }
         if (sys->ivtc_watch) { pm_comb_free(sys->ivtc_watch); sys->ivtc_watch = NULL; }
+        if (sys->comb) { pm_comb_free(sys->comb); sys->comb = NULL; }   /* no measurement spans the seek */
         sys->il_ivtc = false; sys->il_telecine = false; sys->il_ivtc_tried = false;
         sys->il_done = false; sys->il_seen = sys->il_flagged = 0;
         if (sys->il_src_fps > 0) { sys->fs_fps = sys->il_src_fps; sys->k = sys->il_src_k; sys->nominal_dt = (mtime_t)(CLOCK_FREQ / sys->il_src_fps); }
