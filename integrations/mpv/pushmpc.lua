@@ -809,10 +809,10 @@ do
     local function info(p) local ok, i = pcall(utils.file_info, p); return ok and i or nil end
     local function run(args) mp.command_native_async({ name = "subprocess", playback_only = false, detach = true, args = args }, function() end) end
     if is_windows and os.getenv("LOCALAPPDATA") then
-        local base = os.getenv("LOCALAPPDATA") .. "\PushMPC"
-        local script = base .. "\filter\pushmpc-install.ps1"
-        if info(script) and (info(base .. "\libmpv-swap\libmpv.json") or info(base .. "\plex\plex.json") or info(base .. "\plexnative\pushmpc-plex-native.ps1")) then
-            local ps = (os.getenv("SystemRoot") or "C:\Windows") .. "\System32\WindowsPowerShell\v1.0\powershell.exe"
+        local base = os.getenv("LOCALAPPDATA") .. "\\PushMPC"
+        local script = base .. "\\filter\\pushmpc-install.ps1"
+        if info(script) and (info(base .. "\\libmpv-swap\\libmpv.json") or info(base .. "\\plex\\plex.json") or info(base .. "\\plexnative\\pushmpc-plex-native.ps1")) then
+            local ps = (os.getenv("SystemRoot") or "C:\\Windows") .. "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
             run({ ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", script, "recheck", "-InstallDir", base })
             msg.verbose("route re-check started (pushmpc-install.ps1 recheck)")
         end
