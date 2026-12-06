@@ -7,6 +7,8 @@
 #                 TensorRT-RTX EP, capture mode for the players without a native route, a sandbox dry run of Repair and
 #                 Update that writes nothing (U-1), then the uninstall leaves
 #                 nothing behind (registry, Start menu, files) and the players' settings as they were
+#   win-vendor-swap  Setup /S on a simulated RTX 4090, then Repair on a simulated RX 7900 XTX: AMD's runtime package and
+#                 FSR SDK 2.4.0 really downloaded, the runtime manifest and gpu-vendor row say AMD
 #   linux-setup   setup.sh in Arch with mpv, VLC, Kodi, Celluloid, SMPlayer from pacman: the plugin built from this
 #                 commit, detection, the engine choice, auto-plan.txt, mpv playing through the installed block, then
 #                 the uninstall restores HOME byte for byte
@@ -485,6 +487,92 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: win-setup-logs, path: "${{ runner.temp }}/*.txt\n${{ runner.temp }}/pushmpc-logs\n${{ runner.temp }}/pushmpc-logs2\n${{ runner.temp }}/snap" }
+
+  # A graphics card swapped NVIDIA -> AMD, with the real downloads: Setup /S on a simulated RTX 4090 (NVIDIA's runtime
+  # package from Veyra's release), then Repair on a simulated RX 7900 XTX must take AMD's runtime package (real download,
+  # about 960 MB), AMD FSR SDK 2.4.0 from AMD's repository (pinned, signature-checked), and say so: the runtime manifest's
+  # vendor, the "graphics card changed" log line, gpu-vendor's plan row, the FSR self-test value. The runner has no GPU: PUSHMPC_TEST_GPU
+  # stands in for the adapter as in win-setup.
+  win-vendor-swap:
+    needs: [autoplan, release]
+    if: always() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'failure' || inputs.release_run != '')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with:
+          name: pushmpc-release
+          path: '${{ runner.temp }}/release'
+          run-id: '${{ inputs.release_run || github.run_id }}'
+          github-token: '${{ github.token }}'
+      - name: Setup /S on a simulated RTX 4090 (NVIDIA's runtime package)
+        timeout-minutes: 25
+        env: { PUSHMPC_TEST_GPU: '10DE:2684:NVIDIA GeForce RTX 4090' }
+        run: |
+          $log = "$env:RUNNER_TEMP\swap.txt"
+          # as win-setup: Setup's PowerShell 5.1 without pwsh's module path; PushMPC's own mpv (--mpv-build, the artifact's zip)
+          # so the install has a player route even with no player installed on this runner
+          $keep = $env:PSModulePath; Remove-Item Env:PSModulePath
+          $env:PUSHMPC_MPVBUILD_ZIP = (Get-ChildItem "$env:RUNNER_TEMP\release" -Filter 'PushMPC-mpv-windows-*.zip' | Select-Object -First 1).FullName
+          $p = Start-Process "$env:RUNNER_TEMP\release\PushMPC-Setup.exe" -ArgumentList '/S', '--mpv-build' -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\setup-out.txt"
+          $env:PSModulePath = $keep
+          if (-not $p.WaitForExit(1400000)) { $p.Kill(); throw 'Setup timed out' }
+          "Setup exit $($p.ExitCode)" | Tee-Object -Append $log
+          $m = "$env:LOCALAPPDATA\PushMPC\runtime\manifest.txt"
+          $v = (Select-String -Path $m -Pattern '^vendor=(.+)$' -ErrorAction SilentlyContinue | Select-Object -First 1)
+          "after Setup: runtime vendor $(if ($v) { $v.Matches[0].Groups[1].Value } else { '(none)' })" | Tee-Object -Append $log
+          if ($p.ExitCode -ne 0) { throw "Setup exit $($p.ExitCode)" }
+          if (-not $v -or $v.Matches[0].Groups[1].Value -ne 'NVIDIA') { throw 'Setup on an RTX 4090 did not install NVIDIA''s runtime package' }
+      - name: Repair on a simulated RX 7900 XTX swaps in AMD's runtime package and FSR SDK 2.4.0
+        timeout-minutes: 30
+        env: { PUSHMPC_TEST_GPU: '1002:744C:AMD Radeon RX 7900 XTX' }
+        run: |
+          $log = "$env:RUNNER_TEMP\swap.txt"; $pm = "$env:LOCALAPPDATA\PushMPC"
+          $plan = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$pm\filter\pushmpc-install.ps1" gpu-vendor -Machine 2>&1 | Out-String)
+          "gpu-vendor before Repair: $(($plan -split "`r?`n" | Where-Object { $_ -match 'plan\|' }) -join ' ')" | Tee-Object -Append $log
+          $keep = $env:PSModulePath; Remove-Item Env:PSModulePath
+          $p = Start-Process "$pm\PushMpcSetup.exe" -ArgumentList '--repair', '--quiet' -PassThru
+          $env:PSModulePath = $keep
+          if (-not $p.WaitForExit(1600000)) { $p.Kill(); throw 'Repair timed out' }
+          "Repair exit $($p.ExitCode)" | Tee-Object -Append $log
+          $sl = Get-ChildItem "$pm\logs" -Filter 'setup*.log' | Sort-Object LastWriteTime | Select-Object -Last 1
+          $text = if ($sl) { Get-Content $sl.FullName -Raw } else { '' }
+          ($text -split "`r?`n" | Select-String -Pattern 'graphics card changed|runtime package|Veyra|FSR SDK|vendor|GPU:' | ForEach-Object Line) | Tee-Object -Append $log
+          $v = (Select-String -Path "$pm\runtime\manifest.txt" -Pattern '^vendor=(.+)$' -ErrorAction SilentlyContinue | Select-Object -First 1)
+          $vendor = if ($v) { $v.Matches[0].Groups[1].Value } else { '(none)' }
+          $fxDir = Get-ChildItem "$pm\runtime" -Recurse -Directory -Filter fidelityfx -ErrorAction SilentlyContinue | Where-Object FullName -match 'runtime_local\\amd\\fidelityfx$' | Select-Object -First 1
+          $fx = @(if ($fxDir) { Get-ChildItem $fxDir.FullName -Filter '*.dll' })
+          $st = (Get-ItemProperty 'HKCU:\Software\PushMPC\SelfTest' -Name Fsr4Int8 -ErrorAction SilentlyContinue).Fsr4Int8
+          $after = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$pm\filter\pushmpc-install.ps1" gpu-vendor -Machine 2>&1 | Out-String)
+          $row = ($after -split "`r?`n" | Where-Object { $_ -match 'plan\|vendor=' }) -join ' '
+          "after Repair: runtime vendor $vendor; FidelityFX DLLs $($fx.Count); SelfTest\Fsr4Int8 '$st'; gpu-vendor: $row" | Tee-Object -Append $log
+          $bad = @()
+          if ($p.ExitCode -ne 0) { $bad += "Repair exit $($p.ExitCode)" }
+          if ($vendor -ne 'AMD') { $bad += "runtime manifest vendor $vendor (want AMD)" }
+          if ($text -notmatch 'graphics card changed') { $bad += 'no "graphics card changed" line in the log' }
+          if ($text -match 'FSR SDK 2\.4\.0 not installed') { $bad += 'FSR SDK 2.4.0 not installed' }
+          if (-not $fx.Count) { $bad += 'no FidelityFX DLLs under runtime_local\amd\fidelityfx' }
+          if (-not $st) { $bad += 'no SelfTest\Fsr4Int8 record' }
+          # before Repair the plan names the change (plan|cards=AMD); after it AMD's package is installed, so no change is left
+          if ($plan -notmatch 'plan\|cards=') { $bad += 'gpu-vendor before Repair: no plan|cards= row (the swap was not detected)' }
+          if ($row -notmatch 'vendor=AMD' -or $after -match 'plan\|cards=') { $bad += "gpu-vendor after Repair: $row$(if ($after -match 'plan\|cards=') { ' (still a cards= change row)' })" }
+          @('## Vendor swap NVIDIA -> AMD (Repair)', '', '```') + (Get-Content $log) + @('```') -join "`n" >> $env:GITHUB_STEP_SUMMARY
+          if ($bad) { $bad | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
+      - name: Uninstall
+        if: always()
+        timeout-minutes: 10
+        run: |
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\swap-logs" -Force | Out-Null
+          Copy-Item "$env:LOCALAPPDATA\PushMPC\logs\*", "$env:LOCALAPPDATA\PushMPC\runtime\manifest.txt" "$env:RUNNER_TEMP\swap-logs" -ErrorAction SilentlyContinue
+          $u = "$env:LOCALAPPDATA\PushMPC\PushMpcSetup.exe"
+          if (Test-Path $u) { $p = Start-Process $u -ArgumentList '--uninstall', '--quiet' -PassThru; [void]$p.WaitForExit(600000); "uninstall exit $($p.ExitCode)" | Tee-Object -Append "$env:RUNNER_TEMP\swap.txt" }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: win-vendor-swap-logs, path: "${{ runner.temp }}/*.txt\n${{ runner.temp }}/swap-logs" }
 
   # with the release build (dispatch) its native hook goes into the tarball: Arch's mpv then takes the hook route; a
   # push run tests the VapourSynth route
