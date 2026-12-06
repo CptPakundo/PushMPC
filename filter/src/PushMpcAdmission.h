@@ -337,6 +337,28 @@ inline LadderCtl LadderCtlReseed(LadderCtl c, const LadderCostMem& m)
     c.costAsk = m.ask; c.costPending = m.pending; c.costPendingMs = m.pendingMs; c.costTaken = m.taken; c.costDead = m.dead;
     return c;
 }
+// P690 (B2b-2a): Auto -> delivery: what Auto saw under the ask. epoch = the word's epoch of Auto's tick, code = the pending ask it planned
+// under (0 = none), same = its plan equals the RUNNING graph with nothing outstanding (no swap open, not on the epoch it applied on: an
+// in-place / live apply clears the settings flag before the epoch moves). One 64-bit atomic; 0 = inert (code 0 never matches an ask)
+struct LadderCostSeen { uint32_t epoch = 0; int code = 0; bool same = false; };
+inline uint64_t LadderCostSeenPack(const LadderCostSeen& s) { return (uint64_t(s.epoch) << 32) | (uint64_t(uint8_t(s.code)) << 1) | (s.same ? 1u : 0u); }
+inline LadderCostSeen LadderCostSeenUnpack(uint64_t v) { return { uint32_t(v >> 32), int(uint8_t(v >> 1)), (v & 1u) != 0 }; }
+inline bool LadderCostSameNow(bool sameGraph, bool swapOpen, uint32_t epoch, int64_t appliedEpoch) { return sameGraph && !swapOpen && int64_t(epoch) != appliedEpoch; }
+// P690: only a RAISED ask is an Auto input (acted = the ask last taken; the filter lets it follow a lower ask down without an input)
+inline bool LadderAskRaised(int ask, int acted) { return ask > acted; }
+// the delivery tick's signal for the pending cost rung: landed = the capped plan runs on a later graph than the ask's; sameGraph = Auto's
+// plan under the ask is the graph that ran at the ask (nothing cheaper: give up); swapOpened = a swap is open, the graph moved, or Auto
+// applied under the ask on the ask's graph (its rebuild is outstanding: the 30 s timer, not the 10 s one)
+inline LadderCostSig LadderCostSigFrom(const LadderCostMem& m, uint32_t epochNow, const LadderCostSeen& seen, bool swapOpen)
+{
+    LadderCostSig s;
+    if (!m.pending || m.ask <= 0) return s;
+    const bool match = seen.code == m.ask;
+    s.landed = match && seen.same && seen.epoch == epochNow && epochNow != m.askEpoch;
+    s.sameGraph = match && seen.same && seen.epoch == m.askEpoch && epochNow == m.askEpoch && !swapOpen;
+    s.swapOpened = swapOpen || epochNow != m.askEpoch || (match && !seen.same && seen.epoch == m.askEpoch);
+    return s;
+}
 // P630 (1): the playback-rate-change cost step (level 1 or 2) is backstop-class: one backstop step per level up to the target. A
 // pending half gives its cap up (P629 B); a landed half keeps it (rank >= 2, LadderCapOk holds). Always takes one step, even at the
 // target: the filter calls it only at level 0 (the rate-change branch requires level == 0)

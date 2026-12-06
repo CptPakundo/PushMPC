@@ -3162,6 +3162,11 @@ private:
     // (CompleteConnect on the input pin) raises the clear, consumed at the next admission tick top
     pm::LadderCostMem m_ladCostMem;
     std::atomic<bool> m_ladCostClear = false;
+    // P690 (B2b-2a): Auto's view under the ask (pm::LadderCostSeen, written by the Auto thread, read by the delivery tick) + the epoch Auto
+    // last applied on (Auto thread only; -1 = none): no "same" on it (the in-place / live apply clears the settings flag before the epoch moves)
+    std::atomic<uint64_t> m_ladCostSeen = 0;
+    int64_t m_ladAppliedEpoch = -1;
+    int m_ladAskActed = 0;   // P690: the cost ask Auto last took as an input (Auto thread; follows a lower ask down silently)
     void LadCostRemember() { m_ladCostMem = pm::LadderCostMemOf(m_ladder, m_ladCostMem, pm::LadderUnpack(m_ladSeen).epoch); }
     int m_halfLiveMax = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
     int m_ladHalfPub = 0; int m_ladHalfFor = 0;  // delivery thread: the last published half (prevHalf) and the applied multiplier it came from (P667)
@@ -5621,7 +5626,9 @@ void CPushMpcFilter::AdmissionTick()
     const pm::LadderWord ladWordNow = pm::LadderUnpack(m_ladSeen);
     { m_ladder.pos = ladWordNow.pos; m_ladder.cap = ladWordNow.cap; }
     {
-        pm::LadderCtl nc = pm::LadderCtlTick(m_ladder, int(m_mult.load()), ladDtMs);
+        // P690 (B2b-2a): the cost rung's signals from Auto's view under the ask (inert unless a cost ask is pending: switch off -> never)
+        const pm::LadderCostSig ladCs = pm::LadderCostSigFrom(m_ladCostMem, ladWordNow.epoch, pm::LadderCostSeenUnpack(m_ladCostSeen.load()), m_trSwapOpen.load());
+        pm::LadderCtl nc = pm::LadderCtlTick(m_ladder, int(m_mult.load()), ladDtMs, ladCs);
         if (pm::LadderCapSweep(nc.pos, nc.pending, nc.cap)) nc.cap = 0;
         // P683: the cost terms compare against the word just read (a new graph cleared its ask; the re-seeded ask is published again)
         const bool posOrCap = !(nc.pos == m_ladder.pos) || nc.cap != m_ladder.cap || nc.pending != m_ladder.pending
@@ -7214,14 +7221,22 @@ void CPushMpcFilter::AutoLoop()
             // rebuild cost a second native upscaler create and about 1.3 s at the source rate)
             m_noSwapOnce = inPlace;
             m_holdsOnlyPending = false;
+            m_ladAppliedEpoch = ladTickWord.epoch;   // P690: an apply on this epoch (no "same" on it)
             m_settingsPending = true; SetEvent(m_hSubmit);
             continue;
         }
-        const bool inputs = !(s == appliedS) || !(d == appliedD) || (appliedFps > 0 && std::fabs(src.fps - appliedFps) / appliedFps > 0.03);
+        const bool inputsBase = !(s == appliedS) || !(d == appliedD) || (appliedFps > 0 && std::fabs(src.fps - appliedFps) / appliedFps > 0.03);
+        // P690 (B2b-2a): a RAISED ladder cost ask is an Auto input (the capped plan applies at once, not after the measured-cost path's
+        // 10 s / 20 s gates). Only a raise: N -> 0 (the tick after a new graph cleared the word's ask, a give-up's fall back) follows down
+        // silently (lifting the cap is round C). The P259 in-place rule, the boost line and the holds reset keep inputsBase
+        if (ladTickWord.costAsk < m_ladAskActed) m_ladAskActed = ladTickWord.costAsk;
+        const bool askInput = pm::LadderAskRaised(ladTickWord.costAsk, m_ladAskActed);
+        const bool inputs = inputsBase || askInput;
         const uint32_t rateSerial = m_rateSerial.load();
-        const char* why = !(s == appliedS) ? (s.autoCap != appliedS.autoCap ? "delivery check" : "settings") : !(d == appliedD) ? "display" : rateSerial != rateSeen ? "playback rate" : "measured frame rate";
+        const char* why = !(s == appliedS) ? (s.autoCap != appliedS.autoCap ? "delivery check" : "settings") : !(d == appliedD) ? "display" : rateSerial != rateSeen ? "playback rate"
+                        : !inputsBase && askInput ? "the FG ladder's upscaler step (cheaper per-frame plan, same multiplier) [P690]" : "measured frame rate";
         const int rateKey = int(std::lround(m_rate.load() * 100.0));
-        if (inputs && rateSerial != rateSeen && s == appliedS && d == appliedD) {
+        if (inputsBase && rateSerial != rateSeen && s == appliedS && d == appliedD) {
             // R-RATE1: back at a rate this playback ran before, with the same settings and display: its graph again (it
             // was measured there), not a decision from the costs learned at the other rate
             if (auto it = m_rateGraphs.find(rateKey); it != m_rateGraphs.end() && it->second.settings == s && it->second.display == d) {
@@ -7281,7 +7296,8 @@ void CPushMpcFilter::AutoLoop()
             if (qual || kept) { m_capKeepFor = s.autoCap; m_capKeepLogged = false; }
         }
         if (inputs) { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSettings = s; m_appliedDisplay = d; m_appliedFps = src.fps; rateSeen = rateSerial; }
-        if (inputs) { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); m_sceneCll = InputHdr() && hdrFmt && !d.hdr; if (d.hdr) ConfigureMpcVr(); }   // the boost needs no rebuild
+        if (inputs) m_ladAskActed = ladTickWord.costAsk;   // P690: the raised ask is taken as an input once (as the inputs above)
+        if (inputsBase) { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); m_sceneCll = InputHdr() && hdrFmt && !d.hdr; if (d.hdr) ConfigureMpcVr(); }   // the boost needs no rebuild
         // the display's reported peak changes with its mode (some monitors): re-read every 5 s, re-apply when it moved
         if (!m_peakCheckQpc || QpcMs(q - m_peakCheckQpc) >= 5000.0) {
             m_peakCheckQpc = q;
@@ -7379,6 +7395,9 @@ void CPushMpcFilter::AutoLoop()
             next = kept;
         }
         if (SameGraph(next, cur)) {
+            // P690 (B2b-2a): Auto's view under the pending ask: the plan equals the running graph (no swap open, not the epoch it applied on)
+            m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, ladTickWord.costPending ? ladTickWord.costAsk : 0,
+                                                     pm::LadderCostSameNow(true, m_trSwapOpen.load(), ladTickWord.epoch, m_ladAppliedEpoch) });
             if (routeDue) LogChoice((routeWhy + "; the choice stays").c_str(), c);
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw);
             std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
@@ -7438,11 +7457,14 @@ void CPushMpcFilter::AutoLoop()
         if (ladSwapLatch && !ladAskQpc) ladAskQpc = Qpc();   // P607 (R-b): the swap was asked; it holds the latch until it opens / retires
         OsdBrief();
         m_routeSeen.Take(rw);
+        // P690 (B2b-2a): an apply under the pending ask (its rebuild is outstanding: the delivery side waits on the 30 s timer)
+        m_ladAppliedEpoch = ladTickWord.epoch;
+        m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, ladTickWord.costPending ? ladTickWord.costAsk : 0, false });
         { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_choice = c; m_pendingLadCap = pm::LadderCapCarried(ladCapRead.raw, ladCapRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
         // P464: a change of the delivery cap alone is no reason to try the hold flags' swap again (the cap step kept them)
         const bool capOnly = [&] { pm::Settings t = s; t.autoCap = appliedS.autoCap; return s.autoCap != appliedS.autoCap && t == appliedS && d == appliedD; }();
-        if (inputs && !capOnly) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }
-        if (inputs && (!(d == appliedD) || s == appliedS)) m_noSwapOnce = true;   // P259: a display or frame-rate change rebuilds in place
+        if (inputsBase && !capOnly) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }
+        if (inputsBase && (!(d == appliedD) || s == appliedS)) m_noSwapOnce = true;   // P690: an ask-only input is no frame-rate change (seamless swap)   // P259: a display or frame-rate change rebuilds in place
         m_holdsOnlyPending = holdsViaSwap;
         m_settingsPending = true;
         SetEvent(m_hSubmit);

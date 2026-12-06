@@ -2421,6 +2421,42 @@ int main()
                       L"ladder cost rung (P683 source change): the clear empties the memory and the re-seed zeroes the cost fields, dead included (arm: no source change -> the ask kept)",
                       std::format(L"cleared {} {}; kept {} {}; dead after clear {}", cre.costPending, cre.costAsk, kre.costPending, kre.costAsk, dcl.costDead));
             }
+            {   // P690 (B2b-2a): Auto's view under the ask -> the delivery tick's signals (ask 3 asked on epoch 7)
+                const LadderCtl ask = LadderCtlDown({}, { false, 4, 3 }, false);
+                const LadderCostMem m = LadderCostMemOf(ask, {}, 7);
+                const LadderCostSeen rt = LadderCostSeenUnpack(LadderCostSeenPack({ 0x89ABCDEFu, 5, true }));
+                const LadderCostSig z = LadderCostSigFrom(m, 7, LadderCostSeenUnpack(0), false), za = LadderCostSigFrom(m, 7, { 7, 3, true }, false);
+                const LadderCostSig nop = LadderCostSigFrom(LadderCostMemOf(LadderCtl{}, {}, 7), 7, { 7, 3, true }, false);
+                check(rt.epoch == 0x89ABCDEFu && rt.code == 5 && rt.same && !z.landed && !z.sameGraph && !z.swapOpened && za.sameGraph && !nop.sameGraph && !nop.swapOpened,
+                      L"ladder cost rung (P690 seen word): round-trip; the zero word is inert (arm: seen same under code 3 on the ask's epoch -> same graph); no pending ask -> no signal",
+                      std::format(L"rt {:X} {} {}; zero {} {} {}; arm {}; no ask {} {}", rt.epoch, rt.code, rt.same, z.landed, z.sameGraph, z.swapOpened, za.sameGraph, nop.sameGraph, nop.swapOpened));
+                const LadderCostSig ls = LadderCostSigFrom(m, 9, { 9, 3, true }, false), le = LadderCostSigFrom(m, 7, { 7, 3, true }, false),
+                                    lc = LadderCostSigFrom(m, 9, { 9, 2, true }, false);
+                const LadderCtl l = LadderCtlTick(ask, 8, 250.0, ls);
+                check(ls.landed && !le.landed && !lc.landed && !l.costPending && l.costTaken == 3 && l.costAsk == 3 && !l.costDead,
+                      L"ladder cost rung (P690 asked -> landed): Auto same under code 3 on a later graph -> landed, taken 3 (arms: the ask's own graph -> not landed; code 2 -> not landed)",
+                      std::format(L"landed {} own {} code2 {}; tick pending {} taken {} ask {} dead {}", ls.landed, le.landed, lc.landed, l.costPending, l.costTaken, l.costAsk, l.costDead));
+                const LadderCostSig so = LadderCostSigFrom(m, 7, { 7, 3, true }, true);
+                const LadderCtl g = LadderCtlTick(ask, 8, 250.0, le), w = LadderCtlTick(ask, 8, 250.0, so);
+                check(le.sameGraph && !g.costPending && g.costDead && g.costAsk == 0 && !so.sameGraph && so.swapOpened && w.costPending && !w.costDead,
+                      L"ladder cost rung (P690 asked -> same graph -> gave up): Auto same under code 3 on the ask's graph, no swap -> dead, ask back to 0 (arm: a swap open -> waits)",
+                      std::format(L"same {} -> pending {} dead {} ask {}; swap open same {} opened {} -> pending {} dead {}", le.sameGraph, g.costPending, g.costDead, g.costAsk, so.sameGraph, so.swapOpened, w.costPending, w.costDead));
+                const LadderCostSig ap = LadderCostSigFrom(m, 7, { 7, 3, false }, false), none = LadderCostSigFrom(m, 7, {}, false);
+                LadderCtl a = ask, n = ask;
+                for (int i = 0; i < 40; ++i) { a = LadderCtlTick(a, 8, 250.0, ap); n = LadderCtlTick(n, 8, 250.0, none); }
+                check(ap.swapOpened && !ap.sameGraph && a.costPending && !a.costDead && !n.costPending && n.costDead,
+                      L"ladder cost rung (P690 asked -> applied, rebuild outstanding): still pending at 10 s (the 30 s timer) (arm: nothing seen -> gave up at 10 s)",
+                      std::format(L"opened {}; applied pending {} dead {}; none pending {} dead {}", ap.swapOpened, a.costPending, a.costDead, n.costPending, n.costDead));
+                const bool sn = LadderCostSameNow(true, false, 7, 6), sa = LadderCostSameNow(true, false, 7, 7), ss = LadderCostSameNow(true, true, 7, 6),
+                           sf = LadderCostSameNow(false, false, 7, -1);
+                check(sn && !sa && !ss && !sf,
+                      L"ladder cost rung (P690 same latch): no 'same' on the epoch Auto applied on (an in-place / live apply clears the settings flag before the epoch moves) (arm: applied on 6 -> same on 7); none while a swap is open",
+                      std::format(L"other {} applied {} swap {} differs {}", sn, sa, ss, sf));
+                const bool r = LadderAskRaised(3, 0), r2 = LadderAskRaised(4, 3), dn = LadderAskRaised(0, 3), eq = LadderAskRaised(3, 3);
+                check(r && r2 && !dn && !eq,
+                      L"ladder cost rung (P690 ask input): a raised ask is an Auto input (0 -> 3, 3 -> 4) (arms: 3 -> 0, the new graph's gap or a give-up, is none; unchanged is none)",
+                      std::format(L"0->3 {} 3->4 {} 3->0 {} 3->3 {}", r, r2, dn, eq));
+            }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
         // P455: the screen-confirmed step-down (ScreenGate). The old rules above only raise a suspicion; a step-down needs
