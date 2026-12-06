@@ -819,6 +819,20 @@ inline Tiers TiersOf(FgMethod m, FgQuality q, bool lite = false)
     if (q != FgQuality::Auto) return { int(q), -1, -1 };
     return { 1, 2, 0 };
 }
+// P657: pushcore runs DirectML VFG (VFG on a known non-NVIDIA family, as FgMethodLabel) at quality 1..2 only
+// (pushmpc::dmlvfg::ClampQuality), so Auto plans, costs and applies that quality; NVIDIA and an unknown GPU unchanged
+inline bool DmlVfg(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nvidia(); }
+inline int RunQuality(FgMethod m, int q, const Gpu& g) { return DmlVfg(m, g) ? std::clamp(q, 1, 2) : q; }
+inline Tiers TiersOf(FgMethod m, FgQuality q, const Gpu& g)
+{
+    Tiers t = TiersOf(m, q, g.has(kCapDlssgLite));
+    if (DmlVfg(m, g)) {
+        t.base = RunQuality(m, t.base, g);
+        if (t.upgrade >= 0) t.upgrade = RunQuality(m, t.upgrade, g);
+        if (t.fallback >= 0) t.fallback = RunQuality(m, t.fallback, g);
+    }
+    return t;
+}
 inline const wchar_t* QualityName(FgMethod m, int q)
 {
     if (m == FgMethod::PushFlow) return q <= 0 ? L"Fast" : q >= 2 ? L"Quality" : L"Balanced";
@@ -1207,7 +1221,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             const FgMethod m = order[i];
             if (i > 0 && m == order[0] && s.fgMethod != FgMethod::Auto) continue;
             if (!g.has(CapOf(m))) { notes += std::format(L"{} not available ({}); ", FgMethodLabel(m, g), g.reason[CapOf(m)]); continue; }
-            const Tiers t = TiersOf(m, s.fgQuality, g.has(kCapDlssgLite));
+            const Tiers t = TiersOf(m, s.fgQuality, g);
             std::wstring stop;
             int q = t.base;
             int mult = s.smoother != kAuto ? std::min(s.smoother, MaxMultiplier(m, g)) : pickFor(m, q, base, stop);
@@ -1324,7 +1338,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 
     // --- the quality upgrade at the same multiplier (Auto quality only)
     if (r.multiplier >= 2 && s.fgQuality == FgQuality::Auto) {
-        const Tiers t = TiersOf(r.fgMethod, s.fgQuality, g.has(kCapDlssgLite));
+        const Tiers t = TiersOf(r.fgMethod, s.fgQuality, g);
         if (t.upgrade >= 0 && r.fgQuality == t.base) {
             const double now = baseCost(nr) + vsr(level) + FgCost(c, r.fgMethod, t.base, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + routeMs;
             const double up = baseCost(nr) + vsr(level) + FgCost(c, r.fgMethod, t.upgrade, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + routeMs;

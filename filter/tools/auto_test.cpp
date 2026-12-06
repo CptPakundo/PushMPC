@@ -1219,7 +1219,7 @@ int main()
                 }
                 check(m8, L"DirectML VFG: Auto never decides above 8x off NVIDIA");
                 // P654 probe: 120 / 240 Hz 4K SDR, 1080p and 4K sources, the card's own cold prior (name table) and x2 (print-only arm)
-                bool p1 = true, p2 = true, p3 = true;
+                bool p1 = true, p2 = true, p3 = true, q12 = true; int smVfg = 0;
                 for (int sm = 0; sm < 2; ++sm) for (uint32_t f : { kRdna4, kRdna2, kIntel }) for (double hz : { 120.0, 240.0 }) for (int big = 0; big < 2; ++big) for (int k2 = 0; k2 < 2; ++k2) for (int cap = 0; cap < 2; ++cap) {
                     Gpu gg = Family(f, f == kRdna4 ? L"AMD Radeon RX 9070 XT" : f == kRdna2 ? L"AMD Radeon RX 6600" : L"Intel Arc B580");
                     if (cap) gg.available |= 1u << kCapVfg;
@@ -1229,11 +1229,46 @@ int main()
                     const Choice a = Decide(sm ? Ladder() : Settings{}, sp, dh, cc, gg);
                     const bool vfg = a.fgMethod == FgMethod::Vfg && a.multiplier >= 2;
                     if (!k2) { p1 = p1 && !(vfg && a.multiplier > 8); p2 = p2 && !(vfg && !cap); p3 = p3 && !(a.multiplier >= 2 && a.predictedMs > a.budgetMs + 1e-6); }
+                    q12 = q12 && !(vfg && (a.fgQuality < 1 || a.fgQuality > 2)); if (vfg && sm) ++smVfg;
                     wprintf(L"  DirectML VFG probe: %ls %ls card %.1f %.0f Hz %ls cap %d -> %ls %dx q%d, predicted %.1f of %.1f ms, VFG prior at this m/q %.1f ms | %ls\n",
                             sm ? L"smoothness" : L"visuals", gg.name.c_str(), cc.card, hz, big ? L"2160p" : L"1080p", cap, a.multiplier >= 2 ? FgMethodLabel(a.fgMethod, gg) : L"off", a.multiplier, a.fgQuality, a.predictedMs, a.budgetMs,
                             vfg ? FgCost(cc, FgMethod::Vfg, a.fgQuality, a.multiplier, 1.0) : 0.0, a.stoppedAt.c_str());
                 }
                 check(p1 && p2 && p3, L"DirectML VFG probe 120 / 240 Hz: never above 8x, no VFG without the capability, the pick within budget");
+                // P657: Auto plans the quality pushcore runs for DirectML VFG (1..2, dmlvfg::ClampQuality), so the plan's cost is what runs
+                check(q12 && smVfg > 0, L"DirectML VFG probe: every VFG pick at quality 1..2 (what pushcore runs)", std::format(L"{} Prefer smoothness VFG picks", smVfg));
+                {   // sensitivity arm: P654's old Prefer smoothness picks (planned at Low), pinned: at the quality that runs they do not fit,
+                    // and Auto no longer picks them (the old planning: q0 within budget -> this fails)
+                    struct Old { uint32_t f; const wchar_t* name; bool big; int mult; };
+                    bool over = true, moved = true;
+                    for (const Old o : { Old{ kRdna2, L"AMD Radeon RX 6600", false, 2 }, Old{ kRdna2, L"AMD Radeon RX 6600", true, 3 },
+                                         Old{ kIntel, L"Intel Arc B580", false, 4 }, Old{ kRdna4, L"AMD Radeon RX 9070 XT", false, 5 } })
+                        for (double hz : { 120.0, 240.0 }) {
+                            Gpu gg = Family(o.f, o.name); gg.available |= 1u << kCapVfg;
+                            Costs cc; cc.card = CardFactor(gg.name, gg.family);
+                            const Display dh{ hz == 120.0 ? L"4K 120" : L"4K 240", hz, 3840, 2160, false };
+                            const Source sp{ o.big ? 3840u : 1920u, o.big ? 2160u : 1080u, 23.976, false, 0.5 };
+                            Settings pin = Ladder(); pin.smoother = o.mult; pin.fgMethod = FgMethod::Vfg;
+                            const Choice pc = Decide(pin, sp, dh, cc, gg), a = Decide(Ladder(), sp, dh, cc, gg);
+                            over = over && pc.fgMethod == FgMethod::Vfg && pc.multiplier == o.mult && pc.fgQuality >= 1 && pc.predictedMs > pc.budgetMs;
+                            moved = moved && !(a.fgMethod == FgMethod::Vfg && a.multiplier >= o.mult);
+                            wprintf(L"  DirectML VFG old pick: %ls %.0f Hz %ls pinned %dx -> q%d %.1f of %.1f ms; Auto now %ls %dx q%d %.1f ms\n", o.name, hz, o.big ? L"2160p" : L"1080p",
+                                    o.mult, pc.fgQuality, pc.predictedMs, pc.budgetMs, a.multiplier >= 2 ? FgMethodLabel(a.fgMethod, gg) : L"off", a.multiplier, a.fgQuality, a.predictedMs);
+                        }
+                    check(over && moved, L"DirectML VFG (sensitivity): P654's Prefer smoothness picks cost over budget at the quality that runs; Auto picks a lower multiplier");
+                }
+                bool nvId = true;   // NVIDIA and an unknown GPU: the tiers and the quality exactly as before
+                for (uint32_t f : { kRtx50, kRtx40, kRtx30, kRtx20, kGtx, kFamUnknown }) for (int lite = 0; lite < 2; ++lite)
+                    for (FgMethod m : { FgMethod::Vfg, FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::Fsr })
+                        for (FgQuality q : { FgQuality::Auto, FgQuality::Low, FgQuality::Medium, FgQuality::High }) {
+                            Gpu gg = Family(kRtx50, L"x"); gg.family = f; if (!lite) gg.available &= ~(1u << kCapDlssgLite);
+                            const Tiers a = TiersOf(m, q, gg), b = TiersOf(m, q, gg.has(kCapDlssgLite));
+                            nvId = nvId && a.base == b.base && a.upgrade == b.upgrade && a.fallback == b.fallback && RunQuality(m, 0, gg) == 0 && !DmlVfg(m, gg);
+                        }
+                const Tiers dt = TiersOf(FgMethod::Vfg, FgQuality::Auto, Family(kRdna2, L"x")), dl = TiersOf(FgMethod::Vfg, FgQuality::Low, Family(kIntel, L"x"));
+                check(nvId && dt.base == 1 && dt.upgrade == 2 && dt.fallback == 1 && dl.base == 1 && TiersOf(FgMethod::Vfg, FgQuality::Auto, false).fallback == 0
+                      && TiersOf(FgMethod::PushFlow, FgQuality::Auto, Family(kRdna2, L"x")).fallback == 0,
+                      L"DirectML VFG tiers 1 / 2 / 1 (pinned Low runs Medium); NVIDIA, unknown GPU and PushFlow tiers unchanged");
                 Gpu lab = Family(kRdna4, L"x"), labI = Family(kIntel, L"x"), unk = Family(kRtx50, L"x"); unk.family = kFamUnknown;
                 check(std::wstring(FgMethodLabel(FgMethod::Vfg, lab)) == L"DirectML VFG (Experimental)" && std::wstring(FgMethodLabel(FgMethod::Vfg, labI)) == L"DirectML VFG (Experimental)"
                       && std::wstring(FgMethodLabel(FgMethod::Vfg, Family(kRtx50, L"x"))) == L"NVIDIA VFG" && std::wstring(FgMethodLabel(FgMethod::Vfg, unk)) == L"NVIDIA VFG"
