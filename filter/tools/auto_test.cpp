@@ -4916,6 +4916,40 @@ int main()
                 check(accD == 14 && refD == 1 && refAt == 14 && tileRef, L"P826g grain meter SD queue: 14 SD triplets wait, the 15th is refused (false); a tile Submit behind them is refused too",
                       std::format(L"{} taken, {} refused (at {}), tile refused {}", accD, refD, refAt + 1, int(tileRef)));
             }
+            // (e) P833g (SD R3a): the capture's SD staging read. Two triplets as P010 staging buffers (W x 3H, slot s at row s * H, padded pitch) of the frames above
+            // with 60-row black bars (code 64) top and bottom: SubmitSdRaw == SubmitSd of the hand-cropped rows 60..420 (block list + table bit for bit);
+            // the per-slot FNV-1a over the full slot rows and the active rect are in the log line; released is set (triplet 0), null = copied (triplet 1)
+            {
+                const size_t pitch = size_t(W) * 2 + 64; std::vector<std::vector<uint8_t>> stg(2, std::vector<uint8_t>(pitch * 3 * H, 0xee));
+                std::array<std::array<fe::Img, 3>, 2> crop; std::vector<std::string> fnvs;
+                for (int t = 0; t < 2; ++t) { std::string sums;
+                    for (int s = 0; s < 3; ++s) { const fe::Img& f = fr[3 * t + s]; crop[t][s] = fe::Img{360, W, std::vector<float>(size_t(W) * 360)}; uint32_t h = 2166136261u;
+                        for (int y = 0; y < H; ++y) { uint8_t* row = stg[t].data() + (size_t(gm::SdSlotRow(s, H)) + y) * pitch;
+                            for (int x = 0; x < W; ++x) { const uint16_t c = (y < 60 || y >= 420) ? uint16_t(64) : uint16_t(f.v[size_t(y) * W + x]);
+                                const uint16_t u = uint16_t(c << 6); row[2 * x] = uint8_t(u & 0xff); row[2 * x + 1] = uint8_t(u >> 8);
+                                if (y >= 60 && y < 420) crop[t][s].v[size_t(y - 60) * W + x] = float(c); }
+                            h = gm::Fnv1a(row, size_t(W) * 2, h); }
+                        sums += std::format(" {:08x}", h); }
+                    fnvs.push_back(sums); }
+                std::vector<std::string> le; std::mutex me; std::atomic<int> rel{0}; int accE = 0, accH = 0;
+                std::vector<std::pair<uint64_t, std::vector<gm::ref::Block>>> bR, bH; std::vector<std::pair<uint64_t, gm::ref::Result>> rR, rH;
+                { gm::Worker w([&](const std::string& l) { std::lock_guard g(me); le.push_back(l); }, {}, 1); w.KeepBlocks();
+                  accE += w.SubmitSdRaw(1, 0, stg[0].data(), pitch, gm::Sample::P010, W, H, &rel);
+                  accE += w.SubmitSdRaw(1, 1, stg[1].data(), pitch, gm::Sample::P010, W, H, nullptr);
+                  std::fill(stg[1].begin(), stg[1].end(), uint8_t(0));   // the null-released triplet was copied at submit: overwriting the caller's buffer changes nothing
+                  w.Drain(); bR = w.ShotBlocks(); rR = w.Results(); }
+                { gm::Worker w([](const std::string&) {}, {}, 1); w.KeepBlocks(); accH += w.SubmitSd(1, 0, crop[0]); accH += w.SubmitSd(1, 1, crop[1]); w.Drain(); bH = w.ShotBlocks(); rH = w.Results(); }
+                bool lineOk = true; int lines = 0;
+                for (int t = 0; t < 2; ++t) { bool f = false;
+                    for (const auto& l : le) if (l.find(std::format("SD triplet {} (frames {}-{}", t, gm::SdCentre(t) - 1, gm::SdCentre(t) + 1)) != std::string::npos
+                                               && l.find("720x480, active rows 60:420 cols 0:720 (bars)") != std::string::npos && l.find(fnvs[size_t(t)]) != std::string::npos) { f = true; ++lines; }
+                    lineOk = lineOk && f; }
+                const bool eOk2 = accE == 2 && accH == 2 && rel.load() == 1 && bR.size() == 1 && bH.size() == 1 && !bH[0].second.empty() && sameList(bR[0].second, bH[0].second)
+                                  && rR.size() == 1 && rH.size() == 1 && sameRes(rR[0].second, rH[0].second) && lineOk;
+                check(eOk2, L"P833g grain meter SD staging read: SubmitSdRaw (P010, W x 3H, padded pitch, 60-row bars) == SubmitSd of the hand crops (rows 60..420) bit for bit; per-slot FNV + active rect logged; released set",
+                      std::format(L"{} + {} accepted, released {}, {} blocks (hand {}), {} of 2 log lines match", accE, accH, rel.load(), bR.empty() ? 0 : bR[0].second.size(), bH.empty() ? 0 : bH[0].second.size(), lines));
+                for (const auto& l : le) if (l.find("SD triplet") != std::string::npos) printf("  %.300s\n", l.c_str());
+            }
         }
         // P386 (TEST ONLY, grain_meter.h): the shot clock restarts at 1 after a reset (open / close); the back end's own self-test;
         // the worker on the reference tiles (P359 dump: PUSHMPC_TEST_GRAIN_TILES = its tiles-u16.raw) reproduces the reference tool's

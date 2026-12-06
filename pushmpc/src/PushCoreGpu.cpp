@@ -1116,7 +1116,7 @@ struct PushCore {
         gmRefused.push_back(k); veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {}: forced worker refusal (WORKER_REFUSE)", shot, triplet)); return true;
     }
     GmStage gmStage[3];   // P533: 3 (was 2): with the never-wait GPU feed a staging waits for its flows; at a real submit rate 2 skipped triplets (P533 PGSN)
-    DXGI_FORMAT gmFormat = DXGI_FORMAT_UNKNOWN; uint32_t gmW = 0, gmH = 0;
+    DXGI_FORMAT gmFormat = DXGI_FORMAT_UNKNOWN; uint32_t gmW = 0, gmH = 0; bool gmSd = false;   // P833g: gmSd = the stagings hold SD triplets (W x 3H, full picture per slot)
     pushmpc::grainmeter::ShotClock gmClock;   // reset at open and close (the first shot of a stream is shot 1)
     pushmpc::grainmeter::CutDedupe gmDedupe;   // P530 TEST ONLY: one cut seen by the guard and the merge flag starts one shot (reset with gmClock)
     uint64_t gmMergeCuts = 0;   // P528 TEST ONLY: cuts the merge's GPU cut flag found (w0 side, read back never-wait); monotonic, fed into gmClock with cutsSeen
@@ -1182,20 +1182,23 @@ struct PushCore {
                                                                    [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); });
             g.released.store(0);
             const bool hadFlows = g.flows != nullptr;   // P541 TEST ONLY
-            if (gmRefuseOnce(uint64_t(g.shot), uint64_t(g.triplet)) || !gmWorker->Submit(g.shot, g.triplet, static_cast<const uint8_t*>(m.pData), m.RowPitch, gmFormat == DXGI_FORMAT_P010 ? gm::Sample::P010 : gm::Sample::NV12, &g.released,
-                                  g.flows, g.t0)) {   // P545: flows passed as a copy (a refused Submit drops its copy, the staging keeps its own)
+            const gm::Sample gmFmt = gmFormat == DXGI_FORMAT_P010 ? gm::Sample::P010 : gm::Sample::NV12;
+            if (gmRefuseOnce(uint64_t(g.shot), uint64_t(g.triplet)) || !(gmSd   // P833g: SD stagings (W x 3H, stride H) go to SubmitSdRaw
+                    ? gmWorker->SubmitSdRaw(g.shot, g.triplet, static_cast<const uint8_t*>(m.pData), m.RowPitch, gmFmt, int(gmW), int(gmH), &g.released, g.t0)
+                    : gmWorker->Submit(g.shot, g.triplet, static_cast<const uint8_t*>(m.pData), m.RowPitch, gmFmt, &g.released,
+                                  g.flows, g.t0))) {   // P545: flows passed as a copy (a refused Submit drops its copy, the staging keeps its own)
                 // P545 TEST ONLY: the worker has 4 triplets waiting: the staging stays waiting (state 2, never-wait) with its flows and is handed over
                 // when the worker frees a slot; bounded by the release-after-N guard above (was: dropped as skipped-worker-full)
                 imm->Unmap(g.tex.Get(), 0); ++g.misses;
                 const uint64_t key = (g.shot << 8) | uint64_t(g.triplet & 0xff);
                 if (gmFullKey != key) { gmFullKey = key; ++gmFullWaits;
-                    veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {}: the worker has 4 triplets waiting; the staging waits (state 2) for a free slot, {} wait(s) so far", g.shot, g.triplet, gmFullWaits)); }
+                    veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {}: the worker has {} triplets waiting; the staging waits (state 2) for a free slot, {} wait(s) so far", g.shot, g.triplet, gmSd ? gm::kSdTriplets : 4, gmFullWaits)); }
                 continue;
             }
             g.flows.reset();
             ++gmRead;
             veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} (frames {}-{} since the shot start) read back {} submit(s) after its last copy ({} not ready), {} read, {} skipped; to the worker",
-                g.shot, g.triplet, gm::kCentre[g.triplet] - 1, gm::kCentre[g.triplet] + 1, gmSubmits - g.lastCopy, g.misses, gmRead, gmSkipped));
+                g.shot, g.triplet, (gmSd ? gm::SdCentre(g.triplet) : gm::kCentre[g.triplet]) - 1, (gmSd ? gm::SdCentre(g.triplet) : gm::kCentre[g.triplet]) + 1, gmSubmits - g.lastCopy, g.misses, gmRead, gmSkipped));
             g.state = 3;
             gmEndState(g.shot, g.triplet, hadFlows ? "to-the-worker (GPU flows attached)" : "to-the-worker (no GPU flows: CPU path)");
             // P502 TEST ONLY: PUSHMPC_TEST_GRAIN_METER_SYNC_MS=N: the submit waits up to N ms until the worker has measured every triplet
@@ -1209,30 +1212,37 @@ struct PushCore {
             }
         }
         int t = -1;
-        const int slot = gm::SlotOf(k, t);
+        const bool sdNow = gm::IsSd(vw, vh);   // P833g (SD R3a): tested BEFORE the tile path (720x576 passes TileOrigin); SD = 14 triplets, frames 3..44
+        const int slot = sdNow ? gm::SdSlotOf(k, t) : gm::SlotOf(k, t);
         if (slot < 0) return;
         int x = 0, y = 0;
-        if (!gm::TileOrigin(vw, vh, 0, x, y)) return;   // under 512 in a dimension: no capture
+        if (sdNow) { if ((vw | vh) & 1) return; }   // NV12 / P010 copies need an even box and an even slot row: odd SD sizes are not captured
+        else if (!gm::TileOrigin(vw, vh, 0, x, y)) return;   // under 512 in a dimension: no capture
         if (sd.Format != gmFormat || uint32_t(vw) != gmW || uint32_t(vh) != gmH) {   // a new stream format: new staging textures
             gmResetStages();
-            gmFormat = sd.Format; gmW = uint32_t(vw); gmH = uint32_t(vh);
+            gmFormat = sd.Format; gmW = uint32_t(vw); gmH = uint32_t(vh); gmSd = sdNow;
             D3D11_TEXTURE2D_DESC d{};
             d.Width = gm::kGrid * gm::kTile; d.Height = gm::kSlots * gm::kGrid * gm::kTile; d.MipLevels = 1; d.ArraySize = 1; d.Format = sd.Format;
+            if (sdNow) { d.Width = UINT(vw); d.Height = UINT(gm::kSlots * vh); }   // P833g: SD staging W x 3H, slot s at row SdSlotRow(s, H)
             d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             for (auto& g : gmStage) if (FAILED(d11->CreateTexture2D(&d, nullptr, &g.tex))) {
                 veyra::log::warn("pushcore", std::format("TEST ONLY grain meter: no staging texture for format {}, capture off", int(sd.Format))); gmBroken = true; return;
             }
-            if (gpuMeterAlignTest()) {   // P515 TEST ONLY: the same stacked tiles in a DEFAULT texture with a luma SRV (R16_UINT for P010, R8_UINT for NV12)
+            if (!sdNow && gpuMeterAlignTest()) {   // P515 TEST ONLY: the same stacked tiles (P833g: tile path only) in a DEFAULT texture with a luma SRV (R16_UINT for P010, R8_UINT for NV12)
                 d.Usage = D3D11_USAGE_DEFAULT; d.CPUAccessFlags = 0; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
                 D3D11_SHADER_RESOURCE_VIEW_DESC rv{}; rv.Format = sd.Format == DXGI_FORMAT_P010 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R8_UINT; rv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; rv.Texture2D.MipLevels = 1;
                 for (auto& g : gmStage) if (FAILED(d11->CreateTexture2D(&d, nullptr, &g.dtex)) || FAILED(d11->CreateShaderResourceView(g.dtex.Get(), &rv, &g.dsrv))) {
                     veyra::log::warn("pushcore", "TEST ONLY GPU meter align: no DEFAULT capture texture, the CPU meter align stays"); g.dtex.Reset(); g.dsrv.Reset(); }
             }
+            if (sdNow) veyra::log::info("pushcore", std::format("TEST ONLY grain meter capture on (SD, P833g): {}x{} (texture {}x{}) format {}, the full picture per slot, staging {}x{} (slot s at row s x {}); "
+                "the active rect is found on the worker over each triplet; {} triplets at frames {}-{} ... {}-{} of each shot, {} staging textures",
+                vw, vh, sd.Width, sd.Height, int(sd.Format), vw, gm::kSlots * vh, vh, gm::kSdTriplets, gm::SdCentre(0) - 1, gm::SdCentre(0) + 1,
+                gm::SdCentre(gm::kSdTriplets - 1) - 1, gm::SdCentre(gm::kSdTriplets - 1) + 1, std::size(gmStage)));
             std::string at;
-            for (int j = 0; j < gm::kTiles; ++j) { gm::TileOrigin(vw, vh, j, x, y); at += std::format(" ({},{})", x, y); }
-            veyra::log::info("pushcore", std::format("TEST ONLY grain meter capture on: {}x{} (texture {}x{}) format {}, 16 tiles 512x512 at (x,y){}; triplets at frames 3-5, 9-11, 15-17, 21-23 of each shot, {} staging textures",
+            if (!sdNow) for (int j = 0; j < gm::kTiles; ++j) { gm::TileOrigin(vw, vh, j, x, y); at += std::format(" ({},{})", x, y); }
+            if (!sdNow) veyra::log::info("pushcore", std::format("TEST ONLY grain meter capture on: {}x{} (texture {}x{}) format {}, 16 tiles 512x512 at (x,y){}; triplets at frames 3-5, 9-11, 15-17, 21-23 of each shot, {} staging textures",
                 vw, vh, sd.Width, sd.Height, int(sd.Format), at, std::size(gmStage)));
-            if (gpuMeterAlignTest() && gmAInit()) veyra::log::info("pushcore", std::format("TEST ONLY GPU meter align: the double align set is ready (RC {} RF {}); the GPU vs CPU meter align gate (P516..P518) runs on the first N triplets",
+            if (!sdNow && gpuMeterAlignTest() && gmAInit()) veyra::log::info("pushcore", std::format("TEST ONLY GPU meter align: the double align set is ready (RC {} RF {}); the GPU vs CPU meter align gate (P516..P518) runs on the first N triplets",
                 pushmpc::grainmeter::ref::fe::kMeterRC, pushmpc::grainmeter::ref::fe::kMeterRF));
         }
         GmStage* g = nullptr;
@@ -1248,7 +1258,11 @@ struct PushCore {
             for (auto& c : gmStage) if (c.state == 1 && c.shot == gmShot && c.triplet == t) { g = &c; break; }
             if (!g) return;   // its first frame found no free staging (skipped)
         }
-        for (int j = 0; j < gm::kTiles; ++j) {
+        if (sdNow) {   // P833g (SD R3a): one copy of the full SD picture per slot, at row SdSlotRow(slot, H) (the worker crops it to the triplet's active rect)
+            const D3D11_BOX box{ 0, 0, 0, UINT(vw), UINT(vh), 1 };
+            imm->CopySubresourceRegion(g->tex.Get(), 0, 0, UINT(gm::SdSlotRow(slot, vh)), 0, src, srcSub, &box);
+        }
+        else for (int j = 0; j < gm::kTiles; ++j) {
             gm::TileOrigin(vw, vh, j, x, y);
             const D3D11_BOX box{ UINT(x), UINT(y), 0, UINT(x + gm::kTile), UINT(y + gm::kTile), 1 };
             imm->CopySubresourceRegion(g->tex.Get(), 0, UINT((j % gm::kGrid) * gm::kTile), UINT(slot * 2048 + (j / gm::kGrid) * gm::kTile), 0, src, srcSub, &box);

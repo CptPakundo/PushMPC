@@ -729,6 +729,20 @@ public:
         cv_.notify_all();
         return true;
     }
+    // P833g (grain SD path R3a): an SD triplet (0..13) in the capture's SD staging layout: one W x 3H luma plane, slot s (0..2) = the FULL W x H picture
+    // at row SdSlotRow(s, H) (stride H rows), pitch bytes a row. The worker reads it (ConvertSd: the active rect over the triplet, even, each slot cropped
+    // to it), stores 1 in *released, then measures it as SubmitSd. released null: copied when accepted (tests). False (nothing read) when 14 triplets wait.
+    bool SubmitSdRaw(uint64_t shot, int triplet, const uint8_t* data, size_t pitch, Sample fmt, int w, int h, std::atomic<int>* released,
+                     std::chrono::steady_clock::time_point shotStart = {})
+    {
+        if (w <= 0 || h <= 0) return false;
+        Raw r{shot, triplet, data, pitch, fmt, released, {}, {}, shotStart, w, h};
+        {   std::lock_guard l(mu_); if (raw_.size() + work_.size() + blk_.size() >= size_t(kSdTriplets)) return false;
+            if (!released) { const size_t rows = size_t(kSlots) * size_t(h); r.own.assign(data, data + pitch * rows); r.data = r.own.data(); }
+            raw_.push_back(std::move(r)); ++inFlight_; }
+        cv_.notify_all();
+        return true;
+    }
     // waits until every submitted triplet is measured, then closes the open shot (its table is logged)
     void Drain()
     {
@@ -782,7 +796,7 @@ public:
 
 private:
     struct Raw { uint64_t shot; int triplet; const uint8_t* data; size_t pitch; Sample fmt; std::atomic<int>* released; std::vector<uint8_t> own;
-                 std::shared_ptr<TripFlows> flows; std::chrono::steady_clock::time_point shotStart; };
+                 std::shared_ptr<TripFlows> flows; std::chrono::steady_clock::time_point shotStart; int sdW = 0, sdH = 0; };   // P833g: sdW > 0 = an SD raw triplet
     struct Trip { uint64_t shot; int triplet; std::vector<ref::fe::Img> slot[kSlots]; int next = 0; std::shared_ptr<TripFlows> flows; std::chrono::steady_clock::time_point shotStart{};
                   bool sd = false; };   // P826g: an SD triplet (slot[s] = one W x H picture)
     std::chrono::steady_clock::time_point shotStart_{}; std::atomic<int> gpuTiles_{0}, cpuTiles_{0}; bool firstTimed_ = false;   // P520 (worker thread; counters also helpers)
@@ -830,6 +844,40 @@ private:
     uint64_t lvShot_ = 0; bool lvOk_ = false; double lvSd_[6] = {};   // P499: the newest shot's levels (under mu_)
     std::thread th_;   // last: starts after the members above exist
 
+    // P833g (SD R3a): the SD staging read: codes per slot (NV12 << 2, P010 >> 6, U16 as is), the active rect over the triplet (judgedec temporal max,
+    // 10-bit thresholds, even corners; a whole-dark triplet = the full picture), each slot cropped to it; FNV-1a per slot over the full slot's raw bytes.
+    Trip ConvertSd(const Raw& r)
+    {
+        Trip t{r.shot, r.triplet, {}, 0, {}, r.shotStart, true};
+        const int W = r.sdW, H = r.sdH; const size_t bpp = r.fmt == Sample::NV12 ? 1 : 2;
+        std::vector<uint16_t> codes[kSlots]; const uint16_t* planes[kSlots]; std::string sums;
+        for (int s = 0; s < kSlots; ++s) {
+            codes[s].resize(size_t(W) * H); uint32_t h = 2166136261u;
+            for (int y = 0; y < H; ++y) {
+                const uint8_t* p = r.data + (size_t(SdSlotRow(s, H)) + y) * r.pitch;
+                h = Fnv1a(p, size_t(W) * bpp, h);
+                uint16_t* o = codes[s].data() + size_t(y) * W;
+                for (int x = 0; x < W; ++x) {
+                    if (bpp == 1) o[x] = uint16_t(uint32_t(p[x]) << 2);
+                    else { const uint16_t u = uint16_t(p[2 * x] | (p[2 * x + 1] << 8)); o[x] = uint16_t(r.fmt == Sample::P010 ? u >> 6 : u); }
+                }
+            }
+            planes[s] = codes[s].data();
+            sums += std::format(" {:08x}", h);
+        }
+        if (r.released) r.released->store(1, std::memory_order_release);
+        Rect a = ActiveRect(planes, kSlots, W, H, size_t(W), 10, true);
+        if (a.y1 <= a.y0 || a.x1 <= a.x0) a = Rect{ 0, H, 0, W, true, false };   // a 1-row/col rect rounded away: the full picture (frontUnitSd: < 208 px = no blocks)
+        for (int s = 0; s < kSlots; ++s) {
+            ref::fe::Img im; im.H = a.y1 - a.y0; im.W = a.x1 - a.x0; im.v.resize(size_t(im.H) * im.W);
+            for (int y = 0; y < im.H; ++y) { const uint16_t* p = codes[s].data() + size_t(a.y0 + y) * W + a.x0; float* o = im.v.data() + size_t(y) * im.W;
+                for (int x = 0; x < im.W; ++x) o[x] = float(p[x]); }
+            t.slot[s].push_back(std::move(im));
+        }
+        log_(std::format("TEST ONLY grain meter: shot {} SD triplet {} (frames {}-{} since the shot start) taken by the worker; {}x{}, active rows {}:{} cols {}:{}{}; luma FNV-1a per slot (full picture):{}",
+                         r.shot, r.triplet, SdCentre(r.triplet) - 1, SdCentre(r.triplet) + 1, W, H, a.y0, a.y1, a.x0, a.x1, a.dark ? " (dark: full picture)" : a.bars ? " (bars)" : "", sums));
+        return t;
+    }
     Trip Convert(const Raw& r)
     {
         Trip t{r.shot, r.triplet, {}, 0, r.flows, r.shotStart};
@@ -951,7 +999,7 @@ private:
             }
             if (!raw_.empty()) {   // read the caller's buffer first, so it is released before any meter maths
                 Raw r = std::move(raw_.front()); raw_.pop_front();
-                l.unlock(); Trip t = Convert(r); l.lock();
+                l.unlock(); Trip t = r.sdW > 0 ? ConvertSd(r) : Convert(r); l.lock();   // P833g: SD raw triplets read apart (tile Convert unchanged)
                 work_.push_back(std::move(t));
                 continue;
             }
