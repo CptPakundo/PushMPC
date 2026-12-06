@@ -91,7 +91,66 @@ function Read-State { if (Test-Path -LiteralPath $StateFile) { try { $j = Get-Co
 function Write-State($rows) { if ($DryRun) { return }; New-Item -ItemType Directory -Force $PlexDir | Out-Null; ConvertTo-Json @($rows) -Depth 4 | Set-Content -LiteralPath $StateFile -Encoding UTF8 }
 function Test-Admin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 
-# our libmpv-2.dll from the pinned archive (7z: Windows' tar reads it; 7-Zip when present)
+# The archive is LZMA 7z, unpacked by, in order (as pushmpc-install.ps1 unpacks the RIFE models): Windows' tar.exe (bsdtar;
+# reads 7z only where it was built with liblzma, as this Windows 11 build's is; older Windows 10 / Server 2022 / Windows 11
+# builds are believed not to), an installed 7-Zip, else the official 7-Zip console extractor 7zr.exe (the 7-Zip project's
+# GitHub release, same pin as pushmpc-install.ps1; SHA-256 and size checked before it runs), fetched into a private staging
+# folder, used only here and deleted afterwards; 7-Zip is never installed. PUSHMPC_PLEX_UNPACK=tar|7zip|7zr forces that one
+# tool (tests and CI).
+$SevenZr = @{ Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe'   # its banner: "7-Zip (r) 26.06 (x86)", 2026-11-06
+              Pin = 'E80DB2DAD715A6C5ADABE292D31ED54E11F4E9B99CA349827B50573B175891BC 600064' }
+function Test-PinnedFile([string]$path, [string]$pin) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    $sha, $size = $pin.Split(' ')
+    if ((Get-Item -LiteralPath $path).Length -ne [int64]$size) { return $false }
+    return (Get-Sha256 $path) -ieq $sha
+}
+# the pinned official 7zr.exe in $dir (a private staging folder the caller deletes); '' when unavailable
+function Get-SevenZr([string]$dir) {
+    $e = Join-Path $dir '7zr.exe'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Info 'Downloading 7-Zip''s console extractor 7zr.exe to unpack the mpv build (official release, pinned; removed afterwards)'
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if (Test-Path -LiteralPath $curl) { & $curl -L --fail --retry 3 --retry-delay 5 -s -S -o $e $SevenZr.Url; if ($LASTEXITCODE -ne 0) { Warn "7zr.exe download failed (curl exit $LASTEXITCODE)"; Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue; return '' } }
+    else { try { Invoke-WebRequest -Uri $SevenZr.Url -OutFile $e -UseBasicParsing } catch { Warn "7zr.exe download failed: $($_.Exception.Message)"; Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue; return '' } }
+    if (-not (Test-PinnedFile $e $SevenZr.Pin)) { Warn '7zr.exe does not match its pinned SHA-256: not run'; Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue; return '' }
+    return $e
+}
+# unpacks $arc into $x; returns the libmpv-2.dll found there (FileInfo) or $null
+function Expand-PlexArchive([string]$arc, [string]$x) {
+    $force = "$env:PUSHMPC_PLEX_UNPACK".Trim().ToLowerInvariant()   # tar | 7zip | 7zr: only that tool (tests, CI)
+    $found = $null
+    $zrDir = Join-Path $PlexDir ('staging\7zr-' + [guid]::NewGuid().ToString('N'))
+    $eap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native tool's stderr into a terminating error
+        if (-not $force -or $force -eq 'tar') {
+            try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $arc -C $x 2>&1 | Out-Null } catch { }
+            $found = Get-ChildItem -LiteralPath $x -Recurse -Filter 'libmpv-2.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+        }
+        if (-not $found -and (-not $force -or $force -eq '7zip')) {
+            $sz = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+            if ($sz) {   # no -bso/-bsp: 7-Zip 9.20 lacks them
+                try { & $sz x -y "-o$x" $arc 2>&1 | Out-Null } catch { }
+                $found = Get-ChildItem -LiteralPath $x -Recurse -Filter 'libmpv-2.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+            }
+        }
+        if (-not $found -and (-not $force -or $force -eq '7zr')) {
+            $zr = Get-SevenZr $zrDir
+            if ($zr) {
+                try { & $zr x -y -bso0 -bsp0 "-o$x" $arc 2>&1 | Out-Null } catch { }
+                $found = Get-ChildItem -LiteralPath $x -Recurse -Filter 'libmpv-2.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $eap
+        Remove-Item -LiteralPath $zrDir -Recurse -Force -ErrorAction SilentlyContinue
+        $st = Join-Path $PlexDir 'staging'
+        if ((Test-Path -LiteralPath $st) -and -not @(Get-ChildItem -LiteralPath $st -Force -ErrorAction SilentlyContinue).Count) { Remove-Item -LiteralPath $st -Force -ErrorAction SilentlyContinue }
+    }
+    return $found
+}
+# our libmpv-2.dll from the pinned archive
 function Get-OurLibmpv {
     $dir = Join-Path $PlexDir 'libmpv'
     $dll = Join-Path $dir 'libmpv-2.dll'
@@ -111,15 +170,8 @@ function Get-OurLibmpv {
     $x = Join-Path $PlexDir 'extract'
     if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Recurse -Force }
     New-Item -ItemType Directory -Force $x | Out-Null
-    $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native tool's stderr into a terminating error
-    try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $arc -C $x 2>&1 | Out-Null } catch { }
-    $ErrorActionPreference = 'Stop'
-    $found = Get-ChildItem -LiteralPath $x -Recurse -Filter 'libmpv-2.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $found) {
-        $sz = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-        if ($sz) { & $sz x -y "-o$x" $arc | Out-Null; $found = Get-ChildItem -LiteralPath $x -Recurse -Filter 'libmpv-2.dll' -ErrorAction SilentlyContinue | Select-Object -First 1 }
-    }
-    if (-not $found) { Warn 'the mpv build archive could not be unpacked (no libmpv-2.dll): Plex is not changed'; return '' }
+    $found = Expand-PlexArchive $arc $x
+    if (-not $found) { Warn 'the mpv build archive could not be unpacked (no libmpv-2.dll): Plex is not changed'; Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue; return '' }
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item -LiteralPath $found.FullName $dll -Force
     Set-Content -LiteralPath $stamp -Value $Libmpv.Sha256
