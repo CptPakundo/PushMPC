@@ -5710,8 +5710,12 @@ void CPushMpcFilter::AdmissionTick()
             if (nc.costTaken < costTakenWas) Log(std::format("FG ladder: upscaler step landed (recovery: cap code {} -> {}, the dearer per-frame graph runs at the same frame rate; window history cleared [P707]) [P756]", costTakenWas, nc.costTaken));
             else Log(std::format("FG ladder: upscaler step landed (cap code {}: the cheaper per-frame graph runs at the same frame rate; window history cleared [P707]) [P681]", nc.costTaken));
         }
-        if (costGaveUp && costAskWas < nc.costAsk) Log(std::format("FG ladder: upscaler step gave up (recovery: cap code {} did not land; the cheaper graph at code {} keeps running, no new swap; no further lowering on this source, the upscaler step down stays the first rung [P764]) [P756]", costAskWas, nc.costAsk));
+        if (costGaveUp && costAskWas < nc.costAsk) Log(std::format("FG ladder: upscaler step gave up (recovery: cap code {} did not land; the cheaper graph at code {} keeps running, no new swap; the next lowering waits {:.0f} s (failure {} on this source) [P773], the upscaler step down stays the first rung [P764]) [P756]", costAskWas, nc.costAsk, nc.lowerRetryMs / 1000.0, nc.lowerFails));
         else if (costGaveUp) Log(std::format("FG ladder: upscaler step gave up (cap code {}: no cheaper graph landed; the ask falls back to code {}) -> the next step down is the frame rate [P681]", costAskWas, nc.costAsk));
+        if (pm::LadderCostEndHolds(costEnd)) {   // P773: as a landing: Auto republishes at once (P745) and no rung until it did or 1 s (P749)
+            m_ladLandQpc = Qpc();   // the clock first, then the serial (as Rung2NewGraph)
+            m_ladWakeSerial++;
+        }
         }
     }
     const uint64_t presAll = m_delGen, lateAll = m_dropGen + m_lateDelivered, dropAll = m_dropGen;
@@ -6009,7 +6013,7 @@ void CPushMpcFilter::AdmissionTick()
         {   // P749: no rung after a landing until Auto republished the cost code for it (or 1 s); serial first, then the clock
             const uint32_t landSer = m_ladWakeSerial.load(); const int64_t landQ = m_ladLandQpc.load();
             if (pm::LadderPostLandHeld(backstop, landSer, m_ladCostPubFor.load(), landQ ? QpcMs(q - landQ) : pm::kPostLandHoldMs)) {
-                if (m_ladHoldLogged != landSer) { m_ladHoldLogged = landSer; Log("FG ladder: a landing came in and Auto has not republished the upscaler step yet -> no rung for up to 1 s [P749]"); }
+                if (m_ladHoldLogged != landSer) { m_ladHoldLogged = landSer; Log("FG ladder: a landing or an upscaler give-up came in and Auto has not republished the upscaler step yet -> no rung for up to 1 s [P749/P773]"); }
                 return;   // as LadderStepHeld: no step, reset, count or trace row
             }
         }
@@ -7004,13 +7008,15 @@ void CPushMpcFilter::AutoLoop()
     PushCoreSettings beforeUpgrade = {};
     pm::LadderWord ladTickWord; pm::LadderCapRead ladCapRead; int builtMultNow = 0;   // P667: the tick's one ladder-word read, the cap Decide got, the built multiplier
     uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen, ladWoke = m_ladWakeSerial.load(), ladSerTick = 0, ladDropSeen = m_planDropSerial.load();
+    uint32_t dropWoke = ladDropSeen;   // P773: tickWait's own copy (ladDropSeen moves only in the tick body; comparing it would spin after an early continue)
     // one tick a second; a playback-rate change wakes it within 50 ms (round 2, F9: it waited up to 1 s on the old graph); P745: so does a
-    // ladder new graph / epoch-only landing (the cost code it zeroed is republished at once, not up to 1 s later)
+    // ladder new graph / epoch-only landing (the cost code it zeroed is republished at once, not up to 1 s later); P773: and a cost give-up
+    // (the same serial) and a P765 plan drop (the replan under the ask comes at once)
     auto tickWait = [&]() {
         for (int i = 0; i < 20; ++i) {
             if (WaitForSingleObject(m_hAutoStop, 50) != WAIT_TIMEOUT) return false;
-            const uint32_t rNow = m_rateSerial.load(), lNow = m_ladWakeSerial.load();
-            if (pm::AutoTickWakes(rateWoke, rNow, ladWoke, lNow)) { rateWoke = rNow; ladWoke = lNow; return true; }
+            const uint32_t rNow = m_rateSerial.load(), lNow = m_ladWakeSerial.load(), dNow = m_planDropSerial.load();
+            if (pm::AutoTickWakes(rateWoke, rNow, ladWoke, lNow, dropWoke, dNow)) { rateWoke = rNow; ladWoke = lNow; dropWoke = dNow; return true; }
         }
         return true;
     };
