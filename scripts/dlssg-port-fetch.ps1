@@ -1,6 +1,6 @@
 <#
   dlssg-port-fetch.ps1: DLSS frame generation for RTX 20 cards, through the community port sdli1995/dlssg_for_sm86
-  (release 0.4.3; its Turing kernels come from Coldwood1026/dlssg_for_sm75). PushMPC does not redistribute it: Setup
+  (release 0.4.3-bugfix; its Turing kernels come from Coldwood1026/dlssg_for_sm75). PushMPC does not redistribute it: Setup
   downloads the pinned upstream release from GitHub, checks it, and keeps only what pushcore uses:
     dlssg_sm86\runtime\nvngx_dlssg.dll   NVIDIA's DLSS-G runtime 310.9.16.0, unmodified (NVIDIA-signed)
     dlssg_sm86\backend\sm86_backend.dll  the port's backend (MIT)
@@ -23,15 +23,15 @@ param(
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
-$Version = '0.4.3'
+$Version = '0.4.3-bugfix'
 $Url = "https://github.com/sdli1995/dlssg_for_sm86/releases/download/$Version/dlssg-release-$Version-x64.zip"
-$ZipSize = 145625189
-$ZipSha = 'ABC7EA3813D95558D6D46F5618145D35E413D897F61409E507E5EA951C009560'
+$ZipSize = 145648549
+$ZipSha = 'E36771BE0C5E49B63CD54532D6ADCC99B285C1F8AB30CDCC8C2265F7E357AA44'
 # the files kept (zip entry = path below the destination), pinned; the same pins as pushmpc/src/PushCoreDlssgPort.h
 $Files = @(
     @{ Entry = 'dlssg_sm86/runtime/nvngx_dlssg.dll';   Size = 7506544;  Sha = 'CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72'; Nvidia = $true },
-    @{ Entry = 'dlssg_sm86/backend/sm86_backend.dll';  Size = 2777328;  Sha = 'BC2CB4A266C8248CF77C02EDDB2DA6F32A04B3F52F7C5D339403DAD84A3DA10F' },
-    @{ Entry = 'dlssg_sm86/kernels/fg_kernels.dll';    Size = 19995888; Sha = 'D57CBE0EDB456DA92FE61220A881B176E2D88190C1E4723F846842205DFA3BBF' },
+    @{ Entry = 'dlssg_sm86/backend/sm86_backend.dll';  Size = 2794784;  Sha = '484EFF9962BF530BBF86090C8A54DABC0E5E3849618C78772B27ADB7CADEC9C0' },
+    @{ Entry = 'dlssg_sm86/kernels/fg_kernels.dll';    Size = 19995936; Sha = 'E45559CE81282A0D6BDE0BD8771D401F6472B1FC353A99AAA87925E75F7CA949' },
     @{ Entry = 'LICENSE.md';                           Size = 1065;     Sha = '7537220F50C6430D953EDA8BFF01F0817014E604CB3607F3B62C786D070D8570' },
     @{ Entry = 'THIRD_PARTY_NOTICES.txt';              Size = 11299;    Sha = '4963071AAD4988B4B2323A35EB36AE0FBB23FABA3D50BE03CF0D85313F5206B9' }
 )

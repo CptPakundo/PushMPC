@@ -39,8 +39,8 @@ if (-not $backend.Count) { Write-Host "The port is not installed under $Root (Se
 $port = $backend[0].Directory.Parent.Parent.FullName
 Write-Host "Port folder: $port"
 $pins = @{ 'dlssg_sm86\runtime\nvngx_dlssg.dll' = 'CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72'
-           'dlssg_sm86\backend\sm86_backend.dll' = 'BC2CB4A266C8248CF77C02EDDB2DA6F32A04B3F52F7C5D339403DAD84A3DA10F'
-           'dlssg_sm86\kernels\fg_kernels.dll' = 'D57CBE0EDB456DA92FE61220A881B176E2D88190C1E4723F846842205DFA3BBF' }
+           'dlssg_sm86\backend\sm86_backend.dll' = '484EFF9962BF530BBF86090C8A54DABC0E5E3849618C78772B27ADB7CADEC9C0'
+           'dlssg_sm86\kernels\fg_kernels.dll' = 'E45559CE81282A0D6BDE0BD8771D401F6472B1FC353A99AAA87925E75F7CA949' }
 foreach ($k in $pins.Keys) {
     $p = Join-Path $port $k
     $ok = (Test-Path -LiteralPath $p) -and (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -eq $pins[$k]

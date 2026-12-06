@@ -4,7 +4,7 @@
 // path: no proxy DLL in the player's folder, no game-facing NvAPI architecture spoof (that part lives only in the
 // upstream proxy, which PushMPC never loads).
 //
-// What the port is (release 0.4.3, read from its files; Setup fetches it, PushMPC does not redistribute it):
+// What the port is (release 0.4.3-bugfix, read from its files; Setup fetches it, PushMPC does not redistribute it):
 //   dlssg_sm86\runtime\nvngx_dlssg.dll   NVIDIA's DLSS-G runtime 310.9.16.0, unmodified and NVIDIA-signed
 //   dlssg_sm86\backend\sm86_backend.dll  the port's backend (MIT): Detours hooks on that runtime and on the NGX core
 //                                        (_nvngx.dll: Create/Evaluate/GetCapabilityParameters/GetFeatureRequirements)
@@ -28,7 +28,7 @@
 
 namespace pmport {
 
-// ---- the backend ABI (ABI 1; read from port 0.4.2, unchanged in 0.4.3: the same size / ABI checks, the same preset bits) ----
+// ---- the backend ABI (ABI 1; read from port 0.4.2, unchanged in 0.4.3: the same size / ABI checks, the same preset bits; 0.4.3-bugfix exports the same 22 functions, its immediates not re-read) ----
 struct ModBackendInfo {
     uint32_t size = 0x48;
     uint32_t abi = 1;
@@ -90,14 +90,14 @@ inline uint32_t RouteFlagsFor(uint32_t maxGeneratedFrames, bool lite = false)
 
 // ---- the pinned port ----
 struct PinnedFile { const wchar_t* rel; uint64_t size; const char* sha256; };   // sha256 lower-case hex
-constexpr const char* kPortVersion = "0.4.3";
+constexpr const char* kPortVersion = "0.4.3-bugfix";
 constexpr const char* kPortRepo = "sdli1995/dlssg_for_sm86";
-constexpr const char* kPortCommit = "75f8cd65fa45a2166b50879c18c57d7f3d03f33c";   // tag 0.4.3
+constexpr const char* kPortCommit = "8f9a2860ee1997f6f6ec12e0caac64c6b9f44d97";   // tag 0.4.3-bugfix
 constexpr const char* kRuntimeSha256 = "cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72";
 constexpr PinnedFile kPortFiles[] = {
     { L"dlssg_sm86\\runtime\\nvngx_dlssg.dll", 7506544ull, kRuntimeSha256 },
-    { L"dlssg_sm86\\backend\\sm86_backend.dll", 2777328ull, "bc2cb4a266c8248cf77c02eddb2da6f32a04b3f52f7c5d339403dad84a3da10f" },
-    { L"dlssg_sm86\\kernels\\fg_kernels.dll", 19995888ull, "d57cbe0edb456da92fe61220a881b176e2d88190c1e4723f846842205dfa3bbf" },
+    { L"dlssg_sm86\\backend\\sm86_backend.dll", 2794784ull, "484eff9962bf530bbf86090c8a54dabc0e5e3849618c78772b27adb7cadec9c0" },
+    { L"dlssg_sm86\\kernels\\fg_kernels.dll", 19995936ull, "e45559ce81282a0d6bde0bd8771d401f6472b1fc353a99aaa87925e75f7ca949" },
 };
 // where Setup puts it: <runtime>\community\dlssg-sm75\ (the folder holding dlssg_sm86\)
 inline std::filesystem::path PortRoot(const std::filesystem::path& runtimeDir) { return runtimeDir / L"community" / L"dlssg-sm75"; }
