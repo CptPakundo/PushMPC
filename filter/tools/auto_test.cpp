@@ -2534,6 +2534,18 @@ int main()
                       L"ladder (P738 stuck cost swap): past the 3.5 s hold a severe window releases the pending ask's hold -> the next rung, ask kept pending; arms: ordinary / under cap / no swap / no ask -> held; unknown age -> released; a pending half holds",
                       std::format(L"rel {} level {} -> {} pending {} ask {} | ord {} cap {} shut {} none {} age {} half {}", rel, ctl.pos.level, dRel.pos.level, dRel.costPending, dRel.costAsk,
                                   aOrd, aCap, aShut, aNone, aAge, halfHolds));
+                // (8) P742 (orchestrator 14:40): no open span is unbounded: the handover..retire exclusion ends kOverlapLeftOutCapMs (3.5 s)
+                // after the handover (P302), the swap (open at least as long) is past its hold, so a severe window there reaches the judged
+                // path and P738's release takes the next rung (ask kept pending); arms: 3499 ms after the handover -> still left out;
+                // an ordinary window past the cap -> no release, pos unchanged
+                const bool ovOut = AdmissionOverlapLeftOut(true, true, 3600.0) == nullptr, ovArm = AdmissionOverlapLeftOut(true, true, 3499.0) != nullptr;
+                const bool ovJudge = LadderWindowPath(true, 0, false, true, 5000.0) == LadderWinPath::Judge;
+                const bool ovRel = LadderCostHoldReleased(ctl.costPending, true, 5000.0, true), ovOrd = LadderCostHoldReleased(ctl.costPending, true, 5000.0, false);
+                const LadderCtl dOv = LadderCtlDown(ctl, av, false, ovRel), dOvOrd = LadderCtlDown(ctl, av, false, ovOrd);
+                check(ovOut && ovArm && ovJudge && ovRel && !(dOv.pos == ctl.pos) && dOv.costPending && dOv.costAsk == ctl.costAsk && !ovOrd && dOvOrd.pos == ctl.pos,
+                      L"ladder (P742 overlap bound): 3.5 s after the handover the window is judged, the swap is past its hold, a severe window releases the pending ask's hold -> the next rung; arms: 3499 ms -> left out; ordinary window -> held",
+                      std::format(L"out {} arm {} judge {} rel {} level {} -> {} pending {} ask {} | ord {} level {}", ovOut, ovArm, ovJudge, ovRel, ctl.pos.level, dOv.pos.level,
+                                  dOv.costPending, dOv.costAsk, ovOrd, dOvOrd.pos.level));
             }
             {   // P726 (orchestrator 12-06): while any swap is open the ladder takes no step (window not counted); only the backstop steps
                 using P = LadderWinPath;
