@@ -724,7 +724,7 @@ int main()
                 Source lb = live; lb.bppEq = 0.2;
                 const Choice b4 = Decide({}, lb, d, capC(4), rtx50), b5 = Decide({}, lb, d, capC(5), rtx50), b0 = Decide({}, lb, d, {}, rtx50);
                 check(!live.tenBit && !l4.deband && b0.deband && b4.deband && !b5.deband && b5.srLevel == 1 && b4.srLevel == 1 && b5.multiplier == b4.multiplier && b5.fgMethod == b4.fgMethod &&
-                      b5.fgQuality == b4.fgQuality && b5.guardFlow == b4.guardFlow && b5.predictedMs < b4.predictedMs - 1e-6 && b5.debandNote.find(L"code 5") != std::wstring::npos,
+                      b5.fgQuality == b4.fgQuality && b5.guardFlow == b4.guardFlow && b5.predictedMs < b4.predictedMs - 1e-6 && b5.debandNote.find(L"to keep the frame rate") != std::wstring::npos && b5.debandNote.find(L"code") == std::wstring::npos,
                       L"ladder upscaler cap (P801): code 5 turns Auto's deband off at level 1, the same multiplier, method, quality and guard, cheaper (arm: code 4 -> deband on)",
                       std::format(L"deband code 0/4/5 {}/{}/{}; levels {} / {}; {}x q {} guard {}/{}; ms {:.3f} -> {:.3f}; {}", b0.deband, b4.deband, b5.deband, b4.srLevel, b5.srLevel,
                                   b5.multiplier, b5.fgQuality, b4.guardFlow, b5.guardFlow, b4.predictedMs, b5.predictedMs, b5.debandNote));
@@ -741,6 +741,19 @@ int main()
                 check(lb4 == 5 && lb5 == 0 && bd4 == 5 && n4 == 0,
                       L"ladder upscaler cap (P801): the published code goes on to 5 where Auto debands (live low bitrate, drawn), ends after 5 (arm: live action at 0.5 bits per pixel, no deband -> taken 4 -> 0)",
                       std::format(L"low-bitrate live taken 4 -> {}, taken 5 -> {}; drawn taken 4 -> {}; no-deband live taken 4 -> {}", lb4, lb5, bd4, n4));
+                // P809: on battery with the Light profile the deband is off anyway: code 5 is not offered (arm: OnBattery = Same -> 5)
+                {
+                    Display db = d; db.battery = true;
+                    auto nextBat = [&](BatteryMode m) {
+                        Settings bs; bs.onBattery = m;
+                        Settings ts = bs; ts.autoCap = Decide(bs, lb, db, capC(4), rtx50).multiplier;
+                        const Choice b = Decide(ts, lb, db, capC(4), rtx50);   // the base under the same cap (Light clamps 2x after costing: its predictedMs is not 2x's)
+                        return LadderUpCapNext(b, 4, [&](int k) { return Decide(ts, lb, db, capC(k), rtx50); });
+                    };
+                    const int light = nextBat(BatteryMode::Light), same = nextBat(BatteryMode::Same);
+                    check(light == 0 && same == 5, L"ladder upscaler cap (P809): battery Light (deband off anyway) offers no code 5 after 4 (arm: OnBattery = Same -> 5)",
+                          std::format(L"Light taken 4 -> {}, Same taken 4 -> {}", light, same));
+                }
             }
             Settings pinRtx; pinRtx.upscaler = Upscaler::Rtx;
             Settings pinAnime; pinAnime.upscaler = Upscaler::Anime;

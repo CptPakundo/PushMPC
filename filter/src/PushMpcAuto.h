@@ -1373,7 +1373,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 
     // P801 (C2): the FG ladder's code 5 = Auto's deband off, the last per-frame-cost rung. After frame generation and its quality are
     // planned (the freed time never raises them: LadderUpCapNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
-    if (c.ladderUpCap >= 5 && deband && s.deband == kAuto) { deband = false; debandMs = 0; r.deband = false; r.debandNote = L"off, the FG ladder's per-frame-cost step (code 5)"; }
+    // P809: not under the battery Light profile (it turns the deband off below anyway: code 5 would plan the same graph and give up once)
+    if (c.ladderUpCap >= 5 && deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
+        deband = false; debandMs = 0; r.deband = false; r.debandNote = L"off for now, to keep the frame rate";
+    }
 
     // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
     r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
@@ -1545,6 +1548,7 @@ inline double BitsPerPixel(double bitsPerSecond, UINT w, UINT h, double fps, DWO
 // with the multiplier capped at the running one. The smallest code in (taken, kLadderUpCapMax] whose plan keeps the multiplier,
 // the FG method and quality and costs strictly less; 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a
 // pinned upscaler gives the same plan -> 0)
+// P809: a pinned upscaler with Auto's deband on goes 0 -> 5 directly (codes 1-4 change nothing there); correct, no extra rule
 template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken, Trial&& trial)
 {
     if (base.multiplier < 2) return 0;

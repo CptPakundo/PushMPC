@@ -5711,13 +5711,14 @@ void CPushMpcFilter::AdmissionTick()
             const pm::LadderAdmReset ar = pm::LadderCostLandAdm(true, m_admHistN, m_admGood, m_admGrace.load());
             m_admHistN = ar.histN; m_admGood = ar.good; m_admGrace = ar.grace;
             if (ar.scrReset) m_scrGate.Reset();   // P713 (c): no catastrophic step from pre-landing windows
-            if (nc.costTaken < costTakenWas) Log(std::format("FG ladder: upscaler step landed (recovery: cap code {} -> {}, the dearer per-frame graph runs at the same frame rate; window history cleared [P707]) [P756]", costTakenWas, nc.costTaken));
-            else Log(std::format("FG ladder: upscaler step landed (cap code {}: the cheaper per-frame graph runs at the same frame rate; window history cleared [P707]) [P681]", nc.costTaken));
+            // P809: the deband step (code 5) is named as such; codes 1-4 keep the upscaler wording
+            if (nc.costTaken < costTakenWas) Log(std::format("FG ladder: {} step landed (recovery: cap code {} -> {}, the dearer per-frame graph runs at the same frame rate; window history cleared [P707]) [P756]", pm::LadderStepName(costTakenWas), costTakenWas, nc.costTaken));
+            else Log(std::format("FG ladder: {} step landed (cap code {}: the cheaper per-frame graph runs at the same frame rate; window history cleared [P707]) [P681]", pm::LadderStepName(nc.costTaken), nc.costTaken));
         }
-        if (costGaveUp && costAskWas < nc.costAsk) Log(std::format("FG ladder: upscaler step gave up (recovery: cap code {} did not land; the cheaper graph at code {} keeps running, no new swap; the next lowering waits {:.0f} s (failure {} on this source) [P773], the upscaler step down stays the first rung [P764]) [P756]", costAskWas, nc.costAsk, nc.lowerRetryMs / 1000.0, nc.lowerFails));
-        else if (costGaveUp) Log(std::format("FG ladder: upscaler step gave up (cap code {}: no cheaper graph landed; the ask falls back to code {}) -> the next step down is the frame rate [P681]; the upscaler step and its lowering come back in {:.0f} s (failure {} on this source) [P787]", costAskWas, nc.costAsk, nc.deadRetryMs / 1000.0, nc.deadFails));
+        if (costGaveUp && costAskWas < nc.costAsk) Log(std::format("FG ladder: {} step gave up (recovery: cap code {} did not land; the cheaper graph at code {} keeps running, no new swap; the next lowering waits {:.0f} s (failure {} on this source) [P773], the upscaler step down stays the first rung [P764]) [P756]", pm::LadderStepName(nc.costAsk), costAskWas, nc.costAsk, nc.lowerRetryMs / 1000.0, nc.lowerFails));
+        else if (costGaveUp) Log(std::format("FG ladder: {} step gave up (cap code {}: no cheaper graph landed; the ask falls back to code {}) -> the next step down is the frame rate [P681]; the upscaler step and its lowering come back in {:.0f} s (failure {} on this source) [P787]", pm::LadderStepName(costAskWas), costAskWas, nc.costAsk, nc.deadRetryMs / 1000.0, nc.deadFails));
         if (nc.costHeld && !ladTop.was.costHeld)   // P795: once per held stretch
-            Log(std::format("FG ladder: upscaler ask lowering waits (cap code {} -> {}: Auto holds the dearer plan back for now; no timer, no failure, re-checked when the hold ends) [P795]", nc.costTaken, nc.costAsk));
+            Log(std::format("FG ladder: {} ask lowering waits (cap code {} -> {}: Auto holds the dearer plan back for now; no timer, no failure, re-checked when the hold ends) [P795]", pm::LadderStepName(nc.costTaken), nc.costTaken, nc.costAsk));
         if (costEnd.withdrawn)
             Log(std::format("FG ladder: the held upscaler ask lowering was withdrawn (off full; cap code {} keeps running, no failure) [P795]", nc.costTaken));
         if (pm::LadderCostEndHolds(costEnd)) {   // P773: as a landing: Auto republishes at once (P745) and no rung until it did or 1 s (P749)
@@ -6059,8 +6060,8 @@ void CPushMpcFilter::AdmissionTick()
             m_admLastDown = q; m_admHoldUntil = q + int64_t(m_admBackoffS * QpcFreq()); m_admLastProbe = q;
             ++m_admChanges;
             m_costLowerRetrips = pm::Rung2RetripsAfterEntry(m_costLowerRetrips, m_costLowerAt ? QpcMs(q - m_costLowerAt) : -1.0);   // P756: a re-ask soon after a lowering damps the next one
-            Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> upscaler step asked (cap code {}: a cheaper per-frame graph at the same frame rate; no frame-rate step while it is pending except a severe window past the swap hold [P738], give-up after {:.0f} s) [P681: {}]",
-                l, p + l, 0.25 * nWin, nc.costAsk, pm::kCostPendingMaxMs / 1000.0, rule));
+            Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> {} step asked (cap code {}: a cheaper per-frame graph at the same frame rate; no frame-rate step while it is pending except a severe window past the swap hold [P738], give-up after {:.0f} s) [P681: {}]",
+                l, p + l, 0.25 * nWin, pm::LadderStepName(nc.costAsk), nc.costAsk, pm::kCostPendingMaxMs / 1000.0, rule));
             m_scrGate.Reset();
             admAction = "down (upscaler step)";
             trace("upscaler step asked (rate held)", 2);
