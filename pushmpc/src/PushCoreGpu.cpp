@@ -961,7 +961,15 @@ struct PushCore {
     uint64_t gmCuts = 0, gmSubmits = 0, gmSkipped = 0, gmRead = 0; bool gmBroken = false;
     // P537 TEST ONLY: wall split of submit() for the call that records a GPU meter feed and the 4 after it (set by gmAFeed)
     int gmTsWatch = 0; uint64_t gmTsRec = 0, gmTsCall = 0; Clock::time_point gmTsCap0{}, gmTsCap1{}, gmTsPf0{}, gmTsRet{};
+    // P541 TEST ONLY: one end-state line per capture triplet (to-the-worker | dropped-shot-ended | skipped-no-staging | skipped-worker-full |
+    // released-at-shot-end | released-at-discontinuity | released-after-N | released-at-teardown); N = PUSHMPC_TEST_GRAIN_METER_RELEASE_N (default 24)
+    uint64_t gmEnds = 0;
+    void gmEndState(uint64_t shot, int triplet, const std::string& st) { ++gmEnds;
+        veyra::log::info("pushcore", std::format("TEST ONLY grain meter end state: shot {} triplet {}: {} (at submit {}, {} end states)", shot, triplet, st, gmSubmits, gmEnds)); }
+    static uint64_t gmReleaseN() { static const uint64_t n = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_METER_RELEASE_N"); const int v = e ? std::atoi(e) : 24; return uint64_t(v > 0 ? v : 24); }(); return n; }
     void gmResetStages() {   // the worker first (it may read a mapped staging), then unmap and drop the textures
+        for (auto& g : gmStage) if (g.tex && (g.state == 1 || g.state == 2))   // P541 TEST ONLY
+            gmEndState(g.shot, g.triplet, std::format("released-at-teardown (staging state {}, feed entry {}, {} submit(s) after its last copy)", g.state, g.feedEnt, gmSubmits - g.lastCopy));
         gmWorker.reset();
         gmAFeedReset();   // P532: the feed ring (joins an unpack thread, unmaps)
         for (auto& g : gmStage) { g.feedEnt = -1; if (g.state == 3 && g.tex) imm->Unmap(g.tex.Get(), 0); g.tex.Reset(); g.dtex.Reset(); g.dsrv.Reset(); g.state = 0; g.shot = 0; g.triplet = -1; g.lastCopy = 0; g.misses = 0; g.released.store(0); g.flows.reset(); }
@@ -980,7 +988,11 @@ struct PushCore {
             absorbed, pushmpc::grainmeter::CutDedupe::N, guardNow, gmMergeCuts, cuts, gmDedupe.absorbed));
         bool newShot = false;
         const uint64_t k = gmClock.Next((submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0, cuts, &newShot);
-        if (newShot) { gmShotT0 = Clock::now(); for (auto& g : gmStage) if (g.state == 1) { g.state = 0; g.flows.reset(); } }   // a triplet cut short is dropped
+        if (newShot) { gmShotT0 = Clock::now(); const bool disc = (submitFlags & PUSHCORE_SUBMIT_DISCONTINUITY) != 0;
+            for (auto& g : gmStage) if (g.state == 1) { gmEndState(g.shot, g.triplet, disc ? "released-at-discontinuity (cut short)" : "released-at-shot-end (cut short)"); g.state = 0; g.flows.reset(); }   // a triplet cut short is dropped
+            std::string w; for (const auto& g : gmStage) if (g.state == 2 || g.state == 3) w += std::format(" staging {}:{}/{}", g.state, g.shot, g.triplet);   // P541 TEST ONLY
+            for (int i = 0; i < kGmAFeedRing; ++i) if (gmAF[i].state) w += std::format(" feed {}:{}/{}", gmAF[i].state, gmAF[i].shot, gmAF[i].triplet);
+            veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} starts at submit {}; still waiting (state:shot/triplet):{}", gmClock.shot, gmSubmits, w.empty() ? " none" : w)); }
         gmm.epConsumed = gmm.epSeen;   // P529: the next merge's levels belong to this cut count (merge runs before capture in a submit)
         const uint64_t gmShot = gmClock.shot;
         // stagings the worker has taken: unmap
@@ -991,6 +1003,9 @@ struct PushCore {
         for (auto& g : gmStage) {
             if (g.state != 2 || gmSubmits < g.lastCopy + 2) continue;
             if (g.feedEnt >= 0) continue;   // P532: its GPU flows are not read back yet
+            if (gmSubmits >= g.lastCopy + 2 * gmReleaseN()) {   // P541 TEST ONLY: never read back (map never ready or held by the in-order rule): released
+                gmEndState(g.shot, g.triplet, std::format("released-after-N (staging not read back {} submit(s) after its last copy, {} not ready; N {})", gmSubmits - g.lastCopy, g.misses, 2 * gmReleaseN()));
+                g.state = 0; g.flows.reset(); ++gmSkipped; continue; }
             if (gpuMeterFlowsFeed()) { bool lower = false; for (const auto& c : gmStage) if (&c != &g && c.state == 2 && c.shot == g.shot && c.triplet < g.triplet) lower = true;
                 if (lower) continue; }   // P532: with the feed on, triplets of a shot go to the worker in order
             D3D11_MAPPED_SUBRESOURCE m{};
@@ -1000,16 +1015,19 @@ struct PushCore {
             if (!gmWorker) gmWorker = std::make_unique<gm::Worker>([](const std::string& l) { veyra::log::info("pushcore", l); },
                                                                    [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); });
             g.released.store(0);
+            const bool hadFlows = g.flows != nullptr;   // P541 TEST ONLY
             if (!gmWorker->Submit(g.shot, g.triplet, static_cast<const uint8_t*>(m.pData), m.RowPitch, gmFormat == DXGI_FORMAT_P010 ? gm::Sample::P010 : gm::Sample::NV12, &g.released,
                                   std::exchange(g.flows, nullptr), g.t0)) {
                 imm->Unmap(g.tex.Get(), 0); g.state = 0; ++gmSkipped;
                 veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} skipped (the worker has 4 triplets waiting), {} skipped", g.shot, g.triplet, gmSkipped));
+                gmEndState(g.shot, g.triplet, "skipped-worker-full");
                 continue;
             }
             ++gmRead;
             veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} (frames {}-{} since the shot start) read back {} submit(s) after its last copy ({} not ready), {} read, {} skipped; to the worker",
                 g.shot, g.triplet, gm::kCentre[g.triplet] - 1, gm::kCentre[g.triplet] + 1, gmSubmits - g.lastCopy, g.misses, gmRead, gmSkipped));
             g.state = 3;
+            gmEndState(g.shot, g.triplet, hadFlows ? "to-the-worker (GPU flows attached)" : "to-the-worker (no GPU flows: CPU path)");
             // P502 TEST ONLY: PUSHMPC_TEST_GRAIN_METER_SYNC_MS=N: the submit waits up to N ms until the worker has measured every triplet
             // handed over (so the next capture finds a free staging and the shot's table exists from the next submit on). Unset: no wait.
             static const int syncMs = [] { const char* e = std::getenv("PUSHMPC_TEST_GRAIN_METER_SYNC_MS"); return e ? std::max(0, std::atoi(e)) : 0; }();
@@ -1053,6 +1071,7 @@ struct PushCore {
             if (!g) { ++gmSkipped;   // P537 TEST ONLY: this path was silent (only the counter)
                 std::string ss; for (const auto& c : gmStage) ss += std::format(" {}:{}/{}", c.state, c.shot, c.triplet);
                 veyra::log::info("pushcore", std::format("TEST ONLY grain meter: shot {} triplet {} skipped (no free capture staging; state/shot/triplet:{}) at submit {}, {} skipped", gmShot, t, ss, gmSubmits, gmSkipped));
+                gmEndState(gmShot, t, "skipped-no-staging");
                 return; }
             g->state = 1; g->shot = gmShot; g->triplet = t; g->misses = 0; g->flows.reset(); g->t0 = gmShotT0;
         } else {
@@ -1674,11 +1693,12 @@ struct PushCore {
     // P532: no blocking read-back any more. The seeds and flows are copied into a never-wait ring (3 entries, tagged with shot + triplet + staging);
     // gmAFeedPoll maps them with DO_NOT_WAIT at later submits, a short thread unpacks them off the submit thread, and the flows are attached to their
     // staging when ready (the staging waits for them). A shot that ended before the map succeeded drops the triplet (logged).
-    size_t gmAK0 = 0;
+    size_t gmAK0 = 0, gmFK0 = 0;   // P541: gmFK0 = the same pool mark for the float control set
+    static int gmAFeedFloat() { static const int f = [] { const char* e = std::getenv("PUSHMPC_TEST_GPU_METER_FLOAT"); return !e ? 0 : std::strcmp(e, "1") == 0 ? 1 : std::strcmp(e, "alt") == 0 ? 2 : 0; }(); return f; }
     struct GmAFeedEnt { ComPtr<ID3D11Texture2D> fl; ComPtr<ID3D11Buffer> sd; int state = 0; /* 0 free, 1 recorded, 2 mapped (unpacking), 3 unpacked */
                         uint64_t shot = 0; int triplet = -1; int stage = -1; uint64_t rec = 0, mapAt = 0; int misses = 0; double recMs = 0, mapMs = 0; int nOk = 0;
                         std::shared_ptr<pushmpc::grainmeter::TripFlows> out; std::thread th; std::atomic<int> done{0};
-                        ComPtr<ID3D11Query> qd, q0, q1; bool qOn = false; uint64_t qShot = 0; int qTriplet = -1;   // P537 TEST ONLY: the feed chain's GPU time (timestamps, read never-wait)
+                        ComPtr<ID3D11Query> qd, q0, q1; bool qOn = false, qFloat = false; uint64_t qShot = 0; int qTriplet = -1;   // P537 TEST ONLY: the feed chain's GPU time (timestamps, read never-wait)
                         ~GmAFeedEnt() { if (th.joinable()) th.join(); } };
     static constexpr int kGmAFeedRing = 3;
     GmAFeedEnt gmAF[kGmAFeedRing];
@@ -1698,6 +1718,12 @@ struct PushCore {
         // P521 TEST ONLY controls (read once, default off): PUSHMPC_TEST_GPU_METER_FLOWS_WRONG=rf4 (the feed chain at RF 4) | zero (flows 0, seeds kept);
         // PUSHMPC_TEST_GPU_METER_FLOWS_DROP=<tile list> (those tiles get no flows: the worker's CPU fallback). P532: applied at the unpack (rf4 at the record).
         const int wrong = gmAFeedWrong();
+        // P541 TEST ONLY: PUSHMPC_TEST_GPU_METER_FLOAT=1 (every triplet) | alt (odd triplets): the chain on the P517 float-kernel control set gmF
+        // (the align set without GA_DOUBLE; phasecorr seed kernels unchanged), decision data only; unset = gmA (double), unchanged
+        const int fm = gmAFeedFloat(); const bool flt = fm == 1 || (fm == 2 && (st.triplet & 1));
+        if (flt && !gmF.init && !gmF.broken) { gmF.meter = true; gmF.alignDbl = false; gm2Init(gmF); }
+        if (flt && (!gmF.init || gmF.broken || !gmF.pcGpu)) { veyra::log::info("pushcore", "TEST ONLY GPU meter flows: CONTROL float set not available, no GPU flows"); return; }
+        Gm2State& G = flt ? gmF : gmA; size_t& K0 = flt ? gmFK0 : gmAK0;
         const auto t0 = Clock::now(); const uint32_t C = kGm2C;
         int ei = -1; for (int i = 0; i < kGmAFeedRing; ++i) if (gmAF[i].state == 0) { ei = i; break; }
         if (ei < 0) { veyra::log::info("pushcore", std::format("TEST ONLY GPU meter flows: shot {} triplet {}: no free feed ring entry, no GPU flows (the worker's CPU path)", st.shot, st.triplet)); return; }
@@ -1719,47 +1745,47 @@ struct PushCore {
                 if (FAILED(d11->CreateQuery(&qdd, &e.qd)) || FAILED(d11->CreateQuery(&qt, &e.q0)) || FAILED(d11->CreateQuery(&qt, &e.q1))) { e.qd.Reset(); e.q0.Reset(); e.q1.Reset(); } }
             if (e.qd) { imm->Begin(e.qd.Get()); imm->End(e.q0.Get()); qRec = true; }
         }
-        for (int j = 0; j < gm::kTiles && !gmA.broken; ++j) {
+        for (int j = 0; j < gm::kTiles && !G.broken; ++j) {
             const unsigned ty = unsigned((j / gm::kGrid) * gm::kTile), tx = unsigned((j % gm::kGrid) * gm::kTile);
             const unsigned oy[3] = {2048 + ty, ty, 2 * 2048 + ty}, ox[3] = {tx, tx, tx};   // crop 0 = centre (slot 1), 1 = slot 0, 2 = slot 2
-            if (gmAK0 == 0) { const int z[2][2] = {}; Gm2Tex* f0[2] = {}; gmA.next = 0; gm2Chain(gmA, src, oy, ox, nullptr, z, fe::kMeterRF, f0); gmAK0 = gmA.next; }
-            const UINT n = C / 4; gmA.next = gmAK0; Gm2Tex* qm[3] = {};
+            if (K0 == 0) { const int z[2][2] = {}; Gm2Tex* f0[2] = {}; G.next = 0; gm2Chain(G, src, oy, ox, nullptr, z, fe::kMeterRF, f0); K0 = G.next; }
+            const UINT n = C / 4; G.next = K0; Gm2Tex* qm[3] = {};
             for (int k = 0; k < 3; ++k) {   // as gmADrive (P518): codes at the tile origin -> GaQuarterMean
-                gq::AlignConsts c = gq::MakeAlignConsts(C, C, 1, 0, 1, 0, false); c.OY = oy[k]; c.OX = ox[k]; Gm2Tex& o = gm2Mk(gmA, C, C, DXGI_FORMAT_R32_FLOAT);
-                imm->UpdateSubresource(gmA.cbA.Get(), 0, nullptr, &c, 0, 0); imm->CSSetShader(gmA.ci.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, gmA.cbA.GetAddressOf());
+                gq::AlignConsts c = gq::MakeAlignConsts(C, C, 1, 0, 1, 0, false); c.OY = oy[k]; c.OX = ox[k]; Gm2Tex& o = gm2Mk(G, C, C, DXGI_FORMAT_R32_FLOAT);
+                imm->UpdateSubresource(G.cbA.Get(), 0, nullptr, &c, 0, 0); imm->CSSetShader(G.ci.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, G.cbA.GetAddressOf());
                 { ID3D11ShaderResourceView* sv[4] = {nullptr, nullptr, nullptr, src[k]}; ID3D11UnorderedAccessView* uv[1] = {o.u.Get()};
                   imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, 1, uv, nullptr); imm->Dispatch((C + 7) / 8, (C + 7) / 8, 1);
                   imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, 8, nuu, nullptr); }
-                gq::AlignConsts cq = gq::MakeAlignConsts(C / 4, C / 4, 1, 0, 1, 0, false); Gm2Tex& m = gm2Mk(gmA, C / 4, C / 4, DXGI_FORMAT_R32_FLOAT);
-                imm->UpdateSubresource(gmA.cbA.Get(), 0, nullptr, &cq, 0, 0); imm->CSSetShader(gmA.qm.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, gmA.cbA.GetAddressOf());
+                gq::AlignConsts cq = gq::MakeAlignConsts(C / 4, C / 4, 1, 0, 1, 0, false); Gm2Tex& m = gm2Mk(G, C / 4, C / 4, DXGI_FORMAT_R32_FLOAT);
+                imm->UpdateSubresource(G.cbA.Get(), 0, nullptr, &cq, 0, 0); imm->CSSetShader(G.qm.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, G.cbA.GetAddressOf());
                 { ID3D11ShaderResourceView* sv[1] = {o.s.Get()}; ID3D11UnorderedAccessView* uv[1] = {m.u.Get()};
                   imm->CSSetShaderResources(0, 1, sv); imm->CSSetUnorderedAccessViews(0, 1, uv, nullptr); imm->Dispatch((C / 4 + 7) / 8, (C / 4 + 7) / 8, 1);
                   imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, 8, nuu, nullptr); }
                 qm[k] = &m;
             }
             auto pc = [&](ID3D11ComputeShader* cs, UINT inv, UINT col, UINT base, UINT gx, UINT gy) {
-                const UINT cb[4] = {n, inv, col, base}; imm->UpdateSubresource(gmA.cbP.Get(), 0, nullptr, cb, 0, 0);
-                imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, gmA.cbP.GetAddressOf()); imm->Dispatch(gx, gy, 1); };
+                const UINT cb[4] = {n, inv, col, base}; imm->UpdateSubresource(G.cbP.Get(), 0, nullptr, cb, 0, 0);
+                imm->CSSetShader(cs, nullptr, 0); imm->CSSetConstantBuffers(0, 1, G.cbP.GetAddressOf()); imm->Dispatch(gx, gy, 1); };
             for (int k = 0; k < 2; ++k) {
-                ID3D11ShaderResourceView* sv[4] = {qm[0]->s.Get(), qm[1 + k]->s.Get(), gmA.winS.Get(), gmA.twS.Get()};
-                ID3D11UnorderedAccessView* uv[3] = {gmA.pcBU.Get(), gmA.pcMnU.Get(), gmA.sdU[k].Get()};
+                ID3D11ShaderResourceView* sv[4] = {qm[0]->s.Get(), qm[1 + k]->s.Get(), G.winS.Get(), G.twS.Get()};
+                ID3D11UnorderedAccessView* uv[3] = {G.pcBU.Get(), G.pcMnU.Get(), G.sdU[k].Get()};
                 imm->CSSetShaderResources(0, 4, sv); imm->CSSetUnorderedAccessViews(0, 3, uv, nullptr);
-                pc(gmA.pcMean.Get(), 0, 0, 0, 2, 1); pc(gmA.pcPrep.Get(), 0, 0, 0, n * n / 64, 2);
-                pc(gmA.pcFft.Get(), 0, 0, 0, n, 2); pc(gmA.pcFft.Get(), 0, 1, 0, n, 2);
-                pc(gmA.pcCross.Get(), 0, 0, 0, n * n / 64, 1);
-                pc(gmA.pcFft.Get(), 1, 0, 2 * n * n, n, 1); pc(gmA.pcFft.Get(), 1, 1, 2 * n * n, n, 1);
-                pc(gmA.pcArg.Get(), 0, 0, 0, 1, 1);
+                pc(G.pcMean.Get(), 0, 0, 0, 2, 1); pc(G.pcPrep.Get(), 0, 0, 0, n * n / 64, 2);
+                pc(G.pcFft.Get(), 0, 0, 0, n, 2); pc(G.pcFft.Get(), 0, 1, 0, n, 2);
+                pc(G.pcCross.Get(), 0, 0, 0, n * n / 64, 1);
+                pc(G.pcFft.Get(), 1, 0, 2 * n * n, n, 1); pc(G.pcFft.Get(), 1, 1, 2 * n * n, n, 1);
+                pc(G.pcArg.Get(), 0, 0, 0, 1, 1);
                 imm->CSSetShaderResources(0, 4, nul); imm->CSSetUnorderedAccessViews(0, 3, nuu, nullptr);
                 const D3D11_BOX sb{0, 0, 0, 16, 1, 1};   // P532: this tile's seed k into the ring entry (byte offset (2 j + k) x 16), no Map
-                imm->CopySubresourceRegion(e.sd.Get(), 0, UINT(16 * (2 * j + k)), 0, 0, gmA.sdB[k].Get(), 0, &sb);
+                imm->CopySubresourceRegion(e.sd.Get(), 0, UINT(16 * (2 * j + k)), 0, 0, G.sdB[k].Get(), 0, &sb);
             }
-            Gm2Tex* f2[2] = {}; gmA.next = 0; gm2Chain(gmA, src, oy, ox, nullptr, nullptr, wrong == 1 ? 4 : fe::kMeterRF, f2);   // null seed: ci2 / px2 read Sd (P521: rf4 = the wrong-flows control)
-            if (gmA.broken) break;
+            Gm2Tex* f2[2] = {}; G.next = 0; gm2Chain(G, src, oy, ox, nullptr, nullptr, wrong == 1 ? 4 : fe::kMeterRF, f2);   // null seed: ci2 / px2 read Sd (P521: rf4 = the wrong-flows control)
+            if (G.broken) break;
             for (int k = 0; k < 2; ++k)   // P532: flow k of tile j at x = ((j % 4) * 2 + k) * C, y = (j / 4) * C, no Map
                 imm->CopySubresourceRegion(e.fl.Get(), 0, UINT(((j % gm::kGrid) * 2 + k) * C), UINT((j / gm::kGrid) * C), 0, f2[k]->t.Get(), 0, nullptr);
             ++nRec;
         }
-        if (qRec) { imm->End(e.q1.Get()); imm->End(e.qd.Get()); e.qOn = true; e.qShot = st.shot; e.qTriplet = st.triplet; }
+        if (qRec) { imm->End(e.q1.Get()); imm->End(e.qd.Get()); e.qOn = true; e.qShot = st.shot; e.qTriplet = st.triplet; e.qFloat = flt; }
         gmTsWatch = 5; gmTsRec = gmSubmits;   // P537 TEST ONLY: time this submit() call and the next 4
         imm->CSSetShader(oldCs.Get(), nullptr, 0); imm->CSSetConstantBuffers(0, 1, oldCb.GetAddressOf()); imm->CSSetShaderResources(0, 7, oldSrv); imm->CSSetUnorderedAccessViews(0, 8, oldUav, nullptr);
         for (auto* v : oldSrv) if (v) v->Release();
@@ -1769,6 +1795,7 @@ struct PushCore {
         e.recMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         st.feedEnt = ei; st.flows.reset();
         std::string ctl = wrong == 1 ? "; CONTROL wrong flows rf4" : wrong == 2 ? "; CONTROL wrong flows zero" : "";
+        if (fm) ctl += flt ? "; CONTROL float chain" : "; double chain (float control alt)";
         if (!gmAFeedDrop().empty()) { ctl += "; CONTROL dropped tiles"; for (int t : gmAFeedDrop()) ctl += std::format(" {}", t); }
         veyra::log::info("pushcore", std::format("TEST ONLY GPU meter flows: shot {} triplet {}: 16 tiles recorded into feed ring entry {} at submit {} (never-wait, ring of {}); submit-thread record {:.3f} ms{}",
             st.shot, st.triplet, ei, gmSubmits, kGmAFeedRing, e.recMs, ctl));
@@ -1783,8 +1810,8 @@ struct PushCore {
                 if (imm->GetData(e.qd.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
                     imm->GetData(e.q0.Get(), &a, sizeof(a), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && imm->GetData(e.q1.Get(), &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
                     e.qOn = false;
-                    veyra::log::info("pushcore", std::format("TEST ONLY GPU meter flows: shot {} triplet {}: feed chain GPU time {:.3f} ms ({}; freq {}), read at submit {}",
-                        e.qShot, e.qTriplet, (dj.Frequency && b >= a) ? double(b - a) * 1000.0 / double(dj.Frequency) : -1.0, dj.Disjoint ? "DISJOINT, invalid" : "valid", dj.Frequency, gmSubmits));
+                    veyra::log::info("pushcore", std::format("TEST ONLY GPU meter flows: shot {} triplet {}: feed chain GPU time {:.3f} ms ({}; freq {}), read at submit {}; chain {}",
+                        e.qShot, e.qTriplet, (dj.Frequency && b >= a) ? double(b - a) * 1000.0 / double(dj.Frequency) : -1.0, dj.Disjoint ? "DISJOINT, invalid" : "valid", dj.Frequency, gmSubmits, e.qFloat ? "float" : "double"));
                 }
             }
             if (e.state == 0) continue;
@@ -1798,8 +1825,16 @@ struct PushCore {
                 ++gmAFDropped;
                 veyra::log::info("pushcore", std::format("TEST ONLY GPU meter flows: shot {} triplet {} DROPPED: the shot ended (now shot {}) before its flows were read back ({} submit(s) after the record, {} not ready); {} dropped",
                     e.shot, e.triplet, gmShot, gmSubmits - e.rec, e.misses, gmAFDropped));
+                gmEndState(e.shot, e.triplet, "dropped-shot-ended");
                 st->feedEnt = -1; st->state = 0; st->flows.reset(); gmAFeedFree(e); continue;
             }
+            if (e.state == 1 && gmSubmits >= e.rec + gmReleaseN()) {   // P541 TEST ONLY: its map never succeeded: free the entry, the staging goes on (CPU path)
+                veyra::log::info("pushcore", std::format("TEST ONLY GPU meter flows: shot {} triplet {}: feed ring entry {} released after {} submit(s) ({} not ready, N {}); the staging goes on without GPU flows",
+                    e.shot, e.triplet, i, gmSubmits - e.rec, e.misses, gmReleaseN()));
+                st->feedEnt = -1; st->flows.reset(); gmAFeedFree(e); continue;
+            }
+            if (e.state == 2 && gmSubmits >= e.rec + gmReleaseN() && gmSubmits == e.rec + gmReleaseN())   // P541 TEST ONLY: one waiting line (the unpack always finishes)
+                veyra::log::info("pushcore", std::format("TEST ONLY GPU meter flows: shot {} triplet {}: feed ring entry {} still unpacking {} submit(s) after the record", e.shot, e.triplet, i, gmSubmits - e.rec));
             if (e.state == 1) {
                 if (gmSubmits <= e.rec) continue;
                 const auto t0 = Clock::now();
@@ -6535,7 +6570,7 @@ struct PushCore {
         gmResetStages();   // knob unset: no worker exists; set: an open shot the drain did not finish is dropped (logged by the worker)
         gmFormat = DXGI_FORMAT_UNKNOWN; gmW = gmH = 0; gmClock.Reset(); gmDedupe.Reset();
         if (grainMergeTest()) { gmHeldDrop("close"); gmm = GmmState{}; gm2 = Gm2State{}; }   // TEST ONLY (P410, P418, P452)
-        if (gpuMeterAlignTest()) { gmA = Gm2State{}; gmF = Gm2State{}; gmADone = 0; }   // TEST ONLY (P515): the meter align set is rebuilt on the next capture
+        if (gpuMeterAlignTest()) { gmA = Gm2State{}; gmF = Gm2State{}; gmADone = 0; gmFK0 = 0; }   // TEST ONLY (P515): the meter align set is rebuilt on the next capture
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
         copyList.Reset();
         for (auto& a : copyAlloc) a.Reset();
