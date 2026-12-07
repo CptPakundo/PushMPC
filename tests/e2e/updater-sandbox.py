@@ -9,7 +9,7 @@ EXE = os.path.abspath(sys.argv[1])
 WORK = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else os.path.join(tempfile.gettempdir(), 'pushmpc-updater-e2e'))
 INS, STUBS, KEY = os.path.join(WORK, 'install'), os.path.join(WORK, 'stubs'), r'Software\PushMPC-E2E-Sandbox\Update'
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stubs')
-REPO = os.path.dirname(os.path.dirname(SRC))
+REPO = os.path.abspath(os.path.join(SRC, '..', '..', '..'))
 ctypes.windll.kernel32.SetErrorMode(0x8003)   # no error boxes for us or the updater's children
 sha = lambda b: hashlib.sha256(b).hexdigest().upper()
 fails = []
@@ -22,8 +22,9 @@ def build_stubs():
           f'cl /nologo /O1 /LD "{SRC}\\fakefilter.c" /Fe:filter-bad.ax /link /NOLOGO ole32.lib /EXPORT:DllGetClassObject',
           f'cl /nologo /O1 /LD /DPUSHCORE_BUILD /I"{inc}" "{SRC}\\fakecore.c" /Fe:pushcore.dll']
     bat = os.path.join(STUBS, 'b.cmd')
-    open(bat, 'w').write(f'@call "{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul || exit /b 1\n' + ''.join(c + ' >nul || exit /b 1\n' for c in cl))
-    subprocess.run(['cmd', '/c', bat], cwd=STUBS, check=True, creationflags=0x08000000)
+    open(bat, 'w').write(f'@call "{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul || exit /b 1\n' + ''.join(c + ' || exit /b 1\n' for c in cl))
+    r = subprocess.run(['cmd', '/c', bat], cwd=STUBS, capture_output=True, text=True, creationflags=0x08000000)
+    if r.returncode: raise RuntimeError('stub build failed:\n' + r.stdout[-1500:])
 
 def unit_files(unit, ver, bad):
     f = {'unit.txt': f'{unit} {ver}\n'.encode()}
@@ -74,7 +75,7 @@ CASES = [
     ('a', '1.1.0', ('core', 'filter', 'plexnative'), None, False, 0, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.1.0'},
      ['Updated to PushMPC 1.1.0'], set(), ['installed core 1.1.0', 'installed filter 1.1.0', 'installed plexnative 1.1.0']),
     ('b', '1.2.0', ('core', 'filter', 'plexnative'), 'filter', False, 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
-     ['self-test 13', 'previous version of core and filter was restored', 'plexnative 1.2.0 stayed installed'], {'core', 'filter'},
+     ['self-test 13', 'previous version of filter and core was restored', 'plexnative 1.2.0 stayed installed'], {'core', 'filter'},
      ['rolled back filter', 'rolled back core', 'installed plexnative 1.2.0']),
     ('c', '1.3.0', ('core', 'plexnative'), None, True, 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
      ['incomplete (unit.txt)'], {'core', 'filter'}, []),
