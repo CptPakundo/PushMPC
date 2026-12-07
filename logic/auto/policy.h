@@ -1,5 +1,5 @@
 // logic/auto/policy.h - Auto's step policy as data (design of record: notes-lad-ui3, model LAD-UI2 + critique C1-C9).
-// Pure code (C++20): no OS, no GPU, no I/O. Parses, validates and formats the two file kinds of schema/auto/:
+// Pure code (C++17): no OS, no GPU, no I/O. Parses, validates and formats the two file kinds of schema/auto/:
 //   types.json      what CAN move: vendor-generic setting types, per-provider level maps, choice types (engine/vendor),
 //                   holds ({ spareMs: "auto" | n }), the picture-loss table (one scalar + source + confidence per row)
 //   policy/<id>.json in which order it moves: start (protected most first), down (given up first), up ("mirror" | list),
@@ -9,6 +9,7 @@
 // policy yet (P1): the evaluator is P2.
 #pragma once
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -66,11 +67,20 @@ using Declared = std::map<std::string, std::set<std::string>>;   // adapter: "<t
 // ------------------------------------------------------------------ strict reading (the shared parser is lenient)
 namespace detail {
 inline bool fail(std::string& err, const std::string& m) { if (err.empty()) err = m; return false; }
-// JSON number grammar for every number token outside strings (JsonParse would read "1.2.3" as 1.2)
-inline bool strictNumbers(const std::string& t, std::string& err) {
+// Strict token scan before the lenient shared parser (it reads "1.2.3" as 1.2, "+1", ".5" or a bare "e"): outside strings
+// only whitespace, { } [ ] : , the words true / false / null and a JSON number.
+inline bool strictTokens(const std::string& t, std::string& err) {
     for (size_t i = 0; i < t.size();) {
-        if (t[i] == '"') { for (++i; i < t.size() && t[i] != '"'; ++i) if (t[i] == '\\') ++i; ++i; continue; }
-        if (t[i] != '-' && !(t[i] >= '0' && t[i] <= '9')) { ++i; continue; }
+        const char c = t[i];
+        if (c == '"') { for (++i; i < t.size() && t[i] != '"'; ++i) if (t[i] == '\\') ++i; ++i; continue; }
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '{' || c == '}' || c == '[' || c == ']' || c == ':' || c == ',') { ++i; continue; }
+        bool word = false;
+        for (const char* w : {"true", "false", "null"}) {
+            const size_t n = std::char_traits<char>::length(w);
+            if (t.compare(i, n, w) == 0 && (i + n == t.size() || !std::isalnum((unsigned char)t[i + n]))) { i += n; word = true; break; }
+        }
+        if (word) continue;
+        if (c != '-' && !(c >= '0' && c <= '9')) return fail(err, "bad token at " + std::to_string(i));
         size_t s = i, j = i;
         if (t[j] == '-') ++j;
         if (j < t.size() && t[j] == '0') ++j;
@@ -98,8 +108,9 @@ inline bool noDupKeys(const JValue& v, std::string& err) {
 }
 inline bool readJson(const std::string& text, JValue& v, std::string& err) {
     std::string e;
+    if (!strictTokens(text, err)) return false;
     if (!JsonParse(text, v, e)) return fail(err, "syntax: " + e);
-    return strictNumbers(text, err) && noDupKeys(v, err) && (v.type == JValue::Object || fail(err, "top level is not an object"));
+    return noDupKeys(v, err) && (v.type == JValue::Object || fail(err, "top level is not an object"));
 }
 // field access: every key of an object must be in `allowed`; missing required = error
 inline bool onlyKeys(const JValue& o, std::initializer_list<const char*> allowed, const std::string& where, std::string& err) {
@@ -138,6 +149,11 @@ inline bool getHold(const JValue& h, Hold& out, bool needSource, const std::stri
     if (s && s->type == JValue::String && s->s == "auto") { out.autoGap = true; return true; }
     if (s && s->type == JValue::Number && s->n >= 0 && std::isfinite(s->n)) { out.autoGap = false; out.ms = s->n; return true; }
     return fail(err, where + ": \"spareMs\" must be \"auto\" or a number >= 0");
+}
+// limits and holds are one row per type: a second row for a type already listed is an error
+template <class Row> bool onePerType(const std::vector<Row>& rows, const Row& r, const std::string& where, std::string& err) {
+    for (auto& o : rows) if (o.type == r.type) return fail(err, where + " " + r.type + ": listed twice");
+    return true;
 }
 // "a.b.c" version compare (missing parts = 0); false when not numeric
 inline bool versionLe(const std::string& a, const std::string& b, bool& ok) {
@@ -225,6 +241,7 @@ inline bool parseTypesRaw(const std::string& bytes, const std::string& binaryVer
         if (!getHold(hv, h, true, "types hold", err)) return false;
         if (!out.find(h.type)) return fail(err, "types hold: unknown type " + h.type);
         if (!h.autoGap) return fail(err, "types hold " + h.type + ": shipped holds are \"auto\" (no shipped wait constants)");
+        if (!onePerType(out.holds, h, "types hold", err)) return false;
         out.holds.push_back(h);
     }
     const JValue* ls = r.get("loss");
@@ -365,6 +382,7 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
         const Type* t = T.find(L.type);
         if (t && t->kind != "ordinal") return fail(err, "limit " + L.type + ": floors and ceilings are for levelled settings");
         if (t && !t->impls.front().contextLevels && L.floor >= int(t->impls.front().levels.size())) return fail(err, "limit " + L.type + ": floor beyond its levels");
+        if (!onePerType(out.limits, L, "limit", err)) return false;
         out.limits.push_back(L);
     }
     const JValue* hs = r.get("holds");
@@ -373,6 +391,7 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
         Hold h;
         if (!getHold(hv, h, false, "policy hold", err)) return false;
         if (!h.autoGap && out.readOnly) return fail(err, "policy hold " + h.type + ": a built-in waits \"auto\" (a number only in a user copy)");
+        if (!onePerType(out.holds, h, "policy hold", err)) return false;
         out.holds.push_back(h);
     }
     return true;

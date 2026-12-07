@@ -62,29 +62,34 @@ LOGIC_MODULE(policy) {
 
     // ---- every failure class: whole reject, the result left empty
     const std::string down = "\"down\": [\n    {\"block\": \"upscale.anime\"},\n    {\"block\": \"upscale.level\"}";
-    const struct { const char* name; std::string text; } bad[] = {
-        {"syntax", vis.substr(0, vis.size() / 2)},
-        {"duplicate key", Rep(vis, "\"readOnly\": true", "\"readOnly\": true, \"readOnly\": true")},
-        {"bad number", Rep(vis, "\"format\": 1", "\"format\": 1.0.0")},
-        {"format version", Rep(vis, "\"format\": 1", "\"format\": 2")},
-        {"unknown field", Rep(vis, "\"readOnly\": true", "\"readOnly\": true, \"colour\": \"red\"")},
-        {"wrong field type", Rep(vis, "\"readOnly\": true", "\"readOnly\": \"yes\"")},
-        {"edge twice", Rep(vis, down, "\"down\": [{\"block\": \"upscale.anime\"}, {\"block\": \"upscale.anime\"}, {\"block\": \"upscale.level\"}")},
-        {"edges out of order", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": 1, \"to\": 2}, {\"step\": \"upscale.level\", \"from\": 0, \"to\": 1}, {\"block\": \"upscale.anime\"}")},
-        {"step not one level", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": 0, \"to\": 2}, {\"block\": \"upscale.anime\"}")},
-        {"tier beyond levels", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": 4, \"to\": 5}, {\"block\": \"upscale.anime\"}")},
-        {"requires (down)", Rep(vis, "{\"block\": \"fg.multiplier\"},\n    {\"block\": \"fg.on\"}", "{\"block\": \"fg.on\"},\n    {\"block\": \"fg.multiplier\"}")},
-        {"requires (start)", Rep(vis, "{\"block\": \"fg.on\"},\n    {\"block\": \"lineart.hold\"}", "{\"block\": \"lineart.hold\"},\n    {\"block\": \"fg.on\"}")},
-        {"floor above ceiling", Rep(vis, "\"limits\": []", "\"limits\": [{\"type\": \"upscale.level\", \"ceiling\": 2, \"floor\": 1}]")},
-        {"limit on a choice", Rep(vis, "\"limits\": []", "\"limits\": [{\"type\": \"fg.method\", \"ceiling\": 0, \"floor\": 1}]")},
-        {"bad hold", Rep(Rep(vis, "\"readOnly\": true", "\"readOnly\": false"), "\"holds\": []", "\"holds\": [{\"type\": \"nr.size\", \"spareMs\": -1}]")},
-        {"number hold in a built-in", Rep(vis, "\"holds\": []", "\"holds\": [{\"type\": \"nr.size\", \"spareMs\": 2}]")},
-        {"provider on a levelled setting", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": \"nvidia.vsr\", \"to\": \"amd.fsr\"}, {\"block\": \"upscale.anime\"}")},
+    const struct { const char* name; std::string text; const char* want; } bad[] = {   // want: the error class it must report
+        {"syntax", vis.substr(0, vis.size() / 2), "syntax"},
+        {"duplicate key", Rep(vis, "\"readOnly\": true", "\"readOnly\": true, \"readOnly\": true"), "duplicate key"},
+        {"bad number", Rep(vis, "\"format\": 1", "\"format\": 1.0.0"), "bad number"},
+        {"format version", Rep(vis, "\"format\": 1", "\"format\": 2"), "not supported"},
+        {"unknown field", Rep(vis, "\"readOnly\": true", "\"readOnly\": true, \"colour\": \"red\""), "unknown field"},
+        {"wrong field type", Rep(vis, "\"readOnly\": true", "\"readOnly\": \"yes\""), "must be true or false"},
+        {"edge twice", Rep(vis, down, "\"down\": [{\"block\": \"upscale.anime\"}, {\"block\": \"upscale.anime\"}, {\"block\": \"upscale.level\"}"), "edge listed twice"},
+        {"edges out of order", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": 1, \"to\": 2}, {\"step\": \"upscale.level\", \"from\": 0, \"to\": 1}, {\"block\": \"upscale.anime\"}"), "out of order"},
+        {"step not one level", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": 0, \"to\": 2}, {\"block\": \"upscale.anime\"}"), "one level down"},
+        {"tier beyond levels", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": 4, \"to\": 5}, {\"block\": \"upscale.anime\"}"), "beyond upscale.level"},
+        {"requires (down)", Rep(vis, "{\"block\": \"fg.multiplier\"},\n    {\"block\": \"fg.on\"}", "{\"block\": \"fg.on\"},\n    {\"block\": \"fg.multiplier\"}"), "needs fg.on"},
+        {"requires (start)", Rep(vis, "{\"block\": \"fg.on\"},\n    {\"block\": \"lineart.hold\"}", "{\"block\": \"lineart.hold\"},\n    {\"block\": \"fg.on\"}"), "needs fg.on"},
+        {"floor above ceiling", Rep(vis, "\"limits\": []", "\"limits\": [{\"type\": \"upscale.level\", \"ceiling\": 2, \"floor\": 1}]"), "floor above ceiling"},
+        {"limit on a choice", Rep(vis, "\"limits\": []", "\"limits\": [{\"type\": \"fg.method\", \"ceiling\": 0, \"floor\": 1}]"), "levelled settings"},
+        {"bad hold", Rep(Rep(vis, "\"readOnly\": true", "\"readOnly\": false"), "\"holds\": []", "\"holds\": [{\"type\": \"nr.size\", \"spareMs\": -1}]"), "spareMs"},
+        {"number hold in a built-in", Rep(vis, "\"holds\": []", "\"holds\": [{\"type\": \"nr.size\", \"spareMs\": 2}]"), "a built-in waits"},
+        {"plus sign", Rep(vis, "\"format\": 1", "\"format\": +1"), "bad token"},
+        {"leading dot", Rep(vis, "\"format\": 1", "\"format\": .5"), "bad token"},
+        {"bare e", Rep(vis, "\"format\": 1", "\"format\": e"), "bad token"},
+        {"limit twice", Rep(vis, "\"limits\": []", "\"limits\": [{\"type\": \"upscale.level\", \"ceiling\": 0, \"floor\": 1}, {\"type\": \"upscale.level\", \"ceiling\": 1, \"floor\": 2}]"), "limit upscale.level: listed twice"},
+        {"hold twice", Rep(Rep(vis, "\"readOnly\": true", "\"readOnly\": false"), "\"holds\": []", "\"holds\": [{\"type\": \"nr.size\", \"spareMs\": 1}, {\"type\": \"nr.size\", \"spareMs\": \"auto\"}]"), "policy hold nr.size: listed twice"},
+        {"provider on a levelled setting", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": \"nvidia.vsr\", \"to\": \"amd.fsr\"}, {\"block\": \"upscale.anime\"}"), "takes tiers"},
     };
     for (auto& b : bad) {
         Policy x;
         const bool ok = !b.text.empty() && parsePolicy(b.text, T, x, err);
-        logic_test::Report(lt_counts_, !b.text.empty() && !ok && !err.empty() && x.id.empty() && x.down.empty(), b.name, __FILE__, __LINE__, err);
+        logic_test::Report(lt_counts_, !b.text.empty() && !ok && err.find(b.want) != std::string::npos && x.id.empty() && x.down.empty(), b.name, __FILE__, __LINE__, err);
     }
     // types.json failure classes, same rule
     Declared adapter{{"upscale.level/nvidia.vsr", {"4", "3", "2"}}};   // a fake adapter that cannot apply level 1
@@ -92,18 +97,19 @@ LOGIC_MODULE(policy) {
     Types t2;
     CHECK(parseTypes(Rep(types, "\"loss\": []", row), kBinary, nullptr, t2, err));   // a fake loss row: one scalar + source + confidence
     CHECK_EQ(format(t2), Rep(types, "\"loss\": []", "\"loss\": [\n    " + row.substr(9, row.size() - 10) + "\n  ]"));
-    const struct { const char* name; std::string text; const Declared* d; } badT[] = {
-        {"types: native not declared by the adapter", types, &adapter},
-        {"types: minBinary newer than this build", Rep(types, "\"minBinary\": \"1.0.0\"", "\"minBinary\": \"9.1\""), nullptr},
-        {"types: shipped number hold", Rep(types, "\"type\": \"nr.size\", \"spareMs\": \"auto\"", "\"type\": \"nr.size\", \"spareMs\": 1.5"), nullptr},
-        {"types: loss row confidence", Rep(Rep(types, "\"loss\": []", row), "\"measured\"", "\"guessed\""), nullptr},
-        {"types: unknown requires", Rep(types, "\"requires\": [\"fg.on\"]", "\"requires\": [\"fg.gone\"]"), nullptr},
-        {"types: kind", Rep(types, "\"kind\": \"choice\"", "\"kind\": \"maybe\""), nullptr},
+    const struct { const char* name; std::string text; const Declared* d; const char* want; } badT[] = {
+        {"types: native not declared by the adapter", types, &adapter, "not one the adapter declares"},
+        {"types: minBinary newer than this build", Rep(types, "\"minBinary\": \"1.0.0\"", "\"minBinary\": \"9.1\""), nullptr, "needs version"},
+        {"types: shipped number hold", Rep(types, "\"type\": \"nr.size\", \"spareMs\": \"auto\"", "\"type\": \"nr.size\", \"spareMs\": 1.5"), nullptr, "shipped holds"},
+        {"types: loss row confidence", Rep(Rep(types, "\"loss\": []", row), "\"measured\"", "\"guessed\""), nullptr, "confidence must"},
+        {"types: unknown requires", Rep(types, "\"requires\": [\"fg.on\"]", "\"requires\": [\"fg.gone\"]"), nullptr, "requires unknown type"},
+        {"types: hold twice", Rep(types, "\"holds\": [\n    ", "\"holds\": [\n    {\"type\": \"nr.size\", \"spareMs\": \"auto\", \"source\": \"twice\"},\n    "), nullptr, "types hold nr.size: listed twice"},
+        {"types: kind", Rep(types, "\"kind\": \"choice\"", "\"kind\": \"maybe\""), nullptr, "kind must"},
     };
     for (auto& b : badT) {
         Types x;
         const bool ok = !b.text.empty() && parseTypes(b.text, kBinary, b.d, x, err);
-        logic_test::Report(lt_counts_, !b.text.empty() && !ok && !err.empty() && x.types.empty(), b.name, __FILE__, __LINE__, err);
+        logic_test::Report(lt_counts_, !b.text.empty() && !ok && err.find(b.want) != std::string::npos && x.types.empty(), b.name, __FILE__, __LINE__, err);
     }
     Declared full{{"upscale.level/nvidia.vsr", {"4", "3", "2", "1"}}, {"fg.on/push.fg", {"on", "off"}}, {"upscale.method/nvidia.vsr", {"Rtx"}}};
     CHECK(parseTypes(types, kBinary, &full, t2, err));               // the declared set accepts what it declares
