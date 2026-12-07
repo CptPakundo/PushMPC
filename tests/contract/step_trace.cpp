@@ -36,13 +36,16 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
 // the exits in AdmissionTick order; inputs only (never the columns the path taken writes: suspicion, gate, probing, hist_n,
 // good_run, backoff, hold left, stats_ok's exit marker); graceAbove = the seeded fault's knob (0 = the code's "grace > 0").
 // S2b: a window row with the record (flags kRecCtl) reads the mode / flush / running / new-graph flags, the lock, the core's
-// swap age, the entry grace and the screen gate from it; a row without it keeps the old inference (undetermined where blind)
-Verdict Classify(const TraceRow& r, const TraceRow* prev, int graceAbove = 0)
+// swap age, the entry grace and the screen gate from it; a row without it keeps the old inference (undetermined where blind).
+// S2a-2: busyRun = the record's busy-lock windows in a row up to this one (lock 0 rows since the last lock 1; -1 unknown); the
+// busy skip comes before the flush / not-running exits, as in AdmissionTick
+Verdict Classify(const TraceRow& r, const TraceRow* prev, int graceAbove = 0, int busyRun = -1)
 {
     if (r.w.mult < 2) return { Cls::NotJudged };
     const pm::step::TraceRec& x = r.rec; const bool rec = x.has && (x.flags & pm::kRecCtl);
-    if (rec && (!(x.flags & pm::kRecAdmOn) || (x.flags & (pm::kRecReloading | pm::kRecFlushed)) || !(x.flags & pm::kRecActive) || !(x.flags & pm::kRecRunning))) return { Cls::NotJudged };
-    if (rec && x.lock == 0 && r.cost.statsOk < 0) return { Cls::LeftOut };   // the busy skip: exits before the cost columns are filled
+    if (rec && (!(x.flags & pm::kRecAdmOn) || (x.flags & pm::kRecReloading) || !(x.flags & pm::kRecActive))) return { Cls::NotJudged };
+    if (rec && x.lock == 0 && busyRun < 3) return busyRun < 0 ? Verdict{ Cls::Undetermined, "busy run (chain start)" } : Verdict{ Cls::LeftOut };   // kAdmBusyJudgeAfter 3
+    if (rec && ((x.flags & pm::kRecFlushed) || !(x.flags & pm::kRecRunning))) return { Cls::NotJudged };
     // never recorded on an old line: admission on / reloading / active, flush or rate change, running, a lost store (new graph)
     if (!rec && Recorded(r) == Cls::NotJudged) return { Cls::Undetermined, "mode flags / flush / running / new-graph event" };
     if (!rec && r.why.rfind("skipped: the core lock was busy", 0) == 0) return { Cls::Undetermined, "core lock state" };
@@ -65,7 +68,7 @@ Verdict Classify(const TraceRow& r, const TraceRow* prev, int graceAbove = 0)
     if (!rec && r.swap.open) return r.swap.traceOpen && r.swap.msSinceStart >= pm::kSwapHoldMaxMs ? Verdict{ Cls::Judged } : Verdict{ Cls::Undetermined, "core swap age" };
     const double openMs = pm::LadderSwapOpenAgeMs(r.swap.traceOpen, r.swap.msSinceStart, r.swap.open, rec ? x.swapAgeMs : -1.0);
     if (pm::LadderWindowPath(false, r.w.level, false, r.swap.traceOpen || r.swap.open, openMs) == pm::LadderWinPath::SwapHold) return { Cls::LeftOut };
-    if (rec && (x.flags & pm::kRecNewGraph) && Recorded(r) == Cls::NotJudged) return { Cls::NotJudged };   // a judged step whose store a new graph lost
+    if (rec && (x.flags & pm::kRecNewGraph)) return { Cls::Undetermined, "new graph in the window (a step's store may be lost)" };
     return { Cls::Judged };
 }
 // identity: the parsed row written again by the filter's own line writer = the original line, byte for byte
@@ -88,7 +91,7 @@ std::string Rewrite(const TraceRow& r)
     x.lad = { { l.level, l.rung2On, l.halfOn }, l.cap, l.pending, l.pendingMs, l.halfDead, l.halfRetrips, l.msSinceHalfUp, l.liftedCap, l.costPending, l.costPendingMs,
               l.costAsk, l.costTaken, l.costDead, l.lowerDead, l.lowerFails, l.lowerRetryMs, l.deadFails, l.deadRetryMs, l.costHeld, l.costWithdrawn };
     x.sinceUpMs = t.sinceUpMs; x.sinceDownMs = t.sinceDownMs; x.sinceProbeMs = t.sinceProbeMs; x.changes = t.changes; x.rung2Retrips = t.rung2Retrips; x.costLowerRetrips = t.costLowerRetrips;
-    x.scr = Gate(t);
+    x.scr = Gate(t); x.dec = t.hasDec ? t.dec : nullptr;   // S2a-2
     char buf[2048];
     const int n = pm::AdmCsvLine(buf, sizeof buf, o, r.action.c_str(), r.why.c_str(), t.has ? &x : nullptr);
     return n > 0 ? std::string(buf, size_t(n) < sizeof buf ? size_t(n) : sizeof buf - 1) : std::string();
@@ -97,18 +100,19 @@ struct Tally { bool quiet = false; int rows = 0, plans = 0, matched = 0, mismatc
 // one trace's lines through the reader + classifier (the chain restarts at a header line)
 void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
 {
-    TraceRow prev; bool havePrev = false;
+    TraceRow prev; bool havePrev = false; int busy = 0;   // a header starts a process: no busy run yet
     for (const std::string& line : lines) {
         if (line.empty()) continue;
         const pm::step::TraceParse p = pm::step::ParseTraceLine(line);
-        if (p.kind == pm::step::TraceLine::Header) { havePrev = false; continue; }
-        if (p.kind == pm::step::TraceLine::Reject) { ++t.rejected; ++t.missing["row rejected: " + p.reject]; havePrev = false; continue; }
+        if (p.kind == pm::step::TraceLine::Header) { havePrev = false; busy = 0; continue; }
+        if (p.kind == pm::step::TraceLine::Reject) { ++t.rejected; ++t.missing["row rejected: " + p.reject]; havePrev = false; busy = -1; continue; }
         const std::string raw = !line.empty() && line.back() == '\r' ? line.substr(0, line.size() - 1) : line;   // text-mode CRLF
         if (const std::string w = Rewrite(p.row); w != raw + "\n" && ++t.identityFail <= 2 && !t.quiet)
             std::printf("identity: read  %s\n          wrote %s", raw.c_str(), w.c_str());
         if (p.row.rec.has && p.row.rec.ev == "plan") { ++t.plans; continue; }   // S2b: a 1 s Auto tick is no window: not `prev`, the chain goes on
         ++t.rows;
-        const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove);
+        if (p.row.rec.has && p.row.rec.lock >= 0) busy = p.row.rec.lock ? 0 : busy < 0 ? -1 : busy + 1;
+        const Verdict v = Classify(p.row, havePrev ? &prev : nullptr, graceAbove, busy);
         if (v.cls == Cls::Undetermined) { ++t.undetermined; ++t.missing[v.missing]; }
         else if (v.cls == Recorded(p.row)) ++t.matched;
         else { ++t.mismatched; ++t.mism[p.row.action + " / " + p.row.why.substr(0, 60)]; }
@@ -116,6 +120,7 @@ void Replay(const std::vector<std::string>& lines, Tally& t, int graceAbove = 0)
     }
 }
 const char* kHeader = pm::kAdmCsvHeader;
+static_assert(pm::kDecIn == pm::step::kTraceDecColumns);
 // embedded rows (real lines from a recorded trace, notes-close3): a not-judged reset, a grace window left out, a judged keep
 const char* kReset = "4463686.935,283.8,0,4,41.708,144.000,0,0,0,0,0,1,1,0,5,0,0.0,-1,0,-1.00,0,-1.00,0,-1.00,0.00,-1.00,-1.00,0,0,-1,0,0,0,0,-1,-1,-1,0,0,0,2,0,0,0,1.0,0,-1,no,reset,\"not judged: admission off, single multiplier, reloading or not active (history reset)\",0";
 const char* kGrace = "4463945.220,258.3,0,5,41.708,144.000,1,0,0,0,0,1,1,0,7,0,0.0,1,0,10.31,1,-1.00,0,2.20,0.00,-1.00,38.37,0,0,0,0,0,1,0,-1,-1,-1,1,0,0,7,0,0,0,1.0,0,-1,no,left out,\"grace window, left out (not severe)\",3";
@@ -141,8 +146,11 @@ LOGIC_MODULE(step)
     }
     // known answer: grace (entry grace 2 from the reset row) left out; the reset row undetermined (mode flags unrecorded); keep judged
     // S2b: a plan row (the 1 s Auto tick, through the filter's own writer as AutoLoop writes it) between them changes nothing
-    pm::AdmRec pr; pr.ev = "plan"; pr.flags = pm::kRecAdmOn | pm::kRecActive | pm::kRecRunning; char pb[2048];
-    const std::string plan(pb, size_t(pm::AdmCsvLine(pb, sizeof pb, pm::AdmCsvRow{}, "hold", "", &pr)) - 1);
+    pm::AutoTag tag; tag(pm::kActLatchSet); tag(pm::kActApply, "over \"budget\""); tag.dec[4] = 23.976;   // S2a-2: tags + Decide's inputs
+    pm::AdmRec pr; pr.ev = "plan"; pr.flags = pm::kRecAdmOn | pm::kRecActive | pm::kRecRunning; pr.dec = tag.dec; char pb[2048];
+    const std::string plan(pb, size_t(pm::AdmCsvLine(pb, sizeof pb, pm::AdmCsvRow{}, tag.Action().c_str(), tag.why.c_str(), &pr)) - 1);
+    const auto pp = pm::step::ParseTraceLine(plan);
+    CHECK(pp.row.action == "apply|latch set" && pp.row.why == "over 'budget'" && pp.row.rec.hasDec && pp.row.rec.dec[4] == 23.976 && pp.row.rec.dec[0] == -1);
     Tally t; Replay({ kHeader, kReset, plan, kGrace }, t);
     CHECK_EQ(t.rows, 2); CHECK_EQ(t.plans, 1); CHECK_EQ(t.matched, 1); CHECK_EQ(t.undetermined, 1); CHECK_EQ(t.identityFail, 0); CHECK_EQ(t.rejected, 0);
     // seeded fault: one grace window fewer (entry grace 7 still leaves it out, so seed on a row entered with grace 1)

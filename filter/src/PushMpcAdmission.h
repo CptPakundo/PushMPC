@@ -1285,11 +1285,16 @@ struct AdmRec {
     int graceIn = -1, histIn = -1, goodIn = -1;   // at the tick's entry: a between-window change = the previous row's after vs these
     uint64_t ladWord = 0; LadderCtl lad; double sinceUpMs = -1, sinceDownMs = -1, sinceProbeMs = -1; int changes = 0, rung2Retrips = 0, costLowerRetrips = 0;
     ScreenGate scr;
+    const double* dec = nullptr;   // S2a-2: a plan row's Decide inputs (kDecIn values, AutoTag::dec), written after scr_hist
 };
+// S2a-2: Decide's inputs as the tick's real Decide call saw them (-1 = not reached this tick: an early exit)
+inline constexpr int kDecIn = 16;
+constexpr const char* kDecInNames = "set_serial,cap,src_w,src_h,src_fps,src_hdr,src_class,disp_hz,disp_w,disp_h,disp_hdr,disp_vrr,learn_session,cost_ms,budget_ms,out_mult";
 constexpr const char* kAdmRecTail =
     "ev,flags,swap_age_ms,lock,grace_in,hist_n_in,good_in,lad_word,lad_level,rung2_on,half_on,cap,pending,pending_ms,half_dead,half_retrips,ms_since_half_up,"
     "lifted_cap,cost_pending,cost_pending_ms,cost_ask,cost_taken,cost_dead,lower_dead,lower_fails,lower_retry_ms,dead_fails,dead_retry_ms,cost_held,"
-    "cost_withdrawn,since_up_ms,since_down_ms,since_probe_ms,changes,rung2_retrips,cost_lower_retrips,scr_n,scr_hist";
+    "cost_withdrawn,since_up_ms,since_down_ms,since_probe_ms,changes,rung2_retrips,cost_lower_retrips,scr_n,scr_hist,"
+    "set_serial,cap,src_w,src_h,src_fps,src_hdr,src_class,disp_hz,disp_w,disp_h,disp_hdr,disp_vrr,learn_session,cost_ms,budget_ms,out_mult";
 inline int AdmRecTail(char* buf, size_t cap, const AdmRec& r)
 {
     LadderCtl l = r.lad;
@@ -1304,6 +1309,7 @@ inline int AdmRecTail(char* buf, size_t cap, const AdmRec& r)
         n += std::snprintf(buf + n, cap - size_t(n), "%s%u/%u/%u/%d", i ? ";" : "", w.expected, w.drawn, w.rdrop,
                            int(w.qpOk) | int(w.costKnown) << 1 | int(w.costOver) << 2 | int(w.transition) << 3 | int(w.unknown) << 4);
     }
+    for (int i = 0; r.dec && i < kDecIn && n > 0 && size_t(n) < cap; ++i) n += std::snprintf(buf + n, cap - size_t(n), ",%.3f", r.dec[i]);
     return n > 0 && size_t(n) + 1 < cap ? n + std::snprintf(buf + n, cap - size_t(n), "\n") : -1;
 }
 inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* action, const char* why, const AdmRec* rec = nullptr);
@@ -1315,6 +1321,30 @@ inline void AdmRecWrite(FILE* f, const AdmCsvRow& row, const AdmRec& rec, const 
     if (len > 0) std::fwrite(buf, 1, size_t(len) < sizeof buf ? size_t(len) : sizeof buf - 1, f);
 }
 template <class F> struct AtExit { F f; ~AtExit() { f(); } };   // S2a: the Auto tick's record row at every exit of the tick
+// S2a-2: the 1 s Auto loop's actions, one bit per kind. Every action site in AutoLoop tags its tick (recTag(kAct...)), and the
+// tick's plan row carries the kinds ('|'-joined in the action column, "hold" = none), apply's reason as the why, and Decide's inputs
+enum AutoAct : uint32_t { kActApply = 1, kActCapSet = 2, kActCapLift = 4, kActNoCap = 8, kActSettle = 16, kActLatchSet = 32, kActLatchClear = 64,
+                          kActRoute = 128, kActRouteDwell = 256, kActReCost = 512, kActUpgradeFailed = 1024, kActKept = 2048, kActMultHold = 4096, kActNrHold = 8192 };
+inline constexpr const char* kAutoActNames[] = { "apply", "cap set", "cap lift", "no cap", "settle", "latch set", "latch clear", "route", "route dwell",
+                                                 "re-cost", "failed upgrade", "kept", "mult hold", "nr hold" };
+struct AutoTag {
+    uint32_t acts = 0; std::string why; double dec[kDecIn];
+    AutoTag() { std::fill(dec, dec + kDecIn, -1.0); }
+    void operator()(uint32_t a, std::string_view w = {}) {   // why: apply's reason (no quote: the reader splits on it), at most 240 chars
+        acts |= a;
+        if (!w.empty()) { why.assign(w.substr(0, 240)); std::replace(why.begin(), why.end(), '"', '''); }
+    }
+    template <class S, class Src, class D, class C> void In(uint32_t serial, const S& s, const Src& src, const D& d, uint32_t learn, const C& c) {
+        const double v[kDecIn] = { double(serial), double(s.autoCap), double(src.w), double(src.h), src.fps, double(src.hdr), double(src.contentClass), d.refreshHz,
+                                   double(d.width), double(d.height), double(d.hdr), double(d.vrr), double(learn), c.predictedMs, c.budgetMs, double(c.multiplier) };
+        std::copy(v, v + kDecIn, dec);
+    }
+    std::string Action() const {
+        std::string a;
+        for (size_t i = 0; i < std::size(kAutoActNames); ++i) if (acts >> i & 1) a += (a.empty() ? "" : "|") + std::string(kAutoActNames[i]);
+        return a.empty() ? "hold" : a;
+    }
+};
 inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* action, const char* why, const AdmRec* rec)
 {
     const int n = std::snprintf(buf, cap,

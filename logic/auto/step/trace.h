@@ -1,6 +1,7 @@
 // pm::step trace reader: one line of the admission's per-window CSV (filter-adm-<pid>.csv, 51 columns, header
 // pm::kAdmCsvHeader in the filter) -> the facts it holds, the state the window left behind, and the recorded action.
 // S2a: a record line carries the tail pm::kAdmRecTail after scr_unknown (TraceRec; ev win | plan); old lines read as before.
+// S2a-2: a plan row may add Decide's inputs after scr_hist (pm::kDecInNames, kTraceDecColumns values; TraceRec::dec).
 // Strict: a malformed field rejects the whole row with a reason; the header line (repeated when runs append) is no row.
 // Plain C++17, no I/O: the caller reads the file.
 #pragma once
@@ -23,6 +24,7 @@ struct TraceScr { uint32_t expected = 0, drawn = 0, rdrop = 0; int bits = 0; }; 
 struct TraceRec {
     bool has = false; std::string ev; int flags = 0; double swapAgeMs = -1; int lock = -1, graceIn = -1, histIn = -1, goodIn = -1; uint64_t ladWord = 0; TraceLad lad;
     double sinceUpMs = -1, sinceDownMs = -1, sinceProbeMs = -1; int changes = 0, rung2Retrips = 0, costLowerRetrips = 0, scrN = 0; TraceScr scr[8];
+    bool hasDec = false; double dec[16] = {};   // S2a-2
 };
 struct TraceRow {
     WindowSample w; CostFacts cost; SwapFacts swap; TraceState after;
@@ -33,7 +35,7 @@ struct TraceRow {
 enum class TraceLine : uint8_t { Row, Header, Reject };
 struct TraceParse { TraceLine kind = TraceLine::Reject; TraceRow row; std::string reject; };
 
-inline constexpr int kTraceColumns = 51, kTraceRecColumns = 38;
+inline constexpr int kTraceColumns = 51, kTraceRecColumns = 38, kTraceDecColumns = 16;
 inline constexpr std::string_view kTraceHeaderStart = "qpc_ms,win_ms,level,mult,";
 
 namespace detail {
@@ -72,6 +74,7 @@ inline bool ParseRec(Cursor& c, TraceRec& x)
         && c.d(l.msSinceHalfUp) && c.i(l.liftedCap) && c.b(l.costPending) && c.d(l.costPendingMs) && c.i(l.costAsk) && c.i(l.costTaken) && c.b(l.costDead)
         && c.b(l.lowerDead) && c.i(l.lowerFails) && c.d(l.lowerRetryMs) && c.i(l.deadFails) && c.d(l.deadRetryMs) && c.b(l.costHeld) && c.b(l.costWithdrawn)
         && c.d(x.sinceUpMs) && c.d(x.sinceDownMs) && c.d(x.sinceProbeMs) && c.i(x.changes) && c.i(x.rung2Retrips) && c.i(x.costLowerRetrips) && c.i(x.scrN) && c.str(hist);
+    for (int i = 0; x.has && c.pos <= c.s.size() && i < kTraceDecColumns; ++i) { x.has = c.d(x.dec[i]); x.hasDec = true; }   // S2a-2: all or none
     if (!x.has) return false;
     if (c.pos <= c.s.size()) return c.fail("too many columns");
     if (x.ev != "win" && x.ev != "plan") return c.fail("ev not win/plan");
