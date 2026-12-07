@@ -25,6 +25,64 @@
 #include <limits>
 #include <map>
 using namespace pm;
+// W3c: with the default 1 MB stack the run stopped with a stack overflow (0xC00000FD) once Source grew by one field; with 8 MB
+// it passes (cause not pinned down). Set here, so every build line (CMake, the CI workflows' cl lines, local scripts) gets it
+#pragma comment(linker, "/STACK:8388608")
+// W3c: Neural Rendering Auto's hand-drawn switch-off lands at the next scene cut (NrCutHold -> Source::nrCut -> Decide), Balanced.
+// Its own non-inlined function: its locals stay out of main's frame. Returns the number of failed rows.
+static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Display& d60)
+{
+    int fails = 0;
+    auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+    Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = NrPreset::Balanced;
+    struct T { int cls; uint64_t cuts; bool input; bool newFile; };
+    // drives the hold like the filter's tick: the running graph's NR is the last applied plan's; returns c.nr per step
+    auto run = [&](std::initializer_list<T> steps, int& flips, int& releases) {
+        NrCutHold h; bool running = true; flips = 0; releases = 0; std::vector<int> out;
+        for (const T& t : steps) {
+            if (t.newFile) { h.NewFile(); running = true; }
+            Source sc = low1080; sc.contentClass = t.cls; sc.contentConf = t.cls ? 0.9f : 0.0f;
+            const bool pickOff = !NrAutoPick(sa.nrPreset, sc.contentClass, sc.contentCg).on;
+            sc.nrCut = h.Step(true, pickOff, running, t.cuts, t.input);
+            releases += h.released ? 1 : 0;
+            const Choice c = Decide(sa, sc, d60, {}, {});
+            if (c.nr != running && !t.newFile) ++flips;
+            running = c.nr; out.push_back(c.nr ? 1 : 0);
+        }
+        return out;
+    };
+    int f1, r1, f2, r2, f3, r3, f4, r4;
+    // (1) class leaves hand-drawn before any cut: 0 flips
+    const auto o1 = run({ { 3, 5, false, false }, { 1, 5, false, false }, { 1, 5, false, false }, { 3, 5, false, false }, { 3, 6, false, false } }, f1, r1);
+    // (2) exactly one switch, at the cut (step 3 sees the count move)
+    const auto o2 = run({ { 3, 5, false, false }, { 1, 5, false, false }, { 1, 5, false, false }, { 1, 6, false, false }, { 1, 6, false, false }, { 1, 7, false, false } }, f2, r2);
+    // (3) 1 -> 3 -> 1 after the switch-off: latched off; an input change ends the latch (live action runs again)
+    const auto o3 = run({ { 1, 0, false, false }, { 1, 1, false, false }, { 3, 2, false, false }, { 1, 3, false, false }, { 3, 3, false, false }, { 3, 3, true, false }, { 3, 3, false, false } }, f3, r3);
+    // (4) baseline at detection (cuts before it do not release); a new file resets (NR runs while measuring)
+    const auto o4 = run({ { 3, 9, false, false }, { 1, 9, false, false }, { 1, 9, false, false }, { 1, 10, false, false }, { 0, 0, false, true }, { 1, 0, false, false }, { 1, 0, false, false } }, f4, r4);
+    using V = std::vector<int>;
+    const bool okRows = o1 == V{ 1, 1, 1, 1, 1 } && f1 == 0 && r1 == 0 &&
+                        o2 == V{ 1, 1, 1, 0, 0, 0 } && f2 == 1 && r2 == 1 &&
+                        o3 == V{ 1, 0, 0, 0, 0, 1, 1 } && f3 == 2 && r3 == 1 &&
+                        o4 == V{ 1, 1, 1, 0, 1, 1, 1 } && f4 == 1 && r4 == 1;
+    auto vs = [](const std::vector<int>& v) { std::wstring s; for (int x : v) s += x ? L'1' : L'0'; return s; };
+    check(okRows, L"NR Auto cut hold: no flip when the class leaves before the cut; one switch at the cut; latched off through 1->3->1 until an input change; baseline at detection, reset on a new file",
+          std::format(L"{} f{} r{} | {} f{} r{} | {} f{} r{} | {} f{} r{}", vs(o1), f1, r1, vs(o2), f2, r2, vs(o3), f3, r3, vs(o4), f4, r4));
+    // (5) the held plan carries NR's cost: Balanced held (class 1) = Maximum on class 1 (same nr) in multiplier and cost;
+    // released (nrCut 2) has nr off and its note; the held note names the cut
+    Source s1 = low1080; s1.contentClass = 1; s1.contentConf = 0.9f;
+    Source s1h = s1; s1h.nrCut = 1; Source s1r = s1; s1r.nrCut = 2;
+    Settings sm = sa; sm.nrPreset = NrPreset::Maximum;
+    const Choice ch = Decide(sa, s1h, d60, {}, {}), cm = Decide(sm, s1, d60, {}, {}), cr = Decide(sa, s1r, d60, {}, {}), cn = Decide(sa, s1, d60, {}, {});
+    check(ch.nr && ch.nrAuto && ch.nrDials == NrPresetDials(NrPreset::Balanced) && ch.multiplier == cm.multiplier && std::fabs(ch.predictedMs - cm.predictedMs) < 1e-9 &&
+          ch.cleanNote == L"on, Balanced (hand-drawn animation measured: off at the next scene cut)" &&
+          !cr.nr && !cr.nrAuto && cr.cleanNote.rfind(L"off, Balanced: hand-drawn animation, switched off at a scene cut", 0) == 0 &&
+          cr.multiplier == cn.multiplier && cr.predictedMs == cn.predictedMs && cr.predictedMs <= ch.predictedMs,
+          L"NR Auto cut hold through Decide: held = NR's cost and dials (as Maximum's), note names the cut; released = the plain off plan",
+          std::format(L"held {} {}x {:.2f} ms '{}' | max {}x {:.2f} | released {} {}x {:.2f} '{}' | off {}x {:.2f}", int(ch.nr), ch.multiplier, ch.predictedMs, ch.cleanNote,
+                      cm.multiplier, cm.predictedMs, int(cr.nr), cr.multiplier, cr.predictedMs, cr.cleanNote, cn.multiplier, cn.predictedMs));
+    return fails;
+}
 static void Run(const char* what, Source s, Display d, Settings st = {}, Gpu g = {}, Costs c = {})
 {
     const Choice r = Decide(st, s, d, c, g);
@@ -1515,6 +1573,7 @@ int main()
                     }
                 check(ok, L"NR Auto: 4 presets x 6 measured classes x 3 Animation pins -> on/off, dials, note, pushcore fill", bad);
             }
+            fails += W3cCutHoldRows(low1080, d60);   // its own frame (main's stack is near its limit)
         }
         wprintf(L"  vendor paths: %d failed\n", fails);
     }

@@ -211,6 +211,36 @@ struct Source {
     bool contentCg = false;   // drawn, and rendered 3D CG (cel-shaded / toon-rendered) rather than hand-drawn (ContentDetect)
     int showChoice = -1;      // the user's own mode for this show (0 Full, 1 Camera only, 2 Off; -1 none): a preference, not detection
     RouteCost route;          // the held-frame route's measured work while it is armed (nothing measured / not armed: no term)
+    int nrCut = 0;            // W3c, Neural Rendering Auto (NrCutHold): 0 none, 1 NR held on until the next scene cut (the
+                              // measured hand-drawn switch-off waits for it), 2 off since that cut (until an input change / new file)
+};
+// W3c: Neural Rendering Auto's switch-off for measured hand-drawn animation lands at the next scene cut, not mid-shot. One
+// Step per Auto tick, with the class Decide sees (after the settle gate). cuts: a scene-cut counter (the host's: the
+// artifact meter's cut-closed shots + pushcore's cut guard count, which counts only with frame generation); the baseline is
+// the count when the hold starts, and a counter that went down (a new core) re-bases. Without any cut signal (NR at 1x and no
+// meter cut) the hold lasts until the next input change (settings / display / rate: a rebuild comes anyway) or a new file.
+// TODO(W3c-2): the filter's Auto tick does not feed this yet (Source::nrCut stays 0: the switch-off lands at the next decide);
+// the cut counter, the Step call and the release's apply-now route are still to be wired (PushMpcFilter.cpp)
+struct NrCutHold {
+    int state = 0;            // Source::nrCut
+    uint64_t baseCuts = 0;
+    bool released = false;    // this Step released the hold at a cut (the host applies the plan at once)
+    void NewFile() { *this = {}; }
+    // nrAuto: the drop-down is Auto with an NR runtime; pickOff: NrAutoPick says off for the class Decide sees; nrRunning: the
+    // running graph has NR on; inputChange: an input changed this tick (its rebuild carries the switch-off)
+    int Step(bool nrAuto, bool pickOff, bool nrRunning, uint64_t cuts, bool inputChange) {
+        released = false;
+        if (!nrAuto || inputChange) { state = 0; return 0; }
+        if (state == 2) return 2;
+        if (state == 1) {
+            if (!pickOff) { state = 0; return 0; }          // the class left hand-drawn before the cut: NR stays on, no flip
+            if (cuts < baseCuts) baseCuts = cuts;            // the counter started again (a new core)
+            if (cuts > baseCuts) { state = 2; released = true; }
+            return state;
+        }
+        if (pickOff && nrRunning) { state = 1; baseCuts = cuts; }
+        return state;
+    }
 };
 // Animation (cartoons, anime) is found in the picture, never from a file or folder name: ContentDetect's class (held cels
 // between drawing steps, hold lengths, flat colour, line and palette statistics, measured with evidence that builds up
@@ -1387,9 +1417,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (s.cleanUp == kNrAuto) {
         if (!g.has(kCapNr)) r.cleanNote = L"off, " + g.reason[kCapNr];
         else {
-            const NrAutoChoice a = NrAutoPick(s.nrPreset, src.contentClass, src.contentCg);
-            // TODO(W3c): a switch-off for measured hand-drawn animation applies here at the next decide; it is to be held until
-            // the next scene cut (a runtime "NR held until the cut" input into Decide, so r.nr, the FG cost and the note agree)
+            NrAutoChoice a = NrAutoPick(s.nrPreset, src.contentClass, src.contentCg);
+            // W3c: a measured hand-drawn switch-off is held until the next scene cut (src.nrCut, NrCutHold), then stays off
+            if (src.nrCut == 1 && !a.on) { a.on = true; a.why = L"hand-drawn animation measured: off at the next scene cut"; }
+            else if (src.nrCut == 2) { a.on = false; a.why = L"hand-drawn animation, switched off at a scene cut (until a settings change or the next file)"; }
             nr = a.on; r.nrAuto = a.on; r.nrDials = a.d;
             r.cleanNote = a.on ? std::format(L"on, {} ({})", NrPresetStr(s.nrPreset), a.why) : std::format(L"off, {}: {}", NrPresetStr(s.nrPreset), a.why);
         }
