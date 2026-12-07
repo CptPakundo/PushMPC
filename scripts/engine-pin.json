@@ -43,7 +43,7 @@
   },
   "note": "The engine pin: Veyra (engine.repository) at engine.tag, checked against engine.commit, then engine.patch: one combined patch (git diff --binary from the tag to the PushMPC engine line) that carries the PushFPS engine layer and PushMPC's changes; engine.tree is the git tree of the result (scripts/engine-tree.ps1 checks it). pushfpsLayer names where the PushFPS layer comes from (the PushFlow models are prepared from it; scripts/engine-watch.ps1 compares its closure list on a PushFPS release). The SDK pins are read from the engine's own scripts/ci/fetch-sdks.ps1 at the tag (scripts/engine-sdks.ps1); sdk.overrides replaces single entries by repository, sdk.extra adds what that file does not pin. engineName is how the about text and release notes name the engine.",
   "upstream": [
-    {"name": "Veyra engine", "pinned": "/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+(?:[-.\\w]*)?)"},
+    {"name": "Veyra engine", "pinned": "/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "releasesOnly": true},
     {"name": "PushFPS layer", "pinned": "/pushfpsLayer/tag", "git": "https://github.com/DosukaSOL/PushFPS", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+(?:[-.\\w]*)?)"},
     {"name": "NVIDIA DLSS SDK", "pinned": "/sdk/overrides/NVIDIA~1DLSS/tag", "git": "https://github.com/NVIDIA/DLSS", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)"},
     {"name": "nv-codec-headers", "pinned": "/sdk/overrides/FFmpeg~1nv-codec-headers/tag", "git": "https://github.com/FFmpeg/nv-codec-headers", "pattern": "(?P<v>n\\d+(?:\\.\\d+)+)"},

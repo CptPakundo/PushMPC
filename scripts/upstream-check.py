@@ -8,6 +8,7 @@ Reads every scripts/*pin*.json and its "upstream" list. One rule for every entry
   feed     a URL whose text lists the versions (NuGet index, PyPI simple index, a directory listing); pattern over the text.
   none     a reason why nothing can be checked (shown, never "ok").
   hold     (optional) why the pin stays where it is; the row still shows "behind".
+  releasesOnly (optional, GitHub) only tags with a published release count (packages); newer bare tags go in the note.
 Pre-releases: GitHub's own flag (one `gh release list` per GitHub repository), else a name rule (a/b/rc/dev/alpha/beta/
   pre/preview/experimental); a pre-release sorts below its release.
 States: ok | behind | hold (behind with a reason) | moved (commit pin, the ref has moved) | pin-not-found (the pinned value
@@ -48,7 +49,8 @@ def vkey(v):
     """Numeric tuple; a pre-release sorts below its release (82rc1 < 82)."""
     ints = lambda t: tuple(int(x) for x in re.findall(r'\d+', t))
     m = PRE.search(v)
-    return ints(v[:m.start(1)]) + (0,) + ints(v[m.start(1):]) if m else ints(v) + (1,)
+    pad = lambda t: (t + (0,) * 6)[:6]   # 3 == 3.0.0, so mixed lengths order right
+    return pad(ints(v[:m.start(1)])) + (0,) + ints(v[m.start(1):]) if m else pad(ints(v)) + (1,)
 
 
 def gh_prerelease(url):
@@ -67,7 +69,8 @@ def candidates(u):
         flags = gh_prerelease(u['git'])
         names = [l.split('refs/tags/', 1)[1] for l in out.splitlines() if 'refs/tags/' in l]
         hits = [(n, m['v']) for n in names for m in [pat.fullmatch(n)] if m]
-        return [(n, v, flags.get(n, bool(PRE.search(v)))) for n, v in hits]
+        rows = [(n, v, flags.get(n, bool(PRE.search(v)))) for n, v in hits]
+        return [r for r in rows if r[0] in flags] if u.get('releasesOnly') else rows
     text, err = cached('feed:' + u['feed'], lambda: urllib.request.urlopen(urllib.request.Request(u['feed'], headers={'User-Agent': 'upstream-check'}), timeout=60).read().decode('utf-8', 'replace'))
     if err: raise RuntimeError(err)
     vs = {m['v'] for m in pat.finditer(text)}
@@ -90,6 +93,10 @@ def check(scripts, here, u):
             row['newest'] = head[:12]; row['pinned'] = pv[:12]
             row['state'] = 'ok' if head == pv else ('hold' if u.get('hold') else 'moved'); return row
         c = candidates(u)
+        if u.get('releasesOnly'):   # a newer bare tag (no release with packages yet) is reported, not taken
+            tags = candidates(dict(u, releasesOnly=False))
+            newer = [t for t in tags if t not in c and vkey(t[1]) > vkey(pv)]
+            if newer: row['note'] = 'newer tag without a release: ' + max(newer, key=lambda x: vkey(x[1]))[0]
         if not any(v == pv or n == pv for n, v, _ in c):
             row['state'] = 'pin-not-found'; return row
         stable = [x for x in c if not x[2]]; pre = [x for x in c if x[2]]
