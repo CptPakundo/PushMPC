@@ -38,6 +38,8 @@ if ($Base) {   # the ratchet: no entry may be higher than on the release line, a
             if (-not $now) { Write-Host "$($e.Name) : entry dropped from the baseline (in $Base)"; $over++ }
             elseif ([int]$now.Value -gt [int]$e.Value) { Write-Host "$($e.Name) : baseline raised $($e.Value) -> $($now.Value) (vs $Base)"; $over++ }
         }
+        $oa = (($old -join "`n") | ConvertFrom-Json).allow
+        if ([int]$bl.allow -gt [int]$oa) { Write-Host "allow raised $oa -> $($bl.allow) (vs $Base)"; $over++ }
     }
 }
 $listed = & git -C $Root -c core.quotepath=off ls-files -z --cached --others --exclude-standard -- logic platform tests/contract
