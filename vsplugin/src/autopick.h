@@ -219,7 +219,10 @@ inline void LoadLearned(pm::Costs& c, const std::wstring& gpuName)
         num(L"NrMs", c.nrMs, &c.learnedNr, 0.05, 200);
         // W4c: NR per processed megapixel by work-size class and temporal flag (pm::NrPlanMs; the filter's slots)
         for (int i = 0; i < pm::kNrCostClasses; ++i)
-            for (int t = 0; t < 2; ++t) num(pm::NrCostSlotName(i, t != 0), c.nrPerMpx[i][t], &c.nrLearnedAt[i][t], 0.005, 100);
+            for (int t = 0; t < 2; ++t) {
+                num(pm::NrCostSlotName(i, t != 0), c.nrPerMpx[i][t], &c.nrLearnedAt[i][t], 0.005, 100);
+                num(pm::NrAtSlotName(i, t != 0), c.nrAtMpx[i][t], nullptr, pm::kNrAtMpxLo, pm::kNrAtMpxHi);   // W4e: its measured size (absent: the class)
+            }
         num(L"Hdr4kMs", c.hdr4k, &c.learnedHdr, 0.05, 30);
         num(L"Deband1080Ms", c.deband1080, &c.learnedDeband, 0.001, 20);
         // round 12b: the sign hold's measured cost (the filter learns it, pm::LearnRest; absent in an older key: the prior)

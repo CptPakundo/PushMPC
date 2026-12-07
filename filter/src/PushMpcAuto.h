@@ -450,6 +450,8 @@ struct Costs {
     // the old learned "NrMs" counts as the 1080p temporal-off class (NrPlanMs)
     double nrPerMpx[4][2] = {};
     bool nrLearnedAt[4][2] = {};
+    // W4e: the work size (Mpx) each nrPerMpx value was measured at (0 = unknown, an older key: the class representative)
+    double nrAtMpx[4][2] = {};
     double hdr4k = 2.0;                             // RTX Video HDR at 4K (prior)
     double itm4k = 0.2;                             // PushMPC's inverse tone map in the filter (estimate)
     // The renderer's work per SHOWN frame at 4K (MPC Video Renderer, RTX 5090), seen as the extra VFG batch time at 10x in
@@ -676,7 +678,8 @@ inline double Pix(UINT w, UINT h) { return double(w) * double(h) / (3840.0 * 216
 // enlarged. The input counted here is the SOURCE size (as W4a). Not settled: the engine runs NR after SR unless NR-before-SR
 // is set (its lowLatency or a node order; pushcore passes a node order from its options, unread), so with SR enlarging the
 // real NR input may be the SR output. Recording and planning both use this function, so one configuration round-trips exactly
-// at or above its class representative (below it, NrPlanMs's class floor over-counts: W4d).
+// at or above its measured work size (W4e: the size is kept with the value; an older value without it floors at its class
+// representative and over-counts below it, W4d).
 inline constexpr int kNrSizeRealtime = 0;
 inline constexpr int kNrCostClasses = 4;
 inline constexpr double kNrCostClassMpx[kNrCostClasses] = { 1920.0 * 1080 / 1e6, 2560.0 * 1440 / 1e6, 3840.0 * 2160 / 1e6, 7680.0 * 4320 / 1e6 };
@@ -700,11 +703,14 @@ inline int NrCostClass(double mpx)
     return best;
 }
 inline std::wstring NrCostSlotName(int cls, bool temporal) { return std::format(L"NrMpx-{}-t{}", kNrCostClassH[cls], temporal ? 1 : 0); }
+// W4e: the companion value: the work Mpx the slot's value was measured at (PushMpcLearned.h pairs it by session)
+inline std::wstring NrAtSlotName(int cls, bool temporal) { return std::format(L"NrAtMpx-{}-t{}", kNrCostClassH[cls], temporal ? 1 : 0); }
+inline constexpr double kNrAtMpxLo = 0.01, kNrAtMpxHi = 50;
 // The learned NR ms for a plan at `mpx` work megapixels: the same class + temporal flag -> its per-Mpx value x mpx, never below
-// per-Mpx x the class representative (W4d: the old NrMs never plans below itself; a new slot measured below its class
-// representative - e.g. 720p in the 1080p class - plans ABOVE its own measurement: a known over-count, only the class is
-// stored, not the measured size); else the nearest measured class of the same flag, scaled by pixels but never below that
-// class's own ms; else the other flag the same way.
+// per-Mpx x the size it was measured at (W4e: nrAtMpx; a value without a stored size - an older key - floors at the class
+// representative as in W4d: the old NrMs never plans below itself, and such a value measured below its class size plans above
+// its own measurement); else the nearest measured class of the same flag, scaled by pixels but never below that class's own
+// measured ms; else the other flag the same way.
 // Temporal on with only temporal-off measurements: NOT MODELLED (no factor): the temporal-off number, so the temporal pass's own
 // cost is under-counted until a temporal-on graph is measured. The reverse (only temporal-on measured) over-counts. The old
 // "NrMs" (one ms value, recorded without size / temporal) counts as the 1080p temporal-off class at 1920x1080 when that class has
@@ -712,17 +718,21 @@ inline std::wstring NrCostSlotName(int cls, bool temporal) { return std::format(
 // false: nothing learned (the caller uses the priors).
 inline bool NrPlanMs(const Costs& c, double mpx, bool temporal, double& out)
 {
-    double per[kNrCostClasses][2]; bool has[kNrCostClasses][2];
-    for (int i = 0; i < kNrCostClasses; ++i) for (int t = 0; t < 2; ++t) { per[i][t] = c.nrPerMpx[i][t]; has[i][t] = c.nrLearnedAt[i][t] && c.nrPerMpx[i][t] > 0; }
-    if (!has[0][0] && c.learnedNr && c.nrMs > 0) { per[0][0] = c.nrMs / kNrCostClassMpx[0]; has[0][0] = true; }
+    double per[kNrCostClasses][2], at[kNrCostClasses][2]; bool has[kNrCostClasses][2];
+    for (int i = 0; i < kNrCostClasses; ++i)
+        for (int t = 0; t < 2; ++t) {
+            per[i][t] = c.nrPerMpx[i][t]; has[i][t] = c.nrLearnedAt[i][t] && c.nrPerMpx[i][t] > 0;
+            at[i][t] = c.nrAtMpx[i][t] > 0 ? c.nrAtMpx[i][t] : kNrCostClassMpx[i];   // W4e: the measured size, else the class
+        }
+    if (!has[0][0] && c.learnedNr && c.nrMs > 0) { per[0][0] = c.nrMs / kNrCostClassMpx[0]; at[0][0] = kNrCostClassMpx[0]; has[0][0] = true; }
     const int want = NrCostClass(mpx);
     for (int pass = 0; pass < 2; ++pass) {
         const int t = (pass == 0) == temporal ? 1 : 0;
-        if (has[want][t]) { out = per[want][t] * std::max(mpx, kNrCostClassMpx[want]); return true; }   // W4d: never below the class
+        if (has[want][t]) { out = per[want][t] * std::max(mpx, at[want][t]); return true; }   // W4d/W4e: never below its measured ms
         int best = -1; double bd = 1e30;
         for (int i = 0; i < kNrCostClasses; ++i)
             if (has[i][t]) { const double d = std::abs(std::log(kNrCostClassMpx[i] / kNrCostClassMpx[want])); if (d < bd) { bd = d; best = i; } }
-        if (best >= 0) { out = std::max(per[best][t] * mpx, per[best][t] * kNrCostClassMpx[best]); return true; }
+        if (best >= 0) { out = std::max(per[best][t] * mpx, per[best][t] * at[best][t]); return true; }
     }
     return false;
 }

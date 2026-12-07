@@ -1694,7 +1694,7 @@ int main()
                 const bool q1 = NrPlanMs(leg, 0.9216, false, f1), q2 = NrPlanMs(off1, 0.9216, false, f2), q3 = NrPlanMs(sub, 0.9216, false, f3);
                 const Choice h7 = Decide(na, s720, d60, leg, {}), hc = Decide(nc, s720, d60, leg, {});
                 check(q1 && eq(f1, 3.992) && q2 && eq(f2, 2.0 * 2.0736) && q3 && eq(f3, 1.5 / 0.9216 * 2.0736) && h7.nr && eq(h7.nrCountedMs, 3.992) && hc.nr && eq(hc.nrCountedMs, 3.992),
-                      L"W4d NR learned cost floor: a plan below its class size never counts below the class (old NrMs 3.992 at 720p = 3.992); a 720p-measured new slot over-counts x2.25 (known)",
+                      L"W4d NR learned cost floor: a plan below its class size never counts below the class (old NrMs 3.992 at 720p = 3.992); a 720p-measured value WITHOUT a stored size (older key) over-counts x2.25 (W4e stores the size)",
                       std::format(L"old 720p {:.4f} new 1080p-slot at 720p {:.4f} 720p-measured 1.5 ms plans {:.4f} | Decide 720p preset {:.4f} custom {:.4f}", f1, f2, f3, h7.nrCountedMs, hc.nrCountedMs));
                 // W4d: the 8 NrMpx slots round-trip through the store (pure Values map): at / below the prior per Mpx trusted at once,
                 // above it untrusted after one session (plain value removed, history kept)
@@ -1718,6 +1718,45 @@ int main()
                           L"W4d store: the NrMpx-<h>-t<0|1> slots round-trip (SaveSession -> LoadCosts); above the prior per Mpx untrusted after one session",
                           std::format(L"slots {} each once {} | 2160-t1 {} {:.4f} 1080-t0 {} {:.4f} 1440-t0 learned {} plain '{}' h '{}'", named, int(all), int(c2.nrLearnedAt[2][1]), c2.nrPerMpx[2][1],
                                       int(c2.nrLearnedAt[0][0]), c2.nrPerMpx[0][0], int(c2.nrLearnedAt[1][0]), learned::Get(v, L"NrMpx-1440-t0"), learned::Get(v, L"NrMpx-1440-t0.h")));
+                }
+                // W4e: the learned NR value keeps its measured work size (nrAtMpx): plan = per Mpx x the plan's size, never below the
+                // measured ms; a value without a stored size (an older key) keeps the W4d class floor
+                {
+                    double e1 = 0, e2 = 0, e3 = 0, e4 = 0, e5 = 0, e6 = 0;
+                    Costs at7; at7.nrLearnedAt[0][0] = true; at7.nrPerMpx[0][0] = 1.5 / 0.9216; at7.nrAtMpx[0][0] = 0.9216;   // 720p measured 1.5 ms
+                    const bool r1 = NrPlanMs(at7, 0.9216, false, e1), r2 = NrPlanMs(at7, 2.0736, false, e2), r3 = NrPlanMs(at7, NrWorkMpx(854, 480, kNrSizeRealtime), false, e3);
+                    const bool r4 = NrPlanMs(at7, 8.2944, false, e4), r5 = NrPlanMs(sub, 0.9216, false, e5), r6 = NrPlanMs(leg, 0.9216, false, e6);
+                    check(r1 && eq(e1, 1.5) && r2 && eq(e2, 3.375) && r3 && eq(e3, 1.5) && r4 && eq(e4, 13.5) && r5 && eq(e5, 3.375) && r6 && eq(e6, 3.992),
+                          L"W4e NR measured size: a value kept with its measured work size plans per Mpx x the plan's size, never below its measured ms (720p 1.5 ms -> 720p 1.5, 1080p 3.375); no stored size = the W4d class floor",
+                          std::format(L"720p {:.4f} 1080p {:.4f} 480p {:.4f} 4K {:.4f} | no size 720p {:.4f} old NrMs 720p {:.4f}", e1, e2, e3, e4, e5, e6));
+                }
+                // W4e: the size round-trips through the store, paired by session with the value Resolve picks (not the lowest size);
+                // an older key (value history only) loads without a size
+                {
+                    auto close3 = [](double a, double b) { return std::abs(a - b) < 1e-3; };
+                    learned::Values v; learned::Reset(v, L"gpu");
+                    const uint32_t s1 = learned::BeginSession(v);
+                    Costs c1; learned::LoadCosts(v, s1, c1);
+                    learned::SaveSession(v, s1, { { L"NrMpx-1080-t0", 1.5 / 0.9216 }, { L"NrAtMpx-1080-t0", 0.9216 } }, c1);
+                    const uint32_t s2 = learned::BeginSession(v);
+                    Costs c2; const int n2 = learned::LoadCosts(v, s2, c2);
+                    double p2 = 0; const bool b2 = NrPlanMs(c2, 0.9216, false, p2);
+                    const std::wstring plain2 = learned::Get(v, L"NrAtMpx-1080-t0");
+                    learned::SaveSession(v, s2, { { L"NrMpx-1080-t0", 1.0 }, { L"NrAtMpx-1080-t0", 2.0736 } }, c2);
+                    const uint32_t s3 = learned::BeginSession(v);
+                    Costs c3; learned::LoadCosts(v, s3, c3);
+                    learned::Values o; learned::Reset(o, L"gpu");
+                    const uint32_t o1 = learned::BeginSession(o);
+                    o[L"NrMpx-1080-t0.h"] = std::format(L"{}:1.6276", o1);
+                    const uint32_t o2 = learned::BeginSession(o);
+                    Costs co; learned::LoadCosts(o, o2, co);
+                    double po = 0; const bool bo = NrPlanMs(co, 0.9216, false, po);
+                    check(n2 == 1 && c2.nrLearnedAt[0][0] && eq(c2.nrAtMpx[0][0], 0.9216) && plain2 == L"0.9216" && b2 && close3(p2, 1.5) &&
+                          c3.nrLearnedAt[0][0] && eq(c3.nrPerMpx[0][0], 1.0) && eq(c3.nrAtMpx[0][0], 2.0736) && learned::Get(v, L"NrAtMpx-1080-t0") == L"2.0736" &&
+                          co.nrLearnedAt[0][0] && co.nrAtMpx[0][0] == 0 && bo && close3(po, 3.375) && learned::Get(o, L"NrAtMpx-1080-t0").empty(),
+                          L"W4e store pair: the measured size round-trips with its value (same session as the value picked, not the lowest size); an older key loads with no size (class floor)",
+                          std::format(L"s2 trusted {} at {:.4f} plain '{}' plan 720p {:.4f} | s3 {:.4f} at {:.4f} plain '{}' h '{}' | old key at {:.4f} plan 720p {:.4f}", n2, c2.nrAtMpx[0][0], plain2, p2,
+                                      c3.nrPerMpx[0][0], c3.nrAtMpx[0][0], learned::Get(v, L"NrAtMpx-1080-t0"), learned::Get(v, L"NrAtMpx-1080-t0.h"), co.nrAtMpx[0][0], po));
                 }
             }
             {   // W3b: NR Auto x 4 presets x measured classes {0, 1, 1+CG, 2, 3, 4} through Decide: on / nrAuto / dials / note;

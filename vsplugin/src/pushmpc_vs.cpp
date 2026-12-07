@@ -520,7 +520,7 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
         col.matrix, col.transfer, col.primaries, col.range, overrides.empty() ? std::string() : ", overridden:" + overrides));
     Log(std::format("display {}: {:.3f} Hz{}, {}x{}, HDR {}; VRR {} ({}); GPU {} ({})", Narrow(d->disp.name), d->disp.refreshHz, displayFps > 1 ? " (mpv's display_fps)" : "", d->disp.width, d->disp.height,
         d->disp.hdr ? "on" : "off", d->disp.vrr ? "on" : "off", Narrow(d->disp.vrrHow), Narrow(g.name), Narrow(pm::FamilyName(g.family))));
-    Log(std::format("Auto: x{} {} (quality {}), SR {} level {} -> {}x{}, clean up {}, predicted {:.2f} of {:.2f} ms | {} | {} | {} | Neural Rendering: {}", c.multiplier, Narrow(pm::FgMethodLabel(c.fgMethod)), c.fgQuality,
+    Log(std::format("Auto: x{} {} (quality {}), SR {} level {} -> {}x{}, Neural Rendering {}, predicted {:.2f} of {:.2f} ms | {} | {} | {} | Neural Rendering: {}", c.multiplier, Narrow(pm::FgMethodLabel(c.fgMethod)), c.fgQuality,
         c.sr ? "on" : "off", c.srLevel, c.outW, c.outH, c.nr ? "on" : "off", c.predictedMs, c.budgetMs, Narrow(c.smootherNote), Narrow(c.sharperNote), Narrow(c.stoppedAt),
         Narrow(c.cleanNote)));   // W4a: the note (an NR Auto preset, or the engine default look on an older core)
 
