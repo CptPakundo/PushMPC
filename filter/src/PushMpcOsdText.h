@@ -25,8 +25,14 @@ namespace pm {
 
 constexpr int kOsdLineChars = 160;   // per line (the FillOsd cbuffer holds kOsdCbLines x kOsdLineChars glyphs; P836: 128 -> 160 for the facts line)
 constexpr int kOsdLabelRuns = 8;     // G6: the cbuffer's label-run table (osdRuns[8]: the stacked graphs' stats line + axis labels, 7 used)
-constexpr int kOsdCbLines = 10;      // the cbuffer's line table (P867: 8 -> 10; Detailed 6, Detailed + stats up to 10, the change row always kept)
+// the cbuffer's line table, sized from the row list (OSD-M7b): headline + OsdLinesV2's body rows (Video, PushMPC GPU, Auto now, Picture,
+// HDR, Display, Versions) + OsdStatsRows (Delivery, Frames, Renderer) + the change row; the shader's cbuffer O takes its sizes from
+// these constants (OsdHlslDefines), so a new row changes one number here
+constexpr int kOsdBodyRows = 7, kOsdStatsRows = 3;
+constexpr int kOsdCbLines = 1 + kOsdBodyRows + kOsdStatsRows + 1;
 constexpr int kOsdMaxLines = 5;      // Basic: up to 3 (run, versions, change); Detailed: + "Auto now", facts; Detailed + stats passes its own maxLines
+// OSD-M7b: the shader text's size defines, put before kHlsl by every compile (the filter, its shader cache key, osd_picture)
+inline std::string OsdHlslDefines() { return "#define OSD_CB_LINES " + std::to_string(kOsdCbLines) + "\n#define OSD_LINE_CHARS " + std::to_string(kOsdLineChars) + "\n"; }
 constexpr int kOsdVersionChars = 24;
 
 // text from a file, a manifest or the driver: ASCII only, trimmed, capped at a word (or, for a version, at a separator: never a
@@ -608,7 +614,7 @@ inline std::vector<OsdSeg> OsdRow(const std::wstring& label, std::vector<OsdSeg>
     return v;
 }
 // Video: the sizes (multiplication sign) and the source rate only (the output rate and SDR / HDR are in the headline)
-inline std::vector<OsdSeg> OsdVideoRow(const OsdFacts& f)
+inline std::vector<OsdSeg> OsdVideoRow(const OsdFacts& f, std::vector<OsdSeg> more = {})   // more: OSD-M7b decoding + input colour (OsdVideoMore)
 {
     std::wstring io; wchar_t b[96] = {};
     if (f.srcW && f.srcH) {
@@ -617,7 +623,9 @@ inline std::vector<OsdSeg> OsdVideoRow(const OsdFacts& f)
         if (!cad.empty() && cad.back() != L'p') io += L" " + cad;
     }
     if (f.outW && f.outH) { swprintf(b, 96, L"%u\u00D7%u", f.outW, f.outH); io += (io.empty() ? std::wstring(L"output ") : std::wstring(L" \u2192 ")) + b; }
-    return io.empty() ? std::vector<OsdSeg>{} : OsdRow(L"Video", { { io, L"", L"" }, { OsdAscii(f.format, 8), L"", L"" } });   // P869: + the decoder format
+    if (io.empty()) return {};
+    more.insert(more.begin(), { { io, L"", L"" }, { OsdAscii(f.format, 8), L"", L"" } });   // P869: + the decoder format
+    return OsdRow(L"Video", std::move(more));
 }
 // PushMPC GPU: "9.4 of 41.7 ms per source frame", "!" from 70 % of the source interval; "-" when not measured (never an empty bar)
 inline std::vector<OsdSeg> OsdGpuRow(double gpuMs, double intervalMs)
@@ -745,7 +753,7 @@ inline std::vector<std::vector<OsdSeg>> OsdStatsRows(const OsdStats& s)
     return l;
 }
 struct OsdLinesV2In {
-    std::vector<OsdSeg> head, change, video, gpu, autoNow, picture, versions;
+    std::vector<OsdSeg> head, change, video, gpu, autoNow, picture, hdr, display, versions;   // OSD-M7b: hdr, display (PushMpcOsdSources.h)
     std::vector<OsdSeg> drops;                  // P867: Detailed only, when any frame was late / dropped (stats have their own)
     bool versionsInBasic = false;               // the first 5 s after opening
     std::vector<std::vector<OsdSeg>> stats;
@@ -757,7 +765,8 @@ inline std::vector<std::vector<OsdSeg>> OsdLinesV2(OsdDetail d, const OsdLinesV2
     std::vector<std::vector<OsdSeg>> body;
     if (d == OsdDetail::Basic) { if (in.versionsInBasic) body.push_back(in.versions); }
     else {
-        body.push_back(in.video); body.push_back(in.gpu); body.push_back(in.autoNow); body.push_back(in.picture); body.push_back(in.versions);
+        body.push_back(in.video); body.push_back(in.gpu); body.push_back(in.autoNow); body.push_back(in.picture); body.push_back(in.hdr); body.push_back(in.display);
+        body.push_back(in.versions);
         if (d == OsdDetail::Detailed) body.push_back(in.drops);
     }
     if (d >= OsdDetail::Stats) for (const auto& s : in.stats) body.push_back(s);

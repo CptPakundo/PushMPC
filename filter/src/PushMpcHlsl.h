@@ -14,11 +14,11 @@ cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 // on-screen status (OSD): a glyph atlas (R8, white on black) and its layout; drawn into every output frame after frame
 // generation (never interpolated). osdBox: the box in output pixels; osdText: text origin x / y, output pixels per atlas
 // pixel, visible; osdParams: characters, atlas width / height, lines; osdGlyph: atlas x and width per glyph; osdLines:
-// per line its first character and count (P867: up to 10 lines, one atlas cell each); osdChars: per character its start
+// per line its first character and count (one atlas cell each); osdChars: per character its start
 // within its line (atlas pixels) and glyph + 256 x colour, two per float4 (sizes as the filter's OsdCb: kOsdAtlasGlyphs 102,
-// kOsdCbLines 10, 10 x 160 / 2); P864: osdPal: the colour palette (SDR sRGB; entry 0 = the text white, drawn exactly as before)
+// OSD-M7b: OSD_CB_LINES / OSD_LINE_CHARS = kOsdCbLines / kOsdLineChars, defined before this text by OsdHlslDefines); P864: osdPal: the colour palette (SDR sRGB; entry 0 = the text white, drawn exactly as before)
 Texture2D osdAtlas : register(t2);
-cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[8]; float4 osdStyle; float4 osdGraphA; float4 osdGraphScale; float4 osdGraphStyle; float4 osdGraphA2; float4 osdGraphScale2; float4 osdGraphStyle2; float4 osdRuns[8]; };
+cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[OSD_CB_LINES]; float4 osdChars[OSD_CB_LINES * OSD_LINE_CHARS / 2]; float4 osdPal[8]; float4 osdStyle; float4 osdGraphA; float4 osdGraphScale; float4 osdGraphStyle; float4 osdGraphA2; float4 osdGraphScale2; float4 osdGraphStyle2; float4 osdRuns[8]; };
 // G5 (stacked Stats box): a second graph (osdGraphA2 / Scale2 / Style2, same meaning; Scale2.w = 0 = none) drawn in its own rect; its
 // t3 elements follow graph 1's (from element 3 x osdGraphScale.z). The graph functions read the cur* copies OsdApply sets per graph.
 static float4 curGraphA, curGraphScale, curGraphStyle; static int curGraphOff;
@@ -351,7 +351,7 @@ float3 OsdApply(float3 rgb, float2 pix, bool pq) {
         if (lyAll < 0.0 || lx < 0.0) return rgb;
         // P871: the pitch split: row 0 = the headline (osdStyle.x), then one row pitch (osdStyle.y) each; the gap below a cell = panel only
         const uint row = lyAll < osdStyle.x ? 0u : 1u + uint((lyAll - osdStyle.x) / osdStyle.y);
-        if (row >= uint(osdParams.w) || row >= 10u) return rgb;
+        if (row >= uint(osdParams.w) || row >= uint(OSD_CB_LINES)) return rgb;
         ly = row == 0u ? lyAll : lyAll - osdStyle.x - float(row - 1u) * osdStyle.y;
         if (ly >= osdParams.z) return rgb;
         first = uint(osdLines[row].x); last = first + uint(osdLines[row].y);

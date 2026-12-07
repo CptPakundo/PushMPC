@@ -65,7 +65,7 @@
 #include "PushMpcSettings.h"
 #include "PushMpcShows.h"
 #include "PushMpcAuto.h"
-#include "PushMpcOsdText.h"         // P814: the on-screen status text (full names, versions, the change line) and its box layout
+#include "PushMpcOsdSources.h"      // P814: the on-screen status text and its box layout; OSD-M7b: the Detail view's outside facts
 #include "PushMpcOsdAtlas.h"        // P814b: the OSD glyph atlas (GDI), shared with the picture tool
 #include <commctrl.h>
 #include <shellapi.h>
@@ -980,13 +980,14 @@ static DWORD CtrlFromH273(const SpsColour& c)
 }
 
 // ------------------------------------------------------------------------------------------------ shaders
-#include "PushMpcHlsl.h"         // kHlsl: the shader text (OSD-M3: its own file)
+#include "PushMpcHlsl.h"         // kHlsl: the shader text (OSD-M3: its own file); OSD-M7b: compiled after its size defines
+static const std::string& HlslText() { static const std::string t = pm::OsdHlslDefines() + kHlsl; return t; }
 
 static HRESULT Compile(const char* entry, const char* target, ComPtr<ID3DBlob>& out)
 {
     if (fs::Shaders().Get(entry, target, out)) return S_OK;   // fast start: compiled at the input connection or read from the cache
     ComPtr<ID3DBlob> err;
-    HRESULT hr = D3DCompile(kHlsl, strlen(kHlsl), "pushmpcfilter", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &err);
+    HRESULT hr = D3DCompile(HlslText().data(), HlslText().size(), "pushmpcfilter", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &err);
     if (FAILED(hr) && err) Log(std::string("shader compile: ") + (const char*)err->GetBufferPointer());
     return hr;
 }
@@ -998,7 +999,7 @@ static void StartShaderCache()
         { "CS_RGB2Y416", "cs_5_0" }, { "CS_P0102Y416", "cs_5_0" }, { "CS_RGB2P010_Y", "cs_5_0" }, { "CS_RGB2P010_UV", "cs_5_0" },
         { "CS_P0102P010_Y", "cs_5_0" }, { "CS_P0102P010_UV", "cs_5_0" }, { "CS_ItmStats", "cs_5_0" } };
     const std::wstring base = LocalAppData();
-    fs::Shaders().Start(kHlsl, entries, base.empty() ? std::wstring() : pm::DataRootWin(base) + L"\\cache", PUSHMPC_VERSION_STR, &Log);
+    fs::Shaders().Start(HlslText().c_str(), entries, base.empty() ? std::wstring() : pm::DataRootWin(base) + L"\\cache", PUSHMPC_VERSION_STR, &Log);
 }
 // ------------------------------------------------------------------------------------------------ output formats
 // NV12/P010 = the source format (pass-through); Y416/Y410/P010H = processed HDR10 output (in that order of preference)
@@ -1564,6 +1565,7 @@ public:
     } m_teardownTail;
     // --- Dolby Vision profile 5 (pushcore converts it; see DvP5)
     bool m_dvP5 = false;          // the stream is a profile 5 base layer, converted per frame
+    std::atomic<int> m_dvProfile{ 0 };   // OSD-M7b: the stream's Dolby Vision profile (read once at the connection; 0 = none / unknown)
     DvP5 m_dvCur;                 // the conversion of the latest source frame (the warm-up shaders use it)
     DvP5 m_dvLastGood;            // the last usable conversion (held for a frame whose RPU cannot be converted)
     uint32_t m_dvUnusable = 0;    // consecutive source frames whose RPU could not be converted
@@ -1893,7 +1895,7 @@ public:
         m_rt = ResolveRuntime(m_cfg);
         if (!m_rt.error.empty()) return m_rt.error;
         Prewarm();
-        if (const int dv = UpstreamDvProfile(); dv == 5 || dv == 4) {
+        if (const int dv = UpstreamDvProfile(); m_dvProfile = std::max(0, dv), dv == 5 || dv == 4) {
             // IPT-PQ-C2 base layer: converted per frame from its RPU, as PushFPS's own player does (pushcore's
             // Dolby Vision profile 5 path), then processed as HDR10. Without that pushcore feature: MPC-VR's own Dolby
             // Vision path through the pass-through (the decoded YCbCr plus the RPU, untouched).
@@ -2621,14 +2623,13 @@ private:
     // P864: the palette, P871: the style, P879: graph params last; P882: the struct and its packing (OsdCbFill) live in PushMpcOsdText.h,
     // shared with osd_picture's GPU path (the real PS_RGB)
     using OsdCb = pm::OsdCb;
-    static_assert(sizeof(OsdCb) / 16 == 938, "the HLSL cbuffer O: 3 + 102 + 10 + 800 + 8 + osdStyle + osdGraphA / Scale / Style + G5's A2 / Scale2 / Style2 + G6's osdRuns[8] = 938 float4s");
+    static_assert(sizeof(OsdCb) / 16 == 3 + pm::kOsdAtlasGlyphs + pm::kOsdCbLines * (1 + pm::kOsdLineChars / 2) + 8 + 1 + 6 + 8, "the HLSL cbuffer O: 3 + glyphs + lines + chars + 8 + osdStyle + graph A / A2 + osdRuns[8]");
     static_assert(sizeof(OsdGraphGeom) == 3 * 16, "OsdCb graphA / graphScale / graphStyle = OsdGraphGeom (PushMpcOsdGraph.h)");
-    // P879: the last 64 osdChars glyph slots were reserved for the graph's axis labels (R3a; Stats uses about 9 x 80 of 1600); G6: the
-    // stacked box's labels (OsdStackLabels, ~130 glyphs) follow the text glyphs and are dropped whole if they would pass the 1600 slots
+    // P879: the last 64 osdChars glyph slots were reserved for the graph's axis labels (R3a; Stats uses about 9 x 80 of kOsdCbLines x kOsdLineChars); G6: the
+    // stacked box's labels (OsdStackLabels, ~130 glyphs) follow the text glyphs and are dropped whole if they would pass the slots
     static constexpr int kOsdGraphLabelSlots = 64;
     static_assert(pm::kOsdCbLines * pm::kOsdLineChars - kOsdGraphLabelSlots >= 9 * 80, "the label slots leave the Stats text its room");
     static_assert(sizeof(OsdCb) % 16 == 0 && sizeof(OsdCb) / 16 <= 4096, "the OSD cbuffer: whole float4s, within D3D11's 4096");
-    static_assert(pm::kOsdCbLines == 10 && pm::kOsdCbLines * pm::kOsdLineChars / 2 == 800, "the HLSL cbuffer O declares osdLines[10] and osdChars[800]");
     static_assert(pm::kOsdAtlasGlyphs == 102 && int(pm::OsdCol::Count) == 8, "the HLSL cbuffer O declares osdGlyph[102] and osdPal[8] (and clamps to 101 / 7)");
     // the change line (Auto loop only): the shown state before the switch, its reason, until when it shows
     pm::OsdState m_osdShown; bool m_osdShownSet = false;
@@ -7415,7 +7416,8 @@ void CPushMpcFilter::AutoLoop()
                 f.hdrIn = src.hdr; f.hdrOut = d.hdr && (src.hdr || c.hdr); f.sdrToHdr = st.hdr;   // P871: one bool for headline + Picture
                 if (src.contentClass != 0) f.picture = Widen(pushmpc::content::ClassName(src.contentClass));
                 f.format = m_inP010 ? L"P010" : L"NV12";   // P869: Video row (Detailed); peak nits: no display-peak value is held here yet (left 0 = not shown)
-                in.video = pm::OsdVideoRow(f); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases, pm::OsdHdrText(f));
+                const pm::OsdSources os = pm::OsdSourcesRead(d, (m_inCtrl & AMCONTROL_COLORINFO_PRESENT) ? m_inCtrl : 0, m_dvProfile, m_oi.width, m_oi.height);
+                in.video = pm::OsdVideoRow(f, pm::OsdVideoMore(os)); in.hdr = pm::OsdHdrRow(os, src.hdr); in.display = pm::OsdDisplayRow(os); in.gpu = pm::OsdGpuRow(m_gpuMsNow, interval); in.picture = pm::OsdPictureRow(f.picture, phrases, pm::OsdHdrText(f));
                 {   // P867: Detailed explains an amber dot: the late / dropped row (since open) when any
                     const long long late = (long long)(m_lateDelivered - m_osdBaseLate), gen = (long long)(m_dropGen - m_osdBaseGen), real = (long long)(m_dropReal - m_osdBaseReal);
                     if (late + gen + real > 0) in.drops = pm::OsdDropsRow(late, gen, real, (long long)(m_skippedIngest - m_osdBaseSkip));

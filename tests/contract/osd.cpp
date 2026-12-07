@@ -3,7 +3,7 @@
 // Moved out of filter/tools/auto_test.cpp (OSD-M2); each row keeps its label.
 #include "logic_test.h"
 #include "../../filter/src/PushMpcAuto.h"
-#include "../../filter/src/PushMpcOsdText.h"
+#include "../../filter/src/PushMpcOsdSources.h"   // + PushMpcOsdText.h
 #include "../../filter/src/PushMpcOsdGraph.h"
 #include <cmath>
 #include <cstdio>
@@ -340,13 +340,32 @@ LOGIC_MODULE(osd)
             const std::wstring h6 = FitOsdLine(OsdHeadlineSegments(hn, nv), one, wide);
             check(h6 == dot + L" 24 \u2192 24 fps", L"P865 headline: nothing runs -> dot + the rate (no leading separator)", h6);
             // the rows
-            OsdFacts vf; vf.srcW = 1920; vf.srcH = 1080; vf.srcFps = 23.976; vf.cadence = L"24p"; vf.outW = 3840; vf.outH = 2160; vf.outFps = 71.9;
-            const std::wstring rv1 = FitOsdLine(OsdVideoRow(vf), one, wide);
-            OsdFacts vt = vf; vt.cadence = L"3:2 telecine";
-            const std::wstring rv2 = FitOsdLine(OsdVideoRow(vt), one, wide);
-            check(rv1 == D + L"Video" + T + tab + L"1920\u00D71080 23.976 fps \u2192 3840\u00D72160" && rv2.find(L"23.976 fps 3:2 telecine \u2192") != std::wstring::npos
-                  && OsdVideoRow(OsdFacts{}).empty(),
-                  L"P865 Video row: dim label, tab, sizes with the multiplication sign + source rate only (cadence when not plain)", OsdStripMarks(rv1));
+            {   // OSD-M7b: ONE table for the Detail rows fed by OsdFacts + OsdSources (Video, HDR, Display; replaces the P865 / P867 / P869
+                // per-case Video rows): each field known once and unknown once; an unknown field leaves no words, an all-unknown row is absent,
+                // no scaling words at equal sizes; the last row reads through OsdSourcesRead (pm::Display + the DXVA2 colour word)
+                OsdFacts vf; vf.srcW = 1920; vf.srcH = 1080; vf.srcFps = 23.976; vf.cadence = L"24p"; vf.outW = 3840; vf.outH = 2160; vf.format = L"P010";
+                OsdFacts vt = vf; vt.cadence = L"3:2 telecine"; vt.format.clear(); OsdFacts fo; fo.outW = 3840; fo.outH = 2160;
+                OsdSources a; a.decoding = L"hardware decoding, D3D11"; a.matrix = 4; a.range = 2; a.transfer = 15; a.dvProfile = 8; a.masteringNits = 1000; a.maxCll = 1000;
+                a.maxFall = 400; a.deliveredW = 3840; a.deliveredH = 2160; a.destW = 2560; a.destH = 1440; a.scaler = L"Catmull-Rom"; a.refreshHz = 239.97; a.displayBits = 10;
+                a.displayHdr = true; a.vrrKnown = true; a.vrr = true;
+                OsdSources p10; p10.hdr10Plus = true; OsdSources hlg; hlg.transfer = 16; OsdSources eq = a; eq.destW = 3840; eq.destH = 2160; eq.refreshHz = 59.94;
+                eq.displayBits = 0; eq.displayHdr = false; eq.vrrKnown = false;
+                Display dd; dd.refreshHz = 60; dd.bitsPerColor = 8; DXVA2_ExtendedFormat ex{}; ex.VideoTransferMatrix = 1; ex.NominalRange = 2;
+                const OsdSources rd = OsdSourcesRead(dd, ex.value, -1, 1920, 1080);
+                const struct { std::vector<OsdSeg> row; const wchar_t* want; } rows[] = {
+                    { OsdVideoRow(vf, OsdVideoMore(a)), L"Video: 1920\u00D71080 23.976 fps \u2192 3840\u00D72160 \u00B7 P010 \u00B7 hardware decoding, D3D11 \u00B7 BT.2020, limited range, PQ" },
+                    { OsdVideoRow(vt, OsdVideoMore({})), L"Video: 1920\u00D71080 23.976 fps 3:2 telecine \u2192 3840\u00D72160" },
+                    { OsdVideoRow(fo), L"Video: output 3840\u00D72160" }, { OsdVideoRow(OsdFacts{}, OsdVideoMore(a)), L"" },
+                    { OsdHdrRow(a, true), L"HDR: Dolby Vision profile 8 \u00B7 mastered at 1000 nits \u00B7 MaxCLL 1000 \u00B7 MaxFALL 400" },
+                    { OsdHdrRow(p10, true), L"HDR: HDR10+" }, { OsdHdrRow(hlg, true), L"HDR: HLG" }, { OsdHdrRow(a, false), L"" }, { OsdHdrRow({}, true), L"" },
+                    { OsdDisplayRow(a), L"Display: renderer scales 3840\u00D72160 \u2192 2560\u00D71440, Catmull-Rom \u00B7 240 Hz \u00B7 10-bit \u00B7 HDR on \u00B7 VRR on" },
+                    { OsdDisplayRow(eq), L"Display: 59.94 Hz \u00B7 HDR off" }, { OsdDisplayRow({}), L"" },
+                    { OsdVideoRow(fo, OsdVideoMore(rd)), L"Video: output 3840\u00D72160 \u00B7 BT.709, limited range" },
+                    { OsdDisplayRow(rd), L"Display: 60 Hz \u00B7 8-bit \u00B7 HDR off" } };
+                std::wstring bad;
+                for (const auto& r : rows) { const std::wstring got = OsdStripMarks(FitOsdLine(r.row, one, wide)); if (got != r.want) bad += got + L" | "; }
+                check(bad.empty(), L"OSD-M7b Detail rows from OsdFacts + OsdSources: known / unknown per field, empty rows absent, scaling only when sizes differ", bad);
+            }
             const std::wstring g1 = FitOsdLine(OsdGpuRow(9.4, 41.7), one, wide), g2 = FitOsdLine(OsdGpuRow(30.0, 41.7), one, wide), g3 = FitOsdLine(OsdGpuRow(0, 41.7), one, wide);
             check(g1 == D + L"PushMPC GPU" + T + tab + L"9.4 of 41.7 ms per source frame" && g2 == D + L"PushMPC GPU" + T + tab + L"! 30.0 of 41.7 ms per source frame"
                   && g3 == D + L"PushMPC GPU" + T + tab + L"-" && FitOsdLine(OsdGpuRow(29.2, 41.7), one, wide) == D + L"PushMPC GPU" + T + tab + L"! 29.2 of 41.7 ms per source frame",
@@ -428,14 +447,12 @@ LOGIC_MODULE(osd)
             check(OsdPlainText(pl) == L"x   y \u00B7 z\nAuto now: a \u00B7 b" && OsdPlainText(pl, false).find(B + L"b" + T) != std::wstring::npos && OsdPlainText({}).empty(),
                   L"P867 plain text: each segment's separator, colour and tab marks stripped; the key keeps them", OsdPlainText(pl));
             // advisor gaps on P865: the Video row's output-only branch; the change direction for FG / SR on and off and a falling level
-            OsdFacts fo; fo.outW = 3840; fo.outH = 2160;
             OsdState fOff = d3; fOff.fg = false; OsdState sA = d3; sA.sr = false; OsdState sB = sA; sB.sr = true;
             OsdState lv2 = d3; lv2.fgLevel = 2; OsdState lv1 = d3; lv1.fgLevel = 1;
-            check(OsdStripMarks(FitOsdLine(OsdVideoRow(fo), one, wide)) == L"Video: output 3840\u00D72160" && OsdVideoRow(OsdFacts{}).empty()
-                  && OsdChangeDir(fOff, d3, OsdWhy::None) == OsdDir::Up && OsdChangeDir(d3, fOff, OsdWhy::None) == OsdDir::Down
+            check(OsdChangeDir(fOff, d3, OsdWhy::None) == OsdDir::Up && OsdChangeDir(d3, fOff, OsdWhy::None) == OsdDir::Down
                   && OsdChangeDir(sA, sB, OsdWhy::None) == OsdDir::Up && OsdChangeDir(sB, sA, OsdWhy::None) == OsdDir::Down
                   && OsdChangeDir(lv2, lv1, OsdWhy::None) == OsdDir::Up && OsdChangeDir(lv1, lv2, OsdWhy::None) == OsdDir::Down,
-                  L"P867 Video row without a source size; change direction: FG on / off, SR on / off, step-down level falling = up", OsdStripMarks(FitOsdLine(OsdVideoRow(fo), one, wide)));
+                  L"P867 change direction: FG on / off, SR on / off, step-down level falling = up", L"");
             {   // P869 rows (own scope: the names below are taken further up)
             // P869 (orchestrator decision 1): the headline's 10 s warning counts late OR dropped frames
             check(OsdLate10s(1, 0, 0) && OsdLate10s(0, 1, 0) && OsdLate10s(0, 0, 1) && !OsdLate10s(0, 0, 0),
@@ -450,10 +467,6 @@ LOGIC_MODULE(osd)
                   && pr1 == L"Picture: live action \u00B7 HDR pass-through, peak 1000 nits" && pr2 == L"Picture: HDR pass-through, peak 1000 nits"
                   && OsdPictureRow(L"", {}, L"").empty() && OsdPictureRow(L"live action", { L"checking the picture: live action" }).empty(),
                   L"P869 Picture row: HDR pass-through + peak (verdict left out when Auto now says it), HDR->SDR, SDR->HDR not repeated, no row when empty", pr1 + L" | " + pr2);
-            // P869 (decision 2): the decoder format in the Video row (Detailed)
-            OsdFacts vf; vf.srcW = 1920; vf.srcH = 1080; vf.srcFps = 24.0; vf.cadence = L"24p"; vf.outW = 3840; vf.outH = 2160; vf.format = L"P010";
-            const std::wstring vr = OsdStripMarks(FitOsdLine(OsdVideoRow(vf), one, wide));
-            check(vr == L"Video: 1920\u00D71080 24.000 fps \u2192 3840\u00D72160 \u00B7 P010", L"P869 Video row ends with the decoder format", vr);
             // P869 Round B: the panel in linear light, x0.10 then the brightest channel capped at 3 % of the text white (mirror of the shader's OsdPanel)
             float pw[3] = { 1.0f, 1.0f, 1.0f }, pk[3] = { 0.0f, 0.0f, 0.0f }, pm2[3] = { 0.2f, 0.2f, 0.2f };
             const bool capW = OsdPanelSdr(pw), capK = OsdPanelSdr(pk), capM = OsdPanelSdr(pm2);

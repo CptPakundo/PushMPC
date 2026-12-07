@@ -9,7 +9,7 @@
 // the filter compiles it: D3DCompile "pushmpcfilter", no defines, OPTIMIZATION_LEVEL3; VS + PS_RGB; cbuffer O by the filter's own
 // OsdCbFill; t3 from OsdGraphGpuCols; adapter 0, WARP fallback; offscreen texture, no window / swap chain), writes <out>-gpu.png,
 // <out>-diff.png (max |diff| over channels x 32) and crops, and prints max-abs / count > 2/255 per region (frame, box, graph A).
-#include "../src/PushMpcOsdText.h"
+#include "../src/PushMpcOsdSources.h"   // OSD-M7b: the Detail view's outside facts (includes PushMpcOsdText.h)
 #include "../src/PushMpcOsdAtlas.h"
 #include "../src/version.h"
 #include "../../logic/json.h"   // OSD-M2: engine-pin.json, the versions' one home
@@ -103,7 +103,7 @@ static bool GpuRender(const std::wstring& src, const OsdCb& cb, const std::vecto
     const std::string m0 = "static const char* kHlsl = R\"(";
     const size_t a = all.find(m0); const size_t b = a == std::string::npos ? a : all.find(")\";", a + m0.size());
     if (a == std::string::npos || b == std::string::npos) { dev = "kHlsl markers not found"; return false; }
-    const std::string hlsl = all.substr(a + m0.size(), b - a - m0.size());
+    const std::string hlsl = OsdHlslDefines() + all.substr(a + m0.size(), b - a - m0.size());   // OSD-M7b: the size defines, as the filter
     if (!dumpHlsl.empty()) { std::ofstream d(dumpHlsl, std::ios::binary); d << hlsl; }
     ComPtr<ID3D11Device> d3d; ComPtr<ID3D11DeviceContext> ctx;
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, &ctx);
@@ -196,7 +196,7 @@ static bool GpuRenderHdr(const std::wstring& src, const OsdCb& cb, const std::ve
     const std::string m0 = "static const char* kHlsl = R\"(";
     const size_t a = all.find(m0); const size_t b = a == std::string::npos ? a : all.find(")\";", a + m0.size());
     if (a == std::string::npos || b == std::string::npos) { dev = "kHlsl markers not found"; return false; }
-    const std::string hlsl = all.substr(a + m0.size(), b - a - m0.size());
+    const std::string hlsl = OsdHlslDefines() + all.substr(a + m0.size(), b - a - m0.size());   // OSD-M7b: the size defines, as the filter
     ComPtr<ID3D11Device> d3d; ComPtr<ID3D11DeviceContext> ctx;
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, &ctx))) { dev = "no hardware D3D11 device"; return false; }
     ComPtr<ID3DBlob> csb, err;
@@ -355,11 +355,16 @@ int wmain(int argc, wchar_t** argv)
         v2.versions = OsdVersionsRow(ver); v2.versionsInBasic = true;
         OsdFacts f; f.srcW = 1920; f.srcH = 1080; f.srcFps = srcFps; f.cadence = OsdCadence(srcFps, false, false);
         f.outW = 3840; f.outH = 2160; f.outFps = outFps; f.picture = L"live action";
-        f.hdrIn = true; f.hdrOut = true; f.peakNits = 1000; f.format = L"P010";   // P869: sample HDR pass-through + peak (Picture row), decoder format (Video row)
+        f.hdrIn = true; f.hdrOut = true; f.format = L"P010";   // P869: sample HDR pass-through (Picture row), decoder format (Video row); OSD-M7b: no peak (no source yet)
         f.sdrToHdr = hi.st.hdr;   // P871: the same bool as the headline
         // P867: no "measuring the GPU time" next to a measured GPU row (advisor on P865); the picture check names the verdict
         const std::vector<std::wstring> ph = OsdNowPhrases({ { OsdNow::UpgradeCheck }, { OsdNow::PictureCheck, 3, 5, L"live action" } });
-        v2.video = OsdVideoRow(f); v2.gpu = OsdGpuRow(9.4, 1000.0 / srcFps); v2.autoNow = OsdAutoNowRow(ph); v2.picture = OsdPictureRow(f.picture, ph, OsdHdrText(f));
+        // OSD-M7b: the outside facts, sample values at their widest (the renderer / decoder readers land next round)
+        OsdSources os; os.refreshHz = 240; os.displayBits = 10; os.displayHdr = true; os.vrrKnown = true; os.vrr = true; os.deliveredW = 3840; os.deliveredH = 2160;
+        os.destW = 2560; os.destH = 1440; os.scaler = L"Catmull-Rom"; os.decoding = L"hardware decoding, D3D11"; os.matrix = 4; os.range = 2; os.transfer = 15;
+        os.dvProfile = 8; os.masteringNits = 1000; os.maxCll = 1000; os.maxFall = 400;
+        v2.hdr = OsdHdrRow(os, true); v2.display = OsdDisplayRow(os);
+        v2.video = OsdVideoRow(f, OsdVideoMore(os)); v2.gpu = OsdGpuRow(9.4, 1000.0 / srcFps); v2.autoNow = OsdAutoNowRow(ph); v2.picture = OsdPictureRow(f.picture, ph, OsdHdrText(f));
         v2.drops = OsdDropsRow(3, 2, 0, 0);
         v2.stats = statsRows;
     }
