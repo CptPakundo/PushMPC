@@ -934,20 +934,21 @@ LOGIC_MODULE(osd_graph)
                 const bool okA = a0 == 4 && a1 == 6 && a2 == 7 && statsY > cb->box[1];
                 // OSD-M6: wider stats NUMBERS then narrower ones under the latch: a 10-frame gap (one hitch: "! 1") widens the box;
                 // 6 s later the hitch has left the 5 s window: the box keeps the wide width, the unlatched box is narrower again.
-                // Then a 600 px output: the size change clears the latch, the box stays inside, the too-wide stats run alone is left out
+                // Then a 600 px output: the box stays inside, the too-wide stats run alone is left out
                 feed(561, 600); feed(611, 720);
                 const int h0 = draw(sh, 10.0, &wl); const float wH = bw();
                 feed(721, 1160);
-                const int h1 = draw(sh, 16.1, &wl); const float wHk = bw();
+                const int h1 = draw(sh, 16.1, &wl);   // rebuilds the cached pace (the box is still wide from the old cache here)
                 const int h2 = draw(sh, 16.1, nullptr); const float wHn = bw();
+                const int h3 = draw(sh, 16.1, &wl); const float wHk = bw();   // narrow cached pace: only the latch holds the width
                 const int n6 = draw(sh, 16.1, &wl, 600u);
                 const bool okB = r0 == 7 && r1 == 7 && rN == 7 && wL > wN && wK == wL && wR == nR.box[2] - nR.box[0] && wR < wK && a0 == 4
-                                 && h0 == 7 && h1 == 7 && h2 == 7 && wH > w2 && wHk == wH && wHn < wH && n6 == 6 && cb->box[0] >= 0.0f && cb->box[2] <= 600.0f;
+                                 && h0 == 7 && h1 == 7 && h2 == 7 && h3 == 7 && wH > w2 && wHk == wH && wHn < wH && n6 == 6 && cb->box[0] >= 0.0f && cb->box[2] <= 600.0f;
                 wchar_t gb[300]; swprintf(gb, 300, L"runs before %d %d %d; after Reset 0 frames %d, 0.5 s %d, first bucket %d; widths long %.2f kept %.2f natural %.2f after Reset %.2f; "
                                           L"numbers: before %.2f hitch %.2f later kept %.2f natural %.2f; 600 px runs %d box right %.1f; builds %u",
                                           r0, r1, rN, a0, a1, a2, wL, wK, wN, wR, w2, wH, wHk, wHn, n6, cb->box[2], st.builds);
                 check(okA, L"G9 (a) after a Reset the stacked box keeps its stats line and axis labels: 4 runs with no frames, 6 before the first 1 s bucket closes, 7 after", gb);
-                check(okB, L"G9 (b) width latch + stack cache together: a shorter line or narrower stats numbers keep the wide box, the Reset and a size change clear it, label runs present", gb);
+                check(okB, L"G9 (b) width latch + stack cache together: a shorter line or narrower stats numbers keep the wide box, the Reset clears it, at 600 px the box stays inside and the stats run alone is left out", gb);
             }
         }
     }
