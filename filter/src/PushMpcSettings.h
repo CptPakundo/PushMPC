@@ -83,8 +83,9 @@ enum class VrrMode { Auto = 0, On = 1, Off = 2 };
 enum class Upscaler { Auto = 0, Rtx = 1, Fsr = 2, Nis = 3, Xess = 4, IntelVsr = 5, Anime = 7 };   // index - 1 = PUSHCORE_SR_METHOD_* (6: ZLUDA VSR, pushcore-side only)
 enum class UpscaleTarget { Screen = 0, P1440 = 1, K4 = 2, K5 = 3 };
 enum class CleanStrength { Subtle = 0, Balanced = 1, Strong = 2 };
-// Neural Rendering Auto's presets (registry NrAutoPreset). Name clash, kept on purpose for now: Custom's strength words
-// Subtle / Balanced (CleanStrength, StrengthValues below) mean other tone / structure values than these presets.
+// Neural Rendering Auto's presets (registry NrAutoPreset). W4a: Custom's strength is shown as Light / Medium / Strong
+// (StrengthLabel) so no preset name means two looks; the stored / option words stay Subtle / Balanced / Strong (older
+// builds read them), and Light / Medium are accepted as input words too (ParseStrength).
 enum class NrPreset { Subtle = 0, Balanced = 1, Transformative = 2, Maximum = 3 };
 // NR size policy as the engine numbers it (pipeline::NrSizePolicy): Native = 1. Must equal the engine's value; the
 // pushcore wiring checks it at compile time against every engine it builds with.
@@ -240,7 +241,15 @@ inline const wchar_t* FgMethodLabel(FgMethod m) { switch (m) { case FgMethod::Vf
 inline const wchar_t* VrrStr(VrrMode v) { return v == VrrMode::On ? L"On" : v == VrrMode::Off ? L"Off" : L"Auto"; }
 inline const wchar_t* UpscalerStr(Upscaler u) { return u == Upscaler::Rtx ? L"RTX" : u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS" : u == Upscaler::IntelVsr ? L"IntelVSR" : u == Upscaler::Anime ? L"Anime" : L"Auto"; }
 inline const wchar_t* TargetStr(UpscaleTarget t) { return t == UpscaleTarget::P1440 ? L"1440p" : t == UpscaleTarget::K4 ? L"4K" : t == UpscaleTarget::K5 ? L"5K" : L"Screen"; }
-inline const wchar_t* StrengthStr(CleanStrength s) { return s == CleanStrength::Subtle ? L"Subtle" : s == CleanStrength::Balanced ? L"Balanced" : L"Strong"; }
+inline const wchar_t* StrengthStr(CleanStrength s) { return s == CleanStrength::Subtle ? L"Subtle" : s == CleanStrength::Balanced ? L"Balanced" : L"Strong"; }   // stored / option word
+// W4a: what the page and the logs show for Custom's strength (no preset name reused: Subtle / Balanced are NR Auto presets)
+inline const wchar_t* StrengthLabel(CleanStrength s) { return s == CleanStrength::Subtle ? L"Light" : s == CleanStrength::Balanced ? L"Medium" : L"Strong"; }
+// Custom's strength from a stored or option word: Subtle / Light, Balanced / Medium, anything else Strong (as before)
+inline CleanStrength ParseStrength(const std::wstring& w)
+{
+    auto is = [&](const wchar_t* x) { return _wcsicmp(w.c_str(), x) == 0; };
+    return is(L"Subtle") || is(L"Light") ? CleanStrength::Subtle : is(L"Balanced") || is(L"Medium") ? CleanStrength::Balanced : CleanStrength::Strong;
+}
 inline const wchar_t* VsrStyleStr(VsrStyle v) { return v == VsrStyle::HighBitrate ? L"HighBitrate" : v == VsrStyle::Streaming ? L"Streaming" : v == VsrStyle::Standard ? L"Standard" : L"Auto"; }
 inline const wchar_t* VsrStyleLabel(VsrStyle v) { return v == VsrStyle::HighBitrate ? L"high bitrate (keeps detail)" : v == VsrStyle::Streaming ? L"streaming (cleans hardest)" : L"standard"; }
 inline const wchar_t* HdrBoostStr(HdrBoost b) { switch (b) { case HdrBoost::Off: return L"Off"; case HdrBoost::Low: return L"Low"; case HdrBoost::Medium: return L"Medium"; case HdrBoost::High: return L"High"; default: return L"Auto"; } }
@@ -333,6 +342,16 @@ inline void NrMenuFromStored(const std::wstring& neuralRendering, const std::wst
 {
     mode = NrFromStored(neuralRendering, cleanUp);
     preset = ParseNrPreset(autoPreset, NrPreset::Balanced);
+}
+// W4a: the page's Neural Rendering combo: 0 Off, 1..4 Auto - Subtle / Balanced / Transformative / Maximum, 5 Custom
+inline constexpr int kNrPageCustom = 5;
+inline int NrPageIndex(int mode, NrPreset preset) { return mode == kNrAuto ? 1 + int(preset) : mode == kNrCustom ? kNrPageCustom : 0; }
+// The combo back to the settings. Off and Custom keep the stored preset (storedPreset), so an Apply never resets it
+inline void NrFromPageIndex(int idx, NrPreset storedPreset, int& mode, NrPreset& preset)
+{
+    if (idx >= 1 && idx <= 4) { mode = kNrAuto; preset = NrPreset(idx - 1); return; }
+    mode = idx == kNrPageCustom ? kNrCustom : kOff;
+    preset = storedPreset;
 }
 // Neural Rendering Auto's ONE per-content rule (called from the plan only; keyed on the measured content, never on the
 // Animation setting, which a user can force). Hand-drawn animation (class 1, not 3D CG): on only for Maximum (its dials as
@@ -431,7 +450,7 @@ inline Settings LoadSettings()
     s.target = _wcsicmp(t.c_str(), L"1440p") == 0 ? UpscaleTarget::P1440 : _wcsicmp(t.c_str(), L"4K") == 0 ? UpscaleTarget::K4
              : _wcsicmp(t.c_str(), L"5K") == 0 ? UpscaleTarget::K5 : UpscaleTarget::Screen;
     const std::wstring c = RegReadStr(k, L"CleanUpStrength");
-    s.strength = _wcsicmp(c.c_str(), L"Subtle") == 0 ? CleanStrength::Subtle : _wcsicmp(c.c_str(), L"Balanced") == 0 ? CleanStrength::Balanced : CleanStrength::Strong;
+    s.strength = ParseStrength(c);
     const std::wstring v = RegReadStr(k, L"VsrStyle");
     s.vsrStyle = (_wcsicmp(v.c_str(), L"HighBitrate") == 0 || _wcsicmp(v.c_str(), L"High bitrate") == 0) ? VsrStyle::HighBitrate
                : _wcsicmp(v.c_str(), L"Streaming") == 0 ? VsrStyle::Streaming : _wcsicmp(v.c_str(), L"Standard") == 0 && version >= 2 ? VsrStyle::Standard : VsrStyle::Auto;

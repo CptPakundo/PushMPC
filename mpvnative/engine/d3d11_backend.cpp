@@ -284,7 +284,7 @@ public:
         // settings: registry, then the options (same words as the VapourSynth route's arguments)
         pm::Settings s = pm::LoadSettings();
         static const char* keys[] = { "enable", "auto_preset", "smoother", "sharper", "cleanup", "sdr_to_hdr", "deband", "fg_quality", "fg_method", "vrr", "upscaler", "target", "vsr_style", "cleanup_strength", "on_battery", "subtitle_hold", "hud_lock",
-                                      "neural_rendering", "neural_rendering_strength", "neural_rendering_tone", "neural_rendering_structure", "flash_protection", "popin_protection" };
+                                      "neural_rendering", "neural_rendering_preset", "neural_rendering_strength", "neural_rendering_tone", "neural_rendering_structure", "flash_protection", "popin_protection" };
         std::string overrides;
         for (const char* k : keys)
             if (const std::string v = Opt(o, k); !v.empty() && pmvs::ApplyOverride(s, Widen(k), Widen(v))) overrides += std::format(" {}={}", k, v);
@@ -361,10 +361,10 @@ public:
         // tests: every written output compared with pushcore's frame it came from (Verify; a CPU readback per frame)
         { wchar_t v[4] = {}; m_verify = GetEnvironmentVariableW(L"PUSHMPC_ENGINE_VERIFY", v, 4) && v[0] == L'1' && !v[1]; }
         if (m_forceK) m_ps.multiplier = uint32_t(m_forceK);
-        Log(std::format("d3d11: {}x{} {}, colour {}/{}/{}/{}; display {:.3f} Hz HDR {}; GPU {} ({}); Auto x{} SR {} -> {}x{}{}{}",
+        Log(std::format("d3d11: {}x{} {}, colour {}/{}/{}/{}; display {:.3f} Hz HDR {}; GPU {} ({}); Auto x{} SR {} -> {}x{}{}{}; Neural Rendering: {}",
             st.width, st.height, ten ? "P010" : "NV12", col[0], col[1], col[2], col[3], m_disp.refreshHz, m_disp.hdr ? "on" : "off", Narrow(g.name),
             Narrow(pm::FamilyName(g.family)), m_choice.multiplier, m_choice.sr ? "on" : "off", m_choice.outW, m_choice.outH,
-            overrides.empty() ? "" : "; overridden:", overrides));
+            overrides.empty() ? "" : "; overridden:", overrides, Narrow(m_choice.cleanNote)));   // W4a: the NR note (incl. an older core's default look)
 
         m_runtimeRoot = runtimeRoot;
         if (!Acquire(coreDir, why)) {
@@ -523,8 +523,8 @@ public:
                 if ((!losing && ApplyLive()) || Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) {
                     if (routeDue) Log(routeLine);
                     if (growOnly) Log(growLine);
-                    Log(std::format("d3d11: content {} -> Auto again: animation {}, x{}{}", m_cdCls, c.animation ? (c.drawnCg ? "on (rendered CG)" : "on") : "off", c.multiplier,
-                                    m_cdHeld ? " (held until after the handover)" : ""));
+                    Log(std::format("d3d11: content {} -> Auto again: animation {}, x{}{}; Neural Rendering: {}", m_cdCls, c.animation ? (c.drawnCg ? "on (rendered CG)" : "on") : "off", c.multiplier,
+                                    m_cdHeld ? " (held until after the handover)" : "", Narrow(c.cleanNote)));
                     m_cdHeld = false;
                 }
                 else { Log("d3d11: content change not applied (" + why + "): keeping the open settings"); m_ps = old; m_choice = oldC; if (!Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) { err = why; return PMENG_ERROR; } }

@@ -1733,7 +1733,7 @@ public:
             "upscale style {}, deband {} ({}), upscaler {}{}; HDR {}, lead {}, admission {}",
             PUSHMPC_VERSION_STR, (void*)this, m_cfg.enable, Narrow(pm::AutoPresetStr(m_cfg.user.preset)), Narrow(pm::ChoiceStr(m_cfg.user.smoother)), Narrow(pm::ChoiceStr(m_cfg.user.sharper)),
             Narrow(pm::NrModeStr(m_cfg.user.cleanUp)), Narrow(pm::OnOffStr(m_cfg.user.sdrToHdr)), Narrow(pm::FgQualityStr(m_cfg.user.fgQuality)),
-            Narrow(pm::TargetStr(m_cfg.user.target)), Narrow(pm::StrengthStr(m_cfg.user.strength)),
+            Narrow(pm::TargetStr(m_cfg.user.target)), Narrow(pm::StrengthLabel(m_cfg.user.strength)),
             Narrow(pm::VsrStyleStr(m_cfg.user.vsrStyle)), Narrow(pm::OnOffStr(m_cfg.user.deband)), Narrow(pm::DebandStrengthStr(m_cfg.user.debandStrength)),
             Narrow(pm::UpscalerStr(m_cfg.user.upscaler)), m_cfg.user.upscaler == pm::Upscaler::Auto ? "" : " (pinned)",
             m_cfg.hdrPushFps ? "HDR to SDR by PushMPC (HdrPushFpsToneMap)" : Narrow(std::wstring(L"HDR to SDR ") + pm::HdrToSdrStr(m_cfg.user.hdrToSdr)), m_cfg.leadUs, m_cfg.admission));
@@ -8156,7 +8156,9 @@ public:
     {
         FillCombo(m_Dlg, IDC_PM_SMOOTH, { L"Auto", L"Off", L"2x", L"3x", L"4x", L"5x", L"6x", L"7x", L"8x", L"9x", L"10x", L"11x", L"12x", L"13x", L"14x", L"15x", L"16x" });
         FillCombo(m_Dlg, IDC_PM_SHARP, { L"Auto", L"Off", L"Level 1", L"Level 2", L"Level 3", L"Level 4" });
-        FillCombo(m_Dlg, IDC_PM_CLEAN, { L"Off", L"Auto (coming)", L"Custom" });   // Neural Rendering's own drop-down (the general Auto never turns it on); its Auto runs as Off until it passes its gate
+        // Neural Rendering's own drop-down (the general Auto never turns it on): Off, its Auto with each preset, Custom
+        // (pm::NrPageIndex order; W4a)
+        FillCombo(m_Dlg, IDC_PM_CLEAN, { L"Off", L"Auto - Subtle", L"Auto - Balanced", L"Auto - Transformative", L"Auto - Maximum", L"Custom" });
         FillCombo(m_Dlg, IDC_PM_HDR, { L"Auto", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_HDRBOOST, { L"Auto", L"Off", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_HDRMETHOD, { L"Auto (PushMPC curve)", L"RTX Video HDR" });
@@ -8167,7 +8169,7 @@ public:
         FillCombo(m_Dlg, IDC_PM_PRESET, { pm::AutoPresetLabel(pm::AutoPreset::Visuals), pm::AutoPresetLabel(pm::AutoPreset::Smoothness) });
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });
-        FillCombo(m_Dlg, IDC_PM_STRENGTH, { L"Subtle", L"Balanced", L"Strong" });
+        FillCombo(m_Dlg, IDC_PM_STRENGTH, { pm::StrengthLabel(pm::CleanStrength::Subtle), pm::StrengthLabel(pm::CleanStrength::Balanced), pm::StrengthLabel(pm::CleanStrength::Strong) });   // Light / Medium / Strong (W4a)
         // RTX VSR model family: standard (balanced), high bitrate (keeps detail), streaming (cleans hardest)
         FillCombo(m_Dlg, IDC_PM_STYLE, { L"Auto", L"Standard", L"Keep detail", L"Clean hard" });
         FillCapsCombos();
@@ -8312,7 +8314,7 @@ public:
         Log(std::format("property page: settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, clean up {}, SDR to HDR {}, FG quality {}, upscale to {}, clean-up strength {}, "
             "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {})",
             s.enable, Narrow(pm::AutoPresetStr(s.preset)), Narrow(pm::ChoiceStr(s.smoother)), Narrow(pm::ChoiceStr(s.sharper)), Narrow(pm::NrModeStr(s.cleanUp)), Narrow(pm::OnOffStr(s.sdrToHdr)),
-            Narrow(pm::FgQualityStr(s.fgQuality)), Narrow(pm::TargetStr(s.target)), Narrow(pm::StrengthStr(s.strength)),
+            Narrow(pm::FgQualityStr(s.fgQuality)), Narrow(pm::TargetStr(s.target)), Narrow(pm::StrengthLabel(s.strength)),
             Narrow(pm::VsrStyleStr(s.vsrStyle)), Narrow(pm::OnOffStr(s.deband)), Narrow(pm::DebandStrengthStr(s.debandStrength)), s.frameLog,
             Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler))));
         return S_OK;
@@ -8332,7 +8334,7 @@ private:
     // Neural Rendering's strength applies to Custom only: greyed for Off and Auto
     void UpdateNrRows()
     {
-        const bool custom = ComboSel(m_Dlg, IDC_PM_CLEAN) == 2;
+        const bool custom = ComboSel(m_Dlg, IDC_PM_CLEAN) == pm::kNrPageCustom;
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH), custom);
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH_LBL), custom);
     }
@@ -8392,7 +8394,7 @@ private:
         CheckDlgButton(m_Dlg, IDC_PM_ENABLE, s.enable ? BST_CHECKED : BST_UNCHECKED);
         ComboSet(m_Dlg, IDC_PM_SMOOTH, SmoothIdx(s.smoother));
         ComboSet(m_Dlg, IDC_PM_SHARP, SharpIdx(s.sharper));
-        ComboSet(m_Dlg, IDC_PM_CLEAN, s.cleanUp == pm::kNrAuto ? 1 : s.cleanUp == pm::kNrCustom ? 2 : 0);
+        ComboSet(m_Dlg, IDC_PM_CLEAN, pm::NrPageIndex(s.cleanUp, s.nrPreset));
         ComboSet(m_Dlg, IDC_PM_HDR, OnOffIdx(s.sdrToHdr));
         ComboSet(m_Dlg, IDC_PM_HDRBOOST, int(s.hdrBoost));
         ComboSet(m_Dlg, IDC_PM_HDRMETHOD, int(s.hdrMethod));
@@ -8431,7 +8433,8 @@ private:
         s.enable = IsDlgButtonChecked(m_Dlg, IDC_PM_ENABLE) == BST_CHECKED;
         s.smoother = SmoothVal(ComboSel(m_Dlg, IDC_PM_SMOOTH));
         s.sharper = SharpVal(ComboSel(m_Dlg, IDC_PM_SHARP));
-        { const int nr = ComboSel(m_Dlg, IDC_PM_CLEAN); s.cleanUp = nr == 1 ? pm::kNrAuto : nr == 2 ? pm::kNrCustom : pm::kOff; }   // Off | Auto | Custom
+        // Off | Auto - <preset> | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
+        pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), pm::LoadSettings().nrPreset, s.cleanUp, s.nrPreset);
         s.sdrToHdr = OnOffVal(ComboSel(m_Dlg, IDC_PM_HDR));
         s.hdrBoost = pm::HdrBoost(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRBOOST), 0, 4));
         s.hdrMethod = pm::HdrMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRMETHOD), 0, 1));

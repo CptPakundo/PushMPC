@@ -5,7 +5,8 @@
 //
 //   core.pushmpc.Enhance(clip clip[, data enable, auto_preset, smoother, sharper, cleanup, sdr_to_hdr, deband, fg_quality, fg_method,
 //       vrr, upscaler, target, vsr_style, cleanup_strength, on_battery, chroma, adapter, core_dir, runtime_dir;
-//       neural_rendering = off | auto | custom (Neural Rendering's own drop-down; on = custom), neural_rendering_strength =
+//       neural_rendering = off | auto | custom (Neural Rendering's own drop-down; on = custom) or a preset word,
+//       neural_rendering_preset = subtle | balanced | transformative | maximum (Auto's preset alone), neural_rendering_strength =
 //       cleanup_strength, neural_rendering_tone / neural_rendering_structure 0..1 (Custom's exact values); the legacy cleanup:
 //       off | on (= custom), a legacy auto is off; auto_preset: visuals (the default) | smoothness (performance = smoothness, balanced = visuals);
 //       float display_fps; int display_hdr, matrix, transfer, primaries, range, wait_ms])
@@ -439,8 +440,8 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     // settings: HKCU\Software\PushMPC, then the plugin arguments
     pm::Settings s = pm::LoadSettings();
     static const char* keys[] = { "enable", "auto_preset", "smoother", "sharper", "cleanup", "sdr_to_hdr", "deband", "fg_quality", "fg_method", "vrr", "upscaler", "target", "vsr_style", "cleanup_strength", "on_battery", "subtitle_hold", "hud_lock",
-                                  "neural_rendering", "neural_rendering_strength", "neural_rendering_tone", "neural_rendering_structure", "flash_protection", "popin_protection" };
-    std::string overrides;
+                                  "neural_rendering", "neural_rendering_preset", "neural_rendering_strength", "neural_rendering_tone", "neural_rendering_structure", "flash_protection", "popin_protection" };
+    std::string overrides;   // W4a: neural_rendering_preset after neural_rendering, so an explicit preset wins over auto-<preset>
     for (const char* key : keys) {
         const std::wstring v = ArgStr(in, a, key);
         if (!v.empty() && ApplyOverride(s, Widen(key), v)) overrides += std::format(" {}={}", key, Narrow(v));
@@ -519,8 +520,9 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
         col.matrix, col.transfer, col.primaries, col.range, overrides.empty() ? std::string() : ", overridden:" + overrides));
     Log(std::format("display {}: {:.3f} Hz{}, {}x{}, HDR {}; VRR {} ({}); GPU {} ({})", Narrow(d->disp.name), d->disp.refreshHz, displayFps > 1 ? " (mpv's display_fps)" : "", d->disp.width, d->disp.height,
         d->disp.hdr ? "on" : "off", d->disp.vrr ? "on" : "off", Narrow(d->disp.vrrHow), Narrow(g.name), Narrow(pm::FamilyName(g.family))));
-    Log(std::format("Auto: x{} {} (quality {}), SR {} level {} -> {}x{}, clean up {}, predicted {:.2f} of {:.2f} ms | {} | {} | {}", c.multiplier, Narrow(pm::FgMethodLabel(c.fgMethod)), c.fgQuality,
-        c.sr ? "on" : "off", c.srLevel, c.outW, c.outH, c.nr ? "on" : "off", c.predictedMs, c.budgetMs, Narrow(c.smootherNote), Narrow(c.sharperNote), Narrow(c.stoppedAt)));
+    Log(std::format("Auto: x{} {} (quality {}), SR {} level {} -> {}x{}, clean up {}, predicted {:.2f} of {:.2f} ms | {} | {} | {} | Neural Rendering: {}", c.multiplier, Narrow(pm::FgMethodLabel(c.fgMethod)), c.fgQuality,
+        c.sr ? "on" : "off", c.srLevel, c.outW, c.outH, c.nr ? "on" : "off", c.predictedMs, c.budgetMs, Narrow(c.smootherNote), Narrow(c.sharperNote), Narrow(c.stoppedAt),
+        Narrow(c.cleanNote)));   // W4a: the note (an NR Auto preset, or the engine default look on an older core)
 
     if (!OpenFor(d, h, false, err)) { a->freeNode(node); delete d; return fail("pushcore_open: " + err); }
     const PushCoreOutputInfo& oi = h.OutInfo();
@@ -881,7 +883,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
     vspapi->registerFunction("Enhance",
         "clip:vnode;enable:data:opt;auto_preset:data:opt;smoother:data:opt;sharper:data:opt;cleanup:data:opt;sdr_to_hdr:data:opt;deband:data:opt;fg_quality:data:opt;"
         "fg_method:data:opt;vrr:data:opt;upscaler:data:opt;target:data:opt;vsr_style:data:opt;cleanup_strength:data:opt;on_battery:data:opt;subtitle_hold:data:opt;hud_lock:data:opt;"
-        "neural_rendering:data:opt;neural_rendering_strength:data:opt;neural_rendering_tone:data:opt;neural_rendering_structure:data:opt;flash_protection:data:opt;popin_protection:data:opt;"
+        "neural_rendering:data:opt;neural_rendering_preset:data:opt;neural_rendering_strength:data:opt;neural_rendering_tone:data:opt;neural_rendering_structure:data:opt;flash_protection:data:opt;popin_protection:data:opt;"
         "chroma:data:opt;adapter:data:opt;core_dir:data:opt;runtime_dir:data:opt;display_fps:float:opt;display_hdr:int:opt;"
         "matrix:int:opt;transfer:int:opt;primaries:int:opt;range:int:opt;wait_ms:int:opt;"
         "backend:data:opt;portable_quality:data:opt;portable_threads:data:opt;portable_device:data:opt;dedup:data:opt;motion:data:opt;sharpness:float:opt;"

@@ -535,6 +535,10 @@ static void TestAuto()
         CHECK(ApplyOverride(n, L"cleanup", L"off") && n.cleanUp == pm::kOff);
         CHECK(ApplyOverride(n, L"neural_rendering_strength", L"Subtle") && n.strength == pm::CleanStrength::Subtle);
         CHECK(ApplyOverride(n, L"cleanup_strength", L"Balanced") && n.strength == pm::CleanStrength::Balanced);
+        // W4a: Custom's strength shown as Light / Medium / Strong: those words are taken too (the old words still are)
+        CHECK(ApplyOverride(n, L"neural_rendering_strength", L"light") && n.strength == pm::CleanStrength::Subtle);
+        CHECK(ApplyOverride(n, L"neural_rendering_strength", L"Medium") && n.strength == pm::CleanStrength::Balanced);
+        CHECK(ApplyOverride(n, L"neural_rendering_strength", L"strong") && n.strength == pm::CleanStrength::Strong);
         // NR Auto presets (W1): neural_rendering takes a preset word (bare or auto-<preset>); neural_rendering_preset sets
         // only the preset; unknown words keep the values; auto and a preset in either order give the same result
         {

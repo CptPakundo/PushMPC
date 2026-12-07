@@ -590,6 +590,7 @@ struct Choice {               // resolved values for pushcore and the filter
     uint32_t holdFlags = 0;   // PUSHCORE_HOLD_* bits (pushcore_abi.h)
     std::wstring animModeNote;
     double predictedMs = 0, budgetMs = 0;
+    double nrCountedMs = 0;   // W4a: the Neural Rendering cost the plan counted (0 with NR off)
     bool rung2Carried = false;   // P597 (B): the running VFG tier kept at this multiplier because rung 2 carries its overrun live
     double routeMs = 0;       // of predictedMs: the armed held-frame route's measured work (Source.route; 0 = none; counted since round 10)
     std::wstring smootherNote, sharperNote, cleanNote, hdrNote, debandNote, stoppedAt, fgNote, qualityNote;
@@ -1241,7 +1242,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     double debandMs = deband ? DebandCost(c, r.debandStrength, src.w, src.h) : 0.0;
 
     // NR cost by family until measured (heavy on RTX 30 and on the RX 7000 worker)
-    const double nrPrior = c.learnedNr ? c.nrMs : g.family == kRtx50 ? c.nrMs : g.family == kRtx40 ? c.nrMs * 1.5 : g.family == kRtx30 ? c.nrMs * 4
+    double nrPrior = c.learnedNr ? c.nrMs : g.family == kRtx50 ? c.nrMs : g.family == kRtx40 ? c.nrMs * 1.5 : g.family == kRtx30 ? c.nrMs * 4
                          : g.family == kRdna4 ? 6.0 * 1.2 : g.family == kRdna3 ? 30.0 : c.nrMs * 4;
     double holdMs = 0;        // the sign hold while it is on (per source frame; below)
     double linePerGenMs = 0;  // line-art protection while it is on: it composes on every generated frame (below)
@@ -1447,6 +1448,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else if (!g.has(kCapNr)) { r.cleanNote = L"off, " + g.reason[kCapNr]; }
     else { nr = true; r.cleanNote = L"on"; }
     r.nr = nr;
+    // W4a (orchestrator's call, no new local measurement): the prior is the 1080p work size. Until this PC has measured NR
+    // (learnedNr), an Auto preset that runs at the source's own size on a core that takes the dials counts the prior scaled by
+    // the source's pixels over 1080p, never below the prior: so the first plan does not over-commit frame generation and step
+    // down later. Custom and an older core's default look keep the prior (their conditions match it). Temporal is not modelled.
+    if (nr && r.nrAuto && r.nrCoreDials && !c.learnedNr && r.nrDials.size == kNrSizeNative)
+        nrPrior *= std::max(1.0, double(src.w) * double(src.h) / (1920.0 * 1080.0));
+    r.nrCountedMs = nr ? nrPrior : 0.0;
     Pick fg = chooseFg(baseCost(nr));
     // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
     // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows). Where no level lets VFG
@@ -1576,7 +1584,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         if (r.multiplier > 2) { r.multiplier = 2; r.smootherNote = std::format(L"{} 2x (on battery)", FgMethodLabel(r.fgMethod, g)); }
         if (r.sr && r.srLevel > 2) { r.srLevel = 2; r.sharperNote = std::format(L"level 2 (on battery), to {}x{}", r.outW, r.outH); }
         r.stoppedAt = L"on battery: light profile (OnBattery = Same keeps the full one)";
-        if (r.nr) { r.nr = false; r.nrAuto = false; r.cleanNote = L"off (on battery)"; }   // the dials stay (unused with nr off)
+        if (r.nr) { r.nr = false; r.nrAuto = false; r.nrCountedMs = 0; r.cleanNote = L"off (on battery)"; }   // the dials stay (unused with nr off)
         if (r.deband) { r.deband = false; r.debandNote = L"off (on battery)"; }
         if (r.hdr && (r.hdrBoost == HdrBoost::Medium || r.hdrBoost == HdrBoost::High)) { r.hdrBoost = HdrBoost::Low; r.rtxHdrPeak = 500; }
         if (r.guardFlow) { r.guardFlow = false; r.guardNote = L"scene score only (on battery)"; }

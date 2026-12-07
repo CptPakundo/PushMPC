@@ -1519,6 +1519,51 @@ int main()
                 offB.nrTone = 0.9f;
                 check(!pm::NrSameDials(sub, base) && pm::NrSameDials(offA, offB) && NrKeyPart(offA).empty(),
                       L"W3: Subtle <-> Balanced is another graph; with NR off the dials do not matter");
+                // W4a: every preset -> preset change is another graph (SameGraph false: the change reaches pushcore's live path)
+                // and differs only in the look dials (intensity / tone / structure / skin / residual): temporal, size, model,
+                // style, mask and the bit are equal, so the preset table never asks pushcore for a rebuild (W2d measured
+                // Subtle -> Balanced live, not re-run here). Custom (no bit) <-> a preset differs in the bit: pushcore decides,
+                // W2d measured model B -> A and temporal on -> off as NEEDS_REBUILD (not re-run here)
+                bool liveOk = true; std::wstring liveBad;
+                const NrPreset allP[] = { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum };
+                for (NrPreset a : allP)
+                    for (NrPreset b : allP) {
+                        if (a == b) continue;
+                        const PushCoreSettings pa = core(true, true, a, true), pb = core(true, true, b, true);
+                        const bool one = !pm::NrSameDials(pa, pb) && pa.nrTemporal == pb.nrTemporal && pa.nrSize == pb.nrSize && pa.nrModel == pb.nrModel &&
+                                         pa.nrStyle == pb.nrStyle && pa.nrAutoMask == pb.nrAutoMask && pa.extMask == pb.extMask;
+                        if (!one && liveBad.empty()) liveBad = std::format(L"{} -> {}", NrPresetStr(a), NrPresetStr(b));
+                        liveOk = liveOk && one;
+                    }
+                const PushCoreSettings cust = core(true, false, NrPreset::Balanced, true);
+                liveOk = liveOk && !pm::NrSameDials(cust, base) && !pm::NrSameDials(base, cust);
+                check(liveOk, L"W4a: preset <-> preset differs only in live dials (another graph, same temporal / size / model); Custom <-> preset differs in the bit", liveBad);
+            }
+            {   // W4a: the page's Neural Rendering combo (Off, Auto - 4 presets, Custom) both ways; Off / Custom keep the stored
+                // preset, also on a second Apply (Auto - Maximum applied, then Off applied: Maximum stays); Custom's strength
+                // words never reuse a preset name (Light / Medium / Strong; the stored words still read)
+                bool pageOk = true;
+                for (int idx = 0; idx <= 5; ++idx) {
+                    int m = -7; NrPreset p = NrPreset::Subtle;
+                    NrFromPageIndex(idx, NrPreset::Transformative, m, p);
+                    pageOk = pageOk && NrPageIndex(m, p) == idx && (idx >= 1 && idx <= 4 ? m == kNrAuto && p == NrPreset(idx - 1) : p == NrPreset::Transformative);
+                }
+                pageOk = pageOk && NrPageIndex(kOff, NrPreset::Maximum) == 0 && NrPageIndex(kNrCustom, NrPreset::Subtle) == kNrPageCustom && NrPageIndex(kNrAuto, NrPreset::Maximum) == 4;
+                int m1 = kOff; NrPreset stored = NrPreset::Balanced, p1 = stored;
+                NrFromPageIndex(4, stored, m1, p1); stored = p1;           // Auto - Maximum applied
+                int m2 = kNrAuto; NrPreset p2 = NrPreset::Balanced;
+                NrFromPageIndex(0, stored, m2, p2);                        // then Off applied (a fresh Read: preset from storage)
+                int m3 = kOff; NrPreset p3 = NrPreset::Balanced;
+                NrFromPageIndex(kNrPageCustom, p2, m3, p3);                // then Custom applied
+                pageOk = pageOk && m1 == kNrAuto && p1 == NrPreset::Maximum && m2 == kOff && p2 == NrPreset::Maximum && m3 == kNrCustom && p3 == NrPreset::Maximum;
+                constexpr NrPreset kNone = NrPreset(-1);
+                bool wordsOk = true;
+                for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong })
+                    wordsOk = wordsOk && ParseNrPreset(StrengthLabel(cs), kNone) == kNone && ParseStrength(StrengthLabel(cs)) == cs && ParseStrength(StrengthStr(cs)) == cs;
+                wordsOk = wordsOk && ParseStrength(L"light") == CleanStrength::Subtle && ParseStrength(L"MEDIUM") == CleanStrength::Balanced && ParseStrength(L"x") == CleanStrength::Strong &&
+                          std::wstring(StrengthStr(CleanStrength::Subtle)) == L"Subtle";   // the stored word is unchanged (older builds read it)
+                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / Auto - 4 presets / Custom both ways, Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong",
+                      std::format(L"page {} words {} (m2 {} p2 {})", int(pageOk), int(wordsOk), m2, NrPresetStr(p2)));
             }
             {   // A6: the option words (neural_rendering): modes, preset words bare and as auto-<preset>, bad words keep both
                 auto menu = [](const wchar_t* w, int m0, NrPreset p0, int wm, NrPreset wp) { int m = m0; NrPreset p = p0; ParseNrMenu(w, m, p); return m == wm && p == wp; };
@@ -1593,6 +1638,23 @@ int main()
                       !af.nr && af.cleanNote.rfind(L"off, Balanced: hand-drawn animation, switched off at a scene cut", 0) == 0,
                       L"W3d NR Auto on a core without the preset dials: on with the engine's default look, said plainly (Custom and off notes as before)",
                       ao.cleanNote + L" / " + ah.cleanNote + L" / " + af.cleanNote + L" / " + co.cleanNote);
+                // W4a: until NR is measured here, an Auto preset at the source's own size (dials core) counts the 1080p prior x the
+                // source's pixels over 1080p (4K: x4), never below the prior (720p: x1); Custom, the old core and a learned cost keep it
+                Source s720 = low1080; s720.w = 1280; s720.h = 720;
+                const Choice n4 = Decide(na, low4k, d4k, {}, {}), n1 = Decide(na, low1080, d60, {}, {}), n7 = Decide(na, s720, d60, {}, {});
+                const Choice o4 = Decide(na, low4k, d4k, {}, gOld), c4 = Decide(nc, low4k, d4k, {}, {});
+                Costs learned; learned.learnedNr = true; learned.nrMs = 5.0;
+                const Choice l4 = Decide(na, low4k, d4k, learned, {});
+                const Choice w4 = Decide(na, low4k, d4k, {}, Family(kRtx30, L"RTX 3060"));
+                const Choice w1 = Decide(na, low1080, d60, {}, Family(kRtx30, L"RTX 3060"));
+                const double base1 = n1.nrCountedMs;
+                check(base1 > 0 && n4.nr && std::abs(n4.nrCountedMs - 4.0 * base1) < 1e-9 && std::abs(n7.nrCountedMs - base1) < 1e-9 &&
+                      o4.nr && std::abs(o4.nrCountedMs - base1) < 1e-9 && c4.nr && std::abs(c4.nrCountedMs - base1) < 1e-9 && l4.nr && std::abs(l4.nrCountedMs - 5.0) < 1e-9 &&
+                      (!w4.nr || w4.nrCountedMs >= w1.nrCountedMs * 4.0 - 1e-9),
+                      L"W4a NR cost: an Auto preset at native size counts the prior x pixels over 1080p (4K x4, 720p x1, never below); Custom / old core / learned unchanged",
+                      std::format(L"1080p {:.2f} 4K {:.2f} 720p {:.2f} old {:.2f} custom {:.2f} learned {:.2f} | 4K plan x{} {:.2f}/{:.2f} ms (old core x{}) | RTX 30 4K nr {} {:.2f} ms x{} {:.2f}/{:.2f} ms '{}'",
+                                  base1, n4.nrCountedMs, n7.nrCountedMs, o4.nrCountedMs, c4.nrCountedMs, l4.nrCountedMs, n4.multiplier, n4.predictedMs, n4.budgetMs, o4.multiplier,
+                                  int(w4.nr), w4.nrCountedMs, w4.multiplier, w4.predictedMs, w4.budgetMs, w4.cleanNote));
             }
             {   // W3b: NR Auto x 4 presets x measured classes {0, 1, 1+CG, 2, 3, 4} through Decide: on / nrAuto / dials / note;
                 // hand-drawn (1, not CG) only for Maximum; the pinned Animation setting (Off / On) never changes it
