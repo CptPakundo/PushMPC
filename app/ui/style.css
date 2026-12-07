@@ -86,10 +86,10 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 
 /* ONE row (rows.js): folded = one line; open = same row, taller (aria-expanded on its head). Whole head clickable. */
 .row{background:var(--row);border-radius:6px;margin-bottom:4px}
-.row:is(:hover,.is-hover){background:var(--rowh)}
 .row.grp{background:var(--grp);box-shadow:inset 0 0 0 1px var(--grpbd)}
+.row:not(.lock):is(:hover,.is-hover){background:var(--rowh)}
 .row[aria-current="true"]{box-shadow:0 0 0 2px var(--blue)}
-.row>.rh{height:36px;padding:0 12px;border-radius:6px;cursor:pointer}
+.row>.rh{height:36px;padding:0 12px;border-radius:6px;cursor:pointer;outline:none}
 .rh>.cv{width:7px;height:7px;margin-left:4px;border:solid var(--t2);border-width:0 2px 2px 0;transform:rotate(-45deg)}
 .rh[aria-expanded="true"]>.cv{transform:rotate(45deg)}
 .rh>.h{width:8px;height:12px;background:radial-gradient(circle,var(--hnd) 1.2px,transparent 1.6px) 0 0/4px 4px}
@@ -114,7 +114,7 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 .rng{position:relative;height:38px;width:360px}
 .rng>.trk{position:absolute;left:0;right:0;top:8px;height:4px;background:var(--trk);border-radius:2px}
 .rng>.on{position:absolute;top:8px;height:4px;background:var(--blue);border-radius:2px}
-.rng>.kn{position:absolute;top:2px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:var(--tx);border:2px solid var(--blue);cursor:pointer}
+.rng>.kn{position:absolute;top:2px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:var(--tx);border:2px solid var(--blue);cursor:pointer;outline:none}
 .rng>.now{position:absolute;top:-6px;margin-left:-5px;border:5px solid transparent;border-top:7px solid var(--tx)}
 .rng>.lv{position:absolute;top:22px;font-size:var(--fs-s);color:var(--t2);transform:translateX(-50%);white-space:nowrap}
 

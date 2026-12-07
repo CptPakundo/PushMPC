@@ -19,15 +19,17 @@
     for (let i = 0; i < down.length; i++) {
       const s = down[i];
       if (s.auto) {
-        const mem = s.auto.map(m => { const t = T(typeOf(m)), L = lvls(t, st), [a, b] = span(typeof m === 'string' ? {} : m, L);
+        const mem = s.auto.filter(m => T(typeOf(m))).map(m => { const t = T(typeOf(m)), L = lvls(t, st), [a, b] = span(typeof m === 'string' ? {} : m, L);
           return { type: t, from: a, to: b, L }; });
-        const steps = mem.reduce((c, m) => c + (m.to - m.from), 0);
+        const steps = mem.reduce((c, m) => c + Math.max(0, m.to - m.from), 0);
         out.push({ auto: true, idx: [i], mem, first: n, steps, key: 'auto' + i }); n += steps; continue;
       }
+      if (!T(typeOf(s))) { out.push({ type: { id: typeOf(s), label: typeOf(s), kind: '' }, idx: [i], L: [], from: 0, to: 0, steps: 0,
+        lock: 'Not known to this version; kept as it is.', first: n, key: typeOf(s) + '@' + i }); continue; }
       const t = T(typeOf(s)), L = lvls(t, st), idx = [i];
       if (s.step) while (i + 1 < down.length && down[i + 1].step === s.step) idx.push(++i);
       const from = span(down[idx[0]], L)[0], to = span(down[idx[idx.length - 1]], L)[1];
-      const lock = st.locked && st.locked[t.id], steps = lock ? 0 : to - from;
+      const lock = st.locked && st.locked[t.id], steps = lock ? 0 : Math.max(0, to - from);
       out.push({ type: t, idx, L, from, to, step: !!s.step, lock, cont: seen.has(t.id), first: n, steps, key: t.id + '@' + idx[0] });
       seen.add(t.id); n += steps;
     }
@@ -62,11 +64,16 @@
     s.setAttribute('viewBox', '0 0 14 14'); s.innerHTML = ICON[k]; s.dataset.tip = tip; s.setAttribute('tabindex', '0'); return s; };
   const cap = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
   const ms = x => 'about ' + x.toFixed(x < 0.1 ? 2 : 1) + ' ms';
+  const FOC = '[tabindex],button,input';
   const MODES = [['auto', 'Auto picks'], ['block', 'In one go'], ['step', 'One level at a time']];
 
   function render(el, m) {
     const st = m.state || {}, ui = el._rows || (el._rows = { open: new Set(), sel: null });
-    const change = (down, extra) => { m.down = down; m.onChange && m.onChange({ down, limits: m.limits, avoidVisible: m.avoidVisible, ...extra }); render(el, m); };
+    const change = (down, extra) => {
+      const f = document.activeElement, row = f && f.closest && f.closest('.row'), key = row && row.firstChild.dataset.key;
+      const k = row ? [...row.querySelectorAll(FOC)].indexOf(f) : -1;
+      m.down = down; m.onChange && m.onChange({ down, limits: m.limits, avoidVisible: m.avoidVisible, ...extra }); render(el, m);
+      const nr = key && el.querySelector('.rh[data-key="' + key + '"]'), g = nr && [...nr.parentNode.querySelectorAll(FOC)][k]; if (g) g.focus(); };
     const rs = rows(m.types, m.down, st), cost = (r) => (st.cost && st.cost[r.type.id]) || [];
     const save = r => r.auto ? r.mem.reduce((c, x) => c + sumc(x.type.id, x.from, x.to), 0) : sumc(r.type.id, r.from, r.to);
     const sumc = (id, a, b) => ((st.cost && st.cost[id]) || []).slice(a, b).reduce((c, x) => c + (x ? x.ms : 0), 0);
@@ -96,7 +103,7 @@
       else if (r.cont) nm.append(icon('link', 'Continued from an earlier row: the same setting, its lower levels sit here.'));
       else if (!r.auto && r.type.kind === 'choice') nm.append(icon('pause', 'Changes engine; the picture pauses briefly while it switches.'));
       const far = r.lock ? 'stays' : r.auto ? 'up to ' + r.steps + ' steps' : r.type.kind === 'choice' ? 'switch once'
-        : r.L.length === 2 ? 'may turn off' : cap(r.L[r.from]) + ' to ' + cap(r.L[r.to]);
+        : r.L.length < 2 ? '' : r.L.length === 2 ? 'may turn off' : cap(r.L[r.from]) + ' to ' + cap(r.L[r.to]);
       head.append(num, nm, h('span', 'hf r', far));
       if (r.lock) head.append(h('span'));
       else { const s = save(r), bar = h('span', 'nb', undefined, s ? 'Saves ' + ms(s) + ' per frame.' : 'Saving not measured yet.'), i = h('i');
@@ -109,7 +116,8 @@
       head.onkeydown = e => {
         if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); ui.sel = null;
           const to = ri + (e.key === 'ArrowUp' ? -1 : 1); const d = move(m.types, m.down, st, ri, to);
-          if (d !== m.down) { const nk = rows(m.types, d, st)[to].key; ui.sel = nk; if (open) { ui.open.delete(r.key); ui.open.add(nk); } change(d); refocus(nk); } }
+          if (d !== m.down) { const seg = m.down[r.idx[0]], at = d.indexOf(seg), nr = rows(m.types, d, st).find(x => x.idx.includes(at));
+            const nk = nr ? nr.key : null; ui.sel = nk; if (open && nk) { ui.open.delete(r.key); ui.open.add(nk); } change(d); if (nk) refocus(nk); } }
         else if ((e.key === 'Enter' || e.key === ' ') && e.target === head) { e.preventDefault(); head.onclick(); }
       };
       const grip = head.querySelector('.h');
@@ -138,7 +146,7 @@
       const cur = r.step ? 'step' : 'block';
       MODES.slice(0, r.L.length > 2 && r.type.kind !== 'choice' ? 3 : 2).forEach(([k, t]) => {
         const b = h('button', '', t); b.type = 'button'; b.setAttribute('aria-pressed', String(k === cur));
-        b.onclick = () => { if (k !== cur) { ui.open.delete(r.key); change(setMode(m.types, m.down, st, ri, k)); } }; seg.append(b); });
+        b.onclick = () => { if (k !== cur) change(setMode(m.types, m.down, st, ri, k)); }; seg.append(b); });
       d.append(seg);
       if (r.type.kind === 'ordinal' && r.L.length > 2) d.append(h('span', '', 'Limits'), range(r));
       return d;
