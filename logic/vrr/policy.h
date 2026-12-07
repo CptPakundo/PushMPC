@@ -604,7 +604,9 @@ inline int StateNv(NvDrsIo& io, const std::vector<NvTarget>& targets, const std:
 // upscales and maps HDR itself, so the renderer's processor is switched off for the format the filter sends, for the
 // session only, whenever VRR may engage for the session: the user did not pin fixed refresh and the display is not known
 // to be unable (capable != No; covers is left out: it changes with the window while the switch is taken once).
-inline bool RendererVpOff(bool userFixedRefresh, Tri capable) { return !userFixedRefresh && capable != Tri::No; }
+// The answer names why not, so the log tells "not wanted" from "never asked".
+enum class VpOff : uint8_t { Wanted, UserFixedRefresh, DisplayNoVrr };
+inline VpOff RendererVpOff(bool userFixedRefresh, Tri capable) { return userFixedRefresh ? VpOff::UserFixedRefresh : capable == Tri::No ? VpOff::DisplayNoVrr : VpOff::Wanted; }
 // the renderer's per-format switch for a subtype (its own mapping, DX11VideoProcessor.cpp "case CF_NV12: disableD3D11VP",
 // identical at 0.10.9 and 0.11.2): NV12; P010 / P016; YUY2; every other format (Y410, Y416, RGB) -> Other.
 // fourcc: the subtype GUID's first field

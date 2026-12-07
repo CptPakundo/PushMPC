@@ -2399,7 +2399,10 @@ public:
             StopThreads(); StopWatcher(); StopAuto(); StopContent(); CloseCore(); m_openStarted = false; m_openDeferred = false; m_mode = Mode::None; m_bitrateProbed = false;
             LavRestore();   // LAV's deinterlacer back to the user's settings
         }
-        if (dir == PINDIR_OUTPUT) { m_rendererVp.End(); Out()->ours = nullptr; m_down.Reset(); }   // the renderer's VP back as the user had it
+        if (dir == PINDIR_OUTPUT) {   // the renderer's VP back as the user had it (logged once the output was connected: failed type attempts break too)
+            if (const pm::mpcvr::VpEnd e = m_rendererVp.End(); m_down) Log(std::string("MPC Video Renderer video processor at disconnect: ") + pm::mpcvr::VpEndText(e));
+            Out()->ours = nullptr; m_down.Reset();
+        }
         return S_OK;
     }
     HRESULT DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* req) override
@@ -4110,9 +4113,13 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
           m_hlgOut = hdr && hdrFmt && m_inCtrl && ex2.VideoTransferFunction == kTransHLG;
           m_sceneCll = hdr && hdrFmt && !m_display.hdr;
           if (m_display.hdr) ConfigureMpcVr(); }
-        if (ComPtr<IVideoRenderer> vr; m_down && SUCCEEDED(m_down.As(&vr)) && pm::vrr::RendererVpOff(m_cfg.user.vrr == pm::VrrMode::Off,
-                m_display.vrr || m_display.vrrCapable ? pm::vrr::Tri::Yes : m_display.vrrKnown ? pm::vrr::Tri::No : pm::vrr::Tri::Unknown))   // the renderer's VP off for our format, this session
-            Log(std::string("MPC Video Renderer video processor: ") + pm::mpcvr::VpResultText(m_rendererVp.Begin(vr, pm::mpcvr::Identify(m_down.Get()), pm::vrr::VpSwitchFor(m_pOutput->CurrentMediaType().subtype.Data1))));
+        {   // the renderer's VP off for our format, this session; one line per open either way (done, or why not)
+            ComPtr<IVideoRenderer> vr; if (m_down) m_down.As(&vr);
+            const pm::vrr::VpOff why = pm::vrr::RendererVpOff(m_cfg.user.vrr == pm::VrrMode::Off,
+                m_display.vrr || m_display.vrrCapable ? pm::vrr::Tri::Yes : m_display.vrrKnown ? pm::vrr::Tri::No : pm::vrr::Tri::Unknown);
+            const pm::mpcvr::Identity id = pm::mpcvr::Identify(m_down.Get());
+            Log("MPC Video Renderer video processor: " + pm::mpcvr::VpResultText(m_rendererVp.Begin(vr, id, pm::vrr::VpSwitchFor(m_pOutput->CurrentMediaType().subtype.Data1), why), id));
+        }
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
             m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; m_appliedDisplay = m_display; m_appliedFps = SourceInfo().fps;
