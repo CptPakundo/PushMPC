@@ -465,7 +465,7 @@ int wmain(int argc, wchar_t** argv)
         }
         const auto secs = sb.Snapshot(); sb2 = secs;
         const float* ra = stacked ? lo.stackBot : lo.graphA;   // G5: stacked = the bottom graph
-        const OsdGraphBuiltSec bs = OsdGraphBuildSec(secs, ra, h);
+        const OsdGraphBuiltSec bs = OsdGraphBuildSec(secs, ra, h, stacked);   // G10: seq 10 = the live stack's baseline = true; seq 8 off
         std::vector<OsdGraphGpuCol>& gc = stacked ? gcols2 : gcols; OsdGraphGeom& gg = stacked ? ggeom2 : ggeom;
         gc = bs.t3; gg = bs.geom;
         std::string redIdx; float mn = 1e9f, mx = 0.0f;

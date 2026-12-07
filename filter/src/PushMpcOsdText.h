@@ -1065,7 +1065,7 @@ inline const OsdStackSnap& OsdStackSnapFor(OsdStackSnap& c, const OsdGraphLive<N
     const std::vector<OsdFrameSample> s = live.ring.Snapshot(live.base.load(std::memory_order_acquire));
     c.pace = OsdPaceStatsFor(s, nowQpc, qpcFreq, live.which);
     c.g1 = OsdGraphBuildFrm(s, nowQpc, qpcFreq, rectTop, h, 4.0, live.which);
-    c.g2 = OsdGraphBuildSec(live.Seconds(), rectBot, h);
+    c.g2 = OsdGraphBuildSec(live.Seconds(), rectBot, h, true);   // G10: the stacked box's graph 2 draws the 0 baseline
     c.t3 = c.g1.t3; c.t3.insert(c.t3.end(), c.g2.t3.begin(), c.g2.t3.end());
     c.valid = true; c.key = key; c.h = h; c.builtQpc = nowQpc; ++c.builds;
     std::memcpy(c.rt, rectTop, sizeof(c.rt)); std::memcpy(c.rb, rectBot, sizeof(c.rb));

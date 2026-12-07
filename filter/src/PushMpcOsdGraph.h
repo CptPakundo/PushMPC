@@ -669,7 +669,7 @@ static_assert(OsdSecBuckets::kKeep <= kOsdGraphGpuColsMax, "t3 holds every secon
 // G5 (stacked Stats box): t3 holds graph 1 (at most kOsdGraphGpuColsMax points) followed by graph 2 (the 90 s line, at most kKeep)
 constexpr unsigned kOsdGraphGpuT3Max = kOsdGraphGpuColsMax + unsigned(OsdSecBuckets::kKeep);
 struct OsdGraphBuiltSec { std::vector<OsdGraphGpuCol> t3; OsdGraphGeom geom; double topFps = 0; unsigned red = 0; };
-inline OsdGraphBuiltSec OsdGraphBuildSec(const std::vector<OsdSecBucket>& v, const float rectA[4], unsigned outH)
+inline OsdGraphBuiltSec OsdGraphBuildSec(const std::vector<OsdSecBucket>& v, const float rectA[4], unsigned outH, bool baseline = false)
 {
     OsdGraphBuiltSec r;
     r.topFps = OsdSecRangeTop(v);
@@ -684,6 +684,7 @@ inline OsdGraphBuiltSec OsdGraphBuildSec(const std::vector<OsdSecBucket>& v, con
     r.geom = OsdGraphGeomFor(rectA, top, 0.0f, unsigned(n), outH);
     r.geom.style[3] = 1.0f;
     r.geom.style[1] += OsdGraphHeadroom(rectA);   // G4: the plot uses the inner ~90 % (a steady line does not sit on the top edge)
+    r.geom.scale[1] = baseline ? 1.0f : 0.0f;   // G10: the 0 baseline (OsdGraphDrawSec), the stacked box's graph 2 only
     return r;
 }
 // G4 (layout C): the per-frame OUTPUT frame-time line for the GPU (mode osdGraphStyle.w = 2): one t3 element per delivered interval
@@ -930,9 +931,13 @@ inline float OsdGraphSecGR(const OsdGraphGeom& g, const std::vector<OsdGraphGpuC
     }
     return covG;
 }
-inline void OsdGraphDrawSec(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, float px, float py, float rgb[3], const float kG[3], const float kR[3])
+// G10: scale[1] = 1 -> the solid 0 baseline under the line (Dim 85 %, 1 px x scale, snapped, masked by 2 x the line / tick); weight 0 when off
+inline void OsdGraphDrawSec(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, float px, float py, float rgb[3], const float kG[3], const float kR[3], const float kD[3])
 {
     float covR = 0.0f; const float covG = OsdGraphSecGR(g, t3, px, py, covR);
+    const float tw = std::max(1.0f, std::round(g.style[2])), yb = std::floor(OsdGraphY(g, 0.0f)) + 0.5f;
+    const float cb = (g.scale[1] > 0.5f ? 1.0f : 0.0f) * OsdSat(OsdSat(tw * 0.5f + 0.5f - std::fabs(py - yb)) - 2.0f * std::max(covG, covR)) * 0.85f;
+    for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (kD[k] - rgb[k]) * cb;
     for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (kG[k] - rgb[k]) * covG;
     for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (kR[k] - rgb[k]) * covR;
 }
@@ -993,7 +998,7 @@ inline float OsdGraphLine(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCo
 inline void OsdGraphDraw(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, const float pal[][3], float px, float py, float rgb[3])
 {
     if (g.style[3] > 1.5f) { OsdGraphDrawFrm(g, t3, px, py, rgb, pal[6], pal[2], pal[1]); return; }   // G4: mode 2 (Line / Warn / Dim)
-    if (g.style[3] > 0.5f) { OsdGraphDrawSec(g, t3, px, py, rgb, pal[6], pal[7]); return; }   // G3: pal needs >= 8 entries (OsdCol::Count)
+    if (g.style[3] > 0.5f) { OsdGraphDrawSec(g, t3, px, py, rgb, pal[6], pal[7], pal[1]); return; }   // G3: pal needs >= 8 entries (OsdCol::Count)
     const int i = int(std::floor(px - g.a[0]));
     if (i < 0 || i >= int(g.scale[2]) || i >= int(t3.size())) return;
     const float* c0 = t3[size_t(i)].c0; const float* c1 = t3[size_t(i)].c1;
@@ -1036,7 +1041,7 @@ inline float OsdPqEotfF(float e) { const float p = std::pow(OsdSat(e), 1.0f / 78
 inline void OsdGraphDrawPq(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, const float ink[][3], float px, float py, float rgb[3])
 {
     if (g.style[3] > 1.5f) { OsdGraphDrawFrm(g, t3, px, py, rgb, ink[6], ink[2], ink[1]); return; }   // G4: mode 2
-    if (g.style[3] > 0.5f) { OsdGraphDrawSec(g, t3, px, py, rgb, ink[6], ink[7]); return; }   // G3: ink needs >= 8 entries
+    if (g.style[3] > 0.5f) { OsdGraphDrawSec(g, t3, px, py, rgb, ink[6], ink[7], ink[1]); return; }   // G3: ink needs >= 8 entries
     const int i = int(std::floor(px - g.a[0]));
     if (i < 0 || i >= int(g.scale[2]) || i >= int(t3.size())) return;
     const float* c0 = t3[size_t(i)].c0; const float* c1 = t3[size_t(i)].c1;

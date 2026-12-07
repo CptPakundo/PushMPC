@@ -1171,8 +1171,13 @@ float OsdGraphSecGR(float2 pix, out float covR) {
     }
     return covG;
 }
-float3 OsdGraphDrawSec(float3 rgb, float2 pix, float3 kG, float3 kR) {
+// G10: curGraphScale.y = 1 (the stacked box's graph 2 only; OsdGraphBuildSec baseline = true): a solid 0 baseline under the line (Dim
+// 85 %, 1 px x scale, snapped, masked by 2 x the line / tick as the mode-2 guides); weight 0 when off (one-graph mode 1 byte-identical)
+float3 OsdGraphDrawSec(float3 rgb, float2 pix, float3 kG, float3 kR, float3 kD) {
     float covR; const float covG = OsdGraphSecGR(pix, covR);
+    const float tw = max(1.0, round(curGraphStyle.z)), yb = floor(OsdGraphY(0.0)) + 0.5;
+    const float cb = (curGraphScale.y > 0.5 ? 1.0 : 0.0) * saturate(saturate(tw * 0.5 + 0.5 - abs(pix.y - yb)) - 2.0 * max(covG, covR)) * 0.85;
+    rgb = lerp(rgb, kD, cb);
     rgb = lerp(rgb, kG, covG);
     return lerp(rgb, kR, covR);
 }
@@ -1212,7 +1217,7 @@ float3 OsdGraphDrawFrm(float3 rgb, float2 pix, float3 kG, float3 kA, float3 kD) 
 }
 float3 OsdGraphDrawPq(float3 rgb, float2 pix) {
     if (curGraphStyle.w > 1.5) return OsdGraphDrawFrm(rgb, pix, OsdGraphInkPq(6u), OsdGraphInkPq(2u), OsdGraphInkPq(1u));
-    if (curGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, OsdGraphInkPq(6u), OsdGraphInkPq(7u));
+    if (curGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, OsdGraphInkPq(6u), OsdGraphInkPq(7u), OsdGraphInkPq(1u));
     const int i = int(floor(pix.x - curGraphA.x));
     if (i < 0 || i >= int(curGraphScale.z)) return rgb;
     const float4 c0 = osdGraphCols[curGraphOff + 3 * i], c1 = osdGraphCols[curGraphOff + 3 * i + 1];
@@ -1247,7 +1252,7 @@ float3 OsdGraphDrawPq(float3 rgb, float2 pix) {
 }
 float3 OsdGraphDraw(float3 rgb, float2 pix) {
     if (curGraphStyle.w > 1.5) return OsdGraphDrawFrm(rgb, pix, osdPal[6].rgb, osdPal[2].rgb, osdPal[1].rgb);
-    if (curGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, osdPal[6].rgb, osdPal[7].rgb);
+    if (curGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, osdPal[6].rgb, osdPal[7].rgb, osdPal[1].rgb);
     const int i = int(floor(pix.x - curGraphA.x));
     if (i < 0 || i >= int(curGraphScale.z)) return rgb;
     const float4 c0 = osdGraphCols[curGraphOff + 3 * i], c1 = osdGraphCols[curGraphOff + 3 * i + 1];
