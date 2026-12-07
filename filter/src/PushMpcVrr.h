@@ -301,7 +301,78 @@ struct NvBackupStore {
     virtual void Clear() = 0;
 };
 struct NvTarget { const Player* p = nullptr; std::wstring ownPath; };
-struct NvApplyResult { std::vector<std::wstring> written, notes, errors; bool saved = false; };
+// covered: players whose profile was already written for another player this run (counted as done, not "left alone")
+struct NvApplyResult { std::vector<std::wstring> written, covered, notes, errors; bool saved = false; };
+// the targets for a list of exe names (unknown ones dropped; mpv.exe -> the "mpv" row) plus PushMPC's own mpv by its path
+inline std::vector<NvTarget> NvTargetsFor(const std::vector<std::wstring>& exes, const std::wstring& ownMpvPath)
+{
+    std::vector<NvTarget> t;
+    for (const auto& e : exes) if (const Player* p = FindByExe(e)) t.push_back({ p, L"" });
+    if (!ownMpvPath.empty()) if (const Player* p = FindById(L"mpv-native")) t.push_back({ p, ownMpvPath });
+    return t;
+}
+// the backup record as registry values (one key per record): Exe, Profile (REG_SZ), Created (REG_DWORD 1), and per id
+// (8 hex digits) REG_DWORD = the user's value, REG_SZ "absent" = none of its own, REG_SZ "nvidia-default:XXXXXXXX" =
+// NVIDIA's predefined value (kept for the fallback when the driver's restore-default call is missing). Old per-exe keys
+// (earlier builds) have no Exe value: exe = the key name, no profile name.
+struct NvRegVal { bool present = false, isDword = false; uint32_t dword = 0; std::wstring str; };
+using NvRegVals = std::vector<std::pair<std::wstring, NvRegVal>>;
+inline std::wstring Hex8(uint32_t v)
+{
+    static const wchar_t d[] = L"0123456789ABCDEF";
+    std::wstring s(8, L'0');
+    for (int i = 7; i >= 0; --i, v >>= 4) s[size_t(i)] = d[v & 15];
+    return s;
+}
+inline NvRegVal EncodeOld(const OldValue& o)
+{
+    NvRegVal r; r.present = true;
+    if (o.origin == OldOrigin::UserSet) { r.isDword = true; r.dword = o.value; }
+    else if (o.origin == OldOrigin::NvidiaDefault) r.str = L"nvidia-default:" + Hex8(o.value);
+    else r.str = L"absent";
+    return r;
+}
+inline OldValue DecodeOld(const NvRegVal& r)
+{
+    if (!r.present) return {};
+    if (r.isDword) return { OldOrigin::UserSet, r.dword };
+    const std::wstring pre = L"nvidia-default";
+    if (r.str.compare(0, pre.size(), pre) == 0) {
+        uint32_t v = 1;   // a bare "nvidia-default" (never written): the driver default for these ids
+        if (r.str.size() > pre.size() + 1 && r.str[pre.size()] == L':') {
+            v = 0;
+            for (size_t i = pre.size() + 1; i < r.str.size(); ++i) {
+                const wchar_t c = r.str[i];
+                v = v * 16 + uint32_t(c >= L'0' && c <= L'9' ? c - L'0' : c >= L'A' && c <= L'F' ? c - L'A' + 10 : c >= L'a' && c <= L'f' ? c - L'a' + 10 : 0);
+            }
+        }
+        return { OldOrigin::NvidiaDefault, v };
+    }
+    return {};   // "absent" or anything unknown
+}
+inline NvRegVals EncodeRecord(const NvRestoreRecord& r)
+{
+    NvRegVals v;
+    NvRegVal s; s.present = true;
+    s.str = r.exe; v.push_back({ L"Exe", s });
+    s.str = r.profileName; v.push_back({ L"Profile", s });
+    if (r.created) { NvRegVal c; c.present = c.isDword = true; c.dword = 1; v.push_back({ L"Created", c }); }
+    v.push_back({ Hex8(kNvVrrModeId), EncodeOld(r.mode) });
+    v.push_back({ Hex8(kNvVrrRequestId), EncodeOld(r.request) });
+    return v;
+}
+inline NvRestoreRecord DecodeRecord(const std::wstring& key, const NvRegVals& vals)
+{
+    auto get = [&](const std::wstring& n) { for (const auto& [k, x] : vals) if (IEq(k, n)) return x; return NvRegVal{}; };
+    NvRestoreRecord r;
+    const NvRegVal exe = get(L"Exe"), prof = get(L"Profile"), created = get(L"Created");
+    if (exe.present && !exe.isDword && !exe.str.empty()) { r.exe = exe.str; r.profileName = prof.present && !prof.isDword ? prof.str : L""; }
+    else r.exe = key;   // an old per-exe key
+    r.created = created.present && created.isDword && created.dword != 0;
+    r.mode = DecodeOld(get(Hex8(kNvVrrModeId)));
+    r.request = DecodeOld(get(Hex8(kNvVrrRequestId)));
+    return r;
+}
 inline OldValue OldFrom(const NvRead& r) { return !r.own ? OldValue{} : OldValue{ r.isNvidiaDefault ? OldOrigin::NvidiaDefault : OldOrigin::UserSet, r.value }; }
 inline std::wstring NvOwnProfileName(const std::wstring& exe) { return L"PushMPC " + exe; }
 inline NvApplyResult ApplyNv(NvDrsIo& io, NvBackupStore& st, const std::vector<NvTarget>& targets)
@@ -318,6 +389,10 @@ inline NvApplyResult ApplyNv(NvDrsIo& io, NvBackupStore& st, const std::vector<N
         NvProfileFacts f; uint32_t settings = 0;
         if (prof) { if (!io.Facts(prof, f, settings)) { note(exe + L": its driver profile could not be read; left alone"); continue; } f.found = true; }
         const NvPlan plan = PlanNv(p, f, t.ownPath, done);
+        if (plan.kind == NvPlanKind::Skip && f.found && !f.isGlobalOrBase) {
+            bool inDone = false; for (const auto& d : done) if (IEq(d, f.profileName)) inDone = true;
+            if (inDone) { out.covered.push_back(exe); continue; }
+        }
         if (plan.kind == NvPlanKind::Skip || plan.kind == NvPlanKind::Refuse) { note(exe + L": " + plan.why); continue; }
         if (plan.kind == NvPlanKind::CreateByPath) { note(plan.key + L": not written (a full-path driver entry is untested)"); continue; }
         const std::wstring name = plan.kind == NvPlanKind::CreateOwn ? NvOwnProfileName(exe) : f.profileName;
@@ -350,6 +425,7 @@ inline bool RestoreNv(NvDrsIo& io, NvBackupStore& st, std::vector<std::wstring>&
         if (!prof) continue;   // the profile is gone: nothing of ours left
         NvProfileFacts f; uint32_t settings = 0;
         if (!io.Facts(prof, f, settings)) { ok = false; continue; }
+        if (f.isGlobalOrBase) { kept.push_back(r.exe + L" (now in the global profile: never written)"); continue; }
         if (!r.profileName.empty() && !IEq(r.profileName, f.profileName)) { kept.push_back(r.exe + L" (moved to another profile)"); continue; }
         NvRead m, q; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q);
         const int cm = m.own ? int(m.value) : -1, cq = q.own ? int(q.value) : -1;
@@ -378,23 +454,25 @@ inline bool RestoreNv(NvDrsIo& io, NvBackupStore& st, std::vector<std::wstring>&
     if (ok) { ok = io.Save(); if (ok) st.Clear(); }
     return ok;
 }
-// 1: the host's profile and every other one PushMPC may write hold 2 / 2; 0: not (host without a profile: 0);
-// refused / skipped / unreadable ones do not count
+// 1: the host's profile and every other one PushMPC may write hold 2 / 2; 0: not. The host decides in ANY readable
+// profile it has (NVIDIA's, its own, or one the user shares: its own values there must be 2 / 2); a host without a
+// profile, with an unreadable one or in the global profile: 0. Other players: refused / skipped / unreadable do not count.
 inline int StateNv(NvDrsIo& io, const std::vector<NvTarget>& targets, const std::wstring& hostExe)
 {
-    int state = 1;
+    int state = 1; bool sawHost = false;
     for (const auto& t : targets) {
         if (!t.p || !*t.p->exe) continue;
-        const bool host = IEq(t.p->exe, hostExe);
+        const bool host = IEq(t.p->exe, hostExe); sawHost = sawHost || host;
         void* prof = io.Find(t.p->exe);
         NvProfileFacts f; uint32_t settings = 0;
-        if (prof) { if (!io.Facts(prof, f, settings)) continue; f.found = true; }
+        if (prof) { if (!io.Facts(prof, f, settings)) { if (host) state = 0; continue; } f.found = true; }
         const NvPlan plan = PlanNv(*t.p, f, L"");
-        if (plan.kind != NvPlanKind::UseOwn && plan.kind != NvPlanKind::WriteIntoNvidia) { if (host && plan.kind == NvPlanKind::CreateOwn) state = 0; continue; }
+        const bool hostReads = host && prof && !f.isGlobalOrBase;
+        if (!hostReads && plan.kind != NvPlanKind::UseOwn && plan.kind != NvPlanKind::WriteIntoNvidia) { if (host) state = 0; continue; }
         NvRead m, q; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q);
         if (!m.own || !q.own || m.value != kNvWritten || q.value != kNvWritten) state = 0;
     }
-    return state;
+    return sawHost ? state : 0;   // the host not among the targets: not known to be set
 }
 
 }  // namespace pm::vrr

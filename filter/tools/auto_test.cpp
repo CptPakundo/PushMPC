@@ -5163,12 +5163,12 @@ int main()
             // ---- VRR-R1b: the NVIDIA writer engine over a fake driver + fake backup store (no NVAPI, no registry) ----
             struct FP { std::wstring name; bool predefined = false, global = false, alive = true; std::vector<std::wstring> apps; std::map<uint32_t, NvRead> vals; uint32_t extra = 0; };
             struct Fake : NvDrsIo {
-                std::list<FP> ps; int creates = 0, restoreDefaults = 0, saves = 0, deletesProfile = 0; bool facts = true;
+                std::list<FP> ps; int creates = 0, restoreDefaults = 0, saves = 0, deletesProfile = 0, sets = 0; bool facts = true, findGlobal = false; std::wstring unreadable;
                 FP* add(FP p) { ps.push_back(std::move(p)); return &ps.back(); }
-                void* Find(const std::wstring& exe) override { for (auto& p : ps) if (p.alive && !p.global) for (auto& a : p.apps) if (AppIsExe(a, exe) || IEq(a, exe)) return &p; return nullptr; }
-                bool Facts(void* h, NvProfileFacts& f, uint32_t& s) override { if (!facts) return false; auto* p = (FP*)h; f.predefined = p->predefined; f.isGlobalOrBase = p->global; f.profileName = p->name; f.apps = p->apps; s = uint32_t(p->vals.size()) + p->extra; return true; }
+                void* Find(const std::wstring& exe) override { for (auto& p : ps) if (p.alive && (!p.global || findGlobal)) for (auto& a : p.apps) if (AppIsExe(a, exe) || IEq(a, exe)) return &p; return nullptr; }
+                bool Facts(void* h, NvProfileFacts& f, uint32_t& s) override { auto* p = (FP*)h; if (!facts || p->name == unreadable) return false; f.predefined = p->predefined; f.isGlobalOrBase = p->global; f.profileName = p->name; f.apps = p->apps; s = uint32_t(p->vals.size()) + p->extra; return true; }
                 bool Read(void* h, uint32_t id, NvRead& r) override { auto* p = (FP*)h; auto it = p->vals.find(id); r = it == p->vals.end() ? NvRead{} : it->second; return true; }
-                bool Set(void* h, uint32_t id, uint32_t v) override { ((FP*)h)->vals[id] = NvRead{ true, false, v }; return true; }
+                bool Set(void* h, uint32_t id, uint32_t v) override { ++sets; ((FP*)h)->vals[id] = NvRead{ true, false, v }; return true; }
                 bool Delete(void* h, uint32_t id) override { ((FP*)h)->vals.erase(id); return true; }
                 bool RestoreDefault(void* h, uint32_t id) override { ++restoreDefaults; ((FP*)h)->vals[id] = NvRead{ true, true, 1 }; return true; }
                 void* Create(const std::wstring& n, const std::wstring& a) override { ++creates; FP p; p.name = n; p.apps = { a }; return add(p); }
@@ -5204,7 +5204,7 @@ int main()
                 check(r.written.size() == 1 && r.written[0] == L"mpc-hc64.exe" && s.saves == 1 && d.saves == 1,
                       L"VRR-R1b apply: two players in one NVIDIA profile -> written and recorded once",
                       std::format(L"written {} record saves {} driver saves {}", r.written.size(), s.saves, d.saves));
-                check(sh->vals.empty() && r.notes.size() >= 2 && globalSame(d),
+                check(sh->vals.empty() && r.notes.size() >= 1 && globalSame(d),
                       L"VRR-R1b apply: the user's shared profile is refused (no write, no record); global never written",
                       std::format(L"shared vals {} notes {}", sh->vals.size(), r.notes.size()));
                 check(st0 == 0 && st1 == 1, L"VRR-R1b state: host in NVIDIA's profile counts once written (0 before, 1 after)", std::format(L"{} -> {}", st0, st1));
@@ -5262,10 +5262,75 @@ int main()
                       L"VRR-R1b restore: old per-exe records (bare mpv.exe made by us: deleted; a foreign profile: never; values set back)",
                       std::format(L"mpv alive {} foreign alive {} deletes {} be {} / {}", oldP->alive, forP->alive, d.deletesProfile, val(beQ, kNvVrrModeId), val(beQ, kNvVrrRequestId)));
             }
+            // ---- VRR-R1c: backup encoding (pure, no registry), the host rule, covered players, the global guard, targets ----
+            {   // N1 + N2
+                const OldValue ab{}, u0{ OldOrigin::UserSet, 0 }, u2{ OldOrigin::UserSet, 2 }, nd{ OldOrigin::NvidiaDefault, 1 };
+                auto same = [](const OldValue& a, const OldValue& b) { return a.origin == b.origin && a.value == b.value; };
+                const NvRegVal eAb = EncodeOld(ab), eNd = EncodeOld(nd), eU2 = EncodeOld(u2);
+                NvRegVal bare; bare.present = true; bare.str = L"nvidia-default";
+                const OldValue dBare = DecodeOld(bare), dMissing = DecodeOld(NvRegVal{});
+                check(same(DecodeOld(eAb), ab) && same(DecodeOld(EncodeOld(u0)), u0) && same(DecodeOld(eU2), u2) && same(DecodeOld(eNd), nd) && eAb.str == L"absent" && !eAb.isDword
+                      && eU2.isDword && eU2.dword == 2 && eNd.str == L"nvidia-default:00000001" && dBare.origin == OldOrigin::NvidiaDefault && dBare.value == 1 && dMissing.origin == OldOrigin::Absent,
+                      L"VRR-R1c backup values: absent / DWORD / nvidia-default:value round trip; missing -> absent",
+                      std::format(L"absent '{}' nd '{}' u2 {}", eAb.str, eNd.str, eU2.dword));
+                NvRestoreRecord rec; rec.profileName = L"Media Player Classic"; rec.exe = L"mpc-hc64.exe"; rec.mode = nd; rec.request = ab;
+                const NvRestoreRecord back = DecodeRecord(L"Media Player Classic", EncodeRecord(rec));
+                NvRegVals old;
+                { NvRegVal c; c.present = c.isDword = true; c.dword = 1; old.push_back({ L"Created", c });
+                  NvRegVal m; m.present = m.isDword = true; m.dword = 0; old.push_back({ L"1194f158", m });
+                  NvRegVal q; q.present = true; q.str = L"absent"; old.push_back({ L"1094F1F7", q }); }
+                const NvRestoreRecord o = DecodeRecord(L"mpv.exe", old);
+                check(back.exe == rec.exe && back.profileName == rec.profileName && !back.created && same(back.mode, nd) && same(back.request, ab)
+                      && o.exe == L"mpv.exe" && o.profileName.empty() && o.created && same(o.mode, u0) && o.request.origin == OldOrigin::Absent,
+                      L"VRR-R1c backup record: new record round trip; old per-exe key without Exe -> exe = key, no profile",
+                      std::format(L"new {} / {} | old {} created {}", back.exe, back.profileName, o.exe, o.created));
+            }
+            {   // N3 + N4: the host decides in any readable profile it has
+                Fake d; world(d); FP* mpc = &*std::next(d.ps.begin()); FP* sh = &*std::next(d.ps.begin(), 2);
+                const int s0 = StateNv(d, { { be, L"" } }, L"mpc-be64.exe");
+                mpc->vals[kNvVrrModeId] = { true, false, 2 }; mpc->vals[kNvVrrRequestId] = { true, false, 2 };
+                const int sNonHost = StateNv(d, { { hc, L"" }, { be, L"" } }, L"mpc-hc64.exe");
+                sh->vals[kNvVrrModeId] = { true, false, 2 }; sh->vals[kNvVrrRequestId] = { true, false, 2 };
+                const int s1 = StateNv(d, { { be, L"" } }, L"mpc-be64.exe");
+                check(s0 == 0 && s1 == 1 && sNonHost == 1, L"VRR-R1c state: host in the user's shared profile: its own values decide (0 / 1); not host: ignored",
+                      std::format(L"host without {} with 2/2 {} | not host {}", s0, s1, sNonHost));
+                d.unreadable = L"My players";
+                const int s2 = StateNv(d, { { be, L"" } }, L"mpc-be64.exe");
+                const int sNone = StateNv(d, {}, L"mpc-be64.exe");
+                check(s2 == 0 && sNone == 0, L"VRR-R1c state: the host's profile unreadable or the host not a target -> 0 (the offer stays)", std::format(L"{} / no targets {}", s2, sNone));
+            }
+            {   // N5: a second player in an already-written profile is covered, not "left alone"
+                Fake d; world(d); Store s;
+                const NvApplyResult r = ApplyNv(d, s, { { hc, L"" }, { vlcP, L"" } });
+                bool vlcNoted = false; for (const auto& n : r.notes) if (n.find(L"vlc.exe") != std::wstring::npos) vlcNoted = true;
+                check(r.written.size() == 1 && r.covered.size() == 1 && r.covered[0] == L"vlc.exe" && !vlcNoted && r.notes.empty(),
+                      L"VRR-R1c apply: second player in a written profile -> covered, not in the left-alone notes",
+                      std::format(L"written {} covered {} notes {}", r.written.size(), r.covered.size(), r.notes.size()));
+            }
+            {   // N6: an exe that resolves to the global profile: never written, never restored into
+                Fake d; world(d); d.findGlobal = true; Store s; FP* g = &d.ps.front(); g->apps = { L"mpc-be64.exe" };
+                const NvApplyResult r = ApplyNv(d, s, { { be, L"" } });
+                const bool applyClean = r.written.empty() && r.covered.empty() && s.m.empty() && d.sets == 0 && d.creates == 0 && globalSame(d);
+                g->vals[kNvVrrModeId] = { true, false, 2 }; g->vals[kNvVrrRequestId] = { true, false, 2 };   // as if 2 / 2 there: a restore would act on it
+                Store s2; NvRestoreRecord old; old.exe = L"mpc-be64.exe"; old.mode = { OldOrigin::UserSet, 0 }; s2.m[L"mpc-be64.exe"] = old;
+                std::vector<std::wstring> kept;
+                RestoreNv(d, s2, kept);
+                check(applyClean && d.sets == 0 && val(g, kNvVrrModeId) == 2 && val(g, kNvVrrRequestId) == 2 && kept.size() == 1,
+                      L"VRR-R1c global: an exe in the global profile -> no write, no record; restore never touches it",
+                      std::format(L"apply clean {} sets {} global {} / {} kept {}", applyClean, d.sets, val(g, kNvVrrModeId), val(g, kNvVrrRequestId), kept.size()));
+            }
+            {   // N7: the adapter's targets
+                const auto tg = NvTargetsFor({ L"mpc-hc64.exe", L"mpv.exe", L"unknown.exe", L"VLC.EXE" }, L"C:\PushMPC\mpv-native\mpv.exe");
+                const auto tn = NvTargetsFor({ L"mpv.exe" }, L"");
+                check(tg.size() == 4 && tg[0].p == hc && tg[1].p == mpvP && tg[2].p == vlcP && tg[3].p == own && tg[3].ownPath == L"C:\PushMPC\mpv-native\mpv.exe" && tg[1].ownPath.empty() && tn.size() == 1,
+                      L"VRR-R1c targets: exe names -> table rows (mpv.exe -> mpv, unknown dropped); own mpv by its path",
+                      std::format(L"{} targets, {} without own mpv", tg.size(), tn.size()));
+            }
         }
         wprintf(L"  VRR2: %d failed\n", vrrFails);
         // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
-        wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)");
+        wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls; restore-default (id unverified): %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)",
+                nvp::Load().restoreDefault ? L"resolved" : L"missing");
     }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
