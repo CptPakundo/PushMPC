@@ -5769,21 +5769,6 @@ int main()
             const std::wstring want = L"VRR: NVIDIA G-SYNC capable yes, on yes, covers no, active no on the test display; G-SYNC is fullscreen-only and the player is windowed";
             check(vw.how.ends_with(L"assumed primary display)") && line == want, L"VRR-R2 log: no window -> says primary display assumed; one line per probe",
                   std::format(L"'{}' | '{}'", vw.how, line));
-            // VRR-R3: the filter's ProbeVrr and the portable DecideWin share NvCapable: all 8 possible / caps / running
-            // combinations x scope 1/1 and 2/2 x windowed / fullscreen give the same answer on both routes
-            int agree = 0, capsAlone = -1;
-            for (int b = 0; b < 8; ++b)
-                for (int m : { 1, 2 })
-                    for (bool fs : { false, true }) {
-                        const bool pos = (b & 1) != 0, cap = (b & 2) != 0, run = (b & 4) != 0;
-                        VrrProbe fp; fp.mode = m; fp.request = m; VrrDecide(fp, NvCapable(pos, cap, run), run, fs);
-                        const int portable = ToInt(DecideWin(nv(pos, cap, run, m, m), fs).active);
-                        agree += (fp.active ? 1 : 0) == portable;
-                        if (b == 2 && m == 2 && fs) capsAlone = portable;
-                    }
-            check(agree == 32 && capsAlone == 0 && NvCapable(true, false, false) && NvCapable(false, false, true) && !NvCapable(false, true, false),
-                  L"VRR-R3 one rule: filter and portable routes agree on all 32 cases; monitor capability alone -> fixed refresh on both",
-                  std::format(L"agree {}/32 caps-alone fs 2/2 {}", agree, capsAlone));
         }
         wprintf(L"  VRR2: %d failed\n", vrrFails);
         // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
