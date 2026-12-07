@@ -20,7 +20,7 @@ LOGIC_MODULE(motion)
         Facts f; f.fg = activeFg(m, 1); f.nrTemporal = true; f.nrW = 3840; f.nrH = 2160;
         const Plan p = run(f, nv);
         CHECK(p.provider == Provider::Nvidia && served(p, Consumer::NrTemporal) && p.w == 3840 && p.h == 2160);
-        CHECK(decide(needs(f), nv, prior, TieBreak::CostFirst).provider == Provider::FidelityFx);
+        CHECK(decide(needs(f), nv, prior, fromSetting(Source::FastestAtEqualQuality)).provider == Provider::FidelityFx);
         CHECK(decide(needs(f), nv, Cost{}).provider == Provider::Nvidia);
         CHECK(run(f, other).provider == Provider::FidelityFx && served(run(f, other), Consumer::NrTemporal));
     }
@@ -52,7 +52,7 @@ LOGIC_MODULE(motion)
     { Facts f; f.fg = PUSHCORE_FG_XEFG; CHECK(run(f, nv).provider == Provider::Nvidia); CHECK(run(f, other).provider == Provider::FidelityFx); }
     // equal tiers: the consumer's own vendor (DLSS-G: NVIDIA) before cost; cost-first: the cheaper; none -> FidelityFX
     { Facts f; f.fg = PUSHCORE_FG_DLSSG; CHECK(run(f, nv).provider == Provider::Nvidia);
-      CHECK(decide(needs(f), nv, prior, TieBreak::CostFirst).provider == Provider::FidelityFx);
+      CHECK(decide(needs(f), nv, prior, fromSetting(Source::FastestAtEqualQuality)).provider == Provider::FidelityFx);
       Cost flip = prior; flip.at[size_t(Provider::FidelityFx)].ms = 5.0; CHECK(decide(needs(f), nv, flip).provider == Provider::Nvidia);
       CHECK(decide(needs(f), nv, Cost{}).provider == Provider::Nvidia); }
     { Facts f; f.fg = PUSHCORE_FG_FSR; CHECK(decide(needs(f), nv, Cost{}).provider == Provider::FidelityFx); }
@@ -62,4 +62,36 @@ LOGIC_MODULE(motion)
       f.nrTemporal = true; f.nrW = 3840; f.nrH = 2160; const Plan q = run(f, nv);
       CHECK(q.provider == Provider::Nvidia && served(q, Consumer::CutGuard) && q.w == 3840);
       CHECK(!served(run(f, other), Consumer::CutGuard)); }
+    // the 'Motion source' setting: two tie-breaks, two pins (the provider natives are motion.source's in types.json)
+    { const Source s[] = { Source::SameVendor, Source::FastestAtEqualQuality, Source::Nvidia, Source::Amd };
+      const TieBreak o[] = { TieBreak::OwnVendorFirst, TieBreak::CostFirst, TieBreak::OwnVendorFirst, TieBreak::OwnVendorFirst };
+      const Provider p[] = { kNone, kNone, Provider::Nvidia, Provider::FidelityFx };
+      for (int i = 0; i < 4; ++i) CHECK(fromSetting(s[i]).order == o[i] && fromSetting(s[i]).pin == p[i]); }
+    // the pin (user's "pinned values win", orchestrator 12-07): no pin = the plan above for every method x caps; a pin never
+    // changes who is served; it wins over tier + tie-break when it survives priority serving, else the normal plan + who refused
+    for (uint32_t m : methods) for (Caps c : { nv, other }) {
+        Facts f; f.fg = activeFg(m, 2); f.nrTemporal = f.guardFlow = f.nr = true;
+        const Plan p0 = run(f, c), pn = decide(needs(f), c, prior, fromSetting(Source::Nvidia)), pa = decide(needs(f), c, prior, fromSetting(Source::Amd));
+        const Plan pd = decide(needs(f), c, prior, fromSetting(Source::SameVendor));
+        CHECK(pd.provider == p0.provider && pd.served == p0.served && !pd.pinned && pd.pinRefused == 0);
+        CHECK(pn.served == p0.served && pa.served == p0.served);
+        CHECK(pn.pinned == (pn.provider == Provider::Nvidia) && pa.pinned == (pa.provider == Provider::FidelityFx));
+        CHECK(pn.pinned || pn.provider == p0.provider); CHECK(pa.pinned || pa.provider == p0.provider);
+    }
+    struct PinRow { uint32_t fg; bool nrT, hw; Source s; Provider want; bool pinned; uint32_t refused; const char* why; };
+    const PinRow pins[] = {
+        { PUSHCORE_FG_XEFG, false, true,  Source::Amd,    Provider::FidelityFx, true,  0, "pin beats the quality tier" },
+        { PUSHCORE_FG_NONE, true,  true,  Source::Amd,    Provider::FidelityFx, true,  0, "pin beats the own-vendor tie-break" },
+        { PUSHCORE_FG_DLSSG, false, true, Source::Amd,    Provider::FidelityFx, true,  0, "pin beats own vendor (DLSS-G)" },
+        { PUSHCORE_FG_NVOF, false, true,  Source::Amd,    Provider::Nvidia,     false, 1u << unsigned(Consumer::FgNvidiaFlow), "must-have NVIDIA consumer refuses AMD" },
+        { PUSHCORE_FG_NONE, true,  false, Source::Nvidia, Provider::FidelityFx, false, 0, "no NVIDIA flow on this GPU" },
+        // FgFsr row {0, kNo}: refuses NVIDIA, although MOT-F2 [M] ran FSR 3.1 FI on NVIDIA flow (reported, table unchanged)
+        { PUSHCORE_FG_FSR,  false, true,  Source::Nvidia, Provider::FidelityFx, false, 1u << unsigned(Consumer::FgFsr), "FSR FG table row refuses NVIDIA" },
+    };
+    for (const auto& r : pins) {
+        Facts f; f.fg = r.fg; f.nrTemporal = r.nrT;
+        const Plan p = decide(needs(f), Caps{ r.hw }, prior, fromSetting(r.s));
+        CHECK(p.provider == r.want && p.pinned == r.pinned && p.pinRefused == r.refused);
+    }
+    { Facts f; CHECK(!decide(needs(f), nv, prior, fromSetting(Source::Nvidia)).pinned); }   // no consumer: no NVIDIA session for a pin
 }

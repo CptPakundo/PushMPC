@@ -4,7 +4,9 @@
 // served); (2) the best quality tier summed over the served consumers; then, in the TieBreak order (default, user 12-07
 // 17:1x): (3) the consumer's own vendor (first served consumer in priority order that has one), (4) the lower measured
 // cost (Estimate.hi, else ms; an unknown cost ranks after a known one); else FidelityFX, which opens no NVIDIA
-// optical-flow session. TieBreak::CostFirst swaps (3) and (4) ("fastest at equal quality").
+// optical-flow session. TieBreak::CostFirst swaps (3) and (4) ("fastest at equal quality"). A provider the user pinned
+// ('Motion source' NVIDIA / AMD; "pinned values win", orchestrator 12-07) wins ahead of (2)-(4) when it survives (1);
+// else the normal result, and Plan names the served consumers that refused it.
 // Quality traits and the cost prior are DATA below, each with its source; a new gate changes the table, not the rule.
 #pragma once
 #include <algorithm>
@@ -52,7 +54,9 @@ inline Cost m2bPrior()
 
 struct Need { Consumer c; uint32_t w = 0, h = 0; };   // the extent this consumer works at; 0 = the engine's own
 struct Caps { bool nvidiaFlow = false; };
-struct Plan { Provider provider = Provider::FidelityFx; uint32_t w = 0, h = 0; uint32_t served = 0; };   // served: bit per Consumer
+// served / pinRefused: bit per Consumer; pinned: the user's pin is the provider. Pin asked, not pinned, refused 0, served != 0:
+// the hardware lacks the pinned flow.
+struct Plan { Provider provider = Provider::FidelityFx; uint32_t w = 0, h = 0; uint32_t served = 0, pinRefused = 0; bool pinned = false; };
 inline bool served(const Plan& p, Consumer c) { return (p.served >> unsigned(c)) & 1u; }
 
 // Per FG method (data): the motion consumer it adds (Count = none: VFG, PushFlow, AMD FRC, VPL find motion themselves) and
@@ -91,8 +95,21 @@ inline std::vector<Need> needs(const Facts& f)
 enum class TieBreak { OwnVendorFirst, CostFirst };
 constexpr TieBreak kTieBreak = TieBreak::OwnVendorFirst;
 
-inline Plan decide(const std::vector<Need>& needs, Caps caps, const Cost& cost, TieBreak order = kTieBreak)
+// The 'Motion source' setting (choice type motion.source in schema/auto/types.json; this rule stays its one home):
+// Same vendor (default) and Fastest at equal quality pick the tie-break; NVIDIA / AMD name a provider the user pinned.
+enum class Source : uint8_t { SameVendor, FastestAtEqualQuality, Nvidia, Amd };
+struct SourceChoice { TieBreak order = kTieBreak; Provider pin = kNone; };
+constexpr SourceChoice fromSetting(Source s)
 {
+    return s == Source::FastestAtEqualQuality ? SourceChoice{ TieBreak::CostFirst, kNone }
+         : s == Source::Nvidia ? SourceChoice{ kTieBreak, Provider::Nvidia }
+         : s == Source::Amd ? SourceChoice{ kTieBreak, Provider::FidelityFx }
+         : SourceChoice{ kTieBreak, kNone };
+}
+
+inline Plan decide(const std::vector<Need>& needs, Caps caps, const Cost& cost, SourceChoice choice = {})
+{
+    const TieBreak order = choice.order;
     bool cand[size_t(Provider::Count)] = { true, caps.nvidiaFlow };
     uint32_t servedMask = 0;
     for (const auto& t : kTraits) {   // (1) priority order
@@ -126,6 +143,10 @@ inline Plan decide(const std::vector<Need>& needs, Caps caps, const Cost& cost, 
         if (cheaper || (sameCost && ownP && !ownB)) best = p;
     }
     Plan plan;
+    if (choice.pin != kNone && servedMask) {   // the pin: it survived (1) = hardware has it and every served consumer takes it
+        for (const auto& t : kTraits) if (((servedMask >> unsigned(t.c)) & 1u) && t.tier[size_t(choice.pin)] == kNo) plan.pinRefused |= 1u << unsigned(t.c);
+        if (cand[size_t(choice.pin)]) { best = size_t(choice.pin); plan.pinned = true; }
+    }
     plan.provider = servedMask ? Provider(best) : Provider::FidelityFx;
     plan.served = servedMask;
     bool engineOwn = false;
