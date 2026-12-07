@@ -58,6 +58,7 @@ foreach(_f Runtime Backend Kernels)
   if(_k STREQUAL "runtime")
     set(_where "scripts/runtime-pins.json, NVIDIA row runtime/experimental/${_rel}")
     string(JSON _row ERROR_VARIABLE _e GET "${_rp}" NVIDIA "runtime/experimental/${_rel}")
+    string(REGEX REPLACE "^NOTFOUND$" "" _e "${_e}")   # CMake's value when the lookup succeeded: no error to append
   else()
     set(_where "scripts/dlssg-port-pin.json, ${_k}")
     string(JSON _sha GET "${_dp}" ${_k} sha256)
