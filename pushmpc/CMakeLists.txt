@@ -117,6 +117,21 @@ target_include_directories(pushcore_gpu_harness PRIVATE ${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(pushcore_gpu_harness PRIVATE ${FFMPEG_LIBRARIES} d3d11 dxgi windowscodecs ole32 delayimp)
 target_link_options(pushcore_gpu_harness PRIVATE /DELAYLOAD:avformat-63.dll /DELAYLOAD:avcodec-63.dll
   /DELAYLOAD:avutil-61.dll /DELAYLOAD:avfilter-12.dll /DELAYLOAD:swscale-10.dll /DELAYLOAD:swresample-7.dll)
+# the harness's run folder is its own (its --pushfps default, beside pushcore.dll): the runtime files are placed there from
+# the deps this build uses, FFmpeg from VEYRA_FFMPEG_ROOT and the FidelityFX DLLs in PUSHMPC_FFX_RUNTIME_DIR when there
+# (scripts\fidelityfx-fetch.ps1) into runtime_local\amd\fidelityfx, so a GPU run needs no copied stage folder
+file(GLOB _rt "${VEYRA_FFMPEG_ROOT}/bin/av*.dll" "${VEYRA_FFMPEG_ROOT}/bin/sw*.dll")
+file(GLOB _ffx "${PUSHMPC_FFX_RUNTIME_DIR}/amd_fidelityfx_*_dx12.dll")
+set(_ffxd "${CMAKE_CURRENT_BINARY_DIR}/runtime_local/amd/fidelityfx")
+set(_cp COMMAND ${CMAKE_COMMAND} -E true)
+if(_rt)
+  list(APPEND _cp COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_rt} "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+if(_ffx)
+  list(APPEND _cp COMMAND ${CMAKE_COMMAND} -E make_directory "${_ffxd}" COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_ffx} "${_ffxd}")
+endif()
+add_custom_target(pushcore_gpu_harness_runtime ${_cp})
+add_dependencies(pushcore_gpu_harness pushcore_gpu_harness_runtime)
 
 # G10: Intel XeSS frame generation (headless swap chain) and XeSS SR need the XeSS SDK headers (PushFPS's VEYRA_XESS_ROOT,
 # fetched by release.yml); without them pushcore builds and reports both as "built without the Intel XeSS SDK"

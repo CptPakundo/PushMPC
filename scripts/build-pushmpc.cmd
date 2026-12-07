@@ -78,6 +78,8 @@ set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_FIDELITYFX2_ROOT=%SDK_FFX2_ROOT%" "-DVEY
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%CUDART_ROOT:\=/%/include" "-DVEYRA_FIDELITYFX_ROOT=%FFX1_ROOT:\=/%""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_ONNXRUNTIME_ROOT=%DEPS:\=/%/pushflow/ort" "-DVEYRA_DIRECTML_ROOT=%DEPS:\=/%/pushflow/dml" "-DVEYRA_ORT_DML_ROOT=%DEPS:\=/%/pushflow""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_PMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" -DPMML_REQUIRE_PLUGIN_EPS=ON %DOVI% %VPL%"
+rem the GPU harness's FidelityFX runtime files, when there (scripts\fidelityfx-fetch.ps1 -Cache <deps>\fidelityfx lays them out)
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_FFX_RUNTIME_DIR=%DEPS:\=/%/fidelityfx""
 set "_SRC=%PUSHMPC_PUSHFPS_SRC%"
 set "_SARGS=-Engine "%PUSHMPC_PUSHFPS_SRC%" -Carrier pushmpc\pushcore.dll"
 rem a new tree: pushcore only, with the options release.yml uses (no PushFPS app, Qt or streaming clients)
