@@ -5,10 +5,14 @@
 // (ID3D11DecoderConfiguration: the filter's own D3D11 device is accepted; the filter's own D3D11 sample allocator is
 // used) and accepts the processed output formats only (Y416, Y410, ARGB32), so the filter cannot fall back to its
 // pass-through without the run saying so. Other source pins (audio, subtitles) are left unconnected: nothing is heard.
-// The host writes no registry value (the filter reads the user's settings as they are).
+// The host itself writes no registry value, but the filter does (HKCU\Software\PushMPC: Learned costs, Shows, Session):
+// run it through filter/tools/sink_host_run.ps1, which exports that key before, applies test settings (-Set Smoother=Off)
+// and afterwards deletes, re-imports and byte-compares it.
 //
 // Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file]
-//   side trace file: set as PUSHMPC_SIDE_TRACE for the filter (before it is loaded); use a fresh file per run.
+//   side trace file: set as PUSHMPC_SIDE_TRACE for the filter (before it is loaded); use a fresh file per run. The host
+//   then also writes <side trace file>.sink.csv: the start time (ms) of every sample the sink received, in order, so a
+//   check can tell the traced samples from the delivered ones (the trace is written before the filter's late drops).
 // Prints "result ..." with the samples the sink received and the counted filter log lines.
 // Exit 0: played and the filter's processed path was connected; 2: played in pass-through; 1: did not play.
 // Build: filter/CMakeLists.txt target sink_host (BaseClasses from the MPC Video Renderer source tree)
@@ -18,9 +22,11 @@
 #include <ID3DVideoMemoryConfiguration.h>
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -90,8 +96,19 @@ public:
         ++refused;
         return VFW_E_TYPE_NOT_ACCEPTED;
     }
-    HRESULT DoRenderSample(IMediaSample*) override { ++rendered; return S_OK; }   // draws nothing
+    // draws nothing; keeps the start time (written after Stop, no file I/O here)
+    HRESULT DoRenderSample(IMediaSample* s) override
+    {
+        REFERENCE_TIME t0 = 0, t1 = 0;
+        const bool timed = s && SUCCEEDED(s->GetTime(&t0, &t1));
+        { std::lock_guard<std::mutex> l(m_ptsLock); pts.push_back(timed ? t0 : INT64_MIN); }
+        ++rendered;
+        return S_OK;
+    }
+    std::vector<REFERENCE_TIME> TakePts() { std::lock_guard<std::mutex> l(m_ptsLock); return std::move(pts); }
     std::atomic<long> rendered{ 0 };
+    std::vector<REFERENCE_TIME> pts;
+    std::mutex m_ptsLock;
     long typeChecks = 0, refused = 0;
     GUID lastSubtype = GUID_NULL;
     CSinkPin* pin = nullptr;
@@ -201,6 +218,15 @@ int wmain(int argc, wchar_t** argv)
         }
         rendered = sink->rendered; typeChecks = sink->typeChecks; refused = sink->refused; subtype = sink->lastSubtype;
         activations = sink->pin ? sink->pin->activations : 0;
+        if (argc > 4) {
+            const std::vector<REFERENCE_TIME> pts = sink->TakePts();
+            if (FILE* f = _wfopen((std::wstring(argv[4]) + L".sink.csv").c_str(), L"w")) {
+                std::fprintf(f, "pts_ms\n");
+                for (REFERENCE_TIME t : pts) { if (t == INT64_MIN) std::fprintf(f, "-\n"); else std::fprintf(f, "%.3f\n", t / 1e4); }
+                std::fclose(f);
+                std::printf("delivered list: %zu samples -> %ls.sink.csv\n", pts.size(), argv[4]);
+            }
+        }
         if (graph) { graph->RemoveFilter(sink); }
         sink->Release();
     }   // graph and filter released here
