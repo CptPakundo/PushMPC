@@ -83,7 +83,7 @@ typedef struct pm_pc_info {
     uint32_t width, height;       /* the output size: every picture pushcore hands out */
     int k;                        /* outputs per source frame */
     int sr;                       /* pushcore's upscaler runs */
-    uint32_t sr_method;           /* PUSHCORE_SR_METHOD_* */
+    uint32_t sr_method;           /* PUSHCORE_SR_METHOD_* that runs (PushCoreStats.srMethod: 255 none, 7 plain resize) */
     int anime_model;              /* PUSHCORE_ANIME_SR_* running (sr_method PMML), else -1 */
     int held_frames;              /* PushCoreSettings.heldFrames */
     int animation_mode;           /* PUSHCORE_ANIM_* */

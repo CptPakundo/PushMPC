@@ -372,15 +372,24 @@ static void Build(pm_pc* pc, const pm_pc_cfg& cfg, bool open, pm::Choice& c, Pus
     }
 }
 
+// the upscaler that runs (PushCoreStats.srMethod / animeSrModel, as the filter's status line reads it): none until the core reports one
+struct RunningSr { uint32_t method = PUSHCORE_SR_METHOD_NONE; int anime = -1; };
+static RunningSr SrRunning()
+{
+    PushCoreStats st;
+    if (!CoreHost::Get().Stats(st)) return {};
+    return { st.srMethod, st.srMethod == PUSHCORE_SR_METHOD_PMML && st.animeSrModel != ~0u ? int(st.animeSrModel) : -1 };
+}
+
 static void Describe(pm_pc* pc, const char* how, double ms, bool device)
 {
     CoreHost& host = CoreHost::Get();
     const PushCoreOutputInfo& oi = host.OutInfo();
     const pm::Choice& c = pc->c;
     const PushCoreSettings& ps = pc->ps;
-    std::string sr = "source size";
-    if (ps.sr) sr = std::format("upscaler to {}x{}: {}", oi.width, oi.height, ps.srMethod == PUSHCORE_SR_METHOD_PMML
-        ? "anime upscaler " + Narrow(pm::AnimeSrModel(int(ps.animeSrModel)).id) : std::string(ps.srMethod == PUSHCORE_SR_METHOD_RTX ? "RTX VSR" : ps.srMethod == PUSHCORE_SR_METHOD_FSR ? "FSR" : ps.srMethod == PUSHCORE_SR_METHOD_IVSR ? "Intel VSR" : ps.srMethod == PUSHCORE_SR_METHOD_XESS ? "XeSS" : "NIS"));
+    const RunningSr run = SrRunning();
+    const std::string un = Narrow(pm::UpscalerName(pm::UpscalerOfCore(run.method), int(ps.srQuality), run.anime));
+    const std::string sr = un.empty() ? std::string(ps.sr ? "no upscaler runs" : "source size") : std::format("upscaler to {}x{}: {}", oi.width, oi.height, un);
     pc->describe = std::format("{} ({} in {:.0f} ms on {}; Auto: x{} {}; {}; held frames {}{}{}; deband {}; content {}{}){}", oi.description, how, ms,
                                host.DeviceName(), c.multiplier, Narrow(pm::FgMethodLabel(c.fgMethod)), sr, ps.heldFrames,
                                ps.holdFlags ? std::format(", holds 0x{:X}", ps.holdFlags) : std::string(),
@@ -746,8 +755,8 @@ extern "C" int pm_pc_output(pm_pc* pc, pm_pc_info* info)
     pm_pc_info i = {};
     i.struct_size = sizeof(i);
     i.width = pc->ow; i.height = pc->oh; i.k = pc->k;
-    i.sr = pc->ps.sr ? 1 : 0; i.sr_method = pc->ps.srMethod;
-    i.anime_model = pc->ps.sr && pc->ps.srMethod == PUSHCORE_SR_METHOD_PMML ? int(pc->ps.animeSrModel) : -1;
+    const RunningSr run = SrRunning();   // what runs (stats), not the settings
+    i.sr = pc->ps.sr ? 1 : 0; i.sr_method = run.method; i.anime_model = run.anime;
     i.held_frames = pc->ps.heldFrames; i.animation_mode = pc->ps.animationMode; i.hold_flags = pc->ps.holdFlags;
     i.deband = pc->ps.deband ? 1 : 0; i.deband_strength = pc->ps.debandStrength;
     i.real_out = pc->realOut ? 1 : 0;

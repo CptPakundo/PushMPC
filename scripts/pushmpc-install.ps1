@@ -1054,13 +1054,13 @@ $RifeModels = @(
        Pin = '2A1ECA144923E6F5D9B10C07F8355883361AE378D67539E50BBA1616EFFAA0CC 19539632' }
 )
 $RifeDlls = @('DirectML.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll')
-# The pair's sources in order: Veyra's ONNX Runtime 1.24.4 trio + DirectML 1.15.4 (pins: runtime-pins.json = Veyra's
-# RifeDownload.cpp manifest), else PushFlow's pair (ONNX Runtime 1.20.1, its own pins: an existing install older than Veyra
-# 2.2.4 has no Veyra pair). The first source whose pinned files all match is used; the files it copies are those.
-$RifeDllSources = @(@{ Dir = 'runtime\amd-vfg'; Vendor = 'AMD' }, @{ Dir = 'runtime\vfg-dml'; Vendor = 'NVIDIA' }, @{ Dir = $PushFlow.Rel; Vendor = '' })
+# The trio's sources in order: Veyra's ONNX Runtime 1.24.4 + DirectML 1.15.4 (pins: runtime-pins.json = Veyra's
+# RifeDownload.cpp manifest). The runtime always ships Veyra's pinned files (the updater keeps it matched to the core), so
+# there is no other source. The first source whose pinned files all match is used; the files it copies are those.
+$RifeDllSources = @(@{ Dir = 'runtime\amd-vfg'; Vendor = 'AMD' }, @{ Dir = 'runtime\vfg-dml'; Vendor = 'NVIDIA' })
 function Get-RifeDllSource([string]$dest) {
     foreach ($r in $RifeDllSources) {
-        $pins = @{}; foreach ($n in $RifeDlls) { $p = if ($r.Vendor) { $RuntimePins[$r.Vendor]["$($r.Dir)\$n"] } else { $PushFlow.Files[$n] }; if ($p) { $pins[$n] = $p } }
+        $pins = @{}; foreach ($n in $RifeDlls) { $p = $RuntimePins[$r.Vendor]["$($r.Dir)\$n"]; if ($p) { $pins[$n] = $p } }
         if ($pins.Count -ge 2 -and -not @($pins.Keys | Where-Object { -not (Test-PinnedFile (Join-Path (Join-Path $dest $r.Dir) $_) $pins[$_]) }).Count) { return @{ Dir = $r.Dir; Files = @($pins.Keys) } }
     }
     return $null

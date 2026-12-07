@@ -7503,13 +7503,9 @@ void CPushMpcFilter::AutoLoop()
                 const pm::FgMethod rm = MethodOf(m_fgRun);
                 const int rq = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
                 if (applied.multiplier >= 2 && KnownFg(m_fgRun)) osd += std::format(L" \u00B7 {}x {}", applied.multiplier, pm::QualityName(rm, rq));
-                // the upscaler that runs (PushCoreStats.srMethod): none (255) and a plain resize (7) name nothing
-                const pm::Upscaler ru = pm::UpscalerOfCore(m_srRun); const int am = m_animeSrModelNow.load();
-                if (m_srRun <= PUSHCORE_SR_METHOD_PMML && (ru != pm::Upscaler::Anime || am >= 0))
-                    osd += ru == pm::Upscaler::Rtx ? std::format(L" \u00B7 VSR {}", applied.srQuality)
-                         : ru == pm::Upscaler::Anime ? std::wstring(L" \u00B7 ") + pm::AnimeSrModel(am).label
-                         : std::wstring(ru == pm::Upscaler::Fsr ? L" \u00B7 FSR" : ru == pm::Upscaler::Xess ? L" \u00B7 XeSS"
-                                        : ru == pm::Upscaler::IntelVsr ? L" \u00B7 Intel VSR" : L" \u00B7 NIS");
+                // the upscaler that runs (PushCoreStats.srMethod), by the one name map: none and a plain resize name nothing
+                if (const std::wstring un = pm::UpscalerName(pm::UpscalerOfCore(m_srRun), int(applied.srQuality), m_animeSrModelNow.load()); !un.empty())
+                    osd += L" \u00B7 " + un;
                 osd += std::format(L" \u00B7 {:.0f} fps", fps);
                 if (c.hdr) osd += L" \u00B7 SDR\u2192HDR";
                 if (d.vrr) osd += L" \u00B7 VRR";
