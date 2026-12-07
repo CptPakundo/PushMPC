@@ -117,7 +117,21 @@ static int replay(const char* manifest) {
     return 0;
 }
 
+// series mode: one value per line (e.g. OS-counter busy ms per source frame per 250 ms interval) -> the same quantile rule.
+static int series(int n, char** files) {
+    for (int i = 0; i < n; ++i) {
+        std::ifstream in(files[i]);
+        std::vector<double> v;
+        for (double x; in >> x;) v.push_back(x);
+        if (v.empty()) { std::printf("cannot read %s\n", files[i]); return 2; }
+        std::printf("SERIES %s n %zu p50 %.3f p95 %.3f mad %.3f\n", files[i], v.size(), measure::quantile(v, .5),
+                    measure::quantile(v, .95), measure::mad(v));
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "replay") return replay(argv[2]);
+    if (argc >= 3 && std::string(argv[1]) == "series") return series(argc - 2, argv + 2);
     return contract();
 }
