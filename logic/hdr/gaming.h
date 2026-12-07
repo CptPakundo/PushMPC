@@ -1,6 +1,6 @@
 // HDR tier Gaming adapter (round R3): engages and releases HDR10+ Gaming per display behind an interface, so the state
 // machine is tested against a fake driver and the real one is only ever read in this round.
-//   Pure part (portable, unit-tested in filter/tools/hdr_gaming_test.cpp): IGamingBackend, the crash record store
+//   Pure part (portable, unit-tested in tests/contract/hdr.cpp): IGamingBackend, the crash record store
 //   interface (in-memory store only so far) and GamingController, one slot per display (keyed on the DisplayConfig
 //   target like hdr_watch.h's TierRecord).
 //   Engage: read the current mode, write a crash record (display, prior mode, owner process) BEFORE switching, switch;

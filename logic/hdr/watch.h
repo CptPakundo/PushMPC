@@ -1,7 +1,7 @@
 // HDR tier display watcher (round R2): notices display changes while a player is open and logs, per active display,
 // the old -> new tier record (EDID hash + parsed tiers) and the route decision for it. Logging only: it never changes a
 // display, a driver setting or the registry, and it acts on nothing.
-//   Pure part (portable, unit-tested in filter/tools/hdr_watch_test.cpp): the 1.5 s debounce with injected time, the
+//   Pure part (portable, unit-tested in tests/contract/hdr.cpp): the 1.5 s debounce with injected time, the
 //   per-display record and the change line.
 //   Windows part: the EDID of each ACTIVE display (DisplayConfig target -> its monitor interface -> the present device
 //   node -> that node's hardware key, read-only). The registry keeps EDIDs of monitors that are not connected any more,

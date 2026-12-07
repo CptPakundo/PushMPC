@@ -156,21 +156,3 @@ add_executable(pass_convert_test tools/pass_convert_test.cpp)
 set_target_properties(pass_convert_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
 target_include_directories(pass_convert_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_options(pass_convert_test PRIVATE /W3 /EHsc /O2 /utf-8)
-
-# The HDR tier parser + per-display route decision (logic/hdr/tier.h) on anonymised real EDIDs
-add_executable(hdr_tier_test tools/hdr_tier_test.cpp)
-set_target_properties(hdr_tier_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
-target_compile_options(hdr_tier_test PRIVATE /W3 /EHsc /O2 /utf-8)
-
-# The HDR tier display watcher (logic/hdr/watch.h + platform): debounce + change lines (synthetic), --live read-only
-add_executable(hdr_watch_test tools/hdr_watch_test.cpp)
-set_target_properties(hdr_watch_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
-target_compile_definitions(hdr_watch_test PRIVATE UNICODE _UNICODE NOMINMAX)
-target_compile_options(hdr_watch_test PRIVATE /W3 /EHsc /O2 /utf-8)
-target_link_libraries(hdr_watch_test PRIVATE cfgmgr32 user32 advapi32)
-# The HDR tier Gaming adapter (logic/hdr/gaming.h + platform): fake-driver state machine tests, --dry-run read-only
-add_executable(hdr_gaming_test tools/hdr_gaming_test.cpp)
-set_target_properties(hdr_gaming_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
-target_compile_definitions(hdr_gaming_test PRIVATE UNICODE _UNICODE NOMINMAX)
-target_compile_options(hdr_gaming_test PRIVATE /W3 /EHsc /O2 /utf-8)
-target_link_libraries(hdr_gaming_test PRIVATE cfgmgr32 user32 advapi32)

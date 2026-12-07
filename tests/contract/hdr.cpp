@@ -1,34 +1,354 @@
-// hdr_gaming_test: the HDR tier Gaming adapter (logic/hdr/gaming.h + platform). Fake part (CPU only, injected
-// time): every engage/release transition against a scripted fake driver that models one override owner at a time.
-// --dry-run: read-only on the real GPU: per active display the connector, the driver's display id, its HDR caps, the
-// current output mode and the EDID the GPU sees vs the one Windows holds. The real backend cannot switch modes (its
-// switch call is not even resolved in this build) and the dry run never constructs a controller.
-// Built with PM_NVAPI_SDK (local only), the layout mirrors are checked against the official SDK header.
-// Exit code 0 = all passed.
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
+// logic_test module "hdr": the HDR tier rules (logic/hdr) and their Windows / NVIDIA adapters against fakes, moved
+// unchanged from the three HDR test programs (tier: parser + route decision on anonymised EDIDs, hdr_edids.inc; watch:
+// the 1.5 s debounce and the change lines, injected time; gaming: every engage/release transition against a scripted
+// fake driver, crash records in a test store next to the exe) and the side data trace + Dolby Vision RPU rule rows
+// (filter/src/PushMpcSideTrace.h) from auto_test. CPU only; no display, driver or registry is touched.
+// Tools (read-only on the real system, never run by the checks):
+//   logic_test --tool hdr_edid <file.bin>...        parse and print EDID files (a local cross-check of real reads)
+//   logic_test --tool hdr_watch [--live <s>] [--dump <folder>]   the active displays' EDIDs, then the watcher for <s>
+//   logic_test --tool hdr_gaming_dry                per display: connector, driver id, HDR caps, mode, EDIDs (no switch)
+// Built with PM_NVAPI_SDK (local only), the NVAPI layout mirrors are checked against the official SDK header.
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
+#include "logic_test.h"
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <format>
 #include <map>
 #include <string>
 #include <vector>
-
+#include "../../logic/hdr/tier.h"
+#include "../../platform/display/hdr_watch.h"
 #include "../../platform/display/hdr_gaming.h"
 #include "../../platform/gpu/nvidia/hdr_gaming.h"
-#include "../../platform/display/hdr_watch.h"
+#include "../../filter/src/PushMpcSideTrace.h"
 #ifdef PM_NVAPI_SDK
 #include <nvapi.h>
 #endif
+#include "hdr_edids.inc"
 
 using namespace pm::hdr;
-static int g_fail = 0, g_pass = 0;
-static void Check(bool ok, const std::string& what)
+static logic_test::Counts* g_hdr = nullptr;   // the running module's (or tool's) counts
+static void Check(bool ok, const std::string& what) { logic_test::Report(*g_hdr, ok, what.c_str(), __FILE__, __LINE__); }
+
+namespace tier_t {
+template <size_t N> static EdidCaps P(const unsigned char (&a)[N]) { return ParseEdid(a, N); }
+static void Print(const char* name, const EdidCaps& c)
 {
-    (ok ? g_pass : g_fail)++;
-    std::printf("  %-78s [%s]\n", what.c_str(), ok ? "PASS" : "FAIL");
+    std::printf("%s: valid %d blocks %d ext %d eeodb %d bad %d | static %d eotf sdr%d pq%d hlg%d max %.1f fall %.1f | hdr10+ %d app %d peak %d ff %d | dv %d v%d if %d minPq %d maxPq %d (%.0f nits) | hf %d allm %d | hash %016llx\n",
+        name, c.valid, c.blocks, c.declaredExt, c.eeodb, c.badChecksums, c.staticBlock, c.eotfSdr, c.eotfPq, c.eotfHlg, c.maxNits, c.maxFallNits,
+        c.hdr10plus, c.hdr10plusAppVersion, c.hdr10plusPeakIndex, c.hdr10plusFullFramePeakIndex, c.dolbyVision, c.dvVersion, c.dvInterface,
+        c.dvTargetMinPq, c.dvTargetMaxPq, c.dvTargetMaxNits, c.hfVsdb, c.allm, (unsigned long long)c.hash);
 }
+static bool Near(double a, double b, double tol) { return a > b - tol && a < b + tol; }
+
+static void Checks()
+{
+    std::printf("parser\n");
+    const EdidCaps mon = P(kMonitorHdr10Mode), monDv = P(kMonitorDvMode), tvOn = P(kTvGameModeOn), tvOff = P(kTvGameModeOff), base = P(kMonitorBaseOnly);
+    Print("monitor HDR10 mode", mon); Print("monitor DV mode", monDv); Print("TV game mode on", tvOn); Print("TV game mode off", tvOff); Print("base only", base);
+    // hand-computed: max = 50 * 2^(CV/32): 0x8b -> 1015.2, 0x66 -> 455.3, 0x4d -> 265.1
+    Check(mon.valid && mon.blocks == 3 && mon.badChecksums == 0, "monitor HDR10 mode: valid, 3 blocks (CTA + DisplayID), checksums OK");
+    Check(mon.staticBlock && mon.eotfSdr && mon.eotfPq && !mon.eotfHlg, "monitor HDR10 mode: static block, EOTF SDR + PQ, no HLG");
+    Check(Near(mon.maxNits, 1015.2, 1.0) && Near(mon.maxFallNits, 265.1, 1.0), "monitor HDR10 mode: max 1015 nits, max frame average 265 nits");
+    Check(!mon.dolbyVision && !mon.hdr10plus && !mon.hfVsdb, "monitor HDR10 mode: no DV, no HDR10+, no HDMI Forum block");
+    Check(monDv.dolbyVision && monDv.dvVersion == 2, "monitor DV mode: Dolby Vision block, version 2");
+    Check(monDv.dvTargetMaxPq == 2770 && monDv.dvTargetMinPq == 0 && monDv.dvInterface == 1, "monitor DV mode: target max PQ 2770 (2055 + 65 x 11), min PQ 0, interface field 1");
+    Check(Near(monDv.dvTargetMaxNits, 500, 50), "monitor DV mode: target max ~500 nits (PQ 2770 / 4095 = 0.676)");
+    Check(Near(monDv.maxNits, 455.3, 1.0) && !monDv.hdr10plus, "monitor DV mode: static max 455 nits, no HDR10+");
+    Check(mon.hash != monDv.hash, "monitor: the menu switch changes the EDID hash");
+    Check(tvOn.valid && tvOn.eeodb && tvOn.declaredExt == 3 && tvOn.blocks == 4 && tvOn.badChecksums == 0, "TV game mode on: HF-EEODB count 3 overrides byte 126 (1), 4 blocks");
+    Check(tvOn.hdr10plus && tvOn.hdr10plusAppVersion == 1 && tvOn.hdr10plusPeakIndex == 9 && tvOn.hdr10plusFullFramePeakIndex == 0, "TV game mode on: HDR10+ block app version 1, peak index 9");
+    Check(tvOn.staticBlock && tvOn.eotfSdr && tvOn.eotfPq && tvOn.eotfHlg && tvOn.maxNits == 0, "TV game mode on: EOTF SDR + PQ + HLG, no luminance advertised");
+    Check(tvOn.hfVsdb && tvOn.allm && !tvOn.dolbyVision, "TV game mode on: HDMI Forum block with ALLM, no DV");
+    Check(tvOff.valid && tvOff.eeodb && tvOff.blocks == 4 && tvOff.badChecksums == 0, "TV game mode off: valid, EEODB, 4 blocks");
+    Check(tvOff.hdr10plus && tvOff.hdr10plusAppVersion == 1 && tvOff.hdr10plusPeakIndex == 0, "TV game mode off: HDR10+ block still present, peak index 0");
+    Check(tvOff.hfVsdb && !tvOff.allm && !tvOff.dolbyVision, "TV game mode off: no ALLM, no DV");
+    Check(tvOn.hash != tvOff.hash, "TV: the game mode switch changes the EDID hash");
+    Check(base.valid && base.blocks == 1 && base.declaredExt == 2 && !base.staticBlock, "base only: 128 bytes declaring 2 extensions -> 1 block, no reads past the end");
+    // robustness
+    {
+        Check(!ParseEdid(nullptr, 0).valid && !ParseEdid(kMonitorHdr10Mode, 100).valid, "null / short buffer: invalid");
+        std::vector<uint8_t> b(std::begin(kMonitorHdr10Mode), std::end(kMonitorHdr10Mode));
+        b[20] ^= 1; Check(!ParseEdid(b.data(), b.size()).valid, "base checksum broken: invalid");
+        b.assign(std::begin(kMonitorDvMode), std::end(kMonitorDvMode));
+        b[128 + 50] ^= 1; const EdidCaps c1 = ParseEdid(b.data(), b.size());
+        Check(c1.valid && c1.badChecksums == 1 && !c1.dolbyVision, "extension checksum broken: block skipped, counted");
+        b.assign(std::begin(kMonitorDvMode), std::end(kMonitorDvMode));
+        auto fixSum = [&](size_t blk) { unsigned s = 0; for (int i = 0; i < 127; ++i) s += b[blk * 128 + i]; b[blk * 128 + 127] = uint8_t(-int(s)); };
+        b[128 + 2] = 2; fixSum(1); Check(!ParseEdid(b.data(), b.size()).staticBlock, "CTA data offset below 4: no data blocks read");
+        b[128 + 2] = 200; fixSum(1); Check(!ParseEdid(b.data(), b.size()).staticBlock, "CTA data offset above 127: no data blocks read");
+        b.assign(std::begin(kMonitorDvMode), std::end(kMonitorDvMode));
+        b[128 + 4] = uint8_t((b[128 + 4] & 0xe0) | 31); b[128 + 2] = 8; fixSum(1);   // first block claims 31 bytes, collection is 4
+        const EdidCaps c2 = ParseEdid(b.data(), b.size());
+        Check(c2.valid && !c2.staticBlock && !c2.dolbyVision, "data block longer than its collection: parse stops there");
+        std::vector<uint8_t> g(512, 0xA5); Check(!ParseEdid(g.data(), g.size()).valid, "garbage: invalid");
+        Check(Fnv1a64(reinterpret_cast<const uint8_t*>("a"), 1) == 0xaf63dc4c8601ec8cull, "FNV-1a 64 reference value for \"a\"");
+        Check(Near(PqToNits(2081.0), 100, 2) && Near(PqToNits(3079.0), 1000, 10) && Near(PqToNits(4095.0), 10000, 1), "PQ codes 2081 / 3079 / 4095 -> 100 / 1000 / 10000 nits");
+    }
+
+    std::printf("decision\n");
+    const Policy gated = [] { Policy p; p.gamingGatesPassed = true; return p; }(), ungated{};
+    auto disp = [](const EdidCaps& e, bool gaming, Connector c) { DisplayState d; d.edid = e; d.caps.known = true; d.caps.hdr10plus = e.hdr10plus; d.caps.hdr10plusGaming = gaming; d.connector = c; d.windowsHdr = true; return d; };
+    const DisplayState monitor = disp(mon, false, Connector::DisplayPort), monitorDv = disp(monDv, false, Connector::DisplayPort);
+    const DisplayState tvGame = disp(tvOn, true, Connector::Hdmi), tvMovie = disp(tvOff, false, Connector::Hdmi);
+    // row 1
+    {
+        const Route dv = Decide(TitleTier::DolbyVision, monitor, gated), plus = Decide(TitleTier::Hdr10Plus, monitor, gated), h = Decide(TitleTier::Hdr10, monitor, gated);
+        Check(dv.wire == Wire::Hdr10Static && dv.dvPlayerLed && !dv.dvWireUnproven, "row 1 monitor HDR10 mode, DV title: player-led DV, HDR10 static");
+        Check(plus.wire == Wire::Hdr10Static && plus.hdr10plusKeptForRenderer && !plus.hdr10plusSentAsHdr10, "row 1, HDR10+ title: kept for the renderer, HDR10 static");
+        Check(h.wire == Wire::Hdr10Static && !h.dvPlayerLed && h.mapper == Mapper::Display, "row 1, HDR10 title: HDR10 static, display maps");
+    }
+    // row 2
+    {
+        const Route dv = Decide(TitleTier::DolbyVision, monitorDv, gated), h = Decide(TitleTier::Hdr10, monitorDv, gated);
+        Check(dv.wire == Wire::Hdr10Static && dv.dvPlayerLed && dv.dvWireUnproven, "row 2 monitor DV mode, DV title: as row 1, DV wire flagged unproven");
+        Check(h.wire == Wire::Hdr10Static && !h.dvWireUnproven, "row 2, HDR10 title: HDR10 static");
+    }
+    // row 3
+    {
+        const Route dv = Decide(TitleTier::DolbyVision, tvGame, gated), plus = Decide(TitleTier::Hdr10Plus, tvGame, gated), h = Decide(TitleTier::Hdr10, tvGame, gated);
+        Check(dv.wire == Wire::Hdr10PlusGaming && dv.dvPlayerLed && dv.mapper == Mapper::None, "row 3 TV game mode, DV title: Gaming, DV reshaping only, no mapping of ours");
+        Check(plus.wire == Wire::Hdr10PlusGaming && plus.mapper == Mapper::None && plus.reason == Reason::GamingEngaged, "row 3, HDR10+ title: Gaming, no mapping of ours (provisional, G7)");
+        Check(h.wire == Wire::Hdr10PlusGaming, "row 3, HDR10 title: Gaming (un-clips HDR10 too)");
+        Check(Decide(TitleTier::Hdr10Plus, tvGame, ungated).wire == Wire::Hdr10Static && Decide(TitleTier::Hdr10Plus, tvGame, ungated).reason == Reason::GamingNotGated, "row 3 before the gates pass: HDR10 static, reason not gated");
+        Policy off = gated; off.gamingSetting = false;
+        Check(Decide(TitleTier::Hdr10Plus, tvGame, off).wire == Wire::Hdr10Static && Decide(TitleTier::Hdr10Plus, tvGame, off).reason == Reason::GamingSettingOff, "row 3 with the Gaming setting off: HDR10 static");
+    }
+    // row 4
+    {
+        const Route dv = Decide(TitleTier::DolbyVision, tvMovie, gated), plus = Decide(TitleTier::Hdr10Plus, tvMovie, gated), h = Decide(TitleTier::Hdr10, tvMovie, gated);
+        Check(dv.wire == Wire::Hdr10Static && dv.dvPlayerLed && !dv.dvWireUnproven, "row 4 TV game mode off, DV title: player-led DV, HDR10 static");
+        Check(plus.wire == Wire::Hdr10Static && plus.hdr10plusSentAsHdr10 && plus.reason == Reason::NoGamingCaps, "row 4, HDR10+ title: sent as HDR10, reason no Gaming caps");
+        Check(h.wire == Wire::Hdr10Static && h.mapper == Mapper::Display, "row 4, HDR10 title: HDR10 static, TV maps");
+    }
+    // row 5: HDR10+ video block, caps unknown (no NVAPI answer)
+    {
+        DisplayState d = tvMovie; d.caps = {};
+        const Route plus = Decide(TitleTier::Hdr10Plus, d, gated);
+        Check(plus.wire == Wire::Hdr10Static && plus.hdr10plusSentAsHdr10, "row 5 HDR10+ block, no Gaming caps known: HDR10 static, sent as HDR10");
+        Check(Decide(TitleTier::DolbyVision, d, gated).dvPlayerLed, "row 5, DV title: player-led as row 1");
+    }
+    // row 6: an unknown display with Gaming caps (synthetic: the TV block without any model knowledge) follows row 3
+    {
+        DisplayState d = tvGame; d.edid.hash ^= 0x1234;
+        Check(Decide(TitleTier::Hdr10Plus, d, gated).wire == Wire::Hdr10PlusGaming, "row 6 unknown display with Gaming caps + HDR10+ block, gates passed: Gaming");
+        Check(Decide(TitleTier::Hdr10Plus, d, ungated).wire == Wire::Hdr10Static, "row 6, gates not passed: HDR10 static");
+    }
+    // row 7: DisplayPort never Gaming, even if caps claim it
+    {
+        DisplayState d = tvGame; d.connector = Connector::DisplayPort;
+        const Route r = Decide(TitleTier::Hdr10Plus, d, gated);
+        Check(r.wire == Wire::Hdr10Static && r.reason == Reason::DisplayPort, "row 7 DisplayPort with Gaming caps: HDR10 static, reason DisplayPort");
+        Check(Decide(TitleTier::Hdr10, monitor, gated).reason == Reason::DisplayPort, "row 7 monitor on DisplayPort: reason DisplayPort");
+    }
+    // row 8: HDR off wins over everything
+    {
+        DisplayState d = tvGame; d.windowsHdr = false;
+        Check(Decide(TitleTier::DolbyVision, d, gated).wire == Wire::SdrToneMap && Decide(TitleTier::Hdr10Plus, d, gated).reason == Reason::HdrOff, "row 8 HDR off with Gaming caps: SDR tone map");
+        DisplayState m = monitorDv; m.windowsHdr = false;
+        Check(Decide(TitleTier::Hdr10, m, gated).wire == Wire::SdrToneMap, "row 8 HDR off on the DV-mode monitor: SDR tone map");
+    }
+    // row 9: AMD / Intel
+    {
+        for (GpuVendor g : { GpuVendor::Amd, GpuVendor::Intel, GpuVendor::Unknown }) {
+            Policy p = gated; p.gpu = g;
+            const Route r = Decide(TitleTier::Hdr10Plus, tvGame, p);
+            Check(r.wire == Wire::Hdr10Static && r.reason == Reason::NotNvidia && Decide(TitleTier::DolbyVision, tvGame, p).dvPlayerLed,
+                  std::string("row 9 ") + (g == GpuVendor::Amd ? "AMD" : g == GpuVendor::Intel ? "Intel" : "unknown GPU") + ": HDR10 static, DV player-led");
+        }
+    }
+    // rows 10 / 11
+    {
+        for (Os o : { Os::MacOs, Os::Linux }) {
+            Policy p = gated; p.os = o;
+            const Route r = Decide(TitleTier::DolbyVision, tvGame, p);
+            Check(r.wire == Wire::Hdr10Static && r.dvPlayerLed && r.reason == Reason::NonWindows, std::string(o == Os::MacOs ? "row 10 macOS" : "row 11 Linux") + ": player-led DV, HDR10 static");
+        }
+    }
+    // row 12: refused, or caps / EDID / id disagree
+    {
+        DisplayState d = tvGame; d.gamingRefused = true;
+        Check(Decide(TitleTier::Hdr10Plus, d, gated).wire == Wire::Hdr10Static && Decide(TitleTier::Hdr10Plus, d, gated).reason == Reason::GamingRefused, "row 12 Gaming refused (in use): HDR10 static, as row 4");
+        d = tvGame; d.edid = mon;   // caps claim Gaming, EDID has no HDR10+ block
+        Check(Decide(TitleTier::Hdr10Plus, d, gated).reason == Reason::CapsDisagree, "row 12 Gaming caps without an HDR10+ block in the EDID: caps disagree");
+        d = tvGame; d.idsAgree = false;
+        Check(Decide(TitleTier::Hdr10Plus, d, gated).wire == Wire::Hdr10Static && Decide(TitleTier::Hdr10Plus, d, gated).reason == Reason::CapsDisagree, "row 12 active monitor id does not match: caps disagree");
+        d = tvGame; d.connector = Connector::Unknown;
+        Check(Decide(TitleTier::Hdr10Plus, d, gated).reason == Reason::CapsDisagree, "row 12 Gaming caps on an unknown connector: caps disagree");
+        d = tvGame; d.postEngageMismatch = true;
+        Check(Decide(TitleTier::Hdr10Plus, d, gated).wire == Wire::Hdr10Static, "rule g: post-engage mismatch releases to HDR10 static");
+        d = tvGame; d.caps.known = false;
+        Check(Decide(TitleTier::Hdr10Plus, d, gated).wire == Wire::Hdr10Static, "caps unknown (read failed): never Gaming");
+        // precedence: refused + disagree -> disagree first (cross-check before anything else)
+        d = tvGame; d.gamingRefused = true; d.idsAgree = false;
+        Check(Decide(TitleTier::Hdr10Plus, d, gated).reason == Reason::CapsDisagree, "precedence: caps disagree before refused");
+    }
+    // settings and other titles
+    {
+        Policy p = gated; p.output = HdrOutputSetting::Hdr10Only;
+        Check(Decide(TitleTier::Hdr10Plus, tvGame, p).wire == Wire::Hdr10Static && Decide(TitleTier::Hdr10Plus, tvGame, p).reason == Reason::Hdr10OnlySetting, "setting HDR10 only: HDR10 static even with Gaming");
+        Check(Decide(TitleTier::Hlg, tvMovie, gated).wire == Wire::Hdr10Static && !Decide(TitleTier::Hlg, tvMovie, gated).dvPlayerLed, "HLG title: unchanged route (no tier work)");
+        Check(Decide(TitleTier::Sdr, monitor, gated).wire == Wire::Hdr10Static, "SDR title on an HDR display: HDR wire as today");
+        Check(Decide(TitleTier::Sdr, tvGame, gated).wire == Wire::Hdr10Static && Decide(TitleTier::Sdr, tvGame, gated).reason == Reason::NotHdrTitle, "SDR title on the TV in game mode, gates passed: never Gaming");
+        Check(Decide(TitleTier::Hlg, tvGame, gated).wire == Wire::Hdr10Static && Decide(TitleTier::Hlg, tvGame, gated).reason == Reason::NotHdrTitle, "HLG title on the TV in game mode, gates passed: never Gaming");
+    }
+}
+}  // namespace tier_t
+
+namespace watch_t {
+template <size_t N> static TierRecord Rec(const char* key, const char* inst, const unsigned char (&a)[N], bool hdr)
+{
+    TierRecord r; r.key = key; r.instance = inst; r.edidRead = true; r.edid = ParseEdid(a, N); r.windowsHdr = hdr;
+    return r;
+}
+static bool Has(const std::vector<std::string>& v, const char* s) { for (const auto& l : v) if (l.find(s) != std::string::npos) return true; return false; }
+
+static void Synthetic()
+{
+    std::printf("debounce\n");
+    {
+        Debounce d;
+        Check(!d.Pending() && !d.Due(10000) && d.WaitMs(0) == -1, "idle: nothing pending, never due");
+        d.Event(WatchEvent::MonitorRemoval, 1000); d.Event(WatchEvent::MonitorArrival, 1600); d.Event(WatchEvent::DisplayChange, 2400);
+        Check(d.Pending() && d.WaitMs(2400) == 1500, "burst: waits 1.5 s from the last event");
+        Check(!d.Due(2500) && !d.Due(3899), "burst: not due before 1.5 s after the last event");
+        unsigned m = 0; int n = 0;
+        Check(d.Due(3900, &m, &n), "burst: due at exactly 1.5 s after the last event");
+        Check(n == 3 && m == (unsigned(WatchEvent::MonitorRemoval) | unsigned(WatchEvent::MonitorArrival) | unsigned(WatchEvent::DisplayChange)), "burst: one decision carries all 3 events and their kinds");
+        Check(!d.Due(3901) && !d.Due(99999) && !d.Pending(), "burst: decided once, then quiet");
+        Check(EventMaskText(m) == "arrival+removal+display-change", "event text lists the kinds");
+    }
+    {
+        Debounce d; int decisions = 0;
+        for (int64_t t = 0; t <= 6000; t += 1000) d.Event(WatchEvent::PollChange, t);   // events every 1 s keep it waiting
+        for (int64_t t = 0; t <= 6000; t += 100) decisions += d.Due(t);
+        Check(decisions == 0, "events closer than 1.5 s keep the decision waiting");
+        for (int64_t t = 6100; t <= 9000; t += 100) decisions += d.Due(t);
+        Check(decisions == 1, "then one decision once quiet");
+    }
+    {
+        Debounce d; int decisions = 0;
+        d.Event(WatchEvent::DisplayChange, 0); for (int64_t t = 0; t < 3000; t += 50) decisions += d.Due(t);
+        d.Event(WatchEvent::DisplayChange, 5000); for (int64_t t = 5000; t < 8000; t += 50) decisions += d.Due(t);
+        Check(decisions == 2, "two separate bursts: two decisions");
+    }
+
+    std::printf("change lines\n");
+    Policy p; DisplayState none;
+    auto state = [](const TierRecord& r) { DisplayState s; s.edid = r.edid; s.windowsHdr = r.windowsHdr; s.connector = Connector::Hdmi; return s; };
+    const TierRecord monHdr = Rec("a:1", "MON\\1", kMonitorHdr10Mode, true), monDv = Rec("a:1", "MON\\1", kMonitorDvMode, true);
+    const TierRecord tvOn = Rec("a:2", "TVGAME\\1", kTvGameModeOn, true), tvOff = Rec("a:2", "TVPLAIN\\1", kTvGameModeOff, true);
+    Check(monHdr.edid.valid && monDv.edid.valid && tvOn.edid.valid && tvOff.edid.valid, "fakes parse valid");
+    {
+        auto l = ChangeLines({ monHdr }, { monHdr }, TitleTier::Hdr10, p, state);
+        Check(l.empty(), "same hash, same device: no change line");
+    }
+    {
+        auto l = ChangeLines({ monHdr }, { monDv }, TitleTier::Hdr10, p, state);
+        Check(l.size() == 1 && Has(l, "EDID changed") && Has(l, "->"), "monitor menu switch (same device, new EDID): one 'EDID changed' line");
+        Check(Has(l, "dv 1") && Has(l, "dv 0"), "the line shows old (no DV) and new (DV) tiers");
+        Check(monHdr.edid.hash != monDv.edid.hash, "the two monitor modes hash differently");
+    }
+    {
+        auto l = ChangeLines({ monHdr, tvOff }, { monHdr, tvOn }, TitleTier::Hdr10Plus, p, state);
+        Check(l.size() == 1 && Has(l, "device changed") && Has(l, "display a:2"), "TV mode switch (new device node on the same target): one 'device changed' line");
+        Check(Has(l, "hdr10+ 1") && Has(l, "allm 1"), "new TV record shows HDR10+ and ALLM");
+        Check(Has(l, "no Gaming caps"), "logged route: no caps known -> HDR10 static, no Gaming caps");
+    }
+    {
+        auto l = ChangeLines({ monHdr, tvOn }, { monHdr }, TitleTier::Hdr10, p, state);
+        Check(l.size() == 1 && Has(l, "gone"), "display gone: one 'gone' line");
+        auto l2 = ChangeLines({ monHdr }, { monHdr, tvOn }, TitleTier::Hdr10, p, state);
+        Check(l2.size() == 1 && Has(l2, "new display"), "display arrives: one 'new display' line");
+    }
+    {
+        TierRecord off = monHdr; off.windowsHdr = false;
+        auto l = ChangeLines({ monHdr }, { off }, TitleTier::Hdr10, p, state);
+        Check(l.size() == 1 && Has(l, "HDR off") && Has(l, "SDR tone map"), "poll-detected HDR flip: 'HDR off' line, route SDR tone map");
+    }
+    {
+        TierRecord noEdid = monHdr; noEdid.edidRead = false; noEdid.edid = EdidCaps{};
+        auto l = ChangeLines({ monHdr }, { noEdid }, TitleTier::Hdr10, p, state);
+        Check(l.size() == 1 && Has(l, "no EDID"), "EDID unreadable: logged as 'no EDID', never guessed");
+    }
+    {
+        auto l = ChangeLines({}, {}, TitleTier::Hdr10, p, state);
+        Check(l.empty(), "no displays before and after: nothing");
+    }
+    (void)none;
+}
+
+#ifdef _WIN32
+// display device nodes in the registry (present or not) whose hardware key holds an EDID: read-only, for the count only
+static int RegistryEdidNodes(int* presentOut)
+{
+    ULONG len = 0; int withEdid = 0, present = 0;
+    if (CM_Get_Device_ID_List_SizeW(&len, L"DISPLAY", CM_GETIDLIST_FILTER_ENUMERATOR) != CR_SUCCESS || !len) return -1;
+    std::vector<wchar_t> buf(len);
+    if (CM_Get_Device_ID_ListW(L"DISPLAY", buf.data(), len, CM_GETIDLIST_FILTER_ENUMERATOR) != CR_SUCCESS) return -1;
+    for (const wchar_t* id = buf.data(); *id; id += wcslen(id) + 1) {
+        DEVINST dev = 0; bool isPresent = true;
+        if (CM_Locate_DevNodeW(&dev, const_cast<wchar_t*>(id), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) {
+            isPresent = false;
+            if (CM_Locate_DevNodeW(&dev, const_cast<wchar_t*>(id), CM_LOCATE_DEVNODE_PHANTOM) != CR_SUCCESS) continue;
+        }
+        HKEY key = nullptr;
+        if (CM_Open_DevNode_Key(dev, KEY_READ, 0, RegDisposition_OpenExisting, &key, CM_REGISTRY_HARDWARE) != CR_SUCCESS || !key) continue;
+        DWORD bytes = 0, vt = 0;
+        if (RegQueryValueExW(key, L"EDID", nullptr, &vt, nullptr, &bytes) == ERROR_SUCCESS && bytes >= 128) { ++withEdid; present += isPresent; }
+        RegCloseKey(key);
+    }
+    if (presentOut) *presentOut = present;
+    return withEdid;
+}
+
+static void Live(int seconds, const char* dump)
+{
+    std::printf("live (read-only)\n");
+    const auto act = ReadActiveDisplays();
+    int read = 0, valid = 0, badSums = 0;
+    for (size_t i = 0; i < act.size(); ++i) {
+        const auto& a = act[i];
+        read += a.record.edidRead; valid += a.record.edidRead && a.record.edid.valid; badSums += a.record.edid.badChecksums;
+        std::printf("  active %s: %s, %zu bytes, %s, %s\n", a.record.key.c_str(), a.how.c_str(), a.edid.size(), TiersText(a.record).c_str(), a.record.windowsHdr ? "HDR on" : "HDR off");
+        if (dump && !a.edid.empty()) {
+            const std::string fn = std::string(dump) + "/active-edid-" + std::to_string(i) + ".bin";
+            if (FILE* f = std::fopen(fn.c_str(), "wb")) { std::fwrite(a.edid.data(), 1, a.edid.size(), f); std::fclose(f); }
+        }
+    }
+    int present = 0; const int nodes = RegistryEdidNodes(&present);
+    std::printf("  active displays %zu, EDIDs read %d, valid %d, bad checksums %d; registry display nodes with an EDID %d (present %d)\n", act.size(), read, valid, badSums, nodes, present);
+    Check(!act.empty() && read == int(act.size()), "every active display gave an EDID from its present node");
+    Check(valid == read && badSums == 0, "every active EDID parses valid, all checksums OK");
+    Check(nodes >= present && present >= read, "registry nodes >= present nodes >= active reads");
+
+    DisplayWatcher w; int lines = 0;
+    std::mutex mu;
+    const bool ok = w.Start([&](const std::string& l) { std::lock_guard<std::mutex> lk(mu); ++lines; std::printf("  [watch] %s\n", l.c_str()); std::fflush(stdout); },
+                            [](const TierRecord& r) { DisplayState s; s.edid = r.edid; s.windowsHdr = r.windowsHdr; return s; });
+    Check(ok, "watcher started (hidden window created, never shown)");
+    Check(w.CmRegistered(), "monitor arrival/removal notification registered");
+    Sleep(DWORD(seconds) * 1000);
+    // the event path end to end: three poll notes (posted to the watcher's own hidden window) -> one decision 1.5 s later
+    const int before = w.Decisions(), linesBefore = lines;
+    for (int i = 0; i < 3; ++i) { w.NotePoll(); Sleep(200); }
+    Sleep(2500);
+    Check(w.Decisions() == before + 1, "3 poll notes 200 ms apart: one debounced decision");
+    Check(lines > linesBefore, "the decision was logged");
+    const int decisions = w.Decisions();
+    w.Stop();
+    std::printf("  watcher: %d decisions (start snapshot included), %d log lines in %d s\n", decisions, lines, seconds);
+    Check(decisions >= 1, "watcher took its start snapshot");
+}
+#endif
+
+}  // namespace watch_t
+
+namespace gaming_t {
 
 // One driver shared by every "instance"; each instance talks to it through its own view (owner tag).
 struct FakeDriver {
@@ -466,10 +786,8 @@ static void DryRun()
     Check(nv.SetOutputMode(0, probe) == Status::Error, "dry run: the real switch call is unavailable in this build");
 }
 
-int main(int argc, char** argv)
+static void Checks()
 {
-    bool dry = false;
-    for (int i = 1; i < argc; ++i) if (!std::strcmp(argv[i], "--dry-run")) dry = true;
     Fake();
     {
         wchar_t exe[MAX_PATH] = {}; const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -485,7 +803,68 @@ int main(int argc, char** argv)
 #ifdef PM_NVAPI_SDK
     SdkLayout();
 #endif
-    if (dry) DryRun();
-    std::printf("hdr_gaming_test: %d passed, %d failed\n", g_pass, g_fail);
-    return g_fail ? 1 : 0;
+}
+}  // namespace gaming_t
+
+namespace side_t {
+static void Checks()
+{
+    auto check = [](bool ok, const char* what, const std::string& detail = {}) { Check(ok, detail.empty() ? std::string(what) : std::string(what) + "  " + detail); };
+        check(pm::SideTracePath(nullptr).empty() && pm::SideTracePath("").empty(), "HDV2 trace off by default: no variable / empty value -> no trace file");
+        check(pm::SideTracePath("C:/x/side.csv") == "C:/x/side.csv", "HDV2 trace on: the variable's value is the file");
+        check(pm::SideTracePath(std::getenv("PUSHMPC_SIDE_TRACE")).empty(), "HDV2 this run's environment has no PUSHMPC_SIDE_TRACE (off)");
+        const uint32_t abc = pm::Fnv1a32("abc", 3), empty = pm::Fnv1a32("", 0);
+        check(abc == 0x1a47e90bu && empty == 0x811c9dc5u, "HDV2 payload hash: FNV-1a 32 known answers (\"abc\", empty)", std::format("{:08x} {:08x}", abc, empty));
+        pm::SideTraceRec g; g.kind = "gen"; g.ptsMs = 1020.854; g.srcPtsMs = 1001.0; g.h10p = true; g.h10pHash = 0x0badf00du; g.h10pMaxscl = 0.00551;
+        g.rpu = true; g.rpuHash = 0x1234abcdu; g.l1MaxPq = 2081; g.maxCll = 551; g.maxFall = 120; g.mdlMax = 1000.0;
+        const std::string want = "gen,1020.854,1001.000,0badf00d,0.005510,-,1234abcd,2081,551,120,1000.0000";
+        check(pm::SideTraceLine(g) == want, "HDV2 trace line format (generated frame, HDR10+ + RPU, no parsed DV metadata)", pm::SideTraceLine(g));
+        pm::SideTraceRec n;
+        check(pm::SideTraceLine(n) == "in,0.000,-1.000,-,-1.000000,-,-,-1,0,0,0.0000", "HDV2 trace line format (no side data: every field absent)", pm::SideTraceLine(n));
+        check(std::string(pm::kSideTraceHeader).find("h10p_maxscl") != std::string::npos && std::count(want.begin(), want.end(), ',') == std::count(pm::kSideTraceHeader, pm::kSideTraceHeader + std::strlen(pm::kSideTraceHeader), ','),
+              "HDV2 trace header has as many columns as a line");
+        check(pm::DvRpuRule(false, true) == pm::DvRpu::StripHlgBase, "HDV2 Dolby Vision 8.4 (HLG base, output PQ): RPU removed");
+        check(pm::DvRpuRule(false, false) == pm::DvRpu::Keep, "HDV2 Dolby Vision 8.1 / 7 (HDR10 base): RPU kept on every sample");
+        check(pm::DvRpuRule(true, false) == pm::DvRpu::P5Convert && pm::DvRpuRule(true, true) == pm::DvRpu::P5Convert, "HDV2 Dolby Vision 5: converted (removed at submit), whatever the transfer flag");
+        check(pm::DvRpuRule(false, true) != pm::DvRpuRule(false, false), "HDV2 sensitivity: the HLG-to-PQ flag alone changes the rule (8.4 row FAILS without it)");
+}
+}  // namespace side_t
+
+LOGIC_MODULE(hdr)
+{
+    g_hdr = &lt_counts_;
+    tier_t::Checks();
+    watch_t::Synthetic();
+    gaming_t::Checks();
+    side_t::Checks();
+}
+
+static int ToolEnd(const logic_test::Counts& c) { std::printf("%d checks, %d failed\n", c.checks, c.failed); return c.failed ? 1 : 0; }
+LOGIC_TOOL(hdr_edid)
+{
+    using namespace tier_t;
+    for (int i = 0; i < argc; ++i) {
+        FILE* f = std::fopen(argv[i], "rb"); if (!f) { std::printf("%s: cannot open\n", argv[i]); continue; }
+        std::vector<uint8_t> b(4096); const size_t n = std::fread(b.data(), 1, b.size(), f); std::fclose(f);
+        Print(argv[i], ParseEdid(b.data(), n));
+    }
+    return 0;
+}
+LOGIC_TOOL(hdr_watch)
+{
+    int live = 0; const char* dump = nullptr;
+    for (int i = 0; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--live") && i + 1 < argc) live = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
+    }
+    logic_test::Counts c; g_hdr = &c;
+    if (live > 0) watch_t::Live(live, dump);
+    return ToolEnd(c);
+}
+LOGIC_TOOL(hdr_gaming_dry)
+{
+    (void)argc; (void)argv;
+    logic_test::Counts c; g_hdr = &c;
+    gaming_t::DryRun();
+    return ToolEnd(c);
 }
