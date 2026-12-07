@@ -503,7 +503,7 @@ struct OsdRecent {
     }
     long long Recent(long long now) const { return n ? std::max(0LL, now - s[0].c) : 0; }
 };
-// Detailed + stats: what PushMPC itself sees, never the renderer's present timing (that stays in the renderer's own readout)
+// Detailed + stats: what PushMPC itself sees, plus the renderer's own counters and its measured present timing (OSD-T3)
 struct OsdStats {
     double inFps = 0; std::wstring cadence, format;                // decoder output format ("NV12", "P010")
     double outFps = 0;
@@ -513,6 +513,7 @@ struct OsdStats {
     int queue = -1;                                                // frames waiting in PushMPC's output queue
     double gpuMs = 0, intervalMs = 0;                              // GPU time of PushMPC's passes per source frame vs the source interval
     long long rdrDrawn = -1, rdrDropped = -1;                      // the renderer's own counters as it reports them to PushMPC (IQualProp)
+    std::vector<OsdSeg> rdrTiming;                                 // its present timing words (OsdRendererTiming, PushMpcOsdSources.h)
 };
 // a small frame-time graph: one ASCII mark per slice of the 2 s window, its worst interval against the target:
 // '_' on time (<= 1.25x), '-' up to 1.75x, '=' up to 2.5x, '#' longer (a frame shown at least twice as long)
@@ -726,10 +727,10 @@ inline std::vector<std::vector<OsdSeg>> OsdStatsRows(const OsdStats& s)
         l.push_back(OsdRow(L"Delivery", std::move(vals)));
     }
     l.push_back(OsdDropsRow(s.late, s.dropGen, s.dropReal, s.skippedIn));
-    if (s.rdrDrawn >= 0 && s.rdrDropped >= 0) {   // the renderer's own counters, named as the renderer's
-        swprintf(b, 128, L"says %lld drawn, %lld dropped since open", s.rdrDrawn, s.rdrDropped);
-        l.push_back(OsdRow(L"Renderer", { { b, L"", L"", true } }));
-    }
+    std::vector<OsdSeg> rv;   // the renderer's own counters, named as the renderer's, then its measured present timing
+    if (s.rdrDrawn >= 0 && s.rdrDropped >= 0) { swprintf(b, 128, L"says %lld drawn, %lld dropped since open", s.rdrDrawn, s.rdrDropped); rv.push_back({ b, L"", L"", true }); }
+    rv.insert(rv.end(), s.rdrTiming.begin(), s.rdrTiming.end());
+    if (!rv.empty()) l.push_back(OsdRow(L"Renderer", std::move(rv)));
     return l;
 }
 struct OsdLinesV2In {

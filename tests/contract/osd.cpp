@@ -431,6 +431,24 @@ LOGIC_MODULE(osd)
                   && r72 == D + L"Renderer" + T + tab + L"says 100 drawn, 1 dropped since open"
                   && OsdPlainText(sr7).find(L"isplay") == std::wstring::npos,
                   L"P867 stats rows: Delivery (last 2 s), Frames (since open, '!' on counts > 0, text colour), Renderer (its own words); no Display row", OsdStripMarks(r70));
+            {   // OSD-T3 present probe boundary (PushMpcPresentProbe.h): the hide rules, measured-vblank dating, the reduce and the Renderer row words
+                const double r240 = 1000.0 / 240;
+                struct DR { ProbeDraw d; double refresh; bool shown; };
+                const DR dr[] = { { { 2.7f, 0.2f, 0.3f, false }, r240, true }, { { 41.6f, 0.2f, 0.3f, true }, r240, false },   // early submit: idle may leak in
+                                  { { 4.1f, 4.15f, 0.2f, false }, r240, false }, { { 4.1f, 0.2f, 2.5f, false }, r240, false },     // either Present blocked > half a refresh
+                                  { { 2.7f, 0.2f, 0.3f, false }, 0.0, false } };                                                     // refresh unknown: hidden, no constant
+                bool ok = true; for (const DR& r : dr) ok = ok && ProbeDrawShown(r.d, r.refresh) == r.shown;
+                ProbeVblanks vb; vb.Note(100, 5000); vb.Note(101, 0); vb.Note(100, 6000);   // a frame is dated only by its OWN measured refresh
+                ok = ok && vb.At(100) == 5000 && vb.At(101) == 0 && vb.n == 1;
+                const float iv[] = { 0, 41.6f, 41.8f }, cl[] = { 0.1f, 0.2f, 0.3f }, of[] = { 10.0f, 10.6f };
+                const ProbeStats ps = ProbeReduce(iv, cl, 3, std::vector<ProbeDraw>{ dr[0].d, dr[1].d, dr[2].d, dr[3].d }.data(), 4, of, 2, 1, r240, 0);   // statistics period used, display rate unknown
+                ok = ok && ps.draw.n == 1 && ps.early == 1 && ps.blocked == 2 && ps.interval.n == 2 && ps.named == 3 && ps.offset.n == 2;
+                s7.rdrTiming = OsdRendererTiming(ps);
+                const auto sr = OsdStatsRows(s7); const std::wstring got = sr.size() == 3 ? FitOsdLine(sr[2], one, wide) : L"";
+                check(ok && got == r72 + dsep + L"presents every 41.6 / 41.7 / 41.8 ms" + dsep + L"GPU 2.7 / 2.7 / 2.7 ms" + dsep + L"on screen after 10.0 / 10.3 / 10.6 ms (2 of 3)"
+                      && OsdRendererTiming(ProbeStats{}).empty(),
+                      L"OSD-T3 present probe: draw time hidden on early submit / blocked Present / unknown refresh; offsets only from the frame's own measured vblank; Renderer row min / avg / max", OsdStripMarks(got));
+            }
             {   // P906: a full 2 s window (osd_picture's 143 intervals, two spikes): numbers + queue only, no text-art graph marks
                 OsdStats s9; s9.targetMs = 1000.0 / (23.976 * 3.0); s9.queue = 2;
                 for (int i = 0; i < 143; ++i) s9.intervalsMs.push_back(i == 60 ? 27.8 : i == 110 ? 20.9 : 13.9);

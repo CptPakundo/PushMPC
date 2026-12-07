@@ -3,6 +3,7 @@
 // "unknown" value (0 / empty) that leaves its words out; a row with no known value is not drawn (OsdRow). Never a stand-in value.
 #pragma once
 #include "PushMpcOsdText.h"
+#include "PushMpcPresentProbe.h"   // ProbeStats: the renderer's present timing (OSD-T3)
 #include <d3d9.h>      // D3DFORMAT, which dxva2api.h needs first
 #include <dxva2api.h>   // DXVA2_ExtendedFormat: the input colour word
 #include <atomic>
@@ -20,8 +21,6 @@ struct OsdSources {
     int vrToneMapType = 0, vrToneMapNits = 0;
     // the renderer: its destination size and its configured scaler (0 / empty = not read)
     unsigned destW = 0, destH = 0; std::wstring scaler;
-    // renderer timing (copy / draw / present) plugs in HERE once an in-process source exists (orchestrator D1): a field per value
-    // and its words in OsdDisplayRow; nothing is shown until then
     // the decoder: "D3D11" / "NVDEC" / "software decoding" (empty = unknown decoder)
     std::wstring decoding;
     // the source's colour (the upstream type's DXVA2 extended format; 0 = not present)
@@ -169,6 +168,19 @@ inline std::wstring OsdHdrText(const OsdFacts& f, const OsdSources& s = {})
     } else if (video > 0 && disp > 0 && video > disp)
         t += L", display tone-maps (video up to " + std::to_wstring(video) + L" nits, display " + std::to_wstring(disp) + L")";
     return t;
+}
+
+// Renderer stats row (OSD-T3): the renderer's own presents as measured inside its Present (PushMpcPresentProbe.h), min / avg / max
+// over the last status window: the interval, the GPU time of its frame (only frames the hide rules keep), and when the frame
+// reached the screen after Present (only frames the statistics named, "n of N"). Nothing when no frame was measured
+inline std::vector<OsdSeg> OsdRendererTiming(const ProbeStats& p)
+{
+    std::vector<OsdSeg> v; wchar_t b[96] = {};
+    auto mm = [&](const wchar_t* pre, const ProbeMinMax& m, const wchar_t* post) { swprintf(b, 96, L"%s%.1f / %.1f / %.1f ms%s", pre, m.mn, m.Mean(), m.mx, post); v.push_back({ b, L"", L"" }); };
+    if (p.interval.n) mm(L"presents every ", p.interval, L"");
+    if (p.draw.n) mm(L"GPU ", p.draw, L"");
+    if (p.offset.n) { wchar_t n[32]; swprintf(n, 32, L" (%d of %d)", p.offset.n, p.frames); mm(L"on screen after ", p.offset, n); }
+    return v;
 }
 
 }   // namespace pm
