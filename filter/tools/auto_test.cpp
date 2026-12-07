@@ -2,6 +2,7 @@
 #include "../src/PushMpcAuto.h"
 #include "../src/PushMpcLearned.h"
 #include "../src/PushMpcExtras.h"
+#include "../../logic/vrr/policy.h"
 #include "../src/PushMpcShows.h"
 #include "../src/PushMpcAdmission.h"
 #include <atomic>
@@ -23,6 +24,7 @@
 #include <random>
 #include <limits>
 #include <map>
+#include <list>
 using namespace pm;
 static void Run(const char* what, Source s, Display d, Settings st = {}, Gpu g = {}, Costs c = {})
 {
@@ -5050,7 +5052,65 @@ int main()
         }
         wprintf(L"  P597: %d failed\n", p597Fails);
     }
+    // ---- VRR2: the probe rows that need the filter (the pure NVIDIA policy rows: tests/contract/vrr_nv_test.cpp) ----
+    int vrrFails = 0;
+    {
+        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
+        // ---- VRR-R2: the Windows portable routes' probe decided through pm::vrr (D1 window, D2 capability, D4 vendor) ----
+        {
+            using namespace pm::vrr;
+            auto nv = [](bool possible, bool caps, bool running, int m, int r) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.nvPossible = possible; f.nvCaps = caps; f.nvRunning = running; f.mode = m; f.request = r; return f; };
+            const int capsOnly = ToInt(DecideWin(nv(false, true, false, 2, 2), false).active), p22w = ToInt(DecideWin(nv(true, true, false, 2, 2), false).active),
+                      p11w = ToInt(DecideWin(nv(true, true, false, 1, 1), false).active), p11f = ToInt(DecideWin(nv(true, true, false, 1, 1), true).active),
+                      run22 = ToInt(DecideWin(nv(false, false, true, 2, 2), false).active), p00 = ToInt(DecideWin(nv(true, true, false, 0, 0), true).active);
+            check(capsOnly == 0 && p22w == 1 && p11w == 0 && p11f == 1 && run22 == 1 && p00 == 0,
+                  L"VRR-R2 D2 NVIDIA: monitor capability alone -> 0 (was 1); possible 2/2 windowed 1; 1/1 windowed 0, fullscreen 1; running 1; off 0",
+                  std::format(L"caps-only {} 2/2w {} 1/1w {} 1/1fs {} running {} 0/0 {}", capsOnly, p22w, p11w, p11f, run22, p00));
+            auto amd = [](bool sup, bool usable, bool on) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.amd = true; f.amdSupported = sup; f.amdUsable = usable; f.amdOn = on; return f; };
+            const VrrView amdMode = DecideWin(amd(true, false, false), true);
+            const int aFs = ToInt(DecideWin(amd(true, true, true), true).active), aWin = ToInt(DecideWin(amd(true, true, true), false).active), aOff = ToInt(DecideWin(amd(true, true, false), true).active),
+                      aMode = ToInt(amdMode.active), unk = ToInt(DecideWin(WinProbeFacts{}, true).active);
+            check(aFs == 1 && aWin == 0 && aOff == 0 && aMode == 0 && amdMode.how.find(L"display mode") != std::wstring::npos && unk == -1,
+                  L"VRR-R2 AMD: on + fullscreen 1; windowed 0; off 0; not usable in the mode 0; no driver answer -> unknown",
+                  std::format(L"fs {} win {} off {} mode {} ('{}') unknown {}", aFs, aWin, aOff, aMode, amdMode.how, unk));
+            const uint16_t vN = VendorFromDeviceId(L"PCI\\VEN_10DE&DEV_2B85&SUBSYS_00000000"), vA = VendorFromDeviceId(L"pci\\ven_1002&dev_744c"),
+                           vI = VendorFromDeviceId(L"PCI\\VEN_8086&DEV_E20B"), v0 = VendorFromDeviceId(L"ROOT\\BasicDisplay");
+            check(vN == kVenNvidia && vA == kVenAmd && vI == kVenIntel && v0 == 0 && NvidiaFirst(vN) && NvidiaFirst(0) && !NvidiaFirst(vA) && !NvidiaFirst(vI),
+                  L"VRR-R2 D4 vendor: adapter device ID -> NVIDIA / AMD / Intel / none; NVAPI first only for NVIDIA or unknown",
+                  std::format(L"{:04X} {:04X} {:04X} {:04X}", vN, vA, vI, v0));
+            const uintptr_t pick = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 }, { 3, true, false, 100 }, { 4, true, false, 2000 }, { 5, true, false, 0 } }),
+                            none = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 } });
+            check(pick == 4 && none == 0 && PortableFullscreen(1, false) && !PortableFullscreen(0, true) && PortableFullscreen(-1, true) && !PortableFullscreen(-1, false),
+                  L"VRR-R2 D1 window: largest visible, not minimized window of the process; none -> primary; host fullscreen flag wins, unknown -> window covers",
+                  std::format(L"pick {} none {}", pick, none));
+            WinProbeFacts nw = nv(true, true, false, 1, 1); nw.windowKnown = false;
+            const VrrView vw = DecideWin(nw, false);
+            const std::wstring line = VrrLogLine(DecideWin(nv(true, true, false, 1, 1), false), L"the test display");
+            const std::wstring want = L"VRR: NVIDIA G-SYNC capable yes, on yes, covers no, active no on the test display; G-SYNC is fullscreen-only and the player is windowed";
+            check(vw.how.ends_with(L"assumed primary display)") && line == want, L"VRR-R2 log: no window -> says primary display assumed; one line per probe",
+                  std::format(L"'{}' | '{}'", vw.how, line));
+            // VRR-R3: the filter's ProbeVrr and the portable DecideWin share NvCapable: all 8 possible / caps / running
+            // combinations x scope 1/1 and 2/2 x windowed / fullscreen give the same answer on both routes
+            int agree = 0, capsAlone = -1;
+            for (int b = 0; b < 8; ++b)
+                for (int m : { 1, 2 })
+                    for (bool fs : { false, true }) {
+                        const bool pos = (b & 1) != 0, cap = (b & 2) != 0, run = (b & 4) != 0;
+                        VrrProbe fp; fp.mode = m; fp.request = m; VrrDecide(fp, NvCapable(pos, cap, run), run, fs);
+                        const int portable = ToInt(DecideWin(nv(pos, cap, run, m, m), fs).active);
+                        agree += (fp.active ? 1 : 0) == portable;
+                        if (b == 2 && m == 2 && fs) capsAlone = portable;
+                    }
+            check(agree == 32 && capsAlone == 0 && NvCapable(true, false, false) && NvCapable(false, false, true) && !NvCapable(false, true, false),
+                  L"VRR-R3 one rule: filter and portable routes agree on all 32 cases; monitor capability alone -> fixed refresh on both",
+                  std::format(L"agree {}/32 caps-alone fs 2/2 {}", agree, capsAlone));
+        }
+        wprintf(L"  VRR2: %d failed\n", vrrFails);
+        // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
+        wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls; restore-default (id from the NVAPI SDK): %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)",
+                nvp::Load().restoreDefault ? L"resolved" : L"missing");
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails ? 1 : 0;
+    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails || vrrFails ? 1 : 0;
 }

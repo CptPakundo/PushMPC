@@ -3981,13 +3981,14 @@ switch ($Action) {
         $state = Read-State
         $ax = Join-Path $InstallDir 'filter\PushMpcFilter.ax'
         Progress 5 'Restoring the MPC-HC settings'
-        # MPC-HC's / MPC-BE's NVIDIA driver profiles (G-SYNC), if the filter changed them: restored first, by the filter
-        # itself (backup in HKCU\Software\PushMPC\NvBackup, which the restore removes)
-        if ((Test-Path $ax) -and (Test-Path 'HKCU:\Software\PushMPC\NvBackup') -and -not $NoMpcHc) {
+        # The players' NVIDIA driver profiles (G-SYNC; MPC-HC, MPC-BE, PotPlayer, mpv, mpv.net, VLC), if the filter changed
+        # them: restored first, by the filter itself (every backup in HKCU\Software\PushMPC\NvBackup, which the restore
+        # removes); not tied to -NoMpcHc, since the backup may hold the other players
+        if ((Test-Path $ax) -and (Test-Path 'HKCU:\Software\PushMPC\NvBackup')) {
             if ($DryRun) { Dry "would run rundll32 $ax,RestoreNvProfile" }
             else {
                 $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\rundll32.exe') -ArgumentList @("`"$ax`",RestoreNvProfile") -Wait -PassThru
-                if ($p.ExitCode -eq 0) { Info 'NVIDIA profile of MPC-HC restored (G-SYNC setting as before PushMPC)' } else { Warn "The NVIDIA profile restore returned $($p.ExitCode); its backup stays in HKCU\Software\PushMPC\NvBackup" }
+                if ($p.ExitCode -eq 0) { Info 'NVIDIA profiles of the players restored (G-SYNC setting as before PushMPC)' } else { Warn "The NVIDIA profile restore returned $($p.ExitCode); its backup stays in HKCU\Software\PushMPC\NvBackup" }
             }
         }
         if (Test-Path $ax) { Register-Filter $ax -Unregister }

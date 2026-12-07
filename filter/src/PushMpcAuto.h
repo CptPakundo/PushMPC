@@ -33,6 +33,8 @@
 // timings and PushFlow's once-per-card speed test (Costs, HKCU\Software\PushMPC\Learned).
 #pragma once
 #include <windows.h>
+#include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
+#include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -1651,14 +1653,18 @@ template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken,
 // prediction (it is not a signal of its own). Fullscreen <-> windowed during playback: the Auto thread re-queries the
 // display every 2 s (pm::Display::operator== includes vrr), so a toggle re-runs the decision once.
 // Windows' own "Variable refresh rate" switch (DirectXUserGlobalSettings VRROptimizeEnable) only lets older DirectX 11
-// games use VRR; MPC Video Renderer presents with a flip-model swap chain that does not need it. It is logged.
+// games use VRR. MPC Video Renderer presents with a flip-model swap chain only with its "Use Flip model" setting on or
+// with HDR output; otherwise it uses a blt swap chain (DXGI_SWAP_EFFECT_DISCARD, Present(1, 0), no tearing flag), so
+// windowed VRR then rests on the NVIDIA "fullscreen and windowed" scope (whether that Windows switch upgrades its blt
+// swap chain to flip is not verified). It is logged.
 // AMD (since PushFPS 4.5.3's PushFreeSync.h / PushAmdAdl.h, the same queries): AMD's Display Library (System32
 // atiadlxx.dll) gives the display's FreeSync capability and whether FreeSync is switched on in AMD Software. It cannot
 // say whether a flip is shown in VRR right now and has no per-program scope, so the NVIDIA rule's driver default is
 // used: VRR counts as active when FreeSync is on and usable in the applied mode and MPC-HC's window covers its monitor
 // (FreeSync engages for fullscreen flip presentation). Also asked when NVAPI does not know the display (a display on
 // an AMD card next to an NVIDIA one). Intel and others: no public state: fixed refresh is assumed, and said so.
-struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1; std::wstring how; };
+struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1; std::wstring how;
+                  bool running = false, amd = false, amdSupported = false, amdUsable = false; };   // raw facts too: vsplugin's vrr_probe.h decides through pm::vrr
 // AMD FreeSync as ADL answers it (PushFPS PushFreeSync.h pushFreeSyncFrom): capStatus / stateStatus ADL return codes
 // (0 = ADL_OK; a display without FreeSync makes the driver refuse the capability query), caps the capability bits
 // (ADL_FREESYNC_CAP_DISPLAYSUPPORTED 1<<2, ADL_FREESYNC_CAP_CURRENTMODESUPPORTED 1<<3), useCases the use cases
@@ -1676,7 +1682,7 @@ inline FreeSyncState FreeSyncFrom(int capStatus, int caps, int stateStatus, int 
 // the AMD decision (separate so the headless check can run it): the NVIDIA rule with the driver default scope
 inline void VrrDecideAmd(VrrProbe& p, const FreeSyncState& f, bool fullscreen)
 {
-    p.known = true;
+    p.known = true; p.amd = true; p.amdSupported = f.supported; p.amdUsable = f.usableInMode;
     p.caps = f.supported && f.usableInMode;
     p.possible = f.switchedOn;
     p.scope = f.switchedOn ? 1 : 0;   // the NVIDIA driver default, fullscreen only
@@ -1711,27 +1717,6 @@ inline void VrrDecide(VrrProbe& p, bool capable, bool running, bool fullscreen)
     else p.how = std::format(L"G-SYNC is fullscreen-only and the player is windowed ({}){}", values, other);
 }
 namespace detail {
-using NvQuery = void*(__cdecl*)(uint32_t);
-inline NvQuery NvApi()
-{
-    static NvQuery q = [] () -> NvQuery {
-        wchar_t sys[MAX_PATH]{}; GetSystemDirectoryW(sys, MAX_PATH);
-        HMODULE m = LoadLibraryExW((std::wstring(sys) + L"\\nvapi64.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!m) return nullptr;
-        HMODULE pinned = nullptr; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(m), &pinned);
-        auto qi = reinterpret_cast<NvQuery>(GetProcAddress(m, "nvapi_QueryInterface"));
-        if (!qi) return nullptr;
-        auto init = reinterpret_cast<int(__cdecl*)()>(qi(0x0150E828));
-        return init && init() == 0 ? qi : nullptr;
-    }();
-    return q;
-}
-#pragma pack(push, 4)
-union DrsValue { uint32_t dword; struct { uint32_t length; unsigned char bytes[4096]; } binary; wchar_t text[2048]; uint64_t qword; };
-struct DrsSetting { uint32_t version; wchar_t name[2048]; uint32_t id, type, location, predefined, predefinedValid; DrsValue defaultValue, current; };
-struct DrsApplication { uint32_t version, predefined; wchar_t name[2048], friendly[2048], launcher[2048]; };
-#pragma pack(pop)
-static_assert(sizeof(DrsSetting) == 12320 && sizeof(DrsApplication) == 12296, "NVAPI DRS layouts");
 // the DWORD value of a driver setting for this program's profile, else the global profile; -1 = not found / no NVAPI
 inline void DrsRead(NvQuery q, const std::wstring& exe, int& mode, int& request)
 {
@@ -1906,6 +1891,7 @@ inline VrrProbe ProbeVrr(HWND wnd, const MONITORINFOEXW& mi, bool nvidia)
     if (getVrr(id, &info) != 0) { p.how = L"NVAPI VRR query failed: fixed refresh assumed"; return p; }
     p.known = true;
     const bool running = (info.flags & 1u) || (info.flags & 16u);
+    p.running = running;
     p.possible = (info.flags & 2u) || (info.flags & 4u);
     if (getCaps) { Caps c{}; c.version = uint32_t(sizeof(Caps)) | (1u << 16); c.size = uint16_t(sizeof(Caps)); c.infoType = 0x1002;
                    if (getCaps(id, &c) == 0 && (c.valid & 1u)) p.caps = (c.data[0] & 1u) && (c.data[0] & 16u); }
@@ -1913,10 +1899,11 @@ inline VrrProbe ProbeVrr(HWND wnd, const MONITORINFOEXW& mi, bool nvidia)
     detail::DrsReadCached(q, exe, p.mode, p.request);
     RECT wr{}; bool fullscreen = false;
     if (wnd && GetWindowRect(wnd, &wr)) fullscreen = wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
-    // the prediction for OUR window (the monitor can do VRR in its mode, and the profile's scope covers the window). The
-    // driver's "VRR running" flag is display-wide (any other program presenting in VRR mode sets it), so it only confirms
-    // a positive prediction, never makes one.
-    VrrDecide(p, p.possible || p.caps || running, running, fullscreen);
+    // the prediction for OUR window (G-SYNC is possible or running on the display, and the profile's scope covers the
+    // window). capable is pm::vrr::NvCapable, the same rule as the portable routes (vsplugin's vrr_probe.h): the monitor's
+    // capability bits alone no longer count (R3). The driver's "VRR running" flag is display-wide (any other program
+    // presenting in VRR mode sets it); it shows that G-SYNC is switched on for the display.
+    VrrDecide(p, vrr::NvCapable(p.possible, p.caps, running), running, fullscreen);
     return p;
 }
 
