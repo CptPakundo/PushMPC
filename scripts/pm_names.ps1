@@ -50,6 +50,7 @@ $PmNames = [ordered]@{
     kDataRootWin = '%LOCALAPPDATA%\PushMPC'
     kDataRootLinux = '~/.local/share/pushmpc'
     kDataRootMac = '~/Library/Application Support/PushMPC'
+    kMarkerRootWin = '%APPDATA%\PushMPC'
     kUpdaterExe = 'PushMpcUpdater.exe'
     kSetupExe = 'PushMpcSetup.exe'
     kFilterAx = 'PushMpcFilter.ax'

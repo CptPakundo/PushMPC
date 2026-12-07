@@ -54,7 +54,8 @@
       { "id": "kIniFile", "value": "settings.ini", "grep": false },
       { "id": "kDataRootWin", "value": "%LOCALAPPDATA%\\PushMPC", "rename": "%LOCALAPPDATA%\\PushMP" },
       { "id": "kDataRootLinux", "value": "~/.local/share/pushmpc", "rename": "~/.local/share/pushmp" },
-      { "id": "kDataRootMac", "value": "~/Library/Application Support/PushMPC", "rename": "~/Library/Application Support/PushMP" }
+      { "id": "kDataRootMac", "value": "~/Library/Application Support/PushMPC", "rename": "~/Library/Application Support/PushMP" },
+      { "id": "kMarkerRootWin", "value": "%APPDATA%\\PushMPC", "rename": "%APPDATA%\\PushMP", "note": "roaming folder of the Kodi add-on marker kodi-addon.installed: written by kodiaddon/install/install.ps1, read by integrations/mpv/mpv-integration.ps1 (POSIX twin: kIniDirPosix under XDG_CONFIG_HOME)" }
     ],
     "installed": [
       { "id": "kUpdaterExe", "value": "PushMpcUpdater.exe", "rename": "PushMPUpdater.exe", "note": "updater pm_common.h kUpdaterExe reads the table (N4)" },

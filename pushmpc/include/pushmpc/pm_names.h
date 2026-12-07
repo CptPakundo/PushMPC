@@ -105,6 +105,8 @@ constexpr const wchar_t* kDataRootLinux = L"~/.local/share/pushmpc";
 constexpr const char* kDataRootLinuxA = "~/.local/share/pushmpc";
 constexpr const wchar_t* kDataRootMac = L"~/Library/Application Support/PushMPC";
 constexpr const char* kDataRootMacA = "~/Library/Application Support/PushMPC";
+constexpr const wchar_t* kMarkerRootWin = L"%APPDATA%\\PushMPC";
+constexpr const char* kMarkerRootWinA = "%APPDATA%\\PushMPC";
 
 // ---- installed
 constexpr const wchar_t* kUpdaterExe = L"PushMpcUpdater.exe";
