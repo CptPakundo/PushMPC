@@ -8,6 +8,18 @@
 
 namespace pm {
 
+// The one cadence rule (CAD-1 part B): a / b is a whole number k >= 1 within 2 % -> k, else 0. Refresh per output frame
+// (CadenceEven: one new frame per k refreshes) and output rate per source cadence (part B: R = M_c * fps_c for every seen
+// cadence; 24p and 30p share R = 8 x 29.97 with M = 10 / 8; 24p and 25p share none up to 10x -> a fixed M, part A).
+inline constexpr double kCadenceTolerance = 0.02;
+inline int WholeMult(double a, double b)
+{
+    if (!(b > 0)) return 0;
+    const double r = a / b, k = std::round(r);
+    return k >= 1 && std::fabs(r - k) / k <= kCadenceTolerance ? int(k) : 0;
+}
+inline bool CadenceEven(double refresh, double outFps) { return WholeMult(refresh, outFps) > 0; }
+
 // The Deliver lead. Stock MPC-VR's "adjust present time" sleeps until (the frame's time - half a refresh period, whole ms)
 // before Present: delivering a little later than that makes it present at once, at the time the deliverer chose. hz = the
 // exact refresh rate of the display that shows the player's window (Auto's QueryDisplay, read again every second, so a

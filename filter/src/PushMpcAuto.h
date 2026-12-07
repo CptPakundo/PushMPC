@@ -36,6 +36,7 @@
 #include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
+#include "PushMpcPacing.h"   // kCadenceTolerance, WholeMult / CadenceEven (the one cadence rule)
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -688,7 +689,6 @@ inline bool RouteGrowthApplies(const Choice& running, const Choice& next)
 // ------------------------------------------------------------------------------------------------ rules
 inline constexpr double kBudgetShare = 0.85;      // 15 % headroom against the p95 cost
 inline constexpr double kRefreshSlack = 1.02;     // output fps <= refresh x 1.02
-inline constexpr double kCadenceTolerance = 0.02; // refresh / output fps within 2 % of a whole number
 inline constexpr double kHighSpareMs = 3.0;       // High (PushFlow Quality) only with this much p95 to spare
 // Fixed refresh (no VRR): a multiplier whose output reaches one new frame per refresh (refresh / fps < 1.5) has no slack
 // for a late frame (it repeats a whole refresh, the hold doubles), so it must fit with this much more to spare. Measured
@@ -707,12 +707,6 @@ inline constexpr double kDebandAnimeLowBpp = 0.5;
 // VSR style Auto: Blu-ray class at or above this (1080p H.264 remux 0.5-0.7, UHD HEVC ~0.68): high bitrate
 inline constexpr double kHighBitrateBpp = 0.40;
 
-inline bool CadenceEven(double refresh, double outFps)
-{
-    if (outFps <= 0) return false;
-    const double r = refresh / outFps, k = std::round(r);
-    return k >= 1 && std::fabs(r - k) / k <= kCadenceTolerance;
-}
 // The longest time one output frame stays on screen (ms): with VRR 1 / fps; on a fixed refresh round(k) refreshes for an
 // even cadence and ceil(k) for an uneven one (k = refresh / fps).
 inline double HoldMs(const Display& d, double outFps)
