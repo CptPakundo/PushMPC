@@ -38,16 +38,19 @@ function Get-StampId($s) {
 function Get-CarrierStamp([string]$Path) {
     Add-Type -Namespace PmStamp -Name Ver -MemberDefinition @'
 [DllImport("version.dll", CharSet = CharSet.Unicode)] public static extern int GetFileVersionInfoSizeW(string f, IntPtr h);
-[DllImport("version.dll", CharSet = CharSet.Unicode)] public static extern bool GetFileVersionInfoW(string f, int h, int n, byte[] b);
-[DllImport("version.dll", CharSet = CharSet.Unicode)] public static extern bool VerQueryValueW(byte[] b, string k, out IntPtr p, out int n);
+[DllImport("version.dll", CharSet = CharSet.Unicode)] public static extern bool GetFileVersionInfoW(string f, int h, int n, IntPtr b);
+[DllImport("version.dll", CharSet = CharSet.Unicode)] public static extern bool VerQueryValueW(IntPtr b, string k, out IntPtr p, out int n);
 '@ -ErrorAction SilentlyContinue
     $n = [PmStamp.Ver]::GetFileVersionInfoSizeW($Path, [IntPtr]::Zero); if ($n -le 0) { return '' }
-    $b = New-Object byte[] $n; $p = [IntPtr]::Zero; $len = 0
-    if (-not [PmStamp.Ver]::GetFileVersionInfoW($Path, 0, $n, $b)) { return '' }
-    # the block named by the Translation table, else 040904b0 (a resource without VarFileInfo, as the contract check's)
-    $t = 0x04b00409; if ([PmStamp.Ver]::VerQueryValueW($b, '\VarFileInfo\Translation', [ref]$p, [ref]$len) -and $len -ge 4) { $t = [Runtime.InteropServices.Marshal]::ReadInt32($p) }
-    if (-not [PmStamp.Ver]::VerQueryValueW($b, ('\StringFileInfo\{0:x4}{1:x4}\BuildStamp' -f ($t -band 0xffff), (($t -shr 16) -band 0xffff)), [ref]$p, [ref]$len) -or $len -le 0) { return '' }
-    [Runtime.InteropServices.Marshal]::PtrToStringUni($p, $len).TrimEnd([char]0)
+    # the block lives in unmanaged memory: VerQueryValueW's pointers point into it, so the GC can never move it under them
+    $M = [Runtime.InteropServices.Marshal]; $b = $M::AllocHGlobal($n); $p = [IntPtr]::Zero; $len = 0
+    try {
+        if (-not [PmStamp.Ver]::GetFileVersionInfoW($Path, 0, $n, $b)) { return '' }
+        # the block named by the Translation table, else 040904b0 (a resource without VarFileInfo, as the contract check's)
+        $t = 0x04b00409; if ([PmStamp.Ver]::VerQueryValueW($b, '\VarFileInfo\Translation', [ref]$p, [ref]$len) -and $len -ge 4) { $t = $M::ReadInt32($p) }
+        if (-not [PmStamp.Ver]::VerQueryValueW($b, ('\StringFileInfo\{0:x4}{1:x4}\BuildStamp' -f ($t -band 0xffff), (($t -shr 16) -band 0xffff)), [ref]$p, [ref]$len) -or $len -le 0) { return '' }
+        $M::PtrToStringUni($p, $len).TrimEnd([char]0)
+    } finally { $M::FreeHGlobal($b) }
 }
 if ($Read) { Get-CarrierStamp $Read; exit 0 }
 

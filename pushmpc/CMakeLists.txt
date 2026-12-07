@@ -118,9 +118,10 @@ target_link_libraries(pushcore_gpu_harness PRIVATE ${FFMPEG_LIBRARIES} d3d11 dxg
 target_link_options(pushcore_gpu_harness PRIVATE /DELAYLOAD:avformat-63.dll /DELAYLOAD:avcodec-63.dll
   /DELAYLOAD:avutil-61.dll /DELAYLOAD:avfilter-12.dll /DELAYLOAD:swscale-10.dll /DELAYLOAD:swresample-7.dll)
 # the harness's run folder is its own (its --pushfps default, beside pushcore.dll): the runtime files are placed there from
-# the deps this build uses, FFmpeg from VEYRA_FFMPEG_ROOT and the FidelityFX DLLs in PUSHMPC_FFX_RUNTIME_DIR when there
+# the deps this build uses, FFmpeg from VEYRA_FFMPEG_ROOT, the libdovi runtime the engine's configure found
+# (VEYRA_LIBDOVI_RUNTIME, as the old stage folders carried it) and the FidelityFX DLLs in PUSHMPC_FFX_RUNTIME_DIR when there
 # (scripts\fidelityfx-fetch.ps1) into runtime_local\amd\fidelityfx, so a GPU run needs no copied stage folder
-file(GLOB _rt "${VEYRA_FFMPEG_ROOT}/bin/av*.dll" "${VEYRA_FFMPEG_ROOT}/bin/sw*.dll")
+file(GLOB _rt "${VEYRA_FFMPEG_ROOT}/bin/av*.dll" "${VEYRA_FFMPEG_ROOT}/bin/sw*.dll" "${VEYRA_LIBDOVI_RUNTIME}")
 file(GLOB _ffx "${PUSHMPC_FFX_RUNTIME_DIR}/amd_fidelityfx_*_dx12.dll")
 set(_ffxd "${CMAKE_CURRENT_BINARY_DIR}/runtime_local/amd/fidelityfx")
 set(_cp COMMAND ${CMAKE_COMMAND} -E true)
