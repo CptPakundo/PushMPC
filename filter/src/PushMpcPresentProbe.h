@@ -1,5 +1,5 @@
 // PushMpcPresentProbe.h (OSD-T3): the renderer's present timing, measured inside its own IDXGISwapChain::Present (slot 8) and
-// Present1 (slot 22), patched once per process. Formulas proven in C:/pm/notes-osd-t2/poc2.cpp (OSD-T1 / OSD-T2): QPC around the
+// Present1 (slot 22), patched once per process. Formulas proven in the OSD-T1 / OSD-T2 throwaway proofs: QPC around the
 // original Present; frame statistics read at hook ENTRY and after Present (the entry read names frames at video pace); offsets
 // dated from MEASURED vblanks only (SyncRefreshCount -> SyncQPCTime); GPU draw time = timestamp span ts0 (after the previous
 // Present) -> ts1 (this entry) on the chain's own device, 8-set ring, DONOTFLUSH reads, never waits. Only the chain presenting into
