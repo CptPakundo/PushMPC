@@ -219,6 +219,55 @@ static void Fake()
         ds.windowsHdr = false;   // Windows HDR turned off while engaged
         Check(c.Apply(K, G, 0x1111, Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).wire == Wire::Hdr10PlusGaming, 100) == Outcome::Released, "Windows HDR off while engaged: released at once");
     }
+    std::printf("gap: a refusal is kept across releases (no retry loop)\n");
+    {
+        FakeDriver f = OneTv(); f.d[G].owner = 55;   // another app holds an override (in HDR10)
+        FakeView v(f, 1); MemoryCrashStore s; GamingController c(v, s, 1);
+        DisplayState ds; ds.windowsHdr = true; ds.connector = Connector::Hdmi; ds.caps = GamingCaps(); ds.edid.hdr10plus = true;
+        Policy p; p.gamingGatesPassed = true;
+        for (int64_t t = 0; t <= 10000; t += 1000)
+            c.Apply(K, G, 0x1111, Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).wire == Wire::Hdr10PlusGaming, t);
+        Check(f.sets == 1, "Decide-driven loop over 10 s: exactly one switch call (the refused one)");
+        Check(Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).reason == Reason::GamingRefused && s.recs.empty(), "still refused after 10 s of releases; no record");
+        Check(c.Apply(K, G, 0x1111, true, 20000) == Outcome::Refused && f.sets == 1, "direct engage on a refused slot: refused, no call");
+        c.Resume();
+        Check(Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).reason != Reason::GamingRefused, "resume clears the refusal");
+        c.Apply(K, G, 0x1111, true, 30000);
+        c.DisplayGone(K);
+        Check(Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).reason != Reason::GamingRefused, "display gone clears the refusal");
+    }
+    std::printf("gap: when the mismatch flag clears\n");
+    {
+        DisplayState ds; ds.windowsHdr = true; ds.connector = Connector::Hdmi; ds.caps = GamingCaps(); ds.edid.hdr10plus = true;
+        Policy p; p.gamingGatesPassed = true;
+        FakeDriver f = OneTv(); f.readBackLies = true; FakeView v(f, 1); MemoryCrashStore s; GamingController c(v, s, 1);
+        for (int64_t t = 0; t <= 10000; t += 1000)
+            c.Apply(K, G, 0x1111, Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).wire == Wire::Hdr10PlusGaming, t);
+        Check(f.sets == 2 && Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).reason == Reason::CapsDisagree, "mismatch held over 10 s: one engage + one switch back, no retry");
+        c.Resume();
+        Check(Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).reason != Reason::CapsDisagree, "resume clears the mismatch");
+        c.Apply(K, G, 0x1111, true, 20000);
+        Check(Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).reason == Reason::CapsDisagree, "mismatch again on the next engage");
+        c.DisplayGone(K);
+        Check(Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).reason != Reason::CapsDisagree, "display gone clears the mismatch");
+        c.Apply(K, G, 0x1111, true, 30000);
+        c.Apply(K, G, 0x1111, false, 31000);
+        Check(Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).reason == Reason::CapsDisagree, "release with the same parsed EDID keeps the mismatch");
+        c.Apply(K, G, 0x3333, false, 32000);
+        Check(Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).reason != Reason::CapsDisagree, "a new parsed EDID clears the mismatch");
+    }
+    std::printf("gap: the display already reads HDR10+ Gaming before our switch\n");
+    {
+        FakeDriver f = OneTv(); f.d[G].mode = OutputMode::Hdr10PlusGaming;   // set by the user or another app, not by us
+        FakeView v(f, 1); MemoryCrashStore s; GamingController c(v, s, 1);
+        DisplayState ds; ds.windowsHdr = true; ds.connector = Connector::Hdmi; ds.caps = GamingCaps(); ds.edid.hdr10plus = true;
+        Policy p; p.gamingGatesPassed = true;
+        c.Apply(K, G, 0x1111, true, 0);
+        Check(f.sets == 0 && s.recs.empty(), "no switch call, no crash record (Gaming never recorded as a restore target)");
+        Check(Decide(TitleTier::Hdr10Plus, c.Annotate(ds, K), p).reason == Reason::GamingRefused, "reported like a refusal (not ours)");
+        c.Apply(K, G, 0x1111, false, 100); c.Stop(200);
+        Check(f.sets == 0 && f.d[G].mode == OutputMode::Hdr10PlusGaming, "release + stop: no call, the display keeps its mode");
+    }
     std::printf("errors\n");
     {
         FakeDriver f = OneTv(); FakeView v(f, 1); MemoryCrashStore s; GamingController c(v, s, 1);

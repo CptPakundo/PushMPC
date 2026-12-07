@@ -10,6 +10,9 @@
 //   Flap hold: an engage within 2 s of the slot's last change waits (window spanning two displays); releases are never held.
 //   Display gone while engaged: no call to a missing display; the restore target is kept and applied when the display
 //   returns (fresh display id, only if it still reads Gaming). Suspend: release all. Resume: everything re-decided.
+//   A refusal is kept across releases (no retry loop) and clears only when the display leaves or on resume. A display
+//   that already reads Gaming before our switch is treated as refused (not ours): no call, no record, no restore target.
+//   The post-engage mismatch flag clears when the display leaves, on resume, or when the parsed EDID behind the key changes.
 //   Startup: leftover crash records of dead owners are restored (only if the display still reads Gaming); a live owner's
 //   record (another player instance) is left alone.
 //   Windows part: active DisplayConfig targets (key, GDI source name, connector from outputTechnology) and NvapiBackend
@@ -89,6 +92,7 @@ public:
         OutputMode prior = OutputMode::Hdr10;   // restore target (what the engage call returned)
         int64_t lastChangeMs = INT64_MIN / 2;
         bool mismatch = false;                  // rule (g) tripped on the last engage
+        uint64_t edid = 0;                      // parsed EDID hash last passed in (a change clears the mismatch)
     };
 
     GamingController(IGamingBackend& b, ICrashStore& s, uint32_t pid) : b_(b), s_(s), pid_(pid) {}
@@ -99,7 +103,10 @@ public:
     {
         Slot& sl = SlotFor(key);
         sl.gdi = gdi;
+        if (sl.mismatch && edidHash != sl.edid) sl.mismatch = false;   // another display behind the key
+        sl.edid = edidHash;
         if (!wantGaming) return Release(sl, nowMs);
+        if (sl.state == SlotState::Refused) return Outcome::Refused;   // kept until the display leaves or resume
         if (sl.state == SlotState::Engaged) return Outcome::None;
         if (sl.state == SlotState::GoneEngaged) return Outcome::RestorePending;
         if (nowMs - sl.lastChangeMs < kHoldMs) return Outcome::Held;
@@ -108,6 +115,10 @@ public:
         sl.id = id;
         OutputMode cur = OutputMode::Hdr10;
         if (b_.GetOutputMode(id, cur) != Status::Ok) return Outcome::Error;
+        if (cur == OutputMode::Hdr10PlusGaming) {              // already Gaming, not by us: never record it as a restore target
+            sl.state = SlotState::Refused; sl.lastChangeMs = nowMs;
+            return Outcome::Refused;
+        }
         s_.Write({ key, gdi, cur, pid_ });                     // crash record before the switch
         OutputMode m = OutputMode::Hdr10PlusGaming;
         const Status st = b_.SetOutputMode(id, m);
@@ -133,6 +144,7 @@ public:
     {
         Slot* sl = Find(key);
         if (!sl) return Outcome::None;
+        sl->mismatch = false;
         if (sl->state == SlotState::Engaged) { sl->state = SlotState::GoneEngaged; return Outcome::RestorePending; }
         if (sl->state == SlotState::Refused) sl->state = SlotState::Idle;
         return Outcome::None;
@@ -167,7 +179,7 @@ public:
     std::vector<std::string> Resume()
     {
         std::vector<std::string> k;
-        for (auto& sl : slots_) { if (sl.state == SlotState::Refused) sl.state = SlotState::Idle; k.push_back(sl.key); }
+        for (auto& sl : slots_) { if (sl.state == SlotState::Refused) sl.state = SlotState::Idle; sl.mismatch = false; k.push_back(sl.key); }
         return k;
     }
     int Stop(int64_t nowMs) { return Suspend(nowMs); }
@@ -207,7 +219,7 @@ private:
     }
     Outcome Release(Slot& sl, int64_t nowMs)
     {
-        if (sl.state == SlotState::Refused) { sl.state = SlotState::Idle; return Outcome::None; }   // never ours: no call
+        if (sl.state == SlotState::Refused) return Outcome::None;   // never ours: no call; the refusal is kept
         if (sl.state != SlotState::Engaged) return sl.state == SlotState::GoneEngaged ? Outcome::RestorePending : Outcome::None;
         OutputMode m = sl.prior;
         if (b_.SetOutputMode(sl.id, m) != Status::Ok) return Outcome::Error;
