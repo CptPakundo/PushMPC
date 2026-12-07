@@ -64,12 +64,12 @@ jobs:
         timeout-minutes: 20
         run: |
           $pin = Get-Content scripts/engine-pin.json -Raw | ConvertFrom-Json   # both carry .mpcvr until route C is merged
-          git init -q MpcVideoRenderer
-          git -C MpcVideoRenderer remote add origin "https://github.com/$($pin.mpcvr.repository).git"
-          git -C MpcVideoRenderer fetch -q --depth 1 origin $pin.mpcvr.commit
-          git -C MpcVideoRenderer checkout -q FETCH_HEAD
-          git -C MpcVideoRenderer submodule update -q --init --depth 1 external/BaseClasses
-          $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\fb"; $env:PUSHMPC_FILTER_CMAKE_ARGS = "-DPUSHMPC_MPCVR_DIR=$PWD\MpcVideoRenderer -DPUSHMPC_FETCH_LAV=ON"; cmd /c "scripts\build-pushmpc.cmd filter" 2>&1 | Tee-Object "$env:RUNNER_TEMP\fb-build.log"; if ($LASTEXITCODE) { exit 1 }
+          $vr = "$env:RUNNER_TEMP\MpcVideoRenderer"; git init -q $vr   # outside the checkout (its status and the stamp stay clean)
+          git -C $vr remote add origin "https://github.com/$($pin.mpcvr.repository).git"
+          git -C $vr fetch -q --depth 1 origin $pin.mpcvr.commit
+          git -C $vr checkout -q FETCH_HEAD
+          git -C $vr submodule update -q --init --depth 1 external/BaseClasses
+          $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\fb"; $env:PUSHMPC_FILTER_CMAKE_ARGS = "-DPUSHMPC_MPCVR_DIR=$vr -DPUSHMPC_FETCH_LAV=ON"; cmd /c "scripts\build-pushmpc.cmd filter" 2>&1 | Tee-Object "$env:RUNNER_TEMP\fb-build.log"; if ($LASTEXITCODE) { exit 1 }
           # LAV Video's settings interface: fetched and hash-checked (configure), compiled in (the filter's pragma), and
           # the parts of it the deinterlace path relies on (a non-saving runtime mode, the hardware deinterlacer's options)
           $lavh = "$env:RUNNER_TEMP\fb\lav-include\LAVVideoSettings.h"
