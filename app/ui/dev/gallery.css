@@ -1,5 +1,4 @@
 /* Dev gallery layout only (grid of states); no control styling here. */
 main{padding:20px 24px 60px}
 .g{display:grid;grid-template-columns:90px repeat(6,auto);gap:14px 18px;align-items:center;justify-items:start;margin-top:16px}
-.rows{margin:16px 0 8px}
-.rowbox{display:flex;align-items:center;gap:12px;background:var(--row);border-radius:6px;padding:10px 12px}
+.rows{margin:16px 0 8px;width:812px}
