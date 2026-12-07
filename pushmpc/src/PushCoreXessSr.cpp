@@ -334,12 +334,8 @@ XessSrSelfTestResult xessSrSelfTest(uint64_t luid, bool warp, uint32_t W, uint32
     const uint32_t q = 3;
     SrContext* c = static_cast<SrContext*>(srCreate(device.Get(), w, h, W, H, false, const_cast<uint32_t*>(&q)));
     if (!c) { r.note = "XeSS SR did not start on this adapter (see the log: xessD3D12CreateContext / xessD3D12Init)"; return r; }
-    // Diagnostics only (PUSHMPC_XESS_SELFTEST_MOTION): zero = the static scene with history, reset = the static scene with a
-    // reset every frame, for the verdict run too
-    wchar_t mode[16]{};
-    GetEnvironmentVariableW(L"PUSHMPC_XESS_SELFTEST_MOTION", mode, 16);
-    const selftest::UpscaleScene sc = scene == 1 || _wcsicmp(mode, L"zero") == 0 ? selftest::UpscaleScene::Static
-                                    : scene == 2 || _wcsicmp(mode, L"reset") == 0 ? selftest::UpscaleScene::StaticReset : selftest::UpscaleScene::Pan;
+    const selftest::UpscaleScene sc = scene == 1 ? selftest::UpscaleScene::Static
+                                    : scene == 2 ? selftest::UpscaleScene::StaticReset : selftest::UpscaleScene::Pan;
     const selftest::UpscaleRun run = selftest::upscaleProbe(device.Get(), queue.Get(), W, H, frames, sc,
         [&](ID3D12GraphicsCommandList* list, ID3D12Resource* color, ID3D12Resource* motion, ID3D12Resource* depth, ID3D12Resource* out,
             uint32_t iw, uint32_t ih, uint32_t ow, uint32_t oh, bool reset) {
