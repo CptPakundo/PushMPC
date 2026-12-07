@@ -2,7 +2,9 @@
 // and whether a frame generation method is active at all. Pure code (C++17): no OS, no GPU, no I/O.
 // Rule, in this order: (1) serve the consumers in priority order (a consumer that accepts no provider still left is not
 // served); (2) the best quality tier summed over the served consumers; (3) the lower measured cost (Estimate.hi, else ms;
-// an unknown cost ranks after a known one); (4) FidelityFX, which opens no NVIDIA optical-flow session.
+// an unknown cost ranks after a known one); (4) the consumer's own vendor (first served consumer in priority order that has
+// one; user 12-07 "measure, then decide": same vendor only on a full quality AND cost tie); else FidelityFX, which opens no
+// NVIDIA optical-flow session.
 // Quality traits and the cost prior are DATA below, each with its source; a new gate changes the table, not the rule.
 #pragma once
 #include <algorithm>
@@ -22,16 +24,18 @@ enum class Provider : uint8_t { FidelityFx, Nvidia, Count };
 enum class Consumer : uint8_t { TemporalSr, FgNvidiaFlow, FgFsr, FgXefg, FgFlow, CutGuard, NrTemporal, Count };
 
 constexpr uint8_t kNo = 255;   // provider not acceptable to this consumer
-struct Trait { Consumer c; uint8_t tier[size_t(Provider::Count)]; const char* source; };   // tier per provider: 0 best
+constexpr Provider kNone = Provider::Count;   // no own vendor among the flow providers
+// tier per provider (0 best); own = the consumer's vendor (the step-4 tie-break)
+struct Trait { Consumer c; uint8_t tier[size_t(Provider::Count)]; Provider own; const char* source; };
 // Priority = table order (first wins a conflict; today's write order: temporal SR after the FG method).
 constexpr Trait kTraits[] = {
-    { Consumer::TemporalSr,   { 0, kNo }, "FSR / XeSS SR read FidelityFX flow (engine wiring; unmeasured)" },
-    { Consumer::FgNvidiaFlow, { kNo, 0 }, "NVOF FG is FSR FI on NVIDIA's flow by definition" },
-    { Consumer::FgFsr,        { 0, kNo }, "FSR FG on FidelityFX flow (engine wiring; unmeasured)" },
-    { Consumer::FgXefg,       { 1, 0 },   "XeFG: NVIDIA's refined flow where present (G10 wiring; unmeasured)" },
-    { Consumer::FgFlow,       { 0, 0 },   "DLSS-G / HelixSR FG estimate motion themselves: same picture on either flow (code note)" },
-    { Consumer::CutGuard,     { kNo, 0 }, "cut guard: FidelityFX flow added nothing (calibration round 4)" },
-    { Consumer::NrTemporal,   { 1, 0 },   "user 12-07: NVIDIA NR uses NVIDIA flow; FidelityFX only where NVIDIA flow is unavailable" },
+    { Consumer::TemporalSr,   { 0, kNo }, Provider::FidelityFx, "FSR / XeSS SR read FidelityFX flow (engine wiring; unmeasured)" },
+    { Consumer::FgNvidiaFlow, { kNo, 0 }, Provider::Nvidia,     "NVOF FG is FSR FI on NVIDIA's flow by definition" },
+    { Consumer::FgFsr,        { 0, kNo }, Provider::FidelityFx, "FSR FG on FidelityFX flow (engine wiring; unmeasured)" },
+    { Consumer::FgXefg,       { 1, 0 },   kNone,                "XeFG: NVIDIA's refined flow where present (G10 wiring; unmeasured)" },
+    { Consumer::FgFlow,       { 0, 0 },   Provider::Nvidia,     "DLSS-G / HelixSR FG estimate motion themselves: same picture on either flow (code note)" },
+    { Consumer::CutGuard,     { kNo, 0 }, kNone,                "cut guard: FidelityFX flow added nothing (calibration round 4)" },
+    { Consumer::NrTemporal,   { 0, 0 },   Provider::Nvidia,     "MP1 12-07, one 4K PQ clip: equal within the preregistered tolerances (NVIDIA keeps slightly more flicker reduction); MP1b (second clip + FG-on) pending" },
 };
 
 // Cost prior per provider until the cost model learns flow live: M2b 12-07 [M], 4K PQ, NR temporal native, FG off, one run
@@ -85,6 +89,9 @@ inline Plan decide(const std::vector<Need>& needs, Caps caps, const Cost& cost)
     }
     auto tiers = [&](size_t p) { int s = 0; for (const auto& t : kTraits) if ((servedMask >> unsigned(t.c)) & 1u) s += t.tier[p]; return s; };
     auto ms = [&](size_t p) { const auto& e = cost.at[p]; return std::isnan(e.hi) ? e.ms : e.hi; };
+    size_t own = size_t(kNone);   // (4) the first served consumer's own vendor that is still a candidate
+    for (const auto& t : kTraits)
+        if (own == size_t(kNone) && ((servedMask >> unsigned(t.c)) & 1u) && t.own != kNone && cand[size_t(t.own)]) own = size_t(t.own);
     size_t best = size_t(Provider::FidelityFx);
     bool have = false;
     for (size_t p = 0; p < size_t(Provider::Count); ++p) {
@@ -93,7 +100,9 @@ inline Plan decide(const std::vector<Need>& needs, Caps caps, const Cost& cost)
         const int dt = tiers(p) - tiers(best);
         const double a = ms(p), b = ms(best);
         const bool cheaper = !std::isnan(a) && (std::isnan(b) || a < b);
-        if (dt < 0 || (dt == 0 && cheaper)) best = p;   // (2) quality tier, (3) cost; (4) ties keep FidelityFx (index 0)
+        const bool sameCost = (std::isnan(a) && std::isnan(b)) || a == b;
+        // (2) quality tier, (3) cost, (4) on a full tie the consumer's own vendor; else FidelityFx (index 0) stays
+        if (dt < 0 || (dt == 0 && (cheaper || (sameCost && p == own)))) best = p;
     }
     Plan plan;
     plan.provider = servedMask ? Provider(best) : Provider::FidelityFx;
