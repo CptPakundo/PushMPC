@@ -361,7 +361,8 @@ public:
     // with the image model's evidence (stronger, so the integrator is slower and needs more of it)
     static constexpr float kImgDecay = 0.99f, kImgCutDecay = 0.85f, kImgOn = 12.0f, kImgOff = 6.0f;
     static constexpr float kDecay = 0.97f, kCutDecay = 0.6f, kOn = 6.0f, kOff = 4.0f, kClip = 3.0f;   // TRACKER
-    // a still window (no evidence): active cells under 1 % and >= 90 % repeated frames; evidence cap: 4 x on (2 x flipped drawn anime traces on a live-looking dip)
+    // a still window (no evidence): active cells under 1 % and either >= 90 % repeated frames, or (only while the class is
+    // not drawn) >= 50 % repeats over the last 6 s (a slow creep on a title card); evidence cap: 4 x on (2 x flipped drawn anime traces on a live-looking dip)
     static constexpr float kStillActive = 0.01f, kStillDup = 0.9f, kCapOn = 4.0f;
     // drawn -> rendered 3D CG: one image-model keyframe a second; on after ~4 s of clear CG evidence, off after ~3 s
     static constexpr float kCgDecay = 0.9f, kCgCutDecay = 0.7f, kCgOn = 4.0f, kCgOff = 3.0f;   // CG TRACKER
@@ -435,7 +436,7 @@ public:
         // title card makes few exact repeats per window, yet the 6 s repeat share alone read it as held drawings and
         // decided a live-action opening "drawn" for a few seconds; the 6 s share restarts after each still window).
         // That 6 s clause only while the class is not drawn (measuring or not drawn): on drawn anime, quiet held shots
-        // keep adding their drawn evidence (with the clause they were skipped and an anime episode flipped to "not drawn")
+        // keep adding their drawn evidence (with the clause they were skipped, and on one anime episode the "not drawn" decision went through)
         s.still = x[fActive] < kStillActive && (x[fDup] >= kStillDup || (s.cls != kDrawn && x[fDup6] >= 0.5f));
         if (s.still) {
             ++s.stillWindows; m_afterStill = true; m_stillEnd = pts;   // the next windows' features start after it
