@@ -945,7 +945,7 @@ LOGIC_MODULE(osd_graph)
                 const int h3 = draw(sh, 16.1, &wl); const float wHk = bw();   // narrow cached pace: only the latch holds the width
                 const int n6 = draw(sh, 16.1, &wl, 600u);
                 const bool okB = r0 == 7 && r1 == 7 && rN == 7 && wL > wN && wK == wL && wR == nR.box[2] - nR.box[0] && wR < wK && a0 == 4
-                                 && h0 == 7 && h1 == 7 && h2 == 7 && h3 == 7 && wH > w2 && wHk == wH && wHn < wH && n6 >= 6 && cb->box[0] >= 0.0f && cb->box[2] <= 600.0f;
+                                 && h0 == 7 && h1 == 7 && h2 == 7 && h3 == 7 && wH > w2 && wHk == wH && wHn < wH && n6 == 7 && cb->box[0] >= 0.0f && cb->box[2] <= 600.0f;
                 wchar_t gb[300]; swprintf(gb, 300, L"runs before %d %d %d; after Reset 0 frames %d, 0.5 s %d, first bucket %d; widths long %.2f kept %.2f natural %.2f after Reset %.2f; "
                                           L"numbers: before %.2f hitch %.2f later kept %.2f natural %.2f; 600 px runs %d box right %.1f; builds %u",
                                           r0, r1, rN, a0, a1, a2, wL, wK, wN, wR, w2, wH, wHk, wHn, n6, cb->box[2], st.builds);

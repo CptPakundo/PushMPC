@@ -299,10 +299,10 @@ LOGIC_MODULE(osd)
                     { OsdPictureRow(L"", {}, OsdHdrText([] { OsdFacts t; t.hdrIn = t.hdrOut = true; return t; }(), rd)), L"Picture: MPC-VR tone-maps to 1000 nits (Spline)" } };
                 std::wstring bad;
                 for (const auto& r : rows) { const std::wstring got = OsdStripMarks(FitOsdLine(r.row, one, wide)); if (got != r.want) bad += got + L" | "; }
-                // OSD-F1: VRR from the setting that reaches this player (never "on" from a fullscreen-only setting)
+                // OSD-F1: VRR from the setting that reaches this player (never "on" from a fullscreen-only setting); OSD-F2: headline = row (OsdVrrOn)
                 OsdSources v1 = a; v1.vrrReach = 1; OsdSources v1w = v1; v1w.vrr = false; OsdSources v0 = v1w; v0.vrrReach = 0; OsdSources vo = v1w; vo.vrrReach = -1;
                 if (!(OsdVrrText(v1) == L"VRR: fullscreen only" && OsdVrrText(v1w) == L"VRR: fullscreen only, not this window" && OsdVrrText(v0) == L"VRR off"
-                      && OsdVrrText(vo) == L"VRR off (your setting)" && OsdVrrText(eq).empty())) bad += L"VRR words | ";
+                      && OsdVrrText(vo) == L"VRR off (your setting)" && OsdVrrText(eq).empty() && !OsdVrrOn(v1.vrr, v1.vrrReach) && OsdVrrOn(false, 2))) bad += L"VRR words | ";
                 check(bad.empty(), L"OSD-M7b Detail rows from OsdFacts + OsdSources: known / unknown per field, empty rows absent, scaling only when sizes differ; OSD-F1 VRR words by reach", bad);
             }
             const std::wstring g1 = FitOsdLine(OsdGpuRow(9.4, 41.7), one, wide), g2 = FitOsdLine(OsdGpuRow(30.0, 41.7), one, wide), g3 = FitOsdLine(OsdGpuRow(0, 41.7), one, wide);
@@ -421,7 +421,7 @@ LOGIC_MODULE(osd)
             OsdFacts tp; tp.hdrIn = true; tp.hdrOut = true; OsdFacts tr; tr.hdrIn = true; OsdFacts tu = tr; tu.toSdrByUs = true; OsdFacts to; to.hdrOut = true;
             OsdFacts tb; tb.hdrOut = true; tb.sdrToHdr = true; tb.boost = L"Medium";
             OsdSources dm; dm.peakNits = 1000; dm.maxCll = 4000; dm.masteringNits = 1000; OsdSources du = dm; du.maxCll = 800;
-            OsdSources dv = dm; dv.vrToneMapType = 7; dv.vrToneMapNits = 1000; OsdSources dvf = dv; dvf.maxCll = 800; OsdSources dvo = dv; dvo.dvProfile = 8; dvo.vrDvOwn = true; OsdSources dx; dx.vrToneMapType = 9; dx.vrToneMapNits = 600;
+            OsdSources dv = dm; dv.vrToneMapType = 7; dv.vrToneMapNits = 1000; OsdSources dvf = dv; dvf.maxCll = 800; OsdSources dvo = dvf; dvo.dvProfile = 8; dvo.vrDvOwn = true; OsdSources dx; dx.vrToneMapType = 9; dx.vrToneMapNits = 600;
             const struct { std::wstring got; const wchar_t* want; } tm[] = {
                 { OsdHdrText(tp, dm), L"HDR pass-through, the display handles the rest (video up to 4000 nits, display 1000)" }, { OsdHdrText(tp, du), L"HDR pass-through" },
                 { OsdHdrText(tp, dv), L"MPC-VR tone-maps to 1000 nits (Spline)" }, { OsdHdrText(tp, dvf), L"MPC-VR tone-maps to 1000 nits (Spline), video fits" },

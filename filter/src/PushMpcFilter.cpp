@@ -7371,7 +7371,7 @@ void CPushMpcFilter::AutoLoop()
                 // P871: the conversion that RUNS, not the setting; P873: fed the OUTPUT FORMAT (SetItm's input), not the display's HDR
                 // flag, and st.battery restored (P871's edit had pulled it into the comment)
                 bool outFmtHdr = false; { std::lock_guard<std::mutex> fl(m_fmtLock); outFmtHdr = IsHdrFmt(m_outFmt.fmt); }
-                st.hdr = pm::OsdSdrToHdrOn(src.hdr, outFmtHdr, c.hdr); st.vrr = d.vrr; st.battery = d.battery;
+                st.hdr = pm::OsdSdrToHdrOn(src.hdr, outFmtHdr, c.hdr); st.vrr = pm::OsdVrrOn(d.vrr, d.vrrReach); st.battery = d.battery;
                 st.fgLevel = st.fg ? std::clamp(m_fgLevel.load(), 0, 2) : 0;   // P851: the step-down level for the change line
                 ReadOsdMethodVersions(st);
                 st.fgVersion = st.fg ? m_osdFgVer : std::wstring(); st.srVersion = st.sr ? m_osdSrVer : std::wstring();

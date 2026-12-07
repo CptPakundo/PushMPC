@@ -182,6 +182,9 @@ void MovedRows(logic_test::Counts& lt_counts_)
                 // VRR-R1b restore: NVIDIA default back through the driver, absent deleted, backup cleared
                 CHECK(ok && d.restoreDefaults == 1 && mpc->vals.count(kNvVrrModeId) && mpc->vals[kNvVrrModeId].isNvidiaDefault && !mpc->vals.count(kNvVrrRequestId) && s.m.empty() && kept.empty() && globalSame(d));
             }
+            // OSD-F2 the one program check (StateNv + the filter's probe): the two values' scope; 0 under NVIDIA's gate or a non-ALLOW override
+            CHECK(NvProgramScope(2, 2, -1, false) == 2 && NvProgramScope(2, 2, 0, false) == 2 && NvProgramScope(2, 2, 1, false) == 0 && NvProgramScope(2, 2, 0, true) == 0
+                  && NvProgramScope(-1, -1, -1, false) == 1 && NvProgramScope(1, 2, -1, false) == 1);
             {   // VRR-R5: NVIDIA's G-SYNC app override 0x10A879CF (FORCE_OFF 1 as NVIDIA's default on its MPC profile) -> ALLOW 0, restored
                 auto mk = [&](Fake& d) { world(d); FP* mpc = &*std::next(d.ps.begin()); mpc->vals[kNvVrrAppOverrideId] = { true, true, 1 }; return mpc; };
                 const std::vector<NvTarget> t = { { hc, L"" } };

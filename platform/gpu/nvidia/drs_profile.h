@@ -150,6 +150,7 @@ struct NvApiIo : vrr::NvDrsIo {
     }
     bool DeleteProfile(void* prof) override { return a.delProfile(s, prof) == 0; }
     bool Save() override { return a.save(s) == 0; }
+    void* Global() override { void* g = nullptr; return a.global(s, &g) == 0 ? g : nullptr; }
 };
 // the backup records in HKCU\Software\PushMPC\NvBackup\<key>, values as vrr::EncodeRecord / DecodeRecord
 struct NvRegStore : vrr::NvBackupStore {

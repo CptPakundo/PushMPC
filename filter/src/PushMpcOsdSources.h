@@ -139,11 +139,14 @@ inline std::wstring OsdNits(float v)
 // OSD-F1: VRR from the driver setting that applies to THIS player (its profile, e.g. PushMPC's windowed-VRR values, else the
 // global one; no driver says whether it engages for one window): "VRR on" (fullscreen and windowed), "VRR: fullscreen only"
 // (the window covers the screen), "VRR: fullscreen only, not this window", "VRR off"; the user's override: "(your setting)"
+// OSD-F2: reach is the VRR module's one check (vrr::NvProgramScope: scope values, override, NVIDIA's gate), and the headline
+// word and the change row take the same value (OsdVrrOn), so no part of the view says "VRR" where the row does not
+inline bool OsdVrrOn(bool vrr, int reach) { return reach < 0 ? vrr : reach >= 2; }
 inline std::wstring OsdVrrText(const OsdSources& s)
 {
     if (!s.vrrKnown) return {};
-    if (s.vrrReach < 0) return s.vrr ? L"VRR on (your setting)" : L"VRR off (your setting)";
-    return s.vrrReach == 0 ? L"VRR off" : s.vrrReach >= 2 ? L"VRR on" : s.vrr ? L"VRR: fullscreen only" : L"VRR: fullscreen only, not this window";
+    if (s.vrrReach < 0) return OsdVrrOn(s.vrr, s.vrrReach) ? L"VRR on (your setting)" : L"VRR off (your setting)";
+    return s.vrrReach == 0 ? L"VRR off" : OsdVrrOn(s.vrr, s.vrrReach) ? L"VRR on" : s.vrr ? L"VRR: fullscreen only" : L"VRR: fullscreen only, not this window";
 }
 inline std::vector<OsdSeg> OsdDisplayRow(const OsdSources& s)
 {
@@ -166,7 +169,7 @@ inline std::vector<OsdSeg> OsdDisplayRow(const OsdSources& s)
 // every frame). Its BT.2390 / ST 2094-10 / Spline curves (types 5-7) return the input unchanged when the content peak is at or
 // below the target (MPC-VR ps_hdr10_tonemap.hlsl "displayMaxNits >= ..." and hdr_tone_mapping_spline.hlsl "P <= D"), so a
 // video peak (MaxCLL, else the mastering peak) at or below its nits adds ", video fits"; its global curves (1-4) always reshape.
-// No method word for Dolby Vision when MPC-VR's Dolby Vision method is its own (L1 metadata PushMPC cannot see decides).
+// No method word and no "video fits" for Dolby Vision when MPC-VR's Dolby Vision method is its own (L1 metadata PushMPC cannot see decides).
 // Tone map off: "HDR pass-through", + "the display handles the rest (video up to 4000 nits, display 1000)" when the video's peak
 // is above the display's peak (the display tone-maps or clips, HGIG). HDR in, SDR out: who converts (the connected route).
 // SDR->HDR: "boost Medium" (the headline names the conversion: the same bool shows it there). Type names: MPC-VR's PropPage list
@@ -177,9 +180,10 @@ inline std::wstring OsdHdrText(const OsdFacts& f, const OsdSources& s = {})
     if (!f.hdrOut) return f.toSdrByUs ? L"HDR→SDR by PushMPC" : L"HDR→SDR by the renderer";
     const int video = s.maxCll > 0 ? s.maxCll : s.masteringNits, disp = int(std::lround(s.peakNits)), type = s.vrToneMapType, nits = s.vrToneMapNits;
     if (type > 0 && nits > 0) {
-        const std::wstring how = s.dvProfile > 0 && s.vrDvOwn ? std::wstring() : OsdWord({ { 1, L"ACES" }, { 2, L"Reinhard" }, { 3, L"Hable" }, { 4, L"Mobius" }, { 5, L"BT.2390" }, { 7, L"Spline" } }, type);
+        const bool dvOwn = s.dvProfile > 0 && s.vrDvOwn;   // OSD-F2: its Dolby Vision method follows L1 metadata: no method word, no "fits"
+        const std::wstring how = dvOwn ? std::wstring() : OsdWord({ { 1, L"ACES" }, { 2, L"Reinhard" }, { 3, L"Hable" }, { 4, L"Mobius" }, { 5, L"BT.2390" }, { 7, L"Spline" } }, type);
         return L"MPC-VR tone-maps to " + std::to_wstring(nits) + L" nits" + (how.empty() ? L"" : L" (" + how + L")")
-             + (video > 0 && video <= nits && type >= 5 && type <= 7 ? L", video fits" : L"");
+             + (!dvOwn && video > 0 && video <= nits && type >= 5 && type <= 7 ? L", video fits" : L"");
     }
     if (video > 0 && disp > 0 && video > disp)
         return L"HDR pass-through, the display handles the rest (video up to " + std::to_wstring(video) + L" nits, display " + std::to_wstring(disp) + L")";

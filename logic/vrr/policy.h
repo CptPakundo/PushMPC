@@ -396,6 +396,7 @@ struct NvDrsIo {
     virtual void* Create(const std::wstring& name, const std::wstring& app) = 0;
     virtual bool DeleteProfile(void* prof) = 0;
     virtual bool Save() = 0;
+    virtual void* Global() { return nullptr; }                                           // the global profile (nullptr: not read)
 };
 // the facts of a profile (prof nullptr: none, f.found false); false when unreadable
 inline bool NvFacts(NvDrsIo& io, void* prof, NvProfileFacts& f, uint32_t& settings)
@@ -405,6 +406,30 @@ inline bool NvFacts(NvDrsIo& io, void* prof, NvProfileFacts& f, uint32_t& settin
     f.found = true;
     NvRead g; f.gated = f.predefined && io.Read(prof, kNvVrrGateId, g) && g.own && g.value == 0;
     return true;
+}
+// THE G-SYNC check for one program (StateNv below = the windowed-VRR feature's state, and the filter's live probe): the scope
+// its profile's two values give (0 off, 1 fullscreen only, 2 fullscreen and windowed; -1 none: driver default 1), 0 when
+// NVIDIA's gate holds (gated, R8) or a G-SYNC override other than ALLOW (NVIDIA's MPC profile ships FORCE_OFF) applies
+inline int NvProgramScope(int mode, int request, int appOverride, bool gated)
+{
+    return gated || (appOverride >= 0 && appOverride != int(kNvAppOverrideWritten)) ? 0 : NvScope(mode, request);
+}
+// a program's profile as the driver applies it: facts + the three values (the profile's own, else the global profile's)
+struct NvProgram { bool readable = false, own = false; NvProfileFacts f; int mode = -1, request = -1, appOverride = -1;
+                   int Scope() const { return NvProgramScope(mode, request, appOverride, f.gated); } };
+inline NvProgram ReadNvProgram(NvDrsIo& io, void* prof)
+{
+    NvProgram p; uint32_t settings = 0;
+    if (!NvFacts(io, prof, p.f, settings)) return p;
+    p.readable = true;
+    void* glob = io.Global(); int owned = 0;
+    auto value = [&](uint32_t id) {
+        NvRead r;
+        if (prof && io.Read(prof, id, r) && r.own) { ++owned; return int(r.value); }
+        return glob && io.Read(glob, id, r) && r.own ? int(r.value) : -1;
+    };
+    p.mode = value(kNvVrrModeId); p.request = value(kNvVrrRequestId); p.own = owned == 2; p.appOverride = value(kNvVrrAppOverrideId);
+    return p;
 }
 struct NvBackupStore {
     virtual ~NvBackupStore() = default;
@@ -585,15 +610,12 @@ inline int StateNv(NvDrsIo& io, const std::vector<NvTarget>& targets, const std:
         if (!t.p || !*t.p->exe) continue;
         const bool host = IEq(t.p->exe, hostExe); sawHost = sawHost || host;
         void* prof = io.Find(t.p->exe);
-        NvProfileFacts f; uint32_t settings = 0;
-        if (!NvFacts(io, prof, f, settings)) { if (host) state = 0; continue; }
-        if (f.gated) { if (host) state = 0; continue; }   // 2 / 2 + ALLOW under the gate is still fixed refresh (R8)
-        const NvPlan plan = PlanNv(*t.p, f, L"");
-        const bool hostReads = host && prof && !f.isGlobalOrBase;
+        const NvProgram g = ReadNvProgram(io, prof);
+        if (!g.readable || g.f.gated) { if (host) state = 0; continue; }   // 2 / 2 + ALLOW under the gate is still fixed refresh (R8)
+        const NvPlan plan = PlanNv(*t.p, g.f, L"");
+        const bool hostReads = host && prof && !g.f.isGlobalOrBase;
         if (!hostReads && plan.kind != NvPlanKind::UseOwn && plan.kind != NvPlanKind::WriteIntoNvidia) { if (host) state = 0; continue; }
-        NvRead m, q, o; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q); io.Read(prof, kNvVrrAppOverrideId, o);
-        if (!m.own || !q.own || m.value != kNvWritten || q.value != kNvWritten) state = 0;
-        if (o.own && o.value != kNvAppOverrideWritten) state = 0;   // a G-SYNC override (e.g. NVIDIA's FORCE_OFF) blocks it
+        if (!g.own || g.Scope() != 2) state = 0;   // its own 2 / 2, no override blocking it (e.g. NVIDIA's FORCE_OFF)
     }
     return sawHost ? state : 0;   // the host not among the targets: not known to be set
 }

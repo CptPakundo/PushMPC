@@ -36,6 +36,7 @@
 #include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
+#include "../../platform/gpu/nvidia/drs_profile.h"   // NvApiIo: the VRR module's driver reader (one reader for state + probe)
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -1988,7 +1989,7 @@ template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken,
 // used: VRR counts as active when FreeSync is on and usable in the applied mode and MPC-HC's window covers its monitor
 // (FreeSync engages for fullscreen flip presentation). Also asked when NVAPI does not know the display (a display on
 // an AMD card next to an NVIDIA one). Intel and others: no public state: fixed refresh is assumed, and said so.
-struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1, reach = -1; std::wstring how;
+struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, appOverride = -1, scope = 1, reach = -1; bool gated = false; std::wstring how;
                   bool running = false, amd = false, amdSupported = false, amdUsable = false; };   // raw facts too: vsplugin's vrr_probe.h decides through pm::vrr
 // AMD FreeSync as ADL answers it (PushFPS PushFreeSync.h pushFreeSyncFrom): capStatus / stateStatus ADL return codes
 // (0 = ADL_OK; a display without FreeSync makes the driver refuse the capability query), caps the capability bits
@@ -2019,21 +2020,15 @@ inline void VrrDecideAmd(VrrProbe& p, const FreeSyncState& f, bool fullscreen)
     else if (!f.switchedOn) p.how = L"FreeSync is off in AMD Software";
     else p.how = L"FreeSync engages in fullscreen and the player is windowed (AMD driver)";
 }
-inline constexpr int kNvVrrScopeDefault = 1;   // the driver default of both values: fullscreen only
-// the effective G-SYNC scope from the profile's two values (-1 = not set anywhere: driver default)
-inline int VrrScope(int mode, int request)
-{
-    const int m = mode < 0 ? kNvVrrScopeDefault : std::clamp(mode, 0, 2), r = request < 0 ? kNvVrrScopeDefault : std::clamp(request, 0, 2);
-    return std::min(m, r);
-}
 // the decision itself (separate so the headless check can run it): capable = the monitor can do VRR in its mode
 inline void VrrDecide(VrrProbe& p, bool capable, bool running, bool fullscreen)
 {
-    p.scope = VrrScope(p.mode, p.request);
+    p.scope = vrr::NvProgramScope(p.mode, p.request, p.appOverride, p.gated);   // the VRR module's one check (gate, override, scope)
     const bool covers = p.scope == 2 || (p.scope == 1 && fullscreen);
     const wchar_t* other = running ? L"; VRR running for another program" : L"";
-    const std::wstring values = std::format(L"NVIDIA profile: application mode {}, global mode {}", p.mode < 0 ? std::wstring(L"default") : std::to_wstring(p.mode),
-                                            p.request < 0 ? std::wstring(L"default") : std::to_wstring(p.request));
+    auto v = [](int x) { return x < 0 ? std::wstring(L"default") : std::to_wstring(x); };
+    const std::wstring values = std::format(L"NVIDIA profile: application mode {}, global mode {}, override {}{}", v(p.mode), v(p.request), v(p.appOverride),
+                                            p.gated ? L", NVIDIA's gate keeps G-SYNC off" : L"");
     p.active = capable && covers;
     p.reach = capable ? p.scope : 0;
     if (p.active)
@@ -2044,57 +2039,22 @@ inline void VrrDecide(VrrProbe& p, bool capable, bool running, bool fullscreen)
     else p.how = std::format(L"G-SYNC is fullscreen-only and the player is windowed ({}){}", values, other);
 }
 namespace detail {
-// the DWORD value of a driver setting for this program's profile, else the global profile; -1 = not found / no NVAPI
-inline void DrsRead(NvQuery q, const std::wstring& exe, int& mode, int& request)
-{
-    mode = request = -1;
-    using Fn0 = int(__cdecl*)(void**);
-    using Fn1 = int(__cdecl*)(void*);
-    using FnProf = int(__cdecl*)(void*, void**);
-    using FnFind = int(__cdecl*)(void*, wchar_t*, void**, DrsApplication*);
-    using FnGet = int(__cdecl*)(void*, void*, uint32_t, DrsSetting*);
-    auto create = reinterpret_cast<Fn0>(q(0x0694D52E)); auto load = reinterpret_cast<Fn1>(q(0x375DBD6B));
-    auto global = reinterpret_cast<FnProf>(q(0x617BFF9F)); auto find = reinterpret_cast<FnFind>(q(0xEEE566B2));
-    auto get = reinterpret_cast<FnGet>(q(0x73BF8338)); auto destroy = reinterpret_cast<Fn1>(q(0xDAD9CFF8));
-    if (!create || !load || !global || !find || !get || !destroy) return;
-    void* session = nullptr;
-    if (create(&session) != 0 || !session) return;
-    if (load(session) == 0) {
-        void* app = nullptr; void* glob = nullptr;
-        auto* a = new DrsApplication{}; a->version = uint32_t(sizeof(DrsApplication)) | (1u << 16);
-        std::wstring name = exe; name.resize(std::min<size_t>(name.size(), 2047));
-        std::vector<wchar_t> buf(name.begin(), name.end()); buf.push_back(0);
-        if (find(session, buf.data(), &app, a) != 0) app = nullptr;
-        global(session, &glob);
-        auto* st = new DrsSetting{};
-        auto read = [&](uint32_t id) -> int {
-            for (void* prof : { app, glob }) {
-                if (!prof) continue;
-                *st = {}; st->version = uint32_t(sizeof(DrsSetting)) | (1u << 16);
-                if (get(session, prof, id, st) == 0 && st->type == 0) return int(st->current.dword);
-            }
-            return -1;
-        };
-        mode = read(0x1194F158); request = read(0x1094F1F7);
-        delete st; delete a;
-    }
-    destroy(session);
-}
-// DrsRead kept for 10 s (fast start): loading the driver's profile database takes 100-250 ms, and a connection asks for
-// the display three times within a second; a change in the NVIDIA Control Panel shows within 10 s
-inline void DrsReadCached(NvQuery q, const std::wstring& exe, int& mode, int& request)
+// the player's program as the VRR module reads it (vrr::ReadNvProgram over NvApiIo), kept for 10 s (fast start): loading the
+// driver's profile database takes 100-250 ms, and a connection asks for the display three times within a second; a change
+// in the NVIDIA Control Panel or by PushMPC's windowed-VRR apply shows within 10 s
+inline vrr::NvProgram NvProgramCached(const std::wstring& exe)
 {
     static std::mutex lock;
     static ULONGLONG at = 0;
-    static int cachedMode = -1, cachedRequest = -1;
+    static vrr::NvProgram cached;
     static std::wstring cachedExe;
     std::lock_guard<std::mutex> lk(lock);
-    const ULONGLONG now = GetTickCount64();
-    if (!at || now - at >= 10000 || cachedExe != exe) {
-        DrsRead(q, exe, cachedMode, cachedRequest);
+    if (!at || GetTickCount64() - at >= 10000 || cachedExe != exe) {
+        cached = {}; const nvp::Api a = nvp::Load(); void* s = nullptr;
+        if (a.ok() && a.create(&s) == 0 && s) { if (a.load(s) == 0) { NvApiIo io(a, s); cached = vrr::ReadNvProgram(io, io.Find(exe)); } a.destroy(s); }
         at = GetTickCount64(); cachedExe = exe;
     }
-    mode = cachedMode; request = cachedRequest;
+    return cached;
 }
 // AMD Display Library, as PushFPS's PushAmdAdl.h: structure layouts and entry points from AMD's public ADL interface
 // (GPUOpen display-library adl_structures.h / adl_defines.h, MIT; no SDK file shipped). System32 copy only, pinned,
@@ -2223,7 +2183,8 @@ inline VrrProbe ProbeVrr(HWND wnd, const MONITORINFOEXW& mi, bool nvidia)
     if (getCaps) { Caps c{}; c.version = uint32_t(sizeof(Caps)) | (1u << 16); c.size = uint16_t(sizeof(Caps)); c.infoType = 0x1002;
                    if (getCaps(id, &c) == 0 && (c.valid & 1u)) p.caps = (c.data[0] & 1u) && (c.data[0] & 16u); }
     wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    detail::DrsReadCached(q, exe, p.mode, p.request);
+    const vrr::NvProgram np = detail::NvProgramCached(exe);
+    p.mode = np.mode; p.request = np.request; p.appOverride = np.appOverride; p.gated = np.f.gated;
     RECT wr{}; bool fullscreen = false;
     if (wnd && GetWindowRect(wnd, &wr)) fullscreen = wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
     // the prediction for OUR window (G-SYNC is possible or running on the display, and the profile's scope covers the
