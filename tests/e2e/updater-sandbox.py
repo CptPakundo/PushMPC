@@ -169,7 +169,7 @@ try:
         expect(case, f'apply exit {rc}', (r.returncode if r else upd('--apply', fd)) == rc)
         if r and 'DisplayName' not in apps0: print(f'{case} NOT ASSERTED --no-register (no Apps entry in this hive)')
         elif r: expect(case, '-NoRegister reached the updater: the Apps entry kept its version and size', reg(key=APPS) == apps0)
-        log = open(os.path.join(INS, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read()[log0:]
+        log = open(os.path.join(INS, 'logs', 'updater.log'), 'rb').read()[log0:].decode('utf-8', 'replace')   # log0 counts bytes (CRLF lines)
         vers = {u: open(os.path.join(INS, u, 'unit.txt')).read().split()[1] for u in after}
         expect(case, f'units {after}', vers == after)
         expect(case, 'pending.json gone', not os.path.exists(os.path.join(INS, 'pending.json')))
