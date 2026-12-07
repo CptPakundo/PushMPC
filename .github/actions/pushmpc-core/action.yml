@@ -349,7 +349,7 @@ runs:
     - name: Compiler cache key
       id: sccache-key
       shell: bash
-      run: echo "key=pushmpc-sccache-core-$PUSHFPS_COMMIT-${{ hashFiles('repo/pushmpc/**', 'repo/patches/**', 'repo/scripts/engine-pin.json', 'repo/scripts/engine-tree.ps1', 'repo/filter/**', 'repo/updater/**', 'repo/vsplugin/**') }}" >> "$GITHUB_OUTPUT"
+      run: echo "key=pushmpc-sccache-core-$PUSHFPS_COMMIT-${{ hashFiles('repo/pushmpc/**', 'repo/logic/**', 'repo/platform/**', 'repo/patches/**', 'repo/scripts/engine-pin.json', 'repo/scripts/engine-tree.ps1', 'repo/filter/**', 'repo/updater/**', 'repo/vsplugin/**') }}" >> "$GITHUB_OUTPUT"
 
     - name: Restore the compiler cache
       id: sccache-cache

@@ -12,7 +12,7 @@ name: mpv-native
 on:
   push:
     branches: ['track/mpv-native', 'track/mpv-native-*', 'track/linuxgpu']
-    paths: ['mpvnative/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/src/**', 'vsplugin/stub/**', 'pmml/**', '.github/workflows/mpv-native.yml', '.github/workflows/nvl-kernels.yml']
+    paths: ['logic/**', 'mpvnative/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/src/**', 'vsplugin/stub/**', 'pmml/**', '.github/workflows/mpv-native.yml', '.github/workflows/nvl-kernels.yml']
   # release.yml builds the release's native hook, mpv and the Plex proxy through this workflow (artifacts
   # mpvnative-hook-<runner>, mpvnative-windows, plexnative)
   workflow_call:

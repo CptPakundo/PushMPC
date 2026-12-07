@@ -16,10 +16,10 @@ name: vsplugin-portable
 
 on:
   push:
-    paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-portable.yml',
+    paths: ['logic/**', 'vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-portable.yml',
             'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*', 'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp']
   pull_request:
-    paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*',
+    paths: ['logic/**', 'vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*',
             'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp']
   workflow_dispatch:
 

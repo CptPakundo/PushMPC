@@ -17,7 +17,7 @@ name: mpv-native-arm64
 on:
   push:
     branches: ['track/vendor-arm64', 'track/vendor-arm64-*']
-    paths: ['mpvnative/**', 'vsplugin/engines/**', 'vsplugin/src/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/nvidia-vfx-*', '.github/workflows/mpv-native-arm64.yml', '.github/workflows/pmml-qdq.yml']
+    paths: ['logic/**', 'mpvnative/**', 'vsplugin/engines/**', 'vsplugin/src/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/nvidia-vfx-*', '.github/workflows/mpv-native-arm64.yml', '.github/workflows/pmml-qdq.yml']
   workflow_call:
   workflow_dispatch:
 
