@@ -74,7 +74,7 @@ inline std::filesystem::path animeSrRuntime() {
         for (fs::path p = fs::path(path).parent_path(); !p.empty() && p != p.root_path(); p = p.parent_path())
             if (ok(p / L"pmml")) return p / L"pmml";
     }
-    if (const wchar_t* la = _wgetenv(L"LOCALAPPDATA"); la && ok(fs::path(la) / L"PushMPC" / L"pmml")) return fs::path(la) / L"PushMPC" / L"pmml";
+    if (const wchar_t* la = _wgetenv(L"LOCALAPPDATA"); la && *la && ok(fs::path(pm::DataRootWin(la)) / L"pmml")) return fs::path(pm::DataRootWin(la)) / L"pmml";
     return {};
 }
 
@@ -146,7 +146,7 @@ public:
         o.runtimeDir = rt.string();
         o.graphsDir = (rt / L"graphs").string();
         wchar_t la[MAX_PATH]{};
-        if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) o.cacheDir = (std::filesystem::path(la) / L"PushMPC" / L"pmml-cache").string();
+        if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) o.cacheDir = (std::filesystem::path(pm::DataRootWin(la)) / L"pmml-cache").string();
         const std::string backend = animeSrBackend(rt, rtx_);
         if (rt.empty() || backend.empty() || !pmml::Backend::parse(backend, &o.backend)) { error_ = "no pmml runtime with a GPU backend"; return false; }
         o.model = animeSrModelId(model_);

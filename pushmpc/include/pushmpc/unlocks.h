@@ -17,6 +17,7 @@
 #include <cwctype>
 #include <string>
 #include "pm_root.h"
+#include "pm_names_c.h"   // PM_kProductName_W for the labels
 
 namespace pmu {
 
@@ -37,7 +38,7 @@ inline const wchar_t* UnlockLabel(Unlock u)
 {
     static const wchar_t* n[] = { L"RTX VSR on GTX 16 (Turing kernels, NGX gate bypass)", L"RTX VSR + RTX Video HDR on RX 7000 / 9000 (ZLUDA)",
         L"XeSS frame generation (headless swap chain)", L"Intel VPL AI frame interpolation", L"Intel VPL AI super resolution",
-        L"NVIDIA optical flow + PushMPC warp frame generation", L"FSR 4.1 INT8 upscaling (RX 6000 / 7000)", L"Subtitle Hold on while burned-in text is found",
+        L"NVIDIA optical flow + " PM_kProductName_W L" warp frame generation", L"FSR 4.1 INT8 upscaling (RX 6000 / 7000)", L"Subtitle Hold on while burned-in text is found",
         L"Intel XeSS super resolution", L"Intel Video Super Resolution (driver video processor)",
         L"DLSS frame generation on RTX 20 / GTX 16 (community port sdli1995/dlssg_for_sm86, SM75 kernels)",
         L"DLSS frame generation on RTX 30 (community port sdli1995/dlssg_for_sm86)",

@@ -68,6 +68,8 @@ function literals(tab, strict) {
         out.push({ id: e.id, s: e.value });
         const c = gen.cEsc(e.value);
         if (c !== e.value) out.push({ id: e.id, s: c });
+        // a home-relative root ("~/...") is composed in code as <home> / "...": the part after "~/" is the name too
+        if (e.value.startsWith('~/')) out.push({ id: e.id, s: e.value.slice(2) });
     }
     for (const n of tab.env.names) out.push({ id: 'env', s: n });
     return out;

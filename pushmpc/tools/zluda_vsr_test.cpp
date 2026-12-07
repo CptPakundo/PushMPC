@@ -265,7 +265,7 @@ void TestRefusals()
     touch(root / "runtime" / "nvidia-vfg" / "nvngx_vsr.dll");
     Check(pmz::FindVsr(rt).find(L"nvidia-vfg") != std::wstring::npos, "files: the Video Effects copy when it is the only one");
     touch(root / "runtime" / "zluda-vsr" / "nvngx_vsr.dll");
-    Check(pmz::FindVsr(rt).find(L"zluda-vsr") != std::wstring::npos, "files: PushMPC's own AMD copy first");
+    Check(pmz::FindVsr(rt).find(L"zluda-vsr") != std::wstring::npos, "files: the product's own AMD copy first");
     std::filesystem::remove_all(root, ec);
 
     printf("[unlock ZludaVsr]\n");
