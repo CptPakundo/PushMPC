@@ -366,11 +366,14 @@ have it.
 
 ## HDR, scene cuts and G-SYNC
 
-**HDR video.** HDR10, HDR10+ and HLG stay HDR. In MPC-HC, Dolby Vision (profiles 7 and 8) is processed
-through its HDR10 base layer and its Dolby Vision data stays with every frame. Setup sets MPC Video Renderer so that only content brighter than your display is toned down, and puts your old settings back
+**HDR video.** HDR10, HDR10+ and HLG stay HDR. In MPC-HC, Dolby Vision profiles 7 and 8 are processed
+through the standard HDR picture inside them, and profile 5 is converted to HDR10 frame by frame. MPC Video Renderer
+uses the Dolby Vision data only when its "prefer Dolby Vision" option is on; otherwise it shows the HDR10 picture, just
+as MPC-HC does without PushMPC. Setup sets MPC Video Renderer so that only content brighter than your display is toned down, and puts your old settings back
 when you uninstall.
 
-**HDR video on an SDR display.** MPC Video Renderer converts it to fit your screen. In mpv 0.39 and newer, PushMPC
+**HDR video on an SDR display.** MPC Video Renderer converts it to fit your screen. In MPC-HC, PushMPC passes on
+how bright each scene is (from HDR10+ or Dolby Vision), so the conversion follows each scene. In mpv 0.39 and newer, PushMPC
 reads each video's colour (SDR, HDR10 or HLG) from its very first frame.
 
 **Scene cuts.** At a hard cut, frame generation would blend two shots into a smear. PushMPC spots cuts and lets the new

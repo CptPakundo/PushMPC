@@ -13,9 +13,11 @@
 //   generation admission (PushMPC M2c).
 // - While pushcore opens or reloads, the source frames are converted and delivered at the source rate.
 // - The output size and format follow pushcore (dynamic media type change on the sample, QueryAccept first).
-// Pass-through: anything else (not NVIDIA, pushcore missing/version skew, switch off, interlaced, Dolby Vision RPU,
-// another renderer) connects in the source format and copies the frames through; at run time a fault switches to the
-// source format on D3D11 samples. The reason is in the log, the property page and the status line.
+// Pass-through: anything else (not NVIDIA, pushcore missing/version skew, switch off, interlaced, Dolby Vision profile 5
+// without pushcore's conversion, another renderer) connects in the source format and copies the frames through; at run
+// time a fault switches to the source format on D3D11 samples. The reason is in the log, the property page and the
+// status line. Dolby Vision 7 / 8 and HDR10+ are processed through their HDR10 (or HLG) base layer; profile 5 is
+// converted per frame by pushcore.
 #include <streams.h>
 #include <initguid.h>
 #include <dvdmedia.h>
@@ -72,6 +74,7 @@
 #include "PushMpcPassConvert.h"     // pass-through CPU conversions (YUY2, RGB32) for renderers that refuse NV12 / P010
 #include "PushMpcReload.h"          // F-T1: the settings reload on its own thread, bounded, never beside a close
 #include "PushMpcAdmission.h"       // round 6: FG admission and a hold compose (HoldExcuse)
+#include "PushMpcSideTraceWire.h"    // the per-sample side data trace (PUSHMPC_SIDE_TRACE) and the Dolby Vision RPU rule
 #include "PushMpcNrWire.h"          // Neural Rendering's Auto presets: the dials to pushcore, SameGraph's NR part
 #include "PushMpcPacing.h"          // P71: the Deliver lead from the window's display, the late rule per pair
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
@@ -1315,7 +1318,9 @@ class CPushMpcFilter;
 
 // ------------------------------------------------------------------------------------------------ D3D11 sample + allocator
 // Side data (IMediaSideData, LAV's contract) travels with the sample: HDR mastering metadata and content light level
-// for MPC-VR's HDR passthrough/tone mapping, Dolby Vision and the rest in pass-through.
+// for MPC-VR's HDR passthrough/tone mapping; HDR10+ and the Dolby Vision RPU go on every processed sample (a generated
+// frame carries the earlier source frame's), except where the RPU no longer fits the picture: profile 5 (converted,
+// ToP5Output) and an HLG base converted to PQ (pm::DvRpuRule); the 3D offset as it came.
 static const GUID* const kSideGuids[] = { &IID_MediaSideDataHDR, &IID_MediaSideDataHDRContentLightLevel, &IID_MediaSideDataHDR10Plus,
     &IID_MediaSideDataDOVIMetadataV2, &IID_MediaSideDataDOVIRPU, &IID_MediaSideData3DOffset };
 struct SideData {
@@ -5001,7 +5006,12 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
                 // generated frame carries its real frame's), so MPC-VR's own Dolby Vision handling (reshaping, L1/L2
                 // trims, with "prefer Dolby Vision") applies to the processed frames as it would to the decoded ones;
                 // without "prefer Dolby Vision" MPC-VR plays the HDR10 base with its static metadata, as stock does.
-                Log("Dolby Vision RPU with an HDR10 base layer: processed as HDR10, the RPU is passed on every sample");
+                // Profile 8.4 (HLG base): pushcore turns the HLG picture into HDR10 PQ, which the RPU does not describe:
+                // it is removed from those output samples (pm::DvRpuRule in the copier).
+                DXVA2_ExtendedFormat exb; exb.value = m_inCtrl;
+                Log(exb.VideoTransferFunction == kTransHLG
+                    ? "Dolby Vision RPU with an HLG base layer: processed as HDR10 (HLG converted to PQ), the RPU is removed from the HDR10 output samples"
+                    : "Dolby Vision RPU with an HDR10 base layer: processed as HDR10, the RPU is passed on every sample");
             }
         }
         if (m_mode == Mode::Warmup && InputHdr()) StartOpen(pIn);
@@ -5137,6 +5147,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
             {
                 // this source frame's side data (HDR10 static, HDR10+ dynamic, Dolby Vision RPU) for its outputs
                 SideData sd; sd.CopyFrom(pIn, true);
+                if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "in", rtStart, &rtStart, sd.m);   // as the decoder gave it
                 if (m_dvP5) ToP5Output(sd);
                 if (sd.m.empty()) sd = m_hdrSide;
                 std::lock_guard<std::mutex> sl(m_sideLock);
@@ -5179,6 +5190,7 @@ HRESULT CPushMpcFilter::Receive(IMediaSample* pIn)
     DrawSource(s);
     s->side.CopyFrom(pIn, true); // the source frame's own side data, all of it
     if (m_dvP5) ToP5Output(s->side);
+    if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, "src", rtStart, &rtStart, s->side.m);
     ReadyItem it{ s, rtStart, rtStart + m_atpf, 2, m_inFrames, m_flushGen.load(), Qpc() };
     PushReady(it);
     return S_OK;
@@ -5352,14 +5364,22 @@ void CPushMpcFilter::CopierLoop()
                 // scene's metadata, as its pixels mostly do until the midpoint.
                 std::lock_guard<std::mutex> sl(m_sideLock);
                 auto st = m_sideByPts.upper_bound(fr[i].pts100ns);
-                if (st != m_sideByPts.begin()) s->side = std::prev(st)->second; else s->side = m_hdrSide;
+                const bool hasSrc = st != m_sideByPts.begin();
+                const REFERENCE_TIME srcPts = hasSrc ? std::prev(st)->first : 0;
+                if (hasSrc) s->side = std::prev(st)->second; else s->side = m_hdrSide;
                 FixHdrMin(s->side);
                 if (m_hlgOut.load() && !s->side.m.count(IID_MediaSideDataHDR)) SetHdr10Side(s->side, 1, 1000.0, 0.005, 1000, 0);   // HLG: the BT.2100 reference display
-                if (m_sceneCll.load()) SceneMaxCll(s->side);
+                if (m_sceneCll.load()) SceneMaxCll(s->side);   // reads Dolby Vision L1 before a strip below
+                if (pm::DvRpuRule(m_dvP5, m_hlgOut.load()) == pm::DvRpu::StripHlgBase) {
+                    // Dolby Vision 8.4: the RPU describes the HLG base, the picture is PQ now (profile 5 lost it at submit)
+                    s->side.m.erase(IID_MediaSideDataDOVIMetadataV2);
+                    s->side.m.erase(IID_MediaSideDataDOVIRPU);
+                }
                 if (!hdrIn && m_itmOn.load() && IsHdrFmt(s->fmt.fmt)) {   // SDR shown as HDR10: the curve's static metadata
                     std::lock_guard<std::mutex> il(m_itmLock);
                     for (const auto& kv : m_itmSide.m) s->side.m[kv.first] = kv.second;
                 }
+                if (FILE* tf = pm::SideTraceFile()) pm::TraceSide(tf, fr[i].kind == PUSHCORE_FRAME_REAL ? "real" : "gen", fr[i].pts100ns, hasSrc ? &srcPts : nullptr, s->side.m);
             }
             const uint32_t mult = std::max<uint32_t>(1, m_mult);
             const REFERENCE_TIME srcStep = PairStep(fr[i].pts100ns, fr[i].kind == PUSHCORE_FRAME_REAL ? 0 : 1);

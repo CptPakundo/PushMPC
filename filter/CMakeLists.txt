@@ -142,6 +142,15 @@ target_compile_definitions(late_reload_host PRIVATE UNICODE _UNICODE NOMINMAX)
 target_compile_options(late_reload_host PRIVATE /W3 /EHsc /O2 /utf-8)
 target_link_libraries(late_reload_host PRIVATE strmiids ole32 user32 advapi32 shell32)
 
+# Offscreen host for test runs on real files (tools/sink_host.cpp): the build's filter (no registration) into a sink
+# renderer of its own that draws nothing and opens no window; with a side trace file it records the filter's side data.
+# Run it only through tools/sink_host_run.ps1 (backs up and puts back the registry key and the filter's logs folder).
+add_executable(sink_host tools/sink_host.cpp)
+set_target_properties(sink_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+target_include_directories(sink_host PRIVATE "${PUSHMPC_MPCVR_DIR}/Include")
+target_compile_options(sink_host PRIVATE /W3 /EHsc /O2 /utf-8)
+target_link_libraries(sink_host PRIVATE baseclasses strmiids winmm ole32 oleaut32 user32 advapi32 shell32 uuid)
+
 # The pass-through's CPU conversions (src/PushMpcPassConvert.h: YUY2, RGB32 for renderers that refuse NV12 / P010)
 add_executable(pass_convert_test tools/pass_convert_test.cpp)
 set_target_properties(pass_convert_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")

@@ -43,8 +43,12 @@ sets itself up for your graphics card and display.
   saved settings with Subtle or Balanced there mean Light or Medium). With an older PushMPC engine the four named choices
   run the engine's own default look, and the status says so. Settings imported from PushFPS keep their exact look. The
   old Clean up setting still works (On means Custom).
-- HDR10, HDR10+ and HLG stay HDR, and in MPC-HC Dolby Vision (profiles 7 and 8) keeps its Dolby Vision data. On an
-  SDR display, HDR video is converted to fit your screen.
+- HDR10, HDR10+ and HLG stay HDR, and in MPC-HC Dolby Vision (profiles 7 and 8) keeps its Dolby Vision data;
+  profile 5 is converted to HDR10 frame by frame. MPC Video Renderer uses the Dolby Vision data only when its "prefer
+  Dolby Vision" option is on; otherwise it shows the HDR10 picture, as plain MPC-HC does. On an SDR display, HDR video
+  is converted to fit your screen, and in MPC-HC the HDR10+ and Dolby Vision scene brightness guides it.
+- Dolby Vision with an HLG picture (profile 8.4): its Dolby Vision data is no longer passed on after the picture is
+  turned into HDR10, so MPC Video Renderer does not apply it to a picture it does not describe.
 - Subtitle Hold keeps subtitles that are burned into the picture steady.
 - Steady logos (HUD Lock): channel logos, scoreboards, tickers and other graphics that stay put are taken from the
   real frame in every smoothed frame, so they stay sharp and still while the picture behind them moves. Auto (the
