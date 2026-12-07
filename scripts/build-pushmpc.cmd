@@ -4,6 +4,9 @@ rem pushcore_session_edit, pushcore, pushcore_harness, the shader targets.
 rem   build-pushmpc.cmd <targets...>      for example: build-pushmpc.cmd pushcore_dll pushcore_gpu_harness
 rem   build-pushmpc.cmd release [more]    what a release ships (as release.yml): the target pushmpc_release = every
 rem                                       shader target, pushcore_dll, pushcore_hip_preflight, pushcore_gpu_harness
+rem   build-pushmpc.cmd filter            the filter (repo filter\): <tree>\bin\PushMpcFilter.ax, PushMpcExit.dll, the test
+rem                                       executables in <tree>; default tree <repo>\filter\build; more CMake options in
+rem                                       PUSHMPC_FILTER_CMAKE_ARGS (for example -DPUSHMPC_MPCVR_DIR=<MPC Video Renderer source>)
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and
 rem <base>\build (PUSHMPC_BUILD_DIR) side by side, one <base> per checkout.
 rem A new build tree is configured for pushcore only, as release.yml does (no PushFPS app, Qt or streaming clients), so
@@ -23,10 +26,16 @@ if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%REPO%\PushFPS
 rem one build per branch tip (user rule 12-07): with PUSHMPC_TIP_ROOT set, the default tree is <tip root>\<branch, / as ->\core
 rem and a rebuild of the same branch reuses it; tests run only on a tree whose stamp matches (scripts\build-stamp.ps1 -Check)
 if not defined PUSHMPC_BUILD_DIR if defined PUSHMPC_TIP_ROOT for /f "usebackq delims=" %%b in (`git -C "%REPO%" branch --show-current`) do set "_TIPB=%%b"
-if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\core"
+set _COMP=core
+if /i "%~1"=="filter" set _COMP=filter
+if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\%_COMP%"
+if not defined PUSHMPC_BUILD_DIR if %_COMP%==filter set PUSHMPC_BUILD_DIR=%REPO%\filter\build
 if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%REPO%\build
 set "DEPS=%PUSHMPC_DEPS%"
 set "CORE=%REPO%\pushmpc"
+rem pmml's ONNX Runtime C API headers (pmml\scripts\fetch_runtime.py --headers lays them out as <deps>\pmml\ort\core\include)
+if not defined PUSHMPC_PMML_ORT_INCLUDE set "PUSHMPC_PMML_ORT_INCLUDE=%DEPS%\pmml\ort\core\include"
+if %_COMP%==filter goto :filter
 rem NVIDIA Optical Flow SDK interface headers (developer builds only, for the DLSS-G comparison; never published):
 rem PUSHMPC_NVOF_SDK = a folder with NvOFInterface\nvOpticalFlowCommon.h and nvOpticalFlowD3D12.h (default <deps>\nvof-sdk)
 if not defined PUSHMPC_NVOF_SDK if exist "%DEPS%\nvof-sdk\NvOFInterface\nvOpticalFlowD3D12.h" set PUSHMPC_NVOF_SDK=%DEPS%\nvof-sdk
@@ -51,8 +60,6 @@ set DOVI=-DVEYRA_ENABLE_LIBDOVI=OFF
 if exist "%DEPS%\libdovi\bin\dolby_vision.dll" set "DOVI=-DVEYRA_ENABLE_LIBDOVI=ON "-DVEYRA_LIBDOVI_ROOT=%DEPS:\=/%/libdovi""
 set VPL=
 if exist "%DEPS%\vpl\lib\vpl.lib" set "VPL="-DPUSHMPC_VPL_ROOT=%DEPS:\=/%/vpl""
-rem pmml's ONNX Runtime C API headers (pmml\scripts\fetch_runtime.py --headers lays them out as <deps>\pmml\ort\core\include)
-if not defined PUSHMPC_PMML_ORT_INCLUDE set "PUSHMPC_PMML_ORT_INCLUDE=%DEPS%\pmml\ort\core\include"
 for %%h in ("%DEPS%\pushflow\ort\build\native\include\dml_provider_factory.h" "%DEPS%\pushflow\dml\include\DirectML.h" "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h") do if not exist %%h (echo build-pushmpc: %%~h missing: AMD DirectML frame generation, RIFE or pmml would not be built & exit /b 1)
 rem the MSVC loop optimiser bug guard for PushFPS's own targets too (cmake\msvc-loop-guard.cmake, no patch hunk needed)
 set "PUSHMPC_CFG="-DPUSHMPC_SOURCE_DIR=%CORE:\=/%" "-DCMAKE_PROJECT_INCLUDE=%REPO:\=/%/cmake/msvc-loop-guard.cmake" "-DVEYRA_DISPLAY_VERSION=%PUSHFPS_DISPLAY_VERSION%" %NVOF_ARG%"
@@ -61,21 +68,29 @@ set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_FIDELITYFX2_ROOT=%SDK_FFX2_ROOT%" "-DVEY
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%CUDART_ROOT:\=/%/include" "-DVEYRA_FIDELITYFX_ROOT=%FFX1_ROOT:\=/%""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_ONNXRUNTIME_ROOT=%DEPS:\=/%/pushflow/ort" "-DVEYRA_DIRECTML_ROOT=%DEPS:\=/%/pushflow/dml" "-DVEYRA_ORT_DML_ROOT=%DEPS:\=/%/pushflow""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_PMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" -DPMML_REQUIRE_PLUGIN_EPS=ON %DOVI% %VPL%"
-rem the build stamp (branch, content of this tree and the engine tree, SDK pins, options) goes into the version resource
-rem (BuildStamp) through the compared options; <build>\pushmpc\build-stamp.json is written only after a green build
-set PUSHMPC_STAMP=
-for /f "usebackq delims=" %%s in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\build-stamp.ps1" -Id -Build "%PUSHMPC_BUILD_DIR%" -Tree "%REPO%" -Engine "%PUSHMPC_PUSHFPS_SRC%"`) do set "PUSHMPC_STAMP=%%s"
-if not defined PUSHMPC_STAMP (echo build-pushmpc: no build stamp & exit /b 1)
-set "PUSHMPC_CFG=%PUSHMPC_CFG% -DPUSHMPC_BUILD_STAMP=%PUSHMPC_STAMP%"
+set "_SRC=%PUSHMPC_PUSHFPS_SRC%"
+set "_SARGS=-Engine "%PUSHMPC_PUSHFPS_SRC%" -Carrier pushmpc\pushcore.dll"
 rem a new tree: pushcore only, with the options release.yml uses (no PushFPS app, Qt or streaming clients)
 set PUSHMPC_CFG_NEW=
-if exist "%PUSHMPC_BUILD_DIR%\build.ninja" goto :configure
+if exist "%PUSHMPC_BUILD_DIR%\build.ninja" goto :stamp
 set "FFMPEG=%DEPS%\vcpkg\installed\x64-windows"
 set PUSHMPC_CFG_NEW=-DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=%FFMPEG%" "-DVEYRA_FFMPEG_ROOT=%FFMPEG%" ^
   -DVEYRA_BUILD_QML_UI=OFF -DVEYRA_BUILD_QT_PROBE=OFF -DVEYRA_ENABLE_EXPERIMENTAL_DLSSNR=ON -DVEYRA_ENABLE_D3D12_DEBUG=OFF ^
   -DVEYRA_ENABLE_REMOTEPLAY=OFF -DVEYRA_ENABLE_MOONLIGHT=OFF -DVEYRA_ENABLE_XBOX=OFF %PUSHMPC_PUSHFPS_CMAKE_ARGS%
-:configure
-call "%~dp0cmake-configure.cmd" "%PUSHMPC_PUSHFPS_SRC%" "%PUSHMPC_BUILD_DIR%" || exit /b 1
+goto :stamp
+:filter
+set "_SRC=%REPO%\filter"
+set "_SARGS=-Carrier bin\PushMpcFilter.ax"
+set "PUSHMPC_CFG=-DCMAKE_BUILD_TYPE=Release %PUSHMPC_FILTER_CMAKE_ARGS%"
+if exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%""
+:stamp
+rem the build stamp (branch, content of this tree, the engine tree and SDK pins for the core, options) goes into the
+rem carrier's version resource (BuildStamp) through the compared options; <build>\build-stamp.json only after a green build
+set PUSHMPC_STAMP=
+for /f "usebackq delims=" %%s in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\build-stamp.ps1" -Id -Build "%PUSHMPC_BUILD_DIR%" -Tree "%REPO%" %_SARGS%`) do set "PUSHMPC_STAMP=%%s"
+if not defined PUSHMPC_STAMP (echo build-pushmpc: no build stamp & exit /b 1)
+set "PUSHMPC_CFG=%PUSHMPC_CFG% -DPUSHMPC_BUILD_STAMP=%PUSHMPC_STAMP%"
+call "%~dp0cmake-configure.cmd" "%_SRC%" "%PUSHMPC_BUILD_DIR%" || exit /b 1
 rem the engine prints these when the DirectML headers are not usable: never let a core drop them silently
 findstr /c:"AMD VFG DirectML is unavailable" /c:"RIFE is unavailable" "%PUSHMPC_BUILD_DIR%\cmake-configure.log" && (echo build-pushmpc: the engine dropped DirectML frame generation or RIFE & exit /b 1)
 rem ccache: paths under the folder that holds the build tree are hashed relative to it, so checkouts laid out alike
@@ -83,8 +98,9 @@ rem (<base>\pushfps and <base>\build) share their hits
 if not defined PUSHMPC_CCACHE_BASEDIR for %%i in ("%PUSHMPC_BUILD_DIR%\..") do set "CCACHE_BASEDIR=%%~fi"
 rem "release": pushmpc_release (pushmpc\CMakeLists.txt), every shader target plus the core and its helpers
 set TARGETS=
-for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% pushmpc_release") else (call set "TARGETS=%%TARGETS%% %%~t")
-cmake --build "%PUSHMPC_BUILD_DIR%" --target %TARGETS% %PUSHMPC_PARALLEL% || exit /b 1
-move /y "%PUSHMPC_BUILD_DIR%\build-stamp.pending.json" "%PUSHMPC_BUILD_DIR%\pushmpc\build-stamp.json" >nul || exit /b 1
+for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% pushmpc_release") else if /i not "%%~t"=="filter" (call set "TARGETS=%%TARGETS%% %%~t")
+if defined TARGETS set "TARGETS=--target%TARGETS%"
+cmake --build "%PUSHMPC_BUILD_DIR%" %TARGETS% %PUSHMPC_PARALLEL% || exit /b 1
+move /y "%PUSHMPC_BUILD_DIR%\build-stamp.pending.json" "%PUSHMPC_BUILD_DIR%\build-stamp.json" >nul || exit /b 1
 echo build-pushmpc: stamp %PUSHMPC_STAMP%
 if defined PUSHMPC_TEST_COPY if exist "%PUSHMPC_BUILD_DIR%\pushmpc\pushcore.dll" xcopy /d /y "%PUSHMPC_BUILD_DIR%\pushmpc\pushcore.dll" "%PUSHMPC_TEST_COPY%\" >nul

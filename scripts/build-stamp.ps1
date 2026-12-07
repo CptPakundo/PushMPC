@@ -1,15 +1,16 @@
 <#
   build-stamp.ps1: the ONE build stamp (writer and check) for every PushMPC build tree.
-    -Id    -Build <dir> -Tree <repo> -Engine <engine tree>   writes <dir>\build-stamp.pending.json, prints the id; the build
-           entry passes the id into the version resource (BuildStamp) and moves the file to <dir>\pushmpc\build-stamp.json
-           only after a green build. Options line = $env:PUSHMPC_CFG; SDK pins = the *_COMMIT lines of <dir>\sdk.env.
+    -Id    -Build <dir> -Tree <repo> [-Engine <engine tree>] -Carrier <file under dir>...   writes
+           <dir>\build-stamp.pending.json, prints the id; the build entry passes the id into the carriers' version resource
+           (BuildStamp) and moves the file to <dir>\build-stamp.json only after a green build. Options line =
+           $env:PUSHMPC_CFG; SDK pins = the *_COMMIT lines of <dir>\sdk.env (core builds).
     -Check -Build <dir or stamp file> [-Tree <repo>]        exit 0 + prints the id when the stamp matches the tree's current
-           state (branch, content of the worktree and the engine tree, the SDK pins the engine names) and the DLL next to it
-           carries the same id; 1 = mismatch (printed), 2 = no stamp.
+           state (branch, content of the worktree, and of the engine tree + the SDK pins it names when the build has one)
+           and every carrier carries the same id; 1 = mismatch (printed), 2 = no stamp.
   Identity of a tree = git write-tree of its whole working state (tracked + untracked, .gitignore honoured) through a
   temporary index, so the real index is never touched; dirty = that tree differs from HEAD's.
 #>
-param([switch]$Id, [switch]$Check, [Parameter(Mandatory)][string]$Build, [string]$Tree = '', [string]$Engine = '')
+param([switch]$Id, [switch]$Check, [Parameter(Mandatory)][string]$Build, [string]$Tree = '', [string]$Engine = '', [string[]]$Carrier = @())
 $ErrorActionPreference = 'Stop'
 
 function Get-TreeState([string]$Repo) {
@@ -33,30 +34,35 @@ function Get-StampId($s) {
 
 if ($Id) {
     $sdk = [ordered]@{}
-    foreach ($l in Get-Content -LiteralPath (Join-Path $Build 'sdk.env')) { if ($l -match '^\W*(\w+_COMMIT)=(.+)$') { $sdk[$Matches[1]] = $Matches[2] } }
+    foreach ($l in @(if ($Engine) { Get-Content -LiteralPath (Join-Path $Build 'sdk.env') })) { if ($l -match '^\W*(\w+_COMMIT)=(.+)$') { $sdk[$Matches[1]] = $Matches[2] } }
     $s = [pscustomobject][ordered]@{ id = ''; built = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz'); source = [pscustomobject](Get-TreeState $Tree)
-                                     engine = [pscustomobject](Get-TreeState $Engine); sdk = [pscustomobject]$sdk; options = "$env:PUSHMPC_CFG".Trim() }
+                                     engine = $(if ($Engine) { [pscustomobject](Get-TreeState $Engine) }); sdk = [pscustomobject]$sdk
+                                     options = "$env:PUSHMPC_CFG".Trim(); carriers = $Carrier }
     $s.id = Get-StampId $s
     $s | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Build 'build-stamp.pending.json') -Encoding utf8
     $s.id; exit 0
 }
 
-$f = if (Test-Path -LiteralPath $Build -PathType Leaf) { $Build } else { @((Join-Path $Build 'pushmpc\build-stamp.json'), (Join-Path $Build 'build-stamp.json')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 }
-if (-not $f) { "build-stamp: no stamp in $Build"; exit 2 }
+$f = if (Test-Path -LiteralPath $Build -PathType Leaf) { $Build } else { Join-Path $Build 'build-stamp.json' }
+if (-not (Test-Path -LiteralPath $f)) { "build-stamp: no stamp in $Build"; exit 2 }
 $s = Get-Content -LiteralPath $f -Raw | ConvertFrom-Json
 if (-not $Tree) { $Tree = $s.source.path }
 $bad = @()
 if ((Get-StampId $s) -ne $s.id) { $bad += 'stamp file altered' }
 $now = Get-TreeState $Tree
 foreach ($k in 'branch', 'commit', 'tree') { if ($now[$k] -ne $s.source.$k) { $bad += "source $k $($s.source.$k) -> $($now[$k])" } }
-$eng = Get-TreeState $s.engine.path
-foreach ($k in 'commit', 'tree') { if ($eng[$k] -ne $s.engine.$k) { $bad += "engine $k $($s.engine.$k) -> $($eng[$k])" } }
-$pins = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Tree 'scripts\engine-sdks.ps1') -EngineRoot $s.engine.path -Pin (Join-Path $Tree 'scripts\engine-pin.json') | Where-Object { $_ -match '^\w+_COMMIT=' }
-$was = $s.sdk.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }
-if ((@($pins) -join ';') -ne (@($was) -join ';')) { $bad += 'SDK pins changed' }
-foreach ($dll in Get-ChildItem -LiteralPath (Split-Path -Parent $f) -Filter *.dll | Where-Object { $_.Name -eq 'pushcore.dll' }) {
-    $m = [regex]::Match([Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($dll.FullName)), "BuildStamp\x00+([^\x00]+)")
-    if ($m.Groups[1].Value -ne $s.id) { $bad += "pushcore.dll carries '$($m.Groups[1].Value)', not $($s.id)" }
+if ($s.engine) {
+    $eng = Get-TreeState $s.engine.path
+    foreach ($k in 'commit', 'tree') { if ($eng[$k] -ne $s.engine.$k) { $bad += "engine $k $($s.engine.$k) -> $($eng[$k])" } }
+    $pins = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Tree 'scripts\engine-sdks.ps1') -EngineRoot $s.engine.path -Pin (Join-Path $Tree 'scripts\engine-pin.json') | Where-Object { $_ -match '^\w+_COMMIT=' }
+    $was = $s.sdk.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }
+    if ((@($pins) -join ';') -ne (@($was) -join ';')) { $bad += 'SDK pins changed' }
+}
+if (-not $s.carriers) { $bad += 'no carrier named' }
+foreach ($c in @($s.carriers)) {
+    $p = Join-Path (Split-Path -Parent $f) $c
+    $v = if (Test-Path -LiteralPath $p) { [regex]::Match([Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($p)), "BuildStamp\x00+([^\x00]+)").Groups[1].Value } else { 'nothing (missing)' }
+    if ($v -ne $s.id) { $bad += "$c carries '$v', not $($s.id)" }
 }
 if ($bad) { "build-stamp: $($s.id) does NOT match ${Tree}: " + ($bad -join '; '); exit 1 }
 $s.id; exit 0

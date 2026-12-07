@@ -1374,7 +1374,7 @@ function Get-CoreFeatures([string]$dll) {
 function Invoke-Stage {
     $build = $env:PUSHMPC_BUILD_DIR
     if (-not $build) { $build = Join-Path $repo 'build' }
-    if (-not $FilterBin) { $script:FilterBin = Join-Path $repo 'filter\bin' }
+    if (-not $FilterBin) { $script:FilterBin = Join-Path $repo 'filter\build\bin' }
     if (-not $CoreDll) { $script:CoreDll = Join-Path $build 'pushmpc\pushcore.dll' }
     if (-not $ShaderDir) { $script:ShaderDir = Join-Path $build 'shaders' }
     foreach ($p in @((Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll'), $CoreDll, $ShaderDir)) { if (-not (Test-Path $p)) { Fail "Build output missing: $p" } }
