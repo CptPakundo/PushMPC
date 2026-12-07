@@ -2,7 +2,7 @@
 rem Builds PushMPC targets in PushFPS's build tree: pushcore_dll (pushcore.dll, C ABI), pushcore_gpu_harness,
 rem pushcore_session_edit, pushcore, pushcore_harness, the shader targets.
 rem   build-pushmpc.cmd <targets...>      for example: build-pushmpc.cmd pushcore_dll pushcore_gpu_harness
-rem   build-pushmpc.cmd release           what a release ships (as release.yml): the target pushmpc_release = every
+rem   build-pushmpc.cmd release [more]    what a release ships (as release.yml): the target pushmpc_release = every
 rem                                       shader target, pushcore_dll, pushcore_hip_preflight, pushcore_gpu_harness
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and
 rem <base>\build (PUSHMPC_BUILD_DIR) side by side, one <base> per checkout.
@@ -33,31 +33,46 @@ rem every build: part of the compared options, so a reused tree is configured ag
 set PUSHFPS_DISPLAY_VERSION=
 for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content '%REPO%\scripts\engine-pin.json' -Raw | ConvertFrom-Json).displayVersion" 2^>nul`) do set "PUSHFPS_DISPLAY_VERSION=%%v"
 if not defined PUSHFPS_DISPLAY_VERSION (echo build-pushmpc: scripts\engine-pin.json has no displayVersion & exit /b 1)
+rem the SDKs: the ONE resolution step (scripts\engine-sdks.ps1, as on CI): the pins the engine itself names, fetched by
+rem commit into <deps>\sdk-<name>-<version> (kept, one folder per version); their roots are part of the compared options,
+rem so a pin change configures a reused tree again. CUDA headers and FidelityFX 1.x come from sdk.extra (CUDART_ROOT,
+rem FFX1_ROOT when set, else <deps>\cudart-root and <deps>\ffx1\sdk).
+if not exist "%PUSHMPC_BUILD_DIR%\" mkdir "%PUSHMPC_BUILD_DIR%" || exit /b 1
+del "%PUSHMPC_BUILD_DIR%\sdk.env" 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\engine-sdks.ps1" -EngineRoot "%PUSHMPC_PUSHFPS_SRC%" -FetchTo "%DEPS%" -EnvFile "%PUSHMPC_BUILD_DIR%\sdk.env" >"%PUSHMPC_BUILD_DIR%\sdk.log" 2>&1 || (type "%PUSHMPC_BUILD_DIR%\sdk.log" & exit /b 1)
+for /f "usebackq tokens=1* delims==" %%a in ("%PUSHMPC_BUILD_DIR%\sdk.env") do set "SDK_%%a=%%b"
+if not defined CUDART_ROOT set "CUDART_ROOT=%DEPS%\cudart-root"
+if not defined FFX1_ROOT set "FFX1_ROOT=%DEPS%\ffx1\sdk"
+set DOVI=-DVEYRA_ENABLE_LIBDOVI=OFF
+if exist "%DEPS%\libdovi\bin\dolby_vision.dll" set "DOVI=-DVEYRA_ENABLE_LIBDOVI=ON "-DVEYRA_LIBDOVI_ROOT=%DEPS:\=/%/libdovi""
+set VPL=
+if exist "%DEPS%\vpl\lib\vpl.lib" set "VPL="-DPUSHMPC_VPL_ROOT=%DEPS:\=/%/vpl""
+rem pmml's ONNX Runtime C API headers (pmml\scripts\fetch_runtime.py --headers lays them out as <deps>\pmml\ort\core\include)
+if not defined PUSHMPC_PMML_ORT_INCLUDE set "PUSHMPC_PMML_ORT_INCLUDE=%DEPS%\pmml\ort\core\include"
+for %%h in ("%DEPS%\pushflow\ort\build\native\include\dml_provider_factory.h" "%DEPS%\pushflow\dml\include\DirectML.h" "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h") do if not exist %%h (echo build-pushmpc: %%~h missing: AMD DirectML frame generation, RIFE or pmml would not be built & exit /b 1)
 rem the MSVC loop optimiser bug guard for PushFPS's own targets too (cmake\msvc-loop-guard.cmake, no patch hunk needed)
 set "PUSHMPC_CFG="-DPUSHMPC_SOURCE_DIR=%CORE:\=/%" "-DCMAKE_PROJECT_INCLUDE=%REPO:\=/%/cmake/msvc-loop-guard.cmake" "-DVEYRA_DISPLAY_VERSION=%PUSHFPS_DISPLAY_VERSION%" %NVOF_ARG%"
-rem a new tree: pushcore only, with the dependencies release.yml uses (options as in its "Configure PushFPS" step)
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_DLSS_SDK_ROOT=%SDK_DLSS_ROOT%" "-DVEYRA_NVENC_HEADERS_ROOT=%SDK_NVCODEC_ROOT%" "-DVEYRA_XESS_ROOT=%SDK_XESS_ROOT%""
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_FIDELITYFX2_ROOT=%SDK_FFX2_ROOT%" "-DVEYRA_AMF_SDK_ROOT=%SDK_AMF_ROOT%""
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%CUDART_ROOT:\=/%/include" "-DVEYRA_FIDELITYFX_ROOT=%FFX1_ROOT:\=/%""
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_ONNXRUNTIME_ROOT=%DEPS:\=/%/pushflow/ort" "-DVEYRA_DIRECTML_ROOT=%DEPS:\=/%/pushflow/dml" "-DVEYRA_ORT_DML_ROOT=%DEPS:\=/%/pushflow""
+set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_PMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" -DPMML_REQUIRE_PLUGIN_EPS=ON %DOVI% %VPL%"
+rem a new tree: pushcore only, with the options release.yml uses (no PushFPS app, Qt or streaming clients)
 set PUSHMPC_CFG_NEW=
 if exist "%PUSHMPC_BUILD_DIR%\build.ninja" goto :configure
 set "FFMPEG=%DEPS%\vcpkg\installed\x64-windows"
-set DOVI=-DVEYRA_ENABLE_LIBDOVI=OFF
-if exist "%DEPS%\libdovi\bin\dolby_vision.dll" set "DOVI=-DVEYRA_ENABLE_LIBDOVI=ON "-DVEYRA_LIBDOVI_ROOT=%DEPS%\libdovi""
-set PMML=
-if exist "%DEPS%\pmml\ort\core\include" set "PMML="-DPUSHMPC_PMML_ORT_INCLUDE=%DEPS:\=/%/pmml/ort/core/include""
-set PUSHMPC_CFG_NEW=-DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=%FFMPEG%" ^
+set PUSHMPC_CFG_NEW=-DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=%FFMPEG%" "-DVEYRA_FFMPEG_ROOT=%FFMPEG%" ^
   -DVEYRA_BUILD_QML_UI=OFF -DVEYRA_BUILD_QT_PROBE=OFF -DVEYRA_ENABLE_EXPERIMENTAL_DLSSNR=ON -DVEYRA_ENABLE_D3D12_DEBUG=OFF ^
-  -DVEYRA_ENABLE_REMOTEPLAY=OFF -DVEYRA_ENABLE_MOONLIGHT=OFF -DVEYRA_ENABLE_XBOX=OFF ^
-  "-DVEYRA_FFMPEG_ROOT=%FFMPEG%" "-DVEYRA_DLSS_SDK_ROOT=%DEPS%\dlss" ^
-  "-DVEYRA_NVENC_HEADERS_ROOT=%DEPS%\nv-codec-headers" "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%DEPS%\cudart-root\include" ^
-  "-DVEYRA_XESS_ROOT=%DEPS%\xess" "-DVEYRA_FIDELITYFX_ROOT=%DEPS%\ffx1\sdk" "-DVEYRA_FIDELITYFX2_ROOT=%DEPS%\ffx2\Kits\FidelityFX" ^
-  "-DVEYRA_AMF_SDK_ROOT=%DEPS%\amf\amf\public" "-DVEYRA_ONNXRUNTIME_ROOT=%DEPS%\pushflow\ort" "-DVEYRA_DIRECTML_ROOT=%DEPS%\pushflow\dml" ^
-  %DOVI% %PMML% %PUSHMPC_PUSHFPS_CMAKE_ARGS%
+  -DVEYRA_ENABLE_REMOTEPLAY=OFF -DVEYRA_ENABLE_MOONLIGHT=OFF -DVEYRA_ENABLE_XBOX=OFF %PUSHMPC_PUSHFPS_CMAKE_ARGS%
 :configure
 call "%~dp0cmake-configure.cmd" "%PUSHMPC_PUSHFPS_SRC%" "%PUSHMPC_BUILD_DIR%" || exit /b 1
+rem the engine prints these when the DirectML headers are not usable: never let a core drop them silently
+findstr /c:"AMD VFG DirectML is unavailable" /c:"RIFE is unavailable" "%PUSHMPC_BUILD_DIR%\cmake-configure.log" && (echo build-pushmpc: the engine dropped DirectML frame generation or RIFE & exit /b 1)
 rem ccache: paths under the folder that holds the build tree are hashed relative to it, so checkouts laid out alike
 rem (<base>\pushfps and <base>\build) share their hits
 if not defined PUSHMPC_CCACHE_BASEDIR for %%i in ("%PUSHMPC_BUILD_DIR%\..") do set "CCACHE_BASEDIR=%%~fi"
 rem "release": pushmpc_release (pushmpc\CMakeLists.txt), every shader target plus the core and its helpers
-set "TARGETS=%*"
-if /i "%~1"=="release" set TARGETS=pushmpc_release
+set TARGETS=
+for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% pushmpc_release") else (call set "TARGETS=%%TARGETS%% %%~t")
 cmake --build "%PUSHMPC_BUILD_DIR%" --target %TARGETS% %PUSHMPC_PARALLEL% || exit /b 1
 if defined PUSHMPC_TEST_COPY if exist "%PUSHMPC_BUILD_DIR%\pushmpc\pushcore.dll" xcopy /d /y "%PUSHMPC_BUILD_DIR%\pushmpc\pushcore.dll" "%PUSHMPC_TEST_COPY%\" >nul
