@@ -8,7 +8,7 @@
 #      (<Out>\logs-before.csv); the copy is hash-checked and the run refused (exit 3) if it does not match
 #   3. -Set Name=Value (string values in HKCU\Software\PushMPC, e.g. Smoother=Off), applied after the export
 #   4. %LOCALAPPDATA%\PushMPC listed (path, size, time)
-#   5. sink_host.exe <ax> <clip> <seconds> <trace>  (its output -> <Out>\host.out)
+#   5. sink_host.exe <ax> <clip> <seconds> <trace> [--start=<-StartSec>]  (its output -> <Out>\host.out)
 #   6. always (finally): reg delete + reg import reg-before.reg + reg export + byte compare; every logs file that went
 #      missing is copied back from logs-before with its creation and write times; a file that is present but differs is
 #      only reported (it may be a running player's log); "LOGS INTACT" when every file of the manifest is present with
@@ -37,6 +37,7 @@ param(
     [string]$Ax = '',          # default: ..\bin\PushMpcFilter.ax next to this script's build
     [string]$HostExe = '',     # default: ..\build\sink_host.exe
     [int]$Seconds = 15,
+    [double]$StartSec = 0,     # > 0: sink_host --start=<seconds> (seek before Run)
     [string]$Trace = '',
     [Parameter(Mandatory = $true)][string]$Out,
     [string[]]$Set = @(),
@@ -246,10 +247,11 @@ $script:restored = $false; $script:logsIntact = $false
 try {
     foreach ($s in $sets) { Invoke-Native reg @('add', $Key, '/v', $s.N, '/t', 'REG_SZ', '/d', $s.V, '/f') "set $($s.N) = $($s.V)" }
     $argv = @($Ax, $Clip, "$Seconds"); if ($Trace) { $argv += $Trace }
+    if ($StartSec -gt 0) { $argv += ('--start=' + $StartSec.ToString([System.Globalization.CultureInfo]::InvariantCulture)) }
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try { & $HostExe @argv 2>&1 | ForEach-Object { "$_" } | Set-Content -LiteralPath (Join-Path $Out 'host.out') -Encoding UTF8; $rc = $LASTEXITCODE } finally { $ErrorActionPreference = $old }
     "sink_host exit $rc"
-    Get-Content -LiteralPath (Join-Path $Out 'host.out') | Where-Object { $_ -like 'result *' -or $_ -like 'stop took*' }
+    Get-Content -LiteralPath (Join-Path $Out 'host.out') | Where-Object { $_ -like 'result *' -or $_ -like 'stop took*' -or $_ -like 'start: *' }
 } finally {
     try { Restore-Key $Key $before $after } catch { "RESTORE MISMATCH (registry restore threw: $_)" }
     try {

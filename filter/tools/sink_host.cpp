@@ -9,7 +9,9 @@
 // run it through filter/tools/sink_host_run.ps1, which exports that key before, applies test settings (-Set Smoother=Off)
 // and afterwards deletes, re-imports and byte-compares it.
 //
-// Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file]
+// Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>]
+//   --start: seek the graph there (IMediaSeeking::SetPositions, absolute, stop untouched) while stopped, before Run; the
+//   hr and the position read back are printed; a failed seek ends the run with exit 1 (it never plays from 0 silently).
 //   side trace file: set as PUSHMPC_SIDE_TRACE for the filter (before it is loaded); use a fresh file per run. The host
 //   then also writes <side trace file>.sink.csv: one line per sample the sink received, in order: start time (ms), whether
 //   the sample answers IMediaSideData (1/0) and the pm::Fnv1a32 hashes of its HDR10+, Dolby Vision metadata and RPU bytes
@@ -26,6 +28,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cwchar>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -181,7 +184,17 @@ std::wstring FilterLog()
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc < 3) { std::fwprintf(stderr, L"usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file]\n"); return 1; }
+    // the named switch --start=<seconds> may stand anywhere; it is taken out before the positional arguments are read
+    double startSec = 0;
+    {
+        int w = 1;
+        for (int r = 1; r < argc; ++r) {
+            if (std::wcsncmp(argv[r], L"--start=", 8) == 0) { startSec = std::clamp(_wtof(argv[r] + 8), 0.0, 86400.0); continue; }
+            argv[w++] = argv[r];
+        }
+        argc = w;
+    }
+    if (argc < 3) { std::fwprintf(stderr, L"usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file] [--start=<seconds>]\n"); return 1; }
     const std::wstring ax = argv[1], clip = argv[2];
     const int seconds = argc > 3 ? std::clamp(_wtoi(argv[3]), 1, 600) : 15;
     if (argc > 4) SetEnvironmentVariableW(L"PUSHMPC_SIDE_TRACE", argv[4]);   // before the filter (static CRT) is loaded
@@ -226,6 +239,17 @@ int wmain(int argc, wchar_t** argv)
         if (ok) {
             pmOut.p = FindPin(pm.p, PINDIR_OUTPUT);
             ok = pmOut && step(graph->ConnectDirect(pmOut.p, sink->GetPin(0), nullptr), "filter -> sink");
+        }
+        if (ok && startSec > 0) {   // seek while stopped, before Run; a failed seek ends the run (never plays from 0 silently)
+            Com<IMediaSeeking> ms;
+            ok = step(graph->QueryInterface(IID_PPV_ARGS(&ms)), "IMediaSeeking");
+            if (ok) {
+                LONGLONG pos = LONGLONG(startSec * 1e7 + 0.5);
+                const HRESULT hr = ms->SetPositions(&pos, AM_SEEKING_AbsolutePositioning, nullptr, AM_SEEKING_NoPositioning);
+                LONGLONG got = -1; const HRESULT gr = ms->GetCurrentPosition(&got);
+                std::printf("start: SetPositions %.3f s -> 0x%08lX; position read back %.3f s (0x%08lX)\n", startSec, hr, got / 1e7, gr);
+                ok = step(hr, "SetPositions (start)");
+            }
         }
         Com<IMediaControl> mc; Com<IMediaEvent> me;
         if (ok) ok = step(graph->QueryInterface(IID_PPV_ARGS(&mc)), "IMediaControl") && step(mc->Run(), "Run");
