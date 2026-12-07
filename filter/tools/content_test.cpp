@@ -117,6 +117,30 @@ int main()
                   "cam " + std::to_string(d.Current().feat[fCam]) + " chg " + std::to_string(d.Current().feat[fChgm]));
         }
     }
+    {   // 1c. still openings (black, a logo, a fade-in) carry no evidence: a live-action title that opens with them must
+        //     not be decided "drawn" (the trees read a still window as drawn ~0.8-0.99): still measuring, evidence 0
+        auto push = [](ContentDetector& d, int kind, double t0, double secs, double fps, int hold, std::mt19937& rng) {
+            const int n = int(secs * fps), f0 = int(t0 * fps + 0.5);
+            for (int i = 0; i < n; ++i) {
+                const int fr = f0 + i; const double t = fr / fps;
+                Pic p;
+                if (kind < 0) {   // -1 black, -2 a still logo, -3 a logo fading in from black over 8 s
+                    p.y.assign(size_t(p.w) * p.h, 0); p.uv.assign(size_t(p.w) * p.h / 2, 128);
+                    const float a = kind == -3 ? float(std::min(1.0, t / 8.0)) : 1.f;
+                    if (kind != -1) for (int y = 220; y < 320; ++y) for (int x = 280; x < 680; ++x) if ((x / 24) % 2 == 0) p.y[size_t(y) * p.w + x] = uint8_t(180.f * a);
+                } else p = Make(kind, t, (fr / hold) * hold / fps, fr, rng);
+                d.Push(CellsFromYuv(p.y.data(), p.w, p.uv.data(), static_cast<const uint8_t*>(nullptr), p.w, p.w, p.h, 8, false), t);
+            }
+        };
+        const char* names[3] = { "black", "a still logo", "a logo fading in" };
+        for (int k = 1; k <= 3; ++k) {   // T1
+            ContentDetector d; std::mt19937 rng(5);
+            push(d, -k, 0, 15, 23.976, 1, rng);
+            const State& s = d.Current();
+            Check(s.cls == kUnknown && s.logOdds == 0.f && s.still && s.stillWindows >= 20, std::string("still opening (") + names[k - 1] + ", 15 s): still measuring, no evidence",
+                  "class " + std::to_string(s.cls) + " evidence " + std::to_string(s.logOdds) + " still windows " + std::to_string(s.stillWindows));
+        }
+    }
     {   // 2. replay of measured feature traces
         int rows = 0, same = 0, traces = 0, right = 0, decided = 0;
         ContentDetector d; int cur = -1;

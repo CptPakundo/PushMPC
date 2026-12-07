@@ -239,8 +239,10 @@ public:
     };
     void Reset() { m_key = -1; m_n = 0; m_head = 0; m_held = 0; m_sinceModel = 1 << 20; ++m_stamp; }
     // one evaluated ContentDetect window: the class key (class * 2 + CG), its drawn probability and the image model's own
-    // (< 0: no model evidence in this window)
-    void Push(int key, float drawnShare, float imageDrawn) {
+    // (< 0: no model evidence in this window). evidence false: a still window (ContentDetect State::still) that added no
+    // evidence: it is not a vote and does not count toward the settle time (only windows with motion do)
+    void Push(int key, float drawnShare, float imageDrawn, bool evidence = true) {
+        if (!evidence) return;
         if (key != m_key) { m_key = key; m_n = 0; m_head = 0; m_held = 0; ++m_stamp; }
         m_ring[m_head] = { drawnShare, imageDrawn }; m_head = (m_head + 1) % kRing; if (m_n < kRing) ++m_n;
         ++m_held; m_sinceModel = imageDrawn >= 0 ? 0 : m_sinceModel + 1;

@@ -346,6 +346,9 @@ struct State {
     float cgPeak = 0.f;            // the CG integrator's highest value in this drawn stretch (log only)
     uint32_t cgReadings = 0;       // image-model CG readings counted in this drawn stretch (log only)
     float feat[kFeatureCount] = {};// the last window's raw features (log, tests)
+    bool still = false;            // the last window had (almost) no motion (black, a logo, a title card, a slow fade):
+                                   // it added no evidence (drawn vs not is a motion question a still picture cannot answer)
+    uint32_t stillWindows = 0;     // still windows skipped since the stream started (log)
 };
 
 class ContentDetector {
@@ -358,6 +361,8 @@ public:
     // with the image model's evidence (stronger, so the integrator is slower and needs more of it)
     static constexpr float kImgDecay = 0.99f, kImgCutDecay = 0.85f, kImgOn = 12.0f, kImgOff = 6.0f;
     static constexpr float kDecay = 0.97f, kCutDecay = 0.6f, kOn = 6.0f, kOff = 4.0f, kClip = 3.0f;   // TRACKER
+    // a still window (no evidence): active cells under 1 % and >= 90 % repeated frames; evidence cap: 4 x on (2 x flipped drawn anime traces on a live-looking dip)
+    static constexpr float kStillActive = 0.01f, kStillDup = 0.9f, kCapOn = 4.0f;
     // drawn -> rendered 3D CG: one image-model keyframe a second; on after ~4 s of clear CG evidence, off after ~3 s
     static constexpr float kCgDecay = 0.9f, kCgCutDecay = 0.7f, kCgOn = 4.0f, kCgOff = 3.0f;   // CG TRACKER
 
@@ -421,9 +426,24 @@ public:
         State& s = m_state;
         std::copy(x, x + kFeatureCount, s.feat);
         ++s.windows;
-        const bool isCut = cut < 0 ? m_cutPending : cut != 0; m_cutPending = false;
+        // a still window (almost no cell changes, nearly every frame a repeat: black, a logo, a title card, a slow
+        // fade) carries no evidence: the trees read it as drawn (~0.8-0.99) because anime holds many frames, so a
+        // still opening decided live action "drawn" in ~3 s. No add and no decay (a held anime still keeps its
+        // decision), no decision; the first moving window after a still stretch is judged as after a cut (fresh)
+        s.still = x[fActive] < kStillActive && x[fDup] >= kStillDup;
+        if (s.still) {
+            ++s.stillWindows; m_afterStill = true;
+            if (cut < 0) m_cutPending = false;
+            s.drawnShare = float(pd); s.logOdds = float(m_L); s.imageEvidence = img; s.imageDrawn = img ? float(m_img) : -1.f;
+            m_cgNew = false;
+            return;
+        }
+        const bool isCut = (cut < 0 ? m_cutPending : cut != 0) || m_afterStill; m_cutPending = false; m_afterStill = false;
         const double q = std::clamp(pd, 1e-4, 1.0 - 1e-4);
         m_L = (isCut ? cutDecay : decay) * m_L + std::clamp(std::log(q / (1.0 - q)), -double(kClip), double(kClip));
+        // capped at 4 x the on-threshold: a long drawn-looking stretch cannot bank a reserve that live action then
+        // needs tens of seconds to spend (was up to ~100 on the cues, ~300 with the image model)
+        m_L = std::min(m_L, double(kCapOn * on));
         int next = s.cls;
         if (m_L > on) next = kDrawn;
         else if (m_L < -off) next = kOther;
@@ -741,6 +761,7 @@ private:
     double m_nextEval = -1, m_t0 = -1, m_L = 0, m_img = 0.5, m_imgT = -1e18, m_Lcg = 0, m_imgCg = 0.5, m_cgT = -1e18;
     bool m_cgNew = false;
     bool m_cutPending = true;
+    bool m_afterStill = false;   // still windows were skipped since the last evidence: the next one counts as a cut
     int m_run = 0;
     State m_state;
 
