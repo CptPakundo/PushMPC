@@ -84,8 +84,9 @@ function literals(tab, strict) {
 }
 const WORD = /[A-Za-z0-9_]/, QUOTE = /['"`]/;
 // a quoted root tail counts only as the child of a path join (a bare quoted product name is kProductName's, strict):
-// PowerShell Join-Path <parent>, .NET Path.Combine / Python path.join after a comma, C++ std::filesystem "/"
-const JOIN = /(Join-Path\s+(-\w+\s+)?\S+|::Combine\([^()]*,|path\.join\([^()]*,|[^/*]\/)\s*L?$/;
+// any argument of PowerShell Join-Path (positional or -ChildPath, whatever the parent expression), .NET Path.Combine /
+// Python path.join after a comma, C++ std::filesystem "/"
+const JOIN = /(Join-Path\b.*\s|::Combine\(.*,|path\.join\(.*,|[^/*]\/)\s*L?$/;
 // strict scope skips comment-only lines and #include lines (names in prose and the include path itself are fine)
 const HASH_COMMENT = /\.(ps1|psm1|sh|bash|py|yml|yaml|toml|ini|cmake|rb)$|CMakeLists\.txt$/i;
 function skipLine(line, file) {
@@ -187,9 +188,10 @@ try {
         'self-test: composed shared roots (\\\\PushMPC, pushmpc/ ini dir, pushmpc- option) are found');
     ok(!bad.hits.some((x) => x.file === 'app/clean.cpp'), 'self-test: clean fixture (include, comments, longer identifier) has no hit');
     fs.writeFileSync(path.join(tmp, 'app', 'tails.ps1'), ["$a = Join-Path $env:APPDATA 'PushMPC'", '$b = "$($E.LocalAppData)\\PushMPC\\x"',
-        'logdir=$state/pushmpc/logs', "$c = 'PushMPC Filter'; $d = \"PushMPC's mpv\"; $e = Join-Path $x 'PushMPC-Setup.exe'", ''].join('\n'));
+        'logdir=$state/pushmpc/logs', "$c = 'PushMPC Filter'; $d = \"PushMPC's mpv\"; $e = Join-Path $x 'PushMPC-Setup.exe'",
+        "$f = Join-Path (Split-Path $x) 'PushMPC'", "$g = Join-Path -Path $x -ChildPath 'PushMPC'", ''].join('\n'));
     const tl = scanDir(path.join(tmp, 'app'), tmp, strictLits, true).hits.filter((x) => x.file === 'app/tails.ps1' && x.tail).map((x) => x.line);
-    ok([1, 2, 3].every((ln) => tl.includes(ln)) && !tl.includes(4),
+    ok([1, 2, 3, 5, 6].every((ln) => tl.includes(ln)) && !tl.includes(4),
         `self-test: composed roots by tail (Join-Path child, Windows and POSIX after a separator) are found, bare quoted names are not (tail hit lines ${[...new Set(tl)]})`);
     fs.mkdirSync(path.join(tmp, 'mig'));
     fs.writeFileSync(path.join(tmp, 'mig', 'a.cpp'), 'auto u = L"PushMpcUpdater.exe";\n');
