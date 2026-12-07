@@ -36,6 +36,8 @@ struct FakeDriver {
     std::vector<std::string> log;      // every call, in order
     int sets = 0;
     bool readBackLies = false;         // post-engage read-back says HDR10 (rule g)
+    bool setLeavesValue = false;       // the switch call does not hand back the previous mode (leaves the in value)
+    int handBack = -1;                 // >= 0: the switch call hands back this raw value
     Disp* ById(uint32_t id) { for (auto& [n, x] : d) if (x.id == id && x.present) return &x; return nullptr; }
 };
 struct FakeView : IGamingBackend {
@@ -63,7 +65,9 @@ struct FakeView : IGamingBackend {
         if (x->owner && x->owner != owner) return Status::ResourceInUse;
         const OutputMode before = x->mode;
         x->mode = m; x->owner = (m == x->os) ? 0 : owner;
-        m = before; return Status::Ok;
+        if (!f.setLeavesValue) m = before;
+        if (f.handBack >= 0) m = OutputMode(f.handBack);
+        return Status::Ok;
     }
     Status GetEdidHash(uint32_t id, uint64_t& h) override { auto* x = f.ById(id); if (!x) return Status::NotFound; h = x->edid; return Status::Ok; }
 };
@@ -275,6 +279,128 @@ static void Fake()
     }
 }
 
+// R3c: restore-target safety, failed crash record, start time, file store, liveness.
+static std::wstring g_root;   // test store root: next to the exe (the notes bin), never the default root
+static void WipeRoot()
+{
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((g_root + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((g_root + L"\\" + fd.cFileName).c_str()); } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+static int CountFiles(const wchar_t* pat)
+{
+    int n = 0; WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((g_root + L"\\" + pat).c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do n += !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY); while (FindNextFileW(h, &fd));
+    FindClose(h); return n;
+}
+static void PutFile(const std::wstring& name, const std::string& body)
+{
+    HANDLE h = CreateFileW((g_root + L"\\" + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD n = 0; if (h != INVALID_HANDLE_VALUE) { WriteFile(h, body.data(), DWORD(body.size()), &n, nullptr); CloseHandle(h); }
+}
+static void R3c()
+{
+    std::printf("restore target when the switch call hands back nothing\n");
+    {
+        FakeDriver f = OneTv(); f.setLeavesValue = true; FakeView v(f, 1); MemoryCrashStore s; GamingController c(v, s, 1);
+        const bool eng = c.Apply(K, G, 0x1111, true, 0) == Outcome::Engaged;
+        Check(eng && s.recs.size() == 1 && s.recs[0].prior == OutputMode::Hdr10 && c.Find(K)->prior == OutputMode::Hdr10, "driver leaves the value: restore target = mode read before (HDR10)");
+        c.Apply(K, G, 0x1111, false, 100);
+        Check(f.d[G].mode == OutputMode::Hdr10 && s.recs.empty(), "driver leaves the value: release restores HDR10, record cleared");
+    }
+    {
+        FakeDriver f = OneTv(); f.handBack = 7; FakeView v(f, 1); MemoryCrashStore s; GamingController c(v, s, 1);
+        const bool eng = c.Apply(K, G, 0x1111, true, 0) == Outcome::Engaged;
+        Check(eng && s.recs.size() == 1 && s.recs[0].prior == OutputMode::Hdr10 && c.Find(K)->prior == OutputMode::Hdr10, "driver hands back an unknown value: restore target = mode read before");
+    }
+    std::printf("crash record cannot be stored\n");
+    {
+        FakeDriver f = OneTv(); FakeView v(f, 1); MemoryCrashStore s; s.failWrites = true; GamingController c(v, s, 1);
+        Check(c.Apply(K, G, 0x1111, true, 0) == Outcome::Error && f.sets == 0 && f.d[G].mode == OutputMode::Hdr10, "record write fails: error, no switch call");
+    }
+    std::printf("owner start time\n");
+    {
+        FakeDriver f = OneTv(); FakeView v(f, 1); MemoryCrashStore s; GamingController c(v, s, 1, 12345);
+        c.Apply(K, G, 0x1111, true, 0);
+        Check(s.recs.size() == 1 && s.recs[0].ownerStart == 12345, "engage: the record carries the controller's start time");
+    }
+    {
+        FakeDriver f = OneTv(); f.d[G].mode = OutputMode::Hdr10PlusGaming; FakeView v(f, 1);
+        MemoryCrashStore s; s.Write({ K, G, OutputMode::Hdr10, 55, 777 }); GamingController c(v, s, 1, 12345);
+        // pid 55 runs, but it is another process (start 888): the record's owner is dead
+        Check(c.StartupRestoreBy([](uint32_t p, uint64_t st) { return p == 55 && st == 888; }) == 1 && f.d[G].mode == OutputMode::Hdr10 && s.recs.empty(), "reused pid (other start time): owner dead, restored");
+    }
+    std::printf("liveness (this process, no spawning)\n");
+    {
+        const uint32_t me = GetCurrentProcessId(); const uint64_t st = OwnStartTime();
+        Check(st != 0 && ProcessAlive(me, st), "own pid + right start time: alive");
+        Check(!ProcessAlive(me, st + 1), "own pid + wrong start time: dead (pid reuse)");
+        Check(ProcessAlive(me, 0), "own pid, start unknown: alive (pid-only)");
+        uint32_t gone = 0;
+        for (uint32_t p = 0x3ffffffcu; p > 0x3fff0000u && !gone; p -= 4) {
+            HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p);
+            if (!h && GetLastError() == ERROR_INVALID_PARAMETER) gone = p; else if (h) CloseHandle(h);
+        }
+        Check(gone && !ProcessAlive(gone, 0) && !ProcessAlive(gone, st), "nonexistent pid: dead");
+        Check(!ProcessAliveFrom(nullptr, 0) && !ProcessAliveFrom(nullptr, st), "process cannot be opened (gone or access denied): dead");
+        HANDLE h4 = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 4);
+        const DWORD e4 = h4 ? 0 : GetLastError();
+        if (h4) CloseHandle(h4);
+        if (e4 == ERROR_ACCESS_DENIED) Check(!ProcessAlive(4, 0), "real access denied (pid 4): dead");
+        else std::printf("  note: pid 4 opened or failed with %lu, not access denied: real denial row not measured\n", e4);
+    }
+    std::printf("file crash store (test root only)\n");
+    {
+        wchar_t lad[MAX_PATH] = {}; const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", lad, MAX_PATH);
+        const std::wstring l(lad, n < MAX_PATH ? n : 0);
+        const bool rootOk = !g_root.empty() && l.size() > 3 && _wcsnicmp(g_root.c_str(), l.c_str(), l.size()) != 0;
+        Check(rootOk, "test root is not under LOCALAPPDATA");
+        if (!rootOk) { g_root.clear(); return; }   // never write anywhere near the user's data
+        Check(!FileCrashStore(L"").Write({ K, G, OutputMode::Hdr10, 1, 0 }), "empty root: write refused (no record = no switch)");
+        CreateDirectoryW(g_root.c_str(), nullptr); WipeRoot();
+        FileCrashStore fs(g_root);
+        const CrashRecord r0{ K, G, OutputMode::Hdr10, 4242, 77 };
+        const bool w = fs.Write(r0);
+        auto ld = fs.Load();
+        Check(w && ld.size() == 1 && ld[0].key == K && ld[0].gdiName == G && ld[0].prior == OutputMode::Hdr10 && ld[0].ownerPid == 4242 && ld[0].ownerStart == 77, "write + load: every field round-trips");
+        const std::wstring nm = fs.NameFor(K, 4242);
+        Check(nm.find(L':') == std::wstring::npos && CountFiles(nm.c_str()) == 1 && CountFiles(L"*.tmp") == 0, "file name from key hash + pid (no ':'), no temp file left");
+        fs.Write({ K, G, OutputMode::Sdr, 4242, 77 });
+        ld = fs.Load();
+        Check(ld.size() == 1 && ld[0].prior == OutputMode::Sdr, "rewrite of the same key + owner replaces the record");
+        fs.Clear(K, 4242);
+        Check(fs.Load().empty() && CountFiles(L"*") == 0, "clear removes the file");
+        fs.Write(r0);
+        PutFile(L"garbage.rec", "not a record");
+        PutFile(fs.NameFor("other:2", 9), "pmhdr1\nother:2\n");                                   // truncated
+        PutFile(fs.NameFor("gm:3", 9), "pmhdr1\ngm:3\n\\\\.\\DISPLAY2\n2\n9\n0\n");                // restore target Gaming
+        PutFile(L"0000000000000000_9.rec", "pmhdr1\nmis:4\n\\\\.\\DISPLAY2\n1\n9\n0\n");           // name does not match body
+        PutFile(nm + L".1.tmp", "pmhdr1\n");                                                       // stray temp file
+        ld = fs.Load();
+        Check(ld.size() == 1 && ld[0].ownerPid == 4242, "load skips garbage, truncated, Gaming target, wrong name, temp files");
+        WipeRoot();
+    }
+    std::printf("kill while engaged: restore from disk\n");
+    {
+        FakeDriver f = OneTv(); FakeView v(f, 1); FileCrashStore fs(g_root);
+        const uint32_t me = GetCurrentProcessId(); const uint64_t st = OwnStartTime();
+        {
+            GamingController a(v, fs, me, st);
+            a.Apply(K, G, 0x1111, true, 0);   // then "killed": no release
+        }
+        auto ld = fs.Load();
+        Check(f.d[G].mode == OutputMode::Hdr10PlusGaming && ld.size() == 1 && ld[0].prior == OutputMode::Hdr10 && ld[0].ownerStart == st, "engaged: record on disk with HDR10 target and the owner's start time");
+        f.d[G].owner = 0;
+        GamingController b(v, fs, 99, 1);
+        Check(b.StartupRestoreBy(ProcessAlive) == 0 && f.d[G].mode == OutputMode::Hdr10PlusGaming && fs.Load().size() == 1, "owner still alive (this process): left alone");
+        GamingController c(v, fs, 98, 2);
+        Check(c.StartupRestoreBy([](uint32_t, uint64_t) { return false; }) == 1 && f.d[G].mode == OutputMode::Hdr10 && fs.Load().empty(), "owner dead: restored to HDR10, file removed");
+        WipeRoot();
+    }
+}
+
 #ifdef PM_NVAPI_SDK
 static void SdkLayout()
 {
@@ -344,6 +470,17 @@ int main(int argc, char** argv)
     bool dry = false;
     for (int i = 1; i < argc; ++i) if (!std::strcmp(argv[i], "--dry-run")) dry = true;
     Fake();
+    {
+        wchar_t exe[MAX_PATH] = {}; const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring d(exe, n < MAX_PATH ? n : 0); d = d.substr(0, d.find_last_of(L"\\/"));
+#ifdef PM_NVAPI_SDK
+        g_root = d + L"\\store_sdk";
+#else
+        g_root = d + L"\\store_nosdk";
+#endif
+        if (n && n < MAX_PATH) R3c();
+        else Check(false, "exe path for the test store root");
+    }
 #ifdef PM_NVAPI_SDK
     SdkLayout();
 #endif
