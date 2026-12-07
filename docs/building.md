@@ -53,6 +53,7 @@ Tools: Visual Studio 2022 or newer with C++ (found with vswhere; `PUSHMPC_VS` ov
     scripts\build-pushmpc.cmd release         (the shaders, pushcore.dll and its helpers; pushcore only, no PushFPS app)
     scripts\build-pushmpc.cmd filter          (PushMpcFilter.ax, PushMpcExit.dll, the filter's test executables)
     scripts\build-pushmpc.cmd contract        (logic_test.exe: the contract checks of every logic/ and platform/ module)
+    scripts\build-pushmpc.cmd setup           (PushMPC-Setup.exe without components: repair, update, uninstall only)
     updater\build.cmd                         (PushMpcUpdater.exe; developer build: unsigned feeds allowed)
     powershell -File scripts\pushmpc-install.ps1 stage
     powershell -File scripts\pushmpc-install.ps1 install -DryRun            (shows the download of Veyra's package)
@@ -74,7 +75,7 @@ Every MSVC build uses `/d2NoLUR` (`cmake/msvc-loop-guard.cmake`, also passed to 
 unroller in MSVC (19.44, 19.52) that can silently drop loop iterations at `/O2`; `tests/msvc-loop-guard.cpp` checks it
 on each configure and in CI.
 
-`package` builds Setup itself (`installer\build.cmd <payload>`; `-NoSetup` skips it) and signs `release.json` with
+`package` builds Setup itself (`scripts\build-pushmpc.cmd setup` with the payload; `-NoSetup` skips it) and signs `release.json` with
 `-SigningKey <xml>`, the environment variable `PUSHMPC_SIGNING_KEY` (the key's XML text) or
 `deps\signing\release-private.xml`. A release build of the updater: `set PUSHMPC_UPDATER_CMAKE_ARGS=-DPUSHMPC_UPDATER_DEV=OFF`
 before `updater\build.cmd`. Code signing of the exes: set `PUSHMPC_CODESIGN` (see [release model](release-model.md#signing)).

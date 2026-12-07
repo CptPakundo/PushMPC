@@ -159,8 +159,8 @@ const SRC_KEYS = ['kind', 'id', 'state', 'scope', 'packaging', 'allowHosts'];
 // prefix: InstallLocation, else the UninstallString's folder), path (%VAR% expanded; %Programs% = Program Files, Program
 // Files (x86), LOCALAPPDATA/Programs; %PATH% = each PATH folder); a folder counts when it holds a file (in file order), a
 // file when its name is in file (any file when file is absent); skip = folders never counted; appx = an installed package;
-// settings = the player's own settings key (it has run once); proc = its process names
-const DETECT_KEYS = ['settings', 'reg', 'uninstall', 'path', 'file', 'skip', 'appx', 'proc'];
+// proc = its process names (Setup closes the rows that name them before it changes their settings)
+const DETECT_KEYS = ['reg', 'uninstall', 'path', 'file', 'skip', 'appx', 'proc'];
 const CONF_KEYS = ['verb', 'undo', 'fn', 'script', 'target'];
 const HOST_RULES = ['row', 'feed', 'system'];   // row = each offered source lists its hosts; feed = our signed feed; system = the OS's package repos
 function loadPlayers(file) {
@@ -212,7 +212,7 @@ function genPlayersH(p) {
         'struct Source { const char* kind; const char* id; const char* state; const char* scope; const char* packaging;',
         '                const char* hostRule; const char* const* hosts; };',
         'struct Row { const char* player; const char* os; const char* name; const char* route; const char* level; const char* homepage;',
-        '             const char* minVersion; const char* const* needs; const char* const* settings; const char* const* reg;',
+        '             const char* minVersion; const char* const* needs; const char* const* reg;',
         '             const char* const* uninstall; const char* const* path; const char* const* file; const char* const* skip;',
         '             const char* const* appx; const char* const* proc; const Source* sources; int sourceCount; const char* verb; const char* undo; const char* fn;',
         '             const char* script; const char* target; };', ''];

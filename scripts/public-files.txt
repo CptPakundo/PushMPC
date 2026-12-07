@@ -39,7 +39,6 @@ updater/release-key.xml
 updater/src/**
 updater/res/**
 installer/CMakeLists.txt
-installer/build.cmd
 installer/src/**
 installer/res/**
 scripts/test-mpcbe-install.ps1

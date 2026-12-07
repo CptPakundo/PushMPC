@@ -28,20 +28,20 @@
   },
   "rows": [
     { "player": "mpc-hc", "os": "win", "name": "MPC-HC", "route": "dshow", "level": "full", "homepage": "https://github.com/clsid2/mpc-hc",
-      "detect": { "settings": ["HKCU\\Software\\MPC-HC\\MPC-HC"], "reg": ["HKCU\\Software\\MPC-HC\\MPC-HC|ExePath"], "uninstall": ["MPC-HC"], "path": ["%ProgramFiles%\\MPC-HC"], "file": ["mpc-hc64.exe", "mpc-hc.exe"] },
+      "detect": { "reg": ["HKCU\\Software\\MPC-HC\\MPC-HC|ExePath"], "uninstall": ["MPC-HC"], "path": ["%ProgramFiles%\\MPC-HC"], "file": ["mpc-hc64.exe", "mpc-hc.exe"], "proc": ["mpc-hc64", "mpc-hc"] },
       "sources": [
         { "kind": "winget", "id": "clsid2.mpc-hc", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["github.com/clsid2/mpc-hc"] },
         { "kind": "direct-url", "id": "github.com/clsid2/mpc-hc/releases", "state": "unverified", "scope": "machine", "packaging": "native", "allowHosts": ["github.com/clsid2/mpc-hc"] }
       ],
       "configure": { "verb": "install" } },
     { "player": "mpc-be", "os": "win", "name": "MPC-BE", "route": "dshow", "level": "full-preview", "homepage": "https://github.com/Aleksoid1978/MPC-BE",
-      "detect": { "settings": ["HKCU\\Software\\MPC-BE"], "reg": ["HKCU\\Software\\MPC-BE|ExePath", "HKLM\\Software\\MPC-BE|ExePath"], "uninstall": ["MPC-BE"], "path": ["%ProgramFiles%\\MPC-BE x64", "%ProgramFiles%\\MPC-BE"], "file": ["mpc-be64.exe"], "proc": ["mpc-be64", "mpc-be"] },
+      "detect": { "reg": ["HKCU\\Software\\MPC-BE|ExePath", "HKLM\\Software\\MPC-BE|ExePath"], "uninstall": ["MPC-BE"], "path": ["%ProgramFiles%\\MPC-BE x64", "%ProgramFiles%\\MPC-BE"], "file": ["mpc-be64.exe"], "proc": ["mpc-be64", "mpc-be"] },
       "sources": [
         { "kind": "winget", "id": "MPC-BE.MPC-BE", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["github.com/Aleksoid1978/MPC-BE"] }
       ],
       "configure": { "verb": "mpcbe-apply", "undo": "mpcbe-remove" } },
     { "player": "potplayer", "os": "win", "name": "PotPlayer", "route": "dshow", "level": "full-preview", "homepage": "https://potplayer.tv/", "needs": ["lav-video"],
-      "detect": { "settings": ["HKCU\\Software\\DAUM\\PotPlayerMini64"], "reg": ["HKCU\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKCU\\Software\\DAUM\\PotPlayer|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer|ProgramPath"], "uninstall": ["PotPlayer"], "path": ["%ProgramFiles%\\DAUM\\PotPlayer"], "file": ["PotPlayerMini64.exe", "PotPlayer64.exe"], "proc": ["PotPlayerMini64", "PotPlayer64"] },
+      "detect": { "reg": ["HKCU\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKCU\\Software\\DAUM\\PotPlayer|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer|ProgramPath"], "uninstall": ["PotPlayer"], "path": ["%ProgramFiles%\\DAUM\\PotPlayer"], "file": ["PotPlayerMini64.exe", "PotPlayer64.exe"], "proc": ["PotPlayerMini64", "PotPlayer64"] },
       "sources": [
         { "kind": "winget", "id": "Daum.PotPlayer", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["t1.daumcdn.net"] }
       ],

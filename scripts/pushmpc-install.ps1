@@ -1673,15 +1673,16 @@ function Invoke-Package {
             Info 'release.json signed (verified with updater\release-key.xml)'
         } else { Warn 'release.json signed, but updater\release-key.xml is missing: the updater cannot check it' }
     } else { Warn 'release.json is NOT signed (no -SigningKey, PUSHMPC_SIGNING_KEY or deps\signing\release-private.xml): updaters in the field refuse it' }
-    # PushMPC-Setup.exe: the filter and core components embedded (installer\build.cmd links the payload in)
+    # PushMPC-Setup.exe: the filter and core components embedded (the one build entry's setup component links the
+    # payload in, stamped, in its own tree: <repo>\installer\build, so a branch tip's developer Setup is not rebuilt)
     if (-not $NoSetup) {
         $payload = Join-Path $ReleaseDir 'setup-payload.bin'
         Write-SetupPayload $out $payload $relVersion
-        $buildCmd = Join-Path $repo 'installer\build.cmd'
-        & cmd.exe /d /c "`"$buildCmd`" `"$payload`""
-        if ($LASTEXITCODE -ne 0) { Fail "installer\build.cmd failed (exit $LASTEXITCODE)" }
+        $tree = Join-Path $repo 'installer\build'
+        & cmd.exe /d /c "set `"PUSHMPC_BUILD_DIR=$tree`"& set `"PUSHMPC_SETUP_CMAKE_ARGS=-DPUSHMPC_PAYLOAD=$payload`"& `"$(Join-Path $repo 'scripts\build-pushmpc.cmd')`" setup"
+        if ($LASTEXITCODE -ne 0) { Fail "build-pushmpc.cmd setup failed (exit $LASTEXITCODE)" }
         $setup = Join-Path $ReleaseDir 'PushMPC-Setup.exe'
-        Copy-Item (Join-Path $repo 'installer\bin\PushMPC-Setup.exe') $setup -Force
+        Copy-Item (Join-Path $tree 'bin\PushMPC-Setup.exe') $setup -Force
         Remove-Item $payload -Force
         Invoke-CodeSign @($setup)
     }

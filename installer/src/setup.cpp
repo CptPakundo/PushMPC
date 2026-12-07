@@ -171,18 +171,15 @@ std::vector<std::wstring> FindPlayerFiles(const pp::Row& r) {
     }
     return hits;
 }
-// one entry per table row found here: its first hit, that file's version, and whether its own settings key exists
-struct Found { const pp::Row* row; std::wstring exe, version; bool settings = false; };
+// one entry per table row found here: its first hit and that file's version
+struct Found { const pp::Row* row; std::wstring exe, version; };
 std::vector<Found> DetectPlayers() {
     std::vector<Found> out;
     for (const pp::Row& r : pp::kRows) {
         if (strcmp(r.os, "win")) continue;
         const auto hits = FindPlayerFiles(r);
         if (hits.empty()) continue;
-        Found f{ &r, hits[0], FileVersionOf(hits[0]) };
-        for (auto s = r.settings; s && *s; ++s) { std::wstring k = Widen(*s); HKEY h, root = RegRootOf(k);
-            if (RegOpenKeyExW(root, k.c_str(), 0, KEY_READ, &h) == ERROR_SUCCESS) { f.settings = true; RegCloseKey(h); } }
-        out.push_back(f);
+        out.push_back({ &r, hits[0], FileVersionOf(hits[0]) });
     }
     return out;
 }
@@ -563,13 +560,21 @@ Result RunOp(Op op, bool autoUpdates) {
     return r;
 }
 
-// ================================================================== MPC-HC and MPC-BE must be closed
+// ================================================================== the players whose settings change must be closed
+// (the players table's Windows rows with process names, detect.proc; FindPlayerProcesses looks for the same names)
+std::wstring ClosedPlayerNames() {
+    std::vector<std::wstring> n;
+    for (const pp::Row& r : pp::kRows) if (!strcmp(r.os, "win") && r.proc) n.push_back(Widen(r.name));
+    std::wstring s;
+    for (size_t i = 0; i < n.size(); i++) s += (i ? (i + 1 == n.size() ? L" or " : L", ") : L"") + n[i];
+    return s;
+}
 bool EnsurePlayersClosed(HWND owner) {
-    if (opt.sandbox || opt.dryRun) return true;   // nothing in MPC-HC or MPC-BE is touched then
+    if (opt.sandbox || opt.dryRun) return true;   // no player's settings are touched then
     while (!FindPlayerProcesses().empty()) {
-        if (opt.quiet) { Log::Write(L"MPC-HC, MPC-BE or PotPlayer is running: closing it"); if (ClosePlayersGracefully(20000)) return true; Log::Write(L"the player did not close"); return false; }
-        int a = MessageBoxW(owner, L"MPC-HC, MPC-BE or PotPlayer is running. It must be closed during setup, because it saves its settings when it closes.\r\n\r\n"
-                                   L"Close it now? Anything playing stops; the player keeps your position if \"Remember file position\" is on.",
+        if (opt.quiet) { Log::Write(ClosedPlayerNames() + L" is running: closing it"); if (ClosePlayersGracefully(20000)) return true; Log::Write(L"the player did not close"); return false; }
+        int a = MessageBoxW(owner, (ClosedPlayerNames() + L" is running. It must be closed during setup, because it saves its settings when it closes.\r\n\r\n"
+                                   L"Close it now? Anything playing stops; the player keeps your position if \"Remember file position\" is on.").c_str(),
                             PM_kProductName_W L" setup", MB_OKCANCEL | MB_ICONINFORMATION);
         if (a != IDOK) return false;
         if (ClosePlayersGracefully(15000)) return true;
@@ -619,8 +624,7 @@ std::wstring FoundText() {
         if (g == Group::Dshow)
             line(name + L" " + f.version + L" found: " + f.exe
                  + (id == "mpc-be" ? L" (" PM_kProductName_W L" is added to it and its video decoder is set to D3D11 copy-back)"
-                  : id == "potplayer" ? L" (" PM_kProductName_W L" is added to its filter list; choose MPC Video Renderer and a copy-back decoder in PotPlayer)" : L"")
-                 + (f.settings || !f.row->settings ? L"" : L"\r\n" + name + L" has not saved settings yet: start and close it once before setup, so " PM_kProductName_W L" can be added to it."));
+                  : id == "potplayer" ? L" (" PM_kProductName_W L" is added to its filter list; choose MPC Video Renderer and a copy-back decoder in PotPlayer)" : L""));
         else if (g == Group::Mpv) {
             std::wstring missing; const std::wstring label = Label(f, g_found, &missing);
             line(label + L" found: " + f.exe + L" (" + (!missing.empty() ? L"install " + missing + L" first, then run setup again"

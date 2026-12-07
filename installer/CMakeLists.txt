@@ -28,4 +28,5 @@ target_compile_options(PushMpcSetup PRIVATE /W3 /EHsc /O2 /utf-8 /Z7)
 target_include_directories(PushMpcSetup PRIVATE ${UPD} ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_options(PushMpcSetup PRIVATE /DEBUG /OPT:REF /PDBALTPATH:%_PDB% /MANIFEST:NO)
 get_filename_component(PM_SETUP_STEM "${PM_kSetupBuildExe}" NAME_WE)   # output file name from the names table
-set_target_properties(PushMpcSetup PROPERTIES OUTPUT_NAME "${PM_SETUP_STEM}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")
+# <build tree>/bin (scripts/build-pushmpc.cmd setup: one build tree per branch tip; its stamp is the rc's BuildStamp)
+set_target_properties(PushMpcSetup PROPERTIES OUTPUT_NAME "${PM_SETUP_STEM}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin")
