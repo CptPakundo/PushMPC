@@ -935,7 +935,7 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
         if (stacked) {   // OSD-M4: the Stats box = its text block (rows, or gutter + the stats line's widest form); both graphs fill it
             const float stats = std::min(gGut + OsdPiecesAdv(OsdStatsPieces(OsdStatsWidest()), glyph) * scale, std::floor(float(OsdMaxAdvance(w, h, cellH))));
             o.contentW = std::ceil(std::max({ widest * scale, stats, gGut + std::round(8.0f * U) + gGap + gBw, minContentW }));
-            gAw = o.contentW - gGut - gGap - gBw;
+            gAw = std::min(o.contentW - gGut - gGap - gBw, float(kOsdGraphGpuColsMax));   // never past the GPU column buffer
         } else {
             gAw = OsdGraphAWidth(w, h, cellH, gGut, gGap, gBw);   // P907: fixed per output size
             o.contentW = std::max({ widest * scale, gGut + gAw + gGap + gBw, minContentW });
