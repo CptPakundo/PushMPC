@@ -1,0 +1,228 @@
+// Module "settings": the settings round-trip corpus. Every stored value the parsers of filter/src/PushMpcSettings.h accept
+// (aliases, case, numeric edges), plus wrong types, junk and missing values, under each stored SettingsVersion, goes through
+// the unchanged LoadSettings -> SaveSettings -> LoadSettings. One text line per row; the whole text must equal the committed
+// reference settings_corpus.ref.txt next to this file (PM_SETTINGS_CORPUS_REF overrides the path). The text of this run is
+// written next to the exe (settings_corpus.out.txt) for review. Round-trip stability is recorded per row, not asserted.
+// The real key is never touched: HKCU is overridden for this process (RegOverridePredefKey) to a private scratch key, and a
+// sentinel written through HKCU must appear there before the first Save. (pm::Root() on feat/app replaces this once merged.)
+#include "logic_test.h"
+#include "../../filter/src/PushMpcSettings.h"
+#include <cstdlib>
+#include <fstream>
+#include <map>
+#include <vector>
+#pragma comment(lib, "advapi32.lib")
+
+using namespace pm;
+
+namespace {
+// a stored value: '#' = REG_DWORD, '%' = REG_EXPAND_SZ, '$' = REG_BINARY (the text's bytes), '~' = REG_SZ of 300 'A'
+// (longer than RegReadStr's buffer); anything else = REG_SZ as written
+struct In { const wchar_t* name; std::wstring v; };
+
+std::string N(const std::wstring& w) {
+    std::string s(WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), int(s.size()), nullptr, nullptr);
+    return s;
+}
+std::string G(double v) { char b[40]; std::snprintf(b, sizeof b, "%.9g", v); return b; }
+std::string Shown(const std::wstring& s) { return s.size() > 40 ? "\"" + N(s.substr(0, 4)) + "...\"(" + std::to_string(s.size()) + ")" : "\"" + N(s) + "\""; }
+std::string ShowIn(const In& i) {
+    const wchar_t c = i.v.empty() ? 0 : i.v[0];
+    const std::wstring r = c ? i.v.substr(1) : i.v;
+    return N(i.name) + "=" + (c == L'#' ? "DWORD:" + N(r) : c == L'%' ? "EXPAND:" + Shown(r) : c == L'$' ? "BINARY:" + Shown(r)
+                              : c == L'~' ? "SZ:" + Shown(std::wstring(300, L'A')) : "SZ:" + Shown(i.v));
+}
+void Put(HKEY k, const In& i) {
+    const wchar_t c = i.v.empty() ? 0 : i.v[0];
+    if (c == L'#') { const DWORD d = std::wcstoul(i.v.c_str() + 1, nullptr, 10); RegSetValueExW(k, i.name, 0, REG_DWORD, (const BYTE*)&d, sizeof d); return; }
+    const std::wstring s = c == L'~' ? std::wstring(300, L'A') : c == L'%' || c == L'$' ? i.v.substr(1) : i.v;
+    const DWORD type = c == L'%' ? REG_EXPAND_SZ : c == L'$' ? REG_BINARY : REG_SZ;
+    RegSetValueExW(k, i.name, 0, type, (const BYTE*)s.c_str(), DWORD((s.size() + (type == REG_BINARY ? 0 : 1)) * sizeof(wchar_t)));
+}
+
+using Kv = std::map<std::string, std::string>;
+Kv Fields(const Settings& s) {
+    auto oo = [](int v) { return N(OnOffStr(v)); };
+    return { { "enable", std::to_string(s.enable) }, { "smoother", N(ChoiceStr(s.smoother)) }, { "sharper", N(ChoiceStr(s.sharper)) },
+             { "cleanUp", N(NrModeStr(s.cleanUp)) }, { "nrTone", G(s.nrTone) }, { "nrStructure", G(s.nrStructure) }, { "sdrToHdr", oo(s.sdrToHdr) },
+             { "hdrBoost", N(HdrBoostStr(s.hdrBoost)) }, { "hdrMethod", N(HdrMethodStr(s.hdrMethod)) }, { "sdrGamma24", std::to_string(s.sdrGamma24) },
+             { "hdrToSdr", N(HdrToSdrStr(s.hdrToSdr)) }, { "hdrLimit", std::to_string(s.hdrLimit) }, { "osd", std::to_string(int(s.osd)) },
+             { "onBattery", std::to_string(int(s.onBattery)) }, { "displayPeak", std::to_string(s.displayPeak) }, { "fgQuality", N(FgQualityStr(s.fgQuality)) },
+             { "preset", N(AutoPresetStr(s.preset)) }, { "fgMethod", N(FgMethodStr(s.fgMethod)) }, { "vrr", N(VrrStr(s.vrr)) },
+             { "upscaler", N(UpscalerStr(s.upscaler)) }, { "animeModel", Shown(s.animeModel) }, { "target", N(TargetStr(s.target)) },
+             { "strength", N(StrengthStr(s.strength)) }, { "vsrStyle", N(VsrStyleStr(s.vsrStyle)) }, { "deband", oo(s.deband) },
+             { "debandStrength", N(DebandStrengthStr(s.debandStrength)) }, { "grainRemoval", oo(s.grainRemoval) }, { "grainStrength", G(s.grainStrength) },
+             { "subtitleHold", oo(s.subtitleHold) }, { "hudLock", oo(s.hudLock) }, { "animation", oo(s.animation) }, { "animMode", std::to_string(s.animMode) },
+             { "holdTransients", oo(s.holdTransients) }, { "holdUnexplained", oo(s.holdUnexplained) }, { "lineArt", oo(s.lineArt) },
+             { "frameLog", std::to_string(s.frameLog) } };
+}
+Kv Stored(HKEY root) {
+    Kv m; HKEY k = nullptr;
+    if (RegOpenKeyExW(root, kSettingsKey, 0, KEY_READ, &k) != ERROR_SUCCESS) return m;
+    for (DWORD i = 0;; ++i) {
+        wchar_t name[256]; DWORD nl = 256, type = 0, dl = 4096; BYTE d[4096];
+        if (RegEnumValueW(k, i, name, &nl, nullptr, &type, d, &dl) != ERROR_SUCCESS) break;
+        const std::wstring sz((const wchar_t*)d, dl / sizeof(wchar_t) ? wcsnlen((const wchar_t*)d, dl / sizeof(wchar_t)) : 0);
+        m[N(name)] = type == REG_DWORD ? "DWORD:" + std::to_string(*(const DWORD*)d) : type == REG_SZ ? "SZ:" + Shown(sz) : "type" + std::to_string(type);
+    }
+    RegCloseKey(k);
+    return m;
+}
+std::string Diff(const Kv& now, const Kv& ref) {   // entries of now that differ from ref, then entries ref has and now lacks
+    std::string o;
+    for (auto& [k, v] : now) { auto it = ref.find(k); if (it == ref.end() || it->second != v) o += " " + k + "=" + v; }
+    for (auto& [k, v] : ref) if (!now.count(k)) o += " " + k + "=(none)";
+    return o.empty() ? " -" : o;
+}
+
+// every value name LoadSettings reads, with the values its parser treats specially (aliases, case, numeric edges); each
+// name also gets kEveryName (missing as empty, junk, wrong types, overlong)
+const std::vector<const wchar_t*> kOnOff = { L"Auto", L"AUTO", L"Off", L"off", L"On", L"ON", L"0", L"1", L"2", L"yes" };
+const std::vector<const wchar_t*> kEveryName = { L"", L"junk", L"#0", L"#1", L"%On", L"$On", L"~" };
+const std::vector<std::pair<const wchar_t*, std::vector<const wchar_t*>>> kTable = {
+    { L"Enable", { L"0", L"1", L"On", L"off", L"Auto", L"#7" } },
+    { L"Smoother", { L"Auto", L"auto", L"OFF", L"0", L"1", L"2", L"4", L"16", L"17", L"-1", L"4x", L" 4", L"#8", L"#16", L"#17" } },
+    { L"Sharper", { L"Auto", L"Off", L"0", L"1", L"4", L"5", L"#4" } },
+    { L"NrTone", { L"0", L"1", L"0.5", L"0.333", L"0.005", L"1.01", L"-0.1", L"nan", L"inf", L"0.5x", L"1e-1" } },
+    { L"NrStructure", { L"0", L"1", L"0.5", L"0.333", L"1.01", L"-0.1", L"nan" } },
+    { L"SdrToHdr", kOnOff }, { L"Deband", kOnOff }, { L"GrainRemoval", kOnOff }, { L"SubtitleHold", kOnOff }, { L"HudLock", kOnOff },
+    { L"Animation", kOnOff }, { L"HoldTransients", kOnOff }, { L"HoldUnexplained", kOnOff }, { L"LineArt", kOnOff },
+    { L"AutoPreset", { L"Visuals", L"PreferVisuals", L"Balanced", L"Smoothness", L"PreferSmoothness", L"Performance", L"PreferPerformance", L"visuals", L"SMOOTHNESS", L"Prefer visuals" } },
+    { L"FgQuality", { L"Auto", L"High", L"Medium", L"Low", L"high", L"medium" } },
+    { L"FgMethod", { L"Auto", L"VFG", L"vfg", L"DLSSG", L"DLSS-G", L"PushFlow", L"FSR", L"AMDFRC", L"FRC", L"NVOF", L"XeFG", L"XeSSFG", L"VPL", L"HELIXFG", L"HelixFG", L"Helix" } },
+    { L"Vrr", { L"Auto", L"On", L"Off", L"on", L"1" } },
+    { L"Upscaler", { L"Auto", L"RTX", L"rtx", L"FSR", L"NIS", L"XeSS", L"IntelVSR", L"IVSR", L"Anime", L"ZLUDA" } },
+    { L"AnimeModel", { L"Auto", L"auto", L"artcnn-c4f16", L"cunny-8x32", L"animesr-v2-ds" } },
+    { L"UpscaleTarget", { L"Screen", L"1440p", L"4K", L"4k", L"5K", L"8K", L"1440" } },
+    { L"CleanUpStrength", { L"Subtle", L"Balanced", L"Strong", L"subtle" } },
+    { L"VsrStyle", { L"Auto", L"Standard", L"standard", L"HighBitrate", L"High bitrate", L"Streaming" } },
+    { L"DebandStrength", { L"Low", L"Medium", L"High", L"Anime", L"low" } },
+    { L"GrainStrength", { L"0.8", L"0.05", L"0.049", L"2", L"2.0", L"2.01", L"0.333", L"1.999", L"1e0", L"nan", L"-1" } },
+    { L"AnimationMode", { L"Auto", L"Full", L"full", L"CameraOnly", L"Camera only", L"Off" } },
+    { L"HdrBoost", { L"Auto", L"Off", L"Low", L"Medium", L"High", L"high" } },
+    { L"HdrMethod", { L"Auto", L"RTX", L"rtx", L"RTX Video HDR" } },
+    { L"SdrGamma", { L"2.2", L"2.4", L"2.40", L"#2" } },
+    { L"HdrToSdr", { L"Auto", L"Player", L"Renderer", L"PushMPC", L"pushmpc" } },
+    { L"HdrLimit", { L"0", L"1", L"Off", L"On" } },
+    { L"DisplayPeak", { L"Auto", L"99", L"100", L"400", L"10000", L"10001", L"400nits", L"#400", L"#4000" } },
+    { L"Osd", { L"Off", L"Brief", L"Always", L"always" } },
+    { L"OnBattery", { L"Light", L"Same", L"same" } },
+    { L"FrameLog", { L"0", L"1", L"On", L"#7" } },
+};
+// Neural Rendering: the drop-down and its legacy mirror are read together (NrFromStored): their cross product, nullptr = absent
+const std::vector<const wchar_t*> kNr = { nullptr, L"Off", L"Auto", L"Custom", L"On", L"1", L"0", L"junk" };
+const std::vector<const wchar_t*> kCleanUp = { nullptr, L"Off", L"On", L"Auto", L"1", L"0", L"Custom", L"junk" };
+// the stored version numbers: absent (before version 2 existed), 1, 2, plus out-of-range ones that _wtoi still reads
+const std::vector<const wchar_t*> kVersions = { nullptr, L"1", L"2", L"3", L"0", L"2x", L"junk", L"#2" };
+
+struct Redirect {   // HKCU -> HKCU\<path> for this process; ok only when a sentinel written through HKCU arrived there
+    std::wstring path = L"Software\\PushMPC-test-a3-" + std::to_wstring(GetCurrentProcessId());
+    HKEY root = nullptr; bool ok = false;
+    Redirect() {
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &root, nullptr) != ERROR_SUCCESS) return;
+        if (RegOverridePredefKey(HKEY_CURRENT_USER, root) != ERROR_SUCCESS) return;
+        HKEY k = nullptr, c = nullptr;   // the sentinel key is a private name too, so a failed override writes nothing real
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\PushMPC-test-a3-sentinel", 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) == ERROR_SUCCESS) RegCloseKey(k);
+        ok = RegOpenKeyExW(root, L"Software\\PushMPC-test-a3-sentinel", 0, KEY_READ, &c) == ERROR_SUCCESS;
+        if (c) RegCloseKey(c);
+    }
+    ~Redirect() {
+        RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+        if (root) RegCloseKey(root);
+        RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
+        RegDeleteKeyW(HKEY_CURRENT_USER, path.c_str());
+    }
+};
+FILETIME RealKeyStamp() {   // the real settings key's last write (zero when absent): unchanged across the module
+    FILETIME t{}; HKEY k = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, KEY_READ, &k) == ERROR_SUCCESS) { RegQueryInfoKeyW(k, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, &t); RegCloseKey(k); }
+    return t;
+}
+std::string Here(const char* leaf) {   // a file next to this source
+    std::string f = __FILE__; const size_t p = f.find_last_of("\\/");
+    return (p == std::string::npos ? std::string() : f.substr(0, p + 1)) + leaf;
+}
+std::string NextToExe(const char* leaf) {
+    char b[MAX_PATH] = {}; GetModuleFileNameA(nullptr, b, MAX_PATH);
+    std::string f = b; const size_t p = f.find_last_of("\\/");
+    return f.substr(0, p + 1) + leaf;
+}
+}  // namespace
+
+LOGIC_MODULE(settings) {
+    const FILETIME before = RealKeyStamp();
+    std::string text = "# settings round-trip corpus: LoadSettings -> SaveSettings -> LoadSettings (tests/contract/settings_corpus.cpp)\n"
+                       "# row: stored version | stored values | Load: fields unlike the defaults | Save: values unlike the defaults' Save | reload\n"
+                       "# '#' before a number = REG_DWORD; \"AAAA...\"(300) = a string longer than the reader's buffer\n";
+    std::map<std::string, int> perVersion, perName;
+    {
+        Redirect r;
+        CHECK(r.ok);
+        if (!r.ok) return;   // never Save without the proven redirect
+        const Kv def = Fields(Settings{});
+        Kv defSaved;
+        auto run = [&](const std::string& ver, const std::vector<In>& in, bool keyAbsent) {
+            RegDeleteTreeW(r.root, kSettingsKey);
+            RegDeleteKeyW(r.root, kSettingsKey);
+            std::string shown;
+            if (!keyAbsent) {
+                HKEY k = nullptr;
+                RegCreateKeyExW(r.root, kSettingsKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr);
+                for (auto& i : in) { Put(k, i); shown += (shown.empty() ? "" : " ") + ShowIn(i); }
+                RegCloseKey(k);
+            }
+            const Settings s1 = LoadSettings();
+            SaveSettings(s1);
+            const Kv saved = Stored(r.root);
+            const Settings s2 = LoadSettings();
+            if (keyAbsent) defSaved = saved;   // the first row: the defaults' Save from no key
+            text += ver + " | " + (keyAbsent ? "(no key)" : shown.empty() ? "(empty key)" : shown) + " | load" + Diff(Fields(s1), def)
+                  + " | save" + Diff(saved, defSaved) + " | reload" + (s1 == s2 ? std::string(" same") : Diff(Fields(s2), Fields(s1))) + "\n";
+            ++perVersion[ver];
+        };
+        run("v-", {}, true);
+        for (size_t vi = 0; vi < kVersions.size(); ++vi) {
+            const wchar_t* v = kVersions[vi];
+            const std::string ver = v ? "v=" + N(v) : "v-";
+            std::vector<In> base; if (v) base.push_back({ L"SettingsVersion", v });
+            run(ver, base, false);
+            if (vi > 2) {   // out-of-range versions: only the rows a version changes
+                for (const wchar_t* a : { L"Medium", L"Standard" }) { auto in = base; in.push_back({ a[0] == L'M' ? L"FgQuality" : L"VsrStyle", a }); run(ver, in, false); }
+                continue;
+            }
+            for (auto& [name, values] : kTable)
+                for (auto* list : { &values, &kEveryName })
+                    for (const wchar_t* a : *list) { auto in = base; in.push_back({ name, a }); run(ver, in, false); if (!v) ++perName[N(name)]; }
+            for (const wchar_t* nr : kNr)
+                for (const wchar_t* cu : kCleanUp) {
+                    auto in = base;
+                    if (nr) in.push_back({ L"NeuralRendering", nr });
+                    if (cu) in.push_back({ L"CleanUp", cu });
+                    run(ver, in, false);
+                    if (!v) ++perName["NeuralRendering x CleanUp"];
+                }
+        }
+    }
+    const FILETIME after = RealKeyStamp();
+    CHECK(CompareFileTime(&before, &after) == 0);   // the real key was not written
+    text += "# rows per stored version:";
+    for (auto& [v, n] : perVersion) text += " " + v + "=" + std::to_string(n);
+    text += "\n# values per name (each stored version):";
+    for (auto& [k, n] : perName) text += " " + k + "=" + std::to_string(n);
+    text += "\n";
+
+    std::ofstream(NextToExe("settings_corpus.out.txt"), std::ios::binary) << text;
+    char env[MAX_PATH] = {};
+    const DWORD envLen = GetEnvironmentVariableA("PM_SETTINGS_CORPUS_REF", env, MAX_PATH);
+    std::ifstream f(envLen && envLen < MAX_PATH ? std::string(env) : Here("settings_corpus.ref.txt"), std::ios::binary);
+    std::string ref((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::erase(ref, '\r');   // a checkout with CRLF line ends reads the same
+    size_t at = 0;
+    while (at < ref.size() && at < text.size() && ref[at] == text[at]) ++at;
+    const size_t line = ref.rfind('\n', at ? at - 1 : 0);
+    const size_t from = line == std::string::npos || at == 0 ? 0 : line + 1;
+    logic_test::Report(lt_counts_, f && ref == text, "settings corpus == settings_corpus.ref.txt", __FILE__, __LINE__,
+                       !f ? "(no reference file)" : "(first difference: ref '" + ref.substr(from, ref.find('\n', from) - from) + "' / now '"
+                                                      + text.substr(from, text.find('\n', from) - from) + "'; this run: settings_corpus.out.txt next to the exe)");
+}

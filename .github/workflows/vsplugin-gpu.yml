@@ -14,7 +14,7 @@ name: vsplugin-gpu
 
 on:
   push:
-    paths: ['vsplugin/**', 'capture/shaders/**', 'capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*', '.github/workflows/vsplugin-gpu.yml']
+    paths: ['logic/**', 'vsplugin/**', 'capture/shaders/**', 'capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*', '.github/workflows/vsplugin-gpu.yml']
   workflow_dispatch:
     inputs:
       macos:

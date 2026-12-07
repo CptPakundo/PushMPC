@@ -1,0 +1,46 @@
+// Neural Rendering menu wiring between the plan and pushcore (pure: the filter and auto_test both use it)
+#pragma once
+#include <format>
+#include <string>
+#include "PushMpcSettings.h"
+#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
+
+namespace pm {
+static_assert(kNrSizeNative == int(PUSHCORE_NR_SIZE_NATIVE), "NrDials.size must use the engine's NR size numbering");
+// An Auto preset (nrAuto) on a core that takes the dials (PUSHCORE_FEATURE2_NR_DIALS): the extension bit and every dial
+// from the preset's table. Custom and Off are left as they are (NrLook's tone / structure, the engine's defaults for the rest).
+// W3d: an Auto preset on an older core (no dials): the engine's default look, no bit; tone / structure sent as explicit 1 / 1
+// (eabi_settings.h ResolveNr's fallback; an older core's own range check is unread, so no out-of-range value is sent), never
+// Custom's look. Decide's note says so (Choice.nrCoreDials).
+inline constexpr float kNrEngineTone = 1.0f, kNrEngineStructure = 1.0f;
+inline void NrFillCore(PushCoreSettings& p, bool nrAuto, const NrDials& d, bool coreHasDials)
+{
+    if (!p.nr || !nrAuto) return;
+    if (!coreHasDials) { p.nrTone = kNrEngineTone; p.nrStructure = kNrEngineStructure; return; }
+    p.extMask |= PUSHCORE_EXT_NR_DIALS;
+    p.nrTone = d.tone; p.nrStructure = d.structure;
+    p.nrIntensity = d.intensity; p.nrSkin = d.skin; p.nrResidualTotal = d.residual;
+    p.nrStyle = uint32_t(d.style); p.nrAutoMask = uint32_t(d.autoMask); p.nrTemporal = d.temporal ? 1u : 0u;
+    p.nrSize = uint32_t(d.size); p.nrModel = d.modelB ? 0u : 1u;
+}
+// SameGraph's Neural Rendering part: with NR on, every dial and the extension bit (else Subtle <-> Balanced never reaches pushcore)
+inline bool NrSameDials(const PushCoreSettings& a, const PushCoreSettings& b)
+{
+    if (!a.nr) return true;
+    if (a.nrTone != b.nrTone || a.nrStructure != b.nrStructure) return false;
+    if ((a.extMask & PUSHCORE_EXT_NR_DIALS) != (b.extMask & PUSHCORE_EXT_NR_DIALS)) return false;
+    if (!(a.extMask & PUSHCORE_EXT_NR_DIALS)) return true;
+    return a.nrIntensity == b.nrIntensity && a.nrSkin == b.nrSkin && a.nrResidualTotal == b.nrResidualTotal && a.nrStyle == b.nrStyle &&
+           a.nrAutoMask == b.nrAutoMask && a.nrTemporal == b.nrTemporal && a.nrSize == b.nrSize && a.nrModel == b.nrModel;
+}
+// GraphKey's Neural Rendering part (empty with NR off or without the dials): the log and the failed-upgrade map tell presets apart
+inline std::wstring NrKeyPart(const PushCoreSettings& p)
+{
+    if (!p.nr) return std::wstring();
+    std::wstring k = std::format(L" nrt{} nrs{}", p.nrTone, p.nrStructure);
+    if (p.extMask & PUSHCORE_EXT_NR_DIALS)
+        k += std::format(L" nri{} nrk{} nrr{} nrst{} nrm{} nrtp{} nrsz{} nrmd{}", p.nrIntensity, p.nrSkin, p.nrResidualTotal, p.nrStyle,
+                         p.nrAutoMask, p.nrTemporal, p.nrSize, p.nrModel);
+    return k;
+}
+}   // namespace pm

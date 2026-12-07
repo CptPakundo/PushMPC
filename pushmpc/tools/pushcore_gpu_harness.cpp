@@ -8,7 +8,9 @@
 //  - checks counts, kinds and timestamps, logs per-stage GPU times and throughput.
 //
 // usage: pushcore_gpu_harness <video> <outdir> [--pushfps DIR] [--frames N] [--start S] [--paced 0|1]
-//            [--copy 0|1] [--save 0,1,2,60] [--data DIR] [--sr 0|1] [--fg 0|1] [--multiplier N] [--warmup N]
+//            [--copy 0|1]
+// --pushfps DIR: the folder whose pushcore.dll (and FFmpeg DLLs) the run loads. Default: the harness exe's own folder
+// (the build puts pushcore.dll next to it). The first output line names the dll loaded, with its file time and size. [--save 0,1,2,60] [--data DIR] [--sr 0|1] [--fg 0|1] [--multiplier N] [--warmup N]
 //            [--shaders DIR] [--subtitles 0|1] [--held 0|1] [--gray W]
 // --held 1: held-frame re-timing (PushCoreSettings.heldFrames; implies the PushMPC settings route). The per-source count
 // check then becomes: real outputs at their source time, generated ones strictly between the real output before them
@@ -299,7 +301,10 @@ int wmain(int argc, wchar_t** argv) {
     }
     const std::wstring input = argv[1];
     const std::filesystem::path outDir = argv[2];
-    std::wstring pushfps = L"C:\\pm\\run", data, shaderDir;
+    // the harness's own file: its folder is the default --pushfps (the build's pushcore.dll sits next to it)
+    const std::filesystem::path exe = [] { wchar_t p[MAX_PATH]{}; GetModuleFileNameW(nullptr, p, MAX_PATH); return std::filesystem::path(p); }();
+    std::wstring pushfps = exe.parent_path().wstring(), data, shaderDir;
+    std::string argNotes;   // notes on options, printed after the "loaded" line (that line is always the first)
     bool haveData = false;
     unsigned maxFrames = 120, warmup = 10, idleMs = 0;
     bool swapOpen = false;
@@ -325,6 +330,7 @@ int wmain(int argc, wchar_t** argv) {
     HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
     uint64_t cutAt = 0; bool checkMotion = false, selfTestRecord = false;
     uint64_t stepAt = 0; unsigned stepMode = 0;   // P423 TEST ONLY
+    uint64_t nrDialsAt = 0; PushCoreSettings nrDialsAtSet{};   // TEST ONLY --nr-dials-at: the NR dials (only those fields are read)
     PushCoreSettings ps{};
     ps.structSize = sizeof(ps); ps.source = PUSHCORE_SETTINGS_PUSHMPC; ps.sr = 1; ps.srQuality = 4; ps.srTarget = PUSHCORE_SR_TARGET_4K;
     ps.multiplier = 4; ps.vfgQuality = 1; ps.nrTone = ps.nrStructure = 1; ps.fgBackend = PUSHCORE_FG_VFG; ps.fgTier = 1;
@@ -349,6 +355,37 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--record") { selfTestRecord = _wtoi(v.c_str()) != 0; continue; }
         if (k == L"--target") { ps.srTarget = v == L"1440p" ? PUSHCORE_SR_TARGET_1440P : v == L"5k" ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K; continue; }
         if (k == L"--cutguard") { ps.cutGuard = _wtoi(v.c_str()); continue; }
+        // Neural Rendering on the settings route: --nr 0|1; --nr-dials i,t,s,k,style,mask,res,temporal,size,model (intensity,
+        // tone, structure, skin, style, auto mask, residual total, temporal 0|1, NrSizePolicy number, model 0 B | 1 A) sets
+        // PUSHCORE_EXT_NR_DIALS (and NR on)
+        if (k == L"--nr") { useSettings = true; ps.nr = _wtoi(v.c_str()) != 0 ? 1 : 0; continue; }
+        // TEST ONLY: --nr-dials-at "N:<the 10 --nr-dials values>": right after source N, the run's settings with these NR dials go
+        // through pushcore_setSettings + pushcore_applySettings (the live path a player uses); the returns and the frames inside
+        // are printed, the core's log says whether it applied live or needs a rebuild. No reload follows (the run stays on its graph).
+        if (k == L"--nr-dials-at") {
+            float f[10]{}; unsigned long long at = 0;
+            if (swscanf_s(v.c_str(), L"%llu:%f,%f,%f,%f,%f,%f,%f,%f,%f,%f", &at, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7], &f[8], &f[9]) != 11 || at == 0) {
+                std::cout << "--nr-dials-at needs N:<10 comma-separated --nr-dials values>, N >= 1\n";
+                return 1;
+            }
+            nrDialsAt = uint64_t(at);
+            nrDialsAtSet.nrIntensity = f[0]; nrDialsAtSet.nrTone = f[1]; nrDialsAtSet.nrStructure = f[2]; nrDialsAtSet.nrSkin = f[3];
+            nrDialsAtSet.nrStyle = uint32_t(int(f[4])); nrDialsAtSet.nrAutoMask = uint32_t(int(f[5])); nrDialsAtSet.nrResidualTotal = f[6];
+            nrDialsAtSet.nrTemporal = uint32_t(int(f[7])); nrDialsAtSet.nrSize = uint32_t(int(f[8])); nrDialsAtSet.nrModel = uint32_t(int(f[9]));
+            continue;
+        }
+        if (k == L"--nr-dials") {
+            useSettings = true;
+            float f[10]{};
+            if (swscanf_s(v.c_str(), L"%f,%f,%f,%f,%f,%f,%f,%f,%f,%f", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7], &f[8], &f[9]) != 10) {
+                std::cout << "--nr-dials needs 10 comma-separated values: intensity,tone,structure,skin,style,mask,residual,temporal,size,model\n";
+                return 1;
+            }
+            ps.nr = 1; ps.extMask |= PUSHCORE_EXT_NR_DIALS;
+            ps.nrIntensity = f[0]; ps.nrTone = f[1]; ps.nrStructure = f[2]; ps.nrSkin = f[3]; ps.nrStyle = uint32_t(int(f[4])); ps.nrAutoMask = uint32_t(int(f[5]));
+            ps.nrResidualTotal = f[6]; ps.nrTemporal = uint32_t(int(f[7])); ps.nrSize = uint32_t(int(f[8])); ps.nrModel = uint32_t(int(f[9]));
+            continue;
+        }
         // test switches (settings route): deband, the RTX VSR model family, the SR output height
         if (k == L"--deband") {
             useSettings = true;
@@ -367,9 +404,9 @@ int wmain(int argc, wchar_t** argv) {
             const int tw = _wtoi(v.c_str()), th = x == std::wstring::npos ? 0 : _wtoi(v.c_str() + x + 1);
             ps.srTarget = th == 1440 ? PUSHCORE_SR_TARGET_1440P : th == 2880 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
             if (th != 1440 && th != 2160 && th != 2880)
-                std::cout << "--srtarget " << tw << "x" << th << ": no such class; 4K (2160 lines) is used\n";
-            std::cout << "--srtarget " << tw << "x" << th << ": the output is the source's shape fitted to " << (th == 1440 ? 1440 : th == 2880 ? 2880 : 2160)
-                      << " lines (a 16:9 source: exactly " << (th == 1440 ? "2560x1440" : th == 2880 ? "5120x2880" : "3840x2160") << ")\n";
+                argNotes += std::format("--srtarget {}x{}: no such class; 4K (2160 lines) is used\n", tw, th);
+            argNotes += std::format("--srtarget {}x{}: the output is the source's shape fitted to {} lines (a 16:9 source: exactly {})\n", tw, th,
+                                    th == 1440 ? 1440 : th == 2880 ? 2880 : 2160, th == 1440 ? "2560x1440" : th == 2880 ? "5120x2880" : "3840x2160");
             continue;
         }
         if (k == L"--anime") {   // test switch: the anime upscaler (srMethod PMML), model by PUSHCORE_ANIME_SR_* index
@@ -425,17 +462,22 @@ int wmain(int argc, wchar_t** argv) {
     if (const char* e = std::getenv("PUSHMPC_TEST_D3D12_DEBUG"); e && *e == '1') startD3d12DebugCapture();   // test switch, see above
 
     // --- pushcore.dll by full path; its FFmpeg/FidelityFX imports resolve from its own folder ---
-    const std::wstring dllPath = (std::filesystem::path(pushfps) / L"pushcore.dll").wstring();
+    // first output line: which pushcore.dll this run tests (full path, file time, size), so a stale dll shows at once
+    const std::wstring dllPath = std::filesystem::absolute(std::filesystem::path(pushfps) / L"pushcore.dll").wstring();
+    std::string dllInfo = utf8(dllPath) + " | not found";
+    if (WIN32_FILE_ATTRIBUTE_DATA fa{}; GetFileAttributesExW(dllPath.c_str(), GetFileExInfoStandard, &fa)) {
+        FILETIME lt{}; SYSTEMTIME st{}; FileTimeToLocalFileTime(&fa.ftLastWriteTime, &lt); FileTimeToSystemTime(&lt, &st);
+        dllInfo = std::format("{} | {:04}-{:02}-{:02} {:02}:{:02}:{:02} local | {} bytes", utf8(dllPath), st.wYear, st.wMonth, st.wDay, st.wHour,
+                              st.wMinute, st.wSecond, (uint64_t(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow);
+    }
     HMODULE dll = LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!dll) { std::cout << "cannot load " << utf8(dllPath) << " error " << GetLastError() << "\n"; return 1; }
+    if (!dll) { std::cout << "cannot load " << dllInfo << " | error " << GetLastError() << "\n"; return 1; }
+    std::cout << "loaded  " << dllInfo << "\nharness " << utf8(exe.wstring()) << "\n" << argNotes;
     SetDllDirectoryW(pushfps.c_str());   // the harness's own delay-loaded FFmpeg (same files)
     auto getApi = reinterpret_cast<PushCoreGetApiFn>(GetProcAddress(dll, "pushcore_getApi"));
     const PushCoreApi* api = getApi ? getApi(PUSHCORE_ABI_VERSION) : nullptr;
     if (!api) { std::cout << "pushcore_getApi missing or ABI mismatch\n"; return 1; }
-    {
-        wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::cout << "harness " << utf8(exe) << "\nloaded  " << utf8(dllPath) << " (ABI " << api->abiVersionFn() << ")\n";
-    }
+    std::cout << "ABI     " << api->abiVersionFn() << "\n";
 
     // --- D3D11 device on the NVIDIA adapter (or --adapter's), as LAV/MPC-VR would have it ---
     const bool warpAdapter = adapterPick == L"warp";
@@ -623,8 +665,7 @@ int wmain(int argc, wchar_t** argv) {
     cfg.structSize = sizeof(cfg); cfg.abiVersion = PUSHCORE_ABI_VERSION;
     cfg.pushfpsDir = pushfps.c_str();
     if (shaderDir.empty()) {
-        wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        const auto own = std::filesystem::path(exe).parent_path().parent_path() / L"shaders";
+        const auto own = exe.parent_path().parent_path() / L"shaders";
         std::error_code ec;
         if (std::filesystem::exists(own / L"VfgFourierMellin.dxil", ec)) shaderDir = own.wstring();
     }
@@ -640,7 +681,8 @@ int wmain(int argc, wchar_t** argv) {
         // TEST ONLY: PUSHMPC_TEST_EXT_MASK = PushCoreSettings.extMask (decimal or 0x hex) with fixed non-default E-ABI values,
         // so each switch can be traced to its engine field in the core log. Unset = the block stays zero (mask 0).
         if (const char* e = std::getenv("PUSHMPC_TEST_EXT_MASK"); e && *e) {
-            ps.extMask = uint32_t(std::strtoul(e, nullptr, 0));
+            // the NR dials bit only from --nr-dials (a mask like 0xfff must not turn them on with zero values)
+            ps.extMask = (ps.extMask & PUSHCORE_EXT_NR_DIALS) | (uint32_t(std::strtoul(e, nullptr, 0)) & ~PUSHCORE_EXT_NR_DIALS);
             ps.vfgFlowRes = 1080; ps.vfgHighFlowRes = 384; ps.vfgMixed = 3; ps.vsrStrength = 50; ps.smartSr = 1; ps.deblur = 2;
             ps.fsrSharpness = 80; ps.nisSharpness = 70; ps.fgGuards = 3; ps.hudProtect = 1; ps.videoDenoise = 1;
             std::cout << std::format("TEST ONLY PUSHMPC_TEST_EXT_MASK: extMask {:#x} (flow 1080, high 384, mixed 3, VSR 50, smart 1, deblur 2, RCAS 80, NIS 70, "
@@ -649,6 +691,14 @@ int wmain(int argc, wchar_t** argv) {
         cfg.settings = &ps; cfg.dataDir = L""; cfg.sr = cfg.fg = cfg.multiplier = -1;
         std::cout << std::format("settings: backend {} x{} quality/tier {} SR {} (method {}, level {}) cut guard {} subtitle hold {} hud lock {}\n", ps.fgBackend, ps.multiplier,
                                  ps.vfgQuality, ps.sr, ps.srMethod, ps.srQuality, ps.cutGuard, ps.subtitleHold, ps.hudLock);
+        if (ps.nr)
+            std::cout << std::format("settings: NR on tone {} structure {}{}\n", ps.nrTone, ps.nrStructure, (ps.extMask & PUSHCORE_EXT_NR_DIALS)
+                ? std::format(" dials intensity {} skin {} style {} mask {} residual {} temporal {} size {} model {}", ps.nrIntensity, ps.nrSkin, ps.nrStyle,
+                              ps.nrAutoMask, ps.nrResidualTotal, ps.nrTemporal, ps.nrSize, ps.nrModel) : std::string());
+    }
+    if (nrDialsAt && (!useSettings || !api->setSettings || !api->applySettings)) {
+        std::cout << "--nr-dials-at needs the settings route (--nr / --nr-dials / --backend) and a core with setSettings + applySettings\n";
+        return 1;
     }
     char err[1024]{};
     const auto openStart = Clock::now();
@@ -965,6 +1015,22 @@ int wmain(int argc, wchar_t** argv) {
             if (r == PUSHCORE_ERROR) { std::cout << "SUBMIT FAILED at " << submitted << ": " << api->lastError(core) << "\n"; failed = true; break; }
             if (r == PUSHCORE_OK) {
                 sourcePts.push_back(pts); perSource.push_back(0); ++submitted; nextDisc = false;
+                if (nrDialsAt && submitted == nrDialsAt) {   // TEST ONLY --nr-dials-at: the live settings path, once
+                    PushCoreSettings s2 = ps;
+                    s2.nr = 1; s2.extMask |= PUSHCORE_EXT_NR_DIALS;
+                    s2.nrIntensity = nrDialsAtSet.nrIntensity; s2.nrTone = nrDialsAtSet.nrTone; s2.nrStructure = nrDialsAtSet.nrStructure; s2.nrSkin = nrDialsAtSet.nrSkin;
+                    s2.nrStyle = nrDialsAtSet.nrStyle; s2.nrAutoMask = nrDialsAtSet.nrAutoMask; s2.nrResidualTotal = nrDialsAtSet.nrResidualTotal;
+                    s2.nrTemporal = nrDialsAtSet.nrTemporal; s2.nrSize = nrDialsAtSet.nrSize; s2.nrModel = nrDialsAtSet.nrModel;
+                    const uint64_t inside = pending();
+                    const auto t0 = Clock::now();
+                    const int rs = api->setSettings(core, &s2), ra = api->applySettings(core);
+                    std::cout << std::format("NR-DIALS-AT after source {}: {} frame(s) inside; setSettings {}, applySettings {} ({}) in {:.1f} ms; dials intensity {} tone {} structure {} "
+                                             "skin {} style {} mask {} residual {} temporal {} size {} model {}\n", submitted, inside, rs, ra,
+                                             ra == PUSHCORE_OK ? "OK" : ra == PUSHCORE_NEEDS_REBUILD ? "NEEDS_REBUILD" : "ERROR", msBetween(t0, Clock::now()),
+                                             s2.nrIntensity, s2.nrTone, s2.nrStructure, s2.nrSkin, s2.nrStyle, s2.nrAutoMask, s2.nrResidualTotal, s2.nrTemporal, s2.nrSize, s2.nrModel)
+                              << std::flush;
+                    if (ra == PUSHCORE_ERROR) std::cout << "NR-DIALS-AT error: " << api->lastError(core) << "\n";
+                }
                 if (stepAt && stepMode && !stepDone && submitted == stepAt) { stepDone = true; if (!step()) { std::cout << "STEP FAILED: " << api->lastError(core) << "\n"; failed = true; break; } }
                 if (donor && submitted == twoGraphAt) {   // P294: the handover, as HandOverVideoSr runs it (release old, upgrade new, close old)
                     const int rr = releaseSr(donor), ur = twoGraphMode == 4 ? -9 : upgradeSr(core);

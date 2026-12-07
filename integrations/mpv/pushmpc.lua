@@ -594,7 +594,8 @@ function vs_status_watch()
         if not reload then   -- a new measurement is logged once (its why= line: the features, for bug reports)
             if t ~= vs_watch.logged then
                 vs_watch.logged = t
-                msg.info("PushMPC: measured on the frames: " .. t:gsub("\n", " ") .. (encoding and "(encoding: the filter keeps its instance)" or ""))
+                msg.info("PushMPC: measured on the frames: " .. t:gsub("\n", " ") .. (encoding and "(encoding: the filter keeps its instance)" or "")
+                         .. ((not encoding and t:find("\nnr_cut=1", 1, true)) and " (Neural Rendering Auto's scene-cut switch-off not applied: the 2 re-adds for this file are used, it stays on to the end of the file)" or ""))
             end
             return
         end
@@ -612,7 +613,9 @@ function vs_status_watch()
         local cd = colour_data()   -- the re-added instance opens with the stream's colour too (as in ensure)
         -- deinterlaced in front: a fixed Smoother keeps the output rate it asks for (the plugin halves it on the fields)
         if deint.set then cd = (cd and (cd .. ",") or "") .. "deinterlaced=1" end
-        mp.commandv("vf", "append", cd and (spec .. ":user-data=[" .. cd .. "]") or spec)
+        -- the re-adds left for this file (W4h: Neural Rendering Auto waits for a scene cut only when one is left for its switch-off)
+        cd = (cd and (cd .. ",") or "") .. "reloads_left=" .. tostring(math.max(0, 2 - vs_watch.reloads))
+        mp.commandv("vf", "append", spec .. ":user-data=[" .. cd .. "]")
     end)
 end
 local busy = false

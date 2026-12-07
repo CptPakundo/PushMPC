@@ -10,7 +10,7 @@
 
 .EXAMPLE
   .\dlssg-port-pins.ps1
-  .\dlssg-port-pins.ps1 -Zip C:\temp\dlssg-release-0.4.3-bugfix-x64.zip
+  .\dlssg-port-pins.ps1 -Zip C:\temp\dlssg-release-0.4.3-bugfix2-x64.zip
 #>
 param([string]$Zip = '')
 $ErrorActionPreference = 'Stop'

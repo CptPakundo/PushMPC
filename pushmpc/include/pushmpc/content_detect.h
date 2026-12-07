@@ -346,6 +346,9 @@ struct State {
     float cgPeak = 0.f;            // the CG integrator's highest value in this drawn stretch (log only)
     uint32_t cgReadings = 0;       // image-model CG readings counted in this drawn stretch (log only)
     float feat[kFeatureCount] = {};// the last window's raw features (log, tests)
+    bool still = false;            // the last window had (almost) no motion (black, a logo, a title card, a slow fade):
+                                   // it added no evidence (drawn vs not is a motion question a still picture cannot answer)
+    uint32_t stillWindows = 0;     // still windows skipped since the stream started (log)
 };
 
 class ContentDetector {
@@ -358,6 +361,9 @@ public:
     // with the image model's evidence (stronger, so the integrator is slower and needs more of it)
     static constexpr float kImgDecay = 0.99f, kImgCutDecay = 0.85f, kImgOn = 12.0f, kImgOff = 6.0f;
     static constexpr float kDecay = 0.97f, kCutDecay = 0.6f, kOn = 6.0f, kOff = 4.0f, kClip = 3.0f;   // TRACKER
+    // a still window (no evidence): active cells under 1 % and either >= 90 % repeated frames, or (only while the class is
+    // not drawn) >= 50 % repeats over the last 6 s (a slow creep on a title card); evidence cap: 4 x on (2 x flipped drawn anime traces on a live-looking dip)
+    static constexpr float kStillActive = 0.01f, kStillDup = 0.9f, kCapOn = 4.0f;
     // drawn -> rendered 3D CG: one image-model keyframe a second; on after ~4 s of clear CG evidence, off after ~3 s
     static constexpr float kCgDecay = 0.9f, kCgCutDecay = 0.7f, kCgOn = 4.0f, kCgOff = 3.0f;   // CG TRACKER
 
@@ -367,7 +373,7 @@ public:
     // embedding of a 224x224 thumbnail (ClipInput) about once a second (ImageDrawnProbability), stamped with the frame's pts.
     // pCg (optional): the probability that a drawn look is rendered 3D CG rather than hand-drawn (ImageCgProbability)
     void SetImageEvidence(double pDrawn, double pts, double pCg = -1.0) { m_img = pDrawn; m_imgT = pts; if (pCg >= 0 && pts != m_cgT) { m_imgCg = pCg; m_cgT = pts; m_cgNew = true; } }
-    void Discontinuity() { m_frames.clear(); m_prev = Cells(); m_nextEval = -1; m_cutPending = true; }
+    void Discontinuity() { m_frames.clear(); m_prev = Cells(); m_nextEval = -1; m_cutPending = true; m_stillEnd = -1e18; }
     const State& Current() const { return m_state; }
 
     // One source frame in presentation order; pts in seconds (stream time). Returns true when a window was evaluated.
@@ -376,6 +382,7 @@ public:
         if (!c.ok()) return false;
         if (m_prev.ok() && (m_prev.w != c.w || m_prev.h != c.h)) Discontinuity();
         Frame f; f.pts = pts;
+        if (pts < m_stillEnd) m_stillEnd = -1e18;   // time went back (a seek without a discontinuity)
         if (!m_prev.ok()) {
             f.first = true; f.cut = true; m_specValid = false;
             f.chg.assign(Words(c), ~0ull); f.big = f.chg;
@@ -421,9 +428,29 @@ public:
         State& s = m_state;
         std::copy(x, x + kFeatureCount, s.feat);
         ++s.windows;
-        const bool isCut = cut < 0 ? m_cutPending : cut != 0; m_cutPending = false;
+        // a still window (almost no cell changes, nearly every frame a repeat: black, a logo, a title card, a slow
+        // fade) carries no evidence: the trees read it as drawn (~0.8-0.99) because anime holds many frames, so a
+        // still opening decided live action "drawn" in ~3 s. No add and no decay (a held anime still keeps its
+        // decision), no decision; the first moving window after a still stretch is judged as after a cut (fresh).
+        // Also still: almost no cell changes and most frames of the last 6 s repeats (a very slow fade or creep on a
+        // title card makes few exact repeats per window, yet the 6 s repeat share alone read it as held drawings and
+        // decided a live-action opening "drawn" for a few seconds; the 6 s share restarts after each still window).
+        // That 6 s clause only while the class is not drawn (measuring or not drawn): on drawn anime, quiet held shots
+        // keep adding their drawn evidence (with the clause they were skipped, and on one anime episode the "not drawn" decision went through)
+        s.still = x[fActive] < kStillActive && (x[fDup] >= kStillDup || (s.cls != kDrawn && x[fDup6] >= 0.5f));
+        if (s.still) {
+            ++s.stillWindows; m_afterStill = true; m_stillEnd = pts;   // the next windows' features start after it
+            if (cut < 0) m_cutPending = false;
+            s.drawnShare = float(pd); s.logOdds = float(m_L); s.imageEvidence = img; s.imageDrawn = img ? float(m_img) : -1.f;
+            m_cgNew = false;
+            return;
+        }
+        const bool isCut = (cut < 0 ? m_cutPending : cut != 0) || m_afterStill; m_cutPending = false; m_afterStill = false;
         const double q = std::clamp(pd, 1e-4, 1.0 - 1e-4);
         m_L = (isCut ? cutDecay : decay) * m_L + std::clamp(std::log(q / (1.0 - q)), -double(kClip), double(kClip));
+        // capped at 4 x the on-threshold: a long drawn-looking stretch cannot bank a reserve that live action then
+        // needs tens of seconds to spend (was up to ~100 on the cues, ~300 with the image model)
+        m_L = std::min(m_L, double(kCapOn * on));
         int next = s.cls;
         if (m_L > on) next = kDrawn;
         else if (m_L < -off) next = kOther;
@@ -569,6 +596,18 @@ private:
         size_t i1 = m_frames.size(), i0 = 0;
         while (i0 < i1 && m_frames[i0].pts < t1 - kWindowSec) ++i0;
         for (size_t i = i0; i < i1; ++i) if (m_frames[i].cut) i0 = i;   // from the last cut (that frame = reference)
+        // after a still stretch (black, a logo, a title card) the window starts at its last frame, as after a cut: the
+        // still frames are repeats that read as held drawings and kept live action "drawn"-leaning for 3-9 s (measured
+        // on synthetic openings); the 6 s repeat share below skips them the same way. The still part runs on over the
+        // repeats right after the last still window (up to 0.5 s of them before the picture moves), unless that leaves
+        // the window too short (the still picture goes on: it is judged as before)
+        size_t s0 = 0; bool after = false;
+        for (size_t i = 0; i < i1; ++i) if (m_frames[i].pts <= m_stillEnd) { s0 = i; after = true; }
+        if (after) {
+            size_t s1 = s0; while (s1 + 1 < i1 && m_frames[s1 + 1].dup) ++s1;
+            if (i1 - s1 >= 8) s0 = s1;
+            i0 = std::max(i0, s0);
+        }
         if (i1 - i0 < 8) return false;
         const size_t T = i1 - i0 - 1;   // frames after the reference
         if (T < 6) return false;
@@ -631,8 +670,8 @@ private:
         double dup = 0, chg = 0, cam = 0;
         for (size_t t = i0 + 1; t < i1; ++t) { dup += m_frames[t].dup; chg += m_frames[t].chgShare; cam += m_frames[t].cam; }
         x[fDup] = float(dup / T); x[fChgm] = float(chg / T); x[fCam] = float(cam / T);
-        double dup6 = 0; for (const Frame& fr : m_frames) dup6 += fr.dup;
-        x[fDup6] = float(dup6 / double(m_frames.size()));
+        double dup6 = 0, n6 = 0; for (size_t i = after ? s0 + 1 : 0; i < m_frames.size(); ++i) { dup6 += m_frames[i].dup; n6 += 1; }
+        x[fDup6] = float(dup6 / std::max(1.0, n6));
         std::vector<float> tn; for (size_t t = i0; t < i1; ++t) if (m_frames[t].tnoise >= 0) tn.push_back(m_frames[t].tnoise);
         x[fTnoise] = tn.empty() ? -1.f : detail::Median(tn);
         std::vector<float> st;
@@ -741,6 +780,8 @@ private:
     double m_nextEval = -1, m_t0 = -1, m_L = 0, m_img = 0.5, m_imgT = -1e18, m_Lcg = 0, m_imgCg = 0.5, m_cgT = -1e18;
     bool m_cgNew = false;
     bool m_cutPending = true;
+    bool m_afterStill = false;   // still windows were skipped since the last evidence: the next one counts as a cut
+    double m_stillEnd = -1e18;   // the last frame of the last still window: later windows and the 6 s repeat share start after it
     int m_run = 0;
     State m_state;
 

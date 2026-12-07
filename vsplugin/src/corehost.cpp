@@ -53,6 +53,7 @@ bool CoreHost::Load(const HostPaths& paths, std::string& err)
     if (!api || api->structSize < sizeof(PushCoreApi) || !api->submit2 || !api->setSettings) { err = "pushcore ABI mismatch in " + Narrow(dll) + " (the plugin and the core must be the same release)"; return false; }
     m_dll = h; m_api = api;
     if (auto feat = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features"))) m_features = feat();
+    if (auto feat2 = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features2"))) m_features2 = feat2();
     m_caps = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
     if (m_features & PUSHCORE_FEATURE_QUICK_GRAPH) m_routeHandover = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(h, "pushcore_routeHandover"));
     if (m_features & PUSHCORE_FEATURE_ROUTE_STATE) {

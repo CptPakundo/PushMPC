@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <string>
 #include "PushMpcAuto.h"
+#include "PushMpcNrWire.h"    // NrFillCore: an Auto preset's dials to pushcore
 #include "PushMpcLearned.h"   // the Learned key's model (pm::learned::kModel) and its rules
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/unlocks.h"
@@ -29,9 +30,12 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     if (key == L"enable") { s.enable = !(is(L"0") || is(L"off") || is(L"false")); return true; }
     if (key == L"smoother") { s.smoother = pm::ParseChoice(v, 2, pm::kMaxSmoother, s.smoother); if (is(L"1")) s.smoother = pm::kOff; return true; }
     if (key == L"sharper") { s.sharper = pm::ParseChoice(v, 1, 4, s.sharper); return true; }
-    // Neural Rendering's drop-down: neural_rendering = off | auto | custom (on = custom; auto = Neural Rendering's own Auto).
+    // Neural Rendering's drop-down: neural_rendering = off | auto | custom (on = custom; auto = Neural Rendering's own Auto,
+    // its preset unchanged) | subtle | balanced | transformative | maximum (also auto-<preset>: Auto with that preset);
+    // neural_rendering_preset = the preset alone (the mode unchanged). Unknown words keep the values.
     // The legacy cleanup keeps its meaning: off / on (= custom), a legacy auto is off (the general Auto never turns it on)
-    if (key == L"neural_rendering") { s.cleanUp = pm::ParseNrMode(v, s.cleanUp); return true; }
+    if (key == L"neural_rendering") { pm::ParseNrMenu(v, s.cleanUp, s.nrPreset); return true; }
+    if (key == L"neural_rendering_preset") { s.nrPreset = pm::ParseNrPreset(v, s.nrPreset); return true; }
     if (key == L"cleanup") { s.cleanUp = pm::ParseNeuralRendering(v, s.cleanUp); return true; }
     // Custom's exact values 0..1 (anything else = from the strength preset)
     if (key == L"neural_rendering_tone") { s.nrTone = pm::ParseNrUnit(v); return true; }
@@ -53,7 +57,7 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
                                              : is(L"XeSS") ? pm::Upscaler::Xess : (is(L"IntelVSR") || is(L"IVSR")) ? pm::Upscaler::IntelVsr : is(L"Anime") ? pm::Upscaler::Anime : pm::Upscaler::Auto; return true; }
     if (key == L"target") { s.target = is(L"1440p") ? pm::UpscaleTarget::P1440 : is(L"4K") ? pm::UpscaleTarget::K4 : is(L"5K") ? pm::UpscaleTarget::K5 : pm::UpscaleTarget::Screen; return true; }
     if (key == L"vsr_style") { s.vsrStyle = is(L"HighBitrate") ? pm::VsrStyle::HighBitrate : is(L"Streaming") ? pm::VsrStyle::Streaming : is(L"Standard") ? pm::VsrStyle::Standard : pm::VsrStyle::Auto; return true; }
-    if (key == L"cleanup_strength" || key == L"neural_rendering_strength") { s.strength = is(L"Subtle") ? pm::CleanStrength::Subtle : is(L"Balanced") ? pm::CleanStrength::Balanced : pm::CleanStrength::Strong; return true; }
+    if (key == L"cleanup_strength" || key == L"neural_rendering_strength") { s.strength = pm::ParseStrength(v); return true; }   // Subtle / Light, Balanced / Medium, else Strong (W4a)
     if (key == L"on_battery") { s.onBattery = is(L"Same") ? pm::BatteryMode::Same : pm::BatteryMode::Light; return true; }
     if (key == L"subtitle_hold") { s.subtitleHold = pm::ParseOnOff(v, s.subtitleHold); return true; }   // PushFPS 4.5 Subtitle Hold (Auto = off)
     if (key == L"hud_lock") { s.hudLock = pm::ParseOnOff(v, s.hudLock); return true; }   // Live HUD Lock, "Steady logos" (Auto = gated)
@@ -157,6 +161,10 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     p.vfgQuality = c.fgMethod == pm::FgMethod::Vfg ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.fgTier = c.fgMethod == pm::FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.nr = c.nr ? 1 : 0;
+    // Neural Rendering's Auto presets: every dial from the preset (as the filter's ToCore). W3d: c.nrCoreDials = the loaded
+    // core's pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS (Gpu.nrDials, set by each caller); without it the engine's default
+    // look and Decide's note says so
+    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials);
     // SDR to HDR: RTX Video HDR runs in pushcore; PushMPC's own curve (hdrItm) runs in the DirectShow filter only
     p.videoHdr = c.hdr && !c.hdrItm && displayHdr && !srcHdr ? 1 : 0;
     if (note && c.hdr && c.hdrItm) *note = L"SDR to HDR: PushMPC's own curve is part of the MPC-HC filter, not of the VapourSynth route: off here (RTX Video HDR works)";
@@ -209,6 +217,12 @@ inline void LoadLearned(pm::Costs& c, const std::wstring& gpuName)
         for (int i = 0; i < pm::kFgKeys; ++i) num(std::format(L"FgScale{}", i), c.fgScale[i], &c.fgLearned[i], 0.05, 20);
         num(L"VsrScale", c.vsrScale, &c.learnedVsr, 0.1, 10);
         num(L"NrMs", c.nrMs, &c.learnedNr, 0.05, 200);
+        // W4c: NR per processed megapixel by work-size class and temporal flag (pm::NrPlanMs; the filter's slots)
+        for (int i = 0; i < pm::kNrCostClasses; ++i)
+            for (int t = 0; t < 2; ++t) {
+                num(pm::NrCostSlotName(i, t != 0), c.nrPerMpx[i][t], &c.nrLearnedAt[i][t], 0.005, 100);
+                num(pm::NrAtSlotName(i, t != 0), c.nrAtMpx[i][t], nullptr, pm::kNrAtMpxLo, pm::kNrAtMpxHi);   // W4e: its measured size (absent: the class)
+            }
         num(L"Hdr4kMs", c.hdr4k, &c.learnedHdr, 0.05, 30);
         num(L"Deband1080Ms", c.deband1080, &c.learnedDeband, 0.001, 20);
         // round 12b: the sign hold's measured cost (the filter learns it, pm::LearnRest; absent in an older key: the prior)

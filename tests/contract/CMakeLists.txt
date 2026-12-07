@@ -1,0 +1,16 @@
+# logic_test: the contract checks of the logic/ and platform/ modules in one program (logic_test --module <name>).
+# Pure code, plus registry I/O only on a private redirected test key: nothing loads the filter, needs a GPU or opens a window. Every .cpp in this folder is a module
+# or the runner; a new module is a new file (picked up by the glob on the next build).
+cmake_minimum_required(VERSION 3.24)
+project(logic_test CXX)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/msvc-loop-guard.cmake")   # MSVC loop optimiser bug guard (/d2NoLUR)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # /MT: no runtime DLL next to the exe
+file(GLOB LOGIC_TEST_SRC CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/*.cpp")
+add_executable(logic_test ${LOGIC_TEST_SRC})
+target_include_directories(logic_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/../..")
+if(MSVC)
+  target_compile_options(logic_test PRIVATE /W3 /EHsc /utf-8)
+  target_compile_definitions(logic_test PRIVATE UNICODE _UNICODE NOMINMAX)
+endif()

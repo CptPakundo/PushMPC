@@ -85,6 +85,15 @@ target_compile_definitions(auto_test PRIVATE UNICODE _UNICODE NOMINMAX)
 target_compile_options(auto_test PRIVATE /W3 /EHsc /O2 /utf-8)
 target_link_libraries(auto_test PRIVATE user32 advapi32 shell32)
 
+# NVIDIA G-SYNC windowed writer test host (NvGsyncApply / State / Restore, driver profile dump/export; headless). Built
+# with every filter target (CI too) as a test target: never packaged (output stays in the build tree, not
+# PUSHMPC_FILTER_BIN_DIR; packaging copies PushMpcFilter.ax and PushMpcExit.dll by name)
+add_executable(nv_gsync_test tools/nv_gsync_test.cpp)
+set_target_properties(nv_gsync_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+target_compile_definitions(nv_gsync_test PRIVATE UNICODE _UNICODE NOMINMAX)
+target_compile_options(nv_gsync_test PRIVATE /W3 /EHsc /O2 /utf-8)
+target_link_libraries(nv_gsync_test PRIVATE user32 advapi32 shell32)
+
 # ContentDetect (pushmpc/content_detect.h): what the picture is, interlacing and the frame interval, measured in the
 # picture and the timestamps (synthetic clips, replay of measured feature traces; CPU only)
 add_executable(content_test tools/content_test.cpp)

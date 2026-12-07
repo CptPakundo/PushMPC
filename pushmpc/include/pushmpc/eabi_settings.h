@@ -17,7 +17,8 @@ inline uint32_t ClampMask(uint32_t mask, uint32_t structSize) {
         {PUSHCORE_EXT_SMART_SR, offsetof(PushCoreSettings, smartSr) + 4}, {PUSHCORE_EXT_DEBLUR, offsetof(PushCoreSettings, deblur) + 4},
         {PUSHCORE_EXT_FSR_RCAS, offsetof(PushCoreSettings, fsrSharpness) + 4}, {PUSHCORE_EXT_NIS_SHARP, offsetof(PushCoreSettings, nisSharpness) + 4},
         {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards) + 4}, {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect) + 4},
-        {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise) + 4}};
+        {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise) + 4},
+        {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4}};
     if (structSize < offsetof(PushCoreSettings, extMask) + 4) return 0;
     uint32_t out = 0;
     for (const Bit& b : bits) if ((mask & b.bit) && b.end <= structSize) out |= b.bit;
@@ -61,6 +62,40 @@ inline Resolved Resolve(const PushCoreSettings& s, bool rtxOnRealNvidia, bool vf
     if (m & PUSHCORE_EXT_FG_GUARDS) { r.antiFlicker = (s.fgGuards & 1u) != 0; r.borderGuard = (s.fgGuards & 2u) != 0; r.mask |= PUSHCORE_EXT_FG_GUARDS; }
     if ((m & PUSHCORE_EXT_HUD_PROTECT) && s.hudProtect <= 2) { r.hudProtect = s.hudProtect; r.mask |= PUSHCORE_EXT_HUD_PROTECT; }
     if (m & PUSHCORE_EXT_VIDEO_DENOISE) { r.videoDenoise = s.videoDenoise != 0; r.mask |= PUSHCORE_EXT_VIDEO_DENOISE; }
+    return r;
+}
+
+// Neural Rendering values for the engine (buildFromPushMpc copies them into EnhancementSettings when NR is on). Without
+// PUSHCORE_EXT_NR_DIALS: tone / structure as before the dials (0..1, else 1) and every other field the engine default.
+// With it: each field in the engine's validate range (EnhancementSettings::validate), else its engine default and its bit
+// in `bad` (logged by the caller; never a failed graph). size: the engine's NrSizePolicy number (0..6, or 125..200).
+struct NrResolved {
+    bool dials = false;              // PUSHCORE_EXT_NR_DIALS applied
+    float intensity = 1, tone = 1, structure = 1, skin = -1, residual = 1;
+    int32_t style = 0, autoMask = 0;
+    bool temporal = false;
+    uint32_t size = PUSHCORE_NR_SIZE_REALTIME;
+    bool performance = true;         // model B
+    uint32_t bad = 0;                // NrBad* bits: fields out of range (engine default used)
+};
+enum : uint32_t { NrBadIntensity = 1, NrBadSkin = 2, NrBadResidual = 4, NrBadStyle = 8, NrBadAutoMask = 16, NrBadTemporal = 32,
+                  NrBadSize = 64, NrBadModel = 128 };
+inline bool NrSizeValid(uint32_t v) { return v <= PUSHCORE_NR_SIZE_AUTO || (v >= 125 && v <= 200); }
+inline NrResolved ResolveNr(const PushCoreSettings& s) {
+    NrResolved r;
+    auto in = [](float v, float hi) { return v == v && v >= 0 && v <= hi; };   // v == v: not NaN
+    r.tone = in(s.nrTone, 1) ? s.nrTone : 1.0f;
+    r.structure = in(s.nrStructure, 1) ? s.nrStructure : 1.0f;
+    if (!(s.extMask & PUSHCORE_EXT_NR_DIALS)) return r;
+    r.dials = true;
+    if (in(s.nrIntensity, 1)) r.intensity = s.nrIntensity; else r.bad |= NrBadIntensity;
+    if (s.nrSkin == -1.0f || in(s.nrSkin, 2)) r.skin = s.nrSkin; else r.bad |= NrBadSkin;
+    if (in(s.nrResidualTotal, 5)) r.residual = s.nrResidualTotal; else r.bad |= NrBadResidual;
+    if (s.nrStyle <= 2) r.style = int32_t(s.nrStyle); else r.bad |= NrBadStyle;
+    if (s.nrAutoMask <= 1) r.autoMask = int32_t(s.nrAutoMask); else r.bad |= NrBadAutoMask;
+    if (s.nrTemporal <= 1) r.temporal = s.nrTemporal == 1; else r.bad |= NrBadTemporal;
+    if (NrSizeValid(s.nrSize)) r.size = s.nrSize; else r.bad |= NrBadSize;
+    if (s.nrModel <= 1) r.performance = s.nrModel == 0; else r.bad |= NrBadModel;
     return r;
 }
 

@@ -2,8 +2,10 @@
 #include "../src/PushMpcAuto.h"
 #include "../src/PushMpcLearned.h"
 #include "../src/PushMpcExtras.h"
+#include "../../logic/vrr/policy.h"
 #include "../src/PushMpcShows.h"
 #include "../src/PushMpcAdmission.h"
+#include "../src/PushMpcNrWire.h"   // W3: the filter's NR wiring rows
 #include <atomic>
 #include "../src/PushMpcPacing.h"
 #include "../src/PushMpcSideTrace.h"   // HDV2: the side data trace and the Dolby Vision RPU rule
@@ -24,7 +26,88 @@
 #include <random>
 #include <limits>
 #include <map>
+#include <list>
 using namespace pm;
+// W3c: with the default 1 MB stack the run stopped with a stack overflow (0xC00000FD) once Source grew by one field; with 8 MB
+// it passes (cause not pinned down). Set here, so every build line (CMake, the CI workflows' cl lines, local scripts) gets it
+#pragma comment(linker, "/STACK:8388608")
+// W3c: Neural Rendering Auto's hand-drawn switch-off lands at the next scene cut (NrCutHold -> Source::nrCut -> Decide), Balanced.
+// Its own non-inlined function: its locals stay out of main's frame. Returns the number of failed rows.
+static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Display& d60)
+{
+    int fails = 0;
+    auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+    // W3c-2: the filter's apply-now rule (NrCutDue): due only while released (2) with NR still running
+    check(NrCutDue(2, true) && !NrCutDue(2, false) && !NrCutDue(1, true) && !NrCutDue(0, true) && !NrCutDue(0, false),
+          L"NR cut hold: switch-off due only released + NR still running (W3c-2)");
+    // W3c-3 (c): NR stopped during the hold (state 1, no input change): back to 0, no release even though a cut came; NR running
+    // again starts a fresh hold whose baseline is the count then (the cut during the gap does not release it)
+    {
+        NrCutHold h; const int a = h.Step(true, true, true, 4, false);
+        const int b = h.Step(true, true, false, 5, false); const bool relB = h.released;
+        const int c1 = h.Step(true, true, true, 5, false); const int c2 = h.Step(true, true, true, 5, false); const bool relC = h.released;
+        const int d1 = h.Step(true, true, true, 6, false); const bool relD = h.released;
+        const int e = h.Step(true, true, false, 6, false);   // state 2 is not reset by NR off (off by design there)
+        check(a == 1 && b == 0 && !relB && c1 == 1 && c2 == 1 && !relC && h.baseCuts == 5 && d1 == 2 && relD && e == 2,
+              L"NR cut hold: NR stopped while held -> 0, no release; fresh baseline on re-entry; released stays (W3c-3)",
+              std::format(L"{} {}{} {} {}{} {}{} {}", a, b, relB ? L"r" : L"", c1, c2, relC ? L"r" : L"", d1, relD ? L"r" : L"", e));
+    }
+    // W3c-3 (b): a route switch while the switch-off is due takes no raise (a step-down still applies); not due: the plan's
+    check(NrDueRouteMultiplier(true, 3, 4) == 3 && NrDueRouteMultiplier(true, 4, 3) == 3 && NrDueRouteMultiplier(true, 3, 3) == 3 &&
+          NrDueRouteMultiplier(false, 3, 4) == 4 && NrDueRouteMultiplier(false, 4, 3) == 3,
+          L"NR cut hold: no multiplier raise rides a due switch-off; step-down applies (W3c-3)");
+    check(!NrRevertNr(2, true) && !NrRevertNr(2, false) && NrRevertNr(1, true) && NrRevertNr(0, true) && !NrRevertNr(0, false),
+          L"NR cut hold: a did-not-hold revert never brings NR back once released (W3c-3)");
+    wprintf(L"  (W3c-2 stack note: sizeof Source %zu, Choice %zu, Settings %zu bytes)\n", sizeof(Source), sizeof(Choice), sizeof(Settings));
+    Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = NrPreset::Balanced;
+    struct T { int cls; uint64_t cuts; bool input; bool newFile; };
+    // drives the hold like the filter's tick: the running graph's NR is the last applied plan's; returns c.nr per step
+    auto run = [&](std::initializer_list<T> steps, int& flips, int& releases) {
+        NrCutHold h; bool running = true; flips = 0; releases = 0; std::vector<int> out;
+        for (const T& t : steps) {
+            if (t.newFile) { h.NewFile(); running = true; }
+            Source sc = low1080; sc.contentClass = t.cls; sc.contentConf = t.cls ? 0.9f : 0.0f;
+            const bool pickOff = !NrAutoPick(sa.nrPreset, sc.contentClass, sc.contentCg).on;
+            sc.nrCut = h.Step(true, pickOff, running, t.cuts, t.input);
+            releases += h.released ? 1 : 0;
+            const Choice c = Decide(sa, sc, d60, {}, {});
+            if (c.nr != running && !t.newFile) ++flips;
+            running = c.nr; out.push_back(c.nr ? 1 : 0);
+        }
+        return out;
+    };
+    int f1, r1, f2, r2, f3, r3, f4, r4;
+    // (1) class leaves hand-drawn before any cut: 0 flips
+    const auto o1 = run({ { 3, 5, false, false }, { 1, 5, false, false }, { 1, 5, false, false }, { 3, 5, false, false }, { 3, 6, false, false } }, f1, r1);
+    // (2) exactly one switch, at the cut (step 3 sees the count move)
+    const auto o2 = run({ { 3, 5, false, false }, { 1, 5, false, false }, { 1, 5, false, false }, { 1, 6, false, false }, { 1, 6, false, false }, { 1, 7, false, false } }, f2, r2);
+    // (3) 1 -> 3 -> 1 after the switch-off: latched off; an input change ends the latch (live action runs again)
+    const auto o3 = run({ { 1, 0, false, false }, { 1, 1, false, false }, { 3, 2, false, false }, { 1, 3, false, false }, { 3, 3, false, false }, { 3, 3, true, false }, { 3, 3, false, false } }, f3, r3);
+    // (4) baseline at detection (cuts before it do not release); a new file resets (NR runs while measuring)
+    const auto o4 = run({ { 3, 9, false, false }, { 1, 9, false, false }, { 1, 9, false, false }, { 1, 10, false, false }, { 0, 0, false, true }, { 1, 0, false, false }, { 1, 0, false, false } }, f4, r4);
+    using V = std::vector<int>;
+    const bool okRows = o1 == V{ 1, 1, 1, 1, 1 } && f1 == 0 && r1 == 0 &&
+                        o2 == V{ 1, 1, 1, 0, 0, 0 } && f2 == 1 && r2 == 1 &&
+                        o3 == V{ 1, 0, 0, 0, 0, 1, 1 } && f3 == 2 && r3 == 1 &&
+                        o4 == V{ 1, 1, 1, 0, 1, 1, 1 } && f4 == 1 && r4 == 1;
+    auto vs = [](const std::vector<int>& v) { std::wstring s; for (int x : v) s += x ? L'1' : L'0'; return s; };
+    check(okRows, L"NR Auto cut hold: no flip when the class leaves before the cut; one switch at the cut; latched off through 1->3->1 until an input change; baseline at detection, reset on a new file",
+          std::format(L"{} f{} r{} | {} f{} r{} | {} f{} r{} | {} f{} r{}", vs(o1), f1, r1, vs(o2), f2, r2, vs(o3), f3, r3, vs(o4), f4, r4));
+    // (5) the held plan carries NR's cost: Balanced held (class 1) = Maximum on class 1 (same nr) in multiplier and cost;
+    // released (nrCut 2) has nr off and its note; the held note names the cut
+    Source s1 = low1080; s1.contentClass = 1; s1.contentConf = 0.9f;
+    Source s1h = s1; s1h.nrCut = 1; Source s1r = s1; s1r.nrCut = 2;
+    Settings sm = sa; sm.nrPreset = NrPreset::Maximum;
+    const Choice ch = Decide(sa, s1h, d60, {}, {}), cm = Decide(sm, s1, d60, {}, {}), cr = Decide(sa, s1r, d60, {}, {}), cn = Decide(sa, s1, d60, {}, {});
+    check(ch.nr && ch.nrAuto && ch.nrDials == NrPresetDials(NrPreset::Balanced) && ch.multiplier == cm.multiplier && std::fabs(ch.predictedMs - cm.predictedMs) < 1e-9 &&
+          ch.cleanNote == L"on, Balanced (hand-drawn animation measured: off at the next scene cut)" &&
+          !cr.nr && !cr.nrAuto && cr.cleanNote.rfind(L"off, Balanced: hand-drawn animation, switched off at a scene cut", 0) == 0 &&
+          cr.multiplier == cn.multiplier && cr.predictedMs == cn.predictedMs && cr.predictedMs <= ch.predictedMs,
+          L"NR Auto cut hold through Decide: held = NR's cost and dials (as Maximum's), note names the cut; released = the plain off plan",
+          std::format(L"held {} {}x {:.2f} ms '{}' | max {}x {:.2f} | released {} {}x {:.2f} '{}' | off {}x {:.2f}", int(ch.nr), ch.multiplier, ch.predictedMs, ch.cleanNote,
+                      cm.multiplier, cm.predictedMs, int(cr.nr), cr.multiplier, cr.predictedMs, cr.cleanNote, cn.multiplier, cn.predictedMs));
+    return fails;
+}
 static void Run(const char* what, Source s, Display d, Settings st = {}, Gpu g = {}, Costs c = {})
 {
     const Choice r = Decide(st, s, d, c, g);
@@ -542,9 +625,9 @@ int main()
         }
         {   // P405 E-ABI: the extMask block (pushmpc/eabi_settings.h is the rule pushcore applies in buildFromPushMpc)
             namespace ea = pushmpc::eabi;
-            check(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_EABI
+            check(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN && offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI
                   && PUSHCORE_SETTINGS_SIZE_GRAIN == 128u && PUSHCORE_SETTINGS_SIZE_EABI == 192u
-                  && PUSHCORE_FEATURE2_EABI == 2u && (PUSHCORE_FEATURE2_EABI & PUSHCORE_FEATURE2_GRAIN) == 0 && PUSHCORE_EXT_ALL == 2047u,
+                  && PUSHCORE_FEATURE2_EABI == 2u && (PUSHCORE_FEATURE2_EABI & PUSHCORE_FEATURE2_GRAIN) == 0 && (PUSHCORE_EXT_ALL & 2047u) == 2047u,
                   L"E-ABI layout: block after grainStrength (128 -> 192 bytes), FEATURE2 bit 1, 11 EXT bits");
             // mask 0 (zero-init caller, or garbage in the fields): no engine field set, every value as today
             PushCoreSettings z{}; z.structSize = sizeof(PushCoreSettings);
@@ -555,7 +638,7 @@ int main()
             check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
             // an older caller (struct up to the grain fields, or a partial block): its bits are dropped
             check(ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_GRAIN) == 0 && ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_HUD_LOCK) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == PUSHCORE_EXT_ALL
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_NR_DIALS)
                   && ea::ClampMask(PUSHCORE_EXT_ALL, uint32_t(offsetof(PushCoreSettings, vfgMixed))) == (PUSHCORE_EXT_VFG_FLOW | PUSHCORE_EXT_VFG_HIGH_FLOW),
                   L"E-ABI copy rule: a struct before the block = mask 0; a partial block keeps only the bits its size covers; unknown bits dropped");
             // each bit reaches its field
@@ -586,6 +669,60 @@ int main()
             check(!notRtx.smartSr && notRtx.deblurTier == 0 && (notRtx.mask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) == 0
                   && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5,
                   L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only");
+        }
+        {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
+            namespace ea = pushmpc::eabi;
+            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
+                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_ALL == 4095u && PUSHCORE_FEATURE2_NR_DIALS == 4u
+                  && (PUSHCORE_FEATURE2_NR_DIALS & (PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI)) == 0
+                  && int(PUSHCORE_NR_SIZE_NATIVE) == kNrSizeNative && PUSHCORE_NR_SIZE_REALTIME == 0u,
+                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048 (all 4095), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
+            check(ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_EABI) == 0 && ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_NR - 4) == 0
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == PUSHCORE_EXT_ALL,
+                  L"NR dials copy rule: a 192-byte (or partial) struct never turns the dials on; a full struct keeps every bit");
+            // a preset's dials as the filter will fill them (W3), through the helper
+            auto fill = [](const NrDials& d) {
+                PushCoreSettings p{}; p.structSize = sizeof(p); p.nr = 1; p.extMask = PUSHCORE_EXT_NR_DIALS;
+                p.nrIntensity = d.intensity; p.nrTone = d.tone; p.nrStructure = d.structure; p.nrSkin = d.skin; p.nrResidualTotal = d.residual;
+                p.nrStyle = uint32_t(d.style); p.nrAutoMask = uint32_t(d.autoMask); p.nrTemporal = d.temporal ? 1u : 0u; p.nrSize = uint32_t(d.size); p.nrModel = d.modelB ? 0u : 1u;
+                return p;
+            };
+            const NrPreset presets[] = { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum };
+            const wchar_t* names[] = { L"Subtle", L"Balanced", L"Transformative", L"Maximum" };
+            for (int i = 0; i < 4; ++i) {
+                const NrDials d = NrPresetDials(presets[i]);
+                const ea::NrResolved r = ea::ResolveNr(fill(d));
+                check(r.dials && r.bad == 0 && r.intensity == d.intensity && r.tone == d.tone && r.structure == d.structure && r.skin == d.skin
+                      && r.residual == d.residual && r.style == d.style && r.autoMask == d.autoMask && r.temporal == d.temporal && int(r.size) == d.size
+                      && r.performance == d.modelB && r.size == PUSHCORE_NR_SIZE_NATIVE && r.temporal && r.performance,
+                      L"NR dials known answer: the preset reaches the engine fields exactly (every dial; temporal on, Native, model B)", names[i]);
+            }
+            // extMask 0 (today's callers): tone / structure as before (0..1 else 1), every other engine value the default, whatever the new fields hold
+            PushCoreSettings o{}; o.structSize = sizeof(o); o.nr = 1; o.nrTone = 0.4f; o.nrStructure = 0.5f;
+            o.nrIntensity = 0.2f; o.nrSkin = 1.5f; o.nrResidualTotal = 3.0f; o.nrStyle = 2; o.nrAutoMask = 1; o.nrTemporal = 1; o.nrSize = 1; o.nrModel = 1;
+            PushCoreSettings o2 = o; o2.nrTone = 1.5f; o2.nrStructure = std::nanf("");
+            const ea::NrResolved q = ea::ResolveNr(o), q2 = ea::ResolveNr(o2);
+            auto defaults = [](const ea::NrResolved& r) { return !r.dials && r.bad == 0 && r.intensity == 1 && r.skin == -1 && r.residual == 1 && r.style == 0
+                && r.autoMask == 0 && !r.temporal && r.size == PUSHCORE_NR_SIZE_REALTIME && r.performance; };
+            check(defaults(q) && q.tone == 0.4f && q.structure == 0.5f && defaults(q2) && q2.tone == 1 && q2.structure == 1,
+                  L"NR dials extMask 0: tone/structure as before (1.5 / NaN -> 1), every other NR value the engine default (new fields ignored)");
+            // out of range per field: that field the engine default + its bad bit, the others kept, never a failure
+            auto bad = [&](auto set) { PushCoreSettings p = fill(NrPresetDials(NrPreset::Maximum)); set(p); return ea::ResolveNr(p); };
+            const ea::NrResolved b1 = bad([](PushCoreSettings& p) { p.nrIntensity = 1.5f; }), b1n = bad([](PushCoreSettings& p) { p.nrIntensity = std::nanf(""); });
+            const ea::NrResolved b2 = bad([](PushCoreSettings& p) { p.nrSkin = -0.5f; }), b2h = bad([](PushCoreSettings& p) { p.nrSkin = 2.5f; }), b2off = bad([](PushCoreSettings& p) { p.nrSkin = -1.0f; });
+            const ea::NrResolved b3 = bad([](PushCoreSettings& p) { p.nrResidualTotal = 5.5f; }), b3top = bad([](PushCoreSettings& p) { p.nrResidualTotal = 5.0f; });
+            const ea::NrResolved b4 = bad([](PushCoreSettings& p) { p.nrStyle = 3; }), b5 = bad([](PushCoreSettings& p) { p.nrAutoMask = 2; });
+            const ea::NrResolved b6 = bad([](PushCoreSettings& p) { p.nrTemporal = 2; }), b7 = bad([](PushCoreSettings& p) { p.nrSize = 7; });
+            const ea::NrResolved b7m = bad([](PushCoreSettings& p) { p.nrSize = 150; }), b7lo = bad([](PushCoreSettings& p) { p.nrSize = 124; }), b8 = bad([](PushCoreSettings& p) { p.nrModel = 2; });
+            const ea::NrResolved bt = bad([](PushCoreSettings& p) { p.nrTone = 2.0f; });
+            check(b1.bad == ea::NrBadIntensity && b1.intensity == 1 && b1.skin == 0.5f && b1n.bad == ea::NrBadIntensity && b1n.intensity == 1
+                  && b2.bad == ea::NrBadSkin && b2.skin == -1 && b2h.bad == ea::NrBadSkin && b2off.bad == 0 && b2off.skin == -1
+                  && b3.bad == ea::NrBadResidual && b3.residual == 1 && b3top.bad == 0 && b3top.residual == 5
+                  && b4.bad == ea::NrBadStyle && b4.style == 0 && b5.bad == ea::NrBadAutoMask && b5.autoMask == 0
+                  && b6.bad == ea::NrBadTemporal && !b6.temporal && b7.bad == ea::NrBadSize && b7.size == PUSHCORE_NR_SIZE_REALTIME
+                  && b7m.bad == 0 && b7m.size == 150 && b7lo.bad == ea::NrBadSize && b8.bad == ea::NrBadModel && b8.performance
+                  && bt.bad == 0 && bt.tone == 1 && bt.dials && b8.residual == 1.3f && b8.intensity == 1,
+                  L"NR dials out of range: each field falls back to its engine default with its bit (intensity 1.5/NaN, skin -0.5/2.5, residual 5.5, style 3, mask 2, temporal 2, size 7/124, model 2); edges -1 / 5 / 150 kept; tone 2 -> 1");
         }
         {   // NVIDIA VFG up to 16x (8x in the SDK multiplier mode, above in its timestep mode), the usual rules
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 }, low15{ 1920, 1040, 15.0, false, 0.5 };
@@ -1287,6 +1424,172 @@ int main()
                       L"NR drop-down: Custom runs its preset and exact values",
                       std::format(L"custom {:.2f}/{:.2f}, exact {:.2f}/{:.2f}", t0, s0, t1, s1));
             }
+            // NR Auto presets (W1): the table, the stored words, the option words, the per-content rule
+            const NrPreset allP[4] = { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum };
+            {   // A1: every field of the four presets, against literals written here (not against the table itself)
+                const NrDials want[4] = { { 0.5f, 0.55f, 0.7f, 0.3f, 1.0f, 0, 1, true, 1, true }, { 1.0f, 0.55f, 0.7f, 0.3f, 1.0f, 0, 1, true, 1, true },
+                                          { 1.0f, 0.85f, 1.0f, 0.25f, 1.0f, 0, 1, true, 1, true }, { 1.0f, 1.0f, 1.0f, 0.5f, 1.3f, 0, 1, true, 1, true } };
+                bool ok = kNrSizeNative == 1;
+                std::wstring det;
+                for (int i = 0; i < 4; ++i) {
+                    const NrDials d = NrPresetDials(allP[i]);
+                    ok = ok && d.intensity == want[i].intensity && d.tone == want[i].tone && d.structure == want[i].structure && d.skin == want[i].skin &&
+                         d.residual == want[i].residual && d.style == want[i].style && d.autoMask == want[i].autoMask && d.temporal == want[i].temporal &&
+                         d.size == want[i].size && d.modelB == want[i].modelB;
+                    det += std::format(L"{} {}/{}/{}/{} r{} ", NrPresetStr(allP[i]), d.intensity, d.tone, d.structure, d.skin, d.residual);
+                }
+                check(ok, L"NR presets: the four presets' values exact (every field)", det);
+            }
+            {   // A2: all six menu entries survive a save and load through the words written (NeuralRendering, CleanUp, NrAutoPreset)
+                bool rt = true;
+                auto trip = [&](int m, NrPreset p) {
+                    int m2 = -7; NrPreset p2 = NrPreset(-1);
+                    NrMenuFromStored(NrModeStr(m), NrLegacyStr(m), NrPresetStr(p), m2, p2);
+                    return m2 == m && p2 == p;
+                };
+                rt = rt && trip(kOff, NrPreset::Maximum) && trip(kNrCustom, NrPreset::Subtle);   // the preset survives Off and Custom
+                for (NrPreset p : allP) rt = rt && trip(kNrAuto, p);
+                check(rt, L"NR presets: Off, the four Auto presets and Custom survive a save and load (the words written)");
+            }
+            {   // A3: a stored Auto from before the presets (no NrAutoPreset) = Auto - Balanced; an unknown preset word = Balanced
+                int m = -7; NrPreset p = NrPreset::Maximum; NrMenuFromStored(L"Auto", L"Auto", L"", m, p);
+                int m2 = -7; NrPreset p2 = NrPreset::Maximum; NrMenuFromStored(L"Auto", L"Auto", L"nonsense", m2, p2);
+                check(m == kNrAuto && p == NrPreset::Balanced && m2 == kNrAuto && p2 == NrPreset::Balanced && Settings{}.nrPreset == NrPreset::Balanced,
+                      L"NR presets: a stored Auto without a preset reads as Auto - Balanced (also an unknown word; the default)");
+            }
+            {   // A4: the legacy CleanUp mirror is "Auto" for every preset, and NrFromStored keeps them as Auto
+                bool ok = true;
+                for (NrPreset p : allP) { int m = -7; NrPreset q = NrPreset(-1); NrMenuFromStored(L"Auto", NrLegacyStr(kNrAuto), NrPresetStr(p), m, q);
+                                          ok = ok && NrLegacyStr(kNrAuto) == std::wstring(L"Auto") && m == kNrAuto && NrFromStored(L"Auto", L"Auto") == kNrAuto && q == p; }
+                check(ok, L"NR presets: the legacy CleanUp mirror is Auto for every preset and reads back as Auto");
+            }
+            {   // A5: the per-content rule, classes 0 / 1 / 1+CG / 2 / 3 / 4 x the four presets
+                struct Cls { int c; bool cg; } cls[6] = { { 0, false }, { 1, false }, { 1, true }, { 2, false }, { 3, false }, { 4, false } };
+                bool ok = true; std::wstring bad;
+                for (const Cls& k : cls)
+                    for (NrPreset p : allP) {
+                        const NrAutoChoice a = NrAutoPick(p, k.c, k.cg);
+                        const bool handDrawn = k.c == 1 && !k.cg;
+                        const bool wantOn = !handDrawn || p == NrPreset::Maximum;
+                        const bool cell = a.on == wantOn && a.d == NrPresetDials(p) && a.why && *a.why;
+                        if (!cell) bad += std::format(L"class {}{} {} ", k.c, k.cg ? L"+CG" : L"", NrPresetStr(p));
+                        ok = ok && cell;
+                    }
+                const NrAutoChoice mx = NrAutoPick(NrPreset::Maximum, 1, false);
+                ok = ok && mx.on && mx.d.intensity == 1.0f && mx.d.tone == 1.0f && mx.d.structure == 1.0f && mx.d.skin == 0.5f && mx.d.residual == 1.3f;
+                check(ok, L"NR presets: hand-drawn animation runs only Maximum (its exact dials); every other class runs the preset", bad);
+            }
+            {   // W3: the filter's NR wiring (PushMpcNrWire.h): fill only for an Auto preset, SameGraph / GraphKey see every dial
+                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
+                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat); return s; };
+                bool fillOk = true;
+                for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
+                    const PushCoreSettings s = core(true, true, p, true);
+                    const NrDials d = NrPresetDials(p);
+                    const pushmpc::eabi::NrResolved r = pushmpc::eabi::ResolveNr(s);
+                    fillOk = fillOk && (s.extMask & PUSHCORE_EXT_NR_DIALS) && s.nrTone == d.tone && s.nrStructure == d.structure && s.nrIntensity == d.intensity &&
+                             s.nrSkin == d.skin && s.nrResidualTotal == d.residual && s.nrStyle == 0 && s.nrAutoMask == 1 && s.nrTemporal == 1 &&
+                             s.nrSize == PUSHCORE_NR_SIZE_NATIVE && s.nrModel == 0 && r.bad == 0 && r.intensity == d.intensity && r.skin == d.skin && r.residual == d.residual;
+                }
+                check(fillOk, L"W3 NrFillCore: each Auto preset sets the NR extension bit and its exact dials (ResolveNr takes them, nothing out of range)");
+                bool restOk = true;
+                for (auto s : { core(true, false, NrPreset::Maximum, true), core(false, true, NrPreset::Maximum, true), core(true, false, NrPreset::Maximum, false) })
+                    restOk = restOk && s.extMask == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
+                check(restOk, L"W3 NrFillCore: Custom (not an Auto preset, with or without the dials) and NR off keep today's fields (no bit, NrLook's tone / structure)");
+                // W3d: an Auto preset on an older core (no dials): the engine's default look, never Custom's (no bit, 1 / 1); every
+                // preset gives the same graph there (NrSameDials, NrKeyPart), so a preset change is no rebuild on that core
+                bool oldOk = true;
+                const PushCoreSettings o0 = core(true, true, NrPreset::Subtle, false);
+                for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
+                    const PushCoreSettings s = core(true, true, p, false);
+                    const pushmpc::eabi::NrResolved r = pushmpc::eabi::ResolveNr(s);
+                    oldOk = oldOk && s.extMask == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
+                            !r.dials && r.tone == 1.0f && r.structure == 1.0f && pm::NrSameDials(o0, s) && NrKeyPart(o0) == NrKeyPart(s);
+                }
+                check(oldOk, L"W3d NrFillCore: an Auto preset on a core without the dials runs the engine's default look (no bit, tone / structure 1 / 1 = ResolveNr's defaults), the same graph for every preset");
+                const PushCoreSettings base = core(true, true, NrPreset::Balanced, true);
+                bool eachOk = pm::NrSameDials(base, base) && NrKeyPart(base) == NrKeyPart(base);
+                auto differs = [&](auto set) { PushCoreSettings b = base; set(b); return !pm::NrSameDials(base, b) && !pm::NrSameDials(b, base) && NrKeyPart(base) != NrKeyPart(b); };
+                eachOk = eachOk && differs([](PushCoreSettings& b) { b.nrIntensity = 0.5f; }) && differs([](PushCoreSettings& b) { b.nrTone = 0.85f; }) &&
+                         differs([](PushCoreSettings& b) { b.nrStructure = 1.0f; }) && differs([](PushCoreSettings& b) { b.nrSkin = 0.25f; }) &&
+                         differs([](PushCoreSettings& b) { b.nrStyle = 1; }) && differs([](PushCoreSettings& b) { b.nrAutoMask = 0; }) &&
+                         differs([](PushCoreSettings& b) { b.nrResidualTotal = 1.3f; }) && differs([](PushCoreSettings& b) { b.nrTemporal = 0; }) &&
+                         differs([](PushCoreSettings& b) { b.nrSize = PUSHCORE_NR_SIZE_REALTIME; }) && differs([](PushCoreSettings& b) { b.nrModel = 1; }) &&
+                         differs([](PushCoreSettings& b) { b.extMask = 0; });
+                check(eachOk, L"W3 NrSameDials / NrKeyPart: each of the 10 dials alone (and the extension bit) makes another graph and another key");
+                const PushCoreSettings sub = core(true, true, NrPreset::Subtle, true);
+                PushCoreSettings offA = core(false, true, NrPreset::Subtle, true), offB = core(false, true, NrPreset::Maximum, true);
+                offB.nrTone = 0.9f;
+                check(!pm::NrSameDials(sub, base) && pm::NrSameDials(offA, offB) && NrKeyPart(offA).empty(),
+                      L"W3: Subtle <-> Balanced is another graph; with NR off the dials do not matter");
+                // W4a: every preset -> preset change is another graph (SameGraph false: the change reaches pushcore's live path)
+                // and differs only in the look dials (intensity / tone / structure / skin / residual): temporal, size, model,
+                // style, mask and the bit are equal, so the preset table never asks pushcore for a rebuild (W2d measured
+                // Subtle -> Balanced live, not re-run here). Custom (no bit) <-> a preset differs in the bit: pushcore decides,
+                // W2d measured model B -> A and temporal on -> off as NEEDS_REBUILD (not re-run here)
+                bool liveOk = true; std::wstring liveBad;
+                const NrPreset allP[] = { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum };
+                for (NrPreset a : allP)
+                    for (NrPreset b : allP) {
+                        if (a == b) continue;
+                        const PushCoreSettings pa = core(true, true, a, true), pb = core(true, true, b, true);
+                        const bool one = !pm::NrSameDials(pa, pb) && pa.nrTemporal == pb.nrTemporal && pa.nrSize == pb.nrSize && pa.nrModel == pb.nrModel &&
+                                         pa.nrStyle == pb.nrStyle && pa.nrAutoMask == pb.nrAutoMask && pa.extMask == pb.extMask;
+                        if (!one && liveBad.empty()) liveBad = std::format(L"{} -> {}", NrPresetStr(a), NrPresetStr(b));
+                        liveOk = liveOk && one;
+                    }
+                const PushCoreSettings cust = core(true, false, NrPreset::Balanced, true);
+                liveOk = liveOk && !pm::NrSameDials(cust, base) && !pm::NrSameDials(base, cust);
+                check(liveOk, L"W4a: preset <-> preset differs only in live dials (another graph, same temporal / size / model); Custom <-> preset differs in the bit", liveBad);
+            }
+            {   // W4a: the page's Neural Rendering combo (Off, 4 presets, Custom) both ways; Off / Custom keep the stored
+                // preset, also on a second Apply (Maximum applied, then Off applied: Maximum stays); Custom's strength
+                // words never reuse a preset name (Light / Medium / Strong; the stored words still read)
+                bool pageOk = true;
+                for (int idx = 0; idx <= 5; ++idx) {
+                    int m = -7; NrPreset p = NrPreset::Subtle;
+                    NrFromPageIndex(idx, NrPreset::Transformative, m, p);
+                    pageOk = pageOk && NrPageIndex(m, p) == idx && (idx >= 1 && idx <= 4 ? m == kNrAuto && p == NrPreset(idx - 1) : p == NrPreset::Transformative);
+                }
+                pageOk = pageOk && NrPageIndex(kOff, NrPreset::Maximum) == 0 && NrPageIndex(kNrCustom, NrPreset::Subtle) == kNrPageCustom && NrPageIndex(kNrAuto, NrPreset::Maximum) == 4;
+                int m1 = kOff; NrPreset stored = NrPreset::Balanced, p1 = stored;
+                NrFromPageIndex(4, stored, m1, p1); stored = p1;           // Maximum applied
+                int m2 = kNrAuto; NrPreset p2 = NrPreset::Balanced;
+                NrFromPageIndex(0, stored, m2, p2);                        // then Off applied (a fresh Read: preset from storage)
+                int m3 = kOff; NrPreset p3 = NrPreset::Balanced;
+                NrFromPageIndex(kNrPageCustom, p2, m3, p3);                // then Custom applied
+                pageOk = pageOk && m1 == kNrAuto && p1 == NrPreset::Maximum && m2 == kOff && p2 == NrPreset::Maximum && m3 == kNrCustom && p3 == NrPreset::Maximum;
+                constexpr NrPreset kNone = NrPreset(-1);
+                // W4d: the user's words (no "Auto - "), distinct, the presets' own words, never a strength label
+                const wchar_t* const wantLabel[6] = { L"Off", L"Subtle", L"Balanced", L"Transformative", L"Maximum", L"Custom" };
+                bool labelOk = std::wstring(NrPageLabel(6)) == L"Off" && std::wstring(NrPageLabel(-1)) == L"Off";
+                std::wstring labels;
+                for (int i = 0; i <= 5; ++i) {
+                    labels += (i ? L" / " : L"") + std::wstring(NrPageLabel(i));
+                    labelOk = labelOk && std::wstring(NrPageLabel(i)) == wantLabel[i];
+                    for (int j = 0; j < i; ++j) labelOk = labelOk && std::wstring(NrPageLabel(i)) != NrPageLabel(j);
+                    for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong }) labelOk = labelOk && std::wstring(NrPageLabel(i)) != StrengthLabel(cs);
+                    if (i >= 1 && i <= 4) labelOk = labelOk && std::wstring(NrPageLabel(i)) == NrPresetStr(NrPreset(i - 1)) && ParseNrPreset(NrPageLabel(i), kNone) == NrPreset(i - 1);
+                }
+                pageOk = pageOk && labelOk;
+                bool wordsOk = true;
+                for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong })
+                    wordsOk = wordsOk && ParseNrPreset(StrengthLabel(cs), kNone) == kNone && ParseStrength(StrengthLabel(cs)) == cs && ParseStrength(StrengthStr(cs)) == cs;
+                wordsOk = wordsOk && ParseStrength(L"light") == CleanStrength::Subtle && ParseStrength(L"MEDIUM") == CleanStrength::Balanced && ParseStrength(L"x") == CleanStrength::Strong &&
+                          std::wstring(StrengthStr(CleanStrength::Subtle)) == L"Subtle";   // the stored word is unchanged (older builds read it)
+                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / 4 presets / Custom both ways (W4d: shown as the user's words, no \"Auto - \"), Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong",
+                      std::format(L"page {} labels {} [{}] words {} (m2 {} p2 {})", int(pageOk), int(labelOk), labels, int(wordsOk), m2, NrPresetStr(p2)));
+            }
+            {   // A6: the option words (neural_rendering): modes, preset words bare and as auto-<preset>, bad words keep both
+                auto menu = [](const wchar_t* w, int m0, NrPreset p0, int wm, NrPreset wp) { int m = m0; NrPreset p = p0; ParseNrMenu(w, m, p); return m == wm && p == wp; };
+                const bool ok = menu(L"maximum", kOff, NrPreset::Balanced, kNrAuto, NrPreset::Maximum) && menu(L"Auto-Subtle", kNrCustom, NrPreset::Balanced, kNrAuto, NrPreset::Subtle) &&
+                                menu(L"auto", kOff, NrPreset::Transformative, kNrAuto, NrPreset::Transformative) && menu(L"custom", kNrAuto, NrPreset::Maximum, kNrCustom, NrPreset::Maximum) &&
+                                menu(L"on", kOff, NrPreset::Subtle, kNrCustom, NrPreset::Subtle) && menu(L"off", kNrAuto, NrPreset::Subtle, kOff, NrPreset::Subtle) &&
+                                menu(L"auto-foo", kNrCustom, NrPreset::Subtle, kNrCustom, NrPreset::Subtle) && menu(L"auto-", kNrCustom, NrPreset::Subtle, kNrCustom, NrPreset::Subtle) &&
+                                menu(L"nonsense", kNrAuto, NrPreset::Maximum, kNrAuto, NrPreset::Maximum) && ParseNrPreset(L"x", NrPreset::Subtle) == NrPreset::Subtle &&
+                                ParseNrMode(L"maximum", kOff) == kOff;   // ParseNrMode itself unchanged
+                check(ok, L"NR presets: neural_rendering words (modes, presets, auto-<preset>); unknown words keep mode and preset");
+            }
             {   // an Import keeps PushFPS's exact tone / structure while the page's strength is the imported one; another strength drops them
                 const NrImported in{ true, NearestStrength(0.55f, 0.65f), 0.55f, 0.65f };
                 Settings stored; stored.strength = in.strength;   // nothing exact stored yet
@@ -1321,17 +1624,392 @@ int main()
                 const Choice v4 = Decide({}, low4k, d4k, {}, {}), s4 = Decide(sm, low4k, d4k, {}, {});
                 check(!v1.nr && !s1.nr && !v4.nr && !s4.nr, L"NR drop-down Off: the general Auto never turns it on (Prefer visuals and Prefer smoothness, 1080p and 4K)",
                       std::format(L"{} {} {} {}", int(v1.nr), int(s1.nr), int(v4.nr), int(s4.nr)));
-                // NR's own Auto runs as Off until it passes its gate (where Custom runs); Custom: off without an NR runtime and on battery (Light)
+                // W3b: NR's own Auto runs its preset while the content is still measuring (class 0); Custom runs its own look
+                // (no preset dials); both off without an NR runtime and on battery (Light)
                 Settings na; na.cleanUp = kNrAuto;
                 Settings nc; nc.cleanUp = kNrCustom;
                 const Choice a1 = Decide(na, low1080, d60, {}, {});
                 const Choice c1 = Decide(nc, low1080, d60, {}, {});
                 const Choice cg = Decide(nc, low1080, d60, {}, Family(kGtx, L"GTX 1660"));
                 const Choice cb = Decide(nc, low1080, d60Battery, {}, {});
-                check(!a1.nr && a1.cleanNote == L"off (Auto is not ready yet)" && c1.nr && c1.cleanNote == L"on" && !cg.nr && cg.cleanNote.rfind(L"off, ", 0) == 0 && !cb.nr && cb.cleanNote == L"off (on battery)",
-                      L"NR drop-down Auto: off until it passes its gate (Custom on); Custom off without an NR runtime and on battery",
-                      a1.cleanNote + L" / " + c1.cleanNote + L" / " + cg.cleanNote + L" / " + cb.cleanNote);
+                const Choice ag = Decide(na, low1080, d60, {}, Family(kGtx, L"GTX 1660"));
+                const Choice ab = Decide(na, low1080, d60Battery, {}, {});
+                check(a1.nr && a1.nrAuto && a1.nrDials == NrPresetDials(NrPreset::Balanced) && a1.cleanNote == L"on, Balanced (content still measuring)" &&
+                      c1.nr && !c1.nrAuto && c1.cleanNote == L"on" && !cg.nr && cg.cleanNote.rfind(L"off, ", 0) == 0 && !cb.nr && cb.cleanNote == L"off (on battery)" &&
+                      !ag.nr && !ag.nrAuto && ag.cleanNote.rfind(L"off, ", 0) == 0 && !ab.nr && !ab.nrAuto && ab.cleanNote == L"off (on battery)",
+                      L"NR drop-down Auto: runs the preset while measuring (Custom: own look); off without NR runtime / on battery",
+                      a1.cleanNote + L" / " + c1.cleanNote + L" / " + cg.cleanNote + L" / " + cb.cleanNote + L" / " + ag.cleanNote + L" / " + ab.cleanNote);
+                // W3d: a core without the NR dials: Auto's note says the engine's default look (also with the cut hold's why);
+                // Custom's note, the multiplier and the cost are unchanged; an off note keeps the preset name
+                Gpu gOld; gOld.nrDials = false;
+                const Choice ao = Decide(na, low1080, d60, {}, gOld), co = Decide(nc, low1080, d60, {}, gOld);
+                Source heldSrc = low1080; heldSrc.contentClass = 1; heldSrc.nrCut = 1;
+                Source offSrc = low1080; offSrc.contentClass = 1; offSrc.nrCut = 2;
+                const Choice ah = Decide(na, heldSrc, d60, {}, gOld), af = Decide(na, offSrc, d60, {}, gOld);
+                check(ao.nr && ao.nrAuto && !ao.nrCoreDials && a1.nrCoreDials &&
+                      ao.cleanNote == L"on, engine default look (this engine cannot take preset settings; content still measuring)" &&
+                      ao.multiplier == a1.multiplier && ao.predictedMs == a1.predictedMs && co.cleanNote == L"on" && co.nr && !co.nrAuto &&
+                      ah.nr && ah.cleanNote == L"on, engine default look (this engine cannot take preset settings; hand-drawn animation measured: off at the next scene cut)" &&
+                      !af.nr && af.cleanNote.rfind(L"off, Balanced: hand-drawn animation, switched off at a scene cut", 0) == 0,
+                      L"W3d NR Auto on a core without the preset dials: on with the engine's default look, said plainly (Custom and off notes as before)",
+                      ao.cleanNote + L" / " + ah.cleanNote + L" / " + af.cleanNote + L" / " + co.cleanNote);
+                // W4a: until NR is measured here, an Auto preset at the source's own size (dials core) counts the 1080p prior x the
+                // size scale (W4f: NrSizeScale, 4K x3), never below the prior (720p: x1); Custom and the old core keep it; a learned
+                // 1080p cost scales across classes by the same curve (W4g: 4K x3, was the pixel ratio x4)
+                // W4f: the 720p arms with Sharper Off (d60's target enlarges 720p to 1440p and NR then works on the SR output:
+                // the W4f row below); here they keep a 720p-size plan
+                Source s720 = low1080; s720.w = 1280; s720.h = 720;
+                Settings naOff = na; naOff.sharper = kOff;
+                const Choice n4 = Decide(na, low4k, d4k, {}, {}), n1 = Decide(na, low1080, d60, {}, {}), n7 = Decide(naOff, s720, d60, {}, {});
+                const Choice o4 = Decide(na, low4k, d4k, {}, gOld), c4 = Decide(nc, low4k, d4k, {}, {});
+                Costs learned; learned.learnedNr = true; learned.nrMs = 5.0;
+                const Choice l4 = Decide(na, low4k, d4k, learned, {});
+                const Choice w4 = Decide(na, low4k, d4k, {}, Family(kRtx30, L"RTX 3060"));
+                const Choice w1 = Decide(na, low1080, d60, {}, Family(kRtx30, L"RTX 3060"));
+                const double base1 = n1.nrCountedMs;
+                // W4f: the 4K prior is 3x (measured 2.84x, NRT1), was 4x
+                check(base1 > 0 && n4.nr && std::abs(n4.nrCountedMs - 3.0 * base1) < 1e-9 && std::abs(n7.nrCountedMs - base1) < 1e-9 &&
+                      o4.nr && std::abs(o4.nrCountedMs - base1) < 1e-9 && c4.nr && std::abs(c4.nrCountedMs - base1) < 1e-9 && l4.nr && std::abs(l4.nrCountedMs - 5.0 * 3.0) < 1e-9 &&
+                      (!w4.nr || w4.nrCountedMs >= w1.nrCountedMs * 3.0 - 1e-9),
+                      L"W4a NR cost: an Auto preset at native size counts the prior x the size scale (W4f: 4K x3, 720p x1, never below); Custom / old core x1; an old learned NrMs x the size scale too",
+                      std::format(L"1080p {:.2f} 4K {:.2f} 720p {:.2f} old {:.2f} custom {:.2f} learned {:.2f} | 4K plan x{} {:.2f}/{:.2f} ms (old core x{}) | RTX 30 4K nr {} {:.2f} ms x{} {:.2f}/{:.2f} ms '{}'",
+                                  base1, n4.nrCountedMs, n7.nrCountedMs, o4.nrCountedMs, c4.nrCountedMs, l4.nrCountedMs, n4.multiplier, n4.predictedMs, n4.budgetMs, o4.multiplier,
+                                  int(w4.nr), w4.nrCountedMs, w4.multiplier, w4.predictedMs, w4.budgetMs, w4.cleanNote));
+                {   // NRS5: case B, native 4K 59.94p HDR10, Smoother Auto + NR Auto Balanced, with the learned stores NRS4's filter runs
+                    // had (4K class 0.839 / 1.034 ms per Mpx at 8.294 Mpx: both under-read the graph's NR, harness 60p p95 11.59 ms):
+                    // the plan counts NR at no less than the prior x the size scale (12.0 ms at 4K on RTX 50), so frame generation
+                    // stays off beside NR at 143.936 / 119.88 / 240 Hz in both presets (it opened DLSS-G 2x and stepped down at run
+                    // time); also a learned 1080p NrMs below the prior. Case A (23.976p): every store picks as the priors do (only 240 Hz
+                    // Prefer visuals with the 0.839 store changed, x4 -> x3: it was planned on the under-read NR).
+                    const Source b60{ 3840, 2160, 60000.0 / 1001, true, 0.10, true };
+                    Source a24 = b60; a24.fps = 24000.0 / 1001;
+                    auto store = [](double per) { Costs k; for (int t = 0; t < 2; ++t) { k.nrPerMpx[2][t] = per; k.nrLearnedAt[2][t] = true; k.nrAtMpx[2][t] = 3840.0 * 2160 / 1e6; } return k; };
+                    Costs old1080; old1080.learnedNr = true; old1080.nrMs = 3.0;
+                    const Costs stores[4] = { Costs{}, store(0.839), store(1.034), old1080 };
+                    bool okB = true; std::wstring dB, dA, dAp;
+                    for (double hz : { 143.936, 119.88, 239.96 })
+                        for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness })
+                            for (int k = 0; k < 4; ++k) {
+                                const Display dd{ L"4K HDR", hz, 3840, 2160, true };
+                                Settings ss = na; ss.preset = p;
+                                const Choice b = Decide(ss, b60, dd, stores[k], {}), a = Decide(ss, a24, dd, stores[k], {});
+                                okB = okB && b.nr && b.multiplier == 1 && b.nrCountedMs >= 11.6;
+                                dB += std::format(L"{}{:.0f}/{}/{} x{} nr {:.2f} {:.1f}of{:.1f}", dB.empty() ? L"" : L"; ", hz, int(p), k, b.multiplier, b.nrCountedMs, b.predictedMs, b.budgetMs);
+                                dA += std::format(L"{}x{}{}", dA.empty() ? L"" : L",", a.multiplier, a.nr ? L"n" : L"-");
+                                dAp += std::format(L" {:.1f}/{:.1f}", a.predictedMs, a.budgetMs);
+                            }
+                    check(okB, L"NRS5 case B: 4K 59.94p NR Balanced, learned NR under-read: NR >= prior x size, FG off (3 rates, 2 presets)", dB);
+                    check(dA == L"x3n,x3n,x3n,x3n,x6n,x6n,x6n,x6n,x3n,x3n,x3n,x3n,x5n,x5n,x5n,x5n,x3n,x3n,x3n,x3n,x10n,x10n,x10n,x10n", L"NRS5 case A: 4K 23.976p NR Balanced: every store picks as the priors do (3 rates, 2 presets)", dA + L" |" + dAp);
+                    // NRS6: the NR floor only where the NR prior is measured (RTX 50); elsewhere a learned value x kNrLearnedUnderRead
+                    // (1.25), with none the prior x the size scale. 1.034 ms per Mpx at 8.2944 Mpx = 8.576 ms -> 10.72 (RTX 40 / RDNA3),
+                    // 12.0 on RTX 50 (the floor); no store: RTX 40 4.0 x 1.5 x 3 = 18.0, RDNA3 30 x 3 = 90.0 (the prior x the size)
+                    const Display d144{ L"4K HDR", 143.936, 3840, 2160, true };
+                    const Gpu g40 = Family(kRtx40, L"RTX 4090"), gr3 = Family(kRdna3, L"RX 7900");
+                    const Choice f50 = Decide(na, b60, d144, stores[2], {}), f40 = Decide(na, b60, d144, stores[2], g40), fr3 = Decide(na, b60, d144, stores[2], gr3);
+                    const Choice p40 = Decide(na, b60, d144, {}, g40), pr3 = Decide(na, b60, d144, {}, gr3);
+                    const double l4k = 1.034 * 3840.0 * 2160 / 1e6;
+                    check(f50.nr && std::abs(f50.nrCountedMs - 12.0) < 1e-9 && f40.nr && std::abs(f40.nrCountedMs - l4k * 1.25) < 1e-9 &&
+                          fr3.nr && std::abs(fr3.nrCountedMs - l4k * 1.25) < 1e-9 && std::abs(p40.nrCountedMs - 18.0) < 1e-9 && std::abs(pr3.nrCountedMs - 90.0) < 1e-9,
+                          L"NRS6 NR floor only on RTX 50 (measured prior); RTX 40 / RDNA3 plan learned x 1.25; no store: prior x size",
+                          std::format(L"RTX 50 {:.3f} RTX 40 {:.3f} RDNA3 {:.3f} (learned x1.25 {:.3f}) | priors RTX 40 {:.3f} RDNA3 {:.3f}", f50.nrCountedMs, f40.nrCountedMs, fr3.nrCountedMs, l4k * 1.25, p40.nrCountedMs, pr3.nrCountedMs));
+                    {   // NRS6 margin gate: FG beside NR needs kNrFgMargin4kMs x pixFg (2.5 ms at 4K) spare at every fit test, waived for the
+                        // running tier. RTX 40 (learned NR x 1.25), 4K 59.94p NR Balanced, 143.936 Hz, Prefer visuals: learned 0.75 ms per Mpx
+                        // (NR 7.78 ms): DLSS-G 2x 12.2 + 1 (fixed refresh) fits 14.18 without the margin, not with it -> x1; 0.60 (6.22 ms):
+                        // DLSS-G 2x 10.6 + 1 + 2.5 fits -> stays x2; 0.80 (x1 by the margin alone: 12.7 + 1 + 2.5 = 16.2 > 14.18 + the 1.5 tier hold)
+                        // with DLSS-G q0 2x running: waived -> x2 (only the waiver keeps it; the plan fits without the margin). Case A (23.976p) above: no pick changed by the margin.
+                        Costs run80 = store(0.80); run80.fgRunningMethod = int(FgMethod::Dlssg); run80.fgRunningQ = 0; run80.fgRunningMult = 2;
+                        const Choice m75 = Decide(na, b60, d144, store(0.75), g40), m60 = Decide(na, b60, d144, store(0.60), g40), w80 = Decide(na, b60, d144, run80, g40);
+                        check(m75.nr && m75.multiplier == 1 && m75.stoppedAt.find(L"beside NR needs 2.5 ms spare") != std::wstring::npos,
+                              L"NRS6 margin: FG beside NR that fits only without the 2.5 ms margin stays off (RTX 40, 4K 59.94p, 0.75/Mpx)",
+                              std::format(L"x{} {} {:.2f}/{:.2f} | {}", m75.multiplier, FgMethodLabel(m75.fgMethod), m75.predictedMs, m75.budgetMs, m75.stoppedAt.substr(0, 260)));
+                        check(m60.nr && m60.multiplier == 2 && m60.fgMethod == FgMethod::Dlssg,
+                              L"NRS6 margin: just outside (0.60/Mpx, margin fits) keeps DLSS-G 2x beside NR",
+                              std::format(L"x{} {} {:.2f}/{:.2f}", m60.multiplier, FgMethodLabel(m60.fgMethod), m60.predictedMs, m60.budgetMs));
+                        check(w80.nr && w80.multiplier == 2 && w80.fgMethod == FgMethod::Dlssg && w80.fgQuality == 0 && w80.predictedMs <= w80.budgetMs,
+                              L"NRS6 margin: waived for the running tier (DLSS-G q0 2x running at 0.80/Mpx keeps 2x)",
+                              std::format(L"x{} {} q{} {:.2f}/{:.2f}", w80.multiplier, FgMethodLabel(w80.fgMethod), w80.fgQuality, w80.predictedMs, w80.budgetMs));
+                    }
+                    {   // NRS7 (the user, 12-07): NR's own priority. Visuals (default): NR's work size never moves (FG goes x1 at 4K 59.94p, as NRS5);
+                        // Performance: the largest NR size step (native -> 1440p -> 1080p box) that keeps the multiplier the smallest step reaches,
+                        // before any multiplier step-down; a step above the running size needs kNrSizeUpSpareMs more (no tier hold / waiver);
+                        // Custom / an older core (the engine's own size: no user NR-size setting exists) never move.
+                        Settings nap = na; nap.nrPriority = NrPriority::Performance;
+                        auto nrPlanAt = [&](const Costs& k, const Gpu& gg, int size, double& ms) {   // what Decide counts for that size
+                            const double mpx = NrWorkMpx(3840, 2160, size);
+                            double l = 0;
+                            if (NrPlanMs(k, mpx, true, l)) ms = NrPriorMeasured(gg.family) ? std::max(l, 4.0 * NrSizeScale(mpx)) : l * kNrLearnedUnderRead;
+                            else ms = (gg.family == kRtx40 ? 6.0 : 4.0) * NrSizeScale(mpx);
+                        };
+                        bool okV = true, okP = true; std::wstring dV, dP;
+                        for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness })
+                            for (int k = 0; k < 3; ++k) {
+                                Settings sv = na; sv.preset = p; Settings sp = nap; sp.preset = p;
+                                const Choice v = Decide(sv, b60, d144, stores[k], {}), q = Decide(sp, b60, d144, stores[k], {});
+                                okV = okV && v.nr && v.multiplier == 1 && v.nrDials.size == kNrSizeNative && v.nrCountedMs >= 11.6;
+                                double want = 0; nrPlanAt(stores[k], Gpu{}, q.nrDials.size, want);
+                                okP = okP && q.nr && ((q.multiplier >= 2 && q.nrDials.size != kNrSizeNative) || (k > 0 && q.multiplier == 1 && q.nrDials.size == kNrSizeNative)) && std::abs(q.nrCountedMs - want) < 1e-6 &&
+                                      (q.multiplier == 1 || q.cleanNote.find(L"NR priority: performance") != std::wstring::npos);
+                                dV += std::format(L"{}{}/{} x{} {} {:.2f}", dV.empty() ? L"" : L"; ", int(p), k, v.multiplier, NrSizeLabel(v.nrDials.size), v.nrCountedMs);
+                                dP += std::format(L"{}{}/{} x{} {} {} nr {:.2f} (want {:.2f}) {:.1f}of{:.1f}", dP.empty() ? L"" : L"; ", int(p), k, q.multiplier, FgMethodLabel(q.fgMethod),
+                                                  NrSizeLabel(q.nrDials.size), q.nrCountedMs, want, q.predictedMs, q.budgetMs);
+                            }
+                        check(okV, L"NRS7 case B, NR priority Visuals: NR stays native, FG x1 (both presets, 3 stores, 143.936 Hz)", dV);
+                        check(okP, L"NRS7 case B, NR priority Performance: FG kept at 2x+ with a smaller NR work size, counted at that size (both presets, 3 stores)", dP);
+                        // largest that fits (RTX 40, learned x 1.25): a cheap 1440p class value fits 2x at 1440p -> 1440p, not the 1080p box;
+                        // a 4K value that fits 2x at native (0.60/Mpx, NRS6) -> native stays (never lowered when not needed)
+                        Costs c1440 = store(1.20); c1440.nrPerMpx[1][1] = c1440.nrPerMpx[1][0] = 0.5; c1440.nrLearnedAt[1][0] = c1440.nrLearnedAt[1][1] = true;
+                        c1440.nrAtMpx[1][0] = c1440.nrAtMpx[1][1] = 2560.0 * 1440 / 1e6;
+                        const Choice lg = Decide(nap, b60, d144, c1440, g40), ln = Decide(nap, b60, d144, store(0.60), g40);
+                        check(lg.multiplier == 2 && lg.nrDials.size == 5 && ln.multiplier == 2 && ln.nrDials.size == kNrSizeNative,
+                              L"NRS7 NR Performance takes the largest size that keeps 2x (1440p over the 1080p box; native when native fits)",
+                              std::format(L"1440p store x{} {} {:.2f} | 0.60 store x{} {} {:.2f}", lg.multiplier, NrSizeLabel(lg.nrDials.size), lg.nrCountedMs, ln.multiplier, NrSizeLabel(ln.nrDials.size), ln.nrCountedMs));
+                        // run time: the measured-cost re-plan (Decide with the in-session learned costs) while DLSS-G q0 2x runs at native and NR
+                        // measured 1.20/Mpx (RTX 40): Visuals -> FG x1 (the multiplier is the last rung, NR held); Performance -> 2x kept, NR smaller
+                        Costs over = store(0.90); over.nrPerMpx[1][1] = over.nrPerMpx[1][0] = 0.90; over.nrLearnedAt[1][0] = over.nrLearnedAt[1][1] = true; over.nrAtMpx[1][0] = over.nrAtMpx[1][1] = 2560.0 * 1440 / 1e6;   // a 4K-measured class never shrinks below its ms at smaller sizes (W4g), so measure the 1440p class\n                        over.fgRunningMethod = int(FgMethod::Dlssg); over.fgRunningQ = 0; over.fgRunningMult = 2; over.nrRunningSize = kNrSizeNative;
+                        const Choice ov = Decide(na, b60, d144, over, g40), op = Decide(nap, b60, d144, over, g40);
+                        check(ov.multiplier == 1 && ov.nrDials.size == kNrSizeNative && op.multiplier == 2 && op.fgMethod == FgMethod::Dlssg && op.nrDials.size != kNrSizeNative,
+                              L"NRS7 run time over budget: NR Visuals steps FG down (NR held); NR Performance lowers NR's size and keeps DLSS-G 2x",
+                              std::format(L"visuals x{} {} {:.2f}/{:.2f} | performance x{} {} {} {:.2f}/{:.2f}", ov.multiplier, NrSizeLabel(ov.nrDials.size), ov.predictedMs, ov.budgetMs,
+                                          op.multiplier, FgMethodLabel(op.fgMethod), NrSizeLabel(op.nrDials.size), op.predictedMs, op.budgetMs));
+                        // hysteresis: 0.55/Mpx (native fits 2x from scratch, < 1.5 ms spare) -> native; running 1440p 2x -> stays 1440p
+                        Costs hy = store(0.55); hy.fgRunningMethod = int(FgMethod::Dlssg); hy.fgRunningQ = 0; hy.fgRunningMult = 2; hy.nrRunningSize = 5;
+                        const Choice h0 = Decide(nap, b60, d144, store(0.55), g40), h1 = Decide(nap, b60, d144, hy, g40);
+                        check(h0.multiplier == 2 && h0.nrDials.size == kNrSizeNative && h1.multiplier == 2 && h1.nrDials.size == 5,
+                              L"NRS7 hysteresis: native needs 1.5 ms more spare above a running 1440p (stays 1440p; native from scratch)",
+                              std::format(L"fresh x{} {} {:.2f}/{:.2f} | running 1440p x{} {} {:.2f}/{:.2f}", h0.multiplier, NrSizeLabel(h0.nrDials.size), h0.predictedMs, h0.budgetMs,
+                                          h1.multiplier, NrSizeLabel(h1.nrDials.size), h1.predictedMs, h1.budgetMs));
+                        // the engine's own size (Custom; an older core): never moved by NR Performance
+                        Settings ncp = nc; ncp.nrPriority = NrPriority::Performance;
+                        const Choice cv = Decide(nc, b60, d144, {}, {}), cp = Decide(ncp, b60, d144, {}, {});
+                        Gpu gO; gO.nrDials = false;
+                        const Choice ov2 = Decide(na, b60, d144, {}, gO), op2 = Decide(nap, b60, d144, {}, gO);
+                        check(cp.multiplier == cv.multiplier && cp.nrCountedMs == cv.nrCountedMs && cp.predictedMs == cv.predictedMs &&
+                              op2.multiplier == ov2.multiplier && op2.nrCountedMs == ov2.nrCountedMs && op2.nrDials.size == ov2.nrDials.size,
+                              L"NRS7 the engine's own NR size (Custom, an older core) is never moved by NR priority Performance",
+                              std::format(L"custom x{} {:.2f} / x{} {:.2f} | old core x{} {:.2f} / x{} {:.2f}", cv.multiplier, cv.nrCountedMs, cp.multiplier, cp.nrCountedMs, ov2.multiplier, ov2.nrCountedMs, op2.multiplier, op2.nrCountedMs));
+                        check(ParseNrPriority(L"Performance", NrPriority::Visuals) == NrPriority::Performance && ParseNrPriority(L"visuals", NrPriority::Performance) == NrPriority::Visuals &&
+                              ParseNrPriority(L"x", NrPriority::Visuals) == NrPriority::Visuals && Settings{}.nrPriority == NrPriority::Visuals &&
+                              std::wstring(NrPriorityStr(NrPriority::Performance)) == L"Performance",
+                              L"NRS7 NrPriority: default Visuals; Visuals / Performance parse and print", L"");
+                        // info: case A (23.976p) under NR Performance (NR may shrink to gain a multiplier step: the orchestrator's call)
+                        std::wstring dAP;
+                        for (double hz : { 143.936, 119.88, 239.96 })
+                            for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness }) {
+                                const Display dd{ L"4K HDR", hz, 3840, 2160, true };
+                                Settings sp = nap; sp.preset = p;
+                                const Choice a = Decide(sp, a24, dd, {}, {});
+                                dAP += std::format(L"{}{:.0f}/{} x{} {}", dAP.empty() ? L"" : L"; ", hz, int(p), a.multiplier, NrSizeLabel(a.nrDials.size));
+                            }
+                        check(true, L"NRS7 info: case A 23.976p under NR priority Performance (priors)", dAP);
+                    }
+                }
+                {   // W4f: NR works on the SR output (SR -> NR): a 1080p source with SR to a 4K display plans a preset at 4K
+                    // (3x the 1080p prior; before W4f: x1); Custom (Realtime: the 4K output fits 1920x1080) and Sharper Off
+                    // (no SR: the source) unchanged; an old learned NrMs x the size scale at 4K (x3); a 720p source with SR to 4K, Custom: x1.
+                    // The size scale: 1080p..4K r^(ln3/ln4), linear above 4K, never below 1
+                    Settings nOff = na; nOff.sharper = kOff;
+                    const Choice sb = Decide(na, low1080, d4k, {}, {}), sc = Decide(nc, low1080, d4k, {}, {}), so = Decide(nOff, low1080, d4k, {}, {});
+                    const Choice sl = Decide(na, low1080, d4k, learned, {}), s7 = Decide(nc, s720, d4k, {}, {});
+                    // 720p on the 1080p display: SR to 2560x1440 (the target), NR at 1440p: Balanced 4 x 1.5778, the old NrMs
+                    // 3.992 x the size scale at 1440p, Custom 1920x1080 (x1) (NRS5: Decide plans a learned value never below the prior x the size scale: the default 4.0 here)
+                    Costs leg7; leg7.learnedNr = true; leg7.nrMs = 3.992;
+                    const Choice t7 = Decide(na, s720, d60, {}, {}), tl = Decide(na, s720, d60, leg7, {}), tc = Decide(nc, s720, d60, {}, {});
+                    const double k1440 = NrSizeScale(2560.0 * 1440 / 1e6), k4 = NrSizeScale(8.2944), k5 = NrSizeScale(5120.0 * 2880 / 1e6), k8 = NrSizeScale(7680.0 * 4320 / 1e6);
+                    check(sb.nr && sb.sr && sb.outW == 3840 && std::abs(sb.nrCountedMs - 3.0 * base1) < 1e-9 && sc.nr && std::abs(sc.nrCountedMs - base1) < 1e-9 &&
+                          so.nr && !so.sr && std::abs(so.nrCountedMs - base1) < 1e-9 && sl.nr && std::abs(sl.nrCountedMs - 5.0 * 3.0) < 1e-9 &&
+                          s7.nr && s7.sr && std::abs(s7.nrCountedMs - base1) < 1e-9 && std::abs(NrWorkMpx(3840, 2160, kNrSizeRealtime) - 2.0736) < 1e-9 &&
+                          std::abs(k1440 - std::pow(16.0 / 9.0, 0.7924812503605781)) < 1e-9 && std::abs(k4 - 3.0) < 1e-9 && std::abs(k5 - 3.0 * (64.0 / 9.0) / 4.0) < 1e-9 &&
+                          std::abs(k8 - 12.0) < 1e-9 && NrSizeScale(0.9216) == 1.0 &&
+                          t7.nr && t7.outH == 1440 && std::abs(t7.nrCountedMs - base1 * k1440) < 1e-9 && tl.nr && std::abs(tl.nrCountedMs - std::max(3.992, Costs{}.nrMs) * k1440) < 1e-9 &&
+                          tc.nr && std::abs(tc.nrCountedMs - base1) < 1e-9,
+                          L"W4f NR after SR: 1080p + SR to 4K + Balanced plans the 4K class (3x); Custom / Sharper Off / 720p Custom unchanged; 720p + SR to 1440p plans 1440p; size scale 1440p..8K",
+                          std::format(L"Balanced {:.4f} (sr {} {}x{}) Custom {:.4f} SR off {:.4f} (sr {}) learned {:.4f} 720p Custom {:.4f} | 720p->{}p Balanced {:.4f} old NrMs {:.4f} Custom {:.4f} | scale 1440p {:.4f} 4K {:.4f} 5K {:.4f} 8K {:.4f}",
+                                      sb.nrCountedMs, int(sb.sr), sb.outW, sb.outH, sc.nrCountedMs, so.nrCountedMs, int(so.sr), sl.nrCountedMs, s7.nrCountedMs,
+                                      t7.outH, t7.nrCountedMs, tl.nrCountedMs, tc.nrCountedMs, k1440, k4, k5, k8));
+                }
+                {   // W4g: a learned NR value planned in another work-size class scales its measured ms by the prior's size curve
+                    // (NrSizeCurve: NrSizeScale above 1080p, pixels at or below it), never below its measured ms
+                    auto eqg = [](double a, double b) { return std::abs(a - b) < 1e-4; };
+                    Costs c10; c10.nrLearnedAt[0][0] = true; c10.nrPerMpx[0][0] = 2.0; c10.nrAtMpx[0][0] = 2.0736;              // 1080p 4.1472 ms
+                    Costs c4k; c4k.nrLearnedAt[2][0] = true; c4k.nrPerMpx[2][0] = 10.0 / 8.2944; c4k.nrAtMpx[2][0] = 8.2944;     // 4K 10 ms
+                    Costs c7; c7.nrLearnedAt[0][0] = true; c7.nrPerMpx[0][0] = 1.5 / 0.9216; c7.nrAtMpx[0][0] = 0.9216;          // 720p 1.5 ms
+                    double v1 = 0, v2 = 0, v3 = 0, v4 = 0, v5 = 0;
+                    const bool b1 = NrPlanMs(c10, 3.6864, false, v1), b2 = NrPlanMs(c10, 33.1776, false, v2), b3 = NrPlanMs(c4k, 33.1776, false, v3);
+                    const bool b4 = NrPlanMs(c7, 3.6864, false, v4), b5 = NrPlanMs(c4k, 2.0736, false, v5);
+                    const double k14 = NrSizeScale(3.6864);
+                    check(b1 && eqg(v1, 4.1472 * k14) && b2 && eqg(v2, 4.1472 * 12.0) && b3 && eqg(v3, 40.0) && b4 && eqg(v4, 1.5 * k14 / (0.9216 / 2.0736)) &&
+                          b5 && eqg(v5, 10.0) && eqg(NrSizeCurve(0.9216), 0.9216 / 2.0736) && eqg(NrSizeCurve(2.0736), 1.0) && eqg(NrSizeCurve(8.2944), 3.0),
+                          L"W4g NR learned cross-class scale = the prior's size curve: 1080p -> 1440p x1.578, -> 8K x12; 4K -> 8K x4; 720p -> 1440p by pixels to 1080p then the curve; never below the measured ms",
+                          std::format(L"1080p 4.1472 -> 1440p {:.4f} 8K {:.4f} | 4K 10 -> 8K {:.4f} 1080p {:.4f} | 720p 1.5 -> 1440p {:.4f}", v1, v2, v3, v5, v4));
+                }
+                {   // W4g: mpv native's NR cut hold (pm::NrCutHost, d3d11_backend.cpp): pushcore's cumulative cut count, only increases;
+                    // a release is one-shot; NR at 1x (no count) holds until a new file; class back / Auto off end the hold
+                    const NrPreset pr = NrPreset::Balanced;
+                    NrCutHost h;
+                    const int s0 = h.Step(true, pr, 3, false, true);
+                    h.FeedCore(3); const int s1 = h.Step(true, pr, 1, false, true); const bool r1 = h.release;
+                    h.FeedCore(3); const int s2 = h.Step(true, pr, 1, false, true);
+                    h.FeedCore(4); const int s3 = h.Step(true, pr, 1, false, true); const bool t1 = h.TakeRelease(), t2 = h.TakeRelease();
+                    const int s4 = h.Step(true, pr, 1, false, false);   // released: stays off whatever runs
+                    NrCutHost n; n.FeedCore(5); const int n1 = n.Step(true, pr, 1, false, true);
+                    n.FeedCore(0); const int n2 = n.Step(true, pr, 1, false, true);   // a new core starts at 0: no cut
+                    n.FeedCore(1); const int n3 = n.Step(true, pr, 1, false, true);   // its first cut
+                    NrCutHost x; int xs = x.Step(true, pr, 1, false, true); for (int i = 0; i < 50; ++i) xs = x.Step(true, pr, 1, false, true);
+                    NrCutHost y; const int y1 = y.Step(true, pr, 1, false, true), y2 = y.Step(true, pr, 3, false, true);
+                    NrCutHost z; const int z1 = z.Step(true, pr, 1, false, true), z2 = z.Step(false, pr, 1, false, true);
+                    h.NewFile(); const bool fresh = h.hold.state == 0 && h.cuts == 0 && h.seen == 0 && !h.release;
+                    Source hs = low1080; hs.contentClass = 1; hs.nrCut = 1;
+                    Source hf = low1080; hf.contentClass = 1; hf.nrCut = 2;
+                    const Choice dh = Decide(na, hs, d60, {}, {}), df = Decide(na, hf, d60, {}, {});
+                    check(s0 == 0 && s1 == 1 && !r1 && s2 == 1 && s3 == 2 && t1 && !t2 && s4 == 2 && n1 == 1 && n2 == 1 && n3 == 2 && xs == 1 &&
+                          y1 == 1 && y2 == 0 && z1 == 1 && z2 == 0 && fresh && dh.nr && !df.nr,
+                          L"W4g mpv native NR cut hold: drawn + NR running holds on, the next counted cut switches off (one-shot release); a new core re-bases; no count (1x) holds; class back / Auto off / new file end it",
+                          std::format(L"{} {} {} {} rel {}{} {} | new core {} {} {} | 1x {} | back {} {} off {} {} | new file {} | Decide held {} '{}' off {} '{}'", s0, s1, s2, s3, int(t1), int(t2), s4,
+                                      n1, n2, n3, xs, y1, y2, z1, z2, int(fresh), int(dh.nr), dh.cleanNote, int(df.nr), df.cleanNote));
+                }
+                {   // W4h: the VapourSynth route's memo hold (NrMemoAsk / NrMemoStart; the held instance runs NrCutHost)
+                    const NrPreset pr = NrPreset::Balanced;
+                    bool sp[6] = {};
+                    const int a1 = NrMemoAsk(true, true, true, 5, 2, &sp[0]), a2 = NrMemoAsk(true, true, true, 5, -1);
+                    const int a3 = NrMemoAsk(true, true, true, 5, 1, &sp[1]), a4 = NrMemoAsk(true, true, true, 5, 0, &sp[2]);
+                    const int a5 = NrMemoAsk(true, false, true, 5, 2, &sp[3]), a6 = NrMemoAsk(true, true, false, 5, 2), a7 = NrMemoAsk(false, true, true, 5, 2), a8 = NrMemoAsk(true, true, true, -1, 2);
+                    const int m1 = NrMemoStart(1, 5, 5, true, -1), m2 = NrMemoStart(2, 5, 5, true, 0), m3 = NrMemoStart(1, 5, 6, true, -1), m4 = NrMemoStart(1, 5, 5, false, -1);
+                    const int m5 = NrMemoStart(1, -1, -1, true, -1), m6 = NrMemoStart(1, 5, 5, true, 0, &sp[4]), m7 = NrMemoStart(1, 5, 5, true, 1, &sp[5]);
+                    NrCutHost v; v.FeedCore(7); const int v1 = v.Step(true, pr, 1, false, true);           // first reading = the baseline
+                    v.FeedCore(7); const int v2 = v.Step(true, pr, 1, false, true);
+                    v.FeedCore(8); const int v3 = v.Step(true, pr, 1, false, true); const bool r1 = v.TakeRelease(), r2 = v.TakeRelease();
+                    const int v4 = v.Step(true, pr, 1, false, false);
+                    NrCutHost u; int us = 0; for (int i = 0; i < 60; ++i) us = u.Step(true, pr, 1, false, true);   // 1x: no cut count
+                    Source vh = low1080; vh.contentClass = 1; vh.nrCut = m1;
+                    Source vn = low1080; vn.contentClass = 1; vn.nrCut = m3;
+                    const Choice dh = Decide(na, vh, d60, {}, {}), dn = Decide(na, vn, d60, {}, {});
+                    check(a1 == 1 && !sp[0] && a2 == 1 && a3 == 0 && sp[1] && a4 == 0 && sp[2] && a5 == 0 && !sp[3] && a6 == 0 && a7 == 0 && a8 == 0 &&
+                          m1 == 1 && m2 == 2 && m3 == 0 && m4 == 0 && m5 == 0 && m6 == 0 && sp[4] && m7 == 1 && !sp[5] &&
+                          v1 == 1 && v2 == 1 && v3 == 2 && r1 && !r2 && v4 == 2 && us == 1 && dh.nr && !dn.nr,
+                          L"W4h VS NR memo hold: asked with 2 re-adds left (else the mid-shot switch-off, spent); kept for the same known file + NR Auto, a new file resets, no re-add left drops it; release at the first cut once; 1x holds",
+                          std::format(L"ask {} {} spent {} {} {}{} | no NR {} not off {} Auto off {} no file {} | start {} {} new file {} off {} no file {} left0 {}{} left1 {} | cut {} {} {} rel {}{} {} | 1x {} | Decide same file {} new file {}",
+                                      a1, a2, a3, a4, int(sp[1]), int(sp[2]), a5, a6, a7, a8, m1, m2, m3, m4, m5, m6, int(sp[4]), m7, v1, v2, v3, int(r1), int(r2), v4, us, int(dh.nr), int(dn.nr)));
+                }
+                // W4c: the learned NR cost by work size + temporal flag (NrWorkMpx / NrPlanMs), exact known answers
+                Costs leg; leg.learnedNr = true; leg.nrMs = 3.992;                         // the old key alone (this PC's value)
+                Costs same; same.nrLearnedAt[2][1] = true; same.nrPerMpx[2][1] = 2.5;      // 4K temporal-on measured
+                Costs off1; off1.nrLearnedAt[0][0] = true; off1.nrPerMpx[0][0] = 2.0;      // 1080p temporal-off only
+                Costs off4; off4.nrLearnedAt[2][0] = true; off4.nrPerMpx[2][0] = 2.0;      // 4K temporal-off only
+                Costs both = leg; both.nrLearnedAt[0][0] = true; both.nrPerMpx[0][0] = 1.0; // the new slot wins over the old key
+                double m1 = 0, m2 = 0, m3 = 0, m4 = 0, m5 = 0, m6 = 0; bool none = true;
+                const bool k1 = NrPlanMs(same, 8.2944, true, m1), k2 = NrPlanMs(off1, 8.2944, true, m2), k3 = NrPlanMs(off4, NrWorkMpx(1280, 720, kNrSizeRealtime), false, m3);
+                const bool k4 = NrPlanMs(same, 2.0736, false, m4), k5 = NrPlanMs(both, 2.0736, false, m5), k6 = NrPlanMs(leg, 2.0736, true, m6);
+                { double z = 0; none = !NrPlanMs(Costs{}, 8.2944, true, z); }
+                const Choice g4 = Decide(na, low4k, d4k, leg, {}), gc = Decide(nc, low4k, d4k, leg, {}), go = Decide(na, low4k, d4k, leg, gOld);
+                auto eq = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+                check(eq(NrWorkMpx(3840, 2160, kNrSizeRealtime), 2.0736) && eq(NrWorkMpx(3840, 2160, kNrSizeNative), 8.2944) && eq(NrWorkMpx(1280, 720, kNrSizeRealtime), 0.9216) &&
+                      eq(NrWorkMpx(2560, 1080, kNrSizeRealtime), 1920.0 * 810 / 1e6) && NrCostClass(8.2944) == 2 && NrCostClass(0.9216) == 0 && NrCostClass(3.6864) == 1 &&
+                      k1 && eq(m1, 20.736) && k2 && eq(m2, 4.1472 * 3.0) && k3 && eq(m3, 16.5888) && k4 && eq(m4, 2.5 * 8.2944) && k5 && eq(m5, 2.0736) && k6 && eq(m6, 3.992) && none &&
+                      g4.nr && eq(g4.nrCountedMs, std::max(3.992, Costs{}.nrMs) * 3.0) && gc.nr && eq(gc.nrCountedMs, std::max(3.992, Costs{}.nrMs)) && go.nr && eq(go.nrCountedMs, std::max(3.992, Costs{}.nrMs)) &&
+                      NrCostSlotName(2, true) == L"NrMpx-2160-t1" && NrCostSlotName(0, false) == L"NrMpx-1080-t0",
+                      L"W4c NR learned cost by work size + temporal: same class per Mpx (at / above the class size), another class by the size curve (W4g) never below it, temporal-off stands in for on (not modelled), old NrMs = 1080p temporal-off",
+                      std::format(L"same {:.4f} 1080->4K {:.4f} 4K->720p {:.4f} t1->t0 {:.4f} new>old {:.4f} old t1 {:.4f} | plan 4K preset {:.4f} custom {:.4f} old core {:.4f} (x{} {:.2f}/{:.2f} ms)",
+                                  m1, m2, m3, m4, m5, m6, g4.nrCountedMs, gc.nrCountedMs, go.nrCountedMs, g4.multiplier, g4.predictedMs, g4.budgetMs));
+                // W4d: the same-class branch never plans below the class (old NrMs never below itself; HEAD 58bac9e counted a 720p
+                // plan at 1.774 ms from NrMs 3.992). A new slot measured below its class size plans ABOVE its measurement (known over-count)
+                double f1 = 0, f2 = 0, f3 = 0;
+                Costs sub; sub.nrLearnedAt[0][0] = true; sub.nrPerMpx[0][0] = 1.5 / 0.9216;   // a 720p graph measured at 1.5 ms
+                const bool q1 = NrPlanMs(leg, 0.9216, false, f1), q2 = NrPlanMs(off1, 0.9216, false, f2), q3 = NrPlanMs(sub, 0.9216, false, f3);
+                Settings ncOff = nc; ncOff.sharper = kOff;   // W4f: 720p-size plans (no SR: NR works on the source)
+                const Choice h7 = Decide(naOff, s720, d60, leg, {}), hc = Decide(ncOff, s720, d60, leg, {});
+                check(q1 && eq(f1, 3.992) && q2 && eq(f2, 2.0 * 2.0736) && q3 && eq(f3, 1.5 / 0.9216 * 2.0736) && h7.nr && eq(h7.nrCountedMs, std::max(3.992, Costs{}.nrMs)) && hc.nr && eq(hc.nrCountedMs, std::max(3.992, Costs{}.nrMs)),
+                      L"W4d NR learned cost floor: a plan below its class size never counts below the class (old NrMs 3.992 at 720p = 3.992); a 720p-measured value WITHOUT a stored size (older key) over-counts x2.25 (W4e stores the size)",
+                      std::format(L"old 720p {:.4f} new 1080p-slot at 720p {:.4f} 720p-measured 1.5 ms plans {:.4f} | Decide 720p preset {:.4f} custom {:.4f}", f1, f2, f3, h7.nrCountedMs, hc.nrCountedMs));
+                // W4d: the 8 NrMpx slots round-trip through the store (pure Values map): at / below the prior per Mpx trusted at once,
+                // above it untrusted after one session (plain value removed, history kept)
+                {
+                    learned::Values v; learned::Reset(v, L"gpu");
+                    const uint32_t s1 = learned::BeginSession(v);
+                    Costs c1; learned::LoadCosts(v, s1, c1);
+                    learned::SaveSession(v, s1, { { L"NrMpx-2160-t1", 1.5 }, { L"NrMpx-1080-t0", 1.2 }, { L"NrMpx-1440-t0", 3.0 } }, c1);
+                    const uint32_t s2 = learned::BeginSession(v);
+                    Costs c2; learned::LoadCosts(v, s2, c2);
+                    int named = 0;
+                    for (auto& sl : learned::Slots(c2)) if (sl.name.rfind(L"NrMpx-", 0) == 0) ++named;
+                    bool all = true;
+                    for (int i = 0; i < kNrCostClasses; ++i)
+                        for (int t = 0; t < 2; ++t) {
+                            int k = 0; for (auto& sl : learned::Slots(c2)) if (sl.name == NrCostSlotName(i, t != 0)) ++k;
+                            all = all && k == 1;
+                        }
+                    check(named == 8 && all && c2.nrLearnedAt[2][1] && eq(c2.nrPerMpx[2][1], 1.5) && c2.nrLearnedAt[0][0] && eq(c2.nrPerMpx[0][0], 1.2) && !c2.nrLearnedAt[1][0] &&
+                          learned::Get(v, L"NrMpx-2160-t1") == L"1.5000" && learned::Get(v, L"NrMpx-1440-t0").empty() && !learned::Get(v, L"NrMpx-1440-t0.h").empty(),
+                          L"W4d store: the NrMpx-<h>-t<0|1> slots round-trip (SaveSession -> LoadCosts); above the prior per Mpx untrusted after one session",
+                          std::format(L"slots {} each once {} | 2160-t1 {} {:.4f} 1080-t0 {} {:.4f} 1440-t0 learned {} plain '{}' h '{}'", named, int(all), int(c2.nrLearnedAt[2][1]), c2.nrPerMpx[2][1],
+                                      int(c2.nrLearnedAt[0][0]), c2.nrPerMpx[0][0], int(c2.nrLearnedAt[1][0]), learned::Get(v, L"NrMpx-1440-t0"), learned::Get(v, L"NrMpx-1440-t0.h")));
+                }
+                // W4e: the learned NR value keeps its measured work size (nrAtMpx): plan = per Mpx x the plan's size, never below the
+                // measured ms; a value without a stored size (an older key) keeps the W4d class floor
+                {
+                    double e1 = 0, e2 = 0, e3 = 0, e4 = 0, e5 = 0, e6 = 0;
+                    Costs at7; at7.nrLearnedAt[0][0] = true; at7.nrPerMpx[0][0] = 1.5 / 0.9216; at7.nrAtMpx[0][0] = 0.9216;   // 720p measured 1.5 ms
+                    const bool r1 = NrPlanMs(at7, 0.9216, false, e1), r2 = NrPlanMs(at7, 2.0736, false, e2), r3 = NrPlanMs(at7, NrWorkMpx(854, 480, kNrSizeRealtime), false, e3);
+                    const bool r4 = NrPlanMs(at7, 8.2944, false, e4), r5 = NrPlanMs(sub, 0.9216, false, e5), r6 = NrPlanMs(leg, 0.9216, false, e6);
+                    check(r1 && eq(e1, 1.5) && r2 && eq(e2, 3.375) && r3 && eq(e3, 1.5) && r4 && eq(e4, 10.125) && r5 && eq(e5, 3.375) && r6 && eq(e6, 3.992),
+                          L"W4e NR measured size: a value kept with its measured work size plans per Mpx x the plan's size, never below its measured ms (720p 1.5 ms -> 720p 1.5, 1080p 3.375); no stored size = the W4d class floor",
+                          std::format(L"720p {:.4f} 1080p {:.4f} 480p {:.4f} 4K {:.4f} | no size 720p {:.4f} old NrMs 720p {:.4f}", e1, e2, e3, e4, e5, e6));
+                }
+                // W4e: the size round-trips through the store, paired by session with the value Resolve picks (not the lowest size);
+                // an older key (value history only) loads without a size
+                {
+                    auto close3 = [](double a, double b) { return std::abs(a - b) < 1e-3; };
+                    learned::Values v; learned::Reset(v, L"gpu");
+                    const uint32_t s1 = learned::BeginSession(v);
+                    Costs c1; learned::LoadCosts(v, s1, c1);
+                    learned::SaveSession(v, s1, { { L"NrMpx-1080-t0", 1.5 / 0.9216 }, { L"NrAtMpx-1080-t0", 0.9216 } }, c1);
+                    const uint32_t s2 = learned::BeginSession(v);
+                    Costs c2; const int n2 = learned::LoadCosts(v, s2, c2);
+                    double p2 = 0; const bool b2 = NrPlanMs(c2, 0.9216, false, p2);
+                    const std::wstring plain2 = learned::Get(v, L"NrAtMpx-1080-t0");
+                    learned::SaveSession(v, s2, { { L"NrMpx-1080-t0", 1.0 }, { L"NrAtMpx-1080-t0", 2.0736 } }, c2);
+                    const uint32_t s3 = learned::BeginSession(v);
+                    Costs c3; learned::LoadCosts(v, s3, c3);
+                    learned::Values o; learned::Reset(o, L"gpu");
+                    const uint32_t o1 = learned::BeginSession(o);
+                    o[L"NrMpx-1080-t0.h"] = std::format(L"{}:1.6276", o1);
+                    const uint32_t o2 = learned::BeginSession(o);
+                    Costs co; learned::LoadCosts(o, o2, co);
+                    double po = 0; const bool bo = NrPlanMs(co, 0.9216, false, po);
+                    check(n2 == 1 && c2.nrLearnedAt[0][0] && eq(c2.nrAtMpx[0][0], 0.9216) && plain2 == L"0.9216" && b2 && close3(p2, 1.5) &&
+                          c3.nrLearnedAt[0][0] && eq(c3.nrPerMpx[0][0], 1.0) && eq(c3.nrAtMpx[0][0], 2.0736) && learned::Get(v, L"NrAtMpx-1080-t0") == L"2.0736" &&
+                          co.nrLearnedAt[0][0] && co.nrAtMpx[0][0] == 0 && bo && close3(po, 3.375) && learned::Get(o, L"NrAtMpx-1080-t0").empty(),
+                          L"W4e store pair: the measured size round-trips with its value (same session as the value picked, not the lowest size); an older key loads with no size (class floor)",
+                          std::format(L"s2 trusted {} at {:.4f} plain '{}' plan 720p {:.4f} | s3 {:.4f} at {:.4f} plain '{}' h '{}' | old key at {:.4f} plan 720p {:.4f}", n2, c2.nrAtMpx[0][0], plain2, p2,
+                                      c3.nrPerMpx[0][0], c3.nrAtMpx[0][0], learned::Get(v, L"NrAtMpx-1080-t0"), learned::Get(v, L"NrAtMpx-1080-t0.h"), co.nrAtMpx[0][0], po));
+                }
             }
+            {   // W3b: NR Auto x 4 presets x measured classes {0, 1, 1+CG, 2, 3, 4} through Decide: on / nrAuto / dials / note;
+                // hand-drawn (1, not CG) only for Maximum; the pinned Animation setting (Off / On) never changes it
+                bool ok = true; std::wstring bad;
+                struct K { int c; bool cg; };
+                for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum })
+                    for (K k : { K{ 0, false }, K{ 1, false }, K{ 1, true }, K{ 2, false }, K{ 3, false }, K{ 4, false } }) {
+                        Source sc = low1080; sc.contentClass = k.c; sc.contentCg = k.cg; sc.contentConf = k.c ? 0.9f : 0.0f;
+                        const bool want = !(k.c == 1 && !k.cg && p != NrPreset::Maximum);
+                        const NrAutoChoice pick = NrAutoPick(p, k.c, k.cg);
+                        const std::wstring note = want ? std::format(L"on, {} ({})", NrPresetStr(p), pick.why) : std::format(L"off, {}: {}", NrPresetStr(p), pick.why);
+                        for (int anim : { kAuto, kOff, 1 }) {
+                            Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = p; sa.animation = anim;
+                            const Choice c = Decide(sa, sc, d60, {}, {});
+                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true);
+                            const NrDials d = NrPresetDials(p);
+                            const bool fillOk = want ? (cs.extMask & PUSHCORE_EXT_NR_DIALS) && cs.nrIntensity == d.intensity && cs.nrTone == d.tone &&
+                                                       cs.nrStructure == d.structure && cs.nrSkin == d.skin && cs.nrResidualTotal == d.residual &&
+                                                       cs.nrSize == uint32_t(d.size) && cs.nrTemporal == (d.temporal ? 1u : 0u)
+                                                     : cs.extMask == 0;
+                            const bool one = c.nr == want && c.nrAuto == want && (!want || c.nrDials == d) && c.cleanNote == note && fillOk;
+                            if (!one && bad.empty()) bad = std::format(L"{} class {}{} anim {}: nr {} note '{}'", NrPresetStr(p), k.c, k.cg ? L"+CG" : L"", anim, int(c.nr), c.cleanNote);
+                            ok = ok && one;
+                        }
+                    }
+                check(ok, L"NR Auto: 4 presets x 6 measured classes x 3 Animation pins -> on/off, dials, note, pushcore fill", bad);
+            }
+            fails += W3cCutHoldRows(low1080, d60);   // its own frame (main's stack is near its limit)
         }
         wprintf(L"  vendor paths: %d failed\n", fails);
     }
@@ -5076,7 +5754,65 @@ int main()
         check(pm::DvRpuRule(false, true) != pm::DvRpuRule(false, false), "HDV2 sensitivity: the HLG-to-PQ flag alone changes the rule (8.4 row FAILS without it)");
         printf("  HDV2: %d failed\n", hdv2Fails);
     }
+    // ---- VRR2: the probe rows that need the filter (the pure NVIDIA policy rows: logic_test module "vrr", tests/contract/vrr.cpp) ----
+    int vrrFails = 0;
+    {
+        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
+        // ---- VRR-R2: the Windows portable routes' probe decided through pm::vrr (D1 window, D2 capability, D4 vendor) ----
+        {
+            using namespace pm::vrr;
+            auto nv = [](bool possible, bool caps, bool running, int m, int r) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.nvPossible = possible; f.nvCaps = caps; f.nvRunning = running; f.mode = m; f.request = r; return f; };
+            const int capsOnly = ToInt(DecideWin(nv(false, true, false, 2, 2), false).active), p22w = ToInt(DecideWin(nv(true, true, false, 2, 2), false).active),
+                      p11w = ToInt(DecideWin(nv(true, true, false, 1, 1), false).active), p11f = ToInt(DecideWin(nv(true, true, false, 1, 1), true).active),
+                      run22 = ToInt(DecideWin(nv(false, false, true, 2, 2), false).active), p00 = ToInt(DecideWin(nv(true, true, false, 0, 0), true).active);
+            check(capsOnly == 0 && p22w == 1 && p11w == 0 && p11f == 1 && run22 == 1 && p00 == 0,
+                  L"VRR-R2 D2 NVIDIA: monitor capability alone -> 0 (was 1); possible 2/2 windowed 1; 1/1 windowed 0, fullscreen 1; running 1; off 0",
+                  std::format(L"caps-only {} 2/2w {} 1/1w {} 1/1fs {} running {} 0/0 {}", capsOnly, p22w, p11w, p11f, run22, p00));
+            auto amd = [](bool sup, bool usable, bool on) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.amd = true; f.amdSupported = sup; f.amdUsable = usable; f.amdOn = on; return f; };
+            const VrrView amdMode = DecideWin(amd(true, false, false), true);
+            const int aFs = ToInt(DecideWin(amd(true, true, true), true).active), aWin = ToInt(DecideWin(amd(true, true, true), false).active), aOff = ToInt(DecideWin(amd(true, true, false), true).active),
+                      aMode = ToInt(amdMode.active), unk = ToInt(DecideWin(WinProbeFacts{}, true).active);
+            check(aFs == 1 && aWin == 0 && aOff == 0 && aMode == 0 && amdMode.how.find(L"display mode") != std::wstring::npos && unk == -1,
+                  L"VRR-R2 AMD: on + fullscreen 1; windowed 0; off 0; not usable in the mode 0; no driver answer -> unknown",
+                  std::format(L"fs {} win {} off {} mode {} ('{}') unknown {}", aFs, aWin, aOff, aMode, amdMode.how, unk));
+            const uint16_t vN = VendorFromDeviceId(L"PCI\\VEN_10DE&DEV_2B85&SUBSYS_00000000"), vA = VendorFromDeviceId(L"pci\\ven_1002&dev_744c"),
+                           vI = VendorFromDeviceId(L"PCI\\VEN_8086&DEV_E20B"), v0 = VendorFromDeviceId(L"ROOT\\BasicDisplay");
+            check(vN == kVenNvidia && vA == kVenAmd && vI == kVenIntel && v0 == 0 && NvidiaFirst(vN) && NvidiaFirst(0) && !NvidiaFirst(vA) && !NvidiaFirst(vI),
+                  L"VRR-R2 D4 vendor: adapter device ID -> NVIDIA / AMD / Intel / none; NVAPI first only for NVIDIA or unknown",
+                  std::format(L"{:04X} {:04X} {:04X} {:04X}", vN, vA, vI, v0));
+            const uintptr_t pick = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 }, { 3, true, false, 100 }, { 4, true, false, 2000 }, { 5, true, false, 0 } }),
+                            none = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 } });
+            check(pick == 4 && none == 0 && PortableFullscreen(1, false) && !PortableFullscreen(0, true) && PortableFullscreen(-1, true) && !PortableFullscreen(-1, false),
+                  L"VRR-R2 D1 window: largest visible, not minimized window of the process; none -> primary; host fullscreen flag wins, unknown -> window covers",
+                  std::format(L"pick {} none {}", pick, none));
+            WinProbeFacts nw = nv(true, true, false, 1, 1); nw.windowKnown = false;
+            const VrrView vw = DecideWin(nw, false);
+            const std::wstring line = VrrLogLine(DecideWin(nv(true, true, false, 1, 1), false), L"the test display");
+            const std::wstring want = L"VRR: NVIDIA G-SYNC capable yes, on yes, covers no, active no on the test display; G-SYNC is fullscreen-only and the player is windowed";
+            check(vw.how.ends_with(L"assumed primary display)") && line == want, L"VRR-R2 log: no window -> says primary display assumed; one line per probe",
+                  std::format(L"'{}' | '{}'", vw.how, line));
+            // VRR-R3: the filter's ProbeVrr and the portable DecideWin share NvCapable: all 8 possible / caps / running
+            // combinations x scope 1/1 and 2/2 x windowed / fullscreen give the same answer on both routes
+            int agree = 0, capsAlone = -1;
+            for (int b = 0; b < 8; ++b)
+                for (int m : { 1, 2 })
+                    for (bool fs : { false, true }) {
+                        const bool pos = (b & 1) != 0, cap = (b & 2) != 0, run = (b & 4) != 0;
+                        VrrProbe fp; fp.mode = m; fp.request = m; VrrDecide(fp, NvCapable(pos, cap, run), run, fs);
+                        const int portable = ToInt(DecideWin(nv(pos, cap, run, m, m), fs).active);
+                        agree += (fp.active ? 1 : 0) == portable;
+                        if (b == 2 && m == 2 && fs) capsAlone = portable;
+                    }
+            check(agree == 32 && capsAlone == 0 && NvCapable(true, false, false) && NvCapable(false, false, true) && !NvCapable(false, true, false),
+                  L"VRR-R3 one rule: filter and portable routes agree on all 32 cases; monitor capability alone -> fixed refresh on both",
+                  std::format(L"agree {}/32 caps-alone fs 2/2 {}", agree, capsAlone));
+        }
+        wprintf(L"  VRR2: %d failed\n", vrrFails);
+        // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
+        wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls; restore-default (id from the NVAPI SDK): %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)",
+                nvp::Load().restoreDefault ? L"resolved" : L"missing");
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails || hdv2Fails ? 1 : 0;
+    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails || vrrFails || hdv2Fails ? 1 : 0;
 }

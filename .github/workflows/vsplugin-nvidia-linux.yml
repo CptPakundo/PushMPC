@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['track/nvidia-linux', 'track/nvidia-linux-2']
-    paths: ['vsplugin/**', 'pushmpc/include/pushmpc/hud_lock*.h', 'pushmpc/include/pushmpc/hud_scene.h', 'scripts/nvidia-vfx-*', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-nvidia-linux.yml']
+    paths: ['logic/**', 'vsplugin/**', 'pushmpc/include/pushmpc/hud_lock*.h', 'pushmpc/include/pushmpc/hud_scene.h', 'scripts/nvidia-vfx-*', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-nvidia-linux.yml']
 
 env:
   CUDA_PKG_VERSION: '12-8'          # CUDA toolkit 12.8 (nvcc with sm_120): build time only, never on users' machines
