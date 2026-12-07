@@ -219,8 +219,7 @@ struct Source {
 // artifact meter's cut-closed shots + pushcore's cut guard count, which counts only with frame generation); the baseline is
 // the count when the hold starts, and a counter that went down (a new core) re-bases. Without any cut signal (NR at 1x and no
 // meter cut) the hold lasts until the next input change (settings / display / rate: a rebuild comes anyway) or a new file.
-// TODO(W3c-2): the filter's Auto tick does not feed this yet (Source::nrCut stays 0: the switch-off lands at the next decide);
-// the cut counter, the Step call and the release's apply-now route are still to be wired (PushMpcFilter.cpp)
+// W3c-2: the filter's Auto tick feeds it (PushMpcFilter.cpp AutoLoop: the cut count, the Step call, the apply-now clamp).
 struct NrCutHold {
     int state = 0;            // Source::nrCut
     uint64_t baseCuts = 0;
@@ -242,6 +241,10 @@ struct NrCutHold {
         return state;
     }
 };
+// W3c-2: the switch-off is due (applied at once, past the measured-cost path's 10 s / 20 s waits) while the hold is released
+// (state 2) and the running graph still has NR on; derived every tick, so an early continue never loses it, and it ends by
+// itself when the applied graph has NR off, on an input change or a new file (state 0)
+inline bool NrCutDue(int holdState, bool runningNr) { return holdState == 2 && runningNr; }
 // Animation (cartoons, anime) is found in the picture, never from a file or folder name: ContentDetect's class (held cels
 // between drawing steps, hold lengths, flat colour, line and palette statistics, measured with evidence that builds up
 // per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame

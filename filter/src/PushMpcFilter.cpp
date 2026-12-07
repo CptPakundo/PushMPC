@@ -2320,6 +2320,7 @@ public:
             m_inInterlaced = m_typeInterlaced && (il & AMINTERLACE_1FieldPerSample) != 0;
             m_ilDecided = false; m_ilSeen = m_ilCount = 0; m_comb.Reset();   // interlacing: measured in the picture (CheckInterlace)
             StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1; m_cgFollowLogged = true; { std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset(); }
+            m_nrCut = 0; m_nrNewFile = true;   // W3c-2: the NR cut hold starts again (the Auto tick resets its NrCutHold)
             m_art.Reset(); m_artNext = -1; m_artSeq = 0; m_artLogT = -1e18; m_artSkipped = 0;   // the worker is stopped: safe
             m_baseStepMs = 0; m_ptsStepMs = 0; m_tracker = pm::StepTracker{}; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
             m_inArX = ax; m_inArY = ay;
@@ -3438,7 +3439,12 @@ private:
     // bitrate rule says, for calibration. Sampled lines a few times a second on the streaming thread (only while one of
     // those settings is on Auto: m_artInPlay, set by the Auto tick), measured on the content worker.
     std::atomic<bool> m_artInPlay = false;
-    std::atomic<double> m_bppNow = -1.0;           // bppEq as SourceInfo saw it last (the log line's "bpp rule says")
+    // W3c-2: Neural Rendering Auto's cut hold (pm::NrCutHold, run in the Auto tick): the meter's cut-closed shots (content
+    // worker), the hold's state for SourceInfo (the page's Decide), a new file's reset (streaming thread -> the Auto tick)
+    std::atomic<uint64_t> m_nrMeterCuts = 0;
+    std::atomic<int> m_nrCut = 0;
+    std::atomic<bool> m_nrNewFile = false;
+    std::atomic<double> m_bppNow = -1.0;          // bppEq as SourceInfo saw it last (the log line's "bpp rule says")
     double m_artNext = -1; uint32_t m_artSeq = 0;  // streaming thread
     pushmpc::artifacts::ArtifactMeter m_art;       // content worker only
     double m_artLogT = -1e18; int m_artSkipped = 0;
@@ -6345,6 +6351,7 @@ pm::Source CPushMpcFilter::SourceInfo()
     if (!m_showKey.empty()) m_showChoice = pm::ReadShow(m_showKey).choice;
     s.showChoice = m_showChoice.load();
     { std::lock_guard<std::mutex> lk(m_routeLock); s.route = m_route.Term(); }
+    s.nrCut = m_nrCut.load();   // W3c-2: the Auto tick's NR cut hold (the page's Decide agrees with the running plan)
     return s;
 }
 // The stream's bitrate, for Auto's low-bitrate rules: the splitter's video type (dwBitRate), else the file's size over its
@@ -7026,7 +7033,11 @@ void CPushMpcFilter::ContentLoop()
             std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset();
         }
         // the artifact meter (shadow mode): its own cut test on the sampled lines (ContentDetector's cut is private)
-        if (job.tiles.ok() && m_art.Push(job.tiles)) LogArtifacts(m_art.LastShot());
+        if (job.tiles.ok() && m_art.Push(job.tiles)) {
+            LogArtifacts(m_art.LastShot());
+            // W3c-2: a shot closed by a scene cut (one shorter than the meter's kMinFrames closes none: not counted)
+            if (m_art.LastShot().endedByCut) m_nrMeterCuts.fetch_add(1);
+        }
 #if defined(PUSHMPC_CONTENT_MODEL) && PUSHMPC_CONTENT_MODEL
         double p, pt;
         double pc; if (m_contentModel && m_contentModel->Take(p, pt, pc)) m_content.SetImageEvidence(p, pt, pc);
@@ -7112,6 +7123,11 @@ void CPushMpcFilter::AutoLoop()
     pm::LadderWord ladTickWord; pm::LadderCapRead ladCapRead; int builtMultNow = 0;   // P667: the tick's one ladder-word read, the cap Decide got, the built multiplier
     uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen, ladWoke = m_ladWakeSerial.load(), ladSerTick = 0, ladDropSeen = m_planDropSerial.load();
     uint32_t dropWoke = ladDropSeen;   // P773: tickWait's own copy (ladDropSeen moves only in the tick body; comparing it would spin after an early continue)
+    // W3c-2: Neural Rendering Auto's cut hold. nrCuts: one monotone scene-cut count from per-source deltas (the meter's
+    // cut-closed shots; pushcore's cut guard count, which counts only with frame generation: a lower reading = a new core,
+    // re-based without adding, so a core reset never swallows a meter cut of the same tick)
+    pm::NrCutHold nrHold; uint64_t nrCuts = 0, nrMeterSeen = m_nrMeterCuts.load(), nrCoreSeen = 0, nrCoreNow = 0; bool nrCoreRead = false;
+    uint64_t nrCutWoke = nrMeterSeen;   // tickWait's own copy: a meter cut during a hold wakes the tick (no 1 s wait)
     // one tick a second; a playback-rate change wakes it within 50 ms (round 2, F9: it waited up to 1 s on the old graph); P745: so does a
     // ladder new graph / epoch-only landing (the cost code it zeroed is republished at once, not up to 1 s later); P773: and a cost give-up
     // (the same serial) and a P765 plan drop (the replan under the ask comes at once)
@@ -7120,6 +7136,7 @@ void CPushMpcFilter::AutoLoop()
             if (WaitForSingleObject(m_hAutoStop, 50) != WAIT_TIMEOUT) return false;
             const uint32_t rNow = m_rateSerial.load(), lNow = m_ladWakeSerial.load(), dNow = m_planDropSerial.load();
             if (pm::AutoTickWakes(rateWoke, rNow, ladWoke, lNow, dropWoke, dNow)) { rateWoke = rNow; ladWoke = lNow; dropWoke = dNow; return true; }
+            if (const uint64_t cNow = m_nrMeterCuts.load(); cNow != nrCutWoke) { nrCutWoke = cNow; if (nrHold.state == 1) return true; }   // W3c-2
         }
         return true;
     };
@@ -7136,7 +7153,8 @@ void CPushMpcFilter::AutoLoop()
             std::wstring e; if (EnvStr(L"Enable", e)) s.enable = _wtoi(e.c_str()) != 0;
         }
         // the artifact meter (shadow mode) samples only while a rule it would key is on Auto
-        m_artInPlay = s.enable && (s.cleanUp == pm::kAuto || s.deband == pm::kAuto || s.vsrStyle == pm::VsrStyle::Auto || s.hdrBoost == pm::HdrBoost::Auto);
+        // W3c-2: and while Neural Rendering is on its Auto (the meter's cut-closed shots are its hold's cut signal at 1x)
+        m_artInPlay = s.enable && (s.cleanUp == pm::kAuto || s.cleanUp == pm::kNrAuto || s.deband == pm::kAuto || s.vsrStyle == pm::VsrStyle::Auto || s.hdrBoost == pm::HdrBoost::Auto);
         if (g_benchSerial.load() != benchSeen) { benchSeen = g_benchSerial.load(); m_learnedLoaded = false; LoadLearned(); m_lastCostChangeQpc = 0; }
         pm::Display d = pm::QueryDisplay(wnd, s.vrr, m_gpu.nvidia());
         m_leadHz = d.refreshHz;   // P71: the deliverer's lead follows the window's display (a move, a mode change)
@@ -7146,6 +7164,7 @@ void CPushMpcFilter::AutoLoop()
             bool ok = false;
             { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core && !m_faulted) ok = m_api->stats(m_core, &st) == PUSHCORE_OK; }
             m_debandMsNow = ok && st.debandActive ? st.debandMs : -1.0;
+            nrCoreRead = ok && (g_coreFeatures & PUSHCORE_FEATURE_CUT_COUNT); nrCoreNow = nrCoreRead ? st.cutGuardCuts : 0;   // W3c-2
             builtMultNow = ok ? int(st.heldGraphMultiplier) : 0;   // P667: LadderTrialIsSwap's built multiplier
             const bool animeSrRuns = ok && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) && st.animeSrModel < uint32_t(pm::kAnimeSrModels) && st.animeSrMs > 0;
             m_animeSrModelNow = animeSrRuns ? int(st.animeSrModel) : -1; m_animeSrMsNow = animeSrRuns ? double(st.animeSrMs) : -1.0;
@@ -7320,10 +7339,35 @@ void CPushMpcFilter::AutoLoop()
         }
         {
             pm::Costs costs; pm::Gpu g;
+            bool nrRunning = false, nrInput = false;   // W3c-2: the running graph's NR; an input change (as inputsBase below, read before Decide)
             { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d;
+              nrRunning = m_mode == Mode::Active && m_applied.nr != 0;
+              { pm::Settings sc = s; sc.autoCap = m_appliedSettings.autoCap;   // autoCap is re-resolved below: a cap change is no NR input
+                nrInput = !(sc == m_appliedSettings) || !(d == m_appliedDisplay) || (m_appliedFps > 0 && std::fabs(src.fps - m_appliedFps) / m_appliedFps > 0.03); }
               costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1;   // P324: the guard's hysteresis
               if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load() && !ladSwapLatch; } }   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it; P603: not while the swap latch holds
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
+            {
+                // W3c-2: Neural Rendering Auto's switch-off for measured hand-drawn animation waits for the next scene cut
+                // (pm::NrCutHold), with the class Decide sees (after the settle override above: an unsettled reading never
+                // starts a hold). No cut signal (the meter not sampling, no frame generation): the hold lasts until the next
+                // input change or new file. A rebuild for another reason during the hold keeps NR on (the plan is made with
+                // it); the hold still ends at the next counted cut.
+                if (m_nrNewFile.exchange(false)) nrHold.NewFile();
+                const uint64_t mNow = m_nrMeterCuts.load();
+                nrCuts += mNow - nrMeterSeen; nrMeterSeen = mNow;
+                if (nrCoreRead) { if (nrCoreNow > nrCoreSeen) nrCuts += nrCoreNow - nrCoreSeen; nrCoreSeen = nrCoreNow; }
+                const bool nrAuto = s.cleanUp == pm::kNrAuto && g.has(pm::kCapNr);
+                const bool pickOff = nrAuto && !pm::NrAutoPick(s.nrPreset, src.contentClass, src.contentCg).on;
+                const int was = nrHold.state;
+                src.nrCut = nrHold.Step(nrAuto, pickOff, nrRunning, nrCuts, nrInput);
+                m_nrCut = src.nrCut;
+                if (src.nrCut != was)
+                    Log(src.nrCut == 1 ? std::format("Auto: Neural Rendering Auto: hand-drawn animation measured: stays on until the next scene cut ({} cuts counted so far)", nrCuts)
+                        : src.nrCut == 2 ? std::format("Auto: Neural Rendering Auto: scene cut ({} counted): switched off now (hand-drawn animation; until a settings change or the next file)", nrCuts)
+                        : std::string(was == 1 ? "Auto: Neural Rendering Auto: the hold ended before a cut (the class changed, an input changed or Auto is off): no switch-off"
+                                               : "Auto: Neural Rendering Auto: the switch-off ended (an input changed or Auto is off): decided again"));
+            }
             // P683 (B2b-1): Auto plans under the ladder word's cost ask (pending or landed; 0 with the switch off). The multiplier hold
             // (autoCap latched at the ask) is B2b-2
             if (m_mode == Mode::Active && ladTickWord.costAsk > 0) costs.ladderUpCap = ladTickWord.costAsk;
@@ -7438,6 +7482,9 @@ void CPushMpcFilter::AutoLoop()
             std::lock_guard<std::mutex> lk(m_autoLock);
             cur = m_applied; appliedS = m_appliedSettings; appliedD = m_appliedDisplay; appliedFps = m_appliedFps;
         }
+        // W3c-2: NR Auto's switch-off released at a scene cut and NR still running: applied at once (the clamp below), not
+        // after the measured-cost path's waits
+        const bool nrDue = pm::NrCutDue(nrHold.state, cur.nr != 0);
         // P667: a new graph or a ladder cap change since this tick's one read: the plan is stale (a k/2 apply would be classed against
         // the wrong graph); decided again at the next tick, BEFORE anything below takes the inputs as seen (m_appliedSettings)
         // P757: a cost ask (or its landing / give-up) since the read too: the latch's yield and the apply's ask bit used the old word
@@ -7627,7 +7674,7 @@ void CPushMpcFilter::AutoLoop()
         // the choice Auto settled on: that choice stays, nothing applies at once. The measured-cost path below may go up
         // later, counting the disarm as a cost change (its 20 s from here), and an arm again starts with the term this file
         // measured (RouteWatch::Remembered). A change of the inputs at the same tick takes the regular way below.
-        if (routeKind == pm::RouteSeen::Due::Gone && !inputs) {
+        if (routeKind == pm::RouteSeen::Due::Gone && !inputs && !nrDue) {   // W3c-2: a due NR switch-off goes on below
             pm::Choice running; { std::lock_guard<std::mutex> lk(m_autoLock); running = m_choice; }
             LogChoice("held-frame route disarmed: its cost no longer counted; the choice stays", running);
             Log("Auto: the disarm applies nothing at once: a higher multiplier waits for the measured-cost path (20 s after this cost change), an arm again counts this file's measured route cost at once");
@@ -7645,6 +7692,17 @@ void CPushMpcFilter::AutoLoop()
                 KeepRunningSr();
                 c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; c.multiplier = int(next.multiplier);
             }
+            if (nrDue) { kept.nr = 0; c.nr = false; }   // W3c-2: the released NR switch-off rides along
+            next = kept;
+        }
+        // W3c-2: a released NR switch-off with no input change, route switch or growth this tick: the running graph minus NR
+        // only (P583 style), so it is no upgrade (IsUpgrade: nr on -> off, rest equal) and no lateral trade (equal ranks):
+        // the 7682 / 7692 / 7723 gates do not hold it, and the freed cost comes later through the paced measured-cost path
+        if (nrDue && !inputs && !routeDue && !growStep) {
+            PushCoreSettings kept = cur; kept.nr = 0;
+            const pm::Choice f = FgOf(cur);
+            KeepRunningSr();
+            c.sr = cur.sr != 0; c.fgMethod = f.fgMethod; c.fgQuality = f.fgQuality; c.multiplier = f.multiplier; c.holdFlags = cur.holdFlags; c.nr = false;
             next = kept;
         }
         const bool planSame = SameGraph(next, cur);
@@ -7705,8 +7763,11 @@ void CPushMpcFilter::AutoLoop()
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, next.multiplier, Narrow(pm::QualityName(FgOf(next).fgMethod, FgOf(next).fgQuality)), cur.multiplier, Narrow(pm::QualityName(FgOf(cur).fgMethod, FgOf(cur).fgQuality))));
             why = routeWhy.c_str();
             m_lastCostChangeQpc = q;   // as the route's switch: the measured-cost path waits its 20 s from here
+        } else if (nrDue && !inputs) {
+            why = "Neural Rendering Auto: hand-drawn animation, off at the scene cut";   // W3c-2: no measured-cost wait
+            m_lastCostChangeQpc = q;
         } else if (heldEnd) {
-            ladWhy = std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
+            ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
             why = ladWhy.c_str();
         } else if (!inputs) {
             // measured costs only

@@ -34,6 +34,10 @@ static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Disp
 {
     int fails = 0;
     auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+    // W3c-2: the filter's apply-now rule (NrCutDue): due only while released (2) with NR still running
+    check(NrCutDue(2, true) && !NrCutDue(2, false) && !NrCutDue(1, true) && !NrCutDue(0, true) && !NrCutDue(0, false),
+          L"NR cut hold: switch-off due only released + NR still running (W3c-2)");
+    wprintf(L"  (W3c-2 stack note: sizeof Source %zu, Choice %zu, Settings %zu bytes)\n", sizeof(Source), sizeof(Choice), sizeof(Settings));
     Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = NrPreset::Balanced;
     struct T { int cls; uint64_t cuts; bool input; bool newFile; };
     // drives the hold like the filter's tick: the running graph's NR is the last applied plan's; returns c.nr per step
