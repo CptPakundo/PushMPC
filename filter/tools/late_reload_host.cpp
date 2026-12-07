@@ -22,7 +22,7 @@
 #include <map>
 #include <string>
 #include <vector>
-#include "../../pushmpc/include/pushmpc/pm_names.h"
+#include "../../pushmpc/include/pushmpc/pm_root.h"
 
 #pragma comment(lib, "strmiids.lib")
 #pragma comment(lib, "ole32.lib")
@@ -77,7 +77,7 @@ std::wstring FilterLog()
 {
     PWSTR la = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) return std::wstring();
-    const std::wstring dir = std::wstring(la) + L"\\PushMPC\\logs\\";
+    const std::wstring dir = pm::DataRootWin(std::wstring(la)) + L"\\logs\\";
     CoTaskMemFree(la);
     WIN32_FIND_DATAW fd{};
     const std::wstring pat = dir + L"filter-2*-" + std::to_wstring(GetCurrentProcessId()) + L".log";

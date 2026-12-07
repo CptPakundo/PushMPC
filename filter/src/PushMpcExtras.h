@@ -276,7 +276,7 @@ inline bool MaybeRecheckRoutes(const std::wstring& localAppData)
 {
     static std::atomic<bool> s_done{ false };
     if (localAppData.empty() || s_done.exchange(true)) return false;
-    const std::wstring base = localAppData + L"\\PushMPC";
+    const std::wstring base = pm::DataRootWin(localAppData);
     auto has = [&](const wchar_t* rel) { return GetFileAttributesW((base + rel).c_str()) != INVALID_FILE_ATTRIBUTES; };
     const std::wstring script = base + L"\\filter\\pushmpc-install.ps1";
     if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) return false;

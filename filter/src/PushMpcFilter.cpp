@@ -155,7 +155,7 @@ static std::wstring LogDir()
     static const std::wstring dir = [] {
         std::wstring d = LocalAppData();
         if (d.empty()) d = L"C:\\Temp";
-        d += L"\\PushMPC"; CreateDirectoryW(d.c_str(), nullptr);
+        d = pm::DataRootWin(d); CreateDirectoryW(d.c_str(), nullptr);
         d += L"\\logs"; CreateDirectoryW(d.c_str(), nullptr);
         PruneLogs(d);
         return d;
@@ -623,7 +623,7 @@ struct Runtime {
 static Runtime ResolveRuntime(const Config& cfg)
 {
     Runtime rt;
-    const std::wstring base = LocalAppData() + L"\\PushMPC";
+    const std::wstring base = pm::DataRootWin(LocalAppData());
     rt.coreFolder = cfg.coreFolder.empty() ? base + L"\\core" : TrimSlashes(cfg.coreFolder);
     rt.corePath = rt.coreFolder + L"\\pushcore.dll";
     if (!FileExists(rt.corePath)) { rt.error = L"PushMPC's core is not installed (no pushcore.dll in " + rt.coreFolder + L"): run pushmpc-install.ps1 install"; return rt; }
@@ -1276,7 +1276,7 @@ static void StartShaderCache()
         { "CS_RGB2Y416", "cs_5_0" }, { "CS_P0102Y416", "cs_5_0" }, { "CS_RGB2P010_Y", "cs_5_0" }, { "CS_RGB2P010_UV", "cs_5_0" },
         { "CS_P0102P010_Y", "cs_5_0" }, { "CS_P0102P010_UV", "cs_5_0" }, { "CS_ItmStats", "cs_5_0" } };
     const std::wstring base = LocalAppData();
-    fs::Shaders().Start(kHlsl, entries, base.empty() ? std::wstring() : base + L"\\PushMPC\\cache", PUSHMPC_VERSION_STR, &Log);
+    fs::Shaders().Start(kHlsl, entries, base.empty() ? std::wstring() : pm::DataRootWin(base) + L"\\cache", PUSHMPC_VERSION_STR, &Log);
 }
 // ------------------------------------------------------------------------------------------------ output formats
 // NV12/P010 = the source format (pass-through); Y416/Y410/P010H = processed HDR10 output (in that order of preference)
@@ -2073,7 +2073,7 @@ public:
     {
         wchar_t b[MAX_PATH] = {};
         const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", b, MAX_PATH);
-        std::wstring d = n && n < MAX_PATH ? std::wstring(b, n) + L"\\PushMPC" : std::wstring(L".");
+        std::wstring d = n && n < MAX_PATH ? pm::DataRootWin(std::wstring(b, n)) : std::wstring(L".");
         CreateDirectoryW(d.c_str(), nullptr);
         return d + L"\\lav-restore.txt";
     }
@@ -8607,7 +8607,7 @@ public:
     HRESULT ActivateImpl()
     {
         const Config cfg = ReadConfig();
-        const std::wstring base = LocalAppData() + L"\\PushMPC";
+        const std::wstring base = pm::DataRootWin(LocalAppData());
         const std::wstring core = cfg.coreFolder.empty() ? base + L"\\core" : cfg.coreFolder;
         const std::wstring run = cfg.runtimeRoot.empty() ? base + L"\\runtime" : cfg.runtimeRoot;
         const std::wstring v = std::format(L"Filter {} (this file)\r\n{}\r\n{}\r\n{}", Widen(PUSHMPC_VERSION_STR),
