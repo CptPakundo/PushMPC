@@ -82,8 +82,8 @@ LOGIC_MODULE(update)
     CHECK_EQ(plan({ { "d", "2" } }, "NVIDIA"), std::string(""));
     have["d"] = { true, "1" };
     CHECK_EQ(plan({ { "d", "2" } }, "NVIDIA") + plan({ { "d", "2", "", "", 0 }, { "b", "2", "", "", 1 } }, "NVIDIA"), std::string("d*b*d"));
-    // fetched a is pinned: an older version in the release follows it, but not when a built unit of the release is older
-    CHECK_EQ(plan({ { "a", "0", "NVIDIA" } }, "NVIDIA") + "|" + plan({ { "a", "0", "NVIDIA" }, { "b", "0" } }, "NVIDIA"), std::string("a|"));
+    // fetched a is pinned: an older version in the release follows it; nothing fetched changes when a built unit of the release is older
+    CHECK_EQ(plan({ { "a", "0", "NVIDIA" } }, "NVIDIA") + "|" + plan({ { "a", "1", "NVIDIA", "other" }, { "b", "0" } }, "NVIDIA"), std::string("a|"));
     // installed files bad at the same version -> reinstalled
     have["c"].filesOk = false;
     CHECK_EQ(plan({ { "c", "1" } }, "NVIDIA"), std::string("c"));

@@ -69,7 +69,7 @@ inline PlanResult Plan(Rows rows, const std::vector<Entry>& release, const std::
         if (!e || (!in.present && r.install == components::Install::IfPresent)) continue;
         // built: a newer version; fetched: pinned by the release, any other version (not from an older release)
         int c = in.present ? cmp(e->version, in.version) : 1;
-        if (r.kind == components::Kind::Fetched && c != 0) c = older ? -1 : 1;
+        if (r.kind == components::Kind::Fetched && (older || c != 0)) c = older ? -1 : 1;   // an older release changes no fetched unit
         if (c > 0 || (c == 0 && ((!e->identity.empty() && !EqI(e->identity, in.identity)) || !in.filesOk)))
             p.changes.push_back({ i, *e, e->experimental >= 0 ? e->experimental != 0 : r.experimental });
     }
