@@ -223,7 +223,7 @@ class Pushmpc < Formula
       # itself, the x86_64 one does not)
       system "codesign", "--force", "--sign", "-", app/"MacOS/pushmpc-vulkan-probe"
       system "codesign", "--force", "--sign", "-", libexec/"PushMPC Capture.app"
-      libexec.install "scripts/pushmpc-capture.sh"
+      libexec.install "scripts/pushmpc-capture.sh", "scripts/pm_names.sh"
       # the app itself must start the capture (macOS asks the starting app for the permission, not the terminal): open
       # starts it as the app; --list / --help / --selftest need no permission and run here
       (bin/"pushmpc-capture").write <<~SH
