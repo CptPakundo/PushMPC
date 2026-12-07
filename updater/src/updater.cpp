@@ -51,7 +51,7 @@ struct Options {
     std::wstring command;
     std::wstring installDir, regKey = UpdateKeyDefault(), feed, channel, releasesApi = kRepoApiReleases;
     std::wstring arg1, arg2;
-    bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false, verify = false;
+    bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false, setup = false;   // setup: Setup's own install (--setup)
     std::string supersededBy;   // Setup's own units (id=version|...): a waiting unit not newer than Setup's is dropped (logic/update)
     DWORD parentPid = 0;
 } g;
@@ -309,7 +309,7 @@ bool Check(Plan& plan) {
         const int i = update::IndexOf(kUnits, c.name);
         entries.push_back({ c.name, c.version, c.vendor, i >= 0 && kUnits[i].kind == cl::Kind::Fetched ? Identity(c.sha256, c.subset) : c.manifestSha256 });
     }
-    const update::PlanResult pr = update::Plan(kUnits, entries, InstalledUnit, plan.vendor, CompareVersions, g.force ? std::vector<update::Record>{} : ReadFailed());
+    const update::PlanResult pr = update::Plan(kUnits, entries, InstalledUnit, plan.vendor, g.force ? std::vector<update::Record>{} : ReadFailed());
     for (auto& ch : pr.changes) {
         const cl::Row& r = kUnits[ch.row];
         const ReleaseComponent* c = plan.rel.find(r.id, ch.entry.vendor);
@@ -751,30 +751,41 @@ struct WinChecks : update::Checks {
 int Apply() {
     std::vector<Pending> pend = ReadPending();
     const std::wstring pending = Dir(L"pending.json");
-    if (!g.supersededBy.empty()) {   // Setup runs next: a waiting unit it carries a same or newer version of is dropped
-        std::vector<update::Unit> w, own;
+    // the module's Superseded drops the pending units another list carries newer (ties: the same too): before Setup, a waiting
+    // unit Setup carries (--superseded-by id=version|...); in Setup's own install (--setup), one installed newer (kept)
+    auto drop = [&](const std::vector<update::Unit>& by, bool ties) {
+        std::vector<update::Unit> w;
         for (auto& p : pend) w.push_back({ p.name, p.version });
-        for (size_t s = 0; s < g.supersededBy.size();) {
-            size_t e = g.supersededBy.find('|', s); if (e == std::string::npos) e = g.supersededBy.size();
-            const std::string u = g.supersededBy.substr(s, e - s); const size_t q = u.find('=');
-            own.push_back({ u.substr(0, q), q == std::string::npos ? "" : u.substr(q + 1) }); s = e + 1;
-        }
-        const auto drop = update::Superseded(w, own, CompareVersions);
-        for (auto it = drop.rbegin(); it != drop.rend(); ++it) {
-            Log::Write(L"superseded " + Widen(pend[*it].name) + L" " + Widen(pend[*it].version) + L": Setup installs its own");
+        const auto d = update::Superseded(w, by, ties);
+        for (auto it = d.rbegin(); it != d.rend(); ++it) {
+            const auto o = std::find_if(by.begin(), by.end(), [&](auto& u) { return u.first == pend[*it].name; });
+            Log::Write(ties ? L"superseded " + Widen(pend[*it].name) + L" " + Widen(pend[*it].version) + L": Setup installs its own"
+                            : L"kept the newer " + Widen(o->first) + L" " + Widen(o->second));
             RemoveTree(Widen(pend[*it].staging)); pend.erase(pend.begin() + *it);
         }
-        if (pend.empty()) DeleteFileW(pending.c_str()); else if (!drop.empty()) WritePending(pend);
+        if (pend.empty()) DeleteFileW(pending.c_str()); else if (!d.empty()) WritePending(pend);
+    };
+    std::vector<update::Unit> by;
+    for (size_t s = 0; s < g.supersededBy.size();) {
+        size_t e = g.supersededBy.find('|', s); if (e == std::string::npos) e = g.supersededBy.size();
+        const std::string u = g.supersededBy.substr(s, e - s); const size_t q = u.find('=');
+        by.push_back({ u.substr(0, q), q == std::string::npos ? "" : u.substr(q + 1) }); s = e + 1;
     }
-    if (pend.empty() && !g.verify) { Say(L"Nothing pending."); return 0; }
+    if (!by.empty()) drop(by, true);
+    if (g.setup) {
+        by.clear();
+        for (auto& r : kUnits) if (const update::Installed in = InstalledUnit(r); in.present) by.push_back({ r.id, in.version });
+        drop(by, false);
+    }
+    if (pend.empty() && !g.setup) { Say(L"Nothing pending."); return 0; }
     // started by a player that has closed since (--parent-pid): no install starts now (the logon task or the next
     // player start does it); once begun, a swap always finishes
     if (ParentGone()) { Log::Write(L"the player closed: the pending update is not installed now"); return 2; }
     const std::wstring rv = pend.empty() ? ProductVersion() : Widen(pend.front().release.empty() ? pend.front().version : pend.front().release);
-    // in use? every unit's folder (the component list): a held file would fail its swap anyway
+    // in use? every unit's folder (the component list): a held file would fail its swap anyway (nothing to move: no swap)
     std::vector<std::wstring> dirs;
     for (auto& r : kUnits) dirs.push_back(UnitDir(r));
-    auto holders = FindHolders(dirs);
+    auto holders = pend.empty() ? std::vector<Holder>{} : FindHolders(dirs);
     if (!holders.empty()) {
         std::wstring who;
         for (auto& h : holders) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
@@ -799,7 +810,7 @@ int Apply() {
         for (auto& [u, v] : f.versions) combo += (combo.empty() ? L"" : L"|") + Widen(u) + L"=" + Widen(v);
         RegSetStr(HKEY_CURRENT_USER, FailedKey(), Widen(f.unit), combo);
         RegSetStr(HKEY_CURRENT_USER, g.regKey, L"FailedVersion", rv);   // older About tabs read this one
-    }, g.verify);
+    });
     for (int i : res.rolledBack) Log::Write(L"rolled back " + Widen(kUnits[i].id));
     if (!res.rolledBack.empty() && !g.noRegister)   // the old filter is registered again
         for (auto& r : kUnits) if (r.check == cl::Check::FilterRegister && FileExists(JoinPath(UnitDir(r), L"PushMpcFilter.ax"))) Regsvr(JoinPath(UnitDir(r), L"PushMpcFilter.ax"), false);
@@ -944,7 +955,7 @@ bool Parse(int argc, wchar_t** argv) {
         else if (a == L"--feed") next(g.feed);
         else if (a == L"--channel") next(g.channel);
         else if (a == L"--no-register") g.noRegister = true;
-        else if (a == L"--verify") g.verify = true;   // --apply also checks every installed unit (Setup's repair)
+        else if (a == L"--setup") g.setup = true;   // --apply: Setup's own units: an installed newer one is kept; none left = check every installed unit
         else if (a == L"--superseded-by") { std::wstring v; next(v); g.supersededBy = Narrow(v); }   // --apply: Setup's own units
         else if (a == L"--allow-unsigned") g.allowUnsigned = true;
         else if (a == L"--machine") g.machine = true;

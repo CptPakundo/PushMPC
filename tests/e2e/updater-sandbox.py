@@ -1,12 +1,14 @@
 # The updater's one end-to-end check (on demand and at release; not on every push). It runs the real updater exe against a
 # throwaway install and local feeds: download, swap, the real checks (child process, LoadLibrary) on two stub DLLs, rollback,
 # the failure record and the status. The module contract (tests/contract) covers the plan/apply logic on fakes; this covers
-# the Windows glue it cannot; row d goes through the installer script (update, then a rollback refused while a
-# process holds core, then done; its test root PUSHMPC_TEST_REGKEY, -NoRegister); rows e-f are Setup's install from an unpacked
+# the Windows glue it cannot; row d goes through the installer script (update, then a rollback; its test root
+# PUSHMPC_TEST_REGKEY, -NoRegister); rows e-g are Setup's install from an unpacked
 # release (a script copy beside a stub stage, no content-model fetch files: that step skips offline) into an empty folder:
 # a first install whose filter fails its check keeps it (exit 0, Error shown as a warning, FailedVersion kept), then a Setup refused
 # while a process holds core (nothing left pending), then a repair: of the waiting update, the filter Setup carries a newer one of is
-# superseded and the newer core fails against the installed bad filter (rolled back, dropped); Setup installs its own and clears every record. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
+# superseded and the newer core fails against the installed bad filter (rolled back, dropped); Setup installs its own and clears every record;
+# then Setup again over an installed newer filter while a process holds core: the newer filter is kept, nothing moves, so nothing
+# is refused and the installed units are checked. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 #   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder]      exit 0 = every case passed
 import ctypes, hashlib, json, os, re, shutil, subprocess, sys, tempfile, zipfile
@@ -121,6 +123,7 @@ CASES = [
      ['2.0.0 is installed, but the filter did not load (self-test 13) with the new runtime', 'nothing was installed before, so it stays'], {'runtime', 'core', 'filter'}, ['installed runtime', 'installed filter 2.0.0', 'installed core 2.0.0']),
     ('f', '2.0.1', ('core', 'filter'), None, 'setup', 0, {'core': '2.0.1', 'filter': '2.0.1'}, ['Updated to PushMPC 2.0.1'], set(),
      ['superseded filter 2.0.0w', 'rolled back core', 'not installed: the filter did not load (self-test 13) with the new core 2.0.2.', 'installed filter 2.0.1', 'installed core 2.0.1']),
+    ('g', '2.0.1', ('core', 'filter'), None, 'setup-kept', 0, {'core': '2.0.1', 'filter': '2.0.2'}, ['PushMPC 2.0.2 is installed and passed its checks'], set(), ['kept the newer filter 2.0.2']),
 ]
 INSES = [INS]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
@@ -139,7 +142,7 @@ try:
         if mode == 'setup' and INS == INSES[0]:   # a fresh PC: empty install folder, no status key
             INS = os.path.join(WORK, 'fresh'); INSES.append(INS); os.makedirs(os.path.join(INS, 'logs'))
             subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
-        fd = stage(ver, bad) if mode == 'setup' else feed(ver, units, bad)
+        fd = stage(ver, bad) if 'setup' in mode else feed(ver, units, bad)
         pj = os.path.join(INS, 'pending.json')
         if mode == 'setup' and not bad:   # Setup while a process holds the installed core: refused (-Now), then the repair below
             h, st0 = hold(os.path.join(INS, 'core', 'pushcore.dll')), reg()
@@ -149,15 +152,20 @@ try:
             for u, v, w, files in waiting:
                 for p, b in {**files, 'manifest.txt': manifest(u, v, files)}.items(): write(os.path.join(w, p), b)
             json.dump([{'name': u, 'version': v, 'staging': w, 'release': '2.0.2'} for u, v, w, _ in waiting], open(pj, 'w'))
-        if mode not in ('script', 'setup'):   # a BOM in front, as older installer scripts wrote pending.json
+        if mode == 'setup-kept':   # an installed filter newer than Setup's, and a process holding core
+            files = unit_files('filter', '2.0.2', False)
+            for p, b in {**files, 'manifest.txt': manifest('filter', '2.0.2', files)}.items(): write(os.path.join(INS, 'filter', p), b)
+            h = hold(os.path.join(INS, 'core', 'pushcore.dll'))
+        if mode in ('', 'tamper'):   # a BOM in front, as older installer scripts wrote pending.json
             expect(case, 'download exit 0', upd('--download', fd) == 0); write(pj, b'\xef\xbb\xbf' + open(pj, 'rb').read())
         pkg = os.path.join(INS, 'download', 'plexnative-cache.bin')
-        if mode != 'setup':   # a stale plexnative record and package (the per-unit cleanup)
+        if 'setup' not in mode:   # a stale plexnative record and package (the per-unit cleanup)
             write(pkg, b'cache'); subprocess.run(['reg', 'add', 'HKCU\\' + KEY + r'\Failed', '/v', 'plexnative', '/d', 'stale', '/f'], capture_output=True)
         if mode == 'tamper':
             st = os.path.join(INS, 'staging', f'plexnative-{ver}', 'unit.txt'); b = bytearray(open(st, 'rb').read()); b[0] ^= 1; write(st, bytes(b))
         before, log0, apps0 = tree(), os.path.getsize(os.path.join(INS, 'logs', 'updater.log')) if os.path.exists(os.path.join(INS, 'logs', 'updater.log')) else 0, reg(key=APPS)
-        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned') if mode == 'script' else script(*SETUP, ps1=os.path.join(fd, 'pushmpc-install.ps1')) if mode == 'setup' else None
+        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned') if mode == 'script' else script(*SETUP, ps1=os.path.join(fd, 'pushmpc-install.ps1')) if 'setup' in mode else None
+        if mode == 'setup-kept': h.stdin.close(); h.wait()
         expect(case, f'apply exit {rc}', (r.returncode if r else upd('--apply', fd)) == rc)
         if r and 'DisplayName' not in apps0: print(f'{case} NOT ASSERTED --no-register (no Apps entry in this hive)')
         elif r: expect(case, '-NoRegister reached the updater: the Apps entry kept its version and size', reg(key=APPS) == apps0)
@@ -169,7 +177,7 @@ try:
         expect(case, f'status names {status}: "{msg}"', all(s in msg for s in status))
         fr = reg(r'\Failed'); expect(case, f'Failed = {sorted(failed) or "none"} ({fr})', set(fr) == failed)
         at = [log.find(l) for l in logs]; expect(case, f'log has {logs} in that order', -1 not in at and at == sorted(at))
-        if mode == 'setup':   # decision 1: a failed first-install check stays visible (FailedVersion, Error as a warning); a good one clears it
+        if 'setup' in mode:   # decision 1: a failed first-install check stays visible (FailedVersion, Error as a warning); a good one clears it
             st = reg(); out = r.stdout.replace('\r', '')
             expect(case, f'Status {st.get("Status")}, FailedVersion {st.get("FailedVersion")}, the message as a {"warning" if bad else "note"}',
                    (st.get('Status') == 'Error') == bool(bad) and st.get('FailedVersion') == (ver if bad else None) and f'@@{"warn" if bad else "info"}|{msg}\n' in out)
@@ -179,11 +187,8 @@ try:
         else: expect(case, 'staying units: Failed value cleared, package cleaned', 'plexnative' not in reg(r'\Failed') and not os.path.exists(pkg))
         if bad and mode != 'setup':
             upd('--check', fd); expect(case, 'recheck holds the blamed set', 'waiting for a newer release' in reg().get('Message', ''))
-        if mode == 'script':   # the script's rollback: refused while a process holds core (nothing pending, status as before), then done
-            dll = os.path.join(INS, 'core', 'pushcore.dll')
-            h, st0 = hold(dll), reg()
-            refused(case, script('rollback', '-Component', 'core'), st0, [pj, os.path.join(INS, 'staging', 'core-1.1.0')])
-            h.stdin.close(); h.wait(); r = script('rollback', '-Component', 'core')
+        if mode == 'script':   # the script's rollback (an in-use refusal: Setup's, row f)
+            dll = os.path.join(INS, 'core', 'pushcore.dll'); r = script('rollback', '-Component', 'core')
             expect(case, f'rollback exit 0, core back to 1.1.0: "{r.stdout.strip()[-120:]}"', r.returncode == 0 and open(dll.replace('pushcore.dll', 'unit.txt')).read().split()[1] == '1.1.0')
     expect('all', 'no regsvr32 call', not any('regsvr32' in open(os.path.join(i, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read() for i in INSES))
 finally:

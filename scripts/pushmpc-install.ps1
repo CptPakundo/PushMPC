@@ -3146,9 +3146,10 @@ function Install-CaptureRoute($state, [string[]]$players) {
 # there first. Returns its exit code: 0 installed, 2 in use or not yet (pending.json stays), else failed (Fail); -Alone
 # (rollback) never writes over a waiting update's pending.json: 3, nothing done; -Now (install, rollback): in use = not
 # left for later (pending.json and the staged copies removed, the status as before) and Fail naming the holder; nothing
-# to install: the updater checks every installed unit (--verify); -Setup (Setup's own units, id=version|...): a waiting unit
-# Setup carries a same or newer version of is dropped, and a failed one is rolled back and dropped (a warning, Setup goes on).
-function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [string]$Setup) {
+# to install (-Install, Setup's own units: --setup): a unit installed newer is kept, none left = every installed unit is checked;
+# -Setup (Setup's own units, id=version|...): a waiting unit Setup carries a same or newer version of is dropped, and a failed
+# one is rolled back and dropped (a warning, Setup goes on).
+function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [string]$Setup, [switch]$Install) {
     if ($Alone -and (Test-Path (Join-Path $InstallDir 'pending.json'))) { return 3 }
     if ($DryRun) { Dry "would put $(($entries | ForEach-Object name) -join ', ') in pending.json and run PushMpcUpdater.exe --apply"; return -1 }
     $tool = @((Join-Path $InstallDir 'PushMpcUpdater.exe'), (Join-Path $InstallDir 'filter\PushMpcUpdater.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -3164,7 +3165,7 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [
     }
     [IO.File]::WriteAllText((Join-Path $InstallDir 'pending.json'), (ConvertTo-Json -InputObject @($entries)), (New-Object Text.UTF8Encoding $false))
     $a = @('--apply', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") + @(if ($NoRegister) { '--no-register' }) +
-         @(if (-not $entries.Count) { '--verify' }) + @(if ($Setup) { '--superseded-by', "`"$Setup`"" })
+         @(if ($Install) { '--setup' }) + @(if ($Setup) { '--superseded-by', "`"$Setup`"" })
     $st = Get-ItemProperty $UpdKey -ErrorAction SilentlyContinue
     $rc = (Start-Process -FilePath $tool -ArgumentList $a -Wait -PassThru -WindowStyle Hidden).ExitCode
     $script:UpdMessage = (Get-ItemProperty $UpdKey -Name Message -ErrorAction SilentlyContinue).Message   # exit 2: names the holder
@@ -3250,7 +3251,7 @@ switch ($Action) {
             $units += [pscustomobject]@{ name = $n; version = $new.kv['version']; staging = (Join-Path $StageDir $n); release = $rel }
         }
         Progress 88 'Installing the runtime, the filter and the core'
-        if ((Invoke-UpdaterApply $units -Now) -eq 0) {   # nothing to install: every installed unit is checked
+        if ((Invoke-UpdaterApply $units -Now -Install) -eq 0) {   # an installed newer unit is kept; nothing to install: every installed unit is checked
             if ((Get-ItemProperty $UpdKey -Name Status -ErrorAction SilentlyContinue).Status -eq 'Error') { Warn $UpdMessage } else { Info $UpdMessage }
         }
         Progress 92 'Registering the filter'

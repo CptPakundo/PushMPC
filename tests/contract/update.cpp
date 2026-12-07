@@ -45,7 +45,7 @@ LOGIC_MODULE(update)
         { "a changed, unchanged b fails: a blamed and back, record a; c no longer checked", "a", "b", false, false, Outcome::RolledBack, "1111", "0000", "a", "abc", "ab", "" },
         { "a fails with a+c changed, b not: c requires a through b, so c goes back too; record a only", "ac", "a", false, false, Outcome::RolledBack, "1111", "0000", "a", "abc", "a", "" },
         { "c fails with a+c changed: both blamed (a is c's transitive requirement), both back, both recorded", "ac", "c", false, false, Outcome::RolledBack, "1111", "0000", "ac", "abc", "abc", "" },
-        { "nothing staged, check all: abc checked, nothing moves, abc cleared", "*", "", false, false, Outcome::Done, "1111", "0000", "", "abc", "abc", "abc" },
+        { "nothing staged, check all: abc checked after only, nothing moves, abc cleared", "*", "", false, false, Outcome::Done, "1111", "0000", "", "", "abc", "abc" },
         { "all pass but c's check does not count: c not cleared (a b by b's check, d no check)", "abcd", "C", false, false, Outcome::Done, "2222", "1111", "", "abc", "abc", "abd" },
         { "staged hash mismatch: nothing moves", "abcd", "", true, false, Outcome::Restage, "1111", "0000", "", "", "", "" },
         { "first install, c fails: nothing to go back to, all stay new (Done, c named), record a b c", "abcd", "c", false, true, Outcome::Done, "2222", "----", "abc", "abc", "abc", "d" },
@@ -63,7 +63,7 @@ LOGIC_MODULE(update)
         DiskFs disk; FakeChecks chk; chk.fail = k.fail;
         std::string record, combo, want;   // each record carries the combination: every blamed unit at the staged version
         for (const char* u = k.record; *u; u++) want += std::string(1, *u) + "2";
-        const ApplyResult r = Apply(rows, tmp, st, disk, chk, [&](const Record& f) { record += f.unit; combo.clear(); for (auto& [u, v] : f.versions) combo += u + v; CHECK_EQ(combo, want); }, *k.staged == '*');
+        const ApplyResult r = Apply(rows, tmp, st, disk, chk, [&](const Record& f) { record += f.unit; combo.clear(); for (auto& [u, v] : f.versions) combo += u + v; CHECK_EQ(combo, want); });
         std::string got, slots, cleared; bool keepLeft = false;
         for (int i : r.cleared) cleared += kFake[i].id;
         for (auto& row : kFake) { got += Read(tmp / row.folder / "v"); slots += Read(tmp / row.rollback / "v"); keepLeft |= fs::exists(tmp / (std::string(row.rollback) + ".keep")) || fs::exists(tmp / (std::string(row.folder) + ".failed")); }
@@ -75,16 +75,15 @@ LOGIC_MODULE(update)
     std::error_code ec; fs::remove_all(tmp, ec);
 
     // plan: a = vendor variant, d = if-present + experimental by default
-    auto cmp = [](const std::string& x, const std::string& y) { return x < y ? -1 : x > y ? 1 : 0; };
     std::map<std::string, Installed> have = { { "a", { true, "1", "pa" } }, { "b", { true, "1", "mb" } }, { "c", { true, "1", "mc" } } };
     auto in = [&](const Row& r) { auto it = have.find(r.id); return it == have.end() ? Installed{} : it->second; };
-    auto plan = [&](std::vector<Entry> rel, const char* vendor) { std::string s; for (auto& c : Plan(rows, rel, in, vendor, cmp).changes) s += std::string(rows[c.row].id) + (c.experimental ? "*" : ""); return s; };
+    auto plan = [&](std::vector<Entry> rel, const char* vendor) { std::string s; for (auto& c : Plan(rows, rel, in, vendor).changes) s += std::string(rows[c.row].id) + (c.experimental ? "*" : ""); return s; };
     // newer -> change; same version, other identity -> change; same + same -> none; older -> none
     CHECK_EQ(plan({ { "b", "2", "", "x" }, { "c", "1", "", "other" }, { "a", "1", "AMD", "pa" }, { "a", "1", "NVIDIA", "pa" } }, "NVIDIA"), std::string("bc"));
     CHECK_EQ(plan({ { "b", "0" }, { "c", "1", "", "MC" } }, "NVIDIA"), std::string(""));   // older; identity compared case-insensitively
     // vendor: the PC's vendor entry picked; none for it -> unchanged and noted
     CHECK_EQ(plan({ { "a", "1", "NVIDIA", "pa" }, { "a", "1", "AMD", "pb" } }, "AMD"), std::string("a"));
-    CHECK_EQ(Plan(rows, { { "a", "2", "AMD" } }, in, "NVIDIA", cmp).noVendorEntry.size(), size_t(1));
+    CHECK_EQ(Plan(rows, { { "a", "2", "AMD" } }, in, "NVIDIA").noVendorEntry.size(), size_t(1));
     // if-present: d missing -> skipped; present -> planned; experimental from the row unless the entry says
     CHECK_EQ(plan({ { "d", "2" } }, "NVIDIA"), std::string(""));
     have["d"] = { true, "1" };
@@ -96,8 +95,17 @@ LOGIC_MODULE(update)
     CHECK_EQ(plan({ { "c", "1" } }, "NVIDIA"), std::string("c"));
     // failure records keyed on the combination: the same combination offered again -> held, dependants too; one blamed unit newer -> tried again
     const std::vector<Record> rec = { { "a", { { "a", "2" }, { "c", "2" } } }, { "c", { { "a", "2" }, { "c", "2" } } } };
-    auto held = [&](std::vector<Entry> rel) { auto p = Plan(rows, rel, in, "NVIDIA", cmp, rec); return std::to_string(p.changes.size()) + "/" + std::to_string(p.held.size()); };
+    auto held = [&](std::vector<Entry> rel) { auto p = Plan(rows, rel, in, "NVIDIA", rec); return std::to_string(p.changes.size()) + "/" + std::to_string(p.held.size()); };
     CHECK_EQ(held({ { "a", "2", "NVIDIA" }, { "b", "2" }, { "c", "2" } }) + " " + held({ { "a", "2", "NVIDIA" }, { "b", "2" }, { "c", "3" } }), std::string("0/3 3/0"));
-    // Setup's own units supersede a waiting unit that is not newer; a newer one, or one Setup does not carry, stays
-    CHECK_EQ(Superseded({ { "b", "2" }, { "c", "3" }, { "d", "1" } }, { { "b", "2" }, { "c", "2" } }, cmp), std::vector<int>{ 0 });
+    // Superseded: what the other list carries newer goes, the same version only with ties (a waiting unit vs Setup's own);
+    // without ties (Setup's own vs the installed ones) the same version stays (a repair); one the other list lacks stays
+    const std::vector<Unit> w = { { "b", "2" }, { "c", "3" }, { "d", "1" } };
+    CHECK_EQ(Superseded(w, { { "b", "2" }, { "c", "2" } }, true), std::vector<int>{ 0 });
+    CHECK_EQ(Superseded(w, { { "b", "2" }, { "c", "4" } }, false), std::vector<int>{ 1 });
+    // CompareVersions: one total order (ascending list, every pair), equal pairs, the runtime's vendor is not a version
+    const char* up[] = { "0.6.0-beta.1", "0.6.0", "2.0.0", "2.0.0w", "2.0.0X", "2.0.1", "2.0.1+veyra2.2.4", "v2.0.1+veyra2.2.5", "10.0.0" };
+    std::string bad;
+    for (int i = 0; i < 9; i++) for (int j = 0; j < 9; j++) { const int c = CompareVersions(up[i], up[j]); if ((c > 0) - (c < 0) != (i > j) - (i < j)) bad += std::string(up[i]) + "?" + up[j] + " "; }
+    if (CompareVersions("2.0", "v2.0.0") || CompareVersions("veyra-2.2.4-nvidia", "veyra-2.2.4-amd") || CompareVersions("veyra-2.2.4-nvidia", "veyra-2.2.5-amd") >= 0) bad += "equal pairs";
+    CHECK_EQ(bad, std::string());
 }

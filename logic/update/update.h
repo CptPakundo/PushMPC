@@ -11,12 +11,16 @@
 //          RolledBack only when something was restored, else Done with unit + why set (the caller reports it); cleared =
 //          the units whose failure record is void: each changed unblamed unit no check covers, and when no check failed,
 //          every unit a COUNTED passing check covered (its row + what it requires, current ones included); a check that
-//          does not count (After returns nullopt: no GPU) verifies nothing. all = check every installed unit (Setup's repair)
-//   Superseded  Setup's own units win over a waiting update: a waiting unit goes in first only when it is newer than
-//          Setup's unit of the same id (one Setup does not carry is never dropped)
+//          does not count (After returns nullopt: no GPU) verifies nothing. Nothing staged = check every installed unit
+//          (Setup's repair), After only: Before is the baseline of a swap, and nothing swaps
+//   Superseded  the units another list carries a newer version of (or the same one, with ties); one it does not carry stays:
+//          a waiting update vs Setup's own (ties: Setup installs its own), Setup's own vs the installed ones (no ties: the
+//          same version is a repair; an installed newer one is kept, Setup never downgrades)
+//   CompareVersions  the one version order, below
 // "requires" is transitive: a unit's check runs when it or anything it requires changed.
 #pragma once
 #include "../../pushmpc/include/pushmpc/pm_components.h"
+#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -60,10 +64,43 @@ struct Installed { bool present = false; std::string version, identity; bool fil
 struct Change { int row; Entry entry; bool experimental; };
 struct PlanResult { std::vector<Change> changes; std::vector<int> noVendorEntry, held; };   // noVendorEntry: the release has the unit, not for this vendor; held: a failure record's combination offered again
 struct Record { std::string unit; std::vector<std::pair<std::string, std::string>> versions; };   // a failure: the unit + every blamed unit's version then
-using Compare = std::function<int(const std::string&, const std::string&)>;
+// CompareVersions (<0, 0, >0): v1.2.3, 0.6.0-beta.1, 1.0.0+veyra2.2.4, veyra-2.2.4-nvidia, 2.0.0w. A total order on
+// (main numbers, release after its pre-release, main text, pre numbers, build numbers): missing numbers count 0
+// (2.0 == 2.0.0); a text suffix on the main part sorts after the plain version (2.0.0 < 2.0.0w < 2.0.0x < 2.0.1, case
+// ignored); pre-release and build text are not versions (veyra-2.2.4-nvidia == veyra-2.2.4-amd: a vendor; beta.1 == rc.1).
+inline int CompareVersions(std::string_view a, std::string_view b) {
+    struct V { std::vector<long long> n[3]; bool pre = false; std::string text; };
+    auto parse = [](std::string_view s) {
+        V v; if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s.remove_prefix(1);
+        const size_t plus = (std::min)(s.find('+'), s.size()), dash = (std::min)(s.find('-'), plus);
+        v.pre = dash < plus;
+        const std::string_view part[3] = { s.substr(0, dash), s.substr((std::min)(dash + 1, plus), plus - (std::min)(dash + 1, plus)), s.substr((std::min)(plus + 1, s.size())) };
+        for (int k = 0; k < 3; k++) {
+            long long cur = -1;
+            for (char c : part[k]) {
+                if (c >= '0' && c <= '9') { cur = (cur < 0 ? 0 : cur * 10) + (c - '0'); continue; }
+                if (cur >= 0) v.n[k].push_back(cur);
+                cur = -1;
+                if (k == 0 && c != '.') v.text += char(c >= 'A' && c <= 'Z' ? c + 32 : c);
+            }
+            if (cur >= 0) v.n[k].push_back(cur);
+        }
+        return v;
+    };
+    auto nums = [](const std::vector<long long>& x, const std::vector<long long>& y) {
+        for (size_t i = 0; i < (std::max)(x.size(), y.size()); i++) { long long p = i < x.size() ? x[i] : 0, q = i < y.size() ? y[i] : 0; if (p != q) return p < q ? -1 : 1; }
+        return 0;
+    };
+    const V x = parse(a), y = parse(b);
+    if (int c = nums(x.n[0], y.n[0])) return c;
+    if (x.pre != y.pre) return x.pre ? -1 : 1;   // 0.6.0-beta.1 < 0.6.0
+    if (x.text != y.text) return x.text < y.text ? -1 : 1;
+    if (int c = nums(x.n[1], y.n[1])) return c;
+    return nums(x.n[2], y.n[2]);                  // +veyra2.2.5 > +veyra2.2.4 (the core's engine build)
+}
 
 inline PlanResult Plan(Rows rows, const std::vector<Entry>& release, const std::function<Installed(const Row&)>& installed,
-                       const std::string& vendor, const Compare& cmp, const std::vector<Record>& failed = {}) {
+                       const std::string& vendor, const std::vector<Record>& failed = {}) {
     PlanResult p;
     std::vector<const Entry*> es(rows.size());
     std::vector<Installed> ins(rows.size());
@@ -73,13 +110,13 @@ inline PlanResult Plan(Rows rows, const std::vector<Entry>& release, const std::
         for (auto& x : release) if (x.unit == r.id) { any = true; if (r.variant != components::Variant::Vendor || EqI(x.vendor, vendor)) { es[i] = &x; break; } }
         if (!es[i] && any) p.noVendorEntry.push_back(i);
         ins[i] = installed(r);
-        older = older || (es[i] && ins[i].present && r.kind == components::Kind::Built && cmp(es[i]->version, ins[i].version) < 0);
+        older = older || (es[i] && ins[i].present && r.kind == components::Kind::Built && CompareVersions(es[i]->version, ins[i].version) < 0);
     }
     for (int i = 0; i < int(rows.size()); i++) {
         const Row& r = rows[i]; const Entry* e = es[i]; const Installed& in = ins[i];
         if (!e || (!in.present && r.install == components::Install::IfPresent)) continue;
         // built: a newer version; fetched: pinned by the release, any other version (not from an older release)
-        int c = in.present ? cmp(e->version, in.version) : 1;
+        int c = in.present ? CompareVersions(e->version, in.version) : 1;
         if (r.kind == components::Kind::Fetched && (older || c != 0)) c = older ? -1 : 1;   // an older release changes no fetched unit
         if (c > 0 || (c == 0 && ((!e->identity.empty() && !EqI(e->identity, in.identity)) || !in.filesOk)))
             p.changes.push_back({ i, *e, e->experimental >= 0 ? e->experimental != 0 : r.experimental });
@@ -119,7 +156,7 @@ enum class Outcome { Done, Retry, Restage, RolledBack };   // Retry: a move fail
 struct ApplyResult { Outcome outcome = Outcome::Done; std::string unit, why; std::vector<int> rolledBack, blamed, cleared; };
 using Sink = std::function<void(const Record&)>;
 
-inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> staged, Fs& f, Checks& checks, const Sink& failed, bool all = false) {
+inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> staged, Fs& f, Checks& checks, const Sink& failed) {
     ApplyResult res;
     const int n = int(rows.size());
     std::vector<const Staged*> by(n, nullptr);
@@ -127,6 +164,7 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
     for (auto& s : staged) for (auto& sf : s.files)
         if (!EqI(f.Hash(s.dir / sf.rel), sf.sha256)) return { Outcome::Restage, rows[s.row].id, sf.rel.generic_string() };
     std::vector<bool> changed(n), hadOld(n), passed(n), covered(n);
+    const bool all = staged.empty();
     for (int i = 0; i < n; i++) changed[i] = by[i] != nullptr;
     auto dst = [&](int i) { return root / rows[i].folder; };
     auto slot = [&](int i) { return root / rows[i].rollback; };
@@ -146,7 +184,7 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
         changed[i] = false;
         res.rolledBack.push_back(i);
     };
-    for (int i = 0; i < n; i++) if (toCheck(i)) checks.Before(rows[i]);
+    for (int i = 0; i < n; i++) if (!all && toCheck(i)) checks.Before(rows[i]);
     std::vector<int> done;
     for (int i = 0; i < n; i++) {
         if (!by[i]) continue;
@@ -195,10 +233,10 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
 }
 
 using Unit = std::pair<std::string, std::string>;   // id, version
-inline std::vector<int> Superseded(const std::vector<Unit>& waiting, const std::vector<Unit>& own, const Compare& cmp) {
+inline std::vector<int> Superseded(const std::vector<Unit>& units, const std::vector<Unit>& by, bool ties) {
     std::vector<int> drop;
-    for (int i = 0; i < int(waiting.size()); i++)
-        for (auto& o : own) if (o.first == waiting[i].first && cmp(waiting[i].second, o.second) <= 0) { drop.push_back(i); break; }
+    for (int i = 0; i < int(units.size()); i++)
+        for (auto& o : by) if (o.first == units[i].first && CompareVersions(units[i].second, o.second) < (ties ? 1 : 0)) { drop.push_back(i); break; }
     return drop;
 }
 
