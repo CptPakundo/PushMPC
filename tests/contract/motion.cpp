@@ -13,11 +13,15 @@ LOGIC_MODULE(motion)
                                  PUSHCORE_FG_FSR, PUSHCORE_FG_AMDFRC, PUSHCORE_FG_VPL, PUSHCORE_FG_HELIXFG, PUSHCORE_FG_NONE };
     // activeFg: FG off (multiplier < 2) is no FG for every saved method; on, the saved method
     for (uint32_t m : methods) { CHECK_EQ(activeFg(m, 1), PUSHCORE_FG_NONE); CHECK_EQ(activeFg(m, 0), PUSHCORE_FG_NONE); CHECK_EQ(activeFg(m, 2), m); }
-    // golden rows: FG off + NR temporal -> the same provider for each saved FG method (FidelityFX: MP1 equal, M2b cheaper)
+    // golden rows: FG off + NR temporal -> the same provider for each saved FG method: NVIDIA's flow where the caps have it
+    // (user 12-07: NVIDIA NR on NVIDIA's flow; cost does not flip it), FidelityFX only without NVIDIA's flow
+    Cost dear = prior; dear.at[size_t(Provider::Nvidia)].ms = 50.0;
     for (uint32_t m : methods) {
         Facts f; f.fg = activeFg(m, 1); f.nrTemporal = true; f.nrW = 3840; f.nrH = 2160;
         const Plan p = run(f, nv);
-        CHECK(p.provider == Provider::FidelityFx && served(p, Consumer::NrTemporal) && p.w == 3840 && p.h == 2160);
+        CHECK(p.provider == Provider::Nvidia && served(p, Consumer::NrTemporal) && p.w == 3840 && p.h == 2160);
+        CHECK(decide(needs(f), nv, dear).provider == Provider::Nvidia);
+        CHECK(run(f, other).provider == Provider::FidelityFx && served(run(f, other), Consumer::NrTemporal));
     }
     // the same with the cut guard's flow wanted (the guard runs at FG off when NR is on: EnhanceGraph cut guard gate
     // `!(fgHold || nrEnabled_)`): still one provider for every saved method - NVIDIA, the guard's only accepted flow

@@ -31,7 +31,7 @@ constexpr Trait kTraits[] = {
     { Consumer::FgXefg,       { 1, 0 },   "XeFG: NVIDIA's refined flow where present (G10 wiring; unmeasured)" },
     { Consumer::FgFlow,       { 0, 0 },   "DLSS-G / HelixSR FG estimate motion themselves: same picture on either flow (code note)" },
     { Consumer::CutGuard,     { kNo, 0 }, "cut guard: FidelityFX flow added nothing (calibration round 4)" },
-    { Consumer::NrTemporal,   { 0, 0 },   "NR temporal: FidelityFX equal-or-better on detail/flicker/ghost/cut (MP1 12-07, one 4K PQ clip)" },
+    { Consumer::NrTemporal,   { 1, 0 },   "user 12-07: NVIDIA NR uses NVIDIA flow; FidelityFX only where NVIDIA flow is unavailable" },
 };
 
 // Cost prior per provider until the cost model learns flow live: M2b 12-07 [M], 4K PQ, NR temporal native, FG off, one run
