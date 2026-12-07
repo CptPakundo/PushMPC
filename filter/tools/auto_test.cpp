@@ -24,6 +24,7 @@
 #include <random>
 #include <limits>
 #include <map>
+#include <list>
 using namespace pm;
 static void Run(const char* what, Source s, Display d, Settings st = {}, Gpu g = {}, Costs c = {})
 {
@@ -5055,21 +5056,27 @@ int main()
     int vrrFails = 0;
     {
         auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
-        using nvplan::Apply; using nvplan::Restore;
+        using nvplan::Restore;
         const std::wstring hc = L"mpc-hc64.exe";
-        auto name = [](Apply a) { return a == Apply::UseExisting ? L"use" : a == Apply::Create ? L"create" : L"refuse"; };
-        const Apply own = nvplan::ApplyPlan(true, false, { L"MPC-HC64.EXE" }, hc), path = nvplan::ApplyPlan(true, false, { L"C:\\Players\\mpc-hc64.exe" }, hc);
-        const Apply none = nvplan::ApplyPlan(false, false, {}, hc), pre = nvplan::ApplyPlan(true, true, { hc }, hc);
-        const Apply shared = nvplan::ApplyPlan(true, false, { hc, L"mpc-hc.exe" }, hc), other = nvplan::ApplyPlan(true, false, { L"xmpc-hc64.exe" }, hc);
-        check(own == Apply::UseExisting && path == Apply::UseExisting && none == Apply::Create,
+        // R1b: the user chose "Use NVIDIA's profile" (12-07): NVIDIA's own profile is now written (two values, exact restore)
+        using vrr::NvPlanKind;
+        const vrr::Player& hcRow = *vrr::FindById(L"mpc-hc");
+        auto facts = [](bool found, bool pre, std::vector<std::wstring> apps, bool glob = false) { vrr::NvProfileFacts f; f.found = found; f.predefined = pre; f.apps = std::move(apps); f.isGlobalOrBase = glob; f.profileName = L"P"; return f; };
+        auto name = [](NvPlanKind k) { return k == NvPlanKind::UseOwn ? L"use" : k == NvPlanKind::CreateOwn ? L"create" : k == NvPlanKind::WriteIntoNvidia ? L"into-nvidia" : k == NvPlanKind::Refuse ? L"refuse" : L"other"; };
+        const NvPlanKind own = vrr::PlanNv(hcRow, facts(true, false, { L"MPC-HC64.EXE" }), L"").kind, path = vrr::PlanNv(hcRow, facts(true, false, { L"C:\\Players\\mpc-hc64.exe" }), L"").kind;
+        const NvPlanKind none = vrr::PlanNv(hcRow, facts(false, false, {}), L"").kind, pre = vrr::PlanNv(hcRow, facts(true, true, { hc }), L"").kind;
+        const NvPlanKind shared = vrr::PlanNv(hcRow, facts(true, false, { hc, L"mpc-hc.exe" }), L"").kind, other = vrr::PlanNv(hcRow, facts(true, false, { L"xmpc-hc64.exe" }), L"").kind;
+        const NvPlanKind glob = vrr::PlanNv(hcRow, facts(true, false, { hc }, true), L"").kind;
+        check(own == NvPlanKind::UseOwn && path == NvPlanKind::UseOwn && none == NvPlanKind::CreateOwn,
               L"VRR2 apply: own single-program profile (name or path, any case) is written; none: a profile is made",
               std::format(L"own {} path {} none {}", name(own), name(path), name(none)));
-        check(pre == Apply::Refuse && shared == Apply::Refuse && other == Apply::Refuse,
-              L"VRR2 apply: NVIDIA's own or shared profile (or another program's) is refused",
-              std::format(L"predefined {} shared {} other {}", name(pre), name(shared), name(other)));
-        // sensitivity: without the predefined flag the same single-program NVIDIA profile would be written (row FAILS)
-        const Apply preBlind = nvplan::ApplyPlan(true, false, { hc }, hc);
-        check(preBlind == Apply::UseExisting, L"VRR2 apply sensitivity: the predefined flag alone decides that row (no flag: written)", name(preBlind));
+        check(pre == NvPlanKind::WriteIntoNvidia && shared == NvPlanKind::Refuse && other == NvPlanKind::Refuse && glob == NvPlanKind::Refuse,
+              L"VRR2 apply: NVIDIA's own profile -> its two values; user-shared / another program's / global refused",
+              std::format(L"predefined {} shared {} other {} global {}", name(pre), name(shared), name(other), name(glob)));
+        // sensitivity: the same multi-program profile without the predefined flag is the user's -> refused (row FAILS if the flag is ignored)
+        const NvPlanKind preBlind = vrr::PlanNv(hcRow, facts(true, false, { hc, L"vlc.exe" }), L"").kind, preFlag = vrr::PlanNv(hcRow, facts(true, true, { hc, L"vlc.exe" }), L"").kind;
+        check(preBlind == NvPlanKind::Refuse && preFlag == NvPlanKind::WriteIntoNvidia, L"VRR2 apply sensitivity: the predefined flag alone decides that row (no flag: refused)",
+              std::format(L"{} / {}", name(preBlind), name(preFlag)));
         auto rn = [](Restore r) { return r == Restore::DeleteProfile ? L"delete" : r == Restore::KeepProfileRemoveOurs ? L"keep" : L"values"; };
         const Restore r0 = nvplan::RestorePlan(true, 0, 1), r1 = nvplan::RestorePlan(true, 1, 1), r2 = nvplan::RestorePlan(true, 0, 2), r3 = nvplan::RestorePlan(false, 0, 1);
         check(r0 == Restore::DeleteProfile && r1 == Restore::KeepProfileRemoveOurs && r2 == Restore::KeepProfileRemoveOurs && r3 == Restore::RestoreValues,
@@ -5153,6 +5160,108 @@ int main()
                   && wUnk.size() == 1 && !wUnk[0].perApp && wUnk[0].action == FixAction::PointOnly && kde.size() == 1 && kde[0].action == FixAction::AskOnce && kde[0].key == L"mpv" && wMpv.empty(),
                   L"VRR-R1 OS fixes: Windows per-program by full path only once proven, else point to global; KDE rule asked once; flip players none",
                   std::format(L"win yes {} unknown {} kde {} mpv-win {}", wYes.size(), wUnk.size(), kde.size(), wMpv.size()));
+            // ---- VRR-R1b: the NVIDIA writer engine over a fake driver + fake backup store (no NVAPI, no registry) ----
+            struct FP { std::wstring name; bool predefined = false, global = false, alive = true; std::vector<std::wstring> apps; std::map<uint32_t, NvRead> vals; uint32_t extra = 0; };
+            struct Fake : NvDrsIo {
+                std::list<FP> ps; int creates = 0, restoreDefaults = 0, saves = 0, deletesProfile = 0; bool facts = true;
+                FP* add(FP p) { ps.push_back(std::move(p)); return &ps.back(); }
+                void* Find(const std::wstring& exe) override { for (auto& p : ps) if (p.alive && !p.global) for (auto& a : p.apps) if (AppIsExe(a, exe) || IEq(a, exe)) return &p; return nullptr; }
+                bool Facts(void* h, NvProfileFacts& f, uint32_t& s) override { if (!facts) return false; auto* p = (FP*)h; f.predefined = p->predefined; f.isGlobalOrBase = p->global; f.profileName = p->name; f.apps = p->apps; s = uint32_t(p->vals.size()) + p->extra; return true; }
+                bool Read(void* h, uint32_t id, NvRead& r) override { auto* p = (FP*)h; auto it = p->vals.find(id); r = it == p->vals.end() ? NvRead{} : it->second; return true; }
+                bool Set(void* h, uint32_t id, uint32_t v) override { ((FP*)h)->vals[id] = NvRead{ true, false, v }; return true; }
+                bool Delete(void* h, uint32_t id) override { ((FP*)h)->vals.erase(id); return true; }
+                bool RestoreDefault(void* h, uint32_t id) override { ++restoreDefaults; ((FP*)h)->vals[id] = NvRead{ true, true, 1 }; return true; }
+                void* Create(const std::wstring& n, const std::wstring& a) override { ++creates; FP p; p.name = n; p.apps = { a }; return add(p); }
+                bool DeleteProfile(void* h) override { ++deletesProfile; ((FP*)h)->alive = false; return true; }
+                bool Save() override { ++saves; return true; }
+            };
+            struct Store : NvBackupStore {
+                std::map<std::wstring, NvRestoreRecord> m; int saves = 0;
+                std::vector<std::wstring> Keys() override { std::vector<std::wstring> k; for (auto& [x, y] : m) k.push_back(x); return k; }
+                bool Load(const std::wstring& k, NvRestoreRecord& r) override { auto it = m.find(k); if (it == m.end()) return false; r = it->second; return true; }
+                bool Save(const std::wstring& k, const NvRestoreRecord& r) override { ++saves; m[k] = r; return true; }
+                void Clear() override { m.clear(); }
+            };
+            const Player* pot = FindById(L"potplayer");
+            auto world = [&](Fake& d) {
+                FP g; g.name = L"Base Profile"; g.global = true; g.vals[kNvVrrModeId] = { true, true, 1 }; g.vals[kNvVrrRequestId] = { true, true, 1 }; d.add(g);
+                FP mpc; mpc.name = L"Media Player Classic"; mpc.predefined = true; mpc.apps = { L"mpc-hc64.exe", L"mpc-hc.exe", L"vlc.exe" }; mpc.vals[kNvVrrModeId] = { true, true, 1 }; mpc.extra = 3; d.add(mpc);
+                FP sh; sh.name = L"My players"; sh.apps = { L"mpc-be64.exe", L"other.exe" }; d.add(sh);
+            };
+            auto globalSame = [](Fake& d) { const FP& g = d.ps.front(); return g.vals.at(kNvVrrModeId).value == 1 && g.vals.at(kNvVrrRequestId).value == 1 && g.vals.size() == 2; };
+            auto val = [](FP* p, uint32_t id) { auto it = p->vals.find(id); return it == p->vals.end() ? -1 : int(it->second.value); };
+            {   // 1 + 2 + 5 + 9: into NVIDIA's profile once; shared + global left alone; state 0 -> 1
+                Fake d; world(d); Store s; FP* mpc = &*std::next(d.ps.begin()); FP* sh = &*std::next(d.ps.begin(), 2);
+                const std::vector<NvTarget> t = { { hc, L"" }, { vlcP, L"" }, { be, L"" } };
+                const int st0 = StateNv(d, t, L"mpc-hc64.exe");
+                const NvApplyResult r = ApplyNv(d, s, t);
+                const int st1 = StateNv(d, t, L"mpc-hc64.exe");
+                const bool one = s.m.size() == 1 && s.m.count(L"Media Player Classic") == 1;
+                const NvRestoreRecord rec = one ? s.m.begin()->second : NvRestoreRecord{};
+                check(one && rec.mode.origin == OldOrigin::NvidiaDefault && rec.mode.value == 1 && rec.request.origin == OldOrigin::Absent && !rec.created && val(mpc, kNvVrrModeId) == 2 && val(mpc, kNvVrrRequestId) == 2 && d.creates == 0 && globalSame(d),
+                      L"VRR-R1b apply: into NVIDIA's profile, record per profile (NVIDIA default / absent), global untouched",
+                      std::format(L"records {} mode {} req {} creates {}", s.m.size(), val(mpc, kNvVrrModeId), val(mpc, kNvVrrRequestId), d.creates));
+                check(r.written.size() == 1 && r.written[0] == L"mpc-hc64.exe" && s.saves == 1 && d.saves == 1,
+                      L"VRR-R1b apply: two players in one NVIDIA profile -> written and recorded once",
+                      std::format(L"written {} record saves {} driver saves {}", r.written.size(), s.saves, d.saves));
+                check(sh->vals.empty() && r.notes.size() >= 2 && globalSame(d),
+                      L"VRR-R1b apply: the user's shared profile is refused (no write, no record); global never written",
+                      std::format(L"shared vals {} notes {}", sh->vals.size(), r.notes.size()));
+                check(st0 == 0 && st1 == 1, L"VRR-R1b state: host in NVIDIA's profile counts once written (0 before, 1 after)", std::format(L"{} -> {}", st0, st1));
+                // 10: a second apply keeps the first record (not our 2s)
+                const NvApplyResult r2 = ApplyNv(d, s, t);
+                check(r2.written.size() == 1 && s.m.size() == 1 && s.m.begin()->second.mode.origin == OldOrigin::NvidiaDefault && s.m.begin()->second.request.origin == OldOrigin::Absent && s.saves == 1,
+                      L"VRR-R1b apply again: the first record is kept (old values not replaced by ours)", std::format(L"record saves {}", s.saves));
+                // 6: restore -> NVIDIA default through the driver call, absent deleted, records cleared
+                std::vector<std::wstring> kept;
+                const bool ok = RestoreNv(d, s, kept);
+                check(ok && d.restoreDefaults == 1 && mpc->vals.count(kNvVrrModeId) && mpc->vals[kNvVrrModeId].isNvidiaDefault && !mpc->vals.count(kNvVrrRequestId) && s.m.empty() && kept.empty() && globalSame(d),
+                      L"VRR-R1b restore: NVIDIA default back through the driver, absent deleted, backup cleared",
+                      std::format(L"ok {} defaults {} req {} records {}", ok, d.restoreDefaults, val(mpc, kNvVrrRequestId), s.m.size()));
+            }
+            {   // 3 + user value + changed since: PotPlayer without a profile; mpc-hc profile with a user value that the user changes later
+                Fake d; world(d); Store s; FP* mpc = &*std::next(d.ps.begin()); mpc->vals[kNvVrrModeId] = { true, false, 0 }; mpc->vals[kNvVrrRequestId] = { true, false, 1 };
+                const std::vector<NvTarget> t = { { hc, L"" }, { pot, L"" } };
+                ApplyNv(d, s, t);
+                FP* made = &d.ps.back();
+                check(d.creates == 1 && made->name == L"PushMPC PotPlayerMini64.exe" && made->apps.size() == 1 && s.m.count(L"PushMPC PotPlayerMini64.exe") && s.m[L"PushMPC PotPlayerMini64.exe"].created && val(made, kNvVrrModeId) == 2,
+                      L"VRR-R1b apply: no profile -> one of PushMPC's own (one program), recorded as created", std::format(L"creates {} name {}", d.creates, made->name));
+                mpc->vals[kNvVrrRequestId] = { true, false, 0 };   // the user changes it after our write
+                std::vector<std::wstring> kept;
+                const bool ok = RestoreNv(d, s, kept);
+                check(ok && val(mpc, kNvVrrModeId) == 0 && val(mpc, kNvVrrRequestId) == 0 && !made->alive && kept.size() == 1 && s.m.empty(),
+                      L"VRR-R1b restore: user value set back, user's later change kept, our own profile deleted",
+                      std::format(L"mode {} req {} ours alive {} kept {}", val(mpc, kNvVrrModeId), val(mpc, kNvVrrRequestId), made->alive, kept.size()));
+            }
+            {   // 4: mpv never by bare name; own mpv by path is not executed (untested)
+                Fake d; world(d); Store s;
+                FP svp; svp.name = L"SVP mpv"; svp.apps = { L"mpv.exe" }; FP* svpP = d.add(svp);
+                const NvApplyResult r = ApplyNv(d, s, { { mpvP, L"" }, { own, L"C:\\PushMPC\\mpv-native\\mpv.exe" } });
+                bool anyMpv = false; for (auto& p : d.ps) if (p.alive && p.name.find(L"PushMPC") != std::wstring::npos) anyMpv = true;
+                check(d.creates == 0 && !anyMpv && svpP->vals.empty() && s.m.empty() && r.written.empty() && r.notes.size() == 2,
+                      L"VRR-R1b apply: mpv.exe never written by bare name; PushMPC's own mpv by path not executed (untested)",
+                      std::format(L"creates {} notes {}", d.creates, r.notes.size()));
+                // unreadable facts: skipped before planning
+                Fake u; world(u); u.facts = false; Store s2;
+                const NvApplyResult ru = ApplyNv(u, s2, { { hc, L"" } });
+                check(ru.written.empty() && s2.m.empty() && u.creates == 0, L"VRR-R1b apply: an unreadable profile is left alone (no record, no create)");
+            }
+            {   // 8: old per-exe records (earlier builds): bare mpv.exe Created=1 -> our profile deleted; a foreign one never; DWORD -> set back
+                Fake d; world(d); Store s;
+                FP old; old.name = L"PushMPC mpv.exe"; old.apps = { L"mpv.exe" }; old.vals[kNvVrrModeId] = { true, false, 2 }; old.vals[kNvVrrRequestId] = { true, false, 2 }; FP* oldP = d.add(old);
+                FP beP; beP.name = L"MPC-BE"; beP.apps = { L"mpc-be64.exe" }; beP.vals[kNvVrrModeId] = { true, false, 2 }; beP.vals[kNvVrrRequestId] = { true, false, 2 };
+                d.ps.erase(std::next(d.ps.begin(), 2));   // drop the shared profile so mpc-be64.exe has its own
+                FP* beQ = d.add(beP);
+                FP foreign; foreign.name = L"Someone's kodi"; foreign.apps = { L"kodi.exe" }; foreign.vals[kNvVrrModeId] = { true, false, 2 }; foreign.vals[kNvVrrRequestId] = { true, false, 2 }; FP* forP = d.add(foreign);
+                NvRestoreRecord a; a.exe = L"mpv.exe"; a.created = true; s.m[L"mpv.exe"] = a;
+                NvRestoreRecord b; b.exe = L"mpc-be64.exe"; b.mode = { OldOrigin::UserSet, 1 }; s.m[L"mpc-be64.exe"] = b;
+                NvRestoreRecord c; c.exe = L"kodi.exe"; c.created = true; s.m[L"kodi.exe"] = c;
+                std::vector<std::wstring> kept;
+                const bool ok = RestoreNv(d, s, kept);
+                check(ok && !oldP->alive && forP->alive && d.deletesProfile == 1 && val(beQ, kNvVrrModeId) == 1 && val(beQ, kNvVrrRequestId) == -1 && s.m.empty(),
+                      L"VRR-R1b restore: old per-exe records (bare mpv.exe made by us: deleted; a foreign profile: never; values set back)",
+                      std::format(L"mpv alive {} foreign alive {} deletes {} be {} / {}", oldP->alive, forP->alive, d.deletesProfile, val(beQ, kNvVrrModeId), val(beQ, kNvVrrRequestId)));
+            }
         }
         wprintf(L"  VRR2: %d failed\n", vrrFails);
         // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)

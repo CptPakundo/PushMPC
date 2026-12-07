@@ -273,4 +273,128 @@ inline NvRestoreStep RestoreStep(const OldValue& old, int current, uint32_t writ
     return NvRestoreStep::SetOld;
 }
 
+// ------------------------------------------------------------------------------------------------ NVIDIA writer engine
+// The apply / restore / state walk over an abstract driver and backup store (the filter wraps NVAPI + HKCU NvBackup,
+// auto_test a fake). One record per PROFILE (key = profile name), saved BEFORE the driver write; an older per-exe record
+// (key = exe, from earlier builds) counts as the first record for that exe and is restored the same way. We always
+// write 2 / 2 (full screen and windowed). CreateByPath is planned but never executed until a driver test of a full-path
+// entry passes (untested): note only.
+inline constexpr uint32_t kNvVrrModeId = 0x1194F158, kNvVrrRequestId = 0x1094F1F7, kNvWritten = 2;
+struct NvRead { bool own = false, isNvidiaDefault = false; uint32_t value = 0; };   // own: a value of this profile's own
+struct NvDrsIo {
+    virtual ~NvDrsIo() = default;
+    virtual void* Find(const std::wstring& exe) = 0;                                     // the profile listing exe (nullptr: none)
+    virtual bool Facts(void* prof, NvProfileFacts& f, uint32_t& settings) = 0;           // false: unreadable
+    virtual bool Read(void* prof, uint32_t id, NvRead& r) = 0;
+    virtual bool Set(void* prof, uint32_t id, uint32_t v) = 0;
+    virtual bool Delete(void* prof, uint32_t id) = 0;
+    virtual bool RestoreDefault(void* prof, uint32_t id) = 0;                            // false: not available / refused
+    virtual void* Create(const std::wstring& name, const std::wstring& app) = 0;
+    virtual bool DeleteProfile(void* prof) = 0;
+    virtual bool Save() = 0;
+};
+struct NvBackupStore {
+    virtual ~NvBackupStore() = default;
+    virtual std::vector<std::wstring> Keys() = 0;
+    virtual bool Load(const std::wstring& key, NvRestoreRecord& r) = 0;   // old per-exe keys: r.exe = key, profileName empty
+    virtual bool Save(const std::wstring& key, const NvRestoreRecord& r) = 0;
+    virtual void Clear() = 0;
+};
+struct NvTarget { const Player* p = nullptr; std::wstring ownPath; };
+struct NvApplyResult { std::vector<std::wstring> written, notes, errors; bool saved = false; };
+inline OldValue OldFrom(const NvRead& r) { return !r.own ? OldValue{} : OldValue{ r.isNvidiaDefault ? OldOrigin::NvidiaDefault : OldOrigin::UserSet, r.value }; }
+inline std::wstring NvOwnProfileName(const std::wstring& exe) { return L"PushMPC " + exe; }
+inline NvApplyResult ApplyNv(NvDrsIo& io, NvBackupStore& st, const std::vector<NvTarget>& targets)
+{
+    NvApplyResult out;
+    std::vector<std::wstring> done, keys = st.Keys();
+    auto hasKey = [&](const std::wstring& k) { for (const auto& x : keys) if (IEq(x, k)) return true; return false; };
+    auto note = [&](const std::wstring& n) { for (const auto& x : out.notes) if (x == n) return; out.notes.push_back(n); };
+    for (const auto& t : targets) {
+        if (!t.p || !*t.p->exe) continue;
+        const Player& p = *t.p;
+        const std::wstring exe = p.exe;
+        void* prof = io.Find(exe);
+        NvProfileFacts f; uint32_t settings = 0;
+        if (prof) { if (!io.Facts(prof, f, settings)) { note(exe + L": its driver profile could not be read; left alone"); continue; } f.found = true; }
+        const NvPlan plan = PlanNv(p, f, t.ownPath, done);
+        if (plan.kind == NvPlanKind::Skip || plan.kind == NvPlanKind::Refuse) { note(exe + L": " + plan.why); continue; }
+        if (plan.kind == NvPlanKind::CreateByPath) { note(plan.key + L": not written (a full-path driver entry is untested)"); continue; }
+        const std::wstring name = plan.kind == NvPlanKind::CreateOwn ? NvOwnProfileName(exe) : f.profileName;
+        // the first record wins: this profile's, or an older per-exe one for this exe
+        if (!hasKey(name) && !hasKey(exe)) {
+            NvRestoreRecord r; r.profileName = name; r.exe = exe; r.created = plan.kind == NvPlanKind::CreateOwn;
+            if (prof) { NvRead m, q; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q); r.mode = OldFrom(m); r.request = OldFrom(q); }
+            if (!st.Save(name, r)) { out.errors.push_back(exe + L": the backup could not be saved"); continue; }
+            keys.push_back(name);
+        }
+        if (plan.kind == NvPlanKind::CreateOwn) {
+            prof = io.Create(name, exe);
+            if (!prof) { out.errors.push_back(exe + L": the profile could not be created"); continue; }
+        }
+        if (!io.Set(prof, kNvVrrModeId, kNvWritten) || !io.Set(prof, kNvVrrRequestId, kNvWritten)) { out.errors.push_back(exe + L": the setting was refused"); continue; }
+        done.push_back(name);
+        out.written.push_back(exe);
+    }
+    if (!out.written.empty()) { out.saved = io.Save(); if (!out.saved) out.errors.push_back(L"the driver settings could not be saved"); }
+    return out;
+}
+// true when every record was handled and the driver saved (records cleared); kept: user changes and grown profiles left
+inline bool RestoreNv(NvDrsIo& io, NvBackupStore& st, std::vector<std::wstring>& kept)
+{
+    bool ok = true;
+    for (const auto& key : st.Keys()) {
+        NvRestoreRecord r;
+        if (!st.Load(key, r)) { ok = false; continue; }
+        void* prof = io.Find(r.exe);
+        if (!prof) continue;   // the profile is gone: nothing of ours left
+        NvProfileFacts f; uint32_t settings = 0;
+        if (!io.Facts(prof, f, settings)) { ok = false; continue; }
+        if (!r.profileName.empty() && !IEq(r.profileName, f.profileName)) { kept.push_back(r.exe + L" (moved to another profile)"); continue; }
+        NvRead m, q; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q);
+        const int cm = m.own ? int(m.value) : -1, cq = q.own ? int(q.value) : -1;
+        if (r.created) {
+            // ours only while it is not NVIDIA's and carries our name; deleted while it holds nothing but our values and one program
+            const bool mine = !f.predefined && IEq(f.profileName, NvOwnProfileName(r.exe));
+            if (!mine) { kept.push_back(r.exe + L" (not PushMPC's profile)"); continue; }
+            const uint32_t ourVals = (m.own ? 1u : 0u) + (q.own ? 1u : 0u);
+            if (settings <= ourVals && f.apps.size() <= 1) { ok = io.DeleteProfile(prof) && ok; continue; }
+            kept.push_back(r.exe + L" (PushMPC's profile has other settings now)");
+        }
+        const uint32_t ids[] = { kNvVrrModeId, kNvVrrRequestId };
+        const OldValue olds[] = { r.created ? OldValue{} : r.mode, r.created ? OldValue{} : r.request };
+        const int cur[] = { cm, cq };
+        for (int i = 0; i < 2; ++i) {
+            switch (RestoreStep(olds[i], cur[i], kNvWritten)) {
+            case NvRestoreStep::Delete: ok = io.Delete(prof, ids[i]) && ok; break;
+            case NvRestoreStep::SetOld: ok = io.Set(prof, ids[i], olds[i].value) && ok; break;
+            case NvRestoreStep::RestoreNvidiaDefault:   // fallback when the driver call is missing: NVIDIA's recorded value
+                if (!io.RestoreDefault(prof, ids[i])) ok = io.Set(prof, ids[i], olds[i].value) && ok;
+                break;
+            case NvRestoreStep::KeepUsersChange: kept.push_back(r.exe + L" (changed since)"); break;
+            }
+        }
+    }
+    if (ok) { ok = io.Save(); if (ok) st.Clear(); }
+    return ok;
+}
+// 1: the host's profile and every other one PushMPC may write hold 2 / 2; 0: not (host without a profile: 0);
+// refused / skipped / unreadable ones do not count
+inline int StateNv(NvDrsIo& io, const std::vector<NvTarget>& targets, const std::wstring& hostExe)
+{
+    int state = 1;
+    for (const auto& t : targets) {
+        if (!t.p || !*t.p->exe) continue;
+        const bool host = IEq(t.p->exe, hostExe);
+        void* prof = io.Find(t.p->exe);
+        NvProfileFacts f; uint32_t settings = 0;
+        if (prof) { if (!io.Facts(prof, f, settings)) continue; f.found = true; }
+        const NvPlan plan = PlanNv(*t.p, f, L"");
+        if (plan.kind != NvPlanKind::UseOwn && plan.kind != NvPlanKind::WriteIntoNvidia) { if (host && plan.kind == NvPlanKind::CreateOwn) state = 0; continue; }
+        NvRead m, q; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q);
+        if (!m.own || !q.own || m.value != kNvWritten || q.value != kNvWritten) state = 0;
+    }
+    return state;
+}
+
 }  // namespace pm::vrr
