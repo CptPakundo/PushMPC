@@ -7,6 +7,7 @@
     pushmpc-install.ps1 update    -ReleaseManifest <release.json> [-PackageCache <dir>] [-AllowUnsigned] [-DryRun]
     pushmpc-install.ps1 apply-pending          (finish an update that waited for MPC-HC to close)
     pushmpc-install.ps1 rollback  -Component filter|core|runtime
+      (both through PushMpcUpdater.exe --apply, the one apply path: checks, self-tests, rollback on failure)
     pushmpc-install.ps1 uninstall [-KeepSettings]
     pushmpc-install.ps1 status    [-Verify]
   Used by PushMPC-Setup.exe and PushMpcUpdater.exe (-Machine: "@@kind|text" lines instead of coloured text):
@@ -3138,7 +3139,7 @@ function Install-CaptureRoute($state, [string[]]$players) {
     if (-not $DryRun) { Set-StateValue $state 'capture' ($players -join ', ') }
 }
 
-# ------------------------------------------------------------------------------------------------ swap (shared by install and update)
+# ------------------------------------------------------------------------------------------------ swap (install, update, vsplugin)
 # Replaces $InstallDir\<name> with $src; the old one goes to previous\<name> (rollback). False = held by MPC-HC.
 function Swap-Component([string]$name, [string]$src) {
     $dst = Join-Path $InstallDir $name
@@ -3163,6 +3164,28 @@ function Swap-Component([string]$name, [string]$src) {
         Fail "$name : $why."
     }
     return $true
+}
+
+# apply-pending and rollback: PushMpcUpdater.exe --apply installs pending.json's entries (every file's SHA-256, the swap
+# in unit order, the self-tests, rollback on failure). It moves each staged folder, so one outside staging\ is copied
+# there first. Returns its exit code: 0 installed, 2 in use or not yet (pending.json stays), else failed (Fail).
+function Invoke-UpdaterApply([object[]]$entries) {
+    $tool = @((Join-Path $InstallDir 'PushMpcUpdater.exe'), (Join-Path $InstallDir 'filter\PushMpcUpdater.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $tool) { Fail 'PushMpcUpdater.exe is not installed: run Setup again to repair PushMPC.' }
+    if ($DryRun) { Dry "would put $(($entries | ForEach-Object name) -join ', ') in pending.json and run $tool --apply"; return -1 }
+    $stg = [IO.Path]::GetFullPath((Join-Path $InstallDir 'staging'))
+    foreach ($e in $entries) {
+        if (-not ([IO.Path]::GetFullPath($e.staging) + '\').StartsWith("$stg\", [StringComparison]::OrdinalIgnoreCase)) {
+            $to = Join-Path $stg "$($e.name)-$($e.version)"
+            if (Test-Path $to) { Remove-Item $to -Recurse -Force }
+            New-Item -ItemType Directory -Force $stg | Out-Null
+            Copy-Item $e.staging $to -Recurse; $e.staging = $to
+        }
+    }
+    [IO.File]::WriteAllText((Join-Path $InstallDir 'pending.json'), (ConvertTo-Json -InputObject @($entries)), (New-Object Text.UTF8Encoding $false))
+    $rc = (Start-Process -FilePath $tool -ArgumentList @('--apply', '--install-dir', "`"$InstallDir`"") -Wait -PassThru -WindowStyle Hidden).ExitCode
+    if ($rc -ne 0 -and $rc -ne 2) { Fail "$((Get-ItemProperty 'HKCU:\Software\PushMPC\Update' -Name Message -ErrorAction SilentlyContinue).Message) (updater exit $rc)" }
+    return $rc
 }
 
 function Show-Selection([string]$from) {
@@ -3381,22 +3404,24 @@ switch ($Action) {
     'apply-pending' {
         $p = Join-Path $InstallDir 'pending.json'
         if (-not (Test-Path $p)) { Info 'Nothing pending.'; break }
-        $left = @()
         # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled)
-        foreach ($c in @(Get-Content $p -Raw | ConvertFrom-Json | ForEach-Object { $_ })) {
-            if (Swap-Component $c.name $c.staging) { if (-not $DryRun) { Remove-Item $c.staging -Recurse -Force }; Info "$($c.name) $($c.version) installed" } else { $left += $c }
-        }
-        if ($DryRun) { break }
-        if ($left.Count) { $left | ConvertTo-Json | Set-Content $p -Encoding UTF8; Warn 'Still in use; try again after closing MPC-HC.' } else { Remove-Item $p -Force }
+        $rc = Invoke-UpdaterApply @(Get-Content $p -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+        if ($rc -eq 2) { Warn 'Still in use; try again after closing MPC-HC.' }
+        elseif ($rc -eq 0) { Info (Get-ItemProperty 'HKCU:\Software\PushMPC\Update' -Name Message -ErrorAction SilentlyContinue).Message }
     }
 
     'rollback' {
         $prev = Join-Path $InstallDir "previous\$Component"
         if (-not (Test-Path $prev)) { Fail "No previous $Component to go back to." }
-        $tmp = Join-Path $InstallDir "staging\rollback-$Component"
-        if (-not $DryRun) { if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }; Copy-Item $prev $tmp -Recurse }
-        if (Swap-Component $Component $tmp) { if (-not $DryRun) { Remove-Item $tmp -Recurse -Force }; Info "$Component rolled back to $((Read-Manifest (Join-Path $InstallDir $Component)).kv['version'])" }
-        else { Fail "$Component is in use: close MPC-HC first." }
+        if (Test-Path (Join-Path $InstallDir 'pending.json')) { Fail 'An update is waiting to be installed: run apply-pending first, then roll back.' }
+        # the previous version goes in as a pending update (the current one becomes previous\, as before)
+        $v = (Read-Manifest $prev).kv['version']
+        $rc = Invoke-UpdaterApply @([pscustomobject]@{ name = $Component; version = $v; staging = $prev })
+        if ($rc -eq 2) {   # not left pending: the logon task would roll back later
+            Remove-Item (Join-Path $InstallDir 'pending.json'), (Join-Path $InstallDir "staging\$Component-$v") -Recurse -Force -ErrorAction SilentlyContinue
+            Fail "$Component is in use: close MPC-HC first."
+        }
+        if ($rc -eq 0) { Info "$Component rolled back to $((Read-Manifest (Join-Path $InstallDir $Component)).kv['version'])" }
     }
 
     'uninstall' {

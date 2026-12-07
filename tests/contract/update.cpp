@@ -42,6 +42,7 @@ LOGIC_MODULE(update)
         { "all pass: all new, no record, .keep dropped", "abcd", "", false, Outcome::Done, "2222", "1111", "", "abc", "abc" },
         { "b fails, b+c+d changed: b and its dependant c back, d stays new, record b only", "bcd", "b", false, Outcome::RolledBack, "1112", "0001", "b", "bc", "b" },
         { "a changed, unchanged b fails: a blamed and back, record a; c no longer checked", "a", "b", false, Outcome::RolledBack, "1111", "0000", "a", "abc", "ab" },
+        { "a fails with a+c changed, b not: c requires a through b, so c goes back too; record a only", "ac", "a", false, Outcome::RolledBack, "1111", "0000", "a", "abc", "a" },
         { "c fails with a+c changed: both blamed (a is c's transitive requirement), both back, both recorded", "ac", "c", false, Outcome::RolledBack, "1111", "0000", "ac", "abc", "abc" },
         { "staged hash mismatch: nothing moves", "abcd", "", true, Outcome::Restage, "1111", "0000", "", "", "" },
     };

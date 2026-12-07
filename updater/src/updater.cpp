@@ -343,7 +343,7 @@ bool Check(Plan& plan) {
     return true;
 }
 
-// ------------------------------------------------------------------ pending.json (the same file pushmpc-install.ps1 apply-pending reads)
+// ------------------------------------------------------------------ pending.json (pushmpc-install.ps1 update writes it too; its apply-pending and rollback run --apply)
 struct Pending { std::string name, version, staging, release; };
 std::vector<Pending> ReadPending() {
     std::vector<Pending> out;
@@ -486,7 +486,7 @@ bool Download(Plan& plan) {
         Say(L"Staged runtime " + Widen(c.version));
     }
     if (pend.empty()) { SetStatus(L"UpToDate", L"Nothing to install."); return true; }
-    // pending.json in row order (the installer script's apply-pending reads it in file order)
+    // pending.json in row order (Apply names the installed and restored units in this order)
     std::stable_sort(pend.begin(), pend.end(), [](const Pending& a, const Pending& b) { return update::IndexOf(kUnits, a.name) < update::IndexOf(kUnits, b.name); });
     WritePending(pend);
     std::wstring rv = Widen(plan.rel.release);

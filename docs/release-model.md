@@ -150,7 +150,9 @@ In this order:
    `hook_run`: without it, `integrations` takes the newest release artifact of any branch and `players` an old fixed
    run, so they would test another build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own
    archives) must install and test the formula (`brew install`, `brew test`). Note each run id; all must be green, and
-   a skipped job counts as not tested.
+   a skipped job counts as not tested. On a Windows PC with Visual Studio, also run the updater's end-to-end check from
+   Git Bash, `py -3 tests/e2e/updater-sandbox.py updater/build/bin/PushMpcUpdater.exe` (a throwaway folder and registry
+   key; it must print PASS): no CI job runs it.
 4. **Tag `main`.** Only with the maintainer's go: tag the commit on `main` that steps 2 and 3 tested (`vX.Y.Z`, or
    `vX.Y.Z-beta.N`) and push the tag. `release.yml` builds and publishes from it.
 5. **After publishing.** The `publish` job's step "Homebrew formula on main" commits `Formula/pushmpc.rb` with the
