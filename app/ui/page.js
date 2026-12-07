@@ -56,9 +56,9 @@
     el.append(main, side);
 
     function go(nh, redraw) {                       // new history -> page; redraw = the list did not draw it itself
-      const prev = S().sel; H = nh; const s = S(), p = cur(s);
+      const fam = base(S()); H = nh; const s = S(), p = cur(s);
       KEYS.forEach(k => { m[k] = p[k]; });
-      if (redraw) { if (s.sel !== prev) delete list._rows; Rows.render(list, m); }
+      if (redraw) { if (base(s) !== fam) delete list._rows; Rows.render(list, m); }   // open rows stay within one family
       sel.textContent = ''; s.presets.forEach(q => { const o = h('option', '', q.name); o.value = q.id; sel.append(o); });
       sel.value = s.sel; val.data = p.name; dd.dataset.tip = (p.readOnly ? 'Built-in preset; an edit saves a copy. ' : 'Your preset. ') + 'Pick another preset here.';
       note.textContent = s.note;
@@ -83,6 +83,6 @@
     render(root, { types, presets, state, view: tags.includes('every') ? 'every' : 'settings',
       select: tags.includes('why') && state.marks ? state.marks.justChanged : undefined });
   }
-  const api = { render, edit, pick, reset, push, walk, cur };
+  const api = { render, edit, pick, reset, push, walk, cur, base };
   if (typeof module !== 'undefined') module.exports = api; else { window.Page = api; boot(); }
 })();
