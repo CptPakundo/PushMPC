@@ -598,4 +598,26 @@ inline int StateNv(NvDrsIo& io, const std::vector<NvTarget>& targets, const std:
     return sawHost ? state : 0;   // the host not among the targets: not known to be set
 }
 
+// ------------------------------------------------------------------------------------------------ renderer video processor
+// MPC Video Renderer's own D3D11 video processor pins the presentation to a fixed refresh: measured on a 4K 144 Hz
+// monitor, Windows HDR on (12-07), the filter's Y410 with the renderer's processor on = fixed 144 Hz, off = VRR. PushMPC
+// upscales and maps HDR itself, so the renderer's processor is switched off for the format the filter sends, for the
+// session only, whenever VRR may engage for the session: the user did not pin fixed refresh and the display is not known
+// to be unable (capable != No; covers is left out: it changes with the window while the switch is taken once).
+// The answer names why not, so the log tells "not wanted" from "never asked".
+enum class VpOff : uint8_t { Wanted, UserFixedRefresh, DisplayNoVrr };
+inline VpOff RendererVpOff(bool userFixedRefresh, Tri capable) { return userFixedRefresh ? VpOff::UserFixedRefresh : capable == Tri::No ? VpOff::DisplayNoVrr : VpOff::Wanted; }
+// the renderer's per-format switch for a subtype (its own mapping, DX11VideoProcessor.cpp "case CF_NV12: disableD3D11VP",
+// identical at 0.10.9 and 0.11.2): NV12; P010 / P016; YUY2; every other format (Y410, Y416, RGB) -> Other.
+// fourcc: the subtype GUID's first field
+enum class VpSwitch : uint8_t { Nv12, P01x, Yuy2, Other };
+inline constexpr uint32_t FourCc(const char (&s)[5]) { return uint32_t(uint8_t(s[0])) | uint32_t(uint8_t(s[1])) << 8 | uint32_t(uint8_t(s[2])) << 16 | uint32_t(uint8_t(s[3])) << 24; }
+inline VpSwitch VpSwitchFor(uint32_t fourcc)
+{
+    struct Row { uint32_t cc; VpSwitch sw; };
+    static constexpr Row kRows[] = { { FourCc("NV12"), VpSwitch::Nv12 }, { FourCc("P010"), VpSwitch::P01x }, { FourCc("P016"), VpSwitch::P01x }, { FourCc("YUY2"), VpSwitch::Yuy2 } };
+    for (const Row& r : kRows) if (r.cc == fourcc) return r.sw;
+    return VpSwitch::Other;
+}
+
 }  // namespace pm::vrr
