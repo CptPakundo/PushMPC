@@ -41,6 +41,7 @@
 #include "../../logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
+#include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
@@ -5137,7 +5138,7 @@ struct PushCore {
         const uint64_t frameId = ++sequence;
         const auto admitFn = [&](const veyra::pipeline::FrameBatch& fb, bool warming) {
             veyra::pipeline::EnhanceGraph::FgDecision d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate;
-            try { d = admit(fb, warming); } catch (...) {}
+            try { d = admit(fb, warming); } catch (...) { d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate; pushmpc::WarnCaughtOnce("FG admission", "this pair runs full FG (Evaluate), the value it had before admission"); }
             using D = veyra::pipeline::EnhanceGraph::FgDecision;
             decision = d == D::Evaluate ? 0 : d == D::Reduced ? 1 : d == D::FastForBudget ? 5 : 2;   // P477: 5 = fast model (DecisionCode)
             return d;
@@ -7623,7 +7624,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
 int pushcore_takeGpuTimings(PushCore* core, PushCoreGpuTiming* samples, uint32_t capacity, uint32_t* count) {
     if (!core || !count) return PUSHCORE_ERROR;
     *count = 0;
-    try { core->collectTimings(); } catch (...) {}
+    try { core->collectTimings(); } catch (...) { pushmpc::WarnCaughtOnce("GPU timing collection (feeds Auto's frame-time measurement)", "only the samples already queued are handed out"); }
     while (*count < capacity && !core->timings.empty()) { samples[(*count)++] = core->timings.front(); core->timings.pop_front(); }
     return PUSHCORE_OK;
 }
