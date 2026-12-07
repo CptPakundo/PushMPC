@@ -989,7 +989,10 @@ cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 // within its line (atlas pixels) and glyph + 256 x colour, two per float4 (sizes as the filter's OsdCb: kOsdAtlasGlyphs 102,
 // kOsdCbLines 10, 10 x 160 / 2); P864: osdPal: the colour palette (SDR sRGB; entry 0 = the text white, drawn exactly as before)
 Texture2D osdAtlas : register(t2);
-cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[8]; float4 osdStyle; float4 osdGraphA; float4 osdGraphScale; float4 osdGraphStyle; };
+cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[8]; float4 osdStyle; float4 osdGraphA; float4 osdGraphScale; float4 osdGraphStyle; float4 osdGraphA2; float4 osdGraphScale2; float4 osdGraphStyle2; };
+// G5 (stacked Stats box): a second graph (osdGraphA2 / Scale2 / Style2, same meaning; Scale2.w = 0 = none) drawn in its own rect; its
+// t3 elements follow graph 1's (from element 3 x osdGraphScale.z). The graph functions read the cur* copies OsdApply sets per graph.
+static float4 curGraphA, curGraphScale, curGraphStyle; static int curGraphOff;
 // P879 (graph R2a-1): osdGraphA = graph A rect (l, t, r, b px); osdGraphScale = { topMs, targetMs, cols, on }; osdGraphStyle = { line
 // width px, y inset px, px scale, mode (G3 / G4: 0 column graph, 1 = 90 s fps line, 2 = per-frame frame time) }; osdGraphCols = THREE float4 per A column: { heldMs, minMs, maxMs, lastMs }, { stepFrac, targetMs, meanMs,
 // bits: 1 data, 2 count >= 1, 4 count >= 2, 8 amber, 16 purple, 32 step, 64 busy, 128 clipped }, P901 { floorMs, 0, 0, 0 } (PushMpcOsdGraph.h OsdGraphGpuCol, the
@@ -1091,16 +1094,16 @@ float3 OsdPanel(float3 rgb, bool pq) {
 }
 // P879: graph A's line: 1-px analytic AA of axis-aligned stroke segments (coverage = saturate(half width + 0.5 - distance))
 float OsdSegCov(float2 p, float2 a, float2 b, float hw) { const float2 c = (a + b) * 0.5, e = abs(b - a) * 0.5; return saturate(hw + 0.5 - length(max(abs(p - c) - e, 0.0))); }
-float OsdGraphY(float ms) { return osdGraphA.w - osdGraphStyle.y - min(max(ms, 0.0), osdGraphScale.x) / osdGraphScale.x * (osdGraphA.w - osdGraphA.y - 2.0 * osdGraphStyle.y); }
+float OsdGraphY(float ms) { return curGraphA.w - curGraphStyle.y - min(max(ms, 0.0), curGraphScale.x) / curGraphScale.x * (curGraphA.w - curGraphA.y - 2.0 * curGraphStyle.y); }
 // P890: a CONNECTED line, column-owned: column k draws one segment from (x0, yS) to (x0 + 1, yE); yE = Y(mean) when dense, else
 // Y(last); yS = Y(held), or Y(mean of column k - 1) when that column is dense (its line ends at the mean). Shared by line + fill clip.
 float2 OsdGraphSegY(int k) {
-    const float4 c0 = osdGraphCols[3 * k], c1 = osdGraphCols[3 * k + 1];
+    const float4 c0 = osdGraphCols[curGraphOff + 3 * k], c1 = osdGraphCols[curGraphOff + 3 * k + 1];
     const uint bits = uint(c1.w);
     const bool dense = (bits & 4u) != 0u && (bits & 8u) == 0u;
     float vS = c0.x;
     if (k > 0) {
-        const float4 p1 = osdGraphCols[3 * k - 2];
+        const float4 p1 = osdGraphCols[curGraphOff + 3 * k - 2];
         const uint pb = uint(p1.w);
         if ((pb & 1u) != 0u && (pb & 4u) != 0u && (pb & 8u) == 0u) vS = p1.z;
     }
@@ -1112,15 +1115,15 @@ float OsdCapCov(float2 p, float2 a, float2 b, float hw) { const float2 ab = b - 
 // P884: white and amber coverage apart (amber over white): no tie picks a colour (PushMpcOsdGraph.h OsdGraphLineWA)
 float OsdGraphLineWA(float2 pix, out float covA) {
     covA = 0.0; float covW = 0.0;
-    const int i = int(floor(pix.x - osdGraphA.x));
+    const int i = int(floor(pix.x - curGraphA.x));
     [unroll] for (int d = -1; d <= 1; ++d) {
         const int k = i + d;
-        if (k < 0 || k >= int(osdGraphScale.z)) continue;
-        const float4 c0 = osdGraphCols[3 * k], c1 = osdGraphCols[3 * k + 1];
+        if (k < 0 || k >= int(curGraphScale.z)) continue;
+        const float4 c0 = osdGraphCols[curGraphOff + 3 * k], c1 = osdGraphCols[curGraphOff + 3 * k + 1];
         const uint bits = uint(c1.w);
         if ((bits & 1u) == 0u) continue;
         const bool ah = (bits & 256u) != 0u, ac = (bits & 8u) != 0u;
-        const float x0 = osdGraphA.x + float(k), xs = x0 + c1.x, hw = osdGraphStyle.x * 0.5;
+        const float x0 = curGraphA.x + float(k), xs = x0 + c1.x, hw = curGraphStyle.x * 0.5;
         const float2 ys = OsdGraphSegY(k);
         const float cvS = OsdCapCov(pix, float2(x0, ys.x), float2(x0 + 1.0, ys.y), hw);
         if (ah || ac) covA = max(covA, cvS); else covW = max(covW, cvS);
@@ -1131,7 +1134,7 @@ float OsdGraphLineWA(float2 pix, out float covA) {
         // P898: a spike (amber) column is SOLID: amber from its line down to the floor, + half the line width (no notch at the foot)
         // P901: the floor is the column's latched run floor (c2.x = the run's start level, data): no column walk, no fallback
         if ((ah || ac) && d == 0) {
-            const float yb = OsdGraphY(osdGraphCols[3 * k + 2].x);
+            const float yb = OsdGraphY(osdGraphCols[curGraphOff + 3 * k + 2].x);
             const float yf = lerp(ys.x, ys.y, saturate(pix.x - x0));
             covA = max(covA, saturate(pix.y + 0.5 - yf) * saturate(yb + hw + 0.5 - pix.y));
         }
@@ -1140,7 +1143,7 @@ float OsdGraphLineWA(float2 pix, out float covA) {
 }
 // P884 / P886: one graph A pixel (PushMpcOsdGraph.h OsdGraphDraw mirrors it): faint 2x / 3x (Dim 30 %, skipped within 2 px x scale of
 // the top), fill (P886: vertical gradient in the line colour, strongest just under the line, fading to 0 at A's bottom) + band 30 % in
-// LINEAR light (gamma 2.2), dashed target (Dim 85 %, 4 on / 4 off x px scale osdGraphStyle.z; P886: on the line's own y, masked by 2 x
+// LINEAR light (gamma 2.2), dashed target (Dim 85 %, 4 on / 4 off x px scale curGraphStyle.z; P886: on the line's own y, masked by 2 x
 // the line's coverage so the line hides it where it lies on it), then the line; 2x / 3x snapped to a pixel centre; held amber = bit 256
 // P888: the fill's depth r has ONE reference for every column (the target's y, else half the top), not the column's own line, and the
 // fill is always the text colour: a spike column's fill equals its neighbours' (P886's darker stripe under each spike is gone)
@@ -1148,23 +1151,23 @@ float OsdGraphLineWA(float2 pix, out float covA) {
 // fill / band blended in linear light through PqEotf / PqOetf; the 2x / 3x lines, the dashed target and the line lerp in the signal
 // domain (encoded PQ), as the glyph edges of OsdApply. The SDR branch (pq = false) is the P884-P901 text, unchanged.
 float3 OsdGraphInkPq(uint c) { return c == 0u ? PqOetf(float3(203.0, 203.0, 203.0) / 10000.0) : PqOetf(mul(M709to2020, pow(saturate(osdPal[c].rgb / 0.93), 2.2)) * (203.0 / 10000.0)); }
-// G3 (layout A): the 90 s fps line, osdGraphStyle.w = 1 (PushMpcOsdGraph.h OsdGraphSecGR / OsdGraphDrawSec mirror it): t3 element 3 j =
-// { fps (clamped to the top), red, 0, 0 } per second j (oldest first, n = osdGraphScale.z; newest at the right: slot j + 90 - n),
-// x = A.x + (slot + 0.5) x width / 90, y = OsdGraphY(fps) (osdGraphScale.x = the top fps); green = capsules between neighbouring
+// G3 (layout A): the 90 s fps line, curGraphStyle.w = 1 (PushMpcOsdGraph.h OsdGraphSecGR / OsdGraphDrawSec mirror it): t3 element 3 j =
+// { fps (clamped to the top), red, 0, 0 } per second j (oldest first, n = curGraphScale.z; newest at the right: slot j + 90 - n),
+// x = A.x + (slot + 0.5) x width / 90, y = OsdGraphY(fps) (curGraphScale.x = the top fps); green = capsules between neighbouring
 // seconds, red = a full-height tick (line width) at a red second's x; coverage kept apart, red over green, signal-domain lerp
-float OsdGraphSecX(int j) { return osdGraphA.x + (float(j) + 90.0 - osdGraphScale.z + 0.5) * (osdGraphA.z - osdGraphA.x) / 90.0; }
+float OsdGraphSecX(int j) { return curGraphA.x + (float(j) + 90.0 - curGraphScale.z + 0.5) * (curGraphA.z - curGraphA.x) / 90.0; }
 float OsdGraphSecGR(float2 pix, out float covR) {
     covR = 0.0; float covG = 0.0;
-    const float hw = osdGraphStyle.x * 0.5, dx = (osdGraphA.z - osdGraphA.x) / 90.0;
-    const int n = int(osdGraphScale.z), i = int(floor((pix.x - osdGraphA.x) / dx)) - 90 + n;
+    const float hw = curGraphStyle.x * 0.5, dx = (curGraphA.z - curGraphA.x) / 90.0;
+    const int n = int(curGraphScale.z), i = int(floor((pix.x - curGraphA.x) / dx)) - 90 + n;
     [unroll] for (int d = -1; d <= 1; ++d) {
         const int j = i + d;
         if (j < 0 || j >= n) continue;
         const int k = min(j + 1, n - 1);
-        const float4 c0 = osdGraphCols[3 * j];
+        const float4 c0 = osdGraphCols[curGraphOff + 3 * j];
         const float x = OsdGraphSecX(j), y = OsdGraphY(c0.x);
-        covG = max(covG, OsdCapCov(pix, float2(x, y), float2(OsdGraphSecX(k), OsdGraphY(osdGraphCols[3 * k].x)), hw));
-        if (c0.y > 0.5) covR = max(covR, OsdSegCov(pix, float2(x, OsdGraphY(osdGraphScale.x)), float2(x, OsdGraphY(0.0)), hw));
+        covG = max(covG, OsdCapCov(pix, float2(x, y), float2(OsdGraphSecX(k), OsdGraphY(osdGraphCols[curGraphOff + 3 * k].x)), hw));
+        if (c0.y > 0.5) covR = max(covR, OsdSegCov(pix, float2(x, OsdGraphY(curGraphScale.x)), float2(x, OsdGraphY(0.0)), hw));
     }
     return covG;
 }
@@ -1173,25 +1176,25 @@ float3 OsdGraphDrawSec(float3 rgb, float2 pix, float3 kG, float3 kR) {
     rgb = lerp(rgb, kG, covG);
     return lerp(rgb, kR, covR);
 }
-// G4 (layout C): the per-frame frame-time line, osdGraphStyle.w = 2 (PushMpcOsdGraph.h OsdGraphFrmLo / OsdGraphDrawFrm mirror it): t3
+// G4 (layout C): the per-frame frame-time line, curGraphStyle.w = 2 (PushMpcOsdGraph.h OsdGraphFrmLo / OsdGraphDrawFrm mirror it): t3
 // element 3 j = { ms (clamped to the top), x px of the interval end, 0, 0 } oldest first; binary search for the first x >= pix.x - (hw + 1),
 // capsules (j - 1, j) while x(j - 1) <= pix.x + hw + 1 (<= 64); amber when the larger end > 1.5 x target; dashed target / 2x guides under
 int OsdGraphFrmLo(int n, float xl) {
     int lo = 0, hi = n;
     [loop] for (int s = 0; s < 11; ++s) {
-        if (lo < hi) { const int m = (lo + hi) / 2; if (osdGraphCols[3 * m].y < xl) lo = m + 1; else hi = m; }
+        if (lo < hi) { const int m = (lo + hi) / 2; if (osdGraphCols[curGraphOff + 3 * m].y < xl) lo = m + 1; else hi = m; }
     }
     return lo;
 }
 float3 OsdGraphDrawFrm(float3 rgb, float2 pix, float3 kG, float3 kA, float3 kD) {
-    const int n = int(osdGraphScale.z);
-    const float hw = osdGraphStyle.x * 0.5, r = hw + 1.0, am = 1.5 * osdGraphScale.y, s = osdGraphStyle.z, tw = max(1.0, round(s));
+    const int n = int(curGraphScale.z);
+    const float hw = curGraphStyle.x * 0.5, r = hw + 1.0, am = 1.5 * curGraphScale.y, s = curGraphStyle.z, tw = max(1.0, round(s));
     const int lo = OsdGraphFrmLo(n, pix.x - r);
     float covG = 0.0, covA = 0.0; bool go = true;
     [loop] for (int d = 0; d < 64; ++d) {
         const int j = max(lo, 1) + d;
         if (go && j < n) {
-            const float4 p = osdGraphCols[3 * (j - 1)], q = osdGraphCols[3 * j];
+            const float4 p = osdGraphCols[curGraphOff + 3 * (j - 1)], q = osdGraphCols[curGraphOff + 3 * j];
             if (p.y > pix.x + r) go = false;
             else {
                 const float c = OsdCapCov(pix, float2(p.y, OsdGraphY(p.x)), float2(q.y, OsdGraphY(q.x)), hw);
@@ -1200,33 +1203,33 @@ float3 OsdGraphDrawFrm(float3 rgb, float2 pix, float3 kG, float3 kA, float3 kD) 
         }
     }
     [unroll] for (int m = 1; m <= 2; ++m) {
-        const float yt = floor(OsdGraphY(float(m) * osdGraphScale.y)) + 0.5;
-        const float ct = (fmod(pix.x - osdGraphA.x, 8.0 * s) < 4.0 * s ? 1.0 : 0.0) * saturate(saturate(tw * 0.5 + 0.5 - abs(pix.y - yt)) - 2.0 * max(covG, covA)) * 0.85;
+        const float yt = floor(OsdGraphY(float(m) * curGraphScale.y)) + 0.5;
+        const float ct = (fmod(pix.x - curGraphA.x, 8.0 * s) < 4.0 * s ? 1.0 : 0.0) * saturate(saturate(tw * 0.5 + 0.5 - abs(pix.y - yt)) - 2.0 * max(covG, covA)) * 0.85;
         rgb = lerp(rgb, kD, ct);
     }
     rgb = lerp(rgb, kG, covG);
     return lerp(rgb, kA, covA);
 }
 float3 OsdGraphDrawPq(float3 rgb, float2 pix) {
-    if (osdGraphStyle.w > 1.5) return OsdGraphDrawFrm(rgb, pix, OsdGraphInkPq(6u), OsdGraphInkPq(2u), OsdGraphInkPq(1u));
-    if (osdGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, OsdGraphInkPq(6u), OsdGraphInkPq(7u));
-    const int i = int(floor(pix.x - osdGraphA.x));
-    if (i < 0 || i >= int(osdGraphScale.z)) return rgb;
-    const float4 c0 = osdGraphCols[3 * i], c1 = osdGraphCols[3 * i + 1];
+    if (curGraphStyle.w > 1.5) return OsdGraphDrawFrm(rgb, pix, OsdGraphInkPq(6u), OsdGraphInkPq(2u), OsdGraphInkPq(1u));
+    if (curGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, OsdGraphInkPq(6u), OsdGraphInkPq(7u));
+    const int i = int(floor(pix.x - curGraphA.x));
+    if (i < 0 || i >= int(curGraphScale.z)) return rgb;
+    const float4 c0 = osdGraphCols[curGraphOff + 3 * i], c1 = osdGraphCols[curGraphOff + 3 * i + 1];
     const uint bits = uint(c1.w);
-    const float s = osdGraphStyle.z, tw = max(1.0, round(s));
+    const float s = curGraphStyle.z, tw = max(1.0, round(s));
     const float3 k0 = OsdGraphInkPq(0u), k1 = OsdGraphInkPq(1u), k2 = OsdGraphInkPq(2u);
     float covA; const float covW = OsdGraphLineWA(pix, covA);
     if ((bits & 1u) != 0u) {
         [unroll] for (int m = 2; m <= 3; ++m) {
             const float ym = floor(OsdGraphY(float(m) * c1.y)) + 0.5;
-            if (ym - OsdGraphY(osdGraphScale.x) < 2.0 * s) continue;
+            if (ym - OsdGraphY(curGraphScale.x) < 2.0 * s) continue;
             rgb = lerp(rgb, k1, saturate(tw * 0.5 + 0.5 - abs(pix.y - ym)) * 0.3);
         }
         const bool ac = (bits & 8u) != 0u;
         const float2 ys = OsdGraphSegY(i);
-        const float yf = lerp(ys.x, ys.y, saturate(pix.x - osdGraphA.x - float(i))), yr = OsdGraphY(c1.y > 0.0 ? c1.y : 0.5 * osdGraphScale.x);
-        const float rf = saturate((osdGraphA.w - pix.y) / max(osdGraphA.w - yr, 1.0));
+        const float yf = lerp(ys.x, ys.y, saturate(pix.x - curGraphA.x - float(i))), yr = OsdGraphY(c1.y > 0.0 ? c1.y : 0.5 * curGraphScale.x);
+        const float rf = saturate((curGraphA.w - pix.y) / max(curGraphA.w - yr, 1.0));
         const float cf = saturate(pix.y + 0.5 - yf) * rf * rf * 0.03;
         const float cb = (bits & 4u) != 0u ? saturate(min(pix.y + 0.5, OsdGraphY(c0.y)) - max(pix.y - 0.5, OsdGraphY(c0.z))) * 0.3 : 0.0;
         if (cf + cb > 0.0) {
@@ -1236,31 +1239,31 @@ float3 OsdGraphDrawPq(float3 rgb, float2 pix) {
             rgb = PqOetf(lin);
         }
         const float yt = OsdGraphY(c1.y);
-        const float ct = (fmod(pix.x - osdGraphA.x, 8.0 * s) < 4.0 * s ? 1.0 : 0.0) * saturate(saturate(tw * 0.5 + 0.5 - abs(pix.y - yt)) - 2.0 * max(covW, covA)) * 0.85;
+        const float ct = (fmod(pix.x - curGraphA.x, 8.0 * s) < 4.0 * s ? 1.0 : 0.0) * saturate(saturate(tw * 0.5 + 0.5 - abs(pix.y - yt)) - 2.0 * max(covW, covA)) * 0.85;
         rgb = lerp(rgb, k1, ct);
     }
     rgb = lerp(rgb, k0, covW);
     return lerp(rgb, k2, covA);
 }
 float3 OsdGraphDraw(float3 rgb, float2 pix) {
-    if (osdGraphStyle.w > 1.5) return OsdGraphDrawFrm(rgb, pix, osdPal[6].rgb, osdPal[2].rgb, osdPal[1].rgb);
-    if (osdGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, osdPal[6].rgb, osdPal[7].rgb);
-    const int i = int(floor(pix.x - osdGraphA.x));
-    if (i < 0 || i >= int(osdGraphScale.z)) return rgb;
-    const float4 c0 = osdGraphCols[3 * i], c1 = osdGraphCols[3 * i + 1];
+    if (curGraphStyle.w > 1.5) return OsdGraphDrawFrm(rgb, pix, osdPal[6].rgb, osdPal[2].rgb, osdPal[1].rgb);
+    if (curGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, osdPal[6].rgb, osdPal[7].rgb);
+    const int i = int(floor(pix.x - curGraphA.x));
+    if (i < 0 || i >= int(curGraphScale.z)) return rgb;
+    const float4 c0 = osdGraphCols[curGraphOff + 3 * i], c1 = osdGraphCols[curGraphOff + 3 * i + 1];
     const uint bits = uint(c1.w);
-    const float s = osdGraphStyle.z, tw = max(1.0, round(s));
+    const float s = curGraphStyle.z, tw = max(1.0, round(s));
     float covA; const float covW = OsdGraphLineWA(pix, covA);
     if ((bits & 1u) != 0u) {
         [unroll] for (int m = 2; m <= 3; ++m) {
             const float ym = floor(OsdGraphY(float(m) * c1.y)) + 0.5;
-            if (ym - OsdGraphY(osdGraphScale.x) < 2.0 * s) continue;
+            if (ym - OsdGraphY(curGraphScale.x) < 2.0 * s) continue;
             rgb = lerp(rgb, osdPal[1].rgb, saturate(tw * 0.5 + 0.5 - abs(pix.y - ym)) * 0.3);
         }
         const bool ac = (bits & 8u) != 0u;
         const float2 ys = OsdGraphSegY(i);
-        const float yf = lerp(ys.x, ys.y, saturate(pix.x - osdGraphA.x - float(i))), yr = OsdGraphY(c1.y > 0.0 ? c1.y : 0.5 * osdGraphScale.x);
-        const float rf = saturate((osdGraphA.w - pix.y) / max(osdGraphA.w - yr, 1.0));
+        const float yf = lerp(ys.x, ys.y, saturate(pix.x - curGraphA.x - float(i))), yr = OsdGraphY(c1.y > 0.0 ? c1.y : 0.5 * curGraphScale.x);
+        const float rf = saturate((curGraphA.w - pix.y) / max(curGraphA.w - yr, 1.0));
         const float cf = saturate(pix.y + 0.5 - yf) * rf * rf * 0.03;
         const int fc = 0, bc = ac ? 2 : 0;
         const float cb = (bits & 4u) != 0u ? saturate(min(pix.y + 0.5, OsdGraphY(c0.y)) - max(pix.y - 0.5, OsdGraphY(c0.z))) * 0.3 : 0.0;
@@ -1271,7 +1274,7 @@ float3 OsdGraphDraw(float3 rgb, float2 pix) {
             rgb = pow(lin, 1.0 / 2.2);
         }
         const float yt = OsdGraphY(c1.y);
-        const float ct = (fmod(pix.x - osdGraphA.x, 8.0 * s) < 4.0 * s ? 1.0 : 0.0) * saturate(saturate(tw * 0.5 + 0.5 - abs(pix.y - yt)) - 2.0 * max(covW, covA)) * 0.85;
+        const float ct = (fmod(pix.x - curGraphA.x, 8.0 * s) < 4.0 * s ? 1.0 : 0.0) * saturate(saturate(tw * 0.5 + 0.5 - abs(pix.y - yt)) - 2.0 * max(covW, covA)) * 0.85;
         rgb = lerp(rgb, osdPal[1].rgb, ct);
     }
     rgb = lerp(rgb, osdPal[0].rgb, covW);
@@ -1285,7 +1288,12 @@ float3 OsdApply(float3 rgb, float2 pix, bool pq) {
     const float3 white = pq ? PqOetf(float3(203.0, 203.0, 203.0) / 10000.0) : float3(0.93, 0.93, 0.93);
     rgb = OsdPanel(rgb, pq);
     // P879: graph A (the rect lies below the last text row, so the text path never sees graph pixels); P905: on PQ outputs too
-    if (osdGraphScale.w > 0.5 && pix.x >= osdGraphA.x && pix.x < osdGraphA.z && pix.y >= osdGraphA.y && pix.y < osdGraphA.w) {
+    // G5: graph 1 or the stacked box's graph 2; ONE draw call site (two inlined copies broke CS_RGB2P010_UV's unrolled 6-tap loop)
+    const bool g1 = osdGraphScale.w > 0.5 && pix.x >= osdGraphA.x && pix.x < osdGraphA.z && pix.y >= osdGraphA.y && pix.y < osdGraphA.w;
+    const bool g2 = !g1 && osdGraphScale2.w > 0.5 && pix.x >= osdGraphA2.x && pix.x < osdGraphA2.z && pix.y >= osdGraphA2.y && pix.y < osdGraphA2.w;
+    if (g1 || g2) {
+        curGraphA = g2 ? osdGraphA2 : osdGraphA; curGraphScale = g2 ? osdGraphScale2 : osdGraphScale; curGraphStyle = g2 ? osdGraphStyle2 : osdGraphStyle;
+        curGraphOff = g2 ? 3 * int(osdGraphScale.z) : 0;
         return pq ? OsdGraphDrawPq(rgb, pix) : OsdGraphDraw(rgb, pix);
     }
     const float lx = (pix.x - osdText.x) / osdText.z, lyAll = (pix.y - osdText.y) / osdText.z;
@@ -3117,7 +3125,7 @@ private:
     // P864: the palette, P871: the style, P879: graph params last; P882: the struct and its packing (OsdCbFill) live in PushMpcOsdText.h,
     // shared with osd_picture's GPU path (the real PS_RGB)
     using OsdCb = pm::OsdCb;
-    static_assert(sizeof(OsdCb) / 16 == 927, "the HLSL cbuffer O: 3 + 102 + 10 + 800 + 8 + osdStyle + osdGraphA / Scale / Style = 927 float4s");
+    static_assert(sizeof(OsdCb) / 16 == 930, "the HLSL cbuffer O: 3 + 102 + 10 + 800 + 8 + osdStyle + osdGraphA / Scale / Style + G5's A2 / Scale2 / Style2 = 930 float4s");
     static_assert(sizeof(OsdGraphGeom) == 3 * 16, "OsdCb graphA / graphScale / graphStyle = OsdGraphGeom (PushMpcOsdGraph.h)");
     // P879: the last 64 osdChars glyph slots are reserved for the graph's axis labels (R3a: 8 labels; Stats uses about 9 x 80 of 1600)
     static constexpr int kOsdGraphLabelSlots = 64;
@@ -3762,9 +3770,9 @@ HRESULT CPushMpcFilter::CreateDevice(UINT preferredIndex)
         dev->CreateBuffer(&obd, nullptr, &m_cbOsd);
         BuildOsdAtlas(dev.Get());
         {   // P902: t3 (graph A columns), the same layout osd_picture binds: R32G32B32A32_FLOAT buffer SRV, 3 float4 per column
-            D3D11_BUFFER_DESC gd{}; gd.ByteWidth = UINT(kOsdGraphGpuColsMax * sizeof(OsdGraphGpuCol)); gd.Usage = D3D11_USAGE_DEFAULT; gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_BUFFER_DESC gd{}; gd.ByteWidth = UINT(kOsdGraphGpuT3Max * sizeof(OsdGraphGpuCol)); gd.Usage = D3D11_USAGE_DEFAULT; gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
             D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-            sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = UINT(kOsdGraphGpuColsMax * (sizeof(OsdGraphGpuCol) / 16));
+            sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = UINT(kOsdGraphGpuT3Max * (sizeof(OsdGraphGpuCol) / 16));   // G5: two stacked graphs
             if (FAILED(dev->CreateBuffer(&gd, nullptr, &m_osdGraphBuf)) || FAILED(dev->CreateShaderResourceView(m_osdGraphBuf.Get(), &sv, &m_osdGraphSrv))) {
                 m_osdGraphBuf.Reset(); m_osdGraphSrv.Reset(); Log("OSD: the graph column buffer could not be made: no graph in the status box");
             }

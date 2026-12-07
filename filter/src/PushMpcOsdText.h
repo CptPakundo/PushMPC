@@ -809,11 +809,20 @@ struct OsdLayout {
     float graph[4] = {}, graphA[4] = {}, graphB[4] = {}, graphC[4] = {}, graphD[4] = {};
     int graphCols = 0, graphBins = 0;
     float contentW = 0.0f;                    // P907: box width less 2 pads (output px): the value OsdWidthLatch keeps
+    // G5 (stacked = the detailed Stats box with BOTH graphs; graphB / C / D stay zero): graphA = the TOP graph (per-frame frame time),
+    // bot = the 90 s line below it; reserved text room (drawn by later rounds): stats = the stats-line row above the top graph (block
+    // width), topT / botT = a time-axis label row under each graph (the graph's x range), topV / botV = a value-label column right of
+    // each graph (B's x range: target / 2x "ms", top / 0 "fps"; the graph's y range); the label gutter left of the graphs as before.
+    float stackStats[4] = {}, stackTopT[4] = {}, stackTopV[4] = {}, stackBot[4] = {}, stackBotT[4] = {}, stackBotV[4] = {};
 };
 // P878: U = one text line height (0.022 x output height). The block: gap .25 U + A + gap .25 U + C .6 U + gap .25 U + D .4 U;
 // OsdGraphBlockH(h) = the spec's 5.75 U with A = 4 U (aU = 3 gives the open-question-6 variant).
 inline float OsdGraphU(unsigned h) { return float(h) * 0.022f; }
 inline float OsdGraphBlockH(unsigned h, float aU = 4.0f) { return (aU + 1.75f) * OsdGraphU(h); }
+// G5: the stacked block: gap .25 U + stats row + top graph 4 U + time row + gap .25 U + bottom graph 3 U + time row + gap .25 U; a
+// label row = one text row pitch in output px (kOsdRowPitch1080 = 26 at 1080p: the text cell U plus its row gap)
+inline float OsdGraphLabelRowH(unsigned h) { return std::round(kOsdRowPitch1080 * float(h) / 1080.0f); }
+inline float OsdGraphStackH(unsigned h) { return std::round(0.25f * OsdGraphU(h)) * 3.0f + std::round(4.0f * OsdGraphU(h)) + std::round(3.0f * OsdGraphU(h)) + 3.0f * OsdGraphLabelRowH(h); }
 // P873: right = the top-right corner (the user's setting; top-left default): the same box mirrored, its right edge one margin
 // from the output's right edge; y, size, padding and style are the same as top-left
 // P878: graphH (output px, 0 = no graph = exactly the old layout) grows the box by graphH below the last text row; A's height =
@@ -830,7 +839,7 @@ inline float OsdGraphAWidth(unsigned w, unsigned h, float cellH, float gGut, flo
     return std::max(std::round(8.0f * U), std::min(std::round(716.0f * float(h) / 1080.0f), fit));
 }
 inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const float (*glyph)[2], float cellH, unsigned w, unsigned h, bool right = false,
-                              float graphH = 0.0f, float minContentW = 0.0f)
+                              float graphH = 0.0f, float minContentW = 0.0f, bool stacked = false)
 {
     OsdLayout o;
     float widest = 0.0f;
@@ -873,7 +882,16 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
         const float bw = o.box[2] - o.box[0];
         o.box[2] = float(w) - margin; o.box[0] = o.box[2] - bw; o.text[0] = o.box[0] + pad;
     }
-    if (hasGraph) {   // P878: x from one rounded origin (the text's left edge)
+    if (hasGraph && stacked) {   // G5: the stacked block (OsdGraphStackH); the bottom graph takes the remainder of graphH
+        const float x0 = std::round(o.text[0]), ax0 = x0 + gGut, ax1 = ax0 + gAw, bx0 = ax1 + gGap, bx1 = bx0 + gBw;
+        const float rowH = OsdGraphLabelRowH(h), tH = std::round(4.0f * U), bH = std::max(1.0f, std::round(graphH - 3.0f * gGap - 3.0f * rowH - tH));
+        const float sy0 = gTop + gGap, ty0 = sy0 + rowH, ty1 = ty0 + tH, by0 = ty1 + rowH + gGap, by1 = by0 + bH;
+        const float r[8][4] = { { x0, gTop, bx1, by1 + rowH + gGap }, { ax0, ty0, ax1, ty1 }, { x0, sy0, bx1, ty0 }, { ax0, ty1, ax1, ty1 + rowH },
+                                { bx0, ty0, bx1, ty1 }, { ax0, by0, ax1, by1 }, { ax0, by1, ax1, by1 + rowH }, { bx0, by0, bx1, by1 } };
+        float* dst[8] = { o.graph, o.graphA, o.stackStats, o.stackTopT, o.stackTopV, o.stackBot, o.stackBotT, o.stackBotV };
+        for (int i = 0; i < 8; ++i) for (int j = 0; j < 4; ++j) dst[i][j] = r[i][j];
+        o.graphCols = int(gAw);
+    } else if (hasGraph) {   // P878: x from one rounded origin (the text's left edge)
         const float x0 = std::round(o.text[0]), ax0 = x0 + gGut, ax1 = ax0 + gAw, bx0 = ax1 + gGap, bx1 = bx0 + gBw;
         const float ay0 = gTop + gGap, ay1 = ay0 + gAh, cy0 = ay1 + gGap, cy1 = cy0 + gCh, dy0 = cy1 + gGap, dy1 = dy0 + gDh;
         const float r[5][4] = { { x0, gTop, bx1, dy1 }, { ax0, ay0, ax1, ay1 }, { bx0, ay0, bx1, ay1 }, { ax0, cy0, ax1, cy1 }, { ax0, dy0, ax1, dy1 } };
@@ -907,11 +925,14 @@ inline std::vector<std::wstring> OsdSplit(const std::wstring& t)
 // GPU path (the real PS_RGB) fill it with the same code: box, text, params (glyphs, atlas w, cell h, lines), glyph atlas table,
 // per-line (first, count), glyphs (2 per float4: start, glyph + 256 x colour), palette, style, then the graph params (P879).
 struct OsdCb { float box[4], text[4], params[4], glyph[kOsdAtlasGlyphs][4], lines[kOsdCbLines][4], chars[kOsdCbLines * kOsdLineChars / 2][4],
-               pal[int(OsdCol::Count)][4], style[4], graphA[4], graphScale[4], graphStyle[4]; };
-static_assert(sizeof(OsdCb) / 16 == 927 && sizeof(OsdGraphGeom) == 3 * 16, "OsdCb = the HLSL cbuffer O (927 float4s, G2: osdPal[8]); graph params = OsdGraphGeom");
-// fills o (zero it first: OsdCb o{}) for a visible box; graph = nullptr keeps the graph off (on = 0)
-inline void OsdCbFill(OsdCb& o, const OsdLayout& l, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH, const OsdGraphGeom* graph = nullptr)
+               pal[int(OsdCol::Count)][4], style[4], graphA[4], graphScale[4], graphStyle[4], graphA2[4], graphScale2[4], graphStyle2[4]; };
+static_assert(sizeof(OsdCb) / 16 == 930 && sizeof(OsdGraphGeom) == 3 * 16, "OsdCb = the HLSL cbuffer O (930 float4s, G2: osdPal[8], G5: graph 2); graph params = OsdGraphGeom");
+// fills o (zero it first: OsdCb o{}) for a visible box; graph = nullptr keeps the graph off (on = 0); G5: graph2 = the stacked box's
+// second graph (its t3 follows graph 1's: graph 1's scale[2] must equal its t3 element count)
+inline void OsdCbFill(OsdCb& o, const OsdLayout& l, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH, const OsdGraphGeom* graph = nullptr,
+                      const OsdGraphGeom* graph2 = nullptr)
 {
+    if (graph2) { std::memcpy(o.graphA2, graph2->a, sizeof(o.graphA2)); std::memcpy(o.graphScale2, graph2->scale, sizeof(o.graphScale2)); std::memcpy(o.graphStyle2, graph2->style, sizeof(o.graphStyle2)); }
     std::memcpy(o.box, l.box, sizeof(o.box)); std::memcpy(o.text, l.text, sizeof(o.text)); std::memcpy(o.style, l.style, sizeof(o.style));   // P871
     for (size_t i = 0; i < l.glyphs.size() && i < size_t(kOsdCbLines * kOsdLineChars); ++i) {
         o.chars[i / 2][(i & 1) * 2] = l.glyphs[i].x; o.chars[i / 2][(i & 1) * 2 + 1] = float(l.glyphs[i].glyph);

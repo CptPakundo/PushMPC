@@ -666,6 +666,8 @@ inline double OsdSecRangeTop(const std::vector<OsdSecBucket>& v)
 // clamped to the range top, red ? 1 : 0, 0, 0 }, c1 = c2 = 0 (upload / SRV as the column graph); geom scale = { topFps, 0, n, on }.
 // Top 0 (only stall seconds) -> 1: no divide by 0 in OsdGraphY and the red ticks still show.
 static_assert(OsdSecBuckets::kKeep <= kOsdGraphGpuColsMax, "t3 holds every second of the 90 s line");
+// G5 (stacked Stats box): t3 holds graph 1 (at most kOsdGraphGpuColsMax points) followed by graph 2 (the 90 s line, at most kKeep)
+constexpr unsigned kOsdGraphGpuT3Max = kOsdGraphGpuColsMax + unsigned(OsdSecBuckets::kKeep);
 struct OsdGraphBuiltSec { std::vector<OsdGraphGpuCol> t3; OsdGraphGeom geom; double topFps = 0; unsigned red = 0; };
 inline OsdGraphBuiltSec OsdGraphBuildSec(const std::vector<OsdSecBucket>& v, const float rectA[4], unsigned outH)
 {

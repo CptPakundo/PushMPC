@@ -411,7 +411,25 @@ int wmain(int argc, wchar_t** argv)
             }
         }
     }
-    const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? OsdGraphBlockH(h) : 0.0f, latchMin);
+    // G5: seq 10 = the stacked Stats box: seq 9's per-frame line (mode 2) in the top graph + seq 8's 90 s line (mode 1) below it
+    const bool stacked = graphSeq == 10;
+    const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? (stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h)) : 0.0f, latchMin, stacked);
+    if (stacked) {   // G5: every rect of the stacked block (reserved label room included), pairwise overlap + inside-the-box check
+        const std::pair<const char*, const float*> rs[8] = { { "block", lo.graph }, { "stats row", lo.stackStats }, { "top graph", lo.graphA }, { "top time row", lo.stackTopT },
+                                                            { "top value col", lo.stackTopV }, { "bottom graph", lo.stackBot }, { "bottom time row", lo.stackBotT }, { "bottom value col", lo.stackBotV } };
+        int bad = 0;
+        for (int i = 0; i < 8; ++i) {
+            const float* r = rs[i].second;
+            const bool in = r[0] >= lo.box[0] && r[1] >= lo.box[1] && r[2] <= lo.box[2] && r[3] <= lo.box[3] && r[2] > r[0] && r[3] > r[1];
+            bad += in ? 0 : 1;
+            printf("stack rect %s: %.0f,%.0f - %.0f,%.0f (%.0f x %.0f px)%s\n", rs[i].first, r[0], r[1], r[2], r[3], r[2] - r[0], r[3] - r[1], in ? "" : "  [NOT inside the box]");
+            for (int k = 1; k < i; ++k) {
+                const float* q = rs[k].second;
+                if (i > 0 && std::min(r[2], q[2]) > std::max(r[0], q[0]) && std::min(r[3], q[3]) > std::max(r[1], q[1])) { ++bad; printf("stack OVERLAP: %s x %s\n", rs[i].first, rs[k].first); }
+            }
+        }
+        printf("stack rects: %s\n", bad ? "FAIL" : "PASS (inside the box, no overlap)");
+    }
     if (latchMin > 0.0f) printf("LATCH arm: call3 drawn box width %.4f (== call2: %s), graph cols %d\n", lo.box[2] - lo.box[0],
                                 std::fabs((lo.box[2] - lo.box[0]) - (2.0f * 0.35f * cellH * OsdScale(h, cellH) + latchMin)) < 1e-3f ? "yes" : "NO", lo.graphCols);
     std::vector<OsdGraphGpuCol> gcols; OsdGraphGeom ggeom;
@@ -420,7 +438,8 @@ int wmain(int argc, wchar_t** argv)
     bool liveArm = false;
     { char pv[8] = {}; size_t pn = 0; liveArm = getenv_s(&pn, pv, sizeof pv, "PM_P902_LIVE") == 0 && pn > 1 && pv[0] == '1'; }
     std::unique_ptr<OsdGraphLive<>> liveG; int64_t liveNow = 0; double liveF = 0.0;
-    if (graphSeq == 8 && lo.graphCols > 0) {
+    std::vector<OsdGraphGpuCol> gcols2; OsdGraphGeom ggeom2;   // G5: the stacked box's graph 2 (scale[3] = 0 = none)
+    if ((graphSeq == 8 || stacked) && lo.graphCols > 0) {
         // G3: layout A's 90 s line (mode 1) from OsdSecBuckets fed 95 s of 23.976 x3: real frames at (k + 0.5) / 23.976 + 0.15 ms x sin,
         // two generated between; single missed source frames (slot j 5) in s 25 / 41 / 52 / 76, two in a row (slots 12, 13) in s 35 /
         // 93 (red), FG off (no generated frames, output nominal 23.976) in s 65 / 66; a missed real frame's output slots stay empty
@@ -443,14 +462,17 @@ int wmain(int argc, wchar_t** argv)
             for (int g = 1; g <= 2; ++g) sb.Feed(B0 + std::llround((a + g / (src * 3.0)) * F), false, F, tgt);
         }
         const auto secs = sb.Snapshot();
-        const OsdGraphBuiltSec bs = OsdGraphBuildSec(secs, lo.graphA, h);
-        gcols = bs.t3; ggeom = bs.geom;
+        const float* ra = stacked ? lo.stackBot : lo.graphA;   // G5: stacked = the bottom graph
+        const OsdGraphBuiltSec bs = OsdGraphBuildSec(secs, ra, h);
+        std::vector<OsdGraphGpuCol>& gc = stacked ? gcols2 : gcols; OsdGraphGeom& gg = stacked ? ggeom2 : ggeom;
+        gc = bs.t3; gg = bs.geom;
         std::string redIdx; float mn = 1e9f, mx = 0.0f;
         for (size_t i = 0; i < bs.t3.size(); ++i) { if (bs.t3[i].c0[1] > 0.5f) redIdx += std::to_string(i) + " "; mn = std::min(mn, bs.t3[i].c0[0]); mx = std::max(mx, bs.t3[i].c0[0]); }
         printf("graph: seq 8 (90 s line, mode %.0f), A %.0f,%.0f - %.0f,%.0f, buckets fed %llu, shown n %zu, top %.0f fps, plotted min %.3f max %.3f, red %u at: %s, line %.2f px\n",
-               ggeom.style[3], lo.graphA[0], lo.graphA[1], lo.graphA[2], lo.graphA[3], (unsigned long long)sb.count.load(), bs.t3.size(), bs.topFps, mn, mx, bs.red,
-               redIdx.c_str(), ggeom.style[0]);
-    } else if (graphSeq == 9 && lo.graphCols > 0) {
+               gg.style[3], ra[0], ra[1], ra[2], ra[3], (unsigned long long)sb.count.load(), bs.t3.size(), bs.topFps, mn, mx, bs.red,
+               redIdx.c_str(), gg.style[0]);
+    }
+    if ((graphSeq == 9 || stacked) && lo.graphCols > 0) {
         // G4: layout C's per-frame frame-time line (mode 2), the P910 mock's data: real frames at (k + 0.5) / 23.976 + 0.15 ms x sin, two
         // generated between (targetUs 13903); FG off (real only, targetUs 41708) after real frames in s 33 / 34; one missed real frame
         // (slot j 5) in s 36 (its output slots stay empty: one 55.6 ms interval); now = 37 s, window 33 .. 37 s
@@ -477,7 +499,9 @@ int wmain(int argc, wchar_t** argv)
                "amber points %u, clamped %u, cut %u, first x %.3f, last x %.3f, inset %.3f px, line %.2f px\n",
                ggeom.style[3], lo.graphA[0], lo.graphA[1], lo.graphA[2], lo.graphA[3], fr.size(), bf.t3.size(), bf.targetMs, bf.topMs, bf.maxMs,
                bf.amber, bf.clamped, bf.cut, bf.t3.empty() ? 0.0f : bf.t3.front().c0[1], bf.t3.empty() ? 0.0f : bf.t3.back().c0[1], ggeom.style[1], ggeom.style[0]);
-    } else if (graphSeq > 0 && lo.graphCols > 0) {
+        if (stacked) printf("stack: graph 1 n (scale.z) %.0f == t3 points %zu: %s; graph 2 t3 offset %zu elements, t3 total %zu points (max %u)\n", ggeom.scale[2],
+                            gcols.size(), size_t(ggeom.scale[2]) == gcols.size() ? "yes" : "NO", 3 * gcols.size(), gcols.size() + gcols2.size(), kOsdGraphGpuT3Max);
+    } else if (graphSeq > 0 && graphSeq != 8 && lo.graphCols > 0) {
         const double F = 1e7; const int64_t B0 = 1000000000;
         auto Q = [&](double t) { return B0 + int64_t(std::llround(t * F)); };
         std::vector<OsdFrameSample> fr;
@@ -581,8 +605,8 @@ int wmain(int argc, wchar_t** argv)
     const float labelColX = lo.text[0] + float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1] * lo.text[2];
     // P882: the picture under the box, kept for the GPU path; PM_P882_PERTURB=1 = the comparator's known-answer arm (CPU line +1 px)
     const std::vector<uint8_t> bg = img;
-    OsdGraphGeom gcpu = ggeom;
-    { char pv[8] = {}; size_t pn = 0; if (getenv_s(&pn, pv, sizeof pv, "PM_P882_PERTURB") == 0 && pn > 1 && pv[0] == '1') { gcpu.style[0] += 1.0f; printf("PERTURB: CPU graph line +1 px (known-answer arm)\n"); } }
+    OsdGraphGeom gcpu = ggeom, gcpu2 = ggeom2;
+    { char pv[8] = {}; size_t pn = 0; if (getenv_s(&pn, pv, sizeof pv, "PM_P882_PERTURB") == 0 && pn > 1 && pv[0] == '1') { gcpu.style[0] += 1.0f; gcpu2.style[0] += 1.0f; printf("PERTURB: CPU graph line +1 px (known-answer arm)\n"); } }
     float gpal[int(OsdCol::Count)][3];   // P884: osdPal in this buffer's BGR order, for OsdGraphDraw
     for (int i = 0; i < int(OsdCol::Count); ++i) for (int k = 0; k < 3; ++k) gpal[i][k] = kOsdPalette[i][2 - k];
     std::vector<float> oldLab, newLab; size_t boxPx = 0, capHits = 0;
@@ -599,9 +623,11 @@ int wmain(int argc, wchar_t** argv)
                 const float oldY = yLin(c[0] * 0.4f, c[1] * 0.4f, c[2] * 0.4f);
                 ++boxPx; capHits += OsdPanelSdr(c) ? 1 : 0;
                 // P879: graph A, as the shader's OsdApply (after the panel, before the text; SDR): CPU mirror OsdGraphLine
-                if (ggeom.scale[3] > 0.5f && px >= ggeom.a[0] && px < ggeom.a[2] && py >= ggeom.a[1] && py < ggeom.a[3]) {
-                    OsdGraphDraw(gcpu, gcols, gpal, px, py, c);   // P884: the whole graph pixel (2x / 3x, fill, band, target, line)
-                    hIn[size_t(y) * w + x] = 2;   // P905: a graph pixel (class G of the HDR mirror; no SDR value depends on it)
+                const bool in1 = ggeom.scale[3] > 0.5f && px >= ggeom.a[0] && px < ggeom.a[2] && py >= ggeom.a[1] && py < ggeom.a[3];
+                const bool in2 = !in1 && ggeom2.scale[3] > 0.5f && px >= ggeom2.a[0] && px < ggeom2.a[2] && py >= ggeom2.a[1] && py < ggeom2.a[3];   // G5
+                if (in1 || in2) {
+                    OsdGraphDraw(in1 ? gcpu : gcpu2, in1 ? gcols : gcols2, gpal, px, py, c);   // P884: the whole graph pixel (2x / 3x, fill, band, target, line)
+                    hIn[size_t(y) * w + x] = in1 ? 2 : 3;   // P905: a graph pixel (class G of the HDR mirror; no SDR value depends on it); G5: 3 = graph 2
                     p[0] = uint8_t(c[0] * 255.0f + 0.5f); p[1] = uint8_t(c[1] * 255.0f + 0.5f); p[2] = uint8_t(c[2] * 255.0f + 0.5f);
                     continue;
                 }
@@ -682,16 +708,17 @@ int wmain(int argc, wchar_t** argv)
             const bool geq = std::memcmp(cb->graphA, ggeom.a, 16) == 0 && std::memcmp(cb->graphScale, ggeom.scale, 16) == 0 && std::memcmp(cb->graphStyle, ggeom.style, 16) == 0;
             printf("LIVE arm (OsdCbFillLive): graph %s, upload %s, t3 %zu cols, live t3 bytes == BuildA t3: %s, geom == BuildA geom: %s\n",
                    graphSeq > 0 ? "on" : "off", upload ? "yes" : "no", t3live.size(), t3eq ? "yes" : "NO", geq ? "yes" : "NO");
-        } else if (!lo.lines.empty()) OsdCbFill(*cb, lo, glyph, float(aw), cellH, ggeom.scale[3] > 0.5f ? &ggeom : nullptr);
+        } else if (!lo.lines.empty()) OsdCbFill(*cb, lo, glyph, float(aw), cellH, ggeom.scale[3] > 0.5f ? &ggeom : nullptr, ggeom2.scale[3] > 0.5f ? &ggeom2 : nullptr);
         std::vector<uint8_t> gpu;
-        const std::vector<OsdGraphGpuCol>& gpuT3 = liveArm ? t3live : gcols;
+        std::vector<OsdGraphGpuCol> gpuT3 = liveArm ? t3live : gcols;
+        gpuT3.insert(gpuT3.end(), gcols2.begin(), gcols2.end());   // G5: graph 2's points after graph 1's
         if (!GpuRender(src, *cb, atlas, aw, gpuT3.empty() ? nullptr : &gpuT3, bg, w, h, gpu, dev, L"")) { printf("GPU FAIL: %s\n", dev.c_str()); return 6; }
         SavePng(named(L"-gpu", L".png"), gpu, w, h);
         // the comparison: per pixel max |diff| over channels; heat = x32 (gain), red; regions: frame, box rect, graph A rect
         std::vector<uint8_t> heat(size_t(w) * h * 3, 0);
         struct Reg { const char* name; float r[4]; int maxAbs = 0; size_t over2 = 0, n = 0; std::vector<size_t> hist = std::vector<size_t>(8, 0); };
-        Reg regs[3] = { { "frame", { 0, 0, float(w), float(h) } }, { "box", { lo.box[0], lo.box[1], lo.box[2], lo.box[3] } },
-                        { "graphA", { ggeom.a[0], ggeom.a[1], ggeom.a[2], ggeom.a[3] } } };
+        Reg regs[4] = { { "frame", { 0, 0, float(w), float(h) } }, { "box", { lo.box[0], lo.box[1], lo.box[2], lo.box[3] } },
+                        { "graphA", { ggeom.a[0], ggeom.a[1], ggeom.a[2], ggeom.a[3] } }, { "graph2", { ggeom2.a[0], ggeom2.a[1], ggeom2.a[2], ggeom2.a[3] } } };
         for (UINT y = 0; y < h; ++y)
             for (UINT x = 0; x < w; ++x) {
                 const size_t i = (size_t(y) * w + x) * 3; int d = 0;
@@ -756,13 +783,13 @@ int wmain(int argc, wchar_t** argv)
                 if (m > cap) for (int k = 0; k < 3; ++k) lin[k] *= cap / m;
                 const double cov = hCov[i]; const int col = hCol[i];
                 for (int k = 0; k < 3; ++k) { e[k] = PqOetfD(lin[k]); e[k] = e[k] + (ink[col][k] - e[k]) * cov; }
-                if (hIn[i] == 2) {   // P905: class G, the graph pixel as OsdGraphDrawPq (after the panel, no text)
+                if (hIn[i] >= 2) {   // P905: class G, the graph pixel as OsdGraphDrawPq (after the panel, no text); G5: 3 = graph 2
                     float gc[3] = { float(e[0]), float(e[1]), float(e[2]) };
-                    OsdGraphDrawPq(gcpu, gcols, inkF, float(i % w) + 0.5f, float(i / w) + 0.5f, gc);
+                    OsdGraphDrawPq(hIn[i] == 2 ? gcpu : gcpu2, hIn[i] == 2 ? gcols : gcols2, inkF, float(i % w) + 0.5f, float(i / w) + 0.5f, gc);
                     for (int k = 0; k < 3; ++k) e[k] = gc[k];
                 }
                 Enc2020D(e, codes);
-                const int cl = hIn[i] == 2 ? 3 : cov <= 0.0 ? 0 : cov > 0.999 ? 1 : 2; ++clsC[cl];
+                const int cl = hIn[i] >= 2 ? 3 : cov <= 0.0 ? 0 : cov > 0.999 ? 1 : 2; ++clsC[cl];
                 if (cl == 3 && std::fabs(e[0] - ink[0][0]) < 1e-6 && std::fabs(e[1] - ink[0][1]) < 1e-6 && std::fabs(e[2] - ink[0][2]) < 1e-6) gWhiteY = ho[i * 4 + 1] / 64.0;
                 if (cl == 1 && col == 0) gWhiteRef = ho[i * 4 + 1] / 64.0;
                 {   // P906 amber anchor: a full-coverage graph amber pixel's Y / Cb / Cr codes vs a full-coverage text amber pixel's
