@@ -28,6 +28,7 @@ on:
       - 'scripts/engine-tree.ps1'
       - 'scripts/engine-sdks.ps1'
       - 'scripts/ml-runtime-pin.json'
+      - 'scripts/dlssg-port-pin.json'
       - 'vsplugin/src/**'
       - 'vsplugin/CMakeLists.txt'
       - '.github/workflows/dev-build.yml'

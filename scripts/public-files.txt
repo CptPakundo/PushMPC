@@ -101,6 +101,7 @@ cmake/**
 scripts/test-vfg16-mpchc.ps1
 scripts/xess-fetch.ps1
 scripts/dlssg-port-fetch.ps1
+scripts/dlssg-port-pin.json
 scripts/helixsr-fetch.ps1
 capture/**
 scripts/pushmpc-capture.sh

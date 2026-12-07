@@ -4,8 +4,10 @@
 // path: no proxy DLL in the player's folder, no game-facing NvAPI architecture spoof (that part lives only in the
 // upstream proxy, which PushMPC never loads).
 //
-// What the port is (release 0.4.3-bugfix2 (binaries differ from 0.4.3-bugfix only by the ordinal-import fix; ABI read from 0.4.3-bugfix), read from its files; Setup fetches it, PushMPC does not redistribute it):
-//   dlssg_sm86\runtime\nvngx_dlssg.dll   NVIDIA's DLSS-G runtime 310.9.16.0, unmodified and NVIDIA-signed
+// What the port is (pinned in scripts/dlssg-port-pin.json; ABI read from 0.4.3-bugfix, whose binaries differ from
+// 0.4.3-bugfix2 only by the ordinal-import fix; Setup fetches it, PushMPC does not redistribute it):
+//   dlssg-lite\nvngx_dlssg.dll           NVIDIA's DLSS-G runtime 310.9.16.0, unmodified and NVIDIA-signed: the runtime
+//                                        package's copy (the release zip's dlssg_sm86\runtime holds the same file)
 //   dlssg_sm86\backend\sm86_backend.dll  the port's backend (MIT): Detours hooks on that runtime and on the NGX core
 //                                        (_nvngx.dll: Create/Evaluate/GetCapabilityParameters/GetFeatureRequirements)
 //                                        that route the runtime's Ada/Blackwell-only CUDA kernels to SM86 / SM75 images
@@ -88,20 +90,16 @@ inline uint32_t RouteFlagsFor(uint32_t maxGeneratedFrames, bool lite = false)
     return kRouteLoaderBase | (maxGeneratedFrames > 1 ? kRouteMultiFrame : 0u) | (lite ? kRoutePresetC : kRoutePresetA);
 }
 
-// ---- the pinned port ----
+// ---- the pinned port: one source, scripts/dlssg-port-pin.json; pushmpc/CMakeLists.txt generates dlssg_port_pin.h from it
+// (kPortVersion, kPortFolder; kPortRuntime relative to <runtime>, kPortBackend / kPortKernels
+// relative to PortRoot) ----
 struct PinnedFile { const wchar_t* rel; uint64_t size; const char* sha256; };   // sha256 lower-case hex
-constexpr const char* kPortVersion = "0.4.3-bugfix2";
-constexpr const char* kPortRepo = "sdli1995/dlssg_for_sm86";
-constexpr const char* kPortCommit = "cb1d61005d26d69d525da5f8d639ec9157a28d5c";   // tag 0.4.3-bugfix2
-constexpr const char* kRuntimeSha256 = "cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72";
-constexpr PinnedFile kPortFiles[] = {
-    { L"dlssg_sm86\\runtime\\nvngx_dlssg.dll", 7506544ull, kRuntimeSha256 },
-    { L"dlssg_sm86\\backend\\sm86_backend.dll", 2794784ull, "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb" },
-    { L"dlssg_sm86\\kernels\\fg_kernels.dll", 19995936ull, "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3" },
-};
-// where Setup puts it: <runtime>\community\dlssg-sm75\ (the folder holding dlssg_sm86\)
-inline std::filesystem::path PortRoot(const std::filesystem::path& runtimeDir) { return runtimeDir / L"community" / L"dlssg-sm75"; }
-inline std::filesystem::path PortRuntimeDir(const std::filesystem::path& runtimeDir) { return PortRoot(runtimeDir) / L"dlssg_sm86" / L"runtime"; }
+}  // namespace pmport
+#include "dlssg_port_pin.h"
+namespace pmport {
+// where Setup puts the port: <runtime>\community\dlssg-sm75\ (the folder holding dlssg_sm86\); its runtime: <runtime>\dlssg-lite
+inline std::filesystem::path PortRoot(const std::filesystem::path& runtimeDir) { return runtimeDir / kPortFolder; }
+inline std::filesystem::path PortRuntimeDir(const std::filesystem::path& runtimeDir) { return (runtimeDir / kPortRuntime.rel).parent_path(); }
 
 // the files are there with the pinned sizes (cheap: for the capability report; the hashes are checked at install)
 bool PortFilesPresent(const std::filesystem::path& runtimeDir);
@@ -114,7 +112,7 @@ struct PortState {
     bool lite = false;          // installed with preset C (FG Lite)
     std::string why;            // the result in words (log, capability reason, self-test reason)
 };
-// Once per process: verify the three files (size + SHA-256), map the NGX core from the driver (NGXCore FullPath) so
+// Once per process: verify the three files (size + SHA-256; a mismatch refuses the port), map the NGX core from the driver (NGXCore FullPath) so
 // the backend hooks it at once, map the runtime, handshake (GetInfo: ABI and the runtime SHA the backend serves),
 // install (lite = DLSS-G preset C, FG Lite; else preset A), pin both modules for the life of the process. Later calls
 // return the first result (the preset stays what the first install chose).
