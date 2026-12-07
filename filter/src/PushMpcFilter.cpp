@@ -8492,6 +8492,7 @@ private:
         // Off | <preset> (NR's own Auto) | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
         pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), pm::LoadSettings().nrPreset, s.cleanUp, s.nrPreset);
         s.nrPriority = pm::LoadSettings().nrPriority;   // NRS7: registry only until the page has its drop-down (an Apply never resets it)
+        s.hdrPin = pm::LoadSettings().hdrPin;   // HDRPIN: registry only until the page has its control (an Apply never resets it)
         s.sdrToHdr = OnOffVal(ComboSel(m_Dlg, IDC_PM_HDR));
         s.hdrBoost = pm::HdrBoost(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRBOOST), 0, 4));
         s.hdrMethod = pm::HdrMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRMETHOD), 0, 1));
