@@ -34,6 +34,7 @@
 #pragma once
 #include <windows.h>
 #include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
+#include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
 #include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include <algorithm>
 #include <cmath>
@@ -1065,6 +1066,8 @@ inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 }
 // pushcore's numbering of the upscaler (PUSHCORE_SR_METHOD_* = Upscaler - 1; Auto never reaches pushcore: RTX)
 inline uint32_t CoreSrMethod(Upscaler u) { return u == Upscaler::Auto ? 0u : uint32_t(int(u) - 1); }
+// pushcore's frame generation method (PUSHCORE_FG_* = FgMethod - 1; Auto: VFG); FG off (multiplier < 2) is none (motion rule)
+inline uint32_t CoreFg(FgMethod m, int multiplier) { return motion::activeFg(m == FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1), uint32_t(std::max(multiplier, 0))); }
 inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u ? Upscaler(int(m) + 1) : m == 6u ? Upscaler::Anime : Upscaler::Rtx; }   // 6 = PUSHCORE_SR_METHOD_PMML
 // The Intel methods' self-test numbers, which pushcore_capabilities puts in reason[] of an AVAILABLE capability ("ms4k="
 // Intel VSR / XeSS SR, "gate passed ... ms=" VPL FI): every route calls this after copying the reasons
