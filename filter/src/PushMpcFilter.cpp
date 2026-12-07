@@ -7365,7 +7365,7 @@ void CPushMpcFilter::AutoLoop()
                 if (src.nrCut != was)
                     Log(src.nrCut == 1 ? std::format("Auto: Neural Rendering Auto: hand-drawn animation measured: stays on until the next scene cut ({} cuts counted so far)", nrCuts)
                         : src.nrCut == 2 ? std::format("Auto: Neural Rendering Auto: scene cut ({} counted): switched off now (hand-drawn animation; until a settings change or the next file)", nrCuts)
-                        : std::string(was == 1 ? "Auto: Neural Rendering Auto: the hold ended before a cut (the class changed, an input changed or Auto is off): no switch-off"
+                        : std::string(was == 1 ? "Auto: Neural Rendering Auto: the hold ended before a cut (the class changed, an input changed, Neural Rendering stopped or Auto is off): no switch-off"
                                                : "Auto: Neural Rendering Auto: the switch-off ended (an input changed or Auto is off): decided again"));
             }
             // P683 (B2b-1): Auto plans under the ladder word's cost ask (pending or landed; 0 with the switch off). The multiplier hold
@@ -7685,19 +7685,22 @@ void CPushMpcFilter::AutoLoop()
         // P583 (E): a route switch re-decides the multiplier only: FG quality, upscaler and holds stay as they run (unless an input
         // changed at the same tick); the measured-cost path may change them later, paced
         if (routeDue && !inputs && next.multiplier >= 2 && cur.multiplier >= 2 && next.fgBackend == cur.fgBackend) {
-            PushCoreSettings kept = cur; kept.multiplier = next.multiplier;
+            PushCoreSettings kept = cur; kept.multiplier = pm::NrDueRouteMultiplier(nrDue, cur.multiplier, next.multiplier);   // W3c-3: no raise rides a due NR switch-off
             if (!SameGraph(kept, next)) {
-                Log(std::format("Auto ({}): only the multiplier is re-decided ({}x -> {}x); quality q{} t{} lite{}, VSR level {} and holds {} kept as they run (the plan wanted q{} t{} lite{} level {} holds {}) [P583]",
-                                routeWhy, cur.multiplier, next.multiplier, cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality, next.holdFlags));
+                Log(std::format("Auto ({}): only the multiplier is re-decided ({}x -> {}x{}); quality q{} t{} lite{}, VSR level {} and holds {} kept as they run (the plan wanted q{} t{} lite{} level {} holds {}) [P583]",
+                                routeWhy, cur.multiplier, kept.multiplier, kept.multiplier != next.multiplier ? std::format("; the plan's {}x waits: Neural Rendering's switch-off at the scene cut changes nothing else", next.multiplier) : std::string(),
+                                cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality, next.holdFlags));
                 KeepRunningSr();
-                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; c.multiplier = int(next.multiplier);
+                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; c.multiplier = int(kept.multiplier);
             }
             if (nrDue) { kept.nr = 0; c.nr = false; }   // W3c-2: the released NR switch-off rides along
             next = kept;
         }
         // W3c-2: a released NR switch-off with no input change, route switch or growth this tick: the running graph minus NR
         // only (P583 style), so it is no upgrade (IsUpgrade: nr on -> off, rest equal) and no lateral trade (equal ranks):
-        // the 7682 / 7692 / 7723 gates do not hold it, and the freed cost comes later through the paced measured-cost path
+        // the 7682 / 7692 / 7723 gates do not hold it, and the freed cost comes later through the paced measured-cost path.
+        // W3c-3: hold flags deferred by P258 do NOT ride this rebuild (kept = cur keeps the running ones): the release at the cut
+        // changes only Neural Rendering (every on-screen change is noticed); they come with the next input change or new file
         if (nrDue && !inputs && !routeDue && !growStep) {
             PushCoreSettings kept = cur; kept.nr = 0;
             const pm::Choice f = FgOf(cur);
@@ -7781,7 +7784,7 @@ void CPushMpcFilter::AutoLoop()
             why = contentChange ? "content measured in the picture (settled)" : lateral ? "measured GPU cost: over budget, lateral trade [P583]" : up ? "measured GPU cost: room for more" : IsUpgrade(next, cur) ? "measured GPU cost: over budget" : "measured GPU cost";
             m_lastCostChangeQpc = q;
         }
-        if (up && !inputs && !heldEnd) { beforeUpgrade = cur; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;
+        if (up && !inputs && !heldEnd) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nrHold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
         LogChoice(why, c);
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));

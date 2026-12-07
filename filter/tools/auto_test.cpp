@@ -37,6 +37,24 @@ static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Disp
     // W3c-2: the filter's apply-now rule (NrCutDue): due only while released (2) with NR still running
     check(NrCutDue(2, true) && !NrCutDue(2, false) && !NrCutDue(1, true) && !NrCutDue(0, true) && !NrCutDue(0, false),
           L"NR cut hold: switch-off due only released + NR still running (W3c-2)");
+    // W3c-3 (c): NR stopped during the hold (state 1, no input change): back to 0, no release even though a cut came; NR running
+    // again starts a fresh hold whose baseline is the count then (the cut during the gap does not release it)
+    {
+        NrCutHold h; const int a = h.Step(true, true, true, 4, false);
+        const int b = h.Step(true, true, false, 5, false); const bool relB = h.released;
+        const int c1 = h.Step(true, true, true, 5, false); const int c2 = h.Step(true, true, true, 5, false); const bool relC = h.released;
+        const int d1 = h.Step(true, true, true, 6, false); const bool relD = h.released;
+        const int e = h.Step(true, true, false, 6, false);   // state 2 is not reset by NR off (off by design there)
+        check(a == 1 && b == 0 && !relB && c1 == 1 && c2 == 1 && !relC && h.baseCuts == 5 && d1 == 2 && relD && e == 2,
+              L"NR cut hold: NR stopped while held -> 0, no release; fresh baseline on re-entry; released stays (W3c-3)",
+              std::format(L"{} {}{} {} {}{} {}{} {}", a, b, relB ? L"r" : L"", c1, c2, relC ? L"r" : L"", d1, relD ? L"r" : L"", e));
+    }
+    // W3c-3 (b): a route switch while the switch-off is due takes no raise (a step-down still applies); not due: the plan's
+    check(NrDueRouteMultiplier(true, 3, 4) == 3 && NrDueRouteMultiplier(true, 4, 3) == 3 && NrDueRouteMultiplier(true, 3, 3) == 3 &&
+          NrDueRouteMultiplier(false, 3, 4) == 4 && NrDueRouteMultiplier(false, 4, 3) == 3,
+          L"NR cut hold: no multiplier raise rides a due switch-off; step-down applies (W3c-3)");
+    check(!NrRevertNr(2, true) && !NrRevertNr(2, false) && NrRevertNr(1, true) && NrRevertNr(0, true) && !NrRevertNr(0, false),
+          L"NR cut hold: a did-not-hold revert never brings NR back once released (W3c-3)");
     wprintf(L"  (W3c-2 stack note: sizeof Source %zu, Choice %zu, Settings %zu bytes)\n", sizeof(Source), sizeof(Choice), sizeof(Settings));
     Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = NrPreset::Balanced;
     struct T { int cls; uint64_t cuts; bool input; bool newFile; };

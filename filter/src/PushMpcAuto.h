@@ -232,6 +232,7 @@ struct NrCutHold {
         if (!nrAuto || inputChange) { state = 0; return 0; }
         if (state == 2) return 2;
         if (state == 1) {
+            if (!nrRunning) { state = 0; return 0; }        // W3c-3: NR stopped without an input change (e.g. a fallback): no hold
             if (!pickOff) { state = 0; return 0; }          // the class left hand-drawn before the cut: NR stays on, no flip
             if (cuts < baseCuts) baseCuts = cuts;            // the counter started again (a new core)
             if (cuts > baseCuts) { state = 2; released = true; }
@@ -245,6 +246,12 @@ struct NrCutHold {
 // (state 2) and the running graph still has NR on; derived every tick, so an early continue never loses it, and it ends by
 // itself when the applied graph has NR off, on an input change or a new file (state 0)
 inline bool NrCutDue(int holdState, bool runningNr) { return holdState == 2 && runningNr; }
+// W3c-3: the user notices every on-screen frame-rate change, so the release at the cut changes only Neural Rendering: on a
+// route switch (P583, multiplier only) while the switch-off is due, no raise rides it (a step-down still applies); a raise
+// from the freed cost comes later through the paced measured-cost path
+inline uint32_t NrDueRouteMultiplier(bool nrDue, uint32_t running, uint32_t planned) { return nrDue && planned > running ? running : planned; }
+// W3c-3: the graph a "did not hold" revert goes back to never has NR on once the hold released (state 2: Decide plans it off)
+inline bool NrRevertNr(int holdState, bool beforeNr) { return holdState == 2 ? false : beforeNr; }
 // Animation (cartoons, anime) is found in the picture, never from a file or folder name: ContentDetect's class (held cels
 // between drawing steps, hold lengths, flat colour, line and palette statistics, measured with evidence that builds up
 // per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame
