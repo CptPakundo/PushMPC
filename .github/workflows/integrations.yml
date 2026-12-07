@@ -32,6 +32,7 @@ on:
       - 'integrations/**'
       - 'packaging/**'
       - 'scripts/pushmpc-install.ps1'
+      - 'scripts/pm_names.ps1'
       - 'scripts/test-*-install.ps1'
       - '.github/workflows/integrations.yml'
 

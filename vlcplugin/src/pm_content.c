@@ -4,6 +4,7 @@
 #define _GNU_SOURCE 1   /* Dl_info / dladdr in glibc's <dlfcn.h>; must come before any system header */
 #endif
 #include "pm_content.h"
+#include "../../pushmpc/include/pushmpc/pm_names_c.h"   /* the names table (PM_DATA_FOLDER_W) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,7 +71,7 @@ static HMODULE Find(void)
     if (!h) {
         wchar_t la[MAX_PATH];
         const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH);
-        if (n > 0 && n < MAX_PATH - 20) { wcscpy(dir, la); wcscat(dir, L"\\PushMPC\\vlc"); h = TryLoad(dir); }
+        if (n > 0 && n < MAX_PATH - 20) { wcscpy(dir, la); wcscat(dir, L"\\" PM_DATA_FOLDER_W L"\\vlc"); h = TryLoad(dir); }
     }
     return h;
 }

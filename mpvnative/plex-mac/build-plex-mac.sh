@@ -29,7 +29,7 @@ for commit in $(python3 -c "import json,sys; print(' '.join(c['commit'] for c in
             b="$work/build-$arch"   # out of tree: one build folder per architecture
             if ffb_restore_dir "$b" "mac-$arch-$commit" "${FFB_CACHE:-}" "$commit $arch $cfgv"; then
                 # the filter sources were copied in before the restore: newer again, so make recompiles them
-                touch "$src/libavfilter/vf_pushmpc.c" "$src/libavfilter/pmeng.h" "$src/libavfilter/allfilters.c"
+                touch "$src/libavfilter/vf_pushmpc.c" "$src/libavfilter/pmeng.h" "$src/libavfilter/pm_names_c.h" "$src/libavfilter/allfilters.c"
                 cd "$b"
             else
                 cd "$b"

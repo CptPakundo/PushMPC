@@ -37,6 +37,7 @@
 #include <initguid.h>               // defines the side data GUIDs of the next header in this file
 #include <IMediaSideData.h>         // MPC Video Renderer's Include folder
 #include "../../logic/hdr/side_trace.h"
+#include "../../pushmpc/include/pushmpc/pm_root.h"   // pm::DataRootWin, PM_kFilterName (names table)
 
 // BaseClasses' DLL entry code expects a factory table; this exe has none
 CFactoryTemplate g_Templates[1] = {};
@@ -165,12 +166,12 @@ IPin* FindPin(IBaseFilter* f, PIN_DIRECTION want)
     return nullptr;
 }
 
-// this process's filter log: %LOCALAPPDATA%\PushMPC\logs\filter-<date>-<time>-<pid>.log
+// this process's filter log: <data root>\logs\filter-<date>-<time>-<pid>.log
 std::wstring FilterLog()
 {
     PWSTR la = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) return std::wstring();
-    const std::wstring dir = std::wstring(la) + L"\\PushMPC\\logs\\";
+    const std::wstring dir = pm::DataRootWin(la) + L"\\logs\\";
     CoTaskMemFree(la);
     WIN32_FIND_DATAW fd{};
     const std::wstring pat = dir + L"filter-2*-" + std::to_wstring(GetCurrentProcessId()) + L".log";
@@ -217,8 +218,8 @@ int wmain(int argc, wchar_t** argv)
                && step(CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&graph)), "FilterGraph")
                && step(graph->AddSourceFilter(clip.c_str(), L"source", &source), "AddSourceFilter")
                && step(getObj(kPushMpc, IID_IClassFactory, reinterpret_cast<void**>(&cf)), "DllGetClassObject (the build's filter)")
-               && step(cf->CreateInstance(nullptr, IID_IBaseFilter, reinterpret_cast<void**>(&pm)), "CreateInstance PushMPC Filter")
-               && step(graph->AddFilter(pm.p, L"PushMPC Filter"), "AddFilter PushMPC")
+               && step(cf->CreateInstance(nullptr, IID_IBaseFilter, reinterpret_cast<void**>(&pm)), "CreateInstance " PM_kFilterName)
+               && step(graph->AddFilter(pm.p, PM_kFilterName_W),"AddFilter PushMPC")
                && step(graph->AddFilter(sink, L"PushMPC test sink"), "AddFilter sink");
         Com<IPin> pmIn, pmOut;
         if (ok) { pmIn.p = FindPin(pm.p, PINDIR_INPUT); ok = pmIn.p != nullptr; if (!ok) state = "no filter input pin"; }

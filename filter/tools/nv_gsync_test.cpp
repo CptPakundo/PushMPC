@@ -144,7 +144,7 @@ void Reg()
     Out(std::format(L"backup records: {}", keys.size()));
     for (const auto& k : keys) {
         HKEY h = nullptr;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, (std::wstring(kNvBackupKey) + L"\\" + k).c_str(), 0, KEY_READ, &h) != ERROR_SUCCESS) continue;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, (NvBackupKey() + L"\\" + k).c_str(), 0, KEY_READ, &h) != ERROR_SUCCESS) continue;
         std::wstring line = L"  [" + k + L"]";
         for (DWORD i = 0; ; ++i) {
             wchar_t n[256]; DWORD nn = 256, t = 0; BYTE d[2048] = {}; DWORD dn = sizeof(d) - 2;

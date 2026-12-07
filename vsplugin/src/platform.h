@@ -15,6 +15,7 @@
 #include <string>
 #ifdef _WIN32
 #include <windows.h>
+#include "../../pushmpc/include/pushmpc/pm_root.h"   // registry root and subkeys from the names table
 #endif
 
 namespace pmvs {
@@ -63,7 +64,7 @@ inline std::string ReadSetting(const char* name)
 {
 #ifdef _WIN32
     HKEY k = nullptr;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\PushMPC", 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::Root().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
     char buf[512] = {}; DWORD type = 0, size = sizeof(buf) - 1;
     std::string v;
     if (RegQueryValueExA(k, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &size) == ERROR_SUCCESS) {
@@ -90,7 +91,7 @@ inline std::string ReadUnlockSetting(const char* name)
 {
 #ifdef _WIN32
     HKEY k = nullptr;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\PushMPC\\Unlocks", 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubUnlocks).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
     char buf[64] = {}; DWORD type = 0, size = sizeof(buf) - 1;
     std::string v;
     if (RegQueryValueExA(k, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &size) == ERROR_SUCCESS) {

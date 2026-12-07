@@ -105,7 +105,7 @@ DEFINE_GUID(CLSID_PushMpcAboutPage, 0x798d4ec5, 0xe59c, 0x4a4e, 0xa2, 0xee, 0xc8
 DEFINE_GUID(MEDIASUBTYPE_P010_PM, 0x30313050, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71);
 DEFINE_GUID(MEDIASUBTYPE_Y410_PM, 0x30313459, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71);
 DEFINE_GUID(MEDIASUBTYPE_Y416_PM, 0x36313459, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71);
-static const wchar_t* kFilterName = L"PushMPC Filter";
+static const wchar_t* kFilterName = PM_kFilterName_W;   // the names table (version.h)
 
 // ------------------------------------------------------------------------------------------------ small helpers
 static int64_t Qpc() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
@@ -160,7 +160,7 @@ static std::wstring LogDir()
     static const std::wstring dir = [] {
         std::wstring d = LocalAppData();
         if (d.empty()) d = L"C:\\Temp";
-        d += L"\\PushMPC"; CreateDirectoryW(d.c_str(), nullptr);
+        d = pm::DataRootWin(d); CreateDirectoryW(d.c_str(), nullptr);
         d += L"\\logs"; CreateDirectoryW(d.c_str(), nullptr);
         PruneLogs(d);
         return d;
@@ -369,7 +369,7 @@ static PageStatus PageSnapshot() { std::lock_guard<std::mutex> lk(g_statusLock);
 // User settings: HKCU\Software\PushMPC (PushMpcSettings.h). Debug and test values: HKCU\Software\PushMPC\Filter
 // (absent = default); every value can also be overridden for one process with the environment variable
 // PUSHMPC_FILTER_<NAME> (tests).
-static const wchar_t* kRegKey = L"Software\\PushMPC\\Filter";
+static std::wstring FilterKey() { return pm::RegKey(pm::names::kRegSubFilter); }
 struct Config {
     pm::Settings user;         // HKCU\Software\PushMPC
     bool enable = true;        // user.enable (PUSHMPC_FILTER_Enable overrides it for tests)
@@ -444,7 +444,7 @@ static Config ReadConfig()
     c.enable = c.user.enable;
     c.frameLog = c.user.frameLog;
     HKEY k = nullptr;
-    RegOpenKeyExW(HKEY_CURRENT_USER, kRegKey, 0, KEY_READ, &k);
+    RegOpenKeyExW(HKEY_CURRENT_USER, FilterKey().c_str(), 0, KEY_READ, &k);
     { std::wstring e; if (EnvStr(L"Enable", e)) c.enable = _wtoi(e.c_str()) != 0; }
     // HdrPushFpsToneMap: PushFPS's SDR tone map now encodes for the SDR display's 2.2 (was piecewise sRGB, retired then on
     // 2026-11-23); the user setting HdrToSdr (Auto | Player | PushMPC) picks the route, this forces PushMPC's for A/B runs
@@ -628,7 +628,7 @@ struct Runtime {
 static Runtime ResolveRuntime(const Config& cfg)
 {
     Runtime rt;
-    const std::wstring base = LocalAppData() + L"\\PushMPC";
+    const std::wstring base = pm::DataRootWin(LocalAppData());
     rt.coreFolder = cfg.coreFolder.empty() ? base + L"\\core" : TrimSlashes(cfg.coreFolder);
     rt.corePath = rt.coreFolder + L"\\pushcore.dll";
     if (!FileExists(rt.corePath)) { rt.error = L"PushMPC's core is not installed (no pushcore.dll in " + rt.coreFolder + L"): run pushmpc-install.ps1 install"; return rt; }
@@ -1282,7 +1282,7 @@ static void StartShaderCache()
         { "CS_RGB2Y416", "cs_5_0" }, { "CS_P0102Y416", "cs_5_0" }, { "CS_RGB2P010_Y", "cs_5_0" }, { "CS_RGB2P010_UV", "cs_5_0" },
         { "CS_P0102P010_Y", "cs_5_0" }, { "CS_P0102P010_UV", "cs_5_0" }, { "CS_ItmStats", "cs_5_0" } };
     const std::wstring base = LocalAppData();
-    fs::Shaders().Start(kHlsl, entries, base.empty() ? std::wstring() : base + L"\\PushMPC\\cache", PUSHMPC_VERSION_STR, &Log);
+    fs::Shaders().Start(kHlsl, entries, base.empty() ? std::wstring() : pm::DataRootWin(base) + L"\\cache", PUSHMPC_VERSION_STR, &Log);
 }
 // ------------------------------------------------------------------------------------------------ output formats
 // NV12/P010 = the source format (pass-through); Y416/Y410/P010H = processed HDR10 output (in that order of preference)
@@ -2081,7 +2081,7 @@ public:
     {
         wchar_t b[MAX_PATH] = {};
         const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", b, MAX_PATH);
-        std::wstring d = n && n < MAX_PATH ? std::wstring(b, n) + L"\\PushMPC" : std::wstring(L".");
+        std::wstring d = n && n < MAX_PATH ? pm::DataRootWin(std::wstring(b, n)) : std::wstring(L".");
         CreateDirectoryW(d.c_str(), nullptr);
         return d + L"\\lav-restore.txt";
     }
@@ -2689,7 +2689,7 @@ private:
     void ConfigureMpcVr()
     {
         HKEY pk = nullptr; DWORD manage = 1, sz = sizeof(manage), type = 0;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::kSettingsKey, 0, KEY_READ, &pk) == ERROR_SUCCESS) {
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::SettingsKey().c_str(), 0, KEY_READ, &pk) == ERROR_SUCCESS) {
             if (RegQueryValueExW(pk, L"ManageMpcVr", nullptr, &type, (BYTE*)&manage, &sz) != ERROR_SUCCESS || type != REG_DWORD) manage = 1;
             RegCloseKey(pk);
         }
@@ -2700,7 +2700,7 @@ private:
         HKEY vr = nullptr;
         if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\MPC-BE Filters\\MPC Video Renderer", 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &vr, nullptr) != ERROR_SUCCESS) return;
         HKEY bk = nullptr; DWORD disp = 0;
-        if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\PushMPC\\MpcVrBackup", 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &bk, &disp) == ERROR_SUCCESS) {
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubMpcVrBackup).c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &bk, &disp) == ERROR_SUCCESS) {
             if (disp == REG_CREATED_NEW_KEY) {   // first time: keep what MPC-VR had ("absent" = the value did not exist)
                 for (const wchar_t* n : { L"HdrLocalToneMapping", L"HdrLocalToneMappingType", L"HdrDisplayNits" }) {
                     DWORD v = 0, s = sizeof(v), ty = 0;
@@ -6579,7 +6579,7 @@ static pm::learned::Values ReadLearnedValues()
 {
     pm::learned::Values v;
     HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Learned", 0, KEY_READ, &k) != ERROR_SUCCESS) return v;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubLearned).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return v;
     for (DWORD i = 0;; ++i) {
         wchar_t name[256]; DWORD nn = 256, type = 0, bytes = 0;
         if (RegEnumValueW(k, i, name, &nn, nullptr, &type, nullptr, &bytes) != ERROR_SUCCESS) break;
@@ -6595,20 +6595,20 @@ static void KeepOldModel(const pm::learned::Values& v)
 {
     const std::wstring sub = pm::learned::OldModelKey(v);
     if (sub.empty()) return;
-    const std::wstring path = L"Software\\PushMPC\\Learned\\" + sub;
+    const std::wstring path = pm::RegKey(pm::names::kRegSubLearned) + L"\\" + sub;
     RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
     HKEY k = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     for (const auto& [n, x] : v) RegSetValueExW(k, n.c_str(), 0, REG_SZ, (const BYTE*)x.c_str(), DWORD((x.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(k);
-    Log(std::format("learned GPU costs: the model {} values ({} values) are kept in HKCU\\Software\\PushMPC\\Learned\\{} (not used by model {})",
-        Narrow(pm::learned::Get(v, L"Model")), v.size(), Narrow(sub), Narrow(pm::learned::kModel)));
+    Log(std::format("learned GPU costs: the model {} values ({} values) are kept in HKCU\\{}\\Learned\\{} (not used by model {})",
+        Narrow(pm::learned::Get(v, L"Model")), v.size(), pm::names::kRegRootA, Narrow(sub), Narrow(pm::learned::kModel)));
 }
 // writes the map back: every value of it, and the names it no longer has are deleted
 static void WriteLearnedValues(const pm::learned::Values& v)
 {
     HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Learned", 0, nullptr, 0, KEY_WRITE | KEY_READ, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubLearned).c_str(), 0, nullptr, 0, KEY_WRITE | KEY_READ, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     std::vector<std::wstring> gone;
     for (DWORD i = 0;; ++i) {
         wchar_t name[256]; DWORD nn = 256;
@@ -8695,7 +8695,7 @@ static std::wstring BuildDiagnostics(const std::wstring& versions)
       d += L"\r\n[Status]\r\n" + g_page.state + L"\r\n" + g_page.live + L"\r\nSmoother: " + g_page.smoother + L"\r\nSharper: " + g_page.sharper +
            L"\r\nNeural Rendering: " + g_page.cleanUp + L"\r\nSDR to HDR: " + g_page.sdrToHdr + L"\r\nDeband: " + g_page.deband + L"\r\n"; }
     // settings: ours, MPC-HC's renderer and filters, LAV Video, MPC Video Renderer
-    d += L"\r\n[Settings]\r\n" + RegDump(HKEY_CURRENT_USER, L"Software\\PushMPC");
+    d += L"\r\n[Settings]\r\n" + RegDump(HKEY_CURRENT_USER, pm::SettingsKey());
     if (pm::HostPlayer() != pm::Host::MpcBe) d += RegDump(HKEY_CURRENT_USER, L"Software\\MPC-HC\\MPC-HC\\Settings", 0);
     if (pm::HostPlayer() == pm::Host::MpcBe || pm::MpcBeInstalled()) {   // MPC-BE: its filter entries and its decoder's hardware mode
         d += RegDump(HKEY_CURRENT_USER, L"Software\\MPC-BE\\ExternalFilters", 1);
@@ -8736,7 +8736,7 @@ public:
     HRESULT ActivateImpl()
     {
         const Config cfg = ReadConfig();
-        const std::wstring base = LocalAppData() + L"\\PushMPC";
+        const std::wstring base = pm::DataRootWin(LocalAppData());
         const std::wstring core = cfg.coreFolder.empty() ? base + L"\\core" : cfg.coreFolder;
         const std::wstring run = cfg.runtimeRoot.empty() ? base + L"\\runtime" : cfg.runtimeRoot;
         const std::wstring v = std::format(L"Filter {} (this file)\r\n{}\r\n{}\r\n{}", Widen(PUSHMPC_VERSION_STR),
@@ -8829,8 +8829,8 @@ const AMOVIESETUP_PIN sudPins[] = {
 const AMOVIESETUP_FILTER sudFilter = { &CLSID_PushMpcFilter, kFilterName, MERIT_DO_NOT_USE, 2, sudPins, CLSID_LegacyAmFilterCategory };
 CFactoryTemplate g_Templates[] = {
     { kFilterName, &CLSID_PushMpcFilter, CPushMpcFilter::CreateInstance, nullptr, &sudFilter },
-    { L"PushMPC Filter page", &CLSID_PushMpcPage, CPushMpcPage::CreateInstance, nullptr, nullptr },
-    { L"PushMPC Filter about page", &CLSID_PushMpcAboutPage, CPushMpcAboutPage::CreateInstance, nullptr, nullptr },
+    { PM_kFilterName_W L" page", &CLSID_PushMpcPage, CPushMpcPage::CreateInstance, nullptr, nullptr },
+    { PM_kFilterName_W L" about page", &CLSID_PushMpcAboutPage, CPushMpcAboutPage::CreateInstance, nullptr, nullptr },
 };
 int g_cTemplates = 3;
 
@@ -8876,10 +8876,10 @@ static HRESULT RegisterImpl()
     LONG r = SetStr(HKEY_CURRENT_USER, kClsKey, nullptr, kFilterName);
     r |= SetStr(HKEY_CURRENT_USER, kClsKey + kInproc, nullptr, path);
     r |= SetStr(HKEY_CURRENT_USER, kClsKey + kInproc, L"ThreadingModel", L"Both");
-    r |= SetStr(HKEY_CURRENT_USER, kPageKey, nullptr, L"PushMPC Filter page");
+    r |= SetStr(HKEY_CURRENT_USER, kPageKey, nullptr, g_Templates[1].m_Name);
     r |= SetStr(HKEY_CURRENT_USER, kPageKey + kInproc, nullptr, path);
     r |= SetStr(HKEY_CURRENT_USER, kPageKey + kInproc, L"ThreadingModel", L"Both");
-    r |= SetStr(HKEY_CURRENT_USER, kAboutKey, nullptr, L"PushMPC Filter about page");
+    r |= SetStr(HKEY_CURRENT_USER, kAboutKey, nullptr, g_Templates[2].m_Name);
     r |= SetStr(HKEY_CURRENT_USER, kAboutKey + kInproc, nullptr, path);
     r |= SetStr(HKEY_CURRENT_USER, kAboutKey + kInproc, L"ThreadingModel", L"Both");
     const std::wstring inst = kCatKey + kInstance + L"\\" + GuidStr(CLSID_PushMpcFilter);

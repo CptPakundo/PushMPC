@@ -540,7 +540,7 @@ pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t d
 // Crash guard for the port's self-test: the value "Running" (the adapter + driver key) is set while a self-test graph
 // runs and cleared when it records a result or closes cleanly. Found at the next open, the earlier attempt ended the
 // player process (crash or kill): that counts as a failed self-test, so a crashing port is never tried twice.
-std::wstring portSelfTestPath(pmu::Unlock u) { return pmu::RegBase() + L"\\SelfTest\\" + pmu::UnlockName(u); }
+std::wstring portSelfTestPath(pmu::Unlock u) { return pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + pmu::UnlockName(u); }
 std::wstring portRunningKey(pmu::Unlock u) {
     HKEY k = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, portSelfTestPath(u).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
@@ -3069,7 +3069,7 @@ struct PushCore {
             if (const char* e = std::getenv("PUSHMPC_HOLD_DEFER")) v = std::atoi(e) != 0 ? 1 : 0;
             else {
                 DWORD d = 1, sz = sizeof(d);
-                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"HoldDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
+                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"HoldDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
             }
             holdDeferCached = v;
             veyra::log::info("pushcore", v ? std::string("hold compose: deferred (issued once the GPU has the pair; no GPU wait on the host's D3D11 context)")
@@ -3370,7 +3370,7 @@ struct PushCore {
         // What a non-NVIDIA GPU cannot run (PushFPS's disableUnsupportedNvidiaEffects): RTX Video HDR, NVIDIA NR on a
         // card without an AMD NR provider, VFG / DLSS-G (the fallback chain moves past them before this point)
         if (!nvidia) {
-            if (settings.videoHdr) veyra::log::info("pushcore", "RTX Video HDR needs NVIDIA: off (PushMPC's own SDR to HDR shader runs in the filter)");
+            if (settings.videoHdr) veyra::log::info("pushcore", std::format("RTX Video HDR needs NVIDIA: off ({}'s own SDR to HDR shader runs in the filter)", pm::names::kProductNameA));
             settings.videoHdr = 0;
             if (s.nr && !amd) { s.nr = false; veyra::log::info("pushcore", "Neural Rendering needs NVIDIA RTX or AMD RX 7000 / 9000: off"); }
             if (s.frameGenerationBackend == FrameGenerationBackend::Vfg || s.frameGenerationBackend == FrameGenerationBackend::Dlss) s.multiplier = 1;
@@ -3393,9 +3393,9 @@ struct PushCore {
         s.videoHdr.enabled = settings.videoHdr != 0;
         if (settings.videoHdrPeak >= 400 && settings.videoHdrPeak <= 2000) s.videoHdr.peakNits = settings.videoHdrPeak;   // PushMPC's HDR boost
         order.reset();
-        if (const auto e = s.validate(); !e.empty()) { fail("PushMPC settings invalid: " + e); return false; }
-        veyra::log::info("pushcore", std::format("PushMPC settings: SR {} (videoSrQuality {}, target {}), FG {} {} (quality/tier {}), NR {} (runtime {}, tone {:.2f} structure {:.2f}{}), RTX Video HDR {}, cut guard {}, Subtitle Hold {}, HUD Lock {}",
-            s.sr, s.videoSrQuality, int(s.srTarget), fgName(tryFg), s.multiplier, s.vfgQuality, s.nr, nrRuntimeName(s.nrRuntime), s.model.tone, s.model.structure,
+        if (const auto e = s.validate(); !e.empty()) { fail(std::string(pm::names::kProductNameA) + " settings invalid: " + e); return false; }
+        veyra::log::info("pushcore", std::format("{} settings: SR {} (videoSrQuality {}, target {}), FG {} {} (quality/tier {}), NR {} (runtime {}, tone {:.2f} structure {:.2f}{}), RTX Video HDR {}, cut guard {}, Subtitle Hold {}, HUD Lock {}",
+            pm::names::kProductNameA, s.sr, s.videoSrQuality, int(s.srTarget), fgName(tryFg), s.multiplier, s.vfgQuality, s.nr, nrRuntimeName(s.nrRuntime), s.model.tone, s.model.structure,
             s.nr && nrd.dials ? std::format(", dials: intensity {:.2f} skin {:.2f} style {} auto mask {} residual {:.2f} temporal {} size {} model {}",
                 s.model.intensity, s.model.skin, s.model.style, s.model.autoMask, s.residual.total, s.nrTemporal ? "on" : "off", int(s.nrPolicy), s.model.performance ? "B" : "A") : std::string(),
             s.videoHdr.enabled ? std::format("on, peak {} cd/m2", s.videoHdr.peakNits) : std::string("off"), settings.cutGuard ? "on" : "VFG only", settings.subtitleHold == 2 ? "Auto (while burned-in text is found)" : settings.subtitleHold ? "on" : "off",
@@ -4851,7 +4851,7 @@ struct PushCore {
             if (const char* e = std::getenv("PUSHMPC_TRANSIENT_READ_AHEAD")) v = std::atoi(e) != 0 ? 1 : 0;
             else {
                 DWORD dw = 1, sz = sizeof(dw);
-                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"ReadAhead", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
+                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"ReadAhead", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
             }
             readAheadCached = v;
             veyra::log::info("pushcore", v ? std::string("test reads: the flash test's reads wait from one source interval before the presentation deadline")
@@ -4866,7 +4866,7 @@ struct PushCore {
             if (const char* e = std::getenv("PUSHMPC_READ_FENCE")) v = std::atoi(e) != 0 ? 1 : 0;
             else {
                 DWORD dw = 1, sz = sizeof(dw);
-                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"ReadFence", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
+                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"ReadFence", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
             }
             readFenceCached = v;
             veyra::log::info("pushcore", v ? std::string("test reads: a read that waits for the GPU waits on the CPU (fence), outside the D3D11 device's lock")
@@ -5486,7 +5486,7 @@ struct PushCore {
         if (const char* e = std::getenv("PUSHMPC_SPLIT")) split = e;
         else {
             wchar_t buf[128]{}; DWORD sz = sizeof(buf);
-            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"Split", RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS)
+            if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"Split", RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS)
                 for (const wchar_t* c = buf; *c; ++c) split.push_back(char(*c & 0x7f));
         }
         const size_t bar = split.find('|');

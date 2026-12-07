@@ -42,16 +42,9 @@ std::string RuntimeDir(const Options& o)
     std::string d = Opt(o, "ml_runtime");
     if (d.empty()) d = pmvs::ReadSetting("MlRuntime");
     if (d.empty()) d = pmvs::EnvA("PMML_RUNTIME");
-    if (d.empty()) {
-#ifdef _WIN32
-        const std::string base = pmvs::EnvA("LOCALAPPDATA");
-        if (!base.empty() && RuntimePresent(base + "\\PushMPC\\pmml")) d = base + "\\PushMPC\\pmml";
-#else
-        const std::string xdg = pmvs::EnvA("XDG_DATA_HOME"), home = pmvs::EnvA("HOME");
-        for (const std::string& c : { !xdg.empty() && xdg[0] == '/' ? xdg + "/pushmpc/pmml" : std::string(), home.empty() ? std::string() : home + "/.local/share/pushmpc/pmml" })
+    if (d.empty())
+        for (const std::string& c : pm::DataRoots("pmml"))
             if (d.empty() && RuntimePresent(c)) d = c;
-#endif
-    }
     return d;
 }
 

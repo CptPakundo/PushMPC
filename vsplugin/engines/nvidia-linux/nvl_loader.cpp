@@ -3,6 +3,8 @@
 #ifndef _WIN32
 #include <dirent.h>
 #include <sys/stat.h>
+#else
+#include "../../../pushmpc/include/pushmpc/pm_root.h"   // data root from the names table
 #endif
 #include <cstring>
 #include <cstdlib>
@@ -63,7 +65,7 @@ std::string DefaultRuntimeDir()
     if (const char* d = std::getenv("PUSHMPC_NVVFX_DIR"); d && *d) return d;
 #ifdef _WIN32
     const char* l = std::getenv("LOCALAPPDATA");   // scripts/nvidia-vfx-pin.json installDir.windows
-    return l ? std::string(l) + "\\PushMPC\\runtime\\nvidia-vfx" : std::string();
+    return l ? pm::DataRootWinA(l) + "\\runtime\\nvidia-vfx" : std::string();
 #else
     // inside a Flatpak XDG_DATA_HOME is the app's own folder; setup.sh installs into the user's (the sandbox may see it)
     const char* x = std::getenv("XDG_DATA_HOME");

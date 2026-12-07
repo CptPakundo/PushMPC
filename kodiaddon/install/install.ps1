@@ -15,11 +15,15 @@
 #>
 param([Parameter(Position = 0)][string]$Command = '')
 $ErrorActionPreference = 'Stop'
-$Id = 'inputstream.pushmpc'
+# the names table (schema/gen_names.js): beside this script in every package, else the repo's scripts folder (in-place runs)
+$NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $NamesFile) { Write-Host "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again"; exit 1 }
+. $NamesFile
+$Id = $PmNames.kKodiInputstreamId
 $pkg = if ($env:PUSHMPC_KODI_DIR) { $env:PUSHMPC_KODI_DIR } else { $PSScriptRoot }
-$markerDir = Join-Path $env:APPDATA 'PushMPC'
-$marker = Join-Path $markerDir 'kodi-addon.installed'
-function Say($m) { Write-Host "PushMPC Kodi: $m" }
+$markerDir = [Environment]::ExpandEnvironmentVariables($PmNames.kMarkerRootWin)
+$marker = Join-Path $markerDir 'kodi-addon.installed'   # file name shared with install.sh, mpv-integration and the Linux installer (no table id)
+function Say($m) { Write-Host "$($PmNames.kProductName) Kodi: $m" }
 
 function Get-KodiHomes {
     if ($env:KODI_HOME) { return @($env:KODI_HOME) }
@@ -56,14 +60,14 @@ public static extern int Close(System.IntPtr db);
 
 function Enable-InDb($h) {
     $db = Get-ChildItem -Path "$h\userdata\Database" -Filter 'Addons*.db' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
-    if (-not $db) { Say "${h}: Kodi has not run yet; it asks to enable PushMPC on its first start (Add-ons > My add-ons)"; return }
+    if (-not $db) { Say "${h}: Kodi has not run yet; it asks to enable $($PmNames.kProductName) on its first start (Add-ons > My add-ons)"; return }
     $p = [IntPtr]::Zero; $e = [IntPtr]::Zero
-    if ([PushMpc.Sqlite]::Open($db.FullName, [ref]$p) -ne 0) { Say "${h}: cannot open $($db.Name); enable PushMPC in Kodi"; return }
+    if ([PushMpc.Sqlite]::Open($db.FullName, [ref]$p) -ne 0) { Say "${h}: cannot open $($db.Name); enable $($PmNames.kProductName) in Kodi"; return }
     $sql = "INSERT OR IGNORE INTO installed (addonID, enabled, installDate, origin, disabledReason) VALUES ('$Id', 1, datetime('now'), '', 0); " +
            "UPDATE installed SET enabled=1, disabledReason=0 WHERE addonID='$Id';"
     $rc = [PushMpc.Sqlite]::Exec($p, [Text.Encoding]::UTF8.GetBytes($sql + [char]0), [IntPtr]::Zero, [IntPtr]::Zero, [ref]$e)
     [void][PushMpc.Sqlite]::Close($p)
-    if ($rc -eq 0) { Say "${h}: enabled" } else { Say "${h}: could not enable (sqlite $rc); enable PushMPC in Kodi" }
+    if ($rc -eq 0) { Say "${h}: enabled" } else { Say "${h}: could not enable (sqlite $rc); enable $($PmNames.kProductName) in Kodi" }
 }
 
 function Read-Marker { if (Test-Path $marker) { return @(Get-Content $marker | Where-Object { $_ }) } return @() }

@@ -173,7 +173,7 @@ int64_t PropRange(const VSMap* m, const VSAPI* a, bool* present)
 std::wstring RegFilterStr(const wchar_t* name)
 {
     HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Filter", 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubFilter).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
     std::wstring v = pm::RegReadStr(k, name);
     RegCloseKey(k);
     return v;
@@ -438,7 +438,7 @@ void VS_CC EnhanceFree(void* inst, VSCore*, const VSAPI* a)
 // paths: the plugin arguments, the filter's overrides (HKCU\Software\PushMPC\Filter), the installed layout
 HostPaths NvidiaPaths(const VSMap* in, const VSAPI* a)
 {
-    const std::wstring base = LocalAppDataDir() + L"\\PushMPC";
+    const std::wstring base = pm::DataRootWin(LocalAppDataDir());
     HostPaths paths;
     paths.coreDir = Trim(ArgStr(in, a, "core_dir"));
     if (paths.coreDir.empty()) paths.coreDir = Trim(RegFilterStr(L"CoreFolder"));

@@ -15,6 +15,7 @@
 // anime-models-fetch.ps1, pinned by SHA-256). The pmml runtime: PMML_RUNTIME, HKCU\Software\PushMPC MlRuntime, else
 // <install>\pmml next to pushcore's own folder.
 #include "pushmpc/pushcore_abi.h"
+#include "pushmpc/pm_root.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -65,7 +66,7 @@ inline std::filesystem::path animeSrRuntime() {
     if (const wchar_t* e = _wgetenv(L"PMML_RUNTIME"); e && *e && ok(e)) return e;
     wchar_t buf[1024]{};
     DWORD size = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC", L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS && ok(buf)) return buf;
+    if (RegGetValueW(HKEY_CURRENT_USER, pm::Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS && ok(buf)) return buf;
     HMODULE self = nullptr;   // <install>\core\pushcore.dll -> <install>\pmml
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&animeSrRuntime), &self)) {
         wchar_t path[MAX_PATH]{};
@@ -73,7 +74,7 @@ inline std::filesystem::path animeSrRuntime() {
         for (fs::path p = fs::path(path).parent_path(); !p.empty() && p != p.root_path(); p = p.parent_path())
             if (ok(p / L"pmml")) return p / L"pmml";
     }
-    if (const wchar_t* la = _wgetenv(L"LOCALAPPDATA"); la && ok(fs::path(la) / L"PushMPC" / L"pmml")) return fs::path(la) / L"PushMPC" / L"pmml";
+    if (const wchar_t* la = _wgetenv(L"LOCALAPPDATA"); la && *la && ok(fs::path(pm::DataRootWin(la)) / L"pmml")) return fs::path(pm::DataRootWin(la)) / L"pmml";
     return {};
 }
 
@@ -145,7 +146,7 @@ public:
         o.runtimeDir = rt.string();
         o.graphsDir = (rt / L"graphs").string();
         wchar_t la[MAX_PATH]{};
-        if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) o.cacheDir = (std::filesystem::path(la) / L"PushMPC" / L"pmml-cache").string();
+        if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) o.cacheDir = (std::filesystem::path(pm::DataRootWin(la)) / L"pmml-cache").string();
         const std::string backend = animeSrBackend(rt, rtx_);
         if (rt.empty() || backend.empty() || !pmml::Backend::parse(backend, &o.backend)) { error_ = "no pmml runtime with a GPU backend"; return false; }
         o.model = animeSrModelId(model_);

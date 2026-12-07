@@ -56,11 +56,9 @@ std::string RuntimeDir(const Options& o)
     std::string d = Opt(o, "ml_runtime");
     if (d.empty()) d = ReadSetting("MlRuntime");
     if (d.empty()) d = Env("PMML_RUNTIME");
-    if (d.empty()) {
-        const std::string xdg = Env("XDG_DATA_HOME"), home = Env("HOME");
-        for (const std::string& def : { !xdg.empty() && xdg[0] == '/' ? xdg + "/pushmpc/pmml" : std::string(), home.empty() ? std::string() : home + "/.local/share/pushmpc/pmml" })
+    if (d.empty())
+        for (const std::string& def : pm::DataRoots("pmml"))
             if (d.empty() && Present(def)) d = def;
-    }
     return d;
 }
 

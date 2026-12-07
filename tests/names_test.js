@@ -1,0 +1,239 @@
+#!/usr/bin/env node
+// Names table test (design v4 s2.8, round N1). Run: node tests/names_test.js [--report <file>]
+//  1. generator: regenerating from schema/names.json gives the checked-in pm_names.h/.ps1/.sh and pm_names_c.h byte for byte
+//  2. escaping: a backslash name and a '$' name come out right in each target
+//  3. drift: each table value with a "source" file:line still matches the literal at that line (until N2-N4 move it)
+//  4. literal grep self-test: a planted hard-coded name in a fixture is found, a clean fixture has no hit
+//  5. strict scope (names.json strictDirs = new app code; {dir, ids} = migrated code, strict for those ids only;
+//     {dir, ids, code: true} = C/C++ files only, other file types stay report-only; {file, ids} = one migrated file):
+//     zero hard-coded listed names in code (comments are skipped: whole-line, trailing // and /* */ bodies, <# #> bodies), else FAIL
+//  6. report-only: hits in the rest of the repo (existing code, migrated in N2/N3) are listed, never fail
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const gen = require('../schema/gen_names.js');
+
+const root = gen.root;
+let failed = 0;
+const ok = (cond, what) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${what}`); if (!cond) failed++; };
+
+const j = gen.load();
+const files = gen.generate(j);
+
+// 1
+for (const [rel, text] of Object.entries(files)) {
+    const p = path.join(root, rel);
+    ok(fs.existsSync(p) && fs.readFileSync(p, 'utf8') === text, `generated ${rel} is current`);
+}
+
+// 2
+const h = files[gen.OUT.h], ps1 = files[gen.OUT.ps1], sh = files[gen.OUT.sh], ch = files[gen.OUT.ch];
+ok(h.includes('kAppPipeWin = L"\\\\\\\\.\\\\pipe\\\\PushMP.App";'), 'C escape of the pipe name');
+ok(ch.includes('#define PM_kAppPipeWin_W L"\\\\\\\\.\\\\pipe\\\\PushMP.App"\n') && ch.includes('#define PM_kTaskFolder "\\\\PushMPC"\n')
+    && ch.includes('#define PM_DATA_FOLDER_A "PushMPC"\n#define PM_DATA_FOLDER_W L"PushMPC"\n')
+    && /^#ifndef PUSHMPC_PM_NAMES_C_H$/m.test(ch) && !/\/\//.test(ch.replace(/"[^"\n]*"/g, '""')),
+    'C header: escapes, data folder from kDataRootWin, include guard, no // comments');
+ok(h.includes('kRegRoot = L"Software\\\\PushMPC";'), 'C escape of the registry root');
+ok(ps1.includes("kAppSocketLinux = '$XDG_RUNTIME_DIR/pushmp/app.sock'"), "ps1 keeps '$' literal (single quotes)");
+ok(ps1.includes("kAppPipeWin = '\\\\.\\pipe\\PushMP.App'"), 'ps1 keeps backslashes as is');
+ok(sh.includes("PM_kAppSocketLinux='$XDG_RUNTIME_DIR/pushmp/app.sock'"), "sh keeps '$' literal (single quotes)");
+ok(gen.shEsc("a'b") === "'a'\\''b'" && gen.psEsc("a'b") === "'a''b'", 'quote escaping in sh and ps1');
+ok(!/\r/.test(h + ps1 + sh + ch), 'outputs are LF only');
+const cmk = files[gen.OUT.cmake];
+let cmkRefused = false;
+try { gen.cmakeEsc('a]==]b'); } catch { cmkRefused = true; }
+ok(cmk.includes('set(PM_kAppPipeWin [==[\\\\.\\pipe\\PushMP.App]==])\n') && cmk.includes('set(PM_kRegRoot [==[Software\\PushMPC]==])\n')
+    && !/\r/.test(cmk) && cmkRefused, 'cmake include: bracket arguments keep backslashes as is, LF only, a value ending the bracket is refused');
+
+// 3
+for (const list of Object.values(j.groups)) for (const e of list) {
+    if (!e.source) continue;
+    const m = /^([^:,;]+):(\d+)/.exec(e.source);
+    if (!m) continue;
+    const lines = fs.readFileSync(path.join(root, m[1]), 'utf8').split('\n');
+    const line = lines[Number(m[2]) - 1] || '';
+    ok(line.includes(gen.cEsc(e.value)) || line.includes(e.value), `drift: ${e.id} still at ${m[1]}:${m[2]}`);
+}
+
+// literal grep
+const TEXT = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm|js|mjs|ts|html|css|json|ps1|psm1|sh|bash|lua|py|xml|in|txt|md|yml|yaml|cmake|rb|nsi|iss|rc|cmd|bat|desktop|plist|toml|ini)$/i;
+// build and bin: local build trees and outputs (configured .rc, CMake caches), never tracked
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'build', 'bin']);
+const EXEMPT = new Set(['schema/names.json', 'schema/gen_names.js', 'tests/names_test.js', ...Object.values(gen.OUT)]);
+function literals(tab, strict) {
+    const out = [];
+    for (const list of Object.values(tab.groups)) for (const e of list) {
+        if (e.grep === false || (e.grep === 'strict' && !strict)) continue;
+        out.push({ id: e.id, s: e.value });
+        const c = gen.cEsc(e.value);
+        if (c !== e.value) out.push({ id: e.id, s: c });
+        // a home-relative root ("~/...") is composed in code as <home> / "...": the part after "~/" is the name too
+        if (e.value.startsWith('~/')) out.push({ id: e.id, s: e.value.slice(2) });
+        // a root (%VAR%\... or ~/...) is also composed as <any expression> + its product-folder tail (the value after its OS
+        // base, names.json rootBases): matched after a separator, or quoted as the child of a path join (Join-Path $x 'PushMPC')
+        if (/^(%[A-Za-z_]+%\\|~\/)/.test(e.value)) {
+            const base = tab.rootBases.find((b) => e.value.startsWith(b) && /^[\\/]/.test(e.value.slice(b.length)));
+            if (!base) throw new Error(`root ${e.id} (${e.value}) has no base in names.json rootBases`);
+            const tail = e.value.slice(base.length);
+            out.push({ id: e.id, s: tail, tail: 'sep' }, { id: e.id, s: tail.slice(1), tail: 'quoted' });
+        }
+    }
+    for (const n of tab.env.names) out.push({ id: 'env', s: n });
+    return out;
+}
+const WORD = /[A-Za-z0-9_]/, QUOTE = /['"`]/;
+// a quoted root tail counts only as the child of a path join (a bare quoted product name is kProductName's, strict):
+// any argument of PowerShell Join-Path (positional or -ChildPath, whatever the parent expression), .NET Path.Combine /
+// Python path.join after a comma, C++ std::filesystem "/"
+const JOIN = /(Join-Path\b.*\s|::Combine\(.*,|path\.join\(.*,|[^/*]\/)\s*L?$/;
+// strict scope skips comment-only lines and #include lines (names in prose and the include path itself are fine)
+const HASH_COMMENT = /\.(ps1|psm1|sh|bash|py|yml|yaml|toml|ini|cmake|rb)$|CMakeLists\.txt$/i;
+function skipLine(line, file) {
+    const t = line.trim();
+    if (t.startsWith('//') || t.startsWith('/*') || t.startsWith('*') || /^#\s*include\b/.test(t)) return true;
+    if (HASH_COMMENT.test(file) && t.startsWith('#')) return true;
+    if (/\.lua$/i.test(file) && t.startsWith('--')) return true;
+    if (/\.(cmd|bat)$/i.test(file) && /^(@?rem\b|::)/i.test(t)) return true;
+    return false;
+}
+// C-like files in strict scope: the code part of a line, without // comments and /* */ bodies (state.block carries an
+// open block comment to the next line); string and char literals are kept, so a name inside a string is still found
+const C_LIKE = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm|js|mjs|ts|css)$/i;
+// "code": true scopes: C/C++/ObjC sources only
+const C_CODE = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm)$/i;
+function codeOnly(line, state) {
+    let out = '', q = '';
+    for (let i = 0; i < line.length; i++) {
+        const c = line[i], n = line[i + 1];
+        if (state.block) { if (c === '*' && n === '/') { state.block = false; i++; } continue; }
+        if (q) { out += c; if (c === '\\') { out += n || ''; i++; } else if (c === q) q = ''; continue; }
+        if (c === '/' && n === '/') break;
+        if (c === '/' && n === '*') { state.block = true; i++; out += ' '; continue; }
+        if (c === '"' || c === "'") q = c;
+        out += c;
+    }
+    return out;
+}
+// PowerShell in strict scope: a <# ... #> block (comment-based help) is a comment from the line that opens it to the one that closes it
+const PS = /\.psm?1$/i;
+function scanText(text, lits, file, strict) {
+    const hits = [];
+    const lines = text.split('\n');
+    const cLike = strict && C_LIKE.test(file), ps = strict && PS.test(file), state = { block: false };
+    lines.forEach((raw, i) => {
+        let line = raw;
+        if (ps && (state.block || raw.trim().startsWith('<#'))) { state.block = !raw.includes('#>'); return; }
+        if (cLike) { line = codeOnly(raw, state); if (/^\s*#\s*include\b/.test(line)) return; }
+        else if (strict && skipLine(raw, file)) return;
+        for (const l of lits) {
+            let at = line.indexOf(l.s);
+            while (at >= 0) {
+                const before = at > 0 ? line[at - 1] : '', after = line[at + l.s.length] || '';
+                const bOk = l.tail === 'quoted' ? QUOTE.test(before) && JOIN.test(line.slice(0, at - 1)) : !(WORD.test(l.s[0]) && WORD.test(before));
+                const aOk = l.tail === 'sep' ? !after || /[\\/'"`\s)]/.test(after) : l.tail === 'quoted' ? after === before || /[\\/]/.test(after)
+                    : !(WORD.test(l.s[l.s.length - 1]) && WORD.test(after));
+                if (bOk && aOk) { hits.push({ line: i + 1, id: l.id, s: l.s, tail: l.tail }); break; }
+                at = line.indexOf(l.s, at + 1);
+            }
+        }
+    });
+    return hits;
+}
+function walk(dir, base, out, codeOnly) {
+    if (!fs.existsSync(dir)) return out;
+    if (fs.statSync(dir).isFile()) { out.push({ rel: path.relative(base, dir).split(path.sep).join('/'), p: dir }); return out; }
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, d.name);
+        if (d.isDirectory()) { if (!SKIP_DIRS.has(d.name)) walk(p, base, out, codeOnly); continue; }
+        if (!TEXT.test(d.name) && d.name !== 'CMakeLists.txt') continue;
+        if (codeOnly && !C_CODE.test(d.name)) continue;
+        const rel = path.relative(base, p).split(path.sep).join('/');
+        if (EXEMPT.has(rel)) continue;
+        if (fs.statSync(p).size > 4 * 1024 * 1024) continue;
+        out.push({ rel, p });
+    }
+    return out;
+}
+function scanDir(dir, base, lits, strict, codeOnly) {
+    const all = [];
+    let n = 0;
+    for (const f of walk(dir, base, [], codeOnly)) { n++; for (const hit of scanText(fs.readFileSync(f.p, 'utf8'), lits, f.rel, strict)) all.push({ file: f.rel, ...hit }); }
+    return { files: n, hits: all };
+}
+const lits = literals(j, false), strictLits = literals(j, true);
+// a hit is covered by a strict scope (and so left out of the report) only where that scope scans the file
+const inScope = (s, x) => (x.file === s.dir || x.file.startsWith(s.dir + '/')) && (!s.ids || s.ids.includes(x.id)) && (!s.code || C_CODE.test(x.file));
+
+// 4
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-names-'));
+try {
+    fs.mkdirSync(path.join(tmp, 'app'));
+    fs.writeFileSync(path.join(tmp, 'app', 'bad.cpp'), 'auto m = CreateMutexW(nullptr, FALSE, L"Local\\\\PushMP.App");\nauto k = L"Software\\\\PushMPC\\\\Learned";\n');
+    fs.writeFileSync(path.join(tmp, 'app', 'composed.cpp'), 'auto d = localAppData + L"\\\\PushMPC";\nauto ini = home + "/.config/pushmpc/settings.ini";\nauto o = "pushmpc-engine";\n');
+    fs.writeFileSync(path.join(tmp, 'app', 'clean.cpp'), '#include "pushmpc/pm_names.h"\nauto m = CreateMutexW(nullptr, FALSE, pm::names::kAppMutexWin);\n// PushMP window; PushMPC and pushmpc_vs_extra in a comment\nauto x = pushmpc_vs_extra;\n');
+    fs.writeFileSync(path.join(tmp, 'app', 'comments.cpp'), [
+        '/* block opens',
+        '   HKCU\\Software\\PushMPC\\Learned in a block body',
+        '*/ auto k = L"Software\\\\PushMPC";',
+        'int a = 1;  // trailing HKCU\\Software\\PushMPC',
+        'auto u = L"http://x"; auto r = L"Software\\\\PushMPC";', ''].join('\n'));
+    const bad = scanDir(path.join(tmp, 'app'), tmp, strictLits, true);
+    const cm = bad.hits.filter((x) => x.file === 'app/comments.cpp').map((x) => x.line);
+    ok(cm.includes(3) && cm.includes(5) && !cm.includes(2) && !cm.includes(4),
+        `self-test: block-comment body and trailing // are skipped, code after */ and after a "//" inside a string is found (hit lines ${cm})`);
+    ok(bad.hits.some((x) => x.file === 'app/bad.cpp' && x.id === 'kAppMutexWin') && bad.hits.some((x) => x.file === 'app/bad.cpp' && x.id === 'kRegRoot'),
+        'self-test: planted hard-coded names are found');
+    ok([1, 2, 3].every((ln) => bad.hits.some((x) => x.file === 'app/composed.cpp' && x.line === ln)),
+        'self-test: composed shared roots (\\\\PushMPC, pushmpc/ ini dir, pushmpc- option) are found');
+    ok(!bad.hits.some((x) => x.file === 'app/clean.cpp'), 'self-test: clean fixture (include, comments, longer identifier) has no hit');
+    fs.writeFileSync(path.join(tmp, 'app', 'tails.ps1'), ["$a = Join-Path $env:APPDATA 'PushMPC'", '$b = "$($E.LocalAppData)\\PushMPC\\x"',
+        'logdir=$state/pushmpc/logs', "$c = 'PushMPC Filter'; $d = \"PushMPC's mpv\"; $e = Join-Path $x 'PushMPC-Setup.exe'",
+        "$f = Join-Path (Split-Path $x) 'PushMPC'", "$g = Join-Path -Path $x -ChildPath 'PushMPC'", ''].join('\n'));
+    const tl = scanDir(path.join(tmp, 'app'), tmp, strictLits, true).hits.filter((x) => x.file === 'app/tails.ps1' && x.tail).map((x) => x.line);
+    ok([1, 2, 3, 5, 6].every((ln) => tl.includes(ln)) && !tl.includes(4),
+        `self-test: composed roots by tail (Join-Path child, Windows and POSIX after a separator) are found, bare quoted names are not (tail hit lines ${[...new Set(tl)]})`);
+    fs.mkdirSync(path.join(tmp, 'mig'));
+    fs.writeFileSync(path.join(tmp, 'mig', 'a.cpp'), 'auto u = L"PushMpcUpdater.exe";\n');
+    fs.writeFileSync(path.join(tmp, 'mig', 'a.rc.in'), 'VALUE "OriginalFilename", "PushMpcUpdater.exe"\n');
+    const ul = strictLits.filter((l) => l.id === 'kUpdaterExe');
+    const cs = scanDir(path.join(tmp, 'mig'), tmp, ul, true, true), all = scanDir(path.join(tmp, 'mig'), tmp, ul, false);
+    const csScope = { dir: 'mig', ids: ['kUpdaterExe'], code: true };
+    ok(cs.hits.length === 1 && cs.hits[0].file === 'mig/a.cpp' && all.hits.some((x) => x.file === 'mig/a.rc.in' && !inScope(csScope, x)),
+        'self-test: a code-only scope fails on the .cpp hit and leaves the .rc.in hit to the report');
+    fs.mkdirSync(path.join(tmp, 'cmd'));
+    fs.writeFileSync(path.join(tmp, 'cmd', 'b.cmd'), '@echo off\r\nrem Builds bin\\PushMpcUpdater.exe\r\n:: PushMpcUpdater.exe\r\n@REM PushMpcUpdater.exe\r\ncopy x PushMpcUpdater.exe\r\n');
+    const cmdHits = scanDir(path.join(tmp, 'cmd'), tmp, ul, true).hits.map((x) => x.line);
+    ok(cmdHits.length === 1 && cmdHits[0] === 5, `self-test: rem/:: comment lines in .cmd are skipped, the command line is found (hit lines ${cmdHits})`);
+    fs.mkdirSync(path.join(tmp, 'ps'));
+    fs.writeFileSync(path.join(tmp, 'ps', 'a.ps1'), "<#\n  installs PushMpcUpdater.exe\n#>\n$u = 'PushMpcUpdater.exe'\n");
+    fs.writeFileSync(path.join(tmp, 'ps', 'b.ps1'), "$u = 'PushMpcUpdater.exe'\n");
+    const fScope = { dir: 'ps/a.ps1', ids: ['kUpdaterExe'] }, fr = scanDir(path.join(tmp, fScope.dir), tmp, ul, true);
+    const sib = scanDir(path.join(tmp, 'ps'), tmp, ul, false).hits.filter((x) => x.file === 'ps/b.ps1');
+    ok(fr.files === 1 && fr.hits.length === 1 && fr.hits[0].line === 4 && sib.length === 1 && !inScope(fScope, sib[0]),
+        `self-test: a {file} scope scans that one file (<# #> help skipped, code line found) and leaves its sibling to the report (hit lines ${fr.hits.map((x) => x.line)})`);
+} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+
+// 5
+// a strictDirs entry: "dir" (every listed name), { dir, ids } (those ids only) or { file, ids } (one file, those ids)
+const scopes = j.strictDirs.map((d) => (typeof d === 'string' ? { dir: d, ids: null } : { dir: d.dir || d.file, ids: d.ids, code: !!d.code }));
+for (const s of scopes) {
+    const sl = s.ids ? strictLits.filter((l) => s.ids.includes(l.id)) : strictLits;
+    const r = scanDir(path.join(root, s.dir), root, sl, true, s.code);
+    for (const x of r.hits) console.log(`  strict hit ${x.file}:${x.line} ${x.id} ${x.s}`);
+    const what = (s.ids ? ` [${s.ids.join(', ')}]` : '') + (s.code ? ' code' : '');
+    ok(r.files > 0 || s.dir === 'app', `strict scope ${s.dir}/ exists and has files to scan (${r.files})`);
+    ok(r.hits.length === 0, `strict scope ${s.dir}/${what} (${r.files} files): no hard-coded listed name`);
+}
+
+// 6
+const rep = scanDir(root, root, lits);
+const rest = rep.hits.filter((x) => !scopes.some((s) => inScope(s, x)));
+const byId = {};
+for (const x of rest) byId[x.id] = (byId[x.id] || 0) + 1;
+console.log(`REPORT (not failing): ${rest.length} hits in ${new Set(rest.map((x) => x.file)).size} files of ${rep.files} scanned; by id: ${JSON.stringify(byId)}`);
+const ri = process.argv.indexOf('--report');
+if (ri > 0 && process.argv[ri + 1]) fs.writeFileSync(process.argv[ri + 1], rest.map((x) => `${x.file}:${x.line}\t${x.id}\t${x.s}`).join('\n') + '\n');
+
+console.log(failed ? `names_test: ${failed} FAILED` : 'names_test: all passed');
+process.exit(failed ? 1 : 0);

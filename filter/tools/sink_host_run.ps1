@@ -51,7 +51,10 @@ param(
     [switch]$SelfTestExitHelper  # tests only the PushMpcExit.dll check on a scratch folder under -Out
 )
 $ErrorActionPreference = 'Stop'
-$Key = 'HKCU\Software\PushMPC'
+. (Join-Path $PSScriptRoot '..\..\scripts\pm_names.ps1')   # the names table: $PmNames.kRegRoot, kDataRootWin
+if (-not $PmNames -or -not $PmNames.kRegRoot) { throw "scripts\pm_names.ps1 did not load: nothing was changed" }
+$Key = "HKCU\$($PmNames.kRegRoot)"
+$PmDataRoot = [Environment]::ExpandEnvironmentVariables($PmNames.kDataRootWin)
 function Invoke-Native([string]$exe, [string[]]$argv, [string]$what) {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try { $o = & $exe @argv 2>&1 | ForEach-Object { "$_" }; $rc = $LASTEXITCODE } finally { $ErrorActionPreference = $old }
@@ -178,9 +181,9 @@ if ($SelfTestExitHelper) {
     "exit helper self-test: present seen $($ow -like 'exit helper: present*'), missing warned $($oo -like '*EXIT HELPER MISSING*') -> $(if ($ok) { 'PASS' } else { 'FAIL' })"
     exit $(if ($ok) { 0 } else { 1 })
 }
-if (-not $LogsDir) { $LogsDir = Join-Path $env:LOCALAPPDATA 'PushMPC\logs' }
+if (-not $LogsDir) { $LogsDir = Join-Path $PmDataRoot 'logs' }
 if ($SelfTestLogs -and $MoveNewLogs) {
-    $real = (Join-Path $env:LOCALAPPDATA 'PushMPC').TrimEnd('\')
+    $real = $PmDataRoot.TrimEnd('\')
     $full = [System.IO.Path]::GetFullPath($SelfTestLogs).TrimEnd('\')
     if ($full.StartsWith($real, [System.StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $full)) { throw "-SelfTestLogs must be a new scratch folder outside %LOCALAPPDATA%\PushMPC" }
     New-Item -ItemType Directory -Force $full | Out-Null
@@ -209,7 +212,7 @@ if ($SelfTestLogs -and $MoveNewLogs) {
     exit $(if ($okA -and $okB -and $okC) { 0 } else { 1 })
 }
 if ($SelfTestLogs) {
-    $real = (Join-Path $env:LOCALAPPDATA 'PushMPC').TrimEnd('\')
+    $real = $PmDataRoot.TrimEnd('\')
     $full = [System.IO.Path]::GetFullPath($SelfTestLogs).TrimEnd('\')
     if ($full.StartsWith($real, [System.StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $full)) { throw "-SelfTestLogs must be a new scratch folder outside %LOCALAPPDATA%\PushMPC" }
     New-Item -ItemType Directory -Force $full | Out-Null
@@ -262,7 +265,7 @@ if ($Baseline) { "baseline: $Key byte-identical to $Baseline" }
 $logsCopy = Join-Path $Out 'logs-before'
 Save-Logs $LogsDir $logsCopy (Join-Path $Out 'logs-before.csv')
 if (-not $script:logsSaved) { "logs copy not verified: nothing changed, nothing run"; exit 3 }
-$la = Join-Path $env:LOCALAPPDATA 'PushMPC'
+$la = $PmDataRoot
 $filesBefore = List-Folder $la
 $rc = 1
 $script:restored = $false; $script:logsIntact = $false

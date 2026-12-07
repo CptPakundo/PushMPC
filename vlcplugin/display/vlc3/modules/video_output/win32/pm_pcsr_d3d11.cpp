@@ -20,6 +20,7 @@
 #include "pm_pushcore.h"        // vlcplugin/pushcore_bridge: the bridge's C interface (no link dependency)
 #include "pm_pcsr_core.h"       // vlcplugin/pushcore_bridge: the output upscaler's logic (sharing, Auto's switch, draw)
 #include "PushMpcAnimeSr.h"     // filter/src: the anime models and Auto's pick (PickAnimeSr)
+#include "../../../../../../pushmpc/include/pushmpc/pm_names_c.h"   // the names table as C macros (PM_DATA_FOLDER_A)
 
 using Microsoft::WRL::ComPtr;
 
@@ -100,7 +101,7 @@ bool PmmlRuntime()
 {
     std::string dirs[2];
     if (const char *e = getenv("PMML_RUNTIME")) dirs[0] = e;
-    if (const char *la = getenv("LOCALAPPDATA")) dirs[1] = std::string(la) + "\\PushMPC\\pmml";
+    if (const char *la = getenv("LOCALAPPDATA")) dirs[1] = std::string(la) + "\\" PM_DATA_FOLDER_A "\\pmml";
     for (const std::string &d : dirs) {
         if (d.empty()) continue;
         const std::string f = d + "\\graphs\\anime-sr\\ArtCNN_C4F16.onnx";

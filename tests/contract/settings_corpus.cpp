@@ -59,7 +59,7 @@ Kv Fields(const Settings& s) {
 }
 Kv Stored(HKEY root) {
     Kv m; HKEY k = nullptr;
-    if (RegOpenKeyExW(root, kSettingsKey, 0, KEY_READ, &k) != ERROR_SUCCESS) return m;
+    if (RegOpenKeyExW(root, SettingsKey().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return m;
     for (DWORD i = 0;; ++i) {
         wchar_t name[256]; DWORD nl = 256, type = 0, dl = 4096; BYTE d[4096];
         if (RegEnumValueW(k, i, name, &nl, nullptr, &type, d, &dl) != ERROR_SUCCESS) break;
@@ -136,7 +136,7 @@ struct Redirect {   // HKCU -> HKCU\<path> for this process; ok only when a sent
 };
 FILETIME RealKeyStamp() {   // the real settings key's last write (zero when absent): unchanged across the module
     FILETIME t{}; HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, KEY_READ, &k) == ERROR_SUCCESS) { RegQueryInfoKeyW(k, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, &t); RegCloseKey(k); }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, KEY_READ, &k) == ERROR_SUCCESS) { RegQueryInfoKeyW(k, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, &t); RegCloseKey(k); }
     return t;
 }
 std::string Here(const char* leaf) {   // a file next to this source
@@ -163,12 +163,12 @@ LOGIC_MODULE(settings) {
         const Kv def = Fields(Settings{});
         Kv defSaved;
         auto run = [&](const std::string& ver, const std::vector<In>& in, bool keyAbsent) {
-            RegDeleteTreeW(r.root, kSettingsKey);
-            RegDeleteKeyW(r.root, kSettingsKey);
+            RegDeleteTreeW(r.root, SettingsKey().c_str());
+            RegDeleteKeyW(r.root, SettingsKey().c_str());
             std::string shown;
             if (!keyAbsent) {
                 HKEY k = nullptr;
-                RegCreateKeyExW(r.root, kSettingsKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr);
+                RegCreateKeyExW(r.root, SettingsKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr);
                 for (auto& i : in) { Put(k, i); shown += (shown.empty() ? "" : " ") + ShowIn(i); }
                 RegCloseKey(k);
             }

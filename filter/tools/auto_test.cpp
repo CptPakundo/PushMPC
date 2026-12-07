@@ -379,7 +379,7 @@ int main()
         check(ZludaEligibleFamily(6) && ZludaEligibleFamily(7) && !ZludaEligibleFamily(8) && !ZludaEligibleFamily(1), L"ZLUDA route: RX 9000 / 7000 only");
         // the self-test cache round trip, on a scratch registry root (HKCU\Software\PushMPC-auto_test, deleted after)
         {
-            RegBase() = L"Software\\PushMPC-auto_test";
+            RegBase() = std::wstring(pm::names::kRegRoot) + L"-auto_test";
             const std::wstring key = SelfTestKey(0x10DE, 0x2182, L"32.0.15.9999");
             WriteSelfTest(Unlock::Gtx16Vsr, key, true, L"auto_test");
             const SelfTest a = ReadSelfTest(Unlock::Gtx16Vsr, key), b = ReadSelfTest(Unlock::Gtx16Vsr, SelfTestKey(0x10DE, 0x2182, L"32.0.15.1"));
@@ -412,7 +412,7 @@ int main()
             const pmu::DlssgRouteRecord rP43b = pmu::ReadDlssgRoute(DlssgRoute::Port, k043, nullptr, &rs43);
             const pmu::DlssgRouteChoice c43b = routeOf(rP43b);
             const std::wstring rDrop43 = pmu::PortRouteDropWhy(rs43, k043, ak, L"0.4.3");
-            RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\PushMPC-auto_test");
+            RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(pm::names::kRegRoot) + L"-auto_test").c_str());
             check(rOld.crashes == 1 && cOld.route == DlssgRoute::Transfusion && rP43.runs == 0 && rP43.crashes == 0 && c43.route == DlssgRoute::Port,
                   L"RTX 30 port record (P348): a crash stored by port 0.4.2 does not block 0.4.3 (the port is measured again)", c43.why);
             check(rDrop42.find(L"older port version") != std::wstring::npos && rDrop42.find(L"0.4.3") != std::wstring::npos && rDrop42.find(L"measured again") != std::wstring::npos,
@@ -428,7 +428,7 @@ int main()
                   drop43.find(L"port version 0.4.3") != std::wstring::npos && drop43.find(L"0.4.4") != std::wstring::npos,
                   L"port self-test (P340): the same port version reuses its result, the next version tests again and names both", drop43);
             check(!otherDrv.known && dropDrv.empty(), L"port self-test (P340): another driver is just stale (no port-version note)", dropDrv);
-            RegBase() = L"Software\\PushMPC";
+            RegBase() = pm::names::kRegRoot;
             check(a.known && a.passed && !b.known, L"self-test cache: same key read back, another driver is stale");
         }
         {   // NVOF FG (T5b item 6): GTX 16 with NVOFA picks it over FSR FG; a GTX 1650 (no NVOFA cap) keeps FSR FG; RTX 20 after PushFlow

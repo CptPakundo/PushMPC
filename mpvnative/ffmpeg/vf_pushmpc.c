@@ -117,6 +117,7 @@ typedef struct CUDA_ARRAY3D_DESCRIPTOR_st {
 #endif
 
 #include "pmeng.h"
+#include "pm_names_c.h"   /* the names table (PM_DATA_FOLDER_A); add-to-ffmpeg.sh copies it next to this file */
 
 /* libavfilter 10.4 (FFmpeg 7.1) moved frame_rate and hw_frames_ctx from AVFilterLink to FilterLink */
 #if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(10, 4, 100)
@@ -191,9 +192,11 @@ static void *pm_dlopen(const char *path)
 }
 static void *pm_dlsym(void *h, const char *name) { return (void *)GetProcAddress((HMODULE)h, name); }
 #define PM_ENGINE_FILE "pushmpc_engine.dll"
+#define PM_ENGINE_SUBDIR "\\mpv\\"   /* under the data root (the Setup's mpv folder) */
 #else
 static void *pm_dlopen(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
 static void *pm_dlsym(void *h, const char *name) { return dlsym(h, name); }
+#define PM_ENGINE_SUBDIR "/lib/"   /* under the data root */
 #ifdef __APPLE__
 #define PM_ENGINE_FILE "libpushmpc_engine.dylib"
 #else
@@ -273,31 +276,15 @@ static const pmeng_api *load_module(AVFilterContext *ctx, const char *opt_path)
         if ((g_api = try_module(ctx, p)))
             return g_api;
     }
-#ifdef _WIN32
-    env = getenv("LOCALAPPDATA");
-    if (env) {
-        snprintf(p, sizeof(p), "%s\\PushMPC\\mpv\\" PM_ENGINE_FILE, env);
-        if ((g_api = try_module(ctx, p)))
-            return g_api;
+    {   /* the per-user install under each data root (pm_data_roots: the names table's one order) */
+        char roots[3][PM_ROOT_CAP];
+        int i, n = pm_data_roots(roots);
+        for (i = 0; i < n; i++) {
+            snprintf(p, sizeof(p), "%s" PM_ENGINE_SUBDIR PM_ENGINE_FILE, roots[i]);
+            if ((g_api = try_module(ctx, p)))
+                return g_api;
+        }
     }
-#elif defined(__APPLE__)
-    env = getenv("HOME");
-    if (env) {
-        snprintf(p, sizeof(p), "%s/Library/Application Support/PushMPC/lib/" PM_ENGINE_FILE, env);
-        if ((g_api = try_module(ctx, p)))
-            return g_api;
-    }
-#else
-    env = getenv("XDG_DATA_HOME");
-    if (env && env[0] == '/')
-        snprintf(p, sizeof(p), "%s/pushmpc/lib/" PM_ENGINE_FILE, env);
-    else if ((env = getenv("HOME")))
-        snprintf(p, sizeof(p), "%s/.local/share/pushmpc/lib/" PM_ENGINE_FILE, env);
-    else
-        p[0] = 0;
-    if ((g_api = try_module(ctx, p)))
-        return g_api;
-#endif
     return g_api = try_module(ctx, PM_ENGINE_FILE);
 }
 

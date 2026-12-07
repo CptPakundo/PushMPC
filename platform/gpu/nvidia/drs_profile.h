@@ -10,8 +10,9 @@
 #include <vector>
 #include "nvapi.h"
 #include "../../../logic/vrr/policy.h"
+#include "../../../pushmpc/include/pushmpc/pm_root.h"
 namespace pm {
-inline constexpr const wchar_t* kNvBackupKey = L"Software\\PushMPC\\NvBackup";
+inline std::wstring NvBackupKey() { return RegKey(names::kRegSubNvBackup); }
 namespace nvp {
 #pragma pack(push, 4)
 struct DrsProfile { uint32_t version; wchar_t name[2048]; uint32_t gpuSupport, predefined, apps, settings; };
@@ -155,7 +156,7 @@ struct NvRegStore : vrr::NvBackupStore {
     std::vector<std::wstring> Keys() override
     {
         std::vector<std::wstring> keys; HKEY root = nullptr;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, kNvBackupKey, 0, KEY_READ, &root) != ERROR_SUCCESS) return keys;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, NvBackupKey().c_str(), 0, KEY_READ, &root) != ERROR_SUCCESS) return keys;
         wchar_t sub[256];
         for (DWORD i = 0; ; ++i) { DWORD n = 256; if (RegEnumKeyExW(root, i, sub, &n, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break; keys.emplace_back(sub); }
         RegCloseKey(root);
@@ -164,7 +165,7 @@ struct NvRegStore : vrr::NvBackupStore {
     bool Load(const std::wstring& key, vrr::NvRestoreRecord& r) override
     {
         HKEY k = nullptr;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, (std::wstring(kNvBackupKey) + L"\\" + key).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, (NvBackupKey() + L"\\" + key).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
         vrr::NvRegVals vals;
         std::vector<std::wstring> names = { L"Exe", L"Profile", L"Created" };
         for (const uint32_t id : vrr::kNvIds) names.push_back(vrr::Hex8(id));
@@ -184,7 +185,7 @@ struct NvRegStore : vrr::NvBackupStore {
     {
         if (key.empty() || key.find(L'\\') != std::wstring::npos || key.size() > 200) return false;   // one key level only
         HKEY k = nullptr;
-        if (RegCreateKeyExW(HKEY_CURRENT_USER, (std::wstring(kNvBackupKey) + L"\\" + key).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, (NvBackupKey() + L"\\" + key).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
         bool ok = true;
         for (const auto& [n, v] : vrr::EncodeRecord(r)) {
             if (v.isDword) { const DWORD d = v.dword; ok = RegSetValueExW(k, n.c_str(), 0, REG_DWORD, (const BYTE*)&d, sizeof(d)) == ERROR_SUCCESS && ok; }
@@ -193,6 +194,6 @@ struct NvRegStore : vrr::NvBackupStore {
         RegCloseKey(k);
         return ok;
     }
-    void Clear() override { RegDeleteTreeW(HKEY_CURRENT_USER, kNvBackupKey); }
+    void Clear() override { RegDeleteTreeW(HKEY_CURRENT_USER, NvBackupKey().c_str()); }
 };
 }  // namespace pm

@@ -13,6 +13,7 @@
 #include "../../logic/vrr/policy.h"
 #include "../../platform/gpu/nvidia/drs_profile.h"
 #include "version.h"
+#include "../../pushmpc/include/pushmpc/pm_root.h"
 
 namespace pm {
 
@@ -232,7 +233,7 @@ inline bool NvGsyncRestore(std::wstring* note = nullptr)
 }
 
 // ------------------------------------------------------------------------------------------------ updater
-inline constexpr const wchar_t* kUpdateKey = L"Software\\PushMPC\\Update";
+inline std::wstring UpdateKey() { return RegKey(names::kRegSubUpdate); }
 struct UpdateInfo { std::wstring status, available, lastCheck, message, channel = L"Stable"; bool enabled = true; };
 inline std::wstring RegStr(HKEY k, const wchar_t* n)
 {
@@ -247,7 +248,7 @@ inline std::wstring RegStr(HKEY k, const wchar_t* n)
 inline UpdateInfo ReadUpdateInfo()
 {
     UpdateInfo u; HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kUpdateKey, 0, KEY_READ, &k) != ERROR_SUCCESS) return u;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, UpdateKey().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return u;
     u.status = RegStr(k, L"Status"); u.available = RegStr(k, L"AvailableVersion"); u.lastCheck = RegStr(k, L"LastCheck"); u.message = RegStr(k, L"Message");
     const std::wstring ch = RegStr(k, L"Channel"); if (!ch.empty()) u.channel = ch;
     const std::wstring en = RegStr(k, L"Enabled"); u.enabled = en != L"0";
@@ -257,12 +258,12 @@ inline UpdateInfo ReadUpdateInfo()
 inline void WriteUpdatePrefs(bool enabled, const std::wstring& channel)
 {
     HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kUpdateKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, UpdateKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     const DWORD e = enabled ? 1 : 0; RegSetValueExW(k, L"Enabled", 0, REG_DWORD, (const BYTE*)&e, sizeof(e));
     RegSetValueExW(k, L"Channel", 0, REG_SZ, (const BYTE*)channel.c_str(), DWORD((channel.size() + 1) * 2));
     RegCloseKey(k);
 }
-inline std::wstring UpdaterPath(const std::wstring& localAppData) { return localAppData + L"\\PushMPC\\PushMpcUpdater.exe"; }
+inline std::wstring UpdaterPath(const std::wstring& localAppData) { return pm::DataRootWin(localAppData) + L"\\" + pm::names::kUpdaterExe; }
 // detached, below-normal priority, no window; false when the updater is not installed. --parent-pid: the updater
 // stops (a download is cancelled, no install starts) when this player process exits, so nothing keeps running or
 // downloading once the player is closed.
@@ -287,7 +288,7 @@ inline bool MaybeRecheckRoutes(const std::wstring& localAppData)
 {
     static std::atomic<bool> s_done{ false };
     if (localAppData.empty() || s_done.exchange(true)) return false;
-    const std::wstring base = localAppData + L"\\PushMPC";
+    const std::wstring base = pm::DataRootWin(localAppData);
     auto has = [&](const wchar_t* rel) { return GetFileAttributesW((base + rel).c_str()) != INVALID_FILE_ATTRIBUTES; };
     const std::wstring script = base + L"\\filter\\pushmpc-install.ps1";
     if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
@@ -309,7 +310,7 @@ inline bool MaybeRecheckRoutes(const std::wstring& localAppData)
 inline bool MaybeAutoUpdate(const std::wstring& localAppData)
 {
     HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kUpdateKey, 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, UpdateKey().c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
     DWORD en = 1, sz = sizeof(en), t = 0;
     if (RegQueryValueExW(k, L"Enabled", nullptr, &t, (BYTE*)&en, &sz) != ERROR_SUCCESS || t != REG_DWORD) en = 1;
     unsigned long long last = 0; sz = sizeof(last); t = 0;

@@ -8,6 +8,7 @@
 // (under the PipeWire thread loop's lock); older ones go back at once. Frame times: the buffer's PipeWire timestamp
 // (CLOCK_MONOTONIC, the clock Now() reads) when it is plausible, else the arrival time.
 #include "cap_platform.h"
+#include "../../pushmpc/include/pushmpc/pm_names_c.h"   // the state root from the names table
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -104,7 +105,7 @@ std::string StateDir()
 {
     const char* x = std::getenv("XDG_STATE_HOME");
     const char* h = std::getenv("HOME");
-    std::string d = x && *x == '/' ? std::string(x) + "/pushmpc" : h ? std::string(h) + "/.local/state/pushmpc" : std::string();
+    std::string d = x && *x == '/' ? std::string(x) + strrchr(PM_kStateRootLinux, '/') : h ? std::string(h) + (PM_kStateRootLinux + 1) : std::string();
     return d;
 }
 

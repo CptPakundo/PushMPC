@@ -500,7 +500,7 @@ int wmain(int argc, wchar_t** argv)
         std::string why = any ? "route " + passed : (rs.empty() ? std::string("no route ran") : rs.back().why);
         for (const auto& r : rs) if (r.pass) { char b[96]; snprintf(b, sizeof(b), " (%.2f ms at %ux%u x%u)", r.msMedian, o.w, o.h, o.scale); why += b; break; }
         pmu::WriteSelfTest(u, key, any, std::wstring(why.begin(), why.end()));
-        Log("recorded HKCU\\Software\\PushMPC\\SelfTest\\%s Key=%s Result=%s", Narrow(pmu::UnlockName(u)).c_str(), Narrow(key).c_str(), any ? "pass" : "fail");
+        Log("recorded HKCU\\%s\\SelfTest\\%s Key=%s Result=%s", pm::names::kRegRootA, Narrow(pmu::UnlockName(u)).c_str(), Narrow(key).c_str(), any ? "pass" : "fail");
     }
     return any ? 0 : 1;
 }

@@ -34,10 +34,10 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('launch', 'enable', 'disable', 'status')]
     [string]$Action = 'status',
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'PushMPC'),
+    [string]$InstallDir = '',
     [string]$Player = '',
     [string[]]$Players = @(),
-    [string]$StartMenu = (Join-Path ([Environment]::GetFolderPath('Programs')) 'PushMPC'),
+    [string]$StartMenu = '',
     [string]$PushFpsDir = '',
     [switch]$Yes,
     [switch]$DryRun,
@@ -54,18 +54,25 @@ $PushFps = @{
     Sha256  = 'E65B90673B1163461FB0E808577D4AA5880BD829971237C5CB9F783BA68F243A'
     Size    = 138924046
 }
-$CaptureDir = Join-Path $InstallDir 'capture'
-$AppDir = Join-Path $CaptureDir 'PushFPS'
-$StateFile = Join-Path $CaptureDir 'capture.json'
-$DataDir = Join-Path $CaptureDir 'data'
-$TempDir = Join-Path $CaptureDir 'temp'
-$Shortcut = Join-Path $StartMenu 'PushMPC Capture.lnk'
-$LegacyShortcut = Join-Path $StartMenu 'PushMPC Capture (fallback).lnk'   # the name builds before 0.6.0-ci.20 used (U-1)
 
 function M([string]$t) { [Console]::Out.WriteLine("@@$t"); [Console]::Out.Flush() }
 function Info([string]$t) { if ($Machine) { M "info|$t" } else { Write-Host "    $t" } }
 function Warn([string]$t) { if ($Machine) { M "warn|$t" } else { Write-Host "    $t" -ForegroundColor Yellow } }
 function Fail([string]$t) { if ($Machine) { M "fail|$t" } else { Write-Host "  $t" -ForegroundColor Red }; exit 1 }
+
+# the names table (schema/gen_names.js): beside this script in every package, else the repo's scripts folder (in-place runs)
+$NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
+. $NamesFile
+if (-not $InstallDir) { $InstallDir = [Environment]::ExpandEnvironmentVariables($PmNames.kDataRootWin) }
+if (-not $StartMenu) { $StartMenu = Join-Path ([Environment]::GetFolderPath('Programs')) $PmNames.kProductName }
+$CaptureDir = Join-Path $InstallDir 'capture'
+$AppDir = Join-Path $CaptureDir 'PushFPS'
+$StateFile = Join-Path $CaptureDir 'capture.json'
+$DataDir = Join-Path $CaptureDir 'data'
+$TempDir = Join-Path $CaptureDir 'temp'
+$Shortcut = Join-Path $StartMenu "$($PmNames.kCaptureName).lnk"
+$LegacyShortcut = Join-Path $StartMenu 'PushMPC Capture (fallback).lnk'   # what builds before 0.6.0-ci.20 wrote (U-1): a fixed old name
 
 function Read-CaptureState {
     if (Test-Path -LiteralPath $StateFile) { try { return Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json } catch { } }
@@ -200,17 +207,17 @@ switch ($Action) {
             $sh.TargetPath = $ps
             $sh.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$me`" launch"
             $sh.Description = 'PushMPC capture mode (fallback for players without a PushMPC integration; about 50-60 ms delay, no DRM video)'
-            $ico = Join-Path $InstallDir 'PushMpcSetup.exe'; if (Test-Path -LiteralPath $ico) { $sh.IconLocation = "$ico,0" }
+            $ico = Join-Path $InstallDir $PmNames.kSetupExe; if (Test-Path -LiteralPath $ico) { $sh.IconLocation = "$ico,0" }
             $sh.Save()
             if (Test-Path -LiteralPath $LegacyShortcut) { Remove-Item -LiteralPath $LegacyShortcut -Force }
         }
         Write-CaptureState $s
-        Info "Capture mode (fallback) is on for: $(if ($Players.Count) { $Players -join ', ' } else { 'any player' }). Start menu: PushMPC Capture"
+        Info "Capture mode (fallback) is on for: $(if ($Players.Count) { $Players -join ', ' } else { 'any player' }). Start menu: $($PmNames.kCaptureName)"
     }
     'disable' {
         if ($DryRun) { Info "[dry run] would remove $Shortcut and $CaptureDir (capture mode's PushFPS with it)"; break }
         if (Get-OwnProcesses) { Warn "Capture mode's PushFPS is running: close it, then remove capture mode again ($CaptureDir is kept)" }
-        if (Test-Path -LiteralPath $Shortcut) { Remove-Item -LiteralPath $Shortcut -Force; Info 'Start menu entry PushMPC Capture removed' }
+        if (Test-Path -LiteralPath $Shortcut) { Remove-Item -LiteralPath $Shortcut -Force; Info "Start menu entry $($PmNames.kCaptureName) removed" }
         if (Test-Path -LiteralPath $LegacyShortcut) { Remove-Item -LiteralPath $LegacyShortcut -Force; Info 'Start menu entry PushMPC Capture (fallback) of an older build removed' }
         if ((Test-Path -LiteralPath $StartMenu) -and -not @(Get-ChildItem -LiteralPath $StartMenu -Force).Count) { Remove-Item -LiteralPath $StartMenu -Force }
         # capture mode's own folder only: PushFPS's -Uninstall is not used (it also deletes PushFPS's Start menu and

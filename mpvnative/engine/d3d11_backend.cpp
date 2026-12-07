@@ -31,6 +31,7 @@
 #include "PushMpcRouteCost.h"   // the route's measured work, read as the MPC-HC filter reads it
 #include "engine.h"
 #include "pushmpc/pushcore_abi.h"
+#include "pushmpc/pm_root.h"   // registry root and the data root from the names table
 #include "d3d11_content.h"
 #include "core_out_map.h"
 
@@ -59,7 +60,7 @@ bool DirExists(const std::wstring& d) { const DWORD a = GetFileAttributesW(d.c_s
 std::wstring RegFilterStr(const wchar_t* name)
 {
     wchar_t buf[1024] = {}; DWORD size = sizeof(buf) - sizeof(wchar_t), type = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Filter", name, RRF_RT_REG_SZ, &type, buf, &size) != ERROR_SUCCESS) return {};
+    if (RegGetValueW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubFilter).c_str(), name, RRF_RT_REG_SZ, &type, buf, &size) != ERROR_SUCCESS) return {};
     return buf;
 }
 std::wstring LocalAppData() { wchar_t b[MAX_PATH] = {}; return GetEnvironmentVariableW(L"LOCALAPPDATA", b, MAX_PATH) ? b : L""; }
@@ -72,7 +73,7 @@ std::wstring CoreLogPath()
     if (n && n < 1024) return std::wstring(b, n);
     std::wstring d = LocalAppData();
     if (d.empty()) return {};
-    d += L"\\PushMPC"; CreateDirectoryW(d.c_str(), nullptr);
+    d = pm::DataRootWin(d); CreateDirectoryW(d.c_str(), nullptr);
     d += L"\\logs"; CreateDirectoryW(d.c_str(), nullptr);
     return d + L"\\pushcore-engine-mpv.log";
 }
@@ -152,7 +153,7 @@ bool LoadCore(const Options& o, std::wstring& coreDir, std::string& why)
     Warm& w = W();
     coreDir = Widen(Opt(o, "core_dir"));
     if (coreDir.empty()) coreDir = RegFilterStr(L"CoreFolder");
-    if (coreDir.empty()) coreDir = LocalAppData() + L"\\PushMPC\\core";
+    if (coreDir.empty()) coreDir = pm::DataRootWin(LocalAppData()) + L"\\core";
     if (w.api) return true;
     const std::wstring dll = coreDir + L"\\pushcore.dll";
     HMODULE h = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
@@ -186,7 +187,7 @@ std::wstring RuntimeRoot(const Options& o, const std::wstring& coreDir)
 {
     std::wstring r = Widen(Opt(o, "runtime_dir"));
     if (r.empty()) r = RegFilterStr(L"RuntimeRoot");
-    if (r.empty()) r = LocalAppData() + L"\\PushMPC\\runtime";
+    if (r.empty()) r = pm::DataRootWin(LocalAppData()) + L"\\runtime";
     return DirExists(r) ? r : coreDir;
 }
 

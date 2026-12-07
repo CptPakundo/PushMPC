@@ -29,6 +29,7 @@ on:
     paths:
       - 'scripts/pushmpc-install.ps1'
       - 'scripts/pushmpc-capture.ps1'
+      - 'scripts/pm_names.ps1'
       - 'scripts/test-autoplan.ps1'
       - 'integrations/linux/setup.sh'
       - 'integrations/linux/tests/setup.tests.sh'

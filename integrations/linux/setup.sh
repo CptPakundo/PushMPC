@@ -623,13 +623,13 @@ capture_players() {   # the launcher's keys of the players found here that PushM
 }
 do_capture() {
     [ "$os" = Darwin ] && return 0
-    [ -x "$here/capture/pushmpc-capture" ] && [ -f "$here/capture/pushmpc-capture.sh" ] || return 0
+    [ -x "$here/capture/pushmpc-capture" ] && [ -f "$here/capture/pushmpc-capture.sh" ] && [ -f "$here/capture/pm_names.sh" ] || return 0
     list=$(capture_players)
     say "Capture mode:"
     if [ "$dry" = 1 ]; then say "  would: install capture/ into $pm/capture${list:+ and add menu entries for:$list}"; return 0; fi
     mkdir -p "$pm/capture"
     cp "$here/capture/pushmpc-capture" "$pm/capture/pushmpc-capture" && chmod 755 "$pm/capture/pushmpc-capture"
-    cp "$here/capture/pushmpc-capture.sh" "$pm/capture/pushmpc-capture.sh"
+    cp "$here/capture/pushmpc-capture.sh" "$here/capture/pm_names.sh" "$pm/capture/"
     record capture
     if ! "$pm/capture/pushmpc-capture" --help >/dev/null 2>&1; then
         say "  pushmpc-capture does not start on this system (missing libraries?): no menu entries added"; return 0

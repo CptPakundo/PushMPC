@@ -107,8 +107,7 @@ std::string MlDir()
     std::string d = pmvs::ReadSetting("MlRuntime");
     if (d.empty()) d = pmvs::EnvA("PMML_RUNTIME");
     if (!d.empty()) return present(d) ? d : std::string();
-    const std::string xdg = pmvs::EnvA("XDG_DATA_HOME"), home = pmvs::EnvA("HOME");
-    for (const std::string& c : { !xdg.empty() && xdg[0] == '/' ? xdg + "/pushmpc/pmml" : std::string(), home.empty() ? std::string() : home + "/.local/share/pushmpc/pmml" })
+    for (const std::string& c : pm::DataRoots("pmml"))
         if (present(c)) return c;
     return {};
 }

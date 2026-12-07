@@ -20,6 +20,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "pushmpc/pm_names_c.h"
 #include "pushmpc/zluda_vsr.h"
 
 namespace pmz {
@@ -286,6 +287,8 @@ private:
 };
 
 // ------------------------------------------------------------------------------------------------ the self-test run
+// the one-at-a-time mutex: Local\<data folder>-ZludaVsr-SelfTest (folder from the names table, pm_names_c.h)
+inline constexpr const wchar_t kSelfTestMutex[] = L"Local\\" PM_DATA_FOLDER_W L"-ZludaVsr-SelfTest";
 // Starts the worker's self-test (pushcore_zluda_vsr_worker.exe --self-test ... --record <key>) as a detached, low
 // priority process; the worker writes HKCU\Software\PushMPC\SelfTest\ZludaVsr itself when it is done. One at a time per
 // user session (named mutex held by the worker's process lifetime through the job of this call: the mutex is created
@@ -294,10 +297,10 @@ inline bool StartSelfTest(const std::wstring& worker, uint64_t luid, const std::
                           const std::wstring& log, const std::wstring& recordKey, const std::wstring& regBase, std::string& why, HANDLE* processOut = nullptr,
                           const std::wstring& extraArgs = L"")
 {
-    HANDLE probe = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\PushMPC-ZludaVsr-SelfTest");
+    HANDLE probe = OpenMutexW(SYNCHRONIZE, FALSE, kSelfTestMutex);
     if (probe) { CloseHandle(probe); why = "a ZludaVsr self-test is already running"; return false; }
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
-    HANDLE mtx = CreateMutexW(&sa, FALSE, L"Local\\PushMPC-ZludaVsr-SelfTest");
+    HANDLE mtx = CreateMutexW(&sa, FALSE, kSelfTestMutex);
     if (!mtx) { why = "self-test mutex failed"; return false; }
     std::wstring cmd = std::format(L"\"{}\" --self-test --luid {:X} --zluda \"{}\" --vsr \"{}\" --cache \"{}\" --log \"{}\" --record \"{}\"", worker, luid, zluda, vsr, cache, log, recordKey);
     if (!regBase.empty()) cmd += std::format(L" --regbase \"{}\"", regBase);
