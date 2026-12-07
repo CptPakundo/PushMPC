@@ -16,6 +16,8 @@ if(PUSHMPC_PAYLOAD)
 else()
   set(PUSHMPC_PAYLOAD_LINE "")
 endif()
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_names.cmake")   # the names table (PM_<id>) for the configure_file templates
+configure_file(res/setup.manifest.in ${CMAKE_CURRENT_BINARY_DIR}/setup.manifest @ONLY)
 configure_file(res/setup.rc.in ${CMAKE_CURRENT_BINARY_DIR}/setup.rc @ONLY)
 add_executable(PushMpcSetup WIN32 src/setup.cpp ${UPD}/common/pm_common.cpp ${UPD}/common/pm_net.cpp ${UPD}/common/pm_release.cpp ${CMAKE_CURRENT_BINARY_DIR}/setup.rc)
 if(PUSHMPC_PAYLOAD)
@@ -25,4 +27,5 @@ target_compile_definitions(PushMpcSetup PRIVATE UNICODE _UNICODE NOMINMAX WIN32_
 target_compile_options(PushMpcSetup PRIVATE /W3 /EHsc /O2 /utf-8 /Z7)
 target_include_directories(PushMpcSetup PRIVATE ${UPD} ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_options(PushMpcSetup PRIVATE /DEBUG /OPT:REF /PDBALTPATH:%_PDB% /MANIFEST:NO)
-set_target_properties(PushMpcSetup PROPERTIES OUTPUT_NAME "PushMPC-Setup" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")
+get_filename_component(PM_SETUP_STEM "${PM_kSetupBuildExe}" NAME_WE)   # output file name from the names table
+set_target_properties(PushMpcSetup PROPERTIES OUTPUT_NAME "${PM_SETUP_STEM}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")

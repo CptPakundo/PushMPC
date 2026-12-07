@@ -10,9 +10,12 @@
   manifests the pins name and the licence files are extracted; nothing is executed.
   Layout: <Out>\ort\<flavor>\ (onnxruntime.dll), <Out>\eps\<ep>\ (the plugin EP and ep.json {name, epName, library,
   version}), <Out>\licenses\, <Out>\fetched.json. Exit 0 = done, 1 = a download or a check failed (nothing half-written
-  is left in <Out>: the result is built in <Out>.part and moved into place).
+  is left in <Out>: the result is built in <Out>.part and moved into place). <Out> has other owners (Setup's content
+  model in content-model\, the anime upscalers in graphs\): only this script's own items ($Own below) are replaced,
+  nothing else in <Out> is touched.
   -WinMl: Windows ML (the winmlCatalog pin) into <Out>\winml, for pmml_winml_ep.exe, which asks Windows ML's EP catalog
   for the EPs that exist only there (AMD's AMDGPUExecutionProvider); Setup runs that tool after this script.
+  -Remove: takes this script's items out of <Out> (Setup, when PushFlow's runtime is no longer wanted); <Out> goes if empty.
   Works with Windows PowerShell 5.1 and PowerShell 7.
 #>
 [CmdletBinding()]
@@ -24,7 +27,8 @@ param(
     [string[]]$Eps = @(),
     [string]$Cache = '',
     [switch]$WinMl,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Remove
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -91,6 +95,14 @@ function Expand-Pinned([string]$archive, [string[]]$patterns, [string]$dest, [st
     return $got
 }
 
+# this script's items in <Out>: the layout above, and pmml-autobench.json, the measurement of the runtime they are
+# (a new runtime makes it stale)
+$Own = @('fetched.json', 'ort', 'eps', 'winml', 'licenses', 'pmml-autobench.json')
+function Remove-Own { foreach ($n in $Own) { $p = Join-Path $Out $n; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } } }
+if ($Remove) {
+    if (-not $DryRun -and (Test-Path -LiteralPath $Out)) { Remove-Own; if (-not (Get-ChildItem -LiteralPath $Out -Force)) { Remove-Item -LiteralPath $Out -Force } }
+    exit 0
+}
 $part = "$Out.part"
 if (-not $DryRun) {
     New-Item -ItemType Directory -Force $Cache | Out-Null
@@ -160,7 +172,11 @@ if ($WinMl) {
     }
 }
 if ($DryRun) { exit 0 }
-$record | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $part 'fetched.json') -Encoding ASCII
-if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Recurse -Force }
-Move-Item -LiteralPath $part $Out
+# the old items out (fetched.json first: a swap cut short leaves no record, so Setup fetches again; a locked library
+# fails here, before anything new is moved), the new ones in, fetched.json last
+Remove-Own
+New-Item -ItemType Directory -Force $Out | Out-Null
+foreach ($i in @(Get-ChildItem -LiteralPath $part)) { Move-Item -LiteralPath $i.FullName (Join-Path $Out $i.Name) }
+$record | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Out 'fetched.json') -Encoding ASCII
+Remove-Item -LiteralPath $part -Recurse -Force
 exit 0

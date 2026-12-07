@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// P633: VFG through the engine's DirectML backend (FrameGenerationBackend::AmdVfg) on AMD, Intel and other non-NVIDIA GPUs,
+// P633: VFG through the engine's DirectML backend (FrameGenerationBackend::AmdVfg) on AMD, Intel and other non-NVIDIA GPUs
+// and (P832) NVIDIA cards without native VFG (RTX 20, GTX 16 / 10 and older),
 // Experimental behind its self-test (unlock DmlVfg). Pure: pushcore feeds it the engine's file probes
 // (VfgAmdDmlBackend::compiledIn / dmlRuntimeAvailable / modelDllAvailable / shadersAvailable) and the unlock decision;
-// filter/tools/auto_test runs its rows without AMD or Intel hardware. NVIDIA never comes here (native VFG, unchanged).
+// filter/tools/auto_test runs its rows without AMD or Intel hardware. NVIDIA RTX 30 / 40 / 50 are refused (native VFG, unchanged).
 #pragma once
 
 #include <cstdint>
@@ -14,17 +15,18 @@ constexpr uint32_t kMaxMultiplier = 8;   // the engine's AmdVfg limit (Enhanceme
 struct Files { bool compiledIn = false, dmlOrt = false, modelDll = false, shaders = false; };
 
 struct Decision {
-    bool route = false;        // this adapter is a DirectML VFG candidate (non-NVIDIA hardware GPU)
+    bool route = false;        // this adapter is a DirectML VFG candidate (a hardware GPU without native VFG)
     bool hardware = false;     // CAP hardware bit: a candidate and the unlock not switched off
     bool available = false;    // CAP available bit: files complete and the unlock on or its self-test pending
     const char* reason = "";   // why not (empty when available)
 };
 
 // vendor: PCI vendor id; software: WARP / Basic Render; unlockOff: Unlocks\DmlVfg = 0 or PUSHMPC_DISABLE_DMLVFG=1;
-// unlockAllows: the unlock decision is on (self-test passed / forced) or runs its self-test (pending)
-constexpr Decision Decide(uint32_t vendor, bool software, const Files& f, bool unlockOff, bool unlockAllows) {
+// unlockAllows: the unlock decision is on (self-test passed / forced) or runs its self-test (pending);
+// nativeVfg: an NVIDIA card with native VFG (RTX 30 / 40 / 50: refused here). P832: NVIDIA without it (RTX 20, GTX) is a candidate
+constexpr Decision Decide(uint32_t vendor, bool software, const Files& f, bool unlockOff, bool unlockAllows, bool nativeVfg) {
     Decision d;
-    if (vendor == 0x10DE) { d.reason = "NVIDIA runs native VFG"; return d; }
+    if (vendor == 0x10DE && nativeVfg) { d.reason = "NVIDIA RTX 30, 40 and 50 run native VFG"; return d; }
     if (software || vendor == 0 || vendor == 0x1414) { d.reason = "needs a hardware GPU (DirectML VFG does not run on a software adapter)"; return d; }
     d.route = true;
     if (unlockOff) { d.reason = "switched off (PUSHMPC_DISABLE_DMLVFG / Unlocks DmlVfg = 0)"; return d; }
@@ -37,6 +39,9 @@ constexpr Decision Decide(uint32_t vendor, bool software, const Files& f, bool u
     d.available = true;
     return d;
 }
+
+// P832: the NVIDIA families that may take DirectML VFG (an allow-list: RTX 20 and GTX; PUSHCORE_FAMILY_RTX20 = 4, GTX = 5)
+constexpr bool NvidiaNoNativeVfg(uint32_t vendor, uint32_t family) { return vendor == 0x10DE && (family == 4u || family == 5u); }
 
 // the multiplier cap of the VFG rung: native VFG keeps the caller's cap, DirectML VFG at most 8x
 constexpr uint32_t RungCap(bool dml, uint32_t cap) { return dml && cap > kMaxMultiplier ? kMaxMultiplier : cap; }

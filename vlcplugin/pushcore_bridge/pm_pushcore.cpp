@@ -15,6 +15,7 @@
 #include "corehost.h"
 #include "autopick.h"
 #include "vslog.h"
+#include "../../pushmpc/include/pushmpc/pm_root.h"   // the data root from the names table
 #include "../../mpvnative/engine/d3d11_content.h"   // ContentDetect on the GPU (measure: the zero-copy textures)
 
 using namespace pmvs;
@@ -123,7 +124,7 @@ static void SetErr(char* err, size_t n, const std::string& s) { if (err && n) { 
 
 static std::wstring DefaultCoreDir()
 {
-    std::wstring d = LocalAppDataDir() + L"\\PushMPC\\core";
+    std::wstring d = pm::DataRootWin(LocalAppDataDir()) + L"\\core";
     return d;
 }
 
@@ -475,6 +476,7 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
         pm::ReadMeasured(g);   // the Intel methods' self-test numbers
         if (testNoAnime) g.available &= ~(1u << pm::kCapAnimeSr);
     }
+    g.nrDials = (host.Features2() & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d (NR is Off on this route: cleanUp above)
     pc->costs.card = pm::CardFactor(g.name, g.family);
     LoadLearned(pc->costs, g.name);
     pm::Source& src = pc->src;
@@ -505,7 +507,7 @@ static bool LoadFor(const pm_pc_cfg* cfgIn, pm_pc_cfg& cfgv, std::string& e)
     CoreHost& host = CoreHost::Get();
     HostPaths paths;
     paths.coreDir = cfgv.core_dir && *cfgv.core_dir ? cfgv.core_dir : DefaultCoreDir();
-    const std::wstring rt = LocalAppDataDir() + L"\\PushMPC\\runtime";
+    const std::wstring rt = pm::DataRootWin(LocalAppDataDir()) + L"\\runtime";
     paths.runtimeDir = GetFileAttributesW(rt.c_str()) != INVALID_FILE_ATTRIBUTES ? rt : paths.coreDir;
     const std::wstring sh = paths.coreDir + L"\\shaders";
     if (GetFileAttributesW(sh.c_str()) != INVALID_FILE_ATTRIBUTES) paths.shaderDir = sh;

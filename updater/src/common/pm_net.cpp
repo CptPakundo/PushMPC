@@ -10,7 +10,7 @@
 
 namespace pm {
 
-static std::wstring g_ua = L"PushMPC";
+static std::wstring g_ua = names::kProductName;
 void SetUserAgent(const std::wstring& ua) { g_ua = ua; }
 
 bool IsHttpUrl(const std::wstring& u) { return StartsWithI(u, L"http://") || StartsWithI(u, L"https://"); }

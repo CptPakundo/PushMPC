@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: 'jobs to run: all | iina | vt | homebrew | artcnn | iina-bridge | mac-runtime | vt,homebrew ...'
+        description: 'jobs to run: all | iina | vt | homebrew | artcnn | iina-bridge | mac-runtime | vfgema | vt,homebrew ...'
         required: false
         default: 'all'
 
@@ -206,6 +206,56 @@ jobs:
             ${{ runner.temp }}/setup2.txt
             ${{ runner.temp }}/list.txt
             ${{ runner.temp }}/uninstall.txt
+
+  vfgema:
+    # VFG-EMA (Experimental on the Mac) through ONNX Runtime's CoreML EP on Apple silicon: the weight table from NVIDIA's
+    # pinned wheel (nvidia-vfx-fetch.sh's table mode, the same cut Setup makes), then pmml_cli probe per VFG tier: the
+    # correctness gate (vfgEmaCorrectnessGate) must pass, the timings go to the step summary only (CI hardware is not the
+    # user's Mac: these numbers never decide an Auto default).
+    if: inputs.jobs == 'all' || contains(inputs.jobs, 'vfgema')
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: ONNX Runtime (osx-arm64 core) by its pin, pmml_cli
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform osx-arm64 --out "$RUNNER_TEMP/rt" --cache "$RUNNER_TEMP/rt-dl" --flavors core --headers --list
+          cmake -S pmml -B build -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE="$RUNNER_TEMP/rt/ort/core/include"
+          cmake --build build --target pmml_cli --parallel
+          build/pmml_cli list --runtime "$RUNNER_TEMP/rt" --flavor core 2>&1 | tee "$RUNNER_TEMP/list.txt"
+          grep -q 'CoreML' "$RUNNER_TEMP/list.txt" || { echo "::error::no CoreML device listed"; exit 1; }
+      - name: VFG-EMA weight table (NVIDIA's pinned wheel)
+        timeout-minutes: 8
+        shell: bash
+        run: sh scripts/nvidia-vfx-fetch.sh --weights-table "$RUNNER_TEMP/vfg/fgxema32.table" --pmml-cli build/pmml_cli --accept-nvidia-license
+      - name: CoreML gate + benchmark per VFG tier (1080p source)
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -uo pipefail
+          { echo "### VFG-EMA on CoreML ($(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string)): CI numbers, never an Auto input"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fail=0
+          for tier in vfg540 vfg448 vfg384; do
+            build/pmml_cli probe --runtime "$RUNNER_TEMP/rt" --backend coreml --tier "$tier" --size 1920x1080 --pairs 6 \
+              --vfg-weights "$RUNNER_TEMP/vfg/fgxema32.table" > "$RUNNER_TEMP/probe-$tier.txt" 2>&1; rc=$?
+            cat "$RUNNER_TEMP/probe-$tier.txt"
+            gate=$(grep -m1 '^PMML_VFG_GATE' "$RUNNER_TEMP/probe-$tier.txt" || echo "PMML_VFG_GATE (no line)")
+            { echo "$tier exit $rc: $gate"; grep -m1 '^PMML_PROBE' "$RUNNER_TEMP/probe-$tier.txt" || true; } >> "$GITHUB_STEP_SUMMARY"
+            echo "$gate" | grep -q ' pass:' && [ "$rc" = 0 ] || { echo "::error::VFG-EMA $tier on CoreML: $gate (exit $rc)"; fail=1; }
+          done
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit $fail
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vfgema-macos-15
+          path: |
+            ${{ runner.temp }}/list.txt
+            ${{ runner.temp }}/probe-*.txt
 
   artcnn:
     # ArtCNN independent of the OS: the converter against onnxruntime (float reference), and the generated fragment
@@ -505,9 +555,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash mpvnative/plex-mac/build-plex-mac.sh "$RUNNER_TEMP/ffmpeg5" "$RUNNER_TEMP/plexmac" > "$RUNNER_TEMP/plexmac-build.log" 2>&1 || { tail -40 "$RUNNER_TEMP/plexmac-build.log"; exit 1; }
-          python3 -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform osx-arm64 --out "$RUNNER_TEMP/ortpin" --cache "$RUNNER_TEMP/ort-dl" --flavors core --headers >/dev/null 2>&1 && [ -f "$RUNNER_TEMP/ortpin/ort/core/include/onnxruntime_c_api.h" ] && export PUSHMPC_ORT_INCLUDE="$RUNNER_TEMP/ortpin/ort/core/include" || echo "::warning::ONNX Runtime headers not fetched: the VLC content library builds without the image model"
-          bash mpvnative/plex-mac/build-mac-extras.sh "$RUNNER_TEMP/plexmac" > "$RUNNER_TEMP/macextras-build.log" 2>&1 || { tail -40 "$RUNNER_TEMP/macextras-build.log"; exit 1; }
+          python3 -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform osx-arm64 --out "$RUNNER_TEMP/ortpin" --cache "$RUNNER_TEMP/ort-dl" --flavors core --headers >/dev/null 2>&1 && [ -f "$RUNNER_TEMP/ortpin/ort/core/include/onnxruntime_c_api.h" ] && export PUSHMPC_ORT_INCLUDE="$RUNNER_TEMP/ortpin/ort/core/include" || echo "::warning::ONNX Runtime headers not fetched: the engine builds without the ml engine and the VLC content library without the image model"
+          bash mpvnative/plex-mac/build-plex-mac.sh "$RUNNER_TEMP/ffmpeg5" "$RUNNER_TEMP/plexmac" > "$RUNNER_TEMP/plexmac-build.log" 2>&1 || { grep -n -C2 'error:' "$RUNNER_TEMP/plexmac-build.log" || true; tail -40 "$RUNNER_TEMP/plexmac-build.log"; exit 1; }
+          bash mpvnative/plex-mac/build-mac-extras.sh "$RUNNER_TEMP/plexmac" > "$RUNNER_TEMP/macextras-build.log" 2>&1 || { grep -n -C2 'error:' "$RUNNER_TEMP/macextras-build.log" || true; tail -40 "$RUNNER_TEMP/macextras-build.log"; exit 1; }
           grep -E "^vlc/|iinaplgz" "$RUNNER_TEMP/macextras-build.log"
           grep -E "^master@|^proxy|minimum macOS|libMoltenVK" "$RUNNER_TEMP/plexmac-build.log"
           tar -czf "$RUNNER_TEMP/plexmac-ci.tar.gz" -C "$RUNNER_TEMP/plexmac" .

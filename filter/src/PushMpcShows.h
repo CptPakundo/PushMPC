@@ -10,6 +10,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <string>
+#include "../../pushmpc/include/pushmpc/pm_root.h"
 
 namespace pm {
 
@@ -38,13 +39,13 @@ inline std::wstring ShowKeyFor(const std::wstring& file)
     wchar_t buf[17]; swprintf_s(buf, L"%016llx", static_cast<unsigned long long>(h));
     return buf;
 }
-inline constexpr const wchar_t* kShowsKey = L"Software\\PushMPC\\Shows";
+inline std::wstring ShowsKey() { return RegKey(names::kRegSubShows); }
 struct ShowInfo { int cls = 0; int choice = -1; };
 inline ShowInfo ReadShow(const std::wstring& key)
 {
     ShowInfo s;
     if (key.empty()) return s;
-    const std::wstring path = std::wstring(kShowsKey) + L"\\" + key;
+    const std::wstring path = ShowsKey() + L"\\" + key;
     DWORD v = 0, sz = sizeof(v);
     if (RegGetValueW(HKEY_CURRENT_USER, path.c_str(), L"Class", RRF_RT_REG_DWORD, nullptr, &v, &sz) == ERROR_SUCCESS && v <= 3) s.cls = int(v);
     sz = sizeof(v);
@@ -54,7 +55,7 @@ inline ShowInfo ReadShow(const std::wstring& key)
 inline void WriteShowDword(const std::wstring& key, const wchar_t* name, int value)   // value < 0 removes it
 {
     if (key.empty()) return;
-    const std::wstring path = std::wstring(kShowsKey) + L"\\" + key;
+    const std::wstring path = ShowsKey() + L"\\" + key;
     HKEY k = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     if (value < 0) RegDeleteValueW(k, name);
@@ -64,7 +65,7 @@ inline void WriteShowDword(const std::wstring& key, const wchar_t* name, int val
 inline void SetCurrentShow(const std::wstring& key)   // empty clears it
 {
     HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kShowsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, ShowsKey().c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     if (key.empty()) RegDeleteValueW(k, L"Current");
     else RegSetValueExW(k, L"Current", 0, REG_SZ, reinterpret_cast<const BYTE*>(key.c_str()), DWORD((key.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(k);
@@ -72,7 +73,7 @@ inline void SetCurrentShow(const std::wstring& key)   // empty clears it
 inline std::wstring CurrentShow()
 {
     wchar_t buf[32]{}; DWORD sz = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, kShowsKey, L"Current", RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS) return {};
+    if (RegGetValueW(HKEY_CURRENT_USER, ShowsKey().c_str(), L"Current", RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS) return {};
     return buf;
 }
 

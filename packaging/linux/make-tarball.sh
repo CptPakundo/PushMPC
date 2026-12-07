@@ -73,7 +73,7 @@ if [ -n "${PUSHMPC_KODI_DIR:-}" ] && [ -f "$PUSHMPC_KODI_DIR/install.sh" ]; then
 # optional: capture mode (PUSHMPC_CAPTURE_BIN = the pushmpc-capture binary) with its launcher, which setup.sh installs for
 # the players PushMPC cannot plug into
 if [ -n "${PUSHMPC_CAPTURE_BIN:-}" ] && [ -f "$PUSHMPC_CAPTURE_BIN" ]; then
-    mkdir -p "$d/capture"; install -m 755 "$PUSHMPC_CAPTURE_BIN" "$d/capture/pushmpc-capture"; install -m 755 scripts/pushmpc-capture.sh "$d/capture/pushmpc-capture.sh"
+    mkdir -p "$d/capture"; install -m 755 "$PUSHMPC_CAPTURE_BIN" "$d/capture/pushmpc-capture"; install -m 755 scripts/pushmpc-capture.sh "$d/capture/pushmpc-capture.sh"; install -m 644 scripts/pm_names.sh "$d/capture/pm_names.sh"
 fi
 install -m 755 integrations/mpv/mpv-integration.sh "$d/mpv-integration.sh"
 install -m 755 "$so" "$d/vsplugin/pushmpc_vs.so"

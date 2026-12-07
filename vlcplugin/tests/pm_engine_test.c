@@ -232,6 +232,78 @@ static int TestComb(void)
                    v == PM_COMB_INTERLACED ? "interlaced" : v == PM_COMB_PROGRESSIVE ? "progressive" : "measuring", combed, measured, top, bottom, judged, n);
             if (v != want) { printf("FAIL interlace verdict %d, want %d\n", v, want); fails++; }
         }
+    /* a 720x480 top-field-first roll of one line per field (the same pixels as a line-doubled progressive scroll,
+     * portable_test's P792 row): VLC gives the meter no flag, so the frames stay unjudged and the give-up is
+     * doubled-ambiguous (pm_comb_skipped >= PM_COMB_NEED), not a still */
+    {
+        enum { RW = 720, RH = 480 };
+        static uint8_t f[RW * RH];
+        void *c = pm_comb_new();
+        int v = PM_COMB_MEASURING, i = 0;
+        for (; i < PM_COMB_GIVE_UP && v == PM_COMB_MEASURING; i++) {
+            for (int y = 0; y < RH; y++) {
+                const int k = 2 * i + (y & 1);
+                for (int x = 0; x < RW; x++) {
+                    const double s = 128 + 50 * sin(x * 0.05 + (y - k) * 0.11) * cos((y - k) * 0.3) + 25 * sin((y - k) * 0.9 + x * 0.013);
+                    f[y * RW + x] = (uint8_t)(s < 16 ? 16 : s > 235 ? 235 : s);
+                }
+            }
+            v = pm_comb_push(c, f, RW, RW, RH, 1, 0);
+        }
+        const int skipped = pm_comb_skipped(c);
+        pm_comb_free(c);
+        printf("interlace (VLC): 1-line-per-field roll, no flag -> %s after %d pictures, %d doubled frames unjudged\n",
+               v == PM_COMB_INTERLACED ? "interlaced" : v == PM_COMB_PROGRESSIVE ? "progressive" : "measuring", i, skipped);
+        if (v != PM_COMB_MEASURING || i != PM_COMB_GIVE_UP || skipped < PM_COMB_NEED) {
+            printf("FAIL roll without a flag: verdict %d after %d, skipped %d (want measuring to the give-up, skipped >= %d)\n", v, i, skipped, PM_COMB_NEED);
+            fails++;
+        }
+    }
+    return fails;
+}
+
+/* after a seek the module keeps an earlier telecine verdict while the pictures give no evidence against it
+ * (pm_il_keep_prior): the meters' state at the give-up or at their verdicts, fed to the helper. Kept: a still (the cadence's
+ * NONE there is forced, 0 moving frames); 30 moving progressive frames then a still (comb PROGRESSIVE, under
+ * PM_IL_PRIOR_NEED cadence moving frames). Decided: 60i (comb INTERLACED), 2:3 pulldown woven from the synth's film
+ * frames AA BB BC CD DD (TELECINE), the re-arm cap, no prior. */
+static int TestTelecinePrior(void)
+{
+    static uint8_t y8[240 * 320], bot[240 * 320];
+    static const int top5[5] = { 0, 1, 1, 2, 3 }, bot5[5] = { 0, 1, 2, 3, 3 };   /* film frame of each field in the cycle */
+    static const char *const name[4] = { "still", "30 moving frames then a still", "60i", "2:3 pulldown" };
+    int fails = 0;
+    for (int arm = 0; arm < 4; arm++) {
+        void *c = pm_comb_new();
+        const int frames = arm >= 2 ? 60 : PM_COMB_GIVE_UP;
+        int v = PM_COMB_MEASURING;
+        for (int n = 0; n < frames; n++) {
+            if (arm == 3) {
+                const int cyc = n / 5, p = n % 5;
+                pm_comb_synth8(y8, 320, 320, 240, 4 * cyc + top5[p], 0, 0);
+                pm_comb_synth8(bot, 320, 320, 240, 4 * cyc + bot5[p], 0, 0);
+                for (int y = 1; y < 240; y += 2) memcpy(y8 + y * 320, bot + y * 320, 320);
+            } else
+                pm_comb_synth8(y8, 320, 320, 240, arm == 1 && n > 29 ? 29 : n, arm == 2, arm == 0);
+            v = pm_comb_push(c, y8, 320, 320, 240, 1, 0);
+        }
+        int cm = 0, cc = 0, ph = 0, tff = 1, fr = 0;
+        const int cad = pm_comb_cadence(c, &cm, &cc, &ph, &tff, &fr);
+        pm_comb_free(c);
+        const int keep = pm_il_keep_prior(1, 0, v, cad, cm);
+        printf("telecine prior after a seek: %s, %d pictures -> comb %d, cadence %d (%d moving frames): %s\n", name[arm], frames, v, cad, cm,
+               keep ? "kept, measured again" : "decided");
+        static const int wantV[4] = { PM_COMB_MEASURING, PM_COMB_PROGRESSIVE, PM_COMB_INTERLACED, -1 };
+        static const int wantCad[4] = { PM_CADENCE_NONE, PM_CADENCE_NONE, -1, PM_CADENCE_TELECINE };
+        const int pre =(wantV[arm] < 0 || v == wantV[arm]) && (wantCad[arm] < 0 || cad == wantCad[arm]) && (arm != 0 || cm == 0)
+                         && (arm != 1 || (cm > 0 && cm < PM_IL_PRIOR_NEED));
+        if (!pre) { printf("FAIL telecine prior: %s: the meters' state is not the one this row checks\n", name[arm]); fails++; }
+        if (keep != (arm < 2)) { printf("FAIL telecine prior: %s: %s, want %s\n", name[arm], keep ? "kept" : "decided", arm < 2 ? "kept" : "decided"); fails++; }
+        if (arm == 0 && (pm_il_keep_prior(1, PM_IL_PRIOR_REARMS, v, cad, cm) || pm_il_keep_prior(0, 0, v, cad, cm))) {
+            printf("FAIL telecine prior: still: kept past the re-arm cap or with no prior\n");
+            fails++;
+        }
+    }
     return fails;
 }
 
@@ -351,6 +423,7 @@ int main(void)
     printf("Auto 60 fps on 60 Hz: x%d (%s)\n", k3, why);
     if (k3 != 1) fails++;
     fails += TestComb();
+    fails += TestTelecinePrior();
     fails += TestDeint();
     printf(fails ? "FAILED (%d)\n" : "OK\n", fails);
     return fails ? 1 : 0;

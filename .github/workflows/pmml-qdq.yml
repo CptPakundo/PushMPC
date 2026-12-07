@@ -15,13 +15,13 @@ on:
   workflow_call:
     inputs:
       extra_variants:
-        description: 'also the record-only variants (percentile calibration, A16W16), after a pass too: slow, more memory'
+        description: 'also the record-only A16W16 variant, after a pass too: slow (percentile calibration never: it took the runner down; quantize_qnn.py --variants only)'
         type: boolean
         default: false
   workflow_dispatch:
     inputs:
       extra_variants:
-        description: 'also the record-only variants (percentile calibration, A16W16), after a pass too: slow, more memory'
+        description: 'also the record-only A16W16 variant, after a pass too: slow (percentile calibration never: it took the runner down; quantize_qnn.py --variants only)'
         type: boolean
         default: false
 
@@ -106,7 +106,7 @@ jobs:
           mkdir -p out
           clips=$(for n in $(jq -r '.clips.names[]' "$PIN"); do printf '%s ' qdq-data/clips/$n.y4m; done)
           # the first passing variant per role ends that role (each costs about 2.3 minutes); extra_variants adds the
-          # record-only ones (the percentile run took the runner down after a pass, release run 45960732290)
+          # record-only A16W16 (never the percentile one: it took the runner down after a pass, runs 45960732290 and 47679741917)
           extra='${{ inputs.extra_variants && '--extra-variants' || '' }}'
           for role in ${{ matrix.role }}; do
             rc=0; t0=$SECONDS

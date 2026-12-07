@@ -300,7 +300,7 @@ Experimental means built in, but not yet confirmed on the hardware it is for:
   frame generation model through a community port, where its files are installed. Auto picks it only when its
   measurement shows it keeps up with your video.
 
-Auto never turns Neural Rendering on (see Settings). It runs on Windows (not in VLC or Kodi). GeForce RTX 50 cards
+The general Auto never turns Neural Rendering on (see Settings). It runs on Windows (not in VLC or Kodi). GeForce RTX 50 cards
 can use NVIDIA's own version; RTX 20 to 40 and the Radeon cards use community builds, which Setup installs. It is
 heavy on every card.
 
@@ -318,7 +318,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Auto aims for | Prefer visuals, Prefer smoothness | what Auto spends your graphics card on first. **Prefer visuals** (the default): the best picture first. Upscaling starts at its sharpest (RTX Super Resolution at level 4) and frame generation at its best quality (NVIDIA VFG at High), with as many frames as that leaves room for. If High can't at least double the frame rate, upscaling steps down one level at a time until it can. On a card too slow for that, Medium is tried the same way, then Low. If none of them fits, frame generation stays off and upscaling gets the best level that fits. **Prefer smoothness**: as many frames as your card and display allow first, then quality and upscaling with what is left. Anything you set yourself below always wins. Where it applies: on Windows, every player follows this page (PotPlayer, VLC, Kodi and the mpv-based players too; mpv also takes `auto_preset`); on Linux, NVIDIA cards with NVIDIA's frame generation (`AutoPreset` in `settings.ini`); other cards on Linux and the Mac (mpv, IINA, VLC, Kodi, Plex) don't have this choice yet |
 | Smoother | Auto, Off, 2x-16x | the highest multiplier your card keeps up with and your display can show. On a fixed-refresh display, an even rhythm wins a tie. A multiplier you choose stays: Auto then picks a quality that keeps up with it (with Prefer visuals, the best one that does) |
 | Sharper | Auto, Off, level 1-4 | upscales to your screen size. Prefer visuals: level 4, lower only as far as frame generation needs. Prefer smoothness: the best level the time left over allows |
-| Neural Rendering | Off, On | Off unless you turn it on (Auto never does). DLSS 5 Neural Rendering uses AI to add detail and texture: it changes the look of the picture rather than restoring the original, and it needs a lot of GPU power |
+| Neural Rendering | Off, Subtle, Balanced, Transformative, Maximum, Custom | Off (the default) unless you pick something else: the general Auto never turns it on. DLSS 5 Neural Rendering uses AI to add detail and texture: it changes the look of the picture rather than restoring the original, and it needs a lot of GPU power. **Subtle**, **Balanced**, **Transformative** and **Maximum** go from a light touch to the strongest change of look, and with them Neural Rendering decides by what is on screen. On hand-drawn animation only Maximum keeps it on; with the other three it switches off. In MPC-HC and MPC-BE that switch waits for the next scene cut, so it never happens in the middle of a shot, and it then stays off until the next video or until you change a setting. **Custom** runs it on every kind of video with the strength you choose below (Light, Medium or Strong). With an older PushMPC engine that can't take these choices, the four named ones run the engine's own default look, and the "Now:" line next to the setting says so |
 | SDR to HDR | Auto, Off, On | when Windows HDR is on and the video is SDR, shows it as HDR |
 | HDR boost | Auto, Off, Low, Medium, High | how bright SDR highlights get. Off keeps SDR exactly as it is; Low, Medium and High lift highlights up to 2x, 3.2x or 5x, never above what your display can show. Auto: High for clean sources, Medium for web video, Low for low-quality video |
 
@@ -335,7 +335,7 @@ where it did. Changes apply within a couple of seconds, without restarting the v
 | Display peak | Auto, 400, 600, 1000, or a number | your display's peak brightness. Auto uses what Windows reports |
 | Upscale to | Screen, 1440p, 4K, 5K | the target size |
 | Upscale style | Auto, Standard, Keep detail, Clean hard | the look of RTX Video Super Resolution. Auto uses Keep detail wherever your card has it, otherwise Standard; it never picks Clean hard |
-| Neural Rendering strength | Subtle, Balanced, Strong | how strongly Neural Rendering changes the picture, when it is on |
+| Neural Rendering strength | Light, Medium, Strong | how strongly Neural Rendering changes the picture, with Custom only (greyed out otherwise). Settings saved by an older PushMPC with Subtle or Balanced here open as Light or Medium. Settings imported from PushFPS keep their exact look until you pick another strength |
 | Deband | Auto, Off, On | smooths banding in skies and gradients, with the same fine grain every time a scene plays |
 | Deband strength | Low, Medium, High | how strong the smoothing is |
 | Subtitle hold | Auto (on text), Off, On | keeps subtitles that are burned into the picture steady, so they don't warp. Normal subtitles never need it |
@@ -367,11 +367,14 @@ have it.
 
 ## HDR, scene cuts and G-SYNC
 
-**HDR video.** HDR10, HDR10+ and HLG stay HDR. In MPC-HC, Dolby Vision (profiles 7 and 8) is processed
-through its HDR10 base layer and its Dolby Vision data stays with every frame. Setup sets MPC Video Renderer so that only content brighter than your display is toned down, and puts your old settings back
+**HDR video.** HDR10, HDR10+ and HLG stay HDR. In MPC-HC, Dolby Vision profiles 7 and 8 are processed
+through the standard HDR picture inside them, and profile 5 is converted to HDR10 frame by frame. MPC Video Renderer
+uses the Dolby Vision data only when its "prefer Dolby Vision" option is on; otherwise it shows the HDR10 picture, just
+as MPC-HC does without PushMPC. Setup sets MPC Video Renderer so that only content brighter than your display is toned down, and puts your old settings back
 when you uninstall.
 
-**HDR video on an SDR display.** MPC Video Renderer converts it to fit your screen. In mpv 0.39 and newer, PushMPC
+**HDR video on an SDR display.** MPC Video Renderer converts it to fit your screen. In MPC-HC, PushMPC passes on
+how bright each scene is (from HDR10+ or Dolby Vision), so the conversion follows each scene. In mpv 0.39 and newer, PushMPC
 reads each video's colour (SDR, HDR10 or HLG) from its very first frame.
 
 **Scene cuts.** At a hard cut, frame generation would blend two shots into a smear. PushMPC spots cuts and lets the new

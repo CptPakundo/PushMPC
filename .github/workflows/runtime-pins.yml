@@ -1,11 +1,11 @@
 name: runtime-pins
-# Checks the Veyra runtime pins in scripts/pushmpc-install.ps1 against Veyra's official packages:
-# package SHA-256, then every pinned file (SHA-256 and size) inside the extracted package, for NVIDIA and AMD.
+# Checks the Veyra runtime pins against Veyra's official packages: the package SHA-256 (scripts/pushmpc-install.ps1), then
+# every pinned file (scripts/runtime-pins.json: SHA-256 and size) inside the extracted package, for NVIDIA and AMD.
 # Plus PushFPS's release zip that PushFlow and capture mode take (job pushflow) and RIFE's model archives (job rife-models).
 on:
   workflow_dispatch:
   push:
-    paths: ['scripts/pushmpc-install.ps1', 'scripts/pushmpc-capture.ps1', '.github/workflows/runtime-pins.yml']
+    paths: ['scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'scripts/pushmpc-capture.ps1', '.github/workflows/runtime-pins.yml']
 
 permissions:
   contents: read
@@ -32,11 +32,9 @@ jobs:
           if (-not $m.Success) { throw "no package pin for $v" }
           "url=$($m.Groups[1].Value)" >> $env:GITHUB_OUTPUT
           "sha=$($m.Groups[2].Value)" >> $env:GITHUB_OUTPUT
-          $name = if ($v -eq 'AMD') { 'RuntimeFileHashesAmd' } else { 'RuntimeFileHashesNvidia' }
-          $t = [regex]::Match($src, "\`$$name = @\{([\s\S]*?)\r?\n\}")
-          if (-not $t.Success) { throw "no file table $name" }
-          $rows = [regex]::Matches($t.Groups[1].Value, "'([^']+)'\s*=\s*'([0-9A-Fa-f]{64}) (\d+)'") | ForEach-Object { "$($_.Groups[1].Value)|$($_.Groups[2].Value)|$($_.Groups[3].Value)" }
-          if ($rows.Count -lt 10) { throw "file table $name too small: $($rows.Count)" }
+          $t = (Get-Content scripts/runtime-pins.json -Raw | ConvertFrom-Json).$v
+          $rows = @($t.PSObject.Properties | ForEach-Object { $sha, $size = $_.Value -split ' '; "$($_.Name)|$sha|$size" })
+          if ($rows.Count -lt 10) { throw "runtime-pins.json $v too small: $($rows.Count)" }
           $rows | Set-Content pins.txt
           "Package $($m.Groups[1].Value)`n$($rows.Count) pinned files"
       - name: Cache package

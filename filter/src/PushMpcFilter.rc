@@ -19,8 +19,8 @@ BEGIN
     COMBOBOX        IDC_PM_SHARP, 70, 40, 74, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "", IDC_PM_SHARP_NOW, 150, 42, 135, 8, SS_ENDELLIPSIS
     LTEXT           "Neural Rendering", -1, 7, 58, 62, 8
-    COMBOBOX        IDC_PM_CLEAN, 70, 56, 74, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "", IDC_PM_CLEAN_NOW, 150, 58, 135, 8, SS_ENDELLIPSIS
+    COMBOBOX        IDC_PM_CLEAN, 70, 56, 100, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_PM_CLEAN_NOW, 176, 58, 109, 8, SS_ENDELLIPSIS
     LTEXT           "SDR to HDR", -1, 7, 74, 62, 8
     COMBOBOX        IDC_PM_HDR, 70, 72, 74, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "", IDC_PM_HDR_NOW, 150, 74, 135, 8, SS_ENDELLIPSIS
@@ -134,13 +134,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "PushMPC"
-            VALUE "FileDescription", "PushMPC Filter: PushFPS video enhancement for MPC-HC"
+            VALUE "CompanyName", PM_kProductName
+            VALUE "FileDescription", PM_kFilterName ": PushFPS video enhancement for MPC-HC"
             VALUE "FileVersion", PUSHMPC_VERSION_STR
             VALUE "InternalName", "PushMpcFilter"
             VALUE "LegalCopyright", "GPL-3.0-or-later"
-            VALUE "OriginalFilename", "PushMpcFilter.ax"
-            VALUE "ProductName", "PushMPC"
+            VALUE "OriginalFilename", PM_kFilterAx
+            VALUE "ProductName", PM_kProductName
             VALUE "ProductVersion", PUSHMPC_VERSION_STR
         END
     END

@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_kFilterName (names table)
 #include <cwchar>
 #include <string>
 
@@ -155,8 +156,8 @@ int wmain(int argc, wchar_t** argv)
         auto step = [&](HRESULT hr, const char* what) { if (FAILED(hr)) { char b[160]; std::snprintf(b, sizeof(b), "%s failed 0x%08lX", what, hr); state = b; } return SUCCEEDED(hr); };
         bool ok = step(CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&graph)), "FilterGraph")
                && step(graph->AddSourceFilter(clip.c_str(), L"source", &source), "AddSourceFilter")
-               && step(CoCreateInstance(kPushMpc, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pm)), "PushMPC Filter (not registered?)")
-               && step(graph->AddFilter(pm.p, L"PushMPC Filter"), "AddFilter PushMPC")
+               && step(CoCreateInstance(kPushMpc, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pm)), PM_kFilterName " (not registered?)")
+               && step(graph->AddFilter(pm.p, PM_kFilterName_W), "AddFilter PushMPC")
                && step(CoCreateInstance(*rc, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&renderer)), "renderer (not registered?)")
                && step(graph->AddFilter(renderer.p, L"renderer"), "AddFilter renderer");
         if (ok && *rc == kEvr) {
@@ -172,7 +173,7 @@ int wmain(int argc, wchar_t** argv)
             IPin* in = FindPin(pm.p, PINDIR_INPUT, true);
             pmIn.p = in;
             ok = in != nullptr;
-            if (!ok) state = "PushMPC Filter has no input pin";
+            if (!ok) state = PM_kFilterName " has no input pin";
         }
         std::vector<IPin*> others;   // the source's other output pins (audio and the rest): rendered once video is linked
         if (ok) {
@@ -187,12 +188,12 @@ int wmain(int argc, wchar_t** argv)
                 }
             }
             ok = linked;
-            if (!ok) state = "no source pin connects to PushMPC Filter (decoder missing or the filter refused the type)";
+            if (!ok) state = "no source pin connects to " PM_kFilterName " (decoder missing or the filter refused the type)";
         }
         if (ok) {
             pmOut.p = FindPin(pm.p, PINDIR_OUTPUT, true);
             rIn.p = FindPin(renderer.p, PINDIR_INPUT, true);
-            ok = pmOut && rIn && step(graph->Connect(pmOut.p, rIn.p), "PushMPC Filter -> renderer");
+            ok = pmOut && rIn && step(graph->Connect(pmOut.p, rIn.p), PM_kFilterName " -> renderer");
             if (!ok && pmOut && rIn) control = Control(graph.p, pmIn.p, rIn.p);
         }
         // the remaining source pins (audio): rendered, so the graph has its clock and plays as a player's would

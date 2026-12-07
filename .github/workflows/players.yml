@@ -16,8 +16,8 @@ on:
         description: 'spike | linux | macos | all'
         default: 'all'
       hook_run:
-        description: 'run id of a release.yml run with the artifacts mpvnative-hook-ubuntu-24.04 and plexmac'
-        default: '45799363716'
+        description: 'run id of a mpv-native.yml or release.yml run with the artifact mpvnative-hook-ubuntu-24.04 (empty = the newest one, this branch first)'
+        default: ''
 
 concurrency:
   group: players-${{ github.ref }}
@@ -28,14 +28,38 @@ permissions:
   actions: read
 
 jobs:
+  # the libpushmpc-avfilter builds (and the engine) the Linux jobs take: hook_run, else the newest unexpired
+  # mpvnative-hook-ubuntu-24.04 artifact (this branch first). The hook is compiled here from this checkout and refuses
+  # builds without the layout probe, so the jobs check every build for it first (a fixed old run id gave pre-probe builds)
+  hook-artifact:
+    if: inputs.jobs == 'all' || contains(inputs.jobs || 'spike', 'spike') || contains(inputs.jobs, 'linux')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.r.outputs.run }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIVEN: ${{ inputs.hook_run }}
+        run: |
+          run=$GIVEN; q="repos/$GITHUB_REPOSITORY/actions/artifacts?name=mpvnative-hook-ubuntu-24.04&per_page=50"
+          [ -n "$run" ] || run=$(gh api "$q" --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_branch == \"$GITHUB_REF_NAME\")][0].workflow_run.id // empty")
+          [ -n "$run" ] || run=$(gh api "$q" --jq '[.artifacts[] | select(.expired == false)][0].workflow_run.id // empty')
+          [ -n "$run" ] || { echo "::error::no unexpired mpvnative-hook-ubuntu-24.04 artifact: dispatch mpv-native.yml first"; exit 1; }
+          echo "run=$run" >> "$GITHUB_OUTPUT"; echo "hook builds from run $run"
+
   spike-linux:
+    needs: hook-artifact
     if: inputs.jobs == 'all' || contains(inputs.jobs || 'spike', 'spike')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: mpvnative-hook-ubuntu-24.04, path: '${{ runner.temp }}/h', run-id: "${{ inputs.hook_run || '45799363716' }}", github-token: '${{ github.token }}' }
+        with: { name: mpvnative-hook-ubuntu-24.04, path: '${{ runner.temp }}/h', run-id: '${{ needs.hook-artifact.outputs.run }}', github-token: '${{ github.token }}' }
+      - name: The libavfilter builds carry the layout probe (the hook built below refuses builds without it)
+        run: sh mpvnative/hook/check-probe.sh "$RUNNER_TEMP"/h/hook/libpushmpc-avfilter-*.so
       - name: Build the preload, the hook and the self-test host
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libmpv-dev xvfb xauth flatpak binutils >/dev/null
@@ -141,13 +165,16 @@ jobs:
           find /tmp/apps/jd -maxdepth 3 -name '*.app' | while IFS= read -r a; do probe "$a"; done
 
   apps-linux:
+    needs: hook-artifact
     if: inputs.jobs == 'all' || contains(inputs.jobs, 'linux')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: mpvnative-hook-ubuntu-24.04, path: '${{ runner.temp }}/h', run-id: "${{ inputs.hook_run || '45799363716' }}", github-token: '${{ github.token }}' }
+        with: { name: mpvnative-hook-ubuntu-24.04, path: '${{ runner.temp }}/h', run-id: '${{ needs.hook-artifact.outputs.run }}', github-token: '${{ github.token }}' }
+      - name: The libavfilter builds carry the layout probe (the hook built below refuses builds without it)
+        run: sh mpvnative/hook/check-probe.sh "$RUNNER_TEMP"/h/hook/libpushmpc-avfilter-*.so
       - name: Build the hook, the preload and the self-test host (compile check first)
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libmpv-dev flatpak >/dev/null
@@ -230,7 +257,7 @@ jobs:
             -DFFMPEG_INCLUDE="$(brew --prefix ffmpeg)/include" -DMPV_INCLUDE="$(brew --prefix mpv)/include" \
             -DPUSHMPC_IINA_FFMPEG_INCLUDES="$ffinc" \
             -DVAPOURSYNTH_SDK="$(dirname "$(find "$(brew --prefix vapoursynth)/" -name VapourSynth4.h | head -n 1)")" > "$W/vs.log" 2>&1 \
-            && cmake --build "$W/vs" --target pushmpc_iina pushmpc_iina_extras --parallel >> "$W/vs.log" 2>&1 || { tail -40 "$W/vs.log"; exit 1; }
+            && cmake --build "$W/vs" --target pushmpc_iina pushmpc_iina_extras --parallel >> "$W/vs.log" 2>&1 || { grep -n -C2 'error:' "$W/vs.log" || true; tail -40 "$W/vs.log"; exit 1; }
           grep 'IINA bridge: builds for' "$W/vs.log"
           cp "$W"/vs/pushmpc-iina*.so "$O/"; ls "$O"/pushmpc-iina*.so
       - name: Stremio 5 and Jellyfin Desktop (install, self-test, exact undo)

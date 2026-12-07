@@ -265,8 +265,8 @@ do_native() {
     fi
 }
 # PushFlow's models: from PushFPS's release zip (the same files and pins as the Windows Setup takes)
-PF_ZIP_URL=https://github.com/DosukaSOL/PushFPS/releases/download/v4.5.9/PushFPS-4.5.9-win64.zip
-PF_ZIP_SHA=0e9036eccd8c3fab9335e8bf9b39a579a619a0f6b4d0a833666674da4df28968
+PF_ZIP_URL=https://github.com/DosukaSOL/PushFPS/releases/download/v4.7.1/PushFPS-4.7.1-win64.zip
+PF_ZIP_SHA=e65b90673b1163461fb0e808577d4aa5880bd829971237c5cb9f783ba68f243a
 # the runtime candidates for this GPU, "<ONNX Runtime flavors> <EPs> <ncnn: 1/0>" ('-' = none), or nothing; Auto
 # (pmml_cli auto, every candidate measured in its own process) then picks the one that does the most here
 pmml_eps() {
@@ -623,13 +623,13 @@ capture_players() {   # the launcher's keys of the players found here that PushM
 }
 do_capture() {
     [ "$os" = Darwin ] && return 0
-    [ -x "$here/capture/pushmpc-capture" ] && [ -f "$here/capture/pushmpc-capture.sh" ] || return 0
+    [ -x "$here/capture/pushmpc-capture" ] && [ -f "$here/capture/pushmpc-capture.sh" ] && [ -f "$here/capture/pm_names.sh" ] || return 0
     list=$(capture_players)
     say "Capture mode:"
     if [ "$dry" = 1 ]; then say "  would: install capture/ into $pm/capture${list:+ and add menu entries for:$list}"; return 0; fi
     mkdir -p "$pm/capture"
     cp "$here/capture/pushmpc-capture" "$pm/capture/pushmpc-capture" && chmod 755 "$pm/capture/pushmpc-capture"
-    cp "$here/capture/pushmpc-capture.sh" "$pm/capture/pushmpc-capture.sh"
+    cp "$here/capture/pushmpc-capture.sh" "$here/capture/pm_names.sh" "$pm/capture/"
     record capture
     if ! "$pm/capture/pushmpc-capture" --help >/dev/null 2>&1; then
         say "  pushmpc-capture does not start on this system (missing libraries?): no menu entries added"; return 0

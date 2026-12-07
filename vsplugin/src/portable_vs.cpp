@@ -417,7 +417,7 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
         w, h, bits, vi->fpsNum, vi->fpsDen, vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)",
         c.quality == 0 ? "fast" : c.quality == 1 ? "balanced" : "high",
 #ifdef _WIN32
-        "HKCU\\Software\\PushMPC",
+        std::string("HKCU\\") + pm::names::kRegRootA,
 #else
         ResolveSettingsIni(EnvA("XDG_CONFIG_HOME"), EnvA("HOME")),
 #endif
@@ -510,7 +510,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     Log(std::format("portable: {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz{}; {} threads, quality {}; settings from {}{}", w, h, bits, vi->fpsNum, vi->fpsDen,
         vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)", cal.threads, cpuQuality ? "balanced" : "fast",
 #ifdef _WIN32
-        "HKCU\\Software\\PushMPC",
+        std::string("HKCU\\") + pm::names::kRegRootA,
 #else
         ResolveSettingsIni(EnvA("XDG_CONFIG_HOME"), EnvA("HOME")),
 #endif

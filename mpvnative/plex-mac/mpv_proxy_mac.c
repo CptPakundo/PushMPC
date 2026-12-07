@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "../../pushmpc/include/pushmpc/pm_names_c.h"   /* the log root from the names table */
 
 typedef struct { int event_id; int error; uint64_t reply_userdata; void *data; } pm_event;
 typedef int (*init_fn)(void *);
@@ -53,7 +54,7 @@ static void plog(const char *fmt, ...)
     const char *home = getenv("HOME");
     FILE *f;
     va_list ap;
-    snprintf(path, sizeof(path), "%s/Library/Logs/PushMPC", home && *home ? home : "/tmp");
+    snprintf(path, sizeof(path), "%s%s", home && *home ? home : "/tmp", PM_kLogRootMac + 1);
     mkdir(path, 0755);
     strncat(path, "/apps-mac.log", sizeof(path) - strlen(path) - 1);
     if (!(f = fopen(path, "a"))) return;

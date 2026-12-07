@@ -7,6 +7,8 @@ LICENSE
 filter/CMakeLists.txt
 filter/build.cmd
 filter/src/**
+logic/**
+platform/**
 filter/tools/auto_test.cpp
 filter/tools/dshow_graph_test.cpp
 filter/tools/held_test.cpp
@@ -75,6 +77,7 @@ scripts/nvidia-vfx-fetch.sh
 scripts/slang-pin.json
 scripts/fidelityfx-fetch.ps1
 scripts/pushmpc-capture.ps1
+scripts/pm_names.ps1
 scripts/test-autoplan.ps1
 scripts/pmml-fetch.ps1
 scripts/pushmpc-plex.ps1
@@ -98,6 +101,8 @@ cmake/**
 scripts/test-vfg16-mpchc.ps1
 scripts/xess-fetch.ps1
 scripts/dlssg-port-fetch.ps1
+scripts/dlssg-port-pin.json
+scripts/runtime-pins.json
 scripts/helixsr-fetch.ps1
 capture/**
 scripts/pushmpc-capture.sh

@@ -68,6 +68,9 @@ extern "C" {
 #else
 #define PM_INTERLACED(fr) ((fr)->interlaced_frame != 0)
 #endif
+// the interlace meter's flag (content_detect.h CombMeter: it only breaks the tie on line-doubled frames): +1 when the
+// frame says interlaced, -1 otherwise (mpv's frames carry no stated field order; a missing flag is the decoder's default)
+#define PM_IL_FLAG(fr) (PM_INTERLACED(fr) ? 1 : -1)
 }
 #include "apple_engine.h"
 #include "backend.h"        // pmvs::kPortableMaxK: the built-in portable engine's ceiling
@@ -147,6 +150,7 @@ mpv_handle* g_mpv = nullptr;
 // user-data/pushmpc/content by the event thread: the filter thread never calls into mpv)
 std::atomic<int> g_contentClass{0};
 pushmpc::content::ContentDetector g_content;   // filter thread only
+int g_smoother = -1;                            // settings.ini Smoother for DecideK (-1: not read yet); filter thread only
 std::vector<float> g_vtThumb;                   // the image model's thumbnail of a VideoToolbox frame (filter thread)
 
 void ReleasePixelBuffer(void* opaque, uint8_t*) { CVPixelBufferRelease(static_cast<CVPixelBufferRef>(opaque)); }
@@ -184,6 +188,8 @@ struct Bridge {
     int wantK = 0;                          // what DecideK asked for at the engine's set-up (before the engine's own ceiling)
     double decidedFps = 0;                  // the source rate it was decided with
     bool redecided = false;                 // set up again once for the measured rate (never more per graph)
+    apple::SrContent srContent;             // the content hint the apple engine's upscaler order was chosen with
+    bool contentRedone = false;             // set up again once for the measured content (never more per graph)
     int64_t lastPts = AV_NOPTS_VALUE, prevPts = AV_NOPTS_VALUE;
     AVFrame* prevFrame = nullptr;           // props template of the previous source frame
     AVBufferRef* outFrames = nullptr;       // our AVHWFramesContext (super resolution changes the size)
@@ -253,9 +259,10 @@ int DecideK(double srcFps)
     if (const char* e = getenv("PUSHMPC_IINA_K"); e && *e) return std::clamp(atoi(e), 1, kBridgeMaxK);
     const double disp = MpvDouble("display-fps");
     if (srcFps <= 0) srcFps = SourceFps();
-    if (srcFps <= 0) srcFps = 23.976;
-    if (disp <= 0) return 2;
-    return std::clamp(int(std::floor(disp / srcFps + 0.02)), 1, kBridgeMaxK);
+    // the Apple route's rule (settings.ini Smoother pinned wins; Auto: the even cadence, 24p at 240 Hz x10, 120 Hz x5;
+    // display unknown: x2). The setting is read once per file (the rate check may ask on every frame)
+    if (g_smoother < 0) g_smoother = pmvs::ParseSmoother(pmvs::ReadSetting("Smoother"), 0);
+    return std::clamp(apple::DecideAppleK(g_smoother, srcFps, disp).k, 1, kBridgeMaxK);
 }
 
 // an output AVFrame from a CVPixelBuffer (retained by the frame)
@@ -273,6 +280,10 @@ AVFrame* WrapPixelBuffer(Bridge& b, const AVFrame* tmpl, CVPixelBufferRef pb, in
     const bool sameSize = tmpl->hw_frames_ctx && f->width == tmpl->width && f->height == tmpl->height;
     if (sameSize) f->hw_frames_ctx = g_av.buffer_ref(tmpl->hw_frames_ctx);
     else {
+        if (b.outFrames) {   // made for another output size (the engine was set up again with another upscaler)
+            const auto* oc = reinterpret_cast<const AVHWFramesContext*>(b.outFrames->data);
+            if (oc->width != f->width || oc->height != f->height) g_av.buffer_unref(&b.outFrames);
+        }
         if (!b.outFrames) {
             AVBufferRef* dev = tmpl->hw_frames_ctx ? reinterpret_cast<AVHWFramesContext*>(tmpl->hw_frames_ctx->data)->device_ref : nullptr;
             if (!dev && !b.device && g_av.hwdevice_ctx_create(&b.device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0) < 0) { Log("no VideoToolbox device"); }
@@ -303,7 +314,11 @@ bool ConfigureApple(Bridge& b, const AVFrame* f, CVPixelBufferRef pb)
     c.k = std::min(b.k, kBridgeAppleMaxK);
     c.colour = ColourOf(f);
     if (const char* sr = getenv("PUSHMPC_IINA_SR")) c.sr = sr;
-    if (const char* ct = getenv("PUSHMPC_IINA_CONTENT")) c.anime = std::string(ct) == "anime";
+    // Auto's upscaler order follows the picture: settings.ini Content (anime | live) pinned wins, else the class measured
+    // so far (ContentDetect; until its first decision: live action); PUSHMPC_IINA_CONTENT pins it for tests
+    const char* ct = getenv("PUSHMPC_IINA_CONTENT");
+    b.srContent = apple::SrContentFor(ct && *ct ? std::string(ct) : pmvs::ReadSetting("Content"), g_contentClass.load());
+    c.anime = b.srContent.anime;
     // the temporal noise filter: settings.ini CleanUp / CleanUpStrength (Auto = off), PUSHMPC_IINA_CLEANUP overrides
     c.denoise = pmvs::ReadSetting("CleanUp"); c.denoiseStrength = pmvs::ReadSetting("CleanUpStrength");
     if (const char* cu = getenv("PUSHMPC_IINA_CLEANUP"); cu && *cu) c.denoise = cu;
@@ -370,8 +385,10 @@ uint32_t PmFormat(int f)
 }
 
 // software frames (or VideoToolbox frames, downloaded) through the engine module: Auto picks apple, then
-// portable-vulkan (MoltenVK), then portable-cpu
-bool ConfigureModule(Bridge& b, const AVFrame* f)
+// portable-vulkan (MoltenVK), then portable-cpu. vfgOnly (P830): VFG-EMA alone through the module's ml engine (backend=ml,
+// ml_vfg_only: measured at this size, gate passed, x2 or more), tried ahead of the zero-copy apple engine; no engine = no
+// change (logged, b.why untouched)
+bool ConfigureModule(Bridge& b, const AVFrame* f, bool vfgOnly = false)
 {
     const pmeng_api* api = EngineModule();
     if (!api) { b.why += "; no engine module"; return false; }
@@ -386,11 +403,23 @@ bool ConfigureModule(Bridge& b, const AVFrame* f)
     if (fps > 0) { st.fps_num = int32_t(std::lround(fps * 1000)); st.fps_den = 1000; }
     st.range = f->color_range; st.matrix = f->colorspace; st.primaries = f->color_primaries; st.transfer = f->color_trc;
     pmeng_output out{}; out.struct_size = sizeof(out);
-    std::string opts = "smoother=" + std::to_string(b.k) + "\n";
-    if (const char* be = getenv("PUSHMPC_IINA_BACKEND"); be && *be) opts += std::string("backend=") + be + "\n";
+    std::string opts;
+    if (vfgOnly) {
+        // the measured multiplier decides (the display's rate: the even cadence); a pinned Smoother or PUSHMPC_IINA_K stays fixed
+        const char* ek = getenv("PUSHMPC_IINA_K");
+        if ((ek && *ek) || g_smoother >= 2) opts += "smoother=" + std::to_string(b.k) + "\n";
+        if (const double d = MpvDouble("display-fps"); d > 0) opts += "display_fps=" + std::to_string(d) + "\n";
+        opts += "backend=ml\nml_vfg_only=1\n";
+    } else {
+        opts += "smoother=" + std::to_string(b.k) + "\n";
+        if (const char* be = getenv("PUSHMPC_IINA_BACKEND"); be && *be) opts += std::string("backend=") + be + "\n";
+    }
     opts += "cleanup=off\n";   // no denoise here: this path shows the source itself as the real frame (subframe 0 is skipped)
     char err[512] = {};
     void* h = api->open(&dev, &st, opts.c_str(), &out, err, sizeof(err));
+    if (!h && vfgOnly) { Log("VFG-EMA not used: %s", err); return false; }
+    // a module built without the ml engine answers backend=ml with another engine: only the ml engine counts here
+    if (vfgOnly && std::strcmp(out.engine, "ml") != 0) { api->close(h); Log("VFG-EMA not used: the engine module has no ml engine (%s)", out.engine); return false; }
     if (!h) { b.why += std::string("; engine module: ") + err; return false; }
     if (out.mem != PMENG_MEM_CPU || out.fmt != fmt || out.width != st.width || out.height != st.height) {
         api->close(h); b.why += "; engine module: unexpected output"; return false;
@@ -428,6 +457,7 @@ bool Feed(Bridge& b, AVFrame* f)
         if (g_rateReset.exchange(false)) {
             g_rate.Reset(); g_measuredFps.store(0);
             g_comb.Reset(); g_ilSeen = g_ilFlagged = 0; g_ilDone = false; g_ilVerdict.store(0); g_ilWhy.clear();
+            g_smoother = -1;   // settings.ini Smoother: read again for the new file
         }
         const bool disc = f->pts == AV_NOPTS_VALUE || b.lastPts == AV_NOPTS_VALUE || f->pts <= b.lastPts;
         if (f->pts != AV_NOPTS_VALUE && g_rate.Push(double(f->pts) / 1e6, disc)) {
@@ -446,6 +476,17 @@ bool Feed(Bridge& b, AVFrame* f)
             b.mode = Bridge::Mode::Unset; b.why.clear();
             b.lastPts = b.prevPts = AV_NOPTS_VALUE;   // no pair across the new set-up
         }
+        // the apple engine chose its upscaler before the picture was measured (or a scene since then decided otherwise):
+        // once per graph, set it up again so Auto's order follows the measured class (ArtCNN first for anime)
+        if (!b.contentRedone && b.mode == Bridge::Mode::Apple && b.apple &&
+            apple::SrContentRedo(b.srContent, g_contentClass.load(), getenv("PUSHMPC_IINA_SR") ? getenv("PUSHMPC_IINA_SR") : "auto", b.apple->OutWidth() != f->width)) {
+            b.contentRedone = true;
+            Log("the picture measures as %s (the upscaler was chosen for %s): the engine is set up again", g_contentClass.load() == 1 ? "anime" : "live action",
+                b.srContent.anime ? "anime" : "live action");
+            b.apple.reset();
+            b.mode = Bridge::Mode::Unset; b.why.clear();
+            b.lastPts = b.prevPts = AV_NOPTS_VALUE;   // no pair across the new set-up
+        }
     }
     if (g_ilVerdict.load() == 2 && b.mode != Bridge::Mode::Pass) {   // measured interlaced earlier in this file (an earlier graph)
         Log("interlaced: %s, earlier in this file: pass-through at the source rate", g_ilWhy.c_str());
@@ -455,7 +496,15 @@ bool Feed(Bridge& b, AVFrame* f)
     if (b.mode == Bridge::Mode::Unset) {
         b.decidedFps = SourceFps();
         b.k = b.wantK = DecideK(b.decidedFps);
-        if (f->format == AV_PIX_FMT_VIDEOTOOLBOX && f->data[3] && ConfigureApple(b, f, reinterpret_cast<CVPixelBufferRef>(f->data[3]))) { b.mode = Bridge::Mode::Apple; Log("engine: apple (VideoToolbox, zero copy)"); }
+        // P830: VFG-EMA first (the Apple route's rule: measured, gate passed, x2 or more), else the apple engine as before
+        bool vfgOn = false;
+        if (pmvs::BridgeTriesVfgFirst(b.k, getenv("PUSHMPC_IINA_BACKEND") ? getenv("PUSHMPC_IINA_BACKEND") : "")) {
+            const std::string w = b.why;
+            vfgOn = ConfigureModule(b, f, true);
+            if (!vfgOn) b.why = w;
+        }
+        if (vfgOn) { b.mode = Bridge::Mode::Module; Log("engine: VFG-EMA through the engine module, ahead of VideoToolbox"); }
+        else if (f->format == AV_PIX_FMT_VIDEOTOOLBOX && f->data[3] && ConfigureApple(b, f, reinterpret_cast<CVPixelBufferRef>(f->data[3]))) { b.mode = Bridge::Mode::Apple; Log("engine: apple (VideoToolbox, zero copy)"); }
         else if (b.k >= 2 && ConfigureModule(b, f)) b.mode = Bridge::Mode::Module;
         else if (ConfigurePortable(b, f)) { b.mode = Bridge::Mode::Portable; Log("engine: portable-cpu (built in)"); }
         else { b.mode = Bridge::Mode::Pass; Log("pass-through: %s", b.why.c_str()); return false; }
@@ -469,9 +518,9 @@ bool Feed(Bridge& b, AVFrame* f)
             c = f->format == AV_PIX_FMT_YUV420P
                 ? CellsFromYuv(static_cast<const uint8_t*>(f->data[0]), f->linesize[0], static_cast<const uint8_t*>(f->data[1]), static_cast<const uint8_t*>(f->data[2]), f->linesize[1], f->width, f->height, 8, true)
                 : CellsFromYuv(reinterpret_cast<const uint16_t*>(f->data[0]), f->linesize[0] / 2, reinterpret_cast<const uint16_t*>(f->data[1]), reinterpret_cast<const uint16_t*>(f->data[2]), f->linesize[1] / 2, f->width, f->height, 10, true);
-            if (!g_ilDone) {
-                if (f->format == AV_PIX_FMT_YUV420P) g_comb.Push(static_cast<const uint8_t*>(f->data[0]), ptrdiff_t(f->linesize[0]), f->width, f->height, 0);
-                else g_comb.Push(reinterpret_cast<const uint16_t*>(f->data[0]), ptrdiff_t(f->linesize[0] / 2), f->width, f->height, 2);
+            if (!g_ilDone) {   // the meter's flag (PM_IL_FLAG): +1 when the frame says interlaced, else -1 (a missing flag is a default)
+                if (f->format == AV_PIX_FMT_YUV420P) g_comb.Push(static_cast<const uint8_t*>(f->data[0]), ptrdiff_t(f->linesize[0]), f->width, f->height, 0, PM_IL_FLAG(f));
+                else g_comb.Push(reinterpret_cast<const uint16_t*>(f->data[0]), ptrdiff_t(f->linesize[0] / 2), f->width, f->height, 2, PM_IL_FLAG(f));
             }
         } else if (f->format == AV_PIX_FMT_VIDEOTOOLBOX && f->data[3]) {
             CVPixelBufferRef pb = reinterpret_cast<CVPixelBufferRef>(f->data[3]);
@@ -484,8 +533,8 @@ bool Feed(Bridge& b, AVFrame* f)
                 c = p10 ? CellsFromYuv(static_cast<const uint16_t*>(y), ys / 2, static_cast<const uint16_t*>(uv), static_cast<const uint16_t*>(nullptr), cs / 2, w, h, 16, true)
                         : CellsFromYuv(static_cast<const uint8_t*>(y), ys, static_cast<const uint8_t*>(uv), static_cast<const uint8_t*>(nullptr), cs, w, h, 8, true);
                 if (!g_ilDone) {   // P010-style words: the sample in the high bits
-                    if (p10) g_comb.Push(static_cast<const uint16_t*>(y), ys / 2, w, h, 8);
-                    else g_comb.Push(static_cast<const uint8_t*>(y), ys, w, h, 0);
+                    if (p10) g_comb.Push(static_cast<const uint16_t*>(y), ys / 2, w, h, 8, PM_IL_FLAG(f));
+                    else g_comb.Push(static_cast<const uint8_t*>(y), ys, w, h, 0, PM_IL_FLAG(f));
                 }
 #if defined(PUSHMPC_CONTENT_MODEL) && PUSHMPC_CONTENT_MODEL
                 static double vtNext = -1; const double tt = double(f->pts) / 1e6;
@@ -525,10 +574,12 @@ bool Feed(Bridge& b, AVFrame* f)
         if (g_comb.verdict() != CombMeter::kMeasuring || g_ilSeen >= CombMeter::kGiveUp) {
             g_ilDone = true;
             const bool il = g_comb.verdict() == CombMeter::kInterlaced;
-            char why[200];
+            char why[320];
             if (il) snprintf(why, sizeof(why), "interlaced input (field combing measured on %d of %d moving frames)", g_comb.combed(), g_comb.measured());
             else snprintf(why, sizeof(why), "progressive (measured): %d of %d moving frames combed%s; flags said %d of %d frames interlaced", g_comb.combed(), g_comb.measured(),
-                          g_comb.verdict() == CombMeter::kMeasuring ? " (too little motion to tell: treated as progressive)" : "", g_ilFlagged, g_ilSeen);
+                          g_comb.verdict() != CombMeter::kMeasuring ? ""
+                          : g_comb.skippedDoubled() >= CombMeter::kNeed ? " (doubled-ambiguous: line-doubled frames with no field order and no interlaced flag, treated as progressive)"
+                                                                        : " (too little motion to tell: treated as progressive)", g_ilFlagged, g_ilSeen);
             g_ilWhy = why;
             g_ilVerdict.store(il ? 2 : 1);
             if (il) { Log("interlaced: %s: pass-through at the source rate from here", why); b.mode = Bridge::Mode::Pass; return false; }

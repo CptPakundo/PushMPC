@@ -29,7 +29,7 @@ for commit in $(python3 -c "import json,sys; print(' '.join(c['commit'] for c in
             b="$work/build-$arch"   # out of tree: one build folder per architecture
             if ffb_restore_dir "$b" "mac-$arch-$commit" "${FFB_CACHE:-}" "$commit $arch $cfgv"; then
                 # the filter sources were copied in before the restore: newer again, so make recompiles them
-                touch "$src/libavfilter/vf_pushmpc.c" "$src/libavfilter/pmeng.h" "$src/libavfilter/allfilters.c"
+                touch "$src/libavfilter/vf_pushmpc.c" "$src/libavfilter/pmeng.h" "$src/libavfilter/pm_names_c.h" "$src/libavfilter/allfilters.c"
                 cd "$b"
             else
                 cd "$b"
@@ -76,10 +76,13 @@ nm -gU "$out/libavfilter.8.dylib" | grep -E ' _(avfilter_get_by_name|pushmpc_pro
 
 # the engine module, universal: the CPU engine, the portable GPU engine on its own Vulkan device (MoltenVK, below) and
 # libpushmpc_engine_apple.dylib (VideoToolbox, macOS 13.3+); Auto: apple, then Vulkan, then CPU. Needs glslang (brew).
+# With PUSHMPC_ORT_INCLUDE (ONNX Runtime's C API headers; nothing linked, the runtime loads from pmml's folder): the ml
+# engine too, and Auto tries VFG-EMA first when it is measured and fits at x2 or more (P830), then apple
 command -v glslangValidator >/dev/null || brew install glslang >/dev/null
 cmake -S "$here/../engine" -B "$work/engine" -DCMAKE_BUILD_TYPE=Release -DPME_FETCH_GPU_DEPS=ON \
+    ${PUSHMPC_ORT_INCLUDE:+-DPMML_ORT_INCLUDE=$PUSHMPC_ORT_INCLUDE} \
     -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=$min > "$work/engine.log" 2>&1 \
-    && cmake --build "$work/engine" --parallel --target pushmpc_engine pushmpc_engine_apple >> "$work/engine.log" 2>&1 || { tail -40 "$work/engine.log"; exit 1; }
+    && cmake --build "$work/engine" --parallel --target pushmpc_engine pushmpc_engine_apple >> "$work/engine.log" 2>&1 || { grep -n -C2 'error:' "$work/engine.log" || true; tail -40 "$work/engine.log"; exit 1; }
 grep -q 'no Vulkan engine' "$work/engine.log" && { grep 'no Vulkan engine' "$work/engine.log"; echo "::error::the engine was built without Vulkan"; exit 1; }
 for m in libpushmpc_engine.dylib libpushmpc_engine_apple.dylib pushmpc-vulkan-probe; do
     cp "$work/engine/out/$m" "$out/"; codesign -f -s - "$out/$m"

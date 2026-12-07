@@ -190,7 +190,9 @@ pme::Backend* OpenNvlCuda(const pmeng_device& dev, const pmeng_stream& st, const
 
 #ifndef PME_SIDECAR
 // software frames: backend=auto tries, in order, what can do best on this machine.
-//   macOS: the apple engine (VideoToolbox), then the portable GPU engine on its own Vulkan device (MoltenVK), then the CPU.
+//   macOS: VFG-EMA through pmml when the build has the ml engine and it is measured, gate-passed and fits at x2+ (P830),
+//          the apple engine (VideoToolbox), PushFlow through pmml, the portable GPU engine on its own Vulkan device
+//          (MoltenVK), then the CPU.
 //   Linux: NVIDIA's engine (RTX VSR, RTX Video HDR, VFG; libpushmpc_engine_nvl.so) when the card, the driver and NVIDIA's
 //          files are there; else PushFlow through pmml (libpushmpc_engine_ml.so, when its runtime is installed) and the
 //          portable GPU engine on its own Vulkan device, both opened and measured: the higher multiplier wins (RIFE on a
@@ -214,8 +216,18 @@ pme::Backend* OpenSoftware(const pmeng_stream& st, const pme::Options& o, pmeng_
         return b;
     };
     pme::Backend* b = nullptr;
+#if defined(__APPLE__) && defined(PME_ML)
+    // P830: VFG-EMA through pmml first when it is measured at this size, passed its correctness gate and fits at x2 or more
+    // (ml_vfg_only: backend.h VfgOnlyRows / VfgOnlyAccepts), ahead of VideoToolbox: the VapourSynth route's rule (SelectBackend)
+    if (autoPick)
+        b = attempt("ml (VFG-EMA)", [](const pmeng_stream& s, const pme::Options& op, pmeng_output& ou, std::string& w) {
+            pme::Options v = op;
+            v["ml_vfg_only"] = "1";
+            return pme::OpenMl(s, v, ou, false, w);
+        });
+#endif
 #ifdef __APPLE__
-    if (autoPick || backend == "apple") b = attempt("apple", OpenApple);
+    if (!b && (autoPick || backend == "apple")) b = attempt("apple", OpenApple);
 #endif
 #ifdef PME_HAVE_SIDECARS
     if (!b && (autoPick || backend == "nvidia")) b = attempt("nvidia", OpenNvl);
@@ -473,21 +485,34 @@ int Stats(void* h, char* buf, uint32_t size)
 // interlaced input (minor 2) and telecine (minor 3): the meters of content_detect.h (field combing) and
 // cadence_detect.h (2:3 pulldown), one pair per filter instance, no engine needed. comb_push feeds both while either
 // measures; it returns the combing verdict, comb_cadence the cadence verdict
-struct CombState { pushmpc::content::CombMeter comb; pushmpc::content::CadenceMeter cad; };
+// flag (minor 5, comb_flag): the stream's flag for the next push only, -1 again after it
+struct CombState { pushmpc::content::CombMeter comb; pushmpc::content::CadenceMeter cad; int flag = -1; };
 void* CombNew() { try { return new CombState(); } catch (...) { return nullptr; } }
 int CombPush(void* c, const uint8_t* luma, ptrdiff_t stride, uint32_t w, uint32_t h, uint32_t bps, uint32_t shift)
 {
     auto* s = static_cast<CombState*>(c);
-    if (!s || !luma) return 0;
+    if (!s) return 0;
+    const int flag = s->flag;
+    s->flag = -1;
+    if (!luma) return 0;
     try {
         if (bps > 1) {
             const auto* y = reinterpret_cast<const uint16_t*>(luma);
             if (s->cad.verdict() == pushmpc::content::CadenceMeter::kMeasuring) s->cad.Push(y, stride / 2, int(w), int(h), int(shift));
-            return int(s->comb.Push(y, stride / 2, int(w), int(h), int(shift)));
+            return int(s->comb.Push(y, stride / 2, int(w), int(h), int(shift), flag));
         }
         if (s->cad.verdict() == pushmpc::content::CadenceMeter::kMeasuring) s->cad.Push(luma, stride, int(w), int(h), 0);
-        return int(s->comb.Push(luma, stride, int(w), int(h), 0));
+        return int(s->comb.Push(luma, stride, int(w), int(h), 0, flag));
     } catch (...) { return int(s->comb.verdict()); }
+}
+void CombFlag(void* c, int flag)   // minor 5
+{
+    if (auto* s = static_cast<CombState*>(c)) s->flag = flag > 0 ? 1 : flag == 0 ? 0 : -1;
+}
+int CombSkipped(void* c)   // minor 5
+{
+    auto* s = static_cast<CombState*>(c);
+    return s ? s->comb.skippedDoubled() : 0;
 }
 void CombCounts(void* c, int* measured, int* combed)
 {
@@ -514,7 +539,7 @@ void CombOrder(void* c, int* judged, int* top, int* bottom)   // minor 4
 }
 
 const pmeng_api kApi = { sizeof(pmeng_api), PMENG_ABI_VERSION, Version, Open, Submit, Peek, Write, Skip, Pending, Flush, Close, LastError, Stats, Finish,
-                         CombNew, CombPush, CombCounts, CombFree, CombCadence, CombOrder };
+                         CombNew, CombPush, CombCounts, CombFree, CombCadence, CombOrder, CombFlag, CombSkipped };
 
 } // namespace
 

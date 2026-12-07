@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['track/nvidia-linux', 'track/nvidia-linux-2']
-    paths: ['vsplugin/**', 'pushmpc/include/pushmpc/hud_lock*.h', 'pushmpc/include/pushmpc/hud_scene.h', 'scripts/nvidia-vfx-*', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-nvidia-linux.yml']
+    paths: ['logic/**', 'vsplugin/**', 'pushmpc/include/pushmpc/hud_lock*.h', 'pushmpc/include/pushmpc/hud_scene.h', 'scripts/nvidia-vfx-*', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-nvidia-linux.yml']
 
 env:
   CUDA_PKG_VERSION: '12-8'          # CUDA toolkit 12.8 (nvcc with sm_120): build time only, never on users' machines
@@ -82,14 +82,14 @@ jobs:
           "$RUNNER_TEMP/slang/bin/slangc" -v || true
           grep -nE "struct (RW)?ByteAddressBuffer" -A4 "$RUNNER_TEMP/slang/include/slang-cuda-prelude.h" | head -20
           # provenance of the vendored HLSL: PushFPS's shot-change shader at the PushFPS layer's pinned tag (scripts/engine-pin.json
-          # pushfpsLayer) + the cut-guard shader patch (patches/nvidia-linux, the shader part of the PushFPS 4.5.9 patch). The engine
+          # pushfpsLayer) + the cut-guard shader patch (patches/nvidia-linux, the shader part of the former PushFPS 4.5.9 pin patch; VfgShotChange.hlsl is the same in 4.7.1). The engine
           # (Veyra + patches/engine) carries the same shader with one atomic per wave instead of one per thread (same integer totals);
           # the Linux copy keeps the per-thread form that this Slang/CUDA build was proven with.
           tag=$(python -c "import json; print(json.load(open('scripts/engine-pin.json'))['pushfpsLayer']['tag'])")
           repo=$(python -c "import json; print(json.load(open('scripts/engine-pin.json'))['pushfpsLayer']['repository'])")
           up="$RUNNER_TEMP/upstream"; mkdir -p "$up/shaders"
           for f in VfgShotChange.hlsl; do curl -fsSL --retry 3 -o "$up/shaders/$f" "https://raw.githubusercontent.com/$repo/$tag/shaders/$f"; done
-          patch=patches/nvidia-linux/pushfps-4.5.9-cut-guard-shaders.patch
+          patch=patches/nvidia-linux/pushfps-4.7.1-cut-guard-shaders.patch
           (cd "$up" && git init -q && git apply --include='shaders/VfgShotChange.hlsl' --include='shaders/VfgFourierMellin.hlsl' "$GITHUB_WORKSPACE/$patch")
           for f in VfgShotChange.hlsl VfgFourierMellin.hlsl; do cmp "$up/shaders/$f" "vsplugin/engines/nvidia-linux/shaders/$f"; done
           echo "vendored HLSL = PushFPS $tag + the cut-guard shader patch"

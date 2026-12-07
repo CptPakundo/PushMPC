@@ -3,8 +3,9 @@
   (EnsureConf twice, RemoveConf) on files with and without a BOM, CRLF / LF, no last newline, empty and absent: one block,
   -Opts replaced, the original bytes back. Runs under Windows PowerShell 5.1 and PowerShell 7. Exit: number of failures.
 #>
-param([string]$Script = (Join-Path $PSScriptRoot 'pushmpc-plex-native.ps1'), [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) 'pushmpc-plex-conf-test'))
+param([string]$Script = '', [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) 'pushmpc-plex-conf-test'))
 $ErrorActionPreference = 'Stop'
+if (-not $Script) { $Script = Join-Path $PSScriptRoot 'pushmpc-plex-native.ps1' }   # (one pattern: Windows PowerShell 5.1 leaves $PSScriptRoot empty in an advanced script's param block)
 $ast = [Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
 $src = $ast.Extent.Text
 # the shared definitions between "$begin =" and "# ---- selftest"

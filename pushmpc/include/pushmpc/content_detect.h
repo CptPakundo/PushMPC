@@ -346,6 +346,9 @@ struct State {
     float cgPeak = 0.f;            // the CG integrator's highest value in this drawn stretch (log only)
     uint32_t cgReadings = 0;       // image-model CG readings counted in this drawn stretch (log only)
     float feat[kFeatureCount] = {};// the last window's raw features (log, tests)
+    bool still = false;            // the last window had (almost) no motion (black, a logo, a title card, a slow fade):
+                                   // it added no evidence (drawn vs not is a motion question a still picture cannot answer)
+    uint32_t stillWindows = 0;     // still windows skipped since the stream started (log)
 };
 
 class ContentDetector {
@@ -358,6 +361,9 @@ public:
     // with the image model's evidence (stronger, so the integrator is slower and needs more of it)
     static constexpr float kImgDecay = 0.99f, kImgCutDecay = 0.85f, kImgOn = 12.0f, kImgOff = 6.0f;
     static constexpr float kDecay = 0.97f, kCutDecay = 0.6f, kOn = 6.0f, kOff = 4.0f, kClip = 3.0f;   // TRACKER
+    // a still window (no evidence): active cells under 1 % and either >= 90 % repeated frames, or (only while the class is
+    // not drawn) >= 50 % repeats over the last 6 s (a slow creep on a title card); evidence cap: 4 x on (2 x flipped drawn anime traces on a live-looking dip)
+    static constexpr float kStillActive = 0.01f, kStillDup = 0.9f, kCapOn = 4.0f;
     // drawn -> rendered 3D CG: one image-model keyframe a second; on after ~4 s of clear CG evidence, off after ~3 s
     static constexpr float kCgDecay = 0.9f, kCgCutDecay = 0.7f, kCgOn = 4.0f, kCgOff = 3.0f;   // CG TRACKER
 
@@ -367,7 +373,7 @@ public:
     // embedding of a 224x224 thumbnail (ClipInput) about once a second (ImageDrawnProbability), stamped with the frame's pts.
     // pCg (optional): the probability that a drawn look is rendered 3D CG rather than hand-drawn (ImageCgProbability)
     void SetImageEvidence(double pDrawn, double pts, double pCg = -1.0) { m_img = pDrawn; m_imgT = pts; if (pCg >= 0 && pts != m_cgT) { m_imgCg = pCg; m_cgT = pts; m_cgNew = true; } }
-    void Discontinuity() { m_frames.clear(); m_prev = Cells(); m_nextEval = -1; m_cutPending = true; }
+    void Discontinuity() { m_frames.clear(); m_prev = Cells(); m_nextEval = -1; m_cutPending = true; m_stillEnd = -1e18; }
     const State& Current() const { return m_state; }
 
     // One source frame in presentation order; pts in seconds (stream time). Returns true when a window was evaluated.
@@ -376,6 +382,7 @@ public:
         if (!c.ok()) return false;
         if (m_prev.ok() && (m_prev.w != c.w || m_prev.h != c.h)) Discontinuity();
         Frame f; f.pts = pts;
+        if (pts < m_stillEnd) m_stillEnd = -1e18;   // time went back (a seek without a discontinuity)
         if (!m_prev.ok()) {
             f.first = true; f.cut = true; m_specValid = false;
             f.chg.assign(Words(c), ~0ull); f.big = f.chg;
@@ -421,9 +428,29 @@ public:
         State& s = m_state;
         std::copy(x, x + kFeatureCount, s.feat);
         ++s.windows;
-        const bool isCut = cut < 0 ? m_cutPending : cut != 0; m_cutPending = false;
+        // a still window (almost no cell changes, nearly every frame a repeat: black, a logo, a title card, a slow
+        // fade) carries no evidence: the trees read it as drawn (~0.8-0.99) because anime holds many frames, so a
+        // still opening decided live action "drawn" in ~3 s. No add and no decay (a held anime still keeps its
+        // decision), no decision; the first moving window after a still stretch is judged as after a cut (fresh).
+        // Also still: almost no cell changes and most frames of the last 6 s repeats (a very slow fade or creep on a
+        // title card makes few exact repeats per window, yet the 6 s repeat share alone read it as held drawings and
+        // decided a live-action opening "drawn" for a few seconds; the 6 s share restarts after each still window).
+        // That 6 s clause only while the class is not drawn (measuring or not drawn): on drawn anime, quiet held shots
+        // keep adding their drawn evidence (with the clause they were skipped, and on one anime episode the "not drawn" decision went through)
+        s.still = x[fActive] < kStillActive && (x[fDup] >= kStillDup || (s.cls != kDrawn && x[fDup6] >= 0.5f));
+        if (s.still) {
+            ++s.stillWindows; m_afterStill = true; m_stillEnd = pts;   // the next windows' features start after it
+            if (cut < 0) m_cutPending = false;
+            s.drawnShare = float(pd); s.logOdds = float(m_L); s.imageEvidence = img; s.imageDrawn = img ? float(m_img) : -1.f;
+            m_cgNew = false;
+            return;
+        }
+        const bool isCut = (cut < 0 ? m_cutPending : cut != 0) || m_afterStill; m_cutPending = false; m_afterStill = false;
         const double q = std::clamp(pd, 1e-4, 1.0 - 1e-4);
         m_L = (isCut ? cutDecay : decay) * m_L + std::clamp(std::log(q / (1.0 - q)), -double(kClip), double(kClip));
+        // capped at 4 x the on-threshold: a long drawn-looking stretch cannot bank a reserve that live action then
+        // needs tens of seconds to spend (was up to ~100 on the cues, ~300 with the image model)
+        m_L = std::min(m_L, double(kCapOn * on));
         int next = s.cls;
         if (m_L > on) next = kDrawn;
         else if (m_L < -off) next = kOther;
@@ -569,6 +596,18 @@ private:
         size_t i1 = m_frames.size(), i0 = 0;
         while (i0 < i1 && m_frames[i0].pts < t1 - kWindowSec) ++i0;
         for (size_t i = i0; i < i1; ++i) if (m_frames[i].cut) i0 = i;   // from the last cut (that frame = reference)
+        // after a still stretch (black, a logo, a title card) the window starts at its last frame, as after a cut: the
+        // still frames are repeats that read as held drawings and kept live action "drawn"-leaning for 3-9 s (measured
+        // on synthetic openings); the 6 s repeat share below skips them the same way. The still part runs on over the
+        // repeats right after the last still window (up to 0.5 s of them before the picture moves), unless that leaves
+        // the window too short (the still picture goes on: it is judged as before)
+        size_t s0 = 0; bool after = false;
+        for (size_t i = 0; i < i1; ++i) if (m_frames[i].pts <= m_stillEnd) { s0 = i; after = true; }
+        if (after) {
+            size_t s1 = s0; while (s1 + 1 < i1 && m_frames[s1 + 1].dup) ++s1;
+            if (i1 - s1 >= 8) s0 = s1;
+            i0 = std::max(i0, s0);
+        }
         if (i1 - i0 < 8) return false;
         const size_t T = i1 - i0 - 1;   // frames after the reference
         if (T < 6) return false;
@@ -631,8 +670,8 @@ private:
         double dup = 0, chg = 0, cam = 0;
         for (size_t t = i0 + 1; t < i1; ++t) { dup += m_frames[t].dup; chg += m_frames[t].chgShare; cam += m_frames[t].cam; }
         x[fDup] = float(dup / T); x[fChgm] = float(chg / T); x[fCam] = float(cam / T);
-        double dup6 = 0; for (const Frame& fr : m_frames) dup6 += fr.dup;
-        x[fDup6] = float(dup6 / double(m_frames.size()));
+        double dup6 = 0, n6 = 0; for (size_t i = after ? s0 + 1 : 0; i < m_frames.size(); ++i) { dup6 += m_frames[i].dup; n6 += 1; }
+        x[fDup6] = float(dup6 / std::max(1.0, n6));
         std::vector<float> tn; for (size_t t = i0; t < i1; ++t) if (m_frames[t].tnoise >= 0) tn.push_back(m_frames[t].tnoise);
         x[fTnoise] = tn.empty() ? -1.f : detail::Median(tn);
         std::vector<float> st;
@@ -741,6 +780,8 @@ private:
     double m_nextEval = -1, m_t0 = -1, m_L = 0, m_img = 0.5, m_imgT = -1e18, m_Lcg = 0, m_imgCg = 0.5, m_cgT = -1e18;
     bool m_cgNew = false;
     bool m_cutPending = true;
+    bool m_afterStill = false;   // still windows were skipped since the last evidence: the next one counts as a cut
+    double m_stillEnd = -1e18;   // the last frame of the last still window: later windows and the 6 s repeat share start after it
     int m_run = 0;
     State m_state;
 
@@ -1662,17 +1703,32 @@ inline std::vector<uint32_t> PackedClipRef(const T* y, ptrdiff_t yStride, const 
 // predicted by the frame before and by the frame after. Woven fields side with one neighbour per parity (one field order
 // on 440 of 448 frames of a 60p clip woven to 60i); progressive pictures side with neither (0.16 % of 6873 moving frames on the title set,
 // never 12 in any 24). Interlaced = one field order on half or more of the first kNeed moving frames, and the other order on
-// at most a third as many (real weaves show 24/0, telecine 15/0; a bob alternates parity and can reach 12/12, which stays
-// progressive); R stays as a count.
+// at most a third as many (real weaves show 24/0; a bob alternates parity and can reach 12/12, which stays progressive);
+// R stays as a count. A frame votes for an order only when the pooled ratio says so AND neither row parity on its own sides
+// with the wrong neighbour by kParityT: the moving gate (|m - p| > 6) is one-sided, so on plain progressive motion both
+// parities lean towards the frame after, and on a test pattern with edges on even lines (ffmpeg's testsrc2) the even rows
+// lean harder, which pooled to a top-first vote on every frame (24/0 with 0 combed) and turned frame generation off.
+// A real weave has the parities on opposite sides and keeps its votes. 2:3 pulldown keeps fewer: 10 of 24 top first on the
+// synthetic pan (10 of 25 combed) -> progressive on the field order alone; one real telecine source measured 15 of 24;
+// the cadence meter decides telecine. A progressive picture line-doubled by a nearest-neighbour 2x scale combs at one-line
+// distance while it scrolls (called interlaced at 1-5 source lines per frame), so a frame whose row pairs are equal is
+// judged on one row of each pair instead (a doubled weave stays interlaced; bilinear / bicubic scrolls of a progressive
+// picture were never flagged on the test set, though one frame of a real woven game capture came close: pair ratio 0.224).
+// Interlaced video that rolls exactly one line per field gives the same pixels as such a doubled scroll at one source line
+// per frame, so no measure on the picture can tell them apart; when the rows before the doubling show no field order
+// either, the stream's own flag for the frame decides: flagged interlaced -> judged as it is (a weave), flagged progressive
+// -> judged on the rows before the doubling (no order: a progressive vote), unknown -> not judged (skippedDoubled()).
 class CombMeter {
 public:
     static constexpr float kCombR = 1.0f;
     static constexpr float kParityT = 1.10f;   // one parity's prediction error this far above the other's = that field order
     static constexpr int kNeed = 24;           // measurable (moving) frames for a verdict
+    static constexpr double kDoubledQ = 0.25;  // line-doubled frame: one row phase's pair difference this far below the other's
     // the routes that measure while playing (the DirectShow filter, mpv, VLC): a still picture shows no combing whatever
     // its fields, so after this many frames without a verdict (~10 s) the stream counts as progressive. The routes that
-    // probe ahead (Kodi, a VapourSynth clip of known length) read kProbeFlagged frames when the stream's own flags say
-    // progressive, kProbe otherwise (the flags are a prior that sizes the look, never the verdict).
+    // probe ahead (Kodi, a VapourSynth clip of known length) read kProbe frames; kProbeFlagged when the stream STATES
+    // progressive (Kodi: the stream's field_order AV_FIELD_PROGRESSIVE; a decoder default never counts). The flags are a
+    // prior that sizes the look, never the verdict.
     static constexpr int kGiveUp = 240, kProbe = 400, kProbeFlagged = 120;
     enum Verdict { kMeasuring = 0, kProgressive = 1, kInterlaced = 2 };
     void Reset() { *this = CombMeter(); }
@@ -1683,12 +1739,20 @@ public:
     int parityMeasured() const { return m_pn; }
     int topFirst() const { return m_tff; }
     int bottomFirst() const { return m_bff; }
+    // moving frames found line-doubled (equal row pairs)
+    int doubledFrames() const { return m_doubled; }
+    // line-doubled moving frames that showed no field order before the doubling either and were left unjudged because the
+    // stream did not say whether they are interlaced (flag -1); a route that gives up on these says "doubled-ambiguous"
+    int skippedDoubled() const { return m_skipDoubled; }
     // y: luma of one frame (8-bit, or 16-bit words: shift = bits to drop for 8-bit codes); a centre crop of at most
     // 1280 x 720 is read (field parity kept: the crop starts on an even line). The field order of a frame needs the frame
-    // after it, so a frame is judged when the next one arrives.
+    // after it, so a frame is judged when the next one arrives. flag: the stream's own interlace flag for this frame
+    // (+1 interlaced, 0 progressive, -1 unknown); it only breaks the tie on line-doubled frames (see above), and the flag of
+    // the frame being judged (the one pushed before this one) is the one used.
     template <class T>
-    Verdict Push(const T* y, ptrdiff_t stride, int w, int h, int shift = 0)
+    Verdict Push(const T* y, ptrdiff_t stride, int w, int h, int shift = 0, int flag = -1)
     {
+        const int judgedFlag = m_prevFlag;   // moves on only with a stored frame (a rejected frame's flag never applies)
         if (m_v != kMeasuring || !y || w < 64 || h < 64) return m_v;
         const int cw = std::min(w, 1280), chh = std::min(h, 720) & ~1, x0 = (w - cw) / 2, y0 = ((h - chh) / 2) & ~1;
         std::vector<uint8_t> cur(size_t(cw) * chh);
@@ -1708,8 +1772,13 @@ public:
         if (m_prev2.size() == cur.size() && m_prev.size() == cur.size()) {
             // the middle frame m_prev against its neighbours: a = Y[y-1] + Y[y+1] of the middle frame, compared with 2 Y[y] of
             // the frame before (p) and after (n); even lines vs p plus odd lines vs n (a0), and the other way round (a1)
+            // Line-doubled pictures (a progressive picture scaled 2x by nearest neighbour: row pairs equal) comb at one-line
+            // distance whenever they scroll, so the pair differences e[] of each row phase are kept as well, and the same
+            // measure taken on the rows of one phase only (neighbours two rows apart = the picture before the doubling): b[][].
             const uint8_t *p = m_prev2.data(), *m = m_prev.data(), *n = cur.data();
-            double a0 = 0, a1 = 0; size_t moving = 0;
+            double a0 = 0, a1 = 0, e[2] = { 0, 0 }, b[2][2] = { { 0, 0 }, { 0, 0 } }; size_t moving = 0, md[2] = { 0, 0 };
+            // per row parity: error vs the frame before [0] and after [1] (s: all rows; bs: one phase's rows by (r >> 1) & 1)
+            double s[2][2] = { { 0, 0 }, { 0, 0 } }, bs[2][2][2] = {}; const double (*S)[2] = s;
             for (int r = 1; r + 1 < chh; ++r)
                 for (int c = 0; c < cw; ++c) {
                     const size_t i = size_t(r) * cw + c;
@@ -1717,20 +1786,48 @@ public:
                     ++moving;
                     const int a = int(m[i - cw]) + int(m[i + cw]), ep = std::abs(a - 2 * int(p[i])), en = std::abs(a - 2 * int(n[i]));
                     if (r & 1) { a0 += en; a1 += ep; } else { a0 += ep; a1 += en; }
+                    s[r & 1][0] += ep; s[r & 1][1] += en;
+                    // both pairs the pixel belongs to (a field-repeat frame moves on one row parity only)
+                    e[r & 1] += std::abs(int(m[i]) - int(m[i + cw])); e[(r - 1) & 1] += std::abs(int(m[i - cw]) - int(m[i]));
+                    if (r >= 2 && r + 2 < chh) {
+                        const int ph = r & 1, a2 = int(m[i - 2 * size_t(cw)]) + int(m[i + 2 * size_t(cw)]);
+                        const int fp = std::abs(a2 - 2 * int(p[i])), fn = std::abs(a2 - 2 * int(n[i]));
+                        ++md[ph];
+                        if ((r >> 1) & 1) { b[ph][0] += fn; b[ph][1] += fp; } else { b[ph][0] += fp; b[ph][1] += fn; }
+                        bs[ph][(r >> 1) & 1][0] += fp; bs[ph][(r >> 1) & 1][1] += fn;
+                    }
                 }
             if (moving >= 2000) {
-                ++m_pn; m_tff += a0 > kParityT * a1; m_bff += a1 > kParityT * a0;
+                // doubled: one phase's pair difference at most kDoubledQ of the other's, with real detail (>= 1 code per moving
+                // pixel). Such a frame is judged on the rows of its equal pairs' first line; when those show no field order,
+                // the frame's flag decides (+1: the vote as measured, 0: that progressive vote, -1: not judged)
+                const double eHi = std::max(e[0], e[1]), eLo = std::min(e[0], e[1]);
+                if (eHi >= double(moving) && eLo <= kDoubledQ * eHi) {
+                    const int ph = e[0] <= e[1] ? 0 : 1;
+                    ++m_doubled;
+                    if (md[ph] < 1000) a0 = a1 = -1;
+                    else if (b[ph][0] > kParityT * b[ph][1] || b[ph][1] > kParityT * b[ph][0] || judgedFlag == 0) { a0 = b[ph][0]; a1 = b[ph][1]; S = bs[ph]; }
+                    else if (judgedFlag < 0) { a0 = a1 = -1; ++m_skipDoubled; }
+                }
+            }
+            if (moving >= 2000 && a0 >= 0) {
+                // top first: even rows nearer the frame after and odd rows nearer the frame before; neither parity may side
+                // with the wrong neighbour (S[parity][0 before, 1 after]; an empty or tied parity abstains)
+                ++m_pn;
+                m_tff += a0 > kParityT * a1 && !(S[1][0] > kParityT * S[1][1]) && !(S[0][1] > kParityT * S[0][0]);
+                m_bff += a1 > kParityT * a0 && !(S[0][0] > kParityT * S[0][1]) && !(S[1][1] > kParityT * S[1][0]);
                 const int dom = std::max(m_tff, m_bff), other = std::min(m_tff, m_bff);
                 if (m_pn >= kNeed) m_v = dom * 2 >= m_pn && other * 3 <= dom ? kInterlaced : kProgressive;
             }
         }
         m_prev2.swap(m_prev);
         m_prev.swap(cur);
+        m_prevFlag = flag;
         return m_v;
     }
 private:
     std::vector<uint8_t> m_prev, m_prev2;
-    int m_n = 0, m_comb = 0, m_pn = 0, m_tff = 0, m_bff = 0;
+    int m_n = 0, m_comb = 0, m_pn = 0, m_tff = 0, m_bff = 0, m_doubled = 0, m_skipDoubled = 0, m_prevFlag = -1;
     Verdict m_v = kMeasuring;
 };
 

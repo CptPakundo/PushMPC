@@ -117,6 +117,7 @@ typedef struct CUDA_ARRAY3D_DESCRIPTOR_st {
 #endif
 
 #include "pmeng.h"
+#include "pm_names_c.h"   /* the names table (PM_DATA_FOLDER_A); add-to-ffmpeg.sh copies it next to this file */
 
 /* libavfilter 10.4 (FFmpeg 7.1) moved frame_rate and hw_frames_ctx from AVFilterLink to FilterLink */
 #if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(10, 4, 100)
@@ -191,9 +192,11 @@ static void *pm_dlopen(const char *path)
 }
 static void *pm_dlsym(void *h, const char *name) { return (void *)GetProcAddress((HMODULE)h, name); }
 #define PM_ENGINE_FILE "pushmpc_engine.dll"
+#define PM_ENGINE_SUBDIR "\\mpv\\"   /* under the data root (the Setup's mpv folder) */
 #else
 static void *pm_dlopen(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
 static void *pm_dlsym(void *h, const char *name) { return dlsym(h, name); }
+#define PM_ENGINE_SUBDIR "/lib/"   /* under the data root */
 #ifdef __APPLE__
 #define PM_ENGINE_FILE "libpushmpc_engine.dylib"
 #else
@@ -273,31 +276,15 @@ static const pmeng_api *load_module(AVFilterContext *ctx, const char *opt_path)
         if ((g_api = try_module(ctx, p)))
             return g_api;
     }
-#ifdef _WIN32
-    env = getenv("LOCALAPPDATA");
-    if (env) {
-        snprintf(p, sizeof(p), "%s\\PushMPC\\mpv\\" PM_ENGINE_FILE, env);
-        if ((g_api = try_module(ctx, p)))
-            return g_api;
+    {   /* the per-user install under each data root (pm_data_roots: the names table's one order) */
+        char roots[3][PM_ROOT_CAP];
+        int i, n = pm_data_roots(roots);
+        for (i = 0; i < n; i++) {
+            snprintf(p, sizeof(p), "%s" PM_ENGINE_SUBDIR PM_ENGINE_FILE, roots[i]);
+            if ((g_api = try_module(ctx, p)))
+                return g_api;
+        }
     }
-#elif defined(__APPLE__)
-    env = getenv("HOME");
-    if (env) {
-        snprintf(p, sizeof(p), "%s/Library/Application Support/PushMPC/lib/" PM_ENGINE_FILE, env);
-        if ((g_api = try_module(ctx, p)))
-            return g_api;
-    }
-#else
-    env = getenv("XDG_DATA_HOME");
-    if (env && env[0] == '/')
-        snprintf(p, sizeof(p), "%s/pushmpc/lib/" PM_ENGINE_FILE, env);
-    else if ((env = getenv("HOME")))
-        snprintf(p, sizeof(p), "%s/.local/share/pushmpc/lib/" PM_ENGINE_FILE, env);
-    else
-        p[0] = 0;
-    if ((g_api = try_module(ctx, p)))
-        return g_api;
-#endif
     return g_api = try_module(ctx, PM_ENGINE_FILE);
 }
 
@@ -486,13 +473,16 @@ static int alloc_hw_pool(AVFilterContext *ctx, AVBufferRef *device_ref, enum AVP
 /* ------------------------------------------------------------------------------------------- interlaced input */
 /* Measured in the picture as every PushMPC route measures it (the engine module's comb_*: content_detect.h CombMeter,
  * field combing on moving areas of the native luma, 24 moving frames, half or more combed = interlaced); the frames'
- * interlace flag is only logged (a prior: encoders flag progressive pictures too). Hardware frames are downloaded for it
+ * interlace flag is a prior (encoders flag progressive pictures too): logged, and handed to the meter (pmeng minor 5,
+ * comb_flag) only to break the tie on line-doubled frames: +1 when the frame says interlaced, -1 otherwise (a missing
+ * flag is the decoder's default, and an AVFrame carries no stated field order). Hardware frames are downloaded for it
  * only while measuring. Interlaced: the filter steps aside, the generated outputs are dropped and the source frames go
  * on at the source rate (the graph's formats stay what they were negotiated as, so the real frame is the engine's real
  * output: no frame is generated from combed pictures). The verdict is kept for the stream (size, format, rate) in the
  * process: mpv rebuilds the graph on every seek, and the next instance starts aside; every instance measures again,
  * so a progressive stream of the same size and rate gets its frame generation back. After PM_IL_GIVE_UP frames without
- * a verdict (a still: no combing whatever its fields) the stream counts as progressive (CombMeter::kGiveUp). */
+ * a verdict (a still: no combing whatever its fields; or line-doubled frames left unjudged for want of a flag:
+ * doubled-ambiguous) the stream counts as progressive (CombMeter::kGiveUp). */
 #define PM_IL_GIVE_UP 240
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 7, 100)
 #define PM_FRAME_INTERLACED(f) (((f)->flags & AV_FRAME_FLAG_INTERLACED) != 0)
@@ -515,6 +505,11 @@ static int have_cadence(const pmeng_api *a)   /* minor 3: telecine */
 static int have_order(const pmeng_api *a)   /* minor 4: the field-order counts, for the log */
 {
     return have_comb(a) && a->struct_size >= offsetof(pmeng_api, comb_order) + sizeof(a->comb_order) && a->comb_order;
+}
+
+static int have_flag(const pmeng_api *a)   /* minor 5: the frame's flag for the meter, the doubled-ambiguous count */
+{
+    return have_comb(a) && a->struct_size >= offsetof(pmeng_api, comb_skipped) + sizeof(a->comb_skipped) && a->comb_flag && a->comb_skipped;
 }
 
 static int il_memo_is(AVFilterContext *ctx)
@@ -554,7 +549,8 @@ static void il_measure(AVFilterContext *ctx, AVFrame *in, const AVFrame *src)
     PushMPCContext *s = ctx->priv;
     const AVFrame *c = src;
     uint32_t bps, shift;
-    int v, cv, measured = 0, combed = 0;
+    int v, cv, measured = 0, combed = 0, ambiguous;
+    const char *why;
     if (s->il_done || !s->comb)
         return;
     if (s->il_seen < 3)
@@ -585,6 +581,8 @@ static void il_measure(AVFilterContext *ctx, AVFrame *in, const AVFrame *src)
         s->il_done = 1;
         return;
     }
+    if (have_flag(s->api))
+        s->api->comb_flag(s->comb, PM_FRAME_INTERLACED(in) ? 1 : -1);
     v = s->api->comb_push(s->comb, c->data[0], c->linesize[0], (uint32_t)c->width, (uint32_t)c->height, bps, shift);
     /* telecine (pmeng minor 3): measured on the same frames, and decided before the combing verdict counts (telecined
        film combs 2 of 5 frames: it must not be taken for interlaced video) */
@@ -608,8 +606,13 @@ static void il_measure(AVFilterContext *ctx, AVFrame *in, const AVFrame *src)
     s->il_done = 1;
     av_frame_free(&s->il_cpu);
     s->api->comb_counts(s->comb, &measured, &combed);
-    if (v == 0 && s->aside) {   /* a still stretch (a seek into one): nothing measured, the earlier verdict stands */
-        av_log(ctx, AV_LOG_INFO, "interlacing: too little motion to tell in %d frames; the source frames go on at the source rate\n", s->il_seen);
+    /* the give-up without a combing verdict: line-doubled frames left unjudged for want of a flag, or a still stretch */
+    ambiguous = v == 0 && have_flag(s->api) && s->api->comb_skipped(s->comb) >= 24;   /* CombMeter::kNeed */
+    why = ambiguous ?" (doubled-ambiguous: line-doubled frames with no field order and no interlaced flag, treated as progressive)"
+                                : " (too little motion to tell: treated as progressive)";
+    if (v == 0 && s->aside) {   /* a still stretch (a seek into one) or doubled-ambiguous frames: no evidence, the earlier verdict stands */
+        av_log(ctx, AV_LOG_INFO, "interlacing: %s in %d frames; the source frames go on at the source rate\n",
+               ambiguous ? "doubled-ambiguous frames (no field order, no interlaced flag)" : "too little motion to tell", s->il_seen);
         return;
     }
     if (have_order(s->api)) {
@@ -626,7 +629,7 @@ static void il_measure(AVFilterContext *ctx, AVFrame *in, const AVFrame *src)
         return;
     }
     av_log(ctx, AV_LOG_INFO, "progressive (measured): %d of %d moving frames combed%s; flags said %d of %d frames interlaced%s\n",
-           combed, measured, v == 0 ? " (too little motion to tell: treated as progressive)" : "", s->il_flagged, s->il_seen,
+           combed, measured, v == 0 ? why : "", s->il_flagged, s->il_seen,
            s->aside ? "; frame generation again (the earlier verdict was another stream's)" : "");
     s->aside = 0;
 }

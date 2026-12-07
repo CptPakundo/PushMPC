@@ -265,7 +265,7 @@ void TestRefusals()
     touch(root / "runtime" / "nvidia-vfg" / "nvngx_vsr.dll");
     Check(pmz::FindVsr(rt).find(L"nvidia-vfg") != std::wstring::npos, "files: the Video Effects copy when it is the only one");
     touch(root / "runtime" / "zluda-vsr" / "nvngx_vsr.dll");
-    Check(pmz::FindVsr(rt).find(L"zluda-vsr") != std::wstring::npos, "files: PushMPC's own AMD copy first");
+    Check(pmz::FindVsr(rt).find(L"zluda-vsr") != std::wstring::npos, "files: the product's own AMD copy first");
     std::filesystem::remove_all(root, ec);
 
     printf("[unlock ZludaVsr]\n");
@@ -288,14 +288,14 @@ void TestRefusals()
     Check(pmz::LayoutFromReason(pass.reason) == 2 && std::fabs(pmz::MsFromReason(pass.reason) - 7.25) < 1e-6, "the record: layout and ms read back");
     Check(pmz::LayoutFromReason(L"no layout") == 0 && pmz::MsFromReason(L"nothing") < 0, "the record: absent values");
     // the registry round trip on a scratch root (never the user's key)
-    RegBase() = L"Software\\PushMPC-zluda_vsr_test";
+    RegBase() = std::wstring(pm::names::kRegRoot) + L"-zluda_vsr_test";
     const std::wstring key = SelfTestKey(0x1002, 0x744C, L"32.0.21025.1000");
     WriteSelfTest(Unlock::ZludaVsr, key, true, L"pass layout=1 ms=5.000 at 960x540 x2");
     const auto back = ReadSelfTest(Unlock::ZludaVsr, key);
     Check(back.known && back.passed && pmz::LayoutFromReason(back.reason) == 1, "registry: the record round trip (scratch key)");
     Check(!ReadSelfTest(Unlock::ZludaVsr, SelfTestKey(0x1002, 0x744C, L"32.0.21025.2000")).known, "registry: another driver = no result (the test runs again)");
-    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\PushMPC-zluda_vsr_test");
-    RegBase() = L"Software\\PushMPC";
+    RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(pm::names::kRegRoot) + L"-zluda_vsr_test").c_str());
+    RegBase() = pm::names::kRegRoot;
 }
 
 // ---- the worker round trip with the stub, on WARP
@@ -445,7 +445,7 @@ void TestStub(const std::wstring& stub)
     }
     // the self-test through the stub on WARP, recorded on a scratch key
     {
-        const std::wstring regBase = L"Software\\PushMPC-zluda_vsr_test";
+        const std::wstring regBase = std::wstring(pm::names::kRegRoot) + L"-zluda_vsr_test";
         auto run = [&](const std::wstring& extra) {
             std::wstring cmd = std::format(L"\"{}\" --self-test --warp 1 --any-vendor --width 128 --height 96 --scale 2 --zluda \"{}\" --vsr \"{}\" --cache \"{}\" --record 1002:744C:test --regbase \"{}\"{}",
                                            stub, tmp.wstring(), (tmp / "nvngx_vsr.dll").wstring(), tmp.wstring(), regBase, extra);
@@ -469,7 +469,7 @@ void TestStub(const std::wstring& stub)
         Check(t.known && !t.passed && t.reason.find(L"blank") != std::wstring::npos, "the failure is recorded with its reason");
         Env(L"PUSHMPC_ZLUDA_STUB_BLANK", nullptr);
         RegDeleteTreeW(HKEY_CURRENT_USER, regBase.c_str());
-        pmu::RegBase() = L"Software\\PushMPC";
+        pmu::RegBase() = pm::names::kRegRoot;
     }
     std::filesystem::remove_all(tmp, ec);
 }

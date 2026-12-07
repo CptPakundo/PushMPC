@@ -33,6 +33,9 @@
 // timings and PushFlow's once-per-card speed test (Costs, HKCU\Software\PushMPC\Learned).
 #pragma once
 #include <windows.h>
+#include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
+#include "../../logic/auto/motion.h"   // activeFg: FG off is no method (CoreFg)
+#include "../../platform/gpu/nvidia/nvapi.h"   // NVAPI loader + DRS structures
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -211,7 +214,89 @@ struct Source {
     bool contentCg = false;   // drawn, and rendered 3D CG (cel-shaded / toon-rendered) rather than hand-drawn (ContentDetect)
     int showChoice = -1;      // the user's own mode for this show (0 Full, 1 Camera only, 2 Off; -1 none): a preference, not detection
     RouteCost route;          // the held-frame route's measured work while it is armed (nothing measured / not armed: no term)
+    int nrCut = 0;            // W3c, Neural Rendering Auto (NrCutHold): 0 none, 1 NR held on until the next scene cut (the
+                              // measured hand-drawn switch-off waits for it), 2 off since that cut (until an input change / new file)
 };
+// W3c: Neural Rendering Auto's switch-off for measured hand-drawn animation lands at the next scene cut, not mid-shot. One
+// Step per Auto tick, with the class Decide sees (after the settle gate). cuts: a scene-cut counter (the host's: the
+// artifact meter's cut-closed shots + pushcore's cut guard count, which counts only with frame generation); the baseline is
+// the count when the hold starts, and a counter that went down (a new core) re-bases. Without any cut signal (NR at 1x and no
+// meter cut) the hold lasts until the next input change (settings / display / rate: a rebuild comes anyway) or a new file.
+// W3c-2: the filter's Auto tick feeds it (PushMpcFilter.cpp AutoLoop: the cut count, the Step call, the apply-now clamp).
+struct NrCutHold {
+    int state = 0;            // Source::nrCut
+    uint64_t baseCuts = 0;
+    bool released = false;    // this Step released the hold at a cut (the host applies the plan at once)
+    void NewFile() { *this = {}; }
+    // nrAuto: the drop-down is Auto with an NR runtime; pickOff: NrAutoPick says off for the class Decide sees; nrRunning: the
+    // running graph has NR on; inputChange: an input changed this tick (its rebuild carries the switch-off)
+    int Step(bool nrAuto, bool pickOff, bool nrRunning, uint64_t cuts, bool inputChange) {
+        released = false;
+        if (!nrAuto || inputChange) { state = 0; return 0; }
+        if (state == 2) return 2;
+        if (state == 1) {
+            if (!nrRunning) { state = 0; return 0; }        // W3c-3: NR stopped without an input change (e.g. a fallback): no hold
+            if (!pickOff) { state = 0; return 0; }          // the class left hand-drawn before the cut: NR stays on, no flip
+            if (cuts < baseCuts) baseCuts = cuts;            // the counter started again (a new core)
+            if (cuts > baseCuts) { state = 2; released = true; }
+            return state;
+        }
+        if (pickOff && nrRunning) { state = 1; baseCuts = cuts; }
+        return state;
+    }
+};
+// W3c-2: the switch-off is due (applied at once, past the measured-cost path's 10 s / 20 s waits) while the hold is released
+// (state 2) and the running graph still has NR on; derived every tick, so an early continue never loses it, and it ends by
+// itself when the applied graph has NR off, on an input change or a new file (state 0)
+inline bool NrCutDue(int holdState, bool runningNr) { return holdState == 2 && runningNr; }
+// W3c-3: the user notices every on-screen frame-rate change, so the release at the cut changes only Neural Rendering: on a
+// route switch (P583, multiplier only) while the switch-off is due, no raise rides it (a step-down still applies); a raise
+// from the freed cost comes later through the paced measured-cost path
+inline uint32_t NrDueRouteMultiplier(bool nrDue, uint32_t running, uint32_t planned) { return nrDue && planned > running ? running : planned; }
+// W3c-3: the graph a "did not hold" revert goes back to never has NR on once the hold released (state 2: Decide plans it off)
+inline bool NrRevertNr(int holdState, bool beforeNr) { return holdState == 2 ? false : beforeNr; }
+// W4g: the hold for a host whose only cut signal is pushcore's cumulative cut guard count (mpv native: d3d11_backend.cpp,
+// read in its once-a-second route poll). Only increases count (a new core starts again at 0: re-based, no false cut); the
+// hold steps with the class the host's next Decide sees. NR at 1x has no cut count: the hold lasts until a new file
+// (NewFile) or an input change. `release` is one-shot: set when a Step released the hold, taken by the host's re-decide
+// (a re-decide that cannot apply, e.g. another output size, does not loop: Decide plans NR off at the next one anyway).
+struct NrCutHost {
+    NrCutHold hold;
+    uint64_t cuts = 0, seen = 0;
+    bool release = false;
+    void NewFile() { *this = {}; }
+    void FeedCore(uint64_t coreCuts) { if (coreCuts > seen) cuts += coreCuts - seen; seen = coreCuts; }
+    // nrAuto: the drop-down is Auto and this GPU has an NR runtime; nrRunning: the running graph has NR on
+    int Step(bool nrAuto, NrPreset preset, int cls, bool cg, bool nrRunning, bool inputChange = false) {
+        const bool pickOff = nrAuto && !NrAutoPick(preset, cls, cg).on;
+        const int s = hold.Step(nrAuto, pickOff, nrRunning, cuts, inputChange);
+        if (hold.released) release = true;
+        return s;
+    }
+    bool TakeRelease() { const bool r = release; release = false; return r; }
+};
+// W4h: the VapourSynth route's hold lives in the per-stream memo (vs_content.h StreamMemo nrCut / nrFile): the instance
+// that measures hand-drawn asks for it with its class re-add, the next instance starts held, counts pushcore's cut guard
+// (NrCutHost) and at the cut asks for one more re-add that plans NR off. pushmpc.lua re-adds at most 2 times per file:
+// reloadsLeft is what it passed (-1: not passed = the first add of a file, 2 left). A hold needs 2 left (the class re-add +
+// the release); with fewer, the old switch-off at the class re-add (mid-shot) applies (spent = true, the host logs it).
+inline constexpr int kVsReloadsPerFile = 2;
+inline int NrMemoAsk(bool nrAuto, bool nrRunning, bool pickOff, int64_t file, int reloadsLeft, bool* spent = nullptr)
+{
+    if (spent) *spent = false;
+    if (!nrAuto || !nrRunning || !pickOff || file < 0) return 0;
+    if ((reloadsLeft < 0 ? kVsReloadsPerFile : reloadsLeft) < 2) { if (spent) *spent = true; return 0; }
+    return 1;
+}
+// the state a new instance starts with: the memo's, only for the same known file and NR Auto; a hold (1) with no re-add
+// left (a rate re-add used it) cannot release: 0 (spent: the switch-off rides this re-add, mid-shot)
+inline int NrMemoStart(int memoState, int64_t memoFile, int64_t file, bool nrAuto, int reloadsLeft, bool* spent = nullptr)
+{
+    if (spent) *spent = false;
+    if (!nrAuto || file < 0 || memoFile != file) return 0;
+    if (memoState == 1 && reloadsLeft == 0) { if (spent) *spent = true; return 0; }
+    return memoState;
+}
 // Animation (cartoons, anime) is found in the picture, never from a file or folder name: ContentDetect's class (held cels
 // between drawing steps, hold lengths, flat colour, line and palette statistics, measured with evidence that builds up
 // per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame
@@ -239,8 +324,10 @@ public:
     };
     void Reset() { m_key = -1; m_n = 0; m_head = 0; m_held = 0; m_sinceModel = 1 << 20; ++m_stamp; }
     // one evaluated ContentDetect window: the class key (class * 2 + CG), its drawn probability and the image model's own
-    // (< 0: no model evidence in this window)
-    void Push(int key, float drawnShare, float imageDrawn) {
+    // (< 0: no model evidence in this window). evidence false: a still window (ContentDetect State::still) that added no
+    // evidence: it is not a vote and does not count toward the settle time (only windows with motion do)
+    void Push(int key, float drawnShare, float imageDrawn, bool evidence = true) {
+        if (!evidence) return;
         if (key != m_key) { m_key = key; m_n = 0; m_head = 0; m_held = 0; ++m_stamp; }
         m_ring[m_head] = { drawnShare, imageDrawn }; m_head = (m_head + 1) % kRing; if (m_n < kRing) ++m_n;
         ++m_held; m_sinceModel = imageDrawn >= 0 ? 0 : m_sinceModel + 1;
@@ -291,15 +378,20 @@ struct Gpu {
     bool vplGate = false;              // VPL passed the default-on gate (discrete Arc, quality and speed margins)
     double xessMs4k = -1;              // Intel XeSS SR, ms per frame for a 4K output (its self-test)
     double xefgMs4k = -1;              // Intel XeSS FG, ms per generated frame for a 4K output (its self-test)
+    // W3d: the loaded core takes Neural Rendering Auto's preset dials (pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS); false =
+    // an older core: an Auto preset runs with the engine's default look and says so (Choice.nrCoreDials, NrFillCore)
+    bool nrDials = true;
     bool has(uint32_t cap) const { return (available >> cap) & 1u; }
     bool hw(uint32_t cap) const { return (hardware >> cap) & 1u; }
     bool nvidia() const { return family >= kRtx50 && family <= kGtx; }
+    // P832: native (NVIDIA) VFG: RTX 30 / 40 / 50; RTX 20 and GTX take VFG through DirectML (Experimental) like AMD / Intel
+    bool nativeVfg() const { return family >= kRtx50 && family <= kRtx30; }
     bool rtx() const { return family >= kRtx50 && family <= kRtx20; }
 };
-// P654: the method's name on this GPU: VFG off NVIDIA (a known AMD / Intel / other family) is the DirectML port
+// P654: the method's name on this GPU: VFG without native VFG (a known AMD / Intel / other family; P832: RTX 20, GTX) is the DirectML port
 inline const wchar_t* FgMethodLabel(FgMethod m, const Gpu& g)
 {
-    return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nvidia() ? L"DirectML VFG (Experimental)" : FgMethodLabel(m);
+    return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nativeVfg() ? L"DirectML VFG (Experimental)" : FgMethodLabel(m);
 }
 inline const wchar_t* FamilyName(uint32_t f)
 {
@@ -401,6 +493,12 @@ struct Costs {
     double base4k = 0.45;                           // colour, conversion, upload (whole graph minus stages)
     double signs4k = kSignsMs4k;                    // the sign hold (the subtitle pass over the whole picture) at 4K: prior, then measured (LearnRest)
     double nrMs = 4.0;                             // Neural Rendering p95 (prior; per family below until measured)
+    // W4c: NR measured per processed megapixel, by work-size class (kNrCostClassMpx) and temporal flag ([class][temporal]);
+    // the old learned "NrMs" counts as the 1080p temporal-off class (NrPlanMs)
+    double nrPerMpx[4][2] = {};
+    bool nrLearnedAt[4][2] = {};
+    // W4e: the work size (Mpx) each nrPerMpx value was measured at (0 = unknown, an older key: the class representative)
+    double nrAtMpx[4][2] = {};
     double hdr4k = 2.0;                             // RTX Video HDR at 4K (prior)
     double itm4k = 0.2;                             // PushMPC's inverse tone map in the filter (estimate)
     // The renderer's work per SHOWN frame at 4K (MPC Video Renderer, RTX 5090), seen as the extra VFG batch time at 10x in
@@ -427,6 +525,78 @@ struct Costs {
     // not a cost: the running graph's cut guard for Decide's hysteresis (1 with optical flow, 0 scene score only, -1 no
     // graph or no frame generation). Set by the caller from the applied settings; never learned or saved.
     int guardFlowRunning = -1;
+    // P583 (E, not costs either): the running graph's frame generation for Decide's tier hysteresis (TierHoldMs): method
+    // (FgMethod as int, 0 = none), quality (as Choice::fgQuality), built multiplier. Set by the caller from the applied
+    // settings; never learned or saved. Unset (0 / -1 / 0) = no running tier: Decide as before.
+    int fgRunningMethod = 0, fgRunningQ = -1, fgRunningMult = 0;
+    // P597 (design notes-p579 3B, not a cost): the running VFG graph has rung 2 (the fast model, quality-1 per pair, live)
+    // loaded. Set by the caller from the ladder's availability; never learned or saved. False = Decide as before.
+    bool rung2Loaded = false;
+    // P676 (B1, not a cost): the FG ladder's per-frame-cost cap on Auto's own upscaler choices (runtime only, never learned or
+    // saved). Nested codes, larger = cheaper: 1 = Auto's anime upscaler off (the driver / shader upscaler instead), 2..4 = also
+    // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned), 5 = also Auto's deband off (P801, the
+    // last rung; after frame generation is planned). Pinned values ignore it. 0 = no cap.
+    int ladderUpCap = 0;
+    // NRS7 (not a cost): the running graph's NR work size (PushCoreSettings.nrSize, -1 = no NR running / unknown). Set by the caller
+    // from the applied settings (SetRunningTier); never learned or saved. Decide's NR-size step (NR priority Performance) needs
+    // kNrSizeUpSpareMs more to plan a size above it, with no FG tier hold and no margin waiver (so a raise does not bounce).
+    int nrRunningSize = -1;
+};
+inline constexpr int kLadderUpCapMax = 5;  // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
+// P597 (B): with rung 2 loaded, the RUNNING VFG tier (q >= 1, multipliers up to the running one) is costed in the tier /
+// multiplier choice at the fast model's per-pair cost (q-1): rung 2 carries an overrun live, so Auto does not swap to a
+// q-1 graph at the same multiplier. P603: on both presets (Prefer visuals too: P603 R3, running High 4x over budget keeps
+// High 4x at the same VSR level where the gated rule stepped to 3x); the swap behind it after 10 s is Rung2SwapLatch. The VSR
+// fill, the quality upgrade and the predicted plan stay on the true cost (else the fill takes the room and rung 2 never leaves).
+inline bool Rung2Carries(const Costs& c, FgMethod m, int q, int mm)
+{
+    return c.rung2Loaded && m == FgMethod::Vfg && c.fgRunningMethod == int(FgMethod::Vfg) && q >= 1 && q == c.fgRunningQ && mm >= 2 && mm <= c.fgRunningMult;
+}
+// P583 (design notes-p579 3E): Auto's memory of the running FG tier. A candidate that LOWERS the running FG quality must beat
+// it by more than kTierHoldMs: the running (method, quality) gets that much more budget at multipliers up to the running one
+// (the cut guard's kGuardFlowHoldMs idiom). Raises get no slack (they keep the 5 % spare). 1.5 ms: the 12-06 logs showed
+// Medium 8x predicted 27.3-28.1 of 28.4 ms with sub-ms row-to-row drift of the learned terms (a knife edge of <= 0.8 ms);
+// 1.5 ms covers about twice that and is about 5 % of that budget. From logs + replay, not from a perf number on this PC.
+constexpr double kTierHoldMs = 1.5;
+// the running graph's FG tier (method, quality, multiplier up to the running one): TierHoldMs' slack and the NR margin's waiver
+inline bool IsRunningTier(const Costs& c, FgMethod m, int q, int mm)
+{
+    if (c.fgRunningMethod == 0 || c.fgRunningQ < 0 || c.fgRunningMult < 2) return false;
+    return int(m) == c.fgRunningMethod && q == c.fgRunningQ && mm <= c.fgRunningMult;
+}
+inline double TierHoldMs(const Costs& c, FgMethod m, int q, int mm) { return IsRunningTier(c, m, q, mm) ? kTierHoldMs : 0.0; }
+// NRS6: frame generation beside NR, a margin at every FG fit test (pickFor, fitsAt), waived for the running tier (its in-session
+// learned costs already carry the rise; a margin there would step the running graph down by itself). NRS4 measured, native 4K
+// 59.94p, RTX 5090: with FG beside NR the learned Base4kMs rose 1.55 -> ~3.5 ms and NR 1.034 -> ~1.15 ms per Mpx (+~1.0 ms at
+// 8.29 Mpx), ~3 ms in all, which the plan did not count. 2.5 ms at 4K, scaled by the frame size the base term uses (pixFg) [I:
+// one clip, one card; the split between the base and NR terms is not separated]. Only nr && multiplier >= 2; x1 never sees it.
+constexpr double kNrFgMargin4kMs = 2.5;
+// NRS6: the learned NR (the NR stage's own timing) under-read the graph's NR by 19-26 % (NRS2; NRS4: native 4K 1.034 ms per Mpx =
+// 8.58 ms vs the harness's 60p graph p95 11.59 ms on the same clip). Where the NR prior is a guess, a learned value is planned x 1.25.
+constexpr double kNrLearnedUnderRead = 1.25;
+// NRS6: GPU classes whose NR prior is measured (RTX 50: 4.0 ms at 1080p, x3.0 at 4K = 12.0 >= the 11.59 ms measured, NRS4). Only these
+// plan NR at no less than the prior x the size scale (the NRS5 floor); a guessed prior (RTX 40 x1.5, RTX 30 / others x4, RDNA3 30 ms,
+// RDNA4 7.2 ms) never overrides a real measurement.
+inline bool NrPriorMeasured(uint32_t family) { return family == kRtx50; }
+// P583 (E): a lateral trade at the same multiplier and method: the FG quality one way and the upscaler's level the other
+// (q1 L3 -> q0 L4 and back: IsUpgrade counted both directions as an upgrade). Applies only on an input change, a content
+// settle, or while the running plan is over budget (the admission stepped down or rung 2 carries it); never from "room for
+// more" and never on a route arm alone.
+inline bool LateralTrade(int fromQ, int toQ, int fromL, int toL)
+{
+    return (toQ > fromQ && toL < fromL) || (toQ < fromQ && toL > fromL);
+}
+inline bool LateralApplies(bool inputs, bool contentSettle, bool overBudget) { return inputs || contentSettle || overBudget; }
+// P583 (E): the held-frame route's arm / disarm counts for Auto only once that state held kRouteDwellMs (the 12-06 logs: the
+// gate flapped every 2-7 s and every arm re-ran the stateless Decide). Until then the measured-cost path's pacing applies.
+constexpr double kRouteDwellMs = 10000.0;
+struct RouteDwell {
+    bool state = false; double sinceMs = -1;
+    bool Settled(bool counted, double nowMs)
+    {
+        if (sinceMs < 0 || counted != state) { state = counted; sinceMs = nowMs; }
+        return nowMs - sinceMs >= kRouteDwellMs;
+    }
 };
 
 // Round 12b: what the graph's measured rest (its span minus the timed stages, the cut guard and deband; ms at 4K per card
@@ -469,6 +639,9 @@ struct Choice {               // resolved values for pushcore and the filter
     int animeSrSkipLearned = -1;   // P333b: the model Auto skips because of its learned value (AnimeSrSkippedByLearned), else -1
     std::wstring animeSrNote; // what Auto made of the anime upscalers
     int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false;
+    bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
+    NrDials nrDials = NrPresetDials(NrPreset::Balanced);
+    bool nrCoreDials = true;  // W3d: Gpu.nrDials as Decide saw it (false: an Auto preset runs the engine's default look, NrFillCore)
     HdrBoost hdrBoost = HdrBoost::Off;   // resolved boost (never Auto): PushMPC's curve M, or RTX Video HDR's peak
     int rtxHdrPeak = 1000;               // RTX Video HDR peakNits for the boost (Low 500 / Medium 700 / High 1000)
     bool hdrLimit = true;                // the bright-scene limiter (PushMPC's curve, or on RTX Video HDR's output)
@@ -489,9 +662,11 @@ struct Choice {               // resolved values for pushcore and the filter
     uint32_t holdFlags = 0;   // PUSHCORE_HOLD_* bits (pushcore_abi.h)
     std::wstring animModeNote;
     double predictedMs = 0, budgetMs = 0;
+    double nrCountedMs = 0;   // W4a: the Neural Rendering cost the plan counted (0 with NR off)
+    bool rung2Carried = false;   // P597 (B): the running VFG tier kept at this multiplier because rung 2 carries its overrun live
     double routeMs = 0;       // of predictedMs: the armed held-frame route's measured work (Source.route; 0 = none; counted since round 10)
     std::wstring smootherNote, sharperNote, cleanNote, hdrNote, debandNote, stoppedAt, fgNote, qualityNote;
-    bool sameGraph(const Choice& o) const { return sr == o.sr && srLevel == o.srLevel && srFamily == o.srFamily && multiplier == o.multiplier && nr == o.nr && hdr == o.hdr && outW == o.outW && outH == o.outH && fgMethod == o.fgMethod && fgQuality == o.fgQuality && srMethod == o.srMethod && animeModel == o.animeModel; }
+    bool sameGraph(const Choice& o) const { return sr == o.sr && srLevel == o.srLevel && srFamily == o.srFamily && multiplier == o.multiplier && nr == o.nr && (!nr || (nrAuto == o.nrAuto && nrDials == o.nrDials)) && hdr == o.hdr && outW == o.outW && outH == o.outH && fgMethod == o.fgMethod && fgQuality == o.fgQuality && srMethod == o.srMethod && animeModel == o.animeModel; }
 };
 // Round 12b (orchestrator, 2026-11-30): a grown route term also applies at once when frame generation keeps its
 // multiplier and method but steps its quality down (VFG High -> Medium -> Low, PushFlow Quality -> Balanced -> Fast,
@@ -562,6 +737,109 @@ inline UpscaleTarget ResolvedTarget(UpscaleTarget t, const Display& d)
 }
 
 inline double Pix(UINT w, UINT h) { return double(w) * double(h) / (3840.0 * 2160.0); }
+
+// W4c: Neural Rendering's learned cost by the size it works at and its temporal flag.
+// The engine's NR work size (veyra pipeline::ResolutionPlan, read in the PushFPS 4.5.4 headers): size Native = the NR input;
+// Realtime (the engine default: Custom and an older core) / Auto / P480..P1440 fit it into a 16:9 box of that height, never
+// enlarged. W4f: the input is NR's INPUT = the SR OUTPUT (pushcore logs "[pipeline-order] SR -> NR -> residual -> FG"; a
+// 1080p source with SR to 4K and the Native dials logs "nr=3840x2160", harness route, NRT1): Decide passes the enlarged size
+// when the plan enlarges, else the source; LearnCosts passes the running graph's output size (pushcore's output = the SR
+// output). Every size policy takes that input (Realtime too: the engine fits the NR input into its box; for a source below
+// 1080p with SR this is inferred from the engine's ResolutionPlan, not seen in a log). Recording and planning both use this
+// function, so one configuration round-trips exactly at or above its measured work size (W4e: the size is kept with the
+// value; an older value without it floors at its class representative and over-counts below it, W4d). A value a W4c-W4e
+// build stored while SR enlarged was divided by the source's Mpx: it now plans high (e.g. ~4x for 1080p -> 4K Native).
+inline constexpr int kNrSizeRealtime = 0;
+inline constexpr int kNrCostClasses = 4;
+inline constexpr double kNrCostClassMpx[kNrCostClasses] = { 1920.0 * 1080 / 1e6, 2560.0 * 1440 / 1e6, 3840.0 * 2160 / 1e6, 7680.0 * 4320 / 1e6 };
+inline constexpr int kNrCostClassH[kNrCostClasses] = { 1080, 1440, 2160, 4320 };
+static_assert(sizeof(Costs{}.nrPerMpx) / sizeof(Costs{}.nrPerMpx[0]) == kNrCostClasses, "Costs.nrPerMpx: one row per class");
+inline double NrWorkMpx(double w, double h, int size)
+{
+    if (w <= 0 || h <= 0) return 0;
+    const int lim = size == kNrSizeRealtime || size == 6 ? 1080 : size == 2 ? 480 : size == 3 ? 720 : size == 4 ? 900 : size == 5 ? 1440 : 0;
+    if (lim > 0) {
+        const double fit = std::min({ 1.0, lim * 16.0 / 9.0 / w, lim / h });
+        if (fit < 1.0) { w = double(std::max(1u, uint32_t(w * fit) & ~1u)); h = double(std::max(1u, uint32_t(h * fit) & ~1u)); }
+    }
+    return w * h / 1e6;
+}
+// W4f: the unmeasured prior's size scale (work Mpx over 1080p's). Measured (NRT1, RTX 5090, harness, model B, one clip):
+// 4K / 1080p work = 2.84x for 4x the pixels (10.18 vs 3.59 ms; 2.7-2.9 across the grids), so sub-linear; the orchestrator's
+// call: 3.0 at 4K, rounded up for caution. 1080p..4K: r^(ln 3 / ln 4) (1 at 1080p, 3 at 4K); above 4K nothing is measured,
+// so no further discount: linear from the 4K point (3 x r / 4); never below 1. 1440p 1.578, 5K 5.333, 8K 12.
+inline constexpr double kNrSizeScaleK = 0.7924812503605781;   // ln 3 / ln 4
+inline double NrSizeScale(double mpx)
+{
+    const double r = mpx / kNrCostClassMpx[0];
+    if (!(r > 1.0)) return 1.0;
+    return r <= 4.0 ? std::pow(r, kNrSizeScaleK) : 3.0 * r / 4.0;
+}
+// NRS7: NR priority Performance's work-size steps, largest first (engine NrSizePolicy numbers: Native, 1440p, the 1080p box =
+// Realtime). Auto lowers NR's work size along these before any frame generation multiplier step-down; NR priority Visuals and a
+// size the presets do not set (Custom / an older core: the engine's default) never move. The quiet-PC measurement may re-size
+// the costs (kNrFgMargin4kMs, the NR priors); these are the only copies of the steps and the raise spare.
+inline constexpr int kNrSizeSteps[] = { kNrSizeNative, 5, kNrSizeRealtime };
+// NRS7: a size above the running one needs this much more room (the kTierHoldMs idiom: 1.5 ms covers twice the 12-06 row-to-row
+// drift of the learned terms), so a step down does not flip back on the next re-plan
+constexpr double kNrSizeUpSpareMs = 1.5;
+// NRS7: a work-size order for the apply gate (larger = more NR work); a manual percent (125..200) by its percent
+inline int NrSizeRank(int size)
+{
+    return size == kNrSizeNative ? 100000 : size == 5 ? 1440 : size == kNrSizeRealtime || size == 6 ? 1080 : size == 4 ? 900 : size == 3 ? 720 : size == 2 ? 480
+         : size >= 125 && size <= 200 ? (size - 100) * 2160 / 100 : 0;
+}
+inline const wchar_t* NrSizeLabel(int size) { return size == kNrSizeNative ? L"native" : size == 5 ? L"1440p" : size == kNrSizeRealtime || size == 6 ? L"1080p" : size == 4 ? L"900p" : size == 3 ? L"720p" : size == 2 ? L"480p" : L"manual"; }
+// W4g: the learned cross-class scale's curve: NrSizeScale above 1080p (the prior's curve), linear in pixels at or below it
+// (a value measured below 1080p scales up by its pixels to 1080p first: the over-count-safe side; NrSizeScale's floor of 1
+// would plan a 720p measurement at 4K at only 3x its own ms)
+inline double NrSizeCurve(double mpx)
+{
+    const double r = std::max(1e-6, mpx) / kNrCostClassMpx[0];
+    return r <= 1.0 ? r : NrSizeScale(mpx);
+}
+// the work-size class: the nearest representative by pixel ratio
+inline int NrCostClass(double mpx)
+{
+    int best = 0; double bd = 1e30;
+    for (int i = 0; i < kNrCostClasses; ++i) { const double d = std::abs(std::log(std::max(1e-6, mpx) / kNrCostClassMpx[i])); if (d < bd) { bd = d; best = i; } }
+    return best;
+}
+inline std::wstring NrCostSlotName(int cls, bool temporal) { return std::format(L"NrMpx-{}-t{}", kNrCostClassH[cls], temporal ? 1 : 0); }
+// W4e: the companion value: the work Mpx the slot's value was measured at (PushMpcLearned.h pairs it by session)
+inline std::wstring NrAtSlotName(int cls, bool temporal) { return std::format(L"NrAtMpx-{}-t{}", kNrCostClassH[cls], temporal ? 1 : 0); }
+inline constexpr double kNrAtMpxLo = 0.01, kNrAtMpxHi = 50;
+// The learned NR ms for a plan at `mpx` work megapixels: the same class + temporal flag -> its per-Mpx value x mpx, never below
+// per-Mpx x the size it was measured at (W4e: nrAtMpx; a value without a stored size - an older key - floors at the class
+// representative as in W4d: the old NrMs never plans below itself, and such a value measured below its class size plans above
+// its own measurement); else the nearest measured class of the same flag, its measured ms scaled by the size curve (W4g:
+// NrSizeCurve, the prior's NrSizeScale above 1080p, pixels below; was the pixel ratio) but never below that measured ms; else
+// the other flag the same way. The same class stays linear per Mpx (a small step at class boundaries).
+// Temporal on with only temporal-off measurements: NOT MODELLED (no factor): the temporal-off number, so the temporal pass's own
+// cost is under-counted until a temporal-on graph is measured. The reverse (only temporal-on measured) over-counts. The old
+// "NrMs" (one ms value, recorded without size / temporal) counts as the 1080p temporal-off class at 1920x1080 when that class has
+// no new value (the old route's Realtime size fit; a smaller source then was smaller work: unknowable, taken as 1080p).
+// false: nothing learned (the caller uses the priors).
+inline bool NrPlanMs(const Costs& c, double mpx, bool temporal, double& out)
+{
+    double per[kNrCostClasses][2], at[kNrCostClasses][2]; bool has[kNrCostClasses][2];
+    for (int i = 0; i < kNrCostClasses; ++i)
+        for (int t = 0; t < 2; ++t) {
+            per[i][t] = c.nrPerMpx[i][t]; has[i][t] = c.nrLearnedAt[i][t] && c.nrPerMpx[i][t] > 0;
+            at[i][t] = c.nrAtMpx[i][t] > 0 ? c.nrAtMpx[i][t] : kNrCostClassMpx[i];   // W4e: the measured size, else the class
+        }
+    if (!has[0][0] && c.learnedNr && c.nrMs > 0) { per[0][0] = c.nrMs / kNrCostClassMpx[0]; at[0][0] = kNrCostClassMpx[0]; has[0][0] = true; }
+    const int want = NrCostClass(mpx);
+    for (int pass = 0; pass < 2; ++pass) {
+        const int t = (pass == 0) == temporal ? 1 : 0;
+        if (has[want][t]) { out = per[want][t] * std::max(mpx, at[want][t]); return true; }   // W4d/W4e: never below its measured ms
+        int best = -1; double bd = 1e30;
+        for (int i = 0; i < kNrCostClasses; ++i)
+            if (has[i][t]) { const double d = std::abs(std::log(kNrCostClassMpx[i] / kNrCostClassMpx[want])); if (d < bd) { bd = d; best = i; } }
+        if (best >= 0) { out = per[best][t] * at[best][t] * std::max(1.0, NrSizeCurve(mpx) / NrSizeCurve(at[best][t])); return true; }   // W4g
+    }
+    return false;
+}
 inline double VsrCost(const Costs& c, int level, bool ar, double pix, int family = 0, Upscaler method = Upscaler::Rtx)
 {
     if (level < 1) return 0;
@@ -754,14 +1032,15 @@ inline std::vector<FgMethod> FgOrderFamily(const Gpu& g);
 inline std::vector<FgMethod> FgOrder(const Gpu& g)
 {
     std::vector<FgMethod> o = FgOrderFamily(g);
-    if (!g.nvidia() && g.has(kCapVfg) && std::find(o.begin(), o.end(), FgMethod::Vfg) == o.end()) {
+    // P832: also RTX 20 / GTX (no native VFG): there it lands after DLSS-G, right before PushFlow
+    if (!g.nativeVfg() && g.has(kCapVfg) && std::find(o.begin(), o.end(), FgMethod::Vfg) == o.end()) {
         const auto pf = std::find(o.begin(), o.end(), FgMethod::PushFlow);
         o.insert(pf, FgMethod::Vfg);
     }
     return o;
 }
-// DirectML VFG makes at most 8x (the engine's limit); NVIDIA VFG up to VfgCeiling()
-inline int MaxMultiplier(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && !g.nvidia() ? std::min(MaxMultiplier(m), 8) : MaxMultiplier(m); }
+// DirectML VFG makes at most 8x (the engine's limit); native NVIDIA VFG (RTX 30+) up to VfgCeiling()
+inline int MaxMultiplier(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && !g.nativeVfg() ? std::min(MaxMultiplier(m), 8) : MaxMultiplier(m); }
 inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 {
     switch (g.family) {
@@ -787,6 +1066,8 @@ inline std::vector<FgMethod> FgOrderFamily(const Gpu& g)
 }
 // pushcore's numbering of the upscaler (PUSHCORE_SR_METHOD_* = Upscaler - 1; Auto never reaches pushcore: RTX)
 inline uint32_t CoreSrMethod(Upscaler u) { return u == Upscaler::Auto ? 0u : uint32_t(int(u) - 1); }
+// pushcore's frame generation method (PUSHCORE_FG_* = FgMethod - 1; Auto: VFG); FG off (multiplier < 2) is none (motion rule)
+inline uint32_t CoreFg(FgMethod m, int multiplier) { return motion::activeFg(m == FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1), uint32_t(std::max(multiplier, 0))); }
 inline Upscaler UpscalerOfCore(uint32_t m) { return m <= 4u ? Upscaler(int(m) + 1) : m == 6u ? Upscaler::Anime : Upscaler::Rtx; }   // 6 = PUSHCORE_SR_METHOD_PMML
 // The Intel methods' self-test numbers, which pushcore_capabilities puts in reason[] of an AVAILABLE capability ("ms4k="
 // Intel VSR / XeSS SR, "gate passed ... ms=" VPL FI): every route calls this after copying the reasons
@@ -821,7 +1102,7 @@ inline Tiers TiersOf(FgMethod m, FgQuality q, bool lite = false)
 }
 // P657: pushcore runs DirectML VFG (VFG on a known non-NVIDIA family, as FgMethodLabel) at quality 1..2 only
 // (pushmpc::dmlvfg::ClampQuality), so Auto plans, costs and applies that quality; NVIDIA and an unknown GPU unchanged
-inline bool DmlVfg(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nvidia(); }
+inline bool DmlVfg(FgMethod m, const Gpu& g) { return m == FgMethod::Vfg && g.family != kFamUnknown && !g.nativeVfg(); }   // P832: + RTX 20 / GTX
 inline int RunQuality(FgMethod m, int q, const Gpu& g) { return DmlVfg(m, g) ? std::clamp(q, 1, 2) : q; }
 inline Tiers TiersOf(FgMethod m, FgQuality q, const Gpu& g)
 {
@@ -1024,7 +1305,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     const bool asked = s.upscaler == Upscaler::Anime;
     if (g.has(kCapAnimeSr) && (asked || (r.animation && r.policy.animeUpscaler)) && !atOutput && src.h <= 1080) {
         const bool driverVsr = g.has(kCapRtxVsr) || g.has(kCapIvsr);   // the driver VSRs this Auto runs (RTX VSR, Intel VSR)
-        const bool autoWants = s.upscaler == Upscaler::Auto && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
+        const bool autoWants = s.upscaler == Upscaler::Auto && c.ladderUpCap < 1 && pushmpc::content::AutoAnimeSrBesideVsr(driverVsr, src.h) &&
                                pushmpc::content::AutoAnimeSrTakesTransfer(pushmpc::content::AnimeSrFeed::PushcoreProxy, src.hdr ? 16 : 1);
         // the _DS (denoise + sharpen) variants only where the policy allows them (hand-drawn): on rendered CG they are
         // further from the master than the default scaler (measured), so the plain model even at a low bitrate
@@ -1087,8 +1368,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (vsrFirst) level = 4;
     const double pixOut = Pix(atOutput ? src.w : (s.sharper == kOff ? src.w : upW), atOutput ? src.h : (s.sharper == kOff ? src.h : upH));
     const double pixFg = s.sharper == kOff || atOutput ? Pix(src.w, src.h) : Pix(upW, upH);
-    const bool upscaled = srOn && !atOutput;
-    (void)upscaled;
+    const bool upscaled = srOn && !atOutput;   // W4f: NR's work size below (NR runs on the SR output)
 
     // --- HDR to SDR (an HDR source with Windows HDR off): who tone-maps, and the renderer's work per shown frame
     const bool hdrToSdr = src.hdr && !d.hdr;
@@ -1138,8 +1418,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     double debandMs = deband ? DebandCost(c, r.debandStrength, src.w, src.h) : 0.0;
 
     // NR cost by family until measured (heavy on RTX 30 and on the RX 7000 worker)
-    const double nrPrior = c.learnedNr ? c.nrMs : g.family == kRtx50 ? c.nrMs : g.family == kRtx40 ? c.nrMs * 1.5 : g.family == kRtx30 ? c.nrMs * 4
-                         : g.family == kRdna4 ? 6.0 * 1.2 : g.family == kRdna3 ? 30.0 : c.nrMs * 4;
+    // (W4c: a learned cost replaces it below, NrPlanMs, at the plan's NR work size and temporal flag)
+    auto nrPriorOf = [&](double nrMs) { return g.family == kRtx50 ? nrMs : g.family == kRtx40 ? nrMs * 1.5 : g.family == kRtx30 ? nrMs * 4
+                                                   : g.family == kRdna4 ? 6.0 * 1.2 : g.family == kRdna3 ? 30.0 : nrMs * 4; };
+    double nrPrior = nrPriorOf(c.nrMs);
     double holdMs = 0;        // the sign hold while it is on (per source frame; below)
     double linePerGenMs = 0;  // line-art protection while it is on: it composes on every generated frame (below)
     auto lineMs = [&](int mm) { return linePerGenMs * std::max(0, mm - 1); };
@@ -1155,6 +1437,20 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 
     // --- frame generation: method, multiplier (base quality), then the quality upgrade
     struct Pick { FgMethod m = FgMethod::Vfg; int mult = 1; int q = 1; std::wstring stop; };
+    // P597 (B): the FG cost the tier / multiplier choice counts (rung 2's per-pair cost for the running tier, Rung2Carries)
+    auto fgChoiceCost = [&](FgMethod m, int q, int mm) { return FgCost(c, m, Rung2Carries(c, m, q, mm) ? q - 1 : q, mm, pixFg); };
+    // NRS6: NR is in the base these fit tests see (planFg's withNr; the deband / sign-hold checks plan without NR); the margin
+    // for FG beside NR (kNrFgMargin4kMs), waived for the running tier
+    bool nrInBase = false;
+    // NRS7: the NR size rung's steps (filled with the NR plan below; empty = NR's size does not move) and the one planFg took.
+    // A step above the running size is costed with no FG tier hold and no margin waiver (the running graph's learned costs were
+    // measured at the smaller size)
+    struct NrStep { int size; double ms; bool above; };
+    std::vector<NrStep> nrSteps;
+    size_t nrStep = 0;
+    bool nrAboveRunning = false;
+    auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && (nrAboveRunning || !IsRunningTier(c, m, q, mm)) ? kNrFgMargin4kMs * pixFg : 0.0; };
+    auto tierHoldFor = [&](FgMethod m, int q, int mm) { return nrAboveRunning ? 0.0 : TierHoldMs(c, m, q, mm); };
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
         // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
         // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
@@ -1171,12 +1467,18 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
             // the plan at mm: frame generation, the cut guard's test (always with frame generation), the renderer's work
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
-            const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
+            const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
             const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
-            if (cost > r.budgetMs) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
-            if (cost + spare > r.budgetMs) {
+            const double tierHold = tierHoldFor(m, q, mm);   // P583: the running tier keeps its multiplier within kTierHoldMs
+            if (cost > r.budgetMs + tierHold) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
+            if (cost + spare > r.budgetMs + tierHold) {
                 brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{}; a new frame on every refresh of a fixed {:.2f} Hz needs {:.0f} ms spare)",
                                   FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), d.refreshHz, spare);
+                break;
+            }
+            if (const double margin = nrFgMargin(m, q, mm); margin > 0 && cost + spare + margin > r.budgetMs + tierHold) {
+                brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{}; frame generation beside NR needs {:.1f} ms spare)",
+                                  FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), margin);
                 break;
             }
             lastFit = mm;
@@ -1197,13 +1499,14 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     int visTier = 0;
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
     auto fitsAt = [&](FgMethod m, int q, int mm, double base) {
-        const double cost = base + vsr(level) + FgCost(c, m, q, mm, pixFg) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
-        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) <= r.budgetMs;
+        const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
+        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm);   // P583 tier hold; NRS6 margin
     };
-    auto chooseFg = [&](double base) {
+    // only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
+    auto chooseFgIn = [&](double base, FgMethod only) {
         Pick p;
         if (s.smoother == kOff) { p.mult = 1; p.stop = L"off"; return p; }
-        std::vector<FgMethod> order = FgOrder(g, c);
+        std::vector<FgMethod> order = only != FgMethod::Auto ? std::vector<FgMethod>{ only } : FgOrder(g, c);
         std::wstring notes;
         // animation: DLSS-G after PushFlow. On a big jump between two drawings (a fast pan on twos, RTX 5090, 2026-11-26)
         // DLSS-G with FidelityFX flow doubled and smeared the line art, while VFG and PushFlow kept the lines whole; VFG
@@ -1268,13 +1571,95 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         p.mult = 1; p.stop = notes.empty() ? L"no frame generation method on this GPU" : notes;
         return p;
     };
+    // P837 (item 4, pick b): on an RX 9000 with FSR 4 FG, Auto (method and multiplier Auto) takes FSR 4 FG at 2x whenever it
+    // reaches 2x within the budget, unless a method earlier in the order reaches a HIGHER multiplier (PushFlow 3x+ at 240 Hz
+    // stays). The order itself is unchanged (DirectML VFG keeps its rung); a pinned multiplier or method never comes here.
+    // P841 (orchestrator): a VFG pick (DirectML VFG / VFG-EMA) is exempt and stays: the frontier audit ranked FSR 4 FG above
+    // PushFlow / HelixFG, not above our VFG model; between FSR 4 FG and VFG the fidelity re-measure decides later
+    auto chooseFg = [&](double base) {
+        Pick p = chooseFgIn(base, FgMethod::Auto);
+        if (g.family != kRdna4 || !g.has(kCapFsr4Fg) || s.fgMethod != FgMethod::Auto || s.smoother != kAuto) return p;
+        if (p.m == FgMethod::Fsr || p.mult > 2 || (p.m == FgMethod::Vfg && p.mult >= 2)) return p;
+        Pick f = chooseFgIn(base, FgMethod::Fsr);
+        if (f.m != FgMethod::Fsr || f.mult < 2) return p;
+        f.mult = 2;
+        f.stop = p.mult >= 2 ? std::format(L"FSR 4 FG first on RX 9000 ({} reaches 2x too, no higher); {}", FgMethodLabel(p.m, g), f.stop)
+                             : std::format(L"FSR 4 FG first on RX 9000; {}", f.stop);
+        return f;
+    };
+
+    // the ONE frame generation plan (rules 1-3 and Prefer visuals' VFG step-down): the final method, multiplier and quality
+    // for a cost base, and RTX VSR's level for it (from its entry value on every call). Every admission test (deband,
+    // line art and sign hold below) compares this final outcome, so no preset path can cost a frame generation step behind a guard's back
+    const int level0 = level;
+    auto planAt = [&](double base) {
+        level = level0;
+        Pick fg = chooseFg(base);
+        // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
+        // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows). Where no level lets VFG
+        // High reach 2x (a weak card): VFG Medium the same way from level 4 down, else VFG Low the same way, each at the full
+        // multiplier it reaches at its level (the user, 2026-12-02: "Fall back to Medium", "Yes, step down", "Yes, allow
+        // Low"; "dropping VFG's quality level hurts more than the upscaler's quality level"); where no VFG quality reaches 2x
+        // at any level, the next method at its top quality next to level 4
+        const bool vfgAuto = g.has(kCapVfg) && (s.fgMethod == FgMethod::Auto || s.fgMethod == FgMethod::Vfg) && s.fgQuality == FgQuality::Auto;
+        // a pinned multiplier: RTX VSR level 4 first; where even VFG Low does not fit there, VSR comes down a level at a time
+        if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother >= 2 && fg.m == FgMethod::Vfg && fg.mult >= 2)
+            while (level > 1 && !fitsAt(FgMethod::Vfg, fg.q, fg.mult, base)) { --level; fg = chooseFg(base); }
+        // P832: on RTX 20 DLSS-G comes before DirectML VFG in the order: a DLSS-G pick at 2x+ stays (RTX VSR is not lowered for VFG)
+        const bool dlssgAheadOfVfg = g.family == kRtx20 && fg.m == FgMethod::Dlssg && fg.mult >= 2;
+        if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !dlssgAheadOfVfg && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
+            auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
+            const Pick fg4 = fg;
+            // the notes name the VFG qualities the loop below tried (visTier 0 / 1 / 2 = TiersOf's upgrade / base / fallback),
+            // each once: "VFG High, Medium and Low"; DirectML VFG runs 1..2 only (P657, tiers 2 / 1 / 1), so there "VFG High and Medium"
+            const Tiers vt = TiersOf(FgMethod::Vfg, FgQuality::Auto, g);
+            auto tried = [&](int n) {
+                const int qs[3] = { vt.upgrade, vt.base, vt.fallback };
+                std::vector<std::wstring> v;
+                for (int i = 0; i < n; ++i) { std::wstring q = QualityName(FgMethod::Vfg, qs[i]); if (std::find(v.begin(), v.end(), q) == v.end()) v.push_back(q); }
+                std::wstring o = L"VFG";
+                for (size_t i = 0; i < v.size(); ++i) o += (i == 0 ? L" " : i + 1 == v.size() ? L" and " : L", ") + v[i];
+                return o;
+            };
+            while (level > 1 && !vfg2()) { --level; fg = chooseFg(base); }
+            for (int tier = 1; tier <= 2 && !vfg2(); ++tier) {
+                visTier = tier; level = 4; fg = chooseFg(base);
+                while (level > 1 && !vfg2()) { --level; fg = chooseFg(base); }
+            }
+            if (visTier > 0 && vfg2())
+                fg.stop = std::format(L"{} cannot reach 2x; VFG {} {}x at RTX VSR level {}; {}", tried(visTier),
+                                      QualityName(fg.m, fg.q), fg.mult, level, fg.stop);
+            else if (!vfg2()) { level = 4; fg = fg4; fg.stop = tried(3) + L" cannot reach 2x at any RTX VSR level; " + fg.stop; }
+            visTier = 0;
+        }
+        // no frame generation next to RTX VSR's top level (Prefer visuals): RTX VSR takes the highest level whose
+        // plan fits the budget (the fill below raises it from level 1); level 4 alone may not fit on a weak card
+        if (vsrFirst && fg.mult < 2) level = 1;
+        return fg;
+    };
+    // NRS7 (the user, 12-07): NR priority Performance's work size is the rung after RTX VSR's level and before frame generation's
+    // quality and multiplier (LAD1 order): the largest step whose final plan keeps the smallest step's FG method and quality at
+    // its multiplier or more (when that is 2x or more). The search costs a step above the running size with kNrSizeUpSpareMs
+    // more; the chosen step plans at its own cost
+    auto planFg = [&](bool withNr) {
+        nrInBase = withNr; nrStep = 0;
+        auto at = [&](size_t i, bool search) {
+            if (withNr && i < nrSteps.size()) { nrAboveRunning = search && nrSteps[i].above; nrPrior = nrSteps[i].ms + (nrAboveRunning ? kNrSizeUpSpareMs : 0.0); }
+            return planAt(baseCost(withNr));
+        };
+        if (withNr && nrSteps.size() > 1)
+            if (const Pick w = at(nrSteps.size() - 1, true); w.mult >= 2)
+                for (Pick p; nrStep + 1 < nrSteps.size(); ++nrStep)
+                    if (p = at(nrStep, true); p.mult >= w.mult && p.m == w.m && p.q == w.q) break;
+        return at(nrStep, false);
+    };
 
     // deband Auto must never cost a frame generation step
     if (deband && s.deband == kAuto) {
         const double keep = debandMs; debandMs = 0;
-        const int without = chooseFg(baseCost(false)).mult;
+        const int without = planFg(false).mult;
         debandMs = keep;
-        if (chooseFg(baseCost(false)).mult < without) { deband = false; debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
+        if (planFg(false).mult < without) { deband = false; debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
     }
     r.deband = deband;
     // film-grain removal (settings plumbing; the pass is not in yet): both presets the same, a pinned value wins
@@ -1287,64 +1672,86 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // only where keeping them would leave no frame generation at all: they act on generated frames only. pushcore still
     // drops them at run time when the measured p95 has no room (its safety net, not the plan)
     if (r.holdFlags & 6u) {
-        const int without = chooseFg(baseCost(false)).mult;
+        const int without = planFg(false).mult;
         // round 12b: no line-art prior when the counted route term measured the line-art compose (it runs inside the
         // hold compose: RouteCost.lineInCompose); the prior stays for a plan without that measurement
         linePerGenMs = (r.holdFlags & 2u) && !RouteCountsLineArt(src.route) ? kLineArtMs4k * pixFg * c.card : 0.0;
         // the sign hold: its measured cost once learned (round 12b, LearnRest; kept out of base4k), else the prior
         holdMs = (r.holdFlags & 4u) ? c.signs4k * pixFg * c.card : 0.0;
-        const int with = chooseFg(baseCost(false)).mult;
+        const int with = planFg(false).mult;
         const wchar_t* what = (r.holdFlags & 6u) == 6u ? L"line art and sign hold" : (r.holdFlags & 2u) ? L"line art" : L"sign hold";
         if (with < 2 && without >= 2) { r.holdFlags &= ~6u; holdMs = 0; linePerGenMs = 0; r.animModeNote += std::format(L"; {} off (with them no frame generation would fit)", what); }
         else if (with < without) r.animModeNote += std::format(L"; {} kept at {}x ({}x without them)", what, with, without);
     }
 
     // --- Neural Rendering (DLSS 5 NR, the AMD ports): only when the user turns it on (and this GPU has an NR runtime).
-    // Auto never turns it on: it changes the look of the picture and is very heavy; a legacy Auto (kAuto) is Off.
+    // The general Auto never turns it on: it changes the look of the picture and is very heavy; a legacy Auto (kAuto) is
+    // Off. Neural Rendering's own drop-down: Custom (kNrCustom) runs it with its own look. Its own Auto (kNrAuto) runs the
+    // user's preset (NrAutoPick: the measured content class only, never the Animation setting or file names); pushcore gets
+    // the preset's dials (r.nrAuto / r.nrDials -> PushMpcNrWire.h NrFillCore, autopick.h ToCore)
     bool nr = false;
-    if (s.cleanUp == kOff || s.cleanUp == kAuto) { r.cleanNote = L"off"; }
+    r.nrCoreDials = g.nrDials;
+    if (s.cleanUp == kNrAuto) {
+        if (!g.has(kCapNr)) r.cleanNote = L"off, " + g.reason[kCapNr];
+        else {
+            NrAutoChoice a = NrAutoPick(s.nrPreset, src.contentClass, src.contentCg);
+            // W3c: a measured hand-drawn switch-off is held until the next scene cut (src.nrCut, NrCutHold), then stays off
+            if (src.nrCut == 1 && !a.on) { a.on = true; a.why = L"hand-drawn animation measured: off at the next scene cut"; }
+            else if (src.nrCut == 2) { a.on = false; a.why = L"hand-drawn animation, switched off at a scene cut (until a settings change or the next file)"; }
+            nr = a.on; r.nrAuto = a.on; r.nrDials = a.d;
+            // W3d: an older core cannot take the preset's dials: it runs the engine's default look (NrFillCore), said plainly
+            r.cleanNote = !a.on ? std::format(L"off, {}: {}", NrPresetStr(s.nrPreset), a.why)
+                        : g.nrDials ? std::format(L"on, {} ({})", NrPresetStr(s.nrPreset), a.why)
+                        : std::format(L"on, engine default look (this engine cannot take preset settings; {})", a.why);
+        }
+    }
+    else if (s.cleanUp != kNrCustom) { r.cleanNote = L"off"; }
     else if (!g.has(kCapNr)) { r.cleanNote = L"off, " + g.reason[kCapNr]; }
     else { nr = true; r.cleanNote = L"on"; }
+    // battery Light runs without NR (its block below), so the FG plan never counts it (B2M finding 1)
+    if (nr && d.battery && s.onBattery == BatteryMode::Light) { nr = false; r.nrAuto = false; r.cleanNote = L"off (on battery)"; }
     r.nr = nr;
-    Pick fg = chooseFg(baseCost(nr));
-    // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
-    // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows). Where no level lets VFG
-    // High reach 2x (a weak card): VFG Medium the same way from level 4 down, else VFG Low the same way, each at the full
-    // multiplier it reaches at its level (the user, 2026-12-02: "Fall back to Medium", "Yes, step down", "Yes, allow
-    // Low"; "dropping VFG's quality level hurts more than the upscaler's quality level"); where no VFG quality reaches 2x
-    // at any level, the next method at its top quality next to level 4
-    const bool vfgAuto = g.has(kCapVfg) && (s.fgMethod == FgMethod::Auto || s.fgMethod == FgMethod::Vfg) && s.fgQuality == FgQuality::Auto;
-    // a pinned multiplier: RTX VSR level 4 first; where even VFG Low does not fit there, VSR comes down a level at a time
-    if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother >= 2 && fg.m == FgMethod::Vfg && fg.mult >= 2)
-        while (level > 1 && !fitsAt(FgMethod::Vfg, fg.q, fg.mult, baseCost(nr))) { --level; fg = chooseFg(baseCost(nr)); }
-    if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
-        auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
-        const Pick fg4 = fg;
-        // the notes name the VFG qualities the loop below tried (visTier 0 / 1 / 2 = TiersOf's upgrade / base / fallback),
-        // each once: "VFG High, Medium and Low"; DirectML VFG runs 1..2 only (P657, tiers 2 / 1 / 1), so there "VFG High and Medium"
-        const Tiers vt = TiersOf(FgMethod::Vfg, FgQuality::Auto, g);
-        auto tried = [&](int n) {
-            const int qs[3] = { vt.upgrade, vt.base, vt.fallback };
-            std::vector<std::wstring> v;
-            for (int i = 0; i < n; ++i) { std::wstring q = QualityName(FgMethod::Vfg, qs[i]); if (std::find(v.begin(), v.end(), q) == v.end()) v.push_back(q); }
-            std::wstring o = L"VFG";
-            for (size_t i = 0; i < v.size(); ++i) o += (i == 0 ? L" " : i + 1 == v.size() ? L" and " : L", ") + v[i];
-            return o;
-        };
-        while (level > 1 && !vfg2()) { --level; fg = chooseFg(baseCost(nr)); }
-        for (int tier = 1; tier <= 2 && !vfg2(); ++tier) {
-            visTier = tier; level = 4; fg = chooseFg(baseCost(nr));
-            while (level > 1 && !vfg2()) { --level; fg = chooseFg(baseCost(nr)); }
-        }
-        if (visTier > 0 && vfg2())
-            fg.stop = std::format(L"{} cannot reach 2x; VFG {} {}x at RTX VSR level {}; {}", tried(visTier),
-                                  QualityName(fg.m, fg.q), fg.mult, level, fg.stop);
-        else if (!vfg2()) { level = 4; fg = fg4; fg.stop = tried(3) + L" cannot reach 2x at any RTX VSR level; " + fg.stop; }
-        visTier = 0;
+    // W4a (orchestrator's call, no new local measurement): the prior is the 1080p work size. Until this PC has measured NR
+    // (learnedNr), an Auto preset that runs at its own size on a core that takes the dials counts the prior scaled up with the
+    // NR work size (W4f: NrSizeScale, 3x at 4K; W4a's was the pixel ratio), never below the prior: so the first plan does not
+    // over-commit frame generation and step down later. Custom and an older core's default look keep the prior (their conditions match it). Temporal is not modelled.
+    // W4c: the NR work size and temporal flag this plan runs (an Auto preset on a dials core: its size / temporal; Custom and an
+    // older core: the engine default, Realtime, temporal off). A learned cost (any size / flag, NrPlanMs) replaces the prior; with
+    // none, the prior x NrSizeScale (W4f: 3x at 4K, was W4a's pixel ratio 4x), never below it (Realtime never exceeds 1080p:
+    // x1 as before). W4f: NR works on the SR output (SR -> NR), so the work size comes from the enlarged size when this plan
+    // enlarges (upscaled: srOn && !atOutput, fixed before frame generation), else from the source.
+    const bool nrDialsRun = nr && r.nrAuto && r.nrCoreDials;
+    auto nrWorkMpxAt = [&](int size) { return NrWorkMpx(upscaled ? upW : src.w, upscaled ? upH : src.h, size); };
+    const double nrWorkMpx = nrWorkMpxAt(nrDialsRun ? r.nrDials.size : kNrSizeRealtime);
+    // NRS5 (interim, decision memo NRS1 section 4): a learned cost never plans below the prior x the size scale. The learned NR
+    // (the NR stage's own timing) under-read the graph's NR by 19-26 % (NRS2 / NRS4: 4K native learned 1.034 ms per Mpx = 8.6 ms
+    // vs the harness's 60p graph p95 11.6 ms on the same clip), so a 4K 59.94p plan opened frame generation beside NR and stepped
+    // it down at run time. The floor is the default prior (Costs{}.nrMs), not a learned 1080p NrMs (which also sits in c.nrMs).
+    // RTX 50 at 4K: 4.0 x 3.0 = 12.0 ms (>= the 11.6 ms measured). Until LearnCosts counts NR from the graph span.
+    // NRS6: the floor only where the prior is measured (NrPriorMeasured: RTX 50); elsewhere the learned value x kNrLearnedUnderRead.
+    const double nrPrior0 = nrPrior;
+    auto nrMsAt = [&](double mpx) {
+        const double nrFloorMs = nrPriorOf(Costs{}.nrMs) * NrSizeScale(mpx);
+        if (double learnedNrMs = 0; NrPlanMs(c, mpx, nrDialsRun && r.nrDials.temporal, learnedNrMs))
+            return NrPriorMeasured(g.family) ? std::max(learnedNrMs, nrFloorMs) : learnedNrMs * kNrLearnedUnderRead;
+        return nrPrior0 * NrSizeScale(mpx);
+    };
+    if (nr) nrPrior = nrMsAt(nrWorkMpx);
+    // NRS7 (the user, 12-07): NR priority Performance's size rung (planFg): the preset's size, then each smaller step (by work
+    // Mpx). The measured-cost re-plan runs this same code, so over budget at run time lowers NR's size instead of the
+    // multiplier. NR priority Visuals, Custom and an older core never move the size.
+    if (nrDialsRun && s.nrPriority == NrPriority::Performance) {
+        const double presetMpx = nrWorkMpxAt(r.nrDials.size), runMpx = c.nrRunningSize >= 0 ? nrWorkMpxAt(c.nrRunningSize) : 0.0;
+        auto add = [&](int z) { const double mpx = nrWorkMpxAt(z); nrSteps.push_back({ z, nrMsAt(mpx), runMpx > 0 && mpx > runMpx + 1e-9 }); };
+        add(r.nrDials.size);
+        for (int z : kNrSizeSteps) if (nrWorkMpxAt(z) < nrWorkMpxAt(nrSteps.back().size) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) add(z);
     }
-    // no frame generation next to RTX VSR's top level (Prefer visuals): RTX VSR takes the highest level whose
-    // plan fits the budget (the fill below raises it from level 1); level 4 alone may not fit on a weak card
-    if (vsrFirst && fg.mult < 2) level = 1;
+    const Pick fg = planFg(nr);
+    r.nrCountedMs = nr ? nrPrior : 0.0;
+    if (nrStep > 0) {
+        r.nrDials.size = nrSteps[nrStep].size;
+        r.cleanNote += std::format(L"; work size {} to keep frame generation at {}x (NR priority: performance)", NrSizeLabel(r.nrDials.size), fg.mult);
+    }
     r.multiplier = fg.mult; r.fgMethod = fg.m; r.fgQuality = fg.q; r.stoppedAt = fg.stop;
 
     // --- the quality upgrade at the same multiplier (Auto quality only)
@@ -1360,6 +1767,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         } else r.qualityNote = QualityName(r.fgMethod, r.fgQuality);
     } else if (r.multiplier >= 2) r.qualityNote = std::wstring(QualityName(r.fgMethod, r.fgQuality)) + L" (your choice)";
 
+    // P801 (C2): the FG ladder's code 5 = Auto's deband off, the last per-frame-cost rung. After frame generation and its quality are
+    // planned (the freed time never raises them: LadderUpCapNext needs the same FG plan) and before fixedCost; a pinned deband keeps it
+    // P809: not under the battery Light profile (it turns the deband off below anyway: code 5 would plan the same graph and give up once)
+    if (c.ladderUpCap >= 5 && deband && s.deband == kAuto && !(d.battery && s.onBattery == BatteryMode::Light)) {
+        deband = false; debandMs = 0; r.deband = false; r.debandNote = L"off for now, to keep the frame rate";
+    }
+
     // --- the rest goes to VSR (Auto): raise 1 -> 4 while it fits; frame generation is never lowered for it
     r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
     const double fixedCost = baseCost(nr) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs;
@@ -1374,7 +1788,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             const double flowMs = r.multiplier >= 2 && g.rtx() ? c.guardFlow * c.card : 0.0;
             const double holdMs = c.guardFlowRunning == 1 ? kGuardFlowHoldMs : 0.0;
             const double flowRes = rtxSr && flowMs > 0 && fixedCost + guardMs + flowMs + vsr(level) <= r.budgetMs + holdMs ? flowMs : 0.0;
-            if (rtxSr) while (level < 4 && fixedCost + guardMs + flowRes + vsr(level + 1) <= r.budgetMs) ++level;
+            // P676: the ladder's per-frame-cost cap (Auto's level only; a pinned level never reaches here)
+            const int lvMax = c.ladderUpCap >= 2 ? std::max(1, 5 - std::min(c.ladderUpCap, 4)) : 4;   // P801: codes 4 and 5 keep level 1
+            if (rtxSr) while (level < lvMax && fixedCost + guardMs + flowRes + vsr(level + 1) <= r.budgetMs) ++level;
+            if (rtxSr && level > lvMax) level = lvMax;
             r.sharperNote = rtxSr ? std::format(L"level {}, to {}x{}", level, upW, upH) : std::format(L"{} to {}x{}", mname, upW, upH);
         } else if (scale > 1.05) {
             r.sharperNote = std::format(L"off, the video already fills the {}x{} screen", d.width, d.height);
@@ -1392,6 +1809,12 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (r.artifactReduction) r.srFamily = int(VsrStyle::Standard);
     r.outW = srOn && !atOutput ? upW : src.w; r.outH = srOn && !atOutput ? upH : src.h;
     r.predictedMs = fixedCost + (srOn ? VsrCost(c, level, atOutput, pixOut, r.srFamily, method) : 0);
+    // P597 (B): the running tier kept only because rung 2 carries it: its true plan (the fit test with the fixed-refresh spare) misses
+    if (r.multiplier >= 2 && Rung2Carries(c, r.fgMethod, r.fgQuality, r.multiplier)) {
+        const double trueCost = r.predictedMs + c.guardScore * c.card;
+        r.rung2Carried = trueCost + (EveryRefresh(d, fps * r.multiplier) ? kFixedRefreshSpareMs : 0.0) > r.budgetMs + TierHoldMs(c, r.fgMethod, r.fgQuality, r.multiplier);
+        if (r.rung2Carried) r.qualityNote += std::format(L"; VFG {} per pair on demand (rung 2) instead of a {} graph", QualityName(r.fgMethod, r.fgQuality - 1), QualityName(r.fgMethod, r.fgQuality - 1));
+    }
     if (srOn && !atOutput) r.sharperNote += styleNote;
     if (!methodNote.empty()) r.sharperNote += methodNote;
     r.smootherNote = r.multiplier >= 2 ? std::format(L"{} {}x, {:.1f} fps{}", FgMethodLabel(r.fgMethod, g), r.multiplier, fps * r.multiplier,
@@ -1406,7 +1829,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         // hysteresis (P324): a running guard with optical flow keeps it unless it is more than kGuardFlowHoldMs over
         // (a guard change rebuilds the graph; a settings swap on the same clip must not flip it 3 -> 1)
         const bool fits = r.predictedMs + flowMs <= r.budgetMs;
-        r.guardFlow = fits || (c.guardFlowRunning == 1 && r.predictedMs + flowMs <= r.budgetMs + kGuardFlowHoldMs);
+        r.guardFlow = fits || (c.guardFlowRunning == 1 && (r.predictedMs + flowMs <= r.budgetMs + kGuardFlowHoldMs || r.rung2Carried));   // P597: a carried plan keeps the running guard (a guard change is a rebuild)
         if (r.guardFlow) r.predictedMs += flowMs;
         r.guardNote = r.guardFlow ? (fits ? std::wstring(L"with optical flow") : std::format(L"with optical flow (kept from the running graph, {:.1f} ms over)", r.predictedMs - r.budgetMs))
                                   : std::format(L"scene score only (optical flow would take {:.1f} ms more)", flowMs);
@@ -1417,11 +1840,16 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         if (r.multiplier > 2) { r.multiplier = 2; r.smootherNote = std::format(L"{} 2x (on battery)", FgMethodLabel(r.fgMethod, g)); }
         if (r.sr && r.srLevel > 2) { r.srLevel = 2; r.sharperNote = std::format(L"level 2 (on battery), to {}x{}", r.outW, r.outH); }
         r.stoppedAt = L"on battery: light profile (OnBattery = Same keeps the full one)";
-        if (r.nr) { r.nr = false; r.cleanNote = L"off (on battery)"; }
         if (r.deband) { r.deband = false; r.debandNote = L"off (on battery)"; }
         if (r.hdr && (r.hdrBoost == HdrBoost::Medium || r.hdrBoost == HdrBoost::High)) { r.hdrBoost = HdrBoost::Low; r.rtxHdrPeak = 500; }
         if (r.guardFlow) { r.guardFlow = false; r.guardNote = L"scene score only (on battery)"; }
         r.batteryNote = L"on battery: light profile";
+        // P820: the predicted cost describes the plan that runs (it was the pre-clamp plan's, so the FG ladder's base, Decide under
+        // the resolved / hold cap, could cost a higher multiplier than every 2x trial). Same terms as fixedCost / VSR / the guard above
+        debandMs = 0;
+        r.routeMs = r.multiplier >= 2 ? routeMs : 0.0;
+        r.predictedMs = baseCost(false) + FgCost(c, r.fgMethod, r.fgQuality, r.multiplier, pixFg) + show(r.multiplier) + lineMs(r.multiplier) + r.routeMs
+                      + (r.sr ? VsrCost(c, r.srLevel, atOutput, pixOut, r.srFamily, method) : 0.0) + (r.multiplier >= 2 ? c.guardScore * c.card : 0.0);
     }
     // --- HDR to SDR: decided for the multiplier in use (the filter applies it when the player connects)
     r.coreToneMap = coreTmAt(r.multiplier);
@@ -1517,6 +1945,21 @@ inline double BitsPerPixel(double bitsPerSecond, UINT w, UINT h, double fps, DWO
     return bitsPerSecond * CodecEfficiency(fourcc) / (pix * fps) * std::pow(pix / (1920.0 * 1080.0), 0.25);
 }
 
+// P676 (B1): the FG ladder's next per-frame-cost step. base = Auto's plan this tick; trial(k) = Decide under Costs.ladderUpCap k
+// with the multiplier capped at the running one. The smallest code in (taken, kLadderUpCapMax] whose plan keeps the multiplier,
+// the FG method and quality and costs strictly less; 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a
+// pinned upscaler gives the same plan -> 0)
+// P809: a pinned upscaler with Auto's deband on goes 0 -> 5 directly (codes 1-4 change nothing there); correct, no extra rule
+template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken, Trial&& trial)
+{
+    if (base.multiplier < 2) return 0;
+    for (int k = std::max(0, taken) + 1; k <= kLadderUpCapMax; ++k) {
+        const Choice t = trial(k);
+        if (t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6) return k;
+    }
+    return 0;
+}
+
 // ------------------------------------------------------------------------------------------------ VRR (G-SYNC)
 // Whether variable refresh is active for the display MPC-HC's window is on. NVIDIA: NVAPI (System32 nvapi64.dll, no SDK
 // header or runtime shipped; function IDs and layouts from NVIDIA's MIT nvapi headers, as PushFPS's NvidiaVrr.h):
@@ -1532,14 +1975,18 @@ inline double BitsPerPixel(double bitsPerSecond, UINT w, UINT h, double fps, DWO
 // prediction (it is not a signal of its own). Fullscreen <-> windowed during playback: the Auto thread re-queries the
 // display every 2 s (pm::Display::operator== includes vrr), so a toggle re-runs the decision once.
 // Windows' own "Variable refresh rate" switch (DirectXUserGlobalSettings VRROptimizeEnable) only lets older DirectX 11
-// games use VRR; MPC Video Renderer presents with a flip-model swap chain that does not need it. It is logged.
+// games use VRR. MPC Video Renderer presents with a flip-model swap chain only with its "Use Flip model" setting on or
+// with HDR output; otherwise it uses a blt swap chain (DXGI_SWAP_EFFECT_DISCARD, Present(1, 0), no tearing flag), so
+// windowed VRR then rests on the NVIDIA "fullscreen and windowed" scope (whether that Windows switch upgrades its blt
+// swap chain to flip is not verified). It is logged.
 // AMD (since PushFPS 4.5.3's PushFreeSync.h / PushAmdAdl.h, the same queries): AMD's Display Library (System32
 // atiadlxx.dll) gives the display's FreeSync capability and whether FreeSync is switched on in AMD Software. It cannot
 // say whether a flip is shown in VRR right now and has no per-program scope, so the NVIDIA rule's driver default is
 // used: VRR counts as active when FreeSync is on and usable in the applied mode and MPC-HC's window covers its monitor
 // (FreeSync engages for fullscreen flip presentation). Also asked when NVAPI does not know the display (a display on
 // an AMD card next to an NVIDIA one). Intel and others: no public state: fixed refresh is assumed, and said so.
-struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1; std::wstring how; };
+struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1; std::wstring how;
+                  bool running = false, amd = false, amdSupported = false, amdUsable = false; };   // raw facts too: vsplugin's vrr_probe.h decides through pm::vrr
 // AMD FreeSync as ADL answers it (PushFPS PushFreeSync.h pushFreeSyncFrom): capStatus / stateStatus ADL return codes
 // (0 = ADL_OK; a display without FreeSync makes the driver refuse the capability query), caps the capability bits
 // (ADL_FREESYNC_CAP_DISPLAYSUPPORTED 1<<2, ADL_FREESYNC_CAP_CURRENTMODESUPPORTED 1<<3), useCases the use cases
@@ -1557,7 +2004,7 @@ inline FreeSyncState FreeSyncFrom(int capStatus, int caps, int stateStatus, int 
 // the AMD decision (separate so the headless check can run it): the NVIDIA rule with the driver default scope
 inline void VrrDecideAmd(VrrProbe& p, const FreeSyncState& f, bool fullscreen)
 {
-    p.known = true;
+    p.known = true; p.amd = true; p.amdSupported = f.supported; p.amdUsable = f.usableInMode;
     p.caps = f.supported && f.usableInMode;
     p.possible = f.switchedOn;
     p.scope = f.switchedOn ? 1 : 0;   // the NVIDIA driver default, fullscreen only
@@ -1592,27 +2039,6 @@ inline void VrrDecide(VrrProbe& p, bool capable, bool running, bool fullscreen)
     else p.how = std::format(L"G-SYNC is fullscreen-only and the player is windowed ({}){}", values, other);
 }
 namespace detail {
-using NvQuery = void*(__cdecl*)(uint32_t);
-inline NvQuery NvApi()
-{
-    static NvQuery q = [] () -> NvQuery {
-        wchar_t sys[MAX_PATH]{}; GetSystemDirectoryW(sys, MAX_PATH);
-        HMODULE m = LoadLibraryExW((std::wstring(sys) + L"\\nvapi64.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!m) return nullptr;
-        HMODULE pinned = nullptr; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(m), &pinned);
-        auto qi = reinterpret_cast<NvQuery>(GetProcAddress(m, "nvapi_QueryInterface"));
-        if (!qi) return nullptr;
-        auto init = reinterpret_cast<int(__cdecl*)()>(qi(0x0150E828));
-        return init && init() == 0 ? qi : nullptr;
-    }();
-    return q;
-}
-#pragma pack(push, 4)
-union DrsValue { uint32_t dword; struct { uint32_t length; unsigned char bytes[4096]; } binary; wchar_t text[2048]; uint64_t qword; };
-struct DrsSetting { uint32_t version; wchar_t name[2048]; uint32_t id, type, location, predefined, predefinedValid; DrsValue defaultValue, current; };
-struct DrsApplication { uint32_t version, predefined; wchar_t name[2048], friendly[2048], launcher[2048]; };
-#pragma pack(pop)
-static_assert(sizeof(DrsSetting) == 12320 && sizeof(DrsApplication) == 12296, "NVAPI DRS layouts");
 // the DWORD value of a driver setting for this program's profile, else the global profile; -1 = not found / no NVAPI
 inline void DrsRead(NvQuery q, const std::wstring& exe, int& mode, int& request)
 {
@@ -1787,6 +2213,7 @@ inline VrrProbe ProbeVrr(HWND wnd, const MONITORINFOEXW& mi, bool nvidia)
     if (getVrr(id, &info) != 0) { p.how = L"NVAPI VRR query failed: fixed refresh assumed"; return p; }
     p.known = true;
     const bool running = (info.flags & 1u) || (info.flags & 16u);
+    p.running = running;
     p.possible = (info.flags & 2u) || (info.flags & 4u);
     if (getCaps) { Caps c{}; c.version = uint32_t(sizeof(Caps)) | (1u << 16); c.size = uint16_t(sizeof(Caps)); c.infoType = 0x1002;
                    if (getCaps(id, &c) == 0 && (c.valid & 1u)) p.caps = (c.data[0] & 1u) && (c.data[0] & 16u); }
@@ -1794,10 +2221,11 @@ inline VrrProbe ProbeVrr(HWND wnd, const MONITORINFOEXW& mi, bool nvidia)
     detail::DrsReadCached(q, exe, p.mode, p.request);
     RECT wr{}; bool fullscreen = false;
     if (wnd && GetWindowRect(wnd, &wr)) fullscreen = wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
-    // the prediction for OUR window (the monitor can do VRR in its mode, and the profile's scope covers the window). The
-    // driver's "VRR running" flag is display-wide (any other program presenting in VRR mode sets it), so it only confirms
-    // a positive prediction, never makes one.
-    VrrDecide(p, p.possible || p.caps || running, running, fullscreen);
+    // the prediction for OUR window (G-SYNC is possible or running on the display, and the profile's scope covers the
+    // window). capable is pm::vrr::NvCapable, the same rule as the portable routes (vsplugin's vrr_probe.h): the monitor's
+    // capability bits alone no longer count (R3). The driver's "VRR running" flag is display-wide (any other program
+    // presenting in VRR mode sets it); it shows that G-SYNC is switched on for the display.
+    VrrDecide(p, vrr::NvCapable(p.possible, p.caps, running), running, fullscreen);
     return p;
 }
 

@@ -24,18 +24,24 @@ here=$(cd "$(dirname "$0")" && pwd)
 data=${XDG_DATA_HOME:-}; case $data in /*) ;; *) data=$HOME/.local/share ;; esac
 state=${XDG_STATE_HOME:-}; case $state in /*) ;; *) state=$HOME/.local/state ;; esac
 apps=$data/applications
-if [ "$os" = Darwin ]; then logdir=$HOME/Library/Logs/PushMPC; else logdir=$state/pushmpc/logs; fi
 run=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}
 pidfile=$run/pushmpc-capture-$(id -u).pid
 
 say() { printf '%s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# the names table: next to this script (installed), else the repo's scripts folder
+names=$here/pm_names.sh; [ -f "$names" ] || names=$here/../../scripts/pm_names.sh
+[ -f "$names" ] || { say "pm_names.sh is missing next to $0 (and no repo scripts folder): run the Setup again" >&2; exit 1; }
+. "$names"
+pm=$data/${PM_kDataRootLinux#\~/.local/share/}   # the data root: the table's ~/.local/share is the XDG data home
+if [ "$os" = Darwin ]; then logdir=$HOME/${PM_kLogRootMac#\~/}; else logdir=$state/${PM_kStateRootLinux#\~/.local/state/}/logs; fi
+
 # the capture host: next to this script, the installed copy, or on PATH. macOS: Homebrew's pushmpc-capture (it starts
 # the "PushMPC Capture" app, which holds the Screen Recording permission)
 capbin() {
     if [ "$os" = Darwin ]; then command -v pushmpc-capture 2>/dev/null && return 0; fi
-    for b in "$here/pushmpc-capture" "$data/pushmpc/capture/pushmpc-capture"; do
+    for b in "$here/pushmpc-capture" "$pm/capture/pushmpc-capture"; do
         [ -x "$b" ] && { printf '%s\n' "$b"; return 0; }
     done
     command -v pushmpc-capture 2>/dev/null && return 0
@@ -151,9 +157,9 @@ enable_entry() {
     p=$1
     [ "$os" = Darwin ] && { say "macOS: start it with: sh $0 launch $p (or start, with the player open)"; return 0; }
     player_cmd "$p" >/dev/null || { say "$p was not found on this computer"; return 1; }
-    mkdir -p "$apps" "$data/pushmpc/capture"
-    # a stable copy of this script (the download folder may go away)
-    [ "$here/pushmpc-capture.sh" = "$data/pushmpc/capture/pushmpc-capture.sh" ] || cp "$0" "$data/pushmpc/capture/pushmpc-capture.sh"
+    mkdir -p "$apps" "$pm/capture"
+    # a stable copy of this script and the names table it reads (the download folder may go away)
+    [ "$here/pushmpc-capture.sh" = "$pm/capture/pushmpc-capture.sh" ] || { cp "$0" "$pm/capture/pushmpc-capture.sh"; cp "$names" "$pm/capture/pm_names.sh"; }
     name=$(printf '%s' "$p" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }')
     icon=$(field "$p" 3 | tr ' ' '\n' | sed -n 's/^flatpak://p' | head -n 1)
     cat > "$(desktop_file "$p")" <<EOF
@@ -161,7 +167,7 @@ enable_entry() {
 Type=Application
 Name=$name with PushMPC
 Comment=$name with smoother motion (PushMPC capture mode)
-Exec=sh "$data/pushmpc/capture/pushmpc-capture.sh" launch $p %U
+Exec=sh "$pm/capture/pushmpc-capture.sh" launch $p %U
 Icon=${icon:-video-x-generic}
 Categories=AudioVideo;Video;Player;
 Terminal=false

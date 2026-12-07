@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <string>
 #include "PushMpcAuto.h"
+#include "PushMpcNrWire.h"    // NrFillCore: an Auto preset's dials to pushcore
 #include "PushMpcLearned.h"   // the Learned key's model (pm::learned::kModel) and its rules
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/unlocks.h"
@@ -29,8 +30,16 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     if (key == L"enable") { s.enable = !(is(L"0") || is(L"off") || is(L"false")); return true; }
     if (key == L"smoother") { s.smoother = pm::ParseChoice(v, 2, pm::kMaxSmoother, s.smoother); if (is(L"1")) s.smoother = pm::kOff; return true; }
     if (key == L"sharper") { s.sharper = pm::ParseChoice(v, 1, 4, s.sharper); return true; }
-    // Neural Rendering: off / on (a legacy auto is off: Auto never turns it on); neural_rendering is the same key
-    if (key == L"cleanup" || key == L"neural_rendering") { s.cleanUp = pm::ParseNeuralRendering(v, s.cleanUp); return true; }
+    // Neural Rendering's drop-down: neural_rendering = off | auto | custom (on = custom; auto = Neural Rendering's own Auto,
+    // its preset unchanged) | subtle | balanced | transformative | maximum (also auto-<preset>: Auto with that preset);
+    // neural_rendering_preset = the preset alone (the mode unchanged). Unknown words keep the values.
+    // The legacy cleanup keeps its meaning: off / on (= custom), a legacy auto is off (the general Auto never turns it on)
+    if (key == L"neural_rendering") { pm::ParseNrMenu(v, s.cleanUp, s.nrPreset); return true; }
+    if (key == L"neural_rendering_preset") { s.nrPreset = pm::ParseNrPreset(v, s.nrPreset); return true; }
+    if (key == L"cleanup") { s.cleanUp = pm::ParseNeuralRendering(v, s.cleanUp); return true; }
+    // Custom's exact values 0..1 (anything else = from the strength preset)
+    if (key == L"neural_rendering_tone") { s.nrTone = pm::ParseNrUnit(v); return true; }
+    if (key == L"neural_rendering_structure") { s.nrStructure = pm::ParseNrUnit(v); return true; }
     if (key == L"sdr_to_hdr") { s.sdrToHdr = pm::ParseOnOff(v, s.sdrToHdr); return true; }
     if (key == L"deband") { s.deband = pm::ParseOnOff(v, s.deband); return true; }
     // what Auto spends the GPU on first: visuals | smoothness (performance = smoothness, balanced = visuals; unknown words
@@ -48,7 +57,7 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
                                              : is(L"XeSS") ? pm::Upscaler::Xess : (is(L"IntelVSR") || is(L"IVSR")) ? pm::Upscaler::IntelVsr : is(L"Anime") ? pm::Upscaler::Anime : pm::Upscaler::Auto; return true; }
     if (key == L"target") { s.target = is(L"1440p") ? pm::UpscaleTarget::P1440 : is(L"4K") ? pm::UpscaleTarget::K4 : is(L"5K") ? pm::UpscaleTarget::K5 : pm::UpscaleTarget::Screen; return true; }
     if (key == L"vsr_style") { s.vsrStyle = is(L"HighBitrate") ? pm::VsrStyle::HighBitrate : is(L"Streaming") ? pm::VsrStyle::Streaming : is(L"Standard") ? pm::VsrStyle::Standard : pm::VsrStyle::Auto; return true; }
-    if (key == L"cleanup_strength" || key == L"neural_rendering_strength") { s.strength = is(L"Subtle") ? pm::CleanStrength::Subtle : is(L"Balanced") ? pm::CleanStrength::Balanced : pm::CleanStrength::Strong; return true; }
+    if (key == L"cleanup_strength" || key == L"neural_rendering_strength") { s.strength = pm::ParseStrength(v); return true; }   // Subtle / Light, Balanced / Medium, else Strong (W4a)
     if (key == L"on_battery") { s.onBattery = is(L"Same") ? pm::BatteryMode::Same : pm::BatteryMode::Light; return true; }
     if (key == L"subtitle_hold") { s.subtitleHold = pm::ParseOnOff(v, s.subtitleHold); return true; }   // PushFPS 4.5 Subtitle Hold (Auto = off)
     if (key == L"hud_lock") { s.hudLock = pm::ParseOnOff(v, s.hudLock); return true; }   // Live HUD Lock, "Steady logos" (Auto = gated)
@@ -122,7 +131,6 @@ inline pm::Display ResolveDisplay(const pm::Display& queried, bool haveWindow, p
 inline pm::Settings WithToneMapBy(pm::Settings s, bool core) { s.hdrToSdr = core ? pm::HdrToSdr::PushMpc : pm::HdrToSdr::Player; return s; }
 
 // ------------------------------------------------------------------------------------------------ PushCoreSettings
-inline uint32_t CoreFg(pm::FgMethod m) { return m == pm::FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1); }
 // srcW/srcH: the visible source size; srcHdr: PQ/HLG source; displayHdr: what the output is presented as
 inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d, UINT srcW, UINT srcH, bool srcHdr, bool displayHdr, std::wstring* note)
 {
@@ -133,7 +141,7 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     p.multiplier = 1; p.srQuality = 2; p.srTarget = PUSHCORE_SR_TARGET_4K; p.vfgQuality = 1;
     p.srFamily = PUSHCORE_SR_FAMILY_STANDARD; p.deband = 0; p.debandStrength = uint32_t(s.debandStrength);
     p.fgBackend = PUSHCORE_FG_VFG; p.fgTier = 1; p.srMethod = PUSHCORE_SR_METHOD_RTX; p.cutGuard = 1; p.fgLite = 0;
-    pm::StrengthValues(s.strength, p.nrTone, p.nrStructure);
+    pm::NrLook(s, p.nrTone, p.nrStructure);
     if (!s.enable) return p;
     p.sr = c.sr ? 1 : 0;
     p.srQuality = c.srLevel >= 1 ? uint32_t(c.srLevel) : 2u;
@@ -148,10 +156,14 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     if (c.artifactReduction) t = srcH > 2160 || srcW > 3840 ? pm::UpscaleTarget::K5 : pm::UpscaleTarget::K4;
     p.srTarget = t == pm::UpscaleTarget::P1440 ? PUSHCORE_SR_TARGET_1440P : t == pm::UpscaleTarget::K5 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
     p.multiplier = uint32_t(std::clamp(c.multiplier, 1, pm::CoreCeiling()));
-    p.fgBackend = CoreFg(c.fgMethod);
+    p.fgBackend = pm::CoreFg(c.fgMethod, int(p.multiplier));
     p.vfgQuality = c.fgMethod == pm::FgMethod::Vfg ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.fgTier = c.fgMethod == pm::FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.nr = c.nr ? 1 : 0;
+    // Neural Rendering's Auto presets: every dial from the preset (as the filter's ToCore). W3d: c.nrCoreDials = the loaded
+    // core's pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS (Gpu.nrDials, set by each caller); without it the engine's default
+    // look and Decide's note says so
+    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials);
     // SDR to HDR: RTX Video HDR runs in pushcore; PushMPC's own curve (hdrItm) runs in the DirectShow filter only
     p.videoHdr = c.hdr && !c.hdrItm && displayHdr && !srcHdr ? 1 : 0;
     if (note && c.hdr && c.hdrItm) *note = L"SDR to HDR: PushMPC's own curve is part of the MPC-HC filter, not of the VapourSynth route: off here (RTX Video HDR works)";
@@ -193,7 +205,7 @@ inline void FitCore(PushCoreSettings& p, uint32_t features)
 inline void LoadLearned(pm::Costs& c, const std::wstring& gpuName)
 {
     HKEY k = nullptr;
-    if (gpuName.empty() || RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Learned", 0, KEY_READ, &k) != ERROR_SUCCESS) return;
+    if (gpuName.empty() || RegOpenKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubLearned).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return;
     if (pm::RegReadStr(k, L"Gpu") == gpuName && pm::RegReadStr(k, L"Model") == pm::learned::kModel) {
         auto num = [&](const std::wstring& n, double& v, bool* flag, double lo, double hi) {
             const std::wstring s = pm::RegReadStr(k, n.c_str());
@@ -204,6 +216,12 @@ inline void LoadLearned(pm::Costs& c, const std::wstring& gpuName)
         for (int i = 0; i < pm::kFgKeys; ++i) num(std::format(L"FgScale{}", i), c.fgScale[i], &c.fgLearned[i], 0.05, 20);
         num(L"VsrScale", c.vsrScale, &c.learnedVsr, 0.1, 10);
         num(L"NrMs", c.nrMs, &c.learnedNr, 0.05, 200);
+        // W4c: NR per processed megapixel by work-size class and temporal flag (pm::NrPlanMs; the filter's slots)
+        for (int i = 0; i < pm::kNrCostClasses; ++i)
+            for (int t = 0; t < 2; ++t) {
+                num(pm::NrCostSlotName(i, t != 0), c.nrPerMpx[i][t], &c.nrLearnedAt[i][t], 0.005, 100);
+                num(pm::NrAtSlotName(i, t != 0), c.nrAtMpx[i][t], nullptr, pm::kNrAtMpxLo, pm::kNrAtMpxHi);   // W4e: its measured size (absent: the class)
+            }
         num(L"Hdr4kMs", c.hdr4k, &c.learnedHdr, 0.05, 30);
         num(L"Deband1080Ms", c.deband1080, &c.learnedDeband, 0.001, 20);
         // round 12b: the sign hold's measured cost (the filter learns it, pm::LearnRest; absent in an older key: the prior)

@@ -7,6 +7,7 @@ set -u
 mkdir -p "$OUT"
 export VLC_PLUGIN_PATH="$PLUGDIR"
 DUR="${DUR:-6}"
+CASE_TIMEOUT="${CASE_TIMEOUT:-60}"
 if ! command -v timeout >/dev/null 2>&1; then
   timeout() { local s="$1"; shift; perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$s" "$@"; }
 fi
@@ -18,9 +19,10 @@ for vout in $VOUTS; do
     fargs=(); [ "$f" != none ] && fargs=(--video-filter=${f%% *} ${f#* })
     [ "$f" = none ] && fargs=()
     # shellcheck disable=SC2086
-    { sleep $((DUR - 1)); echo stats; sleep 1; echo quit; } | timeout 60 "$VLC" -I rc --rc-fake-tty ${RCARGS:-} --no-audio --play-and-exit \
+    { sleep $((DUR - 1)); echo stats; sleep 1; echo quit; } | timeout "$CASE_TIMEOUT" "$VLC" -I rc --rc-fake-tty ${RCARGS:-} --no-audio --play-and-exit \
         --file-logging --logfile="$log" --log-verbose=2 --vout="$vout" ${HWARGS:-} "${fargs[@]}" "$CLIP" > "$rcout" 2>&1
     rc=$?
+    case $rc in 124|142) echo "::warning::$tag did not exit within $CASE_TIMEOUT s: rc stats not read (the hang is not fixed)" ;; esac
     disp=$(grep -i "displayed frames" "$rcout" | tail -1 | grep -o '[0-9]\+' | tail -1)
     lost=$(grep -i "lost frames" "$rcout" | tail -1 | grep -o '[0-9]\+' | tail -1)
     notes=$(grep -hoE "pushspike: active[^,]*|using vout display module \"[a-z0-9_]+\"|Failed to [a-z ]+|alloc_fail=[0-9]+" "$log" 2>/dev/null | sort -u | tr '\n' ';' | cut -c1-200)

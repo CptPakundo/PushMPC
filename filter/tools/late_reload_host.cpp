@@ -22,6 +22,8 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_kFilterName (names table)
 
 #pragma comment(lib, "strmiids.lib")
 #pragma comment(lib, "ole32.lib")
@@ -59,13 +61,13 @@ IPin* FindPin(IBaseFilter* f, PIN_DIRECTION want)
 std::wstring RegGet(const wchar_t* name)
 {
     wchar_t b[256] = {}; DWORD n = sizeof(b);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC", name, RRF_RT_REG_SZ, nullptr, b, &n) != ERROR_SUCCESS) return std::wstring();
+    if (RegGetValueW(HKEY_CURRENT_USER, pm::names::kRegRoot, name, RRF_RT_REG_SZ, nullptr, b, &n) != ERROR_SUCCESS) return std::wstring();
     return b;
 }
 void RegPut(const wchar_t* name, const std::wstring& v)
 {
     HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\PushMPC", 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, pm::names::kRegRoot, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     if (v.empty()) RegDeleteValueW(k, name);
     else RegSetValueExW(k, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(k);
@@ -76,7 +78,7 @@ std::wstring FilterLog()
 {
     PWSTR la = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) return std::wstring();
-    const std::wstring dir = std::wstring(la) + L"\\PushMPC\\logs\\";
+    const std::wstring dir = pm::DataRootWin(std::wstring(la)) + L"\\logs\\";
     CoTaskMemFree(la);
     WIN32_FIND_DATAW fd{};
     const std::wstring pat = dir + L"filter-2*-" + std::to_wstring(GetCurrentProcessId()) + L".log";
@@ -114,8 +116,8 @@ int wmain(int argc, wchar_t** argv)
         bool ok = step(CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&graph)), "FilterGraph")
                && step(graph->AddSourceFilter(clip.c_str(), L"source", &source), "AddSourceFilter")
                && step(getObj(kPushMpc, IID_IClassFactory, reinterpret_cast<void**>(&cf)), "DllGetClassObject (the build's filter)")
-               && step(cf->CreateInstance(nullptr, IID_IBaseFilter, reinterpret_cast<void**>(&pm)), "CreateInstance PushMPC Filter")
-               && step(graph->AddFilter(pm.p, L"PushMPC Filter"), "AddFilter PushMPC")
+               && step(cf->CreateInstance(nullptr, IID_IBaseFilter, reinterpret_cast<void**>(&pm)), "CreateInstance " PM_kFilterName)
+               && step(graph->AddFilter(pm.p, PM_kFilterName_W), "AddFilter PushMPC")
                && step(CoCreateInstance(kMpcVr, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&renderer)), "MPC Video Renderer (installed, not registered?)")
                && step(graph->AddFilter(renderer.p, L"MPC Video Renderer"), "AddFilter renderer");
         Com<IPin> pmIn, pmOut, rIn;

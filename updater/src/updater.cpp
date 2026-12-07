@@ -20,6 +20,7 @@
 // Log: <install dir>\logs\updater.log
 #include "common/pm_common.h"
 #include "version.h"
+#include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_DATA_FOLDER_W (the data folder leaf)
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // the core's start-up check (SelfTestCore with a runtime root)
 
 #include <objbase.h>
@@ -42,10 +43,12 @@ using namespace pm;
 
 namespace {
 
+const std::wstring PN = names::kProductName;   // the one product name (names table)
+
 // ------------------------------------------------------------------ options and output
 struct Options {
     std::wstring command;
-    std::wstring installDir, regKey = kUpdateKey, feed, channel, releasesApi = kRepoApiReleases;
+    std::wstring installDir, regKey = UpdateKeyDefault(), feed, channel, releasesApi = kRepoApiReleases;
     std::wstring arg1, arg2;
     bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false;
     DWORD parentPid = 0;
@@ -110,7 +113,7 @@ std::wstring InstallDir() {
     if (FileExists(JoinPath(here, L"filter\\manifest.txt"))) return here;
     std::wstring up = ParentDir(here);
     if (FileExists(JoinPath(here, L"manifest.txt")) && FileExists(JoinPath(up, L"filter\\manifest.txt"))) return up;   // run from the filter folder
-    return JoinPath(KnownLocalAppData(), L"PushMPC");
+    return JoinPath(KnownLocalAppData(), PM_DATA_FOLDER_W);
 }
 std::wstring Dir(const wchar_t* sub) { return JoinPath(InstallDir(), sub); }
 
@@ -210,19 +213,24 @@ std::string RuntimeVendor(const Installed& in) {
     }
     if (v != in.vendor) {
         // the cards present now (the script's cards=, known vendor names only; an older script does not send it)
+        // shown as the script writes them ("AMD + Intel"); AMD's package also serves Intel and others
         const std::string cards = kv["cards"];
-        bool known = !cards.empty();
+        bool known = !cards.empty(), amdCard = false;
+        std::string shown;
         for (size_t s = 0; known && s <= cards.size();) {
             size_t e = cards.find('+', s);
             if (e == std::string::npos) e = cards.size();
             const std::string t = cards.substr(s, e - s);
             known = t == "NVIDIA" || t == "AMD" || t == "Intel";
+            amdCard = amdCard || t == "AMD";
+            shown += (shown.empty() ? "" : " + ") + t;
             s = e + 1;
         }
-        if (known)
-            Log::Writef(L"graphics card changed (now %s): the update looks for the %s runtime package instead of the %s one", Widen(cards).c_str(), Widen(v).c_str(), Widen(in.vendor).c_str());
-        else
-            Log::Writef(L"runtime package for this PC's graphics card: %s instead of %s, the update looks for the %s runtime package", Widen(v).c_str(), Widen(in.vendor).c_str(), Widen(v).c_str());
+        if (known) {
+            const std::string serves = v == "AMD" && !amdCard ? "; the AMD package also serves " + shown + " graphics cards" : "";
+            Log::Writef(L"graphics card changed (now %s): the update looks for the %s runtime package instead of the %s one%s", Widen(shown).c_str(), Widen(v).c_str(), Widen(in.vendor).c_str(), Widen(serves).c_str());
+        } else
+            Log::Writef(L"runtime package for this PC's graphics card: the update looks for the %s one instead of the %s one", Widen(v).c_str(), Widen(in.vendor).c_str());
     }
     return v;
 }
@@ -263,7 +271,7 @@ bool Check(Plan& plan) {
     RegSetStr(HKEY_CURRENT_USER, g.regKey, L"LatestVersion", relV);
     // compare
     Installed in = ReadInstalled();
-    if (!in.filter.valid || !in.core.valid) { SetStatus(L"Error", L"PushMPC is not installed completely: run PushMPC setup (Repair)."); return false; }
+    if (!in.filter.valid || !in.core.valid) { SetStatus(L"Error", PN + L" is not installed completely: run " + PN + L" setup (Repair)."); return false; }
     RegSetStr(HKEY_CURRENT_USER, g.regKey, L"InstalledVersion", Widen(in.filter.get("version")));
     bool older = false;
     for (const char* name : { "filter", "core", "plexnative" }) {
@@ -316,18 +324,18 @@ bool Check(Plan& plan) {
     plan.upToDate = plan.changes.empty();
     if (plan.upToDate) {
         std::wstring none;
-        SetStatus(L"UpToDate", Format(L"PushMPC %s is up to date.", Widen(in.filter.get("version")).c_str()) + noRuntime, &none);
+        SetStatus(L"UpToDate", Format(L"%s %s is up to date.", PN.c_str(), Widen(in.filter.get("version")).c_str()) + noRuntime, &none);
         return true;
     }
     std::wstring list;
     for (auto& c : plan.changes) list += (list.empty() ? L"" : L", ") + Widen(c.name) + L" " + Widen(c.version);
     Log::Write(L"available: " + list);
     if (Setting(L"FailedVersion") == relV && !g.force) {
-        SetStatus(L"Error", L"PushMPC " + relV + L" failed its self-test here and was rolled back; waiting for a newer release.", &relV);
+        SetStatus(L"Error", PN + L" " + relV + L" failed its self-test here and was rolled back; waiting for a newer release.", &relV);
         plan.upToDate = true;   // nothing to do automatically
         return true;
     }
-    SetStatus(L"Available", L"PushMPC " + relV + L" is available (" + list + L")." + noRuntime, &relV);
+    SetStatus(L"Available", PN + L" " + relV + L" is available (" + list + L")." + noRuntime, &relV);
     return true;
 }
 
@@ -476,7 +484,7 @@ bool Download(Plan& plan) {
     if (pend.empty()) { SetStatus(L"UpToDate", L"Nothing to install."); return true; }
     WritePending(pend);
     std::wstring rv = Widen(plan.rel.release);
-    SetStatus(L"Downloaded", L"PushMPC " + rv + L" is downloaded and installs when MPC-HC (or MPC-BE) is not running.", &rv);
+    SetStatus(L"Downloaded", PN + L" " + rv + L" is downloaded and installs when MPC-HC (or MPC-BE) is not running.", &rv);
     Prog(88, L"Downloaded");
     return true;
 }
@@ -653,7 +661,7 @@ std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const st
     const bool shipped = oldM.valid && oldM.get("component") == "runtime" && oldM.get("source").rfind("existing install", 0) != 0 &&
                          oldM.get("extras").find("from an existing install") == std::string::npos;
     if (!shipped)
-        Log::Write(L"runtime load check: the installed runtime was not packaged by PushMPC (no manifest of ours, or taken over from an existing install): files it may lack are not checked this time");
+        Log::Write(L"runtime load check: the installed runtime was not packaged by " + PN + L" (no manifest of ours, or taken over from an existing install): files it may lack are not checked this time");
     else for (auto& f : oldM.files)
         if (IsDll(f.rel) && !have.count(Lower(f.rel)) && !removed.count(Lower(f.rel)) && !vendorSwap.count(Lower(f.rel))) return L"the new runtime lacks " + f.rel + L" (self-test 29)";
     bool oldDone = false, newDone = false;
@@ -696,7 +704,7 @@ int Apply() {
     if (!holders.empty()) {
         std::wstring who;
         for (auto& h : holders) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
-        SetStatus(L"Downloaded", L"PushMPC " + rv + L" installs when the player is closed (in use by " + who + L").", &rv);
+        SetStatus(L"Downloaded", PN + L" " + rv + L" installs when the player is closed (in use by " + who + L").", &rv);
         return 2;
     }
     for (auto& p : pend) {
@@ -755,7 +763,7 @@ int Apply() {
                 if (DirExists(prev + L".keep")) MoveDir(prev + L".keep", prev);
                 DWORD e = GetLastError();
                 rollback(L"cannot move " + dst);
-                SetStatus(L"Downloaded", L"PushMPC " + rv + L" could not be installed yet (" + ErrorText(e) + L"); it is tried again later.", &rv);
+                SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + ErrorText(e) + L"); it is tried again later.", &rv);
                 return 2;
             }
         }
@@ -763,7 +771,7 @@ int Apply() {
             DWORD e = GetLastError();
             if (hadOld) { MoveDir(prev, dst); if (DirExists(prev + L".keep")) MoveDir(prev + L".keep", prev); }
             rollback(L"cannot move the staged " + name);
-            SetStatus(L"Downloaded", L"PushMPC " + rv + L" could not be installed yet (" + ErrorText(e) + L"); it is tried again later.", &rv);
+            SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + ErrorText(e) + L"); it is tried again later.", &rv);
             return 2;
         }
         done.push_back({ p.name, dst, prev, hadOld });
@@ -805,7 +813,7 @@ int Apply() {
         rollback(fail);
         DeleteFileW(Dir(L"pending.json").c_str());
         RegSetStr(HKEY_CURRENT_USER, g.regKey, L"FailedVersion", rv);
-        SetStatus(L"Error", L"PushMPC " + rv + L" was not installed: " + fail + L". The previous version was restored.");
+        SetStatus(L"Error", PN + L" " + rv + L" was not installed: " + fail + L". The previous version was restored.");
         return 1;
     }
     DeleteFileW(Dir(L"pending.json").c_str());
@@ -813,7 +821,7 @@ int Apply() {
     // new Plex proxy files: "pushmpc-install.ps1 recheck" puts them into Plex's folders the next time a PushMPC player
     // starts (it sees the new build; a normal UAC prompt then). No elevated task does it any more.
     if (std::any_of(done.begin(), done.end(), [](const Swapped& s) { return s.name == "plexnative"; }))
-        Log::Write(L"new Plex proxy files: they go into Plex the next time a PushMPC player starts");
+        Log::Write(L"new Plex proxy files: they go into Plex the next time a " + PN + L" player starts");
     // the updater updates itself from the new filter component (a running exe can be renamed, not overwritten)
     std::wstring newUpd = JoinPath(Dir(L"filter"), kUpdaterExe), rootUpd = JoinPath(InstallDir(), kUpdaterExe);
     if (filterChanged && FileExists(newUpd) && !FilesEqual(newUpd, rootUpd)) {
@@ -844,8 +852,8 @@ int Apply() {
     std::wstring what;
     bool filterSwapped = false;
     for (auto& d : done) { if (d.name == "filter") filterSwapped = true; else if (d.name == "runtime" || d.name == "core") what += (what.empty() ? L"" : L" and ") + Widen(d.name); }
-    if (filterSwapped || what.empty()) SetStatus(L"UpToDate", L"Updated to PushMPC " + rv + L".", &none);
-    else SetStatus(L"UpToDate", L"PushMPC " + Widen(fm.get("version")) + L": its " + what + L" updated to release " + rv + L".", &none);
+    if (filterSwapped || what.empty()) SetStatus(L"UpToDate", L"Updated to " + PN + L" " + rv + L".", &none);
+    else SetStatus(L"UpToDate", PN + L" " + Widen(fm.get("version")) + L": its " + what + L" updated to release " + rv + L".", &none);
     Prog(100, L"Updated");
     return 0;
 }
@@ -890,7 +898,7 @@ int RegisterTask(bool remove) {
             std::wstring xml =
                 L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
                 L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
-                L" <RegistrationInfo><Description>Installs a downloaded PushMPC update at logon, when MPC-HC or MPC-BE is not running. Registered only while PushMPC's automatic updates are on.</Description><URI>\\PushMPC\\Apply pending update</URI></RegistrationInfo>\r\n"
+                L" <RegistrationInfo><Description>Installs a downloaded " + PN + L" update at logon, when MPC-HC or MPC-BE is not running. Registered only while " + PN + L"'s automatic updates are on.</Description><URI>" + XmlEsc(std::wstring(kTaskFolder) + L"\\" + kTaskName) + L"</URI></RegistrationInfo>\r\n"
                 L" <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + user + L"</UserId><Delay>PT1M</Delay></LogonTrigger></Triggers>\r\n"
                 L" <Principals><Principal id=\"Author\"><UserId>" + user + L"</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n"
                 L" <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
@@ -903,7 +911,7 @@ int RegisterTask(bool remove) {
             IRegisteredTask* task = nullptr;
             hr = folder->RegisterTask(_bstr_t(kTaskName), _bstr_t(xml.c_str()), TASK_CREATE_OR_UPDATE, _variant_t(), _variant_t(),
                                       TASK_LOGON_INTERACTIVE_TOKEN, _variant_t(L""), &task);
-            Log::Writef(L"task \\PushMPC\\%s registered (0x%08lx)", kTaskName, hr);
+            Log::Writef(L"task %s\\%s registered (0x%08lx)", kTaskFolder, kTaskName, hr);
             if (task) task->Release();
             rc = SUCCEEDED(hr) ? 0 : 1;
             if (FAILED(hr)) Say(Format(L"The logon task could not be registered (0x%08lx): pending updates then install when the filter next checks.", hr));
@@ -918,11 +926,11 @@ int RegisterTask(bool remove) {
 
 // ------------------------------------------------------------------ CLI
 void Usage() {
-    Out(L"PushMpcUpdater " PUSHMPC_UPDATER_VERSION_W L" - PushMPC's updater\r\n"
+    Out(L"PushMpcUpdater " PUSHMPC_UPDATER_VERSION_W L" - " + PN + L"'s updater\r\n"
         L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task | --sync-task\r\n"
         L"  options: --force (ignore the 24 h limit and a failed version), --channel Stable|Beta, --feed <url|file|folder>,\r\n"
         L"           --install-dir <dir>, --reg-key <HKCU subkey>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
-        L"  status:  HKCU\\Software\\PushMPC\\Update (LastCheck, Status, AvailableVersion, Message)");
+        L"  status:  HKCU\\" + RegKey(names::kRegSubUpdate) + L" (LastCheck, Status, AvailableVersion, Message)");
 }
 bool Parse(int argc, wchar_t** argv) {
     for (int i = 1; i < argc; i++) {
@@ -991,7 +999,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (g.parentPid) WatchParent(g.parentPid);
 
     // one updater at a time per install
-    std::wstring mtx = L"Local\\PushMpcUpdater-" + Widen(Sha256Hex(Narrow(Lower(InstallDir())).data(), Narrow(Lower(InstallDir())).size()).substr(0, 16));
+    std::wstring mtx = names::kUpdaterMutexPrefixWin + Widen(Sha256Hex(Narrow(Lower(InstallDir())).data(), Narrow(Lower(InstallDir())).size()).substr(0, 16));
     HANDLE mutex = CreateMutexW(nullptr, FALSE, mtx.c_str());
     DWORD w = WaitForSingleObject(mutex, g.command == L"--auto" ? 0 : 120000);
     if (w == WAIT_TIMEOUT) { Log::Write(L"another updater is running; " + g.command + L" skipped"); return 0; }

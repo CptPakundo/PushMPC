@@ -117,8 +117,13 @@ selftest() {
     out=$("$@" 2>&1); r=$?
     ver=$(printf '%s\n' "$out" | sed -n "s/.*no build for this mpv's libavfilter \([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p" | head -n 1)
     if [ -n "$ver" ]; then
-        if [ -f "$from/libpushmpc-avfilter-$ver.so" ]; then
-            cp "$from/libpushmpc-avfilter-$ver.so" "$d/" && { out=$("$@" 2>&1); r=$?; }
+        # every build of that version: one per private link layout (-<ver>.so, -<ver>-cfg.so); the hook's probe picks
+        st_copied=
+        for st_f in "$from/libpushmpc-avfilter-$ver.so" "$from/libpushmpc-avfilter-$ver"-*.so; do
+            [ -f "$st_f" ] && cp "$st_f" "$d/" && st_copied=1
+        done
+        if [ -n "$st_copied" ]; then
+            out=$("$@" 2>&1); r=$?
         else
             st_detail="no PushMPC build for this player's FFmpeg (libavfilter $ver)"; return 3
         fi

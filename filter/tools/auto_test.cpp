@@ -2,8 +2,10 @@
 #include "../src/PushMpcAuto.h"
 #include "../src/PushMpcLearned.h"
 #include "../src/PushMpcExtras.h"
+#include "../../logic/vrr/policy.h"
 #include "../src/PushMpcShows.h"
 #include "../src/PushMpcAdmission.h"
+#include "../src/PushMpcNrWire.h"   // W3: the filter's NR wiring rows
 #include <atomic>
 #include "../src/PushMpcPacing.h"
 #include "../src/PushMpcOsdText.h"   // P814: the on-screen status text rows
@@ -15,6 +17,7 @@
 #include "../../pushmpc/include/pushmpc/grain_meter.h"
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // P392: the grain removal ABI rows
 #include "../../pushmpc/include/pushmpc/eabi_settings.h"  // P405: the E-ABI rows
+#include "../../pushmpc/include/pushmpc/dmlvfg_caps.h"   // P832: the DirectML VFG decision rows
 #include <cstddef>
 #include "../../pushmpc/include/pushmpc/PushCoreGrain.h"   // P499: MakeConsts (merge levels 0 = passthrough)
 #include <cstdio>
@@ -24,7 +27,88 @@
 #include <random>
 #include <limits>
 #include <map>
+#include <list>
 using namespace pm;
+// W3c: with the default 1 MB stack the run stopped with a stack overflow (0xC00000FD) once Source grew by one field; with 8 MB
+// it passes (cause not pinned down). Set here, so every build line (CMake, the CI workflows' cl lines, local scripts) gets it
+#pragma comment(linker, "/STACK:8388608")
+// W3c: Neural Rendering Auto's hand-drawn switch-off lands at the next scene cut (NrCutHold -> Source::nrCut -> Decide), Balanced.
+// Its own non-inlined function: its locals stay out of main's frame. Returns the number of failed rows.
+static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Display& d60)
+{
+    int fails = 0;
+    auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+    // W3c-2: the filter's apply-now rule (NrCutDue): due only while released (2) with NR still running
+    check(NrCutDue(2, true) && !NrCutDue(2, false) && !NrCutDue(1, true) && !NrCutDue(0, true) && !NrCutDue(0, false),
+          L"NR cut hold: switch-off due only released + NR still running (W3c-2)");
+    // W3c-3 (c): NR stopped during the hold (state 1, no input change): back to 0, no release even though a cut came; NR running
+    // again starts a fresh hold whose baseline is the count then (the cut during the gap does not release it)
+    {
+        NrCutHold h; const int a = h.Step(true, true, true, 4, false);
+        const int b = h.Step(true, true, false, 5, false); const bool relB = h.released;
+        const int c1 = h.Step(true, true, true, 5, false); const int c2 = h.Step(true, true, true, 5, false); const bool relC = h.released;
+        const int d1 = h.Step(true, true, true, 6, false); const bool relD = h.released;
+        const int e = h.Step(true, true, false, 6, false);   // state 2 is not reset by NR off (off by design there)
+        check(a == 1 && b == 0 && !relB && c1 == 1 && c2 == 1 && !relC && h.baseCuts == 5 && d1 == 2 && relD && e == 2,
+              L"NR cut hold: NR stopped while held -> 0, no release; fresh baseline on re-entry; released stays (W3c-3)",
+              std::format(L"{} {}{} {} {}{} {}{} {}", a, b, relB ? L"r" : L"", c1, c2, relC ? L"r" : L"", d1, relD ? L"r" : L"", e));
+    }
+    // W3c-3 (b): a route switch while the switch-off is due takes no raise (a step-down still applies); not due: the plan's
+    check(NrDueRouteMultiplier(true, 3, 4) == 3 && NrDueRouteMultiplier(true, 4, 3) == 3 && NrDueRouteMultiplier(true, 3, 3) == 3 &&
+          NrDueRouteMultiplier(false, 3, 4) == 4 && NrDueRouteMultiplier(false, 4, 3) == 3,
+          L"NR cut hold: no multiplier raise rides a due switch-off; step-down applies (W3c-3)");
+    check(!NrRevertNr(2, true) && !NrRevertNr(2, false) && NrRevertNr(1, true) && NrRevertNr(0, true) && !NrRevertNr(0, false),
+          L"NR cut hold: a did-not-hold revert never brings NR back once released (W3c-3)");
+    wprintf(L"  (W3c-2 stack note: sizeof Source %zu, Choice %zu, Settings %zu bytes)\n", sizeof(Source), sizeof(Choice), sizeof(Settings));
+    Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = NrPreset::Balanced;
+    struct T { int cls; uint64_t cuts; bool input; bool newFile; };
+    // drives the hold like the filter's tick: the running graph's NR is the last applied plan's; returns c.nr per step
+    auto run = [&](std::initializer_list<T> steps, int& flips, int& releases) {
+        NrCutHold h; bool running = true; flips = 0; releases = 0; std::vector<int> out;
+        for (const T& t : steps) {
+            if (t.newFile) { h.NewFile(); running = true; }
+            Source sc = low1080; sc.contentClass = t.cls; sc.contentConf = t.cls ? 0.9f : 0.0f;
+            const bool pickOff = !NrAutoPick(sa.nrPreset, sc.contentClass, sc.contentCg).on;
+            sc.nrCut = h.Step(true, pickOff, running, t.cuts, t.input);
+            releases += h.released ? 1 : 0;
+            const Choice c = Decide(sa, sc, d60, {}, {});
+            if (c.nr != running && !t.newFile) ++flips;
+            running = c.nr; out.push_back(c.nr ? 1 : 0);
+        }
+        return out;
+    };
+    int f1, r1, f2, r2, f3, r3, f4, r4;
+    // (1) class leaves hand-drawn before any cut: 0 flips
+    const auto o1 = run({ { 3, 5, false, false }, { 1, 5, false, false }, { 1, 5, false, false }, { 3, 5, false, false }, { 3, 6, false, false } }, f1, r1);
+    // (2) exactly one switch, at the cut (step 3 sees the count move)
+    const auto o2 = run({ { 3, 5, false, false }, { 1, 5, false, false }, { 1, 5, false, false }, { 1, 6, false, false }, { 1, 6, false, false }, { 1, 7, false, false } }, f2, r2);
+    // (3) 1 -> 3 -> 1 after the switch-off: latched off; an input change ends the latch (live action runs again)
+    const auto o3 = run({ { 1, 0, false, false }, { 1, 1, false, false }, { 3, 2, false, false }, { 1, 3, false, false }, { 3, 3, false, false }, { 3, 3, true, false }, { 3, 3, false, false } }, f3, r3);
+    // (4) baseline at detection (cuts before it do not release); a new file resets (NR runs while measuring)
+    const auto o4 = run({ { 3, 9, false, false }, { 1, 9, false, false }, { 1, 9, false, false }, { 1, 10, false, false }, { 0, 0, false, true }, { 1, 0, false, false }, { 1, 0, false, false } }, f4, r4);
+    using V = std::vector<int>;
+    const bool okRows = o1 == V{ 1, 1, 1, 1, 1 } && f1 == 0 && r1 == 0 &&
+                        o2 == V{ 1, 1, 1, 0, 0, 0 } && f2 == 1 && r2 == 1 &&
+                        o3 == V{ 1, 0, 0, 0, 0, 1, 1 } && f3 == 2 && r3 == 1 &&
+                        o4 == V{ 1, 1, 1, 0, 1, 1, 1 } && f4 == 1 && r4 == 1;
+    auto vs = [](const std::vector<int>& v) { std::wstring s; for (int x : v) s += x ? L'1' : L'0'; return s; };
+    check(okRows, L"NR Auto cut hold: no flip when the class leaves before the cut; one switch at the cut; latched off through 1->3->1 until an input change; baseline at detection, reset on a new file",
+          std::format(L"{} f{} r{} | {} f{} r{} | {} f{} r{} | {} f{} r{}", vs(o1), f1, r1, vs(o2), f2, r2, vs(o3), f3, r3, vs(o4), f4, r4));
+    // (5) the held plan carries NR's cost: Balanced held (class 1) = Maximum on class 1 (same nr) in multiplier and cost;
+    // released (nrCut 2) has nr off and its note; the held note names the cut
+    Source s1 = low1080; s1.contentClass = 1; s1.contentConf = 0.9f;
+    Source s1h = s1; s1h.nrCut = 1; Source s1r = s1; s1r.nrCut = 2;
+    Settings sm = sa; sm.nrPreset = NrPreset::Maximum;
+    const Choice ch = Decide(sa, s1h, d60, {}, {}), cm = Decide(sm, s1, d60, {}, {}), cr = Decide(sa, s1r, d60, {}, {}), cn = Decide(sa, s1, d60, {}, {});
+    check(ch.nr && ch.nrAuto && ch.nrDials == NrPresetDials(NrPreset::Balanced) && ch.multiplier == cm.multiplier && std::fabs(ch.predictedMs - cm.predictedMs) < 1e-9 &&
+          ch.cleanNote == L"on, Balanced (hand-drawn animation measured: off at the next scene cut)" &&
+          !cr.nr && !cr.nrAuto && cr.cleanNote.rfind(L"off, Balanced: hand-drawn animation, switched off at a scene cut", 0) == 0 &&
+          cr.multiplier == cn.multiplier && cr.predictedMs == cn.predictedMs && cr.predictedMs <= ch.predictedMs,
+          L"NR Auto cut hold through Decide: held = NR's cost and dials (as Maximum's), note names the cut; released = the plain off plan",
+          std::format(L"held {} {}x {:.2f} ms '{}' | max {}x {:.2f} | released {} {}x {:.2f} '{}' | off {}x {:.2f}", int(ch.nr), ch.multiplier, ch.predictedMs, ch.cleanNote,
+                      cm.multiplier, cm.predictedMs, int(cr.nr), cr.multiplier, cr.predictedMs, cr.cleanNote, cn.multiplier, cn.predictedMs));
+    return fails;
+}
 static void Run(const char* what, Source s, Display d, Settings st = {}, Gpu g = {}, Costs c = {})
 {
     const Choice r = Decide(st, s, d, c, g);
@@ -297,7 +381,7 @@ int main()
         check(ZludaEligibleFamily(6) && ZludaEligibleFamily(7) && !ZludaEligibleFamily(8) && !ZludaEligibleFamily(1), L"ZLUDA route: RX 9000 / 7000 only");
         // the self-test cache round trip, on a scratch registry root (HKCU\Software\PushMPC-auto_test, deleted after)
         {
-            RegBase() = L"Software\\PushMPC-auto_test";
+            RegBase() = std::wstring(pm::names::kRegRoot) + L"-auto_test";
             const std::wstring key = SelfTestKey(0x10DE, 0x2182, L"32.0.15.9999");
             WriteSelfTest(Unlock::Gtx16Vsr, key, true, L"auto_test");
             const SelfTest a = ReadSelfTest(Unlock::Gtx16Vsr, key), b = ReadSelfTest(Unlock::Gtx16Vsr, SelfTestKey(0x10DE, 0x2182, L"32.0.15.1"));
@@ -330,7 +414,7 @@ int main()
             const pmu::DlssgRouteRecord rP43b = pmu::ReadDlssgRoute(DlssgRoute::Port, k043, nullptr, &rs43);
             const pmu::DlssgRouteChoice c43b = routeOf(rP43b);
             const std::wstring rDrop43 = pmu::PortRouteDropWhy(rs43, k043, ak, L"0.4.3");
-            RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\PushMPC-auto_test");
+            RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(pm::names::kRegRoot) + L"-auto_test").c_str());
             check(rOld.crashes == 1 && cOld.route == DlssgRoute::Transfusion && rP43.runs == 0 && rP43.crashes == 0 && c43.route == DlssgRoute::Port,
                   L"RTX 30 port record (P348): a crash stored by port 0.4.2 does not block 0.4.3 (the port is measured again)", c43.why);
             check(rDrop42.find(L"older port version") != std::wstring::npos && rDrop42.find(L"0.4.3") != std::wstring::npos && rDrop42.find(L"measured again") != std::wstring::npos,
@@ -346,7 +430,7 @@ int main()
                   drop43.find(L"port version 0.4.3") != std::wstring::npos && drop43.find(L"0.4.4") != std::wstring::npos,
                   L"port self-test (P340): the same port version reuses its result, the next version tests again and names both", drop43);
             check(!otherDrv.known && dropDrv.empty(), L"port self-test (P340): another driver is just stale (no port-version note)", dropDrv);
-            RegBase() = L"Software\\PushMPC";
+            RegBase() = pm::names::kRegRoot;
             check(a.known && a.passed && !b.known, L"self-test cache: same key read back, another driver is stale");
         }
         {   // NVOF FG (T5b item 6): GTX 16 with NVOFA picks it over FSR FG; a GTX 1650 (no NVOFA cap) keeps FSR FG; RTX 20 after PushFlow
@@ -542,9 +626,9 @@ int main()
         }
         {   // P405 E-ABI: the extMask block (pushmpc/eabi_settings.h is the rule pushcore applies in buildFromPushMpc)
             namespace ea = pushmpc::eabi;
-            check(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_EABI
+            check(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN && offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI
                   && PUSHCORE_SETTINGS_SIZE_GRAIN == 128u && PUSHCORE_SETTINGS_SIZE_EABI == 192u
-                  && PUSHCORE_FEATURE2_EABI == 2u && (PUSHCORE_FEATURE2_EABI & PUSHCORE_FEATURE2_GRAIN) == 0 && PUSHCORE_EXT_ALL == 2047u,
+                  && PUSHCORE_FEATURE2_EABI == 2u && (PUSHCORE_FEATURE2_EABI & PUSHCORE_FEATURE2_GRAIN) == 0 && (PUSHCORE_EXT_ALL & 2047u) == 2047u,
                   L"E-ABI layout: block after grainStrength (128 -> 192 bytes), FEATURE2 bit 1, 11 EXT bits");
             // mask 0 (zero-init caller, or garbage in the fields): no engine field set, every value as today
             PushCoreSettings z{}; z.structSize = sizeof(PushCoreSettings);
@@ -555,7 +639,7 @@ int main()
             check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
             // an older caller (struct up to the grain fields, or a partial block): its bits are dropped
             check(ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_GRAIN) == 0 && ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_HUD_LOCK) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == PUSHCORE_EXT_ALL
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_NR_DIALS)
                   && ea::ClampMask(PUSHCORE_EXT_ALL, uint32_t(offsetof(PushCoreSettings, vfgMixed))) == (PUSHCORE_EXT_VFG_FLOW | PUSHCORE_EXT_VFG_HIGH_FLOW),
                   L"E-ABI copy rule: a struct before the block = mask 0; a partial block keeps only the bits its size covers; unknown bits dropped");
             // each bit reaches its field
@@ -586,6 +670,60 @@ int main()
             check(!notRtx.smartSr && notRtx.deblurTier == 0 && (notRtx.mask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) == 0
                   && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5,
                   L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only");
+        }
+        {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
+            namespace ea = pushmpc::eabi;
+            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
+                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_ALL == 4095u && PUSHCORE_FEATURE2_NR_DIALS == 4u
+                  && (PUSHCORE_FEATURE2_NR_DIALS & (PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI)) == 0
+                  && int(PUSHCORE_NR_SIZE_NATIVE) == kNrSizeNative && PUSHCORE_NR_SIZE_REALTIME == 0u,
+                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048 (all 4095), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
+            check(ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_EABI) == 0 && ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_NR - 4) == 0
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == PUSHCORE_EXT_ALL,
+                  L"NR dials copy rule: a 192-byte (or partial) struct never turns the dials on; a full struct keeps every bit");
+            // a preset's dials as the filter will fill them (W3), through the helper
+            auto fill = [](const NrDials& d) {
+                PushCoreSettings p{}; p.structSize = sizeof(p); p.nr = 1; p.extMask = PUSHCORE_EXT_NR_DIALS;
+                p.nrIntensity = d.intensity; p.nrTone = d.tone; p.nrStructure = d.structure; p.nrSkin = d.skin; p.nrResidualTotal = d.residual;
+                p.nrStyle = uint32_t(d.style); p.nrAutoMask = uint32_t(d.autoMask); p.nrTemporal = d.temporal ? 1u : 0u; p.nrSize = uint32_t(d.size); p.nrModel = d.modelB ? 0u : 1u;
+                return p;
+            };
+            const NrPreset presets[] = { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum };
+            const wchar_t* names[] = { L"Subtle", L"Balanced", L"Transformative", L"Maximum" };
+            for (int i = 0; i < 4; ++i) {
+                const NrDials d = NrPresetDials(presets[i]);
+                const ea::NrResolved r = ea::ResolveNr(fill(d));
+                check(r.dials && r.bad == 0 && r.intensity == d.intensity && r.tone == d.tone && r.structure == d.structure && r.skin == d.skin
+                      && r.residual == d.residual && r.style == d.style && r.autoMask == d.autoMask && r.temporal == d.temporal && int(r.size) == d.size
+                      && r.performance == d.modelB && r.size == PUSHCORE_NR_SIZE_NATIVE && r.temporal && r.performance,
+                      L"NR dials known answer: the preset reaches the engine fields exactly (every dial; temporal on, Native, model B)", names[i]);
+            }
+            // extMask 0 (today's callers): tone / structure as before (0..1 else 1), every other engine value the default, whatever the new fields hold
+            PushCoreSettings o{}; o.structSize = sizeof(o); o.nr = 1; o.nrTone = 0.4f; o.nrStructure = 0.5f;
+            o.nrIntensity = 0.2f; o.nrSkin = 1.5f; o.nrResidualTotal = 3.0f; o.nrStyle = 2; o.nrAutoMask = 1; o.nrTemporal = 1; o.nrSize = 1; o.nrModel = 1;
+            PushCoreSettings o2 = o; o2.nrTone = 1.5f; o2.nrStructure = std::nanf("");
+            const ea::NrResolved q = ea::ResolveNr(o), q2 = ea::ResolveNr(o2);
+            auto defaults = [](const ea::NrResolved& r) { return !r.dials && r.bad == 0 && r.intensity == 1 && r.skin == -1 && r.residual == 1 && r.style == 0
+                && r.autoMask == 0 && !r.temporal && r.size == PUSHCORE_NR_SIZE_REALTIME && r.performance; };
+            check(defaults(q) && q.tone == 0.4f && q.structure == 0.5f && defaults(q2) && q2.tone == 1 && q2.structure == 1,
+                  L"NR dials extMask 0: tone/structure as before (1.5 / NaN -> 1), every other NR value the engine default (new fields ignored)");
+            // out of range per field: that field the engine default + its bad bit, the others kept, never a failure
+            auto bad = [&](auto set) { PushCoreSettings p = fill(NrPresetDials(NrPreset::Maximum)); set(p); return ea::ResolveNr(p); };
+            const ea::NrResolved b1 = bad([](PushCoreSettings& p) { p.nrIntensity = 1.5f; }), b1n = bad([](PushCoreSettings& p) { p.nrIntensity = std::nanf(""); });
+            const ea::NrResolved b2 = bad([](PushCoreSettings& p) { p.nrSkin = -0.5f; }), b2h = bad([](PushCoreSettings& p) { p.nrSkin = 2.5f; }), b2off = bad([](PushCoreSettings& p) { p.nrSkin = -1.0f; });
+            const ea::NrResolved b3 = bad([](PushCoreSettings& p) { p.nrResidualTotal = 5.5f; }), b3top = bad([](PushCoreSettings& p) { p.nrResidualTotal = 5.0f; });
+            const ea::NrResolved b4 = bad([](PushCoreSettings& p) { p.nrStyle = 3; }), b5 = bad([](PushCoreSettings& p) { p.nrAutoMask = 2; });
+            const ea::NrResolved b6 = bad([](PushCoreSettings& p) { p.nrTemporal = 2; }), b7 = bad([](PushCoreSettings& p) { p.nrSize = 7; });
+            const ea::NrResolved b7m = bad([](PushCoreSettings& p) { p.nrSize = 150; }), b7lo = bad([](PushCoreSettings& p) { p.nrSize = 124; }), b8 = bad([](PushCoreSettings& p) { p.nrModel = 2; });
+            const ea::NrResolved bt = bad([](PushCoreSettings& p) { p.nrTone = 2.0f; });
+            check(b1.bad == ea::NrBadIntensity && b1.intensity == 1 && b1.skin == 0.5f && b1n.bad == ea::NrBadIntensity && b1n.intensity == 1
+                  && b2.bad == ea::NrBadSkin && b2.skin == -1 && b2h.bad == ea::NrBadSkin && b2off.bad == 0 && b2off.skin == -1
+                  && b3.bad == ea::NrBadResidual && b3.residual == 1 && b3top.bad == 0 && b3top.residual == 5
+                  && b4.bad == ea::NrBadStyle && b4.style == 0 && b5.bad == ea::NrBadAutoMask && b5.autoMask == 0
+                  && b6.bad == ea::NrBadTemporal && !b6.temporal && b7.bad == ea::NrBadSize && b7.size == PUSHCORE_NR_SIZE_REALTIME
+                  && b7m.bad == 0 && b7m.size == 150 && b7lo.bad == ea::NrBadSize && b8.bad == ea::NrBadModel && b8.performance
+                  && bt.bad == 0 && bt.tone == 1 && bt.dials && b8.residual == 1.3f && b8.intensity == 1,
+                  L"NR dials out of range: each field falls back to its engine default with its bit (intensity 1.5/NaN, skin -0.5/2.5, residual 5.5, style 3, mask 2, temporal 2, size 7/124, model 2); edges -1 / 5 / 150 kept; tone 2 -> 1");
         }
         {   // NVIDIA VFG up to 16x (8x in the SDK multiplier mode, above in its timestep mode), the usual rules
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 }, low15{ 1920, 1040, 15.0, false, 0.5 };
@@ -691,6 +829,99 @@ int main()
             const Choice fp = Decide({}, pal, d, {}, rtx50);
             check(fd.srMethod == Upscaler::Rtx && fd.animeSrNote.find(L"candidate") == 0 && fd.animeSrNote.find(L"DVD size and below") != std::wstring::npos && fp.srMethod == Upscaler::Rtx,
                   L"anime SR (P302): DVD size (480 / 576 lines) on RTX: the driver's VSR stays first; the candidate is named", fd.animeSrNote);
+            {   // P676 (B1): the FG ladder's upscaler cap (Costs.ladderUpCap) as a Decide input; each row with a flipping arm
+                auto capC = [](int k) { Costs c; c.ladderUpCap = k; return c; };
+                const Choice l0 = Decide({}, live, d, {}, rtx50), l2 = Decide({}, live, d, capC(2), rtx50), l3 = Decide({}, live, d, capC(3), rtx50), l4 = Decide({}, live, d, capC(4), rtx50);
+                auto sameFg = [&](const Choice& x) { return x.multiplier == l0.multiplier && x.fgMethod == l0.fgMethod && x.fgQuality == l0.fgQuality; };
+                check(l0.srMethod == Upscaler::Rtx && l0.srLevel > 3 && l2.srLevel <= 3 && l3.srLevel <= 2 && l4.srLevel == 1 && sameFg(l2) && sameFg(l3) && sameFg(l4)
+                      && l4.predictedMs < l0.predictedMs && l0.multiplier >= 2,
+                      L"ladder upscaler cap (P676): codes 2 / 3 / 4 clamp Auto's RTX VSR level to 3 / 2 / 1 at the same multiplier, method and quality (arm: code 0 -> level 4)",
+                      std::format(L"levels {} / {} / {} / {}; {}x q {} ms {:.2f} -> {:.2f}", l0.srLevel, l2.srLevel, l3.srLevel, l4.srLevel, l0.multiplier, l0.fgQuality, l0.predictedMs, l4.predictedMs));
+                Settings sh4; sh4.sharper = 4;
+                const Choice p4 = Decide(sh4, live, d, capC(4), rtx50);
+                check(p4.srLevel == 4 && l4.srLevel == 1, L"ladder upscaler cap (P676): a pinned RTX VSR level ignores the cap (arm: Auto's level under code 4 -> 1)",
+                      std::format(L"pinned level {} under code 4; Auto level {}", p4.srLevel, l4.srLevel));
+                Settings pinAn; pinAn.upscaler = Upscaler::Anime;
+                const Choice a1 = Decide({}, bd, d, capC(1), rtx50), pa1 = Decide(pinAn, bd, d, capC(1), rtx50);
+                check(f.srMethod == Upscaler::Anime && a1.srMethod == Upscaler::Rtx && a1.animeModel < 0 && pa1.srMethod == Upscaler::Anime,
+                      L"ladder upscaler cap (P676): code 1 turns Auto's anime upscaler off (RTX VSR instead); a pinned anime upscaler keeps it (arm: code 0 -> anime)",
+                      std::format(L"code 0 {}, code 1 {}, pinned under code 1 {}", int(f.srMethod), int(a1.srMethod), int(pa1.srMethod)));
+                // the availability Auto publishes: the next code above the taken one with a cheaper plan at the same multiplier
+                // (P801: the base is Auto's plan under the taken code, as the filter's Decide under the word's ask; it was the
+                // uncapped plan, which offered a same-plan code 5 at taken 4)
+                auto next = [&](const Settings& st, int taken) {
+                    const Choice b = Decide(st, live, d, capC(taken), rtx50);
+                    Settings ts = st; ts.autoCap = b.multiplier;
+                    return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, live, d, capC(k), rtx50); });
+                };
+                const int n0 = next({}, 0), n2 = next({}, 2), n4 = next({}, 4), np = next(sh4, 0);
+                check(n0 == 2 && n2 == 3 && n4 == 0 && np == 0,
+                      L"ladder upscaler cap (P676): the published code skips a same-plan code (anime off on live action), re-arms per taken code, ends at the last level; pinned -> 0 (arm: Auto -> 2)",
+                      std::format(L"taken 0 -> {}, taken 2 -> {}, taken 4 -> {}, pinned level -> {}; drawn 1080p (info) -> {}", n0, n2, n4, np,
+                                  [&] { const Choice b = Decide({}, bd, d, {}, rtx50); Settings ts; ts.autoCap = b.multiplier;
+                                        return LadderUpCapNext(b, 0, [&](int k) { return Decide(ts, bd, d, capC(k), rtx50); }); }()));
+                // P801 (C2): code 5 = Auto's deband off, the last per-frame-cost rung (low-bitrate 8-bit live action: Auto deband on)
+                Source lb = live; lb.bppEq = 0.2;
+                const Choice b4 = Decide({}, lb, d, capC(4), rtx50), b5 = Decide({}, lb, d, capC(5), rtx50), b0 = Decide({}, lb, d, {}, rtx50);
+                check(!live.tenBit && !l4.deband && b0.deband && b4.deband && !b5.deband && b5.srLevel == 1 && b4.srLevel == 1 && b5.multiplier == b4.multiplier && b5.fgMethod == b4.fgMethod &&
+                      b5.fgQuality == b4.fgQuality && b5.guardFlow == b4.guardFlow && b5.predictedMs < b4.predictedMs - 1e-6 && b5.debandNote.find(L"to keep the frame rate") != std::wstring::npos && b5.debandNote.find(L"code") == std::wstring::npos,
+                      L"ladder upscaler cap (P801): code 5 turns Auto's deband off at level 1, the same multiplier, method, quality and guard, cheaper (arm: code 4 -> deband on)",
+                      std::format(L"deband code 0/4/5 {}/{}/{}; levels {} / {}; {}x q {} guard {}/{}; ms {:.3f} -> {:.3f}; {}", b0.deband, b4.deband, b5.deband, b4.srLevel, b5.srLevel,
+                                  b5.multiplier, b5.fgQuality, b4.guardFlow, b5.guardFlow, b4.predictedMs, b5.predictedMs, b5.debandNote));
+                Settings pinDb; pinDb.deband = 1;
+                const Choice pd5 = Decide(pinDb, lb, d, capC(5), rtx50);
+                check(pd5.deband && !b5.deband, L"ladder upscaler cap (P801): a pinned deband ignores code 5 (arm: Auto's deband under code 5 -> off)",
+                      std::format(L"pinned {}, Auto {}", pd5.deband, b5.deband));
+                auto nextOn = [&](const Source& sr, int taken) {
+                    const Choice b = Decide({}, sr, d, capC(taken), rtx50);   // the filter's base: Auto's plan under the taken code
+                    Settings ts; ts.autoCap = b.multiplier;
+                    return LadderUpCapNext(b, taken, [&](int k) { return Decide(ts, sr, d, capC(k), rtx50); });
+                };
+                const int lb4 = nextOn(lb, 4), lb5 = nextOn(lb, 5), bd4 = nextOn(bd, 4);
+                check(lb4 == 5 && lb5 == 0 && bd4 == 5 && n4 == 0,
+                      L"ladder upscaler cap (P801): the published code goes on to 5 where Auto debands (live low bitrate, drawn), ends after 5 (arm: live action at 0.5 bits per pixel, no deband -> taken 4 -> 0)",
+                      std::format(L"low-bitrate live taken 4 -> {}, taken 5 -> {}; drawn taken 4 -> {}; no-deband live taken 4 -> {}", lb4, lb5, bd4, n4));
+                // P809: on battery with the Light profile the deband is off anyway: code 5 is not offered (arm: OnBattery = Same -> 5)
+                {
+                    Display db = d; db.battery = true;
+                    auto nextBat = [&](BatteryMode m) {
+                        Settings bs; bs.onBattery = m;
+                        Settings ts = bs; ts.autoCap = Decide(bs, lb, db, capC(4), rtx50).multiplier;
+                        const Choice b = Decide(ts, lb, db, capC(4), rtx50);   // the base under the same cap (P820: Light re-costs the 2x plan; the uncapped base has its own row below)
+                        return LadderUpCapNext(b, 4, [&](int k) { return Decide(ts, lb, db, capC(k), rtx50); });
+                    };
+                    const int light = nextBat(BatteryMode::Light), same = nextBat(BatteryMode::Same);
+                    check(light == 0 && same == 5, L"ladder upscaler cap (P809): battery Light (deband off anyway) offers no code 5 after 4 (arm: OnBattery = Same -> 5)",
+                          std::format(L"Light taken 4 -> {}, Same taken 4 -> {}", light, same));
+                    // P820: Light re-costs predictedMs for the plan that runs (2x, level 2, no deband / NR / guard optical flow).
+                    // Known answer: a plan Light leaves alone (live, no deband, 2x cap, code 4: level 1) costs Same's minus the guard's flow
+                    {
+                        Settings ls; ls.onBattery = BatteryMode::Light; ls.autoCap = 2;
+                        Settings ss = ls; ss.onBattery = BatteryMode::Same;
+                        const Choice cl = Decide(ls, live, db, capC(4), rtx50), cs = Decide(ss, live, db, capC(4), rtx50);
+                        const Costs kc = capC(4);
+                        const double want = cs.guardFlow ? kc.guardFlow * kc.card : 0.0;
+                        check(cl.multiplier == 2 && cs.multiplier == 2 && cl.srLevel == 1 && cs.srLevel == 1 && !cl.deband && !cs.deband && cl.fgMethod == cs.fgMethod && cl.fgQuality == cs.fgQuality
+                              && cs.guardFlow && std::abs((cs.predictedMs - cl.predictedMs) - want) < 1e-6,
+                              L"battery Light (P820): predictedMs is the plan that runs: Same's 2x level-1 plan minus the guard's optical flow (arm: costed before the clamp -> no difference)",
+                              std::format(L"Same {:.3f} ms (flow {}), Light {:.3f} ms, want a {:.3f} ms difference", cs.predictedMs, cs.guardFlow, cl.predictedMs, want));
+                    }
+                    // P820: the filter-shaped base (Decide under the resolved / hold cap, here none, not the running multiplier): under Light
+                    // its cost is the 2x plan's, so codes that change nothing under Light (1-3: the level is clamped to 2 anyway) are skipped
+                    {
+                        Settings bs; bs.onBattery = BatteryMode::Light;
+                        const Choice fb = Decide(bs, lb, db, {}, rtx50);
+                        Settings ts = bs; ts.autoCap = fb.multiplier;
+                        const Choice t0 = Decide(ts, lb, db, {}, rtx50);
+                        const int nb = LadderUpCapNext(fb, 0, [&](int k) { return Decide(ts, lb, db, capC(k), rtx50); });
+                        check(fb.multiplier == 2 && t0.multiplier == 2 && fb.fgMethod == t0.fgMethod && fb.fgQuality == t0.fgQuality && fb.srLevel == t0.srLevel
+                              && std::abs(fb.predictedMs - t0.predictedMs) < 1e-6 && nb == 4,
+                              L"ladder upscaler cap (P820): battery Light, the filter's uncapped base costs the 2x plan that runs: taken 0 -> 4 (arm: costed before the clamp -> 1)",
+                              std::format(L"base {}x m{} q{} level {} {:.3f} ms ({}); 2x trial m{} q{} level {} {:.3f} ms; taken 0 -> {}", fb.multiplier, int(fb.fgMethod), fb.fgQuality, fb.srLevel,
+                                          fb.predictedMs, fb.smootherNote, int(t0.fgMethod), t0.fgQuality, t0.srLevel, t0.predictedMs, nb));
+                    }
+                }
+            }
             Settings pinRtx; pinRtx.upscaler = Upscaler::Rtx;
             Settings pinAnime; pinAnime.upscaler = Upscaler::Anime;
             check(Decide(pinRtx, bd, d, {}, rtx50).srMethod == Upscaler::Rtx && Decide(pinAnime, dvd, d, {}, rtx50).srMethod == Upscaler::Anime,
@@ -1159,6 +1390,627 @@ int main()
             const Choice ca = Decide({}, low4k, d4k, {}, {});
             check(ca.predictedMs <= ca.budgetMs && !ca.nr, L"Auto's own plan for a low-bitrate 4K HDR source fits its budget, without Neural Rendering",
                   std::format(L"{}x nr {} {:.1f} of {:.1f} ms", ca.multiplier, int(ca.nr), ca.predictedMs, ca.budgetMs));
+            // NR drop-down Off | Auto | Custom (NR T1a): the stored values. NeuralRendering wins when present; absent = the
+            // legacy CleanUp (On = Custom, a legacy Auto = Off); option neural_rendering=auto is NR's own Auto
+            check(NrFromStored(L"", L"") == kOff && NrFromStored(L"", L"On") == kNrCustom && NrFromStored(L"", L"Auto") == kOff &&
+                  NrFromStored(L"", L"Off") == kOff && NrFromStored(L"Auto", L"Auto") == kNrAuto && NrFromStored(L"Custom", L"On") == kNrCustom &&
+                  NrFromStored(L"Off", L"Off") == kOff && NrFromStored(L"Auto", L"") == kNrAuto && NrFromStored(L"Custom", L"nonsense") == kNrCustom &&
+                  ParseNrMode(L"on", kOff) == kNrCustom && ParseNrMode(L"nonsense", kNrAuto) == kNrAuto &&
+                  ParseNeuralRendering(L"Custom", kOff) == kNrCustom && ParseNeuralRendering(L"nonsense", kNrAuto) == kNrAuto,
+                  L"NR drop-down: default Off; legacy CleanUp On = Custom, a legacy Auto = Off; NeuralRendering Off / Auto / Custom read first");
+            // a CleanUp written later (an older build, a test script) that no longer matches the mirror wins: Off stays off
+            check(NrFromStored(L"Custom", L"Off") == kOff && NrFromStored(L"Auto", L"Off") == kOff && NrFromStored(L"Off", L"On") == kNrCustom &&
+                  NrFromStored(L"Auto", L"On") == kNrCustom && NrFromStored(L"Custom", L"Auto") == kOff && NrLegacyStr(kNrAuto) == std::wstring(L"Auto") &&
+                  ParseNeuralRendering(NrLegacyStr(kNrAuto), kNrCustom) == kOff,
+                  L"NR drop-down: a later legacy CleanUp wins over a stale NeuralRendering; an older build reads NR's Auto as Off");
+            {   // the page keeps Custom's exact values while its strength is unchanged; another strength drops them
+                Settings stored; stored.strength = CleanStrength::Balanced; stored.nrTone = 0.6f; stored.nrStructure = 0.9f;
+                Settings same; same.strength = CleanStrength::Balanced; KeepNrExact(same, stored);
+                Settings other; other.strength = CleanStrength::Subtle; KeepNrExact(other, stored);
+                check(same.nrTone == 0.6f && same.nrStructure == 0.9f && other.nrTone < 0 && other.nrStructure < 0,
+                      L"NR drop-down: the page keeps Custom's exact values until another strength is picked");
+            }
+            {   // the saved words read back: the three modes (with their legacy mirror), Custom's exact values
+                bool rt = true;
+                for (int m : { kOff, kNrAuto, kNrCustom }) rt = rt && ParseNrMode(NrModeStr(m), -7) == m && NrFromStored(NrModeStr(m), NrLegacyStr(m)) == m;
+                rt = rt && ParseNrUnit(NrUnitStr(0.35f)) == 0.35f && ParseNrUnit(NrUnitStr(1.0f)) == 1.0f && ParseNrUnit(L"") < 0 && ParseNrUnit(L"1.5") < 0 &&
+                     ParseNrUnit(L"x") < 0 && NrUnitStr(-1.0f).empty();
+                check(rt, L"NR drop-down: Off / Auto / Custom and Custom's tone / structure survive a save and load (the words written)");
+            }
+            {   // what runs: Custom = the strength preset, then the exact values
+                Settings cu; cu.cleanUp = kNrCustom; cu.strength = CleanStrength::Subtle;
+                float t0 = 0, s0 = 0; NrLook(cu, t0, s0);
+                cu.nrTone = 0.25f; float t1 = 0, s1 = 0; NrLook(cu, t1, s1);
+                check(t0 == 0.4f && s0 == 0.5f && t1 == 0.25f && s1 == 0.5f,
+                      L"NR drop-down: Custom runs its preset and exact values",
+                      std::format(L"custom {:.2f}/{:.2f}, exact {:.2f}/{:.2f}", t0, s0, t1, s1));
+            }
+            // NR Auto presets (W1): the table, the stored words, the option words, the per-content rule
+            const NrPreset allP[4] = { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum };
+            {   // A1: every field of the four presets, against literals written here (not against the table itself)
+                const NrDials want[4] = { { 0.5f, 0.55f, 0.7f, 0.3f, 1.0f, 0, 1, true, 1, true }, { 1.0f, 0.55f, 0.7f, 0.3f, 1.0f, 0, 1, true, 1, true },
+                                          { 1.0f, 0.85f, 1.0f, 0.25f, 1.0f, 0, 1, true, 1, true }, { 1.0f, 1.0f, 1.0f, 0.5f, 1.3f, 0, 1, true, 1, true } };
+                bool ok = kNrSizeNative == 1;
+                std::wstring det;
+                for (int i = 0; i < 4; ++i) {
+                    const NrDials d = NrPresetDials(allP[i]);
+                    ok = ok && d.intensity == want[i].intensity && d.tone == want[i].tone && d.structure == want[i].structure && d.skin == want[i].skin &&
+                         d.residual == want[i].residual && d.style == want[i].style && d.autoMask == want[i].autoMask && d.temporal == want[i].temporal &&
+                         d.size == want[i].size && d.modelB == want[i].modelB;
+                    det += std::format(L"{} {}/{}/{}/{} r{} ", NrPresetStr(allP[i]), d.intensity, d.tone, d.structure, d.skin, d.residual);
+                }
+                check(ok, L"NR presets: the four presets' values exact (every field)", det);
+            }
+            {   // A2: all six menu entries survive a save and load through the words written (NeuralRendering, CleanUp, NrAutoPreset)
+                bool rt = true;
+                auto trip = [&](int m, NrPreset p) {
+                    int m2 = -7; NrPreset p2 = NrPreset(-1);
+                    NrMenuFromStored(NrModeStr(m), NrLegacyStr(m), NrPresetStr(p), m2, p2);
+                    return m2 == m && p2 == p;
+                };
+                rt = rt && trip(kOff, NrPreset::Maximum) && trip(kNrCustom, NrPreset::Subtle);   // the preset survives Off and Custom
+                for (NrPreset p : allP) rt = rt && trip(kNrAuto, p);
+                check(rt, L"NR presets: Off, the four Auto presets and Custom survive a save and load (the words written)");
+            }
+            {   // A3: a stored Auto from before the presets (no NrAutoPreset) = Auto - Balanced; an unknown preset word = Balanced
+                int m = -7; NrPreset p = NrPreset::Maximum; NrMenuFromStored(L"Auto", L"Auto", L"", m, p);
+                int m2 = -7; NrPreset p2 = NrPreset::Maximum; NrMenuFromStored(L"Auto", L"Auto", L"nonsense", m2, p2);
+                check(m == kNrAuto && p == NrPreset::Balanced && m2 == kNrAuto && p2 == NrPreset::Balanced && Settings{}.nrPreset == NrPreset::Balanced,
+                      L"NR presets: a stored Auto without a preset reads as Auto - Balanced (also an unknown word; the default)");
+            }
+            {   // A4: the legacy CleanUp mirror is "Auto" for every preset, and NrFromStored keeps them as Auto
+                bool ok = true;
+                for (NrPreset p : allP) { int m = -7; NrPreset q = NrPreset(-1); NrMenuFromStored(L"Auto", NrLegacyStr(kNrAuto), NrPresetStr(p), m, q);
+                                          ok = ok && NrLegacyStr(kNrAuto) == std::wstring(L"Auto") && m == kNrAuto && NrFromStored(L"Auto", L"Auto") == kNrAuto && q == p; }
+                check(ok, L"NR presets: the legacy CleanUp mirror is Auto for every preset and reads back as Auto");
+            }
+            {   // A5: the per-content rule, classes 0 / 1 / 1+CG / 2 / 3 / 4 x the four presets
+                struct Cls { int c; bool cg; } cls[6] = { { 0, false }, { 1, false }, { 1, true }, { 2, false }, { 3, false }, { 4, false } };
+                bool ok = true; std::wstring bad;
+                for (const Cls& k : cls)
+                    for (NrPreset p : allP) {
+                        const NrAutoChoice a = NrAutoPick(p, k.c, k.cg);
+                        const bool handDrawn = k.c == 1 && !k.cg;
+                        const bool wantOn = !handDrawn || p == NrPreset::Maximum;
+                        const bool cell = a.on == wantOn && a.d == NrPresetDials(p) && a.why && *a.why;
+                        if (!cell) bad += std::format(L"class {}{} {} ", k.c, k.cg ? L"+CG" : L"", NrPresetStr(p));
+                        ok = ok && cell;
+                    }
+                const NrAutoChoice mx = NrAutoPick(NrPreset::Maximum, 1, false);
+                ok = ok && mx.on && mx.d.intensity == 1.0f && mx.d.tone == 1.0f && mx.d.structure == 1.0f && mx.d.skin == 0.5f && mx.d.residual == 1.3f;
+                check(ok, L"NR presets: hand-drawn animation runs only Maximum (its exact dials); every other class runs the preset", bad);
+            }
+            {   // W3: the filter's NR wiring (PushMpcNrWire.h): fill only for an Auto preset, SameGraph / GraphKey see every dial
+                auto core = [](bool nrOn, bool nrAuto, NrPreset p, bool feat) { PushCoreSettings s{}; s.structSize = sizeof(s); s.nr = nrOn ? 1 : 0;
+                                                                               s.nrTone = 0.4f; s.nrStructure = 0.5f; pm::NrFillCore(s, nrAuto, NrPresetDials(p), feat); return s; };
+                bool fillOk = true;
+                for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
+                    const PushCoreSettings s = core(true, true, p, true);
+                    const NrDials d = NrPresetDials(p);
+                    const pushmpc::eabi::NrResolved r = pushmpc::eabi::ResolveNr(s);
+                    fillOk = fillOk && (s.extMask & PUSHCORE_EXT_NR_DIALS) && s.nrTone == d.tone && s.nrStructure == d.structure && s.nrIntensity == d.intensity &&
+                             s.nrSkin == d.skin && s.nrResidualTotal == d.residual && s.nrStyle == 0 && s.nrAutoMask == 1 && s.nrTemporal == 1 &&
+                             s.nrSize == PUSHCORE_NR_SIZE_NATIVE && s.nrModel == 0 && r.bad == 0 && r.intensity == d.intensity && r.skin == d.skin && r.residual == d.residual;
+                }
+                check(fillOk, L"W3 NrFillCore: each Auto preset sets the NR extension bit and its exact dials (ResolveNr takes them, nothing out of range)");
+                bool restOk = true;
+                for (auto s : { core(true, false, NrPreset::Maximum, true), core(false, true, NrPreset::Maximum, true), core(true, false, NrPreset::Maximum, false) })
+                    restOk = restOk && s.extMask == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
+                check(restOk, L"W3 NrFillCore: Custom (not an Auto preset, with or without the dials) and NR off keep today's fields (no bit, NrLook's tone / structure)");
+                // W3d: an Auto preset on an older core (no dials): the engine's default look, never Custom's (no bit, 1 / 1); every
+                // preset gives the same graph there (NrSameDials, NrKeyPart), so a preset change is no rebuild on that core
+                bool oldOk = true;
+                const PushCoreSettings o0 = core(true, true, NrPreset::Subtle, false);
+                for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
+                    const PushCoreSettings s = core(true, true, p, false);
+                    const pushmpc::eabi::NrResolved r = pushmpc::eabi::ResolveNr(s);
+                    oldOk = oldOk && s.extMask == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
+                            !r.dials && r.tone == 1.0f && r.structure == 1.0f && pm::NrSameDials(o0, s) && NrKeyPart(o0) == NrKeyPart(s);
+                }
+                check(oldOk, L"W3d NrFillCore: an Auto preset on a core without the dials runs the engine's default look (no bit, tone / structure 1 / 1 = ResolveNr's defaults), the same graph for every preset");
+                const PushCoreSettings base = core(true, true, NrPreset::Balanced, true);
+                bool eachOk = pm::NrSameDials(base, base) && NrKeyPart(base) == NrKeyPart(base);
+                auto differs = [&](auto set) { PushCoreSettings b = base; set(b); return !pm::NrSameDials(base, b) && !pm::NrSameDials(b, base) && NrKeyPart(base) != NrKeyPart(b); };
+                eachOk = eachOk && differs([](PushCoreSettings& b) { b.nrIntensity = 0.5f; }) && differs([](PushCoreSettings& b) { b.nrTone = 0.85f; }) &&
+                         differs([](PushCoreSettings& b) { b.nrStructure = 1.0f; }) && differs([](PushCoreSettings& b) { b.nrSkin = 0.25f; }) &&
+                         differs([](PushCoreSettings& b) { b.nrStyle = 1; }) && differs([](PushCoreSettings& b) { b.nrAutoMask = 0; }) &&
+                         differs([](PushCoreSettings& b) { b.nrResidualTotal = 1.3f; }) && differs([](PushCoreSettings& b) { b.nrTemporal = 0; }) &&
+                         differs([](PushCoreSettings& b) { b.nrSize = PUSHCORE_NR_SIZE_REALTIME; }) && differs([](PushCoreSettings& b) { b.nrModel = 1; }) &&
+                         differs([](PushCoreSettings& b) { b.extMask = 0; });
+                check(eachOk, L"W3 NrSameDials / NrKeyPart: each of the 10 dials alone (and the extension bit) makes another graph and another key");
+                const PushCoreSettings sub = core(true, true, NrPreset::Subtle, true);
+                PushCoreSettings offA = core(false, true, NrPreset::Subtle, true), offB = core(false, true, NrPreset::Maximum, true);
+                offB.nrTone = 0.9f;
+                check(!pm::NrSameDials(sub, base) && pm::NrSameDials(offA, offB) && NrKeyPart(offA).empty(),
+                      L"W3: Subtle <-> Balanced is another graph; with NR off the dials do not matter");
+                // W4a: every preset -> preset change is another graph (SameGraph false: the change reaches pushcore's live path)
+                // and differs only in the look dials (intensity / tone / structure / skin / residual): temporal, size, model,
+                // style, mask and the bit are equal, so the preset table never asks pushcore for a rebuild (W2d measured
+                // Subtle -> Balanced live, not re-run here). Custom (no bit) <-> a preset differs in the bit: pushcore decides,
+                // W2d measured model B -> A and temporal on -> off as NEEDS_REBUILD (not re-run here)
+                bool liveOk = true; std::wstring liveBad;
+                const NrPreset allP[] = { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum };
+                for (NrPreset a : allP)
+                    for (NrPreset b : allP) {
+                        if (a == b) continue;
+                        const PushCoreSettings pa = core(true, true, a, true), pb = core(true, true, b, true);
+                        const bool one = !pm::NrSameDials(pa, pb) && pa.nrTemporal == pb.nrTemporal && pa.nrSize == pb.nrSize && pa.nrModel == pb.nrModel &&
+                                         pa.nrStyle == pb.nrStyle && pa.nrAutoMask == pb.nrAutoMask && pa.extMask == pb.extMask;
+                        if (!one && liveBad.empty()) liveBad = std::format(L"{} -> {}", NrPresetStr(a), NrPresetStr(b));
+                        liveOk = liveOk && one;
+                    }
+                const PushCoreSettings cust = core(true, false, NrPreset::Balanced, true);
+                liveOk = liveOk && !pm::NrSameDials(cust, base) && !pm::NrSameDials(base, cust);
+                check(liveOk, L"W4a: preset <-> preset differs only in live dials (another graph, same temporal / size / model); Custom <-> preset differs in the bit", liveBad);
+            }
+            {   // W4a: the page's Neural Rendering combo (Off, 4 presets, Custom) both ways; Off / Custom keep the stored
+                // preset, also on a second Apply (Maximum applied, then Off applied: Maximum stays); Custom's strength
+                // words never reuse a preset name (Light / Medium / Strong; the stored words still read)
+                bool pageOk = true;
+                for (int idx = 0; idx <= 5; ++idx) {
+                    int m = -7; NrPreset p = NrPreset::Subtle;
+                    NrFromPageIndex(idx, NrPreset::Transformative, m, p);
+                    pageOk = pageOk && NrPageIndex(m, p) == idx && (idx >= 1 && idx <= 4 ? m == kNrAuto && p == NrPreset(idx - 1) : p == NrPreset::Transformative);
+                }
+                pageOk = pageOk && NrPageIndex(kOff, NrPreset::Maximum) == 0 && NrPageIndex(kNrCustom, NrPreset::Subtle) == kNrPageCustom && NrPageIndex(kNrAuto, NrPreset::Maximum) == 4;
+                int m1 = kOff; NrPreset stored = NrPreset::Balanced, p1 = stored;
+                NrFromPageIndex(4, stored, m1, p1); stored = p1;           // Maximum applied
+                int m2 = kNrAuto; NrPreset p2 = NrPreset::Balanced;
+                NrFromPageIndex(0, stored, m2, p2);                        // then Off applied (a fresh Read: preset from storage)
+                int m3 = kOff; NrPreset p3 = NrPreset::Balanced;
+                NrFromPageIndex(kNrPageCustom, p2, m3, p3);                // then Custom applied
+                pageOk = pageOk && m1 == kNrAuto && p1 == NrPreset::Maximum && m2 == kOff && p2 == NrPreset::Maximum && m3 == kNrCustom && p3 == NrPreset::Maximum;
+                constexpr NrPreset kNone = NrPreset(-1);
+                // W4d: the user's words (no "Auto - "), distinct, the presets' own words, never a strength label
+                const wchar_t* const wantLabel[6] = { L"Off", L"Subtle", L"Balanced", L"Transformative", L"Maximum", L"Custom" };
+                bool labelOk = std::wstring(NrPageLabel(6)) == L"Off" && std::wstring(NrPageLabel(-1)) == L"Off";
+                std::wstring labels;
+                for (int i = 0; i <= 5; ++i) {
+                    labels += (i ? L" / " : L"") + std::wstring(NrPageLabel(i));
+                    labelOk = labelOk && std::wstring(NrPageLabel(i)) == wantLabel[i];
+                    for (int j = 0; j < i; ++j) labelOk = labelOk && std::wstring(NrPageLabel(i)) != NrPageLabel(j);
+                    for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong }) labelOk = labelOk && std::wstring(NrPageLabel(i)) != StrengthLabel(cs);
+                    if (i >= 1 && i <= 4) labelOk = labelOk && std::wstring(NrPageLabel(i)) == NrPresetStr(NrPreset(i - 1)) && ParseNrPreset(NrPageLabel(i), kNone) == NrPreset(i - 1);
+                }
+                pageOk = pageOk && labelOk;
+                bool wordsOk = true;
+                for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong })
+                    wordsOk = wordsOk && ParseNrPreset(StrengthLabel(cs), kNone) == kNone && ParseStrength(StrengthLabel(cs)) == cs && ParseStrength(StrengthStr(cs)) == cs;
+                wordsOk = wordsOk && ParseStrength(L"light") == CleanStrength::Subtle && ParseStrength(L"MEDIUM") == CleanStrength::Balanced && ParseStrength(L"x") == CleanStrength::Strong &&
+                          std::wstring(StrengthStr(CleanStrength::Subtle)) == L"Subtle";   // the stored word is unchanged (older builds read it)
+                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / 4 presets / Custom both ways (W4d: shown as the user's words, no \"Auto - \"), Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong",
+                      std::format(L"page {} labels {} [{}] words {} (m2 {} p2 {})", int(pageOk), int(labelOk), labels, int(wordsOk), m2, NrPresetStr(p2)));
+            }
+            {   // A6: the option words (neural_rendering): modes, preset words bare and as auto-<preset>, bad words keep both
+                auto menu = [](const wchar_t* w, int m0, NrPreset p0, int wm, NrPreset wp) { int m = m0; NrPreset p = p0; ParseNrMenu(w, m, p); return m == wm && p == wp; };
+                const bool ok = menu(L"maximum", kOff, NrPreset::Balanced, kNrAuto, NrPreset::Maximum) && menu(L"Auto-Subtle", kNrCustom, NrPreset::Balanced, kNrAuto, NrPreset::Subtle) &&
+                                menu(L"auto", kOff, NrPreset::Transformative, kNrAuto, NrPreset::Transformative) && menu(L"custom", kNrAuto, NrPreset::Maximum, kNrCustom, NrPreset::Maximum) &&
+                                menu(L"on", kOff, NrPreset::Subtle, kNrCustom, NrPreset::Subtle) && menu(L"off", kNrAuto, NrPreset::Subtle, kOff, NrPreset::Subtle) &&
+                                menu(L"auto-foo", kNrCustom, NrPreset::Subtle, kNrCustom, NrPreset::Subtle) && menu(L"auto-", kNrCustom, NrPreset::Subtle, kNrCustom, NrPreset::Subtle) &&
+                                menu(L"nonsense", kNrAuto, NrPreset::Maximum, kNrAuto, NrPreset::Maximum) && ParseNrPreset(L"x", NrPreset::Subtle) == NrPreset::Subtle &&
+                                ParseNrMode(L"maximum", kOff) == kOff;   // ParseNrMode itself unchanged
+                check(ok, L"NR presets: neural_rendering words (modes, presets, auto-<preset>); unknown words keep mode and preset");
+            }
+            {   // an Import keeps PushFPS's exact tone / structure while the page's strength is the imported one; another strength drops them
+                const NrImported in{ true, NearestStrength(0.55f, 0.65f), 0.55f, 0.65f };
+                Settings stored; stored.strength = in.strength;   // nothing exact stored yet
+                Settings same; same.strength = in.strength; KeepNrExact(same, stored); KeepNrImported(same, in);
+                Settings other; other.strength = in.strength == CleanStrength::Strong ? CleanStrength::Subtle : CleanStrength::Strong; KeepNrExact(other, stored); KeepNrImported(other, in);
+                Settings none; none.strength = in.strength; KeepNrExact(none, stored); KeepNrImported(none, NrImported{});
+                check(same.nrTone == 0.55f && same.nrStructure == 0.65f && other.nrTone < 0 && other.nrStructure < 0 && none.nrTone < 0,
+                      L"NR drop-down: an Import keeps PushFPS's exact tone / structure until another strength is picked",
+                      std::format(L"{:.2f}/{:.2f} other {:.2f}", same.nrTone, same.nrStructure, other.nrTone));
+            }
+            {   // Import -> Apply uses the import up: the saved exact values still read back, but after another strength is applied,
+                // going back to the imported strength no longer restores PushFPS's values (an uncleared import would)
+                NrImported in{ true, NearestStrength(0.55f, 0.65f), 0.55f, 0.65f };
+                const NrImported kept = in;
+                Settings none; none.strength = in.strength;                                     // nothing exact stored yet
+                Settings page; page.strength = in.strength; KeepNrExact(page, none); KeepNrImported(page, in);
+                Settings stored = page; NrImportApplied(in);                                    // Apply: saved, import used up
+                const CleanStrength imp = kept.strength;                                         // the cleared import no longer names it
+                Settings again; again.strength = imp; KeepNrExact(again, stored); KeepNrImported(again, in);
+                Settings other; other.strength = imp == CleanStrength::Strong ? CleanStrength::Subtle : CleanStrength::Strong;
+                KeepNrExact(other, stored); KeepNrImported(other, in); stored = other;          // another strength applied
+                Settings back; back.strength = imp; KeepNrExact(back, stored); KeepNrImported(back, in);
+                Settings backOld; backOld.strength = imp; KeepNrExact(backOld, stored); KeepNrImported(backOld, kept);
+                check(page.nrTone == 0.55f && !in.valid && again.nrTone == 0.55f && again.nrStructure == 0.65f && back.nrTone < 0 && back.nrStructure < 0 &&
+                      backOld.nrTone == 0.55f,
+                      L"NR drop-down: Apply uses up an Import (saved values stay; another strength and back drops them)",
+                      std::format(L"again {:.2f}/{:.2f} back {:.2f}/{:.2f} uncleared {:.2f}", again.nrTone, again.nrStructure, back.nrTone, back.nrStructure, backOld.nrTone));
+            }
+            {   // the general Auto never turns NR on: both presets, at low bitrate with headroom (1080p and 4K)
+                Settings sm; sm.preset = AutoPreset::Smoothness;
+                const Choice v1 = Decide({}, low1080, d60, {}, {}), s1 = Decide(sm, low1080, d60, {}, {});
+                const Choice v4 = Decide({}, low4k, d4k, {}, {}), s4 = Decide(sm, low4k, d4k, {}, {});
+                check(!v1.nr && !s1.nr && !v4.nr && !s4.nr, L"NR drop-down Off: the general Auto never turns it on (Prefer visuals and Prefer smoothness, 1080p and 4K)",
+                      std::format(L"{} {} {} {}", int(v1.nr), int(s1.nr), int(v4.nr), int(s4.nr)));
+                // W3b: NR's own Auto runs its preset while the content is still measuring (class 0); Custom runs its own look
+                // (no preset dials); both off without an NR runtime and on battery (Light)
+                Settings na; na.cleanUp = kNrAuto;
+                Settings nc; nc.cleanUp = kNrCustom;
+                const Choice a1 = Decide(na, low1080, d60, {}, {});
+                const Choice c1 = Decide(nc, low1080, d60, {}, {});
+                const Choice cg = Decide(nc, low1080, d60, {}, Family(kGtx, L"GTX 1660"));
+                const Choice cb = Decide(nc, low1080, d60Battery, {}, {});
+                const Choice ag = Decide(na, low1080, d60, {}, Family(kGtx, L"GTX 1660"));
+                const Choice ab = Decide(na, low1080, d60Battery, {}, {});
+                check(a1.nr && a1.nrAuto && a1.nrDials == NrPresetDials(NrPreset::Balanced) && a1.cleanNote == L"on, Balanced (content still measuring)" &&
+                      c1.nr && !c1.nrAuto && c1.cleanNote == L"on" && !cg.nr && cg.cleanNote.rfind(L"off, ", 0) == 0 && !cb.nr && cb.cleanNote == L"off (on battery)" &&
+                      !ag.nr && !ag.nrAuto && ag.cleanNote.rfind(L"off, ", 0) == 0 && !ab.nr && !ab.nrAuto && ab.cleanNote == L"off (on battery)",
+                      L"NR drop-down Auto: runs the preset while measuring (Custom: own look); off without NR runtime / on battery",
+                      a1.cleanNote + L" / " + c1.cleanNote + L" / " + cg.cleanNote + L" / " + cb.cleanNote + L" / " + ag.cleanNote + L" / " + ab.cleanNote);
+                // W3d: a core without the NR dials: Auto's note says the engine's default look (also with the cut hold's why);
+                // Custom's note, the multiplier and the cost are unchanged; an off note keeps the preset name
+                Gpu gOld; gOld.nrDials = false;
+                const Choice ao = Decide(na, low1080, d60, {}, gOld), co = Decide(nc, low1080, d60, {}, gOld);
+                Source heldSrc = low1080; heldSrc.contentClass = 1; heldSrc.nrCut = 1;
+                Source offSrc = low1080; offSrc.contentClass = 1; offSrc.nrCut = 2;
+                const Choice ah = Decide(na, heldSrc, d60, {}, gOld), af = Decide(na, offSrc, d60, {}, gOld);
+                check(ao.nr && ao.nrAuto && !ao.nrCoreDials && a1.nrCoreDials &&
+                      ao.cleanNote == L"on, engine default look (this engine cannot take preset settings; content still measuring)" &&
+                      ao.multiplier == a1.multiplier && ao.predictedMs == a1.predictedMs && co.cleanNote == L"on" && co.nr && !co.nrAuto &&
+                      ah.nr && ah.cleanNote == L"on, engine default look (this engine cannot take preset settings; hand-drawn animation measured: off at the next scene cut)" &&
+                      !af.nr && af.cleanNote.rfind(L"off, Balanced: hand-drawn animation, switched off at a scene cut", 0) == 0,
+                      L"W3d NR Auto on a core without the preset dials: on with the engine's default look, said plainly (Custom and off notes as before)",
+                      ao.cleanNote + L" / " + ah.cleanNote + L" / " + af.cleanNote + L" / " + co.cleanNote);
+                // W4a: until NR is measured here, an Auto preset at the source's own size (dials core) counts the 1080p prior x the
+                // size scale (W4f: NrSizeScale, 4K x3), never below the prior (720p: x1); Custom and the old core keep it; a learned
+                // 1080p cost scales across classes by the same curve (W4g: 4K x3, was the pixel ratio x4)
+                // W4f: the 720p arms with Sharper Off (d60's target enlarges 720p to 1440p and NR then works on the SR output:
+                // the W4f row below); here they keep a 720p-size plan
+                Source s720 = low1080; s720.w = 1280; s720.h = 720;
+                Settings naOff = na; naOff.sharper = kOff;
+                const Choice n4 = Decide(na, low4k, d4k, {}, {}), n1 = Decide(na, low1080, d60, {}, {}), n7 = Decide(naOff, s720, d60, {}, {});
+                const Choice o4 = Decide(na, low4k, d4k, {}, gOld), c4 = Decide(nc, low4k, d4k, {}, {});
+                Costs learned; learned.learnedNr = true; learned.nrMs = 5.0;
+                const Choice l4 = Decide(na, low4k, d4k, learned, {});
+                const Choice w4 = Decide(na, low4k, d4k, {}, Family(kRtx30, L"RTX 3060"));
+                const Choice w1 = Decide(na, low1080, d60, {}, Family(kRtx30, L"RTX 3060"));
+                const double base1 = n1.nrCountedMs;
+                // W4f: the 4K prior is 3x (measured 2.84x, NRT1), was 4x
+                check(base1 > 0 && n4.nr && std::abs(n4.nrCountedMs - 3.0 * base1) < 1e-9 && std::abs(n7.nrCountedMs - base1) < 1e-9 &&
+                      o4.nr && std::abs(o4.nrCountedMs - base1) < 1e-9 && c4.nr && std::abs(c4.nrCountedMs - base1) < 1e-9 && l4.nr && std::abs(l4.nrCountedMs - 5.0 * 3.0) < 1e-9 &&
+                      (!w4.nr || w4.nrCountedMs >= w1.nrCountedMs * 3.0 - 1e-9),
+                      L"W4a NR cost: an Auto preset at native size counts the prior x the size scale (W4f: 4K x3, 720p x1, never below); Custom / old core x1; an old learned NrMs x the size scale too",
+                      std::format(L"1080p {:.2f} 4K {:.2f} 720p {:.2f} old {:.2f} custom {:.2f} learned {:.2f} | 4K plan x{} {:.2f}/{:.2f} ms (old core x{}) | RTX 30 4K nr {} {:.2f} ms x{} {:.2f}/{:.2f} ms '{}'",
+                                  base1, n4.nrCountedMs, n7.nrCountedMs, o4.nrCountedMs, c4.nrCountedMs, l4.nrCountedMs, n4.multiplier, n4.predictedMs, n4.budgetMs, o4.multiplier,
+                                  int(w4.nr), w4.nrCountedMs, w4.multiplier, w4.predictedMs, w4.budgetMs, w4.cleanNote));
+                {   // NRS5: case B, native 4K 59.94p HDR10, Smoother Auto + NR Auto Balanced, with the learned stores NRS4's filter runs
+                    // had (4K class 0.839 / 1.034 ms per Mpx at 8.294 Mpx: both under-read the graph's NR, harness 60p p95 11.59 ms):
+                    // the plan counts NR at no less than the prior x the size scale (12.0 ms at 4K on RTX 50), so frame generation
+                    // stays off beside NR at 143.936 / 119.88 / 240 Hz in both presets (it opened DLSS-G 2x and stepped down at run
+                    // time); also a learned 1080p NrMs below the prior. Case A (23.976p): every store picks as the priors do (only 240 Hz
+                    // Prefer visuals with the 0.839 store changed, x4 -> x3: it was planned on the under-read NR).
+                    const Source b60{ 3840, 2160, 60000.0 / 1001, true, 0.10, true };
+                    Source a24 = b60; a24.fps = 24000.0 / 1001;
+                    auto store = [](double per) { Costs k; for (int t = 0; t < 2; ++t) { k.nrPerMpx[2][t] = per; k.nrLearnedAt[2][t] = true; k.nrAtMpx[2][t] = 3840.0 * 2160 / 1e6; } return k; };
+                    Costs old1080; old1080.learnedNr = true; old1080.nrMs = 3.0;
+                    const Costs stores[4] = { Costs{}, store(0.839), store(1.034), old1080 };
+                    bool okB = true; std::wstring dB, dA, dAp;
+                    for (double hz : { 143.936, 119.88, 239.96 })
+                        for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness })
+                            for (int k = 0; k < 4; ++k) {
+                                const Display dd{ L"4K HDR", hz, 3840, 2160, true };
+                                Settings ss = na; ss.preset = p;
+                                const Choice b = Decide(ss, b60, dd, stores[k], {}), a = Decide(ss, a24, dd, stores[k], {});
+                                okB = okB && b.nr && b.multiplier == 1 && b.nrCountedMs >= 11.6;
+                                dB += std::format(L"{}{:.0f}/{}/{} x{} nr {:.2f} {:.1f}of{:.1f}", dB.empty() ? L"" : L"; ", hz, int(p), k, b.multiplier, b.nrCountedMs, b.predictedMs, b.budgetMs);
+                                dA += std::format(L"{}x{}{}", dA.empty() ? L"" : L",", a.multiplier, a.nr ? L"n" : L"-");
+                                dAp += std::format(L" {:.1f}/{:.1f}", a.predictedMs, a.budgetMs);
+                            }
+                    check(okB, L"NRS5 case B: 4K 59.94p NR Balanced, learned NR under-read: NR >= prior x size, FG off (3 rates, 2 presets)", dB);
+                    check(dA == L"x3n,x3n,x3n,x3n,x6n,x6n,x6n,x6n,x3n,x3n,x3n,x3n,x5n,x5n,x5n,x5n,x3n,x3n,x3n,x3n,x10n,x10n,x10n,x10n", L"NRS5 case A: 4K 23.976p NR Balanced: every store picks as the priors do (3 rates, 2 presets)", dA + L" |" + dAp);
+                    // NRS6: the NR floor only where the NR prior is measured (RTX 50); elsewhere a learned value x kNrLearnedUnderRead
+                    // (1.25), with none the prior x the size scale. 1.034 ms per Mpx at 8.2944 Mpx = 8.576 ms -> 10.72 (RTX 40 / RDNA3),
+                    // 12.0 on RTX 50 (the floor); no store: RTX 40 4.0 x 1.5 x 3 = 18.0, RDNA3 30 x 3 = 90.0 (the prior x the size)
+                    const Display d144{ L"4K HDR", 143.936, 3840, 2160, true };
+                    const Gpu g40 = Family(kRtx40, L"RTX 4090"), gr3 = Family(kRdna3, L"RX 7900");
+                    const Choice f50 = Decide(na, b60, d144, stores[2], {}), f40 = Decide(na, b60, d144, stores[2], g40), fr3 = Decide(na, b60, d144, stores[2], gr3);
+                    const Choice p40 = Decide(na, b60, d144, {}, g40), pr3 = Decide(na, b60, d144, {}, gr3);
+                    const double l4k = 1.034 * 3840.0 * 2160 / 1e6;
+                    check(f50.nr && std::abs(f50.nrCountedMs - 12.0) < 1e-9 && f40.nr && std::abs(f40.nrCountedMs - l4k * 1.25) < 1e-9 &&
+                          fr3.nr && std::abs(fr3.nrCountedMs - l4k * 1.25) < 1e-9 && std::abs(p40.nrCountedMs - 18.0) < 1e-9 && std::abs(pr3.nrCountedMs - 90.0) < 1e-9,
+                          L"NRS6 NR floor only on RTX 50 (measured prior); RTX 40 / RDNA3 plan learned x 1.25; no store: prior x size",
+                          std::format(L"RTX 50 {:.3f} RTX 40 {:.3f} RDNA3 {:.3f} (learned x1.25 {:.3f}) | priors RTX 40 {:.3f} RDNA3 {:.3f}", f50.nrCountedMs, f40.nrCountedMs, fr3.nrCountedMs, l4k * 1.25, p40.nrCountedMs, pr3.nrCountedMs));
+                    {   // NRS6 margin gate: FG beside NR needs kNrFgMargin4kMs x pixFg (2.5 ms at 4K) spare at every fit test, waived for the
+                        // running tier. RTX 40 (learned NR x 1.25), 4K 59.94p NR Balanced, 143.936 Hz, Prefer visuals: learned 0.75 ms per Mpx
+                        // (NR 7.78 ms): DLSS-G 2x 12.2 + 1 (fixed refresh) fits 14.18 without the margin, not with it -> x1; 0.60 (6.22 ms):
+                        // DLSS-G 2x 10.6 + 1 + 2.5 fits -> stays x2; 0.80 (x1 by the margin alone: 12.7 + 1 + 2.5 = 16.2 > 14.18 + the 1.5 tier hold)
+                        // with DLSS-G q0 2x running: waived -> x2 (only the waiver keeps it; the plan fits without the margin). Case A (23.976p) above: no pick changed by the margin.
+                        Costs run80 = store(0.80); run80.fgRunningMethod = int(FgMethod::Dlssg); run80.fgRunningQ = 0; run80.fgRunningMult = 2;
+                        const Choice m75 = Decide(na, b60, d144, store(0.75), g40), m60 = Decide(na, b60, d144, store(0.60), g40), w80 = Decide(na, b60, d144, run80, g40);
+                        check(m75.nr && m75.multiplier == 1 && m75.stoppedAt.find(L"beside NR needs 2.5 ms spare") != std::wstring::npos,
+                              L"NRS6 margin: FG beside NR that fits only without the 2.5 ms margin stays off (RTX 40, 4K 59.94p, 0.75/Mpx)",
+                              std::format(L"x{} {} {:.2f}/{:.2f} | {}", m75.multiplier, FgMethodLabel(m75.fgMethod), m75.predictedMs, m75.budgetMs, m75.stoppedAt.substr(0, 260)));
+                        check(m60.nr && m60.multiplier == 2 && m60.fgMethod == FgMethod::Dlssg,
+                              L"NRS6 margin: just outside (0.60/Mpx, margin fits) keeps DLSS-G 2x beside NR",
+                              std::format(L"x{} {} {:.2f}/{:.2f}", m60.multiplier, FgMethodLabel(m60.fgMethod), m60.predictedMs, m60.budgetMs));
+                        check(w80.nr && w80.multiplier == 2 && w80.fgMethod == FgMethod::Dlssg && w80.fgQuality == 0 && w80.predictedMs <= w80.budgetMs,
+                              L"NRS6 margin: waived for the running tier (DLSS-G q0 2x running at 0.80/Mpx keeps 2x)",
+                              std::format(L"x{} {} q{} {:.2f}/{:.2f}", w80.multiplier, FgMethodLabel(w80.fgMethod), w80.fgQuality, w80.predictedMs, w80.budgetMs));
+                    }
+                    {   // NRS7 (the user, 12-07): NR's own priority. Visuals (default): NR's work size never moves (FG goes x1 at 4K 59.94p, as NRS5);
+                        // Performance: the largest NR size step (native -> 1440p -> 1080p box) that keeps the multiplier the smallest step reaches,
+                        // before any multiplier step-down; a step above the running size needs kNrSizeUpSpareMs more (no tier hold / waiver);
+                        // Custom / an older core (the engine's own size: no user NR-size setting exists) never move.
+                        Settings nap = na; nap.nrPriority = NrPriority::Performance;
+                        auto nrPlanAt = [&](const Costs& k, const Gpu& gg, int size, double& ms) {   // what Decide counts for that size
+                            const double mpx = NrWorkMpx(3840, 2160, size);
+                            double l = 0;
+                            if (NrPlanMs(k, mpx, true, l)) ms = NrPriorMeasured(gg.family) ? std::max(l, 4.0 * NrSizeScale(mpx)) : l * kNrLearnedUnderRead;
+                            else ms = (gg.family == kRtx40 ? 6.0 : 4.0) * NrSizeScale(mpx);
+                        };
+                        bool okV = true, okP = true; std::wstring dV, dP;
+                        for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness })
+                            for (int k = 0; k < 3; ++k) {
+                                Settings sv = na; sv.preset = p; Settings sp = nap; sp.preset = p;
+                                const Choice v = Decide(sv, b60, d144, stores[k], {}), q = Decide(sp, b60, d144, stores[k], {});
+                                okV = okV && v.nr && v.multiplier == 1 && v.nrDials.size == kNrSizeNative && v.nrCountedMs >= 11.6;
+                                double want = 0; nrPlanAt(stores[k], Gpu{}, q.nrDials.size, want);
+                                okP = okP && q.nr && ((q.multiplier >= 2 && q.nrDials.size != kNrSizeNative) || (k > 0 && q.multiplier == 1 && q.nrDials.size == kNrSizeNative)) && std::abs(q.nrCountedMs - want) < 1e-6 &&
+                                      (q.multiplier == 1 || q.cleanNote.find(L"NR priority: performance") != std::wstring::npos);
+                                dV += std::format(L"{}{}/{} x{} {} {:.2f}", dV.empty() ? L"" : L"; ", int(p), k, v.multiplier, NrSizeLabel(v.nrDials.size), v.nrCountedMs);
+                                dP += std::format(L"{}{}/{} x{} {} {} nr {:.2f} (want {:.2f}) {:.1f}of{:.1f}", dP.empty() ? L"" : L"; ", int(p), k, q.multiplier, FgMethodLabel(q.fgMethod),
+                                                  NrSizeLabel(q.nrDials.size), q.nrCountedMs, want, q.predictedMs, q.budgetMs);
+                            }
+                        check(okV, L"NRS7 case B, NR priority Visuals: NR stays native, FG x1 (both presets, 3 stores, 143.936 Hz)", dV);
+                        check(okP, L"NRS7 case B, NR priority Performance: FG kept at 2x+ with a smaller NR work size, counted at that size (both presets, 3 stores)", dP);
+                        // largest that fits (RTX 40, learned x 1.25): a cheap 1440p class value fits 2x at 1440p -> 1440p, not the 1080p box;
+                        // a 4K value that fits 2x at native (0.60/Mpx, NRS6) -> native stays (never lowered when not needed)
+                        Costs c1440 = store(1.20); c1440.nrPerMpx[1][1] = c1440.nrPerMpx[1][0] = 0.5; c1440.nrLearnedAt[1][0] = c1440.nrLearnedAt[1][1] = true;
+                        c1440.nrAtMpx[1][0] = c1440.nrAtMpx[1][1] = 2560.0 * 1440 / 1e6;
+                        const Choice lg = Decide(nap, b60, d144, c1440, g40), ln = Decide(nap, b60, d144, store(0.60), g40);
+                        check(lg.multiplier == 2 && lg.nrDials.size == 5 && ln.multiplier == 2 && ln.nrDials.size == kNrSizeNative,
+                              L"NRS7 NR Performance takes the largest size that keeps 2x (1440p over the 1080p box; native when native fits)",
+                              std::format(L"1440p store x{} {} {:.2f} | 0.60 store x{} {} {:.2f}", lg.multiplier, NrSizeLabel(lg.nrDials.size), lg.nrCountedMs, ln.multiplier, NrSizeLabel(ln.nrDials.size), ln.nrCountedMs));
+                        // run time: the measured-cost re-plan (Decide with the in-session learned costs) while DLSS-G q0 2x runs at native and NR
+                        // measured 1.20/Mpx (RTX 40): Visuals -> FG x1 (the multiplier is the last rung, NR held); Performance -> 2x kept, NR smaller
+                        Costs over = store(0.90); over.nrPerMpx[1][1] = over.nrPerMpx[1][0] = 0.90; over.nrLearnedAt[1][0] = over.nrLearnedAt[1][1] = true; over.nrAtMpx[1][0] = over.nrAtMpx[1][1] = 2560.0 * 1440 / 1e6;   // a 4K-measured class never shrinks below its ms at smaller sizes (W4g), so measure the 1440p class\n                        over.fgRunningMethod = int(FgMethod::Dlssg); over.fgRunningQ = 0; over.fgRunningMult = 2; over.nrRunningSize = kNrSizeNative;
+                        const Choice ov = Decide(na, b60, d144, over, g40), op = Decide(nap, b60, d144, over, g40);
+                        check(ov.multiplier == 1 && ov.nrDials.size == kNrSizeNative && op.multiplier == 2 && op.fgMethod == FgMethod::Dlssg && op.nrDials.size != kNrSizeNative,
+                              L"NRS7 run time over budget: NR Visuals steps FG down (NR held); NR Performance lowers NR's size and keeps DLSS-G 2x",
+                              std::format(L"visuals x{} {} {:.2f}/{:.2f} | performance x{} {} {} {:.2f}/{:.2f}", ov.multiplier, NrSizeLabel(ov.nrDials.size), ov.predictedMs, ov.budgetMs,
+                                          op.multiplier, FgMethodLabel(op.fgMethod), NrSizeLabel(op.nrDials.size), op.predictedMs, op.budgetMs));
+                        // hysteresis: 0.55/Mpx (native fits 2x from scratch, < 1.5 ms spare) -> native; running 1440p 2x -> stays 1440p
+                        Costs hy = store(0.55); hy.fgRunningMethod = int(FgMethod::Dlssg); hy.fgRunningQ = 0; hy.fgRunningMult = 2; hy.nrRunningSize = 5;
+                        const Choice h0 = Decide(nap, b60, d144, store(0.55), g40), h1 = Decide(nap, b60, d144, hy, g40);
+                        check(h0.multiplier == 2 && h0.nrDials.size == kNrSizeNative && h1.multiplier == 2 && h1.nrDials.size == 5,
+                              L"NRS7 hysteresis: native needs 1.5 ms more spare above a running 1440p (stays 1440p; native from scratch)",
+                              std::format(L"fresh x{} {} {:.2f}/{:.2f} | running 1440p x{} {} {:.2f}/{:.2f}", h0.multiplier, NrSizeLabel(h0.nrDials.size), h0.predictedMs, h0.budgetMs,
+                                          h1.multiplier, NrSizeLabel(h1.nrDials.size), h1.predictedMs, h1.budgetMs));
+                        // the engine's own size (Custom; an older core): never moved by NR Performance
+                        Settings ncp = nc; ncp.nrPriority = NrPriority::Performance;
+                        const Choice cv = Decide(nc, b60, d144, {}, {}), cp = Decide(ncp, b60, d144, {}, {});
+                        Gpu gO; gO.nrDials = false;
+                        const Choice ov2 = Decide(na, b60, d144, {}, gO), op2 = Decide(nap, b60, d144, {}, gO);
+                        check(cp.multiplier == cv.multiplier && cp.nrCountedMs == cv.nrCountedMs && cp.predictedMs == cv.predictedMs &&
+                              op2.multiplier == ov2.multiplier && op2.nrCountedMs == ov2.nrCountedMs && op2.nrDials.size == ov2.nrDials.size,
+                              L"NRS7 the engine's own NR size (Custom, an older core) is never moved by NR priority Performance",
+                              std::format(L"custom x{} {:.2f} / x{} {:.2f} | old core x{} {:.2f} / x{} {:.2f}", cv.multiplier, cv.nrCountedMs, cp.multiplier, cp.nrCountedMs, ov2.multiplier, ov2.nrCountedMs, op2.multiplier, op2.nrCountedMs));
+                        check(ParseNrPriority(L"Performance", NrPriority::Visuals) == NrPriority::Performance && ParseNrPriority(L"visuals", NrPriority::Performance) == NrPriority::Visuals &&
+                              ParseNrPriority(L"x", NrPriority::Visuals) == NrPriority::Visuals && Settings{}.nrPriority == NrPriority::Visuals &&
+                              std::wstring(NrPriorityStr(NrPriority::Performance)) == L"Performance",
+                              L"NRS7 NrPriority: default Visuals; Visuals / Performance parse and print", L"");
+                        // info: case A (23.976p) under NR Performance (NR may shrink to gain a multiplier step: the orchestrator's call)
+                        std::wstring dAP;
+                        for (double hz : { 143.936, 119.88, 239.96 })
+                            for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness }) {
+                                const Display dd{ L"4K HDR", hz, 3840, 2160, true };
+                                Settings sp = nap; sp.preset = p;
+                                const Choice a = Decide(sp, a24, dd, {}, {});
+                                dAP += std::format(L"{}{:.0f}/{} x{} {}", dAP.empty() ? L"" : L"; ", hz, int(p), a.multiplier, NrSizeLabel(a.nrDials.size));
+                            }
+                        check(true, L"NRS7 info: case A 23.976p under NR priority Performance (priors)", dAP);
+                    }
+                }
+                {   // W4f: NR works on the SR output (SR -> NR): a 1080p source with SR to a 4K display plans a preset at 4K
+                    // (3x the 1080p prior; before W4f: x1); Custom (Realtime: the 4K output fits 1920x1080) and Sharper Off
+                    // (no SR: the source) unchanged; an old learned NrMs x the size scale at 4K (x3); a 720p source with SR to 4K, Custom: x1.
+                    // The size scale: 1080p..4K r^(ln3/ln4), linear above 4K, never below 1
+                    Settings nOff = na; nOff.sharper = kOff;
+                    const Choice sb = Decide(na, low1080, d4k, {}, {}), sc = Decide(nc, low1080, d4k, {}, {}), so = Decide(nOff, low1080, d4k, {}, {});
+                    const Choice sl = Decide(na, low1080, d4k, learned, {}), s7 = Decide(nc, s720, d4k, {}, {});
+                    // 720p on the 1080p display: SR to 2560x1440 (the target), NR at 1440p: Balanced 4 x 1.5778, the old NrMs
+                    // 3.992 x the size scale at 1440p, Custom 1920x1080 (x1) (NRS5: Decide plans a learned value never below the prior x the size scale: the default 4.0 here)
+                    Costs leg7; leg7.learnedNr = true; leg7.nrMs = 3.992;
+                    const Choice t7 = Decide(na, s720, d60, {}, {}), tl = Decide(na, s720, d60, leg7, {}), tc = Decide(nc, s720, d60, {}, {});
+                    const double k1440 = NrSizeScale(2560.0 * 1440 / 1e6), k4 = NrSizeScale(8.2944), k5 = NrSizeScale(5120.0 * 2880 / 1e6), k8 = NrSizeScale(7680.0 * 4320 / 1e6);
+                    check(sb.nr && sb.sr && sb.outW == 3840 && std::abs(sb.nrCountedMs - 3.0 * base1) < 1e-9 && sc.nr && std::abs(sc.nrCountedMs - base1) < 1e-9 &&
+                          so.nr && !so.sr && std::abs(so.nrCountedMs - base1) < 1e-9 && sl.nr && std::abs(sl.nrCountedMs - 5.0 * 3.0) < 1e-9 &&
+                          s7.nr && s7.sr && std::abs(s7.nrCountedMs - base1) < 1e-9 && std::abs(NrWorkMpx(3840, 2160, kNrSizeRealtime) - 2.0736) < 1e-9 &&
+                          std::abs(k1440 - std::pow(16.0 / 9.0, 0.7924812503605781)) < 1e-9 && std::abs(k4 - 3.0) < 1e-9 && std::abs(k5 - 3.0 * (64.0 / 9.0) / 4.0) < 1e-9 &&
+                          std::abs(k8 - 12.0) < 1e-9 && NrSizeScale(0.9216) == 1.0 &&
+                          t7.nr && t7.outH == 1440 && std::abs(t7.nrCountedMs - base1 * k1440) < 1e-9 && tl.nr && std::abs(tl.nrCountedMs - std::max(3.992, Costs{}.nrMs) * k1440) < 1e-9 &&
+                          tc.nr && std::abs(tc.nrCountedMs - base1) < 1e-9,
+                          L"W4f NR after SR: 1080p + SR to 4K + Balanced plans the 4K class (3x); Custom / Sharper Off / 720p Custom unchanged; 720p + SR to 1440p plans 1440p; size scale 1440p..8K",
+                          std::format(L"Balanced {:.4f} (sr {} {}x{}) Custom {:.4f} SR off {:.4f} (sr {}) learned {:.4f} 720p Custom {:.4f} | 720p->{}p Balanced {:.4f} old NrMs {:.4f} Custom {:.4f} | scale 1440p {:.4f} 4K {:.4f} 5K {:.4f} 8K {:.4f}",
+                                      sb.nrCountedMs, int(sb.sr), sb.outW, sb.outH, sc.nrCountedMs, so.nrCountedMs, int(so.sr), sl.nrCountedMs, s7.nrCountedMs,
+                                      t7.outH, t7.nrCountedMs, tl.nrCountedMs, tc.nrCountedMs, k1440, k4, k5, k8));
+                }
+                {   // W4g: a learned NR value planned in another work-size class scales its measured ms by the prior's size curve
+                    // (NrSizeCurve: NrSizeScale above 1080p, pixels at or below it), never below its measured ms
+                    auto eqg = [](double a, double b) { return std::abs(a - b) < 1e-4; };
+                    Costs c10; c10.nrLearnedAt[0][0] = true; c10.nrPerMpx[0][0] = 2.0; c10.nrAtMpx[0][0] = 2.0736;              // 1080p 4.1472 ms
+                    Costs c4k; c4k.nrLearnedAt[2][0] = true; c4k.nrPerMpx[2][0] = 10.0 / 8.2944; c4k.nrAtMpx[2][0] = 8.2944;     // 4K 10 ms
+                    Costs c7; c7.nrLearnedAt[0][0] = true; c7.nrPerMpx[0][0] = 1.5 / 0.9216; c7.nrAtMpx[0][0] = 0.9216;          // 720p 1.5 ms
+                    double v1 = 0, v2 = 0, v3 = 0, v4 = 0, v5 = 0;
+                    const bool b1 = NrPlanMs(c10, 3.6864, false, v1), b2 = NrPlanMs(c10, 33.1776, false, v2), b3 = NrPlanMs(c4k, 33.1776, false, v3);
+                    const bool b4 = NrPlanMs(c7, 3.6864, false, v4), b5 = NrPlanMs(c4k, 2.0736, false, v5);
+                    const double k14 = NrSizeScale(3.6864);
+                    check(b1 && eqg(v1, 4.1472 * k14) && b2 && eqg(v2, 4.1472 * 12.0) && b3 && eqg(v3, 40.0) && b4 && eqg(v4, 1.5 * k14 / (0.9216 / 2.0736)) &&
+                          b5 && eqg(v5, 10.0) && eqg(NrSizeCurve(0.9216), 0.9216 / 2.0736) && eqg(NrSizeCurve(2.0736), 1.0) && eqg(NrSizeCurve(8.2944), 3.0),
+                          L"W4g NR learned cross-class scale = the prior's size curve: 1080p -> 1440p x1.578, -> 8K x12; 4K -> 8K x4; 720p -> 1440p by pixels to 1080p then the curve; never below the measured ms",
+                          std::format(L"1080p 4.1472 -> 1440p {:.4f} 8K {:.4f} | 4K 10 -> 8K {:.4f} 1080p {:.4f} | 720p 1.5 -> 1440p {:.4f}", v1, v2, v3, v5, v4));
+                }
+                {   // W4g: mpv native's NR cut hold (pm::NrCutHost, d3d11_backend.cpp): pushcore's cumulative cut count, only increases;
+                    // a release is one-shot; NR at 1x (no count) holds until a new file; class back / Auto off end the hold
+                    const NrPreset pr = NrPreset::Balanced;
+                    NrCutHost h;
+                    const int s0 = h.Step(true, pr, 3, false, true);
+                    h.FeedCore(3); const int s1 = h.Step(true, pr, 1, false, true); const bool r1 = h.release;
+                    h.FeedCore(3); const int s2 = h.Step(true, pr, 1, false, true);
+                    h.FeedCore(4); const int s3 = h.Step(true, pr, 1, false, true); const bool t1 = h.TakeRelease(), t2 = h.TakeRelease();
+                    const int s4 = h.Step(true, pr, 1, false, false);   // released: stays off whatever runs
+                    NrCutHost n; n.FeedCore(5); const int n1 = n.Step(true, pr, 1, false, true);
+                    n.FeedCore(0); const int n2 = n.Step(true, pr, 1, false, true);   // a new core starts at 0: no cut
+                    n.FeedCore(1); const int n3 = n.Step(true, pr, 1, false, true);   // its first cut
+                    NrCutHost x; int xs = x.Step(true, pr, 1, false, true); for (int i = 0; i < 50; ++i) xs = x.Step(true, pr, 1, false, true);
+                    NrCutHost y; const int y1 = y.Step(true, pr, 1, false, true), y2 = y.Step(true, pr, 3, false, true);
+                    NrCutHost z; const int z1 = z.Step(true, pr, 1, false, true), z2 = z.Step(false, pr, 1, false, true);
+                    h.NewFile(); const bool fresh = h.hold.state == 0 && h.cuts == 0 && h.seen == 0 && !h.release;
+                    Source hs = low1080; hs.contentClass = 1; hs.nrCut = 1;
+                    Source hf = low1080; hf.contentClass = 1; hf.nrCut = 2;
+                    const Choice dh = Decide(na, hs, d60, {}, {}), df = Decide(na, hf, d60, {}, {});
+                    check(s0 == 0 && s1 == 1 && !r1 && s2 == 1 && s3 == 2 && t1 && !t2 && s4 == 2 && n1 == 1 && n2 == 1 && n3 == 2 && xs == 1 &&
+                          y1 == 1 && y2 == 0 && z1 == 1 && z2 == 0 && fresh && dh.nr && !df.nr,
+                          L"W4g mpv native NR cut hold: drawn + NR running holds on, the next counted cut switches off (one-shot release); a new core re-bases; no count (1x) holds; class back / Auto off / new file end it",
+                          std::format(L"{} {} {} {} rel {}{} {} | new core {} {} {} | 1x {} | back {} {} off {} {} | new file {} | Decide held {} '{}' off {} '{}'", s0, s1, s2, s3, int(t1), int(t2), s4,
+                                      n1, n2, n3, xs, y1, y2, z1, z2, int(fresh), int(dh.nr), dh.cleanNote, int(df.nr), df.cleanNote));
+                }
+                {   // W4h: the VapourSynth route's memo hold (NrMemoAsk / NrMemoStart; the held instance runs NrCutHost)
+                    const NrPreset pr = NrPreset::Balanced;
+                    bool sp[6] = {};
+                    const int a1 = NrMemoAsk(true, true, true, 5, 2, &sp[0]), a2 = NrMemoAsk(true, true, true, 5, -1);
+                    const int a3 = NrMemoAsk(true, true, true, 5, 1, &sp[1]), a4 = NrMemoAsk(true, true, true, 5, 0, &sp[2]);
+                    const int a5 = NrMemoAsk(true, false, true, 5, 2, &sp[3]), a6 = NrMemoAsk(true, true, false, 5, 2), a7 = NrMemoAsk(false, true, true, 5, 2), a8 = NrMemoAsk(true, true, true, -1, 2);
+                    const int m1 = NrMemoStart(1, 5, 5, true, -1), m2 = NrMemoStart(2, 5, 5, true, 0), m3 = NrMemoStart(1, 5, 6, true, -1), m4 = NrMemoStart(1, 5, 5, false, -1);
+                    const int m5 = NrMemoStart(1, -1, -1, true, -1), m6 = NrMemoStart(1, 5, 5, true, 0, &sp[4]), m7 = NrMemoStart(1, 5, 5, true, 1, &sp[5]);
+                    NrCutHost v; v.FeedCore(7); const int v1 = v.Step(true, pr, 1, false, true);           // first reading = the baseline
+                    v.FeedCore(7); const int v2 = v.Step(true, pr, 1, false, true);
+                    v.FeedCore(8); const int v3 = v.Step(true, pr, 1, false, true); const bool r1 = v.TakeRelease(), r2 = v.TakeRelease();
+                    const int v4 = v.Step(true, pr, 1, false, false);
+                    NrCutHost u; int us = 0; for (int i = 0; i < 60; ++i) us = u.Step(true, pr, 1, false, true);   // 1x: no cut count
+                    Source vh = low1080; vh.contentClass = 1; vh.nrCut = m1;
+                    Source vn = low1080; vn.contentClass = 1; vn.nrCut = m3;
+                    const Choice dh = Decide(na, vh, d60, {}, {}), dn = Decide(na, vn, d60, {}, {});
+                    check(a1 == 1 && !sp[0] && a2 == 1 && a3 == 0 && sp[1] && a4 == 0 && sp[2] && a5 == 0 && !sp[3] && a6 == 0 && a7 == 0 && a8 == 0 &&
+                          m1 == 1 && m2 == 2 && m3 == 0 && m4 == 0 && m5 == 0 && m6 == 0 && sp[4] && m7 == 1 && !sp[5] &&
+                          v1 == 1 && v2 == 1 && v3 == 2 && r1 && !r2 && v4 == 2 && us == 1 && dh.nr && !dn.nr,
+                          L"W4h VS NR memo hold: asked with 2 re-adds left (else the mid-shot switch-off, spent); kept for the same known file + NR Auto, a new file resets, no re-add left drops it; release at the first cut once; 1x holds",
+                          std::format(L"ask {} {} spent {} {} {}{} | no NR {} not off {} Auto off {} no file {} | start {} {} new file {} off {} no file {} left0 {}{} left1 {} | cut {} {} {} rel {}{} {} | 1x {} | Decide same file {} new file {}",
+                                      a1, a2, a3, a4, int(sp[1]), int(sp[2]), a5, a6, a7, a8, m1, m2, m3, m4, m5, m6, int(sp[4]), m7, v1, v2, v3, int(r1), int(r2), v4, us, int(dh.nr), int(dn.nr)));
+                }
+                // W4c: the learned NR cost by work size + temporal flag (NrWorkMpx / NrPlanMs), exact known answers
+                Costs leg; leg.learnedNr = true; leg.nrMs = 3.992;                         // the old key alone (this PC's value)
+                Costs same; same.nrLearnedAt[2][1] = true; same.nrPerMpx[2][1] = 2.5;      // 4K temporal-on measured
+                Costs off1; off1.nrLearnedAt[0][0] = true; off1.nrPerMpx[0][0] = 2.0;      // 1080p temporal-off only
+                Costs off4; off4.nrLearnedAt[2][0] = true; off4.nrPerMpx[2][0] = 2.0;      // 4K temporal-off only
+                Costs both = leg; both.nrLearnedAt[0][0] = true; both.nrPerMpx[0][0] = 1.0; // the new slot wins over the old key
+                double m1 = 0, m2 = 0, m3 = 0, m4 = 0, m5 = 0, m6 = 0; bool none = true;
+                const bool k1 = NrPlanMs(same, 8.2944, true, m1), k2 = NrPlanMs(off1, 8.2944, true, m2), k3 = NrPlanMs(off4, NrWorkMpx(1280, 720, kNrSizeRealtime), false, m3);
+                const bool k4 = NrPlanMs(same, 2.0736, false, m4), k5 = NrPlanMs(both, 2.0736, false, m5), k6 = NrPlanMs(leg, 2.0736, true, m6);
+                { double z = 0; none = !NrPlanMs(Costs{}, 8.2944, true, z); }
+                const Choice g4 = Decide(na, low4k, d4k, leg, {}), gc = Decide(nc, low4k, d4k, leg, {}), go = Decide(na, low4k, d4k, leg, gOld);
+                auto eq = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+                check(eq(NrWorkMpx(3840, 2160, kNrSizeRealtime), 2.0736) && eq(NrWorkMpx(3840, 2160, kNrSizeNative), 8.2944) && eq(NrWorkMpx(1280, 720, kNrSizeRealtime), 0.9216) &&
+                      eq(NrWorkMpx(2560, 1080, kNrSizeRealtime), 1920.0 * 810 / 1e6) && NrCostClass(8.2944) == 2 && NrCostClass(0.9216) == 0 && NrCostClass(3.6864) == 1 &&
+                      k1 && eq(m1, 20.736) && k2 && eq(m2, 4.1472 * 3.0) && k3 && eq(m3, 16.5888) && k4 && eq(m4, 2.5 * 8.2944) && k5 && eq(m5, 2.0736) && k6 && eq(m6, 3.992) && none &&
+                      g4.nr && eq(g4.nrCountedMs, std::max(3.992, Costs{}.nrMs) * 3.0) && gc.nr && eq(gc.nrCountedMs, std::max(3.992, Costs{}.nrMs)) && go.nr && eq(go.nrCountedMs, std::max(3.992, Costs{}.nrMs)) &&
+                      NrCostSlotName(2, true) == L"NrMpx-2160-t1" && NrCostSlotName(0, false) == L"NrMpx-1080-t0",
+                      L"W4c NR learned cost by work size + temporal: same class per Mpx (at / above the class size), another class by the size curve (W4g) never below it, temporal-off stands in for on (not modelled), old NrMs = 1080p temporal-off",
+                      std::format(L"same {:.4f} 1080->4K {:.4f} 4K->720p {:.4f} t1->t0 {:.4f} new>old {:.4f} old t1 {:.4f} | plan 4K preset {:.4f} custom {:.4f} old core {:.4f} (x{} {:.2f}/{:.2f} ms)",
+                                  m1, m2, m3, m4, m5, m6, g4.nrCountedMs, gc.nrCountedMs, go.nrCountedMs, g4.multiplier, g4.predictedMs, g4.budgetMs));
+                // W4d: the same-class branch never plans below the class (old NrMs never below itself; HEAD 58bac9e counted a 720p
+                // plan at 1.774 ms from NrMs 3.992). A new slot measured below its class size plans ABOVE its measurement (known over-count)
+                double f1 = 0, f2 = 0, f3 = 0;
+                Costs sub; sub.nrLearnedAt[0][0] = true; sub.nrPerMpx[0][0] = 1.5 / 0.9216;   // a 720p graph measured at 1.5 ms
+                const bool q1 = NrPlanMs(leg, 0.9216, false, f1), q2 = NrPlanMs(off1, 0.9216, false, f2), q3 = NrPlanMs(sub, 0.9216, false, f3);
+                Settings ncOff = nc; ncOff.sharper = kOff;   // W4f: 720p-size plans (no SR: NR works on the source)
+                const Choice h7 = Decide(naOff, s720, d60, leg, {}), hc = Decide(ncOff, s720, d60, leg, {});
+                check(q1 && eq(f1, 3.992) && q2 && eq(f2, 2.0 * 2.0736) && q3 && eq(f3, 1.5 / 0.9216 * 2.0736) && h7.nr && eq(h7.nrCountedMs, std::max(3.992, Costs{}.nrMs)) && hc.nr && eq(hc.nrCountedMs, std::max(3.992, Costs{}.nrMs)),
+                      L"W4d NR learned cost floor: a plan below its class size never counts below the class (old NrMs 3.992 at 720p = 3.992); a 720p-measured value WITHOUT a stored size (older key) over-counts x2.25 (W4e stores the size)",
+                      std::format(L"old 720p {:.4f} new 1080p-slot at 720p {:.4f} 720p-measured 1.5 ms plans {:.4f} | Decide 720p preset {:.4f} custom {:.4f}", f1, f2, f3, h7.nrCountedMs, hc.nrCountedMs));
+                // W4d: the 8 NrMpx slots round-trip through the store (pure Values map): at / below the prior per Mpx trusted at once,
+                // above it untrusted after one session (plain value removed, history kept)
+                {
+                    learned::Values v; learned::Reset(v, L"gpu");
+                    const uint32_t s1 = learned::BeginSession(v);
+                    Costs c1; learned::LoadCosts(v, s1, c1);
+                    learned::SaveSession(v, s1, { { L"NrMpx-2160-t1", 1.5 }, { L"NrMpx-1080-t0", 1.2 }, { L"NrMpx-1440-t0", 3.0 } }, c1);
+                    const uint32_t s2 = learned::BeginSession(v);
+                    Costs c2; learned::LoadCosts(v, s2, c2);
+                    int named = 0;
+                    for (auto& sl : learned::Slots(c2)) if (sl.name.rfind(L"NrMpx-", 0) == 0) ++named;
+                    bool all = true;
+                    for (int i = 0; i < kNrCostClasses; ++i)
+                        for (int t = 0; t < 2; ++t) {
+                            int k = 0; for (auto& sl : learned::Slots(c2)) if (sl.name == NrCostSlotName(i, t != 0)) ++k;
+                            all = all && k == 1;
+                        }
+                    check(named == 8 && all && c2.nrLearnedAt[2][1] && eq(c2.nrPerMpx[2][1], 1.5) && c2.nrLearnedAt[0][0] && eq(c2.nrPerMpx[0][0], 1.2) && !c2.nrLearnedAt[1][0] &&
+                          learned::Get(v, L"NrMpx-2160-t1") == L"1.5000" && learned::Get(v, L"NrMpx-1440-t0").empty() && !learned::Get(v, L"NrMpx-1440-t0.h").empty(),
+                          L"W4d store: the NrMpx-<h>-t<0|1> slots round-trip (SaveSession -> LoadCosts); above the prior per Mpx untrusted after one session",
+                          std::format(L"slots {} each once {} | 2160-t1 {} {:.4f} 1080-t0 {} {:.4f} 1440-t0 learned {} plain '{}' h '{}'", named, int(all), int(c2.nrLearnedAt[2][1]), c2.nrPerMpx[2][1],
+                                      int(c2.nrLearnedAt[0][0]), c2.nrPerMpx[0][0], int(c2.nrLearnedAt[1][0]), learned::Get(v, L"NrMpx-1440-t0"), learned::Get(v, L"NrMpx-1440-t0.h")));
+                }
+                // W4e: the learned NR value keeps its measured work size (nrAtMpx): plan = per Mpx x the plan's size, never below the
+                // measured ms; a value without a stored size (an older key) keeps the W4d class floor
+                {
+                    double e1 = 0, e2 = 0, e3 = 0, e4 = 0, e5 = 0, e6 = 0;
+                    Costs at7; at7.nrLearnedAt[0][0] = true; at7.nrPerMpx[0][0] = 1.5 / 0.9216; at7.nrAtMpx[0][0] = 0.9216;   // 720p measured 1.5 ms
+                    const bool r1 = NrPlanMs(at7, 0.9216, false, e1), r2 = NrPlanMs(at7, 2.0736, false, e2), r3 = NrPlanMs(at7, NrWorkMpx(854, 480, kNrSizeRealtime), false, e3);
+                    const bool r4 = NrPlanMs(at7, 8.2944, false, e4), r5 = NrPlanMs(sub, 0.9216, false, e5), r6 = NrPlanMs(leg, 0.9216, false, e6);
+                    check(r1 && eq(e1, 1.5) && r2 && eq(e2, 3.375) && r3 && eq(e3, 1.5) && r4 && eq(e4, 10.125) && r5 && eq(e5, 3.375) && r6 && eq(e6, 3.992),
+                          L"W4e NR measured size: a value kept with its measured work size plans per Mpx x the plan's size, never below its measured ms (720p 1.5 ms -> 720p 1.5, 1080p 3.375); no stored size = the W4d class floor",
+                          std::format(L"720p {:.4f} 1080p {:.4f} 480p {:.4f} 4K {:.4f} | no size 720p {:.4f} old NrMs 720p {:.4f}", e1, e2, e3, e4, e5, e6));
+                }
+                // W4e: the size round-trips through the store, paired by session with the value Resolve picks (not the lowest size);
+                // an older key (value history only) loads without a size
+                {
+                    auto close3 = [](double a, double b) { return std::abs(a - b) < 1e-3; };
+                    learned::Values v; learned::Reset(v, L"gpu");
+                    const uint32_t s1 = learned::BeginSession(v);
+                    Costs c1; learned::LoadCosts(v, s1, c1);
+                    learned::SaveSession(v, s1, { { L"NrMpx-1080-t0", 1.5 / 0.9216 }, { L"NrAtMpx-1080-t0", 0.9216 } }, c1);
+                    const uint32_t s2 = learned::BeginSession(v);
+                    Costs c2; const int n2 = learned::LoadCosts(v, s2, c2);
+                    double p2 = 0; const bool b2 = NrPlanMs(c2, 0.9216, false, p2);
+                    const std::wstring plain2 = learned::Get(v, L"NrAtMpx-1080-t0");
+                    learned::SaveSession(v, s2, { { L"NrMpx-1080-t0", 1.0 }, { L"NrAtMpx-1080-t0", 2.0736 } }, c2);
+                    const uint32_t s3 = learned::BeginSession(v);
+                    Costs c3; learned::LoadCosts(v, s3, c3);
+                    learned::Values o; learned::Reset(o, L"gpu");
+                    const uint32_t o1 = learned::BeginSession(o);
+                    o[L"NrMpx-1080-t0.h"] = std::format(L"{}:1.6276", o1);
+                    const uint32_t o2 = learned::BeginSession(o);
+                    Costs co; learned::LoadCosts(o, o2, co);
+                    double po = 0; const bool bo = NrPlanMs(co, 0.9216, false, po);
+                    check(n2 == 1 && c2.nrLearnedAt[0][0] && eq(c2.nrAtMpx[0][0], 0.9216) && plain2 == L"0.9216" && b2 && close3(p2, 1.5) &&
+                          c3.nrLearnedAt[0][0] && eq(c3.nrPerMpx[0][0], 1.0) && eq(c3.nrAtMpx[0][0], 2.0736) && learned::Get(v, L"NrAtMpx-1080-t0") == L"2.0736" &&
+                          co.nrLearnedAt[0][0] && co.nrAtMpx[0][0] == 0 && bo && close3(po, 3.375) && learned::Get(o, L"NrAtMpx-1080-t0").empty(),
+                          L"W4e store pair: the measured size round-trips with its value (same session as the value picked, not the lowest size); an older key loads with no size (class floor)",
+                          std::format(L"s2 trusted {} at {:.4f} plain '{}' plan 720p {:.4f} | s3 {:.4f} at {:.4f} plain '{}' h '{}' | old key at {:.4f} plan 720p {:.4f}", n2, c2.nrAtMpx[0][0], plain2, p2,
+                                      c3.nrPerMpx[0][0], c3.nrAtMpx[0][0], learned::Get(v, L"NrAtMpx-1080-t0"), learned::Get(v, L"NrAtMpx-1080-t0.h"), co.nrAtMpx[0][0], po));
+                }
+            }
+            {   // W3b: NR Auto x 4 presets x measured classes {0, 1, 1+CG, 2, 3, 4} through Decide: on / nrAuto / dials / note;
+                // hand-drawn (1, not CG) only for Maximum; the pinned Animation setting (Off / On) never changes it
+                bool ok = true; std::wstring bad;
+                struct K { int c; bool cg; };
+                for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum })
+                    for (K k : { K{ 0, false }, K{ 1, false }, K{ 1, true }, K{ 2, false }, K{ 3, false }, K{ 4, false } }) {
+                        Source sc = low1080; sc.contentClass = k.c; sc.contentCg = k.cg; sc.contentConf = k.c ? 0.9f : 0.0f;
+                        const bool want = !(k.c == 1 && !k.cg && p != NrPreset::Maximum);
+                        const NrAutoChoice pick = NrAutoPick(p, k.c, k.cg);
+                        const std::wstring note = want ? std::format(L"on, {} ({})", NrPresetStr(p), pick.why) : std::format(L"off, {}: {}", NrPresetStr(p), pick.why);
+                        for (int anim : { kAuto, kOff, 1 }) {
+                            Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = p; sa.animation = anim;
+                            const Choice c = Decide(sa, sc, d60, {}, {});
+                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true);
+                            const NrDials d = NrPresetDials(p);
+                            const bool fillOk = want ? (cs.extMask & PUSHCORE_EXT_NR_DIALS) && cs.nrIntensity == d.intensity && cs.nrTone == d.tone &&
+                                                       cs.nrStructure == d.structure && cs.nrSkin == d.skin && cs.nrResidualTotal == d.residual &&
+                                                       cs.nrSize == uint32_t(d.size) && cs.nrTemporal == (d.temporal ? 1u : 0u)
+                                                     : cs.extMask == 0;
+                            const bool one = c.nr == want && c.nrAuto == want && (!want || c.nrDials == d) && c.cleanNote == note && fillOk;
+                            if (!one && bad.empty()) bad = std::format(L"{} class {}{} anim {}: nr {} note '{}'", NrPresetStr(p), k.c, k.cg ? L"+CG" : L"", anim, int(c.nr), c.cleanNote);
+                            ok = ok && one;
+                        }
+                    }
+                check(ok, L"NR Auto: 4 presets x 6 measured classes x 3 Animation pins -> on/off, dials, note, pushcore fill", bad);
+            }
+            fails += W3cCutHoldRows(low1080, d60);   // its own frame (main's stack is near its limit)
         }
         wprintf(L"  vendor paths: %d failed\n", fails);
     }
@@ -1209,8 +2061,97 @@ int main()
                 check(ok, L"DirectML VFG: AMD / Intel / other with the capability: VFG right before PushFlow, the rest unchanged");
                 check(sens, L"DirectML VFG: without the capability no VFG rung (sensitivity arm); at most 8x off NVIDIA");
                 bool nv = true;
-                for (uint32_t f : { kRtx50, kRtx40, kRtx30, kRtx20, kGtx }) { Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg; nv = nv && FgOrder(a) == FgOrderFamily(a) && FgOrder(b) == FgOrderFamily(b); }
-                check(nv && MaxMultiplier(FgMethod::Vfg, Family(kRtx50, L"x")) == VfgCeiling() && VfgCeiling() > 8, L"DirectML VFG: NVIDIA orders and VFG ceiling unchanged (above 8x, sensitivity arm)");
+                for (uint32_t f : { kRtx50, kRtx40, kRtx30 }) { Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg; nv = nv && FgOrder(a) == FgOrderFamily(a) && FgOrder(b) == FgOrderFamily(b) && b.nativeVfg() && !DmlVfg(FgMethod::Vfg, b); }
+                check(nv && MaxMultiplier(FgMethod::Vfg, Family(kRtx50, L"x")) == VfgCeiling() && VfgCeiling() > 8, L"DirectML VFG: RTX 30 / 40 / 50 orders and native VFG ceiling unchanged (above 8x, sensitivity arm)");
+                {   // P832: RTX 20 and GTX (no native VFG) with the capability: DirectML VFG right after DLSS-G, before PushFlow; 8x; q 1..2; label
+                    bool nn = true;
+                    for (uint32_t f : { kRtx20, kGtx }) {
+                        Gpu a = Family(f, L"x"), b = a; b.available |= 1u << kCapVfg;
+                        std::vector<FgMethod> o = FgOrder(b); const std::vector<FgMethod> base = FgOrder(a);
+                        const auto v = std::find(o.begin(), o.end(), FgMethod::Vfg);
+                        nn = nn && !b.nativeVfg() && b.nvidia() && v != o.end() && v != o.begin() && v[-1] == FgMethod::Dlssg && v + 1 != o.end() && v[1] == FgMethod::PushFlow
+                             && std::erase(o, FgMethod::Vfg) == 1 && o == base && std::find(base.begin(), base.end(), FgMethod::Vfg) == base.end()
+                             && MaxMultiplier(FgMethod::Vfg, b) == 8 && DmlVfg(FgMethod::Vfg, b) && RunQuality(FgMethod::Vfg, 0, b) == 1 && RunQuality(FgMethod::Vfg, 5, b) == 2
+                             && std::wstring(FgMethodLabel(FgMethod::Vfg, b)) == L"DirectML VFG (Experimental)";
+                    }
+                    check(nn, L"DirectML VFG (P832): RTX 20 / GTX with the capability: VFG right after DLSS-G, before PushFlow, 8x, quality 1..2, DirectML label; none without it");
+                    // P832 blind spot: RTX 20 with DLSS-G, RTX VSR and DirectML VFG: Prefer visuals keeps the DLSS-G pick and RTX VSR's level
+                    Gpu r0 = Family(kRtx20, L"NVIDIA GeForce RTX 2080 Ti"); r0.available |= (1u << kCapDlssg) | (1u << kCapRtxVsr); r0.reason[kCapRtxVsr].clear();
+                    Gpu r1 = r0; r1.available |= 1u << kCapVfg;
+                    const Choice c0 = Decide({}, film, d144, cold, r0), c1 = Decide({}, film, d144, cold, r1);
+                    check(c0.fgMethod == FgMethod::Dlssg && c0.multiplier >= 2 && c1.fgMethod == c0.fgMethod && c1.multiplier == c0.multiplier && c1.srLevel == c0.srLevel && c1.sr == c0.sr,
+                          L"DirectML VFG (P832): RTX 20 DLSS-G pick and RTX VSR level kept with VFG on",
+                          std::format(L"(off {} {}x L{}, on {} {}x L{}) {} | {}", FgMethodLabel(c0.fgMethod), c0.multiplier, c0.srLevel, FgMethodLabel(c1.fgMethod), c1.multiplier, c1.srLevel, c0.smootherNote, c1.smootherNote));
+                    // P837: the guard's own row. Without it the Prefer visuals VFG block runs on the DLSS-G pick (DLSS-G stays first in
+                    // the order, so VFG never becomes the pick there) and reverts with "VFG ... cannot reach 2x at any RTX VSR level" in
+                    // the stop note; with it the plan and its note are the VFG-off ones. Also with a fast VFG cost (VFG would fit at 2x)
+                    Costs fastVfg = cold; for (auto& v : fastVfg.vfgMedium) v = 0.01; for (auto& v : fastVfg.vfgHigh) v = 0.01;
+                    bool gd = c1.stoppedAt == c0.stoppedAt && c1.qualityNote == c0.qualityNote;
+                    const Choice f0 = Decide({}, film, d144, fastVfg, r0), f1 = Decide({}, film, d144, fastVfg, r1);
+                    gd = gd && f0.fgMethod == FgMethod::Dlssg && f0.multiplier >= 2 && f1.fgMethod == f0.fgMethod && f1.multiplier == f0.multiplier && f1.srLevel == f0.srLevel && f1.stoppedAt == f0.stoppedAt;
+                    check(gd, L"DirectML VFG (P837): RTX 20 Prefer visuals with a DLSS-G 2x+ pick: VFG on leaves the plan and its stop note as with VFG off (guard row)",
+                          std::format(L"off: {} | on: {} | fast VFG on: {} {}x | {}", c0.stoppedAt, c1.stoppedAt, FgMethodLabel(f1.fgMethod), f1.multiplier, f1.stoppedAt));
+                  {   // P837 (item 4, pick b): RX 9000 with FSR 4 FG: FSR 4 FG at 2x unless an earlier method reaches a higher multiplier.
+                    // The arm without kCapFsr4Fg is the old pick (the capability only changes the label elsewhere: sensitivity arm)
+                    int nI = 0, nII = 0, nIII = 0, nV = 0, nPin = 0; bool okR = true, okOther = true, okPin = true;
+                    std::wstring bad;
+                    const Display dRows[] = { d60, d144, d120, d4k };
+                    for (const Display& dd : dRows) for (double card : { 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0 }) for (int big = 0; big < 2; ++big) for (int vfgCap = 0; vfgCap < 2; ++vfgCap) {
+                        const Source sp{ big ? 3840u : 1920u, big ? 2160u : 1080u, 23.976, false, 0.5 };
+                        Costs cc; cc.card = card;
+                        Gpu on = Family(kRdna4, L"AMD Radeon RX 9070 XT"); if (vfgCap) on.available |= 1u << kCapVfg;
+                        Gpu off = on; off.available &= ~(1u << kCapFsr4Fg);
+                        for (int pre = 0; pre < 2; ++pre) {
+                            const Settings st = pre ? Ladder() : Settings{};
+                            const Choice a = Decide(st, sp, dd, cc, on), o = Decide(st, sp, dd, cc, off);
+                            Settings fo = st; fo.fgMethod = FgMethod::Fsr;   // what FSR alone reaches here
+                            const Choice fs = Decide(fo, sp, dd, cc, off);
+                            const bool fsr2 = fs.fgMethod == FgMethod::Fsr && fs.multiplier >= 2;
+                            bool row = true;
+                            if (o.multiplier > 2) { row = a.fgMethod == o.fgMethod && a.multiplier == o.multiplier; if (row && o.fgMethod != FgMethod::Fsr) ++nII; }   // (ii)
+                            else if (o.fgMethod == FgMethod::Vfg && o.multiplier == 2) {   // (v) P841: a VFG 2x pick (DirectML VFG / VFG-EMA) stays VFG
+                                row = a.fgMethod == o.fgMethod && a.multiplier == o.multiplier && a.srLevel == o.srLevel;
+                                if (row && fsr2) ++nV;   // counted only where FSR alone reaches 2x (where the give-way could act)
+                            }
+                            else if (fsr2) {   // (i) / (iii): FSR 4 FG at 2x
+                                row = a.fgMethod == FgMethod::Fsr && a.multiplier == 2;
+                                if (row && o.fgMethod != FgMethod::Fsr) { if (dd.refreshHz < 3 * 23.976) ++nI; else ++nIII; }
+                            } else row = a.fgMethod == o.fgMethod && a.multiplier == o.multiplier;
+                            if (!row && bad.empty()) bad = std::format(L"{:.0f} Hz card {} {} vfg {} {}: now {} {}x, old {} {}x, FSR alone {} {}x | {}", dd.refreshHz, card, big ? L"2160p" : L"1080p", vfgCap,
+                                                                      pre ? L"smoothness" : L"visuals", FgMethodLabel(a.fgMethod, on), a.multiplier, FgMethodLabel(o.fgMethod, off), o.multiplier,
+                                                                      FgMethodLabel(fs.fgMethod, off), fs.multiplier, a.stoppedAt);
+                            okR = okR && row;
+                            // a pinned multiplier (3x) or a pinned method never becomes FSR 4 FG at 2x
+                            Settings p3 = st; p3.smoother = 3; Settings pmeth = st; pmeth.fgMethod = FgMethod::PushFlow;
+                            const Choice ap = Decide(p3, sp, dd, cc, on), op = Decide(p3, sp, dd, cc, off), am = Decide(pmeth, sp, dd, cc, on), om = Decide(pmeth, sp, dd, cc, off);
+                            const bool pinRow = ap.fgMethod == op.fgMethod && ap.multiplier == op.multiplier && !(ap.fgMethod == FgMethod::Fsr && ap.multiplier == 2 && op.multiplier >= 3)
+                                                && am.fgMethod == om.fgMethod && am.multiplier == om.multiplier;
+                            okPin = okPin && pinRow; if (pinRow && op.multiplier >= 3) ++nPin;
+                        }
+                        // (iv) other families: the capability (forced on) changes nothing
+                        for (uint32_t f : { kRdna3, kRdna2, kIntel, kRtx50 }) {
+                            Gpu g0 = Family(f, L"x"), g1 = g0; g1.available |= 1u << kCapFsr4Fg;
+                            const Choice b0 = Decide({}, sp, dd, cc, g0), b1 = Decide({}, sp, dd, cc, g1);
+                            okOther = okOther && b0.fgMethod == b1.fgMethod && b0.multiplier == b1.multiplier && b0.stoppedAt == b1.stoppedAt;
+                        }
+                    }
+                    check(okR && nI > 0, L"RX 9000 FSR 4 FG first (P837): (i) where 2x is the most the display takes, FSR 4 FG 2x instead of the old 2x pick", std::format(L"{} rows; {}", nI, bad));
+                    check(okR && nII > 0, L"RX 9000 FSR 4 FG first (P837): (ii) a method reaching 3x+ keeps its pick", std::format(L"{} rows", nII));
+                    check(okR && nIII > 0, L"RX 9000 FSR 4 FG first (P837): (iii) a 3x+ display where nothing reaches above 2x: FSR 4 FG 2x", std::format(L"{} rows", nIII));
+                    check(okOther, L"RX 9000 FSR 4 FG first (P837): (iv) RX 7000 / RX 6000 / Intel / RTX 50 unchanged with the capability forced on");
+                    check(okR && nV > 0, L"RX 9000 FSR 4 FG first (P841): (v) a VFG 2x pick (DirectML VFG / VFG-EMA) stays VFG; the fidelity re-measure decides FSR 4 FG vs VFG",
+                          std::format(L"{} rows; (i) {} (iii) {}; {}", nV, nI, nIII, bad));
+                    check(okPin && nPin > 0, L"RX 9000 FSR 4 FG first (P837): a pinned 3x or a pinned method is never turned into FSR 4 FG at 2x", std::format(L"{} pinned 3x+ rows", nPin));
+                  }
+                    // the pushcore decision (dmlvfg_caps.h): NVIDIA RTX 20 / GTX route (allow-list), RTX 30 / 40 / 50 refused, AMD unchanged
+                    namespace dv = pushmpc::dmlvfg;
+                    const dv::Files all{ true, true, true, true };
+                    bool dr = true;
+                    for (uint32_t fam : { 4u, 5u }) { const dv::Decision d = dv::Decide(0x10DE, false, all, false, true, !dv::NvidiaNoNativeVfg(0x10DE, fam)); dr = dr && d.route && d.hardware && d.available; }
+                    for (uint32_t fam : { 0u, 1u, 2u, 3u }) { const dv::Decision d = dv::Decide(0x10DE, false, all, false, true, !dv::NvidiaNoNativeVfg(0x10DE, fam)); dr = dr && !d.route && !d.hardware && !d.available; }
+                    dr = dr && dv::Decide(0x1002, false, all, false, true, false).available && !dv::NvidiaNoNativeVfg(0x1002, 4u) && !dv::Decide(0x10DE, true, all, false, true, false).route;
+                    check(dr, L"DirectML VFG (P832): pushcore decision: NVIDIA RTX 20 / GTX route, RTX 30 / 40 / 50 and unknown NVIDIA refused, AMD routes, software refused");
+                }
                 bool m8 = true;   // what Auto decides with the capability on / off (findings: the cost prior off NVIDIA is NVIDIA's)
                 for (uint32_t f : { kRdna4, kRdna2, kIntel }) for (int cap = 0; cap < 2; ++cap) {
                     Gpu gg = Family(f, f == kRdna4 ? L"AMD Radeon RX 9070 XT" : f == kRdna2 ? L"AMD Radeon RX 6600" : L"Intel Arc B580");
@@ -1263,6 +2204,7 @@ int main()
                 for (uint32_t f : { kRtx50, kRtx40, kRtx30, kRtx20, kGtx, kFamUnknown }) for (int lite = 0; lite < 2; ++lite)
                     for (FgMethod m : { FgMethod::Vfg, FgMethod::Dlssg, FgMethod::PushFlow, FgMethod::Fsr })
                         for (FgQuality q : { FgQuality::Auto, FgQuality::Low, FgQuality::Medium, FgQuality::High }) {
+                            if ((f == kRtx20 || f == kGtx) && m == FgMethod::Vfg) continue;   // P832: DirectML VFG there (its own rows)
                             Gpu gg = Family(kRtx50, L"x"); gg.family = f; if (!lite) gg.available &= ~(1u << kCapDlssgLite);
                             const Tiers a = TiersOf(m, q, gg), b = TiersOf(m, q, gg.has(kCapDlssgLite));
                             nvId = nvId && a.base == b.base && a.upgrade == b.upgrade && a.fallback == b.fallback && RunQuality(m, 0, gg) == 0 && !DmlVfg(m, gg);
@@ -2065,6 +3007,31 @@ int main()
                           L"flip damping (P508): a steady load the fast model absorbs: after the first return, at most 1 return per 30 s (>= 3 returns seen), no FG step",
                           std::format(L"120 s: returns new {} at {}(transitions {}); old rule {} at {}(transitions {}); factor 2: {} at {}(worst 30 s after the first: {})",
                               rn.size(), retStr(rn), flips(sNew, 0, 480), ro.size(), retStr(ro), flips(sOld, 0, 480), r2v.size(), retStr(r2v), worst30(r2v)));
+                    // P613 (P607 carried 2): time to the swap from the REAL replay trace: live(t) = the level sent at window 4t is rung 2 or an FG
+                    // step (the filter's liveOn), 1 s ticks into LiveRungAccum + Rung2SwapLatch (no swap open); oldRule = zeroed whenever off
+                    auto swapAt = [](const std::vector<int>& tr, bool oldRule) {
+                        LiveAccum acc; bool latched = false;
+                        for (int t = 0; 4 * t < int(tr.size()); ++t) {
+                            const bool lv = tr[size_t(4 * t)] != 0;
+                            acc = LiveRungAccum(acc, lv, t ? 1000.0 : 0.0, false);
+                            if (oldRule && !lv) acc.onMs = 0.0;
+                            latched = Rung2SwapLatch(latched, lv, acc.onMs, false, -1.0, false);
+                            if (latched) return t;
+                        }
+                        return -1; };
+                    const int aNew = swapAt(sNew, false), aOld = swapAt(sNew, true);
+                    check(aNew >= 12 && aNew < 112 && (aOld < 0 || aNew <= aOld),
+                          L"P613 T-A time to swap on the P508 12:100:20 replay (120 s): the summed live time swaps while the load runs, never later than the old rule",
+                          std::format(L"swap at {} s (old reset-on-off rule: {}){}", aNew, aOld, aNew == aOld ? L"; same tick: this trace does not discriminate (T-B does)" : L""));
+                    // T-B recurring: the real 12:3:20 trace (one short rung-2 visit) 3x back to back (60 s each; the gap > 30 s resets P508 anyway)
+                    std::vector<int> rec3; for (int rep = 0; rep < 3; ++rep) rec3.insert(rec3.end(), i3.begin(), i3.end());
+                    int v1end = 0; for (size_t i = 0; i < i3.size(); ++i) if (i3[i]) v1end = int(i / 4);
+                    int dwell = 0; for (size_t i = 0; i < i3.size(); i += 4) dwell += i3[i] != 0;
+                    const int bNew = swapAt(rec3, false), bOld = swapAt(rec3, true);
+                    check(bNew > v1end && bNew < 180, L"P613 T-B a recurring real load (the 12:3:20 replay every 60 s): the summed live time swaps on a later visit",
+                          std::format(L"live per visit {} s (1 s ticks), 1st visit ends {} s; swap at {} s (old rule {})", dwell, v1end, bNew, bOld));
+                    check(!(bOld > v1end && bOld < 180), L"P613 T-B sensitivity: the old reset-on-off rule never swaps on the recurring load (row FAILS)",
+                          std::format(L"old rule {}", bOld));
                 }
                 const int p1 = firstAt(fPer, 1), endPer = lastNonZero(fPer);
                 bool perStays = p1 >= 0; for (int i = p1; perStays && i < 88; ++i) perStays &= fPer[size_t(i)] == 1;
@@ -2109,6 +3076,1040 @@ int main()
                 lv = 1; r2 = false;
                 check(!gap && retries > 0 && s3 == 3 && LadderSentConsistent(r2, lv, av) == 1, L"ladder (P498 d): no full normal-model group between rung 2 and level 1 (either direction)",
                       std::format(L"{} torn interleavings retried", retries));
+            }
+            // P659 (review p653 finding 1): the ladder word {epoch, cap, level, half, rung 2}. The tick reads the word, the copier
+            // brings a new graph in, then the tick stores its step. Each row has a sensitivity arm: the old separate compare-exchanges
+            // (level / rung 2 atomics, P648) replayed on the same interleaving must land the step (or half of it), else the row proves nothing
+            {
+                // ABA: the copier writes exactly the values the tick read (level 0, rung 2 off); the step (level 0 -> 1) must be dropped
+                std::atomic<uint64_t> w{ LadderPack({ 7, { 0, false, false }, 0 }) };
+                uint64_t seen = w.load(); const uint64_t seenWas = seen;
+                LadderWordNewGraph(w, 0);
+                const bool newLanded = LadderWordStore(w, seen, { 1, false, false }, 0);
+                const LadderWord after = LadderUnpack(w.load());
+                std::atomic<int> oLv{ 0 }; std::atomic<bool> oR2{ false };   // the old scheme, same interleaving
+                const int oSeenLv = oLv.load(); oR2.exchange(false); oLv = 0;
+                int e = oSeenLv; const bool oldLanded = oLv.compare_exchange_strong(e, 1);
+                check(!newLanded && seen == seenWas && after.epoch == 8 && after.pos.level == 0 && !after.pos.rung2On && after.cap == 0 && oldLanded,
+                      L"ladder word (P659 ABA): a step judged on the old graph never lands on a new graph that has the same values (the old scheme lands it)",
+                      std::format(L"new scheme landed {}, word after: epoch {} level {} rung 2 {}; old scheme landed {}", newLanded, after.epoch, after.pos.level, after.pos.rung2On, oldLanded));
+            }
+            {
+                // partial publish: level 1 -> rung 2 (rung 2 on, level 0) while the copier resets to level 0: rung 2 must never be
+                // left on alone; and rung 2 -> level 1 while the copier resets: the level must not land either
+                std::atomic<uint64_t> w{ LadderPack({ 3, { 1, false, false }, 0 }) };
+                uint64_t seen = w.load();
+                LadderWordNewGraph(w, 0);
+                const bool upLanded = LadderWordStore(w, seen, { 0, true, false }, 0);
+                const LadderWord a1 = LadderUnpack(w.load());
+                std::atomic<uint64_t> w2{ LadderPack({ 3, { 0, true, false }, 0 }) };
+                uint64_t seen2 = w2.load();
+                LadderWordNewGraph(w2, 0);
+                const bool downLanded = LadderWordStore(w2, seen2, { 1, false, false }, 0);
+                const LadderWord a2 = LadderUnpack(w2.load());
+                // old scheme, up: rung 2 CAS false -> true wins (the copier wrote false), the level CAS 1 -> 0 loses (the copier wrote 0)
+                std::atomic<int> oLv{ 1 }; std::atomic<bool> oR2{ false };
+                oR2.exchange(false); oLv = 0;
+                bool eb = false; const bool oR2Won = oR2.compare_exchange_strong(eb, true); int el = 1; const bool oLvWon = oLv.compare_exchange_strong(el, 0);
+                const bool oldPartial = oR2Won && !oLvWon && oR2.load();
+                // a success path chains: two stores in one tick from the same read, then the submit's one read
+                std::atomic<uint64_t> w3{ LadderPack({ 0, { 1, false, false }, 0 }) };
+                uint64_t s3 = w3.load();
+                const bool c1 = LadderWordStore(w3, s3, { 0, true, false }, 0), c2 = LadderWordStore(w3, s3, { 0, false, false }, 0);
+                const int sent = LadderSentWord(w3.load(), true);
+                // handover without a change keeps the level (epoch + 1, rung 2 off)
+                std::atomic<uint64_t> w4{ LadderPack({ 0, { 2, true, false }, 5 }) };
+                LadderWordNewGraph(w4, -1);
+                const LadderWord a4 = LadderUnpack(w4.load());
+                check(!upLanded && !a1.pos.rung2On && a1.pos.level == 0 && !downLanded && a2.pos.level == 0 && !a2.pos.rung2On && oldPartial
+                      && c1 && c2 && sent == 0 && a4.epoch == 1 && a4.pos.level == 2 && !a4.pos.rung2On && a4.cap == 0,
+                      L"ladder word (P659 partial publish): rung 2 is never left on alone and no half of a step lands on a new graph (the old scheme leaves rung 2 on)",
+                      std::format(L"up landed {} (rung 2 after {}), down landed {} (level after {}); old scheme partial {}; chain {} {} sent {}; keep-level {}",
+                          upLanded, a1.pos.rung2On, downLanded, a2.pos.level, oldPartial, c1, c2, sent, a4.pos.level));
+            }
+            // P663: the half-step's inputs from their sources (LadderHalfFromSrc). Base = every input says yes at applied 8x -> half 4;
+            // each row flips ONE input and keeps the base as its sensitivity arm (the base must give 4, else the row proves nothing)
+            {
+                const LadderHalfSrc base{ 8, true, 8, false, true, 8 };
+                const int hBase = LadderHalfFromSrc(0, 0, base);
+                {
+                    // liveOk from the core field: live up to 7 (k 8 not live) -> none; up to 8 -> 4; an older core (structSize 768
+                    // < 776) or a failed call reads 0 -> none
+                    LadderHalfSrc a = base; a.liveMultMax = 7; LadderHalfSrc z = base; z.liveMultMax = 0;
+                    const int older = LadderLiveMultMax(true, 768u, 776u, 8u), failed = LadderLiveMultMax(false, 776u, 776u, 8u), now = LadderLiveMultMax(true, 776u, 776u, 8u);
+                    check(hBase == 4 && LadderHalfFromSrc(0, 0, a) == 0 && LadderHalfFromSrc(0, 0, z) == 0 && older == 0 && failed == 0 && now == 8,
+                          L"ladder half (P663 liveOk): from the core's liveMultiplierMax: k above it, no live path, an older core or a failed call give no half (the field at k gives 4)",
+                          std::format(L"base {}, live 7 -> {}, live 0 -> {}; reader older {} failed {} new {}", hBase, LadderHalfFromSrc(0, 0, a), LadderHalfFromSrc(0, 0, z), older, failed, now));
+                }
+                {
+                    // the swap handover window: the new graph's stats say live up to 8 while the applied multiplier is still the old
+                    // graph's; and a cache taken on another ladder epoch (statsOk false): both no half; the same inputs without -> 4
+                    LadderHalfSrc ho = base; ho.handover = true; LadderHalfSrc ep = base; ep.statsOk = false;
+                    LadderHalfSrc old6 = base; old6.appliedMult = 6; old6.evenFor = 6; old6.handover = true;   // old graph at 6x, new one live up to 8
+                    LadderHalfSrc old6Arm = old6; old6Arm.handover = false;
+                    check(LadderHalfFromSrc(0, 0, ho) == 0 && LadderHalfFromSrc(0, 0, ep) == 0 && LadderHalfFromSrc(0, 0, old6) == 0 && hBase == 4 && LadderHalfFromSrc(0, 0, old6Arm) == 3,
+                          L"ladder half (P663 handover): no half while an old graph is attached (stats = new graph, m_mult = old) or from another epoch's stats (without: 4 / 3)",
+                          std::format(L"handover {}, other epoch {}, old 6x in handover {} (arm {})", LadderHalfFromSrc(0, 0, ho), LadderHalfFromSrc(0, 0, ep), LadderHalfFromSrc(0, 0, old6), LadderHalfFromSrc(0, 0, old6Arm)));
+                }
+                {
+                    // pinned values win: a pinned multiplier never half-steps; Auto owning it gives 4
+                    LadderHalfSrc pin = base; pin.autoOwnsMult = false;
+                    check(LadderHalfFromSrc(0, 0, pin) == 0 && hBase == 4, L"ladder half (P663 autoOwnsMult): a pinned multiplier never half-steps (Auto's own: 4)",
+                          std::format(L"pinned {}, auto {}", LadderHalfFromSrc(0, 0, pin), hBase));
+                }
+                {
+                    // evenCadence: Auto found the half uneven (0) or its value is for another multiplier (a stale tick: 4) -> none; and
+                    // the Auto-side test itself: 8x of 23.976 at 120 Hz (half 4 = 95.9 fps) is uneven, at 96 Hz even, VRR always even
+                    LadderHalfSrc un = base; un.evenFor = 0; LadderHalfSrc st = base; st.evenFor = 4;
+                    const bool e120 = CadenceEven(120.0, 23.976 * 4), e96 = CadenceEven(95.904, 23.976 * 4);
+                    check(LadderHalfFromSrc(0, 0, un) == 0 && LadderHalfFromSrc(0, 0, st) == 0 && hBase == 4 && !e120 && e96,
+                          L"ladder half (P663 evenCadence): an uneven half or a stale Auto value blocks the half (even, for this multiplier: 4); Decide's test at k/2",
+                          std::format(L"uneven {}, stale {}, even {}; 95.9 fps at 120 Hz even {}, at 95.904 Hz {}", LadderHalfFromSrc(0, 0, un), LadderHalfFromSrc(0, 0, st), hBase, e120, e96));
+                }
+                // the cap on keeps the frozen half whatever the inputs say now (P613), cap off follows them
+                check(LadderHalfFromSrc(4, 4, LadderHalfSrc{ 4, true, 8, true, false, 0 }) == 4 && LadderHalfFromSrc(4, 0, LadderHalfSrc{ 4, true, 8, true, false, 0 }) == 0,
+                      L"ladder half (P663): with the ladder cap on the published half stays frozen; with it off it follows the sources", L"");
+            }
+            // P667: the half ON, through the delivery tick's chain: sources -> LadderHalfFromSrc -> LadderAvailLive -> LadderCtlDown (a
+            // pending half lands with LadderCtlTick at the applied multiplier = the cap). Base = every source says yes at applied 8x.
+            {
+                const LadderHalfSrc base{ 8, true, 8, false, true, 8 };
+                auto down = [](LadderCtl c, const LadderHalfSrc& s, bool fast, int steps) {
+                    int halfPub = 0, applied = s.appliedMult;
+                    for (int i = 0; i < steps; ++i) {
+                        LadderHalfSrc t = s; t.appliedMult = applied;
+                        halfPub = LadderHalfFromSrc(halfPub, c.cap, t);
+                        c = LadderCtlDown(c, LadderAvailLive(c, fast, halfPub, applied, applied), false);
+                        if (c.pending) { applied = c.cap; c = LadderCtlTick(c, applied, 250.0); }
+                    }
+                    return c;
+                };
+                {
+                    // order: with the fast model the first step is rung 2, the half only the second (rank 1 -> 2), 2X the third; with no fast
+                    // model the half is the first rung; with no half the second step is 2X (arm)
+                    const LadderCtl f1 = down({}, base, true, 1), f2 = down({}, base, true, 2), f3 = down({}, base, true, 3), n1 = down({}, base, false, 1);
+                    LadderHalfSrc nh = base; nh.liveMultMax = 0; const LadderCtl a2 = down({}, nh, true, 2);
+                    check(f1.pos.rung2On && !f1.pos.halfOn && f1.cap == 0 && f2.pos.halfOn && !f2.pos.rung2On && f2.cap == 4 && !f2.pending && f3.pos.level == 1 && f3.cap == 4
+                          && n1.pos.halfOn && n1.cap == 4 && a2.pos.level == 1 && a2.cap == 0,
+                          L"ladder half ON (P667 order): fast model first, the half second (landed at 4x), 2X third keeps the cap; no fast model -> the half first; no half -> 2X second",
+                          std::format(L"fast: 1 rung2 {} half {} cap {}; 2 half {} cap {} pending {}; 3 level {} cap {}; no fast: half {} cap {}; no half: level {} cap {}",
+                                      f1.pos.rung2On, f1.pos.halfOn, f1.cap, f2.pos.halfOn, f2.cap, f2.pending, f3.pos.level, f3.cap, n1.pos.halfOn, n1.cap, a2.pos.level, a2.cap));
+                }
+                {
+                    // never: pinned multiplier, uneven half, handover window, older core (structSize 768 -> live max 0); each with its arm
+                    // (the same source with that one input back to yes takes the half at the second step)
+                    LadderHalfSrc pin = base; pin.autoOwnsMult = false;
+                    LadderHalfSrc un = base; un.evenFor = 0;
+                    LadderHalfSrc ho = base; ho.handover = true;
+                    LadderHalfSrc old = base; old.liveMultMax = LadderLiveMultMax(true, 768u, 776u, 8u);
+                    LadderHalfSrc nw = base; nw.liveMultMax = LadderLiveMultMax(true, 776u, 776u, 8u);
+                    const LadderCtl cp = down({}, pin, true, 2), cu = down({}, un, true, 2), ch = down({}, ho, true, 2), co = down({}, old, true, 2), cn = down({}, nw, true, 2);
+                    auto no = [](const LadderCtl& c) { return c.pos.level == 1 && !c.pos.halfOn && c.cap == 0; };
+                    check(no(cp) && no(cu) && no(ch) && no(co) && cn.pos.halfOn && cn.cap == 4 && down({}, base, true, 2).pos.halfOn,
+                          L"ladder half ON (P667 never): pinned multiplier, uneven half, swap handover window, older core -> 2X at the second step, no cap (arm: new core / all yes -> the half)",
+                          std::format(L"pinned {}/{}, uneven {}/{}, handover {}/{}, older core {}/{}; new core half {} cap {}", cp.pos.level, cp.cap, cu.pos.level, cu.cap, ch.pos.level, ch.cap, co.pos.level, co.cap, cn.pos.halfOn, cn.cap));
+                }
+                {
+                    // flush with a held cap (decision 2): half landed, backstop to 2X keeps the cap, flush lands on the half with the cap;
+                    // arm: no cap -> full groups
+                    const LadderCtl h = down({}, base, false, 1);
+                    const LadderCtl b = LadderCtlBackstopTo(h, 1), fl = LadderCtlFlushUp(b);
+                    LadderCtl bz = b; bz.cap = 0; const LadderCtl flz = LadderCtlFlushUp(bz);
+                    check(b.pos.level == 1 && b.cap == 4 && fl.pos.halfOn && fl.cap == 4 && !flz.pos.halfOn && flz.pos.level == 0 && flz.cap == 0,
+                          L"ladder half ON (P667 flush): a held cap survives the backstop and the flush lands on the half with it (no cap: full groups)",
+                          std::format(L"backstop level {} cap {}; flush half {} cap {}; no-cap flush half {} level {}", b.pos.level, b.cap, fl.pos.halfOn, fl.cap, flz.pos.halfOn, flz.pos.level));
+                }
+                {
+                    // half unavailable (published 0, or a dead half) = the old ladder exactly: every valid state against LadderDown /
+                    // LadderUp / LadderDownBackstop / the flush to full; arm: the half available makes the (0, rung 2) down differ
+                    int diffs = 0, cases = 0, armDiff = 0;
+                    for (int lvl = 0; lvl <= 2; ++lvl) for (int r2 = 0; r2 <= (lvl == 0 ? 1 : 0); ++r2) for (int fast = 0; fast <= 1; ++fast) for (int dead = 0; dead <= 1; ++dead) {
+                        LadderCtl c; c.pos = { lvl, r2 != 0, false }; c.halfDead = dead != 0;
+                        const RungAvail a = LadderAvailLive(c, fast != 0, dead ? 4 : 0, 8, 8);
+                        const LadderState od = LadderDown(lvl, r2 != 0, fast != 0); const LadderCtl nd = LadderCtlDown(c, a, false);
+                        diffs += !(nd.pos.level == od.level && nd.pos.rung2On == od.rung2On && !nd.pos.halfOn && nd.cap == 0); ++cases;
+                        const LadderState ob = LadderDownBackstop(lvl); const LadderCtl nb = LadderCtlDown(c, a, true);
+                        diffs += !(nb.pos.level == ob.level && nb.pos.rung2On == ob.rung2On && nb.cap == 0); ++cases;
+                        if (lvl > 0) {
+                            const LadderState ou = LadderUp(lvl, fast != 0); const LadderCtl nu = LadderCtlUp(c, a);
+                            diffs += !(nu.pos.level == ou.level && nu.pos.rung2On == ou.rung2On && !nu.pos.halfOn && nu.cap == 0); ++cases;
+                            const LadderCtl nf = LadderCtlFlushUp(c);
+                            diffs += !(nf.pos.level == 0 && !nf.pos.rung2On && !nf.pos.halfOn && nf.cap == 0); ++cases;
+                        }
+                        if (lvl == 0 && r2 && !dead) { const LadderCtl h = LadderCtlDown(c, LadderAvailLive(c, fast != 0, 4, 8, 8), false); armDiff += h.pos.halfOn; }
+                    }
+                    check(diffs == 0 && cases == 48 && armDiff == 2, L"ladder half ON (P667 half-off regression): with the half unavailable every down / backstop / up / flush equals the old ladder (arm: half available differs)",
+                          std::format(L"diffs {} of {} cases, arm differs {} of 2", diffs, cases, armDiff));
+                }
+                {
+                    // the lift window: half -> up lifts cap 4 while 4x still runs: the sources now give half 2 (of 4) but no half is offered until
+                    // the applied multiplier left 4 (else 8 -> 4 -> 2); the lift landing at 8 clears it; a half computed for another multiplier is 0
+                    LadderCtl h = down({}, base, false, 1); h.pos = { 0, false, true };
+                    const LadderCtl u = LadderCtlUp(h, { false, 4 });
+                    LadderHalfSrc at4 = base; at4.appliedMult = 4; at4.evenFor = 4; const int pub4 = LadderHalfFromSrc(0, u.cap, at4);
+                    LadderCtl noGuard = u; noGuard.liftedCap = 0;
+                    const LadderCtl landed = LadderCtlTick(u, 8, 250.0);
+                    check(u.cap == 0 && u.liftedCap == 4 && pub4 == 2 && LadderAvailLive(u, false, pub4, 4, 4).half == 0 && LadderAvailLive(noGuard, false, pub4, 4, 4).half == 2
+                          && landed.liftedCap == 0 && LadderAvailLive(landed, false, 4, 8, 8).half == 4 && LadderAvailLive(landed, false, 4, 8, 4).half == 0 && LadderAvailLive(landed, false, 2, 4, 8).half == 0,
+                          L"ladder half ON (P667 lift window): no k/4 half while the lifted cap still runs (arm without the guard: 2); after the lift lands 4 again; a half for another multiplier: 0",
+                          std::format(L"lift cap {} lifted {}; pub at 4x {}; offered {} (no guard {}); landed lifted {} offered {}", u.cap, u.liftedCap, pub4, LadderAvailLive(u, false, pub4, 4, 4).half,
+                                      LadderAvailLive(noGuard, false, pub4, 4, 4).half, landed.liftedCap, LadderAvailLive(landed, false, 4, 8, 8).half));
+                }
+                {
+                    // the carried cap (Auto -> TryApplyLive): the ladder cap is carried only when it is the cap Decide got; 8 -> 4 with it carried
+                    // and 4 -> 8 at its lift are ladder steps (no new graph); arm: nothing carried -> a new graph (the ladder resets)
+                    const bool c4 = LadderCapCarried(4, 4) == 4 && LadderCapCarried(4, 3) == 0 && LadderCapCarried(4, 0) == 0 && LadderCapCarried(0, 3) == 0;
+                    const LiveApplyReset dn = LadderLiveApplyReset(true, LadderMultStep(8, 4, 0, 4)), upl = LadderLiveApplyReset(true, LadderMultStep(4, 8, 4, 0)),
+                                         arm = LadderLiveApplyReset(true, LadderMultStep(8, 4, 0, 0));
+                    check(c4 && !dn.newGraph && dn.clearHist && !upl.newGraph && upl.clearHist && arm.newGraph,
+                          L"ladder half ON (P667 carried cap): the k/2 apply and its lift keep the ladder (history cleared); an uncarried change is a new graph",
+                          std::format(L"carried ok {}; down new graph {}, lift new graph {}, uncarried new graph {}", c4, dn.newGraph, upl.newGraph, arm.newGraph));
+                }
+            }
+            // P673 (round A, wiring off): the per-frame-cost rung as a gate in front of the frame-rate steps. Avail: fast / half 4 / cost 3
+            {
+                const RungAvail all{ true, 4, 3 }, noFast{ false, 4, 3 }, pinned{ true, 4, 0 };
+                const LadderCostSig none{}, land{ false, false, true }, same{ false, true, false }, opened{ true, false, false };
+                {
+                    // no fast model: the first action is the cost ask (pos unchanged, no cap), not the half; arm: cost 0 -> the half
+                    const LadderCtl c = LadderCtlDown({}, noFast, false), arm = LadderCtlDown({}, { false, 4, 0 }, false);
+                    check(c.costPending && c.costAsk == 3 && c.pos == LadderPos{} && c.cap == 0 && !c.pending && arm.pos.halfOn && arm.cap == 4,
+                          L"ladder cost rung (P673 no fast): the first step asks the cheaper per-frame graph, not the half (arm: cost 0 -> the half)",
+                          std::format(L"pending {} ask {} rank {} cap {}; arm half {} cap {}", c.costPending, c.costAsk, LadderRank(c.pos), c.cap, arm.pos.halfOn, arm.cap));
+                }
+                {
+                    // fast present: fast, then the cost ask, landed (taken), then the half with cost still published; arm: taken cleared -> re-asks
+                    const LadderCtl f1 = LadderCtlDown({}, all, false), f2 = LadderCtlDown(f1, all, false), l = LadderCtlTick(f2, 8, 250.0, land);
+                    const LadderCtl f3 = LadderCtlDown(l, all, false);
+                    LadderCtl armIn = l; armIn.costTaken = false; const LadderCtl arm = LadderCtlDown(armIn, all, false);
+                    check(f1.pos.rung2On && !f1.costPending && f2.costPending && f2.pos.rung2On && !f2.pos.halfOn && !l.costPending && l.costTaken && l.pos == f2.pos
+                          && f3.pos.halfOn && f3.cap == 4 && f3.pending && !f3.costPending && arm.costPending && !arm.pos.halfOn,
+                          L"ladder cost rung (P673 fast): fast, then the cost rung, landed, then the half (arm: not taken -> asks again, no half)",
+                          std::format(L"1 rung2 {}; 2 cost {} rung2 {}; landed taken {}; 3 half {} cap {}; arm cost {} half {}", f1.pos.rung2On, f2.costPending, f2.pos.rung2On, l.costTaken, f3.pos.halfOn, f3.cap, arm.costPending, arm.pos.halfOn));
+                }
+                {
+                    // pinned upscaler (cost 0): fast then the half; arm = cost published -> the cost rung at step 2
+                    const LadderCtl p1 = LadderCtlDown({}, pinned, false), p2 = LadderCtlDown(p1, pinned, false), a2 = LadderCtlDown(p1, all, false);
+                    check(p1.pos.rung2On && p2.pos.halfOn && p2.cap == 4 && !p2.costPending && a2.costPending && !a2.pos.halfOn,
+                          L"ladder cost rung (P673 pinned): cost 0 -> fast then the half (arm: cost published -> the cost rung at step 2)",
+                          std::format(L"1 rung2 {}; 2 half {} cap {} cost {}; arm cost {}", p1.pos.rung2On, p2.pos.halfOn, p2.cap, p2.costPending, a2.costPending));
+                }
+                {
+                    // cost pending: the normal down holds at rank 0, rank 1 and 2X; the backstop and the rate-change cost step (BackstopTo 1 / 2,
+                    // orchestrator decision 12-06) step with the cost pending kept and its timer counting; arm: not pending -> the half
+                    const LadderCtl p0 = LadderCtlDown({}, noFast, false), p1 = LadderCtlDown(LadderCtlDown({}, all, false), all, false);
+                    LadderCtl p2 = p0; p2.pos = { 1, false, false };
+                    const LadderCtl h0 = LadderCtlDown(p0, noFast, false), h1 = LadderCtlDown(p1, all, false), h2 = LadderCtlDown(p2, noFast, false);
+                    const bool hold = h0.pos == p0.pos && h0.costPending && h1.pos == p1.pos && !h1.pos.halfOn && h2.pos == p2.pos && h0.cap == 0 && h1.cap == 0;
+                    const LadderCtl b = LadderCtlTick(LadderCtlDown(p1, all, true), 8, 250.0), r1 = LadderCtlTick(LadderCtlBackstopTo(p1, 1), 8, 250.0),
+                                    r2 = LadderCtlTick(LadderCtlBackstopTo(p0, 2), 8, 250.0);
+                    auto ex = [](const LadderCtl& c, int lvl) { return c.pos.level == lvl && !c.pos.rung2On && c.costPending && c.costPendingMs == 250.0; };
+                    LadderCtl np = p1; np.costPending = false; np.costTaken = 3; const LadderCtl arm = LadderCtlDown(np, all, false);
+                    check(hold && ex(b, 1) && ex(r1, 1) && ex(r2, 2) && arm.pos.halfOn,
+                          L"ladder cost rung (P673 pending): no half / 2X / none step while the swap is pending; the backstop and the rate-change cost step still step (arm: not pending -> the half)",
+                          std::format(L"hold {}; backstop level {} pending {} ms {}; rate 1 level {} pending {}; rate 2 level {} pending {}; arm half {}",
+                                      hold, b.pos.level, b.costPending, b.costPendingMs, r1.pos.level, r1.costPending, r2.pos.level, r2.costPending, arm.pos.halfOn));
+                }
+                {
+                    // give-up: 10 s with no swap opened -> dead -> the next down is the half; 9.75 s still pending; an opened swap waits past 10 s
+                    // (gives up at 30 s); Decide's same graph at once; give-up and landed never move pos or cap (after a backstop: 2X kept, cap kept)
+                    LadderCtl g = LadderCtlDown({}, noFast, false);
+                    for (int i = 0; i < 39; ++i) g = LadderCtlTick(g, 8, 250.0, none);
+                    const bool at975 = g.costPending && !g.costDead && LadderCtlDown(g, noFast, false).pos == LadderPos{};
+                    const LadderCtl g40 = LadderCtlTick(g, 8, 250.0, none), gh = LadderCtlDown(g40, noFast, false);
+                    const LadderCtl o40 = LadderCtlTick(g, 8, 250.0, opened);
+                    LadderCtl o = o40; for (int i = 0; i < 80; ++i) o = LadderCtlTick(o, 8, 250.0, opened);
+                    const LadderCtl s1 = LadderCtlTick(LadderCtlDown({}, noFast, false), 8, 250.0, same);
+                    LadderCtl bs = LadderCtlDown(LadderCtlDown({}, noFast, false), noFast, true); bs.cap = 4; bs.pending = false;
+                    const LadderCtl bsg = LadderCtlTick(bs, 8, 250.0, same), bsl = LadderCtlTick(bs, 8, 250.0, land);
+                    // both timers independent: a half pending (cap 4, 1 s in) with the cost pending: the cost gives up, the half keeps waiting
+                    LadderCtl both = bs; both.pos = { 0, false, true }; both.pending = true; both.pendingMs = 1000.0;
+                    const LadderCtl bg = LadderCtlTick(both, 8, 250.0, same);
+                    check(at975 && g40.costDead && !g40.costPending && gh.pos.halfOn && gh.cap == 4 && o40.costPending && !o.costPending && o.costDead
+                          && s1.costDead && bsg.costDead && bsg.pos.level == 1 && bsg.cap == 4 && bsl.costTaken && bsl.pos.level == 1 && bsl.cap == 4
+                          && bg.costDead && bg.pending && bg.pendingMs == 1250.0 && bg.cap == 4 && !bg.halfDead,
+                          L"ladder cost rung (P673 give-up): 10 s with no swap -> dead -> the half next (arm: 9.75 s holds); an opened swap waits to 30 s; same graph at once; pos / cap never moved",
+                          std::format(L"9.75 s pending {}; 10 s dead {} next half {} cap {}; opened at 10 s pending {}, at 30 s dead {}; same graph dead {}; after backstop level {} cap {} (landed level {}); both: half pending {} ms {}",
+                                      g.costPending, g40.costDead, gh.pos.halfOn, gh.cap, o40.costPending, o.costDead, s1.costDead, bsg.pos.level, bsg.cap, bsl.pos.level, bg.pending, bg.pendingMs));
+                }
+                {
+                    // regression: cost 0 = cost published but dead (or taken) over the 48 cases (down / backstop / up / flush); arm: a live cost differs
+                    // in the downs at (0, no rung 2, no fast) and (0, rung 2), half dead or not = 6 states
+                    auto same2 = [](const LadderCtl& x, const LadderCtl& y) { return x.pos == y.pos && x.cap == y.cap && x.pending == y.pending && x.costPending == y.costPending; };
+                    int diffs = 0, cases = 0, armDiff = 0;
+                    for (int lvl = 0; lvl <= 2; ++lvl) for (int r2 = 0; r2 <= (lvl == 0 ? 1 : 0); ++r2) for (int fast = 0; fast <= 1; ++fast) for (int dead = 0; dead <= 1; ++dead) {
+                        LadderCtl c; c.pos = { lvl, r2 != 0, false }; c.halfDead = dead != 0;
+                        LadderCtl cd = c; cd.costDead = true; LadderCtl ct = c; ct.costTaken = 3;   // P676: taken = the landed code
+                        const RungAvail a0{ fast != 0, 4, 0 }, a3{ fast != 0, 4, 3 };
+                        diffs += !same2(LadderCtlDown(c, a0, false), LadderCtlDown(cd, a3, false)) + !same2(LadderCtlDown(c, a0, false), LadderCtlDown(ct, a3, false)); ++cases;
+                        diffs += !same2(LadderCtlDown(c, a0, true), LadderCtlDown(cd, a3, true)); ++cases;
+                        if (lvl > 0) { diffs += !same2(LadderCtlUp(c, a0), LadderCtlUp(cd, a3)); ++cases; diffs += !same2(LadderCtlFlushUp(c), LadderCtlFlushUp(cd)); ++cases; }
+                        armDiff += !same2(LadderCtlDown(c, a0, false), LadderCtlDown(c, a3, false));
+                    }
+                    check(diffs == 0 && cases == 48 && armDiff == 6, L"ladder cost rung (P673 regression): cost 0 = a dead / taken cost rung in every down / backstop / up / flush (arm: a live cost differs in 6 states)",
+                          std::format(L"diffs {} of {} cases, arm differs {} of 6", diffs, cases, armDiff));
+                }
+            }
+            {   // P676 (B1): taken is keyed to the code: a tighter code re-arms the rung; landed keeps the cap (costAsk), a give-up withdraws it
+                const LadderCostSig land{ false, false, true }, same{ false, true, false };
+                LadderCtl t; t.costTaken = 2;
+                const LadderCtl re = LadderCtlDown(t, { false, 4, 3 }, false), st = LadderCtlDown(t, { false, 4, 2 }, false);
+                const bool avail = LadderAvailNow(t, { false, 4, 2 }).cost == 0 && LadderAvailNow(t, { false, 4, 3 }).cost == 3;
+                check(avail && re.costPending && re.costAsk == 3 && !re.pos.halfOn && !st.costPending && st.pos.halfOn,
+                      L"ladder cost rung (P676 several steps): taken code 2, Auto publishes 3 -> asks again (arm: 2 again -> the half)",
+                      std::format(L"avail {}; code 3 ask {} {}; code 2 ask {} half {}", avail, re.costPending, re.costAsk, st.costPending, st.pos.halfOn));
+                const LadderCtl ask = LadderCtlDown({}, { false, 4, 3 }, false), l = LadderCtlTick(ask, 8, 250.0, land), g = LadderCtlTick(ask, 8, 250.0, same);
+                // a later step that gives up keeps the earlier landed cap: taken 2 (ask 2), re-ask 3, same graph -> ask back to 2
+                LadderCtl t2; t2.costTaken = 2; t2.costAsk = 2;
+                const LadderCtl g2 = LadderCtlTick(LadderCtlDown(t2, { false, 4, 3 }, false), 8, 250.0, same);
+                check(l.costTaken == 3 && l.costAsk == 3 && !l.costPending && g.costDead && g.costAsk == 0 && ask.costAsk == 3 && g2.costDead && g2.costAsk == 2 && g2.costTaken == 2,
+                      L"ladder cost rung (P676 ask after the pending): landed keeps the cap in force (ask 3, taken 3); a give-up withdraws it, back to the last landed code (arm: landed -> kept)",
+                      std::format(L"landed ask {} taken {}; give-up ask {} dead {}; later give-up ask {} taken {}", l.costAsk, l.costTaken, g.costAsk, g.costDead, g2.costAsk, g2.costTaken));
+            }
+            {   // P681 (B2a): the ladder word carries the cost ask; a word with no cost packs to the old value; a new graph clears the ask
+                const LadderWord base{ 9, { 1, true, true }, 4 };
+                const uint64_t oldVal = (uint64_t(9) << 32) | (uint64_t(4) << 16) | (uint64_t(1) << 8) | 2u | 1u;
+                LadderWord wc = base; wc.costAsk = 5; wc.costPending = true;
+                const LadderWord u = LadderUnpack(LadderPack(wc)), u7 = LadderUnpack(LadderPack({ 9, { 1, true, true }, 4, 7, false }));
+                std::atomic<uint64_t> w{ LadderPack(base) }; uint64_t seen = w.load();
+                const bool st = LadderWordStore(w, seen, { 0, true, false }, 0, 3, true);
+                const LadderWord ws = LadderUnpack(w.load());
+                std::atomic<uint64_t> wk{ w.load() };
+                LadderWordNewGraph(w, -1); const LadderWord wn = LadderUnpack(w.load());
+                LadderWordNewGraph(wk, -1, true); const LadderWord wkn = LadderUnpack(wk.load());   // P721: keepCost (no source change pending)
+                check(LadderPack(base) == oldVal && LadderPack(wc) != oldVal && u.costAsk == 5 && u.costPending && u.epoch == 9 && u.cap == 4 && u.pos == base.pos
+                      && u7.costAsk == 7 && !u7.costPending && st && ws.costAsk == 3 && ws.costPending && wn.costAsk == 0 && !wn.costPending && wn.epoch == 10
+                      && wkn.costAsk == 3 && wkn.costPending && wkn.epoch == 10 && wkn.cap == 0 && !wkn.pos.rung2On && !wkn.pos.halfOn,
+                      L"ladder word (P681/P721): cost ask + pending round-trip, other fields intact; no cost = the old value (arm: cost bits set differ); a new graph with a source change pending clears the ask, otherwise keeps it (rung 2 / half / cap cleared)",
+                      std::format(L"old {} cost {}; ask {} pending {}; ask 7 {}; stored {} ask {} {}; new graph ask {} {} epoch {}; kept ask {} {} epoch {} cap {}", LadderPack(base) == oldVal, LadderPack(wc) != oldVal,
+                                  u.costAsk, u.costPending, u7.costAsk, st, ws.costAsk, ws.costPending, wn.costAsk, wn.costPending, wn.epoch, wkn.costAsk, wkn.costPending, wkn.epoch, wkn.cap));
+            }
+            {   // P721 (B2b-2b part 1b) T1: no cost code while ANY swap is open; arm: the P681 rule (latch && (asked || open)) lets an open swap without the latch through
+                int bad = 0, armDiff = 0;
+                for (int l = 0; l <= 1; ++l) for (int a = 0; a <= 1; ++a) for (int s = 0; s <= 1; ++s) {
+                    const bool b = LadderCostCodeBlocked(l != 0, a != 0, s != 0);
+                    bad += b != (s != 0 || (l != 0 && a != 0));
+                    armDiff += b != (l != 0 && (a != 0 || s != 0));
+                }
+                const bool openNoLatch = LadderCostCodeBlocked(false, false, true), idle = LadderCostCodeBlocked(false, false, false);
+                check(bad == 0 && openNoLatch && !idle && armDiff == 2, L"ladder (P721): no cost code while any swap is open (latch or not); the latch's asked rebuild blocks too; arm: the P681 rule differs in 2 of 8",
+                      std::format(L"bad {} open/no latch {} idle {} arm diffs {}", bad, openNoLatch, idle, armDiff));
+            }
+            {   // P721 T2: no up-step while the cost step is pending; arm: the same ctl with nothing pending steps up
+                LadderCtl c; c.pos = { 1, false, false }; c.costPending = true; c.costAsk = 4;
+                LadderCtl cf = c; cf.costPending = false;
+                const RungAvail av{ true, 4, 0 };
+                const LadderCtl u = LadderCtlUp(c, av), uf = LadderCtlUp(cf, av);
+                check(!LadderUpOk(c) && u.pos == c.pos && u.cap == c.cap && !u.pending && LadderUpOk(cf) && !(uf.pos == cf.pos),
+                      L"ladder (P721): no up-step while the per-frame-cost step is pending (LadderUpOk, every up caller); arm: nothing pending -> the up moves",
+                      std::format(L"ok {} pos {} {} | arm ok {} level {} rung2 {} half {}", LadderUpOk(c), u.pos.level, u.pos.rung2On, LadderUpOk(cf), uf.pos.level, uf.pos.rung2On, uf.pos.halfOn));
+            }
+            {   // P721 T3: the landing swap keeps the cap: the tick top as one pure step (reset, clear, re-seed, signal, tick)
+                LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;
+                LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20;
+                LadderCtl ctl = LadderCtlReseed({}, m);
+                std::atomic<uint64_t> wk{ LadderPack(w0) }, wc{ LadderPack(w0) };
+                const uint64_t seen = wk.load();
+                LadderWordNewGraph(wk, 0, true); LadderWordNewGraph(wc, 0, false);
+                const uint64_t nk = wk.load(), nc0 = wc.load();
+                // before Auto answers on the new epoch (seen 0): keep -> nothing to republish (the word already carries the ask); arm: cleared word -> republish (the gap)
+                const LadderTickTopOut a = LadderTickTop(ctl, m, true, seen, nk, 0, false, {}, false, 2, 250.0);
+                const LadderTickTopOut g = LadderTickTop(ctl, m, true, seen, nc0, 0, false, {}, false, 2, 250.0);
+                // Auto answered on the new epoch (code 4, same): Landed, the cap (ask 4) kept, taken 4
+                const LadderTickTopOut l = LadderTickTop(ctl, m, true, seen, nk, 0, false, { 21, 4, true, false }, false, 2, 250.0);
+                // arm: a source change clears it (ask 0; the kept word is republished to 0)
+                const LadderTickTopOut sc = LadderTickTop(ctl, m, true, seen, nk, 0, true, { 21, 4, true, false }, false, 2, 250.0);
+                check(LadderUnpack(nk).costAsk == 4 && LadderUnpack(nk).costPending && a.reset && a.was.costAsk == 4 && a.nc.costPending && !a.publish
+                      && g.reset && LadderUnpack(nc0).costAsk == 0 && g.publish
+                      && l.reset && !l.nc.costPending && !l.nc.costDead && l.nc.costAsk == 4 && l.nc.costTaken == 4 && l.publish
+                      && sc.reset && sc.was.costAsk == 0 && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.mem.ask == 0 && sc.publish,
+                      L"ladder (P721): the landing swap keeps the cap: the new graph carries ask 4, the tick top re-seeds it with nothing to republish; Auto's answer on the new epoch lands it (ask 4 kept, taken 4); arms: a cleared word needs a republish (the gap); a source change clears it",
+                      std::format(L"kept {} {} | pre: reset {} ask {} pending {} publish {} | gap: word ask {} publish {} | landed: pending {} dead {} ask {} taken {} | src: ask {} mem {} publish {}",
+                                  LadderUnpack(nk).costAsk, LadderUnpack(nk).costPending, a.reset, a.was.costAsk, a.nc.costPending, a.publish, LadderUnpack(nc0).costAsk, g.publish,
+                                  l.nc.costPending, l.nc.costDead, l.nc.costAsk, l.nc.costTaken, sc.was.costAsk, sc.mem.ask, sc.publish));
+            }
+            {   // P681 (B2a): the delivery tick passes the published code; dead / taken zero it; the hold and the rebuild rule
+                LadderCtl c, dead, taken; dead.costDead = true; taken.costTaken = 3;
+                const RungAvail a = LadderAvailLive(c, false, 0, 8, 8, 3), a0 = LadderAvailLive(c, false, 0, 8, 8);
+                const bool pass = a.cost == 3 && a0.cost == 0 && LadderAvailLive(dead, false, 0, 8, 8, 3).cost == 0 && LadderAvailLive(taken, false, 0, 8, 8, 3).cost == 0
+                                  && LadderAvailLive(taken, false, 0, 8, 8, 4).cost == 4;
+                const LadderCtl asked = LadderCtlDown(c, a, false), plain = LadderCtlDown(c, a0, false);
+                check(pass && asked.costPending && asked.costAsk == 3 && asked.pos == LadderPos{} && !plain.costPending,
+                      L"ladder cost rung (P681 delivery): the published code reaches the gate (full, no fast -> ask 3); dead / taken 3 -> 0, code 4 re-arms (arm: cost 0 -> no ask)",
+                      std::format(L"cost {} (none {}); dead {} taken {} / 4: {}; asked {} {}; arm {}", a.cost, a0.cost, LadderAvailLive(dead, false, 0, 8, 8, 3).cost,
+                                  LadderAvailLive(taken, false, 0, 8, 8, 3).cost, LadderAvailLive(taken, false, 0, 8, 8, 4).cost, asked.costPending, asked.costAsk, plain.costPending));
+                LadderCtl half; half.pending = true;
+                check(LadderStepHeld(asked, false) && !LadderStepHeld(asked, true) && LadderStepHeld(half, false) && !LadderStepHeld(c, false),
+                      L"ladder (P681 stepDown hold): no ordinary step while the cost rung (or the half) is pending; the backstop steps (arm: nothing pending -> steps)",
+                      std::format(L"cost {} backstop {} half {} none {}", LadderStepHeld(asked, false), LadderStepHeld(asked, true), LadderStepHeld(half, false), LadderStepHeld(c, false)));
+                // rebuild rule: the latch yields to a pending cost rung unless its own rebuild is in flight
+                const bool yield = !LadderSwapLatchCostFirst(true, true, false), keep = LadderSwapLatchCostFirst(true, true, true),
+                           sets = LadderSwapLatchCostFirst(true, false, false), off = !LadderSwapLatchCostFirst(false, false, true);
+                check(yield && keep && sets && off,
+                      L"ladder (P681 rebuild rule): cost pending + no latch rebuild -> the latch waits (arms: rebuild in flight -> kept; no cost pending -> sets)",
+                      std::format(L"yield {} keep {} sets {} off {}", yield, keep, sets, off));
+                // P757: a cost ask between the Auto tick's word read and its apply makes the plan stale (the tick ends, the next one yields
+                // the latch); a cost ask leaves epoch and cap as they were (LadderWordStore), so the ask case differs in ask + pending only
+                {
+                    const bool askNew = LadderPlanStale(7, 0, 0, false, 7, 0, 3, true), landed = LadderPlanStale(7, 0, 3, true, 7, 0, 3, false),
+                               quiet = !LadderPlanStale(7, 4, 3, true, 7, 4, 3, true), epoch = LadderPlanStale(7, 0, 0, false, 8, 0, 0, false);
+                    check(askNew && landed && quiet && epoch,
+                          L"ladder (P757): an ask / landing since the tick's word read -> plan stale (no apply this tick); unchanged word -> not stale; epoch moved -> stale (P667 kept)",
+                          std::format(L"ask {} landed {} quiet {} epoch {}", askNew, landed, quiet, epoch));
+                }
+                // P765: the swap-start re-check as a sequence (the real helpers): a plan made at ask 0; the delivery side asks code 3 (pending)
+                // between Auto's re-read and the copier's pickup -> dropped at the swap start; the next tick takes the ask as an input
+                // (LadderAskInput, acted = the old tick's ask) and its plan under 3 swaps once. Flipping arm: the ask does not move -> the
+                // swap starts at once as before
+                {
+                    struct Run { int swaps = 0, swapAsk = -1, drops = 0; };
+                    const auto run = [](bool askMoves) {
+                        Run r; int acted = 0, planAsk = 0; bool planPend = false;   // tick T: word read at ask 0, nothing pending; plan made
+                        const int askN = askMoves ? 3 : 0; const bool pendN = askMoves;   // the word at the copier's pickup
+                        for (int tick = 0; tick < 3 && r.swaps == 0; ++tick) {
+                            if (tick > 0) {   // Auto's next tick: one word read; replans only on an input (the moved pending ask)
+                                if (!LadderAskInput(askN, acted, pendN)) break;
+                                acted = askN; planAsk = askN; planPend = pendN;
+                            }
+                            if (LadderSwapStartDrop(true, planAsk, planPend, askN, pendN)) ++r.drops;
+                            else { ++r.swaps; r.swapAsk = planAsk; }
+                        }
+                        return r;
+                    };
+                    const Run moved = run(true), still = run(false);
+                    // model arm (labelled a model, not the filter): no swap-start check -> the stale plan swaps, then the ask's input swaps again
+                    const int modelNoDrop = 1 + (LadderAskInput(3, 0, true) ? 1 : 0);
+                    const bool raised = LadderSwapStartDrop(true, 3, true, 4, true), noSwap = !LadderSwapStartDrop(false, 0, false, 3, true);
+                    check(moved.drops == 1 && moved.swaps == 1 && moved.swapAsk == 3 && still.drops == 0 && still.swaps == 1 && still.swapAsk == 0
+                              && modelNoDrop == 2 && raised && noSwap,
+                          L"ladder (P765): ask moved between the plan and the swap start -> no swap, the next tick swaps once under the ask (arm: ask unchanged -> swaps as before; model without the check: 2 swaps); a raised pending ask drops too; no swap -> no drop",
+                          std::format(L"moved drops {} swaps {} under {}; still drops {} swaps {} under {}; model {}; raised {} noSwap {}",
+                                      moved.drops, moved.swaps, moved.swapAsk, still.drops, still.swaps, still.swapAsk, modelNoDrop, raised, noSwap));
+                }
+                static_assert(kLadderCostLive, "P733: the cost rung's delivery switch is ON");
+                check(kLadderCostLive && LadderCostDeliverCode(kLadderCostLive, 3, false) == 3 && LadderCostDeliverCode(false, 3, false) == 0,
+                      L"ladder (P733): the cost rung's delivery switch is ON (Auto plans under the ask, the memory survives the new graph, the five switch rows pass); arm: switch off -> code 0",
+                      std::format(L"live {} code {} off {}", kLadderCostLive, LadderCostDeliverCode(kLadderCostLive, 3, false), LadderCostDeliverCode(false, 3, false)));
+                // P745 (retire lag): a ladder new graph / epoch-only landing wakes Auto's tick (republishes the zeroed cost code at once)
+                const bool wLad = AutoTickWakes(5, 5, 7, 8), wRate = AutoTickWakes(5, 6, 7, 7), wNone = AutoTickWakes(5, 5, 7, 7);
+                check(wLad && wRate && !wNone,
+                      L"ladder (P745): a landing (ladder serial moved) wakes Auto's tick like a rate change; arm: nothing moved -> no early tick",
+                      std::format(L"ladder {} rate {} none {}", wLad, wRate, wNone));
+                // P749 (hold until republished): no rung after a landing until Auto published for it or 1 s passed; the backstop steps
+                const bool hHeld = LadderPostLandHeld(false, 8, 7, 200.0), hNeg = LadderPostLandHeld(false, 8, 7, -5.0), hPub = LadderPostLandHeld(false, 8, 8, 200.0),
+                           hOld = LadderPostLandHeld(false, 8, 7, kPostLandHoldMs), hBack = LadderPostLandHeld(true, 8, 7, 200.0);
+                check(hHeld && hNeg && !hPub && !hOld && !hBack,
+                      L"ladder (P749): after a landing no rung until Auto republished the cost code (or 1 s); arms: republished / 1 s / backstop -> not held",
+                      std::format(L"held {} neg {} republished {} 1s {} backstop {}", hHeld, hNeg, hPub, hOld, hBack));
+                // P756 (C1, recovery order): the upscaler ask comes down one code at a time, only at full with nothing pending
+                {
+                    LadderCtl full; full.costAsk = 3; full.costTaken = 3;
+                    LadderCtl half = full; half.pos.halfOn = true; half.cap = 4;
+                    LadderCtl lv1 = full; lv1.pos.level = 1; LadderCtl r2 = full; r2.pos.rung2On = true; LadderCtl pend = full; pend.pending = true;
+                    LadderCtl cp = full; cp.costPending = true; LadderCtl dead = full; dead.costDead = true; LadderCtl none;
+                    const LadderCtl armL = LadderCostLower(full), halfL = LadderCostLower(half);
+                    const bool blocked = !LadderCostLowerOk(half) && !LadderCostLowerOk(lv1) && !LadderCostLowerOk(r2) && !LadderCostLowerOk(pend)
+                                         && !LadderCostLowerOk(cp) && !LadderCostLowerOk(dead) && !LadderCostLowerOk(none);
+                    check(blocked && !halfL.costPending && halfL.costAsk == 3 && halfL.costTaken == 3 && LadderCostLowerOk(full) && armL.costPending && armL.costAsk == 2 && armL.costTaken == 3 && armL.pos == LadderPos{},
+                          L"ladder (P756): the cost ask is not lowered at the half / level 1 / rung 2 / pending / dead / nothing taken; arm: at full + clean -> ask lowered one code (pending)",
+                          std::format(L"blocked {} half pending {} ask {}; arm ok {} pending {} ask {} taken {}", blocked, halfL.costPending, halfL.costAsk, LadderCostLowerOk(full), armL.costPending, armL.costAsk, armL.costTaken));
+                    const LadderCtl landed = LadderCtlTick(armL, 2, 250.0, { false, false, true }), gave = LadderCtlTick(armL, 2, kCostPendingMaxMs, {});   // P787: a timeout (a same graph now lands)
+                    check(!landed.costPending && landed.costTaken == 2 && landed.costAsk == 2 && !landed.costDead && LadderCostLowerOk(landed)
+                          && !gave.costPending && gave.costAsk == 3 && gave.costTaken == 3 && !gave.costDead && gave.lowerDead && !LadderCostLowerOk(gave) && LadderCostLower(gave).costAsk == 3,
+                          L"ladder (P756/P764): taken 3 -> ask 2 -> landed taken 2 (may lower again); a give-up keeps code 3 running, no re-ask, lowering dead (the rung itself alive)",
+                          std::format(L"landed pending {} taken {} ask {}; gave pending {} ask {} taken {} dead {} lowerDead {}", landed.costPending, landed.costTaken, landed.costAsk, gave.costPending, gave.costAsk, gave.costTaken, gave.costDead, gave.lowerDead));
+                    // P764 (orchestrator 12-06): a failed lowering must not take away the upscaler step-down. The real chain: give-up ->
+                    // memory -> new graph -> re-seed -> overload (no fast model, a half available, Auto's cheaper code 4)
+                    {
+                        const LadderCostMem gm = LadderCostMemOf(gave, {}, 30);
+                        const LadderCtl rs = LadderCtlReseed(LadderCtlNewGraph(), gm);
+                        const RungAvail av{ false, 4, 4 };
+                        const LadderCtl dn = LadderCtlDown(rs, av, false);
+                        LadderCtl rsDead = rs; rsDead.costDead = true; const LadderCtl dnDead = LadderCtlDown(rsDead, av, false);   // arm: the old rung-wide dead
+                        check(rs.lowerDead && !rs.costDead && dn.costPending && dn.costAsk == 4 && dn.costAsk > dn.costTaken && dn.pos == rs.pos
+                              && !dnDead.costPending && !(dnDead.pos == rsDead.pos),
+                              L"ladder (P764): a failed lowering -> a later overload still asks a cheaper upscaler code before any frame-rate step (across a new graph); arm: a dead cost rung takes the next rung",
+                              std::format(L"reseed lowerDead {} dead {}; down pending {} ask {} taken {} pos kept {}; arm pending {} pos moved {}", rs.lowerDead, rs.costDead, dn.costPending, dn.costAsk, dn.costTaken, dn.pos == rs.pos, dnDead.costPending, !(dnDead.pos == rsDead.pos)));
+                        const LadderCostMem clr2 = LadderCostMemFor(gm, true);
+                        const LadderCtl rsSrc = LadderCtlReseed(LadderCtlNewGraph(), clr2);
+                        LadderCtl after = rsSrc; after.costAsk = 3; after.costTaken = 3;   // the same taken code on the new source
+                        // a down ask that later lands keeps the lowering blocked (lowerDead survives a landing); still no lowering
+                        const LadderCtl dnLand = LadderCtlTick(dn, 2, 250.0, { false, false, true });
+                        check(!LadderCostLowerOk(rs) && !LadderCostLowerOk(LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemFor(gm, false)))
+                              && dnLand.costTaken == 4 && dnLand.lowerDead && !LadderCostLowerOk(dnLand) && LadderCostLower(dnLand).costAsk == 4
+                              && !clr2.lowerDead && !rsSrc.lowerDead && LadderCostLowerOk(after) && LadderCostLower(after).costAsk == 2,
+                              L"ladder (P764/P773): a failed lowering -> no new lowering before its retry time (after a re-seed and after a later down ask landed); arm: a source change clears it -> lowering again",
+                              std::format(L"reseed ok {}; landed taken {} lowerDead {} ok {}; source change lowerDead {} ok {}", LadderCostLowerOk(rs), dnLand.costTaken, dnLand.lowerDead, LadderCostLowerOk(dnLand), rsSrc.lowerDead, LadderCostLowerOk(after)));
+                        const LadderCostEnd eFail = LadderCostEnded(armL, gave), eLow = LadderCostEnded(armL, landed), eDown = LadderCostEnded(dn, dnLand);
+                        LadderCtl dnD = dn; const LadderCtl dnGave = LadderCtlTick(dnD, 2, 250.0, { false, true, false });
+                        const LadderCostEnd eDownGave = LadderCostEnded(dn, dnGave), eNone = LadderCostEnded(rs, rs);
+                        check(eFail.gaveUp && !eFail.landed && eLow.landed && !eLow.gaveUp && eDown.landed && !eDown.gaveUp && eDownGave.gaveUp && dnGave.costDead && !eDownGave.landed && !eNone.landed && !eNone.gaveUp,
+                              L"ladder (P764): the cost ask's end: a failed lowering reads as gave up (not landed); a down ask landing with lowering already dead reads as landed; a down give-up sets the rung dead",
+                              std::format(L"fail {}/{} lower-landed {}/{} down-landed {}/{} down-gave {}/{} dead {} none {}/{}", eFail.landed, eFail.gaveUp, eLow.landed, eLow.gaveUp, eDown.landed, eDown.gaveUp, eDownGave.landed, eDownGave.gaveUp, dnGave.costDead, eNone.landed, eNone.gaveUp));
+                        // P773 (orchestrator 12-06): the failed lowering's timed retry: 30 s, doubling per further failure on the source,
+                        // the timer survives a new graph, a source change clears count + timer. Arm: the P764 lifetime (no timer) never lowers
+                        {
+                            auto run = [](LadderCtl c, double ms, double base = kCostLowerRetryMs) { for (double t = 0.0; t < ms; t += 250.0) c = LadderCtlTick(c, 2, 250.0, {}, base); return c; };
+                            const LadderCtl b1 = run(gave, kCostLowerRetryMs - 250.0), a1 = run(gave, kCostLowerRetryMs);
+                            const LadderCtl lo2 = LadderCostLower(a1), f2 = LadderCtlTick(lo2, 2, kCostPendingMaxMs, {});
+                            const LadderCtl b2 = run(f2, 2.0 * kCostLowerRetryMs - 250.0), a2 = run(f2, 2.0 * kCostLowerRetryMs);
+                            const LadderCtl rsT = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemOf(run(f2, kCostLowerRetryMs), {}, 31));
+                            const LadderCtl rsTa = run(rsT, kCostLowerRetryMs);
+                            LadderCtl srcN = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemFor(LadderCostMemOf(f2, {}, 31), true)); srcN.costAsk = 3; srcN.costTaken = 3;
+                            const LadderCtl f3 = LadderCtlTick(LadderCostLower(srcN), 2, kCostPendingMaxMs, {});
+                            const LadderCtl armG = LadderCtlTick(armL, 2, kCostPendingMaxMs, {}, 1e300), armRun = run(armG, 64.0 * kCostLowerRetryMs, 1e300);
+                            const bool clampOk = LadderCostLowerRetryMs(7) == 64.0 * kCostLowerRetryMs && LadderCostLowerRetryMs(1000) == LadderCostLowerRetryMs(7) && LadderCostLowerRetryMs(1) == kCostLowerRetryMs;
+                            check(gave.lowerFails == 1 && gave.lowerRetryMs == kCostLowerRetryMs && !LadderCostLowerOk(b1) && LadderCostLowerOk(a1) && lo2.costPending && lo2.costAsk == 2
+                                  && LadderCostEnded(lo2, f2).gaveUp && f2.lowerFails == 2 && f2.lowerRetryMs == 2.0 * kCostLowerRetryMs && !LadderCostLowerOk(b2) && LadderCostLowerOk(a2)
+                                  && rsT.lowerDead && rsT.lowerFails == 2 && !LadderCostLowerOk(rsT) && LadderCostLowerOk(rsTa)
+                                  && srcN.lowerFails == 0 && !srcN.lowerDead && LadderCostLowerOk(srcN) && f3.lowerFails == 1 && f3.lowerRetryMs == kCostLowerRetryMs
+                                  && clampOk && armG.lowerDead && !LadderCostLowerOk(armRun),
+                                  L"ladder (P773): a failed lowering retries after 30 s, the next failure on the source waits 60 s (exponent clamped), the timer survives a new graph, a source change clears it; arm: the P764 source lifetime never retries",
+                                  std::format(L"fails {} retry {}; 29.75s ok {} 30s ok {}; 2nd fails {} retry {} 59.75s ok {} 60s ok {}; reseed dead {} ok {} -> {}; src fails {} ok {} 3rd->{}; clamp {}; arm ok {}",
+                                              gave.lowerFails, gave.lowerRetryMs, LadderCostLowerOk(b1), LadderCostLowerOk(a1), f2.lowerFails, f2.lowerRetryMs, LadderCostLowerOk(b2), LadderCostLowerOk(a2),
+                                              rsT.lowerDead, LadderCostLowerOk(rsT), LadderCostLowerOk(rsTa), srcN.lowerFails, LadderCostLowerOk(srcN), f3.lowerFails, clampOk, LadderCostLowerOk(armRun)));
+                        }
+                        // P773 (D1): a cost give-up starts the after-landing hold. MODEL of the filter wiring (the real helpers): a lowering
+                        // (ask 2, taken 3) gives up; Auto's published code was computed above the pending ask (= 3 = taken: LadderAvailNow zeroes it)
+                        {
+                            const uint32_t ser = 7, pubFor = 7;   // Auto had republished for the last landing
+                            const uint32_t serNew = LadderCostEndHolds(eFail) ? ser + 1 : ser;
+                            const RungAvail stale{ false, 4, 3 }, repub{ false, 4, 4 };   // no fast model, a half; the stale code 3 / Auto's republished code 4
+                            const bool held = LadderPostLandHeld(false, serNew, pubFor, 20.0), heldRep = LadderPostLandHeld(false, serNew, serNew, 60.0);
+                            const bool heldOld = LadderPostLandHeld(false, ser, pubFor, 20.0), heldBack = LadderPostLandHeld(true, serNew, pubFor, 20.0);
+                            const LadderCtl dRep = LadderCtlDown(gave, repub, false), dStale = LadderCtlDown(gave, stale, false);
+                            check(LadderCostEndHolds(eFail) && LadderCostEndHolds(eDownGave) && !LadderCostEndHolds(eLow) && !LadderCostEndHolds(eNone)
+                                  && held && !heldRep && dRep.costPending && dRep.costAsk == 4 && dRep.pos == gave.pos
+                                  && !heldOld && !dStale.costPending && !(dStale.pos == gave.pos) && !heldBack,
+                                  L"ladder (P773): a cost give-up holds every rung until Auto republished (or 1 s), then the cheaper code is asked first (pos kept); arms: no hold (P764 wiring) -> the stale code takes a frame-rate rung; backstop steps",
+                                  std::format(L"holds fail {} down {} landed {} none {}; held {} after-repub {}; repub ask {} pending {} pos kept {}; old held {} stale pos moved {}; backstop held {}",
+                                              LadderCostEndHolds(eFail), LadderCostEndHolds(eDownGave), LadderCostEndHolds(eLow), LadderCostEndHolds(eNone), held, heldRep, dRep.costAsk, dRep.costPending, dRep.pos == gave.pos, heldOld, !(dStale.pos == gave.pos), heldBack));
+                            const bool wDrop = AutoTickWakes(1, 1, 2, 2, 3, 4), wNone = AutoTickWakes(1, 1, 2, 2, 3, 3), wOld = AutoTickWakes(1, 1, 2, 2), wLad = AutoTickWakes(1, 1, 2, 3, 3, 3);
+                            check(wDrop && !wNone && !wOld && wLad,
+                                  L"ladder (P773): a P765 plan drop wakes Auto's tick at once (arm: no drop -> the 1 s tick); a landing / give-up still wakes it",
+                                  std::format(L"drop {} none {} old-form {} landing {}", wDrop, wNone, wOld, wLad));
+                        }
+                        // P787 (a): a lowering with nothing dearer to build (same graph) lands at once: taken = ask, no retry timer, no dead
+                        // bit, no hold. Arms: a DOWN ask's same graph still gives up (costDead); a lowering's timeout is still a failure
+                        {
+                            const LadderCostSig sameS{ false, true, false };
+                            const LadderCtl ls = LadderCtlTick(armL, 2, 250.0, sameS);
+                            const LadderCostEnd eS = LadderCostEnded(armL, ls);
+                            LadderCtl t3; t3.costAsk = 3; t3.costTaken = 3;
+                            const LadderCtl dAsk = LadderCtlDown(t3, { false, 4, 4 }, false), dSame = LadderCtlTick(dAsk, 2, 250.0, sameS);
+                            const LadderCtl lTo = LadderCtlTick(armL, 2, kCostPendingMaxMs, {});
+                            check(!ls.costPending && ls.costTaken == 2 && ls.costAsk == 2 && !ls.lowerDead && ls.lowerFails == 0 && ls.lowerRetryMs == 0.0 && !ls.costDead
+                                  && eS.landed && !eS.gaveUp && !LadderCostEndHolds(eS) && LadderCostLowerSame(armL, sameS)
+                                  && dAsk.costPending && dAsk.costAsk == 4 && !LadderCostLowerSame(dAsk, sameS) && dSame.costDead && dSame.costAsk == 3 && LadderCostEnded(dAsk, dSame).gaveUp
+                                  && lTo.lowerDead && lTo.lowerFails == 1 && LadderCostEnded(armL, lTo).gaveUp,
+                                  L"ladder (P787): a lowering whose dearer code plans the running graph lands at once (taken 2, no timer, no hold); arms: a down ask's same graph gives up (dead), a lowering's timeout still fails",
+                                  std::format(L"same: pending {} taken {} ask {} lowerDead {} fails {} landed {} gaveUp {} holds {}; down: dead {} ask {}; timeout: lowerDead {} fails {}",
+                                              ls.costPending, ls.costTaken, ls.costAsk, ls.lowerDead, ls.lowerFails, eS.landed, eS.gaveUp, LadderCostEndHolds(eS), dSame.costDead, dSame.costAsk, lTo.lowerDead, lTo.lowerFails));
+                            // through LadderTickTop with a real word + Auto's seen: costSame set, the lowering lands (the filter's no-rebuild line);
+                            // arm: a down ask under the same seen gives up (costSame set, not landed)
+                            LadderWord wl; wl.epoch = 20; wl.costAsk = 2; wl.costPending = true;
+                            LadderCostMem ml; ml.ask = 2; ml.pending = true; ml.taken = 3; ml.askEpoch = 20;
+                            const uint64_t sl = LadderPack(wl);
+                            const LadderTickTopOut tl = LadderTickTop(LadderCtlReseed({}, ml), ml, false, sl, sl, 0, false, { 20, 2, true, false }, false, 2, 250.0);
+                            LadderWord wd = wl; wd.costAsk = 4; LadderCostMem md = ml; md.ask = 4;
+                            const uint64_t sd = LadderPack(wd);
+                            const LadderTickTopOut td = LadderTickTop(LadderCtlReseed({}, md), md, false, sd, sd, 0, false, { 20, 4, true, false }, false, 2, 250.0);
+                            const LadderCostEnd etl = LadderCostEnded(tl.was, tl.nc), etd = LadderCostEnded(td.was, td.nc);
+                            check(tl.costSame && etl.landed && tl.nc.costTaken == 2 && tl.nc.costAsk == 2 && !tl.nc.lowerDead && tl.publish
+                                  && td.costSame && etd.gaveUp && !etd.landed && td.nc.costDead && td.nc.deadFails == 1,
+                                  L"ladder (P787): through the tick top: a same-graph lowering lands (costSame, taken 2, republished); arm: a down ask's same graph gives up (dead, failure 1)",
+                                  std::format(L"lower: same {} landed {} taken {} ask {} lowerDead {} publish {}; down: same {} gaveUp {} dead {} fails {}",
+                                              tl.costSame, etl.landed, tl.nc.costTaken, tl.nc.costAsk, tl.nc.lowerDead, tl.publish, td.costSame, etd.gaveUp, td.nc.costDead, td.nc.deadFails));
+                        }
+                        // P795 (orchestrator 12-06): "nothing dearer to build" is judged BEFORE Auto's holds. A lowering whose dearer plan is only
+                        // HELD back (seen same + held) does not land: it waits pending at full (no timer, no failure, no dead bit), also when the
+                        // epoch moved; the arm without held lands (P787). A down ask's held same graph still gives up
+                        {
+                            const LadderCostSig heldS{ false, true, false, true }, unheldS{ false, true, false, false };
+                            LadderCtl h = armL; for (int i = 0; i < 80; ++i) h = LadderCtlTick(h, 2, 250.0, heldS);   // 20 s held
+                            const LadderCtl sameArm = LadderCtlTick(armL, 2, 250.0, unheldS);
+                            const LadderCtl hMoved = LadderCtlTick(armL, 2, 250.0, { true, false, true, true }), mArm = LadderCtlTick(armL, 2, 250.0, { true, false, true, false });
+                            LadderCtl t3; t3.costAsk = 3; t3.costTaken = 3;
+                            const LadderCtl dAsk = LadderCtlDown(t3, { false, 4, 4 }, false), dHeld = LadderCtlTick(dAsk, 2, 250.0, heldS);
+                            const LadderCostEnd eH = LadderCostEnded(armL, h);
+                            check(h.costPending && h.costHeld && h.costPendingMs == 0.0 && h.costAsk == 2 && h.costTaken == 3 && !h.lowerDead && h.lowerFails == 0 && !h.costDead
+                                  && !eH.landed && !eH.gaveUp && !eH.withdrawn && LadderCostLowerHeld(armL, heldS) && !LadderCostLowerSame(armL, heldS)
+                                  && !sameArm.costPending && sameArm.costTaken == 2
+                                  && hMoved.costPending && hMoved.costHeld && hMoved.costTaken == 3 && !mArm.costPending && mArm.costTaken == 2
+                                  && dHeld.costDead && !dHeld.costPending && dHeld.costAsk == 3 && !dHeld.costHeld,
+                                  L"ladder (P795): a lowering whose dearer plan Auto only HOLDS back waits pending (20 s: no timer, no failure, taken 3), an epoch move too; arms: unheld lands, a down ask gives up",
+                                  std::format(L"held: pending {} held {} ms {} ask {} taken {} lowerDead {} fails {}; unheld: taken {}; moved: pending {} arm taken {}; down: dead {} ask {}",
+                                              h.costPending, h.costHeld, h.costPendingMs, h.costAsk, h.costTaken, h.lowerDead, h.lowerFails, sameArm.costTaken, hMoved.costPending, mArm.costTaken, dHeld.costDead, dHeld.costAsk));
+                            // the hold ends: Auto applies under the still-pending ask (swap opened, then landed) -> taken 2, one code (never 0 / 1)
+                            LadderCtl e = h; for (int i = 0; i < 20; ++i) e = LadderCtlTick(e, 2, 250.0, { true, false, false, false });
+                            const LadderCtl eL = LadderCtlTick(e, 2, 250.0, { false, false, true, false });
+                            // a bad window while held: no step hold; LadderCtlDown withdraws only (no ask, no step), the next bad window asks fresh;
+                            // arm: an unheld pending lowering still holds the step. Off full (the backstop) the tick withdraws it, no failure
+                            const LadderCtl unh = LadderCtlTick(armL, 2, 250.0, {});
+                            const LadderCtl w1 = LadderCtlDown(h, { false, 4, 4 }, false), w2 = LadderCtlDown(w1, { false, 4, 4 }, false);
+                            const LadderCostEnd eW = LadderCostEnded(h, w1);
+                            const LadderCtl bs = LadderCtlDown(h, {}, true), bsT = LadderCtlTick(bs, 2, 250.0, heldS);
+                            check(e.costPending && !e.costHeld && e.costPendingMs == 5000.0 && eL.costTaken == 2 && !eL.costPending && LadderCostEnded(e, eL).landed
+                                  && !LadderStepHeld(h, false) && LadderStepHeld(unh, false)
+                                  && !w1.costPending && w1.costAsk == 3 && w1.costTaken == 3 && w1.costWithdrawn && w1.pos == h.pos && w1.lowerFails == 0 && !w1.lowerDead
+                                  && eW.withdrawn && !eW.landed && !eW.gaveUp && LadderCostEndHolds(eW)
+                                  && w2.costPending && w2.costAsk == 4 && LadderCostAskedNow(w1, w2) && w2.pos == h.pos
+                                  && bs.pos.level > 0 && !bsT.costPending && bsT.costAsk == 3 && bsT.costWithdrawn && bsT.lowerFails == 0 && LadderCostEnded(bs, bsT).withdrawn,
+                                  L"ladder (P795): the hold ends -> swap, landed at code 2 (one code); a bad window while held withdraws it (no failure, P773 hold), the next asks code 4; arm: unheld holds the step; off full the tick withdraws",
+                                  std::format(L"end: pending {} ms {} taken {}; held step {} unheld step {}; w1 pending {} ask {} withdrawn {}; w2 ask {} fresh {}; bs level {} pending {} withdrawn {}",
+                                              e.costPending, e.costPendingMs, eL.costTaken, LadderStepHeld(h, false), LadderStepHeld(unh, false), w1.costPending, w1.costAsk, w1.costWithdrawn,
+                                              w2.costAsk, LadderCostAskedNow(w1, w2), bs.pos.level, bsT.costPending, bsT.costWithdrawn));
+                            // through LadderTickTop with a real word + Auto's held seen: costHeld, still pending, nothing to republish; after an epoch
+                            // move (a new graph) still held; arm: the same seen without held lands. Seen pack round trip + the plan-differs take-back
+                            LadderWord wh; wh.epoch = 20; wh.costAsk = 2; wh.costPending = true;
+                            LadderCostMem mh; mh.ask = 2; mh.pending = true; mh.taken = 3; mh.askEpoch = 20;
+                            const uint64_t shw = LadderPack(wh);
+                            const LadderTickTopOut th = LadderTickTop(LadderCtlReseed({}, mh), mh, false, shw, shw, 0, false, { 20, 2, true, false, true }, false, 2, 250.0);
+                            LadderWord wm = wh; wm.epoch = 21; const uint64_t smw = LadderPack(wm);
+                            const LadderTickTopOut tm = LadderTickTop(LadderCtlReseed({}, mh), mh, false, shw, smw, 0, false, { 21, 2, true, false, true }, false, 2, 250.0);
+                            const LadderTickTopOut ta = LadderTickTop(LadderCtlReseed({}, mh), mh, false, shw, smw, 0, false, { 21, 2, true, false, false }, false, 2, 250.0);
+                            const LadderCostSeen rt = LadderCostSeenUnpack(LadderCostSeenPack({ 7, 7, true, true, true })), un = LadderCostSeenUnheld(rt), un2 = LadderCostSeenUnheld({ 7, 7, true, true, false });
+                            check(th.costHeld && th.nc.costHeld && th.nc.costPending && th.nc.costAsk == 2 && !th.publish && !LadderCostEnded(th.was, th.nc).landed
+                                  && tm.reset && tm.costHeld && tm.nc.costPending && tm.nc.costTaken == 3 && !ta.costHeld && !ta.nc.costPending && ta.nc.costTaken == 2
+                                  && rt.epoch == 7 && rt.code == 7 && rt.same && rt.applied && rt.held && !un.held && !un.same && un.applied && un2.same
+                                  && LadderCostHeldNow(true, false) && !LadderCostHeldNow(true, true) && !LadderCostHeldNow(false, false),
+                                  L"ladder (P795): through the tick top: a held seen keeps the lowering pending (no republish), after an epoch move too; arm: unheld lands; seen held bit round trip",
+                                  std::format(L"held {} pending {} publish {}; moved reset {} held {} pending {}; arm held {} taken {}; rt held {} un same {} un2 same {}",
+                                              th.costHeld, th.nc.costPending, th.publish, tm.reset, tm.costHeld, tm.nc.costPending, ta.costHeld, ta.nc.costTaken, rt.held, un.same, un2.same));
+                        }
+                        // P809 (orchestrator 12-06): a held lowering whose hold ends with no input lands as the lowered-ask input (no 10 s / 20 s gates)
+                        {
+                            const bool on = LadderHeldEndBypass(3, 3, true, true, false, false);
+                            const bool off = LadderHeldEndBypass(0, 3, true, true, false, false), other = LadderHeldEndBypass(4, 3, true, true, false, false),
+                                       notPend = LadderHeldEndBypass(3, 3, false, true, false, false), same = LadderHeldEndBypass(3, 3, true, false, false, false),
+                                       input = LadderHeldEndBypass(3, 3, true, true, true, false), latched = LadderHeldEndBypass(3, 3, true, true, false, true);
+                            check(on && !off && !other && !notPend && !same && !input && !latched,
+                                  L"ladder (P809): a held lowering's hold ends with no input -> it bypasses the measured-cost gates; arms: nothing held (bypass off), another ask, not pending, same plan, an input, the swap latch",
+                                  std::format(L"on {} off {} other {} notPend {} same {} input {} latched {}", on, off, other, notPend, same, input, latched));
+                        }
+                        // P787 (b): a DOWN give-up (costDead) left the cap at the taken code for the whole source (no lowering, no down ask).
+                        // Now the same timed retry: through LadderTickTop with the memory remembered every tick (as LadCostRemember)
+                        {
+                            LadderCtl t2; t2.costAsk = 2; t2.costTaken = 2;
+                            const LadderCtl g1 = LadderCtlTick(LadderCtlDown(t2, { false, 4, 3 }, false), 2, kCostPendingMaxMs, {});   // down ask 3 times out
+                            LadderWord w; w.epoch = 20; w.costAsk = 2;
+                            const uint64_t s = LadderPack(w);
+                            auto runTop = [&](LadderCtl c, int ticks) {
+                                LadderCostMem m = LadderCostMemOf(c, {}, 20);
+                                for (int i = 0; i < ticks; ++i) { const LadderTickTopOut o = LadderTickTop(c, m, false, s, s, 0, false, {}, false, 2, 250.0); c = o.nc; m = LadderCostMemOf(c, o.mem, 20); }
+                                return c;
+                            };
+                            const LadderCtl b1 = runTop(g1, 119), a1 = runTop(g1, 120);
+                            const LadderCtl dB = LadderCtlDown(b1, { false, 4, 3 }, false), dA = LadderCtlDown(a1, { false, 4, 3 }, false);
+                            const LadderCtl g2 = LadderCtlTick(dA, 2, 250.0, { false, true, false });   // the re-ask finds nothing cheaper again
+                            const LadderCtl b2 = runTop(g2, 239), a2 = runTop(g2, 240);
+                            const LadderCtl rsT = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemOf(g2, {}, 21));
+                            const LadderCtl src = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemFor(LadderCostMemOf(g2, {}, 21), true));
+                            LadderCtl armG = LadderCtlTick(LadderCtlDown(t2, { false, 4, 3 }, false), 2, kCostPendingMaxMs, {}, 1e300);
+                            for (int i = 0; i < 64 * 120; ++i) armG = LadderCtlTick(armG, 2, 250.0, {}, 1e300);
+                            check(g1.costDead && g1.deadFails == 1 && g1.deadRetryMs == kCostLowerRetryMs && g1.costAsk == 2 && LadderCostEnded(LadderCtlDown(t2, { false, 4, 3 }, false), g1).gaveUp
+                                  && b1.costDead && !LadderCostLowerOk(b1) && !dB.costPending && !a1.costDead && LadderCostLowerOk(a1) && LadderCostLower(a1).costAsk == 1
+                                  && dA.costPending && dA.costAsk == 3 && dA.pos == a1.pos
+                                  && g2.costDead && g2.deadFails == 2 && g2.deadRetryMs == 2.0 * kCostLowerRetryMs && b2.costDead && !LadderCostLowerOk(b2) && LadderCostLowerOk(a2)
+                                  && rsT.costDead && rsT.deadFails == 2 && rsT.deadRetryMs == g2.deadRetryMs && !src.costDead && src.deadFails == 0 && src.deadRetryMs == 0.0
+                                  && armG.costDead && !LadderCostLowerOk(armG) && armG.costTaken == 2,
+                                  L"ladder (P787): a down give-up retries after 30 s (no lowering, no down ask before; both after), the next failure waits 60 s, kept across the tick top's re-seed and a new graph, a source change clears; arm: the old source lifetime keeps code 2 for good",
+                                  std::format(L"g1 dead {} fails {} retry {}; 29.75s dead {} ok {} ask {}; 30s dead {} ok {} ask {} {}; g2 fails {} retry {}; 59.75s ok {} 60s ok {}; reseed {} {}; src dead {} fails {}; arm dead {} ok {}",
+                                              g1.costDead, g1.deadFails, g1.deadRetryMs, b1.costDead, LadderCostLowerOk(b1), dB.costPending, a1.costDead, LadderCostLowerOk(a1), dA.costPending, dA.costAsk,
+                                              g2.deadFails, g2.deadRetryMs, LadderCostLowerOk(b2), LadderCostLowerOk(a2), rsT.costDead, rsT.deadFails, src.costDead, src.deadFails, armG.costDead, LadderCostLowerOk(armG)));
+                        }
+                    }
+                    LadderCtl one; one.costAsk = 1; one.costTaken = 1; const LadderCtl clr = LadderCostLower(one);
+                    const int w0 = LadderCostLowerWins(one, 0), w1 = LadderCostLowerWins(one, 1);
+                    check(clr.costAsk == 0 && clr.costTaken == 0 && !clr.costPending && !clr.costDead && !LadderCostLowerOk(clr) && w0 == LadderHalfUpWins(one) && w1 > w0,
+                          L"ladder (P756): taken 1 -> the memory clears (ask 0, nothing pending: Auto plans uncapped through its own path); a re-ask soon after a lowering damps the next (more clean windows)",
+                          std::format(L"ask {} taken {} pending {} dead {}; wins {} -> {}", clr.costAsk, clr.costTaken, clr.costPending, clr.costDead, w0, w1));
+                    const bool inLow = LadderAskInput(2, 3, true), inUp = LadderAskInput(3, 0, true), inFall = LadderAskInput(3, 2, false), inSame = LadderAskInput(3, 3, true), inClr = LadderAskInput(0, 1, false);
+                    check(inLow && inUp && !inFall && !inSame && !inClr,
+                          L"ladder (P756): the cost ask is an Auto input only while pending and moved (lowered / raised); a fall back, a clear or no move follows silently",
+                          std::format(L"lowered {} raised {} fallback {} same {} clear {}", inLow, inUp, inFall, inSame, inClr));
+                    // AutoUpgradeHeldLadder(up, inputs, capOnly, rung2OrHalf, offFull): the P501 / P667 cases unchanged at full
+                    const bool hOld1 = AutoUpgradeHeldLadder(true, false, false, true, false), hOld2 = !AutoUpgradeHeldLadder(true, true, true, true, false),
+                               hOld3 = !AutoUpgradeHeldLadder(true, false, false, false, false), hOff = AutoUpgradeHeldLadder(true, false, false, false, true),
+                               hCap = AutoUpgradeHeldLadder(true, true, true, false, true), hUser = !AutoUpgradeHeldLadder(true, true, false, false, true),
+                               hDown = !AutoUpgradeHeldLadder(false, false, false, true, true);
+                    check(hOld1 && hOld2 && hOld3 && hOff && hCap && hUser && hDown,
+                          L"ladder (P756): Auto holds an upgrade off full (level > 0) and a cap-only input does not bypass it there; arms: other inputs / at full / not an upgrade -> not held",
+                          std::format(L"rung2 {} lift-at-full {} full {} off {} cap-only-off {} user {} down {}", hOld1, hOld2, hOld3, hOff, hCap, hUser, hDown));
+                }
+            }
+            {   // P733: the five switch rows through LadderTickTop (each with a flipping arm), plus the stuck-swap row
+                LadderWord w0; w0.epoch = 20; w0.costAsk = 4; w0.costPending = true;
+                LadderCostMem m; m.ask = 4; m.pending = true; m.pendingMs = 500.0; m.askEpoch = 20;
+                const LadderCtl ctl = LadderCtlReseed({}, m);
+                const uint64_t seen = LadderPack(w0);
+                // (1a) asked -> landed, swap landing: new graph keepCost + Auto's seen {new epoch, code, same}; arm: a seen of the ask epoch -> still pending
+                std::atomic<uint64_t> wk{ seen }; LadderWordNewGraph(wk, 0, true); const uint64_t nk = wk.load();
+                const LadderTickTopOut sl = LadderTickTop(ctl, m, true, seen, nk, 0, false, { 21, 4, true, false }, false, 2, 250.0);
+                const LadderTickTopOut so = LadderTickTop(ctl, m, true, seen, nk, 0, false, { 20, 4, true, false }, false, 2, 250.0);
+                check(sl.reset && !sl.nc.costPending && !sl.nc.costDead && sl.nc.costTaken == 4 && sl.nc.costAsk == 4 && sl.publish && so.nc.costPending && !so.nc.costDead,
+                      L"ladder (P733 switch 1a): asked -> landed on the swap landing (new graph keeps the ask, Auto's seen on the new epoch lands it, taken 4); arm: a seen of the ask epoch -> still pending",
+                      std::format(L"reset {} pending {} dead {} taken {} ask {} publish {} | arm pending {} dead {}", sl.reset, sl.nc.costPending, sl.nc.costDead, sl.nc.costTaken, sl.nc.costAsk, sl.publish, so.nc.costPending, so.nc.costDead));
+                // (1b) live landing: epoch only (no reset; the ctl keeps halfDead); arm: a stale seen -> still pending; a new graph instead -> reset
+                LadderCtl ctlH = ctl; ctlH.halfDead = true;
+                std::atomic<uint64_t> we{ seen }; std::atomic<uint32_t> mk{ 0 }; LadderWordEpochOnly(we, mk); const uint64_t ne = we.load();
+                const LadderTickTopOut ll = LadderTickTop(ctlH, m, false, seen, ne, mk.load(), false, { 21, 4, true, false }, false, 2, 250.0);
+                const LadderTickTopOut lo = LadderTickTop(ctlH, m, false, seen, ne, mk.load(), false, { 20, 4, true, false }, false, 2, 250.0);
+                const LadderTickTopOut lg = LadderTickTop(ctlH, m, false, seen, nk, 0, false, { 21, 4, true, false }, false, 2, 250.0);
+                check(!ll.reset && ll.nc.halfDead && !ll.nc.costPending && ll.nc.costTaken == 4 && ll.nc.costAsk == 4 && lo.nc.costPending && lg.reset && !lg.nc.halfDead,
+                      L"ladder (P733 switch 1b): asked -> landed on the live landing (epoch only: no reset, halfDead kept, taken 4); arms: stale seen -> pending; a new graph -> reset",
+                      std::format(L"reset {} halfDead {} pending {} taken {} | arm pending {} | graph reset {} halfDead {}", ll.reset, ll.nc.halfDead, ll.nc.costPending, ll.nc.costTaken, lo.nc.costPending, lg.reset, lg.nc.halfDead));
+                // (2) same graph -> gave up (Auto's plan under the ask = the running graph, no swap open); arm: a swap open -> wait
+                const LadderTickTopOut sg = LadderTickTop(ctl, m, false, seen, seen, 0, false, { 20, 4, true, false }, false, 2, 250.0);
+                const LadderTickTopOut sw = LadderTickTop(ctl, m, false, seen, seen, 0, false, { 20, 4, true, false }, true, 2, 250.0);
+                check(!sg.nc.costPending && sg.nc.costDead && sg.nc.costAsk == sg.nc.costTaken && sg.nc.costAsk == 0 && sg.publish && sw.nc.costPending && !sw.nc.costDead,
+                      L"ladder (P733 switch 2): same graph -> gave up (dead, ask = taken 0, republished); arm: a swap open -> still waiting",
+                      std::format(L"pending {} dead {} ask {} taken {} publish {} | arm pending {} dead {}", sg.nc.costPending, sg.nc.costDead, sg.nc.costAsk, sg.nc.costTaken, sg.publish, sw.nc.costPending, sw.nc.costDead));
+                // (3) timeout -> gave up: kCostPendingMaxMs with no swap, kCostSwapMaxMs with one open; arms: just under each -> wait
+                LadderCostMem m10 = m; m10.pendingMs = kCostPendingMaxMs - 200.0;
+                LadderCostMem m30 = m; m30.pendingMs = kCostSwapMaxMs - 200.0;
+                const LadderTickTopOut t10 = LadderTickTop(LadderCtlReseed({}, m10), m10, false, seen, seen, 0, false, {}, false, 2, 250.0);
+                const LadderTickTopOut u10 = LadderTickTop(LadderCtlReseed({}, m10), m10, false, seen, seen, 0, false, {}, false, 2, 100.0);
+                const LadderTickTopOut s10 = LadderTickTop(LadderCtlReseed({}, m10), m10, false, seen, seen, 0, false, {}, true, 2, 250.0);
+                const LadderTickTopOut t30 = LadderTickTop(LadderCtlReseed({}, m30), m30, false, seen, seen, 0, false, {}, true, 2, 250.0);
+                const LadderTickTopOut u30 = LadderTickTop(LadderCtlReseed({}, m30), m30, false, seen, seen, 0, false, {}, true, 2, 100.0);
+                check(t10.nc.costDead && !t10.nc.costPending && t10.nc.costAsk == t10.nc.costTaken && t10.publish && u10.nc.costPending && s10.nc.costPending
+                      && t30.nc.costDead && !t30.nc.costPending && t30.nc.costAsk == t30.nc.costTaken && t30.publish && u30.nc.costPending,
+                      L"ladder (P733 switch 3): timeout -> gave up at 10 s with no swap, 30 s with one open (dead, ask = taken, republished); arms: just under each, or 10 s with a swap open -> wait",
+                      std::format(L"10s dead {} pending {} publish {} | under {} swap {} | 30s dead {} pending {} publish {} | under {}", t10.nc.costDead, t10.nc.costPending, t10.publish, u10.nc.costPending, s10.nc.costPending, t30.nc.costDead, t30.nc.costPending, t30.publish, u30.nc.costPending));
+                // (4) landing keeps the cap over the next tick (the filter's memory step LadderCostMemOf, the word republished: ask 4, not pending);
+                // arm: a word that lost the ask -> republish
+                const LadderCostMem m2 = LadderCostMemOf(sl.nc, sl.mem, 21);
+                LadderWord w1; w1.epoch = 21; w1.costAsk = 4; w1.costPending = false;
+                LadderWord w1c = w1; w1c.costAsk = 0;
+                const LadderTickTopOut k2 = LadderTickTop(sl.nc, m2, false, LadderPack(w1), LadderPack(w1), 0, false, { 21, 4, true, false }, false, 2, 250.0);
+                const LadderTickTopOut k2c = LadderTickTop(sl.nc, m2, false, LadderPack(w1c), LadderPack(w1c), 0, false, { 21, 4, true, false }, false, 2, 250.0);
+                check(!k2.reset && k2.nc.costAsk == 4 && k2.nc.costTaken == 4 && !k2.nc.costPending && !k2.nc.costDead && !k2.publish && LadderAvailNow(k2.nc, { false, 0, 4 }).cost == 0 && k2c.publish,
+                      L"ladder (P733 switch 4): the landing keeps the cap over the next tick (ask 4, taken 4, nothing to republish, no re-ask of 4); arm: a word without the ask -> republish",
+                      std::format(L"reset {} ask {} taken {} pending {} dead {} publish {} | arm publish {}", k2.reset, k2.nc.costAsk, k2.nc.costTaken, k2.nc.costPending, k2.nc.costDead, k2.publish, k2c.publish));
+                // (5) a source change clears (memory 0, the ask republished as 0); arm: no change keeps ask 4 with nothing to republish
+                const LadderTickTopOut sc = LadderTickTop(ctl, m, false, seen, seen, 0, true, {}, false, 2, 250.0);
+                const LadderTickTopOut sk = LadderTickTop(ctl, m, false, seen, seen, 0, false, {}, false, 2, 250.0);
+                check(sc.mem.ask == 0 && !sc.mem.pending && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.publish && sk.nc.costAsk == 4 && sk.nc.costPending && !sk.publish,
+                      L"ladder (P733 switch 5): a source change clears the cost memory (ask 0, republished); arm: no change keeps ask 4",
+                      std::format(L"mem {} {} ask {} pending {} publish {} | arm ask {} pending {} publish {}", sc.mem.ask, sc.mem.pending, sc.nc.costAsk, sc.nc.costPending, sc.publish, sk.nc.costAsk, sk.nc.costPending, sk.publish));
+                // (6) stuck swap (orchestrator 14:22): past the 3.5 s hold the window is judged, no cost code is delivered while the swap is open,
+                // the down step takes a frame-rate rung; arm: the swap closed -> the cost rung is asked first. Pinned: a cost ask already
+                // pending holds every ordinary step until it lands or kCostSwapMaxMs (the backstop still steps); P738: a severe window
+                // past the hold releases it (row below)
+                const LadderWinPath pj = LadderWindowPath(true, 0, false, true, 3600.0), ph = LadderWindowPath(true, 0, false, true, 1000.0);
+                const LadderCtl c0;
+                const LadderCtl dOpen = LadderCtlDown(c0, LadderAvailLive(c0, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, true)), false);
+                const LadderCtl dShut = LadderCtlDown(c0, LadderAvailLive(c0, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, false)), false);
+                const LadderCtl dHeld = LadderCtlDown(ctl, LadderAvailLive(ctl, false, 0, 8, 8, 0), false), dBack = LadderCtlDown(ctl, LadderAvailLive(ctl, false, 0, 8, 8, 0), true);
+                check(pj == LadderWinPath::Judge && ph == LadderWinPath::SwapHold && !dOpen.costPending && !(dOpen.pos == c0.pos)
+                      && dShut.costPending && dShut.costAsk == 3 && dShut.pos == c0.pos && dHeld.pos == ctl.pos && dHeld.costPending && !(dBack.pos == ctl.pos),
+                      L"ladder (P733 stuck swap): past the 3.5 s hold the window is judged; no cost code while the swap is open -> a frame-rate rung; arm: swap closed -> cost ask 3 first; a pending ask holds (backstop steps)",
+                      std::format(L"path {} / {} | open: pending {} level {} | shut: pending {} ask {} level {} | held level {} pending {} | backstop level {}", int(pj), int(ph), dOpen.costPending, dOpen.pos.level,
+                                  dShut.costPending, dShut.costAsk, dShut.pos.level, dHeld.pos.level, dHeld.costPending, dBack.pos.level));
+                // (7) P738 (orchestrator 14:31): the pending ask's swap past the 3.5 s hold: a SEVERE window releases the hold, the down step
+                // takes the next rung (no fast model -> 2X), the ask stays pending (ask kept, no fresh-ask branch); arms: ordinary window,
+                // under the cap, no swap open, no ask pending -> no release; unknown age -> released; a pending half still holds
+                const bool rel = LadderCostHoldReleased(ctl.costPending, true, 3600.0, true);
+                const bool aOrd = LadderCostHoldReleased(ctl.costPending, true, 3600.0, false), aCap = LadderCostHoldReleased(ctl.costPending, true, 3000.0, true);
+                const bool aShut = LadderCostHoldReleased(ctl.costPending, false, -1.0, true), aNone = LadderCostHoldReleased(false, true, 3600.0, true);
+                const bool aAge = LadderCostHoldReleased(ctl.costPending, true, -1.0, true);
+                const RungAvail av = LadderAvailLive(ctl, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, true));
+                const LadderCtl dRel = LadderCtlDown(ctl, av, false, rel), dOrd = LadderCtlDown(ctl, av, false, aOrd);
+                LadderCtl hp = ctl; hp.pending = true;
+                const bool halfHolds = LadderStepHeld(hp, false, true) && LadderCtlDown(hp, av, false, true).pos == hp.pos;
+                check(ctl.costPending && rel && !LadderStepHeld(ctl, false, rel) && !(dRel.pos == ctl.pos) && dRel.costPending && dRel.costAsk == ctl.costAsk
+                      && !LadderCostAskedNow(ctl, dRel) && LadderCostAskedNow(c0, dShut)
+                      && !aOrd && LadderStepHeld(ctl, false, aOrd) && dOrd.pos == ctl.pos && !aCap && !aShut && !aNone && aAge && halfHolds,
+                      L"ladder (P738 stuck cost swap): past the 3.5 s hold a severe window releases the pending ask's hold -> the next rung, ask kept pending; arms: ordinary / under cap / no swap / no ask -> held; unknown age -> released; a pending half holds",
+                      std::format(L"rel {} level {} -> {} pending {} ask {} | ord {} cap {} shut {} none {} age {} half {}", rel, ctl.pos.level, dRel.pos.level, dRel.costPending, dRel.costAsk,
+                                  aOrd, aCap, aShut, aNone, aAge, halfHolds));
+                // (8) P742 (orchestrator 14:40): no open span is unbounded: the handover..retire exclusion ends kOverlapLeftOutCapMs (3.5 s)
+                // after the handover (P302), the swap (open at least as long) is past its hold, so a severe window there reaches the judged
+                // path and P738's release takes the next rung (ask kept pending); arms: 3499 ms after the handover -> still left out;
+                // an ordinary window past the cap -> no release, pos unchanged
+                const bool ovOut = AdmissionOverlapLeftOut(true, true, 3600.0) == nullptr, ovArm = AdmissionOverlapLeftOut(true, true, 3499.0) != nullptr;
+                const bool ovJudge = LadderWindowPath(true, 0, false, true, 5000.0) == LadderWinPath::Judge;
+                const bool ovRel = LadderCostHoldReleased(ctl.costPending, true, 5000.0, true), ovOrd = LadderCostHoldReleased(ctl.costPending, true, 5000.0, false);
+                const LadderCtl dOv = LadderCtlDown(ctl, av, false, ovRel), dOvOrd = LadderCtlDown(ctl, av, false, ovOrd);
+                check(ovOut && ovArm && ovJudge && ovRel && !(dOv.pos == ctl.pos) && dOv.costPending && dOv.costAsk == ctl.costAsk && !ovOrd && dOvOrd.pos == ctl.pos,
+                      L"ladder (P742 overlap bound): 3.5 s after the handover the window is judged, the swap is past its hold, a severe window releases the pending ask's hold -> the next rung; arms: 3499 ms -> left out; ordinary window -> held",
+                      std::format(L"out {} arm {} judge {} rel {} level {} -> {} pending {} ask {} | ord {} level {}", ovOut, ovArm, ovJudge, ovRel, ctl.pos.level, dOv.pos.level,
+                                  dOv.costPending, dOv.costAsk, ovOrd, dOvOrd.pos.level));
+            }
+            {   // P726 (orchestrator 12-06): while any swap is open the ladder takes no step (window not counted); only the backstop steps
+                using P = LadderWinPath;
+                bool holds = true;
+                for (int lv = 0; lv <= 2; ++lv) for (int so = 0; so <= 1; ++so) holds &= LadderWindowPath(so != 0, lv, false, true, 1000.0) == P::SwapHold;
+                const bool noScreen = LadderWindowPath(false, 0, true, true, 1000.0) == P::SwapHold;      // no screen gate -> no backstop inside a swap
+                const bool lv2 = LadderWindowPath(true, 2, true, true, 1000.0) == P::SwapHold;            // level 2: no backstop step
+                const bool back = LadderWindowPath(true, 1, true, true, 1000.0) == P::Backstop;           // the backstop first, even inside a swap
+                const bool closed = LadderWindowPath(true, 0, false, false, -1.0) == P::Judge;            // after the landing: judged again
+                // arms: the P721 order (no swap hold) judges the swap window; the reversed order (hold first) would hold the catastrophic window
+                const bool armP721 = LadderWindowPath(true, 0, false, false, 1000.0) != P::SwapHold;
+                const auto rev = [](bool s, int l, bool c, bool o) { return o ? P::SwapHold : LadderWindowPath(s, l, c, o, 1000.0); };
+                const bool armOrder = rev(true, 1, true, true) != LadderWindowPath(true, 1, true, true, 1000.0);
+                check(holds && noScreen && lv2 && back && closed && armP721 && armOrder,
+                      L"ladder (P726): swap open -> no step, window not counted (all levels, screen on/off); swap + catastrophic + screen + level < 2 -> backstop; closed -> judged (arms: no hold -> judged; hold first -> backstop lost)",
+                      std::format(L"holds {} noScreen {} lv2 {} back {} closed {} armP721 {}", holds, noScreen, lv2, back, closed, armP721));
+            }
+            {   // P729 (orchestrator 12-06 14:15, decision 1): the swap hold is capped at 3.5 s per open swap (the P289 excuse limit)
+                using P = LadderWinPath;
+                static_assert(kSwapHoldMaxMs == kSwapExcuseBeforeHandoverMs, "P729: the swap hold cap is the P289 excuse limit");
+                const bool in0 = LadderWindowPath(true, 0, false, true, 0.0) == P::SwapHold;
+                const bool in1 = LadderWindowPath(false, 1, false, true, 3499.0) == P::SwapHold;
+                const bool at = LadderWindowPath(true, 0, false, true, 3500.0) == P::Judge;           // the cap: the P289 / P302 rules again
+                const bool late = LadderWindowPath(false, 0, true, true, 10000.0) == P::Judge;        // no screen gate: bounded too
+                const bool unknown = LadderWindowPath(true, 0, false, true, -1.0) == P::Judge;        // open, no known age: no hold
+                const bool back = LadderWindowPath(true, 0, true, true, 100.0) == P::Backstop;        // the backstop still first
+                // arm: the P726 helper (no cap: open -> hold) holds at 3500 ms (outcome flips)
+                const auto p726 = [](bool s, int l, bool c, bool o) { return (s && l < 2 && c) ? P::Backstop : o ? P::SwapHold : P::Judge; };
+                const bool arm = p726(true, 0, false, true) != LadderWindowPath(true, 0, false, true, 3500.0);
+                check(in0 && in1 && at && late && unknown && back && arm,
+                      L"ladder (P729): the swap hold lasts < 3.5 s per open swap; at 3.5 s (any screen state), or with no known age, the window is judged again; backstop first (arm: uncapped hold flips)",
+                      std::format(L"in0 {} in1 {} at {} late {} unknown {} back {} arm {}", in0, in1, at, late, unknown, back, arm));
+            }
+            {   // P729 (decision 2): the quick start counts as a swap, capped the same way (its age from the traced start = the quick handover)
+                using P = LadderWinPath;
+                const double qIn = LadderSwapOpenAgeMs(true, 1000.0, false, -1.0), qOut = LadderSwapOpenAgeMs(true, 3600.0, false, -1.0);
+                const bool held = LadderWindowPath(true, 0, false, true, qIn) == P::SwapHold;
+                const bool capped = LadderWindowPath(true, 0, false, true, qOut) == P::Judge;
+                const bool both = LadderSwapOpenAgeMs(true, 3600.0, true, 200.0) == 3600.0 && LadderSwapOpenAgeMs(true, 200.0, true, 3600.0) == 3600.0;
+                const bool none = LadderSwapOpenAgeMs(false, 5000.0, false, 5000.0) < 0.0;
+                const bool coreOnly = LadderSwapOpenAgeMs(false, -1.0, true, 800.0) == 800.0;
+                // arm: the age from the core's m_swap only (quick start: no m_swap) is unknown -> the quick start would not be held (flips)
+                const bool arm = LadderWindowPath(true, 0, false, true, LadderSwapOpenAgeMs(false, 1000.0, false, -1.0)) != LadderWindowPath(true, 0, false, true, qIn);
+                check(held && capped && both && none && coreOnly && arm,
+                      L"ladder (P729): the quick start is held like a swap (age from its traced start), capped at 3.5 s; the age is the larger of the traced and core spans (arm: core-only age flips)",
+                      std::format(L"held {} capped {} both {} none {} coreOnly {} arm {}", held, capped, both, none, coreOnly, arm));
+            }
+            {   // P683 (B2b-1): the cost memory survives a new graph (the landing swap), the ask epoch is set only on a fresh ask, a source change clears it
+                LadderCtl asked = LadderCtlDown({}, { false, 4, 3 }, false); asked.costPendingMs = 750.0;
+                const LadderCostMem m = LadderCostMemOf(asked, {}, 7);
+                const LadderCtl wiped = LadderCtlNewGraph(), back = LadderCtlReseed(wiped, m);
+                check(m.pending && m.ask == 3 && m.askEpoch == 7 && back.costPending && back.costAsk == 3 && back.costPendingMs == 750.0 && back.pos == LadderPos{} && back.cap == 0
+                      && !wiped.costPending && wiped.costAsk == 0,
+                      L"ladder cost rung (P683 persistence): a pending ask 3 (750 ms) survives the new graph through the memory (arm: no re-seed -> cleared)",
+                      std::format(L"mem {} {} ep {}; re-seeded {} {} {} ms; wiped {} {}", m.pending, m.ask, m.askEpoch, back.costPending, back.costAsk, back.costPendingMs, wiped.costPending, wiped.costAsk));
+                const LadderCostMem still = LadderCostMemOf(asked, m, 8), fresh = LadderCostMemOf(asked, {}, 8);
+                LadderCtl landed = asked; landed.costPending = false; landed.costTaken = 3;
+                const LadderCostMem lm = LadderCostMemOf(landed, m, 9);
+                const LadderCtl lre = LadderCtlReseed({}, lm);
+                check(still.askEpoch == 7 && fresh.askEpoch == 8 && !lm.pending && lm.taken == 3 && lm.ask == 3 && lre.costTaken == 3 && lre.costAsk == 3 && !lre.costPending,
+                      L"ladder cost rung (P683 ask epoch): kept while the ask stays pending, set on a fresh ask (arm: fresh at 8 -> 8); a landed cap (ask 3, taken 3) re-seeds too",
+                      std::format(L"pending ep {} fresh ep {}; landed taken {} ask {} pending {}; re-seeded taken {} ask {}", still.askEpoch, fresh.askEpoch, lm.taken, lm.ask, lm.pending, lre.costTaken, lre.costAsk));
+                const LadderCostMem kept = LadderCostMemFor(m, false), cleared = LadderCostMemFor(m, true);
+                const LadderCtl cre = LadderCtlReseed(LadderCtlNewGraph(), cleared), kre = LadderCtlReseed(LadderCtlNewGraph(), kept);
+                LadderCtl dead; dead.costDead = true;
+                const LadderCtl dcl = LadderCtlReseed(dead, LadderCostMemFor(LadderCostMemOf(dead, {}, 3), true));
+                check(!cre.costPending && cre.costAsk == 0 && kre.costPending && kre.costAsk == 3 && !dcl.costDead,
+                      L"ladder cost rung (P683 source change): the clear empties the memory and the re-seed zeroes the cost fields, dead included (arm: no source change -> the ask kept)",
+                      std::format(L"cleared {} {}; kept {} {}; dead after clear {}", cre.costPending, cre.costAsk, kre.costPending, kre.costAsk, dcl.costDead));
+            }
+            {   // P690 (B2b-2a): Auto's view under the ask -> the delivery tick's signals (ask 3 asked on epoch 7)
+                const LadderCtl ask = LadderCtlDown({}, { false, 4, 3 }, false);
+                const LadderCostMem m = LadderCostMemOf(ask, {}, 7);
+                const LadderCostSeen rt = LadderCostSeenUnpack(LadderCostSeenPack({ 0x89ABCDEFu, 5, true }));
+                const LadderCostSig z = LadderCostSigFrom(m, 7, LadderCostSeenUnpack(0), false), za = LadderCostSigFrom(m, 7, { 7, 3, true }, false);
+                const LadderCostSig nop = LadderCostSigFrom(LadderCostMemOf(LadderCtl{}, {}, 7), 7, { 7, 3, true }, false);
+                check(rt.epoch == 0x89ABCDEFu && rt.code == 5 && rt.same && !z.landed && !z.sameGraph && !z.swapOpened && za.sameGraph && !nop.sameGraph && !nop.swapOpened,
+                      L"ladder cost rung (P690 seen word): round-trip; the zero word is inert (arm: seen same under code 3 on the ask's epoch -> same graph); no pending ask -> no signal",
+                      std::format(L"rt {:X} {} {}; zero {} {} {}; arm {}; no ask {} {}", rt.epoch, rt.code, rt.same, z.landed, z.sameGraph, z.swapOpened, za.sameGraph, nop.sameGraph, nop.swapOpened));
+                const LadderCostSig ls = LadderCostSigFrom(m, 9, { 9, 3, true }, false), le = LadderCostSigFrom(m, 7, { 7, 3, true }, false),
+                                    lc = LadderCostSigFrom(m, 9, { 9, 2, true }, false);
+                const LadderCtl l = LadderCtlTick(ask, 8, 250.0, ls);
+                check(ls.landed && !le.landed && !lc.landed && !l.costPending && l.costTaken == 3 && l.costAsk == 3 && !l.costDead,
+                      L"ladder cost rung (P690 asked -> landed): Auto same under code 3 on a later graph -> landed, taken 3 (arms: the ask's own graph -> not landed; code 2 -> not landed)",
+                      std::format(L"landed {} own {} code2 {}; tick pending {} taken {} ask {} dead {}", ls.landed, le.landed, lc.landed, l.costPending, l.costTaken, l.costAsk, l.costDead));
+                const LadderCostSig so = LadderCostSigFrom(m, 7, { 7, 3, true }, true);
+                const LadderCtl g = LadderCtlTick(ask, 8, 250.0, le), w = LadderCtlTick(ask, 8, 250.0, so);
+                check(le.sameGraph && !g.costPending && g.costDead && g.costAsk == 0 && !so.sameGraph && so.swapOpened && w.costPending && !w.costDead,
+                      L"ladder cost rung (P690 asked -> same graph -> gave up): Auto same under code 3 on the ask's graph, no swap -> dead, ask back to 0 (arm: a swap open -> waits)",
+                      std::format(L"same {} -> pending {} dead {} ask {}; swap open same {} opened {} -> pending {} dead {}", le.sameGraph, g.costPending, g.costDead, g.costAsk, so.sameGraph, so.swapOpened, w.costPending, w.costDead));
+                const LadderCostSig ap = LadderCostSigFrom(m, 7, { 7, 3, false, true }, false), none = LadderCostSigFrom(m, 7, {}, false);   // P694: the applied bit
+                LadderCtl a = ask, n = ask;
+                for (int i = 0; i < 40; ++i) { a = LadderCtlTick(a, 8, 250.0, ap); n = LadderCtlTick(n, 8, 250.0, none); }
+                check(ap.swapOpened && !ap.sameGraph && a.costPending && !a.costDead && !n.costPending && n.costDead,
+                      L"ladder cost rung (P690 asked -> applied, rebuild outstanding): still pending at 10 s (the 30 s timer) (arm: nothing seen -> gave up at 10 s)",
+                      std::format(L"opened {}; applied pending {} dead {}; none pending {} dead {}", ap.swapOpened, a.costPending, a.costDead, n.costPending, n.costDead));
+                const bool sn = LadderCostSameNow(true, false, 7, 6), sa = LadderCostSameNow(true, false, 7, 7), ss = LadderCostSameNow(true, true, 7, 6),
+                           sf = LadderCostSameNow(false, false, 7, -1);
+                check(sn && !sa && !ss && !sf,
+                      L"ladder cost rung (P690 same latch): no 'same' on the epoch Auto applied on (an in-place / live apply clears the settings flag before the epoch moves) (arm: applied on 6 -> same on 7); none while a swap is open",
+                      std::format(L"other {} applied {} swap {} differs {}", sn, sa, ss, sf));
+                const bool r = LadderAskRaised(3, 0), r2 = LadderAskRaised(4, 3), dn = LadderAskRaised(0, 3), eq = LadderAskRaised(3, 3);
+                check(r && r2 && !dn && !eq,
+                      L"ladder cost rung (P690 ask input): a raised ask is an Auto input (0 -> 3, 3 -> 4) (arms: 3 -> 0, the new graph's gap or a give-up, is none; unchanged is none)",
+                      std::format(L"0->3 {} 3->4 {} 3->0 {} 3->3 {}", r, r2, dn, eq));
+                // P694 (pre-flip hole 1): the applied bit round-trips; swapOpened keys on it, not on "not same"
+                const LadderCostSeen ra = LadderCostSeenUnpack(LadderCostSeenPack({ 7, 3, false, true })), rn = LadderCostSeenUnpack(LadderCostSeenPack({ 7, 3, true, false }));
+                const LadderCostSig lat = LadderCostSigFrom(m, 7, { 7, 3, false, false }, false), apb = LadderCostSigFrom(m, 7, { 7, 3, false, true }, false);
+                LadderCtl lt = ask, at = ask;
+                for (int i = 0; i < 40; ++i) { lt = LadderCtlTick(lt, 8, 250.0, lat); at = LadderCtlTick(at, 8, 250.0, apb); }
+                const bool an = LadderCostAppliedNow(7, 3, 7, 3), ao = LadderCostAppliedNow(7, 3, 6, 3), ac = LadderCostAppliedNow(7, 3, 7, 0), a0 = LadderCostAppliedNow(7, 0, 7, 0);
+                check(ra.applied && !ra.same && ra.code == 3 && !rn.applied && rn.same && !lat.swapOpened && !lat.sameGraph && !lt.costPending && lt.costDead &&
+                      apb.swapOpened && at.costPending && !at.costDead && an && !ao && !ac && !a0,
+                      L"ladder cost rung (P694 applied bit): the latched epoch with no apply under the ask (same blocked) is NOT swap opened -> gives up at 10 s (arm: the applied bit -> swap opened, pending past 10 s); applied only for this ask on this epoch",
+                      std::format(L"rt applied {} {} code {}; latch opened {} same {} -> pending {} dead {}; applied opened {} -> pending {} dead {}; now {} other epoch {} no ask {} code 0 {}",
+                                  ra.applied, rn.applied, ra.code, lat.swapOpened, lat.sameGraph, lt.costPending, lt.costDead, apb.swapOpened, at.costPending, at.costDead, an, ao, ac, a0));
+                // P694 (hole 3): a fresh ask zeroes the seen word (a stale seen from an earlier ask / source cannot answer it)
+                const bool fr = LadderCostFreshAsk(ask, {}), kp = LadderCostFreshAsk(ask, m), na = LadderCostFreshAsk(LadderCtl{}, {});
+                const LadderCostSig stale = LadderCostSigFrom(m, 9, { 9, 3, true }, false), zeroed = LadderCostSigFrom(m, 9, LadderCostSeenUnpack(0), false);
+                check(fr && !kp && !na && stale.landed && !zeroed.landed,
+                      L"ladder cost rung (P694 fresh ask): a fresh ask zeroes the seen word, the zero gives no landing (arm: a kept stale seen would land); a kept pending ask or no ask is not fresh",
+                      std::format(L"fresh {} kept {} none {}; stale landed {} zeroed landed {}", fr, kp, na, stale.landed, zeroed.landed));
+                // P694 (hole 2): a live apply with no multiplier change under the pending cost ask is a new graph (the epoch moves)
+                // P699: ... the epoch only (orchestrator 12-06), not a new graph
+                const LiveApplyReset lva = LadderLiveApplyReset(false, false, true), lvn = LadderLiveApplyReset(false, false, false), lvm = LadderLiveApplyReset(true, false, true);
+                check(lva.epochOnly && !lva.newGraph && !lva.clearHist && !lva.routeHold && !lvn.epochOnly && !lvn.newGraph && !lvn.clearHist && lvm.newGraph && !lvm.epochOnly && lvm.clearHist && lvm.routeHold,
+                      L"ladder cost rung (P694/P699 live landing): a live apply with no multiplier change under the pending cost ask moves the epoch only (arm: no ask -> none; a multiplier change is a new graph as before)",
+                      std::format(L"ask only {} new {} {} {}; none {} {} {}; mult {} {} {} {}", lva.epochOnly, lva.newGraph, lva.clearHist, lva.routeHold, lvn.epochOnly, lvn.newGraph, lvn.clearHist, lvm.newGraph, lvm.epochOnly, lvm.clearHist, lvm.routeHold));
+                // P699 (orchestrator 12-06): the live landing's epoch-only bump keeps rung 2 and the half-dead flag (the FG graph keeps its fast
+                // model), keeps the cost ask in the word (no gap) and still lands the ask; arm: a real new graph resets (half-dead gone, rung 2 off)
+                {
+                    LadderWord lw0{ 7, { 1, true, false }, 0, 3, true };
+                    std::atomic<uint64_t> we{ LadderPack(lw0) }, wg{ LadderPack(lw0) }, w2{ LadderPack(lw0) }; std::atomic<uint32_t> mk{ 0 }, mk2{ 0 };
+                    const uint64_t seen0 = we.load();
+                    LadderWordEpochOnly(we, mk); LadderWordNewGraph(wg, -1); LadderWordEpochOnly(w2, mk2); LadderWordEpochOnly(w2, mk2);
+                    const LadderWord ue = LadderUnpack(we.load()), ug = LadderUnpack(wg.load());
+                    LadderCtl ce = ask; ce.halfDead = true; ce.pos = ue.pos; LadderCtl cg = ce;
+                    const bool re = LadderTickTopReset(false, seen0, we.load(), mk.load()), rg = LadderTickTopReset(false, seen0, wg.load(), mk.load()),
+                               r2 = LadderTickTopReset(false, seen0, w2.load(), mk2.load()), rm = LadderTickTopReset(false, seen0, we.load(), mk.load() + 1),
+                               rr = LadderTickTopReset(true, seen0, we.load(), mk.load()), rs0 = LadderTickTopReset(false, seen0, seen0, 0);
+                    if (re) ce = LadderCtlNewGraph(); ce.pos = ue.pos;
+                    if (rg) cg = LadderCtlNewGraph(); cg.pos = ug.pos;
+                    const LadderCostSig sl = LadderCostSigFrom(m, ue.epoch, { ue.epoch, 3, true }, false);
+                    const LadderCtl cl = LadderCtlTick(ce, 8, 250.0, sl);
+                    check(ue.epoch == 8 && mk.load() == 8 && ue.pos.rung2On && ue.pos.level == 1 && ue.costAsk == 3 && ue.costPending && !re && ce.halfDead && ce.costPending &&
+                          sl.landed && !cl.costPending && cl.costTaken == 3 && cl.halfDead && rg && !cg.halfDead && !ug.pos.rung2On && ug.costAsk == 0 && r2 && rm && rr && !rs0,
+                          L"ladder cost rung (P699 live landing = epoch only): rung 2, the half-dead flag and the cost ask stay, the ask lands on the new epoch (arm: a real new graph resets: half-dead gone, rung 2 off, ask cleared; two bumps / a wrong marker / a raised reset reset too)",
+                          std::format(L"epoch {} mark {} r2 {} lvl {} ask {} {}; reset {} halfDead {} pending {}; landed {} -> pending {} taken {} halfDead {}; new graph reset {} halfDead {} r2 {} ask {}; two {} mark {} raised {} none {}",
+                                      ue.epoch, mk.load(), ue.pos.rung2On, ue.pos.level, ue.costAsk, ue.costPending, re, ce.halfDead, ce.costPending, sl.landed, cl.costPending, cl.costTaken, cl.halfDead,
+                                      rg, cg.halfDead, ug.pos.rung2On, ug.costAsk, r2, rm, rr, rs0));
+                }
+                // P707 (orchestrator 12-06): the epoch-only bump only with the FG method, quality and multiplier unchanged; arm: an FG
+                // quality change under the ask is a new graph (reset), not epoch-only
+                {
+                    struct FgS { unsigned fgBackend = 0, vfgQuality = 1, fgTier = 1, multiplier = 4; int fgLite = 0; };
+                    FgS a, q = a, t = a, b = a, l = a, mm = a; q.vfgQuality = 2; t.fgTier = 0; b.fgBackend = 2; l.fgLite = 1; mm.multiplier = 2;
+                    const bool sa = LadderFgSame(a, a), sq = LadderFgSame(a, q), st = LadderFgSame(a, t), sb = LadderFgSame(a, b), sl2 = LadderFgSame(a, l), sm = LadderFgSame(a, mm);
+                    const LiveApplyReset same = LadderLiveApplyReset(false, false, true, sa), qch = LadderLiveApplyReset(false, false, true, sq), noAsk = LadderLiveApplyReset(false, false, false, sq);
+                    check(sa && !sq && !st && !sb && !sl2 && !sm && same.epochOnly && !same.newGraph && qch.newGraph && !qch.epochOnly && !qch.clearHist && !noAsk.newGraph && !noAsk.epochOnly,
+                          L"ladder cost rung (P707 live landing): epoch only when FG method / quality / multiplier stay; an FG quality change under the ask is a new graph (arm: quality changed -> not epoch-only); no ask -> none",
+                          std::format(L"same {} q {} t {} b {} lite {} mult {}; same -> epoch {} new {}; quality -> new {} epoch {} hist {}; no ask -> new {} epoch {}",
+                                      sa, sq, st, sb, sl2, sm, same.epochOnly, same.newGraph, qch.newGraph, qch.epochOnly, qch.clearHist, noAsk.newGraph, noAsk.epochOnly));
+                }
+                // P707 (B2b-2a part 2): the multiplier hold (latched at the pending ask, Decide's copy only)
+                {
+                    LadderMultHold h0; const LadderMultHold h1 = LadderMultHoldTick(h0, 3, true, 4, 1000.0);   // ask 3 pending at 4x -> latched 4
+                    const int c40 = LadderMultHoldCap(0, h1), c42 = LadderMultHoldCap(2, h1), cNo = LadderMultHoldCap(0, h0), c48 = LadderMultHoldCap(8, h1);
+                    // the new-graph gap: ask 0 at +1 s and +2 s (two Auto ticks) while 2x runs; the re-seeded ask 3 at +2.2 s is not fresh
+                    LadderMultHold g = LadderMultHoldTick(h1, 0, false, 2, 2000.0); g = LadderMultHoldTick(g, 0, false, 2, 3000.0);
+                    const int gapCap = LadderMultHoldCap(0, g); g = LadderMultHoldTick(g, 3, true, 2, 3200.0);
+                    LadderMultHold ga = h1; ga.askSeen = 0; ga = LadderMultHoldTick(ga, 3, true, 2, 3200.0);   // arm: the gap forgot the ask -> re-latches 2
+                    const LadderMultHold gc = LadderMultHoldTick(h1, 0, false, 2, 3600.0);                    // 2.6 s with no ask -> cleared
+                    // a raised ask's give-up 4 -> 3 (not pending) keeps the latch; a later raised pending ask re-latches the running multiplier
+                    LadderMultHold r = LadderMultHoldTick(h0, 4, true, 4, 0.0); r = LadderMultHoldTick(r, 3, false, 2, 500.0);
+                    const LadderMultHold rr2 = LadderMultHoldTick(r, 4, true, 2, 900.0);
+                    // a new source clears at once (arm: no clear -> still 4 within the time bound); no latch below 2x
+                    const LadderMultHold sc = LadderMultHoldTick(h1, 0, false, 2, 1100.0, true), sn = LadderMultHoldTick(h1, 0, false, 2, 1100.0), lo = LadderMultHoldTick(h0, 3, true, 1, 0.0);
+                    check(h1.latched == 4 && c40 == 4 && c42 == 2 && cNo == 0 && c48 == 4 && gapCap == 4 && g.latched == 4 && ga.latched == 2 && gc.latched == 0 && LadderMultHoldCap(0, gc) == 0 &&
+                          r.latched == 4 && rr2.latched == 2 && sc.latched == 0 && sn.latched == 4 && lo.latched == 0,
+                          L"ladder cost rung (P707 multiplier hold): resolved 0 / running 2 / latched 4 -> 4 (arms: no ask -> resolved; resolved 2 -> 2); the gap across two Auto ticks holds 4 (arm: the gap forgetting the ask re-latches 2); "
+                          L"2.5 s with no ask clears; a give-up 4 -> 3 keeps, a later raise re-latches; a new source clears at once (arm: no clear keeps); no latch below 2x",
+                          std::format(L"latched {} caps {} {} {} {}; gap {} {} arm {} cleared {}; give-up {} raise {}; source {} arm {} low {}",
+                                      h1.latched, c40, c42, cNo, c48, gapCap, g.latched, ga.latched, gc.latched, r.latched, rr2.latched, sc.latched, sn.latched, lo.latched));
+                }
+                // P707 (orchestrator 12-06): the landing clears the window history: one stale bad window + one fresh bad window step down
+                // without the clear; with it the fresh one alone does not (arm: no landing keeps the stale window -> steps down)
+                {
+                    AdmWin hist[4] = { { 20, 20 }, { 0, 0 }, { 0, 0 }, { 0, 0 } }; int n = 1;   // one bad window before the landing
+                    auto push = [](AdmWin* h, int& hn) { for (int i = 3; i > 0; --i) h[i] = h[i - 1]; h[0] = { 20, 20 }; hn = std::min(hn + 1, 4); };
+                    AdmWin hk[4]; std::copy(hist, hist + 4, hk); int nk = n;
+                    const LadderAdmReset al = LadderCostLandAdm(true, n, 5, 0), ak = LadderCostLandAdm(false, nk, 5, 0);
+                    n = al.histN; nk = ak.histN; push(hist, n); push(hk, nk);
+                    const bool downL = AdmissionBad(hist, n, 1, false), downK = AdmissionBad(hk, nk, 1, false);
+                    check(!downL && downK && al.histN == 0 && al.good == 0 && al.grace == 2 && ak.histN == 1 && ak.good == 5 && ak.grace == 0 && LadderCostLandAdm(true, 3, 1, 8).grace == 8,
+                          L"ladder cost rung (P707 landing): the landing clears the window history and good count (grace 2): a fresh bad window alone does not step down (arm: no clear -> the stale one + the fresh one step down)",
+                          std::format(L"landed: down {} hist {} good {} grace {}; kept: down {} hist {} good {} grace {}", downL, al.histN, al.good, al.grace, downK, ak.histN, ak.good, ak.grace));
+                }
+                // P713 (a): a source clear while the word still carries the old ask 4 (pending) latches nothing until Auto reads ask 0
+                // (arm: suppress forced off after the clear -> re-latches 2); clear + ask 0 in one tick is not suppressed (a later fresh ask latches)
+                {
+                    LadderMultHold h0; const LadderMultHold h1 = LadderMultHoldTick(h0, 4, true, 4, 0.0);
+                    LadderMultHold s = LadderMultHoldTick(h1, 4, true, 2, 1000.0, true); const LadderMultHold s2 = LadderMultHoldTick(s, 4, true, 2, 2000.0);
+                    LadderMultHold sa = s; sa.suppress = false; sa = LadderMultHoldTick(sa, 4, true, 2, 2000.0);
+                    LadderMultHold sz = LadderMultHoldTick(s2, 0, false, 2, 3000.0); sz = LadderMultHoldTick(sz, 3, true, 2, 4000.0);
+                    LadderMultHold c0 = LadderMultHoldTick(h0, 0, false, 2, 0.0, true); const bool c0s = c0.suppress; c0 = LadderMultHoldTick(c0, 2, true, 3, 1000.0);
+                    check(s.latched == 0 && s2.latched == 0 && s2.askSeen == 0 && sa.latched == 2 && sz.latched == 2 && !sz.suppress && !c0s && c0.latched == 3,
+                          L"ladder cost rung (P713 hold source race): after a source clear the old ask on the word latches nothing until ask 0 is read (arm: no suppression -> re-latches 2); clear + ask 0 together is not suppressed",
+                          std::format(L"clear {} next {} seen {} arm {}; after 0 {} sup {}; clear+0 sup {} then {}", s.latched, s2.latched, s2.askSeen, sa.latched, sz.latched, sz.suppress, c0s, c0.latched));
+                }
+                // P713 (b): the 2.5 s clear clock runs only while Active: latched 4, 10 s not Active with ask 0, then Active ask 4 not
+                // pending -> still 4 (arm: the same 10 s Active clears and the re-seeded landed ask does not re-latch -> 0)
+                {
+                    LadderMultHold h0; const LadderMultHold h1 = LadderMultHoldTick(h0, 4, true, 4, 0.0);
+                    LadderMultHold i = h1; LadderMultHold a = h1;
+                    for (int t = 1; t <= 10; ++t) { i = LadderMultHoldTick(i, 0, false, 2, t * 1000.0, false, false); a = LadderMultHoldTick(a, 0, false, 2, t * 1000.0); }
+                    i = LadderMultHoldTick(i, 4, false, 2, 11000.0); a = LadderMultHoldTick(a, 4, false, 2, 11000.0);
+                    const LadderMultHold ip = LadderMultHoldTick(h0, 4, true, 4, 0.0, false, false);   // not Active: nothing latches
+                    check(i.latched == 4 && a.latched == 0 && ip.latched == 0,
+                          L"ladder cost rung (P713 hold Active guard): time outside Active does not count toward the clear (arm: Active the whole time -> cleared, no re-latch); nothing latches while not Active",
+                          std::format(L"inactive {} active arm {} latch-inactive {}", i.latched, a.latched, ip.latched));
+                }
+                // P713 (c): the landing resets the screen gate: 8 missing pre-landing windows are Catastrophic; after the landing reset not (arm: no landing)
+                {
+                    ScreenGate gl, gk; ScrWin bad{}; bad.expected = 100; bad.drawn = 0; bad.qpOk = true;
+                    for (int k = 0; k < kScrWins; ++k) { gl.Push(bad); gk.Push(bad); }
+                    const bool before = gl.Catastrophic();
+                    if (LadderCostLandAdm(true, 4, 1, 0).scrReset) gl.Reset();
+                    if (LadderCostLandAdm(false, 4, 1, 0).scrReset) gk.Reset();
+                    check(before && !gl.Catastrophic() && gk.Catastrophic(),
+                          L"ladder cost rung (P713 landing): the landing resets the screen gate (no catastrophic step from pre-landing windows; arm: no landing -> still catastrophic)",
+                          std::format(L"before {} landed {} kept {}", before, gl.Catastrophic(), gk.Catastrophic()));
+                }
+                // P713 (d): the R-RATE1 restore is off under a cost ask or a latched hold (P718: the store is live again and gated the same way)
+                check(LadderRateRestoreOk(0, 0) && !LadderRateRestoreOk(4, 0) && !LadderRateRestoreOk(0, 4) && LadderRateRestoreOk(0, 1),
+                      L"ladder cost rung (P713 R-RATE1 gate): no rate-graph restore while the word carries a cost ask or the hold is latched (arm: no ask, no hold -> restore ok)",
+                      std::format(L"{} {} {} {}", LadderRateRestoreOk(0, 0), LadderRateRestoreOk(4, 0), LadderRateRestoreOk(0, 4), LadderRateRestoreOk(0, 1)));
+                // P718 R1: the same-graph tick always leaves (never reaches the change path), over all 64 combinations of its six inputs;
+                // arm: the store is true in exactly one of them (so a tick whose exit were the store's condition, the P667 shape, fails)
+                {
+                    int leaves = 0, stores = 0;
+                    for (int m = 0; m < 64; ++m) {
+                        const LadderSameGraphOut o = LadderSameGraphTick((m & 1) != 0, (m & 2) == 0, (m & 4) != 0, (m & 8) ? 2 : 0, (m & 16) ? 4 : 0, (m & 32) ? 4 : 0);
+                        leaves += o.leave ? 1 : 0; stores += o.store ? 1 : 0;
+                    }
+                    check(leaves == 64 && stores == 1,
+                          L"ladder cost rung (P718 same graph): the same-graph tick always ends there, store or not (arm: the store holds in exactly 1 of 64 cases)",
+                          std::format(L"leaves {} stores {}", leaves, stores));
+                }
+                // P718 R2: no store of a graph planned under a cost ask or a latched hold (arm: no ask, no hold -> stored)
+                {
+                    const bool a = LadderSameGraphTick(false, true, false, 0, 4, 0).store, h = LadderSameGraphTick(false, true, false, 0, 0, 4).store;
+                    const bool ok = LadderSameGraphTick(false, true, false, 0, 0, 0).store, h1 = LadderSameGraphTick(false, true, false, 0, 0, 1).store;
+                    check(!a && !h && ok && h1,
+                          L"ladder cost rung (P718 store gate): the R-RATE1 store skips a graph planned under a cost ask or a latched hold (arm: no ask, no hold -> stored)",
+                          std::format(L"ask {} hold {} clear {} hold1 {}", a, h, ok, h1));
+                }
+                // P718 R3: a return to a stored rate restores its graph: steady same-graph ticks at 1.00x (graph 10) and 1.50x (graph 15),
+                // back at 1.00x the recall gives graph 10; arms: the 1.00x tick ran under a cost ask (nothing stored) -> none; other settings -> none
+                {
+                    struct RG { int graph = 0; int settings = 0; int display = 0; };
+                    auto run = [](int askAt100) {
+                        std::map<int, RG> g;
+                        if (LadderSameGraphTick(false, true, false, 0, askAt100, 0).store) g[100] = { 10, 1, 1 };
+                        if (LadderSameGraphTick(false, true, false, 0, 0, 0).store) g[150] = { 15, 1, 1 };
+                        return g;
+                    };
+                    const std::map<int, RG> gs = run(0), ga = run(4);
+                    const RG* back = RateGraphRecall(gs, 100, 1, 1);
+                    const RG* underAsk = RateGraphRecall(ga, 100, 1, 1);
+                    const RG* otherS = RateGraphRecall(gs, 100, 2, 1);
+                    check(back && back->graph == 10 && !underAsk && !otherS && RateGraphRecall(ga, 150, 1, 1),
+                          L"ladder cost rung (P718 rate return): back at a rate stored before, its graph is restored (arms: stored under a cost ask -> none; other settings -> none)",
+                          std::format(L"back {} underAsk {} otherS {}", back ? back->graph : -1, underAsk != nullptr, otherS != nullptr));
+                }
             }
             check(LadderLevelSent(-1, true) == 0 && LadderLevelSent(7, true) == 2 && LadderLevelSent(7, false) == 2, L"ladder (P492): out-of-range levels clamp to 0..2 as before");
         }
@@ -4853,7 +6854,640 @@ int main()
         }
         wprintf(L"  P814: %d failed\n", osdFails);
     }
+    // ---- P583: Auto hysteresis (design notes-p579 3E): tier hold, lateral trades, route dwell ----
+    int p583Fails = 0;
+    {
+        wprintf(L"\n[P583: FG tier hold, lateral trades, route arm/disarm dwell]\n");
+        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p583Fails += ok ? 0 : 1; };
+        // truth table: lateral = FG quality and VSR level move opposite ways
+        check(LateralTrade(1, 0, 3, 4) && LateralTrade(0, 1, 4, 3) && !LateralTrade(1, 1, 3, 4) && !LateralTrade(1, 0, 3, 3) && !LateralTrade(1, 2, 3, 4) && !LateralTrade(1, 0, 4, 3) && !LateralTrade(1, 1, 3, 3),
+              L"P583 lateral truth table: q1L3<->q0L4 lateral; one-sided or both-same-way moves are not");
+        check(!LateralApplies(false, false, false) && LateralApplies(true, false, false) && LateralApplies(false, true, false) && LateralApplies(false, false, true),
+              L"P583 lateral applies only on input change, content settle or over budget");
+        // replay (b): Decide alternates q1L3 / q0L4 every 20 s for 5 minutes from "room for more" (no input, no settle, on budget);
+        // over budget once at minute 4 -> exactly one apply
+        {
+            int applies = 0, runQ = 1, runL = 3;
+            for (int t = 0; t < 15; ++t) {
+                const int nq = (t % 2) ? 1 : 0, nl = nq ? 3 : 4;
+                const bool over = t == 12;
+                if (nq == runQ && nl == runL) continue;
+                if (LateralTrade(runQ, nq, runL, nl) && !LateralApplies(false, false, over)) continue;
+                ++applies; runQ = nq; runL = nl;
+            }
+            check(applies == 1, L"P583 replay (b): q1L3<->q0L4 every 20 s for 5 min, room for more -> no apply; over budget once -> one", std::format(L"applies {}", applies));
+        }
+        // replay (c): the route gate flaps every 2-7 s for 60 s (fixed pseudo-random), Auto ticks every 0.5 s -> at most one apply;
+        // sensitivity: the same flaps without the dwell apply many times; a steady arm after the flaps applies once, 10 s later
+        {
+            auto run = [&](bool dwell, double steadyAfterS, int& applies, double& lastApplyS) {
+                RouteDwell rd; bool counted = false, seen = false; applies = 0; lastApplyS = -1;
+                uint32_t rng = 12345u; double nextFlip = 2.0;
+                for (double t = 0; t <= 80.0; t += 0.5) {
+                    if (t >= nextFlip && t < steadyAfterS) { counted = !counted; rng = rng * 1103515245u + 12345u; nextFlip = t + 2.0 + double((rng >> 16) % 11) * 0.5; }
+                    const bool ok = rd.Settled(counted, t * 1000.0);
+                    if (counted != seen && (!dwell || ok)) { ++applies; seen = counted; lastApplyS = t; }
+                }
+            };
+            int a1, a2, a3; double l1, l2, l3;
+            run(true, 60.0, a1, l1); run(false, 60.0, a2, l2); run(true, 1e9, a3, l3);
+            check(a1 <= 1 && a3 == 0 && a2 > 5, L"P583 replay (c): arm/disarm every 2-7 s for 60 s -> at most one apply (no dwell: many)",
+                  std::format(L"dwell {} applies (last at {:.1f} s), no dwell {}, flapping for 80 s {}", a1, l1, a2, a3));
+            RouteDwell rd; const bool early = rd.Settled(true, 0.0) || rd.Settled(true, 9999.0); const bool late = rd.Settled(true, 10000.0);
+            check(!early && late, L"P583 route dwell: a state counts after exactly 10 s held");
+        }
+        // replay (d): knife edge. Prefer smoothness, 29.97 fps -> 4K, 240 Hz fixed (budget 28.4 ms), RTX 5090. The Medium scale at
+        // which Decide (no running tier) gives up Medium is found by bisection; the cost is then swept +-0.5 ms around it for 60
+        // ticks (1 s each) with the running tier fed back as the filter does -> no tier flip. Sensitivity: no running tier flips.
+        {
+            const Source src{ 1920, 1080, 29.97, false, 0.5 };
+            Display d; d.refreshHz = 240; d.width = 3840; d.height = 2160;
+            const Gpu g = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
+            const Settings st = Ladder();
+            auto at = [&](double sc, int runQ, int runM) { Costs c; c.fgScale[kKeyVfgMed] = sc; c.fgLearned[kKeyVfgMed] = true;
+                if (runQ >= 0) { c.fgRunningMethod = int(FgMethod::Vfg); c.fgRunningQ = runQ; c.fgRunningMult = runM; }
+                return Decide(st, src, d, c, g); };
+            const Choice c0 = at(1.0, -1, 0);
+            double lo = 0.2, hi = 4.0; bool found = false;
+            const Choice clo = at(lo, -1, 0), chi = at(hi, -1, 0);
+            if (clo.fgMethod == FgMethod::Vfg && clo.fgQuality == 1 && !(chi.fgQuality == 1 && chi.multiplier == clo.multiplier)) {
+                for (int i = 0; i < 40; ++i) { const double mid = 0.5 * (lo + hi); const Choice m = at(mid, -1, 0); if (m.fgQuality == 1 && m.multiplier == clo.multiplier) lo = mid; else hi = mid; }
+                found = true;
+            }
+            const int M = clo.multiplier;
+            // ms per scale unit at the edge: Medium pinned (LadderMed) at the same multiplier
+            double msPer = 0;
+            { Settings sm = LadderMed(); sm.smoother = M; Costs a; a.fgScale[kKeyVfgMed] = lo; a.fgLearned[kKeyVfgMed] = true; Costs b = a; b.fgScale[kKeyVfgMed] = lo * 1.1;
+              const Choice pa = Decide(sm, src, d, a, g), pb = Decide(sm, src, d, b, g); msPer = (pb.predictedMs - pa.predictedMs) / (lo * 0.1); }
+            int flipsHold = 0, flipsNone = 0, levelChanges = 0, levelApplied = 0; int runQ = 1, runM = M, runL = -1, prevNoneQ = -1, appL = -1;
+            for (int t = 0; t < 60 && found && msPer > 0; ++t) {
+                const double dms = (t % 2 ? 0.5 : -0.5) * (0.5 + 0.5 * ((t * 7) % 10) / 9.0);   // 0.25..0.5 ms either side
+                const double sc = lo + dms / msPer;
+                const Choice h = at(sc, runQ, runM);
+                if (h.fgQuality != runQ) ++flipsHold;
+                if (runL >= 0 && h.srLevel != runL) ++levelChanges;
+                // the filter's measured-cost path: a lower level applies (paced), a higher one only with 5 % spare (room for more)
+                if (appL < 0) appL = h.srLevel;
+                else if (h.srLevel < appL || (h.srLevel > appL && h.predictedMs <= h.budgetMs * 0.95)) { if (h.srLevel != appL) ++levelApplied; appL = h.srLevel; }
+                runQ = h.fgQuality; runM = h.multiplier; runL = h.srLevel;
+                const Choice n = at(sc, -1, 0);
+                if (prevNoneQ >= 0 && n.fgQuality != prevNoneQ) ++flipsNone;
+                prevNoneQ = n.fgQuality;
+            }
+            check(found && msPer > 0 && flipsHold == 0 && flipsNone >= 30, L"P583 replay (d): knife edge +-0.5 ms around the budget for 60 s -> no tier flip with the running tier (sensitivity: without it flips)",
+                  std::format(L"edge scale {:.4f} at {}x ({:.2f} ms per unit, budget {:.1f}, default q{} {}x), flips with hold {}, without {}, VSR level changes with hold {} (Decide) / {} (through the filter's 5 % spare for a raise)", lo, M, msPer, c0.budgetMs, c0.fgQuality, c0.multiplier, flipsHold, flipsNone, levelChanges, levelApplied));
+            // beyond the hold: 2 ms over -> the lower tier wins; a raise gets no slack (running q0: q1 needs the plain budget)
+            const double over2 = lo + 2.0 / std::max(1e-9, msPer), under02 = lo - 0.2 / std::max(1e-9, msPer), over02 = lo + 0.2 / std::max(1e-9, msPer);
+            const Choice b2 = at(over2, 1, M), r1 = at(over02, 0, M), r2 = at(under02, 0, M);
+            check(found && b2.fgQuality == 0 && r1.fgQuality == 0 && r2.fgQuality == 1, L"P583 tier hold bounded: 2 ms over -> Low wins; a raise from Low gets no slack (0.2 ms over stays Low, 0.2 under goes Medium)",
+                  std::format(L"2 ms over q{}; from q0 at +0.2 ms q{}, at -0.2 ms q{}", b2.fgQuality, r1.fgQuality, r2.fgQuality));
+            // (a) the 12-06 row 07 shape: running Medium 8x, the settle adds ~0.7 ms (Medium at 28.1 + 0.7 of 28.4) -> stays Medium
+            const Choice a7 = at(lo + 0.4 / std::max(1e-9, msPer), 1, M);
+            check(found && a7.fgQuality == 1 && a7.multiplier == M, L"P583 replay (a)-shape: running Medium, the plan 0.4 ms over the edge -> Medium kept at the same multiplier",
+                  std::format(L"q{} {}x VSR level {} predicted {:.2f} of {:.2f} ms", a7.fgQuality, a7.multiplier, a7.srLevel, a7.predictedMs, a7.budgetMs));
+        }
+        wprintf(L"  P583: %d failed\n", p583Fails);
+    }
+    // ---- P591: the generic FG rung list (design notes-p579 3C) + per-rung late-load exemptions (3F) ----
+    int p591Fails = 0;
+    {
+        wprintf(L"\n[P591: FG rung list (fast -> half-step -> 2X -> none), half-step cap, late-load per rung]\n");
+        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p591Fails += ok ? 0 : 1; };
+        auto walk = [](RungAvail a, bool up, LadderPos from) {
+            std::wstring s = std::to_wstring(LadderRank(from));
+            for (int i = 0; i < 6; ++i) { const LadderPos n = up ? LadderUpList(from, a) : LadderDownList(from, a); if (n == from) break; from = n; s += L">" + std::to_wstring(LadderRank(from)); }
+            return s; };
+        const LadderPos full{}, none{ 2, false, false };
+        // ranks: 0 full, 1 fast, 2 half, 3 2X, 4 none
+        check(walk({ true, 4 }, false, full) == L"0>1>2>3>4", L"P591 down, fast on: full -> fast -> half -> 2X -> none", walk({ true, 4 }, false, full));
+        check(walk({ false, 4 }, false, full) == L"0>2>3>4", L"P591 down, fast off (Ada High / VRAM / VPL / knob 0): full -> half -> 2X", walk({ false, 4 }, false, full));
+        // q0 graph: FastModelWanted(quality 0) = false (held_test), so the list it gets is the fast-off one
+        // q0 graph: no fast model there is held_test's FastModelWanted(quality 0) = false row; here: no fast model and no half-step
+        check(walk({ false, 0 }, false, full) == L"0>3>4", L"P591 no fast model, no half-step = the old 0 -> 2X -> none", walk({ false, 0 }, false, full));
+        check(walk({ true, 4 }, true, none) == L"4>3>2>1>0" && walk({ false, 4 }, true, none) == L"4>3>2>0" && walk({ true, 0 }, true, none) == L"4>3>1>0" && walk({ false, 0 }, true, none) == L"4>3>0",
+              L"P591 up mirrors down (none -> 2X -> half -> fast -> full, missing rungs skipped)", walk({ true, 4 }, true, none) + L" / " + walk({ false, 4 }, true, none));
+        bool same = true;   // with no half-step the list IS the P497 ladder (LadderDown / LadderUp) for every state
+        for (int lv = 0; lv <= 2; ++lv) for (int r2 = 0; r2 <= (lv == 0 ? 1 : 0); ++r2) for (int av = 0; av <= 1; ++av) {
+            const LadderState o = LadderDown(lv, r2 != 0, av != 0); const LadderPos n = LadderDownList({ lv, r2 != 0, false }, { av != 0, 0 });
+            same &= o.level == n.level && o.rung2On == n.rung2On && !n.halfOn;
+            if (lv > 0) { const LadderState u = LadderUp(lv, av != 0); const LadderPos m = LadderUpList({ lv, false, false }, { av != 0, 0 }); same &= u.level == m.level && u.rung2On == m.rung2On && !m.halfOn; }
+        }
+        check(same, L"P591 no half-step: the list equals the P497 LadderDown/LadderUp for every state");
+        bool sent = true;   // the core still sees levels 0..3 only (the half-step is a multiplier, not a level)
+        for (const LadderPos p : { LadderPos{ 0, false, false }, LadderPos{ 0, true, false }, LadderPos{ 0, false, true }, LadderPos{ 1, false, false }, LadderPos{ 2, false, false } }) {
+            const int l = LadderLevelSent(LadderWanted(p.level, p.rung2On), true); sent &= l >= 0 && l <= 3 && (p.halfOn ? l == 0 : true); }
+        check(sent && LadderLevelSent(3, true) == 3 && LadderLevelSent(3, false) == 0 && LadderLevelSent(2, true) == 2, L"P591 LadderLevelSent/SubmitLevel unchanged for 0..3; the half-step sends level 0");
+        check(LadderHalfMult(8, true, true, true) == 4 && LadderHalfMult(4, true, true, true) == 2 && LadderHalfMult(2, true, true, true) == 0 && LadderHalfMult(7, true, true, true) == 0
+              && LadderHalfMult(8, false, true, true) == 0 && LadderHalfMult(8, true, false, true) == 0 && LadderHalfMult(8, true, true, false) == 0,
+              L"P591 half-step: k/2 for even k >= 4 only, Auto-owned, live path, even cadence; pinned / 2x / odd = none");
+        check(LadderCapMerged(0, 0) == 0 && LadderCapMerged(0, 4) == 4 && LadderCapMerged(5, 0) == 5 && LadderCapMerged(3, 4) == 3 && LadderCapMerged(7, 4) == 4,
+              L"P591 ladder cap merged with the delivery cap: lower non-zero wins (DeliveryCap untouched)");
+        check(LadderMultStep(8, 4, 0, 4) && LadderMultStep(4, 8, 4, 0) && !LadderMultStep(8, 6, 0, 0) && !LadderMultStep(8, 4, 4, 4) && !LadderMultStep(8, 8, 0, 4) && !LadderMultStep(4, 6, 4, 4),
+              L"P591 TryApplyLive keeps ladder position + re-trips only for a ladder half-step (down on, up off); Auto/user changes reset");
+        check(HalfPendingState(8, 4, 0) == HalfPending::Wait && HalfPendingState(4, 4, 100) == HalfPending::Landed && HalfPendingState(8, 4, kHalfPendingMaxMs) == HalfPending::GiveUp,
+              L"P591 half-step pending: wait for the live apply; landed; give up after 3 s (next rung)");
+        check(!SwapRungAllowed(false, 1e9, false, -1) && !SwapRungAllowed(true, 9999, false, -1) && SwapRungAllowed(true, 10000, false, -1) && !SwapRungAllowed(true, 20000, true, -1)
+              && !SwapRungAllowed(true, 20000, false, 2999) && SwapRungAllowed(true, 20000, false, 3000),
+              L"P591 swap rungs only behind a live rung held 10 s; never during a swap or within 3 s of a retire");
+        {
+            const LateLoadCfg n = LateLoadFromEnv("22:10:20"), r = LateLoadFromEnv("22:10:20:persist=rung2"), h = LateLoadFromEnv("22:10:20:persist=half"), a = LateLoadFromEnv("22:10:20:persist");
+            const bool parse = n.on && r.on && h.on && a.on && !LateLoadFromEnv("22:10:20:persist=x").on && !LateLoadFromEnv("22:10:20:persist=").on
+                && !n.persistRung2 && !n.persistHalf && r.persistRung2 && !r.persistHalf && h.persistRung2 && h.persistHalf && a.persist && a.persistRung2 && a.persistHalf;
+            auto inj = [](const LateLoadCfg& c, bool r2, bool hf) { return TestLateInject(0, 30, 25000.0, c, r2, hf); };
+            const bool ex = inj(n, false, false) == 6 && inj(n, true, false) == 0 && inj(n, false, true) == 0
+                && inj(r, true, false) == 6 && inj(r, false, true) == 0 && inj(h, true, false) == 6 && inj(h, false, true) == 6 && inj(a, false, true) == 6;
+            check(parse && ex, L"P591 late-load per rung: persist=rung2 -> the half-step absorbs; persist=half -> 2X absorbs; persist = everywhere");
+        }
+        wprintf(L"  P591: %d failed\n", p591Fails);
+    }
+    // ---- P597: B (design notes-p579 3B): rung 2 loaded is a Decide input; each row has a sensitivity arm (a wrong input -> FAIL) ----
+    int p597Fails = 0;
+    {
+        wprintf(L"\n[P597: rung 2 loaded keeps the running tier (B), true-cost VSR fill, autoCap under the ladder]\n");
+        auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p597Fails += ok ? 0 : 1; };
+        const Source src{ 1920, 1080, 29.97, false, 0.5 };
+        Display d; d.refreshHz = 240; d.width = 3840; d.height = 2160;
+        const Gpu g = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
+        auto at = [&](const Settings& st, double sc, int runQ, int runM, bool r2, int guardRun = -1) { Costs c; c.fgScale[kKeyVfgMed] = sc; c.fgLearned[kKeyVfgMed] = true;
+            if (runQ >= 0) { c.fgRunningMethod = int(FgMethod::Vfg); c.fgRunningQ = runQ; c.fgRunningMult = runM; }
+            c.rung2Loaded = r2; c.guardFlowRunning = guardRun; return Decide(st, src, d, c, g); };
+        // the Medium edge (no running tier, no rung 2), as P583 replay (d)
+        const Settings st = Ladder();
+        double lo = 0.2, hi = 4.0; const Choice clo = at(st, lo, -1, 0, false), chi = at(st, hi, -1, 0, false);
+        const bool found = clo.fgMethod == FgMethod::Vfg && clo.fgQuality == 1 && !(chi.fgQuality == 1 && chi.multiplier == clo.multiplier);
+        for (int i = 0; i < 40 && found; ++i) { const double mid = 0.5 * (lo + hi); const Choice m = at(st, mid, -1, 0, false); if (m.fgQuality == 1 && m.multiplier == clo.multiplier) lo = mid; else hi = mid; }
+        const int M = clo.multiplier;
+        double msPer = 0;
+        { Settings sm = LadderMed(); sm.smoother = M; Costs a; a.fgScale[kKeyVfgMed] = lo; a.fgLearned[kKeyVfgMed] = true; Costs b = a; b.fgScale[kKeyVfgMed] = lo * 1.1;
+          msPer = (Decide(sm, src, d, b, g).predictedMs - Decide(sm, src, d, a, g).predictedMs) / (lo * 0.1); }
+        const double sc2 = lo + 2.0 / std::max(1e-9, msPer);   // the true Medium plan 2 ms over the edge (past the 1.5 ms tier hold)
+        // R1 replay (a): running q1 Mx with rung 2 loaded -> q1 Mx carried, the running guard kept
+        auto r1 = [&](const Choice& x) { return x.fgMethod == FgMethod::Vfg && x.fgQuality == 1 && x.multiplier == M && x.rung2Carried && x.guardFlow; };
+        const Choice withR2 = at(st, sc2, 1, M, true, 1), noR2 = at(st, sc2, 1, M, false, 1), runQ0 = at(st, sc2, 0, M, true, 1);
+        check(found && msPer > 0 && r1(withR2), L"P597 R1 replay (a): running Medium + rung 2 loaded, 2 ms over -> Medium kept at the same multiplier (carried, guard kept)",
+              std::format(L"{}x edge {:.4f}; with rung 2 q{} {}x L{} carried {} flow {} predicted {:.2f} of {:.2f}", M, lo, withR2.fgQuality, withR2.multiplier, withR2.srLevel, withR2.rung2Carried, withR2.guardFlow, withR2.predictedMs, withR2.budgetMs));
+        check(!r1(noR2) && noR2.fgQuality == 0 && !r1(runQ0), L"P597 R1 sensitivity: same inputs without rung 2 -> Low (row FAILS); running Low + rung 2 -> no carry (row FAILS)",
+              std::format(L"no rung 2: q{} {}x L{}; running q0: q{} {}x carried {}", noR2.fgQuality, noR2.multiplier, noR2.srLevel, runQ0.fgQuality, runQ0.multiplier, runQ0.rung2Carried));
+        // R2: the VSR fill and the predicted plan on the TRUE Medium cost: equal to Medium pinned at Mx (no rung 2), and below a Low graph's fill
+        Settings pin = LadderMed(); pin.smoother = M;
+        const Choice ref = at(pin, sc2, -1, 0, false), carriedNg = at(st, sc2, 1, M, true);   // no running guard on either side (its hold is P324's)
+        auto r2 = [&](const Choice& x) { return x.srLevel == ref.srLevel && std::fabs(x.predictedMs - ref.predictedMs) < 1e-6; };
+        check(r2(carriedNg) && carriedNg.rung2Carried && noR2.srLevel > carriedNg.srLevel, L"P597 R2 VSR fill on the true Medium cost (= Medium pinned at the same multiplier; a Low graph fills higher)",
+              std::format(L"carried L{} {:.2f} ms; reference L{} {:.2f} ms; Low graph L{}", carriedNg.srLevel, carriedNg.predictedMs, ref.srLevel, ref.predictedMs, noR2.srLevel));
+        check(!r2(noR2), L"P597 R2 sensitivity: the row on the Low graph's choice FAILS", std::format(L"Low graph L{} {:.2f} ms", noR2.srLevel, noR2.predictedMs));
+        // R3: Prefer visuals is unchanged by rung 2 (High running at its multiplier)
+        Settings vis; vis.preset = AutoPreset::Visuals;
+        const Choice v0 = at(vis, sc2, -1, 0, false); const Choice vR = at(vis, sc2, v0.fgQuality, v0.multiplier, true, 1), vN = at(vis, sc2, v0.fgQuality, v0.multiplier, false, 1);
+        auto same = [](const Choice& a, const Choice& b) { return a.fgQuality == b.fgQuality && a.multiplier == b.multiplier && a.srLevel == b.srLevel && a.rung2Carried == b.rung2Carried && std::fabs(a.predictedMs - b.predictedMs) < 1e-6; };
+        check(same(vR, vN) && !vR.rung2Carried, L"P597 R3 Prefer visuals: rung 2 loaded changes nothing (q, multiplier, VSR level, plan)",
+              std::format(L"q{} {}x L{} {:.2f} ms", vR.fgQuality, vR.multiplier, vR.srLevel, vR.predictedMs));
+        check(!same(withR2, noR2), L"P597 R3 sensitivity: the same comparison on Prefer smoothness differs (row FAILS there)");
+        // R4: autoCap 4 under the ladder: 4x, and again with the running tier fed back as the filter runs it (Medium at 4x)
+        auto r4 = [&](int capV) { Settings s4 = st; s4.autoCap = capV; const Choice a = at(s4, sc2, 1, M, true, 1); const Choice b = at(s4, sc2, 1, a.multiplier, true, 1); return std::pair{ a.multiplier, b.multiplier }; };
+        const auto [c1, c2] = r4(4); const auto [n1, n2] = r4(0);
+        check(M == 8 && c1 == 4 && c2 == 4, L"P597 R4 autoCap 4 (running Medium 8x, rung 2): 4x on two consecutive Decides (multiplier only; the quality / VSR keep is the filter's P461 block)",
+              std::format(L"{}x then {}x", c1, c2));
+        check(!(n1 == 4 && n2 == 4), L"P597 R4 sensitivity: autoCap 0 -> not 4x (row FAILS)", std::format(L"{}x then {}x", n1, n2));
+        // ---- P603 (P591 Left b): the swap behind the live rung (Rung2SwapLatch -> Costs.rung2Loaded off), replayed 1 s ticks like the Auto loop ----
+        // live(t), swapping(t), retire time (s, -1 none) -> per tick: latch and Decide's FG quality with rung2Loaded = !latch (the R1 inputs)
+        // P607: the live-rung time is LiveRungAccum (as the filter: first tick dt 0, a retire = new graph zeroes it); accMode 0 = the
+        // helper, 1 = the old rule (zeroed whenever the live rung is off), 2 = a 30 s gap reset; askAt = the tick of an Auto apply made
+        // while latched (-1 none; it holds the latch from the next tick, as the filter sets it after the latch in the same tick)
+        auto replay = [&](auto live, auto swapping, double retireAt, bool useLatch, int horizon = 20, int accMode = 0, double askAt = -1) {
+            std::vector<std::pair<bool, int>> out; bool latched = false; double latchAt = -1; LiveAccum acc;
+            for (int t = 0; t <= horizon; ++t) {
+                const bool lv = live(t), sw = swapping(t);
+                acc = LiveRungAccum(acc, lv, t ? 1000.0 : 0.0, retireAt >= 0 && t == retireAt);
+                if ((accMode == 1 && !lv) || (accMode == 2 && acc.offMs >= 30000.0)) acc.onMs = 0.0;
+                const double msRet = retireAt >= 0 && t >= retireAt ? (t - retireAt) * 1000.0 : -1.0;
+                const double msAsk = askAt >= 0 && t > askAt ? (t - askAt) * 1000.0 : -1.0;
+                const bool was = latched;
+                latched = useLatch ? Rung2SwapLatch(was, lv, acc.onMs, sw, msRet, was && retireAt >= 0 && t >= retireAt && retireAt > latchAt, msAsk)
+                                   : SwapRungAllowed(lv, acc.onMs, sw, msRet);
+                if (latched && !was) latchAt = t;
+                out.push_back({ latched, at(st, sc2, 1, M, !latched, 1).fgQuality });
+            }
+            return out; };
+        auto on = [](int) { return true; }; auto off = [](int) { return false; };
+        auto b1 = [&](const std::vector<std::pair<bool, int>>& r) { bool ok = true; for (int t = 0; t <= 20; ++t) ok &= t < 10 ? (!r[t].first && r[t].second == 1) : (r[t].first && r[t].second == 0); return ok; };
+        const auto rB1 = replay(on, off, -1, true), rB1s = replay(off, off, -1, true), rB1n = replay([](int t) { return t < 9; }, off, -1, true);
+        check(b1(rB1), L"P603 B1 replay: live rung on from 0 s -> Medium carried before 10 s, the Low graph (swap) from 10 s",
+              std::format(L"t9 latch {} q{}; t10 latch {} q{}", rB1[9].first, rB1[9].second, rB1[10].first, rB1[10].second));
+        check(!b1(rB1s) && !b1(rB1n), L"P603 B1 sensitivity: live rung off, or held only 9 s -> no swap (row FAILS)",
+              std::format(L"off: t10 q{}; 9 s: t10 q{}", rB1s[10].second, rB1n[10].second));
+        // B2: the swap opens at 11 s and retires at 14 s: the latch holds 10..13 s (Auto stays on the Low graph), clears at the retire
+        auto swp = [](int t) { return t >= 11 && t < 14; };
+        auto b2 = [&](const std::vector<std::pair<bool, int>>& r) { bool ok = !r[9].first && !r[14].first; for (int t = 10; t <= 13; ++t) ok &= r[t].first && r[t].second == 0; return ok; };
+        const auto rB2 = replay(on, swp, 14, true), rB2s = replay(on, swp, 14, false);
+        check(b2(rB2), L"P603 B2 the latch holds through the swap (11-13 s on the Low graph) and clears at the swap retire (14 s)",
+              std::format(L"t12 latch {} q{}; t14 latch {}; t20 latch {} (live rung needs 10 s on the new graph)", rB2[12].first, rB2[12].second, rB2[14].first, rB2[20].first));
+        check(!b2(rB2s), L"P603 B2 sensitivity: plain SwapRungAllowed (no latch) flips back to Medium mid-swap (row FAILS)",
+              std::format(L"t12 q{}", rB2s[12].second));
+        // B3: a clean return (live rung off, no swap open) before / after the latch
+        const auto rB3a = replay([](int t) { return t < 5; }, off, -1, true), rB3b = replay([](int t) { return t < 12; }, off, -1, true);
+        auto b3 = [&](const std::vector<std::pair<bool, int>>& a, const std::vector<std::pair<bool, int>>& b) {
+            bool ok = true; for (auto& x : a) ok &= !x.first; return ok && b[11].first && !b[12].first && b[12].second == 1; };
+        check(b3(rB3a, rB3b), L"P603 B3 clean return: off at 5 s -> never latched; latched at 10 s, off at 12 s with no swap -> cleared (Medium carried again)");
+        check(!b3(rB3a, rB1), L"P603 B3 sensitivity: the live rung still on at 12 s -> still latched (row FAILS)");
+        // ---- P607 (R-a): a load that comes and goes: the live rung on 7 s, off 35 s (past the P508 30 s re-trip window, so each entry is
+        // a fresh 4 s dwell + a late burst), 1 s Auto ticks, 120 s: the summed live time reaches 10 s at 45 s (2nd entry) -> the swap ----
+        {
+            auto rec = [](int t) { return t % 42 < 7; };
+            auto firstLatch = [](const std::vector<std::pair<bool, int>>& r) { for (size_t i = 0; i < r.size(); ++i) if (r[i].first) return int(i); return -1; };
+            const auto c1 = replay(rec, off, -1, true, 120), c1Old = replay(rec, off, -1, true, 120, 1), c1Gap30 = replay(rec, off, -1, true, 120, 2);
+            const int f = firstLatch(c1), fo = firstLatch(c1Old), fg = firstLatch(c1Gap30);
+            check(f == 45 && c1[45].second == 0 && c1[44].second == 1, L"P607 C1 recurring load (7 s on / 35 s off): live time summed over re-entries -> the swap at 45 s (2nd entry), not endless bouncing",
+                  std::format(L"latch at {} s (old reset-on-off rule: {}; 30 s gap: {})", f, fo, fg));
+            check(!(fo == 45) && !(fg == 45) && fo < 0 && fg < 0, L"P607 C1 sensitivity: the old reset-on-off rule and a 30 s gap reset never swap in 120 s (row FAILS)",
+                  std::format(L"old {}, gap 30 s {}", fo, fg));
+            // C1b: the sum is per graph and bounded: a stalled 60 s tick adds 1.5 s, a 120 s gap and a new graph zero it
+            const LiveAccum s1 = LiveRungAccum({}, true, 60000.0, false), s2 = LiveRungAccum({ 9000.0, 119000.0 }, false, 1000.0, false), s3 = LiveRungAccum({ 9000.0, 0.0 }, true, 1000.0, true);
+            check(!SwapRungAllowed(true, s1.onMs, false, -1) && s2.onMs == 0.0 && s3.onMs == 1000.0 && LiveRungAccum({ 9000.0, 118000.0 }, false, 1000.0, false).onMs == 9000.0,
+                  L"P607 C1b: dt clamped (a 60 s stall adds 1.5 s, no swap), off 120 s zeroes the sum (119 s keeps it), a new graph restarts it",
+                  std::format(L"stall {} ms, gap {} ms, new graph {} ms", s1.onMs, s2.onMs, s3.onMs));
+            check(SwapRungAllowed(true, 60000.0, false, -1), L"P607 C1b sensitivity: the unclamped 60 s tick would swap at once (row FAILS without the clamp)");
+        }
+        // ---- P607 (R-b): latched at 10 s, Auto applies the Low graph at 10 s, the live rung ends clean at 11 s, the swap opens only at
+        // 13 s and retires at 16 s: the apply holds the latch 11..15 (Auto stays on Low), the retire clears it (latch + Decide level only) ----
+        {
+            auto lv11 = [](int t) { return t < 11; }; auto sw13 = [](int t) { return t >= 13 && t < 16; };
+            auto c3ok = [&](const std::vector<std::pair<bool, int>>& r) { bool ok = !r[9].first && !r[16].first; for (int t = 10; t <= 15; ++t) ok &= r[t].first && r[t].second == 0; return ok; };
+            const auto c3 = replay(lv11, sw13, 16, true, 20, 0, 10), c3s = replay(lv11, sw13, 16, true, 20, 0, -1);
+            check(c3ok(c3), L"P607 C3 clean return after the latch, before the swap opens: the asked apply holds the latch (Low kept 11-15 s), cleared at the retire",
+                  std::format(L"t11 latch {} q{}; t16 latch {}", c3[11].first, c3[11].second, c3[16].first));
+            check(!c3ok(c3s), L"P607 C3 sensitivity: no apply hold (the P603 rule) -> cleared at 11 s, Decide flips back to Medium (row FAILS)",
+                  std::format(L"t11 latch {} q{}", c3s[11].first, c3s[11].second));
+        }
+        // ---- P613 (P607 carried 3): a clean return clears the latch, but the summed live time stays: a returning load re-latches at the
+        // first tick back (live 0-11 s, latched 10 s, clean 12-19 s, live again from 20 s) ----
+        {
+            auto ret = [](int t) { return t < 12 || t >= 20; };
+            const auto r = replay(ret, off, -1, true, 25), rOld = replay(ret, off, -1, true, 25, 1);
+            auto ok = [](const std::vector<std::pair<bool, int>>& v) { return v[10].first && v[11].first && !v[12].first && !v[19].first && v[20].first && v[20].second == 0; };
+            check(ok(r), L"P613 R3 a returning load re-latches at the first tick back (cleared at 12 s on the clean return, latched again at 20 s, Low)",
+                  std::format(L"t12 latch {}; t20 latch {} q{}", r[12].first, r[20].first, r[20].second));
+            check(!ok(rOld), L"P613 R3 sensitivity: the old reset-on-off rule needs 10 s again (not latched at 20 s, row FAILS)",
+                  std::format(L"t20 latch {} q{}", rOld[20].first, rOld[20].second));
+        }
+        // ---- P613 (Left a slice): the half-step is a live rung on the same graph: fast 0-5 s, half from 6 s -> the swap at 10 s ----
+        {
+            auto pos = [](int t) { return t < 6 ? LadderPos{ 0, true, false } : LadderPos{ 0, false, true }; };
+            // mode 0 = LadderLiveRungOn, 1 = the old liveOn (rung 2 or an FG level only), 2 = the half counted as a new graph
+            auto latchAt = [&](int mode) {
+                LiveAccum acc; bool latched = false;
+                for (int t = 0; t <= 20; ++t) {
+                    const LadderPos p = pos(t);
+                    const bool lv = mode == 1 ? (p.rung2On || p.level > 0) : LadderLiveRungOn(p);
+                    acc = LiveRungAccum(acc, lv, t ? 1000.0 : 0.0, mode == 2 && t == 6);
+                    latched = Rung2SwapLatch(latched, lv, acc.onMs, false, -1.0, false);
+                    if (latched) return t;
+                }
+                return -1; };
+            const int l0 = latchAt(0), lA = latchAt(1), lB = latchAt(2);
+            check(l0 == 10, L"P613 L1 fast 0-5 s then the half-step: the live-rung time runs on across fast -> half (same graph, live rung) -> swap at 10 s",
+                  std::format(L"latch at {} s", l0));
+            check(lA != 10 && lB != 10, L"P613 L1 sensitivity: the half not counted live (old liveOn), or counted as a new graph -> not 10 s (row FAILS)",
+                  std::format(L"half not live: {}; new graph: {}", lA, lB));
+            // L2: no no-op half rung (k 8 under a delivery cap at 4, ladder cap off); L3: the published half frozen while the ladder cap holds
+            const int h8 = LadderHalfMult(8, true, true, true);
+            check(LadderHalfAvail(h8, 4, 0) == 0 && LadderHalfAvail(h8, 8, 0) == 4 && LadderHalfAvail(h8, 4, 4) == 4,
+                  L"P613 L2 k 8 under a delivery cap at 4 (ladder cap off): no half rung (it would change nothing); at 8x the half is 4x; held under the ladder cap",
+                  std::format(L"applied 4: {}; applied 8: {}; ladder cap 4: {}", LadderHalfAvail(h8, 4, 0), LadderHalfAvail(h8, 8, 0), LadderHalfAvail(h8, 4, 4)));
+            check(h8 == 4, L"P613 L2 sensitivity: the plain LadderHalfMult(8) offers the no-op 4x rung (row FAILS on it)", std::format(L"{}", h8));
+            const int f1 = LadderHalfPublished(4, 4, 4, true, true, true), f2 = LadderHalfPublished(4, 0, 8, true, true, true), fs = LadderHalfMult(4, true, true, true);
+            check(f1 == 4 && f2 == 4, L"P613 L3 the published half stays 4x while the ladder cap holds (applied 4x), follows k 8 with the cap off",
+                  std::format(L"cap on: {}; cap off: {}", f1, f2));
+            check(fs != 4, L"P613 L3 sensitivity: recomputed from the applied 4x -> not 4 (row FAILS)", std::format(L"{}", fs));
+        }
+        {   // ---- P618 W5 (P613 gap 1): a keep armed by the ladder half-step (merged cap 4, delivery cap 0) clears when the latch
+            // drops the ladder cap from the merge (merged 0): the keep clears, so its VSR clamp (filter ~7027) no longer applies to the swap
+            // (the landing itself is read from the filter, not measured here; a clamp row needs the Left c helper)
+            const int keep = LadderCapMerged(0, 4);
+            const bool dropped = CapKeepCleared(keep, LadderCapMerged(0, 0));
+            check(keep == 4 && dropped, L"P618 W5 latched: the ladder cap leaves the merge -> the P461 keep clears",
+                  std::format(L"keep {} cleared {}", keep, dropped));
+            const bool sens = CapKeepCleared(keep, LadderCapMerged(0, 4));
+            check(!sens, L"P618 W5 sensitivity: the ladder cap still merged while latched -> the keep holds (row FAILS on it)", std::format(L"{}", sens));
+        }
+        {   // ---- P624 (FG ladder part 8, round A): the half-step helpers driven by a ladder-step simulator. Sim-owned logic = the load
+            // trace (late unless applied <= half or level >= 1) and Decide = min(k, cap); every step is a call to a real helper.
+            // 250 ms windows, Auto tick every 4 windows, a live apply lands landDelay windows after the ask (< 0 = never)
+            struct SimCfg { bool fast = true; int landDelay = 4; double loadFrom = 2.0, loadTo = 12.0, end = 60.0; int blockLiftTicks = 0;
+                            bool wrongDropRung2 = false, edgeLift = false, noGiveUp = false;
+                            bool oldHalfUp = false;   // P629 0 sensitivity: half -> up after 16 clean windows always (no half re-trip damping)
+                            double latchAt = -1.0; bool realSwap = false, noSticky = false, oldRetireReset = false; int retireDelay = 4; bool loadEndsAtRetire = false; };   // P629 R
+            struct SimOut { int normalAtK = 0, stamps = 0, finalApplied = 0, finalCap = 0, returns = 0, landedHalf = 0; double stuckMs = 0; bool capOk = true, halfDead = false, gaveUp = false; LadderPos finalPos;
+                            int changesLoad = 0; std::vector<int> holds;   // P629 0: multiplier changes under load, completed k/2 holds (windows)
+                            int askW = -1, retireW = -1, maxResAsk = -1, changesAfterRetire = 0, latchedCapTicks = 0; bool keepClearedAtAsk = false, nonSwapMerged = true;
+                            bool capAtRetire = false, halfAtRetire = false, pendAtRetire = false; };
+            auto sim = [](const SimCfg& cfg) {
+                SimOut o; const int k = 8; const RungAvail av{ cfg.fast, LadderHalfPublished(0, 0, k, true, true, true) };
+                LadderCtl ctl; int applied = k, carried = 0, lastApplyCap = 0, inMult = 0, inCap = 0, inAt = -1, good = 0, lateRun = 0, prevSeen = 0, blocked = cfg.blockLiftTicks;
+                bool asked = false, retired = false, latchOn = false; int holdFrom = -1;
+                for (int w = 0; w <= int(cfg.end * 4); ++w) {
+                    const double t = w * 0.25;
+                    if (asked && !retired && w >= o.askW + cfg.retireDelay) {   // P629 R: the swap retire = a new graph (cancels an in-flight live apply)
+                        retired = true; asked = false; o.retireW = w;
+                        if (cfg.oldRetireReset) { ctl.pos.rung2On = false; ctl.pos.level = AdmissionNewGraph(ctl.pos.level).level; ctl.pending = false; }
+                        else ctl = LadderCtlNewGraph();
+                        o.capAtRetire = ctl.cap != 0; o.halfAtRetire = ctl.pos.halfOn; o.pendAtRetire = ctl.pending;
+                        applied = k; carried = 0; lastApplyCap = 0; inAt = -1; good = 0; lateRun = 0;
+                    }
+                    if (inAt >= 0 && w >= inAt) {   // TryApplyLive
+                        const int was = applied; applied = inMult;
+                        const LiveApplyReset r = LadderLiveApplyReset(was != applied, LadderMultStep(was, applied, carried, inCap));
+                        carried = inCap; lastApplyCap = inCap;
+                        if (r.newGraph) ctl = LadderCtlNewGraph();
+                        if (r.clearHist) { good = 0; lateRun = 0; }
+                        if (applied == av.half && ctl.pos.halfOn) ++o.landedHalf;
+                        inAt = -1;
+                        if (was != applied) {
+                            if (t >= cfg.loadFrom && t < cfg.loadTo) {
+                                ++o.changesLoad;
+                                if (applied == av.half) holdFrom = w; else if (holdFrom >= 0) { o.holds.push_back(w - holdFrom); holdFrom = -1; }
+                            }
+                            if (o.retireW >= 0) ++o.changesAfterRetire;
+                        }
+                    }
+                    const bool loadOn = t >= cfg.loadFrom && t < cfg.loadTo && !(cfg.loadEndsAtRetire && retired);
+                    const bool late = loadOn && !(applied <= av.half || ctl.pos.level >= 1);
+                    const bool pendWas = ctl.pending;
+                    ctl = LadderCtlTick(ctl, applied, cfg.noGiveUp ? 0.0 : 250.0);
+                    if (pendWas && !ctl.pending && ctl.halfDead) o.gaveUp = true;
+                    if (late) {
+                        good = 0;
+                        if (++lateRun >= 2) {
+                            lateRun = 0;
+                            if (cfg.wrongDropRung2) {   // the OLD list alone: rung 2 dropped the moment the half is asked
+                                const LadderPos n = LadderDownList(ctl.pos, LadderAvailNow(ctl, av));
+                                if (n.halfOn && !ctl.pos.halfOn && !ctl.pending) { ctl.cap = av.half; ctl.pending = true; ctl.pendingMs = 0; }
+                                if (!ctl.pending || n.halfOn) ctl.pos = n;
+                            } else ctl = LadderCtlDown(ctl, av, false);
+                        }
+                    } else {
+                        lateRun = 0;
+                        const int need = LadderRank(ctl.pos) == 2 && !cfg.oldHalfUp ? LadderHalfUpWins(ctl) : kRung2UpCleanWins;   // P629 0
+                        if (LadderRank(ctl.pos) > 0 && ++good >= need) {
+                            const LadderPos was = ctl.pos; ctl = LadderCtlUp(ctl, av); good = 0;
+                            if (LadderRung2Returned(was, ctl.pos)) ++o.returns;
+                        }
+                    }
+                    if (LadderCapSweep(ctl.pos, ctl.pending, ctl.cap)) ctl.cap = 0;
+                    if (!LadderCapOk(ctl.pos, ctl.cap)) o.capOk = false;
+                    if (loadOn && applied == k && LadderRank(ctl.pos) >= 1 && ctl.pos.level == 0 && !ctl.pos.rung2On) ++o.normalAtK;
+                    if (!loadOn && t > cfg.loadTo && ctl.cap == 0 && !ctl.pending && LadderRank(ctl.pos) <= 1 && applied < k) o.stuckMs += 250.0;
+                    if (w % 4 == 0 && inAt < 0) {   // the Auto tick: the ladder cap read ONCE
+                        const int lcap = ctl.cap;
+                        if (!latchOn && !retired && cfg.latchAt >= 0 && t >= cfg.latchAt && ctl.pos.halfOn && !ctl.pending) latchOn = true;   // latch with the half landed
+                        const bool latched = latchOn && !retired;
+                        const bool realNow = latched && cfg.realSwap && !asked;   // after the ask the new choice is the asked one (no real swap any more)
+                        const LadderCapRead rd = LadderCapReadOnce(0, lcap, latched, asked && !cfg.noSticky, realNow);
+                        if (latched && !cfg.realSwap && lcap > 0) { ++o.latchedCapTicks; if (rd.resolved != lcap || CapKeepCleared(lcap, rd.resolved)) o.nonSwapMerged = false; }
+                        if (realNow) { asked = true; o.askW = w; o.keepClearedAtAsk = CapKeepCleared(4, rd.resolved); }
+                        if (asked) o.maxResAsk = std::max(o.maxResAsk, rd.resolved);
+                        const int cap = rd.resolved;
+                        const int want = cap > 0 ? std::min(k, cap) : k;
+                        if (want != applied && !asked) {   // a swap asked: the swap is the change (no live apply until the retire)
+                            const bool up = want > applied;
+                            LadderLift lift = LadderLiftApply(rd, applied, lastApplyCap, true, want);
+                            if (cfg.edgeLift) { const bool e = prevSeen > 0 && lcap <= 0; lift = { e, e, e, !e }; }   // the edge version
+                            bool go = true;
+                            if (up && blocked > 0) { --blocked; go = false; }   // one Auto `continue` (graph age / cost wait)
+                            else if (LadderAutoWaits(lift, AutoUpgradeHeld(up, false, ctl.pos.rung2On), false, false)) go = false;
+                            if (go) { if (up && lift.stampAllowed) ++o.stamps; inMult = want; inCap = lcap; inAt = cfg.landDelay < 0 ? (1 << 30) : w + cfg.landDelay; }
+                        }
+                        prevSeen = lcap;
+                    }
+                }
+                o.finalApplied = applied; o.finalCap = ctl.cap; o.finalPos = ctl.pos; o.halfDead = ctl.halfDead;
+                return o; };
+            auto line = [](const SimOut& o) { return std::format(L"normal@8 {} stamps {} final {}x cap {} rank {} stuck {:.2f} s capOk {} gaveUp {} dead {} returns {} landed {}",
+                o.normalAtK, o.stamps, o.finalApplied, o.finalCap, LadderRank(o.finalPos), o.stuckMs / 1000.0, o.capOk, o.gaveUp, o.halfDead, o.returns, o.landedHalf); };
+            // W1: the half lands; rung 2 (fast model) stays on until it does
+            const SimOut w1 = sim({}), w1s = [&] { SimCfg c; c.wrongDropRung2 = true; return sim(c); }();
+            check(w1.landedHalf >= 1 && w1.normalAtK == 0 && w1.capOk, L"P624 W1 fast -> half: rung 2 stays on until the half lands (no normal-model window at 8x); the half lands (twice: the second entry is a P629 re-trip, damped up-wait)", line(w1));
+            check(w1s.normalAtK > 0, L"P624 W1 sensitivity: rung 2 dropped at the ask (old list) -> normal model at 8x under load (row FAILS)", line(w1s));
+            // W2: the cap lifts after the load clears, level-triggered, past one blocked Auto tick; no upgrade stamp; no stuck multiplier
+            const SimOut w2 = [&] { SimCfg c; c.blockLiftTicks = 1; return sim(c); }(), w2s = [&] { SimCfg c; c.blockLiftTicks = 1; c.edgeLift = true; return sim(c); }();
+            check(w2.finalApplied == 8 && w2.finalCap == 0 && LadderRank(w2.finalPos) == 0 && w2.stamps == 0 && w2.stuckMs <= 2500.0 && w2.capOk,
+                  L"P624 W2 the load clears: half -> fast lifts the cap, the lift lands past a blocked tick and P501, no upgrade stamp, back at 8x full", line(w2));
+            check(w2s.stamps > 0 || w2s.stuckMs > 2500.0, L"P624 W2 sensitivity: the edge-triggered lift misses the blocked tick -> held by P501 / stamped (row FAILS)", line(w2s));
+            const LadderLift dl = LadderLiftApply(LadderCapRead{}, 4, 0, true, 8);   // a DELIVERY-cap lift (no ladder cap carried) with rung 2 on
+            check(!dl.bypassHeld && dl.stampAllowed && (AutoUpgradeHeld(true, false, true) && !dl.bypassHeld),
+                  L"P624 W2 sensitivity: a delivery-cap lift with rung 2 on gets no bypass: P501 still holds it", std::format(L"owed {} bypass {} stamp {}", dl.owed, dl.bypassHeld, dl.stampAllowed));
+            // W3: the half never lands -> give up after 3 s: the cap comes off, the half is dead, 2X takes the load
+            const SimOut w3 = [&] { SimCfg c; c.landDelay = -1; c.end = 11.0; return sim(c); }(), w3s = [&] { SimCfg c; c.landDelay = -1; c.end = 11.0; c.noGiveUp = true; return sim(c); }();
+            check(w3.gaveUp && w3.halfDead && w3.finalCap == 0 && w3.finalPos.level >= 1 && w3.capOk, L"P624 W3 the half never lands: give up after 3 s -> cap 0, half dead on this graph, 2X", line(w3));
+            check(!(w3s.finalCap == 0 && w3s.finalPos.level >= 1), L"P624 W3 sensitivity: no give-up -> stuck at the half with the cap on (row FAILS)", line(w3s));
+            // W3b: the half lands AFTER the give-up (Auto had read the cap): the level-triggered lift brings 8x back, no stamp
+            const SimOut w3b = [&] { SimCfg c; c.landDelay = 14; c.blockLiftTicks = 1; return sim(c); }(), w3bs = [&] { SimCfg c; c.landDelay = 14; c.blockLiftTicks = 1; c.edgeLift = true; return sim(c); }();
+            check(w3b.gaveUp && w3b.finalApplied == 8 && w3b.stamps == 0 && w3b.finalCap == 0, L"P624 W3b the half lands after the give-up: the owed lift returns 8x (no k/2 with cap 0, no stamp)", line(w3b));
+            check(w3bs.stamps > 0 || w3bs.finalApplied != 8, L"P624 W3b sensitivity: edge lift -> the raise goes through the upgrade path (stamped) (row FAILS)", line(w3bs));
+            // W4: the swap retire (any new graph) clears the cap, the half and the pending state
+            LadderCtl h; h = LadderCtlDown(h, RungAvail{ false, 4 }, false); h = LadderCtlTick(h, 4, 250.0);
+            const LadderCtl r = LadderCtlNewGraph();
+            LadderCtl old = h; old.pos.rung2On = false; old.pos.level = AdmissionNewGraph(h.pos.level).level;   // the old Rung2NewGraph: rung 2 off only
+            check(h.cap == 4 && h.pos.halfOn && !h.pending && r.cap == 0 && !r.pos.halfOn && !r.pending && !r.halfDead && LadderCapOk(r.pos, r.cap),
+                  L"P624 W4 the swap retire clears the ladder cap, the half and the pending state (the new graph runs its own k)", std::format(L"before cap {} half {}; after cap {} half {}", h.cap, h.pos.halfOn, r.cap, r.pos.halfOn));
+            check(old.cap != 0, L"P624 W4 sensitivity: the old new-graph reset (rung 2 off only) keeps the cap on the new graph (row FAILS)", std::format(L"cap {}", old.cap));
+            // W6: latched; the swap asked at tick 0 (real swap), ticks 1-3 compare against the new choice (not a real swap any more)
+            int capT[4], capS[4];
+            for (int i = 0; i < 4; ++i) { capT[i] = LadderCapResolved(0, 4, true, i > 0, i == 0); capS[i] = LadderCapResolved(0, 4, true, false, i == 0); }
+            const bool keepSwap = CapKeepCleared(4, capT[0]), keepNon = CapKeepCleared(4, LadderCapResolved(0, 4, true, false, false));
+            check(capT[0] == 0 && capT[1] == 0 && capT[3] == 0 && keepSwap && !keepNon && LadderCapResolved(4, 4, true, true, true) == 4,
+                  L"P624 W6 latched: a real swap drops the ladder cap until the retire (sticky ask) and clears the keep; a non-swap keeps the cap merged and the keep armed",
+                  std::format(L"caps {} {} {} {}; keep cleared swap {} non-swap {}", capT[0], capT[1], capT[2], capT[3], keepSwap, keepNon));
+            check(capS[1] == 4 && CapKeepCleared(4, LadderCapMerged(0, 0)), L"P624 W6 sensitivity: no sticky ask re-merges after the ask; a plain drop clears the keep on a non-swap (row FAILS)",
+                  std::format(L"tick 1 cap {}", capS[1]));
+            // W7 (Left c): position + re-trips across a half-step live apply; the landing is not a return from rung 2
+            LadderCtl f; f.pos = { 0, true, false };
+            f = LadderCtlDown(f, RungAvail{ true, 4 }, false);
+            const LiveApplyReset lr = LadderLiveApplyReset(true, LadderMultStep(8, 4, 0, 4)), lrs = LadderLiveApplyReset(true, LadderMultStep(8, 4, 4, 4));
+            const LadderPos bef = f.pos; const LadderCtl kept = lr.newGraph ? LadderCtlNewGraph() : f; const LadderCtl land = LadderCtlTick(kept, 4, 250.0);
+            const LadderCtl reset = lrs.newGraph ? LadderCtlNewGraph() : f;
+            check(f.pending && bef.rung2On && bef.halfOn && !lr.newGraph && lr.clearHist && lr.routeHold && land.pos.halfOn && !land.pos.rung2On && !LadderRung2Returned(bef, land.pos),
+                  L"P624 W7 a half-step live apply keeps position (and re-trips: no new graph), clears history; Landed is not a return from rung 2",
+                  std::format(L"newGraph {} landed half {} rung2 {} returned {}", lr.newGraph, land.pos.halfOn, land.pos.rung2On, LadderRung2Returned(bef, land.pos)));
+            check(reset.pos.halfOn == false && (bef.rung2On && !land.pos.rung2On), L"P624 W7 sensitivity: counted as a new graph -> half lost; the old 'rung 2 went off' return rule would stamp the landing (row FAILS)",
+                  std::format(L"reset half {}", reset.pos.halfOn));
+            // Left c clamp: the swap behind the half lands Low L4 (keep cleared by the resolved cap); sens: plain merge keeps the keep -> L1
+            const int keepFor = 4;
+            const bool clr = CapKeepCleared(keepFor, LadderCapResolved(0, 4, true, true, true)), clrS = CapKeepCleared(keepFor, LadderCapMerged(0, 4));
+            const int l4 = CapKeepSrClamp(!clr, true, 4, 1), l1 = CapKeepSrClamp(!clrS, true, 4, 1);
+            check(l4 == 4, L"P624 Left c the swap behind the half-step: the keep clears -> VSR L1 -> L4 lands", std::format(L"L{}", l4));
+            check(l1 == 1, L"P624 Left c sensitivity: the ladder cap still merged -> the keep clamps the swap at L1 (row FAILS)", std::format(L"L{}", l1));
+            // ---- P629 (FG ladder part 8a: the P624 advisor review fixes; notes-p629) ----
+            // 0: a 60 s load only the half absorbs: re-entering the half soon after leaving it upward is a re-trip (16 -> 64 -> 120 windows)
+            auto holdsTxt = [](const SimOut& o) { std::wstring s; for (int h : o.holds) s += std::format(L"{} ", h); return s; };
+            auto grow = [](const SimOut& o) { for (size_t i = 1; i < o.holds.size(); ++i) if (o.holds[i] < o.holds[i - 1]) return false; return true; };
+            const SimOut f0 = [&] { SimCfg c; c.loadTo = 62.0; c.end = 70.0; return sim(c); }(), f0s = [&] { SimCfg c; c.loadTo = 62.0; c.end = 70.0; c.oldHalfUp = true; return sim(c); }();
+            const bool f0ok = f0.changesLoad <= 8 && grow(f0), f0sok = f0s.changesLoad <= 8 && grow(f0s);
+            check(f0ok && f0.capOk, L"P629 0 a load only the half absorbs: half re-entries are damped (<= 8 multiplier changes in 60 s, the k/2 holds grow)",
+                  std::format(L"changes {} holds(win) {}", f0.changesLoad, holdsTxt(f0)));
+            check(!f0sok && f0s.changesLoad >= 12, L"P629 0 sensitivity: no half re-trip damping -> 8x/4x flips about every 5 s (row FAILS)",
+                  std::format(L"changes {} holds(win) {}", f0s.changesLoad, holdsTxt(f0s)));
+            // R: the sim's latch + swap retire; W4 / W6 on the trace (latch at 6 s with the half held, real swap, retire 8 windows later)
+            auto latchCfg = [](bool real) { SimCfg c; c.latchAt = 6.0; c.realSwap = real; c.loadTo = 30.0; c.loadEndsAtRetire = true; c.retireDelay = 6; c.end = 30.0; return c; };
+            const SimOut r4 = sim(latchCfg(true)), r4s = [&] { SimCfg c = latchCfg(true); c.oldRetireReset = true; return sim(c); }();
+            check(r4.askW >= 0 && r4.retireW >= 0 && !r4.capAtRetire && !r4.halfAtRetire && !r4.pendAtRetire && r4.changesAfterRetire == 0 && r4.finalApplied == 8 && r4.capOk,
+                  L"P629 R W4 on the trace: the swap retire clears cap / half / pending; the new graph holds k with no further change",
+                  std::format(L"ask w{} retire w{} cap {} half {} changes after {} final {}x", r4.askW, r4.retireW, r4.capAtRetire, r4.halfAtRetire, r4.changesAfterRetire, r4.finalApplied));
+            check(r4s.retireW >= 0 && r4s.changesAfterRetire > 0, L"P629 R W4 sensitivity: the old reset (rung 2 off only) keeps the cap -> an 8x -> 4x drop with no late window (row FAILS)",
+                  std::format(L"changes after retire {} cap at retire {}", r4s.changesAfterRetire, r4s.capAtRetire));
+            const SimOut r6n = sim(latchCfg(false)), r6s = [&] { SimCfg c = latchCfg(true); c.noSticky = true; return sim(c); }();
+            check(r4.maxResAsk == 0 && r4.keepClearedAtAsk && r6n.latchedCapTicks > 0 && r6n.nonSwapMerged && r6n.askW < 0,
+                  L"P629 R W6 on the trace: latched + real swap -> resolved cap 0 from the ask to the retire, keep cleared; latched non-swap -> merged, keep armed",
+                  std::format(L"max resolved ask..retire {} keep cleared {}; non-swap ticks {} merged {}", r4.maxResAsk, r4.keepClearedAtAsk, r6n.latchedCapTicks, r6n.nonSwapMerged));
+            check(r6s.maxResAsk > 0, L"P629 R W6 sensitivity: no sticky ask -> a tick after the ask re-merges the ladder cap (row FAILS)", std::format(L"max resolved {}", r6s.maxResAsk));
+            // L: the lift reads the RAW ladder cap: latched + swap asked resolves to 0, which must not read as "lift owed" at k/2
+            const LadderCapRead lr4 = LadderCapReadOnce(0, 4, true, true, false);
+            const LadderLift lOk = LadderLiftApply(lr4, 4, 4, true, 8), lBad = LadderLiftApply(LadderCapRead{ lr4.resolved, lr4.resolved }, 4, 4, true, 8);
+            check(lr4.raw == 4 && lr4.resolved == 0 && !lOk.owed && !lOk.bypassHeld && lOk.stampAllowed, L"P629 L latched + swap asked, ladder cap 4 at k/2: the raw read -> no lift owed",
+                  std::format(L"raw {} resolved {} owed {}", lr4.raw, lr4.resolved, lOk.owed));
+            check(lBad.owed && lBad.bypassHeld, L"P629 L sensitivity: the resolved cap fed to the lift -> 'lift owed' under load (row FAILS)", std::format(L"owed {}", lBad.owed));
+            // B: a backstop while the half is pending clears the cap; 2X -> up re-asks the half (pending, timer from 0)
+            const RungAvail bav{ true, 4 };
+            LadderCtl b; b.pos = { 0, true, false }; b = LadderCtlDown(b, bav, false);
+            const bool bPend = b.pending && b.cap == 4;
+            LadderCtl bOld = b; bOld.pos = { LadderDownBackstop(bOld.pos.level).level, false, false }; bOld.pending = false; bOld.pendingMs = 0.0;   // the P624 backstop
+            b = LadderCtlDown(b, bav, true);
+            const bool bMid = b.cap == 0 && !b.pending && b.pos.level == 1 && LadderCapOk(b.pos, b.cap);
+            b = LadderCtlUp(b, bav); bOld = LadderCtlUp(bOld, bav);
+            const LadderLift bLand = LadderLiftApply(LadderCapRead{}, 4, 4, true, 8);   // cost: an ask already in flight lands at 4 with the cap off
+            check(bPend && bMid && b.pos.halfOn && b.pending && b.pendingMs == 0.0 && b.cap == 4 && LadderCapOk(b.pos, b.cap) && bLand.owed,
+                  L"P629 B backstop during a pending half: the cap clears; 2X -> up re-asks the half with the give-up timer; an in-flight landing is lifted",
+                  std::format(L"mid cap {} level {}; up half {} pending {} cap {}; in-flight lift owed {}", bMid ? 0 : -1, 1, b.pos.halfOn, b.pending, b.cap, bLand.owed));
+            check(bOld.pos.halfOn && !bOld.pending && bOld.cap == 4, L"P629 B sensitivity: the P624 backstop keeps the cap -> 2X -> half capped with no give-up timer at 8x (row FAILS)",
+                  std::format(L"half {} pending {} cap {}", bOld.pos.halfOn, bOld.pending, bOld.cap));
+            // ---- P630 (FG ladder part 8b decisions 1 and 2; notes-p630) ----
+            // (1) the rate-change cost step during a pending half = backstop-class (LadderCtlBackstopTo)
+            LadderCtl r1; r1.pos = { 0, true, false }; r1 = LadderCtlDown(r1, bav, false);   // pending half, cap 4
+            LadderCtl r1Old = r1; r1Old.pos = { 2, false, false }; r1Old.pending = false; r1Old.pendingMs = 0.0;   // the old direct m_fgLevel = 2 (cap kept)
+            r1 = LadderCtlBackstopTo(r1, 2);
+            LadderCtl r1Land; r1Land.pos = { 0, false, true }; r1Land.cap = 4; r1Land = LadderCtlBackstopTo(r1Land, 1);   // a landed half
+            check(r1.pos.level == 2 && r1.cap == 0 && !r1.pending && r1Land.pos.level == 1 && r1Land.cap == 4 && LadderCapOk(r1Land.pos, r1Land.cap),
+                  L"P630 1 rate-change cost step during a pending half: the cap clears (backstop-class); a landed half keeps its cap at 2X",
+                  std::format(L"pending: level {} cap {}; landed: level {} cap {}", r1.pos.level, r1.cap, r1Land.pos.level, r1Land.cap));
+            r1Old = LadderCtlUp(r1Old, bav); r1Old = LadderCtlUp(r1Old, bav);   // none -> 2X -> "half" with the old cap still held
+            check(r1Old.pos.halfOn && !r1Old.pending && r1Old.cap == 4, L"P630 1 sensitivity: the direct level write keeps a pending half's cap -> back up to a capped half with no give-up timer (row FAILS)",
+                  std::format(L"half {} pending {} cap {}", r1Old.pos.halfOn, r1Old.pending, r1Old.cap));
+            // (2) the flush up with a held cap lands on the half (the fit was measured at k/2)
+            LadderCtl f2; f2.pos = { 1, false, false }; f2.cap = 4;
+            LadderCtl f2Old = f2; f2Old.pos = { 0, false, false };   // the old m_fgLevel = 0
+            f2 = LadderCtlFlushUp(f2);
+            LadderCtl f2None; f2None.pos = { 2, false, false }; f2None = LadderCtlFlushUp(f2None);
+            check(f2.pos.halfOn && f2.cap == 4 && LadderCapOk(f2.pos, f2.cap) && f2None.pos == LadderPos{} && f2None.cap == 0,
+                  L"P630 2 flush up with a held cap: lands on the half, cap kept (cap ok); no cap: full groups as before",
+                  std::format(L"half {} cap {}; no cap: level {}", f2.pos.halfOn, f2.cap, f2None.pos.level));
+            check(!LadderCapOk(f2Old.pos, f2Old.cap), L"P630 2 sensitivity: the old flush lands on full with the cap on (cap invariant broken, row FAILS)",
+                  std::format(L"cap ok {}", LadderCapOk(f2Old.pos, f2Old.cap)));
+            // ---- P640 (decisions 3 and 4; notes-p640) ----
+            // (3) an owed cap lift skips only P501 and the failed-upgrade blocks; every other wait holds it
+            const LadderLift l3 = LadderLiftApply(LadderCapRead{}, 4, 4, true, 8), l3Plain = LadderLiftApply(LadderCapRead{}, 4, 0, true, 8);
+            const LadderLift l3Old = { l3.owed, false, false, true };   // the chain without the bypass
+            check(l3.owed && !l3.stampAllowed && !LadderAutoWaits(l3, true, true, false) && LadderAutoWaits(l3Plain, true, false, false)
+                  && LadderAutoWaits(l3Plain, false, true, false),
+                  L"P640 3 owed cap lift: passes P501 held + the failed-upgrade block, stamps nothing; a plain raise still waits on each",
+                  std::format(L"owed {} stamp {} waits {}", l3.owed, l3.stampAllowed, LadderAutoWaits(l3, true, true, false)));
+            check(LadderAutoWaits(l3Old, true, true, false), L"P640 3 sensitivity: the chain without the bypass holds the owed lift (row FAILS)",
+                  std::format(L"waits {}", LadderAutoWaits(l3Old, true, true, false)));
+            check(LadderAutoWaits(l3, false, false, true), L"P640 3 known limit (by construction, not a sensitivity arm): the 0.95-budget wait still holds an owed lift",
+                  std::format(L"waits {}", LadderAutoWaits(l3, false, false, true)));
+            // (4) realSwap = the trial is not live-able (same graph at the running multiplier, multiplier <= built)
+            struct TS { int multiplier = 0, method = 0; };
+            auto sg = [](const TS& a, const TS& b) { return a.multiplier == b.multiplier && a.method == b.method; };   // multiplier first, like SameGraph
+            const TS c4{ 4, 1 };
+            const bool lowerSame = LadderTrialIsSwap(c4, TS{ 2, 1 }, 8, sg), upToBuilt = LadderTrialIsSwap(c4, TS{ 8, 1 }, 8, sg),
+                       aboveBuilt = LadderTrialIsSwap(c4, TS{ 8, 1 }, 4, sg), otherMethod = LadderTrialIsSwap(c4, TS{ 4, 2 }, 8, sg);
+            check(!lowerSame && !upToBuilt && aboveBuilt && otherMethod,
+                  L"P640 4 realSwap: a lower or up-to-built multiplier on the same graph is live (no swap); above built or another method is a swap",
+                  std::format(L"lower {} upToBuilt {} aboveBuilt {} otherMethod {}", lowerSame, upToBuilt, aboveBuilt, otherMethod));
+            const bool lowerPlain = !(sg(TS{ 2, 1 }, c4) && 2 <= 8);
+            check(lowerPlain, L"P640 4 sensitivity: plain SameGraph without the multiplier substitution calls a live lower multiplier a swap (row FAILS)",
+                  std::format(L"swap {}", lowerPlain));
+        }
+        // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
+        {
+            Settings vis; vis.preset = AutoPreset::Visuals;
+            const Choice v0 = at(vis, sc2, -1, 0, false);
+            auto atV = [&](int runM, bool r2, bool all) { Costs c; c.fgScale[kKeyVfgMed] = sc2; c.fgLearned[kKeyVfgMed] = true;
+                c.fgRunningMethod = int(FgMethod::Vfg); c.fgRunningQ = v0.fgQuality; c.fgRunningMult = runM; c.rung2Loaded = r2 || all; c.guardFlowRunning = 1;
+                return Decide(vis, src, d, c, g); };
+            int runM = 0; Choice off0, on0;
+            for (int m = v0.multiplier + 1; m <= 8 && !runM; ++m) { off0 = atV(m, false, false); on0 = atV(m, true, false);
+                if (!(off0.fgQuality == v0.fgQuality && off0.multiplier == m)) runM = m; }
+            auto line = [](const Choice& x) { return std::format(L"q{} {}x L{} {:.2f}/{:.2f} carried {}", x.fgQuality, x.multiplier, x.srLevel, x.predictedMs, x.budgetMs, x.rung2Carried); };
+            check(runM > 0 && v0.fgQuality == 2 && on0.fgQuality == v0.fgQuality && on0.multiplier == runM && on0.rung2Carried && on0.srLevel >= off0.srLevel && off0.multiplier < runM,
+                  L"P603 R3 real: Visuals running High above its pick, over budget: rung 2 loaded keeps q, multiplier and VSR level (no rung 2: steps down)",
+                  std::format(L"pick {}; running {}x: no rung 2 {} | rung 2 {}", line(v0), runM, line(off0), line(on0)));
+            const Choice uOff = atV(v0.multiplier, false, false), uOn = atV(v0.multiplier, true, false);
+            check(!(uOn.multiplier == v0.multiplier && uOn.rung2Carried) && uOff.multiplier == uOn.multiplier && uOff.srLevel == uOn.srLevel, L"P603 R3 sensitivity: running at Visuals' own pick (under budget): the same row FAILS (no carry, no difference)",
+                  std::format(L"no rung 2 {} | rung 2 {}", line(uOff), line(uOn)));
+        }
+        wprintf(L"  P597: %d failed\n", p597Fails);
+    }
+    // ---- VRR2: the probe rows that need the filter (the pure NVIDIA policy rows: logic_test module "vrr", tests/contract/vrr.cpp) ----
+    int vrrFails = 0;
+    {
+        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
+        // ---- VRR-R2: the Windows portable routes' probe decided through pm::vrr (D1 window, D2 capability, D4 vendor) ----
+        {
+            using namespace pm::vrr;
+            auto nv = [](bool possible, bool caps, bool running, int m, int r) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.nvPossible = possible; f.nvCaps = caps; f.nvRunning = running; f.mode = m; f.request = r; return f; };
+            const int capsOnly = ToInt(DecideWin(nv(false, true, false, 2, 2), false).active), p22w = ToInt(DecideWin(nv(true, true, false, 2, 2), false).active),
+                      p11w = ToInt(DecideWin(nv(true, true, false, 1, 1), false).active), p11f = ToInt(DecideWin(nv(true, true, false, 1, 1), true).active),
+                      run22 = ToInt(DecideWin(nv(false, false, true, 2, 2), false).active), p00 = ToInt(DecideWin(nv(true, true, false, 0, 0), true).active);
+            check(capsOnly == 0 && p22w == 1 && p11w == 0 && p11f == 1 && run22 == 1 && p00 == 0,
+                  L"VRR-R2 D2 NVIDIA: monitor capability alone -> 0 (was 1); possible 2/2 windowed 1; 1/1 windowed 0, fullscreen 1; running 1; off 0",
+                  std::format(L"caps-only {} 2/2w {} 1/1w {} 1/1fs {} running {} 0/0 {}", capsOnly, p22w, p11w, p11f, run22, p00));
+            auto amd = [](bool sup, bool usable, bool on) { WinProbeFacts f; f.known = true; f.windowKnown = true; f.amd = true; f.amdSupported = sup; f.amdUsable = usable; f.amdOn = on; return f; };
+            const VrrView amdMode = DecideWin(amd(true, false, false), true);
+            const int aFs = ToInt(DecideWin(amd(true, true, true), true).active), aWin = ToInt(DecideWin(amd(true, true, true), false).active), aOff = ToInt(DecideWin(amd(true, true, false), true).active),
+                      aMode = ToInt(amdMode.active), unk = ToInt(DecideWin(WinProbeFacts{}, true).active);
+            check(aFs == 1 && aWin == 0 && aOff == 0 && aMode == 0 && amdMode.how.find(L"display mode") != std::wstring::npos && unk == -1,
+                  L"VRR-R2 AMD: on + fullscreen 1; windowed 0; off 0; not usable in the mode 0; no driver answer -> unknown",
+                  std::format(L"fs {} win {} off {} mode {} ('{}') unknown {}", aFs, aWin, aOff, aMode, amdMode.how, unk));
+            const uint16_t vN = VendorFromDeviceId(L"PCI\\VEN_10DE&DEV_2B85&SUBSYS_00000000"), vA = VendorFromDeviceId(L"pci\\ven_1002&dev_744c"),
+                           vI = VendorFromDeviceId(L"PCI\\VEN_8086&DEV_E20B"), v0 = VendorFromDeviceId(L"ROOT\\BasicDisplay");
+            check(vN == kVenNvidia && vA == kVenAmd && vI == kVenIntel && v0 == 0 && NvidiaFirst(vN) && NvidiaFirst(0) && !NvidiaFirst(vA) && !NvidiaFirst(vI),
+                  L"VRR-R2 D4 vendor: adapter device ID -> NVIDIA / AMD / Intel / none; NVAPI first only for NVIDIA or unknown",
+                  std::format(L"{:04X} {:04X} {:04X} {:04X}", vN, vA, vI, v0));
+            const uintptr_t pick = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 }, { 3, true, false, 100 }, { 4, true, false, 2000 }, { 5, true, false, 0 } }),
+                            none = PickPlayerWindow({ { 1, false, false, 9000000 }, { 2, true, true, 8000000 } });
+            check(pick == 4 && none == 0 && PortableFullscreen(1, false) && !PortableFullscreen(0, true) && PortableFullscreen(-1, true) && !PortableFullscreen(-1, false),
+                  L"VRR-R2 D1 window: largest visible, not minimized window of the process; none -> primary; host fullscreen flag wins, unknown -> window covers",
+                  std::format(L"pick {} none {}", pick, none));
+            WinProbeFacts nw = nv(true, true, false, 1, 1); nw.windowKnown = false;
+            const VrrView vw = DecideWin(nw, false);
+            const std::wstring line = VrrLogLine(DecideWin(nv(true, true, false, 1, 1), false), L"the test display");
+            const std::wstring want = L"VRR: NVIDIA G-SYNC capable yes, on yes, covers no, active no on the test display; G-SYNC is fullscreen-only and the player is windowed";
+            check(vw.how.ends_with(L"assumed primary display)") && line == want, L"VRR-R2 log: no window -> says primary display assumed; one line per probe",
+                  std::format(L"'{}' | '{}'", vw.how, line));
+            // VRR-R3: the filter's ProbeVrr and the portable DecideWin share NvCapable: all 8 possible / caps / running
+            // combinations x scope 1/1 and 2/2 x windowed / fullscreen give the same answer on both routes
+            int agree = 0, capsAlone = -1;
+            for (int b = 0; b < 8; ++b)
+                for (int m : { 1, 2 })
+                    for (bool fs : { false, true }) {
+                        const bool pos = (b & 1) != 0, cap = (b & 2) != 0, run = (b & 4) != 0;
+                        VrrProbe fp; fp.mode = m; fp.request = m; VrrDecide(fp, NvCapable(pos, cap, run), run, fs);
+                        const int portable = ToInt(DecideWin(nv(pos, cap, run, m, m), fs).active);
+                        agree += (fp.active ? 1 : 0) == portable;
+                        if (b == 2 && m == 2 && fs) capsAlone = portable;
+                    }
+            check(agree == 32 && capsAlone == 0 && NvCapable(true, false, false) && NvCapable(false, false, true) && !NvCapable(false, true, false),
+                  L"VRR-R3 one rule: filter and portable routes agree on all 32 cases; monitor capability alone -> fixed refresh on both",
+                  std::format(L"agree {}/32 caps-alone fs 2/2 {}", agree, capsAlone));
+        }
+        wprintf(L"  VRR2: %d failed\n", vrrFails);
+        // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
+        wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls; restore-default (id from the NVAPI SDK): %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)",
+                nvp::Load().restoreDefault ? L"resolved" : L"missing");
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails || osdFails ? 1 : 0;
+    return learnFails || routeFails || p71Fails || osdFails || p583Fails || p591Fails || p597Fails || vrrFails ? 1 : 0;
 }

@@ -519,18 +519,43 @@ static void TestAuto()
     CHECK(ApplyOverride(o, L"target", L"1440p") && o.target == pm::UpscaleTarget::P1440);
     CHECK(ApplyOverride(o, L"enable", L"0") && !o.enable);
     CHECK(!ApplyOverride(o, L"nonsense", L"1"));
-    // Neural Rendering: off by default; cleanup / neural_rendering on and off; a legacy auto is off (even over an on)
+    // Neural Rendering: off by default; the legacy cleanup on and off, a legacy cleanup=auto is off (even over an on);
+    // neural_rendering is the drop-down: off | auto (NR's own Auto) | custom (on = custom)
     {
         pm::Settings n;
         CHECK(n.cleanUp == pm::kOff);
-        CHECK(ApplyOverride(n, L"cleanup", L"on") && n.cleanUp == 1);
+        CHECK(ApplyOverride(n, L"cleanup", L"on") && n.cleanUp == pm::kNrCustom);
         CHECK(ApplyOverride(n, L"cleanup", L"auto") && n.cleanUp == pm::kOff);
-        CHECK(ApplyOverride(n, L"neural_rendering", L"On") && n.cleanUp == 1);
-        CHECK(ApplyOverride(n, L"neural_rendering", L"Auto") && n.cleanUp == pm::kOff);
-        CHECK(ApplyOverride(n, L"neural_rendering", L"1") && n.cleanUp == 1);
+        CHECK(ApplyOverride(n, L"neural_rendering", L"On") && n.cleanUp == pm::kNrCustom);
+        CHECK(ApplyOverride(n, L"neural_rendering", L"Auto") && n.cleanUp == pm::kNrAuto);
+        CHECK(ApplyOverride(n, L"cleanup", L"auto") && n.cleanUp == pm::kOff);
+        CHECK(ApplyOverride(n, L"neural_rendering", L"custom") && n.cleanUp == pm::kNrCustom);
+        CHECK(ApplyOverride(n, L"neural_rendering", L"1") && n.cleanUp == pm::kNrCustom);
+        CHECK(ApplyOverride(n, L"neural_rendering_tone", L"0.3") && n.nrTone == 0.3f && ApplyOverride(n, L"neural_rendering_structure", L"2") && n.nrStructure < 0);
         CHECK(ApplyOverride(n, L"cleanup", L"off") && n.cleanUp == pm::kOff);
         CHECK(ApplyOverride(n, L"neural_rendering_strength", L"Subtle") && n.strength == pm::CleanStrength::Subtle);
         CHECK(ApplyOverride(n, L"cleanup_strength", L"Balanced") && n.strength == pm::CleanStrength::Balanced);
+        // W4a: Custom's strength shown as Light / Medium / Strong: those words are taken too (the old words still are)
+        CHECK(ApplyOverride(n, L"neural_rendering_strength", L"light") && n.strength == pm::CleanStrength::Subtle);
+        CHECK(ApplyOverride(n, L"neural_rendering_strength", L"Medium") && n.strength == pm::CleanStrength::Balanced);
+        CHECK(ApplyOverride(n, L"neural_rendering_strength", L"strong") && n.strength == pm::CleanStrength::Strong);
+        // NR Auto presets (W1): neural_rendering takes a preset word (bare or auto-<preset>); neural_rendering_preset sets
+        // only the preset; unknown words keep the values; auto and a preset in either order give the same result
+        {
+            pm::Settings q;
+            CHECK(q.nrPreset == pm::NrPreset::Balanced);
+            CHECK(ApplyOverride(q, L"neural_rendering", L"maximum") && q.cleanUp == pm::kNrAuto && q.nrPreset == pm::NrPreset::Maximum);
+            CHECK(ApplyOverride(q, L"neural_rendering", L"off") && q.cleanUp == pm::kOff && q.nrPreset == pm::NrPreset::Maximum);
+            CHECK(ApplyOverride(q, L"neural_rendering", L"auto-subtle") && q.cleanUp == pm::kNrAuto && q.nrPreset == pm::NrPreset::Subtle);
+            CHECK(ApplyOverride(q, L"neural_rendering", L"custom") && ApplyOverride(q, L"neural_rendering_preset", L"transformative") &&
+                  q.cleanUp == pm::kNrCustom && q.nrPreset == pm::NrPreset::Transformative);
+            CHECK(ApplyOverride(q, L"neural_rendering_preset", L"nonsense") && q.nrPreset == pm::NrPreset::Transformative && q.cleanUp == pm::kNrCustom);
+            CHECK(ApplyOverride(q, L"neural_rendering", L"auto-nonsense") && q.cleanUp == pm::kNrCustom && q.nrPreset == pm::NrPreset::Transformative);
+            pm::Settings a1, a2;
+            CHECK(ApplyOverride(a1, L"neural_rendering", L"auto") && ApplyOverride(a1, L"neural_rendering_preset", L"maximum"));
+            CHECK(ApplyOverride(a2, L"neural_rendering_preset", L"maximum") && ApplyOverride(a2, L"neural_rendering", L"auto"));
+            CHECK(a1.cleanUp == pm::kNrAuto && a1.nrPreset == pm::NrPreset::Maximum && a1 == a2);
+        }
         // the plan: a legacy auto never sets nr; on does where the GPU has an NR runtime (the test GPU has every cap)
         pm::Settings la; CHECK(ApplyOverride(la, L"cleanup", L"auto"));
         pm::Source lowSrc = src; lowSrc.bppEq = 0.10;
@@ -538,6 +563,41 @@ static void TestAuto()
         CHECK(!pm::Decide(la, lowSrc, dn, costs, g).nr);
         pm::Settings lo; CHECK(ApplyOverride(lo, L"neural_rendering", L"on"));
         CHECK(pm::Decide(lo, lowSrc, dn, costs, g).nr && g.has(pm::kCapNr));
+        // W3b: NR's own Auto runs its preset while the content is still measuring (class 0); the VS ToCore fills every dial
+        // per preset; hand-drawn animation (class 1, not CG) runs only for Maximum
+        pm::Settings na; CHECK(ApplyOverride(na, L"neural_rendering", L"auto"));
+        { const pm::Choice ca = pm::Decide(na, lowSrc, dn, costs, g); CHECK(ca.nr && ca.nrAuto && ca.nrDials == pm::NrPresetDials(pm::NrPreset::Balanced)); }
+        for (const wchar_t* w : { L"subtle", L"balanced", L"transformative", L"maximum" }) {
+            pm::Settings sp; CHECK(ApplyOverride(sp, L"neural_rendering", w));
+            pm::Source live = lowSrc; live.contentClass = 3;
+            const pm::Choice cl = pm::Decide(sp, live, dn, costs, g);
+            const PushCoreSettings pl = ToCore(sp, cl, dn, src.w, src.h, false, false, nullptr);
+            const pm::NrDials dd = pm::NrPresetDials(sp.nrPreset);
+            CHECK(pl.nr == 1 && (pl.extMask & PUSHCORE_EXT_NR_DIALS) && pl.nrIntensity == dd.intensity && pl.nrTone == dd.tone && pl.nrStructure == dd.structure &&
+                  pl.nrSkin == dd.skin && pl.nrResidualTotal == dd.residual && pl.nrStyle == uint32_t(dd.style) && pl.nrAutoMask == uint32_t(dd.autoMask) &&
+                  pl.nrTemporal == (dd.temporal ? 1u : 0u) && pl.nrSize == uint32_t(dd.size) && pl.nrModel == (dd.modelB ? 0u : 1u));
+            pm::Source drawn = lowSrc; drawn.contentClass = 1; drawn.contentCg = false;
+            const pm::Choice cd = pm::Decide(sp, drawn, dn, costs, g);
+            const PushCoreSettings pd = ToCore(sp, cd, dn, src.w, src.h, false, false, nullptr);
+            CHECK(cd.nr == (sp.nrPreset == pm::NrPreset::Maximum) && pd.nr == (cd.nr ? 1u : 0u) && ((pd.extMask & PUSHCORE_EXT_NR_DIALS) != 0) == cd.nr);
+        }
+        // Custom keeps its own look: no preset dials, no extension bit
+        { const PushCoreSettings pc = ToCore(lo, pm::Decide(lo, lowSrc, dn, costs, g), dn, src.w, src.h, false, false, nullptr); CHECK(pc.nr == 1 && !(pc.extMask & PUSHCORE_EXT_NR_DIALS)); }
+        // W3d: an older core (no PUSHCORE_FEATURE2_NR_DIALS): an Auto preset runs the engine's default look (no bit, tone /
+        // structure 1 / 1, not Custom's) and the note says so; Custom is unchanged there
+        {
+            pm::Gpu go = g; go.nrDials = false;
+            pm::Settings sm; CHECK(ApplyOverride(sm, L"neural_rendering", L"maximum"));
+            sm.strength = pm::CleanStrength::Subtle;   // Custom's look must not leak into Auto
+            pm::Source live = lowSrc; live.contentClass = 3;
+            const pm::Choice co = pm::Decide(sm, live, dn, costs, go);
+            const PushCoreSettings po = ToCore(sm, co, dn, src.w, src.h, false, false, nullptr);
+            CHECK(co.nr && co.nrAuto && !co.nrCoreDials && co.cleanNote.rfind(L"on, engine default look (this engine cannot take preset settings; ", 0) == 0);
+            CHECK(po.nr == 1 && !(po.extMask & PUSHCORE_EXT_NR_DIALS) && po.nrTone == 1.0f && po.nrStructure == 1.0f && po.nrIntensity == 0.0f);
+            pm::Settings lc = lo; lc.strength = pm::CleanStrength::Subtle;
+            const PushCoreSettings pco = ToCore(lc, pm::Decide(lc, lowSrc, dn, costs, go), dn, src.w, src.h, false, false, nullptr);
+            CHECK(pco.nr == 1 && !(pco.extMask & PUSHCORE_EXT_NR_DIALS) && pco.nrTone == 0.4f && pco.nrStructure == 0.5f);
+        }
     }
     // disabled: pass-through settings
     const PushCoreSettings off = ToCore(o, c, d, src.w, src.h, false, false, nullptr);

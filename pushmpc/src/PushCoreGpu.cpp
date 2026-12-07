@@ -36,8 +36,9 @@
 #include "PushCoreHold.h"          // ... and their compose pass
 #include "PushCoreTimer11.h"       // the route's D3D11 passes timed (PushCoreStats route block)
 #include "StageCost.h"             // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
-#include "VfgFastModel.h"          // P477: the per-pair VFG fast model rules (TEST ONLY gate PUSHMPC_TEST_VFG_FAST=1)
+#include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
+#include "../../logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
@@ -307,12 +308,17 @@ static_assert(offsetof(PushCoreSettings, srFamily) == PUSHCORE_SETTINGS_SIZE_BAS
 static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2, "PushCoreSettings V2 layout");
 static_assert(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK, "PushCoreSettings grain offset");
 static_assert(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings E-ABI offset (after the grain fields)");
-static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_EABI, "PushCoreSettings E-ABI layout");
+static_assert(offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI, "PushCoreSettings NR dials offset (after extReserved)");
+static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR, "PushCoreSettings NR dials layout");
+// the NR dials carry the engine's NrSizePolicy number as is (every engine tree pushcore builds with)
+static_assert(PUSHCORE_NR_SIZE_REALTIME == unsigned(veyra::pipeline::NrSizePolicy::Realtime) && PUSHCORE_NR_SIZE_NATIVE == unsigned(veyra::pipeline::NrSizePolicy::Native)
+              && PUSHCORE_NR_SIZE_AUTO == unsigned(veyra::pipeline::NrSizePolicy::Auto), "PUSHCORE_NR_SIZE_* = pipeline::NrSizePolicy");
 static_assert(offsetof(PushCoreStats, debandMs) == PUSHCORE_STATS_SIZE_M2C, "PushCoreStats M2c layout");
 static_assert(offsetof(PushCoreStats, fullCostRecentP95Ms) == PUSHCORE_STATS_SIZE_HUD_LOCK, "PushCoreStats route block offset");
 static_assert(offsetof(PushCoreStats, colorMsP50) == PUSHCORE_STATS_SIZE_ROUTE_COST, "PushCoreStats stage block offset");
 static_assert(offsetof(PushCoreStats, vfgFastLoaded) == PUSHCORE_STATS_SIZE_STAGE_COST, "PushCoreStats stage block layout");
-static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_VFG_FAST, "PushCoreStats VFG fast block layout (P492)");
+static_assert(offsetof(PushCoreStats, liveMultiplierMax) == PUSHCORE_STATS_SIZE_VFG_FAST, "PushCoreStats live multiplier block offset (P663)");
+static_assert(sizeof(PushCoreStats) == PUSHCORE_STATS_SIZE_LIVE_MULT, "PushCoreStats live multiplier block layout (P663)");
 // TEST ONLY (round 17: which part of the held-frame route changes a frame; no host sets it and it is no user setting):
 // PUSHMPC_TEST_OFF = a comma-separated list of the route's parts to switch off for a capture: "lineart", "signs" (sign
 // hold), "hud" (HUD lock), "hold" (every hold-compose flag: flash / impact and held objects, line art, signs),
@@ -332,11 +338,19 @@ bool grainMeterTest() {
     static const bool on = pushmpc::grainmeter::KnobOn(std::getenv("PUSHMPC_TEST_GRAIN_METER"));
     return on;
 }
-// TEST ONLY (P477, ladder rung 2): PUSHMPC_TEST_VFG_FAST=1 loads the engine's per-pair VFG fast model for files
-// (VfgFastModel.h) and lets the renderer's level 3 run a pair on it. Unset: today's behaviour (no fast model, levels 0..2).
-bool vfgFastTest() {
-    static const bool on = [] { const char* e = std::getenv("PUSHMPC_TEST_VFG_FAST"); return e && std::string(e) == "1"; }();
-    return on;
+// P591: pin EnhancementSettings::vfgPerfOptimized = false on NVIDIA where the engine has the field (Veyra 2.2.4+); a no-op
+// on older engines. Compile-proven only on g6eng (no field there).
+template <class S> inline void PinVfgPerfOptimized(S& s, bool nvidia)
+{
+    if constexpr (requires { s.vfgPerfOptimized = false; }) { if (nvidia) s.vfgPerfOptimized = false; }
+    else { (void)s; (void)nvidia; }
+}
+// P583 (ladder rung 2 on by default): the engine's per-pair VFG fast model for files (VfgFastModel.h) is asked for on every
+// frame-generation graph but the quick-start one; the renderer's level 3 runs a pair on it. TEST ONLY knob:
+// PUSHMPC_TEST_VFG_FAST=0 turns it off (the "no rung 2" row: levels 0..2 as before P477). Read once per process.
+const char* vfgFastKnob() {
+    static const char* const v = [] { const char* e = std::getenv("PUSHMPC_TEST_VFG_FAST"); return e ? _strdup(e) : static_cast<char*>(nullptr); }();
+    return v;
 }
 // TEST ONLY (P515): PUSHMPC_TEST_GPU_METER_ALIGN=1: the meter's align on the GPU (double kernels; step 3b). Read once per process; off: nothing created.
 bool gpuMeterAlignTest() {
@@ -527,7 +541,7 @@ pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t d
 // Crash guard for the port's self-test: the value "Running" (the adapter + driver key) is set while a self-test graph
 // runs and cleared when it records a result or closes cleanly. Found at the next open, the earlier attempt ended the
 // player process (crash or kill): that counts as a failed self-test, so a crashing port is never tried twice.
-std::wstring portSelfTestPath(pmu::Unlock u) { return pmu::RegBase() + L"\\SelfTest\\" + pmu::UnlockName(u); }
+std::wstring portSelfTestPath(pmu::Unlock u) { return pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + pmu::UnlockName(u); }
 std::wstring portRunningKey(pmu::Unlock u) {
     HKEY k = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, portSelfTestPath(u).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
@@ -584,8 +598,9 @@ bool dmlVfgTestAny() {
     }();
     return on;
 }
-// P633: DirectML VFG on a non-NVIDIA adapter (pushmpc/dmlvfg_caps.h): the engine's own file probes + the unlock decision
-pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, const LUID& luid, const std::wstring& rt) {
+// P633: DirectML VFG on a non-NVIDIA adapter (pushmpc/dmlvfg_caps.h): the engine's own file probes + the unlock decision;
+// P832: also on NVIDIA without native VFG (RTX 20, GTX; family = PUSHCORE_FAMILY_*)
+pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, const LUID& luid, const std::wstring& rt, uint32_t family) {
     // P643: under the test switch an NVIDIA adapter is decided as a non-NVIDIA one (the self-test key keeps the real ids)
     const uint32_t vendor = (realVendor == 0x10DE && dmlVfgTestAny()) ? 0x1002u : realVendor;
     using veyra::pipeline::VfgAmdDmlBackend;
@@ -597,14 +612,15 @@ pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, con
     const bool files = f.compiledIn && f.dmlOrt && f.modelDll && f.shaders;
     const bool off = pmu::ReadUnlockMode(pmu::Unlock::DmlVfg) == pmu::UnlockMode::Off;
     bool allows = false;
-    if (vendor != 0x10DE && !off && files) {
+    const bool nativeVfg = vendor == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(vendor, family);
+    if (!nativeVfg && !off && files) {
         const pmu::UnlockDecision u = communityDecision(pmu::Unlock::DmlVfg, realVendor, device, luid, true, L"DirectML VFG is not installed");
         allows = u.on || u.runSelfTest;
     }
-    return pushmpc::dmlvfg::Decide(vendor, false, f, off, allows);
+    return pushmpc::dmlvfg::Decide(vendor, false, f, off, allows, nativeVfg);
 }
 pushmpc::dmlvfg::Decision dmlVfgDecide(const DXGI_ADAPTER_DESC1& d, const std::wstring& rt) {
-    return dmlVfgDecide(d.VendorId, d.DeviceId, d.AdapterLuid, rt);
+    return dmlVfgDecide(d.VendorId, d.DeviceId, d.AdapterLuid, rt, familyOf(d.VendorId, d.Description));
 }
 
 void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeDir, PushCoreCaps& c) {
@@ -643,11 +659,11 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         if (xc.srOn && xc.srMs4k > 0) std::snprintf(c.reason[PUSHCORE_CAP_XESS_SR], sizeof(c.reason[0]), "ms4k=%.2f", xc.srMs4k);
         if (xc.fgOn && xc.fgMs4k > 0) std::snprintf(c.reason[PUSHCORE_CAP_XEFG], sizeof(c.reason[0]), "ms4k=%.2f", xc.fgMs4k);
     }
-    if (nvidia) {
+    if (nvidia && !pushmpc::dmlvfg::NvidiaNoNativeVfg(v, fam)) {
         set(PUSHCORE_CAP_VFG, vfgHw, veyra::pipeline::VfgBackend::runtimeAvailable(rt), "needs an NVIDIA RTX 30, 40 or 50 card",
             "the VFG files are not installed (runtime\\nvidia-vfg)");
     } else {
-        // P633: AMD, Intel and other GPUs: VFG through the engine's DirectML backend (AmdVfg, runtime\amd-vfg), Experimental
+        // P633: AMD, Intel and other GPUs (P832: and NVIDIA RTX 20 / GTX, no native VFG): VFG through the engine's DirectML backend (AmdVfg, runtime\amd-vfg), Experimental
         // behind its self-test (unlock DmlVfg: the first VFG graph on this adapter + driver; a failure falls back to the next
         // method and turns it off until a new driver; off switch PUSHMPC_DISABLE_DMLVFG=1 / Unlocks\DmlVfg = 0)
         const pushmpc::dmlvfg::Decision dv = dmlVfgDecide(d, rt);
@@ -2969,8 +2985,12 @@ struct PushCore {
     // this graph will run the source repair (decided before the build: the graph is then built at k)
     bool repairPlanned() const {
         if (!heldRoute() || !heldEligible || repairEnvOff()) return false;
-        return (tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE) || veyra::pushflow::runtimeInstalled(runtimeDir) || midStreamPossible();
+        return vfgSpanStream() || veyra::pushflow::runtimeInstalled(runtimeDir) || midStreamPossible();
     }
+    // the span stream is NVIDIA VFG's when this graph runs native VFG (tryFg = the running method of the fallback chain; the
+    // repair needs FG on: at FG off tryFg is none and neither the repair nor its stream runs); P832: RTX 20 / GTX run
+    // DirectML VFG, no NvVFX span stream there
+    bool vfgSpanStream() const { return tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family); }
     // a midpoint span stream can start: AMD FRC on an AMD GPU with the AMF runtime, else FSR 3.1's pair call
     bool midStreamPossible() const {
         if (ctx.adapter().vendorId == 0x1002 && veyra::gfx::AmfFrcBackend::runtimeInstalled()) return true;
@@ -3053,7 +3073,7 @@ struct PushCore {
             if (const char* e = std::getenv("PUSHMPC_HOLD_DEFER")) v = std::atoi(e) != 0 ? 1 : 0;
             else {
                 DWORD d = 1, sz = sizeof(d);
-                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"HoldDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
+                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"HoldDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
             }
             holdDeferCached = v;
             veyra::log::info("pushcore", v ? std::string("hold compose: deferred (issued once the GPU has the pair; no GPU wait on the host's D3D11 context)")
@@ -3138,15 +3158,23 @@ struct PushCore {
         s.nrRuntime = NrRuntime::Ampere;
         const uint32_t vendor = ctx.adapter().vendorId;
         const bool nvidia = vendor == 0x10DE, amd = vendor == 0x1002;
-        // frame generation method (tryFg: the asked-for one, or the next of the fallback chain)
+        // P591 (P573/P582): the engine's DirectML VFG route (2.2.4 vfgPerfOptimized, default true) stays off on NVIDIA until its
+        // DML gates pass, so routing cannot flip silently; engines without the field (g6eng) compile this away
+        PinVfgPerfOptimized(s, nvidia);
+        // frame generation method (tryFg: the asked-for one, or the next of the fallback chain); the optical flow provider
+        // is not set here: one motion rule (logic/auto/motion.h) names it below, once SR and NR are known
         uint32_t cap = PUSHCORE_MAX_MULTIPLIER;   // VFG
         switch (tryFg) {
+        case PUSHCORE_FG_NONE:
+            // FG off: nothing starts (enableFg off). The engine still needs a backend value: VFG, which reads no optical flow
+            // (motionUsesFlow) and is the FG-off row of the default method, so every saved method gives that same graph
+            s.frameGenerationBackend = FrameGenerationBackend::Vfg;
+            cap = 1;
+            break;
         case PUSHCORE_FG_DLSSG:
-            // DLSS-G on video: the FidelityFX optical flow (NVIDIA's hardware flow and GPU-DIS give it the same picture:
-            // it estimates motion itself; FidelityFX is the cheapest), the refined motion kept; MFG up to 6x (native on
-            // RTX 50, AdaMfgUnlock on RTX 40, AmpereMfgUnlock / DlssgTransfusion on RTX 30, all automatic)
+            // DLSS-G on video: it estimates motion itself (either flow gives it the same picture), the refined motion kept;
+            // MFG up to 6x (native on RTX 50, AdaMfgUnlock on RTX 40, AmpereMfgUnlock / DlssgTransfusion on RTX 30, all automatic)
             s.frameGenerationBackend = FrameGenerationBackend::Dlss;
-            s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;
             s.fgMotionRefine = true;
             s.dlssgLite = settings.fgLite != 0 && family == PUSHCORE_FAMILY_RTX50;
             cap = 6;
@@ -3160,7 +3188,6 @@ struct PushCore {
             // XeSS presenter gives XeFG: the refined optical flow, FidelityFX on any GPU, NVIDIA's on NVIDIA); pushcore's
             // XefgStage then runs XeFG on its headless swap chain. 2x..8x (above the runtime's own ceiling: the MFG unlock)
             s.frameGenerationBackend = FrameGenerationBackend::XeSS;
-            s.opticalFlowBackend = nvidia ? OpticalFlowBackend::Nvidia : OpticalFlowBackend::AmdFidelityFx;
             s.fgMotionRefine = true;
             cap = 8;
             break;
@@ -3168,14 +3195,12 @@ struct PushCore {
             // NVIDIA's optical-flow hardware as the motion, FSR 3.1's interpolation and warp (T5b, unlock NvofWarp): the
             // flow runs on the NVOFA engine, the refined vectors feed FidelityFX frame interpolation; 2x
             s.frameGenerationBackend = FrameGenerationBackend::Fsr;
-            s.opticalFlowBackend = OpticalFlowBackend::Nvidia;
             s.fgMotionRefine = true;
             cap = 2;
             break;
         case PUSHCORE_FG_FSR:
             // FSR 4 ML frame generation on RX 9000 (PushFPS's default there), FSR 3.1 elsewhere; FidelityFX flow
             s.frameGenerationBackend = family == PUSHCORE_FAMILY_RDNA4 ? FrameGenerationBackend::Fsr4 : FrameGenerationBackend::Fsr;
-            s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;
             s.fgMotionRefine = true;
             cap = 2;
             break;
@@ -3191,9 +3216,8 @@ struct PushCore {
             break;
         case PUSHCORE_FG_HELIXFG:
             // HelixSR frame generation: PushFPS's direct DLSS-G provider path (Anr) on HelixSR's provider DLL, fed like
-            // DLSS-G (FidelityFX optical flow, refined motion, NVIDIA's motion convention); up to 6x
+            // DLSS-G (refined motion, NVIDIA's motion convention); up to 6x
             s.frameGenerationBackend = FrameGenerationBackend::Anr;
-            s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;
             s.fgMotionRefine = true;
             cap = 6;
             break;
@@ -3285,7 +3309,6 @@ struct PushCore {
             if (!veyra::engine::ngxVideoSr(s.videoSrQuality)) s.videoSrQuality = 4;
         } else if (runSr == PUSHCORE_SR_METHOD_FSR) {
             s.videoSrQuality = kVideoSrFsr;   // FidelityFX picks FSR 4.1 (ML / INT8) where the driver offers it
-            s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;   // FSR is temporal: its motion from FidelityFX flow
         } else if (runSr == PUSHCORE_SR_METHOD_NIS) {
             s.videoSrQuality = kVideoSrPushNis;   // PushFPS NisPass (engine id 100); Veyra's NisScaler keeps kVideoSrNis
         }
@@ -3295,7 +3318,6 @@ struct PushCore {
             // this instance, or this build has no slot for it: FSR (the same graph settings)
             if (srXessFailed || !pushmpc::xess::srProviderBuilt()) runSr = PUSHCORE_SR_METHOD_FSR;
             s.videoSrQuality = kVideoSrFsr;
-            s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;
         }
         // RTX VSR model family (PushFPS's videoSrQualityFor: the tier keeps its meaning, the family picks the model).
         // High bitrate / streaming run on NVIDIA Video Effects (VfxSrBackend), from runtime\nvidia-vfg.
@@ -3351,23 +3373,48 @@ struct PushCore {
         // What a non-NVIDIA GPU cannot run (PushFPS's disableUnsupportedNvidiaEffects): RTX Video HDR, NVIDIA NR on a
         // card without an AMD NR provider, VFG / DLSS-G (the fallback chain moves past them before this point)
         if (!nvidia) {
-            if (settings.videoHdr) veyra::log::info("pushcore", "RTX Video HDR needs NVIDIA: off (PushMPC's own SDR to HDR shader runs in the filter)");
+            if (settings.videoHdr) veyra::log::info("pushcore", std::format("RTX Video HDR needs NVIDIA: off ({}'s own SDR to HDR shader runs in the filter)", pm::names::kProductNameA));
             settings.videoHdr = 0;
             if (s.nr && !amd) { s.nr = false; veyra::log::info("pushcore", "Neural Rendering needs NVIDIA RTX or AMD RX 7000 / 9000: off"); }
             if (s.frameGenerationBackend == FrameGenerationBackend::Vfg || s.frameGenerationBackend == FrameGenerationBackend::Dlss) s.multiplier = 1;
-            if (s.opticalFlowBackend == OpticalFlowBackend::Nvidia) s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;
         }
+        const auto nrd = pushmpc::eabi::ResolveNr(settings);   // tone / structure 0..1 (else 1); the dials only with EXT_NR_DIALS
         if (s.nr) {
-            auto unit = [](float v, float d) { return std::isfinite(v) && v >= 0 && v <= 1 ? v : d; };
-            s.model.tone = unit(settings.nrTone, 1.0f);
-            s.model.structure = unit(settings.nrStructure, 1.0f);
+            s.model.tone = nrd.tone;
+            s.model.structure = nrd.structure;
+            if (nrd.dials) {
+                s.model.intensity = nrd.intensity; s.model.skin = nrd.skin; s.model.style = nrd.style; s.model.autoMask = nrd.autoMask;
+                s.model.performance = nrd.performance;
+                s.residual.total = nrd.residual;
+                s.nrTemporal = nrd.temporal;
+                s.nrPolicy = veyra::pipeline::NrSizePolicy(nrd.size);
+                if (nrd.bad)
+                    veyra::log::warn("pushcore", std::format("NR dials out of range (engine default used): mask {:#x} (intensity 1, skin 2, residual 4, style 8, auto mask 16, temporal 32, size 64, model 128)", nrd.bad));
+            }
+        }
+        // the optical flow provider: ONE rule over this graph's motion consumers (logic/auto/motion.h; traits + cost as data)
+        {
+            namespace mo = pm::motion;
+            mo::Facts f;
+            f.fg = mo::activeFg(tryFg, s.multiplier);
+            f.temporalSr = s.sr && (runSr == PUSHCORE_SR_METHOD_FSR || runSr == PUSHCORE_SR_METHOD_XESS);
+            f.nrTemporal = s.nr && s.nrTemporal;   // NR at the engine's own extent (0)
+            f.nr = s.nr;
+            f.guardFlow = guardFlowMode() == 1;   // wanted; the rule's per-method table says if it is read. Mode 2 (calibration): after the rule
+            const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height, fw = guardFlowWidth();
+            if (srcW > fw) { f.guardW = fw; f.guardH = std::max(64u, ((srcH * fw / srcW) + 1u) & ~1u); }
+            const mo::Plan plan = mo::decide(mo::needs(f), mo::Caps{ nvidia }, mo::m2bPrior());
+            s.opticalFlowBackend = plan.provider == mo::Provider::Nvidia ? OpticalFlowBackend::Nvidia : OpticalFlowBackend::AmdFidelityFx;
+            if (!settingsProbe) motionPlan = plan;   // a live settings check leaves the built graph's plan as built
         }
         s.videoHdr.enabled = settings.videoHdr != 0;
         if (settings.videoHdrPeak >= 400 && settings.videoHdrPeak <= 2000) s.videoHdr.peakNits = settings.videoHdrPeak;   // PushMPC's HDR boost
         order.reset();
-        if (const auto e = s.validate(); !e.empty()) { fail("PushMPC settings invalid: " + e); return false; }
-        veyra::log::info("pushcore", std::format("PushMPC settings: SR {} (videoSrQuality {}, target {}), FG {} {} (quality/tier {}), NR {} (runtime {}, tone {:.2f} structure {:.2f}), RTX Video HDR {}, cut guard {}, Subtitle Hold {}, HUD Lock {}",
-            s.sr, s.videoSrQuality, int(s.srTarget), fgName(tryFg), s.multiplier, s.vfgQuality, s.nr, nrRuntimeName(s.nrRuntime), s.model.tone, s.model.structure,
+        if (const auto e = s.validate(); !e.empty()) { fail(std::string(pm::names::kProductNameA) + " settings invalid: " + e); return false; }
+        veyra::log::info("pushcore", std::format("{} settings: SR {} (videoSrQuality {}, target {}), FG {} {} (quality/tier {}), NR {} (runtime {}, tone {:.2f} structure {:.2f}{}), RTX Video HDR {}, cut guard {}, Subtitle Hold {}, HUD Lock {}",
+            pm::names::kProductNameA, s.sr, s.videoSrQuality, int(s.srTarget), fgName(tryFg), s.multiplier, s.vfgQuality, s.nr, nrRuntimeName(s.nrRuntime), s.model.tone, s.model.structure,
+            s.nr && nrd.dials ? std::format(", dials: intensity {:.2f} skin {:.2f} style {} auto mask {} residual {:.2f} temporal {} size {} model {}",
+                s.model.intensity, s.model.skin, s.model.style, s.model.autoMask, s.residual.total, s.nrTemporal ? "on" : "off", int(s.nrPolicy), s.model.performance ? "B" : "A") : std::string(),
             s.videoHdr.enabled ? std::format("on, peak {} cd/m2", s.videoHdr.peakNits) : std::string("off"), settings.cutGuard ? "on" : "VFG only", settings.subtitleHold == 2 ? "Auto (while burned-in text is found)" : settings.subtitleHold ? "on" : "off",
             settings.hudLock == 2 ? "Auto (while a static overlay over a moving picture is found)" : settings.hudLock ? "on" : "off")
             // round 17: the held-frame route's setting on every graph (a log that ends early still says it)
@@ -3385,6 +3432,7 @@ struct PushCore {
         if (!store.load(session)) { fail("chain session not loaded: " + narrow(store.error())); return false; }
         const auto& configuration = session.configurations[size_t(session.active)];
         configuration.apply(s);
+        PinVfgPerfOptimized(s, ctx.adapter().vendorId == 0x10DE);   // P591: the chain-session path too
         order = veyra::engine::runtimeOrder(configuration.chain);
         return true;
     }
@@ -3535,8 +3583,9 @@ struct PushCore {
     CommunityTest dmlVfgTest{pmu::Unlock::DmlVfg};
     bool dmlVfgGraph = false;
     bool dmlVfgAllowed() const {
-        if ((ctx.adapter().vendorId == 0x10DE && !dmlVfgTestAny()) || ctx.adapter().isSoftware) return false;
-        return dmlVfgDecide(ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid(), runtimeDir).available;
+        // P832: NVIDIA only without native VFG (RTX 20, GTX), or under the test switch
+        if ((ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family) && !dmlVfgTestAny()) || ctx.adapter().isSoftware) return false;
+        return dmlVfgDecide(ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid(), runtimeDir, family).available;
     }
     bool communityAllowed(pmu::Unlock u, bool files) const {
         const pmu::UnlockDecision d = communityDecision(u, ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid(), files, L"not installed");
@@ -3660,16 +3709,31 @@ struct PushCore {
         routeGraph = pmu::DlssgRoute::None;
     }
 
+    // the scene-cut guard (every backend); TEST ONLY (the cost study's guard-off arm): PUSHMPC_CUT_GUARD=0, never set by a host
+    bool cutGuardWanted() const {
+        if (const char* e = std::getenv("PUSHMPC_CUT_GUARD"); e && *e == '0' && std::atoi(e) == 0) return false;
+        return !haveSettings || settings.cutGuard != 0;
+    }
+    // the guard's flow: 0 none, 1 NVIDIA's (cutGuard 3; the motion rule's input), 2 FidelityFX's on any GPU (TEST ONLY
+    // calibration, applied after the rule); PUSHMPC_CUT_FLOW=0/1/2 overrides
+    int guardFlowMode() const {
+        if (!cutGuardWanted()) return 0;
+        int m = (!haveSettings || (settings.cutGuard & 2) != 0) ? 1 : 0;
+        if (const char* e = std::getenv("PUSHMPC_CUT_FLOW")) m = std::atoi(e);
+        return m;
+    }
+    pm::motion::Plan motionPlan;   // the motion rule's answer for the graph being built (buildFromPushMpc)
     // The frame generation methods to try, in order, with a multiplier cap each: the asked-for one first, then the
     // next best this GPU can run, and at the end no frame generation (the open must
     // not fail because of one backend: the rest of the picture work still runs).
     std::vector<std::pair<uint32_t, uint32_t>> fallbackChain() const {
         std::vector<std::pair<uint32_t, uint32_t>> c;
         const uint32_t m = std::clamp<uint32_t>(settings.multiplier, 1, PUSHCORE_MAX_MULTIPLIER);
-        if (m < 2) { c.push_back({settings.fgBackend, PUSHCORE_MAX_MULTIPLIER}); return c; }
+        if (m < 2) { c.push_back({pm::motion::activeFg(settings.fgBackend, m), 1}); return c; }   // FG off: no method, nothing to fall back from
         const bool nvidia = ctx.adapter().vendorId == 0x10DE, amd = ctx.adapter().vendorId == 0x1002;
         auto add = [&](uint32_t b, uint32_t cap) {
-            if (b == PUSHCORE_FG_VFG && !nvidia && !dmlVfgAllowed()) return;   // P633: DirectML VFG on AMD / Intel / other
+            // P633: DirectML VFG on AMD / Intel / other; P832: and on NVIDIA without native VFG (RTX 20, GTX)
+            if (b == PUSHCORE_FG_VFG && (!nvidia || pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family)) && !dmlVfgAllowed()) return;
             if ((b == PUSHCORE_FG_DLSSG || b == PUSHCORE_FG_NVOF) && !nvidia) return;
             if (b == PUSHCORE_FG_DLSSG && portUnlock() == pmu::Unlock::TuringDlssg && !portDlssgAllowed()) return;
             if (b == PUSHCORE_FG_VPL && ctx.adapter().vendorId != 0x8086) return;
@@ -3874,6 +3938,9 @@ struct PushCore {
         if (options.fg && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdVfg) {
             if (!testBegin(dmlVfgTest)) { lastFailed = engine::FailedBackend::Fg; return fail("DirectML VFG: an earlier self-test did not finish"); }
             dmlVfgGraph = true;
+            // P832: an NVIDIA card without native VFG (RTX 20, GTX): the engine's DirectML VFG eligibility needs the host's word
+            // (patch hunk EnhanceGraphDesc::pushMpcNoNativeVfg); RTX 30+ under the test switch keeps the engine's own knob
+            gd.pushMpcNoNativeVfg = pushmpc::dmlvfg::NvidiaNoNativeVfg(ctx.adapter().vendorId, family);
         }
         helixFgGraph = false;
         if (options.fg && tryFg == PUSHCORE_FG_HELIXFG && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Anr) {
@@ -3904,14 +3971,16 @@ struct PushCore {
 #endif
         // initializePreview(), file branch:
         gd.vfgAsyncSubmission = options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Vfg;
-        // P477 (TEST ONLY, PUSHMPC_TEST_VFG_FAST=1): the per-pair fast model for files; unset = false, as before.
+        // P583: the per-pair fast model for files, on by default (not on the quick-start graph; PUSHMPC_TEST_VFG_FAST=0 = off).
         // A coarse pre-filter before the graph and its primary model allocate; the engine's own VRAM check decides.
         {
             const uint64_t outW = gd.srOutputWidth ? gd.srOutputWidth : gd.sourceWidth, outH = gd.srOutputHeight ? gd.srOutputHeight : gd.sourceHeight;
-            fastAsked = pmvfgfast::FastModelWanted(vfgFastTest() && options.fg, gd.vfgAsyncSubmission, gd.vfgQuality,
+            const bool fastOn = pmvfgfast::FastModelEnabled(vfgFastKnob(), quickGraph, options.fg);
+            fastAsked = pmvfgfast::FastModelWanted(fastOn, gd.vfgAsyncSubmission, gd.vfgQuality,
                                                    engine::vfgMixedQuality(gd.vfgQuality), freeVideoMemory() >> 20, outW * outH);
-            if (vfgFastTest()) veyra::log::info("pushcore", std::format("VFG fast model (test): asked={} quality={} output={}x{} freeMB={}",
-                                                                         fastAsked, gd.vfgQuality, outW, outH, freeVideoMemory() >> 20));
+            if (options.fg && gd.vfgAsyncSubmission)
+                veyra::log::info("pushcore", std::format("VFG fast model: asked={} quality={} output={}x{} freeMB={}{}", fastAsked, gd.vfgQuality, outW, outH,
+                                                         freeVideoMemory() >> 20, quickGraph ? " (quick-start graph: the full graph loads it)" : !fastOn ? " (off: PUSHMPC_TEST_VFG_FAST=0, TEST ONLY)" : ""));
         }
         // live 2X sources only; E-ABI EXT_VFG_MIXED bit 1: Veyra's own rule (EngineController: async VFG, High at >= 3x or
         // auto-regulate, multiplier >= 2). rel/1.0 merge: either source asks for the fast fallback; only the P477 test path
@@ -3933,12 +4002,9 @@ struct PushCore {
         }
         gd.nrAutoPoolLayer.reset();
         gd.shareableOutputs = (flags & PUSHCORE_FLAG_EGRESS_COPY) == 0 && !xefgRoute;   // XeFG: XefgStage's outputs are what D3D11 sees
-        gd.pushMpcCutGuard = !haveSettings || settings.cutGuard != 0;   // the scene-cut guard for every backend
-        // TEST ONLY (the cost study's guard-off arm): PUSHMPC_CUT_GUARD=0 builds the graph without the guard; never set by a host
-        if (const char* e = std::getenv("PUSHMPC_CUT_GUARD"); e && std::atoi(e) == 0 && *e == '0' && gd.pushMpcCutGuard) {
-            gd.pushMpcCutGuard = false;
+        gd.pushMpcCutGuard = cutGuardWanted();   // the scene-cut guard for every backend
+        if (!gd.pushMpcCutGuard && (!haveSettings || settings.cutGuard != 0))
             veyra::log::warn("pushcore", "scene-cut guard off: TEST ONLY switch PUSHMPC_CUT_GUARD=0");
-        }
         // PushFPS Live HUD Lock (PushHudLock): the graph's frame generation only (not XeFG / VPL, which generate outside it).
         // PushFPS's still rule (hudStill, "can soften camera pans") stays off for video.
         // Route C: the engine has both locks; ours is desc.pushHudLock (pushHudLock*() accessors), Veyra's HudLock / Dynamic HUD /
@@ -3947,19 +4013,18 @@ struct PushCore {
         gd.hudLock = false; gd.dynamicHud = false; gd.subtitleHold = false;
         gd.hudProtect = haveSettings && (eabi.mask & PUSHCORE_EXT_HUD_PROTECT) ? engine::HudProtectMode(eabi.hudProtect) : engine::HudProtectMode::Off;   // E-ABI
         gd.hudStill = false;
-        // its optical flow (cutGuard 3; PUSHMPC_CUT_FLOW=0/1 overrides, 2 = FidelityFX's flow on any GPU, for calibration)
+        // its optical flow: what the motion rule served (buildFromPushMpc); a host without PushMPC settings keeps the session's
+        // provider (the guard takes NVIDIA's flow only, as in the rule's table). TEST ONLY after the rule: PUSHMPC_CUT_FLOW=2
+        // = FidelityFX's flow on any GPU (calibration)
         {
-            int flowMode = (!haveSettings || (settings.cutGuard & 2) != 0) ? 1 : 0;
-            if (const char* e = std::getenv("PUSHMPC_CUT_FLOW")) flowMode = std::atoi(e);
-            // NVIDIA's flow only by default: FidelityFX's returns zero vectors around large changes (its own scene-change
-            // history), which added nothing in the calibration (round 4)
-            gd.pushMpcGuardFlow = gd.pushMpcCutGuard && flowMode != 0 && (flowMode == 2 || gd.opticalFlowBackend == engine::OpticalFlowBackend::Nvidia);
+            const int flowMode = guardFlowMode();
+            const bool served = haveSettings ? pm::motion::served(motionPlan, pm::motion::Consumer::CutGuard)
+                                             : flowMode == 1 && gd.opticalFlowBackend == engine::OpticalFlowBackend::Nvidia;
+            gd.pushMpcGuardFlow = served || flowMode == 2;
             if (flowMode == 2) gd.opticalFlowBackend = engine::OpticalFlowBackend::AmdFidelityFx;
-            // only the guard takes the flow (VFG, PushFlow, AMD FRC without NR): a small flow extent is enough
-            if (gd.pushMpcGuardFlow && !gd.fgUsesFlow() && !options.settings.nr) {
-                const uint32_t fw = guardFlowWidth();
-                if (srcW > fw) { gd.flowWidth = fw; gd.flowHeight = std::max(64u, ((srcH * fw / srcW) + 1u) & ~1u); }
-            }
+            // the rule's extent when only the guard takes the flow; any NR keeps the engine's extent while non-temporal NR
+            // still reads the flow (the engine's nrMotion default, held until a picture check)
+            if (haveSettings && served && motionPlan.w && !options.settings.nr) { gd.flowWidth = motionPlan.w; gd.flowHeight = motionPlan.h; }
         }
         if (options.fg && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdFrc) preferSystemD3dCompiler();
 
@@ -4003,7 +4068,7 @@ struct PushCore {
         // code 5 only when the second model is really there; otherwise every pair stays on today's levels 0..2
         if (fastAsked && started) {
             fastAsked = graph->vfgFastReady();
-            veyra::log::info("pushcore", std::format("VFG fast model (test): loaded={}", fastAsked));
+            veyra::log::info("pushcore", std::format("VFG fast model: loaded={}", fastAsked));
         } else fastAsked = false;
 #ifdef VEYRA_FSRSR_PROVIDER_OVERRIDE
         if (xessSr) gfx::FsrSrBackend::setProviderOverride(nullptr);
@@ -4813,7 +4878,7 @@ struct PushCore {
             if (const char* e = std::getenv("PUSHMPC_TRANSIENT_READ_AHEAD")) v = std::atoi(e) != 0 ? 1 : 0;
             else {
                 DWORD dw = 1, sz = sizeof(dw);
-                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"ReadAhead", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
+                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"ReadAhead", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
             }
             readAheadCached = v;
             veyra::log::info("pushcore", v ? std::string("test reads: the flash test's reads wait from one source interval before the presentation deadline")
@@ -4828,7 +4893,7 @@ struct PushCore {
             if (const char* e = std::getenv("PUSHMPC_READ_FENCE")) v = std::atoi(e) != 0 ? 1 : 0;
             else {
                 DWORD dw = 1, sz = sizeof(dw);
-                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"ReadFence", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
+                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"ReadFence", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
             }
             readFenceCached = v;
             veyra::log::info("pushcore", v ? std::string("test reads: a read that waits for the GPU waits on the CPU (fence), outside the D3D11 device's lock")
@@ -5448,7 +5513,7 @@ struct PushCore {
         if (const char* e = std::getenv("PUSHMPC_SPLIT")) split = e;
         else {
             wchar_t buf[128]{}; DWORD sz = sizeof(buf);
-            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"Split", RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS)
+            if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"Split", RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS)
                 for (const wchar_t* c = buf; *c; ++c) split.push_back(char(*c & 0x7f));
         }
         const size_t bar = split.find('|');
@@ -5787,7 +5852,7 @@ struct PushCore {
         // round 8: the quick-start graph never arms the route (HeldFrames.h RouteArmed), so it never repairs: no span stream
         // (a second VFG effect at the source size, at 4K behind the driver's VSR) in its open, its build or its memory
         if (quickGraph) { veyra::log::info("pushcore", "source repair off on the quick-start graph (the held-frame route never arms here; the full graph has it)"); return; }
-        bool useVfg = tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE;   // tryFg: what this graph runs (runFg is set after the build)
+        bool useVfg = vfgSpanStream();   // else PushFlow's stream, or a midpoint stream (RTX 20 / GTX as on AMD)
         // PUSHMPC_SPAN_STREAM=fsr | frc (tests: a midpoint stream on any GPU) or flow (PushFlow where VFG would run)
         const char* force = std::getenv("PUSHMPC_SPAN_STREAM");
         const std::string forced = force ? force : "";
@@ -7289,7 +7354,7 @@ constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's
 #else
 constexpr uint32_t kHudLockFeature = 0;
 #endif
-uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI; }
+uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI | PUSHCORE_FEATURE2_NR_DIALS; }
 uint32_t pushcore_settingsExtent(void) { return uint32_t(sizeof(PushCoreSettings)); }
 uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | PUSHCORE_FEATURE_QUICK_GRAPH | PUSHCORE_FEATURE_ROUTE_STATE | PUSHCORE_FEATURE_FLASH_ONLY | pushmpc::selftest::features(); }
 
@@ -7540,6 +7605,9 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     // P492: the VFG fast model block (ladder rung 2): loaded = the engine really loaded it on this VFG graph (fastAsked after
     // vfgFastReady; false when the graph did not start, on every other route, and with the test switch off); fgFast is counted on submit
     core->st.vfgFastLoaded = core->fastLive() ? 1u : 0u;
+    // P663: the live multiplier block: the one rule (liveMultiplierOk) is monotone in k (true for every 2..graphMultiplier once its
+    // route test passes), so its value at 2 says whether every k up to the built multiplier can be set live
+    core->st.liveMultiplierMax = core->liveMultiplierOk(2) ? core->graphMultiplier : 0u;
     core->st.cutGuardCuts = core->cutsSeen.load(std::memory_order_relaxed) + (core->xguard ? core->xguard->cuts() : 0);   // + the XeFG route's own guard
     core->st.subtitleHoldState = core->subtitleState.load(std::memory_order_relaxed);
     core->st.subtitleHoldPixels = core->subtitlePixels.load(std::memory_order_relaxed);
@@ -7601,6 +7669,11 @@ int pushcore_importChainSession(const wchar_t* dataDir, PushCoreSettings* out, c
         r.nr = s.nr ? 1 : 0;
         const auto layer = s.nrLayer(0);
         r.nrTone = layer.model.tone; r.nrStructure = layer.model.structure;
+        // the NR dials (import keeps PushFPS's exact values)
+        r.extMask = PUSHCORE_EXT_NR_DIALS;
+        r.nrIntensity = layer.model.intensity; r.nrSkin = layer.model.skin; r.nrResidualTotal = layer.residual.total;
+        r.nrStyle = uint32_t(std::max(0, layer.model.style)); r.nrAutoMask = uint32_t(std::max(0, layer.model.autoMask));
+        r.nrTemporal = layer.temporal ? 1u : 0u; r.nrSize = uint32_t(layer.sizePolicy); r.nrModel = layer.model.performance ? 0u : 1u;
         r.videoHdr = s.videoHdr.enabled ? 1 : 0;
         *out = r;
         return PUSHCORE_OK;

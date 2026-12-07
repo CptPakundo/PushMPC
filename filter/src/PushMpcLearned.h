@@ -112,7 +112,11 @@ inline std::vector<Slot> Slots(Costs& c)
     s.push_back({ L"VsrScale", &c.vsrScale, &c.learnedVsr, 1.0, 0.1, 10 });
     s.push_back({ L"IvsrScale", &c.ivsrScale, &c.learnedIvsr, 1.0, 0.1, 10 });
     s.push_back({ L"XessScale", &c.xessScale, &c.learnedXess, 1.0, 0.1, 10 });
-    s.push_back({ L"NrMs", &c.nrMs, &c.learnedNr, d.nrMs, 0.05, 200 });
+    s.push_back({ L"NrMs", &c.nrMs, &c.learnedNr, d.nrMs, 0.05, 200 });   // W4c: since then only from a 1080p-class temporal-off graph
+    // W4c: NR ms per processed megapixel by work-size class and temporal flag (NrPlanMs); judged against the 1080p prior per Mpx
+    for (int i = 0; i < kNrCostClasses; ++i)
+        for (int t = 0; t < 2; ++t)
+            s.push_back({ NrCostSlotName(i, t != 0), &c.nrPerMpx[i][t], &c.nrLearnedAt[i][t], d.nrMs / kNrCostClassMpx[0], 0.005, 100 });
     s.push_back({ L"Hdr4kMs", &c.hdr4k, &c.learnedHdr, d.hdr4k, 0.05, 30 });
     s.push_back({ L"Deband1080Ms", &c.deband1080, &c.learnedDeband, d.deband1080, 0.001, 20 });
     s.push_back({ L"Base4kMs", &c.base4k, &c.learnedBase, d.base4k, 0.05, 20 });
@@ -125,6 +129,23 @@ inline std::vector<Slot> Slots(Costs& c)
     return s;
 }
 inline std::wstring Get(const Values& v, const std::wstring& n) { auto it = v.find(n); return it == v.end() ? std::wstring() : it->second; }
+// W4e: an NrMpx slot's class and temporal flag (Slots' pointer into c.nrPerMpx), or false for any other slot
+inline bool NrSlotOf(const Costs& c, const double* p, int& cls, int& t)
+{
+    const double* b = &c.nrPerMpx[0][0];
+    if (p < b || p >= b + kNrCostClasses * 2) return false;
+    cls = int(p - b) / 2; t = int(p - b) % 2;
+    return true;
+}
+// W4e: the work size paired with the per-Mpx value x that Resolve picked from h: the NrAtMpx-* history entry of the same
+// session; 0 when there is none (an older key without sizes: NrPlanMs uses the class representative)
+inline double NrPairedAt(const std::vector<Entry>& h, const std::vector<Entry>& at, uint32_t session, double x)
+{
+    for (const auto& e : h)
+        if (Fresh(e, session) && std::abs(e.v - x) < 1e-9)
+            for (const auto& a : at) if (a.session == e.session && a.v >= kNrAtMpxLo && a.v <= kNrAtMpxHi) return a.v;
+    return 0;
+}
 
 // A new session: the counter goes up (the session number for this filter instance).
 inline uint32_t BeginSession(Values& v)
@@ -193,10 +214,13 @@ inline int LoadCosts(const Values& v, uint32_t session, Costs& c)
     int n = 0;
     for (auto& s : Slots(c)) {
         double x = 0;
-        if (!Resolve(Decode(Get(v, s.name + L".h")), session, s.neutral, x, s.trustFirst, true, s.capFirst) || x < s.lo || x > s.hi) continue;
+        const auto h = Decode(Get(v, s.name + L".h"));
+        if (!Resolve(h, session, s.neutral, x, s.trustFirst, true, s.capFirst) || x < s.lo || x > s.hi) continue;
         *s.v = x;
         if (s.flag) *s.flag = true;
         ++n;
+        // W4e: the size the NR value was measured at (not counted as a value of its own)
+        if (int i = 0, t = 0; NrSlotOf(c, s.v, i, t)) c.nrAtMpx[i][t] = NrPairedAt(h, Decode(Get(v, NrAtSlotName(i, t != 0) + L".h")), session, x);
     }
     return n;
 }
@@ -214,7 +238,21 @@ inline void SaveSession(Values& v, uint32_t session, const std::map<std::wstring
         else h.erase(std::remove_if(h.begin(), h.end(), [&](const Entry& e) { return !Fresh(e, session); }), h.end());
         if (h.empty()) v.erase(s.name + L".h"); else v[s.name + L".h"] = Encode(h);
         double x = 0;
-        if (Resolve(h, session, s.neutral, x, s.trustFirst, true, s.capFirst) && x >= s.lo && x <= s.hi) v[s.name] = std::format(L"{:.4f}", x); else v.erase(s.name);
+        const bool ok = Resolve(h, session, s.neutral, x, s.trustFirst, true, s.capFirst) && x >= s.lo && x <= s.hi;
+        if (ok) v[s.name] = std::format(L"{:.4f}", x); else v.erase(s.name);
+        // W4e: the NR value's measured work size ("NrAtMpx-<h>-t<0|1>", Mpx): recorded with this session's value; entries kept
+        // only for sessions the value's history still has; the plain value = the size paired with the saved value
+        if (int i = 0, t = 0; NrSlotOf(tmp, s.v, i, t)) {
+            const std::wstring an = NrAtSlotName(i, t != 0);
+            auto at = Decode(Get(v, an + L".h"));
+            const auto mv = measured.find(s.name), ma = measured.find(an);
+            if (mv != measured.end() && mv->second >= s.lo && mv->second <= s.hi && ma != measured.end() && ma->second >= kNrAtMpxLo && ma->second <= kNrAtMpxHi)
+                Record(at, session, ma->second);
+            at.erase(std::remove_if(at.begin(), at.end(), [&](const Entry& a) { return std::none_of(h.begin(), h.end(), [&](const Entry& e) { return e.session == a.session; }); }), at.end());
+            if (at.empty()) v.erase(an + L".h"); else v[an + L".h"] = Encode(at);
+            const double pa = ok ? NrPairedAt(h, at, session, x) : 0;
+            if (pa > 0) v[an] = std::format(L"{:.4f}", pa); else v.erase(an);
+        }
     }
 }
 

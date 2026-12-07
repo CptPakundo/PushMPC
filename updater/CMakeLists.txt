@@ -10,6 +10,8 @@ set(PUSHMPC_RELEASE_KEY "${CMAKE_CURRENT_SOURCE_DIR}/release-key.xml" CACHE FILE
 option(PUSHMPC_UPDATER_DEV "developer build: unsigned release manifests allowed by default" ON)
 set(PUSHMPC_UPDATER_SRC "${CMAKE_CURRENT_SOURCE_DIR}")
 string(REPLACE "\\" "/" PUSHMPC_RELEASE_KEY "${PUSHMPC_RELEASE_KEY}")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_names.cmake")   # the names table (PM_<id>) for the configure_file templates
+configure_file(res/updater.manifest.in ${CMAKE_CURRENT_BINARY_DIR}/updater.manifest @ONLY)
 configure_file(res/updater.rc.in ${CMAKE_CURRENT_BINARY_DIR}/updater.rc @ONLY)
 
 add_library(pushmpc_common STATIC src/common/pm_common.cpp src/common/pm_net.cpp src/common/pm_release.cpp src/common/pm_common.h)
@@ -21,4 +23,5 @@ add_executable(PushMpcUpdater WIN32 src/updater.cpp ${CMAKE_CURRENT_BINARY_DIR}/
 target_compile_definitions(PushMpcUpdater PRIVATE PUSHMPC_UPDATER_DEV=$<IF:$<BOOL:${PUSHMPC_UPDATER_DEV}>,1,0>)
 target_link_libraries(PushMpcUpdater PRIVATE pushmpc_common)
 target_link_options(PushMpcUpdater PRIVATE /DEBUG /OPT:REF /PDBALTPATH:%_PDB% /MANIFEST:NO)
-set_target_properties(PushMpcUpdater PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")
+get_filename_component(PM_UPDATER_STEM "${PM_kUpdaterExe}" NAME_WE)   # output file name from the names table
+set_target_properties(PushMpcUpdater PROPERTIES OUTPUT_NAME "${PM_UPDATER_STEM}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")

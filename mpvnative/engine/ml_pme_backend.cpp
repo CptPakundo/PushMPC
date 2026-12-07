@@ -42,16 +42,9 @@ std::string RuntimeDir(const Options& o)
     std::string d = Opt(o, "ml_runtime");
     if (d.empty()) d = pmvs::ReadSetting("MlRuntime");
     if (d.empty()) d = pmvs::EnvA("PMML_RUNTIME");
-    if (d.empty()) {
-#ifdef _WIN32
-        const std::string base = pmvs::EnvA("LOCALAPPDATA");
-        if (!base.empty() && RuntimePresent(base + "\\PushMPC\\pmml")) d = base + "\\PushMPC\\pmml";
-#else
-        const std::string xdg = pmvs::EnvA("XDG_DATA_HOME"), home = pmvs::EnvA("HOME");
-        for (const std::string& c : { !xdg.empty() && xdg[0] == '/' ? xdg + "/pushmpc/pmml" : std::string(), home.empty() ? std::string() : home + "/.local/share/pushmpc/pmml" })
+    if (d.empty())
+        for (const std::string& c : pm::DataRoots("pmml"))
             if (d.empty() && RuntimePresent(c)) d = c;
-#endif
-    }
     return d;
 }
 
@@ -144,6 +137,18 @@ public:
         if (!vm.note.empty()) Log("ml: " + vm.note);
         if (!vm.error.empty()) { why = vm.error; return false; }
         auto isVfg = [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) == 0; };
+        // P830: ml_vfg_only (the Mac: module Auto and the IINA bridge, ahead of VideoToolbox): VFG-EMA's measured rows alone
+        // (VfgOnlyRows: Auto gate-passed only, a pin never a pre-gate row), never unmeasured, never PushFlow instead
+        const bool vfgOnly = pmvs::ParseBool(Opt(o, "ml_vfg_only", "0"), false);
+        if (vfgOnly) {
+            if (const std::string b = pmvs::VfgOnlyBlock(method, vfgOff, !reqBackend.empty(), vfgBackendPin); !b.empty()) { why = b; return false; }
+            if (!vfgBackendPin) {
+                pmvs::VfgOnlyRows(&results, vm.pinned);
+                if (!vm.pinned && pmml::vfgEmaFindWeights(rt).empty()) results.clear();
+                if (results.empty()) { why = std::string(pmvs::kVfgEmaName) + " has no gate-passed measurement at " + std::to_string(m_w) + "x" + std::to_string(m_h) + " (Setup's pmml_cli auto) or its weights were not found"; return false; }
+            }
+            explicitChoice = false;
+        }
         // Auto (not asked for): no VFG-EMA weights found = it cannot start, keep it out (backend.h VfgRowsFor, as ml_vs.cpp)
         if (!vm.pinned && pmvs::VfgRowsFor(method, vfgOff, true) == pmvs::VfgRows::GatePassed && std::any_of(results.begin(), results.end(), isVfg) && pmml::vfgEmaFindWeights(rt).empty()) {
             results.erase(std::remove_if(results.begin(), results.end(), isVfg), results.end());
@@ -211,7 +216,9 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (b
         if (const std::string v = Opt(o, "ml_flow_once"); !v.empty()) m_flowOnce = pmvs::ParseBool(v, m_flowOnce);
         std::string e;
         if (po.tier.rfind("vfg", 0) == 0) decision += "; " + pmvs::VfgEmaLabel(po.backend.ep);
+        if (vfgOnly && !pmvs::VfgOnlyAccepts(po.tier, k)) { why = std::string(pmvs::kVfgEmaName) + " does not run here at x2 or more (" + decision + ")"; return false; }
         m_interp = pmml::Interpolator::create(po, &e);
+        if (vfgOnly && !m_interp) { why = std::string(pmvs::kVfgEmaName) + " did not start (" + e + ")"; return false; }
         if (!m_interp && !vfgRetried && pmvs::VfgRetryWithoutIt(po.tier, vm.pinned || vfgBackendPin, reqTier)) {
             // Auto's VFG-EMA pick did not start: choose again without it (PushFlow), logged once; asked for = the error stays
             Log(std::string("ml: ") + pmvs::kVfgEmaName + " did not start (" + e + "): choosing again without it");

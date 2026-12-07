@@ -3,11 +3,17 @@
 # as separate DLLs (Plex): pushmpc-avfilter-8.<min>.<micro>.dll for every pinned FFmpeg 5.0 / 5.1 tag and every pinned
 # master snapshot (pins.json snapshotCommits: Plex ships libavfilter 8.29.100, a master version between 5.0 and 5.1),
 # each a libavfilter with only vf_pushmpc and D3D11 frames that imports avutil-57.dll by name; and the proxy
-# avfilter-8.dll whose exports forward to the renamed original. Builds of one libavfilter version give one file.
+# avfilter-8.dll whose exports forward to the renamed original. One file per (libavfilter version, link layout): n5.1.11
+# added cfg_format / cfg_w / cfg_h to the link with no version bump, so such a tree gives pushmpc-avfilter-<v>-cfg.dll.
+# Every build carries the hook's structural probe (../hook/pushmpc_hook_glue.c, avfilter_pushmpc_layout_ok); the proxy
+# keeps the build whose probe matches the program's own libavfilter.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 src=$1; out=$2
 mkdir -p "$out"
+# the proxy compiles first, so a mistake in it fails in seconds, not after every tree rebuilt
+gcc -O2 -Wall -c "$here/avfilter_proxy.c" -o "$out/avfilter_proxy.o"
+rm -f "$out/avfilter_proxy.o"
 cc=gcc; command -v ccache >/dev/null && cc="ccache gcc"
 pins="$here/../pins.json"
 . "$here/../ci/fetch-commit.sh"
@@ -18,9 +24,19 @@ cfgv="$(cksum < "$0" | cut -d' ' -f1) $cc"
 ref=''
 
 build_tree() {   # build_tree <label> <commit>: the tree in $src is checked out
-    local label=$1 commit=$2 configured=0
+    local label=$1 commit=$2 configured=0 layout=''
     ffb_restore "$src" "plex-$label" "${FFB_CACHE:-}" "$commit $cfgv" && configured=1
     sh "$here/../ffmpeg/add-to-ffmpeg.sh" "$src" >/dev/null
+    # the layout probe (as build-hook.sh): copied fresh every time, PM_LINK_CFG only in a tree with the cfg fields
+    if grep -qs 'int cfg_format, cfg_w, cfg_h;' "$src/libavfilter/avfilter.h" "$src/libavfilter/avfilter_internal.h"; then
+        layout=-cfg
+        { echo '#define PM_LINK_CFG 1'; cat "$here/../hook/pushmpc_hook_glue.c"; } > "$src/libavfilter/pushmpc_hook_glue.c"
+    else
+        cp "$here/../hook/pushmpc_hook_glue.c" "$src/libavfilter/pushmpc_hook_glue.c"
+    fi
+    grep -q 'pushmpc_hook_glue.o' "$src/libavfilter/Makefile" || \
+        perl -pi -e 's/^(OBJS-\$\(CONFIG_PUSHMPC_FILTER\)\s+\+= vf_pushmpc\.o)\s*$/$1 pushmpc_hook_glue.o\n/' "$src/libavfilter/Makefile"
+    grep -q 'pushmpc_hook_glue.o' "$src/libavfilter/Makefile" || { echo "::error::$label: could not add the layout probe to the Makefile"; exit 1; }
     (
         cd "$src"
         if [ "$configured" = 0 ]; then
@@ -39,8 +55,10 @@ build_tree() {   # build_tree <label> <commit>: the tree in $src is checked out
     maj=$( (cat "${vdir}version_major.h" "${vdir}version.h" 2>/dev/null || true) | sed -n 's/^#define LIBAVFILTER_VERSION_MAJOR *\([0-9]*\).*/\1/p' | head -1)
     min=$(sed -n 's/^#define LIBAVFILTER_VERSION_MINOR *\([0-9]*\).*/\1/p' "${vdir}version.h" | head -1)
     mic=$(sed -n 's/^#define LIBAVFILTER_VERSION_MICRO *\([0-9]*\).*/\1/p' "${vdir}version.h" | head -1)
-    name="pushmpc-avfilter-$maj.$min.$mic.dll"
+    name="pushmpc-avfilter-$maj.$min.$mic$layout.dll"
     cp "$src/libavfilter/avfilter-$maj.dll" "$out/$name"
+    # grep reads to the end (no -q): under pipefail an early exit could fail objdump on the closed pipe
+    objdump -p "$out/$name" | grep 'avfilter_pushmpc_layout_ok' >/dev/null || { echo "::error::$label: $name does not export the layout probe"; exit 1; }
     echo "$label -> $name (imports: $(objdump -p "$out/$name" | sed -n 's/^\s*DLL Name: //p' | grep -v '^api-ms-win-crt' | tr '\n' ' '))"
     ref="$out/$name"
 }

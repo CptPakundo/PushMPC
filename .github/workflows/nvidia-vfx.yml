@@ -2,8 +2,8 @@
 # runners (no NVIDIA GPU on any of them):
 #   probe          ubuntu-24.04: fetch the three pinned wheels by SHA-256 (pin + the index's own hash), list every member
 #                  with SHA-256 / size, dump the SDK headers' selectors, the ELF/PE imports, the VFG fatbin census.
-#   windows-hash   windows-2022: the Windows x64 wheel's VFX files against what pushmpc-install.ps1 pins today from
-#                  Veyra's runtime package ($RuntimeFileHashesNvidia): which files are byte-identical.
+#   windows-hash   windows-2022: the Windows x64 wheel's VFX files against what PushMPC pins today from Veyra's
+#                  runtime package (scripts/runtime-pins.json, NVIDIA): which files are byte-identical.
 # The Linux build and structural tests of the vsplugin backend are in vsplugin-nvidia-linux.yml.
 name: nvidia-vfx
 
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['track/nvidia-linux', 'track/nvidia-linux-2']
-    paths: ['scripts/nvidia-vfx-*', '.github/workflows/nvidia-vfx.yml']
+    paths: ['scripts/nvidia-vfx-*', 'scripts/runtime-pins.json', '.github/workflows/nvidia-vfx.yml']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -115,12 +115,12 @@ jobs:
         with:
           path: ~/wheels
           key: nvidia-vfx-wheel-win64-${{ hashFiles('scripts/nvidia-vfx-pin.json') }}
-      - name: Windows x64 wheel vs $RuntimeFileHashesNvidia
+      - name: Windows x64 wheel vs the NVIDIA runtime pins
         shell: bash
         run: |
           set -euo pipefail
           w=$(python -I scripts/nvidia-vfx-wheel.py fetch win_amd64 ~/wheels)
-          python -I scripts/nvidia-vfx-wheel.py compare "$w" scripts/pushmpc-install.ps1 | tee compare.md
+          python -I scripts/nvidia-vfx-wheel.py compare "$w" scripts/runtime-pins.json | tee compare.md
           cat compare.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

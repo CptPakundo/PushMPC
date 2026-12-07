@@ -1,0 +1,288 @@
+// Module "plan": the golden decision table of Auto's plan (architecture 3.2) and the invariants of the rules at the top of
+// filter/src/PushMpcAuto.h, over one fixed scenario grid (GPU class x source x display x preset x content class x core
+// ceilings, plus a settings sub-grid). Pure: Decide only (no registry, no GPU, no window).
+//   - The table: decisions only (method, multiplier, quality, upscaler and level, style, output size, NR, deband, SDR to
+//     HDR, tone map, cut guard flow), never costs or times. Written to PLAN_GRID_OUT (default: plan_grid.out.txt next to
+//     logic_test.exe) and compared with the committed plan_grid.txt beside this file. A change of the plan shows as a
+//     diff; the brief names the rows it expects to change, and the new table is copied over plan_grid.txt by hand.
+//   - The invariants: each is one aggregate check over the whole grid (violations counted, the first row printed). Their
+//     numbers come from the rule text (1.02, 0.85), not from the header's constants, so a changed constant trips them.
+#include "logic_test.h"
+#include "../../filter/src/PushMpcAuto.h"
+#pragma comment(lib, "user32.lib")     // the Auto header's windows.h users (as CI's auto_test link line)
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shell32.lib")
+#include <fstream>
+#include <map>
+#include <vector>
+
+using namespace pm;
+
+namespace {
+std::string Narrow(const wchar_t* w) { std::string s; for (; *w; ++w) s += *w < 128 ? char(*w) : '?'; return s; }
+
+struct GpuRow { const char* id; uint32_t family; const wchar_t* name; };
+const GpuRow kGpus[] = { { "rtx50", kRtx50, L"RTX 5090" }, { "rtx40", kRtx40, L"RTX 4070" }, { "rtx30", kRtx30, L"RTX 3060" },
+    { "rtx20", kRtx20, L"RTX 2080" }, { "gtx16", kGtx, L"GTX 1660 Ti" }, { "rx9070", kRdna4, L"RX 9070 XT" }, { "rx7800", kRdna3, L"RX 7800 XT" },
+    { "rx6800", kRdna2, L"RX 6800" }, { "rx5700", kRdna1, L"RX 5700" }, { "arc770", kIntel, L"Intel Arc A770" }, { "irisxe", kIntel, L"Intel Iris Xe" } };
+// the capabilities per family as auto_test's Family() gives them (the cases Decide is already fed)
+Gpu MakeGpu(const GpuRow& r)
+{
+    Gpu g; g.family = r.family; g.name = r.name; g.available = 0;
+    auto on = [&](uint32_t c) { g.available |= 1u << c; };
+    const uint32_t f = r.family;
+    const bool rtx = f >= kRtx50 && f <= kRtx20, nv = f >= kRtx50 && f <= kGtx;
+    if (f == kRtx50 || f == kRtx40 || f == kRtx30) on(kCapVfg);
+    if (rtx && f != kRtx20) on(kCapDlssg);
+    on(kCapPushFlow); on(kCapFsrFg); on(kCapFsrSr); on(kCapNis);
+    if (f == kRdna4) on(kCapFsr4Fg);
+    if (!nv && f != kIntel) on(kCapFrc);
+    if (rtx) { on(kCapRtxVsr); on(kCapVsrFamilies); on(kCapRtxHdr); on(kCapNr); }
+    if (f == kRdna4 || f == kRdna3) on(kCapNr);
+    for (auto& s : g.reason) s = L"not on this GPU";
+    return g;
+}
+struct SrcRow { const char* id; Source s; };
+Source Src(UINT w, UINT h, double fps, bool hdr, double bpp, bool ten) { Source s; s.w = w; s.h = h; s.fps = fps; s.hdr = hdr; s.bppEq = bpp; s.tenBit = ten; return s; }
+const SrcRow kSrcs[] = { { "bd1080", Src(1920, 1040, 23.976, false, 0.5, false) }, { "web1080", Src(1920, 1080, 23.976, false, 0.12, false) },
+    { "p60", Src(1920, 1080, 59.94, false, 0.3, false) }, { "uhd", Src(3840, 1608, 23.976, false, 0.45, false) },
+    { "hdr4k", Src(3840, 2160, 23.976, true, 0.4, true) }, { "sd480", Src(720, 480, 29.97, false, 0.3, false) },
+    { "ten1080", Src(1920, 1080, 23.976, false, 0.3, true) } };
+struct DispRow { const char* id; Display d; };
+Display Disp(double hz, UINT w, UINT h, bool hdr, bool vrr, bool battery)
+{
+    Display d; d.name = L"grid"; d.refreshHz = hz; d.width = w; d.height = h; d.hdr = hdr; d.vrr = vrr; d.fullscreen = vrr; d.battery = battery; return d;
+}
+const DispRow kDisps[] = { { "4k240", Disp(239.96, 3840, 2160, false, false, false) }, { "4k240vrr", Disp(239.96, 3840, 2160, false, true, false) },
+    { "4k240hdr", Disp(239.96, 3840, 2160, true, false, false) }, { "1440p144", Disp(144.0, 2560, 1440, false, false, false) },
+    { "1080p60", Disp(60.0, 1920, 1080, false, false, false) }, { "4k120", Disp(119.88, 3840, 2160, false, false, false) },
+    { "4k240bat", Disp(239.96, 3840, 2160, false, false, true) } };
+struct CeilRow { const char* id; int vfg, pf; };
+const CeilRow kCeils[] = { { "c16", 16, 16 }, { "c8", 8, 4 } };   // today's core; an older core (no VFG16 / PUSHFLOW16)
+struct Ceil {   // process-wide: set per row, restored after it
+    int v, p;
+    Ceil(const CeilRow& c) : v(VfgCeiling()), p(PushFlowCeiling()) { VfgCeiling() = c.vfg; PushFlowCeiling() = c.pf; }
+    ~Ceil() { VfgCeiling() = v; PushFlowCeiling() = p; }
+};
+struct VarRow { const char* id; void (*apply)(Settings&); };
+const VarRow kVars[] = {
+    { "nrLegacyAuto", [](Settings& s) { s.cleanUp = kAuto; } }, { "nrAuto", [](Settings& s) { s.cleanUp = kNrAuto; } },
+    { "nrCustom", [](Settings& s) { s.cleanUp = kNrCustom; } }, { "debandOn", [](Settings& s) { s.deband = 1; } },
+    { "debandOff", [](Settings& s) { s.deband = kOff; } }, { "sharperOff", [](Settings& s) { s.sharper = kOff; } },
+    { "sharper2", [](Settings& s) { s.sharper = 2; } }, { "fgHigh", [](Settings& s) { s.fgQuality = FgQuality::High; } },
+    { "smoother4", [](Settings& s) { s.smoother = 4; } }, { "hdrOff", [](Settings& s) { s.sdrToHdr = kOff; } },
+    { "hdrRtx", [](Settings& s) { s.hdrMethod = HdrMethod::Rtx; } }, { "batterySame", [](Settings& s) { s.onBattery = BatteryMode::Same; } },
+    { "styleStream", [](Settings& s) { s.vsrStyle = VsrStyle::Streaming; } } };
+
+std::string Line(const std::string& id, const Choice& r)
+{
+    char fg[64] = "off", sr[64] = "off", db[16] = "0", hdr[16] = "0", am[16] = "", nr[16] = "";
+    if (r.nr && r.nrAuto) std::snprintf(nr, sizeof nr, " z%d", r.nrDials.size);   // NR Auto's work size (the NR size rung)
+    if (r.multiplier >= 2) std::snprintf(fg, sizeof fg, "%s x%d q%d", Narrow(FgMethodLabel(r.fgMethod)).c_str(), r.multiplier, r.fgQuality);
+    if (r.animeModel >= 0) std::snprintf(am, sizeof am, " m%d", r.animeModel);
+    if (r.sr) std::snprintf(sr, sizeof sr, "%s L%d%s s%d%s", Narrow(UpscalerStr(r.srMethod)).c_str(), r.srLevel, r.artifactReduction ? " AR" : "", r.srFamily, am);
+    if (r.deband) std::snprintf(db, sizeof db, "1 s%d", r.debandStrength);
+    if (r.hdr) std::snprintf(hdr, sizeof hdr, "1 %s", r.hdrItm ? "itm" : "rtx");
+    char b[400];
+    std::snprintf(b, sizeof b, "%s | %s | %s %ux%u | NR %d%s | DB %s | HDR %s | TM %d | GF %d\n", id.c_str(), fg, sr, r.outW, r.outH, int(r.nr), nr, db, hdr,
+        int(r.coreToneMap), int(r.guardFlow));
+    return b;
+}
+
+// one invariant: violations over the grid, the first violating row
+struct Inv { const char* rule; int rows = 0; std::vector<std::string> bad; };
+// Known violations, each a finding reported to the orchestrator (never a rule bent to fit): the check wants exactly these
+// rows, so a new violation fails and so does a fix (then the row leaves this list). Empty since A2b: the two r7.noStep
+// rows (RTX 40, 59.94 fps drawn content, 4K 240 Hz HDR, Prefer visuals) came from Decide's deband and hold guards testing
+// the FG choice at RTX VSR level 4 while the Visuals VSR / VFG-tier step-down set the final plan; both now test planFg.
+const std::map<std::string, std::vector<std::string>> kKnown = {};
+struct Grid {
+    std::map<std::string, Inv> inv;
+    std::string text;
+    int rows = 0;
+    void Expect(const char* key, const char* rule, bool applies, bool ok, const std::string& id)
+    {
+        Inv& v = inv[key]; v.rule = rule;
+        if (!applies) return;
+        ++v.rows;
+        if (!ok) v.bad.push_back(id);
+    }
+    void Row(const std::string& id, const Settings& s, const Source& src, const Display& d, const Gpu& g, const CeilRow& ceil)
+    {
+        Costs c; c.card = CardFactor(g.name, g.family);
+        const Choice r = Decide(s, src, d, c, g);
+        text += Line(id, r); ++rows;
+        const bool fg = r.multiplier >= 2, autoM = s.smoother == kAuto, light = d.battery && s.onBattery == BatteryMode::Light;
+        const double fps = src.fps;
+        // rule 1: output fits the display (fps x M <= refresh x 1.02); the budget is the source interval x 0.85; the plan's
+        // predicted cost fits it; M within the method's ceiling, the method available on this GPU
+        Expect("r1.fit", "rule 1: Auto multiplier: fps x M <= refresh x 1.02", autoM && fg, fps * r.multiplier <= d.refreshHz * 1.02 + 1e-9, id);
+        Expect("r1.budget", "rule 1: budget = source interval x 0.85", true, std::fabs(r.budgetMs - 1000.0 / fps * 0.85) < 1e-6, id);
+        Expect("r1.cost", "rule 1: an Auto plan with frame generation fits its budget", autoM && fg && !light, r.predictedMs <= r.budgetMs + 1e-6, id);
+        const int ceilM = r.fgMethod == FgMethod::Vfg ? (g.nativeVfg() ? ceil.vfg : std::min(ceil.vfg, 8)) : r.fgMethod == FgMethod::PushFlow ? ceil.pf : 6;
+        Expect("r1.ceiling", "rule 1: M within the method's ceiling (VfgCeiling / PushFlowCeiling set for the row)", fg, r.multiplier <= ceilM, id);
+        Expect("r1.avail", "rule 1: the method is available on this GPU", fg, g.has(CapOf(r.fgMethod)), id);
+        // rule 2: the High upgrade never gives up a multiplier step (Prefer smoothness: the ladder the rule was written for;
+        // Prefer visuals trades multiplier for VFG High by the user's 12-02 choice, PushMpcAuto.h Decide)
+        if (autoM && s.fgQuality == FgQuality::Auto && s.preset == AutoPreset::Smoothness && fg) {
+            Settings m = s; m.fgQuality = FgQuality::Medium;
+            const int m0 = Decide(m, src, d, c, g).multiplier;
+            Expect("r2.noStep", "rule 2 (Smoothness): Auto quality never a lower M than the base quality pinned", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
+        }
+        // rule 3: frame generation is never lowered to raise VSR (Smoothness): Auto's VSR level gives the M of VSR pinned at 1
+        if (autoM && s.sharper == kAuto && s.preset == AutoPreset::Smoothness && r.sr && !r.artifactReduction) {
+            Settings m = s; m.sharper = 1;
+            const int m0 = Decide(m, src, d, c, g).multiplier;
+            Expect("r3.vsrLast", "rule 3 (Smoothness): Auto VSR level never lowers M against VSR level 1", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
+        }
+        // rule 4: a source already at the output size gets no artifact reduction from Auto
+        const bool atScreen = std::min(double(d.width) / src.w, double(d.height) / src.h) <= 1.05;
+        Expect("r4.noAR", "rule 4: Auto: a source at the screen size gets no VSR / artifact reduction", s.sharper == kAuto && s.target == UpscaleTarget::Screen && atScreen, !r.sr, id);
+        // rule 5: Neural Rendering never chosen by the general Auto (on only with NR's own drop-down: Custom or NR Auto)
+        Expect("r5.nr", "rule 5: NR on only when the user picked Custom or NR's own Auto", true, r.nr ? s.cleanUp == kNrCustom || s.cleanUp == kNrAuto : true, id);
+        // rule 6: SDR to HDR Auto on exactly when Windows HDR is on and the source is SDR
+        Expect("r6.hdr", "rule 6: SDR to HDR Auto on iff Windows HDR on and SDR source", s.sdrToHdr == kAuto, r.hdr == (d.hdr && !src.hdr), id);
+        // rule 7: deband never on 10-bit or HDR; Auto's deband never costs a frame generation step
+        Expect("r7.bits", "rule 7: no deband on 10-bit or HDR", src.hdr || src.tenBit, !r.deband, id);
+        if (r.deband && s.deband == kAuto) {
+            Settings m = s; m.deband = kOff;
+            const int m0 = Decide(m, src, d, c, g).multiplier;
+            Expect("r7.noStep", "rule 7: Auto deband never lowers M against deband Off", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
+        }
+        // rule 8: VSR style Auto: High bitrate where its files are there, else Standard; never Streaming
+        Expect("r8.style", "rule 8: Auto VSR style = High bitrate with the files, else Standard; never Streaming",
+               s.vsrStyle == VsrStyle::Auto && r.sr && !r.artifactReduction && r.srMethod == Upscaler::Rtx,
+               r.srFamily == int(g.has(kCapVsrFamilies) ? VsrStyle::HighBitrate : VsrStyle::Standard), id);
+        Expect("r8.noStream", "rule 8: Auto never runs the Streaming style", s.vsrStyle == VsrStyle::Auto, r.srFamily != int(VsrStyle::Streaming), id);
+        // battery Light (Decide's battery block): 2x, VSR level 2 at most, no NR / deband, no optical-flow guard
+        Expect("bat.light", "battery Light: M <= 2, VSR level <= 2, no NR, no deband, no guard flow", light,
+               r.multiplier <= 2 && r.srLevel <= 2 && !r.nr && !r.deband && !r.guardFlow, id);
+        // NR priority (user 12-07, user-nr-preset / user-avoid-fg-stepdowns): Visuals never lowers NR Auto's work size;
+        // Performance lowers it before any frame generation multiplier step (never a lower M than NR at its smallest size,
+        // i.e. the engine-default Realtime size that NR Custom runs) and only to keep a step (else the Visuals size)
+        const bool nrAutoOn = r.nr && r.nrAuto && s.cleanUp == kNrAuto;
+        Expect("nr.visKeep", "NR priority Visuals: Auto never lowers NR's work size", nrAutoOn && s.nrPriority == NrPriority::Visuals,
+               r.nrDials.size == NrPresetDials(s.nrPreset).size, id);
+        if (nrAutoOn && s.nrPriority == NrPriority::Performance && autoM) {
+            Settings m = s; m.cleanUp = kNrCustom;
+            const Choice o = Decide(m, src, d, c, g);
+            const int m0 = o.multiplier;
+            Expect("nr.perfFirst", "NR priority Performance: NR size steps down before FG quality or multiplier (LAD1 order)", true,
+                   r.multiplier > m0 || (r.multiplier == m0 && (m0 < 2 || (r.fgMethod == o.fgMethod && r.fgQuality == o.fgQuality))),
+                   id + " M " + std::to_string(r.multiplier) + " q" + std::to_string(r.fgQuality) + " vs " + std::to_string(m0) + " q" + std::to_string(o.fgQuality) + " at the smallest NR size");
+        }
+        // nr.perfMin (directional, LAD-NR2; pinned multipliers too): Performance's size is below the Visuals-priority (preset) size
+        // only where that buys what the Visuals plan lacks: a higher M, or the same M (2x+) with a better FG by the code's one
+        // order (method: earlier in FgOrder; quality: TiersOf's upgrade > base > fallback), final values. Then r differs from v, so
+        // "the largest size that does it" holds where the step above is the preset size; the 1440p -> 1080p box step is not
+        // reachable (no Decide input pins NR at 1440p): rows at the box are counted (nr.perfMin.box); auto_test's "takes the
+        // largest size" row is that step's end-to-end check
+        if (nrAutoOn && s.nrPriority == NrPriority::Performance && r.nrDials.size != NrPresetDials(s.nrPreset).size) {
+            Settings m = s; m.nrPriority = NrPriority::Visuals;
+            const Choice v = Decide(m, src, d, c, g);
+            const auto order = FgOrder(g, c);
+            auto rank = [&](const Choice& x) {
+                const Tiers t = TiersOf(x.fgMethod, FgQuality::Auto, g);
+                return int(order.end() - std::find(order.begin(), order.end(), x.fgMethod)) * 4 + (x.fgQuality == t.upgrade ? 3 : x.fgQuality == t.base ? 2 : x.fgQuality == t.fallback ? 1 : 0);
+            };
+            Expect("nr.perfMin", "NR priority Performance: NR size lowered only for a higher M or, at the same M, a better FG (FgOrder, TiersOf)", true,
+                   r.multiplier > v.multiplier || (r.multiplier == v.multiplier && r.multiplier >= 2 && rank(r) > rank(v)),
+                   id + " z" + std::to_string(r.nrDials.size) + " " + Narrow(FgMethodLabel(r.fgMethod)) + " x" + std::to_string(r.multiplier) + " q" + std::to_string(r.fgQuality) +
+                   " vs " + Narrow(FgMethodLabel(v.fgMethod)) + " x" + std::to_string(v.multiplier) + " q" + std::to_string(v.fgQuality) + " at the preset size");
+            Expect("nr.perfMin.box", "(count only) NR Performance at the 1080p box: the step above (1440p) is not checkable here", r.nrDials.size == kNrSizeRealtime, true, id);
+        }
+        // battery Light drops NR, so NR must not shape the FG plan there (B2M finding 1): the FG method / multiplier / quality
+        // of the same plan with NR Off
+        if (light && (s.cleanUp == kNrCustom || s.cleanUp == kNrAuto)) {
+            Settings m = s; m.cleanUp = kOff;
+            const Choice o = Decide(m, src, d, c, g);
+            Expect("nr.batFg", "battery Light: NR (dropped) does not change the FG plan", true,
+                   r.multiplier == o.multiplier && (r.multiplier < 2 || (r.fgMethod == o.fgMethod && r.fgQuality == o.fgQuality)), id);
+        }
+    }
+};
+
+std::string FileText(const std::string& path)
+{
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return {};
+    std::string t((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()), o;
+    for (char ch : t) if (ch != '\r') o += ch;
+    return o;
+}
+std::string Env(const char* name) { char v[MAX_PATH] = {}; const DWORD n = GetEnvironmentVariableA(name, v, MAX_PATH); return n && n < MAX_PATH ? v : ""; }
+std::string OutPath()
+{
+    if (std::string e = Env("PLAN_GRID_OUT"); !e.empty()) return e;
+    char exe[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    std::string p = exe;
+    return p.substr(0, p.find_last_of("\\/") + 1) + "plan_grid.out.txt";
+}
+std::string RefPath()
+{
+    if (std::string e = Env("PLAN_GRID_REF"); !e.empty()) return e;
+    std::string p = __FILE__;
+    return p.substr(0, p.find_last_of("\\/") + 1) + "plan_grid.txt";
+}
+}  // namespace
+
+LOGIC_MODULE(plan) {
+    Grid grid;
+    for (const auto& gr : kGpus) {
+        const Gpu g = MakeGpu(gr);
+        for (const auto& sr : kSrcs) for (const auto& dr : kDisps) for (int p = 0; p < 2; ++p) for (int cls : { 0, 1, 3 }) for (const auto& cr : kCeils) {
+            Ceil ceil(cr);
+            Settings s; s.preset = AutoPreset(p);
+            Source src = sr.s; src.contentClass = cls; src.contentConf = cls ? 0.9f : 0.0f;
+            grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr);
+        }
+    }
+    // the settings sub-grid: each user setting a rule names, on a few GPUs, sources and displays (drawn content, today's core)
+    const int subGpus[] = { 0, 2, 3, 4, 5, 9 };
+    const int subSrcs[] = { 1, 4, 6 };
+    const int subDisps[] = { 0, 2, 4, 6 };
+    for (const auto& vr : kVars) for (int gi : subGpus) for (int si : subSrcs) for (int di : subDisps) {
+        Ceil ceil(kCeils[0]);
+        Settings s; vr.apply(s);
+        Source src = kSrcs[si].s; src.contentClass = 1; src.contentConf = 0.9f;
+        grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + "/vis/1/c16/" + vr.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), kCeils[0]);
+    }
+    // the NR sub-grid (LAD-NR1): NR's own drop-down (Auto at each priority, Custom) on the GPUs with an NR runtime, live action
+    // (NR Auto's presets run on it), both general presets, incl. the battery display
+    // (LAD-NR2: + NR Auto Performance with a pinned 2x, the multiplier the size rung never moves)
+    struct NrVar { const char* id; int mode; NrPriority pri; int smoother = kAuto; };
+    const NrVar nrVars[] = { { "nrAutoVis", kNrAuto, NrPriority::Visuals }, { "nrAutoPerf", kNrAuto, NrPriority::Performance }, { "nrCustom", kNrCustom, NrPriority::Visuals },
+                             { "nrAutoPerfM2", kNrAuto, NrPriority::Performance, 2 } };
+    for (const auto& nv : nrVars) for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) for (int p = 0; p < 2; ++p) {
+        Ceil ceil(kCeils[0]);
+        Settings s; s.preset = AutoPreset(p); s.cleanUp = nv.mode; s.nrPriority = nv.pri; s.smoother = nv.smoother;
+        Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
+        grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), kCeils[0]);
+    }
+    CHECK(VfgCeiling() == 16 && PushFlowCeiling() == 16);   // every row restored the process-wide ceilings
+    for (auto& [key, v] : grid.inv) {
+        std::printf("  plan %-11s %5d rows, %zu violations  (%s)\n", key.c_str(), v.rows, v.bad.size(), v.rule);
+        for (size_t i = 0; i < v.bad.size() && i < 5; ++i) std::printf("    %s %s\n", key.c_str(), v.bad[i].c_str());
+        CHECK(v.rows > 0);   // an invariant no row exercises proves nothing
+        const auto known = kKnown.find(key);
+        CHECK(v.bad == (known == kKnown.end() ? std::vector<std::string>{} : known->second));
+    }
+    // the golden table: written for review, compared with the committed reference
+    const std::string out = OutPath(), ref = RefPath();
+    { std::ofstream f(out, std::ios::binary); f << grid.text; }
+    std::printf("  plan table: %d rows, %zu bytes -> %s\n", grid.rows, grid.text.size(), out.c_str());
+    const std::string want = FileText(ref);
+    if (want.empty()) std::printf("  plan: no reference at %s (copy the table there after review)\n", ref.c_str());
+    if (want != grid.text) {
+        int differ = 0; size_t a = 0, b = 0;
+        while (a < want.size() || b < grid.text.size()) {
+            const size_t ea = want.find('\n', a), eb = grid.text.find('\n', b);
+            const std::string la = a < want.size() ? want.substr(a, ea - a) : "", lb = b < grid.text.size() ? grid.text.substr(b, eb - b) : "";
+            if (la != lb && ++differ <= 5) { std::printf("  plan diff\n    want %s\n    got  %s\n", la.c_str(), lb.c_str()); }
+            a = ea == std::string::npos ? want.size() : ea + 1; b = eb == std::string::npos ? grid.text.size() : eb + 1;
+        }
+        std::printf("  plan: %d rows differ from the reference\n", differ);
+    }
+    CHECK(want == grid.text);
+}
