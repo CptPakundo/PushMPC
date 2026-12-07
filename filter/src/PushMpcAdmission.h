@@ -661,14 +661,15 @@ inline const typename Map::mapped_type* RateGraphRecall(const Map& m, int key, c
     const auto it = m.find(key);
     return it != m.end() && it->second.settings == s && it->second.display == d ? &it->second : nullptr;
 }
-// P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is live-able when it is the same graph
-// once its multiplier is set to the running one, and its multiplier is no higher than the graph's built one (the ~7080 rule pushcore
-// applySettings enforces). sameGraph = the filter's SameGraph (static there; it compares the multiplier first, hence the substitution)
+// P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is no swap when it is the same graph
+// once its multiplier is set to the running one: up to the built multiplier it applies live (the ~7080 rule pushcore applySettings
+// enforces); above it, it is an upgrade the hold keeps (P756), so the merged cap stays and the cost step stays offered (S3d). Built 0
+// (unknown) = a swap. sameGraph = the filter's SameGraph (static there; it compares the multiplier first, hence the substitution)
 template <class S, class SameG>
 inline bool LadderTrialIsSwap(const S& cur, const S& trial, int builtMult, SameG sameGraph)
 {
     S t = trial; t.multiplier = cur.multiplier;
-    return !(sameGraph(t, cur) && int(trial.multiplier) <= builtMult);
+    return !(sameGraph(t, cur) && builtMult > 0);
 }
 // the cap lift, LEVEL-triggered: owed while the ladder cap is 0 and the applied multiplier still sits on the cap the last live apply
 // carried (survives every Auto `continue` until it lands). A cap-only raise from there bypasses P501 AutoUpgradeHeld (half -> up
