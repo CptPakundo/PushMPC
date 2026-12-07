@@ -372,6 +372,18 @@ inline constexpr uint32_t kNvVrrGateId = 0x1077A11A;
 // every id PushMPC writes, with the value written (one list for apply, restore, state and the backup record)
 inline constexpr uint32_t kNvIds[3] = { kNvVrrModeId, kNvVrrRequestId, kNvVrrAppOverrideId };
 inline constexpr uint32_t kNvWrittenOf[3] = { kNvWritten, kNvWritten, kNvAppOverrideWritten };
+// the Windows players the NVIDIA writer looks at (moved from filter/src/PushMpcExtras.h; each is a row of kPlayers)
+inline const wchar_t* const kNvPlayers[] = { L"mpc-hc64.exe", L"mpc-be64.exe", L"PotPlayerMini64.exe", L"mpv.exe", L"mpvnet.exe", L"vlc.exe" };
+// after the save: the player's values read back, the global values before and after (-1: none); empty = as meant
+inline std::wstring VerifyNote(const std::wstring& exe, int mode, int request, int globModeBefore, int globReqBefore, int globModeAfter, int globReqAfter)
+{
+    auto n = [](int v) { return std::to_wstring(v); };
+    std::wstring r;
+    if (mode != 2 || request != 2) r += exe + L": read back " + n(mode) + L" / " + n(request) + L" instead of 2 / 2; ";
+    if (globModeBefore != globModeAfter || globReqBefore != globReqAfter)
+        r += L"the global profile changed (" + n(globModeBefore) + L" / " + n(globReqBefore) + L" -> " + n(globModeAfter) + L" / " + n(globReqAfter) + L"); ";
+    return r;
+}
 struct NvRead { bool own = false, isNvidiaDefault = false; uint32_t value = 0; };   // own: a value of this profile's own
 struct NvDrsIo {
     virtual ~NvDrsIo() = default;
