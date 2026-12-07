@@ -1,4 +1,4 @@
-// hdr_watch_test: the HDR tier display watcher (pushmpc/include/pushmpc/hdr_watch.h). Synthetic part (CPU only, injected
+// hdr_watch_test: the HDR tier display watcher (logic/hdr/watch.h + platform). Synthetic part (CPU only, injected
 // time): the 1.5 s debounce and the per-display change lines on anonymised EDIDs (hdr_tier_fakes.inc).
 // --live <seconds>: read-only on the real system: the active displays' EDIDs (present device nodes only) beside the
 // count of display nodes in the registry that hold an EDID, then the watcher started for <seconds> and stopped. Its
@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-#include "../../pushmpc/include/pushmpc/hdr_watch.h"
+#include "../../platform/display/hdr_watch.h"
 #include "hdr_tier_fakes.inc"
 
 using namespace pm::hdr;

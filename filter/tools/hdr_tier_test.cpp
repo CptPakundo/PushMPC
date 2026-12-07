@@ -1,4 +1,4 @@
-// hdr_tier_test: the HDR tier parser and the per-display route decision (pushmpc/include/pushmpc/hdr_tier.h) on
+// hdr_tier_test: the HDR tier parser and the per-display route decision (logic/hdr/tier.h) on
 // anonymised EDIDs from real displays (hdr_tier_fakes.inc): a monitor in its HDR10 and Dolby Vision menu modes, a TV
 // with its game mode on and off, a base-only read. Every row of the design's decision table is a case. CPU only.
 // Optional arguments: EDID .bin files to parse and print (a local cross-check of real reads against the fakes).
@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include "../../pushmpc/include/pushmpc/hdr_tier.h"
+#include "../../logic/hdr/tier.h"
 #include "hdr_tier_fakes.inc"
 
 using namespace pm::hdr;

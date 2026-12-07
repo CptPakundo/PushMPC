@@ -1,4 +1,4 @@
-// hdr_gaming_test: the HDR tier Gaming adapter (pushmpc/include/pushmpc/hdr_gaming.h). Fake part (CPU only, injected
+// hdr_gaming_test: the HDR tier Gaming adapter (logic/hdr/gaming.h + platform). Fake part (CPU only, injected
 // time): every engage/release transition against a scripted fake driver that models one override owner at a time.
 // --dry-run: read-only on the real GPU: per active display the connector, the driver's display id, its HDR caps, the
 // current output mode and the EDID the GPU sees vs the one Windows holds. The real backend cannot switch modes (its
@@ -15,8 +15,9 @@
 #include <string>
 #include <vector>
 
-#include "../../pushmpc/include/pushmpc/hdr_gaming.h"
-#include "../../pushmpc/include/pushmpc/hdr_watch.h"
+#include "../../platform/display/hdr_gaming.h"
+#include "../../platform/gpu/nvidia/hdr_gaming.h"
+#include "../../platform/display/hdr_watch.h"
 #ifdef PM_NVAPI_SDK
 #include <nvapi.h>
 #endif
