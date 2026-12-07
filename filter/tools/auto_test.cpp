@@ -5050,7 +5050,41 @@ int main()
         }
         wprintf(L"  P597: %d failed\n", p597Fails);
     }
+    // ---- VRR2: the G-SYNC profile writer's decisions (pure, no NVAPI; the driver write path is not called here) ----
+    int vrrFails = 0;
+    {
+        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
+        using nvplan::Apply; using nvplan::Restore;
+        const std::wstring hc = L"mpc-hc64.exe";
+        auto name = [](Apply a) { return a == Apply::UseExisting ? L"use" : a == Apply::Create ? L"create" : L"refuse"; };
+        const Apply own = nvplan::ApplyPlan(true, false, { L"MPC-HC64.EXE" }, hc), path = nvplan::ApplyPlan(true, false, { L"C:\\Players\\mpc-hc64.exe" }, hc);
+        const Apply none = nvplan::ApplyPlan(false, false, {}, hc), pre = nvplan::ApplyPlan(true, true, { hc }, hc);
+        const Apply shared = nvplan::ApplyPlan(true, false, { hc, L"mpc-hc.exe" }, hc), other = nvplan::ApplyPlan(true, false, { L"xmpc-hc64.exe" }, hc);
+        check(own == Apply::UseExisting && path == Apply::UseExisting && none == Apply::Create,
+              L"VRR2 apply: own single-program profile (name or path, any case) is written; none: a profile is made",
+              std::format(L"own {} path {} none {}", name(own), name(path), name(none)));
+        check(pre == Apply::Refuse && shared == Apply::Refuse && other == Apply::Refuse,
+              L"VRR2 apply: NVIDIA's own or shared profile (or another program's) is refused",
+              std::format(L"predefined {} shared {} other {}", name(pre), name(shared), name(other)));
+        // sensitivity: without the predefined flag the same single-program NVIDIA profile would be written (row FAILS)
+        const Apply preBlind = nvplan::ApplyPlan(true, false, { hc }, hc);
+        check(preBlind == Apply::UseExisting, L"VRR2 apply sensitivity: the predefined flag alone decides that row (no flag: written)", name(preBlind));
+        auto rn = [](Restore r) { return r == Restore::DeleteProfile ? L"delete" : r == Restore::KeepProfileRemoveOurs ? L"keep" : L"values"; };
+        const Restore r0 = nvplan::RestorePlan(true, 0, 1), r1 = nvplan::RestorePlan(true, 1, 1), r2 = nvplan::RestorePlan(true, 0, 2), r3 = nvplan::RestorePlan(false, 0, 1);
+        check(r0 == Restore::DeleteProfile && r1 == Restore::KeepProfileRemoveOurs && r2 == Restore::KeepProfileRemoveOurs && r3 == Restore::RestoreValues,
+              L"VRR2 restore: our profile deleted only while it holds just our values; gained settings/programs: kept",
+              std::format(L"only ours {} +setting {} +program {} not ours {}", rn(r0), rn(r1), rn(r2), rn(r3)));
+        const std::wstring vOk = nvplan::VerifyNote(hc, 2, 2, 1, 1, 1, 1), vGlob = nvplan::VerifyNote(hc, 2, 2, 1, 1, 2, 1), vApp = nvplan::VerifyNote(hc, 1, 2, -1, -1, -1, -1);
+        check(vOk.empty() && vGlob.find(L"global profile changed") != std::wstring::npos && vApp.find(L"read back 1 / 2") != std::wstring::npos,
+              L"VRR2 verify: 2/2 read back and global unchanged = clean; a global change or a wrong value is reported",
+              std::format(L"ok '{}' | glob '{}' | app '{}'", vOk, vGlob, vApp));
+        check(std::size(kNvPlayers) == 6 && nvplan::AppIsExe(L"C:/x/vlc.exe", L"vlc.exe") && !nvplan::AppIsExe(L"myvlc.exe", L"vlc.exe"),
+              L"VRR2 players: MPC-HC, MPC-BE, PotPlayer, mpv, mpv.net, VLC; exe match needs a path separator");
+        wprintf(L"  VRR2: %d failed\n", vrrFails);
+        // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
+        wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)");
+    }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails ? 1 : 0;
+    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails || vrrFails ? 1 : 0;
 }

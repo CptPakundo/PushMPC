@@ -18,13 +18,52 @@ namespace pm {
 // The two G-SYNC scope values, both 0 off, 1 fullscreen only, 2 fullscreen and windowed (PushFPS docs\
 // NVIDIA_GSYNC_PROFILE_2026-11-14.md): VRR_MODE 0x1194F158 ("GSYNC - Application Mode") and VRRREQUESTSTATE 0x1094F1F7
 // ("GSYNC - Global Mode", which can be stored in a program's profile too). Apply writes 2 / 2 into the profile of each
-// player: mpc-hc64.exe always (the player PushMPC installs into, what the button says), mpc-be64.exe only when MPC-BE
-// is installed (its exe in its registry install path or the usual Program Files folders) or already has a driver
-// profile. A player without its own profile gets one ("PushMPC <exe>") holding only that program. The values found
-// first are kept in HKCU\Software\PushMPC\NvBackup\<exe> ("absent" = the profile had no value of its own, it inherited
-// the global one; Created = 1: the profile is ours and restore deletes it). The global profile is never written.
+// player: mpc-hc64.exe always (the player PushMPC installs into, what the button says), the other Windows players PushMPC
+// integrates with (MPC-BE, PotPlayer, mpv, mpv.net, VLC) only when installed here (NvPlayerInstalled) or hosting the
+// filter. A player without its own profile gets one ("PushMPC <exe>") holding only that program. A profile that is
+// NVIDIA's own (predefined) or shared with other programs is never written; the driver keeps an exe in one profile only,
+// so no profile of our own can be made for it either: that player is skipped with a note. The values found first are
+// kept in HKCU\Software\PushMPC\NvBackup\<exe> ("absent" = the profile had no value of its own, it inherited the global
+// one; Created = 1: the profile is ours). After the save a new session re-reads the player's values (must be 2 / 2)
+// and the global profile's two values (must be unchanged). The global profile is never written. Restore walks every
+// backup key (any player) and deletes a profile of ours only while it holds nothing but our two values and one program.
 inline constexpr uint32_t kNvVrrMode = 0x1194F158, kNvVrrRequest = 0x1094F1F7;
-inline const wchar_t* const kNvPlayers[] = { L"mpc-hc64.exe", L"mpc-be64.exe" };
+inline const wchar_t* const kNvPlayers[] = { L"mpc-hc64.exe", L"mpc-be64.exe", L"PotPlayerMini64.exe", L"mpv.exe", L"mpvnet.exe", L"vlc.exe" };
+// the decisions, without NVAPI (auto_test checks them)
+namespace nvplan {
+enum class Apply { UseExisting, Create, Refuse };
+enum class Restore { DeleteProfile, KeepProfileRemoveOurs, RestoreValues };
+// an application entry names this exe: the bare name or a path ending in \exe (case-insensitive)
+inline bool AppIsExe(const std::wstring& app, const std::wstring& exe)
+{
+    if (exe.empty() || app.size() < exe.size()) return false;
+    const size_t at = app.size() - exe.size();
+    if (_wcsicmp(app.c_str() + at, exe.c_str()) != 0) return false;
+    return at == 0 || app[at - 1] == L'\\' || app[at - 1] == L'/';
+}
+// found: the driver has a profile listing the exe; predefined: it is NVIDIA's own; apps: the programs it lists
+inline Apply ApplyPlan(bool found, bool predefined, const std::vector<std::wstring>& apps, const std::wstring& exe)
+{
+    if (!found) return Apply::Create;
+    if (predefined || apps.size() != 1 || !AppIsExe(apps[0], exe)) return Apply::Refuse;
+    return Apply::UseExisting;
+}
+// created: the profile is ours; others: its settings besides our two; apps: the programs it lists now
+inline Restore RestorePlan(bool created, uint32_t others, uint32_t apps)
+{
+    if (!created) return Restore::RestoreValues;
+    return others == 0 && apps <= 1 ? Restore::DeleteProfile : Restore::KeepProfileRemoveOurs;
+}
+// after the save: the player's values read back, the global values before and after (-1: none); empty = as meant
+inline std::wstring VerifyNote(const std::wstring& exe, int mode, int request, int globModeBefore, int globReqBefore, int globModeAfter, int globReqAfter)
+{
+    std::wstring n;
+    if (mode != 2 || request != 2) n += std::format(L"{}: read back {} / {} instead of 2 / 2; ", exe, mode, request);
+    if (globModeBefore != globModeAfter || globReqBefore != globReqAfter)
+        n += std::format(L"the global profile changed ({} / {} -> {} / {}); ", globModeBefore, globReqBefore, globModeAfter, globReqAfter);
+    return n;
+}
+}  // namespace nvplan
 // MPC-BE (x64) on this machine: its registry install path (HKCU/HKLM Software\MPC-BE ExePath, an Uninstall entry named
 // MPC-BE with InstallLocation), else %ProgramFiles%\MPC-BE x64 or \MPC-BE; the exe must exist
 inline bool MpcBeInstalled()
@@ -60,6 +99,57 @@ inline bool MpcBeInstalled()
         if (GetEnvironmentVariableW(var, pf, MAX_PATH) && (inFolder(std::wstring(pf) + L"\\MPC-BE x64") || inFolder(std::wstring(pf) + L"\\MPC-BE"))) return true;
     return false;
 }
+// a player of kNvPlayers on this machine (the installer's rules: pushmpc-install.ps1 Test-MpvFamily, the VLC and
+// PotPlayer lookups): mpc-hc64.exe always; MPC-BE as above; the others on PATH, in their registry install folder
+// (VLC InstallDir, PotPlayer ProgramPath), the usual program folders, scoop, or PushMPC's own mpv (<InstallDir>\mpv-native)
+inline bool NvPlayerInstalled(const std::wstring& exe)
+{
+    if (_wcsicmp(exe.c_str(), kNvPlayers[0]) == 0) return true;
+    if (_wcsicmp(exe.c_str(), kNvPlayers[1]) == 0) return MpcBeInstalled();
+    auto exists = [](const std::wstring& p) { const DWORD a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); };
+    wchar_t found[MAX_PATH] = {};
+    if (SearchPathW(nullptr, exe.c_str(), nullptr, MAX_PATH, found, nullptr)) return true;
+    auto regDir = [](HKEY root, const wchar_t* key, const wchar_t* name) {
+        std::wstring v; HKEY k = nullptr;
+        if (RegOpenKeyExW(root, key, 0, KEY_READ | KEY_WOW64_64KEY, &k) == ERROR_SUCCESS) {
+            wchar_t b[MAX_PATH * 2] = {}; DWORD sz = sizeof(b) - sizeof(wchar_t), t = 0;
+            if (RegQueryValueExW(k, name, nullptr, &t, (BYTE*)b, &sz) == ERROR_SUCCESS && (t == REG_SZ || t == REG_EXPAND_SZ)) v = b;
+            RegCloseKey(k);
+        }
+        return v;
+    };
+    for (HKEY root : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER }) {
+        std::wstring d;
+        if (_wcsicmp(exe.c_str(), L"vlc.exe") == 0) d = regDir(root, L"SOFTWARE\\VideoLAN\\VLC", L"InstallDir");
+        if (_wcsicmp(exe.c_str(), L"PotPlayerMini64.exe") == 0) d = regDir(root, L"Software\\DAUM\\PotPlayerMini64", L"ProgramPath");
+        if (d.empty()) continue;
+        if (exists(d)) return true;   // ProgramPath may name the exe itself
+        if (d.back() != L'\\') d += L'\\';
+        if (exists(d + exe)) return true;
+    }
+    std::vector<std::wstring> rel;
+    if (_wcsicmp(exe.c_str(), L"mpv.exe") == 0) rel = { L"mpv\\mpv.exe", L"mpv\\current\\mpv.exe" };
+    else if (_wcsicmp(exe.c_str(), L"mpvnet.exe") == 0) rel = { L"mpv.net\\mpvnet.exe", L"mpv.net\\current\\mpvnet.exe" };
+    else if (_wcsicmp(exe.c_str(), L"vlc.exe") == 0) rel = { L"VideoLAN\\VLC\\vlc.exe" };
+    else if (_wcsicmp(exe.c_str(), L"PotPlayerMini64.exe") == 0) rel = { L"DAUM\\PotPlayer\\PotPlayerMini64.exe" };
+    std::vector<std::wstring> roots;
+    wchar_t v[MAX_PATH] = {};
+    for (const wchar_t* var : { L"ProgramW6432", L"ProgramFiles", L"ProgramFiles(x86)" })
+        if (GetEnvironmentVariableW(var, v, MAX_PATH)) roots.push_back(v);
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", v, MAX_PATH)) roots.push_back(std::wstring(v) + L"\\Programs");
+    if (GetEnvironmentVariableW(L"USERPROFILE", v, MAX_PATH)) roots.push_back(std::wstring(v) + L"\\scoop\\apps");
+    for (const auto& r : roots) for (const auto& x : rel) if (exists(r + L"\\" + x)) return true;
+    if (_wcsicmp(exe.c_str(), L"mpv.exe") == 0) {   // PushMPC's own mpv: <InstallDir>\filter\<this module> -> <InstallDir>\mpv-native
+        HMODULE self = nullptr; wchar_t m[MAX_PATH] = {};
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&MpcBeInstalled), &self)
+            && GetModuleFileNameW(self, m, MAX_PATH)) {
+            std::wstring d = m; d.resize(d.find_last_of(L'\\') == std::wstring::npos ? 0 : d.find_last_of(L'\\'));   // ...\filter
+            d.resize(d.find_last_of(L'\\') == std::wstring::npos ? 0 : d.find_last_of(L'\\'));                     // <InstallDir>
+            if (!d.empty() && exists(d + L"\\mpv-native\\mpv.exe")) return true;
+        }
+    }
+    return false;
+}
 inline constexpr const wchar_t* kNvBackupKey = L"Software\\PushMPC\\NvBackup";
 namespace nvp {
 #pragma pack(push, 4)
@@ -75,10 +165,14 @@ using FnDelSetting = int(__cdecl*)(void*, void*, uint32_t);
 using FnCreateProfile = int(__cdecl*)(void*, DrsProfile*, void**);
 using FnCreateApp = int(__cdecl*)(void*, void*, detail::DrsApplication*);
 using FnDelProfile = int(__cdecl*)(void*, void*);
+using FnInfo = int(__cdecl*)(void*, void*, DrsProfile*);
+using FnEnumApps = int(__cdecl*)(void*, void*, uint32_t, uint32_t*, detail::DrsApplication*);
+using FnGlobal = int(__cdecl*)(void*, void**);
 struct Api {
     Fn0 create = nullptr; Fn1 load = nullptr, save = nullptr, destroy = nullptr; FnFind find = nullptr; FnGet get = nullptr; FnSet set = nullptr;
     FnDelSetting delSetting = nullptr; FnCreateProfile createProfile = nullptr; FnCreateApp createApp = nullptr; FnDelProfile delProfile = nullptr;
-    bool ok() const { return create && load && save && destroy && find && get && set && delSetting && createProfile && createApp && delProfile; }
+    FnInfo info = nullptr; FnEnumApps enumApps = nullptr; FnGlobal global = nullptr, base = nullptr;
+    bool ok() const { return create && load && save && destroy && find && get && set && delSetting && createProfile && createApp && delProfile && info && enumApps && global; }
 };
 inline Api Load()
 {
@@ -89,7 +183,29 @@ inline Api Load()
     a.set = reinterpret_cast<FnSet>(q(0x577DD202)); a.delSetting = reinterpret_cast<FnDelSetting>(q(0xE4A26362));
     a.createProfile = reinterpret_cast<FnCreateProfile>(q(0xCC176068)); a.createApp = reinterpret_cast<FnCreateApp>(q(0x4347A9DE));
     a.delProfile = reinterpret_cast<FnDelProfile>(q(0x17093206));
+    // NvAPI_DRS_GetProfileInfo, NvAPI_DRS_EnumApplications, NvAPI_DRS_GetCurrentGlobalProfile (as PushMpcAuto.h DrsRead)
+    a.info = reinterpret_cast<FnInfo>(q(0x61CD6FD6)); a.enumApps = reinterpret_cast<FnEnumApps>(q(0x7FA2173A));
+    a.global = reinterpret_cast<FnGlobal>(q(0x617BFF9F)); a.base = reinterpret_cast<FnGlobal>(q(0xDA8466A0));   // + GetBaseProfile
     return a;
+}
+// what the profile is: NVIDIA's own (predefined), how many settings of its own, the programs it lists (up to 16 read;
+// more than that is shared anyway). false: the driver did not say
+struct ProfileFacts { bool predefined = false; uint32_t settings = 0, apps = 0; std::vector<std::wstring> names; };
+inline bool Facts(const Api& a, void* s, void* prof, ProfileFacts& f)
+{
+    auto* p = new DrsProfile{}; p->version = uint32_t(sizeof(DrsProfile)) | (1u << 16);
+    const bool ok = a.info(s, prof, p) == 0;
+    if (ok) { f.predefined = p->predefined != 0; f.settings = p->settings; f.apps = p->apps; }
+    delete p;
+    if (!ok) return false;
+    uint32_t n = std::min<uint32_t>(f.apps, 16);
+    if (!n) return true;
+    std::vector<detail::DrsApplication> apps(n);
+    for (auto& x : apps) x.version = uint32_t(sizeof(detail::DrsApplication)) | (1u << 16);
+    if (a.enumApps(s, prof, 0, &n, apps.data()) != 0) return false;
+    for (uint32_t i = 0; i < n && i < apps.size(); ++i) f.names.emplace_back(apps[i].name);
+    if (f.apps > f.names.size()) f.names.resize(f.apps);   // the rest unread: still counts as shared
+    return true;
 }
 // the player's own profile (nullptr: none), its value of `id` there (-1: none of its own)
 inline void* FindProfile(const Api& a, void* s, const wchar_t* exe)
@@ -117,6 +233,39 @@ inline bool SetValue(const Api& a, void* s, void* prof, uint32_t id, uint32_t v)
     return ok;
 }
 }  // namespace nvp
+// the plan for one player's profile in an open session (prof: the profile found, else nullptr)
+inline nvplan::Apply NvPlanFor(const nvp::Api& a, void* s, void* prof, const wchar_t* exe, nvp::ProfileFacts* facts = nullptr)
+{
+    nvp::ProfileFacts f;
+    if (prof && !nvp::Facts(a, s, prof, f)) return nvplan::Apply::Refuse;   // unknown profile: not written
+    void* g = nullptr; void* b = nullptr;   // the global or base profile itself: never written (as PushFPS)
+    if (prof && ((a.global(s, &g) == 0 && prof == g) || (a.base && a.base(s, &b) == 0 && prof == b))) { if (facts) *facts = f; return nvplan::Apply::Refuse; }
+    if (facts) *facts = f;
+    return nvplan::ApplyPlan(prof != nullptr, f.predefined, f.names, exe);
+}
+// the global profile's value of `id` (-1: none / unreadable); read only
+inline int NvGlobalValue(const nvp::Api& a, void* s, uint32_t id)
+{
+    void* g = nullptr;
+    if (a.global(s, &g) != 0 || !g) return -1;
+    auto* st = new detail::DrsSetting{}; st->version = uint32_t(sizeof(detail::DrsSetting)) | (1u << 16);
+    const int r = a.get(s, g, id, st) == 0 && st->type == 0 ? int(st->current.dword) : -1;
+    delete st;
+    return r;
+}
+// the players Apply looks at: the host's exe and every installed one
+inline bool NvPlayerInScope(const wchar_t* exe, const wchar_t* host)
+{
+    return _wcsicmp(exe, host) == 0 || NvPlayerInstalled(exe);
+}
+inline const wchar_t* NvHostExe()
+{
+    switch (HostPlayer()) {
+    case Host::MpcBe: return kNvPlayers[1];
+    case Host::PotPlayer: return kNvPlayers[2];
+    default: return kNvPlayers[0];
+    }
+}
 // 1: every installed player's profile has G-SYNC for windowed and full screen; 0: at least one does not; -1: no NVAPI
 inline int NvGsyncState()
 {
@@ -127,36 +276,51 @@ inline int NvGsyncState()
     int state = 1;
     if (a.load(s) != 0) state = -1;
     else {
-        // the host's exe decides (mpc-hc64.exe, or mpc-be64.exe when MPC-BE hosts the filter); the other one only when
-        // it has a profile of its own
-        const wchar_t* decides = HostPlayer() == Host::MpcBe ? kNvPlayers[1] : kNvPlayers[0];
+        // the host's exe decides; the others only when they have a profile PushMPC may write (an NVIDIA or shared
+        // profile of another player is left alone and does not keep the offer up)
+        const wchar_t* decides = NvHostExe();
         for (const wchar_t* exe : kNvPlayers) {
             void* prof = nvp::FindProfile(a, s, exe);
-            if (!prof) { if (exe == decides) state = 0; continue; }
+            const bool host = exe == decides;
+            if (!prof) { if (host) state = 0; continue; }
+            if (!host && NvPlanFor(a, s, prof, exe) != nvplan::Apply::UseExisting) continue;
             if (nvp::OwnValue(a, s, prof, kNvVrrMode) != 2 || nvp::OwnValue(a, s, prof, kNvVrrRequest) != 2) state = 0;
         }
     }
     a.destroy(s);
     return state;
 }
-inline std::wstring NvGsyncApply()
+// detail (optional): the technical lines for the log (save return code, read-back check)
+inline std::wstring NvGsyncApply(std::wstring* detail = nullptr)
 {
     const auto a = nvp::Load();
     if (!a.ok()) return L"NVAPI is not available (no NVIDIA driver)";
     void* s = nullptr;
     if (a.create(&s) != 0 || !s) return L"NVAPI session failed";
-    std::wstring result;
+    std::wstring result, skipped, done, log;
+    std::vector<const wchar_t*> written;
+    int globMode = -1, globReq = -1;
     if (a.load(s) != 0) result = L"the driver settings could not be read";
     else {
+        globMode = NvGlobalValue(a, s, kNvVrrMode); globReq = NvGlobalValue(a, s, kNvVrrRequest);
+        const wchar_t* host = NvHostExe();
         for (const wchar_t* exe : kNvPlayers) {
-            const std::wstring bk = std::wstring(kNvBackupKey) + L"\\" + exe;
+            if (!NvPlayerInScope(exe, host)) continue;
             void* prof = nvp::FindProfile(a, s, exe);
-            // MPC-BE: only when it is installed or already has a driver profile (no profile for a program that is not here)
-            if (!prof && exe != kNvPlayers[0] && !MpcBeInstalled()) continue;
+            nvp::ProfileFacts f;
+            const nvplan::Apply plan = NvPlanFor(a, s, prof, exe, &f);
+            if (plan == nvplan::Apply::Refuse) {
+                // NVIDIA's own or a shared profile: changing it would change other programs too, and the driver keeps
+                // the exe in that profile, so no profile of our own can be made
+                skipped += std::format(L"{} (its driver profile is {}); ", exe, f.predefined ? L"NVIDIA's own" : L"shared with other programs");
+                log += std::format(L"{}: skipped, predefined {} apps {}; ", exe, int(f.predefined), f.apps);
+                continue;
+            }
+            const std::wstring bk = std::wstring(kNvBackupKey) + L"\\" + exe;
             HKEY k = nullptr; DWORD disp = 0;
             if (RegCreateKeyExW(HKEY_CURRENT_USER, bk.c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &k, &disp) != ERROR_SUCCESS) continue;
             const bool first = disp == REG_CREATED_NEW_KEY;
-            if (!prof) {
+            if (plan == nvplan::Apply::Create) {
                 nvp::DrsProfile p{}; p.version = uint32_t(sizeof(p)) | (1u << 16);
                 wcsncpy_s(p.name, (std::wstring(L"PushMPC ") + exe).c_str(), _TRUNCATE);
                 auto* app = new detail::DrsApplication{}; app->version = uint32_t(sizeof(detail::DrsApplication)) | (1u << 16);
@@ -174,48 +338,93 @@ inline std::wstring NvGsyncApply()
                 }
             }
             RegCloseKey(k);
-            if (!nvp::SetValue(a, s, prof, kNvVrrMode, 2) || !nvp::SetValue(a, s, prof, kNvVrrRequest, 2)) result += std::format(L"{}: the setting was refused; ", exe);
+            if (!nvp::SetValue(a, s, prof, kNvVrrMode, 2) || !nvp::SetValue(a, s, prof, kNvVrrRequest, 2)) { result += std::format(L"{}: the setting was refused; ", exe); continue; }
+            written.push_back(exe);
         }
-        if (a.save(s) != 0) result += L"the driver settings could not be saved";
+        const int rc = written.empty() ? 0 : a.save(s);
+        log += std::format(L"global before {} / {}; save {}; ", globMode, globReq, written.empty() ? std::wstring(L"not needed") : std::format(L"NVAPI {}", rc));
+        if (rc != 0) { result += std::format(L"the driver settings could not be saved (NVAPI {})", rc); written.clear(); }
     }
     a.destroy(s);
-    if (!result.empty()) return result;
-    return MpcBeInstalled() ? L"G-SYNC is on for MPC-HC and MPC-BE (windowed and full screen); restart the player to use it"
-                            : L"G-SYNC is on for MPC-HC (windowed and full screen); restart MPC-HC to use it";
+    // read back in a new session: the players' values and the global profile
+    if (!written.empty()) {
+        void* r = nullptr;
+        if (a.create(&r) != 0 || !r) result += L"the result could not be read back; ";
+        else {
+            if (a.load(r) != 0) result += L"the result could not be read back; ";
+            else {
+                const int gm = NvGlobalValue(a, r, kNvVrrMode), gr = NvGlobalValue(a, r, kNvVrrRequest);
+                for (size_t i = 0; i < written.size(); ++i) {
+                    void* prof = nvp::FindProfile(a, r, written[i]);
+                    const int m = prof ? nvp::OwnValue(a, r, prof, kNvVrrMode) : -1, q = prof ? nvp::OwnValue(a, r, prof, kNvVrrRequest) : -1;
+                    // the global check once (with the first player)
+                    result += nvplan::VerifyNote(written[i], m, q, globMode, globReq, i == 0 ? gm : globMode, i == 0 ? gr : globReq);
+                    if (i) done += L", ";
+                    done += written[i];
+                }
+                log += std::format(L"global after {} / {}; ", gm, gr);
+            }
+            a.destroy(r);
+        }
+    }
+    if (detail) *detail = log;
+    if (!skipped.empty()) skipped = L"left alone: " + skipped;
+    if (!result.empty()) return result + skipped;
+    if (done.empty()) return skipped.empty() ? L"nothing to change" : skipped;
+    return std::format(L"G-SYNC is on for {} (windowed and full screen); restart the player to use it{}{}", done, skipped.empty() ? L"" : L". ", skipped);
 }
-// back to what PushMPC found; true when nothing is left to restore
+// back to what PushMPC found, for every player with a backup; true when nothing is left to restore
 inline bool NvGsyncRestore(std::wstring* note = nullptr)
 {
     HKEY root = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kNvBackupKey, 0, KEY_READ, &root) != ERROR_SUCCESS) return true;
+    std::vector<std::wstring> exes;
+    wchar_t sub[256];
+    for (DWORD i = 0; ; ++i) { DWORD n = 256; if (RegEnumKeyExW(root, i, sub, &n, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break; exes.emplace_back(sub); }
     RegCloseKey(root);
     const auto a = nvp::Load();
     if (!a.ok()) { if (note) *note = L"NVAPI is not available: the backup is kept"; return false; }
     void* s = nullptr;
     if (a.create(&s) != 0 || !s) return false;
     bool ok = a.load(s) == 0;
-    for (const wchar_t* exe : kNvPlayers) {
+    std::wstring kept;
+    for (const auto& exe : exes) {
         if (!ok) break;
         const std::wstring bk = std::wstring(kNvBackupKey) + L"\\" + exe;
         HKEY k = nullptr;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, bk.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) continue;
-        void* prof = nvp::FindProfile(a, s, exe);
+        void* prof = nvp::FindProfile(a, s, exe.c_str());
         DWORD created = 0, sz = sizeof(created), type = 0;
-        if (prof && RegQueryValueExW(k, L"Created", nullptr, &type, (BYTE*)&created, &sz) == ERROR_SUCCESS && created) ok = a.delProfile(s, prof) == 0 && ok;
-        else if (prof) {
-            for (uint32_t id : { kNvVrrMode, kNvVrrRequest }) {
-                const std::wstring n = std::format(L"{:08X}", id);
-                DWORD d = 0; sz = sizeof(d); type = 0;
-                if (RegQueryValueExW(k, n.c_str(), nullptr, &type, (BYTE*)&d, &sz) == ERROR_SUCCESS && type == REG_DWORD) ok = nvp::SetValue(a, s, prof, id, d) && ok;
-                else if (type == REG_SZ) a.delSetting(s, prof, id);
+        const bool ours = RegQueryValueExW(k, L"Created", nullptr, &type, (BYTE*)&created, &sz) == ERROR_SUCCESS && created;
+        if (prof) {
+            nvp::ProfileFacts f;
+            const bool known = nvp::Facts(a, s, prof, f);
+            uint32_t mine = 0;
+            for (uint32_t id : { kNvVrrMode, kNvVrrRequest }) mine += nvp::OwnValue(a, s, prof, id) >= 0 ? 1u : 0u;
+            const uint32_t others = known && f.settings >= mine ? f.settings - mine : 1u;   // unknown: keep the profile
+            const nvplan::Restore plan = nvplan::RestorePlan(ours, others, known ? f.apps : 2u);
+            if (plan == nvplan::Restore::DeleteProfile) ok = a.delProfile(s, prof) == 0 && ok;
+            else if (plan == nvplan::Restore::KeepProfileRemoveOurs) {
+                // our profile gained settings or programs: it stays, only our two values go (they were not there before)
+                for (uint32_t id : { kNvVrrMode, kNvVrrRequest }) if (nvp::OwnValue(a, s, prof, id) >= 0) ok = a.delSetting(s, prof, id) == 0 && ok;
+                kept += exe + L" ";
+            } else {
+                for (uint32_t id : { kNvVrrMode, kNvVrrRequest }) {
+                    const std::wstring n = std::format(L"{:08X}", id);
+                    DWORD d = 0; sz = sizeof(d); type = 0;
+                    if (RegQueryValueExW(k, n.c_str(), nullptr, &type, (BYTE*)&d, &sz) == ERROR_SUCCESS && type == REG_DWORD) ok = nvp::SetValue(a, s, prof, id, d) && ok;
+                    else if (type == REG_SZ) a.delSetting(s, prof, id);
+                }
             }
         }
         RegCloseKey(k);
     }
-    if (ok) ok = a.save(s) == 0;
+    int rc = 0;
+    if (ok) { rc = a.save(s); ok = rc == 0; }
     a.destroy(s);
     if (ok) RegDeleteTreeW(HKEY_CURRENT_USER, kNvBackupKey);
-    if (note) *note = ok ? L"restored" : L"could not restore: the backup is kept";
+    if (note) *note = ok ? (kept.empty() ? L"restored" : L"restored; kept the profile PushMPC made (it has other settings now) for " + kept)
+                         : std::format(L"could not restore (save NVAPI {}): the backup is kept", rc);
     return ok;
 }
 

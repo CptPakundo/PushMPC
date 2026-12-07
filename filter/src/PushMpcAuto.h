@@ -1651,7 +1651,10 @@ template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken,
 // prediction (it is not a signal of its own). Fullscreen <-> windowed during playback: the Auto thread re-queries the
 // display every 2 s (pm::Display::operator== includes vrr), so a toggle re-runs the decision once.
 // Windows' own "Variable refresh rate" switch (DirectXUserGlobalSettings VRROptimizeEnable) only lets older DirectX 11
-// games use VRR; MPC Video Renderer presents with a flip-model swap chain that does not need it. It is logged.
+// games use VRR. MPC Video Renderer presents with a flip-model swap chain only with its "Use Flip model" setting on or
+// with HDR output; otherwise it uses a blt swap chain (DXGI_SWAP_EFFECT_DISCARD, Present(1, 0), no tearing flag), so
+// windowed VRR then rests on the NVIDIA "fullscreen and windowed" scope (whether that Windows switch upgrades its blt
+// swap chain to flip is not verified). It is logged.
 // AMD (since PushFPS 4.5.3's PushFreeSync.h / PushAmdAdl.h, the same queries): AMD's Display Library (System32
 // atiadlxx.dll) gives the display's FreeSync capability and whether FreeSync is switched on in AMD Software. It cannot
 // say whether a flip is shown in VRR right now and has no per-program scope, so the NVIDIA rule's driver default is

@@ -8225,9 +8225,9 @@ public:
             if (code == BN_CLICKED && id == IDC_PM_ADVANCED) { ShowAdvanced(!m_advanced); return TRUE; }
             if (code == BN_CLICKED && id == IDC_PM_IMPORT) { Import(); return TRUE; }
             if (code == BN_CLICKED && id == IDC_PM_GSYNC) {
-                // MPC-HC's own NVIDIA profile only (never the global one); the previous values are kept for uninstall
-                const std::wstring r = pm::NvGsyncApply();
-                Log("G-SYNC for MPC-HC: " + Narrow(r));
+                // the players' own NVIDIA profiles only (never the global one); the previous values are kept for uninstall
+                std::wstring detail; const std::wstring r = pm::NvGsyncApply(&detail);
+                Log("G-SYNC for the players: " + Narrow(r) + " [" + Narrow(detail) + "]");
                 SetDlgItemTextW(m_Dlg, IDC_PM_GSYNC_NOTE, r.c_str());
                 ShowWindow(GetDlgItem(m_Dlg, IDC_PM_GSYNC), pm::NvGsyncState() == 0 && m_advanced ? SW_SHOW : SW_HIDE);
                 return TRUE;
@@ -8722,8 +8722,8 @@ static LONG SetStr(HKEY root, const std::wstring& key, const wchar_t* name, cons
     return r;
 }
 
-// rundll32 entry points for the installer: rundll32.exe "<path>\PushMpcFilter.ax",RestoreNvProfile puts MPC-HC's (and
-// MPC-BE's) NVIDIA profile back to what PushMPC found (HKCU\Software\PushMPC\NvBackup); ApplyNvProfile turns G-SYNC on
+// rundll32 entry points for the installer: rundll32.exe "<path>\PushMpcFilter.ax",RestoreNvProfile puts every player's
+// NVIDIA profile (each one with a backup) back to what PushMPC found (HKCU\Software\PushMPC\NvBackup); ApplyNvProfile turns G-SYNC on
 // there (windowed and full screen). Exit status through the log only (rundll32 has none).
 extern "C" void CALLBACK RestoreNvProfile(HWND, HINSTANCE, LPSTR, int)
 {
@@ -8731,7 +8731,7 @@ extern "C" void CALLBACK RestoreNvProfile(HWND, HINSTANCE, LPSTR, int)
 }
 extern "C" void CALLBACK ApplyNvProfile(HWND, HINSTANCE, LPSTR, int)
 {
-    Guarded("ApplyNvProfile", 0, [] { Log("ApplyNvProfile: " + Narrow(pm::NvGsyncApply())); return 0; });
+    Guarded("ApplyNvProfile", 0, [] { std::wstring detail; const std::wstring r = pm::NvGsyncApply(&detail); Log("ApplyNvProfile: " + Narrow(r) + " [" + Narrow(detail) + "]"); return 0; });
 }
 // the COM entry points of the base classes, exported through these (PushMpcFilter.def)
 STDAPI PushMpc_DllGetClassObject(REFCLSID c, REFIID i, void** pv) { return Guarded("DllGetClassObject", HRESULT(E_UNEXPECTED), [&] { return DllGetClassObject(c, i, pv); }); }
