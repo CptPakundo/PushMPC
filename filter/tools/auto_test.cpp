@@ -5052,7 +5052,7 @@ int main()
         }
         wprintf(L"  P597: %d failed\n", p597Fails);
     }
-    // ---- VRR2: the probe rows that need the filter (the pure NVIDIA policy rows: tests/contract/vrr_nv_test.cpp) ----
+    // ---- VRR2: the probe rows that need the filter (the pure NVIDIA policy rows: logic_test module "vrr", tests/contract/vrr.cpp) ----
     int vrrFails = 0;
     {
         auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
