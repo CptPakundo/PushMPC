@@ -5707,6 +5707,11 @@ int main()
             check(!lowerSame && !upToBuilt && aboveBuilt && otherMethod,
                   L"P640 4 realSwap: a lower or up-to-built multiplier on the same graph is live (no swap); above built or another method is a swap",
                   std::format(L"lower {} upToBuilt {} aboveBuilt {} otherMethod {}", lowerSame, upToBuilt, aboveBuilt, otherMethod));
+            // S3d item 0: latched at the half (running 2x on a graph built at 4x, ladder cap 2, delivery cap 0, no swap asked); the trial
+            // without the ladder cap plans the same graph at 5x: an upgrade the hold (P756) keeps -> the merged cap stays, Decide plans the running 2x
+            const int upRes = LadderCapResolved(0, 2, true, false, LadderTrialIsSwap(TS{ 2, 1 }, TS{ 5, 1 }, 4, sg));
+            check(upRes == LadderCapMerged(0, 2) && upRes == 2, L"S3d latched, the trial an upgrade above the built rate: no swap, the merged cap stays (Decide at the running 2x: the cost step stays offered)",
+                  std::format(L"resolved {} merged {}", upRes, LadderCapMerged(0, 2)));
             const bool lowerPlain = !(sg(TS{ 2, 1 }, c4) && 2 <= 8);
             check(lowerPlain, L"P640 4 sensitivity: plain SameGraph without the multiplier substitution calls a live lower multiplier a swap (row FAILS)",
                   std::format(L"swap {}", lowerPlain));
