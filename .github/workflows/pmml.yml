@@ -14,6 +14,12 @@
 #            (TensorRT-RTX, OpenVINO, QNN x64) fetched and loaded; pmml_cli auto end to end (every probe in its own
 #            process) on WARP.
 #   macos    (workflow_dispatch with macos = true only) CPU and CoreML against the reference.
+#   qdq      (part = qdq or all; called by mpv-native-arm64.yml with part = qdq) O4 for Snapdragon: PushFlow's network as int8 (QDQ)
+#            for the Hexagon NPU, made and accuracy-gated on a hosted x86_64 runner (ONNX Runtime's QNN quantisation tools run
+#            on x86_64 only): pmml/scripts/quantize_qnn.py per model role (calibration on the first frames, A8W8 / A16W8, gate on
+#            held-out frames: PSNR-Y loss against the fp16 network <= 0.3 dB on every clip). Artifact pmml-qdq (pushflow-<role>-qdq.onnx
+#            for the roles that passed, pushflow-<role>-qdq.json, SHA256SUMS) goes into the ARM64 mpv build (pmml-qdq\), pinned with it.
+#            Real-device speed needs a Snapdragon (Qualcomm Device Cloud / AI Hub).
 # Timings on these runners mean nothing (the CPU pretends to be a GPU); only correctness and quality are checked.
 # Pins: scripts/ml-runtime-pin.json (SHA-256 checked by pmml/scripts/fetch_runtime.py), scripts/engine-pin.json (pushfpsLayer: PushFlow's models).
 name: pmml
@@ -22,8 +28,24 @@ on:
   push:
     paths: ['pmml/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'vsplugin/engines/ml/**', 'vsplugin/src/ml_vs.cpp', 'vsplugin/src/backend.h',
             'vsplugin/src/vrr_probe.h', 'filter/src/PushMpc*.h', 'platform/**', 'pushmpc/include/pushmpc/content_detect.h', 'vsplugin/engines/portable/hud_planes.h', 'vsplugin/tools/hud_harness.cpp', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*']
+  # called by mpv-native-arm64.yml with part = qdq (the int8 networks travel in the ARM64 mpv build)
+  workflow_call:
+    inputs:
+      part:
+        type: string
+        default: 'qdq'
+      extra_variants:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
+      part:
+        description: 'checks (default) | qdq (the int8 networks only) | all'
+        default: 'checks'
+      extra_variants:
+        description: 'qdq: also the record-only A16W16 variant, after a pass too: slow (percentile calibration never: it took the runner down)'
+        type: boolean
+        default: false
       macos:
         description: 'also run the macOS job (10x minutes)'
         type: boolean
@@ -33,8 +55,9 @@ on:
         default: '17'
 
 concurrency:
-  group: pmml-${{ github.ref }}
-  cancel-in-progress: true
+  group: pmml-${{ github.ref }}-${{ github.workflow }}
+  # a newer run replaces the older one; never when called (a release run is never cancelled midway)
+  cancel-in-progress: ${{ github.workflow == 'pmml' }}
 
 env:
   PIN: scripts/ml-runtime-pin.json
@@ -42,6 +65,7 @@ env:
 
 jobs:
   models:
+    if: ${{ inputs.part != 'qdq' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -442,3 +466,138 @@ jobs:
           n=$(jq -r '.clips.names[0]' "$PIN")
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 45
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:coreml:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 35
+
+  # ---- qdq (was pmml-qdq.yml) ----
+  # one job per model role, in parallel (each role is independent: its own calibration, variants and gate); the
+  # artifact pmml-qdq is put together in the qdq job below exactly as one job wrote it
+  qdq-role:
+    name: qdq role (${{ matrix.role }})
+    if: ${{ inputs.part == 'qdq' || inputs.part == 'all' }}
+    env: { FRAMES: '48', CALIB: '24' }
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [fast, quality]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        id: data
+        with:
+          path: qdq-data
+          # the graphs come from make_graphs.py with the anime SR wrappers in anime_sr_graphs.py: both in the key
+          key: pmml-qdq-data-v1-${{ hashFiles('scripts/engine-pin.json', 'scripts/ml-runtime-pin.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py') }}
+      - name: Python packages (PushFPS's model preparation pins; ONNX Runtime with the QNN quantisation tools)
+        timeout-minutes: 8
+        run: |
+          python -m venv ~/pf && ~/pf/bin/python -m pip install --disable-pip-version-check -q onnx==1.17.0 onnxconverter-common==1.14.0 onnxruntime==1.20.1 numpy==1.26.4
+          python -m venv ~/q && ~/q/bin/python -m pip install --disable-pip-version-check -q onnx==1.17.0 onnxruntime==1.22.1 numpy==1.26.4
+          ~/q/bin/python -c "import onnxruntime, platform; from onnxruntime.quantization.execution_providers.qnn import get_qnn_qdq_config; print('onnxruntime', onnxruntime.__version__, platform.machine())"
+      - name: PushFlow models (PushFPS's prepare_runtime.py at the pinned tag), checked against the pins
+        if: steps.data.outputs.cache-hit != 'true'
+        timeout-minutes: 25
+        env:
+          GH_TOKEN: ${{ github.token }}   # prepare_runtime.py lists a public release with `gh release view` (read only)
+        run: |
+          set -euo pipefail
+          # PushFlow's models as PushFPS prepares them, at the PushFPS layer's pinned tag (scripts/engine-pin.json pushfpsLayer)
+          pin=scripts/engine-pin.json; k=.pushfpsLayer
+          repo=$(jq -r "$k.repository" "$pin"); tag=$(jq -r "$k.tag" "$pin"); commit=$(jq -r "$k.commit" "$pin")
+          git clone -q --depth 1 --branch "$tag" "https://github.com/$repo.git" "$RUNNER_TEMP/PushFPS"
+          [ "$(git -C "$RUNNER_TEMP/PushFPS" rev-parse HEAD)" = "$commit" ] || { echo "::error::PushFPS $tag is not $commit"; exit 1; }
+          ~/pf/bin/python -I "$RUNNER_TEMP/PushFPS/scripts/pushflow/prepare_runtime.py" --out "$RUNNER_TEMP/pf" > "$RUNNER_TEMP/prepare.log" 2>&1 || { tail -50 "$RUNNER_TEMP/prepare.log"; exit 1; }
+          mkdir -p qdq-data/models
+          cp -r "$RUNNER_TEMP/pf/runtime/pushflow/models/." qdq-data/models/
+          cp "$RUNNER_TEMP/pf/runtime/pushflow/models.json" qdq-data/models/
+          cp -r "$RUNNER_TEMP/pf/runtime/pushflow/licenses" qdq-data/models/   # RIFE_LICENSE.txt travels with the int8 networks
+          for role in fast quality; do
+            want=$(jq -r ".models.pushflow.$role.sha256" "$PIN"); file=$(jq -r ".models.pushflow.$role.file" "$PIN")
+            got=$(sha256sum qdq-data/models/$file | cut -d' ' -f1)
+            [ "$got" = "$want" ] || { echo "::error::$file SHA-256 $got, pinned $want"; exit 1; }
+          done
+          ~/pf/bin/python -I pmml/scripts/make_graphs.py --out qdq-data/graphs
+      - name: Public clips (Xiph derf 720p50, the first frames by an HTTP range)
+        if: steps.data.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          mkdir -p qdq-data/clips
+          for n in $(jq -r '.clips.names[]' "$PIN"); do
+            curl -fsSL --retry 3 -r 0-$((FRAMES * 1382406 + 200)) -o qdq-data/clips/$n.y4m "https://media.xiph.org/video/derf/y4m/${n}_420_720p50.y4m"
+            echo "$(sha256sum qdq-data/clips/$n.y4m)"
+          done
+      - name: Quantise and gate (per model role)
+        timeout-minutes: 80
+        run: |
+          # exit 1 of quantize_qnn.py = no variant within the gate: that model keeps its other paths (a capability
+          # fallback, a warning), never a failed job; anything else is an error. The runner's shell has -e: the pipeline's
+          # status is taken with || so a 1 does not end the step before the next role (run 45951778480 stopped after "fast")
+          set -uo pipefail
+          mkdir -p out
+          clips=$(for n in $(jq -r '.clips.names[]' "$PIN"); do printf '%s ' qdq-data/clips/$n.y4m; done)
+          # the first passing variant per role ends that role (each costs about 2.3 minutes); extra_variants adds the
+          # record-only A16W16 (never the percentile one: it took the runner down after a pass, runs 45960732290 and 47679741917)
+          extra='${{ inputs.extra_variants && '--extra-variants' || '' }}'
+          for role in ${{ matrix.role }}; do
+            rc=0; t0=$SECONDS
+            ~/q/bin/python -I pmml/scripts/quantize_qnn.py --models qdq-data/models --graphs qdq-data/graphs --clips $clips \
+              --role $role --out out --calib-frames "$CALIB" --frames "$FRAMES" --gate-db 0.3 $extra 2>&1 | tee out/$role.log || rc=$?
+            echo "role $role: exit $rc after $(( (SECONDS - t0) / 60 )) min $(( (SECONDS - t0) % 60 )) s"
+            [ $rc -eq 0 ] || [ $rc -eq 1 ] || { echo "::error::quantize_qnn.py $role: exit $rc"; exit 1; }
+            [ $rc -eq 0 ] || echo "::warning title=O4 $role::no int8 variant within the 0.3 dB gate: qnn-split stays off for the $role model"
+          done
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pmml-qdq-role-${{ matrix.role }}
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  # the artifact as the single job wrote it: both roles' networks and reports, NOTICE.txt as the roles appended to it in
+  # order (fast, then quality: the header once, one Files line per passing role), SHA256SUMS over the lot, the summary
+  qdq:
+    needs: qdq-role
+    if: ${{ inputs.part == 'qdq' || inputs.part == 'all' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: pmml-qdq-role-*, path: parts }
+      - name: The roles together (NOTICE.txt, SHA256SUMS, summary)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for role in fast quality; do
+            p=parts/pmml-qdq-role-$role
+            cp "$p/pushflow-$role-qdq.json" "$p/$role.log" out/
+            [ ! -f "$p/pushflow-$role-qdq.onnx" ] || cp "$p/pushflow-$role-qdq.onnx" out/
+          done
+          # RIFE_LICENSE.txt: the same text from both (each role wrote it; the last write stood)
+          cmp parts/pmml-qdq-role-fast/RIFE_LICENSE.txt parts/pmml-qdq-role-quality/RIFE_LICENSE.txt
+          cp parts/pmml-qdq-role-quality/RIFE_LICENSE.txt out/
+          # NOTICE.txt: quality appended its Files line to fast's file; here its lines after the shared header follow fast's
+          hdr() { sed -n '1,/^Files:$/p' "$1"; }
+          diff <(hdr parts/pmml-qdq-role-fast/NOTICE.txt) <(hdr parts/pmml-qdq-role-quality/NOTICE.txt)
+          { cat parts/pmml-qdq-role-fast/NOTICE.txt; sed '1,/^Files:$/d' parts/pmml-qdq-role-quality/NOTICE.txt; } > out/NOTICE.txt
+          echo '| model | written | variant | per clip loss (dB) |' >> $GITHUB_STEP_SUMMARY; echo '|---|---|---|---|' >> $GITHUB_STEP_SUMMARY
+          for j in out/pushflow-*-qdq.json; do
+            jq -r '"| \(.role) | \(.pass) | \(.variant // "-") | |", (.variants | to_entries[] | "| | \(.value.pass) | \(.key)\(if .value.shippable then "" else " (measured only)" end) | \(.value.loss_overall_db) overall; \(.value.loss_db | to_entries | map("\(.key) \(.value)") | join(", ")) |")' "$j" >> $GITHUB_STEP_SUMMARY
+          done
+          (cd out && sha256sum pushflow-*-qdq.* NOTICE.txt RIFE_LICENSE.txt > SHA256SUMS && cat SHA256SUMS NOTICE.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pmml-qdq
+          path: |
+            out/pushflow-*-qdq.onnx
+            out/pushflow-*-qdq.json
+            out/SHA256SUMS
+            out/NOTICE.txt
+            out/RIFE_LICENSE.txt
+            out/*.log
+          if-no-files-found: error
+          retention-days: 7

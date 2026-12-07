@@ -7,7 +7,7 @@
 #     compared; NV12 upscale opened in D3D12), Intel VSR's self-test (the VPE extension must be refused cleanly ->
 #     capability reason), VPL frame interpolation's self-test (no Intel runtime -> a clean refusal), the procedural
 #     material's 50/50 blend baseline (calibration of the VPL quality gate), XeSS FG's self-test (its square test through
-#     pushcore's XefgStage on the headless swap chain, as xefg-spike proved on WARP), XeSS SR's self-test (runs or a clean
+#     pushcore's XefgStage on the headless swap chain), XeSS SR's self-test (runs or a clean
 #     refusal);
 #   - the tester scripts parse (auto_test, Intel rows included, runs in vendor-paths);
 #   - Live HUD Lock on WARP: PushFPS's pass tests (veyra_push_gpu_tests, VEYRA_PUSH_GPU_TESTS=hud: the lock, the still
