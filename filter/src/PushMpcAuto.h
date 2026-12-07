@@ -1872,25 +1872,32 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 
 // ------------------------------------------------------------------------------------------------ source frame interval
 // The source frame interval from the samples' timestamps (RC1 F8, F9), fed by the streaming thread. The first value:
-// the median of the first kFirst steps (LAV delivers them within a few hundred ms), times the playback rate they were
+// Interval() of the first kFirst steps (LAV delivers them within a few hundred ms), times the playback rate they were
 // made at (the splitter divides timestamps by the rate), so `base` is the interval at 1.0x. A rate change only divides
-// `base` by the new rate (no estimate converging over seconds). After the first value, only a large (> 10 %) mismatch
-// sustained over 3 windows of kWindow steps (~4 s at 24 fps) re-measures it (a file whose frame rate really changes).
-// Steps across a discontinuity (seek, flush, new segment: Reset) and outside 1..250 ms are not counted.
+// `base` by the new rate (no estimate converging over seconds). After the first value, only a large (> 10 %) mismatch of the
+// window's median sustained over 3 windows of kWindow steps (~4 s at 24 fps) re-measures it with Interval() (a file whose frame
+// rate really changes). Steps across a discontinuity (seek, flush, new segment: Reset) and outside 1..250 ms are not counted.
 struct StepTracker {
     static constexpr size_t kFirst = 8, kWindow = 32;
     double base = 0;                 // the interval at 1.0x in ms, 0 = not measured yet
     long long last = LLONG_MIN;      // the previous timestamp (100 ns)
-    long long winFrom = LLONG_MIN;   // the timestamp the first window's steps start at
     std::vector<double> win;
     int mismatch = 0;
     enum Event { None, First, Remeasured };
-    void Reset() { last = LLONG_MIN; winFrom = LLONG_MIN; win.clear(); mismatch = 0; }
+    void Reset() { last = LLONG_MIN; win.clear(); mismatch = 0; }
     static double Median(std::vector<double> v)
     {
         if (v.empty()) return 0;
         std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
         return v[v.size() / 2];
+    }
+    // the ONE estimator (first value and re-measure): the median rejects a dropped or repeated frame; the mean of the steps near it
+    // averages out 1-ms rounding and jitter (rounded 23.976: 41.71 over 32 steps, not 42.0); a window across a 24p/30p switch blends both
+    static double Interval(const std::vector<double>& v)
+    {
+        const double med = Median(v); double s = 0; int n = 0;
+        for (double x : v) if (x > med * 0.5 && x < med * 1.5) s += x, ++n;
+        return n ? s / n : med;
     }
     double Step(double rate) const { return base > 0 ? base / (rate > 0 ? rate : 1.0) : 0; }
     Event Add(long long pts, bool disc, double rate)
@@ -1901,26 +1908,20 @@ struct StepTracker {
         if (disc || prev == LLONG_MIN || pts <= prev) return None;
         const double step = double(pts - prev) / 1e4;
         if (step < 1.0 || step > 250.0) return None;
-        if (win.empty() || winFrom == LLONG_MIN) winFrom = prev;
         win.push_back(step);
         if (base <= 0) {
             if (win.size() < kFirst) return None;
-            // the median finds the frame interval (a dropped or repeated frame does not move it); when every step is
-            // near it, the span over all steps is the finer value (timestamps rounded or jittering by a ms or so)
-            const double med = Median(win);
-            bool allNear = true;
-            for (double v : win) allNear = allNear && v > med * 0.5 && v < med * 1.5;
-            base = (allNear ? double(pts - winFrom) / 1e4 / double(win.size()) : med) * rate;
-            win.clear(); winFrom = LLONG_MIN;
+            base = Interval(win) * rate;
+            win.clear();
             return First;
         }
         if (win.size() < kWindow) return None;
-        const double med = Median(win), expect = base / rate;
-        win.clear(); winFrom = LLONG_MIN;
+        const double med = Median(win), expect = base / rate, next = Interval(win) * rate;
+        win.clear();
         if (std::fabs(med - expect) / expect <= 0.10) { mismatch = 0; return None; }
         if (++mismatch < 3) return None;
         mismatch = 0;
-        base = med * rate;
+        base = next;
         return Remeasured;
     }
 };

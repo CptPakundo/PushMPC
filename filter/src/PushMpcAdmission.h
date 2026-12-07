@@ -729,11 +729,10 @@ inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGr
 inline bool AutoUpgradeHeld(bool up, bool inputs, bool rung2On) { return up && !inputs && rung2On; }
 // P756 (C1): + the ladder off full (level > 0: 2X or no generated frames) holds the upgrade too, and an input that is ONLY the delivery
 // cap's change (a ladder cap lift) does not bypass it while off full; any other input (settings, display, frame rate, the cost ask) still applies
-inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, bool rung2OrHalf, bool offFull)
+inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const LadderPos& p)
 {
-    return up && (inputs ? (capOnlyInput && offFull) : (rung2OrHalf || offFull));
+    return up && (inputs ? (capOnlyInput && p.level > 0) : (p.rung2On || p.halfOn || p.level > 0));
 }
-inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const LadderPos& p) { return AutoUpgradeHeldLadder(up, inputs, capOnlyInput, p.rung2On || p.halfOn, p.level > 0); }
 // P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is no swap when it applies live (the
 // same graph at the running multiplier, multiplier up to built: the ~7080 rule pushcore applySettings enforces) or when the upgrade
 // hold keeps it (S3e: ONE upgrade check for both: the hold's own verdict, isUpgrade = the filter's IsUpgrade; dropping the cap is a

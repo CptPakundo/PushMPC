@@ -220,13 +220,14 @@ int main()
         while (j.base <= 0) { j.Add((long long)(n * 166833.0 + u(rng)), n == 0, 1.0); n++; }
         wprintf(L"  59.94 with +-4 ms jitter: %.3f ms (%.3f fps) after %d samples\n", j.Step(1.0), 1000.0 / j.Step(1.0), n);
         for (double jit : { 5000.0, 10000.0 }) { StepTracker k; std::uniform_real_distribution<double> uj(-jit, jit); int m = 0; while (k.base <= 0) { k.Add((long long)(m * 166833.0 + uj(rng)), m == 0, 1.0); m++; } wprintf(L"  59.94 with +-%.1f ms jitter: %.3f ms (%.3f fps)\n", jit / 1e4, k.Step(1.0), 1000.0 / k.Step(1.0)); }
-        // a real change of frame rate (24 -> 30) is re-measured once, after ~3 windows; a short burst is not
-        StepTracker r; pts = 0; int ev2 = -1;
-        for (n = 0; n < 40; n++) { r.Add(pts, n == 0, 1.0); pts += 417083; }
-        for (int k = 0; k < 20; k++) { r.Add(pts, false, 1.0); pts += 333667; }
+        // a real change of frame rate (23.976 -> 29.97, stamps rounded to 1 ms as Matroska stores them) is re-measured once, after ~3 windows, to the interval; a short burst is not
+        StepTracker r; pts = 0; int ev2 = -1; auto ms1 = [&] { return (pts + 5000) / 10000 * 10000; };
+        for (n = 0; n < 40; n++) { r.Add(ms1(), n == 0, 1.0); pts += 417083; }
+        for (int k = 0; k < 20; k++) { r.Add(ms1(), false, 1.0); pts += 333667; }
         const double afterBurst = r.Step(1.0);
-        for (int k = 0; k < 140 && ev2 < 0; k++) { if (r.Add(pts, false, 1.0) == StepTracker::Remeasured) ev2 = k; pts += 333667; }
-        wprintf(L"  24 fps, 20 steps at 30 fps: %.3f ms kept; sustained 30 fps: re-measured %.3f ms after %d more steps\n", afterBurst, r.Step(1.0), ev2);
+        for (int k = 0; k < 140 && ev2 < 0; k++) { if (r.Add(ms1(), false, 1.0) == StepTracker::Remeasured) ev2 = k; pts += 333667; }
+        wprintf(L"  %-74ls [%ls]  24 fps kept %.3f ms; 30 fps re-measured %.3f ms after %d more steps\n", L"source interval: a 20-step burst is kept; a sustained change re-measures the interval of 1-ms-rounded stamps",
+                Tally(std::fabs(afterBurst - 41.708) < 0.15 && ev2 > 0 && std::fabs(r.Step(1.0) - 33.367) < 0.05) ? L"PASS" : L"FAIL", afterBurst, r.Step(1.0), ev2);
     }
 
     // ---- F9: playback rate (the interval is divided by the rate at once; one decision per change)
@@ -3730,11 +3731,10 @@ int main()
                     check(inLow && inUp && !inFall && !inSame && !inClr,
                           L"ladder (P756): the cost ask is an Auto input only while pending and moved (lowered / raised); a fall back, a clear or no move follows silently",
                           std::format(L"lowered {} raised {} fallback {} same {} clear {}", inLow, inUp, inFall, inSame, inClr));
-                    // AutoUpgradeHeldLadder(up, inputs, capOnly, rung2OrHalf, offFull): the P501 / P667 cases unchanged at full
-                    const bool hOld1 = AutoUpgradeHeldLadder(true, false, false, true, false), hOld2 = !AutoUpgradeHeldLadder(true, true, true, true, false),
-                               hOld3 = !AutoUpgradeHeldLadder(true, false, false, false, false), hOff = AutoUpgradeHeldLadder(true, false, false, false, true),
-                               hCap = AutoUpgradeHeldLadder(true, true, true, false, true), hUser = !AutoUpgradeHeldLadder(true, true, false, false, true),
-                               hDown = !AutoUpgradeHeldLadder(false, false, false, true, true);
+                    const LadderPos pFull, pR2{ 0, true, false }, pHalf{ 0, false, true }, pOff{ 1, false, false }, pOffR2{ 1, true, false };   // as the loop calls it; P501 / P667 cases unchanged at full
+                    const bool hOld1 = AutoUpgradeHeldLadder(true, false, false, pR2) && AutoUpgradeHeldLadder(true, false, false, pHalf), hOld2 = !AutoUpgradeHeldLadder(true, true, true, pR2),
+                               hOld3 = !AutoUpgradeHeldLadder(true, false, false, pFull), hOff = AutoUpgradeHeldLadder(true, false, false, pOff),
+                               hCap = AutoUpgradeHeldLadder(true, true, true, pOff), hUser = !AutoUpgradeHeldLadder(true, true, false, pOff), hDown = !AutoUpgradeHeldLadder(false, false, false, pOffR2);
                     check(hOld1 && hOld2 && hOld3 && hOff && hCap && hUser && hDown,
                           L"ladder (P756): Auto holds an upgrade off full (level > 0) and a cap-only input does not bypass it there; arms: other inputs / at full / not an upgrade -> not held",
                           std::format(L"rung2 {} lift-at-full {} full {} off {} cap-only-off {} user {} down {}", hOld1, hOld2, hOld3, hOff, hCap, hUser, hDown));
