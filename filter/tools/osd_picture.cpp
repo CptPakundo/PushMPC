@@ -381,7 +381,9 @@ int wmain(int argc, wchar_t** argv)
     // P907: PM_P907_LATCH=1 (graph on, non-live arms): the box width latch (OsdWidthLatch, as the filter's FillOsd runs it): the
     // Auto now row replaced by a short text, then a long one, then the real lines (shorter); the third layout is drawn (GPU and CPU
     // mirror alike) and must keep the second's width
-    float latchMin = 0.0f;
+    float latchMin = 0.0f, latchNatH = 0.0f;
+    // G5: seq 10 = the stacked Stats box: seq 9's per-frame line (mode 2) in the top graph + seq 8's 90 s line (mode 1) below it
+    const bool stacked = graphSeq == 10;
     {
         char pv[8] = {}; size_t pn = 0;
         if (graphSeq > 0 && getenv_s(&pn, pv, sizeof pv, "PM_P907_LATCH") == 0 && pn > 1 && pv[0] == '1') {
@@ -389,8 +391,10 @@ int wmain(int argc, wchar_t** argv)
             for (size_t i = 0; i < lines.size(); ++i) if (lines[i].find(L"Auto now") != std::wstring::npos) { row = i; break; }
             if (row == lines.size()) printf("LATCH arm: no Auto now row (FAIL)\n");
             else {
-                OsdWidthLatch wl; std::vector<std::wstring> v = lines; const float gh = OsdGraphBlockH(h);
-                v[row] = L"Auto now: short"; const OsdLayout l1 = OsdLayoutFor(v, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h)); wl.Keep(l1.contentW);
+                // G11: the latch's own calls use the drawn layout's graph height + stacked flag (seq 10: the stacked block, as the
+                // filter's OsdCbFillLive passes them), so call1 / call2 mirror the live stacked layout
+                OsdWidthLatch wl; std::vector<std::wstring> v = lines; const float gh = stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h);
+                v[row] = L"Auto now: short"; const OsdLayout l1 = OsdLayoutFor(v, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h), stacked); wl.Keep(l1.contentW);
                 // P908: call 2 = the real lines with a long but realistic Auto now row (two phrases, the row's own cap), passed
                 // through the real width guard (FitOsdLines at OsdMaxAdvance), so the latched width stays inside the output
                 OsdLinesV2In v2b = v2;
@@ -398,9 +402,9 @@ int wmain(int argc, wchar_t** argv)
                 const double maxAdv = OsdMaxAdvance(w, h, cellH);
                 const std::vector<std::wstring> v2l = FitOsdLines(OsdLinesV2(detail, v2b), [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); }, maxAdv, kOsdCbLines);
                 float lineMax = 0.0f; for (const auto& s : v2l) lineMax = std::max(lineMax, OsdLayoutFor({ s }, glyph, cellH, w, h).contentW);
-                const OsdLayout l2 = OsdLayoutFor(v2l, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h)); wl.Keep(l2.contentW);
+                const OsdLayout l2 = OsdLayoutFor(v2l, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h), stacked); wl.Keep(l2.contentW);
                 latchMin = wl.Min(0, w, h);
-                const OsdLayout nat = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, gh);
+                const OsdLayout nat = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, gh, 0.0f, stacked); latchNatH = nat.box[3] - nat.box[1];
                 printf("LATCH arm: box width call1 %.4f call2 %.4f (call2 > call1: %s); call3 natural %.4f, latched min %.4f; graph cols %d %d %d\n",
                        l1.box[2] - l1.box[0], l2.box[2] - l2.box[0], l2.box[2] - l2.box[0] > l1.box[2] - l1.box[0] ? "yes" : "NO",
                        nat.box[2] - nat.box[0], latchMin, l1.graphCols, l2.graphCols, nat.graphCols);
@@ -411,8 +415,6 @@ int wmain(int argc, wchar_t** argv)
             }
         }
     }
-    // G5: seq 10 = the stacked Stats box: seq 9's per-frame line (mode 2) in the top graph + seq 8's 90 s line (mode 1) below it
-    const bool stacked = graphSeq == 10;
     OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? (stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h)) : 0.0f, latchMin, stacked);   // G6: seq 10 adds label runs
     if (stacked) {   // G5: every rect of the stacked block (reserved label room included), pairwise overlap + inside-the-box check
         const std::pair<const char*, const float*> rs[8] = { { "block", lo.graph }, { "stats row", lo.stackStats }, { "top graph", lo.graphA }, { "top time row", lo.stackTopT },
@@ -432,6 +434,8 @@ int wmain(int argc, wchar_t** argv)
     }
     if (latchMin > 0.0f) printf("LATCH arm: call3 drawn box width %.4f (== call2: %s), graph cols %d\n", lo.box[2] - lo.box[0],
                                 std::fabs((lo.box[2] - lo.box[0]) - (2.0f * 0.35f * cellH * OsdScale(h, cellH) + latchMin)) < 1e-3f ? "yes" : "NO", lo.graphCols);
+    if (latchMin > 0.0f) printf("LATCH arm G11: natural box height %.4f == drawn box height %.4f (stacked %d): %s\n", latchNatH, lo.box[3] - lo.box[1],
+                                int(stacked), std::fabs(latchNatH - (lo.box[3] - lo.box[1])) < 1e-3f ? "yes" : "NO");
     std::vector<OsdGraphGpuCol> gcols; OsdGraphGeom ggeom;
     // P902: PM_P902_LIVE=1 = the filter's live path: an OsdGraphLive fed in order from the UNSTAMPED frames (Feed: floor latch at
     // Push), the GPU cbuffer + t3 from OsdCbFillLive (the filter's FillOsd body); the CPU mirror stays OsdGraphBuildA(stamped frames)
