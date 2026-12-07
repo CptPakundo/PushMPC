@@ -304,5 +304,20 @@
       "in_to_tree"
     ],
     "url": "https://media.xiph.org/video/derf/y4m/{name}_420_720p50.y4m"
-  }
+  },
+  "upstream": [
+    {"name": "ONNX Runtime (core)", "pinned": "/onnxruntime/core/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/index.json", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\"", "hold": "newest inside the TensorRT-RTX EP 0.5 test matrix (ORT 1.25-1.30)"},
+    {"name": "ONNX Runtime (macOS x64)", "pinned": "/onnxruntime/core/platforms/osx-x64/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/index.json", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\""},
+    {"name": "ONNX Runtime DirectML", "pinned": "/onnxruntime/directml/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/index.json", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\""},
+    {"name": "DirectML", "pinned": "/onnxruntime/directmlRuntime/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/index.json", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\""},
+    {"name": "ONNX Runtime MIGraphX (AMD Linux)", "pinned": "/onnxruntime/migraphx/version", "feed": "https://pypi.org/simple/onnxruntime-migraphx/", "pattern": "onnxruntime_migraphx-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
+    {"name": "Windows ML EP catalog", "pinned": "/winmlCatalog/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.ai.machinelearning/index.json", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\""},
+    {"name": "TensorRT-RTX EP", "pinned": "/eps/trt-rtx/version", "feed": "https://pypi.org/simple/onnxruntime-ep-nv-tensorrt-rtx-cu13/", "pattern": "onnxruntime_ep_nv_tensorrt_rtx_cu13-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
+    {"name": "OpenVINO EP", "pinned": "/eps/openvino/version", "feed": "https://pypi.org/simple/onnxruntime-ep-openvino/", "pattern": "onnxruntime_ep_openvino-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
+    {"name": "WebGPU EP", "pinned": "/eps/webgpu/version", "feed": "https://pypi.org/simple/onnxruntime-ep-webgpu/", "pattern": "onnxruntime_ep_webgpu-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
+    {"name": "QNN EP", "pinned": "/eps/qnn/version", "feed": "https://pypi.org/simple/onnxruntime-qnn/", "pattern": "onnxruntime_qnn-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
+    {"name": "AMD GPU EP", "pinned": "/eps/amdgpu/version", "none": "delivered by the Windows ML catalog on the PC"},
+    {"name": "ncnn", "pinned": "/ncnn/version", "git": "https://github.com/Tencent/ncnn", "pattern": "(?P<v>\\d{8})"},
+    {"name": "RIFE ncnn models", "pinned": "/ncnn/models/commit", "git": "https://github.com/styler00dollar/VapourSynth-RIFE-ncnn-Vulkan", "ref": "HEAD"}
+  ]
 }

@@ -41,5 +41,17 @@
     "repository": "Aleksoid1978/VideoRenderer",
     "commit": "39a5fe00a9a619a7aed3cc279aeb86bc0892b962"
   },
-  "note": "The engine pin: Veyra (engine.repository) at engine.tag, checked against engine.commit, then engine.patch: one combined patch (git diff --binary from the tag to the PushMPC engine line) that carries the PushFPS engine layer and PushMPC's changes; engine.tree is the git tree of the result (scripts/engine-tree.ps1 checks it). pushfpsLayer names where the PushFPS layer comes from (the PushFlow models are prepared from it; scripts/engine-watch.ps1 compares its closure list on a PushFPS release). The SDK pins are read from the engine's own scripts/ci/fetch-sdks.ps1 at the tag (scripts/engine-sdks.ps1); sdk.overrides replaces single entries by repository, sdk.extra adds what that file does not pin. engineName is how the about text and release notes name the engine."
+  "note": "The engine pin: Veyra (engine.repository) at engine.tag, checked against engine.commit, then engine.patch: one combined patch (git diff --binary from the tag to the PushMPC engine line) that carries the PushFPS engine layer and PushMPC's changes; engine.tree is the git tree of the result (scripts/engine-tree.ps1 checks it). pushfpsLayer names where the PushFPS layer comes from (the PushFlow models are prepared from it; scripts/engine-watch.ps1 compares its closure list on a PushFPS release). The SDK pins are read from the engine's own scripts/ci/fetch-sdks.ps1 at the tag (scripts/engine-sdks.ps1); sdk.overrides replaces single entries by repository, sdk.extra adds what that file does not pin. engineName is how the about text and release notes name the engine.",
+  "upstream": [
+    {"name": "Veyra engine", "pinned": "/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "releasesOnly": true},
+    {"name": "PushFPS layer", "pinned": "/pushfpsLayer/tag", "git": "https://github.com/DosukaSOL/PushFPS", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+(?:[-.\\w]*)?)"},
+    {"name": "NVIDIA DLSS SDK", "pinned": "/sdk/overrides/NVIDIA~1DLSS/tag", "git": "https://github.com/NVIDIA/DLSS", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)"},
+    {"name": "nv-codec-headers", "pinned": "/sdk/overrides/FFmpeg~1nv-codec-headers/tag", "git": "https://github.com/FFmpeg/nv-codec-headers", "pattern": "(?P<v>n\\d+(?:\\.\\d+)+)"},
+    {"name": "FidelityFX SDK", "pinned": "/sdk/overrides/GPUOpen-LibrariesAndSDKs~1FidelityFX-SDK/tag", "git": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)"},
+    {"name": "FidelityFX SDK 1.x (FFX1)", "pinned": "/sdk/extra/FFX1_TAG", "git": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "pattern": "(?P<v>v1(?:\\.\\d+)+)", "note": "the 1.x line only"},
+    {"name": "Intel XeSS SDK", "pinned": "/sdk/overrides/intel~1xess/tag", "git": "https://github.com/intel/xess", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)"},
+    {"name": "CUDA runtime (cudart)", "pinned": "/sdk/extra/CUDART_ZIP", "pinnedPattern": "cuda_cudart-windows-x86_64-(?P<v>[\\d.]+)-archive", "feed": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/", "pattern": "cuda_cudart-windows-x86_64-(?P<v>\\d+(?:\\.\\d+)+)-archive\\.zip"},
+    {"name": "vcpkg", "pinned": "/sdk/extra/VCPKG_COMMIT", "git": "https://github.com/microsoft/vcpkg", "ref": "HEAD"},
+    {"name": "MPC Video Renderer", "pinned": "/mpcvr/commit", "git": "https://github.com/Aleksoid1978/VideoRenderer", "ref": "HEAD"}
+  ]
 }

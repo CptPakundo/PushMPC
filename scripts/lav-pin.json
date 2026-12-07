@@ -3,5 +3,8 @@
   "repository": "Nevcairiel/LAVFilters",
   "tag": "0.83",
   "path": "include/LAVVideoSettings.h",
-  "sha256": "e9be8d8f4cc41f7708e43f6f351d8c7d21b66e94c076366ab6b2c926479ca084"
+  "sha256": "e9be8d8f4cc41f7708e43f6f351d8c7d21b66e94c076366ab6b2c926479ca084",
+  "upstream": [
+    {"name": "LAV Filters header", "pinned": "/tag", "git": "https://github.com/Nevcairiel/LAVFilters", "pattern": "(?P<v>\\d+(?:\\.\\d+)+)"}
+  ]
 }

@@ -102,5 +102,8 @@
         { "name": "nvidia_vfx-0.2.0.0.dist-info/licenses/packaging/THIRD_PARTY.md", "to": "licenses/THIRD_PARTY.md", "size": 13449, "sha256": "079C2CEC811E34BBE321CD66578C7F1092C68550A5D0BFC5EDD96F02E8FE68B8" }
       ]
     }
-  }
+  },
+  "upstream": [
+    {"name": "NVIDIA Video Effects (VSR, TrueHDR, frame gen)", "pinned": "/version", "feed": "https://pypi.nvidia.com/nvidia-vfx/", "pattern": "nvidia_vfx-(?P<v>\\d+(?:\\.\\d+)+)-"}
+  ]
 }
