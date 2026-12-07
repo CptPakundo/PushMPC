@@ -4568,6 +4568,37 @@ int main()
                             check(direct && shape && reuse && labSame && rebuilt && afterReset,
                                   L"G7 (a) shared snapshot: one ring snapshot for the stats line + graph 1, graph 2 from Seconds(), 100 ms throttle reuses the same bytes, rebuilds after it and at once after a Reset", sb);
                         }
+                        // G8: OsdCbFillLive's stacked path (the filter's FillOsd, stack != nullptr) == OsdLayoutFor(stacked) + OsdStackSnapFor +
+                        // OsdStackLabels + OsdCbFill by hand on the same live ring; the nullptr path stays graph A (Build + OsdCbFill, no graph 2, no runs)
+                        {
+                            const double F7 = 1e7; const int64_t qe = 10000000000000LL;
+                            auto lv = std::make_unique<OsdGraphLive<>>();
+                            for (int k = 0; k <= 6 * 72; ++k) {
+                                OsdFrameSample s; s.qpc = qe + std::llround(k * F7 / 72.0); s.targetUs = 13889u; s.kind = k % 3 == 0 ? kOsdFrReal : kOsdFrGen; lv->Feed(s, F7, 144.0, true);
+                            }
+                            float adv[kOsdAtlasGlyphs][2] = {};
+                            for (auto& a : adv) { a[0] = 0.0f; a[1] = 12.0f; }
+                            const std::vector<std::wstring> ln = { L"head", L"row" };
+                            const int64_t n0 = qe + std::llround(5.5 * F7);
+                            auto cL = std::make_unique<OsdCb>(), cH = std::make_unique<OsdCb>(), cA = std::make_unique<OsdCb>(), cR = std::make_unique<OsdCb>();
+                            OsdStackSnap sL, sH; std::vector<OsdGraphGpuCol> tL, tA;
+                            const bool up = OsdCbFillLive(*cL, ln, adv, 4000.0f, 48.0f, 1920u, 1080u, false, true, lv.get(), n0, F7, tL, nullptr, &sL);
+                            OsdLayout lh = OsdLayoutFor(ln, adv, 48.0f, 1920, 1080, false, OsdGraphStackH(1080), 0.0f, true);
+                            const OsdStackSnap& hs = OsdStackSnapFor(sH, *lv, n0, F7, lh.graphA, lh.stackBot, 1080);
+                            OsdStackLabels(lh, adv, 48.0f, 1080, hs.pace, hs.g1.geom, hs.g2.geom);
+                            OsdCbFill(*cH, lh, adv, 4000.0f, 48.0f, &hs.g1.geom, &hs.g2.geom);
+                            const bool same = up && std::memcmp(cL.get(), cH.get(), sizeof(OsdCb)) == 0 && tL.size() == hs.t3.size() && !tL.empty()
+                                              && std::memcmp(tL.data(), hs.t3.data(), tL.size() * sizeof(OsdGraphGpuCol)) == 0 && lh.runs.size() == 7 && cL->graphScale2[3] > 0.5f;
+                            const bool upA = OsdCbFillLive(*cA, ln, adv, 4000.0f, 48.0f, 1920u, 1080u, false, true, lv.get(), n0, F7, tA);
+                            const OsdLayout la = OsdLayoutFor(ln, adv, 48.0f, 1920, 1080, false, OsdGraphBlockH(1080));
+                            const OsdGraphBuiltA ba = lv->Build(n0, F7, la.graphA, unsigned(la.graphCols), 1080);
+                            OsdCbFill(*cR, la, adv, 4000.0f, 48.0f, &ba.geom);
+                            const bool modeA = upA && std::memcmp(cA.get(), cR.get(), sizeof(OsdCb)) == 0 && tA.size() == ba.t3.size() && !tA.empty()
+                                               && std::memcmp(tA.data(), ba.t3.data(), tA.size() * sizeof(OsdGraphGpuCol)) == 0 && cA->graphScale2[3] == 0.0f && cA->runs[0][3] == 0.0f;
+                            wchar_t sb[200]; swprintf(sb, 200, L"stacked t3 %zu (g1 %zu + g2 %zu), runs %zu, builds %u; graph A t3 %zu; stacked == by hand %d, nullptr == graph A %d",
+                                                      tL.size(), sL.g1.t3.size(), sL.g2.t3.size(), lh.runs.size(), sL.builds, tA.size(), int(same), int(modeA));
+                            check(same && modeA, L"G8 live stacked path: OsdCbFillLive with the stack cache gives the same cbuffer (label runs included) and t3 bytes as the stacked layout + OsdStackSnapFor + OsdStackLabels + OsdCbFill by hand; without it the graph A box stays", sb);
+                        }
                     }
                 }
                 {   // P903 pause -> resume restarts graph A: 72 fps for 1 s, a 2 s pause, 1 s after (all inside the 4 s window). The deliverer's

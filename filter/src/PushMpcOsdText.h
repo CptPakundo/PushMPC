@@ -1068,13 +1068,21 @@ inline const OsdStackSnap& OsdStackSnapFor(OsdStackSnap& c, const OsdGraphLive<N
 template <uint32_t N>
 inline bool OsdCbFillLive(OsdCb& o, const std::vector<std::wstring>& lines, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH,
                           unsigned w, unsigned h, bool right, bool graph, const OsdGraphLive<N>* live, int64_t nowQpc, double qpcFreq,
-                          std::vector<OsdGraphGpuCol>& t3, OsdWidthLatch* latch = nullptr)
+                          std::vector<OsdGraphGpuCol>& t3, OsdWidthLatch* latch = nullptr, OsdStackSnap* stack = nullptr)
 {
     graph = graph && live != nullptr;
+    const bool stacked = graph && stack != nullptr;   // G8: the stacked box (the filter); nullptr = graph A (mode 0 + the P902 / P908 rows)
     const float minW = graph && latch ? latch->Min(live->resets.load(std::memory_order_acquire), w, h) : 0.0f;   // P907
-    const OsdLayout l = OsdLayoutFor(lines, glyph, cellH, w, h, right, graph ? OsdGraphBlockH(h) : 0.0f, minW);
+    OsdLayout l = OsdLayoutFor(lines, glyph, cellH, w, h, right, graph ? (stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h)) : 0.0f, minW, stacked);
     if (graph && latch && !l.lines.empty()) latch->Keep(l.contentW);
-    if (graph && l.graphCols > 0) {
+    if (stacked && l.graphCols > 0) {   // G8: one shared snapshot (OsdStackSnapFor, throttled) + the label runs every draw
+        const OsdStackSnap& c = OsdStackSnapFor(*stack, *live, nowQpc, qpcFreq, l.graphA, l.stackBot, h);
+        OsdStackLabels(l, glyph, cellH, h, c.pace, c.g1.geom, c.g2.geom);
+        OsdCbFill(o, l, glyph, atlasW, cellH, &c.g1.geom, &c.g2.geom);
+        t3 = c.t3;
+        return !t3.empty();
+    }
+    if (graph && !stacked && l.graphCols > 0) {
         OsdGraphBuiltA ba = live->Build(nowQpc, qpcFreq, l.graphA, unsigned(l.graphCols), h);
         OsdCbFill(o, l, glyph, atlasW, cellH, &ba.geom);
         t3 = std::move(ba.t3);

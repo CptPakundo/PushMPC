@@ -439,6 +439,8 @@ int wmain(int argc, wchar_t** argv)
     { char pv[8] = {}; size_t pn = 0; liveArm = getenv_s(&pn, pv, sizeof pv, "PM_P902_LIVE") == 0 && pn > 1 && pv[0] == '1'; }
     std::unique_ptr<OsdGraphLive<>> liveG; int64_t liveNow = 0; double liveF = 0.0;
     std::vector<OsdGraphGpuCol> gcols2; OsdGraphGeom ggeom2;   // G5: the stacked box's graph 2 (scale[3] = 0 = none)
+    struct SecFeed { int64_t q; bool real; uint32_t tgt; }; std::vector<SecFeed> secFeeds;   // G8: seq 8's bucket feeds (the live arm replays them)
+    std::vector<OsdSecBucket> sb2;   // G8: seq 8's hand-built seconds (the live arm compares)
     if ((graphSeq == 8 || stacked) && lo.graphCols > 0) {
         // G3: layout A's 90 s line (mode 1) from OsdSecBuckets fed 95 s of 23.976 x3: real frames at (k + 0.5) / 23.976 + 0.15 ms x sin,
         // two generated between; single missed source frames (slot j 5) in s 25 / 41 / 52 / 76, two in a row (slots 12, 13) in s 35 /
@@ -457,11 +459,11 @@ int wmain(int argc, wchar_t** argv)
         for (size_t r = 0; r < real.size(); ++r) {
             const double a = real[r]; const bool fgOff = int(a) == 65 || int(a) == 66;
             const uint32_t tgt = fgOff ? 41708u : 13903u;
-            sb.Feed(B0 + std::llround(a * F), true, F, tgt);
+            sb.Feed(B0 + std::llround(a * F), true, F, tgt); secFeeds.push_back({ B0 + std::llround(a * F), true, tgt });
             if (fgOff || r + 1 == real.size()) continue;
-            for (int g = 1; g <= 2; ++g) sb.Feed(B0 + std::llround((a + g / (src * 3.0)) * F), false, F, tgt);
+            for (int g = 1; g <= 2; ++g) { sb.Feed(B0 + std::llround((a + g / (src * 3.0)) * F), false, F, tgt); secFeeds.push_back({ B0 + std::llround((a + g / (src * 3.0)) * F), false, tgt }); }
         }
-        const auto secs = sb.Snapshot();
+        const auto secs = sb.Snapshot(); sb2 = secs;
         const float* ra = stacked ? lo.stackBot : lo.graphA;   // G5: stacked = the bottom graph
         const OsdGraphBuiltSec bs = OsdGraphBuildSec(secs, ra, h);
         std::vector<OsdGraphGpuCol>& gc = stacked ? gcols2 : gcols; OsdGraphGeom& gg = stacked ? ggeom2 : ggeom;
@@ -494,6 +496,22 @@ int wmain(int argc, wchar_t** argv)
             for (int g = 1; g <= 2; ++g) add(a + g / (src * 3.0), 13903u, kOsdFrGen);
         }
         const OsdGraphBuiltFrm bf = OsdGraphBuildFrm(fr, B0 + std::llround(37.0 * F), F, lo.graphA, h);
+        if (liveArm && stacked) {   // G8: the filter's live stacked path: the ring fed with seq 9's frames (Feed), its 90 s buckets restarted
+            // (as Reset's bucket part, the ring base kept) and fed seq 8's bucket calls; now = 37 s
+            liveG = std::make_unique<OsdGraphLive<>>();
+            for (const OsdFrameSample& s : fr) liveG->Feed(s, F, 240.0, true);
+            liveG->secs.Restart(); liveG->secBase.store(liveG->secs.count.load());
+            for (const SecFeed& e : secFeeds) liveG->secs.Feed(e.q, e.real, F, e.tgt);
+            liveNow = B0 + std::llround(37.0 * F); liveF = F;
+            const auto ls = liveG->Seconds();
+            bool secEq = ls.size() == sb2.size();   // field by field (OsdSecBucket has padding after `red`)
+            for (size_t i = 0; secEq && i < ls.size(); ++i) {
+                const OsdSecBucket& x = ls[i]; const OsdSecBucket& y = sb2[i];
+                secEq = x.outFps == y.outFps && x.realFps == y.realFps && x.realMinFps == y.realMinFps && x.realMaxFps == y.realMaxFps
+                        && x.nominalFps == y.nominalFps && x.outN == y.outN && x.realN == y.realN && x.red == y.red;
+            }
+            printf("LIVE stack: live seconds %zu == hand-built %zu, fields equal: %s\n", ls.size(), sb2.size(), secEq ? "yes" : "NO");
+        }
         gcols = bf.t3; ggeom = bf.geom;
         printf("graph: seq 9 (per-frame line, mode %.0f), A %.0f,%.0f - %.0f,%.0f, frames %zu, points n %zu, target %.3f ms, top %.3f ms, max %.3f ms, "
                "amber points %u, clamped %u, cut %u, first x %.3f, last x %.3f, inset %.3f px, line %.2f px\n",
@@ -735,7 +753,17 @@ int wmain(int argc, wchar_t** argv)
         // the real draw: cbuffer O by the filter's own OsdCbFill (graph params when a sequence is drawn), t3 from OsdGraphGpuCols
         auto cb = std::make_unique<OsdCb>();
         std::vector<OsdGraphGpuCol> t3live; bool upload = false;
-        if (liveArm) {
+        OsdStackSnap liveStack;   // G8
+        if (liveArm && stacked) {   // G8: OsdCbFillLive's stacked path (the filter's FillOsd) vs the hand-built seq 10 cbuffer + t3
+            if (!lo.lines.empty()) upload = OsdCbFillLive(*cb, lines, glyph, float(aw), cellH, w, h, rightCorner, true, liveG.get(), liveNow, liveF, t3live, nullptr, &liveStack);
+            auto ref = std::make_unique<OsdCb>();
+            if (!lo.lines.empty()) OsdCbFill(*ref, lo, glyph, float(aw), cellH, &ggeom, &ggeom2);
+            std::vector<OsdGraphGpuCol> hand = gcols; hand.insert(hand.end(), gcols2.begin(), gcols2.end());
+            const bool t3eq = t3live.size() == hand.size() && (hand.empty() || std::memcmp(t3live.data(), hand.data(), hand.size() * sizeof(OsdGraphGpuCol)) == 0);
+            const bool cbeq = std::memcmp(cb.get(), ref.get(), sizeof(OsdCb)) == 0;
+            printf("LIVE stack arm (OsdCbFillLive + OsdStackSnap): upload %s, builds %u, t3 %zu (hand %zu), t3 bytes == hand-built g1 + g2: %s, cbuffer bytes (runs included) == hand-built: %s\n",
+                   upload ? "yes" : "no", liveStack.builds, t3live.size(), hand.size(), t3eq ? "yes" : "NO", cbeq ? "yes" : "NO");
+        } else if (liveArm) {
             if (!lo.lines.empty()) upload = OsdCbFillLive(*cb, lines, glyph, float(aw), cellH, w, h, rightCorner, graphSeq > 0, liveG.get(), liveNow, liveF, t3live);
             const bool t3eq = t3live.size() == gcols.size() && (t3live.empty() || std::memcmp(t3live.data(), gcols.data(), t3live.size() * sizeof(OsdGraphGpuCol)) == 0);
             const bool geq = std::memcmp(cb->graphA, ggeom.a, 16) == 0 && std::memcmp(cb->graphScale, ggeom.scale, 16) == 0 && std::memcmp(cb->graphStyle, ggeom.style, 16) == 0;
@@ -744,7 +772,7 @@ int wmain(int argc, wchar_t** argv)
         } else if (!lo.lines.empty()) OsdCbFill(*cb, lo, glyph, float(aw), cellH, ggeom.scale[3] > 0.5f ? &ggeom : nullptr, ggeom2.scale[3] > 0.5f ? &ggeom2 : nullptr);
         std::vector<uint8_t> gpu;
         std::vector<OsdGraphGpuCol> gpuT3 = liveArm ? t3live : gcols;
-        gpuT3.insert(gpuT3.end(), gcols2.begin(), gcols2.end());   // G5: graph 2's points after graph 1's
+        if (!(liveArm && stacked)) gpuT3.insert(gpuT3.end(), gcols2.begin(), gcols2.end());   // G5: graph 2's points after graph 1's (G8: the live stack's t3 has them)
         if (!GpuRender(src, *cb, atlas, aw, gpuT3.empty() ? nullptr : &gpuT3, bg, w, h, gpu, dev, L"")) { printf("GPU FAIL: %s\n", dev.c_str()); return 6; }
         SavePng(named(L"-gpu", L".png"), gpu, w, h);
         // the comparison: per pixel max |diff| over channels; heat = x32 (gain), red; regions: frame, box rect, graph A rect
