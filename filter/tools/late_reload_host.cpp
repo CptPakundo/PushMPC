@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 #include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_kFilterName (names table)
 
 #pragma comment(lib, "strmiids.lib")
 #pragma comment(lib, "ole32.lib")
@@ -115,8 +116,8 @@ int wmain(int argc, wchar_t** argv)
         bool ok = step(CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&graph)), "FilterGraph")
                && step(graph->AddSourceFilter(clip.c_str(), L"source", &source), "AddSourceFilter")
                && step(getObj(kPushMpc, IID_IClassFactory, reinterpret_cast<void**>(&cf)), "DllGetClassObject (the build's filter)")
-               && step(cf->CreateInstance(nullptr, IID_IBaseFilter, reinterpret_cast<void**>(&pm)), "CreateInstance PushMPC Filter")
-               && step(graph->AddFilter(pm.p, L"PushMPC Filter"), "AddFilter PushMPC")
+               && step(cf->CreateInstance(nullptr, IID_IBaseFilter, reinterpret_cast<void**>(&pm)), "CreateInstance " PM_kFilterName)
+               && step(graph->AddFilter(pm.p, PM_kFilterName_W), "AddFilter PushMPC")
                && step(CoCreateInstance(kMpcVr, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&renderer)), "MPC Video Renderer (installed, not registered?)")
                && step(graph->AddFilter(renderer.p, L"MPC Video Renderer"), "AddFilter renderer");
         Com<IPin> pmIn, pmOut, rIn;

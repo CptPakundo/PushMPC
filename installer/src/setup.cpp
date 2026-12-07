@@ -506,7 +506,7 @@ Result DoInstall(Op op, bool autoUpdates) {
         res.message = PM_kProductName_W L" " + Widen(v) + L" is installed.";
         // capture mode (pushmpc-capture.ps1 enable) was switched on for players without a native route
         if (FileExists(JoinPath(g_installDir, L"capture\\capture.json")))
-            res.message += L"\r\nFor your other players, open " PM_kProductName_W L" Capture from the Start menu. It is slightly delayed "
+            res.message += L"\r\nFor your other players, open " PM_kCaptureName_W L" from the Start menu. It is slightly delayed "
                            L"and copy-protected video stays black.";
     } else res.message = L"Dry run finished: nothing was changed.";
     RemoveTree(stage);
@@ -777,7 +777,7 @@ void ShowPage(Page p) {
             std::wstring body = g_result.message;
             if (g_result.ok && g_op != Op::Uninstall)
                 body += L"\r\n\r\nOpen a video in your player: " PM_kProductName_W L" starts by itself, with Auto for everything. In MPC-HC and MPC-BE its settings "
-                        L"are under Play > Filters > " PM_kProductName_W L" Filter.\r\n\r\nUpdates, repair and uninstall: Windows Settings > Apps > Installed apps > " PM_kProductName_W L".";
+                        L"are under Play > Filters > " PM_kFilterName_W L".\r\n\r\nUpdates, repair and uninstall: Windows Settings > Apps > Installed apps > " PM_kProductName_W L".";
             SetText(IDC_BODY, body);
         }
         Show(IDC_BODY, true); Show(IDC_DETAILS, true); Show(IDC_LINK, true);

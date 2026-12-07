@@ -100,7 +100,7 @@ DEFINE_GUID(CLSID_PushMpcAboutPage, 0x798d4ec5, 0xe59c, 0x4a4e, 0xa2, 0xee, 0xc8
 DEFINE_GUID(MEDIASUBTYPE_P010_PM, 0x30313050, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71);
 DEFINE_GUID(MEDIASUBTYPE_Y410_PM, 0x30313459, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71);
 DEFINE_GUID(MEDIASUBTYPE_Y416_PM, 0x36313459, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71);
-static const wchar_t* kFilterName = L"PushMPC Filter";
+static const wchar_t* kFilterName = PM_kFilterName_W;   // the names table (version.h)
 
 // ------------------------------------------------------------------------------------------------ small helpers
 static int64_t Qpc() { LARGE_INTEGER v; QueryPerformanceCounter(&v); return v.QuadPart; }
@@ -8700,8 +8700,8 @@ const AMOVIESETUP_PIN sudPins[] = {
 const AMOVIESETUP_FILTER sudFilter = { &CLSID_PushMpcFilter, kFilterName, MERIT_DO_NOT_USE, 2, sudPins, CLSID_LegacyAmFilterCategory };
 CFactoryTemplate g_Templates[] = {
     { kFilterName, &CLSID_PushMpcFilter, CPushMpcFilter::CreateInstance, nullptr, &sudFilter },
-    { L"PushMPC Filter page", &CLSID_PushMpcPage, CPushMpcPage::CreateInstance, nullptr, nullptr },
-    { L"PushMPC Filter about page", &CLSID_PushMpcAboutPage, CPushMpcAboutPage::CreateInstance, nullptr, nullptr },
+    { PM_kFilterName_W L" page", &CLSID_PushMpcPage, CPushMpcPage::CreateInstance, nullptr, nullptr },
+    { PM_kFilterName_W L" about page", &CLSID_PushMpcAboutPage, CPushMpcAboutPage::CreateInstance, nullptr, nullptr },
 };
 int g_cTemplates = 3;
 
@@ -8747,10 +8747,10 @@ static HRESULT RegisterImpl()
     LONG r = SetStr(HKEY_CURRENT_USER, kClsKey, nullptr, kFilterName);
     r |= SetStr(HKEY_CURRENT_USER, kClsKey + kInproc, nullptr, path);
     r |= SetStr(HKEY_CURRENT_USER, kClsKey + kInproc, L"ThreadingModel", L"Both");
-    r |= SetStr(HKEY_CURRENT_USER, kPageKey, nullptr, L"PushMPC Filter page");
+    r |= SetStr(HKEY_CURRENT_USER, kPageKey, nullptr, g_Templates[1].m_Name);
     r |= SetStr(HKEY_CURRENT_USER, kPageKey + kInproc, nullptr, path);
     r |= SetStr(HKEY_CURRENT_USER, kPageKey + kInproc, L"ThreadingModel", L"Both");
-    r |= SetStr(HKEY_CURRENT_USER, kAboutKey, nullptr, L"PushMPC Filter about page");
+    r |= SetStr(HKEY_CURRENT_USER, kAboutKey, nullptr, g_Templates[2].m_Name);
     r |= SetStr(HKEY_CURRENT_USER, kAboutKey + kInproc, nullptr, path);
     r |= SetStr(HKEY_CURRENT_USER, kAboutKey + kInproc, L"ThreadingModel", L"Both");
     const std::wstring inst = kCatKey + kInstance + L"\\" + GuidStr(CLSID_PushMpcFilter);
