@@ -306,10 +306,11 @@ enum class NvPlanKind : uint8_t { UseOwn, CreateOwn, CreateByPath, WriteIntoNvid
 // gated: NVIDIA's profile holds 0x1077A11A = 0 of its own (read from the driver by NvFacts, never from the name)
 struct NvProfileFacts { bool found = false, predefined = false, isGlobalOrBase = false, gated = false; std::wstring profileName; std::vector<std::wstring> apps; };
 // a recorded old value: Absent = the profile had none of its own (inherited); UserSet = a value of its own;
-// NvidiaDefault = NVIDIA's predefined value in its own profile (restore = back to NVIDIA's default, not a plain set)
-enum class OldOrigin : uint8_t { Absent, UserSet, NvidiaDefault };
+// NvidiaDefault = NVIDIA's predefined value in its own profile (restore = back to NVIDIA's default, not a plain set);
+// NotRecorded = never written by PushMPC (the gate outside the elevated step, old records): restore leaves it
+enum class OldOrigin : uint8_t { Absent, UserSet, NvidiaDefault, NotRecorded };
 struct OldValue { OldOrigin origin = OldOrigin::Absent; uint32_t value = 0; };
-struct NvRestoreRecord { std::wstring profileName, exe; bool created = false; OldValue mode, request, appOverride; };
+struct NvRestoreRecord { std::wstring profileName, exe; bool created = false; OldValue mode, request, appOverride, gate{ OldOrigin::NotRecorded, 0 }; };
 struct NvPlan { NvPlanKind kind = NvPlanKind::Skip; std::wstring key; bool untested = false; std::wstring why; };
 // app entry names this exe (bare or ...\exe / .../exe, case-insensitive)
 inline bool AppIsExe(const std::wstring& app, const std::wstring& exe)
@@ -340,9 +341,10 @@ inline NvPlan PlanNv(const Player& p, const NvProfileFacts& f, const std::wstrin
     return r;
 }
 // restore of one value: current = the value now (-1 none of its own), written = what we wrote
-enum class NvRestoreStep : uint8_t { Delete, SetOld, RestoreNvidiaDefault, KeepUsersChange };
+enum class NvRestoreStep : uint8_t { Delete, SetOld, RestoreNvidiaDefault, KeepUsersChange, Leave };
 inline NvRestoreStep RestoreStep(const OldValue& old, int current, uint32_t written)
 {
+    if (old.origin == OldOrigin::NotRecorded) return NvRestoreStep::Leave;
     if (current < 0 || uint32_t(current) != written) return NvRestoreStep::KeepUsersChange;
     if (old.origin == OldOrigin::Absent) return NvRestoreStep::Delete;
     if (old.origin == OldOrigin::NvidiaDefault) return NvRestoreStep::RestoreNvidiaDefault;
@@ -366,12 +368,14 @@ inline constexpr uint32_t kNvVrrAppOverrideId = 0x10A879CF, kNvAppOverrideWritte
 // it VRR); not writable non-elevated (-137 NVAPI_INVALID_USER_PRIVILEGE, measured R8/R9); an own profile cannot take the
 // exe (-167 NVAPI_EXECUTABLE_ALREADY_IN_USE, measured R9). An ELEVATED write of 1077A11A = 1 + 10A879CF = 0 on that
 // profile gives VRR, and an elevated restore-default of both ids brings the driver back identical (measured T1 on the
-// TV: mpc-hc64.exe 8.332 ms median, dump identical) - route 1, the elevated writer is the next step. Moving the exe into
-// our profile (route 2, the fallback when the user declines) is unproven: needs a TV test. Only read here so far.
-inline constexpr uint32_t kNvVrrGateId = 0x1077A11A;
-// every id PushMPC writes, with the value written (one list for apply, restore, state and the backup record)
-inline constexpr uint32_t kNvIds[3] = { kNvVrrModeId, kNvVrrRequestId, kNvVrrAppOverrideId };
-inline constexpr uint32_t kNvWrittenOf[3] = { kNvWritten, kNvWritten, kNvAppOverrideWritten };
+// TV: mpc-hc64.exe 8.332 ms median, dump identical) - route 1: the elevated step (NvElevated below; host: the updater's --nv-gate mode), only after the user's OK. Moving the
+// exe into our profile (route 2, the fallback when the user declines) is unproven: needs a TV test.
+inline constexpr uint32_t kNvVrrGateId = 0x1077A11A, kNvGateWritten = 1;
+// every id PushMPC writes, with the value written (one list for apply, restore, state and the backup record); the last
+// kNvElevatedCount ids are the elevated step's set on a gated profile (the gate + the G-SYNC override), never more
+inline constexpr uint32_t kNvIds[4] = { kNvVrrModeId, kNvVrrRequestId, kNvVrrAppOverrideId, kNvVrrGateId };
+inline constexpr uint32_t kNvWrittenOf[4] = { kNvWritten, kNvWritten, kNvAppOverrideWritten, kNvGateWritten };
+inline constexpr size_t kNvElevatedFirst = 2, kNvElevatedCount = 2;
 // the Windows players the NVIDIA writer looks at (moved from filter/src/PushMpcExtras.h; each is a row of kPlayers)
 inline const wchar_t* const kNvPlayers[] = { L"mpc-hc64.exe", L"mpc-be64.exe", L"PotPlayerMini64.exe", L"mpv.exe", L"mpvnet.exe", L"vlc.exe" };
 // after the save: the player's values read back, the global values before and after (-1: none); empty = as meant
@@ -499,6 +503,7 @@ inline NvRegVals EncodeRecord(const NvRestoreRecord& r)
     v.push_back({ Hex8(kNvVrrModeId), EncodeOld(r.mode) });
     v.push_back({ Hex8(kNvVrrRequestId), EncodeOld(r.request) });
     v.push_back({ Hex8(kNvVrrAppOverrideId), EncodeOld(r.appOverride) });
+    if (r.gate.origin != OldOrigin::NotRecorded) v.push_back({ Hex8(kNvVrrGateId), EncodeOld(r.gate) });
     return v;
 }
 inline NvRestoreRecord DecodeRecord(const std::wstring& key, const NvRegVals& vals)
@@ -512,10 +517,19 @@ inline NvRestoreRecord DecodeRecord(const std::wstring& key, const NvRegVals& va
     r.mode = DecodeOld(get(Hex8(kNvVrrModeId)));
     r.request = DecodeOld(get(Hex8(kNvVrrRequestId)));
     r.appOverride = DecodeOld(get(Hex8(kNvVrrAppOverrideId)));
+    const NvRegVal g = get(Hex8(kNvVrrGateId));
+    if (g.present) r.gate = DecodeOld(g);   // missing: not recorded (records from the non-elevated path and older builds)
     return r;
 }
 inline OldValue OldFrom(const NvRead& r) { return !r.own ? OldValue{} : OldValue{ r.isNvidiaDefault ? OldOrigin::NvidiaDefault : OldOrigin::UserSet, r.value }; }
 inline std::wstring NvOwnProfileName(const std::wstring& exe) { return L"PushMPC " + exe; }
+// the profile's current values into a record (gate too only for the elevated step's record)
+inline void RecordOld(NvDrsIo& io, void* prof, NvRestoreRecord& r, bool gate)
+{
+    NvRead m, q, o, g; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q); io.Read(prof, kNvVrrAppOverrideId, o);
+    r.mode = OldFrom(m); r.request = OldFrom(q); r.appOverride = OldFrom(o);
+    if (gate) { io.Read(prof, kNvVrrGateId, g); r.gate = OldFrom(g); }
+}
 inline NvApplyResult ApplyNv(NvDrsIo& io, NvBackupStore& st, const std::vector<NvTarget>& targets)
 {
     NvApplyResult out;
@@ -541,10 +555,7 @@ inline NvApplyResult ApplyNv(NvDrsIo& io, NvBackupStore& st, const std::vector<N
         // the first record wins: this profile's, or an older per-exe one for this exe
         if (!hasKey(name) && !hasKey(exe)) {
             NvRestoreRecord r; r.profileName = name; r.exe = exe; r.created = plan.kind == NvPlanKind::CreateOwn;
-            if (prof) {
-                NvRead m, q, o; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q); io.Read(prof, kNvVrrAppOverrideId, o);
-                r.mode = OldFrom(m); r.request = OldFrom(q); r.appOverride = OldFrom(o);
-            }
+            if (prof) RecordOld(io, prof, r, false);
             if (!st.Save(name, r)) { out.errors.push_back(exe + L": the backup could not be saved"); continue; }
             keys.push_back(name);
         }
@@ -583,10 +594,11 @@ inline bool RestoreNv(NvDrsIo& io, NvBackupStore& st, std::vector<std::wstring>&
             if (settings <= ourVals && f.apps.size() <= 1) { ok = io.DeleteProfile(prof) && ok; continue; }
             kept.push_back(r.exe + L" (PushMPC's profile has other settings now)");
         }
-        const OldValue olds[] = { r.created ? OldValue{} : r.mode, r.created ? OldValue{} : r.request, r.created ? OldValue{} : r.appOverride };
-        const int cur[] = { cm, cq, co };
+        NvRead g; io.Read(prof, kNvVrrGateId, g);
+        const OldValue olds[] = { r.created ? OldValue{} : r.mode, r.created ? OldValue{} : r.request, r.created ? OldValue{} : r.appOverride, r.gate };
+        const int cur[] = { cm, cq, co, g.own ? int(g.value) : -1 };
         bool changed = false;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             switch (RestoreStep(olds[i], cur[i], kNvWrittenOf[i])) {
             case NvRestoreStep::Delete: ok = io.Delete(prof, kNvIds[i]) && ok; break;
             case NvRestoreStep::SetOld: ok = io.Set(prof, kNvIds[i], olds[i].value) && ok; break;
@@ -618,6 +630,90 @@ inline int StateNv(NvDrsIo& io, const std::vector<NvTarget>& targets, const std:
         if (!g.own || g.Scope() != 2) state = 0;   // its own 2 / 2, no override blocking it (e.g. NVIDIA's FORCE_OFF)
     }
     return sawHost ? state : 0;   // the host not among the targets: not known to be set
+}
+
+// ------------------------------------------------------------------------------------------------ NVIDIA elevated step (route 1)
+// NVIDIA's gated profile (Gated plan) needs one elevated write: only the elevated set of kNvIds, nothing else. The app asks
+// the user first (one OK per profile; the record holding the gate is that OK, remembered), records the old values in the
+// user's own backup BEFORE the step (non-elevated: the elevated side may run under another account's HKCU, and after the
+// write 10A879CF reads as an own value, losing its NVIDIA-default origin), then starts the step ("runas", exit code below).
+// The step itself reads no record: apply needs NVIDIA's profile still gated; restore puts back NVIDIA's default for each id
+// of the set that still holds our value (a value the user changed since is left).
+enum class NvElevOp : uint8_t { Apply, Restore };
+enum NvElevRc : int { kElevOk = 0, kElevBadArgs = 2, kElevNoDriver = 3, kElevNoProfile = 4, kElevNotGated = 5, kElevRefused = 6,
+                      kElevSaveFailed = 7, kElevVerifyFailed = 8, kElevStartFailed = 9, kElevDeclined = 1223 /* ERROR_CANCELLED from ShellExecuteEx */ };
+// the step's argv: op + one known player exe (ids and values are fixed here, never taken from the command line)
+inline bool NvElevArgs(const std::wstring& op, const std::wstring& exe, NvElevOp& o)
+{
+    if (op == L"apply") o = NvElevOp::Apply; else if (op == L"restore") o = NvElevOp::Restore; else return false;
+    for (const wchar_t* e : kNvPlayers) if (IEq(e, exe)) return FindByExe(exe) != nullptr;
+    return false;
+}
+// the write (session one); NvElevCheck reads back in a fresh session (the driver's saved state)
+inline int NvElevated(NvDrsIo& io, NvElevOp op, const std::wstring& exe)
+{
+    void* prof = io.Find(exe);
+    NvProfileFacts f; uint32_t settings = 0;
+    if (!prof || !NvFacts(io, prof, f, settings) || !f.found) return kElevNoProfile;
+    if (!f.predefined || f.isGlobalOrBase) return kElevNotGated;   // only NVIDIA's own profile is ever written here
+    if (op == NvElevOp::Apply && !f.gated) return kElevNotGated;
+    for (size_t i = kNvElevatedFirst; i < kNvElevatedFirst + kNvElevatedCount; ++i) {
+        if (op == NvElevOp::Apply) { if (!io.Set(prof, kNvIds[i], kNvWrittenOf[i])) return kElevRefused; continue; }
+        NvRead r;
+        if (io.Read(prof, kNvIds[i], r) && r.own && !r.isNvidiaDefault && r.value == kNvWrittenOf[i] && !io.RestoreDefault(prof, kNvIds[i])) return kElevRefused;
+    }
+    return io.Save() ? kElevOk : kElevSaveFailed;
+}
+inline int NvElevCheck(NvDrsIo& io, NvElevOp op, const std::wstring& exe)
+{
+    void* prof = io.Find(exe);
+    NvProfileFacts f; uint32_t settings = 0;
+    if (!prof || !NvFacts(io, prof, f, settings) || !f.found) return kElevNoProfile;
+    NvRead g, o; io.Read(prof, kNvVrrGateId, g); io.Read(prof, kNvVrrAppOverrideId, o);
+    const bool ours = g.own && g.value == kNvGateWritten && o.own && o.value == kNvAppOverrideWritten;
+    return op == NvElevOp::Apply ? (ours ? kElevOk : kElevVerifyFailed) : (f.gated ? kElevOk : kElevVerifyFailed);
+}
+// the caller's record before the apply step (non-elevated): the profile's record (an existing one keeps its values and
+// gains the gate); false: not NVIDIA's gated profile or not saved
+inline bool NvRecordGated(NvDrsIo& io, NvBackupStore& st, const std::wstring& exe)
+{
+    void* prof = io.Find(exe);
+    NvProfileFacts f; uint32_t settings = 0;
+    if (!prof || !NvFacts(io, prof, f, settings) || !f.gated) return false;
+    NvRestoreRecord r;
+    if (!st.Load(f.profileName, r)) { r = {}; r.profileName = f.profileName; r.exe = exe; RecordOld(io, prof, r, true); }
+    else if (r.gate.origin == OldOrigin::NotRecorded) { NvRead g, o; io.Read(prof, kNvVrrGateId, g); io.Read(prof, kNvVrrAppOverrideId, o); r.gate = OldFrom(g); r.appOverride = OldFrom(o); }
+    return st.Save(f.profileName, r);
+}
+// records whose restore needs the elevated step (their gate was written); after it succeeded, NvElevDone marks the
+// elevated set restored so the non-elevated RestoreNv puts back the rest and clears the record
+inline std::vector<std::wstring> NvElevatedRestores(NvBackupStore& st)
+{
+    std::vector<std::wstring> exes; NvRestoreRecord r;
+    for (const auto& k : st.Keys()) if (st.Load(k, r) && r.gate.origin != OldOrigin::NotRecorded) exes.push_back(r.exe);
+    return exes;
+}
+inline bool NvElevDone(NvBackupStore& st, const std::wstring& exe)
+{
+    NvRestoreRecord r;
+    for (const auto& k : st.Keys())
+        if (st.Load(k, r) && IEq(r.exe, exe)) { r.gate = r.appOverride = { OldOrigin::NotRecorded, 0 }; return st.Save(k, r); }
+    return false;
+}
+// the step's result in plain words for the app (rc: the step's exit code, or kElevDeclined / kElevStartFailed from the start)
+inline std::wstring NvElevText(int rc, NvElevOp op)
+{
+    const bool on = op == NvElevOp::Apply;
+    switch (rc) {
+    case kElevOk: return on ? L"G-SYNC is allowed for this player now. Restart the player to use it." : L"NVIDIA's settings for this player are back as they were.";
+    case kElevDeclined: return on ? L"Nothing was changed: Windows' permission was not given." : L"NVIDIA's settings were not put back: Windows' permission was not given. PushMPC asks again next time.";
+    case kElevNotGated: return on ? L"Nothing to change: NVIDIA's settings no longer block G-SYNC for this player." : L"Nothing to put back.";
+    case kElevNoDriver: return L"The NVIDIA driver could not be reached. Nothing was changed.";
+    case kElevNoProfile: return L"NVIDIA has no settings for this player. Nothing was changed.";
+    case kElevRefused: case kElevSaveFailed: return L"The NVIDIA driver refused the change. Nothing was changed.";
+    case kElevVerifyFailed: return L"The NVIDIA driver did not keep the change. Try again after a restart.";
+    default: return L"The change could not be started. Nothing was changed.";
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ renderer video processor
