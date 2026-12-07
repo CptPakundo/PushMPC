@@ -2985,9 +2985,12 @@ struct PushCore {
     // this graph will run the source repair (decided before the build: the graph is then built at k)
     bool repairPlanned() const {
         if (!heldRoute() || !heldEligible || repairEnvOff()) return false;
-        // P832: native VFG only (RTX 20 / GTX run DirectML VFG: no NvVFX span stream there)
-        return (tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family)) || veyra::pushflow::runtimeInstalled(runtimeDir) || midStreamPossible();
+        return vfgSpanStream() || veyra::pushflow::runtimeInstalled(runtimeDir) || midStreamPossible();
     }
+    // the span stream is NVIDIA VFG's when this graph runs native VFG (tryFg = the running method of the fallback chain; the
+    // repair needs FG on: at FG off tryFg is none and neither the repair nor its stream runs); P832: RTX 20 / GTX run
+    // DirectML VFG, no NvVFX span stream there
+    bool vfgSpanStream() const { return tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family); }
     // a midpoint span stream can start: AMD FRC on an AMD GPU with the AMF runtime, else FSR 3.1's pair call
     bool midStreamPossible() const {
         if (ctx.adapter().vendorId == 0x1002 && veyra::gfx::AmfFrcBackend::runtimeInstalled()) return true;
@@ -3162,6 +3165,12 @@ struct PushCore {
         // is not set here: one motion rule (logic/auto/motion.h) names it below, once SR and NR are known
         uint32_t cap = PUSHCORE_MAX_MULTIPLIER;   // VFG
         switch (tryFg) {
+        case PUSHCORE_FG_NONE:
+            // FG off: nothing starts (enableFg off). The engine still needs a backend value: VFG, which reads no optical flow
+            // (motionUsesFlow) and is the FG-off row of the default method, so every saved method gives that same graph
+            s.frameGenerationBackend = FrameGenerationBackend::Vfg;
+            cap = 1;
+            break;
         case PUSHCORE_FG_DLSSG:
             // DLSS-G on video: it estimates motion itself (either flow gives it the same picture), the refined motion kept;
             // MFG up to 6x (native on RTX 50, AdaMfgUnlock on RTX 40, AmpereMfgUnlock / DlssgTransfusion on RTX 30, all automatic)
@@ -3390,7 +3399,9 @@ struct PushCore {
             f.fg = mo::activeFg(tryFg, s.multiplier);
             f.temporalSr = s.sr && (runSr == PUSHCORE_SR_METHOD_FSR || runSr == PUSHCORE_SR_METHOD_XESS);
             f.nrTemporal = s.nr && s.nrTemporal;   // NR at the engine's own extent (0)
-            f.guardFlow = guardFlowMode() == 1;    // mode 2 (calibration) is applied after the rule, on the graph
+            // the guard reads flow only beside the graph's own FG (EnhanceGraph.cpp guardFlow_ needs fgEnabled_): at FG off (VPL:
+            // graph at 1x) it reads none, whatever is wanted. Mode 2 (calibration) is applied after the rule, on the graph
+            f.guardFlow = guardFlowMode() == 1 && f.fg != PUSHCORE_FG_NONE;
             const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height, fw = guardFlowWidth();
             if (srcW > fw) { f.guardW = fw; f.guardH = std::max(64u, ((srcH * fw / srcW) + 1u) & ~1u); }
             const mo::Plan plan = mo::decide(mo::needs(f), mo::Caps{ nvidia }, mo::m2bPrior());
@@ -3719,7 +3730,7 @@ struct PushCore {
     std::vector<std::pair<uint32_t, uint32_t>> fallbackChain() const {
         std::vector<std::pair<uint32_t, uint32_t>> c;
         const uint32_t m = std::clamp<uint32_t>(settings.multiplier, 1, PUSHCORE_MAX_MULTIPLIER);
-        if (m < 2) { c.push_back({settings.fgBackend, PUSHCORE_MAX_MULTIPLIER}); return c; }
+        if (m < 2) { c.push_back({pm::motion::activeFg(settings.fgBackend, m), 1}); return c; }   // FG off: no method, nothing to fall back from
         const bool nvidia = ctx.adapter().vendorId == 0x10DE, amd = ctx.adapter().vendorId == 0x1002;
         auto add = [&](uint32_t b, uint32_t cap) {
             // P633: DirectML VFG on AMD / Intel / other; P832: and on NVIDIA without native VFG (RTX 20, GTX)
@@ -5842,8 +5853,7 @@ struct PushCore {
         // round 8: the quick-start graph never arms the route (HeldFrames.h RouteArmed), so it never repairs: no span stream
         // (a second VFG effect at the source size, at 4K behind the driver's VSR) in its open, its build or its memory
         if (quickGraph) { veyra::log::info("pushcore", "source repair off on the quick-start graph (the held-frame route never arms here; the full graph has it)"); return; }
-        // tryFg: what this graph runs (runFg is set after the build); P832: native VFG only (RTX 20 / GTX run DirectML VFG, PushFlow's stream as on AMD)
-        bool useVfg = tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family);
+        bool useVfg = vfgSpanStream();   // else PushFlow's stream, or a midpoint stream (RTX 20 / GTX as on AMD)
         // PUSHMPC_SPAN_STREAM=fsr | frc (tests: a midpoint stream on any GPU) or flow (PushFlow where VFG would run)
         const char* force = std::getenv("PUSHMPC_SPAN_STREAM");
         const std::string forced = force ? force : "";
