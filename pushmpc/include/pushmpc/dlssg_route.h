@@ -75,7 +75,7 @@ inline DlssgRouteChoice ChooseDlssgRoute(const DlssgRouteInputs& in)
 }
 
 // ---- the stored records ----
-inline std::wstring DlssgRoutePath(DlssgRoute r) { return RegBase() + L"\\DlssgRoute\\" + DlssgRouteName(r); }
+inline std::wstring DlssgRoutePath(DlssgRoute r) { return pm::RegKey(pm::names::kRegSubDlssgRoute) + L"\\" + DlssgRouteName(r); }
 inline DWORD RegDword(HKEY k, const wchar_t* name)
 {
     DWORD v = 0, sz = sizeof(v), type = 0;

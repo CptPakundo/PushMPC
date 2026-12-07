@@ -168,7 +168,7 @@ int64_t PropRange(const VSMap* m, const VSAPI* a, bool* present)
 std::wstring RegFilterStr(const wchar_t* name)
 {
     HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Filter", 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubFilter).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
     std::wstring v = pm::RegReadStr(k, name);
     RegCloseKey(k);
     return v;

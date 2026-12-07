@@ -59,7 +59,7 @@ bool DirExists(const std::wstring& d) { const DWORD a = GetFileAttributesW(d.c_s
 std::wstring RegFilterStr(const wchar_t* name)
 {
     wchar_t buf[1024] = {}; DWORD size = sizeof(buf) - sizeof(wchar_t), type = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Filter", name, RRF_RT_REG_SZ, &type, buf, &size) != ERROR_SUCCESS) return {};
+    if (RegGetValueW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubFilter).c_str(), name, RRF_RT_REG_SZ, &type, buf, &size) != ERROR_SUCCESS) return {};
     return buf;
 }
 std::wstring LocalAppData() { wchar_t b[MAX_PATH] = {}; return GetEnvironmentVariableW(L"LOCALAPPDATA", b, MAX_PATH) ? b : L""; }

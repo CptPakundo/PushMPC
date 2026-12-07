@@ -251,7 +251,7 @@ inline void WriteUpdatePrefs(bool enabled, const std::wstring& channel)
     RegSetValueExW(k, L"Channel", 0, REG_SZ, (const BYTE*)channel.c_str(), DWORD((channel.size() + 1) * 2));
     RegCloseKey(k);
 }
-inline std::wstring UpdaterPath(const std::wstring& localAppData) { return localAppData + L"\\PushMPC\\PushMpcUpdater.exe"; }
+inline std::wstring UpdaterPath(const std::wstring& localAppData) { return pm::DataRootWin(localAppData) + L"\\" + pm::names::kUpdaterExe; }
 // detached, below-normal priority, no window; false when the updater is not installed. --parent-pid: the updater
 // stops (a download is cancelled, no install starts) when this player process exits, so nothing keeps running or
 // downloading once the player is closed.

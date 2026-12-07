@@ -45,7 +45,7 @@ namespace {
 // ------------------------------------------------------------------ options and output
 struct Options {
     std::wstring command;
-    std::wstring installDir, regKey = kUpdateKey, feed, channel, releasesApi = kRepoApiReleases;
+    std::wstring installDir, regKey = UpdateKeyDefault(), feed, channel, releasesApi = kRepoApiReleases;
     std::wstring arg1, arg2;
     bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false;
     DWORD parentPid = 0;
@@ -927,7 +927,7 @@ void Usage() {
         L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task | --sync-task\r\n"
         L"  options: --force (ignore the 24 h limit and a failed version), --channel Stable|Beta, --feed <url|file|folder>,\r\n"
         L"           --install-dir <dir>, --reg-key <HKCU subkey>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
-        L"  status:  HKCU\\Software\\PushMPC\\Update (LastCheck, Status, AvailableVersion, Message)");
+        L"  status:  HKCU\\" + RegKey(names::kRegSubUpdate) + L" (LastCheck, Status, AvailableVersion, Message)");
 }
 bool Parse(int argc, wchar_t** argv) {
     for (int i = 1; i < argc; i++) {

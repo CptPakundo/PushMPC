@@ -73,10 +73,10 @@ inline UnlockMode ReadUnlockMode(Unlock u, std::wstring* source = nullptr)
     DWORD v = 0, sz = sizeof(v), type = 0;
     HKEY k = nullptr;
     UnlockMode m = UnlockMode::Auto;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, (RegBase() + L"\\Unlocks").c_str(), 0, KEY_READ, &k) == ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubUnlocks).c_str(), 0, KEY_READ, &k) == ERROR_SUCCESS) {
         if (RegQueryValueExW(k, UnlockName(u), nullptr, &type, reinterpret_cast<BYTE*>(&v), &sz) == ERROR_SUCCESS && type == REG_DWORD) {
             m = v == 0 ? UnlockMode::Off : UnlockMode::On;
-            if (source) *source = std::wstring(L"HKCU\\") + pm::names::kRegRoot + L"\\Unlocks\\" + UnlockName(u) + (v == 0 ? L" = 0" : L" = 1");
+            if (source) *source = std::wstring(L"HKCU\\") + pm::names::kRegRoot + L"\\" + pm::names::kRegSubUnlocks + L"\\" + UnlockName(u) + (v == 0 ? L" = 0" : L" = 1");
         }
         RegCloseKey(k);
     }
@@ -111,7 +111,7 @@ inline SelfTest ReadSelfTest(Unlock u, const std::wstring& key)
 {
     SelfTest t; t.key = key;
     HKEY k = nullptr;
-    const std::wstring path = RegBase() + L"\\SelfTest\\" + UnlockName(u);
+    const std::wstring path = pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + UnlockName(u);
     if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return t;
     t.stored = RegStr(k, L"Key");
     if (t.stored == key) {
@@ -147,7 +147,7 @@ inline std::wstring PortSelfTestDropWhy(const SelfTest& t, const std::wstring& a
 inline bool WriteSelfTest(Unlock u, const std::wstring& key, bool passed, const std::wstring& reason)
 {
     HKEY k = nullptr;
-    const std::wstring path = RegBase() + L"\\SelfTest\\" + UnlockName(u);
+    const std::wstring path = pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + UnlockName(u);
     if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
     SYSTEMTIME st; GetSystemTime(&st);
     wchar_t when[32]; swprintf_s(when, L"%04u-%02u-%02uT%02u:%02u:%02uZ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);

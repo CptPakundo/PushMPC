@@ -536,7 +536,7 @@ pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t d
 // Crash guard for the port's self-test: the value "Running" (the adapter + driver key) is set while a self-test graph
 // runs and cleared when it records a result or closes cleanly. Found at the next open, the earlier attempt ended the
 // player process (crash or kill): that counts as a failed self-test, so a crashing port is never tried twice.
-std::wstring portSelfTestPath(pmu::Unlock u) { return pmu::RegBase() + L"\\SelfTest\\" + pmu::UnlockName(u); }
+std::wstring portSelfTestPath(pmu::Unlock u) { return pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + pmu::UnlockName(u); }
 std::wstring portRunningKey(pmu::Unlock u) {
     HKEY k = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, portSelfTestPath(u).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};

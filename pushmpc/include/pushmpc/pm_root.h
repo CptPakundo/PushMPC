@@ -24,4 +24,12 @@ inline std::wstring RegKey(const std::wstring& sub) { return Root() + L"\\" + su
 // the root is the shipped default (not redirected by a test)
 inline bool RootIsDefault() { return Root() == names::kRegRoot; }
 
+// the Windows data root under a given %LOCALAPPDATA% (names::kDataRootWin = "%LOCALAPPDATA%\<folder>": <la>\<folder>)
+inline std::wstring DataRootWin(const std::wstring& localAppData)
+{
+    const std::wstring v = names::kDataRootWin;
+    const size_t p = v.find(L'\\');
+    return localAppData + L"\\" + (p == std::wstring::npos ? v : v.substr(p + 1));
+}
+
 }  // namespace pm

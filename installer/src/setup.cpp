@@ -43,7 +43,7 @@ struct Options {
 
 std::wstring g_installDir;
 std::wstring AppsKey() { return opt.sandbox ? std::wstring(kUninstallKey) + L"-Sandbox" : std::wstring(kUninstallKey); }
-std::wstring UpdateKey() { return opt.sandbox ? L"Software\\PushMPC-Sandbox\\Update" : kUpdateKey; }
+std::wstring UpdateKey() { return opt.sandbox ? std::wstring(names::kRegRoot) + L"-Sandbox\\" + names::kRegSubUpdate : UpdateKeyDefault(); }
 
 // ------------------------------------------------------------------ the payload: "PMPAYLD1", count, {len, path, size, bytes}...
 struct Payload {

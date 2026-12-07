@@ -198,7 +198,7 @@ inline void FitCore(PushCoreSettings& p, uint32_t features)
 inline void LoadLearned(pm::Costs& c, const std::wstring& gpuName)
 {
     HKEY k = nullptr;
-    if (gpuName.empty() || RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Learned", 0, KEY_READ, &k) != ERROR_SUCCESS) return;
+    if (gpuName.empty() || RegOpenKeyExW(HKEY_CURRENT_USER, pm::RegKey(pm::names::kRegSubLearned).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return;
     if (pm::RegReadStr(k, L"Gpu") == gpuName && pm::RegReadStr(k, L"Model") == pm::learned::kModel) {
         auto num = [&](const std::wstring& n, double& v, bool* flag, double lo, double hi) {
             const std::wstring s = pm::RegReadStr(k, n.c_str());
