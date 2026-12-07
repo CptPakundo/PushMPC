@@ -103,8 +103,9 @@ try:
     shutil.copy(EXE, INS)   # an install has it at its root (the script runs that one)
     for case, ver, units, bad, mode, rc, after, status, failed, logs in CASES:
         fd = feed(ver, units, bad)
-        if mode != 'script': expect(case, 'download exit 0', upd('--download', fd) == 0)
         pj = os.path.join(INS, 'pending.json')
+        if mode != 'script':   # a BOM in front, as older installer scripts wrote pending.json
+            expect(case, 'download exit 0', upd('--download', fd) == 0); write(pj, b'\xef\xbb\xbf' + open(pj, 'rb').read())
         pkg = os.path.join(INS, 'download', 'plexnative-cache.bin'); write(pkg, b'cache')
         subprocess.run(['reg', 'add', 'HKCU\\' + KEY + r'\Failed', '/v', 'plexnative', '/d', 'stale', '/f'], capture_output=True)
         if mode == 'tamper':

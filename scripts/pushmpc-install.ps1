@@ -3171,9 +3171,9 @@ function Swap-Component([string]$name, [string]$src) {
 # in unit order, the self-tests, rollback on failure). It moves each staged folder, so one outside staging\ is copied
 # there first. Returns its exit code: 0 installed, 2 in use or not yet (pending.json stays), else failed (Fail).
 function Invoke-UpdaterApply([object[]]$entries) {
+    if ($DryRun) { Dry "would put $(($entries | ForEach-Object name) -join ', ') in pending.json and run PushMpcUpdater.exe --apply"; return -1 }
     $tool = @((Join-Path $InstallDir 'PushMpcUpdater.exe'), (Join-Path $InstallDir 'filter\PushMpcUpdater.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $tool) { Fail 'PushMpcUpdater.exe is not installed: run Setup again to repair PushMPC.' }
-    if ($DryRun) { Dry "would put $(($entries | ForEach-Object name) -join ', ') in pending.json and run $tool --apply"; return -1 }
     $stg = [IO.Path]::GetFullPath((Join-Path $InstallDir 'staging'))
     foreach ($e in $entries) {
         if (-not ([IO.Path]::GetFullPath($e.staging) + '\').StartsWith("$stg\", [StringComparison]::OrdinalIgnoreCase)) {
