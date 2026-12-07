@@ -3414,7 +3414,7 @@ private:
     std::atomic<double> m_convMs = -1.0;
     void ItmLimit(ID3D11ShaderResourceView* srv, CD3D11Sample* s, bool real, bool hdrIn);
     void ConvBegin(); void ConvEnd();
-    uint32_t m_fgRun = PUSHCORE_FG_NONE, m_srRun = 0; bool m_cutGuardRun = false; std::wstring m_fgRunNote;   // what pushcore runs
+    uint32_t m_fgRun = PUSHCORE_FG_NONE, m_srRun = PUSHCORE_SR_METHOD_NONE; bool m_cutGuardRun = false; std::wstring m_fgRunNote;   // what pushcore runs
     uint32_t m_subtitleState = 0, m_subtitlePixels = 0;   // PushFPS Subtitle Hold as pushcore reports it (PushCoreStats)
     uint32_t m_hudState = 0, m_hudPixels = 0;             // Live HUD Lock ("Steady logos") as pushcore reports it (PushCoreStats)
     // Animation Auto from the picture only: ContentDetect's class (fed on the streaming thread from every input sample)
@@ -7503,10 +7503,13 @@ void CPushMpcFilter::AutoLoop()
                 const pm::FgMethod rm = MethodOf(m_fgRun);
                 const int rq = rm == pm::FgMethod::PushFlow ? int(applied.fgTier) : rm == pm::FgMethod::Dlssg ? (applied.fgLite ? pm::kDlssgLiteQ : 0) : int(applied.vfgQuality);
                 if (applied.multiplier >= 2 && KnownFg(m_fgRun)) osd += std::format(L" \u00B7 {}x {}", applied.multiplier, pm::QualityName(rm, rq));
-                if (c.sr) osd += c.srMethod == pm::Upscaler::Rtx ? std::format(L" \u00B7 VSR {}", c.srLevel)
-                               : c.srMethod == pm::Upscaler::Anime && c.animeModel >= 0 ? std::wstring(L" \u00B7 ") + pm::AnimeSrModel(c.animeModel).label
-                               : std::wstring(c.srMethod == pm::Upscaler::Fsr ? L" \u00B7 FSR" : c.srMethod == pm::Upscaler::Xess ? L" \u00B7 XeSS"
-                                              : c.srMethod == pm::Upscaler::IntelVsr ? L" \u00B7 Intel VSR" : L" \u00B7 NIS");
+                // the upscaler that runs (PushCoreStats.srMethod): none (255) and a plain resize (7) name nothing
+                const pm::Upscaler ru = pm::UpscalerOfCore(m_srRun); const int am = m_animeSrModelNow.load();
+                if (m_srRun <= PUSHCORE_SR_METHOD_PMML && (ru != pm::Upscaler::Anime || am >= 0))
+                    osd += ru == pm::Upscaler::Rtx ? std::format(L" \u00B7 VSR {}", applied.srQuality)
+                         : ru == pm::Upscaler::Anime ? std::wstring(L" \u00B7 ") + pm::AnimeSrModel(am).label
+                         : std::wstring(ru == pm::Upscaler::Fsr ? L" \u00B7 FSR" : ru == pm::Upscaler::Xess ? L" \u00B7 XeSS"
+                                        : ru == pm::Upscaler::IntelVsr ? L" \u00B7 Intel VSR" : L" \u00B7 NIS");
                 osd += std::format(L" \u00B7 {:.0f} fps", fps);
                 if (c.hdr) osd += L" \u00B7 SDR\u2192HDR";
                 if (d.vrr) osd += L" \u00B7 VRR";
