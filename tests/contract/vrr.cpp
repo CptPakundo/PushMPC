@@ -10,26 +10,35 @@ using namespace pm::vrr;
 namespace vrr = pm::vrr;
 
 namespace {
-struct FP { std::wstring name; bool predefined = false, global = false; std::vector<std::wstring> apps; std::map<uint32_t, NvRead> vals; std::map<uint32_t, uint32_t> defs; };
+// one fake driver for every row; admin = false: the gate is refused as NVAPI does non-elevated (-137, R8/R9)
+struct FP { std::wstring name; bool predefined = false, global = false, alive = true; std::vector<std::wstring> apps; std::map<uint32_t, NvRead> vals; std::map<uint32_t, uint32_t> defs; uint32_t extra = 0; };
 struct Fake : NvDrsIo {
-    std::list<FP> ps; int sets = 0, saves = 0;
+    std::list<FP> ps; int creates = 0, restoreDefaults = 0, saves = 0, deletesProfile = 0, sets = 0; bool facts = true, findGlobal = false, admin = true; std::wstring unreadable;
     FP* add(FP p) { ps.push_back(std::move(p)); return &ps.back(); }
-    void* Find(const std::wstring& exe) override { for (auto& p : ps) if (!p.global) for (auto& a : p.apps) if (AppIsExe(a, exe)) return &p; return nullptr; }
-    bool Facts(void* h, NvProfileFacts& f, uint32_t& s) override { auto* p = (FP*)h; f.predefined = p->predefined; f.isGlobalOrBase = p->global; f.profileName = p->name; f.apps = p->apps; s = uint32_t(p->vals.size()); return true; }
+    bool denied(uint32_t id) const { return !admin && id == kNvVrrGateId; }
+    void* Find(const std::wstring& exe) override { for (auto& p : ps) if (p.alive && (!p.global || findGlobal)) for (auto& a : p.apps) if (AppIsExe(a, exe)) return &p; return nullptr; }
+    bool Facts(void* h, NvProfileFacts& f, uint32_t& s) override { auto* p = (FP*)h; if (!facts || p->name == unreadable) return false; f.predefined = p->predefined; f.isGlobalOrBase = p->global; f.profileName = p->name; f.apps = p->apps; s = uint32_t(p->vals.size()) + p->extra; return true; }
     bool Read(void* h, uint32_t id, NvRead& r) override { auto* p = (FP*)h; auto it = p->vals.find(id); r = it == p->vals.end() ? NvRead{} : it->second; return true; }
-    bool Set(void* h, uint32_t id, uint32_t v) override { ++sets; ((FP*)h)->vals[id] = NvRead{ true, false, v }; return true; }
-    bool Delete(void* h, uint32_t id) override { ((FP*)h)->vals.erase(id); return true; }
-    bool RestoreDefault(void* h, uint32_t id) override { auto* p = (FP*)h; const auto d = p->defs.find(id); p->vals[id] = NvRead{ true, true, d == p->defs.end() ? 1u : d->second }; return true; }
-    void* Create(const std::wstring& n, const std::wstring& a) override { FP p; p.name = n; p.apps = { a }; return add(p); }
-    bool DeleteProfile(void*) override { return true; }
+    bool Set(void* h, uint32_t id, uint32_t v) override { if (denied(id)) return false; ++sets; ((FP*)h)->vals[id] = NvRead{ true, false, v }; return true; }
+    bool Delete(void* h, uint32_t id) override { if (denied(id)) return false; ((FP*)h)->vals.erase(id); return true; }
+    bool RestoreDefault(void* h, uint32_t id) override { if (denied(id)) return false; ++restoreDefaults; auto* p = (FP*)h; const auto d = p->defs.find(id); p->vals[id] = NvRead{ true, true, d == p->defs.end() ? 1u : d->second }; return true; }
+    void* Create(const std::wstring& n, const std::wstring& a) override { ++creates; FP p; p.name = n; p.apps = { a }; return add(p); }
+    bool DeleteProfile(void* h) override { ++deletesProfile; ((FP*)h)->alive = false; return true; }
     bool Save() override { ++saves; return true; }
 };
+// the backup store as the registry keeps it: Save overwrites the encoded values (never deletes one), m = what Load decodes
 struct Store : NvBackupStore {
-    std::map<std::wstring, NvRestoreRecord> m;
+    std::map<std::wstring, NvRestoreRecord> m; std::map<std::wstring, std::map<std::wstring, NvRegVal>> raw; int saves = 0;
     std::vector<std::wstring> Keys() override { std::vector<std::wstring> k; for (auto& [x, y] : m) k.push_back(x); return k; }
     bool Load(const std::wstring& k, NvRestoreRecord& r) override { auto it = m.find(k); if (it == m.end()) return false; r = it->second; return true; }
-    bool Save(const std::wstring& k, const NvRestoreRecord& r) override { m[k] = r; return true; }
-    void Clear() override { m.clear(); }
+    bool Save(const std::wstring& k, const NvRestoreRecord& r) override
+    {
+        ++saves; auto& v = raw[k];
+        for (const auto& [n, x] : EncodeRecord(r)) v[n] = x;
+        m[k] = DecodeRecord(k, NvRegVals(v.begin(), v.end()));
+        return true;
+    }
+    bool Remove(const std::wstring& k) override { m.erase(k); raw.erase(k); return true; }
 };
 // NVIDIA's profile with FORCE_OFF as its default, and the gate 0x1077A11A of its own when gate >= 0
 FP Predefined(const wchar_t* name, std::vector<std::wstring> apps, int gate)
@@ -127,27 +136,6 @@ void MovedRows(logic_test::Counts& lt_counts_)
             CHECK(wYes.size() == 1 && wYes[0].perApp && wYes[0].action == FixAction::WriteAuto && wYes[0].key.find(L"\\MPC-HC\\") != std::wstring::npos
                   && wUnk.size() == 1 && !wUnk[0].perApp && wUnk[0].action == FixAction::PointOnly && kde.size() == 1 && kde[0].action == FixAction::AskOnce && kde[0].key == L"mpv" && wMpv.empty());
             // ---- VRR-R1b: the NVIDIA writer engine over a fake driver + fake backup store (no NVAPI, no registry) ----
-            struct FP { std::wstring name; bool predefined = false, global = false, alive = true; std::vector<std::wstring> apps; std::map<uint32_t, NvRead> vals; uint32_t extra = 0; };
-            struct Fake : NvDrsIo {
-                std::list<FP> ps; int creates = 0, restoreDefaults = 0, saves = 0, deletesProfile = 0, sets = 0; bool facts = true, findGlobal = false; std::wstring unreadable;
-                FP* add(FP p) { ps.push_back(std::move(p)); return &ps.back(); }
-                void* Find(const std::wstring& exe) override { for (auto& p : ps) if (p.alive && (!p.global || findGlobal)) for (auto& a : p.apps) if (AppIsExe(a, exe) || IEq(a, exe)) return &p; return nullptr; }
-                bool Facts(void* h, NvProfileFacts& f, uint32_t& s) override { auto* p = (FP*)h; if (!facts || p->name == unreadable) return false; f.predefined = p->predefined; f.isGlobalOrBase = p->global; f.profileName = p->name; f.apps = p->apps; s = uint32_t(p->vals.size()) + p->extra; return true; }
-                bool Read(void* h, uint32_t id, NvRead& r) override { auto* p = (FP*)h; auto it = p->vals.find(id); r = it == p->vals.end() ? NvRead{} : it->second; return true; }
-                bool Set(void* h, uint32_t id, uint32_t v) override { ++sets; ((FP*)h)->vals[id] = NvRead{ true, false, v }; return true; }
-                bool Delete(void* h, uint32_t id) override { ((FP*)h)->vals.erase(id); return true; }
-                bool RestoreDefault(void* h, uint32_t id) override { ++restoreDefaults; ((FP*)h)->vals[id] = NvRead{ true, true, 1 }; return true; }
-                void* Create(const std::wstring& n, const std::wstring& a) override { ++creates; FP p; p.name = n; p.apps = { a }; return add(p); }
-                bool DeleteProfile(void* h) override { ++deletesProfile; ((FP*)h)->alive = false; return true; }
-                bool Save() override { ++saves; return true; }
-            };
-            struct Store : NvBackupStore {
-                std::map<std::wstring, NvRestoreRecord> m; int saves = 0;
-                std::vector<std::wstring> Keys() override { std::vector<std::wstring> k; for (auto& [x, y] : m) k.push_back(x); return k; }
-                bool Load(const std::wstring& k, NvRestoreRecord& r) override { auto it = m.find(k); if (it == m.end()) return false; r = it->second; return true; }
-                bool Save(const std::wstring& k, const NvRestoreRecord& r) override { ++saves; m[k] = r; return true; }
-                void Clear() override { m.clear(); }
-            };
             const Player* pot = FindById(L"potplayer");
             auto world = [&](Fake& d) {
                 FP g; g.name = L"Base Profile"; g.global = true; g.vals[kNvVrrModeId] = { true, true, 1 }; g.vals[kNvVrrRequestId] = { true, true, 1 }; d.add(g);
@@ -375,7 +363,7 @@ LOGIC_MODULE(vrr)
         // the step's argv: apply / restore + a known player exe only
         CHECK(NvElevArgs(L"apply", x, op) && op == NvElevOp::Apply && NvElevArgs(L"restore", L"MPC-HC64.EXE", op) && op == NvElevOp::Restore
               && !NvElevArgs(L"apply", L"cmd.exe", op) && !NvElevArgs(L"set", x, op) && !NvElevArgs(L"apply", L"", op));
-        const bool rec = NvRecordGated(d, s, x);
+        NvPreRecord undo; const bool rec = NvRecordGated(d, s, x, undo);
         const NvRestoreRecord r0 = s.m.count(L"Media Player Classic") ? s.m[L"Media Player Classic"] : NvRestoreRecord{};
         const NvRestoreRecord back = DecodeRecord(L"Media Player Classic", EncodeRecord(r0));
         // record before the step, in the user's store: gate + override as NVIDIA defaults (restore = restore-default), round trip keeps the gate
@@ -388,9 +376,10 @@ LOGIC_MODULE(vrr)
         CHECK(w.written.size() == 1 && s.m.size() == 1 && s.m[L"Media Player Classic"].gate.origin == OldOrigin::NvidiaDefault && StateNv(d, tt, x) == 1);
         const std::vector<std::wstring> need = NvElevatedRestores(s);
         const int rs = NvElevated(d, NvElevOp::Restore, x), rsc = NvElevCheck(d, NvElevOp::Restore, x);
-        const bool done = NvElevDone(s, x);
+        const bool done = NvElevDone(s, x) && NvElevatedRestores(s).empty();
         std::vector<std::wstring> kept; const bool ok = RestoreNv(d, s, kept);
-        // restore: elevated set back to NVIDIA's defaults, then the rest; record cleared, profile as found
+        // restore (store kept as the registry keeps it): elevated set back to NVIDIA's defaults, then the rest; no leftover gate,
+        // no false "changed since", record removed, profile as found
         CHECK(need.size() == 1 && need[0] == x && rs == kElevOk && rsc == kElevOk && done && ok && kept.empty() && s.m.empty()
               && mpc->vals[kNvVrrGateId].isNvidiaDefault && mpc->vals[kNvVrrGateId].value == 0 && mpc->vals[kNvVrrAppOverrideId].isNvidiaDefault && mpc->vals[kNvVrrAppOverrideId].value == 1 && mpc->vals.size() == 2);
     }
@@ -398,8 +387,8 @@ LOGIC_MODULE(vrr)
         Fake d; Store s; FP* mpc = d.add(Predefined(L"Media Player Classic", { L"mpc-hc64.exe" }, 1));
         const std::vector<NvTarget> tt = { { hc, L"" } };
         ApplyNv(d, s, tt);
-        std::vector<std::wstring> kept;
-        const bool notGated = NvElevated(d, NvElevOp::Apply, L"mpc-hc64.exe") == kElevNotGated, noRecord = !NvRecordGated(d, s, L"mpc-hc64.exe");
+        std::vector<std::wstring> kept; NvPreRecord u;
+        const bool notGated = NvElevated(d, NvElevOp::Apply, L"mpc-hc64.exe") == kElevNotGated, noRecord = !NvRecordGated(d, s, L"mpc-hc64.exe", u);
         const bool noGateRec = s.m.size() == 1 && s.m.begin()->second.gate.origin == OldOrigin::NotRecorded && NvElevatedRestores(s).empty();
         const bool ok = RestoreNv(d, s, kept);
         // ungated NVIDIA profile (gate 1): no elevated step, no gate in the record, restore leaves the gate with no "changed since"
@@ -407,6 +396,21 @@ LOGIC_MODULE(vrr)
               && RestoreStep({ OldOrigin::NotRecorded, 0 }, 1, 1) == NvRestoreStep::Leave);
         // plain results: declined, refused and done are distinct texts
         CHECK(NvElevText(kElevDeclined, NvElevOp::Apply) != NvElevText(kElevRefused, NvElevOp::Apply) && NvElevText(kElevOk, NvElevOp::Apply) != NvElevText(kElevOk, NvElevOp::Restore));
+    }
+    {   // VRR-W2: apply only on a Gated plan; a declined step leaves no record; a pending gate never blocks the other records
+        Fake d; Store s; FP* mpc = d.add(Predefined(L"Media Player Classic", { L"mpc-hc64.exe", L"mpv.exe" }, 0));
+        NvPreRecord u;
+        // a shared-name row (mpv.exe) on NVIDIA's gated profile: no elevated write, no record
+        CHECK(NvElevated(d, NvElevOp::Apply, L"mpv.exe") == kElevNotGated && !NvRecordGated(d, s, L"mpv.exe", u) && d.sets == 0 && s.m.empty());
+        const bool pre = NvRecordGated(d, s, L"mpc-hc64.exe", u) && NvElevatedRestores(s).size() == 1;
+        // declined / failed apply: NvElevUndo puts the store back (nothing waits for a restore)
+        CHECK(pre && NvElevUndo(s, u) && s.m.empty() && s.raw.empty() && NvElevatedRestores(s).empty());
+        const std::vector<NvTarget> tb = { { FindById(L"mpc-be"), L"" } };
+        NvRecordGated(d, s, L"mpc-hc64.exe", u); NvElevated(d, NvElevOp::Apply, L"mpc-hc64.exe"); ApplyNv(d, s, tb);
+        d.admin = false; std::vector<std::wstring> kept;
+        const bool ok = RestoreNv(d, s, kept);
+        // elevated restore not done (declined): that record waits (kept), the other player's record is restored and removed
+        CHECK(ok && s.m.size() == 1 && s.m.count(L"Media Player Classic") && kept.size() == 1 && d.ps.back().alive == false && mpc->vals[kNvVrrGateId].value == 1);
     }
     MovedRows(lt_counts_);
 }

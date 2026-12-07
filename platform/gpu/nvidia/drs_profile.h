@@ -195,6 +195,13 @@ struct NvRegStore : vrr::NvBackupStore {
         RegCloseKey(k);
         return ok;
     }
-    void Clear() override { RegDeleteTreeW(HKEY_CURRENT_USER, NvBackupKey().c_str()); }
+    // one record; the NvBackup key goes too once empty (RegDeleteKeyW refuses a key with subkeys)
+    bool Remove(const std::wstring& key) override
+    {
+        if (key.empty() || key.find(L'\\') != std::wstring::npos) return false;   // one record, never the whole tree
+        const LSTATUS e = RegDeleteTreeW(HKEY_CURRENT_USER, (NvBackupKey() + L"\\" + key).c_str());
+        RegDeleteKeyW(HKEY_CURRENT_USER, NvBackupKey().c_str());
+        return e == ERROR_SUCCESS || e == ERROR_FILE_NOT_FOUND;
+    }
 };
 }  // namespace pm

@@ -8,6 +8,7 @@
 // The player table is the one list every per-app backend uses (NVIDIA profile, Windows per-program entry, Intel per-app
 // value, KDE window rule). The NVIDIA plan follows the driver's facts; the table's profile kind is only a prior.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -439,8 +440,8 @@ struct NvBackupStore {
     virtual ~NvBackupStore() = default;
     virtual std::vector<std::wstring> Keys() = 0;
     virtual bool Load(const std::wstring& key, NvRestoreRecord& r) = 0;   // old per-exe keys: r.exe = key, profileName empty
-    virtual bool Save(const std::wstring& key, const NvRestoreRecord& r) = 0;
-    virtual void Clear() = 0;
+    virtual bool Save(const std::wstring& key, const NvRestoreRecord& r) = 0;   // writes every value of EncodeRecord (overwrite only)
+    virtual bool Remove(const std::wstring& key) = 0;
 };
 struct NvTarget { const Player* p = nullptr; std::wstring ownPath; };
 // covered: players whose profile was already written for another player this run (counted as done, not "left alone")
@@ -472,13 +473,14 @@ inline NvRegVal EncodeOld(const OldValue& o)
     NvRegVal r; r.present = true;
     if (o.origin == OldOrigin::UserSet) { r.isDword = true; r.dword = o.value; }
     else if (o.origin == OldOrigin::NvidiaDefault) r.str = L"nvidia-default:" + Hex8(o.value);
-    else r.str = L"absent";
+    else r.str = o.origin == OldOrigin::NotRecorded ? L"not-recorded" : L"absent";
     return r;
 }
 inline OldValue DecodeOld(const NvRegVal& r)
 {
     if (!r.present) return {};
     if (r.isDword) return { OldOrigin::UserSet, r.dword };
+    if (r.str == L"not-recorded") return { OldOrigin::NotRecorded, 0 };
     const std::wstring pre = L"nvidia-default";
     if (r.str.compare(0, pre.size(), pre) == 0) {
         uint32_t v = 1;   // a bare "nvidia-default" (never written): the driver default for these ids
@@ -493,17 +495,19 @@ inline OldValue DecodeOld(const NvRegVal& r)
     }
     return {};   // "absent" or anything unknown
 }
+// the record's old values in kNvIds order
+inline std::array<const OldValue*, 4> Olds(const NvRestoreRecord& r) { return { &r.mode, &r.request, &r.appOverride, &r.gate }; }
+// TOTAL: every name is written on each save (Created 0/1, every id, NotRecorded too), so a store that only overwrites
+// (the registry) holds exactly the last record
 inline NvRegVals EncodeRecord(const NvRestoreRecord& r)
 {
     NvRegVals v;
     NvRegVal s; s.present = true;
     s.str = r.exe; v.push_back({ L"Exe", s });
     s.str = r.profileName; v.push_back({ L"Profile", s });
-    if (r.created) { NvRegVal c; c.present = c.isDword = true; c.dword = 1; v.push_back({ L"Created", c }); }
-    v.push_back({ Hex8(kNvVrrModeId), EncodeOld(r.mode) });
-    v.push_back({ Hex8(kNvVrrRequestId), EncodeOld(r.request) });
-    v.push_back({ Hex8(kNvVrrAppOverrideId), EncodeOld(r.appOverride) });
-    if (r.gate.origin != OldOrigin::NotRecorded) v.push_back({ Hex8(kNvVrrGateId), EncodeOld(r.gate) });
+    NvRegVal c; c.present = c.isDword = true; c.dword = r.created ? 1 : 0; v.push_back({ L"Created", c });
+    const auto olds = Olds(r);
+    for (size_t i = 0; i < olds.size(); ++i) v.push_back({ Hex8(kNvIds[i]), EncodeOld(*olds[i]) });
     return v;
 }
 inline NvRestoreRecord DecodeRecord(const std::wstring& key, const NvRegVals& vals)
@@ -572,12 +576,17 @@ inline NvApplyResult ApplyNv(NvDrsIo& io, NvBackupStore& st, const std::vector<N
     return out;
 }
 // true when every record was handled and the driver saved (records cleared); kept: user changes and grown profiles left
+// A record still holding the gate waits for the elevated step (NvElevatedRestores): kept, never touched here, so one
+// refused gate never blocks the others
 inline bool RestoreNv(NvDrsIo& io, NvBackupStore& st, std::vector<std::wstring>& kept)
 {
     bool ok = true;
+    std::vector<std::wstring> done;
     for (const auto& key : st.Keys()) {
         NvRestoreRecord r;
         if (!st.Load(key, r)) { ok = false; continue; }
+        if (r.gate.origin != OldOrigin::NotRecorded) { kept.push_back(r.exe + L" (waits for Windows' permission)"); continue; }
+        done.push_back(key);
         void* prof = io.Find(r.exe);
         if (!prof) continue;   // the profile is gone: nothing of ours left
         NvProfileFacts f; uint32_t settings = 0;
@@ -609,7 +618,7 @@ inline bool RestoreNv(NvDrsIo& io, NvBackupStore& st, std::vector<std::wstring>&
             }
         }
     }
-    if (ok) { ok = io.Save(); if (ok) st.Clear(); }
+    if (ok) { ok = io.Save(); if (ok) for (const auto& k : done) ok = st.Remove(k) && ok; }
     return ok;
 }
 // 1: the host's profile and every other one PushMPC may write hold 2 / 2; 0: not. The host decides in ANY readable
@@ -650,13 +659,14 @@ inline bool NvElevArgs(const std::wstring& op, const std::wstring& exe, NvElevOp
     return false;
 }
 // the write (session one); NvElevCheck reads back in a fresh session (the driver's saved state)
+// apply: only where the plan for this player's row is Gated (shared names, user profiles, ungated: never)
+inline bool NvGatedPlan(const std::wstring& exe, const NvProfileFacts& f) { const Player* p = FindByExe(exe); return p && PlanNv(*p, f, L"").kind == NvPlanKind::Gated; }
 inline int NvElevated(NvDrsIo& io, NvElevOp op, const std::wstring& exe)
 {
     void* prof = io.Find(exe);
     NvProfileFacts f; uint32_t settings = 0;
     if (!prof || !NvFacts(io, prof, f, settings) || !f.found) return kElevNoProfile;
-    if (!f.predefined || f.isGlobalOrBase) return kElevNotGated;   // only NVIDIA's own profile is ever written here
-    if (op == NvElevOp::Apply && !f.gated) return kElevNotGated;
+    if (op == NvElevOp::Apply ? !NvGatedPlan(exe, f) : !f.predefined || f.isGlobalOrBase) return kElevNotGated;   // only NVIDIA's own profile
     for (size_t i = kNvElevatedFirst; i < kNvElevatedFirst + kNvElevatedCount; ++i) {
         if (op == NvElevOp::Apply) { if (!io.Set(prof, kNvIds[i], kNvWrittenOf[i])) return kElevRefused; continue; }
         NvRead r;
@@ -674,17 +684,21 @@ inline int NvElevCheck(NvDrsIo& io, NvElevOp op, const std::wstring& exe)
     return op == NvElevOp::Apply ? (ours ? kElevOk : kElevVerifyFailed) : (f.gated ? kElevOk : kElevVerifyFailed);
 }
 // the caller's record before the apply step (non-elevated): the profile's record (an existing one keeps its values and
-// gains the gate); false: not NVIDIA's gated profile or not saved
-inline bool NvRecordGated(NvDrsIo& io, NvBackupStore& st, const std::wstring& exe)
+// gains the gate); false: not a Gated plan or not saved. undo: the store before, for NvElevUndo after a failed or
+// declined step (nothing was written, so nothing may wait for a restore)
+struct NvPreRecord { std::wstring key; bool had = false; NvRestoreRecord prev; };
+inline bool NvRecordGated(NvDrsIo& io, NvBackupStore& st, const std::wstring& exe, NvPreRecord& undo)
 {
     void* prof = io.Find(exe);
     NvProfileFacts f; uint32_t settings = 0;
-    if (!prof || !NvFacts(io, prof, f, settings) || !f.gated) return false;
-    NvRestoreRecord r;
-    if (!st.Load(f.profileName, r)) { r = {}; r.profileName = f.profileName; r.exe = exe; RecordOld(io, prof, r, true); }
+    if (!prof || !NvFacts(io, prof, f, settings) || !NvGatedPlan(exe, f)) return false;
+    undo.key = f.profileName; undo.had = st.Load(f.profileName, undo.prev);
+    NvRestoreRecord r = undo.prev;
+    if (!undo.had) { r = {}; r.profileName = f.profileName; r.exe = exe; RecordOld(io, prof, r, true); }
     else if (r.gate.origin == OldOrigin::NotRecorded) { NvRead g, o; io.Read(prof, kNvVrrGateId, g); io.Read(prof, kNvVrrAppOverrideId, o); r.gate = OldFrom(g); r.appOverride = OldFrom(o); }
     return st.Save(f.profileName, r);
 }
+inline bool NvElevUndo(NvBackupStore& st, const NvPreRecord& u) { return u.had ? st.Save(u.key, u.prev) : st.Remove(u.key); }
 // records whose restore needs the elevated step (their gate was written); after it succeeded, NvElevDone marks the
 // elevated set restored so the non-elevated RestoreNv puts back the rest and clears the record
 inline std::vector<std::wstring> NvElevatedRestores(NvBackupStore& st)
