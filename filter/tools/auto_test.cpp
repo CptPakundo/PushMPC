@@ -675,7 +675,7 @@ int main()
         {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
             namespace ea = pushmpc::eabi;
             check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
-                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_ALL == 4095u && PUSHCORE_FEATURE2_NR_DIALS == 4u
+                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_IMPL_PICK == 4096u && PUSHCORE_EXT_ALL == 8191u && PUSHCORE_FEATURE2_NR_DIALS == 4u
                   && (PUSHCORE_FEATURE2_NR_DIALS & (PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI)) == 0
                   && int(PUSHCORE_NR_SIZE_NATIVE) == kNrSizeNative && PUSHCORE_NR_SIZE_REALTIME == 0u,
                   L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048 (all 4095), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");

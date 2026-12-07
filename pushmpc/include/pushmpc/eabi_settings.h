@@ -18,12 +18,23 @@ inline uint32_t ClampMask(uint32_t mask, uint32_t structSize) {
         {PUSHCORE_EXT_FSR_RCAS, offsetof(PushCoreSettings, fsrSharpness) + 4}, {PUSHCORE_EXT_NIS_SHARP, offsetof(PushCoreSettings, nisSharpness) + 4},
         {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards) + 4}, {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect) + 4},
         {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise) + 4},
-        {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4}};
+        {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick) + 4}, {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4}};
     if (structSize < offsetof(PushCoreSettings, extMask) + 4) return 0;
     uint32_t out = 0;
     for (const Bit& b : bits) if ((mask & b.bit) && b.end <= structSize) out |= b.bit;
     return out;
 }
+
+// EXT_IMPL_PICK: the switch rows of patches/engine/sources.json (one feature, a Veyra and a PushFPS implementation). Each slot
+// lists its choice type's providers in schema/auto/types.json order, the one home of that order: Auto (0) = the first = the
+// shipped pick; the contract (tests/contract/policy.cpp) checks this table against the built-in types.json.
+enum class Impl : uint8_t { Hud, Subtitle, Rife, Nis, Count };
+struct ImplSlot { const char* type; uint32_t shift; const char* providers[3]; };
+inline constexpr ImplSlot kImplSlots[size_t(Impl::Count)] = {
+    {"hud.lock", PUSHCORE_IMPL_HUD_SHIFT, {"pushfps.hudlock", "veyra.hudlock", "veyra.hudlock-dynamic"}},
+    {"subtitle.hold", PUSHCORE_IMPL_SUBTITLE_SHIFT, {"pushfps.overlay", "veyra.subtitlehold", nullptr}},
+    {"fg.method", PUSHCORE_IMPL_RIFE_SHIFT, {"push.flow", "veyra.rife", nullptr}},
+    {"upscale.method", PUSHCORE_IMPL_NIS_SHIFT, {"pushfps.nis", "veyra.nis", nullptr}}};
 
 struct Resolved {
     uint32_t mask = 0;               // the bits that set an engine field (input bits that are valid and allowed here)
@@ -37,6 +48,8 @@ struct Resolved {
     bool antiFlicker = false, borderGuard = false;
     uint32_t hudProtect = 0;
     bool videoDenoise = false;
+    uint8_t impl[size_t(Impl::Count)] = {};   // EXT_IMPL_PICK: index into kImplSlots[slot].providers (0 = Auto = shipped)
+    uint8_t pick(Impl i) const { return impl[size_t(i)]; }
 };
 
 // rtxOnRealNvidia: the run's upscaler is RTX VSR on an NVIDIA adapter (not ZLUDA, not the anime route).
@@ -62,6 +75,13 @@ inline Resolved Resolve(const PushCoreSettings& s, bool rtxOnRealNvidia, bool vf
     if (m & PUSHCORE_EXT_FG_GUARDS) { r.antiFlicker = (s.fgGuards & 1u) != 0; r.borderGuard = (s.fgGuards & 2u) != 0; r.mask |= PUSHCORE_EXT_FG_GUARDS; }
     if ((m & PUSHCORE_EXT_HUD_PROTECT) && s.hudProtect <= 2) { r.hudProtect = s.hudProtect; r.mask |= PUSHCORE_EXT_HUD_PROTECT; }
     if (m & PUSHCORE_EXT_VIDEO_DENOISE) { r.videoDenoise = s.videoDenoise != 0; r.mask |= PUSHCORE_EXT_VIDEO_DENOISE; }
+    if (m & PUSHCORE_EXT_IMPL_PICK) {
+        for (size_t i = 0; i < size_t(Impl::Count); ++i) {
+            const uint32_t v = (s.implPick >> kImplSlots[i].shift) & 15u;
+            if (v >= 1 && v <= 3 && kImplSlots[i].providers[v - 1]) r.impl[i] = uint8_t(v - 1);
+        }
+        r.mask |= PUSHCORE_EXT_IMPL_PICK;
+    }
     return r;
 }
 

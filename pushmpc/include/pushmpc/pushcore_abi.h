@@ -223,7 +223,10 @@ typedef struct PushCoreSettings {
     uint32_t fgGuards;         /* EXT_FG_GUARDS: bit 0 anti-flicker, bit 1 border guard (else both off) */
     uint32_t hudProtect;       /* EXT_HUD_PROTECT: the engine's HUD protect 0 Off, 1 Center, 2 Regions (else Off) */
     int32_t videoDenoise;      /* EXT_VIDEO_DENOISE: the engine's video denoise 0 off, 1 on (its defaults) */
-    uint32_t extReserved[4];   /* zero */
+    uint32_t implPick;         /* EXT_IMPL_PICK: which implementation runs a feature both engine sources carry, 4 bits per slot
+                                  (PUSHCORE_IMPL_*_SHIFT); 0 = Auto (the shipped pick), n = the slot's n-th provider in
+                                  schema/auto/types.json order (eabi_settings.h kImplSlots); out of range = Auto */
+    uint32_t extReserved[3];   /* zero */
     /* Appended (pushcore_features2() PUSHCORE_FEATURE2_NR_DIALS): every Neural Rendering value the engine takes, honoured
        only with PUSHCORE_EXT_NR_DIALS in extMask (and nr on); without the bit the engine defaults as before this block
        (bit-identical). A value outside the engine's range falls back to the engine default (logged), never a failed graph. */
@@ -248,7 +251,12 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_EXT_HUD_PROTECT 512u
 #define PUSHCORE_EXT_VIDEO_DENOISE 1024u
 #define PUSHCORE_EXT_NR_DIALS 2048u
-#define PUSHCORE_EXT_ALL 4095u
+#define PUSHCORE_EXT_IMPL_PICK 4096u
+#define PUSHCORE_EXT_ALL 8191u
+#define PUSHCORE_IMPL_HUD_SHIFT 0u        /* hud.lock: PushFPS / Veyra / Veyra dynamic */
+#define PUSHCORE_IMPL_SUBTITLE_SHIFT 4u   /* subtitle.hold: PushFPS overlay / Veyra */
+#define PUSHCORE_IMPL_RIFE_SHIFT 8u       /* fg.method PushFlow: PushFlow / Veyra RifeDml */
+#define PUSHCORE_IMPL_NIS_SHIFT 12u       /* upscale.method NIS: PushFPS / Veyra */
 #define PUSHCORE_NR_SIZE_REALTIME 0u /* the engine's pipeline::NrSizePolicy numbering (static_assert in PushCoreGpu.cpp) */
 #define PUSHCORE_NR_SIZE_NATIVE 1u
 #define PUSHCORE_NR_SIZE_AUTO 6u

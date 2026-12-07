@@ -8,8 +8,8 @@
   "fields": {
     "kind": "switch: both built, chosen at graph build; patch: only one exists in the built tree; merged: one file carries both; ours: PushMPC's own over both; interface: the engine's settings headers; layer: the rest of the PushFPS layer",
     "candidates": "source -> files (implementation files only); native: the descriptor value that selects it (switch rows)",
-    "choice": "the Auto choice type that will hold a switch row's pick (schema/auto/types.json)",
-    "pick": "the candidate used today",
+    "choice": "switch rows: the choice type that holds the pick (schema/auto/types.json, the one home: its provider order, first = Auto's pick; each candidate names its provider as impl)",
+    "pick": "patch, merged and ours rows: the candidate the engine patch carries",
     "measuredOn": "upstream tags the evidence was taken on; reading = no measurement",
     "measure": "how a decision is made"
   },
@@ -23,27 +23,27 @@
     "include/veyra/engine/CudaSliceGuard.h: Veyra's presenter pacing; the player presents"
   ],
   "rows": [
-    {"id": "hud.lock", "kind": "switch", "choice": "hud.lock", "pick": "pushfps",
+    {"id": "hud.lock", "kind": "switch", "choice": "hud.lock",
      "candidates": {
-       "veyra": {"native": "hudLock, dynamicHud", "files": ["include/veyra/pipeline/HudLock.h", "src/pipeline/HudLock.cpp", "shaders/HudLock*.hlsl", "shaders/HudLockWeight.hlsli", "src/pipeline/HudProtect.h", "src/pipeline/HudProtect.cpp", "shaders/HudProtect*.hlsl", "shaders/HudProtect.hlsli"]},
-       "pushfps": {"native": "pushHudLock", "files": ["include/veyra/pipeline/PushHudLock.h", "src/pipeline/PushHudLock.cpp", "shaders/PushHudLockCompose.hlsl", "shaders/PushHudLockUpdate.hlsl", "include/veyra/pipeline/PushHudStill.h", "shaders/PushHudStill.hlsl", "tests/unit/PushHudStillTests.cpp"]},
+       "veyra": {"impl": ["veyra.hudlock", "veyra.hudlock-dynamic"], "native": "hudLock, dynamicHud", "files": ["include/veyra/pipeline/HudLock.h", "src/pipeline/HudLock.cpp", "shaders/HudLock*.hlsl", "shaders/HudLockWeight.hlsli", "src/pipeline/HudProtect.h", "src/pipeline/HudProtect.cpp", "shaders/HudProtect*.hlsl", "shaders/HudProtect.hlsli"]},
+       "pushfps": {"impl": "pushfps.hudlock", "native": "pushHudLock", "files": ["include/veyra/pipeline/PushHudLock.h", "src/pipeline/PushHudLock.cpp", "shaders/PushHudLockCompose.hlsl", "shaders/PushHudLockUpdate.hlsl", "include/veyra/pipeline/PushHudStill.h", "shaders/PushHudStill.hlsl", "tests/unit/PushHudStillTests.cpp"]},
        "pushmpc": {"files": ["shaders/PushMpcHudCount.hlsl"]}},
      "measuredOn": {"veyra": "reading v2.2.3", "pushfps": "reading v4.5.8"}, "evidence": "D1: neither is a superset; ours carries the measured Auto gate, Veyra's Dynamic HUD", "measure": "judge.fg-truth on the overlay band (synthetic overlay clips)", "status": "stale"},
-    {"id": "subtitle.hold", "kind": "switch", "choice": "subtitle.hold", "pick": "pushfps",
+    {"id": "subtitle.hold", "kind": "switch", "choice": "subtitle.hold",
      "candidates": {
-       "veyra": {"native": "subtitleHold", "files": ["include/veyra/pipeline/SubtitleHold.h", "src/pipeline/SubtitleHold.cpp", "include/veyra/pipeline/SubtitleHoldRule.h", "shaders/PushOverlay*.hlsl"]},
-       "pushfps": {"native": "pushOverlay", "files": ["include/veyra/pipeline/PushOverlay.h", "include/veyra/pipeline/PushOverlayPass.h", "src/pipeline/PushOverlayPass.cpp", "include/veyra/pipeline/SubtitleHoldRule.h", "shaders/PushOverlay.hlsl", "shaders/PushOverlayCompose.hlsl", "shaders/PushOverlayFill.hlsl", "tests/unit/PushOverlayTests.cpp"]},
+       "veyra": {"impl": "veyra.subtitlehold", "native": "subtitleHold", "files": ["include/veyra/pipeline/SubtitleHold.h", "src/pipeline/SubtitleHold.cpp", "include/veyra/pipeline/SubtitleHoldRule.h", "shaders/PushOverlay*.hlsl"]},
+       "pushfps": {"impl": "pushfps.overlay", "native": "pushOverlay", "files": ["include/veyra/pipeline/PushOverlay.h", "include/veyra/pipeline/PushOverlayPass.h", "src/pipeline/PushOverlayPass.cpp", "include/veyra/pipeline/SubtitleHoldRule.h", "shaders/PushOverlay.hlsl", "shaders/PushOverlayCompose.hlsl", "shaders/PushOverlayFill.hlsl", "tests/unit/PushOverlayTests.cpp"]},
        "pushmpc": {"files": ["tests/integration/PushOverlayGpuTests.cpp"]}},
      "measuredOn": {"veyra": "reading v2.2.3", "pushfps": "reading v4.5.8"}, "evidence": "D2: ours is a superset except Veyra's detection input", "measure": "judge.fg-truth on the subtitle band (synthetic subtitles) + anime sign clips for no-regression", "status": "stale"},
-    {"id": "fg.rife", "kind": "switch", "choice": "fg.method", "pick": "pushfps",
+    {"id": "fg.rife", "kind": "switch", "choice": "fg.method",
      "candidates": {
-       "veyra": {"native": "RifeDml", "files": ["include/veyra/gfx/RifeDmlBackend.h", "src/gfx/RifeDmlBackend.cpp", "shaders/Rife*.hlsl", "tools/rife_models/make_rife_models.py"]},
-       "pushfps": {"native": "PushFlow", "files": ["include/veyra/pushflow/*.h", "src/pushflow/PushFlowBackend.cpp", "shaders/PushFlow*.hlsl", "shaders/PushGuard.hlsl", "shaders/PushPredict.hlsl", "scripts/pushflow/*.py", "tests/unit/PushFlow*Tests.cpp"]}},
+       "veyra": {"impl": "veyra.rife", "native": "RifeDml", "files": ["include/veyra/gfx/RifeDmlBackend.h", "src/gfx/RifeDmlBackend.cpp", "shaders/Rife*.hlsl", "tools/rife_models/make_rife_models.py"]},
+       "pushfps": {"impl": "push.flow", "native": "PushFlow", "files": ["include/veyra/pushflow/*.h", "src/pushflow/PushFlowBackend.cpp", "shaders/PushFlow*.hlsl", "shaders/PushGuard.hlsl", "shaders/PushPredict.hlsl", "scripts/pushflow/*.py", "tests/unit/PushFlow*Tests.cpp"]}},
      "measuredOn": {"veyra": "reading v2.2.3", "pushfps": "reading v4.5.8"}, "evidence": "D3: RifeDml is narrower but a different model; not in Auto until it wins a truth row", "measure": "judge.fg-truth (decimate and regenerate)", "status": "stale"},
-    {"id": "upscale.nis", "kind": "switch", "choice": "upscale.method", "pick": "pushfps",
+    {"id": "upscale.nis", "kind": "switch", "choice": "upscale.method",
      "candidates": {
-       "veyra": {"native": "kVideoSrNis", "files": ["src/pipeline/NisScaler.h", "src/pipeline/NisScaler.cpp", "shaders/Nis.hlsl", "third_party/nis/NIS_Scaler.h", "third_party/nis/NIS_Config.h"]},
-       "pushfps": {"native": "kVideoSrPushNis", "files": ["include/veyra/pipeline/NisPass.h", "include/veyra/pipeline/NisSettings.h", "src/pipeline/NisPass.cpp", "shaders/NisColor.hlsl", "shaders/NisScaler.hlsl", "third_party/nis/LICENSE.txt", "third_party/nis/PUSHFPS_ORIGIN.md"]}},
+       "veyra": {"impl": "veyra.nis", "native": "kVideoSrNis", "files": ["src/pipeline/NisScaler.h", "src/pipeline/NisScaler.cpp", "shaders/Nis.hlsl", "third_party/nis/NIS_Scaler.h", "third_party/nis/NIS_Config.h"]},
+       "pushfps": {"impl": "pushfps.nis", "native": "kVideoSrPushNis", "files": ["include/veyra/pipeline/NisPass.h", "include/veyra/pipeline/NisSettings.h", "src/pipeline/NisPass.cpp", "shaders/NisColor.hlsl", "shaders/NisScaler.hlsl", "third_party/nis/LICENSE.txt", "third_party/nis/PUSHFPS_ORIGIN.md"]}},
      "measuredOn": {"veyra": "reading v2.2.3", "pushfps": "reading v4.5.8"}, "evidence": "D4: differ in encode/decode and sharpness; the winner takes the ABI value", "measure": "judge.sr-truth (full-resolution RGB capture)", "status": "unmeasured"},
     {"id": "cut.guard", "kind": "ours", "pick": "pushmpc",
      "candidates": {

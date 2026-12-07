@@ -5,6 +5,7 @@
 #include "logic_test.h"
 #include "logic/auto/policy.h"
 #include "logic/auto/policy_builtin.h"
+#include "pushmpc/include/pushmpc/eabi_settings.h"
 #include <fstream>
 #include <sstream>
 
@@ -113,6 +114,33 @@ LOGIC_MODULE(policy) {
     }
     Declared full{{"upscale.level/nvidia.vsr", {"4", "3", "2", "1"}}, {"fg.on/push.fg", {"on", "off"}}, {"upscale.method/nvidia.vsr", {"Rtx"}}};
     CHECK(parseTypes(types, kBinary, &full, t2, err));               // the declared set accepts what it declares
+
+    // ---- the switch choice types (patches/engine/sources.json switch rows; E-ABI EXT_IMPL_PICK): one row per type. types.json
+    // is the one home of the order: the core's slot lists that type's providers in the file's order, and Auto (0, bit set or
+    // absent) resolves to the first = the shipped pick (today: PushFPS lock, PushFPS overlay, PushFlow, PushFPS NIS)
+    namespace ea = pushmpc::eabi;
+    struct Row { ea::Impl slot; const char* autoPick; uint8_t count; };
+    const Row rows[] = {{ea::Impl::Hud, "pushfps.hudlock", 3}, {ea::Impl::Subtitle, "pushfps.overlay", 2},
+                        {ea::Impl::Rife, "push.flow", 2}, {ea::Impl::Nis, "pushfps.nis", 2}};
+    for (const Row& r : rows) {
+        const ea::ImplSlot& slot = ea::kImplSlots[size_t(r.slot)];
+        const Type* t = nullptr;
+        for (auto& x : T.types) if (x.id == slot.type) t = &x;
+        CHECK(t && t->kind == "choice");
+        if (!t) continue;
+        std::vector<std::string> order;                              // the slot's providers as types.json orders them
+        for (auto& im : t->impls) for (auto* p : slot.providers) if (p && im.provider == p) order.push_back(p);
+        CHECK_EQ(order.size(), size_t(r.count));
+        for (size_t i = 0; i < order.size(); ++i) CHECK_EQ(order[i], std::string(slot.providers[i]));
+        CHECK_EQ(std::string(slot.providers[0]), std::string(r.autoPick));
+        PushCoreSettings s{}; s.extMask = PUSHCORE_EXT_IMPL_PICK;
+        for (uint32_t v = 0; v <= 15; ++v) {                         // 0 and out of range = Auto; n = the n-th provider
+            s.implPick = v << slot.shift;
+            CHECK_EQ(int(ea::Resolve(s, false, false, true).pick(r.slot)), int(v >= 1 && v <= r.count ? v - 1 : 0));
+        }
+        s.extMask = 0; s.implPick = 2u << slot.shift;               // an older caller (bit absent): Auto
+        CHECK_EQ(int(ea::Resolve(s, false, false, true).pick(r.slot)), 0);
+    }
 }
 
 LOGIC_TOOL(policy_format) {   // writes the file itself (byte-exact LF; stdout is text mode on Windows)
