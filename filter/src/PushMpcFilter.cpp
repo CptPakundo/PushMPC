@@ -6428,6 +6428,7 @@ static void SetRunningTier(pm::Costs& c, const PushCoreSettings& a)
     c.fgRunningMethod = m == pm::FgMethod::Auto ? 0 : int(m);
     c.fgRunningQ = m == pm::FgMethod::PushFlow ? int(a.fgTier) : m == pm::FgMethod::Dlssg ? (a.fgLite ? pm::kDlssgLiteQ : 0) : int(a.vfgQuality);
     c.fgRunningMult = int(a.multiplier);
+    c.nrRunningSize = a.nr ? int(a.nrSize) : -1;   // NRS7: the NR-size step's raise spare
 }
 // P583 (E): FG quality as an "up is better" rank for the lateral rule (VFG and PushFlow only; other methods: -1 = no lateral)
 static int LateralRank(const PushCoreSettings& a)
@@ -6512,6 +6513,7 @@ static bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b)
 static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
 {
     return to.multiplier > from.multiplier || (to.sr && (!from.sr || to.srQuality > from.srQuality)) || (to.nr && !from.nr) ||
+           (to.nr && from.nr && pm::NrSizeRank(int(to.nrSize)) > pm::NrSizeRank(int(from.nrSize))) ||   // NRS7: a larger NR work size
            (to.multiplier == from.multiplier && to.fgBackend == from.fgBackend && (to.vfgQuality > from.vfgQuality || to.fgTier > from.fgTier || (from.fgLite && !to.fgLite)));
 }
 // P258: the two differ in the hold flags and in nothing else pushcore's live path rebuilds for (PushCoreGpu.cpp
@@ -7374,7 +7376,8 @@ void CPushMpcFilter::AutoLoop()
               { pm::Settings sc = s; sc.autoCap = m_appliedSettings.autoCap;   // autoCap is re-resolved below: a cap change is no NR input
                 nrInput = !(sc == m_appliedSettings) || !(d == m_appliedDisplay) || (m_appliedFps > 0 && std::fabs(src.fps - m_appliedFps) / m_appliedFps > 0.03); }
               costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1;   // P324: the guard's hysteresis
-              if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load() && !ladSwapLatch; } }   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it; P603: not while the swap latch holds
+              if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load() && !ladSwapLatch; }
+              if (m_mode == Mode::Active) costs.nrRunningSize = m_applied.nr ? int(m_applied.nrSize) : -1; }   // NRS7: also with FG off   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it; P603: not while the swap latch holds
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
             {
                 // W3c-2: Neural Rendering Auto's switch-off for measured hand-drawn animation waits for the next scene cut
@@ -8465,6 +8468,7 @@ private:
         s.sharper = SharpVal(ComboSel(m_Dlg, IDC_PM_SHARP));
         // Off | <preset> (NR's own Auto) | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
         pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), pm::LoadSettings().nrPreset, s.cleanUp, s.nrPreset);
+        s.nrPriority = pm::LoadSettings().nrPriority;   // NRS7: registry only until the page has its drop-down (an Apply never resets it)
         s.sdrToHdr = OnOffVal(ComboSel(m_Dlg, IDC_PM_HDR));
         s.hdrBoost = pm::HdrBoost(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRBOOST), 0, 4));
         s.hdrMethod = pm::HdrMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRMETHOD), 0, 1));

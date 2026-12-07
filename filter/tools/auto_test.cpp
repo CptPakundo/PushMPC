@@ -1726,6 +1726,79 @@ int main()
                               L"NRS6 margin: waived for the running tier (DLSS-G q0 2x running at 0.80/Mpx keeps 2x)",
                               std::format(L"x{} {} q{} {:.2f}/{:.2f}", w80.multiplier, FgMethodLabel(w80.fgMethod), w80.fgQuality, w80.predictedMs, w80.budgetMs));
                     }
+                    {   // NRS7 (the user, 12-07): NR's own priority. Visuals (default): NR's work size never moves (FG goes x1 at 4K 59.94p, as NRS5);
+                        // Performance: the largest NR size step (native -> 1440p -> 1080p box) that keeps the multiplier the smallest step reaches,
+                        // before any multiplier step-down; a step above the running size needs kNrSizeUpSpareMs more (no tier hold / waiver);
+                        // Custom / an older core (the engine's own size: no user NR-size setting exists) never move.
+                        Settings nap = na; nap.nrPriority = NrPriority::Performance;
+                        auto nrPlanAt = [&](const Costs& k, const Gpu& gg, int size, double& ms) {   // what Decide counts for that size
+                            const double mpx = NrWorkMpx(3840, 2160, size);
+                            double l = 0;
+                            if (NrPlanMs(k, mpx, true, l)) ms = NrPriorMeasured(gg.family) ? std::max(l, 4.0 * NrSizeScale(mpx)) : l * kNrLearnedUnderRead;
+                            else ms = (gg.family == kRtx40 ? 6.0 : 4.0) * NrSizeScale(mpx);
+                        };
+                        bool okV = true, okP = true; std::wstring dV, dP;
+                        for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness })
+                            for (int k = 0; k < 3; ++k) {
+                                Settings sv = na; sv.preset = p; Settings sp = nap; sp.preset = p;
+                                const Choice v = Decide(sv, b60, d144, stores[k], {}), q = Decide(sp, b60, d144, stores[k], {});
+                                okV = okV && v.nr && v.multiplier == 1 && v.nrDials.size == kNrSizeNative && v.nrCountedMs >= 11.6;
+                                double want = 0; nrPlanAt(stores[k], Gpu{}, q.nrDials.size, want);
+                                okP = okP && q.nr && ((q.multiplier >= 2 && q.nrDials.size != kNrSizeNative) || (k > 0 && q.multiplier == 1 && q.nrDials.size == kNrSizeNative)) && std::abs(q.nrCountedMs - want) < 1e-6 &&
+                                      (q.multiplier == 1 || q.cleanNote.find(L"NR priority: performance") != std::wstring::npos);
+                                dV += std::format(L"{}{}/{} x{} {} {:.2f}", dV.empty() ? L"" : L"; ", int(p), k, v.multiplier, NrSizeLabel(v.nrDials.size), v.nrCountedMs);
+                                dP += std::format(L"{}{}/{} x{} {} {} nr {:.2f} (want {:.2f}) {:.1f}of{:.1f}", dP.empty() ? L"" : L"; ", int(p), k, q.multiplier, FgMethodLabel(q.fgMethod),
+                                                  NrSizeLabel(q.nrDials.size), q.nrCountedMs, want, q.predictedMs, q.budgetMs);
+                            }
+                        check(okV, L"NRS7 case B, NR priority Visuals: NR stays native, FG x1 (both presets, 3 stores, 143.936 Hz)", dV);
+                        check(okP, L"NRS7 case B, NR priority Performance: FG kept at 2x+ with a smaller NR work size, counted at that size (both presets, 3 stores)", dP);
+                        // largest that fits (RTX 40, learned x 1.25): a cheap 1440p class value fits 2x at 1440p -> 1440p, not the 1080p box;
+                        // a 4K value that fits 2x at native (0.60/Mpx, NRS6) -> native stays (never lowered when not needed)
+                        Costs c1440 = store(1.20); c1440.nrPerMpx[1][1] = c1440.nrPerMpx[1][0] = 0.5; c1440.nrLearnedAt[1][0] = c1440.nrLearnedAt[1][1] = true;
+                        c1440.nrAtMpx[1][0] = c1440.nrAtMpx[1][1] = 2560.0 * 1440 / 1e6;
+                        const Choice lg = Decide(nap, b60, d144, c1440, g40), ln = Decide(nap, b60, d144, store(0.60), g40);
+                        check(lg.multiplier == 2 && lg.nrDials.size == 5 && ln.multiplier == 2 && ln.nrDials.size == kNrSizeNative,
+                              L"NRS7 NR Performance takes the largest size that keeps 2x (1440p over the 1080p box; native when native fits)",
+                              std::format(L"1440p store x{} {} {:.2f} | 0.60 store x{} {} {:.2f}", lg.multiplier, NrSizeLabel(lg.nrDials.size), lg.nrCountedMs, ln.multiplier, NrSizeLabel(ln.nrDials.size), ln.nrCountedMs));
+                        // run time: the measured-cost re-plan (Decide with the in-session learned costs) while DLSS-G q0 2x runs at native and NR
+                        // measured 1.20/Mpx (RTX 40): Visuals -> FG x1 (the multiplier is the last rung, NR held); Performance -> 2x kept, NR smaller
+                        Costs over = store(0.90); over.nrPerMpx[1][1] = over.nrPerMpx[1][0] = 0.90; over.nrLearnedAt[1][0] = over.nrLearnedAt[1][1] = true; over.nrAtMpx[1][0] = over.nrAtMpx[1][1] = 2560.0 * 1440 / 1e6;   // a 4K-measured class never shrinks below its ms at smaller sizes (W4g), so measure the 1440p class\n                        over.fgRunningMethod = int(FgMethod::Dlssg); over.fgRunningQ = 0; over.fgRunningMult = 2; over.nrRunningSize = kNrSizeNative;
+                        const Choice ov = Decide(na, b60, d144, over, g40), op = Decide(nap, b60, d144, over, g40);
+                        check(ov.multiplier == 1 && ov.nrDials.size == kNrSizeNative && op.multiplier == 2 && op.fgMethod == FgMethod::Dlssg && op.nrDials.size != kNrSizeNative,
+                              L"NRS7 run time over budget: NR Visuals steps FG down (NR held); NR Performance lowers NR's size and keeps DLSS-G 2x",
+                              std::format(L"visuals x{} {} {:.2f}/{:.2f} | performance x{} {} {} {:.2f}/{:.2f}", ov.multiplier, NrSizeLabel(ov.nrDials.size), ov.predictedMs, ov.budgetMs,
+                                          op.multiplier, FgMethodLabel(op.fgMethod), NrSizeLabel(op.nrDials.size), op.predictedMs, op.budgetMs));
+                        // hysteresis: 0.55/Mpx (native fits 2x from scratch, < 1.5 ms spare) -> native; running 1440p 2x -> stays 1440p
+                        Costs hy = store(0.55); hy.fgRunningMethod = int(FgMethod::Dlssg); hy.fgRunningQ = 0; hy.fgRunningMult = 2; hy.nrRunningSize = 5;
+                        const Choice h0 = Decide(nap, b60, d144, store(0.55), g40), h1 = Decide(nap, b60, d144, hy, g40);
+                        check(h0.multiplier == 2 && h0.nrDials.size == kNrSizeNative && h1.multiplier == 2 && h1.nrDials.size == 5,
+                              L"NRS7 hysteresis: native needs 1.5 ms more spare above a running 1440p (stays 1440p; native from scratch)",
+                              std::format(L"fresh x{} {} {:.2f}/{:.2f} | running 1440p x{} {} {:.2f}/{:.2f}", h0.multiplier, NrSizeLabel(h0.nrDials.size), h0.predictedMs, h0.budgetMs,
+                                          h1.multiplier, NrSizeLabel(h1.nrDials.size), h1.predictedMs, h1.budgetMs));
+                        // the engine's own size (Custom; an older core): never moved by NR Performance
+                        Settings ncp = nc; ncp.nrPriority = NrPriority::Performance;
+                        const Choice cv = Decide(nc, b60, d144, {}, {}), cp = Decide(ncp, b60, d144, {}, {});
+                        Gpu gO; gO.nrDials = false;
+                        const Choice ov2 = Decide(na, b60, d144, {}, gO), op2 = Decide(nap, b60, d144, {}, gO);
+                        check(cp.multiplier == cv.multiplier && cp.nrCountedMs == cv.nrCountedMs && cp.predictedMs == cv.predictedMs &&
+                              op2.multiplier == ov2.multiplier && op2.nrCountedMs == ov2.nrCountedMs && op2.nrDials.size == ov2.nrDials.size,
+                              L"NRS7 the engine's own NR size (Custom, an older core) is never moved by NR priority Performance",
+                              std::format(L"custom x{} {:.2f} / x{} {:.2f} | old core x{} {:.2f} / x{} {:.2f}", cv.multiplier, cv.nrCountedMs, cp.multiplier, cp.nrCountedMs, ov2.multiplier, ov2.nrCountedMs, op2.multiplier, op2.nrCountedMs));
+                        check(ParseNrPriority(L"Performance", NrPriority::Visuals) == NrPriority::Performance && ParseNrPriority(L"visuals", NrPriority::Performance) == NrPriority::Visuals &&
+                              ParseNrPriority(L"x", NrPriority::Visuals) == NrPriority::Visuals && Settings{}.nrPriority == NrPriority::Visuals &&
+                              std::wstring(NrPriorityStr(NrPriority::Performance)) == L"Performance",
+                              L"NRS7 NrPriority: default Visuals; Visuals / Performance parse and print", L"");
+                        // info: case A (23.976p) under NR Performance (NR may shrink to gain a multiplier step: the orchestrator's call)
+                        std::wstring dAP;
+                        for (double hz : { 143.936, 119.88, 239.96 })
+                            for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness }) {
+                                const Display dd{ L"4K HDR", hz, 3840, 2160, true };
+                                Settings sp = nap; sp.preset = p;
+                                const Choice a = Decide(sp, a24, dd, {}, {});
+                                dAP += std::format(L"{}{:.0f}/{} x{} {}", dAP.empty() ? L"" : L"; ", hz, int(p), a.multiplier, NrSizeLabel(a.nrDials.size));
+                            }
+                        check(true, L"NRS7 info: case A 23.976p under NR priority Performance (priors)", dAP);
+                    }
                 }
                 {   // W4f: NR works on the SR output (SR -> NR): a 1080p source with SR to a 4K display plans a preset at 4K
                     // (3x the 1080p prior; before W4f: x1); Custom (Realtime: the 4K output fits 1920x1080) and Sharper Off

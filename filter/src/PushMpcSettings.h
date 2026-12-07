@@ -13,6 +13,8 @@
 //   NrAutoPreset     Subtle | Balanced | Transformative | Maximum   default Balanced (Neural Rendering Auto's preset; absent or unknown =
 //                                                                    Balanced, so a stored Auto from before the presets reads as Balanced.
 //                                                                    Always written, so the preset survives Off and Custom)
+//   NrPriority       Visuals | Performance           default Visuals (NRS7: Neural Rendering's own priority; Performance lets Auto lower
+//                                                                    NR's work size before a frame generation step; Visuals never does)
 //   CleanUp          Off | On                        legacy name, still written (Custom = On, Auto = Auto, Off = Off) so an older build
 //                                                                    never starts NR from an Auto it does not know (it reads Auto as Off). Read
 //                                                                    alone when NeuralRendering is absent: On = Custom, a stored Auto = Off; when
@@ -87,6 +89,10 @@ enum class CleanStrength { Subtle = 0, Balanced = 1, Strong = 2 };
 // (StrengthLabel) so no preset name means two looks; the stored / option words stay Subtle / Balanced / Strong (older
 // builds read them), and Light / Medium are accepted as input words too (ParseStrength).
 enum class NrPreset { Subtle = 0, Balanced = 1, Transformative = 2, Maximum = 3 };
+// NRS7 (the user, 12-07): Neural Rendering's own priority (registry NrPriority: Visuals | Performance, default Visuals),
+// independent of the general Auto preset. Visuals: Auto never lowers NR's work size (the other Auto settings take the cuts,
+// the frame generation multiplier last); Performance: NR's work size is a per-frame-cost step before any multiplier step-down.
+enum class NrPriority { Visuals = 0, Performance = 1 };
 // NR size policy as the engine numbers it (pipeline::NrSizePolicy): Native = 1. Must equal the engine's value; the
 // pushcore wiring checks it at compile time against every engine it builds with.
 inline constexpr int kNrSizeNative = 1;
@@ -131,6 +137,7 @@ struct Settings {
     int cleanUp = kOff;     // Neural Rendering: kOff, kNrCustom (1, the old On), kNrAuto (its own Auto); never kAuto (a legacy Auto reads as Off)
     float nrTone = -1.0f, nrStructure = -1.0f;   // Custom's exact values 0..1; < 0 = from strength (NrTone / NrStructure)
     NrPreset nrPreset = NrPreset::Balanced;      // Neural Rendering Auto's preset (NrAutoPreset); kept while Off / Custom
+    NrPriority nrPriority = NrPriority::Visuals; // NRS7: Neural Rendering's priority (NrPriority); kept while Off / Custom
     int sdrToHdr = kAuto;   // kAuto, kOff, 1 = on
     HdrBoost hdrBoost = HdrBoost::Auto;
     HdrMethod hdrMethod = HdrMethod::Auto;
@@ -225,6 +232,13 @@ inline int HudLockValue(const Settings& s, bool supported)
 // ---- string forms (registry and the page)
 inline std::wstring ChoiceStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : std::to_wstring(v); }
 inline std::wstring OnOffStr(int v) { return v == kAuto ? L"Auto" : v == kOff ? L"Off" : L"On"; }
+inline const wchar_t* NrPriorityStr(NrPriority p) { return p == NrPriority::Performance ? L"Performance" : L"Visuals"; }
+inline NrPriority ParseNrPriority(const std::wstring& v, NrPriority def)
+{
+    if (_wcsicmp(v.c_str(), L"Visuals") == 0 || _wcsicmp(v.c_str(), L"PreferVisuals") == 0) return NrPriority::Visuals;
+    if (_wcsicmp(v.c_str(), L"Performance") == 0 || _wcsicmp(v.c_str(), L"PreferPerformance") == 0) return NrPriority::Performance;
+    return def;
+}
 inline const wchar_t* AutoPresetStr(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Smoothness" : L"Visuals"; }
 inline const wchar_t* AutoPresetLabel(AutoPreset p) { return p == AutoPreset::Smoothness ? L"Prefer smoothness" : L"Prefer visuals"; }
 // Balanced (a third preset until 2026-12-03) reads as Visuals; Performance / PreferPerformance (the old name) as Smoothness
@@ -426,6 +440,7 @@ inline Settings LoadSettings()
     s.smoother = ParseChoice(RegReadStr(k, L"Smoother"), 2, kMaxSmoother, kAuto);
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
     NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
+    s.nrPriority = ParseNrPriority(RegReadStr(k, L"NrPriority"), NrPriority::Visuals);
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
     s.nrStructure = ParseNrUnit(RegReadStr(k, L"NrStructure"));
     s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);
@@ -500,6 +515,7 @@ inline bool SaveSettings(const Settings& s)
     str(L"NeuralRendering", NrModeStr(s.cleanUp));
     str(L"CleanUp", NrLegacyStr(s.cleanUp));   // legacy mirror: an older build reads only this (Auto there = Off), every preset
     str(L"NrAutoPreset", NrPresetStr(s.nrPreset));   // always written: the preset survives Off and Custom
+    str(L"NrPriority", NrPriorityStr(s.nrPriority));   // NRS7: always written, like the preset
     str(L"SdrToHdr", OnOffStr(s.sdrToHdr));
     str(L"AutoPreset", AutoPresetStr(s.preset));
     str(L"FgQuality", FgQualityStr(s.fgQuality));

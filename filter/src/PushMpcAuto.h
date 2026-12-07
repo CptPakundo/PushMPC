@@ -532,6 +532,10 @@ struct Costs {
     // RTX VSR level at most 3..1 (clamped at the fill, after frame generation is planned), 5 = also Auto's deband off (P801, the
     // last rung; after frame generation is planned). Pinned values ignore it. 0 = no cap.
     int ladderUpCap = 0;
+    // NRS7 (not a cost): the running graph's NR work size (PushCoreSettings.nrSize, -1 = no NR running / unknown). Set by the caller
+    // from the applied settings (SetRunningTier); never learned or saved. Decide's NR-size step (NR priority Performance) needs
+    // kNrSizeUpSpareMs more to plan a size above it, with no FG tier hold and no margin waiver (so a raise does not bounce).
+    int nrRunningSize = -1;
 };
 inline constexpr int kLadderUpCapMax = 5;  // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
 // P597 (B): with rung 2 loaded, the RUNNING VFG tier (q >= 1, multipliers up to the running one) is costed in the tier /
@@ -766,6 +770,21 @@ inline double NrSizeScale(double mpx)
     if (!(r > 1.0)) return 1.0;
     return r <= 4.0 ? std::pow(r, kNrSizeScaleK) : 3.0 * r / 4.0;
 }
+// NRS7: NR priority Performance's work-size steps, largest first (engine NrSizePolicy numbers: Native, 1440p, the 1080p box =
+// Realtime). Auto lowers NR's work size along these before any frame generation multiplier step-down; NR priority Visuals and a
+// size the presets do not set (Custom / an older core: the engine's default) never move. The quiet-PC measurement may re-size
+// the costs (kNrFgMargin4kMs, the NR priors); these are the only copies of the steps and the raise spare.
+inline constexpr int kNrSizeSteps[] = { kNrSizeNative, 5, kNrSizeRealtime };
+// NRS7: a size above the running one needs this much more room (the kTierHoldMs idiom: 1.5 ms covers twice the 12-06 row-to-row
+// drift of the learned terms), so a step down does not flip back on the next re-plan
+constexpr double kNrSizeUpSpareMs = 1.5;
+// NRS7: a work-size order for the apply gate (larger = more NR work); a manual percent (125..200) by its percent
+inline int NrSizeRank(int size)
+{
+    return size == kNrSizeNative ? 100000 : size == 5 ? 1440 : size == kNrSizeRealtime || size == 6 ? 1080 : size == 4 ? 900 : size == 3 ? 720 : size == 2 ? 480
+         : size >= 125 && size <= 200 ? (size - 100) * 2160 / 100 : 0;
+}
+inline const wchar_t* NrSizeLabel(int size) { return size == kNrSizeNative ? L"native" : size == 5 ? L"1440p" : size == kNrSizeRealtime || size == 6 ? L"1080p" : size == 4 ? L"900p" : size == 3 ? L"720p" : size == 2 ? L"480p" : L"manual"; }
 // W4g: the learned cross-class scale's curve: NrSizeScale above 1080p (the prior's curve), linear in pixels at or below it
 // (a value measured below 1080p scales up by its pixels to 1080p first: the over-count-safe side; NrSizeScale's floor of 1
 // would plan a 720p measurement at 4K at only 3x its own ms)
@@ -1416,7 +1435,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // NRS6: NR is in the base these fit tests see (set just before the FG choice that counts NR; the deband / sign-hold checks
     // above it plan without NR); the margin for FG beside NR (kNrFgMargin4kMs), waived for the running tier
     bool nrInBase = false;
-    auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && !IsRunningTier(c, m, q, mm) ? kNrFgMargin4kMs * pixFg : 0.0; };
+    // NRS7: the NR-size step is costing a size above the running one: no FG tier hold, no margin waiver (the running graph's
+    // learned costs were measured at the smaller size)
+    bool nrAboveRunning = false;
+    auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && (nrAboveRunning || !IsRunningTier(c, m, q, mm)) ? kNrFgMargin4kMs * pixFg : 0.0; };
+    auto tierHoldFor = [&](FgMethod m, int q, int mm) { return nrAboveRunning ? 0.0 : TierHoldMs(c, m, q, mm); };
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
         // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
         // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
@@ -1435,7 +1458,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             // for mm shown frames; one new frame per refresh on a fixed refresh needs kFixedRefreshSpareMs more
             const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
             const double spare = EveryRefresh(d, out) ? kFixedRefreshSpareMs : 0.0;
-            const double tierHold = TierHoldMs(c, m, q, mm);   // P583: the running tier keeps its multiplier within kTierHoldMs
+            const double tierHold = tierHoldFor(m, q, mm);   // P583: the running tier keeps its multiplier within kTierHoldMs
             if (cost > r.budgetMs + tierHold) { brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{})", FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote()); break; }
             if (cost + spare > r.budgetMs + tierHold) {
                 brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{}; a new frame on every refresh of a fixed {:.2f} Hz needs {:.0f} ms spare)",
@@ -1466,7 +1489,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
     auto fitsAt = [&](FgMethod m, int q, int mm, double base) {
         const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
-        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + TierHoldMs(c, m, q, mm);   // P583 tier hold; NRS6 margin
+        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + tierHoldFor(m, q, mm);   // P583 tier hold; NRS6 margin
     };
     // only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
     auto chooseFgIn = [&](double base, FgMethod only) {
@@ -1619,19 +1642,54 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // x1 as before). W4f: NR works on the SR output (SR -> NR), so the work size comes from the enlarged size when this plan
     // enlarges (upscaled: srOn && !atOutput, fixed before frame generation), else from the source.
     const bool nrDialsRun = nr && r.nrAuto && r.nrCoreDials;
-    const double nrWorkMpx = NrWorkMpx(upscaled ? upW : src.w, upscaled ? upH : src.h, nrDialsRun ? r.nrDials.size : kNrSizeRealtime);
+    auto nrWorkMpxAt = [&](int size) { return NrWorkMpx(upscaled ? upW : src.w, upscaled ? upH : src.h, size); };
+    const double nrWorkMpx = nrWorkMpxAt(nrDialsRun ? r.nrDials.size : kNrSizeRealtime);
     // NRS5 (interim, decision memo NRS1 section 4): a learned cost never plans below the prior x the size scale. The learned NR
     // (the NR stage's own timing) under-read the graph's NR by 19-26 % (NRS2 / NRS4: 4K native learned 1.034 ms per Mpx = 8.6 ms
     // vs the harness's 60p graph p95 11.6 ms on the same clip), so a 4K 59.94p plan opened frame generation beside NR and stepped
     // it down at run time. The floor is the default prior (Costs{}.nrMs), not a learned 1080p NrMs (which also sits in c.nrMs).
     // RTX 50 at 4K: 4.0 x 3.0 = 12.0 ms (>= the 11.6 ms measured). Until LearnCosts counts NR from the graph span.
     // NRS6: the floor only where the prior is measured (NrPriorMeasured: RTX 50); elsewhere the learned value x kNrLearnedUnderRead.
-    const double nrFloorMs = nrPriorOf(Costs{}.nrMs) * NrSizeScale(nrWorkMpx);
-    if (double learnedNrMs = 0; nr && NrPlanMs(c, nrWorkMpx, nrDialsRun && r.nrDials.temporal, learnedNrMs))
-        nrPrior = NrPriorMeasured(g.family) ? std::max(learnedNrMs, nrFloorMs) : learnedNrMs * kNrLearnedUnderRead;
-    else if (nr) nrPrior *= NrSizeScale(nrWorkMpx);
-    r.nrCountedMs = nr ? nrPrior : 0.0;
+    const double nrPrior0 = nrPrior;
+    auto nrMsAt = [&](double mpx) {
+        const double nrFloorMs = nrPriorOf(Costs{}.nrMs) * NrSizeScale(mpx);
+        if (double learnedNrMs = 0; NrPlanMs(c, mpx, nrDialsRun && r.nrDials.temporal, learnedNrMs))
+            return NrPriorMeasured(g.family) ? std::max(learnedNrMs, nrFloorMs) : learnedNrMs * kNrLearnedUnderRead;
+        return nrPrior0 * NrSizeScale(mpx);
+    };
+    if (nr) nrPrior = nrMsAt(nrWorkMpx);
     nrInBase = nr;
+    // NRS7 (the user, 12-07): NR priority Performance makes NR's work size a per-frame-cost step BEFORE any frame generation
+    // multiplier step-down: the target is the multiplier the plan reaches at the smallest step (only when that is 2x or more);
+    // the largest step that still reaches it runs. It comes first, before the VSR level loops below (one NR step frees far more
+    // than a VSR level; the orchestrator may move it after them). A step above the running size needs kNrSizeUpSpareMs more,
+    // with no FG tier hold and no margin waiver (nrAboveRunning). The measured-cost re-plan runs this same code, so over budget at
+    // run time lowers NR's size instead of the multiplier. NR priority Visuals, Custom and an older core never move the size.
+    if (nrDialsRun && s.nrPriority == NrPriority::Performance && s.smoother != kOff) {
+        const int presetSize = r.nrDials.size;
+        const double presetMpx = nrWorkMpxAt(presetSize);
+        const double runMpx = c.nrRunningSize >= 0 ? nrWorkMpxAt(c.nrRunningSize) : 0.0;
+        std::vector<int> steps;   // the preset's size, then each smaller step (by work Mpx)
+        steps.push_back(presetSize);
+        for (int z : kNrSizeSteps) if (nrWorkMpxAt(z) < nrWorkMpxAt(steps.back()) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) steps.push_back(z);
+        auto setStep = [&](int z) {
+            const double mpx = nrWorkMpxAt(z);
+            nrAboveRunning = runMpx > 0 && mpx > runMpx + 1e-9;
+            nrPrior = nrMsAt(mpx) + (nrAboveRunning ? kNrSizeUpSpareMs : 0.0);
+        };
+        setStep(steps.back());
+        const int want = chooseFg(baseCost(true)).mult;
+        int pick = steps.front();
+        if (want >= 2 && steps.size() > 1)
+            for (int z : steps) { setStep(z); if (chooseFg(baseCost(true)).mult >= want) { pick = z; break; } }
+        nrAboveRunning = false;
+        nrPrior = nrMsAt(nrWorkMpxAt(pick));
+        if (pick != presetSize) {
+            r.nrDials.size = pick;
+            r.cleanNote += std::format(L"; work size {} to keep frame generation at {}x (NR priority: performance)", NrSizeLabel(pick), want);
+        }
+    }
+    r.nrCountedMs = nr ? nrPrior : 0.0;
     Pick fg = chooseFg(baseCost(nr));
     // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
     // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows). Where no level lets VFG
