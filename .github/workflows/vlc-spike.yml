@@ -8,10 +8,7 @@
 name: vlc-spike
 
 on:
-  # push on the track branch only (a dispatch needs the file on main first); "[macos]" in the commit message adds macOS
-  push:
-    branches: ['track/vlc']
-    paths: ['vlcplugin/spike/run-*.sh', '.github/workflows/vlc-spike.yml']
+  # dispatch only (a spike; it runs from the file on main)
   workflow_dispatch:
     inputs:
       macos:
@@ -200,7 +197,7 @@ jobs:
         with: { name: results-windows, path: res, retention-days: 7 }
 
   macos:
-    if: ${{ inputs.macos || contains(github.event.head_commit.message, '[macos]') }}
+    if: ${{ inputs.macos }}
     needs: [clip, build]
     runs-on: macos-15
     timeout-minutes: 30

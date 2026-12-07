@@ -14,7 +14,7 @@ name: kodi-addon
 
 on:
   push:
-    paths: ['logic/**', 'kodiaddon/**', 'scripts/pm_names.ps1', 'cmake/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', '.github/workflows/kodi-addon.yml']
+    paths: ['kodiaddon/**', 'scripts/pm_names.ps1', 'cmake/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', '.github/workflows/kodi-addon.yml']
   # release.yml builds the release's Kodi add-on through this workflow (artifacts pushmpc-kodi-Windows / -Linux /
   # -Linux-aarch64 / -macOS and pushmpc-kodi-zips)
   workflow_call:
