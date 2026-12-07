@@ -4,6 +4,7 @@
 
 #include <bcrypt.h>
 #include <algorithm>
+#include <array>
 #include <format>
 #include <mutex>
 #include <vector>
@@ -72,6 +73,14 @@ bool mapNgxCore(std::string& why)
     return true;
 }
 
+// the three pinned files the port loads, at their installed paths
+struct PortFile { std::filesystem::path path; const PinnedFile& pin; };
+std::array<PortFile, 3> portFiles(const std::filesystem::path& runtimeDir)
+{
+    const std::filesystem::path root = PortRoot(runtimeDir);
+    return {{ { runtimeDir / kPortRuntime.rel, kPortRuntime }, { root / kPortBackend.rel, kPortBackend }, { root / kPortKernels.rel, kPortKernels } }};
+}
+
 void pin(HMODULE m)
 {
     HMODULE out = nullptr;
@@ -82,10 +91,9 @@ void install(const std::filesystem::path& runtimeDir, const std::filesystem::pat
 {
     PortState& s = gState;
     s.attempted = true;
-    const std::filesystem::path root = PortRoot(runtimeDir);
+    const auto files = portFiles(runtimeDir);
     // 1. the pinned files
-    for (const auto& f : kPortFiles) {
-        const std::filesystem::path p = root / f.rel;
+    for (const auto& [p, f] : files) {
         std::error_code ec;
         const auto size = std::filesystem::file_size(p, ec);
         if (ec) { s.why = std::format("{} is not installed", narrow(f.rel)); return; }
@@ -95,7 +103,8 @@ void install(const std::filesystem::path& runtimeDir, const std::filesystem::pat
     // 2. the NGX core, then the runtime (NGX later finds this same mapped file first in its search path)
     std::string core;
     if (!mapNgxCore(core)) { s.why = core; return; }
-    const std::filesystem::path runtimePath = root / kPortFiles[0].rel, backendPath = root / kPortFiles[1].rel;
+    const std::filesystem::path& runtimePath = files[0].path;
+    const std::filesystem::path& backendPath = files[1].path;
     HMODULE runtime = LoadLibraryExW(runtimePath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!runtime) { s.why = std::format("the DLSS-G runtime could not be mapped (error {})", GetLastError()); return; }
     HMODULE backend = LoadLibraryExW(backendPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -110,7 +119,7 @@ void install(const std::filesystem::path& runtimeDir, const std::filesystem::pat
     // 3. handshake: ABI 1, and the backend serves exactly this runtime
     ModBackendInfo info;
     if (getInfo(&info) != 0 || info.size != 0x48 || info.abi != 1) { s.why = "the port's backend refused the ABI 1 handshake"; return; }
-    if (!info.runtimeSha256 || std::string(info.runtimeSha256) != kRuntimeSha256) { s.why = "the port's backend serves a different DLSS-G runtime"; return; }
+    if (!info.runtimeSha256 || std::string(info.runtimeSha256) != kPortRuntime.sha256) { s.why = "the port's backend serves a different DLSS-G runtime"; return; }
     // 4. install
     ModInstallArgs a;
     a.runtime = runtime;
@@ -136,10 +145,9 @@ void install(const std::filesystem::path& runtimeDir, const std::filesystem::pat
 
 bool PortFilesPresent(const std::filesystem::path& runtimeDir)
 {
-    const std::filesystem::path root = PortRoot(runtimeDir);
-    for (const auto& f : kPortFiles) {
+    for (const auto& [p, f] : portFiles(runtimeDir)) {
         std::error_code ec;
-        if (std::filesystem::file_size(root / f.rel, ec) != f.size || ec) return false;
+        if (std::filesystem::file_size(p, ec) != f.size || ec) return false;
     }
     return true;
 }

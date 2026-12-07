@@ -38,13 +38,14 @@ $backend = @(Get-ChildItem -LiteralPath $Root -Recurse -Filter 'sm86_backend.dll
 if (-not $backend.Count) { Write-Host "The port is not installed under $Root (Setup fetches it on RTX 20 cards; check Setup's output)." -ForegroundColor Red; exit 1 }
 $port = $backend[0].Directory.Parent.Parent.FullName
 Write-Host "Port folder: $port"
-$pins = @{ 'dlssg_sm86\runtime\nvngx_dlssg.dll' = 'CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72'
-           'dlssg_sm86\backend\sm86_backend.dll' = '484EFF9962BF530BBF86090C8A54DABC0E5E3849618C78772B27ADB7CADEC9C0'
-           'dlssg_sm86\kernels\fg_kernels.dll' = 'E45559CE81282A0D6BDE0BD8771D401F6472B1FC353A99AAA87925E75F7CA949' }
-foreach ($k in $pins.Keys) {
-    $p = Join-Path $port $k
-    $ok = (Test-Path -LiteralPath $p) -and (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -eq $pins[$k]
-    Write-Host ("  {0} {1}" -f $(if ($ok) { 'ok  ' } else { 'BAD ' }), $k)
+# the pins: Setup's copy of scripts\dlssg-port-pin.json in the filter folder (the runtime is the package's dlssg-lite copy)
+$pinFile = @((Join-Path $Root 'filter\dlssg-port-pin.json'), (Join-Path $PSScriptRoot '..\scripts\dlssg-port-pin.json')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $pinFile) { Write-Host 'dlssg-port-pin.json not found (filter folder or the repository''s scripts folder).' -ForegroundColor Red; exit 1 }
+$pin = Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json
+$exp = Split-Path -Parent (Split-Path -Parent $port)   # <runtime>\experimental: the port is in its community\dlssg-sm75
+foreach ($f in @(@{ P = Join-Path $exp $pin.runtime.path; Pin = $pin.runtime }, @{ P = Join-Path $port $pin.backend.path; Pin = $pin.backend }, @{ P = Join-Path $port $pin.kernels.path; Pin = $pin.kernels })) {
+    $ok = (Test-Path -LiteralPath $f.P) -and (Get-FileHash -LiteralPath $f.P -Algorithm SHA256).Hash -eq $f.Pin.sha256
+    Write-Host ("  {0} {1}" -f $(if ($ok) { 'ok  ' } else { 'BAD ' }), $f.Pin.path)
 }
 
 $unlock = if ($rtx30) { 'AmpereDlssg' } else { 'TuringDlssg' }

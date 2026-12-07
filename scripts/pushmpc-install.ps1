@@ -1734,7 +1734,8 @@ function Add-ZludaVsrFile([string]$dest) {
 # DLSS frame generation through the community port sdli1995/dlssg_for_sm86 on RTX 20 and GTX 16 (TU116 / TU117; unlock
 # TuringDlssg) and on RTX 30 (unlock AmpereDlssg: next to DlssgTransfusion, pushcore picks one per open from what it
 # measured; also FG Lite): downloaded from its GitHub release, pinned and hashed (scripts\dlssg-port-fetch.ps1), into
-# runtime\experimental\community\dlssg-sm75, where pushcore looks for it. pushcore's first DLSS-G open on the port is the
+# runtime\experimental\community\dlssg-sm75 (pins, version, folder: scripts\dlssg-port-pin.json), where pushcore looks for it; it runs on
+# the runtime package's dlssg-lite DLSS-G runtime. pushcore's first DLSS-G open on the port is the
 # self-test; a failure falls back to the next method. Off: -ExperimentalExtras No, PUSHMPC_DISABLE_TURINGDLSSG=1 /
 # PUSHMPC_DISABLE_AMPEREDLSSG=1, or HKCU\Software\PushMPC\Unlocks TuringDlssg / AmpereDlssg = 0.
 function Add-DlssgPort([string]$dest) {
@@ -1749,16 +1750,23 @@ function Add-DlssgPort([string]$dest) {
     try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name $unlock -ErrorAction Stop).$unlock -eq 0) { $off = $true } } catch {}
     if ($off) { Info "DLSS-G port: switched off (unlock $unlock or -ExperimentalExtras No)"; return }
     $fetch = Join-Path $PSScriptRoot 'dlssg-port-fetch.ps1'
-    if (-not (Test-Path $fetch)) { Warn 'dlssg-port-fetch.ps1 is not next to the installer: no DLSS-G on this card'; return }
-    $target = Join-Path $dest 'runtime\experimental\community\dlssg-sm75'
-    if ($DryRun) { Dry "would add the community DLSS-G port (sdli1995/dlssg_for_sm86 0.4.3-bugfix2, pinned) in $target (dlssg-port-fetch.ps1)"; return }
-    Step 'DLSS frame generation for RTX 20 / GTX 16 / RTX 30 (community port sdli1995/dlssg_for_sm86 0.4.3-bugfix2), from its GitHub release, pinned'
-    $cache = if ($PackageCache) { Join-Path $PackageCache 'dlssg-port-0.4.3-bugfix2' } else { Join-Path $InstallDir 'download\dlssg-port-0.4.3-bugfix2' }
-    & $fetch -Dest $target -Cache $cache
+    $pinFile = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
+    if (-not (Test-Path $fetch) -or -not (Test-Path $pinFile)) { Warn 'dlssg-port-fetch.ps1 / dlssg-port-pin.json are not next to the installer: no DLSS-G on this card'; return }
+    $pin = Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json
+    $port = "community port $($pin.repo) $($pin.version)"
+    $exp = Join-Path $dest 'runtime\experimental'
+    $target = Join-Path $exp ($pin.folder -replace '/', '\')
+    if ($DryRun) { Dry "would add the $port (pinned) in $target (dlssg-port-fetch.ps1)"; return }
+    # the port runs on the runtime package's dlssg-lite DLSS-G runtime (checked against the pin table above; pushcore checks pin.runtime)
+    $rt = Join-Path $exp ($pin.runtime.path -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $rt)) { Warn "The $port is not installed: it needs the DLSS-G runtime $($pin.runtime.version) in $rt, which this runtime package lacks"; return }
+    Step "DLSS frame generation for RTX 20 / GTX 16 / RTX 30 ($port), from its GitHub release, pinned"
+    $cache = Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "dlssg-port-$($pin.version)"
+    & $fetch -Dest $target -Cache $cache -PinFile $pinFile
     if ($LASTEXITCODE -ne 0) { Warn "Community DLSS-G port not installed (dlssg-port-fetch.ps1 exit $LASTEXITCODE): the other frame generation methods stay" }
     else {
         Info 'The community DLSS-G port turns on after a self-test on your card (during the first videos with DLSS-G)'
-        $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + community DLSS-G port 0.4.3-bugfix2"
+        $script:RuntimeSource = "$(if ($script:RuntimeSource) { $script:RuntimeSource } else { $Runtime.Asset }) + community DLSS-G port $($pin.version)"
     }
 }
 # HelixSR 3.4.1 (community, HelixSR Freeware License: free use; PushMPC does not redistribute it, Setup fetches the official
@@ -2128,7 +2136,7 @@ function Invoke-Stage {
     Copy-Item (Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll') $f
     Copy-Item (Join-Path $here 'pushmpc-install.ps1') $f   # the installer travels with the filter (uninstall, update)
     # its helpers for NVIDIA's wheel and AMD's FSR SDK 2.4.0 (fetched at install, pinned) travel with it
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'helixsr-fetch.ps1', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     # the anime upscalers: the pinned fetch and the graphs (no weights: Setup fetches those)
     foreach ($x in 'anime-models-fetch.ps1', 'anime-models-pin.json', 'content-model-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
@@ -2319,7 +2327,7 @@ function Invoke-Package {
     Copy-Item (Join-Path $here 'pushmpc-install.ps1') $out
     # PushMPC's own mpv build (an optional release asset, not in Setup's payload)
     foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'helixsr-fetch.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
     $cmd = @('@echo off', 'rem PushMPC: installs for this Windows user (no administrator rights). Veyra''s runtime package is downloaded from Veyra''s GitHub release.',
              'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0pushmpc-install.ps1" install %*', 'pause')
     [IO.File]::WriteAllText((Join-Path $out 'Install-PushMPC.cmd'), ($cmd -join "`r`n") + "`r`n")
