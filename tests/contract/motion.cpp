@@ -33,7 +33,7 @@ LOGIC_MODULE(motion)
     }
     // the per-method guard column (needs): guard flow wanted, FG on -> a guard consumer where the guard reads flow beside that
     // method (VFG: its own guard; XeFG: only as NR's guard; VPL: graph at 1x); not wanted -> none. (Served or not is then the
-    // rule's priority: FSR FG takes FidelityFX first, which the guard does not accept.)
+    // rule's priority: a consumer that takes FidelityFX only, e.g. temporal SR, leaves the guard unserved.)
     auto guardNeed = [](const Facts& f) { bool g = false; for (const auto& n : needs(f)) g = g || n.c == Consumer::CutGuard; return g; };
     for (uint32_t m : methods) {
         Facts f; f.fg = activeFg(m, 2); f.guardFlow = true;
@@ -55,7 +55,8 @@ LOGIC_MODULE(motion)
       CHECK(decide(needs(f), nv, prior, fromSetting(Source::FastestAtEqualQuality)).provider == Provider::FidelityFx);
       Cost flip = prior; flip.at[size_t(Provider::FidelityFx)].ms = 5.0; CHECK(decide(needs(f), nv, flip).provider == Provider::Nvidia);
       CHECK(decide(needs(f), nv, Cost{}).provider == Provider::Nvidia); }
-    { Facts f; f.fg = PUSHCORE_FG_FSR; CHECK(decide(needs(f), nv, Cost{}).provider == Provider::FidelityFx); }
+    // FSR FG: NVIDIA's flow measured better (MOT-F2), so it wins the tier where the hardware has it
+    { Facts f; f.fg = PUSHCORE_FG_FSR; CHECK(decide(needs(f), nv, Cost{}).provider == Provider::Nvidia); CHECK(run(f, other).provider == Provider::FidelityFx); }
     // the cut guard takes NVIDIA's flow at its own small extent when it is the only consumer; with temporal NR the guard keeps it
     { Facts f; f.fg = PUSHCORE_FG_VFG; f.guardFlow = true; f.guardW = 960; f.guardH = 540; const Plan p = run(f, nv);
       CHECK(p.provider == Provider::Nvidia && served(p, Consumer::CutGuard) && p.w == 960);
@@ -85,8 +86,7 @@ LOGIC_MODULE(motion)
         { PUSHCORE_FG_DLSSG, false, true, Source::Amd,    Provider::FidelityFx, true,  0, "pin beats own vendor (DLSS-G)" },
         { PUSHCORE_FG_NVOF, false, true,  Source::Amd,    Provider::Nvidia,     false, 1u << unsigned(Consumer::FgNvidiaFlow), "must-have NVIDIA consumer refuses AMD" },
         { PUSHCORE_FG_NONE, true,  false, Source::Nvidia, Provider::FidelityFx, false, 0, "no NVIDIA flow on this GPU" },
-        // FgFsr row {0, kNo}: refuses NVIDIA, although MOT-F2 [M] ran FSR 3.1 FI on NVIDIA flow (reported, table unchanged)
-        { PUSHCORE_FG_FSR,  false, true,  Source::Nvidia, Provider::FidelityFx, false, 1u << unsigned(Consumer::FgFsr), "FSR FG table row refuses NVIDIA" },
+        { PUSHCORE_FG_FSR,  false, true,  Source::Nvidia, Provider::Nvidia,     true,  0, "FSR FG accepts the NVIDIA pin (MOT-F2 row)" },
     };
     for (const auto& r : pins) {
         Facts f; f.fg = r.fg; f.nrTemporal = r.nrT;
