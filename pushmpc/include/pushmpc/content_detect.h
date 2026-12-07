@@ -372,7 +372,7 @@ public:
     // embedding of a 224x224 thumbnail (ClipInput) about once a second (ImageDrawnProbability), stamped with the frame's pts.
     // pCg (optional): the probability that a drawn look is rendered 3D CG rather than hand-drawn (ImageCgProbability)
     void SetImageEvidence(double pDrawn, double pts, double pCg = -1.0) { m_img = pDrawn; m_imgT = pts; if (pCg >= 0 && pts != m_cgT) { m_imgCg = pCg; m_cgT = pts; m_cgNew = true; } }
-    void Discontinuity() { m_frames.clear(); m_prev = Cells(); m_nextEval = -1; m_cutPending = true; }
+    void Discontinuity() { m_frames.clear(); m_prev = Cells(); m_nextEval = -1; m_cutPending = true; m_stillEnd = -1e18; }
     const State& Current() const { return m_state; }
 
     // One source frame in presentation order; pts in seconds (stream time). Returns true when a window was evaluated.
@@ -381,6 +381,7 @@ public:
         if (!c.ok()) return false;
         if (m_prev.ok() && (m_prev.w != c.w || m_prev.h != c.h)) Discontinuity();
         Frame f; f.pts = pts;
+        if (pts < m_stillEnd) m_stillEnd = -1e18;   // time went back (a seek without a discontinuity)
         if (!m_prev.ok()) {
             f.first = true; f.cut = true; m_specValid = false;
             f.chg.assign(Words(c), ~0ull); f.big = f.chg;
@@ -432,7 +433,7 @@ public:
         // decision), no decision; the first moving window after a still stretch is judged as after a cut (fresh)
         s.still = x[fActive] < kStillActive && x[fDup] >= kStillDup;
         if (s.still) {
-            ++s.stillWindows; m_afterStill = true;
+            ++s.stillWindows; m_afterStill = true; m_stillEnd = pts;   // the next windows' features start after it
             if (cut < 0) m_cutPending = false;
             s.drawnShare = float(pd); s.logOdds = float(m_L); s.imageEvidence = img; s.imageDrawn = img ? float(m_img) : -1.f;
             m_cgNew = false;
@@ -589,6 +590,18 @@ private:
         size_t i1 = m_frames.size(), i0 = 0;
         while (i0 < i1 && m_frames[i0].pts < t1 - kWindowSec) ++i0;
         for (size_t i = i0; i < i1; ++i) if (m_frames[i].cut) i0 = i;   // from the last cut (that frame = reference)
+        // after a still stretch (black, a logo, a title card) the window starts at its last frame, as after a cut: the
+        // still frames are repeats that read as held drawings and kept live action "drawn"-leaning for 3-9 s (measured
+        // on synthetic openings); the 6 s repeat share below skips them the same way. The still part runs on over the
+        // repeats right after the last still window (up to 0.5 s of them before the picture moves), unless that leaves
+        // the window too short (the still picture goes on: it is judged as before)
+        size_t s0 = 0; bool after = false;
+        for (size_t i = 0; i < i1; ++i) if (m_frames[i].pts <= m_stillEnd) { s0 = i; after = true; }
+        if (after) {
+            size_t s1 = s0; while (s1 + 1 < i1 && m_frames[s1 + 1].dup) ++s1;
+            if (i1 - s1 >= 8) s0 = s1;
+            i0 = std::max(i0, s0);
+        }
         if (i1 - i0 < 8) return false;
         const size_t T = i1 - i0 - 1;   // frames after the reference
         if (T < 6) return false;
@@ -651,8 +664,8 @@ private:
         double dup = 0, chg = 0, cam = 0;
         for (size_t t = i0 + 1; t < i1; ++t) { dup += m_frames[t].dup; chg += m_frames[t].chgShare; cam += m_frames[t].cam; }
         x[fDup] = float(dup / T); x[fChgm] = float(chg / T); x[fCam] = float(cam / T);
-        double dup6 = 0; for (const Frame& fr : m_frames) dup6 += fr.dup;
-        x[fDup6] = float(dup6 / double(m_frames.size()));
+        double dup6 = 0, n6 = 0; for (size_t i = after ? s0 + 1 : 0; i < m_frames.size(); ++i) { dup6 += m_frames[i].dup; n6 += 1; }
+        x[fDup6] = float(dup6 / std::max(1.0, n6));
         std::vector<float> tn; for (size_t t = i0; t < i1; ++t) if (m_frames[t].tnoise >= 0) tn.push_back(m_frames[t].tnoise);
         x[fTnoise] = tn.empty() ? -1.f : detail::Median(tn);
         std::vector<float> st;
@@ -762,6 +775,7 @@ private:
     bool m_cgNew = false;
     bool m_cutPending = true;
     bool m_afterStill = false;   // still windows were skipped since the last evidence: the next one counts as a cut
+    double m_stillEnd = -1e18;   // the last frame of the last still window: later windows and the 6 s repeat share start after it
     int m_run = 0;
     State m_state;
 

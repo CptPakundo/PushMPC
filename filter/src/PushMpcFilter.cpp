@@ -3425,7 +3425,8 @@ private:
     std::atomic<bool> m_contentDisc = false;
     std::atomic<float> m_contentConf = 0.f;
     std::atomic<bool> m_contentCg = false;   // drawn and rendered 3D CG (DrawnPolicy kPolicyDrawnCg)
-    bool m_contentStill = false; uint32_t m_contentStillFrom = 0;   // ContentLoop only: a still stretch is running (log)
+    bool m_contentStill = false, m_contentStillLogged = false; uint32_t m_contentStillFrom = 0;   // ContentLoop only: a still stretch is running (log)
+    double m_contentStillT = 0, m_contentStillLogT = -1e18;   // ContentLoop only: when the running still stretch began; when one was last logged
     std::mutex m_settleMx; pm::ContentSettleGate m_settle;   // P264: how settled the class is (content thread pushes, Auto thread evaluates)
     uint64_t m_settleLogged[2] = { 0, 0 };        // the class change (gate stamp) last logged as withheld / passed (Auto thread)
     int m_planContent = 0;                        // the class key (class * 2 + CG) the running plan was decided with (Auto thread, m_autoLock)
@@ -7037,14 +7038,19 @@ void CPushMpcFilter::ContentLoop()
             std::lock_guard<std::mutex> g(m_settleMx);
             m_settle.Push(st.cls * 2 + (st.cg ? 1 : 0), st.drawnShare, st.imageDrawn, !st.still);
         }
-        // still stretches (black, a logo, a title card, a slow fade): one line when one starts, one when it ends
-        if (st.still && !m_contentStill) {
-            m_contentStill = true; m_contentStillFrom = st.stillWindows;
-            Log(std::format("content: still picture at {:.1f} s (almost no motion): windows skipped, no evidence until it moves{}", job.t,
-                            st.imageEvidence ? " (with the image model)" : " (hand-built cues only)"));
-        } else if (!st.still && m_contentStill) {
+        // still stretches (black, a logo, a title card, a slow fade): one line once a stretch lasts 4 windows (2 s) and
+        // one when it ends; at most one stretch logged per 10 s (held-frame anime makes many short still stretches)
+        if (st.still) {
+            if (!m_contentStill) { m_contentStill = true; m_contentStillLogged = false; m_contentStillFrom = st.stillWindows; m_contentStillT = job.t; }
+            if (!m_contentStillLogged && st.stillWindows - m_contentStillFrom + 1 >= 4 && job.t - m_contentStillLogT >= 10.0) {
+                m_contentStillLogged = true; m_contentStillLogT = job.t;
+                Log(std::format("content: still picture since {:.1f} s (almost no motion): windows skipped, no evidence until it moves{}", m_contentStillT,
+                                st.imageEvidence ? " (with the image model)" : " (hand-built cues only)"));
+            }
+        } else if (m_contentStill) {
             m_contentStill = false;
-            Log(std::format("content: moving again at {:.1f} s after {} still windows; judged fresh (as after a scene cut)", job.t, st.stillWindows - m_contentStillFrom + 1));
+            if (m_contentStillLogged)
+                Log(std::format("content: moving again at {:.1f} s after {} still windows; judged fresh (as after a scene cut)", job.t, st.stillWindows - m_contentStillFrom + 1));
         }
         if (st.cls != m_contentClass.load()) m_contentClass = st.cls;   // the Auto thread re-decides on its next tick (<= 1 s)
         m_contentCg = st.cg;
