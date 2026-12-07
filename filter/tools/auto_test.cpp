@@ -1683,7 +1683,7 @@ int main()
                     auto store = [](double per) { Costs k; for (int t = 0; t < 2; ++t) { k.nrPerMpx[2][t] = per; k.nrLearnedAt[2][t] = true; k.nrAtMpx[2][t] = 3840.0 * 2160 / 1e6; } return k; };
                     Costs old1080; old1080.learnedNr = true; old1080.nrMs = 3.0;
                     const Costs stores[4] = { Costs{}, store(0.839), store(1.034), old1080 };
-                    bool okB = true; std::wstring dB, dA;
+                    bool okB = true; std::wstring dB, dA, dAp;
                     for (double hz : { 143.936, 119.88, 239.96 })
                         for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness })
                             for (int k = 0; k < 4; ++k) {
@@ -1693,9 +1693,39 @@ int main()
                                 okB = okB && b.nr && b.multiplier == 1 && b.nrCountedMs >= 11.6;
                                 dB += std::format(L"{}{:.0f}/{}/{} x{} nr {:.2f} {:.1f}of{:.1f}", dB.empty() ? L"" : L"; ", hz, int(p), k, b.multiplier, b.nrCountedMs, b.predictedMs, b.budgetMs);
                                 dA += std::format(L"{}x{}{}", dA.empty() ? L"" : L",", a.multiplier, a.nr ? L"n" : L"-");
+                                dAp += std::format(L" {:.1f}/{:.1f}", a.predictedMs, a.budgetMs);
                             }
                     check(okB, L"NRS5 case B: 4K 59.94p NR Balanced, learned NR under-read: NR >= prior x size, FG off (3 rates, 2 presets)", dB);
-                    check(dA == L"x3n,x3n,x3n,x3n,x6n,x6n,x6n,x6n,x3n,x3n,x3n,x3n,x5n,x5n,x5n,x5n,x3n,x3n,x3n,x3n,x10n,x10n,x10n,x10n", L"NRS5 case A: 4K 23.976p NR Balanced: every store picks as the priors do (3 rates, 2 presets)", dA);
+                    check(dA == L"x3n,x3n,x3n,x3n,x6n,x6n,x6n,x6n,x3n,x3n,x3n,x3n,x5n,x5n,x5n,x5n,x3n,x3n,x3n,x3n,x10n,x10n,x10n,x10n", L"NRS5 case A: 4K 23.976p NR Balanced: every store picks as the priors do (3 rates, 2 presets)", dA + L" |" + dAp);
+                    // NRS6: the NR floor only where the NR prior is measured (RTX 50); elsewhere a learned value x kNrLearnedUnderRead
+                    // (1.25), with none the prior x the size scale. 1.034 ms per Mpx at 8.2944 Mpx = 8.576 ms -> 10.72 (RTX 40 / RDNA3),
+                    // 12.0 on RTX 50 (the floor); no store: RTX 40 4.0 x 1.5 x 3 = 18.0, RDNA3 30 x 3 = 90.0 (the prior x the size)
+                    const Display d144{ L"4K HDR", 143.936, 3840, 2160, true };
+                    const Gpu g40 = Family(kRtx40, L"RTX 4090"), gr3 = Family(kRdna3, L"RX 7900");
+                    const Choice f50 = Decide(na, b60, d144, stores[2], {}), f40 = Decide(na, b60, d144, stores[2], g40), fr3 = Decide(na, b60, d144, stores[2], gr3);
+                    const Choice p40 = Decide(na, b60, d144, {}, g40), pr3 = Decide(na, b60, d144, {}, gr3);
+                    const double l4k = 1.034 * 3840.0 * 2160 / 1e6;
+                    check(f50.nr && std::abs(f50.nrCountedMs - 12.0) < 1e-9 && f40.nr && std::abs(f40.nrCountedMs - l4k * 1.25) < 1e-9 &&
+                          fr3.nr && std::abs(fr3.nrCountedMs - l4k * 1.25) < 1e-9 && std::abs(p40.nrCountedMs - 18.0) < 1e-9 && std::abs(pr3.nrCountedMs - 90.0) < 1e-9,
+                          L"NRS6 NR floor only on RTX 50 (measured prior); RTX 40 / RDNA3 plan learned x 1.25; no store: prior x size",
+                          std::format(L"RTX 50 {:.3f} RTX 40 {:.3f} RDNA3 {:.3f} (learned x1.25 {:.3f}) | priors RTX 40 {:.3f} RDNA3 {:.3f}", f50.nrCountedMs, f40.nrCountedMs, fr3.nrCountedMs, l4k * 1.25, p40.nrCountedMs, pr3.nrCountedMs));
+                    {   // NRS6 margin gate: FG beside NR needs kNrFgMargin4kMs x pixFg (2.5 ms at 4K) spare at every fit test, waived for the
+                        // running tier. RTX 40 (learned NR x 1.25), 4K 59.94p NR Balanced, 143.936 Hz, Prefer visuals: learned 0.75 ms per Mpx
+                        // (NR 7.78 ms): DLSS-G 2x 12.2 + 1 (fixed refresh) fits 14.18 without the margin, not with it -> x1; 0.60 (6.22 ms):
+                        // DLSS-G 2x 10.6 + 1 + 2.5 fits -> stays x2; 0.80 (x1 by the margin alone: 12.7 + 1 + 2.5 = 16.2 > 14.18 + the 1.5 tier hold)
+                        // with DLSS-G q0 2x running: waived -> x2 (only the waiver keeps it; the plan fits without the margin). Case A (23.976p) above: no pick changed by the margin.
+                        Costs run80 = store(0.80); run80.fgRunningMethod = int(FgMethod::Dlssg); run80.fgRunningQ = 0; run80.fgRunningMult = 2;
+                        const Choice m75 = Decide(na, b60, d144, store(0.75), g40), m60 = Decide(na, b60, d144, store(0.60), g40), w80 = Decide(na, b60, d144, run80, g40);
+                        check(m75.nr && m75.multiplier == 1 && m75.stoppedAt.find(L"beside NR needs 2.5 ms spare") != std::wstring::npos,
+                              L"NRS6 margin: FG beside NR that fits only without the 2.5 ms margin stays off (RTX 40, 4K 59.94p, 0.75/Mpx)",
+                              std::format(L"x{} {} {:.2f}/{:.2f} | {}", m75.multiplier, FgMethodLabel(m75.fgMethod), m75.predictedMs, m75.budgetMs, m75.stoppedAt.substr(0, 260)));
+                        check(m60.nr && m60.multiplier == 2 && m60.fgMethod == FgMethod::Dlssg,
+                              L"NRS6 margin: just outside (0.60/Mpx, margin fits) keeps DLSS-G 2x beside NR",
+                              std::format(L"x{} {} {:.2f}/{:.2f}", m60.multiplier, FgMethodLabel(m60.fgMethod), m60.predictedMs, m60.budgetMs));
+                        check(w80.nr && w80.multiplier == 2 && w80.fgMethod == FgMethod::Dlssg && w80.fgQuality == 0 && w80.predictedMs <= w80.budgetMs,
+                              L"NRS6 margin: waived for the running tier (DLSS-G q0 2x running at 0.80/Mpx keeps 2x)",
+                              std::format(L"x{} {} q{} {:.2f}/{:.2f}", w80.multiplier, FgMethodLabel(w80.fgMethod), w80.fgQuality, w80.predictedMs, w80.budgetMs));
+                    }
                 }
                 {   // W4f: NR works on the SR output (SR -> NR): a 1080p source with SR to a 4K display plans a preset at 4K
                     // (3x the 1080p prior; before W4f: x1); Custom (Realtime: the 4K output fits 1920x1080) and Sharper Off

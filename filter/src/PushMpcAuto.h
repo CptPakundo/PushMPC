@@ -549,11 +549,26 @@ inline bool Rung2Carries(const Costs& c, FgMethod m, int q, int mm)
 // Medium 8x predicted 27.3-28.1 of 28.4 ms with sub-ms row-to-row drift of the learned terms (a knife edge of <= 0.8 ms);
 // 1.5 ms covers about twice that and is about 5 % of that budget. From logs + replay, not from a perf number on this PC.
 constexpr double kTierHoldMs = 1.5;
-inline double TierHoldMs(const Costs& c, FgMethod m, int q, int mm)
+// the running graph's FG tier (method, quality, multiplier up to the running one): TierHoldMs' slack and the NR margin's waiver
+inline bool IsRunningTier(const Costs& c, FgMethod m, int q, int mm)
 {
-    if (c.fgRunningMethod == 0 || c.fgRunningQ < 0 || c.fgRunningMult < 2) return 0.0;
-    return int(m) == c.fgRunningMethod && q == c.fgRunningQ && mm <= c.fgRunningMult ? kTierHoldMs : 0.0;
+    if (c.fgRunningMethod == 0 || c.fgRunningQ < 0 || c.fgRunningMult < 2) return false;
+    return int(m) == c.fgRunningMethod && q == c.fgRunningQ && mm <= c.fgRunningMult;
 }
+inline double TierHoldMs(const Costs& c, FgMethod m, int q, int mm) { return IsRunningTier(c, m, q, mm) ? kTierHoldMs : 0.0; }
+// NRS6: frame generation beside NR, a margin at every FG fit test (pickFor, fitsAt), waived for the running tier (its in-session
+// learned costs already carry the rise; a margin there would step the running graph down by itself). NRS4 measured, native 4K
+// 59.94p, RTX 5090: with FG beside NR the learned Base4kMs rose 1.55 -> ~3.5 ms and NR 1.034 -> ~1.15 ms per Mpx (+~1.0 ms at
+// 8.29 Mpx), ~3 ms in all, which the plan did not count. 2.5 ms at 4K, scaled by the frame size the base term uses (pixFg) [I:
+// one clip, one card; the split between the base and NR terms is not separated]. Only nr && multiplier >= 2; x1 never sees it.
+constexpr double kNrFgMargin4kMs = 2.5;
+// NRS6: the learned NR (the NR stage's own timing) under-read the graph's NR by 19-26 % (NRS2; NRS4: native 4K 1.034 ms per Mpx =
+// 8.58 ms vs the harness's 60p graph p95 11.59 ms on the same clip). Where the NR prior is a guess, a learned value is planned x 1.25.
+constexpr double kNrLearnedUnderRead = 1.25;
+// NRS6: GPU classes whose NR prior is measured (RTX 50: 4.0 ms at 1080p, x3.0 at 4K = 12.0 >= the 11.59 ms measured, NRS4). Only these
+// plan NR at no less than the prior x the size scale (the NRS5 floor); a guessed prior (RTX 40 x1.5, RTX 30 / others x4, RDNA3 30 ms,
+// RDNA4 7.2 ms) never overrides a real measurement.
+inline bool NrPriorMeasured(uint32_t family) { return family == kRtx50; }
 // P583 (E): a lateral trade at the same multiplier and method: the FG quality one way and the upscaler's level the other
 // (q1 L3 -> q0 L4 and back: IsUpgrade counted both directions as an upgrade). Applies only on an input change, a content
 // settle, or while the running plan is over budget (the admission stepped down or rung 2 carries it); never from "room for
@@ -1398,6 +1413,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     struct Pick { FgMethod m = FgMethod::Vfg; int mult = 1; int q = 1; std::wstring stop; };
     // P597 (B): the FG cost the tier / multiplier choice counts (rung 2's per-pair cost for the running tier, Rung2Carries)
     auto fgChoiceCost = [&](FgMethod m, int q, int mm) { return FgCost(c, m, Rung2Carries(c, m, q, mm) ? q - 1 : q, mm, pixFg); };
+    // NRS6: NR is in the base these fit tests see (set just before the FG choice that counts NR; the deband / sign-hold checks
+    // above it plan without NR); the margin for FG beside NR (kNrFgMargin4kMs), waived for the running tier
+    bool nrInBase = false;
+    auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && !IsRunningTier(c, m, q, mm) ? kNrFgMargin4kMs * pixFg : 0.0; };
     auto pickFor = [&](FgMethod m, int q, double base, std::wstring& stop) {
         // "Highest that fits": among the multipliers that fit the display and the budget, the one with the shortest
         // longest on-screen hold (fixed refresh: round(k) refreshes for an even cadence, ceil(k) for an uneven one; with
@@ -1423,6 +1442,11 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                                   FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), d.refreshHz, spare);
                 break;
             }
+            if (const double margin = nrFgMargin(m, q, mm); margin > 0 && cost + spare + margin > r.budgetMs + tierHold) {
+                brk = std::format(L"GPU budget ({} {}x would take {:.1f} of {:.1f} ms{}; frame generation beside NR needs {:.1f} ms spare)",
+                                  FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), margin);
+                break;
+            }
             lastFit = mm;
             const double h = HoldMs(d, out);
             const bool even = d.vrr || CadenceEven(d.refreshHz, out);
@@ -1442,7 +1466,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // the fit test pickFor uses, for one (method, quality, multiplier): the plan within the budget, plus the fixed-refresh spare
     auto fitsAt = [&](FgMethod m, int q, int mm, double base) {
         const double cost = base + vsr(level) + fgChoiceCost(m, q, mm) + c.guardScore * c.card + show(mm) + lineMs(mm) + routeMs;
-        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) <= r.budgetMs + TierHoldMs(c, m, q, mm);   // P583 tier hold
+        return cost + (EveryRefresh(d, fps * mm) ? kFixedRefreshSpareMs : 0.0) + nrFgMargin(m, q, mm) <= r.budgetMs + TierHoldMs(c, m, q, mm);   // P583 tier hold; NRS6 margin
     };
     // only: try just this method (P837: the RX 9000 FSR 4 FG check below); FgMethod::Auto = the family order
     auto chooseFgIn = [&](double base, FgMethod only) {
@@ -1601,10 +1625,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // vs the harness's 60p graph p95 11.6 ms on the same clip), so a 4K 59.94p plan opened frame generation beside NR and stepped
     // it down at run time. The floor is the default prior (Costs{}.nrMs), not a learned 1080p NrMs (which also sits in c.nrMs).
     // RTX 50 at 4K: 4.0 x 3.0 = 12.0 ms (>= the 11.6 ms measured). Until LearnCosts counts NR from the graph span.
+    // NRS6: the floor only where the prior is measured (NrPriorMeasured: RTX 50); elsewhere the learned value x kNrLearnedUnderRead.
     const double nrFloorMs = nrPriorOf(Costs{}.nrMs) * NrSizeScale(nrWorkMpx);
-    if (double learnedNrMs = 0; nr && NrPlanMs(c, nrWorkMpx, nrDialsRun && r.nrDials.temporal, learnedNrMs)) nrPrior = std::max(learnedNrMs, nrFloorMs);
+    if (double learnedNrMs = 0; nr && NrPlanMs(c, nrWorkMpx, nrDialsRun && r.nrDials.temporal, learnedNrMs))
+        nrPrior = NrPriorMeasured(g.family) ? std::max(learnedNrMs, nrFloorMs) : learnedNrMs * kNrLearnedUnderRead;
     else if (nr) nrPrior *= NrSizeScale(nrWorkMpx);
     r.nrCountedMs = nr ? nrPrior : 0.0;
+    nrInBase = nr;
     Pick fg = chooseFg(baseCost(nr));
     // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
     // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows). Where no level lets VFG
