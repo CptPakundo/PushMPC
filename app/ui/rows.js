@@ -1,0 +1,166 @@
+// PushMPC companion app: the one settings-row component of the "How Auto adjusts" page (design LAD-UI5 section 2).
+// Data in, change out: Rows.render(el, model) draws one row per segment of a policy "down" list (policy JSON shape of
+// schema/auto/policy/*.json: {block|step: type, from?, to?} | {auto: [type | segment]}); every edit calls
+// model.onChange({down, limits, avoidVisible}) at once in the same shape (the page owns Undo). Evaluator facts arrive in
+// model.state: levels (labels per type, top first; needed for "context" levels), cost[type][edge] = {ms, measured},
+// marks = {justChanged, next} (step numbers), now[type] = running tier, locked[type] = reason. The pure core
+// (Rows.rows/move/setMode) has no DOM and runs in node.
+(() => {
+  const lvls = (t, st) => (st.levels && st.levels[t.id]) || (t.kind === 'choice' ? t.impls.map(i => i.provider)
+    : (Array.isArray(t.impls[0].levels) ? t.impls[0].levels.map(l => l.id) : []));
+  const typeOf = s => typeof s === 'string' ? s : (s.block || s.step);
+  const span = (s, L) => {                          // [from, to] tiers of a block/step segment
+    const tier = e => typeof e === 'number' ? e : Math.max(0, L.indexOf(e));
+    return [s.from === undefined ? 0 : tier(s.from), s.to === undefined ? L.length - 1 : tier(s.to)];
+  };
+  // segments -> display rows; consecutive step segments of one type form one row
+  function rows(types, down, st) {
+    const T = id => types.find(t => t.id === id), out = [], seen = new Set(); let n = 1;
+    for (let i = 0; i < down.length; i++) {
+      const s = down[i];
+      if (s.auto) {
+        const mem = s.auto.map(m => { const t = T(typeOf(m)), L = lvls(t, st), [a, b] = span(typeof m === 'string' ? {} : m, L);
+          return { type: t, from: a, to: b, L }; });
+        const steps = mem.reduce((c, m) => c + (m.to - m.from), 0);
+        out.push({ auto: true, idx: [i], mem, first: n, steps, key: 'auto' + i }); n += steps; continue;
+      }
+      const t = T(typeOf(s)), L = lvls(t, st), idx = [i];
+      if (s.step) while (i + 1 < down.length && down[i + 1].step === s.step) idx.push(++i);
+      const from = span(down[idx[0]], L)[0], to = span(down[idx[idx.length - 1]], L)[1];
+      const lock = st.locked && st.locked[t.id], steps = lock ? 0 : to - from;
+      out.push({ type: t, idx, L, from, to, step: !!s.step, lock, cont: seen.has(t.id), first: n, steps, key: t.id + '@' + idx[0] });
+      seen.add(t.id); n += steps;
+    }
+    return out;
+  }
+  const flat = (down, rs) => rs.flatMap(r => r.idx.map(i => down[i]));
+  function move(types, down, st, from, to) {        // row index -> row index; returns a new down list
+    const rs = rows(types, down, st); if (to < 0 || to >= rs.length || to === from) return down;
+    const [r] = rs.splice(from, 1); rs.splice(to, 0, r); return flat(down, rs);
+  }
+  function setMode(types, down, st, ri, mode) {      // mode: 'auto' | 'block' | 'step'
+    const rs = rows(types, down, st), r = rs[ri], id = r.type.id;
+    const range = (r.from > 0 ? { from: r.from } : {}), end = (r.to < r.L.length - 1 ? { to: r.to } : {});
+    let segs = mode === 'block' ? [{ block: id, ...range, ...end }]
+      : mode === 'step' ? Array.from({ length: r.to - r.from }, (_, k) => ({ step: id, from: r.from + k, to: r.from + k + 1 })) : [];
+    let out = rs.flatMap((x, k) => k === ri ? segs : x.idx.map(i => down[i]));
+    if (mode === 'auto') {
+      const g = out.findIndex(s => s.auto), m = r.from || r.to < r.L.length - 1 ? { block: id, ...range, ...end } : id;
+      if (g < 0) out.splice(rs.slice(0, ri).reduce((c, x) => c + x.idx.length, 0), 0, { auto: [m] });
+      else out[g] = { auto: [...out[g].auto, m] };
+    }
+    return out;
+  }
+
+  // ---- DOM ----
+  const ICON = { pause: '<circle cx="7" cy="7" r="5.5"/><path d="M5.8 5v4M8.2 5v4"/>',
+    link: '<path d="M3 2v5a2 2 0 0 0 2 2h6M8.5 6.5L11 9l-2.5 2.5"/>',
+    lock: '<rect x="3" y="6.5" width="8" height="6" rx="1"/><path d="M4.8 6.5V4.5a2.2 2.2 0 0 1 4.4 0v2"/>' };
+  const h = (tag, cls, txt, tip) => { const e = document.createElement(tag); if (cls) e.className = cls;
+    if (txt !== undefined) e.textContent = txt; if (tip) e.dataset.tip = tip; return e; };
+  const icon = (k, tip) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 14 14'); s.innerHTML = ICON[k]; s.dataset.tip = tip; s.setAttribute('tabindex', '0'); return s; };
+  const cap = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
+  const ms = x => 'about ' + x.toFixed(x < 0.1 ? 2 : 1) + ' ms';
+  const MODES = [['auto', 'Auto picks'], ['block', 'In one go'], ['step', 'One level at a time']];
+
+  function render(el, m) {
+    const st = m.state || {}, ui = el._rows || (el._rows = { open: new Set(), sel: null });
+    const change = (down, extra) => { m.down = down; m.onChange && m.onChange({ down, limits: m.limits, avoidVisible: m.avoidVisible, ...extra }); render(el, m); };
+    const rs = rows(m.types, m.down, st), cost = (r) => (st.cost && st.cost[r.type.id]) || [];
+    const save = r => r.auto ? r.mem.reduce((c, x) => c + sumc(x.type.id, x.from, x.to), 0) : sumc(r.type.id, r.from, r.to);
+    const sumc = (id, a, b) => ((st.cost && st.cost[id]) || []).slice(a, b).reduce((c, x) => c + (x ? x.ms : 0), 0);
+    const top = Math.max(1e-6, ...rs.map(save));
+    el.textContent = '';
+    const hd = h('div', 'hdr'); ['', '', '#', 'Given up first', 'How far', 'Saves'].forEach((t, k) => hd.append(h('span', k > 3 ? 'r' : '', t)));
+    el.append(hd);
+    let line = false;
+    rs.forEach((r, ri) => {
+      if (!line && !r.auto && r.type.onScreen === 'frameRate') { line = true;
+        el.append(h('div', 'fr', 'Frame rate changes below this line', 'Rows below this line change the frame rate on screen; Auto takes them last.')); }
+      const row = h('div', 'row' + (r.auto ? ' grp' : '') + (r.lock ? ' lock' : '')); row.setAttribute('role', 'listitem');
+      if (ui.sel === r.key) row.setAttribute('aria-current', 'true');
+      const head = h('div', 'rh'), open = ui.open.has(r.key) && !r.lock;
+      head.tabIndex = 0; head.dataset.key = r.key;
+      const name = r.auto ? 'Auto group' : r.type.label;
+      head.dataset.tip = r.lock ? name + ': ' + r.lock : (r.auto ? 'Auto group: Auto picks whichever member costs the least picture at that moment.'
+        : r.type.tip) + ' Drag, or Alt+Up / Alt+Down, to move.';
+      if (!r.lock) { head.setAttribute('role', 'button'); head.setAttribute('aria-expanded', String(open)); }
+      head.append(r.lock ? h('span') : h('span', 'cv'), r.lock ? h('span') : h('span', 'h grab'));
+      const num = h('span', 'n', r.lock || !r.steps ? '' : (r.steps > 1 ? r.first + '–' + (r.first + r.steps - 1) : String(r.first)));
+      const mk = st.marks || {}, has = k => mk[k] >= r.first && mk[k] < r.first + r.steps;
+      if (has('justChanged')) num.append(h('span', 'mk jc', undefined, 'Just changed: Auto took this step a moment ago.'));
+      else if (has('next')) num.append(h('span', 'mk nx', undefined, 'Next: Auto takes this step if the card runs short again.'));
+      const nm = h('span', 'nm', name);
+      if (r.lock) nm.append(icon('lock', 'Not used with this preset. ' + r.lock));
+      else if (r.cont) nm.append(icon('link', 'Continued from an earlier row: the same setting, its lower levels sit here.'));
+      else if (!r.auto && r.type.kind === 'choice') nm.append(icon('pause', 'Changes engine; the picture pauses briefly while it switches.'));
+      const far = r.lock ? 'stays' : r.auto ? 'up to ' + r.steps + ' steps' : r.type.kind === 'choice' ? 'switch once'
+        : r.L.length === 2 ? 'may turn off' : cap(r.L[r.from]) + ' to ' + cap(r.L[r.to]);
+      head.append(num, nm, h('span', 'hf r', far));
+      if (r.lock) head.append(h('span'));
+      else { const s = save(r), bar = h('span', 'nb', undefined, s ? 'Saves ' + ms(s) + ' per frame.' : 'Saving not measured yet.'), i = h('i');
+        i.style.width = Math.round(100 * s / top) + '%'; bar.append(i); head.append(bar); }
+      row.append(head);
+      if (open) row.append(details(r, ri));
+      el.append(row);
+      // whole head toggles open; the details below never fold the row
+      head.onclick = () => { if (r.lock) return; ui.sel = r.key; open ? ui.open.delete(r.key) : ui.open.add(r.key); render(el, m); refocus(r.key); };
+      head.onkeydown = e => {
+        if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); ui.sel = null;
+          const to = ri + (e.key === 'ArrowUp' ? -1 : 1); const d = move(m.types, m.down, st, ri, to);
+          if (d !== m.down) { const nk = rows(m.types, d, st)[to].key; ui.sel = nk; if (open) { ui.open.delete(r.key); ui.open.add(nk); } change(d); refocus(nk); } }
+        else if ((e.key === 'Enter' || e.key === ' ') && e.target === head) { e.preventDefault(); head.onclick(); }
+      };
+      const grip = head.querySelector('.h');
+      if (grip) { grip.draggable = true; grip.ondragstart = e => { e.dataTransfer.setData('text/plain', String(ri)); }; }
+      row.ondragover = e => e.preventDefault();
+      row.ondrop = e => { e.preventDefault(); const f = +e.dataTransfer.getData('text/plain'); if (f !== ri) change(move(m.types, m.down, st, f, ri)); };
+    });
+    function refocus(k) { const n = el.querySelector('.rh[data-key="' + k + '"]'); if (n) n.focus(); }
+    function details(r, ri) {
+      const d = h('div', 'det');
+      if (r.auto) {
+        d.append(h('span', '', 'Members'));
+        const l = h('div'); r.mem.forEach(x => l.append(h('div', 'stp', x.type.label))); d.append(l);
+        const cb = h('label', 'cb', undefined, 'Auto avoids changes you can see, such as the frame rate, while other steps are left.'), i = h('input');
+        i.type = 'checkbox'; i.checked = !!m.avoidVisible; i.onchange = () => { m.avoidVisible = i.checked; change(m.down); };
+        cb.append(i, ' Keep the frame rate steady as long as possible'); d.append(h('span'), cb); return d;
+      }
+      d.append(h('span', '', 'Steps'));
+      const sl = h('div'), cs = cost(r);
+      for (let k = r.from; k < r.to; k++) { const p = h('div', 'stp'), c = cs[k];
+        p.append(h('span', '', String(r.first + k - r.from)), h('span', '', cap(r.L[k]) + ' → ' + cap(r.L[k + 1])),
+          h('span', 'f', c ? ms(c.ms) + ' · ' + (c.measured ? 'measured on this PC' : 'starting value') : 'not measured yet'));
+        sl.append(p); }
+      d.append(sl, h('span', '', 'How it is lowered'));
+      const seg = h('span', 'seg sm', undefined, 'Auto picks: joins the Auto group. In one go: all levels at this row. One level at a time: each level is its own step and may sit anywhere.');
+      const cur = r.step ? 'step' : 'block';
+      MODES.slice(0, r.L.length > 2 && r.type.kind !== 'choice' ? 3 : 2).forEach(([k, t]) => {
+        const b = h('button', '', t); b.type = 'button'; b.setAttribute('aria-pressed', String(k === cur));
+        b.onclick = () => { if (k !== cur) { ui.open.delete(r.key); change(setMode(m.types, m.down, st, ri, k)); } }; seg.append(b); });
+      d.append(seg);
+      if (r.type.kind === 'ordinal' && r.L.length > 2) d.append(h('span', '', 'Limits'), range(r));
+      return d;
+    }
+    function range(r) {
+      const id = r.type.id, n = r.L.length - 1, lim = (m.limits || []).find(x => x.type === id) || { type: id, ceiling: 0, floor: n };
+      const g = h('div', 'rng', undefined, 'Auto never goes outside your two limits. The small mark shows the level running now.');
+      const pos = t => (100 * (n - t) / n) + '%', on = h('div', 'on');
+      on.style.left = pos(lim.floor); on.style.right = (100 - parseFloat(pos(lim.ceiling))) + '%';
+      g.append(h('div', 'trk'), on);
+      [['floor', 'Lowest level Auto may use'], ['ceiling', 'Highest level Auto may use']].forEach(([k, t]) => {
+        const kn = h('div', 'kn', undefined, t); kn.tabIndex = 0; kn.setAttribute('role', 'slider'); kn.setAttribute('aria-label', t);
+        kn.setAttribute('aria-valuetext', cap(r.L[lim[k]])); kn.style.left = pos(lim[k]);
+        kn.onkeydown = e => { const dir = e.key === 'ArrowRight' ? -1 : e.key === 'ArrowLeft' ? 1 : 0; if (!dir) return; e.preventDefault();
+          const v = lim[k] + dir, ok = v >= 0 && v <= n && (k === 'floor' ? v >= lim.ceiling : v <= lim.floor); if (!ok) return;
+          m.limits = [...(m.limits || []).filter(x => x.type !== id), { ...lim, [k]: v }]; change(m.down); };
+        g.append(kn); });
+      if (st.now && st.now[id] !== undefined) { const w = h('div', 'now'); w.style.left = pos(st.now[id]); g.append(w); }
+      r.L.forEach((l, t) => { const lv = h('span', 'lv', cap(l)); lv.style.left = (t === 0 ? 95 : t === n ? 4 : 100 * (n - t) / n) + '%'; g.append(lv); });
+      return g;
+    }
+  }
+  const api = { render, rows, move, setMode };
+  if (typeof module !== 'undefined') module.exports = api; else window.Rows = api;
+})();
