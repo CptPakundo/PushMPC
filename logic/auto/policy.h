@@ -1,0 +1,492 @@
+// logic/auto/policy.h - Auto's step policy as data (design of record: notes-lad-ui3, model LAD-UI2 + critique C1-C9).
+// Pure code (C++20): no OS, no GPU, no I/O. Parses, validates and formats the two file kinds of schema/auto/:
+//   types.json      what CAN move: vendor-generic setting types, per-provider level maps, choice types (engine/vendor),
+//                   holds ({ spareMs: "auto" | n }), the picture-loss table (one scalar + source + confidence per row)
+//   policy/<id>.json in which order it moves: start (protected most first), down (given up first), up ("mirror" | list),
+//                   limits (tiers, 0 = top), holds; segments = step | block (whole setting) | auto (Auto stretch)
+// Built-ins and user copies share one format and this one path (embedded bytes: policy_builtin.h). Any error rejects the
+// WHOLE file (the caller falls back to the embedded built-in); unknown type ids are kept and round-trip. Nothing reads a
+// policy yet (P1): the evaluator is P2.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+#include "../json.h"
+
+namespace pm::policy {
+
+constexpr int kFormat = 1;
+
+struct Level { std::string id, native; };
+struct Impl { std::string provider, native; std::vector<Level> levels; bool contextLevels = false; };   // native: choice types
+struct Type {
+    std::string id, kind, onScreen, reach, label, tip;   // kind ordinal | choice; onScreen none | picture | frameRate; reach live | swap
+    std::vector<std::string> needs;   // JSON "requires"
+    std::vector<Impl> impls;
+};
+struct Hold { std::string type; bool autoGap = true; double ms = 0; std::string source; };   // spareMs "auto" | ms
+struct LossRow { std::string type, provider; int fromTier = 0, toTier = 0; std::string content; double loss = 0; std::string source, confidence; };
+struct Types {
+    int format = 0;
+    std::string minBinary;
+    std::vector<Type> types;
+    std::vector<Hold> holds;
+    std::vector<LossRow> loss;
+    const Type* find(const std::string& id) const {
+        for (auto& t : types) if (t.id == id) return &t;
+        return nullptr;
+    }
+};
+
+struct End { int tier = -1; std::string provider; bool set() const { return tier >= 0 || !provider.empty(); } };
+struct Segment {
+    enum Kind { Step, Block, Auto } kind = Block;
+    std::string type;                 // Step, Block (an id this binary does not know is kept and skipped)
+    End from, to;                     // Step: one adjacent edge; Block: optional range (whole setting when unset)
+    std::vector<Segment> members;     // Auto: Block or Step members
+};
+struct Limit { std::string type; int ceiling = 0, floor = 0; };
+struct Policy {
+    int format = 0;
+    std::string id, name, basedOn;
+    bool readOnly = false, avoidVisible = true;
+    std::vector<std::string> knownTypes;
+    std::vector<Segment> start, down, up;
+    bool upMirror = true;
+    std::vector<Limit> limits;
+    std::vector<Hold> holds;
+};
+using Declared = std::map<std::string, std::set<std::string>>;   // adapter: "<type>/<provider>" -> native ids it can apply
+
+// ------------------------------------------------------------------ strict reading (the shared parser is lenient)
+namespace detail {
+inline bool fail(std::string& err, const std::string& m) { if (err.empty()) err = m; return false; }
+// JSON number grammar for every number token outside strings (JsonParse would read "1.2.3" as 1.2)
+inline bool strictNumbers(const std::string& t, std::string& err) {
+    for (size_t i = 0; i < t.size();) {
+        if (t[i] == '"') { for (++i; i < t.size() && t[i] != '"'; ++i) if (t[i] == '\\') ++i; ++i; continue; }
+        if (t[i] != '-' && !(t[i] >= '0' && t[i] <= '9')) { ++i; continue; }
+        size_t s = i, j = i;
+        if (t[j] == '-') ++j;
+        if (j < t.size() && t[j] == '0') ++j;
+        else if (j < t.size() && t[j] >= '1' && t[j] <= '9') while (j < t.size() && t[j] >= '0' && t[j] <= '9') ++j;
+        else return fail(err, "bad number at " + std::to_string(s));
+        if (j < t.size() && t[j] == '.') { size_t d = ++j; while (j < t.size() && t[j] >= '0' && t[j] <= '9') ++j; if (j == d) return fail(err, "bad number at " + std::to_string(s)); }
+        if (j < t.size() && (t[j] == 'e' || t[j] == 'E')) {
+            ++j; if (j < t.size() && (t[j] == '+' || t[j] == '-')) ++j;
+            size_t d = j; while (j < t.size() && t[j] >= '0' && t[j] <= '9') ++j;
+            if (j == d) return fail(err, "bad number at " + std::to_string(s));
+        }
+        while (i < j) ++i;
+        if (i < t.size() && (t[i] == '.' || t[i] == '-' || t[i] == '+' || t[i] == 'e' || t[i] == 'E' || (t[i] >= '0' && t[i] <= '9')))
+            return fail(err, "bad number at " + std::to_string(s));
+    }
+    return true;
+}
+inline bool noDupKeys(const JValue& v, std::string& err) {
+    if (v.type == JValue::Object) {
+        std::set<std::string> k;
+        for (auto& kv : v.o) { if (!k.insert(kv.first).second) return fail(err, "duplicate key \"" + kv.first + "\""); if (!noDupKeys(kv.second, err)) return false; }
+    }
+    if (v.type == JValue::Array) for (auto& e : v.a) if (!noDupKeys(e, err)) return false;
+    return true;
+}
+inline bool readJson(const std::string& text, JValue& v, std::string& err) {
+    std::string e;
+    if (!JsonParse(text, v, e)) return fail(err, "syntax: " + e);
+    return strictNumbers(text, err) && noDupKeys(v, err) && (v.type == JValue::Object || fail(err, "top level is not an object"));
+}
+// field access: every key of an object must be in `allowed`; missing required = error
+inline bool onlyKeys(const JValue& o, std::initializer_list<const char*> allowed, const std::string& where, std::string& err) {
+    if (o.type != JValue::Object) return fail(err, where + ": object expected");
+    for (auto& kv : o.o) if (std::none_of(allowed.begin(), allowed.end(), [&](const char* a) { return kv.first == a; }))
+        return fail(err, where + ": unknown field \"" + kv.first + "\"");
+    return true;
+}
+inline bool getStr(const JValue& o, const char* k, std::string& out, const std::string& where, std::string& err, bool required = true) {
+    const JValue* v = o.get(k);
+    if (!v) return !required || fail(err, where + ": \"" + k + "\" missing");
+    if (v->type != JValue::String || v->s.empty()) return fail(err, where + ": \"" + k + "\" must be a non-empty string");
+    out = v->s; return true;
+}
+inline bool isInt(const JValue& v) { return v.type == JValue::Number && v.n >= 0 && v.n <= 1e6 && v.n == std::floor(v.n); }
+inline bool getInt(const JValue& o, const char* k, int& out, const std::string& where, std::string& err) {
+    const JValue* v = o.get(k);
+    if (!v || !isInt(*v)) return fail(err, where + ": \"" + k + "\" must be a whole number >= 0");
+    out = int(v->n); return true;
+}
+inline bool getBool(const JValue& o, const char* k, bool& out, const std::string& where, std::string& err) {
+    const JValue* v = o.get(k);
+    if (!v || v->type != JValue::Bool) return fail(err, where + ": \"" + k + "\" must be true or false");
+    out = v->b; return true;
+}
+inline bool getStrList(const JValue& o, const char* k, std::vector<std::string>& out, const std::string& where, std::string& err) {
+    const JValue* v = o.get(k);
+    if (!v || v->type != JValue::Array) return fail(err, where + ": \"" + k + "\" must be a list");
+    for (auto& e : v->a) { if (e.type != JValue::String || e.s.empty()) return fail(err, where + ": \"" + k + "\" holds a non-string"); out.push_back(e.s); }
+    return true;
+}
+inline bool getHold(const JValue& h, Hold& out, bool needSource, const std::string& where, std::string& err) {
+    if (!onlyKeys(h, {"type", "spareMs", "source"}, where, err) || !getStr(h, "type", out.type, where, err)
+        || !getStr(h, "source", out.source, where, err, needSource)) return false;
+    const JValue* s = h.get("spareMs");
+    if (s && s->type == JValue::String && s->s == "auto") { out.autoGap = true; return true; }
+    if (s && s->type == JValue::Number && s->n >= 0 && std::isfinite(s->n)) { out.autoGap = false; out.ms = s->n; return true; }
+    return fail(err, where + ": \"spareMs\" must be \"auto\" or a number >= 0");
+}
+// "a.b.c" version compare (missing parts = 0); false when not numeric
+inline bool versionLe(const std::string& a, const std::string& b, bool& ok) {
+    auto parts = [&](const std::string& s) {
+        std::vector<long> p; size_t i = 0;
+        while (i <= s.size()) {
+            size_t j = s.find('.', i); if (j == std::string::npos) j = s.size();
+            const std::string x = s.substr(i, j - i);
+            if (x.empty() || x.find_first_not_of("0123456789") != std::string::npos) { ok = false; return p; }
+            p.push_back(std::atol(x.c_str())); i = j + 1;
+        }
+        return p;
+    };
+    ok = true;
+    auto pa = parts(a), pb = parts(b);
+    if (!ok) return false;
+    pa.resize(std::max(pa.size(), pb.size())); pb.resize(pa.size());
+    return pa <= pb;
+}
+}  // namespace detail
+
+// ------------------------------------------------------------------ types.json
+// binaryVersion: this build's version (minBinary above it = reject). declared: the platform adapter's native ids per type/provider
+// (null = not checked); a provider the adapter does not declare is kept and skipped at resolve time.
+inline bool parseTypesRaw(const std::string& bytes, const std::string& binaryVersion, const Declared* declared, Types& out, std::string& err) {
+    using namespace detail;
+    JValue r;
+    if (!readJson(bytes, r, err) || !onlyKeys(r, {"format", "minBinary", "types", "holds", "loss"}, "types", err)
+        || !getInt(r, "format", out.format, "types", err) || !getStr(r, "minBinary", out.minBinary, "types", err)) return false;
+    if (out.format != kFormat) return fail(err, "types: format " + std::to_string(out.format) + " not supported");
+    bool vok = false;
+    const bool le = versionLe(out.minBinary, binaryVersion, vok);
+    if (!vok) return fail(err, "types: minBinary \"" + out.minBinary + "\" is not a version");
+    if (!le) return fail(err, "types: needs version " + out.minBinary + " or newer");
+    const JValue* ts = r.get("types");
+    if (!ts || ts->type != JValue::Array) return fail(err, "types: \"types\" must be a list");
+    for (auto& tv : ts->a) {
+        Type t; std::string w = "type #" + std::to_string(out.types.size());
+        if (!onlyKeys(tv, {"id", "kind", "onScreen", "reach", "requires", "label", "tip", "impls"}, w, err) || !getStr(tv, "id", t.id, w, err)) return false;
+        w = "type " + t.id;
+        if (out.find(t.id)) return fail(err, w + ": listed twice");
+        if (!getStr(tv, "kind", t.kind, w, err) || !getStr(tv, "onScreen", t.onScreen, w, err) || !getStr(tv, "reach", t.reach, w, err)
+            || !getStrList(tv, "requires", t.needs, w, err) || !getStr(tv, "label", t.label, w, err) || !getStr(tv, "tip", t.tip, w, err)) return false;
+        if (t.kind != "ordinal" && t.kind != "choice") return fail(err, w + ": kind must be ordinal or choice");
+        if (t.onScreen != "none" && t.onScreen != "picture" && t.onScreen != "frameRate") return fail(err, w + ": onScreen must be none, picture or frameRate");
+        if (t.reach != "live" && t.reach != "swap") return fail(err, w + ": reach must be live or swap");
+        const JValue* is = tv.get("impls");
+        if (!is || is->type != JValue::Array || is->a.empty()) return fail(err, w + ": \"impls\" must be a non-empty list");
+        std::set<std::string> provs;
+        for (auto& iv : is->a) {
+            Impl im;
+            if (!getStr(iv, "provider", im.provider, w, err)) return false;
+            const std::string wi = w + " provider " + im.provider;
+            if (!provs.insert(im.provider).second) return fail(err, wi + ": listed twice");
+            std::vector<std::string> natives;
+            if (t.kind == "choice") {
+                if (!onlyKeys(iv, {"provider", "native"}, wi, err) || !getStr(iv, "native", im.native, wi, err)) return false;
+                natives.push_back(im.native);
+            } else {
+                if (!onlyKeys(iv, {"provider", "levels"}, wi, err)) return false;
+                const JValue* lv = iv.get("levels");
+                if (lv && lv->type == JValue::String && lv->s == "context") im.contextLevels = true;
+                else if (!lv || lv->type != JValue::Array || lv->a.size() < 2) return fail(err, wi + ": \"levels\" must be \"context\" or a list of 2 or more");
+                else for (auto& l : lv->a) {
+                    Level L;
+                    if (!onlyKeys(l, {"id", "native"}, wi, err) || !getStr(l, "id", L.id, wi, err) || !getStr(l, "native", L.native, wi, err)) return false;
+                    for (auto& o : im.levels) if (o.id == L.id) return fail(err, wi + ": level " + L.id + " listed twice");
+                    natives.push_back(L.native); im.levels.push_back(L);
+                }
+            }
+            if (declared) {
+                auto d = declared->find(t.id + "/" + im.provider);
+                if (d != declared->end())
+                    for (auto& n : natives) if (!d->second.count(n)) return fail(err, wi + ": native \"" + n + "\" is not one the adapter declares");
+            }
+            t.impls.push_back(std::move(im));
+        }
+        out.types.push_back(std::move(t));
+    }
+    for (auto& t : out.types) for (auto& q : t.needs) if (!out.find(q) || q == t.id) return fail(err, "type " + t.id + ": requires unknown type " + q);
+    const JValue* hs = r.get("holds");
+    if (!hs || hs->type != JValue::Array) return fail(err, "types: \"holds\" must be a list");
+    for (auto& hv : hs->a) {
+        Hold h;
+        if (!getHold(hv, h, true, "types hold", err)) return false;
+        if (!out.find(h.type)) return fail(err, "types hold: unknown type " + h.type);
+        if (!h.autoGap) return fail(err, "types hold " + h.type + ": shipped holds are \"auto\" (no shipped wait constants)");
+        out.holds.push_back(h);
+    }
+    const JValue* ls = r.get("loss");
+    if (!ls || ls->type != JValue::Array) return fail(err, "types: \"loss\" must be a list");
+    for (auto& lv : ls->a) {
+        LossRow L; const std::string w = "loss row #" + std::to_string(out.loss.size());
+        if (!onlyKeys(lv, {"type", "provider", "fromTier", "toTier", "content", "loss", "source", "confidence"}, w, err)
+            || !getStr(lv, "type", L.type, w, err) || !getStr(lv, "provider", L.provider, w, err) || !getInt(lv, "fromTier", L.fromTier, w, err)
+            || !getInt(lv, "toTier", L.toTier, w, err) || !getStr(lv, "content", L.content, w, err) || !getStr(lv, "source", L.source, w, err)
+            || !getStr(lv, "confidence", L.confidence, w, err)) return false;
+        const JValue* x = lv.get("loss");
+        if (!x || x->type != JValue::Number || !std::isfinite(x->n)) return fail(err, w + ": \"loss\" must be a number");
+        L.loss = x->n;
+        if (!out.find(L.type)) return fail(err, w + ": unknown type " + L.type);
+        if (L.toTier != L.fromTier + 1) return fail(err, w + ": one edge (toTier = fromTier + 1)");
+        if (L.confidence != "measured" && L.confidence != "interpolated" && L.confidence != "extrapolated")
+            return fail(err, w + ": confidence must be measured, interpolated or extrapolated");
+        out.loss.push_back(L);
+    }
+    return true;
+}
+
+// ------------------------------------------------------------------ policy files
+namespace detail {
+inline bool getEnd(const JValue& o, const char* k, End& e, const std::string& w, std::string& err) {
+    const JValue* v = o.get(k);
+    if (!v) return true;
+    if (isInt(*v)) { e.tier = int(v->n); return true; }
+    if (v->type == JValue::String && !v->s.empty()) { e.provider = v->s; return true; }
+    return fail(err, w + ": \"" + k + "\" must be a tier (whole number) or a provider id");
+}
+inline bool getSegment(const JValue& sv, Segment& s, bool inAuto, const std::string& w, std::string& err) {
+    if (inAuto && sv.type == JValue::String && !sv.s.empty()) { s.kind = Segment::Block; s.type = sv.s; return true; }
+    if (sv.type != JValue::Object) return fail(err, w + ": segment must be an object");
+    if (!inAuto && sv.get("auto")) {
+        if (!onlyKeys(sv, {"auto"}, w, err)) return false;
+        const JValue* m = sv.get("auto");
+        if (m->type != JValue::Array || m->a.empty()) return fail(err, w + ": \"auto\" must be a non-empty list");
+        s.kind = Segment::Auto;
+        for (auto& mv : m->a) { Segment x; if (!getSegment(mv, x, true, w + " member", err)) return false; s.members.push_back(x); }
+        return true;
+    }
+    const bool step = sv.get("step") != nullptr;
+    s.kind = step ? Segment::Step : Segment::Block;
+    if (!onlyKeys(sv, {step ? "step" : "block", "from", "to"}, w, err) || !getStr(sv, step ? "step" : "block", s.type, w, err)
+        || !getEnd(sv, "from", s.from, w, err) || !getEnd(sv, "to", s.to, w, err)) return false;
+    if (step && (!s.from.set() || !s.to.set())) return fail(err, w + ": a step needs \"from\" and \"to\"");
+    if (s.from.set() != s.to.set()) return fail(err, w + ": \"from\" and \"to\" come together");
+    return true;
+}
+// the tier interval [a, b) a segment covers on a known type (b = INT_MAX for an open block); false = not checkable (unknown
+// provider id: kept and skipped)
+inline bool span(const Segment& s, const Type& t, int& a, int& b, const std::string& w, std::string& err, bool& bad) {
+    bad = false;
+    auto pos = [&](const End& e, int& out) {
+        if (t.kind == "choice") {
+            if (e.tier >= 0) { bad = !fail(err, w + ": " + t.id + " takes provider ids"); return false; }
+            for (size_t i = 0; i < t.impls.size(); ++i) if (t.impls[i].provider == e.provider) { out = int(i); return true; }
+            return false;
+        }
+        if (!e.provider.empty()) { bad = !fail(err, w + ": " + t.id + " takes tiers"); return false; }
+        size_t most = 0;   // tiers count per provider (C6); beyond every provider's levels is an error
+        for (auto& i : t.impls) most = i.contextLevels ? size_t(1) << 30 : std::max(most, i.levels.size());
+        if (size_t(e.tier) >= most) { bad = !fail(err, w + ": tier " + std::to_string(e.tier) + " beyond " + t.id + "'s levels"); return false; }
+        out = e.tier; return true;
+    };
+    if (!s.from.set()) { a = 0; b = 1 << 30; return true; }
+    if (!pos(s.from, a) || !pos(s.to, b)) return false;
+    if (b <= a || (s.kind == Segment::Step && b != a + 1)) { bad = !fail(err, w + ": " + t.id + " edge must go one level down (from -> next)"); return false; }
+    return true;
+}
+// one sequence: each edge at most once; a type's edges in its order (down: top first; start/up: deepest first);
+// requires: down gives every dependent up before what it needs, start/up take what is needed first
+inline bool checkSequence(const std::vector<Segment>& seq, bool down, const Types& T, const std::string& w, std::string& err) {
+    struct Cover { int a, b; size_t seg; };
+    std::map<std::string, std::vector<Cover>> cov;
+    for (size_t i = 0; i < seq.size(); ++i) {
+        const std::vector<Segment> one{seq[i]};
+        for (auto& s : seq[i].kind == Segment::Auto ? seq[i].members : one) {
+            const Type* t = T.find(s.type);
+            if (!t) continue;   // unknown id: kept, skipped
+            int a = 0, b = 0; bool bad = false;
+            if (!span(s, *t, a, b, w, err, bad)) { if (bad) return false; continue; }
+            for (auto& c : cov[s.type]) {
+                if (a < c.b && c.a < b) return fail(err, w + ": " + s.type + " edge listed twice");
+                if (c.seg != i && (down ? a < c.a : a > c.a)) return fail(err, w + ": " + s.type + " edges out of order");
+            }
+            cov[s.type].push_back({a, b, i});
+        }
+    }
+    for (auto& [id, cs] : cov) {
+        const Type* t = T.find(id);
+        for (auto& q : t->needs) {
+            auto r = cov.find(q);
+            if (r == cov.end()) continue;
+            for (auto& c : cs) for (auto& rc : r->second) {
+                if (c.seg == rc.seg) continue;   // inside one Auto stretch: the evaluator keeps the order
+                if (down ? c.seg > rc.seg : c.seg < rc.seg)
+                    return fail(err, w + ": " + id + " needs " + q + (down ? " (give it up before " : " (take ") + q + (down ? ")" : " first)"));
+            }
+        }
+    }
+    return true;
+}
+inline bool getSequence(const JValue& r, const char* k, std::vector<Segment>& out, std::string& err) {
+    const JValue* v = r.get(k);
+    if (!v || v->type != JValue::Array) return fail(err, std::string("policy: \"") + k + "\" must be a list");
+    for (auto& sv : v->a) { Segment s; if (!getSegment(sv, s, false, std::string(k) + " #" + std::to_string(out.size()), err)) return false; out.push_back(s); }
+    return true;
+}
+}  // namespace detail
+
+inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out, std::string& err) {
+    using namespace detail;
+    JValue r;
+    if (!readJson(bytes, r, err)
+        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "knownTypes", "start", "down", "up", "limits", "holds"}, "policy", err)
+        || !getInt(r, "format", out.format, "policy", err)) return false;
+    if (out.format != kFormat) return fail(err, "policy: format " + std::to_string(out.format) + " not supported");
+    if (!getStr(r, "id", out.id, "policy", err) || !getStr(r, "name", out.name, "policy", err) || !getStr(r, "basedOn", out.basedOn, "policy", err)
+        || !getBool(r, "readOnly", out.readOnly, "policy", err) || !getBool(r, "avoidVisible", out.avoidVisible, "policy", err)
+        || !getStrList(r, "knownTypes", out.knownTypes, "policy", err) || !getSequence(r, "start", out.start, err)
+        || !getSequence(r, "down", out.down, err)) return false;
+    if (std::set<std::string>(out.knownTypes.begin(), out.knownTypes.end()).size() != out.knownTypes.size()) return fail(err, "policy: knownTypes lists a type twice");
+    const JValue* up = r.get("up");
+    if (up && up->type == JValue::String && up->s == "mirror") out.upMirror = true;
+    else if (up && up->type == JValue::Array) { out.upMirror = false; if (!getSequence(r, "up", out.up, err)) return false; }
+    else return fail(err, "policy: \"up\" must be \"mirror\" or a list");
+    if (!checkSequence(out.start, false, T, "start", err) || !checkSequence(out.down, true, T, "down", err)
+        || (!out.upMirror && !checkSequence(out.up, false, T, "up", err))) return false;
+    const JValue* ls = r.get("limits");
+    if (!ls || ls->type != JValue::Array) return fail(err, "policy: \"limits\" must be a list");
+    for (auto& lv : ls->a) {
+        Limit L;
+        if (!onlyKeys(lv, {"type", "ceiling", "floor"}, "limit", err) || !getStr(lv, "type", L.type, "limit", err)
+            || !getInt(lv, "ceiling", L.ceiling, "limit " + L.type, err) || !getInt(lv, "floor", L.floor, "limit " + L.type, err)) return false;
+        if (L.ceiling > L.floor) return fail(err, "limit " + L.type + ": floor above ceiling");
+        const Type* t = T.find(L.type);
+        if (t && t->kind != "ordinal") return fail(err, "limit " + L.type + ": floors and ceilings are for levelled settings");
+        if (t && !t->impls.front().contextLevels && L.floor >= int(t->impls.front().levels.size())) return fail(err, "limit " + L.type + ": floor beyond its levels");
+        out.limits.push_back(L);
+    }
+    const JValue* hs = r.get("holds");
+    if (!hs || hs->type != JValue::Array) return fail(err, "policy: \"holds\" must be a list");
+    for (auto& hv : hs->a) {
+        Hold h;
+        if (!getHold(hv, h, false, "policy hold", err)) return false;
+        if (!h.autoGap && out.readOnly) return fail(err, "policy hold " + h.type + ": a built-in waits \"auto\" (a number only in a user copy)");
+        out.holds.push_back(h);
+    }
+    return true;
+}
+
+// the entry points: all or nothing (a failed parse leaves `out` empty and names the first error)
+inline bool parseTypes(const std::string& bytes, const std::string& binaryVersion, const Declared* declared, Types& out, std::string& err) {
+    Types t; err.clear();
+    const bool ok = parseTypesRaw(bytes, binaryVersion, declared, t, err);
+    out = ok ? std::move(t) : Types{};
+    return ok;
+}
+inline bool parsePolicy(const std::string& bytes, const Types& T, Policy& out, std::string& err) {
+    Policy p; err.clear();
+    const bool ok = parsePolicyRaw(bytes, T, p, err);
+    out = ok ? std::move(p) : Policy{};
+    return ok;
+}
+
+// ------------------------------------------------------------------ format: canonical text (LF; root keys one per line;
+// lists of objects one item per line; everything deeper on one line). Built-ins are stored in this form.
+namespace detail {
+inline JValue S(const std::string& s) { JValue v; v.type = JValue::String; v.s = s; return v; }
+inline JValue N(double n) { JValue v; v.type = JValue::Number; v.n = n; return v; }
+inline JValue B(bool b) { JValue v; v.type = JValue::Bool; v.b = b; return v; }
+inline JValue A() { JValue v; v.type = JValue::Array; return v; }
+inline JValue O() { JValue v; v.type = JValue::Object; return v; }
+inline void add(JValue& o, const char* k, JValue v) { o.o.emplace_back(k, std::move(v)); }
+inline JValue strs(const std::vector<std::string>& l) { JValue a = A(); for (auto& s : l) a.a.push_back(S(s)); return a; }
+inline std::string num(double n) {   // shortest text that reads back to the same double
+    char b[40];
+    if (n == std::floor(n) && std::fabs(n) < 1e15) { std::snprintf(b, sizeof b, "%lld", (long long)n); return b; }
+    for (int p = 1; p <= 17; ++p) { std::snprintf(b, sizeof b, "%.*g", p, n); if (std::strtod(b, nullptr) == n) break; }
+    return b;
+}
+inline void compact(const JValue& v, std::string& o) {
+    switch (v.type) {
+        case JValue::Null: o += "null"; break;
+        case JValue::Bool: o += v.b ? "true" : "false"; break;
+        case JValue::Number: o += num(v.n); break;
+        case JValue::String: o += '"' + JsonEscape(v.s) + '"'; break;
+        case JValue::Array: o += '['; for (size_t i = 0; i < v.a.size(); ++i) { if (i) o += ", "; compact(v.a[i], o); } o += ']'; break;
+        case JValue::Object:
+            o += '{';
+            for (size_t i = 0; i < v.o.size(); ++i) { if (i) o += ", "; o += '"' + JsonEscape(v.o[i].first) + "\": "; compact(v.o[i].second, o); }
+            o += '}'; break;
+    }
+}
+inline std::string document(const JValue& root) {
+    std::string o = "{\n";
+    for (size_t i = 0; i < root.o.size(); ++i) {
+        const JValue& v = root.o[i].second;
+        o += "  \"" + JsonEscape(root.o[i].first) + "\": ";
+        if (v.type == JValue::Array && !v.a.empty() && v.a.front().type == JValue::Object) {
+            o += "[\n";
+            for (size_t j = 0; j < v.a.size(); ++j) { o += "    "; compact(v.a[j], o); o += j + 1 < v.a.size() ? ",\n" : "\n"; }
+            o += "  ]";
+        } else compact(v, o);
+        o += i + 1 < root.o.size() ? ",\n" : "\n";
+    }
+    return o + "}\n";
+}
+inline JValue hold(const Hold& h) {
+    JValue o = O(); add(o, "type", S(h.type)); add(o, "spareMs", h.autoGap ? S("auto") : N(h.ms));
+    if (!h.source.empty()) add(o, "source", S(h.source));
+    return o;
+}
+inline JValue end(const End& e) { return e.tier >= 0 ? N(e.tier) : S(e.provider); }
+inline JValue segment(const Segment& s, bool inAuto) {
+    if (s.kind == Segment::Auto) { JValue m = A(); for (auto& x : s.members) m.a.push_back(segment(x, true)); JValue o = O(); add(o, "auto", m); return o; }
+    if (inAuto && s.kind == Segment::Block && !s.from.set()) return S(s.type);
+    JValue o = O(); add(o, s.kind == Segment::Step ? "step" : "block", S(s.type));
+    if (s.from.set()) { add(o, "from", end(s.from)); add(o, "to", end(s.to)); }
+    return o;
+}
+inline JValue sequence(const std::vector<Segment>& l) { JValue a = A(); for (auto& s : l) a.a.push_back(segment(s, false)); return a; }
+}  // namespace detail
+
+inline std::string format(const Types& t) {
+    using namespace detail;
+    JValue r = O(), ts = A(), hs = A(), ls = A();
+    add(r, "format", N(t.format)); add(r, "minBinary", S(t.minBinary));
+    for (auto& x : t.types) {
+        JValue o = O(), is = A();
+        add(o, "id", S(x.id)); add(o, "kind", S(x.kind)); add(o, "onScreen", S(x.onScreen)); add(o, "reach", S(x.reach));
+        add(o, "requires", strs(x.needs)); add(o, "label", S(x.label)); add(o, "tip", S(x.tip));
+        for (auto& im : x.impls) {
+            JValue i = O(); add(i, "provider", S(im.provider));
+            if (x.kind == "choice") add(i, "native", S(im.native));
+            else if (im.contextLevels) add(i, "levels", S("context"));
+            else { JValue lv = A(); for (auto& L : im.levels) { JValue l = O(); add(l, "id", S(L.id)); add(l, "native", S(L.native)); lv.a.push_back(l); } add(i, "levels", lv); }
+            is.a.push_back(i);
+        }
+        add(o, "impls", is); ts.a.push_back(o);
+    }
+    for (auto& h : t.holds) hs.a.push_back(hold(h));
+    for (auto& L : t.loss) {
+        JValue o = O(); add(o, "type", S(L.type)); add(o, "provider", S(L.provider)); add(o, "fromTier", N(L.fromTier)); add(o, "toTier", N(L.toTier));
+        add(o, "content", S(L.content)); add(o, "loss", N(L.loss)); add(o, "source", S(L.source)); add(o, "confidence", S(L.confidence));
+        ls.a.push_back(o);
+    }
+    add(r, "types", ts); add(r, "holds", hs); add(r, "loss", ls);
+    return document(r);
+}
+inline std::string format(const Policy& p) {
+    using namespace detail;
+    JValue r = O(), lim = A(), hs = A();
+    add(r, "format", N(p.format)); add(r, "id", S(p.id)); add(r, "name", S(p.name)); add(r, "basedOn", S(p.basedOn));
+    add(r, "readOnly", B(p.readOnly)); add(r, "avoidVisible", B(p.avoidVisible)); add(r, "knownTypes", strs(p.knownTypes));
+    add(r, "start", sequence(p.start)); add(r, "down", sequence(p.down)); add(r, "up", p.upMirror ? S("mirror") : sequence(p.up));
+    for (auto& L : p.limits) { JValue o = O(); add(o, "type", S(L.type)); add(o, "ceiling", N(L.ceiling)); add(o, "floor", N(L.floor)); lim.a.push_back(o); }
+    for (auto& h : p.holds) hs.a.push_back(hold(h));
+    add(r, "limits", lim); add(r, "holds", hs);
+    return document(r);
+}
+
+}  // namespace pm::policy
