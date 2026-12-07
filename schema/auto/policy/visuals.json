@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "id": "visuals",
+  "name": "Prefer visuals",
+  "basedOn": "visuals",
+  "readOnly": true,
+  "avoidVisible": true,
+  "knownTypes": ["fg.on", "fg.multiplier", "fg.quality", "fg.method", "lineart.hold", "guard.flow", "upscale.method", "upscale.level", "upscale.anime", "nr.size", "deband"],
+  "start": [
+    {"block": "fg.on"},
+    {"block": "lineart.hold"},
+    {"block": "fg.quality"},
+    {"block": "upscale.anime"},
+    {"block": "nr.size"},
+    {"block": "upscale.level"},
+    {"block": "fg.multiplier"},
+    {"block": "deband"},
+    {"block": "guard.flow"}
+  ],
+  "down": [
+    {"block": "upscale.anime"},
+    {"block": "upscale.level"},
+    {"block": "deband"},
+    {"block": "nr.size"},
+    {"block": "fg.multiplier"},
+    {"block": "fg.on"}
+  ],
+  "up": "mirror",
+  "limits": [],
+  "holds": []
+}
