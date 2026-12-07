@@ -12,7 +12,7 @@
 name: vendor-paths
 on:
   push:
-    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/pushmpc/unlocks.h', 'filter/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'tests/contract/**', 'scripts/check-size.ps1', 'filter/tools/auto_test.cpp', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/fidelityfx-fetch.ps1', 'scripts/pushmpc-install.ps1', 'pushmpc/src/PushCoreGpu.cpp', 'filter/src/PushMpcSettings.h', '.github/workflows/vendor-paths.yml']
+    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/pushmpc/unlocks.h', 'filter/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'tests/contract/**', 'scripts/check-size.ps1', 'filter/tools/auto_test.cpp', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/fidelityfx-fetch.ps1', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', 'filter/src/PushMpcSettings.h', '.github/workflows/vendor-paths.yml']
   workflow_dispatch:
 
 concurrency:
@@ -133,20 +133,20 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: NVIDIA's wheel -> runtime\nvidia-vfg (nvidia-vfx-fetch.ps1), compared with pushmpc-install.ps1's pins
+      - name: NVIDIA's wheel -> runtime\nvidia-vfg (nvidia-vfx-fetch.ps1), compared with the pins in runtime-pins.json
         timeout-minutes: 20
         shell: pwsh
         run: |
           $names = 'NVVideoEffects.dll','NVCVImage.dll','nvngxruntime.dll','cudart64_12.dll','nvVFXVideoFrameGeneration.dll','nvVFXVideoSuperRes.dll','nvngx_vsr.dll'
           ./scripts/nvidia-vfx-fetch.ps1 -Dest "$env:RUNNER_TEMP\vfg" -Cache "$env:RUNNER_TEMP\cache" -Only $names -AcceptNvidiaLicense
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          $src = Get-Content scripts/pushmpc-install.ps1 -Raw
+          $pins = (Get-Content scripts/runtime-pins.json -Raw | ConvertFrom-Json).NVIDIA
           $bad = 0
           foreach ($n in $names) {
-            $m = [regex]::Match($src, ("'runtime\\nvidia-vfg\\" + [regex]::Escape($n) + "' = '([0-9A-F]{64}) (\d+)'"))
+            $pin = "$($pins."runtime/nvidia-vfg/$n")".Split(' ')[0]
             $h = (Get-FileHash "$env:RUNNER_TEMP\vfg\$n" -Algorithm SHA256).Hash
-            $ok = $m.Success -and $m.Groups[1].Value -eq $h
-            "{0,-32} wheel {1} installer pin {2} {3}" -f $n, $h.Substring(0, 16), $(if ($m.Success) { $m.Groups[1].Value.Substring(0, 16) } else { 'none' }), $(if ($ok) { 'same' } else { 'DIFFERENT' })
+            $ok = $pin -eq $h
+            "{0,-32} wheel {1} installer pin {2} {3}" -f $n, $h.Substring(0, 16), $(if ($pin) { $pin.Substring(0, 16) } else { 'none' }), $(if ($ok) { 'same' } else { 'DIFFERENT' })
             if (-not $ok) { $bad++ }
           }
           Remove-Item "$env:RUNNER_TEMP\vfg", "$env:RUNNER_TEMP\cache" -Recurse -Force
