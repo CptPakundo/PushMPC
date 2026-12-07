@@ -11,7 +11,7 @@
 //                                                                    NrAutoPick). The general Auto never turns it on.
 //                                                                    Absent = read the legacy CleanUp)
 //   NrAutoPreset     Subtle | Balanced | Transformative | Maximum   default Balanced (Neural Rendering Auto's preset; absent or unknown =
-//                                                                    Balanced, so a stored Auto from before the presets reads as Auto - Balanced.
+//                                                                    Balanced, so a stored Auto from before the presets reads as Balanced.
 //                                                                    Always written, so the preset survives Off and Custom)
 //   CleanUp          Off | On                        legacy name, still written (Custom = On, Auto = Auto, Off = Off) so an older build
 //                                                                    never starts NR from an Auto it does not know (it reads Auto as Off). Read
@@ -343,8 +343,11 @@ inline void NrMenuFromStored(const std::wstring& neuralRendering, const std::wst
     mode = NrFromStored(neuralRendering, cleanUp);
     preset = ParseNrPreset(autoPreset, NrPreset::Balanced);
 }
-// W4a: the page's Neural Rendering combo: 0 Off, 1..4 Auto - Subtle / Balanced / Transformative / Maximum, 5 Custom
+// W4a: the page's Neural Rendering combo: 0 Off, 1..4 the presets Subtle / Balanced / Transformative / Maximum (each runs
+// NR's own Auto), 5 Custom
 inline constexpr int kNrPageCustom = 5;
+// W4d (user's words): what the combo shows, in NrPageIndex order; no "Auto - " prefix. Stored / option words are unchanged
+inline const wchar_t* NrPageLabel(int idx) { return idx >= 1 && idx <= 4 ? NrPresetStr(NrPreset(idx - 1)) : idx == kNrPageCustom ? L"Custom" : L"Off"; }
 inline int NrPageIndex(int mode, NrPreset preset) { return mode == kNrAuto ? 1 + int(preset) : mode == kNrCustom ? kNrPageCustom : 0; }
 // The combo back to the settings. Off and Custom keep the stored preset (storedPreset), so an Apply never resets it
 inline void NrFromPageIndex(int idx, NrPreset storedPreset, int& mode, NrPreset& preset)

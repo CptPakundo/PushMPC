@@ -6644,6 +6644,14 @@ void CPushMpcFilter::LoadLearned()
                 if (m_costs.animeSrLearned[i] > 0) a += std::format("{}{} {:.2f} ms per input Mpx", a.empty() ? "" : ", ", Narrow(pm::AnimeSrModel(i).label), m_costs.animeSrLearned[i]);
             return a.empty() ? std::string("priors") : a;
         }()));
+    // W4d: NR's learned cost by work-size class and temporal flag (pm::NrPlanMs; the line above keeps the old NrMs only)
+    Log(std::format("learned NR cost per work Mpx: {}", [&] {
+        std::string a;
+        for (int i = 0; i < pm::kNrCostClasses; ++i)
+            for (int t = 0; t < 2; ++t)
+                if (m_costs.nrLearnedAt[i][t]) a += std::format("{}{} {:.3f} ms", a.empty() ? "" : ", ", Narrow(pm::NrCostSlotName(i, t != 0)), m_costs.nrPerMpx[i][t]);
+        return a.empty() ? std::string("none") : a;
+    }()));
 }
 void CPushMpcFilter::SaveLearned()
 {
@@ -8170,9 +8178,9 @@ public:
     {
         FillCombo(m_Dlg, IDC_PM_SMOOTH, { L"Auto", L"Off", L"2x", L"3x", L"4x", L"5x", L"6x", L"7x", L"8x", L"9x", L"10x", L"11x", L"12x", L"13x", L"14x", L"15x", L"16x" });
         FillCombo(m_Dlg, IDC_PM_SHARP, { L"Auto", L"Off", L"Level 1", L"Level 2", L"Level 3", L"Level 4" });
-        // Neural Rendering's own drop-down (the general Auto never turns it on): Off, its Auto with each preset, Custom
-        // (pm::NrPageIndex order; W4a)
-        FillCombo(m_Dlg, IDC_PM_CLEAN, { L"Off", L"Auto - Subtle", L"Auto - Balanced", L"Auto - Transformative", L"Auto - Maximum", L"Custom" });
+        // Neural Rendering's own drop-down (the general Auto never turns it on): Off, the four presets (each runs NR's own
+        // Auto), Custom (pm::NrPageIndex order; W4a; the user's words without "Auto - ": W4d)
+        FillCombo(m_Dlg, IDC_PM_CLEAN, { pm::NrPageLabel(0), pm::NrPageLabel(1), pm::NrPageLabel(2), pm::NrPageLabel(3), pm::NrPageLabel(4), pm::NrPageLabel(pm::kNrPageCustom) });
         FillCombo(m_Dlg, IDC_PM_HDR, { L"Auto", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_HDRBOOST, { L"Auto", L"Off", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_HDRMETHOD, { L"Auto (PushMPC curve)", L"RTX Video HDR" });
@@ -8447,7 +8455,7 @@ private:
         s.enable = IsDlgButtonChecked(m_Dlg, IDC_PM_ENABLE) == BST_CHECKED;
         s.smoother = SmoothVal(ComboSel(m_Dlg, IDC_PM_SMOOTH));
         s.sharper = SharpVal(ComboSel(m_Dlg, IDC_PM_SHARP));
-        // Off | Auto - <preset> | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
+        // Off | <preset> (NR's own Auto) | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
         pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), pm::LoadSettings().nrPreset, s.cleanUp, s.nrPreset);
         s.sdrToHdr = OnOffVal(ComboSel(m_Dlg, IDC_PM_HDR));
         s.hdrBoost = pm::HdrBoost(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRBOOST), 0, 4));

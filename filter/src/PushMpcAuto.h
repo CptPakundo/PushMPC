@@ -675,7 +675,8 @@ inline double Pix(UINT w, UINT h) { return double(w) * double(h) / (3840.0 * 216
 // Realtime (the engine default: Custom and an older core) / Auto / P480..P1440 fit it into a 16:9 box of that height, never
 // enlarged. The input counted here is the SOURCE size (as W4a). Not settled: the engine runs NR after SR unless NR-before-SR
 // is set (its lowLatency or a node order; pushcore passes a node order from its options, unread), so with SR enlarging the
-// real NR input may be the SR output. Recording and planning both use this function, so one configuration round-trips exactly.
+// real NR input may be the SR output. Recording and planning both use this function, so one configuration round-trips exactly
+// at or above its class representative (below it, NrPlanMs's class floor over-counts: W4d).
 inline constexpr int kNrSizeRealtime = 0;
 inline constexpr int kNrCostClasses = 4;
 inline constexpr double kNrCostClassMpx[kNrCostClasses] = { 1920.0 * 1080 / 1e6, 2560.0 * 1440 / 1e6, 3840.0 * 2160 / 1e6, 7680.0 * 4320 / 1e6 };
@@ -699,8 +700,11 @@ inline int NrCostClass(double mpx)
     return best;
 }
 inline std::wstring NrCostSlotName(int cls, bool temporal) { return std::format(L"NrMpx-{}-t{}", kNrCostClassH[cls], temporal ? 1 : 0); }
-// The learned NR ms for a plan at `mpx` work megapixels: the same class + temporal flag -> its per-Mpx value x mpx; else the
-// nearest measured class of the same flag, scaled by pixels but never below that class's own ms; else the other flag the same way.
+// The learned NR ms for a plan at `mpx` work megapixels: the same class + temporal flag -> its per-Mpx value x mpx, never below
+// per-Mpx x the class representative (W4d: the old NrMs never plans below itself; a new slot measured below its class
+// representative - e.g. 720p in the 1080p class - plans ABOVE its own measurement: a known over-count, only the class is
+// stored, not the measured size); else the nearest measured class of the same flag, scaled by pixels but never below that
+// class's own ms; else the other flag the same way.
 // Temporal on with only temporal-off measurements: NOT MODELLED (no factor): the temporal-off number, so the temporal pass's own
 // cost is under-counted until a temporal-on graph is measured. The reverse (only temporal-on measured) over-counts. The old
 // "NrMs" (one ms value, recorded without size / temporal) counts as the 1080p temporal-off class at 1920x1080 when that class has
@@ -714,7 +718,7 @@ inline bool NrPlanMs(const Costs& c, double mpx, bool temporal, double& out)
     const int want = NrCostClass(mpx);
     for (int pass = 0; pass < 2; ++pass) {
         const int t = (pass == 0) == temporal ? 1 : 0;
-        if (has[want][t]) { out = per[want][t] * mpx; return true; }
+        if (has[want][t]) { out = per[want][t] * std::max(mpx, kNrCostClassMpx[want]); return true; }   // W4d: never below the class
         int best = -1; double bd = 1e30;
         for (int i = 0; i < kNrCostClasses; ++i)
             if (has[i][t]) { const double d = std::abs(std::log(kNrCostClassMpx[i] / kNrCostClassMpx[want])); if (d < bd) { bd = d; best = i; } }

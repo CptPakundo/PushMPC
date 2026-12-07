@@ -1539,8 +1539,8 @@ int main()
                 liveOk = liveOk && !pm::NrSameDials(cust, base) && !pm::NrSameDials(base, cust);
                 check(liveOk, L"W4a: preset <-> preset differs only in live dials (another graph, same temporal / size / model); Custom <-> preset differs in the bit", liveBad);
             }
-            {   // W4a: the page's Neural Rendering combo (Off, Auto - 4 presets, Custom) both ways; Off / Custom keep the stored
-                // preset, also on a second Apply (Auto - Maximum applied, then Off applied: Maximum stays); Custom's strength
+            {   // W4a: the page's Neural Rendering combo (Off, 4 presets, Custom) both ways; Off / Custom keep the stored
+                // preset, also on a second Apply (Maximum applied, then Off applied: Maximum stays); Custom's strength
                 // words never reuse a preset name (Light / Medium / Strong; the stored words still read)
                 bool pageOk = true;
                 for (int idx = 0; idx <= 5; ++idx) {
@@ -1550,20 +1550,32 @@ int main()
                 }
                 pageOk = pageOk && NrPageIndex(kOff, NrPreset::Maximum) == 0 && NrPageIndex(kNrCustom, NrPreset::Subtle) == kNrPageCustom && NrPageIndex(kNrAuto, NrPreset::Maximum) == 4;
                 int m1 = kOff; NrPreset stored = NrPreset::Balanced, p1 = stored;
-                NrFromPageIndex(4, stored, m1, p1); stored = p1;           // Auto - Maximum applied
+                NrFromPageIndex(4, stored, m1, p1); stored = p1;           // Maximum applied
                 int m2 = kNrAuto; NrPreset p2 = NrPreset::Balanced;
                 NrFromPageIndex(0, stored, m2, p2);                        // then Off applied (a fresh Read: preset from storage)
                 int m3 = kOff; NrPreset p3 = NrPreset::Balanced;
                 NrFromPageIndex(kNrPageCustom, p2, m3, p3);                // then Custom applied
                 pageOk = pageOk && m1 == kNrAuto && p1 == NrPreset::Maximum && m2 == kOff && p2 == NrPreset::Maximum && m3 == kNrCustom && p3 == NrPreset::Maximum;
                 constexpr NrPreset kNone = NrPreset(-1);
+                // W4d: the user's words (no "Auto - "), distinct, the presets' own words, never a strength label
+                const wchar_t* const wantLabel[6] = { L"Off", L"Subtle", L"Balanced", L"Transformative", L"Maximum", L"Custom" };
+                bool labelOk = std::wstring(NrPageLabel(6)) == L"Off" && std::wstring(NrPageLabel(-1)) == L"Off";
+                std::wstring labels;
+                for (int i = 0; i <= 5; ++i) {
+                    labels += (i ? L" / " : L"") + std::wstring(NrPageLabel(i));
+                    labelOk = labelOk && std::wstring(NrPageLabel(i)) == wantLabel[i];
+                    for (int j = 0; j < i; ++j) labelOk = labelOk && std::wstring(NrPageLabel(i)) != NrPageLabel(j);
+                    for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong }) labelOk = labelOk && std::wstring(NrPageLabel(i)) != StrengthLabel(cs);
+                    if (i >= 1 && i <= 4) labelOk = labelOk && std::wstring(NrPageLabel(i)) == NrPresetStr(NrPreset(i - 1)) && ParseNrPreset(NrPageLabel(i), kNone) == NrPreset(i - 1);
+                }
+                pageOk = pageOk && labelOk;
                 bool wordsOk = true;
                 for (CleanStrength cs : { CleanStrength::Subtle, CleanStrength::Balanced, CleanStrength::Strong })
                     wordsOk = wordsOk && ParseNrPreset(StrengthLabel(cs), kNone) == kNone && ParseStrength(StrengthLabel(cs)) == cs && ParseStrength(StrengthStr(cs)) == cs;
                 wordsOk = wordsOk && ParseStrength(L"light") == CleanStrength::Subtle && ParseStrength(L"MEDIUM") == CleanStrength::Balanced && ParseStrength(L"x") == CleanStrength::Strong &&
                           std::wstring(StrengthStr(CleanStrength::Subtle)) == L"Subtle";   // the stored word is unchanged (older builds read it)
-                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / Auto - 4 presets / Custom both ways, Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong",
-                      std::format(L"page {} words {} (m2 {} p2 {})", int(pageOk), int(wordsOk), m2, NrPresetStr(p2)));
+                check(pageOk && wordsOk, L"W4a page: Neural Rendering combo Off / 4 presets / Custom both ways (W4d: shown as the user's words, no \"Auto - \"), Off and Custom keep the stored preset (Maximum then Off); strength words Light / Medium / Strong",
+                      std::format(L"page {} labels {} [{}] words {} (m2 {} p2 {})", int(pageOk), int(labelOk), labels, int(wordsOk), m2, NrPresetStr(p2)));
             }
             {   // A6: the option words (neural_rendering): modes, preset words bare and as auto-<preset>, bad words keep both
                 auto menu = [](const wchar_t* w, int m0, NrPreset p0, int wm, NrPreset wp) { int m = m0; NrPreset p = p0; ParseNrMenu(w, m, p); return m == wm && p == wp; };
@@ -1672,9 +1684,41 @@ int main()
                       k1 && eq(m1, 20.736) && k2 && eq(m2, 16.5888) && k3 && eq(m3, 16.5888) && k4 && eq(m4, 2.5 * 8.2944) && k5 && eq(m5, 2.0736) && k6 && eq(m6, 3.992) && none &&
                       g4.nr && eq(g4.nrCountedMs, 3.992 / 2.0736 * 8.2944) && gc.nr && eq(gc.nrCountedMs, 3.992) && go.nr && eq(go.nrCountedMs, 3.992) &&
                       NrCostSlotName(2, true) == L"NrMpx-2160-t1" && NrCostSlotName(0, false) == L"NrMpx-1080-t0",
-                      L"W4c NR learned cost by work size + temporal: same class exact, nearest class x pixels never below it, temporal-off stands in for on (not modelled), old NrMs = 1080p temporal-off",
+                      L"W4c NR learned cost by work size + temporal: same class per Mpx (at / above the class size), nearest class x pixels never below it, temporal-off stands in for on (not modelled), old NrMs = 1080p temporal-off",
                       std::format(L"same {:.4f} 1080->4K {:.4f} 4K->720p {:.4f} t1->t0 {:.4f} new>old {:.4f} old t1 {:.4f} | plan 4K preset {:.4f} custom {:.4f} old core {:.4f} (x{} {:.2f}/{:.2f} ms)",
                                   m1, m2, m3, m4, m5, m6, g4.nrCountedMs, gc.nrCountedMs, go.nrCountedMs, g4.multiplier, g4.predictedMs, g4.budgetMs));
+                // W4d: the same-class branch never plans below the class (old NrMs never below itself; HEAD 58bac9e counted a 720p
+                // plan at 1.774 ms from NrMs 3.992). A new slot measured below its class size plans ABOVE its measurement (known over-count)
+                double f1 = 0, f2 = 0, f3 = 0;
+                Costs sub; sub.nrLearnedAt[0][0] = true; sub.nrPerMpx[0][0] = 1.5 / 0.9216;   // a 720p graph measured at 1.5 ms
+                const bool q1 = NrPlanMs(leg, 0.9216, false, f1), q2 = NrPlanMs(off1, 0.9216, false, f2), q3 = NrPlanMs(sub, 0.9216, false, f3);
+                const Choice h7 = Decide(na, s720, d60, leg, {}), hc = Decide(nc, s720, d60, leg, {});
+                check(q1 && eq(f1, 3.992) && q2 && eq(f2, 2.0 * 2.0736) && q3 && eq(f3, 1.5 / 0.9216 * 2.0736) && h7.nr && eq(h7.nrCountedMs, 3.992) && hc.nr && eq(hc.nrCountedMs, 3.992),
+                      L"W4d NR learned cost floor: a plan below its class size never counts below the class (old NrMs 3.992 at 720p = 3.992); a 720p-measured new slot over-counts x2.25 (known)",
+                      std::format(L"old 720p {:.4f} new 1080p-slot at 720p {:.4f} 720p-measured 1.5 ms plans {:.4f} | Decide 720p preset {:.4f} custom {:.4f}", f1, f2, f3, h7.nrCountedMs, hc.nrCountedMs));
+                // W4d: the 8 NrMpx slots round-trip through the store (pure Values map): at / below the prior per Mpx trusted at once,
+                // above it untrusted after one session (plain value removed, history kept)
+                {
+                    learned::Values v; learned::Reset(v, L"gpu");
+                    const uint32_t s1 = learned::BeginSession(v);
+                    Costs c1; learned::LoadCosts(v, s1, c1);
+                    learned::SaveSession(v, s1, { { L"NrMpx-2160-t1", 1.5 }, { L"NrMpx-1080-t0", 1.2 }, { L"NrMpx-1440-t0", 3.0 } }, c1);
+                    const uint32_t s2 = learned::BeginSession(v);
+                    Costs c2; learned::LoadCosts(v, s2, c2);
+                    int named = 0;
+                    for (auto& sl : learned::Slots(c2)) if (sl.name.rfind(L"NrMpx-", 0) == 0) ++named;
+                    bool all = true;
+                    for (int i = 0; i < kNrCostClasses; ++i)
+                        for (int t = 0; t < 2; ++t) {
+                            int k = 0; for (auto& sl : learned::Slots(c2)) if (sl.name == NrCostSlotName(i, t != 0)) ++k;
+                            all = all && k == 1;
+                        }
+                    check(named == 8 && all && c2.nrLearnedAt[2][1] && eq(c2.nrPerMpx[2][1], 1.5) && c2.nrLearnedAt[0][0] && eq(c2.nrPerMpx[0][0], 1.2) && !c2.nrLearnedAt[1][0] &&
+                          learned::Get(v, L"NrMpx-2160-t1") == L"1.5000" && learned::Get(v, L"NrMpx-1440-t0").empty() && !learned::Get(v, L"NrMpx-1440-t0.h").empty(),
+                          L"W4d store: the NrMpx-<h>-t<0|1> slots round-trip (SaveSession -> LoadCosts); above the prior per Mpx untrusted after one session",
+                          std::format(L"slots {} each once {} | 2160-t1 {} {:.4f} 1080-t0 {} {:.4f} 1440-t0 learned {} plain '{}' h '{}'", named, int(all), int(c2.nrLearnedAt[2][1]), c2.nrPerMpx[2][1],
+                                      int(c2.nrLearnedAt[0][0]), c2.nrPerMpx[0][0], int(c2.nrLearnedAt[1][0]), learned::Get(v, L"NrMpx-1440-t0"), learned::Get(v, L"NrMpx-1440-t0.h")));
+                }
             }
             {   // W3b: NR Auto x 4 presets x measured classes {0, 1, 1+CG, 2, 3, 4} through Decide: on / nrAuto / dials / note;
                 // hand-drawn (1, not CG) only for Maximum; the pinned Animation setting (Off / On) never changes it
