@@ -91,6 +91,20 @@ inline std::vector<Need> needs(const Facts& f)
 enum class TieBreak { OwnVendorFirst, CostFirst };
 constexpr TieBreak kTieBreak = TieBreak::OwnVendorFirst;
 
+// The 'Motion source' setting (choice type motion.source in schema/auto/types.json; this rule stays its one home):
+// Same vendor (default) and Fastest at equal quality pick the tie-break; NVIDIA / AMD name a provider the user pinned.
+// How a pin meets the rule (does it beat the quality tier; a consumer that cannot take it) is not decided yet: decide()
+// does not read `pin` (open, orchestrator).
+enum class Source : uint8_t { SameVendor, FastestAtEqualQuality, Nvidia, Amd };
+struct SourceChoice { TieBreak order = kTieBreak; Provider pin = kNone; };
+constexpr SourceChoice fromSetting(Source s)
+{
+    return s == Source::FastestAtEqualQuality ? SourceChoice{ TieBreak::CostFirst, kNone }
+         : s == Source::Nvidia ? SourceChoice{ kTieBreak, Provider::Nvidia }
+         : s == Source::Amd ? SourceChoice{ kTieBreak, Provider::FidelityFx }
+         : SourceChoice{ kTieBreak, kNone };
+}
+
 inline Plan decide(const std::vector<Need>& needs, Caps caps, const Cost& cost, TieBreak order = kTieBreak)
 {
     bool cand[size_t(Provider::Count)] = { true, caps.nvidiaFlow };

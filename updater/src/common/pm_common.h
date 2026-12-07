@@ -15,6 +15,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "../../../logic/json.h"                    // JValue, JsonParse, JsonEscape (pure)
 #include "../../../pushmpc/include/pushmpc/pm_root.h"   // the names table (pm::names) and the registry root seam
 namespace pm {
 
@@ -116,21 +117,7 @@ std::wstring QuoteArg(const std::wstring& a);
 std::wstring PowerShellExe();
 std::wstring SystemExe(const wchar_t* name);       // %SystemRoot%\System32\<name>
 
-// ------------------------------------------------------------------ JSON (enough for release manifests and the GitHub API)
-struct JValue {
-    enum Type { Null, Bool, Number, String, Array, Object } type = Null;
-    bool b = false;
-    double n = 0;
-    std::string s;
-    std::vector<JValue> a;
-    std::vector<std::pair<std::string, JValue>> o;
-    const JValue* get(const char* key) const;
-    std::string str(const char* key, const std::string& def = "") const;
-    bool boolean(const char* key, bool def = false) const;
-};
-bool JsonParse(const std::string& text, JValue& out, std::string& err);
-std::string JsonEscape(const std::string& s);
-
+// ------------------------------------------------------------------ JSON: logic/json.h (the one parser; pure)
 // ------------------------------------------------------------------ release manifest (release.json, schema 2 and 3)
 struct ReleaseComponent {
     std::string name, version, url, sha256, vendor, format, asset, subset, repository, tag, pushfps;
