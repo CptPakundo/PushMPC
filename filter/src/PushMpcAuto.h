@@ -1871,20 +1871,17 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 }
 
 // ------------------------------------------------------------------------------------------------ source frame interval
-// The source frame interval from the samples' timestamps (RC1 F8, F9), fed by the streaming thread. The first value:
-// Interval() of the first kFirst steps (LAV delivers them within a few hundred ms), times the playback rate they were
-// made at (the splitter divides timestamps by the rate), so `base` (cur: what plays now) is the interval at 1.0x. A rate change
-// only divides by the new rate. After the first value, a window of kWindow steps whose median is more than kSameCadence off,
-// 3 windows in a row (~4 s at 24 fps), re-measures `base` with Interval() (a file whose frame rate really changes). A value is
-// SUSTAINED when re-measured or confirmed by 3 agreeing windows in a row (the same count); `seen` holds the distinct sustained
-// cadences (CAD-1 part B), Plan() the shortest of them (part A: never relaxes within a stream, kept over a seek; the first
-// value is only a provisional plan until sustained). Steps across a discontinuity (seek, flush, new segment: Reset) and outside
-// 1..250 ms are not counted; a new stream is a new StepTracker.
+// The source frame interval from the samples' timestamps (RC1 F8, F9), fed by the streaming thread. The first value: Interval() of
+// the first kFirst steps (LAV delivers them within a few hundred ms) times the playback rate they were made at (the splitter divides
+// timestamps by it), so `base` (cur: what plays now) is at 1.0x; a rate change only divides by the new rate. Then 3 windows in a row of
+// kWindow steps whose median is not the same cadence (~4 s at 24 fps) re-measure `base` (a file whose frame rate really changes). A
+// value re-measured or confirmed by 3 agreeing windows (the same count) is sustained: `seen` = the distinct sustained cadences (CAD-1
+// part B), Plan() = the shortest (part A: the first value is provisional until sustained; never relaxes, kept over a seek; a new stream
+// is a new StepTracker). Steps across a discontinuity (seek, flush, new segment: Reset) and outside 1..250 ms are not counted.
 struct StepTracker {
     static constexpr size_t kFirst = 8, kWindow = 32;
-    // one cadence = within 10 %: the re-measure gate AND Interval()'s band. 1-ms-rounded stamps put one cadence on two neighbours
-    // (33/34, 41/42 ms: 3 % apart), 24p vs 30p are 25 % apart; S3j: a wider band blended a 12-step 24p burst into a 30p value
-    // 9 % off that then sat inside the gate (stuck); at 10 % it is 33.35 ms (CAD-3a table row)
+    // the same cadence = within 10 %, the gate AND Interval()'s band: 1-ms-rounded stamps put one cadence on neighbours 3 % apart (33/34,
+    // 41/42 ms), 24p/30p are 25 % apart; S3j: the wider 0.5..1.5 band blended a 24p burst into a stuck 30p value (CAD-3a table row)
     static constexpr double kSameCadence = 0.10;
     double base = 0;                 // the interval at 1.0x in ms, 0 = not measured yet
     long long last = LLONG_MIN;      // the previous timestamp (100 ns)
