@@ -1,5 +1,5 @@
 # logic_test: the contract checks of the logic/ and platform/ modules in one program (logic_test --module <name>).
-# Pure code only: nothing here loads the filter, needs a GPU or opens a window. Every .cpp in this folder is a module
+# Pure code, plus registry I/O only on a private redirected test key: nothing loads the filter, needs a GPU or opens a window. Every .cpp in this folder is a module
 # or the runner; a new module is a new file (picked up by the glob on the next build).
 cmake_minimum_required(VERSION 3.24)
 project(logic_test CXX)
