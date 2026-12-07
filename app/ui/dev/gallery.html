@@ -2,13 +2,14 @@
 <!-- Dev only (not shipped): every shared control in every state, drawn by app/ui/style.css alone. Forced states use the
      .is-* classes, which share one rule with the real state. The focused control shows the real focus ring + tooltip. -->
 <html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'">
 <title>Style gallery</title>
 <link rel="stylesheet" href="../style.css"><link rel="stylesheet" href="gallery.css">
-<script src="../rows.js"></script><script src="../tip.js"></script></head>
+<script src="../rows.js"></script><script src="../now.js"></script><script src="../tip.js"></script></head>
 <body><main>
-<h1>Style gallery</h1><p class="t2">Every shared control in every state; the rows are drawn by rows.js from a segment list. Disabled cells also carry the forced hover (must look like plain disabled).</p>
-<div id="rows" class="rows" role="list"></div><script src="gallery.js"></script>
+<h1>Style gallery</h1><p class="t2">Every shared control in every state; rows and Right now are drawn from the built-in policy data. Disabled cells also carry the forced hover (must look like plain disabled).</p>
+<div class="pg"><div id="rows" class="rows" role="list"></div><div id="now" class="side"></div></div>
+<div id="grp" class="rows" role="list"></div><script src="gallery.js"></script>
 <div class="g">
   <span></span><span class="t2">Normal</span><span class="t2">Hover</span><span class="t2">Focus</span><span class="t2">Pressed</span><span class="t2">Disabled</span><span class="t2">Open</span>
 

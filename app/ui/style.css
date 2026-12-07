@@ -121,3 +121,21 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 /* THE frame-rate line: the only amber on the page */
 .fr{display:flex;align-items:center;gap:var(--gap);color:var(--amber);font-size:var(--fs-m);margin:10px 0}
 .fr::before,.fr::after{content:"";flex:1;height:1px;background:var(--amber-rule)}
+
+/* ONE fold (Right now's Details, Advanced): <details class="fold"><summary data-tip>Label</summary>...</details>;
+   closed by default, chevron right while closed, down while open (same chevron as the row) */
+.fold{margin-top:14px;font-size:var(--fs-m)}
+.fold>summary{display:inline-flex;align-items:center;gap:8px;color:var(--t2);cursor:pointer;list-style:none;border-radius:var(--r);outline:none;padding:2px 4px 2px 2px}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::before{content:"";width:7px;height:7px;margin:0 3px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.fold[open]>summary::before{transform:rotate(45deg)}
+.fold>summary:is(:hover,.is-hover){color:var(--tx)}
+.fold>summary:is(:focus-visible,.is-focus){box-shadow:0 0 0 2px var(--page),0 0 0 4px var(--blue)}
+.fold>dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:10px 0 0 18px}
+.fold>dl>dt{color:var(--t2)}.fold>dl>dd{margin:0}
+
+/* Right now: one sentence on Auto's last change (now.js) */
+.now-s{font-size:var(--fs);line-height:1.5;margin:0}
+
+/* Auto group members (rows.js): name + the same mode control as a row */
+.det .mem{display:grid;grid-template-columns:220px auto;justify-items:start;align-items:center;gap:var(--gap);color:var(--tx);margin-bottom:6px}
