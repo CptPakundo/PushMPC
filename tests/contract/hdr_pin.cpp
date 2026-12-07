@@ -111,18 +111,21 @@ LOGIC_MODULE(hdr_pin)
     const std::vector<Pairing> sdrPick = { { { mon }, "sdr-only.icc", 200 } };
     CHECK(DecidePin(PinMode::Everywhere, PinEvent::PlayerStart, sdrPick, profiles, live(mon, "")).from == NumbersFrom::Os);
 
-    // ---- the one store: identity arm (Save -> Load -> Save byte-identical) + known answer (every field, a 144-byte list
+    // ---- the one store: identity arm (Save -> Load -> Save byte-identical) + known answer (every field, a 146-byte list (base64 pad)
     // with every byte value mod 256, escapes in names, two aliases, a written set); malformed text = empty store ----
     { PinStore st; st.pairings = { { { tv1, ScreenId{ "BBB", "TV\tB%", "", 4242, 0x2223 } }, "tv cal.icc", 1765000000123 } };
       PinRecord r; r.instance = "DISPLAY\\X\\1"; r.lastWritten = "tv cal.icc"; r.written = { "tv cal.icc", "a%b.icc" }; r.lastWrittenAt = 1765000000456;
-      r.changeBacks = 3; r.snapshotTaken = r.listPresent = true; for (int i = 0; i < 144; ++i) r.list.push_back(uint8_t(i * 7 + 1)); r.prevDefault = "mon-cal.icc";
+      r.changeBacks = 3; r.snapshotTaken = r.listPresent = true; for (int i = 0; i < 146; ++i) r.list.push_back(uint8_t(i * 7 + 1)); r.prevDefault = "mon-cal.icc";
       st.records = { r, PinRecord{ "i2" } };
       const std::string text = SaveStore(st); PinStore back;
       CHECK(LoadStore(text, back)); CHECK_EQ(SaveStore(back), text);
       CHECK(back.pairings.size() == 1 && back.pairings[0].aliases.size() == 2 && SameScreen(back.pairings[0].aliases[0], tv1) && back.pairings[0].aliases[1].name == "TV\tB%");
       CHECK(back.records.size() == 2 && back.records[0].list == r.list && back.records[0].written == r.written && back.records[0].lastWrittenAt == r.lastWrittenAt
             && back.records[0].changeBacks == 3 && back.records[0].prevDefault == r.prevDefault && back.records[1].list.empty() && !back.records[1].listPresent);
-      CHECK(!LoadStore("R\tx\ty\t1\t0\t1\t1\tnot*b64\t\n", back) && back.records.empty() && back.pairings.empty()); }
+      CHECK(!LoadStore("R\tx\ty\t1\t0\t1\t1\tnot*b64\t\n", back) && back.records.empty() && back.pairings.empty());
+      // the pick (only setter of confirmedAt): new screen -> new pairing; a second identity joins via sameAs; re-pick updates
+      PinStore p; PickProfile(p, mon, "a.icc", 1); PickProfile(p, tv1, "b.icc", 2); PickProfile(p, other, "b.icc", 2, &tv1); PickProfile(p, tv2, "c.icc", 3);
+      CHECK(p.pairings.size() == 2 && p.pairings[1].aliases.size() == 2 && p.pairings[1].profile == "c.icc" && p.pairings[1].confirmedAt == 3 && p.pairings[0].confirmedAt == 1); }
 #ifdef _WIN32
     // inert without a pairing: the event entry on the live screens writes nothing and leaves the store empty
     { PinStore none; CHECK(!PinOnEvent(PinMode::Everywhere, PinEvent::PlayerStart, ReadActiveDisplays(), none) && none.records.empty()); }

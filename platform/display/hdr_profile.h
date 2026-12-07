@@ -245,7 +245,7 @@ inline bool RestoreIcmList(const PinRecord& r)
     return rc == ERROR_SUCCESS || (!r.listPresent && rc == ERROR_FILE_NOT_FOUND);
 }
 
-// ---- the one store (logic: PinStore) in the settings key, value HdrPinStore; read here, written only after a change ----
+// ---- the one store (logic: PinStore) in the settings key, value HdrPinStore; read here, written only by UpdatePinStore ----
 inline bool LoadPinStore(PinStore& st)
 {
     st = {};
@@ -258,10 +258,25 @@ inline bool LoadPinStore(PinStore& st)
     w.resize(wcsnlen(w.c_str(), w.size()));
     return LoadStore(detail::Utf8(w), st);
 }
-inline bool SavePinStore(const PinStore& st)
+// The ONE writer (player hook records, the page's picks, the give-back button): load -> fn -> save when fn changed it,
+// all under one cross-process mutex so no writer overwrites another's part. Lock not had in 2 s = no write.
+template <class F> inline bool UpdatePinStore(F&& fn)
 {
-    const std::wstring w = detail::Wide(SaveStore(st));
-    return RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", REG_SZ, w.c_str(), DWORD((w.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+    const HANDLE m = CreateMutexW(nullptr, FALSE, L"Local\\PushMPC.HdrPinStore");
+    if (!m) return false;
+    const DWORD w = WaitForSingleObject(m, 2000);
+    bool ok = false;
+    if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) {
+        PinStore st;
+        ok = LoadPinStore(st);
+        if (ok && fn(st)) {
+            const std::wstring t = detail::Wide(SaveStore(st));
+            ok = RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", REG_SZ, t.c_str(), DWORD((t.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+        }
+        ReleaseMutex(m);
+    }
+    CloseHandle(m);
+    return ok;
 }
 inline int64_t UnixMs()
 {
@@ -290,29 +305,35 @@ inline bool PinOnEvent(PinMode mode, PinEvent ev, const std::vector<ActiveDispla
     }
     return changed;
 }
-// DisplayWatcher's OnScreens hook: player start and monitor arrival, with the host's setting.
-inline DisplayWatcher::OnScreens PinHook(PinMode mode)
+// DisplayWatcher's OnScreens hook: player start and monitor arrival; the host's setting is read at each event (a give-back
+// that set Off stops a player that is already open).
+inline DisplayWatcher::OnScreens PinHook(std::function<PinMode()> mode)
 {
     return [mode](const std::vector<ActiveDisplay>& screens, bool started) {
-        PinStore st;
-        if (mode != PinMode::Off && LoadPinStore(st) && PinOnEvent(mode, started ? PinEvent::PlayerStart : PinEvent::ScreenAppears, screens, st)) SavePinStore(st);
+        const PinMode m = mode();
+        if (m != PinMode::Off) UpdatePinStore([&](PinStore& st) { return PinOnEvent(m, started ? PinEvent::PlayerStart : PinEvent::ScreenAppears, screens, st); });
     };
 }
 // Uninstall / "give Windows its old profiles back": live screens through the OS calls (UndoPin), absent ones from their saved
-// raw list (RestoreIcmList). Restored rows leave the store; false = at least one did not restore (kept, reported by the host).
-inline bool UndoAllPins(PinStore& st)
+// raw list (RestoreIcmList), under the store lock. Restored rows leave the store, pairings stay (the user can switch it back
+// on); false = at least one did not restore (kept, reported by the host). The host sets the setting to Off BEFORE this call.
+inline bool UndoAllPins()
 {
-    const auto live = ReadActiveDisplays();
     bool all = true;
-    std::vector<PinRecord> keep;
-    for (auto& r : st.records) {
-        if (!r.snapshotTaken) continue;
-        auto it = std::find_if(live.begin(), live.end(), [&](const ActiveDisplay& a) { return SameText(a.record.instance, r.instance); });
-        const bool ok = it != live.end() ? UndoPin(*it, r) : RestoreIcmList(r);
-        if (!ok) { all = false; keep.push_back(std::move(r)); }
-    }
-    st.records = std::move(keep);
-    return all;
+    const bool saved = UpdatePinStore([&](PinStore& st) {
+        const auto live = ReadActiveDisplays();
+        std::vector<PinRecord> keep;
+        for (auto& r : st.records) {
+            if (!r.snapshotTaken) continue;
+            auto it = std::find_if(live.begin(), live.end(), [&](const ActiveDisplay& a) { return SameText(a.record.instance, r.instance); });
+            const bool ok = it != live.end() ? UndoPin(*it, r) : RestoreIcmList(r);
+            if (!ok) { all = false; keep.push_back(std::move(r)); }
+        }
+        const bool changed = keep.size() != st.records.size();
+        st.records = std::move(keep);
+        return changed;
+    });
+    return saved && all;
 }
 
 }  // namespace pm::hdr

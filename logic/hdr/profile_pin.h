@@ -138,6 +138,19 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
 // "R instance lastWritten lastWrittenAt changeBacks snapshotTaken listPresent base64(list) prevDefault [written]...".
 // Text fields escape '%', tab and newline as %25 %09 %0A. Load rejects anything malformed (empty store: nothing can write).
 struct PinStore { std::vector<Pairing> pairings; std::vector<PinRecord> records; };
+// The user's pick for one screen: the ONLY place confirmedAt is set. A screen already in a pairing re-pairs it (that
+// resets its record through DecidePin's confirmedAt rule); sameAs = another identity of that screen (a TV input) joins its
+// alias set. "Keep mine" = pick the OS's new default; "switch" = pick the paired profile again: both are this call.
+inline void PickProfile(PinStore& st, const ScreenId& id, const std::string& profile, int64_t now, const ScreenId* sameAs = nullptr)
+{
+    Pairing* p = nullptr;
+    for (auto& x : st.pairings) for (const auto& a : x.aliases) if (SameScreen(a, id) || (sameAs && SameScreen(a, *sameAs))) p = &x;
+    if (!p) { st.pairings.push_back({ { id }, profile, now }); return; }
+    bool known = false;
+    for (const auto& a : p->aliases) known |= SameScreen(a, id);
+    if (!known) p->aliases.push_back(id);
+    p->profile = profile; p->confirmedAt = now;
+}
 namespace detail {
 inline std::string Esc(const std::string& s)
 {
