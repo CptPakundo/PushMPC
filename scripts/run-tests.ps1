@@ -8,8 +8,7 @@ $marker = @{ auto_test = '^auto_test: 0 failed'; logic_test = '^logic_test: \d+ 
 $argsOf = @{ zluda_vsr_test = { param($d) '--stub', "$d\zluda_vsr_stub_worker.exe", '--real', "$d\pushcore_zluda_vsr_worker.exe" } }
 $bad = @()
 foreach ($e in $Exe) {
-    $n = [IO.Path]::GetFileNameWithoutExtension($e); if (-not (Test-Path -LiteralPath $e)) { $bad += "$n (missing: $e)"; continue }
-    $m = if ($marker[$n]) { $marker[$n] } else { '^RESULT PASS' }
+    $n = [IO.Path]::GetFileNameWithoutExtension($e); $m = if ($marker[$n]) { $marker[$n] } else { '^RESULT PASS' }; if (-not (Test-Path -LiteralPath $e)) { $bad += "$n (missing: $e)"; continue }
     $a = @(if ($argsOf[$n]) { & $argsOf[$n] (Split-Path $e) })
     $x = $e; if ($e -like '*.js') { $x = 'node'; $a = @($e) + $a }
     $out = (& $x @a 2>&1 | Out-String).TrimEnd() -split "\r?\n"; $rc = $LASTEXITCODE
