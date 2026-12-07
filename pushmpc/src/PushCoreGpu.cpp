@@ -38,6 +38,7 @@
 #include "StageCost.h"             // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
+#include "../../logic/picture/grain.h"   // grain removal: the strength rule (GrainStrength x measured level)
 #include "../../logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
@@ -444,7 +445,7 @@ bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
     s.extMask = pushmpc::eabi::ClampMask(s.extMask, in->structSize);
     // grain removal (settings plumbing; no pass acts on it yet): clamp to 0..2 and a sane factor
     if (s.grainRemoval < 0 || s.grainRemoval > 2) s.grainRemoval = 0;
-    if (!(s.grainStrength > 0.0f && s.grainStrength <= 2.0f)) s.grainStrength = PUSHCORE_GRAIN_STRENGTH_DEFAULT;
+    s.grainStrength = float(pm::grain::StrengthOf(s.grainStrength));   // the one strength rule (logic/picture/grain.h)
     if (testOff("lineart")) s.holdFlags &= ~PUSHCORE_HOLD_LINE_ART;
     if (testOff("signs")) s.holdFlags &= ~(PUSHCORE_HOLD_SIGNS | PUSHCORE_HOLD_SIGNS_STRICT);
     if (testOff("hold")) s.holdFlags = 0;

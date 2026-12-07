@@ -202,8 +202,8 @@ typedef struct PushCoreSettings {
     int32_t hudLock;
     /* Appended (pushcore_features2() PUSHCORE_FEATURE2_GRAIN; settings plumbing only: read and logged, no pass acts on it
        yet): film-grain removal on the source before the graph. 0 = off, 1 = on, 2 = Auto (on while the grain meter has
-       evidence); grainStrength = the factor on the measured grain level (0 or out of range = 0.8). A smaller struct gets
-       0 / 0.8. */
+       evidence); grainStrength = the factor on the measured grain level (0 or out of range = 0.5, 1.0 = the full
+       measured level; logic/picture/grain.h). A smaller struct gets 0 / 0.5. */
     int32_t grainRemoval;
     float grainStrength;
     /* Appended (E-ABI, pushcore_features2() PUSHCORE_FEATURE2_EABI): the newer engine switches. A field is honoured only when
@@ -252,7 +252,7 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_NR_SIZE_REALTIME 0u /* the engine's pipeline::NrSizePolicy numbering (static_assert in PushCoreGpu.cpp) */
 #define PUSHCORE_NR_SIZE_NATIVE 1u
 #define PUSHCORE_NR_SIZE_AUTO 6u
-#define PUSHCORE_GRAIN_STRENGTH_DEFAULT 0.8f
+#define PUSHCORE_GRAIN_STRENGTH_DEFAULT 0.5f   /* = pm::grain::kStrengthDefault (tests/contract/grain.cpp ties them) */
 #define PUSHCORE_HELD_FLASH_ONLY 3
 #define PUSHCORE_ANIM_FULL 0
 #define PUSHCORE_ANIM_CAMERA_ONLY 1

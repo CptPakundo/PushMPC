@@ -51,7 +51,7 @@
 //   DebandStrength   Low | Medium | High             default Medium
 //   GrainRemoval     Auto | Off | On                 default Auto   (film-grain removal on the source; Auto = on while the grain meter has evidence,
 //                                                                   both Auto presets; settings plumbing only until the pass lands)
-//   GrainStrength    0.05 .. 2.0                     default 0.8    (factor on the measured grain level)
+//   GrainStrength    0.05 .. 2.0                     default 0.5    (factor on the measured grain level; 1.0 = full level)
 //   SubtitleHold     Auto | Off | On                 default Auto   (PushFPS's Subtitle Hold: burned-in subtitles kept out of frame generation; Auto = kSubtitleHoldAuto)
 //   HudLock          Auto | Off | On                 default Auto   ("Steady logos", PushFPS's Live HUD Lock: still overlays such as channel logos, scores and tickers taken from
 //                                                                   the real frame in generated frames; Auto = composes only while a still overlay over a moving picture is found)
@@ -70,6 +70,7 @@
 #include <cwchar>
 #include <cmath>
 #include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../logic/picture/grain.h"   // GrainStrength: its default and range (the one strength rule)
 
 namespace pm {
 
@@ -162,7 +163,7 @@ struct Settings {
     int deband = kAuto;     // kAuto, kOff, 1 = on
     DebandStrength debandStrength = DebandStrength::Medium;
     int grainRemoval = kAuto;  // kAuto, kOff, 1 = on: film-grain removal (pushcore grainRemoval 2 / 0 / 1)
-    double grainStrength = 0.8; // GrainStrength: factor on the measured grain level (pushcore grainStrength)
+    double grainStrength = pm::grain::kStrengthDefault; // GrainStrength: factor on the measured grain level (pushcore grainStrength)
     int subtitleHold = kAuto;  // kAuto, kOff, 1 = on (PushFPS 4.5's Subtitle Hold, only while frame generation runs)
     int hudLock = kAuto;       // kAuto, kOff, 1 = on: Live HUD Lock ("Steady logos", pushcore hudLock; only while frame generation runs)
     int animation = kAuto;     // kAuto, kOff, 1 = on: held-frame re-timing (pushcore heldFrames) and Auto's animation tuning
@@ -281,12 +282,11 @@ inline int ParseChoice(const std::wstring& s, int lo, int hi, int def)
     const int n = _wtoi(s.c_str());
     return n >= lo && n <= hi ? n : def;
 }
-// GrainStrength: a decimal factor, 0.05..2.0; empty, unparsable or out of range = 0.8
+// GrainStrength: a decimal factor, 0.05..2.0; empty, unparsable or out of range = the default (logic/picture/grain.h)
 inline double ParseGrainStrength(const std::wstring& s)
 {
-    if (s.empty()) return 0.8;
-    wchar_t* end = nullptr; const double v = std::wcstod(s.c_str(), &end);
-    return end != s.c_str() && v >= 0.05 && v <= 2.0 ? v : 0.8;
+    wchar_t* end = nullptr; const double v = s.empty() ? 0.0 : std::wcstod(s.c_str(), &end);
+    return end != s.c_str() ? pm::grain::StrengthOf(v) : pm::grain::kStrengthDefault;
 }
 // The one writer of the decimal settings: two decimals when they read back exactly (as a hand-edited value looks),
 // else the fewest significant digits that read back as the same float / double, so Load(Save(v)) == v

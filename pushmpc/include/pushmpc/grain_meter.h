@@ -773,7 +773,7 @@ public:
     void KeepBlocks() { std::lock_guard l(mu_); keepBlocks_ = true; }
     std::vector<std::pair<uint64_t, std::vector<ref::Block>>> ShotBlocks() { std::lock_guard l(mu_); return shotBlocks_; }
     // P499 (2b-2): the merge levels of `shot` = the per-band levelOut of that shot's table (one frame-wide vector, never per tile);
-    // P551: the merge's strength is grainmerge::MergeStrength of these (kGrainMergeStrengthScale x level), applied at the merge, not here.
+    // P551: the merge's strength is pm::grain::MergeStrength of these (GrainStrength x level, logic/picture/grain.h), applied at the merge, not here.
     // False and sd = 0 (merge off, exact passthrough) before the shot's table exists (its 4th triplet, frames 21-23, + worker time),
     // for any other shot, when the clip abstained, and (P513) when every level is 0 (clean).
     bool Levels(uint64_t shot, double sd[6]) { std::lock_guard l(mu_); return LevelsOf(lvShot_, lvOk_ ? lvSd_ : nullptr, shot, sd); }

@@ -416,7 +416,7 @@
         if (s < 2) return;
         // P499 (2b-2): with the meter on and no pinned levels, gmm.sd = the meter's per-band published levels of the current shot (one
         // frame-wide vector, both arms); before that shot's table (frame ~23 + worker time), on another shot and on clip abstain: 0 (passthrough).
-        // P551: the merge strength is not the level itself: MergeStrength below makes it kGrainMergeStrengthScale (0.5) x the level.
+        // P551: the merge strength is not the level itself: pm::grain::MergeStrength below makes it GrainStrength (default 0.5) x the level.
         bool stLog = false;   // P551: log the strength + uploaded constants once per levels change
         if (!gmm.sdPinned && grainMeterTest()) {
             // P728g TEST ONLY: with PUSHMPC_TEST_GRAIN_METER_C=1 and meter (c) on, the levels come from meter (c)'s worker; otherwise meter (a)'s (HEAD)
@@ -444,10 +444,10 @@
             if (lvLog) veyra::log::info("pushcore", std::format("TEST ONLY grain merge levels: centre {} shot {} k {} cutsSeen {} mergeCuts {} levels {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g}",
                 s - 1, gmClock.shot, gmClock.k, cutsSeen.load(std::memory_order_relaxed), gmMergeCuts, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5]));
         }
-        double st[6]; gq::MergeStrength(gmm.sd, gmm.sdPinned || !grainMeterTest(), st);   // P551: the merge's sD = kGrainMergeStrengthScale x the meter level
+        double st[6]; pm::grain::MergeStrength(gmm.sd, settings.grainStrength, gmm.sdPinned || !grainMeterTest(), st);   // the merge's sD = GrainStrength x the meter level
         gq::Consts c = gq::MakeConsts(st, vw, vh);
         if (stLog) veyra::log::info("pushcore", std::format("TEST ONLY grain merge strength: shot {} scale {:.17g} level {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} | consts sD {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} | 3sD {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g}",
-            gmClock.shot, gq::kGrainMergeStrengthScale, gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5],
+            gmClock.shot, pm::grain::StrengthOf(settings.grainStrength), gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5],
             c.s2[0][3], c.s2[1][3], c.s2[2][3], c.s2[3][3], c.s2[4][3], c.s2[5][3], c.s2[0][2], c.s2[1][2], c.s2[2][2], c.s2[3][2], c.s2[4][2], c.s2[5][2]));
         const bool epEn = !gmm.sdPinned && grainMeterTest();   // P529: the epoch gate only when the levels come from the meter (pinned: shot-independent, the clock never runs)
         c.pad0 = gmm.epConsumed; c.pad1 = epEn ? 1u : 0u;
@@ -1663,7 +1663,7 @@
               const uint64_t sp0 = gm2.splits; gm2Chain(gm2, src, o0, o0, full ? nullptr : raw[0], gpuSeed ? nullptr : seed, rf, fl); gm2.callDump.clear();
               if (full && !gm2.splitLogged) { gm2.splitLogged = true; veyra::log::info("pushcore", std::format("grain merge FULL (P619g): the chain ran as {} submits (one per dispatch group){}", gm2.splits - sp0 + 1, gm2.splits == sp0 ? " (NOSPLIT=1: one submit)" : "")); } }
             // warp (gpuwarp's order) + the 4 merge passes with float Ws on the crop, into the crop out (centre crop first: chroma)
-            double st2[6]; gq::MergeStrength(gmm.sd, gmm.sdPinned || !grainMeterTest(), st2);   // P551: same strength as the main merge
+            double st2[6]; pm::grain::MergeStrength(gmm.sd, settings.grainStrength, gmm.sdPinned || !grainMeterTest(), st2);   // P551: same strength as the main merge
             gq::Consts mc = gq::MakeConsts(st2, FW, FH);
             if (mc.s2[3][3] != gm2.lastW) { gm2.lastW = mc.s2[3][3]; veyra::log::info("pushcore", std::format("TEST ONLY grain merge =2 crop strength: level {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} | consts sD {:.9g} {:.9g} {:.9g} {:.9g} {:.9g} {:.9g}",
                 gmm.sd[0], gmm.sd[1], gmm.sd[2], gmm.sd[3], gmm.sd[4], gmm.sd[5], mc.s2[0][3], mc.s2[1][3], mc.s2[2][3], mc.s2[3][3], mc.s2[4][3], mc.s2[5][3])); }

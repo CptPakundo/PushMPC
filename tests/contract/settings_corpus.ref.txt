@@ -381,7 +381,7 @@ v- | DebandStrength=DWORD:1 | load - | save - | reload same
 v- | DebandStrength=EXPAND:"On" | load - | save - | reload same
 v- | DebandStrength=BINARY:"On" | load - | save - | reload same
 v- | DebandStrength=SZ:"AAAA..."(300) | load - | save - | reload same
-v- | GrainStrength=SZ:"0.8" | load - | save - | reload same
+v- | GrainStrength=SZ:"0.5" | load - | save - | reload same
 v- | GrainStrength=SZ:"0.05" | load grainStrength=0.05 | save GrainStrength=SZ:"0.05" | reload same
 v- | GrainStrength=SZ:"0.049" | load - | save - | reload same
 v- | GrainStrength=SZ:"2" | load grainStrength=2 | save GrainStrength=SZ:"2.00" | reload same
@@ -961,7 +961,7 @@ v=1 | SettingsVersion=SZ:"1" DebandStrength=DWORD:1 | load - | save - | reload s
 v=1 | SettingsVersion=SZ:"1" DebandStrength=EXPAND:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DebandStrength=BINARY:"On" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" DebandStrength=SZ:"AAAA..."(300) | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"0.8" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"0.5" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"0.05" | load grainStrength=0.05 | save GrainStrength=SZ:"0.05" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"0.049" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainStrength=SZ:"2" | load grainStrength=2 | save GrainStrength=SZ:"2.00" | reload same
@@ -1541,7 +1541,7 @@ v=2 | SettingsVersion=SZ:"2" DebandStrength=DWORD:1 | load - | save - | reload s
 v=2 | SettingsVersion=SZ:"2" DebandStrength=EXPAND:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DebandStrength=BINARY:"On" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" DebandStrength=SZ:"AAAA..."(300) | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"0.8" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"0.5" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"0.05" | load grainStrength=0.05 | save GrainStrength=SZ:"0.05" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"0.049" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainStrength=SZ:"2" | load grainStrength=2 | save GrainStrength=SZ:"2.00" | reload same

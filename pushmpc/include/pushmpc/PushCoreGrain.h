@@ -55,12 +55,8 @@ inline Consts MakeConsts(const double sD[6], unsigned W, unsigned H)
     c.W = W; c.H = H; c.cutAct = kCutAct; c.cutDiff = kCutDiff; c.cutNum = kCutNum; c.cutDen = kCutDen; return c;
 }
 inline bool AllZero(const double sD[6]) { for (int b = 0; b < 6; ++b) if (sD[b] != 0) return false; return true; }
-// P551 (user 12-06): the merge strength = kGrainMergeStrengthScale x the meter's published level, applied to the WHOLE sD (MakeConsts derives
-// sD^2, sD^2/2, 3 sD and sD from it). P547: 0.5 best on 10 of 12 cases and never below no removal; 1.0 fell below it on light grain over detail.
-// The one place the scale lives; levelOut / Levels() stay the measured level (logs, tables, restore-grain). asIs: a TEST sD (pinned knob or the
-// test default without the meter) is the strength itself.
-inline constexpr double kGrainMergeStrengthScale = 0.5;
-inline void MergeStrength(const double lv[6], bool asIs, double sD[6]) { for (int b = 0; b < 6; ++b) sD[b] = asIs ? lv[b] : kGrainMergeStrengthScale * lv[b]; }
+// The merge strength (GrainStrength x the published level, on the WHOLE sD; MakeConsts derives sD^2, sD^2/2, 3 sD and sD from it) is
+// pm::grain::MergeStrength (logic/picture/grain.h); levelOut / Levels() stay the measured level (logs, tables, restore-grain).
 
 // Four compute passes, 8x8 groups, one entry point each:
 //  GmH1: T1 = horizontal sigma-1 of (Gt, W0 - Gt, W1 - Gt)          (Gt/W0/W1: R16_UINT, code = v >> 6)

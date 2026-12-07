@@ -12,6 +12,8 @@
 #include <random>
 #include <string>
 #include <vector>
+#include "../../logic/picture/grain.h"
+#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
 #include "../../pushmpc/include/pushmpc/grain_meter.h"
 #include "../../pushmpc/include/pushmpc/PushCoreGrain.h"
 
@@ -181,5 +183,23 @@ LOGIC_MODULE(grain) {
                       std::format(L"{} + {} accepted, released {}, {} blocks (hand {}), {} of 2 log lines match", accE, accH, rel.load(), bR.empty() ? 0 : bR[0].second.size(), bH.empty() ? 0 : bH[0].second.size(), lines));
                 for (const auto& l : le) if (l.find("SD triplet") != std::string::npos) printf("  %.300s\n", l.c_str());
             }
+        }
+        // the strength rule (logic/picture/grain.h), known answer: sD = GrainStrength x level on the WHOLE sD. At the default 0.5 the
+        // constants are bit for bit the old fixed 0.5 x level path (power-of-two scale: sD, 3 sD exactly half; sD^2, sD^2/2 exactly a quarter);
+        // 1.0 = the measured level itself; a TEST-pinned sD (asIs) unchanged at any setting; out of range or unset (0) = the default.
+        {
+            namespace gq = pushmpc::grainmerge; namespace gr = pm::grain;
+            const double lvF[6] = {1, 2.5, 3.25, 9.3143495813, 0.75, 6}; double sh[6], sf[6], sp[6], s0[6];
+            gr::MergeStrength(lvF, gr::kStrengthDefault, false, sh); gr::MergeStrength(lvF, 1.0, false, sf); gr::MergeStrength(lvF, 1.7, true, sp);
+            gr::MergeStrength(lvF, 0.0, false, s0);
+            const gq::Consts cl = gq::MakeConsts(lvF, 64, 64), ch = gq::MakeConsts(sh, 64, 64), cf = gq::MakeConsts(sf, 64, 64), cp = gq::MakeConsts(sp, 64, 64);
+            bool g6 = gr::kStrengthDefault == 0.5 && std::memcmp(cp.s2, cl.s2, sizeof cl.s2) == 0 && std::memcmp(cf.s2, cl.s2, sizeof cl.s2) == 0
+                      && std::memcmp(s0, sh, sizeof sh) == 0;
+            for (int b = 0; b < 6; ++b) g6 = g6 && ch.s2[b][3] == 0.5f * cl.s2[b][3] && ch.s2[b][2] == 0.5f * cl.s2[b][2] && ch.s2[b][0] == 0.25f * cl.s2[b][0] && ch.s2[b][1] == 0.25f * cl.s2[b][1] && ch.s2[b][3] > 0.0f;
+            check(g6, L"grain strength: default 0.5 x level on all four constants (sD, 3 sD half; sD^2, sD^2/2 a quarter); 1.0 = the level; a TEST sD as is; unset = default",
+                  std::format(L"band 3 level {:.9g} -> sD {:.9g}, 3 sD {:.9g}", cl.s2[3][3], ch.s2[3][3], ch.s2[3][2]));
+            check(gr::StrengthOf(0.05) == 0.05 && gr::StrengthOf(2.0) == 2.0 && gr::StrengthOf(0.049) == 0.5 && gr::StrengthOf(2.01) == 0.5 && gr::StrengthOf(std::nan("")) == 0.5
+                  && PUSHCORE_GRAIN_STRENGTH_DEFAULT == float(gr::kStrengthDefault),
+                  L"grain strength range 0.05..2.0 (else the default); the ABI default PUSHCORE_GRAIN_STRENGTH_DEFAULT = the rule's default");
         }
 }

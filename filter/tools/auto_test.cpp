@@ -600,27 +600,27 @@ int main()
         {   // R10 part 1 (P392): film-grain removal settings plumbing (no pass acts on it yet)
             // ABI: the new tail sits after hudLock, its own size define, a smaller struct keeps the older sizes
             check(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK && offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN
-                  && PUSHCORE_SETTINGS_SIZE_HUD_LOCK == 120u && PUSHCORE_SETTINGS_SIZE_GRAIN == 128u && PUSHCORE_GRAIN_STRENGTH_DEFAULT == 0.8f,
-                  L"grain removal ABI: grainRemoval / grainStrength appended after hudLock (120 -> 128 bytes), default strength 0.8");
+                  && PUSHCORE_SETTINGS_SIZE_HUD_LOCK == 120u && PUSHCORE_SETTINGS_SIZE_GRAIN == 128u && PUSHCORE_GRAIN_STRENGTH_DEFAULT == 0.5f,
+                  L"grain removal ABI: grainRemoval / grainStrength appended after hudLock (120 -> 128 bytes), default strength 0.5 (half the measured level)");
             // the second feature word: its own bit space, bit 15 of the first word stays free for the NR dials
             check(PUSHCORE_FEATURE2_GRAIN == 1u && (PUSHCORE_FEATURE2_GRAIN & (1u << 15)) == 0,
                   L"grain removal feature: PUSHCORE_FEATURE2_GRAIN in pushcore_features2 (bit 15 of pushcore_features untouched)");
             // settings default + Auto presets: Auto (on while the meter has evidence) in both presets; a pinned value wins
             Settings g; Settings gs; gs.preset = AutoPreset::Smoothness; Settings gon; gon.grainRemoval = 1; Settings goff; goff.grainRemoval = kOff;
             Settings gonS = gon; gonS.preset = AutoPreset::Smoothness; Settings goffS = goff; goffS.preset = AutoPreset::Smoothness;
-            check(g.grainRemoval == kAuto && g.grainStrength == 0.8 && GrainRemovalValue(g, AutoPreset::Visuals) == 2 && GrainRemovalValue(gs, AutoPreset::Smoothness) == 2
+            check(g.grainRemoval == kAuto && g.grainStrength == 0.5 && GrainRemovalValue(g, AutoPreset::Visuals) == 2 && GrainRemovalValue(gs, AutoPreset::Smoothness) == 2
                   && GrainRemovalValue(gon, AutoPreset::Visuals) == 1 && GrainRemovalValue(gonS, AutoPreset::Smoothness) == 1
                   && GrainRemovalValue(goff, AutoPreset::Visuals) == 0 && GrainRemovalValue(goffS, AutoPreset::Smoothness) == 0,
                   L"grain removal Auto presets: default Auto (2) in Prefer visuals and Prefer smoothness; pinned On 1 / Off 0 win in both");
             const Source gsrc{ 1920, 1040, 23.976, false, 0.5 };
             const Choice gv = Decide(g, gsrc, d4k, {}, {}), gsm = Decide(gs, gsrc, d4k, {}, {}), gpin = Decide(goffS, gsrc, d4k, {}, {});
-            check(gv.grainRemoval == 2 && gsm.grainRemoval == 2 && gpin.grainRemoval == 0 && gv.grainStrength == 0.8 && !gv.grainNote.empty(),
-                  L"grain removal through Decide: Auto 2 in both presets, pinned Off 0, strength 0.8, a note", gv.grainNote + L" | " + gpin.grainNote);
+            check(gv.grainRemoval == 2 && gsm.grainRemoval == 2 && gpin.grainRemoval == 0 && gv.grainStrength == 0.5 && !gv.grainNote.empty(),
+                  L"grain removal through Decide: Auto 2 in both presets, pinned Off 0, strength 0.5, a note", gv.grainNote + L" | " + gpin.grainNote);
             // registry round trip (string form, no registry write): Auto / Off / On and the strength survive, junk falls back
             check(ParseOnOff(OnOffStr(kAuto), kAuto) == kAuto && ParseOnOff(OnOffStr(kOff), kAuto) == kOff && ParseOnOff(OnOffStr(1), kAuto) == 1
-                  && ParseOnOff(L"", kAuto) == kAuto && GrainStrengthStr(0.8) == L"0.80" && ParseGrainStrength(GrainStrengthStr(0.65)) == 0.65
-                  && ParseGrainStrength(L"") == 0.8 && ParseGrainStrength(L"junk") == 0.8 && ParseGrainStrength(L"5") == 0.8 && ParseGrainStrength(L"0") == 0.8,
-                  L"grain removal registry values: GrainRemoval Auto/Off/On and GrainStrength round-trip; empty, junk or out of range = 0.8");
+                  && ParseOnOff(L"", kAuto) == kAuto && GrainStrengthStr(0.5) == L"0.50" && ParseGrainStrength(GrainStrengthStr(0.65)) == 0.65
+                  && ParseGrainStrength(L"") == 0.5 && ParseGrainStrength(L"junk") == 0.5 && ParseGrainStrength(L"5") == 0.5 && ParseGrainStrength(L"0") == 0.5,
+                  L"grain removal registry values: GrainRemoval Auto/Off/On and GrainStrength round-trip; empty, junk or out of range = 0.5");
         }
         {   // P405 E-ABI: the extMask block (pushmpc/eabi_settings.h is the rule pushcore applies in buildFromPushMpc)
             namespace ea = pushmpc::eabi;
@@ -4961,15 +4961,6 @@ int main()
                 const pushmpc::grainmerge::Consts c0 = pushmpc::grainmerge::MakeConsts(sdZero, 64, 64);
                 bool g1 = true; for (int b = 0; b < 6; ++b) g1 = g1 && c0.s2[b][3] == 0.0f && c0.s2[b][0] == 0.0f;
                 check(g1, L"P499 G1 merge levels 0: every band's constant sD (.w) is 0 -> the merge pass takes its exact passthrough branch (GmV2: s.w == 0 -> Out = Gt)");
-                {   // P551: the merge strength = kGrainMergeStrengthScale (0.5) x the meter level on the WHOLE sD, bit for bit (power-of-two scale); a TEST sD (asIs) unchanged
-                    namespace gq = pushmpc::grainmerge; const double lvF[6] = {1, 2.5, 3.25, 9.3143495813, 0.75, 6}; double sh[6], sp[6];
-                    gq::MergeStrength(lvF, false, sh); gq::MergeStrength(lvF, true, sp);
-                    const gq::Consts cl = gq::MakeConsts(lvF, 64, 64), ch = gq::MakeConsts(sh, 64, 64), cp = gq::MakeConsts(sp, 64, 64);
-                    bool g6 = gq::kGrainMergeStrengthScale == 0.5 && std::memcmp(cp.s2, cl.s2, sizeof cl.s2) == 0;
-                    for (int b = 0; b < 6; ++b) g6 = g6 && ch.s2[b][3] == 0.5f * cl.s2[b][3] && ch.s2[b][2] == 0.5f * cl.s2[b][2] && ch.s2[b][0] == 0.25f * cl.s2[b][0] && ch.s2[b][1] == 0.25f * cl.s2[b][1] && ch.s2[b][3] > 0.0f;
-                    check(g6, L"P551 merge strength: 0.5 x level on all four constants (sD, 3 sD exactly half; sD^2, sD^2/2 exactly a quarter); a TEST sD as is",
-                          std::format(L"band 3 level {:.9g} -> sD {:.9g}, 3 sD {:.9g}", cl.s2[3][3], ch.s2[3][3], ch.s2[3][2]));
-                }
                 // P506: the worker on 4 tile threads (blocks appended in (t, j) order) + early publish once rule A decides (3 triplets)
                 {
                     auto bitsD = [](double a, double b) { return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b); };
