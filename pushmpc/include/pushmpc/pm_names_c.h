@@ -106,6 +106,12 @@
 #define PM_kDataRootMac_W L"~/Library/Application Support/PushMPC"
 #define PM_kMarkerRootWin "%APPDATA%\\PushMPC"
 #define PM_kMarkerRootWin_W L"%APPDATA%\\PushMPC"
+#define PM_kStateRootLinux "~/.local/state/pushmpc"
+#define PM_kStateRootLinux_W L"~/.local/state/pushmpc"
+#define PM_kLogRootMac "~/Library/Logs/PushMPC"
+#define PM_kLogRootMac_W L"~/Library/Logs/PushMPC"
+#define PM_kMachineRootWin "%PROGRAMDATA%\\PushMPC"
+#define PM_kMachineRootWin_W L"%PROGRAMDATA%\\PushMPC"
 
 /* ---- installed */
 #define PM_kUpdaterExe "PushMpcUpdater.exe"

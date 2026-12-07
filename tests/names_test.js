@@ -70,11 +70,22 @@ function literals(tab, strict) {
         if (c !== e.value) out.push({ id: e.id, s: c });
         // a home-relative root ("~/...") is composed in code as <home> / "...": the part after "~/" is the name too
         if (e.value.startsWith('~/')) out.push({ id: e.id, s: e.value.slice(2) });
+        // a root (%VAR%\... or ~/...) is also composed as <any expression> + its product-folder tail (the value after its OS
+        // base, names.json rootBases): matched after a separator, or quoted as the child of a path join (Join-Path $x 'PushMPC')
+        if (/^(%[A-Za-z_]+%\\|~\/)/.test(e.value)) {
+            const base = tab.rootBases.find((b) => e.value.startsWith(b) && /^[\\/]/.test(e.value.slice(b.length)));
+            if (!base) throw new Error(`root ${e.id} (${e.value}) has no base in names.json rootBases`);
+            const tail = e.value.slice(base.length);
+            out.push({ id: e.id, s: tail, tail: 'sep' }, { id: e.id, s: tail.slice(1), tail: 'quoted' });
+        }
     }
     for (const n of tab.env.names) out.push({ id: 'env', s: n });
     return out;
 }
-const WORD = /[A-Za-z0-9_]/;
+const WORD = /[A-Za-z0-9_]/, QUOTE = /['"`]/;
+// a quoted root tail counts only as the child of a path join (a bare quoted product name is kProductName's, strict):
+// PowerShell Join-Path <parent>, .NET Path.Combine / Python path.join after a comma, C++ std::filesystem "/"
+const JOIN = /(Join-Path\s+(-\w+\s+)?\S+|::Combine\([^()]*,|path\.join\([^()]*,|[^/*]\/)\s*L?$/;
 // strict scope skips comment-only lines and #include lines (names in prose and the include path itself are fine)
 const HASH_COMMENT = /\.(ps1|psm1|sh|bash|py|yml|yaml|toml|ini|cmake|rb)$|CMakeLists\.txt$/i;
 function skipLine(line, file) {
@@ -118,8 +129,10 @@ function scanText(text, lits, file, strict) {
             let at = line.indexOf(l.s);
             while (at >= 0) {
                 const before = at > 0 ? line[at - 1] : '', after = line[at + l.s.length] || '';
-                const bOk = !(WORD.test(l.s[0]) && WORD.test(before)), aOk = !(WORD.test(l.s[l.s.length - 1]) && WORD.test(after));
-                if (bOk && aOk) { hits.push({ line: i + 1, id: l.id, s: l.s }); break; }
+                const bOk = l.tail === 'quoted' ? QUOTE.test(before) && JOIN.test(line.slice(0, at - 1)) : !(WORD.test(l.s[0]) && WORD.test(before));
+                const aOk = l.tail === 'sep' ? !after || /[\\/'"`\s)]/.test(after) : l.tail === 'quoted' ? after === before || /[\\/]/.test(after)
+                    : !(WORD.test(l.s[l.s.length - 1]) && WORD.test(after));
+                if (bOk && aOk) { hits.push({ line: i + 1, id: l.id, s: l.s, tail: l.tail }); break; }
                 at = line.indexOf(l.s, at + 1);
             }
         }
@@ -173,6 +186,11 @@ try {
     ok([1, 2, 3].every((ln) => bad.hits.some((x) => x.file === 'app/composed.cpp' && x.line === ln)),
         'self-test: composed shared roots (\\\\PushMPC, pushmpc/ ini dir, pushmpc- option) are found');
     ok(!bad.hits.some((x) => x.file === 'app/clean.cpp'), 'self-test: clean fixture (include, comments, longer identifier) has no hit');
+    fs.writeFileSync(path.join(tmp, 'app', 'tails.ps1'), ["$a = Join-Path $env:APPDATA 'PushMPC'", '$b = "$($E.LocalAppData)\\PushMPC\\x"',
+        'logdir=$state/pushmpc/logs', "$c = 'PushMPC Filter'; $d = \"PushMPC's mpv\"; $e = Join-Path $x 'PushMPC-Setup.exe'", ''].join('\n'));
+    const tl = scanDir(path.join(tmp, 'app'), tmp, strictLits, true).hits.filter((x) => x.file === 'app/tails.ps1' && x.tail).map((x) => x.line);
+    ok([1, 2, 3].every((ln) => tl.includes(ln)) && !tl.includes(4),
+        `self-test: composed roots by tail (Join-Path child, Windows and POSIX after a separator) are found, bare quoted names are not (tail hit lines ${[...new Set(tl)]})`);
     fs.mkdirSync(path.join(tmp, 'mig'));
     fs.writeFileSync(path.join(tmp, 'mig', 'a.cpp'), 'auto u = L"PushMpcUpdater.exe";\n');
     fs.writeFileSync(path.join(tmp, 'mig', 'a.rc.in'), 'VALUE "OriginalFilename", "PushMpcUpdater.exe"\n');

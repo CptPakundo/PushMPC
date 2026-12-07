@@ -24,7 +24,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 data=${XDG_DATA_HOME:-}; case $data in /*) ;; *) data=$HOME/.local/share ;; esac
 state=${XDG_STATE_HOME:-}; case $state in /*) ;; *) state=$HOME/.local/state ;; esac
 apps=$data/applications
-if [ "$os" = Darwin ]; then logdir=$HOME/Library/Logs/PushMPC; else logdir=$state/pushmpc/logs; fi
 run=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}
 pidfile=$run/pushmpc-capture-$(id -u).pid
 
@@ -36,6 +35,7 @@ names=$here/pm_names.sh; [ -f "$names" ] || names=$here/../../scripts/pm_names.s
 [ -f "$names" ] || { say "pm_names.sh is missing next to $0 (and no repo scripts folder): run the Setup again" >&2; exit 1; }
 . "$names"
 pm=$data/${PM_kDataRootLinux#\~/.local/share/}   # the data root: the table's ~/.local/share is the XDG data home
+if [ "$os" = Darwin ]; then logdir=$HOME/${PM_kLogRootMac#\~/}; else logdir=$state/${PM_kStateRootLinux#\~/.local/state/}/logs; fi
 
 # the capture host: next to this script, the installed copy, or on PATH. macOS: Homebrew's pushmpc-capture (it starts
 # the "PushMPC Capture" app, which holds the Screen Recording permission)

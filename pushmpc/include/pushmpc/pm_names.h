@@ -107,6 +107,12 @@ constexpr const wchar_t* kDataRootMac = L"~/Library/Application Support/PushMPC"
 constexpr const char* kDataRootMacA = "~/Library/Application Support/PushMPC";
 constexpr const wchar_t* kMarkerRootWin = L"%APPDATA%\\PushMPC";
 constexpr const char* kMarkerRootWinA = "%APPDATA%\\PushMPC";
+constexpr const wchar_t* kStateRootLinux = L"~/.local/state/pushmpc";
+constexpr const char* kStateRootLinuxA = "~/.local/state/pushmpc";
+constexpr const wchar_t* kLogRootMac = L"~/Library/Logs/PushMPC";
+constexpr const char* kLogRootMacA = "~/Library/Logs/PushMPC";
+constexpr const wchar_t* kMachineRootWin = L"%PROGRAMDATA%\\PushMPC";
+constexpr const char* kMachineRootWinA = "%PROGRAMDATA%\\PushMPC";
 
 // ---- installed
 constexpr const wchar_t* kUpdaterExe = L"PushMpcUpdater.exe";

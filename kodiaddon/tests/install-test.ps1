@@ -32,6 +32,8 @@ $sql = "CREATE TABLE installed (id INTEGER PRIMARY KEY, addonID TEXT UNIQUE, ena
 [void][PmTest.Sql]::Exec($p, [Text.Encoding]::UTF8.GetBytes($sql + [char]0), [IntPtr]::Zero, [IntPtr]::Zero, [ref]$e)
 [void][PmTest.Sql]::Close($p)
 $env:PUSHMPC_KODI_DIR = $Package
+. "$Package\pm_names.ps1"   # the names table the package ships beside install.ps1
+$marker = Join-Path ([Environment]::ExpandEnvironmentVariables($PmNames.kMarkerRootWin)) 'kodi-addon.installed'
 & powershell -NoProfile -ExecutionPolicy Bypass -File "$Package\install.ps1" install
 Check 'Kodi 22 build installed' (Select-String -Path "$h\addons\inputstream.pushmpc\addon.xml" -Pattern 'kodi.binary.instance.inputstream" minversion="3.4' -Quiet)
 [void][PmTest.Sql]::Open($db, [ref]$p)
@@ -40,8 +42,8 @@ $st = [IntPtr]::Zero
 $en = if ([PmTest.Sql]::Step($st) -eq 100) { [PmTest.Sql]::ColumnInt($st, 0) } else { -1 }
 [void][PmTest.Sql]::Finalize($st); [void][PmTest.Sql]::Close($p)
 Check 'enabled in the database' ($en -eq 1)
-Check 'marker written' ((Get-Content "$root\PushMPC\kodi-addon.installed") -match 'Kodi\t22')
+Check 'marker written' ((Get-Content $marker) -match 'Kodi\t22')
 & powershell -NoProfile -ExecutionPolicy Bypass -File "$Package\install.ps1" uninstall
 Check 'removed' (-not (Test-Path "$h\addons\inputstream.pushmpc"))
-Check 'marker removed' (-not (Test-Path "$root\PushMPC\kodi-addon.installed"))
+Check 'marker removed' (-not (Test-Path $marker))
 exit $fail
