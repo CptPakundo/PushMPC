@@ -1,0 +1,79 @@
+/* PushMPC companion app: the one shared style layer. Every page links this file; no page styles its own controls.
+   Design of record: LAD-UI5 (one component per kind). Contrast floors (checked by tests/ui_contrast_test.js, which reads
+   the tokens below): control borders >= 3:1 on every surface, text >= 4.5:1. Text >= 12 px.
+   Colour meanings: blue = selected / focus / primary only; amber = the frame-rate line only. Everything else grey.
+   Forced-state classes (.is-hover .is-focus .is-press .is-open .tt-on) exist only so the dev gallery can draw every state
+   with the same rule as the real state; pages never set them. */
+:root{
+  /* surfaces: page, row, control (each one step lighter) + overlays */
+  --page:#1f2023;--row:#2b2c30;--rowh:#313237;--grp:#27282c;--menu:#0f1012;
+  --ctl:#3a3c42;--ctlh:#45474e;--ctlp:#33353a;--seg-on:#5a5d66;--zone:#55575d;--tipbd:#6a6c71;
+  /* lines and text */
+  --bd:#85878d;--tx:#e4e5e7;--t2:#b4b6ba;--white:#ffffff;
+  /* meanings */
+  --blue:#4c8dff;--pri:#2b5bb8;--prih:#3569cc;--prip:#244e9e;--pribd:#5f95f5;--amber:#e0a030;
+  /* type (>= 12 px) and spacing */
+  --fs-s:12px;--fs-m:12.5px;--fs:13px;--fs-h2:13px;--fs-h1:18px;
+  --h:30px;--h-sm:26px;--r:5px;--pad:14px;--pad-sm:10px;--gap:10px;--chev-zone:28px;--chev:10px; /* 10 px square turned 45 deg = 14 px chevron */
+  --dis:.42;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--tx);font:var(--fs) "Segoe UI",system-ui,-apple-system,sans-serif}
+h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h2);font-weight:600;margin:0 0 8px}
+.t2{color:var(--t2);font-size:var(--fs-m)}
+
+/* shared base of every control: fill one step lighter than its row, border >= 3:1, pointer */
+.dd,.btn,.seg>button,.cb>input{font:inherit;color:var(--tx);background:var(--ctl);border:1px solid var(--bd);
+  border-radius:var(--r);cursor:pointer;margin:0;outline:none}
+
+/* ONE drop-down, drawn as a field: value left, fixed width, 14 px chevron in its own 28 px zone (divider); up while open */
+.dd{position:relative;display:inline-flex;align-items:center;width:200px;height:var(--h);
+  padding:0 calc(var(--chev-zone) + 8px) 0 var(--pad-sm);font-size:var(--fs);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dd::after{content:"";position:absolute;top:0;right:0;bottom:0;width:var(--chev-zone);border-left:1px solid var(--zone)}
+.dd::before{content:"";position:absolute;right:calc(var(--chev-zone)/2 - var(--chev)/2);top:50%;width:var(--chev);height:var(--chev);
+  border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-75%) rotate(45deg)}
+.dd:is([aria-expanded="true"],.is-open)::before{transform:translateY(-25%) rotate(225deg)}
+.dd.sm{height:var(--h-sm);font-size:var(--fs-m)}
+
+/* ONE button set: secondary (default), primary (.p, one per view, only when it can act), quiet (.q); never a chevron */
+.btn{display:inline-flex;align-items:center;justify-content:center;height:var(--h);padding:0 var(--pad);font-size:var(--fs-m)}
+.btn.p{background:var(--pri);border-color:var(--pribd);color:var(--white)}
+.btn.q{background:transparent;border-color:transparent;color:var(--t2);padding:0 6px}
+.btn.sm{height:var(--h-sm);padding:0 var(--pad-sm)}
+
+/* ONE segmented control: unselected transparent + bordered, selected filled (aria-pressed / aria-checked) */
+.seg{display:inline-flex}
+.seg>button{height:28px;padding:0 12px;background:transparent;font-size:var(--fs-m);border-radius:0;position:relative}
+.seg>button+button{border-left:0}
+.seg>button:first-child{border-radius:var(--r) 0 0 var(--r)}.seg>button:last-child{border-radius:0 var(--r) var(--r) 0}
+.seg>button:is([aria-pressed="true"],[aria-checked="true"]){background:var(--seg-on);color:var(--white)}
+.seg.sm>button{height:24px;padding:0 var(--pad-sm)}
+
+/* ONE tick box: <label class="cb" data-tip="..."><input type="checkbox"> Text</label> */
+.cb{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.cb>input{appearance:none;width:15px;height:15px;border-radius:3px;display:inline-grid;place-content:center;flex:none}
+.cb>input:checked::after{content:"";width:7px;height:4px;border:2px solid var(--tx);border-top:0;border-right:0;
+  transform:rotate(-45deg) translate(1px,-1px)}
+
+/* states: one rule each, shared by every control; hover and pressed never apply to a disabled control */
+.dd:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]),.btn:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]),
+.seg>button:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]),.cb:is(:hover,.is-hover)>input:not(:disabled){background:var(--ctlh)}
+.dd:is(:active,.is-press):not(:disabled,[aria-disabled="true"]),.btn:is(:active,.is-press):not(:disabled,[aria-disabled="true"]),
+.seg>button:is(:active,.is-press):not(:disabled,[aria-disabled="true"]),.cb>input:is(:active,.is-press):not(:disabled){background:var(--ctlp)}
+.btn.p:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]){background:var(--prih)}
+.btn.p:is(:active,.is-press):not(:disabled,[aria-disabled="true"]){background:var(--prip)}
+.btn.q:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]){color:var(--tx)}
+.seg>button:is([aria-pressed="true"],[aria-checked="true"]):is(:hover,.is-hover,:active,.is-press){background:var(--seg-on)}
+.dd:is(:focus-visible,.is-focus),.btn:is(:focus-visible,.is-focus),.seg>button:is(:focus-visible,.is-focus),.cb>input:is(:focus-visible,.is-focus){
+  box-shadow:0 0 0 2px var(--page),0 0 0 4px var(--blue);z-index:1}
+/* disabled: one dim per control (the tick box dims through its label only); aria-disabled keeps focus, so its tooltip can say why */
+:is(.dd,.btn,.seg>button):is(:disabled,[aria-disabled="true"]),.cb:has(>input:disabled){opacity:var(--dis);cursor:default}
+.cb>input:disabled{cursor:default}
+.btn.p:is(:disabled,[aria-disabled="true"]){background:var(--ctl);border-color:var(--bd);color:var(--tx)}
+.grab{cursor:grab}.grab:active{cursor:grabbing}
+
+/* ONE tooltip: every control carries data-tip; tip.js shows it on pointer hover AND keyboard focus (#tip, role=tooltip) */
+#tip{position:fixed;z-index:100;max-width:300px;background:var(--menu);border:1px solid var(--tipbd);border-radius:6px;
+  padding:9px 11px;font:var(--fs-m)/1.5 "Segoe UI",system-ui,sans-serif;color:var(--tx);pointer-events:none}
+#tip[hidden]{display:none}
