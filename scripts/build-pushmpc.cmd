@@ -110,7 +110,7 @@ rem ccache: paths under the folder that holds the build tree are hashed relative
 rem (<base>\pushfps and <base>\build) share their hits
 if not defined PUSHMPC_CCACHE_BASEDIR for %%i in ("%PUSHMPC_BUILD_DIR%\..") do set "CCACHE_BASEDIR=%%~fi"
 rem the core component's targets (the ONE list, CI and local): pushmpc_release (pushmpc\CMakeLists.txt) and the checks' exes
-set "_CORET=pushmpc_release pushflow_pmml_check zluda_vsr_stub_worker zluda_vsr_test"
+set "_CORET=pushmpc_release pushflow_pmml_check zluda_vsr_test"
 set TARGETS=
 for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% %_CORET%") else if /i "%%~t"=="core" (call set "TARGETS=%%TARGETS%% %_CORET%") else if /i not "%%~t"=="%_COMP%" (call set "TARGETS=%%TARGETS%% %%~t")
 if defined TARGETS set "TARGETS=--target%TARGETS%"
