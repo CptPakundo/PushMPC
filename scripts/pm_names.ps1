@@ -66,6 +66,7 @@ $PmNames = [ordered]@{
     kHomebrewFormula = 'pushmpc-setup'
     kVsNamespace = 'pushmpc'
     kOptPrefix = 'pushmpc'
+    kSetupBuildExe = 'PushMPC-Setup.exe'
     kFilterClsid = '{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}'
     kTaskName = 'Apply pending update'
     kPublisher = 'PushMPC (community)'

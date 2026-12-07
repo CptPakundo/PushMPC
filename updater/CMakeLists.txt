@@ -22,4 +22,5 @@ add_executable(PushMpcUpdater WIN32 src/updater.cpp ${CMAKE_CURRENT_BINARY_DIR}/
 target_compile_definitions(PushMpcUpdater PRIVATE PUSHMPC_UPDATER_DEV=$<IF:$<BOOL:${PUSHMPC_UPDATER_DEV}>,1,0>)
 target_link_libraries(PushMpcUpdater PRIVATE pushmpc_common)
 target_link_options(PushMpcUpdater PRIVATE /DEBUG /OPT:REF /PDBALTPATH:%_PDB% /MANIFEST:NO)
-set_target_properties(PushMpcUpdater PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")
+get_filename_component(PM_UPDATER_STEM "${PM_kUpdaterExe}" NAME_WE)   # output file name from the names table
+set_target_properties(PushMpcUpdater PROPERTIES OUTPUT_NAME "${PM_UPDATER_STEM}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")

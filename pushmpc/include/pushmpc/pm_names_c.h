@@ -138,6 +138,8 @@
 #define PM_kVsNamespace_W L"pushmpc"
 #define PM_kOptPrefix "pushmpc"
 #define PM_kOptPrefix_W L"pushmpc"
+#define PM_kSetupBuildExe "PushMPC-Setup.exe"
+#define PM_kSetupBuildExe_W L"PushMPC-Setup.exe"
 #define PM_kFilterClsid "{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}"
 #define PM_kFilterClsid_W L"{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}"
 #define PM_kTaskName "Apply pending update"

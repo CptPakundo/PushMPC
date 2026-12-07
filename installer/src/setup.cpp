@@ -448,7 +448,7 @@ Result DoInstall(Op op, bool autoUpdates) {
             CopyTree(src, JoinPath(stage, c));
         }
     } else {
-        if (!g_payload.data) { res.message = L"This setup has no PushMPC files inside (a developer build): use a release's PushMPC-Setup.exe."; return res; }
+        if (!g_payload.data) { res.message = L"This setup has no PushMPC files inside (a developer build): use a release's " + std::wstring(names::kSetupBuildExe) + L"."; return res; }
         if (!g_payload.extract(stage)) { res.message = L"The files inside setup could not be unpacked to " + stage + L"."; return res; }
     }
     const std::wstring script = JoinPath(stage, L"filter\\pushmpc-install.ps1");

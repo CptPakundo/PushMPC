@@ -21,7 +21,7 @@ BEGIN
       VALUE "ProductName", "@PM_kProductName@"
       VALUE "ProductVersion", PUSHMPC_SETUP_VERSION_STR
       VALUE "LegalCopyright", "GPL-3.0-or-later, @PM_kRepoUrl@"
-      VALUE "OriginalFilename", "PushMPC-Setup.exe"
+      VALUE "OriginalFilename", "@PM_kSetupBuildExe@"
     END
   END
   BLOCK "VarFileInfo"
