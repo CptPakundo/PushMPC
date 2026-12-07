@@ -489,8 +489,8 @@ v- | DisplayPeak=SZ:"AAAA..."(300) | load - | save - | reload same
 v- | HdrPin=SZ:"Off" | load hdrPin=0 | save HdrPin=SZ:"Off" | reload same
 v- | HdrPin=SZ:"pushmpc" | load hdrPin=1 | save HdrPin=SZ:"PushMPC" | reload same
 v- | HdrPin=SZ:"Everywhere" | load - | save - | reload same
-v- | HdrPin=SZ:"junk" | load - | save - | reload same
 v- | HdrPin=SZ:"" | load - | save - | reload same
+v- | HdrPin=SZ:"junk" | load - | save - | reload same
 v- | HdrPin=DWORD:0 | load - | save - | reload same
 v- | HdrPin=DWORD:1 | load - | save - | reload same
 v- | HdrPin=EXPAND:"On" | load - | save - | reload same
@@ -1079,8 +1079,8 @@ v=1 | SettingsVersion=SZ:"1" DisplayPeak=SZ:"AAAA..."(300) | load - | save - | r
 v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"Off" | load hdrPin=0 | save HdrPin=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"pushmpc" | load hdrPin=1 | save HdrPin=SZ:"PushMPC" | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"Everywhere" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HdrPin=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=DWORD:0 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=DWORD:1 | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HdrPin=EXPAND:"On" | load - | save - | reload same
@@ -1669,8 +1669,8 @@ v=2 | SettingsVersion=SZ:"2" DisplayPeak=SZ:"AAAA..."(300) | load - | save - | r
 v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"Off" | load hdrPin=0 | save HdrPin=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"pushmpc" | load hdrPin=1 | save HdrPin=SZ:"PushMPC" | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"Everywhere" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HdrPin=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=DWORD:0 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=DWORD:1 | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HdrPin=EXPAND:"On" | load - | save - | reload same
