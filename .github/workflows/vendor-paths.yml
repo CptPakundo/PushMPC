@@ -12,7 +12,7 @@
 name: vendor-paths
 on:
   push:
-    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/pushmpc/unlocks.h', 'filter/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'tests/contract/**', 'scripts/check-size.ps1', 'filter/tools/auto_test.cpp', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/fidelityfx-fetch.ps1', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', 'filter/src/PushMpcSettings.h', '.github/workflows/vendor-paths.yml']
+    paths: ['pushmpc/tools/vsr_gate_probe*', 'pushmpc/include/pushmpc/unlocks.h', 'filter/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'tests/contract/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'filter/tools/auto_test.cpp', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/fidelityfx-fetch.ps1', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', 'filter/src/PushMpcSettings.h', '.github/workflows/vendor-paths.yml']
   workflow_dispatch:
 
 concurrency:
@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with: { path: repo, fetch-depth: 0, filter: 'blob:none' }   # every branch's history for check-size's merge-base; blobs on demand
+        with: { path: repo, fetch-depth: 0, filter: 'blob:none' }   # origin/rel/1.0 for check-size's ratchet (its size-baseline.json); blobs on demand
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
         with: { arch: x64 }
       - name: auto_test (Auto rules + vendor paths)
@@ -49,7 +49,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           .\lt\Release\logic_test.exe
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::logic_test exit $LASTEXITCODE (see FAIL above)"; exit 1 }
-      - name: check-size (big files only shrink; module files capped)
+      - name: check-size (big files only shrink against scripts/size-baseline.json; module files capped)
         timeout-minutes: 5
         env: { BEFORE: '${{ github.event.before }}', REF: '${{ github.ref }}' }
         run: |
