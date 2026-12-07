@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The cut-guard test set from CC-BY films (CI only; vsplugin-gpu.yml, job cutset). For each film:
+# The cut-guard test set from CC-BY films (CI only; vsplugin.yml (gpu-* jobs), job cutset). For each film:
 #   1. TransNetV2 (MIT, pinned commit) and PySceneDetect (BSD-3) on the whole film;
 #   2. labels: a hard cut where both detectors agree within one frame and TransNetV2's transition run is at most two
 #      frames long; a gradual transition (dissolve, fade) where TransNetV2's run is three frames or longer; negatives

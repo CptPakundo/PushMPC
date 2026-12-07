@@ -184,7 +184,7 @@ jobs:
           echo "LVP_ICD=$(cygpath -w "$R/lvp_icd.json")" >> "$(cygpath -u "$GITHUB_ENV")"
       # the Vulkan loader ignores VK_DRIVER_FILES / VK_ICD_FILENAMES in an elevated process (a hosted runner is one), so
       # the exports below alone left it with no driver (VK_ERROR_INCOMPATIBLE_DRIVER in run 45934374176 although
-      # lvp_icd.aarch64.json was there): register lavapipe in this ephemeral VM's HKLM as vsplugin-gpu.yml does on x64
+      # lvp_icd.aarch64.json was there): register lavapipe in this ephemeral VM's HKLM as vsplugin.yml (gpu-* jobs) does on x64
       - name: Register lavapipe with the Vulkan loader (runner VM only)
         shell: pwsh
         run: |
