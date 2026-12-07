@@ -767,7 +767,7 @@ int Kept() {
     for (auto& r : kUnits) ins.push_back(InstalledUnit(r));
     const std::vector<int> v = update::Verdicts(kUnits, offered, ins);
     for (size_t i = 0; i < v.size(); i++) if (v[i] < 0) {
-        Log::Write((kUnits[i].kind == cl::Kind::Built ? L"kept the newer " : L"kept (an older release) ") + Widen(kUnits[i].id) + L" " + Widen(ins[i].version));
+        Log::Write((kUnits[i].kind == cl::Kind::Built ? L"kept the newer " : L"kept with what requires it ") + Widen(kUnits[i].id) + L" " + Widen(ins[i].version));
         Out(Widen(kUnits[i].id));
     }
     return 0;

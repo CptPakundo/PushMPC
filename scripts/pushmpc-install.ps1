@@ -3238,7 +3238,7 @@ switch ($Action) {
         $rel = (Read-Manifest (Join-Path $StageDir 'filter')).kv['version']; $units = @()
         # the runtime first: a download that fails leaves the installed filter and core untouched
         $rtDir = Join-Path $InstallDir 'runtime'
-        if ($kept -contains 'runtime') { Info "runtime $((Read-Manifest $rtDir).kv['version']) stays (this setup is older than the installed PushMPC)" }
+        if ($kept -contains 'runtime') { Info "runtime $((Read-Manifest $rtDir).kv['version']) stays (the installed PushMPC that uses it is newer than this setup's)" }
         elseif (Test-RuntimeCurrent $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
         else {
             $cur = Read-Manifest $rtDir

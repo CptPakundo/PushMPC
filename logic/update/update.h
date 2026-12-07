@@ -3,8 +3,8 @@
 // (selected by Row::check) and the failure sink; the contract (tests/contract/update.cpp) injects fakes on a temp folder.
 //   Verdicts  the one keep-or-take rule (Plan and Setup's pre-download query): built units by version (an installed newer
 //          one is kept: Setup never downgrades), fetched units pinned by the release (any other version follows it, an
-//          installed newer one too: our core is tested against the pin) unless the release is older (a built unit kept),
-//          then every fetched unit is kept as well
+//          installed newer one too: our core is tested against the pin) unless a built unit that directly requires it is
+//          kept: a fetched unit follows the release whose requiring unit is in place after the run (core kept -> runtime kept)
 //   Plan   which units change, in row order = apply order: Verdicts > 0, or 0 with other build identity or bad files
 //   Apply  verify every staged file, swap in row order (folder -> rollback slot, staged -> folder), run the checks,
 //          roll back what a failed check blames plus its changed dependants, record a failure per blamed unit, keyed on
@@ -45,18 +45,19 @@ inline int IndexOf(Rows rows, std::string_view id) {
     for (size_t i = 0; i < rows.size(); i++) if (id == rows[i].id) return int(i);
     return -1;
 }
+// row r lists id in its requires (directly)
+inline bool Needs(const Row& r, std::string_view id) {
+    for (std::string_view n = r.needs; !n.empty();) {
+        const size_t e = (std::min)(n.find('|'), n.size());
+        if (n.substr(0, e) == id) return true;
+        n.remove_prefix((std::min)(e + 1, n.size()));
+    }
+    return false;
+}
 // what row i requires, transitively (i itself excluded); rows are ordered, so a requirement is an earlier row
 inline std::vector<bool> Requires(Rows rows, int i) {
     std::vector<bool> r(rows.size());
-    for (int k = i; k >= 0; k--) {
-        if (k != i && !r[k]) continue;
-        std::string_view n = rows[k].needs;
-        for (size_t s = 0; s < n.size();) {
-            size_t e = n.find('|', s); if (e == n.npos) e = n.size();
-            if (int j = IndexOf(rows, n.substr(s, e - s)); j >= 0) r[j] = true;
-            s = e + 1;
-        }
-    }
+    for (int k = i; k >= 0; k--) if (k == i || r[k]) for (int j = 0; j < k; j++) r[j] = r[j] || Needs(rows[k], rows[j].id);
     return r;
 }
 
@@ -105,13 +106,13 @@ inline int CompareVersions(std::string_view a, std::string_view b) {
 // per row: > 0 the offered version replaces the installed one, 0 the same version, < 0 kept; offered "" = not offered (0)
 inline std::vector<int> Verdicts(Rows rows, const std::vector<std::string>& offered, const std::vector<Installed>& ins) {
     std::vector<int> v(rows.size());
-    bool older = false;   // a built unit offered older than the installed one: an older release, fetched units stay
-    for (size_t i = 0; i < rows.size(); i++) {
-        v[i] = offered[i].empty() ? 0 : ins[i].present ? CompareVersions(offered[i], ins[i].version) : 1;
-        older = older || (rows[i].kind == components::Kind::Built && ins[i].present && v[i] < 0);
+    for (size_t i = 0; i < rows.size(); i++) v[i] = offered[i].empty() ? 0 : ins[i].present ? CompareVersions(offered[i], ins[i].version) : 1;
+    for (size_t i = 0; i < rows.size(); i++) {   // a fetched unit: kept with a kept built unit that requires it, else the pin
+        if (rows[i].kind != components::Kind::Fetched || offered[i].empty()) continue;
+        bool kept = false;
+        for (size_t j = i + 1; j < rows.size(); j++) kept = kept || (rows[j].kind == components::Kind::Built && v[j] < 0 && Needs(rows[j], rows[i].id));
+        if (kept || v[i] != 0) v[i] = kept ? -1 : 1;
     }
-    for (size_t i = 0; i < rows.size(); i++)
-        if (rows[i].kind == components::Kind::Fetched && !offered[i].empty() && (older || v[i] != 0)) v[i] = older ? -1 : 1;
     return v;
 }
 

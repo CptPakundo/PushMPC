@@ -15,7 +15,6 @@ release/
 updater/build/
 updater/bin/
 installer/build/
-installer/bin/
 setup-payload.bin
 vsplugin/bin/
 build-portable/
