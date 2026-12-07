@@ -151,6 +151,71 @@ inline VrrView DecideMac(bool adaptiveMode, bool fullscreen, bool builtinProMoti
     return v;
 }
 
+// ------------------------------------------------------------------------------------------------ Windows, portable routes
+// The routes outside the DirectShow filter (vsplugin in mpv / VLC) read the filter's NVAPI / AMD ADL facts for the display
+// of the player's window and decide here. capable = NVIDIA's "VRR possible" or "running" for that display: the monitor's
+// capability bits alone never count. AMD: FreeSync per display; Intel / others: no reader -> Unknown (fixed refresh).
+struct WinProbeFacts {
+    bool known = false, amd = false;                 // a driver answered; it was AMD's ADL (else NVAPI)
+    bool nvPossible = false, nvCaps = false, nvRunning = false; int mode = -1, request = -1;
+    bool amdSupported = false, amdUsable = false, amdOn = false;
+    bool windowKnown = false;                        // false: the player's window was not found, the primary display was used
+};
+inline VrrView DecideWin(const WinProbeFacts& f, bool fullscreen)
+{
+    VrrView v;
+    if (!f.known) v.how = L"no NVIDIA or AMD driver answered for this display";
+    else if (f.amd) v = DecideAmd(f.amdSupported, f.amdUsable, f.amdOn, fullscreen, Tri::Unknown);
+    else v = DecideNv(FromBool(f.nvPossible || f.nvRunning), f.mode, f.request, fullscreen, f.nvRunning);
+    if (!f.windowKnown) v.how += L" (player's window not found: assumed primary display)";
+    return v;
+}
+inline int ToInt(Tri t) { return t == Tri::Yes ? 1 : t == Tri::No ? 0 : -1; }
+// fullscreen: the host's flag (1 / 0, -1 unknown) wins; unknown -> whether the window covers its monitor
+inline bool PortableFullscreen(int hostFs, bool windowCovers) { return hostFs == 1 || (hostFs < 0 && windowCovers); }
+// the PCI vendor of a display adapter from its device ID ("PCI\VEN_10DE&DEV_..."), any case; 0 = none
+inline constexpr uint16_t kVenNvidia = 0x10DE, kVenAmd = 0x1002, kVenIntel = 0x8086;
+inline uint16_t VendorFromDeviceId(const std::wstring& id)
+{
+    auto up = [](wchar_t c) { return c >= L'a' && c <= L'z' ? wchar_t(c - 32) : c; };
+    for (size_t i = 0; i + 8 <= id.size(); ++i) {
+        if (up(id[i]) != L'V' || up(id[i + 1]) != L'E' || up(id[i + 2]) != L'N' || id[i + 3] != L'_') continue;
+        uint16_t v = 0; bool ok = true;
+        for (size_t k = 0; k < 4 && ok; ++k) {
+            const wchar_t c = up(id[i + 4 + k]);
+            ok = (c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F');
+            v = uint16_t(v * 16 + (c <= L'9' ? c - L'0' : c - L'A' + 10));
+        }
+        return ok ? v : 0;
+    }
+    return 0;
+}
+// NVAPI first (then AMD) for an NVIDIA adapter or an unknown one (the old order); another vendor: AMD only
+inline bool NvidiaFirst(uint16_t vendor) { return vendor == kVenNvidia || vendor == 0; }
+// the player's window among this process's top-level windows: the largest visible, not minimized one; 0 = none
+struct WinCandidate { uintptr_t h = 0; bool visible = false, minimized = false; long long area = 0; };
+inline uintptr_t PickPlayerWindow(const std::vector<WinCandidate>& c)
+{
+    uintptr_t best = 0; long long bestArea = 0;
+    for (const auto& w : c) if (w.visible && !w.minimized && w.area > bestArea) { best = w.h; bestArea = w.area; }
+    return best;
+}
+inline const wchar_t* BackendName(Backend b)
+{
+    switch (b) {
+    case Backend::NvDrs: return L"NVIDIA G-SYNC"; case Backend::AmdAdl: return L"AMD FreeSync"; case Backend::IntelIgcl: return L"Intel Adaptive Sync";
+    case Backend::LinuxDrm: return L"DRM"; case Backend::NvCtrl: return L"NV-CONTROL"; case Backend::MacScreen: return L"macOS screen";
+    default: return L"no driver";
+    }
+}
+// one log line per probe: "VRR: <backend> capable <t>, on <t>, covers <t>, active <t> on <display>; <how>"
+inline std::wstring VrrLogLine(const VrrView& v, const std::wstring& display)
+{
+    auto t = [](Tri x) { return std::wstring(x == Tri::Yes ? L"yes" : x == Tri::No ? L"no" : L"unknown"); };
+    return std::wstring(L"VRR: ") + BackendName(v.backend) + L" capable " + t(v.capable) + L", on " + t(v.on) + L", covers " + t(v.covers) + L", active " + t(v.active) +
+           L" on " + display + L"; " + v.how;
+}
+
 // ------------------------------------------------------------------------------------------------ the player table
 // os bits; nv: the prior for the NVIDIA profile (the driver's facts decide); sharedName: the bare exe name is used by
 // other programs too (mpv.exe: SVP's mpv and others), so no bare-name write ever; blt: presents with a blt swap chain

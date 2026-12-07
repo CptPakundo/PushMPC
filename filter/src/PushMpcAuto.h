@@ -1661,7 +1661,8 @@ template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken,
 // used: VRR counts as active when FreeSync is on and usable in the applied mode and MPC-HC's window covers its monitor
 // (FreeSync engages for fullscreen flip presentation). Also asked when NVAPI does not know the display (a display on
 // an AMD card next to an NVIDIA one). Intel and others: no public state: fixed refresh is assumed, and said so.
-struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1; std::wstring how; };
+struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1; std::wstring how;
+                  bool running = false, amd = false, amdSupported = false, amdUsable = false; };   // raw facts too: vsplugin's vrr_probe.h decides through pm::vrr
 // AMD FreeSync as ADL answers it (PushFPS PushFreeSync.h pushFreeSyncFrom): capStatus / stateStatus ADL return codes
 // (0 = ADL_OK; a display without FreeSync makes the driver refuse the capability query), caps the capability bits
 // (ADL_FREESYNC_CAP_DISPLAYSUPPORTED 1<<2, ADL_FREESYNC_CAP_CURRENTMODESUPPORTED 1<<3), useCases the use cases
@@ -1679,7 +1680,7 @@ inline FreeSyncState FreeSyncFrom(int capStatus, int caps, int stateStatus, int 
 // the AMD decision (separate so the headless check can run it): the NVIDIA rule with the driver default scope
 inline void VrrDecideAmd(VrrProbe& p, const FreeSyncState& f, bool fullscreen)
 {
-    p.known = true;
+    p.known = true; p.amd = true; p.amdSupported = f.supported; p.amdUsable = f.usableInMode;
     p.caps = f.supported && f.usableInMode;
     p.possible = f.switchedOn;
     p.scope = f.switchedOn ? 1 : 0;   // the NVIDIA driver default, fullscreen only
@@ -1909,6 +1910,7 @@ inline VrrProbe ProbeVrr(HWND wnd, const MONITORINFOEXW& mi, bool nvidia)
     if (getVrr(id, &info) != 0) { p.how = L"NVAPI VRR query failed: fixed refresh assumed"; return p; }
     p.known = true;
     const bool running = (info.flags & 1u) || (info.flags & 16u);
+    p.running = running;
     p.possible = (info.flags & 2u) || (info.flags & 4u);
     if (getCaps) { Caps c{}; c.version = uint32_t(sizeof(Caps)) | (1u << 16); c.size = uint16_t(sizeof(Caps)); c.infoType = 0x1002;
                    if (getCaps(id, &c) == 0 && (c.valid & 1u)) p.caps = (c.data[0] & 1u) && (c.data[0] & 16u); }

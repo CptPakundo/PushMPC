@@ -11,9 +11,10 @@
 // for a full-screen player only):
 //   - NVIDIA's proprietary X11 driver: NV-CONTROL through libXNVCtrl.so.0 (run-time load): NV_CTRL_DISPLAY_VRR_ENABLED (431,
 //     any display target) and NV_CTRL_VRR_ALLOWED (408, the X screen), plus full screen (G-SYNC needs flipping);
-//   - Windows (MSVC builds): the DirectShow filter's own NVAPI / AMD ADL probe (PushMpcAuto.h ProbeVrr: the driver
-//     profile's G-SYNC scope, the monitor's capability, AMD FreeSync switched on) on the primary display (these routes do
-//     not know the player's window); the MinGW-built VLC plugin keeps -1;
+//   - Windows (MSVC builds): the DirectShow filter's NVAPI / AMD ADL facts (PushMpcAuto.h ProbeVrr) for the display of the
+//     player's window (this process's largest visible window; else the primary display), the adapter's vendor picking
+//     NVAPI or AMD, decided by pm::vrr::DecideWin (NVIDIA "VRR possible / running" + the profile's scope; the monitor's
+//     capability bits alone never count); the MinGW-built VLC plugin keeps -1;
 //   - macOS: NSScreen.mainScreen minimumRefreshInterval < maximumRefreshInterval (macOS 12+: ProMotion or external
 //     Adaptive-Sync), through the Objective-C runtime (dlsym, no link dependency).
 // Not covered (-1, fixed refresh assumed): X11 RandR has no standard "VRR active" property (DRM covers amdgpu /
@@ -33,7 +34,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <vector>
 #include "../../filter/src/PushMpcAuto.h"   // ProbeVrr (NVAPI / ADL, header-only, run-time loads)
+#include "../../filter/src/PushMpcVrr.h"    // pm::vrr::DecideWin (pure)
 #endif
 
 namespace pmvs {
@@ -154,15 +157,41 @@ inline int VrrActive(int)
     return mn < mx * 0.99 ? 1 : 0;
 }
 #elif defined(_WIN32) && defined(_MSC_VER)
-// the primary display (a portable route does not know the player's window): NVAPI's profile scope / capability, AMD FreeSync
+// the player's window: the largest visible top-level window of this process (the plugin runs inside the player)
+inline HWND ProcessPlayerWindow()
+{
+    std::vector<pm::vrr::WinCandidate> c;
+    EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+        if (pid != GetCurrentProcessId()) return TRUE;
+        RECT r{}; const bool rect = GetWindowRect(h, &r) != 0;
+        pm::vrr::WinCandidate w; w.h = reinterpret_cast<uintptr_t>(h); w.visible = IsWindowVisible(h) != 0; w.minimized = IsIconic(h) != 0;
+        w.area = rect ? (long long)(r.right - r.left) * (r.bottom - r.top) : 0;
+        reinterpret_cast<std::vector<pm::vrr::WinCandidate>*>(l)->push_back(w);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&c));
+    return reinterpret_cast<HWND>(pm::vrr::PickPlayerWindow(c));
+}
+// the PCI vendor of the adapter that drives this display (0 = not found)
+inline uint16_t DisplayVendor(const MONITORINFOEXW& mi)
+{
+    DISPLAY_DEVICEW dd{}; dd.cb = sizeof(dd);
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i, dd = DISPLAY_DEVICEW{}, dd.cb = sizeof(dd))
+        if (wcscmp(dd.DeviceName, mi.szDevice) == 0) return pm::vrr::VendorFromDeviceId(dd.DeviceID);
+    return 0;
+}
+// the display of the player's window (else the primary one, said so): NVAPI's profile scope and "VRR possible / running"
+// for that display, or AMD FreeSync, by the adapter's vendor; decided by pm::vrr (capability alone never counts)
 inline int VrrActive(int fullscreen)
 {
+    const HWND wnd = ProcessPlayerWindow();
     MONITORINFOEXW mi{}; mi.cbSize = sizeof(mi);
-    if (!GetMonitorInfoW(MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi)) return -1;
-    const pm::VrrProbe p = pm::ProbeVrr(nullptr, mi, true);
-    if (!p.known) return -1;
-    const bool covers = p.scope == 2 || (p.scope == 1 && fullscreen == 1);
-    return (p.possible || p.caps) && covers ? 1 : 0;
+    if (!GetMonitorInfoW(wnd ? MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi)) return -1;
+    const pm::VrrProbe p = pm::ProbeVrr(wnd, mi, pm::vrr::NvidiaFirst(DisplayVendor(mi)));
+    pm::vrr::WinProbeFacts f;
+    f.known = p.known; f.amd = p.amd; f.nvPossible = p.possible; f.nvCaps = p.caps; f.nvRunning = p.running; f.mode = p.mode; f.request = p.request;
+    f.amdSupported = p.amdSupported; f.amdUsable = p.amdUsable; f.amdOn = p.possible; f.windowKnown = wnd != nullptr;
+    return pm::vrr::ToInt(pm::vrr::DecideWin(f, pm::vrr::PortableFullscreen(fullscreen, pm::WindowFullscreen(wnd, mi))).active);
 }
 #else
 inline int VrrActive(int) { return -1; }
