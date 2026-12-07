@@ -25,8 +25,9 @@ Engine: Veyra 2.2.4 with PushMPC changes (it carries the frame generation and sh
   fine grain every time a scene plays.
 - **DLSS 5 Neural Rendering, if you want it:** on GeForce RTX cards, and on Radeon RX 7000 and 9000 through community
   builds, AI adds detail and texture. It changes the look of the picture and needs a lot of GPU power, so it is off
-  until you turn it on, and the general Auto never turns it on. It has its own setting: Off, Auto (coming: until it is ready it
-  does the same as Off) or Custom, with the strength you choose.
+  until you turn it on, and the general Auto never turns it on. It has its own setting: Off, Subtle, Balanced,
+  Transformative, Maximum or Custom. With the four named choices it decides by what is on screen (on hand-drawn
+  animation only Maximum keeps it on); Custom runs it with the strength you choose (Light, Medium or Strong).
 - **HDR done right:** HDR10, HDR10+ and HLG stay HDR (in MPC-HC also Dolby Vision, profiles 7 and 8). On an SDR
   display, HDR video is converted to fit your screen. In mpv 0.39 and newer, PushMPC reads each video's colour (SDR,
   HDR10 or HLG) from its very first frame.
