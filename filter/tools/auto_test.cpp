@@ -1652,21 +1652,49 @@ int main()
                       ao.cleanNote + L" / " + ah.cleanNote + L" / " + af.cleanNote + L" / " + co.cleanNote);
                 // W4a: until NR is measured here, an Auto preset at the source's own size (dials core) counts the 1080p prior x the
                 // source's pixels over 1080p (4K: x4), never below the prior (720p: x1); Custom, the old core and a learned cost keep it
+                // W4f: the 720p arms with Sharper Off (d60's target enlarges 720p to 1440p and NR then works on the SR output:
+                // the W4f row below); here they keep a 720p-size plan
                 Source s720 = low1080; s720.w = 1280; s720.h = 720;
-                const Choice n4 = Decide(na, low4k, d4k, {}, {}), n1 = Decide(na, low1080, d60, {}, {}), n7 = Decide(na, s720, d60, {}, {});
+                Settings naOff = na; naOff.sharper = kOff;
+                const Choice n4 = Decide(na, low4k, d4k, {}, {}), n1 = Decide(na, low1080, d60, {}, {}), n7 = Decide(naOff, s720, d60, {}, {});
                 const Choice o4 = Decide(na, low4k, d4k, {}, gOld), c4 = Decide(nc, low4k, d4k, {}, {});
                 Costs learned; learned.learnedNr = true; learned.nrMs = 5.0;
                 const Choice l4 = Decide(na, low4k, d4k, learned, {});
                 const Choice w4 = Decide(na, low4k, d4k, {}, Family(kRtx30, L"RTX 3060"));
                 const Choice w1 = Decide(na, low1080, d60, {}, Family(kRtx30, L"RTX 3060"));
                 const double base1 = n1.nrCountedMs;
-                check(base1 > 0 && n4.nr && std::abs(n4.nrCountedMs - 4.0 * base1) < 1e-9 && std::abs(n7.nrCountedMs - base1) < 1e-9 &&
+                // W4f: the 4K prior is 3x (measured 2.84x, NRT1), was 4x
+                check(base1 > 0 && n4.nr && std::abs(n4.nrCountedMs - 3.0 * base1) < 1e-9 && std::abs(n7.nrCountedMs - base1) < 1e-9 &&
                       o4.nr && std::abs(o4.nrCountedMs - base1) < 1e-9 && c4.nr && std::abs(c4.nrCountedMs - base1) < 1e-9 && l4.nr && std::abs(l4.nrCountedMs - 5.0 / 2.0736 * 8.2944) < 1e-9 &&
-                      (!w4.nr || w4.nrCountedMs >= w1.nrCountedMs * 4.0 - 1e-9),
-                      L"W4a NR cost: an Auto preset at native size counts the prior x pixels over 1080p (4K x4, 720p x1, never below); Custom / old core / learned unchanged",
+                      (!w4.nr || w4.nrCountedMs >= w1.nrCountedMs * 3.0 - 1e-9),
+                      L"W4a NR cost: an Auto preset at native size counts the prior x the size scale (W4f: 4K x3, 720p x1, never below); Custom / old core / learned unchanged",
                       std::format(L"1080p {:.2f} 4K {:.2f} 720p {:.2f} old {:.2f} custom {:.2f} learned {:.2f} | 4K plan x{} {:.2f}/{:.2f} ms (old core x{}) | RTX 30 4K nr {} {:.2f} ms x{} {:.2f}/{:.2f} ms '{}'",
                                   base1, n4.nrCountedMs, n7.nrCountedMs, o4.nrCountedMs, c4.nrCountedMs, l4.nrCountedMs, n4.multiplier, n4.predictedMs, n4.budgetMs, o4.multiplier,
                                   int(w4.nr), w4.nrCountedMs, w4.multiplier, w4.predictedMs, w4.budgetMs, w4.cleanNote));
+                {   // W4f: NR works on the SR output (SR -> NR): a 1080p source with SR to a 4K display plans a preset at 4K
+                    // (3x the 1080p prior; before W4f: x1); Custom (Realtime: the 4K output fits 1920x1080) and Sharper Off
+                    // (no SR: the source) unchanged; an old learned NrMs scales to 4K; a 720p source with SR to 4K, Custom: x1.
+                    // The size scale: 1080p..4K r^(ln3/ln4), linear above 4K, never below 1
+                    Settings nOff = na; nOff.sharper = kOff;
+                    const Choice sb = Decide(na, low1080, d4k, {}, {}), sc = Decide(nc, low1080, d4k, {}, {}), so = Decide(nOff, low1080, d4k, {}, {});
+                    const Choice sl = Decide(na, low1080, d4k, learned, {}), s7 = Decide(nc, s720, d4k, {}, {});
+                    // 720p on the 1080p display: SR to 2560x1440 (the target), NR at 1440p: Balanced 4 x 1.5778, the old NrMs
+                    // 3.992 per 1080p Mpx x 3.6864, Custom 1920x1080 (x1)
+                    Costs leg7; leg7.learnedNr = true; leg7.nrMs = 3.992;
+                    const Choice t7 = Decide(na, s720, d60, {}, {}), tl = Decide(na, s720, d60, leg7, {}), tc = Decide(nc, s720, d60, {}, {});
+                    const double k1440 = NrSizeScale(2560.0 * 1440 / 1e6), k4 = NrSizeScale(8.2944), k5 = NrSizeScale(5120.0 * 2880 / 1e6), k8 = NrSizeScale(7680.0 * 4320 / 1e6);
+                    check(sb.nr && sb.sr && sb.outW == 3840 && std::abs(sb.nrCountedMs - 3.0 * base1) < 1e-9 && sc.nr && std::abs(sc.nrCountedMs - base1) < 1e-9 &&
+                          so.nr && !so.sr && std::abs(so.nrCountedMs - base1) < 1e-9 && sl.nr && std::abs(sl.nrCountedMs - 5.0 / 2.0736 * 8.2944) < 1e-9 &&
+                          s7.nr && s7.sr && std::abs(s7.nrCountedMs - base1) < 1e-9 && std::abs(NrWorkMpx(3840, 2160, kNrSizeRealtime) - 2.0736) < 1e-9 &&
+                          std::abs(k1440 - std::pow(16.0 / 9.0, 0.7924812503605781)) < 1e-9 && std::abs(k4 - 3.0) < 1e-9 && std::abs(k5 - 3.0 * (64.0 / 9.0) / 4.0) < 1e-9 &&
+                          std::abs(k8 - 12.0) < 1e-9 && NrSizeScale(0.9216) == 1.0 &&
+                          t7.nr && t7.outH == 1440 && std::abs(t7.nrCountedMs - base1 * k1440) < 1e-9 && tl.nr && std::abs(tl.nrCountedMs - 3.992 / 2.0736 * 3.6864) < 1e-9 &&
+                          tc.nr && std::abs(tc.nrCountedMs - base1) < 1e-9,
+                          L"W4f NR after SR: 1080p + SR to 4K + Balanced plans the 4K class (3x); Custom / Sharper Off / 720p Custom unchanged; 720p + SR to 1440p plans 1440p; size scale 1440p..8K",
+                          std::format(L"Balanced {:.4f} (sr {} {}x{}) Custom {:.4f} SR off {:.4f} (sr {}) learned {:.4f} 720p Custom {:.4f} | 720p->{}p Balanced {:.4f} old NrMs {:.4f} Custom {:.4f} | scale 1440p {:.4f} 4K {:.4f} 5K {:.4f} 8K {:.4f}",
+                                      sb.nrCountedMs, int(sb.sr), sb.outW, sb.outH, sc.nrCountedMs, so.nrCountedMs, int(so.sr), sl.nrCountedMs, s7.nrCountedMs,
+                                      t7.outH, t7.nrCountedMs, tl.nrCountedMs, tc.nrCountedMs, k1440, k4, k5, k8));
+                }
                 // W4c: the learned NR cost by work size + temporal flag (NrWorkMpx / NrPlanMs), exact known answers
                 Costs leg; leg.learnedNr = true; leg.nrMs = 3.992;                         // the old key alone (this PC's value)
                 Costs same; same.nrLearnedAt[2][1] = true; same.nrPerMpx[2][1] = 2.5;      // 4K temporal-on measured
@@ -1692,7 +1720,8 @@ int main()
                 double f1 = 0, f2 = 0, f3 = 0;
                 Costs sub; sub.nrLearnedAt[0][0] = true; sub.nrPerMpx[0][0] = 1.5 / 0.9216;   // a 720p graph measured at 1.5 ms
                 const bool q1 = NrPlanMs(leg, 0.9216, false, f1), q2 = NrPlanMs(off1, 0.9216, false, f2), q3 = NrPlanMs(sub, 0.9216, false, f3);
-                const Choice h7 = Decide(na, s720, d60, leg, {}), hc = Decide(nc, s720, d60, leg, {});
+                Settings ncOff = nc; ncOff.sharper = kOff;   // W4f: 720p-size plans (no SR: NR works on the source)
+                const Choice h7 = Decide(naOff, s720, d60, leg, {}), hc = Decide(ncOff, s720, d60, leg, {});
                 check(q1 && eq(f1, 3.992) && q2 && eq(f2, 2.0 * 2.0736) && q3 && eq(f3, 1.5 / 0.9216 * 2.0736) && h7.nr && eq(h7.nrCountedMs, 3.992) && hc.nr && eq(hc.nrCountedMs, 3.992),
                       L"W4d NR learned cost floor: a plan below its class size never counts below the class (old NrMs 3.992 at 720p = 3.992); a 720p-measured value WITHOUT a stored size (older key) over-counts x2.25 (W4e stores the size)",
                       std::format(L"old 720p {:.4f} new 1080p-slot at 720p {:.4f} 720p-measured 1.5 ms plans {:.4f} | Decide 720p preset {:.4f} custom {:.4f}", f1, f2, f3, h7.nrCountedMs, hc.nrCountedMs));

@@ -675,11 +675,14 @@ inline double Pix(UINT w, UINT h) { return double(w) * double(h) / (3840.0 * 216
 // W4c: Neural Rendering's learned cost by the size it works at and its temporal flag.
 // The engine's NR work size (veyra pipeline::ResolutionPlan, read in the PushFPS 4.5.4 headers): size Native = the NR input;
 // Realtime (the engine default: Custom and an older core) / Auto / P480..P1440 fit it into a 16:9 box of that height, never
-// enlarged. The input counted here is the SOURCE size (as W4a). Not settled: the engine runs NR after SR unless NR-before-SR
-// is set (its lowLatency or a node order; pushcore passes a node order from its options, unread), so with SR enlarging the
-// real NR input may be the SR output. Recording and planning both use this function, so one configuration round-trips exactly
-// at or above its measured work size (W4e: the size is kept with the value; an older value without it floors at its class
-// representative and over-counts below it, W4d).
+// enlarged. W4f: the input is NR's INPUT = the SR OUTPUT (pushcore logs "[pipeline-order] SR -> NR -> residual -> FG"; a
+// 1080p source with SR to 4K and the Native dials logs "nr=3840x2160", harness route, NRT1): Decide passes the enlarged size
+// when the plan enlarges, else the source; LearnCosts passes the running graph's output size (pushcore's output = the SR
+// output). Every size policy takes that input (Realtime too: the engine fits the NR input into its box; for a source below
+// 1080p with SR this is inferred from the engine's ResolutionPlan, not seen in a log). Recording and planning both use this
+// function, so one configuration round-trips exactly at or above its measured work size (W4e: the size is kept with the
+// value; an older value without it floors at its class representative and over-counts below it, W4d). A value a W4c-W4e
+// build stored while SR enlarged was divided by the source's Mpx: it now plans high (e.g. ~4x for 1080p -> 4K Native).
 inline constexpr int kNrSizeRealtime = 0;
 inline constexpr int kNrCostClasses = 4;
 inline constexpr double kNrCostClassMpx[kNrCostClasses] = { 1920.0 * 1080 / 1e6, 2560.0 * 1440 / 1e6, 3840.0 * 2160 / 1e6, 7680.0 * 4320 / 1e6 };
@@ -694,6 +697,17 @@ inline double NrWorkMpx(double w, double h, int size)
         if (fit < 1.0) { w = double(std::max(1u, uint32_t(w * fit) & ~1u)); h = double(std::max(1u, uint32_t(h * fit) & ~1u)); }
     }
     return w * h / 1e6;
+}
+// W4f: the unmeasured prior's size scale (work Mpx over 1080p's). Measured (NRT1, RTX 5090, harness, model B, one clip):
+// 4K / 1080p work = 2.84x for 4x the pixels (10.18 vs 3.59 ms; 2.7-2.9 across the grids), so sub-linear; the orchestrator's
+// call: 3.0 at 4K, rounded up for caution. 1080p..4K: r^(ln 3 / ln 4) (1 at 1080p, 3 at 4K); above 4K nothing is measured,
+// so no further discount: linear from the 4K point (3 x r / 4); never below 1. 1440p 1.578, 5K 5.333, 8K 12.
+inline constexpr double kNrSizeScaleK = 0.7924812503605781;   // ln 3 / ln 4
+inline double NrSizeScale(double mpx)
+{
+    const double r = mpx / kNrCostClassMpx[0];
+    if (!(r > 1.0)) return 1.0;
+    return r <= 4.0 ? std::pow(r, kNrSizeScaleK) : 3.0 * r / 4.0;
 }
 // the work-size class: the nearest representative by pixel ratio
 inline int NrCostClass(double mpx)
@@ -1262,8 +1276,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     if (vsrFirst) level = 4;
     const double pixOut = Pix(atOutput ? src.w : (s.sharper == kOff ? src.w : upW), atOutput ? src.h : (s.sharper == kOff ? src.h : upH));
     const double pixFg = s.sharper == kOff || atOutput ? Pix(src.w, src.h) : Pix(upW, upH);
-    const bool upscaled = srOn && !atOutput;
-    (void)upscaled;
+    const bool upscaled = srOn && !atOutput;   // W4f: NR's work size below (NR runs on the SR output)
 
     // --- HDR to SDR (an HDR source with Windows HDR off): who tone-maps, and the renderer's work per shown frame
     const bool hdrToSdr = src.hdr && !d.hdr;
@@ -1526,11 +1539,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // down later. Custom and an older core's default look keep the prior (their conditions match it). Temporal is not modelled.
     // W4c: the NR work size and temporal flag this plan runs (an Auto preset on a dials core: its size / temporal; Custom and an
     // older core: the engine default, Realtime, temporal off). A learned cost (any size / flag, NrPlanMs) replaces the prior; with
-    // none, W4a's rule: the prior x work pixels over 1080p, never below it (Realtime never exceeds 1080p: x1 as before).
+    // none, the prior x NrSizeScale (W4f: 3x at 4K, was W4a's pixel ratio 4x), never below it (Realtime never exceeds 1080p:
+    // x1 as before). W4f: NR works on the SR output (SR -> NR), so the work size comes from the enlarged size when this plan
+    // enlarges (upscaled: srOn && !atOutput, fixed before frame generation), else from the source.
     const bool nrDialsRun = nr && r.nrAuto && r.nrCoreDials;
-    const double nrWorkMpx = NrWorkMpx(src.w, src.h, nrDialsRun ? r.nrDials.size : kNrSizeRealtime);
+    const double nrWorkMpx = NrWorkMpx(upscaled ? upW : src.w, upscaled ? upH : src.h, nrDialsRun ? r.nrDials.size : kNrSizeRealtime);
     if (double learnedNrMs = 0; nr && NrPlanMs(c, nrWorkMpx, nrDialsRun && r.nrDials.temporal, learnedNrMs)) nrPrior = learnedNrMs;
-    else if (nr) nrPrior *= std::max(1.0, nrWorkMpx / kNrCostClassMpx[0]);
+    else if (nr) nrPrior *= NrSizeScale(nrWorkMpx);
     r.nrCountedMs = nr ? nrPrior : 0.0;
     Pick fg = chooseFg(baseCost(nr));
     // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,

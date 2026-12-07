@@ -6781,12 +6781,12 @@ void CPushMpcFilter::LearnCosts()
         if (x > 0.1 && x < 10 && um == pm::Upscaler::IntelVsr) { if (!c.learnedIvsr) c.ivsrScale = x; else ema(c.ivsrScale, x); c.learnedIvsr = true; m_sessionLearned[L"IvsrScale"] = c.ivsrScale; }
         if (x > 0.1 && x < 10 && um == pm::Upscaler::Xess) { if (!c.learnedXess) c.xessScale = x; else ema(c.xessScale, x); c.learnedXess = true; m_sessionLearned[L"XessScale"] = c.xessScale; }
     }
-    // W4c: NR per processed megapixel at the running graph's work size (source size through the engine's size policy) and
-    // temporal flag (the preset dials, else the engine defaults Realtime / off); "NrMs" only from a 1080p-class temporal-off graph
+    // W4c: NR per processed megapixel at the running graph's work size and temporal flag (the preset dials, else the engine
+    // defaults Realtime / off); "NrMs" only from a 1080p-class temporal-off graph. W4f: the size policy applies to NR's input,
+    // the SR output (SR -> NR) = the graph's output size here (w x h, pushcore's output info; SR off: the source), as Decide plans it
     if (nr.size() >= 48) {
-        const pm::Source src = SourceInfo();
         const bool dials = (a.extMask & PUSHCORE_EXT_NR_DIALS) != 0;
-        const double mpx = pm::NrWorkMpx(src.w, src.h, dials ? int(a.nrSize) : pm::kNrSizeRealtime);
+        const double mpx = pm::NrWorkMpx(w, h, dials ? int(a.nrSize) : pm::kNrSizeRealtime);
         const int cls = pm::NrCostClass(mpx), t = dials && a.nrTemporal ? 1 : 0;
         const double ms = p95(nr);
         if (mpx > 0) {
