@@ -3269,6 +3269,7 @@ private:
     uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
     pm::AdmWin m_admHist[4] = {};
     int m_admHistN = 0, m_admGood = 0, m_admChanges = 0;
+    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_reloading ? pm::kRecReloading : 0) | (m_mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0); }   // S2a
     // P324: admission windows in a row whose try-lock of m_coreLock failed; from kAdmBusyJudgeAfter on the window is
     // judged from the delivery counts with the last locked window's swap state (delivery thread only)
     static constexpr int kAdmBusyJudgeAfter = 3;
@@ -5202,7 +5203,7 @@ void CPushMpcFilter::StartThreads()
     if (m_copier.joinable() || m_mode == Mode::PassSys || m_mode == Mode::None) return;
     if (!m_admCsv) {   // P455: the admission's per-window line, test builds and release alike (4 lines/s, no per-frame strings)
         m_admCsv = _wfsopen((LogDir() + std::format(L"\\filter-adm-{}.csv", GetCurrentProcessId())).c_str(), L"a", _SH_DENYWR);
-        if (m_admCsv) fprintf(m_admCsv, "%s\n", pm::kAdmCsvHeader);
+        if (m_admCsv) fprintf(m_admCsv, "%s,%s\n", pm::kAdmCsvHeader, pm::kAdmRecTail);   // S2a: the record tail's columns too
     }
     if (!m_csv && m_cfg.frameLog) {
         const std::wstring s = Stamp();
@@ -5714,6 +5715,7 @@ void CPushMpcFilter::AdmissionTick()
     if (!flushed && QpcMs(q - m_admQpc) < 250.0) return;
     const double ladDtMs = m_admQpc ? QpcMs(q - m_admQpc) : 0.0;
     m_admQpc = q;
+    pm::AdmRec rec; rec.graceIn = m_admGrace.load(); rec.histIn = m_admHistN; rec.goodIn = m_admGood;   // S2a: the record (log-only): state at entry
     // P645: a new graph's ladder reset (raised off this thread by Rung2NewGraph), then the pending half's tick and the cap sweep;
     // stored only on a change (half off: pending never set, cap 0 -> no store, as before)
     // P648: republish zeros on the consume; the tick's view of level + rung 2 is re-read EVERY tick (the copier's writes win)
@@ -5837,9 +5839,11 @@ void CPushMpcFilter::AdmissionTick()
         row.grace = m_admGrace.load(); row.histN = m_admHistN; row.goodRun = m_admGood; row.backoffS = m_admBackoffS;
         row.holdUntilLeftMs = m_admHoldUntil > q ? QpcMs(m_admHoldUntil - q) : 0.0; row.heldNetOn = m_heldNetOn.load();
         const char* action = admAction ? admAction : feed < 0 ? "reset" : (feed == 2 && std::strncmp(exitWhy, "history pushed", 14) == 0) ? "keep" : "left out";
-        char buf[1024];
-        const int len = pm::AdmCsvLine(buf, sizeof buf, row, action, exitWhy);
-        if (len > 0) fwrite(buf, 1, std::min<size_t>(size_t(len), sizeof buf - 1), m_admCsv);
+        rec.flags = RecFlags() | pm::kRecCtl | (flushed ? pm::kRecFlushed : 0) | (rateChanged ? pm::kRecRateChanged : 0) | (ladTop.reset ? pm::kRecLadReset : 0)
+            | (pm::LadderUnpack(m_ladWord.load()).epoch != pm::LadderUnpack(m_ladSeen).epoch ? pm::kRecNewGraph : 0);   // S2a: a new graph since this tick's view
+        rec.ladWord = m_ladWord.load(); rec.lad = m_ladder; rec.scr = m_scrGate; rec.changes = m_admChanges; rec.rung2Retrips = m_rung2Retrips; rec.costLowerRetrips = m_costLowerRetrips;
+        rec.sinceUpMs = m_admLastUp ? QpcMs(q - m_admLastUp) : -1; rec.sinceDownMs = m_admLastDown ? QpcMs(q - m_admLastDown) : -1; rec.sinceProbeMs = m_admLastProbe ? QpcMs(q - m_admLastProbe) : -1;
+        pm::AdmRecWrite(m_admCsv, row, rec, action, exitWhy);
         if (QpcMs(q - m_admCsvFlushQpc) > 300.0) { fflush(m_admCsv); m_admCsvFlushQpc = q; }
     };
     // P376 (P375 critic b): the safety net, every window (also when the admission does not judge it), exemption on only
@@ -5908,10 +5912,10 @@ void CPushMpcFilter::AdmissionTick()
     bool busyJudged = false; pm::BusySwapPath busyPath = pm::BusySwapPath::NoLiveSwap;   // P351: the busy-lock fallback's swap-excuse path
     {
         // try-lock: runs on the delivery thread, which never waits for pushcore; busy -> this tick is skipped
-        std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock);
+        std::unique_lock<std::mutex> lk(m_coreLock, std::try_to_lock); rec.lock = lk.owns_lock();
         if (lk.owns_lock()) {
             m_admBusyRun = 0; m_admBusyPathLogged = -1;
-            swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1;
+            swapOpen = m_swap; swapMs = m_swap ? QpcMs(q - m_swapQpc) : -1; rec.swapAgeMs = swapMs;
             oldAttached = m_oldCore != nullptr;
             m_admLastSwapOpen = swapOpen; m_admLastOldAttached = oldAttached; m_admLastSwapQpc = m_swap ? m_swapQpc : 0;
             m_admLastLockedQpc = q;   // P343: trace only
@@ -7196,6 +7200,8 @@ void CPushMpcFilter::AutoLoop()
     };
     while (tickWait()) {
         ++tick;
+        const char* recAct = "hold"; std::string recWhy;   // S2a: the tick's record row (log-only), written at every exit of the tick
+        pm::AtExit recRow{ [&] { pm::AdmCsvRow r; pm::AdmRec x; x.ev = "plan"; x.flags = RecFlags() | (m_quickPhase ? pm::kRecQuick : 0); x.ladWord = m_ladWord.load(); r.qpcMs = QpcMs(Qpc()); r.level = m_fgLevel.load(); r.mult = m_mult.load(); r.refreshHz = m_leadHz.load(); pm::AdmRecWrite(m_admCsv, r, x, recAct, recWhy.c_str()); } };
         if (m_quickPhase) continue;   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
         pm::Settings s;
@@ -7844,7 +7850,7 @@ void CPushMpcFilter::AutoLoop()
         }
         if (up && !inputs && !heldEnd) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nrHold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
-        LogChoice(why, c);
+        LogChoice(why, c); recAct = "apply"; recWhy = why;
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
         if (ladSwapLatch && !ladAskQpc) ladAskQpc = Qpc();   // P607 (R-b): the swap was asked; it holds the latch until it opens / retires
         OsdBrief();

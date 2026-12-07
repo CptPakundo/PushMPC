@@ -1,10 +1,12 @@
 // pm::step trace reader: one line of the admission's per-window CSV (filter-adm-<pid>.csv, 51 columns, header
 // pm::kAdmCsvHeader in the filter) -> the facts it holds, the state the window left behind, and the recorded action.
+// S2a: a record line carries the tail pm::kAdmRecTail after scr_unknown (TraceRec; ev win | plan); old lines read as before.
 // Strict: a malformed field rejects the whole row with a reason; the header line (repeated when runs append) is no row.
 // Plain C++17, no I/O: the caller reads the file.
 #pragma once
 #include "types.h"
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <string_view>
@@ -13,15 +15,25 @@ namespace pm::step {
 
 // the state columns: written AFTER the window's decision (grace after its decrement etc.)
 struct TraceState { int grace = 0, histN = 0, probing = 0, goodRun = 0, suspicion = -1; double backoffS = 0, holdUntilLeftMs = 0; };
+// the record tail (S2a): the event flags, the core's swap age + lock, the state at the tick's entry, the ladder ctl, the screen history
+struct TraceLad { int level = 0; bool rung2On = false, halfOn = false; int cap = 0; bool pending = false; double pendingMs = 0; bool halfDead = false;
+                  int halfRetrips = 0; double msSinceHalfUp = -1; int liftedCap = 0; bool costPending = false; double costPendingMs = 0; int costAsk = 0, costTaken = 0;
+                  bool costDead = false, lowerDead = false; int lowerFails = 0; double lowerRetryMs = 0; int deadFails = 0; double deadRetryMs = 0; bool costHeld = false, costWithdrawn = false; };
+struct TraceScr { uint32_t expected = 0, drawn = 0, rdrop = 0; int bits = 0; };   // bits: qpOk 1, costKnown 2, costOver 4, transition 8, unknown << 4
+struct TraceRec {
+    bool has = false; std::string ev; int flags = 0; double swapAgeMs = -1; int lock = -1, graceIn = -1, histIn = -1, goodIn = -1; uint64_t ladWord = 0; TraceLad lad;
+    double sinceUpMs = -1, sinceDownMs = -1, sinceProbeMs = -1; int changes = 0, rung2Retrips = 0, costLowerRetrips = 0, scrN = 0; TraceScr scr[8];
+};
 struct TraceRow {
     WindowSample w; CostFacts cost; SwapFacts swap; TraceState after;
     int qpOk = 0, costKnown = 0, costOver = 0; double missPct = 0;   // derived screen columns as recorded
     std::string gate, action, why;
+    TraceRec rec;   // has = false on an old 51-column line
 };
 enum class TraceLine : uint8_t { Row, Header, Reject };
 struct TraceParse { TraceLine kind = TraceLine::Reject; TraceRow row; std::string reject; };
 
-inline constexpr int kTraceColumns = 51;
+inline constexpr int kTraceColumns = 51, kTraceRecColumns = 38;
 inline constexpr std::string_view kTraceHeaderStart = "qpc_ms,win_ms,level,mult,";
 
 namespace detail {
@@ -52,6 +64,27 @@ struct Cursor {
     bool b(bool& v) { int x = 0; if (!i(x)) return false; if (x != 0 && x != 1) return fail("flag not 0/1"); v = x; return true; }
     bool str(std::string& v) { std::string_view f; if (!next(f)) return false; v = std::string(f); return true; }
 };
+inline bool ParseRec(Cursor& c, TraceRec& x)
+{
+    TraceLad& l = x.lad; std::string hist;
+    x.has = c.str(x.ev) && c.i(x.flags) && c.d(x.swapAgeMs) && c.i(x.lock) && c.i(x.graceIn) && c.i(x.histIn) && c.i(x.goodIn) && c.i(x.ladWord)
+        && c.i(l.level) && c.b(l.rung2On) && c.b(l.halfOn) && c.i(l.cap) && c.b(l.pending) && c.d(l.pendingMs) && c.b(l.halfDead) && c.i(l.halfRetrips)
+        && c.d(l.msSinceHalfUp) && c.i(l.liftedCap) && c.b(l.costPending) && c.d(l.costPendingMs) && c.i(l.costAsk) && c.i(l.costTaken) && c.b(l.costDead)
+        && c.b(l.lowerDead) && c.i(l.lowerFails) && c.d(l.lowerRetryMs) && c.i(l.deadFails) && c.d(l.deadRetryMs) && c.b(l.costHeld) && c.b(l.costWithdrawn)
+        && c.d(x.sinceUpMs) && c.d(x.sinceDownMs) && c.d(x.sinceProbeMs) && c.i(x.changes) && c.i(x.rung2Retrips) && c.i(x.costLowerRetrips) && c.i(x.scrN) && c.str(hist);
+    if (!x.has) return false;
+    if (c.pos <= c.s.size()) return c.fail("too many columns");
+    if (x.ev != "win" && x.ev != "plan") return c.fail("ev not win/plan");
+    if (x.scrN < 0 || x.scrN > 8) return c.fail("scr_n out of 0..8");
+    std::string_view h = hist; int n = 0;   // "e/d/r/bits;..." newest first, scr_n entries
+    while (!h.empty() && n < 8) {
+        const size_t e = h.find(';'); const std::string one(h.substr(0, e)); unsigned a = 0, b = 0, d = 0; int bits = 0, used = 0;
+        if (std::sscanf(one.c_str(), "%u/%u/%u/%d%n", &a, &b, &d, &bits, &used) != 4 || used != int(one.size())) return c.fail("scr_hist: bad window");
+        x.scr[n++] = { a, b, d, bits };
+        h = e == std::string_view::npos ? std::string_view() : h.substr(e + 1);
+    }
+    return (n == x.scrN && h.empty()) || c.fail("scr_hist: count differs from scr_n");
+}
 }  // namespace detail
 
 inline TraceParse ParseTraceLine(std::string_view line)
@@ -80,7 +113,8 @@ inline TraceParse ParseTraceLine(std::string_view line)
     if (r.action.empty()) { out.reject = "empty action"; return out; }
     r.why = std::string(line.substr(q0 + 1, q1 - q0 - 1));
     detail::Cursor t{ line.substr(q1 + 2) }; t.col = kTraceColumns - 1;
-    if (!t.i(scrUnknown) || t.pos <= t.s.size() || scrUnknown < 0 || scrUnknown > 3) { out.reject = t.err.empty() ? "scr_unknown: bad last column" : t.err; return out; }
+    if (!t.i(scrUnknown) || scrUnknown < 0 || scrUnknown > 3) { out.reject = t.err.empty() ? "scr_unknown: bad column" : t.err; return out; }
+    if (t.pos <= t.s.size() && !detail::ParseRec(t, r.rec)) { out.reject = t.err; return out; }   // S2a: the record tail
     if (expected < 0 || drawn < 0 || rdrop < 0) { out.reject = "negative screen count"; return out; }
     w.scr.expected = uint32_t(expected); w.scr.drawn = uint32_t(drawn); w.scr.rdrop = uint32_t(rdrop);
     w.scr.known = r.qpOk != 0; w.scr.unknown = ScrUnknown(scrUnknown);

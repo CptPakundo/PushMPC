@@ -63,8 +63,15 @@ std::string Rewrite(const TraceRow& r)
     o.goodRun = r.after.goodRun; o.backoffS = r.after.backoffS; o.holdUntilLeftMs = r.after.holdUntilLeftMs; o.suspicion = r.after.suspicion;
     o.gate = pm::ScrWhy::No;
     for (int g = 0; g <= int(pm::ScrWhy::Unknown); ++g) if (r.gate == pm::ScrWhyText(pm::ScrWhy(g))) o.gate = pm::ScrWhy(g);
-    char buf[1024];
-    const int n = pm::AdmCsvLine(buf, sizeof buf, o, r.action.c_str(), r.why.c_str());
+    pm::AdmRec x; const pm::step::TraceRec& t = r.rec; const pm::step::TraceLad& l = t.lad;   // S2a: the record tail, when the line has one
+    x.ev = t.ev.c_str(); x.flags = t.flags; x.swapAgeMs = t.swapAgeMs; x.lock = t.lock; x.graceIn = t.graceIn; x.histIn = t.histIn; x.goodIn = t.goodIn; x.ladWord = t.ladWord;
+    x.lad = { { l.level, l.rung2On, l.halfOn }, l.cap, l.pending, l.pendingMs, l.halfDead, l.halfRetrips, l.msSinceHalfUp, l.liftedCap, l.costPending, l.costPendingMs,
+              l.costAsk, l.costTaken, l.costDead, l.lowerDead, l.lowerFails, l.lowerRetryMs, l.deadFails, l.deadRetryMs, l.costHeld, l.costWithdrawn };
+    x.sinceUpMs = t.sinceUpMs; x.sinceDownMs = t.sinceDownMs; x.sinceProbeMs = t.sinceProbeMs; x.changes = t.changes; x.rung2Retrips = t.rung2Retrips; x.costLowerRetrips = t.costLowerRetrips;
+    for (int i = 0; i < t.scrN; ++i) { const pm::step::TraceScr& w = t.scr[i]; x.scr.h[i] = { w.expected, w.drawn, w.rdrop, (w.bits & 1) != 0, (w.bits & 2) != 0, (w.bits & 4) != 0, (w.bits & 8) != 0, pm::ScrUnknown(w.bits >> 4) }; }
+    x.scr.n = t.scrN;
+    char buf[2048];
+    const int n = pm::AdmCsvLine(buf, sizeof buf, o, r.action.c_str(), r.why.c_str(), t.has ? &x : nullptr);
     return n > 0 ? std::string(buf, size_t(n) < sizeof buf ? size_t(n) : sizeof buf - 1) : std::string();
 }
 struct Tally { bool quiet = false; int rows = 0, matched = 0, mismatched = 0, undetermined = 0, rejected = 0, identityFail = 0; std::map<std::string, int> missing, mism; };
@@ -93,20 +100,22 @@ const char* kHeader = pm::kAdmCsvHeader;
 const char* kReset = "4463686.935,283.8,0,4,41.708,144.000,0,0,0,0,0,1,1,0,5,0,0.0,-1,0,-1.00,0,-1.00,0,-1.00,0.00,-1.00,-1.00,0,0,-1,0,0,0,0,-1,-1,-1,0,0,0,2,0,0,0,1.0,0,-1,no,reset,\"not judged: admission off, single multiplier, reloading or not active (history reset)\",0";
 const char* kGrace = "4463945.220,258.3,0,5,41.708,144.000,1,0,0,0,0,1,1,0,7,0,0.0,1,0,10.31,1,-1.00,0,2.20,0.00,-1.00,38.37,0,0,0,0,0,1,0,-1,-1,-1,1,0,0,7,0,0,0,1.0,0,-1,no,left out,\"grace window, left out (not severe)\",3";
 const char* kKeep = "4465972.544,258.5,0,5,41.708,144.000,25,0,0,0,0,1,1,31,31,0,0.0,1,0,11.68,49,-1.00,0,2.20,0.00,11.68,38.37,1,0,0,0,0,1,0,-1,-1,-1,1,0,0,0,1,0,1,1.0,0,0,transition,keep,\"history pushed, keep\",0";
+// S2a: a hand-written record line (kKeep + the tail: ev win with the whole ctl, two screen windows)
+const std::string kRec = std::string(kKeep) + ",win,269,12.5,1,0,3,1,4294967552,0,1,0,3,1,250.0,0,1,-1.0,0,0,0.0,2,1,0,0,0,0.0,0,0.0,0,0,1250.0,-1.0,500.0,4,1,0,2,31/31/0/11;30/31/1/9";
 }  // namespace
 
 LOGIC_MODULE(step)
 {
     using pm::step::TraceLine;
     CHECK(pm::step::ParseTraceLine(kHeader).kind == TraceLine::Header);
-    for (const char* l : { kReset, kGrace, kKeep }) {   // identity: parse -> the filter's writer -> the same bytes
+    for (const std::string l : { kReset, kGrace, kKeep, kRec.c_str() }) {   // identity: parse -> the filter's writer -> the same bytes
         const auto p = pm::step::ParseTraceLine(l);
-        CHECK(p.kind == TraceLine::Row);
+        CHECK(p.kind == TraceLine::Row && p.row.rec.has == (l == kRec));
         CHECK_EQ(Rewrite(p.row), std::string(l) + "\n");
     }
     // seeded malformed rows: each rejected with a reason
     std::string bad = kKeep; bad.replace(bad.find(",25,"), 4, ",2x,");
-    for (const std::string& l : { bad, std::string(kKeep).substr(0, std::string(kKeep).find(",\"")) + ",\"x\"", std::string("1,2,\"x\",0") }) {
+    for (const std::string& l : { bad, std::string(kKeep).substr(0, std::string(kKeep).find(",\"")) + ",\"x\"", std::string("1,2,\"x\",0"), kRec + ";1/1/1/1" }) {
         const auto p = pm::step::ParseTraceLine(l);
         CHECK(p.kind == TraceLine::Reject && !p.reject.empty());
     }

@@ -1276,9 +1276,48 @@ constexpr const char* kAdmCsvHeader =
     "stats_ok,busy_run,full_recent_ms,full_recent_n,reduced_recent_ms,reduced_recent_n,ratio,route_ms,predicted_full,budget,cost_known,cost_over,cost_age_ms,"
     "swap_open,old_attached,quick_phase,tr_open,ms_since_swap_start,ms_since_handover,ms_since_teardown,transition,hold_excused,held_net_on,grace,hist_n,"
     "probing,good_run,backoff_s,hold_until_left_ms,suspicion,gate,action,why,scr_unknown";
-inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* action, const char* why)
+// S2a: the record tail (log-only, nothing in the product reads it), appended after scr_unknown: the inputs the 51 columns lack,
+// so a replay can feed the stepper every fact of both Auto loops (ev win = an admission window, plan = a 1 s Auto tick)
+enum AdmRecFlag : int { kRecAdmOn = 1, kRecReloading = 2, kRecActive = 4, kRecRunning = 8, kRecFlushed = 16, kRecRateChanged = 32,
+                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512 };   // kRecCtl: the whole ctl, else from the word
+struct AdmRec {
+    const char* ev = "win"; int flags = 0; double swapAgeMs = -1; int lock = -1;   // swap age: the core's m_swapQpc clock; lock -1 not reached, 0 busy, 1 taken
+    int graceIn = -1, histIn = -1, goodIn = -1;   // at the tick's entry: a between-window change = the previous row's after vs these
+    uint64_t ladWord = 0; LadderCtl lad; double sinceUpMs = -1, sinceDownMs = -1, sinceProbeMs = -1; int changes = 0, rung2Retrips = 0, costLowerRetrips = 0;
+    ScreenGate scr;
+};
+constexpr const char* kAdmRecTail =
+    "ev,flags,swap_age_ms,lock,grace_in,hist_n_in,good_in,lad_word,lad_level,rung2_on,half_on,cap,pending,pending_ms,half_dead,half_retrips,ms_since_half_up,"
+    "lifted_cap,cost_pending,cost_pending_ms,cost_ask,cost_taken,cost_dead,lower_dead,lower_fails,lower_retry_ms,dead_fails,dead_retry_ms,cost_held,"
+    "cost_withdrawn,since_up_ms,since_down_ms,since_probe_ms,changes,rung2_retrips,cost_lower_retrips,scr_n,scr_hist";
+inline int AdmRecTail(char* buf, size_t cap, const AdmRec& r)
 {
-    return std::snprintf(buf, cap,
+    LadderCtl l = r.lad;
+    if (!(r.flags & kRecCtl)) { const LadderWord w = LadderUnpack(r.ladWord); l = {}; l.pos = w.pos; l.cap = w.cap; l.costAsk = w.costAsk; l.costPending = w.costPending; }
+    int n = std::snprintf(buf, cap, ",%s,%d,%.1f,%d,%d,%d,%d,%llu,%d,%d,%d,%d,%d,%.1f,%d,%d,%.1f,%d,%d,%.1f,%d,%d,%d,%d,%d,%.1f,%d,%.1f,%d,%d,%.1f,%.1f,%.1f,%d,%d,%d,%d,",
+        r.ev, r.flags, r.swapAgeMs, r.lock, r.graceIn, r.histIn, r.goodIn, (unsigned long long)r.ladWord, l.pos.level, int(l.pos.rung2On), int(l.pos.halfOn), l.cap,
+        int(l.pending), l.pendingMs, int(l.halfDead), l.halfRetrips, l.msSinceHalfUp, l.liftedCap, int(l.costPending), l.costPendingMs, l.costAsk, l.costTaken,
+        int(l.costDead), int(l.lowerDead), l.lowerFails, l.lowerRetryMs, l.deadFails, l.deadRetryMs, int(l.costHeld), int(l.costWithdrawn),
+        r.sinceUpMs, r.sinceDownMs, r.sinceProbeMs, r.changes, r.rung2Retrips, r.costLowerRetrips, r.scr.n);
+    for (int i = 0; i < r.scr.n && n > 0 && size_t(n) < cap; ++i) {   // h[0] newest; bits qpOk 1, costKnown 2, costOver 4, transition 8, unknown << 4
+        const ScrWin& w = r.scr.h[i];
+        n += std::snprintf(buf + n, cap - size_t(n), "%s%u/%u/%u/%d", i ? ";" : "", w.expected, w.drawn, w.rdrop,
+                           int(w.qpOk) | int(w.costKnown) << 1 | int(w.costOver) << 2 | int(w.transition) << 3 | int(w.unknown) << 4);
+    }
+    return n > 0 && size_t(n) + 1 < cap ? n + std::snprintf(buf + n, cap - size_t(n), "\n") : -1;
+}
+inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* action, const char* why, const AdmRec* rec = nullptr);
+// S2a: one record line (the 51 columns + the tail) to the admission file; both Auto loops write through it (fwrite locks the stream)
+inline void AdmRecWrite(FILE* f, const AdmCsvRow& row, const AdmRec& rec, const char* action, const char* why)
+{
+    char buf[2048];
+    const int len = f ? AdmCsvLine(buf, sizeof buf, row, action, why, &rec) : -1;
+    if (len > 0) std::fwrite(buf, 1, size_t(len) < sizeof buf ? size_t(len) : sizeof buf - 1, f);
+}
+template <class F> struct AtExit { F f; ~AtExit() { f(); } };   // S2a: the Auto tick's record row at every exit of the tick
+inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* action, const char* why, const AdmRec* rec)
+{
+    const int n = std::snprintf(buf, cap,
         "%.3f,%.1f,%d,%u,%.3f,%.3f,%llu,%llu,%llu,%llu,%llu,%d,%d,%u,%u,%u,%.1f,"
         "%d,%d,%.2f,%d,%.2f,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%.0f,"
         "%d,%d,%d,%d,%.0f,%.0f,%.0f,%d,%d,%d,%d,%d,"
@@ -1289,6 +1328,9 @@ inline int AdmCsvLine(char* buf, size_t cap, const AdmCsvRow& r, const char* act
         int(r.scr.costKnown), int(r.scr.costOver), r.costAgeMs,
         r.swapOpen, r.oldAttached, r.quickPhase, r.trOpen, r.msSinceSwapStart, r.msSinceHandover, r.msSinceTeardown, int(r.scr.transition), r.holdExcused, r.heldNetOn,
         r.grace, r.histN, r.probing, r.goodRun, r.backoffS, r.holdUntilLeftMs, r.suspicion, ScrWhyText(r.gate), action, why ? why : "", int(r.scr.unknown));
+    if (!rec || n <= 0 || size_t(n) >= cap) return n;
+    const int t = AdmRecTail(buf + n - 1, cap - size_t(n) + 1, *rec);   // over the base line's '\n'
+    return t > 0 ? n - 1 + t : -1;
 }
 // The frames the clock expects on screen in a window: output rate at the level (0 = the full multiplier, 1 = 2X midpoints,
 // 2 = source frames only), capped at the display's refresh when known
