@@ -7,8 +7,8 @@
 # a first install whose filter fails its check keeps it (exit 0, Error shown as a warning, FailedVersion kept), then a Setup refused
 # while a process holds core (nothing left pending), then a repair: of the waiting update, the filter Setup carries a newer one of is
 # superseded and the newer core fails against the installed bad filter (rolled back, dropped); Setup installs its own and clears every record;
-# then Setup again over an installed newer filter while a process holds core: the newer filter is kept, nothing moves, so nothing
-# is refused and the installed units are checked. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
+# then Setup again over an installed newer filter and core while a process holds core: both are kept and so is the runtime
+# that core requires (Setup's --kept), nothing moves, so nothing is refused and the installed units are checked. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 #   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder]      exit 0 = every case passed
 import ctypes, hashlib, json, os, re, shutil, subprocess, sys, tempfile, zipfile
@@ -41,6 +41,10 @@ def unit_files(unit, ver, bad, setup=False):
     if unit == 'core': f['pushcore.dll'] = open(os.path.join(STUBS, 'pushcore.dll'), 'rb').read()
     return f
 
+def put(d, unit, ver, bad=False, setup=False):   # a unit's files and its manifest in folder d
+    files = unit_files(unit, ver, bad, setup)
+    for p, b in {**files, 'manifest.txt': manifest(unit, ver, files)}.items(): write(os.path.join(d, p), b)
+
 def manifest(unit, ver, files, extra=''):   # plexnative names a downloaded package: its cleanup is part of the per-unit step
     extra += f'package={unit}-cache.bin\n' if unit == 'plexnative' else ''
     return (f'component={unit}\nversion={ver}\n{extra}' + ''.join(f'file {sha(b)} {len(b)} {p}\n' for p, b in sorted(files.items()))).encode()
@@ -60,13 +64,11 @@ def feed(ver, units, bad):
     json.dump({'schema': 3, 'release': ver, 'channel': 'Stable', 'components': comps}, open(os.path.join(d, 'release.json'), 'w'))
     return d
 
+PS1 = open(os.path.join(REPO, 'scripts', 'pushmpc-install.ps1'), encoding='utf-8-sig').read()
+pin = {k: re.search(k + r"\s*=\s*'([^']+)'", PS1[PS1.index('NVIDIA = @{'):]).group(1) for k in ('Version', 'Sha256', 'Subset')}   # Prepare-Runtime takes a staged runtime of the pin
 def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside filter\ core\ runtime\
-    d, ps1 = os.path.join(WORK, f'setup-{ver}'), open(os.path.join(REPO, 'scripts', 'pushmpc-install.ps1'), encoding='utf-8-sig').read()
-    for u in ('filter', 'core'):
-        files = unit_files(u, ver, u == bad, True)
-        for p, b in files.items(): write(os.path.join(d, u, p), b)
-        write(os.path.join(d, u, 'manifest.txt'), manifest(u, ver, files))
-    pin = {k: re.search(k + r"\s*=\s*'([^']+)'", ps1[ps1.index('NVIDIA = @{'):]).group(1) for k in ('Version', 'Sha256', 'Subset')}   # Prepare-Runtime takes a staged runtime of the pin
+    d = os.path.join(WORK, f'setup-{ver}')
+    for u in ('filter', 'core'): put(os.path.join(d, u), u, ver, u == bad, True)
     write(os.path.join(d, 'runtime', 'rt.txt'), b'runtime stub\n')
     write(os.path.join(d, 'runtime', 'manifest.txt'), manifest('runtime', pin['Version'], {'rt.txt': b'runtime stub\n'}, f"vendor=NVIDIA\npackage-sha256={pin['Sha256']}\nsubset={pin['Subset']}\n"))
     for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'runtime-pins.json'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
@@ -91,10 +93,12 @@ def script(*a, ps1=os.path.join(REPO, 'scripts', 'pushmpc-install.ps1')):   # th
                            *a, '-InstallDir', INS, '-NoRegister'], env=dict(os.environ, PUSHMPC_TEST_REGKEY='HKCU:\\' + KEY.rsplit('\\', 1)[0], PUSHMPC_TEST_GPU='10DE:2B85:test GPU'),
                           capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
 
-def hold(dll):   # a process that holds a unit's dll (a player's stand-in) until hold(...).stdin is closed
-    h = subprocess.Popen([sys.executable, '-I', '-B', '-c', f'import ctypes,sys; ctypes.WinDLL({dll!r}); print(1, flush=True); sys.stdin.read()'],
+def holding(run):   # run() while a process holds the installed core's dll (a player's stand-in)
+    h = subprocess.Popen([sys.executable, '-I', '-B', '-c', f'import ctypes,sys; ctypes.WinDLL({os.path.join(INS, "core", "pushcore.dll")!r}); print(1, flush=True); sys.stdin.read()'],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=0x08000000)
-    h.stdout.readline(); return h
+    h.stdout.readline()
+    try: return run()
+    finally: h.stdin.close(); h.wait()
 
 def refused(case, r, st0, left):   # an apply refused in use: exit 1 naming the holder, status as before, nothing left pending or staged
     left = [k for k, v in {**st0, **reg()}.items() if reg().get(k) != st0.get(k)] + [p for p in left if os.path.exists(p)]
@@ -108,7 +112,8 @@ def reg(sub='', key=KEY):
 def expect(case, what, ok):
     print(f'{case} {"ok  " if ok else "FAIL"} {what}'); ok or fails.append(f'{case}: {what}')
 
-# release, units, bad unit, mode (tamper: flip a staged byte; script: the script's update, download and apply), apply exit, unit versions after, status words, Failed units, log words (in order)
+# release, units, bad unit, mode (tamper: flip a staged byte; script: the script's update, download and apply), apply exit, unit versions after, status words, Failed units,
+# log words (in order); Setup: + installed units newer than its own (it then runs while core is held, else a held refusal and a waiting update first), stdout lines
 CASES = [
     ('a', '1.1.0', ('core', 'filter', 'plexnative'), None, '', 0, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.1.0'},
      ['Updated to PushMPC 1.1.0'], set(), ['installed core 1.1.0', 'installed filter 1.1.0', 'installed plexnative 1.1.0']),
@@ -123,49 +128,41 @@ CASES = [
      ['2.0.0 is installed, but the filter did not load (self-test 13) with the new runtime', 'nothing was installed before, so it stays'], {'runtime', 'core', 'filter'}, ['installed runtime', 'installed filter 2.0.0', 'installed core 2.0.0']),
     ('f', '2.0.1', ('core', 'filter'), None, 'setup', 0, {'core': '2.0.1', 'filter': '2.0.1'}, ['Updated to PushMPC 2.0.1'], set(),
      ['superseded filter 2.0.0w', 'rolled back core', 'not installed: the filter did not load (self-test 13) with the new core 2.0.2.', 'installed filter 2.0.1', 'installed core 2.0.1']),
-    ('g', '2.0.1', ('core', 'filter'), None, 'setup-kept', 0, {'core': '2.0.1', 'filter': '2.0.2'}, ['PushMPC 2.0.2 is installed and passed its checks'], set(), ['kept the newer filter 2.0.2']),
+    ('g', '2.0.1', ('core', 'filter'), None, 'setup', 0, {'core': '2.0.2', 'filter': '2.0.2'}, ['PushMPC 2.0.2 is installed and passed its checks'], set(),
+     ['kept with what requires it runtime ' + pin['Version'], 'kept the newer core 2.0.2', 'kept the newer filter 2.0.2'], {'core': '2.0.2', 'filter': '2.0.2'},
+     [f'@@info|runtime {pin["Version"]} stays (the installed PushMPC that uses it is newer', '@@info|core 2.0.2 stays', '@@info|filter 2.0.2 stays']),
 ]
 INSES = [INS]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
 subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
 try:
     build_stubs()
-    for u in ('core', 'filter', 'plexnative'):
-        files = unit_files(u, '1.0.0', False)
-        for p, b in files.items(): write(os.path.join(INS, u, p), b)
-        write(os.path.join(INS, u, 'manifest.txt'), manifest(u, '1.0.0', files))
+    for u in ('core', 'filter', 'plexnative'): put(os.path.join(INS, u), u, '1.0.0')
     rt = {'rt.txt': b'runtime stub\n'}   # present, in no release: never changes
     write(os.path.join(INS, 'runtime', 'rt.txt'), rt['rt.txt'])
     write(os.path.join(INS, 'runtime', 'manifest.txt'), manifest('runtime', '2.2.5', rt, 'vendor=NVIDIA\npackage-sha256=' + '0' * 64 + '\n'))
     shutil.copy(EXE, INS)   # an install has it at its root (the script runs that one)
-    for case, ver, units, bad, mode, rc, after, status, failed, logs in CASES:
+    for case, ver, units, bad, mode, rc, after, status, failed, logs, newer, says in (c + ({}, [])[len(c) - 10:] for c in CASES):
         if mode == 'setup' and INS == INSES[0]:   # a fresh PC: empty install folder, no status key
             INS = os.path.join(WORK, 'fresh'); INSES.append(INS); os.makedirs(os.path.join(INS, 'logs'))
             subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
-        fd = stage(ver, bad) if 'setup' in mode else feed(ver, units, bad)
-        pj = os.path.join(INS, 'pending.json')
-        if mode == 'setup' and not bad:   # Setup while a process holds the installed core: refused (-Now), then the repair below
-            h, st0 = hold(os.path.join(INS, 'core', 'pushcore.dll')), reg()
-            refused(case, script(*SETUP, ps1=os.path.join(fd, 'pushmpc-install.ps1')), st0, [pj] + [os.path.join(INS, 'staging', f'{u}-{ver}') for u in units])
-            h.stdin.close(); h.wait()
-            waiting = [(u, v, os.path.join(INS, 'staging', f'{u}-w'), unit_files(u, v, False)) for u, v in (('filter', '2.0.0w'), ('core', '2.0.2'))]   # then a waiting update
-            for u, v, w, files in waiting:
-                for p, b in {**files, 'manifest.txt': manifest(u, v, files)}.items(): write(os.path.join(w, p), b)
-            json.dump([{'name': u, 'version': v, 'staging': w, 'release': '2.0.2'} for u, v, w, _ in waiting], open(pj, 'w'))
-        if mode == 'setup-kept':   # an installed filter newer than Setup's, and a process holding core
-            files = unit_files('filter', '2.0.2', False)
-            for p, b in {**files, 'manifest.txt': manifest('filter', '2.0.2', files)}.items(): write(os.path.join(INS, 'filter', p), b)
-            h = hold(os.path.join(INS, 'core', 'pushcore.dll'))
+        fd = stage(ver, bad) if mode == 'setup' else feed(ver, units, bad)
+        pj, setup = os.path.join(INS, 'pending.json'), lambda: script(*SETUP, ps1=os.path.join(fd, 'pushmpc-install.ps1'))
+        if mode == 'setup' and not bad and not newer:   # Setup while a process holds the installed core: refused (-Now), then the repair below
+            st0 = reg(); refused(case, holding(setup), st0, [pj] + [os.path.join(INS, 'staging', f'{u}-{ver}') for u in units])
+            waiting = [(u, v, os.path.join(INS, 'staging', f'{u}-w')) for u, v in (('filter', '2.0.0w'), ('core', '2.0.2'))]   # then a waiting update
+            for u, v, w in waiting: put(w, u, v)
+            json.dump([{'name': u, 'version': v, 'staging': w, 'release': '2.0.2'} for u, v, w in waiting], open(pj, 'w'))
+        for u, v in newer.items(): put(os.path.join(INS, u), u, v)
         if mode in ('', 'tamper'):   # a BOM in front, as older installer scripts wrote pending.json
             expect(case, 'download exit 0', upd('--download', fd) == 0); write(pj, b'\xef\xbb\xbf' + open(pj, 'rb').read())
         pkg = os.path.join(INS, 'download', 'plexnative-cache.bin')
-        if 'setup' not in mode:   # a stale plexnative record and package (the per-unit cleanup)
+        if mode != 'setup':   # a stale plexnative record and package (the per-unit cleanup)
             write(pkg, b'cache'); subprocess.run(['reg', 'add', 'HKCU\\' + KEY + r'\Failed', '/v', 'plexnative', '/d', 'stale', '/f'], capture_output=True)
         if mode == 'tamper':
             st = os.path.join(INS, 'staging', f'plexnative-{ver}', 'unit.txt'); b = bytearray(open(st, 'rb').read()); b[0] ^= 1; write(st, bytes(b))
         before, log0, apps0 = tree(), os.path.getsize(os.path.join(INS, 'logs', 'updater.log')) if os.path.exists(os.path.join(INS, 'logs', 'updater.log')) else 0, reg(key=APPS)
-        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned') if mode == 'script' else script(*SETUP, ps1=os.path.join(fd, 'pushmpc-install.ps1')) if 'setup' in mode else None
-        if mode == 'setup-kept': h.stdin.close(); h.wait()
+        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned') if mode == 'script' else (holding(setup) if newer else setup()) if mode == 'setup' else None
         expect(case, f'apply exit {rc}', (r.returncode if r else upd('--apply', fd)) == rc)
         if r and 'DisplayName' not in apps0: print(f'{case} NOT ASSERTED --no-register (no Apps entry in this hive)')
         elif r: expect(case, '-NoRegister reached the updater: the Apps entry kept its version and size', reg(key=APPS) == apps0)
@@ -177,12 +174,12 @@ try:
         expect(case, f'status names {status}: "{msg}"', all(s in msg for s in status))
         fr = reg(r'\Failed'); expect(case, f'Failed = {sorted(failed) or "none"} ({fr})', set(fr) == failed)
         at = [log.find(l) for l in logs]; expect(case, f'log has {logs} in that order', -1 not in at and at == sorted(at))
-        if 'setup' in mode:   # decision 1: a failed first-install check stays visible (FailedVersion, Error as a warning); a good one clears it
+        if mode == 'setup':   # decision 1: a failed first-install check stays visible (FailedVersion, Error as a warning); a good one clears it
             st = reg(); out = r.stdout.replace('\r', '')
             expect(case, f'Status {st.get("Status")}, FailedVersion {st.get("FailedVersion")}, the message as a {"warning" if bad else "note"}',
                    (st.get('Status') == 'Error') == bool(bad) and st.get('FailedVersion') == (ver if bad else None) and f'@@{"warn" if bad else "info"}|{msg}\n' in out)
-            expect(case, "content model skipped offline (no fetch files in this release); the script's own regsvr32 skipped",
-                   '@@warn|content model: the fetch script or its pin is not in this release' in out and '@@info|regsvr32 skipped (-NoRegister)' in out)
+            says = says + ['@@warn|content model: the fetch script or its pin is not in this release', '@@info|regsvr32 skipped (-NoRegister)']   # offline: no fetch files
+            expect(case, f'output has {says}', all(l in out for l in says))
         elif mode == 'tamper': expect(case, 'nothing changed: install, stale Failed value, package', tree() == before and os.path.exists(pkg))
         else: expect(case, 'staying units: Failed value cleared, package cleaned', 'plexnative' not in reg(r'\Failed') and not os.path.exists(pkg))
         if bad and mode != 'setup':

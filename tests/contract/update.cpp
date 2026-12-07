@@ -89,9 +89,10 @@ LOGIC_MODULE(update)
     have["d"] = { true, "1" };
     CHECK_EQ(plan({ { "d", "2" } }, "NVIDIA") + plan({ { "d", "2", "", "", 0 }, { "b", "2", "", "", 1 } }, "NVIDIA"), std::string("d*b*d"));
     // fetched a follows the pin of the release whose b (requires a) is in place after the run: an older pin is followed; b kept
-    // (older) -> a kept; b taken with an older c (c kept) -> a follows the pin
+    // (older) -> a kept, or with no a installed (nothing to keep) a planned; b taken with an older c (c kept) -> a follows the pin
     CHECK_EQ(plan({ { "a", "0", "NVIDIA" } }, "NVIDIA") + "|" + plan({ { "a", "1", "NVIDIA", "other" }, { "b", "0" } }, "NVIDIA") + "|"
-             + plan({ { "a", "0", "NVIDIA" }, { "b", "2" }, { "c", "0" } }, "NVIDIA"), std::string("a||ab"));
+             + std::to_string(Plan(rows, { { "a", "1", "NVIDIA" }, { "b", "0" } }, [&](const Row& r) { return r.id[0] == 'a' ? Installed{} : in(r); }, "NVIDIA").changes.size())
+             + plan({ { "a", "0", "NVIDIA" }, { "b", "2" }, { "c", "0" } }, "NVIDIA"), std::string("a||1ab"));
     // installed files bad at the same version -> reinstalled
     have["c"].filesOk = false;
     CHECK_EQ(plan({ { "c", "1" } }, "NVIDIA"), std::string("c"));
