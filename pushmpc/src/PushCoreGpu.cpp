@@ -38,6 +38,7 @@
 #include "StageCost.h"             // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "HoldDefer.h"             // round 6b: the hold compose without a GPU wait on the host's D3D11 context
+#include "../../logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
@@ -3157,15 +3158,14 @@ struct PushCore {
         // P591 (P573/P582): the engine's DirectML VFG route (2.2.4 vfgPerfOptimized, default true) stays off on NVIDIA until its
         // DML gates pass, so routing cannot flip silently; engines without the field (g6eng) compile this away
         PinVfgPerfOptimized(s, nvidia);
-        // frame generation method (tryFg: the asked-for one, or the next of the fallback chain)
+        // frame generation method (tryFg: the asked-for one, or the next of the fallback chain); the optical flow provider
+        // is not set here: one motion rule (logic/auto/motion.h) names it below, once SR and NR are known
         uint32_t cap = PUSHCORE_MAX_MULTIPLIER;   // VFG
         switch (tryFg) {
         case PUSHCORE_FG_DLSSG:
-            // DLSS-G on video: the FidelityFX optical flow (NVIDIA's hardware flow and GPU-DIS give it the same picture:
-            // it estimates motion itself; FidelityFX is the cheapest), the refined motion kept; MFG up to 6x (native on
-            // RTX 50, AdaMfgUnlock on RTX 40, AmpereMfgUnlock / DlssgTransfusion on RTX 30, all automatic)
+            // DLSS-G on video: it estimates motion itself (either flow gives it the same picture), the refined motion kept;
+            // MFG up to 6x (native on RTX 50, AdaMfgUnlock on RTX 40, AmpereMfgUnlock / DlssgTransfusion on RTX 30, all automatic)
             s.frameGenerationBackend = FrameGenerationBackend::Dlss;
-            s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;
             s.fgMotionRefine = true;
             s.dlssgLite = settings.fgLite != 0 && family == PUSHCORE_FAMILY_RTX50;
             cap = 6;
@@ -3179,7 +3179,6 @@ struct PushCore {
             // XeSS presenter gives XeFG: the refined optical flow, FidelityFX on any GPU, NVIDIA's on NVIDIA); pushcore's
             // XefgStage then runs XeFG on its headless swap chain. 2x..8x (above the runtime's own ceiling: the MFG unlock)
             s.frameGenerationBackend = FrameGenerationBackend::XeSS;
-            s.opticalFlowBackend = nvidia ? OpticalFlowBackend::Nvidia : OpticalFlowBackend::AmdFidelityFx;
             s.fgMotionRefine = true;
             cap = 8;
             break;
@@ -3187,14 +3186,12 @@ struct PushCore {
             // NVIDIA's optical-flow hardware as the motion, FSR 3.1's interpolation and warp (T5b, unlock NvofWarp): the
             // flow runs on the NVOFA engine, the refined vectors feed FidelityFX frame interpolation; 2x
             s.frameGenerationBackend = FrameGenerationBackend::Fsr;
-            s.opticalFlowBackend = OpticalFlowBackend::Nvidia;
             s.fgMotionRefine = true;
             cap = 2;
             break;
         case PUSHCORE_FG_FSR:
             // FSR 4 ML frame generation on RX 9000 (PushFPS's default there), FSR 3.1 elsewhere; FidelityFX flow
             s.frameGenerationBackend = family == PUSHCORE_FAMILY_RDNA4 ? FrameGenerationBackend::Fsr4 : FrameGenerationBackend::Fsr;
-            s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;
             s.fgMotionRefine = true;
             cap = 2;
             break;
@@ -3210,9 +3207,8 @@ struct PushCore {
             break;
         case PUSHCORE_FG_HELIXFG:
             // HelixSR frame generation: PushFPS's direct DLSS-G provider path (Anr) on HelixSR's provider DLL, fed like
-            // DLSS-G (FidelityFX optical flow, refined motion, NVIDIA's motion convention); up to 6x
+            // DLSS-G (refined motion, NVIDIA's motion convention); up to 6x
             s.frameGenerationBackend = FrameGenerationBackend::Anr;
-            s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;
             s.fgMotionRefine = true;
             cap = 6;
             break;
@@ -3304,7 +3300,6 @@ struct PushCore {
             if (!veyra::engine::ngxVideoSr(s.videoSrQuality)) s.videoSrQuality = 4;
         } else if (runSr == PUSHCORE_SR_METHOD_FSR) {
             s.videoSrQuality = kVideoSrFsr;   // FidelityFX picks FSR 4.1 (ML / INT8) where the driver offers it
-            s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;   // FSR is temporal: its motion from FidelityFX flow
         } else if (runSr == PUSHCORE_SR_METHOD_NIS) {
             s.videoSrQuality = kVideoSrPushNis;   // PushFPS NisPass (engine id 100); Veyra's NisScaler keeps kVideoSrNis
         }
@@ -3314,7 +3309,6 @@ struct PushCore {
             // this instance, or this build has no slot for it: FSR (the same graph settings)
             if (srXessFailed || !pushmpc::xess::srProviderBuilt()) runSr = PUSHCORE_SR_METHOD_FSR;
             s.videoSrQuality = kVideoSrFsr;
-            s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;
         }
         // RTX VSR model family (PushFPS's videoSrQualityFor: the tier keeps its meaning, the family picks the model).
         // High bitrate / streaming run on NVIDIA Video Effects (VfxSrBackend), from runtime\nvidia-vfg.
@@ -3374,7 +3368,6 @@ struct PushCore {
             settings.videoHdr = 0;
             if (s.nr && !amd) { s.nr = false; veyra::log::info("pushcore", "Neural Rendering needs NVIDIA RTX or AMD RX 7000 / 9000: off"); }
             if (s.frameGenerationBackend == FrameGenerationBackend::Vfg || s.frameGenerationBackend == FrameGenerationBackend::Dlss) s.multiplier = 1;
-            if (s.opticalFlowBackend == OpticalFlowBackend::Nvidia) s.opticalFlowBackend = OpticalFlowBackend::AmdFidelityFx;
         }
         const auto nrd = pushmpc::eabi::ResolveNr(settings);   // tone / structure 0..1 (else 1); the dials only with EXT_NR_DIALS
         if (s.nr) {
@@ -3389,6 +3382,19 @@ struct PushCore {
                 if (nrd.bad)
                     veyra::log::warn("pushcore", std::format("NR dials out of range (engine default used): mask {:#x} (intensity 1, skin 2, residual 4, style 8, auto mask 16, temporal 32, size 64, model 128)", nrd.bad));
             }
+        }
+        // the optical flow provider: ONE rule over this graph's motion consumers (logic/auto/motion.h; traits + cost as data)
+        {
+            namespace mo = pm::motion;
+            mo::Facts f;
+            f.fg = mo::activeFg(tryFg, s.multiplier);
+            f.temporalSr = s.sr && (runSr == PUSHCORE_SR_METHOD_FSR || runSr == PUSHCORE_SR_METHOD_XESS);
+            f.nrTemporal = s.nr && s.nrTemporal;   // NR at the engine's own extent (0)
+            f.guardFlow = guardFlowMode() == 1;    // mode 2 (calibration) is applied after the rule, on the graph
+            const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height, fw = guardFlowWidth();
+            if (srcW > fw) { f.guardW = fw; f.guardH = std::max(64u, ((srcH * fw / srcW) + 1u) & ~1u); }
+            motionPlan = mo::decide(mo::needs(f), mo::Caps{ nvidia }, mo::m2bPrior());
+            s.opticalFlowBackend = motionPlan.provider == mo::Provider::Nvidia ? OpticalFlowBackend::Nvidia : OpticalFlowBackend::AmdFidelityFx;
         }
         s.videoHdr.enabled = settings.videoHdr != 0;
         if (settings.videoHdrPeak >= 400 && settings.videoHdrPeak <= 2000) s.videoHdr.peakNits = settings.videoHdrPeak;   // PushMPC's HDR boost
@@ -3692,6 +3698,20 @@ struct PushCore {
         routeGraph = pmu::DlssgRoute::None;
     }
 
+    // the scene-cut guard (every backend); TEST ONLY (the cost study's guard-off arm): PUSHMPC_CUT_GUARD=0, never set by a host
+    bool cutGuardWanted() const {
+        if (const char* e = std::getenv("PUSHMPC_CUT_GUARD"); e && *e == '0' && std::atoi(e) == 0) return false;
+        return !haveSettings || settings.cutGuard != 0;
+    }
+    // the guard's flow: 0 none, 1 NVIDIA's (cutGuard 3; the motion rule's input), 2 FidelityFX's on any GPU (TEST ONLY
+    // calibration, applied after the rule); PUSHMPC_CUT_FLOW=0/1/2 overrides
+    int guardFlowMode() const {
+        if (!cutGuardWanted()) return 0;
+        int m = (!haveSettings || (settings.cutGuard & 2) != 0) ? 1 : 0;
+        if (const char* e = std::getenv("PUSHMPC_CUT_FLOW")) m = std::atoi(e);
+        return m;
+    }
+    pm::motion::Plan motionPlan;   // the motion rule's answer for the graph being built (buildFromPushMpc)
     // The frame generation methods to try, in order, with a multiplier cap each: the asked-for one first, then the
     // next best this GPU can run, and at the end no frame generation (the open must
     // not fail because of one backend: the rest of the picture work still runs).
@@ -3971,12 +3991,9 @@ struct PushCore {
         }
         gd.nrAutoPoolLayer.reset();
         gd.shareableOutputs = (flags & PUSHCORE_FLAG_EGRESS_COPY) == 0 && !xefgRoute;   // XeFG: XefgStage's outputs are what D3D11 sees
-        gd.pushMpcCutGuard = !haveSettings || settings.cutGuard != 0;   // the scene-cut guard for every backend
-        // TEST ONLY (the cost study's guard-off arm): PUSHMPC_CUT_GUARD=0 builds the graph without the guard; never set by a host
-        if (const char* e = std::getenv("PUSHMPC_CUT_GUARD"); e && std::atoi(e) == 0 && *e == '0' && gd.pushMpcCutGuard) {
-            gd.pushMpcCutGuard = false;
+        gd.pushMpcCutGuard = cutGuardWanted();   // the scene-cut guard for every backend
+        if (!gd.pushMpcCutGuard && (!haveSettings || settings.cutGuard != 0))
             veyra::log::warn("pushcore", "scene-cut guard off: TEST ONLY switch PUSHMPC_CUT_GUARD=0");
-        }
         // PushFPS Live HUD Lock (PushHudLock): the graph's frame generation only (not XeFG / VPL, which generate outside it).
         // PushFPS's still rule (hudStill, "can soften camera pans") stays off for video.
         // Route C: the engine has both locks; ours is desc.pushHudLock (pushHudLock*() accessors), Veyra's HudLock / Dynamic HUD /
@@ -3985,19 +4002,18 @@ struct PushCore {
         gd.hudLock = false; gd.dynamicHud = false; gd.subtitleHold = false;
         gd.hudProtect = haveSettings && (eabi.mask & PUSHCORE_EXT_HUD_PROTECT) ? engine::HudProtectMode(eabi.hudProtect) : engine::HudProtectMode::Off;   // E-ABI
         gd.hudStill = false;
-        // its optical flow (cutGuard 3; PUSHMPC_CUT_FLOW=0/1 overrides, 2 = FidelityFX's flow on any GPU, for calibration)
+        // its optical flow: what the motion rule served (buildFromPushMpc); a host without PushMPC settings keeps the session's
+        // provider (the guard takes NVIDIA's flow only, as in the rule's table). TEST ONLY after the rule: PUSHMPC_CUT_FLOW=2
+        // = FidelityFX's flow on any GPU (calibration)
         {
-            int flowMode = (!haveSettings || (settings.cutGuard & 2) != 0) ? 1 : 0;
-            if (const char* e = std::getenv("PUSHMPC_CUT_FLOW")) flowMode = std::atoi(e);
-            // NVIDIA's flow only by default: FidelityFX's returns zero vectors around large changes (its own scene-change
-            // history), which added nothing in the calibration (round 4)
-            gd.pushMpcGuardFlow = gd.pushMpcCutGuard && flowMode != 0 && (flowMode == 2 || gd.opticalFlowBackend == engine::OpticalFlowBackend::Nvidia);
+            const int flowMode = guardFlowMode();
+            const bool served = haveSettings ? pm::motion::served(motionPlan, pm::motion::Consumer::CutGuard)
+                                             : flowMode == 1 && gd.opticalFlowBackend == engine::OpticalFlowBackend::Nvidia;
+            gd.pushMpcGuardFlow = served || flowMode == 2;
             if (flowMode == 2) gd.opticalFlowBackend = engine::OpticalFlowBackend::AmdFidelityFx;
-            // only the guard takes the flow (VFG, PushFlow, AMD FRC without NR): a small flow extent is enough
-            if (gd.pushMpcGuardFlow && !gd.fgUsesFlow() && !options.settings.nr) {
-                const uint32_t fw = guardFlowWidth();
-                if (srcW > fw) { gd.flowWidth = fw; gd.flowHeight = std::max(64u, ((srcH * fw / srcW) + 1u) & ~1u); }
-            }
+            // the rule's extent when only the guard takes the flow; any NR keeps the engine's extent while non-temporal NR
+            // still reads the flow (the engine's nrMotion default, held until a picture check)
+            if (haveSettings && served && motionPlan.w && !options.settings.nr) { gd.flowWidth = motionPlan.w; gd.flowHeight = motionPlan.h; }
         }
         if (options.fg && options.settings.frameGenerationBackend == engine::FrameGenerationBackend::AmdFrc) preferSystemD3dCompiler();
 
