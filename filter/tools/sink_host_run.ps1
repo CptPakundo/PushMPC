@@ -15,12 +15,18 @@
 #      the same hash, length and write time, else "LOGS NOT INTACT"; added files (the run's own) are listed and left;
 #      %LOCALAPPDATA%\PushMPC listed again and the added / changed / removed files printed; the run's filter log copied to <Out>
 # Note: restored files are the oldest by write time, and the run's new session stays, so the next filter start (any
-# player) may prune them again.
+# player) may prune them again. -MoveNewLogs avoids that: after LOGS INTACT, the added files whose name ends in
+# "-<pid>" of this run's sink_host (pid from the log= line of host.out) are MOVED to <Out>\logs-added (never
+# overwritten; hash checked before and after, source gone); any other added file (e.g. a player started meanwhile) is
+# left and reported; then "LOGS EQUAL BEFORE" when the folder holds exactly the manifest (every file equal, 0 others).
+# Nothing is moved when the logs are not intact.
 # Exit: sink_host's exit code when both restores are good; 4 when the registry restore differs ("RESTORE MISMATCH");
-# 5 when the logs are not intact; 3 when the run was refused. reg.exe writes to stderr, so native calls run with
-# ErrorActionPreference Continue.
+# 5 when the logs are not intact (with -MoveNewLogs: also when the folder is not equal to its before state); 3 when the
+# run was refused. reg.exe writes to stderr, so native calls run with ErrorActionPreference Continue.
 # -SelfTestKey <HKCU\Software\scratch key>: tests only the export / change / restore / byte-compare path on that key.
-# -SelfTestLogs <scratch folder>: tests only the logs copy / restore path on a scratch folder (made and removed here).
+# -SelfTestLogs <scratch folder>: tests only the logs copy / restore path on a scratch folder (made and removed here);
+#   with -MoveNewLogs it tests the restore + move + equality path instead (own file moved, foreign file left, changed
+#   file -> nothing moved).
 # Example:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File filter\tools\sink_host_run.ps1 -Clip <clip> -Out <results folder>
 #       -Trace <results folder>\trace.csv -Set Smoother=Off [-Baseline <an earlier reg export>]
@@ -37,7 +43,8 @@ param(
     [string]$Baseline = '',
     [string]$LogsDir = '',     # default: %LOCALAPPDATA%\PushMPC\logs (the filter's log folder)
     [string]$SelfTestKey = '',
-    [string]$SelfTestLogs = ''
+    [string]$SelfTestLogs = '',
+    [switch]$MoveNewLogs       # move this run's added logs to <Out>\logs-added so the folder ends as it was
 )
 $ErrorActionPreference = 'Stop'
 $Key = 'HKCU\Software\PushMPC'
@@ -116,8 +123,69 @@ function Restore-Logs([string]$dir, [string]$copy) {
     $script:logsIntact = $missing -eq 0 -and $changed -eq 0
     "$(if ($script:logsIntact) { 'LOGS INTACT' } else { 'LOGS NOT INTACT' }): $($script:logsManifest.Count) before, $restored restored, $changed changed, $missing missing, $added added"
 }
+# after Restore-Logs: move the added files of process $ownPid to $dest (only when intact; never overwrite)
+function Move-NewLogs([string]$dir, [string]$dest, [string]$ownPid) {
+    if (-not $script:logsIntact) { "LOGS NOT MOVED: the logs are not intact"; return }
+    $known = @{}; foreach ($r in $script:logsManifest) { $known[$r.Rel.ToLowerInvariant()] = $true }
+    $moved = 0; $left = 0
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force)) {
+        $rel = $f.FullName.Substring($dir.TrimEnd('\').Length + 1)
+        if ($known.ContainsKey($rel.ToLowerInvariant())) { continue }
+        if (-not $ownPid -or [System.IO.Path]::GetFileNameWithoutExtension($f.Name) -notmatch "-$ownPid`$") { "LOGS added NOT moved (not this run's pid $ownPid): $rel"; $left++; continue }
+        $dst = Join-Path $dest $rel
+        if (Test-Path -LiteralPath $dst) { "LOGS added NOT moved (already in $dest): $rel"; $left++; continue }
+        $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+        New-Item -ItemType Directory -Force (Split-Path -Parent $dst) | Out-Null
+        Move-Item -LiteralPath $f.FullName -Destination $dst
+        if (-not (Test-Path -LiteralPath $f.FullName) -and (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -eq $h) { "LOGS moved: $rel ($h)"; $moved++ }
+        else { "LOGS move FAILED: $rel"; $left++ }
+    }
+    "LOGS MOVED: $moved to $dest, $left added left in place"
+}
+# the folder holds exactly the manifest: every file present with the same hash, length and write time, and nothing else
+function Test-LogsEqual([string]$dir) {
+    $known = @{}; $bad = 0
+    foreach ($r in $script:logsManifest) {
+        $known[$r.Rel.ToLowerInvariant()] = $true
+        $p = Join-Path $dir $r.Rel
+        $i = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+        if (-not $i -or $i.Length -ne [int64]$r.Length -or $i.LastWriteTimeUtc.Ticks -ne [int64]$r.LastWriteUtc -or (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -ne $r.Sha256) { $bad++ }
+    }
+    $extra = @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force | Where-Object { -not $known.ContainsKey($_.FullName.Substring($dir.TrimEnd('\').Length + 1).ToLowerInvariant()) }).Count
+    $script:logsEqual = $bad -eq 0 -and $extra -eq 0
+    "$(if ($script:logsEqual) { 'LOGS EQUAL BEFORE' } else { 'LOGS NOT EQUAL BEFORE' }): $($script:logsManifest.Count) manifest files, $bad differ or missing, $extra other files"
+}
 New-Item -ItemType Directory -Force $Out | Out-Null
 if (-not $LogsDir) { $LogsDir = Join-Path $env:LOCALAPPDATA 'PushMPC\logs' }
+if ($SelfTestLogs -and $MoveNewLogs) {
+    $real = (Join-Path $env:LOCALAPPDATA 'PushMPC').TrimEnd('\')
+    $full = [System.IO.Path]::GetFullPath($SelfTestLogs).TrimEnd('\')
+    if ($full.StartsWith($real, [System.StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $full)) { throw "-SelfTestLogs must be a new scratch folder outside %LOCALAPPDATA%\PushMPC" }
+    New-Item -ItemType Directory -Force $full | Out-Null
+    foreach ($n in 'a', 'b', 'c') { Set-Content -LiteralPath (Join-Path $full "$n-111.log") -Value $n -Encoding ASCII }
+    $copy = Join-Path $Out 'selftest-move-copy'; $dest = Join-Path $Out 'selftest-logs-added'
+    Save-Logs $full $copy (Join-Path $Out 'selftest-move.csv')
+    # A: one deleted (pruned), one own file added -> restored + moved, folder equal, moved hash equal
+    Remove-Item -LiteralPath (Join-Path $full 'a-111.log')
+    Set-Content -LiteralPath (Join-Path $full 'e-777.log') -Value 'own' -Encoding ASCII
+    $eh = (Get-FileHash -LiteralPath (Join-Path $full 'e-777.log') -Algorithm SHA256).Hash
+    $oa = @(Restore-Logs $full $copy; Move-NewLogs $full $dest '777'; Test-LogsEqual $full); $oa
+    $okA = $script:logsEqual -and -not (Test-Path -LiteralPath (Join-Path $full 'e-777.log')) -and (Get-FileHash -LiteralPath (Join-Path $dest 'e-777.log') -Algorithm SHA256).Hash -eq $eh -and ($oa -contains 'LOGS restored: a-111.log')
+    # B: a foreign added file (other pid) and an own one -> own moved, foreign left, not equal
+    Set-Content -LiteralPath (Join-Path $full 'f-888.log') -Value 'foreign' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $full 'g-777.log') -Value 'own2' -Encoding ASCII
+    $ob = @(Restore-Logs $full $copy; Move-NewLogs $full $dest '777'; Test-LogsEqual $full); $ob
+    $okB = -not $script:logsEqual -and (Test-Path -LiteralPath (Join-Path $full 'f-888.log')) -and (Test-Path -LiteralPath (Join-Path $dest 'g-777.log')) -and -not (Test-Path -LiteralPath (Join-Path $full 'g-777.log'))
+    Remove-Item -LiteralPath (Join-Path $full 'f-888.log')
+    # C: a manifest file changed + an own file added -> not intact, nothing moved, not equal
+    Set-Content -LiteralPath (Join-Path $full 'b-111.log') -Value 'changed' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $full 'h-777.log') -Value 'own3' -Encoding ASCII
+    $oc = @(Restore-Logs $full $copy; Move-NewLogs $full $dest '777'; Test-LogsEqual $full); $oc
+    $okC = -not $script:logsIntact -and -not $script:logsEqual -and (Test-Path -LiteralPath (Join-Path $full 'h-777.log')) -and -not (Test-Path -LiteralPath (Join-Path $dest 'h-777.log')) -and ($oc -contains 'LOGS NOT MOVED: the logs are not intact')
+    Remove-Item -LiteralPath $full -Recurse -Force
+    "move self-test: A restore+move+equal $okA, B foreign left + not equal $okB, C changed -> nothing moved $okC -> $(if ($okA -and $okB -and $okC) { 'PASS' } else { 'FAIL' })"
+    exit $(if ($okA -and $okB -and $okC) { 0 } else { 1 })
+}
 if ($SelfTestLogs) {
     $real = (Join-Path $env:LOCALAPPDATA 'PushMPC').TrimEnd('\')
     $full = [System.IO.Path]::GetFullPath($SelfTestLogs).TrimEnd('\')
@@ -194,7 +262,16 @@ try {
     try { Restore-Logs $LogsDir $logsCopy } catch { "LOGS NOT INTACT (logs restore threw: $_)" }
     $log = (Get-Content -LiteralPath (Join-Path $Out 'host.out') -ErrorAction SilentlyContinue | Select-String -Pattern ' log=(.+?\.log)' | Select-Object -First 1)
     if ($log) { Copy-Item -LiteralPath $log.Matches[0].Groups[1].Value -Destination $Out -ErrorAction SilentlyContinue }
+    if ($MoveNewLogs) {
+        $script:logsEqual = $false
+        try {
+            $ownPid = ''; if ($log -and $log.Matches[0].Groups[1].Value -match '-(\d+)\.log$') { $ownPid = $Matches[1] }
+            Move-NewLogs $LogsDir (Join-Path $Out 'logs-added') $ownPid
+            Test-LogsEqual $LogsDir
+        } catch { "LOGS NOT EQUAL BEFORE (move threw: $_)" }
+    }
 }
 if (-not $script:restored) { exit 4 }
 if (-not $script:logsIntact) { exit 5 }
+if ($MoveNewLogs -and -not $script:logsEqual) { exit 5 }
 exit $rc
