@@ -21,7 +21,7 @@ name: pmml
 on:
   push:
     paths: ['pmml/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'vsplugin/engines/ml/**', 'vsplugin/src/ml_vs.cpp', 'vsplugin/src/backend.h',
-            'vsplugin/src/vrr_probe.h', 'filter/src/PushMpc*.h', 'pushmpc/include/pushmpc/content_detect.h', 'vsplugin/engines/portable/hud_planes.h', 'vsplugin/tools/hud_harness.cpp', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*']
+            'vsplugin/src/vrr_probe.h', 'filter/src/PushMpc*.h', 'logic/**', 'platform/**', 'pushmpc/include/pushmpc/content_detect.h', 'vsplugin/engines/portable/hud_planes.h', 'vsplugin/tools/hud_harness.cpp', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*']
   workflow_dispatch:
     inputs:
       macos:

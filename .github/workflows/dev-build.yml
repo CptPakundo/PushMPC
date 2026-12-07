@@ -13,6 +13,8 @@ on:
     branches: ['track/**']
     paths:
       - 'filter/**'
+      - 'logic/**'
+      - 'platform/**'
       - 'pushmpc/**'
       - 'updater/**'
       - 'installer/**'

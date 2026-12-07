@@ -211,10 +211,11 @@ jobs:
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $pins.glslang.windows.sha256.ToUpperInvariant()) { throw 'glslang SHA-256 mismatch' }
           Expand-Archive $zip (Join-Path $env:RUNNER_TEMP 'glslang') -Force
           $g = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'glslang') -Recurse -Filter glslang*.exe | Where-Object { $_.Name -match '^glslang(Validator)?\.exe$' } | Select-Object -First 1).FullName
-          # ContentDetect's image model: pmml with the pinned ONNX Runtime C API headers (ONNX Runtime itself loads at run time)
+          # the ml engine (ml_pme_backend, as arm64) and ContentDetect's image model: pmml with the pinned ONNX Runtime C API
+          # headers (ONNX Runtime itself loads at run time)
           $ort = @()
           python -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform win-x64 --out "$env:RUNNER_TEMP\cd-ort" --cache "$env:RUNNER_TEMP\cd-ort-dl" --flavors core --headers | Out-Null
-          if (Test-Path "$env:RUNNER_TEMP\cd-ort\ort\core\include\onnxruntime_c_api.h") { $ort = @("-DPME_CONTENT_ORT_INCLUDE=$($env:RUNNER_TEMP.Replace('\','/'))/cd-ort/ort/core/include") } else { Write-Warning 'ONNX Runtime headers not fetched: the engine builds without the image model' }
+          if (Test-Path "$env:RUNNER_TEMP\cd-ort\ort\core\include\onnxruntime_c_api.h") { $ort = @("-DPMML_ORT_INCLUDE=$($env:RUNNER_TEMP.Replace('\','/'))/cd-ort/ort/core/include") } else { Write-Warning 'ONNX Runtime headers not fetched: the engine builds without the ml engine and the image model' }
           cmake -S mpvnative/engine -B build-engine -A x64 -DPME_FETCH_GPU_DEPS=ON "-DPME_GLSLANG=$g" @ort
           if ($LASTEXITCODE) { throw 'configure' }
           cmake --build build-engine --config Release --parallel
@@ -1091,12 +1092,14 @@ jobs:
             vsplugin
             pushmpc/include
             filter/src
+            logic
+            platform
             vlcplugin
             integrations/iina
           persist-credentials: false
       - name: Key (everything the bundle is built from)
         id: key
-        run: echo "key=mpvnative-plexmac-out-v2-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/fetch-commit.sh', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/ci/SOURCES.txt', 'mpvnative/plex-mac/**', 'mpvnative/ffmpeg/**', 'mpvnative/include/**', 'mpvnative/engine/**', 'mpvnative/hook/libmpv_host.c', 'mpvnative/install/pushmpc-plex-mac.sh', 'vsplugin/engines/**', 'vsplugin/third_party/pushfps-portable/**', 'vsplugin/third_party/nis/**', 'vsplugin/src/**', 'vsplugin/stub/**', 'pushmpc/include/**', 'filter/src/*.h', 'vlcplugin/**', 'integrations/iina/**', 'mpvnative/install/pushmpc-mac-players.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=mpvnative-plexmac-out-v2-${{ hashFiles('mpvnative/pins.json', 'mpvnative/ci/fetch-commit.sh', 'mpvnative/ci/ffbuild-cache.sh', 'mpvnative/ci/SOURCES.txt', 'mpvnative/plex-mac/**', 'mpvnative/ffmpeg/**', 'mpvnative/include/**', 'mpvnative/engine/**', 'mpvnative/hook/libmpv_host.c', 'mpvnative/install/pushmpc-plex-mac.sh', 'vsplugin/engines/**', 'vsplugin/third_party/pushfps-portable/**', 'vsplugin/third_party/nis/**', 'vsplugin/src/**', 'vsplugin/stub/**', 'pushmpc/include/**', 'filter/src/*.h', 'logic/**', 'platform/**', 'vlcplugin/**', 'integrations/iina/**', 'mpvnative/install/pushmpc-mac-players.sh') }}" >> "$GITHUB_OUTPUT"
       # only with tests off (a test run always builds and tests on macOS) and never for a tag build
       - uses: actions/cache/restore@v4
         if: ${{ format('{0}', inputs.tests) == 'false' && !inputs.fresh }}
