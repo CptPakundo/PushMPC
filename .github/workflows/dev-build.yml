@@ -21,6 +21,7 @@ on:
       - 'pmml/src/**'
       - 'pmml/include/**'
       - 'scripts/pushmpc-install.ps1'
+      - 'scripts/pm_names.ps1'
       - 'scripts/engine-pin.json'
       - 'scripts/engine-tree.ps1'
       - 'scripts/engine-sdks.ps1'

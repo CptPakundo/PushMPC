@@ -1158,6 +1158,10 @@ function Warn([string]$t) { if ($Machine) { M "warn|$t"; return }; Write-Host " 
 function Fail([string]$t) { if ($Machine) { M "fail|$t"; exit 1 }; Write-Host ''; Write-Host "  $t" -ForegroundColor Red; exit 1 }
 if ($GpuVendorChange -and $Action -in @('plan', 'gpu-vendor', 'install', 'update', 'prepare-runtime', 'status')) { Info $GpuVendorChange }
 function Dry([string]$t) { if ($DryRun) { if ($Machine) { M "dry|$t"; return }; Write-Host "    [dry run] $t" -ForegroundColor Cyan } }
+# the names table (schema/gen_names.js): beside this script in every package, else the repo's scripts folder (in-place runs)
+$NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
+. $NamesFile
 # progress of this script's own work, 0..100 (PushMPC-Setup.exe maps it into its bar)
 function Progress([int]$pct, [string]$t) { if ($Machine) { M "progress|$pct|$t" } }
 
@@ -2733,8 +2737,9 @@ function Register-Filter([string]$ax, [switch]$Unregister) {
 # smplayer.ini changes, which mpv-integration.ps1 makes and records in <LOCALAPPDATA>\PushMPC\mpv-integration.json.
 # -MpvRoot: a fake root for all of it (mpv-integration.ps1 -Root), as its own tests use.
 $MpvLocal = if ($MpvRoot) { Join-Path $MpvRoot.TrimEnd('\') 'AppData\Local' } else { $env:LOCALAPPDATA }
-$VsRuntimeDir = Join-Path $MpvLocal 'PushMPC\vapoursynth'
-$MpvStateFile = Join-Path $MpvLocal 'PushMPC\mpv-integration.json'
+$MpvData = $PmNames.kDataRootWin.Replace('%LOCALAPPDATA%', $MpvLocal)   # the data root, as mpv-integration.ps1's Get-PmEnv builds it
+$VsRuntimeDir = Join-Path $MpvData 'vapoursynth'
+$MpvStateFile = Join-Path $MpvData 'mpv-integration.json'
 function Get-MpvIntegrationScript {
     foreach ($p in @((Join-Path $InstallDir 'vsplugin\mpv-integration.ps1'), $(if ($StageDir) { Join-Path $StageDir 'vsplugin\mpv-integration.ps1' }), (Join-Path $repo 'integrations\mpv\mpv-integration.ps1'))) {
         if ($p -and (Test-Path -LiteralPath $p)) { return $p }
