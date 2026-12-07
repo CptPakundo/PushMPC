@@ -1,8 +1,8 @@
 // logic_test module "hdr": the HDR tier rules (logic/hdr) and their Windows / NVIDIA adapters against fakes, moved
 // unchanged from the three HDR test programs (tier: parser + route decision on anonymised EDIDs, hdr_edids.inc; watch:
 // the 1.5 s debounce and the change lines, injected time; gaming: every engage/release transition against a scripted
-// fake driver, crash records in a test store next to the exe) and the side data trace + Dolby Vision RPU rule rows
-// (filter/src/PushMpcSideTrace.h) from auto_test. CPU only; no display, driver or registry is touched.
+// fake driver, crash records in a temp folder it creates and removes) and the side data trace + Dolby Vision RPU rule rows
+// (logic/hdr/side_trace.h) from auto_test. CPU only; no display, driver or registry is touched.
 // Tools (read-only on the real system, never run by the checks):
 //   logic_test --tool hdr_edid <file.bin>...        parse and print EDID files (a local cross-check of real reads)
 //   logic_test --tool hdr_watch [--live <s>] [--dump <folder>]   the active displays' EDIDs, then the watcher for <s>
@@ -23,8 +23,9 @@
 #include "../../logic/hdr/tier.h"
 #include "../../platform/display/hdr_watch.h"
 #include "../../platform/display/hdr_gaming.h"
+#include "../../platform/os/crash_store.h"
 #include "../../platform/gpu/nvidia/hdr_gaming.h"
-#include "../../filter/src/PushMpcSideTrace.h"
+#include "../../logic/hdr/side_trace.h"
 #ifdef PM_NVAPI_SDK
 #include <nvapi.h>
 #endif
@@ -601,7 +602,7 @@ static void Fake()
 }
 
 // R3c: restore-target safety, failed crash record, start time, file store, liveness.
-static std::wstring g_root;   // test store root: next to the exe (the notes bin), never the default root
+static std::wstring g_root;   // test store root: a temp folder the module creates and removes, never the default root
 static void WipeRoot()
 {
     WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((g_root + L"\\*").c_str(), &fd);
@@ -674,10 +675,9 @@ static void R3c()
     }
     std::printf("file crash store (test root only)\n");
     {
-        wchar_t lad[MAX_PATH] = {}; const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", lad, MAX_PATH);
-        const std::wstring l(lad, n < MAX_PATH ? n : 0);
+        const std::wstring d = DefaultCrashRoot(), l = d.substr(0, d.find_last_of(L'\\'));   // %LOCALAPPDATA%\PushMPC
         const bool rootOk = !g_root.empty() && l.size() > 3 && _wcsnicmp(g_root.c_str(), l.c_str(), l.size()) != 0;
-        Check(rootOk, "test root is not under LOCALAPPDATA");
+        Check(rootOk, "test root is not under the player's folder (LOCALAPPDATA\\PushMPC)");
         if (!rootOk) { g_root.clear(); return; }   // never write anywhere near the user's data
         Check(!FileCrashStore(L"").Write({ K, G, OutputMode::Hdr10, 1, 0 }), "empty root: write refused (no record = no switch)");
         CreateDirectoryW(g_root.c_str(), nullptr); WipeRoot();
@@ -790,15 +790,11 @@ static void Checks()
 {
     Fake();
     {
-        wchar_t exe[MAX_PATH] = {}; const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::wstring d(exe, n < MAX_PATH ? n : 0); d = d.substr(0, d.find_last_of(L"\\/"));
-#ifdef PM_NVAPI_SDK
-        g_root = d + L"\\store_sdk";
-#else
-        g_root = d + L"\\store_nosdk";
-#endif
+        wchar_t tmp[MAX_PATH] = {}; const DWORD n = GetTempPathW(MAX_PATH, tmp);
+        g_root = std::format(L"{}pm_hdr_store_{}_{}", std::wstring(tmp, n < MAX_PATH ? n : 0), GetCurrentProcessId(), GetTickCount64());
         if (n && n < MAX_PATH) R3c();
-        else Check(false, "exe path for the test store root");
+        else Check(false, "temp path for the test store root");
+        if (!g_root.empty()) { WipeRoot(); RemoveDirectoryW(g_root.c_str()); }
     }
 #ifdef PM_NVAPI_SDK
     SdkLayout();

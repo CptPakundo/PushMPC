@@ -74,7 +74,7 @@
 #include "PushMpcPassConvert.h"     // pass-through CPU conversions (YUY2, RGB32) for renderers that refuse NV12 / P010
 #include "PushMpcReload.h"          // F-T1: the settings reload on its own thread, bounded, never beside a close
 #include "PushMpcAdmission.h"       // round 6: FG admission and a hold compose (HoldExcuse)
-#include "PushMpcSideTrace.h"       // the per-sample side data trace (PUSHMPC_SIDE_TRACE) and the Dolby Vision RPU rule
+#include "../../logic/hdr/side_trace.h"   // the per-sample side data trace (PUSHMPC_SIDE_TRACE) and the Dolby Vision RPU rule
 #include "PushMpcNrWire.h"          // Neural Rendering's Auto presets: the dials to pushcore, SameGraph's NR part
 #include "PushMpcPacing.h"          // P71: the Deliver lead from the window's display, the late rule per pair
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
@@ -1486,7 +1486,7 @@ static void SetHdr10Side(SideData& s, int primaries, double maxLum, double minLu
     s.m[IID_MediaSideDataHDR] = std::vector<BYTE>((const BYTE*)&h, (const BYTE*)&h + sizeof(h));
     if (cll) { MediaSideDataHDRContentLightLevel l = { cll, fall }; s.m[IID_MediaSideDataHDRContentLightLevel] = std::vector<BYTE>((const BYTE*)&l, (const BYTE*)&l + sizeof(l)); }
 }
-// PUSHMPC_SIDE_TRACE=<file> (PushMpcSideTrace.h): the trace file, opened once; nullptr = off (the only cost then is this call)
+// PUSHMPC_SIDE_TRACE=<file> (logic/hdr/side_trace.h): the trace file, opened once; nullptr = off (the only cost then is this call)
 static FILE* SideTraceFile()
 {
     static FILE* const f = [] {

@@ -36,7 +36,7 @@
 #include <vector>
 #include <initguid.h>               // defines the side data GUIDs of the next header in this file
 #include <IMediaSideData.h>         // MPC Video Renderer's Include folder
-#include "../src/PushMpcSideTrace.h"
+#include "../../logic/hdr/side_trace.h"
 
 // BaseClasses' DLL entry code expects a factory table; this exe has none
 CFactoryTemplate g_Templates[1] = {};

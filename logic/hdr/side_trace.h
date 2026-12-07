@@ -1,5 +1,5 @@
-// PushMPC filter: the per-sample side data trace (a test instrument) and the Dolby Vision RPU rule for output samples.
-// Pure functions, no COM: the filter and auto_test share them.
+// HDR side data: the per-sample side data trace (a test instrument) and the Dolby Vision RPU rule for output samples.
+// Pure functions, no COM: the filter, sink_host and the logic_test module hdr share them.
 //
 // Trace: with the environment variable PUSHMPC_SIDE_TRACE=<file> the filter appends one CSV line per source frame as it
 // came in ("in": the decoder's side data before anything is changed) and per delivered sample ("real" / "gen" from the
