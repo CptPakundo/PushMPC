@@ -1,9 +1,9 @@
 // osd_picture (P814b): renders the on-screen status box into a PNG on the CPU, exactly as the filter draws it: the same
 // composer (PushMpcOsdText.h), the same width guard and box layout (OsdLayoutFor / OsdMaxAdvance), the same GDI glyph atlas
 // (PushMpcOsdAtlas.h) and the shader's sampling (pixel centres, bilinear, clamped; box darkens the picture to 40 %, SDR white
-// 0.93). No window. Versions shown are read from files (pushcore.dll's EngineName, the DLSS-G / NGX VSR DLL's file
+// 0.93). No window. Versions shown are read from files (scripts/engine-pin.json for the engine, the DLSS-G / NGX VSR DLL's file
 // version, the adapter's driver), never typed in; an unreadable one shows the name alone.
-//   osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [pushcore dll] [runtime manifest] [detail 0|1|2]
+//   osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [unused] [runtime manifest] [detail 0|1|2]
 //               [still.png of width x height, or -] [proof line 0|1] [corner 0|1] [graph seq 0|1|2|4] [--gpu=<PushMpcFilter.cpp>]
 // P882 --gpu: ALSO renders the REAL shader offscreen (kHlsl read from the given source between the filter's markers, compiled as
 // the filter compiles it: D3DCompile "pushmpcfilter", no defines, OPTIMIZATION_LEVEL3; VS + PS_RGB; cbuffer O by the filter's own
@@ -12,6 +12,7 @@
 #include "../src/PushMpcOsdText.h"
 #include "../src/PushMpcOsdAtlas.h"
 #include "../src/version.h"
+#include "../../logic/json.h"   // OSD-M2: engine-pin.json, the versions' one home
 #include <windows.h>
 #include <wincodec.h>
 #include <dxgi.h>
@@ -283,7 +284,7 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring out = argv[1];
     const UINT w = UINT(_wtoi(argv[2])), h = UINT(_wtoi(argv[3]));
     const bool withChange = _wtoi(argv[4]) != 0;
-    const std::wstring dlssg = argc > 5 ? argv[5] : L"", vsr = argc > 6 ? argv[6] : L"", core = argc > 7 ? argv[7] : L"";
+    const std::wstring dlssg = argc > 5 ? argv[5] : L"", vsr = argc > 6 ? argv[6] : L"";   // argument 7 (pushcore dll) is no longer read: the engine comes from engine-pin.json
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
     // what runs: 3x DLSS Frame Generation + RTX Video Super Resolution level 4 on a 23.976 fps film (72 fps out), SDR to HDR
@@ -295,8 +296,9 @@ int wmain(int argc, wchar_t** argv)
     now.sr = true; now.srMethod = Upscaler::Rtx; now.srLevel = 4; now.srVersion = anyVer(vsr);
     now.hdr = true;
     OsdVersions ver; ver.pushmpc = L"" PUSHMPC_VERSION_STR;
-    // the filter's engine name, in ResolveRuntime's order: the core manifest's engine=, pushcore.dll's EngineName, "PushFPS " + pushfps=;
-    // the runtime: the runtime manifest's version= (argument 8)
+    // OSD-M2: the engine name and the PushFPS layer come from their one home, scripts/engine-pin.json (the installer writes the
+    // same two values into the core manifest the filter reads), so the sample cannot go stale; the runtime: its manifest's
+    // version= (argument 8)
     auto manifestKey = [](const std::wstring& file, const std::wstring& key) {
         FILE* f = nullptr; std::wstring v;
         if (_wfopen_s(&f, file.c_str(), L"rt") || !f) return v;
@@ -308,13 +310,16 @@ int wmain(int argc, wchar_t** argv)
         }
         fclose(f); return v;
     };
-    const std::wstring coreManifest = core.empty() ? L"" : core.substr(0, core.find_last_of(L"\\/") + 1) + L"manifest.txt";
-    ver.engine = coreManifest.empty() ? L"" : manifestKey(coreManifest, L"engine");
-    if (ver.engine.empty() && !core.empty()) ver.engine = FileVer(core, L"EngineName");
-    if (ver.engine.empty() && !coreManifest.empty()) { const std::wstring pf = manifestKey(coreManifest, L"pushfps"); if (!pf.empty()) ver.engine = L"PushFPS " + pf; }
+    {
+        std::ifstream pf(PM_ENGINE_PIN, std::ios::binary); std::stringstream ss; ss << pf.rdbuf();
+        pm::JValue pin; std::string err;
+        if (pm::JsonParse(ss.str(), pin, err)) {
+            const std::string en = pin.str("engineName"), pv = pin.str("pushfpsVersion");
+            ver.engine.assign(en.begin(), en.end()); ver.pushfpsLayer.assign(pv.begin(), pv.end());
+        } else wprintf(L"engine-pin.json not read (%hs): the engine shows no version\n", err.c_str());
+    }
     if (argc > 8) ver.runtime = manifestKey(argv[8], L"version");
     Driver(ver.driver, ver.driverVendor);
-    if (!coreManifest.empty()) ver.pushfpsLayer = manifestKey(coreManifest, L"pushfps-layer");   // P846: shown only when the manifest names it
     // P846: ONE story feeds every line: a 1080p 23.976 fps SDR film at 3x to 4K, HDR out -> output 71.9 fps (line 1 "72 fps")
     const double srcFps = 23.976, outFps = srcFps * now.multiplier;
     // P836: argument 9 = Detail (0 Basic, 1 Detailed, 2 Detailed + stats). No playback here: the Auto now / video / stats inputs

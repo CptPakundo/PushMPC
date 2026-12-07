@@ -277,6 +277,42 @@ inline const wchar_t* OsdWhyText(OsdWhy w)
     }
 }
 
+// OSD-M2: the ONE record of why Auto applies a switch. The filter's Auto loop fills AutoWhyIn from its path flags (taken when the
+// decision is made, before the inputs are marked as seen) and both its log line and the on-screen change line come from this
+// record; no second chain of checks. Dyn names the log texts the loop formats itself (route ms, NR menu word, ladder step name).
+struct AutoWhyIn {
+    bool inputs = false, inputsBase = false, askLowered = false;      // any input / an input other than the ladder's cost ask
+    bool settings = false, capChanged = false, capDown = false;       // settings changed; the delivery check's cap moved (set or lowered)
+    bool display = false, battery = false, onBattery = false, vrr = false;
+    bool rate = false, rateRecalled = false;                          // playback speed changed (its earlier graph recalled)
+    bool routeDue = false, routeCounted = false, growStep = false, nrCut = false, heldEnd = false;
+    bool contentChange = false, lateral = false, up = false, down = false;
+    int contentClass = 0;                                             // 1 hand-drawn, 2 3D CG, 3 live action, 4 game footage
+};
+enum class AutoWhyDyn { None, Route, Nr, Ladder };
+struct AutoWhy { OsdWhy osd = OsdWhy::None; const wchar_t* what = L""; const char* log = ""; AutoWhyDyn dyn = AutoWhyDyn::None; };
+inline AutoWhy AutoWhyOf(const AutoWhyIn& in)
+{
+    static const wchar_t* const kWhat[] = { L"", L"hand-drawn animation", L"3D CG animation", L"live action", L"game footage" };
+    const wchar_t* what = in.contentClass >= 1 && in.contentClass <= 4 ? kWhat[in.contentClass] : L"";
+    if (!in.inputs && in.routeDue) return { in.routeCounted ? OsdWhy::HeldArmed : OsdWhy::HeldDisarmed, L"", "", AutoWhyDyn::Route };
+    if (in.growStep) return { OsdWhy::HeldGrew, L"", "", AutoWhyDyn::Route };
+    if (in.nrCut && !in.inputs) return { OsdWhy::Content, kWhat[1], "", AutoWhyDyn::Nr };          // W3c-2: NR off at the cut (hand-drawn)
+    if (in.heldEnd) return { OsdWhy::GpuRoom, L"", "", AutoWhyDyn::Ladder };                        // P809: a held lowered ask lands
+    if (!in.inputs) {
+        if (in.contentChange) return { OsdWhy::Content, what, "content measured in the picture (settled)" };
+        if (in.lateral) return { in.down ? OsdWhy::GpuOver : OsdWhy::GpuCost, L"", "measured GPU cost: over budget, lateral trade [P583]" };
+        if (in.up) return { OsdWhy::GpuRoom, L"", "measured GPU cost: room for more" };
+        return in.down ? AutoWhy{ OsdWhy::GpuOver, L"", "measured GPU cost: over budget" } : AutoWhy{ OsdWhy::GpuCost, L"", "measured GPU cost" };
+    }
+    if (!in.inputsBase) return { in.askLowered ? OsdWhy::GpuRoom : OsdWhy::GpuOver, L"", "", AutoWhyDyn::Ladder };   // P690 / P756
+    if (in.settings) return in.capChanged ? AutoWhy{ in.capDown ? OsdWhy::DeliveryCheck : OsdWhy::DeliveryOk, L"", "delivery check" }
+                                          : AutoWhy{ OsdWhy::Setting, L"", "settings" };
+    if (in.display) return { in.battery ? (in.onBattery ? OsdWhy::Battery : OsdWhy::Mains) : in.vrr ? OsdWhy::Vrr : OsdWhy::Display, L"", "display" };
+    if (in.rate) return { OsdWhy::PlaybackRate, L"", in.rateRecalled ? "playback rate (the graph this rate ran before)" : "playback rate" };
+    return { OsdWhy::SourceRate, L"", "measured frame rate" };
+}
+
 // the change line: only the parts that changed, "was \u2192 now" with full names (no versions), then "why: <reason>";
 // empty when nothing shown on line 1 changed
 inline std::vector<OsdSeg> OsdChangeSegments(const OsdState& was, const OsdState& now, const Gpu& g, OsdWhy why, const std::wstring& whyNote = {})

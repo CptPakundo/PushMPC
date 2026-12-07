@@ -8063,15 +8063,20 @@ void CPushMpcFilter::AutoLoop()
         if (!inputsBase && askInput)
             ladWhy = askLowered ? std::format("the FG ladder's recovery: the {} ask lowered one code (dearer per-frame plan, same multiplier) [P756]", pm::LadderStepName(ladTickWord.costAsk + 1))
                                 : std::format("the FG ladder's {} step (cheaper per-frame plan, same multiplier) [P690]", pm::LadderStepName(ladTickWord.costAsk));
-        const char* why = !(s == appliedS) ? (s.autoCap != appliedS.autoCap ? "delivery check" : "settings") : !(d == appliedD) ? "display" : rateSerial != rateSeen ? "playback rate"
-                        : !inputsBase && askInput ? ladWhy.c_str() : "measured frame rate";
+        // OSD-M2: the decision record's input flags, taken now (rateSeen is marked below, before the record is read)
+        pm::AutoWhyIn whyIn;
+        whyIn.inputs = inputs; whyIn.inputsBase = inputsBase; whyIn.askLowered = askLowered;
+        whyIn.settings = !(s == appliedS); whyIn.capChanged = s.autoCap != appliedS.autoCap;
+        whyIn.capDown = s.autoCap != 0 && (appliedS.autoCap == 0 || s.autoCap < appliedS.autoCap);
+        whyIn.display = !(d == appliedD); whyIn.battery = d.battery != appliedD.battery; whyIn.onBattery = d.battery; whyIn.vrr = d.vrr != appliedD.vrr;
+        whyIn.rate = rateSerial != rateSeen;
         const int rateKey = int(std::lround(m_rate.load() * 100.0));
         if (inputsBase && rateSerial != rateSeen && s == appliedS && d == appliedD && pm::LadderRateRestoreOk(ladTickWord.costAsk, m_ladMultHold.latched)) {   // P713 (d)
             // R-RATE1: back at a rate this playback ran before, with the same settings and display: its graph again (it
             // was measured there), not a decision from the costs learned at the other rate
             if (const RateGraph* rg = pm::RateGraphRecall(m_rateGraphs, rateKey, s, d)) {   // P718: the lookup as a pure helper (row)
                 next = rg->graph; c = rg->choice;
-                why = "playback rate (the graph this rate ran before)";
+                whyIn.rateRecalled = true;
             }
         }
         // P461: while the cap that kept the quality stays as it is, a later decision does not raise the FG quality or the VSR
@@ -8290,20 +8295,16 @@ void CPushMpcFilter::AutoLoop()
                 m_routeSeen.Take(rw);
                 continue;
             }
-            why = routeWhy.c_str();
             m_lastCostChangeQpc = q;   // the measured-cost path waits its 20 s from this switch
         } else if (growStep) {
             Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation steps down to {}x {} (was {}x {})",
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, next.multiplier, Narrow(pm::QualityName(FgOf(next).fgMethod, FgOf(next).fgQuality)), cur.multiplier, Narrow(pm::QualityName(FgOf(cur).fgMethod, FgOf(cur).fgQuality))));
-            why = routeWhy.c_str();
             m_lastCostChangeQpc = q;   // as the route's switch: the measured-cost path waits its 20 s from here
         } else if (nrDue && !inputs) {
             nrWhy = std::format("Neural Rendering {}: hand-drawn animation, off at the scene cut", Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset))));
-            why = nrWhy.c_str();   // W3c-2: no measured-cost wait
-            m_lastCostChangeQpc = q;
+            m_lastCostChangeQpc = q;   // W3c-2: no measured-cost wait (the record names the NR cut)
         } else if (heldEnd) {
             ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
-            why = ladWhy.c_str();
         } else if (!inputs) {
             // measured costs only
             int64_t graphQpc;
@@ -8313,27 +8314,14 @@ void CPushMpcFilter::AutoLoop()
                 if (c.predictedMs > c.budgetMs * 0.95) continue;
                 if (auto it = m_failedUpgrades.find(GraphKey(next)); it != m_failedUpgrades.end() && QpcMs(q - it->second) < 300000.0) continue;
             }
-            why = contentChange ? "content measured in the picture (settled)" : lateral ? "measured GPU cost: over budget, lateral trade [P583]" : up ? "measured GPU cost: room for more" : IsUpgrade(next, cur) ? "measured GPU cost: over budget" : "measured GPU cost";
             m_lastCostChangeQpc = q;
         }
-        // P814b: the on-screen change line's plain reason for this path (shown when the switch reaches the screen); same order as the
-        // why chain above (route, growth, NR cut, held ladder end, measured costs, then the inputs: settings, display, rate, ladder ask)
-        static const wchar_t* const kContentWhat[] = { L"", L"hand-drawn animation", L"3D CG animation", L"live action", L"game footage" };
-        if (!inputs && routeDue) OsdWhyIs(routeCounted ? pm::OsdWhy::HeldArmed : pm::OsdWhy::HeldDisarmed);
-        else if (growStep) OsdWhyIs(pm::OsdWhy::HeldGrew);
-        else if (nrDue && !inputs) OsdWhyIs(pm::OsdWhy::Content, kContentWhat[1]);   // W3c-2: NR off at the cut on hand-drawn animation
-        else if (heldEnd) OsdWhyIs(pm::OsdWhy::GpuRoom);   // P809: a held lowered ask (the ladder's recovery) lands
-        else if (!inputs) {
-            if (contentChange) OsdWhyIs(pm::OsdWhy::Content, src.contentClass >= 1 && src.contentClass <= 4 ? kContentWhat[src.contentClass] : L"");
-            else OsdWhyIs(up ? pm::OsdWhy::GpuRoom : IsUpgrade(next, cur) ? pm::OsdWhy::GpuOver : pm::OsdWhy::GpuCost);
-        } else if (!inputsBase) OsdWhyIs(askLowered ? pm::OsdWhy::GpuRoom : pm::OsdWhy::GpuOver);   // P690 / P756: the ladder's cost ask (step or recovery)
-        else if (!(s == appliedS)) {
-            // the delivery check's cap: set or lowered = frames were late; lifted or raised = delivered in time again
-            const bool capDown = s.autoCap != 0 && (appliedS.autoCap == 0 || s.autoCap < appliedS.autoCap);
-            OsdWhyIs(s.autoCap == appliedS.autoCap ? pm::OsdWhy::Setting : capDown ? pm::OsdWhy::DeliveryCheck : pm::OsdWhy::DeliveryOk);
-        }
-        else if (!(d == appliedD)) OsdWhyIs(d.battery != appliedD.battery ? (d.battery ? pm::OsdWhy::Battery : pm::OsdWhy::Mains) : d.vrr != appliedD.vrr ? pm::OsdWhy::Vrr : pm::OsdWhy::Display);
-        else OsdWhyIs(rateSerial != rateSeen ? pm::OsdWhy::PlaybackRate : pm::OsdWhy::SourceRate);
+        // OSD-M2: the one decision record names this switch for the log and the on-screen change line (no second chain)
+        whyIn.routeDue = routeDue; whyIn.routeCounted = routeCounted; whyIn.growStep = growStep; whyIn.nrCut = nrDue; whyIn.heldEnd = heldEnd;
+        whyIn.contentChange = contentChange; whyIn.contentClass = src.contentClass; whyIn.lateral = lateral; whyIn.up = up; whyIn.down = IsUpgrade(next, cur);
+        const pm::AutoWhy rec = pm::AutoWhyOf(whyIn);
+        const char* why = rec.dyn == pm::AutoWhyDyn::Route ? routeWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Nr ? nrWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Ladder ? ladWhy.c_str() : rec.log;
+        OsdWhyIs(rec.osd, rec.what);
         if (up && !inputs && !heldEnd) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nrHold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
         LogChoice(why, c);

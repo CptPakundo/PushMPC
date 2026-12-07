@@ -88,7 +88,7 @@ target_link_libraries(auto_test PRIVATE user32 advapi32 shell32)
 # The on-screen status box as a PNG (P814b): the filter's composer, layout, glyph atlas and shader sampling on the CPU (no window, no GPU)
 add_executable(osd_picture tools/osd_picture.cpp)
 set_target_properties(osd_picture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
-target_compile_definitions(osd_picture PRIVATE UNICODE _UNICODE NOMINMAX)
+target_compile_definitions(osd_picture PRIVATE UNICODE _UNICODE NOMINMAX PM_ENGINE_PIN="${CMAKE_CURRENT_SOURCE_DIR}/../scripts/engine-pin.json")   # OSD-M2: the versions' one home
 target_compile_options(osd_picture PRIVATE /W3 /EHsc /O2 /utf-8)
 target_link_libraries(osd_picture PRIVATE user32 gdi32 ole32 windowscodecs dxgi version d3d11 d3dcompiler)
 
