@@ -754,8 +754,10 @@ int Apply() {
     // player start does it); once begun, a swap always finishes
     if (ParentGone()) { Log::Write(L"the player closed: the pending update is not installed now"); return 2; }
     const std::wstring rv = Widen(pend.front().release.empty() ? pend.front().version : pend.front().release), pending = Dir(L"pending.json");
-    // in use?
-    auto holders = FindHolders({ Dir(L"filter"), Dir(L"core"), Dir(L"runtime"), Dir(L"vsplugin") });
+    // in use? every unit's folder (the component list): a held file would fail its swap anyway
+    std::vector<std::wstring> dirs;
+    for (auto& r : kUnits) dirs.push_back(UnitDir(r));
+    auto holders = FindHolders(dirs);
     if (!holders.empty()) {
         std::wstring who;
         for (auto& h : holders) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
@@ -794,7 +796,7 @@ int Apply() {
         const std::wstring dir = UnitDir(r);
         kept += (kept.empty() ? L"" : L" and ") + Widen(r.id) + (res.outcome == update::Outcome::RolledBack ? L" " + Widen(s.version) : L"");
         Log::Write(L"installed " + Widen(r.id) + L" " + Widen(s.version));
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(r.id).c_str());
+        if (std::find(res.blamed.begin(), res.blamed.end(), s.row) == res.blamed.end()) RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(r.id).c_str());
         // the updater updates itself from the unit that ships it (a running exe can be renamed, not overwritten)
         const std::wstring newUpd = JoinPath(dir, kUpdaterExe), rootUpd = JoinPath(InstallDir(), kUpdaterExe);
         if (FileExists(newUpd) && !FilesEqual(newUpd, rootUpd)) {
@@ -825,7 +827,9 @@ int Apply() {
     RegSetStr(HKEY_CURRENT_USER, g.regKey, L"LastApply", UtcNowIso());
     std::wstring none;
     // InstalledVersion is PushMPC's own (the filter's) version: an update that leaves it says what it swapped instead
-    if (product != productBefore) SetStatus(L"UpToDate", L"Updated to " + PN + L" " + rv + L".", &none);
+    // a check failed with nothing installed before (first install): the unit stays (module rule), recorded; reported, not fatal
+    if (!why.empty()) SetStatus(L"Error", PN + L" " + rv + L" is installed, but the new " + unit + L" failed its check (" + why + L"); nothing was installed before, so it stays.", &none);
+    else if (product != productBefore) SetStatus(L"UpToDate", L"Updated to " + PN + L" " + rv + L".", &none);
     else SetStatus(L"UpToDate", PN + L" " + product + L": its " + kept + L" updated to release " + rv + L".", &none);
     Prog(100, L"Updated");
     return 0;

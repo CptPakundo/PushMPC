@@ -6,7 +6,9 @@
 //   Apply  verify every staged file, swap in row order (folder -> rollback slot, staged -> folder), run the checks,
 //          roll back what a failed check blames plus its changed dependants, record a failure per blamed unit, keyed on
 //          the combination (every blamed unit's version): Plan holds the unit (and its changed dependants) only while the
-//          release offers that same combination again; a new version of any blamed unit lets it try again
+//          release offers that same combination again; a new version of any blamed unit lets it try again. A unit with
+//          no installed version (first install) is never rolled back to nothing: it stays, recorded; the outcome is
+//          RolledBack only when something was restored, else Done with unit + why set (the caller reports it)
 // "requires" is transitive: a unit's check runs when it or anything it requires changed.
 #pragma once
 #include "../../pushmpc/include/pushmpc/pm_components.h"
@@ -164,11 +166,12 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
         std::vector<bool> blamed(n), roll(n);
         for (int j = 0; j < n; j++) blamed[j] = roll[j] = q[j] && changed[j];
         for (int k = 0; k < n; k++) if (changed[k]) { auto d = Requires(rows, k); for (int j = 0; j < n; j++) if (d[j] && blamed[j]) roll[k] = true; }
-        for (int k = n - 1; k >= 0; k--) if (roll[k]) back(k);
+        bool restored = false;   // a unit with nothing installed before (first install) has nothing to go back to: it stays
+        for (int k = n - 1; k >= 0; k--) if (roll[k] && hadOld[k]) { back(k); restored = true; }
         Record rec;
         for (int j = 0; j < n; j++) if (blamed[j]) rec.versions.push_back({ rows[j].id, by[j]->version });
         for (int j = 0; j < n; j++) if (blamed[j]) { res.blamed.push_back(j); rec.unit = rows[j].id; failed(rec); }
-        res.outcome = Outcome::RolledBack;
+        if (restored) res.outcome = Outcome::RolledBack;
         if (res.unit.empty()) { res.unit = rows[i].id; res.why = why; }
     }
     for (int i = 0; i < n; i++) if (changed[i]) f.Remove(keep(i));

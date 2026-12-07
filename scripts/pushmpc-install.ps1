@@ -2258,7 +2258,8 @@ function Install-MpvRoute($state) {
     $new = Read-Manifest $src
     $diff = Get-ComponentDifference (Join-Path $InstallDir 'vsplugin') $src
     if (-not $diff) { Info "vsplugin $($new.kv['version']) is already installed (every file matches this setup's)" }
-    elseif ((Invoke-UpdaterApply @([pscustomobject]@{ name = 'vsplugin'; version = $new.kv['version']; staging = $src })) -eq 2) { Warn "$UpdMessage The mpv route is set up then."; return }
+    elseif (($rc = Invoke-UpdaterApply @([pscustomobject]@{ name = 'vsplugin'; version = $new.kv['version']; staging = $src }) -Alone) -eq 3) { Warn 'mpv route: not set up now, a downloaded update is waiting to be installed; run Setup again after it.'; return }
+    elseif ($rc -eq 2) { Warn "$UpdMessage Only the files move then: run Setup again afterwards so mpv and SMPlayer use them."; return }
     else { Info "vsplugin $($new.kv['version']) installed" }
     $rt = Get-VapourSynthRuntime
     if (-not $rt) { Warn 'mpv route: mpv.conf / smplayer.ini not changed until the VapourSynth runtime is there (mpv would fail to load the filter).'; return }
@@ -3169,8 +3170,10 @@ function Swap-Component([string]$name, [string]$src) {
 
 # update, apply-pending, rollback and the mpv route's vsplugin: PushMpcUpdater.exe --apply installs pending.json's entries (every file's SHA-256, the swap
 # in unit order, the self-tests, rollback on failure). It moves each staged folder, so one outside staging\ is copied
-# there first. Returns its exit code: 0 installed, 2 in use or not yet (pending.json stays), else failed (Fail).
-function Invoke-UpdaterApply([object[]]$entries) {
+# there first. Returns its exit code: 0 installed, 2 in use or not yet (pending.json stays), else failed (Fail); -Alone
+# (rollback, the mpv route) never writes over a waiting update's pending.json: 3, nothing done.
+function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone) {
+    if ($Alone -and (Test-Path (Join-Path $InstallDir 'pending.json'))) { return 3 }
     if ($DryRun) { Dry "would put $(($entries | ForEach-Object name) -join ', ') in pending.json and run PushMpcUpdater.exe --apply"; return -1 }
     $tool = @((Join-Path $InstallDir 'PushMpcUpdater.exe'), (Join-Path $InstallDir 'filter\PushMpcUpdater.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $tool) { Fail 'PushMpcUpdater.exe is not installed: run Setup again to repair PushMPC.' }
@@ -3413,11 +3416,11 @@ switch ($Action) {
     'rollback' {
         $prev = Join-Path $InstallDir "previous\$Component"
         if (-not (Test-Path $prev)) { Fail "No previous $Component to go back to." }
-        if (Test-Path (Join-Path $InstallDir 'pending.json')) { Fail 'An update is waiting to be installed: run apply-pending first, then roll back.' }
         # the previous version goes in as a pending update (the current one becomes previous\, as before)
         $v = (Read-Manifest $prev).kv['version']
         $st = Get-ItemProperty $UpdKey -ErrorAction SilentlyContinue
-        $rc = Invoke-UpdaterApply @([pscustomobject]@{ name = $Component; version = $v; staging = $prev })
+        $rc = Invoke-UpdaterApply @([pscustomobject]@{ name = $Component; version = $v; staging = $prev }) -Alone
+        if ($rc -eq 3) { Fail 'An update is waiting to be installed: run apply-pending first, then roll back.' }
         if ($rc -eq 2) {   # not left pending (the logon task would roll back later), and the status as it was (no "Downloaded")
             Remove-Item (Join-Path $InstallDir 'pending.json'), (Join-Path $InstallDir "staging\$Component-$v") -Recurse -Force -ErrorAction SilentlyContinue
             foreach ($n in 'Status', 'Message', 'AvailableVersion') { if ($null -ne $st.$n) { Set-ItemProperty $UpdKey $n $st.$n } else { Remove-ItemProperty $UpdKey $n -ErrorAction SilentlyContinue } }

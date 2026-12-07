@@ -182,7 +182,7 @@ function checkRelease(rel, c = loadComponents()) {
         for (const f of Object.keys(e)) if (!E.required.includes(f) && !E.optional.includes(f)) return `${e.name}: unknown field ${f}`;
         for (const f of E.hash) if (f in e && !hex.test(e[f])) return `${e.name}: ${f} is not 64 hex`;
         if ((r.variant === 'vendor') !== (typeof e.vendor === 'string' && e.vendor !== '')) return `${e.name}: vendor ${r.variant === 'vendor' ? 'missing' : 'not allowed'}`;
-        if ('experimental' in e && typeof e.experimental !== 'boolean') return `${e.name}: experimental must be true or false`;
+        for (const f of E.bool) if (f in e && typeof e[f] !== 'boolean') return `${e.name}: ${f} must be true or false`;
         if ('files' in e) {
             if (!Array.isArray(e.files)) return `${e.name}: files must be a list`;
             for (const f of e.files) {

@@ -11,8 +11,9 @@
   },
   "entry": {
     "required": ["name", "version", "url", "sha256"],
-    "optional": ["files", "manifestSha256", "vendor", "experimental", "format", "asset", "subset", "repository", "tag", "engine", "requiresRuntime", "pushfps"],
+    "optional": ["files", "manifestSha256", "vendor", "experimental", "optional", "format", "asset", "subset", "repository", "tag", "engine", "requiresRuntime", "pushfps"],
     "hash": ["sha256", "manifestSha256"],
+    "bool": ["experimental", "optional"],
     "fileKeys": ["path", "sha256", "size"]
   },
   "components": [

@@ -31,25 +31,26 @@ struct FakeChecks : Checks {
     void Before(const Row& r) override { before += r.id; }
     std::string After(const Row& r) override { after += r.id; return fail == r.id ? "fails" : ""; }
 };
-struct Case { const char* label; const char* staged; const char* fail; bool badHash; Outcome out; const char* disk; const char* slots; const char* record; const char* before; const char* checked; };
+struct Case { const char* label; const char* staged; const char* fail; bool badHash, fresh; Outcome out; const char* disk; const char* slots; const char* record; const char* before; const char* checked; };
 }  // namespace
 
 LOGIC_MODULE(update)
 {
     const Rows rows(kFake);
-    // label, staged units, failing check, hash mismatch | outcome, folder versions a b c d, rollback slots a b c d, failure record, checks run before the swap (Before) and after it (After)
+    // label, staged units, failing check, hash mismatch, nothing installed before (first install) | outcome, folder versions a b c d, rollback slots a b c d, failure record, checks run before the swap (Before) and after it (After)
     const Case cases[] = {
-        { "all pass: all new, no record, .keep dropped", "abcd", "", false, Outcome::Done, "2222", "1111", "", "abc", "abc" },
-        { "b fails, b+c+d changed: b and its dependant c back, d stays new, record b only", "bcd", "b", false, Outcome::RolledBack, "1112", "0001", "b", "bc", "b" },
-        { "a changed, unchanged b fails: a blamed and back, record a; c no longer checked", "a", "b", false, Outcome::RolledBack, "1111", "0000", "a", "abc", "ab" },
-        { "a fails with a+c changed, b not: c requires a through b, so c goes back too; record a only", "ac", "a", false, Outcome::RolledBack, "1111", "0000", "a", "abc", "a" },
-        { "c fails with a+c changed: both blamed (a is c's transitive requirement), both back, both recorded", "ac", "c", false, Outcome::RolledBack, "1111", "0000", "ac", "abc", "abc" },
-        { "staged hash mismatch: nothing moves", "abcd", "", true, Outcome::Restage, "1111", "0000", "", "", "" },
+        { "all pass: all new, no record, .keep dropped", "abcd", "", false, false, Outcome::Done, "2222", "1111", "", "abc", "abc" },
+        { "b fails, b+c+d changed: b and its dependant c back, d stays new, record b only", "bcd", "b", false, false, Outcome::RolledBack, "1112", "0001", "b", "bc", "b" },
+        { "a changed, unchanged b fails: a blamed and back, record a; c no longer checked", "a", "b", false, false, Outcome::RolledBack, "1111", "0000", "a", "abc", "ab" },
+        { "a fails with a+c changed, b not: c requires a through b, so c goes back too; record a only", "ac", "a", false, false, Outcome::RolledBack, "1111", "0000", "a", "abc", "a" },
+        { "c fails with a+c changed: both blamed (a is c's transitive requirement), both back, both recorded", "ac", "c", false, false, Outcome::RolledBack, "1111", "0000", "ac", "abc", "abc" },
+        { "staged hash mismatch: nothing moves", "abcd", "", true, false, Outcome::Restage, "1111", "0000", "", "", "" },
+        { "first install, c fails: nothing to go back to, all stay new (Done, c named), record a b c", "abcd", "c", false, true, Outcome::Done, "2222", "----", "abc", "abc", "abc" },
     };
     const fs::path tmp = fs::temp_directory_path() / ("pm-update-contract-" + std::to_string(std::hash<std::string>{}(std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))));
     for (auto& k : cases) {
         std::error_code ec; fs::remove_all(tmp, ec);
-        for (auto& r : kFake) { Put(tmp / r.folder / "v", "1"); Put(tmp / r.rollback / "v", "0"); }
+        if (!k.fresh) for (auto& r : kFake) { Put(tmp / r.folder / "v", "1"); Put(tmp / r.rollback / "v", "0"); }
         std::vector<Staged> st;
         for (const char* u = k.staged; *u; u++) {
             const fs::path s = tmp / "staging" / std::string(1, *u);
@@ -63,7 +64,7 @@ LOGIC_MODULE(update)
         std::string got, slots; bool keepLeft = false;
         for (auto& row : kFake) { got += Read(tmp / row.folder / "v"); slots += Read(tmp / row.rollback / "v"); keepLeft |= fs::exists(tmp / (std::string(row.rollback) + ".keep")) || fs::exists(tmp / (std::string(row.folder) + ".failed")); }
         // each row: outcome, the folders on disk, the rollback slots, the record, which checks ran; no .keep / .failed left
-        const bool ok = r.outcome == k.out && got == k.disk && slots == k.slots && record == k.record && chk.after == k.checked && !keepLeft;
+        const bool ok = r.outcome == k.out && (k.out != Outcome::Done || r.unit == k.fail) && got == k.disk && slots == k.slots && record == k.record && chk.after == k.checked && !keepLeft;
         CHECK_EQ(std::string(ok ? "" : k.label) + (ok ? "" : " got " + got + "/" + slots + "/" + record + "/" + chk.after), std::string());
         CHECK_EQ(chk.before, std::string(k.before));
     }
