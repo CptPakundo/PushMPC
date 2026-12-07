@@ -3769,7 +3769,7 @@ struct PushCore {
     }
     veyra::engine::FailedBackend lastFailed = veyra::engine::FailedBackend::None;
     pmu::DlssgRoute lastRouteFailed = pmu::DlssgRoute::None;   // RTX 30: the backend whose start just failed
-    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0; static uint32_t implOf(const PushCoreSettings& s) { return (s.extMask & PUSHCORE_EXT_IMPL_PICK) ? s.implPick : 0u; }   // E-ABI EXT_IMPL_PICK
+    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0; static uint32_t implOf(const PushCoreSettings& s) { return pushmpc::eabi::Resolve(s, false, false, true).implKey(); }   // E-ABI EXT_IMPL_PICK, as resolved (gate included)
     bool builtIntelSr = false, settingsProbe = false; uint32_t builtIntelTarget = 0, builtIntelMult = 0;   // Intel VSR / VPL rebuild test; probe = no stage side effects
     int buildGraph() {
         builtFg = settings.fgBackend; builtSr = settings.srMethod; builtTier = settings.fgTier; builtGuard = settings.cutGuard != 0; builtSubtitles = settings.subtitleHold != 0; builtHeld = settings.heldFrames != 0; builtAnimMode = settings.animationMode; builtHoldFlags = settings.holdFlags; builtAnimeSr = settings.animeSrModel; builtHud = settings.hudLock != 0; builtImpl = implOf(settings);
@@ -4018,7 +4018,7 @@ struct PushCore {
         if (!gd.pushMpcCutGuard && (!haveSettings || settings.cutGuard != 0))
             veyra::log::warn("pushcore", "scene-cut guard off: TEST ONLY switch PUSHMPC_CUT_GUARD=0");
         // HUD lock / subtitle hold (graph FG only, not XeFG / VPL): E-ABI EXT_IMPL_PICK picks PushFPS's (Auto) or Veyra's; a Veyra pick
-        // runs while the setting is on (the Auto gates below drive PushFPS's only). PushFPS's hudStill ("can soften pans") stays off.
+        // runs only with the setting On (eabi::Resolve: Auto keeps the gated PushFPS pass). PushFPS's hudStill ("can soften pans") stays off.
         const bool hudOn = haveSettings && settings.hudLock != 0; const uint8_t hudImpl = eabi.pick(pushmpc::eabi::Impl::Hud); gd.pushHudLock = hudOn && hudImpl == 0;
         gd.hudLock = hudOn && hudImpl != 0; gd.dynamicHud = hudOn && hudImpl == 2; gd.subtitleHold = haveSettings && settings.subtitleHold != 0 && eabi.pick(pushmpc::eabi::Impl::Subtitle) == 1;
         gd.hudProtect = haveSettings && (eabi.mask & PUSHCORE_EXT_HUD_PROTECT) ? engine::HudProtectMode(eabi.hudProtect) : engine::HudProtectMode::Off;   // E-ABI
@@ -5261,7 +5261,7 @@ struct PushCore {
         // thread in update(), so it is read here too), about twice a second at 24 fps
         if (graph && haveSettings && settings.hudLock == 2 && !hudAutoInit) { graph->setPushHudLockCompose(false); hudAutoInit = true; }
         if (graph && haveSettings && settings.hudLock != 0 && (++hudPoll % 12) == 0) {
-            const uint32_t state = uint32_t(graph->pushHudLockState()), px = graph->pushHudLockPixels(), moving = graph->pushHudLockMovingPixels();
+            const uint32_t state = uint32_t(eabi.pick(pushmpc::eabi::Impl::Hud) ? graph->hudLockState() : graph->pushHudLockState()), px = graph->pushHudLockPixels(), moving = graph->pushHudLockMovingPixels();
             // Auto gate, measured on the content: a static overlay over a moving picture = locked pixels (still for about
             // a second, with an edge) while a quarter or more of the frame changed in that pair. Polls where the picture
             // hardly moves decide nothing (a locked pixel there looks the same in every frame anyway). On at >= 0.05 % of
@@ -7364,7 +7364,7 @@ constexpr uint32_t kHudLockFeature = PUSHCORE_FEATURE_HUD_LOCK;   // the patch's
 #else
 constexpr uint32_t kHudLockFeature = 0;
 #endif
-uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI | PUSHCORE_FEATURE2_NR_DIALS; }
+uint32_t pushcore_features2(void) { return PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI | PUSHCORE_FEATURE2_NR_DIALS | PUSHCORE_FEATURE2_IMPL_PICK; }
 uint32_t pushcore_settingsExtent(void) { return uint32_t(sizeof(PushCoreSettings)); }
 uint32_t pushcore_features(void) { return kHudLockFeature | PUSHCORE_FEATURE_DV_P5 | PUSHCORE_FEATURE_SR_FAMILY | PUSHCORE_FEATURE_DEBAND | PUSHCORE_FEATURE_CUT_HOLD | PUSHCORE_FEATURE_FG_METHODS | PUSHCORE_FEATURE_CUT_COUNT | PUSHCORE_FEATURE_HDR_PEAK | PUSHCORE_FEATURE_DV_P5_EXACT | PUSHCORE_FEATURE_SUBTITLE_HOLD | PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO | PUSHCORE_FEATURE_NVOF_FG | PUSHCORE_FEATURE_QUICK_VSR | PUSHCORE_FEATURE_FAST_START | PUSHCORE_FEATURE_VFG16 | PUSHCORE_FEATURE_PUSHFLOW16 | PUSHCORE_FEATURE_ZLUDA_VSR | PUSHCORE_FEATURE_AMDGPU_EP | PUSHCORE_FEATURE_TURING_DLSSG | PUSHCORE_FEATURE_HELIXSR | PUSHCORE_FEATURE_HELD_FRAMES | PUSHCORE_FEATURE_ANIME_SR | PUSHCORE_FEATURE_ANIME_HOLD | PUSHCORE_FEATURE_DRAIN | PUSHCORE_FEATURE_QUICK_GRAPH | PUSHCORE_FEATURE_ROUTE_STATE | PUSHCORE_FEATURE_FLASH_ONLY | pushmpc::selftest::features(); }
 

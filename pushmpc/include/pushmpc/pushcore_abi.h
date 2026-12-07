@@ -225,7 +225,10 @@ typedef struct PushCoreSettings {
     int32_t videoDenoise;      /* EXT_VIDEO_DENOISE: the engine's video denoise 0 off, 1 on (its defaults) */
     uint32_t implPick;         /* EXT_IMPL_PICK: which implementation runs a feature both engine sources carry, 4 bits per slot
                                   (PUSHCORE_IMPL_*_SHIFT); 0 = Auto (the shipped pick), n = the slot's n-th provider in
-                                  schema/auto/types.json order (eabi_settings.h kImplSlots); out of range = Auto */
+                                  schema/auto/types.json order (eabi_settings.h kImplSlots); out of range = Auto; with hudLock /
+                                  subtitleHold on Auto (2) a Veyra pick = Auto (only PushFPS's pass has the measured gate).
+                                  A Veyra HUD pick reports Veyra's state in hudLockState (pixels 0); a Veyra subtitle pick
+                                  reports subtitleHoldState 0 (the engine gives no state for it). pushcore_features2() IMPL_PICK */
     uint32_t extReserved[3];   /* zero */
     /* Appended (pushcore_features2() PUSHCORE_FEATURE2_NR_DIALS): every Neural Rendering value the engine takes, honoured
        only with PUSHCORE_EXT_NR_DIALS in extMask (and nr on); without the bit the engine defaults as before this block
@@ -612,10 +615,11 @@ typedef struct PushCoreSubmitTiming {
 #define PUSHCORE_FEATURE_FAST_START 8192u /* pushcore_prewarm / prewarm2 / prewarmRelease and PUSHCORE_FLAG_WARMUP_GPU_ONLY */
 PUSHCORE_API uint32_t pushcore_features(void); /* additive export; absent in older builds (= 0) */
 /* The SECOND feature word (pushcore_features() has no free bit left but 15, promised to the NR dials). Additive export;
-   absent in older builds (= 0). Bits in use: 0, 1. */
+   absent in older builds (= 0). Bits in use: 0-3. */
 #define PUSHCORE_FEATURE2_GRAIN 1u /* PushCoreSettings.grainRemoval / grainStrength (read and logged; the pass is not in yet) */
 #define PUSHCORE_FEATURE2_EABI 2u  /* PushCoreSettings.extMask block (PUSHCORE_EXT_*) and pushcore_settingsExtent() */
 #define PUSHCORE_FEATURE2_NR_DIALS 4u /* PushCoreSettings.nrIntensity .. nrModel (PUSHCORE_EXT_NR_DIALS) */
+#define PUSHCORE_FEATURE2_IMPL_PICK 8u /* PushCoreSettings.implPick (PUSHCORE_EXT_IMPL_PICK): an older core runs Auto's picks */
 PUSHCORE_API uint32_t pushcore_features2(void);
 /* Additive export (GetProcAddress; absent in older builds = nothing past PUSHCORE_SETTINGS_SIZE_GRAIN is read): the largest
    PushCoreSettings size this core reads; a field is honoured iff offsetof(field) + sizeof(field) <= this value. */

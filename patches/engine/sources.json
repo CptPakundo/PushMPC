@@ -10,6 +10,7 @@
     "candidates": "source -> files (implementation files only); native: the descriptor value that selects it (switch rows)",
     "choice": "switch rows: the choice type that holds the pick (schema/auto/types.json, the one home: its provider order, first = Auto's pick; each candidate names its provider as impl)",
     "pick": "patch, merged and ours rows: the candidate the engine patch carries",
+    "unknown": "a source's counterpart not mapped to a path yet (engine-watch does not see it)",
     "measuredOn": "upstream tags the evidence was taken on; reading = no measurement",
     "measure": "how a decision is made"
   },
@@ -32,7 +33,7 @@
     {"id": "subtitle.hold", "kind": "switch", "choice": "subtitle.hold",
      "candidates": {
        "veyra": {"impl": "veyra.subtitlehold", "native": "subtitleHold", "files": ["include/veyra/pipeline/SubtitleHold.h", "src/pipeline/SubtitleHold.cpp", "include/veyra/pipeline/SubtitleHoldRule.h", "shaders/PushOverlay*.hlsl"]},
-       "pushfps": {"impl": "pushfps.overlay", "native": "pushOverlay", "files": ["include/veyra/pipeline/PushOverlay.h", "include/veyra/pipeline/PushOverlayPass.h", "src/pipeline/PushOverlayPass.cpp", "include/veyra/pipeline/SubtitleHoldRule.h", "shaders/PushOverlay.hlsl", "shaders/PushOverlayCompose.hlsl", "shaders/PushOverlayFill.hlsl", "tests/unit/PushOverlayTests.cpp"]},
+       "pushfps": {"impl": "pushfps.overlay", "native": "pushOverlay", "files": ["include/veyra/pipeline/PushOverlay.h", "include/veyra/pipeline/PushOverlayPass.h", "src/pipeline/PushOverlayPass.cpp", "shaders/PushOverlay.hlsl", "shaders/PushOverlayCompose.hlsl", "shaders/PushOverlayFill.hlsl", "tests/unit/PushOverlayTests.cpp"], "unknown": "its subtitle rule header (not include/veyra/pipeline/SubtitleHoldRule.h, a Veyra file the patch replaces): no local PushFPS tree"},
        "pushmpc": {"files": ["tests/integration/PushOverlayGpuTests.cpp"]}},
      "measuredOn": {"veyra": "reading v2.2.3", "pushfps": "reading v4.5.8"}, "evidence": "D2: ours is a superset except Veyra's detection input", "measure": "judge.fg-truth on the subtitle band (synthetic subtitles) + anime sign clips for no-regression", "status": "stale"},
     {"id": "fg.rife", "kind": "switch", "choice": "fg.method",
@@ -59,7 +60,7 @@
     {"id": "nvof.session", "kind": "patch", "pick": "veyra",
      "candidates": {
        "veyra": {"files": ["include/veyra/ngx/NvOfSession.h", "src/ngx/NvOfSession.cpp", "src/ngx/NvOfSessionStub.cpp"]},
-       "pushfps": {"files": ["include/veyra/ngx/NvOfSession.h", "src/ngx/NvOfSession.cpp", "src/ngx/NvOfSessionStub.cpp"]}},
+       "pushfps": {"files": ["include/veyra/ngx/NvOfSession.h", "src/ngx/NvOfSession.cpp"], "unknown": "its stub (SRC-1 named src/ngx/NvOfSessionUnavailable.cpp, not re-checked; dropped by the patch): no local PushFPS tree"}},
      "measuredOn": {"veyra": "v2.2.3", "pushfps": "v4.5.8"}, "evidence": "D8: no behaviour change; builtWithSdk() kept", "measure": "capability line equal", "status": "decided"},
     {"id": "sr.resolve", "kind": "merged", "pick": "pushmpc",
      "candidates": {

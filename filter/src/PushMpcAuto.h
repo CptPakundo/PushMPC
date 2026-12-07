@@ -381,6 +381,7 @@ struct Gpu {
     // W3d: the loaded core takes Neural Rendering Auto's preset dials (pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS); false =
     // an older core: an Auto preset runs with the engine's default look and says so (Choice.nrCoreDials, NrFillCore)
     bool nrDials = true;
+    bool implPick = false;   // the loaded core takes PushCoreSettings.implPick (pushcore_features2 IMPL_PICK): a settings page greys engine source picks without it
     bool has(uint32_t cap) const { return (available >> cap) & 1u; }
     bool hw(uint32_t cap) const { return (hardware >> cap) & 1u; }
     bool nvidia() const { return family >= kRtx50 && family <= kGtx; }

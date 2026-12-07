@@ -119,27 +119,44 @@ LOGIC_MODULE(policy) {
     // is the one home of the order: the core's slot lists that type's providers in the file's order, and Auto (0, bit set or
     // absent) resolves to the first = the shipped pick (today: PushFPS lock, PushFPS overlay, PushFlow, PushFPS NIS)
     namespace ea = pushmpc::eabi;
+    // the row check: 0 = pass, else which check failed (1 type, 2 order, 3 first = today's pick, 4 resolve, 5 Auto gate)
+    auto rowFails = [](const Types& types, const ea::ImplSlot& slot, ea::Impl id, const char* autoPick, size_t count) -> int {
+        const Type* t = nullptr;
+        for (auto& x : types.types) if (x.id == slot.type) t = &x;
+        if (!t || t->kind != "choice") return 1;
+        std::vector<std::string> order;                              // the slot's providers as types.json orders them
+        for (auto& im : t->impls) for (auto* p : slot.providers) if (p && im.provider == p) order.push_back(p);
+        if (order.size() != count) return 2;
+        for (size_t i = 0; i < count; ++i) if (order[i] != slot.providers[i]) return 2;
+        if (std::string(slot.providers[0]) != autoPick) return 3;
+        PushCoreSettings s{}; s.extMask = PUSHCORE_EXT_IMPL_PICK; s.hudLock = s.subtitleHold = 1;
+        for (uint32_t v = 0; v <= 15; ++v) {                         // 0 and out of range = Auto; n = the n-th provider
+            s.implPick = v << slot.shift;
+            if (ea::Resolve(s, false, false, true).pick(id) != (v >= 1 && v <= count ? v - 1 : 0)) return 4;
+        }
+        s.extMask = 0; s.implPick = 2u << slot.shift;               // an older caller (bit absent): Auto
+        if (ea::Resolve(s, false, false, true).pick(id) != 0) return 4;
+        s.extMask = PUSHCORE_EXT_IMPL_PICK; s.hudLock = s.subtitleHold = 2;   // the setting on Auto: an ungated pick = Auto
+        for (uint32_t v = 1; v <= count; ++v) {
+            s.implPick = v << slot.shift;
+            if (ea::Resolve(s, false, false, true).pick(id) != (!slot.setting || slot.gated[v - 1] ? v - 1 : 0)) return 5;
+        }
+        return 0;
+    };
     struct Row { ea::Impl slot; const char* autoPick; uint8_t count; };
     const Row rows[] = {{ea::Impl::Hud, "pushfps.hudlock", 3}, {ea::Impl::Subtitle, "pushfps.overlay", 2},
                         {ea::Impl::Rife, "push.flow", 2}, {ea::Impl::Nis, "pushfps.nis", 2}};
     for (const Row& r : rows) {
         const ea::ImplSlot& slot = ea::kImplSlots[size_t(r.slot)];
-        const Type* t = nullptr;
-        for (auto& x : T.types) if (x.id == slot.type) t = &x;
-        CHECK(t && t->kind == "choice");
-        if (!t) continue;
-        std::vector<std::string> order;                              // the slot's providers as types.json orders them
-        for (auto& im : t->impls) for (auto* p : slot.providers) if (p && im.provider == p) order.push_back(p);
-        CHECK_EQ(order.size(), size_t(r.count));
-        for (size_t i = 0; i < order.size(); ++i) CHECK_EQ(order[i], std::string(slot.providers[i]));
-        CHECK_EQ(std::string(slot.providers[0]), std::string(r.autoPick));
-        PushCoreSettings s{}; s.extMask = PUSHCORE_EXT_IMPL_PICK;
-        for (uint32_t v = 0; v <= 15; ++v) {                         // 0 and out of range = Auto; n = the n-th provider
-            s.implPick = v << slot.shift;
-            CHECK_EQ(int(ea::Resolve(s, false, false, true).pick(r.slot)), int(v >= 1 && v <= r.count ? v - 1 : 0));
-        }
-        s.extMask = 0; s.implPick = 2u << slot.shift;               // an older caller (bit absent): Auto
-        CHECK_EQ(int(ea::Resolve(s, false, false, true).pick(r.slot)), 0);
+        CHECK_EQ(rowFails(T, slot, r.slot, r.autoPick, r.count), 0);
+        // sensitivity (each broken input fails for its own reason): types.json with the slot's first two providers swapped
+        // -> order; both the file and the code table swapped (order agrees) -> the first option is not today's pick
+        Types bad = T; ea::ImplSlot badSlot = slot;
+        for (auto& x : bad.types) if (x.id == slot.type) for (auto& im : x.impls)
+            im.provider = im.provider == slot.providers[0] ? slot.providers[1] : im.provider == slot.providers[1] ? slot.providers[0] : im.provider;
+        CHECK_EQ(rowFails(bad, slot, r.slot, r.autoPick, r.count), 2);
+        std::swap(badSlot.providers[0], badSlot.providers[1]);
+        CHECK_EQ(rowFails(bad, badSlot, r.slot, r.autoPick, r.count), 3);
     }
 }
 
