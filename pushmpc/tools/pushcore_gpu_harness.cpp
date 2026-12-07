@@ -317,6 +317,16 @@ int wmain(int argc, wchar_t** argv) {
     int sr = -1, fgOpt = -1, mult = -1;
     int fgLevelOpt = -1;   // P483: --fglevel N (>= 0): submit2 with a V2 clock (steady clock from the first submit) and fgLevel N; -1 = plain submit
     std::vector<std::pair<uint64_t, int>> fgLevelAt;   // P490: --fglevel-at "i:N,i:N": from source submit index i use fgLevel N (implies the submit2 path)
+    std::vector<std::pair<uint64_t, int>> multAt;   // CAD-2 --multiplier-at "i:k,i:k": after source i the run's settings with multiplier k, live
+    auto schedule = [](const std::wstring& v, std::vector<std::pair<uint64_t, int>>& out) {   // "i:N,i:N", sorted by i
+        for (size_t p0 = 0; p0 < v.size();) {
+            size_t p1 = v.find(L',', p0); if (p1 == std::wstring::npos) p1 = v.size();
+            const std::wstring e = v.substr(p0, p1 - p0); const size_t c = e.find(L':');
+            if (c != std::wstring::npos) out.emplace_back(uint64_t(_wtoi64(e.substr(0, c).c_str())), _wtoi(e.substr(c + 1).c_str()));
+            p0 = p1 + 1;
+        }
+        std::sort(out.begin(), out.end());
+    };
     uint32_t grayWidth = 0;
     // PushMPC's own settings instead of a chain session (--backend vfg|dlssg|pushflow|fsr|frc|nvof|xefg|vpl|none, --srmethod rtx|fsr|nis|xess|ivsr): the filter's route
     bool useSettings = false;
@@ -434,16 +444,8 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--fg") fgOpt = _wtoi(v.c_str());
         else if (k == L"--multiplier") mult = _wtoi(v.c_str());
         else if (k == L"--fglevel") fgLevelOpt = _wtoi(v.c_str());
-        else if (k == L"--fglevel-at") {
-            for (size_t p0 = 0; p0 < v.size();) {
-                size_t p1 = v.find(L',', p0); if (p1 == std::wstring::npos) p1 = v.size();
-                const std::wstring e = v.substr(p0, p1 - p0); const size_t c = e.find(L':');
-                if (c != std::wstring::npos) fgLevelAt.emplace_back(uint64_t(_wtoi64(e.substr(0, c).c_str())), _wtoi(e.substr(c + 1).c_str()));
-                p0 = p1 + 1;
-            }
-            std::sort(fgLevelAt.begin(), fgLevelAt.end());
-            if (!fgLevelAt.empty() && fgLevelOpt < 0) fgLevelOpt = fgLevelAt.front().second;
-        }
+        else if (k == L"--fglevel-at") { schedule(v, fgLevelAt); if (!fgLevelAt.empty() && fgLevelOpt < 0) fgLevelOpt = fgLevelAt.front().second; }
+        else if (k == L"--multiplier-at") schedule(v, multAt);
         else if (k == L"--warmup") warmup = unsigned(_wtoi(v.c_str()));
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
@@ -696,8 +698,8 @@ int wmain(int argc, wchar_t** argv) {
                 ? std::format(" dials intensity {} skin {} style {} mask {} residual {} temporal {} size {} model {}", ps.nrIntensity, ps.nrSkin, ps.nrStyle,
                               ps.nrAutoMask, ps.nrResidualTotal, ps.nrTemporal, ps.nrSize, ps.nrModel) : std::string());
     }
-    if (nrDialsAt && (!useSettings || !api->setSettings || !api->applySettings)) {
-        std::cout << "--nr-dials-at needs the settings route (--nr / --nr-dials / --backend) and a core with setSettings + applySettings\n";
+    if ((nrDialsAt || !multAt.empty()) && (!useSettings || !api->setSettings || !api->applySettings)) {
+        std::cout << "--nr-dials-at / --multiplier-at need the settings route (--nr / --nr-dials / --backend) and a core with setSettings + applySettings\n";
         return 1;
     }
     char err[1024]{};
@@ -1015,21 +1017,24 @@ int wmain(int argc, wchar_t** argv) {
             if (r == PUSHCORE_ERROR) { std::cout << "SUBMIT FAILED at " << submitted << ": " << api->lastError(core) << "\n"; failed = true; break; }
             if (r == PUSHCORE_OK) {
                 sourcePts.push_back(pts); perSource.push_back(0); ++submitted; nextDisc = false;
-                if (nrDialsAt && submitted == nrDialsAt) {   // TEST ONLY --nr-dials-at: the live settings path, once
+                // TEST ONLY --nr-dials-at / --multiplier-at: the live settings path (setSettings + applySettings, as a player), no reload after
+                auto applyLive = [&](const char* tag, const PushCoreSettings& s2, const std::string& what) {
+                    const uint64_t inside = pending();
+                    const auto t0 = Clock::now();
+                    const int rs = api->setSettings(core, &s2), ra = api->applySettings(core);
+                    std::cout << std::format("{} after source {}: {} frame(s) inside; setSettings {}, applySettings {} ({}) in {:.1f} ms; {}\n", tag, submitted, inside, rs, ra,
+                                             ra == PUSHCORE_OK ? "OK" : ra == PUSHCORE_NEEDS_REBUILD ? "NEEDS_REBUILD" : "ERROR", msBetween(t0, Clock::now()), what) << std::flush;
+                    if (ra == PUSHCORE_ERROR) std::cout << tag << " error: " << api->lastError(core) << "\n";
+                };
+                for (const auto& [at, k] : multAt) if (submitted == at) { PushCoreSettings s2 = ps; s2.multiplier = uint32_t(k); applyLive("MULTIPLIER-AT", s2, std::format("multiplier {}", k)); }
+                if (nrDialsAt && submitted == nrDialsAt) {
                     PushCoreSettings s2 = ps;
                     s2.nr = 1; s2.extMask |= PUSHCORE_EXT_NR_DIALS;
                     s2.nrIntensity = nrDialsAtSet.nrIntensity; s2.nrTone = nrDialsAtSet.nrTone; s2.nrStructure = nrDialsAtSet.nrStructure; s2.nrSkin = nrDialsAtSet.nrSkin;
                     s2.nrStyle = nrDialsAtSet.nrStyle; s2.nrAutoMask = nrDialsAtSet.nrAutoMask; s2.nrResidualTotal = nrDialsAtSet.nrResidualTotal;
                     s2.nrTemporal = nrDialsAtSet.nrTemporal; s2.nrSize = nrDialsAtSet.nrSize; s2.nrModel = nrDialsAtSet.nrModel;
-                    const uint64_t inside = pending();
-                    const auto t0 = Clock::now();
-                    const int rs = api->setSettings(core, &s2), ra = api->applySettings(core);
-                    std::cout << std::format("NR-DIALS-AT after source {}: {} frame(s) inside; setSettings {}, applySettings {} ({}) in {:.1f} ms; dials intensity {} tone {} structure {} "
-                                             "skin {} style {} mask {} residual {} temporal {} size {} model {}\n", submitted, inside, rs, ra,
-                                             ra == PUSHCORE_OK ? "OK" : ra == PUSHCORE_NEEDS_REBUILD ? "NEEDS_REBUILD" : "ERROR", msBetween(t0, Clock::now()),
-                                             s2.nrIntensity, s2.nrTone, s2.nrStructure, s2.nrSkin, s2.nrStyle, s2.nrAutoMask, s2.nrResidualTotal, s2.nrTemporal, s2.nrSize, s2.nrModel)
-                              << std::flush;
-                    if (ra == PUSHCORE_ERROR) std::cout << "NR-DIALS-AT error: " << api->lastError(core) << "\n";
+                    applyLive("NR-DIALS-AT", s2, std::format("dials intensity {} tone {} structure {} skin {} style {} mask {} residual {} temporal {} size {} model {}",
+                                                             s2.nrIntensity, s2.nrTone, s2.nrStructure, s2.nrSkin, s2.nrStyle, s2.nrAutoMask, s2.nrResidualTotal, s2.nrTemporal, s2.nrSize, s2.nrModel));
                 }
                 if (stepAt && stepMode && !stepDone && submitted == stepAt) { stepDone = true; if (!step()) { std::cout << "STEP FAILED: " << api->lastError(core) << "\n"; failed = true; break; } }
                 if (donor && submitted == twoGraphAt) {   // P294: the handover, as HandOverVideoSr runs it (release old, upgrade new, close old)
