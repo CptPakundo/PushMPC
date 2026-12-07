@@ -224,6 +224,17 @@ typedef struct PushCoreSettings {
     uint32_t hudProtect;       /* EXT_HUD_PROTECT: the engine's HUD protect 0 Off, 1 Center, 2 Regions (else Off) */
     int32_t videoDenoise;      /* EXT_VIDEO_DENOISE: the engine's video denoise 0 off, 1 on (its defaults) */
     uint32_t extReserved[4];   /* zero */
+    /* Appended (pushcore_features2() PUSHCORE_FEATURE2_NR_DIALS): every Neural Rendering value the engine takes, honoured
+       only with PUSHCORE_EXT_NR_DIALS in extMask (and nr on); without the bit the engine defaults as before this block
+       (bit-identical). A value outside the engine's range falls back to the engine default (logged), never a failed graph. */
+    float nrIntensity;         /* 0..1 (else 1) */
+    float nrSkin;              /* -1 (off) or 0..2 (else -1) */
+    float nrResidualTotal;     /* 0..5 (else 1) */
+    uint32_t nrStyle;          /* 0..2 (else 0) */
+    uint32_t nrAutoMask;       /* 0..1 (else 0) */
+    uint32_t nrTemporal;       /* 0 off, 1 on: the engine's motion-reprojected residual stabilization (else off) */
+    uint32_t nrSize;           /* the engine's NR size policy: PUSHCORE_NR_SIZE_* or 125..200 (manual percent + 100) (else Realtime) */
+    uint32_t nrModel;          /* 0 = model B (performance), 1 = model A (else B) */
 } PushCoreSettings;
 #define PUSHCORE_EXT_VFG_FLOW 1u
 #define PUSHCORE_EXT_VFG_HIGH_FLOW 2u
@@ -236,7 +247,11 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_EXT_FG_GUARDS 256u
 #define PUSHCORE_EXT_HUD_PROTECT 512u
 #define PUSHCORE_EXT_VIDEO_DENOISE 1024u
-#define PUSHCORE_EXT_ALL 2047u
+#define PUSHCORE_EXT_NR_DIALS 2048u
+#define PUSHCORE_EXT_ALL 4095u
+#define PUSHCORE_NR_SIZE_REALTIME 0u /* the engine's pipeline::NrSizePolicy numbering (static_assert in PushCoreGpu.cpp) */
+#define PUSHCORE_NR_SIZE_NATIVE 1u
+#define PUSHCORE_NR_SIZE_AUTO 6u
 #define PUSHCORE_GRAIN_STRENGTH_DEFAULT 0.8f
 #define PUSHCORE_HELD_FLASH_ONLY 3
 #define PUSHCORE_ANIM_FULL 0
@@ -259,6 +274,7 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_SETTINGS_SIZE_HUD_LOCK 120u /* ... up to hudLock (before the grain removal fields) */
 #define PUSHCORE_SETTINGS_SIZE_GRAIN 128u    /* ... up to grainStrength (= offset of extMask, the E-ABI block) */
 #define PUSHCORE_SETTINGS_SIZE_EABI 192u     /* ... up to extReserved */
+#define PUSHCORE_SETTINGS_SIZE_NR 224u       /* ... up to nrModel (the NR dials) */
 #define PUSHCORE_FG_VFG 0u         /* NVIDIA Video Effects frame generation (RTX 40/50; RTX 30 through VfgAmpereCompat) */
 #define PUSHCORE_FG_DLSSG 1u       /* NVIDIA DLSS frame generation, FidelityFX optical flow (RTX 40/50; RTX 30 unlocked) */
 #define PUSHCORE_FG_PUSHFLOW 2u    /* PushFlow (RIFE on DirectML), any DirectX 12 GPU, up to 4x (PUSHCORE_MAX_MULTIPLIER with PUSHCORE_FEATURE_PUSHFLOW16) */
@@ -591,6 +607,7 @@ PUSHCORE_API uint32_t pushcore_features(void); /* additive export; absent in old
    absent in older builds (= 0). Bits in use: 0, 1. */
 #define PUSHCORE_FEATURE2_GRAIN 1u /* PushCoreSettings.grainRemoval / grainStrength (read and logged; the pass is not in yet) */
 #define PUSHCORE_FEATURE2_EABI 2u  /* PushCoreSettings.extMask block (PUSHCORE_EXT_*) and pushcore_settingsExtent() */
+#define PUSHCORE_FEATURE2_NR_DIALS 4u /* PushCoreSettings.nrIntensity .. nrModel (PUSHCORE_EXT_NR_DIALS) */
 PUSHCORE_API uint32_t pushcore_features2(void);
 /* Additive export (GetProcAddress; absent in older builds = nothing past PUSHCORE_SETTINGS_SIZE_GRAIN is read): the largest
    PushCoreSettings size this core reads; a field is honoured iff offsetof(field) + sizeof(field) <= this value. */

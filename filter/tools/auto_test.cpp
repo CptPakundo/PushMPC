@@ -541,9 +541,9 @@ int main()
         }
         {   // P405 E-ABI: the extMask block (pushmpc/eabi_settings.h is the rule pushcore applies in buildFromPushMpc)
             namespace ea = pushmpc::eabi;
-            check(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN && sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_EABI
+            check(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN && offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI
                   && PUSHCORE_SETTINGS_SIZE_GRAIN == 128u && PUSHCORE_SETTINGS_SIZE_EABI == 192u
-                  && PUSHCORE_FEATURE2_EABI == 2u && (PUSHCORE_FEATURE2_EABI & PUSHCORE_FEATURE2_GRAIN) == 0 && PUSHCORE_EXT_ALL == 2047u,
+                  && PUSHCORE_FEATURE2_EABI == 2u && (PUSHCORE_FEATURE2_EABI & PUSHCORE_FEATURE2_GRAIN) == 0 && (PUSHCORE_EXT_ALL & 2047u) == 2047u,
                   L"E-ABI layout: block after grainStrength (128 -> 192 bytes), FEATURE2 bit 1, 11 EXT bits");
             // mask 0 (zero-init caller, or garbage in the fields): no engine field set, every value as today
             PushCoreSettings z{}; z.structSize = sizeof(PushCoreSettings);
@@ -554,7 +554,7 @@ int main()
             check(today(r0) && today(rj), L"E-ABI extMask 0: nothing applied, values as today (fields without their bit ignored)");
             // an older caller (struct up to the grain fields, or a partial block): its bits are dropped
             check(ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_GRAIN) == 0 && ea::ClampMask(PUSHCORE_EXT_ALL, PUSHCORE_SETTINGS_SIZE_HUD_LOCK) == 0
-                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == PUSHCORE_EXT_ALL
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_EABI) == (PUSHCORE_EXT_ALL & ~PUSHCORE_EXT_NR_DIALS)
                   && ea::ClampMask(PUSHCORE_EXT_ALL, uint32_t(offsetof(PushCoreSettings, vfgMixed))) == (PUSHCORE_EXT_VFG_FLOW | PUSHCORE_EXT_VFG_HIGH_FLOW),
                   L"E-ABI copy rule: a struct before the block = mask 0; a partial block keeps only the bits its size covers; unknown bits dropped");
             // each bit reaches its field
@@ -585,6 +585,60 @@ int main()
             check(!notRtx.smartSr && notRtx.deblurTier == 0 && (notRtx.mask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) == 0
                   && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5,
                   L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only");
+        }
+        {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
+            namespace ea = pushmpc::eabi;
+            check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u
+                  && PUSHCORE_EXT_NR_DIALS == 2048u && PUSHCORE_EXT_ALL == 4095u && PUSHCORE_FEATURE2_NR_DIALS == 4u
+                  && (PUSHCORE_FEATURE2_NR_DIALS & (PUSHCORE_FEATURE2_GRAIN | PUSHCORE_FEATURE2_EABI)) == 0
+                  && int(PUSHCORE_NR_SIZE_NATIVE) == kNrSizeNative && PUSHCORE_NR_SIZE_REALTIME == 0u,
+                  L"NR dials layout: 8 fields after extReserved (192 -> 224 bytes), EXT bit 2048 (all 4095), FEATURE2 bit 2; Native size = pm::kNrSizeNative = 1");
+            check(ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_EABI) == 0 && ea::ClampMask(PUSHCORE_EXT_NR_DIALS, PUSHCORE_SETTINGS_SIZE_NR - 4) == 0
+                  && ea::ClampMask(PUSHCORE_EXT_ALL | 0x80000000u, PUSHCORE_SETTINGS_SIZE_NR) == PUSHCORE_EXT_ALL,
+                  L"NR dials copy rule: a 192-byte (or partial) struct never turns the dials on; a full struct keeps every bit");
+            // a preset's dials as the filter will fill them (W3), through the helper
+            auto fill = [](const NrDials& d) {
+                PushCoreSettings p{}; p.structSize = sizeof(p); p.nr = 1; p.extMask = PUSHCORE_EXT_NR_DIALS;
+                p.nrIntensity = d.intensity; p.nrTone = d.tone; p.nrStructure = d.structure; p.nrSkin = d.skin; p.nrResidualTotal = d.residual;
+                p.nrStyle = uint32_t(d.style); p.nrAutoMask = uint32_t(d.autoMask); p.nrTemporal = d.temporal ? 1u : 0u; p.nrSize = uint32_t(d.size); p.nrModel = d.modelB ? 0u : 1u;
+                return p;
+            };
+            const NrPreset presets[] = { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum };
+            const wchar_t* names[] = { L"Subtle", L"Balanced", L"Transformative", L"Maximum" };
+            for (int i = 0; i < 4; ++i) {
+                const NrDials d = NrPresetDials(presets[i]);
+                const ea::NrResolved r = ea::ResolveNr(fill(d));
+                check(r.dials && r.bad == 0 && r.intensity == d.intensity && r.tone == d.tone && r.structure == d.structure && r.skin == d.skin
+                      && r.residual == d.residual && r.style == d.style && r.autoMask == d.autoMask && r.temporal == d.temporal && int(r.size) == d.size
+                      && r.performance == d.modelB && r.size == PUSHCORE_NR_SIZE_NATIVE && r.temporal && r.performance,
+                      L"NR dials known answer: the preset reaches the engine fields exactly (every dial; temporal on, Native, model B)", names[i]);
+            }
+            // extMask 0 (today's callers): tone / structure as before (0..1 else 1), every other engine value the default, whatever the new fields hold
+            PushCoreSettings o{}; o.structSize = sizeof(o); o.nr = 1; o.nrTone = 0.4f; o.nrStructure = 0.5f;
+            o.nrIntensity = 0.2f; o.nrSkin = 1.5f; o.nrResidualTotal = 3.0f; o.nrStyle = 2; o.nrAutoMask = 1; o.nrTemporal = 1; o.nrSize = 1; o.nrModel = 1;
+            PushCoreSettings o2 = o; o2.nrTone = 1.5f; o2.nrStructure = std::nanf("");
+            const ea::NrResolved q = ea::ResolveNr(o), q2 = ea::ResolveNr(o2);
+            auto defaults = [](const ea::NrResolved& r) { return !r.dials && r.bad == 0 && r.intensity == 1 && r.skin == -1 && r.residual == 1 && r.style == 0
+                && r.autoMask == 0 && !r.temporal && r.size == PUSHCORE_NR_SIZE_REALTIME && r.performance; };
+            check(defaults(q) && q.tone == 0.4f && q.structure == 0.5f && defaults(q2) && q2.tone == 1 && q2.structure == 1,
+                  L"NR dials extMask 0: tone/structure as before (1.5 / NaN -> 1), every other NR value the engine default (new fields ignored)");
+            // out of range per field: that field the engine default + its bad bit, the others kept, never a failure
+            auto bad = [&](auto set) { PushCoreSettings p = fill(NrPresetDials(NrPreset::Maximum)); set(p); return ea::ResolveNr(p); };
+            const ea::NrResolved b1 = bad([](PushCoreSettings& p) { p.nrIntensity = 1.5f; }), b1n = bad([](PushCoreSettings& p) { p.nrIntensity = std::nanf(""); });
+            const ea::NrResolved b2 = bad([](PushCoreSettings& p) { p.nrSkin = -0.5f; }), b2h = bad([](PushCoreSettings& p) { p.nrSkin = 2.5f; }), b2off = bad([](PushCoreSettings& p) { p.nrSkin = -1.0f; });
+            const ea::NrResolved b3 = bad([](PushCoreSettings& p) { p.nrResidualTotal = 5.5f; }), b3top = bad([](PushCoreSettings& p) { p.nrResidualTotal = 5.0f; });
+            const ea::NrResolved b4 = bad([](PushCoreSettings& p) { p.nrStyle = 3; }), b5 = bad([](PushCoreSettings& p) { p.nrAutoMask = 2; });
+            const ea::NrResolved b6 = bad([](PushCoreSettings& p) { p.nrTemporal = 2; }), b7 = bad([](PushCoreSettings& p) { p.nrSize = 7; });
+            const ea::NrResolved b7m = bad([](PushCoreSettings& p) { p.nrSize = 150; }), b7lo = bad([](PushCoreSettings& p) { p.nrSize = 124; }), b8 = bad([](PushCoreSettings& p) { p.nrModel = 2; });
+            const ea::NrResolved bt = bad([](PushCoreSettings& p) { p.nrTone = 2.0f; });
+            check(b1.bad == ea::NrBadIntensity && b1.intensity == 1 && b1.skin == 0.5f && b1n.bad == ea::NrBadIntensity && b1n.intensity == 1
+                  && b2.bad == ea::NrBadSkin && b2.skin == -1 && b2h.bad == ea::NrBadSkin && b2off.bad == 0 && b2off.skin == -1
+                  && b3.bad == ea::NrBadResidual && b3.residual == 1 && b3top.bad == 0 && b3top.residual == 5
+                  && b4.bad == ea::NrBadStyle && b4.style == 0 && b5.bad == ea::NrBadAutoMask && b5.autoMask == 0
+                  && b6.bad == ea::NrBadTemporal && !b6.temporal && b7.bad == ea::NrBadSize && b7.size == PUSHCORE_NR_SIZE_REALTIME
+                  && b7m.bad == 0 && b7m.size == 150 && b7lo.bad == ea::NrBadSize && b8.bad == ea::NrBadModel && b8.performance
+                  && bt.bad == 0 && bt.tone == 1 && bt.dials && b8.residual == 1.3f && b8.intensity == 1,
+                  L"NR dials out of range: each field falls back to its engine default with its bit (intensity 1.5/NaN, skin -0.5/2.5, residual 5.5, style 3, mask 2, temporal 2, size 7/124, model 2); edges -1 / 5 / 150 kept; tone 2 -> 1");
         }
         {   // NVIDIA VFG up to 16x (8x in the SDK multiplier mode, above in its timestep mode), the usual rules
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 }, low15{ 1920, 1040, 15.0, false, 0.5 };

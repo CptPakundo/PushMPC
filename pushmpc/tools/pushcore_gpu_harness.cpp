@@ -349,6 +349,22 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--record") { selfTestRecord = _wtoi(v.c_str()) != 0; continue; }
         if (k == L"--target") { ps.srTarget = v == L"1440p" ? PUSHCORE_SR_TARGET_1440P : v == L"5k" ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K; continue; }
         if (k == L"--cutguard") { ps.cutGuard = _wtoi(v.c_str()); continue; }
+        // Neural Rendering on the settings route: --nr 0|1; --nr-dials i,t,s,k,style,mask,res,temporal,size,model (intensity,
+        // tone, structure, skin, style, auto mask, residual total, temporal 0|1, NrSizePolicy number, model 0 B | 1 A) sets
+        // PUSHCORE_EXT_NR_DIALS (and NR on)
+        if (k == L"--nr") { useSettings = true; ps.nr = _wtoi(v.c_str()) != 0 ? 1 : 0; continue; }
+        if (k == L"--nr-dials") {
+            useSettings = true;
+            float f[10]{};
+            if (swscanf_s(v.c_str(), L"%f,%f,%f,%f,%f,%f,%f,%f,%f,%f", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7], &f[8], &f[9]) != 10) {
+                std::cout << "--nr-dials needs 10 comma-separated values: intensity,tone,structure,skin,style,mask,residual,temporal,size,model\n";
+                return 1;
+            }
+            ps.nr = 1; ps.extMask |= PUSHCORE_EXT_NR_DIALS;
+            ps.nrIntensity = f[0]; ps.nrTone = f[1]; ps.nrStructure = f[2]; ps.nrSkin = f[3]; ps.nrStyle = uint32_t(int(f[4])); ps.nrAutoMask = uint32_t(int(f[5]));
+            ps.nrResidualTotal = f[6]; ps.nrTemporal = uint32_t(int(f[7])); ps.nrSize = uint32_t(int(f[8])); ps.nrModel = uint32_t(int(f[9]));
+            continue;
+        }
         // test switches (settings route): deband, the RTX VSR model family, the SR output height
         if (k == L"--deband") {
             useSettings = true;
@@ -640,7 +656,8 @@ int wmain(int argc, wchar_t** argv) {
         // TEST ONLY: PUSHMPC_TEST_EXT_MASK = PushCoreSettings.extMask (decimal or 0x hex) with fixed non-default E-ABI values,
         // so each switch can be traced to its engine field in the core log. Unset = the block stays zero (mask 0).
         if (const char* e = std::getenv("PUSHMPC_TEST_EXT_MASK"); e && *e) {
-            ps.extMask = uint32_t(std::strtoul(e, nullptr, 0));
+            // the NR dials bit only from --nr-dials (a mask like 0xfff must not turn them on with zero values)
+            ps.extMask = (ps.extMask & PUSHCORE_EXT_NR_DIALS) | (uint32_t(std::strtoul(e, nullptr, 0)) & ~PUSHCORE_EXT_NR_DIALS);
             ps.vfgFlowRes = 1080; ps.vfgHighFlowRes = 384; ps.vfgMixed = 3; ps.vsrStrength = 50; ps.smartSr = 1; ps.deblur = 2;
             ps.fsrSharpness = 80; ps.nisSharpness = 70; ps.fgGuards = 3; ps.hudProtect = 1; ps.videoDenoise = 1;
             std::cout << std::format("TEST ONLY PUSHMPC_TEST_EXT_MASK: extMask {:#x} (flow 1080, high 384, mixed 3, VSR 50, smart 1, deblur 2, RCAS 80, NIS 70, "
@@ -649,6 +666,10 @@ int wmain(int argc, wchar_t** argv) {
         cfg.settings = &ps; cfg.dataDir = L""; cfg.sr = cfg.fg = cfg.multiplier = -1;
         std::cout << std::format("settings: backend {} x{} quality/tier {} SR {} (method {}, level {}) cut guard {} subtitle hold {} hud lock {}\n", ps.fgBackend, ps.multiplier,
                                  ps.vfgQuality, ps.sr, ps.srMethod, ps.srQuality, ps.cutGuard, ps.subtitleHold, ps.hudLock);
+        if (ps.nr)
+            std::cout << std::format("settings: NR on tone {} structure {}{}\n", ps.nrTone, ps.nrStructure, (ps.extMask & PUSHCORE_EXT_NR_DIALS)
+                ? std::format(" dials intensity {} skin {} style {} mask {} residual {} temporal {} size {} model {}", ps.nrIntensity, ps.nrSkin, ps.nrStyle,
+                              ps.nrAutoMask, ps.nrResidualTotal, ps.nrTemporal, ps.nrSize, ps.nrModel) : std::string());
     }
     char err[1024]{};
     const auto openStart = Clock::now();
