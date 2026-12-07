@@ -19,6 +19,7 @@
     { "id": "runtime", "kind": "fetched", "folder": "runtime", "rollback": "previous/runtime", "requires": [], "variant": "vendor", "install": "required", "check": "runtime-load", "signature": "release", "experimental": false },
     { "id": "core", "kind": "built", "folder": "core", "rollback": "previous/core", "requires": ["runtime"], "variant": "none", "install": "required", "check": "core-startup", "signature": "release", "experimental": false },
     { "id": "filter", "kind": "built", "folder": "filter", "rollback": "previous/filter", "requires": ["core"], "variant": "none", "install": "required", "check": "filter-register", "signature": "release", "experimental": false },
-    { "id": "plexnative", "kind": "built", "folder": "plexnative", "rollback": "previous/plexnative", "requires": [], "variant": "none", "install": "if-present", "check": "none", "signature": "release", "experimental": false }
+    { "id": "plexnative", "kind": "built", "folder": "plexnative", "rollback": "previous/plexnative", "requires": [], "variant": "none", "install": "if-present", "check": "none", "signature": "release", "experimental": false },
+    { "id": "vsplugin", "kind": "built", "folder": "vsplugin", "rollback": "previous/vsplugin", "requires": [], "variant": "none", "install": "if-present", "check": "none", "signature": "release", "experimental": false }
   ]
 }

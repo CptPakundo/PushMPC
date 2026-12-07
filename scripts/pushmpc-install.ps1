@@ -2258,8 +2258,8 @@ function Install-MpvRoute($state) {
     $new = Read-Manifest $src
     $diff = Get-ComponentDifference (Join-Path $InstallDir 'vsplugin') $src
     if (-not $diff) { Info "vsplugin $($new.kv['version']) is already installed (every file matches this setup's)" }
-    elseif (Swap-Component 'vsplugin' $src) { Info "vsplugin $($new.kv['version']) installed" }
-    else { Warn 'vsplugin is in use (close mpv / SMPlayer): the mpv route is not updated'; return }
+    elseif ((Invoke-UpdaterApply @([pscustomobject]@{ name = 'vsplugin'; version = $new.kv['version']; staging = $src })) -eq 2) { Warn "$UpdMessage The mpv route is set up then."; return }
+    else { Info "vsplugin $($new.kv['version']) installed" }
     $rt = Get-VapourSynthRuntime
     if (-not $rt) { Warn 'mpv route: mpv.conf / smplayer.ini not changed until the VapourSynth runtime is there (mpv would fail to load the filter).'; return }
     $smRunning = -not $DryRun -and @(Get-Process -Name 'smplayer' -ErrorAction SilentlyContinue).Count
@@ -3140,7 +3140,7 @@ function Install-CaptureRoute($state, [string[]]$players) {
     if (-not $DryRun) { Set-StateValue $state 'capture' ($players -join ', ') }
 }
 
-# ------------------------------------------------------------------------------------------------ swap (install, update, vsplugin)
+# ------------------------------------------------------------------------------------------------ swap (install's filter, core and runtime)
 # Replaces $InstallDir\<name> with $src; the old one goes to previous\<name> (rollback). False = held by MPC-HC.
 function Swap-Component([string]$name, [string]$src) {
     $dst = Join-Path $InstallDir $name
@@ -3167,7 +3167,7 @@ function Swap-Component([string]$name, [string]$src) {
     return $true
 }
 
-# apply-pending and rollback: PushMpcUpdater.exe --apply installs pending.json's entries (every file's SHA-256, the swap
+# update, apply-pending, rollback and the mpv route's vsplugin: PushMpcUpdater.exe --apply installs pending.json's entries (every file's SHA-256, the swap
 # in unit order, the self-tests, rollback on failure). It moves each staged folder, so one outside staging\ is copied
 # there first. Returns its exit code: 0 installed, 2 in use or not yet (pending.json stays), else failed (Fail).
 function Invoke-UpdaterApply([object[]]$entries) {
@@ -3252,6 +3252,8 @@ switch ($Action) {
             if (-not (Swap-Component $n (Join-Path $StageDir $n))) { Fail "$n is in use: close MPC-HC first." }
             Info "$n $($new.kv['version']) installed (previous kept for rollback)"
         }
+        $upd = Join-Path $InstallDir 'filter\PushMpcUpdater.exe'; $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
+        if ((Test-Path $upd) -and -not $DryRun) { Copy-Item $upd $rootUpd -Force }   # before the mpv route: its apply runs this one
         Progress 92 'Registering the filter'
         Step 'Registering the filter (per user)'
         Register-Filter (Join-Path $InstallDir 'filter\PushMpcFilter.ax')
@@ -3299,17 +3301,14 @@ switch ($Action) {
         # player closes) and, ONLY while automatic updates are on, the logon task \PushMPC\Apply pending update (installs a
         # downloaded update when MPC-HC is not running). "--sync-task" registers or removes it from the setting; Setup and
         # the settings page call it again whenever the setting is written.
-        $upd = Join-Path $InstallDir 'filter\PushMpcUpdater.exe'
         if (Test-Path $upd) {
             Progress 97 'Setting up updates'
-            $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
             if ($DryRun) { Dry "would copy $upd to $rootUpd and register the logon task \PushMPC\Apply pending update when automatic updates are on" }
             else {
-                Copy-Item $upd $rootUpd -Force
                 if ($NoTask) { Info 'Logon task skipped (-NoTask)' }
                 else {
-                    $auto = (Get-ItemProperty 'HKCU:\Software\PushMPC\Update' -Name Enabled -ErrorAction SilentlyContinue).Enabled -ne 0
-                    $p = Start-Process -FilePath $rootUpd -ArgumentList @('--sync-task', '--install-dir', "`"$InstallDir`"") -Wait -PassThru -WindowStyle Hidden
+                    $auto = (Get-ItemProperty $UpdKey -Name Enabled -ErrorAction SilentlyContinue).Enabled -ne 0
+                    $p = Start-Process -FilePath $rootUpd -ArgumentList @('--sync-task', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") -Wait -PassThru -WindowStyle Hidden
                     if ($p.ExitCode -ne 0) { Warn "The logon task could not be set up (exit $($p.ExitCode)); updates still install when the filter next checks." }
                     elseif ($auto) { Info 'Updates: PushMpcUpdater.exe and the logon task \PushMPC\Apply pending update (automatic updates are on)' }
                     else { Info 'Updates: PushMpcUpdater.exe; automatic updates are off, so no logon task' }
@@ -3364,8 +3363,7 @@ switch ($Action) {
                 Info "runtime: $curVer -> $($c.version) (Veyra's package $($pkg.Asset))"
                 $src = Prepare-Runtime $pkg
                 if (-not $src) { continue }   # dry run
-                if (Swap-Component 'runtime' $src) { if ($src -like (Join-Path $InstallDir 'staging\*')) { Remove-Item $src -Recurse -Force }; Info "runtime $($c.version) installed (previous kept for rollback)" }
-                else { $pending += [pscustomobject]@{ name = 'runtime'; version = $c.version; staging = $src } }
+                $pending += [pscustomobject]@{ name = 'runtime'; version = $c.version; staging = $src; release = "$($rel.release)" }
                 continue
             }
             if ($curVer -eq $c.version) {
@@ -3393,15 +3391,15 @@ switch ($Action) {
             $bad = Test-ComponentFiles $staging -Hash
             if ($bad) { Fail "$($c.name) package check failed: $bad" }
             if ($c.manifestSha256 -and (Get-Sha256 (Join-Path $staging 'manifest.txt')) -ine $c.manifestSha256) { Fail "$($c.name) package: its manifest.txt does not match manifestSha256 in the release manifest." }
-            if (Swap-Component $c.name $staging) { Remove-Item $staging -Recurse -Force; Info "$($c.name) $($c.version) installed (previous kept for rollback)"; if ($c.name -eq 'plexnative') { $plexNew = $true } }
-            else { $pending += [pscustomobject]@{ name = $c.name; version = $c.version; staging = $staging } }
+            $pending += [pscustomobject]@{ name = $c.name; version = $c.version; staging = $staging; release = "$($rel.release)" }
+            $plexNew = $plexNew -or $c.name -eq 'plexnative'
         }
+        # every staged unit in one --apply (all or nothing; exit 2: pending.json stays until the holder closes)
+        if (-not $pending.Count) { break }
+        $rc = Invoke-UpdaterApply $pending
+        if ($rc -eq 2) { Warn $UpdMessage } elseif ($rc -eq 0) { Info $UpdMessage }
         # new proxy files: "recheck" puts them into Plex the next time a PushMPC player starts (it sees the new build)
-        if ($plexNew -and -not $DryRun) { Info 'Plex: the new proxy files go into Plex the next time a PushMPC player starts' }
-        if ($pending.Count -and -not $DryRun) {
-            $pending | ConvertTo-Json | Set-Content (Join-Path $InstallDir 'pending.json') -Encoding UTF8
-            Warn "Staged until MPC-HC closes: $(($pending | ForEach-Object name) -join ', '). Run apply-pending then (a later version does it automatically)."
-        }
+        if ($plexNew -and $rc -eq 0) { Info 'Plex: the new proxy files go into Plex the next time a PushMPC player starts' }
     }
 
     'apply-pending' {

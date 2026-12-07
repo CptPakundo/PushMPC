@@ -1,7 +1,7 @@
 # The updater's one end-to-end check (on demand and at release; not on every push). It runs the real updater exe against a
 # throwaway install and local feeds: download, swap, the real checks (child process, LoadLibrary) on two stub DLLs, rollback,
 # the failure record and the status. The module contract (tests/contract) covers the plan/apply logic on fakes; this covers
-# the Windows glue it cannot; row d goes through the installer script (apply-pending, then a rollback refused while a
+# the Windows glue it cannot; row d goes through the installer script (update, then a rollback refused while a
 # process holds core, then done; its test root PUSHMPC_TEST_REGKEY, -NoRegister). Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 #   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder]      exit 0 = every case passed
@@ -9,6 +9,7 @@ import ctypes, hashlib, json, os, shutil, subprocess, sys, tempfile, zipfile
 EXE = os.path.abspath(sys.argv[1])
 WORK = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else os.path.join(tempfile.gettempdir(), 'pushmpc-updater-e2e'))
 INS, STUBS, KEY = os.path.join(WORK, 'install'), os.path.join(WORK, 'stubs'), r'Software\PushMPC-E2E-Sandbox\Update'
+APPS = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC'   # read only: written by the updater unless --no-register
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stubs')
 REPO = os.path.abspath(os.path.join(SRC, '..', '..', '..'))
 ctypes.windll.kernel32.SetErrorMode(0x8003)   # no error boxes for us or the updater's children
@@ -69,14 +70,14 @@ def script(*a):   # the installer script against the sandbox (its updater key fo
                            *a, '-InstallDir', INS, '-NoRegister'], env=dict(os.environ, PUSHMPC_TEST_REGKEY='HKCU:\\' + KEY.rsplit('\\', 1)[0]),
                           capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
 
-def reg(sub=''):
-    r = subprocess.run(['reg', 'query', 'HKCU\\' + KEY + sub], capture_output=True, text=True).stdout
+def reg(sub='', key=KEY):
+    r = subprocess.run(['reg', 'query', 'HKCU\\' + key + sub], capture_output=True, text=True).stdout
     return {l.split()[0]: l.split(None, 2)[2] if len(l.split()) > 2 else '' for l in r.splitlines()[1:] if l.startswith('    ')}
 
 def expect(case, what, ok):
     print(f'{case} {"ok  " if ok else "FAIL"} {what}'); ok or fails.append(f'{case}: {what}')
 
-# release, units, bad unit, mode (tamper: flip a staged byte; script: apply via the script), apply exit, unit versions after, status words, Failed units, log words
+# release, units, bad unit, mode (tamper: flip a staged byte; script: the script's update, download and apply), apply exit, unit versions after, status words, Failed units, log words
 CASES = [
     ('a', '1.1.0', ('core', 'filter', 'plexnative'), None, '', 0, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.1.0'},
      ['Updated to PushMPC 1.1.0'], set(), ['installed core 1.1.0', 'installed filter 1.1.0', 'installed plexnative 1.1.0']),
@@ -102,14 +103,17 @@ try:
     shutil.copy(EXE, INS)   # an install has it at its root (the script runs that one)
     for case, ver, units, bad, mode, rc, after, status, failed, logs in CASES:
         fd = feed(ver, units, bad)
-        expect(case, 'download exit 0', upd('--download', fd) == 0)
-        pj = os.path.join(INS, 'pending.json'); write(pj, b'\xef\xbb\xbf' + open(pj, 'rb').read())   # with a BOM, as the script's update writes it
+        if mode != 'script': expect(case, 'download exit 0', upd('--download', fd) == 0)
+        pj = os.path.join(INS, 'pending.json')
         pkg = os.path.join(INS, 'download', 'plexnative-cache.bin'); write(pkg, b'cache')
         subprocess.run(['reg', 'add', 'HKCU\\' + KEY + r'\Failed', '/v', 'plexnative', '/d', 'stale', '/f'], capture_output=True)
         if mode == 'tamper':
             st = os.path.join(INS, 'staging', f'plexnative-{ver}', 'unit.txt'); b = bytearray(open(st, 'rb').read()); b[0] ^= 1; write(st, bytes(b))
-        before, log0 = tree(), os.path.getsize(os.path.join(INS, 'logs', 'updater.log'))
-        expect(case, f'apply exit {rc}', (script('apply-pending').returncode if mode == 'script' else upd('--apply', fd)) == rc)
+        before, log0, apps0 = tree(), os.path.getsize(os.path.join(INS, 'logs', 'updater.log')), reg(key=APPS)
+        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned') if mode == 'script' else None
+        expect(case, f'apply exit {rc}', (r.returncode if r else upd('--apply', fd)) == rc)
+        if r and 'DisplayName' not in apps0: print(f'{case} NOT ASSERTED --no-register (no Apps entry in this hive)')
+        elif r: expect(case, '-NoRegister reached the updater: the Apps entry kept its version and size', reg(key=APPS) == apps0)
         log = open(os.path.join(INS, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read()[log0:]
         vers = {u: open(os.path.join(INS, u, 'unit.txt')).read().split()[1] for u in after}
         expect(case, f'units {after}', vers == after)
