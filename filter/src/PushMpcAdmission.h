@@ -1289,7 +1289,9 @@ struct AdmRec {
 };
 // S2a-2: Decide's inputs as the tick's real Decide call saw them (-1 = not reached this tick: an early exit)
 inline constexpr int kDecIn = 16;
-constexpr const char* kDecInNames = "set_serial,cap,src_w,src_h,src_fps,src_hdr,src_class,disp_hz,disp_w,disp_h,disp_hdr,disp_vrr,learn_session,cost_ms,budget_ms,out_mult";
+// P324: from this many admission windows in a row with the core lock busy, a window is judged from the delivery counts
+// with the last locked window's swap state (the filter's delivery thread and the replay classifier read this one value)
+inline constexpr int kAdmBusyJudgeAfter = 3;
 constexpr const char* kAdmRecTail =
     "ev,flags,swap_age_ms,lock,grace_in,hist_n_in,good_in,lad_word,lad_level,rung2_on,half_on,cap,pending,pending_ms,half_dead,half_retrips,ms_since_half_up,"
     "lifted_cap,cost_pending,cost_pending_ms,cost_ask,cost_taken,cost_dead,lower_dead,lower_fails,lower_retry_ms,dead_fails,dead_retry_ms,cost_held,"

@@ -1,7 +1,7 @@
 // pm::step trace reader: one line of the admission's per-window CSV (filter-adm-<pid>.csv, 51 columns, header
 // pm::kAdmCsvHeader in the filter) -> the facts it holds, the state the window left behind, and the recorded action.
 // S2a: a record line carries the tail pm::kAdmRecTail after scr_unknown (TraceRec; ev win | plan); old lines read as before.
-// S2a-2: a plan row may add Decide's inputs after scr_hist (pm::kDecInNames, kTraceDecColumns values; TraceRec::dec).
+// S2a-2: a plan row may add Decide's inputs after scr_hist (the last 16 names of pm::kAdmRecTail, kTraceDecColumns values; TraceRec::dec).
 // Strict: a malformed field rejects the whole row with a reason; the header line (repeated when runs append) is no row.
 // Plain C++17, no I/O: the caller reads the file.
 #pragma once

@@ -44,7 +44,7 @@ Verdict Classify(const TraceRow& r, const TraceRow* prev, int graceAbove = 0, in
     if (r.w.mult < 2) return { Cls::NotJudged };
     const pm::step::TraceRec& x = r.rec; const bool rec = x.has && (x.flags & pm::kRecCtl);
     if (rec && (!(x.flags & pm::kRecAdmOn) || (x.flags & pm::kRecReloading) || !(x.flags & pm::kRecActive))) return { Cls::NotJudged };
-    if (rec && x.lock == 0 && busyRun < 3) return busyRun < 0 ? Verdict{ Cls::Undetermined, "busy run (chain start)" } : Verdict{ Cls::LeftOut };   // kAdmBusyJudgeAfter 3
+    if (rec && x.lock == 0 && busyRun < pm::kAdmBusyJudgeAfter) return busyRun < 0 ? Verdict{ Cls::Undetermined, "busy run (chain start)" } : Verdict{ Cls::LeftOut };
     if (rec && ((x.flags & pm::kRecFlushed) || !(x.flags & pm::kRecRunning))) return { Cls::NotJudged };
     // never recorded on an old line: admission on / reloading / active, flush or rate change, running, a lost store (new graph)
     if (!rec && Recorded(r) == Cls::NotJudged) return { Cls::Undetermined, "mode flags / flush / running / new-graph event" };

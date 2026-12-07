@@ -3270,9 +3270,7 @@ private:
     pm::AdmWin m_admHist[4] = {};
     int m_admHistN = 0, m_admGood = 0, m_admChanges = 0;
     int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_reloading ? pm::kRecReloading : 0) | (m_mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0); }   // S2a
-    // P324: admission windows in a row whose try-lock of m_coreLock failed; from kAdmBusyJudgeAfter on the window is
-    // judged from the delivery counts with the last locked window's swap state (delivery thread only)
-    static constexpr int kAdmBusyJudgeAfter = 3;
+    // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::kAdmBusyJudgeAfter, delivery thread only)
     int m_admBusyRun = 0;
     bool m_admLastSwapOpen = false, m_admLastOldAttached = false;
     // P343 (trace only): the cost figures of the last window that had the lock (the busy-lock fallback's trace names them)
@@ -5925,16 +5923,16 @@ void CPushMpcFilter::AdmissionTick()
             // with the ladder epoch this tick read (a new graph since then = another epoch = not used)
             m_halfStatsOk = statsOk; m_halfHandover = oldAttached; m_halfStatsEpoch = pm::LadderUnpack(m_ladSeen).epoch;
             m_halfLiveMax = pm::LadderLiveMultMax(statsOk, st.structSize, PUSHCORE_STATS_SIZE_LIVE_MULT, st.liveMultiplierMax);
-        } else if (++m_admBusyRun < kAdmBusyJudgeAfter) {
+        } else if (++m_admBusyRun < pm::kAdmBusyJudgeAfter) {
             trace("skipped: the core lock was busy (this window is lost)", 1); return;
         } else {
-            // P324: the lock stayed busy for kAdmBusyJudgeAfter windows in a row (a graph thread blocked in a stage):
+            // P324: the lock stayed busy for pm::kAdmBusyJudgeAfter windows in a row (a graph thread blocked in a stage):
             // judged from this thread's own counts (late, dropped) without pushcore's costs, with the swap state from
             // the last window that had the lock, so a step-down is never lost for whole seconds while frames are late
             swapOpen = m_admLastSwapOpen; swapMs = swapOpen && m_admLastSwapQpc ? QpcMs(q - m_admLastSwapQpc) : -1;
             oldAttached = m_admLastOldAttached;
             st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false;
-            if (m_admBusyRun == kAdmBusyJudgeAfter) Log(std::format("FG admission: the core lock was busy for {} windows in a row; judging from the delivery counts (no cost figures) until it frees", m_admBusyRun));
+            if (m_admBusyRun == pm::kAdmBusyJudgeAfter) Log(std::format("FG admission: the core lock was busy for {} windows in a row; judging from the delivery counts (no cost figures) until it frees", m_admBusyRun));
             // P351 (orchestrator decision; PushMpcAdmission.h BusyLockSwapExcuse): the swap excuse may apply only when the
             // swap's live flags (trace atomics, set without the lock) say a swap is open now, before its handover, with the
             // last locked cost figures at most 1 s old; otherwise unchanged (no excuse: real lateness keeps counting). Only
@@ -7621,7 +7619,7 @@ void CPushMpcFilter::AutoLoop()
             // the plan's FG quality was costed for the anime upscaler: it stays as it runs too (no new pairing of the two)
             next.vfgQuality = cur.vfgQuality; next.fgTier = cur.fgTier; next.fgLite = cur.fgLite;
             c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(cur.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (cur.fgLite ? pm::kDlssgLiteQ : 0) : int(cur.vfgQuality);
-            if (!m_capKeepLogged) { m_capKeepLogged = true; recTag(pm::kActKept), Log(std::format("Auto: delivery cap {}x still in force: the upscaler stays as it runs (no switch to the anime upscaler at {}x for now) [P464]", s.autoCap, cur.multiplier)); }
+            recTag(pm::kActKept); if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: the upscaler stays as it runs (no switch to the anime upscaler at {}x for now) [P464]", s.autoCap, cur.multiplier)); }
         }
         if (m_capKeepFor && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr == cur.sr && next.srMethod == cur.srMethod) {
             bool held = false;
@@ -7631,7 +7629,7 @@ void CPushMpcFilter::AutoLoop()
             if (next.sr && next.srQuality > cur.srQuality) { next.srQuality = cur.srQuality; c.srLevel = int(cur.srQuality); held = true; }
             if (held) {
                 c.fgQuality = c.fgMethod == pm::FgMethod::PushFlow ? int(next.fgTier) : c.fgMethod == pm::FgMethod::Dlssg ? (next.fgLite ? pm::kDlssgLiteQ : 0) : int(next.vfgQuality);
-                if (!m_capKeepLogged) { m_capKeepLogged = true; recTag(pm::kActKept), Log(std::format("Auto: delivery cap {}x still in force: no FG quality / VSR level raise at {}x for now [P461]", s.autoCap, cur.multiplier)); }
+                recTag(pm::kActKept); if (!m_capKeepLogged) { m_capKeepLogged = true; Log(std::format("Auto: delivery cap {}x still in force: no FG quality / VSR level raise at {}x for now [P461]", s.autoCap, cur.multiplier)); }
             }
         }
         // P461: a cap that just tightened lowers the multiplier alone (live, liveMultiplierOk): same method and upscaler,
@@ -7694,7 +7692,7 @@ void CPushMpcFilter::AutoLoop()
         // until then nothing is taken and the measured-cost path's pacing applies. An input change still decides at once.
         if (const bool dwellOk = m_routeDwell.Settled(rw.Counted(), QpcMs(q));
             !dwellOk && !inputs && (routeKind == pm::RouteSeen::Due::Switch || routeKind == pm::RouteSeen::Due::Gone)) {
-            if (!m_routeDwellLogged) { m_routeDwellLogged = true; recTag(pm::kActRouteDwell), Log(std::format("Auto: held-frame route {} {:.1f} s ago: counted for Auto after {:.0f} s in that state [P583]", rw.Counted() ? "armed" : "disarmed", (QpcMs(q) - m_routeDwell.sinceMs) / 1000.0, pm::kRouteDwellMs / 1000.0)); }
+            recTag(pm::kActRouteDwell); if (!m_routeDwellLogged) { m_routeDwellLogged = true; Log(std::format("Auto: held-frame route {} {:.1f} s ago: counted for Auto after {:.0f} s in that state [P583]", rw.Counted() ? "armed" : "disarmed", (QpcMs(q) - m_routeDwell.sinceMs) / 1000.0, pm::kRouteDwellMs / 1000.0)); }
             routeKind = pm::RouteSeen::Due::None;
         } else if (dwellOk) m_routeDwellLogged = false;
         const bool routeCounted = rw.Counted();
