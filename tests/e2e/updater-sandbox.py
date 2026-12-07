@@ -75,10 +75,10 @@ CASES = [
     ('a', '1.1.0', ('core', 'filter', 'plexnative'), None, False, 0, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.1.0'},
      ['Updated to PushMPC 1.1.0'], set(), ['installed core 1.1.0', 'installed filter 1.1.0', 'installed plexnative 1.1.0']),
     ('b', '1.2.0', ('core', 'filter', 'plexnative'), 'filter', False, 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
-     ['self-test 13', 'previous version of filter and core was restored', 'plexnative 1.2.0 stayed installed'], {'core', 'filter'},
+     ['self-test 13', 'previous version of core and filter was restored', 'plexnative 1.2.0 stayed installed'], {'core', 'filter'},
      ['rolled back filter', 'rolled back core', 'installed plexnative 1.2.0']),
     ('c', '1.3.0', ('core', 'plexnative'), None, True, 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
-     ['incomplete (unit.txt)'], {'core', 'filter'}, []),
+     ['incomplete (unit.txt)'], {'core', 'filter', 'plexnative'}, []),
 ]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
 subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
@@ -106,9 +106,9 @@ try:
         expect(case, 'pending.json gone', not os.path.exists(os.path.join(INS, 'pending.json')))
         msg = reg().get('Message', '')
         expect(case, f'status names {status}: "{msg}"', all(s in msg for s in status))
-        expect(case, f'Failed = {sorted(failed) or "none"}', set(reg(r'\Failed')) - ({'plexnative'} if tamper else set()) == failed)
+        expect(case, f'Failed = {sorted(failed) or "none"}', set(reg(r'\Failed')) == failed)
         expect(case, f'log has {logs}', all(l in log for l in logs))
-        if tamper: expect(case, 'install unchanged across apply', tree() == before)
+        if tamper: expect(case, 'nothing changed: install, stale Failed value, package', tree() == before and os.path.exists(pkg))
         else: expect(case, 'staying units: Failed value cleared, package cleaned', 'plexnative' not in reg(r'\Failed') and not os.path.exists(pkg))
         if bad:
             upd('--check', fd); expect(case, 'recheck holds the blamed set', 'waiting for a newer release' in reg().get('Message', ''))

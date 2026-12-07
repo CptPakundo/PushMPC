@@ -788,9 +788,8 @@ int Apply() {
     if (res.outcome == update::Outcome::Retry) { SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + why + L" " + unit + L"); it is tried again later.", &rv); return 2; }
     // one per-unit step for every staged unit that stays swapped in (all of them on Done, the unblamed ones after a rollback)
     std::wstring kept, restored;
-    for (int i : res.rolledBack) restored += (restored.empty() ? L"" : L" and ") + Widen(kUnits[i].id);
     for (auto& s : staged) {
-        if (std::find(res.rolledBack.begin(), res.rolledBack.end(), s.row) != res.rolledBack.end()) continue;
+        if (std::find(res.rolledBack.begin(), res.rolledBack.end(), s.row) != res.rolledBack.end()) { restored += (restored.empty() ? L"" : L" and ") + Widen(kUnits[s.row].id); continue; }
         const cl::Row& r = kUnits[s.row];
         const std::wstring dir = UnitDir(r);
         kept += (kept.empty() ? L"" : L" and ") + Widen(r.id) + (res.outcome == update::Outcome::RolledBack ? L" " + Widen(s.version) : L"");
