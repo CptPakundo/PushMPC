@@ -97,11 +97,9 @@ LOGIC_MODULE(update)
     const std::vector<Record> rec = { { "a", { { "a", "2" }, { "c", "2" } } }, { "c", { { "a", "2" }, { "c", "2" } } } };
     auto held = [&](std::vector<Entry> rel) { auto p = Plan(rows, rel, in, "NVIDIA", rec); return std::to_string(p.changes.size()) + "/" + std::to_string(p.held.size()); };
     CHECK_EQ(held({ { "a", "2", "NVIDIA" }, { "b", "2" }, { "c", "2" } }) + " " + held({ { "a", "2", "NVIDIA" }, { "b", "2" }, { "c", "3" } }), std::string("0/3 3/0"));
-    // Superseded: what the other list carries newer goes, the same version only with ties (a waiting unit vs Setup's own);
-    // without ties (Setup's own vs the installed ones) the same version stays (a repair); one the other list lacks stays
-    const std::vector<Unit> w = { { "b", "2" }, { "c", "3" }, { "d", "1" } };
-    CHECK_EQ(Superseded(w, { { "b", "2" }, { "c", "2" } }, true), std::vector<int>{ 0 });
-    CHECK_EQ(Superseded(w, { { "b", "2" }, { "c", "4" } }, false), std::vector<int>{ 1 });
+    // Superseded: a waiting unit Setup's own carry the same or a newer version of goes; an older one or one they lack stays
+    // (Setup's keep-or-take is Plan's Verdicts, covered by the plan rows above)
+    CHECK_EQ(Superseded({ { "b", "2" }, { "c", "3" }, { "d", "1" }, { "a", "1" } }, { { "b", "2" }, { "c", "2" }, { "a", "4" } }), (std::vector<int>{ 0, 3 }));
     // CompareVersions: one total order (ascending list, every pair), equal pairs, the runtime's vendor is not a version
     const char* up[] = { "0.6.0-beta.1", "0.6.0", "2.0.0", "2.0.0w", "2.0.0X", "2.0.1", "2.0.1+veyra2.2.4", "v2.0.1+veyra2.2.5", "10.0.0" };
     std::string bad;

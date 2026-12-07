@@ -40,6 +40,7 @@ set _COMP=core
 if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\PushMpcFilter.ax")
 if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe")
 if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=updater"& set "_CCAR=bin\PushMpcUpdater.exe")
+if /i "%~1"=="installer" (set _COMP=installer& set "_CSRC=installer"& set "_CCAR=bin\PushMPC-Setup.exe")
 if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\%_COMP%"
 if not defined PUSHMPC_BUILD_DIR if defined _CSRC set "PUSHMPC_BUILD_DIR=%REPO%\%_CSRC%\build"
 if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%REPO%\build

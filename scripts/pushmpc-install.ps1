@@ -1647,11 +1647,11 @@ function Invoke-Package {
     if (-not $NoSetup) {
         $payload = Join-Path $ReleaseDir 'setup-payload.bin'
         Write-SetupPayload $out $payload $relVersion
-        $buildCmd = Join-Path $repo 'installer\build.cmd'
-        & cmd.exe /d /c "`"$buildCmd`" `"$payload`""
+        $buildCmd = Join-Path $repo 'installer\build.cmd'; $tree = Join-Path $repo 'installer\build'   # this tree, so the exe is found
+        & cmd.exe /d /c "set `"PUSHMPC_BUILD_DIR=$tree`"&& `"$buildCmd`" `"$payload`""
         if ($LASTEXITCODE -ne 0) { Fail "installer\build.cmd failed (exit $LASTEXITCODE)" }
         $setup = Join-Path $ReleaseDir 'PushMPC-Setup.exe'
-        Copy-Item (Join-Path $repo 'installer\bin\PushMPC-Setup.exe') $setup -Force
+        Copy-Item (Join-Path $tree 'bin\PushMPC-Setup.exe') $setup -Force
         Remove-Item $payload -Force
         Invoke-CodeSign @($setup)
     }
@@ -3146,7 +3146,7 @@ function Install-CaptureRoute($state, [string[]]$players) {
 # there first. Returns its exit code: 0 installed, 2 in use or not yet (pending.json stays), else failed (Fail); -Alone
 # (rollback) never writes over a waiting update's pending.json: 3, nothing done; -Now (install, rollback): in use = not
 # left for later (pending.json and the staged copies removed, the status as before) and Fail naming the holder; nothing
-# to install (-Install, Setup's own units: --setup): a unit installed newer is kept, none left = every installed unit is checked;
+# to install (-Install, Setup's own units: --setup): every installed unit is checked (Setup asks --kept first, before fetching);
 # -Setup (Setup's own units, id=version|...): a waiting unit Setup carries a same or newer version of is dropped, and a failed
 # one is rolled back and dropped (a warning, Setup goes on).
 function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [string]$Setup, [switch]$Install) {
@@ -3231,11 +3231,15 @@ switch ($Action) {
         # the updater installs: its exe first (a fresh PC has none), then what is waiting, then one list labelled with the product version
         $upd = Join-Path $StageDir 'filter\PushMpcUpdater.exe'; $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
         if ((Test-Path $upd) -and -not $DryRun) { Copy-Item $upd $rootUpd -Force }
-        $null = Invoke-PendingApply -First -Setup ((@('filter', 'core' | ForEach-Object { "$_=$((Read-Manifest (Join-Path $StageDir $_)).kv['version'])" }) + "runtime=$($Runtime.Version)") -join '|')
+        $own = (@('filter', 'core' | ForEach-Object { "$_=$((Read-Manifest (Join-Path $StageDir $_)).kv['version'])" }) + "runtime=$($Runtime.Version)") -join '|'
+        $null = Invoke-PendingApply -First -Setup $own
+        # the update module's keep-or-take rule (as an update's plan), before anything is fetched: a kept unit stays as installed
+        $kept = @(if (Test-Path $rootUpd) { & $rootUpd --kept $own --install-dir $InstallDir --reg-key $UpdKey.Substring(6) | ForEach-Object Trim })
         $rel = (Read-Manifest (Join-Path $StageDir 'filter')).kv['version']; $units = @()
         # the runtime first: a download that fails leaves the installed filter and core untouched
         $rtDir = Join-Path $InstallDir 'runtime'
-        if (Test-RuntimeCurrent $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
+        if ($kept -contains 'runtime') { Info "runtime $((Read-Manifest $rtDir).kv['version']) stays (this setup is older than the installed PushMPC)" }
+        elseif (Test-RuntimeCurrent $rtDir) { Info "runtime $($Runtime.Version) (subset $($Runtime.Subset)) is already installed" }
         else {
             $cur = Read-Manifest $rtDir
             if ($cur) { Info "runtime: installed $($cur.kv['version']) subset $($cur.kv['subset']) -> $($Runtime.Version) subset $($Runtime.Subset)" }
@@ -3244,6 +3248,7 @@ switch ($Action) {
             elseif (-not $DryRun) { Fail 'The runtime could not be prepared.' }
         }
         foreach ($n in @('filter', 'core')) {
+            if ($kept -contains $n) { Info "$n $((Read-Manifest (Join-Path $InstallDir $n)).kv['version']) stays (newer than this setup's)"; continue }
             $new = Read-Manifest (Join-Path $StageDir $n)
             $diff = Get-ComponentDifference (Join-Path $InstallDir $n) (Join-Path $StageDir $n)
             if (-not $diff) { Info "$n $($new.kv['version']) is already installed (every file matches this setup's)"; continue }
@@ -3251,7 +3256,7 @@ switch ($Action) {
             $units += [pscustomobject]@{ name = $n; version = $new.kv['version']; staging = (Join-Path $StageDir $n); release = $rel }
         }
         Progress 88 'Installing the runtime, the filter and the core'
-        if ((Invoke-UpdaterApply $units -Now -Install) -eq 0) {   # an installed newer unit is kept; nothing to install: every installed unit is checked
+        if ((Invoke-UpdaterApply $units -Now -Install) -eq 0) {   # nothing to install: every installed unit is checked
             if ((Get-ItemProperty $UpdKey -Name Status -ErrorAction SilentlyContinue).Status -eq 'Error') { Warn $UpdMessage } else { Info $UpdMessage }
         }
         Progress 92 'Registering the filter'

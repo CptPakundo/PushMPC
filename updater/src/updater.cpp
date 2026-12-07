@@ -51,8 +51,8 @@ struct Options {
     std::wstring command;
     std::wstring installDir, regKey = UpdateKeyDefault(), feed, channel, releasesApi = kRepoApiReleases;
     std::wstring arg1, arg2;
-    bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false, setup = false;   // setup: Setup's own install (--setup)
-    std::string supersededBy;   // Setup's own units (id=version|...): a waiting unit not newer than Setup's is dropped (logic/update)
+    bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false, setup = false;   // setup: Setup's own install (--setup: nothing staged = check all)
+    std::string supersededBy;   // Setup's own units (id=version|...): --apply drops a waiting unit not newer; --kept names the kept ones (logic/update)
     DWORD parentPid = 0;
 } g;
 
@@ -748,34 +748,44 @@ struct WinChecks : update::Checks {
     }
 };
 
+// Setup's own units, id=version|... (--superseded-by, --kept)
+std::vector<update::Unit> ParseUnits(const std::string& list) {
+    std::vector<update::Unit> by;
+    for (size_t s = 0; s < list.size();) {
+        size_t e = list.find('|', s); if (e == std::string::npos) e = list.size();
+        const std::string u = list.substr(s, e - s); const size_t q = u.find('=');
+        by.push_back({ u.substr(0, q), q == std::string::npos ? "" : u.substr(q + 1) }); s = e + 1;
+    }
+    return by;
+}
+
+// --kept: before Setup fetches anything, the module's one keep-or-take rule (Verdicts, as Plan) names each of Setup's own
+// units whose installed one stays (one id per line): Setup neither downloads nor installs those
+int Kept() {
+    std::vector<std::string> offered(kUnits.size()); std::vector<update::Installed> ins;
+    for (auto& [id, v] : ParseUnits(g.supersededBy)) if (const int i = update::IndexOf(kUnits, id); i >= 0) offered[i] = v;
+    for (auto& r : kUnits) ins.push_back(InstalledUnit(r));
+    const std::vector<int> v = update::Verdicts(kUnits, offered, ins);
+    for (size_t i = 0; i < v.size(); i++) if (v[i] < 0) {
+        Log::Write((kUnits[i].kind == cl::Kind::Built ? L"kept the newer " : L"kept (an older release) ") + Widen(kUnits[i].id) + L" " + Widen(ins[i].version));
+        Out(Widen(kUnits[i].id));
+    }
+    return 0;
+}
+
 int Apply() {
     std::vector<Pending> pend = ReadPending();
     const std::wstring pending = Dir(L"pending.json");
-    // the module's Superseded drops the pending units another list carries newer (ties: the same too): before Setup, a waiting
-    // unit Setup carries (--superseded-by id=version|...); in Setup's own install (--setup), one installed newer (kept)
-    auto drop = [&](const std::vector<update::Unit>& by, bool ties) {
+    // before Setup (--superseded-by): the module's Superseded drops a waiting unit Setup carries the same or a newer version of
+    if (const auto by = ParseUnits(g.supersededBy); !by.empty()) {
         std::vector<update::Unit> w;
         for (auto& p : pend) w.push_back({ p.name, p.version });
-        const auto d = update::Superseded(w, by, ties);
+        const auto d = update::Superseded(w, by);
         for (auto it = d.rbegin(); it != d.rend(); ++it) {
-            const auto o = std::find_if(by.begin(), by.end(), [&](auto& u) { return u.first == pend[*it].name; });
-            Log::Write(ties ? L"superseded " + Widen(pend[*it].name) + L" " + Widen(pend[*it].version) + L": Setup installs its own"
-                            : L"kept the newer " + Widen(o->first) + L" " + Widen(o->second));
+            Log::Write(L"superseded " + Widen(pend[*it].name) + L" " + Widen(pend[*it].version) + L": Setup installs its own");
             RemoveTree(Widen(pend[*it].staging)); pend.erase(pend.begin() + *it);
         }
         if (pend.empty()) DeleteFileW(pending.c_str()); else if (!d.empty()) WritePending(pend);
-    };
-    std::vector<update::Unit> by;
-    for (size_t s = 0; s < g.supersededBy.size();) {
-        size_t e = g.supersededBy.find('|', s); if (e == std::string::npos) e = g.supersededBy.size();
-        const std::string u = g.supersededBy.substr(s, e - s); const size_t q = u.find('=');
-        by.push_back({ u.substr(0, q), q == std::string::npos ? "" : u.substr(q + 1) }); s = e + 1;
-    }
-    if (!by.empty()) drop(by, true);
-    if (g.setup) {
-        by.clear();
-        for (auto& r : kUnits) if (const update::Installed in = InstalledUnit(r); in.present) by.push_back({ r.id, in.version });
-        drop(by, false);
     }
     if (pend.empty() && !g.setup) { Say(L"Nothing pending."); return 0; }
     // started by a player that has closed since (--parent-pid): no install starts now (the logon task or the next
@@ -937,7 +947,7 @@ int RegisterTask(bool remove) {
 // ------------------------------------------------------------------ CLI
 void Usage() {
     Out(L"PushMpcUpdater " PUSHMPC_UPDATER_VERSION_W L" - " + PN + L"'s updater\r\n"
-        L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task | --sync-task\r\n"
+        L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task | --sync-task | --kept <id=version|...>\r\n"
         L"  options: --force (ignore the 24 h limit and a failed version), --channel Stable|Beta, --feed <url|file|folder>,\r\n"
         L"           --install-dir <dir>, --reg-key <HKCU subkey>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
         L"  status:  HKCU\\" + RegKey(names::kRegSubUpdate) + L" (LastCheck, Status, AvailableVersion, Message)");
@@ -955,8 +965,8 @@ bool Parse(int argc, wchar_t** argv) {
         else if (a == L"--feed") next(g.feed);
         else if (a == L"--channel") next(g.channel);
         else if (a == L"--no-register") g.noRegister = true;
-        else if (a == L"--setup") g.setup = true;   // --apply: Setup's own units: an installed newer one is kept; none left = check every installed unit
-        else if (a == L"--superseded-by") { std::wstring v; next(v); g.supersededBy = Narrow(v); }   // --apply: Setup's own units
+        else if (a == L"--setup") g.setup = true;   // --apply: Setup's own install: nothing staged = check every installed unit
+        else if (a == L"--superseded-by" || a == L"--kept") { if (a == L"--kept") g.command = a; std::wstring v; next(v); g.supersededBy = Narrow(v); }   // Setup's own units
         else if (a == L"--allow-unsigned") g.allowUnsigned = true;
         else if (a == L"--machine") g.machine = true;
         else if (a == L"--force") g.force = true;
@@ -997,6 +1007,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Out(L"pending           " + std::wstring(FileExists(Dir(L"pending.json")) ? L"yes" : L"no"));
         return 0;
     }
+    if (g.command == L"--kept") return Kept();
     if (g.command == L"--register-task") return RegisterTask(false);
     if (g.command == L"--unregister-task") return RegisterTask(true);
     // the task exists only while automatic updates are on
