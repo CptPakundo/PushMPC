@@ -991,7 +991,7 @@ cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 Texture2D osdAtlas : register(t2);
 cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[8]; float4 osdStyle; float4 osdGraphA; float4 osdGraphScale; float4 osdGraphStyle; };
 // P879 (graph R2a-1): osdGraphA = graph A rect (l, t, r, b px); osdGraphScale = { topMs, targetMs, cols, on }; osdGraphStyle = { line
-// width px, y inset px, 0, 0 }; osdGraphCols = THREE float4 per A column: { heldMs, minMs, maxMs, lastMs }, { stepFrac, targetMs, meanMs,
+// width px, y inset px, px scale, mode (G3 / G4: 0 column graph, 1 = 90 s fps line, 2 = per-frame frame time) }; osdGraphCols = THREE float4 per A column: { heldMs, minMs, maxMs, lastMs }, { stepFrac, targetMs, meanMs,
 // bits: 1 data, 2 count >= 1, 4 count >= 2, 8 amber, 16 purple, 32 step, 64 busy, 128 clipped }, P901 { floorMs, 0, 0, 0 } (PushMpcOsdGraph.h OsdGraphGpuCol, the
 // CPU mirror OsdGraphLine with the same names and statement order). SDR (PS_RGB) only this round; on = 0 = no graph (the filter today).
 Buffer<float4> osdGraphCols : register(t3);
@@ -1173,7 +1173,42 @@ float3 OsdGraphDrawSec(float3 rgb, float2 pix, float3 kG, float3 kR) {
     rgb = lerp(rgb, kG, covG);
     return lerp(rgb, kR, covR);
 }
+// G4 (layout C): the per-frame frame-time line, osdGraphStyle.w = 2 (PushMpcOsdGraph.h OsdGraphFrmLo / OsdGraphDrawFrm mirror it): t3
+// element 3 j = { ms (clamped to the top), x px of the interval end, 0, 0 } oldest first; binary search for the first x >= pix.x - (hw + 1),
+// capsules (j - 1, j) while x(j - 1) <= pix.x + hw + 1 (<= 64); amber when the larger end > 1.5 x target; dashed target / 2x guides under
+int OsdGraphFrmLo(int n, float xl) {
+    int lo = 0, hi = n;
+    [loop] for (int s = 0; s < 11; ++s) {
+        if (lo < hi) { const int m = (lo + hi) / 2; if (osdGraphCols[3 * m].y < xl) lo = m + 1; else hi = m; }
+    }
+    return lo;
+}
+float3 OsdGraphDrawFrm(float3 rgb, float2 pix, float3 kG, float3 kA, float3 kD) {
+    const int n = int(osdGraphScale.z);
+    const float hw = osdGraphStyle.x * 0.5, r = hw + 1.0, am = 1.5 * osdGraphScale.y, s = osdGraphStyle.z, tw = max(1.0, round(s));
+    const int lo = OsdGraphFrmLo(n, pix.x - r);
+    float covG = 0.0, covA = 0.0; bool go = true;
+    [loop] for (int d = 0; d < 64; ++d) {
+        const int j = max(lo, 1) + d;
+        if (go && j < n) {
+            const float4 p = osdGraphCols[3 * (j - 1)], q = osdGraphCols[3 * j];
+            if (p.y > pix.x + r) go = false;
+            else {
+                const float c = OsdCapCov(pix, float2(p.y, OsdGraphY(p.x)), float2(q.y, OsdGraphY(q.x)), hw);
+                if (max(p.x, q.x) > am) covA = max(covA, c); else covG = max(covG, c);
+            }
+        }
+    }
+    [unroll] for (int m = 1; m <= 2; ++m) {
+        const float yt = floor(OsdGraphY(float(m) * osdGraphScale.y)) + 0.5;
+        const float ct = (fmod(pix.x - osdGraphA.x, 8.0 * s) < 4.0 * s ? 1.0 : 0.0) * saturate(saturate(tw * 0.5 + 0.5 - abs(pix.y - yt)) - 2.0 * max(covG, covA)) * 0.85;
+        rgb = lerp(rgb, kD, ct);
+    }
+    rgb = lerp(rgb, kG, covG);
+    return lerp(rgb, kA, covA);
+}
 float3 OsdGraphDrawPq(float3 rgb, float2 pix) {
+    if (osdGraphStyle.w > 1.5) return OsdGraphDrawFrm(rgb, pix, OsdGraphInkPq(6u), OsdGraphInkPq(2u), OsdGraphInkPq(1u));
     if (osdGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, OsdGraphInkPq(6u), OsdGraphInkPq(7u));
     const int i = int(floor(pix.x - osdGraphA.x));
     if (i < 0 || i >= int(osdGraphScale.z)) return rgb;
@@ -1208,6 +1243,7 @@ float3 OsdGraphDrawPq(float3 rgb, float2 pix) {
     return lerp(rgb, k2, covA);
 }
 float3 OsdGraphDraw(float3 rgb, float2 pix) {
+    if (osdGraphStyle.w > 1.5) return OsdGraphDrawFrm(rgb, pix, osdPal[6].rgb, osdPal[2].rgb, osdPal[1].rgb);
     if (osdGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, osdPal[6].rgb, osdPal[7].rgb);
     const int i = int(floor(pix.x - osdGraphA.x));
     if (i < 0 || i >= int(osdGraphScale.z)) return rgb;

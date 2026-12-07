@@ -513,7 +513,8 @@ inline std::vector<OsdGraphGpuCol> OsdGraphGpuCols(const std::vector<OsdGraphCol
     return g;
 }
 // The graph params (cbuffer O after osdStyle): osdGraphA = A rect (l, t, r, b output px), osdGraphScale = { topMs, targetMs, cols, on },
-// osdGraphStyle = { line width px, y inset px (half the line + 0.5, so a value at 0 or at the top is not cut by the rect edge), 0, 0 }.
+// osdGraphStyle = { line width px, y inset px (half the line + 0.5, so a value at 0 or at the top is not cut by the rect edge; G4: modes
+// 1 / 2 add 5 % of A's height = headroom), px scale (outH / 1080), mode (0 column graph, 1 = 90 s fps line, 2 = per-frame frame time) }.
 struct OsdGraphGeom { float a[4] = {}; float scale[4] = {}; float style[4] = {}; };
 inline float OsdGraphLineW(unsigned outH) { return 1.5f * float(outH) / 1080.0f; }   // 1.5 px at 1080p, 3 px at 4K
 inline OsdGraphGeom OsdGraphGeomFor(const float rectA[4], float topMs, float targetMs, unsigned cols, unsigned outH)
@@ -525,6 +526,8 @@ inline OsdGraphGeom OsdGraphGeomFor(const float rectA[4], float topMs, float tar
     g.style[0] = w; g.style[1] = w * 0.5f + 0.5f; g.style[2] = float(outH) / 1080.0f;   // P884: style.z = px scale (dashes, thin lines)
     return g;
 }
+// G4: headroom of the mode-1 / mode-2 lines: 5 % of A's height added to the y inset at top and bottom (plot = the inner ~90 %)
+inline float OsdGraphHeadroom(const float rectA[4]) { return 0.05f * (rectA[3] - rectA[1]); }
 // P899: graph A for drawing, one call (the filter's live path must use this; osd_picture draws through it): samples (an OsdFrameRing
 // Snapshot) -> points -> columns on the FIXED absolute grid (now + QPC frequency, absolute integer column index; always on) ->
 // scale (newest target = the last point's, else the entering one's) -> styles -> t3 + cbuffer geometry.
@@ -678,6 +681,38 @@ inline OsdGraphBuiltSec OsdGraphBuildSec(const std::vector<OsdSecBucket>& v, con
     }
     r.geom = OsdGraphGeomFor(rectA, top, 0.0f, unsigned(n), outH);
     r.geom.style[3] = 1.0f;
+    r.geom.style[1] += OsdGraphHeadroom(rectA);   // G4: the plot uses the inner ~90 % (a steady line does not sit on the top edge)
+    return r;
+}
+// G4 (layout C): the per-frame OUTPUT frame-time line for the GPU (mode osdGraphStyle.w = 2): one t3 element per delivered interval
+// whose end lies in the last windowSec (OsdGraphPoints: drop marks skipped; the entering interval at x = A.l), oldest first, the newest
+// kept when over kOsdGraphGpuColsMax: c0 = { min(ms, top), x px of the interval end, 0, 0 }, c1 = c2 = 0. Fixed scale: top = 5 x the
+// target (the last point's, else the entering one's), geom scale { top, target, n, on (target > 0) }; no column max (narrow spikes).
+struct OsdGraphBuiltFrm { std::vector<OsdGraphGpuCol> t3; OsdGraphGeom geom; double targetMs = 0, topMs = 0, maxMs = 0; unsigned amber = 0, clamped = 0, cut = 0; };
+inline OsdGraphBuiltFrm OsdGraphBuildFrm(const std::vector<OsdFrameSample>& s, int64_t nowQpc, double qpcFreq, const float rectA[4], unsigned outH,
+                                         double windowSec = 4.0, OsdGraphTime which = OsdGraphTime::Handed)
+{
+    OsdGraphBuiltFrm r;
+    OsdGraphPoint enter;
+    const auto pts = OsdGraphPoints(s, nowQpc, qpcFreq, windowSec, which, &enter);
+    std::vector<std::pair<double, double>> v;   // (t s from the window start, ms)
+    if (!std::isnan(enter.ms) && enter.ms > 0) v.emplace_back(0.0, enter.ms);
+    for (const OsdGraphPoint& p : pts) if (!std::isnan(p.ms) && p.ms > 0) v.emplace_back(p.t, p.ms);
+    r.targetMs = !pts.empty() ? pts.back().targetMs : enter.targetMs;
+    r.topMs = 5.0 * r.targetMs;
+    const size_t n = std::min<size_t>(v.size(), kOsdGraphGpuColsMax), first = v.size() - n;
+    r.cut = unsigned(first);
+    r.t3.assign(n, OsdGraphGpuCol{});
+    const float top = r.topMs > 0 ? float(r.topMs) : 1.0f;
+    for (size_t j = 0; j < n; ++j) {
+        const double ms = v[first + j].second;
+        r.t3[j].c0[0] = std::min(float(ms), top);
+        r.t3[j].c0[1] = float(double(rectA[0]) + v[first + j].first / windowSec * double(rectA[2] - rectA[0]));
+        r.maxMs = std::max(r.maxMs, ms); r.amber += ms > 1.5 * r.targetMs ? 1 : 0; r.clamped += float(ms) > top ? 1 : 0;
+    }
+    r.geom = OsdGraphGeomFor(rectA, r.topMs > 0 ? float(r.topMs) : 0.0f, float(r.targetMs), unsigned(n), outH);
+    r.geom.style[3] = 2.0f;
+    r.geom.style[1] += OsdGraphHeadroom(rectA);
     return r;
 }
 // G1 (layout C): per-frame pacing stats over a 5 s window from a ring snapshot (delivered frames only, plotted time `which`).
@@ -899,6 +934,43 @@ inline void OsdGraphDrawSec(const OsdGraphGeom& g, const std::vector<OsdGraphGpu
     for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (kG[k] - rgb[k]) * covG;
     for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (kR[k] - rgb[k]) * covR;
 }
+// G4 (layout C): mirror of kHlsl OsdGraphFrmLo / OsdGraphDrawFrm (same names, same statement order): the per-frame frame-time line
+// (style[3] = 2), t3 element j = { ms clamped to the top, x px, 0, 0 } oldest first. Binary search (11 steps) for the first point with
+// x >= px - (hw + 1), then capsules (j - 1, j) while x(j - 1) <= px + hw + 1 (at most 64); amber when the larger end > 1.5 x target,
+// else green; dashed guides at target and 2x (Dim 85 %, 4 on / 4 off x px scale, snapped, masked by 2 x the line) under the line.
+inline int OsdGraphFrmLo(const std::vector<OsdGraphGpuCol>& t3, int n, float xl)
+{
+    int lo = 0, hi = n;
+    for (int s = 0; s < 11; ++s) {
+        if (lo < hi) { const int m = (lo + hi) / 2; if (t3[size_t(m)].c0[1] < xl) lo = m + 1; else hi = m; }
+    }
+    return lo;
+}
+inline void OsdGraphDrawFrm(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, float px, float py, float rgb[3], const float kG[3], const float kA[3], const float kD[3])
+{
+    const int n = std::min(int(g.scale[2]), int(t3.size()));
+    const float hw = g.style[0] * 0.5f, r = hw + 1.0f, am = 1.5f * g.scale[1], s = g.style[2], tw = std::max(1.0f, std::round(s));
+    const int lo = OsdGraphFrmLo(t3, n, px - r);
+    float covG = 0.0f, covA = 0.0f; bool go = true;
+    for (int d = 0; d < 64; ++d) {
+        const int j = std::max(lo, 1) + d;
+        if (go && j < n) {
+            const float* p = t3[size_t(j - 1)].c0; const float* q = t3[size_t(j)].c0;
+            if (p[1] > px + r) go = false;
+            else {
+                const float c = OsdCapCov(px, py, p[1], OsdGraphY(g, p[0]), q[1], OsdGraphY(g, q[0]), hw);
+                if (std::max(p[0], q[0]) > am) covA = std::max(covA, c); else covG = std::max(covG, c);
+            }
+        }
+    }
+    for (int m = 1; m <= 2; ++m) {
+        const float yt = std::floor(OsdGraphY(g, float(m) * g.scale[1])) + 0.5f;
+        const float ct = (std::fmod(px - g.a[0], 8.0f * s) < 4.0f * s ? 1.0f : 0.0f) * OsdSat(OsdSat(tw * 0.5f + 0.5f - std::fabs(py - yt)) - 2.0f * std::max(covG, covA)) * 0.85f;
+        for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (kD[k] - rgb[k]) * ct;
+    }
+    for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (kG[k] - rgb[k]) * covG;
+    for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (kA[k] - rgb[k]) * covA;
+}
 inline float OsdGraphLine(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, float px, float py, bool& amber)
 {
     float covA = 0.0f; const float covW = OsdGraphLineWA(g, t3, px, py, covA);
@@ -918,6 +990,7 @@ inline float OsdGraphLine(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCo
 // (<= 0.5 px from the line's y, so a 1 px line stays crisp). pal = osdPal in the caller's channel order (0 Text, 1 Dim, 2 Warn).
 inline void OsdGraphDraw(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, const float pal[][3], float px, float py, float rgb[3])
 {
+    if (g.style[3] > 1.5f) { OsdGraphDrawFrm(g, t3, px, py, rgb, pal[6], pal[2], pal[1]); return; }   // G4: mode 2 (Line / Warn / Dim)
     if (g.style[3] > 0.5f) { OsdGraphDrawSec(g, t3, px, py, rgb, pal[6], pal[7]); return; }   // G3: pal needs >= 8 entries (OsdCol::Count)
     const int i = int(std::floor(px - g.a[0]));
     if (i < 0 || i >= int(g.scale[2]) || i >= int(t3.size())) return;
@@ -960,6 +1033,7 @@ inline float OsdPqEotfF(float e) { const float p = std::pow(OsdSat(e), 1.0f / 78
 // encoded as the box text); fill / band in linear light through PQ, every other blend in the signal domain (encoded PQ)
 inline void OsdGraphDrawPq(const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t3, const float ink[][3], float px, float py, float rgb[3])
 {
+    if (g.style[3] > 1.5f) { OsdGraphDrawFrm(g, t3, px, py, rgb, ink[6], ink[2], ink[1]); return; }   // G4: mode 2
     if (g.style[3] > 0.5f) { OsdGraphDrawSec(g, t3, px, py, rgb, ink[6], ink[7]); return; }   // G3: ink needs >= 8 entries
     const int i = int(std::floor(px - g.a[0]));
     if (i < 0 || i >= int(g.scale[2]) || i >= int(t3.size())) return;

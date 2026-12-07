@@ -450,6 +450,33 @@ int wmain(int argc, wchar_t** argv)
         printf("graph: seq 8 (90 s line, mode %.0f), A %.0f,%.0f - %.0f,%.0f, buckets fed %llu, shown n %zu, top %.0f fps, plotted min %.3f max %.3f, red %u at: %s, line %.2f px\n",
                ggeom.style[3], lo.graphA[0], lo.graphA[1], lo.graphA[2], lo.graphA[3], (unsigned long long)sb.count.load(), bs.t3.size(), bs.topFps, mn, mx, bs.red,
                redIdx.c_str(), ggeom.style[0]);
+    } else if (graphSeq == 9 && lo.graphCols > 0) {
+        // G4: layout C's per-frame frame-time line (mode 2), the P910 mock's data: real frames at (k + 0.5) / 23.976 + 0.15 ms x sin, two
+        // generated between (targetUs 13903); FG off (real only, targetUs 41708) after real frames in s 33 / 34; one missed real frame
+        // (slot j 5) in s 36 (its output slots stay empty: one 55.6 ms interval); now = 37 s, window 33 .. 37 s
+        const double F = 1e7, src = 24000.0 / 1001.0; const int64_t B0 = 1000000000;
+        std::vector<double> real; int lastS = -1, j = 0;
+        for (int k = 0; ; ++k) {
+            const double t = (k + 0.5) / src + 0.00015 * std::sin(k * 2.39996);
+            if (t >= 38.0) break;
+            const int S = int(t); j = S == lastS ? j + 1 : 0; lastS = S;
+            if (S == 36 && j == 5) continue;
+            real.push_back(t);
+        }
+        std::vector<OsdFrameSample> fr;
+        auto add = [&](double t, uint32_t tgtUs, uint8_t kind) { if (t > 37.0) return; OsdFrameSample s; s.qpc = B0 + std::llround(t * F); s.targetUs = tgtUs; s.kind = kind; fr.push_back(s); };
+        for (size_t r = 0; r < real.size(); ++r) {
+            const double a = real[r]; const bool fgOff = int(a) == 33 || int(a) == 34;
+            add(a, fgOff ? 41708u : 13903u, kOsdFrReal);
+            if (fgOff || r + 1 == real.size()) continue;
+            for (int g = 1; g <= 2; ++g) add(a + g / (src * 3.0), 13903u, kOsdFrGen);
+        }
+        const OsdGraphBuiltFrm bf = OsdGraphBuildFrm(fr, B0 + std::llround(37.0 * F), F, lo.graphA, h);
+        gcols = bf.t3; ggeom = bf.geom;
+        printf("graph: seq 9 (per-frame line, mode %.0f), A %.0f,%.0f - %.0f,%.0f, frames %zu, points n %zu, target %.3f ms, top %.3f ms, max %.3f ms, "
+               "amber points %u, clamped %u, cut %u, first x %.3f, last x %.3f, inset %.3f px, line %.2f px\n",
+               ggeom.style[3], lo.graphA[0], lo.graphA[1], lo.graphA[2], lo.graphA[3], fr.size(), bf.t3.size(), bf.targetMs, bf.topMs, bf.maxMs,
+               bf.amber, bf.clamped, bf.cut, bf.t3.empty() ? 0.0f : bf.t3.front().c0[1], bf.t3.empty() ? 0.0f : bf.t3.back().c0[1], ggeom.style[1], ggeom.style[0]);
     } else if (graphSeq > 0 && lo.graphCols > 0) {
         const double F = 1e7; const int64_t B0 = 1000000000;
         auto Q = [&](double t) { return B0 + int64_t(std::llround(t * F)); };
