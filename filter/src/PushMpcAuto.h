@@ -1873,33 +1873,43 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 // ------------------------------------------------------------------------------------------------ source frame interval
 // The source frame interval from the samples' timestamps (RC1 F8, F9), fed by the streaming thread. The first value:
 // Interval() of the first kFirst steps (LAV delivers them within a few hundred ms), times the playback rate they were
-// made at (the splitter divides timestamps by the rate), so `base` is the interval at 1.0x. A rate change only divides
-// `base` by the new rate (no estimate converging over seconds). After the first value, only a large (> 10 %) mismatch of the
-// window's median sustained over 3 windows of kWindow steps (~4 s at 24 fps) re-measures it with Interval() (a file whose frame
-// rate really changes). Steps across a discontinuity (seek, flush, new segment: Reset) and outside 1..250 ms are not counted.
+// made at (the splitter divides timestamps by the rate), so `base` (cur: what plays now) is the interval at 1.0x. A rate change
+// only divides by the new rate. After the first value, a window of kWindow steps whose median is more than kSameCadence off,
+// 3 windows in a row (~4 s at 24 fps), re-measures `base` with Interval() (a file whose frame rate really changes). A value is
+// SUSTAINED when re-measured or confirmed by 3 agreeing windows in a row (the same count); `seen` holds the distinct sustained
+// cadences (CAD-1 part B), Plan() the shortest of them (part A: never relaxes within a stream, kept over a seek; the first
+// value is only a provisional plan until sustained). Steps across a discontinuity (seek, flush, new segment: Reset) and outside
+// 1..250 ms are not counted; a new stream is a new StepTracker.
 struct StepTracker {
     static constexpr size_t kFirst = 8, kWindow = 32;
+    // one cadence = within 10 %: the re-measure gate AND Interval()'s band. 1-ms-rounded stamps put one cadence on two neighbours
+    // (33/34, 41/42 ms: 3 % apart), 24p vs 30p are 25 % apart; S3j: a wider band blended a 12-step 24p burst into a 30p value
+    // 9 % off that then sat inside the gate (stuck); at 10 % it is 33.35 ms (CAD-3a table row)
+    static constexpr double kSameCadence = 0.10;
     double base = 0;                 // the interval at 1.0x in ms, 0 = not measured yet
     long long last = LLONG_MIN;      // the previous timestamp (100 ns)
-    std::vector<double> win;
-    int mismatch = 0;
+    std::vector<double> win, seen;   // seen: sustained intervals at 1.0x, each more than kSameCadence from the others
+    int mismatch = 0, agree = 0;
     enum Event { None, First, Remeasured };
-    void Reset() { last = LLONG_MIN; win.clear(); mismatch = 0; }
+    void Reset() { last = LLONG_MIN; win.clear(); mismatch = agree = 0; }
+    static bool Same(double a, double b) { return std::fabs(a - b) / b <= kSameCadence; }
     static double Median(std::vector<double> v)
     {
         if (v.empty()) return 0;
         std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
         return v[v.size() / 2];
     }
-    // the ONE estimator (first value and re-measure): the median rejects a dropped or repeated frame; the mean of the steps near it
-    // averages out 1-ms rounding and jitter (rounded 23.976: 41.71 over 32 steps, not 42.0); a window across a 24p/30p switch blends both
+    // the ONE estimator (first value and re-measure): the median rejects a dropped or repeated frame and the other cadence; the mean of
+    // the steps of its cadence averages out 1-ms rounding and jitter (rounded 23.976: 41.71 over 32 steps, not 42.0)
     static double Interval(const std::vector<double>& v)
     {
         const double med = Median(v); double s = 0; int n = 0;
-        for (double x : v) if (x > med * 0.5 && x < med * 1.5) s += x, ++n;
+        for (double x : v) if (Same(x, med)) s += x, ++n;
         return n ? s / n : med;
     }
     double Step(double rate) const { return base > 0 ? base / (rate > 0 ? rate : 1.0) : 0; }
+    double Plan(double rate) const { return seen.empty() ? Step(rate) : *std::min_element(seen.begin(), seen.end()) / (rate > 0 ? rate : 1.0); }
+    void Sustained() { if (std::none_of(seen.begin(), seen.end(), [&](double c) { return Same(base, c); })) seen.push_back(base); }
     Event Add(long long pts, bool disc, double rate)
     {
         if (rate <= 0) rate = 1.0;
@@ -1916,12 +1926,14 @@ struct StepTracker {
             return First;
         }
         if (win.size() < kWindow) return None;
-        const double med = Median(win), expect = base / rate, next = Interval(win) * rate;
+        const double med = Median(win), next = Interval(win) * rate;
         win.clear();
-        if (std::fabs(med - expect) / expect <= 0.10) { mismatch = 0; return None; }
+        if (Same(med, base / rate)) { mismatch = 0; if (++agree == 3) Sustained(); return None; }
+        agree = 0;
         if (++mismatch < 3) return None;
         mismatch = 0;
         base = next;
+        Sustained();
         return Remeasured;
     }
 };

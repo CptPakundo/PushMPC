@@ -220,14 +220,17 @@ int main()
         while (j.base <= 0) { j.Add((long long)(n * 166833.0 + u(rng)), n == 0, 1.0); n++; }
         wprintf(L"  59.94 with +-4 ms jitter: %.3f ms (%.3f fps) after %d samples\n", j.Step(1.0), 1000.0 / j.Step(1.0), n);
         for (double jit : { 5000.0, 10000.0 }) { StepTracker k; std::uniform_real_distribution<double> uj(-jit, jit); int m = 0; while (k.base <= 0) { k.Add((long long)(m * 166833.0 + uj(rng)), m == 0, 1.0); m++; } wprintf(L"  59.94 with +-%.1f ms jitter: %.3f ms (%.3f fps)\n", jit / 1e4, k.Step(1.0), 1000.0 / k.Step(1.0)); }
-        // a real change of frame rate (23.976 -> 29.97, stamps rounded to 1 ms as Matroska stores them) is re-measured once, after ~3 windows, to the interval; a short burst is not
-        StepTracker r; pts = 0; int ev2 = -1; auto ms1 = [&] { return (pts + 5000) / 10000 * 10000; };
-        for (n = 0; n < 40; n++) { r.Add(ms1(), n == 0, 1.0); pts += 417083; }
-        for (int k = 0; k < 20; k++) { r.Add(ms1(), false, 1.0); pts += 333667; }
-        const double afterBurst = r.Step(1.0);
-        for (int k = 0; k < 140 && ev2 < 0; k++) { if (r.Add(ms1(), false, 1.0) == StepTracker::Remeasured) ev2 = k; pts += 333667; }
-        wprintf(L"  %-74ls [%ls]  24 fps kept %.3f ms; 30 fps re-measured %.3f ms after %d more steps\n", L"source interval: a 20-step burst is kept; a sustained change re-measures the interval of 1-ms-rounded stamps",
-                Tally(std::fabs(afterBurst - 41.708) < 0.15 && ev2 > 0 && std::fabs(r.Step(1.0) - 33.367) < 0.05) ? L"PASS" : L"FAIL", afterBurst, r.Step(1.0), ev2);
+        // CAD-3a, 1-ms-rounded stamps, segments {ms, steps, seek, rate, plan, cur} (0 = unchecked): cur follows sustained stretches (a 20-step burst kept), plan =
+        // the shortest sustained (an 8-step seed replaced, never relaxes, kept over a seek, / rate), 1 plan change each; S3j blend (12-step 24p burst) not stuck
+        struct Seg { double ms; int n; bool disc; double rate, plan, cur; }; const double F = 41.7083, T = 33.3667; bool ok = true; std::wstring got;
+        for (const auto& st : std::vector<std::vector<Seg>>{ { { F, 40, 0, 1, F, F }, { T, 20, 0, 1, F, F }, { F, 60, 0, 1, F, F }, { T, 120, 0, 1, T, T }, { F, 150, 0, 1, T, F }, { F, 40, 1, 1, T, F }, { F, 40, 0, 2, T / 2, F / 2 } },
+                                                              { { T, 8, 0, 1, T, T }, { F, 200, 0, 1, F, F } }, { { F, 64, 0, 1, 0, 0 }, { T, 84, 0, 1, 0, 0 }, { F, 12, 0, 1, 0, 0 }, { T, 320, 0, 1, T, T } } }) {
+            StepTracker r; double t = 0, was = 0; int changes = 0; r.Add(0, true, 1.0);
+            for (const Seg& g : st) for (int k = 0; k < g.n; k++) { t += g.ms * 1e4 / g.rate; r.Add((long long)(t + 5000) / 10000 * 10000, g.disc && k == 0, g.rate);
+                changes += was > 0 && std::fabs(r.Plan(1.0) - was) > 0.15; was = r.Plan(1.0);
+                if (k == g.n - 1) { got += std::format(L"{:.2f}/{:.2f} ", r.Plan(g.rate), r.Step(g.rate)); ok &= (!g.plan || std::fabs(r.Plan(g.rate) - g.plan) < 0.15) && (!g.cur || std::fabs(r.Step(g.rate) - g.cur) < 0.15); } }
+            got += std::format(L"changes {} | ", changes); ok &= changes == 1; }
+        wprintf(L"  %-74ls [%ls]  plan/cur %ls\n", L"source interval: cur follows sustained stretches, plan = the shortest sustained, no stuck blend", Tally(ok) ? L"PASS" : L"FAIL", got.c_str());
     }
 
     // ---- F9: playback rate (the interval is divided by the rate at once; one decision per change)
@@ -2892,10 +2895,6 @@ int main()
             // P498 (f): the catastrophic backstop steps the FG level at once (rung 2 off), never a rung-2 try first
             check(LadderDownBackstop(0).level == 1 && !LadderDownBackstop(0).rung2On && LadderDownBackstop(1).level == 2 && LadderDownBackstop(2).level == 2,
                   L"ladder (P498 f): the catastrophic backstop takes the FG step at once");
-            // P501: Auto holds an upgrade while rung 2 is on; identity: rung 2 off never holds; inputs and downgrades never held
-            check(AutoUpgradeHeld(true, false, true) && !AutoUpgradeHeld(true, false, false) && !AutoUpgradeHeld(false, false, false) && !AutoUpgradeHeld(true, true, false)
-                  && !AutoUpgradeHeld(true, true, true) && !AutoUpgradeHeld(false, false, true) && !AutoUpgradeHeld(false, true, true),
-                  L"ladder (P501): no Auto upgrade while rung 2 carries the load; rung 2 off = the old path; input changes and step-downs apply");
             // P504 TEST ONLY: the late-load knob (PUSHMPC_TEST_LATE_LOAD); parse + identity + window + rung 2 + persist
             {
                 const LateLoadCfg off = LateLoadFromEnv(nullptr), k = LateLoadFromEnv("12:10:20"), kp = LateLoadFromEnv("12:10:20:persist");
@@ -5559,7 +5558,7 @@ int main()
                             if (cfg.edgeLift) { const bool e = prevSeen > 0 && lcap <= 0; lift = { e, e, e, !e }; }   // the edge version
                             bool go = true;
                             if (up && blocked > 0) { --blocked; go = false; }   // one Auto `continue` (graph age / cost wait)
-                            else if (LadderAutoWaits(lift, AutoUpgradeHeld(up, false, ctl.pos.rung2On), false, false)) go = false;
+                            else if (LadderAutoWaits(lift, AutoUpgradeHeldLadder(up, false, false, ctl.pos), false, false)) go = false;
                             if (go) { if (up && lift.stampAllowed) ++o.stamps; inMult = want; inCap = lcap; inAt = cfg.landDelay < 0 ? (1 << 30) : w + cfg.landDelay; }
                         }
                         prevSeen = lcap;
@@ -5579,7 +5578,7 @@ int main()
                   L"P624 W2 the load clears: half -> fast lifts the cap, the lift lands past a blocked tick and P501, no upgrade stamp, back at 8x full", line(w2));
             check(w2s.stamps > 0 || w2s.stuckMs > 2500.0, L"P624 W2 sensitivity: the edge-triggered lift misses the blocked tick -> held by P501 / stamped (row FAILS)", line(w2s));
             const LadderLift dl = LadderLiftApply(LadderCapRead{}, 4, 0, true, 8);   // a DELIVERY-cap lift (no ladder cap carried) with rung 2 on
-            check(!dl.bypassHeld && dl.stampAllowed && (AutoUpgradeHeld(true, false, true) && !dl.bypassHeld),
+            check(!dl.bypassHeld && dl.stampAllowed && (AutoUpgradeHeldLadder(true, false, false, LadderPos{ 0, true, false }) && !dl.bypassHeld),
                   L"P624 W2 sensitivity: a delivery-cap lift with rung 2 on gets no bypass: P501 still holds it", std::format(L"owed {} bypass {} stamp {}", dl.owed, dl.bypassHeld, dl.stampAllowed));
             // W3: the half never lands -> give up after 3 s: the cap comes off, the half is dead, 2X takes the load
             const SimOut w3 = [&] { SimCfg c; c.landDelay = -1; c.end = 11.0; return sim(c); }(), w3s = [&] { SimCfg c; c.landDelay = -1; c.end = 11.0; c.noGiveUp = true; return sim(c); }();

@@ -659,7 +659,7 @@ inline const typename Map::mapped_type* RateGraphRecall(const Map& m, int key, c
     return it != m.end() && it->second.settings == s && it->second.display == d ? &it->second : nullptr;
 }
 // the cap lift, LEVEL-triggered: owed while the ladder cap is 0 and the applied multiplier still sits on the cap the last live apply
-// carried (survives every Auto `continue` until it lands). A cap-only raise from there bypasses P501 AutoUpgradeHeld (half -> up
+// carried (survives every Auto `continue` until it lands). A cap-only raise from there bypasses P501 AutoUpgradeHeldLadder (half -> up
 // turns rung 2 on) and the failed-upgrade block, and must NOT stamp m_lastUpgradeQpc (P333 would read rung 2 as a failed upgrade)
 struct LadderLift { bool owed = false, bypassHeld = false, bypassFailed = false, stampAllowed = true; };
 inline LadderLift LadderLiftApply(const LadderCapRead& capRead, int appliedMult, int capAtLastLiveApply, bool capOnlyRaise, int nextMult)
@@ -723,12 +723,10 @@ inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGr
     else { a.offMs += dt; if (a.offMs >= kLiveGapResetMs) a.onMs = 0.0; }
     return a;
 }
-// P501: no Auto upgrade while rung 2 (the fast model) carries the load: the upgrade waits (re-decided on a later tick) instead of
-// counting as "not an upgrade" (which would skip the budget check and the 5-minute block). User input changes still apply.
-// true = hold the upgrade now
-inline bool AutoUpgradeHeld(bool up, bool inputs, bool rung2On) { return up && !inputs && rung2On; }
-// P756 (C1): + the ladder off full (level > 0: 2X or no generated frames) holds the upgrade too, and an input that is ONLY the delivery
-// cap's change (a ladder cap lift) does not bypass it while off full; any other input (settings, display, frame rate, the cost ask) still applies
+// P501/P756: no Auto upgrade while the ladder is off full (rung 2 carries the load, the half-step, level > 0: 2X or no generated
+// frames): the upgrade waits (re-decided on a later tick) instead of counting as "not an upgrade" (which would skip the budget check
+// and the 5-minute block). An input that is ONLY the delivery cap's change (a ladder cap lift) does not bypass it while level > 0;
+// any other input (settings, display, frame rate, the cost ask) and every step-down apply. true = hold the upgrade now
 inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const LadderPos& p)
 {
     return up && (inputs ? (capOnlyInput && p.level > 0) : (p.rung2On || p.halfOn || p.level > 0));
