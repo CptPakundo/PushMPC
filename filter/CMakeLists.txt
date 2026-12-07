@@ -159,3 +159,9 @@ set_target_properties(hdr_watch_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAK
 target_compile_definitions(hdr_watch_test PRIVATE UNICODE _UNICODE NOMINMAX)
 target_compile_options(hdr_watch_test PRIVATE /W3 /EHsc /O2 /utf-8)
 target_link_libraries(hdr_watch_test PRIVATE cfgmgr32 user32 advapi32)
+# The HDR tier Gaming adapter (pushmpc/include/pushmpc/hdr_gaming.h): fake-driver state machine tests, --dry-run read-only
+add_executable(hdr_gaming_test tools/hdr_gaming_test.cpp)
+set_target_properties(hdr_gaming_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+target_compile_definitions(hdr_gaming_test PRIVATE UNICODE _UNICODE NOMINMAX)
+target_compile_options(hdr_gaming_test PRIVATE /W3 /EHsc /O2 /utf-8)
+target_link_libraries(hdr_gaming_test PRIVATE cfgmgr32 user32 advapi32)
