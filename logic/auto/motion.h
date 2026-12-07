@@ -35,7 +35,7 @@ constexpr Trait kTraits[] = {
     { Consumer::FgXefg,       { 1, 0 },   kNone,                "XeFG: NVIDIA's refined flow where present (G10 wiring; unmeasured)" },
     { Consumer::FgFlow,       { 0, 0 },   Provider::Nvidia,     "DLSS-G / HelixSR FG estimate motion themselves: same picture on either flow (code note)" },
     { Consumer::CutGuard,     { kNo, 0 }, kNone,                "cut guard: FidelityFX flow added nothing (calibration round 4)" },
-    { Consumer::NrTemporal,   { 0, 0 },   Provider::Nvidia,     "MP1 12-07, one 4K PQ clip: equal within the preregistered tolerances (NVIDIA keeps slightly more flicker reduction); MP1b (second clip + FG-on) pending" },
+    { Consumer::NrTemporal,   { 0, 0 },   Provider::Nvidia,     "MP1 + MP1b 12-07: equal within the preregistered tolerances on 4K PQ anime + 1080p SDR live action, two cuts, FG off and VFG x2 originals (NVIDIA keeps slightly more flicker reduction)" },
 };
 
 // Cost prior per provider until the cost model learns flow live: M2b 12-07 [M], 4K PQ, NR temporal native, FG off, one run

@@ -131,7 +131,6 @@ inline pm::Display ResolveDisplay(const pm::Display& queried, bool haveWindow, p
 inline pm::Settings WithToneMapBy(pm::Settings s, bool core) { s.hdrToSdr = core ? pm::HdrToSdr::PushMpc : pm::HdrToSdr::Player; return s; }
 
 // ------------------------------------------------------------------------------------------------ PushCoreSettings
-inline uint32_t CoreFg(pm::FgMethod m) { return m == pm::FgMethod::Auto ? PUSHCORE_FG_VFG : uint32_t(int(m) - 1); }
 // srcW/srcH: the visible source size; srcHdr: PQ/HLG source; displayHdr: what the output is presented as
 inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d, UINT srcW, UINT srcH, bool srcHdr, bool displayHdr, std::wstring* note)
 {
@@ -157,7 +156,7 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     if (c.artifactReduction) t = srcH > 2160 || srcW > 3840 ? pm::UpscaleTarget::K5 : pm::UpscaleTarget::K4;
     p.srTarget = t == pm::UpscaleTarget::P1440 ? PUSHCORE_SR_TARGET_1440P : t == pm::UpscaleTarget::K5 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
     p.multiplier = uint32_t(std::clamp(c.multiplier, 1, pm::CoreCeiling()));
-    p.fgBackend = CoreFg(c.fgMethod);
+    p.fgBackend = pm::CoreFg(c.fgMethod, int(p.multiplier));
     p.vfgQuality = c.fgMethod == pm::FgMethod::Vfg ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.fgTier = c.fgMethod == pm::FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.nr = c.nr ? 1 : 0;
