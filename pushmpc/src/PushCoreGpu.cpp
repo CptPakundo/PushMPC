@@ -3240,8 +3240,7 @@ struct PushCore {
         // VFG: the NvVFX model (0..2); PushFlow: its tier (EnhancementSettings keeps PushFlow's tier in vfgQuality)
         // (E-ABI EXT_VFG_MIXED bit 0 lifts the VFG clamp to the mixed tiers 3-5; eabi is resolved again below with the SR facts)
         eabi = pushmpc::eabi::Resolve(settings, false, tryFg == PUSHCORE_FG_VFG, true);
-        // fg.method veyra.rife (E-ABI EXT_IMPL_PICK; Auto = PushFlow): RifeDml where installed, 2x or 3x, SDR only (RifeDmlBackend.h)
-        if (tryFg == PUSHCORE_FG_PUSHFLOW && eabi.pick(pushmpc::eabi::Impl::Rife) == 1 && veyra::gfx::RifeDmlBackend::compiledIn() && veyra::gfx::RifeDmlBackend::runtimeInstalled()) { s.frameGenerationBackend = FrameGenerationBackend::Rife; cap = std::min(cap, 3u); }
+        if (tryFg == PUSHCORE_FG_PUSHFLOW && eabi.pick(pushmpc::eabi::Impl::Rife) == 1 && veyra::gfx::RifeDmlBackend::compiledIn() && veyra::gfx::RifeDmlBackend::runtimeInstalled()) { s.frameGenerationBackend = FrameGenerationBackend::Rife; cap = std::min(cap, 3u); }   // fg.method veyra.rife (E-ABI EXT_IMPL_PICK; Auto = PushFlow): installed, 2x-3x, SDR only (RifeDmlBackend.h)
         s.vfgQuality = tryFg == PUSHCORE_FG_PUSHFLOW ? std::min<uint32_t>(settings.fgTier, 2u) : std::min<uint32_t>(settings.vfgQuality, eabi.vfgQualityCap);
         s.vfgQuality = pushmpc::dmlvfg::ClampQuality(s.frameGenerationBackend == FrameGenerationBackend::AmdVfg, s.vfgQuality);   // P633/P639: 1..2, no mixed tiers
         s.multiplier = settings.multiplier >= 2 && tryFg != PUSHCORE_FG_NONE ? std::min<uint32_t>(settings.multiplier, cap) : 1u;
@@ -3770,8 +3769,7 @@ struct PushCore {
     }
     veyra::engine::FailedBackend lastFailed = veyra::engine::FailedBackend::None;
     pmu::DlssgRoute lastRouteFailed = pmu::DlssgRoute::None;   // RTX 30: the backend whose start just failed
-    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0;
-    static uint32_t implOf(const PushCoreSettings& s) { return (s.extMask & PUSHCORE_EXT_IMPL_PICK) ? s.implPick : 0u; }   // E-ABI EXT_IMPL_PICK
+    uint32_t builtFg = ~0u, builtSr = ~0u, builtTier = ~0u; bool builtGuard = true, builtSubtitles = false, builtHeld = false, builtHud = false; int32_t builtAnimMode = 0; uint32_t builtHoldFlags = 0, builtImpl = 0; static uint32_t implOf(const PushCoreSettings& s) { return (s.extMask & PUSHCORE_EXT_IMPL_PICK) ? s.implPick : 0u; }   // E-ABI EXT_IMPL_PICK
     bool builtIntelSr = false, settingsProbe = false; uint32_t builtIntelTarget = 0, builtIntelMult = 0;   // Intel VSR / VPL rebuild test; probe = no stage side effects
     int buildGraph() {
         builtFg = settings.fgBackend; builtSr = settings.srMethod; builtTier = settings.fgTier; builtGuard = settings.cutGuard != 0; builtSubtitles = settings.subtitleHold != 0; builtHeld = settings.heldFrames != 0; builtAnimMode = settings.animationMode; builtHoldFlags = settings.holdFlags; builtAnimeSr = settings.animeSrModel; builtHud = settings.hudLock != 0; builtImpl = implOf(settings);
@@ -4019,13 +4017,10 @@ struct PushCore {
         gd.pushMpcCutGuard = cutGuardWanted();   // the scene-cut guard for every backend
         if (!gd.pushMpcCutGuard && (!haveSettings || settings.cutGuard != 0))
             veyra::log::warn("pushcore", "scene-cut guard off: TEST ONLY switch PUSHMPC_CUT_GUARD=0");
-        // PushFPS Live HUD Lock (PushHudLock): the graph's frame generation only (not XeFG / VPL, which generate outside it).
-        // PushFPS's still rule (hudStill, "can soften camera pans") stays off for video.
-        // Route C: the engine has both locks and both subtitle holds; E-ABI EXT_IMPL_PICK picks (Auto = PushFPS's, as before the
-        // choice); a Veyra pick runs while the setting is on (the Auto gates below drive PushFPS's lock and overlay only)
-        const bool hudOn = haveSettings && settings.hudLock != 0; const uint8_t hudImpl = eabi.pick(pushmpc::eabi::Impl::Hud);
-        gd.pushHudLock = hudOn && hudImpl == 0; gd.hudLock = hudOn && hudImpl != 0; gd.dynamicHud = hudOn && hudImpl == 2;
-        gd.subtitleHold = haveSettings && settings.subtitleHold != 0 && eabi.pick(pushmpc::eabi::Impl::Subtitle) == 1;
+        // HUD lock / subtitle hold (graph FG only, not XeFG / VPL): E-ABI EXT_IMPL_PICK picks PushFPS's (Auto) or Veyra's; a Veyra pick
+        // runs while the setting is on (the Auto gates below drive PushFPS's only). PushFPS's hudStill ("can soften pans") stays off.
+        const bool hudOn = haveSettings && settings.hudLock != 0; const uint8_t hudImpl = eabi.pick(pushmpc::eabi::Impl::Hud); gd.pushHudLock = hudOn && hudImpl == 0;
+        gd.hudLock = hudOn && hudImpl != 0; gd.dynamicHud = hudOn && hudImpl == 2; gd.subtitleHold = haveSettings && settings.subtitleHold != 0 && eabi.pick(pushmpc::eabi::Impl::Subtitle) == 1;
         gd.hudProtect = haveSettings && (eabi.mask & PUSHCORE_EXT_HUD_PROTECT) ? engine::HudProtectMode(eabi.hudProtect) : engine::HudProtectMode::Off;   // E-ABI
         gd.hudStill = false;
         // its optical flow: what the motion rule served (buildFromPushMpc); a host without PushMPC settings keeps the session's
