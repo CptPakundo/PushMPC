@@ -15,9 +15,9 @@
 #>
 param([Parameter(Position = 0)][string]$Command = '')
 $ErrorActionPreference = 'Stop'
-# the names table (schema/gen_names.js), shipped next to this script in every package: the one lookup
-$NamesFile = Join-Path $PSScriptRoot 'pm_names.ps1'
-if (-not (Test-Path -LiteralPath $NamesFile)) { Write-Host "pm_names.ps1 is missing next to ${PSCommandPath}: run the Setup again"; exit 1 }
+# the names table (schema/gen_names.js): beside this script in every package, else the repo's scripts folder (in-place runs)
+$NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $NamesFile) { Write-Host "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again"; exit 1 }
 . $NamesFile
 $Id = $PmNames.kKodiInputstreamId
 $pkg = if ($env:PUSHMPC_KODI_DIR) { $env:PUSHMPC_KODI_DIR } else { $PSScriptRoot }
