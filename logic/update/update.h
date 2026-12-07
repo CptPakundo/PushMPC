@@ -9,13 +9,17 @@
 //          release offers that same combination again; a new version of any blamed unit lets it try again. A unit with
 //          no installed version (first install) is never rolled back to nothing: it stays, recorded; the outcome is
 //          RolledBack only when something was restored, else Done with unit + why set (the caller reports it); cleared =
-//          the units whose failure record is void: each changed unit that stays unblamed, and when no check failed, every
-//          unit a check covered (its row + what it requires, current ones included: that combination passed here)
+//          the units whose failure record is void: each changed unblamed unit no check covers, and when no check failed,
+//          every unit a COUNTED passing check covered (its row + what it requires, current ones included); a check that
+//          does not count (After returns nullopt: no GPU) verifies nothing. all = check every installed unit (Setup's repair)
+//   Superseded  Setup's own units win over a waiting update: a waiting unit goes in first only when it is newer than
+//          Setup's unit of the same id (one Setup does not carry is never dropped)
 // "requires" is transitive: a unit's check runs when it or anything it requires changed.
 #pragma once
 #include "../../pushmpc/include/pushmpc/pm_components.h"
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -106,7 +110,7 @@ struct Fs {
 };
 struct Checks {   // selected by Row::check in the updater
     virtual void Before(const Row&) {}                    // before the swap (e.g. the installed core's own start-up check)
-    virtual std::string After(const Row&) = 0;            // after it: "" passed, else why
+    virtual std::optional<std::string> After(const Row&) = 0;   // after it: "" passed, nullopt not counted, else why
     virtual ~Checks() = default;
 };
 struct StagedFile { fs::path rel; std::string sha256; };
@@ -115,20 +119,21 @@ enum class Outcome { Done, Retry, Restage, RolledBack };   // Retry: a move fail
 struct ApplyResult { Outcome outcome = Outcome::Done; std::string unit, why; std::vector<int> rolledBack, blamed, cleared; };
 using Sink = std::function<void(const Record&)>;
 
-inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> staged, Fs& f, Checks& checks, const Sink& failed) {
+inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> staged, Fs& f, Checks& checks, const Sink& failed, bool all = false) {
     ApplyResult res;
     const int n = int(rows.size());
     std::vector<const Staged*> by(n, nullptr);
     for (auto& s : staged) by[s.row] = &s;
     for (auto& s : staged) for (auto& sf : s.files)
         if (!EqI(f.Hash(s.dir / sf.rel), sf.sha256)) return { Outcome::Restage, rows[s.row].id, sf.rel.generic_string() };
-    std::vector<bool> changed(n), hadOld(n);
+    std::vector<bool> changed(n), hadOld(n), passed(n), covered(n);
     for (int i = 0; i < n; i++) changed[i] = by[i] != nullptr;
     auto dst = [&](int i) { return root / rows[i].folder; };
     auto slot = [&](int i) { return root / rows[i].rollback; };
     auto keep = [&](int i) { fs::path k = slot(i); k += ".keep"; return k; };
     auto toCheck = [&](int i) {
         if (rows[i].check == components::Check::None) return false;
+        if (all && f.Exists(dst(i))) return true;
         auto q = Requires(rows, i); q[i] = true;
         for (int j = 0; j < n; j++) if (q[j] && changed[j]) return true;
         return false;
@@ -162,8 +167,9 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
     }
     for (int i = 0; i < n; i++) {
         if (!toCheck(i)) continue;
-        const std::string why = checks.After(rows[i]);
-        if (why.empty()) continue;
+        const auto v = checks.After(rows[i]);
+        if (!v || v->empty()) { passed[i] = v.has_value(); continue; }
+        const std::string why = *v;
         auto q = Requires(rows, i); q[i] = true;
         std::vector<bool> blamed(n), roll(n);
         for (int j = 0; j < n; j++) blamed[j] = roll[j] = q[j] && changed[j];
@@ -176,14 +182,24 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
         if (restored) res.outcome = Outcome::RolledBack;
         if (res.unit.empty()) { res.unit = rows[i].id; res.why = why; }
     }
-    std::vector<bool> ok(changed);
+    std::vector<bool> ok(n);
     for (int i = 0; i < n; i++) {
         if (changed[i]) f.Remove(keep(i));
-        if (res.why.empty() && toCheck(i)) { auto q = Requires(rows, i); q[i] = true; for (int j = 0; j < n; j++) ok[j] = ok[j] || q[j]; }
+        auto q = Requires(rows, i); q[i] = true;
+        for (int j = 0; j < n; j++) { covered[j] = covered[j] || (q[j] && rows[i].check != components::Check::None); ok[j] = ok[j] || (q[j] && passed[i] && res.why.empty()); }
     }
+    for (int j = 0; j < n; j++) ok[j] = ok[j] || (changed[j] && !covered[j]);
     for (int j : res.blamed) ok[j] = false;
     for (int j = 0; j < n; j++) if (ok[j]) res.cleared.push_back(j);
     return res;
+}
+
+using Unit = std::pair<std::string, std::string>;   // id, version
+inline std::vector<int> Superseded(const std::vector<Unit>& waiting, const std::vector<Unit>& own, const Compare& cmp) {
+    std::vector<int> drop;
+    for (int i = 0; i < int(waiting.size()); i++)
+        for (auto& o : own) if (o.first == waiting[i].first && cmp(waiting[i].second, o.second) <= 0) { drop.push_back(i); break; }
+    return drop;
 }
 
 } }  // namespace pm::update

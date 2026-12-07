@@ -51,7 +51,8 @@ struct Options {
     std::wstring command;
     std::wstring installDir, regKey = UpdateKeyDefault(), feed, channel, releasesApi = kRepoApiReleases;
     std::wstring arg1, arg2;
-    bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false;
+    bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false, verify = false;
+    std::string supersededBy;   // Setup's own units (id=version|...): a waiting unit not newer than Setup's is dropped (logic/update)
     DWORD parentPid = 0;
 } g;
 
@@ -669,7 +670,7 @@ std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const st
     if (!shipped)
         Log::Write(L"runtime load check: the installed runtime was not packaged by " + PN + L" (no manifest of ours, or taken over from an existing install): files it may lack are not checked this time");
     else for (auto& f : oldM.files)
-        if (IsDll(f.rel) && !have.count(Lower(f.rel)) && !removed.count(Lower(f.rel)) && !vendorSwap.count(Lower(f.rel))) return L"the new runtime lacks " + f.rel + L" (self-test 29)";
+        if (IsDll(f.rel) && !have.count(Lower(f.rel)) && !removed.count(Lower(f.rel)) && !vendorSwap.count(Lower(f.rel))) return L"the runtime lacks " + f.rel + L" (self-test 29)";
     bool oldDone = false, newDone = false;
     auto o = ReadLoadList(oldList, &oldDone), n = ReadLoadList(newList, &newDone);
     if (!newDone) Log::Writef(L"runtime load check: the list of the new runtime is incomplete (%zu files)", n.size());
@@ -677,7 +678,7 @@ std::wstring RuntimeVerdict(const Manifest& oldM, const Manifest& newM, const st
         if (v == "ok") continue;
         auto it = o.find(rel);
         if (it != o.end() && it->second != "ok") { Log::Write(L"runtime load check: " + rel + L" is not loadable here (" + Widen(v) + L"; the installed runtime: " + Widen(it->second) + L"): not counted"); continue; }
-        return L"a file of the new runtime does not load (self-test 29: " + rel + L", " + Widen(v) + L")";
+        return L"a file of the runtime does not load (self-test 29: " + rel + L", " + Widen(v) + L")";
     }
     return L"";
 }
@@ -720,23 +721,23 @@ struct WinChecks : update::Checks {
             if (rtOld.valid) Log::Writef(L"installed runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(UnitDir(r)) + L" " + QuoteArg(oldList), 120000));
         }
     }
-    std::string After(const cl::Row& r) override {
+    std::optional<std::string> After(const cl::Row& r) override {
         std::wstring fail;
         if (r.check == cl::Check::FilterRegister) {
             const std::wstring ax = JoinPath(UnitDir(r), L"PushMpcFilter.ax");
-            if (!g.noRegister && (!Regsvr(ax, false) || !RegisteredAt(ax))) return "the new filter did not register";
+            if (!g.noRegister && (!Regsvr(ax, false) || !RegisteredAt(ax))) return "the filter did not register";
             const int rc = RunChild(L"--selftest-filter " + QuoteArg(ax) + L" " + kFilterClsid, 30000);
             Log::Writef(L"filter self-test -> %d", rc);
-            if (rc != 0) fail = Format(L"the new filter did not load (self-test %d)", rc);
+            if (rc != 0) fail = Format(L"the filter did not load (self-test %d)", rc);
         } else if (r.check == cl::Check::CoreStartup) {
             const int rc = RunChild(L"--selftest-core " + CoreArgs(r), 60000);
             Log::Writef(L"core self-test -> %d", rc);
             const bool gpuStep = rc == 26 || rc == 258, inconclusive = rc == 27 || (gpuStep && baseline != 0) || (rc == 28 && baseline == 28);
-            if (inconclusive) Log::Writef(L"core self-test %d not counted (no GPU adapter, or the installed core's own check did not pass here: %d, -1 = not run)", rc, baseline);
+            if (inconclusive) { Log::Writef(L"core self-test %d not counted (no GPU adapter, or the installed core's own check did not pass here: %d, -1 = not run)", rc, baseline); return {}; }
             else if (rc != 0) {
                 const wchar_t* what = rc == 21 || rc == 22 ? L"is not a valid pushcore.dll" : rc == 23 ? L"does not load (a missing or broken file it needs)"
                                     : rc == 24 ? L"does not match this release" : rc == 28 ? L"crashed in its start-up check" : L"failed its start-up check";
-                fail = Format(L"the core %s with this update (self-test %d)", what, rc);
+                fail = Format(L"the core %s (self-test %d)", what, rc);
             }
         } else if (r.check == cl::Check::RuntimeLoad) {
             Log::Writef(L"runtime load check -> %d", RunChild(L"--selftest-runtime " + QuoteArg(UnitDir(r)) + L" " + QuoteArg(newList), 120000));
@@ -749,11 +750,27 @@ struct WinChecks : update::Checks {
 
 int Apply() {
     std::vector<Pending> pend = ReadPending();
-    if (pend.empty()) { Say(L"Nothing pending."); return 0; }
+    const std::wstring pending = Dir(L"pending.json");
+    if (!g.supersededBy.empty()) {   // Setup runs next: a waiting unit it carries a same or newer version of is dropped
+        std::vector<update::Unit> w, own;
+        for (auto& p : pend) w.push_back({ p.name, p.version });
+        for (size_t s = 0; s < g.supersededBy.size();) {
+            size_t e = g.supersededBy.find('|', s); if (e == std::string::npos) e = g.supersededBy.size();
+            const std::string u = g.supersededBy.substr(s, e - s); const size_t q = u.find('=');
+            own.push_back({ u.substr(0, q), q == std::string::npos ? "" : u.substr(q + 1) }); s = e + 1;
+        }
+        const auto drop = update::Superseded(w, own, CompareVersions);
+        for (auto it = drop.rbegin(); it != drop.rend(); ++it) {
+            Log::Write(L"superseded " + Widen(pend[*it].name) + L" " + Widen(pend[*it].version) + L": Setup installs its own");
+            RemoveTree(Widen(pend[*it].staging)); pend.erase(pend.begin() + *it);
+        }
+        if (pend.empty()) DeleteFileW(pending.c_str()); else if (!drop.empty()) WritePending(pend);
+    }
+    if (pend.empty() && !g.verify) { Say(L"Nothing pending."); return 0; }
     // started by a player that has closed since (--parent-pid): no install starts now (the logon task or the next
     // player start does it); once begun, a swap always finishes
     if (ParentGone()) { Log::Write(L"the player closed: the pending update is not installed now"); return 2; }
-    const std::wstring rv = Widen(pend.front().release.empty() ? pend.front().version : pend.front().release), pending = Dir(L"pending.json");
+    const std::wstring rv = pend.empty() ? ProductVersion() : Widen(pend.front().release.empty() ? pend.front().version : pend.front().release);
     // in use? every unit's folder (the component list): a held file would fail its swap anyway
     std::vector<std::wstring> dirs;
     for (auto& r : kUnits) dirs.push_back(UnitDir(r));
@@ -782,11 +799,14 @@ int Apply() {
         for (auto& [u, v] : f.versions) combo += (combo.empty() ? L"" : L"|") + Widen(u) + L"=" + Widen(v);
         RegSetStr(HKEY_CURRENT_USER, FailedKey(), Widen(f.unit), combo);
         RegSetStr(HKEY_CURRENT_USER, g.regKey, L"FailedVersion", rv);   // older About tabs read this one
-    });
+    }, g.verify);
     for (int i : res.rolledBack) Log::Write(L"rolled back " + Widen(kUnits[i].id));
     if (!res.rolledBack.empty() && !g.noRegister)   // the old filter is registered again
         for (auto& r : kUnits) if (r.check == cl::Check::FilterRegister && FileExists(JoinPath(UnitDir(r), L"PushMpcFilter.ax"))) Regsvr(JoinPath(UnitDir(r), L"PushMpcFilter.ax"), false);
-    const std::wstring unit = Widen(res.unit), why = Widen(res.why);
+    // the failing check names its unit; "with" names the changed units it blamed (the only ones called new)
+    std::wstring with;
+    for (int j : res.blamed) for (auto& s : staged) if (s.row == j) with += (with.empty() ? L" with the new " : L" and ") + Widen(kUnits[j].id) + L" " + Widen(s.version);
+    const std::wstring unit = Widen(res.unit), why = Widen(res.why) + with;
     if (res.outcome == update::Outcome::Restage) { DeleteFileW(pending.c_str()); SetStatus(L"Error", L"The staged " + unit + L" is incomplete (" + why + L"); it will be downloaded again."); return 1; }
     if (res.outcome == update::Outcome::Retry) { SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + why + L" " + unit + L"); it is tried again later.", &rv); return 2; }
     // one per-unit step for every staged unit that stays swapped in (all of them on Done, the unblamed ones after a rollback)
@@ -829,7 +849,8 @@ int Apply() {
     std::wstring none;
     // InstalledVersion is PushMPC's own (the filter's) version: an update that leaves it says what it swapped instead
     // a check failed with nothing installed before (first install): the unit stays (module rule), recorded; reported, not fatal
-    if (!why.empty()) SetStatus(L"Error", PN + L" " + rv + L" is installed, but the new " + unit + L" failed its check (" + why + L"); nothing was installed before, so it stays.", &none);
+    if (!why.empty()) SetStatus(L"Error", PN + L" " + rv + L" is installed, but " + why + (with.empty() ? L"." : L"; nothing was installed before, so it stays."), &none);
+    else if (staged.empty()) SetStatus(L"UpToDate", PN + L" " + product + L" is installed and passed its checks.", &none);
     else if (product != productBefore) SetStatus(L"UpToDate", L"Updated to " + PN + L" " + rv + L".", &none);
     else SetStatus(L"UpToDate", PN + L" " + product + L": its " + kept + L" updated to release " + rv + L".", &none);
     Prog(100, L"Updated");
@@ -923,6 +944,8 @@ bool Parse(int argc, wchar_t** argv) {
         else if (a == L"--feed") next(g.feed);
         else if (a == L"--channel") next(g.channel);
         else if (a == L"--no-register") g.noRegister = true;
+        else if (a == L"--verify") g.verify = true;   // --apply also checks every installed unit (Setup's repair)
+        else if (a == L"--superseded-by") { std::wstring v; next(v); g.supersededBy = Narrow(v); }   // --apply: Setup's own units
         else if (a == L"--allow-unsigned") g.allowUnsigned = true;
         else if (a == L"--machine") g.machine = true;
         else if (a == L"--force") g.force = true;

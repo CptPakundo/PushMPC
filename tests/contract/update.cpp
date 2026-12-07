@@ -27,9 +27,9 @@ struct DiskFs : Fs {
     std::string Hash(const fs::path& p) override { return std::to_string(std::hash<std::string>{}(Read(p))); }
 };
 struct FakeChecks : Checks {
-    std::string fail; std::string before, after;
+    std::string fail; std::string before, after;   // fail: "b" fails b's check, "B" = b's check does not count
     void Before(const Row& r) override { before += r.id; }
-    std::string After(const Row& r) override { after += r.id; return fail == r.id ? "fails" : ""; }
+    std::optional<std::string> After(const Row& r) override { after += r.id; if (fail == r.id) return "fails"; if (!fail.empty() && fail[0] == (r.id[0] & ~32)) return {}; return ""; }
 };
 struct Case { const char* label; const char* staged; const char* fail; bool badHash, fresh; Outcome out; const char* disk; const char* slots; const char* record; const char* before; const char* checked; const char* cleared; };
 }  // namespace
@@ -37,7 +37,7 @@ struct Case { const char* label; const char* staged; const char* fail; bool badH
 LOGIC_MODULE(update)
 {
     const Rows rows(kFake);
-    // label, staged units, failing check, hash mismatch, nothing installed before (first install) | outcome, folder versions a b c d, rollback slots a b c d, failure record, checks run before the swap (Before) and after it (After), records cleared
+    // label, staged units ("*": none, check every installed unit), failing check (upper case: not counted), hash mismatch, nothing installed before (first install) | outcome, folder versions a b c d, rollback slots a b c d, failure record, checks run before the swap (Before) and after it (After), records cleared
     const Case cases[] = {
         { "all pass: all new, no record, .keep dropped", "abcd", "", false, false, Outcome::Done, "2222", "1111", "", "abc", "abc", "abcd" },
         { "c alone passes: c and what it requires (a b, current) cleared", "c", "", false, false, Outcome::Done, "1121", "0010", "", "c", "c", "abc" },
@@ -45,6 +45,8 @@ LOGIC_MODULE(update)
         { "a changed, unchanged b fails: a blamed and back, record a; c no longer checked", "a", "b", false, false, Outcome::RolledBack, "1111", "0000", "a", "abc", "ab", "" },
         { "a fails with a+c changed, b not: c requires a through b, so c goes back too; record a only", "ac", "a", false, false, Outcome::RolledBack, "1111", "0000", "a", "abc", "a", "" },
         { "c fails with a+c changed: both blamed (a is c's transitive requirement), both back, both recorded", "ac", "c", false, false, Outcome::RolledBack, "1111", "0000", "ac", "abc", "abc", "" },
+        { "nothing staged, check all: abc checked, nothing moves, abc cleared", "*", "", false, false, Outcome::Done, "1111", "0000", "", "abc", "abc", "abc" },
+        { "all pass but c's check does not count: c not cleared (a b by b's check, d no check)", "abcd", "C", false, false, Outcome::Done, "2222", "1111", "", "abc", "abc", "abd" },
         { "staged hash mismatch: nothing moves", "abcd", "", true, false, Outcome::Restage, "1111", "0000", "", "", "", "" },
         { "first install, c fails: nothing to go back to, all stay new (Done, c named), record a b c", "abcd", "c", false, true, Outcome::Done, "2222", "----", "abc", "abc", "abc", "d" },
     };
@@ -53,7 +55,7 @@ LOGIC_MODULE(update)
         std::error_code ec; fs::remove_all(tmp, ec);
         if (!k.fresh) for (auto& r : kFake) { Put(tmp / r.folder / "v", "1"); Put(tmp / r.rollback / "v", "0"); }
         std::vector<Staged> st;
-        for (const char* u = k.staged; *u; u++) {
+        for (const char* u = k.staged; *u && *u != '*'; u++) {
             const fs::path s = tmp / "staging" / std::string(1, *u);
             Put(s / "v", "2");
             st.push_back({ IndexOf(rows, std::string(1, *u)), "2", s, { { "v", k.badHash && *u == 'b' ? "x" : std::to_string(std::hash<std::string>{}("2")) } } });
@@ -61,12 +63,12 @@ LOGIC_MODULE(update)
         DiskFs disk; FakeChecks chk; chk.fail = k.fail;
         std::string record, combo, want;   // each record carries the combination: every blamed unit at the staged version
         for (const char* u = k.record; *u; u++) want += std::string(1, *u) + "2";
-        const ApplyResult r = Apply(rows, tmp, st, disk, chk, [&](const Record& f) { record += f.unit; combo.clear(); for (auto& [u, v] : f.versions) combo += u + v; CHECK_EQ(combo, want); });
+        const ApplyResult r = Apply(rows, tmp, st, disk, chk, [&](const Record& f) { record += f.unit; combo.clear(); for (auto& [u, v] : f.versions) combo += u + v; CHECK_EQ(combo, want); }, *k.staged == '*');
         std::string got, slots, cleared; bool keepLeft = false;
         for (int i : r.cleared) cleared += kFake[i].id;
         for (auto& row : kFake) { got += Read(tmp / row.folder / "v"); slots += Read(tmp / row.rollback / "v"); keepLeft |= fs::exists(tmp / (std::string(row.rollback) + ".keep")) || fs::exists(tmp / (std::string(row.folder) + ".failed")); }
         // each row: outcome, the folders on disk, the rollback slots, the record, which checks ran, the records cleared; no .keep / .failed left
-        const bool ok = r.outcome == k.out && (k.out != Outcome::Done || r.unit == k.fail) && got == k.disk && slots == k.slots && record == k.record && chk.after == k.checked && cleared == k.cleared && !keepLeft;
+        const bool ok = r.outcome == k.out && (k.out != Outcome::Done || r.unit == k.fail || isupper(*k.fail)) && got == k.disk && slots == k.slots && record == k.record && chk.after == k.checked && cleared == k.cleared && !keepLeft;
         CHECK_EQ(std::string(ok ? "" : k.label) + (ok ? "" : " got " + got + "/" + slots + "/" + record + "/" + chk.after + "/" + cleared), std::string());
         CHECK_EQ(chk.before, std::string(k.before));
     }
@@ -96,4 +98,6 @@ LOGIC_MODULE(update)
     const std::vector<Record> rec = { { "a", { { "a", "2" }, { "c", "2" } } }, { "c", { { "a", "2" }, { "c", "2" } } } };
     auto held = [&](std::vector<Entry> rel) { auto p = Plan(rows, rel, in, "NVIDIA", cmp, rec); return std::to_string(p.changes.size()) + "/" + std::to_string(p.held.size()); };
     CHECK_EQ(held({ { "a", "2", "NVIDIA" }, { "b", "2" }, { "c", "2" } }) + " " + held({ { "a", "2", "NVIDIA" }, { "b", "2" }, { "c", "3" } }), std::string("0/3 3/0"));
+    // Setup's own units supersede a waiting unit that is not newer; a newer one, or one Setup does not carry, stays
+    CHECK_EQ(Superseded({ { "b", "2" }, { "c", "3" }, { "d", "1" } }, { { "b", "2" }, { "c", "2" } }, cmp), std::vector<int>{ 0 });
 }

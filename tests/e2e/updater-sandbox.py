@@ -5,7 +5,8 @@
 # process holds core, then done; its test root PUSHMPC_TEST_REGKEY, -NoRegister); rows e-f are Setup's install from an unpacked
 # release (a script copy beside a stub stage, no content-model fetch files: that step skips offline) into an empty folder:
 # a first install whose filter fails its check keeps it (exit 0, Error shown as a warning, FailedVersion kept), then a Setup refused
-# while a process holds core (nothing left pending), then a repair that applies a waiting update first and clears every record it verified. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
+# while a process holds core (nothing left pending), then a repair: of the waiting update, the filter Setup carries a newer one of is
+# superseded and the newer core fails against the installed bad filter (rolled back, dropped); Setup installs its own and clears every record. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 #   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder]      exit 0 = every case passed
 import ctypes, hashlib, json, os, re, shutil, subprocess, sys, tempfile, zipfile
@@ -117,8 +118,9 @@ CASES = [
     ('d', '1.4.0', ('core', 'plexnative'), None, 'script', 0, {'core': '1.4.0', 'filter': '1.1.0', 'plexnative': '1.4.0'},
      ['core and plexnative updated to release 1.4.0'], set(), ['installed core 1.4.0', 'installed plexnative 1.4.0']),
     ('e', '2.0.0', ('core', 'filter'), 'filter', 'setup', 0, {'core': '2.0.0', 'filter': '2.0.0'},
-     ['2.0.0 is installed, but the new', 'nothing was installed before, so it stays'], {'runtime', 'core', 'filter'}, ['installed runtime', 'installed filter 2.0.0', 'installed core 2.0.0']),
-    ('f', '2.0.1', ('core', 'filter'), None, 'setup', 0, {'core': '2.0.1', 'filter': '2.0.1'}, ['Updated to PushMPC 2.0.1'], set(), ['installed filter 2.0.0w', 'installed filter 2.0.1', 'installed core 2.0.1']),
+     ['2.0.0 is installed, but the filter did not load (self-test 13) with the new runtime', 'nothing was installed before, so it stays'], {'runtime', 'core', 'filter'}, ['installed runtime', 'installed filter 2.0.0', 'installed core 2.0.0']),
+    ('f', '2.0.1', ('core', 'filter'), None, 'setup', 0, {'core': '2.0.1', 'filter': '2.0.1'}, ['Updated to PushMPC 2.0.1'], set(),
+     ['superseded filter 2.0.0w', 'rolled back core', 'not installed: the filter did not load (self-test 13) with the new core 2.0.2.', 'installed filter 2.0.1', 'installed core 2.0.1']),
 ]
 INSES = [INS]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
@@ -143,9 +145,10 @@ try:
             h, st0 = hold(os.path.join(INS, 'core', 'pushcore.dll')), reg()
             refused(case, script(*SETUP, ps1=os.path.join(fd, 'pushmpc-install.ps1')), st0, [pj] + [os.path.join(INS, 'staging', f'{u}-{ver}') for u in units])
             h.stdin.close(); h.wait()
-            w, files = os.path.join(INS, 'staging', 'filter-w'), unit_files('filter', '2.0.0w', False)   # then a good filter waiting in pending.json: Setup applies it first
-            for p, b in {**files, 'manifest.txt': manifest('filter', '2.0.0w', files)}.items(): write(os.path.join(w, p), b)
-            json.dump([{'name': 'filter', 'version': '2.0.0w', 'staging': w, 'release': '2.0.0w'}], open(pj, 'w'))
+            waiting = [(u, v, os.path.join(INS, 'staging', f'{u}-w'), unit_files(u, v, False)) for u, v in (('filter', '2.0.0w'), ('core', '2.0.2'))]   # then a waiting update
+            for u, v, w, files in waiting:
+                for p, b in {**files, 'manifest.txt': manifest(u, v, files)}.items(): write(os.path.join(w, p), b)
+            json.dump([{'name': u, 'version': v, 'staging': w, 'release': '2.0.2'} for u, v, w, _ in waiting], open(pj, 'w'))
         if mode not in ('script', 'setup'):   # a BOM in front, as older installer scripts wrote pending.json
             expect(case, 'download exit 0', upd('--download', fd) == 0); write(pj, b'\xef\xbb\xbf' + open(pj, 'rb').read())
         pkg = os.path.join(INS, 'download', 'plexnative-cache.bin')

@@ -3145,8 +3145,10 @@ function Install-CaptureRoute($state, [string[]]$players) {
 # in unit order, the self-tests, rollback on failure). It moves each staged folder, so one outside staging\ is copied
 # there first. Returns its exit code: 0 installed, 2 in use or not yet (pending.json stays), else failed (Fail); -Alone
 # (rollback) never writes over a waiting update's pending.json: 3, nothing done; -Now (install, rollback): in use = not
-# left for later (pending.json and the staged copies removed, the status as before) and Fail naming the holder.
-function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now) {
+# left for later (pending.json and the staged copies removed, the status as before) and Fail naming the holder; nothing
+# to install: the updater checks every installed unit (--verify); -Setup (Setup's own units, id=version|...): a waiting unit
+# Setup carries a same or newer version of is dropped, and a failed one is rolled back and dropped (a warning, Setup goes on).
+function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [string]$Setup) {
     if ($Alone -and (Test-Path (Join-Path $InstallDir 'pending.json'))) { return 3 }
     if ($DryRun) { Dry "would put $(($entries | ForEach-Object name) -join ', ') in pending.json and run PushMpcUpdater.exe --apply"; return -1 }
     $tool = @((Join-Path $InstallDir 'PushMpcUpdater.exe'), (Join-Path $InstallDir 'filter\PushMpcUpdater.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -3161,11 +3163,13 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now) {
         }
     }
     [IO.File]::WriteAllText((Join-Path $InstallDir 'pending.json'), (ConvertTo-Json -InputObject @($entries)), (New-Object Text.UTF8Encoding $false))
-    $a = @('--apply', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") + @(if ($NoRegister) { '--no-register' })
+    $a = @('--apply', '--install-dir', "`"$InstallDir`"", '--reg-key', "`"$($UpdKey.Substring(6))`"") + @(if ($NoRegister) { '--no-register' }) +
+         @(if (-not $entries.Count) { '--verify' }) + @(if ($Setup) { '--superseded-by', "`"$Setup`"" })
     $st = Get-ItemProperty $UpdKey -ErrorAction SilentlyContinue
     $rc = (Start-Process -FilePath $tool -ArgumentList $a -Wait -PassThru -WindowStyle Hidden).ExitCode
     $script:UpdMessage = (Get-ItemProperty $UpdKey -Name Message -ErrorAction SilentlyContinue).Message   # exit 2: names the holder
-    if ($rc -ne 0 -and $rc -ne 2) { Fail "$UpdMessage (updater exit $rc)" }
+    if ($rc -ne 0 -and $rc -ne 2 -and $Setup) { Warn "$UpdMessage The waiting update was dropped; Setup installs its own." }
+    elseif ($rc -ne 0 -and $rc -ne 2) { Fail "$UpdMessage (updater exit $rc)" }
     if ($rc -eq 2 -and $Now) {
         Remove-Item (@(Join-Path $InstallDir 'pending.json') + @($entries | ForEach-Object staging)) -Recurse -Force -ErrorAction SilentlyContinue
         foreach ($n in 'Status', 'Message', 'AvailableVersion') { if ($null -ne $st.$n) { Set-ItemProperty $UpdKey $n $st.$n } else { Remove-ItemProperty $UpdKey $n -ErrorAction SilentlyContinue } }
@@ -3175,11 +3179,11 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now) {
 }
 # what pending.json holds (apply-pending; -First: Setup and mpv-apply run it before their own apply, which must not write
 # over a waiting update, so a held one stops them)
-function Invoke-PendingApply([switch]$First) {
+function Invoke-PendingApply([switch]$First, [string]$Setup) {
     $p = Join-Path $InstallDir 'pending.json'
     if (-not (Test-Path $p)) { return 0 }
     # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled)
-    $rc = Invoke-UpdaterApply @(Get-Content $p -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+    $rc = Invoke-UpdaterApply @(Get-Content $p -Raw | ConvertFrom-Json | ForEach-Object { $_ }) -Setup $Setup
     if ($rc -eq 2) { Warn $UpdMessage } elseif ($rc -eq 0) { Info $UpdMessage }
     if ($rc -eq 2 -and $First) { Fail 'A downloaded update is waiting and PushMPC is in use: close it first, then run Setup again.' }
     return $rc
@@ -3226,7 +3230,7 @@ switch ($Action) {
         # the updater installs: its exe first (a fresh PC has none), then what is waiting, then one list labelled with the product version
         $upd = Join-Path $StageDir 'filter\PushMpcUpdater.exe'; $rootUpd = Join-Path $InstallDir 'PushMpcUpdater.exe'
         if ((Test-Path $upd) -and -not $DryRun) { Copy-Item $upd $rootUpd -Force }
-        $null = Invoke-PendingApply -First
+        $null = Invoke-PendingApply -First -Setup ((@('filter', 'core' | ForEach-Object { "$_=$((Read-Manifest (Join-Path $StageDir $_)).kv['version'])" }) + "runtime=$($Runtime.Version)") -join '|')
         $rel = (Read-Manifest (Join-Path $StageDir 'filter')).kv['version']; $units = @()
         # the runtime first: a download that fails leaves the installed filter and core untouched
         $rtDir = Join-Path $InstallDir 'runtime'
@@ -3246,7 +3250,7 @@ switch ($Action) {
             $units += [pscustomobject]@{ name = $n; version = $new.kv['version']; staging = (Join-Path $StageDir $n); release = $rel }
         }
         Progress 88 'Installing the runtime, the filter and the core'
-        if ($units.Count -and (Invoke-UpdaterApply $units -Now) -eq 0) {
+        if ((Invoke-UpdaterApply $units -Now) -eq 0) {   # nothing to install: every installed unit is checked
             if ((Get-ItemProperty $UpdKey -Name Status -ErrorAction SilentlyContinue).Status -eq 'Error') { Warn $UpdMessage } else { Info $UpdMessage }
         }
         Progress 92 'Registering the filter'
