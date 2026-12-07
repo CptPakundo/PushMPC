@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Generates the names table outputs from schema/names.json (design v4 s2.8): a C++ header, a PowerShell include and a
-// POSIX sh include. `node schema/gen_names.js` writes them; `--check` only compares (exit 1 when any output is stale).
+// Generates the names table outputs from schema/names.json (design v4 s2.8): a C++ header, a C header (macros, for C
+// sources and code that must not need the C++ library), a PowerShell include and a POSIX sh include. `node schema/gen_names.js` writes them; `--check` only compares (exit 1 when any output is stale).
 // Outputs are LF, byte-exact, so the check is the same on every OS.
 'use strict';
 const fs = require('fs');
@@ -11,6 +11,7 @@ const OUT = {
     h: 'pushmpc/include/pushmpc/pm_names.h',
     ps1: 'scripts/pm_names.ps1',
     sh: 'scripts/pm_names.sh',
+    ch: 'pushmpc/include/pushmpc/pm_names_c.h',
 };
 
 function load(file) {
@@ -55,6 +56,31 @@ function genH(j) {
     return L.join('\n');
 }
 
+// C header: string-literal macros (PM_<id> narrow, PM_<id>_W wide), so C files and C++ files built without the STL
+// (mingw forks, FFmpeg's tree) compose paths by literal concatenation. PM_DATA_FOLDER_A/_W is the data-root folder,
+// derived from kDataRootWin by pm::DataRootWin's rule (the text after the first backslash).
+function genC(j) {
+    const L = [`/* ${HEAD} */`, '/* The names table as C macros (design v4 s2.8); C++ code uses pm_names.h / pm_root.h. */',
+        '#ifndef PUSHMPC_PM_NAMES_C_H', '#define PUSHMPC_PM_NAMES_C_H', ''];
+    for (const [g, list] of Object.entries(j.groups)) {
+        L.push(`/* ---- ${g} */`);
+        for (const e of list) {
+            L.push(`#define PM_${e.id} "${cEsc(e.value)}"`);
+            L.push(`#define PM_${e.id}_W L"${cEsc(e.value)}"`);
+        }
+        L.push('');
+    }
+    const dr = Object.values(j.groups).flat().find((e) => e.id === 'kDataRootWin');
+    if (!dr) throw new Error('kDataRootWin missing');
+    const p = dr.value.indexOf('\\'), folder = p < 0 ? dr.value : dr.value.slice(p + 1);
+    L.push('/* the data-root folder under %LOCALAPPDATA% (from kDataRootWin) */');
+    L.push(`#define PM_DATA_FOLDER_A "${cEsc(folder)}"`);
+    L.push(`#define PM_DATA_FOLDER_W L"${cEsc(folder)}"`);
+    L.push(`#define PM_ENV_PREFIX "${cEsc(j.env.prefix)}"`);
+    L.push('', '#endif', '');
+    return L.join('\n');
+}
+
 function genPs1(j) {
     const L = [`# ${HEAD}`, '# Dot-source: . "$PSScriptRoot\\pm_names.ps1"; then $PmNames.kRegRoot etc.', '$PmNames = [ordered]@{'];
     for (const list of Object.values(j.groups)) for (const e of list) L.push(`    ${e.id} = ${psEsc(e.value)}`);
@@ -75,7 +101,7 @@ function genSh(j) {
 }
 
 function generate(j) {
-    return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j) };
+    return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j) };
 }
 
 module.exports = { load, generate, cEsc, psEsc, shEsc, OUT, root };

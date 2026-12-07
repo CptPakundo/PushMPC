@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Names table test (design v4 s2.8, round N1). Run: node tests/names_test.js [--report <file>]
-//  1. generator: regenerating from schema/names.json gives the checked-in pm_names.h/.ps1/.sh byte for byte
+//  1. generator: regenerating from schema/names.json gives the checked-in pm_names.h/.ps1/.sh and pm_names_c.h byte for byte
 //  2. escaping: a backslash name and a '$' name come out right in each target
 //  3. drift: each table value with a "source" file:line still matches the literal at that line (until N2-N4 move it)
 //  4. literal grep self-test: a planted hard-coded name in a fixture is found, a clean fixture has no hit
@@ -28,14 +28,18 @@ for (const [rel, text] of Object.entries(files)) {
 }
 
 // 2
-const h = files[gen.OUT.h], ps1 = files[gen.OUT.ps1], sh = files[gen.OUT.sh];
+const h = files[gen.OUT.h], ps1 = files[gen.OUT.ps1], sh = files[gen.OUT.sh], ch = files[gen.OUT.ch];
 ok(h.includes('kAppPipeWin = L"\\\\\\\\.\\\\pipe\\\\PushMP.App";'), 'C escape of the pipe name');
+ok(ch.includes('#define PM_kAppPipeWin_W L"\\\\\\\\.\\\\pipe\\\\PushMP.App"\n') && ch.includes('#define PM_kTaskFolder "\\\\PushMPC"\n')
+    && ch.includes('#define PM_DATA_FOLDER_A "PushMPC"\n#define PM_DATA_FOLDER_W L"PushMPC"\n')
+    && /^#ifndef PUSHMPC_PM_NAMES_C_H$/m.test(ch) && !/\/\//.test(ch.replace(/"[^"\n]*"/g, '""')),
+    'C header: escapes, data folder from kDataRootWin, include guard, no // comments');
 ok(h.includes('kRegRoot = L"Software\\\\PushMPC";'), 'C escape of the registry root');
 ok(ps1.includes("kAppSocketLinux = '$XDG_RUNTIME_DIR/pushmp/app.sock'"), "ps1 keeps '$' literal (single quotes)");
 ok(ps1.includes("kAppPipeWin = '\\\\.\\pipe\\PushMP.App'"), 'ps1 keeps backslashes as is');
 ok(sh.includes("PM_kAppSocketLinux='$XDG_RUNTIME_DIR/pushmp/app.sock'"), "sh keeps '$' literal (single quotes)");
 ok(gen.shEsc("a'b") === "'a'\\''b'" && gen.psEsc("a'b") === "'a''b'", 'quote escaping in sh and ps1');
-ok(!/\r/.test(h + ps1 + sh), 'outputs are LF only');
+ok(!/\r/.test(h + ps1 + sh + ch), 'outputs are LF only');
 
 // 3
 for (const list of Object.values(j.groups)) for (const e of list) {

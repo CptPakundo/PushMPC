@@ -117,6 +117,7 @@ typedef struct CUDA_ARRAY3D_DESCRIPTOR_st {
 #endif
 
 #include "pmeng.h"
+#include "pm_names_c.h"   /* the names table (PM_DATA_FOLDER_A); add-to-ffmpeg.sh copies it next to this file */
 
 /* libavfilter 10.4 (FFmpeg 7.1) moved frame_rate and hw_frames_ctx from AVFilterLink to FilterLink */
 #if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(10, 4, 100)
@@ -276,7 +277,7 @@ static const pmeng_api *load_module(AVFilterContext *ctx, const char *opt_path)
 #ifdef _WIN32
     env = getenv("LOCALAPPDATA");
     if (env) {
-        snprintf(p, sizeof(p), "%s\\PushMPC\\mpv\\" PM_ENGINE_FILE, env);
+        snprintf(p, sizeof(p), "%s\\" PM_DATA_FOLDER_A "\\mpv\\" PM_ENGINE_FILE, env);
         if ((g_api = try_module(ctx, p)))
             return g_api;
     }
