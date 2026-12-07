@@ -3,6 +3,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
+#include "../../../pushmpc/include/pushmpc/pm_root.h"   // data root from the names table
 #else
 #include <dlfcn.h>
 #include <signal.h>
@@ -37,7 +38,7 @@ std::string SelfTestCachePath()
 {
 #ifdef _WIN32
     const char* l = std::getenv("LOCALAPPDATA");
-    return l ? std::string(l) + "\\PushMPC\\cache\\nvvfx-selftest" : std::string();
+    return l ? pm::DataRootWinA(l) + "\\cache\\nvvfx-selftest" : std::string();
 #else
     const char* x = std::getenv("XDG_CACHE_HOME");
     if (x && *x == '/') return std::string(x) + "/pushmpc/nvvfx-selftest";

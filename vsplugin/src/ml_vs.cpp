@@ -521,7 +521,7 @@ std::string MlRuntimeDir(const VSMap* in, const VSAPI* a)
     if (d.empty()) {
 #ifdef _WIN32
         const std::string base = Env("LOCALAPPDATA");
-        const std::string def = base.empty() ? std::string() : base + "\\PushMPC\\pmml";
+        const std::string def = base.empty() ? std::string() : pm::DataRootWinA(base) + "\\pmml";
         if (MlRuntimePresent(def)) d = def;
 #else
         // inside the Flathub mpv XDG_DATA_HOME is the app's own folder; the runtime is in the user's (read-only override)

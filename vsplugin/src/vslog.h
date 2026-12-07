@@ -6,6 +6,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shlobj.h>
+#include "../../pushmpc/include/pushmpc/pm_root.h"   // data root from the names table
 #include <cstdio>
 #include <share.h>
 #include <format>
@@ -33,7 +34,7 @@ inline std::wstring LogFolder()
     if (d.empty()) {
         d = LocalAppDataDir();
         if (d.empty()) return {};
-        d += L"\\PushMPC"; CreateDirectoryW(d.c_str(), nullptr);
+        d = pm::DataRootWin(d); CreateDirectoryW(d.c_str(), nullptr);
         d += L"\\logs";
     }
     CreateDirectoryW(d.c_str(), nullptr);
