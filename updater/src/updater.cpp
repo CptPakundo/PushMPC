@@ -786,17 +786,14 @@ int Apply() {
     const std::wstring unit = Widen(res.unit), why = Widen(res.why);
     if (res.outcome == update::Outcome::Restage) { DeleteFileW(pending.c_str()); SetStatus(L"Error", L"The staged " + unit + L" is incomplete (" + why + L"); it will be downloaded again."); return 1; }
     if (res.outcome == update::Outcome::Retry) { SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + why + L" " + unit + L"); it is tried again later.", &rv); return 2; }
-    if (res.outcome == update::Outcome::RolledBack) {
-        DeleteFileW(pending.c_str());
-        SetStatus(L"Error", PN + L" " + rv + L" was not installed: " + why + L". The previous version was restored.");
-        return 1;
-    }
-    DeleteFileW(pending.c_str());
-    std::wstring what;
+    // one per-unit step for every staged unit that stays swapped in (all of them on Done, the unblamed ones after a rollback)
+    std::wstring kept, restored;
+    for (int i : res.rolledBack) restored += (restored.empty() ? L"" : L" and ") + Widen(kUnits[i].id);
     for (auto& s : staged) {
+        if (std::find(res.rolledBack.begin(), res.rolledBack.end(), s.row) != res.rolledBack.end()) continue;
         const cl::Row& r = kUnits[s.row];
         const std::wstring dir = UnitDir(r);
-        what += (what.empty() ? L"" : L" and ") + Widen(r.id);
+        kept += (kept.empty() ? L"" : L" and ") + Widen(r.id) + (res.outcome == update::Outcome::RolledBack ? L" " + Widen(s.version) : L"");
         Log::Write(L"installed " + Widen(r.id) + L" " + Widen(s.version));
         RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(r.id).c_str());
         // the updater updates itself from the unit that ships it (a running exe can be renamed, not overwritten)
@@ -812,6 +809,12 @@ int Apply() {
         const std::string pkg = ReadManifest(dir).get("package");
         if (!pkg.empty()) DeleteFileW(JoinPath(Dir(L"download"), Widen(pkg)).c_str());
     }
+    DeleteFileW(pending.c_str());
+    if (res.outcome == update::Outcome::RolledBack) {
+        SetStatus(L"Error", PN + L" " + rv + L" was not installed: " + why + L". The previous version of " + restored + L" was restored" +
+                  (kept.empty() ? L"." : L"; " + kept + L" stayed installed."));
+        return 1;
+    }
     // the Windows Apps entry shows the new version
     const std::wstring product = ProductVersion();
     if (!g.noRegister && RegHasValue(HKEY_CURRENT_USER, kUninstallKey, L"DisplayName")) {
@@ -824,7 +827,7 @@ int Apply() {
     std::wstring none;
     // InstalledVersion is PushMPC's own (the filter's) version: an update that leaves it says what it swapped instead
     if (product != productBefore) SetStatus(L"UpToDate", L"Updated to " + PN + L" " + rv + L".", &none);
-    else SetStatus(L"UpToDate", PN + L" " + product + L": its " + what + L" updated to release " + rv + L".", &none);
+    else SetStatus(L"UpToDate", PN + L" " + product + L": its " + kept + L" updated to release " + rv + L".", &none);
     Prog(100, L"Updated");
     return 0;
 }

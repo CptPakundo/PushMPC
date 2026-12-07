@@ -1,0 +1,119 @@
+# The updater's one end-to-end check (on demand and at release; not on every push). It runs the real updater exe against a
+# throwaway install and local feeds: download, swap, the real checks (child process, LoadLibrary) on two stub DLLs, rollback,
+# the failure record and the status. The module contract (tests/contract) covers the plan/apply logic on fakes; this covers
+# the Windows glue it cannot. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
+# --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
+#   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder]      exit 0 = every case passed
+import ctypes, hashlib, json, os, shutil, subprocess, sys, tempfile, zipfile
+EXE = os.path.abspath(sys.argv[1])
+WORK = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else os.path.join(tempfile.gettempdir(), 'pushmpc-updater-e2e'))
+INS, STUBS, KEY = os.path.join(WORK, 'install'), os.path.join(WORK, 'stubs'), r'Software\PushMPC-E2E-Sandbox\Update'
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stubs')
+REPO = os.path.dirname(os.path.dirname(SRC))
+ctypes.windll.kernel32.SetErrorMode(0x8003)   # no error boxes for us or the updater's children
+sha = lambda b: hashlib.sha256(b).hexdigest().upper()
+fails = []
+
+def build_stubs():
+    vs = subprocess.run([os.path.expandvars(r'%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe'), '-latest', '-products', '*',
+                         '-property', 'installationPath'], capture_output=True, text=True).stdout.strip()
+    inc = os.path.join(REPO, 'pushmpc', 'include')
+    cl = [f'cl /nologo /O1 /LD /DGOOD "{SRC}\\fakefilter.c" /Fe:filter-good.ax /link /NOLOGO ole32.lib /EXPORT:DllGetClassObject',
+          f'cl /nologo /O1 /LD "{SRC}\\fakefilter.c" /Fe:filter-bad.ax /link /NOLOGO ole32.lib /EXPORT:DllGetClassObject',
+          f'cl /nologo /O1 /LD /DPUSHCORE_BUILD /I"{inc}" "{SRC}\\fakecore.c" /Fe:pushcore.dll']
+    bat = os.path.join(STUBS, 'b.cmd')
+    open(bat, 'w').write(f'@call "{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul || exit /b 1\n' + ''.join(c + ' >nul || exit /b 1\n' for c in cl))
+    subprocess.run(['cmd', '/c', bat], cwd=STUBS, check=True, creationflags=0x08000000)
+
+def unit_files(unit, ver, bad):
+    f = {'unit.txt': f'{unit} {ver}\n'.encode()}
+    if unit == 'filter': f['PushMpcFilter.ax'] = open(os.path.join(STUBS, f'filter-{"bad" if bad else "good"}.ax'), 'rb').read()
+    if unit == 'core': f['pushcore.dll'] = open(os.path.join(STUBS, 'pushcore.dll'), 'rb').read()
+    return f
+
+def manifest(unit, ver, files, extra=''):   # plexnative names a downloaded package: its cleanup is part of the per-unit step
+    extra += f'package={unit}-cache.bin\n' if unit == 'plexnative' else ''
+    return (f'component={unit}\nversion={ver}\n{extra}' + ''.join(f'file {sha(b)} {len(b)} {p}\n' for p, b in sorted(files.items()))).encode()
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True); open(path, 'wb').write(data)
+
+def feed(ver, units, bad):
+    d, comps = os.path.join(WORK, f'feed-{ver}'), []
+    for u in units:
+        files = unit_files(u, ver, u == bad); m = manifest(u, ver, files); z = os.path.join(d, f'{u}-{ver}.zip')
+        os.makedirs(d, exist_ok=True)
+        with zipfile.ZipFile(z, 'w') as zf:
+            zf.writestr('manifest.txt', m)
+            for p, b in files.items(): zf.writestr(p, b)
+        comps.append({'name': u, 'version': ver, 'url': f'{u}-{ver}.zip', 'sha256': sha(open(z, 'rb').read()), 'manifestSha256': sha(m)})
+    json.dump({'schema': 3, 'release': ver, 'channel': 'Stable', 'components': comps}, open(os.path.join(d, 'release.json'), 'w'))
+    return d
+
+def tree():   # the install's units (staging, downloads, logs and pending.json excluded)
+    out = []
+    for base, _, fs in sorted(os.walk(INS)):
+        for f in sorted(fs):
+            rel = os.path.relpath(os.path.join(base, f), INS).replace('\\', '/')
+            if rel.split('/')[0] not in ('staging', 'download', 'logs', 'pending.json'): out.append((rel, sha(open(os.path.join(base, f), 'rb').read())))
+    return out
+
+def upd(verb, fd):
+    return subprocess.run([EXE, verb, '--install-dir', INS, '--reg-key', KEY, '--feed', fd, '--allow-unsigned', '--no-register'],
+                          capture_output=True, timeout=180, creationflags=0x08000000).returncode
+
+def reg(sub=''):
+    r = subprocess.run(['reg', 'query', 'HKCU\\' + KEY + sub], capture_output=True, text=True).stdout
+    return {l.split()[0]: l.split(None, 2)[2] if len(l.split()) > 2 else '' for l in r.splitlines()[1:] if l.startswith('    ')}
+
+def expect(case, what, ok):
+    print(f'{case} {"ok  " if ok else "FAIL"} {what}'); ok or fails.append(f'{case}: {what}')
+
+# release, units, bad unit, tamper (flip a staged byte), apply exit, unit versions after, status words, Failed units, log words
+CASES = [
+    ('a', '1.1.0', ('core', 'filter', 'plexnative'), None, False, 0, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.1.0'},
+     ['Updated to PushMPC 1.1.0'], set(), ['installed core 1.1.0', 'installed filter 1.1.0', 'installed plexnative 1.1.0']),
+    ('b', '1.2.0', ('core', 'filter', 'plexnative'), 'filter', False, 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
+     ['self-test 13', 'previous version of core and filter was restored', 'plexnative 1.2.0 stayed installed'], {'core', 'filter'},
+     ['rolled back filter', 'rolled back core', 'installed plexnative 1.2.0']),
+    ('c', '1.3.0', ('core', 'plexnative'), None, True, 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
+     ['incomplete (unit.txt)'], {'core', 'filter'}, []),
+]
+shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
+subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
+try:
+    build_stubs()
+    for u in ('core', 'filter', 'plexnative'):
+        files = unit_files(u, '1.0.0', False)
+        for p, b in files.items(): write(os.path.join(INS, u, p), b)
+        write(os.path.join(INS, u, 'manifest.txt'), manifest(u, '1.0.0', files))
+    rt = {'rt.txt': b'runtime stub\n'}   # present, in no release: never changes
+    write(os.path.join(INS, 'runtime', 'rt.txt'), rt['rt.txt'])
+    write(os.path.join(INS, 'runtime', 'manifest.txt'), manifest('runtime', '2.2.5', rt, 'vendor=NVIDIA\npackage-sha256=' + '0' * 64 + '\n'))
+    for case, ver, units, bad, tamper, rc, after, status, failed, logs in CASES:
+        fd = feed(ver, units, bad)
+        expect(case, 'download exit 0', upd('--download', fd) == 0)
+        pkg = os.path.join(INS, 'download', 'plexnative-cache.bin'); write(pkg, b'cache')
+        subprocess.run(['reg', 'add', 'HKCU\\' + KEY + r'\Failed', '/v', 'plexnative', '/d', 'stale', '/f'], capture_output=True)
+        if tamper:
+            st = os.path.join(INS, 'staging', f'plexnative-{ver}', 'unit.txt'); b = bytearray(open(st, 'rb').read()); b[0] ^= 1; write(st, bytes(b))
+        before, log0 = tree(), os.path.getsize(os.path.join(INS, 'logs', 'updater.log'))
+        expect(case, f'apply exit {rc}', upd('--apply', fd) == rc)
+        log = open(os.path.join(INS, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read()[log0:]
+        vers = {u: open(os.path.join(INS, u, 'unit.txt')).read().split()[1] for u in after}
+        expect(case, f'units {after}', vers == after)
+        expect(case, 'pending.json gone', not os.path.exists(os.path.join(INS, 'pending.json')))
+        msg = reg().get('Message', '')
+        expect(case, f'status names {status}: "{msg}"', all(s in msg for s in status))
+        expect(case, f'Failed = {sorted(failed) or "none"}', set(reg(r'\Failed')) - ({'plexnative'} if tamper else set()) == failed)
+        expect(case, f'log has {logs}', all(l in log for l in logs))
+        if tamper: expect(case, 'install unchanged across apply', tree() == before)
+        else: expect(case, 'staying units: Failed value cleared, package cleaned', 'plexnative' not in reg(r'\Failed') and not os.path.exists(pkg))
+        if bad:
+            upd('--check', fd); expect(case, 'recheck holds the blamed set', 'waiting for a newer release' in reg().get('Message', ''))
+    expect('all', 'no regsvr32 call', 'regsvr32' not in open(os.path.join(INS, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read())
+finally:
+    subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
+    if '--keep' not in sys.argv: shutil.rmtree(WORK, ignore_errors=True)
+print('updater-sandbox:', 'PASS' if not fails else f'{len(fails)} FAILED: ' + '; '.join(fails))
+sys.exit(1 if fails else 0)
