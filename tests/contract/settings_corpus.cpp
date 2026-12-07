@@ -106,7 +106,7 @@ const std::vector<std::pair<const wchar_t*, std::vector<const wchar_t*>>> kTable
     { L"HdrToSdr", { L"Auto", L"Player", L"Renderer", L"PushMPC", L"pushmpc" } },
     { L"HdrLimit", { L"0", L"1", L"Off", L"On" } },
     { L"DisplayPeak", { L"Auto", L"99", L"100", L"400", L"10000", L"10001", L"400nits", L"#400", L"#4000" } },
-    { L"HdrPin", { L"Off", L"pushmpc", L"Everywhere", L"junk" } },
+    { L"HdrPin", { L"Off", L"pushmpc", L"Everywhere" } },
     { L"Osd", { L"Off", L"Brief", L"Always", L"always" } },
     { L"OnBattery", { L"Light", L"Same", L"same" } },
     { L"FrameLog", { L"0", L"1", L"On", L"#7" } },
