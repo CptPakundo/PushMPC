@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Generates the names table outputs from schema/names.json (design v4 s2.8): a C++ header, a C header (macros, for C
 // sources and code that must not need the C++ library), a PowerShell include, a POSIX sh include and a CMake include
-// (configure_file templates: .rc.in, addon.xml.in). `node schema/gen_names.js` writes them; `--check` only compares (exit 1 when any output is stale).
+// (configure_file templates: .rc.in, addon.xml.in); and the players table outputs from schema/players.json (pm_players.h,
+// .ps1, .sh). `node schema/gen_names.js` writes them; `--check` only compares (exit 1 when any output is stale or a
+// table breaks its contract: load() / loadPlayers()).
 // Outputs are LF, byte-exact, so the check is the same on every OS.
 'use strict';
 const fs = require('fs');
@@ -14,6 +16,9 @@ const OUT = {
     sh: 'scripts/pm_names.sh',
     ch: 'pushmpc/include/pushmpc/pm_names_c.h',
     cmake: 'cmake/pm_names.cmake',
+    ph: 'pushmpc/include/pushmpc/pm_players.h',   // players table (schema/players.json)
+    pps1: 'scripts/pm_players.ps1',
+    psh: 'scripts/pm_players.sh',
 };
 
 function load(file) {
@@ -145,11 +150,118 @@ function genCmake(j) {
     return L.join('\n');
 }
 
-function generate(j) {
-    return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j) };
+// ---- players table (schema/players.json, round PL2): the contract lives here, as names' does in load()
+const ROW_KEYS = ['player', 'os', 'name', 'route', 'level', 'homepage', 'minVersion', 'needs', 'detect', 'sources', 'configure'];
+const SRC_KEYS = ['kind', 'id', 'state', 'scope', 'packaging', 'allowHosts'];
+const DETECT_KEYS = ['reg', 'path', 'proc', 'onPath'];
+const CONF_KEYS = ['verb', 'undo', 'fn', 'script', 'target'];
+const HOST_RULES = ['row', 'feed', 'system'];   // row = each offered source lists its hosts; feed = our signed feed; system = the OS's package repos
+function loadPlayers(file) {
+    const p = JSON.parse(fs.readFileSync(file || path.join(root, 'schema/players.json'), 'utf8')), E = p.enums;
+    const fail = (r, what) => { throw new Error(`players.json ${r.player || '?'}/${r.os || '?'}: ${what}`); };
+    const only = (r, o, keys, what) => { for (const k of Object.keys(o)) if (!keys.includes(k)) fail(r, `unknown ${what} field '${k}'`); };
+    const oneOf = (r, f, v, list) => { if (!list.includes(v)) fail(r, `${f} '${v}' is not in enums`); };
+    const strs = (r, f, a) => { if (!Array.isArray(a) || !a.length || a.some((x) => typeof x !== 'string' || !x)) fail(r, `${f} must be a list of strings`); };
+    for (const [k, v] of Object.entries(p.kinds)) if (!(HOST_RULES.includes(v.hosts) || (Array.isArray(v.hosts) && v.hosts.length))) throw new Error(`players.json kind ${k}: bad hosts`);
+    const players = new Set(p.rows.map((r) => r.player)), seen = new Set();
+    for (const r of p.rows) {
+        only(r, r, ROW_KEYS, 'row');
+        for (const f of ['player', 'os', 'name', 'route', 'level']) if (typeof r[f] !== 'string' || !r[f]) fail(r, `${f} missing`);
+        if (!/^[a-z0-9-]+$/.test(r.player)) fail(r, 'player id must be a-z 0-9 -');
+        if (seen.has(`${r.player}/${r.os}`)) fail(r, 'duplicate player/os'); seen.add(`${r.player}/${r.os}`);
+        oneOf(r, 'os', r.os, E.os); oneOf(r, 'route', r.route, E.route); oneOf(r, 'level', r.level, E.level);
+        if (!(r.level in p.levels)) fail(r, `level '${r.level}' has no text in levels`);
+        if (r.route !== 'capture' && !/^https:\/\/[^\s|]+$/.test(r.homepage || '')) fail(r, 'homepage missing (https URL)');
+        if (r.minVersion !== undefined && !/^\d+(\.\d+)*$/.test(r.minVersion)) fail(r, 'minVersion must be dotted numbers');
+        if (r.needs) { strs(r, 'needs', r.needs); for (const n of r.needs) if (!players.has(n) && !E.dep.includes(n)) fail(r, `needs '${n}' is neither a player nor in enums.dep`); }
+        if (r.detect) { only(r, r.detect, DETECT_KEYS, 'detect'); for (const [k, v] of Object.entries(r.detect)) strs(r, `detect.${k}`, v); }
+        if (r.configure) { only(r, r.configure, CONF_KEYS, 'configure'); for (const [k, v] of Object.entries(r.configure)) if (typeof v !== 'string' || !v) fail(r, `configure.${k} empty`); }
+        if (!Array.isArray(r.sources)) fail(r, 'sources must be a list');
+        for (const s of r.sources) {
+            only(r, s, SRC_KEYS, 'source');
+            if (!p.kinds[s.kind]) fail(r, `source kind '${s.kind}' is not in kinds`);
+            if (typeof s.id !== 'string' || !s.id) fail(r, `${s.kind} source without id`);
+            oneOf(r, `source ${s.id} state`, s.state, E.state);
+            if (s.state === 'rejected') continue;   // kept so nobody re-adds it; never offered
+            oneOf(r, `source ${s.id} packaging`, s.packaging, E.packaging); oneOf(r, `source ${s.id} scope`, s.scope, E.scope);
+            if (p.kinds[s.kind].hosts === 'row') { if (!s.allowHosts) fail(r, `source ${s.id} lists no allowHosts`); strs(r, `source ${s.id} allowHosts`, s.allowHosts); }
+            else if (s.allowHosts) fail(r, `source ${s.id}: kind ${s.kind} has fixed hosts; the source must not list its own`);
+        }
+    }
+    return p;
+}
+// per offered source, what a consumer needs: hostRule list (hosts = the row's or the kind's) | feed | system
+const hostRule = (p, s) => (s.allowHosts || Array.isArray(p.kinds[s.kind].hosts) ? 'list' : p.kinds[s.kind].hosts);
+const hostsOf = (p, s) => s.allowHosts || (Array.isArray(p.kinds[s.kind].hosts) ? p.kinds[s.kind].hosts : []);
+const PHEAD = HEAD.replace(/names\.json/g, 'players.json');
+
+// C++: narrow UTF-8 strings (the app builds on every OS); lists end in nullptr; absent text = nullptr
+function genPlayersH(p) {
+    const q = (v) => (v == null ? 'nullptr' : `"${cEsc(v)}"`);
+    const L = [`// ${PHEAD}`, '// The players table (design v4 s3.1-3.2): detection, homepage, install sources, route setup. Rows: kRows[0..kRowCount).',
+        '#pragma once', '', 'namespace pm { namespace players {', '',
+        '// hostRule: list = the download must come from hosts; feed = our signed release feed; system = the OS\'s own package repos',
+        'struct Source { const char* kind; const char* id; const char* state; const char* scope; const char* packaging;',
+        '                const char* hostRule; const char* const* hosts; };',
+        'struct Row { const char* player; const char* os; const char* name; const char* route; const char* level; const char* homepage;',
+        '             const char* minVersion; const char* const* needs; const char* const* reg; const char* const* path; const char* const* proc;',
+        '             const char* const* onPath; const Source* sources; int sourceCount; const char* verb; const char* undo; const char* fn;',
+        '             const char* script; const char* target; };', ''];
+    const list = (name, a) => { if (!a || !a.length) return 'nullptr'; L.push(`inline constexpr const char* ${name}[] = { ${a.map(q).join(', ')}, nullptr };`); return name; };
+    const rows = p.rows.map((r, i) => {
+        const d = r.detect || {}, c = r.configure || {}, n = `kR${i}`;
+        const lists = [list(`${n}Needs`, r.needs), list(`${n}Reg`, d.reg), list(`${n}Path`, d.path), list(`${n}Proc`, d.proc), list(`${n}OnPath`, d.onPath)];
+        const src = r.sources.map((s, k) => {
+            const off = s.state !== 'rejected';
+            return `{ ${[s.kind, s.id, s.state, s.scope, s.packaging, off ? hostRule(p, s) : null].map(q).join(', ')}, ${list(`${n}S${k}Hosts`, off ? hostsOf(p, s) : null)} }`;
+        });
+        if (src.length) L.push(`inline constexpr Source ${n}Src[] = { ${src.join(', ')} };`);
+        return `    { ${[r.player, r.os, r.name, r.route, r.level, r.homepage, r.minVersion].map(q).join(', ')}, ${lists.join(', ')}, `
+            + `${src.length ? `${n}Src` : 'nullptr'}, ${src.length}, ${[c.verb, c.undo, c.fn, c.script, c.target].map(q).join(', ')} },`;
+    });
+    L.push('', 'inline constexpr Row kRows[] = {', ...rows, '};', `inline constexpr int kRowCount = ${p.rows.length};`, '',
+        '// level texts (the Players page shows the text of a row\'s level)');
+    for (const [k, v] of Object.entries(p.levels)) L.push(`inline constexpr const char* kLevel_${k.replace(/-/g, '_')} = ${q(v)};`);
+    L.push('', '} }  // namespace pm::players', '');
+    return L.join('\n');
 }
 
-module.exports = { load, generate, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
+// PowerShell: one ordered hashtable per row (one line each), offered sources with hostRule + hosts resolved
+function psLit(v) {
+    if (v == null) return '$null';
+    if (Array.isArray(v)) return `@(${v.map(psLit).join(', ')})`;
+    if (typeof v === 'object') return `[ordered]@{ ${Object.entries(v).map(([k, x]) => `${/^[A-Za-z_]\w*$/.test(k) ? k : psEsc(k)} = ${psLit(x)}`).join('; ')} }`;
+    return psEsc(String(v));
+}
+const resolved = (p, r) => ({ ...r, sources: r.sources.map((s) => (s.state === 'rejected' ? s : { ...s, hostRule: hostRule(p, s), allowHosts: hostsOf(p, s) })) });
+function genPlayersPs1(p) {
+    const L = [`# ${PHEAD}`, '# Dot-source: . "$PSScriptRoot\\pm_players.ps1"; then $PmPlayers (rows) and $PmPlayerLevels.', '$PmPlayers = @('];
+    for (const r of p.rows) L.push(`    ${psLit(resolved(p, r))}`);
+    L.push(')', `$PmPlayerLevels = ${psLit(p.levels)}`, '');
+    return L.join('\n');
+}
+
+// POSIX sh: one record per row: printf '%s\n' "$PM_PLAYERS" | while IFS='|' read -r player os name route level homepage script target sources
+// sources = kind:id:state:scope:packaging:hosts;...  hosts = a,b or the rule feed/system; rejected sources are left out
+function genPlayersSh(p) {
+    const f = (v, sep) => { v = v == null ? '' : String(v); if (sep.test(v) || /['\n]/.test(v)) throw new Error(`players sh: separator in '${v}'`); return v; };
+    const rec = p.rows.map((r) => {
+        const c = r.configure || {};
+        const src = r.sources.filter((s) => s.state !== 'rejected').map((s) => [s.kind, s.id, s.state, s.scope, s.packaging,
+            hostRule(p, s) === 'list' ? hostsOf(p, s).map((h) => f(h, /[|;:,]/)).join(',') : hostRule(p, s)].map((v) => f(v, /[|;:]/)).join(':'));
+        return [r.player, r.os, r.name, r.route, r.level, r.homepage, c.script, c.target].map((v) => f(v, /\|/)).concat(src.join(';')).join('|');
+    });
+    return [`# ${PHEAD}`, '# Source: . "$(dirname "$0")/pm_players.sh"; one line per row in $PM_PLAYERS:',
+        '#   player|os|name|route|level|homepage|script|target|sources   (sources = kind:id:state:scope:packaging:hosts;...)',
+        `PM_PLAYERS=${shEsc(rec.join('\n'))}`, ''].join('\n');
+}
+
+function generate(j, p = loadPlayers()) {
+    return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
+        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p) };
+}
+
+module.exports = { load, loadPlayers, generate, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
 
 if (require.main === module) {
     const check = process.argv.includes('--check');
