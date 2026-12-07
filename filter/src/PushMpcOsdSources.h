@@ -3,7 +3,8 @@
 // "unknown" value (0 / empty) that leaves its words out; a row with no known value is not drawn (OsdRow). Never a stand-in value.
 #pragma once
 #include "PushMpcOsdText.h"
-#include <dxva2api.h>
+#include <d3d9.h>      // D3DFORMAT, which dxva2api.h needs first
+#include <dxva2api.h>   // DXVA2_ExtendedFormat: the input colour word
 
 namespace pm {
 

@@ -6,7 +6,7 @@
 //   osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [unused] [runtime manifest] [detail 0|1|2]
 //               [still.png of width x height, or -] [proof line 0|1] [corner 0|1] [graph seq 0|1|2|4] [--gpu=<PushMpcHlsl.h>]
 // P882 --gpu: ALSO renders the REAL shader offscreen (kHlsl read from the given source between the filter's markers, compiled as
-// the filter compiles it: D3DCompile "pushmpcfilter", no defines, OPTIMIZATION_LEVEL3; VS + PS_RGB; cbuffer O by the filter's own
+// the filter compiles it: D3DCompile "pushmpcfilter", after OsdHlslDefines (OSD-M7b), OPTIMIZATION_LEVEL3; VS + PS_RGB; cbuffer O by the filter's own
 // OsdCbFill; t3 from OsdGraphGpuCols; adapter 0, WARP fallback; offscreen texture, no window / swap chain), writes <out>-gpu.png,
 // <out>-diff.png (max |diff| over channels x 32) and crops, and prints max-abs / count > 2/255 per region (frame, box, graph A).
 #include "../src/PushMpcOsdSources.h"   // OSD-M7b: the Detail view's outside facts (includes PushMpcOsdText.h)

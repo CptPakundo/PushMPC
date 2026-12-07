@@ -2623,7 +2623,6 @@ private:
     // P864: the palette, P871: the style, P879: graph params last; P882: the struct and its packing (OsdCbFill) live in PushMpcOsdText.h,
     // shared with osd_picture's GPU path (the real PS_RGB)
     using OsdCb = pm::OsdCb;
-    static_assert(sizeof(OsdCb) / 16 == 3 + pm::kOsdAtlasGlyphs + pm::kOsdCbLines * (1 + pm::kOsdLineChars / 2) + 8 + 1 + 6 + 8, "the HLSL cbuffer O: 3 + glyphs + lines + chars + 8 + osdStyle + graph A / A2 + osdRuns[8]");
     static_assert(sizeof(OsdGraphGeom) == 3 * 16, "OsdCb graphA / graphScale / graphStyle = OsdGraphGeom (PushMpcOsdGraph.h)");
     // P879: the last 64 osdChars glyph slots were reserved for the graph's axis labels (R3a; Stats uses about 9 x 80 of kOsdCbLines x kOsdLineChars); G6: the
     // stacked box's labels (OsdStackLabels, ~130 glyphs) follow the text glyphs and are dropped whole if they would pass the slots

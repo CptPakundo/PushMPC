@@ -1076,7 +1076,8 @@ inline std::vector<std::wstring> OsdSplit(const std::wstring& t)
 // per-line (first, count), glyphs (2 per float4: start, glyph + 256 x colour), palette, style, then the graph params (P879).
 struct OsdCb { float box[4], text[4], params[4], glyph[kOsdAtlasGlyphs][4], lines[kOsdCbLines][4], chars[kOsdCbLines * kOsdLineChars / 2][4],
                pal[int(OsdCol::Count)][4], style[4], graphA[4], graphScale[4], graphStyle[4], graphA2[4], graphScale2[4], graphStyle2[4], runs[kOsdLabelRuns][4]; };
-static_assert(sizeof(OsdCb) / 16 == 938 && sizeof(OsdGraphGeom) == 3 * 16, "OsdCb = the HLSL cbuffer O (938 float4s, G2: osdPal[8], G5: graph 2, G6: osdRuns[8]); graph params = OsdGraphGeom");
+static_assert(sizeof(OsdCb) / 16 == 3 + kOsdAtlasGlyphs + kOsdCbLines * (1 + kOsdLineChars / 2) + int(OsdCol::Count) + 7 + kOsdLabelRuns && sizeof(OsdGraphGeom) == 3 * 16,
+              "OsdCb = the HLSL cbuffer O (sizes from these constants, OsdHlslDefines; style + graph 1 / 2 = 7 float4s); graph params = OsdGraphGeom");
 // fills o (zero it first: OsdCb o{}) for a visible box; graph = nullptr keeps the graph off (on = 0); G5: graph2 = the stacked box's
 // second graph (its t3 follows graph 1's: graph 1's scale[2] must equal its t3 element count)
 inline void OsdCbFill(OsdCb& o, const OsdLayout& l, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH, const OsdGraphGeom* graph = nullptr,
