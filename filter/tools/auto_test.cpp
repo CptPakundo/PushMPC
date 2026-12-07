@@ -3429,13 +3429,20 @@ int main()
                   && FitOsdLine(cs, one20, 20.0 * 7, 7) == cf && FitOsdLine(cs, one20, 20.0 * 6) == L"ab"
                   && OsdSegText({ L"x", L"", L"" }, true) == L"x" && OsdSegText({ L"", L"", L"", false, OsdCol::Bad }, true).empty(),
                   L"P864 width guard: colour marks count neither width nor characters; colour 0 adds no mark; an empty segment no stray marks", cf);
-            check(OsdGlyphsOk(std::wstring(1, kOsdBusy) + kOsdUp + kOsdDown + kOsdTimes + kOsdDot + wchar_t(kOsdColMark + 5)) && !OsdGlyphsOk(std::wstring(1, wchar_t(kOsdColMark + 6)))
+            check(OsdGlyphsOk(std::wstring(1, kOsdBusy) + kOsdUp + kOsdDown + kOsdTimes + kOsdDot + wchar_t(kOsdColMark + 7)) && !OsdGlyphsOk(std::wstring(1, wchar_t(kOsdColMark + 8)))
                   && kOsdPalette[0][0] == 0.93f && kOsdPalette[0][1] == 0.93f && kOsdPalette[0][2] == 0.93f,
-                  L"P864 glyph check: the new glyphs and the six colour marks pass, a seventh mark does not; colour 0 = today's white", L"");
-            {   // no green in the palette (design 6b-9): no entry whose green clearly beats both red and blue
+                  L"P864 glyph check: the new glyphs and the eight colour marks pass (G2: + Line, Mark), a ninth mark does not; colour 0 = today's white", L"");
+            {   // no green among the TEXT inks (design 6b-9): no entry before Line whose green clearly beats both red and blue
                 bool green = false;
-                for (const auto& p : kOsdPalette) green = green || (p[1] > p[0] + 0.05f && p[1] > p[2] + 0.05f);
-                check(!green, L"P864 palette: no green entry", L"");
+                for (int i = 0; i < int(OsdCol::Line); ++i) { const float* p = kOsdPalette[i]; green = green || (p[1] > p[0] + 0.05f && p[1] > p[2] + 0.05f); }
+                check(!green, L"P864 palette: no green text ink (G2: green is only the graph line ink)", L"");
+            }
+            {   // G2 (m): the graph inks; Bad unchanged (reserved for dropped frames); every channel < 0.93 (no PQ clip)
+                const float* l = kOsdPalette[int(OsdCol::Line)]; const float* m = kOsdPalette[int(OsdCol::Mark)]; const float* b = kOsdPalette[int(OsdCol::Bad)];
+                bool under = true; for (int k = 0; k < 3; ++k) under = under && l[k] < 0.93f && m[k] < 0.93f;
+                const bool ok = int(OsdCol::Count) == 8 && l[0] == 0x56 / 255.f && l[1] == 0xD3 / 255.f && l[2] == 0x64 / 255.f
+                                && m[0] == 0xE5 / 255.f && m[1] == 0x53 / 255.f && m[2] == 0x4B / 255.f && b[0] == 0xCC / 255.f && b[1] == 0x79 / 255.f && b[2] == 0xA7 / 255.f && under;
+                check(ok, L"G2 (m) palette 8: Line #56D364, Mark #E5534B, Bad #CC79A7 unchanged, graph inks < 0.93 per channel", L"");
             }
             {   // P865: the redesign's composer (new functions; the old rows above unchanged)
                 const std::wstring W = OsdColMark(OsdCol::Warn), T = OsdColMark(OsdCol::Text), D = OsdColMark(OsdCol::Dim), B = OsdColMark(OsdCol::Busy);
@@ -4397,6 +4404,25 @@ int main()
                                  g3 = OsdSecRangeTop({ bk(72.3f, 71.928f), bk(24.0f, 23.976f) }), g4 = OsdSecRangeTop({});
                     swprintf(gb, 512, L"%.0f %.0f %.0f %.0f", g1, g2, g3, g4);
                     check(g1 == 66 && g2 == 72 && g3 == 72 && g4 == 0, L"G1 (g) range top: 66 at nominal 72 -> 66; 71.0 / 71.928 -> 72; a 3x 72.3 second while FG is now 1x -> 72; empty 0", gb);
+                    // G2 (k / k2): a slow source at 3x (every 3rd frame real, targetUs = the OUTPUT interval): 0.5 fps and 1 fps sources
+                    // (output nominal 1.5 / 3) for 12 s: no red second (source nominal < 1.5)
+                    auto slow = [&](double srcFps, int& redN, size_t& n) {
+                        auto L = std::make_unique<OsdGraphLive<>>(); std::vector<OsdFrameSample> v;
+                        const double oi = 1.0 / (3.0 * srcFps);
+                        for (int k = 0; k * oi <= 12.0; ++k) { OsdFrameSample s; s.qpc = qe + std::llround(k * oi * F7); s.targetUs = uint32_t(std::llround(oi * 1e6)); s.kind = (k % 3 == 0) ? kOsdFrReal : kOsdFrGen; v.push_back(s); }
+                        feedAll(*L, v); const auto b = L->Seconds(); n = b.size(); redN = 0; for (const auto& x : b) redN += x.red ? 1 : 0;
+                    };
+                    int rk = -1, rk2 = -1; size_t nk = 0, nk2 = 0; slow(0.5, rk, nk); slow(1.0, rk2, nk2);
+                    swprintf(gb, 512, L"0.5 fps src: %zu buckets, %d red; 1 fps src: %zu buckets, %d red", nk, rk, nk2, rk2);
+                    check(nk >= 10 && rk == 0 && nk2 >= 10 && rk2 == 0, L"G2 (k / k2) a 0.5 fps or 1 fps source at 3x: no red second (still / slow source stays green)", gb);
+                    // G2 (l): 24 fps 1x, frames k = 0..71, then a stall to 4.5 s, 24 fps for 3.5 s: red exactly at seconds 3 (empty) and 4 (the stall's end)
+                    auto ll = std::make_unique<OsdGraphLive<>>(); std::vector<OsdFrameSample> vl;
+                    for (int k = 0; k < 72; ++k) { OsdFrameSample s; s.qpc = qe + std::llround(k * F7 / 24.0); s.targetUs = 41667u; vl.push_back(s); }
+                    for (int k = 0; k < 84; ++k) { OsdFrameSample s; s.qpc = qe + std::llround((4.5 + k / 24.0) * F7); s.targetUs = 41667u; vl.push_back(s); }
+                    feedAll(*ll, vl); const auto bl = ll->Seconds();
+                    std::wstring redIdx; for (size_t i = 0; i < bl.size(); ++i) if (bl[i].red) redIdx += std::to_wstring(i) + L" ";
+                    swprintf(gb, 512, L"%zu buckets, red at: %ls", bl.size(), redIdx.c_str());
+                    check(bl.size() == 7 && redIdx == L"3 4 ", L"G2 (l) 24 fps with a 1.5 s stall: red exactly at the empty second 3 and the stall's end second 4", gb);
                 }
                 {   // P903 pause -> resume restarts graph A: 72 fps for 1 s, a 2 s pause, 1 s after (all inside the 4 s window). The deliverer's
                     // OsdGraphResetKeys (file, seek gen, Run serial): (a) first call true, same keys false, a Run bump true; (b) reset at the

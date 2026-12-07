@@ -368,6 +368,7 @@ int wmain(int argc, wchar_t** argv)
             { std::wstring(1, kOsdDot) + L" fine", L"", L"" }, { std::wstring(1, kOsdDown) + L" stepped down", L"", L"", false, OsdCol::Warn },
             { L"! error", L"", L"", false, OsdCol::Bad }, { std::wstring(1, kOsdBusy) + L" checking", L"", L"", false, OsdCol::Busy },
             { std::wstring(1, kOsdUp) + L" up", L"", L"" }, { L"label", L"", L"", false, OsdCol::Dim }, { L"off", L"", L"", false, OsdCol::Off },
+            { L"graph line", L"", L"", false, OsdCol::Line }, { L"red second", L"", L"", false, OsdCol::Mark },   // G2: the graph inks
             { L"3840" + std::wstring(1, kOsdTimes) + L"2160", L"", L"" } });
     const std::vector<std::wstring> lines = FitOsdLines(segLines, [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); },
                                                         OsdMaxAdvance(w, h, cellH), kOsdCbLines);

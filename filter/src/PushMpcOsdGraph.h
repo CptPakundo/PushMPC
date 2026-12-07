@@ -565,7 +565,8 @@ struct OsdGraphResetKeys {
 // Second k = [origin + k s, origin + (k + 1) s) in integer QPC ticks, origin = the first fed frame after a reset; a frame exactly on a
 // boundary goes to the later second. Every delivered frame's interval to the previous delivered frame belongs to the second its END
 // lies in: outFps = intervals x f / sum (NOT frames per wall second: those flip 70 / 69 / 68 with boundary jitter). Real (source)
-// chain = frames whose kind is not generated. red = no real interval in the second, or real min fps < real average fps / 2 (one
+// chain = frames whose kind is not generated. red = no real interval in the second while the source nominal is >= 1.5 fps (G2),
+// or real min fps < real average fps / 2 (one
 // missed source frame sits right at that edge and stays green because the average drops with it; two in a row are red). Empty
 // seconds between two frames close as 0 fps, red (a stall > 1 s). Single writer (the deliverer); readers copy by index like OsdFrameRing.
 struct OsdSecBucket {
@@ -579,9 +580,12 @@ struct OsdSecBuckets {
     // writer state (deliverer thread only)
     int64_t origin = 0, prevOut = 0, prevReal = 0, sec = 0;
     uint32_t oN = 0, rN = 0; int64_t oSum = 0, rSum = 0, rMax = 0, rMin = 0; float nominal = 0;
+    // G2: the SOURCE nominal for the empty-second red rule: last known output nominal x real / out intervals since the reset
+    float lastNominal = 0; double rTot = 0, oTot = 0;
+    float SrcNominal() const { return oTot > 0 ? float(double(lastNominal) * rTot / oTot) : lastNominal; }
     static uint64_t Pack2(float x, float y) { uint32_t u, v; std::memcpy(&u, &x, 4); std::memcpy(&v, &y, 4); return uint64_t(u) | uint64_t(v) << 32; }
     static void Unpack2(uint64_t p, float& x, float& y) { const uint32_t u = uint32_t(p), v = uint32_t(p >> 32); std::memcpy(&x, &u, 4); std::memcpy(&y, &v, 4); }
-    void Restart() { origin = prevOut = prevReal = 0; sec = 0; oN = rN = 0; oSum = rSum = rMax = rMin = 0; nominal = 0; }
+    void Restart() { origin = prevOut = prevReal = 0; sec = 0; oN = rN = 0; oSum = rSum = rMax = rMin = 0; nominal = 0; lastNominal = 0; rTot = oTot = 0; }
     void Write(const OsdSecBucket& k) {
         const uint64_t i = count.load(std::memory_order_relaxed);
         a[i % kSlots].store(Pack2(k.outFps, k.realFps), std::memory_order_relaxed);
@@ -598,7 +602,9 @@ struct OsdSecBuckets {
             k.realFps = float(double(rN) * f / double(rSum));
             k.realMinFps = float(f / double(rMax)); k.realMaxFps = float(f / double(rMin));
         }
-        k.red = rN == 0 || k.realMinFps < k.realFps / 2.0f;
+        rTot += rN; oTot += oN;
+        // G2: no real interval = red only when the source's nominal rate predicted one (>= 1.5 fps): a still / slow source stays green
+        k.red = rN == 0 ? SrcNominal() >= 1.5f : k.realMinFps < k.realFps / 2.0f;
         Write(k);
         oN = rN = 0; oSum = rSum = rMax = rMin = 0;
     }
@@ -606,7 +612,7 @@ struct OsdSecBuckets {
     void Feed(int64_t t, bool real, double qpcFreq, uint32_t targetUs) {
         const int64_t f = std::llround(qpcFreq);
         if (t == 0 || f <= 0) return;
-        if (origin == 0) { origin = prevOut = t; prevReal = real ? t : 0; sec = 0; if (targetUs) nominal = float(1e6 / targetUs); return; }
+        if (origin == 0) { origin = prevOut = t; prevReal = real ? t : 0; sec = 0; if (targetUs) nominal = lastNominal = float(1e6 / targetUs); return; }
         if (t <= prevOut) return;                               // not monotonic: ignored
         const int64_t s = (t - origin) / f;
         if (s > sec) {
@@ -615,7 +621,7 @@ struct OsdSecBuckets {
             for (int64_t e = 0; e < empty; ++e) { nominal = 0; Close(double(f)); }
             sec = s;
         }
-        if (targetUs) nominal = float(1e6 / targetUs);
+        if (targetUs) nominal = lastNominal = float(1e6 / targetUs);
         ++oN; oSum += t - prevOut; prevOut = t;
         if (real) {
             if (prevReal != 0) { const int64_t d = t - prevReal; ++rN; rSum += d; rMax = std::max(rMax, d); rMin = rMin ? std::min(rMin, d) : d; }

@@ -989,7 +989,7 @@ cbuffer P : register(b0) { float4 yuv; float4 mtx; float4 flags; };
 // within its line (atlas pixels) and glyph + 256 x colour, two per float4 (sizes as the filter's OsdCb: kOsdAtlasGlyphs 102,
 // kOsdCbLines 10, 10 x 160 / 2); P864: osdPal: the colour palette (SDR sRGB; entry 0 = the text white, drawn exactly as before)
 Texture2D osdAtlas : register(t2);
-cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[6]; float4 osdStyle; float4 osdGraphA; float4 osdGraphScale; float4 osdGraphStyle; };
+cbuffer O : register(b5) { float4 osdBox; float4 osdText; float4 osdParams; float4 osdGlyph[102]; float4 osdLines[10]; float4 osdChars[800]; float4 osdPal[8]; float4 osdStyle; float4 osdGraphA; float4 osdGraphScale; float4 osdGraphStyle; };
 // P879 (graph R2a-1): osdGraphA = graph A rect (l, t, r, b px); osdGraphScale = { topMs, targetMs, cols, on }; osdGraphStyle = { line
 // width px, y inset px, 0, 0 }; osdGraphCols = THREE float4 per A column: { heldMs, minMs, maxMs, lastMs }, { stepFrac, targetMs, meanMs,
 // bits: 1 data, 2 count >= 1, 4 count >= 2, 8 amber, 16 purple, 32 step, 64 busy, 128 clipped }, P901 { floorMs, 0, 0, 0 } (PushMpcOsdGraph.h OsdGraphGpuCol, the
@@ -1239,7 +1239,7 @@ float3 OsdApply(float3 rgb, float2 pix, bool pq) {
         const float start = (i & 1u) ? cp.z : cp.x, code = (i & 1u) ? cp.w : cp.y;
         const uint c = uint(code);   // P864: glyph + 256 x colour
         const float4 g = osdGlyph[min(c & 255u, 101u)];
-        if (lx >= start && lx < start + g.y) { cov = osdAtlas.SampleLevel(s0, float2((g.x + lx - start) / osdParams.y, ly / osdParams.z), 0).r; col = min(c >> 8, 5u); break; }
+        if (lx >= start && lx < start + g.y) { cov = osdAtlas.SampleLevel(s0, float2((g.x + lx - start) / osdParams.y, ly / osdParams.z), 0).r; col = min(c >> 8, 7u); break; }
     }
     // colour 0 = the white above, unchanged; other colours on PQ: sRGB-ish (gamma 2.2) -> linear at the white's scale
     // (0.93 -> 203 cd/m2) -> BT.2020 -> PQ (never raw sRGB values in a PQ signal)
@@ -3054,14 +3054,14 @@ private:
     // P864: the palette, P871: the style, P879: graph params last; P882: the struct and its packing (OsdCbFill) live in PushMpcOsdText.h,
     // shared with osd_picture's GPU path (the real PS_RGB)
     using OsdCb = pm::OsdCb;
-    static_assert(sizeof(OsdCb) / 16 == 925, "the HLSL cbuffer O: 3 + 102 + 10 + 800 + 6 + osdStyle + osdGraphA / Scale / Style = 925 float4s");
+    static_assert(sizeof(OsdCb) / 16 == 927, "the HLSL cbuffer O: 3 + 102 + 10 + 800 + 8 + osdStyle + osdGraphA / Scale / Style = 927 float4s");
     static_assert(sizeof(OsdGraphGeom) == 3 * 16, "OsdCb graphA / graphScale / graphStyle = OsdGraphGeom (PushMpcOsdGraph.h)");
     // P879: the last 64 osdChars glyph slots are reserved for the graph's axis labels (R3a: 8 labels; Stats uses about 9 x 80 of 1600)
     static constexpr int kOsdGraphLabelSlots = 64;
     static_assert(pm::kOsdCbLines * pm::kOsdLineChars - kOsdGraphLabelSlots >= 9 * 80, "the label slots leave the Stats text its room");
     static_assert(sizeof(OsdCb) % 16 == 0 && sizeof(OsdCb) / 16 <= 4096, "the OSD cbuffer: whole float4s, within D3D11's 4096");
     static_assert(pm::kOsdCbLines == 10 && pm::kOsdCbLines * pm::kOsdLineChars / 2 == 800, "the HLSL cbuffer O declares osdLines[10] and osdChars[800]");
-    static_assert(pm::kOsdAtlasGlyphs == 102 && int(pm::OsdCol::Count) == 6, "the HLSL cbuffer O declares osdGlyph[102] and osdPal[6] (and clamps to 101 / 5)");
+    static_assert(pm::kOsdAtlasGlyphs == 102 && int(pm::OsdCol::Count) == 8, "the HLSL cbuffer O declares osdGlyph[102] and osdPal[8] (and clamps to 101 / 7)");
     // the change line (Auto loop only): the shown state before the switch, its reason, until when it shows
     pm::OsdState m_osdShown; bool m_osdShownSet = false;
     pm::OsdState m_osdWas; pm::OsdWhy m_osdWhy = pm::OsdWhy::None; std::wstring m_osdWhyNote; double m_osdChangeUntil = 0.0;

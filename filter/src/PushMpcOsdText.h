@@ -110,7 +110,7 @@ inline std::wstring OsdRuntimeName(const std::wstring& v)
 // one segment of a line: the name part is never cut mid-word; the version part is the first thing the width guard drops
 // P864: colour by meaning (design 6b-9): an in-band marker U+E000 + index switches the colour of the glyphs after it (zero width,
 // never drawn); each line starts in colour 0. Colour only marks events and always pairs with a word or a glyph; no green.
-enum class OsdCol { Text = 0, Dim, Warn, Bad, Busy, Off, Count };
+enum class OsdCol { Text = 0, Dim, Warn, Bad, Busy, Off, Line, Mark, Count };   // G2: Line = the 90 s graph line, Mark = its red seconds
 constexpr wchar_t kOsdColMark = 0xE000;
 inline bool OsdIsColMark(wchar_t ch) { return ch >= kOsdColMark && ch < kOsdColMark + wchar_t(OsdCol::Count); }
 inline std::wstring OsdColMark(OsdCol c) { return std::wstring(1, wchar_t(kOsdColMark + wchar_t(c))); }
@@ -129,7 +129,10 @@ inline std::wstring OsdStripMarks(const std::wstring& t)
 // the palette (SDR sRGB, 0..1): text (today's 0.93 white), label/dim #9AA0A6, warn amber #F2AE2E, bad reddish purple #CC79A7
 // (with "!"), busy sky blue #62BDF0, off #7A7F86 (Okabe-Ito based; blue vs orange is the safe colourblind pair)
 constexpr float kOsdPalette[int(OsdCol::Count)][3] = { { 0.93f, 0.93f, 0.93f }, { 0x9A / 255.f, 0xA0 / 255.f, 0xA6 / 255.f }, { 0xF2 / 255.f, 0xAE / 255.f, 0x2E / 255.f },
-                                                         { 0xCC / 255.f, 0x79 / 255.f, 0xA7 / 255.f }, { 0x62 / 255.f, 0xBD / 255.f, 0xF0 / 255.f }, { 0x7A / 255.f, 0x7F / 255.f, 0x86 / 255.f } };
+                                                         { 0xCC / 255.f, 0x79 / 255.f, 0xA7 / 255.f }, { 0x62 / 255.f, 0xBD / 255.f, 0xF0 / 255.f }, { 0x7A / 255.f, 0x7F / 255.f, 0x86 / 255.f },
+// G2: graph inks (Bad stays reserved for dropped frames): line green #56D364, red-second mark #E5534B; every channel < 0.93, so the
+// PQ ink (pal / 0.93)^2.2 at 203 cd/m2 does not clip
+                                                         { 0x56 / 255.f, 0xD3 / 255.f, 0x64 / 255.f }, { 0xE5 / 255.f, 0x53 / 255.f, 0x4B / 255.f } };
 // P864: the new glyphs (atlas entries 97..101): multiplication sign, filled dot (status), up / down triangle (stepped up / down),
 // quarter-filled circle (busy). "!" (the error mark) is ASCII.
 constexpr wchar_t kOsdTimes = 0x00D7, kOsdDot = 0x25CF, kOsdUp = 0x25B2, kOsdDown = 0x25BC, kOsdBusy = 0x25D4;
@@ -905,7 +908,7 @@ inline std::vector<std::wstring> OsdSplit(const std::wstring& t)
 // per-line (first, count), glyphs (2 per float4: start, glyph + 256 x colour), palette, style, then the graph params (P879).
 struct OsdCb { float box[4], text[4], params[4], glyph[kOsdAtlasGlyphs][4], lines[kOsdCbLines][4], chars[kOsdCbLines * kOsdLineChars / 2][4],
                pal[int(OsdCol::Count)][4], style[4], graphA[4], graphScale[4], graphStyle[4]; };
-static_assert(sizeof(OsdCb) / 16 == 925 && sizeof(OsdGraphGeom) == 3 * 16, "OsdCb = the HLSL cbuffer O (925 float4s); graph params = OsdGraphGeom");
+static_assert(sizeof(OsdCb) / 16 == 927 && sizeof(OsdGraphGeom) == 3 * 16, "OsdCb = the HLSL cbuffer O (927 float4s, G2: osdPal[8]); graph params = OsdGraphGeom");
 // fills o (zero it first: OsdCb o{}) for a visible box; graph = nullptr keeps the graph off (on = 0)
 inline void OsdCbFill(OsdCb& o, const OsdLayout& l, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH, const OsdGraphGeom* graph = nullptr)
 {
