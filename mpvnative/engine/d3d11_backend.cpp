@@ -118,6 +118,11 @@ struct Warm {
     PushCoreRouteResetFn routeReset = nullptr;
     std::string file; bool fileSeen = false;
     ULONGLONG quickTick = 0;
+    // W4g: Neural Rendering Auto's cut hold (pm::NrCutHost) across backend instances of the same file: a new instance in the
+    // same file with the same settings and display keeps it; a new or unknown file number, other settings or another display
+    // start it again (an input change)
+    pm::NrCutHost nrCut;
+    std::string nrFile; pm::Settings nrSettings; pm::Display nrDisp; bool nrSeen = false;
     // round 10 ("Count the cost"): the held-frame route's measured work as Auto counts it (pm::RouteWatch, as the filter),
     // read from the running full graph once a second at a submit; kept here with the core's gate (it survives mpv's
     // filter rebuild at every seek and the warm reload), from zero with a new file number as the gate is
@@ -351,6 +356,10 @@ public:
         if (!m_file.empty() && w.fileSeen && m_file != w.file) w.route.Reset();
         m_src.route = w.route.Term(); m_routeSeen.Take(w.route);
         m_disp = pmvs::ResolveDisplay(pm::QueryDisplay(wnd, s.vrr, g.nvidia()), wnd != nullptr, s.vrr, displayFps, displayHdr);
+        // W4g: the NR cut hold of this file (Warm: a new instance in the same file keeps a switch-off made at a cut)
+        if (m_file.empty() || !w.nrSeen || m_file != w.nrFile || !(s == w.nrSettings) || !(m_disp == w.nrDisp)) w.nrCut.NewFile();
+        w.nrFile = m_file; w.nrSettings = s; w.nrDisp = m_disp; w.nrSeen = true;
+        m_src.nrCut = w.nrCut.hold.state;
         m_choice = pm::Decide(pmvs::WithToneMapBy(s, true), m_src, m_disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
         m_settings = s; m_costs = costs; m_gpu = g;
         m_limited = col[0] != 2;
@@ -398,7 +407,18 @@ public:
             // submit, so a read never sees its warm-up.
             w.routeTick = GetTickCount64();
             PushCoreStats rs{}; rs.structSize = sizeof(rs);
-            const bool valid = w.api->stats(w.core, &rs) == PUSHCORE_OK && rs.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST;
+            const bool statsOk = w.api->stats(w.core, &rs) == PUSHCORE_OK;
+            const bool valid = statsOk && rs.structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST;
+            // W4g: NR Auto's hand-drawn switch-off waits for the next scene cut: pushcore's cut guard count (frame generation
+            // only; NR at 1x: none, the hold lasts until a new file or an input change), stepped with the class the running
+            // choice was made with; a release asks for one re-decide at once (below)
+            if (statsOk && (w.features & PUSHCORE_FEATURE_CUT_COUNT)) w.nrCut.FeedCore(rs.cutGuardCuts);
+            {
+                const int was = w.nrCut.hold.state;
+                const int now = w.nrCut.Step(m_settings.cleanUp == pm::kNrAuto && m_gpu.has(pm::kCapNr), m_settings.nrPreset, m_src.contentClass, m_src.contentCg, m_ps.nr != 0);
+                if (now != was) Log(now == 2 ? std::format("d3d11: Neural Rendering Auto: scene cut ({} counted): switched off now (hand-drawn animation; until a settings change or the next file)", w.nrCut.cuts)
+                                             : std::format("d3d11: Neural Rendering Auto: the hold ended before a cut (the class changed, Neural Rendering stopped or Auto is off): no switch-off"));
+            }
             const pm::RouteCost rc = pm::RouteCostFromStats(rs, valid);   // the filter's reader too (PushMpcRouteCost.h)
             const pm::RouteWatch::Event ev = w.route.Observe(valid, valid && rs.routeArmed != 0, rc, double(w.routeTick) / 1000.0);
             // round 15a: an arm again in this file counts the term an earlier arm measured at once (RouteWatch::Remembered)
@@ -444,8 +464,10 @@ public:
             m_routeSeen.Take(w.route);
             m_goneTick = std::max<ULONGLONG>(1, GetTickCount64());
         }
-        const bool growOnly = routeGrew && !cdDue;   // entered for the grown term alone: only a step-down applies
-        if (routeDue || routeGrew || cdDue) {
+        // W4g: the NR hold released at a cut: one re-decide now (not paced; never in the quick phase: it waits for the handover)
+        const bool nrRelease = !quickPhase && w.nrCut.release;
+        const bool growOnly = routeGrew && !cdDue && !nrRelease;   // entered for the grown term alone: only a step-down applies
+        if (routeDue || routeGrew || cdDue || nrRelease) {
             // a measured class change: Auto again with it; a different core setting (animation, its extras, the anime
             // upscaler) is applied warm (setSettings + reload), at most once per kRedecideMs, never with a source frame
             // still inside: the reload drops pushcore's queue (the held-frame route's look-ahead, up to a dozen frames).
@@ -456,7 +478,12 @@ public:
             // the armed held-frame route's measured work as Decide's own term (round 10: counted, as the filter does)
             m_src.route = w.route.Term();
             const bool routeCounted = w.route.Counted();
-            const pm::Choice c = pm::Decide(pmvs::WithToneMapBy(m_settings, true), m_src, m_disp, m_costs, m_gpu);
+            // W4g: the NR cut hold with the class this Decide sees (a measured hand-drawn class while NR runs: held on until the
+            // next cut; released: off); at the release no frame generation raise rides it (pm::NrDueRouteMultiplier)
+            m_src.nrCut = w.nrCut.Step(m_settings.cleanUp == pm::kNrAuto && m_gpu.has(pm::kCapNr), m_settings.nrPreset, m_src.contentClass, m_src.contentCg, m_ps.nr != 0);
+            const bool nrDue = pm::NrCutDue(m_src.nrCut, m_ps.nr != 0);
+            pm::Choice c = pm::Decide(pmvs::WithToneMapBy(m_settings, true), m_src, m_disp, m_costs, m_gpu);
+            if (nrDue) c.multiplier = int(pm::NrDueRouteMultiplier(true, uint32_t(m_choice.multiplier), uint32_t(c.multiplier)));
             PushCoreSettings ps = pmvs::ToCore(m_settings, c, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr);
             if (m_forceK) ps.multiplier = uint32_t(m_forceK);
             // round 12: for a grown term alone, only a lower multiplier changes anything (then the whole new choice)
@@ -488,6 +515,7 @@ public:
                 m_cdDrainTick = 0;
             }
             if (!growOnly || change) m_cdPending = false;   // a content change still waiting keeps its own (paced) re-decide
+            (void)w.nrCut.TakeRelease();                    // W4g: one-shot (a choice that cannot apply now does not loop)
             if (m_cdHeld && cdDue && !change) { m_cdHeld = false; Log(std::format("d3d11: content {}: Auto decided again after the handover: the choice stays", m_cdCls)); }
             const double routeWasMs = m_routeSeen.ms;
             m_routeSeen.Take(w.route);

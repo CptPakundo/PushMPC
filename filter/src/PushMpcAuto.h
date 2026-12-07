@@ -252,6 +252,26 @@ inline bool NrCutDue(int holdState, bool runningNr) { return holdState == 2 && r
 inline uint32_t NrDueRouteMultiplier(bool nrDue, uint32_t running, uint32_t planned) { return nrDue && planned > running ? running : planned; }
 // W3c-3: the graph a "did not hold" revert goes back to never has NR on once the hold released (state 2: Decide plans it off)
 inline bool NrRevertNr(int holdState, bool beforeNr) { return holdState == 2 ? false : beforeNr; }
+// W4g: the hold for a host whose only cut signal is pushcore's cumulative cut guard count (mpv native: d3d11_backend.cpp,
+// read in its once-a-second route poll). Only increases count (a new core starts again at 0: re-based, no false cut); the
+// hold steps with the class the host's next Decide sees. NR at 1x has no cut count: the hold lasts until a new file
+// (NewFile) or an input change. `release` is one-shot: set when a Step released the hold, taken by the host's re-decide
+// (a re-decide that cannot apply, e.g. another output size, does not loop: Decide plans NR off at the next one anyway).
+struct NrCutHost {
+    NrCutHold hold;
+    uint64_t cuts = 0, seen = 0;
+    bool release = false;
+    void NewFile() { *this = {}; }
+    void FeedCore(uint64_t coreCuts) { if (coreCuts > seen) cuts += coreCuts - seen; seen = coreCuts; }
+    // nrAuto: the drop-down is Auto and this GPU has an NR runtime; nrRunning: the running graph has NR on
+    int Step(bool nrAuto, NrPreset preset, int cls, bool cg, bool nrRunning, bool inputChange = false) {
+        const bool pickOff = nrAuto && !NrAutoPick(preset, cls, cg).on;
+        const int s = hold.Step(nrAuto, pickOff, nrRunning, cuts, inputChange);
+        if (hold.released) release = true;
+        return s;
+    }
+    bool TakeRelease() { const bool r = release; release = false; return r; }
+};
 // Animation (cartoons, anime) is found in the picture, never from a file or folder name: ContentDetect's class (held cels
 // between drawing steps, hold lengths, flat colour, line and palette statistics, measured with evidence that builds up
 // per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame
@@ -709,6 +729,14 @@ inline double NrSizeScale(double mpx)
     if (!(r > 1.0)) return 1.0;
     return r <= 4.0 ? std::pow(r, kNrSizeScaleK) : 3.0 * r / 4.0;
 }
+// W4g: the learned cross-class scale's curve: NrSizeScale above 1080p (the prior's curve), linear in pixels at or below it
+// (a value measured below 1080p scales up by its pixels to 1080p first: the over-count-safe side; NrSizeScale's floor of 1
+// would plan a 720p measurement at 4K at only 3x its own ms)
+inline double NrSizeCurve(double mpx)
+{
+    const double r = std::max(1e-6, mpx) / kNrCostClassMpx[0];
+    return r <= 1.0 ? r : NrSizeScale(mpx);
+}
 // the work-size class: the nearest representative by pixel ratio
 inline int NrCostClass(double mpx)
 {
@@ -723,8 +751,9 @@ inline constexpr double kNrAtMpxLo = 0.01, kNrAtMpxHi = 50;
 // The learned NR ms for a plan at `mpx` work megapixels: the same class + temporal flag -> its per-Mpx value x mpx, never below
 // per-Mpx x the size it was measured at (W4e: nrAtMpx; a value without a stored size - an older key - floors at the class
 // representative as in W4d: the old NrMs never plans below itself, and such a value measured below its class size plans above
-// its own measurement); else the nearest measured class of the same flag, scaled by pixels but never below that class's own
-// measured ms; else the other flag the same way.
+// its own measurement); else the nearest measured class of the same flag, its measured ms scaled by the size curve (W4g:
+// NrSizeCurve, the prior's NrSizeScale above 1080p, pixels below; was the pixel ratio) but never below that measured ms; else
+// the other flag the same way. The same class stays linear per Mpx (a small step at class boundaries).
 // Temporal on with only temporal-off measurements: NOT MODELLED (no factor): the temporal-off number, so the temporal pass's own
 // cost is under-counted until a temporal-on graph is measured. The reverse (only temporal-on measured) over-counts. The old
 // "NrMs" (one ms value, recorded without size / temporal) counts as the 1080p temporal-off class at 1920x1080 when that class has
@@ -746,7 +775,7 @@ inline bool NrPlanMs(const Costs& c, double mpx, bool temporal, double& out)
         int best = -1; double bd = 1e30;
         for (int i = 0; i < kNrCostClasses; ++i)
             if (has[i][t]) { const double d = std::abs(std::log(kNrCostClassMpx[i] / kNrCostClassMpx[want])); if (d < bd) { bd = d; best = i; } }
-        if (best >= 0) { out = std::max(per[best][t] * mpx, per[best][t] * at[best][t]); return true; }
+        if (best >= 0) { out = per[best][t] * at[best][t] * std::max(1.0, NrSizeCurve(mpx) / NrSizeCurve(at[best][t])); return true; }   // W4g
     }
     return false;
 }
@@ -1534,9 +1563,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else { nr = true; r.cleanNote = L"on"; }
     r.nr = nr;
     // W4a (orchestrator's call, no new local measurement): the prior is the 1080p work size. Until this PC has measured NR
-    // (learnedNr), an Auto preset that runs at the source's own size on a core that takes the dials counts the prior scaled by
-    // the source's pixels over 1080p, never below the prior: so the first plan does not over-commit frame generation and step
-    // down later. Custom and an older core's default look keep the prior (their conditions match it). Temporal is not modelled.
+    // (learnedNr), an Auto preset that runs at its own size on a core that takes the dials counts the prior scaled up with the
+    // NR work size (W4f: NrSizeScale, 3x at 4K; W4a's was the pixel ratio), never below the prior: so the first plan does not
+    // over-commit frame generation and step down later. Custom and an older core's default look keep the prior (their conditions match it). Temporal is not modelled.
     // W4c: the NR work size and temporal flag this plan runs (an Auto preset on a dials core: its size / temporal; Custom and an
     // older core: the engine default, Realtime, temporal off). A learned cost (any size / flag, NrPlanMs) replaces the prior; with
     // none, the prior x NrSizeScale (W4f: 3x at 4K, was W4a's pixel ratio 4x), never below it (Realtime never exceeds 1080p:

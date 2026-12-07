@@ -1651,7 +1651,8 @@ int main()
                       L"W3d NR Auto on a core without the preset dials: on with the engine's default look, said plainly (Custom and off notes as before)",
                       ao.cleanNote + L" / " + ah.cleanNote + L" / " + af.cleanNote + L" / " + co.cleanNote);
                 // W4a: until NR is measured here, an Auto preset at the source's own size (dials core) counts the 1080p prior x the
-                // source's pixels over 1080p (4K: x4), never below the prior (720p: x1); Custom, the old core and a learned cost keep it
+                // size scale (W4f: NrSizeScale, 4K x3), never below the prior (720p: x1); Custom and the old core keep it; a learned
+                // 1080p cost scales across classes by the same curve (W4g: 4K x3, was the pixel ratio x4)
                 // W4f: the 720p arms with Sharper Off (d60's target enlarges 720p to 1440p and NR then works on the SR output:
                 // the W4f row below); here they keep a 720p-size plan
                 Source s720 = low1080; s720.w = 1280; s720.h = 720;
@@ -1665,7 +1666,7 @@ int main()
                 const double base1 = n1.nrCountedMs;
                 // W4f: the 4K prior is 3x (measured 2.84x, NRT1), was 4x
                 check(base1 > 0 && n4.nr && std::abs(n4.nrCountedMs - 3.0 * base1) < 1e-9 && std::abs(n7.nrCountedMs - base1) < 1e-9 &&
-                      o4.nr && std::abs(o4.nrCountedMs - base1) < 1e-9 && c4.nr && std::abs(c4.nrCountedMs - base1) < 1e-9 && l4.nr && std::abs(l4.nrCountedMs - 5.0 / 2.0736 * 8.2944) < 1e-9 &&
+                      o4.nr && std::abs(o4.nrCountedMs - base1) < 1e-9 && c4.nr && std::abs(c4.nrCountedMs - base1) < 1e-9 && l4.nr && std::abs(l4.nrCountedMs - 5.0 * 3.0) < 1e-9 &&
                       (!w4.nr || w4.nrCountedMs >= w1.nrCountedMs * 3.0 - 1e-9),
                       L"W4a NR cost: an Auto preset at native size counts the prior x the size scale (W4f: 4K x3, 720p x1, never below); Custom / old core / learned unchanged",
                       std::format(L"1080p {:.2f} 4K {:.2f} 720p {:.2f} old {:.2f} custom {:.2f} learned {:.2f} | 4K plan x{} {:.2f}/{:.2f} ms (old core x{}) | RTX 30 4K nr {} {:.2f} ms x{} {:.2f}/{:.2f} ms '{}'",
@@ -1684,16 +1685,56 @@ int main()
                     const Choice t7 = Decide(na, s720, d60, {}, {}), tl = Decide(na, s720, d60, leg7, {}), tc = Decide(nc, s720, d60, {}, {});
                     const double k1440 = NrSizeScale(2560.0 * 1440 / 1e6), k4 = NrSizeScale(8.2944), k5 = NrSizeScale(5120.0 * 2880 / 1e6), k8 = NrSizeScale(7680.0 * 4320 / 1e6);
                     check(sb.nr && sb.sr && sb.outW == 3840 && std::abs(sb.nrCountedMs - 3.0 * base1) < 1e-9 && sc.nr && std::abs(sc.nrCountedMs - base1) < 1e-9 &&
-                          so.nr && !so.sr && std::abs(so.nrCountedMs - base1) < 1e-9 && sl.nr && std::abs(sl.nrCountedMs - 5.0 / 2.0736 * 8.2944) < 1e-9 &&
+                          so.nr && !so.sr && std::abs(so.nrCountedMs - base1) < 1e-9 && sl.nr && std::abs(sl.nrCountedMs - 5.0 * 3.0) < 1e-9 &&
                           s7.nr && s7.sr && std::abs(s7.nrCountedMs - base1) < 1e-9 && std::abs(NrWorkMpx(3840, 2160, kNrSizeRealtime) - 2.0736) < 1e-9 &&
                           std::abs(k1440 - std::pow(16.0 / 9.0, 0.7924812503605781)) < 1e-9 && std::abs(k4 - 3.0) < 1e-9 && std::abs(k5 - 3.0 * (64.0 / 9.0) / 4.0) < 1e-9 &&
                           std::abs(k8 - 12.0) < 1e-9 && NrSizeScale(0.9216) == 1.0 &&
-                          t7.nr && t7.outH == 1440 && std::abs(t7.nrCountedMs - base1 * k1440) < 1e-9 && tl.nr && std::abs(tl.nrCountedMs - 3.992 / 2.0736 * 3.6864) < 1e-9 &&
+                          t7.nr && t7.outH == 1440 && std::abs(t7.nrCountedMs - base1 * k1440) < 1e-9 && tl.nr && std::abs(tl.nrCountedMs - 3.992 * k1440) < 1e-9 &&
                           tc.nr && std::abs(tc.nrCountedMs - base1) < 1e-9,
                           L"W4f NR after SR: 1080p + SR to 4K + Balanced plans the 4K class (3x); Custom / Sharper Off / 720p Custom unchanged; 720p + SR to 1440p plans 1440p; size scale 1440p..8K",
                           std::format(L"Balanced {:.4f} (sr {} {}x{}) Custom {:.4f} SR off {:.4f} (sr {}) learned {:.4f} 720p Custom {:.4f} | 720p->{}p Balanced {:.4f} old NrMs {:.4f} Custom {:.4f} | scale 1440p {:.4f} 4K {:.4f} 5K {:.4f} 8K {:.4f}",
                                       sb.nrCountedMs, int(sb.sr), sb.outW, sb.outH, sc.nrCountedMs, so.nrCountedMs, int(so.sr), sl.nrCountedMs, s7.nrCountedMs,
                                       t7.outH, t7.nrCountedMs, tl.nrCountedMs, tc.nrCountedMs, k1440, k4, k5, k8));
+                }
+                {   // W4g: a learned NR value planned in another work-size class scales its measured ms by the prior's size curve
+                    // (NrSizeCurve: NrSizeScale above 1080p, pixels at or below it), never below its measured ms
+                    auto eqg = [](double a, double b) { return std::abs(a - b) < 1e-4; };
+                    Costs c10; c10.nrLearnedAt[0][0] = true; c10.nrPerMpx[0][0] = 2.0; c10.nrAtMpx[0][0] = 2.0736;              // 1080p 4.1472 ms
+                    Costs c4k; c4k.nrLearnedAt[2][0] = true; c4k.nrPerMpx[2][0] = 10.0 / 8.2944; c4k.nrAtMpx[2][0] = 8.2944;     // 4K 10 ms
+                    Costs c7; c7.nrLearnedAt[0][0] = true; c7.nrPerMpx[0][0] = 1.5 / 0.9216; c7.nrAtMpx[0][0] = 0.9216;          // 720p 1.5 ms
+                    double v1 = 0, v2 = 0, v3 = 0, v4 = 0, v5 = 0;
+                    const bool b1 = NrPlanMs(c10, 3.6864, false, v1), b2 = NrPlanMs(c10, 33.1776, false, v2), b3 = NrPlanMs(c4k, 33.1776, false, v3);
+                    const bool b4 = NrPlanMs(c7, 3.6864, false, v4), b5 = NrPlanMs(c4k, 2.0736, false, v5);
+                    const double k14 = NrSizeScale(3.6864);
+                    check(b1 && eqg(v1, 4.1472 * k14) && b2 && eqg(v2, 4.1472 * 12.0) && b3 && eqg(v3, 40.0) && b4 && eqg(v4, 1.5 * k14 / (0.9216 / 2.0736)) &&
+                          b5 && eqg(v5, 10.0) && eqg(NrSizeCurve(0.9216), 0.9216 / 2.0736) && eqg(NrSizeCurve(2.0736), 1.0) && eqg(NrSizeCurve(8.2944), 3.0),
+                          L"W4g NR learned cross-class scale = the prior's size curve: 1080p -> 1440p x1.578, -> 8K x12; 4K -> 8K x4; 720p -> 1440p by pixels to 1080p then the curve; never below the measured ms",
+                          std::format(L"1080p 4.1472 -> 1440p {:.4f} 8K {:.4f} | 4K 10 -> 8K {:.4f} 1080p {:.4f} | 720p 1.5 -> 1440p {:.4f}", v1, v2, v3, v5, v4));
+                }
+                {   // W4g: mpv native's NR cut hold (pm::NrCutHost, d3d11_backend.cpp): pushcore's cumulative cut count, only increases;
+                    // a release is one-shot; NR at 1x (no count) holds until a new file; class back / Auto off end the hold
+                    const NrPreset pr = NrPreset::Balanced;
+                    NrCutHost h;
+                    const int s0 = h.Step(true, pr, 3, false, true);
+                    h.FeedCore(3); const int s1 = h.Step(true, pr, 1, false, true); const bool r1 = h.release;
+                    h.FeedCore(3); const int s2 = h.Step(true, pr, 1, false, true);
+                    h.FeedCore(4); const int s3 = h.Step(true, pr, 1, false, true); const bool t1 = h.TakeRelease(), t2 = h.TakeRelease();
+                    const int s4 = h.Step(true, pr, 1, false, false);   // released: stays off whatever runs
+                    NrCutHost n; n.FeedCore(5); const int n1 = n.Step(true, pr, 1, false, true);
+                    n.FeedCore(0); const int n2 = n.Step(true, pr, 1, false, true);   // a new core starts at 0: no cut
+                    n.FeedCore(1); const int n3 = n.Step(true, pr, 1, false, true);   // its first cut
+                    NrCutHost x; int xs = x.Step(true, pr, 1, false, true); for (int i = 0; i < 50; ++i) xs = x.Step(true, pr, 1, false, true);
+                    NrCutHost y; const int y1 = y.Step(true, pr, 1, false, true), y2 = y.Step(true, pr, 3, false, true);
+                    NrCutHost z; const int z1 = z.Step(true, pr, 1, false, true), z2 = z.Step(false, pr, 1, false, true);
+                    h.NewFile(); const bool fresh = h.hold.state == 0 && h.cuts == 0 && h.seen == 0 && !h.release;
+                    Source hs = low1080; hs.contentClass = 1; hs.nrCut = 1;
+                    Source hf = low1080; hf.contentClass = 1; hf.nrCut = 2;
+                    const Choice dh = Decide(na, hs, d60, {}, {}), df = Decide(na, hf, d60, {}, {});
+                    check(s0 == 0 && s1 == 1 && !r1 && s2 == 1 && s3 == 2 && t1 && !t2 && s4 == 2 && n1 == 1 && n2 == 1 && n3 == 2 && xs == 1 &&
+                          y1 == 1 && y2 == 0 && z1 == 1 && z2 == 0 && fresh && dh.nr && !df.nr,
+                          L"W4g mpv native NR cut hold: drawn + NR running holds on, the next counted cut switches off (one-shot release); a new core re-bases; no count (1x) holds; class back / Auto off / new file end it",
+                          std::format(L"{} {} {} {} rel {}{} {} | new core {} {} {} | 1x {} | back {} {} off {} {} | new file {} | Decide held {} '{}' off {} '{}'", s0, s1, s2, s3, int(t1), int(t2), s4,
+                                      n1, n2, n3, xs, y1, y2, z1, z2, int(fresh), int(dh.nr), dh.cleanNote, int(df.nr), df.cleanNote));
                 }
                 // W4c: the learned NR cost by work size + temporal flag (NrWorkMpx / NrPlanMs), exact known answers
                 Costs leg; leg.learnedNr = true; leg.nrMs = 3.992;                         // the old key alone (this PC's value)
@@ -1709,8 +1750,8 @@ int main()
                 auto eq = [](double a, double b) { return std::abs(a - b) < 1e-6; };
                 check(eq(NrWorkMpx(3840, 2160, kNrSizeRealtime), 2.0736) && eq(NrWorkMpx(3840, 2160, kNrSizeNative), 8.2944) && eq(NrWorkMpx(1280, 720, kNrSizeRealtime), 0.9216) &&
                       eq(NrWorkMpx(2560, 1080, kNrSizeRealtime), 1920.0 * 810 / 1e6) && NrCostClass(8.2944) == 2 && NrCostClass(0.9216) == 0 && NrCostClass(3.6864) == 1 &&
-                      k1 && eq(m1, 20.736) && k2 && eq(m2, 16.5888) && k3 && eq(m3, 16.5888) && k4 && eq(m4, 2.5 * 8.2944) && k5 && eq(m5, 2.0736) && k6 && eq(m6, 3.992) && none &&
-                      g4.nr && eq(g4.nrCountedMs, 3.992 / 2.0736 * 8.2944) && gc.nr && eq(gc.nrCountedMs, 3.992) && go.nr && eq(go.nrCountedMs, 3.992) &&
+                      k1 && eq(m1, 20.736) && k2 && eq(m2, 4.1472 * 3.0) && k3 && eq(m3, 16.5888) && k4 && eq(m4, 2.5 * 8.2944) && k5 && eq(m5, 2.0736) && k6 && eq(m6, 3.992) && none &&
+                      g4.nr && eq(g4.nrCountedMs, 3.992 * 3.0) && gc.nr && eq(gc.nrCountedMs, 3.992) && go.nr && eq(go.nrCountedMs, 3.992) &&
                       NrCostSlotName(2, true) == L"NrMpx-2160-t1" && NrCostSlotName(0, false) == L"NrMpx-1080-t0",
                       L"W4c NR learned cost by work size + temporal: same class per Mpx (at / above the class size), nearest class x pixels never below it, temporal-off stands in for on (not modelled), old NrMs = 1080p temporal-off",
                       std::format(L"same {:.4f} 1080->4K {:.4f} 4K->720p {:.4f} t1->t0 {:.4f} new>old {:.4f} old t1 {:.4f} | plan 4K preset {:.4f} custom {:.4f} old core {:.4f} (x{} {:.2f}/{:.2f} ms)",
@@ -1755,7 +1796,7 @@ int main()
                     Costs at7; at7.nrLearnedAt[0][0] = true; at7.nrPerMpx[0][0] = 1.5 / 0.9216; at7.nrAtMpx[0][0] = 0.9216;   // 720p measured 1.5 ms
                     const bool r1 = NrPlanMs(at7, 0.9216, false, e1), r2 = NrPlanMs(at7, 2.0736, false, e2), r3 = NrPlanMs(at7, NrWorkMpx(854, 480, kNrSizeRealtime), false, e3);
                     const bool r4 = NrPlanMs(at7, 8.2944, false, e4), r5 = NrPlanMs(sub, 0.9216, false, e5), r6 = NrPlanMs(leg, 0.9216, false, e6);
-                    check(r1 && eq(e1, 1.5) && r2 && eq(e2, 3.375) && r3 && eq(e3, 1.5) && r4 && eq(e4, 13.5) && r5 && eq(e5, 3.375) && r6 && eq(e6, 3.992),
+                    check(r1 && eq(e1, 1.5) && r2 && eq(e2, 3.375) && r3 && eq(e3, 1.5) && r4 && eq(e4, 10.125) && r5 && eq(e5, 3.375) && r6 && eq(e6, 3.992),
                           L"W4e NR measured size: a value kept with its measured work size plans per Mpx x the plan's size, never below its measured ms (720p 1.5 ms -> 720p 1.5, 1080p 3.375); no stored size = the W4d class floor",
                           std::format(L"720p {:.4f} 1080p {:.4f} 480p {:.4f} 4K {:.4f} | no size 720p {:.4f} old NrMs 720p {:.4f}", e1, e2, e3, e4, e5, e6));
                 }
