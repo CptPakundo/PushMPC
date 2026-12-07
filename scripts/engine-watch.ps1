@@ -98,7 +98,6 @@ if ($Write) {
     if (-not $m.Success) { Fail "no pushfpsLayer block in $Pin" }
     $b = $m.Value -replace '("tag"\s*:\s*")[^"]*"', "`${1}$NewTag`"" -replace '("commit"\s*:\s*")[^"]*"', "`${1}$nc`""
     $t = $t.Substring(0, $m.Index) + $b + $t.Substring($m.Index + $m.Length)
-    $t = $t -replace '("pushfpsVersion"\s*:\s*")[^"]*"', "`${1}$($NewTag.TrimStart('v'))`""
     [IO.File]::WriteAllText((Resolve-Path -LiteralPath $Pin).Path, $t)
     Say 'written' $Pin
 }

@@ -10,7 +10,7 @@ name: vsplugin
 
 on:
   push:
-    paths: ['logic/**', 'vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin.yml']
+    paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin.yml']
   pull_request:
     paths: ['logic/**', 'vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json']
   workflow_dispatch:

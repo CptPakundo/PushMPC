@@ -52,6 +52,7 @@ Tools: Visual Studio 2022 or newer with C++ (found with vswhere; `PUSHMPC_VS` ov
     powershell -File scripts\engine-tree.ps1 -Out PushFPS     (Veyra's tag + patches\engine; checks the pinned tree)
     scripts\build-pushmpc.cmd release         (the shaders, pushcore.dll and its helpers; pushcore only, no PushFPS app)
     scripts\build-pushmpc.cmd filter          (PushMpcFilter.ax, PushMpcExit.dll, the filter's test executables)
+    scripts\build-pushmpc.cmd contract        (logic_test.exe: the contract checks of every logic/ and platform/ module)
     updater\build.cmd                         (PushMpcUpdater.exe; developer build: unsigned feeds allowed)
     powershell -File scripts\pushmpc-install.ps1 stage
     powershell -File scripts\pushmpc-install.ps1 install -DryRun            (shows the download of Veyra's package)

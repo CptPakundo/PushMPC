@@ -5,9 +5,9 @@
   "repository": "https://github.com/CptPakundo/PushMPC",
   "channel": "stable",
   "components": [
-    { "name": "filter", "version": "1.0.0", "url": "PushMPC-filter-1.0.0.zip", "sha256": "<sha256 of the zip>" },
+    { "name": "filter", "version": "1.0.0", "url": "PushMPC-filter-1.0.0.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
     { "name": "core", "version": "1.0.0+veyra2.2.4", "engine": "Veyra 2.2.4 with PushMPC changes", "requiresRuntime": "veyra-2.2.4-nvidia|veyra-2.2.4-amd",
-      "url": "PushMPC-core-1.0.0+veyra2.2.4.zip", "sha256": "<sha256 of the zip>" },
+      "url": "PushMPC-core-1.0.0+veyra2.2.4.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
     { "name": "runtime", "vendor": "NVIDIA", "format": "veyra-package", "version": "veyra-2.2.4-nvidia", "subset": "3",
       "asset": "Veyra-2.2.4-NVIDIA-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo", "tag": "v2.2.4",
       "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.4/Veyra-2.2.4-NVIDIA-win64-portable.zip",

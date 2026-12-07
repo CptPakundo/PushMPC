@@ -1,39 +1,64 @@
 <#
-  check-size.ps1: keeps the big files from growing and new modules small. The big files only shrink: each may grow at
-  most -Allow lines (default 40: room for call sites) over its line count at the merge-base of HEAD with -Base (default
-  rel/1.0). A source file under logic/, platform/ or tests/contract/ may have at most -Cap lines (default 1500;
-  generated data such as .inc tables is not capped).
-  The working tree is measured (staged and unstaged edits count).
-  Exit code 0 = within limits, 1 = over a limit (listed), 3 = not a git work tree or no merge-base.
-    check-size.ps1 [-Root <repo>] [-Base <ref>] [-Allow <lines>] [-Cap <lines>]
+  check-size.ps1: keeps the big files from growing and new modules small. The big files and their line counts are data in
+  size-baseline.json (next to this script): each may be at most "allow" lines over its entry, one fixed baseline for every
+  branch, so growth adds up across merges instead of resetting at each merge-base. The entries only go down (a ratchet):
+  -Update lowers each entry to the file's current count when it shrank and never raises one (it refuses while a file is
+  over); -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0).
+  A source file under logic/, platform/ or tests/contract/ may have at most -Cap lines (default 1500; generated data such as
+  .inc tables is not capped). The working tree is measured (staged and unstaged edits count).
+  Exit code 0 = within limits (or updated), 1 = over a limit or a raised entry (listed), 3 = baseline missing or unreadable.
+    check-size.ps1 [-Root <repo>] [-Baseline <json>] [-Base <ref>] [-Cap <lines>] [-Update]
 #>
-param([string]$Root = (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)), [string]$Base = 'rel/1.0',
-      [int]$Allow = 40, [int]$Cap = 1500)
+param([string]$Root = (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)), [string]$Baseline = '',
+      [string]$Base = '', [int]$Cap = 1500, [switch]$Update)
 $ErrorActionPreference = 'Stop'
-$big = @('filter/src/PushMpcAuto.h', 'filter/src/PushMpcFilter.cpp', 'filter/src/PushMpcSettings.h',
-         'filter/tools/auto_test.cpp', 'pushmpc/src/PushCoreGpu.cpp')
-$ErrorActionPreference = 'Continue'   # a git error is an exit code here, not a thrown error
-$mb = & git -C $Root merge-base HEAD $Base 2>$null
-$ErrorActionPreference = 'Stop'
-if ($LASTEXITCODE -ne 0 -or -not $mb) { Write-Host "check-size: no merge-base of HEAD with $Base in $Root"; exit 3 }
-$over = 0
-# growth = lines added minus lines removed since the merge-base, by git's own count (working tree against $mb)
-foreach ($l in (& git -C $Root diff --numstat $mb -- $big)) {
-    $f = $l -split "`t"
-    if ($f[0] -eq '-') { continue }   # binary: not a source file
-    $grow = [int]$f[0] - [int]$f[1]
-    if ($grow -gt $Allow) { Write-Host "$($f[2]) : grew $grow lines over the merge-base (allowed $Allow)"; $over++ }
+if (-not $Baseline) { $Baseline = Join-Path $Root 'scripts\size-baseline.json' }
+function Get-Lines([string]$p) {   # newlines, plus a last line without one
+    $bytes = [IO.File]::ReadAllBytes($p); $n = 0
+    foreach ($b in $bytes) { if ($b -eq 10) { $n++ } }
+    if ($bytes.Length -and $bytes[-1] -ne 10) { $n++ }
+    $n
+}
+try { $text = [IO.File]::ReadAllText($Baseline); $bl = $text | ConvertFrom-Json } catch { Write-Host "check-size: cannot read $Baseline ($_)"; exit 3 }
+$over = 0; $lower = @{}
+foreach ($e in $bl.files.PSObject.Properties) {
+    $p = Join-Path $Root ($e.Name.Replace('/', '\'))
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Write-Host "$($e.Name) : missing (remove its entry when the file is gone)"; $over++; continue }
+    $n = Get-Lines $p
+    if ($n -gt [int]$e.Value + [int]$bl.allow) { Write-Host "$($e.Name) : $n lines, baseline $($e.Value) + allow $($bl.allow)"; $over++ }
+    elseif ($n -lt [int]$e.Value) { $lower[$e.Name] = $n }
+}
+if ($Base) {   # the ratchet: no entry may be higher than on the release line, and none may be dropped
+    $ErrorActionPreference = 'Continue'   # a git error is an exit code here, not a thrown error
+    $old = & git -C $Root show "${Base}:scripts/size-baseline.json" 2>$null
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -eq 0 -and $old) {
+        foreach ($e in (($old -join "`n") | ConvertFrom-Json).files.PSObject.Properties) {
+            $now = $bl.files.PSObject.Properties[$e.Name]
+            if (-not $now) { Write-Host "$($e.Name) : entry dropped from the baseline (in $Base)"; $over++ }
+            elseif ([int]$now.Value -gt [int]$e.Value) { Write-Host "$($e.Name) : baseline raised $($e.Value) -> $($now.Value) (vs $Base)"; $over++ }
+        }
+        $oa = (($old -join "`n") | ConvertFrom-Json).allow
+        if ([int]$bl.allow -gt [int]$oa) { Write-Host "allow raised $oa -> $($bl.allow) (vs $Base)"; $over++ }
+    }
 }
 $listed = & git -C $Root -c core.quotepath=off ls-files -z --cached --others --exclude-standard -- logic platform tests/contract
 foreach ($g in ($listed -join '') -split "`0") {
     if (-not $g -or $g -notmatch '\.(h|hpp|c|cc|cpp|mm|m)$') { continue }
     $p = Join-Path $Root ($g.Replace('/', '\'))
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
-    $bytes = [IO.File]::ReadAllBytes($p); $n = 0
-    foreach ($b in $bytes) { if ($b -eq 10) { $n++ } }
-    if ($bytes.Length -and $bytes[-1] -ne 10) { $n++ }   # a last line without a newline counts too
+    $n = Get-Lines $p
     if ($n -gt $Cap) { Write-Host "$g : $n lines (cap $Cap)"; $over++ }
 }
 if ($over) { Write-Host "check-size: $over over the limit"; exit 1 }
-Write-Host "check-size: ok (big files within +$Allow of $($mb.Substring(0, 7)), new module files within $Cap lines)"
+if ($Update) {
+    foreach ($k in $lower.Keys) {   # only the number on that file's line changes; LF, no BOM
+        $text = [regex]::Replace($text, '("' + [regex]::Escape($k) + '"\s*:\s*)\d+', "`${1}$($lower[$k])")
+        Write-Host "check-size: $k lowered to $($lower[$k])"
+    }
+    [IO.File]::WriteAllText($Baseline, $text.Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+    Write-Host "check-size: baseline updated ($($lower.Count) lowered)"; exit 0
+}
+$hint = if ($lower.Count) { "; $($lower.Count) shrank: run -Update to lower the baseline" } else { '' }
+Write-Host "check-size: ok (big files within +$($bl.allow) of the baseline, module files within $Cap lines$hint)"
 exit 0

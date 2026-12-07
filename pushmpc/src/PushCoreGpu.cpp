@@ -41,6 +41,7 @@
 #include "../../logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
 #include "RepairSequence.h"        // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "FenceWait.h"              // P71: CPU fence waits decide by the completed value, not by the shared event
+#include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
@@ -622,6 +623,13 @@ pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, con
 pushmpc::dmlvfg::Decision dmlVfgDecide(const DXGI_ADAPTER_DESC1& d, const std::wstring& rt) {
     return dmlVfgDecide(d.VendorId, d.DeviceId, d.AdapterLuid, rt, familyOf(d.VendorId, d.Description));
 }
+// NVIDIA optical flow on this adapter (T5b): NVOFA on the card (every Turing but TU117, Ampere and later), the NvofWarp off
+// switch, a core built with the Optical Flow SDK. ONE fact for the NVOF FG capability and the motion rule's Caps.nvidiaFlow.
+struct NvFlowFact { bool nvofa, off, sdk; bool usable() const { return nvofa && !off && sdk; } };
+NvFlowFact nvidiaFlowFact(uint32_t vendor, uint32_t device, uint32_t family, const std::wstring& name) {
+    return { pmu::HasNvofa(vendor, device, rtxFamily(family), name), pmu::ReadUnlockMode(pmu::Unlock::NvofWarp) == pmu::UnlockMode::Off,
+             veyra::ngx::NvOfSession::builtWithSdk() };
+}
 
 void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeDir, PushCoreCaps& c) {
     const std::wstring name = d.Description;
@@ -640,14 +648,12 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         std::snprintf(c.reason[bit], sizeof(c.reason[bit]), "%s", !hardware ? needHw : needFiles);
     };
     const std::wstring rt = runtimeDir.wstring();
-    // T5b: NVOF frame generation (FSR 3.1 interpolation on NVIDIA's optical-flow hardware): NVOFA on the card (every Turing
-    // but TU117, Ampere and later), a core built with the Optical Flow SDK, the FidelityFX files; off switch NvofWarp
+    // T5b: NVOF frame generation (FSR 3.1 interpolation on NVIDIA's optical flow, nvidiaFlowFact) + the FidelityFX files
     {
-        const bool nvofa = pmu::HasNvofa(v, d.DeviceId, rtx, name);
-        const bool offSwitch = pmu::ReadUnlockMode(pmu::Unlock::NvofWarp) == pmu::UnlockMode::Off;
+        const NvFlowFact nf = nvidiaFlowFact(v, d.DeviceId, fam, name);
         const bool ffx = fsrLoader && fileExists(fsr / L"amd_fidelityfx_framegeneration_dx12.dll");
-        set(PUSHCORE_CAP_NVOF_FG, nvofa && !offSwitch, ffx && veyra::ngx::NvOfSession::builtWithSdk(),
-            offSwitch ? "switched off (PUSHMPC_DISABLE_NVOFWARP / Unlocks NvofWarp = 0)" : "needs NVIDIA's optical-flow hardware (Turing except GTX 1650 / TU117, or newer)",
+        set(PUSHCORE_CAP_NVOF_FG, nf.nvofa && !nf.off, ffx && nf.sdk,
+            nf.off ? "switched off (PUSHMPC_DISABLE_NVOFWARP / Unlocks NvofWarp = 0)" : "needs NVIDIA's optical-flow hardware (Turing except GTX 1650 / TU117, or newer)",
             !ffx ? "the FidelityFX files are not installed (runtime_local\\amd\\fidelityfx)" : "this pushcore was built without NVIDIA Optical Flow support");
     }
     // G10: Intel XeSS frame generation and super resolution (PushCoreXessCaps.cpp: Intel GPU or the files installed, the
@@ -906,6 +912,7 @@ struct PushCore {
     bool hudAutoInit = false, hudCompose = false;
     std::string fgNote;
     uint32_t family = PUSHCORE_FAMILY_UNKNOWN;
+    bool nvidiaFlow = false;   // nvidiaFlowFact(...).usable() for this adapter, set once at open: the motion rule's hardware fact
     // ---- Intel video methods (PushCoreIntel.h): a D3D11 device beside the graph on the same adapter (the bridge),
     // Intel VSR on it before the graph (the graph then takes the upscaled frame, its own upscaler off), Intel VPL frame
     // interpolation on it after the graph (graph frame generation off)
@@ -3403,7 +3410,7 @@ struct PushCore {
             f.guardFlow = guardFlowMode() == 1;   // wanted; the rule's per-method table says if it is read. Mode 2 (calibration): after the rule
             const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height, fw = guardFlowWidth();
             if (srcW > fw) { f.guardW = fw; f.guardH = std::max(64u, ((srcH * fw / srcW) + 1u) & ~1u); }
-            const mo::Plan plan = mo::decide(mo::needs(f), mo::Caps{ nvidia }, mo::m2bPrior());
+            const mo::Plan plan = mo::decide(mo::needs(f), mo::Caps{ nvidiaFlow }, mo::m2bPrior());
             s.opticalFlowBackend = plan.provider == mo::Provider::Nvidia ? OpticalFlowBackend::Nvidia : OpticalFlowBackend::AmdFidelityFx;
             if (!settingsProbe) motionPlan = plan;   // a live settings check leaves the built graph's plan as built
         }
@@ -3450,7 +3457,9 @@ struct PushCore {
         // Any DirectX 12 GPU (PushMPC 0.6): NVIDIA RTX runs the NGX stages; AMD, Intel and GTX run FSR / NIS, PushFlow,
         // FSR FG and AMD FRC, and the AMD NR runtimes (the graph skips the NGX core for them)
         family = familyOf(ad.VendorId, ad.Description);
-        veyra::log::info("pushcore", std::format("adapter vendor 0x{:04X} device 0x{:04X} family {} ({})", ad.VendorId, ad.DeviceId, family, narrow(ad.Description)));
+        nvidiaFlow = nvidiaFlowFact(ad.VendorId, ad.DeviceId, family, ad.Description).usable();
+        veyra::log::info("pushcore", std::format("adapter vendor 0x{:04X} device 0x{:04X} family {} ({}), NVIDIA optical flow {}", ad.VendorId, ad.DeviceId, family,
+                                                 narrow(ad.Description), nvidiaFlow ? "usable" : "not usable"));
         // G11: RTX VSR through ZLUDA (RX 7000 / 9000): the unlock's decision, and its self-test in the background when this
         // adapter + driver has no result yet (only while a player has PushMPC open; FSR until it has passed)
         if (ad.VendorId == 0x1002 && pmu::ZludaEligibleFamily(family)) {
@@ -5137,7 +5146,7 @@ struct PushCore {
         const uint64_t frameId = ++sequence;
         const auto admitFn = [&](const veyra::pipeline::FrameBatch& fb, bool warming) {
             veyra::pipeline::EnhanceGraph::FgDecision d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate;
-            try { d = admit(fb, warming); } catch (...) {}
+            try { d = admit(fb, warming); } catch (...) { d = veyra::pipeline::EnhanceGraph::FgDecision::Evaluate; pushmpc::WarnCaughtOnce("FG admission", "this pair runs full FG (Evaluate), the value it had before admission"); }
             using D = veyra::pipeline::EnhanceGraph::FgDecision;
             decision = d == D::Evaluate ? 0 : d == D::Reduced ? 1 : d == D::FastForBudget ? 5 : 2;   // P477: 5 = fast model (DecisionCode)
             return d;
@@ -7623,7 +7632,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
 int pushcore_takeGpuTimings(PushCore* core, PushCoreGpuTiming* samples, uint32_t capacity, uint32_t* count) {
     if (!core || !count) return PUSHCORE_ERROR;
     *count = 0;
-    try { core->collectTimings(); } catch (...) {}
+    try { core->collectTimings(); } catch (...) { pushmpc::WarnCaughtOnce("GPU timing collection (feeds Auto's frame-time measurement)", "only the samples already queued are handed out"); }
     while (*count < capacity && !core->timings.empty()) { samples[(*count)++] = core->timings.front(); core->timings.pop_front(); }
     return PUSHCORE_OK;
 }

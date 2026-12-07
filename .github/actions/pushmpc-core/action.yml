@@ -383,14 +383,6 @@ runs:
         }
         Get-ChildItem $lic | Format-Table Name, Length
 
-    # G11: RTX VSR on AMD through ZLUDA without an AMD GPU: parameter packing, the worker protocol, the cubin -> PTX index,
-    # the picture check, the refusals and the whole worker round trip with the stub worker on WARP (exit = failed checks)
-    - name: ZLUDA VSR worker checks (WARP, stub worker)
-      shell: pwsh
-      run: |
-        & "$env:BUILD\pushmpc\zluda_vsr_test.exe" --stub "$env:BUILD\pushmpc\zluda_vsr_stub_worker.exe" --real "$env:BUILD\pushmpc\pushcore_zluda_vsr_worker.exe"
-        if ($LASTEXITCODE -ne 0) { Write-Host "::error::zluda_vsr_test: $LASTEXITCODE failed checks"; exit 1 }
-
     # PushFlow inside pushcore's engine with the network on pmml, on Windows' software GPU (WARP: a full D3D12 device
     # that DirectML runs on): the same two frames through PushFlow's own DirectML session and through pmml's CPU EP
     # (VEYRA_PUSHFLOW_PMML; a DirectML choice stays on PushFlow's own zero-copy session by design), the generated
@@ -451,22 +443,11 @@ runs:
         $env:PUSHMPC_FILTER_CMAKE_ARGS = "-DPUSHMPC_MPCVR_DIR=$env:GITHUB_WORKSPACE\MpcVideoRenderer"; cmd /c "repo\scripts\build-pushmpc.cmd filter"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $cc = @("-DCMAKE_C_COMPILER_LAUNCHER=$env:SCCACHE_EXE", "-DCMAKE_CXX_COMPILER_LAUNCHER=$env:SCCACHE_EXE")
-        & "$env:RUNNER_TEMP\filter-build\auto_test.exe" | Select-Object -First 20
-        # held-frame re-timing (animation on twos / threes): the rules, the GPU test pass on WARP, the output spacing
-        & "$env:RUNNER_TEMP\filter-build\held_test.exe" | Tee-Object -Variable held | Select-Object -Last 14
-        if ($LASTEXITCODE -ne 0) { Write-Host "::error::held_test failed: $(($held | Select-String '^RESULT').Line)"; exit 1 }
-        # ContentDetect: content class, interlacing and frame interval measured from pictures and timestamps (CPU)
-        & "$env:RUNNER_TEMP\filter-build\content_test.exe" | Tee-Object -Variable cdt | Select-Object -Last 6
-        if ($LASTEXITCODE -ne 0) { Write-Host "::error::content_test failed: $(($cdt | Select-String '^FAIL').Line -join '; ')"; exit 1 }
-        # the settings reload beside pushcore's open / close: its own thread, bounded, never beside a close (F-T1)
-        & "$env:RUNNER_TEMP\filter-build\reload_test.exe" | Tee-Object -Variable rlt | Select-Object -Last 6
-        if ($LASTEXITCODE -ne 0) { Write-Host "::error::reload_test failed: $(($rlt | Select-String '^RESULT').Line)"; exit 1 }
-        # the per-process engine logs and pushcore's phase markers (F-T1 diagnostics)
-        & "$env:RUNNER_TEMP\filter-build\logs_test.exe" | Tee-Object -Variable lgt | Select-Object -Last 6
-        if ($LASTEXITCODE -ne 0) { Write-Host "::error::logs_test failed: $(($lgt | Select-String '^RESULT').Line)"; exit 1 }
-        # the pass-through conversions in front of EVR / VMR-9 on basic adapters (YUY2 / RGB32)
-        & "$env:RUNNER_TEMP\filter-build\pass_convert_test.exe" | Tee-Object -Variable pct | Select-Object -Last 6
-        if ($LASTEXITCODE -ne 0) { Write-Host "::error::pass_convert_test failed: $(($pct | Select-String '^RESULT').Line)"; exit 1 }
+        # the filter's tests, each once (auto_test runs in vendor-paths): held-frame re-timing (WARP GPU pass), ContentDetect,
+        # the settings reload beside open / close (F-T1), the per-process engine logs, the pass-through conversions; the
+        # core's ZLUDA VSR worker round trip (G11, stub worker on WARP)
+        & repo/scripts/run-tests.ps1 (@('held_test', 'content_test', 'reload_test', 'logs_test', 'pass_convert_test' | ForEach-Object { "$env:RUNNER_TEMP\filter-build\$_.exe" }) + "$env:BUILD\pushmpc\zluda_vsr_test.exe")
+        if ($LASTEXITCODE -ne 0) { exit 1 }
         cmake -S repo/updater -B "$env:RUNNER_TEMP\updater-build" -G Ninja -DCMAKE_BUILD_TYPE=Release @cc -DPUSHMPC_UPDATER_DEV=OFF
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         cmake --build "$env:RUNNER_TEMP\updater-build" --parallel
