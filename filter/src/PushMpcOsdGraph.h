@@ -657,7 +657,7 @@ inline double OsdSecRangeTop(const std::vector<OsdSecBucket>& v)
 // fps = intervals x 1000 / sum ms over the last 1 s; frameMs = mean interval (5 s); low1 / low01 = 1000 / nearest-rank 99th / 99.9th
 // percentile interval; jitter = mean |d_i - d_(i-1)| / mean d (pairs inside the window): level 0 green < 8 %, 1 amber < 16 %, 2 red.
 // Hitch rule (stated, auto_test rows): an interval d ending at t is a SPIKE if d > 1.5 x Mprev and d > 1.5 x Mnext, Mprev = lower
-// median of the intervals ending in [t - 1 s, t) and Mnext of those ending in (t, t + 0.5 s] (each needs >= 3; a spike whose next
+// median of the intervals ending in [s - 1 s, s] (s = the interval's start) and Mnext of those ending in (t, t + 0.5 s] (each needs >= 3; a spike whose next
 // 0.5 s is not there yet is PENDING, not counted). Adjacent spikes = one hitch; counted when its first interval ends in the window.
 // A sustained rate change (FG 3x -> 1x or 3x -> 2x for seconds) is no spike: the following median moves with it.
 struct OsdPaceStats {
@@ -710,7 +710,8 @@ inline OsdPaceStats OsdPaceStatsFor(const std::vector<OsdFrameSample>& s, int64_
     for (size_t i = i0; i < te.size(); ++i) {
         bool spike = false, pend = false;
         if (d[i] > 1.5 * dmin) {
-            m.clear(); for (size_t j = i; j-- > 0 && te[j] >= te[i] - back;) m.push_back(d[j]);
+            const int64_t st = i ? te[i - 1] : te[i];   // the interval's START: a long stall must not eat its own 1 s lookback
+            m.clear(); for (size_t j = i; j-- > 0 && te[j] >= st - back;) m.push_back(d[j]);
             const double mp = m.size() >= 3 ? OsdLowerMedian(m) : NAN;
             if (!std::isnan(mp) && d[i] > 1.5 * mp) {
                 if (newest < te[i] + fwd) pend = true;

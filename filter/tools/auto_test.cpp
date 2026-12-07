@@ -4370,6 +4370,11 @@ int main()
                     feedAll(*li, vi); const OsdPaceStats pi = li->Pace(vi.back().qpc, F7);
                     swprintf(gb, 512, L"3x->2x jittered: hitches %u pending %u; hitch in 1x run: hitches %u", ph.hitches, ph.pending, pi.hitches);
                     check(ph.hitches == 0 && ph.pending == 0 && pi.hitches == 1, L"G1 (h/i) 3x -> 2x with +-0.3 ms jitter for 2 s: 0 hitches; a 126 ms stall inside a 1x run: 1 hitch", gb);
+                    // (j) a 1.2 s freeze (longer than the 1 s lookback): 1 hitch (the lookback starts at the interval's start)
+                    auto lj = std::make_unique<OsdGraphLive<>>(); const auto vj = runs({ { 150, 140000 }, { 1, 12000000 }, { 150, 140000 } });
+                    feedAll(*lj, vj); const OsdPaceStats pj = lj->Pace(vj.back().qpc, F7);
+                    swprintf(gb, 512, L"hitches %u pending %u n %u", pj.hitches, pj.pending, pj.n);
+                    check(pj.hitches == 1 && pj.pending == 0, L"G1 (j) a 1.2 s freeze between 14 ms runs: 1 hitch (not eaten by its own 1 s lookback)", gb);
                     // (e) a frame exactly on a second boundary goes to the later second (4 fps exact: frame 4 at 1.000 s)
                     auto le = std::make_unique<OsdGraphLive<>>(); std::vector<OsdFrameSample> ve;
                     for (int k = 0; k <= 8; ++k) { OsdFrameSample s; s.qpc = qe + k * 2500000LL; s.targetUs = 250000u; ve.push_back(s); }
