@@ -5,8 +5,8 @@
 //  3. drift: each table value with a "source" file:line still matches the literal at that line (until N2-N4 move it)
 //  4. literal grep self-test: a planted hard-coded name in a fixture is found, a clean fixture has no hit
 //  5. strict scope (names.json strictDirs = new app code; {dir, ids} = migrated code, strict for those ids only;
-//     {dir, ids, code: true} = C/C++ files only, other file types stay report-only):
-//     zero hard-coded listed names in code (comments are skipped: whole-line, trailing // and /* */ bodies), else FAIL
+//     {dir, ids, code: true} = C/C++ files only, other file types stay report-only; {file, ids} = one migrated file):
+//     zero hard-coded listed names in code (comments are skipped: whole-line, trailing // and /* */ bodies, <# #> bodies), else FAIL
 //  6. report-only: hits in the rest of the repo (existing code, migrated in N2/N3) are listed, never fail
 'use strict';
 const fs = require('fs');
@@ -103,12 +103,15 @@ function codeOnly(line, state) {
     }
     return out;
 }
+// PowerShell in strict scope: a <# ... #> block (comment-based help) is a comment from the line that opens it to the one that closes it
+const PS = /\.psm?1$/i;
 function scanText(text, lits, file, strict) {
     const hits = [];
     const lines = text.split('\n');
-    const cLike = strict && C_LIKE.test(file), state = { block: false };
+    const cLike = strict && C_LIKE.test(file), ps = strict && PS.test(file), state = { block: false };
     lines.forEach((raw, i) => {
         let line = raw;
+        if (ps && (state.block || raw.trim().startsWith('<#'))) { state.block = !raw.includes('#>'); return; }
         if (cLike) { line = codeOnly(raw, state); if (/^\s*#\s*include\b/.test(line)) return; }
         else if (strict && skipLine(raw, file)) return;
         for (const l of lits) {
@@ -125,6 +128,7 @@ function scanText(text, lits, file, strict) {
 }
 function walk(dir, base, out, codeOnly) {
     if (!fs.existsSync(dir)) return out;
+    if (fs.statSync(dir).isFile()) { out.push({ rel: path.relative(base, dir).split(path.sep).join('/'), p: dir }); return out; }
     for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
         const p = path.join(dir, d.name);
         if (d.isDirectory()) { if (!SKIP_DIRS.has(d.name)) walk(p, base, out, codeOnly); continue; }
@@ -145,7 +149,7 @@ function scanDir(dir, base, lits, strict, codeOnly) {
 }
 const lits = literals(j, false), strictLits = literals(j, true);
 // a hit is covered by a strict scope (and so left out of the report) only where that scope scans the file
-const inScope = (s, x) => x.file.startsWith(s.dir + '/') && (!s.ids || s.ids.includes(x.id)) && (!s.code || C_CODE.test(x.file));
+const inScope = (s, x) => (x.file === s.dir || x.file.startsWith(s.dir + '/')) && (!s.ids || s.ids.includes(x.id)) && (!s.code || C_CODE.test(x.file));
 
 // 4
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-names-'));
@@ -181,11 +185,18 @@ try {
     fs.writeFileSync(path.join(tmp, 'cmd', 'b.cmd'), '@echo off\r\nrem Builds bin\\PushMpcUpdater.exe\r\n:: PushMpcUpdater.exe\r\n@REM PushMpcUpdater.exe\r\ncopy x PushMpcUpdater.exe\r\n');
     const cmdHits = scanDir(path.join(tmp, 'cmd'), tmp, ul, true).hits.map((x) => x.line);
     ok(cmdHits.length === 1 && cmdHits[0] === 5, `self-test: rem/:: comment lines in .cmd are skipped, the command line is found (hit lines ${cmdHits})`);
+    fs.mkdirSync(path.join(tmp, 'ps'));
+    fs.writeFileSync(path.join(tmp, 'ps', 'a.ps1'), "<#\n  installs PushMpcUpdater.exe\n#>\n$u = 'PushMpcUpdater.exe'\n");
+    fs.writeFileSync(path.join(tmp, 'ps', 'b.ps1'), "$u = 'PushMpcUpdater.exe'\n");
+    const fScope = { dir: 'ps/a.ps1', ids: ['kUpdaterExe'] }, fr = scanDir(path.join(tmp, fScope.dir), tmp, ul, true);
+    const sib = scanDir(path.join(tmp, 'ps'), tmp, ul, false).hits.filter((x) => x.file === 'ps/b.ps1');
+    ok(fr.files === 1 && fr.hits.length === 1 && fr.hits[0].line === 4 && sib.length === 1 && !inScope(fScope, sib[0]),
+        `self-test: a {file} scope scans that one file (<# #> help skipped, code line found) and leaves its sibling to the report (hit lines ${fr.hits.map((x) => x.line)})`);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 
 // 5
-// a strictDirs entry: "dir" (every listed name) or { dir, ids } (those ids only)
-const scopes = j.strictDirs.map((d) => (typeof d === 'string' ? { dir: d, ids: null } : { dir: d.dir, ids: d.ids, code: !!d.code }));
+// a strictDirs entry: "dir" (every listed name), { dir, ids } (those ids only) or { file, ids } (one file, those ids)
+const scopes = j.strictDirs.map((d) => (typeof d === 'string' ? { dir: d, ids: null } : { dir: d.dir || d.file, ids: d.ids, code: !!d.code }));
 for (const s of scopes) {
     const sl = s.ids ? strictLits.filter((l) => s.ids.includes(l.id)) : strictLits;
     const r = scanDir(path.join(root, s.dir), root, sl, true, s.code);

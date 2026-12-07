@@ -15,11 +15,15 @@
 #>
 param([Parameter(Position = 0)][string]$Command = '')
 $ErrorActionPreference = 'Stop'
-$Id = 'inputstream.pushmpc'
+# the names table (schema/gen_names.js), shipped next to this script in every package: the one lookup
+$NamesFile = Join-Path $PSScriptRoot 'pm_names.ps1'
+if (-not (Test-Path -LiteralPath $NamesFile)) { Write-Host "pm_names.ps1 is missing next to ${PSCommandPath}: run the Setup again"; exit 1 }
+. $NamesFile
+$Id = $PmNames.kKodiInputstreamId
 $pkg = if ($env:PUSHMPC_KODI_DIR) { $env:PUSHMPC_KODI_DIR } else { $PSScriptRoot }
-$markerDir = Join-Path $env:APPDATA 'PushMPC'
-$marker = Join-Path $markerDir 'kodi-addon.installed'
-function Say($m) { Write-Host "PushMPC Kodi: $m" }
+$markerDir = [Environment]::ExpandEnvironmentVariables($PmNames.kMarkerRootWin)
+$marker = Join-Path $markerDir 'kodi-addon.installed'   # file name shared with install.sh, mpv-integration and the Linux installer (no table id)
+function Say($m) { Write-Host "$($PmNames.kProductName) Kodi: $m" }
 
 function Get-KodiHomes {
     if ($env:KODI_HOME) { return @($env:KODI_HOME) }

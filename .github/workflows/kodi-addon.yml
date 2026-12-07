@@ -14,7 +14,7 @@ name: kodi-addon
 
 on:
   push:
-    paths: ['kodiaddon/**', 'cmake/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', '.github/workflows/kodi-addon.yml']
+    paths: ['kodiaddon/**', 'scripts/pm_names.ps1', 'cmake/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'vsplugin/third_party/pushfps-portable/**', '.github/workflows/kodi-addon.yml']
   # release.yml builds the release's Kodi add-on through this workflow (artifacts pushmpc-kodi-Windows / -Linux /
   # -Linux-aarch64 / -macOS and pushmpc-kodi-zips)
   workflow_call:
@@ -309,7 +309,7 @@ jobs:
       - name: Assemble
         shell: bash
         run: |
-          cp kodiaddon/install/install.sh kodiaddon/install/install.ps1 pkg/
+          cp kodiaddon/install/install.sh kodiaddon/install/install.ps1 scripts/pm_names.ps1 pkg/
           chmod +x pkg/kodi*/inputstream.pushmpc/pushmpc-nvvfx-selftest 2>/dev/null || true   # artifacts drop the exec bits
           find pkg -maxdepth 3 | sort
       - name: Installer round trip (Linux, macOS)

@@ -2068,7 +2068,7 @@ function Stage-Kodi([string]$version) {
     if (-not $KodiPackage -or -not (Test-Path -LiteralPath $KodiPackage) -or -not (Test-Path -LiteralPath $inst)) { Info 'kodi not staged (no -KodiPackage): Kodi plays through mpv as its external player'; return }
     New-Item -ItemType Directory -Force $v | Out-Null
     Copy-Item -Path (Join-Path $KodiPackage '*') -Destination $v -Recurse -Force
-    Copy-Item -LiteralPath $inst $v -Force
+    Copy-Item -LiteralPath $inst, (Join-Path $here 'pm_names.ps1') $v -Force   # the installer and the names table it reads, from one tree
     Write-Manifest $v @{ component = 'kodi'; version = $version; 'kodi-api' = '21|22' }
 }
 # The optional Plex component: the proxy avfilter-8.dll that adds PushMPC's filter to Plex's own libmpv (FFmpeg 5.x
