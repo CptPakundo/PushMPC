@@ -45,6 +45,7 @@ extern "C" {
 #if defined(_WIN32)
 #include <kodi/gui/General.h>   // GetHWContext: Kodi's own D3D11 device (logged next to pushcore's)
 #include "pushcore_route.h"
+#include "../../pushmpc/include/pushmpc/pm_root.h"   // the data root from the names table
 #endif
 
 #include <algorithm>
@@ -674,7 +675,7 @@ private:
         std::vector<std::string> c;
         if (const char* e = std::getenv("PMML_RUNTIME")) c.push_back(e);
 #if defined(_WIN32)
-        if (const char* la = std::getenv("LOCALAPPDATA")) c.push_back(std::string(la) + "\\PushMPC\\pmml");
+        if (const char* la = std::getenv("LOCALAPPDATA")) c.push_back(pm::DataRootWinA(la) + "\\pmml");
 #else
         if (const char* x = std::getenv("XDG_DATA_HOME"); x && *x == '/') c.push_back(std::string(x) + "/pushmpc/pmml");
         if (const char* h = std::getenv("HOME")) c.push_back(std::string(h) + "/.local/share/pushmpc/pmml");

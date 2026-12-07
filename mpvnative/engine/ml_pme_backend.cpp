@@ -45,7 +45,8 @@ std::string RuntimeDir(const Options& o)
     if (d.empty()) {
 #ifdef _WIN32
         const std::string base = pmvs::EnvA("LOCALAPPDATA");
-        if (!base.empty() && RuntimePresent(base + "\\PushMPC\\pmml")) d = base + "\\PushMPC\\pmml";
+        const std::string pmml = base.empty() ? std::string() : pm::DataRootWinA(base) + "\\pmml";
+        if (RuntimePresent(pmml)) d = pmml;
 #else
         const std::string xdg = pmvs::EnvA("XDG_DATA_HOME"), home = pmvs::EnvA("HOME");
         for (const std::string& c : { !xdg.empty() && xdg[0] == '/' ? xdg + "/pushmpc/pmml" : std::string(), home.empty() ? std::string() : home + "/.local/share/pushmpc/pmml" })

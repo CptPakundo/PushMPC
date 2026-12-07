@@ -32,4 +32,12 @@ inline std::wstring DataRootWin(const std::wstring& localAppData)
     return localAppData + L"\\" + (p == std::wstring::npos ? v : v.substr(p + 1));
 }
 
+// the same, narrow (names::kDataRootWinA), for code that builds its paths in char
+inline std::string DataRootWinA(const std::string& localAppData)
+{
+    const std::string v = names::kDataRootWinA;
+    const size_t p = v.find('\\');
+    return localAppData + "\\" + (p == std::string::npos ? v : v.substr(p + 1));
+}
+
 }  // namespace pm
