@@ -2050,8 +2050,8 @@ inline vrr::NvProgram NvProgramCached(const std::wstring& exe)
     static std::wstring cachedExe;
     std::lock_guard<std::mutex> lk(lock);
     if (!at || GetTickCount64() - at >= 10000 || cachedExe != exe) {
-        cached = {}; const nvp::Api a = nvp::Load(); void* s = nullptr;
-        if (a.ok() && a.create(&s) == 0 && s) { if (a.load(s) == 0) { NvApiIo io(a, s); cached = vrr::ReadNvProgram(io, io.Find(exe)); } a.destroy(s); }
+        cached = {}; const nvp::Api a = nvp::Load();
+        if (const auto ses = NvSession::Open(a)) cached = vrr::ReadNvProgram(*ses, ses->Find(exe));
         at = GetTickCount64(); cachedExe = exe;
     }
     return cached;

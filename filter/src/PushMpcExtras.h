@@ -154,57 +154,45 @@ inline std::vector<vrr::NvTarget> NvTargetsHere()
 inline int NvGsyncState()
 {
     const auto a = nvp::Load();
-    if (!a.ok()) return -1;
-    void* s = nullptr;
-    if (a.create(&s) != 0 || !s) return -1;
-    int state = -1;
-    if (a.load(s) == 0) { NvApiIo io(a, s); state = vrr::StateNv(io, NvTargetsHere(), NvHostExe()); }
-    a.destroy(s);
-    return state;
+    const auto ses = NvSession::Open(a);
+    return ses ? vrr::StateNv(*ses, NvTargetsHere(), NvHostExe()) : -1;
 }
 // detail (optional): the technical lines for the log (save result, read-back check, entry points)
 inline std::wstring NvGsyncApply(std::wstring* detail = nullptr)
 {
     const auto a = nvp::Load();
     if (!a.ok()) return L"NVAPI is not available (no NVIDIA driver)";
-    void* s = nullptr;
-    if (a.create(&s) != 0 || !s) return L"NVAPI session failed";
     std::wstring result, skipped, done, log = std::format(L"restore-default entry {}; ", a.restoreDefault ? L"resolved" : L"missing");
     vrr::NvApplyResult r;
     int globMode = -1, globReq = -1;
-    if (a.load(s) != 0) result = L"the driver settings could not be read";
+    if (auto ses = NvSession::Open(a); !ses) return L"the driver settings could not be read";
     else {
-        globMode = NvGlobalValue(a, s, kNvVrrMode); globReq = NvGlobalValue(a, s, kNvVrrRequest);
-        NvApiIo io(a, s); NvRegStore store;
-        r = vrr::ApplyNv(io, store, NvTargetsHere());
+        globMode = NvGlobalValue(a, ses->s, kNvVrrMode); globReq = NvGlobalValue(a, ses->s, kNvVrrRequest);
+        NvRegStore store;
+        r = vrr::ApplyNv(*ses, store, NvTargetsHere());
         for (const auto& e : r.errors) result += e + L"; ";
         for (const auto& n : r.notes) skipped += n + L"; ";
         log += std::format(L"global before {} / {}; written {} covered {}; save {}; ", globMode, globReq, r.written.size(), r.covered.size(),
                            r.written.empty() ? std::wstring(L"not needed") : r.saved ? std::wstring(L"ok") : std::wstring(L"FAILED"));
         if (!r.written.empty() && !r.saved) { r.written.clear(); r.covered.clear(); }
     }
-    a.destroy(s);
     // read back in a new session: the players' values and the global profile
     if (!r.written.empty()) {
-        void* rs = nullptr;
-        if (a.create(&rs) != 0 || !rs) result += L"the result could not be read back; ";
+        if (auto rses = NvSession::Open(a); !rses) result += L"the result could not be read back; ";
         else {
-            if (a.load(rs) != 0) result += L"the result could not be read back; ";
-            else {
-                const int gm = NvGlobalValue(a, rs, kNvVrrMode), gr = NvGlobalValue(a, rs, kNvVrrRequest);
-                std::vector<std::wstring> all = r.written; all.insert(all.end(), r.covered.begin(), r.covered.end());
-                for (size_t i = 0; i < all.size(); ++i) {
-                    void* prof = nvp::FindProfile(a, rs, all[i].c_str());
-                    const int m = prof ? nvp::OwnValue(a, rs, prof, kNvVrrMode) : -1, q = prof ? nvp::OwnValue(a, rs, prof, kNvVrrRequest) : -1;
-                    // the global check once (with the first player)
-                    result += vrr::VerifyNote(all[i], m, q, globMode, globReq, i == 0 ? gm : globMode, i == 0 ? gr : globReq);
-                    log += std::format(L"{} G-SYNC override {}; ", all[i], prof ? nvp::OwnValue(a, rs, prof, vrr::kNvVrrAppOverrideId) : -1);
-                    if (i) done += L", ";
-                    done += all[i];
-                }
-                log += std::format(L"global after {} / {}; ", gm, gr);
+            void* rs = rses->s;
+            const int gm = NvGlobalValue(a, rs, kNvVrrMode), gr = NvGlobalValue(a, rs, kNvVrrRequest);
+            std::vector<std::wstring> all = r.written; all.insert(all.end(), r.covered.begin(), r.covered.end());
+            for (size_t i = 0; i < all.size(); ++i) {
+                void* prof = nvp::FindProfile(a, rs, all[i].c_str());
+                const int m = prof ? nvp::OwnValue(a, rs, prof, kNvVrrMode) : -1, q = prof ? nvp::OwnValue(a, rs, prof, kNvVrrRequest) : -1;
+                // the global check once (with the first player)
+                result += vrr::VerifyNote(all[i], m, q, globMode, globReq, i == 0 ? gm : globMode, i == 0 ? gr : globReq);
+                log += std::format(L"{} G-SYNC override {}; ", all[i], prof ? nvp::OwnValue(a, rs, prof, vrr::kNvVrrAppOverrideId) : -1);
+                if (i) done += L", ";
+                done += all[i];
             }
-            a.destroy(rs);
+            log += std::format(L"global after {} / {}; ", gm, gr);
         }
     }
     if (detail) *detail = log;
@@ -220,12 +208,9 @@ inline bool NvGsyncRestore(std::wstring* note = nullptr)
     if (store.Keys().empty()) { if (note) *note = L"nothing to restore"; return true; }   // no driver session, no save
     const auto a = nvp::Load();
     if (!a.ok()) { if (note) *note = L"NVAPI is not available: the backup is kept"; return false; }
-    void* s = nullptr;
-    if (a.create(&s) != 0 || !s) { if (note) *note = L"NVAPI session failed: the backup is kept"; return false; }
-    bool ok = a.load(s) == 0;
+    const auto ses = NvSession::Open(a);
     std::vector<std::wstring> kept;
-    if (ok) { NvApiIo io(a, s); ok = vrr::RestoreNv(io, store, kept); }
-    a.destroy(s);
+    const bool ok = ses && vrr::RestoreNv(*ses, store, kept);
     std::wstring k;
     for (const auto& x : kept) k += (k.empty() ? L"" : L", ") + x;
     if (note) *note = ok ? (k.empty() ? L"restored" : L"restored; left as they are now: " + k) : L"could not restore: the backup is kept";

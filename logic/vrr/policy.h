@@ -715,6 +715,22 @@ inline bool NvRecordGated(NvDrsIo& io, NvBackupStore& st, const std::wstring& ex
     return st.Save(f.profileName, r);
 }
 inline bool NvElevUndo(NvBackupStore& st, const NvPreRecord& u) { return u.had ? st.Save(u.key, u.prev) : st.Remove(u.key); }
+// the caller's side of the elevated apply, after the user's in-app OK (open: a fresh driver session, as NvGateMain; start:
+// the injected process start, (op, exe) -> {started, Windows' last error, the step's exit code}). Record before; no start
+// -> kElevDeclined (1223 = the UAC prompt was declined) or kElevStartFailed; undo the record unless a fresh read shows
+// the elevated set is ours (the step never started, or stopped before or without keeping its write)
+struct NvElevStart { bool started = false; unsigned long lastError = 0; int exitCode = 0; };
+template <class Open, class Start> int NvElevApply(Open open, NvBackupStore& st, const std::wstring& exe, Start start)
+{
+    NvPreRecord undo;
+    { auto io = open(); if (!io) return kElevNoDriver; if (!NvRecordGated(*io, st, exe, undo)) return kElevNotGated; }
+    const NvElevStart s = start(NvElevOp::Apply, exe);
+    const int rc = !s.started ? (s.lastError == static_cast<unsigned long>(kElevDeclined) ? int(kElevDeclined) : int(kElevStartFailed)) : s.exitCode;
+    bool ours = false;
+    if (s.started) if (auto io = open()) ours = NvElevCheck(*io, NvElevOp::Apply, exe) == kElevOk;
+    if (!ours) NvElevUndo(st, undo);
+    return rc;
+}
 // records whose restore needs the elevated step (their gate was written); after it succeeded, NvElevDone marks the
 // elevated set restored so the non-elevated RestoreNv puts back the rest and clears the record
 inline std::vector<std::wstring> NvElevatedRestores(NvBackupStore& st)

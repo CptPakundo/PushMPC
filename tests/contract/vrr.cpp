@@ -413,11 +413,18 @@ LOGIC_MODULE(vrr)
         NvPreRecord u;
         // a shared-name row (mpv.exe) on NVIDIA's gated profile: no elevated write, no record
         CHECK(NvElevated(d, NvElevOp::Apply, L"mpv.exe") == kElevNotGated && !NvRecordGated(d, s, L"mpv.exe", u) && d.sets == 0 && s.m.empty());
-        const bool pre = NvRecordGated(d, s, L"mpc-hc64.exe", u) && NvElevatedRestores(s).size() == 1;
-        // declined / failed apply: NvElevUndo puts the store back (nothing waits for a restore)
-        CHECK(pre && NvElevUndo(s, u) && s.m.empty() && s.raw.empty() && NvElevatedRestores(s).empty());
+        // the caller's start seam: declined (1223), a failed start, a step that stopped before Save: the record is undone,
+        // nothing written, the declined text exact; a step that wrote (read back ours) keeps the record
+        auto at = [&]() -> NvDrsIo* { return &d; };
+        bool undone = true;
+        for (const NvElevStart st : { NvElevStart{ false, 1223, 0 }, NvElevStart{ false, 2, 0 }, NvElevStart{ true, 0, kElevRefused } })
+            undone = undone && NvElevApply(at, s, L"mpc-hc64.exe", [&](NvElevOp, const std::wstring&) { return st; }) == (st.started ? st.exitCode : st.lastError == 1223 ? kElevDeclined : kElevStartFailed)
+                     && s.m.empty() && s.raw.empty() && NvElevatedRestores(s).empty() && d.sets == 0;
+        CHECK(undone && NvElevText(kElevDeclined, NvElevOp::Apply) == L"Nothing was changed: Windows' permission was not given.");
         const std::vector<NvTarget> tb = { { FindById(L"mpc-be"), L"" } };
-        NvRecordGated(d, s, L"mpc-hc64.exe", u); NvElevated(d, NvElevOp::Apply, L"mpc-hc64.exe"); ApplyNv(d, s, tb);
+        const int kept1 = NvElevApply(at, s, L"mpc-hc64.exe", [&](NvElevOp, const std::wstring& x) { return NvElevStart{ true, 0, NvGateMain({ L"apply", x }, at) }; });
+        CHECK(kept1 == kElevOk && NvElevatedRestores(s).size() == 1);
+        ApplyNv(d, s, tb);
         d.admin = false; std::vector<std::wstring> kept;
         const bool ok = RestoreNv(d, s, kept);
         // elevated restore not done (declined): that record waits (kept), the other player's record is restored and removed
