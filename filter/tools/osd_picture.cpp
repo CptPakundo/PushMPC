@@ -420,7 +420,37 @@ int wmain(int argc, wchar_t** argv)
     bool liveArm = false;
     { char pv[8] = {}; size_t pn = 0; liveArm = getenv_s(&pn, pv, sizeof pv, "PM_P902_LIVE") == 0 && pn > 1 && pv[0] == '1'; }
     std::unique_ptr<OsdGraphLive<>> liveG; int64_t liveNow = 0; double liveF = 0.0;
-    if (graphSeq > 0 && lo.graphCols > 0) {
+    if (graphSeq == 8 && lo.graphCols > 0) {
+        // G3: layout A's 90 s line (mode 1) from OsdSecBuckets fed 95 s of 23.976 x3: real frames at (k + 0.5) / 23.976 + 0.15 ms x sin,
+        // two generated between; single missed source frames (slot j 5) in s 25 / 41 / 52 / 76, two in a row (slots 12, 13) in s 35 /
+        // 93 (red), FG off (no generated frames, output nominal 23.976) in s 65 / 66; a missed real frame's output slots stay empty
+        const double F = 1e7, src = 24000.0 / 1001.0; const int64_t B0 = 1000000000;
+        OsdSecBuckets sb; std::vector<double> real;
+        int lastS = -1, j = 0;
+        for (int k = 0; ; ++k) {
+            const double t = (k + 0.5) / src + 0.00015 * std::sin(k * 2.39996);
+            if (t >= 95.0) break;
+            const int S = int(t); j = S == lastS ? j + 1 : 0; lastS = S;
+            if ((S == 25 || S == 41 || S == 52 || S == 76) && j == 5) continue;
+            if ((S == 35 || S == 93) && (j == 12 || j == 13)) continue;
+            real.push_back(t);
+        }
+        for (size_t r = 0; r < real.size(); ++r) {
+            const double a = real[r]; const bool fgOff = int(a) == 65 || int(a) == 66;
+            const uint32_t tgt = fgOff ? 41708u : 13903u;
+            sb.Feed(B0 + std::llround(a * F), true, F, tgt);
+            if (fgOff || r + 1 == real.size()) continue;
+            for (int g = 1; g <= 2; ++g) sb.Feed(B0 + std::llround((a + g / (src * 3.0)) * F), false, F, tgt);
+        }
+        const auto secs = sb.Snapshot();
+        const OsdGraphBuiltSec bs = OsdGraphBuildSec(secs, lo.graphA, h);
+        gcols = bs.t3; ggeom = bs.geom;
+        std::string redIdx; float mn = 1e9f, mx = 0.0f;
+        for (size_t i = 0; i < bs.t3.size(); ++i) { if (bs.t3[i].c0[1] > 0.5f) redIdx += std::to_string(i) + " "; mn = std::min(mn, bs.t3[i].c0[0]); mx = std::max(mx, bs.t3[i].c0[0]); }
+        printf("graph: seq 8 (90 s line, mode %.0f), A %.0f,%.0f - %.0f,%.0f, buckets fed %llu, shown n %zu, top %.0f fps, plotted min %.3f max %.3f, red %u at: %s, line %.2f px\n",
+               ggeom.style[3], lo.graphA[0], lo.graphA[1], lo.graphA[2], lo.graphA[3], (unsigned long long)sb.count.load(), bs.t3.size(), bs.topFps, mn, mx, bs.red,
+               redIdx.c_str(), ggeom.style[0]);
+    } else if (graphSeq > 0 && lo.graphCols > 0) {
         const double F = 1e7; const int64_t B0 = 1000000000;
         auto Q = [&](double t) { return B0 + int64_t(std::llround(t * F)); };
         std::vector<OsdFrameSample> fr;

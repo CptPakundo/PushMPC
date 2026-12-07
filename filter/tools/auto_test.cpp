@@ -4423,6 +4423,45 @@ int main()
                     std::wstring redIdx; for (size_t i = 0; i < bl.size(); ++i) if (bl[i].red) redIdx += std::to_wstring(i) + L" ";
                     swprintf(gb, 512, L"%zu buckets, red at: %ls", bl.size(), redIdx.c_str());
                     check(bl.size() == 7 && redIdx == L"3 4 ", L"G2 (l) 24 fps with a 1.5 s stall: red exactly at the empty second 3 and the stall's end second 4", gb);
+                    // G3 (p): a 0.5 fps source at 4x (targetUs 500000 = output nominal 2 >= 1.5, every 4th frame real) for 12 s: 0 red, and
+                    // seconds with no real interval exist (so the real / out ratio, not the output nominal, kept them green)
+                    {
+                        auto L = std::make_unique<OsdGraphLive<>>(); std::vector<OsdFrameSample> v;
+                        for (int k = 0; k * 0.5 <= 12.0; ++k) { OsdFrameSample s; s.qpc = qe + std::llround(k * 0.5 * F7); s.targetUs = 500000u; s.kind = (k % 4 == 0) ? kOsdFrReal : kOsdFrGen; v.push_back(s); }
+                        feedAll(*L, v); const auto b = L->Seconds(); int redN = 0, noReal = 0;
+                        for (const auto& x : b) { redN += x.red ? 1 : 0; noReal += x.realN == 0 ? 1 : 0; }
+                        swprintf(gb, 512, L"%zu buckets, %d red, %d without a real interval", b.size(), redN, noReal);
+                        check(b.size() >= 10 && redN == 0 && noReal > 0, L"G3 (p) a 0.5 fps source at 4x (output nominal 2): no red second; the real / out ratio decides", gb);
+                    }
+                    // G3 (n): OsdGraphBuildSec: a 3x 72.3 second (nominal 71.928) clamps to the top 72; a red 24 second; scale { 72, 0, 2, on },
+                    // mode style.w 1; only stall seconds (top 0) -> top 1, still on
+                    {
+                        auto sk = [](float o, float n, bool red) { OsdSecBucket k; k.outFps = o; k.nominalFps = n; k.red = red; return k; };
+                        const float ra[4] = { 0.0f, 0.0f, 900.0f, 102.5f };
+                        const OsdGraphBuiltSec s1 = OsdGraphBuildSec({ sk(72.3f, 71.928f, false), sk(24.0f, 23.976f, true) }, ra, 1080);
+                        const OsdGraphBuiltSec s0 = OsdGraphBuildSec({ sk(0.0f, 0.0f, true) }, ra, 1080);
+                        const bool ok = s1.topFps == 72.0 && s1.t3.size() == 2 && s1.t3[0].c0[0] == 72.0f && s1.t3[0].c0[1] == 0.0f && s1.t3[1].c0[0] == 24.0f
+                                        && s1.t3[1].c0[1] == 1.0f && s1.red == 1 && s1.geom.scale[0] == 72.0f && s1.geom.scale[1] == 0.0f && s1.geom.scale[2] == 2.0f
+                                        && s1.geom.scale[3] == 1.0f && s1.geom.style[3] == 1.0f && s1.t3[0].c1[3] == 0.0f && s1.t3[1].c2[0] == 0.0f
+                                        && s0.geom.scale[0] == 1.0f && s0.geom.scale[3] == 1.0f && s0.red == 1;
+                        swprintf(gb, 512, L"top %.0f, c0 %.3f / %.3f, red %u, scale %.0f %.0f %.0f %.0f, style.w %.0f; stall-only top %.0f", s1.topFps, s1.t3[0].c0[0], s1.t3[1].c0[0],
+                                 s1.red, s1.geom.scale[0], s1.geom.scale[1], s1.geom.scale[2], s1.geom.scale[3], s1.geom.style[3], s0.geom.scale[0]);
+                        check(ok, L"G3 (n) OsdGraphBuildSec: 72.3 clamps to the top 72, red flag per second, scale { top, 0, n, on }, mode 1", gb);
+                        // G3 (o): the mirror (kHlsl OsdGraphDrawSec): 90 seconds at 36 of top 72, red at second 45; A 900 x 102.5 -> 10 px per
+                        // second, y(36) = 51.25 (1080: line 1.5 px). Green between seconds 10 / 11 (x 110) = Line ink; red tick at x 455 (y 20) =
+                        // Mark ink; a far pixel unchanged; 3 seconds -> the newest at x 895 (fills from the right); mode 0 on the same t3 draws nothing
+                        std::vector<OsdGraphGpuCol> tq(90, OsdGraphGpuCol{}); for (auto& e : tq) e.c0[0] = 36.0f; tq[45].c0[1] = 1.0f;
+                        OsdGraphGeom gq = OsdGraphGeomFor(ra, 72.0f, 0.0f, 90, 1080); gq.style[3] = 1.0f;
+                        auto px = [&](const OsdGraphGeom& g, const std::vector<OsdGraphGpuCol>& t, float x, float y, int ch) { float c[3] = { 0.2f, 0.2f, 0.2f }; OsdGraphDraw(g, t, kOsdPalette, x, y, c); return c[ch]; };
+                        const float gG = px(gq, tq, 110.0f, 51.25f, 1), gR = px(gq, tq, 455.0f, 20.0f, 0), gF = px(gq, tq, 300.0f, 20.0f, 0);
+                        OsdGraphGeom g3s = gq; g3s.scale[2] = 3.0f; OsdGraphGeom g0 = gq; g0.style[3] = 0.0f;
+                        const float x3 = OsdGraphSecX(g3s, 2), m0 = px(g0, tq, 110.0f, 51.25f, 1);
+                        const bool okM = std::fabs(gG - kOsdPalette[int(OsdCol::Line)][1]) < 1e-6f && std::fabs(gR - kOsdPalette[int(OsdCol::Mark)][0]) < 1e-6f
+                                         && gF == 0.2f && x3 == 895.0f && m0 == 0.2f;
+                        swprintf(gb, 512, L"green G %.4f (ink %.4f), red R %.4f (ink %.4f), far %.4f, newest of 3 at x %.2f, mode 0 %.4f", gG, kOsdPalette[int(OsdCol::Line)][1],
+                                 gR, kOsdPalette[int(OsdCol::Mark)][0], gF, x3, m0);
+                        check(okM, L"G3 (o) 90 s line mirror: green between seconds, red full-height tick, far pixel unchanged, fills from the right, mode 0 untouched", gb);
+                    }
                 }
                 {   // P903 pause -> resume restarts graph A: 72 fps for 1 s, a 2 s pause, 1 s after (all inside the 4 s window). The deliverer's
                     // OsdGraphResetKeys (file, seek gen, Run serial): (a) first call true, same keys false, a Run bump true; (b) reset at the

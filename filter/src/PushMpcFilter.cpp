@@ -1148,7 +1148,33 @@ float OsdGraphLineWA(float2 pix, out float covA) {
 // fill / band blended in linear light through PqEotf / PqOetf; the 2x / 3x lines, the dashed target and the line lerp in the signal
 // domain (encoded PQ), as the glyph edges of OsdApply. The SDR branch (pq = false) is the P884-P901 text, unchanged.
 float3 OsdGraphInkPq(uint c) { return c == 0u ? PqOetf(float3(203.0, 203.0, 203.0) / 10000.0) : PqOetf(mul(M709to2020, pow(saturate(osdPal[c].rgb / 0.93), 2.2)) * (203.0 / 10000.0)); }
+// G3 (layout A): the 90 s fps line, osdGraphStyle.w = 1 (PushMpcOsdGraph.h OsdGraphSecGR / OsdGraphDrawSec mirror it): t3 element 3 j =
+// { fps (clamped to the top), red, 0, 0 } per second j (oldest first, n = osdGraphScale.z; newest at the right: slot j + 90 - n),
+// x = A.x + (slot + 0.5) x width / 90, y = OsdGraphY(fps) (osdGraphScale.x = the top fps); green = capsules between neighbouring
+// seconds, red = a full-height tick (line width) at a red second's x; coverage kept apart, red over green, signal-domain lerp
+float OsdGraphSecX(int j) { return osdGraphA.x + (float(j) + 90.0 - osdGraphScale.z + 0.5) * (osdGraphA.z - osdGraphA.x) / 90.0; }
+float OsdGraphSecGR(float2 pix, out float covR) {
+    covR = 0.0; float covG = 0.0;
+    const float hw = osdGraphStyle.x * 0.5, dx = (osdGraphA.z - osdGraphA.x) / 90.0;
+    const int n = int(osdGraphScale.z), i = int(floor((pix.x - osdGraphA.x) / dx)) - 90 + n;
+    [unroll] for (int d = -1; d <= 1; ++d) {
+        const int j = i + d;
+        if (j < 0 || j >= n) continue;
+        const int k = min(j + 1, n - 1);
+        const float4 c0 = osdGraphCols[3 * j];
+        const float x = OsdGraphSecX(j), y = OsdGraphY(c0.x);
+        covG = max(covG, OsdCapCov(pix, float2(x, y), float2(OsdGraphSecX(k), OsdGraphY(osdGraphCols[3 * k].x)), hw));
+        if (c0.y > 0.5) covR = max(covR, OsdSegCov(pix, float2(x, OsdGraphY(osdGraphScale.x)), float2(x, OsdGraphY(0.0)), hw));
+    }
+    return covG;
+}
+float3 OsdGraphDrawSec(float3 rgb, float2 pix, float3 kG, float3 kR) {
+    float covR; const float covG = OsdGraphSecGR(pix, covR);
+    rgb = lerp(rgb, kG, covG);
+    return lerp(rgb, kR, covR);
+}
 float3 OsdGraphDrawPq(float3 rgb, float2 pix) {
+    if (osdGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, OsdGraphInkPq(6u), OsdGraphInkPq(7u));
     const int i = int(floor(pix.x - osdGraphA.x));
     if (i < 0 || i >= int(osdGraphScale.z)) return rgb;
     const float4 c0 = osdGraphCols[3 * i], c1 = osdGraphCols[3 * i + 1];
@@ -1182,6 +1208,7 @@ float3 OsdGraphDrawPq(float3 rgb, float2 pix) {
     return lerp(rgb, k2, covA);
 }
 float3 OsdGraphDraw(float3 rgb, float2 pix) {
+    if (osdGraphStyle.w > 0.5) return OsdGraphDrawSec(rgb, pix, osdPal[6].rgb, osdPal[7].rgb);
     const int i = int(floor(pix.x - osdGraphA.x));
     if (i < 0 || i >= int(osdGraphScale.z)) return rgb;
     const float4 c0 = osdGraphCols[3 * i], c1 = osdGraphCols[3 * i + 1];
