@@ -17,6 +17,7 @@ else()
   set(PUSHMPC_PAYLOAD_LINE "")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_names.cmake")   # the names table (PM_<id>) for the configure_file templates
+configure_file(res/setup.manifest.in ${CMAKE_CURRENT_BINARY_DIR}/setup.manifest @ONLY)
 configure_file(res/setup.rc.in ${CMAKE_CURRENT_BINARY_DIR}/setup.rc @ONLY)
 add_executable(PushMpcSetup WIN32 src/setup.cpp ${UPD}/common/pm_common.cpp ${UPD}/common/pm_net.cpp ${UPD}/common/pm_release.cpp ${CMAKE_CURRENT_BINARY_DIR}/setup.rc)
 if(PUSHMPC_PAYLOAD)

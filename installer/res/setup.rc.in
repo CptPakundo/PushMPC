@@ -1,7 +1,7 @@
 #include <winres.h>
 #include "@PUSHMPC_SETUP_SRC@/src/version.h"
 #include "@PUSHMPC_SETUP_SRC@/src/resource.h"
-1 RT_MANIFEST "@PUSHMPC_SETUP_SRC@/res/setup.manifest"
+1 RT_MANIFEST "@CMAKE_CURRENT_BINARY_DIR@/setup.manifest"
 IDI_APP ICON "@PUSHMPC_SETUP_SRC@/res/pushmpc.ico"
 @PUSHMPC_PAYLOAD_LINE@
 VS_VERSION_INFO VERSIONINFO
