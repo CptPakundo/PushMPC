@@ -807,6 +807,7 @@ static pm::Gpu QueryGpu(const Runtime& rt, uint64_t luid, std::wstring* log)
     g.family = c.family; g.available = c.available; g.hardware = c.hardware; g.name = Widen(c.adapter);
     for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(c.reason[i]);
     pm::ReadMeasured(g);   // the Intel methods' self-test numbers (reason[] of an available capability)
+    g.nrDials = (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d: LoadApi read pushcore_features2 above
     // NIS: pushcore_capabilities looks for the NIS shaders in PushFPS's shader folder, which pushcore's FIRST open in a
     // process sets (RuntimePaths override): before that open it looked next to mpc-hc64.exe and said "missing", after it
     // in core\shaders (RC1 F5: "not on this GPU" in the first filter of a process, available in a later one). Checked
@@ -6462,7 +6463,8 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     p.fgTier = c.fgMethod == pm::FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.fgLite = c.fgMethod == pm::FgMethod::Dlssg && c.fgQuality == pm::kDlssgLiteQ ? 1 : 0;   // RTX 50 performance mode / RTX 30 port preset C
     p.nr = c.nr ? 1 : 0;
-    pm::NrFillCore(p, c.nrAuto, c.nrDials, (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0);   // an Auto preset's dials (Custom: NrLook above)
+    // an Auto preset's dials (Custom: NrLook above); an older core: the engine's default look (W3d, Decide's note says so)
+    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials && (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0);
     bool hdrFmt = false;
     { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); }
     p.videoHdr = c.hdr && !c.hdrItm && hdrFmt && !InputHdr() ? 1 : 0;   // PushMPC's curve runs in the filter instead

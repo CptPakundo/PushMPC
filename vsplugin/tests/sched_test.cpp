@@ -579,6 +579,21 @@ static void TestAuto()
         }
         // Custom keeps its own look: no preset dials, no extension bit
         { const PushCoreSettings pc = ToCore(lo, pm::Decide(lo, lowSrc, dn, costs, g), dn, src.w, src.h, false, false, nullptr); CHECK(pc.nr == 1 && !(pc.extMask & PUSHCORE_EXT_NR_DIALS)); }
+        // W3d: an older core (no PUSHCORE_FEATURE2_NR_DIALS): an Auto preset runs the engine's default look (no bit, tone /
+        // structure 1 / 1, not Custom's) and the note says so; Custom is unchanged there
+        {
+            pm::Gpu go = g; go.nrDials = false;
+            pm::Settings sm; CHECK(ApplyOverride(sm, L"neural_rendering", L"maximum"));
+            sm.strength = pm::CleanStrength::Subtle;   // Custom's look must not leak into Auto
+            pm::Source live = lowSrc; live.contentClass = 3;
+            const pm::Choice co = pm::Decide(sm, live, dn, costs, go);
+            const PushCoreSettings po = ToCore(sm, co, dn, src.w, src.h, false, false, nullptr);
+            CHECK(co.nr && co.nrAuto && !co.nrCoreDials && co.cleanNote.rfind(L"on, engine default look (this engine cannot take preset settings; ", 0) == 0);
+            CHECK(po.nr == 1 && !(po.extMask & PUSHCORE_EXT_NR_DIALS) && po.nrTone == 1.0f && po.nrStructure == 1.0f && po.nrIntensity == 0.0f);
+            pm::Settings lc = lo; lc.strength = pm::CleanStrength::Subtle;
+            const PushCoreSettings pco = ToCore(lc, pm::Decide(lc, lowSrc, dn, costs, go), dn, src.w, src.h, false, false, nullptr);
+            CHECK(pco.nr == 1 && !(pco.extMask & PUSHCORE_EXT_NR_DIALS) && pco.nrTone == 0.4f && pco.nrStructure == 0.5f);
+        }
     }
     // disabled: pass-through settings
     const PushCoreSettings off = ToCore(o, c, d, src.w, src.h, false, false, nullptr);

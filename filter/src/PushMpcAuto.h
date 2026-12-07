@@ -331,6 +331,9 @@ struct Gpu {
     bool vplGate = false;              // VPL passed the default-on gate (discrete Arc, quality and speed margins)
     double xessMs4k = -1;              // Intel XeSS SR, ms per frame for a 4K output (its self-test)
     double xefgMs4k = -1;              // Intel XeSS FG, ms per generated frame for a 4K output (its self-test)
+    // W3d: the loaded core takes Neural Rendering Auto's preset dials (pushcore_features2 PUSHCORE_FEATURE2_NR_DIALS); false =
+    // an older core: an Auto preset runs with the engine's default look and says so (Choice.nrCoreDials, NrFillCore)
+    bool nrDials = true;
     bool has(uint32_t cap) const { return (available >> cap) & 1u; }
     bool hw(uint32_t cap) const { return (hardware >> cap) & 1u; }
     bool nvidia() const { return family >= kRtx50 && family <= kGtx; }
@@ -566,6 +569,7 @@ struct Choice {               // resolved values for pushcore and the filter
     int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false;
     bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
     NrDials nrDials = NrPresetDials(NrPreset::Balanced);
+    bool nrCoreDials = true;  // W3d: Gpu.nrDials as Decide saw it (false: an Auto preset runs the engine's default look, NrFillCore)
     HdrBoost hdrBoost = HdrBoost::Off;   // resolved boost (never Auto): PushMPC's curve M, or RTX Video HDR's peak
     int rtxHdrPeak = 1000;               // RTX Video HDR peakNits for the boost (Low 500 / Medium 700 / High 1000)
     bool hdrLimit = true;                // the bright-scene limiter (PushMPC's curve, or on RTX Video HDR's output)
@@ -1424,6 +1428,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // user's preset (NrAutoPick: the measured content class only, never the Animation setting or file names); pushcore gets
     // the preset's dials (r.nrAuto / r.nrDials -> PushMpcNrWire.h NrFillCore, autopick.h ToCore)
     bool nr = false;
+    r.nrCoreDials = g.nrDials;
     if (s.cleanUp == kNrAuto) {
         if (!g.has(kCapNr)) r.cleanNote = L"off, " + g.reason[kCapNr];
         else {
@@ -1432,7 +1437,10 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
             if (src.nrCut == 1 && !a.on) { a.on = true; a.why = L"hand-drawn animation measured: off at the next scene cut"; }
             else if (src.nrCut == 2) { a.on = false; a.why = L"hand-drawn animation, switched off at a scene cut (until a settings change or the next file)"; }
             nr = a.on; r.nrAuto = a.on; r.nrDials = a.d;
-            r.cleanNote = a.on ? std::format(L"on, {} ({})", NrPresetStr(s.nrPreset), a.why) : std::format(L"off, {}: {}", NrPresetStr(s.nrPreset), a.why);
+            // W3d: an older core cannot take the preset's dials: it runs the engine's default look (NrFillCore), said plainly
+            r.cleanNote = !a.on ? std::format(L"off, {}: {}", NrPresetStr(s.nrPreset), a.why)
+                        : g.nrDials ? std::format(L"on, {} ({})", NrPresetStr(s.nrPreset), a.why)
+                        : std::format(L"on, engine default look (this engine cannot take preset settings; {})", a.why);
         }
     }
     else if (s.cleanUp != kNrCustom) { r.cleanNote = L"off"; }

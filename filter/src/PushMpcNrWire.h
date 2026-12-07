@@ -9,9 +9,14 @@ namespace pm {
 static_assert(kNrSizeNative == int(PUSHCORE_NR_SIZE_NATIVE), "NrDials.size must use the engine's NR size numbering");
 // An Auto preset (nrAuto) on a core that takes the dials (PUSHCORE_FEATURE2_NR_DIALS): the extension bit and every dial
 // from the preset's table. Custom and Off are left as they are (NrLook's tone / structure, the engine's defaults for the rest).
+// W3d: an Auto preset on an older core (no dials): the engine's default look, no bit; tone / structure sent as explicit 1 / 1
+// (eabi_settings.h ResolveNr's fallback; an older core's own range check is unread, so no out-of-range value is sent), never
+// Custom's look. Decide's note says so (Choice.nrCoreDials).
+inline constexpr float kNrEngineTone = 1.0f, kNrEngineStructure = 1.0f;
 inline void NrFillCore(PushCoreSettings& p, bool nrAuto, const NrDials& d, bool coreHasDials)
 {
-    if (!p.nr || !nrAuto || !coreHasDials) return;
+    if (!p.nr || !nrAuto) return;
+    if (!coreHasDials) { p.nrTone = kNrEngineTone; p.nrStructure = kNrEngineStructure; return; }
     p.extMask |= PUSHCORE_EXT_NR_DIALS;
     p.nrTone = d.tone; p.nrStructure = d.structure;
     p.nrIntensity = d.intensity; p.nrSkin = d.skin; p.nrResidualTotal = d.residual;

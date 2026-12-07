@@ -1490,9 +1490,20 @@ int main()
                 }
                 check(fillOk, L"W3 NrFillCore: each Auto preset sets the NR extension bit and its exact dials (ResolveNr takes them, nothing out of range)");
                 bool restOk = true;
-                for (auto s : { core(true, false, NrPreset::Maximum, true), core(false, true, NrPreset::Maximum, true), core(true, true, NrPreset::Maximum, false) })
+                for (auto s : { core(true, false, NrPreset::Maximum, true), core(false, true, NrPreset::Maximum, true), core(true, false, NrPreset::Maximum, false) })
                     restOk = restOk && s.extMask == 0 && s.nrTone == 0.4f && s.nrStructure == 0.5f && s.nrIntensity == 0.0f && s.nrSize == 0;
-                check(restOk, L"W3 NrFillCore: Custom (not an Auto preset), NR off and a core without the dials keep today's fields (no bit, NrLook's tone / structure)");
+                check(restOk, L"W3 NrFillCore: Custom (not an Auto preset, with or without the dials) and NR off keep today's fields (no bit, NrLook's tone / structure)");
+                // W3d: an Auto preset on an older core (no dials): the engine's default look, never Custom's (no bit, 1 / 1); every
+                // preset gives the same graph there (NrSameDials, NrKeyPart), so a preset change is no rebuild on that core
+                bool oldOk = true;
+                const PushCoreSettings o0 = core(true, true, NrPreset::Subtle, false);
+                for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum }) {
+                    const PushCoreSettings s = core(true, true, p, false);
+                    const pushmpc::eabi::NrResolved r = pushmpc::eabi::ResolveNr(s);
+                    oldOk = oldOk && s.extMask == 0 && s.nrTone == 1.0f && s.nrStructure == 1.0f && s.nrIntensity == 0.0f && s.nrSize == 0 &&
+                            !r.dials && r.tone == 1.0f && r.structure == 1.0f && pm::NrSameDials(o0, s) && NrKeyPart(o0) == NrKeyPart(s);
+                }
+                check(oldOk, L"W3d NrFillCore: an Auto preset on a core without the dials runs the engine's default look (no bit, tone / structure 1 / 1 = ResolveNr's defaults), the same graph for every preset");
                 const PushCoreSettings base = core(true, true, NrPreset::Balanced, true);
                 bool eachOk = pm::NrSameDials(base, base) && NrKeyPart(base) == NrKeyPart(base);
                 auto differs = [&](auto set) { PushCoreSettings b = base; set(b); return !pm::NrSameDials(base, b) && !pm::NrSameDials(b, base) && NrKeyPart(base) != NrKeyPart(b); };
@@ -1568,6 +1579,20 @@ int main()
                       !ag.nr && !ag.nrAuto && ag.cleanNote.rfind(L"off, ", 0) == 0 && !ab.nr && !ab.nrAuto && ab.cleanNote == L"off (on battery)",
                       L"NR drop-down Auto: runs the preset while measuring (Custom: own look); off without NR runtime / on battery",
                       a1.cleanNote + L" / " + c1.cleanNote + L" / " + cg.cleanNote + L" / " + cb.cleanNote + L" / " + ag.cleanNote + L" / " + ab.cleanNote);
+                // W3d: a core without the NR dials: Auto's note says the engine's default look (also with the cut hold's why);
+                // Custom's note, the multiplier and the cost are unchanged; an off note keeps the preset name
+                Gpu gOld; gOld.nrDials = false;
+                const Choice ao = Decide(na, low1080, d60, {}, gOld), co = Decide(nc, low1080, d60, {}, gOld);
+                Source heldSrc = low1080; heldSrc.contentClass = 1; heldSrc.nrCut = 1;
+                Source offSrc = low1080; offSrc.contentClass = 1; offSrc.nrCut = 2;
+                const Choice ah = Decide(na, heldSrc, d60, {}, gOld), af = Decide(na, offSrc, d60, {}, gOld);
+                check(ao.nr && ao.nrAuto && !ao.nrCoreDials && a1.nrCoreDials &&
+                      ao.cleanNote == L"on, engine default look (this engine cannot take preset settings; content still measuring)" &&
+                      ao.multiplier == a1.multiplier && ao.predictedMs == a1.predictedMs && co.cleanNote == L"on" && co.nr && !co.nrAuto &&
+                      ah.nr && ah.cleanNote == L"on, engine default look (this engine cannot take preset settings; hand-drawn animation measured: off at the next scene cut)" &&
+                      !af.nr && af.cleanNote.rfind(L"off, Balanced: hand-drawn animation, switched off at a scene cut", 0) == 0,
+                      L"W3d NR Auto on a core without the preset dials: on with the engine's default look, said plainly (Custom and off notes as before)",
+                      ao.cleanNote + L" / " + ah.cleanNote + L" / " + af.cleanNote + L" / " + co.cleanNote);
             }
             {   // W3b: NR Auto x 4 presets x measured classes {0, 1, 1+CG, 2, 3, 4} through Decide: on / nrAuto / dials / note;
                 // hand-drawn (1, not CG) only for Maximum; the pinned Animation setting (Off / On) never changes it

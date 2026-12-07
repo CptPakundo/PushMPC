@@ -475,6 +475,7 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
         pm::ReadMeasured(g);   // the Intel methods' self-test numbers
         if (testNoAnime) g.available &= ~(1u << pm::kCapAnimeSr);
     }
+    g.nrDials = (host.Features2() & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d (NR is Off on this route: cleanUp above)
     pc->costs.card = pm::CardFactor(g.name, g.family);
     LoadLearned(pc->costs, g.name);
     pm::Source& src = pc->src;

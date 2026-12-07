@@ -105,6 +105,7 @@ struct Warm {
     PushCore* retired = nullptr;     // the quick graph after its last frame: closed at the next seek or close
     bool fullOpened = false;         // a full graph opened in this process (its NGX core may still be warm: no quick start)
     uint32_t features = 0;           // pushcore_features() of the loaded core
+    uint32_t features2 = 0;          // pushcore_features2() (0 = an older core without it)
     PushCoreDrainFn drain = nullptr; // pushcore_drain (PUSHCORE_FEATURE_DRAIN): the frames inside out first, no new submit
     // pushcore_routeHandover (PUSHCORE_FEATURE_QUICK_GRAPH, round 8): the quick graph opens with PUSHCORE_FLAG_QUICK_GRAPH
     // (the held-frame route never arms there), the full graph takes its gate at the handover; none in older cores
@@ -163,6 +164,7 @@ bool LoadCore(const Options& o, std::wstring& coreDir, std::string& why)
     pm::PushFlowCeiling() = feat && (feat() & PUSHCORE_FEATURE_PUSHFLOW16) ? int(PUSHCORE_MAX_MULTIPLIER) : 4;   // PushFlow above 4x (flow once) the same
     w.caps = reinterpret_cast<PushCoreCapabilitiesFn>(GetProcAddress(h, "pushcore_capabilities"));
     if (auto feat = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features"))) w.features = feat();
+    if (auto feat2 = reinterpret_cast<uint32_t (*)(void)>(GetProcAddress(h, "pushcore_features2"))) w.features2 = feat2();
     if (w.features & PUSHCORE_FEATURE_DRAIN) w.drain = reinterpret_cast<PushCoreDrainFn>(GetProcAddress(h, "pushcore_drain"));
     if (w.features & PUSHCORE_FEATURE_QUICK_GRAPH) w.routeHandover = reinterpret_cast<PushCoreRouteHandoverFn>(GetProcAddress(h, "pushcore_routeHandover"));
     if (w.features & PUSHCORE_FEATURE_ROUTE_STATE) {
@@ -334,6 +336,7 @@ public:
                 w.caps ? "failed" : "missing", caps.reason[0][0] ? caps.reason[0] : "no reason given", Narrow(g.name),
                 Narrow(pm::FamilyName(g.family)), haveAdapter ? uint32_t(ad.VendorId) : 0u, g.available));
         }
+        g.nrDials = (w.features2 & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d: an older core runs an NR Auto preset at the engine's default look
         pm::Costs costs;
         costs.card = pm::CardFactor(g.name, g.family);
         pmvs::LoadLearned(costs, g.name);

@@ -490,6 +490,7 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
         for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(caps.reason[i]);
         pm::ReadMeasured(g);
     } else for (auto& r : g.reason) r = L"pushcore_capabilities is not available";
+    g.nrDials = (h.Features2() & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d: an older core runs an NR Auto preset at the engine's default look
     pm::Costs costs;
     costs.card = pm::CardFactor(g.name, g.family);
     LoadLearned(costs, g.name);
