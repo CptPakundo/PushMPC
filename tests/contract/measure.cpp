@@ -1,6 +1,8 @@
-// tests/contract/measure_test.cpp - contract check of logic/measure/robust.h + logic/auto/costs.h (synthetic data only),
-// plus a replay mode over recorded harness CSVs:  measure_test replay <manifest>
-// manifest lines: <name> <arm dir> <NR work Mpx> <role>   (role: fit | predict | sens | vfg | fgnr | other-src)
+// Module "measure": contract check of logic/measure/robust.h + logic/auto/costs.h (synthetic data only), plus two tools:
+//   logic_test --tool measure_replay <manifest>    recorded harness CSVs through the cost law
+//     manifest lines: <name> <arm dir> <NR work Mpx> <role>   (role: fit | predict | sens | vfg | fgnr | other-src)
+//   logic_test --tool measure_series <file>...     one value per line through the same quantile rule
+#include "logic_test.h"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -10,11 +12,9 @@
 #include "../../logic/auto/costs.h"
 
 using namespace pm;
-static int fails = 0;
-#define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++fails; } } while (0)
 static bool near(double a, double b, double t) { return std::fabs(a - b) <= t; }
 
-static int contract() {
+LOGIC_MODULE(measure) {
     // quantile rule (type 7) and median/MAD on known values
     CHECK(near(measure::quantile({1, 2, 3, 4}, 0.5), 2.5, 1e-12));
     CHECK(near(measure::quantile({1, 2, 3, 4, 5}, 0.95), 4.8, 1e-12));
@@ -41,8 +41,6 @@ static int contract() {
     for (double r : {-0.2, 0.1, 0.3, 0.5}) rs.add(law.predict(6).ms + r, law.predict(6).ms, false);
     rs.add(9, 1, true);  // a replicate never feeds the law margin
     CHECK(near(law.predict(6, &rs, 1.0).hi - law.predict(6).ms, 0.5, 1e-9));
-    std::printf("%s (%d failures)\n", fails ? "CONTRACT FAIL" : "CONTRACT PASS", fails);
-    return fails ? 1 : 0;
 }
 
 struct Arm { std::string name, dir, role; double mpx; std::vector<double> graph, fg, color, sr; };
@@ -70,7 +68,9 @@ static bool load(Arm& a) {
     return !a.graph.empty();
 }
 
-static int replay(const char* manifest) {
+LOGIC_TOOL(measure_replay) {
+    if (argc < 1) { std::printf("usage: logic_test --tool measure_replay <manifest>\n"); return 2; }
+    const char* manifest = argv[0];
     std::ifstream in(manifest);
     std::vector<Arm> arms;
     std::string line;
@@ -118,7 +118,10 @@ static int replay(const char* manifest) {
 }
 
 // series mode: one value per line (e.g. OS-counter busy ms per source frame per 250 ms interval) -> the same quantile rule.
-static int series(int n, char** files) {
+LOGIC_TOOL(measure_series) {
+    if (argc < 1) { std::printf("usage: logic_test --tool measure_series <file>...\n"); return 2; }
+    const int n = argc;
+    char** files = argv;
     for (int i = 0; i < n; ++i) {
         std::ifstream in(files[i]);
         std::vector<double> v;
@@ -128,10 +131,4 @@ static int series(int n, char** files) {
                     measure::quantile(v, .95), measure::mad(v));
     }
     return 0;
-}
-
-int main(int argc, char** argv) {
-    if (argc >= 3 && std::string(argv[1]) == "replay") return replay(argv[2]);
-    if (argc >= 3 && std::string(argv[1]) == "series") return series(argc - 2, argv + 2);
-    return contract();
 }

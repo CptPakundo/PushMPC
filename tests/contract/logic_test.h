@@ -1,6 +1,8 @@
 // logic_test: one program for the contract checks of every logic/ and platform/ module.
 // A module is one .cpp in this folder:   LOGIC_MODULE(name) { CHECK(a == b); CHECK_EQ(x, 3); }
 // It registers itself; adding a module touches no shared line. Run: logic_test [--module <name>] [--list]
+// A module may also offer a data tool (no checks, e.g. a replay of recorded samples through its rule):
+//   LOGIC_TOOL(name) { ...argc/argv... return exit code; }      run: logic_test --tool <name> [args]
 #pragma once
 #include <cstdio>
 #include <sstream>
@@ -10,6 +12,8 @@ namespace logic_test {
 struct Counts { int checks = 0, failed = 0; bool silent = false; };
 using ModuleFn = void (*)(Counts&);
 bool Register(const char* name, ModuleFn fn);   // logic_test.cpp
+using ToolFn = int (*)(int argc, char** argv);
+bool RegisterTool(const char* name, ToolFn fn);
 
 inline void Report(Counts& c, bool ok, const char* expr, const char* file, int line, const std::string& detail = {}) {
     ++c.checks;
@@ -32,5 +36,9 @@ void Eq(Counts& c, const A& a, const B& b, const char* expr, const char* file, i
     static void logic_module_##name(logic_test::Counts& lt_counts_);                        \
     static const bool logic_module_reg_##name = logic_test::Register(#name, logic_module_##name); \
     static void logic_module_##name(logic_test::Counts& lt_counts_)
+#define LOGIC_TOOL(name)                                                                     \
+    static int logic_tool_##name(int argc, char** argv);                                    \
+    static const bool logic_tool_reg_##name = logic_test::RegisterTool(#name, logic_tool_##name); \
+    static int logic_tool_##name(int argc, char** argv)
 #define CHECK(cond) logic_test::Report(lt_counts_, static_cast<bool>(cond), #cond, __FILE__, __LINE__)
 #define CHECK_EQ(a, b) logic_test::Eq(lt_counts_, (a), (b), #a " == " #b, __FILE__, __LINE__)

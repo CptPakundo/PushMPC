@@ -8,15 +8,26 @@
 namespace logic_test {
 static std::map<std::string, ModuleFn>& Modules() { static std::map<std::string, ModuleFn> m; return m; }
 bool Register(const char* name, ModuleFn fn) { return Modules().emplace(name, fn).second; }
+static std::map<std::string, ToolFn>& Tools() { static std::map<std::string, ToolFn> m; return m; }
+bool RegisterTool(const char* name, ToolFn fn) { return Tools().emplace(name, fn).second; }
 }  // namespace logic_test
 
 int main(int argc, char** argv) {
     using namespace logic_test;
     const char* only = nullptr;
     for (int i = 1; i < argc; ++i) {
-        if (!std::strcmp(argv[i], "--list")) { for (auto& m : Modules()) std::printf("%s\n", m.first.c_str()); return 0; }
+        if (!std::strcmp(argv[i], "--list")) {
+            for (auto& m : Modules()) std::printf("%s\n", m.first.c_str());
+            for (auto& t : Tools()) std::printf("tool %s\n", t.first.c_str());
+            return 0;
+        }
+        if (!std::strcmp(argv[i], "--tool") && i + 1 < argc) {   // the rest of the line belongs to the tool
+            auto t = Tools().find(argv[i + 1]);
+            if (t == Tools().end()) { std::printf("logic_test: no tool named '%s' (see --list)\n", argv[i + 1]); return 2; }
+            return t->second(argc - i - 2, argv + i + 2);
+        }
         if (!std::strcmp(argv[i], "--module") && i + 1 < argc) { only = argv[++i]; continue; }
-        std::printf("usage: logic_test [--module <name>] [--list]\n");
+        std::printf("usage: logic_test [--module <name>] [--list] | --tool <name> [args]\n");
         return 2;
     }
     if (only && !Modules().count(only)) { std::printf("logic_test: no module named '%s' (see --list)\n", only); return 2; }
