@@ -1,10 +1,10 @@
 // logic/auto/motion.h - the motion-provider rule (part of Decide): which optical flow serves this graph's motion consumers,
 // and whether a frame generation method is active at all. Pure code (C++17): no OS, no GPU, no I/O.
 // Rule, in this order: (1) serve the consumers in priority order (a consumer that accepts no provider still left is not
-// served); (2) the best quality tier summed over the served consumers; (3) the lower measured cost (Estimate.hi, else ms;
-// an unknown cost ranks after a known one); (4) the consumer's own vendor (first served consumer in priority order that has
-// one; user 12-07 "measure, then decide": same vendor only on a full quality AND cost tie); else FidelityFX, which opens no
-// NVIDIA optical-flow session.
+// served); (2) the best quality tier summed over the served consumers; then, in the TieBreak order (default, user 12-07
+// 17:1x): (3) the consumer's own vendor (first served consumer in priority order that has one), (4) the lower measured
+// cost (Estimate.hi, else ms; an unknown cost ranks after a known one); else FidelityFX, which opens no NVIDIA
+// optical-flow session. TieBreak::CostFirst swaps (3) and (4) ("fastest at equal quality").
 // Quality traits and the cost prior are DATA below, each with its source; a new gate changes the table, not the rule.
 #pragma once
 #include <algorithm>
@@ -73,7 +73,12 @@ inline std::vector<Need> needs(const Facts& f)
     return n;
 }
 
-inline Plan decide(const std::vector<Need>& needs, Caps caps, const Cost& cost)
+// Tie-break at equal quality (data; user 12-07 17:1x: the consumer's own vendor before measured cost; a later setting may
+// choose "fastest at equal quality" = CostFirst)
+enum class TieBreak { OwnVendorFirst, CostFirst };
+constexpr TieBreak kTieBreak = TieBreak::OwnVendorFirst;
+
+inline Plan decide(const std::vector<Need>& needs, Caps caps, const Cost& cost, TieBreak order = kTieBreak)
 {
     bool cand[size_t(Provider::Count)] = { true, caps.nvidiaFlow };
     uint32_t servedMask = 0;
@@ -101,8 +106,11 @@ inline Plan decide(const std::vector<Need>& needs, Caps caps, const Cost& cost)
         const double a = ms(p), b = ms(best);
         const bool cheaper = !std::isnan(a) && (std::isnan(b) || a < b);
         const bool sameCost = (std::isnan(a) && std::isnan(b)) || a == b;
-        // (2) quality tier, (3) cost, (4) on a full tie the consumer's own vendor; else FidelityFx (index 0) stays
-        if (dt < 0 || (dt == 0 && (cheaper || (sameCost && p == own)))) best = p;
+        // (2) quality tier; then by `order` own vendor and cost; else FidelityFx (index 0) stays
+        const bool ownP = p == own, ownB = best == own;
+        if (dt != 0) { if (dt < 0) best = p; continue; }
+        if (order == TieBreak::OwnVendorFirst && ownP != ownB) { if (ownP) best = p; continue; }
+        if (cheaper || (sameCost && ownP && !ownB)) best = p;
     }
     Plan plan;
     plan.provider = servedMask ? Provider(best) : Provider::FidelityFx;

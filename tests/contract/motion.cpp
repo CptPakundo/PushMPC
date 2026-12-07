@@ -13,13 +13,14 @@ LOGIC_MODULE(motion)
                                  PUSHCORE_FG_FSR, PUSHCORE_FG_AMDFRC, PUSHCORE_FG_VPL, PUSHCORE_FG_HELIXFG, PUSHCORE_FG_NONE };
     // activeFg: FG off (multiplier < 2) is no FG for every saved method; on, the saved method
     for (uint32_t m : methods) { CHECK_EQ(activeFg(m, 1), PUSHCORE_FG_NONE); CHECK_EQ(activeFg(m, 0), PUSHCORE_FG_NONE); CHECK_EQ(activeFg(m, 2), m); }
-    // golden rows: FG off + NR temporal -> the same provider for each saved FG method (user 12-07 "measure, then decide"):
-    // equal quality (MP1) -> the measured cost picks FidelityFX; on a full quality AND cost tie NR's own vendor (NVIDIA);
-    // FidelityFX without NVIDIA's flow
+    // golden rows: FG off + NR temporal -> the same provider for each saved FG method: equal quality (MP1 + MP1b) -> NR's own
+    // vendor first (user 12-07 17:1x): NVIDIA; with the cost-first tie-break the measured cost: FidelityFX; FidelityFX
+    // without NVIDIA's flow
     for (uint32_t m : methods) {
         Facts f; f.fg = activeFg(m, 1); f.nrTemporal = true; f.nrW = 3840; f.nrH = 2160;
         const Plan p = run(f, nv);
-        CHECK(p.provider == Provider::FidelityFx && served(p, Consumer::NrTemporal) && p.w == 3840 && p.h == 2160);
+        CHECK(p.provider == Provider::Nvidia && served(p, Consumer::NrTemporal) && p.w == 3840 && p.h == 2160);
+        CHECK(decide(needs(f), nv, prior, TieBreak::CostFirst).provider == Provider::FidelityFx);
         CHECK(decide(needs(f), nv, Cost{}).provider == Provider::Nvidia);
         CHECK(run(f, other).provider == Provider::FidelityFx && served(run(f, other), Consumer::NrTemporal));
     }
@@ -38,8 +39,9 @@ LOGIC_MODULE(motion)
       CHECK(p.provider == Provider::FidelityFx && served(p, Consumer::TemporalSr) && !served(p, Consumer::FgNvidiaFlow)); }
     // quality tier before cost (XeFG prefers NVIDIA's flow); without the hardware the next tier
     { Facts f; f.fg = PUSHCORE_FG_XEFG; CHECK(run(f, nv).provider == Provider::Nvidia); CHECK(run(f, other).provider == Provider::FidelityFx); }
-    // cost decides between equal tiers; a full tie goes to the consumer's own vendor (DLSS-G: NVIDIA), none -> FidelityFX
-    { Facts f; f.fg = PUSHCORE_FG_DLSSG; CHECK(run(f, nv).provider == Provider::FidelityFx);
+    // equal tiers: the consumer's own vendor (DLSS-G: NVIDIA) before cost; cost-first: the cheaper; none -> FidelityFX
+    { Facts f; f.fg = PUSHCORE_FG_DLSSG; CHECK(run(f, nv).provider == Provider::Nvidia);
+      CHECK(decide(needs(f), nv, prior, TieBreak::CostFirst).provider == Provider::FidelityFx);
       Cost flip = prior; flip.at[size_t(Provider::FidelityFx)].ms = 5.0; CHECK(decide(needs(f), nv, flip).provider == Provider::Nvidia);
       CHECK(decide(needs(f), nv, Cost{}).provider == Provider::Nvidia); }
     { Facts f; f.fg = PUSHCORE_FG_FSR; CHECK(decide(needs(f), nv, Cost{}).provider == Provider::FidelityFx); }
