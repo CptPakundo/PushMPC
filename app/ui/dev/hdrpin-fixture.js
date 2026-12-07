@@ -1,7 +1,7 @@
 // Dev only (not shipped): fixture models for the HDR calibration block (generic screen and profile names).
 (() => {
-  const keep = location.hash === '#keep';
-  const m = { mode: 'everywhere', error: null, onChange: () => {},
+  const keep = location.hash === '#keep', off = location.hash === '#off';   // #off: Off mode + the reset note
+  const m = { mode: off ? 'off' : 'everywhere', error: off ? 'reset' : null, onChange: () => {},
     screens: [
       { id: 'mon', name: 'Monitor', edidMaxNits: 1015, chosen: 'Monitor profile', decision: 'pinned', windowsProfile: 'Monitor profile',
         profiles: [{ name: 'Monitor profile', peakNits: 1000 }, { name: 'TV profile', peakNits: 1400 }] },

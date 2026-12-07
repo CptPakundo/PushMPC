@@ -4,15 +4,17 @@
 // host maps them to the store (UpdatePinStore + PickProfile / UndoAllPins) and renders again with the result.
 // model = {mode: 'off'|'player'|'everywhere', screens: [{id, name, edidMaxNits, profiles: [{name, peakNits}], chosen,
 //          decision: 'none'|'pinned'|'askKeepMine', windowsProfile}], giveBack: {state: 'idle'|'done'|'partial',
-//          failedScreens: [id]}, error: null|'storeUnreadable'|'busy'}. Shared controls only (style.css .dd/.btn, tip.js).
+//          failedScreens: [id]}, error: null|'busy'|'reset'} (the host's key from PinSaveNote). Shared controls only (style.css .dd/.btn, tip.js).
 (() => {
   const MODES = [['off', 'Off'], ['player', 'Use for PushMPC only'], ['everywhere', 'Use everywhere']];
-  const ERR = { storeUnreadable: 'Couldn\'t read the saved choices; nothing changed', busy: 'Couldn\'t save the choice; try again' };
+  const ERR = { busy: 'Couldn\'t save the choice; try again', reset: 'Saved choices were damaged and were reset' };
   const h = (tag, cls, txt, tip) => { const e = document.createElement(tag); if (cls) e.className = cls;
     if (txt !== undefined) e.textContent = txt; if (tip) e.dataset.tip = tip; return e; };
-  const select = (opts, cur, tip, pick) => { const s = h('select', 'dd', undefined, tip);
+  // inert = aria-disabled (UI-S1): stays focusable so its tooltip shows on focus; no key or click opens or changes it
+  const select = (opts, cur, tip, pick, inert) => { const s = h('select', 'dd', undefined, tip);
     opts.forEach(([v, t]) => { const o = h('option', '', t); o.value = v; o.selected = v === cur; s.append(o); });
-    s.onchange = () => pick(s.value); const w = h('span', 'ddw'); w.append(s); return w; };
+    if (inert) { s.setAttribute('aria-disabled', 'true'); s.onmousedown = s.onkeydown = e => e.key === 'Tab' || e.preventDefault(); }
+    s.onchange = () => inert ? (s.value = cur) : pick(s.value); const w = h('span', 'ddw'); w.append(s); return w; };
   const btn = (cls, txt, tip, act) => { const b = h('button', cls, txt, tip); b.type = 'button'; b.onclick = act; return b; };
 
   function render(el, m) {
@@ -29,8 +31,8 @@
     (m.screens || []).forEach(s => {
       const opts = [['', 'None'], ...s.profiles.map(p => [p.name, p.name + ' - ' + p.peakNits + ' nits'])];
       const dd = select(opts, s.chosen || '', 'Calibration profile for ' + s.name + '. The figure is the peak brightness stored in ' +
-        'the profile; screen max is what the screen itself reports. None leaves this screen alone.', v => send({ screen: s.id, profile: v }));
-      dd.firstChild.disabled = off;
+        'the profile; screen max is what the screen itself reports. None leaves this screen alone.' +
+        (off ? ' Turn HDR calibration on to pick.' : ''), v => send({ screen: s.id, profile: v }), off);
       grid.append(h('span', 'hp-name', s.name), dd, h('span', 't2', 'screen max ' + s.edidMaxNits));
       if (s.decision === 'askKeepMine' && !off) {
         const k = h('div', 'hp-ask');

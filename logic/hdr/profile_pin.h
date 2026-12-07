@@ -136,15 +136,25 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
 // ---- the one store: the user's pairings + PushMPC's per-instance records -----------------------------------------
 // Text, one row per line, tab-split fields: "P profile confirmedAt [maker name serialText serial product]..." and
 // "R instance lastWritten lastWrittenAt changeBacks snapshotTaken listPresent base64(list) prevDefault [written]...".
-// Text fields escape '%', tab and newline as %25 %09 %0A. Load rejects anything malformed (empty store: nothing can write).
+// Text fields escape '%', tab and newline as %25 %09 %0A. Load rejects anything malformed (the writer moves it aside, see UpdatePinStore).
 struct PinStore { std::vector<Pairing> pairings; std::vector<PinRecord> records; };
+// What the one writer (UpdatePinStore) did, and the page's note key for it (the ONE mapping; null = no note).
+enum class PinSave { Ok, Unchanged, Busy, Reset, WriteFailed };   // Busy = lock timeout; Reset = damaged store moved aside
+inline const char* PinSaveNote(PinSave r)
+{
+    static constexpr const char* kNote[] = { nullptr, nullptr, "busy", "reset", "busy" };
+    return kNote[int(r)];
+}
 // The user's pick for one screen: the ONLY place confirmedAt is set. A screen already in a pairing re-pairs it (that
 // resets its record through DecidePin's confirmedAt rule); sameAs = another identity of that screen (a TV input) joins its
 // alias set. "Keep mine" = pick the OS's new default; "switch" = pick the paired profile again: both are this call.
+// An empty profile ("None" in the page, or keep-mine when Windows has no default) = PushMPC does not pin this screen: the
+// pairing goes (DecidePin then says "no confirmed pick"); its records stay for the give-back.
 inline void PickProfile(PinStore& st, const ScreenId& id, const std::string& profile, int64_t now, const ScreenId* sameAs = nullptr)
 {
     Pairing* p = nullptr;
     for (auto& x : st.pairings) for (const auto& a : x.aliases) if (SameScreen(a, id) || (sameAs && SameScreen(a, *sameAs))) p = &x;
+    if (profile.empty()) { if (p) st.pairings.erase(st.pairings.begin() + (p - st.pairings.data())); return; }
     if (!p) { st.pairings.push_back({ { id }, profile, now }); return; }
     bool known = false;
     for (const auto& a : p->aliases) known |= SameScreen(a, id);

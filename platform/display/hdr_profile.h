@@ -258,25 +258,40 @@ inline bool LoadPinStore(PinStore& st)
     w.resize(wcsnlen(w.c_str(), w.size()));
     return LoadStore(detail::Utf8(w), st);
 }
+// An unreadable store is kept beside it, raw (type + bytes), as HdrPinStore.bad: one copy, newest wins, never deleted.
+inline bool KeepDamagedStore()
+{
+    DWORD type = 0, bytes = 0;
+    const auto get = [&](void* d) { return RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", RRF_RT_ANY | RRF_NOEXPAND, &type, d, &bytes); };
+    if (get(nullptr) != ERROR_SUCCESS) return false;
+    std::vector<BYTE> b(bytes + 2);
+    if (get(b.data()) != ERROR_SUCCESS) return false;
+    return RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore.bad", type, b.data(), bytes) == ERROR_SUCCESS;
+}
 // The ONE writer (player hook records, the page's picks, the give-back button): load -> fn -> save when fn changed it,
-// all under one cross-process mutex so no writer overwrites another's part. Lock not had in 2 s = no write.
-template <class F> inline bool UpdatePinStore(F&& fn)
+// all under one cross-process mutex so no writer overwrites another's part. Lock not had in 2 s = Busy, no write. A damaged
+// store is moved aside (KeepDamagedStore) and fn starts from an empty one = Reset; if the copy fails nothing is replaced.
+template <class F> inline PinSave UpdatePinStore(F&& fn)
 {
     const HANDLE m = CreateMutexW(nullptr, FALSE, L"Local\\PushMPC.HdrPinStore");
-    if (!m) return false;
+    if (!m) return PinSave::WriteFailed;
     const DWORD w = WaitForSingleObject(m, 2000);
-    bool ok = false;
+    PinSave r = PinSave::Busy;
     if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) {
         PinStore st;
-        ok = LoadPinStore(st);
-        if (ok && fn(st)) {
+        const bool damaged = !LoadPinStore(st);
+        if (damaged) st = {};
+        if (damaged && !KeepDamagedStore()) r = PinSave::WriteFailed;
+        else if (!fn(st) && !damaged) r = PinSave::Unchanged;
+        else {
             const std::wstring t = detail::Wide(SaveStore(st));
-            ok = RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", REG_SZ, t.c_str(), DWORD((t.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+            r = RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", REG_SZ, t.c_str(), DWORD((t.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS
+                ? PinSave::WriteFailed : damaged ? PinSave::Reset : PinSave::Ok;
         }
         ReleaseMutex(m);
     }
     CloseHandle(m);
-    return ok;
+    return r;
 }
 inline int64_t UnixMs()
 {
@@ -316,11 +331,12 @@ inline DisplayWatcher::OnScreens PinHook(std::function<PinMode()> mode)
 }
 // Uninstall / "give Windows its old profiles back": live screens through the OS calls (UndoPin), absent ones from their saved
 // raw list (RestoreIcmList), under the store lock. Restored rows leave the store, pairings stay (the user can switch it back
-// on); false = at least one did not restore (kept, reported by the host). The host sets the setting to Off BEFORE this call.
-inline bool UndoAllPins()
+// on); all = false: at least one did not restore (kept, reported by the host; rows of a store that was Reset cannot be read,
+// so they are not given back). The host sets the setting to Off BEFORE this call.
+inline PinSave UndoAllPins(bool& all)
 {
-    bool all = true;
-    const bool saved = UpdatePinStore([&](PinStore& st) {
+    all = true;
+    return UpdatePinStore([&](PinStore& st) {
         const auto live = ReadActiveDisplays();
         std::vector<PinRecord> keep;
         for (auto& r : st.records) {
@@ -333,7 +349,6 @@ inline bool UndoAllPins()
         st.records = std::move(keep);
         return changed;
     });
-    return saved && all;
 }
 
 }  // namespace pm::hdr
