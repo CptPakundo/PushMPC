@@ -19,7 +19,9 @@ rem on a new tree or changed options; a compiler cache is used when one is insta
 rem Paths (defaults relative to this repository; the path must not contain spaces, FFmpeg/vcpkg break on them):
 rem   PUSHMPC_PUSHFPS_SRC  the engine tree (scripts\engine-tree.ps1)   (default <tip root>\<branch>\engine, else <repo>\PushFPS)
 rem   PUSHMPC_BUILD_DIR    the build tree                           (default <repo>\build)
-rem   PUSHMPC_DEPS         the dependencies, laid out as build-pushfps.cmd expects   (default <repo>\deps)
+rem   PUSHMPC_DEPS         the dependencies, laid out as build-pushfps.cmd expects   (required; on CI <repo>\deps)
+rem Local settings (these paths, PUSHMPC_TIP_ROOT, PUSHMPC_ENGINE_SOURCE, component options) go in one untracked
+rem pushmpc-build-env.cmd beside the repository (scripts\build-env.cmd), so a build is one line: build-pushmpc.cmd <component>
 rem   PUSHMPC_TEST_COPY    optional folder that gets a copy of a newer pushcore.dll
 rem   PUSHMPC_PUSHFPS_CMAKE_ARGS   more CMake options for a new tree
 setlocal
