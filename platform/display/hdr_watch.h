@@ -104,11 +104,13 @@ class DisplayWatcher {
 public:
     using Log = std::function<void(const std::string&)>;
     using StateOf = std::function<DisplayState(const TierRecord&)>;
+    // the active screens on player start (started = true) and after a monitor arrival; e.g. the HDR profile pin's PinHook
+    using OnScreens = std::function<void(const std::vector<ActiveDisplay>&, bool started)>;
     ~DisplayWatcher() { Stop(); }
-    bool Start(Log log, StateOf state, TitleTier title = TitleTier::Hdr10, Policy policy = {})
+    bool Start(Log log, StateOf state, TitleTier title = TitleTier::Hdr10, Policy policy = {}, OnScreens onScreens = {})
     {
         if (m_thread.joinable()) return true;
-        m_log = std::move(log); m_state = std::move(state); m_title = title; m_policy = policy;
+        m_log = std::move(log); m_state = std::move(state); m_title = title; m_policy = policy; m_screens = std::move(onScreens);
         m_stop = false;
         HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         m_thread = std::thread([this, ready] { Run(ready); });
@@ -150,7 +152,9 @@ private:
     void Snapshot(const char* why, unsigned mask, int events)
     {
         std::vector<TierRecord> now;
-        for (auto& a : ReadActiveDisplays()) now.push_back(a.record);
+        const auto active = ReadActiveDisplays();
+        for (auto& a : active) now.push_back(a.record);
+        if (m_screens && (mask == 0 || (mask & unsigned(WatchEvent::MonitorArrival)))) m_screens(active, mask == 0);   // mask 0 = start
         auto lines = ChangeLines(m_records, now, m_title, m_policy, m_state);
         ++m_decisions;
         if (m_log) {
@@ -203,7 +207,7 @@ private:
     bool m_cmRegistered = false;
     Debounce m_debounce;                 // watcher thread only
     std::vector<TierRecord> m_records;   // watcher thread only
-    Log m_log; StateOf m_state; TitleTier m_title = TitleTier::Hdr10; Policy m_policy;
+    Log m_log; StateOf m_state; OnScreens m_screens; TitleTier m_title = TitleTier::Hdr10; Policy m_policy;
 public:
     bool CmRegistered() const { return m_cmRegistered; }
 };

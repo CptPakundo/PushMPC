@@ -10,8 +10,14 @@
 
 #ifdef _WIN32
 #include <dxgi1_6.h>
+#include <algorithm>
+#include <chrono>
 #include <cwchar>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include "../../pushmpc/include/pushmpc/pm_root.h"
 #pragma comment(lib, "dxgi.lib")
 
 namespace pm::hdr {
@@ -73,6 +79,31 @@ inline bool ListHas(const std::vector<uint8_t>& raw, const std::string& name)
 }
 }  // namespace detail
 
+// The installed calibration profiles (MHC2 only) with their stored luminance; createdAt = the later of the file's creation
+// and write time, Unix ms (a copied-in or rewritten calibration counts as new).
+inline std::filesystem::path ColorDir()
+{
+    wchar_t sys[MAX_PATH] = {};
+    return GetSystemDirectoryW(sys, MAX_PATH) ? std::filesystem::path(sys) / "spool" / "drivers" / "color" : std::filesystem::path();
+}
+inline std::vector<Profile> ReadProfiles(const std::filesystem::path& dir)
+{
+    std::vector<Profile> out;
+    std::error_code ec;
+    for (const auto& f : std::filesystem::directory_iterator(dir, ec)) {
+        if (!f.is_regular_file()) continue;
+        std::ifstream in(f.path(), std::ios::binary);
+        const std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), {});
+        Profile p{ detail::Utf8(f.path().filename().wstring()), ParseProfileLum(b.data(), b.size()) };
+        WIN32_FILE_ATTRIBUTE_DATA fa = {};
+        if (!p.lum.mhc2 || !GetFileAttributesExW(f.path().c_str(), GetFileExInfoStandard, &fa)) continue;
+        auto ms = [](FILETIME t) { return int64_t((uint64_t(t.dwHighDateTime) << 32 | t.dwLowDateTime) - 116444736000000000ull) / 10000; };
+        p.createdAt = (std::max)(ms(fa.ftCreationTime), ms(fa.ftLastWriteTime));
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
 // Read-only. Scope from GetDisplayUserScope (never assumed); the default in that scope, HDR subtype.
 inline HdrDefault ReadHdrDefault(const ActiveDisplay& a)
 {
@@ -105,16 +136,23 @@ inline LiveScreen ToLiveScreen(const ActiveDisplay& a, const HdrDefault& d, cons
 // Read-only: the instance's per-user HDR list, raw: its driver key (DEVPKEY_Device_Driver) names the HKCU key
 // ...\ICM\ProfileAssociations\Display\<driver key>, value ICMProfileAC (REG_MULTI_SZ). Opened KEY_READ. No key or no
 // value = present false (a valid record: undo must leave it absent). false = unreadable (then no write may follow).
-inline bool ReadIcmList(const std::string& instance, bool& present, std::vector<uint8_t>& list)
+// The key path for an instance, present or not (PHANTOM finds a disconnected screen's device node too).
+inline bool IcmKeyPath(const std::string& instance, std::wstring& path)
 {
     static const DEVPROPKEY kDriver = { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 11 };
-    present = false; list.clear();
     std::wstring id = detail::Wide(instance);
     DEVINST dev = 0;
-    if (id.empty() || CM_Locate_DevNodeW(&dev, &id[0], CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return false;
+    if (id.empty() || CM_Locate_DevNodeW(&dev, &id[0], CM_LOCATE_DEVNODE_PHANTOM) != CR_SUCCESS) return false;
     wchar_t drv[256] = {}; DEVPROPTYPE type = 0; ULONG size = sizeof(drv) - sizeof(wchar_t);
     if (CM_Get_DevNode_PropertyW(dev, &kDriver, &type, reinterpret_cast<PBYTE>(drv), &size, 0) != CR_SUCCESS || type != DEVPROP_TYPE_STRING) return false;
-    const std::wstring path = std::wstring(L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ICM\\ProfileAssociations\\Display\\") + drv;
+    path = std::wstring(L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ICM\\ProfileAssociations\\Display\\") + drv;
+    return true;
+}
+inline bool ReadIcmList(const std::string& instance, bool& present, std::vector<uint8_t>& list)
+{
+    present = false; list.clear();
+    std::wstring path;
+    if (!IcmKeyPath(instance, path)) return false;
     HKEY key = nullptr;
     if (const LONG open = RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ, &key); open != ERROR_SUCCESS) return open == ERROR_FILE_NOT_FOUND;
     DWORD vt = 0, bytes = 0;
@@ -129,8 +167,9 @@ inline bool ReadIcmList(const std::string& instance, bool& present, std::vector<
     return ok;
 }
 
-// NOT CALLED YET (R4 wires it to DecidePin's Write; R6 runs it once with the user present). One write per event, per-user
-// scope only. The raw restore record is taken first if the instance has none (critic #12); no record = no write.
+// Called only by PinOnEvent on DecidePin's Write (R6 runs it once with the user present; never in tests or CI). One write
+// per event, per-user scope only. The raw restore record is taken first if the instance has none (critic #12); no record =
+// no write. A name the snapshot did not hold joins the written set (undo removes exactly that set).
 inline bool ApplyPin(const ActiveDisplay& a, const std::string& profile, const std::string& osDefault, int64_t now, PinRecord& r)
 {
     const auto& m = detail::Mscms::Get();
@@ -142,16 +181,20 @@ inline bool ApplyPin(const ActiveDisplay& a, const std::string& profile, const s
     }
     if (FAILED(m.add(detail::kUser, detail::Wide(profile).c_str(), a.adapter, a.sourceId, TRUE, TRUE))) return false;
     r.lastWritten = profile; r.lastWrittenAt = now;
+    bool known = detail::ListHas(r.list, profile);
+    for (const auto& w : r.written) known |= SameText(w, profile);
+    if (!known) r.written.push_back(profile);
     return true;
 }
 
-// NOT CALLED YET. Undo = remove what PushMPC added (not a profile the list already held) + the previous default back when
-// there was one; true only when the list then equals the snapshot byte for byte (mismatch: report, no retry; critic #12).
+// Called only by UndoAllPins (the "give Windows its old profiles back" path). Undo = remove every name PushMPC added
+// (the written set, never a profile the snapshot held) + the previous default back when there was one; true only when the
+// list then equals the snapshot byte for byte (mismatch: report, no retry; critic #12).
 inline bool UndoPin(const ActiveDisplay& a, const PinRecord& r)
 {
     const auto& m = detail::Mscms::Get();
     if (!m.Writes() || !r.snapshotTaken || r.lastWritten.empty()) return false;
-    if (!detail::ListHas(r.list, r.lastWritten) && FAILED(m.remove(detail::kUser, detail::Wide(r.lastWritten).c_str(), a.adapter, a.sourceId, TRUE))) return false;
+    for (const auto& w : r.written) if (FAILED(m.remove(detail::kUser, detail::Wide(w).c_str(), a.adapter, a.sourceId, TRUE))) return false;
     if (!r.prevDefault.empty() && FAILED(m.setDefault(detail::kUser, detail::Wide(r.prevDefault).c_str(), detail::kIcc, detail::kExtended, a.adapter, a.sourceId))) return false;
     bool present = false; std::vector<uint8_t> list;
     return ReadIcmList(r.instance, present, list) && present == r.listPresent && list == r.list;
@@ -182,8 +225,95 @@ inline double DxgiPeak(const ActiveDisplay& a)
     f->Release();
     return peak;
 }
-// Post-write check (critic #15): no "followed" test yet. Measured 12-08 on the monitor: DXGI 1015.27 while its HDR default's
-// MHC2 peak is 1000, so equality with the MHC2 peak is not the criterion; the on-screen round measures before/after.
+// Post-write check (critic #15): no "followed" test yet. One screen, one state: on 12-08 the monitor read DXGI 1015.27 while
+// its HDR default's MHC2 peak was 1000 (its HDR state was not recorded), so equality is only a candidate; the on-screen round
+// reads before and after the write with the HDR state beside both and defines the check from that.
+
+// A screen that is not connected: its saved raw list written back to its per-user list value (critic #13; the only way to
+// restore an absent screen). Called only by UndoAllPins; never in tests or CI.
+inline bool RestoreIcmList(const PinRecord& r)
+{
+    std::wstring path;
+    if (!r.snapshotTaken || !IcmKeyPath(r.instance, path)) return false;
+    HKEY key = nullptr;
+    const LONG open = r.listPresent ? RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr)
+                                    : RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_SET_VALUE, &key);
+    if (open != ERROR_SUCCESS) return !r.listPresent && open == ERROR_FILE_NOT_FOUND;
+    const LONG rc = r.listPresent ? RegSetValueExW(key, L"ICMProfileAC", 0, REG_MULTI_SZ, r.list.data(), DWORD(r.list.size()))
+                                  : RegDeleteValueW(key, L"ICMProfileAC");
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS || (!r.listPresent && rc == ERROR_FILE_NOT_FOUND);
+}
+
+// ---- the one store (logic: PinStore) in the settings key, value HdrPinStore; read here, written only after a change ----
+inline bool LoadPinStore(PinStore& st)
+{
+    st = {};
+    std::wstring w(4096, L'\0');
+    DWORD bytes = DWORD(w.size() * sizeof(wchar_t));
+    LONG rc = RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", RRF_RT_REG_SZ, nullptr, &w[0], &bytes);
+    if (rc == ERROR_MORE_DATA) { w.assign(bytes / sizeof(wchar_t) + 1, L'\0'); rc = RegGetValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", RRF_RT_REG_SZ, nullptr, &w[0], &bytes); }
+    if (rc == ERROR_FILE_NOT_FOUND) return true;   // never paired: an empty store
+    if (rc != ERROR_SUCCESS) return false;
+    w.resize(wcsnlen(w.c_str(), w.size()));
+    return LoadStore(detail::Utf8(w), st);
+}
+inline bool SavePinStore(const PinStore& st)
+{
+    const std::wstring w = detail::Wide(SaveStore(st));
+    return RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", REG_SZ, w.c_str(), DWORD((w.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+}
+inline int64_t UnixMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// The one entry for screen-appears / player-start: DecidePin per live screen, ApplyPin on Write (one write per screen per
+// event), the record's change-back count stored from these events only. Inert unless the setting is on AND a pairing
+// exists: it returns before reading anything else. True = the store changed (the caller saves it).
+inline bool PinOnEvent(PinMode mode, PinEvent ev, const std::vector<ActiveDisplay>& screens, PinStore& st)
+{
+    if (mode == PinMode::Off || ev == PinEvent::MidPlay || st.pairings.empty()) return false;
+    const auto profiles = ReadProfiles(ColorDir());
+    bool changed = false;
+    for (const auto& a : screens) {
+        const LiveScreen s = ToLiveScreen(a, ReadHdrDefault(a), st.records);
+        const PinDecision d = DecidePin(mode, ev, st.pairings, profiles, s);
+        PinRecord r = s.rec;
+        bool mine = d.changeBacks != r.changeBacks;
+        r.changeBacks = d.changeBacks;
+        mine |= d.act == PinAct::Write && ApplyPin(a, d.profile, s.osDefault, UnixMs(), r);
+        if (!mine) continue;
+        changed = true;
+        auto it = std::find_if(st.records.begin(), st.records.end(), [&](const PinRecord& x) { return SameText(x.instance, r.instance); });
+        if (it != st.records.end()) *it = std::move(r); else st.records.push_back(std::move(r));
+    }
+    return changed;
+}
+// DisplayWatcher's OnScreens hook: player start and monitor arrival, with the host's setting.
+inline DisplayWatcher::OnScreens PinHook(PinMode mode)
+{
+    return [mode](const std::vector<ActiveDisplay>& screens, bool started) {
+        PinStore st;
+        if (mode != PinMode::Off && LoadPinStore(st) && PinOnEvent(mode, started ? PinEvent::PlayerStart : PinEvent::ScreenAppears, screens, st)) SavePinStore(st);
+    };
+}
+// Uninstall / "give Windows its old profiles back": live screens through the OS calls (UndoPin), absent ones from their saved
+// raw list (RestoreIcmList). Restored rows leave the store; false = at least one did not restore (kept, reported by the host).
+inline bool UndoAllPins(PinStore& st)
+{
+    const auto live = ReadActiveDisplays();
+    bool all = true;
+    std::vector<PinRecord> keep;
+    for (auto& r : st.records) {
+        if (!r.snapshotTaken) continue;
+        auto it = std::find_if(live.begin(), live.end(), [&](const ActiveDisplay& a) { return SameText(a.record.instance, r.instance); });
+        const bool ok = it != live.end() ? UndoPin(*it, r) : RestoreIcmList(r);
+        if (!ok) { all = false; keep.push_back(std::move(r)); }
+    }
+    st.records = std::move(keep);
+    return all;
+}
 
 }  // namespace pm::hdr
 #endif

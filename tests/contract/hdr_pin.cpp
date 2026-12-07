@@ -110,6 +110,23 @@ LOGIC_MODULE(hdr_pin)
     // a pick whose profile has no MHC2 is never used
     const std::vector<Pairing> sdrPick = { { { mon }, "sdr-only.icc", 200 } };
     CHECK(DecidePin(PinMode::Everywhere, PinEvent::PlayerStart, sdrPick, profiles, live(mon, "")).from == NumbersFrom::Os);
+
+    // ---- the one store: identity arm (Save -> Load -> Save byte-identical) + known answer (every field, a 144-byte list
+    // with every byte value mod 256, escapes in names, two aliases, a written set); malformed text = empty store ----
+    { PinStore st; st.pairings = { { { tv1, ScreenId{ "BBB", "TV\tB%", "", 4242, 0x2223 } }, "tv cal.icc", 1765000000123 } };
+      PinRecord r; r.instance = "DISPLAY\\X\\1"; r.lastWritten = "tv cal.icc"; r.written = { "tv cal.icc", "a%b.icc" }; r.lastWrittenAt = 1765000000456;
+      r.changeBacks = 3; r.snapshotTaken = r.listPresent = true; for (int i = 0; i < 144; ++i) r.list.push_back(uint8_t(i * 7 + 1)); r.prevDefault = "mon-cal.icc";
+      st.records = { r, PinRecord{ "i2" } };
+      const std::string text = SaveStore(st); PinStore back;
+      CHECK(LoadStore(text, back)); CHECK_EQ(SaveStore(back), text);
+      CHECK(back.pairings.size() == 1 && back.pairings[0].aliases.size() == 2 && SameScreen(back.pairings[0].aliases[0], tv1) && back.pairings[0].aliases[1].name == "TV\tB%");
+      CHECK(back.records.size() == 2 && back.records[0].list == r.list && back.records[0].written == r.written && back.records[0].lastWrittenAt == r.lastWrittenAt
+            && back.records[0].changeBacks == 3 && back.records[0].prevDefault == r.prevDefault && back.records[1].list.empty() && !back.records[1].listPresent);
+      CHECK(!LoadStore("R\tx\ty\t1\t0\t1\t1\tnot*b64\t\n", back) && back.records.empty() && back.pairings.empty()); }
+#ifdef _WIN32
+    // inert without a pairing: the event entry on the live screens writes nothing and leaves the store empty
+    { PinStore none; CHECK(!PinOnEvent(PinMode::Everywhere, PinEvent::PlayerStart, ReadActiveDisplays(), none) && none.records.empty()); }
+#endif
 }
 
 // Read-only: the stored luminance of every profile in a folder (default: the Windows colour folder), then per live
@@ -118,19 +135,10 @@ LOGIC_MODULE(hdr_pin)
 //   logic_test --tool hdr_profile_lum [folder]
 LOGIC_TOOL(hdr_profile_lum)
 {
-    std::filesystem::path dir = argc >= 1 ? std::filesystem::path(argv[0]) : std::filesystem::path();
 #ifdef _WIN32
-    wchar_t sys[MAX_PATH] = {};
-    if (dir.empty() && GetSystemDirectoryW(sys, MAX_PATH)) dir = std::filesystem::path(sys) / "spool" / "drivers" / "color";
-#endif
-    auto lum = [](const std::filesystem::path& f) { std::ifstream in(f, std::ios::binary); const std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), {}); return ParseProfileLum(b.data(), b.size()); };
-    std::error_code ec;
-    for (const auto& f : std::filesystem::directory_iterator(dir, ec)) {
-        if (!f.is_regular_file()) continue;
-        const ProfileLum l = lum(f.path());
-        if (l.mhc2) std::printf("%s: peak %.1f min %.4f lumi %.1f\n", f.path().filename().string().c_str(), l.peakNits, l.minNits, l.lumiNits);
-    }
-#ifdef _WIN32
+    const std::filesystem::path dir = argc >= 1 ? std::filesystem::path(argv[0]) : ColorDir();
+    const auto profiles = ReadProfiles(dir);
+    for (const auto& p : profiles) std::printf("%s: peak %.1f min %.4f lumi %.1f\n", p.name.c_str(), p.lum.peakNits, p.lum.minNits, p.lum.lumiNits);
     for (const auto& a : ReadActiveDisplays()) {
         const HdrDefault d = ReadHdrDefault(a);
         const LiveScreen s = ToLiveScreen(a, d, {});
@@ -138,14 +146,14 @@ LOGIC_TOOL(hdr_profile_lum)
         bool present = false; std::vector<uint8_t> list;
         const bool read = ReadIcmList(s.rec.instance, present, list);
         std::string def = "none";
-        if (!d.osDefault.empty()) {
-            const ProfileLum l = lum(dir / d.osDefault);
-            char t[64]; std::snprintf(t, sizeof(t), l.mhc2 ? "MHC2 peak %.4f" : "set, no MHC2", l.peakNits); def = t;
+        if (!s.osDefault.empty()) {
+            const Profile* p = FindProfile(profiles, s.osDefault);
+            char t[64]; std::snprintf(t, sizeof(t), p ? "MHC2 peak %.4f" : "set, no MHC2", p ? p->lum.peakNits : 0.0); def = t;
         }
         std::printf("screen %s / %s / serial %s (%u): edid %d clone %d api %d scope %s default %s list %s %zu bytes dxgi peak %.4f\n",
             id.maker.c_str(), id.name.c_str(), id.serialText.empty() ? "-" : "text", id.serial ? 1u : 0u, a.record.edidRead, s.clone, s.api,
             s.userScope ? "user" : "system/unknown", def.c_str(), !read ? "unread" : present ? "present" : "absent", list.size(), DxgiPeak(a));
     }
 #endif
-    return ec ? 1 : 0;
+    return 0;
 }

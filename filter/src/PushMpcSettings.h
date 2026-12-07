@@ -29,6 +29,10 @@
 //                                                                    before frame generation; Auto = the cheaper one for the plan)
 //   HdrLimit         DWORD 1/0                       default 1      (SDR to HDR: limit brightness on bright scenes)
 //   DisplayPeak      Auto | 100..10000 (cd/m2)       default Auto   (the display's peak: Auto = what Windows reports)
+//   HdrPin           Off | PushMPC | Everywhere      default Everywhere ("HDR calibration per screen", user 12-08: Off; Use for PushMPC
+//                                                                    only = the paired profile's numbers in PushMPC's own tone mapping;
+//                                                                    Use everywhere = also made the screen's Windows HDR default on screen
+//                                                                    appear / player start. Values = pm::hdr::PinMode; pairings: HdrPinStore)
 //   Osd              Off | Brief | Always            default Brief  (on-screen status: about 3 s at start and on changes)
 //   OnBattery        Light | Same                    default Light  (on battery: 2x at most, VSR level 2 at most, no Neural Rendering / deband)
 //   AutoPreset       Visuals | Smoothness            default Visuals (what Auto spends the GPU on first: Visuals = RTX VSR level 4,
@@ -148,6 +152,7 @@ struct Settings {
     bool hdrLimit = true;      // SDR to HDR: the bright-scene limiter (both methods)
     OsdMode osd = OsdMode::Brief;
     BatteryMode onBattery = BatteryMode::Light;
+    int hdrPin = 2;            // HdrPin: 0 Off, 1 PushMPC only, 2 Everywhere (= int(pm::hdr::PinMode))
     int displayPeak = 0;       // cd/m2; 0 = Auto (DXGI MaxLuminance). QD-OLED "True Black 400" modes report the same as
                                // their 1000-nit mode: set 400 there
     FgQuality fgQuality = FgQuality::Auto;
@@ -505,6 +510,7 @@ inline Settings LoadSettings()
       s.hdrToSdr = (_wcsicmp(h.c_str(), L"Player") == 0 || _wcsicmp(h.c_str(), L"Renderer") == 0) ? HdrToSdr::Player
                  : _wcsicmp(h.c_str(), L"PushMPC") == 0 ? HdrToSdr::PushMpc : HdrToSdr::Auto; }
     s.hdrLimit = RegReadBool(k, L"HdrLimit", true);
+    { const std::wstring h = RegReadStr(k, L"HdrPin"); s.hdrPin = _wcsicmp(h.c_str(), L"Off") == 0 ? 0 : _wcsicmp(h.c_str(), L"PushMPC") == 0 ? 1 : 2; }
     { const int p = _wtoi(RegReadStr(k, L"DisplayPeak").c_str()); s.displayPeak = p >= 100 && p <= 10000 ? p : 0; }
     { const std::wstring o = RegReadStr(k, L"Osd"); s.osd = _wcsicmp(o.c_str(), L"Off") == 0 ? OsdMode::Off : _wcsicmp(o.c_str(), L"Always") == 0 ? OsdMode::Always : OsdMode::Brief; }
     s.onBattery = _wcsicmp(RegReadStr(k, L"OnBattery").c_str(), L"Same") == 0 ? BatteryMode::Same : BatteryMode::Light;
@@ -553,6 +559,7 @@ inline bool SaveSettings(const Settings& s)
     str(L"HdrBoost", HdrBoostStr(s.hdrBoost));
     str(L"HdrMethod", HdrMethodStr(s.hdrMethod));
     dw(L"HdrLimit", s.hdrLimit);
+    str(L"HdrPin", s.hdrPin == 0 ? L"Off" : s.hdrPin == 1 ? L"PushMPC" : L"Everywhere");
     str(L"DisplayPeak", s.displayPeak ? std::to_wstring(s.displayPeak) : std::wstring(L"Auto"));
     str(L"Osd", s.osd == OsdMode::Off ? L"Off" : s.osd == OsdMode::Always ? L"Always" : L"Brief");
     str(L"OnBattery", s.onBattery == BatteryMode::Same ? L"Same" : L"Light");

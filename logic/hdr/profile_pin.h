@@ -44,16 +44,18 @@ struct ProfileLum {                // a profile's stored luminance (ParseProfile
     double peakNits = 0, minNits = 0;   // MHC2
     double lumiNits = 0;           // ICC lumi tag (Y), 0 = absent
 };
-struct Profile { std::string name; ProfileLum lum; int64_t createdAt = 0; };   // createdAt: file time, any monotonic unit
+// Every time here is Unix ms (profile file time, the pick, our write): one unit, so the rule compares them directly.
+struct Profile { std::string name; ProfileLum lum; int64_t createdAt = 0; };   // createdAt: the file's time, Unix ms
 struct Pairing {                   // the user's confirmed pick for one physical screen (never inferred from file names)
     std::vector<ScreenId> aliases;
     std::string profile;
-    int64_t confirmedAt = 0;       // same unit as Profile::createdAt
+    int64_t confirmedAt = 0;       // Unix ms; set ONLY by a real user pick (that is the re-pair reset)
 };
-struct PinRecord {                 // PushMPC's stored state per OS device instance (settings data from R4 on)
+struct PinRecord {                 // PushMPC's stored state per OS device instance (one row of the PinStore)
     std::string instance;          // OS device instance (restore records are per instance)
     std::string lastWritten;       // what PushMPC last wrote for this instance ("" = never)
-    int64_t lastWrittenAt = 0;     // same unit as Pairing::confirmedAt; older than the pick = re-paired since, not ours
+    std::vector<std::string> written;   // every name PushMPC added to this instance's list (undo removes exactly these)
+    int64_t lastWrittenAt = 0;     // Unix ms; older than the pick = re-paired since, not ours
     int changeBacks = 0;           // events that found the default changed back since our write (critic #7)
     bool snapshotTaken = false;    // the raw list below is saved (restore record, taken before the first write)
     bool listPresent = false;      // the raw value existed at snapshot time
@@ -129,6 +131,100 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
     if (!s.userScope) { d.why = "system scope"; return d; }
     d.act = PinAct::Write; d.profile = pin->name; d.snapshotFirst = !s.rec.snapshotTaken; d.why = "write";
     return d;
+}
+
+// ---- the one store: the user's pairings + PushMPC's per-instance records -----------------------------------------
+// Text, one row per line, tab-split fields: "P profile confirmedAt [maker name serialText serial product]..." and
+// "R instance lastWritten lastWrittenAt changeBacks snapshotTaken listPresent base64(list) prevDefault [written]...".
+// Text fields escape '%', tab and newline as %25 %09 %0A. Load rejects anything malformed (empty store: nothing can write).
+struct PinStore { std::vector<Pairing> pairings; std::vector<PinRecord> records; };
+namespace detail {
+inline std::string Esc(const std::string& s)
+{
+    std::string o;
+    for (char c : s) o += c == '%' ? "%25" : c == '\t' ? "%09" : c == '\n' ? "%0A" : std::string(1, c);
+    return o;
+}
+inline std::string Unesc(const std::string& s)
+{
+    std::string o;
+    for (size_t i = 0; i < s.size(); ++i)
+        if (s[i] == '%' && i + 2 < s.size()) { o += char(std::stoi(s.substr(i + 1, 2), nullptr, 16)); i += 2; }
+        else o += s[i];
+    return o;
+}
+inline constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+inline std::string B64(const std::vector<uint8_t>& b)
+{
+    std::string o;
+    for (size_t i = 0; i < b.size(); i += 3) {
+        const size_t left = b.size() - i;
+        const uint32_t v = uint32_t(b[i]) << 16 | (left > 1 ? uint32_t(b[i + 1]) << 8 : 0) | (left > 2 ? b[i + 2] : 0);
+        for (size_t k = 0; k < 4; ++k) o += k <= left ? kB64[v >> (18 - 6 * k) & 63] : '=';
+    }
+    return o;
+}
+inline bool UnB64(const std::string& s, std::vector<uint8_t>& b)
+{
+    b.clear();
+    if (s.size() % 4) return false;
+    for (size_t i = 0; i < s.size(); i += 4) {
+        uint32_t v = 0; int pad = 0;
+        for (int k = 0; k < 4; ++k) {
+            const char c = s[i + k];
+            const char* p = c && c != '=' ? std::strchr(kB64, c) : nullptr;
+            if (c != '=' && !p) return false;
+            pad += c == '=';
+            v = v << 6 | uint32_t(p ? p - kB64 : 0);
+        }
+        for (int k = 0; k < 3 - pad; ++k) b.push_back(uint8_t(v >> (16 - 8 * k)));
+    }
+    return true;
+}
+}  // namespace detail
+inline std::string SaveStore(const PinStore& st)
+{
+    using namespace detail;
+    std::string o;
+    for (const auto& p : st.pairings) {
+        o += "P\t" + Esc(p.profile) + "\t" + std::to_string(p.confirmedAt);
+        for (const auto& a : p.aliases)
+            o += "\t" + Esc(a.maker) + "\t" + Esc(a.name) + "\t" + Esc(a.serialText) + "\t" + std::to_string(a.serial) + "\t" + std::to_string(a.product);
+        o += "\n";
+    }
+    for (const auto& r : st.records) {
+        o += "R\t" + Esc(r.instance) + "\t" + Esc(r.lastWritten) + "\t" + std::to_string(r.lastWrittenAt) + "\t" + std::to_string(r.changeBacks)
+           + "\t" + std::to_string(int(r.snapshotTaken)) + "\t" + std::to_string(int(r.listPresent)) + "\t" + B64(r.list) + "\t" + Esc(r.prevDefault);
+        for (const auto& w : r.written) o += "\t" + Esc(w);
+        o += "\n";
+    }
+    return o;
+}
+inline bool LoadStore(const std::string& text, PinStore& st)
+{
+    using namespace detail;
+    st = {};
+    try {
+        for (size_t at = 0, end; at < text.size(); at = end + 1) {
+            end = text.find('\n', at);
+            if (end == std::string::npos) end = text.size();
+            std::vector<std::string> f(1);
+            for (size_t i = at; i < end; ++i) if (text[i] == '\t') f.emplace_back(); else f.back() += text[i];
+            if (f[0] == "P" && f.size() >= 3 && (f.size() - 3) % 5 == 0) {
+                Pairing p; p.profile = Unesc(f[1]); p.confirmedAt = std::stoll(f[2]);
+                for (size_t i = 3; i < f.size(); i += 5)
+                    p.aliases.push_back({ Unesc(f[i]), Unesc(f[i + 1]), Unesc(f[i + 2]), uint32_t(std::stoul(f[i + 3])), uint16_t(std::stoul(f[i + 4])) });
+                st.pairings.push_back(std::move(p));
+            } else if (f[0] == "R" && f.size() >= 9) {
+                PinRecord r; r.instance = Unesc(f[1]); r.lastWritten = Unesc(f[2]); r.lastWrittenAt = std::stoll(f[3]); r.changeBacks = std::stoi(f[4]);
+                r.snapshotTaken = f[5] == "1"; r.listPresent = f[6] == "1"; r.prevDefault = Unesc(f[8]);
+                if (!UnB64(f[7], r.list)) throw 0;
+                for (size_t i = 9; i < f.size(); ++i) r.written.push_back(Unesc(f[i]));
+                st.records.push_back(std::move(r));
+            } else throw 0;
+        }
+    } catch (...) { st = {}; return false; }
+    return true;
 }
 
 // ---- profile luminance: ICC tag table -> MHC2 (min/peak, s15Fixed16) + lumi (XYZ, Y) ---------------------------------
