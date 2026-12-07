@@ -17,6 +17,7 @@ name: vsplugin-nvidia-linux
 
 on:
   workflow_dispatch:
+  # the one MSVC ARM64 compile of logic/ on push (its pure job); MSVC x64: vendor-paths. The other players do not start on logic/**.
   push:
     branches: ['track/nvidia-linux', 'track/nvidia-linux-2']
     paths: ['logic/**', 'vsplugin/**', 'pushmpc/include/pushmpc/hud_lock*.h', 'pushmpc/include/pushmpc/hud_scene.h', 'scripts/nvidia-vfx-*', 'scripts/vapoursynth-pin.json', '.github/workflows/vsplugin-nvidia-linux.yml']

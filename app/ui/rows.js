@@ -3,8 +3,10 @@
 // schema/auto/policy/*.json: {block|step: type, from?, to?} | {auto: [type | segment]}); every edit calls
 // model.onChange({down, limits, avoidVisible}) at once in the same shape (the page owns Undo). Evaluator facts arrive in
 // model.state: levels (labels per type, top first; needed for "context" levels), cost[type][edge] = {ms, measured},
-// marks = {justChanged, next} (step numbers), now[type] = running tier, locked[type] = reason. The pure core
-// (Rows.rows/move/setMode) has no DOM and runs in node.
+// marks = {justChanged, next} (step numbers), now[type] = running tier, locked[type] = reason. model.select = a step
+// number: selects (once) the row holding it, e.g. marks.justChanged when the status line's "why?" opens the page.
+// Group members carry the same mode control as rows, so moving a setting into the Auto group is undone from the group.
+// The pure core (Rows.rows/at/move/setMode) has no DOM and runs in node.
 (() => {
   const lvls = (t, st) => (st.levels && st.levels[t.id]) || (t.kind === 'choice' ? t.impls.map(i => i.provider)
     : (Array.isArray(t.impls[0].levels) ? t.impls[0].levels.map(l => l.id) : []));
@@ -19,8 +21,8 @@
     for (let i = 0; i < down.length; i++) {
       const s = down[i];
       if (s.auto) {
-        const mem = s.auto.filter(m => T(typeOf(m))).map(m => { const t = T(typeOf(m)), L = lvls(t, st), [a, b] = span(typeof m === 'string' ? {} : m, L);
-          return { type: t, from: a, to: b, L }; });
+        const mem = s.auto.map((m, k) => { const t = T(typeOf(m)); if (!t) return null; const L = lvls(t, st), [a, b] = span(typeof m === 'string' ? {} : m, L);
+          return { type: t, from: a, to: b, L, k }; }).filter(Boolean);
         const steps = mem.reduce((c, m) => c + Math.max(0, m.to - m.from), 0);
         out.push({ auto: true, idx: [i], mem, first: n, steps, key: 'auto' + i }); n += steps; continue;
       }
@@ -36,18 +38,33 @@
     return out;
   }
   const flat = (down, rs) => rs.flatMap(r => r.idx.map(i => down[i]));
+  // step number -> {row, k}: the row holding it and, for a plain row, the level edge k (L[k] -> L[k+1])
+  function at(types, down, st, n) {
+    const r = rows(types, down, st).find(x => n >= x.first && n < x.first + x.steps);
+    return r ? { row: r, k: r.auto ? -1 : r.from + n - r.first } : null;
+  }
+  // a row or group member {type, from, to, L} as segments of one mode ('auto' = its form inside an Auto group)
+  function segsFor(x, mode) {
+    const id = x.type.id, range = { ...(x.from > 0 ? { from: x.from } : {}), ...(x.to < x.L.length - 1 ? { to: x.to } : {}) };
+    return mode === 'step' ? Array.from({ length: x.to - x.from }, (_, k) => ({ step: id, from: x.from + k, to: x.from + k + 1 }))
+      : mode === 'block' || Object.keys(range).length ? [{ block: id, ...range }] : [id];
+  }
   function move(types, down, st, from, to) {        // row index -> row index; returns a new down list
     const rs = rows(types, down, st); if (to < 0 || to >= rs.length || to === from) return down;
     const [r] = rs.splice(from, 1); rs.splice(to, 0, r); return flat(down, rs);
   }
-  function setMode(types, down, st, ri, mode) {      // mode: 'auto' | 'block' | 'step'
-    const rs = rows(types, down, st), r = rs[ri], id = r.type.id;
-    const range = (r.from > 0 ? { from: r.from } : {}), end = (r.to < r.L.length - 1 ? { to: r.to } : {});
-    let segs = mode === 'block' ? [{ block: id, ...range, ...end }]
-      : mode === 'step' ? Array.from({ length: r.to - r.from }, (_, k) => ({ step: id, from: r.from + k, to: r.from + k + 1 })) : [];
-    let out = rs.flatMap((x, k) => k === ri ? segs : x.idx.map(i => down[i]));
+  // mode: 'auto' | 'block' | 'step'; mi = member index when row ri is the Auto group (the member leaves the group and
+  // lands right after it with its span kept; an emptied group goes)
+  function setMode(types, down, st, ri, mode, mi) {
+    const rs = rows(types, down, st), r = rs[ri];
+    if (r.auto) {
+      if (mi === undefined || mode === 'auto') return down;
+      const x = r.mem[mi], gi = r.idx[0], rest = down[gi].auto.filter((_, k) => k !== x.k), out = down.slice();
+      out.splice(gi, 1, ...(rest.length ? [{ auto: rest }] : []), ...segsFor(x, mode)); return out;
+    }
+    const out = rs.flatMap((x, k) => k === ri ? (mode === 'auto' ? [] : segsFor(r, mode)) : x.idx.map(i => down[i]));
     if (mode === 'auto') {
-      const g = out.findIndex(s => s.auto), m = r.from || r.to < r.L.length - 1 ? { block: id, ...range, ...end } : id;
+      const g = out.findIndex(s => s.auto), m = segsFor(r, 'auto')[0];
       if (g < 0) out.splice(rs.slice(0, ri).reduce((c, x) => c + x.idx.length, 0), 0, { auto: [m] });
       else out[g] = { auto: [...out[g].auto, m] };
     }
@@ -75,6 +92,7 @@
       m.down = down; m.onChange && m.onChange({ down, limits: m.limits, avoidVisible: m.avoidVisible, ...extra }); render(el, m);
       const nr = key && el.querySelector('.rh[data-key="' + key + '"]'), g = nr && [...nr.parentNode.querySelectorAll(FOC)][k]; if (g) g.focus(); };
     const rs = rows(m.types, m.down, st), cost = (r) => (st.cost && st.cost[r.type.id]) || [];
+    if (m.select) { const a = at(m.types, m.down, st, m.select); if (a) ui.sel = a.row.key; delete m.select; }
     const save = r => r.auto ? r.mem.reduce((c, x) => c + sumc(x.type.id, x.from, x.to), 0) : sumc(r.type.id, r.from, r.to);
     const sumc = (id, a, b) => ((st.cost && st.cost[id]) || []).slice(a, b).reduce((c, x) => c + (x ? x.ms : 0), 0);
     const top = Math.max(1e-6, ...rs.map(save));
@@ -83,7 +101,7 @@
     el.append(hd);
     let line = false;
     rs.forEach((r, ri) => {
-      if (!line && !r.auto && r.type.onScreen === 'frameRate') { line = true;
+      if (!line && (r.auto ? r.mem.map(x => x.type) : [r.type]).some(t => t.onScreen === 'frameRate')) { line = true;
         el.append(h('div', 'fr', 'Frame rate changes below this line', 'Rows below this line change the frame rate on screen; Auto takes them last.')); }
       const row = h('div', 'row' + (r.auto ? ' grp' : '') + (r.lock ? ' lock' : '')); row.setAttribute('role', 'listitem');
       if (ui.sel === r.key) row.setAttribute('aria-current', 'true');
@@ -91,7 +109,7 @@
       head.tabIndex = 0; head.dataset.key = r.key;
       const name = r.auto ? 'Auto group' : r.type.label;
       head.dataset.tip = r.lock ? name + ': ' + r.lock : (r.auto ? 'Auto group: Auto picks whichever member costs the least picture at that moment.'
-        : r.type.tip) + ' Drag, or Alt+Up / Alt+Down, to move.';
+        : [r.type.lose, r.type.tip].filter(Boolean).join(' ')) + ' Drag, or Alt+Up / Alt+Down, to move.';
       if (!r.lock) { head.setAttribute('role', 'button'); head.setAttribute('aria-expanded', String(open)); }
       head.append(r.lock ? h('span') : h('span', 'cv'), r.lock ? h('span') : h('span', 'h grab'));
       const num = h('span', 'n', r.lock || !r.steps ? '' : (r.steps > 1 ? r.first + '–' + (r.first + r.steps - 1) : String(r.first)));
@@ -130,7 +148,10 @@
       const d = h('div', 'det');
       if (r.auto) {
         d.append(h('span', '', 'Members'));
-        const l = h('div'); r.mem.forEach(x => l.append(h('div', 'stp', x.type.label))); d.append(l);
+        const l = h('div');
+        r.mem.forEach((x, mi) => { const p = h('div', 'mem'); l.append(p);
+          p.append(h('span', '', x.type.label), modes(x, 'auto', k => change(setMode(m.types, m.down, st, ri, k, mi)))); });
+        d.append(l);
         const cb = h('label', 'cb', undefined, 'Auto avoids changes you can see, such as the frame rate, while other steps are left.'), i = h('input');
         i.type = 'checkbox'; i.checked = !!m.avoidVisible; i.onchange = () => { m.avoidVisible = i.checked; change(m.down); };
         cb.append(i, ' Keep the frame rate steady as long as possible'); d.append(h('span'), cb); return d;
@@ -142,14 +163,16 @@
           h('span', 'f', c ? ms(c.ms) + ' · ' + (c.measured ? 'measured on this PC' : 'starting value') : 'not measured yet'));
         sl.append(p); }
       d.append(sl, h('span', '', 'How it is lowered'));
-      const seg = h('span', 'seg sm', undefined, 'Auto picks: joins the Auto group. In one go: all levels at this row. One level at a time: each level is its own step and may sit anywhere.');
-      const cur = r.step ? 'step' : 'block';
-      MODES.slice(0, r.L.length > 2 && r.type.kind !== 'choice' ? 3 : 2).forEach(([k, t]) => {
-        const b = h('button', '', t); b.type = 'button'; b.setAttribute('aria-pressed', String(k === cur));
-        b.onclick = () => { if (k !== cur) change(setMode(m.types, m.down, st, ri, k)); }; seg.append(b); });
-      d.append(seg);
+      d.append(modes(r, r.step ? 'step' : 'block', k => change(setMode(m.types, m.down, st, ri, k))));
       if (r.type.kind === 'ordinal' && r.L.length > 2) d.append(h('span', '', 'Limits'), range(r));
       return d;
+    }
+    function modes(x, cur, pick) {                  // the one mode control (rows and Auto group members)
+      const seg = h('span', 'seg sm', undefined, 'Auto picks: joins the Auto group. In one go: all levels at this row. One level at a time: each level is its own step and may sit anywhere.');
+      MODES.slice(0, x.L.length > 2 && x.type.kind !== 'choice' ? 3 : 2).forEach(([k, t]) => {
+        const b = h('button', '', t); b.type = 'button'; b.setAttribute('aria-pressed', String(k === cur));
+        b.onclick = () => { if (k !== cur) pick(k); }; seg.append(b); });
+      return seg;
     }
     function range(r) {
       const id = r.type.id, n = r.L.length - 1, lim = (m.limits || []).find(x => x.type === id) || { type: id, ceiling: 0, floor: n };
@@ -169,6 +192,6 @@
       return g;
     }
   }
-  const api = { render, rows, move, setMode };
+  const api = { render, rows, at, move, setMode };
   if (typeof module !== 'undefined') module.exports = api; else window.Rows = api;
 })();
