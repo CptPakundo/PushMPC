@@ -71,15 +71,16 @@ LOGIC_MODULE(hdr_pin)
     };
     const std::vector<Pairing> pairs = { { { mon }, "mon-cal.icc", 200 }, { { tv1 }, "TV-CAL.icc", 200 } };
     const std::vector<Pairing> brightTv = { { { tv1 }, "tv-bright.icc", 200 } };
-    auto live = [](ScreenId id, std::string def, std::string inst = "i1") { LiveScreen s; s.id = id; s.osDefault = def; s.instance = inst; return s; };
+    auto live = [](ScreenId id, std::string def, std::string inst = "i1") { LiveScreen s; s.id = id; s.osDefault = def; s.rec.instance = inst; return s; };
 
     struct Row { const char* what; PinMode mode; PinEvent ev; const std::vector<Pairing>* pairs; LiveScreen s;
-                 PinAct act; bool snap; const char* profile; NumbersFrom from; double peak; };
-    LiveScreen tvTaken = live(tv2, "", "i2"); tvTaken.snapshotTaken = true;
+                 PinAct act; bool snap; const char* profile; NumbersFrom from; double peak; int backs = 0; };
+    LiveScreen tvTaken = live(tv2, "", "i2"); tvTaken.rec.snapshotTaken = true;
     LiveScreen cloneS = live(mon, "tv-cal.icc"); cloneS.clone = true;
     LiveScreen noApi = live(mon, "tv-cal.icc"); noApi.api = false;
     LiveScreen sysScope = live(mon, "tv-cal.icc"); sysScope.userScope = false;
-    LiveScreen fought = live(mon, "old-unpaired.icc"); fought.lastWritten = "mon-cal.icc";
+    LiveScreen fought = live(mon, "old-unpaired.icc"); fought.rec.lastWritten = "mon-cal.icc"; fought.rec.lastWrittenAt = 300; fought.rec.changeBacks = 2;
+    LiveScreen repaired = fought; repaired.rec.lastWrittenAt = 100; repaired.rec.changeBacks = 5;   // the pick (200) is newer
     const Row rows[] = {
         { "monitor already right", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, live(mon, "MON-CAL.icc"), PinAct::None, false, "", NumbersFrom::Pin, 1000 },
         { "monitor list holds the TV's profile as default: write the pin", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, live(mon, "tv-cal.icc"), PinAct::Write, true, "mon-cal.icc", NumbersFrom::Pin, 1000 },
@@ -90,7 +91,8 @@ LOGIC_MODULE(hdr_pin)
         { "no confirmed pick: nothing", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, live(other, "tv-cal.icc"), PinAct::None, false, "", NumbersFrom::Os, 0 },
         { "newer calibration in no pairing: ask, follow the OS", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, live(mon, "fresh-cal.icc"), PinAct::AskKeepMine, false, "fresh-cal.icc", NumbersFrom::OsDefaultProfile, 1500 },
         { "older unpaired default (hand-swap leftover): write", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, live(mon, "old-unpaired.icc"), PinAct::Write, true, "mon-cal.icc", NumbersFrom::Pin, 1000 },
-        { "changed back since our write: ask, do not fight", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, fought, PinAct::AskKeepMine, false, "old-unpaired.icc", NumbersFrom::Pin, 1000 },
+        { "changed back since our write: ask, do not fight", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, fought, PinAct::AskKeepMine, false, "old-unpaired.icc", NumbersFrom::Pin, 1000, 3 },
+        { "re-paired since our write: record reset, write", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, repaired, PinAct::Write, true, "mon-cal.icc", NumbersFrom::Pin, 1000, 0 },
         { "clone mode: own numbers only", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, cloneS, PinAct::None, false, "", NumbersFrom::Pin, 1000 },
         { "OS calls missing: own numbers only", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, noApi, PinAct::None, false, "", NumbersFrom::Pin, 1000 },
         { "system scope: never elevate", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, sysScope, PinAct::None, false, "", NumbersFrom::Pin, 1000 },
@@ -101,9 +103,9 @@ LOGIC_MODULE(hdr_pin)
     for (const Row& r : rows) {
         const PinDecision d = DecidePin(r.mode, r.ev, *r.pairs, profiles, r.s);
         const bool ok = d.act == r.act && d.snapshotFirst == r.snap && (r.act == PinAct::None || SameText(d.profile, r.profile))
-            && d.from == r.from && d.peakNits == r.peak;
+            && d.from == r.from && d.peakNits == r.peak && d.changeBacks == r.backs;
         logic_test::Report(lt_counts_, ok, r.what, __FILE__, __LINE__, ok ? "" : std::string("got act ") + std::to_string(int(d.act)) + " snap " + std::to_string(d.snapshotFirst)
-            + " profile " + d.profile + " from " + std::to_string(int(d.from)) + " peak " + std::to_string(d.peakNits) + " (" + d.why + ")");
+            + " backs " + std::to_string(d.changeBacks) + " profile " + d.profile + " from " + std::to_string(int(d.from)) + " peak " + std::to_string(d.peakNits) + " (" + d.why + ")");
     }
     // a pick whose profile has no MHC2 is never used
     const std::vector<Pairing> sdrPick = { { { mon }, "sdr-only.icc", 200 } };
@@ -111,7 +113,8 @@ LOGIC_MODULE(hdr_pin)
 }
 
 // Read-only: the stored luminance of every profile in a folder (default: the Windows colour folder), then per live
-// screen its identity, clone flag, association scope and the stored peak of its current HDR default (no file names).
+// screen its identity, clone flag, association scope, the stored peak of its current HDR default, the size of its raw
+// HDR list (the restore record) and DXGI's peak from a new factory (no file names, no list content).
 //   logic_test --tool hdr_profile_lum [folder]
 LOGIC_TOOL(hdr_profile_lum)
 {
@@ -130,14 +133,18 @@ LOGIC_TOOL(hdr_profile_lum)
 #ifdef _WIN32
     for (const auto& a : ReadActiveDisplays()) {
         const HdrDefault d = ReadHdrDefault(a);
-        const auto& id = a.record.edid.id;
+        const LiveScreen s = ToLiveScreen(a, d, {});
+        const auto& id = s.id;
+        bool present = false; std::vector<uint8_t> list;
+        const bool read = ReadIcmList(s.rec.instance, present, list);
         std::string def = "none";
         if (!d.osDefault.empty()) {
             const ProfileLum l = lum(dir / d.osDefault);
-            char t[64]; std::snprintf(t, sizeof(t), l.mhc2 ? "MHC2 peak %.0f" : "set, no MHC2", l.peakNits); def = t;
+            char t[64]; std::snprintf(t, sizeof(t), l.mhc2 ? "MHC2 peak %.4f" : "set, no MHC2", l.peakNits); def = t;
         }
-        std::printf("screen %s / %s / serial %s (%u): edid %d clone %d api %d scope %s default %s\n", id.maker.c_str(), id.name.c_str(),
-            id.serialText.empty() ? "-" : "text", id.serial ? 1u : 0u, a.record.edidRead, a.clone, d.api, d.userScope ? "user" : "system/unknown", def.c_str());
+        std::printf("screen %s / %s / serial %s (%u): edid %d clone %d api %d scope %s default %s list %s %zu bytes dxgi peak %.4f\n",
+            id.maker.c_str(), id.name.c_str(), id.serialText.empty() ? "-" : "text", id.serial ? 1u : 0u, a.record.edidRead, s.clone, s.api,
+            s.userScope ? "user" : "system/unknown", def.c_str(), !read ? "unread" : present ? "present" : "absent", list.size(), DxgiPeak(a));
     }
 #endif
     return ec ? 1 : 0;

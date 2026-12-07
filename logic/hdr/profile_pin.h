@@ -4,7 +4,8 @@
 // returns what to do with the OS default and which peak/min PushMPC's own tone mapping uses.
 // Guards (HDRPIN-2 critic, all inputs here): never write before the user confirmed a pick for that screen; a newer
 // calibration that is in no pairing is never reverted (ask keep/switch, numbers follow the OS meanwhile); a default
-// changed back since our own write is not fought (ask); write only on screen-appears / player-start (never mid-play),
+// changed back since our own write is not fought (ask, counted; a re-pair resets the record);
+// write only on screen-appears / player-start (never mid-play),
 // in the scope the OS reports (system scope = no write, never elevate), never in clone mode, never without the API;
 // the raw restore record of a live instance is taken before the first write to it.
 #pragma once
@@ -49,15 +50,23 @@ struct Pairing {                   // the user's confirmed pick for one physical
     std::string profile;
     int64_t confirmedAt = 0;       // same unit as Profile::createdAt
 };
+struct PinRecord {                 // PushMPC's stored state per OS device instance (settings data from R4 on)
+    std::string instance;          // OS device instance (restore records are per instance)
+    std::string lastWritten;       // what PushMPC last wrote for this instance ("" = never)
+    int64_t lastWrittenAt = 0;     // same unit as Pairing::confirmedAt; older than the pick = re-paired since, not ours
+    int changeBacks = 0;           // events that found the default changed back since our write (critic #7)
+    bool snapshotTaken = false;    // the raw list below is saved (restore record, taken before the first write)
+    bool listPresent = false;      // the raw value existed at snapshot time
+    std::vector<uint8_t> list;     // raw ICMProfileAC bytes at snapshot time (never logged)
+    std::string prevDefault;       // the OS's HDR default at snapshot time ("" = none)
+};
 struct LiveScreen {
     ScreenId id;
-    std::string instance;          // OS device instance (restore records are per instance)
     bool api = true;               // the OS calls were found (GetProcAddress); false = PushMPC-only numbers
     bool userScope = true;         // the OS reports per-user associations for this screen
     bool clone = false;            // its source drives more than one target
     std::string osDefault;         // the OS's current HDR default profile ("" = none)
-    std::string lastWritten;       // what PushMPC last wrote for this instance ("" = never)
-    bool snapshotTaken = false;    // this instance's raw list is already saved
+    PinRecord rec;                 // this instance's stored state (empty = never seen)
 };
 enum class PinMode { Off, OwnNumbers, Everywhere };   // "HDR calibration per screen"; default Everywhere (user 12-08)
 enum class PinEvent { ScreenAppears, PlayerStart, MidPlay };
@@ -71,6 +80,7 @@ struct PinDecision {
     std::string profile;           // Write: the profile to make the default; Ask: the OS's new default
     NumbersFrom from = NumbersFrom::Os;
     double peakNits = 0, minNits = 0;
+    int changeBacks = 0;           // the instance's count after this event (the host stores it)
     const char* why = "";
 };
 
@@ -89,6 +99,7 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
                              const std::vector<Profile>& profiles, const LiveScreen& s)
 {
     PinDecision d;
+    d.changeBacks = s.rec.changeBacks;
     auto numbers = [&](const Profile* p, NumbersFrom f) { d.from = f; d.peakNits = p->lum.peakNits; d.minNits = p->lum.minNits; };
     if (mode == PinMode::Off) { d.why = "off"; return d; }
     const Pairing* pair = FindPairing(pairings, s.id);
@@ -96,6 +107,8 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
     const Profile* pin = FindProfile(profiles, pair->profile);
     if (!pin || !pin->lum.mhc2) { d.why = "picked profile missing"; return d; }
     numbers(pin, NumbersFrom::Pin);
+    const bool ours = !s.rec.lastWritten.empty() && s.rec.lastWrittenAt >= pair->confirmedAt;   // a re-pair resets the record
+    if (!ours) d.changeBacks = 0;
     if (SameText(s.osDefault, pin->name)) { d.why = "already set"; return d; }
     // a calibration made after the pick and paired to no screen: never reverted, the OS's numbers meanwhile
     const Profile* cur = s.osDefault.empty() ? nullptr : FindProfile(profiles, s.osDefault);
@@ -106,14 +119,15 @@ inline PinDecision DecidePin(PinMode mode, PinEvent ev, const std::vector<Pairin
         d.act = PinAct::AskKeepMine; d.profile = cur->name; d.why = "newer calibration";
         return d;
     }
-    // changed back since our own write: show keep/switch instead of fighting
-    if (SameText(s.lastWritten, pin->name)) { d.act = PinAct::AskKeepMine; d.profile = s.osDefault; d.why = "changed since our write"; return d; }
+    // changed back since our own write: show keep/switch instead of fighting; counts appear/start EVENTS that find it
+    // changed back (not distinct changes); a mid-play numbers query never counts
+    if (ours && SameText(s.rec.lastWritten, pin->name)) { d.changeBacks += ev != PinEvent::MidPlay; d.act = PinAct::AskKeepMine; d.profile = s.osDefault; d.why = "changed since our write"; return d; }
     if (mode != PinMode::Everywhere) { d.why = "PushMPC only"; return d; }
     if (ev == PinEvent::MidPlay) { d.why = "mid-play"; return d; }
     if (!s.api) { d.why = "no OS calls"; return d; }
     if (s.clone) { d.why = "clone mode"; return d; }
     if (!s.userScope) { d.why = "system scope"; return d; }
-    d.act = PinAct::Write; d.profile = pin->name; d.snapshotFirst = !s.snapshotTaken; d.why = "write";
+    d.act = PinAct::Write; d.profile = pin->name; d.snapshotFirst = !s.rec.snapshotTaken; d.why = "write";
     return d;
 }
 
