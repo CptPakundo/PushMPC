@@ -33,7 +33,7 @@ struct Trait { Consumer c; uint8_t tier[size_t(Provider::Count)]; Provider own; 
 constexpr Trait kTraits[] = {
     { Consumer::TemporalSr,   { 0, kNo }, Provider::FidelityFx, "FSR / XeSS SR read FidelityFX flow (engine wiring; unmeasured)" },
     { Consumer::FgNvidiaFlow, { kNo, 0 }, Provider::Nvidia,     "NVOF FG is FSR FI on NVIDIA's flow by definition" },
-    { Consumer::FgFsr,        { 0, kNo }, Provider::FidelityFx, "FSR FG on FidelityFX flow (engine wiring; unmeasured)" },
+    { Consumer::FgFsr,        { 1, 0 },   Provider::FidelityFx, "MOT-F2 12-07: FSR 3.1 FI on NVIDIA flow was the better arm on both clips (4K PQ anime + 1080p live action: fewer garbage blocks, higher PSNR, lower GMSD; critic-confirmed); FidelityFX flow next" },
     { Consumer::FgXefg,       { 1, 0 },   kNone,                "XeFG: NVIDIA's refined flow where present (G10 wiring; unmeasured)" },
     { Consumer::FgFlow,       { 0, 0 },   Provider::Nvidia,     "DLSS-G / HelixSR FG estimate motion themselves: same picture on either flow (code note)" },
     { Consumer::CutGuard,     { kNo, 0 }, kNone,                "cut guard: NVIDIA flow: no held-cut gain measured (G1 12-07: 1080p live action, VFG x2, 2 cuts, outputs byte-identical to flow-less; round 4 11-23: same cuts held either way), one flash false hold removed by its forward-backward veto (round 4, not re-tested); FidelityFX flow: not scored by the guard (G1: identical to flow-less; round 4: zero vectors at large changes)" },

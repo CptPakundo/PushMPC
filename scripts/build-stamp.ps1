@@ -61,7 +61,15 @@ if ($s.engine.path) {
 if (-not $s.carriers) { $bad += 'no carrier named' }
 foreach ($c in @($s.carriers)) {
     $p = Join-Path (Split-Path -Parent $f) $c
-    $v = if (Test-Path -LiteralPath $p) { [regex]::Match([Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($p)), "BuildStamp\x00+([^\x00]+)").Groups[1].Value } else { 'nothing (missing)' }
+    # the version resource's String "BuildStamp": header wLength, wValueLength (characters), wType, the key, padding to 4
+    # bytes, the value; the value is read by its own length, so an empty one reads as '' (not as the bytes after it)
+    $v = 'nothing (missing)'
+    if (Test-Path -LiteralPath $p) {
+        $b = [IO.File]::ReadAllBytes($p); $k = [Text.Encoding]::Unicode.GetString($b).IndexOf("BuildStamp`0", [StringComparison]::Ordinal) * 2
+        $v = if ($k -lt 6) { 'no BuildStamp' } else {
+            $n = [Math]::Min([int][BitConverter]::ToUInt16($b, $k - 4), [Math]::Floor(([BitConverter]::ToUInt16($b, $k - 6) - 28) / 2))
+            [Text.Encoding]::Unicode.GetString($b, $k + 22, [Math]::Max(0, 2 * $n)).TrimEnd([char]0) }
+    }
     if ($v -ne $s.id) { $bad += "$c carries '$v', not $($s.id)" }
 }
 if ($bad) { "build-stamp: $($s.id) does NOT match ${Tree}: " + ($bad -join '; '); exit 1 }
