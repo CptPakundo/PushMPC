@@ -125,7 +125,9 @@ LOGIC_MODULE(hdr_pin)
       CHECK(!LoadStore("R\tx\ty\t1\t0\t1\t1\tnot*b64\t\n", back) && back.records.empty() && back.pairings.empty());
       // the pick (only setter of confirmedAt): new screen -> new pairing; a second identity joins via sameAs; re-pick updates
       PinStore p; PickProfile(p, mon, "a.icc", 1); PickProfile(p, tv1, "b.icc", 2); PickProfile(p, other, "b.icc", 2, &tv1); PickProfile(p, tv2, "c.icc", 3);
-      CHECK(p.pairings.size() == 2 && p.pairings[1].aliases.size() == 2 && p.pairings[1].profile == "c.icc" && p.pairings[1].confirmedAt == 3 && p.pairings[0].confirmedAt == 1); }
+      CHECK(p.pairings.size() == 2 && p.pairings[1].aliases.size() == 2 && p.pairings[1].profile == "c.icc" && p.pairings[1].confirmedAt == 3 && p.pairings[0].confirmedAt == 1);
+      // keep-mine may pick "no default": an empty profile name round-trips
+      PickProfile(p, mon, "", 4); PinStore q; CHECK(LoadStore(SaveStore(p), q) && q.pairings[0].profile.empty() && SaveStore(q) == SaveStore(p)); }
 #ifdef _WIN32
     // inert without a pairing: the event entry on the live screens writes nothing and leaves the store empty
     { PinStore none; CHECK(!PinOnEvent(PinMode::Everywhere, PinEvent::PlayerStart, ReadActiveDisplays(), none) && none.records.empty()); }
