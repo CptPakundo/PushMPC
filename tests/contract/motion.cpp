@@ -62,4 +62,9 @@ LOGIC_MODULE(motion)
       f.nrTemporal = true; f.nrW = 3840; f.nrH = 2160; const Plan q = run(f, nv);
       CHECK(q.provider == Provider::Nvidia && served(q, Consumer::CutGuard) && q.w == 3840);
       CHECK(!served(run(f, other), Consumer::CutGuard)); }
+    // the 'Motion source' setting: two tie-breaks, two pins (the provider natives are motion.source's in types.json)
+    { const Source s[] = { Source::SameVendor, Source::FastestAtEqualQuality, Source::Nvidia, Source::Amd };
+      const TieBreak o[] = { TieBreak::OwnVendorFirst, TieBreak::CostFirst, TieBreak::OwnVendorFirst, TieBreak::OwnVendorFirst };
+      const Provider p[] = { kNone, kNone, Provider::Nvidia, Provider::FidelityFx };
+      for (int i = 0; i < 4; ++i) CHECK(fromSetting(s[i]).order == o[i] && fromSetting(s[i]).pin == p[i]); }
 }

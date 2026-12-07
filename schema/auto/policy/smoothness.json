@@ -5,7 +5,7 @@
   "basedOn": "smoothness",
   "readOnly": true,
   "avoidVisible": true,
-  "knownTypes": ["fg.on", "fg.multiplier", "fg.quality", "fg.method", "lineart.hold", "guard.flow", "upscale.method", "upscale.level", "upscale.anime", "nr.size", "deband"],
+  "knownTypes": ["fg.on", "fg.multiplier", "fg.quality", "fg.method", "lineart.hold", "guard.flow", "upscale.method", "upscale.level", "upscale.anime", "nr.size", "deband", "motion.source"],
   "start": [
     {"block": "fg.on"},
     {"block": "lineart.hold"},
