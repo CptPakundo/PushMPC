@@ -15,9 +15,11 @@
 #include <windows.h>
 #include <cstdint>
 #include <cwctype>
+#include <mutex>
 #include <string>
 #include "pm_root.h"
 #include "pm_names_c.h"   // PM_kProductName_W for the labels
+#include "../../../logic/unlock/selftest_guard.h"   // the self-test crash guard (owner process), its rules
 
 namespace pmu {
 
@@ -90,6 +92,7 @@ struct SelfTest {
     bool passed = false;
     std::wstring key, reason, when;
     std::wstring stored;    // the key the stored result was recorded for (empty: none), also when it is not this key
+    bool retest = false;    // a FAIL with the pre-12-08 crash reason was cleared on this read: tested once more
 };
 inline std::wstring SelfTestKey(uint32_t vendor, uint32_t device, const std::wstring& driver)
 {
@@ -108,11 +111,12 @@ inline std::wstring RegStr(HKEY k, const wchar_t* name)
     if (RegQueryValueExW(k, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &sz) != ERROR_SUCCESS || type != REG_SZ) return {};
     return buf;
 }
+inline std::wstring SelfTestPath(Unlock u) { return pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + UnlockName(u); }
 inline SelfTest ReadSelfTest(Unlock u, const std::wstring& key)
 {
     SelfTest t; t.key = key;
     HKEY k = nullptr;
-    const std::wstring path = pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + UnlockName(u);
+    const std::wstring path = SelfTestPath(u);
     if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return t;
     t.stored = RegStr(k, L"Key");
     if (t.stored == key) {
@@ -123,6 +127,13 @@ inline SelfTest ReadSelfTest(Unlock u, const std::wstring& key)
         t.when = RegStr(k, L"When");
     }
     RegCloseKey(k);
+    // migration (12-08): that reason was also written when two graphs of ONE process ran at once (not a crash); clear it once
+    if (t.known && !t.passed && t.reason == pm::unlock::kOldCrashReason &&
+        RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
+        for (const wchar_t* n : { L"Key", L"Result", L"Reason", L"When" }) RegDeleteValueW(k, n);
+        RegCloseKey(k);
+        t = SelfTest{}; t.key = key; t.retest = true;
+    }
     return t;
 }
 // why a stored port self-test result is not used: it was made on this card and driver with another port version
@@ -148,14 +159,80 @@ inline std::wstring PortSelfTestDropWhy(const SelfTest& t, const std::wstring& a
 inline bool WriteSelfTest(Unlock u, const std::wstring& key, bool passed, const std::wstring& reason)
 {
     HKEY k = nullptr;
-    const std::wstring path = pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + UnlockName(u);
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, SelfTestPath(u).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
     SYSTEMTIME st; GetSystemTime(&st);
     wchar_t when[32]; swprintf_s(when, L"%04u-%02u-%02uT%02u:%02u:%02uZ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     auto put = [&](const wchar_t* n, const std::wstring& v) { RegSetValueExW(k, n, 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t))); };
     put(L"Key", key); put(L"Result", passed ? L"pass" : L"fail"); put(L"Reason", reason); put(L"When", when);
     RegCloseKey(k);
     return true;
+}
+
+// ------------------------------------------------------------------------------------------------ self-test crash guard
+// The community self-tests (DmlVfg, HelixFg, HlxFsr4, the DLSS-G port) run under one guard: SelfTest\<Name> "Running"
+// names the owner process (pm::unlock::FormatOwner) while a self-test runs; cleared when the result is recorded or the
+// last joined graph of the owner process closes. One owner per process per unlock: every graph of the process (quick
+// start + full graph, a seamless swap) joins the one test, so a second live graph is never read as a crash.
+inline std::wstring ReadRunning(Unlock u) { HKEY k = nullptr; std::wstring v; if (RegOpenKeyExW(HKEY_CURRENT_USER, SelfTestPath(u).c_str(), 0, KEY_READ, &k) == ERROR_SUCCESS) { v = RegStr(k, L"Running"); RegCloseKey(k); } return v; }
+inline void WriteRunning(Unlock u, const std::wstring& v)
+{
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, SelfTestPath(u).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
+    if (v.empty()) RegDeleteValueW(k, L"Running");
+    else RegSetValueExW(k, L"Running", 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+}
+inline uint64_t ProcessStart(DWORD pid)   // creation time of a running process (0: not running or not readable)
+{
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return 0;
+    FILETIME c{}, e{}, k{}, us{}; DWORD code = 0;
+    const bool live = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE && GetProcessTimes(h, &c, &e, &k, &us);
+    CloseHandle(h);
+    return live ? (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) : 0;
+}
+struct GuardProc { std::wstring key; int users = 0; bool own = false, done = false; };
+inline std::mutex gGuardMutex;
+inline GuardProc gGuard[size_t(Unlock::Count)];
+// a graph's open. Known: a result is stored (no test); Owner: this process runs the test now; Joined: a graph of this
+// process runs it; Waits: another live player process runs it (no own record); Crashed: the earlier test ended its player
+// process (the FAIL is recorded here). Owner / Joined / Waits must be closed with GuardClose.
+enum class GuardOpened { Known, Owner, Joined, Waits, Crashed };
+inline GuardOpened GuardOpen(Unlock u, const std::wstring& key, uint32_t* otherPid = nullptr)
+{
+    std::lock_guard lock(gGuardMutex);
+    GuardProc& p = gGuard[size_t(u)];
+    if (p.key != key) p = GuardProc{ key };
+    if (p.done || ReadSelfTest(u, key).known) { p.done = true; return GuardOpened::Known; }
+    if (p.own) { ++p.users; return GuardOpened::Joined; }
+    const pm::unlock::GuardOwner rec = pm::unlock::ParseOwner(ReadRunning(u));
+    if (otherPid) *otherPid = rec.pid;
+    switch (pm::unlock::DecideGuard(rec, key, rec.pid != 0 && ProcessStart(rec.pid) == rec.start)) {
+    case pm::unlock::GuardStep::Start: WriteRunning(u, pm::unlock::FormatOwner({ key, GetCurrentProcessId(), ProcessStart(GetCurrentProcessId()) })); p.own = true; ++p.users; return GuardOpened::Owner;
+    case pm::unlock::GuardStep::Wait: ++p.users; return GuardOpened::Waits;
+    default: break;
+    }
+    p.done = true;
+    WriteRunning(u, {});
+    WriteSelfTest(u, key, false, pm::unlock::kCrashReason);
+    return GuardOpened::Crashed;
+}
+// the process's result: written only by the owner process and only once per key (true: written)
+inline bool GuardRecord(Unlock u, const std::wstring& key, bool pass, const std::wstring& why)
+{
+    std::lock_guard lock(gGuardMutex);
+    GuardProc& p = gGuard[size_t(u)];
+    if (p.done || !p.own || p.key != key) return false;
+    p.done = true; p.own = false;
+    WriteRunning(u, {});
+    return !ReadSelfTest(u, key).known && WriteSelfTest(u, key, pass, why);
+}
+// a joined graph closes: the last one of the owner process before a result clears the guard (the next open tests again)
+inline void GuardClose(Unlock u, const std::wstring& key)
+{
+    std::lock_guard lock(gGuardMutex);
+    GuardProc& p = gGuard[size_t(u)];
+    if (p.key == key && --p.users == 0 && p.own && !p.done) { WriteRunning(u, {}); p.own = false; }
 }
 
 // ------------------------------------------------------------------------------------------------ the decision (pure)

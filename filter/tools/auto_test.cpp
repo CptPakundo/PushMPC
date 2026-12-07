@@ -380,6 +380,8 @@ int main()
         check(HasNvofa(0x10DE, 0x2182, false, L"") && !HasNvofa(0x10DE, 0x1F82, false, L"") && HasNvofa(0x10DE, 0x2684, true, L"") && !HasNvofa(0x10DE, 0x1B80, false, L"GTX 1080"),
               L"NVOFA: TU116 yes, TU117 no, RTX yes, Pascal no");
         check(ZludaEligibleFamily(6) && ZludaEligibleFamily(7) && !ZludaEligibleFamily(8) && !ZludaEligibleFamily(1), L"ZLUDA route: RX 9000 / 7000 only");
+        const pm::unlock::GuardOwner gMe{ L"k", 42, 7 }, gBack = pm::unlock::ParseOwner(pm::unlock::FormatOwner(gMe)), gOld = pm::unlock::ParseOwner(L"k");   // the crash guard (12-08)
+        check(gBack.key == L"k" && gBack.pid == 42 && gBack.start == 7 && gOld.pid == 0 && pm::unlock::DecideGuard({}, L"k", false) == pm::unlock::GuardStep::Start && pm::unlock::DecideGuard({ L"x", 1, 1 }, L"k", true) == pm::unlock::GuardStep::Start && pm::unlock::DecideGuard(gMe, L"k", true) == pm::unlock::GuardStep::Wait && pm::unlock::DecideGuard(gMe, L"k", false) == pm::unlock::GuardStep::Crash && pm::unlock::DecideGuard(gOld, L"k", true) == pm::unlock::GuardStep::Crash, L"self-test guard: none / other key start, a live owner waits, a gone owner or none = crash");
         // the self-test cache round trip, on a scratch registry root (HKCU\Software\PushMPC-auto_test, deleted after)
         {
             RegBase() = std::wstring(pm::names::kRegRoot) + L"-auto_test";
@@ -399,6 +401,8 @@ int main()
             const std::wstring akDrv = SelfTestKey(0x10DE, 0x1E07, L"32.0.15.60941");   // another driver whose key starts with the old one
             const SelfTest otherDrv = ReadSelfTest(Unlock::TuringDlssg, PortSelfTestKey(akDrv, L"0.4.3"));
             const std::wstring dropDrv = PortSelfTestDropWhy(otherDrv, akDrv, L"0.4.3");
+            WriteSelfTest(Unlock::DmlVfg, ak, false, pm::unlock::kOldCrashReason);   // 12-08: the old crash FAIL (also two graphs of one process) is cleared once on read
+            const SelfTest mig1 = ReadSelfTest(Unlock::DmlVfg, ak), mig2 = ReadSelfTest(Unlock::DmlVfg, ak), mig3 = (WriteSelfTest(Unlock::DmlVfg, ak, false, pm::unlock::kCrashReason), ReadSelfTest(Unlock::DmlVfg, ak));
             // P348: the RTX 30 Port backend record (runs, fails, crashes, timing) is keyed with the port version too; the
             // Transfusion record stays per card + driver
             using pmu::DlssgRoute;
@@ -416,6 +420,7 @@ int main()
             const pmu::DlssgRouteChoice c43b = routeOf(rP43b);
             const std::wstring rDrop43 = pmu::PortRouteDropWhy(rs43, k043, ak, L"0.4.3");
             RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(pm::names::kRegRoot) + L"-auto_test").c_str());
+            check(!mig1.known && mig1.retest && !mig2.known && !mig2.retest && mig3.known && !mig3.passed, L"old crash FAIL re-tested once (cleared on read); the new crash reason stands");
             check(rOld.crashes == 1 && cOld.route == DlssgRoute::Transfusion && rP43.runs == 0 && rP43.crashes == 0 && c43.route == DlssgRoute::Port,
                   L"RTX 30 port record (P348): a crash stored by port 0.4.2 does not block 0.4.3 (the port is measured again)", c43.why);
             check(rDrop42.find(L"older port version") != std::wstring::npos && rDrop42.find(L"0.4.3") != std::wstring::npos && rDrop42.find(L"measured again") != std::wstring::npos,
