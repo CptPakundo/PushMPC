@@ -20,13 +20,14 @@ param(
     [Parameter(Mandatory = $true)][string]$Dest,
     [ValidateSet('win_amd64', 'win_arm64', '')][string]$Platform = '',
     [string]$Cache = '',
-    [string]$PinFile = (Join-Path $PSScriptRoot 'nvidia-vfx-pin.json'),
+    [string]$PinFile = '',
     [ValidateSet('pushmpc', 'wheel')][string]$Layout = 'pushmpc',
     [string[]]$Only = @(),
     [switch]$AcceptNvidiaLicense,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
+if (-not $PinFile) { $PinFile = Join-Path $PSScriptRoot 'nvidia-vfx-pin.json' }   # (Windows PowerShell 5.1 leaves $PSScriptRoot empty in this param block)
 function Die([string]$m, [int]$code = 1) { Write-Host "nvidia-vfx: $m" -ForegroundColor Red; exit $code }
 if (-not $AcceptNvidiaLicense) { Die "NVIDIA's licence must be accepted (-AcceptNvidiaLicense; texts: https://pypi.nvidia.com/nvidia-vfx/)" 4 }
 if (-not $Platform) { $Platform = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'win_arm64' } else { 'win_amd64' } }

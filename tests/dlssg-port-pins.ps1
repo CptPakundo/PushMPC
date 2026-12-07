@@ -8,8 +8,9 @@
 .EXAMPLE
   .\dlssg-port-pins.ps1 [-PinFile <json>]
 #>
-param([string]$PinFile = (Join-Path $PSScriptRoot '..\scripts\dlssg-port-pin.json'))
+param([string]$PinFile = '')
 $ErrorActionPreference = 'Stop'
+if (-not $PinFile) { $PinFile = Join-Path $PSScriptRoot '..\scripts\dlssg-port-pin.json' }   # (one pattern: Windows PowerShell 5.1 leaves $PSScriptRoot empty in an advanced script's param block)
 $pin = Get-Content -LiteralPath $PinFile -Raw | ConvertFrom-Json
 $key = 'runtime\experimental\' + ($pin.runtime.path -replace '/', '\')
 $want = "$($pin.runtime.sha256) $($pin.runtime.size)"
