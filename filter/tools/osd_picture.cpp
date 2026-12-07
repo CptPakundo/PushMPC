@@ -389,17 +389,20 @@ int wmain(int argc, wchar_t** argv)
     // P907: PM_P907_LATCH=1 (graph on, non-live arms): the box width latch (OsdWidthLatch, as the filter's FillOsd runs it): the
     // Auto now row replaced by a short text, then a long one, then the real lines (shorter); the third layout is drawn (GPU and CPU
     // mirror alike) and must keep the second's width
-    float latchMin = 0.0f, latchNatH = 0.0f;
+    float latchMin = 0.0f, latchNatH = 0.0f, latchW2 = 0.0f;
     // G5: seq 10 = the stacked Stats box: seq 9's per-frame line (mode 2) in the top graph + seq 8's 90 s line (mode 1) below it
     const bool stacked = graphSeq == 10;
     // G4: layout C's per-frame frame-time line (mode 2), the P910 mock's data: real frames at (k + 0.5) / 23.976 + 0.15 ms x sin, two
     // generated between (targetUs 13903); FG off (real only, targetUs 41708) after real frames in s 33 / 34; one missed real frame
     // (slot j 5) in s 36 (its output slots stay empty: one 55.6 ms interval); now = 37 s, window 33 .. 37 s. OSD-M5: built before the
     // layout (seq 10's box width follows its stats line, OsdStatsMinW, as OsdCbFillLive); PM_OSD_SMOOTH=1 = no FG-off, no missed frame
-    std::vector<OsdFrameSample> fr9; float statsMin = 0.0f;
+    // OSD-M6: wideMin = the full data's stats minimum (seq 10): the latch arm keeps it first, so smooth data shows the box staying wide
+    std::vector<OsdFrameSample> fr9; float statsMin = 0.0f, wideMin = 0.0f;
     if (graphSeq == 9 || stacked) {
-        char pv[8] = {}; size_t pn = 0; const bool smooth = getenv_s(&pn, pv, sizeof pv, "PM_OSD_SMOOTH") == 0 && pn > 1 && pv[0] == '1';
+        char pv[8] = {}; size_t pn = 0; const bool smooth0 = getenv_s(&pn, pv, sizeof pv, "PM_OSD_SMOOTH") == 0 && pn > 1 && pv[0] == '1';
         const double F = 1e7, src = 24000.0 / 1001.0; const int64_t B0 = 1000000000;
+        for (const bool smooth : { false, smooth0 }) {
+        fr9.clear();
         std::vector<double> real; int lastS = -1, j = 0;
         for (int k = 0; ; ++k) {
             const double t = (k + 0.5) / src + 0.00015 * std::sin(k * 2.39996);
@@ -416,7 +419,9 @@ int wmain(int argc, wchar_t** argv)
             for (int g = 1; g <= 2; ++g) add(a + g / (src * 3.0), 13903u, kOsdFrGen);
         }
         if (stacked) statsMin = OsdStatsMinW(OsdPaceStatsFor(fr9, B0 + std::llround(37.0 * F), F), glyph, cellH, w, h);
-        if (stacked) printf("stats min width (gutter + stats line) %.4f px%s\n", statsMin, smooth ? " (smooth data)" : "");
+        if (!smooth) wideMin = statsMin;
+        }
+        if (stacked) printf("stats min width (gutter + stats line) %.4f px%s; full data %.4f px\n", statsMin, smooth0 ? " (smooth data)" : "", wideMin);
     }
     {
         char pv[8] = {}; size_t pn = 0;
@@ -428,7 +433,7 @@ int wmain(int argc, wchar_t** argv)
                 // G11: the latch's own calls use the drawn layout's graph height + stacked flag (seq 10: the stacked block, as the
                 // filter's OsdCbFillLive passes them), so call1 / call2 mirror the live stacked layout
                 OsdWidthLatch wl; std::vector<std::wstring> v = lines; const float gh = stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h);
-                wl.Min(0, w, h); wl.Keep(statsMin);   // OSD-M5: the stats line's minimum, as OsdCbFillLive adds it
+                wl.Min(0, w, h); wl.Keep(std::max(statsMin, wideMin));   // OSD-M5/M6: the stats minimum (the full data first: wider numbers earlier)
                 v[row] = L"Auto now: short"; const OsdLayout l1 = OsdLayoutFor(v, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h), stacked); wl.Keep(l1.contentW);
                 // P908: call 2 = the real lines with a long but realistic Auto now row (two phrases, the row's own cap), passed
                 // through the real width guard (FitOsdLines at OsdMaxAdvance), so the latched width stays inside the output
@@ -438,7 +443,7 @@ int wmain(int argc, wchar_t** argv)
                 const std::vector<std::wstring> v2l = FitOsdLines(OsdLinesV2(detail, v2b), [&](wchar_t ch) { return double(glyph[OsdGlyphIndex(ch)][1] * scale); }, maxAdv, kOsdCbLines);
                 float lineMax = 0.0f; for (const auto& s : v2l) lineMax = std::max(lineMax, OsdLayoutFor({ s }, glyph, cellH, w, h).contentW);
                 const OsdLayout l2 = OsdLayoutFor(v2l, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h), stacked); wl.Keep(l2.contentW);
-                latchMin = wl.Min(0, w, h);
+                latchMin = wl.Min(0, w, h); latchW2 = l2.box[2] - l2.box[0];
                 const OsdLayout nat = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, gh, 0.0f, stacked); latchNatH = nat.box[3] - nat.box[1];
                 printf("LATCH arm: box width call1 %.4f call2 %.4f (call2 > call1: %s); call3 natural %.4f, latched min %.4f; graph cols %d %d %d\n",
                        l1.box[2] - l1.box[0], l2.box[2] - l2.box[0], l2.box[2] - l2.box[0] > l1.box[2] - l1.box[0] ? "yes" : "NO",
@@ -468,7 +473,7 @@ int wmain(int argc, wchar_t** argv)
         printf("stack rects: %s\n", bad ? "FAIL" : "PASS (inside the box, no overlap)");
     }
     if (latchMin > 0.0f) printf("LATCH arm: call3 drawn box width %.4f (== call2: %s), graph cols %d\n", lo.box[2] - lo.box[0],
-                                std::fabs((lo.box[2] - lo.box[0]) - (2.0f * 0.35f * cellH * OsdScale(h, cellH) + latchMin)) < 1e-3f ? "yes" : "NO", lo.graphCols);
+                                std::fabs((lo.box[2] - lo.box[0]) - latchW2) < 1e-3f ? "yes" : "NO", lo.graphCols);
     if (latchMin > 0.0f) printf("LATCH arm G11: natural box height %.4f == drawn box height %.4f (stacked %d): %s\n", latchNatH, lo.box[3] - lo.box[1],
                                 int(stacked), std::fabs(latchNatH - (lo.box[3] - lo.box[1])) < 1e-3f ? "yes" : "NO");
     std::vector<OsdGraphGpuCol> gcols; OsdGraphGeom ggeom;

@@ -805,18 +805,21 @@ LOGIC_MODULE(osd_graph)
                 }
                 check(okS, L"G6 (s) stacked labels: units on both axes of both graphs, values from the target / range, 7 runs inside the box, the two ms labels a cell apart, stats line ('!' on hitches), box as wide as the current stats line", got);
                 // G7 (b): a narrow output (600 x 1080): the stats line is wider than its row -> that run alone is left out (its
-                // glyphs rolled back); the 6 axis runs stay, the first one starts at the first label glyph, glyph count consistent
+                // glyphs rolled back); the 6 axis runs stay, the first one starts at the first label glyph, glyph count consistent.
+                // OSD-M6: with the stats minimum, as the live fill passes it: OsdStatsMinW stops at the width cap, the box stays inside
                 {
-                    OsdLayout ln = OsdLayoutFor({ L"head", L"row" }, adv, 48.0f, 600, 1080, false, OsdGraphStackH(1080), 0.0f, true);
+                    const float mN = OsdStatsMinW(ps, adv, 48.0f, 600, 1080);
+                    OsdLayout ln = OsdLayoutFor({ L"head", L"row" }, adv, 48.0f, 600, 1080, false, OsdGraphStackH(1080), mN, true);
                     const OsdGraphGeom gt = OsdGraphGeomFor(ln.graphA, 5.0f * 13.903f, 13.903f, 10, 1080), gs = OsdGraphGeomFor(ln.stackBot, 72.0f, 0.0f, 10, 1080);
                     const size_t g0 = ln.glyphs.size();
                     const std::vector<std::wstring> t = OsdStackLabels(ln, adv, 48.0f, 1080, ps, gt, gs);
                     const bool okN = t.size() == 6 && ln.runs.size() == 6 && t[0] == L"27.8 ms" && t[1] == L"13.9 ms" && t[2] == L"-4 s-2 snow" && t[3] == L"72 fps"
                                      && t[4] == L"0 fps" && t[5] == L"-90 s-60 s-30 snow" && ln.runs[0].first == int(g0)
-                                     && ln.glyphs.size() == g0 + size_t(ln.runs.back().first + ln.runs.back().count - int(g0));
-                    wchar_t nb[160]; swprintf(nb, 160, L"A %.0f px wide, stats row %.0f px, runs %zu, label glyphs %zu", ln.graphA[2] - ln.graphA[0],
-                                              ln.stackStats[2] - ln.graphA[0], ln.runs.size(), ln.glyphs.size() - g0);
-                    check(okN, L"G7 (b) narrow output: a too-wide stats line fails alone, the 6 axis-unit runs stay (glyphs rolled back)", nb);
+                                     && ln.glyphs.size() == g0 + size_t(ln.runs.back().first + ln.runs.back().count - int(g0))
+                                     && mN == std::floor(float(OsdMaxAdvance(600, 1080, 48.0f))) && ln.box[0] >= 0.0f && ln.box[2] <= 600.0f;
+                    wchar_t nb[200]; swprintf(nb, 200, L"A %.0f px wide, stats row %.0f px, runs %zu, label glyphs %zu, stats minimum %.1f (cap), box right %.1f", ln.graphA[2] - ln.graphA[0],
+                                              ln.stackStats[2] - ln.graphA[0], ln.runs.size(), ln.glyphs.size() - g0, mN, ln.box[2]);
+                    check(okN, L"G7 (b) narrow output: the stats minimum stops at the width cap, the box stays inside, a too-wide stats line fails alone, the 6 axis-unit runs stay", nb);
                 }
             }
             // G7 (a): OsdStackSnapFor: ONE ring snapshot shared by the stats line and graph 1, graph 2 from Seconds(), throttled at
@@ -910,9 +913,9 @@ LOGIC_MODULE(osd_graph)
                 const std::vector<std::wstring> sh = { L"head", L"row" }, lg = { L"head", std::wstring(250, L'x') };   // 1485 px: wider than the stacked box's own minimum (907.63 px)
                 OsdStackSnap st; OsdWidthLatch wl; std::vector<OsdGraphGpuCol> t3;
                 auto cb = std::make_unique<OsdCb>();
-                auto draw = [&](const std::vector<std::wstring>& ln, double tS, OsdWidthLatch* la) {   // returns the on-run count (-1 = not the first ones)
+                auto draw = [&](const std::vector<std::wstring>& ln, double tS, OsdWidthLatch* la, unsigned ow = 1920u) {   // returns the on-run count (-1 = not the first ones)
                     std::memset(cb.get(), 0, sizeof(OsdCb));
-                    OsdCbFillLive(*cb, ln, adv, 4000.0f, 48.0f, 1920u, 1080u, false, true, lv.get(), qe + std::llround(tS * F7), F7, t3, la, &st);
+                    OsdCbFillLive(*cb, ln, adv, 4000.0f, 48.0f, ow, 1080u, false, true, lv.get(), qe + std::llround(tS * F7), F7, t3, la, &st);
                     int n = 0; while (n < kOsdLabelRuns && cb->runs[n][3] > cb->runs[n][0]) ++n;
                     for (int r = n; r < kOsdLabelRuns; ++r) if (cb->runs[r][0] != 0.0f || cb->runs[r][3] != 0.0f) return -1;
                     return n;
@@ -927,13 +930,24 @@ LOGIC_MODULE(osd_graph)
                 feed(476, 511);
                 const int a1 = draw(sh, 7.12, &wl);
                 feed(512, 560);
-                const int a2 = draw(sh, 7.80, &wl);
+                const int a2 = draw(sh, 7.80, &wl); const float w2 = bw();
                 const bool okA = a0 == 4 && a1 == 6 && a2 == 7 && statsY > cb->box[1];
-                const bool okB = r0 == 7 && r1 == 7 && rN == 7 && wL > wN && wK == wL && wR == nR.box[2] - nR.box[0] && wR < wK && a0 == 4;
-                wchar_t gb[220]; swprintf(gb, 220, L"runs before %d %d %d; after Reset 0 frames %d, 0.5 s %d, first bucket %d; widths long %.2f kept %.2f natural %.2f after Reset %.2f; builds %u",
-                                          r0, r1, rN, a0, a1, a2, wL, wK, wN, wR, st.builds);
+                // OSD-M6: wider stats NUMBERS then narrower ones under the latch: a 10-frame gap (one hitch: "! 1") widens the box;
+                // 6 s later the hitch has left the 5 s window: the box keeps the wide width, the unlatched box is narrower again.
+                // Then a 600 px output: the size change clears the latch, the box stays inside, the too-wide stats run alone is left out
+                feed(561, 600); feed(611, 720);
+                const int h0 = draw(sh, 10.0, &wl); const float wH = bw();
+                feed(721, 1160);
+                const int h1 = draw(sh, 16.1, &wl); const float wHk = bw();
+                const int h2 = draw(sh, 16.1, nullptr); const float wHn = bw();
+                const int n6 = draw(sh, 16.1, &wl, 600u);
+                const bool okB = r0 == 7 && r1 == 7 && rN == 7 && wL > wN && wK == wL && wR == nR.box[2] - nR.box[0] && wR < wK && a0 == 4
+                                 && h0 == 7 && h1 == 7 && h2 == 7 && wH > w2 && wHk == wH && wHn < wH && n6 == 6 && cb->box[0] >= 0.0f && cb->box[2] <= 600.0f;
+                wchar_t gb[300]; swprintf(gb, 300, L"runs before %d %d %d; after Reset 0 frames %d, 0.5 s %d, first bucket %d; widths long %.2f kept %.2f natural %.2f after Reset %.2f; "
+                                          L"numbers: before %.2f hitch %.2f later kept %.2f natural %.2f; 600 px runs %d box right %.1f; builds %u",
+                                          r0, r1, rN, a0, a1, a2, wL, wK, wN, wR, w2, wH, wHk, wHn, n6, cb->box[2], st.builds);
                 check(okA, L"G9 (a) after a Reset the stacked box keeps its stats line and axis labels: 4 runs with no frames, 6 before the first 1 s bucket closes, 7 after", gb);
-                check(okB, L"G9 (b) width latch + stack cache together: a shorter line keeps the long box width, the Reset clears it (natural width for the new numbers), label runs present", gb);
+                check(okB, L"G9 (b) width latch + stack cache together: a shorter line or narrower stats numbers keep the wide box, the Reset and a size change clear it, label runs present", gb);
             }
         }
     }
