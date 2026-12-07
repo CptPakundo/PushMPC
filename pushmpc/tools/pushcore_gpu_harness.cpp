@@ -30,6 +30,7 @@
 // --start defaults to 1752 s (clip A's motion scene): a shorter clip needs --start 0, else "no first frame".
 // Live HUD Lock's fidelity test (synthetic only: real content has no ground truth):
 // --hudlock 0|1|2: PushCoreSettings.hudLock (settings route); the HUD LOCK line reports its state and what it found
+// --implpick W: PushCoreSettings.implPick + PUSHCORE_EXT_IMPL_PICK (4 bits per slot, PUSHCORE_IMPL_*_SHIFT); --holdflags N: holdFlags
 // --scene logo|ticker|translucent|noise|null|slowpan|startmove: with synthetic:WxH, a textured background that pans under
 //   static overlays composited before the NV12 conversion, as broadcast video has them (HudScene below); mask.raw = the
 //   overlay's pixels (uint32 width, height, then one byte per pixel, 1 = overlay)
@@ -417,6 +418,8 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--subtitles") { useSettings = true; ps.subtitleHold = _wtoi(v.c_str()); continue; }
         if (k == L"--held") { useSettings = true; ps.heldFrames = _wtoi(v.c_str()); continue; }
         if (k == L"--hudlock") { useSettings = true; ps.hudLock = _wtoi(v.c_str()); continue; }
+        if (k == L"--implpick") { useSettings = true; ps.implPick = uint32_t(std::wcstoul(v.c_str(), nullptr, 0)); ps.extMask |= PUSHCORE_EXT_IMPL_PICK; continue; }
+        if (k == L"--holdflags") { useSettings = true; ps.holdFlags = uint32_t(std::wcstoul(v.c_str(), nullptr, 0)); continue; }   // PUSHCORE_HOLD_* (signs 4 needs --held 1)
         if (k == L"--scene") { if (!hud.set(utf8(v))) { std::cout << "unknown scene " << utf8(v) << "\n"; return 2; } hudWanted = true; continue; }
         if (k == L"--fine") { fine = uint32_t(std::clamp(_wtoi(v.c_str()), 1, 16)); continue; }
         if (k == L"--dump") { dumpFrom = _wtoi64(v.c_str()); continue; }
@@ -689,8 +692,8 @@ int wmain(int argc, wchar_t** argv) {
                                      "guards 3, HUD 1, denoise 1)\n", ps.extMask);
         }
         cfg.settings = &ps; cfg.dataDir = L""; cfg.sr = cfg.fg = cfg.multiplier = -1;
-        std::cout << std::format("settings: backend {} x{} quality/tier {} SR {} (method {}, level {}) cut guard {} subtitle hold {} hud lock {}\n", ps.fgBackend, ps.multiplier,
-                                 ps.vfgQuality, ps.sr, ps.srMethod, ps.srQuality, ps.cutGuard, ps.subtitleHold, ps.hudLock);
+        std::cout << std::format("settings: backend {} x{} quality/tier {} SR {} (method {}, level {}) cut guard {} subtitle hold {} hud lock {} impl pick {:#x} hold flags {:#x}\n", ps.fgBackend,
+                                 ps.multiplier, ps.vfgQuality, ps.sr, ps.srMethod, ps.srQuality, ps.cutGuard, ps.subtitleHold, ps.hudLock, ps.implPick, ps.holdFlags);
         if (ps.nr)
             std::cout << std::format("settings: NR on tone {} structure {}{}\n", ps.nrTone, ps.nrStructure, (ps.extMask & PUSHCORE_EXT_NR_DIALS)
                 ? std::format(" dials intensity {} skin {} style {} mask {} residual {} temporal {} size {} model {}", ps.nrIntensity, ps.nrSkin, ps.nrStyle,
