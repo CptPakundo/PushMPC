@@ -76,6 +76,7 @@
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
 #include <VersionHelpers.h>
 #include <IVideoRenderer.h>   // MPC Video Renderer's settings interface (live HDR settings)
+#include "../../platform/renderer/mpcvr.h"   // MPC Video Renderer adapter: identity, proven layouts, session-only settings
 #include <sstream>
 // LAV Video's settings interface (LAVFilters' include/LAVVideoSettings.h, GPL-2.0-or-later): the double-rate
 // deinterlacer for a file measured interlaced. The header comes from the pinned LAVFilters tag at configure time
@@ -2398,7 +2399,7 @@ public:
             StopThreads(); StopWatcher(); StopAuto(); StopContent(); CloseCore(); m_openStarted = false; m_openDeferred = false; m_mode = Mode::None; m_bitrateProbed = false;
             LavRestore();   // LAV's deinterlacer back to the user's settings
         }
-        if (dir == PINDIR_OUTPUT) { Out()->ours = nullptr; m_down.Reset(); }
+        if (dir == PINDIR_OUTPUT) { m_rendererVp.End(); Out()->ours = nullptr; m_down.Reset(); }   // the renderer's VP back as the user had it
         return S_OK;
     }
     HRESULT DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* req) override
@@ -2879,6 +2880,7 @@ private:
     void FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw);
     void OsdBrief() { m_osdUntilMs = QpcMs(Qpc()) + 3000.0; }
     void ApplyMpcVrLive(DWORD nits);
+    pm::mpcvr::VpSession<Settings_t, ComPtr<IVideoRenderer>> m_rendererVp;   // its video processor off for our format, this session
     ComPtr<ID3D11Buffer> m_cbSrc, m_cbDv, m_cbDvx;   // m_cbDvx: the exact Dolby Vision P5 reshaping (b4)
     void SetDvConstants(ID3D11DeviceContext* def);
     HRESULT EnsureScratch(P010Scratch& s, UINT w, UINT h);
@@ -3881,37 +3883,13 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
     }
     def->UpdateSubresource(m_cbOsd.Get(), 0, nullptr, &o, 0, 0);
 }
-// MPC Video Renderer's HDR settings at once, through its own settings interface (IVideoRenderer::SetSettings applies
-// them to the running video processor); only when the running MPC-VR is the 0.11.2 release whose Settings_t layout this
-// build knows. Otherwise the registry values apply from its next start.
+// MPC Video Renderer's HDR settings at once, through its own settings interface (platform/renderer/mpcvr.h: only builds
+// whose Settings_t layout is proven); otherwise the registry values apply from its next start
 void CPushMpcFilter::ApplyMpcVrLive(DWORD nits)
 {
-    IPin* to = m_pOutput ? m_pOutput->GetConnected() : nullptr;
-    if (!to) return;
-    PIN_INFO pi{};
-    if (FAILED(to->QueryPinInfo(&pi)) || !pi.pFilter) return;
-    ComPtr<IBaseFilter> f; f.Attach(pi.pFilter);
     ComPtr<IVideoRenderer> vr;
-    if (FAILED(f.As(&vr)) || !vr) return;
-    HMODULE mod = nullptr; wchar_t path[MAX_PATH] = {};
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, *reinterpret_cast<LPCWSTR*>(f.Get()), &mod) || !GetModuleFileNameW(mod, path, MAX_PATH)) return;
-    {   // round 2 (C5): another renderer that answers for MPC-VR's interface (early FrankyRenderer builds reused its CLSID)
-        // must not get MPC-VR's Settings_t: only a module named MpcVideoRenderer*.ax (MPC-HC's, MPC-BE's or a standalone copy)
-        const wchar_t* base = wcsrchr(path, L'\\'); base = base ? base + 1 : path;
-        if (_wcsnicmp(base, L"MpcVideoRenderer", 16) != 0) { LogW(std::wstring(L"the renderer module is not MPC Video Renderer (") + base + L"): its settings are not changed live"); return; }
-    }
-    DWORD h = 0; const DWORD sz = GetFileVersionInfoSizeW(path, &h);
-    std::vector<BYTE> vi(sz);
-    VS_FIXEDFILEINFO* ffi = nullptr; UINT len = 0;
-    if (!sz || !GetFileVersionInfoW(path, 0, sz, vi.data()) || !VerQueryValueW(vi.data(), L"\\", (void**)&ffi, &len) || !ffi) return;
-    const UINT major = HIWORD(ffi->dwFileVersionMS), minor = LOWORD(ffi->dwFileVersionMS), build = HIWORD(ffi->dwFileVersionLS);
-    if (major != 0 || minor != 11 || build != 2) { Log(std::format("MPC Video Renderer {}.{}.{}: its settings apply from its next start (live only for 0.11.2)", major, minor, build)); return; }
-    Settings_t st;
-    vr->GetSettings(st);
-    if (st.bHdrLocalToneMapping && st.iHdrLocalToneMappingType == 7 && DWORD(st.iHdrDisplayMaxNits) == nits) return;
-    st.bHdrLocalToneMapping = true; st.iHdrLocalToneMappingType = 7; st.iHdrDisplayMaxNits = int(nits);
-    vr->SetSettings(st);
-    Log(std::format("MPC Video Renderer HDR settings applied live (IVideoRenderer::SetSettings): local tone mapping Spline, {} cd/m2", nits));
+    if (!m_down || FAILED(m_down.As(&vr))) return;
+    if (const std::string note = pm::mpcvr::ApplyHdrToneMap<Settings_t>(vr, pm::mpcvr::Identify(m_down.Get()), int(nits)); !note.empty()) Log(note);
 }
 // two compute passes (luma at full size, chroma at half size) into the scratch, then one copy into the sample
 void CPushMpcFilter::DispatchP010(ID3D11DeviceContext* def, CD3D11Sample* s, P010Scratch& scr, bool fromRgb, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, bool sdrIn, bool srcSdr)
@@ -4132,6 +4110,9 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
           m_hlgOut = hdr && hdrFmt && m_inCtrl && ex2.VideoTransferFunction == kTransHLG;
           m_sceneCll = hdr && hdrFmt && !m_display.hdr;
           if (m_display.hdr) ConfigureMpcVr(); }
+        if (ComPtr<IVideoRenderer> vr; m_down && SUCCEEDED(m_down.As(&vr)) && pm::vrr::RendererVpOff(m_cfg.user.vrr == pm::VrrMode::Off,
+                m_display.vrr || m_display.vrrCapable ? pm::vrr::Tri::Yes : m_display.vrrKnown ? pm::vrr::Tri::No : pm::vrr::Tri::Unknown))   // the renderer's VP off for our format, this session
+            Log(std::string("MPC Video Renderer video processor: ") + pm::mpcvr::VpResultText(m_rendererVp.Begin(vr, pm::mpcvr::Identify(m_down.Get()), pm::vrr::VpSwitchFor(m_pOutput->CurrentMediaType().subtype.Data1))));
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
             m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; m_appliedDisplay = m_display; m_appliedFps = SourceInfo().fps;
