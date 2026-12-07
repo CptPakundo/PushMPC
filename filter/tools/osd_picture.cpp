@@ -4,7 +4,7 @@
 // 0.93). No window. Versions shown are read from files (scripts/engine-pin.json for the engine, the DLSS-G / NGX VSR DLL's file
 // version, the adapter's driver), never typed in; an unreadable one shows the name alone.
 //   osd_picture <out.png> <width> <height> <change 0|1> [dlssg dll] [vsr dll] [unused] [runtime manifest] [detail 0|1|2]
-//               [still.png of width x height, or -] [proof line 0|1] [corner 0|1] [graph seq 0|1|2|4] [--gpu=<PushMpcFilter.cpp>]
+//               [still.png of width x height, or -] [proof line 0|1] [corner 0|1] [graph seq 0|1|2|4] [--gpu=<PushMpcHlsl.h>]
 // P882 --gpu: ALSO renders the REAL shader offscreen (kHlsl read from the given source between the filter's markers, compiled as
 // the filter compiles it: D3DCompile "pushmpcfilter", no defines, OPTIMIZATION_LEVEL3; VS + PS_RGB; cbuffer O by the filter's own
 // OsdCbFill; t3 from OsdGraphGpuCols; adapter 0, WARP fallback; offscreen texture, no window / swap chain), writes <out>-gpu.png,
@@ -93,7 +93,7 @@ static bool LoadPng(const std::wstring& path, std::vector<uint8_t>& bgr, UINT w,
     return ok;
 }
 
-// P882: the REAL PS_RGB offscreen. src = PushMpcFilter.cpp (kHlsl between the filter's markers, as hlsl_check.py); bg = the BGR
+// P882: the REAL PS_RGB offscreen. src = PushMpcHlsl.h (kHlsl between its markers, as hlsl_check.py); bg = the BGR
 // picture under the box (w x h), out = the BGR result; t3 = the graph columns or nullptr (unbound, as the live filter today).
 using Microsoft::WRL::ComPtr;
 static bool GpuRender(const std::wstring& src, const OsdCb& cb, const std::vector<uint8_t>& atlas, int aw, const std::vector<OsdGraphGpuCol>* t3,
