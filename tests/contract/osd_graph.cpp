@@ -830,15 +830,15 @@ LOGIC_MODULE(osd_graph)
                 }
                 float adv[kOsdAtlasGlyphs][2] = {};
                 for (auto& a : adv) { a[0] = 0.0f; a[1] = 12.0f; }
-                const OsdLayout ls = OsdLayoutFor({ L"head", L"row" }, adv, 48.0f, 1920, 1080, false, OsdGraphStackH(1080), 0.0f, true);
                 const int64_t n0 = qe + std::llround(5.5 * F7);
+                const auto snap = lv->ring.Snapshot(lv->base.load());
+                const OsdPaceStats pd = OsdPaceStatsFor(snap, n0, F7);   // OSD-M5: the box as wide as this stats line
+                const OsdLayout ls = OsdLayoutFor({ L"head", L"row" }, adv, 48.0f, 1920, 1080, false, OsdGraphStackH(1080), OsdStatsMinW(pd, adv, 48.0f, 1920, 1080), true);
                 OsdStackSnap c;
                 auto bytes = [](const std::vector<OsdGraphGpuCol>& v) { return std::string(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(OsdGraphGpuCol)); };
                 OsdStackSnapFor(c, *lv, n0, F7, ls.graphA, ls.stackBot, 1080);
                 const std::string b1 = bytes(c.t3); const unsigned k1 = c.builds;
                 const OsdPaceStats p1 = c.pace;
-                const auto snap = lv->ring.Snapshot(lv->base.load());
-                const OsdPaceStats pd = OsdPaceStatsFor(snap, n0, F7);
                 const OsdGraphBuiltFrm fd = OsdGraphBuildFrm(snap, n0, F7, ls.graphA, 1080);
                 const OsdGraphBuiltSec sd = OsdGraphBuildSec(lv->Seconds(), ls.stackBot, 1080, true);   // G10: the stack's baseline
                 std::vector<OsdGraphGpuCol> td = fd.t3; td.insert(td.end(), sd.t3.begin(), sd.t3.end());
