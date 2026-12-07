@@ -342,6 +342,16 @@ static void TestVulkanHost(const pmeng_api* api, uint32_t fmt, const char* name,
 }
 
 #ifdef _WIN32
+// The D3D11 tests' input: an NV12 texture as FFmpeg's hwupload pool makes it (no bind flags: WARP refuses NV12 arrays with
+// shader binding); an array of `slices` when the adapter allows, else one slice. Returns the slice count, 0 = no NV12 here.
+static UINT NewNV12(ID3D11Device* dev, UINT W, UINT H, UINT slices, ComPtr<ID3D11Texture2D>& in)
+{
+    D3D11_TEXTURE2D_DESC td = {}; td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = slices; td.Format = DXGI_FORMAT_NV12;
+    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+    if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &in))) return slices;
+    td.ArraySize = 1;   // some drivers: no NV12 arrays
+    return SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &in)) ? 1 : 0;
+}
 static void TestD3D11(const pmeng_api* api)
 {
     ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx;
@@ -368,17 +378,13 @@ static void TestD3D11(const pmeng_api* api)
     const uint32_t k = out.multiplier;
     CHECK(k == 2, "d3d11: multiplier %u, expected 2 (force_multiplier)", k);
 
-    D3D11_TEXTURE2D_DESC td = {}; td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 4; td.Format = DXGI_FORMAT_NV12;
-    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = 0;   // as FFmpeg's hwupload pool (WARP refuses NV12 arrays with shader binding)
     ComPtr<ID3D11Texture2D> in;
-    hr = dev->CreateTexture2D(&td, nullptr, &in);
-    if (FAILED(hr)) { td.ArraySize = 1; hr = dev->CreateTexture2D(&td, nullptr, &in); }   // some drivers: no NV12 arrays
-    if (FAILED(hr)) {
+    const UINT slices = NewNV12(dev.Get(), W, H, 4, in);
+    if (!slices) {
         UINT fs = 0; dev->CheckFormatSupport(DXGI_FORMAT_NV12, &fs);
-        std::printf("d3d11: SKIP, this adapter cannot create NV12 textures (0x%08lx, format support 0x%x): the D3D11 path is checked through FFmpeg instead\n", hr, fs);
+        std::printf("d3d11: SKIP, this adapter cannot create NV12 textures (format support 0x%x): the D3D11 path is checked through FFmpeg instead\n", fs);
         api->close(h); return;
     }
-    const UINT slices = td.ArraySize;
     D3D11_TEXTURE2D_DESC od = {}; od.Width = out.width; od.Height = out.height; od.MipLevels = 1; od.ArraySize = 1; od.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     od.SampleDesc.Count = 1; od.Usage = D3D11_USAGE_DEFAULT; od.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     D3D11_TEXTURE2D_DESC sd = od; sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -505,6 +511,63 @@ static int Count(const std::string& t, const char* needle)
     for (size_t at = t.find(needle); at != std::string::npos; at = t.find(needle, at + 1)) ++n;
     return n;
 }
+// pmeng minor 6: the frame's HDR10 static metadata reaches pushcore's stream info through the first-frame correction
+// (d3d11_backend.cpp): one reopen when it differs from the open; mpv's per-seek re-creation reuses the cache (no reopen);
+// a stream without it is 0, never the cached stream's. Read from the stub's open log; one table, one open per row.
+static void TestD3D11StaticMeta(const pmeng_api* api)
+{
+    char logPath[MAX_PATH] = {}, tmp[MAX_PATH] = {};
+    GetTempPathA(MAX_PATH, tmp); GetTempFileNameA(tmp, "pms", 0, logPath);
+    _putenv_s("PUSHCORE_STUB_LOG", logPath);
+    ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx;
+    D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1 };
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+    CHECK(SUCCEEDED(hr), "static meta: WARP device: 0x%08lx", hr);
+    if (FAILED(hr)) return;
+    ComPtr<ID3D10Multithread> mt; if (SUCCEEDED(ctx.As(&mt))) mt->SetMultithreadProtected(TRUE);
+    const UINT W = 192, H = 108;
+    ComPtr<ID3D11Texture2D> in;
+    if (!NewNV12(dev.Get(), W, H, 1, in)) { std::printf("static meta: SKIP (no NV12 textures on this adapter)\n"); return; }
+    // the stub's pushcore_open lines: "open <n> ..." at a line start (routeState/routeAdopt/routeReset lines also contain "open ")
+    auto opens = [](const std::string& t, size_t* last) {
+        int n = 0;
+        for (size_t at = 0; at < t.size(); at = t.find('\n', at) + 1) {
+            if (t.compare(at, 5, "open ") == 0 && at + 5 < t.size() && t[at + 5] >= '0' && t[at + 5] <= '9') { ++n; if (last) *last = at; }
+            if (t.find('\n', at) == std::string::npos) break;
+        }
+        return n;
+    };
+    pmeng_device pd{}; pd.struct_size = sizeof(pd); pd.mem = PMENG_MEM_D3D11; pd.d3d11_device = dev.Get();
+    const std::string opts = std::string("core_dir=") + PME_STUB_DIR + "\npmeng_minor=6\nsharper=off\ndisplay_fps=48\nforce_multiplier=2\n";
+    struct Row { const char* what; float m[3]; int reopens; const char* want; } rows[] = {
+        { "HDR10 frame", { 1000, 1000, 774 }, 1, "meta 1000/1000/774" },
+        { "same stream re-created (seek)", { 1000, 1000, 774 }, 0, "meta 1000/1000/774" },
+        { "frame without", { 0, 0, 0 }, 1, "meta 0/0/0" },
+    };
+    for (const Row& r : rows) {
+        pmeng_stream st{}; st.struct_size = sizeof(st); st.width = W; st.height = H; st.fmt = PMENG_FMT_NV12; st.fps_num = 24; st.fps_den = 1;
+        st.range = 1; st.matrix = 1; st.primaries = 1; st.transfer = 1;
+        pmeng_output out{}; out.struct_size = sizeof(out);
+        char err[512] = {};
+        DeleteFileA(logPath);
+        void* h = api->open(&pd, &st, opts.c_str(), &out, err, sizeof(err));
+        CHECK(h, "static meta (%s): open: %s", r.what, err);
+        if (!h) continue;
+        const int atOpen = opens(ReadFile(logPath), nullptr);
+        pmeng_image im{}; im.mem = PMENG_MEM_D3D11; im.fmt = PMENG_FMT_NV12; im.width = W; im.height = H; im.d3d11_texture = in.Get();
+        im.range = 1; im.matrix = 1; im.primaries = 1; im.transfer = 1;
+        im.mastering_peak_nits = r.m[0]; im.max_cll_nits = r.m[1]; im.max_fall_nits = r.m[2];
+        CHECK(api->submit(h, &im, 0, PMENG_SUBMIT_DISCONTINUITY) == PMENG_OK, "static meta (%s): submit: %s", r.what, api->last_error(h));
+        api->close(h);
+        const std::string t = ReadFile(logPath);
+        size_t last = std::string::npos;
+        const int reopens = opens(t, &last) - atOpen;
+        CHECK(reopens == r.reopens, "static meta (%s): %d reopens, expected %d", r.what, reopens, r.reopens);
+        CHECK(last == std::string::npos || t.find(r.want, last) < t.find('\n', last), "static meta (%s): the stream info does not carry '%s': %s", r.what, r.want, t.c_str());
+    }
+    _putenv_s("PUSHCORE_STUB_LOG", "");
+    DeleteFileA(logPath);
+}
 static void TestD3D11Quick(const pmeng_api* api)
 {
     const char* logEnv = std::getenv("PUSHMPC_ENGINE_LOG");
@@ -523,10 +586,8 @@ static void TestD3D11Quick(const pmeng_api* api)
     // sharper=on with upscaler=RTX asks for RTX VSR (the stub reports an RTX 50 class GPU): an NGX stage, so the quick start is
     // wanted (round 20: Auto's own upscaler steps aside at this enlargement, so the test names the upscaler)
     const std::string opts = std::string("core_dir=") + PME_STUB_DIR + "\nsmoother=2\nsharper=on\nupscaler=RTX\ndisplay_fps=48\nforce_multiplier=2\n";
-    D3D11_TEXTURE2D_DESC td = {}; td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_NV12;
-    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
     ComPtr<ID3D11Texture2D> in;
-    if (FAILED(dev->CreateTexture2D(&td, nullptr, &in))) { std::printf("quick: SKIP (no NV12 textures on this adapter)\n"); return; }
+    if (!NewNV12(dev.Get(), W, H, 1, in)) { std::printf("quick: SKIP (no NV12 textures on this adapter)\n"); return; }
     std::vector<uint8_t> nv12(size_t(W) * H * 3 / 2);
 
     struct Run {
@@ -777,10 +838,8 @@ static void TestD3D11RouteGrowth(const pmeng_api* api)
     if (FAILED(hr)) return;
     ComPtr<ID3D10Multithread> mt; if (SUCCEEDED(ctx.As(&mt))) mt->SetMultithreadProtected(TRUE);
     const UINT W = 160, H = 90;
-    D3D11_TEXTURE2D_DESC td = {}; td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_NV12;
-    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
     ComPtr<ID3D11Texture2D> in;
-    if (FAILED(dev->CreateTexture2D(&td, nullptr, &in))) { std::printf("route: SKIP (no NV12 textures on this adapter)\n"); return; }
+    if (!NewNV12(dev.Get(), W, H, 1, in)) { std::printf("route: SKIP (no NV12 textures on this adapter)\n"); return; }
     SetEnv("PUSHCORE_STUB_ROUTE", "0.3 1.0 1.0 0 0");   // 1.3 ms per source frame
     pmeng_device pd{}; pd.struct_size = sizeof(pd); pd.mem = PMENG_MEM_D3D11; pd.d3d11_device = dev.Get();
     pmeng_stream st{}; st.struct_size = sizeof(st); st.width = W; st.height = H; st.fmt = PMENG_FMT_NV12; st.fps_num = 24; st.fps_den = 1;
@@ -1158,6 +1217,7 @@ int main()
     TestD3D11(api);
     TestD3D11Auto(api, false);
     TestD3D11Auto(api, true);
+    TestD3D11StaticMeta(api);
     TestD3D11Quick(api);
     TestD3D11RouteGrowth(api);   // last: the backend's route watch lives for the process
 #endif
