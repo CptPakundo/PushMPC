@@ -20,6 +20,10 @@ set NoDefaultCurrentDirectoryInExePath=
 call "%~dp0build-env.cmd" || exit /b 1
 set "REPO=%PUSHMPC_REPO%"
 if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%REPO%\PushFPS
+rem one build per branch tip (user rule 12-07): with PUSHMPC_TIP_ROOT set, the default tree is <tip root>\<branch, / as ->\core
+rem and a rebuild of the same branch reuses it; tests run only on a tree whose stamp matches (scripts\build-stamp.ps1 -Check)
+if not defined PUSHMPC_BUILD_DIR if defined PUSHMPC_TIP_ROOT for /f "usebackq delims=" %%b in (`git -C "%REPO%" branch --show-current`) do set "_TIPB=%%b"
+if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\core"
 if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%REPO%\build
 set "DEPS=%PUSHMPC_DEPS%"
 set "CORE=%REPO%\pushmpc"
@@ -57,6 +61,12 @@ set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_FIDELITYFX2_ROOT=%SDK_FFX2_ROOT%" "-DVEY
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_CUDA_DRIVER_INCLUDE_DIR=%CUDART_ROOT:\=/%/include" "-DVEYRA_FIDELITYFX_ROOT=%FFX1_ROOT:\=/%""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DVEYRA_ONNXRUNTIME_ROOT=%DEPS:\=/%/pushflow/ort" "-DVEYRA_DIRECTML_ROOT=%DEPS:\=/%/pushflow/dml" "-DVEYRA_ORT_DML_ROOT=%DEPS:\=/%/pushflow""
 set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPUSHMPC_PMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%" -DPMML_REQUIRE_PLUGIN_EPS=ON %DOVI% %VPL%"
+rem the build stamp (branch, content of this tree and the engine tree, SDK pins, options) goes into the version resource
+rem (BuildStamp) through the compared options; <build>\pushmpc\build-stamp.json is written only after a green build
+set PUSHMPC_STAMP=
+for /f "usebackq delims=" %%s in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\build-stamp.ps1" -Id -Build "%PUSHMPC_BUILD_DIR%" -Tree "%REPO%" -Engine "%PUSHMPC_PUSHFPS_SRC%"`) do set "PUSHMPC_STAMP=%%s"
+if not defined PUSHMPC_STAMP (echo build-pushmpc: no build stamp & exit /b 1)
+set "PUSHMPC_CFG=%PUSHMPC_CFG% -DPUSHMPC_BUILD_STAMP=%PUSHMPC_STAMP%"
 rem a new tree: pushcore only, with the options release.yml uses (no PushFPS app, Qt or streaming clients)
 set PUSHMPC_CFG_NEW=
 if exist "%PUSHMPC_BUILD_DIR%\build.ninja" goto :configure
@@ -75,4 +85,6 @@ rem "release": pushmpc_release (pushmpc\CMakeLists.txt), every shader target plu
 set TARGETS=
 for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% pushmpc_release") else (call set "TARGETS=%%TARGETS%% %%~t")
 cmake --build "%PUSHMPC_BUILD_DIR%" --target %TARGETS% %PUSHMPC_PARALLEL% || exit /b 1
+move /y "%PUSHMPC_BUILD_DIR%\build-stamp.pending.json" "%PUSHMPC_BUILD_DIR%\pushmpc\build-stamp.json" >nul || exit /b 1
+echo build-pushmpc: stamp %PUSHMPC_STAMP%
 if defined PUSHMPC_TEST_COPY if exist "%PUSHMPC_BUILD_DIR%\pushmpc\pushcore.dll" xcopy /d /y "%PUSHMPC_BUILD_DIR%\pushmpc\pushcore.dll" "%PUSHMPC_TEST_COPY%\" >nul
