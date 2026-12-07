@@ -1163,8 +1163,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     {
         const char* srNames[] = {"RTX VSR", "FSR", "NIS", "XeSS", "Intel VSR", "RTX VSR through ZLUDA", "anime upscaler", "plain resize"};
-        std::cout << std::format("METHOD frame generation {} (fallback {}: {}), upscaler {} ({})\n", s.fgBackend, s.fgFallback, s.fgNote, s.srMethod,
-                                 s.srMethod < std::size(srNames) ? srNames[s.srMethod] : "?");
+        std::cout << std::format("METHOD frame generation {} (fallback {}: {}), upscaler {} ({}), picks run {:#x}\n", s.fgBackend, s.fgFallback, s.fgNote, s.srMethod,
+                                 s.srMethod < std::size(srNames) ? srNames[s.srMethod] : "?", s.implRun);
     }
     if (useSettings && ps.hudLock)
         std::cout << std::format("HUD LOCK asked {} state {} (0 off, 1 composing, 2 unavailable, 3 not in this graph, 4 Auto: counting, not composing); "
