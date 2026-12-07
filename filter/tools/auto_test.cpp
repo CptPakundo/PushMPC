@@ -30,12 +30,15 @@ using namespace pm;
 // W3c: with the default 1 MB stack the run stopped with a stack overflow (0xC00000FD) once Source grew by one field; with 8 MB
 // it passes (cause not pinned down). Set here, so every build line (CMake, the CI workflows' cl lines, local scripts) gets it
 #pragma comment(linker, "/STACK:8388608")
+// every printed verdict ([PASS]/[FAIL]) goes through Tally: the exit code counts every failing row, whatever section it is in
+static int g_failed = 0;
+static bool Tally(bool ok) { g_failed += ok ? 0 : 1; return ok; }
 // W3c: Neural Rendering Auto's hand-drawn switch-off lands at the next scene cut (NrCutHold -> Source::nrCut -> Decide), Balanced.
 // Its own non-inlined function: its locals stay out of main's frame. Returns the number of failed rows.
 static __declspec(noinline) int W3cCutHoldRows(const Source& low1080, const Display& d60)
 {
     int fails = 0;
-    auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+    auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
     // W3c-2: the filter's apply-now rule (NrCutDue): due only while released (2) with NR still running
     check(NrCutDue(2, true) && !NrCutDue(2, false) && !NrCutDue(1, true) && !NrCutDue(0, true) && !NrCutDue(0, false),
           L"NR cut hold: switch-off due only released + NR still running (W3c-2)");
@@ -269,7 +272,7 @@ int main()
         std::wstring rest = r; for (size_t p; (p = rest.find(repo)) != std::wstring::npos;) rest.erase(p, repo.size());
         wprintf(L"  repository URL kept %zu of 2 (case-insensitive match restores the canonical spelling), user name outside it %ls, profile %ls  [%ls]\n",
                 keptN, rest.find(user) != std::wstring::npos ? L"LEFT" : L"gone", r.find(prof) != std::wstring::npos ? L"LEFT" : L"gone",
-                keptN == 2 && rest.find(user) == std::wstring::npos && r.find(prof) == std::wstring::npos ? L"PASS" : L"FAIL");
+                Tally(keptN == 2 && rest.find(user) == std::wstring::npos && r.find(prof) == std::wstring::npos) ? L"PASS" : L"FAIL");
     }
 
     // round 2: the host player from the exe name (MPC-BE support; window class and reopen per host)
@@ -278,7 +281,7 @@ int main()
                         HostFromExe(L"PotPlayerMini64.exe") == Host::PotPlayer && HostFromExe(L"auto_test.exe") == Host::Other &&
                         wcscmp(HostWindowClass(Host::MpcBe), L"MPC-BE") == 0 && wcscmp(HostWindowClass(Host::MpcHc), L"MediaPlayerClassicW") == 0 &&
                         HostCanReopen(Host::MpcBe) && !HostCanReopen(Host::PotPlayer) && HostWindowClass(Host::Other) == nullptr;
-        wprintf(L"\n[host player] mpc-hc64 / MPC-BE64 / PotPlayerMini64 / other, window classes, reopen  [%ls]; this process: %ls\n", ok ? L"PASS" : L"FAIL", HostName());
+        wprintf(L"\n[host player] mpc-hc64 / MPC-BE64 / PotPlayerMini64 / other, window classes, reopen  [%ls]; this process: %ls\n", Tally(ok) ? L"PASS" : L"FAIL", HostName());
     }
     // P264: a content class drives a mid-play plan change only once settled (pm::ContentSettleGate): replayed window traces
     {
@@ -304,32 +307,32 @@ int main()
         std::vector<Seg> pkaModel = pkaCues; for (Seg& s : pkaModel) s.img = 0.95f;   // the image model reads drawn throughout
         const Out a = run(pkaCues, 0, -1), b = run(pkaModel, 0, -1);
         const bool okA = a.plan == 2 && a.changes == 1, okB = b.plan == 2 && b.changes == 1;
-        wprintf(L"\n[content settle] pk-a flips, cues only: plan ends drawn after %d change(s) (first at %.1f s), the 12 s false \"not drawn\" withheld  [%ls]\n", a.changes, a.firstT, okA ? L"PASS" : L"FAIL");
-        wprintf(L"[content settle] pk-a flips, image model reads drawn: plan ends drawn after %d change(s) (first at %.1f s)  [%ls]\n", b.changes, b.firstT, okB ? L"PASS" : L"FAIL");
+        wprintf(L"\n[content settle] pk-a flips, cues only: plan ends drawn after %d change(s) (first at %.1f s), the 12 s false \"not drawn\" withheld  [%ls]\n", a.changes, a.firstT, Tally(okA) ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] pk-a flips, image model reads drawn: plan ends drawn after %d change(s) (first at %.1f s)  [%ls]\n", b.changes, b.firstT, Tally(okB) ? L"PASS" : L"FAIL");
         // 3D CG animation (clip A, P257): a drawn reading at 92 % for 14 s that the settle gate must not act on (3D CG is in the not-drawn class)
         const std::vector<Seg> cgCues = { {0, 14, 0.92f, -1}, {14, 30, 0.05f, -1} }, cgModel = { {0, 14, 0.92f, 0.05f}, {14, 30, 0.05f, 0.03f} };
         const Out c = run(cgCues, 6, -1), d = run(cgModel, 0, -1), e = run(cgCues, 0, -1);
         const bool okC = c.changes == 0 && c.plan == 6, okD = d.plan != 2 && d.changes <= 1;
-        wprintf(L"[content settle] 3D CG animation (clip A) drawn reading 92 %% for 14 s, mid-play, cues only: withheld (20 s needed), %d change(s)  [%ls]\n", c.changes, okC ? L"PASS" : L"FAIL");
-        wprintf(L"[content settle] 3D CG animation (clip A) drawn reading 92 %% for 14 s, first decision, image model disagrees: never drawn (plan key %d)  [%ls]\n", d.plan, okD ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] 3D CG animation (clip A) drawn reading 92 %% for 14 s, mid-play, cues only: withheld (20 s needed), %d change(s)  [%ls]\n", c.changes, Tally(okC) ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] 3D CG animation (clip A) drawn reading 92 %% for 14 s, first decision, image model disagrees: never drawn (plan key %d)  [%ls]\n", d.plan, Tally(okD) ? L"PASS" : L"FAIL");
         wprintf(L"[content settle] (known gap) 3D CG animation (clip A) drawn reading, first decision, cues only: plan took drawn at %.1f s, ended key %d (5 s rule kept)\n", e.firstT, e.plan);
         // real changes still pass: cues only after 20 s, with the image model agreeing after 10 s
         const Out f = run({ {0, 30, 0.95f, -1} }, 6, -1), h = run({ {0, 30, 0.95f, 0.9f} }, 6, -1);
         const bool okF = f.changes == 1 && f.firstT >= kContentSettleCuesSec - 1 && f.firstT <= kContentSettleCuesSec + 3;
         const bool okH = h.changes == 1 && h.firstT >= kContentSettleModelSec - 1 && h.firstT <= kContentSettleModelSec + 3;
-        wprintf(L"[content settle] real change to drawn mid-play: cues only at %.1f s, image model agreeing at %.1f s  [%ls]\n", f.firstT, h.firstT, okF && okH ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] real change to drawn mid-play: cues only at %.1f s, image model agreeing at %.1f s  [%ls]\n", f.firstT, h.firstT, Tally(okF && okH) ? L"PASS" : L"FAIL");
         // a mixed span (3 of 10 windows against) is not settled; measuring has nothing to settle
         ContentSettleGate g;
         for (int i = 0; i < 10; ++i) g.Push(2, i % 3 == 0 ? 0.2f : 0.9f, -1);
         const bool mixed = !g.Evaluate(true).settled && g.Evaluate(true).share < kContentSettleShare;
         ContentSettleGate m; for (int i = 0; i < 20; ++i) m.Push(0, 0.5f, -1);
-        wprintf(L"[content settle] mixed votes (share %.0f %%) withheld; measuring never settles  [%ls]\n", 100.0 * g.Evaluate(true).share, mixed && !m.Evaluate(true).settled ? L"PASS" : L"FAIL");
+        wprintf(L"[content settle] mixed votes (share %.0f %%) withheld; measuring never settles  [%ls]\n", 100.0 * g.Evaluate(true).share, Tally(mixed && !m.Evaluate(true).settled) ? L"PASS" : L"FAIL");
     }
     // ---- T5b vendor paths: weak-GPU cold start, the measured card factor, the unlock gates
     wprintf(L"\n[vendor paths] T5b\n");
     {
         int fails = 0;
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         // weak GPUs: FSR FG on the cold start, then the speed test decides
         check(IsWeakGpu(kGtx, L"GTX 1060") && IsWeakGpu(kRdna1, L"RX 5700") && IsWeakGpu(kIntel, L"Intel(R) Iris(R) Xe Graphics") && IsWeakGpu(kOtherGpu, L"Qualcomm(R) Adreno(TM) X1-85 GPU")
@@ -2016,7 +2019,7 @@ int main()
     wprintf(L"\n[intel video] G10\n");
     {
         int fails = 0;
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
+        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); fails += ok ? 0 : 1; };
         const Source film{ 1920, 1080, 23.976, false, 0.5 };
         Costs cold; cold.card = 6.0;
         Gpu arc = Family(kIntel, L"Intel(R) Arc(TM) B580 Graphics"); arc.available |= 1u << kCapXefg;
@@ -2245,7 +2248,7 @@ int main()
     int learnFails = 0;
     {
         auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-96ls [%ls]  %ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.c_str());
+            wprintf(L"  %-96ls [%ls]  %ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.c_str());
             if (!ok) ++learnFails;
         };
         const Gpu g5090 = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
@@ -2436,7 +2439,7 @@ int main()
     {
         wprintf(L"\n[round 6: route cost, admission and the hold compose]\n");
         auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); routeFails += ok ? 0 : 1; };
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); routeFails += ok ? 0 : 1; };
         // RouteMeanMs: median per event x the share of frames it runs on; nothing measured = 0
         RouteCost none;
         check(RouteMeanMs(none) == 0.0, L"route cost: nothing measured adds nothing");
@@ -4580,7 +4583,7 @@ int main()
     {
         wprintf(L"\n[P71: seek warm-up, Deliver lead per display, VFR late rule]\n");
         auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p71Fails += ok ? 0 : 1; };
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p71Fails += ok ? 0 : 1; };
         // R2, seek storm: 20 seeks while playing a 4K VFG High 3X stream (the Veyra 2.2.3 numbers: a cold group 74-80 ms,
         // 39 ms steady), 12 pairs between seeks (0.5 s at 23.976). pushcore's cost window (the p95 of what it keeps) with
         // the cold groups kept out (cold_groups.h) and without (the mutation, the rule before P71).
@@ -5158,7 +5161,7 @@ int main()
     {
         wprintf(L"\n[P583: FG tier hold, lateral trades, route arm/disarm dwell]\n");
         auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p583Fails += ok ? 0 : 1; };
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p583Fails += ok ? 0 : 1; };
         // truth table: lateral = FG quality and VSR level move opposite ways
         check(LateralTrade(1, 0, 3, 4) && LateralTrade(0, 1, 4, 3) && !LateralTrade(1, 1, 3, 4) && !LateralTrade(1, 0, 3, 3) && !LateralTrade(1, 2, 3, 4) && !LateralTrade(1, 0, 4, 3) && !LateralTrade(1, 1, 3, 3),
               L"P583 lateral truth table: q1L3<->q0L4 lateral; one-sided or both-same-way moves are not");
@@ -5253,7 +5256,7 @@ int main()
     {
         wprintf(L"\n[P591: FG rung list (fast -> half-step -> 2X -> none), half-step cap, late-load per rung]\n");
         auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p591Fails += ok ? 0 : 1; };
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p591Fails += ok ? 0 : 1; };
         auto walk = [](RungAvail a, bool up, LadderPos from) {
             std::wstring s = std::to_wstring(LadderRank(from));
             for (int i = 0; i < 6; ++i) { const LadderPos n = up ? LadderUpList(from, a) : LadderDownList(from, a); if (n == from) break; from = n; s += L">" + std::to_wstring(LadderRank(from)); }
@@ -5306,7 +5309,7 @@ int main()
     {
         wprintf(L"\n[P597: rung 2 loaded keeps the running tier (B), true-cost VSR fill, autoCap under the ladder]\n");
         auto check = [&](bool ok, const std::wstring& what, const std::wstring& detail = L"") {
-            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p597Fails += ok ? 0 : 1; };
+            wprintf(L"  %-74ls [%ls]%ls%ls\n", what.c_str(), Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); p597Fails += ok ? 0 : 1; };
         const Source src{ 1920, 1080, 29.97, false, 0.5 };
         Display d; d.refreshHz = 240; d.width = 3840; d.height = 2160;
         const Gpu g = Family(kRtx50, L"NVIDIA GeForce RTX 5090");
@@ -5731,7 +5734,7 @@ int main()
     // ---- VRR2: the probe rows that need the filter (the pure NVIDIA policy rows: logic_test module "vrr", tests/contract/vrr.cpp) ----
     int vrrFails = 0;
     {
-        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
+        auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, Tally(ok) ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
         // ---- VRR-R2: the Windows portable routes' probe decided through pm::vrr (D1 window, D2 capability, D4 vendor) ----
         {
             using namespace pm::vrr;
@@ -5788,5 +5791,6 @@ int main()
     }
     Display real = QueryDisplay(PlayerWindow());
     wprintf(L"this machine's primary display: %ls %.3f Hz %ux%u HDR %d VRR %d (%ls)\n", real.name.c_str(), real.refreshHz, real.width, real.height, real.hdr, real.vrr, real.vrrHow.c_str());
-    return learnFails || routeFails || p71Fails || p583Fails || p591Fails || p597Fails || vrrFails ? 1 : 0;
+    wprintf(L"auto_test: %d failed\n", g_failed);
+    return g_failed ? 1 : 0;
 }
