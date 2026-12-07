@@ -2369,6 +2369,15 @@ function Test-CatalogEpPresent([string]$dir, [string]$ep) {
     try { $lib = (Get-Content -LiteralPath $j -Raw | ConvertFrom-Json).library; return [bool]($lib -and (Test-Path -LiteralPath $lib)) } catch { return $false }
 }
 function Get-PmmlFetchFiles { foreach ($d in @((Join-Path $InstallDir 'filter'), (Join-Path $StageDir 'filter'), $here)) { $s = Join-Path $d 'pmml-fetch.ps1'; $p = Join-Path $d 'ml-runtime-pin.json'; if ((Test-Path -LiteralPath $s) -and (Test-Path -LiteralPath $p)) { return @($s, $p) } }; return @() }
+# The folders a fetch step filled (relative to <InstallDir>), listed in state.json "fetched", each with a manifest.txt
+# written right after the fetch: status [-Verify] checks them as it checks the components. -Drop (or a folder that is
+# not there) takes a folder off the list.
+function Set-Fetched($state, [string[]]$rel, [switch]$Drop) {
+    if ($DryRun) { return }
+    $list = @(@(Get-StateValue $state 'fetched') | Where-Object { $_ -and $_ -notin $rel })
+    foreach ($r in $rel) { $d = Join-Path $InstallDir $r; if (-not $Drop -and (Test-Path -LiteralPath $d)) { Write-Manifest $d @{ component = $r }; $list += $r } }
+    Set-StateValue $state 'fetched' ([string[]]$list)
+}
 # The anime upscalers' weights (ArtCNN, CuNNy, AnimeSR), fetched by anime-models-fetch.ps1 against anime-models-pin.json
 # (size + SHA-256; a mismatch is refused) into <InstallDir>\pmml\graphs\anime-sr, with the graphs this release ships
 # (filter\anime-sr-graphs). -AnimeUpscalers No removes what an earlier install put there.
@@ -2376,7 +2385,7 @@ function Install-AnimeUpscalers($state) {
     $dest = Join-Path $InstallDir 'pmml\graphs\anime-sr'
     if ($AnimeUpscalers -eq 'No') {
         if ((Get-StateValue $state 'animeModels') -and (Test-Path -LiteralPath $dest)) {
-            if ($DryRun) { Dry "would remove $dest" } else { Remove-Item -LiteralPath $dest -Recurse -Force; Get-ChildItem -LiteralPath (Split-Path -Parent $dest) -Filter 'sr_*.onnx' -File | Remove-Item -Force; $state.PSObject.Properties.Remove('animeModels'); Info "removed $dest" }
+            if ($DryRun) { Dry "would remove $dest" } else { Remove-Item -LiteralPath $dest -Recurse -Force; Get-ChildItem -LiteralPath (Split-Path -Parent $dest) -Filter 'sr_*.onnx' -File | Remove-Item -Force; $state.PSObject.Properties.Remove('animeModels'); Set-Fetched $state 'pmml\graphs\anime-sr' -Drop; Info "removed $dest" }
         } else { Info 'anime upscalers: not installed (-AnimeUpscalers No)' }
         return
     }
@@ -2393,6 +2402,7 @@ function Install-AnimeUpscalers($state) {
     foreach ($l in @($out)) { if ("$l" -match '^(ok|fetch|anime-models)') { Info "  $l" } }
     if ($rc -ne 0) { Warn "anime upscalers: some files were not installed (exit $rc); the ones that are run, Auto skips the rest; run Repair to try again" }
     Set-StateValue $state 'animeModels' ((Get-Content -LiteralPath $pin -Raw | ConvertFrom-Json).files.Count)
+    Set-Fetched $state 'pmml\graphs\anime-sr'
 }
 # ContentDetect's image model (CLIP ViT-B/32 image encoder, MIT, 168 MB, pinned by size and SHA-256) into <InstallDir>\pmml\content-model:
 # the drawn-vs-not evidence that makes Auto's animation detection reliable; without it the hand-built cues decide alone
@@ -2409,8 +2419,10 @@ function Install-ContentModel($state) {
     $rc = $LASTEXITCODE
     foreach ($l in @($out)) { if ("$l" -match '^(ok|fetch|anime-models)') { Info "  $l" } }
     if ($rc -ne 0) { Warn "content model: not installed (exit $rc); animation is detected with the hand-built cues; run Repair to try again" }
-    else { Set-StateValue $state 'contentModel' 1 }
+    else { Set-StateValue $state 'contentModel' 1; Set-Fetched $state 'pmml\content-model' }
 }
+# pmml-fetch.ps1's folders in <InstallDir>\pmml (its other items are files); the rest of pmml has other owners
+$PmmlRuntimeDirs = @('pmml\ort', 'pmml\eps', 'pmml\winml', 'pmml\licenses')
 function Install-PmmlRuntime($state) {
     $dir = Join-Path $InstallDir 'pmml'
     $gi = Get-GpuInfo
@@ -2424,7 +2436,7 @@ function Install-PmmlRuntime($state) {
         Info "pmml runtime for the anime upscalers: ONNX Runtime with DirectML ($fam)"
     } elseif ($Pmml -eq 'No' -or -not $eps.Count) {
         Info $(if ($Pmml -eq 'No') { 'PushFlow runtime: not installed (-Pmml No); PushFlow runs on DirectML' } else { "PushFlow runtime: none needed for $fam (PushFlow runs on DirectML, pushcore's own session)" })
-        if ($ours -and (Test-Path -LiteralPath $dir)) { if ($DryRun) { Dry "would remove $dir" } else { Remove-Item -LiteralPath $dir -Recurse -Force; $state.PSObject.Properties.Remove('pmmlInstalled'); Info "removed $dir" } }
+        if ($ours -and (Test-Path -LiteralPath $dir)) { if ($DryRun) { Dry "would remove the PushFlow runtime from $dir" } else { $ff = @(Get-PmmlFetchFiles); if ($ff.Count) { & $ff[0] -Pin $ff[1] -Out $dir -Remove }; $state.PSObject.Properties.Remove('pmmlInstalled'); Set-Fetched $state $PmmlRuntimeDirs -Drop; Info "removed the PushFlow runtime from $dir" } }
         return
     }
     $ff = @(Get-PmmlFetchFiles)
@@ -2440,7 +2452,7 @@ function Install-PmmlRuntime($state) {
     if (Test-Path -LiteralPath (Join-Path $dir 'fetched.json')) {
         try { $f = Get-Content -LiteralPath (Join-Path $dir 'fetched.json') -Raw | ConvertFrom-Json; $have = (@($f.ort.PSObject.Properties | ForEach-Object { "ort/$($_.Name) $($_.Value.version)" }) + @($f.eps.PSObject.Properties | Where-Object { $_.Value.version -ne 'catalog' -or $_.Value.unavailable -or (Test-CatalogEpPresent $dir $_.Name) } | ForEach-Object { "eps/$($_.Name) $($_.Value.version)" })) -join ', ' } catch { }
     }
-    if ($have -eq $want) { Info "PushFlow runtime ($want) is already installed"; if (-not $DryRun) { Set-StateValue $state 'pmmlInstalled' $want; Complete-PmmlArm64 $dir $state }; return }
+    if ($have -eq $want) { Info "PushFlow runtime ($want) is already installed"; if (-not $DryRun) { Set-StateValue $state 'pmmlInstalled' $want; Set-Fetched $state $PmmlRuntimeDirs; Complete-PmmlArm64 $dir $state }; return }
     Info "PushFlow runtime for $fam`: $want (ONNX Runtime and the EP from nuget.org / pypi.org, pinned by SHA-256$(if ($catalog.Count) { '; AMD''s EP from Windows ML''s catalog' }))"
     Progress 93 'Installing PushFlow''s runtime for this GPU'
     if ($DryRun) { Dry "would run pmml-fetch.ps1 -Out $dir -Flavors $($flavors -join ',') -Eps $($pinned -join ',')$(if ($winml) { " -WinMl, then pmml_winml_ep.exe for $($catalog -join ',')" })"; return }
@@ -2472,6 +2484,7 @@ function Install-PmmlRuntime($state) {
         if ($rec) { $rec | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $fj -Encoding ASCII }
     }
     Set-StateValue $state 'pmmlInstalled' $want
+    Set-Fetched $state $PmmlRuntimeDirs
     Info "PushFlow runtime installed in $dir"
     Complete-PmmlArm64 $dir $state -Fresh   # a new ONNX Runtime / QNN EP: measure again, which also rebuilds the NPU graph cache
 }
@@ -3555,10 +3568,13 @@ switch ($Action) {
 
     'status' {
         Step "PushMPC in $InstallDir"
-        foreach ($n in $Components) {
+        $st = Read-State
+        # the components, then every folder state.json says a fetch step filled (one check: its manifest's files)
+        foreach ($n in @($Components) + @(@(Get-StateValue $st 'fetched') | Where-Object { $_ })) {
             $d = Join-Path $InstallDir $n
-            $line = Component-Summary $d
-            if (Read-Manifest $d) { $bad = Test-ComponentFiles $d -Hash:$Verify; if ($bad) { $line += " - PROBLEM: $bad" } elseif ($Verify) { $line += ' - all hashes match' } }
+            $m = Read-Manifest $d; $comp = $n -in $Components
+            $line = if ($comp) { Component-Summary $d } else { "fetched, $(if ($m) { @($m.files).Count } else { 0 }) files" }
+            if ($m -or -not $comp) { $bad = Test-ComponentFiles $d -Hash:$Verify; if ($bad) { $line += " - PROBLEM: $bad" } elseif ($Verify) { $line += ' - all hashes match' } }
             Info ("{0,-8} {1}" -f $n, $line)
             $pv = Join-Path $InstallDir "previous\$n"
             if (Test-Path $pv) { Info ("         previous: {0}" -f (Component-Summary $pv)) }
@@ -3570,7 +3586,6 @@ switch ($Action) {
         $e = Get-MpcEntries | Where-Object { $_.Props.CLSID -eq $FilterClsid }
         if ($e) { Info "MPC-HC entry: $($e.Name) (enabled $($e.Props.Enabled), load type $($e.Props.LoadType): 0 = Prefer)" } else { Info 'MPC-HC entry: none' }
         if (Test-Path (Join-Path $InstallDir 'pending.json')) { Warn 'An update is waiting for MPC-HC to close (apply-pending).' }
-        $st = Read-State
         if ($st.disabledVapourSynth) { Info "SVP's VapourSynth entry $($st.disabledVapourSynth) was disabled by this installer (enabled again on uninstall)." }
         $be = Find-MpcBeExe
         if (-not $be) { Info 'MPC-BE: not installed' }
