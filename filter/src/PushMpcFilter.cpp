@@ -7749,13 +7749,13 @@ void CPushMpcFilter::AutoLoop()
         // P583 (E): a route switch re-decides the multiplier only: FG quality, upscaler and holds stay as they run (unless an input
         // changed at the same tick); the measured-cost path may change them later, paced
         if (routeDue && !inputs && next.multiplier >= 2 && cur.multiplier >= 2 && next.fgBackend == cur.fgBackend) {
-            PlanSettings kept = cur; kept.plan = 0; kept.multiplier = pm::NrDueRouteMultiplier(nrDue, cur.multiplier, next.multiplier);   // W3c-3: no raise rides a due NR switch-off
+            PlanSettings kept = cur; const uint32_t pc = pm::PlanMult(cur.multiplier, cur.plan), pn = pm::PlanMult(next.multiplier, next.plan); const PlanSettings& pk = pm::NrDueRouteMultiplier(nrDue, pc, pn) == pn ? next : cur; kept.multiplier = pk.multiplier; kept.plan = pk.plan;   // W3c-3: no raise rides a due NR switch-off; CAD-3b8: picked on the plans, the picked graph with its plan
             if (!SameGraph(kept, next)) {
                 recTag(pm::kActKept), Log(std::format("Auto ({}): only the multiplier is re-decided ({}x -> {}x{}); quality q{} t{} lite{}, VSR level {} and holds {} kept as they run (the plan wanted q{} t{} lite{} level {} holds {}) [P583]",
                                 routeWhy, cur.multiplier, kept.multiplier, kept.multiplier != next.multiplier ? std::format("; the plan's {}x waits: Neural Rendering's switch-off at the scene cut changes nothing else", next.multiplier) : std::string(),
                                 cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality, next.holdFlags));
                 KeepRunningSr();
-                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; c.multiplier = int(kept.multiplier); c.built = 0;   // CAD-3b6: a graph's multiplier, no part B (B2: the plan from the carried value)
+                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; pm::ChoiceMultOf(c, kept.multiplier, kept.plan);   // CAD-3b8: the plan carried with the kept graph
             }
             if (nrDue) { kept.nr = 0; c.nr = false; }   // W3c-2: the released NR switch-off rides along
             next = kept;
@@ -7766,10 +7766,10 @@ void CPushMpcFilter::AutoLoop()
         // W3c-3: hold flags deferred by P258 do NOT ride this rebuild (kept = cur keeps the running ones): the release at the cut
         // changes only Neural Rendering (every on-screen change is noticed); they come with the next input change or new file
         if (nrDue && !inputs && !routeDue && !growStep) {
-            PlanSettings kept = cur; kept.plan = 0; kept.nr = 0;
+            PlanSettings kept = cur; kept.nr = 0;   // the running graph with its plan
             const pm::Choice f = FgOf(cur);
             KeepRunningSr();
-            c.sr = cur.sr != 0; c.fgMethod = f.fgMethod; c.fgQuality = f.fgQuality; c.multiplier = f.multiplier; c.built = 0; c.holdFlags = cur.holdFlags; c.nr = false;
+            c.sr = cur.sr != 0; c.fgMethod = f.fgMethod; c.fgQuality = f.fgQuality; pm::ChoiceMultOf(c, cur.multiplier, cur.plan); c.holdFlags = cur.holdFlags; c.nr = false;
             next = kept;
         }
         const bool planSame = SameGraph(next, cur);
