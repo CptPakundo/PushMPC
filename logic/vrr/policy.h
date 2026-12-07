@@ -300,8 +300,11 @@ inline std::vector<Fix> OsFixes(const Player& p, unsigned os, Tri perProgramWork
 //   full path (the driver's acceptance of a path entry is untested), else skipped; NVIDIA's own (predefined) profile:
 //   only our two values are written into it, the old ones recorded for an exact restore; our own single-program
 //   profile: written; a profile the user shares between programs: refused; no profile: one of our own is made.
-enum class NvPlanKind : uint8_t { UseOwn, CreateOwn, CreateByPath, WriteIntoNvidia, Skip, Refuse };
-struct NvProfileFacts { bool found = false, predefined = false, isGlobalOrBase = false; std::wstring profileName; std::vector<std::wstring> apps; };
+//   NVIDIA's profile gated by its own 0x1077A11A = 0 (kNvVrrGateId): Gated - nothing written without the user's OK
+//   (one elevated step, see kNvVrrGateId).
+enum class NvPlanKind : uint8_t { UseOwn, CreateOwn, CreateByPath, WriteIntoNvidia, Gated, Skip, Refuse };
+// gated: NVIDIA's profile holds 0x1077A11A = 0 of its own (read from the driver by NvFacts, never from the name)
+struct NvProfileFacts { bool found = false, predefined = false, isGlobalOrBase = false, gated = false; std::wstring profileName; std::vector<std::wstring> apps; };
 // a recorded old value: Absent = the profile had none of its own (inherited); UserSet = a value of its own;
 // NvidiaDefault = NVIDIA's predefined value in its own profile (restore = back to NVIDIA's default, not a plain set)
 enum class OldOrigin : uint8_t { Absent, UserSet, NvidiaDefault };
@@ -330,6 +333,7 @@ inline NvPlan PlanNv(const Player& p, const NvProfileFacts& f, const std::wstrin
     }
     for (const auto& d : done) if (f.found && IEq(d, f.profileName)) { r.why = L"profile already planned for another program"; return r; }
     if (!f.found) { r.kind = NvPlanKind::CreateOwn; r.key = p.exe; r.why = L"no profile: one of PushMPC's own"; return r; }
+    if (f.predefined && f.gated) { r.kind = NvPlanKind::Gated; r.key = f.profileName; r.why = L"NVIDIA's profile \"" + f.profileName + L"\" keeps G-SYNC off for this program; PushMPC cannot change that without your OK"; return r; }
     if (f.predefined) { r.kind = NvPlanKind::WriteIntoNvidia; r.key = f.profileName; r.why = L"NVIDIA's own profile: only the two G-SYNC values, old ones recorded"; return r; }
     if (f.apps.size() == 1 && AppIsExe(f.apps[0], p.exe)) { r.kind = NvPlanKind::UseOwn; r.key = f.profileName; r.why = L"the player's own profile"; return r; }
     r.kind = NvPlanKind::Refuse; r.why = L"a profile shared with other programs (the user's): not written";
@@ -353,9 +357,18 @@ inline NvRestoreStep RestoreStep(const OldValue& old, int current, uint32_t writ
 // entry passes (untested): note only.
 inline constexpr uint32_t kNvVrrModeId = 0x1194F158, kNvVrrRequestId = 0x1094F1F7, kNvWritten = 2;
 // VRR_APP_OVERRIDE (NVCP "G-SYNC" per-program setting; NvApiDriverSettings.h: ALLOW 0, FORCE_OFF 1, DISALLOW 2, ULMB 3,
-// FIXED_REFRESH 4). NVIDIA's predefined "Media Player Classic" profile carries FORCE_OFF as its default, which blocks
-// G-SYNC whatever the two ids above say; we write ALLOW and restore it like the other two.
+// FIXED_REFRESH 4). NVIDIA's predefined "Media Player Classic" profile carries FORCE_OFF as its default, one of that
+// profile's settings. FORCE_OFF alone does block G-SYNC (measured on a predefined profile whose only setting it is),
+// but writing ALLOW here together with the two ids above was measured NOT enough to get G-SYNC for MPC-HC (still
+// fixed refresh): see kNvVrrGateId. We write ALLOW (where no gate holds) and restore it like the other two.
 inline constexpr uint32_t kNvVrrAppOverrideId = 0x10A879CF, kNvAppOverrideWritten = 0;
+// predefined 0x1077A11A = 0 keeps G-SYNC off even with 10A879CF = ALLOW (measured R8: MPC, Unreal CRC FIXED; EA without
+// it VRR); not writable non-elevated (-137 NVAPI_INVALID_USER_PRIVILEGE, measured R8/R9); an own profile cannot take the
+// exe (-167 NVAPI_EXECUTABLE_ALREADY_IN_USE, measured R9). An ELEVATED write of 1077A11A = 1 + 10A879CF = 0 on that
+// profile gives VRR, and an elevated restore-default of both ids brings the driver back identical (measured T1 on the
+// TV: mpc-hc64.exe 8.332 ms median, dump identical) - route 1, the elevated writer is the next step. Moving the exe into
+// our profile (route 2, the fallback when the user declines) is unproven: needs a TV test. Only read here so far.
+inline constexpr uint32_t kNvVrrGateId = 0x1077A11A;
 // every id PushMPC writes, with the value written (one list for apply, restore, state and the backup record)
 inline constexpr uint32_t kNvIds[3] = { kNvVrrModeId, kNvVrrRequestId, kNvVrrAppOverrideId };
 inline constexpr uint32_t kNvWrittenOf[3] = { kNvWritten, kNvWritten, kNvAppOverrideWritten };
@@ -372,6 +385,15 @@ struct NvDrsIo {
     virtual bool DeleteProfile(void* prof) = 0;
     virtual bool Save() = 0;
 };
+// the facts of a profile (prof nullptr: none, f.found false); false when unreadable
+inline bool NvFacts(NvDrsIo& io, void* prof, NvProfileFacts& f, uint32_t& settings)
+{
+    if (!prof) return true;
+    if (!io.Facts(prof, f, settings)) return false;
+    f.found = true;
+    NvRead g; f.gated = f.predefined && io.Read(prof, kNvVrrGateId, g) && g.own && g.value == 0;
+    return true;
+}
 struct NvBackupStore {
     virtual ~NvBackupStore() = default;
     virtual std::vector<std::wstring> Keys() = 0;
@@ -381,7 +403,8 @@ struct NvBackupStore {
 };
 struct NvTarget { const Player* p = nullptr; std::wstring ownPath; };
 // covered: players whose profile was already written for another player this run (counted as done, not "left alone")
-struct NvApplyResult { std::vector<std::wstring> written, covered, notes, errors; bool saved = false; };
+// gated: players NVIDIA's gate keeps off (nothing written; the OSD / app shows the note and asks)
+struct NvApplyResult { std::vector<std::wstring> written, covered, gated, notes, errors; bool saved = false; };
 // the targets for a list of exe names (unknown ones dropped; mpv.exe -> the "mpv" row) plus PushMPC's own mpv by its path
 inline std::vector<NvTarget> NvTargetsFor(const std::vector<std::wstring>& exes, const std::wstring& ownMpvPath)
 {
@@ -468,12 +491,13 @@ inline NvApplyResult ApplyNv(NvDrsIo& io, NvBackupStore& st, const std::vector<N
         const std::wstring exe = p.exe;
         void* prof = io.Find(exe);
         NvProfileFacts f; uint32_t settings = 0;
-        if (prof) { if (!io.Facts(prof, f, settings)) { note(exe + L": its driver profile could not be read; left alone"); continue; } f.found = true; }
+        if (!NvFacts(io, prof, f, settings)) { note(exe + L": its driver profile could not be read; left alone"); continue; }
         const NvPlan plan = PlanNv(p, f, t.ownPath, done);
         if (plan.kind == NvPlanKind::Skip && f.found && !f.isGlobalOrBase) {
             bool inDone = false; for (const auto& d : done) if (IEq(d, f.profileName)) inDone = true;
             if (inDone) { out.covered.push_back(exe); continue; }
         }
+        if (plan.kind == NvPlanKind::Gated) { note(exe + L": " + plan.why); out.gated.push_back(exe); continue; }
         if (plan.kind == NvPlanKind::Skip || plan.kind == NvPlanKind::Refuse) { note(exe + L": " + plan.why); continue; }
         if (plan.kind == NvPlanKind::CreateByPath) { note(plan.key + L": not written (a full-path driver entry is untested)"); continue; }
         const std::wstring name = plan.kind == NvPlanKind::CreateOwn ? NvOwnProfileName(exe) : f.profileName;
@@ -550,7 +574,8 @@ inline int StateNv(NvDrsIo& io, const std::vector<NvTarget>& targets, const std:
         const bool host = IEq(t.p->exe, hostExe); sawHost = sawHost || host;
         void* prof = io.Find(t.p->exe);
         NvProfileFacts f; uint32_t settings = 0;
-        if (prof) { if (!io.Facts(prof, f, settings)) { if (host) state = 0; continue; } f.found = true; }
+        if (!NvFacts(io, prof, f, settings)) { if (host) state = 0; continue; }
+        if (f.gated) { if (host) state = 0; continue; }   // 2 / 2 + ALLOW under the gate is still fixed refresh (R8)
         const NvPlan plan = PlanNv(*t.p, f, L"");
         const bool hostReads = host && prof && !f.isGlobalOrBase;
         if (!hostReads && plan.kind != NvPlanKind::UseOwn && plan.kind != NvPlanKind::WriteIntoNvidia) { if (host) state = 0; continue; }

@@ -33,7 +33,7 @@
 // timings and PushFlow's once-per-card speed test (Costs, HKCU\Software\PushMPC\Learned).
 #pragma once
 #include <windows.h>
-#include "PushMpcVrr.h"   // pure VRR decisions shared with the portable routes (NvCapable)
+#include "../../logic/vrr/policy.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include <algorithm>
 #include <cmath>
 #include <climits>

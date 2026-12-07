@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 #include "PushMpcAuto.h"
-#include "PushMpcVrr.h"
+#include "../../logic/vrr/policy.h"
 #include "version.h"
 
 namespace pm {
@@ -21,7 +21,7 @@ namespace pm {
 // ("GSYNC - Global Mode", which can be stored in a program's profile too). Apply writes 2 / 2 into the profile of each
 // player: mpc-hc64.exe always (the player PushMPC installs into, what the button says), the other Windows players PushMPC
 // integrates with (MPC-BE, PotPlayer, mpv, mpv.net, VLC) only when installed here (NvPlayerInstalled) or hosting the
-// filter. The decisions are pm::vrr's engine (PushMpcVrr.h ApplyNv / RestoreNv / StateNv, checked by auto_test over a
+// filter. The decisions are pm::vrr's engine (logic/vrr/policy.h ApplyNv / RestoreNv / StateNv, checked by auto_test over a
 // fake driver); this file only adapts NVAPI (NvApiIo) and the HKCU backup (NvRegStore) to it:
 //   NVIDIA's own (predefined) profile, e.g. "Media Player Classic": only our two values are written into it, once per
 //   profile, the old ones recorded (NVIDIA's predefined value restored through the driver's restore-default call);

@@ -14,7 +14,7 @@
 //                      (manual repair; any other id and the global profile are refused)
 #include "../src/PushMpcAuto.h"
 #include "../src/PushMpcExtras.h"
-#include "../src/PushMpcVrr.h"
+#include "../../logic/vrr/policy.h"
 #include <cstdio>
 #include <string>
 #include <vector>

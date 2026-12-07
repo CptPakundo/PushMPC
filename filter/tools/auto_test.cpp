@@ -2,7 +2,7 @@
 #include "../src/PushMpcAuto.h"
 #include "../src/PushMpcLearned.h"
 #include "../src/PushMpcExtras.h"
-#include "../src/PushMpcVrr.h"
+#include "../../logic/vrr/policy.h"
 #include "../src/PushMpcShows.h"
 #include "../src/PushMpcAdmission.h"
 #include <atomic>

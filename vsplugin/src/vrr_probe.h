@@ -36,7 +36,7 @@
 #endif
 #include <vector>
 #include "../../filter/src/PushMpcAuto.h"   // ProbeVrr (NVAPI / ADL, header-only, run-time loads)
-#include "../../filter/src/PushMpcVrr.h"    // pm::vrr::DecideWin (pure)
+#include "../../logic/vrr/policy.h"    // pm::vrr::DecideWin (pure)
 #endif
 
 namespace pmvs {
