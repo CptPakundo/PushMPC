@@ -161,12 +161,19 @@ struct WinProbeFacts {
     bool amdSupported = false, amdUsable = false, amdOn = false;
     bool windowKnown = false;                        // false: the player's window was not found, the primary display was used
 };
+// NVIDIA "capable" for BOTH Windows routes (the filter's ProbeVrr and DecideWin below), so they cannot drift apart:
+// NVAPI's VRR info "possible" (or "requested") or "running" (enabled / display in VRR mode). The monitor capability
+// bits (supports VRR, capable in this mode) are read and logged but never count alone: they say what the hardware can
+// do, not that G-SYNC is switched on for the display. When unsure, fixed refresh is assumed (the safe side for pacing).
+// R3: on this PC the driver gave possible = caps = 1 on the active display, so the dump did not tell the two rules
+// apart; the rule is chosen, not measured.
+inline bool NvCapable(bool possible, bool caps, bool running) { (void)caps; return possible || running; }
 inline VrrView DecideWin(const WinProbeFacts& f, bool fullscreen)
 {
     VrrView v;
     if (!f.known) v.how = L"no NVIDIA or AMD driver answered for this display";
     else if (f.amd) v = DecideAmd(f.amdSupported, f.amdUsable, f.amdOn, fullscreen, Tri::Unknown);
-    else v = DecideNv(FromBool(f.nvPossible || f.nvRunning), f.mode, f.request, fullscreen, f.nvRunning);
+    else v = DecideNv(FromBool(NvCapable(f.nvPossible, f.nvCaps, f.nvRunning)), f.mode, f.request, fullscreen, f.nvRunning);
     if (!f.windowKnown) v.how += L" (player's window not found: assumed primary display)";
     return v;
 }

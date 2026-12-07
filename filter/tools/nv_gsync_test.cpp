@@ -6,6 +6,9 @@
 //                      profile; the driver re-orders program lists on every save: compare them sorted); G-SYNC summary
 //   export <file.nip>  NvAPI_DRS_SaveSettingsToFile (NVIDIA's own full export)
 //   state | apply | restore    NvGsyncState / NvGsyncApply / NvGsyncRestore
+//   vrr                read only: every active display path (identity, mode, HDR, adapter vendor), NVAPI's VRR info flags
+//                      and monitor capability bytes (raw), the G-SYNC values for mpc-hc64.exe and the global profile, and
+//                      the VRR decision windowed / fullscreen by both rules (nothing is written, nothing is saved)
 //   reg                the backup records under HKCU\Software\PushMPC\NvBackup as this process sees them
 //   set <exe> <id> <hex> | default <exe> <id> | delete <exe> <id>    one of the two G-SYNC values of a player's profile
 //                      (manual repair; any other id and the global profile are refused)
@@ -153,6 +156,68 @@ void Reg()
         Out(line);
     }
 }
+int Vrr()
+{
+    auto q = detail::NvApi();
+    if (!q) { Out(L"NVAPI unavailable"); return 2; }
+    auto idByName = reinterpret_cast<int(__cdecl*)(const char*, uint32_t*)>(q(0xAE457190));
+    struct Info { uint32_t version, flags, reserved[4]; };
+    auto getVrr = reinterpret_cast<int(__cdecl*)(uint32_t, Info*)>(q(0xDF8FDA57));
+    struct Caps { uint32_t version; uint16_t size; uint32_t infoType, connectorType; uint8_t valid; uint8_t data[49]; };
+    auto getCaps = reinterpret_cast<int(__cdecl*)(uint32_t, Caps*)>(q(0x3B05C7E1));
+    int dm = -1, dr = -1; detail::DrsRead(q, L"mpc-hc64.exe", dm, dr);
+    { Session x; Out(x.ok ? std::format(L"global profile: mode {} request {}; mpc-hc64.exe effective (own else global): mode {} request {}; scope {}",
+                                       NvGlobalValue(x.a, x.s, kNvVrrMode), NvGlobalValue(x.a, x.s, kNvVrrRequest), dm, dr, VrrScope(dm, dr))
+                          : std::wstring(L"no NVAPI DRS session")); }
+    UINT32 np = 0, nm = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) { Out(L"display config sizes failed"); return 2; }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(np); std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS) { Out(L"display config query failed"); return 2; }
+    Out(std::format(L"active paths: {}", np));
+    for (UINT32 i = 0; i < np; ++i) {
+        const auto& pa = paths[i];
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME sn{}; sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof(sn);
+        sn.header.adapterId = pa.sourceInfo.adapterId; sn.header.id = pa.sourceInfo.id; DisplayConfigGetDeviceInfo(&sn.header);
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tn{}; tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME; tn.header.size = sizeof(tn);
+        tn.header.adapterId = pa.targetInfo.adapterId; tn.header.id = pa.targetInfo.id; DisplayConfigGetDeviceInfo(&tn.header);
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO ac{}; ac.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO; ac.header.size = sizeof(ac);
+        ac.header.adapterId = pa.targetInfo.adapterId; ac.header.id = pa.targetInfo.id;
+        const bool acOk = DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS;
+        const auto& rr = pa.targetInfo.refreshRate;
+        UINT32 w = 0, h = 0;
+        if (pa.sourceInfo.modeInfoIdx < nm && modes[pa.sourceInfo.modeInfoIdx].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+            w = modes[pa.sourceInfo.modeInfoIdx].sourceMode.width; h = modes[pa.sourceInfo.modeInfoIdx].sourceMode.height; }
+        uint16_t vendor = 0;
+        { DISPLAY_DEVICEW dd{}; dd.cb = sizeof(dd);
+          for (DWORD k = 0; EnumDisplayDevicesW(nullptr, k, &dd, 0); ++k, dd = DISPLAY_DEVICEW{}, dd.cb = sizeof(dd))
+              if (wcscmp(dd.DeviceName, sn.viewGdiDeviceName) == 0) { vendor = vrr::VendorFromDeviceId(dd.DeviceID); break; } }
+        Out(std::format(L"[{}] {} \"{}\" path {}", i, sn.viewGdiDeviceName, tn.monitorFriendlyDeviceName, tn.monitorDevicePath));
+        Out(std::format(L"    mode {}x{} @ {:.3f} Hz ({}/{}), output tech {}, HDR {} (supported {}, wcg forced {}), vendor {:04X}", w, h,
+                        rr.Denominator ? double(rr.Numerator) / rr.Denominator : 0.0, rr.Numerator, rr.Denominator, int(pa.targetInfo.outputTechnology),
+                        acOk ? int(ac.advancedColorEnabled) : -1, acOk ? int(ac.advancedColorSupported) : -1, acOk ? int(ac.wideColorEnforced) : -1, vendor));
+        char name[CCHDEVICENAME * 2]{}; WideCharToMultiByte(CP_ACP, 0, sn.viewGdiDeviceName, -1, name, int(sizeof(name)), nullptr, nullptr);
+        uint32_t id = 0; const int ri = idByName ? idByName(name, &id) : -99;
+        if (ri != 0) { Out(std::format(L"    NVAPI display id: none ({})", ri)); continue; }
+        Info info{}; info.version = uint32_t(sizeof(Info)) | (1u << 16);
+        const int rv = getVrr ? getVrr(id, &info) : -99;
+        Out(std::format(L"    NVAPI id {:08X}; GetVRRInfo -> {}, flags {:#x} (enabled {} possible {} requested {} indicator {} inVrrMode {})", id, rv, info.flags,
+                        info.flags & 1u, (info.flags >> 1) & 1u, (info.flags >> 2) & 1u, (info.flags >> 3) & 1u, (info.flags >> 4) & 1u));
+        Caps c{}; c.version = uint32_t(sizeof(Caps)) | (1u << 16); c.size = uint16_t(sizeof(Caps)); c.infoType = 0x1002;
+        const int rc = getCaps ? getCaps(id, &c) : -99;
+        Out(std::format(L"    GetMonitorCapabilities(generic) -> {}, valid {:#x}, connector {}, data {:02X} {:02X} {:02X} {:02X} (supportVRR {} ULMB {} trueGsync {} RLA {} currentlyCapableOfVRR {})",
+                        rc, c.valid, c.connectorType, c.data[0], c.data[1], c.data[2], c.data[3], c.data[0] & 1u, (c.data[0] >> 1) & 1u, (c.data[0] >> 2) & 1u,
+                        (c.data[0] >> 3) & 1u, (c.data[0] >> 4) & 1u));
+        const bool running = (info.flags & 1u) || (info.flags & 16u), possible = (info.flags & 2u) || (info.flags & 4u);
+        const bool caps = rc == 0 && (c.valid & 1u) && (c.data[0] & 1u) && (c.data[0] & 16u);
+        for (bool fs : { false, true }) {
+            VrrProbe f; f.mode = dm; f.request = dr; VrrDecide(f, possible || caps || running, running, fs);   // the pre-R3 filter rule (caps counted)
+            vrr::WinProbeFacts wf; wf.known = true; wf.windowKnown = true; wf.nvPossible = possible; wf.nvCaps = caps; wf.nvRunning = running; wf.mode = dm; wf.request = dr;
+            const vrr::VrrView pv = vrr::DecideWin(wf, fs);
+            Out(std::format(L"    {}: old filter rule {} ({}); shared rule {} ({})", fs ? L"fullscreen" : L"windowed  ", f.active ? 1 : 0, f.how, vrr::ToInt(pv.active), pv.how));
+        }
+    }
+    return 0;
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -166,8 +231,9 @@ int wmain(int argc, wchar_t** argv)
     if (op == L"apply") { std::wstring d; const std::wstring r = NvGsyncApply(&d); Out(L"apply: " + r); Out(L"detail: " + d); return 0; }
     if (op == L"restore") { std::wstring n; const bool ok = NvGsyncRestore(&n); Out(std::format(L"restore {}: {}", ok ? L"ok" : L"FAILED", n)); return ok ? 0 : 1; }
     if (op == L"reg") { Reg(); return 0; }
+    if (op == L"vrr") return Vrr();
     if ((op == L"set" && argc > 4) || ((op == L"default" || op == L"delete") && argc > 3))
         return One(op, argv[2], wcstoul(argv[3], nullptr, 16), op == L"set" ? wcstoul(argv[4], nullptr, 16) : 0);
-    Out(L"usage: targets | dump <txt> | export <file> | state | apply | restore | reg | set <exe> <id> <hex> | default <exe> <id> | delete <exe> <id>");
+    Out(L"usage: targets | vrr | dump <txt> | export <file> | state | apply | restore | reg | set <exe> <id> <hex> | default <exe> <id> | delete <exe> <id>");
     return 2;
 }

@@ -33,6 +33,7 @@
 // timings and PushFlow's once-per-card speed test (Costs, HKCU\Software\PushMPC\Learned).
 #pragma once
 #include <windows.h>
+#include "PushMpcVrr.h"   // pure VRR decisions shared with the portable routes (NvCapable)
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -1918,10 +1919,11 @@ inline VrrProbe ProbeVrr(HWND wnd, const MONITORINFOEXW& mi, bool nvidia)
     detail::DrsReadCached(q, exe, p.mode, p.request);
     RECT wr{}; bool fullscreen = false;
     if (wnd && GetWindowRect(wnd, &wr)) fullscreen = wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
-    // the prediction for OUR window (the monitor can do VRR in its mode, and the profile's scope covers the window). The
-    // driver's "VRR running" flag is display-wide (any other program presenting in VRR mode sets it), so it only confirms
-    // a positive prediction, never makes one.
-    VrrDecide(p, p.possible || p.caps || running, running, fullscreen);
+    // the prediction for OUR window (G-SYNC is possible or running on the display, and the profile's scope covers the
+    // window). capable is pm::vrr::NvCapable, the same rule as the portable routes (vsplugin's vrr_probe.h): the monitor's
+    // capability bits alone no longer count (R3). The driver's "VRR running" flag is display-wide (any other program
+    // presenting in VRR mode sets it); it shows that G-SYNC is switched on for the display.
+    VrrDecide(p, vrr::NvCapable(p.possible, p.caps, running), running, fullscreen);
     return p;
 }
 
