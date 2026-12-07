@@ -4004,7 +4004,7 @@ struct PushCore {
         // HUD lock / subtitle hold (graph FG only, not XeFG / VPL) and what each E-ABI EXT_IMPL_PICK slot runs: eabi::PicksRun (a Veyra pick
         // runs only with the setting On; one subtitle pass per graph). PushFPS's hudStill ("can soften pans") stays off.
         const bool flowFg = options.fg && (gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife || gd.frameGenerationBackend == engine::FrameGenerationBackend::PushFlow);
-        srRuns = gd.enableSr || (options.sr && runSr == PUSHCORE_SR_METHOD_IVSR);   // described = runs (same size: no SR stage)
+        srRuns = gd.enableSr || ivsrOn;   // described = runs (same size: no SR stage); ivsrOn: Intel VSR runs before the graph (s.sr cleared then)
         const auto pk = pushmpc::eabi::PicksRun(eabi, haveSettings ? settings.implPick : 0u, {haveSettings && settings.hudLock != 0, haveSettings && settings.subtitleHold != 0, gd.pushSubtitleHold,
             flowFg, gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife, srRuns && runSr == PUSHCORE_SR_METHOD_NIS, gd.videoSrQuality == engine::kVideoSrNis});
         gd.pushHudLock = pk.pushHudLock; gd.hudLock = pk.hudLock; gd.dynamicHud = pk.dynamicHud; gd.subtitleHold = pk.subtitleHold; implRun = pk.run;
