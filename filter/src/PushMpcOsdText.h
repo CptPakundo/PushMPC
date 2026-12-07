@@ -561,7 +561,9 @@ inline std::vector<std::vector<OsdSeg>> OsdStatsLines(const OsdStats& s)
 }
 
 // ---- P865: the redesign's composer (design 6b wins over 2-6). New functions; the old ones above stay as they are (the filter still uses
-// them until it is wired). Colour marks events only: white = fine, amber = warn, purple "!" = error, blue = busy; labels dim; no green.
+// them until it is wired). Colour marks events only: amber = the frame rate went down (headline rate + dot, step-down line), purple "!" =
+// error, blue = busy; labels dim; no green. OSD-M4: a number over its (existing) limit stays in text colour with a "!" mark before it.
+inline std::wstring OsdOver(bool over, const std::wstring& t) { return over ? L"! " + t : t; }
 inline const std::wstring& OsdHeadSep() { static const std::wstring s = L"   "; return s; }                          // three spaces between headline items
 inline const std::wstring& OsdRowSep() { static const std::wstring s = OsdColMark(OsdCol::Dim) + L" \u00B7 " + OsdColMark(OsdCol::Text); return s; }   // a dim dot inside rows
 struct OsdHeadIn {
@@ -617,12 +619,12 @@ inline std::vector<OsdSeg> OsdVideoRow(const OsdFacts& f)
     if (f.outW && f.outH) { swprintf(b, 96, L"%u\u00D7%u", f.outW, f.outH); io += (io.empty() ? std::wstring(L"output ") : std::wstring(L" \u2192 ")) + b; }
     return io.empty() ? std::vector<OsdSeg>{} : OsdRow(L"Video", { { io, L"", L"" }, { OsdAscii(f.format, 8), L"", L"" } });   // P869: + the decoder format
 }
-// PushMPC GPU: "9.4 of 41.7 ms per source frame", amber from 70 % of the source interval; "-" when not measured (never an empty bar)
+// PushMPC GPU: "9.4 of 41.7 ms per source frame", "!" from 70 % of the source interval; "-" when not measured (never an empty bar)
 inline std::vector<OsdSeg> OsdGpuRow(double gpuMs, double intervalMs)
 {
     if (!(gpuMs > 0 && intervalMs > 0)) return OsdRow(L"PushMPC GPU", { { L"-", L"", L"" } });
     wchar_t b[96] = {}; swprintf(b, 96, L"%.1f of %.1f ms per source frame", gpuMs, intervalMs);
-    return OsdRow(L"PushMPC GPU", { { b, L"", L"", false, gpuMs >= 0.7 * intervalMs ? OsdCol::Warn : OsdCol::Text } });
+    return OsdRow(L"PushMPC GPU", { { OsdOver(gpuMs >= 0.7 * intervalMs, b), L"", L"" } });
 }
 // Auto now: up to two phrases, blue (busy) unless Auto is steady
 inline std::vector<OsdSeg> OsdAutoNowRow(const std::vector<std::wstring>& phrases)
@@ -709,14 +711,13 @@ inline std::vector<OsdSeg> OsdChangeRowSegments(const OsdState& was, const OsdSt
 // the lines per Detail level: headline; Basic: (Versions while versionsInBasic) + change; Detailed: Video, PushMPC GPU, Auto now, Picture,
 // Versions; Detailed + stats: the stats lines; the change row last (empty rows skipped by FitOsdLines)
 // P867: the stats rows with named windows (design 6b-5/6; no Display row: the display's timing is not visible to PushMPC).
-// Frames: late / dropped since the file opened, amber when any; also shown in Detailed when any (the amber dot's explaining line)
+// Frames: late / dropped since the file opened, "!" before each count above 0; also shown in Detailed when any (the amber dot's explaining line)
 inline std::vector<OsdSeg> OsdDropsRow(long long late, long long dropGen, long long dropReal, long long skippedIn = -1)
 {
     if (late < 0 || dropGen < 0 || dropReal < 0) return {};
-    wchar_t b[128] = {};
-    swprintf(b, 128, L"since open: %lld late, %lld generated + %lld real dropped", late, dropGen, dropReal);
-    std::vector<OsdSeg> vals = { { b, L"", L"", true, late + dropGen + dropReal > 0 ? OsdCol::Warn : OsdCol::Text } };
-    if (skippedIn > 0) { swprintf(b, 128, L"%lld source frames skipped", skippedIn); vals.push_back({ b, L"", L"", false, OsdCol::Warn }); }
+    auto n = [](long long v) { return OsdOver(v > 0, std::to_wstring(v)); };
+    std::vector<OsdSeg> vals = { { L"since open: " + n(late) + L" late, " + n(dropGen) + L" generated + " + n(dropReal) + L" real dropped", L"", L"", true } };
+    if (skippedIn > 0) vals.push_back({ n(skippedIn) + L" source frames skipped", L"", L"" });
     return OsdRow(L"Frames", std::move(vals));
 }
 inline std::vector<std::vector<OsdSeg>> OsdStatsRows(const OsdStats& s)
@@ -879,6 +880,23 @@ inline float OsdGraphAWidth(unsigned w, unsigned h, float cellH, float gGut, flo
     const float U = OsdGraphU(h), fit = std::floor(float(OsdMaxAdvance(w, h, cellH))) - gGut - gGap - gBw;
     return std::max(std::round(8.0f * U), std::min(std::round(716.0f * float(h) / 1080.0f), fit));
 }
+// the stats line (stacked Stats box, run 0): dim words, values in text colour; jitter over its levels and hitches > 0 get the "!" mark.
+// OsdStatsWidest = its widest form (3-digit rates, 2-digit ms / % / hitches, both marks): the box width reserves it, so the box does not
+// grow while the numbers change.
+using OsdPiece = std::pair<std::wstring, OsdCol>;
+inline std::vector<OsdPiece> OsdStatsPieces(const OsdPaceStats& p)
+{
+    auto num = [](const wchar_t* f, double v) { wchar_t b[32]; if (std::isnan(v)) return std::wstring(L"-"); swprintf(b, 32, f, v); return std::wstring(b); };
+    const std::wstring gap = L"   "; const OsdCol D = OsdCol::Dim, T = OsdCol::Text;
+    return { { L"FPS ", D }, { num(L"%.0f", p.fps), T }, { gap + L"1 % low ", D }, { num(L"%.0f", p.low1Fps), T }, { gap + L"0.1 % low ", D },
+             { num(L"%.0f", p.low01Fps), T }, { gap + L"frame time ", D }, { num(L"%.1f", p.frameMs) + L" ms", T }, { gap + L"jitter ", D },
+             { OsdOver(p.jitterLevel >= 1, num(L"%.1f", p.jitter * 100.0) + L" %"), T }, { gap + L"hitches ", D }, { OsdOver(p.hitches > 0, std::to_wstring(p.hitches) + L" in 5 s"), T } };
+}
+inline OsdPaceStats OsdStatsWidest() { OsdPaceStats p; p.fps = p.low1Fps = p.low01Fps = 888; p.frameMs = 88.8; p.jitter = 0.888; p.jitterLevel = 1; p.hitches = 88; return p; }
+inline float OsdPiecesAdv(const std::vector<OsdPiece>& ps, const float (*glyph)[2])
+{
+    float x = 0.0f; for (const auto& q : ps) for (wchar_t ch : q.first) x += glyph[OsdGlyphIndex(ch)][1]; return x;
+}
 inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const float (*glyph)[2], float cellH, unsigned w, unsigned h, bool right = false,
                               float graphH = 0.0f, float minContentW = 0.0f, bool stacked = false)
 {
@@ -902,7 +920,8 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     }
     if (o.lines.empty()) return o;
     const float scale = OsdScale(h, cellH), pad = 0.35f * cellH * scale, margin = float(h) * 0.015f;
-    o.box[0] = margin; o.box[1] = margin; o.box[2] = margin + 2.0f * pad + widest * scale; o.contentW = widest * scale;
+    const float padR = pad + glyph[0][1] * scale;   // OSD-M4: + one space: a row's width ends at its last advance, the ink stays off the edge
+    o.box[0] = margin; o.box[1] = margin; o.box[2] = margin + pad + padR + widest * scale; o.contentW = widest * scale;
     const float hp = OsdPitchAtlas(kOsdHeadPitch1080, cellH), rp = OsdPitchAtlas(kOsdRowPitch1080, cellH);   // P871: the pitch split
     const size_t n = o.lines.size();
     o.box[3] = margin + 0.6f * pad + ((n >= 2 ? hp + float(n - 2) * rp : 0.0f) + cellH) * scale;   // the last line = one cell
@@ -913,9 +932,15 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     const float gAh = std::max(1.0f, std::round(graphH - 1.75f * U)), gCh = std::round(0.6f * U), gDh = std::round(0.4f * U);
     float gAw = 0.0f, gTop = 0.0f;
     if (hasGraph) {   // P878: sizes + y (corner independent); the text bottom = the old box bottom minus its 0.3 pad
-        gAw = OsdGraphAWidth(w, h, cellH, gGut, gGap, gBw);   // P907: fixed per output size
-        o.contentW = std::max({ widest * scale, gGut + gAw + gGap + gBw, minContentW });
-        o.box[2] = margin + 2.0f * pad + o.contentW;
+        if (stacked) {   // OSD-M4: the Stats box = its text block (rows, or gutter + the stats line's widest form); both graphs fill it
+            const float stats = std::min(gGut + OsdPiecesAdv(OsdStatsPieces(OsdStatsWidest()), glyph) * scale, std::floor(float(OsdMaxAdvance(w, h, cellH))));
+            o.contentW = std::ceil(std::max({ widest * scale, stats, gGut + std::round(8.0f * U) + gGap + gBw, minContentW }));
+            gAw = o.contentW - gGut - gGap - gBw;
+        } else {
+            gAw = OsdGraphAWidth(w, h, cellH, gGut, gGap, gBw);   // P907: fixed per output size
+            o.contentW = std::max({ widest * scale, gGut + gAw + gGap + gBw, minContentW });
+        }
+        o.box[2] = margin + pad + padR + o.contentW;
         gTop = std::round(o.box[3] - 0.3f * pad);
         o.box[3] += graphH;
     }
@@ -943,8 +968,7 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     return o;
 }
 // G6: the stacked box's text as label runs (units on both axes of both graphs, user 12-07) + C's stats line. Runs (output px):
-// 0 stats line (stackStats row, from the top graph's x): dim words, values plain, jitter value green < 8 % / amber < 16 % / red,
-// hitch count amber when > 0; 1 / 2 top values "<2x target> ms" / "<target> ms" (stackTopV, cell centred on the dashed guide);
+// 0 stats line (stackStats row, from the top graph's x): OsdStatsPieces; 1 / 2 top values "<2x target> ms" / "<target> ms" (stackTopV, cell centred on the dashed guide);
 // 3 top time row "-4 s" (left) "-2 s" (centred) "now" (right) under the graph's x range; 4 / 5 bottom values "<top> fps" / "0 fps";
 // 6 bottom time row "-90 s" "-60 s" "-30 s" "now". A label wider than its rect or text + labels over the cbuffer's glyph slots ->
 // NO runs (never a cut label); G7: except the stats line: wider than its row (narrow outputs) -> that run alone is left out. Returns each run's plain text (tests / prints); l.runs / l.glyphs get the runs (l must be stacked).
@@ -959,8 +983,7 @@ inline std::vector<std::wstring> OsdStackLabels(OsdLayout& l, const float (*glyp
     const bool topOn = top.scale[3] > 0.5f, botOn = bot.scale[3] > 0.5f;   // G9: off after a Reset (no target yet / no closed second)
     const float scale = l.text[2], cellPx = cellH * scale, rowH = OsdGraphLabelRowH(h), digitC = 0.55f * cellPx;
     auto adv = [&](const std::wstring& s) { float x = 0.0f; for (wchar_t ch : s) x += glyph[OsdGlyphIndex(ch)][1]; return x; };
-    auto num = [](const wchar_t* f, double v) { wchar_t b[32]; if (std::isnan(v)) return std::wstring(L"-"); swprintf(b, 32, f, v); return std::wstring(b); };
-    using Piece = std::pair<std::wstring, OsdCol>;
+    using Piece = OsdPiece;
     struct Lab { float x, y, right; std::vector<std::pair<float, Piece>> at; };   // at: (output px x, piece)
     std::vector<Lab> labs;
     auto row = [&](const float r[4], std::vector<Piece> ps) {   // one left-aligned run of pieces
@@ -969,19 +992,15 @@ inline std::vector<std::wstring> OsdStackLabels(OsdLayout& l, const float (*glyp
         labs.push_back(std::move(a));
     };
     // stats line (from the top graph's x)
-    const OsdCol jc = p.jitterLevel == 0 ? OsdCol::Line : p.jitterLevel == 1 ? OsdCol::Warn : p.jitterLevel == 2 ? OsdCol::Bad : OsdCol::Text;
     const float sr[4] = { l.graphA[0], l.stackStats[1], l.stackStats[2], l.stackStats[3] };
-    const std::wstring gap = L"   ";
-    row(sr, { { L"FPS ", OsdCol::Dim }, { num(L"%.0f", p.fps), OsdCol::Text }, { gap + L"1 % low ", OsdCol::Dim }, { num(L"%.0f", p.low1Fps), OsdCol::Text },
-              { gap + L"0.1 % low ", OsdCol::Dim }, { num(L"%.0f", p.low01Fps), OsdCol::Text }, { gap + L"frame time ", OsdCol::Dim },
-              { num(L"%.1f", p.frameMs) + L" ms", OsdCol::Text }, { gap + L"jitter ", OsdCol::Dim }, { num(L"%.1f", p.jitter * 100.0) + L" %", jc },
-              { gap + L"hitches ", OsdCol::Dim }, { std::to_wstring(p.hitches) + L" in 5 s", p.hitches > 0 ? OsdCol::Warn : OsdCol::Text } });
+    row(sr, OsdStatsPieces(p));
     // value labels: the cell's digit centre on the guide / range line (as drawn: floor(y) + 0.5)
     auto val = [&](const float r[4], float yLine, const std::wstring& s) {
         Lab a{ r[0], yLine - digitC, r[2], { { r[0], { s, OsdCol::Text } } } }; labs.push_back(std::move(a)); };
-    if (topOn) {
-        val(l.stackTopV, std::floor(OsdGraphY(top, 2.0f * top.scale[1])) + 0.5f, OsdGraphAxisLabel(2.0 * top.scale[1]) + L" ms");
-        val(l.stackTopV, std::floor(OsdGraphY(top, top.scale[1])) + 0.5f, OsdGraphAxisLabel(top.scale[1]) + L" ms");
+    if (topOn) {   // OSD-M4: at least one label cell between the two: the lower one moves down
+        const float y2 = std::floor(OsdGraphY(top, 2.0f * top.scale[1])) + 0.5f;
+        val(l.stackTopV, y2, OsdGraphAxisLabel(2.0 * top.scale[1]) + L" ms");
+        val(l.stackTopV, std::max(std::floor(OsdGraphY(top, top.scale[1])) + 0.5f, y2 + cellPx), OsdGraphAxisLabel(top.scale[1]) + L" ms");
     }
     // time rows: first label left-aligned at the left edge, last right-aligned at the right edge, the rest centred at their x
     auto times = [&](const float r[4], const std::vector<std::wstring>& ts) {

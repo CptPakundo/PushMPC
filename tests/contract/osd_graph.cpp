@@ -796,12 +796,13 @@ LOGIC_MODULE(osd_graph)
                     for (const auto& r : ls.runs) in = in && r.x >= ls.box[0] && r.right <= ls.box[2] && r.y >= ls.box[1] && r.y + 48.0f * ls.text[2] <= ls.box[3];
                     const bool want = t.size() == 7 && (tgt > 10.0f ? t[1] == L"27.8 ms" && t[2] == L"13.9 ms" : t[1] == L"8.3 ms" && t[2] == L"4.2 ms")
                                       && t[3] == L"-4 s-2 snow" && t[4] == L"72 fps" && t[5] == L"0 fps" && t[6] == L"-90 s-60 s-30 snow"
-                                      && t[0] == L"FPS 71   1 % low 24   0.1 % low 18   frame time 19.4 ms   jitter 2.8 %   hitches 1 in 5 s"
+                                      && t[0] == L"FPS 71   1 % low 24   0.1 % low 18   frame time 19.4 ms   jitter 2.8 %   hitches ! 1 in 5 s"
+                                      && ls.runs[2].y - ls.runs[1].y >= 48.0f * ls.text[2] - 1e-3f   // OSD-M4: one label cell apart at least
                                       && ls.runs[0].first == int(g0) && ls.glyphs.size() == g0 + size_t(ls.runs.back().first + ls.runs.back().count - int(g0));
                     okS = okS && in && want;
                     for (const auto& s : t) got += s + L" | ";
                 }
-                check(okS, L"G6 (s) stacked labels: units on both axes of both graphs, values from the target / range, 7 runs inside the box, stats line", got);
+                check(okS, L"G6 (s) stacked labels: units on both axes of both graphs, values from the target / range, 7 runs inside the box, the two ms labels a cell apart, stats line ('!' on hitches)", got);
                 // G7 (b): a narrow output (600 x 1080): the stats line is wider than its row -> that run alone is left out (its
                 // glyphs rolled back); the 6 axis runs stay, the first one starts at the first label glyph, glyph count consistent
                 {

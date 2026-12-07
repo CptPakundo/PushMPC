@@ -265,8 +265,8 @@ LOGIC_MODULE(osd)
         const OsdLayout lo = OsdLayoutFor({ L"abc", L"abcdef", L"x" }, adv, 48.0f, 1920, 1080);
         const float sc = 1080.0f * 0.022f / 48.0f, pad = 0.35f * 48.0f * sc, mg = 1080.0f * 0.015f;
         check(lo.lines.size() == 3 && lo.lines[1].first == 3 && lo.lines[1].second == 6 && lo.glyphs.size() == 10 && lo.glyphs[4].x == 20.0f
-              && std::fabs(lo.box[2] - (mg + 2 * pad + 120.0f * sc)) < 1e-3f && std::fabs(lo.box[3] - (mg + 0.6f * pad + (OsdPitchAtlas(30.0f, 48.0f) + OsdPitchAtlas(26.0f, 48.0f) + 48.0f) * sc)) < 1e-3f,
-              L"P814b layout: the box as wide as the longest line; height (P871): headline pitch + row pitch + one cell for the last line", std::format(L"{} lines, box {:.1f} x {:.1f}", lo.lines.size(), lo.box[2], lo.box[3]));
+              && std::fabs(lo.box[2] - (mg + 2 * pad + (20.0f + 120.0f) * sc)) < 1e-3f && std::fabs(lo.box[3] - (mg + 0.6f * pad + (OsdPitchAtlas(30.0f, 48.0f) + OsdPitchAtlas(26.0f, 48.0f) + 48.0f) * sc)) < 1e-3f,
+              L"P814b layout: the box as wide as the longest line + one space right (OSD-M4); height (P871): headline pitch + row pitch + one cell for the last line", std::format(L"{} lines, box {:.1f} x {:.1f}", lo.lines.size(), lo.box[2], lo.box[3]));
         std::vector<std::wstring> many(12, L"a");
         check(OsdLayoutFor(many, adv, 48.0f, 1920, 1080).lines.size() == size_t(kOsdCbLines) && OsdLayoutFor({}, adv, 48.0f, 1920, 1080).box[2] == 0.0f
               && OsdLayoutFor({ std::wstring(300, L'a') }, adv, 48.0f, 1920, 1080).glyphs.size() == size_t(kOsdLineChars),
@@ -348,9 +348,9 @@ LOGIC_MODULE(osd)
                   && OsdVideoRow(OsdFacts{}).empty(),
                   L"P865 Video row: dim label, tab, sizes with the multiplication sign + source rate only (cadence when not plain)", OsdStripMarks(rv1));
             const std::wstring g1 = FitOsdLine(OsdGpuRow(9.4, 41.7), one, wide), g2 = FitOsdLine(OsdGpuRow(30.0, 41.7), one, wide), g3 = FitOsdLine(OsdGpuRow(0, 41.7), one, wide);
-            check(g1 == D + L"PushMPC GPU" + T + tab + L"9.4 of 41.7 ms per source frame" && g2 == D + L"PushMPC GPU" + T + tab + W + L"30.0 of 41.7 ms per source frame" + T
-                  && g3 == D + L"PushMPC GPU" + T + tab + L"-" && FitOsdLine(OsdGpuRow(29.2, 41.7), one, wide) == D + L"PushMPC GPU" + T + tab + W + L"29.2 of 41.7 ms per source frame" + T,
-                  L"P865 PushMPC GPU row: per source frame, amber from 70 %, a dash when not measured", OsdStripMarks(g2));
+            check(g1 == D + L"PushMPC GPU" + T + tab + L"9.4 of 41.7 ms per source frame" && g2 == D + L"PushMPC GPU" + T + tab + L"! 30.0 of 41.7 ms per source frame"
+                  && g3 == D + L"PushMPC GPU" + T + tab + L"-" && FitOsdLine(OsdGpuRow(29.2, 41.7), one, wide) == D + L"PushMPC GPU" + T + tab + L"! 29.2 of 41.7 ms per source frame",
+                  L"P865 PushMPC GPU row: per source frame, '!' (text colour) from 70 %, a dash when not measured", OsdStripMarks(g2));
             const std::wstring an = FitOsdLine(OsdAutoNowRow({ L"checking that the step up holds", L"measuring the picture", L"third" }), one, wide);
             const std::wstring as = FitOsdLine(OsdAutoNowRow(OsdNowPhrases({})), one, wide);
             check(an == D + L"Auto now" + T + tab + B + L"checking that the step up holds" + T + dsep + B + L"measuring the picture" + T
@@ -402,10 +402,10 @@ LOGIC_MODULE(osd)
             const std::wstring r70 = sr7.size() == 3 ? FitOsdLine(sr7[0], one, wide) : L"", r71 = sr7.size() == 3 ? FitOsdLine(sr7[1], one, wide) : L"",
                                r72 = sr7.size() == 3 ? FitOsdLine(sr7[2], one, wide) : L"";
             check(r70 == D + L"Delivery" + T + tab + L"interval, last 2 s: min 10.00 avg 15.00 max 20.00 ms" + dsep + L"queue 2"   // P906: exact (no text-art graph)
-                  && r71 == D + L"Frames" + T + tab + W + L"since open: 3 late, 2 generated + 0 real dropped" + T
+                  && r71 == D + L"Frames" + T + tab + L"since open: ! 3 late, ! 2 generated + 0 real dropped"
                   && r72 == D + L"Renderer" + T + tab + L"says 100 drawn, 1 dropped since open"
                   && OsdPlainText(sr7).find(L"isplay") == std::wstring::npos,
-                  L"P867 stats rows: Delivery (last 2 s), Frames (since open, amber), Renderer (its own words); no Display row", OsdStripMarks(r70));
+                  L"P867 stats rows: Delivery (last 2 s), Frames (since open, '!' on counts > 0, text colour), Renderer (its own words); no Display row", OsdStripMarks(r70));
             {   // P906: a full 2 s window (osd_picture's 143 intervals, two spikes): numbers + queue only, no text-art graph marks
                 OsdStats s9; s9.targetMs = 1000.0 / (23.976 * 3.0); s9.queue = 2;
                 for (int i = 0; i < 143; ++i) s9.intervalsMs.push_back(i == 60 ? 27.8 : i == 110 ? 20.9 : 13.9);
@@ -419,9 +419,9 @@ LOGIC_MODULE(osd)
             OsdStats s8; s8.late = 0; s8.dropGen = 0; s8.dropReal = 0; s8.skippedIn = 4;
             const auto sr8 = OsdStatsRows(s8);
             check(sr8.size() == 2 && OsdStripMarks(FitOsdLine(sr8[0], one, wide)) == L"Delivery: interval, last 2 s: not measured yet"
-                  && FitOsdLine(sr8[1], one, wide) == D + L"Frames" + T + tab + L"since open: 0 late, 0 generated + 0 real dropped" + dsep + W + L"4 source frames skipped" + T
+                  && FitOsdLine(sr8[1], one, wide) == D + L"Frames" + T + tab + L"since open: 0 late, 0 generated + 0 real dropped" + dsep + L"! 4 source frames skipped"
                   && OsdDropsRow(-1, 0, 0).empty(),
-                  L"P867 stats rows: not measured said so; no drops = text colour; skipped source frames amber; no renderer counters = no row", FitOsdLine(sr8[1], one, wide));
+                  L"P867 stats rows: not measured said so; no drops = text colour; skipped source frames '!'; no renderer counters = no row", FitOsdLine(sr8[1], one, wide));
             // P867: the plain text for other readers: each segment's own separator, marks stripped (tab -> ": ")
             const std::vector<std::vector<OsdSeg>> pl = { { { L"x", L"", L"" }, { L"y", L"", L"", false, OsdCol::Text, L"   " }, { L"z", L"", L"" } },
                                                           OsdRow(L"Auto now", { { L"a", L"", L"" }, { L"b", L"", L"", false, OsdCol::Busy } }) };
@@ -566,7 +566,7 @@ LOGIC_MODULE(osd)
                         && G.graph[0] == std::round(G.text[0]) && B[0] - A[2] == e.gap && B[2] - B[0] == e.bw && B[1] == A[1] && B[3] == A[3]
                         && C[0] == A[0] && C[2] == A[2] && C[1] - A[3] == e.gap && C[3] - C[1] == e.ch && D[0] == A[0] && D[2] == A[2]
                         && D[1] - C[3] == e.gap && D[3] - D[1] == e.dh && G.graph[2] == B[2] && G.graph[3] == D[3] && D[3] <= G.box[3]
-                        && std::fabs(B[2] - (G.box[2] - pd)) <= 1.0f && G.graphCols == int(e.aw) && G.graphBins == e.bins;
+                        && std::fabs(B[2] - (G.box[2] - pd - adv[0][1] * sc2)) <= 1.0f && G.graphCols == int(e.aw) && G.graphBins == e.bins;
                     for (const float* r : { G.graph, A, B, C, D }) for (int j = 0; j < 4; ++j) ok = ok && r[j] == std::round(r[j]);
                 }
                 ok = ok && std::fabs(RG.box[2] - (float(ww) - float(e.h) * 0.015f)) < 1e-3f && LG.box[0] == L0.box[0];

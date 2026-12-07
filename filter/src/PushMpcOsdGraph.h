@@ -728,7 +728,7 @@ inline OsdGraphBuiltFrm OsdGraphBuildFrm(const std::vector<OsdFrameSample>& s, i
 struct OsdPaceStats {
     unsigned n = 0, n1s = 0, hitches = 0, pending = 0;
     double fps = NAN, frameMs = NAN, low1Fps = NAN, low01Fps = NAN, jitter = NAN;
-    int jitterLevel = -1;   // 0 green, 1 amber, 2 red, -1 no data
+    int jitterLevel = -1;   // 0 fine, 1 / 2 over the first / second limit (the OSD marks both with "!"), -1 no data
 };
 inline double OsdLowerMedian(std::vector<double>& v)
 {
