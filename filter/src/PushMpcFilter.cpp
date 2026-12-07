@@ -72,6 +72,7 @@
 #include "PushMpcPassConvert.h"     // pass-through CPU conversions (YUY2, RGB32) for renderers that refuse NV12 / P010
 #include "PushMpcReload.h"          // F-T1: the settings reload on its own thread, bounded, never beside a close
 #include "PushMpcAdmission.h"       // round 6: FG admission and a hold compose (HoldExcuse)
+#include "PushMpcNrWire.h"          // Neural Rendering's Auto presets: the dials to pushcore, SameGraph's NR part
 #include "PushMpcPacing.h"          // P71: the Deliver lead from the window's display, the late rule per pair
 #include "PushMpcRouteCost.h"       // the hosts' one reader of the route's measured work (with the mpv engine)
 #include <VersionHelpers.h>
@@ -806,6 +807,7 @@ static pm::Gpu QueryGpu(const Runtime& rt, uint64_t luid, std::wstring* log)
     g.family = c.family; g.available = c.available; g.hardware = c.hardware; g.name = Widen(c.adapter);
     for (uint32_t i = 0; i < pm::kCapCount && i < PUSHCORE_CAP_COUNT; ++i) g.reason[i] = Widen(c.reason[i]);
     pm::ReadMeasured(g);   // the Intel methods' self-test numbers (reason[] of an available capability)
+    g.nrDials = (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0;   // W3d: LoadApi read pushcore_features2 above
     // NIS: pushcore_capabilities looks for the NIS shaders in PushFPS's shader folder, which pushcore's FIRST open in a
     // process sets (RuntimePaths override): before that open it looked next to mpc-hc64.exe and said "missing", after it
     // in core\shaders (RC1 F5: "not on this GPU" in the first filter of a process, available in a later one). Checked
@@ -820,14 +822,14 @@ static pm::Gpu QueryGpu(const Runtime& rt, uint64_t luid, std::wstring* log)
     }
     if (log) {
         std::wstring s = std::format(L"GPU {} ({}, vendor {:04X} device {:04X}): available", g.name, pm::FamilyName(g.family), c.vendorId, c.deviceId);
-        static const wchar_t* names[] = { L"VFG", L"DLSS-G", L"PushFlow", L"FSR FG", L"FSR 4 FG", L"AMD FRC", L"RTX VSR", L"VSR styles", L"FSR SR", L"NIS", L"RTX HDR", L"NR", L"DLSS-G Lite", L"NVOF FG",
+        static const wchar_t* names[] = { L"VFG", L"DLSS-G", L"PushFlow", L"FSR FG", L"FSR 4 FG", L"AMD FRC", L"RTX VSR", L"VSR styles", L"FSR SR", L"NIS", L"RTX HDR", L"Neural Rendering", L"DLSS-G Lite", L"NVOF FG",
                                           L"XeSS FG", L"Intel VPL FI", L"XeSS SR", L"Intel VSR", L"ZLUDA VSR",
                                           L"HelixSR FG", L"HLX FSR 4", L"anime upscalers" };
         static_assert(std::size(names) >= pm::kCapCount, "a name per capability");
         for (uint32_t i = 0; i < pm::kCapCount; ++i) if (g.has(i)) s += std::wstring(L" ") + names[i];
         s += L"; not:";
         for (uint32_t i = 0; i < pm::kCapCount; ++i) if (!g.has(i)) s += std::format(L" {} ({});", names[i], g.reason[i]);
-        if (c.nrRuntime[0]) s += L" NR runtime " + Widen(c.nrRuntime);
+        if (c.nrRuntime[0]) s += L" Neural Rendering runtime " + Widen(c.nrRuntime);
         *log = s;
     }
     return g;
@@ -1727,11 +1729,11 @@ public:
         m_hTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!m_hTimer) m_hTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
         m_settingsSeen = g_settingsSerial.load();
-        Log(std::format("filter {} created ({}); settings: enable {}, Auto preset {}, smoother {}, sharper {}, clean up {}, SDR to HDR {}, FG quality {}, upscale to {}, clean-up strength {}, "
+        Log(std::format("filter {} created ({}); settings: enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
             "upscale style {}, deband {} ({}), upscaler {}{}; HDR {}, lead {}, admission {}",
             PUSHMPC_VERSION_STR, (void*)this, m_cfg.enable, Narrow(pm::AutoPresetStr(m_cfg.user.preset)), Narrow(pm::ChoiceStr(m_cfg.user.smoother)), Narrow(pm::ChoiceStr(m_cfg.user.sharper)),
-            Narrow(pm::NrModeStr(m_cfg.user.cleanUp)), Narrow(pm::OnOffStr(m_cfg.user.sdrToHdr)), Narrow(pm::FgQualityStr(m_cfg.user.fgQuality)),
-            Narrow(pm::TargetStr(m_cfg.user.target)), Narrow(pm::StrengthStr(m_cfg.user.strength)),
+            Narrow(pm::NrPageLabel(pm::NrPageIndex(m_cfg.user.cleanUp, m_cfg.user.nrPreset))), Narrow(pm::OnOffStr(m_cfg.user.sdrToHdr)), Narrow(pm::FgQualityStr(m_cfg.user.fgQuality)),
+            Narrow(pm::TargetStr(m_cfg.user.target)), Narrow(pm::StrengthLabel(m_cfg.user.strength)),
             Narrow(pm::VsrStyleStr(m_cfg.user.vsrStyle)), Narrow(pm::OnOffStr(m_cfg.user.deband)), Narrow(pm::DebandStrengthStr(m_cfg.user.debandStrength)),
             Narrow(pm::UpscalerStr(m_cfg.user.upscaler)), m_cfg.user.upscaler == pm::Upscaler::Auto ? "" : " (pinned)",
             m_cfg.hdrPushFps ? "HDR to SDR by PushMPC (HdrPushFpsToneMap)" : Narrow(std::wstring(L"HDR to SDR ") + pm::HdrToSdrStr(m_cfg.user.hdrToSdr)), m_cfg.leadUs, m_cfg.admission));
@@ -2319,6 +2321,7 @@ public:
             m_inInterlaced = m_typeInterlaced && (il & AMINTERLACE_1FieldPerSample) != 0;
             m_ilDecided = false; m_ilSeen = m_ilCount = 0; m_comb.Reset();   // interlacing: measured in the picture (CheckInterlace)
             StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1; m_cgFollowLogged = true; { std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset(); }
+            m_nrCut = 0; m_nrNewFile = true;   // W3c-2: the NR cut hold starts again (the Auto tick resets its NrCutHold)
             m_art.Reset(); m_artNext = -1; m_artSeq = 0; m_artLogT = -1e18; m_artSkipped = 0;   // the worker is stopped: safe
             m_baseStepMs = 0; m_ptsStepMs = 0; m_tracker = pm::StepTracker{}; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
             m_inArX = ax; m_inArY = ay;
@@ -3437,7 +3440,12 @@ private:
     // bitrate rule says, for calibration. Sampled lines a few times a second on the streaming thread (only while one of
     // those settings is on Auto: m_artInPlay, set by the Auto tick), measured on the content worker.
     std::atomic<bool> m_artInPlay = false;
-    std::atomic<double> m_bppNow = -1.0;           // bppEq as SourceInfo saw it last (the log line's "bpp rule says")
+    // W3c-2: Neural Rendering Auto's cut hold (pm::NrCutHold, run in the Auto tick): the meter's cut-closed shots (content
+    // worker), the hold's state for SourceInfo (the page's Decide), a new file's reset (streaming thread -> the Auto tick)
+    std::atomic<uint64_t> m_nrMeterCuts = 0;
+    std::atomic<int> m_nrCut = 0;
+    std::atomic<bool> m_nrNewFile = false;
+    std::atomic<double> m_bppNow = -1.0;          // bppEq as SourceInfo saw it last (the log line's "bpp rule says")
     double m_artNext = -1; uint32_t m_artSeq = 0;  // streaming thread
     pushmpc::artifacts::ArtifactMeter m_art;       // content worker only
     double m_artLogT = -1e18; int m_artSkipped = 0;
@@ -6344,6 +6352,7 @@ pm::Source CPushMpcFilter::SourceInfo()
     if (!m_showKey.empty()) m_showChoice = pm::ReadShow(m_showKey).choice;
     s.showChoice = m_showChoice.load();
     { std::lock_guard<std::mutex> lk(m_routeLock); s.route = m_route.Term(); }
+    s.nrCut = m_nrCut.load();   // W3c-2: the Auto tick's NR cut hold (the page's Decide agrees with the running plan)
     return s;
 }
 // The stream's bitrate, for Auto's low-bitrate rules: the splitter's video type (dwBitRate), else the file's size over its
@@ -6419,6 +6428,7 @@ static void SetRunningTier(pm::Costs& c, const PushCoreSettings& a)
     c.fgRunningMethod = m == pm::FgMethod::Auto ? 0 : int(m);
     c.fgRunningQ = m == pm::FgMethod::PushFlow ? int(a.fgTier) : m == pm::FgMethod::Dlssg ? (a.fgLite ? pm::kDlssgLiteQ : 0) : int(a.vfgQuality);
     c.fgRunningMult = int(a.multiplier);
+    c.nrRunningSize = a.nr ? int(a.nrSize) : -1;   // NRS7: the NR-size step's raise spare
 }
 // P583 (E): FG quality as an "up is better" rank for the lateral rule (VFG and PushFlow only; other methods: -1 = no lateral)
 static int LateralRank(const PushCoreSettings& a)
@@ -6454,6 +6464,8 @@ PushCoreSettings CPushMpcFilter::ToCore(const pm::Settings& s, const pm::Choice&
     p.fgTier = c.fgMethod == pm::FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.fgLite = c.fgMethod == pm::FgMethod::Dlssg && c.fgQuality == pm::kDlssgLiteQ ? 1 : 0;   // RTX 50 performance mode / RTX 30 port preset C
     p.nr = c.nr ? 1 : 0;
+    // an Auto preset's dials (Custom: NrLook above); an older core: the engine's default look (W3d, Decide's note says so)
+    pm::NrFillCore(p, c.nrAuto, c.nrDials, c.nrCoreDials && (g_coreFeatures2 & PUSHCORE_FEATURE2_NR_DIALS) != 0);
     bool hdrFmt = false;
     { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); }
     p.videoHdr = c.hdr && !c.hdrItm && hdrFmt && !InputHdr() ? 1 : 0;   // PushMPC's curve runs in the filter instead
@@ -6492,7 +6504,7 @@ static bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b)
     if (a.multiplier > 1 && (a.cutGuard != b.cutGuard || a.subtitleHold != b.subtitleHold || a.hudLock != b.hudLock || a.heldFrames != b.heldFrames || a.animationMode != b.animationMode || a.holdFlags != b.holdFlags)) return false;
     if (a.sr && (a.srQuality != b.srQuality || a.srTarget != b.srTarget || a.srFamily != b.srFamily || a.srMethod != b.srMethod)) return false;
     if (a.multiplier > 1 && (a.vfgQuality != b.vfgQuality || a.fgBackend != b.fgBackend || a.fgTier != b.fgTier || a.fgLite != b.fgLite)) return false;
-    if (a.nr && (a.nrTone != b.nrTone || a.nrStructure != b.nrStructure)) return false;
+    if (!pm::NrSameDials(a, b)) return false;   // with NR on: every dial (an Auto preset change reaches pushcore)
     // the deband pass is not part of the graph, but a change must still reach pushcore (setSettings: next frame)
     if (a.deband != b.deband || (a.deband && a.debandStrength != b.debandStrength)) return false;
     if (a.grainRemoval != b.grainRemoval || a.grainStrength != b.grainStrength) return false;   // grain removal: same path
@@ -6501,6 +6513,7 @@ static bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b)
 static bool IsUpgrade(const PushCoreSettings& from, const PushCoreSettings& to)
 {
     return to.multiplier > from.multiplier || (to.sr && (!from.sr || to.srQuality > from.srQuality)) || (to.nr && !from.nr) ||
+           (to.nr && from.nr && pm::NrSizeRank(int(to.nrSize)) > pm::NrSizeRank(int(from.nrSize))) ||   // NRS7: a larger NR work size
            (to.multiplier == from.multiplier && to.fgBackend == from.fgBackend && (to.vfgQuality > from.vfgQuality || to.fgTier > from.fgTier || (from.fgLite && !to.fgLite)));
 }
 // P258: the two differ in the hold flags and in nothing else pushcore's live path rebuilds for (PushCoreGpu.cpp
@@ -6510,7 +6523,7 @@ static bool HoldsOnlyRebuild(const PushCoreSettings& cur, const PushCoreSettings
     return next.holdFlags != cur.holdFlags && next.fgBackend == cur.fgBackend && next.srMethod == cur.srMethod && next.fgTier == cur.fgTier &&
            next.animationMode == cur.animationMode && next.animeSrModel == cur.animeSrModel && (next.cutGuard != 0) == (cur.cutGuard != 0) &&
            (next.subtitleHold != 0) == (cur.subtitleHold != 0) && (next.heldFrames != 0) == (cur.heldFrames != 0) && (next.hudLock != 0) == (cur.hudLock != 0) &&
-           next.multiplier <= cur.multiplier && next.sr == cur.sr && next.nr == cur.nr && next.videoHdr == cur.videoHdr && next.srTarget == cur.srTarget;
+           next.multiplier <= cur.multiplier && next.sr == cur.sr && next.nr == cur.nr && pm::NrSameDials(next, cur) && next.videoHdr == cur.videoHdr && next.srTarget == cur.srTarget;
 }
 static std::wstring GraphKey(const PushCoreSettings& p)
 {
@@ -6518,7 +6531,7 @@ static std::wstring GraphKey(const PushCoreSettings& p)
     // for a rebuild whose cause was the holds: line art and sign hold on)
     return std::format(L"{} {}x q{} t{} sr{} m{} L{} style{} nr{} hdr{} deband{} sub{} hud{} held{} holds{} anim{} guard{} target{} lite{} asr{}", pm::FgMethodLabel(MethodOf(p.fgBackend)), p.multiplier, p.vfgQuality, p.fgTier,
                        p.sr, p.srMethod, p.srQuality, p.srFamily, p.nr, p.videoHdr, p.deband ? int(p.debandStrength) : -1, p.subtitleHold, p.hudLock, p.heldFrames,
-                       p.holdFlags, p.animationMode, p.cutGuard, p.srTarget, p.fgLite, p.animeSrModel);
+                       p.holdFlags, p.animationMode, p.cutGuard, p.srTarget, p.fgLite, p.animeSrModel) + pm::NrKeyPart(p);
 }
 void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 {
@@ -6539,7 +6552,7 @@ void CPushMpcFilter::PublishNotes(const pm::Settings& s, const pm::Choice& c)
 }
 void CPushMpcFilter::LogChoice(const char* why, const pm::Choice& c)
 {
-    Log(std::format("Auto ({}): frame generation {} [stopped at: {}]; sharpen {}{}; clean up {}; SDR to HDR {}; deband {}; animation {}; output {}x{}; predicted {:.1f} ms{} of {:.1f} ms budget; "
+    Log(std::format("Auto ({}): frame generation {} [stopped at: {}]; sharpen {}{}; Neural Rendering {}; SDR to HDR {}; deband {}; animation {}; output {}x{}; predicted {:.1f} ms{} of {:.1f} ms budget; "
         "HDR to SDR {} (connected: {}); display {} {:.3f} Hz HDR {} VRR {} ({}) {}; GPU {} ({}, prior factor {:.1f})",
         why, Narrow(c.smootherNote), Narrow(c.stoppedAt), Narrow(c.sharperNote), c.animeSrNote.empty() ? std::string() : "; anime upscaler: " + Narrow(c.animeSrNote), Narrow(c.cleanNote), Narrow(c.hdrNote), Narrow(c.debandNote + L"; grain removal: " + c.grainNote), Narrow(c.animNote), c.outW, c.outH, c.predictedMs,
         c.routeMs > 0 ? std::format(" (with the armed held-frame route's measured {:.1f} ms)", c.routeMs) : std::string(), c.budgetMs,
@@ -6624,7 +6637,7 @@ void CPushMpcFilter::LoadLearned()
     pm::learned::SaveSession(v, m_learnSession, {}, m_costs);
     WriteLearnedValues(v);
     gl.unlock();
-    Log(std::format("learned GPU costs for {} (session {}, {} values trusted): VFG Medium x{:.2f}, High x{:.2f}, DLSS-G x{:.2f}, PushFlow {} (Balanced {:.1f} + {:.1f} ms per frame at 4K), VSR x{:.2f}, clean up {:.2f} ms, deband {:.3f} ms at 1080p, rest of the graph {:.2f} ms at 4K{}, sign hold {:.2f} ms at 4K{}, anime upscaler {}",
+    Log(std::format("learned GPU costs for {} (session {}, {} values trusted): VFG Medium x{:.2f}, High x{:.2f}, DLSS-G x{:.2f}, PushFlow {} (Balanced {:.1f} + {:.1f} ms per frame at 4K), VSR x{:.2f}, Neural Rendering {:.2f} ms, deband {:.3f} ms at 1080p, rest of the graph {:.2f} ms at 4K{}, sign hold {:.2f} ms at 4K{}, anime upscaler {}",
         Narrow(m_gpuName), m_learnSession, n, m_costs.fgScale[pm::kKeyVfgMed], m_costs.fgScale[pm::kKeyVfgHigh], m_costs.fgScale[pm::kKeyDlssg], bench ? "benched" : "priors",
         m_costs.pfFirst[1], m_costs.pfNext[1], m_costs.vsrScale, m_costs.nrMs, m_costs.deband1080, m_costs.base4k, m_costs.learnedBase ? "" : " (prior)", m_costs.signs4k, m_costs.learnedSigns ? "" : " (prior)",
         [&] {   // P333: the learned anime upscaler values (ms per input Mpx, the whole stage), or "priors"
@@ -6633,6 +6646,16 @@ void CPushMpcFilter::LoadLearned()
                 if (m_costs.animeSrLearned[i] > 0) a += std::format("{}{} {:.2f} ms per input Mpx", a.empty() ? "" : ", ", Narrow(pm::AnimeSrModel(i).label), m_costs.animeSrLearned[i]);
             return a.empty() ? std::string("priors") : a;
         }()));
+    // W4d: NR's learned cost by work-size class and temporal flag (pm::NrPlanMs; the line above keeps the old NrMs only)
+    Log(std::format("learned Neural Rendering cost per work Mpx: {}", [&] {   // W4e: wording; + the size each was measured at
+        std::string a;
+        for (int i = 0; i < pm::kNrCostClasses; ++i)
+            for (int t = 0; t < 2; ++t)
+                if (m_costs.nrLearnedAt[i][t])
+                    a += std::format("{}{} {:.3f} ms ({})", a.empty() ? "" : ", ", Narrow(pm::NrCostSlotName(i, t != 0)), m_costs.nrPerMpx[i][t],
+                                     m_costs.nrAtMpx[i][t] > 0 ? std::format("measured at {:.3f} Mpx", m_costs.nrAtMpx[i][t]) : std::string("size not stored"));
+        return a.empty() ? std::string("none") : a;
+    }()));
 }
 void CPushMpcFilter::SaveLearned()
 {
@@ -6760,7 +6783,24 @@ void CPushMpcFilter::LearnCosts()
         if (x > 0.1 && x < 10 && um == pm::Upscaler::IntelVsr) { if (!c.learnedIvsr) c.ivsrScale = x; else ema(c.ivsrScale, x); c.learnedIvsr = true; m_sessionLearned[L"IvsrScale"] = c.ivsrScale; }
         if (x > 0.1 && x < 10 && um == pm::Upscaler::Xess) { if (!c.learnedXess) c.xessScale = x; else ema(c.xessScale, x); c.learnedXess = true; m_sessionLearned[L"XessScale"] = c.xessScale; }
     }
-    if (nr.size() >= 48) { const double x = p95(nr); if (!c.learnedNr) c.nrMs = x; else ema(c.nrMs, x); c.learnedNr = true; m_sessionLearned[L"NrMs"] = c.nrMs; }
+    // W4c: NR per processed megapixel at the running graph's work size and temporal flag (the preset dials, else the engine
+    // defaults Realtime / off); "NrMs" only from a 1080p-class temporal-off graph. W4f: the size policy applies to NR's input,
+    // the SR output (SR -> NR) = the graph's output size here (w x h, pushcore's output info; SR off: the source), as Decide plans it
+    if (nr.size() >= 48) {
+        const bool dials = (a.extMask & PUSHCORE_EXT_NR_DIALS) != 0;
+        const double mpx = pm::NrWorkMpx(w, h, dials ? int(a.nrSize) : pm::kNrSizeRealtime);
+        const int cls = pm::NrCostClass(mpx), t = dials && a.nrTemporal ? 1 : 0;
+        const double ms = p95(nr);
+        if (mpx > 0) {
+            const double x = ms / mpx;
+            if (!c.nrLearnedAt[cls][t]) c.nrPerMpx[cls][t] = x; else ema(c.nrPerMpx[cls][t], x);
+            c.nrLearnedAt[cls][t] = true; m_sessionLearned[pm::NrCostSlotName(cls, t != 0)] = c.nrPerMpx[cls][t];
+            // W4e: the size it was measured at: the current graph's, at every record (the value is smoothed across sizes within a
+            // class; the store keeps each session's last value, so its last size goes with it)
+            c.nrAtMpx[cls][t] = mpx; m_sessionLearned[pm::NrAtSlotName(cls, t != 0)] = mpx;
+        }
+        if (cls == 0 && !t) { if (!c.learnedNr) c.nrMs = ms; else ema(c.nrMs, ms); c.learnedNr = true; m_sessionLearned[L"NrMs"] = c.nrMs; }
+    }
     // the anime upscaler: its GPU stage time per input megapixel on this card (p95 of the graph's `sr` timestamps, the
     // same samples RTX VSR learns from), per model. P324: no longer PushCoreStats.animeSrMs, the last frame's CPU wall
     // time, which counted the time the graph thread sat blocked (P322: about 30 ms of wall time against 6.5 ms of GPU)
@@ -7024,7 +7064,11 @@ void CPushMpcFilter::ContentLoop()
             std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset();
         }
         // the artifact meter (shadow mode): its own cut test on the sampled lines (ContentDetector's cut is private)
-        if (job.tiles.ok() && m_art.Push(job.tiles)) LogArtifacts(m_art.LastShot());
+        if (job.tiles.ok() && m_art.Push(job.tiles)) {
+            LogArtifacts(m_art.LastShot());
+            // W3c-2: a shot closed by a scene cut (one shorter than the meter's kMinFrames closes none: not counted)
+            if (m_art.LastShot().endedByCut) m_nrMeterCuts.fetch_add(1);
+        }
 #if defined(PUSHMPC_CONTENT_MODEL) && PUSHMPC_CONTENT_MODEL
         double p, pt;
         double pc; if (m_contentModel && m_contentModel->Take(p, pt, pc)) m_content.SetImageEvidence(p, pt, pc);
@@ -7110,6 +7154,11 @@ void CPushMpcFilter::AutoLoop()
     pm::LadderWord ladTickWord; pm::LadderCapRead ladCapRead; int builtMultNow = 0;   // P667: the tick's one ladder-word read, the cap Decide got, the built multiplier
     uint32_t rateSeen = m_rateSerial.load(), rateWoke = rateSeen, ladWoke = m_ladWakeSerial.load(), ladSerTick = 0, ladDropSeen = m_planDropSerial.load();
     uint32_t dropWoke = ladDropSeen;   // P773: tickWait's own copy (ladDropSeen moves only in the tick body; comparing it would spin after an early continue)
+    // W3c-2: Neural Rendering Auto's cut hold. nrCuts: one monotone scene-cut count from per-source deltas (the meter's
+    // cut-closed shots; pushcore's cut guard count, which counts only with frame generation: a lower reading = a new core,
+    // re-based without adding, so a core reset never swallows a meter cut of the same tick)
+    pm::NrCutHold nrHold; uint64_t nrCuts = 0, nrMeterSeen = m_nrMeterCuts.load(), nrCoreSeen = 0, nrCoreNow = 0; bool nrCoreRead = false;
+    uint64_t nrCutWoke = nrMeterSeen;   // tickWait's own copy: a meter cut during a hold wakes the tick (no 1 s wait)
     // one tick a second; a playback-rate change wakes it within 50 ms (round 2, F9: it waited up to 1 s on the old graph); P745: so does a
     // ladder new graph / epoch-only landing (the cost code it zeroed is republished at once, not up to 1 s later); P773: and a cost give-up
     // (the same serial) and a P765 plan drop (the replan under the ask comes at once)
@@ -7118,6 +7167,7 @@ void CPushMpcFilter::AutoLoop()
             if (WaitForSingleObject(m_hAutoStop, 50) != WAIT_TIMEOUT) return false;
             const uint32_t rNow = m_rateSerial.load(), lNow = m_ladWakeSerial.load(), dNow = m_planDropSerial.load();
             if (pm::AutoTickWakes(rateWoke, rNow, ladWoke, lNow, dropWoke, dNow)) { rateWoke = rNow; ladWoke = lNow; dropWoke = dNow; return true; }
+            if (const uint64_t cNow = m_nrMeterCuts.load(); cNow != nrCutWoke) { nrCutWoke = cNow; if (nrHold.state == 1) return true; }   // W3c-2
         }
         return true;
     };
@@ -7134,7 +7184,8 @@ void CPushMpcFilter::AutoLoop()
             std::wstring e; if (EnvStr(L"Enable", e)) s.enable = _wtoi(e.c_str()) != 0;
         }
         // the artifact meter (shadow mode) samples only while a rule it would key is on Auto
-        m_artInPlay = s.enable && (s.cleanUp == pm::kAuto || s.deband == pm::kAuto || s.vsrStyle == pm::VsrStyle::Auto || s.hdrBoost == pm::HdrBoost::Auto);
+        // W3c-2: and while Neural Rendering is on its Auto (the meter's cut-closed shots are its hold's cut signal at 1x)
+        m_artInPlay = s.enable && (s.cleanUp == pm::kAuto || s.cleanUp == pm::kNrAuto || s.deband == pm::kAuto || s.vsrStyle == pm::VsrStyle::Auto || s.hdrBoost == pm::HdrBoost::Auto);
         if (g_benchSerial.load() != benchSeen) { benchSeen = g_benchSerial.load(); m_learnedLoaded = false; LoadLearned(); m_lastCostChangeQpc = 0; }
         pm::Display d = pm::QueryDisplay(wnd, s.vrr, m_gpu.nvidia());
         m_leadHz = d.refreshHz;   // P71: the deliverer's lead follows the window's display (a move, a mode change)
@@ -7144,6 +7195,7 @@ void CPushMpcFilter::AutoLoop()
             bool ok = false;
             { std::lock_guard<std::mutex> lk(m_coreLock); CoreOwn(__LINE__); if (m_core && !m_faulted) ok = m_api->stats(m_core, &st) == PUSHCORE_OK; }
             m_debandMsNow = ok && st.debandActive ? st.debandMs : -1.0;
+            nrCoreRead = ok && (g_coreFeatures & PUSHCORE_FEATURE_CUT_COUNT); nrCoreNow = nrCoreRead ? st.cutGuardCuts : 0;   // W3c-2
             builtMultNow = ok ? int(st.heldGraphMultiplier) : 0;   // P667: LadderTrialIsSwap's built multiplier
             const bool animeSrRuns = ok && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_SR) && st.animeSrModel < uint32_t(pm::kAnimeSrModels) && st.animeSrMs > 0;
             m_animeSrModelNow = animeSrRuns ? int(st.animeSrModel) : -1; m_animeSrMsNow = animeSrRuns ? double(st.animeSrMs) : -1.0;
@@ -7318,10 +7370,38 @@ void CPushMpcFilter::AutoLoop()
         }
         {
             pm::Costs costs; pm::Gpu g;
+            bool nrRunning = false, nrInput = false;   // W3c-2: the running graph's NR; an input change (as inputsBase below, read before Decide)
             { std::lock_guard<std::mutex> lk(m_autoLock); costs = m_costs; g = m_gpu; m_display = d;
+              nrRunning = m_mode == Mode::Active && m_applied.nr != 0;
+              { pm::Settings sc = s; sc.autoCap = m_appliedSettings.autoCap;   // autoCap is re-resolved below: a cap change is no NR input
+                nrInput = !(sc == m_appliedSettings) || !(d == m_appliedDisplay) || (m_appliedFps > 0 && std::fabs(src.fps - m_appliedFps) / m_appliedFps > 0.03); }
               costs.guardFlowRunning = m_applied.multiplier >= 2 ? (m_applied.cutGuard == 3 ? 1 : 0) : -1;   // P324: the guard's hysteresis
-              if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load() && !ladSwapLatch; } }   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it; P603: not while the swap latch holds
+              if (m_mode == Mode::Active && KnownFg(m_fgRun)) { SetRunningTier(costs, m_applied); costs.rung2Loaded = m_rung2Avail.load() && !ladSwapLatch; }
+              if (m_mode == Mode::Active) costs.nrRunningSize = m_applied.nr ? int(m_applied.nrSize) : -1; }   // NRS7: also with FG off   // P583: the running FG tier's hysteresis; P597 (B): rung 2 loaded on it; P603: not while the swap latch holds
             weakPf = pm::IsWeakGpu(g.family, g.name) && g.has(pm::kCapPushFlow);
+            {
+                // W3c-2: Neural Rendering Auto's switch-off for measured hand-drawn animation waits for the next scene cut
+                // (pm::NrCutHold), with the class Decide sees (after the settle override above: an unsettled reading never
+                // starts a hold). No cut signal (the meter not sampling, no frame generation): the hold lasts until the next
+                // input change or new file. A rebuild for another reason during the hold keeps NR on (the plan is made with
+                // it); the hold still ends at the next counted cut.
+                if (m_nrNewFile.exchange(false)) nrHold.NewFile();
+                const uint64_t mNow = m_nrMeterCuts.load();
+                nrCuts += mNow - nrMeterSeen; nrMeterSeen = mNow;
+                if (nrCoreRead) { if (nrCoreNow > nrCoreSeen) nrCuts += nrCoreNow - nrCoreSeen; nrCoreSeen = nrCoreNow; }
+                const bool nrAuto = s.cleanUp == pm::kNrAuto && g.has(pm::kCapNr);
+                const bool pickOff = nrAuto && !pm::NrAutoPick(s.nrPreset, src.contentClass, src.contentCg).on;
+                const int was = nrHold.state;
+                src.nrCut = nrHold.Step(nrAuto, pickOff, nrRunning, nrCuts, nrInput);
+                m_nrCut = src.nrCut;
+                if (src.nrCut != was) {   // W4e: the menu word (Subtle ... Maximum, or Off / Custom once it left the presets)
+                    const std::string nrWord = Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset)));
+                    Log(src.nrCut == 1 ? std::format("Auto: Neural Rendering {}: hand-drawn animation measured: stays on until the next scene cut ({} cuts counted so far)", nrWord, nrCuts)
+                        : src.nrCut == 2 ? std::format("Auto: Neural Rendering {}: scene cut ({} counted): switched off now (hand-drawn animation; until a settings change or the next file)", nrWord, nrCuts)
+                        : was == 1 ? std::format("Auto: Neural Rendering {}: the hold ended before a cut (the class changed, an input changed, Neural Rendering stopped or left the presets, or Auto is off): no switch-off", nrWord)
+                                   : std::format("Auto: Neural Rendering {}: the switch-off ended (an input changed, Neural Rendering left the presets or Auto is off): decided again", nrWord));
+                }
+            }
             // P683 (B2b-1): Auto plans under the ladder word's cost ask (pending or landed; 0 with the switch off). The multiplier hold
             // (autoCap latched at the ask) is B2b-2
             if (m_mode == Mode::Active && ladTickWord.costAsk > 0) costs.ladderUpCap = ladTickWord.costAsk;
@@ -7436,6 +7516,9 @@ void CPushMpcFilter::AutoLoop()
             std::lock_guard<std::mutex> lk(m_autoLock);
             cur = m_applied; appliedS = m_appliedSettings; appliedD = m_appliedDisplay; appliedFps = m_appliedFps;
         }
+        // W3c-2: NR Auto's switch-off released at a scene cut and NR still running: applied at once (the clamp below), not
+        // after the measured-cost path's waits
+        const bool nrDue = pm::NrCutDue(nrHold.state, cur.nr != 0);
         // P667: a new graph or a ladder cap change since this tick's one read: the plan is stale (a k/2 apply would be classed against
         // the wrong graph); decided again at the next tick, BEFORE anything below takes the inputs as seen (m_appliedSettings)
         // P757: a cost ask (or its landing / give-up) since the read too: the latch's yield and the apply's ask bit used the old word
@@ -7479,7 +7562,7 @@ void CPushMpcFilter::AutoLoop()
                                                                                          && !(appliedFps > 0 && std::fabs(src.fps - appliedFps) / appliedFps > 0.03); }();
         const uint32_t rateSerial = m_rateSerial.load();
         // P820: the ladder's why names its step (pm::LadderStepName; a lowering is one code, so a lowered ask k undoes step k + 1); held here, as routeWhy
-        std::string ladWhy;
+        std::string ladWhy, nrWhy;   // W4e: nrWhy holds the Neural Rendering switch-off why (the menu word)
         if (!inputsBase && askInput)
             ladWhy = askLowered ? std::format("the FG ladder's recovery: the {} ask lowered one code (dearer per-frame plan, same multiplier) [P756]", pm::LadderStepName(ladTickWord.costAsk + 1))
                                 : std::format("the FG ladder's {} step (cheaper per-frame plan, same multiplier) [P690]", pm::LadderStepName(ladTickWord.costAsk));
@@ -7625,7 +7708,7 @@ void CPushMpcFilter::AutoLoop()
         // the choice Auto settled on: that choice stays, nothing applies at once. The measured-cost path below may go up
         // later, counting the disarm as a cost change (its 20 s from here), and an arm again starts with the term this file
         // measured (RouteWatch::Remembered). A change of the inputs at the same tick takes the regular way below.
-        if (routeKind == pm::RouteSeen::Due::Gone && !inputs) {
+        if (routeKind == pm::RouteSeen::Due::Gone && !inputs && !nrDue) {   // W3c-2: a due NR switch-off goes on below
             pm::Choice running; { std::lock_guard<std::mutex> lk(m_autoLock); running = m_choice; }
             LogChoice("held-frame route disarmed: its cost no longer counted; the choice stays", running);
             Log("Auto: the disarm applies nothing at once: a higher multiplier waits for the measured-cost path (20 s after this cost change), an arm again counts this file's measured route cost at once");
@@ -7636,13 +7719,27 @@ void CPushMpcFilter::AutoLoop()
         // P583 (E): a route switch re-decides the multiplier only: FG quality, upscaler and holds stay as they run (unless an input
         // changed at the same tick); the measured-cost path may change them later, paced
         if (routeDue && !inputs && next.multiplier >= 2 && cur.multiplier >= 2 && next.fgBackend == cur.fgBackend) {
-            PushCoreSettings kept = cur; kept.multiplier = next.multiplier;
+            PushCoreSettings kept = cur; kept.multiplier = pm::NrDueRouteMultiplier(nrDue, cur.multiplier, next.multiplier);   // W3c-3: no raise rides a due NR switch-off
             if (!SameGraph(kept, next)) {
-                Log(std::format("Auto ({}): only the multiplier is re-decided ({}x -> {}x); quality q{} t{} lite{}, VSR level {} and holds {} kept as they run (the plan wanted q{} t{} lite{} level {} holds {}) [P583]",
-                                routeWhy, cur.multiplier, next.multiplier, cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality, next.holdFlags));
+                Log(std::format("Auto ({}): only the multiplier is re-decided ({}x -> {}x{}); quality q{} t{} lite{}, VSR level {} and holds {} kept as they run (the plan wanted q{} t{} lite{} level {} holds {}) [P583]",
+                                routeWhy, cur.multiplier, kept.multiplier, kept.multiplier != next.multiplier ? std::format("; the plan's {}x waits: Neural Rendering's switch-off at the scene cut changes nothing else", next.multiplier) : std::string(),
+                                cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality, next.holdFlags));
                 KeepRunningSr();
-                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; c.multiplier = int(next.multiplier);
+                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; c.multiplier = int(kept.multiplier);
             }
+            if (nrDue) { kept.nr = 0; c.nr = false; }   // W3c-2: the released NR switch-off rides along
+            next = kept;
+        }
+        // W3c-2: a released NR switch-off with no input change, route switch or growth this tick: the running graph minus NR
+        // only (P583 style), so it is no upgrade (IsUpgrade: nr on -> off, rest equal) and no lateral trade (equal ranks):
+        // the 7682 / 7692 / 7723 gates do not hold it, and the freed cost comes later through the paced measured-cost path.
+        // W3c-3: hold flags deferred by P258 do NOT ride this rebuild (kept = cur keeps the running ones): the release at the cut
+        // changes only Neural Rendering (every on-screen change is noticed); they come with the next input change or new file
+        if (nrDue && !inputs && !routeDue && !growStep) {
+            PushCoreSettings kept = cur; kept.nr = 0;
+            const pm::Choice f = FgOf(cur);
+            KeepRunningSr();
+            c.sr = cur.sr != 0; c.fgMethod = f.fgMethod; c.fgQuality = f.fgQuality; c.multiplier = f.multiplier; c.holdFlags = cur.holdFlags; c.nr = false;
             next = kept;
         }
         const bool planSame = SameGraph(next, cur);
@@ -7703,8 +7800,12 @@ void CPushMpcFilter::AutoLoop()
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, next.multiplier, Narrow(pm::QualityName(FgOf(next).fgMethod, FgOf(next).fgQuality)), cur.multiplier, Narrow(pm::QualityName(FgOf(cur).fgMethod, FgOf(cur).fgQuality))));
             why = routeWhy.c_str();
             m_lastCostChangeQpc = q;   // as the route's switch: the measured-cost path waits its 20 s from here
+        } else if (nrDue && !inputs) {
+            nrWhy = std::format("Neural Rendering {}: hand-drawn animation, off at the scene cut", Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset))));
+            why = nrWhy.c_str();   // W3c-2: no measured-cost wait
+            m_lastCostChangeQpc = q;
         } else if (heldEnd) {
-            ladWhy = std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
+            ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(ladTickWord.costAsk + 1));
             why = ladWhy.c_str();
         } else if (!inputs) {
             // measured costs only
@@ -7718,7 +7819,7 @@ void CPushMpcFilter::AutoLoop()
             why = contentChange ? "content measured in the picture (settled)" : lateral ? "measured GPU cost: over budget, lateral trade [P583]" : up ? "measured GPU cost: room for more" : IsUpgrade(next, cur) ? "measured GPU cost: over budget" : "measured GPU cost";
             m_lastCostChangeQpc = q;
         }
-        if (up && !inputs && !heldEnd) { beforeUpgrade = cur; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;
+        if (up && !inputs && !heldEnd) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nrHold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
         LogChoice(why, c);
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
@@ -8088,7 +8189,9 @@ public:
     {
         FillCombo(m_Dlg, IDC_PM_SMOOTH, { L"Auto", L"Off", L"2x", L"3x", L"4x", L"5x", L"6x", L"7x", L"8x", L"9x", L"10x", L"11x", L"12x", L"13x", L"14x", L"15x", L"16x" });
         FillCombo(m_Dlg, IDC_PM_SHARP, { L"Auto", L"Off", L"Level 1", L"Level 2", L"Level 3", L"Level 4" });
-        FillCombo(m_Dlg, IDC_PM_CLEAN, { L"Off", L"Auto (coming)", L"Custom" });   // Neural Rendering's own drop-down (the general Auto never turns it on); its Auto runs as Off until it passes its gate
+        // Neural Rendering's own drop-down (the general Auto never turns it on): Off, the four presets (each runs NR's own
+        // Auto), Custom (pm::NrPageIndex order; W4a; the user's words without "Auto - ": W4d)
+        FillCombo(m_Dlg, IDC_PM_CLEAN, { pm::NrPageLabel(0), pm::NrPageLabel(1), pm::NrPageLabel(2), pm::NrPageLabel(3), pm::NrPageLabel(4), pm::NrPageLabel(pm::kNrPageCustom) });
         FillCombo(m_Dlg, IDC_PM_HDR, { L"Auto", L"Off", L"On" });
         FillCombo(m_Dlg, IDC_PM_HDRBOOST, { L"Auto", L"Off", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_HDRMETHOD, { L"Auto (PushMPC curve)", L"RTX Video HDR" });
@@ -8099,7 +8202,7 @@ public:
         FillCombo(m_Dlg, IDC_PM_PRESET, { pm::AutoPresetLabel(pm::AutoPreset::Visuals), pm::AutoPresetLabel(pm::AutoPreset::Smoothness) });
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });
-        FillCombo(m_Dlg, IDC_PM_STRENGTH, { L"Subtle", L"Balanced", L"Strong" });
+        FillCombo(m_Dlg, IDC_PM_STRENGTH, { pm::StrengthLabel(pm::CleanStrength::Subtle), pm::StrengthLabel(pm::CleanStrength::Balanced), pm::StrengthLabel(pm::CleanStrength::Strong) });   // Light / Medium / Strong (W4a)
         // RTX VSR model family: standard (balanced), high bitrate (keeps detail), streaming (cleans hardest)
         FillCombo(m_Dlg, IDC_PM_STYLE, { L"Auto", L"Standard", L"Keep detail", L"Clean hard" });
         FillCapsCombos();
@@ -8241,10 +8344,10 @@ public:
         const pm::Settings s = Read();
         if (pm::SaveSettings(s)) pm::NrImportApplied(m_nrImported);   // saved: the import's exact values live in the registry now
         g_settingsSerial++;
-        Log(std::format("property page: settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, clean up {}, SDR to HDR {}, FG quality {}, upscale to {}, clean-up strength {}, "
+        Log(std::format("property page: settings saved (enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
             "upscale style {}, deband {} ({}), frame log {}, FG method {}, VRR {}, upscaler {})",
-            s.enable, Narrow(pm::AutoPresetStr(s.preset)), Narrow(pm::ChoiceStr(s.smoother)), Narrow(pm::ChoiceStr(s.sharper)), Narrow(pm::NrModeStr(s.cleanUp)), Narrow(pm::OnOffStr(s.sdrToHdr)),
-            Narrow(pm::FgQualityStr(s.fgQuality)), Narrow(pm::TargetStr(s.target)), Narrow(pm::StrengthStr(s.strength)),
+            s.enable, Narrow(pm::AutoPresetStr(s.preset)), Narrow(pm::ChoiceStr(s.smoother)), Narrow(pm::ChoiceStr(s.sharper)), Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset))), Narrow(pm::OnOffStr(s.sdrToHdr)),
+            Narrow(pm::FgQualityStr(s.fgQuality)), Narrow(pm::TargetStr(s.target)), Narrow(pm::StrengthLabel(s.strength)),
             Narrow(pm::VsrStyleStr(s.vsrStyle)), Narrow(pm::OnOffStr(s.deband)), Narrow(pm::DebandStrengthStr(s.debandStrength)), s.frameLog,
             Narrow(pm::FgMethodStr(s.fgMethod)), Narrow(pm::VrrStr(s.vrr)), Narrow(pm::UpscalerStr(s.upscaler))));
         return S_OK;
@@ -8264,7 +8367,7 @@ private:
     // Neural Rendering's strength applies to Custom only: greyed for Off and Auto
     void UpdateNrRows()
     {
-        const bool custom = ComboSel(m_Dlg, IDC_PM_CLEAN) == 2;
+        const bool custom = ComboSel(m_Dlg, IDC_PM_CLEAN) == pm::kNrPageCustom;
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH), custom);
         EnableWindow(GetDlgItem(m_Dlg, IDC_PM_STRENGTH_LBL), custom);
     }
@@ -8324,7 +8427,7 @@ private:
         CheckDlgButton(m_Dlg, IDC_PM_ENABLE, s.enable ? BST_CHECKED : BST_UNCHECKED);
         ComboSet(m_Dlg, IDC_PM_SMOOTH, SmoothIdx(s.smoother));
         ComboSet(m_Dlg, IDC_PM_SHARP, SharpIdx(s.sharper));
-        ComboSet(m_Dlg, IDC_PM_CLEAN, s.cleanUp == pm::kNrAuto ? 1 : s.cleanUp == pm::kNrCustom ? 2 : 0);
+        ComboSet(m_Dlg, IDC_PM_CLEAN, pm::NrPageIndex(s.cleanUp, s.nrPreset));
         ComboSet(m_Dlg, IDC_PM_HDR, OnOffIdx(s.sdrToHdr));
         ComboSet(m_Dlg, IDC_PM_HDRBOOST, int(s.hdrBoost));
         ComboSet(m_Dlg, IDC_PM_HDRMETHOD, int(s.hdrMethod));
@@ -8363,7 +8466,9 @@ private:
         s.enable = IsDlgButtonChecked(m_Dlg, IDC_PM_ENABLE) == BST_CHECKED;
         s.smoother = SmoothVal(ComboSel(m_Dlg, IDC_PM_SMOOTH));
         s.sharper = SharpVal(ComboSel(m_Dlg, IDC_PM_SHARP));
-        { const int nr = ComboSel(m_Dlg, IDC_PM_CLEAN); s.cleanUp = nr == 1 ? pm::kNrAuto : nr == 2 ? pm::kNrCustom : pm::kOff; }   // Off | Auto | Custom
+        // Off | <preset> (NR's own Auto) | Custom; Off and Custom keep the stored preset (read now, so a second Apply never resets it)
+        pm::NrFromPageIndex(ComboSel(m_Dlg, IDC_PM_CLEAN), pm::LoadSettings().nrPreset, s.cleanUp, s.nrPreset);
+        s.nrPriority = pm::LoadSettings().nrPriority;   // NRS7: registry only until the page has its drop-down (an Apply never resets it)
         s.sdrToHdr = OnOffVal(ComboSel(m_Dlg, IDC_PM_HDR));
         s.hdrBoost = pm::HdrBoost(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRBOOST), 0, 4));
         s.hdrMethod = pm::HdrMethod(std::clamp(ComboSel(m_Dlg, IDC_PM_HDRMETHOD), 0, 1));
@@ -8490,7 +8595,7 @@ private:
         m_loading = true; Show(s); m_loading = false;
         Dirty();
         SetDlgItemTextW(m_Dlg, IDC_PM_IMPORT_NOTE, L"Imported. Press Apply to keep them.");
-        Log(std::format("property page: imported the PushFPS settings (multiplier {}, SR {} quality {}, NR {}, video HDR {}); not saved until Apply",
+        Log(std::format("property page: imported the PushFPS settings (multiplier {}, SR {} quality {}, Neural Rendering {}, video HDR {}); not saved until Apply",
             in.multiplier, in.sr, in.srQuality, in.nr, in.videoHdr));
     }
 };
@@ -8564,7 +8669,7 @@ static std::wstring BuildDiagnostics(const std::wstring& versions)
     // what runs: the page's status (Auto's decisions and reasons, the cut guard, fallbacks)
     { std::lock_guard<std::mutex> lk(g_statusLock);
       d += L"\r\n[Status]\r\n" + g_page.state + L"\r\n" + g_page.live + L"\r\nSmoother: " + g_page.smoother + L"\r\nSharper: " + g_page.sharper +
-           L"\r\nClean up: " + g_page.cleanUp + L"\r\nSDR to HDR: " + g_page.sdrToHdr + L"\r\nDeband: " + g_page.deband + L"\r\n"; }
+           L"\r\nNeural Rendering: " + g_page.cleanUp + L"\r\nSDR to HDR: " + g_page.sdrToHdr + L"\r\nDeband: " + g_page.deband + L"\r\n"; }
     // settings: ours, MPC-HC's renderer and filters, LAV Video, MPC Video Renderer
     d += L"\r\n[Settings]\r\n" + RegDump(HKEY_CURRENT_USER, L"Software\\PushMPC");
     if (pm::HostPlayer() != pm::Host::MpcBe) d += RegDump(HKEY_CURRENT_USER, L"Software\\MPC-HC\\MPC-HC\\Settings", 0);

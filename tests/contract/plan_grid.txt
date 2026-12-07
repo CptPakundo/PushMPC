@@ -6658,18 +6658,18 @@ gtx16/ten1080/4k240/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR
 gtx16/ten1080/4k240hdr/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 gtx16/ten1080/1080p60/vis/1/c16/nrCustom | FSR FG x2 q0 | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 gtx16/ten1080/4k240bat/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/web1080/4k240/vis/1/c16/nrCustom | PushFlow x3 q1 | FSR L1 s0 3840x2160 | NR 1 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-rx9070/web1080/4k240hdr/vis/1/c16/nrCustom | PushFlow x3 q1 | FSR L1 s0 3840x2160 | NR 1 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rx9070/web1080/4k240/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 1 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rx9070/web1080/4k240hdr/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 1 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
 rx9070/web1080/1080p60/vis/1/c16/nrCustom | FSR FG x2 q0 | off 1920x1080 | NR 1 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-rx9070/web1080/4k240bat/vis/1/c16/nrCustom | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/hdr4k/4k240/vis/1/c16/nrCustom | PushFlow x3 q1 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/hdr4k/4k240hdr/vis/1/c16/nrCustom | PushFlow x3 q1 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/web1080/4k240bat/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/hdr4k/4k240/vis/1/c16/nrCustom | FSR FG x2 q0 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
+rx9070/hdr4k/4k240hdr/vis/1/c16/nrCustom | FSR FG x2 q0 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/hdr4k/1080p60/vis/1/c16/nrCustom | FSR FG x2 q0 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/hdr4k/4k240bat/vis/1/c16/nrCustom | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/ten1080/4k240/vis/1/c16/nrCustom | PushFlow x3 q1 | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/ten1080/4k240hdr/vis/1/c16/nrCustom | PushFlow x3 q1 | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 1 itm | TM 0 | GF 0
+rx9070/hdr4k/4k240bat/vis/1/c16/nrCustom | FSR FG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx9070/ten1080/4k240/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/ten1080/4k240hdr/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rx9070/ten1080/1080p60/vis/1/c16/nrCustom | FSR FG x2 q0 | off 1920x1080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/ten1080/4k240bat/vis/1/c16/nrCustom | PushFlow x2 q1 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/ten1080/4k240bat/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 arc770/web1080/4k240/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 arc770/web1080/4k240hdr/vis/1/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
 arc770/web1080/1080p60/vis/1/c16/nrCustom | PushFlow x2 q1 | off 1920x1080 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0

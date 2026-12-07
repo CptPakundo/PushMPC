@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -29,7 +30,8 @@ namespace pmvs {
 
 // il: the interlace verdict measured on this stream (vs_interlace.h): 0 not yet, kIlProgressive, kIlInterlaced, kIlTelecine
 inline constexpr int kIlProgressive = 1, kIlInterlaced = 2, kIlTelecine = 3;   // telecine: 2:3 pulldown (cadence_detect.h)
-struct StreamMemo { double fps = 0; int cls = 0; bool cg = false; int il = 0, ilMeasured = 0, ilCombed = 0; };   // cg: drawn, rendered 3D CG
+struct StreamMemo { double fps = 0; int cls = 0; bool cg = false; int il = 0, ilMeasured = 0, ilCombed = 0;   // cg: drawn, rendered 3D CG
+                    int nrCut = 0; int64_t nrFile = -1; };   // W4h: NR Auto's cut hold (pm::NrMemoAsk / NrMemoStart) and the file it belongs to
 // the status file pushmpc.lua reads (<temp>/pushmpc-vs-<pid>.txt)
 inline std::string StatusPath()
 {
@@ -143,22 +145,52 @@ public:
     int Class() const { return m_cls; }
     bool Cg() const { return m_cg; }
     double Fps() const { return m_iv.fps(); }
+    // W4h: NR Auto's cut hold. nrAsk(cls, cg): the memo's nrCut to write with a class re-add (pm::NrMemoAsk; the host logs);
+    // set by pushmpc_vs.cpp after Init
+    std::function<int(int, bool)> nrAsk;
+    void SetFile(int64_t file) { m_file = file; }
+    // the held instance at the cut: memo nrCut = 2 for this file, and one status write with reload=1 + nr_cut=1 (from the
+    // memo: this instance's detector may not have measured yet); later writes keep asking (a re-measure must not clear it)
+    void ReleaseNr()
+    {
+        {
+            std::lock_guard<std::mutex> lk(MemoLock());
+            StreamMemo& e = Memo()[m_key];
+            e.nrCut = 2; e.nrFile = m_file;
+        }
+        m_nrReleased = true;
+        Write();
+    }
+    // the hold ended without a cut (the class left hand-drawn, NR stopped, Auto off): the memo forgets it
+    void ClearNr() { std::lock_guard<std::mutex> lk(MemoLock()); auto it = Memo().find(m_key); if (it != Memo().end() && it->second.nrCut == 1) it->second.nrCut = 0; }
 private:
+    bool ClassReload(const StreamMemo& m) const
+    {
+        return m.cls != 0 && ((m.cls == pushmpc::content::kDrawn) != (m_createdClass == pushmpc::content::kDrawn) ||
+                              (m.cls == pushmpc::content::kDrawn && m.cg != m_createdCg));   // only what changes Auto
+    }
     void Publish()
     {
-        StreamMemo m;
         {   // the interlace verdict (vs_interlace.h) stays
             std::lock_guard<std::mutex> lk(MemoLock());
             StreamMemo& e = Memo()[m_key];
             e.fps = m_iv.fps(); e.cls = m_cls; e.cg = m_cg;
-            m = e;
+            // W4h: a class re-add carries NR Auto's hold ask (1) or clears it (0) for this file
+            if (nrAsk && ClassReload(e) && !(e.nrCut == 2 && e.nrFile == m_file)) { e.nrCut = nrAsk(e.cls, e.cg); e.nrFile = m_file; }
         }
+        Write();
+    }
+    void Write()
+    {
+        StreamMemo m;
+        { std::lock_guard<std::mutex> lk(MemoLock()); m = Memo()[m_key]; }
         if (FILE* f = std::fopen(StatusPath().c_str(), "w")) {
-            // reload = 1 when the running instance was created with another rate or class (pushmpc.lua re-adds the filter)
+            // reload = 1 when the running instance was created with another rate or class (pushmpc.lua re-adds the filter),
+            // or when it released NR Auto's cut hold (W4h: nr_cut=1)
             const bool rate = m.fps > 1.0 && m_declared > 0 && std::fabs(m.fps - m_declared) / m.fps > 0.05;
-            const bool cls = m.cls != 0 && ((m.cls == pushmpc::content::kDrawn) != (m_createdClass == pushmpc::content::kDrawn) ||
-                                            (m.cls == pushmpc::content::kDrawn && m.cg != m_createdCg));   // only what changes Auto
-            std::fprintf(f, "fps=%.4f\ndeclared=%.4f\nclass=%d\nclass_name=%s\ncg=%d\nreload=%d\n", m.fps, m_declared, m.cls, pushmpc::content::ClassName(m.cls), m.cg ? 1 : 0, (rate || cls) ? 1 : 0);
+            const bool cls = ClassReload(m);
+            std::fprintf(f, "fps=%.4f\ndeclared=%.4f\nclass=%d\nclass_name=%s\ncg=%d\nreload=%d\n", m.fps, m_declared, m.cls, pushmpc::content::ClassName(m.cls), m.cg ? 1 : 0, (rate || cls || m_nrReleased) ? 1 : 0);
+            if (m_nrReleased) std::fprintf(f, "nr_cut=1\n");
             // this instance generates frames: measured interlaced, it asks for the re-add that passes the stream through
             // telecine (2:3 pulldown): pushmpc.lua puts field matching in front of the filter and adds it again
             std::fprintf(f, "interlaced=%d\ntelecine=%d\ninterlace_reload=%d\n", m.il == kIlInterlaced ? kIlInterlaced : m.il ? kIlProgressive : 0, m.il == kIlTelecine ? 1 : 0,
@@ -179,6 +211,8 @@ private:
     int64_t m_last = -2;
     int m_cls = 0, m_createdClass = 0;
     bool m_cg = false, m_createdCg = false;
+    int64_t m_file = -1;          // W4h: the player's file number (the memo's NR hold belongs to it)
+    bool m_nrReleased = false;    // W4h: this instance released NR Auto's hold (its writes ask for the re-add)
 #if defined(PUSHMPC_CONTENT_MODEL) && PUSHMPC_CONTENT_MODEL
     std::unique_ptr<pushmpc::content::ContentModel> m_model;
     double m_modelNext = -1;

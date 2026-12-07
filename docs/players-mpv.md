@@ -146,9 +146,12 @@ least 1.3 times its size.
 
 The filter reads PushMPC's own settings (the same as the MPC-HC filter's settings page). The script's `user-data` can
 override them for mpv alone, for example `...:user-data=[smoother=4,sharper=2]`. The keys are `auto_preset` (`visuals`, the default, or `smoothness`), `smoother`, `sharper`,
-`neural_rendering` (`off`, `auto` or `custom`; `on` means `custom`; `auto` does the same as `off` until Neural Rendering's
-own Auto is ready; the old name `cleanup` still works, with `on` and `off`, and an old `auto` there means off),
-`neural_rendering_strength` (`subtle`, `balanced`, `strong`), `neural_rendering_tone` and `neural_rendering_structure`
+`neural_rendering` (the menu in one word: `off`, `custom`, or one of the four choices `subtle`, `balanced`,
+`transformative`, `maximum`, also written as `auto-maximum` and so on; `on` means `custom`; `auto` keeps the choice saved
+in the settings, Balanced if there is none; the old name `cleanup` still works, with `on` and `off`, and an old `auto`
+there means off), `neural_rendering_preset` (`subtle`, `balanced`, `transformative` or `maximum`: picks which of the
+four is used, without turning Neural Rendering on or off), `neural_rendering_strength` (Custom's strength: `light`, `medium` or `strong`; the older words
+`subtle` and `balanced` still work here and mean `light` and `medium`), `neural_rendering_tone` and `neural_rendering_structure`
 (exact values from 0 to 1 for `custom`, in place of the strength's), `sdr_to_hdr`, `deband`, `subtitle_hold`, `hud_lock`, `flash_protection`, `popin_protection`, `fg_quality`,
 `fg_method`, `vrr`, `upscaler`, `target`, `vsr_style`, `chroma`
 (`auto`/`444`/`420`) and `display_hdr`.
@@ -192,8 +195,8 @@ rules as in MPC-HC.
 
 ## Logs
 
-`%LOCALAPPDATA%\PushMPC\logs\vsplugin-*.log` (one per player process) records the settings, the display, Auto's choice,
-the output format and the bandwidth decision, the warm-core reuse on each seek, and frame counts. The engine's own log
+`%LOCALAPPDATA%\PushMPC\logs\vsplugin-*.log` (one per player process) records the settings, the display, Auto's choice
+(with what Neural Rendering does and why, for example that an older engine runs its own default look), the output format and the bandwidth decision, the warm-core reuse on each seek, and frame counts. The engine's own log
 is `pushcore-engine-vsplugin.log` in the same folder.
 
 ## Other GPUs, Linux and macOS

@@ -71,6 +71,7 @@ public:
     const PushCoreOutputInfo& OutInfo() const { return m_out; }
     bool Stats(PushCoreStats& st);
     uint32_t Features() const { return m_features; }
+    uint32_t Features2() const { return m_features2; }   // pushcore_features2 (0 = an older core without it)
     // the colour the last instance of a stream found in its frames (mpv reloads the script on every seek)
     void RememberColour(uint32_t w, uint32_t h, int bits, int64_t fn, int64_t fd, const Colour& c) { m_colours[{ w, h, bits, fn, fd }] = c; }
     bool RecallColour(uint32_t w, uint32_t h, int bits, int64_t fn, int64_t fd, Colour& c) const { auto it = m_colours.find({ w, h, bits, fn, fd }); if (it == m_colours.end()) return false; c = it->second; return true; }
@@ -125,6 +126,7 @@ private:
     const PushCoreApi* m_api = nullptr;
     PushCoreCapabilitiesFn m_caps = nullptr;
     uint32_t m_features = 0;
+    uint32_t m_features2 = 0;
     // pushcore_routeHandover (PUSHCORE_FEATURE_QUICK_GRAPH, round 8): the quick graph opens with PUSHCORE_FLAG_QUICK_GRAPH
     // (the held-frame route never arms there), the full graph takes its gate at the handover; none in older cores
     PushCoreRouteHandoverFn m_routeHandover = nullptr;
