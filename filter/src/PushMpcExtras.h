@@ -201,20 +201,38 @@ inline std::wstring NvGsyncApply(std::wstring* detail = nullptr)
     if (done.empty()) return skipped.empty() ? L"nothing to change" : skipped;
     return std::format(L"G-SYNC is on for {} (windowed and full screen); restart the player to use it{}{}", done, skipped.empty() ? L"" : L". ", skipped);
 }
-// back to what PushMPC found, for every backup record (any player, old per-exe keys too); true when nothing is left
-inline bool NvGsyncRestore(std::wstring* note = nullptr)
+// the elevated step's real start (route 1's only Windows part; tests inject their own): the updater with "runas", so Windows
+// asks for permission (its prompt in front of owner), hidden, waited for; its exit code -> vrr::NvElevStart (no start:
+// Windows' last error, 1223 = permission not given)
+struct NvElevRunas {
+    HWND owner = nullptr; std::wstring updater;
+    vrr::NvElevStart operator()(vrr::NvElevOp op, const std::wstring& exe) const
+    {
+        const std::wstring args = std::format(L"--nv-gate {} \"{}\"", op == vrr::NvElevOp::Apply ? L"apply" : L"restore", exe);
+        SHELLEXECUTEINFOW e{ sizeof(e) };
+        e.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC; e.hwnd = owner; e.lpVerb = L"runas";
+        e.lpFile = updater.c_str(); e.lpParameters = args.c_str(); e.nShow = SW_HIDE;
+        if (!ShellExecuteExW(&e) || !e.hProcess) return { false, GetLastError(), 0 };
+        WaitForSingleObject(e.hProcess, INFINITE);
+        DWORD code = DWORD(vrr::kElevStartFailed); GetExitCodeProcess(e.hProcess, &code); CloseHandle(e.hProcess);
+        return { true, 0, int(code) };
+    }
+};
+// back to what PushMPC found, for every backup record (any player, old per-exe keys too); the records holding NVIDIA's
+// gate first through the elevated step (start); true when nothing is left
+inline bool NvGsyncRestore(const NvElevRunas& start, std::wstring* note = nullptr)
 {
     NvRegStore store;
     if (store.Keys().empty()) { if (note) *note = L"nothing to restore"; return true; }   // no driver session, no save
     const auto a = nvp::Load();
     if (!a.ok()) { if (note) *note = L"NVAPI is not available: the backup is kept"; return false; }
-    const auto ses = NvSession::Open(a);
-    std::vector<std::wstring> kept;
-    const bool ok = ses && vrr::RestoreNv(*ses, store, kept);
+    std::vector<std::wstring> kept; bool ok = false;
+    const int rc = vrr::NvElevRestoreAll([&] { return NvSession::Open(a); }, store, start, kept, ok);
     std::wstring k;
     for (const auto& x : kept) k += (k.empty() ? L"" : L", ") + x;
-    if (note) *note = ok ? (k.empty() ? L"restored" : L"restored; left as they are now: " + k) : L"could not restore: the backup is kept";
-    return ok;
+    if (note) *note = (rc == vrr::kElevOk ? L"" : vrr::NvElevText(rc, vrr::NvElevOp::Restore) + L" ")
+                    + (ok ? (k.empty() ? L"restored" : L"restored; left as they are now: " + k) : L"could not restore: the backup is kept");
+    return ok && rc == vrr::kElevOk;
 }
 
 // ------------------------------------------------------------------------------------------------ updater

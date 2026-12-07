@@ -720,12 +720,13 @@ inline bool NvElevUndo(NvBackupStore& st, const NvPreRecord& u) { return u.had ?
 // -> kElevDeclined (1223 = the UAC prompt was declined) or kElevStartFailed; undo the record unless a fresh read shows
 // the elevated set is ours (the step never started, or stopped before or without keeping its write)
 struct NvElevStart { bool started = false; unsigned long lastError = 0; int exitCode = 0; };
+inline int NvElevRc(const NvElevStart& s) { return s.started ? s.exitCode : s.lastError == static_cast<unsigned long>(kElevDeclined) ? int(kElevDeclined) : int(kElevStartFailed); }
 template <class Open, class Start> int NvElevApply(Open open, NvBackupStore& st, const std::wstring& exe, Start start)
 {
     NvPreRecord undo;
     { auto io = open(); if (!io) return kElevNoDriver; if (!NvRecordGated(*io, st, exe, undo)) return kElevNotGated; }
     const NvElevStart s = start(NvElevOp::Apply, exe);
-    const int rc = !s.started ? (s.lastError == static_cast<unsigned long>(kElevDeclined) ? int(kElevDeclined) : int(kElevStartFailed)) : s.exitCode;
+    const int rc = NvElevRc(s);
     bool ours = false;
     if (s.started) if (auto io = open()) ours = NvElevCheck(*io, NvElevOp::Apply, exe) == kElevOk;
     if (!ours) NvElevUndo(st, undo);
@@ -745,6 +746,20 @@ inline bool NvElevDone(NvBackupStore& st, const std::wstring& exe)
     for (const auto& k : st.Keys())
         if (st.Load(k, r) && IEq(r.exe, exe)) { r.gate = r.appOverride = { OldOrigin::NotRecorded, 0 }; return st.Save(k, r); }
     return false;
+}
+// the caller's side of the restore (setting off, uninstall): the elevated step through the same start for each record
+// holding the gate, NvElevDone when it succeeded, then the non-elevated rest in a fresh session (RestoreNv keeps a record
+// still holding the gate, so a declined step leaves only that one and PushMPC asks again next time). Returns kElevOk or
+// the first step's failure (NvElevText(rc, Restore) words it); restored: RestoreNv's result
+template <class Open, class Start> int NvElevRestoreAll(Open open, NvBackupStore& st, Start start, std::vector<std::wstring>& kept, bool& restored)
+{
+    int rc = kElevOk;
+    for (const auto& exe : NvElevatedRestores(st)) {
+        const int r = NvElevRc(start(NvElevOp::Restore, exe));
+        if (r == kElevOk) NvElevDone(st, exe); else if (rc == kElevOk) rc = r;
+    }
+    auto io = open(); restored = io && RestoreNv(*io, st, kept);
+    return rc;
 }
 // the step's result in plain words for the app (rc: the step's exit code, or kElevDeclined / kElevStartFailed from the start)
 inline std::wstring NvElevText(int rc, NvElevOp op)

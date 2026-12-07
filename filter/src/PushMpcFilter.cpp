@@ -8834,7 +8834,7 @@ static LONG SetStr(HKEY root, const std::wstring& key, const wchar_t* name, cons
 // there (windowed and full screen). Exit status through the log only (rundll32 has none).
 extern "C" void CALLBACK RestoreNvProfile(HWND, HINSTANCE, LPSTR, int)
 {
-    Guarded("RestoreNvProfile", 0, [] { std::wstring note; pm::NvGsyncRestore(&note); Log("RestoreNvProfile: " + Narrow(note)); return 0; });
+    Guarded("RestoreNvProfile", 0, [] { std::wstring note; pm::NvGsyncRestore({ nullptr, pm::UpdaterPath(LocalAppData()) }, &note); Log("RestoreNvProfile: " + Narrow(note)); return 0; });
 }
 extern "C" void CALLBACK ApplyNvProfile(HWND, HINSTANCE, LPSTR, int)
 {

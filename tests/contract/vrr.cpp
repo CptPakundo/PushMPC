@@ -377,13 +377,11 @@ LOGIC_MODULE(vrr)
         const NvApplyResult w = ApplyNv(d, s, tt);
         // then the normal path writes 2 / 2 under the same record and the state reads on
         CHECK(w.written.size() == 1 && s.m.size() == 1 && s.m[L"Media Player Classic"].gate.origin == OldOrigin::NvidiaDefault && StateNv(d, tt, x) == 1);
-        const std::vector<std::wstring> need = NvElevatedRestores(s);
-        const int rs = NvGateMain({ L"restore", x }, at);
-        const bool done = NvElevDone(s, x) && NvElevatedRestores(s).empty();
-        std::vector<std::wstring> kept; const bool ok = RestoreNv(d, s, kept);
-        // restore (store kept as the registry keeps it): elevated set back to NVIDIA's defaults, then the rest; no leftover gate,
-        // no false "changed since", record removed, profile as found
-        CHECK(need.size() == 1 && need[0] == x && rs == kElevOk && done && ok && kept.empty() && s.m.empty()
+        std::vector<std::wstring> need, kept; bool ok = false;
+        const int rs = NvElevRestoreAll(at, s, [&](NvElevOp o, const std::wstring& e) { need.push_back(e); return NvElevStart{ true, 0, NvGateMain({ o == NvElevOp::Restore ? L"restore" : L"apply", e }, at) }; }, kept, ok);
+        // restore through the caller's seam (store kept as the registry keeps it): one elevated step for the gated record,
+        // elevated set back to NVIDIA's defaults, then the rest; no leftover gate, no false "changed since", record removed, profile as found
+        CHECK(need.size() == 1 && need[0] == x && rs == kElevOk && ok && kept.empty() && s.m.empty()
               && mpc->vals[kNvVrrGateId].isNvidiaDefault && mpc->vals[kNvVrrGateId].value == 0 && mpc->vals[kNvVrrAppOverrideId].isNvidiaDefault && mpc->vals[kNvVrrAppOverrideId].value == 1 && mpc->vals.size() == 2);
     }
     {   // VRR-W1: the step refuses where no gate holds; records without the gate leave it; declined is its own text
@@ -425,10 +423,12 @@ LOGIC_MODULE(vrr)
         const int kept1 = NvElevApply(at, s, L"mpc-hc64.exe", [&](NvElevOp, const std::wstring& x) { return NvElevStart{ true, 0, NvGateMain({ L"apply", x }, at) }; });
         CHECK(kept1 == kElevOk && NvElevatedRestores(s).size() == 1);
         ApplyNv(d, s, tb);
-        d.admin = false; std::vector<std::wstring> kept;
-        const bool ok = RestoreNv(d, s, kept);
-        // elevated restore not done (declined): that record waits (kept), the other player's record is restored and removed
-        CHECK(ok && s.m.size() == 1 && s.m.count(L"Media Player Classic") && kept.size() == 1 && d.ps.back().alive == false && mpc->vals[kNvVrrGateId].value == 1);
+        d.admin = false; std::vector<std::wstring> kept; bool ok = false;
+        const int rd = NvElevRestoreAll(at, s, [](NvElevOp, const std::wstring&) { return NvElevStart{ false, 1223, 0 }; }, kept, ok);
+        // the restore's elevated step declined: only the gated record waits (kept), the other player's record is restored and
+        // removed, and the note says PushMPC asks again next time
+        CHECK(rd == kElevDeclined && ok && s.m.size() == 1 && s.m.count(L"Media Player Classic") && kept.size() == 1 && d.ps.back().alive == false && mpc->vals[kNvVrrGateId].value == 1
+              && NvElevText(rd, NvElevOp::Restore) == L"NVIDIA's settings were not put back: Windows' permission was not given. PushMPC asks again next time.");
     }
     MovedRows(lt_counts_);
 }
