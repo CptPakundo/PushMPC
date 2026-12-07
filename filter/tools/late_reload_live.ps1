@@ -66,6 +66,9 @@ if ($SelfTestKey) {
 if (-not $Clip -or -not $CoreFolder -or -not $Lock) { throw "-Clip, -CoreFolder and -Lock are needed (or -SelfTestKey)" }
 if (-not $Ax) { $Ax = Join-Path $PSScriptRoot '..\bin\PushMpcFilter.ax' }
 if (-not $HostExe) { $HostExe = Join-Path $PSScriptRoot '..\build\late_reload_host.exe' }
+. (Join-Path $PSScriptRoot '..\..\scripts\pm_names.ps1')   # the names table: $PmNames.kRegRoot
+if (-not $PmNames -or -not $PmNames.kRegRoot) { throw "scripts\pm_names.ps1 did not load: nothing was changed" }
+$regRoot = "HKCU\$($PmNames.kRegRoot)"
 $core =Join-Path $CoreFolder 'pushcore.dll'
 foreach ($p in @($Clip, $Ax, $HostExe, $core, (Join-Path $CoreFolder 'manifest.txt'), (Join-Path $CoreFolder 'shaders'))) { if (-not (Test-Path -LiteralPath $p)) { throw "missing: $p" } }
 $coreItem = Get-Item -LiteralPath $core; $axItem = Get-Item -LiteralPath $Ax
@@ -81,12 +84,13 @@ $before = Join-Path $Out 'pushmpc-before.reg'
 $after = Join-Path $Out 'pushmpc-after.reg'
 $code = -1
 try {
-    Invoke-Native reg @('export', 'HKCU\Software\PushMPC', $before, '/y') "reg export HKCU\Software\PushMPC -> $before"
+    Invoke-Native reg @('export', $regRoot, $before, '/y') "reg export $regRoot -> $before"
     if ($script:lastRc -ne 0) { throw "reg export failed ($($script:lastRc)): nothing was changed" }
     try {
-        New-Item -Path 'HKCU:\Software\PushMPC\Filter' -Force | Out-Null
-        Set-ItemProperty -Path 'HKCU:\Software\PushMPC\Filter' -Name CoreFolder -Value $CoreFolder -Type String
-        Set-ItemProperty -Path 'HKCU:\Software\PushMPC\Filter' -Name ReloadTimeoutMs -Value 200 -Type DWord
+        $filterKey = "HKCU:\$($PmNames.kRegRoot)\$($PmNames.kRegSubFilter)"
+        New-Item -Path $filterKey -Force | Out-Null
+        Set-ItemProperty -Path $filterKey -Name CoreFolder -Value $CoreFolder -Type String
+        Set-ItemProperty -Path $filterKey -Name ReloadTimeoutMs -Value 200 -Type DWord
         "set CoreFolder=$CoreFolder ReloadTimeoutMs=200"
         $log = Join-Path $Out ("host-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
         $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -95,7 +99,7 @@ try {
         "late_reload_host exit $code (0 = taken over, 2 = played but no take-over, 1 = did not play); output $log"
     } finally {
         # back to the export: the key deleted (the test's values and whatever the filter wrote go), then imported
-        Restore-Key 'HKCU\Software\PushMPC' $before $after
+        Restore-Key $regRoot $before $after
         if (-not $script:restored) { $code = 3; "REGISTRY NOT RESTORED: compare $before and $after (exit 3)" }
     }
 } finally {

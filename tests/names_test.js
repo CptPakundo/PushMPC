@@ -4,7 +4,8 @@
 //  2. escaping: a backslash name and a '$' name come out right in each target
 //  3. drift: each table value with a "source" file:line still matches the literal at that line (until N2-N4 move it)
 //  4. literal grep self-test: a planted hard-coded name in a fixture is found, a clean fixture has no hit
-//  5. strict scope (names.json strictDirs = new app code): zero hard-coded listed names, else FAIL
+//  5. strict scope (names.json strictDirs = new app code; {dir, ids} = migrated code, strict for those ids only):
+//     zero hard-coded listed names in code (comments are skipped: whole-line, trailing // and /* */ bodies), else FAIL
 //  6. report-only: hits in the rest of the repo (existing code, migrated in N2/N3) are listed, never fail
 'use strict';
 const fs = require('fs');
@@ -70,11 +71,30 @@ function skipLine(line, file) {
     if (/\.lua$/i.test(file) && t.startsWith('--')) return true;
     return false;
 }
+// C-like files in strict scope: the code part of a line, without // comments and /* */ bodies (state.block carries an
+// open block comment to the next line); string and char literals are kept, so a name inside a string is still found
+const C_LIKE = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm|js|mjs|ts|css)$/i;
+function codeOnly(line, state) {
+    let out = '', q = '';
+    for (let i = 0; i < line.length; i++) {
+        const c = line[i], n = line[i + 1];
+        if (state.block) { if (c === '*' && n === '/') { state.block = false; i++; } continue; }
+        if (q) { out += c; if (c === '\\') { out += n || ''; i++; } else if (c === q) q = ''; continue; }
+        if (c === '/' && n === '/') break;
+        if (c === '/' && n === '*') { state.block = true; i++; out += ' '; continue; }
+        if (c === '"' || c === "'") q = c;
+        out += c;
+    }
+    return out;
+}
 function scanText(text, lits, file, strict) {
     const hits = [];
     const lines = text.split('\n');
-    lines.forEach((line, i) => {
-        if (strict && skipLine(line, file)) return;
+    const cLike = strict && C_LIKE.test(file), state = { block: false };
+    lines.forEach((raw, i) => {
+        let line = raw;
+        if (cLike) { line = codeOnly(raw, state); if (/^\s*#\s*include\b/.test(line)) return; }
+        else if (strict && skipLine(raw, file)) return;
         for (const l of lits) {
             let at = line.indexOf(l.s);
             while (at >= 0) {
@@ -115,7 +135,16 @@ try {
     fs.writeFileSync(path.join(tmp, 'app', 'bad.cpp'), 'auto m = CreateMutexW(nullptr, FALSE, L"Local\\\\PushMP.App");\nauto k = L"Software\\\\PushMPC\\\\Learned";\n');
     fs.writeFileSync(path.join(tmp, 'app', 'composed.cpp'), 'auto d = localAppData + L"\\\\PushMPC";\nauto ini = home + "/.config/pushmpc/settings.ini";\nauto o = "pushmpc-engine";\n');
     fs.writeFileSync(path.join(tmp, 'app', 'clean.cpp'), '#include "pushmpc/pm_names.h"\nauto m = CreateMutexW(nullptr, FALSE, pm::names::kAppMutexWin);\n// PushMP window; PushMPC and pushmpc_vs_extra in a comment\nauto x = pushmpc_vs_extra;\n');
+    fs.writeFileSync(path.join(tmp, 'app', 'comments.cpp'), [
+        '/* block opens',
+        '   HKCU\\Software\\PushMPC\\Learned in a block body',
+        '*/ auto k = L"Software\\\\PushMPC";',
+        'int a = 1;  // trailing HKCU\\Software\\PushMPC',
+        'auto u = L"http://x"; auto r = L"Software\\\\PushMPC";', ''].join('\n'));
     const bad = scanDir(path.join(tmp, 'app'), tmp, strictLits, true);
+    const cm = bad.hits.filter((x) => x.file === 'app/comments.cpp').map((x) => x.line);
+    ok(cm.includes(3) && cm.includes(5) && !cm.includes(2) && !cm.includes(4),
+        `self-test: block-comment body and trailing // are skipped, code after */ and after a "//" inside a string is found (hit lines ${cm})`);
     ok(bad.hits.some((x) => x.file === 'app/bad.cpp' && x.id === 'kAppMutexWin') && bad.hits.some((x) => x.file === 'app/bad.cpp' && x.id === 'kRegRoot'),
         'self-test: planted hard-coded names are found');
     ok([1, 2, 3].every((ln) => bad.hits.some((x) => x.file === 'app/composed.cpp' && x.line === ln)),
@@ -124,16 +153,21 @@ try {
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 
 // 5
-for (const d of j.strictDirs) {
-    const r = scanDir(path.join(root, d), root, strictLits, true);
+// a strictDirs entry: "dir" (every listed name) or { dir, ids } (those ids only)
+const scopes = j.strictDirs.map((d) => (typeof d === 'string' ? { dir: d, ids: null } : { dir: d.dir, ids: d.ids }));
+const inScope = (s, x) => x.file.startsWith(s.dir + '/') && (!s.ids || s.ids.includes(x.id));
+for (const s of scopes) {
+    const sl = s.ids ? strictLits.filter((l) => s.ids.includes(l.id)) : strictLits;
+    const r = scanDir(path.join(root, s.dir), root, sl, true);
     for (const x of r.hits) console.log(`  strict hit ${x.file}:${x.line} ${x.id} ${x.s}`);
-    ok(r.hits.length === 0, `strict scope ${d}/ (${r.files} files): no hard-coded listed name`);
+    const what = s.ids ? ` [${s.ids.join(', ')}]` : '';
+    ok(r.files > 0 || s.dir === 'app', `strict scope ${s.dir}/ exists and has files to scan (${r.files})`);
+    ok(r.hits.length === 0, `strict scope ${s.dir}/${what} (${r.files} files): no hard-coded listed name`);
 }
 
 // 6
 const rep = scanDir(root, root, lits);
-const strictHits = new Set(j.strictDirs.map((d) => d + '/'));
-const rest = rep.hits.filter((x) => ![...strictHits].some((d) => x.file.startsWith(d)));
+const rest = rep.hits.filter((x) => !scopes.some((s) => inScope(s, x)));
 const byId = {};
 for (const x of rest) byId[x.id] = (byId[x.id] || 0) + 1;
 console.log(`REPORT (not failing): ${rest.length} hits in ${new Set(rest.map((x) => x.file)).size} files of ${rep.files} scanned; by id: ${JSON.stringify(byId)}`);

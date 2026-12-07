@@ -74,7 +74,7 @@ bool zludaVsrStartSelfTest(const ZludaVsrState& s, uint32_t width, uint32_t heig
         extra = std::format(L"--width {} --height {} --scale {}", width, height, scale);
     makeDirs(s);
     const std::wstring log = (std::filesystem::path(s.logDir) / L"zluda-vsr-selftest.log").wstring();
-    const std::wstring regBase = pmu::RegBase() == L"Software\\PushMPC" ? std::wstring() : pmu::RegBase();
+    const std::wstring regBase = pm::RootIsDefault() ? std::wstring() : pmu::RegBase();
     if (!pmz::StartSelfTest(s.worker, s.luid, s.zluda, s.vsr, s.cache, log, s.key, regBase, why, nullptr, extra)) {
         gSelfTestStarted = false;
         return false;
@@ -88,7 +88,7 @@ int zludaVsrSelfTestNow(const ZludaVsrState& s, uint32_t timeoutMs, std::string&
     if (!s.elig.hardware || !s.elig.files) { why = s.elig.why; return -1; }
     makeDirs(s);
     const std::wstring log = (std::filesystem::path(s.logDir) / L"zluda-vsr-selftest.log").wstring();
-    const std::wstring regBase = pmu::RegBase() == L"Software\\PushMPC" ? std::wstring() : pmu::RegBase();
+    const std::wstring regBase = pm::RootIsDefault() ? std::wstring() : pmu::RegBase();
     HANDLE process = nullptr;
     if (!pmz::StartSelfTest(s.worker, s.luid, s.zluda, s.vsr, s.cache, log, s.key, regBase, why, &process)) return -1;
     const DWORD w = WaitForSingleObject(process, timeoutMs ? timeoutMs : INFINITE);

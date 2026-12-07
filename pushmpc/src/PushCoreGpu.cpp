@@ -3065,7 +3065,7 @@ struct PushCore {
             if (const char* e = std::getenv("PUSHMPC_HOLD_DEFER")) v = std::atoi(e) != 0 ? 1 : 0;
             else {
                 DWORD d = 1, sz = sizeof(d);
-                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"HoldDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
+                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"HoldDefer", RRF_RT_REG_DWORD, nullptr, &d, &sz) == ERROR_SUCCESS) v = d != 0 ? 1 : 0;
             }
             holdDeferCached = v;
             veyra::log::info("pushcore", v ? std::string("hold compose: deferred (issued once the GPU has the pair; no GPU wait on the host's D3D11 context)")
@@ -4836,7 +4836,7 @@ struct PushCore {
             if (const char* e = std::getenv("PUSHMPC_TRANSIENT_READ_AHEAD")) v = std::atoi(e) != 0 ? 1 : 0;
             else {
                 DWORD dw = 1, sz = sizeof(dw);
-                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"ReadAhead", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
+                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"ReadAhead", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
             }
             readAheadCached = v;
             veyra::log::info("pushcore", v ? std::string("test reads: the flash test's reads wait from one source interval before the presentation deadline")
@@ -4851,7 +4851,7 @@ struct PushCore {
             if (const char* e = std::getenv("PUSHMPC_READ_FENCE")) v = std::atoi(e) != 0 ? 1 : 0;
             else {
                 DWORD dw = 1, sz = sizeof(dw);
-                if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"ReadFence", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
+                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"ReadFence", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
             }
             readFenceCached = v;
             veyra::log::info("pushcore", v ? std::string("test reads: a read that waits for the GPU waits on the CPU (fence), outside the D3D11 device's lock")
@@ -5471,7 +5471,7 @@ struct PushCore {
         if (const char* e = std::getenv("PUSHMPC_SPLIT")) split = e;
         else {
             wchar_t buf[128]{}; DWORD sz = sizeof(buf);
-            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC\\Test", L"Split", RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS)
+            if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"Split", RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS)
                 for (const wchar_t* c = buf; *c; ++c) split.push_back(char(*c & 0x7f));
         }
         const size_t bar = split.find('|');

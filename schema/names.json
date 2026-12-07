@@ -1,7 +1,7 @@
 {
-  "about": "PushMP names and addresses: the ONE source (design v4 s2.8). Generated: pushmpc/include/pushmpc/pm_names.h, scripts/pm_names.ps1, scripts/pm_names.sh (node schema/gen_names.js). Group app = final PushMP names from the first build. Groups shared + installed keep today's PushMPC values and are flipped together at the rename (field rename = the value after the flip; rename values are proposals until the table is frozen before 1.0). grep: default = checked everywhere (fails in strictDirs, report-only elsewhere); \"strict\" = checked only in strictDirs (bare product names that would flood the report); false = never (generic words). strictDirs = where new app code lives (the app rounds build there or add their dir). Not listed yet (rest of Group 3): filter friendly name, Kodi setting ids, repository.pushmpc (dropped in K1), installer repo variable, task name, publisher. Nothing reads this yet (N1); existing code moves to it in N2-N4.",
+  "about": "PushMP names and addresses: the ONE source (design v4 s2.8). Generated: pushmpc/include/pushmpc/pm_names.h, scripts/pm_names.ps1, scripts/pm_names.sh (node schema/gen_names.js). Group app = final PushMP names from the first build. Groups shared + installed keep today's PushMPC values and are flipped together at the rename (field rename = the value after the flip; rename values are proposals until the table is frozen before 1.0). grep: default = checked everywhere (fails in strictDirs, report-only elsewhere); \"strict\" = checked only in strictDirs (bare product names that would flood the report); false = never (generic words). strictDirs = where new app code lives (the app rounds build there or add their dir); an entry {dir, ids} is strict for those ids only (migrated code: N2 core pushmpc/ + filter/ for the registry root kRegRoot, N3/N4 widen it). Not listed yet (rest of Group 3): filter friendly name, Kodi setting ids, repository.pushmpc (dropped in K1), installer repo variable, task name, publisher. N2: core and filter read the registry root through pm::Root() (pushmpc/include/pushmpc/pm_root.h); the rest moves in N3-N4.",
   "version": 1,
-  "strictDirs": ["app"],
+  "strictDirs": ["app", { "dir": "pushmpc", "ids": ["kRegRoot"] }, { "dir": "filter", "ids": ["kRegRoot"] }],
   "groups": {
     "app": [
       { "id": "kAppExeWin", "value": "PushMP.exe" },
@@ -39,7 +39,7 @@
       { "id": "kAssetSums", "value": "SHA256SUMS", "grep": false }
     ],
     "shared": [
-      { "id": "kRegRoot", "value": "Software\\PushMPC", "rename": "Software\\PushMP", "source": "updater/src/common/pm_common.h:25, filter/src/PushMpcSettings.h:69" },
+      { "id": "kRegRoot", "value": "Software\\PushMPC", "rename": "Software\\PushMP", "source": "updater/src/common/pm_common.h:25 (filter and core read it from the table since N2)" },
       { "id": "kRegSubFilter", "value": "Filter", "grep": false },
       { "id": "kRegSubLearned", "value": "Learned", "grep": false },
       { "id": "kRegSubMpcVrBackup", "value": "MpcVrBackup", "grep": false },

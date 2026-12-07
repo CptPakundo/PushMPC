@@ -15,6 +15,7 @@
 // anime-models-fetch.ps1, pinned by SHA-256). The pmml runtime: PMML_RUNTIME, HKCU\Software\PushMPC MlRuntime, else
 // <install>\pmml next to pushcore's own folder.
 #include "pushmpc/pushcore_abi.h"
+#include "pushmpc/pm_root.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -65,7 +66,7 @@ inline std::filesystem::path animeSrRuntime() {
     if (const wchar_t* e = _wgetenv(L"PMML_RUNTIME"); e && *e && ok(e)) return e;
     wchar_t buf[1024]{};
     DWORD size = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\PushMPC", L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS && ok(buf)) return buf;
+    if (RegGetValueW(HKEY_CURRENT_USER, pm::Root().c_str(), L"MlRuntime", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS && ok(buf)) return buf;
     HMODULE self = nullptr;   // <install>\core\pushcore.dll -> <install>\pmml
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&animeSrRuntime), &self)) {
         wchar_t path[MAX_PATH]{};

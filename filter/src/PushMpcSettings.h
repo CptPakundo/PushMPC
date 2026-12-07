@@ -63,10 +63,12 @@
 #include <string>
 #include <cwchar>
 #include <cmath>
+#include "../../pushmpc/include/pushmpc/pm_root.h"
 
 namespace pm {
 
-inline constexpr const wchar_t* kSettingsKey = L"Software\\PushMPC";
+// the settings key is the root itself (pm::Root(), names table kRegRoot)
+inline std::wstring SettingsKey() { return Root(); }
 inline constexpr int kAuto = -1, kOff = 0;
 inline constexpr int kNrCustom = 1, kNrAuto = 2;   // Settings.cleanUp: Neural Rendering's own drop-down (never kAuto)
 inline constexpr int kMaxSmoother = 16;   // the largest fixed Smoother (NVIDIA VFG 16x; other methods stop lower)
@@ -326,7 +328,7 @@ inline Settings LoadSettings()
 {
     Settings s;
     HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, KEY_READ, &k) != ERROR_SUCCESS) return s;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return s;
     s.enable = RegReadBool(k, L"Enable", true);
     s.smoother = ParseChoice(RegReadStr(k, L"Smoother"), 2, kMaxSmoother, kAuto);
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
@@ -396,7 +398,7 @@ inline Settings LoadSettings()
 inline bool SaveSettings(const Settings& s)
 {
     HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
     auto str = [&](const wchar_t* n, const std::wstring& v) { RegSetValueExW(k, n, 0, REG_SZ, (const BYTE*)v.c_str(), DWORD((v.size() + 1) * sizeof(wchar_t))); };
     auto dw = [&](const wchar_t* n, bool v) { const DWORD d = v ? 1 : 0; RegSetValueExW(k, n, 0, REG_DWORD, (const BYTE*)&d, sizeof(d)); };
     dw(L"Enable", s.enable);

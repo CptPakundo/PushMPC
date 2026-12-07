@@ -11,6 +11,7 @@
 #include <vector>
 #include "PushMpcAuto.h"
 #include "version.h"
+#include "../../pushmpc/include/pushmpc/pm_root.h"
 
 namespace pm {
 
@@ -60,7 +61,7 @@ inline bool MpcBeInstalled()
         if (GetEnvironmentVariableW(var, pf, MAX_PATH) && (inFolder(std::wstring(pf) + L"\\MPC-BE x64") || inFolder(std::wstring(pf) + L"\\MPC-BE"))) return true;
     return false;
 }
-inline constexpr const wchar_t* kNvBackupKey = L"Software\\PushMPC\\NvBackup";
+inline std::wstring NvBackupKey() { return RegKey(names::kRegSubNvBackup); }
 namespace nvp {
 #pragma pack(push, 4)
 struct DrsProfile { uint32_t version; wchar_t name[2048]; uint32_t gpuSupport, predefined, apps, settings; };
@@ -149,7 +150,7 @@ inline std::wstring NvGsyncApply()
     if (a.load(s) != 0) result = L"the driver settings could not be read";
     else {
         for (const wchar_t* exe : kNvPlayers) {
-            const std::wstring bk = std::wstring(kNvBackupKey) + L"\\" + exe;
+            const std::wstring bk = NvBackupKey() + L"\\" + exe;
             void* prof = nvp::FindProfile(a, s, exe);
             // MPC-BE: only when it is installed or already has a driver profile (no profile for a program that is not here)
             if (!prof && exe != kNvPlayers[0] && !MpcBeInstalled()) continue;
@@ -187,7 +188,7 @@ inline std::wstring NvGsyncApply()
 inline bool NvGsyncRestore(std::wstring* note = nullptr)
 {
     HKEY root = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kNvBackupKey, 0, KEY_READ, &root) != ERROR_SUCCESS) return true;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, NvBackupKey().c_str(), 0, KEY_READ, &root) != ERROR_SUCCESS) return true;
     RegCloseKey(root);
     const auto a = nvp::Load();
     if (!a.ok()) { if (note) *note = L"NVAPI is not available: the backup is kept"; return false; }
@@ -196,7 +197,7 @@ inline bool NvGsyncRestore(std::wstring* note = nullptr)
     bool ok = a.load(s) == 0;
     for (const wchar_t* exe : kNvPlayers) {
         if (!ok) break;
-        const std::wstring bk = std::wstring(kNvBackupKey) + L"\\" + exe;
+        const std::wstring bk = NvBackupKey() + L"\\" + exe;
         HKEY k = nullptr;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, bk.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) continue;
         void* prof = nvp::FindProfile(a, s, exe);
@@ -214,13 +215,13 @@ inline bool NvGsyncRestore(std::wstring* note = nullptr)
     }
     if (ok) ok = a.save(s) == 0;
     a.destroy(s);
-    if (ok) RegDeleteTreeW(HKEY_CURRENT_USER, kNvBackupKey);
+    if (ok) RegDeleteTreeW(HKEY_CURRENT_USER, NvBackupKey().c_str());
     if (note) *note = ok ? L"restored" : L"could not restore: the backup is kept";
     return ok;
 }
 
 // ------------------------------------------------------------------------------------------------ updater
-inline constexpr const wchar_t* kUpdateKey = L"Software\\PushMPC\\Update";
+inline std::wstring UpdateKey() { return RegKey(names::kRegSubUpdate); }
 struct UpdateInfo { std::wstring status, available, lastCheck, message, channel = L"Stable"; bool enabled = true; };
 inline std::wstring RegStr(HKEY k, const wchar_t* n)
 {
@@ -235,7 +236,7 @@ inline std::wstring RegStr(HKEY k, const wchar_t* n)
 inline UpdateInfo ReadUpdateInfo()
 {
     UpdateInfo u; HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kUpdateKey, 0, KEY_READ, &k) != ERROR_SUCCESS) return u;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, UpdateKey().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return u;
     u.status = RegStr(k, L"Status"); u.available = RegStr(k, L"AvailableVersion"); u.lastCheck = RegStr(k, L"LastCheck"); u.message = RegStr(k, L"Message");
     const std::wstring ch = RegStr(k, L"Channel"); if (!ch.empty()) u.channel = ch;
     const std::wstring en = RegStr(k, L"Enabled"); u.enabled = en != L"0";
@@ -245,7 +246,7 @@ inline UpdateInfo ReadUpdateInfo()
 inline void WriteUpdatePrefs(bool enabled, const std::wstring& channel)
 {
     HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kUpdateKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, UpdateKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     const DWORD e = enabled ? 1 : 0; RegSetValueExW(k, L"Enabled", 0, REG_DWORD, (const BYTE*)&e, sizeof(e));
     RegSetValueExW(k, L"Channel", 0, REG_SZ, (const BYTE*)channel.c_str(), DWORD((channel.size() + 1) * 2));
     RegCloseKey(k);
@@ -297,7 +298,7 @@ inline bool MaybeRecheckRoutes(const std::wstring& localAppData)
 inline bool MaybeAutoUpdate(const std::wstring& localAppData)
 {
     HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kUpdateKey, 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, UpdateKey().c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
     DWORD en = 1, sz = sizeof(en), t = 0;
     if (RegQueryValueExW(k, L"Enabled", nullptr, &t, (BYTE*)&en, &sz) != ERROR_SUCCESS || t != REG_DWORD) en = 1;
     unsigned long long last = 0; sz = sizeof(last); t = 0;

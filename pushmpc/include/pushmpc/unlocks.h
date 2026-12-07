@@ -16,11 +16,13 @@
 #include <cstdint>
 #include <cwctype>
 #include <string>
+#include "pm_root.h"
 
 namespace pmu {
 
-// the registry root of the unlock values (tests point it at a scratch key so the user's settings stay untouched)
-inline std::wstring& RegBase() { static std::wstring b = L"Software\\PushMPC"; return b; }
+// the registry root of the unlock values (tests point it at a scratch key so the user's settings stay untouched);
+// the same object as pm::Root() (one seam)
+inline std::wstring& RegBase() { return pm::Root(); }
 
 enum class Unlock : int { Gtx16Vsr, ZludaVsr, XessFg, VplFi, VplSr, NvofWarp, Fsr4Int8, SubtitleHoldAuto, XessSr, IntelVsr, TuringDlssg, AmpereDlssg, HelixFg, HlxFsr4, DmlVfg, Count };
 inline const wchar_t* UnlockName(Unlock u)
@@ -74,7 +76,7 @@ inline UnlockMode ReadUnlockMode(Unlock u, std::wstring* source = nullptr)
     if (RegOpenKeyExW(HKEY_CURRENT_USER, (RegBase() + L"\\Unlocks").c_str(), 0, KEY_READ, &k) == ERROR_SUCCESS) {
         if (RegQueryValueExW(k, UnlockName(u), nullptr, &type, reinterpret_cast<BYTE*>(&v), &sz) == ERROR_SUCCESS && type == REG_DWORD) {
             m = v == 0 ? UnlockMode::Off : UnlockMode::On;
-            if (source) *source = std::wstring(L"HKCU\\Software\\PushMPC\\Unlocks\\") + UnlockName(u) + (v == 0 ? L" = 0" : L" = 1");
+            if (source) *source = std::wstring(L"HKCU\\") + pm::names::kRegRoot + L"\\Unlocks\\" + UnlockName(u) + (v == 0 ? L" = 0" : L" = 1");
         }
         RegCloseKey(k);
     }
