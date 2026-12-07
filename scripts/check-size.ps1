@@ -1,7 +1,8 @@
 <#
   check-size.ps1: keeps the big files from growing and new modules small. The big files only shrink: each may grow at
   most -Allow lines (default 40: room for call sites) over its line count at the merge-base of HEAD with -Base (default
-  rel/1.0). A source file under logic/, platform/ or tests/contract/ may have at most -Cap lines (default 1500).
+  rel/1.0). A source file under logic/, platform/ or tests/contract/ may have at most -Cap lines (default 1500;
+  generated data such as .inc tables is not capped).
   The working tree is measured (staged and unstaged edits count).
   Exit code 0 = within limits, 1 = over a limit (listed), 3 = not a git work tree or no merge-base.
     check-size.ps1 [-Root <repo>] [-Base <ref>] [-Allow <lines>] [-Cap <lines>]
@@ -11,7 +12,9 @@ param([string]$Root = (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCo
 $ErrorActionPreference = 'Stop'
 $big = @('filter/src/PushMpcAuto.h', 'filter/src/PushMpcFilter.cpp', 'filter/src/PushMpcSettings.h',
          'filter/tools/auto_test.cpp', 'pushmpc/src/PushCoreGpu.cpp')
+$ErrorActionPreference = 'Continue'   # a git error is an exit code here, not a thrown error
 $mb = & git -C $Root merge-base HEAD $Base 2>$null
+$ErrorActionPreference = 'Stop'
 if ($LASTEXITCODE -ne 0 -or -not $mb) { Write-Host "check-size: no merge-base of HEAD with $Base in $Root"; exit 3 }
 $over = 0
 # growth = lines added minus lines removed since the merge-base, by git's own count (working tree against $mb)
@@ -23,7 +26,7 @@ foreach ($l in (& git -C $Root diff --numstat $mb -- $big)) {
 }
 $listed = & git -C $Root -c core.quotepath=off ls-files -z --cached --others --exclude-standard -- logic platform tests/contract
 foreach ($g in ($listed -join '') -split "`0") {
-    if (-not $g -or $g -notmatch '\.(h|hpp|inc|c|cc|cpp|mm|m)$') { continue }
+    if (-not $g -or $g -notmatch '\.(h|hpp|c|cc|cpp|mm|m)$') { continue }
     $p = Join-Path $Root ($g.Replace('/', '\'))
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
     $bytes = [IO.File]::ReadAllBytes($p); $n = 0

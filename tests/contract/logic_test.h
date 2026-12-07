@@ -17,8 +17,14 @@ inline void Report(Counts& c, bool ok, const char* expr, const char* file, int l
     ++c.failed;
     if (!c.silent) std::printf("  FAIL %s:%d: %s%s%s\n", file, line, expr, detail.empty() ? "" : "  ", detail.c_str());
 }
-template <class A, class B> std::string Pair(const A& a, const B& b) {
-    std::ostringstream s; s << "(got " << a << ", want " << b << ")"; return s.str();
+template <class T> std::string Show(const T& v) {   // printable values as text; others (wide strings, structs) as "?"
+    if constexpr (requires(std::ostream& o) { o << v; }) { std::ostringstream s; s << v; return s.str(); }
+    else return "?";
+}
+template <class A, class B>   // each operand evaluated once; the text is built only on a failure
+void Eq(Counts& c, const A& a, const B& b, const char* expr, const char* file, int line) {
+    const bool ok = a == b;
+    Report(c, ok, expr, file, line, ok ? std::string() : "(got " + Show(a) + ", want " + Show(b) + ")");
 }
 }  // namespace logic_test
 
@@ -27,4 +33,4 @@ template <class A, class B> std::string Pair(const A& a, const B& b) {
     static const bool logic_module_reg_##name = logic_test::Register(#name, logic_module_##name); \
     static void logic_module_##name(logic_test::Counts& lt_counts_)
 #define CHECK(cond) logic_test::Report(lt_counts_, static_cast<bool>(cond), #cond, __FILE__, __LINE__)
-#define CHECK_EQ(a, b) logic_test::Report(lt_counts_, (a) == (b), #a " == " #b, __FILE__, __LINE__, logic_test::Pair((a), (b)))
+#define CHECK_EQ(a, b) logic_test::Eq(lt_counts_, (a), (b), #a " == " #b, __FILE__, __LINE__)
