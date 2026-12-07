@@ -7,6 +7,8 @@ rem                                       shader target, pushcore_dll, pushcore_
 rem   build-pushmpc.cmd filter            the filter (repo filter\): <tree>\bin\PushMpcFilter.ax, PushMpcExit.dll, the test
 rem                                       executables in <tree>; default tree <repo>\filter\build; more CMake options in
 rem                                       PUSHMPC_FILTER_CMAKE_ARGS (for example -DPUSHMPC_MPCVR_DIR=<MPC Video Renderer source>)
+rem   build-pushmpc.cmd contract          the contract checks (repo tests\contract\): <tree>\logic_test.exe; default tree
+rem                                       <repo>\tests\contract\build; more CMake options in PUSHMPC_CONTRACT_CMAKE_ARGS
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and
 rem <base>\build (PUSHMPC_BUILD_DIR) side by side, one <base> per checkout.
 rem A new build tree is configured for pushcore only, as release.yml does (no PushFPS app, Qt or streaming clients), so
@@ -26,17 +28,19 @@ if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%REPO%\PushFPS
 rem one build per branch tip (user rule 12-07): with PUSHMPC_TIP_ROOT set, the default tree is <tip root>\<branch, / as ->\core
 rem and a rebuild of the same branch reuses it; tests run only on a tree whose stamp matches (scripts\build-stamp.ps1 -Check)
 if not defined PUSHMPC_BUILD_DIR if defined PUSHMPC_TIP_ROOT for /f "usebackq delims=" %%b in (`git -C "%REPO%" branch --show-current`) do set "_TIPB=%%b"
+rem a component other than the core: its source folder and the file that must carry the build stamp
 set _COMP=core
-if /i "%~1"=="filter" set _COMP=filter
+if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\PushMpcFilter.ax")
+if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe")
 if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\%_COMP%"
-if not defined PUSHMPC_BUILD_DIR if %_COMP%==filter set PUSHMPC_BUILD_DIR=%REPO%\filter\build
+if not defined PUSHMPC_BUILD_DIR if defined _CSRC set "PUSHMPC_BUILD_DIR=%REPO%\%_CSRC%\build"
 if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%REPO%\build
 set "DEPS=%PUSHMPC_DEPS%"
 set "CORE=%REPO%\pushmpc"
 rem pmml's ONNX Runtime C API headers (pmml\scripts\fetch_runtime.py --headers lays them out as <deps>\pmml\ort\core\include)
 if not defined PUSHMPC_PMML_ORT_INCLUDE set "PUSHMPC_PMML_ORT_INCLUDE=%DEPS%\pmml\ort\core\include"
 if not exist "%PUSHMPC_BUILD_DIR%\" mkdir "%PUSHMPC_BUILD_DIR%" || exit /b 1
-if %_COMP%==filter goto :filter
+if defined _CSRC goto :component
 rem NVIDIA Optical Flow SDK interface headers (developer builds only, for the DLSS-G comparison; never published):
 rem PUSHMPC_NVOF_SDK = a folder with NvOFInterface\nvOpticalFlowCommon.h and nvOpticalFlowD3D12.h (default <deps>\nvof-sdk)
 if not defined PUSHMPC_NVOF_SDK if exist "%DEPS%\nvof-sdk\NvOFInterface\nvOpticalFlowD3D12.h" set PUSHMPC_NVOF_SDK=%DEPS%\nvof-sdk
@@ -78,11 +82,11 @@ set PUSHMPC_CFG_NEW=-DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=%FFMPEG%" "-
   -DVEYRA_BUILD_QML_UI=OFF -DVEYRA_BUILD_QT_PROBE=OFF -DVEYRA_ENABLE_EXPERIMENTAL_DLSSNR=ON -DVEYRA_ENABLE_D3D12_DEBUG=OFF ^
   -DVEYRA_ENABLE_REMOTEPLAY=OFF -DVEYRA_ENABLE_MOONLIGHT=OFF -DVEYRA_ENABLE_XBOX=OFF %PUSHMPC_PUSHFPS_CMAKE_ARGS%
 goto :stamp
-:filter
-set "_SRC=%REPO%\filter"
-set "_SARGS=-Carrier bin\PushMpcFilter.ax"
-set "PUSHMPC_CFG=-DCMAKE_BUILD_TYPE=Release %PUSHMPC_FILTER_CMAKE_ARGS%"
-if exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%""
+:component
+set "_SRC=%REPO%\%_CSRC%"
+set "_SARGS=-Carrier %_CCAR%"
+call set "PUSHMPC_CFG=-DCMAKE_BUILD_TYPE=Release %%PUSHMPC_%_COMP%_CMAKE_ARGS%%"
+if %_COMP%==filter if exist "%PUSHMPC_PMML_ORT_INCLUDE%\onnxruntime_c_api.h" set "PUSHMPC_CFG=%PUSHMPC_CFG% "-DPMML_ORT_INCLUDE=%PUSHMPC_PMML_ORT_INCLUDE:\=/%""
 :stamp
 rem the build stamp (branch, content of this tree, the engine tree and SDK pins for the core, options) goes into the
 rem carrier's version resource (BuildStamp) through the compared options; <build>\build-stamp.json only after a green build
@@ -98,7 +102,7 @@ rem (<base>\pushfps and <base>\build) share their hits
 if not defined PUSHMPC_CCACHE_BASEDIR for %%i in ("%PUSHMPC_BUILD_DIR%\..") do set "CCACHE_BASEDIR=%%~fi"
 rem "release": pushmpc_release (pushmpc\CMakeLists.txt), every shader target plus the core and its helpers
 set TARGETS=
-for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% pushmpc_release") else if /i not "%%~t"=="filter" (call set "TARGETS=%%TARGETS%% %%~t")
+for %%t in (%*) do if /i "%%~t"=="release" (call set "TARGETS=%%TARGETS%% pushmpc_release") else if /i not "%%~t"=="%_COMP%" (call set "TARGETS=%%TARGETS%% %%~t")
 if defined TARGETS set "TARGETS=--target%TARGETS%"
 cmake --build "%PUSHMPC_BUILD_DIR%" %TARGETS% %PUSHMPC_PARALLEL% || exit /b 1
 move /y "%PUSHMPC_BUILD_DIR%\build-stamp.pending.json" "%PUSHMPC_BUILD_DIR%\build-stamp.json" >nul || exit /b 1
