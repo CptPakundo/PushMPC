@@ -881,8 +881,6 @@ inline float OsdGraphAWidth(unsigned w, unsigned h, float cellH, float gGut, flo
     return std::max(std::round(8.0f * U), std::min(std::round(716.0f * float(h) / 1080.0f), fit));
 }
 // the stats line (stacked Stats box, run 0): dim words, values in text colour; jitter over its levels and hitches > 0 get the "!" mark.
-// OsdStatsWidest = its widest form (3-digit rates, 2-digit ms / % / hitches, both marks): the box width reserves it, so the box does not
-// grow while the numbers change.
 using OsdPiece = std::pair<std::wstring, OsdCol>;
 inline std::vector<OsdPiece> OsdStatsPieces(const OsdPaceStats& p)
 {
@@ -892,10 +890,17 @@ inline std::vector<OsdPiece> OsdStatsPieces(const OsdPaceStats& p)
              { num(L"%.0f", p.low01Fps), T }, { gap + L"frame time ", D }, { num(L"%.1f", p.frameMs) + L" ms", T }, { gap + L"jitter ", D },
              { OsdOver(p.jitterLevel >= 1, num(L"%.1f", p.jitter * 100.0) + L" %"), T }, { gap + L"hitches ", D }, { OsdOver(p.hitches > 0, std::to_wstring(p.hitches) + L" in 5 s"), T } };
 }
-inline OsdPaceStats OsdStatsWidest() { OsdPaceStats p; p.fps = p.low1Fps = p.low01Fps = 888; p.frameMs = 88.8; p.jitter = 0.888; p.jitterLevel = 1; p.hitches = 88; return p; }
 inline float OsdPiecesAdv(const std::vector<OsdPiece>& ps, const float (*glyph)[2])
 {
     float x = 0.0f; for (const auto& q : ps) for (wchar_t ch : q.first) x += glyph[OsdGlyphIndex(ch)][1]; return x;
+}
+inline float OsdLabelGutter(const float (*glyph)[2], float scale) { return std::round(float(kOsdLabelCol) * glyph[OsdGlyphIndex(L'M')][1] * scale); }
+// OSD-M5: the stacked Stats box's minimum content width for this pace = label gutter + the stats line (current numbers, no
+// reservation), capped at the width guard's max advance; the caller's grow-only latch keeps it (the box may widen once mid-playback)
+inline float OsdStatsMinW(const OsdPaceStats& p, const float (*glyph)[2], float cellH, unsigned w, unsigned h)
+{
+    const float scale = OsdScale(h, cellH);
+    return std::min(OsdLabelGutter(glyph, scale) + OsdPiecesAdv(OsdStatsPieces(p), glyph) * scale, std::floor(float(OsdMaxAdvance(w, h, cellH))));
 }
 inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const float (*glyph)[2], float cellH, unsigned w, unsigned h, bool right = false,
                               float graphH = 0.0f, float minContentW = 0.0f, bool stacked = false)
@@ -928,13 +933,12 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     o.text[0] = margin + pad; o.text[1] = margin + 0.3f * pad; o.text[2] = scale; o.text[3] = 1.0f;
     o.style[0] = hp; o.style[1] = rp; o.style[2] = OsdCornerPx(h); o.style[3] = 0.0f;
     const bool hasGraph = graphH > 0.0f;
-    const float U = OsdGraphU(h), gGap = std::round(0.25f * U), gBw = std::round(5.0f * U), gGut = std::round(tabX * scale);
+    const float U = OsdGraphU(h), gGap = std::round(0.25f * U), gBw = std::round(5.0f * U), gGut = OsdLabelGutter(glyph, scale);
     const float gAh = std::max(1.0f, std::round(graphH - 1.75f * U)), gCh = std::round(0.6f * U), gDh = std::round(0.4f * U);
     float gAw = 0.0f, gTop = 0.0f;
     if (hasGraph) {   // P878: sizes + y (corner independent); the text bottom = the old box bottom minus its 0.3 pad
-        if (stacked) {   // OSD-M4: the Stats box = its text block (rows, or gutter + the stats line's widest form); both graphs fill it
-            const float stats = std::min(gGut + OsdPiecesAdv(OsdStatsPieces(OsdStatsWidest()), glyph) * scale, std::floor(float(OsdMaxAdvance(w, h, cellH))));
-            o.contentW = std::ceil(std::max({ widest * scale, stats, gGut + std::round(8.0f * U) + gGap + gBw, minContentW }));
+        if (stacked) {   // OSD-M4/M5: the Stats box = its text block (rows, or the caller's minimum: OsdStatsMinW + latch); both graphs fill it
+            o.contentW = std::ceil(std::max({ widest * scale, gGut + std::round(8.0f * U) + gGap + gBw, minContentW }));
             gAw = std::min(o.contentW - gGut - gGap - gBw, float(kOsdGraphGpuColsMax));   // never past the GPU column buffer
         } else {
             gAw = OsdGraphAWidth(w, h, cellH, gGut, gGap, gBw);   // P907: fixed per output size
@@ -1133,14 +1137,21 @@ inline bool OsdCbFillLive(OsdCb& o, const std::vector<std::wstring>& lines, cons
 {
     graph = graph && live != nullptr;
     const bool stacked = graph && stack != nullptr;   // G8: the stacked box (the filter); nullptr = graph A (mode 0 + the P902 / P908 rows)
-    const float minW = graph && latch ? latch->Min(live->resets.load(std::memory_order_acquire), w, h) : 0.0f;   // P907
-    OsdLayout l = OsdLayoutFor(lines, glyph, cellH, w, h, right, graph ? (stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h)) : 0.0f, minW, stacked);
+    const uint32_t key = graph ? live->resets.load(std::memory_order_acquire) : 0u;
+    float minW = graph && latch ? latch->Min(key, w, h) : 0.0f;   // P907
+    if (stacked && stack->valid && stack->key == key) minW = std::max(minW, OsdStatsMinW(stack->pace, glyph, cellH, w, h));   // OSD-M5: cached pace
+    auto layout = [&] { return OsdLayoutFor(lines, glyph, cellH, w, h, right, graph ? (stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h)) : 0.0f, minW, stacked); };
+    OsdLayout l = layout();
+    const OsdStackSnap* c = stacked && l.graphCols > 0 ? &OsdStackSnapFor(*stack, *live, nowQpc, qpcFreq, l.graphA, l.stackBot, h) : nullptr;
+    if (c && OsdStatsMinW(c->pace, glyph, cellH, w, h) > l.contentW) {   // OSD-M5: this draw's fresh pace is wider: lay out once more,
+        minW = OsdStatsMinW(c->pace, glyph, cellH, w, h); l = layout();      // so the stats line is never left out (G7) for a draw
+        c = &OsdStackSnapFor(*stack, *live, nowQpc, qpcFreq, l.graphA, l.stackBot, h);
+    }
     if (graph && latch && !l.lines.empty()) latch->Keep(l.contentW);
-    if (stacked && l.graphCols > 0) {   // G8: one shared snapshot (OsdStackSnapFor, throttled) + the label runs every draw
-        const OsdStackSnap& c = OsdStackSnapFor(*stack, *live, nowQpc, qpcFreq, l.graphA, l.stackBot, h);
-        OsdStackLabels(l, glyph, cellH, h, c.pace, c.g1.geom, c.g2.geom);
-        OsdCbFill(o, l, glyph, atlasW, cellH, &c.g1.geom, &c.g2.geom);
-        t3 = c.t3;
+    if (c) {   // G8: one shared snapshot (OsdStackSnapFor, throttled) + the label runs every draw
+        OsdStackLabels(l, glyph, cellH, h, c->pace, c->g1.geom, c->g2.geom);
+        OsdCbFill(o, l, glyph, atlasW, cellH, &c->g1.geom, &c->g2.geom);
+        t3 = c->t3;
         return !t3.empty();
     }
     if (graph && !stacked && l.graphCols > 0) {

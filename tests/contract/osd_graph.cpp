@@ -788,7 +788,7 @@ LOGIC_MODULE(osd_graph)
                 OsdPaceStats ps; ps.fps = 71.4286; ps.low1Fps = 23.8095; ps.low01Fps = 17.8571; ps.frameMs = 19.3514; ps.jitter = 0.028041; ps.jitterLevel = 0; ps.hitches = 1;
                 std::wstring got; bool okS = true;
                 for (float tgt : { 13.903f, 4.167f }) {
-                    OsdLayout ls = OsdLayoutFor({ L"head", L"row" }, adv, 48.0f, 1920, 1080, false, OsdGraphStackH(1080), 0.0f, true);
+                    OsdLayout ls = OsdLayoutFor({ L"head", L"row" }, adv, 48.0f, 1920, 1080, false, OsdGraphStackH(1080), OsdStatsMinW(ps, adv, 48.0f, 1920, 1080), true);
                     const OsdGraphGeom gt = OsdGraphGeomFor(ls.graphA, 5.0f * tgt, tgt, 10, 1080), gs = OsdGraphGeomFor(ls.stackBot, 72.0f, 0.0f, 10, 1080);
                     const size_t g0 = ls.glyphs.size();
                     const std::vector<std::wstring> t = OsdStackLabels(ls, adv, 48.0f, 1080, ps, gt, gs);
@@ -798,11 +798,12 @@ LOGIC_MODULE(osd_graph)
                                       && t[3] == L"-4 s-2 snow" && t[4] == L"72 fps" && t[5] == L"0 fps" && t[6] == L"-90 s-60 s-30 snow"
                                       && t[0] == L"FPS 71   1 % low 24   0.1 % low 18   frame time 19.4 ms   jitter 2.8 %   hitches ! 1 in 5 s"
                                       && ls.runs[2].y - ls.runs[1].y >= 48.0f * ls.text[2] - 1e-3f   // OSD-M4: one label cell apart at least
+                                      && ls.contentW == std::ceil(OsdStatsMinW(ps, adv, 48.0f, 1920, 1080))   // OSD-M5: box = the current stats line
                                       && ls.runs[0].first == int(g0) && ls.glyphs.size() == g0 + size_t(ls.runs.back().first + ls.runs.back().count - int(g0));
                     okS = okS && in && want;
                     for (const auto& s : t) got += s + L" | ";
                 }
-                check(okS, L"G6 (s) stacked labels: units on both axes of both graphs, values from the target / range, 7 runs inside the box, the two ms labels a cell apart, stats line ('!' on hitches)", got);
+                check(okS, L"G6 (s) stacked labels: units on both axes of both graphs, values from the target / range, 7 runs inside the box, the two ms labels a cell apart, stats line ('!' on hitches), box as wide as the current stats line", got);
                 // G7 (b): a narrow output (600 x 1080): the stats line is wider than its row -> that run alone is left out (its
                 // glyphs rolled back); the 6 axis runs stay, the first one starts at the first label glyph, glyph count consistent
                 {
@@ -874,7 +875,9 @@ LOGIC_MODULE(osd_graph)
                 auto cL = std::make_unique<OsdCb>(), cH = std::make_unique<OsdCb>(), cA = std::make_unique<OsdCb>(), cR = std::make_unique<OsdCb>();
                 OsdStackSnap sL, sH; std::vector<OsdGraphGpuCol> tL, tA;
                 const bool up = OsdCbFillLive(*cL, ln, adv, 4000.0f, 48.0f, 1920u, 1080u, false, true, lv.get(), n0, F7, tL, nullptr, &sL);
-                OsdLayout lh = OsdLayoutFor(ln, adv, 48.0f, 1920, 1080, false, OsdGraphStackH(1080), 0.0f, true);
+                OsdLayout lh = OsdLayoutFor(ln, adv, 48.0f, 1920, 1080, false, OsdGraphStackH(1080), 0.0f, true);   // OSD-M5: no cached pace yet:
+                OsdStackSnapFor(sH, *lv, n0, F7, lh.graphA, lh.stackBot, 1080);                                      // laid out again for the fresh one
+                lh = OsdLayoutFor(ln, adv, 48.0f, 1920, 1080, false, OsdGraphStackH(1080), OsdStatsMinW(sH.pace, adv, 48.0f, 1920, 1080), true);
                 const OsdStackSnap& hs = OsdStackSnapFor(sH, *lv, n0, F7, lh.graphA, lh.stackBot, 1080);
                 OsdStackLabels(lh, adv, 48.0f, 1080, hs.pace, hs.g1.geom, hs.g2.geom);
                 OsdCbFill(*cH, lh, adv, 4000.0f, 48.0f, &hs.g1.geom, &hs.g2.geom);
@@ -920,16 +923,17 @@ LOGIC_MODULE(osd_graph)
                 const int rN = draw(sh, 6.4, nullptr); const float wN = bw();
                 lv->Reset();
                 const int a0 = draw(sh, 6.5, &wl); const float wR = bw(); const float statsY = cb->runs[0][1];
+                const OsdLayout nR = OsdLayoutFor(sh, adv, 48.0f, 1920, 1080, false, OsdGraphStackH(1080), OsdStatsMinW(st.pace, adv, 48.0f, 1920, 1080), true);
                 feed(476, 511);
                 const int a1 = draw(sh, 7.12, &wl);
                 feed(512, 560);
                 const int a2 = draw(sh, 7.80, &wl);
                 const bool okA = a0 == 4 && a1 == 6 && a2 == 7 && statsY > cb->box[1];
-                const bool okB = r0 == 7 && r1 == 7 && rN == 7 && wL > wN && wK == wL && wR == wN && a0 == 4;
+                const bool okB = r0 == 7 && r1 == 7 && rN == 7 && wL > wN && wK == wL && wR == nR.box[2] - nR.box[0] && wR < wK && a0 == 4;
                 wchar_t gb[220]; swprintf(gb, 220, L"runs before %d %d %d; after Reset 0 frames %d, 0.5 s %d, first bucket %d; widths long %.2f kept %.2f natural %.2f after Reset %.2f; builds %u",
                                           r0, r1, rN, a0, a1, a2, wL, wK, wN, wR, st.builds);
                 check(okA, L"G9 (a) after a Reset the stacked box keeps its stats line and axis labels: 4 runs with no frames, 6 before the first 1 s bucket closes, 7 after", gb);
-                check(okB, L"G9 (b) width latch + stack cache together: a shorter line keeps the long box width, the Reset clears it (natural width), label runs present", gb);
+                check(okB, L"G9 (b) width latch + stack cache together: a shorter line keeps the long box width, the Reset clears it (natural width for the new numbers), label runs present", gb);
             }
         }
     }

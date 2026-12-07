@@ -392,6 +392,33 @@ int wmain(int argc, wchar_t** argv)
     float latchMin = 0.0f, latchNatH = 0.0f;
     // G5: seq 10 = the stacked Stats box: seq 9's per-frame line (mode 2) in the top graph + seq 8's 90 s line (mode 1) below it
     const bool stacked = graphSeq == 10;
+    // G4: layout C's per-frame frame-time line (mode 2), the P910 mock's data: real frames at (k + 0.5) / 23.976 + 0.15 ms x sin, two
+    // generated between (targetUs 13903); FG off (real only, targetUs 41708) after real frames in s 33 / 34; one missed real frame
+    // (slot j 5) in s 36 (its output slots stay empty: one 55.6 ms interval); now = 37 s, window 33 .. 37 s. OSD-M5: built before the
+    // layout (seq 10's box width follows its stats line, OsdStatsMinW, as OsdCbFillLive); PM_OSD_SMOOTH=1 = no FG-off, no missed frame
+    std::vector<OsdFrameSample> fr9; float statsMin = 0.0f;
+    if (graphSeq == 9 || stacked) {
+        char pv[8] = {}; size_t pn = 0; const bool smooth = getenv_s(&pn, pv, sizeof pv, "PM_OSD_SMOOTH") == 0 && pn > 1 && pv[0] == '1';
+        const double F = 1e7, src = 24000.0 / 1001.0; const int64_t B0 = 1000000000;
+        std::vector<double> real; int lastS = -1, j = 0;
+        for (int k = 0; ; ++k) {
+            const double t = (k + 0.5) / src + 0.00015 * std::sin(k * 2.39996);
+            if (t >= 38.0) break;
+            const int S = int(t); j = S == lastS ? j + 1 : 0; lastS = S;
+            if (!smooth && S == 36 && j == 5) continue;
+            real.push_back(t);
+        }
+        auto add = [&](double t, uint32_t tgtUs, uint8_t kind) { if (t > 37.0) return; OsdFrameSample s; s.qpc = B0 + std::llround(t * F); s.targetUs = tgtUs; s.kind = kind; fr9.push_back(s); };
+        for (size_t r = 0; r < real.size(); ++r) {
+            const double a = real[r]; const bool fgOff = !smooth && (int(a) == 33 || int(a) == 34);
+            add(a, fgOff ? 41708u : 13903u, kOsdFrReal);
+            if (fgOff || r + 1 == real.size()) continue;
+            for (int g = 1; g <= 2; ++g) add(a + g / (src * 3.0), 13903u, kOsdFrGen);
+        }
+        if (stacked) statsMin = OsdStatsMinW(OsdPaceStatsFor(fr9, B0 + std::llround(37.0 * F), F), glyph, cellH, w, h);
+        if (stacked) printf("stats min width (gutter + stats line) %.4f px%s
+", statsMin, smooth ? " (smooth data)" : "");
+    }
     {
         char pv[8] = {}; size_t pn = 0;
         if (graphSeq > 0 && getenv_s(&pn, pv, sizeof pv, "PM_P907_LATCH") == 0 && pn > 1 && pv[0] == '1') {
@@ -402,6 +429,7 @@ int wmain(int argc, wchar_t** argv)
                 // G11: the latch's own calls use the drawn layout's graph height + stacked flag (seq 10: the stacked block, as the
                 // filter's OsdCbFillLive passes them), so call1 / call2 mirror the live stacked layout
                 OsdWidthLatch wl; std::vector<std::wstring> v = lines; const float gh = stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h);
+                wl.Min(0, w, h); wl.Keep(statsMin);   // OSD-M5: the stats line's minimum, as OsdCbFillLive adds it
                 v[row] = L"Auto now: short"; const OsdLayout l1 = OsdLayoutFor(v, glyph, cellH, w, h, rightCorner, gh, wl.Min(0, w, h), stacked); wl.Keep(l1.contentW);
                 // P908: call 2 = the real lines with a long but realistic Auto now row (two phrases, the row's own cap), passed
                 // through the real width guard (FitOsdLines at OsdMaxAdvance), so the latched width stays inside the output
@@ -423,7 +451,7 @@ int wmain(int argc, wchar_t** argv)
             }
         }
     }
-    OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? (stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h)) : 0.0f, latchMin, stacked);   // G6: seq 10 adds label runs
+    OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? (stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h)) : 0.0f, std::max(latchMin, statsMin), stacked);   // G6: seq 10 adds label runs
     if (stacked) {   // G5: every rect of the stacked block (reserved label room included), pairwise overlap + inside-the-box check
         const std::pair<const char*, const float*> rs[8] = { { "block", lo.graph }, { "stats row", lo.stackStats }, { "top graph", lo.graphA }, { "top time row", lo.stackTopT },
                                                             { "top value col", lo.stackTopV }, { "bottom graph", lo.stackBot }, { "bottom time row", lo.stackBotT }, { "bottom value col", lo.stackBotV } };
@@ -487,26 +515,7 @@ int wmain(int argc, wchar_t** argv)
                redIdx.c_str(), gg.style[0]);
     }
     if ((graphSeq == 9 || stacked) && lo.graphCols > 0) {
-        // G4: layout C's per-frame frame-time line (mode 2), the P910 mock's data: real frames at (k + 0.5) / 23.976 + 0.15 ms x sin, two
-        // generated between (targetUs 13903); FG off (real only, targetUs 41708) after real frames in s 33 / 34; one missed real frame
-        // (slot j 5) in s 36 (its output slots stay empty: one 55.6 ms interval); now = 37 s, window 33 .. 37 s
-        const double F = 1e7, src = 24000.0 / 1001.0; const int64_t B0 = 1000000000;
-        std::vector<double> real; int lastS = -1, j = 0;
-        for (int k = 0; ; ++k) {
-            const double t = (k + 0.5) / src + 0.00015 * std::sin(k * 2.39996);
-            if (t >= 38.0) break;
-            const int S = int(t); j = S == lastS ? j + 1 : 0; lastS = S;
-            if (S == 36 && j == 5) continue;
-            real.push_back(t);
-        }
-        std::vector<OsdFrameSample> fr;
-        auto add = [&](double t, uint32_t tgtUs, uint8_t kind) { if (t > 37.0) return; OsdFrameSample s; s.qpc = B0 + std::llround(t * F); s.targetUs = tgtUs; s.kind = kind; fr.push_back(s); };
-        for (size_t r = 0; r < real.size(); ++r) {
-            const double a = real[r]; const bool fgOff = int(a) == 33 || int(a) == 34;
-            add(a, fgOff ? 41708u : 13903u, kOsdFrReal);
-            if (fgOff || r + 1 == real.size()) continue;
-            for (int g = 1; g <= 2; ++g) add(a + g / (src * 3.0), 13903u, kOsdFrGen);
-        }
+        const double F = 1e7; const int64_t B0 = 1000000000; const std::vector<OsdFrameSample>& fr = fr9;
         const OsdGraphBuiltFrm bf = OsdGraphBuildFrm(fr, B0 + std::llround(37.0 * F), F, lo.graphA, h);
         if (liveArm && stacked) {   // G8: the filter's live stacked path: the ring fed with seq 9's frames (Feed), its 90 s buckets restarted
             // (as Reset's bucket part, the ring base kept) and fed seq 8's bucket calls; now = 37 s
