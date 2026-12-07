@@ -3393,8 +3393,9 @@ struct PushCore {
             f.guardFlow = guardFlowMode() == 1;    // mode 2 (calibration) is applied after the rule, on the graph
             const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height, fw = guardFlowWidth();
             if (srcW > fw) { f.guardW = fw; f.guardH = std::max(64u, ((srcH * fw / srcW) + 1u) & ~1u); }
-            motionPlan = mo::decide(mo::needs(f), mo::Caps{ nvidia }, mo::m2bPrior());
-            s.opticalFlowBackend = motionPlan.provider == mo::Provider::Nvidia ? OpticalFlowBackend::Nvidia : OpticalFlowBackend::AmdFidelityFx;
+            const mo::Plan plan = mo::decide(mo::needs(f), mo::Caps{ nvidia }, mo::m2bPrior());
+            s.opticalFlowBackend = plan.provider == mo::Provider::Nvidia ? OpticalFlowBackend::Nvidia : OpticalFlowBackend::AmdFidelityFx;
+            if (!settingsProbe) motionPlan = plan;   // a live settings check leaves the built graph's plan as built
         }
         s.videoHdr.enabled = settings.videoHdr != 0;
         if (settings.videoHdrPeak >= 400 && settings.videoHdrPeak <= 2000) s.videoHdr.peakNits = settings.videoHdrPeak;   // PushMPC's HDR boost
