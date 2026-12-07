@@ -19,17 +19,17 @@
 namespace pm {
 
 // ------------------------------------------------------------------ constants (the contract with the filter and the docs)
-constexpr const wchar_t* kRepoUrl = L"https://github.com/CptPakundo/PushMPC";
-constexpr const wchar_t* kRepoApiReleases = L"https://api.github.com/repos/CptPakundo/PushMPC/releases?per_page=20";
-constexpr const wchar_t* kDefaultFeed = L"https://github.com/CptPakundo/PushMPC/releases/latest/download/release.json";
+constexpr const wchar_t* kRepoUrl = names::kRepoUrl;                          // the names table (pm_names.h)
+constexpr const wchar_t* kRepoApiReleases = names::kRepoApiReleases;
+constexpr const wchar_t* kDefaultFeed = names::kDefaultFeed;
 constexpr const wchar_t* kSettingsKey = names::kRegRoot;                      // HKCU (the names table)
 inline std::wstring UpdateKeyDefault() { return RegKey(names::kRegSubUpdate); } // HKCU: LastCheck, Status, AvailableVersion, Message, ...
-constexpr const wchar_t* kUninstallKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PushMPC";
-constexpr const wchar_t* kFilterClsid = L"{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}";
-constexpr const wchar_t* kTaskFolder = L"\\PushMPC";
+constexpr const wchar_t* kUninstallKey = names::kUninstallKey;                // HKCU
+constexpr const wchar_t* kFilterClsid = names::kFilterClsid;
+constexpr const wchar_t* kTaskFolder = names::kTaskFolder;
 constexpr const wchar_t* kTaskName = L"Apply pending update";
-constexpr const wchar_t* kUpdaterExe = L"PushMpcUpdater.exe";
-constexpr const wchar_t* kSetupExe = L"PushMpcSetup.exe";   // the maintenance copy of PushMPC-Setup.exe in the install folder
+constexpr const wchar_t* kUpdaterExe = names::kUpdaterExe;
+constexpr const wchar_t* kSetupExe = names::kSetupExe;   // the maintenance copy of PushMPC-Setup.exe in the install folder
 constexpr const wchar_t* kPublisher = L"PushMPC (community)";
 
 // ------------------------------------------------------------------ strings

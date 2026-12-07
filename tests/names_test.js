@@ -4,7 +4,8 @@
 //  2. escaping: a backslash name and a '$' name come out right in each target
 //  3. drift: each table value with a "source" file:line still matches the literal at that line (until N2-N4 move it)
 //  4. literal grep self-test: a planted hard-coded name in a fixture is found, a clean fixture has no hit
-//  5. strict scope (names.json strictDirs = new app code; {dir, ids} = migrated code, strict for those ids only):
+//  5. strict scope (names.json strictDirs = new app code; {dir, ids} = migrated code, strict for those ids only;
+//     {dir, ids, code: true} = C/C++ files only, other file types stay report-only):
 //     zero hard-coded listed names in code (comments are skipped: whole-line, trailing // and /* */ bodies), else FAIL
 //  6. report-only: hits in the rest of the repo (existing code, migrated in N2/N3) are listed, never fail
 'use strict';
@@ -74,6 +75,8 @@ function skipLine(line, file) {
 // C-like files in strict scope: the code part of a line, without // comments and /* */ bodies (state.block carries an
 // open block comment to the next line); string and char literals are kept, so a name inside a string is still found
 const C_LIKE = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm|js|mjs|ts|css)$/i;
+// "code": true scopes: C/C++/ObjC sources only
+const C_CODE = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm)$/i;
 function codeOnly(line, state) {
     let out = '', q = '';
     for (let i = 0; i < line.length; i++) {
@@ -107,12 +110,13 @@ function scanText(text, lits, file, strict) {
     });
     return hits;
 }
-function walk(dir, base, out) {
+function walk(dir, base, out, codeOnly) {
     if (!fs.existsSync(dir)) return out;
     for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
         const p = path.join(dir, d.name);
-        if (d.isDirectory()) { if (!SKIP_DIRS.has(d.name)) walk(p, base, out); continue; }
+        if (d.isDirectory()) { if (!SKIP_DIRS.has(d.name)) walk(p, base, out, codeOnly); continue; }
         if (!TEXT.test(d.name) && d.name !== 'CMakeLists.txt') continue;
+        if (codeOnly && !C_CODE.test(d.name)) continue;
         const rel = path.relative(base, p).split(path.sep).join('/');
         if (EXEMPT.has(rel)) continue;
         if (fs.statSync(p).size > 4 * 1024 * 1024) continue;
@@ -120,13 +124,15 @@ function walk(dir, base, out) {
     }
     return out;
 }
-function scanDir(dir, base, lits, strict) {
+function scanDir(dir, base, lits, strict, codeOnly) {
     const all = [];
     let n = 0;
-    for (const f of walk(dir, base, [])) { n++; for (const hit of scanText(fs.readFileSync(f.p, 'utf8'), lits, f.rel, strict)) all.push({ file: f.rel, ...hit }); }
+    for (const f of walk(dir, base, [], codeOnly)) { n++; for (const hit of scanText(fs.readFileSync(f.p, 'utf8'), lits, f.rel, strict)) all.push({ file: f.rel, ...hit }); }
     return { files: n, hits: all };
 }
 const lits = literals(j, false), strictLits = literals(j, true);
+// a hit is covered by a strict scope (and so left out of the report) only where that scope scans the file
+const inScope = (s, x) => x.file.startsWith(s.dir + '/') && (!s.ids || s.ids.includes(x.id)) && (!s.code || C_CODE.test(x.file));
 
 // 4
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-names-'));
@@ -150,17 +156,24 @@ try {
     ok([1, 2, 3].every((ln) => bad.hits.some((x) => x.file === 'app/composed.cpp' && x.line === ln)),
         'self-test: composed shared roots (\\\\PushMPC, pushmpc/ ini dir, pushmpc- option) are found');
     ok(!bad.hits.some((x) => x.file === 'app/clean.cpp'), 'self-test: clean fixture (include, comments, longer identifier) has no hit');
+    fs.mkdirSync(path.join(tmp, 'mig'));
+    fs.writeFileSync(path.join(tmp, 'mig', 'a.cpp'), 'auto u = L"PushMpcUpdater.exe";\n');
+    fs.writeFileSync(path.join(tmp, 'mig', 'a.rc.in'), 'VALUE "OriginalFilename", "PushMpcUpdater.exe"\n');
+    const ul = strictLits.filter((l) => l.id === 'kUpdaterExe');
+    const cs = scanDir(path.join(tmp, 'mig'), tmp, ul, true, true), all = scanDir(path.join(tmp, 'mig'), tmp, ul, false);
+    const csScope = { dir: 'mig', ids: ['kUpdaterExe'], code: true };
+    ok(cs.hits.length === 1 && cs.hits[0].file === 'mig/a.cpp' && all.hits.some((x) => x.file === 'mig/a.rc.in' && !inScope(csScope, x)),
+        'self-test: a code-only scope fails on the .cpp hit and leaves the .rc.in hit to the report');
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 
 // 5
 // a strictDirs entry: "dir" (every listed name) or { dir, ids } (those ids only)
-const scopes = j.strictDirs.map((d) => (typeof d === 'string' ? { dir: d, ids: null } : { dir: d.dir, ids: d.ids }));
-const inScope = (s, x) => x.file.startsWith(s.dir + '/') && (!s.ids || s.ids.includes(x.id));
+const scopes = j.strictDirs.map((d) => (typeof d === 'string' ? { dir: d, ids: null } : { dir: d.dir, ids: d.ids, code: !!d.code }));
 for (const s of scopes) {
     const sl = s.ids ? strictLits.filter((l) => s.ids.includes(l.id)) : strictLits;
-    const r = scanDir(path.join(root, s.dir), root, sl, true);
+    const r = scanDir(path.join(root, s.dir), root, sl, true, s.code);
     for (const x of r.hits) console.log(`  strict hit ${x.file}:${x.line} ${x.id} ${x.s}`);
-    const what = s.ids ? ` [${s.ids.join(', ')}]` : '';
+    const what = (s.ids ? ` [${s.ids.join(', ')}]` : '') + (s.code ? ' code' : '');
     ok(r.files > 0 || s.dir === 'app', `strict scope ${s.dir}/ exists and has files to scan (${r.files})`);
     ok(r.hits.length === 0, `strict scope ${s.dir}/${what} (${r.files} files): no hard-coded listed name`);
 }

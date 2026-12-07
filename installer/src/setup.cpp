@@ -517,7 +517,7 @@ Result DoInstall(Op op, bool autoUpdates) {
 Result DoUpdate() {
     Result res;
     std::wstring upd = JoinPath(g_installDir, kUpdaterExe);
-    if (!FileExists(upd)) upd = JoinPath(g_installDir, L"filter\\PushMpcUpdater.exe");
+    if (!FileExists(upd)) upd = JoinPath(g_installDir, std::wstring(L"filter\\") + kUpdaterExe);
     if (!FileExists(upd)) { res.message = L"The updater is missing: use Repair first."; return res; }
     std::wstring base = QuoteArg(upd) + L" --machine --install-dir " + QuoteArg(g_installDir) + (opt.sandbox ? L" --no-register --reg-key " + QuoteArg(UpdateKey()) : L"");
     if (opt.dryRun) {   // even the updater's --check records LastCheck / Status and writes its log: a dry run runs nothing
@@ -670,10 +670,10 @@ HWND C(int id) { return GetDlgItem(g_wnd, id); }
 void SetText(int id, const std::wstring& t) { SetWindowTextW(C(id), t.c_str()); }
 void Show(int id, bool on) { ShowWindow(C(id), on ? SW_SHOW : SW_HIDE); }
 
-const wchar_t* kLicence =
+std::wstring Licence() { return std::wstring(
     L"PushMPC is free software under the GNU General Public License, version 3 or later (GPL-3.0-or-later). You may use, "
     L"study, share and change it under that licence. It comes with no warranty. Full text: https://www.gnu.org/licenses/gpl-3.0.html\r\n"
-    L"Source code: https://github.com/CptPakundo/PushMPC\r\n\r\n"
+    L"Source code: ") + kRepoUrl + L"\r\n\r\n"
     L"Credits\r\n"
     L"- PushFPS by DosukaSOL and contributors (GPL-3.0): PushMPC's processing core is built from PushFPS's source with a small patch set.\r\n"
     L"- Veyra by Likely7 (GPL-3.0), which PushFPS is a modified version of.\r\n"
@@ -687,7 +687,7 @@ const wchar_t* kLicence =
     L"NVIDIA's components are used under NVIDIA's licences, which are installed with them (runtime\\licenses\\nvidia-*). "
     L"Community-modified NVIDIA files in the package (unlocks for older RTX cards) are installed too, as PushFPS's installer does; "
     L"they are outside NVIDIA's terms, and a script install can leave them out (-ExperimentalExtras No).\r\n\r\n"
-    L"By installing you accept these licences, including NVIDIA's licences for the components fetched from Veyra's release.";
+    L"By installing you accept these licences, including NVIDIA's licences for the components fetched from Veyra's release."; }
 
 void Layout();
 void ShowPage(Page p) {
@@ -904,7 +904,7 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         mk(L"STATIC", L"", 0, IDC_WARN);
         HWND au = mk(L"BUTTON", L"Check for updates automatically (at most once a day, in the background)", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_AUTOUPD);
         Button_SetCheck(au, RegGetDword(HKEY_CURRENT_USER, UpdateKey(), L"Enabled", 1) ? BST_CHECKED : BST_UNCHECKED);
-        HWND lic = mk(L"EDIT", kLicence, ES_MULTILINE | ES_READONLY | WS_VSCROLL | WS_TABSTOP, IDC_LICENCE, WS_EX_CLIENTEDGE);
+        HWND lic = mk(L"EDIT", Licence().c_str(), ES_MULTILINE | ES_READONLY | WS_VSCROLL | WS_TABSTOP, IDC_LICENCE, WS_EX_CLIENTEDGE);
         (void)lic;
         mk(L"BUTTON", L"I accept the licence terms", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_ACCEPT);
         Button_SetCheck(mk(L"BUTTON", L"Download AMD's newest FSR upscaling (FSR 4.1) for this Radeon", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_FSRSDK), BST_CHECKED);
@@ -922,7 +922,7 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         mk(L"BUTTON", L"Back", WS_VISIBLE | WS_TABSTOP, IDC_BACK);
         mk(L"BUTTON", L"Next", WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, IDC_NEXT);
         mk(L"BUTTON", L"Cancel", WS_VISIBLE | WS_TABSTOP, IDC_CANCEL);
-        mk(WC_LINK, L"<a href=\"https://github.com/CptPakundo/PushMPC\">PushMPC on GitHub</a>", WS_TABSTOP, IDC_LINK);
+        mk(WC_LINK, (L"<a href=\"" + std::wstring(kRepoUrl) + L"\">PushMPC on GitHub</a>").c_str(), WS_TABSTOP, IDC_LINK);
         ShowPage(g_installed && !opt.uninstall ? PMaintenance : PWelcome);
         if (opt.uninstall) { g_op = Op::Uninstall; PostMessageW(w, WM_APP_DONE + 1, 0, 0); }
         return 0;

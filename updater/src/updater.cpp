@@ -895,7 +895,7 @@ int RegisterTask(bool remove) {
             std::wstring xml =
                 L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
                 L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
-                L" <RegistrationInfo><Description>Installs a downloaded PushMPC update at logon, when MPC-HC or MPC-BE is not running. Registered only while PushMPC's automatic updates are on.</Description><URI>\\PushMPC\\Apply pending update</URI></RegistrationInfo>\r\n"
+                L" <RegistrationInfo><Description>Installs a downloaded PushMPC update at logon, when MPC-HC or MPC-BE is not running. Registered only while PushMPC's automatic updates are on.</Description><URI>" + XmlEsc(std::wstring(kTaskFolder) + L"\\" + kTaskName) + L"</URI></RegistrationInfo>\r\n"
                 L" <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + user + L"</UserId><Delay>PT1M</Delay></LogonTrigger></Triggers>\r\n"
                 L" <Principals><Principal id=\"Author\"><UserId>" + user + L"</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n"
                 L" <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
@@ -908,7 +908,7 @@ int RegisterTask(bool remove) {
             IRegisteredTask* task = nullptr;
             hr = folder->RegisterTask(_bstr_t(kTaskName), _bstr_t(xml.c_str()), TASK_CREATE_OR_UPDATE, _variant_t(), _variant_t(),
                                       TASK_LOGON_INTERACTIVE_TOKEN, _variant_t(L""), &task);
-            Log::Writef(L"task \\PushMPC\\%s registered (0x%08lx)", kTaskName, hr);
+            Log::Writef(L"task %s\\%s registered (0x%08lx)", kTaskFolder, kTaskName, hr);
             if (task) task->Release();
             rc = SUCCEEDED(hr) ? 0 : 1;
             if (FAILED(hr)) Say(Format(L"The logon task could not be registered (0x%08lx): pending updates then install when the filter next checks.", hr));
@@ -996,7 +996,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (g.parentPid) WatchParent(g.parentPid);
 
     // one updater at a time per install
-    std::wstring mtx = L"Local\\PushMpcUpdater-" + Widen(Sha256Hex(Narrow(Lower(InstallDir())).data(), Narrow(Lower(InstallDir())).size()).substr(0, 16));
+    std::wstring mtx = names::kUpdaterMutexPrefixWin + Widen(Sha256Hex(Narrow(Lower(InstallDir())).data(), Narrow(Lower(InstallDir())).size()).substr(0, 16));
     HANDLE mutex = CreateMutexW(nullptr, FALSE, mtx.c_str());
     DWORD w = WaitForSingleObject(mutex, g.command == L"--auto" ? 0 : 120000);
     if (w == WAIT_TIMEOUT) { Log::Write(L"another updater is running; " + g.command + L" skipped"); return 0; }
