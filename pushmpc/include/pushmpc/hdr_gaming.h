@@ -255,6 +255,7 @@ private:
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "../../../platform/gpu/nvidia/nvapi.h"   // pm::detail::NvApi(): the one NVAPI loader
 
 namespace pm::hdr {
 
@@ -438,14 +439,8 @@ class NvapiBackend : public IGamingBackend {
 public:
     NvapiBackend()
     {
-        wchar_t sys[MAX_PATH] = {};
-        if (!GetSystemDirectoryW(sys, MAX_PATH)) return;
-        mod_ = LoadLibraryExW((std::wstring(sys) + L"\\nvapi64.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!mod_) return;
-        auto qi = reinterpret_cast<void* (*)(uint32_t)>(GetProcAddress(mod_, "nvapi_QueryInterface"));
+        const auto qi = pm::detail::NvApi();   // System32 nvapi64.dll, initialised once, pinned, never unloaded
         if (!qi) return;
-        auto init = reinterpret_cast<int (*)()>(qi(0x0150e828));
-        unload_ = reinterpret_cast<int (*)()>(qi(0xd22bdd7e));
         byName_ = reinterpret_cast<int (*)(const char*, uint32_t*)>(qi(0xae457190));
         caps_ = reinterpret_cast<int (*)(uint32_t, nvm::HdrCapsV3*)>(qi(0x84f2a8df));
         getMode_ = reinterpret_cast<int (*)(uint32_t, int*)>(qi(0x81fed88d));
@@ -453,12 +448,7 @@ public:
 #ifdef PM_HDR_GAMING_ALLOW_SET
         setMode_ = reinterpret_cast<int (*)(uint32_t, int*)>(qi(0x98e7661a));
 #endif
-        ok_ = init && init() == nvm::kOk && byName_ && caps_ && getMode_;
-    }
-    ~NvapiBackend() override
-    {
-        if (ok_ && unload_) unload_();
-        if (mod_) FreeLibrary(mod_);
+        ok_ = byName_ && caps_ && getMode_;
     }
     bool Available() override { return ok_; }
     int lastStatus = 0;        // raw NVAPI status of the last call (logging)
@@ -523,9 +513,7 @@ private:
         lastStatus = r;
         return r == nvm::kOk ? Status::Ok : r == nvm::kResourceInUse ? Status::ResourceInUse : Status::Error;
     }
-    HMODULE mod_ = nullptr;
     bool ok_ = false;
-    int (*unload_)() = nullptr;
     int (*byName_)(const char*, uint32_t*) = nullptr;
     int (*caps_)(uint32_t, nvm::HdrCapsV3*) = nullptr;
     int (*getMode_)(uint32_t, int*) = nullptr;
