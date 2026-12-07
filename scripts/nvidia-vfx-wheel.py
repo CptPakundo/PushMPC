@@ -10,7 +10,7 @@
 #   extract  <wheel> <dir> [--all]         the pinned files only (or everything) into <dir>, flattened as the pin says
 #   headers  <wheel>                       the #define selector strings and enums of the SDK headers in the wheel
 #   verify   <platform> <dir>              the extracted files against the pin's per-file SHA-256 / size
-#   compare  <wheel> <pushmpc-install.ps1> the Windows wheel's VFX files against $RuntimeFileHashesNvidia (markdown)
+#   compare  <wheel> <runtime-pins.json>   the Windows wheel's VFX files against the NVIDIA runtime pins (markdown)
 #   pe       <dir> <x64|ARM64>               every DLL's machine type and imports (the ARM64 wheel's structure check)
 import hashlib, json, os, re, sys, urllib.request, zipfile
 
@@ -140,14 +140,17 @@ def cmd_verify(platform, d):
     sys.exit(1 if bad else 0)
 
 
-def cmd_compare(wheel, ps1):
-    text = open(ps1, encoding="utf-8-sig").read()
-    block = text[text.index("$RuntimeFileHashesNvidia = @{"):]
-    block = block[: block.index("\n}")]
+def load_pins(pins_json):
     pins = {}
-    for m in re.finditer(r"'([^']+)'\s*=\s*'([0-9A-F]{64}) (\d+)'", block):
-        pins[m.group(1).lower()] = (m.group(1), m.group(2), int(m.group(3)))   # keyed by the full relative path
-    base = lambda k: k.replace("\\", "/").split("/")[-1]
+    for rel, v in json.load(open(pins_json, encoding="utf-8"))["NVIDIA"].items():
+        sha, size = v.split(" ")
+        pins[rel.lower()] = (rel, sha, int(size))   # keyed by the full relative path
+    return pins
+
+
+def cmd_compare(wheel, pins_json):
+    pins = load_pins(pins_json)
+    base = lambda k: k.split("/")[-1]
     wheelfiles = {}
     for e in members(wheel):
         wheelfiles.setdefault(os.path.basename(e["name"]).lower(), []).append(e)
