@@ -12,8 +12,11 @@ if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%ROOT%\build
 set DEPS=%PUSHMPC_DEPS%
 set REPO=%PUSHMPC_PUSHFPS_SRC%
 set BUILD=%PUSHMPC_BUILD_DIR%
-rem The PushFPS version this tree is (tag vX.Y.Z of PushFPS) plus our suffix; also stamps pushcore.dll's PushFPSVersion
-set PUSHFPS_DISPLAY_VERSION=4.7.1-pushmpc
+rem The PushFPS version this tree is (scripts\engine-pin.json pushfpsLayer.tag, without the v) plus our suffix; also stamps
+rem pushcore.dll's PushFPSVersion
+set PUSHFPS_DISPLAY_VERSION=
+for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content '%ROOT%\scripts\engine-pin.json' -Raw | ConvertFrom-Json).pushfpsLayer.tag.TrimStart('v')" 2^>nul`) do set "PUSHFPS_DISPLAY_VERSION=%%v-pushmpc"
+if not defined PUSHFPS_DISPLAY_VERSION echo build-pushfps: no pushfpsLayer.tag in %ROOT%\scripts\engine-pin.json & exit /b 1
 set FFMPEG=%DEPS%\vcpkg\installed\x64-windows
 set STREAM=%DEPS%\stream-installed\x64-windows-static
 set PKG_CONFIG_PATH=%STREAM%\lib\pkgconfig

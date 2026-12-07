@@ -64,24 +64,23 @@ jobs:
         timeout-minutes: 20
         run: |
           $pin = Get-Content scripts/engine-pin.json -Raw | ConvertFrom-Json   # both carry .mpcvr until route C is merged
-          git init -q MpcVideoRenderer
-          git -C MpcVideoRenderer remote add origin "https://github.com/$($pin.mpcvr.repository).git"
-          git -C MpcVideoRenderer fetch -q --depth 1 origin $pin.mpcvr.commit
-          git -C MpcVideoRenderer checkout -q FETCH_HEAD
-          git -C MpcVideoRenderer submodule update -q --init --depth 1 external/BaseClasses
-          cmake -S filter -B "$env:RUNNER_TEMP\fb" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DPUSHMPC_MPCVR_DIR=$PWD\MpcVideoRenderer" -DPUSHMPC_FETCH_LAV=ON; if ($LASTEXITCODE) { exit 1 }
+          $vr = "$env:RUNNER_TEMP\MpcVideoRenderer"; git init -q $vr   # outside the checkout (its status and the stamp stay clean)
+          git -C $vr remote add origin "https://github.com/$($pin.mpcvr.repository).git"
+          git -C $vr fetch -q --depth 1 origin $pin.mpcvr.commit
+          git -C $vr checkout -q FETCH_HEAD
+          git -C $vr submodule update -q --init --depth 1 external/BaseClasses
+          $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\fb"; $env:PUSHMPC_FILTER_CMAKE_ARGS = "-DPUSHMPC_MPCVR_DIR=$vr -DPUSHMPC_FETCH_LAV=ON"; cmd /c "scripts\build-pushmpc.cmd filter" 2>&1 | Tee-Object "$env:RUNNER_TEMP\fb-build.log"; if ($LASTEXITCODE) { exit 1 }
           # LAV Video's settings interface: fetched and hash-checked (configure), compiled in (the filter's pragma), and
           # the parts of it the deinterlace path relies on (a non-saving runtime mode, the hardware deinterlacer's options)
           $lavh = "$env:RUNNER_TEMP\fb\lav-include\LAVVideoSettings.h"
           if (-not (Test-Path $lavh)) { Write-Host '::error::LAVVideoSettings.h was not fetched'; exit 1 }
           Select-String -Path $lavh -Pattern 'RuntimeConfig|HWAccelDeint|HWDeint|SWDeint|DeintOutput|DeintMode|DeintFieldOrder|STDMETHOD.*HWAccel\b|HWAccel_' | ForEach-Object { Write-Host "  LAVVideoSettings.h:$($_.LineNumber): $($_.Line.Trim())" }
-          cmake --build "$env:RUNNER_TEMP\fb" --parallel 2>&1 | Tee-Object "$env:RUNNER_TEMP\fb-build.log"; if ($LASTEXITCODE) { exit 1 }
           if (-not (Select-String -Path "$env:RUNNER_TEMP\fb-build.log" -SimpleMatch "compiled with LAV Video's settings interface" -Quiet)) { Write-Host '::error::the filter was compiled without the LAV path'; exit 1 }
           Write-Host "LAV path compiled in; LAVVideoSettings.h SHA-256 $((Get-FileHash $lavh -Algorithm SHA256).Hash.ToLower())"
           cmake -S vsplugin -B "$env:RUNNER_TEMP\vb" -G Ninja -DCMAKE_BUILD_TYPE=Release; if ($LASTEXITCODE) { exit 1 }
           cmake --build "$env:RUNNER_TEMP\vb" --target pushmpc_vs --parallel; if ($LASTEXITCODE) { exit 1 }
           $o = "$env:RUNNER_TEMP\bits"; New-Item -ItemType Directory $o | Out-Null
-          Copy-Item filter/bin/PushMpcFilter.ax, filter/bin/PushMpcExit.dll, vsplugin/bin/pushmpc_vs.dll $o
+          Copy-Item "$env:RUNNER_TEMP\fb\bin\PushMpcFilter.ax", "$env:RUNNER_TEMP\fb\bin\PushMpcExit.dll", vsplugin/bin/pushmpc_vs.dll $o
           Get-ChildItem $o | Format-Table Name, Length
       - uses: actions/upload-artifact@v4
         with: { name: t4-windows-bits, path: '${{ runner.temp }}/bits' }

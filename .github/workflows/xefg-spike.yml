@@ -2,12 +2,6 @@ name: xefg-spike
 
 # XeSS frame generation through a headless IDXGISwapChain4 shim, smoke-tested on WARP.
 on:
-  push:
-    paths:
-      - pushmpc/tools/xefg_headless_spike.cpp
-      - pushmpc/tools/xefg_headless_spike.cmd
-      - tests/xess-fg-manual.ps1
-      - .github/workflows/xefg-spike.yml
   workflow_dispatch:
 
 permissions:

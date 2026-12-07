@@ -1,6 +1,7 @@
 #include <windows.h>
 #include "resource.h"
 #include "version.h"
+#include "build_stamp.h"
 
 // Plain Win32 controls only (no owner draw, no own colours): MPC-HC hosts COM property pages in its
 // CMPCThemeComPropertyPage, which subclasses standard controls for its dark theme, as it does for LAV's pages.
@@ -142,6 +143,7 @@ BEGIN
             VALUE "OriginalFilename", PM_kFilterAx
             VALUE "ProductName", PM_kProductName
             VALUE "ProductVersion", PUSHMPC_VERSION_STR
+            VALUE "BuildStamp", PUSHMPC_BUILD_STAMP
         END
     END
     BLOCK "VarFileInfo"

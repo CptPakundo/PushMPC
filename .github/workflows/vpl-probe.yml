@@ -5,12 +5,6 @@
 # release mirror; both pinned by version + SHA-256 below.
 name: vpl-probe
 on:
-  push:
-    paths:
-      - 'pushmpc/tools/vpl_ai_probe.cpp'
-      - 'pushmpc/tools/vpl_ai_probe/**'
-      - 'tests/intel-vpl-manual.ps1'
-      - '.github/workflows/vpl-probe.yml'
   workflow_dispatch:
 
 permissions:

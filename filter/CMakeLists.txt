@@ -19,11 +19,14 @@ target_compile_definitions(baseclasses PUBLIC UNICODE _UNICODE NOMINMAX WIN64 _W
 target_compile_options(baseclasses PRIVATE /W0 /wd4996)
 
 add_library(PushMpcFilter SHARED src/PushMpcFilter.cpp src/PushMpcFilter.def src/PushMpcFilter.rc)
-# Output folder of the .ax and PushMpcExit.dll (default filter/bin; a second local tree can point elsewhere)
-set(PUSHMPC_FILTER_BIN_DIR "${CMAKE_SOURCE_DIR}/bin" CACHE PATH "output folder of PushMpcFilter.ax and PushMpcExit.dll")
+# the .ax and PushMpcExit.dll go to <build tree>/bin (one build tree per branch tip, scripts/build-pushmpc.cmd filter); the
+# build stamp (scripts/build-stamp.ps1) is the version resource's VALUE "BuildStamp" through build_stamp.h
+set(PUSHMPC_FILTER_BIN_DIR "${CMAKE_BINARY_DIR}/bin")
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/build_stamp.h" CONTENT "#define PUSHMPC_BUILD_STAMP \"${PUSHMPC_BUILD_STAMP}\"
+")
 set_target_properties(PushMpcFilter PROPERTIES SUFFIX ".ax" RUNTIME_OUTPUT_DIRECTORY "${PUSHMPC_FILTER_BIN_DIR}"
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PUSHMPC_FILTER_BIN_DIR}")
-target_include_directories(PushMpcFilter PRIVATE "${PUSHMPC_CORE_INCLUDE}" "${PUSHMPC_MPCVR_DIR}/Include" "${PUSHMPC_MPCVR_DIR}/Source")
+target_include_directories(PushMpcFilter PRIVATE "${PUSHMPC_CORE_INCLUDE}" "${PUSHMPC_MPCVR_DIR}/Include" "${PUSHMPC_MPCVR_DIR}/Source" "${CMAKE_BINARY_DIR}")
 # /Z7: debug info in the objects (the linker still writes the PDB), so compiler caches (ccache, sccache) can store them
 target_compile_options(PushMpcFilter PRIVATE /W3 /EHsc /O2 /Z7 /utf-8)
 target_link_options(PushMpcFilter PRIVATE /DEBUG /OPT:REF /PDBALTPATH:%_PDB%)  # only the PDB file name in the binary, no build path
@@ -93,8 +96,8 @@ target_compile_options(osd_picture PRIVATE /W3 /EHsc /O2 /utf-8)
 target_link_libraries(osd_picture PRIVATE user32 gdi32 ole32 windowscodecs dxgi version d3d11 d3dcompiler)
 
 # NVIDIA G-SYNC windowed writer test host (NvGsyncApply / State / Restore, driver profile dump/export; headless). Built
-# with every filter target (CI too) as a test target: never packaged (output stays in the build tree, not
-# PUSHMPC_FILTER_BIN_DIR; packaging copies PushMpcFilter.ax and PushMpcExit.dll by name)
+# with every filter target (CI too) as a test target: never packaged (output stays in the build tree, not its bin
+# folder; packaging copies PushMpcFilter.ax and PushMpcExit.dll by name)
 add_executable(nv_gsync_test tools/nv_gsync_test.cpp)
 set_target_properties(nv_gsync_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
 target_compile_definitions(nv_gsync_test PRIVATE UNICODE _UNICODE NOMINMAX)

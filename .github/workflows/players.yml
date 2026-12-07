@@ -7,9 +7,6 @@
 #                 Jellyfin Desktop (self-test frames out > in; exact undo) and the shims' conf.json round trip; test-apps-mac.sh first
 name: players
 on:
-  push:
-    branches: ['track/players']
-    paths: ['.github/workflows/players.yml']
   workflow_dispatch:
     inputs:
       jobs:
