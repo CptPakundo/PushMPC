@@ -430,8 +430,11 @@ public:
         // a still window (almost no cell changes, nearly every frame a repeat: black, a logo, a title card, a slow
         // fade) carries no evidence: the trees read it as drawn (~0.8-0.99) because anime holds many frames, so a
         // still opening decided live action "drawn" in ~3 s. No add and no decay (a held anime still keeps its
-        // decision), no decision; the first moving window after a still stretch is judged as after a cut (fresh)
-        s.still = x[fActive] < kStillActive && x[fDup] >= kStillDup;
+        // decision), no decision; the first moving window after a still stretch is judged as after a cut (fresh).
+        // Also still: almost no cell changes and most frames of the last 6 s repeats (a very slow fade or creep on a
+        // title card makes few exact repeats per window, yet the 6 s repeat share alone read it as held drawings and
+        // decided a live-action opening "drawn" for a few seconds; the 6 s share restarts after each still window)
+        s.still = x[fActive] < kStillActive && (x[fDup] >= kStillDup || x[fDup6] >= 0.5f);
         if (s.still) {
             ++s.stillWindows; m_afterStill = true; m_stillEnd = pts;   // the next windows' features start after it
             if (cut < 0) m_cutPending = false;
