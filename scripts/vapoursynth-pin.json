@@ -52,5 +52,11 @@
     "tag": "20261111",
     "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-x86_64-20261111-git-bcde6b93cc.7z",
     "sha256": "F259B5FD4B5C395617C948A4FADCDF55BBA1C5282FB7C13E88626B3F71072BAF"
-  }
+  },
+  "upstream": [
+    {"name": "Python embeddable", "pinned": "/python/version", "git": "https://github.com/python/cpython", "pattern": "v(?P<v>3\\.\\d+\\.\\d+(?:(?:a|b|rc)\\d+)?)", "note": "3.12.10 = last 3.12 with Windows binaries; R82 runs on 3.12 or newer"},
+    {"name": "VapourSynth", "pinned": "/vapoursynth/tag", "git": "https://github.com/vapoursynth/vapoursynth", "pattern": "(?P<v>R\\d+(?:-RC\\d+)?)"},
+    {"name": "VapourSynth wheel (CI)", "pinned": "/portableCi/linux/url", "pinnedPattern": "vapoursynth-(?P<v>\\d+)-", "feed": "https://pypi.org/simple/vapoursynth/", "pattern": "vapoursynth-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
+    {"name": "mpv for CI (shinchiro)", "pinned": "/mpvForCi/tag", "git": "https://github.com/shinchiro/mpv-winbuild-cmake", "pattern": "(?P<v>\\d{8})"}
+  ]
 }

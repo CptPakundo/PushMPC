@@ -765,5 +765,8 @@
     "swscale-10.dll": "ACD74A4017232A872AB9B5DFB4242DC21FD58AAE6DD0FBBAFE0DF564A645CD96 1603584",
     "vcruntime140.dll": "D5E4D9A3E835FA679450145D6A7D94E36573A509317111904D9B3712C30D9066 124544",
     "vcruntime140_1.dll": "1F2D41C4AA5DB0BC33EBF7B66D72943A817D7CE6CBE880502A9403823633093F 49792"
-  }
+  },
+  "upstream": [
+    {"name": "Veyra runtime packages (NVIDIA, AMD)", "pinned": "engine-pin.json#/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+(?:[-.\\w]*)?)", "note": "the packages follow the engine tag (installer $Packages)"}
+  ]
 }
