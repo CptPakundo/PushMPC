@@ -413,7 +413,7 @@ int wmain(int argc, wchar_t** argv)
     }
     // G5: seq 10 = the stacked Stats box: seq 9's per-frame line (mode 2) in the top graph + seq 8's 90 s line (mode 1) below it
     const bool stacked = graphSeq == 10;
-    const OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? (stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h)) : 0.0f, latchMin, stacked);
+    OsdLayout lo = OsdLayoutFor(lines, glyph, cellH, w, h, rightCorner, graphSeq > 0 ? (stacked ? OsdGraphStackH(h) : OsdGraphBlockH(h)) : 0.0f, latchMin, stacked);   // G6: seq 10 adds label runs
     if (stacked) {   // G5: every rect of the stacked block (reserved label room included), pairwise overlap + inside-the-box check
         const std::pair<const char*, const float*> rs[8] = { { "block", lo.graph }, { "stats row", lo.stackStats }, { "top graph", lo.graphA }, { "top time row", lo.stackTopT },
                                                             { "top value col", lo.stackTopV }, { "bottom graph", lo.stackBot }, { "bottom time row", lo.stackBotT }, { "bottom value col", lo.stackBotV } };
@@ -501,6 +501,16 @@ int wmain(int argc, wchar_t** argv)
                bf.amber, bf.clamped, bf.cut, bf.t3.empty() ? 0.0f : bf.t3.front().c0[1], bf.t3.empty() ? 0.0f : bf.t3.back().c0[1], ggeom.style[1], ggeom.style[0]);
         if (stacked) printf("stack: graph 1 n (scale.z) %.0f == t3 points %zu: %s; graph 2 t3 offset %zu elements, t3 total %zu points (max %u)\n", ggeom.scale[2],
                             gcols.size(), size_t(ggeom.scale[2]) == gcols.size() ? "yes" : "NO", 3 * gcols.size(), gcols.size() + gcols2.size(), kOsdGraphGpuT3Max);
+        if (stacked) {   // G6: the stats line (OsdPaceStatsFor, 5 s window, the same frames, now 37 s) + both graphs' axis labels as label runs
+            const OsdPaceStats ps = OsdPaceStatsFor(fr, B0 + std::llround(37.0 * F), F);
+            printf("stats: n %u, n1s %u, fps %.4f, 1%% low %.4f, 0.1%% low %.4f, frame %.4f ms, jitter %.6f level %d, hitches %u, pending %u\n",
+                   ps.n, ps.n1s, ps.fps, ps.low1Fps, ps.low01Fps, ps.frameMs, ps.jitter, ps.jitterLevel, ps.hitches, ps.pending);
+            const size_t g0 = lo.glyphs.size();
+            const std::vector<std::wstring> lt = OsdStackLabels(lo, glyph, cellH, h, ps, ggeom, ggeom2);
+            printf("labels: %zu runs, %zu label glyphs after %zu text glyphs (cap %d)\n", lo.runs.size(), lo.glyphs.size() - g0, g0, kOsdCbLines * kOsdLineChars);
+            for (size_t i = 0; i < lt.size(); ++i)
+                printf("label run %zu: x %.2f y %.2f right %.2f first %d count %d: %ls\n", i, lo.runs[i].x, lo.runs[i].y, lo.runs[i].right, lo.runs[i].first, lo.runs[i].count, lt[i].c_str());
+        }
     } else if (graphSeq > 0 && graphSeq != 8 && lo.graphCols > 0) {
         const double F = 1e7; const int64_t B0 = 1000000000;
         auto Q = [&](double t) { return B0 + int64_t(std::llround(t * F)); };
@@ -610,6 +620,7 @@ int wmain(int argc, wchar_t** argv)
     float gpal[int(OsdCol::Count)][3];   // P884: osdPal in this buffer's BGR order, for OsdGraphDraw
     for (int i = 0; i < int(OsdCol::Count); ++i) for (int k = 0; k < 3; ++k) gpal[i][k] = kOsdPalette[i][2 - k];
     std::vector<float> oldLab, newLab; size_t boxPx = 0, capHits = 0;
+    std::vector<size_t> runInk(size_t(kOsdLabelRuns), 0);   // G6: CPU-mirror ink pixels per label run (every run must draw)
     // P904: recorded for the HDR mirror (no SDR value depends on them): in the rounded box, text coverage, colour index
     std::vector<uint8_t> hIn(size_t(w) * h, 0), hCol(size_t(w) * h, 0); std::vector<float> hCov(size_t(w) * h, 0.0f);
     if (!lo.lines.empty())
@@ -633,6 +644,23 @@ int wmain(int argc, wchar_t** argv)
                 }
                 const float lx = (px - lo.text[0]) / lo.text[2], lyAll = (py - lo.text[1]) / lo.text[2];
                 float cov = 0.0f; int col = 0;
+                // G6: label runs, as the shader: the run whose cell holds the pixel and whose cell centre is nearest in y
+                const float cellPx = cellH * lo.text[2]; float rd = 1e9f; int rsel = -1;
+                for (int r = 0; r < int(lo.runs.size()) && r < kOsdLabelRuns; ++r) {
+                    const OsdLayout::Run& ru = lo.runs[size_t(r)];
+                    const float dy = std::fabs(py - ru.y - 0.5f * cellPx);
+                    if (ru.right > ru.x && px >= ru.x && px < ru.right && py >= ru.y && py < ru.y + cellPx && dy < rd) { rd = dy; rsel = r; }
+                }
+                if (rsel >= 0) {
+                    const OsdLayout::Run& ru = lo.runs[size_t(rsel)];
+                    const float rx = (px - ru.x) / lo.text[2], ry = (py - ru.y) / lo.text[2];
+                    for (int i = ru.first; i < ru.first + ru.count; ++i) {
+                        const auto& gp = lo.glyphs[size_t(i)];
+                        const int gi = std::min(gp.glyph & 255, kOsdAtlasGlyphs - 1);
+                        if (rx >= gp.x && rx < gp.x + glyph[gi][1]) { cov = atlasAt(glyph[gi][0] + rx - gp.x, ry); col = std::min(gp.glyph >> 8, int(OsdCol::Count) - 1); break; }
+                    }
+                    if (cov > 0.0f) ++runInk[size_t(rsel)];
+                } else
                 if (lx >= 0.0f && lyAll >= 0.0f) {
                     int lineI = 0; float ly = 0.0f;   // P871: the pitch split, as the shader (OsdRowAt)
                     const bool inCell = OsdRowAt(lyAll, lo.style[0], lo.style[1], cellH, lineI, ly);
@@ -652,6 +680,11 @@ int wmain(int argc, wchar_t** argv)
                 for (int k = 0; k < 3; ++k) c[k] = c[k] + (ink[k] - c[k]) * cov;
                 p[0] = uint8_t(c[0] * 255.0f + 0.5f); p[1] = uint8_t(c[1] * 255.0f + 0.5f); p[2] = uint8_t(c[2] * 255.0f + 0.5f);
             }
+    if (!lo.runs.empty()) {   // G6
+        std::string s; bool all = true;
+        for (size_t i = 0; i < lo.runs.size(); ++i) { s += std::to_string(runInk[i]) + " "; all = all && runInk[i] > 0; }
+        printf("label ink px per run: %s-> %s\n", s.c_str(), all ? "PASS (every run draws)" : "FAIL (a run draws nothing)");
+    }
     {   // P869: contrast report (dim label ink at full coverage vs the panel under the label column)
         const float inkY = yLin(kOsdPalette[int(OsdCol::Dim)][2], kOsdPalette[int(OsdCol::Dim)][1], kOsdPalette[int(OsdCol::Dim)][0]);
         // known-answer self-test: flat white 1.0 -> old panel 0.4 encoded (Y = 0.4^2.2), new = the cap (Y = cap); analytic ratios

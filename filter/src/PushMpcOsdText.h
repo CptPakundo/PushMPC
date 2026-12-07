@@ -24,6 +24,7 @@
 namespace pm {
 
 constexpr int kOsdLineChars = 160;   // per line (the FillOsd cbuffer holds kOsdCbLines x kOsdLineChars glyphs; P836: 128 -> 160 for the facts line)
+constexpr int kOsdLabelRuns = 8;     // G6: the cbuffer's label-run table (osdRuns[8]: the stacked graphs' stats line + axis labels, 7 used)
 constexpr int kOsdCbLines = 10;      // the cbuffer's line table (P867: 8 -> 10; Detailed 6, Detailed + stats up to 10, the change row always kept)
 constexpr int kOsdMaxLines = 5;      // Basic: up to 3 (run, versions, change); Detailed: + "Auto now", facts; Detailed + stats passes its own maxLines
 constexpr int kOsdVersionChars = 24;
@@ -814,6 +815,10 @@ struct OsdLayout {
     // width), topT / botT = a time-axis label row under each graph (the graph's x range), topV / botV = a value-label column right of
     // each graph (B's x range: target / 2x "ms", top / 0 "fps"; the graph's y range); the label gutter left of the graphs as before.
     float stackStats[4] = {}, stackTopT[4] = {}, stackTopV[4] = {}, stackBot[4] = {}, stackBotT[4] = {}, stackBotV[4] = {};
+    // G6: label runs (the stacked graphs' text, OsdStackLabels): a glyph run at its own output-px cell origin (x, y = the cell top) up
+    // to `right`; its glyphs follow the text lines' glyphs in `glyphs` (x in atlas px from the run start, as a line's). Empty = none.
+    struct Run { float x = 0, y = 0, right = 0; int first = 0, count = 0; };
+    std::vector<Run> runs;
 };
 // P878: U = one text line height (0.022 x output height). The block: gap .25 U + A + gap .25 U + C .6 U + gap .25 U + D .4 U;
 // OsdGraphBlockH(h) = the spec's 5.75 U with A = 4 U (aU = 3 gives the open-question-6 variant).
@@ -901,6 +906,73 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
     }
     return o;
 }
+// G6: the stacked box's text as label runs (units on both axes of both graphs, user 12-07) + C's stats line. Runs (output px):
+// 0 stats line (stackStats row, from the top graph's x): dim words, values plain, jitter value green < 8 % / amber < 16 % / red,
+// hitch count amber when > 0; 1 / 2 top values "<2x target> ms" / "<target> ms" (stackTopV, cell centred on the dashed guide);
+// 3 top time row "-4 s" (left) "-2 s" (centred) "now" (right) under the graph's x range; 4 / 5 bottom values "<top> fps" / "0 fps";
+// 6 bottom time row "-90 s" "-60 s" "-30 s" "now". A label wider than its rect or text + labels over the cbuffer's glyph slots ->
+// NO runs (never a cut label). Returns each run's plain text (tests / prints); l.runs / l.glyphs get the runs (l must be stacked).
+inline std::vector<std::wstring> OsdStackLabels(OsdLayout& l, const float (*glyph)[2], float cellH, unsigned h, const OsdPaceStats& p,
+                                                const OsdGraphGeom& top, const OsdGraphGeom& bot)
+{
+    std::vector<std::wstring> texts;
+    if (l.lines.empty() || l.stackStats[2] <= l.stackStats[0] || top.scale[3] < 0.5f || bot.scale[3] < 0.5f) return texts;
+    const float scale = l.text[2], cellPx = cellH * scale, rowH = OsdGraphLabelRowH(h), digitC = 0.55f * cellPx;
+    auto adv = [&](const std::wstring& s) { float x = 0.0f; for (wchar_t ch : s) x += glyph[OsdGlyphIndex(ch)][1]; return x; };
+    auto num = [](const wchar_t* f, double v) { wchar_t b[32]; if (std::isnan(v)) return std::wstring(L"-"); swprintf(b, 32, f, v); return std::wstring(b); };
+    using Piece = std::pair<std::wstring, OsdCol>;
+    struct Lab { float x, y, right; std::vector<std::pair<float, Piece>> at; };   // at: (output px x, piece)
+    std::vector<Lab> labs;
+    auto row = [&](const float r[4], std::vector<Piece> ps) {   // one left-aligned run of pieces
+        Lab a{ r[0], r[1] + 0.5f * (rowH - cellPx), r[2], {} }; float x = r[0];
+        for (auto& q : ps) { a.at.push_back({ x, q }); x += adv(q.first) * scale; }
+        labs.push_back(std::move(a));
+    };
+    // stats line (from the top graph's x)
+    const OsdCol jc = p.jitterLevel == 0 ? OsdCol::Line : p.jitterLevel == 1 ? OsdCol::Warn : p.jitterLevel == 2 ? OsdCol::Bad : OsdCol::Text;
+    const float sr[4] = { l.graphA[0], l.stackStats[1], l.stackStats[2], l.stackStats[3] };
+    const std::wstring gap = L"   ";
+    row(sr, { { L"FPS ", OsdCol::Dim }, { num(L"%.0f", p.fps), OsdCol::Text }, { gap + L"1 % low ", OsdCol::Dim }, { num(L"%.0f", p.low1Fps), OsdCol::Text },
+              { gap + L"0.1 % low ", OsdCol::Dim }, { num(L"%.0f", p.low01Fps), OsdCol::Text }, { gap + L"frame time ", OsdCol::Dim },
+              { num(L"%.1f", p.frameMs) + L" ms", OsdCol::Text }, { gap + L"jitter ", OsdCol::Dim }, { num(L"%.1f", p.jitter * 100.0) + L" %", jc },
+              { gap + L"hitches ", OsdCol::Dim }, { std::to_wstring(p.hitches) + L" in 5 s", p.hitches > 0 ? OsdCol::Warn : OsdCol::Text } });
+    // value labels: the cell's digit centre on the guide / range line (as drawn: floor(y) + 0.5)
+    auto val = [&](const float r[4], float yLine, const std::wstring& s) {
+        Lab a{ r[0], yLine - digitC, r[2], { { r[0], { s, OsdCol::Text } } } }; labs.push_back(std::move(a)); };
+    val(l.stackTopV, std::floor(OsdGraphY(top, 2.0f * top.scale[1])) + 0.5f, OsdGraphAxisLabel(2.0 * top.scale[1]) + L" ms");
+    val(l.stackTopV, std::floor(OsdGraphY(top, top.scale[1])) + 0.5f, OsdGraphAxisLabel(top.scale[1]) + L" ms");
+    // time rows: first label left-aligned at the left edge, last right-aligned at the right edge, the rest centred at their x
+    auto times = [&](const float r[4], const std::vector<std::wstring>& ts) {
+        Lab a{ r[0], r[1] + 0.5f * (rowH - cellPx), r[2], {} };
+        const size_t n = ts.size();
+        for (size_t i = 0; i < n; ++i) {
+            const float wpx = adv(ts[i]) * scale, xc = r[0] + (r[2] - r[0]) * float(i) / float(n - 1);
+            a.at.push_back({ i == 0 ? r[0] : i + 1 == n ? r[2] - wpx : xc - 0.5f * wpx, { ts[i], OsdCol::Text } });
+        }
+        labs.push_back(std::move(a));
+    };
+    times(l.stackTopT, { L"-4 s", L"-2 s", L"now" });
+    wchar_t tb[32]; swprintf(tb, 32, L"%.0f fps", double(bot.scale[0]));
+    val(l.stackBotV, std::floor(OsdGraphY(bot, bot.scale[0])) + 0.5f, tb);
+    val(l.stackBotV, std::floor(OsdGraphY(bot, 0.0f)) + 0.5f, L"0 fps");
+    times(l.stackBotT, { L"-90 s", L"-60 s", L"-30 s", L"now" });
+    // glyphs: per run, x in atlas px from the run start; checks first (all or nothing)
+    std::vector<OsdGlyphPos> gs; std::vector<OsdLayout::Run> rs;
+    for (const Lab& a : labs) {
+        OsdLayout::Run r{ a.x, a.y, a.right, int(l.glyphs.size() + gs.size()), 0 };
+        std::wstring t;
+        for (const auto& [x, pc] : a.at) {
+            float gx = (x - a.x) / scale;
+            for (wchar_t ch : pc.first) { const int g = OsdGlyphIndex(ch); gs.push_back({ gx, g + 256 * int(pc.second) }); gx += glyph[g][1]; ++r.count; }
+            if (x < a.x || x + adv(pc.first) * scale > a.right + 0.01f) return {};   // wider than its rect: no labels at all
+            t += pc.first;
+        }
+        rs.push_back(r); texts.push_back(t);
+    }
+    if (rs.size() > size_t(kOsdLabelRuns) || l.glyphs.size() + gs.size() > size_t(kOsdCbLines * kOsdLineChars)) return {};
+    l.glyphs.insert(l.glyphs.end(), gs.begin(), gs.end()); l.runs = rs;
+    return texts;
+}
 // the composed lines -> the text FillOsd draws (one '\n' between lines)
 inline std::wstring OsdJoin(const std::vector<std::wstring>& lines)
 {
@@ -925,8 +997,8 @@ inline std::vector<std::wstring> OsdSplit(const std::wstring& t)
 // GPU path (the real PS_RGB) fill it with the same code: box, text, params (glyphs, atlas w, cell h, lines), glyph atlas table,
 // per-line (first, count), glyphs (2 per float4: start, glyph + 256 x colour), palette, style, then the graph params (P879).
 struct OsdCb { float box[4], text[4], params[4], glyph[kOsdAtlasGlyphs][4], lines[kOsdCbLines][4], chars[kOsdCbLines * kOsdLineChars / 2][4],
-               pal[int(OsdCol::Count)][4], style[4], graphA[4], graphScale[4], graphStyle[4], graphA2[4], graphScale2[4], graphStyle2[4]; };
-static_assert(sizeof(OsdCb) / 16 == 930 && sizeof(OsdGraphGeom) == 3 * 16, "OsdCb = the HLSL cbuffer O (930 float4s, G2: osdPal[8], G5: graph 2); graph params = OsdGraphGeom");
+               pal[int(OsdCol::Count)][4], style[4], graphA[4], graphScale[4], graphStyle[4], graphA2[4], graphScale2[4], graphStyle2[4], runs[kOsdLabelRuns][4]; };
+static_assert(sizeof(OsdCb) / 16 == 938 && sizeof(OsdGraphGeom) == 3 * 16, "OsdCb = the HLSL cbuffer O (938 float4s, G2: osdPal[8], G5: graph 2, G6: osdRuns[8]); graph params = OsdGraphGeom");
 // fills o (zero it first: OsdCb o{}) for a visible box; graph = nullptr keeps the graph off (on = 0); G5: graph2 = the stacked box's
 // second graph (its t3 follows graph 1's: graph 1's scale[2] must equal its t3 element count)
 inline void OsdCbFill(OsdCb& o, const OsdLayout& l, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH, const OsdGraphGeom* graph = nullptr,
@@ -942,6 +1014,10 @@ inline void OsdCbFill(OsdCb& o, const OsdLayout& l, const float glyph[kOsdAtlasG
     for (int i = 0; i < kOsdAtlasGlyphs; ++i) { o.glyph[i][0] = glyph[i][0]; o.glyph[i][1] = glyph[i][1]; }
     for (int i = 0; i < int(OsdCol::Count); ++i) for (int k = 0; k < 3; ++k) o.pal[i][k] = kOsdPalette[i][k];
     if (graph) { std::memcpy(o.graphA, graph->a, sizeof(o.graphA)); std::memcpy(o.graphScale, graph->scale, sizeof(o.graphScale)); std::memcpy(o.graphStyle, graph->style, sizeof(o.graphStyle)); }
+    for (size_t i = 0; i < l.runs.size() && i < size_t(kOsdLabelRuns); ++i) {   // G6: (x, y, first + 2048 x count, right); right > x = on
+        const OsdLayout::Run& r = l.runs[i];
+        o.runs[i][0] = r.x; o.runs[i][1] = r.y; o.runs[i][2] = float(r.first + 2048 * r.count); o.runs[i][3] = r.right;
+    }
 }
 // P902 (R4b): the filter's FillOsd body for a visible box (osd_picture's PM_P902_LIVE arm and auto_test call the same function).
 // graph = the box shows graph A (Stats detail on the SDR draw): the layout gets the graph block, A is built from the live ring
