@@ -34,6 +34,7 @@ inline uint32_t PlanMult(uint32_t graph, uint32_t plan) { const uint32_t g = gra
 // CAD-3b8: the inverse of ToCore / PlanOf for a Choice rewrite that keeps a graph (the graph that then runs carries its plan):
 // plan below the graph (part B) -> multiplier = the plan, built = the graph; else (part A) -> the graph's multiplier, built 0
 template <class C> inline void ChoiceMultOf(C& c, uint32_t graph, uint32_t plan) { const bool b = plan && graph > plan; c.multiplier = int(b ? plan : graph); c.built = b ? int(graph) : 0; }
+template <class S> inline bool SamePlan(const S& a, const S& b) { return PlanMult(a.multiplier, a.plan) == PlanMult(b.multiplier, b.plan); }   // CAD-3b9: two settings run the same plan (SameGraph)
 
 // The Deliver lead. Stock MPC-VR's "adjust present time" sleeps until (the frame's time - half a refresh period, whole ms)
 // before Present: delivering a little later than that makes it present at once, at the time the deliverer chose. hz = the
