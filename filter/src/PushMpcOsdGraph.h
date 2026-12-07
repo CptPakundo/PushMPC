@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <string>
 #include <cwchar>
+#include <cstring>
 
 enum : uint8_t { kOsdFrReal = 0, kOsdFrGen = 1, kOsdFrSrc = 2 };                               // frame kind (deliverer it.kind)
 enum : uint8_t { kOsdFlLate = 1, kOsdFlDropped = 2, kOsdFlStep = 4, kOsdFlBusy = 8,           // per-frame flags
@@ -560,6 +561,172 @@ struct OsdGraphResetKeys {
     // restarted ring and plot the whole pause as one interval (resumeQpc 0 = no resume yet)
     static bool BeforeResume(int64_t q0, int64_t resumeQpc) { return resumeQpc != 0 && q0 < resumeQpc; }
 };
+// G1 (graph redesign, layout A): per-second buckets for the 90 s line, built incrementally (90 s x 240 fps > the frame ring).
+// Second k = [origin + k s, origin + (k + 1) s) in integer QPC ticks, origin = the first fed frame after a reset; a frame exactly on a
+// boundary goes to the later second. Every delivered frame's interval to the previous delivered frame belongs to the second its END
+// lies in: outFps = intervals x f / sum (NOT frames per wall second: those flip 70 / 69 / 68 with boundary jitter). Real (source)
+// chain = frames whose kind is not generated. red = no real interval in the second, or real min fps < real average fps / 2 (one
+// missed source frame sits right at that edge and stays green because the average drops with it; two in a row are red). Empty
+// seconds between two frames close as 0 fps, red (a stall > 1 s). Single writer (the deliverer); readers copy by index like OsdFrameRing.
+struct OsdSecBucket {
+    float outFps = 0, realFps = 0, realMinFps = 0, realMaxFps = 0, nominalFps = 0;
+    uint16_t outN = 0, realN = 0; bool red = false;
+};
+struct OsdSecBuckets {
+    static constexpr uint32_t kSlots = 128, kKeep = 90;   // 128 slots: the copy drops the slot being written; 90 read back
+    std::atomic<uint64_t> a[kSlots]{}, b[kSlots]{}, c[kSlots]{};
+    std::atomic<uint64_t> count{0};
+    // writer state (deliverer thread only)
+    int64_t origin = 0, prevOut = 0, prevReal = 0, sec = 0;
+    uint32_t oN = 0, rN = 0; int64_t oSum = 0, rSum = 0, rMax = 0, rMin = 0; float nominal = 0;
+    static uint64_t Pack2(float x, float y) { uint32_t u, v; std::memcpy(&u, &x, 4); std::memcpy(&v, &y, 4); return uint64_t(u) | uint64_t(v) << 32; }
+    static void Unpack2(uint64_t p, float& x, float& y) { const uint32_t u = uint32_t(p), v = uint32_t(p >> 32); std::memcpy(&x, &u, 4); std::memcpy(&y, &v, 4); }
+    void Restart() { origin = prevOut = prevReal = 0; sec = 0; oN = rN = 0; oSum = rSum = rMax = rMin = 0; nominal = 0; }
+    void Write(const OsdSecBucket& k) {
+        const uint64_t i = count.load(std::memory_order_relaxed);
+        a[i % kSlots].store(Pack2(k.outFps, k.realFps), std::memory_order_relaxed);
+        b[i % kSlots].store(Pack2(k.realMinFps, k.realMaxFps), std::memory_order_relaxed);
+        uint32_t nb; std::memcpy(&nb, &k.nominalFps, 4);
+        c[i % kSlots].store(uint64_t(k.outN) | uint64_t(k.realN) << 16 | uint64_t(k.red ? 1 : 0) << 31 | uint64_t(nb) << 32, std::memory_order_relaxed);
+        count.store(i + 1, std::memory_order_release);
+    }
+    void Close(double f) {
+        OsdSecBucket k;
+        k.outN = uint16_t(std::min<uint32_t>(oN, 65535)); k.realN = uint16_t(std::min<uint32_t>(rN, 32767)); k.nominalFps = nominal;
+        if (oN && oSum > 0) k.outFps = float(double(oN) * f / double(oSum));
+        if (rN && rSum > 0) {
+            k.realFps = float(double(rN) * f / double(rSum));
+            k.realMinFps = float(f / double(rMax)); k.realMaxFps = float(f / double(rMin));
+        }
+        k.red = rN == 0 || k.realMinFps < k.realFps / 2.0f;
+        Write(k);
+        oN = rN = 0; oSum = rSum = rMax = rMin = 0;
+    }
+    // t = the plotted time of a delivered frame (0 or dropped: the caller does not call); real = kind is not generated
+    void Feed(int64_t t, bool real, double qpcFreq, uint32_t targetUs) {
+        const int64_t f = std::llround(qpcFreq);
+        if (t == 0 || f <= 0) return;
+        if (origin == 0) { origin = prevOut = t; prevReal = real ? t : 0; sec = 0; if (targetUs) nominal = float(1e6 / targetUs); return; }
+        if (t <= prevOut) return;                               // not monotonic: ignored
+        const int64_t s = (t - origin) / f;
+        if (s > sec) {
+            Close(double(f));
+            const int64_t empty = std::min<int64_t>(s - sec - 1, kKeep);
+            for (int64_t e = 0; e < empty; ++e) { nominal = 0; Close(double(f)); }
+            sec = s;
+        }
+        if (targetUs) nominal = float(1e6 / targetUs);
+        ++oN; oSum += t - prevOut; prevOut = t;
+        if (real) {
+            if (prevReal != 0) { const int64_t d = t - prevReal; ++rN; rSum += d; rMax = std::max(rMax, d); rMin = rMin ? std::min(rMin, d) : d; }
+            prevReal = t;
+        }
+    }
+    // the closed buckets with index >= fromIndex, oldest first, at most kKeep (reader side)
+    std::vector<OsdSecBucket> Snapshot(uint64_t fromIndex = 0) const {
+        const uint64_t n1 = count.load(std::memory_order_acquire);
+        uint64_t first = std::max<uint64_t>({ fromIndex, n1 > kKeep ? n1 - kKeep : 0 });
+        std::vector<OsdSecBucket> out;
+        for (uint64_t i = first; i < n1; ++i) {
+            OsdSecBucket k;
+            Unpack2(a[i % kSlots].load(std::memory_order_relaxed), k.outFps, k.realFps);
+            Unpack2(b[i % kSlots].load(std::memory_order_relaxed), k.realMinFps, k.realMaxFps);
+            const uint64_t p = c[i % kSlots].load(std::memory_order_relaxed);
+            k.outN = uint16_t(p); k.realN = uint16_t((p >> 16) & 0x7FFF); k.red = ((p >> 31) & 1) != 0;
+            const uint32_t nb = uint32_t(p >> 32); std::memcpy(&k.nominalFps, &nb, 4);
+            out.push_back(k);
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint64_t n2 = count.load(std::memory_order_relaxed);
+        const uint64_t safe = n2 > kSlots - 1 ? n2 - (kSlots - 1) : 0;
+        if (safe > first) out.erase(out.begin(), out.begin() + ptrdiff_t(std::min<uint64_t>(safe - first, out.size())));
+        return out;
+    }
+};
+// G1: the 90 s line's range top (bottom 0): the max bucket's own nominal rounded when that max is within 2 % of it (no 73 at 72 fps),
+// else ceil(max). Empty -> 0.
+inline double OsdSecRangeTop(const std::vector<OsdSecBucket>& v)
+{
+    const OsdSecBucket* m = nullptr;
+    for (const OsdSecBucket& k : v) if (!m || k.outFps > m->outFps) m = &k;
+    if (!m || m->outFps <= 0) return 0;
+    if (m->nominalFps > 0 && std::fabs(m->outFps - m->nominalFps) <= 0.02 * m->nominalFps) return std::round(double(m->nominalFps));
+    return std::ceil(double(m->outFps) - 1e-4);
+}
+// G1 (layout C): per-frame pacing stats over a 5 s window from a ring snapshot (delivered frames only, plotted time `which`).
+// fps = intervals x 1000 / sum ms over the last 1 s; frameMs = mean interval (5 s); low1 / low01 = 1000 / nearest-rank 99th / 99.9th
+// percentile interval; jitter = mean |d_i - d_(i-1)| / mean d (pairs inside the window): level 0 green < 8 %, 1 amber < 16 %, 2 red.
+// Hitch rule (stated, auto_test rows): an interval d ending at t is a SPIKE if d > 1.5 x Mprev and d > 1.5 x Mnext, Mprev = lower
+// median of the intervals ending in [t - 1 s, t) and Mnext of those ending in (t, t + 0.5 s] (each needs >= 3; a spike whose next
+// 0.5 s is not there yet is PENDING, not counted). Adjacent spikes = one hitch; counted when its first interval ends in the window.
+// A sustained rate change (FG 3x -> 1x or 3x -> 2x for seconds) is no spike: the following median moves with it.
+struct OsdPaceStats {
+    unsigned n = 0, n1s = 0, hitches = 0, pending = 0;
+    double fps = NAN, frameMs = NAN, low1Fps = NAN, low01Fps = NAN, jitter = NAN;
+    int jitterLevel = -1;   // 0 green, 1 amber, 2 red, -1 no data
+};
+inline double OsdLowerMedian(std::vector<double>& v)
+{
+    if (v.empty()) return NAN;
+    const size_t m = (v.size() - 1) / 2;
+    std::nth_element(v.begin(), v.begin() + ptrdiff_t(m), v.end());
+    return v[m];
+}
+inline OsdPaceStats OsdPaceStatsFor(const std::vector<OsdFrameSample>& s, int64_t nowQpc, double qpcFreq, OsdGraphTime which = OsdGraphTime::Handed,
+                                    double windowSec = 5.0)
+{
+    OsdPaceStats r;
+    if (qpcFreq <= 0) return r;
+    std::vector<int64_t> te; std::vector<double> d;   // end time (ticks) and interval (ms) of every delivered interval
+    int64_t prev = 0;
+    for (const OsdFrameSample& e : s) {
+        if (e.flags & kOsdFlDropped) continue;
+        const int64_t t = OsdSampleTime(e, which);
+        if (t == 0) continue;
+        if (prev != 0 && t > prev && t <= nowQpc) { te.push_back(t); d.push_back(double(t - prev) * 1000.0 / qpcFreq); }
+        if (t > prev) prev = t;
+    }
+    const int64_t w0 = nowQpc - std::llround(windowSec * qpcFreq), w1 = nowQpc - std::llround(qpcFreq);
+    const int64_t back = std::llround(qpcFreq), fwd = std::llround(0.5 * qpcFreq);
+    size_t i0 = 0; while (i0 < te.size() && te[i0] <= w0) ++i0;
+    if (i0 >= te.size()) return r;
+    double sum = 0, sum1 = 0, dsum = 0, dmin = 1e300; unsigned pairs = 0;
+    std::vector<double> win;
+    for (size_t i = i0; i < te.size(); ++i) {
+        sum += d[i]; win.push_back(d[i]); dmin = std::min(dmin, d[i]);
+        if (te[i] > w1) { sum1 += d[i]; ++r.n1s; }
+        if (i > i0) { dsum += std::fabs(d[i] - d[i - 1]); ++pairs; }
+    }
+    r.n = unsigned(win.size());
+    r.frameMs = sum / r.n;
+    if (r.n1s && sum1 > 0) r.fps = r.n1s * 1000.0 / sum1;
+    std::sort(win.begin(), win.end());
+    r.low1Fps = 1000.0 / OsdGraphNearestRank(win, 99, 100);
+    r.low01Fps = 1000.0 / OsdGraphNearestRank(win, 999, 1000);
+    if (pairs) { r.jitter = dsum / pairs / r.frameMs; r.jitterLevel = r.jitter < 0.08 ? 0 : r.jitter < 0.16 ? 1 : 2; }
+    // hitches: medians only for candidates (> 1.5 x the window's shortest interval)
+    const int64_t newest = te.back();
+    bool inHitch = false; std::vector<double> m;
+    for (size_t i = i0; i < te.size(); ++i) {
+        bool spike = false, pend = false;
+        if (d[i] > 1.5 * dmin) {
+            m.clear(); for (size_t j = i; j-- > 0 && te[j] >= te[i] - back;) m.push_back(d[j]);
+            const double mp = m.size() >= 3 ? OsdLowerMedian(m) : NAN;
+            if (!std::isnan(mp) && d[i] > 1.5 * mp) {
+                if (newest < te[i] + fwd) pend = true;
+                else {
+                    m.clear(); for (size_t j = i + 1; j < te.size() && te[j] <= te[i] + fwd; ++j) m.push_back(d[j]);
+                    const double mn = m.size() >= 3 ? OsdLowerMedian(m) : NAN;
+                    spike = !std::isnan(mn) && d[i] > 1.5 * mn;
+                }
+            }
+        }
+        if (pend) { ++r.pending; inHitch = false; continue; }
+        if (spike && !inHitch) ++r.hitches;
+        inHitch = spike;
+    }
+    return r;
+}
 // P902 (R4b): the filter's live graph A. The deliverer calls Feed once per delivered (or dropped) output frame; the drawing thread
 // calls Build. Feed with want = false does nothing (zero cost while the graph is not wanted); the off -> on edge and Reset (file change,
 // seek) clear the latch and move the snapshot base, so a graph opened mid-run fills down to the target. The latch runs per delivered
@@ -574,7 +741,13 @@ struct OsdGraphLive {
     // deliverer thread only
     OsdGraphFloorLatch latch; int64_t prev = 0; bool on = false;
     std::atomic<uint32_t> resets{0};        // P907: bumped by every Reset (the drawing thread's box width latch key, OsdWidthLatch)
-    void Reset() { latch = OsdGraphFloorLatch{}; prev = 0; base.store(ring.count.load(std::memory_order_relaxed), std::memory_order_release); resets.fetch_add(1, std::memory_order_release); }
+    OsdSecBuckets secs;                     // G1: the 90 s line's per-second buckets (fed with the ring, same reset rules)
+    std::atomic<uint64_t> secBase{0};       // G1: first bucket index since the last Reset
+    void Reset() { latch = OsdGraphFloorLatch{}; prev = 0; base.store(ring.count.load(std::memory_order_relaxed), std::memory_order_release);
+                   secs.Restart(); secBase.store(secs.count.load(std::memory_order_relaxed), std::memory_order_release);
+                   resets.fetch_add(1, std::memory_order_release); }
+    std::vector<OsdSecBucket> Seconds() const { return secs.Snapshot(secBase.load(std::memory_order_acquire)); }
+    OsdPaceStats Pace(int64_t nowQpc, double qpcFreq) const { return OsdPaceStatsFor(ring.Snapshot(base.load(std::memory_order_acquire)), nowQpc, qpcFreq, which); }
     void Feed(OsdFrameSample s, double qpcFreq, double hz, bool want) {
         if (!want) { on = false; return; }
         if (!on) { on = true; Reset(); }
@@ -588,6 +761,7 @@ struct OsdGraphLive {
                     if (run) s.flags = uint8_t(s.flags | kOsdFlRun);
                 }
                 prev = tq;
+                secs.Feed(tq, s.kind != kOsdFrGen, qpcFreq, s.targetUs);
             }
         }
         ring.Push(s);
