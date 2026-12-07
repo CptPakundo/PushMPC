@@ -165,13 +165,16 @@ struct Grid {
                r.nrDials.size == NrPresetDials(s.nrPreset).size, id);
         if (nrAutoOn && s.nrPriority == NrPriority::Performance && autoM) {
             Settings m = s; m.cleanUp = kNrCustom;
-            const int m0 = Decide(m, src, d, c, g).multiplier;
-            Expect("nr.perfFirst", "NR priority Performance: NR size steps down before any FG multiplier step", true, r.multiplier >= m0,
-                   id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0) + " at the smallest NR size");
+            const Choice o = Decide(m, src, d, c, g);
+            const int m0 = o.multiplier;
+            Expect("nr.perfFirst", "NR priority Performance: NR size steps down before FG quality or multiplier (LAD1 order)", true,
+                   r.multiplier > m0 || (r.multiplier == m0 && (m0 < 2 || (r.fgMethod == o.fgMethod && r.fgQuality == o.fgQuality))),
+                   id + " M " + std::to_string(r.multiplier) + " q" + std::to_string(r.fgQuality) + " vs " + std::to_string(m0) + " q" + std::to_string(o.fgQuality) + " at the smallest NR size");
             m = s; m.nrPriority = NrPriority::Visuals;
-            const int mv = Decide(m, src, d, c, g).multiplier;
-            Expect("nr.perfMin", "NR priority Performance: NR size lowered only where it keeps an FG step", r.nrDials.size != NrPresetDials(s.nrPreset).size,
-                   r.multiplier > mv, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(mv) + " at the preset size");
+            const Choice v = Decide(m, src, d, c, g);
+            Expect("nr.perfMin", "NR priority Performance: NR size lowered only where it keeps an FG step or the FG method / quality", r.nrDials.size != NrPresetDials(s.nrPreset).size,
+                   r.multiplier > v.multiplier || r.fgMethod != v.fgMethod || r.fgQuality != v.fgQuality,
+                   id + " M " + std::to_string(r.multiplier) + " q" + std::to_string(r.fgQuality) + " vs " + std::to_string(v.multiplier) + " q" + std::to_string(v.fgQuality) + " at the preset size");
         }
         // battery Light drops NR, so NR must not shape the FG plan there (B2M finding 1): the FG method / multiplier / quality
         // of the same plan with NR Off

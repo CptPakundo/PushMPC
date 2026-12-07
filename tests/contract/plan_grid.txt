@@ -6625,15 +6625,15 @@ rtx50/ten1080/4k240bat/vis/1/c16/nrCustom | NVIDIA VFG x2 q2 | RTX L2 s1 3840x21
 rtx30/web1080/4k240/vis/1/c16/nrCustom | off | RTX L2 s1 3840x2160 | NR 1 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 rtx30/web1080/4k240hdr/vis/1/c16/nrCustom | off | RTX L2 s1 3840x2160 | NR 1 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
 rtx30/web1080/1080p60/vis/1/c16/nrCustom | DLSS-G x2 q0 | off 1920x1080 | NR 1 | DB 1 s3 | HDR 0 | TM 0 | GF 1
-rtx30/web1080/4k240bat/vis/1/c16/nrCustom | off | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx30/web1080/4k240bat/vis/1/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/hdr4k/4k240/vis/1/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/hdr4k/4k240hdr/vis/1/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/hdr4k/1080p60/vis/1/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx30/hdr4k/4k240bat/vis/1/c16/nrCustom | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx30/hdr4k/4k240bat/vis/1/c16/nrCustom | DLSS-G x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/ten1080/4k240/vis/1/c16/nrCustom | off | RTX L2 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/ten1080/4k240hdr/vis/1/c16/nrCustom | off | RTX L2 s1 3840x2160 | NR 1 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rtx30/ten1080/1080p60/vis/1/c16/nrCustom | DLSS-G x2 q0 | off 1920x1080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
-rtx30/ten1080/4k240bat/vis/1/c16/nrCustom | off | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx30/ten1080/4k240bat/vis/1/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/web1080/4k240/vis/1/c16/nrCustom | off | RTX L3 s1 3840x2160 | NR 1 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 rtx20/web1080/4k240hdr/vis/1/c16/nrCustom | off | RTX L3 s1 3840x2160 | NR 1 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
 rtx20/web1080/1080p60/vis/1/c16/nrCustom | PushFlow x2 q0 | off 1920x1080 | NR 1 | DB 1 s3 | HDR 0 | TM 0 | GF 0
@@ -6641,7 +6641,7 @@ rtx20/web1080/4k240bat/vis/1/c16/nrCustom | off | RTX L2 s1 3840x2160 | NR 0 | D
 rtx20/hdr4k/4k240/vis/1/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k240hdr/vis/1/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/hdr4k/1080p60/vis/1/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx20/hdr4k/4k240bat/vis/1/c16/nrCustom | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx20/hdr4k/4k240bat/vis/1/c16/nrCustom | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/ten1080/4k240/vis/1/c16/nrCustom | off | RTX L3 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/ten1080/4k240hdr/vis/1/c16/nrCustom | off | RTX L3 s1 3840x2160 | NR 1 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rtx20/ten1080/1080p60/vis/1/c16/nrCustom | PushFlow x2 q0 | off 1920x1080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
@@ -7409,15 +7409,15 @@ rtx50/bd1080/4k120/smo/3/c16/nrAutoVis | NVIDIA VFG x5 q1 | RTX L4 s1 3840x2080 
 rtx50/bd1080/1440p144/vis/3/c16/nrAutoVis | NVIDIA VFG x3 q2 | RTX L4 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/bd1080/1440p144/smo/3/c16/nrAutoVis | NVIDIA VFG x6 q1 | RTX L4 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/bd1080/4k240bat/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx50/bd1080/4k240bat/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx50/bd1080/4k240bat/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q1 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/p60/4k240/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/p60/4k240/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/p60/4k120/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/p60/4k120/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/p60/1440p144/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q1 | RTX L4 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/p60/1440p144/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q1 | RTX L4 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
-rtx50/p60/4k240bat/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx50/p60/4k240bat/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx50/p60/4k240bat/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx50/p60/4k240bat/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/hdr4k/4k240/vis/3/c16/nrAutoVis | NVIDIA VFG x3 q2 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/4k240/smo/3/c16/nrAutoVis | NVIDIA VFG x10 q0 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/4k120/vis/3/c16/nrAutoVis | NVIDIA VFG x3 q2 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
@@ -7425,14 +7425,14 @@ rtx50/hdr4k/4k120/smo/3/c16/nrAutoVis | NVIDIA VFG x5 q1 | off 3840x2160 | NR 1 
 rtx50/hdr4k/1440p144/vis/3/c16/nrAutoVis | NVIDIA VFG x3 q2 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/1440p144/smo/3/c16/nrAutoVis | NVIDIA VFG x6 q1 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/4k240bat/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q2 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx50/hdr4k/4k240bat/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx50/hdr4k/4k240bat/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx40/bd1080/4k240/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/4k240/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/4k120/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/4k120/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/1440p144/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q1 | RTX L4 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/1440p144/smo/3/c16/nrAutoVis | NVIDIA VFG x6 q0 | RTX L3 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
-rtx40/bd1080/4k240bat/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/bd1080/4k240bat/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q2 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/bd1080/4k240bat/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k240/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k240/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7440,15 +7440,15 @@ rtx40/p60/4k120/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0
 rtx40/p60/4k120/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/1440p144/vis/3/c16/nrAutoVis | off | RTX L2 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/1440p144/smo/3/c16/nrAutoVis | off | RTX L2 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/p60/4k240bat/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/p60/4k240bat/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/p60/4k240bat/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/p60/4k240bat/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/hdr4k/4k240/vis/3/c16/nrAutoVis | DLSS-G x2 q0 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/4k240/smo/3/c16/nrAutoVis | NVIDIA VFG x3 q0 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/4k120/vis/3/c16/nrAutoVis | DLSS-G x2 q0 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/4k120/smo/3/c16/nrAutoVis | NVIDIA VFG x3 q0 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/1440p144/vis/3/c16/nrAutoVis | DLSS-G x2 q0 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/1440p144/smo/3/c16/nrAutoVis | NVIDIA VFG x3 q0 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
-rtx40/hdr4k/4k240bat/vis/3/c16/nrAutoVis | DLSS-G x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx40/hdr4k/4k240bat/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q2 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx40/hdr4k/4k240bat/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/bd1080/4k240/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/bd1080/4k240/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7456,8 +7456,8 @@ rtx30/bd1080/4k120/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 1 z1 | D
 rtx30/bd1080/4k120/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/bd1080/1440p144/vis/3/c16/nrAutoVis | off | RTX L3 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/bd1080/1440p144/smo/3/c16/nrAutoVis | off | RTX L3 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx30/bd1080/4k240bat/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx30/bd1080/4k240bat/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx30/bd1080/4k240bat/vis/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx30/bd1080/4k240bat/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/p60/4k240/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/p60/4k240/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/p60/4k120/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7472,64 +7472,64 @@ rtx30/hdr4k/4k120/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | H
 rtx30/hdr4k/4k120/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/hdr4k/1440p144/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/hdr4k/1440p144/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx30/hdr4k/4k240bat/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx30/hdr4k/4k240bat/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx30/hdr4k/4k240bat/vis/3/c16/nrAutoVis | DLSS-G x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx30/hdr4k/4k240bat/smo/3/c16/nrAutoVis | NVIDIA VFG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/bd1080/4k240/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/4k240/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/4k120/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/4k120/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/1440p144/vis/3/c16/nrAutoVis | off | RTX L4 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/1440p144/smo/3/c16/nrAutoVis | off | RTX L4 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx20/bd1080/4k240bat/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx20/bd1080/4k240bat/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/bd1080/4k240bat/vis/3/c16/nrAutoVis | off | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/bd1080/4k240bat/smo/3/c16/nrAutoVis | PushFlow x2 q1 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k240/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k240/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k120/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k120/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/1440p144/vis/3/c16/nrAutoVis | off | RTX L1 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/1440p144/smo/3/c16/nrAutoVis | off | RTX L1 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx20/p60/4k240bat/vis/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx20/p60/4k240bat/smo/3/c16/nrAutoVis | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/p60/4k240bat/vis/3/c16/nrAutoVis | off | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/p60/4k240bat/smo/3/c16/nrAutoVis | off | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/hdr4k/4k240/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k240/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k120/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k120/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/1440p144/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/1440p144/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx20/hdr4k/4k240bat/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx20/hdr4k/4k240bat/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx20/hdr4k/4k240bat/vis/3/c16/nrAutoVis | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx20/hdr4k/4k240bat/smo/3/c16/nrAutoVis | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/bd1080/4k240/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k120/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k120/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/1440p144/vis/3/c16/nrAutoVis | FSR FG x2 q0 | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/1440p144/smo/3/c16/nrAutoVis | PushFlow x6 q0 | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/bd1080/4k240bat/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/bd1080/4k240bat/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/bd1080/4k240bat/vis/3/c16/nrAutoVis | FSR FG x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/bd1080/4k240bat/smo/3/c16/nrAutoVis | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/4k240/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/4k240/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/4k120/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/4k120/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/1440p144/vis/3/c16/nrAutoVis | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/1440p144/smo/3/c16/nrAutoVis | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240bat/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240bat/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240bat/vis/3/c16/nrAutoVis | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240bat/smo/3/c16/nrAutoVis | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/hdr4k/4k240/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k120/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k120/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/1440p144/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/1440p144/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/hdr4k/4k240bat/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/hdr4k/4k240bat/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx9070/hdr4k/4k240bat/vis/3/c16/nrAutoVis | FSR FG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx9070/hdr4k/4k240bat/smo/3/c16/nrAutoVis | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/bd1080/4k240/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k120/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k120/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/1440p144/vis/3/c16/nrAutoVis | off | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/1440p144/smo/3/c16/nrAutoVis | off | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k240bat/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k240bat/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240bat/vis/3/c16/nrAutoVis | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240bat/smo/3/c16/nrAutoVis | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240/smo/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k120/vis/3/c16/nrAutoVis | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7544,8 +7544,8 @@ rx7800/hdr4k/4k120/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | 
 rx7800/hdr4k/4k120/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/hdr4k/1440p144/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/hdr4k/1440p144/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
-rx7800/hdr4k/4k240bat/vis/3/c16/nrAutoVis | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx7800/hdr4k/4k240bat/smo/3/c16/nrAutoVis | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx7800/hdr4k/4k240bat/vis/3/c16/nrAutoVis | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx7800/hdr4k/4k240bat/smo/3/c16/nrAutoVis | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx50/bd1080/4k240/vis/3/c16/nrAutoPerf | NVIDIA VFG x3 q2 | RTX L4 s1 3840x2080 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/bd1080/4k240/smo/3/c16/nrAutoPerf | NVIDIA VFG x10 q0 | RTX L4 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/bd1080/4k120/vis/3/c16/nrAutoPerf | NVIDIA VFG x3 q2 | RTX L4 s1 3840x2080 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 1
@@ -7553,14 +7553,14 @@ rtx50/bd1080/4k120/smo/3/c16/nrAutoPerf | NVIDIA VFG x5 q1 | RTX L4 s1 3840x2080
 rtx50/bd1080/1440p144/vis/3/c16/nrAutoPerf | NVIDIA VFG x3 q2 | RTX L4 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/bd1080/1440p144/smo/3/c16/nrAutoPerf | NVIDIA VFG x6 q1 | RTX L4 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/bd1080/4k240bat/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx50/bd1080/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx50/p60/4k240/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx50/p60/4k240/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L3 s1 3840x2160 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 1
-rtx50/p60/4k120/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx50/bd1080/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx50/p60/4k240/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | RTX L3 s1 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 1
+rtx50/p60/4k240/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | RTX L3 s1 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 1
+rtx50/p60/4k120/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L4 s1 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/p60/4k120/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L4 s1 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/p60/1440p144/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | RTX L4 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/p60/1440p144/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | RTX L4 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
-rtx50/p60/4k240bat/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx50/p60/4k240bat/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/p60/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/hdr4k/4k240/vis/3/c16/nrAutoPerf | NVIDIA VFG x4 q2 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/4k240/smo/3/c16/nrAutoPerf | NVIDIA VFG x10 q0 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
@@ -7569,39 +7569,39 @@ rtx50/hdr4k/4k120/smo/3/c16/nrAutoPerf | NVIDIA VFG x5 q1 | off 3840x2160 | NR 1
 rtx50/hdr4k/1440p144/vis/3/c16/nrAutoPerf | NVIDIA VFG x3 q2 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/1440p144/smo/3/c16/nrAutoPerf | NVIDIA VFG x6 q1 | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q2 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx50/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx40/bd1080/4k240/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | RTX L3 s1 3840x2080 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 1
+rtx50/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx40/bd1080/4k240/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | RTX L2 s1 3840x2080 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/4k240/smo/3/c16/nrAutoPerf | NVIDIA VFG x5 q0 | RTX L1 s1 3840x2080 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 1
-rtx40/bd1080/4k120/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | RTX L3 s1 3840x2080 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 1
+rtx40/bd1080/4k120/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | RTX L2 s1 3840x2080 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/4k120/smo/3/c16/nrAutoPerf | NVIDIA VFG x5 q0 | RTX L1 s1 3840x2080 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/1440p144/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q2 | RTX L3 s1 2560x1386 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/bd1080/1440p144/smo/3/c16/nrAutoPerf | NVIDIA VFG x6 q0 | RTX L3 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 1
-rtx40/bd1080/4k240bat/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q1 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/bd1080/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/bd1080/4k240bat/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q2 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/bd1080/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k240/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k240/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k120/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k120/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/1440p144/vis/3/c16/nrAutoPerf | off | RTX L2 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/1440p144/smo/3/c16/nrAutoPerf | off | RTX L2 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/p60/4k240bat/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/p60/4k240bat/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/p60/4k240bat/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/p60/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/hdr4k/4k240/vis/3/c16/nrAutoPerf | DLSS-G x5 q0 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/4k240/smo/3/c16/nrAutoPerf | NVIDIA VFG x5 q0 | off 3840x2160 | NR 1 z5 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/4k120/vis/3/c16/nrAutoPerf | DLSS-G x5 q0 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/4k120/smo/3/c16/nrAutoPerf | NVIDIA VFG x5 q0 | off 3840x2160 | NR 1 z5 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/1440p144/vis/3/c16/nrAutoPerf | DLSS-G x3 q0 | off 3840x2160 | NR 1 z5 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/1440p144/smo/3/c16/nrAutoPerf | NVIDIA VFG x6 q0 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 1
-rtx40/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | DLSS-G x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx40/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q2 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx40/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/bd1080/4k240/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/bd1080/4k240/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/bd1080/4k120/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/bd1080/4k120/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx30/bd1080/1440p144/vis/3/c16/nrAutoPerf | off | RTX L3 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx30/bd1080/1440p144/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L2 s1 2560x1386 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/bd1080/1440p144/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L2 s1 2560x1386 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx30/bd1080/4k240bat/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx30/bd1080/4k240bat/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx30/bd1080/4k240bat/vis/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx30/bd1080/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/p60/4k240/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/p60/4k240/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/p60/4k120/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7616,38 +7616,38 @@ rtx30/hdr4k/4k120/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | 
 rtx30/hdr4k/4k120/smo/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/hdr4k/1440p144/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/hdr4k/1440p144/smo/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx30/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx30/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx30/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | DLSS-G x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx30/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | NVIDIA VFG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/bd1080/4k240/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/4k240/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/4k120/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/4k120/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/1440p144/vis/3/c16/nrAutoPerf | off | RTX L4 s1 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/1440p144/smo/3/c16/nrAutoPerf | FSR FG x2 q0 | RTX L2 s1 2560x1386 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 1
-rtx20/bd1080/4k240bat/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx20/bd1080/4k240bat/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/bd1080/4k240bat/vis/3/c16/nrAutoPerf | off | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/bd1080/4k240bat/smo/3/c16/nrAutoPerf | PushFlow x2 q1 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k240/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k240/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k120/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k120/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/1440p144/vis/3/c16/nrAutoPerf | off | RTX L1 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/1440p144/smo/3/c16/nrAutoPerf | off | RTX L1 s1 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx20/p60/4k240bat/vis/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx20/p60/4k240bat/smo/3/c16/nrAutoPerf | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/p60/4k240bat/vis/3/c16/nrAutoPerf | off | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/p60/4k240bat/smo/3/c16/nrAutoPerf | off | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/hdr4k/4k240/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k240/smo/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k120/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k120/smo/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/1440p144/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/1440p144/smo/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx20/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx20/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx20/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx20/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/bd1080/4k240/vis/3/c16/nrAutoPerf | FSR FG x2 q0 | FSR L1 s0 3840x2080 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240/smo/3/c16/nrAutoPerf | PushFlow x3 q0 | FSR L1 s0 3840x2080 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k120/vis/3/c16/nrAutoPerf | FSR FG x2 q0 | FSR L1 s0 3840x2080 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k120/smo/3/c16/nrAutoPerf | PushFlow x3 q0 | FSR L1 s0 3840x2080 | NR 1 z5 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/1440p144/vis/3/c16/nrAutoPerf | FSR FG x2 q0 | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/bd1080/1440p144/smo/3/c16/nrAutoPerf | PushFlow x6 q0 | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/bd1080/1440p144/smo/3/c16/nrAutoPerf | PushFlow x6 q1 | FSR L1 s0 2560x1386 | NR 1 z0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240bat/vis/3/c16/nrAutoPerf | FSR FG x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240bat/smo/3/c16/nrAutoPerf | PushFlow x2 q0 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/4k240/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7656,15 +7656,15 @@ rx9070/p60/4k120/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB
 rx9070/p60/4k120/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/1440p144/vis/3/c16/nrAutoPerf | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/1440p144/smo/3/c16/nrAutoPerf | off | FSR L1 s0 2560x1440 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240bat/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240bat/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240bat/vis/3/c16/nrAutoPerf | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240bat/smo/3/c16/nrAutoPerf | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/hdr4k/4k240/vis/3/c16/nrAutoPerf | PushFlow x3 q1 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/hdr4k/4k240/smo/3/c16/nrAutoPerf | PushFlow x3 q0 | off 3840x2160 | NR 1 z5 | DB 0 | HDR 0 | TM 1 | GF 0
+rx9070/hdr4k/4k240/smo/3/c16/nrAutoPerf | PushFlow x3 q1 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k120/vis/3/c16/nrAutoPerf | PushFlow x3 q1 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/hdr4k/4k120/smo/3/c16/nrAutoPerf | PushFlow x3 q0 | off 3840x2160 | NR 1 z5 | DB 0 | HDR 0 | TM 1 | GF 0
+rx9070/hdr4k/4k120/smo/3/c16/nrAutoPerf | PushFlow x3 q1 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/1440p144/vis/3/c16/nrAutoPerf | PushFlow x3 q1 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/hdr4k/1440p144/smo/3/c16/nrAutoPerf | PushFlow x3 q0 | off 3840x2160 | NR 1 z5 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx9070/hdr4k/1440p144/smo/3/c16/nrAutoPerf | PushFlow x3 q1 | off 3840x2160 | NR 1 z0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx9070/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | FSR FG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/bd1080/4k240/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7672,8 +7672,8 @@ rx7800/bd1080/4k120/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2080 | NR 1 z1 |
 rx7800/bd1080/4k120/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2080 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/1440p144/vis/3/c16/nrAutoPerf | off | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/1440p144/smo/3/c16/nrAutoPerf | off | FSR L1 s0 2560x1386 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k240bat/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k240bat/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240bat/vis/3/c16/nrAutoPerf | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240bat/smo/3/c16/nrAutoPerf | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240/smo/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k120/vis/3/c16/nrAutoPerf | off | FSR L1 s0 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7688,8 +7688,8 @@ rx7800/hdr4k/4k120/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 |
 rx7800/hdr4k/4k120/smo/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/hdr4k/1440p144/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/hdr4k/1440p144/smo/3/c16/nrAutoPerf | off | off 3840x2160 | NR 1 z1 | DB 0 | HDR 0 | TM 1 | GF 0
-rx7800/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx7800/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx7800/hdr4k/4k240bat/vis/3/c16/nrAutoPerf | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx7800/hdr4k/4k240bat/smo/3/c16/nrAutoPerf | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx50/bd1080/4k240/vis/3/c16/nrCustom | NVIDIA VFG x3 q2 | RTX L4 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/bd1080/4k240/smo/3/c16/nrCustom | NVIDIA VFG x10 q0 | RTX L4 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/bd1080/4k120/vis/3/c16/nrCustom | NVIDIA VFG x3 q2 | RTX L4 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
@@ -7697,15 +7697,15 @@ rtx50/bd1080/4k120/smo/3/c16/nrCustom | NVIDIA VFG x5 q1 | RTX L4 s1 3840x2080 |
 rtx50/bd1080/1440p144/vis/3/c16/nrCustom | NVIDIA VFG x3 q2 | RTX L4 s1 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/bd1080/1440p144/smo/3/c16/nrCustom | NVIDIA VFG x6 q1 | RTX L4 s1 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/bd1080/4k240bat/vis/3/c16/nrCustom | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx50/bd1080/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx50/bd1080/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q1 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/p60/4k240/vis/3/c16/nrCustom | NVIDIA VFG x2 q1 | RTX L3 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/p60/4k240/smo/3/c16/nrCustom | NVIDIA VFG x2 q1 | RTX L3 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/p60/4k120/vis/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L4 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/p60/4k120/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L4 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/p60/1440p144/vis/3/c16/nrCustom | NVIDIA VFG x2 q1 | RTX L4 s1 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx50/p60/1440p144/smo/3/c16/nrCustom | NVIDIA VFG x2 q1 | RTX L4 s1 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
-rtx50/p60/4k240bat/vis/3/c16/nrCustom | NVIDIA VFG x2 q1 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx50/p60/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q1 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx50/p60/4k240bat/vis/3/c16/nrCustom | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx50/p60/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx50/hdr4k/4k240/vis/3/c16/nrCustom | NVIDIA VFG x4 q2 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/4k240/smo/3/c16/nrCustom | NVIDIA VFG x10 q0 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/4k120/vis/3/c16/nrCustom | NVIDIA VFG x3 q2 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
@@ -7713,30 +7713,30 @@ rtx50/hdr4k/4k120/smo/3/c16/nrCustom | NVIDIA VFG x5 q1 | off 3840x2160 | NR 1 |
 rtx50/hdr4k/1440p144/vis/3/c16/nrCustom | NVIDIA VFG x3 q2 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/1440p144/smo/3/c16/nrCustom | NVIDIA VFG x6 q1 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx50/hdr4k/4k240bat/vis/3/c16/nrCustom | NVIDIA VFG x2 q2 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx50/hdr4k/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx50/hdr4k/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx40/bd1080/4k240/vis/3/c16/nrCustom | NVIDIA VFG x2 q1 | RTX L3 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/4k240/smo/3/c16/nrCustom | NVIDIA VFG x5 q0 | RTX L1 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/4k120/vis/3/c16/nrCustom | NVIDIA VFG x2 q1 | RTX L3 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/4k120/smo/3/c16/nrCustom | NVIDIA VFG x5 q0 | RTX L1 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx40/bd1080/1440p144/vis/3/c16/nrCustom | NVIDIA VFG x2 q2 | RTX L3 s1 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/bd1080/1440p144/smo/3/c16/nrCustom | NVIDIA VFG x6 q0 | RTX L4 s1 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
-rtx40/bd1080/4k240bat/vis/3/c16/nrCustom | NVIDIA VFG x2 q1 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/bd1080/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/bd1080/4k240bat/vis/3/c16/nrCustom | NVIDIA VFG x2 q2 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/bd1080/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k240/vis/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k240/smo/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k120/vis/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k120/smo/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/1440p144/vis/3/c16/nrCustom | off | RTX L4 s1 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/1440p144/smo/3/c16/nrCustom | off | RTX L4 s1 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/p60/4k240bat/vis/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/p60/4k240bat/smo/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/p60/4k240bat/vis/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/p60/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/hdr4k/4k240/vis/3/c16/nrCustom | DLSS-G x5 q0 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/4k240/smo/3/c16/nrCustom | NVIDIA VFG x5 q0 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/4k120/vis/3/c16/nrCustom | DLSS-G x5 q0 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/4k120/smo/3/c16/nrCustom | NVIDIA VFG x5 q0 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/1440p144/vis/3/c16/nrCustom | DLSS-G x3 q0 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
 rtx40/hdr4k/1440p144/smo/3/c16/nrCustom | NVIDIA VFG x6 q0 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 1
-rtx40/hdr4k/4k240bat/vis/3/c16/nrCustom | DLSS-G x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx40/hdr4k/4k240bat/vis/3/c16/nrCustom | NVIDIA VFG x2 q2 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx40/hdr4k/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/bd1080/4k240/vis/3/c16/nrCustom | off | RTX L2 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/bd1080/4k240/smo/3/c16/nrCustom | off | RTX L2 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7744,8 +7744,8 @@ rtx30/bd1080/4k120/vis/3/c16/nrCustom | off | RTX L2 s1 3840x2080 | NR 1 | DB 0 
 rtx30/bd1080/4k120/smo/3/c16/nrCustom | off | RTX L2 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/bd1080/1440p144/vis/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L2 s1 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/bd1080/1440p144/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L2 s1 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx30/bd1080/4k240bat/vis/3/c16/nrCustom | off | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx30/bd1080/4k240bat/smo/3/c16/nrCustom | off | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx30/bd1080/4k240bat/vis/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx30/bd1080/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/p60/4k240/vis/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/p60/4k240/smo/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx30/p60/4k120/vis/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7760,8 +7760,8 @@ rtx30/hdr4k/4k120/vis/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0
 rtx30/hdr4k/4k120/smo/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/hdr4k/1440p144/vis/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx30/hdr4k/1440p144/smo/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx30/hdr4k/4k240bat/vis/3/c16/nrCustom | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx30/hdr4k/4k240bat/smo/3/c16/nrCustom | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx30/hdr4k/4k240bat/vis/3/c16/nrCustom | DLSS-G x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx30/hdr4k/4k240bat/smo/3/c16/nrCustom | NVIDIA VFG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/bd1080/4k240/vis/3/c16/nrCustom | off | RTX L3 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/4k240/smo/3/c16/nrCustom | off | RTX L3 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/4k120/vis/3/c16/nrCustom | off | RTX L3 s1 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7769,23 +7769,23 @@ rtx20/bd1080/4k120/smo/3/c16/nrCustom | off | RTX L3 s1 3840x2080 | NR 1 | DB 0 
 rtx20/bd1080/1440p144/vis/3/c16/nrCustom | off | RTX L4 s1 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/bd1080/1440p144/smo/3/c16/nrCustom | FSR FG x2 q0 | RTX L2 s1 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 1
 rtx20/bd1080/4k240bat/vis/3/c16/nrCustom | off | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx20/bd1080/4k240bat/smo/3/c16/nrCustom | off | RTX L2 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/bd1080/4k240bat/smo/3/c16/nrCustom | PushFlow x2 q1 | RTX L1 s1 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k240/vis/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k240/smo/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k120/vis/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/4k120/smo/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/1440p144/vis/3/c16/nrCustom | off | RTX L1 s1 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/p60/1440p144/smo/3/c16/nrCustom | off | RTX L1 s1 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx20/p60/4k240bat/vis/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx20/p60/4k240bat/smo/3/c16/nrCustom | off | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/p60/4k240bat/vis/3/c16/nrCustom | off | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx20/p60/4k240bat/smo/3/c16/nrCustom | off | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx20/hdr4k/4k240/vis/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k240/smo/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k120/vis/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/4k120/smo/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/1440p144/vis/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rtx20/hdr4k/1440p144/smo/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx20/hdr4k/4k240bat/vis/3/c16/nrCustom | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rtx20/hdr4k/4k240bat/smo/3/c16/nrCustom | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx20/hdr4k/4k240bat/vis/3/c16/nrCustom | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rtx20/hdr4k/4k240bat/smo/3/c16/nrCustom | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/bd1080/4k240/vis/3/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k240/smo/3/c16/nrCustom | PushFlow x3 q0 | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/bd1080/4k120/vis/3/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7800,24 +7800,24 @@ rx9070/p60/4k120/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 1 | DB 0 | 
 rx9070/p60/4k120/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/1440p144/vis/3/c16/nrCustom | off | FSR L1 s0 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/p60/1440p144/smo/3/c16/nrCustom | off | FSR L1 s0 2560x1440 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240bat/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx9070/p60/4k240bat/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240bat/vis/3/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx9070/p60/4k240bat/smo/3/c16/nrCustom | FSR FG x2 q0 | FSR L1 s0 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx9070/hdr4k/4k240/vis/3/c16/nrCustom | PushFlow x3 q1 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k240/smo/3/c16/nrCustom | PushFlow x3 q1 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k120/vis/3/c16/nrCustom | PushFlow x3 q1 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/4k120/smo/3/c16/nrCustom | PushFlow x3 q1 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/1440p144/vis/3/c16/nrCustom | PushFlow x3 q1 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx9070/hdr4k/1440p144/smo/3/c16/nrCustom | PushFlow x3 q1 | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/hdr4k/4k240bat/vis/3/c16/nrCustom | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx9070/hdr4k/4k240bat/smo/3/c16/nrCustom | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx9070/hdr4k/4k240bat/vis/3/c16/nrCustom | FSR FG x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx9070/hdr4k/4k240bat/smo/3/c16/nrCustom | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/bd1080/4k240/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k240/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k120/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/4k120/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2080 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/1440p144/vis/3/c16/nrCustom | off | FSR L1 s0 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/bd1080/1440p144/smo/3/c16/nrCustom | off | FSR L1 s0 2560x1386 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k240bat/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rx7800/bd1080/4k240bat/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240bat/vis/3/c16/nrCustom | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rx7800/bd1080/4k240bat/smo/3/c16/nrCustom | PushFlow x2 q1 | FSR L1 s0 3840x2080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k240/smo/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
 rx7800/p60/4k120/vis/3/c16/nrCustom | off | FSR L1 s0 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 0 | GF 0
@@ -7832,5 +7832,5 @@ rx7800/hdr4k/4k120/vis/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 
 rx7800/hdr4k/4k120/smo/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/hdr4k/1440p144/vis/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
 rx7800/hdr4k/1440p144/smo/3/c16/nrCustom | off | off 3840x2160 | NR 1 | DB 0 | HDR 0 | TM 1 | GF 0
-rx7800/hdr4k/4k240bat/vis/3/c16/nrCustom | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
-rx7800/hdr4k/4k240bat/smo/3/c16/nrCustom | off | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx7800/hdr4k/4k240bat/vis/3/c16/nrCustom | PushFlow x2 q1 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0
+rx7800/hdr4k/4k240bat/smo/3/c16/nrCustom | PushFlow x2 q0 | off 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 1 | GF 0

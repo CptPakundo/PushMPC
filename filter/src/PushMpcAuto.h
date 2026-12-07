@@ -1434,11 +1434,15 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     struct Pick { FgMethod m = FgMethod::Vfg; int mult = 1; int q = 1; std::wstring stop; };
     // P597 (B): the FG cost the tier / multiplier choice counts (rung 2's per-pair cost for the running tier, Rung2Carries)
     auto fgChoiceCost = [&](FgMethod m, int q, int mm) { return FgCost(c, m, Rung2Carries(c, m, q, mm) ? q - 1 : q, mm, pixFg); };
-    // NRS6: NR is in the base these fit tests see (set just before the FG choice that counts NR; the deband / sign-hold checks
-    // above it plan without NR); the margin for FG beside NR (kNrFgMargin4kMs), waived for the running tier
+    // NRS6: NR is in the base these fit tests see (planFg's withNr; the deband / sign-hold checks plan without NR); the margin
+    // for FG beside NR (kNrFgMargin4kMs), waived for the running tier
     bool nrInBase = false;
-    // NRS7: the NR-size step is costing a size above the running one: no FG tier hold, no margin waiver (the running graph's
-    // learned costs were measured at the smaller size)
+    // NRS7: the NR size rung's steps (filled with the NR plan below; empty = NR's size does not move) and the one planFg took.
+    // A step above the running size is costed with no FG tier hold and no margin waiver (the running graph's learned costs were
+    // measured at the smaller size)
+    struct NrStep { int size; double ms; bool above; };
+    std::vector<NrStep> nrSteps;
+    size_t nrStep = 0;
     bool nrAboveRunning = false;
     auto nrFgMargin = [&](FgMethod m, int q, int mm) { return nrInBase && mm >= 2 && (nrAboveRunning || !IsRunningTier(c, m, q, mm)) ? kNrFgMargin4kMs * pixFg : 0.0; };
     auto tierHoldFor = [&](FgMethod m, int q, int mm) { return nrAboveRunning ? 0.0 : TierHoldMs(c, m, q, mm); };
@@ -1583,7 +1587,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // for a cost base, and RTX VSR's level for it (from its entry value on every call). Every admission test (deband,
     // line art and sign hold below) compares this final outcome, so no preset path can cost a frame generation step behind a guard's back
     const int level0 = level;
-    auto planFg = [&](double base) {
+    auto planAt = [&](double base) {
         level = level0;
         Pick fg = chooseFg(base);
         // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
@@ -1628,13 +1632,29 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         if (vsrFirst && fg.mult < 2) level = 1;
         return fg;
     };
+    // NRS7 (the user, 12-07): NR priority Performance's work size is the rung after RTX VSR's level and before frame generation's
+    // quality and multiplier (LAD1 order): the largest step whose final plan keeps the smallest step's FG method and quality at
+    // its multiplier or more (when that is 2x or more). The search costs a step above the running size with kNrSizeUpSpareMs
+    // more; the chosen step plans at its own cost
+    auto planFg = [&](bool withNr) {
+        nrInBase = withNr; nrStep = 0;
+        auto at = [&](size_t i, bool search) {
+            if (withNr && i < nrSteps.size()) { nrAboveRunning = search && nrSteps[i].above; nrPrior = nrSteps[i].ms + (nrAboveRunning ? kNrSizeUpSpareMs : 0.0); }
+            return planAt(baseCost(withNr));
+        };
+        if (withNr && nrSteps.size() > 1)
+            if (const Pick w = at(nrSteps.size() - 1, true); w.mult >= 2)
+                for (Pick p; nrStep + 1 < nrSteps.size(); ++nrStep)
+                    if (p = at(nrStep, true); p.mult >= w.mult && p.m == w.m && p.q == w.q) break;
+        return at(nrStep, false);
+    };
 
     // deband Auto must never cost a frame generation step
     if (deband && s.deband == kAuto) {
         const double keep = debandMs; debandMs = 0;
-        const int without = planFg(baseCost(false)).mult;
+        const int without = planFg(false).mult;
         debandMs = keep;
-        if (planFg(baseCost(false)).mult < without) { deband = false; debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
+        if (planFg(false).mult < without) { deband = false; debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
     }
     r.deband = deband;
     // film-grain removal (settings plumbing; the pass is not in yet): both presets the same, a pinned value wins
@@ -1647,13 +1667,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // only where keeping them would leave no frame generation at all: they act on generated frames only. pushcore still
     // drops them at run time when the measured p95 has no room (its safety net, not the plan)
     if (r.holdFlags & 6u) {
-        const int without = planFg(baseCost(false)).mult;
+        const int without = planFg(false).mult;
         // round 12b: no line-art prior when the counted route term measured the line-art compose (it runs inside the
         // hold compose: RouteCost.lineInCompose); the prior stays for a plan without that measurement
         linePerGenMs = (r.holdFlags & 2u) && !RouteCountsLineArt(src.route) ? kLineArtMs4k * pixFg * c.card : 0.0;
         // the sign hold: its measured cost once learned (round 12b, LearnRest; kept out of base4k), else the prior
         holdMs = (r.holdFlags & 4u) ? c.signs4k * pixFg * c.card : 0.0;
-        const int with = planFg(baseCost(false)).mult;
+        const int with = planFg(false).mult;
         const wchar_t* what = (r.holdFlags & 6u) == 6u ? L"line art and sign hold" : (r.holdFlags & 2u) ? L"line art" : L"sign hold";
         if (with < 2 && without >= 2) { r.holdFlags &= ~6u; holdMs = 0; linePerGenMs = 0; r.animModeNote += std::format(L"; {} off (with them no frame generation would fit)", what); }
         else if (with < without) r.animModeNote += std::format(L"; {} kept at {}x ({}x without them)", what, with, without);
@@ -1683,6 +1703,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else if (s.cleanUp != kNrCustom) { r.cleanNote = L"off"; }
     else if (!g.has(kCapNr)) { r.cleanNote = L"off, " + g.reason[kCapNr]; }
     else { nr = true; r.cleanNote = L"on"; }
+    // battery Light runs without NR (its block below), so the FG plan never counts it (B2M finding 1)
+    if (nr && d.battery && s.onBattery == BatteryMode::Light) { nr = false; r.nrAuto = false; r.cleanNote = L"off (on battery)"; }
     r.nr = nr;
     // W4a (orchestrator's call, no new local measurement): the prior is the 1080p work size. Until this PC has measured NR
     // (learnedNr), an Auto preset that runs at its own size on a core that takes the dials counts the prior scaled up with the
@@ -1710,40 +1732,21 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         return nrPrior0 * NrSizeScale(mpx);
     };
     if (nr) nrPrior = nrMsAt(nrWorkMpx);
-    nrInBase = nr;
-    // NRS7 (the user, 12-07): NR priority Performance makes NR's work size a per-frame-cost step BEFORE any frame generation
-    // multiplier step-down: the target is the multiplier the plan reaches at the smallest step (only when that is 2x or more);
-    // the largest step that still reaches it runs. It comes first, before the VSR level loops below (one NR step frees far more
-    // than a VSR level; the orchestrator may move it after them). A step above the running size needs kNrSizeUpSpareMs more,
-    // with no FG tier hold and no margin waiver (nrAboveRunning). The measured-cost re-plan runs this same code, so over budget at
-    // run time lowers NR's size instead of the multiplier. NR priority Visuals, Custom and an older core never move the size.
-    if (nrDialsRun && s.nrPriority == NrPriority::Performance && s.smoother != kOff) {
-        level = level0;   // the size step reads RTX VSR's entry level, as written; a guard's planFg call leaves its own final level
-        const int presetSize = r.nrDials.size;
-        const double presetMpx = nrWorkMpxAt(presetSize);
-        const double runMpx = c.nrRunningSize >= 0 ? nrWorkMpxAt(c.nrRunningSize) : 0.0;
-        std::vector<int> steps;   // the preset's size, then each smaller step (by work Mpx)
-        steps.push_back(presetSize);
-        for (int z : kNrSizeSteps) if (nrWorkMpxAt(z) < nrWorkMpxAt(steps.back()) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) steps.push_back(z);
-        auto setStep = [&](int z) {
-            const double mpx = nrWorkMpxAt(z);
-            nrAboveRunning = runMpx > 0 && mpx > runMpx + 1e-9;
-            nrPrior = nrMsAt(mpx) + (nrAboveRunning ? kNrSizeUpSpareMs : 0.0);
-        };
-        setStep(steps.back());
-        const int want = chooseFg(baseCost(true)).mult;
-        int pick = steps.front();
-        if (want >= 2 && steps.size() > 1)
-            for (int z : steps) { setStep(z); if (chooseFg(baseCost(true)).mult >= want) { pick = z; break; } }
-        nrAboveRunning = false;
-        nrPrior = nrMsAt(nrWorkMpxAt(pick));
-        if (pick != presetSize) {
-            r.nrDials.size = pick;
-            r.cleanNote += std::format(L"; work size {} to keep frame generation at {}x (NR priority: performance)", NrSizeLabel(pick), want);
-        }
+    // NRS7 (the user, 12-07): NR priority Performance's size rung (planFg): the preset's size, then each smaller step (by work
+    // Mpx). The measured-cost re-plan runs this same code, so over budget at run time lowers NR's size instead of the
+    // multiplier. NR priority Visuals, Custom and an older core never move the size.
+    if (nrDialsRun && s.nrPriority == NrPriority::Performance) {
+        const double presetMpx = nrWorkMpxAt(r.nrDials.size), runMpx = c.nrRunningSize >= 0 ? nrWorkMpxAt(c.nrRunningSize) : 0.0;
+        auto add = [&](int z) { const double mpx = nrWorkMpxAt(z); nrSteps.push_back({ z, nrMsAt(mpx), runMpx > 0 && mpx > runMpx + 1e-9 }); };
+        add(r.nrDials.size);
+        for (int z : kNrSizeSteps) if (nrWorkMpxAt(z) < nrWorkMpxAt(nrSteps.back().size) - 1e-9 && nrWorkMpxAt(z) <= presetMpx) add(z);
     }
+    const Pick fg = planFg(nr);
     r.nrCountedMs = nr ? nrPrior : 0.0;
-    const Pick fg = planFg(baseCost(nr));
+    if (nrStep > 0) {
+        r.nrDials.size = nrSteps[nrStep].size;
+        r.cleanNote += std::format(L"; work size {} to keep frame generation at {}x (NR priority: performance)", NrSizeLabel(r.nrDials.size), fg.mult);
+    }
     r.multiplier = fg.mult; r.fgMethod = fg.m; r.fgQuality = fg.q; r.stoppedAt = fg.stop;
 
     // --- the quality upgrade at the same multiplier (Auto quality only)
@@ -1832,7 +1835,6 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         if (r.multiplier > 2) { r.multiplier = 2; r.smootherNote = std::format(L"{} 2x (on battery)", FgMethodLabel(r.fgMethod, g)); }
         if (r.sr && r.srLevel > 2) { r.srLevel = 2; r.sharperNote = std::format(L"level 2 (on battery), to {}x{}", r.outW, r.outH); }
         r.stoppedAt = L"on battery: light profile (OnBattery = Same keeps the full one)";
-        if (r.nr) { r.nr = false; r.nrAuto = false; r.nrCountedMs = 0; r.cleanNote = L"off (on battery)"; }   // the dials stay (unused with nr off)
         if (r.deband) { r.deband = false; r.debandNote = L"off (on battery)"; }
         if (r.hdr && (r.hdrBoost == HdrBoost::Medium || r.hdrBoost == HdrBoost::High)) { r.hdrBoost = HdrBoost::Low; r.rtxHdrPeak = 500; }
         if (r.guardFlow) { r.guardFlow = false; r.guardNote = L"scene score only (on battery)"; }
