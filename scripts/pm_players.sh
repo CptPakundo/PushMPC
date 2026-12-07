@@ -37,4 +37,10 @@ jellyfin-desktop|linux|Jellyfin Desktop|libmpv-hook|full-preview|https://github.
 stremio|linux|Stremio|libmpv-hook|full-preview|https://www.stremio.com/downloads|pushmpc-apps-linux.sh|stremio-flatpak|flatpak-user:com.stremio.Stremio:offer:user:flatpak:dl.flathub.org
 jellyfin-mpv-shim|linux|Jellyfin MPV Shim|mpv-vs|full-preview|https://github.com/jellyfin/jellyfin-mpv-shim|||flatpak-user:com.github.iwalton3.jellyfin-mpv-shim:unverified:user:flatpak:dl.flathub.org;pypi-user:jellyfin-mpv-shim:offer:user:python:files.pythonhosted.org
 plex-mpv-shim|linux|Plex MPV Shim|mpv-vs|full-preview|https://github.com/iwalton3/plex-mpv-shim|||pypi-user:plex-mpv-shim:offer:user:python:files.pythonhosted.org
+kmplayer-64x|win|KMPlayer 64X|capture|capture||||
+kmplayer|win|KMPlayer|capture|capture||||
+gom-player|win|GOM Player|capture|capture||||
+zoom-player|win|Zoom Player|capture|capture||||
+emby-theater|win|Emby Theater|capture|capture||||
+media-player|win|Media Player (Windows)|capture|capture||||
 other|any|Any other player|capture|capture||||'

@@ -17,6 +17,7 @@
 #include "version.h"
 #include "resource.h"
 #include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_kProductName_W, PM_DATA_FOLDER_W (names table)
+#include "../../pushmpc/include/pushmpc/pm_players.h"   // the players table (schema/players.json): how each player is found
 
 #include <windowsx.h>
 #include <commctrl.h>

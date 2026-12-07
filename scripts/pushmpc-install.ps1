@@ -214,6 +214,38 @@ function Dry([string]$t) { if ($DryRun) { if ($Machine) { M "dry|$t"; return }; 
 $NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
 . $NamesFile
+# the players table (schema/players.json via gen_names.js), staged beside the names table: how every player is found
+$PlayersFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_players.ps1'
+if (-not (Test-Path -LiteralPath $PlayersFile)) { Fail "pm_players.ps1 is missing next to ${NamesFile}: run the Setup again" }
+. $PlayersFile
+# Every place a player can be, in the table's order (the rule is in schema/gen_names.js, DETECT_KEYS); the first is the one used
+function Find-PlayerFiles($row) {
+    $d = $row.detect; if (-not $d) { return @() }
+    $expand = { param($s)
+        $all = switch -Regex ($s) {
+            '^%PATH%$' { @($env:PATH -split ';') }
+            '^%Programs%' { foreach ($r in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs' }))) { if ($r) { $r + $s.Substring(10) } } }
+            default { [Environment]::ExpandEnvironmentVariables($s) } }
+        foreach ($e in @($all)) { if ($e -and $e -notmatch '%') { $e.TrimEnd('\', '/') } } }
+    $uninst = { param($pre)
+        foreach ($u in 'HKCU:', 'HKLM:') { foreach ($w in '', 'WOW6432Node\') {
+            foreach ($k in @(Get-ChildItem "$u\Software\${w}Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue)) {
+                $pr = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
+                if (-not ($pr.PSObject.Properties['DisplayName'] -and $pr.DisplayName -like "$pre*")) { continue }
+                if ($pr.PSObject.Properties['InstallLocation'] -and $pr.InstallLocation) { $pr.InstallLocation }
+                elseif ($pr.PSObject.Properties['UninstallString'] -and $pr.UninstallString) { Split-Path -Parent $pr.UninstallString.Trim('"') } } } } }
+    $cands = @(foreach ($g in @($d.reg)) { if ($g) { $k, $v = $g -split '\|'; (Get-ItemProperty -Path ($k -replace '^(HK..)\\', '$1:\') -Name $v -ErrorAction SilentlyContinue).$v } }) +
+        @(foreach ($pre in @($d.uninstall)) { if ($pre) { & $uninst $pre } }) + @(foreach ($s in @($d.path)) { if ($s) { & $expand $s } })
+    $skip = @(foreach ($s in @($d.skip)) { if ($s) { & $expand $s } })
+    $hits = @(foreach ($f in $(if ($d.file) { @($d.file) } else { @('') })) { foreach ($c in $cands) {
+        if (-not $c -or $skip -contains $c.TrimEnd('\')) { continue }
+        if ($f -and (Split-Path -Leaf $c) -eq $f -and (Test-Path -LiteralPath $c -PathType Leaf)) { $c }
+        elseif ($f -and (Test-Path -LiteralPath (Join-Path $c $f) -PathType Leaf)) { Join-Path $c $f }
+        elseif (-not $f -and (Test-Path -LiteralPath $c)) { $c } } })
+    $hits += @(foreach ($a in @($d.appx)) { if ($a -and (Get-AppxPackage -Name $a -ErrorAction SilentlyContinue)) { "appx:$a" } })
+    return @($hits | Select-Object -Unique)
+}
+function Find-PlayerFile([string]$id) { @(Find-PlayerFiles ($PmPlayers | Where-Object { $_.player -eq $id -and $_.os -eq 'win' }))[0] }
 # the roots from the table: the per-user data root (the -InstallDir default; mpv's NVIDIA runtime lives under it whatever
 # -InstallDir says), the machine-wide root (made elevated: the Plex proxy records) and the settings key
 $PmDataRoot = [Environment]::ExpandEnvironmentVariables($PmNames.kDataRootWin)
@@ -1388,7 +1420,7 @@ function Invoke-Stage {
     $f = Join-Path $StageDir 'filter'; $c = Join-Path $StageDir 'core'; $r = Join-Path $StageDir 'runtime'
     New-Item -ItemType Directory -Force $f, $c, (Join-Path $c 'shaders'), $r | Out-Null
     Copy-Item (Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll') $f
-    Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'runtime-pins.json') $f   # the installer travels with the filter (uninstall, update), the names table and the runtime pins with the scripts that read them
+    Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $f   # the installer travels with the filter (uninstall, update), the names table and the runtime pins with the scripts that read them
     # its helpers for NVIDIA's wheel and AMD's FSR SDK 2.4.0 (fetched at install, pinned) travel with it
     foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     # the anime upscalers: the pinned fetch and the graphs (no weights: Setup fetches those)
@@ -1484,7 +1516,7 @@ function Stage-Kodi([string]$version) {
     if (-not $KodiPackage -or -not (Test-Path -LiteralPath $KodiPackage) -or -not (Test-Path -LiteralPath $inst)) { Info 'kodi not staged (no -KodiPackage): Kodi plays through mpv as its external player'; return }
     New-Item -ItemType Directory -Force $v | Out-Null
     Copy-Item -Path (Join-Path $KodiPackage '*') -Destination $v -Recurse -Force
-    Copy-Item -LiteralPath $inst, (Join-Path $here 'pm_names.ps1') $v -Force   # the installer and the names table it reads, from one tree
+    Copy-Item -LiteralPath $inst, (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1') $v -Force   # the installer and the names table it reads, from one tree
     Write-Manifest $v @{ component = 'kodi'; version = $version; 'kodi-api' = '21|22' }
 }
 # The optional Plex component: the proxy avfilter-8.dll that adds PushMPC's filter to Plex's own libmpv (FFmpeg 5.x
@@ -1528,7 +1560,7 @@ function Stage-VsPlugin([string]$version) {
     if (Test-Path $v) { Remove-Item $v -Recurse -Force }
     if ($NoMpv) { Info 'vsplugin not staged (-NoMpv)'; return }
     $dll = if ($VsPluginDll) { $VsPluginDll } else { Join-Path $repo 'vsplugin\bin\pushmpc_vs.dll' }
-    $files = @($dll, (Join-Path $repo 'vsplugin\scripts\pushmpc.vpy'), (Join-Path $repo 'integrations\mpv\mpv-integration.ps1'), (Join-Path $repo 'integrations\mpv\pushmpc.lua'), (Join-Path $here 'vapoursynth-pin.json'), (Join-Path $here 'pm_names.ps1'))
+    $files = @($dll, (Join-Path $repo 'vsplugin\scripts\pushmpc.vpy'), (Join-Path $repo 'integrations\mpv\mpv-integration.ps1'), (Join-Path $repo 'integrations\mpv\pushmpc.lua'), (Join-Path $here 'vapoursynth-pin.json'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'))
     $missing = @($files | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
     if ($missing.Count) {
         Warn "vsplugin (the mpv route) not staged: missing $($missing -join ', ') (pushmpc_vs.dll is built by vsplugin\build.cmd once the VapourSynth SDK headers are in vsplugin\third_party\vapoursynth)"
@@ -1577,7 +1609,7 @@ function Invoke-Package {
     if ($DryRun) { Dry "would write $out (installer, filter\, core\), PushMPC-$fv.zip, the component zips and release.json"; return }
     if (Test-Path $out) { Remove-Item $out -Recurse -Force }
     New-Item -ItemType Directory -Force $out | Out-Null
-    Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'runtime-pins.json') $out   # the installer and the two files it reads
+    Copy-Item (Join-Path $here 'pushmpc-install.ps1'), (Join-Path $here 'pm_names.ps1'), (Join-Path $here 'pm_players.ps1'), (Join-Path $here 'runtime-pins.json') $out   # the installer and the two files it reads
     # PushMPC's own mpv build (an optional release asset, not in Setup's payload)
     foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }
     foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'fidelityfx-fetch.ps1', 'xess-fetch.ps1', 'dlssg-port-fetch.ps1', 'dlssg-port-pin.json', 'helixsr-fetch.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
@@ -1824,22 +1856,7 @@ function Get-StateValue($state, [string]$name) { if ($state.PSObject.Properties[
 # the installed mpc-be64.exe (same rules as the filter's MpcBeInstalled()), or '' when MPC-BE is not here
 function Find-MpcBeExe {
     if ($MpcBeExe) { if (Test-Path -LiteralPath $MpcBeExe -PathType Leaf) { return $MpcBeExe }; return '' }
-    $inFolder = { param($d) if ($d) { $p = Join-Path $d 'mpc-be64.exe'; if (Test-Path -LiteralPath $p -PathType Leaf) { return $p } }; return '' }
-    foreach ($root in @('HKCU:', 'HKLM:')) {
-        $ep = (Get-ItemProperty -Path "$root\Software\MPC-BE" -Name ExePath -ErrorAction SilentlyContinue).ExePath
-        if ($ep) { if (Test-Path -LiteralPath $ep -PathType Leaf) { return $ep }; $p = & $inFolder $ep; if ($p) { return $p } }
-        foreach ($u in @("$root\Software\Microsoft\Windows\CurrentVersion\Uninstall", "$root\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")) {
-            if (-not (Test-Path $u)) { continue }
-            foreach ($k in (Get-ChildItem $u -ErrorAction SilentlyContinue)) {
-                $pr = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
-                if ($pr.DisplayName -like 'MPC-BE*') { $p = & $inFolder $pr.InstallLocation; if ($p) { return $p } }
-            }
-        }
-    }
-    foreach ($pf in @($env:ProgramW6432, $env:ProgramFiles) | Where-Object { $_ }) {
-        foreach ($d in @('MPC-BE x64', 'MPC-BE')) { $p = & $inFolder (Join-Path $pf $d); if ($p) { return $p } }
-    }
-    return ''
+    return "$(Find-PlayerFile 'mpc-be')"
 }
 function Get-MpcBeIni([string]$exe) {
     foreach ($ini in @((Join-Path (Split-Path -Parent $exe) 'mpc-be64.ini'), $(if (-not $MpcBeExe) { Join-Path $env:APPDATA 'MPC-BE\mpc-be64.ini' }))) {
@@ -1966,26 +1983,7 @@ $PotEndType = -2
 function Get-PotPlayerProcesses { @(Get-Process -Name 'PotPlayerMini64', 'PotPlayer64', 'PotPlayerMini', 'PotPlayer' -ErrorAction SilentlyContinue) }
 function Find-PotPlayerExe {
     if ($PotPlayerExe) { if (Test-Path -LiteralPath $PotPlayerExe -PathType Leaf) { return $PotPlayerExe }; return '' }
-    foreach ($root in @('HKCU:', 'HKLM:')) {
-        foreach ($k in @("$root\Software\DAUM\PotPlayer64", "$root\Software\DAUM\PotPlayer")) {
-            $pp = (Get-ItemProperty -Path $k -Name ProgramPath -ErrorAction SilentlyContinue).ProgramPath
-            if ($pp -and (Test-Path -LiteralPath $pp -PathType Leaf) -and $pp -match '64\.exe$') { return $pp }
-        }
-        foreach ($u in @("$root\Software\Microsoft\Windows\CurrentVersion\Uninstall")) {
-            if (-not (Test-Path $u)) { continue }
-            foreach ($k in (Get-ChildItem $u -ErrorAction SilentlyContinue)) {
-                $pr = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
-                if ($pr.PSObject.Properties['DisplayName'] -and $pr.DisplayName -like 'PotPlayer*' -and $pr.PSObject.Properties['UninstallString'] -and $pr.UninstallString) {
-                    $d = Split-Path -Parent ($pr.UninstallString.Trim('"'))
-                    $p = Join-Path $d 'PotPlayerMini64.exe'; if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
-                }
-            }
-        }
-    }
-    foreach ($pf in @($env:ProgramW6432, $env:ProgramFiles) | Where-Object { $_ }) {
-        $p = Join-Path $pf 'DAUM\PotPlayer\PotPlayerMini64.exe'; if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
-    }
-    return ''
+    return "$(Find-PlayerFile 'potplayer')"
 }
 function Get-PotEntries {
     if (-not (Test-Path $PotOverride)) { return @() }
@@ -2631,11 +2629,7 @@ function Save-AutoPlan($p) {
 # ------------------------------------------------------------------------------------------------ VLC (optional component)
 # The VLC 3 module (vlcplugin\, staged as vlc\ with libpushmpc_plugin.dll and pushmpc-vlc.ps1) is installed by its own
 # installer when VLC is found; when this build has no VLC component, VLC is handed to capture mode.
-function Find-VlcExe {
-    foreach ($k in 'HKLM:\SOFTWARE\VideoLAN\VLC', 'HKCU:\SOFTWARE\VideoLAN\VLC') { try { $d = (Get-ItemProperty -Path $k -ErrorAction Stop).InstallDir; if ($d -and (Test-Path -LiteralPath (Join-Path $d 'vlc.exe'))) { return (Join-Path $d 'vlc.exe') } } catch { } }
-    foreach ($d in @((Join-Path "$env:ProgramFiles" 'VideoLAN\VLC'), $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'VideoLAN\VLC' }))) { if ($d -and (Test-Path -LiteralPath (Join-Path $d 'vlc.exe'))) { return (Join-Path $d 'vlc.exe') } }
-    return ''
-}
+function Find-VlcExe { "$(Find-PlayerFile 'vlc')" }
 # the payload's module first (an update brings the new one), else the installed copy (a repair without a payload)
 function Get-VlcInstaller { foreach ($d in @((Join-Path $StageDir 'vlc'), (Join-Path $InstallDir 'vlc'))) { $s = Join-Path $d 'pushmpc-vlc.ps1'; if ((Test-Path -LiteralPath $s) -and (Test-Path -LiteralPath (Join-Path $d 'libpushmpc_plugin.dll'))) { return $d } }; return '' }
 function Install-VlcRoute($state) {
@@ -3077,15 +3071,8 @@ function Test-DshowPlayerEntry([string]$player, [string]$exe) {
 }
 function Find-CaptureOnlyPlayers([object[]]$mpvRows) {
     $out = @()
-    $pf = @("$env:ProgramFiles", ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA 'Programs')) | Where-Object { $_ }
-    $probe = [ordered]@{
-        'KMPlayer 64X' = @('KMPlayer 64X\KMPlayer64.exe'); 'KMPlayer' = @('KMPlayer\KMPlayer.exe')
-        'GOM Player' = @('GRETECH\GomPlayer\GOM.exe', 'GRETECH\GOMPlayer\GOM.exe', 'GOM\GOMPlayer\GOM.exe')
-        'Zoom Player' = @('Zoom Player\zplayer.exe', 'Zoom Player MAX\zplayer.exe')
-        'Emby Theater' = @('Emby Theater\Emby.Theater.exe', 'Emby-Theater\Emby.Theater.exe', 'emby-theater\electron\Emby Theater.exe')
-    }
-    foreach ($k in $probe.Keys) {
-        $exe = @(foreach ($rel in $probe[$k]) { foreach ($root in $pf) { $c = Join-Path $root $rel; if (Test-Path -LiteralPath $c) { $c } } })[0]
+    foreach ($row in @($PmPlayers | Where-Object { $_.os -eq 'win' -and $_.route -eq 'capture' -and $_.detect })) {   # the table's capture-only players
+        $k = $row.name; $exe = @(Find-PlayerFiles $row)[0]
         if (-not $exe) { continue }
         if ($k -notmatch '^(KMPlayer|GOM|Zoom)') { $out += $k; continue }
         # DirectShow players where the user added PushMPC Filter by hand (docs/players-directshow.md): the filter runs
@@ -3094,7 +3081,6 @@ function Find-CaptureOnlyPlayers([object[]]$mpvRows) {
         if (Test-DshowPlayerEntry $k $exe) { Info "${k}: PushMPC Filter is in its filter settings (the full route; no capture mode for it)" }
         else { $out += $k; Info "${k}: to get the full route instead of capture mode, add PushMPC Filter in its filter settings (docs/players-directshow.md)" }
     }
-    if (Get-AppxPackage -Name 'Microsoft.ZuneMusic' -ErrorAction SilentlyContinue) { $out += 'Media Player (Windows)' }
     # mpv-integration's rows: a player it found but cannot give frame generation (Plex: upscaling only; Stremio before
     # 5.0.28: no config setting)
     foreach ($r in @($mpvRows)) {

@@ -28,69 +28,69 @@
   },
   "rows": [
     { "player": "mpc-hc", "os": "win", "name": "MPC-HC", "route": "dshow", "level": "full", "homepage": "https://github.com/clsid2/mpc-hc",
-      "detect": { "reg": ["HKCU\\Software\\MPC-HC\\MPC-HC"], "path": ["%ProgramW6432%\\MPC-HC\\mpc-hc64.exe"] },
+      "detect": { "settings": ["HKCU\\Software\\MPC-HC\\MPC-HC"], "reg": ["HKCU\\Software\\MPC-HC\\MPC-HC|ExePath"], "uninstall": ["MPC-HC"], "path": ["%ProgramFiles%\\MPC-HC"], "file": ["mpc-hc64.exe", "mpc-hc.exe"] },
       "sources": [
         { "kind": "winget", "id": "clsid2.mpc-hc", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["github.com/clsid2/mpc-hc"] },
         { "kind": "direct-url", "id": "github.com/clsid2/mpc-hc/releases", "state": "unverified", "scope": "machine", "packaging": "native", "allowHosts": ["github.com/clsid2/mpc-hc"] }
       ],
       "configure": { "verb": "install" } },
     { "player": "mpc-be", "os": "win", "name": "MPC-BE", "route": "dshow", "level": "full-preview", "homepage": "https://github.com/Aleksoid1978/MPC-BE",
-      "detect": { "proc": ["mpc-be64", "mpc-be"] },
+      "detect": { "settings": ["HKCU\\Software\\MPC-BE"], "reg": ["HKCU\\Software\\MPC-BE|ExePath", "HKLM\\Software\\MPC-BE|ExePath"], "uninstall": ["MPC-BE"], "path": ["%ProgramFiles%\\MPC-BE x64", "%ProgramFiles%\\MPC-BE"], "file": ["mpc-be64.exe"], "proc": ["mpc-be64", "mpc-be"] },
       "sources": [
         { "kind": "winget", "id": "MPC-BE.MPC-BE", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["github.com/Aleksoid1978/MPC-BE"] }
       ],
       "configure": { "verb": "mpcbe-apply", "undo": "mpcbe-remove" } },
     { "player": "potplayer", "os": "win", "name": "PotPlayer", "route": "dshow", "level": "full-preview", "homepage": "https://potplayer.tv/", "needs": ["lav-video"],
-      "detect": { "reg": ["HKCU\\Software\\DAUM\\PotPlayerMini64"], "proc": ["PotPlayerMini64", "PotPlayer64"] },
+      "detect": { "settings": ["HKCU\\Software\\DAUM\\PotPlayerMini64"], "reg": ["HKCU\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKCU\\Software\\DAUM\\PotPlayer|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer64|ProgramPath", "HKLM\\Software\\DAUM\\PotPlayer|ProgramPath"], "uninstall": ["PotPlayer"], "path": ["%ProgramFiles%\\DAUM\\PotPlayer"], "file": ["PotPlayerMini64.exe", "PotPlayer64.exe"], "proc": ["PotPlayerMini64", "PotPlayer64"] },
       "sources": [
         { "kind": "winget", "id": "Daum.PotPlayer", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["t1.daumcdn.net"] }
       ],
       "configure": { "verb": "potplayer-apply", "undo": "potplayer-remove" } },
     { "player": "mpv", "os": "win", "name": "mpv", "route": "mpv-vs", "level": "full", "homepage": "https://mpv.io/",
-      "detect": { "onPath": ["mpv.exe"], "path": ["%LOCALAPPDATA%\\Programs\\mpv", "%ProgramW6432%\\mpv", "%USERPROFILE%\\scoop\\apps\\mpv\\current", "%USERPROFILE%\\scoop\\apps\\mpv-git\\current"] },
+      "detect": { "path": ["%PATH%", "%LOCALAPPDATA%\\Programs\\mpv", "%ProgramFiles%\\mpv", "%USERPROFILE%\\scoop\\apps\\mpv\\current", "%USERPROFILE%\\scoop\\apps\\mpv-git\\current"], "file": ["mpv.exe"], "skip": ["%ProgramFiles%\\SVP 4\\mpv64", "%ProgramFiles(x86)%\\SVP 4\\mpv64", "%ProgramFiles%\\SMPlayer\\mpv", "%ProgramFiles(x86)%\\SMPlayer\\mpv"] },
       "sources": [
         { "kind": "bundled", "id": "mpv-build", "state": "offer", "scope": "user", "packaging": "native" },
         { "kind": "winget", "id": "shinchiro.mpv", "state": "rejected" }
       ],
       "configure": { "verb": "mpv-apply", "undo": "mpv-remove" } },
     { "player": "mpvnet", "os": "win", "name": "mpv.net", "route": "mpv-vs", "level": "full-preview", "homepage": "https://github.com/mpvnet-player/mpv.net",
-      "detect": { "path": ["%LOCALAPPDATA%\\Programs\\mpv.net\\mpvnet.exe", "%ProgramW6432%\\mpv.net"] },
+      "detect": { "path": ["%Programs%\\mpv.net", "%USERPROFILE%\\scoop\\apps\\mpv.net\\current"], "file": ["mpvnet.exe"] },
       "sources": [
         { "kind": "winget", "id": "mpv.net", "state": "offer", "scope": "either", "packaging": "native", "allowHosts": ["github.com/mpvnet-player/mpv.net"] }
       ],
       "configure": { "verb": "mpv-apply" } },
     { "player": "smplayer", "os": "win", "name": "SMPlayer", "route": "mpv-vs", "level": "full-preview", "homepage": "https://www.smplayer.info/",
-      "detect": { "path": ["%ProgramW6432%\\SMPlayer\\smplayer.exe"] },
+      "detect": { "path": ["%Programs%\\SMPlayer"], "file": ["smplayer.exe"] },
       "sources": [
         { "kind": "winget", "id": "SMPlayer.SMPlayer", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["github.com/smplayer-dev/smplayer"] }
       ],
       "configure": { "verb": "mpv-apply" } },
     { "player": "mpc-qt", "os": "win", "name": "MPC-QT", "route": "mpv-vs", "level": "full-preview", "homepage": "https://mpc-qt.github.io/",
-      "detect": { "path": ["%ProgramW6432%\\mpc-qt\\mpc-qt.exe", "%LOCALAPPDATA%\\Programs\\mpc-qt"] },
+      "detect": { "path": ["%Programs%\\mpc-qt"], "file": ["mpc-qt.exe"] },
       "sources": [
         { "kind": "winget", "id": "mpc-qt.mpc-qt", "state": "offer", "scope": "user", "packaging": "native", "allowHosts": ["github.com/mpc-qt/mpc-qt"] }
       ],
       "configure": { "verb": "mpv-apply" } },
     { "player": "vlc", "os": "win", "name": "VLC", "route": "vlc", "level": "full", "homepage": "https://www.videolan.org/vlc/",
-      "detect": { "reg": ["HKLM\\Software\\VideoLAN\\VLC", "HKCU\\Software\\VideoLAN\\VLC"] },
+      "detect": { "reg": ["HKLM\\Software\\VideoLAN\\VLC|InstallDir", "HKCU\\Software\\VideoLAN\\VLC|InstallDir"], "path": ["%Programs%\\VideoLAN\\VLC"], "file": ["vlc.exe"] },
       "sources": [
         { "kind": "winget", "id": "VideoLAN.VLC", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["download.videolan.org"] }
       ],
       "configure": { "fn": "Install-VlcRoute", "undo": "Uninstall-VlcRoute" } },
-    { "player": "kodi", "os": "win", "name": "Kodi", "route": "kodi", "level": "full", "homepage": "https://kodi.tv/",
-      "detect": { "path": ["%ProgramW6432%\\Kodi\\kodi.exe"] },
+    { "player": "kodi", "os": "win", "name": "Kodi", "route": "kodi", "level": "full", "homepage": "https://kodi.tv/", "needs": ["mpv"],
+      "detect": { "path": ["%Programs%\\Kodi"], "file": ["kodi.exe"] },
       "sources": [
         { "kind": "winget", "id": "XBMCFoundation.Kodi", "state": "offer", "scope": "user", "packaging": "native", "allowHosts": ["mirrors.kodi.tv"] }
       ],
       "configure": { "fn": "Install-KodiRoute" } },
     { "player": "plex", "os": "win", "name": "Plex", "route": "plex", "level": "full-preview", "homepage": "https://www.plex.tv/",
-      "detect": { "path": ["%ProgramW6432%\\Plex\\Plex\\libmpv-2.dll"] },
+      "detect": { "path": ["%ProgramFiles%\\Plex\\Plex"], "file": ["libmpv-2.dll", "mpv-2.dll"] },
       "sources": [
         { "kind": "winget", "id": "Plex.Plex", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["downloads.plex.tv"] }
       ],
       "configure": { "fn": "Install-PlexRoute" } },
     { "player": "plex-htpc", "os": "win", "name": "Plex HTPC", "route": "plex", "level": "full-preview", "homepage": "https://www.plex.tv/",
-      "detect": { "path": ["%ProgramW6432%\\Plex\\Plex HTPC"] },
+      "detect": { "path": ["%ProgramFiles%\\Plex\\Plex HTPC"], "file": ["libmpv-2.dll", "mpv-2.dll"] },
       "sources": [
         { "kind": "winget", "id": "Plex.PlexHTPC", "state": "offer", "scope": "machine", "packaging": "native", "allowHosts": ["downloads.plex.tv"] }
       ],
@@ -102,7 +102,7 @@
       ],
       "configure": { "verb": "mpv-apply" } },
     { "player": "stremio", "os": "win", "name": "Stremio", "route": "libmpv-hook", "level": "full-preview", "homepage": "https://www.stremio.com/downloads", "minVersion": "5.0.28",
-      "detect": { "path": ["%LOCALAPPDATA%\\Programs\\Stremio\\stremio-shell-ng.exe"] },
+      "detect": { "path": ["%Programs%\\Stremio"], "file": ["stremio-shell-ng.exe", "stremio.exe"] },
       "sources": [
         { "kind": "winget", "id": "Stremio.Stremio.Beta", "state": "offer", "scope": "user", "packaging": "native", "allowHosts": ["dl.strem.io"] },
         { "kind": "winget", "id": "Stremio.Stremio", "state": "rejected" }
@@ -222,6 +222,24 @@
       "sources": [
         { "kind": "pypi-user", "id": "plex-mpv-shim", "state": "offer", "scope": "user", "packaging": "python" }
       ] },
+    { "player": "kmplayer-64x", "os": "win", "name": "KMPlayer 64X", "route": "capture", "level": "capture", "homepage": null,
+      "detect": { "path": ["%Programs%\\KMPlayer 64X"], "file": ["KMPlayer64.exe"] },
+      "sources": [] },
+    { "player": "kmplayer", "os": "win", "name": "KMPlayer", "route": "capture", "level": "capture", "homepage": null,
+      "detect": { "path": ["%Programs%\\KMPlayer"], "file": ["KMPlayer.exe"] },
+      "sources": [] },
+    { "player": "gom-player", "os": "win", "name": "GOM Player", "route": "capture", "level": "capture", "homepage": null,
+      "detect": { "path": ["%Programs%\\GRETECH\\GOMPlayer", "%Programs%\\GOM\\GOMPlayer"], "file": ["GOM.exe"] },
+      "sources": [] },
+    { "player": "zoom-player", "os": "win", "name": "Zoom Player", "route": "capture", "level": "capture", "homepage": null,
+      "detect": { "path": ["%Programs%\\Zoom Player", "%Programs%\\Zoom Player MAX"], "file": ["zplayer.exe"] },
+      "sources": [] },
+    { "player": "emby-theater", "os": "win", "name": "Emby Theater", "route": "capture", "level": "capture", "homepage": null,
+      "detect": { "path": ["%Programs%\\Emby Theater\\Emby.Theater.exe", "%Programs%\\Emby-Theater\\Emby.Theater.exe", "%Programs%\\emby-theater\\electron\\Emby Theater.exe"] },
+      "sources": [] },
+    { "player": "media-player", "os": "win", "name": "Media Player (Windows)", "route": "capture", "level": "capture", "homepage": null,
+      "detect": { "appx": ["Microsoft.ZuneMusic"] },
+      "sources": [] },
     { "player": "other", "os": "any", "name": "Any other player", "route": "capture", "level": "capture", "homepage": null,
       "sources": [] }
   ]

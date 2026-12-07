@@ -153,7 +153,12 @@ function genCmake(j) {
 // ---- players table (schema/players.json, round PL2): the contract lives here, as names' does in load()
 const ROW_KEYS = ['player', 'os', 'name', 'route', 'level', 'homepage', 'minVersion', 'needs', 'detect', 'sources', 'configure'];
 const SRC_KEYS = ['kind', 'id', 'state', 'scope', 'packaging', 'allowHosts'];
-const DETECT_KEYS = ['reg', 'path', 'proc', 'onPath'];
+// detect = one rule for every player: candidates in order reg (key|value: an exe or its folder), uninstall (DisplayName
+// prefix: InstallLocation, else the UninstallString's folder), path (%VAR% expanded; %Programs% = Program Files, Program
+// Files (x86), LOCALAPPDATA/Programs; %PATH% = each PATH folder); a folder counts when it holds a file (in file order), a
+// file when its name is in file (any file when file is absent); skip = folders never counted; appx = an installed package;
+// settings = the player's own settings key (it has run once); proc = its process names
+const DETECT_KEYS = ['settings', 'reg', 'uninstall', 'path', 'file', 'skip', 'appx', 'proc'];
 const CONF_KEYS = ['verb', 'undo', 'fn', 'script', 'target'];
 const HOST_RULES = ['row', 'feed', 'system'];   // row = each offered source lists its hosts; feed = our signed feed; system = the OS's package repos
 function loadPlayers(file) {
@@ -174,7 +179,8 @@ function loadPlayers(file) {
         if (r.route !== 'capture' && !/^https:\/\/[^\s|]+$/.test(r.homepage || '')) fail(r, 'homepage missing (https URL)');
         if (r.minVersion !== undefined && !/^\d+(\.\d+)*$/.test(r.minVersion)) fail(r, 'minVersion must be dotted numbers');
         if (r.needs) { strs(r, 'needs', r.needs); for (const n of r.needs) if (!players.has(n) && !E.dep.includes(n)) fail(r, `needs '${n}' is neither a player nor in enums.dep`); }
-        if (r.detect) { only(r, r.detect, DETECT_KEYS, 'detect'); for (const [k, v] of Object.entries(r.detect)) strs(r, `detect.${k}`, v); }
+        if (r.detect) { only(r, r.detect, DETECT_KEYS, 'detect'); for (const [k, v] of Object.entries(r.detect)) strs(r, `detect.${k}`, v);
+            for (const g of r.detect.reg || []) if (!/^HK(CU|LM)\\[^|]+\|[^|]+$/.test(g)) fail(r, `detect.reg '${g}' must be HKCU|HKLM\\key|value`); }
         if (r.configure) { only(r, r.configure, CONF_KEYS, 'configure'); for (const [k, v] of Object.entries(r.configure)) if (typeof v !== 'string' || !v) fail(r, `configure.${k} empty`); }
         if (!Array.isArray(r.sources)) fail(r, 'sources must be a list');
         for (const s of r.sources) {
@@ -204,13 +210,14 @@ function genPlayersH(p) {
         'struct Source { const char* kind; const char* id; const char* state; const char* scope; const char* packaging;',
         '                const char* hostRule; const char* const* hosts; };',
         'struct Row { const char* player; const char* os; const char* name; const char* route; const char* level; const char* homepage;',
-        '             const char* minVersion; const char* const* needs; const char* const* reg; const char* const* path; const char* const* proc;',
-        '             const char* const* onPath; const Source* sources; int sourceCount; const char* verb; const char* undo; const char* fn;',
+        '             const char* minVersion; const char* const* needs; const char* const* settings; const char* const* reg;',
+        '             const char* const* uninstall; const char* const* path; const char* const* file; const char* const* skip;',
+        '             const char* const* appx; const char* const* proc; const Source* sources; int sourceCount; const char* verb; const char* undo; const char* fn;',
         '             const char* script; const char* target; };', ''];
     const list = (name, a) => { if (!a || !a.length) return 'nullptr'; L.push(`inline constexpr const char* ${name}[] = { ${a.map(q).join(', ')}, nullptr };`); return name; };
     const rows = p.rows.map((r, i) => {
         const d = r.detect || {}, c = r.configure || {}, n = `kR${i}`;
-        const lists = [list(`${n}Needs`, r.needs), list(`${n}Reg`, d.reg), list(`${n}Path`, d.path), list(`${n}Proc`, d.proc), list(`${n}OnPath`, d.onPath)];
+        const lists = [list(`${n}Needs`, r.needs), ...DETECT_KEYS.map((k) => list(`${n}${k[0].toUpperCase()}${k.slice(1)}`, d[k]))];
         const src = r.sources.map((s, k) => {
             const off = s.state !== 'rejected';
             return `{ ${[s.kind, s.id, s.state, s.scope, s.packaging, off ? hostRule(p, s) : null].map(q).join(', ')}, ${list(`${n}S${k}Hosts`, off ? hostsOf(p, s) : null)} }`;

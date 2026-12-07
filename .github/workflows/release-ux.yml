@@ -30,6 +30,7 @@ on:
       - 'scripts/pushmpc-install.ps1'
       - 'scripts/pushmpc-capture.ps1'
       - 'scripts/pm_names.ps1'
+      - 'scripts/pm_players.ps1'
       - 'scripts/runtime-pins.json'
       - 'scripts/test-autoplan.ps1'
       - 'integrations/linux/setup.sh'
@@ -381,7 +382,7 @@ jobs:
           $dirs = @("$env:ProgramFiles\Plex\Plex HTPC", "$env:ProgramFiles\Plex\Plex") | Where-Object { Test-Path "$_\avfilter-8-plex.dll" }
           foreach ($d in $dirs) { Copy-Item "$d\avfilter-8-plex.dll" "$d\avfilter-8.dll" -Force }
           # a run on an earlier release build (release_run): this commit's installer script runs the re-check
-          if ('${{ inputs.release_run }}') { Copy-Item scripts/pushmpc-install.ps1, scripts/pm_names.ps1, scripts/runtime-pins.json "$env:LOCALAPPDATA\PushMPC\filter" -Force; 're-check: this commit''s pushmpc-install.ps1 and the two files it reads (release_run)' | Tee-Object -Append $log }
+          if ('${{ inputs.release_run }}') { Copy-Item scripts/pushmpc-install.ps1, scripts/pm_names.ps1, scripts/pm_players.ps1, scripts/runtime-pins.json "$env:LOCALAPPDATA\PushMPC\filter" -Force; 're-check: this commit''s pushmpc-install.ps1 and the three files it reads (release_run)' | Tee-Object -Append $log }
           # as the filter / pushmpc.lua start it when a player opens: Windows PowerShell 5.1, hidden, as the user, without
           # pwsh's module path (5.1 would load 7's modules and fail)
           $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
