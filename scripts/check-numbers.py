@@ -49,7 +49,7 @@ def count(text, ok, hits=None):
     for i, (kind, t, pos) in enumerate(toks):
         if kind == 'op':
             if t == '(':
-                paren += 1
+                paren, enum_wait = paren + 1, False   # enum in a cast or parameter: no body follows
             elif t == ')':
                 paren -= 1
                 if sa is not None and paren < sa: sa = None
