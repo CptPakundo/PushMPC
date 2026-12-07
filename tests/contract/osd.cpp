@@ -405,15 +405,15 @@ LOGIC_MODULE(osd)
             const auto ps = FitOsdLines(OsdLinesV2(OsdDetail::Stats, li), one, wide, kOsdCbLines);
             check(OsdJoin(pb) == L"h\nc" && OsdJoin(pb5) == L"h\nr\nc" && OsdJoin(pd) == L"h\nv\ng\na\nr\nc" && OsdJoin(ps) == L"h\nv\ng\na\nr\ns\nc",
                   L"P865 lines: Basic = headline + change (Versions only the first 5 s); Detailed rows; stats; the change row last", OsdJoin(pd));
-            // P867: the line cap (10) never cuts the change row; Detailed shows the drops row, stats do not repeat it
+            // P867: the line cap (kOsdCbLines) never cuts the change row; Detailed shows the drops row, stats do not repeat it
             OsdLinesV2In lc = li; lc.drops = { { L"d", L"", L"" } }; lc.picture = { { L"p", L"", L"" } };
             for (int k = 0; k < 8; ++k) lc.stats.push_back({ { L"s" + std::to_wstring(k), L"", L"" } });
             const auto pc = FitOsdLines(OsdLinesV2(OsdDetail::Stats, lc), one, wide, kOsdCbLines);
             const auto pcd = FitOsdLines(OsdLinesV2(OsdDetail::Detailed, lc), one, wide, kOsdCbLines);
-            check(kOsdCbLines == 10 && pc.size() == 10 && pc.front() == L"h" && pc.back() == L"c" && pc[8] == L"s1" && OsdJoin(pc).find(L"\nd\n") == std::wstring::npos
+            check(int(pc.size()) == kOsdCbLines && pc.front() == L"h" && pc.back() == L"c" && pc[kOsdCbLines - 2] == L"s" + std::to_wstring(kOsdCbLines - 9) && OsdJoin(pc).find(L"\nd\n") == std::wstring::npos
                   && OsdJoin(pcd) == L"h\nv\ng\na\np\nr\nd\nc" && FitOsdLines(OsdLinesV2(OsdDetail::Stats, lc, 3), one, wide, kOsdCbLines).size() == 3
                   && OsdJoin(FitOsdLines(OsdLinesV2(OsdDetail::Stats, lc, 3), one, wide, kOsdCbLines)) == L"h\nv\nc",
-                  L"P867 cap 10: headline first, change row last, stats cut from the end; Detailed has the drops row, stats do not repeat it", OsdJoin(pc));
+                  L"P867 the line cap (kOsdCbLines; 5 body rows + 9 stats here): headline first, change row last, stats cut from the end; Detailed has the drops row, stats do not repeat it", OsdJoin(pc));
             // P867: the stats rows with named windows, no Display row
             OsdStats s7; s7.intervalsMs = { 10.0, 20.0 }; s7.targetMs = 13.0; s7.queue = 2; s7.late = 3; s7.dropGen = 2; s7.dropReal = 0; s7.skippedIn = 0;
             s7.rdrDrawn = 100; s7.rdrDropped = 1;
