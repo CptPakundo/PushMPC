@@ -27,6 +27,8 @@
 # -SelfTestLogs <scratch folder>: tests only the logs copy / restore path on a scratch folder (made and removed here);
 #   with -MoveNewLogs it tests the restore + move + equality path instead (own file moved, foreign file left, changed
 #   file -> nothing moved).
+# PushMpcExit.dll must sit next to -Ax (as in the installed package); when it does not, "EXIT HELPER MISSING" is printed
+#   before the run and again after "sink_host exit" (warning only). -SelfTestExitHelper tests that check on a scratch folder.
 # Example:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File filter\tools\sink_host_run.ps1 -Clip <clip> -Out <results folder>
 #       -Trace <results folder>\trace.csv -Set Smoother=Off [-Baseline <an earlier reg export>]
@@ -45,7 +47,8 @@ param(
     [string]$LogsDir = '',     # default: %LOCALAPPDATA%\PushMPC\logs (the filter's log folder)
     [string]$SelfTestKey = '',
     [string]$SelfTestLogs = '',
-    [switch]$MoveNewLogs       # move this run's added logs to <Out>\logs-added so the folder ends as it was
+    [switch]$MoveNewLogs,      # move this run's added logs to <Out>\logs-added so the folder ends as it was
+    [switch]$SelfTestExitHelper  # tests only the PushMpcExit.dll check on a scratch folder under -Out
 )
 $ErrorActionPreference = 'Stop'
 $Key = 'HKCU\Software\PushMPC'
@@ -156,7 +159,25 @@ function Test-LogsEqual([string]$dir) {
     $script:logsEqual = $bad -eq 0 -and $extra -eq 0
     "$(if ($script:logsEqual) { 'LOGS EQUAL BEFORE' } else { 'LOGS NOT EQUAL BEFORE' }): $($script:logsManifest.Count) manifest files, $bad differ or missing, $extra other files"
 }
+# PushMpcExit.dll (the exit helper) next to the .ax: without it a sink_host exit runs pushcore's DLL detach after
+# D3D12Core's and can crash (0xC0000005, notes-exit1), unlike a player with the installed package. Warn only.
+function Test-ExitHelper([string]$ax) {
+    $h = Join-Path (Split-Path -Parent ([System.IO.Path]::GetFullPath($ax))) 'PushMpcExit.dll'
+    if (Test-Path -LiteralPath $h) { "exit helper: present ($h)" }
+    else { "!!!!! EXIT HELPER MISSING: no PushMpcExit.dll next to $ax - this run's process exit differs from a player's and may crash (0xC0000005); copy filter\bin\PushMpcExit.dll next to the .ax !!!!!" }
+}
 New-Item -ItemType Directory -Force $Out | Out-Null
+if ($SelfTestExitHelper) {
+    $s = Join-Path $Out 'selftest-exit-helper'
+    New-Item -ItemType Directory -Force (Join-Path $s 'with'), (Join-Path $s 'without') | Out-Null
+    foreach ($d in 'with', 'without') { Set-Content -LiteralPath (Join-Path $s "$d\PushMpcFilter.ax") -Value 'x' -Encoding ASCII }
+    Set-Content -LiteralPath (Join-Path $s 'with\PushMpcExit.dll') -Value 'x' -Encoding ASCII
+    $ow = Test-ExitHelper (Join-Path $s 'with\PushMpcFilter.ax'); $oo = Test-ExitHelper (Join-Path $s 'without\PushMpcFilter.ax'); $ow; $oo
+    $ok = $ow -like 'exit helper: present*' -and $oo -like '*EXIT HELPER MISSING*'
+    Remove-Item -LiteralPath $s -Recurse -Force
+    "exit helper self-test: present seen $($ow -like 'exit helper: present*'), missing warned $($oo -like '*EXIT HELPER MISSING*') -> $(if ($ok) { 'PASS' } else { 'FAIL' })"
+    exit $(if ($ok) { 0 } else { 1 })
+}
 if (-not $LogsDir) { $LogsDir = Join-Path $env:LOCALAPPDATA 'PushMPC\logs' }
 if ($SelfTestLogs -and $MoveNewLogs) {
     $real = (Join-Path $env:LOCALAPPDATA 'PushMPC').TrimEnd('\')
@@ -231,6 +252,7 @@ if ($ClipList) { $Clip = @(Get-Content -LiteralPath $ClipList -Encoding UTF8 | W
 if (-not $Ax) { $Ax = Join-Path $PSScriptRoot '..\bin\PushMpcFilter.ax' }
 if (-not $HostExe) { $HostExe = Join-Path $PSScriptRoot '..\build\sink_host.exe' }
 foreach ($p in @($Clip, $Ax, $HostExe)) { if (-not $p -or -not (Test-Path -LiteralPath $p)) { throw "missing: $p" } }
+$helperLine = Test-ExitHelper $Ax; $helperLine
 $sets = @(foreach ($s in $Set) { $i = $s.IndexOf('='); if ($i -lt 1) { throw "-Set needs Name=Value: $s" }; [pscustomobject]@{ N = $s.Substring(0, $i); V = $s.Substring($i + 1) } })
 $before = Join-Path $Out 'reg-before.reg'; $after = Join-Path $Out 'reg-restored.reg'
 Invoke-Native reg @('export', $Key, $before, '/y') "reg export $Key -> $before"
@@ -251,6 +273,7 @@ try {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try { & $HostExe @argv 2>&1 | ForEach-Object { "$_" } | Set-Content -LiteralPath (Join-Path $Out 'host.out') -Encoding UTF8; $rc = $LASTEXITCODE } finally { $ErrorActionPreference = $old }
     "sink_host exit $rc"
+    if ($helperLine -like '*EXIT HELPER MISSING*') { $helperLine }
     Get-Content -LiteralPath (Join-Path $Out 'host.out') | Where-Object { $_ -like 'result *' -or $_ -like 'stop took*' -or $_ -like 'start: *' }
 } finally {
     try { Restore-Key $Key $before $after } catch { "RESTORE MISMATCH (registry restore threw: $_)" }
