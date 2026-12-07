@@ -27,6 +27,10 @@ inline int BuiltMult(double R, const double* fps, size_t n, int ceiling)
     for (size_t i = 0; i < n; i++) { const int k = WholeMult(R, fps[i]); if (!k) return 0; m = std::max(m, k); }
     return m <= ceiling ? m : 0;
 }
+// The deliverer's multiplier (m_mult) from the plan carried with the settings Auto applied, never the core's live per-pair k:
+// plan = part B's plan multiplier (Choice.multiplier when Choice.built > it), 0 = part A -> the graph's own (its cap, VPL and
+// FG fallbacks included, as before part B); a graph that fell back to no FG (1) paces at 1 either way.
+inline uint32_t PlanMult(uint32_t graph, uint32_t plan) { const uint32_t g = graph ? graph : 1; return plan && g > 1 ? plan : g; }
 
 // The Deliver lead. Stock MPC-VR's "adjust present time" sleeps until (the frame's time - half a refresh period, whole ms)
 // before Present: delivering a little later than that makes it present at once, at the time the deliverer chose. hz = the
