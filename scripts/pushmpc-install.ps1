@@ -68,7 +68,7 @@ param(
     [ValidateSet('stage', 'package', 'install', 'update', 'apply-pending', 'rollback', 'uninstall', 'status', 'plan', 'prepare-runtime', 'mpcbe-apply', 'mpcbe-remove', 'potplayer-apply', 'potplayer-remove', 'mpv-apply', 'mpv-remove', 'autoplan', 'recheck', 'gpu-vendor')]
     [string]$Action,
     [string]$StageDir = '',
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'PushMPC'),
+    [string]$InstallDir = '',   # default: the data root from the names table (filled after it loads)
     [string]$RuntimePackage = '',
     # a folder that may already hold Veyra's package zip (checked by SHA-256 before use); no default
     [string]$PackageCache = '',
@@ -196,12 +196,29 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Machine) { try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { } }
+function M([string]$t) { [Console]::Out.WriteLine("@@$t"); [Console]::Out.Flush() }
+function Step([string]$t) { if ($Machine) { M "step|$t"; return }; Write-Host ''; Write-Host "  $t" -ForegroundColor Green }
+function Info([string]$t) { if ($Machine) { M "info|$t"; return }; Write-Host "    $t" }
+function Warn([string]$t) { if ($Machine) { M "warn|$t"; return }; Write-Host "    $t" -ForegroundColor Yellow }
+function Fail([string]$t) { if ($Machine) { M "fail|$t"; exit 1 }; Write-Host ''; Write-Host "  $t" -ForegroundColor Red; exit 1 }
+function Dry([string]$t) { if ($DryRun) { if ($Machine) { M "dry|$t"; return }; Write-Host "    [dry run] $t" -ForegroundColor Cyan } }
+# the names table (schema/gen_names.js): beside this script in every package, else the repo's scripts folder (in-place runs)
+$NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
+. $NamesFile
+# the roots from the table: the per-user data root (the -InstallDir default; mpv's NVIDIA runtime lives under it whatever
+# -InstallDir says), the machine-wide root (made elevated: the Plex proxy records) and the settings key
+$PmDataRoot = [Environment]::ExpandEnvironmentVariables($PmNames.kDataRootWin)
+$PmMachineRoot = [Environment]::ExpandEnvironmentVariables($PmNames.kMachineRootWin)
+$PmRegRoot = "HKCU:\$($PmNames.kRegRoot)"
+if (-not $InstallDir) { $InstallDir = $PmDataRoot }
 # A registry key, created only when it is missing: New-Item -Force on an existing key replaces it with an EMPTY key
 # (every value and subkey goes; R-REG1 wiped HKCU\Software\PushMPC this way). Never call New-Item -Force on a key directly.
 function New-RegKey([string]$Key) { if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null } }
 # Setup's own settings key (MlRuntime, MlModels, Unlocks). Tests only: PUSHMPC_TEST_REGKEY="HKCU:\Software\<test key>" reads
 # and writes that key instead, so a test run never sees (or changes) this PC's own values.
-$PmKey = if ("$env:PUSHMPC_TEST_REGKEY" -match '^HKCU:\\Software\\[^\\]+') { $env:PUSHMPC_TEST_REGKEY } else { 'HKCU:\Software\PushMPC' }
+$PmKey = if ("$env:PUSHMPC_TEST_REGKEY" -match '^HKCU:\\Software\\[^\\]+') { $env:PUSHMPC_TEST_REGKEY } else { $PmRegRoot }
 $ProgressPreference = 'SilentlyContinue'
 
 # ------------------------------------------------------------------------------------------------ constants
@@ -1150,18 +1167,7 @@ if (-not $StageDir) {
 }
 if (-not $ReleaseDir) { $ReleaseDir = Join-Path $repo 'release' }
 
-if ($Machine) { try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { } }
-function M([string]$t) { [Console]::Out.WriteLine("@@$t"); [Console]::Out.Flush() }
-function Step([string]$t) { if ($Machine) { M "step|$t"; return }; Write-Host ''; Write-Host "  $t" -ForegroundColor Green }
-function Info([string]$t) { if ($Machine) { M "info|$t"; return }; Write-Host "    $t" }
-function Warn([string]$t) { if ($Machine) { M "warn|$t"; return }; Write-Host "    $t" -ForegroundColor Yellow }
-function Fail([string]$t) { if ($Machine) { M "fail|$t"; exit 1 }; Write-Host ''; Write-Host "  $t" -ForegroundColor Red; exit 1 }
 if ($GpuVendorChange -and $Action -in @('plan', 'gpu-vendor', 'install', 'update', 'prepare-runtime', 'status')) { Info $GpuVendorChange }
-function Dry([string]$t) { if ($DryRun) { if ($Machine) { M "dry|$t"; return }; Write-Host "    [dry run] $t" -ForegroundColor Cyan } }
-# the names table (schema/gen_names.js): beside this script in every package, else the repo's scripts folder (in-place runs)
-$NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
-. $NamesFile
 # progress of this script's own work, 0..100 (PushMPC-Setup.exe maps it into its bar)
 function Progress([int]$pct, [string]$t) { if ($Machine) { M "progress|$pct|$t" } }
 
@@ -3283,7 +3289,7 @@ function Invoke-PlexNative([string]$dir, [string]$verb, [string[]]$more = @()) {
     else { $wrapped = (& $run $verb $more 'Set-Content') + "; `$rc = `$LASTEXITCODE" }
     if ($verb -eq 'uninstall') {
         # the installer removes its per-app backup folders; their parents in ProgramData (made elevated) go here when empty
-        $pd = Join-Path $env:ProgramData 'PushMPC'
+        $pd = $PmMachineRoot
         $wrapped += "; foreach (`$x in $(& $q (Join-Path $pd 'plex-native')), $(& $q $pd)) { if ((Test-Path -LiteralPath `$x) -and -not (Get-ChildItem -LiteralPath `$x -Force)) { Remove-Item -LiteralPath `$x -Force } }"
     }
     $wrapped += "; exit `$rc"
@@ -3353,7 +3359,7 @@ function Test-PlexNativeInPlace {
     $any = $false
     foreach ($a in @(@{ Key = 'htpc'; Dir = "$env:ProgramFiles\Plex\Plex HTPC" }, @{ Key = 'desktop'; Dir = "$env:ProgramFiles\Plex\Plex" })) {
         if (-not (Test-Path -LiteralPath (Join-Path $a.Dir 'libmpv-2.dll'))) { continue }
-        $rec = Join-Path $env:ProgramData "PushMPC\plex-native\$($a.Key)\proxy.sha256"
+        $rec = Join-Path $PmMachineRoot "plex-native\$($a.Key)\proxy.sha256"
         if (-not (Test-Path -LiteralPath $rec)) { continue }   # an app the proxy did not take (unsupported)
         $any = $true
         if (-not (Test-Path -LiteralPath (Join-Path $a.Dir 'avfilter-8-plex.dll'))) { return $false }
@@ -3525,7 +3531,7 @@ function Get-NativeArch {
 }
 # NVIDIA's Video Effects runtime for the ARM64 mpv's NVIDIA engine (RTX Spark): the pinned win_arm64 wheel's files
 # (nvidia-vfx-fetch.ps1, next to this installer) in the folder that engine reads; only with an NVIDIA GPU
-$MpvVfxDir = Join-Path $env:LOCALAPPDATA 'PushMPC\runtime\nvidia-vfx'
+$MpvVfxDir = Join-Path $PmDataRoot 'runtime\nvidia-vfx'
 function Install-MpvVfxArm64($state) {
     $nv = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA' -or $_.AdapterCompatibility -match 'NVIDIA' })
     if (-not $nv.Count) { Info "PushMPC's mpv: no NVIDIA GPU, so no NVIDIA runtime (the portable GPU engine runs on this GPU's Vulkan driver)"; return }
