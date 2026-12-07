@@ -2329,7 +2329,7 @@ public:
             StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1; m_cgFollowLogged = true; { std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset(); }
             m_nrCut = 0; m_nrNewFile = true;   // W3c-2: the NR cut hold starts again (the Auto tick resets its NrCutHold)
             m_art.Reset(); m_artNext = -1; m_artSeq = 0; m_artLogT = -1e18; m_artSkipped = 0;   // the worker is stopped: safe
-            m_baseStepMs = 0; m_ptsStepMs = 0; m_tracker = pm::StepTracker{}; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
+            m_baseStepMs = 0; m_ptsStepMs = 0; m_planStepMs = 0; m_tracker = pm::StepTracker{}; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
             m_inArX = ax; m_inArY = ay;
             DXVA2_ExtendedFormat ex; ex.value = m_inCtrl;
             Log(std::format("input type: {} {}x{} (visible {}x{}), atpf {}, colour {} (range {} matrix {} primaries {} transfer {}), interlace 0x{:X}", m_inP010 ? "P010" : "NV12",
@@ -2555,7 +2555,7 @@ public:
         m_trackReset = true; m_contentDisc = true;
         if (std::fabs(r - was) > 1e-6) {
             const double base = m_baseStepMs.load();
-            if (base > 0) m_ptsStepMs = base / r;
+            if (base > 0) m_ptsStepMs = base / r, m_planStepMs = m_planStepMs.load() * was / r;
             m_rateQpc = Qpc();         // R-RATE1: the GPU timings of the next 3 s are not learned from
             m_rateSerial++;            // the Auto thread wakes on it (round 2, F9)
             m_admRateChanged = true;   // FG admission re-decides at once against the new interval (round 2, F9)
@@ -2914,7 +2914,8 @@ private:
     OutFmt m_deliveredFmt;    // the type of the last delivered sample (the connection's type before the first)
     std::atomic<double> m_rate = 1.0;
     // the source frame interval (F8/F9): measured from the timestamps (median of the first steps, at 1.0x), divided
-    // by the playback rate; m_ptsStepMs = m_baseStepMs / m_rate is what delivery and Auto use
+    // by the playback rate; m_ptsStepMs = m_baseStepMs / m_rate (cur) is what delivery uses; m_planStepMs = the tracker's Plan (the
+    // shortest sustained interval, CAD-1 part A) is what the source rate and FG admission use
     std::atomic<double> m_baseStepMs = 0;
     std::atomic<bool> m_trackReset = false;
     std::atomic<uint32_t> m_rateSerial = 0;
@@ -3108,7 +3109,7 @@ private:
     int m_capKeepFor = 0; bool m_capKeepLogged = false;   // P461: the cap whose step kept the quality / VSR level (Auto loop)
     pm::DeliveryCap m_capState; int m_autoCap = 0; int64_t m_capWinQpc = 0; uint64_t m_capLate = 0, m_capGen = 0;   // the delivery check (Auto loop)
     REFERENCE_TIME m_lastSubmitPts = INT64_MIN;
-    std::atomic<double> m_ptsStepMs = 0;
+    std::atomic<double> m_ptsStepMs = 0, m_planStepMs = 0;
     double m_uploadMs = 0, m_submitMs = 0;
     uint64_t m_inFrames = 0, m_uploads = 0, m_skippedIngest = 0;
     uint32_t m_reloads = 0;
@@ -5983,7 +5984,7 @@ void CPushMpcFilter::AdmissionTick()
                                                   hs.autoOwnsMult ? "yes" : "no", hs.evenFor));
         m_ladHalfPub = half; m_ladHalfFor = hs.appliedMult;
     }
-    const double budget = (m_ptsStepMs > 0 ? m_ptsStepMs.load() : double(m_atpf) / 1e4) * 0.92;
+    const double budget = (m_planStepMs > 0 ? m_planStepMs.load() : double(m_atpf) / 1e4) * 0.92;
     double ratio = 2.2;
     if (st.fullCostWindowMs > 0 && st.reducedCostWindowMs > 0) ratio = std::clamp(st.fullCostWindowMs / st.reducedCostWindowMs, 1.6, 3.0);
     // round 6: the armed held-frame route's measured work (source repair, hold compose, the test) is GPU time the graph's
@@ -6351,7 +6352,7 @@ pm::Source CPushMpcFilter::SourceInfo()
 {
     pm::Source s;
     s.w = m_visW ? m_visW : 1920; s.h = m_visH ? m_visH : 1080;
-    const double step = m_ptsStepMs.load();
+    const double step = m_planStepMs.load();
     s.fps = step > 1.0 ? 1000.0 / step : 1e7 / double(m_atpf > 0 ? m_atpf : 417083) * (m_rate.load() > 0 ? m_rate.load() : 1.0);
     s.hdr = InputHdr();
     s.tenBit = m_inP010;
@@ -6868,13 +6869,14 @@ void CPushMpcFilter::TrackPts(REFERENCE_TIME pts, bool disc)
         m_tracker.base = m_atpf / 1e4;   // the timestamps agree with the media type: its exact frame time (Matroska rounds to 1 ms)
     m_baseStepMs = m_tracker.base;
     m_ptsStepMs = m_tracker.Step(rate);
+    m_planStepMs = m_tracker.Plan(rate);
     if (ev == pm::StepTracker::First) {
         Log(std::format("source frame interval {:.3f} ms ({:.3f} fps at {}x), the median of the first {} timestamp steps; the media type says {:.3f} fps",
             m_tracker.Step(rate), 1000.0 / m_tracker.Step(rate), rate, pm::StepTracker::kFirst, 1e7 / double(m_atpf)));
         OnSourceRateMeasured();
     } else {
-        Log(std::format("source frame interval re-measured: {:.3f} ms at {}x ({} windows of {} steps off by more than 10 %; was {:.3f} ms)",
-            m_tracker.Step(rate), rate, 3, pm::StepTracker::kWindow, was / rate));
+        Log(std::format("source frame interval re-measured: {:.3f} ms at {}x ({} windows of {} steps off by more than 10 %; was {:.3f} ms); plan {:.3f} ms",
+            m_tracker.Step(rate), rate, 3, pm::StepTracker::kWindow, was / rate, m_tracker.Plan(rate)));
     }
 }
 // the first measured interval: while pushcore is still opening, an Auto choice that differs from the open's is opened
