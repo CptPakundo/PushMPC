@@ -147,3 +147,8 @@ add_executable(pass_convert_test tools/pass_convert_test.cpp)
 set_target_properties(pass_convert_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
 target_include_directories(pass_convert_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_options(pass_convert_test PRIVATE /W3 /EHsc /O2 /utf-8)
+
+# The HDR tier parser + per-display route decision (pushmpc/include/pushmpc/hdr_tier.h) on anonymised real EDIDs
+add_executable(hdr_tier_test tools/hdr_tier_test.cpp)
+set_target_properties(hdr_tier_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+target_compile_options(hdr_tier_test PRIVATE /W3 /EHsc /O2 /utf-8)
