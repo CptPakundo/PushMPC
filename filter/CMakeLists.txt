@@ -152,3 +152,10 @@ target_compile_options(pass_convert_test PRIVATE /W3 /EHsc /O2 /utf-8)
 add_executable(hdr_tier_test tools/hdr_tier_test.cpp)
 set_target_properties(hdr_tier_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
 target_compile_options(hdr_tier_test PRIVATE /W3 /EHsc /O2 /utf-8)
+
+# The HDR tier display watcher (pushmpc/include/pushmpc/hdr_watch.h): debounce + change lines (synthetic), --live read-only
+add_executable(hdr_watch_test tools/hdr_watch_test.cpp)
+set_target_properties(hdr_watch_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+target_compile_definitions(hdr_watch_test PRIVATE UNICODE _UNICODE NOMINMAX)
+target_compile_options(hdr_watch_test PRIVATE /W3 /EHsc /O2 /utf-8)
+target_link_libraries(hdr_watch_test PRIVATE cfgmgr32 user32 advapi32)
