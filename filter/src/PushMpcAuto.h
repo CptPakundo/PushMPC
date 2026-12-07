@@ -2020,23 +2020,15 @@ inline void VrrDecideAmd(VrrProbe& p, const FreeSyncState& f, bool fullscreen)
     else if (!f.switchedOn) p.how = L"FreeSync is off in AMD Software";
     else p.how = L"FreeSync engages in fullscreen and the player is windowed (AMD driver)";
 }
-// the decision itself (separate so the headless check can run it): capable = the monitor can do VRR in its mode
+// the NVIDIA decision (separate so the headless check can run it): capable = the monitor can do VRR in its mode; the VRR
+// module's one check (NvProgramScope) and one rule (DecideNv), the filter adds only the profile's values to the wording
 inline void VrrDecide(VrrProbe& p, bool capable, bool running, bool fullscreen)
 {
-    p.scope = vrr::NvProgramScope(p.mode, p.request, p.appOverride, p.gated);   // the VRR module's one check (gate, override, scope)
-    const bool covers = p.scope == 2 || (p.scope == 1 && fullscreen);
-    const wchar_t* other = running ? L"; VRR running for another program" : L"";
+    p.scope = vrr::NvProgramScope(p.mode, p.request, p.appOverride, p.gated);
     auto v = [](int x) { return x < 0 ? std::wstring(L"default") : std::to_wstring(x); };
-    const std::wstring values = std::format(L"NVIDIA profile: application mode {}, global mode {}, override {}{}", v(p.mode), v(p.request), v(p.appOverride),
-                                            p.gated ? L", NVIDIA's gate keeps G-SYNC off" : L"");
-    p.active = capable && covers;
-    p.reach = capable ? p.scope : 0;
-    if (p.active)
-        p.how = std::format(L"G-SYNC for this window ({}{}){}", p.scope == 2 ? L"fullscreen and windowed" : L"fullscreen only", p.scope == 1 ? L", player fullscreen" : L"",
-                            running ? L", confirmed running by the driver" : L"");
-    else if (!capable) p.how = L"the monitor or its mode has no VRR (NVIDIA driver)";
-    else if (p.scope == 0) p.how = std::format(L"G-SYNC is off for this program ({}){}", values, other);
-    else p.how = std::format(L"G-SYNC is fullscreen-only and the player is windowed ({}){}", values, other);
+    const vrr::VrrView d = vrr::DecideNv(vrr::FromBool(capable), p.scope, fullscreen, running, std::format(L": application mode {}, global mode {}, override {}{}",
+                                         v(p.mode), v(p.request), v(p.appOverride), p.gated ? L", NVIDIA's gate keeps G-SYNC off" : L""));
+    p.active = d.active == vrr::Tri::Yes; p.reach = capable ? p.scope : 0; p.how = d.how;
 }
 namespace detail {
 // the player's program as the VRR module reads it (vrr::ReadNvProgram over NvApiIo), kept for 10 s (fast start): loading the

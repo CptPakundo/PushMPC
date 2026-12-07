@@ -56,22 +56,23 @@ inline VrrView Make(Backend b, Tri capable, Tri on, Tri covers, std::wstring how
 // the driver default 1); NvScope = their scope alone, used only by NvProgramScope below (the one program check).
 // DecideNv: scope = NvProgramScope's answer for the player's program. capable: NvAPI says the monitor can do VRR in its
 // mode. running: the driver's display-wide "VRR running" flag (another program may cause it): it confirms, it never decides.
+// values: the profile's values for the wording (the filter's log: ": application mode 1, ..."), empty = none.
 inline int NvScope(int mode, int request)
 {
     auto c = [](int v) { return v < 0 ? 1 : v > 2 ? 2 : v; };
     const int m = c(mode), r = c(request);
     return m < r ? m : r;
 }
-inline VrrView DecideNv(Tri capable, int scope, bool fullscreen, bool running)
+inline VrrView DecideNv(Tri capable, int scope, bool fullscreen, bool running, const std::wstring& values = {})
 {
     const Tri on = FromBool(scope > 0), covers = FromBool(scope == 2 || (scope == 1 && fullscreen));
     VrrView v = Make(Backend::NvDrs, capable, on, covers, L"");
     if (v.active == Tri::Yes) v.how = scope == 2 ? L"G-SYNC for this window (fullscreen and windowed)" : L"G-SYNC for this window (fullscreen only, player fullscreen)";
     else if (capable == Tri::No) v.how = L"the monitor or its mode has no VRR (NVIDIA driver)";
-    else if (scope == 0) v.how = L"G-SYNC is off for this program (NVIDIA profile)";
-    else if (covers == Tri::No) v.how = L"G-SYNC is fullscreen-only and the player is windowed";
+    else if (scope == 0) v.how = L"G-SYNC is off for this program (NVIDIA profile" + values + L")";
+    else if (covers == Tri::No) v.how = L"G-SYNC is fullscreen-only and the player is windowed" + (values.empty() ? values : L" (NVIDIA profile" + values + L")");
     else v.how = L"the NVIDIA driver did not say whether the monitor can do VRR";
-    if (running && v.active != Tri::Yes) v.how += L"; VRR running for another program";
+    if (running) v.how += v.active == Tri::Yes ? L", confirmed running by the driver" : L"; VRR running for another program";
     if (scope != 2) v.fixes.push_back({ Backend::NvDrs, true, FixAction::WriteAuto, false, L"", L"G-SYNC for windowed and fullscreen in the player's NVIDIA profile" });
     return v;
 }
