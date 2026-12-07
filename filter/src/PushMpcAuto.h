@@ -1378,8 +1378,9 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 
     // NR cost by family until measured (heavy on RTX 30 and on the RX 7000 worker)
     // (W4c: a learned cost replaces it below, NrPlanMs, at the plan's NR work size and temporal flag)
-    double nrPrior = g.family == kRtx50 ? c.nrMs : g.family == kRtx40 ? c.nrMs * 1.5 : g.family == kRtx30 ? c.nrMs * 4
-                         : g.family == kRdna4 ? 6.0 * 1.2 : g.family == kRdna3 ? 30.0 : c.nrMs * 4;
+    auto nrPriorOf = [&](double nrMs) { return g.family == kRtx50 ? nrMs : g.family == kRtx40 ? nrMs * 1.5 : g.family == kRtx30 ? nrMs * 4
+                                                   : g.family == kRdna4 ? 6.0 * 1.2 : g.family == kRdna3 ? 30.0 : nrMs * 4; };
+    double nrPrior = nrPriorOf(c.nrMs);
     double holdMs = 0;        // the sign hold while it is on (per source frame; below)
     double linePerGenMs = 0;  // line-art protection while it is on: it composes on every generated frame (below)
     auto lineMs = [&](int mm) { return linePerGenMs * std::max(0, mm - 1); };
@@ -1595,7 +1596,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // enlarges (upscaled: srOn && !atOutput, fixed before frame generation), else from the source.
     const bool nrDialsRun = nr && r.nrAuto && r.nrCoreDials;
     const double nrWorkMpx = NrWorkMpx(upscaled ? upW : src.w, upscaled ? upH : src.h, nrDialsRun ? r.nrDials.size : kNrSizeRealtime);
-    if (double learnedNrMs = 0; nr && NrPlanMs(c, nrWorkMpx, nrDialsRun && r.nrDials.temporal, learnedNrMs)) nrPrior = learnedNrMs;
+    // NRS5 (interim, decision memo NRS1 section 4): a learned cost never plans below the prior x the size scale. The learned NR
+    // (the NR stage's own timing) under-read the graph's NR by 19-26 % (NRS2 / NRS4: 4K native learned 1.034 ms per Mpx = 8.6 ms
+    // vs the harness's 60p graph p95 11.6 ms on the same clip), so a 4K 59.94p plan opened frame generation beside NR and stepped
+    // it down at run time. The floor is the default prior (Costs{}.nrMs), not a learned 1080p NrMs (which also sits in c.nrMs).
+    // RTX 50 at 4K: 4.0 x 3.0 = 12.0 ms (>= the 11.6 ms measured). Until LearnCosts counts NR from the graph span.
+    const double nrFloorMs = nrPriorOf(Costs{}.nrMs) * NrSizeScale(nrWorkMpx);
+    if (double learnedNrMs = 0; nr && NrPlanMs(c, nrWorkMpx, nrDialsRun && r.nrDials.temporal, learnedNrMs)) nrPrior = std::max(learnedNrMs, nrFloorMs);
     else if (nr) nrPrior *= NrSizeScale(nrWorkMpx);
     r.nrCountedMs = nr ? nrPrior : 0.0;
     Pick fg = chooseFg(baseCost(nr));
