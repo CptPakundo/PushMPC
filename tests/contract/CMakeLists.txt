@@ -13,4 +13,8 @@ target_include_directories(logic_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${CMA
 if(MSVC)
   target_compile_options(logic_test PRIVATE /W3 /EHsc /utf-8)
   target_compile_definitions(logic_test PRIVATE UNICODE _UNICODE NOMINMAX)
+  # the build stamp (scripts/build-stamp.ps1, set by scripts/build-pushmpc.cmd contract) as the version resource's "BuildStamp"
+  enable_language(RC)
+  file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/build_stamp.rc" CONTENT "1 VERSIONINFO\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n  BLOCK \"040904b0\"\n  BEGIN\n   VALUE \"BuildStamp\", \"${PUSHMPC_BUILD_STAMP}\"\n  END\n END\nEND\n")
+  target_sources(logic_test PRIVATE "${CMAKE_BINARY_DIR}/build_stamp.rc")
 endif()

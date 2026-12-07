@@ -167,7 +167,7 @@ function Test-LogsEqual([string]$dir) {
 function Test-ExitHelper([string]$ax) {
     $h = Join-Path (Split-Path -Parent ([System.IO.Path]::GetFullPath($ax))) 'PushMpcExit.dll'
     if (Test-Path -LiteralPath $h) { "exit helper: present ($h)" }
-    else { "!!!!! EXIT HELPER MISSING: no PushMpcExit.dll next to $ax - this run's process exit differs from a player's and may crash (0xC0000005); copy filter\bin\PushMpcExit.dll next to the .ax !!!!!" }
+    else { "!!!!! EXIT HELPER MISSING: no PushMpcExit.dll next to $ax - this run's process exit differs from a player's and may crash (0xC0000005); copy PushMpcExit.dll from the filter build's bin folder next to the .ax !!!!!" }
 }
 New-Item -ItemType Directory -Force $Out | Out-Null
 if ($SelfTestExitHelper) {

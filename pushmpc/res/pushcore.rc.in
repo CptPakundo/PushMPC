@@ -28,6 +28,7 @@ BEGIN
             VALUE "PushFPSCommit", "@PUSHMPC_PUSHFPS_COMMIT@"
             VALUE "PushCoreAbi", "@PUSHMPC_ABI@"
             VALUE "PushCoreFeatures", "@PUSHMPC_FEATURES@"
+            VALUE "BuildStamp", "@PUSHMPC_BUILD_STAMP@"
         END
     END
     BLOCK "VarFileInfo"
