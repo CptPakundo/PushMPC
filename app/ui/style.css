@@ -37,6 +37,8 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
   border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-75%) rotate(45deg)}
 .dd:is([aria-expanded="true"],.is-open)::before{transform:translateY(-25%) rotate(225deg)}
 .dd.sm{height:var(--h-sm);font-size:var(--fs-m)}
+/* the list of a .dd: a native <select> laid invisibly over the field (keyboard + list for free; value text stays the field's) */
+.dd>select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer;font:inherit}
 
 /* ONE button set: secondary (default), primary (.p, one per view, only when it can act), quiet (.q); never a chevron */
 .btn{display:inline-flex;align-items:center;justify-content:center;height:var(--h);padding:0 var(--pad);font-size:var(--fs-m)}
@@ -67,7 +69,7 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 .btn.p:is(:active,.is-press):not(:disabled,[aria-disabled="true"]){background:var(--prip)}
 .btn.q:is(:hover,.is-hover):not(:disabled,[aria-disabled="true"]){color:var(--tx)}
 .seg>button:is([aria-pressed="true"],[aria-checked="true"]):is(:hover,.is-hover,:active,.is-press){background:var(--seg-on)}
-.dd:is(:focus-visible,.is-focus),.btn:is(:focus-visible,.is-focus),.row>.rh:is(:focus-visible,.is-focus),.rng>.kn:is(:focus-visible,.is-focus),.seg>button:is(:focus-visible,.is-focus),.cb>input:is(:focus-visible,.is-focus){
+.dd:is(:focus-visible,.is-focus,:has(>select:focus-visible)),.btn:is(:focus-visible,.is-focus),.row>.rh:is(:focus-visible,.is-focus),.rng>.kn:is(:focus-visible,.is-focus),.seg>button:is(:focus-visible,.is-focus),.cb>input:is(:focus-visible,.is-focus){
   box-shadow:0 0 0 2px var(--page),0 0 0 4px var(--blue);z-index:1}
 /* disabled: one dim per control (the tick box dims through its label only); aria-disabled keeps focus, so its tooltip can say why */
 :is(.dd,.btn,.seg>button):is(:disabled,[aria-disabled="true"]),.cb:has(>input:disabled){opacity:var(--dis);cursor:default}
@@ -139,3 +141,11 @@ h1{font-size:var(--fs-h1);font-weight:600;margin:0 0 4px}h2{font-size:var(--fs-h
 
 /* Auto group members (rows.js): name + the same mode control as a row */
 .det .mem{display:grid;grid-template-columns:220px auto;justify-items:start;align-items:center;gap:var(--gap);color:var(--tx);margin-bottom:6px}
+
+/* Page layout (page.html; the dev gallery uses the same): one task column + the short Right now side */
+.pg{display:flex;gap:28px;align-items:flex-start}body>.pg{padding:20px 24px}.side{width:290px;padding-top:6px}
+.main{width:812px}.intro{margin:0 0 14px}
+.rows{margin:16px 0 8px;width:812px}
+.bar,.foot{display:flex;align-items:center;gap:var(--gap)}.bar>.sp,.foot>.sp{flex:1}
+.lbl{color:var(--t2);font-size:var(--fs-m)}
+.foot{margin-top:8px}
