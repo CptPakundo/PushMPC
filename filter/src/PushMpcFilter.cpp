@@ -2329,7 +2329,7 @@ public:
             StopContent(); m_content.Reset(); m_contentClass = 0; m_contentConf = 0.f; m_contentCg = false; m_contentLogged = -1; m_cgFollowLogged = true; { std::lock_guard<std::mutex> g(m_settleMx); m_settle.Reset(); }
             m_nrCut = 0; m_nrNewFile = true;   // W3c-2: the NR cut hold starts again (the Auto tick resets its NrCutHold)
             m_art.Reset(); m_artNext = -1; m_artSeq = 0; m_artLogT = -1e18; m_artSkipped = 0;   // the worker is stopped: safe
-            m_baseStepMs = 0; m_ptsStepMs = 0; m_planStepMs = 0; m_tracker = pm::StepTracker{}; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
+            m_baseStepMs = 0; m_ptsStepMs = 0; m_planStepMs = 0; m_tracker = pm::StepTracker{}; m_nCad = 0; m_trackReset = false; m_openFps = 0; m_reopenForRate = false; m_openDeferred = false;   // a new stream: measured again
             m_inArX = ax; m_inArY = ay;
             DXVA2_ExtendedFormat ex; ex.value = m_inCtrl;
             Log(std::format("input type: {} {}x{} (visible {}x{}), atpf {}, colour {} (range {} matrix {} primaries {} transfer {}), interlace 0x{:X}", m_inP010 ? "P010" : "NV12",
@@ -2925,6 +2925,7 @@ private:
     struct RateGraph { PushCoreSettings graph; pm::Choice choice; pm::Settings settings; pm::Display display; };
     std::map<int, RateGraph> m_rateGraphs;   // key: the rate in hundredths; Auto thread only
     pm::StepTracker m_tracker;        // streaming thread only
+    std::atomic<double> m_cadMs[4] = {}; std::atomic<size_t> m_nCad = 0;   // CAD-3b5: the tracker's seen intervals at 1.0x (one writer: TrackPts); read by SourceInfo from B2
     double m_openFps = 0;             // the source rate the open's Auto decision used
     bool m_reopenForRate = false;     // the running open was for another frame rate: reopen when it is done
     void TrackPts(REFERENCE_TIME pts, bool disc);
@@ -6865,6 +6866,7 @@ void CPushMpcFilter::TrackPts(REFERENCE_TIME pts, bool disc)
     const double rate = m_rate.load() > 0 ? m_rate.load() : 1.0;
     const double was = m_tracker.base;
     auto ev = m_tracker.Add(pts, disc, rate);
+    { const size_t n = std::min<size_t>(m_tracker.seen.size(), 4); for (size_t i = 0; i < n; ++i) m_cadMs[i] = m_tracker.seen[i]; m_nCad = n; }   // the whole set each call (an entry can be replaced); > 4: the first 4
     if (ev == pm::StepTracker::None) return;
     if (ev == pm::StepTracker::First && m_atpf > 0 && std::fabs(m_tracker.base - m_atpf / 1e4) / (m_atpf / 1e4) < 0.01)
         m_tracker.base = m_atpf / 1e4;   // the timestamps agree with the media type: its exact frame time (Matroska rounds to 1 ms)
@@ -7341,7 +7343,7 @@ void CPushMpcFilter::AutoLoop()
             // and Decide's own cadence test at the half of the APPLIED multiplier, tagged with that multiplier
             m_autoOwnsMult = s.smoother == pm::kAuto;
             const int k = int(m_mult.load());
-            const bool even = k >= 4 && !(k & 1) && (d.vrr || pm::CadenceEven(d.refreshHz, src.fps * double(k / 2)));
+            const bool even = k >= 4 && !(k & 1) && (d.vrr || pm::CadenceEven(d.refreshHz, src.fps * double(k / 2))) && (!src.nCad || pm::BuiltMult(src.fps * double(k / 2), src.cad, src.nCad, pm::CoreCeiling()));   // CAD-3b5
             m_halfEvenFor = even ? k : 0;
         }
         // P583 (E): until an arm / disarm held pm::kRouteDwellMs, Decide sees the route term Auto last settled on (not the live
@@ -7750,7 +7752,7 @@ void CPushMpcFilter::AutoLoop()
                                 routeWhy, cur.multiplier, kept.multiplier, kept.multiplier != next.multiplier ? std::format("; the plan's {}x waits: Neural Rendering's switch-off at the scene cut changes nothing else", next.multiplier) : std::string(),
                                 cur.vfgQuality, cur.fgTier, cur.fgLite, cur.srQuality, cur.holdFlags, next.vfgQuality, next.fgTier, next.fgLite, next.srQuality, next.holdFlags));
                 KeepRunningSr();
-                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; c.multiplier = int(kept.multiplier);
+                c.fgQuality = FgOf(cur).fgQuality; c.holdFlags = cur.holdFlags; c.multiplier = int(kept.multiplier); c.built = 0;   // CAD-3b6: a graph's multiplier, no part B (B2: the plan from the carried value)
             }
             if (nrDue) { kept.nr = 0; c.nr = false; }   // W3c-2: the released NR switch-off rides along
             next = kept;
@@ -7764,7 +7766,7 @@ void CPushMpcFilter::AutoLoop()
             PushCoreSettings kept = cur; kept.nr = 0;
             const pm::Choice f = FgOf(cur);
             KeepRunningSr();
-            c.sr = cur.sr != 0; c.fgMethod = f.fgMethod; c.fgQuality = f.fgQuality; c.multiplier = f.multiplier; c.holdFlags = cur.holdFlags; c.nr = false;
+            c.sr = cur.sr != 0; c.fgMethod = f.fgMethod; c.fgQuality = f.fgQuality; c.multiplier = f.multiplier; c.built = 0; c.holdFlags = cur.holdFlags; c.nr = false;
             next = kept;
         }
         const bool planSame = SameGraph(next, cur);

@@ -215,6 +215,7 @@ struct Source {
     bool contentCg = false;   // drawn, and rendered 3D CG (cel-shaded / toon-rendered) rather than hand-drawn (ContentDetect)
     int showChoice = -1;      // the user's own mode for this show (0 Full, 1 Camera only, 2 Off; -1 none): a preference, not detection
     RouteCost route;          // the held-frame route's measured work while it is armed (nothing measured / not armed: no term)
+    double cad[4] = {}; size_t nCad = 0;   // CAD-3b5: the seen cadences (fps, rate included; StepTracker::seen); none = part A
     int nrCut = 0;            // W3c, Neural Rendering Auto (NrCutHold): 0 none, 1 NR held on until the next scene cut (the
                               // measured hand-drawn switch-off waits for it), 2 off since that cut (until an input change / new file)
 };
@@ -1451,11 +1452,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         // VRR 1 / fps, so the largest). A tie (within 0.05 ms) goes to the cadence-even one, then to the larger. So an
         // even multiplier wins whenever it is as smooth (5x over 6x-8x at 240 Hz), but Auto never drops to a much lower
         // multiplier just for evenness (High at 240 Hz: 4x, uneven, holds 12.5 ms; 2x, even, would hold 20.8 ms).
-        int best = 1, lastFit = 1;
+        int best = 1, lastFit = 1, skipped = 0;
         double bestHold = HoldMs(d, fps);
         bool bestEven = true;
         std::wstring brk;
         const int maxM = s.autoCap >= 2 ? std::min(MaxMultiplier(m, g), s.autoCap) : MaxMultiplier(m, g);
+        int pass = src.nCad ? 0 : 1;   // CAD-3b6: pass 0 keeps only a whole count for every seen cadence (part B); none kept but some skipped: pass 1 = part A (today's loop)
+        for (;; ++pass, best = lastFit = 1, bestHold = HoldMs(d, fps), bestEven = true, brk.clear()) {
         for (int mm = 2; mm <= maxM; ++mm) {
             const double out = fps * mm;
             if (out > d.refreshHz * kRefreshSlack) { brk = std::format(L"refresh {:.2f} Hz ({}x would be {:.1f} fps)", d.refreshHz, mm, out); break; }
@@ -1475,17 +1478,19 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
                                   FgMethodLabel(m, g), mm, cost, r.budgetMs, routeNote(), margin);
                 break;
             }
+            if (!pass && !BuiltMult(out, src.cad, src.nCad, MaxMultiplier(m, g)) && ++skipped) continue;
             lastFit = mm;
             const double h = HoldMs(d, out);
             const bool even = d.vrr || CadenceEven(d.refreshHz, out);
             const bool better = h < bestHold - 0.05 || (std::fabs(h - bestHold) <= 0.05 && (even && !bestEven || even == bestEven));
             if (best == 1 || better) { best = mm; bestHold = h; bestEven = even; }
         }
+        if (pass || best >= 2 || !skipped) break; }
         if (brk.empty()) brk = maxM < MaxMultiplier(m, g) ? std::format(L"{}x: frames came late at {}x during this file (delivery measured)", maxM, maxM + 1)
                                                         : std::format(L"{}x, the most {} makes", maxM, FgMethodLabel(m, g));
         if (best >= 2 && !bestEven) brk = std::format(L"{}x is uneven at {:.2f} Hz but holds shortest ({:.1f} ms); next: {}", best, d.refreshHz, bestHold, brk);
         else if (lastFit > best) brk = std::format(L"cadence at {:.2f} Hz ({}x would not show frames shorter); next: {}", d.refreshHz, lastFit, brk);
-        stop = brk;
+        stop = pass && src.nCad ? L"part A, no whole count for every seen cadence; " + brk : brk;
         return best;
     };
     // Prefer visuals' VFG quality (set below): 0 High; 1 Medium (no RTX VSR level lets VFG High reach 2x); 2 Low (no level
