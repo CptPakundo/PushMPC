@@ -3388,11 +3388,11 @@ int main()
             {   // P721 (B2b-2b part 1b) T1: no cost code while ANY swap is open; arm: the P681 rule (latch && (asked || open)) lets an open swap without the latch through
                 int bad = 0, armDiff = 0;
                 for (int l = 0; l <= 1; ++l) for (int a = 0; a <= 1; ++a) for (int s = 0; s <= 1; ++s) {
-                    const bool b = LadderCostCodeBlocked(l != 0, a != 0, s != 0);
-                    bad += b != (s != 0 || (l != 0 && a != 0));
+                    const bool b = !LadderCostStepOpen(true, 2, 2, l != 0, a != 0, s != 0);   // S3g: + the Active / multiplier clauses
+                    bad += b != (s != 0 || (l != 0 && a != 0)) || LadderCostStepOpen(false, 2, 2, false, false, false) || LadderCostStepOpen(true, 3, 2, false, false, false) || LadderCostStepOpen(true, 1, 1, false, false, false);
                     armDiff += b != (l != 0 && (a != 0 || s != 0));
                 }
-                const bool openNoLatch = LadderCostCodeBlocked(false, false, true), idle = LadderCostCodeBlocked(false, false, false);
+                const bool openNoLatch = !LadderCostStepOpen(true, 2, 2, false, false, true), idle = !LadderCostStepOpen(true, 2, 2, false, false, false);
                 check(bad == 0 && openNoLatch && !idle && armDiff == 2, L"ladder (P721): no cost code while any swap is open (latch or not); the latch's asked rebuild blocks too; arm: the P681 rule differs in 2 of 8",
                       std::format(L"bad {} open/no latch {} idle {} arm diffs {}", bad, openNoLatch, idle, armDiff));
             }
@@ -3444,8 +3444,9 @@ int main()
                       L"ladder (P681 stepDown hold): no ordinary step while the cost rung (or the half) is pending; the backstop steps (arm: nothing pending -> steps)",
                       std::format(L"cost {} backstop {} half {} none {}", LadderStepHeld(asked, false), LadderStepHeld(asked, true), LadderStepHeld(half, false), LadderStepHeld(c, false)));
                 // rebuild rule: the latch yields to a pending cost rung unless its own rebuild is in flight
-                const bool yield = !LadderSwapLatchCostFirst(true, true, false), keep = LadderSwapLatchCostFirst(true, true, true),
-                           sets = LadderSwapLatchCostFirst(true, false, false), off = !LadderSwapLatchCostFirst(false, false, true);
+                const auto tk = [](bool was, bool live, bool cost, bool reb) { return LadderSwapLatchTick(was, live, 1e9, false, -1.0, false, -1.0, cost, reb); };   // S3g: the tick (a vetoed set logs nothing)
+                const bool yield = tk(true, true, true, false).ev == kLatchYield, keep = tk(true, true, true, true).on, off = !tk(false, false, false, true).on,
+                           sets = tk(false, true, false, false).ev == kLatchSet && tk(false, true, true, false).ev == kLatchKept && tk(true, false, false, false).ev == kLatchCleared;
                 check(yield && keep && sets && off,
                       L"ladder (P681 rebuild rule): cost pending + no latch rebuild -> the latch waits (arms: rebuild in flight -> kept; no cost pending -> sets)",
                       std::format(L"yield {} keep {} sets {} off {}", yield, keep, sets, off));
@@ -5702,7 +5703,7 @@ int main()
             struct TS { int multiplier = 0, method = 0; };
             auto sg = [](const TS& a, const TS& b) { return a.multiplier == b.multiplier && a.method == b.method; };   // multiplier first, like SameGraph
             const TS c4{ 4, 1 };
-            auto sw = [&](const TS& cur, const TS& t, int built, bool offFull) { return LadderTrialIsSwap(cur, t, built, sg, [](const TS& f, const TS& u) { return u.multiplier > f.multiplier; }, offFull); };   // up = IsUpgrade's multiplier clause
+            auto sw = [&](const TS& cur, const TS& t, int built, bool offFull) { return LadderTrialIsSwap(cur, t, built, sg, [](const TS& f, const TS& u) { return u.multiplier > f.multiplier; }, LadderPos{offFull ? 1 : 0}); };   // up = IsUpgrade's multiplier clause
             // latched at the half (2x on 4x built, ladder cap 2, delivery 0, no ask), off full (S3b live): an upgrade on any graph is held, the merged cap stays
             const bool lowerSame = sw(c4, TS{ 2, 1 }, 8, false), upToBuilt = sw(c4, TS{ 8, 1 }, 8, false), unknownBuilt = sw(c4, TS{ 2, 1 }, 0, false),
                        otherMethod = sw(c4, TS{ 4, 2 }, 8, true), otherUp = sw(c4, TS{ 8, 2 }, 4, true), upLevel0 = sw(TS{ 2, 1 }, TS{ 5, 1 }, 4, false);

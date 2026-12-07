@@ -290,7 +290,7 @@ inline RungAvail LadderAvailLive(const LadderCtl& c, bool fast, int halfPub, int
 inline constexpr bool kLadderCostLive = true;
 // P733 (orchestrator 12-06 14:22): the code the delivery side passes. While ANY swap is open (the same span LadderWindowPath holds) the
 // cost rung waits until it closes (never two rebuilds at once); past the 3.5 s hold cap a counted window follows the P289 / P302 rules and
-// may take a frame-rate rung as the stuck-swap fallback (Auto's LadderCostCodeBlocked is the publish side; this closes the publish lag)
+// may take a frame-rate rung as the stuck-swap fallback (Auto's LadderCostStepOpen is the publish side; this closes the publish lag)
 inline int LadderCostDeliverCode(bool live, int next, bool swapOpen) { return live && !swapOpen ? next : 0; }
 // P745 (retire lag): Auto's 1 s tick wakes early on a playback-rate change OR a ladder new graph / epoch-only landing (the cost code is
 // zeroed there and republished only by Auto's tick: waking it within ~50 ms keeps the first post-landing step from skipping the cost rung)
@@ -337,14 +337,10 @@ inline bool LadderCostHoldReleased(bool costPending, bool anySwapOpen, double ms
 inline bool LadderStepHeld(const LadderCtl& c, bool backstop, bool costRelease = false) { return !backstop && (c.pending || (c.costPending && !c.costHeld && !costRelease)); }
 // P738: a FRESH cost ask (stepDown's "upscaler step asked" branch): pending after the step, not before (a released step keeps it pending)
 inline bool LadderCostAskedNow(const LadderCtl& before, const LadderCtl& after) { return !before.costPending && after.costPending; }
-// P681 (rebuild rule, orchestrator 12-06): never two rebuilds at once. A pending cost rung goes first (no frame-rate change): the swap
-// latch (next = Rung2SwapLatch's value) yields to it unless its own rebuild is already in flight (asked or a swap open); Auto publishes
-// no cost code while a latch rebuild is in flight (the filter's Auto tick)
-inline bool LadderSwapLatchCostFirst(bool next, bool costPending, bool rebuildInFlight) { return next && (!costPending || rebuildInFlight); }
 // P757/P765: the ladder word's cost ask or its pending bit moved since a plan was made (the plan's word vs now)
 inline bool LadderPlanAskMoved(int askT, bool pendT, int askN, bool pendN) { return askN != askT || pendN != pendT; }
 // P757: the Auto tick's plan is stale when the ladder word moved since its one read (P667: epoch or cap; P757: the cost ask or its pending
-// bit too). Else a cost ask made between the word read and the apply misses the latch's yield (LadderSwapLatchCostFirst read the old
+// bit too). Else a cost ask made between the word read and the apply misses the latch's yield (LadderSwapLatchTick read the old
 // bit) and the apply goes out without it: the ask's own rebuild then follows the latch's swap back to back. Scalars (LadderWord is
 // defined further down)
 inline bool LadderPlanStale(uint32_t epT, int capT, int askT, bool pendT, uint32_t epN, int capN, int askN, bool pendN)
@@ -434,8 +430,9 @@ inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs, const 
 // P721 (B2b-2b part 1b): no up-step while the half OR the per-frame-cost step is pending (the up would fight the step still landing);
 // one predicate for every up-step caller (half up, rung-2 return, level > 0 up)
 inline bool LadderUpOk(const LadderCtl& c) { return !c.pending && !c.costPending; }
-// P721: no cost code while ANY swap is open (two rebuilds never at once), or while the latch's own rebuild is asked
-inline bool LadderCostCodeBlocked(bool latch, bool asked, bool swapOpen) { return swapOpen || (latch && asked); }
+// P676/P721: Auto offers the cost step only Active, at a running FG multiplier the plan keeps, and never while ANY swap is open (two
+// rebuilds never at once) or the latch's own rebuild is asked
+inline bool LadderCostStepOpen(bool active, int runMult, int planMult, bool latch, bool asked, bool swapOpen) { return active && runMult >= 2 && planMult == runMult && !swapOpen && !(latch && asked); }
 inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
 {
     if (!LadderUpOk(c)) return c;
@@ -702,6 +699,16 @@ inline bool Rung2SwapLatch(bool latched, bool liveRungOn, double msLiveRungOn, b
     if (latched) return !retiredSinceLatch && (liveRungOn || swapping || (msSinceAsk >= 0 && msSinceAsk < kSwapAskHoldMs));
     return SwapRungAllowed(liveRungOn, msLiveRungOn, swapping, msSinceRetire);
 }
+// P603/P681: the Auto tick's one latch verdict: Rung2SwapLatch, then the rebuild rule (orchestrator 12-06: never two rebuilds at once):
+// a pending cost rung goes first unless the latch's own rebuild is in flight (asked or a swap open). ev: what the loop logs; a set the
+// yield vetoes is kLatchKept (nothing logged or reset), kLatchYield = the yield alone cleared a held latch
+enum SwapLatchEv { kLatchKept, kLatchSet, kLatchYield, kLatchCleared }; struct SwapLatchTick { bool on; SwapLatchEv ev; };
+inline SwapLatchTick LadderSwapLatchTick(bool was, bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire, bool retiredSinceLatch,
+                                         double msSinceAsk, bool costPending, bool rebuildInFlight)
+{
+    const bool raw = Rung2SwapLatch(was, liveRungOn, msLiveRungOn, swapping, msSinceRetire, retiredSinceLatch, msSinceAsk), on = raw && (!costPending || rebuildInFlight);
+    return {on, on == was ? kLatchKept : on ? kLatchSet : raw ? kLatchYield : kLatchCleared};
+}
 // P607 (R-a): the live-rung time that SwapRungAllowed needs is ACCUMULATED across re-entries: added while the live rung is on
 // (dt clamped, so a stalled tick cannot latch at once), kept through offs shorter than kLiveGapResetMs (longer than the P508 30 s
 // re-trip window: a load that comes back every 35 s with a 4 s dwell each time still reaches 10 s), zeroed after a 120 s off gap
@@ -726,16 +733,17 @@ inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, bool 
 {
     return up && (inputs ? (capOnlyInput && offFull) : (rung2OrHalf || offFull));
 }
+inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const LadderPos& p) { return AutoUpgradeHeldLadder(up, inputs, capOnlyInput, p.rung2On || p.halfOn, p.level > 0); }
 // P640 (4): the Auto tick's realSwap for a latched ladder cap: a trial choice (delivery cap only) is no swap when it applies live (the
 // same graph at the running multiplier, multiplier up to built: the ~7080 rule pushcore applySettings enforces) or when the upgrade
 // hold keeps it (S3e: ONE upgrade check for both: the hold's own verdict, isUpgrade = the filter's IsUpgrade; dropping the cap is a
 // cap-only input, so the hold keeps an upgrade only off full groups): then the merged cap stays and the cost step stays offered.
 // sameGraph = the filter's SameGraph (it compares the multiplier first, hence the substitution); built 0 (unknown) = not live
 template <class S, class SameG, class Up>
-inline bool LadderTrialIsSwap(const S& cur, const S& trial, int builtMult, SameG sameGraph, Up isUpgrade, bool offFull)
+inline bool LadderTrialIsSwap(const S& cur, const S& trial, int builtMult, SameG sameGraph, Up isUpgrade, const LadderPos& p)
 {
     S t = trial; t.multiplier = cur.multiplier;
-    return !((sameGraph(t, cur) && trial.multiplier <= builtMult) || AutoUpgradeHeldLadder(isUpgrade(cur, trial), true, true, false, offFull));
+    return !((sameGraph(t, cur) && trial.multiplier <= builtMult) || AutoUpgradeHeldLadder(isUpgrade(cur, trial), true, true, p));   // an input: only offFull counts
 }
 // P504 TEST ONLY: PUSHMPC_TEST_LATE_LOAD="<startS>:<durS>:<pct>[:persist]" counts pct % of a window's generated frames late
 // from +start s for dur s after the first delivered frame, so a test row can show the ladder (rung 2) without a real load.
