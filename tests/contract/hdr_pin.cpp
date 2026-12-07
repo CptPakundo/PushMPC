@@ -1,0 +1,123 @@
+// logic_test module "hdr_pin": the HDR calibration profile pin rule (logic/hdr/profile_pin.h) as one table, plus the
+// profile luminance parser on a profile built here. Neutral fixtures only (no real makers, names or file names).
+#include "logic_test.h"
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+#include "../../logic/hdr/profile_pin.h"
+
+using namespace pm::hdr;
+
+namespace {
+// a minimal ICC buffer: header ("acsp" at 36), tag table, an MHC2 tag and a lumi tag (big endian, s15Fixed16)
+std::vector<uint8_t> Icc(double minNits, double peakNits, double lumi, bool corruptOffset = false)
+{
+    std::vector<uint8_t> b(132 + 24 + 36 + 20, 0);
+    auto put = [&](size_t o, uint32_t v) { b[o] = uint8_t(v >> 24); b[o + 1] = uint8_t(v >> 16); b[o + 2] = uint8_t(v >> 8); b[o + 3] = uint8_t(v); };
+    auto fx = [](double v) { return uint32_t(int32_t(v * 65536.0 + 0.5)); };
+    std::memcpy(&b[36], "acsp", 4);
+    put(128, 2);
+    const size_t mhc2 = 156, lum = 192;
+    std::memcpy(&b[132], "MHC2", 4); put(136, corruptOffset ? 100000 : uint32_t(mhc2)); put(140, 36);
+    std::memcpy(&b[144], "lumi", 4); put(148, uint32_t(lum)); put(152, 20);
+    std::memcpy(&b[mhc2], "MHC2", 4); put(mhc2 + 8, 2); put(mhc2 + 12, fx(minNits)); put(mhc2 + 16, fx(peakNits));
+    std::memcpy(&b[lum], "XYZ ", 4); put(lum + 12, fx(lumi));
+    return b;
+}
+}  // namespace
+
+LOGIC_MODULE(hdr_pin)
+{
+    // ---- parser: known answer, bounds, not-a-profile ----
+    { auto b = Icc(0.0125, 1234.5, 1230); const ProfileLum l = ParseProfileLum(b.data(), b.size());
+      CHECK(l.mhc2); CHECK(l.peakNits > 1234.499 && l.peakNits < 1234.501); CHECK(l.minNits > 0.0124 && l.minNits < 0.0126); CHECK(l.lumiNits > 1229.99 && l.lumiNits < 1230.01); }
+    { auto b = Icc(0.01, 1000, 1000, true); CHECK(!ParseProfileLum(b.data(), b.size()).mhc2); }
+    { auto b = Icc(0.01, 1000, 1000); b[36] = 'x'; CHECK(!ParseProfileLum(b.data(), b.size()).mhc2); CHECK(!ParseProfileLum(nullptr, 0).mhc2); }
+
+    // ---- identity from an EDID base block: maker "ABC" = 1,2,3 packed; product 0x1234; serial 4242; name + serial text ----
+    { std::vector<uint8_t> e(128, 0);
+      e[8] = (1 << 2) | (2 >> 3); e[9] = uint8_t((2 << 5) | 3); e[10] = 0x34; e[11] = 0x12; e[12] = 0x92; e[13] = 0x10;
+      auto desc = [&](int d, uint8_t tag, const char* t) { e[d + 3] = tag; size_t i = 0; for (; t[i]; ++i) e[d + 5 + i] = uint8_t(t[i]); if (i < 13) e[d + 5 + i] = 0x0A; };
+      desc(72, 0xFC, "Screen X"); desc(90, 0xFF, "SN-77");
+      const ScreenId id = ParseScreenId(e.data(), e.size());
+      CHECK_EQ(id.maker, std::string("ABC")); CHECK_EQ(id.product, 0x1234); CHECK_EQ(id.serial, 4242u);
+      CHECK_EQ(id.name, std::string("Screen X")); CHECK_EQ(id.serialText, std::string("SN-77")); CHECK(ParseScreenId(e.data(), 100).maker.empty()); }
+
+    // ---- identity: monitor (serial string), TV with two product codes and a fixed dummy binary serial ----
+    const ScreenId mon{ "AAA", "Monitor A", "SN-0001", 0, 0x1111 };
+    const ScreenId tv1{ "BBB", "TV B", "", 4242, 0x2222 }, tv2{ "BBB", "TV B", "", 4242, 0x2223 };
+    const ScreenId other{ "BBB", "TV B", "", 4243, 0x2222 }, noName{ "CCC", "", "", 0, 0x3333 };
+    CHECK(SameScreen(tv1, tv2));                         // product code is loose
+    CHECK(!SameScreen(tv1, other));                      // serial differs
+    CHECK(!SameScreen(mon, tv1));
+    CHECK(SameScreen(ScreenId{ "AAA", "monitor a", "SN-0001", 7, 0x9999 }, mon));   // name case, string serial wins
+    CHECK(!SameScreen(noName, ScreenId{ "CCC", "", "", 0, 0x3334 }));               // no name: product code decides
+
+    const std::vector<Profile> profiles = {
+        { "mon-cal.icc", { true, 1000, 0.01, 1000 }, 100 },
+        { "tv-cal.icc", { true, 1400, 0.005, 1390 }, 100 },
+        { "tv-bright.icc", { true, 10000, 0.005, 10000 }, 100 },
+        { "fresh-cal.icc", { true, 1500, 0.01, 1500 }, 500 },     // made after the picks (confirmedAt 200)
+        { "old-unpaired.icc", { true, 800, 0.01, 800 }, 50 },
+        { "sdr-only.icc", { false, 0, 0, 0 }, 100 },
+    };
+    const std::vector<Pairing> pairs = { { { mon }, "mon-cal.icc", 200 }, { { tv1 }, "TV-CAL.icc", 200 } };
+    const std::vector<Pairing> brightTv = { { { tv1 }, "tv-bright.icc", 200 } };
+    auto live = [](ScreenId id, std::string def, std::string inst = "i1") { LiveScreen s; s.id = id; s.osDefault = def; s.instance = inst; return s; };
+
+    struct Row { const char* what; PinMode mode; PinEvent ev; const std::vector<Pairing>* pairs; LiveScreen s;
+                 PinAct act; bool snap; const char* profile; NumbersFrom from; double peak; };
+    LiveScreen tvTaken = live(tv2, "", "i2"); tvTaken.snapshotTaken = true;
+    LiveScreen cloneS = live(mon, "tv-cal.icc"); cloneS.clone = true;
+    LiveScreen noApi = live(mon, "tv-cal.icc"); noApi.api = false;
+    LiveScreen sysScope = live(mon, "tv-cal.icc"); sysScope.userScope = false;
+    LiveScreen fought = live(mon, "old-unpaired.icc"); fought.lastWritten = "mon-cal.icc";
+    const Row rows[] = {
+        { "monitor already right", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, live(mon, "MON-CAL.icc"), PinAct::None, false, "", NumbersFrom::Pin, 1000 },
+        { "monitor list holds the TV's profile as default: write the pin", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, live(mon, "tv-cal.icc"), PinAct::Write, true, "mon-cal.icc", NumbersFrom::Pin, 1000 },
+        { "TV identity 1, empty live list: snapshot then write", PinMode::Everywhere, PinEvent::ScreenAppears, &pairs, live(tv1, ""), PinAct::Write, true, "tv-cal.icc", NumbersFrom::Pin, 1400 },
+        { "TV identity 2 (other product code, new instance)", PinMode::Everywhere, PinEvent::ScreenAppears, &pairs, live(tv2, "", "i2"), PinAct::Write, true, "tv-cal.icc", NumbersFrom::Pin, 1400 },
+        { "instance already snapshotted: no second record", PinMode::Everywhere, PinEvent::ScreenAppears, &pairs, tvTaken, PinAct::Write, false, "tv-cal.icc", NumbersFrom::Pin, 1400 },
+        { "10,000-nit profile used as stored", PinMode::Everywhere, PinEvent::PlayerStart, &brightTv, live(tv2, ""), PinAct::Write, true, "tv-bright.icc", NumbersFrom::Pin, 10000 },
+        { "no confirmed pick: nothing", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, live(other, "tv-cal.icc"), PinAct::None, false, "", NumbersFrom::Os, 0 },
+        { "newer calibration in no pairing: ask, follow the OS", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, live(mon, "fresh-cal.icc"), PinAct::AskKeepMine, false, "fresh-cal.icc", NumbersFrom::OsDefaultProfile, 1500 },
+        { "older unpaired default (hand-swap leftover): write", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, live(mon, "old-unpaired.icc"), PinAct::Write, true, "mon-cal.icc", NumbersFrom::Pin, 1000 },
+        { "changed back since our write: ask, do not fight", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, fought, PinAct::AskKeepMine, false, "old-unpaired.icc", NumbersFrom::Pin, 1000 },
+        { "clone mode: own numbers only", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, cloneS, PinAct::None, false, "", NumbersFrom::Pin, 1000 },
+        { "OS calls missing: own numbers only", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, noApi, PinAct::None, false, "", NumbersFrom::Pin, 1000 },
+        { "system scope: never elevate", PinMode::Everywhere, PinEvent::PlayerStart, &pairs, sysScope, PinAct::None, false, "", NumbersFrom::Pin, 1000 },
+        { "mid-play: no write", PinMode::Everywhere, PinEvent::MidPlay, &pairs, live(mon, "tv-cal.icc"), PinAct::None, false, "", NumbersFrom::Pin, 1000 },
+        { "PushMPC-only mode", PinMode::OwnNumbers, PinEvent::PlayerStart, &pairs, live(mon, "tv-cal.icc"), PinAct::None, false, "", NumbersFrom::Pin, 1000 },
+        { "off", PinMode::Off, PinEvent::PlayerStart, &pairs, live(mon, "tv-cal.icc"), PinAct::None, false, "", NumbersFrom::Os, 0 },
+    };
+    for (const Row& r : rows) {
+        const PinDecision d = DecidePin(r.mode, r.ev, *r.pairs, profiles, r.s);
+        const bool ok = d.act == r.act && d.snapshotFirst == r.snap && (r.act == PinAct::None || SameText(d.profile, r.profile))
+            && d.from == r.from && d.peakNits == r.peak;
+        logic_test::Report(lt_counts_, ok, r.what, __FILE__, __LINE__, ok ? "" : std::string("got act ") + std::to_string(int(d.act)) + " snap " + std::to_string(d.snapshotFirst)
+            + " profile " + d.profile + " from " + std::to_string(int(d.from)) + " peak " + std::to_string(d.peakNits) + " (" + d.why + ")");
+    }
+    // a pick whose profile has no MHC2 is never used
+    const std::vector<Pairing> sdrPick = { { { mon }, "sdr-only.icc", 200 } };
+    CHECK(DecidePin(PinMode::Everywhere, PinEvent::PlayerStart, sdrPick, profiles, live(mon, "")).from == NumbersFrom::Os);
+}
+
+// Read-only: the stored luminance of every profile in a folder (a local cross-check of real calibration profiles).
+//   logic_test --tool hdr_profile_lum <folder>
+LOGIC_TOOL(hdr_profile_lum)
+{
+    if (argc < 1) { std::printf("usage: --tool hdr_profile_lum <folder>\n"); return 2; }
+    std::error_code ec;
+    for (const auto& f : std::filesystem::directory_iterator(argv[0], ec)) {
+        if (!f.is_regular_file()) continue;
+        std::ifstream in(f.path(), std::ios::binary);
+        const std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), {});
+        const ProfileLum l = ParseProfileLum(b.data(), b.size());
+        if (l.mhc2) std::printf("%s: peak %.1f min %.4f lumi %.1f\n", f.path().filename().string().c_str(), l.peakNits, l.minNits, l.lumiNits);
+    }
+    return ec ? 1 : 0;
+}
