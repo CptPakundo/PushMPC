@@ -140,6 +140,12 @@
 #define PM_kOptPrefix_W L"pushmpc"
 #define PM_kFilterClsid "{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}"
 #define PM_kFilterClsid_W L"{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}"
+#define PM_kTaskName "Apply pending update"
+#define PM_kTaskName_W L"Apply pending update"
+#define PM_kPublisher "PushMPC (community)"
+#define PM_kPublisher_W L"PushMPC (community)"
+#define PM_kProductName "PushMPC"
+#define PM_kProductName_W L"PushMPC"
 
 /* the data-root folder under %LOCALAPPDATA% (from kDataRootWin) */
 #define PM_DATA_FOLDER_A "PushMPC"

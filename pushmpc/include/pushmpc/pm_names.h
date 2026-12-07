@@ -141,6 +141,12 @@ constexpr const wchar_t* kOptPrefix = L"pushmpc";
 constexpr const char* kOptPrefixA = "pushmpc";
 constexpr const wchar_t* kFilterClsid = L"{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}";
 constexpr const char* kFilterClsidA = "{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}";
+constexpr const wchar_t* kTaskName = L"Apply pending update";
+constexpr const char* kTaskNameA = "Apply pending update";
+constexpr const wchar_t* kPublisher = L"PushMPC (community)";
+constexpr const char* kPublisherA = "PushMPC (community)";
+constexpr const wchar_t* kProductName = L"PushMPC";
+constexpr const char* kProductNameA = "PushMPC";
 
 constexpr const char* kEnvPrefixA = "PUSHMPC_";
 constexpr const wchar_t* kEnvPrefix = L"PUSHMPC_";

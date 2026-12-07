@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Generates the names table outputs from schema/names.json (design v4 s2.8): a C++ header, a C header (macros, for C
-// sources and code that must not need the C++ library), a PowerShell include and a POSIX sh include. `node schema/gen_names.js` writes them; `--check` only compares (exit 1 when any output is stale).
+// sources and code that must not need the C++ library), a PowerShell include, a POSIX sh include and a CMake include
+// (configure_file templates: .rc.in, addon.xml.in). `node schema/gen_names.js` writes them; `--check` only compares (exit 1 when any output is stale).
 // Outputs are LF, byte-exact, so the check is the same on every OS.
 'use strict';
 const fs = require('fs');
@@ -12,6 +13,7 @@ const OUT = {
     ps1: 'scripts/pm_names.ps1',
     sh: 'scripts/pm_names.sh',
     ch: 'pushmpc/include/pushmpc/pm_names_c.h',
+    cmake: 'cmake/pm_names.cmake',
 };
 
 function load(file) {
@@ -100,11 +102,21 @@ function genSh(j) {
     return L.join('\n');
 }
 
-function generate(j) {
-    return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j) };
+// CMake include: set(PM_<id> [==[value]==]) bracket arguments (no escaping, no variable expansion), for configure_file
+// templates (@PM_<id>@ with @ONLY) and CMake code
+const cmakeEsc = (s) => { if (s.includes(']==]')) throw new Error(`value ends a bracket argument: ${s}`); return `[==[${s}]==]`; };
+function genCmake(j) {
+    const L = [`# ${HEAD}`, '# include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_names.cmake"); then ${PM_kRepoUrl} or @PM_kRepoUrl@ in configure_file.'];
+    for (const list of Object.values(j.groups)) for (const e of list) L.push(`set(PM_${e.id} ${cmakeEsc(e.value)})`);
+    L.push(`set(PM_kEnvPrefix ${cmakeEsc(j.env.prefix)})`, '');
+    return L.join('\n');
 }
 
-module.exports = { load, generate, cEsc, psEsc, shEsc, OUT, root };
+function generate(j) {
+    return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j) };
+}
+
+module.exports = { load, generate, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
 
 if (require.main === module) {
     const check = process.argv.includes('--check');

@@ -40,6 +40,11 @@ ok(ps1.includes("kAppPipeWin = '\\\\.\\pipe\\PushMP.App'"), 'ps1 keeps backslash
 ok(sh.includes("PM_kAppSocketLinux='$XDG_RUNTIME_DIR/pushmp/app.sock'"), "sh keeps '$' literal (single quotes)");
 ok(gen.shEsc("a'b") === "'a'\\''b'" && gen.psEsc("a'b") === "'a''b'", 'quote escaping in sh and ps1');
 ok(!/\r/.test(h + ps1 + sh + ch), 'outputs are LF only');
+const cmk = files[gen.OUT.cmake];
+let cmkRefused = false;
+try { gen.cmakeEsc('a]==]b'); } catch { cmkRefused = true; }
+ok(cmk.includes('set(PM_kAppPipeWin [==[\\\\.\\pipe\\PushMP.App]==])\n') && cmk.includes('set(PM_kRegRoot [==[Software\\PushMPC]==])\n')
+    && !/\r/.test(cmk) && cmkRefused, 'cmake include: bracket arguments keep backslashes as is, LF only, a value ending the bracket is refused');
 
 // 3
 for (const list of Object.values(j.groups)) for (const e of list) {
@@ -53,7 +58,8 @@ for (const list of Object.values(j.groups)) for (const e of list) {
 
 // literal grep
 const TEXT = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm|js|mjs|ts|html|css|json|ps1|psm1|sh|bash|lua|py|xml|in|txt|md|yml|yaml|cmake|rb|nsi|iss|rc|cmd|bat|desktop|plist|toml|ini)$/i;
-const SKIP_DIRS = new Set(['.git', 'node_modules']);
+// build and bin: local build trees and outputs (configured .rc, CMake caches), never tracked
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'build', 'bin']);
 const EXEMPT = new Set(['schema/names.json', 'schema/gen_names.js', 'tests/names_test.js', ...Object.values(gen.OUT)]);
 function literals(tab, strict) {
     const out = [];
@@ -74,6 +80,7 @@ function skipLine(line, file) {
     if (t.startsWith('//') || t.startsWith('/*') || t.startsWith('*') || /^#\s*include\b/.test(t)) return true;
     if (HASH_COMMENT.test(file) && t.startsWith('#')) return true;
     if (/\.lua$/i.test(file) && t.startsWith('--')) return true;
+    if (/\.(cmd|bat)$/i.test(file) && /^(@?rem\b|::)/i.test(t)) return true;
     return false;
 }
 // C-like files in strict scope: the code part of a line, without // comments and /* */ bodies (state.block carries an
@@ -168,6 +175,10 @@ try {
     const csScope = { dir: 'mig', ids: ['kUpdaterExe'], code: true };
     ok(cs.hits.length === 1 && cs.hits[0].file === 'mig/a.cpp' && all.hits.some((x) => x.file === 'mig/a.rc.in' && !inScope(csScope, x)),
         'self-test: a code-only scope fails on the .cpp hit and leaves the .rc.in hit to the report');
+    fs.mkdirSync(path.join(tmp, 'cmd'));
+    fs.writeFileSync(path.join(tmp, 'cmd', 'b.cmd'), '@echo off\r\nrem Builds bin\\PushMpcUpdater.exe\r\n:: PushMpcUpdater.exe\r\n@REM PushMpcUpdater.exe\r\ncopy x PushMpcUpdater.exe\r\n');
+    const cmdHits = scanDir(path.join(tmp, 'cmd'), tmp, ul, true).hits.map((x) => x.line);
+    ok(cmdHits.length === 1 && cmdHits[0] === 5, `self-test: rem/:: comment lines in .cmd are skipped, the command line is found (hit lines ${cmdHits})`);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 
 // 5

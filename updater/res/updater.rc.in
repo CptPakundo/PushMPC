@@ -13,13 +13,13 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "CompanyName", "PushMPC (community)"
-      VALUE "FileDescription", "PushMPC updater"
+      VALUE "CompanyName", "@PM_kPublisher@"
+      VALUE "FileDescription", "@PM_kProductName@ updater"
       VALUE "FileVersion", PUSHMPC_UPDATER_VERSION_STR
-      VALUE "ProductName", "PushMPC"
+      VALUE "ProductName", "@PM_kProductName@"
       VALUE "ProductVersion", PUSHMPC_UPDATER_VERSION_STR
-      VALUE "LegalCopyright", "GPL-3.0-or-later, https://github.com/CptPakundo/PushMPC"
-      VALUE "OriginalFilename", "PushMpcUpdater.exe"
+      VALUE "LegalCopyright", "GPL-3.0-or-later, @PM_kRepoUrl@"
+      VALUE "OriginalFilename", "@PM_kUpdaterExe@"
     END
   END
   BLOCK "VarFileInfo"

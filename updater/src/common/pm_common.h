@@ -27,10 +27,10 @@ inline std::wstring UpdateKeyDefault() { return RegKey(names::kRegSubUpdate); } 
 constexpr const wchar_t* kUninstallKey = names::kUninstallKey;                // HKCU
 constexpr const wchar_t* kFilterClsid = names::kFilterClsid;
 constexpr const wchar_t* kTaskFolder = names::kTaskFolder;
-constexpr const wchar_t* kTaskName = L"Apply pending update";
+constexpr const wchar_t* kTaskName = names::kTaskName;
 constexpr const wchar_t* kUpdaterExe = names::kUpdaterExe;
 constexpr const wchar_t* kSetupExe = names::kSetupExe;   // the maintenance copy of PushMPC-Setup.exe in the install folder
-constexpr const wchar_t* kPublisher = L"PushMPC (community)";
+constexpr const wchar_t* kPublisher = names::kPublisher;
 
 // ------------------------------------------------------------------ strings
 std::wstring Widen(const std::string& s);

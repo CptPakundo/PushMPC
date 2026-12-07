@@ -15,12 +15,12 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "CompanyName", "PushMPC (community)"
-      VALUE "FileDescription", "PushMPC setup"
+      VALUE "CompanyName", "@PM_kPublisher@"
+      VALUE "FileDescription", "@PM_kProductName@ setup"
       VALUE "FileVersion", PUSHMPC_SETUP_VERSION_STR
-      VALUE "ProductName", "PushMPC"
+      VALUE "ProductName", "@PM_kProductName@"
       VALUE "ProductVersion", PUSHMPC_SETUP_VERSION_STR
-      VALUE "LegalCopyright", "GPL-3.0-or-later, https://github.com/CptPakundo/PushMPC"
+      VALUE "LegalCopyright", "GPL-3.0-or-later, @PM_kRepoUrl@"
       VALUE "OriginalFilename", "PushMPC-Setup.exe"
     END
   END

@@ -293,6 +293,7 @@ else()
 endif()
 
 set(OUT "${CMAKE_BINARY_DIR}/addon/inputstream.pushmpc")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_names.cmake")   # the names table (PM_<id>) for the configure_file templates
 configure_file(inputstream.pushmpc/addon.xml.in "${OUT}/addon.xml" @ONLY)
 if(TARGET pushmpc-nvvfx-selftest)
   set_target_properties(pushmpc-nvvfx-selftest PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${OUT}")
