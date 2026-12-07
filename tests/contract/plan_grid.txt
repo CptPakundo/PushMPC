@@ -682,12 +682,12 @@ rtx40/web1080/4k240/smo/1/c16 | NVIDIA VFG x5 q0 | RTX L2 s1 3840x2160 | NR 0 | 
 rtx40/web1080/4k240/smo/1/c8 | NVIDIA VFG x5 q0 | RTX L2 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 1
 rtx40/web1080/4k240/smo/3/c16 | NVIDIA VFG x5 q0 | RTX L3 s1 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 1
 rtx40/web1080/4k240/smo/3/c8 | NVIDIA VFG x5 q0 | RTX L3 s1 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 1
-rtx40/web1080/4k240vrr/vis/0/c16 | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/web1080/4k240vrr/vis/0/c8 | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/web1080/4k240vrr/vis/0/c16 | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rtx40/web1080/4k240vrr/vis/0/c8 | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
 rtx40/web1080/4k240vrr/vis/1/c16 | NVIDIA VFG x2 q2 | RTX L1 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 rtx40/web1080/4k240vrr/vis/1/c8 | NVIDIA VFG x2 q2 | RTX L1 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-rtx40/web1080/4k240vrr/vis/3/c16 | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/web1080/4k240vrr/vis/3/c8 | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
+rtx40/web1080/4k240vrr/vis/3/c16 | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
+rtx40/web1080/4k240vrr/vis/3/c8 | NVIDIA VFG x2 q2 | RTX L2 s1 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
 rtx40/web1080/4k240vrr/smo/0/c16 | NVIDIA VFG x9 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 0
 rtx40/web1080/4k240vrr/smo/0/c8 | NVIDIA VFG x8 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 1 s1 | HDR 0 | TM 0 | GF 1
 rtx40/web1080/4k240vrr/smo/1/c16 | NVIDIA VFG x8 q0 | RTX L2 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
@@ -780,8 +780,8 @@ rtx40/p60/4k240vrr/smo/3/c16 | NVIDIA VFG x3 q0 | RTX L1 s1 3840x2160 | NR 0 | D
 rtx40/p60/4k240vrr/smo/3/c8 | NVIDIA VFG x3 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k240hdr/vis/0/c16 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rtx40/p60/4k240hdr/vis/0/c8 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
-rtx40/p60/4k240hdr/vis/1/c16 | off | RTX L3 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
-rtx40/p60/4k240hdr/vis/1/c8 | off | RTX L3 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rtx40/p60/4k240hdr/vis/1/c16 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
+rtx40/p60/4k240hdr/vis/1/c8 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 1 itm | TM 0 | GF 0
 rtx40/p60/4k240hdr/vis/3/c16 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rtx40/p60/4k240hdr/vis/3/c8 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
 rtx40/p60/4k240hdr/smo/0/c16 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 1 itm | TM 0 | GF 0
@@ -816,8 +816,8 @@ rtx40/p60/1080p60/smo/3/c16 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 |
 rtx40/p60/1080p60/smo/3/c8 | off | off 1920x1080 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k120/vis/0/c16 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k120/vis/0/c8 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
-rtx40/p60/4k120/vis/1/c16 | off | RTX L3 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
-rtx40/p60/4k120/vis/1/c8 | off | RTX L3 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rtx40/p60/4k120/vis/1/c16 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
+rtx40/p60/4k120/vis/1/c8 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 1 s3 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k120/vis/3/c16 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k120/vis/3/c8 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0
 rtx40/p60/4k120/smo/0/c16 | NVIDIA VFG x2 q0 | RTX L1 s1 3840x2160 | NR 0 | DB 0 | HDR 0 | TM 0 | GF 0

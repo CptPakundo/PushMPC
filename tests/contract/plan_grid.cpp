@@ -90,13 +90,11 @@ std::string Line(const std::string& id, const Choice& r)
 
 // one invariant: violations over the grid, the first violating row
 struct Inv { const char* rule; int rows = 0; std::vector<std::string> bad; };
-// Violations found when this table was made, each a finding reported to the orchestrator (not a rule bent to fit): the
-// check wants exactly these rows, so a new violation fails and so does a fix (then the row leaves this list).
-//   r7.noStep: under Prefer visuals the deband guard ("it may never cost a frame generation step") tests the plain FG
-//   choice (chooseFg), not the Visuals VFG-High / VSR step-down path that picks the plan; there Auto's anime deband
-//   leaves 59.94 fps on the 4K 240 Hz HDR display with no frame generation where deband Off gets 2x (A2 finding 1).
-const std::map<std::string, std::vector<std::string>> kKnown = {
-    { "r7.noStep", { "rtx40/p60/4k240hdr/vis/1/c16 M 1 vs 2", "rtx40/p60/4k240hdr/vis/1/c8 M 1 vs 2" } } };
+// Known violations, each a finding reported to the orchestrator (never a rule bent to fit): the check wants exactly these
+// rows, so a new violation fails and so does a fix (then the row leaves this list). Empty since A2b: the two r7.noStep
+// rows (RTX 40, 59.94 fps drawn content, 4K 240 Hz HDR, Prefer visuals) came from Decide's deband and hold guards testing
+// the FG choice at RTX VSR level 4 while the Visuals VSR / VFG-tier step-down set the final plan; both now test planFg.
+const std::map<std::string, std::vector<std::string>> kKnown = {};
 struct Grid {
     std::map<std::string, Inv> inv;
     std::string text;
