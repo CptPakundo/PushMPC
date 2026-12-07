@@ -2,11 +2,8 @@
 // no NVAPI, no registry. Each CHECK carries its row's label as the comment above it.
 #include "logic_test.h"
 #include "../../logic/vrr/policy.h"
-#include <cstdio>
 #include <list>
 #include <map>
-#include <format>
-#include <cwchar>
 #include <iterator>
 
 using namespace pm::vrr;
@@ -51,7 +48,6 @@ void MovedRows(logic_test::Counts& lt_counts_)
         using vrr::NvPlanKind;
         const vrr::Player& hcRow = *vrr::FindById(L"mpc-hc");
         auto facts = [](bool found, bool pre, std::vector<std::wstring> apps, bool glob = false) { vrr::NvProfileFacts f; f.found = found; f.predefined = pre; f.apps = std::move(apps); f.isGlobalOrBase = glob; f.profileName = L"P"; return f; };
-        auto name = [](NvPlanKind k) { return k == NvPlanKind::UseOwn ? L"use" : k == NvPlanKind::CreateOwn ? L"create" : k == NvPlanKind::WriteIntoNvidia ? L"into-nvidia" : k == NvPlanKind::Refuse ? L"refuse" : L"other"; };
         const NvPlanKind own = vrr::PlanNv(hcRow, facts(true, false, { L"MPC-HC64.EXE" }), L"").kind, path = vrr::PlanNv(hcRow, facts(true, false, { L"C:\\Players\\mpc-hc64.exe" }), L"").kind;
         const NvPlanKind none = vrr::PlanNv(hcRow, facts(false, false, {}), L"").kind, pre = vrr::PlanNv(hcRow, facts(true, true, { hc }), L"").kind;
         const NvPlanKind shared = vrr::PlanNv(hcRow, facts(true, false, { hc, L"mpc-hc.exe" }), L"").kind, other = vrr::PlanNv(hcRow, facts(true, false, { L"xmpc-hc64.exe" }), L"").kind;
@@ -72,7 +68,6 @@ void MovedRows(logic_test::Counts& lt_counts_)
         // ---- VRR-R1: the shared VRR model (pm::vrr, pure; fakes for every driver fact) ----
         {
             using namespace pm::vrr;
-            auto tn = [](Tri t) { return t == Tri::Yes ? L"yes" : t == Tri::No ? L"no" : L"unknown"; };
             // 1 capability alone never counts
             const VrrView capOnly = Make(Backend::NvDrs, Tri::Yes, Tri::No, Tri::Yes, L""), capUnk = Make(Backend::NvDrs, Tri::Yes, Tri::Unknown, Tri::Yes, L"");
             // VRR-R1 core: capable but not on -> active no; on unknown -> unknown; neither counts for Auto
