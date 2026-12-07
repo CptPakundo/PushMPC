@@ -5056,7 +5056,6 @@ int main()
     int vrrFails = 0;
     {
         auto check = [&](bool ok, const wchar_t* what, const std::wstring& detail = L"") { wprintf(L"  %-74ls [%ls]%ls%ls\n", what, ok ? L"PASS" : L"FAIL", detail.empty() ? L"" : L"  ", detail.c_str()); vrrFails += ok ? 0 : 1; };
-        using nvplan::Restore;
         const std::wstring hc = L"mpc-hc64.exe";
         // R1b: the user chose "Use NVIDIA's profile" (12-07): NVIDIA's own profile is now written (two values, exact restore)
         using vrr::NvPlanKind;
@@ -5077,11 +5076,6 @@ int main()
         const NvPlanKind preBlind = vrr::PlanNv(hcRow, facts(true, false, { hc, L"vlc.exe" }), L"").kind, preFlag = vrr::PlanNv(hcRow, facts(true, true, { hc, L"vlc.exe" }), L"").kind;
         check(preBlind == NvPlanKind::Refuse && preFlag == NvPlanKind::WriteIntoNvidia, L"VRR2 apply sensitivity: the predefined flag alone decides that row (no flag: refused)",
               std::format(L"{} / {}", name(preBlind), name(preFlag)));
-        auto rn = [](Restore r) { return r == Restore::DeleteProfile ? L"delete" : r == Restore::KeepProfileRemoveOurs ? L"keep" : L"values"; };
-        const Restore r0 = nvplan::RestorePlan(true, 0, 1), r1 = nvplan::RestorePlan(true, 1, 1), r2 = nvplan::RestorePlan(true, 0, 2), r3 = nvplan::RestorePlan(false, 0, 1);
-        check(r0 == Restore::DeleteProfile && r1 == Restore::KeepProfileRemoveOurs && r2 == Restore::KeepProfileRemoveOurs && r3 == Restore::RestoreValues,
-              L"VRR2 restore: our profile deleted only while it holds just our values; gained settings/programs: kept",
-              std::format(L"only ours {} +setting {} +program {} not ours {}", rn(r0), rn(r1), rn(r2), rn(r3)));
         const std::wstring vOk = nvplan::VerifyNote(hc, 2, 2, 1, 1, 1, 1), vGlob = nvplan::VerifyNote(hc, 2, 2, 1, 1, 2, 1), vApp = nvplan::VerifyNote(hc, 1, 2, -1, -1, -1, -1);
         check(vOk.empty() && vGlob.find(L"global profile changed") != std::wstring::npos && vApp.find(L"read back 1 / 2") != std::wstring::npos,
               L"VRR2 verify: 2/2 read back and global unchanged = clean; a global change or a wrong value is reported",
@@ -5329,7 +5323,7 @@ int main()
         }
         wprintf(L"  VRR2: %d failed\n", vrrFails);
         // info only: every DRS entry point the writer needs resolves on this machine (pointers only, no session, no write)
-        wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls; restore-default (id unverified): %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)",
+        wprintf(L"  VRR2 info: NVAPI DRS entry points for the G-SYNC writer resolved: %ls; restore-default (id from the NVAPI SDK): %ls\n", nvp::Load().ok() ? L"all" : L"NOT all (or no NVIDIA driver)",
                 nvp::Load().restoreDefault ? L"resolved" : L"missing");
     }
     Display real = QueryDisplay(PlayerWindow());

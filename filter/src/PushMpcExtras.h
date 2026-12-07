@@ -37,7 +37,6 @@ inline constexpr uint32_t kNvVrrMode = 0x1194F158, kNvVrrRequest = 0x1094F1F7;
 inline const wchar_t* const kNvPlayers[] = { L"mpc-hc64.exe", L"mpc-be64.exe", L"PotPlayerMini64.exe", L"mpv.exe", L"mpvnet.exe", L"vlc.exe" };
 // the decisions, without NVAPI (auto_test checks them)
 namespace nvplan {
-enum class Restore { DeleteProfile, KeepProfileRemoveOurs, RestoreValues };
 // an application entry names this exe: the bare name or a path ending in \exe (case-insensitive)
 inline bool AppIsExe(const std::wstring& app, const std::wstring& exe)
 {
@@ -45,12 +44,6 @@ inline bool AppIsExe(const std::wstring& app, const std::wstring& exe)
     const size_t at = app.size() - exe.size();
     if (_wcsicmp(app.c_str() + at, exe.c_str()) != 0) return false;
     return at == 0 || app[at - 1] == L'\\' || app[at - 1] == L'/';
-}
-// created: the profile is ours; others: its settings besides our two; apps: the programs it lists now
-inline Restore RestorePlan(bool created, uint32_t others, uint32_t apps)
-{
-    if (!created) return Restore::RestoreValues;
-    return others == 0 && apps <= 1 ? Restore::DeleteProfile : Restore::KeepProfileRemoveOurs;
 }
 // after the save: the player's values read back, the global values before and after (-1: none); empty = as meant
 inline std::wstring VerifyNote(const std::wstring& exe, int mode, int request, int globModeBefore, int globReqBefore, int globModeAfter, int globReqAfter)
@@ -175,8 +168,8 @@ struct Api {
     Fn0 create = nullptr; Fn1 load = nullptr, save = nullptr, destroy = nullptr; FnFind find = nullptr; FnGet get = nullptr; FnSet set = nullptr;
     FnDelSetting delSetting = nullptr; FnCreateProfile createProfile = nullptr; FnCreateApp createApp = nullptr; FnDelProfile delProfile = nullptr;
     FnInfo info = nullptr; FnEnumApps enumApps = nullptr; FnGlobal global = nullptr, base = nullptr;
-    // optional, NOT in ok(): NvAPI_DRS_RestoreProfileDefaultSetting; its id 0x53F0381E is from recall, NOT verified from a
-    // source (when missing, restore sets NVIDIA's recorded value instead)
+    // optional, NOT in ok(): NvAPI_DRS_RestoreProfileDefaultSetting, id 0x53F0381E as in NVIDIA's NVAPI SDK nvapi_interface.h
+    // (when missing, restore sets NVIDIA's recorded value instead)
     FnDelSetting restoreDefault = nullptr;
     bool ok() const { return create && load && save && destroy && find && get && set && delSetting && createProfile && createApp && delProfile && info && enumApps && global; }
 };
