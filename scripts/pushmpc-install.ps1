@@ -1439,10 +1439,10 @@ function Invoke-Stage {
                  'runtime-package-nvidia' = $Packages.NVIDIA.Url; 'runtime-sha256-nvidia' = $Packages.NVIDIA.Sha256
                  'runtime-package-amd' = $Packages.AMD.Url; 'runtime-sha256-amd' = $Packages.AMD.Sha256
                  'runtime-subset' = $Runtime.Subset; abi = '3'; nvof = $(if ($nvof) { '1' } else { '0' }) }
-    # the PushFPS layer inside the engine (the status box names it): engine-pin.json's pushfpsVersion, never a constant
+    # the PushFPS layer inside the engine (the status box names it): engine-pin.json's pushfpsLayer.tag without its "v", never a constant
     $pinFile = Join-Path $here 'engine-pin.json'
     if (Test-Path -LiteralPath $pinFile) {
-        $pfv = [string](Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).pushfpsVersion
+        $pfv = ([string](Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json).pushfpsLayer.tag) -replace '^v', ''
         if ($pfv) { $coreKv['pushfps-layer'] = $pfv }
     }
     Write-Manifest $c $coreKv

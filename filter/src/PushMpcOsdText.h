@@ -248,7 +248,7 @@ inline std::wstring FitOsdLine(const std::vector<OsdSeg>& segs, const std::funct
     return {};
 }
 
-// why a switch happened, in plain words (one per path in the filter's Auto loop; auto_test pins each)
+// why a switch happened, in plain words (one per path in the filter's Auto loop; AutoWhyOf names it, the osd contract module pins each)
 // (P814b: Display split into Battery / Mains / Vrr; DeliveryCheck and PlaybackRate are their own paths; Content fires when the
 // picture's measurement settles)
 enum class OsdWhy { None = 0, Setting, Display, SourceRate, GpuOver, GpuRoom, GpuCost, Content, HeldArmed, HeldDisarmed, HeldGrew, Open,

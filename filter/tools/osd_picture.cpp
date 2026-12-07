@@ -314,7 +314,10 @@ int wmain(int argc, wchar_t** argv)
         std::ifstream pf(PM_ENGINE_PIN, std::ios::binary); std::stringstream ss; ss << pf.rdbuf();
         pm::JValue pin; std::string err;
         if (pm::JsonParse(ss.str(), pin, err)) {
-            const std::string en = pin.str("engineName"), pv = pin.str("pushfpsVersion");
+            // the PushFPS layer's version = pushfpsLayer.tag without its "v" (as scripts/pushmpc-install.ps1 writes pushfps-layer=)
+            const JValue* pl = pin.get("pushfpsLayer");
+            std::string pv = pl ? pl->str("tag") : std::string(); if (pv.starts_with("v")) pv.erase(0, 1);
+            const std::string en = pin.str("engineName");
             ver.engine.assign(en.begin(), en.end()); ver.pushfpsLayer.assign(pv.begin(), pv.end());
         } else wprintf(L"engine-pin.json not read (%hs): the engine shows no version\n", err.c_str());
     }

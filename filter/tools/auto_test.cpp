@@ -8,8 +8,6 @@
 #include "../src/PushMpcNrWire.h"   // W3: the filter's NR wiring rows
 #include <atomic>
 #include "../src/PushMpcPacing.h"
-#include "../src/PushMpcOsdText.h"   // P814: the on-screen status text rows
-#include "../src/PushMpcOsdGraph.h"  // P875: the status-box graph data model
 #include "../../pushmpc/include/pushmpc/unlocks.h"
 #include "../../pushmpc/include/pushmpc/dlssg_route.h"
 #include "../../pushmpc/include/pushmpc/cold_groups.h"
