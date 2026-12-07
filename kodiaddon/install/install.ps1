@@ -60,14 +60,14 @@ public static extern int Close(System.IntPtr db);
 
 function Enable-InDb($h) {
     $db = Get-ChildItem -Path "$h\userdata\Database" -Filter 'Addons*.db' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
-    if (-not $db) { Say "${h}: Kodi has not run yet; it asks to enable PushMPC on its first start (Add-ons > My add-ons)"; return }
+    if (-not $db) { Say "${h}: Kodi has not run yet; it asks to enable $($PmNames.kProductName) on its first start (Add-ons > My add-ons)"; return }
     $p = [IntPtr]::Zero; $e = [IntPtr]::Zero
-    if ([PushMpc.Sqlite]::Open($db.FullName, [ref]$p) -ne 0) { Say "${h}: cannot open $($db.Name); enable PushMPC in Kodi"; return }
+    if ([PushMpc.Sqlite]::Open($db.FullName, [ref]$p) -ne 0) { Say "${h}: cannot open $($db.Name); enable $($PmNames.kProductName) in Kodi"; return }
     $sql = "INSERT OR IGNORE INTO installed (addonID, enabled, installDate, origin, disabledReason) VALUES ('$Id', 1, datetime('now'), '', 0); " +
            "UPDATE installed SET enabled=1, disabledReason=0 WHERE addonID='$Id';"
     $rc = [PushMpc.Sqlite]::Exec($p, [Text.Encoding]::UTF8.GetBytes($sql + [char]0), [IntPtr]::Zero, [IntPtr]::Zero, [ref]$e)
     [void][PushMpc.Sqlite]::Close($p)
-    if ($rc -eq 0) { Say "${h}: enabled" } else { Say "${h}: could not enable (sqlite $rc); enable PushMPC in Kodi" }
+    if ($rc -eq 0) { Say "${h}: enabled" } else { Say "${h}: could not enable (sqlite $rc); enable $($PmNames.kProductName) in Kodi" }
 }
 
 function Read-Marker { if (Test-Path $marker) { return @(Get-Content $marker | Where-Object { $_ }) } return @() }
