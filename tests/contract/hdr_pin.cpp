@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "../../logic/hdr/profile_pin.h"
+#include "../../platform/display/hdr_profile.h"
 
 using namespace pm::hdr;
 
@@ -40,12 +41,15 @@ LOGIC_MODULE(hdr_pin)
 
     // ---- identity from an EDID base block: maker "ABC" = 1,2,3 packed; product 0x1234; serial 4242; name + serial text ----
     { std::vector<uint8_t> e(128, 0);
+      for (int i = 1; i < 7; ++i) e[i] = 0xff;
       e[8] = (1 << 2) | (2 >> 3); e[9] = uint8_t((2 << 5) | 3); e[10] = 0x34; e[11] = 0x12; e[12] = 0x92; e[13] = 0x10;
       auto desc = [&](int d, uint8_t tag, const char* t) { e[d + 3] = tag; size_t i = 0; for (; t[i]; ++i) e[d + 5 + i] = uint8_t(t[i]); if (i < 13) e[d + 5 + i] = 0x0A; };
       desc(72, 0xFC, "Screen X"); desc(90, 0xFF, "SN-77");
-      const ScreenId id = ParseScreenId(e.data(), e.size());
+      unsigned sum = 0; for (int i = 0; i < 127; ++i) sum += e[i]; e[127] = uint8_t(256 - (sum & 0xff));
+      const EdidCaps c = ParseEdid(e.data(), e.size()); const ScreenId& id = c.id;
+      CHECK(c.valid); CHECK_EQ(c.hash, Fnv1a64(e.data(), e.size()));   // the watcher's record hash: still the whole buffer
       CHECK_EQ(id.maker, std::string("ABC")); CHECK_EQ(id.product, 0x1234); CHECK_EQ(id.serial, 4242u);
-      CHECK_EQ(id.name, std::string("Screen X")); CHECK_EQ(id.serialText, std::string("SN-77")); CHECK(ParseScreenId(e.data(), 100).maker.empty()); }
+      CHECK_EQ(id.name, std::string("Screen X")); CHECK_EQ(id.serialText, std::string("SN-77")); CHECK(ParseEdid(e.data(), 100).id.maker.empty()); e[127] ^= 1; CHECK(ParseEdid(e.data(), e.size()).id.maker.empty()); }
 
     // ---- identity: monitor (serial string), TV with two product codes and a fixed dummy binary serial ----
     const ScreenId mon{ "AAA", "Monitor A", "SN-0001", 0, 0x1111 };
@@ -106,18 +110,35 @@ LOGIC_MODULE(hdr_pin)
     CHECK(DecidePin(PinMode::Everywhere, PinEvent::PlayerStart, sdrPick, profiles, live(mon, "")).from == NumbersFrom::Os);
 }
 
-// Read-only: the stored luminance of every profile in a folder (a local cross-check of real calibration profiles).
-//   logic_test --tool hdr_profile_lum <folder>
+// Read-only: the stored luminance of every profile in a folder (default: the Windows colour folder), then per live
+// screen its identity, clone flag, association scope and the stored peak of its current HDR default (no file names).
+//   logic_test --tool hdr_profile_lum [folder]
 LOGIC_TOOL(hdr_profile_lum)
 {
-    if (argc < 1) { std::printf("usage: --tool hdr_profile_lum <folder>\n"); return 2; }
+    std::filesystem::path dir = argc >= 1 ? std::filesystem::path(argv[0]) : std::filesystem::path();
+#ifdef _WIN32
+    wchar_t sys[MAX_PATH] = {};
+    if (dir.empty() && GetSystemDirectoryW(sys, MAX_PATH)) dir = std::filesystem::path(sys) / "spool" / "drivers" / "color";
+#endif
+    auto lum = [](const std::filesystem::path& f) { std::ifstream in(f, std::ios::binary); const std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), {}); return ParseProfileLum(b.data(), b.size()); };
     std::error_code ec;
-    for (const auto& f : std::filesystem::directory_iterator(argv[0], ec)) {
+    for (const auto& f : std::filesystem::directory_iterator(dir, ec)) {
         if (!f.is_regular_file()) continue;
-        std::ifstream in(f.path(), std::ios::binary);
-        const std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), {});
-        const ProfileLum l = ParseProfileLum(b.data(), b.size());
+        const ProfileLum l = lum(f.path());
         if (l.mhc2) std::printf("%s: peak %.1f min %.4f lumi %.1f\n", f.path().filename().string().c_str(), l.peakNits, l.minNits, l.lumiNits);
     }
+#ifdef _WIN32
+    for (const auto& a : ReadActiveDisplays()) {
+        const HdrDefault d = ReadHdrDefault(a);
+        const auto& id = a.record.edid.id;
+        std::string def = "none";
+        if (!d.osDefault.empty()) {
+            const ProfileLum l = lum(dir / d.osDefault);
+            char t[64]; std::snprintf(t, sizeof(t), l.mhc2 ? "MHC2 peak %.0f" : "set, no MHC2", l.peakNits); def = t;
+        }
+        std::printf("screen %s / %s / serial %s (%u): edid %d clone %d api %d scope %s default %s\n", id.maker.c_str(), id.name.c_str(),
+            id.serialText.empty() ? "-" : "text", id.serial ? 1u : 0u, a.record.edidRead, a.clone, d.api, d.userScope ? "user" : "system/unknown", def.c_str());
+    }
+#endif
     return ec ? 1 : 0;
 }

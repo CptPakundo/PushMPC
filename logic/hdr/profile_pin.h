@@ -1,5 +1,5 @@
 // HDR calibration profile pin (HDRPIN design: one confirmed calibration profile per physical screen). Pure code: no
-// Windows, no I/O. The hosts pass in the live screens (identity from the EDID, the OS's current HDR default, scope,
+// Windows, no I/O. The hosts pass in the live screens (identity from ParseEdid, the OS's current HDR default, scope,
 // clone flag), the user's confirmed pairings and the installed profiles' stored luminance (MHC2 parse below); the rule
 // returns what to do with the OS default and which peak/min PushMPC's own tone mapping uses.
 // Guards (HDRPIN-2 critic, all inputs here): never write before the user confirmed a pick for that screen; a newer
@@ -10,19 +10,13 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include "tier.h"
 #include <string>
 #include <vector>
 
 namespace pm::hdr {
 
 // ---- screen identity: an alias set per physical screen ------------------------------------------------------------
-struct ScreenId {                  // from the EDID base block (ParseScreenId)
-    std::string maker;             // 3-letter PnP id
-    std::string name;              // monitor name descriptor
-    std::string serialText;        // serial string descriptor ("" = none)
-    uint32_t serial = 0;           // binary serial (some screens report a fixed dummy value)
-    uint16_t product = 0;          // product code: loose (one screen can report two codes), never required to match
-};
 inline bool SameText(const std::string& a, const std::string& b)
 {
     if (a.size() != b.size()) return false;
@@ -41,25 +35,6 @@ inline bool SameScreen(const ScreenId& a, const ScreenId& b)
     if (a.maker.empty() || a.maker != b.maker || !SameText(a.name, b.name)) return false;
     const bool serialOk = !a.serialText.empty() && !b.serialText.empty() ? a.serialText == b.serialText : a.serial == b.serial;
     return serialOk && (!a.name.empty() || a.product == b.product);
-}
-
-// Identity fields of an EDID base block (bytes 8-17 and the 18-byte descriptors at 54/72/90/108). Bounds-checked.
-inline ScreenId ParseScreenId(const uint8_t* b, size_t n)
-{
-    ScreenId id;
-    if (!b || n < 128) return id;
-    const unsigned m = unsigned(b[8]) << 8 | b[9];
-    for (int sh : { 10, 5, 0 }) { const unsigned c = (m >> sh) & 31; if (c >= 1 && c <= 26) id.maker += char('A' + c - 1); }
-    id.product = uint16_t(b[10] | b[11] << 8);
-    id.serial = uint32_t(b[12]) | uint32_t(b[13]) << 8 | uint32_t(b[14]) << 16 | uint32_t(b[15]) << 24;
-    for (int d = 54; d <= 108; d += 18) {
-        if (b[d] || b[d + 1] || (b[d + 3] != 0xFC && b[d + 3] != 0xFF)) continue;
-        std::string t;
-        for (int i = 5; i < 18 && b[d + i] != 0x0A; ++i) t += char(b[d + i] >= 32 && b[d + i] < 127 ? b[d + i] : '?');
-        while (!t.empty() && t.back() == ' ') t.pop_back();
-        (b[d + 3] == 0xFC ? id.name : id.serialText) = t;
-    }
-    return id;
 }
 
 // ---- inputs -------------------------------------------------------------------------------------------------------

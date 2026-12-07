@@ -23,6 +23,9 @@ struct ActiveDisplay {
     TierRecord record;
     std::vector<uint8_t> edid;     // raw bytes (never logged; local dumps only)
     std::string how;               // read path / failure step
+    LUID adapter = {};             // target adapter + source id: the mscms colour association key (hdr_profile.h)
+    uint32_t sourceId = 0;
+    bool clone = false;            // another active path shows the same source
 };
 
 namespace detail {
@@ -70,6 +73,10 @@ inline std::vector<ActiveDisplay> ReadActiveDisplays()
         ActiveDisplay a;
         char k[64]; std::snprintf(k, sizeof(k), "%08lx%08lx:%u", (unsigned long)t.adapterId.HighPart, (unsigned long)t.adapterId.LowPart, t.id);
         a.record.key = k;
+        a.adapter = t.adapterId; a.sourceId = paths[i].sourceInfo.id;
+        for (UINT32 j = 0; j < np; ++j)
+            a.clone |= j != i && paths[j].sourceInfo.id == a.sourceId && paths[j].sourceInfo.adapterId.LowPart == paths[i].sourceInfo.adapterId.LowPart
+                && paths[j].sourceInfo.adapterId.HighPart == paths[i].sourceInfo.adapterId.HighPart;
         bool dup = false;
         for (const auto& o : out) dup |= o.record.key == a.record.key;
         if (dup) continue;
