@@ -134,7 +134,8 @@ target_compile_options(late_reload_host PRIVATE /W3 /EHsc /O2 /utf-8)
 target_link_libraries(late_reload_host PRIVATE strmiids ole32 user32 advapi32 shell32)
 
 # Offscreen host for test runs on real files (tools/sink_host.cpp): the build's filter (no registration) into a sink
-# renderer of its own that draws nothing and opens no window; with a side trace file it records the filter's side data
+# renderer of its own that draws nothing and opens no window; with a side trace file it records the filter's side data.
+# Run it only through tools/sink_host_run.ps1 (backs up and puts back the registry key and the filter's logs folder).
 add_executable(sink_host tools/sink_host.cpp)
 set_target_properties(sink_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
 target_include_directories(sink_host PRIVATE "${PUSHMPC_MPCVR_DIR}/Include")
