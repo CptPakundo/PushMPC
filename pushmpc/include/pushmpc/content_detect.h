@@ -433,8 +433,10 @@ public:
         // decision), no decision; the first moving window after a still stretch is judged as after a cut (fresh).
         // Also still: almost no cell changes and most frames of the last 6 s repeats (a very slow fade or creep on a
         // title card makes few exact repeats per window, yet the 6 s repeat share alone read it as held drawings and
-        // decided a live-action opening "drawn" for a few seconds; the 6 s share restarts after each still window)
-        s.still = x[fActive] < kStillActive && (x[fDup] >= kStillDup || x[fDup6] >= 0.5f);
+        // decided a live-action opening "drawn" for a few seconds; the 6 s share restarts after each still window).
+        // That 6 s clause only while the class is not drawn (measuring or not drawn): on drawn anime, quiet held shots
+        // keep adding their drawn evidence (with the clause they were skipped and an anime episode flipped to "not drawn")
+        s.still = x[fActive] < kStillActive && (x[fDup] >= kStillDup || (s.cls != kDrawn && x[fDup6] >= 0.5f));
         if (s.still) {
             ++s.stillWindows; m_afterStill = true; m_stillEnd = pts;   // the next windows' features start after it
             if (cut < 0) m_cutPending = false;
