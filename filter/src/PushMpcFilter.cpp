@@ -6771,7 +6771,21 @@ void CPushMpcFilter::LearnCosts()
         if (x > 0.1 && x < 10 && um == pm::Upscaler::IntelVsr) { if (!c.learnedIvsr) c.ivsrScale = x; else ema(c.ivsrScale, x); c.learnedIvsr = true; m_sessionLearned[L"IvsrScale"] = c.ivsrScale; }
         if (x > 0.1 && x < 10 && um == pm::Upscaler::Xess) { if (!c.learnedXess) c.xessScale = x; else ema(c.xessScale, x); c.learnedXess = true; m_sessionLearned[L"XessScale"] = c.xessScale; }
     }
-    if (nr.size() >= 48) { const double x = p95(nr); if (!c.learnedNr) c.nrMs = x; else ema(c.nrMs, x); c.learnedNr = true; m_sessionLearned[L"NrMs"] = c.nrMs; }
+    // W4c: NR per processed megapixel at the running graph's work size (source size through the engine's size policy) and
+    // temporal flag (the preset dials, else the engine defaults Realtime / off); "NrMs" only from a 1080p-class temporal-off graph
+    if (nr.size() >= 48) {
+        const pm::Source src = SourceInfo();
+        const bool dials = (a.extMask & PUSHCORE_EXT_NR_DIALS) != 0;
+        const double mpx = pm::NrWorkMpx(src.w, src.h, dials ? int(a.nrSize) : pm::kNrSizeRealtime);
+        const int cls = pm::NrCostClass(mpx), t = dials && a.nrTemporal ? 1 : 0;
+        const double ms = p95(nr);
+        if (mpx > 0) {
+            const double x = ms / mpx;
+            if (!c.nrLearnedAt[cls][t]) c.nrPerMpx[cls][t] = x; else ema(c.nrPerMpx[cls][t], x);
+            c.nrLearnedAt[cls][t] = true; m_sessionLearned[pm::NrCostSlotName(cls, t != 0)] = c.nrPerMpx[cls][t];
+        }
+        if (cls == 0 && !t) { if (!c.learnedNr) c.nrMs = ms; else ema(c.nrMs, ms); c.learnedNr = true; m_sessionLearned[L"NrMs"] = c.nrMs; }
+    }
     // the anime upscaler: its GPU stage time per input megapixel on this card (p95 of the graph's `sr` timestamps, the
     // same samples RTX VSR learns from), per model. P324: no longer PushCoreStats.animeSrMs, the last frame's CPU wall
     // time, which counted the time the graph thread sat blocked (P322: about 30 ms of wall time against 6.5 ms of GPU)

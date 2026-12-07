@@ -446,6 +446,10 @@ struct Costs {
     double base4k = 0.45;                           // colour, conversion, upload (whole graph minus stages)
     double signs4k = kSignsMs4k;                    // the sign hold (the subtitle pass over the whole picture) at 4K: prior, then measured (LearnRest)
     double nrMs = 4.0;                             // Neural Rendering p95 (prior; per family below until measured)
+    // W4c: NR measured per processed megapixel, by work-size class (kNrCostClassMpx) and temporal flag ([class][temporal]);
+    // the old learned "NrMs" counts as the 1080p temporal-off class (NrPlanMs)
+    double nrPerMpx[4][2] = {};
+    bool nrLearnedAt[4][2] = {};
     double hdr4k = 2.0;                             // RTX Video HDR at 4K (prior)
     double itm4k = 0.2;                             // PushMPC's inverse tone map in the filter (estimate)
     // The renderer's work per SHOWN frame at 4K (MPC Video Renderer, RTX 5090), seen as the extra VFG batch time at 10x in
@@ -665,6 +669,59 @@ inline UpscaleTarget ResolvedTarget(UpscaleTarget t, const Display& d)
 }
 
 inline double Pix(UINT w, UINT h) { return double(w) * double(h) / (3840.0 * 2160.0); }
+
+// W4c: Neural Rendering's learned cost by the size it works at and its temporal flag.
+// The engine's NR work size (veyra pipeline::ResolutionPlan, read in the PushFPS 4.5.4 headers): size Native = the NR input;
+// Realtime (the engine default: Custom and an older core) / Auto / P480..P1440 fit it into a 16:9 box of that height, never
+// enlarged. The input counted here is the SOURCE size (as W4a). Not settled: the engine runs NR after SR unless NR-before-SR
+// is set (its lowLatency or a node order; pushcore passes a node order from its options, unread), so with SR enlarging the
+// real NR input may be the SR output. Recording and planning both use this function, so one configuration round-trips exactly.
+inline constexpr int kNrSizeRealtime = 0;
+inline constexpr int kNrCostClasses = 4;
+inline constexpr double kNrCostClassMpx[kNrCostClasses] = { 1920.0 * 1080 / 1e6, 2560.0 * 1440 / 1e6, 3840.0 * 2160 / 1e6, 7680.0 * 4320 / 1e6 };
+inline constexpr int kNrCostClassH[kNrCostClasses] = { 1080, 1440, 2160, 4320 };
+static_assert(sizeof(Costs{}.nrPerMpx) / sizeof(Costs{}.nrPerMpx[0]) == kNrCostClasses, "Costs.nrPerMpx: one row per class");
+inline double NrWorkMpx(double w, double h, int size)
+{
+    if (w <= 0 || h <= 0) return 0;
+    const int lim = size == kNrSizeRealtime || size == 6 ? 1080 : size == 2 ? 480 : size == 3 ? 720 : size == 4 ? 900 : size == 5 ? 1440 : 0;
+    if (lim > 0) {
+        const double fit = std::min({ 1.0, lim * 16.0 / 9.0 / w, lim / h });
+        if (fit < 1.0) { w = double(std::max(1u, uint32_t(w * fit) & ~1u)); h = double(std::max(1u, uint32_t(h * fit) & ~1u)); }
+    }
+    return w * h / 1e6;
+}
+// the work-size class: the nearest representative by pixel ratio
+inline int NrCostClass(double mpx)
+{
+    int best = 0; double bd = 1e30;
+    for (int i = 0; i < kNrCostClasses; ++i) { const double d = std::abs(std::log(std::max(1e-6, mpx) / kNrCostClassMpx[i])); if (d < bd) { bd = d; best = i; } }
+    return best;
+}
+inline std::wstring NrCostSlotName(int cls, bool temporal) { return std::format(L"NrMpx-{}-t{}", kNrCostClassH[cls], temporal ? 1 : 0); }
+// The learned NR ms for a plan at `mpx` work megapixels: the same class + temporal flag -> its per-Mpx value x mpx; else the
+// nearest measured class of the same flag, scaled by pixels but never below that class's own ms; else the other flag the same way.
+// Temporal on with only temporal-off measurements: NOT MODELLED (no factor): the temporal-off number, so the temporal pass's own
+// cost is under-counted until a temporal-on graph is measured. The reverse (only temporal-on measured) over-counts. The old
+// "NrMs" (one ms value, recorded without size / temporal) counts as the 1080p temporal-off class at 1920x1080 when that class has
+// no new value (the old route's Realtime size fit; a smaller source then was smaller work: unknowable, taken as 1080p).
+// false: nothing learned (the caller uses the priors).
+inline bool NrPlanMs(const Costs& c, double mpx, bool temporal, double& out)
+{
+    double per[kNrCostClasses][2]; bool has[kNrCostClasses][2];
+    for (int i = 0; i < kNrCostClasses; ++i) for (int t = 0; t < 2; ++t) { per[i][t] = c.nrPerMpx[i][t]; has[i][t] = c.nrLearnedAt[i][t] && c.nrPerMpx[i][t] > 0; }
+    if (!has[0][0] && c.learnedNr && c.nrMs > 0) { per[0][0] = c.nrMs / kNrCostClassMpx[0]; has[0][0] = true; }
+    const int want = NrCostClass(mpx);
+    for (int pass = 0; pass < 2; ++pass) {
+        const int t = (pass == 0) == temporal ? 1 : 0;
+        if (has[want][t]) { out = per[want][t] * mpx; return true; }
+        int best = -1; double bd = 1e30;
+        for (int i = 0; i < kNrCostClasses; ++i)
+            if (has[i][t]) { const double d = std::abs(std::log(kNrCostClassMpx[i] / kNrCostClassMpx[want])); if (d < bd) { bd = d; best = i; } }
+        if (best >= 0) { out = std::max(per[best][t] * mpx, per[best][t] * kNrCostClassMpx[best]); return true; }
+    }
+    return false;
+}
 inline double VsrCost(const Costs& c, int level, bool ar, double pix, int family = 0, Upscaler method = Upscaler::Rtx)
 {
     if (level < 1) return 0;
@@ -1242,7 +1299,8 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     double debandMs = deband ? DebandCost(c, r.debandStrength, src.w, src.h) : 0.0;
 
     // NR cost by family until measured (heavy on RTX 30 and on the RX 7000 worker)
-    double nrPrior = c.learnedNr ? c.nrMs : g.family == kRtx50 ? c.nrMs : g.family == kRtx40 ? c.nrMs * 1.5 : g.family == kRtx30 ? c.nrMs * 4
+    // (W4c: a learned cost replaces it below, NrPlanMs, at the plan's NR work size and temporal flag)
+    double nrPrior = g.family == kRtx50 ? c.nrMs : g.family == kRtx40 ? c.nrMs * 1.5 : g.family == kRtx30 ? c.nrMs * 4
                          : g.family == kRdna4 ? 6.0 * 1.2 : g.family == kRdna3 ? 30.0 : c.nrMs * 4;
     double holdMs = 0;        // the sign hold while it is on (per source frame; below)
     double linePerGenMs = 0;  // line-art protection while it is on: it composes on every generated frame (below)
@@ -1452,8 +1510,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // (learnedNr), an Auto preset that runs at the source's own size on a core that takes the dials counts the prior scaled by
     // the source's pixels over 1080p, never below the prior: so the first plan does not over-commit frame generation and step
     // down later. Custom and an older core's default look keep the prior (their conditions match it). Temporal is not modelled.
-    if (nr && r.nrAuto && r.nrCoreDials && !c.learnedNr && r.nrDials.size == kNrSizeNative)
-        nrPrior *= std::max(1.0, double(src.w) * double(src.h) / (1920.0 * 1080.0));
+    // W4c: the NR work size and temporal flag this plan runs (an Auto preset on a dials core: its size / temporal; Custom and an
+    // older core: the engine default, Realtime, temporal off). A learned cost (any size / flag, NrPlanMs) replaces the prior; with
+    // none, W4a's rule: the prior x work pixels over 1080p, never below it (Realtime never exceeds 1080p: x1 as before).
+    const bool nrDialsRun = nr && r.nrAuto && r.nrCoreDials;
+    const double nrWorkMpx = NrWorkMpx(src.w, src.h, nrDialsRun ? r.nrDials.size : kNrSizeRealtime);
+    if (double learnedNrMs = 0; nr && NrPlanMs(c, nrWorkMpx, nrDialsRun && r.nrDials.temporal, learnedNrMs)) nrPrior = learnedNrMs;
+    else if (nr) nrPrior *= std::max(1.0, nrWorkMpx / kNrCostClassMpx[0]);
     r.nrCountedMs = nr ? nrPrior : 0.0;
     Pick fg = chooseFg(baseCost(nr));
     // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,

@@ -1649,12 +1649,32 @@ int main()
                 const Choice w1 = Decide(na, low1080, d60, {}, Family(kRtx30, L"RTX 3060"));
                 const double base1 = n1.nrCountedMs;
                 check(base1 > 0 && n4.nr && std::abs(n4.nrCountedMs - 4.0 * base1) < 1e-9 && std::abs(n7.nrCountedMs - base1) < 1e-9 &&
-                      o4.nr && std::abs(o4.nrCountedMs - base1) < 1e-9 && c4.nr && std::abs(c4.nrCountedMs - base1) < 1e-9 && l4.nr && std::abs(l4.nrCountedMs - 5.0) < 1e-9 &&
+                      o4.nr && std::abs(o4.nrCountedMs - base1) < 1e-9 && c4.nr && std::abs(c4.nrCountedMs - base1) < 1e-9 && l4.nr && std::abs(l4.nrCountedMs - 5.0 / 2.0736 * 8.2944) < 1e-9 &&
                       (!w4.nr || w4.nrCountedMs >= w1.nrCountedMs * 4.0 - 1e-9),
                       L"W4a NR cost: an Auto preset at native size counts the prior x pixels over 1080p (4K x4, 720p x1, never below); Custom / old core / learned unchanged",
                       std::format(L"1080p {:.2f} 4K {:.2f} 720p {:.2f} old {:.2f} custom {:.2f} learned {:.2f} | 4K plan x{} {:.2f}/{:.2f} ms (old core x{}) | RTX 30 4K nr {} {:.2f} ms x{} {:.2f}/{:.2f} ms '{}'",
                                   base1, n4.nrCountedMs, n7.nrCountedMs, o4.nrCountedMs, c4.nrCountedMs, l4.nrCountedMs, n4.multiplier, n4.predictedMs, n4.budgetMs, o4.multiplier,
                                   int(w4.nr), w4.nrCountedMs, w4.multiplier, w4.predictedMs, w4.budgetMs, w4.cleanNote));
+                // W4c: the learned NR cost by work size + temporal flag (NrWorkMpx / NrPlanMs), exact known answers
+                Costs leg; leg.learnedNr = true; leg.nrMs = 3.992;                         // the old key alone (this PC's value)
+                Costs same; same.nrLearnedAt[2][1] = true; same.nrPerMpx[2][1] = 2.5;      // 4K temporal-on measured
+                Costs off1; off1.nrLearnedAt[0][0] = true; off1.nrPerMpx[0][0] = 2.0;      // 1080p temporal-off only
+                Costs off4; off4.nrLearnedAt[2][0] = true; off4.nrPerMpx[2][0] = 2.0;      // 4K temporal-off only
+                Costs both = leg; both.nrLearnedAt[0][0] = true; both.nrPerMpx[0][0] = 1.0; // the new slot wins over the old key
+                double m1 = 0, m2 = 0, m3 = 0, m4 = 0, m5 = 0, m6 = 0; bool none = true;
+                const bool k1 = NrPlanMs(same, 8.2944, true, m1), k2 = NrPlanMs(off1, 8.2944, true, m2), k3 = NrPlanMs(off4, NrWorkMpx(1280, 720, kNrSizeRealtime), false, m3);
+                const bool k4 = NrPlanMs(same, 2.0736, false, m4), k5 = NrPlanMs(both, 2.0736, false, m5), k6 = NrPlanMs(leg, 2.0736, true, m6);
+                { double z = 0; none = !NrPlanMs(Costs{}, 8.2944, true, z); }
+                const Choice g4 = Decide(na, low4k, d4k, leg, {}), gc = Decide(nc, low4k, d4k, leg, {}), go = Decide(na, low4k, d4k, leg, gOld);
+                auto eq = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+                check(eq(NrWorkMpx(3840, 2160, kNrSizeRealtime), 2.0736) && eq(NrWorkMpx(3840, 2160, kNrSizeNative), 8.2944) && eq(NrWorkMpx(1280, 720, kNrSizeRealtime), 0.9216) &&
+                      eq(NrWorkMpx(2560, 1080, kNrSizeRealtime), 1920.0 * 810 / 1e6) && NrCostClass(8.2944) == 2 && NrCostClass(0.9216) == 0 && NrCostClass(3.6864) == 1 &&
+                      k1 && eq(m1, 20.736) && k2 && eq(m2, 16.5888) && k3 && eq(m3, 16.5888) && k4 && eq(m4, 2.5 * 8.2944) && k5 && eq(m5, 2.0736) && k6 && eq(m6, 3.992) && none &&
+                      g4.nr && eq(g4.nrCountedMs, 3.992 / 2.0736 * 8.2944) && gc.nr && eq(gc.nrCountedMs, 3.992) && go.nr && eq(go.nrCountedMs, 3.992) &&
+                      NrCostSlotName(2, true) == L"NrMpx-2160-t1" && NrCostSlotName(0, false) == L"NrMpx-1080-t0",
+                      L"W4c NR learned cost by work size + temporal: same class exact, nearest class x pixels never below it, temporal-off stands in for on (not modelled), old NrMs = 1080p temporal-off",
+                      std::format(L"same {:.4f} 1080->4K {:.4f} 4K->720p {:.4f} t1->t0 {:.4f} new>old {:.4f} old t1 {:.4f} | plan 4K preset {:.4f} custom {:.4f} old core {:.4f} (x{} {:.2f}/{:.2f} ms)",
+                                  m1, m2, m3, m4, m5, m6, g4.nrCountedMs, gc.nrCountedMs, go.nrCountedMs, g4.multiplier, g4.predictedMs, g4.budgetMs));
             }
             {   // W3b: NR Auto x 4 presets x measured classes {0, 1, 1+CG, 2, 3, 4} through Decide: on / nrAuto / dials / note;
                 // hand-drawn (1, not CG) only for Maximum; the pinned Animation setting (Off / On) never changes it

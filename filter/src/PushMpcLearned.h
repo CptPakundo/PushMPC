@@ -112,7 +112,11 @@ inline std::vector<Slot> Slots(Costs& c)
     s.push_back({ L"VsrScale", &c.vsrScale, &c.learnedVsr, 1.0, 0.1, 10 });
     s.push_back({ L"IvsrScale", &c.ivsrScale, &c.learnedIvsr, 1.0, 0.1, 10 });
     s.push_back({ L"XessScale", &c.xessScale, &c.learnedXess, 1.0, 0.1, 10 });
-    s.push_back({ L"NrMs", &c.nrMs, &c.learnedNr, d.nrMs, 0.05, 200 });
+    s.push_back({ L"NrMs", &c.nrMs, &c.learnedNr, d.nrMs, 0.05, 200 });   // W4c: since then only from a 1080p-class temporal-off graph
+    // W4c: NR ms per processed megapixel by work-size class and temporal flag (NrPlanMs); judged against the 1080p prior per Mpx
+    for (int i = 0; i < kNrCostClasses; ++i)
+        for (int t = 0; t < 2; ++t)
+            s.push_back({ NrCostSlotName(i, t != 0), &c.nrPerMpx[i][t], &c.nrLearnedAt[i][t], d.nrMs / kNrCostClassMpx[0], 0.005, 100 });
     s.push_back({ L"Hdr4kMs", &c.hdr4k, &c.learnedHdr, d.hdr4k, 0.05, 30 });
     s.push_back({ L"Deband1080Ms", &c.deband1080, &c.learnedDeband, d.deband1080, 0.001, 20 });
     s.push_back({ L"Base4kMs", &c.base4k, &c.learnedBase, d.base4k, 0.05, 20 });
