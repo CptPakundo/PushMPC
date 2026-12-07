@@ -8,7 +8,9 @@
 //  - checks counts, kinds and timestamps, logs per-stage GPU times and throughput.
 //
 // usage: pushcore_gpu_harness <video> <outdir> [--pushfps DIR] [--frames N] [--start S] [--paced 0|1]
-//            [--copy 0|1] [--save 0,1,2,60] [--data DIR] [--sr 0|1] [--fg 0|1] [--multiplier N] [--warmup N]
+//            [--copy 0|1]
+// --pushfps DIR: the folder whose pushcore.dll (and FFmpeg DLLs) the run loads. Default: the harness exe's own folder
+// (the build puts pushcore.dll next to it). The first output line names the dll loaded, with its file time and size. [--save 0,1,2,60] [--data DIR] [--sr 0|1] [--fg 0|1] [--multiplier N] [--warmup N]
 //            [--shaders DIR] [--subtitles 0|1] [--held 0|1] [--gray W]
 // --held 1: held-frame re-timing (PushCoreSettings.heldFrames; implies the PushMPC settings route). The per-source count
 // check then becomes: real outputs at their source time, generated ones strictly between the real output before them
@@ -299,7 +301,10 @@ int wmain(int argc, wchar_t** argv) {
     }
     const std::wstring input = argv[1];
     const std::filesystem::path outDir = argv[2];
-    std::wstring pushfps = L"C:\\pm\\run", data, shaderDir;
+    // the harness's own file: its folder is the default --pushfps (the build's pushcore.dll sits next to it)
+    const std::filesystem::path exe = [] { wchar_t p[MAX_PATH]{}; GetModuleFileNameW(nullptr, p, MAX_PATH); return std::filesystem::path(p); }();
+    std::wstring pushfps = exe.parent_path().wstring(), data, shaderDir;
+    std::string argNotes;   // notes on options, printed after the "loaded" line (that line is always the first)
     bool haveData = false;
     unsigned maxFrames = 120, warmup = 10, idleMs = 0;
     bool swapOpen = false;
@@ -383,9 +388,9 @@ int wmain(int argc, wchar_t** argv) {
             const int tw = _wtoi(v.c_str()), th = x == std::wstring::npos ? 0 : _wtoi(v.c_str() + x + 1);
             ps.srTarget = th == 1440 ? PUSHCORE_SR_TARGET_1440P : th == 2880 ? PUSHCORE_SR_TARGET_5K : PUSHCORE_SR_TARGET_4K;
             if (th != 1440 && th != 2160 && th != 2880)
-                std::cout << "--srtarget " << tw << "x" << th << ": no such class; 4K (2160 lines) is used\n";
-            std::cout << "--srtarget " << tw << "x" << th << ": the output is the source's shape fitted to " << (th == 1440 ? 1440 : th == 2880 ? 2880 : 2160)
-                      << " lines (a 16:9 source: exactly " << (th == 1440 ? "2560x1440" : th == 2880 ? "5120x2880" : "3840x2160") << ")\n";
+                argNotes += std::format("--srtarget {}x{}: no such class; 4K (2160 lines) is used\n", tw, th);
+            argNotes += std::format("--srtarget {}x{}: the output is the source's shape fitted to {} lines (a 16:9 source: exactly {})\n", tw, th,
+                                    th == 1440 ? 1440 : th == 2880 ? 2880 : 2160, th == 1440 ? "2560x1440" : th == 2880 ? "5120x2880" : "3840x2160");
             continue;
         }
         if (k == L"--anime") {   // test switch: the anime upscaler (srMethod PMML), model by PUSHCORE_ANIME_SR_* index
@@ -441,17 +446,22 @@ int wmain(int argc, wchar_t** argv) {
     if (const char* e = std::getenv("PUSHMPC_TEST_D3D12_DEBUG"); e && *e == '1') startD3d12DebugCapture();   // test switch, see above
 
     // --- pushcore.dll by full path; its FFmpeg/FidelityFX imports resolve from its own folder ---
-    const std::wstring dllPath = (std::filesystem::path(pushfps) / L"pushcore.dll").wstring();
+    // first output line: which pushcore.dll this run tests (full path, file time, size), so a stale dll shows at once
+    const std::wstring dllPath = std::filesystem::absolute(std::filesystem::path(pushfps) / L"pushcore.dll").wstring();
+    std::string dllInfo = utf8(dllPath) + " | not found";
+    if (WIN32_FILE_ATTRIBUTE_DATA fa{}; GetFileAttributesExW(dllPath.c_str(), GetFileExInfoStandard, &fa)) {
+        FILETIME lt{}; SYSTEMTIME st{}; FileTimeToLocalFileTime(&fa.ftLastWriteTime, &lt); FileTimeToSystemTime(&lt, &st);
+        dllInfo = std::format("{} | {:04}-{:02}-{:02} {:02}:{:02}:{:02} local | {} bytes", utf8(dllPath), st.wYear, st.wMonth, st.wDay, st.wHour,
+                              st.wMinute, st.wSecond, (uint64_t(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow);
+    }
     HMODULE dll = LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!dll) { std::cout << "cannot load " << utf8(dllPath) << " error " << GetLastError() << "\n"; return 1; }
+    if (!dll) { std::cout << "cannot load " << dllInfo << " | error " << GetLastError() << "\n"; return 1; }
+    std::cout << "loaded  " << dllInfo << "\nharness " << utf8(exe.wstring()) << "\n" << argNotes;
     SetDllDirectoryW(pushfps.c_str());   // the harness's own delay-loaded FFmpeg (same files)
     auto getApi = reinterpret_cast<PushCoreGetApiFn>(GetProcAddress(dll, "pushcore_getApi"));
     const PushCoreApi* api = getApi ? getApi(PUSHCORE_ABI_VERSION) : nullptr;
     if (!api) { std::cout << "pushcore_getApi missing or ABI mismatch\n"; return 1; }
-    {
-        wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::cout << "harness " << utf8(exe) << "\nloaded  " << utf8(dllPath) << " (ABI " << api->abiVersionFn() << ")\n";
-    }
+    std::cout << "ABI     " << api->abiVersionFn() << "\n";
 
     // --- D3D11 device on the NVIDIA adapter (or --adapter's), as LAV/MPC-VR would have it ---
     const bool warpAdapter = adapterPick == L"warp";
@@ -639,8 +649,7 @@ int wmain(int argc, wchar_t** argv) {
     cfg.structSize = sizeof(cfg); cfg.abiVersion = PUSHCORE_ABI_VERSION;
     cfg.pushfpsDir = pushfps.c_str();
     if (shaderDir.empty()) {
-        wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        const auto own = std::filesystem::path(exe).parent_path().parent_path() / L"shaders";
+        const auto own = exe.parent_path().parent_path() / L"shaders";
         std::error_code ec;
         if (std::filesystem::exists(own / L"VfgFourierMellin.dxil", ec)) shaderDir = own.wstring();
     }
