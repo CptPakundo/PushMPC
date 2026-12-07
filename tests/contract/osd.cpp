@@ -26,54 +26,56 @@ LOGIC_MODULE(osd)
     Gpu nv;   // RTX 50 (default)
     Gpu amd; amd.family = kRdna4; amd.name = L"Radeon";
     auto fgOnly = [](FgMethod m, int mult, int q, const wchar_t* ver) { OsdState s; s.fg = true; s.fgMethod = m; s.multiplier = mult; s.fgQuality = q; s.fgVersion = ver; return s; };
-    struct FgRow { FgMethod m; int q; const Gpu* g; const wchar_t* ver; const wchar_t* want; };
+    struct FgRow { FgMethod m; int q; const Gpu* g; const wchar_t* want; };
     const FgRow fgRows[] = {
-        { FgMethod::Dlssg, 0, &nv, L"310.2.1", L"3x DLSS Frame Generation 310.2.1 \u00B7 240 fps" },
-        { FgMethod::Dlssg, kDlssgLiteQ, &nv, L"310.2.1", L"3x DLSS Frame Generation 310.2.1 FG Lite \u00B7 240 fps" },
-        { FgMethod::Vfg, 2, &nv, L"TensorRT", L"3x NVIDIA Frame Generation (VFG) TensorRT High \u00B7 240 fps" },
-        { FgMethod::Vfg, 1, &amd, L"", L"3x DirectML VFG (Experimental) Medium \u00B7 240 fps" },
-        { FgMethod::PushFlow, 2, &nv, L"", L"3x PushFlow Quality \u00B7 240 fps" },
-        { FgMethod::Fsr, 0, &nv, L"3.1.4", L"3x AMD FSR Frame Generation 3.1.4 \u00B7 240 fps" },
-        { FgMethod::AmdFrc, 0, &amd, L"", L"3x AMD Fluid Motion \u00B7 240 fps" },
-        { FgMethod::Nvof, 0, &nv, L"", L"3x NVIDIA Optical Flow FG \u00B7 240 fps" },
-        { FgMethod::XeFg, 0, &nv, L"2.1.0", L"3x Intel XeSS Frame Generation 2.1.0 \u00B7 240 fps" },
-        { FgMethod::Vpl, 0, &nv, L"", L"3x Intel VPL Frame Interpolation \u00B7 240 fps" },
-        { FgMethod::HelixFg, 0, &nv, L"", L"3x HelixSR Frame Generation \u00B7 240 fps" },
+        { FgMethod::Dlssg, 0, &nv, L"3x DLSS Frame Generation" },
+        { FgMethod::Dlssg, kDlssgLiteQ, &nv, L"3x DLSS Frame Generation FG Lite" },
+        { FgMethod::Vfg, 2, &nv, L"3x NVIDIA Frame Generation (VFG) High" },
+        { FgMethod::Vfg, 1, &amd, L"3x DirectML VFG (Experimental) Medium" },
+        { FgMethod::PushFlow, 2, &nv, L"3x PushFlow Quality" },
+        { FgMethod::Fsr, 0, &nv, L"3x AMD FSR Frame Generation" },
+        { FgMethod::AmdFrc, 0, &amd, L"3x AMD Fluid Motion" },
+        { FgMethod::Nvof, 0, &nv, L"3x NVIDIA Optical Flow FG" },
+        { FgMethod::XeFg, 0, &nv, L"3x Intel XeSS Frame Generation" },
+        { FgMethod::Vpl, 0, &nv, L"3x Intel VPL Frame Interpolation" },
+        { FgMethod::HelixFg, 0, &nv, L"3x HelixSR Frame Generation" },
     };
     for (const auto& r : fgRows) {
-        const std::wstring t = FitOsdLine(OsdRunSegments(fgOnly(r.m, 3, r.q, r.ver), *r.g, 240.0), one, wide);
-        check(t == r.want, L"P814 frame generation: full name + version + quality", t);
+        OsdHeadIn h; h.st = fgOnly(r.m, 3, r.q, L"1.0"); h.outFps = 240;
+        const std::wstring t = FitOsdLine(OsdHeadlineSegments(h, *r.g), one, wide);
+        check(t == std::wstring(1, kOsdDot) + L" " + r.want + L"   240 fps", L"P814 frame generation: full name + quality (headline, no version)", t);
     }
     auto srOnly = [](Upscaler u, int lvl, int model, const wchar_t* ver) { OsdState s; s.sr = true; s.srMethod = u; s.srLevel = lvl; s.animeModel = model; s.srVersion = ver; return s; };
-    struct SrRow { Upscaler u; int lvl, model; const wchar_t* ver; const wchar_t* want; };
+    struct SrRow { Upscaler u; int lvl, model; const wchar_t* want; };
     const SrRow srRows[] = {
-        { Upscaler::Rtx, 4, -1, L"1.5.2", L"RTX Video Super Resolution 1.5.2 level 4 \u00B7 60 fps" },
-        { Upscaler::Rtx, 3, -1, L"", L"RTX Video Super Resolution level 3 \u00B7 60 fps" },
-        { Upscaler::Fsr, 0, -1, L"1.0", L"AMD FSR 1.0 \u00B7 60 fps" },
-        { Upscaler::Nis, 0, -1, L"", L"NVIDIA Image Scaling \u00B7 60 fps" },
-        { Upscaler::Xess, 0, -1, L"2, 1, 0, 0", L"Intel XeSS Super Resolution 2.1.0.0 \u00B7 60 fps" },
-        { Upscaler::IntelVsr, 0, -1, L"", L"Intel Video Super Resolution \u00B7 60 fps" },
-        { Upscaler::Anime, 0, 3, L"pmml 1", L"ArtCNN C4F32 pmml 1 \u00B7 60 fps" },
+        { Upscaler::Rtx, 4, -1, L"RTX Video Super Resolution level 4" },
+        { Upscaler::Rtx, 3, -1, L"RTX Video Super Resolution level 3" },
+        { Upscaler::Fsr, 0, -1, L"AMD FSR" },
+        { Upscaler::Nis, 0, -1, L"NVIDIA Image Scaling" },
+        { Upscaler::Xess, 0, -1, L"Intel XeSS Super Resolution" },
+        { Upscaler::IntelVsr, 0, -1, L"Intel Video Super Resolution" },
+        { Upscaler::Anime, 0, 3, L"ArtCNN C4F32" },
     };
     for (const auto& r : srRows) {
-        const std::wstring t = FitOsdLine(OsdRunSegments(srOnly(r.u, r.lvl, r.model, r.ver), nv, 60.0), one, wide);
-        check(t == r.want, L"P814 upscaler: full name + version (+ RTX VSR level, never as a version)", t);
+        OsdHeadIn h; h.st = srOnly(r.u, r.lvl, r.model, L"1.0"); h.outFps = 60;
+        const std::wstring t = FitOsdLine(OsdHeadlineSegments(h, nv), one, wide);
+        check(t == std::wstring(1, kOsdDot) + L" " + r.want + L"   60 fps", L"P814 upscaler: full name (+ RTX VSR level, never as a version; headline)", t);
     }
-    OsdState full = fgOnly(FgMethod::Dlssg, 3, 0, L"310.2.1"); full.sr = true; full.srMethod = Upscaler::Rtx; full.srLevel = 4; full.srVersion = L"1.5.2";
-    full.hdr = true; full.vrr = true; full.battery = true;
-    const std::wstring fl = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, wide);
+    const std::vector<OsdSeg> runSegs = { { L"3x DLSS Frame Generation", L"310.2.1", L"" }, { L"RTX Video Super Resolution", L"1.5.2", L"level 4" }, { L"240 fps", L"", L"" },
+                                          { L"SDR\u2192HDR", L"", L"" }, { L"VRR", L"", L"" }, { L"battery", L"", L"" } };
+    const std::wstring fl = FitOsdLine(runSegs, one, wide);
     check(fl == L"3x DLSS Frame Generation 310.2.1 \u00B7 RTX Video Super Resolution 1.5.2 level 4 \u00B7 240 fps \u00B7 SDR\u2192HDR \u00B7 VRR \u00B7 battery"
           && int(fl.size()) <= kOsdLineChars && OsdGlyphsOk(fl), L"P814 everything on: one line under the cap, atlas glyphs only", fl);
     // width guard: versions from the end first, then whole segments, never a cut name
-    const std::wstring g1 = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, double(fl.size() - 1));
+    const std::wstring g1 = FitOsdLine(runSegs, one, double(fl.size() - 1));
     check(g1 == L"3x DLSS Frame Generation 310.2.1 \u00B7 RTX Video Super Resolution level 4 \u00B7 240 fps \u00B7 SDR\u2192HDR \u00B7 VRR \u00B7 battery", L"P814 width guard: the last version goes first", g1);
-    const std::wstring g2 = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, double(g1.size() - 1));
+    const std::wstring g2 = FitOsdLine(runSegs, one, double(g1.size() - 1));
     check(g2 == L"3x DLSS Frame Generation \u00B7 RTX Video Super Resolution level 4 \u00B7 240 fps \u00B7 SDR\u2192HDR \u00B7 VRR \u00B7 battery", L"P814 width guard: then the earlier version", g2);
-    const std::wstring g3 = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, double(g2.size() - 1));
+    const std::wstring g3 = FitOsdLine(runSegs, one, double(g2.size() - 1));
     check(g3 == L"3x DLSS Frame Generation \u00B7 RTX Video Super Resolution level 4 \u00B7 240 fps \u00B7 SDR\u2192HDR \u00B7 VRR", L"P814 width guard: then whole segments from the end", g3);
-    const std::wstring g4 = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, 30.0);
+    const std::wstring g4 = FitOsdLine(runSegs, one, 30.0);
     check(g4 == L"3x DLSS Frame Generation", L"P814 width guard: narrow: the first name whole", g4);
-    const std::wstring g5 = FitOsdLine(OsdRunSegments(full, nv, 240.0), one, wide, 40);
+    const std::wstring g5 = FitOsdLine(runSegs, one, wide, 40);
     check(g5 == L"3x DLSS Frame Generation", L"P814 width guard: the character cap uses the same order", g5);
     // off path, line 2
     const std::wstring off1 = FitOsdLine(OsdOffSegments(false, L""), one, wide);
@@ -141,15 +143,8 @@ LOGIC_MODULE(osd)
     const std::wstring cw = FitOsdLine(OsdChangeSegments(big, big2, nv, OsdWhy::Content), one, 90.0);
     check(cw.size() <= 90 && cw.ends_with(L"why: the picture was measured") && cw.starts_with(L"4x PushFlow Quality \u2192 2x DLSS"),
           L"P814 change width guard: parts dropped from the end, the why always kept", cw);
-    const auto an2 = FitOsdLine(OsdAutoNowSegments({ L"", L"measuring the GPU cost of 3x", L"anime check: 0.92, anime", L"third" }), one, wide);
-    check(an2 == L"Auto now: measuring the GPU cost of 3x \u00B7 anime check: 0.92, anime", L"P814 Auto now line: at most two phrases, empty ones skipped", an2);
-    const auto ls = FitOsdLines({ OsdRunSegments(d3, nv, 240.0), {}, OsdVersionSegments(ver), OsdChangeSegments(d3, d2, nv, OsdWhy::GpuOver) }, one, wide);
+    const auto ls = FitOsdLines({ runSegs, {}, OsdVersionSegments(ver), OsdChangeSegments(d3, d2, nv, OsdWhy::GpuOver) }, one, wide);
     check(ls.size() == 3 && ls[1] == l2 && ls[2] == L"3x \u2192 2x DLSS Frame Generation \u00B7 why: the GPU could not keep up", L"P814 lines: in order, an empty line skipped", ls.empty() ? L"" : ls[0]);
-    OsdLinesIn li; li.run = OsdRunSegments(d3, nv, 240.0); li.versions = OsdVersionSegments(ver); li.autoNow = OsdAutoNowSegments({ L"steady, nothing to check" });
-    li.facts = { { L"1920x1080 23.976 fps", L"", L"" } }; li.stats = { { { L"frame time", L"", L"" } } };
-    const size_t nb = FitOsdLines(OsdLinesFor(OsdDetail::Basic, li), one, wide).size(), nd = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, li), one, wide).size(),
-                 ns = FitOsdLines(OsdLinesFor(OsdDetail::Stats, li), one, wide, 8).size();
-    check(nb == 2 && nd == 4 && ns == 5, L"P814 Detail levels: Basic 2 (no change now), Detailed + Auto now + facts, Stats + its block", std::format(L"{} {} {}", nb, nd, ns));
     // P836: every "Auto now" phrase, one per state the filter has
     {
         const std::pair<OsdNowItem, const wchar_t*> rows[] = {
@@ -175,12 +170,8 @@ LOGIC_MODULE(osd)
         check(ph0.size() == 1 && ph0[0] == L"steady, nothing to check", L"P836 Auto now: nothing true -> steady", ph0.empty() ? L"" : ph0[0]);
         const auto ph = OsdNowPhrases({ { OsdNow::FgLevel1 }, { OsdNow::None }, { OsdNow::InterlaceCheck }, { OsdNow::GpuMeasure } });
         check(ph.size() == 2 && ph[0] == L"GPU busy: 2x for now" && ph[1] == L"checking for interlacing", L"P836 Auto now: the first two true states, in order", ph.empty() ? L"" : ph[0]);
-        const auto an = FitOsdLine(OsdAutoNowSegments(ph), one, wide);
-        check(an.starts_with(L"Auto now: GPU busy: 2x for now") && an.ends_with(L"checking for interlacing"), L"P836 Auto now line", an);
         check(OsdCadence(23.976, false, false) == L"24p" && OsdCadence(59.94, true, false) == L"interlaced" && OsdCadence(29.97, false, true) == L"3:2 telecine"
               && OsdCadence(0, false, false).empty(), L"P836 cadence words", OsdCadence(23.976, false, false));
-        const std::vector<OsdSeg> fs = { { L"1920x1080 23.976 fps \u2192 3840x2160 72 fps", L"", L"" }, { L"GPU 9.4 of 41.7 ms", L"", L"" },
-                                         { L"dropped in 10 s: 2 generated, 0 real", L"", L"" }, { L"SDR\u2192HDR", L"", L"" }, { L"drawn animation", L"", L"" } };   // a facts list (old composer input)
         {   // P846: drops over the last 10 s from a cumulative count; reset per file
             OsdRecent r; long long c = 0; bool ok = r.Recent(5) == 0;
             for (int t = 0; t <= 30; ++t) { if (t == 3) c += 4; if (t == 20) c += 1; r.Add(100.0 + t, c);
@@ -188,43 +179,6 @@ LOGIC_MODULE(osd)
             r.Add(130.5, c + 9); ok = ok && r.Recent(c + 9) == 9;   // a count between samples shows at once
             r.Reset(); r.Add(200.0, 0); ok = ok && r.Recent(3) == 3;
             check(ok, L"P846 drops over the last 10 s: window slides, counts between samples show, reset per file", L"");
-        }
-        std::vector<double> iv(80, 10.0); iv[40] = 21.0; iv[79] = 16.0;
-        const std::wstring g = OsdFrameGraph(iv, 10.0);
-        check(g.size() == 40 && g[20] == L'=' && g[39] == L'-' && g[0] == L'_' && OsdFrameGraph({}, 10.0).empty(), L"P836 frame-time graph: ASCII marks per slice, worst interval", g);
-        OsdStats st; st.inFps = 23.976; st.cadence = L"24p"; st.format = L"NV12"; st.outFps = 71.9; st.queue = 2; st.gpuMs = 9.4; st.intervalMs = 41.7;
-        st.intervalsMs = { 10.0, 10.0, 20.0, 12.0 }; st.targetMs = 10.0; st.late = 3; st.dropGen = 2; st.dropReal = 0; st.skippedIn = 0;
-        const auto sl = OsdStatsLines(st);
-        const auto j = [&](size_t i) { return i < sl.size() ? FitOsdLine(sl[i], one, wide) : std::wstring(); };
-        check(sl.size() == 4 && j(0).starts_with(L"in 23.976 fps 24p NV12") && j(0).find(L"out 71.9 fps") != std::wstring::npos && j(0).find(L"queue 2") != std::wstring::npos
-              && j(1).starts_with(L"frame time 2 s: min 10.00 avg 13.00 max 20.00 ms") && j(2).find(L"out: 3 late, 2 + 0 dropped") != std::wstring::npos
-              && j(2).find(L"renderer") == std::wstring::npos && j(3).find(L"not visible to PushMPC") != std::wstring::npos,
-              L"P836 stats block: PushMPC's own numbers; no renderer counters unless read; display timing named as not visible", j(1));
-        st.rdrDrawn = 100; st.rdrDropped = 1; st.intervalsMs.clear();
-        const auto sl2 = OsdStatsLines(st);
-        check(FitOsdLine(sl2[1], one, wide) == L"frame time: not measured yet" && FitOsdLine(sl2[2], one, wide).ends_with(L"renderer says: 100 drawn, 1 dropped"),
-              L"P836 stats block: the renderer's counters labelled as the renderer's; no frame times -> said so", FitOsdLine(sl2[2], one, wide));
-        OsdLinesIn l8; l8.run = OsdRunSegments(d3, nv, 240.0); l8.versions = OsdVersionSegments(ver); l8.change = OsdChangeSegments(d3, d2, nv, OsdWhy::GpuOver);
-        l8.autoNow = an.empty() ? std::vector<OsdSeg>{} : OsdAutoNowSegments(ph); l8.facts = fs; l8.stats = sl;
-        const auto all = FitOsdLines(OsdLinesFor(OsdDetail::Stats, l8), one, wide, 8);   // P867: the old composer's cap (kOsdCbLines is 10 now)
-        check(all.size() == 8 && all[2].find(L"why:") != std::wstring::npos && all.back().starts_with(L"in: 0 skipped"),
-              L"P836 Detailed + stats with a change line: 8 lines, the change line kept, the display-timing note is the one left out", all.empty() ? L"" : all.back());
-        // P851: each fact once: GPU time only in the facts line; the picture class not in the facts line while "Auto now" checks it
-        check(j(0).find(L"GPU") == std::wstring::npos, L"P851 stats line 1 has no GPU time (the facts line has it)", j(0));
-        {
-            OsdLinesIn lp; lp.facts = fs; lp.autoNow = OsdAutoNowSegments({ L"checking that the step up holds", L"checking the picture: drawn animation (3 of 5 s)" });
-            const auto fp = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, lp), one, 1e9);
-            lp.autoNow = OsdAutoNowSegments({ L"steady, nothing to check" });
-            const auto fq = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, lp), one, 1e9);
-            const auto count = [](const std::vector<std::wstring>& v, const wchar_t* w) { size_t n = 0; for (const auto& t : v) for (size_t p = t.find(w); p != std::wstring::npos; p = t.find(w, p + 1)) ++n; return n; };
-            check(fp.size() == 2 && count(fp, L"drawn animation") == 1 && fp[1].find(L"GPU 9.4 of 41.7 ms") != std::wstring::npos
-                  && fq.size() == 2 && count(fq, L"drawn animation") == 1 && fq[1].ends_with(L"drawn animation"),
-                  L"P851 picture class once: left out of the facts while Auto now checks it, kept otherwise", fp.size() > 1 ? fp[1] : L"");
-            OsdLinesIn lh; lh.run = { { L"72 fps", L"", L"" }, { L"SDR\u2192HDR", L"", L"" } };
-            lh.facts = fs;
-            const auto fh = FitOsdLines(OsdLinesFor(OsdDetail::Detailed, lh), one, 1e9);
-            check(fh.size() == 2 && count(fh, L"SDR\u2192HDR") == 1 && fh[1].ends_with(L"drawn animation") && fh[1].find(L"GPU 9.4") != std::wstring::npos,
-                  L"P851 SDR->HDR once: line 1 has it, the facts line leaves it out", fh.size() > 1 ? fh[1] : L"");
         }
     }
     {   // P851: the step-down level in the change line, with a plain reason
@@ -403,7 +357,7 @@ LOGIC_MODULE(osd)
                   && OsdJoin(FitOsdLines(OsdLinesV2(OsdDetail::Stats, lc, 3), one, wide, kOsdCbLines)) == L"h\nv\nc",
                   L"P867 the line cap (kOsdCbLines; 5 body rows + 9 stats here): headline first, change row last, stats cut from the end; Detailed has the drops row, stats do not repeat it", OsdJoin(pc));
             // P867: the stats rows with named windows, no Display row
-            OsdStats s7; s7.intervalsMs = { 10.0, 20.0 }; s7.targetMs = 13.0; s7.queue = 2; s7.late = 3; s7.dropGen = 2; s7.dropReal = 0; s7.skippedIn = 0;
+            OsdStats s7; s7.intervalsMs = { 10.0, 20.0 }; s7.queue = 2; s7.late = 3; s7.dropGen = 2; s7.dropReal = 0; s7.skippedIn = 0;
             s7.rdrDrawn = 100; s7.rdrDropped = 1;
             const auto sr7 = OsdStatsRows(s7);
             const std::wstring r70 = sr7.size() == 3 ? FitOsdLine(sr7[0], one, wide) : L"", r71 = sr7.size() == 3 ? FitOsdLine(sr7[1], one, wide) : L"",
@@ -425,19 +379,21 @@ LOGIC_MODULE(osd)
                 const float iv[] = { 0, 41.6f, 41.8f }, cl[] = { 0.1f, 0.2f, 0.3f }, of[] = { 10.0f, 10.6f };
                 const ProbeStats ps = ProbeReduce(iv, cl, 3, std::vector<ProbeDraw>{ dr[0].d, dr[1].d, dr[2].d, dr[3].d }.data(), 4, of, 2, 1, r240, 0);   // statistics period used, display rate unknown
                 ok = ok && ps.draw.n == 1 && ps.early == 1 && ps.blocked == 2 && ps.interval.n == 2 && ps.named == 3 && ps.offset.n == 2;
+                ProbeTotals run; ProbeStats ps2 = ps; ps2.window = (void*)0x1A2B; run.Add(ps); run.Add(ps2);   // OSD-M7g: the per-run log line sums the windows
+                ok = ok && ProbeSummary(run) == "present probe, this run: window 0x1A2B, refresh 4.167 ms measured (0.000 ms display rate); frames 6; GPU draw spans 8: "
+                                                "shown 2, hidden 2 submitted early, 4 behind a blocked present; on screen dated 4 of 6 named";
                 s7.rdrTiming = OsdRendererTiming(ps);
                 const auto sr = OsdStatsRows(s7); const std::wstring got = sr.size() == 3 ? FitOsdLine(sr[2], one, wide) : L"";
                 check(ok && got == r72 + dsep + L"presents every 41.7 ms" + dsep + L"GPU 2.7 ms" + dsep + L"on screen after 10.3 ms (2 of 3)"
                       && OsdRendererTiming(ProbeStats{}).empty(),
-                      L"OSD-T3 present probe: draw time hidden on early submit / blocked Present / unknown refresh; offsets only from the frame's own measured vblank; Renderer row means", OsdStripMarks(got));
+                      L"OSD-T3 present probe: draw time hidden on early submit / blocked Present / unknown refresh; offsets only from the frame's own measured vblank; Renderer row means; per-run summary line", OsdStripMarks(got));
             }
             {   // P906: a full 2 s window (osd_picture's 143 intervals, two spikes): numbers + queue only, no text-art graph marks
-                OsdStats s9; s9.targetMs = 1000.0 / (23.976 * 3.0); s9.queue = 2;
+                OsdStats s9; s9.queue = 2;
                 for (int i = 0; i < 143; ++i) s9.intervalsMs.push_back(i == 60 ? 27.8 : i == 110 ? 20.9 : 13.9);
                 const auto sr9 = OsdStatsRows(s9);
                 const std::wstring r90 = sr9.empty() ? L"" : FitOsdLine(sr9[0], one, wide), p90 = OsdStripMarks(r90);
-                check(!OsdFrameGraph(s9.intervalsMs, s9.targetMs).empty()
-                      && r90 == D + L"Delivery" + T + tab + L"interval, last 2 s: min 13.90 avg 14.05 max 27.80 ms" + dsep + L"queue 2"
+                check(r90 == D + L"Delivery" + T + tab + L"interval, last 2 s: min 13.90 avg 14.05 max 27.80 ms" + dsep + L"queue 2"
                       && p90.find_first_of(L"_=#") == std::wstring::npos,
                       L"P906 Delivery row: min / avg / max + queue, no text-art graph (graph A draws the intervals)", p90);
             }

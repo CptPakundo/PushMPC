@@ -333,8 +333,7 @@ int wmain(int argc, wchar_t** argv)
     // Detailed drops row, the amber dot and the measured rate
     std::vector<std::vector<OsdSeg>> statsRows;
     {
-        OsdStats st; st.inFps = srcFps; st.cadence = OsdCadence(srcFps, false, false); st.format = L"NV12"; st.outFps = outFps; st.queue = 2; st.gpuMs = 9.4;
-        st.intervalMs = 1000.0 / srcFps; st.targetMs = 1000.0 / outFps;
+        OsdStats st; st.queue = 2;
         for (int i = 0; i < 143; ++i) st.intervalsMs.push_back(i == 60 ? 27.8 : i == 110 ? 20.9 : 13.9);
         st.late = 3; st.dropGen = 2; st.dropReal = 0; st.skippedIn = 0; st.rdrDrawn = 41210; st.rdrDropped = 1;
         ProbeStats ps; ps.frames = 24;   // OSD-M7f: the renderer's present timing at its widest real words (all three values, n of N)

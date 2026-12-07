@@ -12,6 +12,8 @@
 #include <dxgi1_2.h>
 #include <algorithm>
 #include <atomic>
+#include <format>
+#include <string>
 
 namespace pm {
 
@@ -33,12 +35,28 @@ struct ProbeMinMax { float mn = 0, sum = 0, mx = 0; int n = 0; void Add(float v)
 struct ProbeStats {   // one status window
     ProbeMinMax interval, call, draw, offset;   // ms; offset: Present call -> the frame's measured scan-out
     int frames = 0, named = 0, undated = 0, draws = 0, early = 0, blocked = 0;   // named: frames the statistics named (the offset sample)
-    double periodMs = 0;                        // refresh period from the measured vblanks (0 = none: bitblt windowed, all-zero statistics)
+    double periodMs = 0, displayMs = 0;         // refresh period from the measured vblanks (0 = none: bitblt windowed, all-zero statistics); the display rate's
+    void* window = nullptr;                     // the matched chain's window (the owner or a child of it; last adopted)
 };
+// OSD-M7g: per-run sums of the status windows (one run = stream start -> stop); the filter logs ProbeSummary when the run ends
+struct ProbeTotals {
+    long long frames = 0, draws = 0, shown = 0, early = 0, blocked = 0, dated = 0, named = 0; double periodMs = 0, displayMs = 0; void* window = nullptr;
+    void Add(const ProbeStats& p)
+    {
+        frames += p.frames; draws += p.draws; shown += p.draw.n; early += p.early; blocked += p.blocked; dated += p.offset.n; named += p.named;
+        if (p.periodMs > 0) periodMs = p.periodMs; if (p.displayMs > 0) displayMs = p.displayMs; if (p.window) window = p.window;
+    }
+};
+inline std::string ProbeSummary(const ProbeTotals& t)
+{
+    return std::format("present probe, this run: window 0x{:X}, refresh {:.3f} ms measured ({:.3f} ms display rate); frames {}; GPU draw spans {}: "
+                       "shown {}, hidden {} submitted early, {} behind a blocked present; on screen dated {} of {} named",
+                       uintptr_t(t.window), t.periodMs, t.displayMs, t.frames, t.draws, t.shown, t.early, t.blocked, t.dated, t.named);
+}
 inline ProbeStats ProbeReduce(const float* intervals, const float* calls, int nf, const ProbeDraw* d, int nd, const float* offs, int no,
                               int undated, double periodMs, double displayRefreshMs)
 {
-    ProbeStats s; s.frames = nf; s.named = no + undated; s.undated = undated; s.draws = nd; s.periodMs = periodMs;
+    ProbeStats s; s.frames = nf; s.named = no + undated; s.undated = undated; s.draws = nd; s.periodMs = periodMs; s.displayMs = displayRefreshMs;
     for (int i = 0; i < nf; ++i) { if (intervals[i] > 0) s.interval.Add(intervals[i]); s.call.Add(calls[i]); }
     for (int i = 0; i < no; ++i) s.offset.Add(offs[i]);
     const double refresh = periodMs > 0 ? periodMs : displayRefreshMs;
@@ -55,12 +73,12 @@ public:
     // one Hold per filter instance that wants the probe (the first in the process patches, on a pool thread); Release when it goes
     static void Hold() { if (s.users.fetch_add(1) == 0) Install(); }
     // once a second from the renderer poll (deliverer thread; never waits): the video window, the display refresh; the reduced
-    // status window into Last()
-    static void Poll(HWND owner, double displayHz)
+    // status window into Last() and returned (empty when the probe was busy: its samples stay for the next poll)
+    static ProbeStats Poll(HWND owner, double displayHz)
     {
         s.target.store(owner, std::memory_order_relaxed);
         s.displayMs = displayHz > 0 ? 1000.0 / displayHz : 0;
-        if (!TryAcquireSRWLockExclusive(&s.lock)) return;
+        if (!TryAcquireSRWLockExclusive(&s.lock)) return {};
         LARGE_INTEGER now; QueryPerformanceCounter(&now);
         if (s.chain && (now.QuadPart - s.lastPresent) > 2 * s.qpf) Drop();   // the chain stopped presenting: no device ref kept
         float iv[kRing], cl[kRing], of[kRing]; ProbeDraw dr[kRing];
@@ -68,9 +86,11 @@ public:
         std::copy_n(s.iv, nf, iv); std::copy_n(s.cl, nf, cl); std::copy_n(s.dr, nd, dr); std::copy_n(s.of, no, of);
         const double per = s.vbLastS != s.vbFirstS ? double(s.vbLastQ - s.vbFirstQ) / (s.vbLastS - s.vbFirstS) * 1000.0 / s.qpf : 0;
         s.nf = s.nd = s.no = s.undated = 0; s.vbFirstS = s.vbLastS; s.vbFirstQ = s.vbLastQ;
+        void* const win = s.win;
         ReleaseSRWLockExclusive(&s.lock);
-        const ProbeStats r = ProbeReduce(iv, cl, nf, dr, nd, of, no, und, per, s.displayMs);
+        ProbeStats r = ProbeReduce(iv, cl, nf, dr, nd, of, no, und, per, s.displayMs); r.window = win;
         AcquireSRWLockExclusive(&s.lastLock); s.last = r; ReleaseSRWLockExclusive(&s.lastLock);
+        return r;
     }
     // the last status window's values (frames == 0 when nothing matched); any thread
     static ProbeStats Last() { AcquireSRWLockShared(&s.lastLock); const ProbeStats r = s.last; ReleaseSRWLockShared(&s.lastLock); return r; }
@@ -91,7 +111,7 @@ private:
     struct State {
         SRWLOCK lock = SRWLOCK_INIT; std::atomic<int> users{ 0 }; std::atomic<HWND> target{ nullptr }; std::atomic<void**> vt{ nullptr };
         void* orig8 = nullptr; void* orig22 = nullptr; std::atomic<bool> patched{ false }, installing{ false }; double qpf = 0, displayMs = 0;
-        IDXGISwapChain* chain = nullptr; UINT w = 0, h = 0; ID3D11Device* dev = nullptr; ID3D11DeviceContext* ctx = nullptr;   // chain: compared only, no ref
+        IDXGISwapChain* chain = nullptr; void* win = nullptr; UINT w = 0, h = 0; ID3D11Device* dev = nullptr; ID3D11DeviceContext* ctx = nullptr;   // chain: compared only, no ref
         QSet q[8]; int cur = 0, closed = -1; long long lastPresent = 0, prevT0 = 0; float prevCall = 0; UINT lastNamed = 0;
         struct { UINT pc; long long t0; } calls[64] = {}; ProbeVblanks vb; UINT vbFirstS = 0, vbLastS = 0; long long vbFirstQ = 0, vbLastQ = 0;
         float iv[kRing] = {}, cl[kRing] = {}, of[kRing] = {}; ProbeDraw dr[kRing] = {}; int nf = 0, nd = 0, no = 0, undated = 0;
@@ -146,7 +166,7 @@ private:
     }
     static bool Adopt(IDXGISwapChain* sc, const DXGI_SWAP_CHAIN_DESC& dd)
     {
-        Drop(); s.chain = sc; s.w = dd.BufferDesc.Width; s.h = dd.BufferDesc.Height;
+        Drop(); s.chain = sc; s.win = dd.OutputWindow; s.w = dd.BufferDesc.Width; s.h = dd.BufferDesc.Height;
         ID3D11Multithread* mt = nullptr;   // GPU spans only where the context is protected (another thread may use it: LAV, MPC-VR)
         if (FAILED(sc->GetDevice(IID_PPV_ARGS(&s.dev)))) return true;   // not D3D11: interval + call time only
         s.dev->GetImmediateContext(&s.ctx);

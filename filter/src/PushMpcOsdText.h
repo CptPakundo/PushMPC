@@ -160,18 +160,6 @@ inline std::wstring FgText(const OsdState& st, const Gpu& g, bool withMult)
 inline const wchar_t* FgQualityText(const OsdState& st) { return QualityName(st.fgMethod, st.fgQuality); }
 inline std::wstring SrTail(const OsdState& st) { return st.srMethod == Upscaler::Rtx ? L"level " + std::to_wstring(st.srLevel) : std::wstring(); }
 
-// line 1, active: segments (FG, upscaler, rate, SDR->HDR, VRR, battery)
-inline std::vector<OsdSeg> OsdRunSegments(const OsdState& st, const Gpu& g, double fps)
-{
-    std::vector<OsdSeg> v;
-    if (st.fg) v.push_back({ FgText(st, g, true), OsdVer(st.fgVersion), FgQualityText(st) });
-    if (st.sr) v.push_back({ SrFullName(st.srMethod, st.animeModel), OsdVer(st.srVersion), SrTail(st) });
-    wchar_t b[32]; swprintf(b, 32, L"%.0f fps", fps); v.push_back({ b, L"", L"" });
-    if (st.hdr) v.push_back({ L"SDR\u2192HDR", L"", L"" });
-    if (st.vrr) v.push_back({ L"VRR", L"", L"" });
-    if (st.battery) v.push_back({ L"battery", L"", L"" });
-    return v;
-}
 // line 1, off: "PushMPC \u00B7 off" / "PushMPC \u00B7 off: <reason>" (the reason is shortened by the width guard, at a word)
 inline std::vector<OsdSeg> OsdOffSegments(bool enabled, const std::wstring& why)
 {
@@ -364,18 +352,6 @@ inline std::vector<OsdSeg> OsdChangeSegments(const OsdState& was, const OsdState
     return v;
 }
 
-// the Detailed preset's "Auto now:" line (next round): the phrases the state machines publish, most important first, at most two
-inline std::vector<OsdSeg> OsdAutoNowSegments(const std::vector<std::wstring>& phrases)
-{
-    std::vector<OsdSeg> v;
-    for (const auto& p : phrases) {
-        const std::wstring t = OsdAscii(p, 80);
-        if (t.empty()) continue;
-        v.push_back({ v.empty() ? L"Auto now: " + t : t, L"", L"" });
-        if (v.size() == 2) break;
-    }
-    return v;
-}
 // all lines in order (empty lines skipped), each through the width guard, at most kOsdMaxLines
 inline std::vector<std::wstring> FitOsdLines(const std::vector<std::vector<OsdSeg>>& lines, const std::function<double(wchar_t)>& advance, double maxAdvance, int maxLines = kOsdMaxLines)
 {
@@ -386,32 +362,6 @@ inline std::vector<std::wstring> FitOsdLines(const std::vector<std::vector<OsdSe
         if (!t.empty()) out.push_back(std::move(t));
     }
     return out;
-}
-
-// the user's two settings (12-06 16:23): Show (Off / Brief / Always, pm::OsdMode: WHEN the box is visible, the filter's business) and
-// Detail (WHAT it holds, pm::OsdDetail in PushMpcSettings.h; registry OsdDetail). The change line is in every Detail level.
-struct OsdLinesIn {
-    std::vector<OsdSeg> run, versions, change;   // Basic (+ change while its window lasts; empty otherwise)
-    std::vector<OsdSeg> autoNow, facts;          // Detailed
-    std::vector<std::vector<OsdSeg>> stats;      // Detailed + stats
-};
-inline std::vector<std::vector<OsdSeg>> OsdLinesFor(OsdDetail d, const OsdLinesIn& in)
-{
-    std::vector<std::vector<OsdSeg>> l = { in.run, in.versions, in.change };
-    if (d >= OsdDetail::Detailed) {
-        // P851: each fact once: a facts segment "Auto now" already says (the picture class while its check runs) or line 1 already
-        // shows as the same segment (SDR->HDR) is left out
-        std::vector<OsdSeg> facts;
-        for (const auto& f : in.facts) {
-            bool said = false;
-            for (const auto& a : in.autoNow) said = said || (!f.name.empty() && a.name.find(f.name) != std::wstring::npos);
-            for (const auto& r : in.run) said = said || (!f.name.empty() && r.name == f.name);
-            if (!said) facts.push_back(f);
-        }
-        l.push_back(in.autoNow); l.push_back(facts);
-    }
-    if (d >= OsdDetail::Stats) for (const auto& s : in.stats) l.push_back(s);
-    return l;
 }
 
 // ---- P836: the Detailed level. "Auto now:" = what Auto is doing / checking / measuring at this moment, one value per state the
@@ -480,71 +430,13 @@ struct OsdRecent {
 };
 // Detailed + stats: what PushMPC itself sees, plus the renderer's own counters and its measured present timing (OSD-T3)
 struct OsdStats {
-    double inFps = 0; std::wstring cadence, format;                // decoder output format ("NV12", "P010")
-    double outFps = 0;
     std::vector<double> intervalsMs;                               // PushMPC's output frame intervals over the last 2 s (oldest first)
-    double targetMs = 0;                                           // the output's ideal interval (1000 / output rate)
     long long late = -1, dropGen = -1, dropReal = -1, skippedIn = -1;   // since the file opened: generated frames late, dropped (out); source frames skipped (in)
     int queue = -1;                                                // frames waiting in PushMPC's output queue
-    double gpuMs = 0, intervalMs = 0;                              // GPU time of PushMPC's passes per source frame vs the source interval
     long long rdrDrawn = -1, rdrDropped = -1;                      // the renderer's own counters as it reports them to PushMPC (IQualProp)
     std::vector<OsdSeg> rdrTiming;                                 // its present timing words (OsdRendererTiming, PushMpcOsdSources.h)
 };
-// a small frame-time graph: one ASCII mark per slice of the 2 s window, its worst interval against the target:
-// '_' on time (<= 1.25x), '-' up to 1.75x, '=' up to 2.5x, '#' longer (a frame shown at least twice as long)
-inline std::wstring OsdFrameGraph(const std::vector<double>& ms, double targetMs, int cols = 40)
-{
-    if (ms.empty() || targetMs <= 0 || cols <= 0) return {};
-    std::wstring g;
-    const int n = int(ms.size()), c = std::min(cols, n);
-    for (int i = 0; i < c; ++i) {
-        double worst = 0;
-        for (int k = i * n / c; k < (i + 1) * n / c; ++k) worst = std::max(worst, ms[size_t(k)]);
-        const double r = worst / targetMs;
-        g += r <= 1.25 ? L'_' : r <= 1.75 ? L'-' : r <= 2.5 ? L'=' : L'#';
-    }
-    return g;
-}
-// four lines; with a change line showing, the box's eight lines leave room for three (the last, the renderer note, goes)
-inline std::vector<std::vector<OsdSeg>> OsdStatsLines(const OsdStats& s)
-{
-    std::vector<std::vector<OsdSeg>> l; wchar_t b[128] = {};
-    {   // input and output rates
-        std::vector<OsdSeg> v;
-        swprintf(b, 128, L"in %.3f fps", s.inFps);
-        v.push_back({ std::wstring(b) + (s.cadence.empty() ? L"" : L" " + OsdAscii(s.cadence, 16)) + (s.format.empty() ? L"" : L" " + OsdAscii(s.format, 20)), L"", L"" });
-        swprintf(b, 128, L"out %.1f fps", s.outFps); v.push_back({ b, L"", L"" });
-        if (s.queue >= 0) v.push_back({ L"queue " + std::to_wstring(s.queue), L"", L"" });
-        // P851: GPU time is in the facts line (always shown with the stats), not repeated here
-        l.push_back(v);
-    }
-    {   // frame times over the last 2 s
-        std::vector<OsdSeg> v;
-        if (s.intervalsMs.size() >= 2) {
-            double mn = s.intervalsMs[0], mx = mn, sum = 0;
-            for (double x : s.intervalsMs) { mn = std::min(mn, x); mx = std::max(mx, x); sum += x; }
-            swprintf(b, 128, L"frame time 2 s: min %.2f avg %.2f max %.2f ms", mn, sum / double(s.intervalsMs.size()), mx);
-            v.push_back({ b, L"", L"" });
-            const std::wstring g = OsdFrameGraph(s.intervalsMs, s.targetMs);
-            if (!g.empty()) v.push_back({ g, L"", L"" });
-        } else v.push_back({ L"frame time: not measured yet", L"", L"" });
-        l.push_back(v);
-    }
-    {   // late and dropped, in and out of PushMPC; the renderer's counters labelled as the renderer's
-        std::vector<OsdSeg> v;
-        if (s.skippedIn >= 0) v.push_back({ L"in: " + std::to_wstring(s.skippedIn) + L" skipped", L"", L"" });
-        if (s.late >= 0 && s.dropGen >= 0 && s.dropReal >= 0) {
-            swprintf(b, 128, L"out: %lld late, %lld + %lld dropped", s.late, s.dropGen, s.dropReal); v.push_back({ b, L"", L"" });
-        }
-        if (s.rdrDrawn >= 0 && s.rdrDropped >= 0) { swprintf(b, 128, L"renderer says: %lld drawn, %lld dropped", s.rdrDrawn, s.rdrDropped); v.push_back({ b, L"", L"" }); }
-        l.push_back(v);
-    }
-    l.push_back({ { L"display timing: see the renderer's own readout (not visible to PushMPC)", L"", L"" } });
-    return l;
-}
-
-// ---- P865: the redesign's composer (design 6b wins over 2-6). New functions; the old ones above stay as they are (the filter still uses
-// them until it is wired). Colour marks events only: amber = the frame rate went down (headline rate + dot, step-down line), purple "!" =
+// ---- P865: the redesign's composer (design 6b wins over 2-6; the old line composer was removed in OSD-M7g). Colour marks events only: amber = the frame rate went down (headline rate + dot, step-down line), purple "!" =
 // error, blue = busy; labels dim; no green. OSD-M4: a number over its (existing) limit stays in text colour with a "!" mark before it.
 inline std::wstring OsdOver(bool over, const std::wstring& t) { return over ? L"! " + t : t; }
 inline const std::wstring& OsdHeadSep() { static const std::wstring s = L"   "; return s; }                          // three spaces between headline items

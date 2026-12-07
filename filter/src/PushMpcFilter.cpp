@@ -5309,6 +5309,7 @@ void CPushMpcFilter::DelivererLoop()
     struct QpSnap { int drawn = -1, dropped = -1; uint64_t delGen = 0, dropGen = 0, raw = 0, held = 0; };
     QpSnap qpLast;
     int64_t qpQpc = 0; uint32_t qpSwap = m_trSwapId.load(); int qpLevel = m_fgLevel.load(); bool qpFailLogged = false;
+    pm::ProbeTotals probeRun;   // OSD-M7g: the present probe over this run, one log line at its end (support + the hide-rule fractions)
     IBaseFilter* vrIdOf = nullptr; pm::mpcvr::Identity vrId;   // the renderer's module + version, read again only when the renderer changes
     auto qualPoll = [&](const char* why) {
         ComPtr<IBaseFilter> d = m_down;
@@ -5319,7 +5320,7 @@ void CPushMpcFilter::DelivererLoop()
         { ComPtr<IVideoRenderer> vr; m_osdSide.vrToneMap = d && SUCCEEDED(d.As(&vr)) ? pm::mpcvr::HdrToneMapNow<Settings_t>(vr, vrId) : 0; }
         OAHWND own = 0;   // OSD-T3: the renderer's present timing on the Stats view only (its chain presents into the owner window or a child)
         if (ComPtr<IVideoWindow> vw; m_cfg.user.osd != pm::OsdMode::Off && m_cfg.user.osdDetail == pm::OsdDetail::Stats && d && SUCCEEDED(d.As(&vw)) && SUCCEEDED(vw->get_Owner(&own)) && own && !m_probeHeld.exchange(true)) pm::PresentProbe::Hold();
-        if (m_probeHeld) pm::PresentProbe::Poll(HWND(own), m_leadHz);
+        if (m_probeHeld) probeRun.Add(pm::PresentProbe::Poll(HWND(own), m_leadHz));
         if (!d || FAILED(d->QueryInterface(IID_IQualProp, reinterpret_cast<void**>(qp.GetAddressOf()))) || !qp || FAILED(qp->get_FramesDrawn(&drawn)) || FAILED(qp->get_FramesDroppedInRenderer(&dropped))) {
             if (!qpFailLogged) { qpFailLogged = true; Log("renderer IQualProp: not available on the downstream filter (log-only poll off for now)"); }
             return;
@@ -5547,6 +5548,7 @@ void CPushMpcFilter::DelivererLoop()
         it = {};
     }
     if (have && it.sample) it.sample->Release();
+    if (m_probeHeld) Log(pm::ProbeSummary(probeRun));
     if (m_csv) fflush(m_csv);
     if (hAvrt) AvRevertMmThreadCharacteristics(hAvrt);
     timeEndPeriod(1);
@@ -7456,7 +7458,6 @@ void CPushMpcFilter::AutoLoop()
                 }
                 if (s.osdDetail == pm::OsdDetail::Stats) {
                     pm::OsdStats st2;
-                    st2.inFps = src.fps; st2.cadence = f.cadence; st2.format = m_inP010 ? L"P010" : L"NV12"; st2.outFps = fps;
                     // the output frames' Deliver starts over the last 2 s, from the ring (newest back), as intervals oldest first
                     const uint32_t n = m_ftN.load(std::memory_order_acquire);
                     std::vector<int64_t> stamps;
@@ -7466,10 +7467,9 @@ void CPushMpcFilter::AutoLoop()
                         stamps.push_back(t);
                     }
                     for (size_t k = stamps.size(); k-- > 1;) st2.intervalsMs.push_back(QpcMs(stamps[k - 1] - stamps[k]));
-                    st2.targetMs = src.fps > 0 ? 1000.0 / (src.fps * std::max<uint32_t>(1, applied.multiplier)) : 0.0;
                     st2.late = (long long)(m_lateDelivered - m_osdBaseLate); st2.dropGen = (long long)(m_dropGen - m_osdBaseGen);   // P846: since this file started
                     st2.dropReal = (long long)(m_dropReal - m_osdBaseReal); st2.skippedIn = (long long)(m_skippedIngest - m_osdBaseSkip);
-                    st2.queue = m_osdQueue.load(); st2.gpuMs = m_gpuMsNow; st2.intervalMs = interval;
+                    st2.queue = m_osdQueue.load();
                     st2.rdrDrawn = m_rdrDrawn.load(); st2.rdrDropped = m_rdrDropped.load(); st2.rdrTiming = pm::OsdRendererTiming(pm::PresentProbe::Last());
                     in.stats = pm::OsdStatsRows(st2);   // P867: named windows, no Display row
                 }
