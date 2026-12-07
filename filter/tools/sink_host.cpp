@@ -11,8 +11,10 @@
 //
 // Usage: sink_host <PushMpcFilter.ax> <clip> [seconds=15] [side trace file]
 //   side trace file: set as PUSHMPC_SIDE_TRACE for the filter (before it is loaded); use a fresh file per run. The host
-//   then also writes <side trace file>.sink.csv: the start time (ms) of every sample the sink received, in order, so a
-//   check can tell the traced samples from the delivered ones (the trace is written before the filter's late drops).
+//   then also writes <side trace file>.sink.csv: one line per sample the sink received, in order: start time (ms), whether
+//   the sample answers IMediaSideData (1/0) and the pm::Fnv1a32 hashes of its HDR10+, Dolby Vision metadata and RPU bytes
+//   ("-" = absent), so a check can tell the traced samples from the delivered ones (the trace is written before the
+//   filter's late drops) and check the side data the renderer would get, independently of the filter's own trace lines.
 // Prints "result ..." with the samples the sink received and the counted filter log lines.
 // Exit 0: played and the filter's processed path was connected; 2: played in pass-through; 1: did not play.
 // Build: filter/CMakeLists.txt target sink_host (BaseClasses from the MPC Video Renderer source tree)
@@ -29,6 +31,9 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <initguid.h>               // defines the side data GUIDs of the next header in this file
+#include <IMediaSideData.h>         // MPC Video Renderer's Include folder
+#include "../src/PushMpcSideTrace.h"
 
 // BaseClasses' DLL entry code expects a factory table; this exe has none
 CFactoryTemplate g_Templates[1] = {};
@@ -96,18 +101,39 @@ public:
         ++refused;
         return VFW_E_TYPE_NOT_ACCEPTED;
     }
-    // draws nothing; keeps the start time (written after Stop, no file I/O here)
+    // one delivered sample: start time and the side data it carries, hashed like the filter's trace (pm::Fnv1a32 over the
+    // GetSideData bytes); sideIf = the sample answered QI IMediaSideData (false: no interface, so every hash is absent)
+    struct Delivered {
+        REFERENCE_TIME t = INT64_MIN;
+        bool sideIf = false, h10p = false, dovi = false, rpu = false;
+        uint32_t h10pHash = 0, doviHash = 0, rpuHash = 0;
+    };
+    // draws nothing; keeps the start time and side data hashes (written after Stop, no file I/O here; the side data
+    // pointers are only valid during this call, so they are hashed here)
     HRESULT DoRenderSample(IMediaSample* s) override
     {
+        Delivered d;
         REFERENCE_TIME t0 = 0, t1 = 0;
-        const bool timed = s && SUCCEEDED(s->GetTime(&t0, &t1));
-        { std::lock_guard<std::mutex> l(m_ptsLock); pts.push_back(timed ? t0 : INT64_MIN); }
+        if (s && SUCCEEDED(s->GetTime(&t0, &t1))) d.t = t0;
+        IMediaSideData* sd = nullptr;
+        if (s && SUCCEEDED(s->QueryInterface(__uuidof(IMediaSideData), reinterpret_cast<void**>(&sd))) && sd) {
+            d.sideIf = true;
+            auto hash = [sd](const GUID& g, bool& on, uint32_t& h) {
+                const BYTE* p = nullptr; size_t n = 0;
+                if (SUCCEEDED(sd->GetSideData(g, &p, &n)) && p && n) { on = true; h = pm::Fnv1a32(p, n); }
+            };
+            hash(IID_MediaSideDataHDR10Plus, d.h10p, d.h10pHash);
+            hash(IID_MediaSideDataDOVIMetadataV2, d.dovi, d.doviHash);
+            hash(IID_MediaSideDataDOVIRPU, d.rpu, d.rpuHash);
+            sd->Release();
+        }
+        { std::lock_guard<std::mutex> l(m_ptsLock); pts.push_back(d); }
         ++rendered;
         return S_OK;
     }
-    std::vector<REFERENCE_TIME> TakePts() { std::lock_guard<std::mutex> l(m_ptsLock); return std::move(pts); }
+    std::vector<Delivered> TakePts() { std::lock_guard<std::mutex> l(m_ptsLock); return std::move(pts); }
     std::atomic<long> rendered{ 0 };
-    std::vector<REFERENCE_TIME> pts;
+    std::vector<Delivered> pts;
     std::mutex m_ptsLock;
     long typeChecks = 0, refused = 0;
     GUID lastSubtype = GUID_NULL;
@@ -219,10 +245,14 @@ int wmain(int argc, wchar_t** argv)
         rendered = sink->rendered; typeChecks = sink->typeChecks; refused = sink->refused; subtype = sink->lastSubtype;
         activations = sink->pin ? sink->pin->activations : 0;
         if (argc > 4) {
-            const std::vector<REFERENCE_TIME> pts = sink->TakePts();
+            const std::vector<CSink::Delivered> pts = sink->TakePts();
             if (FILE* f = _wfopen((std::wstring(argv[4]) + L".sink.csv").c_str(), L"w")) {
-                std::fprintf(f, "pts_ms\n");
-                for (REFERENCE_TIME t : pts) { if (t == INT64_MIN) std::fprintf(f, "-\n"); else std::fprintf(f, "%.3f\n", t / 1e4); }
+                std::fprintf(f, "pts_ms,side_if,h10p,dovi,rpu\n");
+                auto hx = [](bool on, uint32_t h) { char b[16]; if (on) std::snprintf(b, sizeof b, "%08x", h); else std::snprintf(b, sizeof b, "-"); return std::string(b); };
+                for (const CSink::Delivered& d : pts) {
+                    if (d.t == INT64_MIN) std::fprintf(f, "-,"); else std::fprintf(f, "%.3f,", d.t / 1e4);
+                    std::fprintf(f, "%d,%s,%s,%s\n", d.sideIf ? 1 : 0, hx(d.h10p, d.h10pHash).c_str(), hx(d.dovi, d.doviHash).c_str(), hx(d.rpu, d.rpuHash).c_str());
+                }
                 std::fclose(f);
                 std::printf("delivered list: %zu samples -> %ls.sink.csv\n", pts.size(), argv[4]);
             }
