@@ -778,6 +778,7 @@ int Apply() {
     WinFs wfs; WinChecks checks;
     const update::ApplyResult res = update::Apply(kUnits, fs::path(InstallDir()), staged, wfs, checks, [&](const update::Record& f) {
         std::wstring combo;   // the failure record, keyed on the combination of every blamed unit's version
+        // the whole changed set the failing check requires is marked, not only the failing unit: a filter failure can come from its pairing with a new core or runtime
         for (auto& [u, v] : f.versions) combo += (combo.empty() ? L"" : L"|") + Widen(u) + L"=" + Widen(v);
         RegSetStr(HKEY_CURRENT_USER, FailedKey(), Widen(f.unit), combo);
         RegSetStr(HKEY_CURRENT_USER, g.regKey, L"FailedVersion", rv);   // older About tabs read this one
@@ -796,7 +797,6 @@ int Apply() {
         const std::wstring dir = UnitDir(r);
         kept += (kept.empty() ? L"" : L" and ") + Widen(r.id) + (res.outcome == update::Outcome::RolledBack ? L" " + Widen(s.version) : L"");
         Log::Write(L"installed " + Widen(r.id) + L" " + Widen(s.version));
-        if (std::find(res.blamed.begin(), res.blamed.end(), s.row) == res.blamed.end()) RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(r.id).c_str());
         // the updater updates itself from the unit that ships it (a running exe can be renamed, not overwritten)
         const std::wstring newUpd = JoinPath(dir, kUpdaterExe), rootUpd = JoinPath(InstallDir(), kUpdaterExe);
         if (FileExists(newUpd) && !FilesEqual(newUpd, rootUpd)) {
@@ -810,6 +810,7 @@ int Apply() {
         const std::string pkg = ReadManifest(dir).get("package");
         if (!pkg.empty()) DeleteFileW(JoinPath(Dir(L"download"), Widen(pkg)).c_str());
     }
+    for (int i : res.cleared) RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(kUnits[i].id).c_str());   // what passed here is no longer held
     DeleteFileW(pending.c_str());
     if (res.outcome == update::Outcome::RolledBack) {
         SetStatus(L"Error", PN + L" " + rv + L" was not installed: " + why + L". The previous version of " + restored + L" was restored" +

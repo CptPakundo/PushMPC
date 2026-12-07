@@ -4,7 +4,8 @@
 # the Windows glue it cannot; row d goes through the installer script (update, then a rollback refused while a
 # process holds core, then done; its test root PUSHMPC_TEST_REGKEY, -NoRegister); rows e-f are Setup's install from an unpacked
 # release (a script copy beside a stub stage, no content-model fetch files: that step skips offline) into an empty folder:
-# a first install whose filter fails its check keeps it (exit 0, Error shown as a warning, FailedVersion kept), then a repair. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
+# a first install whose filter fails its check keeps it (exit 0, Error shown as a warning, FailedVersion kept), then a Setup refused
+# while a process holds core (nothing left pending), then a repair that applies a waiting update first and clears every record it verified. Nothing outside the work folder and the sandbox registry key is touched (--install-dir, --reg-key,
 # --feed <folder>, --allow-unsigned, --no-register: no regsvr32); both are deleted after.
 #   py -3 -I -B tests/e2e/updater-sandbox.py <PushMpcUpdater.exe> [work folder]      exit 0 = every case passed
 import ctypes, hashlib, json, os, re, shutil, subprocess, sys, tempfile, zipfile
@@ -87,6 +88,16 @@ def script(*a, ps1=os.path.join(REPO, 'scripts', 'pushmpc-install.ps1')):   # th
                            *a, '-InstallDir', INS, '-NoRegister'], env=dict(os.environ, PUSHMPC_TEST_REGKEY='HKCU:\\' + KEY.rsplit('\\', 1)[0], PUSHMPC_TEST_GPU='10DE:2B85:test GPU'),
                           capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
 
+def hold(dll):   # a process that holds a unit's dll (a player's stand-in) until hold(...).stdin is closed
+    h = subprocess.Popen([sys.executable, '-I', '-B', '-c', f'import ctypes,sys; ctypes.WinDLL({dll!r}); print(1, flush=True); sys.stdin.read()'],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=0x08000000)
+    h.stdout.readline(); return h
+
+def refused(case, r, st0, left):   # an apply refused in use: exit 1 naming the holder, status as before, nothing left pending or staged
+    left = [k for k, v in {**st0, **reg()}.items() if reg().get(k) != st0.get(k)] + [p for p in left if os.path.exists(p)]
+    expect(case, f'refused in use, names the holder, status as before, nothing pending or staged: "{r.stdout.strip()[-120:]}" (left: {left})',
+           r.returncode == 1 and 'in use by python' in r.stdout.lower() and not left)
+
 def reg(sub='', key=KEY):
     r = subprocess.run(['reg', 'query', 'HKCU\\' + key + sub], capture_output=True, text=True).stdout
     return {l.split()[0]: l.split(None, 2)[2] if len(l.split()) > 2 else '' for l in r.splitlines()[1:] if l.startswith('    ')}
@@ -94,7 +105,7 @@ def reg(sub='', key=KEY):
 def expect(case, what, ok):
     print(f'{case} {"ok  " if ok else "FAIL"} {what}'); ok or fails.append(f'{case}: {what}')
 
-# release, units, bad unit, mode (tamper: flip a staged byte; script: the script's update, download and apply), apply exit, unit versions after, status words, Failed units, log words
+# release, units, bad unit, mode (tamper: flip a staged byte; script: the script's update, download and apply), apply exit, unit versions after, status words, Failed units, log words (in order)
 CASES = [
     ('a', '1.1.0', ('core', 'filter', 'plexnative'), None, '', 0, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.1.0'},
      ['Updated to PushMPC 1.1.0'], set(), ['installed core 1.1.0', 'installed filter 1.1.0', 'installed plexnative 1.1.0']),
@@ -104,10 +115,10 @@ CASES = [
     ('c', '1.3.0', ('core', 'plexnative'), None, 'tamper', 1, {'core': '1.1.0', 'filter': '1.1.0', 'plexnative': '1.2.0'},
      ['incomplete (unit.txt)'], {'core', 'filter', 'plexnative'}, []),
     ('d', '1.4.0', ('core', 'plexnative'), None, 'script', 0, {'core': '1.4.0', 'filter': '1.1.0', 'plexnative': '1.4.0'},
-     ['core and plexnative updated to release 1.4.0'], {'filter'}, ['installed core 1.4.0', 'installed plexnative 1.4.0']),
+     ['core and plexnative updated to release 1.4.0'], set(), ['installed core 1.4.0', 'installed plexnative 1.4.0']),
     ('e', '2.0.0', ('core', 'filter'), 'filter', 'setup', 0, {'core': '2.0.0', 'filter': '2.0.0'},
      ['2.0.0 is installed, but the new', 'nothing was installed before, so it stays'], {'runtime', 'core', 'filter'}, ['installed runtime', 'installed filter 2.0.0', 'installed core 2.0.0']),
-    ('f', '2.0.1', ('core', 'filter'), None, 'setup', 0, {'core': '2.0.1', 'filter': '2.0.1'}, ['Updated to PushMPC 2.0.1'], {'runtime'}, ['installed filter 2.0.1', 'installed core 2.0.1']),
+    ('f', '2.0.1', ('core', 'filter'), None, 'setup', 0, {'core': '2.0.1', 'filter': '2.0.1'}, ['Updated to PushMPC 2.0.1'], set(), ['installed filter 2.0.0w', 'installed filter 2.0.1', 'installed core 2.0.1']),
 ]
 INSES = [INS]
 shutil.rmtree(WORK, ignore_errors=True); os.makedirs(STUBS)
@@ -128,6 +139,13 @@ try:
             subprocess.run(['reg', 'delete', 'HKCU\\' + KEY.rsplit('\\', 1)[0], '/f'], capture_output=True)
         fd = stage(ver, bad) if mode == 'setup' else feed(ver, units, bad)
         pj = os.path.join(INS, 'pending.json')
+        if mode == 'setup' and not bad:   # Setup while a process holds the installed core: refused (-Now), then the repair below
+            h, st0 = hold(os.path.join(INS, 'core', 'pushcore.dll')), reg()
+            refused(case, script(*SETUP, ps1=os.path.join(fd, 'pushmpc-install.ps1')), st0, [pj] + [os.path.join(INS, 'staging', f'{u}-{ver}') for u in units])
+            h.stdin.close(); h.wait()
+            w, files = os.path.join(INS, 'staging', 'filter-w'), unit_files('filter', '2.0.0w', False)   # then a good filter waiting in pending.json: Setup applies it first
+            for p, b in {**files, 'manifest.txt': manifest('filter', '2.0.0w', files)}.items(): write(os.path.join(w, p), b)
+            json.dump([{'name': 'filter', 'version': '2.0.0w', 'staging': w, 'release': '2.0.0w'}], open(pj, 'w'))
         if mode not in ('script', 'setup'):   # a BOM in front, as older installer scripts wrote pending.json
             expect(case, 'download exit 0', upd('--download', fd) == 0); write(pj, b'\xef\xbb\xbf' + open(pj, 'rb').read())
         pkg = os.path.join(INS, 'download', 'plexnative-cache.bin')
@@ -147,25 +165,22 @@ try:
         msg = reg().get('Message', '')
         expect(case, f'status names {status}: "{msg}"', all(s in msg for s in status))
         fr = reg(r'\Failed'); expect(case, f'Failed = {sorted(failed) or "none"} ({fr})', set(fr) == failed)
-        expect(case, f'log has {logs}', all(l in log for l in logs))
+        at = [log.find(l) for l in logs]; expect(case, f'log has {logs} in that order', -1 not in at and at == sorted(at))
         if mode == 'setup':   # decision 1: a failed first-install check stays visible (FailedVersion, Error as a warning); a good one clears it
             st = reg(); out = r.stdout.replace('\r', '')
             expect(case, f'Status {st.get("Status")}, FailedVersion {st.get("FailedVersion")}, the message as a {"warning" if bad else "note"}',
                    (st.get('Status') == 'Error') == bool(bad) and st.get('FailedVersion') == (ver if bad else None) and f'@@{"warn" if bad else "info"}|{msg}\n' in out)
-            expect(case, 'content model skipped offline (no fetch files in this release)', '@@warn|content model: the fetch script or its pin is not in this release' in out)
+            expect(case, "content model skipped offline (no fetch files in this release); the script's own regsvr32 skipped",
+                   '@@warn|content model: the fetch script or its pin is not in this release' in out and '@@info|regsvr32 skipped (-NoRegister)' in out)
         elif mode == 'tamper': expect(case, 'nothing changed: install, stale Failed value, package', tree() == before and os.path.exists(pkg))
         else: expect(case, 'staying units: Failed value cleared, package cleaned', 'plexnative' not in reg(r'\Failed') and not os.path.exists(pkg))
         if bad and mode != 'setup':
             upd('--check', fd); expect(case, 'recheck holds the blamed set', 'waiting for a newer release' in reg().get('Message', ''))
         if mode == 'script':   # the script's rollback: refused while a process holds core (nothing pending, status as before), then done
             dll = os.path.join(INS, 'core', 'pushcore.dll')
-            hold = subprocess.Popen([sys.executable, '-I', '-B', '-c', f'import ctypes,sys; ctypes.WinDLL({dll!r}); print(1, flush=True); sys.stdin.read()'],
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=0x08000000)
-            hold.stdout.readline(); st0, r = reg(), script('rollback', '-Component', 'core')
-            expect(case, f'rollback refused, names the holder: "{r.stdout.strip()[-120:]}"', r.returncode == 1 and 'in use by python' in r.stdout.lower())
-            left = [k for k, v in {**st0, **reg()}.items() if reg().get(k) != st0.get(k)] + [p for p in (pj, os.path.join(INS, 'staging', 'core-1.1.0')) if os.path.exists(p)]
-            expect(case, f'refused rollback: status as before, nothing pending or staged (left: {left})', not left)
-            hold.stdin.close(); hold.wait(); r = script('rollback', '-Component', 'core')
+            h, st0 = hold(dll), reg()
+            refused(case, script('rollback', '-Component', 'core'), st0, [pj, os.path.join(INS, 'staging', 'core-1.1.0')])
+            h.stdin.close(); h.wait(); r = script('rollback', '-Component', 'core')
             expect(case, f'rollback exit 0, core back to 1.1.0: "{r.stdout.strip()[-120:]}"', r.returncode == 0 and open(dll.replace('pushcore.dll', 'unit.txt')).read().split()[1] == '1.1.0')
     expect('all', 'no regsvr32 call', not any('regsvr32' in open(os.path.join(i, 'logs', 'updater.log'), encoding='utf-8', errors='replace').read() for i in INSES))
 finally:

@@ -8,7 +8,9 @@
 //          the combination (every blamed unit's version): Plan holds the unit (and its changed dependants) only while the
 //          release offers that same combination again; a new version of any blamed unit lets it try again. A unit with
 //          no installed version (first install) is never rolled back to nothing: it stays, recorded; the outcome is
-//          RolledBack only when something was restored, else Done with unit + why set (the caller reports it)
+//          RolledBack only when something was restored, else Done with unit + why set (the caller reports it); cleared =
+//          the units whose failure record is void: each changed unit that stays unblamed, and when no check failed, every
+//          unit a check covered (its row + what it requires, current ones included: that combination passed here)
 // "requires" is transitive: a unit's check runs when it or anything it requires changed.
 #pragma once
 #include "../../pushmpc/include/pushmpc/pm_components.h"
@@ -110,7 +112,7 @@ struct Checks {   // selected by Row::check in the updater
 struct StagedFile { fs::path rel; std::string sha256; };
 struct Staged { int row; std::string version; fs::path dir; std::vector<StagedFile> files; };
 enum class Outcome { Done, Retry, Restage, RolledBack };   // Retry: a move failed (all back, no record); Restage: a hash mismatch (nothing moved)
-struct ApplyResult { Outcome outcome = Outcome::Done; std::string unit, why; std::vector<int> rolledBack, blamed; };
+struct ApplyResult { Outcome outcome = Outcome::Done; std::string unit, why; std::vector<int> rolledBack, blamed, cleared; };
 using Sink = std::function<void(const Record&)>;
 
 inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> staged, Fs& f, Checks& checks, const Sink& failed) {
@@ -174,7 +176,13 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
         if (restored) res.outcome = Outcome::RolledBack;
         if (res.unit.empty()) { res.unit = rows[i].id; res.why = why; }
     }
-    for (int i = 0; i < n; i++) if (changed[i]) f.Remove(keep(i));
+    std::vector<bool> ok(changed);
+    for (int i = 0; i < n; i++) {
+        if (changed[i]) f.Remove(keep(i));
+        if (res.why.empty() && toCheck(i)) { auto q = Requires(rows, i); q[i] = true; for (int j = 0; j < n; j++) ok[j] = ok[j] || q[j]; }
+    }
+    for (int j : res.blamed) ok[j] = false;
+    for (int j = 0; j < n; j++) if (ok[j]) res.cleared.push_back(j);
     return res;
 }
 
