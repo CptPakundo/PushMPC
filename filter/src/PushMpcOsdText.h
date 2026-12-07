@@ -911,7 +911,7 @@ inline OsdLayout OsdLayoutFor(const std::vector<std::wstring>& lines, const floa
 // hitch count amber when > 0; 1 / 2 top values "<2x target> ms" / "<target> ms" (stackTopV, cell centred on the dashed guide);
 // 3 top time row "-4 s" (left) "-2 s" (centred) "now" (right) under the graph's x range; 4 / 5 bottom values "<top> fps" / "0 fps";
 // 6 bottom time row "-90 s" "-60 s" "-30 s" "now". A label wider than its rect or text + labels over the cbuffer's glyph slots ->
-// NO runs (never a cut label). Returns each run's plain text (tests / prints); l.runs / l.glyphs get the runs (l must be stacked).
+// NO runs (never a cut label); G7: except the stats line: wider than its row (narrow outputs) -> that run alone is left out. Returns each run's plain text (tests / prints); l.runs / l.glyphs get the runs (l must be stacked).
 inline std::vector<std::wstring> OsdStackLabels(OsdLayout& l, const float (*glyph)[2], float cellH, unsigned h, const OsdPaceStats& p,
                                                 const OsdGraphGeom& top, const OsdGraphGeom& bot)
 {
@@ -958,15 +958,19 @@ inline std::vector<std::wstring> OsdStackLabels(OsdLayout& l, const float (*glyp
     times(l.stackBotT, { L"-90 s", L"-60 s", L"-30 s", L"now" });
     // glyphs: per run, x in atlas px from the run start; checks first (all or nothing)
     std::vector<OsdGlyphPos> gs; std::vector<OsdLayout::Run> rs;
-    for (const Lab& a : labs) {
+    for (size_t li = 0; li < labs.size(); ++li) {
+        const Lab& a = labs[li];
+        const size_t g0 = gs.size();
         OsdLayout::Run r{ a.x, a.y, a.right, int(l.glyphs.size() + gs.size()), 0 };
-        std::wstring t;
+        std::wstring t; bool fits = true;
         for (const auto& [x, pc] : a.at) {
             float gx = (x - a.x) / scale;
             for (wchar_t ch : pc.first) { const int g = OsdGlyphIndex(ch); gs.push_back({ gx, g + 256 * int(pc.second) }); gx += glyph[g][1]; ++r.count; }
-            if (x < a.x || x + adv(pc.first) * scale > a.right + 0.01f) return {};   // wider than its rect: no labels at all
+            if (x < a.x || x + adv(pc.first) * scale > a.right + 0.01f) { fits = false; break; }
             t += pc.first;
         }
+        if (!fits && li == 0) { gs.resize(g0); continue; }   // G7: a too-wide stats line fails alone (the axis units stay)
+        if (!fits) return {};                                // an axis label wider than its rect: no labels at all
         rs.push_back(r); texts.push_back(t);
     }
     if (rs.size() > size_t(kOsdLabelRuns) || l.glyphs.size() + gs.size() > size_t(kOsdCbLines * kOsdLineChars)) return {};
@@ -1033,6 +1037,34 @@ struct OsdWidthLatch {
     }
     void Keep(float contentW) { w = std::max(w, contentW); }
 };
+// G7: the stacked Stats box's data from ONE ring snapshot per build, shared by the stats line (OsdPaceStatsFor, 5 s) and graph 1
+// (OsdGraphBuildFrm, 4 s), plus graph 2 (OsdGraphBuildSec on Seconds()); t3 = graph 1 then graph 2 (graph 1's scale[2] == its t3
+// count). Throttled: rebuilt at most every throttleMs; otherwise the cached stats, geoms and t3 are reused. The label runs are NOT
+// cached (a run's first glyph follows this draw's text): OsdStackLabels runs every draw on the cached stats + geoms (same inputs ->
+// same bytes). A reset (live.resets, read before the snapshots), an output height or graph rect change, an empty cache or a clock
+// going back forces a rebuild. Drawing thread only.
+struct OsdStackSnap {
+    bool valid = false; uint32_t key = 0; unsigned h = 0; int64_t builtQpc = 0; float rt[4] = {}, rb[4] = {};
+    unsigned builds = 0;   // rebuild count (tests)
+    OsdPaceStats pace; OsdGraphBuiltFrm g1; OsdGraphBuiltSec g2; std::vector<OsdGraphGpuCol> t3;
+};
+constexpr double kOsdStackThrottleMs = 100.0;
+template <uint32_t N>
+inline const OsdStackSnap& OsdStackSnapFor(OsdStackSnap& c, const OsdGraphLive<N>& live, int64_t nowQpc, double qpcFreq, const float rectTop[4],
+                                           const float rectBot[4], unsigned h, double throttleMs = kOsdStackThrottleMs)
+{
+    const uint32_t key = live.resets.load(std::memory_order_acquire);
+    const bool same = c.valid && key == c.key && h == c.h && std::memcmp(c.rt, rectTop, sizeof(c.rt)) == 0 && std::memcmp(c.rb, rectBot, sizeof(c.rb)) == 0;
+    if (same && nowQpc >= c.builtQpc && double(nowQpc - c.builtQpc) < throttleMs * qpcFreq / 1000.0) return c;
+    const std::vector<OsdFrameSample> s = live.ring.Snapshot(live.base.load(std::memory_order_acquire));
+    c.pace = OsdPaceStatsFor(s, nowQpc, qpcFreq, live.which);
+    c.g1 = OsdGraphBuildFrm(s, nowQpc, qpcFreq, rectTop, h, 4.0, live.which);
+    c.g2 = OsdGraphBuildSec(live.Seconds(), rectBot, h);
+    c.t3 = c.g1.t3; c.t3.insert(c.t3.end(), c.g2.t3.begin(), c.g2.t3.end());
+    c.valid = true; c.key = key; c.h = h; c.builtQpc = nowQpc; ++c.builds;
+    std::memcpy(c.rt, rectTop, sizeof(c.rt)); std::memcpy(c.rb, rectBot, sizeof(c.rb));
+    return c;
+}
 template <uint32_t N>
 inline bool OsdCbFillLive(OsdCb& o, const std::vector<std::wstring>& lines, const float glyph[kOsdAtlasGlyphs][2], float atlasW, float cellH,
                           unsigned w, unsigned h, bool right, bool graph, const OsdGraphLive<N>* live, int64_t nowQpc, double qpcFreq,

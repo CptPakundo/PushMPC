@@ -4512,6 +4512,61 @@ int main()
                                 for (const auto& s : t) got += s + L" | ";
                             }
                             check(okS, L"G6 (s) stacked labels: units on both axes of both graphs, values from the target / range, 7 runs inside the box, stats line", got);
+                            // G7 (b): a narrow output (600 x 1080): the stats line is wider than its row -> that run alone is left out (its
+                            // glyphs rolled back); the 6 axis runs stay, the first one starts at the first label glyph, glyph count consistent
+                            {
+                                OsdLayout ln = OsdLayoutFor({ L"head", L"row" }, adv, 48.0f, 600, 1080, false, OsdGraphStackH(1080), 0.0f, true);
+                                const OsdGraphGeom gt = OsdGraphGeomFor(ln.graphA, 5.0f * 13.903f, 13.903f, 10, 1080), gs = OsdGraphGeomFor(ln.stackBot, 72.0f, 0.0f, 10, 1080);
+                                const size_t g0 = ln.glyphs.size();
+                                const std::vector<std::wstring> t = OsdStackLabels(ln, adv, 48.0f, 1080, ps, gt, gs);
+                                const bool okN = t.size() == 6 && ln.runs.size() == 6 && t[0] == L"27.8 ms" && t[1] == L"13.9 ms" && t[2] == L"-4 s-2 snow" && t[3] == L"72 fps"
+                                                 && t[4] == L"0 fps" && t[5] == L"-90 s-60 s-30 snow" && ln.runs[0].first == int(g0)
+                                                 && ln.glyphs.size() == g0 + size_t(ln.runs.back().first + ln.runs.back().count - int(g0));
+                                wchar_t nb[160]; swprintf(nb, 160, L"A %.0f px wide, stats row %.0f px, runs %zu, label glyphs %zu", ln.graphA[2] - ln.graphA[0],
+                                                          ln.stackStats[2] - ln.graphA[0], ln.runs.size(), ln.glyphs.size() - g0);
+                                check(okN, L"G7 (b) narrow output: a too-wide stats line fails alone, the 6 axis-unit runs stay (glyphs rolled back)", nb);
+                            }
+                        }
+                        // G7 (a): OsdStackSnapFor: ONE ring snapshot shared by the stats line and graph 1, graph 2 from Seconds(), throttled at
+                        // 100 ms: a second call 50 ms later = the same bytes (no rebuild), 150 ms later rebuilds with other t3 bytes, a Reset
+                        // rebuilds at once; t3 = graph 1 then graph 2, graph 1 scale[2] == its t3 count; == direct OsdPaceStatsFor / BuildFrm / BuildSec
+                        {
+                            const double F7 = 1e7; const int64_t qe = 10000000000000LL;
+                            auto lv = std::make_unique<OsdGraphLive<>>();
+                            for (int k = 0; k <= 6 * 72; ++k) {
+                                OsdFrameSample s; s.qpc = qe + std::llround(k * F7 / 72.0); s.targetUs = 13889u; s.kind = kOsdFrReal; lv->Feed(s, F7, 144.0, true);
+                            }
+                            float adv[kOsdAtlasGlyphs][2] = {};
+                            for (auto& a : adv) { a[0] = 0.0f; a[1] = 12.0f; }
+                            const OsdLayout ls = OsdLayoutFor({ L"head", L"row" }, adv, 48.0f, 1920, 1080, false, OsdGraphStackH(1080), 0.0f, true);
+                            const int64_t n0 = qe + std::llround(5.5 * F7);
+                            OsdStackSnap c;
+                            auto bytes = [](const std::vector<OsdGraphGpuCol>& v) { return std::string(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(OsdGraphGpuCol)); };
+                            OsdStackSnapFor(c, *lv, n0, F7, ls.graphA, ls.stackBot, 1080);
+                            const std::string b1 = bytes(c.t3); const unsigned k1 = c.builds;
+                            const OsdPaceStats p1 = c.pace;
+                            const auto snap = lv->ring.Snapshot(lv->base.load());
+                            const OsdPaceStats pd = OsdPaceStatsFor(snap, n0, F7);
+                            const OsdGraphBuiltFrm fd = OsdGraphBuildFrm(snap, n0, F7, ls.graphA, 1080);
+                            const OsdGraphBuiltSec sd = OsdGraphBuildSec(lv->Seconds(), ls.stackBot, 1080);
+                            std::vector<OsdGraphGpuCol> td = fd.t3; td.insert(td.end(), sd.t3.begin(), sd.t3.end());
+                            const bool direct = bytes(td) == b1 && std::memcmp(&fd.geom, &c.g1.geom, sizeof(fd.geom)) == 0 && std::memcmp(&sd.geom, &c.g2.geom, sizeof(sd.geom)) == 0
+                                                && pd.n == p1.n && pd.fps == p1.fps && pd.hitches == p1.hitches;
+                            const bool shape = size_t(c.g1.geom.scale[2]) == c.g1.t3.size() && c.t3.size() == c.g1.t3.size() + c.g2.t3.size() && !c.g1.t3.empty() && !c.g2.t3.empty();
+                            OsdStackSnapFor(c, *lv, n0 + std::llround(0.05 * F7), F7, ls.graphA, ls.stackBot, 1080);
+                            const bool reuse = c.builds == k1 && bytes(c.t3) == b1;
+                            OsdLayout la = ls, lb = ls;
+                            OsdStackLabels(la, adv, 48.0f, 1080, c.pace, c.g1.geom, c.g2.geom); OsdStackLabels(lb, adv, 48.0f, 1080, c.pace, c.g1.geom, c.g2.geom);
+                            const bool labSame = la.glyphs.size() == lb.glyphs.size() && std::memcmp(la.glyphs.data(), lb.glyphs.data(), la.glyphs.size() * sizeof(OsdGlyphPos)) == 0 && la.runs.size() == 7;
+                            OsdStackSnapFor(c, *lv, n0 + std::llround(0.15 * F7), F7, ls.graphA, ls.stackBot, 1080);
+                            const bool rebuilt = c.builds == k1 + 1 && bytes(c.t3) != b1;
+                            lv->Reset();
+                            OsdStackSnapFor(c, *lv, n0 + std::llround(0.16 * F7), F7, ls.graphA, ls.stackBot, 1080);
+                            const bool afterReset = c.builds == k1 + 2 && c.g1.t3.empty();
+                            wchar_t sb[200]; swprintf(sb, 200, L"g1 %zu + g2 %zu = t3 %zu, builds %u, direct %d shape %d reuse %d labels %d rebuilt %d reset %d",
+                                                      c.g1.t3.size(), c.g2.t3.size(), c.t3.size(), c.builds, int(direct), int(shape), int(reuse), int(labSame), int(rebuilt), int(afterReset));
+                            check(direct && shape && reuse && labSame && rebuilt && afterReset,
+                                  L"G7 (a) shared snapshot: one ring snapshot for the stats line + graph 1, graph 2 from Seconds(), 100 ms throttle reuses the same bytes, rebuilds after it and at once after a Reset", sb);
                         }
                     }
                 }
