@@ -2615,7 +2615,7 @@ function Show-AutoPlan($p) {
     Info "AMD FSR SDK 2.4: $($p.fsrSdk240)"
 }
 # pmml.txt beside PushFlow's models (<InstallDir>\runtime\runtime\experimental\pushflow: the runtime component keeps the
-# package's runtime\ folder): pushcore reads runtime= and backend= from it (patches/engine/veyra-2.2.4-pushmpc.patch,
+# package's runtime\ folder): pushcore reads runtime= and backend= from it (the engine patch named in scripts/engine-pin.json,
 # pmmlChoice); without it, or with dml, PushFlow runs on its own DirectML session.
 function Write-PmmlChoice($p, $state) {
     $dir = Join-Path (Join-Path $InstallDir 'runtime') $PushFlow.Rel

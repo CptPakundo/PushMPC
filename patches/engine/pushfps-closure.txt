@@ -1,4 +1,4 @@
-# PushFPS engine-layer files carried in patches/engine/veyra-2.2.4-pushmpc.patch (from the pushfpsLayer tag).
+# PushFPS engine-layer files carried in the engine patch named in scripts/engine-pin.json (from the pushfpsLayer tag).
 # scripts/engine-watch.ps1 compares these paths between the pinned PushFPS commit and a new release:
 # A = added from PushFPS, M = Veyra files the layer changed with PushFPS code (from the layer commits on the engine line).
 A include/veyra/engine/PushResponse.h
