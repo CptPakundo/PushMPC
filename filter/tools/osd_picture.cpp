@@ -416,8 +416,7 @@ int wmain(int argc, wchar_t** argv)
             for (int g = 1; g <= 2; ++g) add(a + g / (src * 3.0), 13903u, kOsdFrGen);
         }
         if (stacked) statsMin = OsdStatsMinW(OsdPaceStatsFor(fr9, B0 + std::llround(37.0 * F), F), glyph, cellH, w, h);
-        if (stacked) printf("stats min width (gutter + stats line) %.4f px%s
-", statsMin, smooth ? " (smooth data)" : "");
+        if (stacked) printf("stats min width (gutter + stats line) %.4f px%s\n", statsMin, smooth ? " (smooth data)" : "");
     }
     {
         char pv[8] = {}; size_t pn = 0;
