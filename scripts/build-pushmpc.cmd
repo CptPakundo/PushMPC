@@ -15,7 +15,7 @@ rem A new build tree is configured for pushcore only, as release.yml does (no Pu
 rem build-pushfps.cmd is not needed first; a tree that build-pushfps.cmd made works too. Incremental: CMake runs only
 rem on a new tree or changed options; a compiler cache is used when one is installed (scripts\build-env.cmd).
 rem Paths (defaults relative to this repository; the path must not contain spaces, FFmpeg/vcpkg break on them):
-rem   PUSHMPC_PUSHFPS_SRC  PushFPS source with the PushMPC patches   (default <repo>\PushFPS)
+rem   PUSHMPC_PUSHFPS_SRC  the engine tree (scripts\engine-tree.ps1)   (default <tip root>\<branch>\engine, else <repo>\PushFPS)
 rem   PUSHMPC_BUILD_DIR    the build tree                           (default <repo>\build)
 rem   PUSHMPC_DEPS         the dependencies, laid out as build-pushfps.cmd expects   (default <repo>\deps)
 rem   PUSHMPC_TEST_COPY    optional folder that gets a copy of a newer pushcore.dll
@@ -24,10 +24,13 @@ setlocal
 set NoDefaultCurrentDirectoryInExePath=
 call "%~dp0build-env.cmd" || exit /b 1
 set "REPO=%PUSHMPC_REPO%"
-if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%REPO%\PushFPS
 rem one build per branch tip (user rule 12-07): with PUSHMPC_TIP_ROOT set, the default tree is <tip root>\<branch, / as ->\core
-rem and a rebuild of the same branch reuses it; tests run only on a tree whose stamp matches (scripts\build-stamp.ps1 -Check)
-if not defined PUSHMPC_BUILD_DIR if defined PUSHMPC_TIP_ROOT for /f "usebackq delims=" %%b in (`git -C "%REPO%" branch --show-current`) do set "_TIPB=%%b"
+rem and a rebuild of the same branch reuses it; tests run only on a tree whose stamp matches (scripts\build-stamp.ps1 -Check);
+rem the default engine source is <tip root>\<branch>\engine, made and checked by scripts\engine-tree.ps1 as on CI (from
+rem PUSHMPC_ENGINE_SOURCE, a local repository with the tag, when set)
+if defined PUSHMPC_TIP_ROOT for /f "usebackq delims=" %%b in (`git -C "%REPO%" branch --show-current`) do set "_TIPB=%%b"
+if not defined PUSHMPC_PUSHFPS_SRC if defined _TIPB (set "PUSHMPC_PUSHFPS_SRC=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\engine"& set _MKENG=1)
+if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%REPO%\PushFPS
 rem a component other than the core: its source folder and the file that must carry the build stamp
 set _COMP=core
 if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\PushMpcFilter.ax")
@@ -41,6 +44,7 @@ rem pmml's ONNX Runtime C API headers (pmml\scripts\fetch_runtime.py --headers l
 if not defined PUSHMPC_PMML_ORT_INCLUDE set "PUSHMPC_PMML_ORT_INCLUDE=%DEPS%\pmml\ort\core\include"
 if not exist "%PUSHMPC_BUILD_DIR%\" mkdir "%PUSHMPC_BUILD_DIR%" || exit /b 1
 if defined _CSRC goto :component
+if defined _MKENG powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\engine-tree.ps1" -Out "%PUSHMPC_PUSHFPS_SRC%" -Strict -Source "%PUSHMPC_ENGINE_SOURCE%" || exit /b 1
 rem NVIDIA Optical Flow SDK interface headers (developer builds only, for the DLSS-G comparison; never published):
 rem PUSHMPC_NVOF_SDK = a folder with NvOFInterface\nvOpticalFlowCommon.h and nvOpticalFlowD3D12.h (default <deps>\nvof-sdk)
 if not defined PUSHMPC_NVOF_SDK if exist "%DEPS%\nvof-sdk\NvOFInterface\nvOpticalFlowD3D12.h" set PUSHMPC_NVOF_SDK=%DEPS%\nvof-sdk
