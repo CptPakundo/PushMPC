@@ -142,10 +142,10 @@ In this order:
    test is skipped: no CI job then tests a graphics card's features. Note the run id: the next step tests this build.
 3. **CI green on `main`.** A plain push to `main` starts almost nothing (most workflows run on their own branches or by
    hand), and `release.yml` builds the VLC, mpv and Kodi parts without their tests. So dispatch every test workflow on
-   `main` (`gh workflow run <file> --ref main`): `dev-build`, `vendor-paths`, `integrations`, `mpv-native`,
-   `mpv-native-arm64`, `vlc-plugin`, `kodi-addon`, `vsplugin`, `vsplugin-portable`, `vsplugin-gpu`,
-   `vsplugin-nvidia-linux`, `nvl-kernels`, `pmml`, `capture`, `players`, `players-layout`, `apple`, `release-ux`,
-   `runtime-pins`, `pins`, `intel-video`, and `apple-metal` when the self-hosted Mac runner is there (`deps.yml` too
+   `main` (`gh workflow run <file> --ref main`): `dev-build`, `vendor-paths`, `integrations`, `mpv`,
+   `vlc-plugin`, `kodi-addon`, `vsplugin`,
+   `pmml`, `capture`, `players`, `players-layout`, `apple`, `release-ux`,
+   `runtime-pins`, `pins`, `intel-video`, and `apple` (job metal) when the self-hosted Mac runner is there (`deps.yml` too
    when a pin changed). Give `integrations` and `release-ux` the dry run's id as `release_run`, and `players` as
    `hook_run`: without it, `integrations` takes the newest release artifact of any branch and `players` an old fixed
    run, so they would test another build. `apple.yml`'s `homebrew` job (the tap route, built from `main`'s own

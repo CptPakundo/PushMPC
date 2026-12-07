@@ -141,16 +141,16 @@ param(
     # staged as kodi\ with kodiaddon\install\install.ps1; install: -NoKodi skips it
     [string]$KodiPackage = '',
     [switch]$NoKodi,
-    # stage: the Plex proxy build (mpv-native.yml's plexnative artifact: avfilter-8.dll, pushmpc-avfilter-8.*.dll,
+    # stage: the Plex proxy build (mpv.yml's plexnative artifact: avfilter-8.dll, pushmpc-avfilter-8.*.dll,
     # pushmpc_engine.dll), staged as plexnative\ with mpvnative\install\pushmpc-plex-native.ps1
     [string]$PlexNative = '',
-    # PushMPC's own mpv build for Windows (mpv-native.yml): stage: the release asset's zip and its download URL (the
+    # PushMPC's own mpv build for Windows (mpv.yml): stage: the release asset's zip and its download URL (the
     # filter component gets mpvbuild.json with both and the SHA-256); install: -MpvBuild Auto (default) installs it when
     # an mpv-family player is found (mpv, mpv.net, MPC-QT, Jellyfin Desktop, Stremio), Yes always, No never (Setup's
     # checkbox). Players with their own libmpv then get PushMPC's (-LibmpvSwap Auto | No; pushmpc-libmpv.ps1).
     [string]$MpvBuildZip = '',
     [string]$MpvBuildUrl = '',
-    # its Windows on Arm build (mpv-native-arm64.yml): stage: zip + URL -> filter\mpvbuild-arm64.json; install: taken
+    # its Windows on Arm build (mpv.yml (arm64-* jobs)): stage: zip + URL -> filter\mpvbuild-arm64.json; install: taken
     # instead of the x64 build when the OS is ARM64 (also under Prism)
     [string]$MpvBuildArm64Zip = '',
     [string]$MpvBuildArm64Url = '',

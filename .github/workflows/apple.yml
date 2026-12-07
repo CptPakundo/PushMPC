@@ -561,7 +561,7 @@ jobs:
           mpv --vf=help | grep -i vapoursynth
           "$(brew --prefix vapoursynth)/bin/vspipe" --version
 
-      - name: Plex for Mac bundle (the formula's plex-mac resource, a release asset), built as mpv-native.yml does
+      - name: Plex for Mac bundle (the formula's plex-mac resource, a release asset), built as mpv.yml does
         timeout-minutes: 45
         shell: bash
         run: |

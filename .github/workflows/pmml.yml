@@ -14,7 +14,7 @@
 #            (TensorRT-RTX, OpenVINO, QNN x64) fetched and loaded; pmml_cli auto end to end (every probe in its own
 #            process) on WARP.
 #   macos    (workflow_dispatch with macos = true only) CPU and CoreML against the reference.
-#   qdq      (part = qdq or all; called by mpv-native-arm64.yml with part = qdq) O4 for Snapdragon: PushFlow's network as int8 (QDQ)
+#   qdq      (part = qdq or all; called by mpv.yml (arm64-* jobs) with part = qdq) O4 for Snapdragon: PushFlow's network as int8 (QDQ)
 #            for the Hexagon NPU, made and accuracy-gated on a hosted x86_64 runner (ONNX Runtime's QNN quantisation tools run
 #            on x86_64 only): pmml/scripts/quantize_qnn.py per model role (calibration on the first frames, A8W8 / A16W8, gate on
 #            held-out frames: PSNR-Y loss against the fp16 network <= 0.3 dB on every clip). Artifact pmml-qdq (pushflow-<role>-qdq.onnx
@@ -28,7 +28,7 @@ on:
   push:
     paths: ['pmml/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'vsplugin/engines/ml/**', 'vsplugin/src/ml_vs.cpp', 'vsplugin/src/backend.h',
             'vsplugin/src/vrr_probe.h', 'filter/src/PushMpc*.h', 'platform/**', 'pushmpc/include/pushmpc/content_detect.h', 'vsplugin/engines/portable/hud_planes.h', 'vsplugin/tools/hud_harness.cpp', 'pushmpc/include/pushmpc/hud_*.h', 'tests/hud-lock-*']
-  # called by mpv-native-arm64.yml with part = qdq (the int8 networks travel in the ARM64 mpv build)
+  # called by mpv.yml (arm64-* jobs) with part = qdq (the int8 networks travel in the ARM64 mpv build)
   workflow_call:
     inputs:
       part:
