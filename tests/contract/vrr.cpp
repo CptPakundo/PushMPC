@@ -359,28 +359,31 @@ LOGIC_MODULE(vrr)
         const std::wstring x = L"mpc-hc64.exe";
         Fake d; Store s; FP* mpc = d.add(Predefined(L"Media Player Classic", { x, L"mpc-be64.exe" }, 0));
         const std::vector<NvTarget> tt = { { hc, L"" } };
-        NvElevOp op{};
-        // the step's argv: apply / restore + a known player exe only
+        NvElevOp op{}; auto at = [&]() -> NvDrsIo* { return &d; }; auto none = []() -> NvDrsIo* { return nullptr; };
+        // the step's argv (through the helper's entry): apply / restore + a known player exe only; no driver: nothing written
+        bool bad = true;
+        for (const std::vector<std::wstring>& a : std::vector<std::vector<std::wstring>>{ {}, { L"apply" }, { L"apply", x, x }, { L"apply", L"cmd.exe" }, { L"set", x }, { L"apply", L"" } })
+            bad = bad && NvGateMain(a, at) == kElevBadArgs;
         CHECK(NvElevArgs(L"apply", x, op) && op == NvElevOp::Apply && NvElevArgs(L"restore", L"MPC-HC64.EXE", op) && op == NvElevOp::Restore
-              && !NvElevArgs(L"apply", L"cmd.exe", op) && !NvElevArgs(L"set", x, op) && !NvElevArgs(L"apply", L"", op));
+              && bad && NvGateMain({ L"apply", x }, none) == kElevNoDriver && d.sets == 0);
         NvPreRecord undo; const bool rec = NvRecordGated(d, s, x, undo);
         const NvRestoreRecord r0 = s.m.count(L"Media Player Classic") ? s.m[L"Media Player Classic"] : NvRestoreRecord{};
         const NvRestoreRecord back = DecodeRecord(L"Media Player Classic", EncodeRecord(r0));
         // record before the step, in the user's store: gate + override as NVIDIA defaults (restore = restore-default), round trip keeps the gate
         CHECK(rec && r0.gate.origin == OldOrigin::NvidiaDefault && r0.gate.value == 0 && r0.appOverride.origin == OldOrigin::NvidiaDefault && back.gate.origin == OldOrigin::NvidiaDefault && d.sets == 0);
-        const int ap = NvElevated(d, NvElevOp::Apply, x), apc = NvElevCheck(d, NvElevOp::Apply, x);
+        const int ap = NvGateMain({ L"apply", x }, at);   // write + fresh-session read-back
         // apply writes exactly the elevated set (gate 1, override 0), read back as written
-        CHECK(ap == kElevOk && apc == kElevOk && d.sets == int(kNvElevatedCount) && mpc->vals[kNvVrrGateId].value == 1 && mpc->vals[kNvVrrAppOverrideId].value == 0 && mpc->vals.size() == 2);
+        CHECK(ap == kElevOk && d.sets == int(kNvElevatedCount) && mpc->vals[kNvVrrGateId].value == 1 && mpc->vals[kNvVrrAppOverrideId].value == 0 && mpc->vals.size() == 2);
         const NvApplyResult w = ApplyNv(d, s, tt);
         // then the normal path writes 2 / 2 under the same record and the state reads on
         CHECK(w.written.size() == 1 && s.m.size() == 1 && s.m[L"Media Player Classic"].gate.origin == OldOrigin::NvidiaDefault && StateNv(d, tt, x) == 1);
         const std::vector<std::wstring> need = NvElevatedRestores(s);
-        const int rs = NvElevated(d, NvElevOp::Restore, x), rsc = NvElevCheck(d, NvElevOp::Restore, x);
+        const int rs = NvGateMain({ L"restore", x }, at);
         const bool done = NvElevDone(s, x) && NvElevatedRestores(s).empty();
         std::vector<std::wstring> kept; const bool ok = RestoreNv(d, s, kept);
         // restore (store kept as the registry keeps it): elevated set back to NVIDIA's defaults, then the rest; no leftover gate,
         // no false "changed since", record removed, profile as found
-        CHECK(need.size() == 1 && need[0] == x && rs == kElevOk && rsc == kElevOk && done && ok && kept.empty() && s.m.empty()
+        CHECK(need.size() == 1 && need[0] == x && rs == kElevOk && done && ok && kept.empty() && s.m.empty()
               && mpc->vals[kNvVrrGateId].isNvidiaDefault && mpc->vals[kNvVrrGateId].value == 0 && mpc->vals[kNvVrrAppOverrideId].isNvidiaDefault && mpc->vals[kNvVrrAppOverrideId].value == 1 && mpc->vals.size() == 2);
     }
     {   // VRR-W1: the step refuses where no gate holds; records without the gate leave it; declined is its own text
@@ -394,8 +397,16 @@ LOGIC_MODULE(vrr)
         // ungated NVIDIA profile (gate 1): no elevated step, no gate in the record, restore leaves the gate with no "changed since"
         CHECK(notGated && noRecord && noGateRec && ok && kept.empty() && mpc->vals[kNvVrrGateId].value == 1 && mpc->vals[kNvVrrGateId].isNvidiaDefault
               && RestoreStep({ OldOrigin::NotRecorded, 0 }, 1, 1) == NvRestoreStep::Leave);
-        // plain results: declined, refused and done are distinct texts
-        CHECK(NvElevText(kElevDeclined, NvElevOp::Apply) != NvElevText(kElevRefused, NvElevOp::Apply) && NvElevText(kElevOk, NvElevOp::Apply) != NvElevText(kElevOk, NvElevOp::Restore));
+        // plain results: declined, refused and done are distinct texts; every exit code of the step has its own words (bad
+        // arguments and a failed start share "could not be started")
+        bool worded = NvElevText(kElevBadArgs, NvElevOp::Apply) == NvElevText(kElevStartFailed, NvElevOp::Apply);
+        for (int rc : { int(kElevOk), int(kElevNoDriver), int(kElevNoProfile), int(kElevNotGated), int(kElevRefused), int(kElevSaveFailed), int(kElevVerifyFailed), int(kElevDeclined) })
+            for (NvElevOp o : { NvElevOp::Apply, NvElevOp::Restore }) worded = worded && NvElevText(rc, o) != NvElevText(-1, o);
+        CHECK(worded && NvElevText(kElevDeclined, NvElevOp::Apply) != NvElevText(kElevRefused, NvElevOp::Apply) && NvElevText(kElevOk, NvElevOp::Apply) != NvElevText(kElevOk, NvElevOp::Restore));
+        // the driver does not keep the written gate (read-back fails after Save): the helper rolls its write back
+        Fake g; FP* m2 = g.add(Predefined(L"Media Player Classic", { L"mpc-hc64.exe" }, 0)); int opens = 0;
+        const int vf = NvGateMain({ L"apply", L"mpc-hc64.exe" }, [&]() -> NvDrsIo* { if (++opens == 2) m2->vals[kNvVrrGateId] = NvRead{ true, false, 0 }; return &g; });
+        CHECK(vf == kElevVerifyFailed && opens == 3 && m2->vals[kNvVrrAppOverrideId].isNvidiaDefault && m2->vals[kNvVrrAppOverrideId].value == 1);
     }
     {   // VRR-W2: apply only on a Gated plan; a declined step leaves no record; a pending gate never blocks the other records
         Fake d; Store s; FP* mpc = d.add(Predefined(L"Media Player Classic", { L"mpc-hc64.exe", L"mpv.exe" }, 0));

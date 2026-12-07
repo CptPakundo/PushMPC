@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include "nvapi.h"
@@ -202,6 +203,18 @@ struct NvRegStore : vrr::NvBackupStore {
         const LSTATUS e = RegDeleteTreeW(HKEY_CURRENT_USER, (NvBackupKey() + L"\\" + key).c_str());
         RegDeleteKeyW(HKEY_CURRENT_USER, NvBackupKey().c_str());
         return e == ERROR_SUCCESS || e == ERROR_FILE_NOT_FOUND;
+    }
+};
+// one loaded driver session behind the engine's interface, closed when it goes (Open: nullptr = no driver / no session)
+struct NvSession : NvApiIo {
+    NvSession(const nvp::Api& api, void* session) : NvApiIo(api, session) {}
+    ~NvSession() { a.destroy(s); }
+    static std::unique_ptr<NvSession> Open(const nvp::Api& api)
+    {
+        void* s = nullptr;
+        if (!api.ok() || api.create(&s) != 0 || !s) return nullptr;
+        if (api.load(s) != 0) { api.destroy(s); return nullptr; }
+        return std::make_unique<NvSession>(api, s);
     }
 };
 }  // namespace pm

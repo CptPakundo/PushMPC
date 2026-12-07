@@ -683,6 +683,22 @@ inline int NvElevCheck(NvDrsIo& io, NvElevOp op, const std::wstring& exe)
     const bool ours = g.own && g.value == kNvGateWritten && o.own && o.value == kNvAppOverrideWritten;
     return op == NvElevOp::Apply ? (ours ? kElevOk : kElevVerifyFailed) : (f.gated ? kElevOk : kElevVerifyFailed);
 }
+// THE elevated step's whole run (host: the updater's `--nv-gate apply|restore <exe>`; its exit code = the result, NvElevText
+// its words): open() gives a loaded driver session (null: no driver), a fresh one per phase so the read-back sees what the
+// driver saved. A refused write returns before Save (nothing persists); a saved apply that does not read back is restored.
+template <class Open> int NvGateMain(const std::vector<std::wstring>& args, Open open)   // args: what follows --nv-gate
+{
+    NvElevOp o{};
+    if (args.size() != 2 || !NvElevArgs(args[0], args[1], o)) return kElevBadArgs;
+    const std::wstring& exe = args[1];
+    int rc = kElevNoDriver;
+    if (auto io = open()) rc = NvElevated(*io, o, exe);
+    if (rc != kElevOk) return rc;
+    rc = kElevNoDriver;
+    if (auto io = open()) rc = NvElevCheck(*io, o, exe);
+    if (rc != kElevOk && o == NvElevOp::Apply) if (auto io = open()) NvElevated(*io, NvElevOp::Restore, exe);   // rollback
+    return rc;
+}
 // the caller's record before the apply step (non-elevated): the profile's record (an existing one keeps its values and
 // gains the gate); false: not a Gated plan or not saved. undo: the store before, for NvElevUndo after a failed or
 // declined step (nothing was written, so nothing may wait for a restore)
