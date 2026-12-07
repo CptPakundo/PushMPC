@@ -1348,12 +1348,62 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         return f;
     };
 
+    // the ONE frame generation plan (rules 1-3 and Prefer visuals' VFG step-down): the final method, multiplier and quality
+    // for a cost base, and RTX VSR's level for it (from its entry value on every call). Every admission test (deband,
+    // line art and sign hold below) compares this final outcome, so no preset path can cost a frame generation step behind a guard's back
+    const int level0 = level;
+    auto planFg = [&](double base) {
+        level = level0;
+        Pick fg = chooseFg(base);
+        // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
+        // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows). Where no level lets VFG
+        // High reach 2x (a weak card): VFG Medium the same way from level 4 down, else VFG Low the same way, each at the full
+        // multiplier it reaches at its level (the user, 2026-12-02: "Fall back to Medium", "Yes, step down", "Yes, allow
+        // Low"; "dropping VFG's quality level hurts more than the upscaler's quality level"); where no VFG quality reaches 2x
+        // at any level, the next method at its top quality next to level 4
+        const bool vfgAuto = g.has(kCapVfg) && (s.fgMethod == FgMethod::Auto || s.fgMethod == FgMethod::Vfg) && s.fgQuality == FgQuality::Auto;
+        // a pinned multiplier: RTX VSR level 4 first; where even VFG Low does not fit there, VSR comes down a level at a time
+        if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother >= 2 && fg.m == FgMethod::Vfg && fg.mult >= 2)
+            while (level > 1 && !fitsAt(FgMethod::Vfg, fg.q, fg.mult, base)) { --level; fg = chooseFg(base); }
+        // P832: on RTX 20 DLSS-G comes before DirectML VFG in the order: a DLSS-G pick at 2x+ stays (RTX VSR is not lowered for VFG)
+        const bool dlssgAheadOfVfg = g.family == kRtx20 && fg.m == FgMethod::Dlssg && fg.mult >= 2;
+        if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !dlssgAheadOfVfg && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
+            auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
+            const Pick fg4 = fg;
+            // the notes name the VFG qualities the loop below tried (visTier 0 / 1 / 2 = TiersOf's upgrade / base / fallback),
+            // each once: "VFG High, Medium and Low"; DirectML VFG runs 1..2 only (P657, tiers 2 / 1 / 1), so there "VFG High and Medium"
+            const Tiers vt = TiersOf(FgMethod::Vfg, FgQuality::Auto, g);
+            auto tried = [&](int n) {
+                const int qs[3] = { vt.upgrade, vt.base, vt.fallback };
+                std::vector<std::wstring> v;
+                for (int i = 0; i < n; ++i) { std::wstring q = QualityName(FgMethod::Vfg, qs[i]); if (std::find(v.begin(), v.end(), q) == v.end()) v.push_back(q); }
+                std::wstring o = L"VFG";
+                for (size_t i = 0; i < v.size(); ++i) o += (i == 0 ? L" " : i + 1 == v.size() ? L" and " : L", ") + v[i];
+                return o;
+            };
+            while (level > 1 && !vfg2()) { --level; fg = chooseFg(base); }
+            for (int tier = 1; tier <= 2 && !vfg2(); ++tier) {
+                visTier = tier; level = 4; fg = chooseFg(base);
+                while (level > 1 && !vfg2()) { --level; fg = chooseFg(base); }
+            }
+            if (visTier > 0 && vfg2())
+                fg.stop = std::format(L"{} cannot reach 2x; VFG {} {}x at RTX VSR level {}; {}", tried(visTier),
+                                      QualityName(fg.m, fg.q), fg.mult, level, fg.stop);
+            else if (!vfg2()) { level = 4; fg = fg4; fg.stop = tried(3) + L" cannot reach 2x at any RTX VSR level; " + fg.stop; }
+            visTier = 0;
+        }
+        // no frame generation next to RTX VSR's top level (Prefer visuals): RTX VSR takes the highest level whose
+        // plan fits the budget (the fill below raises it from level 1); level 4 alone may not fit on a weak card
+        if (vsrFirst && fg.mult < 2) level = 1;
+        return fg;
+    };
+
     // deband Auto must never cost a frame generation step
     if (deband && s.deband == kAuto) {
         const double keep = debandMs; debandMs = 0;
-        const int without = chooseFg(baseCost(false)).mult;
+        const int without = planFg(baseCost(false)).mult;
         debandMs = keep;
-        if (chooseFg(baseCost(false)).mult < without) { deband = false; debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
+        if (planFg(baseCost(false)).mult < without) { deband = false; debandMs = 0; r.debandNote = L"off, it would cost a frame generation step"; }
     }
     r.deband = deband;
     // film-grain removal (settings plumbing; the pass is not in yet): both presets the same, a pinned value wins
@@ -1366,13 +1416,13 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     // only where keeping them would leave no frame generation at all: they act on generated frames only. pushcore still
     // drops them at run time when the measured p95 has no room (its safety net, not the plan)
     if (r.holdFlags & 6u) {
-        const int without = chooseFg(baseCost(false)).mult;
+        const int without = planFg(baseCost(false)).mult;
         // round 12b: no line-art prior when the counted route term measured the line-art compose (it runs inside the
         // hold compose: RouteCost.lineInCompose); the prior stays for a plan without that measurement
         linePerGenMs = (r.holdFlags & 2u) && !RouteCountsLineArt(src.route) ? kLineArtMs4k * pixFg * c.card : 0.0;
         // the sign hold: its measured cost once learned (round 12b, LearnRest; kept out of base4k), else the prior
         holdMs = (r.holdFlags & 4u) ? c.signs4k * pixFg * c.card : 0.0;
-        const int with = chooseFg(baseCost(false)).mult;
+        const int with = planFg(baseCost(false)).mult;
         const wchar_t* what = (r.holdFlags & 6u) == 6u ? L"line art and sign hold" : (r.holdFlags & 2u) ? L"line art" : L"sign hold";
         if (with < 2 && without >= 2) { r.holdFlags &= ~6u; holdMs = 0; linePerGenMs = 0; r.animModeNote += std::format(L"; {} off (with them no frame generation would fit)", what); }
         else if (with < without) r.animModeNote += std::format(L"; {} kept at {}x ({}x without them)", what, with, without);
@@ -1388,47 +1438,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else if (!g.has(kCapNr)) { r.cleanNote = L"off, " + g.reason[kCapNr]; }
     else { nr = true; r.cleanNote = L"on"; }
     r.nr = nr;
-    Pick fg = chooseFg(baseCost(nr));
-    // Prefer visuals goes for VFG at High (the user, 2026-12-02): where VFG High cannot reach 2x next to RTX VSR level 4,
-    // VSR comes down one level at a time until it does (VSR stays as high as VFG High allows). Where no level lets VFG
-    // High reach 2x (a weak card): VFG Medium the same way from level 4 down, else VFG Low the same way, each at the full
-    // multiplier it reaches at its level (the user, 2026-12-02: "Fall back to Medium", "Yes, step down", "Yes, allow
-    // Low"; "dropping VFG's quality level hurts more than the upscaler's quality level"); where no VFG quality reaches 2x
-    // at any level, the next method at its top quality next to level 4
-    const bool vfgAuto = g.has(kCapVfg) && (s.fgMethod == FgMethod::Auto || s.fgMethod == FgMethod::Vfg) && s.fgQuality == FgQuality::Auto;
-    // a pinned multiplier: RTX VSR level 4 first; where even VFG Low does not fit there, VSR comes down a level at a time
-    if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother >= 2 && fg.m == FgMethod::Vfg && fg.mult >= 2)
-        while (level > 1 && !fitsAt(FgMethod::Vfg, fg.q, fg.mult, baseCost(nr))) { --level; fg = chooseFg(baseCost(nr)); }
-    // P832: on RTX 20 DLSS-G comes before DirectML VFG in the order: a DLSS-G pick at 2x+ stays (RTX VSR is not lowered for VFG)
-    const bool dlssgAheadOfVfg = g.family == kRtx20 && fg.m == FgMethod::Dlssg && fg.mult >= 2;
-    if (vsrFirst && s.preset == AutoPreset::Visuals && vfgAuto && s.smoother != kOff && !dlssgAheadOfVfg && !(fg.m == FgMethod::Vfg && fg.mult >= 2)) {
-        auto vfg2 = [&] { return fg.m == FgMethod::Vfg && fg.mult >= 2; };
-        const Pick fg4 = fg;
-        // the notes name the VFG qualities the loop below tried (visTier 0 / 1 / 2 = TiersOf's upgrade / base / fallback),
-        // each once: "VFG High, Medium and Low"; DirectML VFG runs 1..2 only (P657, tiers 2 / 1 / 1), so there "VFG High and Medium"
-        const Tiers vt = TiersOf(FgMethod::Vfg, FgQuality::Auto, g);
-        auto tried = [&](int n) {
-            const int qs[3] = { vt.upgrade, vt.base, vt.fallback };
-            std::vector<std::wstring> v;
-            for (int i = 0; i < n; ++i) { std::wstring q = QualityName(FgMethod::Vfg, qs[i]); if (std::find(v.begin(), v.end(), q) == v.end()) v.push_back(q); }
-            std::wstring o = L"VFG";
-            for (size_t i = 0; i < v.size(); ++i) o += (i == 0 ? L" " : i + 1 == v.size() ? L" and " : L", ") + v[i];
-            return o;
-        };
-        while (level > 1 && !vfg2()) { --level; fg = chooseFg(baseCost(nr)); }
-        for (int tier = 1; tier <= 2 && !vfg2(); ++tier) {
-            visTier = tier; level = 4; fg = chooseFg(baseCost(nr));
-            while (level > 1 && !vfg2()) { --level; fg = chooseFg(baseCost(nr)); }
-        }
-        if (visTier > 0 && vfg2())
-            fg.stop = std::format(L"{} cannot reach 2x; VFG {} {}x at RTX VSR level {}; {}", tried(visTier),
-                                  QualityName(fg.m, fg.q), fg.mult, level, fg.stop);
-        else if (!vfg2()) { level = 4; fg = fg4; fg.stop = tried(3) + L" cannot reach 2x at any RTX VSR level; " + fg.stop; }
-        visTier = 0;
-    }
-    // no frame generation next to RTX VSR's top level (Prefer visuals): RTX VSR takes the highest level whose
-    // plan fits the budget (the fill below raises it from level 1); level 4 alone may not fit on a weak card
-    if (vsrFirst && fg.mult < 2) level = 1;
+    const Pick fg = planFg(baseCost(nr));
     r.multiplier = fg.mult; r.fgMethod = fg.m; r.fgQuality = fg.q; r.stoppedAt = fg.stop;
 
     // --- the quality upgrade at the same multiplier (Auto quality only)
