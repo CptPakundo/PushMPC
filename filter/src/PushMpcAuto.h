@@ -641,6 +641,7 @@ struct Choice {               // resolved values for pushcore and the filter
     int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false;
     bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
     NrDials nrDials = NrPresetDials(NrPreset::Balanced);
+    bool nrHdrProtect = true; // HL-1: NVIDIA NR's HDR highlight protection (NrHdrProtectOn of Settings.nrHdrProtect), Auto and Custom
     bool nrCoreDials = true;  // W3d: Gpu.nrDials as Decide saw it (false: an Auto preset runs the engine's default look, NrFillCore)
     HdrBoost hdrBoost = HdrBoost::Off;   // resolved boost (never Auto): PushMPC's curve M, or RTX Video HDR's peak
     int rtxHdrPeak = 1000;               // RTX Video HDR peakNits for the boost (Low 500 / Medium 700 / High 1000)
@@ -1710,7 +1711,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
     else { nr = true; r.cleanNote = L"on"; }
     // battery Light runs without NR (its block below), so the FG plan never counts it (B2M finding 1)
     if (nr && d.battery && s.onBattery == BatteryMode::Light) { nr = false; r.nrAuto = false; r.cleanNote = L"off (on battery)"; }
-    r.nr = nr;
+    r.nr = nr; r.nrHdrProtect = NrHdrProtectOn(s.nrHdrProtect);
     // W4a (orchestrator's call, no new local measurement): the prior is the 1080p work size. Until this PC has measured NR
     // (learnedNr), an Auto preset that runs at its own size on a core that takes the dials counts the prior scaled up with the
     // NR work size (W4f: NrSizeScale, 3x at 4K; W4a's was the pixel ratio), never below the prior: so the first plan does not

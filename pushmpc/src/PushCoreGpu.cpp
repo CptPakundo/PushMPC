@@ -310,7 +310,7 @@ static_assert(offsetof(PushCoreSettings, fgBackend) == PUSHCORE_SETTINGS_SIZE_V2
 static_assert(offsetof(PushCoreSettings, grainRemoval) == PUSHCORE_SETTINGS_SIZE_HUD_LOCK, "PushCoreSettings grain offset");
 static_assert(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN, "PushCoreSettings E-ABI offset (after the grain fields)");
 static_assert(offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI, "PushCoreSettings NR dials offset (after extReserved)");
-static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR, "PushCoreSettings NR dials layout");
+static_assert(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_NR_HDR, "PushCoreSettings NR layout");
 // the NR dials carry the engine's NrSizePolicy number as is (every engine tree pushcore builds with)
 static_assert(PUSHCORE_NR_SIZE_REALTIME == unsigned(veyra::pipeline::NrSizePolicy::Realtime) && PUSHCORE_NR_SIZE_NATIVE == unsigned(veyra::pipeline::NrSizePolicy::Native)
               && PUSHCORE_NR_SIZE_AUTO == unsigned(veyra::pipeline::NrSizePolicy::Auto), "PUSHCORE_NR_SIZE_* = pipeline::NrSizePolicy");
@@ -3389,15 +3389,17 @@ struct PushCore {
         if (s.nr) {
             s.model.tone = nrd.tone;
             s.model.structure = nrd.structure;
+            if (nrd.hdrProtect >= 0) s.model.hdrHighlightProtection = nrd.hdrProtect == 1;   // NVIDIA NR HDR only (the engine's AMD / residual paths ignore it)
+            veyra::log::info("pushcore", std::format("NR HDR highlight protection {}", s.model.hdrHighlightProtection));
             if (nrd.dials) {
                 s.model.intensity = nrd.intensity; s.model.skin = nrd.skin; s.model.style = nrd.style; s.model.autoMask = nrd.autoMask;
                 s.model.performance = nrd.performance;
                 s.residual.total = nrd.residual;
                 s.nrTemporal = nrd.temporal;
                 s.nrPolicy = veyra::pipeline::NrSizePolicy(nrd.size);
-                if (nrd.bad)
-                    veyra::log::warn("pushcore", std::format("NR dials out of range (engine default used): mask {:#x} (intensity 1, skin 2, residual 4, style 8, auto mask 16, temporal 32, size 64, model 128)", nrd.bad));
             }
+            if (nrd.bad)
+                veyra::log::warn("pushcore", std::format("NR dials out of range (engine default used): mask {:#x} (intensity 1, skin 2, residual 4, style 8, auto mask 16, temporal 32, size 64, model 128, HDR protection 256)", nrd.bad));
         }
         // the optical flow provider: ONE rule over this graph's motion consumers (logic/auto/motion.h; traits + cost as data)
         {
@@ -7679,10 +7681,11 @@ int pushcore_importChainSession(const wchar_t* dataDir, PushCoreSettings* out, c
         const auto layer = s.nrLayer(0);
         r.nrTone = layer.model.tone; r.nrStructure = layer.model.structure;
         // the NR dials (import keeps PushFPS's exact values)
-        r.extMask = PUSHCORE_EXT_NR_DIALS;
+        r.extMask = PUSHCORE_EXT_NR_DIALS | PUSHCORE_EXT_NR_HDR_PROTECT;
         r.nrIntensity = layer.model.intensity; r.nrSkin = layer.model.skin; r.nrResidualTotal = layer.residual.total;
         r.nrStyle = uint32_t(std::max(0, layer.model.style)); r.nrAutoMask = uint32_t(std::max(0, layer.model.autoMask));
         r.nrTemporal = layer.temporal ? 1u : 0u; r.nrSize = uint32_t(layer.sizePolicy); r.nrModel = layer.model.performance ? 0u : 1u;
+        r.nrHdrProtect = layer.model.hdrHighlightProtection ? 1u : 0u;
         r.videoHdr = s.videoHdr.enabled ? 1 : 0;
         *out = r;
         return PUSHCORE_OK;

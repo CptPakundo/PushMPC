@@ -18,7 +18,8 @@ inline uint32_t ClampMask(uint32_t mask, uint32_t structSize) {
         {PUSHCORE_EXT_FSR_RCAS, offsetof(PushCoreSettings, fsrSharpness) + 4}, {PUSHCORE_EXT_NIS_SHARP, offsetof(PushCoreSettings, nisSharpness) + 4},
         {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards) + 4}, {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect) + 4},
         {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise) + 4},
-        {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4}};
+        {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4},
+        {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}};
     if (structSize < offsetof(PushCoreSettings, extMask) + 4) return 0;
     uint32_t out = 0;
     for (const Bit& b : bits) if ((mask & b.bit) && b.end <= structSize) out |= b.bit;
@@ -76,16 +77,18 @@ struct NrResolved {
     bool temporal = false;
     uint32_t size = PUSHCORE_NR_SIZE_REALTIME;
     bool performance = true;         // model B
+    int32_t hdrProtect = -1;         // PUSHCORE_EXT_NR_HDR_PROTECT: 0 / 1; -1 = the engine default (no bit, or out of range)
     uint32_t bad = 0;                // NrBad* bits: fields out of range (engine default used)
 };
 enum : uint32_t { NrBadIntensity = 1, NrBadSkin = 2, NrBadResidual = 4, NrBadStyle = 8, NrBadAutoMask = 16, NrBadTemporal = 32,
-                  NrBadSize = 64, NrBadModel = 128 };
+                  NrBadSize = 64, NrBadModel = 128, NrBadHdrProtect = 256 };
 inline bool NrSizeValid(uint32_t v) { return v <= PUSHCORE_NR_SIZE_AUTO || (v >= 125 && v <= 200); }
 inline NrResolved ResolveNr(const PushCoreSettings& s) {
     NrResolved r;
     auto in = [](float v, float hi) { return v == v && v >= 0 && v <= hi; };   // v == v: not NaN
     r.tone = in(s.nrTone, 1) ? s.nrTone : 1.0f;
     r.structure = in(s.nrStructure, 1) ? s.nrStructure : 1.0f;
+    if (s.extMask & PUSHCORE_EXT_NR_HDR_PROTECT) { if (s.nrHdrProtect <= 1) r.hdrProtect = int32_t(s.nrHdrProtect); else r.bad |= NrBadHdrProtect; }
     if (!(s.extMask & PUSHCORE_EXT_NR_DIALS)) return r;
     r.dials = true;
     if (in(s.nrIntensity, 1)) r.intensity = s.nrIntensity; else r.bad |= NrBadIntensity;

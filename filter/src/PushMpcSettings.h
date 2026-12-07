@@ -15,6 +15,13 @@
 //                                                                    Always written, so the preset survives Off and Custom)
 //   NrPriority       Visuals | Performance           default Visuals (NRS7: Neural Rendering's own priority; Performance lets Auto lower
 //                                                                    NR's work size before a frame generation step; Visuals never does)
+//   NrHdrProtect     On | Off                        default absent = kNrHdrProtectDefault (HL-1: NVIDIA NR's HDR highlight protection, both
+//                                                                    Auto presets and Custom; ignored by AMD NR. Written only when pinned.
+//                                                                    Tooltip: "On: bright areas (above about 150 nits) and strongly
+//                                                                    saturated colours stay closer to the original. Off: noise reduction
+//                                                                    works there too (measured on a bright scene: Off keeps about 9 of
+//                                                                    10 parts of the clean-up in the 150-290 nit range that On removes).
+//                                                                    NVIDIA only, HDR only.")
 //   CleanUp          Off | On                        legacy name, still written (Custom = On, Auto = Auto, Off = Off) so an older build
 //                                                                    never starts NR from an Auto it does not know (it reads Auto as Off). Read
 //                                                                    alone when NeuralRendering is absent: On = Custom, a stored Auto = Off; when
@@ -140,6 +147,7 @@ struct Settings {
     float nrTone = -1.0f, nrStructure = -1.0f;   // Custom's exact values 0..1; < 0 = from strength (NrTone / NrStructure)
     NrPreset nrPreset = NrPreset::Balanced;      // Neural Rendering Auto's preset (NrAutoPreset); kept while Off / Custom
     NrPriority nrPriority = NrPriority::Visuals; // NRS7: Neural Rendering's priority (NrPriority); kept while Off / Custom
+    int nrHdrProtect = kAuto;                    // HL-1: NrHdrProtect 1 / kOff; kAuto = absent = kNrHdrProtectDefault (NrHdrProtectOn)
     int sdrToHdr = kAuto;   // kAuto, kOff, 1 = on
     HdrBoost hdrBoost = HdrBoost::Auto;
     HdrMethod hdrMethod = HdrMethod::Auto;
@@ -183,6 +191,10 @@ inline void StrengthValues(CleanStrength s, float& tone, float& structure)
     default: tone = 1.0f; structure = 1.0f; break;
     }
 }
+// HL-1 provisional default (= 2.2.4's fixed behaviour, what ships today; the user decides on a card). Its home is the Auto
+// policy data once that has a runtime reader and a default key (logic/auto/policy.h P2): ONE constant until then.
+inline constexpr bool kNrHdrProtectDefault = true;
+inline bool NrHdrProtectOn(int v) { return v == kAuto ? kNrHdrProtectDefault : v == 1; }
 inline bool NrUnit(float v) { return std::isfinite(v) && v >= 0.0f && v <= 1.0f; }
 // What Neural Rendering runs with (Custom; its own Auto runs as Off until it passes its gate): the strength preset,
 // then the exact tone / structure where set
@@ -451,6 +463,7 @@ inline Settings LoadSettings()
     s.sharper = ParseChoice(RegReadStr(k, L"Sharper"), 1, 4, kAuto);
     NrMenuFromStored(RegReadStr(k, L"NeuralRendering"), RegReadStr(k, L"CleanUp"), RegReadStr(k, L"NrAutoPreset"), s.cleanUp, s.nrPreset);
     s.nrPriority = ParseNrPriority(RegReadStr(k, L"NrPriority"), NrPriority::Visuals);
+    s.nrHdrProtect = ParseOnOff(RegReadStr(k, L"NrHdrProtect"), kAuto);
     s.nrTone = ParseNrUnit(RegReadStr(k, L"NrTone"));
     s.nrStructure = ParseNrUnit(RegReadStr(k, L"NrStructure"));
     s.sdrToHdr = ParseOnOff(RegReadStr(k, L"SdrToHdr"), kAuto);
@@ -526,6 +539,7 @@ inline bool SaveSettings(const Settings& s)
     str(L"CleanUp", NrLegacyStr(s.cleanUp));   // legacy mirror: an older build reads only this (Auto there = Off), every preset
     str(L"NrAutoPreset", NrPresetStr(s.nrPreset));   // always written: the preset survives Off and Custom
     str(L"NrPriority", NrPriorityStr(s.nrPriority));   // NRS7: always written, like the preset
+    if (s.nrHdrProtect != kAuto) str(L"NrHdrProtect", s.nrHdrProtect == 1 ? L"On" : L"Off"); else RegDeleteValueW(k, L"NrHdrProtect");   // pinned only
     str(L"SdrToHdr", OnOffStr(s.sdrToHdr));
     str(L"AutoPreset", AutoPresetStr(s.preset));
     str(L"FgQuality", FgQualityStr(s.fgQuality));
