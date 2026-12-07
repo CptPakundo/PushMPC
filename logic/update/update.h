@@ -4,7 +4,9 @@
 //   Plan   which units change, in row order = apply order: built units on a newer version, fetched units (pinned by the
 //          release) on any other version unless a built unit is older; same version + other build identity or bad files
 //   Apply  verify every staged file, swap in row order (folder -> rollback slot, staged -> folder), run the checks,
-//          roll back what a failed check blames plus its changed dependants, record a failure per blamed unit
+//          roll back what a failed check blames plus its changed dependants, record a failure per blamed unit, keyed on
+//          the combination (every blamed unit's version): Plan holds the unit (and its changed dependants) only while the
+//          release offers that same combination again; a new version of any blamed unit lets it try again
 // "requires" is transitive: a unit's check runs when it or anything it requires changed.
 #pragma once
 #include "../../pushmpc/include/pushmpc/pm_components.h"
@@ -48,11 +50,12 @@ inline std::vector<bool> Requires(Rows rows, int i) {
 struct Entry { std::string unit, version, vendor, identity; int experimental = -1; };   // a release.json entry; identity = manifestSha256 (built) or package sha256 (+subset) (fetched); experimental -1 = not given
 struct Installed { bool present = false; std::string version, identity; bool filesOk = true; };
 struct Change { int row; Entry entry; bool experimental; };
-struct PlanResult { std::vector<Change> changes; std::vector<int> noVendorEntry; };   // noVendorEntry: the release has the unit, not for this vendor
+struct PlanResult { std::vector<Change> changes; std::vector<int> noVendorEntry, held; };   // noVendorEntry: the release has the unit, not for this vendor; held: a failure record's combination offered again
+struct Record { std::string unit; std::vector<std::pair<std::string, std::string>> versions; };   // a failure: the unit + every blamed unit's version then
 using Compare = std::function<int(const std::string&, const std::string&)>;
 
 inline PlanResult Plan(Rows rows, const std::vector<Entry>& release, const std::function<Installed(const Row&)>& installed,
-                       const std::string& vendor, const Compare& cmp) {
+                       const std::string& vendor, const Compare& cmp, const std::vector<Record>& failed = {}) {
     PlanResult p;
     std::vector<const Entry*> es(rows.size());
     std::vector<Installed> ins(rows.size());
@@ -73,6 +76,19 @@ inline PlanResult Plan(Rows rows, const std::vector<Entry>& release, const std::
         if (c > 0 || (c == 0 && ((!e->identity.empty() && !EqI(e->identity, in.identity)) || !in.filesOk)))
             p.changes.push_back({ i, *e, e->experimental >= 0 ? e->experimental != 0 : r.experimental });
     }
+    std::vector<bool> hold(rows.size());   // in row order, so a requirement is decided first (the rollback rule: dependants follow)
+    std::vector<Change> go;
+    for (auto& c : p.changes) {
+        for (auto& f : failed) {
+            bool same = f.unit == rows[c.row].id && !f.versions.empty();
+            for (auto& [u, v] : f.versions) { int j = IndexOf(rows, u); same = same && j >= 0 && es[j] && es[j]->version == v; }
+            hold[c.row] = hold[c.row] || same;
+        }
+        auto d = Requires(rows, c.row);
+        for (size_t j = 0; j < rows.size(); j++) hold[c.row] = hold[c.row] || (d[j] && hold[j]);
+        if (hold[c.row]) p.held.push_back(c.row); else go.push_back(c);
+    }
+    p.changes = std::move(go);
     return p;
 }
 
@@ -93,7 +109,7 @@ struct StagedFile { fs::path rel; std::string sha256; };
 struct Staged { int row; std::string version; fs::path dir; std::vector<StagedFile> files; };
 enum class Outcome { Done, Retry, Restage, RolledBack };   // Retry: a move failed (all back, no record); Restage: a hash mismatch (nothing moved)
 struct ApplyResult { Outcome outcome = Outcome::Done; std::string unit, why; std::vector<int> rolledBack, blamed; };
-using Sink = std::function<void(const Row&, const std::string& version)>;
+using Sink = std::function<void(const Record&)>;
 
 inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> staged, Fs& f, Checks& checks, const Sink& failed) {
     ApplyResult res;
@@ -149,7 +165,9 @@ inline ApplyResult Apply(Rows rows, const fs::path& root, std::vector<Staged> st
         for (int j = 0; j < n; j++) blamed[j] = roll[j] = q[j] && changed[j];
         for (int k = 0; k < n; k++) if (changed[k]) { auto d = Requires(rows, k); for (int j = 0; j < n; j++) if (d[j] && blamed[j]) roll[k] = true; }
         for (int k = n - 1; k >= 0; k--) if (roll[k]) back(k);
-        for (int j = 0; j < n; j++) if (blamed[j]) { res.blamed.push_back(j); failed(rows[j], by[j]->version); }
+        Record rec;
+        for (int j = 0; j < n; j++) if (blamed[j]) rec.versions.push_back({ rows[j].id, by[j]->version });
+        for (int j = 0; j < n; j++) if (blamed[j]) { res.blamed.push_back(j); rec.unit = rows[j].id; failed(rec); }
         res.outcome = Outcome::RolledBack;
         if (res.unit.empty()) { res.unit = rows[i].id; res.why = why; }
     }

@@ -7,6 +7,8 @@ rem                                       shader target, pushcore_dll, pushcore_
 rem   build-pushmpc.cmd filter            the filter (repo filter\): <tree>\bin\PushMpcFilter.ax, PushMpcExit.dll, the test
 rem                                       executables in <tree>; default tree <repo>\filter\build; more CMake options in
 rem                                       PUSHMPC_FILTER_CMAKE_ARGS (for example -DPUSHMPC_MPCVR_DIR=<MPC Video Renderer source>)
+rem   build-pushmpc.cmd updater           the updater (repo updater\): <tree>\bin\PushMpcUpdater.exe; default tree
+rem                                       <repo>\updater\build; more CMake options in PUSHMPC_UPDATER_CMAKE_ARGS
 rem   build-pushmpc.cmd contract          the contract checks (repo tests\contract\): <tree>\logic_test.exe; default tree
 rem                                       <repo>\tests\contract\build; more CMake options in PUSHMPC_CONTRACT_CMAKE_ARGS
 rem Fastest layout for several checkouts (ccache hits across them): <base>\pushfps (PUSHMPC_PUSHFPS_SRC) and
@@ -35,6 +37,7 @@ rem a component other than the core: its source folder and the file that must ca
 set _COMP=core
 if /i "%~1"=="filter" (set _COMP=filter& set "_CSRC=filter"& set "_CCAR=bin\PushMpcFilter.ax")
 if /i "%~1"=="contract" (set _COMP=contract& set "_CSRC=tests\contract"& set "_CCAR=logic_test.exe")
+if /i "%~1"=="updater" (set _COMP=updater& set "_CSRC=updater"& set "_CCAR=bin\PushMpcUpdater.exe")
 if not defined PUSHMPC_BUILD_DIR if defined _TIPB set "PUSHMPC_BUILD_DIR=%PUSHMPC_TIP_ROOT%\%_TIPB:/=-%\%_COMP%"
 if not defined PUSHMPC_BUILD_DIR if defined _CSRC set "PUSHMPC_BUILD_DIR=%REPO%\%_CSRC%\build"
 if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%REPO%\build

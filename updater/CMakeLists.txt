@@ -1,4 +1,5 @@
 # PushMpcUpdater.exe: PushMPC's auto-updater (see src/updater.cpp). Static CRT, no dependencies beyond Windows.
+# Built by scripts/build-pushmpc.cmd updater into <build tree>/bin; the build stamp is the version resource's BuildStamp.
 #   -DPUSHMPC_RELEASE_KEY=<public key xml>   embedded release key (default: release-key.xml next to this file)
 #   -DPUSHMPC_UPDATER_DEV=0                  release build: unsigned feeds refused unless AllowUnsigned=1
 cmake_minimum_required(VERSION 3.24)
@@ -24,4 +25,4 @@ target_compile_definitions(PushMpcUpdater PRIVATE PUSHMPC_UPDATER_DEV=$<IF:$<BOO
 target_link_libraries(PushMpcUpdater PRIVATE pushmpc_common)
 target_link_options(PushMpcUpdater PRIVATE /DEBUG /OPT:REF /PDBALTPATH:%_PDB% /MANIFEST:NO)
 get_filename_component(PM_UPDATER_STEM "${PM_kUpdaterExe}" NAME_WE)   # output file name from the names table
-set_target_properties(PushMpcUpdater PROPERTIES OUTPUT_NAME "${PM_UPDATER_STEM}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")
+set_target_properties(PushMpcUpdater PROPERTIES OUTPUT_NAME "${PM_UPDATER_STEM}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin")

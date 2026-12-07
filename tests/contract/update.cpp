@@ -56,8 +56,9 @@ LOGIC_MODULE(update)
             st.push_back({ IndexOf(rows, std::string(1, *u)), "2", s, { { "v", k.badHash && *u == 'b' ? "x" : std::to_string(std::hash<std::string>{}("2")) } } });
         }
         DiskFs disk; FakeChecks chk; chk.fail = k.fail;
-        std::string record;
-        const ApplyResult r = Apply(rows, tmp, st, disk, chk, [&](const Row& row, const std::string& v) { record += row.id; CHECK_EQ(v, std::string("2")); });
+        std::string record, combo, want;   // each record carries the combination: every blamed unit at the staged version
+        for (const char* u = k.record; *u; u++) want += std::string(1, *u) + "2";
+        const ApplyResult r = Apply(rows, tmp, st, disk, chk, [&](const Record& f) { record += f.unit; combo.clear(); for (auto& [u, v] : f.versions) combo += u + v; CHECK_EQ(combo, want); });
         std::string got, slots; bool keepLeft = false;
         for (auto& row : kFake) { got += Read(tmp / row.folder / "v"); slots += Read(tmp / row.rollback / "v"); keepLeft |= fs::exists(tmp / (std::string(row.rollback) + ".keep")) || fs::exists(tmp / (std::string(row.folder) + ".failed")); }
         // each row: outcome, the folders on disk, the rollback slots, the record, which checks ran; no .keep / .failed left
@@ -87,4 +88,8 @@ LOGIC_MODULE(update)
     // installed files bad at the same version -> reinstalled
     have["c"].filesOk = false;
     CHECK_EQ(plan({ { "c", "1" } }, "NVIDIA"), std::string("c"));
+    // failure records keyed on the combination: the same combination offered again -> held, dependants too; one blamed unit newer -> tried again
+    const std::vector<Record> rec = { { "a", { { "a", "2" }, { "c", "2" } } }, { "c", { { "a", "2" }, { "c", "2" } } } };
+    auto held = [&](std::vector<Entry> rel) { auto p = Plan(rows, rel, in, "NVIDIA", cmp, rec); return std::to_string(p.changes.size()) + "/" + std::to_string(p.held.size()); };
+    CHECK_EQ(held({ { "a", "2", "NVIDIA" }, { "b", "2" }, { "c", "2" } }) + " " + held({ { "a", "2", "NVIDIA" }, { "b", "2" }, { "c", "3" } }), std::string("0/3 3/0"));
 }
