@@ -359,9 +359,9 @@ int wmain(int argc, wchar_t** argv)
         f.sdrToHdr = hi.st.hdr;   // P871: the same bool as the headline
         // P867: no "measuring the GPU time" next to a measured GPU row (advisor on P865); the picture check names the verdict
         const std::vector<std::wstring> ph = OsdNowPhrases({ { OsdNow::UpgradeCheck }, { OsdNow::PictureCheck, 3, 5, L"live action" } });
-        // OSD-M7b: the outside facts, sample values at their widest (the renderer / decoder readers land next round)
-        OsdSources os; os.refreshHz = 240; os.displayBits = 10; os.displayHdr = true; os.vrrKnown = true; os.vrr = true; os.deliveredW = 3840; os.deliveredH = 2160;
-        os.destW = 2560; os.destH = 1440; os.scaler = L"Catmull-Rom"; os.decoding = L"hardware decoding, D3D11"; os.matrix = 4; os.range = 2; os.transfer = 15; os.sideRead = true;
+        // OSD-M7b: the outside facts, sample values at their widest (the widest decoder word of the LAV table)
+        OsdSources os; os.refreshHz = 240; os.displayBits = 10; os.hdrKnown = os.displayHdr = true; os.vrrKnown = true; os.vrr = true; os.deliveredW = 3840; os.deliveredH = 2160;
+        os.destW = 2560; os.destH = 1440; os.scaler = L"Catmull-Rom"; os.decoding = L"hardware decoding, D3D11 copy-back"; os.matrix = 4; os.range = 2; os.transfer = 15; os.sideRead = true;
         os.dvProfile = 8; os.masteringNits = 1000; os.maxCll = 1000; os.maxFall = 400;
         v2.hdr = OsdHdrRow(os, true); v2.display = OsdDisplayRow(os);
         v2.video = OsdVideoRow(f, OsdVideoMore(os)); v2.gpu = OsdGpuRow(9.4, 1000.0 / srcFps); v2.autoNow = OsdAutoNowRow(ph); v2.picture = OsdPictureRow(f.picture, ph, OsdHdrText(f));

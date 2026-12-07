@@ -1793,20 +1793,14 @@ public:
         Log("LAV Video's deinterlacing settings restored");
 #endif
     }
-#if PM_HAVE_LAV
-    // %LOCALAPPDATA%\PushMPC\lav-restore.txt: LAV's deinterlacing settings as they were before this filter changed them
-    static std::wstring LavJournal()
-    {
-        wchar_t b[MAX_PATH] = {};
-        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", b, MAX_PATH);
-        std::wstring d = n && n < MAX_PATH ? pm::DataRootWin(std::wstring(b, n)) : std::wstring(L".");
-        CreateDirectoryW(d.c_str(), nullptr);
-        return d + L"\\lav-restore.txt";
-    }
-    // OSD-M7c: the status line's HDR facts from this source sample (streaming thread): HDR side data forwarded at all, HDR10+ (kept
-    // once seen), and the static values as m_hdrSide holds them (the source's latest, Dolby Vision level 6 merged in)
+    // OSD-M7c: the status line's facts from this source sample (streaming thread): HDR side data forwarded at all, HDR10+ (kept
+    // once seen), the static values as m_hdrSide holds them (the source's latest, Dolby Vision level 6 merged in); OSD-M7d: LAV's
+    // active decoder until it has one (ILAVVideoStatus)
     void NoteOsdSide(IMediaSample* pIn)
     {
+#if PM_HAVE_LAV
+        if (ComPtr<ILAVVideoStatus> st; m_osdSide.decoder < 0) { const ComPtr<ILAVVideoSettings> l = UpstreamLav(); m_osdSide.decoder = l && SUCCEEDED(l.As(&st)) ? pm::OsdLavDecoderIndex(st->GetActiveDecoderName()) : pm::kOsdLavUnlisted; }
+#endif
         ComPtr<IMediaSideData> sd;
         if (!pIn || FAILED(pIn->QueryInterface(__uuidof(IMediaSideData), (void**)&sd))) return;
         const BYTE* p = nullptr; size_t n = 0;
@@ -1818,6 +1812,16 @@ public:
         m_osdSide.maxCll = cOk ? int(reinterpret_cast<const MediaSideDataHDRContentLightLevel*>(c->second.data())->MaxCLL) : 0;
         m_osdSide.maxFall = cOk ? int(reinterpret_cast<const MediaSideDataHDRContentLightLevel*>(c->second.data())->MaxFALL) : 0;
         if (hOk || cOk || m_osdSide.hdr10Plus) m_osdSide.sideRead = true;   // HDR side data actually forwarded (an interface alone proves nothing)
+    }
+#if PM_HAVE_LAV
+    // %LOCALAPPDATA%\PushMPC\lav-restore.txt: LAV's deinterlacing settings as they were before this filter changed them
+    static std::wstring LavJournal()
+    {
+        wchar_t b[MAX_PATH] = {};
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", b, MAX_PATH);
+        std::wstring d = n && n < MAX_PATH ? pm::DataRootWin(std::wstring(b, n)) : std::wstring(L".");
+        CreateDirectoryW(d.c_str(), nullptr);
+        return d + L"\\lav-restore.txt";
     }
     ComPtr<ILAVVideoSettings> UpstreamLav() const
     {
@@ -2753,7 +2757,7 @@ private:
     std::wstring SourceFile();
     int64_t m_pauseFromRunQpc = 0;
     SideData m_hdrSide;       // HDR10 static metadata of the source (the default for processed samples)
-    pm::OsdHdrSeen m_osdSide; // OSD-M7c: the HDR side data the status line shows (NoteOsdSide, every source sample)
+    pm::OsdSeen m_osdSide;    // OSD-M7c/d: the outside facts the status line shows (NoteOsdSide per source sample; the renderer poll)
     std::mutex m_sideLock;
     std::map<REFERENCE_TIME, SideData> m_sideByPts; // per submitted source frame: all its side data (see CopierLoop)
     bool m_sideChecked = false;
@@ -5304,6 +5308,7 @@ void CPushMpcFilter::DelivererLoop()
         ComPtr<IBaseFilter> d = m_down;
         ComPtr<IQualProp> qp;
         int drawn = -1, dropped = -1;
+        if (ComPtr<IBasicVideo> bv; d && SUCCEEDED(d.As(&bv))) { long l = 0, t = 0, w = 0, h = 0; m_osdSide.dest = SUCCEEDED(bv->GetDestinationPosition(&l, &t, &w, &h)) && w > 0 && h > 0 ? (unsigned long long)w << 32 | unsigned(h) : 0; }   // OSD-M7d: the Display row's scaling
         if (!d || FAILED(d->QueryInterface(IID_IQualProp, reinterpret_cast<void**>(qp.GetAddressOf()))) || !qp || FAILED(qp->get_FramesDrawn(&drawn)) || FAILED(qp->get_FramesDroppedInRenderer(&dropped))) {
             if (!qpFailLogged) { qpFailLogged = true; Log("renderer IQualProp: not available on the downstream filter (log-only poll off for now)"); }
             return;

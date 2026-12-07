@@ -343,27 +343,31 @@ LOGIC_MODULE(osd)
             {   // OSD-M7b: ONE table for the Detail rows fed by OsdFacts + OsdSources (Video, HDR, Display; replaces the P865 / P867 / P869
                 // per-case Video rows): each field known once and unknown once; an unknown field leaves no words, an all-unknown row is absent,
                 // no scaling words at equal sizes; the last rows read through OsdSourcesRead (pm::Display + the DXVA2 colour word; OSD-M7c: an unread
-                // display gives no words, PQ says HDR10 only once side data was seen without HDR10+, the transfer is not repeated on the Video row)
+                // display gives no words, PQ says HDR10 only once side data was seen without HDR10+, the transfer is not repeated on the Video row;
+                // OSD-M7d: each display value only from its own query, PQ / HLG without side data say so, the decoder + destination via OsdSeen)
                 OsdFacts vf; vf.srcW = 1920; vf.srcH = 1080; vf.srcFps = 23.976; vf.cadence = L"24p"; vf.outW = 3840; vf.outH = 2160; vf.format = L"P010";
                 OsdFacts vt = vf; vt.cadence = L"3:2 telecine"; vt.format.clear(); OsdFacts fo; fo.outW = 3840; fo.outH = 2160;
                 OsdSources a; a.decoding = L"hardware decoding, D3D11"; a.matrix = 4; a.range = 2; a.transfer = 15; a.dvProfile = 8; a.masteringNits = 1000; a.maxCll = 1000;
                 a.maxFall = 400; a.deliveredW = 3840; a.deliveredH = 2160; a.destW = 2560; a.destH = 1440; a.scaler = L"Catmull-Rom"; a.refreshHz = 239.97; a.displayBits = 10;
-                a.displayHdr = true; a.vrrKnown = true; a.vrr = true;
+                a.hdrKnown = a.displayHdr = true; a.vrrKnown = true; a.vrr = true;
                 OsdSources p10; p10.transfer = 15; p10.sideRead = true; p10.hdr10Plus = true; OsdSources hlg; hlg.transfer = 16; OsdSources pq; pq.transfer = 15; OsdSources pqr = pq; pqr.sideRead = true; OsdSources eq = a; eq.destW = 3840; eq.destH = 2160; eq.refreshHz = 59.94;
                 eq.displayBits = 0; eq.displayHdr = false; eq.vrrKnown = false;
-                Display dd; dd.read = true; dd.refreshHz = 60; dd.bitsPerColor = 8; DXVA2_ExtendedFormat ex{}; ex.VideoTransferMatrix = 1; ex.NominalRange = 2;
-                ex.VideoTransferFunction = 15; const OsdHdrSeen hs;
-                const OsdSources rd = OsdSourcesRead(dd, ex.value, -1, 1920, 1080, hs), unread = OsdSourcesRead(Display{}, 0, -1, 0, 0, hs);
+                Display dd; dd.refreshRead = dd.hdrRead = true; dd.refreshHz = 60; dd.bitsPerColor = 8; DXVA2_ExtendedFormat ex{}; ex.VideoTransferMatrix = 1; ex.NominalRange = 2;
+                ex.VideoTransferFunction = 15; OsdSeen hs; hs.decoder = OsdLavDecoderIndex(L"d3d11 cb"); hs.dest = 2560ull << 32 | 1440;
+                Display dr; dr.refreshRead = true; dr.refreshHz = 144; dr.hdr = true; dr.bitsPerColor = 10;   // the HDR query failed: refresh only
+                const OsdSources rd = OsdSourcesRead(dd, ex.value, -1, 1920, 1080, hs), unread = OsdSourcesRead(Display{}, 0, -1, 0, 0, hs), ro = OsdSourcesRead(dr, 0, -1, 0, 0, hs);
                 const struct { std::vector<OsdSeg> row; const wchar_t* want; } rows[] = {
                     { OsdVideoRow(vf, OsdVideoMore(a)), L"Video: 1920\u00D71080 23.976 fps \u2192 3840\u00D72160 \u00B7 P010 \u00B7 hardware decoding, D3D11 \u00B7 BT.2020, limited range" },
                     { OsdVideoRow(vt, OsdVideoMore({})), L"Video: 1920\u00D71080 23.976 fps 3:2 telecine \u2192 3840\u00D72160" },
                     { OsdVideoRow(fo), L"Video: output 3840\u00D72160" }, { OsdVideoRow(OsdFacts{}, OsdVideoMore(a)), L"" },
                     { OsdHdrRow(a, true), L"HDR: Dolby Vision profile 8 \u00B7 mastered at 1000 nits \u00B7 MaxCLL 1000 \u00B7 MaxFALL 400" },
-                    { OsdHdrRow(p10, true), L"HDR: HDR10+" }, { OsdHdrRow(hlg, true), L"HDR: HLG" }, { OsdHdrRow(pqr, true), L"HDR: HDR10" }, { OsdHdrRow(a, false), L"" }, { OsdHdrRow(pq, true), L"" },
+                    { OsdHdrRow(p10, true), L"HDR: HDR10+" }, { OsdHdrRow(hlg, true), L"HDR: HLG \u00B7 no HDR metadata from the decoder" }, { OsdHdrRow(pqr, true), L"HDR: HDR10" }, { OsdHdrRow(a, false), L"" },
+                    { OsdHdrRow(pq, true), L"HDR: PQ \u00B7 no HDR metadata from the decoder" },
                     { OsdDisplayRow(a), L"Display: renderer scales 3840\u00D72160 \u2192 2560\u00D71440, Catmull-Rom \u00B7 240 Hz \u00B7 10-bit \u00B7 HDR on \u00B7 VRR on" },
                     { OsdDisplayRow(eq), L"Display: 59.94 Hz \u00B7 HDR off" }, { OsdDisplayRow({}), L"" },
-                    { OsdVideoRow(fo, OsdVideoMore(rd)), L"Video: output 3840\u00D72160 \u00B7 BT.709, limited range" },
-                    { OsdDisplayRow(rd), L"Display: 60 Hz \u00B7 8-bit \u00B7 HDR off" }, { OsdDisplayRow(unread), L"" } };
+                    { OsdVideoRow(fo, OsdVideoMore(rd)), L"Video: output 3840\u00D72160 \u00B7 hardware decoding, D3D11 copy-back \u00B7 BT.709, limited range" },
+                    { OsdDisplayRow(rd), L"Display: renderer scales 1920\u00D71080 \u2192 2560\u00D71440 \u00B7 60 Hz \u00B7 8-bit \u00B7 HDR off" }, { OsdDisplayRow(unread), L"" },
+                    { OsdDisplayRow(ro), L"Display: 144 Hz" } };
                 std::wstring bad;
                 for (const auto& r : rows) { const std::wstring got = OsdStripMarks(FitOsdLine(r.row, one, wide)); if (got != r.want) bad += got + L" | "; }
                 check(bad.empty(), L"OSD-M7b Detail rows from OsdFacts + OsdSources: known / unknown per field, empty rows absent, scaling only when sizes differ", bad);

@@ -59,7 +59,7 @@ struct Display {
     double refreshHz = 60.0;          // exact rational rate of the mode
     UINT width = 1920, height = 1080; // desktop mode
     bool hdr = false;                 // Windows HDR (advanced colour) on for this display
-    bool read = false;                // OSD-M7c: this display's path and HDR state were read (false: refresh / HDR / bits are defaults)
+    bool refreshRead = false, hdrRead = false;   // OSD-M7d: refresh / HDR state + bits came from their own query (false: defaults)
     int bitsPerColor = 0;             // OSD-M7b: the link's bits per colour channel (same advanced-colour call; 0 = unknown)
     bool vrr = false;                 // variable refresh active for MPC-HC's window (detected, or the user's override)
     bool vrrKnown = false;            // false: could not be determined (fixed refresh assumed)
@@ -2288,7 +2288,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
     DEVMODEW dm = {}; dm.dmSize = sizeof(dm);
     if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
         d.width = dm.dmPelsWidth; d.height = dm.dmPelsHeight;
-        if (dm.dmDisplayFrequency > 1) d.refreshHz = dm.dmDisplayFrequency;
+        if (dm.dmDisplayFrequency > 1) { d.refreshHz = dm.dmDisplayFrequency; d.refreshRead = true; }
     }
     UINT32 np = 0, nm = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) == ERROR_SUCCESS && np) {
@@ -2301,7 +2301,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
                 sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof(sn);
                 sn.header.adapterId = p.sourceInfo.adapterId; sn.header.id = p.sourceInfo.id;
                 if (DisplayConfigGetDeviceInfo(&sn.header) != ERROR_SUCCESS || wcscmp(sn.viewGdiDeviceName, mi.szDevice) != 0) continue;
-                if (p.targetInfo.refreshRate.Denominator) d.refreshHz = double(p.targetInfo.refreshRate.Numerator) / p.targetInfo.refreshRate.Denominator;
+                if (p.targetInfo.refreshRate.Denominator) { d.refreshHz = double(p.targetInfo.refreshRate.Numerator) / p.targetInfo.refreshRate.Denominator; d.refreshRead = true; }
                 DISPLAYCONFIG_TARGET_DEVICE_NAME tn = {};
                 tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME; tn.header.size = sizeof(tn);
                 tn.header.adapterId = p.targetInfo.adapterId; tn.header.id = p.targetInfo.id;
@@ -2309,7 +2309,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
                 DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO ac = {};
                 ac.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO; ac.header.size = sizeof(ac);
                 ac.header.adapterId = p.targetInfo.adapterId; ac.header.id = p.targetInfo.id;
-                if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) { d.hdr = ac.advancedColorEnabled && !ac.wideColorEnforced; d.bitsPerColor = int(ac.bitsPerColorChannel); d.read = true; }
+                if (DisplayConfigGetDeviceInfo(&ac.header) == ERROR_SUCCESS) { d.hdr = ac.advancedColorEnabled && !ac.wideColorEnforced; d.bitsPerColor = int(ac.bitsPerColorChannel); d.hdrRead = true; }
                 break;
             }
         }
