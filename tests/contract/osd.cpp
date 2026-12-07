@@ -54,7 +54,7 @@ LOGIC_MODULE(osd)
         { Upscaler::Nis, 0, -1, L"NVIDIA Image Scaling" },
         { Upscaler::Xess, 0, -1, L"Intel XeSS Super Resolution" },
         { Upscaler::IntelVsr, 0, -1, L"Intel Video Super Resolution" },
-        { Upscaler::Anime, 0, 3, L"ArtCNN C4F32" },
+        { Upscaler::Anime, 0, 3, L"Anime upscaler (ArtCNN C4F32)" },   // OSD-F1: the plain kind first, the model after
     };
     for (const auto& r : srRows) {
         OsdHeadIn h; h.st = srOnly(r.u, r.lvl, r.model, L"1.0"); h.outFps = 60;
@@ -77,11 +77,6 @@ LOGIC_MODULE(osd)
     check(g4 == L"3x DLSS Frame Generation", L"P814 width guard: narrow: the first name whole", g4);
     const std::wstring g5 = FitOsdLine(runSegs, one, wide, 40);
     check(g5 == L"3x DLSS Frame Generation", L"P814 width guard: the character cap uses the same order", g5);
-    // off path, line 2
-    const std::wstring off1 = FitOsdLine(OsdOffSegments(false, L""), one, wide);
-    check(off1 == L"PushMPC \u00B7 off", L"P814 off (disabled): unchanged", off1);
-    const std::wstring off2 = FitOsdLine(OsdOffSegments(true, L"the source is not supported: 4:4:4 \u2026 10-bit"), one, 40.0);
-    check(off2 == L"PushMPC \u00B7 off: the source is not..." && OsdGlyphsOk(off2), L"P814 off (reason): shortened at a word, ASCII only", off2);
     OsdVersions ver; ver.pushmpc = L"1.0.0"; ver.engine = L"Veyra 2.2.4 with PushMPC changes"; ver.driver = L"591.44"; ver.driverVendor = L"NVIDIA";
     const std::wstring l2 = FitOsdLine(OsdVersionSegments(ver), one, wide);
     check(l2 == L"PushMPC 1.0.0 \u00B7 Veyra 2.2.4 \u00B7 NVIDIA driver 591.44", L"P814 line 2: PushMPC, the engine (suffix dropped), the driver", l2);
@@ -107,7 +102,7 @@ LOGIC_MODULE(osd)
     check(c3 == L"3x PushFlow Quality \u2192 Balanced \u00B7 why: the GPU's measured load changed", L"P814 change: quality only", c3);
     OsdState none; OsdState an = none; an.sr = true; an.srMethod = Upscaler::Anime; an.animeModel = 0; an.hdr = true;
     const std::wstring c4 = FitOsdLine(OsdChangeSegments(none, an, nv, OsdWhy::Content, L"hand-drawn animation"), one, wide);
-    check(c4 == L"upscaling off \u2192 ArtCNN C4F16 \u00B7 SDR\u2192HDR off \u2192 on \u00B7 why: the picture was measured: hand-drawn animation", L"P814 change: upscaler on, SDR to HDR on (P814b: the measurement's finding)", c4);
+    check(c4 == L"upscaling off \u2192 Anime upscaler (ArtCNN C4F16) \u00B7 SDR\u2192HDR off \u2192 on \u00B7 why: the picture was measured: hand-drawn animation", L"P814 change: upscaler on, SDR to HDR on (P814b: the measurement's finding)", c4);
     const std::wstring c5 = FitOsdLine(OsdChangeSegments(d3, OsdState{}, nv, OsdWhy::Display), one, wide);
     check(c5 == L"3x DLSS Frame Generation \u2192 frame generation off \u00B7 why: the display changed", L"P814 change: frame generation off", c5);
     OsdState v1 = d3; v1.fgVersion = L"other";
@@ -129,8 +124,6 @@ LOGIC_MODULE(osd)
     check(OsdVer(L"  3, 10, 2, 1 ") == L"3.10.2.1" && OsdVer(L"5\u00E9.1") == L"5.1" && OsdVer(std::wstring(40, L'9')).empty()
           && OsdVer(L"31.0.15.5222-hotfix-build-777") == L"31.0.15.5222-hotfix",
           L"P814 version text: ASCII, trimmed, dotted, capped at a separator (never a cut number)", OsdVer(L"  3, 10, 2, 1 "));
-    const std::wstring offc = FitOsdLine(OsdOffSegments(true, L"3840x2160, 60 fps is not supported"), one, wide);
-    check(offc == L"PushMPC \u00B7 off: 3840x2160, 60 fps is not supported", L"P814 off reason: commas stay (dotting is for versions only)", offc);
     const OsdState dl = fgOnly(FgMethod::Dlssg, 3, kDlssgLiteQ, L"");
     const std::wstring q1 = FitOsdLine(OsdChangeSegments(d3, dl, nv, OsdWhy::GpuOver), one, wide);
     check(q1 == L"3x DLSS Frame Generation \u2192 3x DLSS Frame Generation FG Lite \u00B7 why: the GPU could not keep up", L"P814 change: FG Lite on (an empty quality name: full form)", q1);
@@ -284,7 +277,7 @@ LOGIC_MODULE(osd)
                 OsdFacts vt = vf; vt.cadence = L"3:2 telecine"; vt.format.clear(); OsdFacts fo; fo.outW = 3840; fo.outH = 2160;
                 OsdSources a; a.decoding = L"D3D11"; a.matrix = 4; a.range = 2; a.transfer = 15; a.dvProfile = 8; a.masteringNits = 1000; a.maxCll = 1000;
                 a.maxFall = 400; a.peakNits = 1000; a.fullFrameNits = 250; a.minNits = 0.0005f; a.destW = 2560; a.destH = 1440; a.scaler = L"Catmull-Rom"; a.refreshHz = 239.97; a.displayBits = 10;
-                a.hdrKnown = a.displayHdr = true; a.vrrKnown = true; a.vrr = true;
+                a.hdrKnown = a.displayHdr = true; a.vrrKnown = true; a.vrr = true; a.vrrReach = 2;
                 OsdSources p10; p10.transfer = 15; p10.sideRead = true; p10.hdr10Plus = true; OsdSources hlg; hlg.transfer = 16; OsdSources pq; pq.transfer = 15; OsdSources pqr = pq; pqr.sideRead = true; OsdSources eq = a; eq.destW = 3840; eq.destH = 2160; eq.refreshHz = 59.94;
                 eq.displayBits = 0; eq.displayHdr = false; eq.vrrKnown = false; eq.peakSetting = true; eq.fullFrameNits = eq.minNits = 0;
                 Display dd; dd.refreshRead = dd.hdrRead = true; dd.refreshHz = 60; dd.bitsPerColor = 8; DXVA2_ExtendedFormat ex{}; ex.VideoTransferMatrix = 1; ex.NominalRange = 2;
@@ -303,10 +296,14 @@ LOGIC_MODULE(osd)
                     { OsdVideoRow(fo, rd), L"Video: output 3840\u00D72160 \u2192 2560\u00D71440 \u00B7 D3D11 copy-back \u00B7 BT.709, limited range" },
                     { OsdDisplayRow(rd), L"Display: peak 800 \u00B7 min 0.05 nits \u00B7 60 Hz \u00B7 8-bit \u00B7 HDR off" }, { OsdDisplayRow(unread), L"" },
                     { OsdDisplayRow(ro), L"Display: 144 Hz" },
-                    { OsdPictureRow(L"", {}, OsdHdrText([] { OsdFacts t; t.hdrIn = t.hdrOut = true; return t; }(), rd)), L"Picture: HDR pass-through, MPC-VR tone-maps to 1000 nits (Spline)" } };
+                    { OsdPictureRow(L"", {}, OsdHdrText([] { OsdFacts t; t.hdrIn = t.hdrOut = true; return t; }(), rd)), L"Picture: MPC-VR tone-maps to 1000 nits (Spline)" } };
                 std::wstring bad;
                 for (const auto& r : rows) { const std::wstring got = OsdStripMarks(FitOsdLine(r.row, one, wide)); if (got != r.want) bad += got + L" | "; }
-                check(bad.empty(), L"OSD-M7b Detail rows from OsdFacts + OsdSources: known / unknown per field, empty rows absent, scaling only when sizes differ", bad);
+                // OSD-F1: VRR from the setting that reaches this player (never "on" from a fullscreen-only setting)
+                OsdSources v1 = a; v1.vrrReach = 1; OsdSources v1w = v1; v1w.vrr = false; OsdSources v0 = v1w; v0.vrrReach = 0; OsdSources vo = v1w; vo.vrrReach = -1;
+                if (!(OsdVrrText(v1) == L"VRR: fullscreen only" && OsdVrrText(v1w) == L"VRR: fullscreen only, not this window" && OsdVrrText(v0) == L"VRR off"
+                      && OsdVrrText(vo) == L"VRR off (your setting)" && OsdVrrText(eq).empty())) bad += L"VRR words | ";
+                check(bad.empty(), L"OSD-M7b Detail rows from OsdFacts + OsdSources: known / unknown per field, empty rows absent, scaling only when sizes differ; OSD-F1 VRR words by reach", bad);
             }
             const std::wstring g1 = FitOsdLine(OsdGpuRow(9.4, 41.7), one, wide), g2 = FitOsdLine(OsdGpuRow(30.0, 41.7), one, wide), g3 = FitOsdLine(OsdGpuRow(0, 41.7), one, wide);
             check(g1 == D + L"PushMPC GPU" + T + tab + L"9.4 of 41.7 ms per source frame" && g2 == D + L"PushMPC GPU" + T + tab + L"! 30.0 of 41.7 ms per source frame"
@@ -314,9 +311,9 @@ LOGIC_MODULE(osd)
                   L"P865 PushMPC GPU row: per source frame, '!' (text colour) from 70 %, a dash when not measured", OsdStripMarks(g2));
             const std::wstring an = FitOsdLine(OsdAutoNowRow({ L"checking that the step up holds", L"measuring the picture", L"third" }), one, wide);
             const std::wstring as = FitOsdLine(OsdAutoNowRow(OsdNowPhrases({})), one, wide);
-            check(an == D + L"Auto now" + T + tab + B + L"checking that the step up holds" + T + dsep + B + L"measuring the picture" + T
+            check(an == D + L"Auto now" + T + tab + L"checking that the step up holds" + dsep + L"measuring the picture"
                   && as == D + L"Auto now" + T + tab + L"steady, nothing to check" && OsdAutoNowRow({}).empty(),
-                  L"P865 Auto now row: blue while Auto works (two phrases, dim dot), text colour when steady", OsdStripMarks(an));
+                  L"P865 / OSD-F1 Auto now row: two phrases, dim dot, text colour (never the accent blue)", OsdStripMarks(an));
             check(FitOsdLine(OsdPictureRow(L"drawn animation", { L"measuring the picture" }), one, wide) == D + L"Picture" + T + tab + L"drawn animation"
                   && OsdPictureRow(L"drawn animation", { L"checking the picture: drawn animation (3 of 5 s)" }).empty() && OsdPictureRow(L"", {}).empty(),
                   L"P865 Picture row: only when Auto now does not already say it", L"");
@@ -424,10 +421,11 @@ LOGIC_MODULE(osd)
             OsdFacts tp; tp.hdrIn = true; tp.hdrOut = true; OsdFacts tr; tr.hdrIn = true; OsdFacts tu = tr; tu.toSdrByUs = true; OsdFacts to; to.hdrOut = true;
             OsdFacts tb; tb.hdrOut = true; tb.sdrToHdr = true; tb.boost = L"Medium";
             OsdSources dm; dm.peakNits = 1000; dm.maxCll = 4000; dm.masteringNits = 1000; OsdSources du = dm; du.maxCll = 800;
-            OsdSources dv = dm; dv.vrToneMapType = 7; dv.vrToneMapNits = 1000; OsdSources dvo = dv; dvo.dvProfile = 8; dvo.vrDvOwn = true; OsdSources dx; dx.vrToneMapType = 9; dx.vrToneMapNits = 600;
+            OsdSources dv = dm; dv.vrToneMapType = 7; dv.vrToneMapNits = 1000; OsdSources dvf = dv; dvf.maxCll = 800; OsdSources dvo = dv; dvo.dvProfile = 8; dvo.vrDvOwn = true; OsdSources dx; dx.vrToneMapType = 9; dx.vrToneMapNits = 600;
             const struct { std::wstring got; const wchar_t* want; } tm[] = {
                 { OsdHdrText(tp, dm), L"HDR pass-through, the display handles the rest (video up to 4000 nits, display 1000)" }, { OsdHdrText(tp, du), L"HDR pass-through" },
-                { OsdHdrText(tp, dv), L"HDR pass-through, MPC-VR tone-maps to 1000 nits (Spline)" }, { OsdHdrText(tp, dx), L"HDR pass-through, MPC-VR tone-maps to 600 nits" }, { OsdHdrText(tp, dvo), L"HDR pass-through, MPC-VR tone-maps to 1000 nits" },
+                { OsdHdrText(tp, dv), L"MPC-VR tone-maps to 1000 nits (Spline)" }, { OsdHdrText(tp, dvf), L"MPC-VR tone-maps to 1000 nits (Spline), video fits" },
+                { OsdHdrText(tp, dx), L"MPC-VR tone-maps to 600 nits" }, { OsdHdrText(tp, dvo), L"MPC-VR tone-maps to 1000 nits" },
                 { OsdHdrText(tr), L"HDR\u2192SDR by the renderer" }, { OsdHdrText(tu), L"HDR\u2192SDR by PushMPC" }, { OsdHdrText(tb), L"boost Medium" },
                 { OsdHdrText(to), L"" }, { OsdHdrText(OsdFacts{}), L"" },
                 { OsdStripMarks(FitOsdLine(OsdPictureRow(L"live action", {}, OsdHdrText(tp, du)), one, wide)), L"Picture: live action \u00B7 HDR pass-through" },

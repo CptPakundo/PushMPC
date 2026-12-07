@@ -160,9 +160,9 @@ private:
         if (s.ctx) s.ctx->Release(); if (s.dev) s.dev->Release();
         s.ctx = nullptr; s.dev = nullptr;
     }
-    static void Drop()   // under the lock: no device or query ref outlives the matched chain
+    static void Drop()   // under the lock: no device or query ref outlives the matched chain; OSD-F1: nor its window (a run that never matches logs 0x0)
     {
-        DropGpu(); s.chain = nullptr; s.closed = -1; s.prevT0 = 0; s.vb = {}; s.lastNamed = 0; s.vbFirstS = s.vbLastS = 0;
+        DropGpu(); s.chain = nullptr; s.win = nullptr; s.closed = -1; s.prevT0 = 0; s.vb = {}; s.lastNamed = 0; s.vbFirstS = s.vbLastS = 0;
     }
     static bool Adopt(IDXGISwapChain* sc, const DXGI_SWAP_CHAIN_DESC& dd)
     {

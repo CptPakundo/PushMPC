@@ -796,7 +796,7 @@ LOGIC_MODULE(osd_graph)
                     for (const auto& r : ls.runs) in = in && r.x >= ls.box[0] && r.right <= ls.box[2] && r.y >= ls.box[1] && r.y + 48.0f * ls.text[2] <= ls.box[3];
                     const bool want = t.size() == 7 && (tgt > 10.0f ? t[1] == L"27.8 ms" && t[2] == L"13.9 ms" : t[1] == L"8.3 ms" && t[2] == L"4.2 ms")
                                       && t[3] == L"-4 s-2 snow" && t[4] == L"72 fps" && t[5] == L"0 fps" && t[6] == L"-90 s-60 s-30 snow"
-                                      && t[0] == L"FPS 71   1 % low 24   0.1 % low 18   frame time 19.4 ms   jitter 2.8 %   hitches ! 1 in 5 s"
+                                      && t[0] == L"1 % low 24   0.1 % low 18   jitter 2.8 %   hitches ! 1 in 5 s"
                                       && ls.runs[2].y - ls.runs[1].y >= 48.0f * ls.text[2] - 1e-3f   // OSD-M4: one label cell apart at least
                                       && ls.contentW == std::ceil(OsdStatsMinW(ps, adv, 48.0f, 1920, 1080))   // OSD-M5: box = the current stats line
                                       && ls.runs[0].first == int(g0) && ls.glyphs.size() == g0 + size_t(ls.runs.back().first + ls.runs.back().count - int(g0));
@@ -806,13 +806,15 @@ LOGIC_MODULE(osd_graph)
                 check(okS, L"G6 (s) stacked labels: units on both axes of both graphs, values from the target / range, 7 runs inside the box, the two ms labels a cell apart, stats line ('!' on hitches), box as wide as the current stats line", got);
                 // G7 (b): a narrow output (600 x 1080): the stats line is wider than its row -> that run alone is left out (its
                 // glyphs rolled back); the 6 axis runs stay, the first one starts at the first label glyph, glyph count consistent.
-                // OSD-M6: with the stats minimum, as the live fill passes it: OsdStatsMinW stops at the width cap, the box stays inside
+                // OSD-M6: with the stats minimum, as the live fill passes it: OsdStatsMinW stops at the width cap, the box stays inside.
+                // OSD-F1: the stats line lost FPS / frame time (said elsewhere), so 15-digit lows make it too wide here
                 {
-                    const float mN = OsdStatsMinW(ps, adv, 48.0f, 600, 1080);
+                    OsdPaceStats pw = ps; pw.low1Fps = pw.low01Fps = 123456789012345.0;
+                    const float mN = OsdStatsMinW(pw, adv, 48.0f, 600, 1080);
                     OsdLayout ln = OsdLayoutFor({ L"head", L"row" }, adv, 48.0f, 600, 1080, false, OsdGraphStackH(1080), mN, true);
                     const OsdGraphGeom gt = OsdGraphGeomFor(ln.graphA, 5.0f * 13.903f, 13.903f, 10, 1080), gs = OsdGraphGeomFor(ln.stackBot, 72.0f, 0.0f, 10, 1080);
                     const size_t g0 = ln.glyphs.size();
-                    const std::vector<std::wstring> t = OsdStackLabels(ln, adv, 48.0f, 1080, ps, gt, gs);
+                    const std::vector<std::wstring> t = OsdStackLabels(ln, adv, 48.0f, 1080, pw, gt, gs);
                     const bool okN = t.size() == 6 && ln.runs.size() == 6 && t[0] == L"27.8 ms" && t[1] == L"13.9 ms" && t[2] == L"-4 s-2 snow" && t[3] == L"72 fps"
                                      && t[4] == L"0 fps" && t[5] == L"-90 s-60 s-30 snow" && ln.runs[0].first == int(g0)
                                      && ln.glyphs.size() == g0 + size_t(ln.runs.back().first + ln.runs.back().count - int(g0))
@@ -934,7 +936,7 @@ LOGIC_MODULE(osd_graph)
                 const bool okA = a0 == 4 && a1 == 6 && a2 == 7 && statsY > cb->box[1];
                 // OSD-M6: wider stats NUMBERS then narrower ones under the latch: a 10-frame gap (one hitch: "! 1") widens the box;
                 // 6 s later the hitch has left the 5 s window: the box keeps the wide width, the unlatched box is narrower again.
-                // Then a 600 px output: the box stays inside, the too-wide stats run alone is left out
+                // Then a 600 px output: the box stays inside (the too-wide stats run left out alone is G7 (b)'s, OSD-F1)
                 feed(561, 600); feed(611, 720);
                 const int h0 = draw(sh, 10.0, &wl); const float wH = bw();
                 feed(721, 1160);
@@ -943,12 +945,12 @@ LOGIC_MODULE(osd_graph)
                 const int h3 = draw(sh, 16.1, &wl); const float wHk = bw();   // narrow cached pace: only the latch holds the width
                 const int n6 = draw(sh, 16.1, &wl, 600u);
                 const bool okB = r0 == 7 && r1 == 7 && rN == 7 && wL > wN && wK == wL && wR == nR.box[2] - nR.box[0] && wR < wK && a0 == 4
-                                 && h0 == 7 && h1 == 7 && h2 == 7 && h3 == 7 && wH > w2 && wHk == wH && wHn < wH && n6 == 6 && cb->box[0] >= 0.0f && cb->box[2] <= 600.0f;
+                                 && h0 == 7 && h1 == 7 && h2 == 7 && h3 == 7 && wH > w2 && wHk == wH && wHn < wH && n6 >= 6 && cb->box[0] >= 0.0f && cb->box[2] <= 600.0f;
                 wchar_t gb[300]; swprintf(gb, 300, L"runs before %d %d %d; after Reset 0 frames %d, 0.5 s %d, first bucket %d; widths long %.2f kept %.2f natural %.2f after Reset %.2f; "
                                           L"numbers: before %.2f hitch %.2f later kept %.2f natural %.2f; 600 px runs %d box right %.1f; builds %u",
                                           r0, r1, rN, a0, a1, a2, wL, wK, wN, wR, w2, wH, wHk, wHn, n6, cb->box[2], st.builds);
                 check(okA, L"G9 (a) after a Reset the stacked box keeps its stats line and axis labels: 4 runs with no frames, 6 before the first 1 s bucket closes, 7 after", gb);
-                check(okB, L"G9 (b) width latch + stack cache together: a shorter line or narrower stats numbers keep the wide box, the Reset clears it, at 600 px the box stays inside and the stats run alone is left out", gb);
+                check(okB, L"G9 (b) width latch + stack cache together: a shorter line or narrower stats numbers keep the wide box, the Reset clears it, at 600 px the box stays inside", gb);
             }
         }
     }

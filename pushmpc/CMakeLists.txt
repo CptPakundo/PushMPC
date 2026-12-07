@@ -186,7 +186,9 @@ function(pushmpc_collect_shader_targets dir out)
 endfunction()
 function(pushmpc_add_release_target)
   pushmpc_collect_shader_targets("${CMAKE_SOURCE_DIR}" _shaders)
-  add_custom_target(pushmpc_release)
+  # OSD-F1: the compiled shaders beside pushcore.dll (core\shaders, the installed layout), so the build's pushmpc\ folder is a
+  # runnable core folder (CoreFolder) like the harness's runtime files above, with no hand-staged copy
+  add_custom_target(pushmpc_release COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_BINARY_DIR}/shaders" "$<TARGET_FILE_DIR:pushcore_dll>/shaders")
   add_dependencies(pushmpc_release ${_shaders} pushcore_dll pushcore_hip_preflight pushcore_gpu_harness pushcore_zluda_vsr_worker pmml_winml_ep)
 endfunction()
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL pushmpc_add_release_target)

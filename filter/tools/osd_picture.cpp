@@ -364,7 +364,7 @@ int wmain(int argc, wchar_t** argv)
         // OSD-M7b: the outside facts, sample values at their widest (the widest decoder word of the LAV table)
         // OSD-M7e: the display's brightness (peak 1000, full-frame 250, min 0.0005 nits) and a 4000-nit master: the display tone-maps;
         // argument 11 = 2: MPC-VR's tone map runs (Spline at 1000 nits), so both mapping wordings can be pictured
-        OsdSources os; os.refreshHz = 240; os.displayBits = 10; os.hdrKnown = os.displayHdr = true; os.vrrKnown = true; os.vrr = true;
+        OsdSources os; os.refreshHz = 240; os.displayBits = 10; os.hdrKnown = os.displayHdr = true; os.vrrKnown = true; os.vrr = true; os.vrrReach = 2;
         os.destW = 2560; os.destH = 1440; os.decoding = L"software decoding"; os.matrix = 4; os.range = 2; os.transfer = 15; os.sideRead = true;
         os.dvProfile = 8; os.masteringNits = 4000; os.maxCll = 4000; os.maxFall = 400; os.peakNits = 1000; os.fullFrameNits = 250; os.minNits = 0.0005f;
         if (argc > 11 && _wtoi(argv[11]) == 2) { os.vrToneMapType = 7; os.vrToneMapNits = 1000; }

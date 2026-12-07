@@ -81,7 +81,8 @@ inline std::wstring SrFullName(Upscaler u, int animeModel)
     case Upscaler::Nis: return L"NVIDIA Image Scaling";
     case Upscaler::Xess: return L"Intel XeSS Super Resolution";
     case Upscaler::IntelVsr: return L"Intel Video Super Resolution";
-    case Upscaler::Anime: return animeModel >= 0 && animeModel < kAnimeSrModels ? std::wstring(AnimeSrModel(animeModel).label) : std::wstring(L"anime upscaler");
+    // OSD-F1: the plain kind first, the model's name after (never a bare model code name)
+    case Upscaler::Anime: return animeModel >= 0 && animeModel < kAnimeSrModels ? L"Anime upscaler (" + std::wstring(AnimeSrModel(animeModel).label) + L")" : std::wstring(L"Anime upscaler");
     default: return L"upscaling";
     }
 }
@@ -160,12 +161,6 @@ inline std::wstring FgText(const OsdState& st, const Gpu& g, bool withMult)
 inline const wchar_t* FgQualityText(const OsdState& st) { return QualityName(st.fgMethod, st.fgQuality); }
 inline std::wstring SrTail(const OsdState& st) { return st.srMethod == Upscaler::Rtx ? L"level " + std::to_wstring(st.srLevel) : std::wstring(); }
 
-// line 1, off: "PushMPC \u00B7 off" / "PushMPC \u00B7 off: <reason>" (the reason is shortened by the width guard, at a word)
-inline std::vector<OsdSeg> OsdOffSegments(bool enabled, const std::wstring& why)
-{
-    if (!enabled) return { { L"PushMPC \u00B7 off", L"", L"" } };
-    return { { L"PushMPC \u00B7 off: " + OsdAscii(why, 200), L"", L"" } };
-}
 // line 2: PushMPC, the engine (its " with PushMPC changes" suffix dropped), the engine core's own string, the driver
 inline std::vector<OsdSeg> OsdVersionSegments(const OsdVersions& ver)
 {
@@ -489,15 +484,14 @@ inline std::vector<OsdSeg> OsdGpuRow(double gpuMs, double intervalMs)
     wchar_t b[96] = {}; swprintf(b, 96, L"%.1f of %.1f ms per source frame", gpuMs, intervalMs);
     return OsdRow(L"PushMPC GPU", { { OsdOver(gpuMs >= 0.7 * intervalMs, b), L"", L"" } });
 }
-// Auto now: up to two phrases, blue (busy) unless Auto is steady
+// Auto now: up to two phrases in text colour (OSD-F1: static status, never the accent blue, UI checklist item 18)
 inline std::vector<OsdSeg> OsdAutoNowRow(const std::vector<std::wstring>& phrases)
 {
     std::vector<OsdSeg> vals;
-    const std::wstring steady = OsdNowText({ OsdNow::Steady });
     for (const auto& p : phrases) {
         const std::wstring t = OsdAscii(p, 80);
         if (t.empty()) continue;
-        vals.push_back({ t, L"", L"", false, t == steady ? OsdCol::Text : OsdCol::Busy });
+        vals.push_back({ t, L"", L"" });
         if (vals.size() == 2) break;
     }
     return OsdRow(L"Auto now", std::move(vals));
@@ -738,13 +732,14 @@ inline float OsdGraphAWidth(unsigned w, unsigned h, float cellH, float gGut, flo
     return std::max(std::round(8.0f * U), std::min(std::round(716.0f * float(h) / 1080.0f), fit));
 }
 // the stats line (stacked Stats box, run 0): dim words, values in text colour; jitter over its levels and hitches > 0 get the "!" mark.
+// OSD-F1: no "FPS" / "frame time" here: the headline says the rate and the Delivery row the average interval (each fact once)
 using OsdPiece = std::pair<std::wstring, OsdCol>;
 inline std::vector<OsdPiece> OsdStatsPieces(const OsdPaceStats& p)
 {
     auto num = [](const wchar_t* f, double v) { wchar_t b[32]; if (std::isnan(v)) return std::wstring(L"-"); swprintf(b, 32, f, v); return std::wstring(b); };
     const std::wstring gap = L"   "; const OsdCol D = OsdCol::Dim, T = OsdCol::Text;
-    return { { L"FPS ", D }, { num(L"%.0f", p.fps), T }, { gap + L"1 % low ", D }, { num(L"%.0f", p.low1Fps), T }, { gap + L"0.1 % low ", D },
-             { num(L"%.0f", p.low01Fps), T }, { gap + L"frame time ", D }, { num(L"%.1f", p.frameMs) + L" ms", T }, { gap + L"jitter ", D },
+    return { { L"1 % low ", D }, { num(L"%.0f", p.low1Fps), T }, { gap + L"0.1 % low ", D },
+             { num(L"%.0f", p.low01Fps), T }, { gap + L"jitter ", D },
              { OsdOver(p.jitterLevel >= 1, num(L"%.1f", p.jitter * 100.0) + L" %"), T }, { gap + L"hitches ", D }, { OsdOver(p.hitches > 0, std::to_wstring(p.hitches) + L" in 5 s"), T } };
 }
 inline float OsdPiecesAdv(const std::vector<OsdPiece>& ps, const float (*glyph)[2])

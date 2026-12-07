@@ -14,6 +14,7 @@ namespace pm {
 struct OsdSources {
     // the display (pm::Display, QueryDisplayConfig)
     double refreshHz = 0; int displayBits = 0; bool hdrKnown = false, displayHdr = false, vrrKnown = false, vrr = false;
+    int vrrReach = -1;   // Display::vrrReach (the setting's reach for this player; -1 = the user's override or not read)
     // its brightness in nits (ItmDisplay: DXGI_OUTPUT_DESC1 of the output showing the player; 0 = not reported); peakSetting: the
     // user's Display peak setting replaces the reported peak (the value PushMPC and MPC-VR use)
     float peakNits = 0, fullFrameNits = 0, minNits = 0; bool peakSetting = false;
@@ -65,7 +66,7 @@ inline OsdSources OsdSourcesRead(const Display& d, UINT inColour, int dvProfile,
     OsdSources s;
     if (d.refreshRead) s.refreshHz = d.refreshHz;
     if (d.hdrRead) { s.displayBits = d.bitsPerColor; s.hdrKnown = true; s.displayHdr = d.hdr; }
-    s.vrrKnown = d.vrrKnown; s.vrr = d.vrr;
+    s.vrrKnown = d.vrrKnown; s.vrr = d.vrr; s.vrrReach = d.vrrReach;
     const unsigned long long dest = h.dest; s.destW = unsigned(dest >> 32); s.destH = unsigned(dest & 0xFFFFFFFFu);
     if (const int i = h.decoder; i >= 0 && i < kOsdLavUnlisted) s.decoding = kOsdLavDecoders[i].second;
     s.peakNits = h.peakNits; s.fullFrameNits = h.fullFrameNits; s.minNits = h.minNits; s.peakSetting = h.peakSetting;
@@ -135,6 +136,15 @@ inline std::wstring OsdNits(float v)
 }
 // Display (each value only when read): its brightness first, so it sits under the HDR row's mastered / MaxCLL values ("peak 1000
 // (your setting) . full-frame 250 . min 0.0005 nits": the unit once, on the last value), then refresh, bit depth, HDR, VRR (known only)
+// OSD-F1: VRR from the driver setting that applies to THIS player (its profile, e.g. PushMPC's windowed-VRR values, else the
+// global one; no driver says whether it engages for one window): "VRR on" (fullscreen and windowed), "VRR: fullscreen only"
+// (the window covers the screen), "VRR: fullscreen only, not this window", "VRR off"; the user's override: "(your setting)"
+inline std::wstring OsdVrrText(const OsdSources& s)
+{
+    if (!s.vrrKnown) return {};
+    if (s.vrrReach < 0) return s.vrr ? L"VRR on (your setting)" : L"VRR off (your setting)";
+    return s.vrrReach == 0 ? L"VRR off" : s.vrrReach >= 2 ? L"VRR on" : s.vrr ? L"VRR: fullscreen only" : L"VRR: fullscreen only, not this window";
+}
 inline std::vector<OsdSeg> OsdDisplayRow(const OsdSources& s)
 {
     std::vector<OsdSeg> v;
@@ -146,31 +156,34 @@ inline std::vector<OsdSeg> OsdDisplayRow(const OsdSources& s)
     std::wstring hz;
     if (s.refreshHz > 0) { swprintf(b, 32, std::fabs(s.refreshHz - std::round(s.refreshHz)) < 0.05 ? L"%.0f Hz" : L"%.2f Hz", s.refreshHz); hz = b; }
     for (const std::wstring& w : { hz, s.displayBits > 0 ? std::to_wstring(s.displayBits) + L"-bit" : std::wstring(),
-                                   s.hdrKnown ? std::wstring(s.displayHdr ? L"HDR on" : L"HDR off") : std::wstring(), s.vrrKnown ? std::wstring(s.vrr ? L"VRR on" : L"VRR off") : std::wstring() })
+                                   s.hdrKnown ? std::wstring(s.displayHdr ? L"HDR on" : L"HDR off") : std::wstring(), OsdVrrText(s) })
         v.push_back({ w, L"", L"" });
     return OsdRow(L"Display", std::move(v));
 }
 
-// The Picture row's HDR words (P869 / P871, OSD-M7e: who maps the brightness and to what; nothing when nothing maps):
-// HDR in and out: "HDR pass-through" + MPC-VR's tone map when it runs ("MPC-VR tone-maps to 1000 nits (Spline)") and the video's
-// peak (MaxCLL, else the mastering peak) is above its nits or not known (no method word for Dolby Vision when MPC-VR's Dolby
-// Vision method is its own: which one runs depends on L1 metadata PushMPC cannot see); else "the display handles the rest (video up
-// to 4000 nits, display 1000)" when the video's peak is above the display's peak (the display tone-maps or clips, HGIG). HDR in,
-// SDR out: who converts (the connected route). SDR->HDR: "boost Medium" (the headline names the conversion: the same bool shows
-// it there); never next to "HDR pass-through". Type names: MPC-VR's PropPage list (0 = pass-through: no mapping)
+// The Picture row's HDR words (P869 / P871, OSD-M7e, OSD-F1: who maps the brightness and to what; nothing when nothing maps):
+// HDR in and out with MPC-VR's tone map on: "MPC-VR tone-maps to 1400 nits (Spline)", never "pass-through" (its shader runs on
+// every frame). Its BT.2390 / ST 2094-10 / Spline curves (types 5-7) return the input unchanged when the content peak is at or
+// below the target (MPC-VR ps_hdr10_tonemap.hlsl "displayMaxNits >= ..." and hdr_tone_mapping_spline.hlsl "P <= D"), so a
+// video peak (MaxCLL, else the mastering peak) at or below its nits adds ", video fits"; its global curves (1-4) always reshape.
+// No method word for Dolby Vision when MPC-VR's Dolby Vision method is its own (L1 metadata PushMPC cannot see decides).
+// Tone map off: "HDR pass-through", + "the display handles the rest (video up to 4000 nits, display 1000)" when the video's peak
+// is above the display's peak (the display tone-maps or clips, HGIG). HDR in, SDR out: who converts (the connected route).
+// SDR->HDR: "boost Medium" (the headline names the conversion: the same bool shows it there). Type names: MPC-VR's PropPage list
 inline std::wstring OsdHdrText(const OsdFacts& f, const OsdSources& s = {})
 {
     if (f.sdrToHdr) return f.hdrIn || f.boost.empty() ? std::wstring() : L"boost " + OsdAscii(f.boost, 8);
     if (!f.hdrIn) return {};
-    if (!f.hdrOut) return f.toSdrByUs ? L"HDR\u2192SDR by PushMPC" : L"HDR\u2192SDR by the renderer";
-    const int video = s.maxCll > 0 ? s.maxCll : s.masteringNits, disp = int(std::lround(s.peakNits));
-    std::wstring t = L"HDR pass-through";
-    if (s.vrToneMapType > 0 && s.vrToneMapNits > 0 && (video == 0 || video > s.vrToneMapNits)) {
-        const std::wstring how = s.dvProfile > 0 && s.vrDvOwn ? std::wstring() : OsdWord({ { 1, L"ACES" }, { 2, L"Reinhard" }, { 3, L"Hable" }, { 4, L"Mobius" }, { 5, L"BT.2390" }, { 7, L"Spline" } }, s.vrToneMapType);
-        t += L", MPC-VR tone-maps to " + std::to_wstring(s.vrToneMapNits) + L" nits" + (how.empty() ? L"" : L" (" + how + L")");
-    } else if (video > 0 && disp > 0 && video > disp)
-        t += L", the display handles the rest (video up to " + std::to_wstring(video) + L" nits, display " + std::to_wstring(disp) + L")";
-    return t;
+    if (!f.hdrOut) return f.toSdrByUs ? L"HDR→SDR by PushMPC" : L"HDR→SDR by the renderer";
+    const int video = s.maxCll > 0 ? s.maxCll : s.masteringNits, disp = int(std::lround(s.peakNits)), type = s.vrToneMapType, nits = s.vrToneMapNits;
+    if (type > 0 && nits > 0) {
+        const std::wstring how = s.dvProfile > 0 && s.vrDvOwn ? std::wstring() : OsdWord({ { 1, L"ACES" }, { 2, L"Reinhard" }, { 3, L"Hable" }, { 4, L"Mobius" }, { 5, L"BT.2390" }, { 7, L"Spline" } }, type);
+        return L"MPC-VR tone-maps to " + std::to_wstring(nits) + L" nits" + (how.empty() ? L"" : L" (" + how + L")")
+             + (video > 0 && video <= nits && type >= 5 && type <= 7 ? L", video fits" : L"");
+    }
+    if (video > 0 && disp > 0 && video > disp)
+        return L"HDR pass-through, the display handles the rest (video up to " + std::to_wstring(video) + L" nits, display " + std::to_wstring(disp) + L")";
+    return L"HDR pass-through";
 }
 
 // Renderer stats row (OSD-T3): the renderer's own presents as measured inside its Present (PushMpcPresentProbe.h), the mean over

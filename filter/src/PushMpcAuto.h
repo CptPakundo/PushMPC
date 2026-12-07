@@ -65,6 +65,7 @@ struct Display {
     bool vrrKnown = false;            // false: could not be determined (fixed refresh assumed)
     std::wstring vrrHow;              // how vrr was decided (status line)
     bool vrrCapable = false;          // the display can do G-SYNC / VRR in this mode (NVIDIA), whatever the profile says
+    int vrrReach = -1;                // OSD-F1: the driver setting that applies to this player (VrrProbe::reach): 0 off, 1 fullscreen only, 2 also windowed; -1 = the user's override / not read
     bool battery = false;             // the system runs on battery (GetSystemPowerStatus)
     bool fullscreen = false;          // the player's window covers its monitor (no desktop composition); false = windowed or unknown
     bool operator==(const Display& o) const { return name == o.name && std::fabs(refreshHz - o.refreshHz) < 0.01 && width == o.width && height == o.height && hdr == o.hdr && vrr == o.vrr && battery == o.battery && fullscreen == o.fullscreen; }
@@ -1987,7 +1988,7 @@ template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken,
 // used: VRR counts as active when FreeSync is on and usable in the applied mode and MPC-HC's window covers its monitor
 // (FreeSync engages for fullscreen flip presentation). Also asked when NVAPI does not know the display (a display on
 // an AMD card next to an NVIDIA one). Intel and others: no public state: fixed refresh is assumed, and said so.
-struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1; std::wstring how;
+struct VrrProbe { bool known = false, active = false, possible = false, caps = false; int mode = -1, request = -1, scope = 1, reach = -1; std::wstring how;
                   bool running = false, amd = false, amdSupported = false, amdUsable = false; };   // raw facts too: vsplugin's vrr_probe.h decides through pm::vrr
 // AMD FreeSync as ADL answers it (PushFPS PushFreeSync.h pushFreeSyncFrom): capStatus / stateStatus ADL return codes
 // (0 = ADL_OK; a display without FreeSync makes the driver refuse the capability query), caps the capability bits
@@ -2010,6 +2011,7 @@ inline void VrrDecideAmd(VrrProbe& p, const FreeSyncState& f, bool fullscreen)
     p.caps = f.supported && f.usableInMode;
     p.possible = f.switchedOn;
     p.scope = f.switchedOn ? 1 : 0;   // the NVIDIA driver default, fullscreen only
+    p.reach = p.caps ? p.scope : 0;
     p.active = f.switchedOn && fullscreen;
     if (p.active) p.how = L"FreeSync for this window (AMD driver: on, player fullscreen)";
     else if (!f.supported) p.how = L"the monitor has no FreeSync (AMD driver)";
@@ -2033,6 +2035,7 @@ inline void VrrDecide(VrrProbe& p, bool capable, bool running, bool fullscreen)
     const std::wstring values = std::format(L"NVIDIA profile: application mode {}, global mode {}", p.mode < 0 ? std::wstring(L"default") : std::to_wstring(p.mode),
                                             p.request < 0 ? std::wstring(L"default") : std::to_wstring(p.request));
     p.active = capable && covers;
+    p.reach = capable ? p.scope : 0;
     if (p.active)
         p.how = std::format(L"G-SYNC for this window ({}{}){}", p.scope == 2 ? L"fullscreen and windowed" : L"fullscreen only", p.scope == 1 ? L", player fullscreen" : L"",
                             running ? L", confirmed running by the driver" : L"");
@@ -2317,7 +2320,7 @@ inline Display QueryDisplay(HWND wnd, VrrMode vrrMode = VrrMode::Auto, bool nvid
     { RECT wr{}; d.fullscreen = wnd && GetWindowRect(wnd, &wr) && wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom; }
     if (vrrMode == VrrMode::On) { d.vrr = true; d.vrrKnown = true; d.vrrHow = L"assumed (your setting)"; }
     else if (vrrMode == VrrMode::Off) { d.vrr = false; d.vrrKnown = true; d.vrrHow = L"fixed refresh assumed (your setting)"; }
-    else { const VrrProbe p = ProbeVrr(wnd, mi, nvidia); d.vrr = p.active; d.vrrKnown = p.known; d.vrrHow = p.how; d.vrrCapable = p.possible || p.caps; }
+    else { const VrrProbe p = ProbeVrr(wnd, mi, nvidia); d.vrr = p.active; d.vrrKnown = p.known; d.vrrHow = p.how; d.vrrCapable = p.possible || p.caps; d.vrrReach = p.known ? p.reach : -1; }
     SYSTEM_POWER_STATUS ps{}; d.battery = GetSystemPowerStatus(&ps) && ps.ACLineStatus == 0;
     return d;
 }
