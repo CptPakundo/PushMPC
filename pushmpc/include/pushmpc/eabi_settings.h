@@ -124,4 +124,23 @@ inline NrResolved ResolveNr(const PushCoreSettings& s) {
     return r;
 }
 
+// Graph time: what each slot runs (PushCoreStats.implRun: implPick's encoding, provider + 1, 0 = slot not in this graph) and
+// which valid asks were replaced (bit n = slot n; pushcore logs them: no silent override; RIFE's own line has its reason).
+// One subtitle pass per graph (EnhanceGraph D2): when the engine described PushFPS's pass (the sign hold serves signs and
+// subtitles in it), a Veyra subtitle pick yields to it. pushSubtitlesWanted: the engine's subtitlesWanted() input.
+inline bool PushSubtitlesWanted(const Resolved& r, bool subtitleOn, bool signHold) { return (subtitleOn && r.pick(Impl::Subtitle) == 0) || signHold; }
+struct GraphFacts { bool hudOn, subtitleOn, pushSubtitle, fg, rife, nis, veyraNis; };   // settings on; what the engine described
+struct GraphPicks { bool pushHudLock, hudLock, dynamicHud, subtitleHold, yielded; uint32_t run, replaced; };
+inline GraphPicks PicksRun(const Resolved& r, uint32_t asked, const GraphFacts& f) {
+    const uint32_t hud = r.pick(Impl::Hud); const bool veyraSub = f.subtitleOn && r.pick(Impl::Subtitle) == 1;
+    GraphPicks g{f.hudOn && hud == 0, f.hudOn && hud != 0, f.hudOn && hud == 2, veyraSub && !f.pushSubtitle, veyraSub && f.pushSubtitle, 0, 0};
+    const uint32_t run[] = {f.hudOn ? hud + 1 : 0, !f.subtitleOn ? 0u : g.subtitleHold ? 2u : f.pushSubtitle ? 1u : 0u, !f.fg ? 0u : f.rife ? 2u : 1u, !f.nis ? 0u : f.veyraNis ? 2u : 1u};
+    for (size_t i = 0; i < size_t(Impl::Count); ++i) {
+        const uint32_t a = (asked >> kImplSlots[i].shift) & 15u;
+        g.run |= run[i] << kImplSlots[i].shift;
+        if (Impl(i) != Impl::Rife && a >= 2 && a <= 3 && kImplSlots[i].providers[a - 1] && run[i] && run[i] != a) g.replaced |= 1u << i;
+    }
+    return g;
+}
+
 }  // namespace pushmpc::eabi

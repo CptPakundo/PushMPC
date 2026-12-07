@@ -45,7 +45,7 @@
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "pushmpc/cold_groups.h"   // P71: the first groups after the GPU idled (a seek) are kept out of the costs
 #include "pushmpc/grain_meter_capture.h"   // P384 TEST ONLY: PUSHMPC_TEST_GRAIN_METER=1, the grain meter's tile capture
-#include "pushmpc/eabi_settings.h"      // E-ABI: the extMask block -> engine values (also checked in auto_test)
+#include "PushCoreEabi.h"               // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
 #include "pushmpc/PushCoreGrain.h"         // P410 TEST ONLY: PUSHMPC_TEST_GRAIN_MERGE=1, the grain merge on the frame path
 #include <deque>                           // P452 TEST ONLY: the =2 chain arm's texture pool (stable references)
 #include "pushmpc/grain_meter.h"           // P386 TEST ONLY: its maths on a worker thread (front + back end of the CPU reference)
@@ -908,7 +908,8 @@ struct PushCore {
     uint32_t subOnRun = 0, subOffRun = 0;
     // Live HUD Lock (settings.hudLock; PushCoreStats.hudLock*), read on the submit thread. Auto (2): the lock learns and
     // counts on every real frame and composes only while a static overlay over a moving picture is found (gate below)
-    std::atomic<uint32_t> hudState{0}, hudPixels{0}, hudMoving{0};
+    std::atomic<uint32_t> hudState{0}, hudPixels{0}, hudMoving{0}; uint32_t implRun = 0;   // implRun: PushCoreStats.implRun (the E-ABI picks the graph is described with)
+    bool hdrSource() const { return stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67; }   // PQ / HLG
     uint32_t hudPoll = 0, hudOnRun = 0, hudOffRun = 0;
     bool hudAutoInit = false, hudCompose = false;
     std::string fgNote;
@@ -3169,6 +3170,9 @@ struct PushCore {
         // P591 (P573/P582): the engine's DirectML VFG route (2.2.4 vfgPerfOptimized, default true) stays off on NVIDIA until its
         // DML gates pass, so routing cannot flip silently; engines without the field (g6eng) compile this away
         PinVfgPerfOptimized(s, nvidia);
+        if (!nvidia && settings.videoHdr) {   // HDR output, decided once before the FG method (RifeDml: SDR only; the graph's hdrOutput is the same call)
+            veyra::log::info("pushcore", std::format("RTX Video HDR needs NVIDIA: off ({}'s own SDR to HDR shader runs in the filter)", pm::names::kProductNameA)); settings.videoHdr = 0; }
+        s.videoHdr.enabled = settings.videoHdr != 0; const bool hdrOutWanted = s.useHdrPreview(hdrSource(), stream.displayHdr != 0);
         // frame generation method (tryFg: the asked-for one, or the next of the fallback chain); the optical flow provider
         // is not set here: one motion rule (logic/auto/motion.h) names it below, once SR and NR are known
         uint32_t cap = PUSHCORE_MAX_MULTIPLIER;   // VFG
@@ -3240,7 +3244,9 @@ struct PushCore {
         // VFG: the NvVFX model (0..2); PushFlow: its tier (EnhancementSettings keeps PushFlow's tier in vfgQuality)
         // (E-ABI EXT_VFG_MIXED bit 0 lifts the VFG clamp to the mixed tiers 3-5; eabi is resolved again below with the SR facts)
         eabi = pushmpc::eabi::Resolve(settings, false, tryFg == PUSHCORE_FG_VFG, true);
-        if (tryFg == PUSHCORE_FG_PUSHFLOW && eabi.pick(pushmpc::eabi::Impl::Rife) == 1 && veyra::gfx::RifeDmlBackend::compiledIn() && veyra::gfx::RifeDmlBackend::runtimeInstalled()) { s.frameGenerationBackend = FrameGenerationBackend::Rife; cap = std::min(cap, 3u); }   // fg.method veyra.rife (E-ABI EXT_IMPL_PICK; Auto = PushFlow): installed, 2x-3x, SDR only (RifeDmlBackend.h)
+        if (tryFg == PUSHCORE_FG_PUSHFLOW && eabi.pick(pushmpc::eabi::Impl::Rife) == 1) {   // fg.method veyra.rife (E-ABI EXT_IMPL_PICK; Auto = PushFlow): installed, 2x-3x, SDR output only
+            const char* why = !veyra::gfx::RifeDmlBackend::compiledIn() || !veyra::gfx::RifeDmlBackend::runtimeInstalled() ? "not installed" : hdrOutWanted ? "HDR output (RIFE is SDR only)" : nullptr;
+            if (!why) { s.frameGenerationBackend = FrameGenerationBackend::Rife; cap = std::min(cap, 3u); } else if (!settingsProbe) veyra::log::info("pushcore", std::format("fg.method veyra.rife asked: PushFlow runs ({})", why)); }
         s.vfgQuality = tryFg == PUSHCORE_FG_PUSHFLOW ? std::min<uint32_t>(settings.fgTier, 2u) : std::min<uint32_t>(settings.vfgQuality, eabi.vfgQualityCap);
         s.vfgQuality = pushmpc::dmlvfg::ClampQuality(s.frameGenerationBackend == FrameGenerationBackend::AmdVfg, s.vfgQuality);   // P633/P639: 1..2, no mixed tiers
         s.multiplier = settings.multiplier >= 2 && tryFg != PUSHCORE_FG_NONE ? std::min<uint32_t>(settings.multiplier, cap) : 1u;
@@ -3340,31 +3346,12 @@ struct PushCore {
         }
         s.srTarget = settings.srTarget == PUSHCORE_SR_TARGET_1440P ? veyra::pipeline::SrTarget::Qhd
                    : settings.srTarget == PUSHCORE_SR_TARGET_5K ? veyra::pipeline::SrTarget::Uhd5K : veyra::pipeline::SrTarget::Uhd4K;
-        // E-ABI (PushCoreSettings.extMask): each engine field only when its bit is set, else the engine default as before.
-        // Smart SR / deblur only for RTX VSR on a real NVIDIA adapter (runSr RTX: not ZLUDA, not the anime route, whose
-        // graphs fake nvidiaAdapter later); deblur only at the source size (an upscale keeps the asked SR).
+        // E-ABI (PushCoreSettings.extMask, PushCoreEabi.h). rtxReal: runSr RTX (not ZLUDA, not the anime route, whose graphs fake nvidiaAdapter later)
         {
             const bool rtxReal = nvidia && runSr == PUSHCORE_SR_METHOD_RTX && s.sr;
             const bool enlarges = veyra::pipeline::srStageExtents({stream.width, stream.height}, s.srTarget).enlarges();
             eabi = pushmpc::eabi::Resolve(settings, rtxReal, tryFg == PUSHCORE_FG_VFG, enlarges);
-            const uint32_t m = eabi.mask;
-            if (m & PUSHCORE_EXT_VFG_FLOW) s.vfgFlowResolution = eabi.vfgFlowRes;
-            if (m & PUSHCORE_EXT_VFG_HIGH_FLOW) s.vfgHighFlowResolution = eabi.vfgHighFlowRes;
-            if (m & PUSHCORE_EXT_VSR_STRENGTH) s.vsrStrength = eabi.vsrStrength;
-            if (m & PUSHCORE_EXT_SMART_SR) s.smartSr = eabi.smartSr;
-            if (m & PUSHCORE_EXT_DEBLUR) s.videoSrQuality = videoSrQualityFor(VideoSrFamily::Deblur, eabi.deblurTier);
-            if (m & PUSHCORE_EXT_FSR_RCAS) s.fsrSrSharpness = eabi.fsrSharpness;
-            if (m & PUSHCORE_EXT_NIS_SHARP) s.nisSharpness = eabi.nisSharpness;
-            if (m & PUSHCORE_EXT_FG_GUARDS) { s.fgAntiFlicker = eabi.antiFlicker; s.fgBorderGuard = eabi.borderGuard; }
-            if (m & PUSHCORE_EXT_HUD_PROTECT) s.hudProtect = HudProtectMode(eabi.hudProtect);
-            if (m & PUSHCORE_EXT_VIDEO_DENOISE) s.videoDenoiseEnabled = eabi.videoDenoise;
-            if (settings.extMask != 0)
-                veyra::log::info("pushcore", std::format("E-ABI: asked {:#x}, applied {:#x}: VFG flow {} / high {}, VFG quality cap {}, fast fallback {}, VSR strength {}, "
-                    "Smart SR {}, deblur {}, FSR RCAS {}, NIS {}, anti-flicker {}, border guard {}, HUD protect {}, video denoise {}",
-                    settings.extMask, m, eabi.vfgFlowRes, eabi.vfgHighFlowRes, eabi.vfgQualityCap, eabi.fastFallback, eabi.vsrStrength, eabi.smartSr, eabi.deblurTier,
-                    eabi.fsrSharpness, eabi.nisSharpness, eabi.antiFlicker, eabi.borderGuard, eabi.hudProtect, eabi.videoDenoise));
-            if ((settings.extMask & (PUSHCORE_EXT_SMART_SR | PUSHCORE_EXT_DEBLUR)) & ~m)
-                veyra::log::info("pushcore", std::format("E-ABI: Smart SR / deblur not applied ({})", !rtxReal ? "needs RTX VSR on an NVIDIA GPU" : enlarges ? "deblur: an upscale is needed" : "value out of range"));
+            pushmpc::eabi::Apply(s, eabi, settings.extMask, rtxReal, enlarges);
         }
         s.nr = settings.nr != 0;
         // PushFPS's default NR runtime (Ampere) is the community SF build (RTX 20-50); without it NVIDIA's original NR
@@ -3382,8 +3369,6 @@ struct PushCore {
         // What a non-NVIDIA GPU cannot run (PushFPS's disableUnsupportedNvidiaEffects): RTX Video HDR, NVIDIA NR on a
         // card without an AMD NR provider, VFG / DLSS-G (the fallback chain moves past them before this point)
         if (!nvidia) {
-            if (settings.videoHdr) veyra::log::info("pushcore", std::format("RTX Video HDR needs NVIDIA: off ({}'s own SDR to HDR shader runs in the filter)", pm::names::kProductNameA));
-            settings.videoHdr = 0;
             if (s.nr && !amd) { s.nr = false; veyra::log::info("pushcore", "Neural Rendering needs NVIDIA RTX or AMD RX 7000 / 9000: off"); }
             if (s.frameGenerationBackend == FrameGenerationBackend::Vfg || s.frameGenerationBackend == FrameGenerationBackend::Dlss) s.multiplier = 1;
         }
@@ -3416,7 +3401,6 @@ struct PushCore {
             s.opticalFlowBackend = plan.provider == mo::Provider::Nvidia ? OpticalFlowBackend::Nvidia : OpticalFlowBackend::AmdFidelityFx;
             if (!settingsProbe) motionPlan = plan;   // a live settings check leaves the built graph's plan as built
         }
-        s.videoHdr.enabled = settings.videoHdr != 0;
         if (settings.videoHdrPeak >= 400 && settings.videoHdrPeak <= 2000) s.videoHdr.peakNits = settings.videoHdrPeak;   // PushMPC's HDR boost
         order.reset();
         if (const auto e = s.validate(); !e.empty()) { fail(std::string(pm::names::kProductNameA) + " settings invalid: " + e); return false; }
@@ -3538,8 +3522,7 @@ struct PushCore {
                                                  narrow(ctx.adapter().description), luid));
         // Deband: prepared for every 8-bit SDR stream (shaders compiled once, so switching it on later is immediate);
         // 10-bit and HDR sources rarely band and are left untouched.
-        const bool hdrTransfer = stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67;
-        if (stream.format == PUSHCORE_INPUT_NV12 && !hdrTransfer) {
+        if (stream.format == PUSHCORE_INPUT_NV12 && !hdrSource()) {
             debandEligible = deband.init(d11.Get());
             if (!debandEligible) veyra::log::warn("pushcore", "deband pass unavailable: " + deband.why());
         }
@@ -3834,7 +3817,7 @@ struct PushCore {
         if (xefgRoute && !(haveSettings && tryFg == PUSHCORE_FG_XEFG))
             return fail("the saved frame generation method presents on its own (XeSS) and cannot feed a renderer");
 
-        const bool hdrTransfer = stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67;
+        const bool hdrTransfer = hdrSource();
         gd = {};
         // Intel VSR before the graph: the graph's source is the upscaled frame
         const uint32_t srcW = ivsrOn ? ivsrW : stream.width, srcH = ivsrOn ? ivsrH : stream.height;
@@ -3874,7 +3857,7 @@ struct PushCore {
 #else
         signsOn = false;   // a PushFPS without the anime signs hunks: no sign zone
 #endif
-        veyra::pipeline::overlay::setSubtitlesWanted(haveSettings && ((settings.subtitleHold != 0 && eabi.pick(pushmpc::eabi::Impl::Subtitle) == 0) || signsOn));
+        veyra::pipeline::overlay::setSubtitlesWanted(haveSettings && pushmpc::eabi::PushSubtitlesWanted(eabi, settings.subtitleHold != 0, signsOn));   // the one subtitle rule (eabi::PicksRun)
         // item 6: NVOF FG line-art protection (the NVOF line hunks of patches/engine/veyra-2.2.4-pushmpc.patch: PushMpcLinePass after FidelityFX's blend);
         // the graph makes it only for NVOF FG, it composes on animation while the budget has room (signsPoll below)
         lineNvofOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_LINE_ART) != 0 && heldRoute();
@@ -4011,16 +3994,20 @@ struct PushCore {
             veyra::log::info("pushcore", "saved HDR output mode scRGB replaced by HDR10 (MPC-VR presents HDR10)");
             gd.hdrOutputMode = engine::HdrOutputMode::Hdr10;
         }
-        if (gd.hdrOutput && gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife) gd.frameGenerationBackend = engine::FrameGenerationBackend::PushFlow;   // RifeDml: SDR only
+        if (gd.hdrOutput && gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife) gd.frameGenerationBackend = engine::FrameGenerationBackend::PushFlow;   // RifeDml: SDR only (a host's saved settings; PushMPC's pick decides it in buildFromPushMpc)
         gd.nrAutoPoolLayer.reset();
         gd.shareableOutputs = (flags & PUSHCORE_FLAG_EGRESS_COPY) == 0 && !xefgRoute;   // XeFG: XefgStage's outputs are what D3D11 sees
         gd.pushMpcCutGuard = cutGuardWanted();   // the scene-cut guard for every backend
         if (!gd.pushMpcCutGuard && (!haveSettings || settings.cutGuard != 0))
             veyra::log::warn("pushcore", "scene-cut guard off: TEST ONLY switch PUSHMPC_CUT_GUARD=0");
-        // HUD lock / subtitle hold (graph FG only, not XeFG / VPL): E-ABI EXT_IMPL_PICK picks PushFPS's (Auto) or Veyra's; a Veyra pick
-        // runs only with the setting On (eabi::Resolve: Auto keeps the gated PushFPS pass). PushFPS's hudStill ("can soften pans") stays off.
-        const bool hudOn = haveSettings && settings.hudLock != 0; const uint8_t hudImpl = eabi.pick(pushmpc::eabi::Impl::Hud); gd.pushHudLock = hudOn && hudImpl == 0;
-        gd.hudLock = hudOn && hudImpl != 0; gd.dynamicHud = hudOn && hudImpl == 2; gd.subtitleHold = haveSettings && settings.subtitleHold != 0 && eabi.pick(pushmpc::eabi::Impl::Subtitle) == 1;
+        // HUD lock / subtitle hold (graph FG only, not XeFG / VPL) and what each E-ABI EXT_IMPL_PICK slot runs: eabi::PicksRun (a Veyra pick
+        // runs only with the setting On; one subtitle pass per graph). PushFPS's hudStill ("can soften pans") stays off.
+        const bool flowFg = options.fg && (gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife || gd.frameGenerationBackend == engine::FrameGenerationBackend::PushFlow);
+        const auto pk = pushmpc::eabi::PicksRun(eabi, haveSettings ? settings.implPick : 0u, {haveSettings && settings.hudLock != 0, haveSettings && settings.subtitleHold != 0, gd.pushSubtitleHold,
+            flowFg, gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife, options.sr && runSr == PUSHCORE_SR_METHOD_NIS, gd.videoSrQuality == kVideoSrNis});
+        gd.pushHudLock = pk.pushHudLock; gd.hudLock = pk.hudLock; gd.dynamicHud = pk.dynamicHud; gd.subtitleHold = pk.subtitleHold; implRun = pk.run;
+        if (pk.replaced) veyra::log::info("pushcore", std::format("E-ABI pick replaced (slots {:#x}): asked {:#x}, runs {:#x}; {}", pk.replaced, settings.implPick, implRun, pk.yielded
+            ? "the sign hold runs PushFPS's subtitle pass (it holds signs and subtitles): the Veyra subtitle pick yielded" : "Auto drives only the gated pass"));
         gd.hudProtect = haveSettings && (eabi.mask & PUSHCORE_EXT_HUD_PROTECT) ? engine::HudProtectMode(eabi.hudProtect) : engine::HudProtectMode::Off;   // E-ABI
         gd.hudStill = false;
         // its optical flow: what the motion rule served (buildFromPushMpc); a host without PushMPC settings keeps the session's
@@ -5261,7 +5248,7 @@ struct PushCore {
         // thread in update(), so it is read here too), about twice a second at 24 fps
         if (graph && haveSettings && settings.hudLock == 2 && !hudAutoInit) { graph->setPushHudLockCompose(false); hudAutoInit = true; }
         if (graph && haveSettings && settings.hudLock != 0 && (++hudPoll % 12) == 0) {
-            const uint32_t state = uint32_t(eabi.pick(pushmpc::eabi::Impl::Hud) ? graph->hudLockState() : graph->pushHudLockState()), px = graph->pushHudLockPixels(), moving = graph->pushHudLockMovingPixels();
+            const uint32_t state = uint32_t(eabi.pick(pushmpc::eabi::Impl::Hud) == 2 ? graph->dynamicHudState() : eabi.pick(pushmpc::eabi::Impl::Hud) ? graph->hudLockState() : graph->pushHudLockState()), px = graph->pushHudLockPixels(), moving = graph->pushHudLockMovingPixels();
             // Auto gate, measured on the content: a static overlay over a moving picture = locked pixels (still for about
             // a second, with an edge) while a quarter or more of the frame changed in that pair. Polls where the picture
             // hardly moves decide nothing (a locked pixel there looks the same in every frame anyway). On at >= 0.05 % of
@@ -7623,7 +7610,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.subtitleHoldPixels = core->subtitlePixels.load(std::memory_order_relaxed);
     core->st.hudLockState = core->hudState.load(std::memory_order_relaxed);
     core->st.hudLockPixels = core->hudPixels.load(std::memory_order_relaxed);
-    core->st.hudLockMovingPixels = core->hudMoving.load(std::memory_order_relaxed);
+    core->st.hudLockMovingPixels = core->hudMoving.load(std::memory_order_relaxed); core->st.implRun = core->implRun;
     core->st.quickVsr = core->qvsr.active() ? 1u : 0u;
     std::snprintf(core->st.fgNote, sizeof(core->st.fgNote), "%s", core->fgNote.c_str());
     (void)size;

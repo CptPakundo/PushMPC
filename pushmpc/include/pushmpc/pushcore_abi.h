@@ -466,7 +466,8 @@ typedef struct PushCoreStats {
     uint32_t hudLockState;
     uint32_t hudLockPixels;
     uint32_t hudLockMovingPixels;
-    uint32_t hudLockReserved;
+    uint32_t implRun;          /* EXT_IMPL_PICK: the implementation each slot's graph is described with, PushCoreSettings.implPick's
+                                  encoding (4 bits per slot, provider + 1; 0 = the slot is not in this graph); was hudLockReserved */
     /* Appended (round 6; present when the returned structSize >= PUSHCORE_STATS_SIZE_ROUTE_COST; an older core returns a
        smaller structSize and leaves these as the caller set them): the GPU work of the held-frame route that is not part
        of the graph's stage costs above, measured on this stream (ms per event over the last 20 s; < 0 = not measured).
@@ -515,7 +516,7 @@ typedef struct PushCoreStats {
     uint32_t liveMultiplierReserved;
 } PushCoreStats;
 #define PUSHCORE_STATS_SIZE_M2C 144u        /* sizeof(PushCoreStats) before the deband fields (x64) */
-#define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to hudLockReserved (x64): before the route block */
+#define PUSHCORE_STATS_SIZE_HUD_LOCK 480u   /* sizeof(PushCoreStats) up to implRun (x64): before the route block */
 #define PUSHCORE_STATS_SIZE_ROUTE_COST 552u /* sizeof(PushCoreStats) up to routeCostReserved (x64): before the stage block */
 #define PUSHCORE_STATS_SIZE_STAGE_COST 752u /* sizeof(PushCoreStats) up to stageReserved (x64): before the VFG fast block */
 #define PUSHCORE_STATS_SIZE_VFG_FAST 768u   /* sizeof(PushCoreStats) up to fgFast (x64, P492): before the live multiplier block */
