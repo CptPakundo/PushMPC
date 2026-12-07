@@ -35,6 +35,7 @@ set "DEPS=%PUSHMPC_DEPS%"
 set "CORE=%REPO%\pushmpc"
 rem pmml's ONNX Runtime C API headers (pmml\scripts\fetch_runtime.py --headers lays them out as <deps>\pmml\ort\core\include)
 if not defined PUSHMPC_PMML_ORT_INCLUDE set "PUSHMPC_PMML_ORT_INCLUDE=%DEPS%\pmml\ort\core\include"
+if not exist "%PUSHMPC_BUILD_DIR%\" mkdir "%PUSHMPC_BUILD_DIR%" || exit /b 1
 if %_COMP%==filter goto :filter
 rem NVIDIA Optical Flow SDK interface headers (developer builds only, for the DLSS-G comparison; never published):
 rem PUSHMPC_NVOF_SDK = a folder with NvOFInterface\nvOpticalFlowCommon.h and nvOpticalFlowD3D12.h (default <deps>\nvof-sdk)
@@ -50,7 +51,6 @@ rem the SDKs: the ONE resolution step (scripts\engine-sdks.ps1, as on CI): the p
 rem commit into <deps>\sdk-<name>-<version> (kept, one folder per version); their roots are part of the compared options,
 rem so a pin change configures a reused tree again. CUDA headers and FidelityFX 1.x come from sdk.extra (CUDART_ROOT,
 rem FFX1_ROOT when set, else <deps>\cudart-root and <deps>\ffx1\sdk).
-if not exist "%PUSHMPC_BUILD_DIR%\" mkdir "%PUSHMPC_BUILD_DIR%" || exit /b 1
 del "%PUSHMPC_BUILD_DIR%\sdk.env" 2>nul
 powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\scripts\engine-sdks.ps1" -EngineRoot "%PUSHMPC_PUSHFPS_SRC%" -FetchTo "%DEPS%" -EnvFile "%PUSHMPC_BUILD_DIR%\sdk.env" >"%PUSHMPC_BUILD_DIR%\sdk.log" 2>&1 || (type "%PUSHMPC_BUILD_DIR%\sdk.log" & exit /b 1)
 for /f "usebackq tokens=1* delims==" %%a in ("%PUSHMPC_BUILD_DIR%\sdk.env") do set "SDK_%%a=%%b"
