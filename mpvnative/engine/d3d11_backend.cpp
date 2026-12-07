@@ -417,6 +417,7 @@ public:
                 const int was = w.nrCut.hold.state;
                 const int now = w.nrCut.Step(m_settings.cleanUp == pm::kNrAuto && m_gpu.has(pm::kCapNr), m_settings.nrPreset, m_src.contentClass, m_src.contentCg, m_ps.nr != 0);
                 if (now != was) Log(now == 2 ? std::format("d3d11: Neural Rendering Auto: scene cut ({} counted): switched off now (hand-drawn animation; until a settings change or the next file)", w.nrCut.cuts)
+                                             : now == 1 ? std::format("d3d11: Neural Rendering Auto: held on until the next scene cut (hand-drawn animation measured; {} cuts counted so far)", w.nrCut.cuts)
                                              : std::format("d3d11: Neural Rendering Auto: the hold ended before a cut (the class changed, Neural Rendering stopped or Auto is off): no switch-off"));
             }
             const pm::RouteCost rc = pm::RouteCostFromStats(rs, valid);   // the filter's reader too (PushMpcRouteCost.h)

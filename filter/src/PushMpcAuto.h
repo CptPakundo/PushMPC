@@ -272,6 +272,28 @@ struct NrCutHost {
     }
     bool TakeRelease() { const bool r = release; release = false; return r; }
 };
+// W4h: the VapourSynth route's hold lives in the per-stream memo (vs_content.h StreamMemo nrCut / nrFile): the instance
+// that measures hand-drawn asks for it with its class re-add, the next instance starts held, counts pushcore's cut guard
+// (NrCutHost) and at the cut asks for one more re-add that plans NR off. pushmpc.lua re-adds at most 2 times per file:
+// reloadsLeft is what it passed (-1: not passed = the first add of a file, 2 left). A hold needs 2 left (the class re-add +
+// the release); with fewer, the old switch-off at the class re-add (mid-shot) applies (spent = true, the host logs it).
+inline constexpr int kVsReloadsPerFile = 2;
+inline int NrMemoAsk(bool nrAuto, bool nrRunning, bool pickOff, int64_t file, int reloadsLeft, bool* spent = nullptr)
+{
+    if (spent) *spent = false;
+    if (!nrAuto || !nrRunning || !pickOff || file < 0) return 0;
+    if ((reloadsLeft < 0 ? kVsReloadsPerFile : reloadsLeft) < 2) { if (spent) *spent = true; return 0; }
+    return 1;
+}
+// the state a new instance starts with: the memo's, only for the same known file and NR Auto; a hold (1) with no re-add
+// left (a rate re-add used it) cannot release: 0 (spent: the switch-off rides this re-add, mid-shot)
+inline int NrMemoStart(int memoState, int64_t memoFile, int64_t file, bool nrAuto, int reloadsLeft, bool* spent = nullptr)
+{
+    if (spent) *spent = false;
+    if (!nrAuto || file < 0 || memoFile != file) return 0;
+    if (memoState == 1 && reloadsLeft == 0) { if (spent) *spent = true; return 0; }
+    return memoState;
+}
 // Animation (cartoons, anime) is found in the picture, never from a file or folder name: ContentDetect's class (held cels
 // between drawing steps, hold lengths, flat colour, line and palette statistics, measured with evidence that builds up
 // per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame

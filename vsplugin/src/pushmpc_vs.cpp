@@ -130,6 +130,10 @@ struct Enhance {
     VSFrameContext* fc = nullptr;
     std::vector<const VSFrame*> held;
     pmvs::VsContent content;   // class + frame rate measured on the frames (vs_content.h)
+    // W4h: NR Auto's cut hold on this route (pm::NrMemoStart / NrMemoAsk, the memo's nrCut): an instance started held (src.nrCut
+    // 1) counts pushcore's cut guard (frame generation only) and at the first cut asks pushmpc.lua for the re-add that plans NR off
+    bool nrAuto = false; int reloadsLeft = -1;
+    pm::NrCutHost nrHost; bool nrBased = false;
 };
 
 std::wstring ArgStr(const VSMap* in, const VSAPI* a, const char* key)
@@ -390,6 +394,29 @@ const VSFrame* VS_CC EnhanceGetFrame(int n, int reason, void* inst, void** frame
         Log(std::format("{} frames out: {} submitted, {} generated, {} repeated (missing generated), {} resets, {} off-grid pts{}", d->produced, c.submitted, c.generated,
             c.repeats, c.discontinuities, c.offGrid, haveStats ? std::format("; pushcore skipped {} generated, {} cuts held", st.skippedGenerated, st.cutGuardCuts) : std::string()));
     }
+    // W4h: a held instance reads pushcore's cut guard count every 12 output frames; the first reading is the baseline (the
+    // hold starts there: NrCutHost::Step from 0 with NR running and the class pick-off); at the next counted cut it asks once
+    // for the re-add that plans NR off (memo nrCut 2). Stepped with the class it was created with until its own detector
+    // has measured one (0 = not measured yet)
+    if (d->src.nrCut == 1 && d->produced % 12 == 0 && (h.Features() & PUSHCORE_FEATURE_CUT_COUNT)) {
+        PushCoreStats st;
+        if (h.Stats(st)) {
+            d->nrHost.FeedCore(st.cutGuardCuts);
+            const int was = d->nrHost.hold.state;
+            const int cls = d->content.Class() ? d->content.Class() : d->src.contentClass;
+            const bool cg = d->content.Class() ? d->content.Cg() : d->src.contentCg;
+            const int now = d->nrHost.Step(d->nrAuto, d->settings.nrPreset, cls, cg, d->ps.nr != 0);
+            if (!d->nrBased && now == 1) { d->nrBased = true; Log(std::format("Neural Rendering Auto: held on until the next scene cut (hand-drawn animation measured; pushcore's cut count {} is the baseline)", st.cutGuardCuts)); }
+            if (d->nrHost.TakeRelease()) {
+                d->content.ReleaseNr();
+                Log(std::format("Neural Rendering Auto: scene cut (pushcore's cut count {}, baseline {}): asked pushmpc.lua for the re-add that switches it off (hand-drawn animation; until a settings change or the next file)",
+                    st.cutGuardCuts, st.cutGuardCuts - (d->nrHost.cuts - d->nrHost.hold.baseCuts)));
+            } else if (was == 1 && now == 0) {
+                d->content.ClearNr();
+                Log("Neural Rendering Auto: the hold ended before a cut (the class changed, Neural Rendering stopped or Auto is off): no switch-off");
+            }
+        }
+    }
     return out;
 }
 
@@ -500,6 +527,25 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     d->src.fps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     d->src.contentClass = cdMemo.cls; d->src.contentConf = cdMemo.cls ? 0.9f : 0.f; d->src.contentCg = cdMemo.cg;   // measured on this stream (earlier instance)
     d->src.hdr = IsHdrTransfer(col.transfer); d->src.tenBit = f.bitsPerSample > 8; d->src.bppEq = -1;
+    {   // W4h: NR Auto's cut hold kept in the stream's memo for this file (pm::NrMemoStart); reloads_left: pushmpc.lua's
+        // re-adds left for this file (not passed: the file's first add, 2)
+        d->nrAuto = s.cleanUp == pm::kNrAuto && g.has(pm::kCapNr);
+        d->reloadsLeft = int(ArgInt(in, a, "reloads_left", -1));
+        d->content.SetFile(d->file);
+        bool spent = false;
+        d->src.nrCut = pm::NrMemoStart(cdMemo.nrCut, cdMemo.nrFile, d->file, d->nrAuto, d->reloadsLeft, &spent);
+        if (cdMemo.nrCut == 1 && d->src.nrCut != 1) d->content.ClearNr();
+        if (spent) Log("Neural Rendering Auto: hand-drawn animation: the scene-cut wait is dropped (pushmpc.lua's 2 re-adds for this file are used): switched off now, mid-shot");
+        else if (d->src.nrCut) Log(d->src.nrCut == 1 ? "Neural Rendering Auto: held on until the next scene cut (hand-drawn animation measured)" : "Neural Rendering Auto: off since a scene cut (hand-drawn animation; until a settings change or the next file)");
+        d->content.nrAsk = [d](int cls, bool cg) {
+            const bool pickOff = d->nrAuto && !pm::NrAutoPick(d->settings.nrPreset, cls, cg).on;
+            bool spentAsk = false;
+            const int r = pm::NrMemoAsk(d->nrAuto, d->ps.nr != 0, pickOff, d->file, d->reloadsLeft, &spentAsk);
+            if (spentAsk) Log("Neural Rendering Auto: hand-drawn animation measured, but fewer than 2 of pushmpc.lua's re-adds are left for this file: no scene-cut wait, the class re-add switches it off (mid-shot)");
+            else if (r == 1) Log("Neural Rendering Auto: hand-drawn animation measured: the class re-add keeps it on until the next scene cut");
+            return r;
+        };
+    }
     const HWND wnd = MpvWindow();
     d->disp = ResolveDisplay(pm::QueryDisplay(wnd, s.vrr, g.nvidia()), wnd != nullptr, s.vrr, displayFps, displayHdrArg, int(ArgInt(in, a, "display_fs", -1)));
     d->choice = pm::Decide(WithToneMapBy(s, true), d->src, d->disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
@@ -889,7 +935,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "backend:data:opt;portable_quality:data:opt;portable_threads:data:opt;portable_device:data:opt;dedup:data:opt;motion:data:opt;sharpness:float:opt;"
         "display_w:int:opt;display_h:int:opt;display_fs:int:opt;apple_sr:data:opt;apple_fi:data:opt;cuda_device:int:opt;hdr_peak:data:opt;display_peak:float:opt;"
         "ml_runtime:data:opt;ml_models:data:opt;ml_backend:data:opt;ml_tier:data:opt;ml_flow_once:data:opt;ml_line_art:data:opt;ml_vfg_weights:data:opt;anime_model:data:opt;animation:data:opt;playback:int:opt;"
-        "interlace_check:int:opt;deinterlaced:int:opt;file:data:opt;",
+        "interlace_check:int:opt;deinterlaced:int:opt;file:data:opt;reloads_left:int:opt;",
         "clip:vnode;", EnhanceCreate, nullptr, plugin);
     vspapi->registerFunction("Interlace", "clip:vnode;", "clip:vnode;interlaced:int;telecine:int;why:data;", InterlaceCreate, nullptr, plugin);
     vspapi->registerFunction("MpvColour", "clip:vnode;mpvver:data:opt;", "ok:int;matrix:int;transfer:int;primaries:int;range:int;why:data;", MpvColourCreate, nullptr, plugin);

@@ -1668,19 +1668,19 @@ int main()
                 check(base1 > 0 && n4.nr && std::abs(n4.nrCountedMs - 3.0 * base1) < 1e-9 && std::abs(n7.nrCountedMs - base1) < 1e-9 &&
                       o4.nr && std::abs(o4.nrCountedMs - base1) < 1e-9 && c4.nr && std::abs(c4.nrCountedMs - base1) < 1e-9 && l4.nr && std::abs(l4.nrCountedMs - 5.0 * 3.0) < 1e-9 &&
                       (!w4.nr || w4.nrCountedMs >= w1.nrCountedMs * 3.0 - 1e-9),
-                      L"W4a NR cost: an Auto preset at native size counts the prior x the size scale (W4f: 4K x3, 720p x1, never below); Custom / old core / learned unchanged",
+                      L"W4a NR cost: an Auto preset at native size counts the prior x the size scale (W4f: 4K x3, 720p x1, never below); Custom / old core x1; an old learned NrMs x the size scale too",
                       std::format(L"1080p {:.2f} 4K {:.2f} 720p {:.2f} old {:.2f} custom {:.2f} learned {:.2f} | 4K plan x{} {:.2f}/{:.2f} ms (old core x{}) | RTX 30 4K nr {} {:.2f} ms x{} {:.2f}/{:.2f} ms '{}'",
                                   base1, n4.nrCountedMs, n7.nrCountedMs, o4.nrCountedMs, c4.nrCountedMs, l4.nrCountedMs, n4.multiplier, n4.predictedMs, n4.budgetMs, o4.multiplier,
                                   int(w4.nr), w4.nrCountedMs, w4.multiplier, w4.predictedMs, w4.budgetMs, w4.cleanNote));
                 {   // W4f: NR works on the SR output (SR -> NR): a 1080p source with SR to a 4K display plans a preset at 4K
                     // (3x the 1080p prior; before W4f: x1); Custom (Realtime: the 4K output fits 1920x1080) and Sharper Off
-                    // (no SR: the source) unchanged; an old learned NrMs scales to 4K; a 720p source with SR to 4K, Custom: x1.
+                    // (no SR: the source) unchanged; an old learned NrMs x the size scale at 4K (x3); a 720p source with SR to 4K, Custom: x1.
                     // The size scale: 1080p..4K r^(ln3/ln4), linear above 4K, never below 1
                     Settings nOff = na; nOff.sharper = kOff;
                     const Choice sb = Decide(na, low1080, d4k, {}, {}), sc = Decide(nc, low1080, d4k, {}, {}), so = Decide(nOff, low1080, d4k, {}, {});
                     const Choice sl = Decide(na, low1080, d4k, learned, {}), s7 = Decide(nc, s720, d4k, {}, {});
                     // 720p on the 1080p display: SR to 2560x1440 (the target), NR at 1440p: Balanced 4 x 1.5778, the old NrMs
-                    // 3.992 per 1080p Mpx x 3.6864, Custom 1920x1080 (x1)
+                    // 3.992 x the size scale at 1440p, Custom 1920x1080 (x1)
                     Costs leg7; leg7.learnedNr = true; leg7.nrMs = 3.992;
                     const Choice t7 = Decide(na, s720, d60, {}, {}), tl = Decide(na, s720, d60, leg7, {}), tc = Decide(nc, s720, d60, {}, {});
                     const double k1440 = NrSizeScale(2560.0 * 1440 / 1e6), k4 = NrSizeScale(8.2944), k5 = NrSizeScale(5120.0 * 2880 / 1e6), k8 = NrSizeScale(7680.0 * 4320 / 1e6);
@@ -1736,6 +1736,29 @@ int main()
                           std::format(L"{} {} {} {} rel {}{} {} | new core {} {} {} | 1x {} | back {} {} off {} {} | new file {} | Decide held {} '{}' off {} '{}'", s0, s1, s2, s3, int(t1), int(t2), s4,
                                       n1, n2, n3, xs, y1, y2, z1, z2, int(fresh), int(dh.nr), dh.cleanNote, int(df.nr), df.cleanNote));
                 }
+                {   // W4h: the VapourSynth route's memo hold (NrMemoAsk / NrMemoStart; the held instance runs NrCutHost)
+                    const NrPreset pr = NrPreset::Balanced;
+                    bool sp[6] = {};
+                    const int a1 = NrMemoAsk(true, true, true, 5, 2, &sp[0]), a2 = NrMemoAsk(true, true, true, 5, -1);
+                    const int a3 = NrMemoAsk(true, true, true, 5, 1, &sp[1]), a4 = NrMemoAsk(true, true, true, 5, 0, &sp[2]);
+                    const int a5 = NrMemoAsk(true, false, true, 5, 2, &sp[3]), a6 = NrMemoAsk(true, true, false, 5, 2), a7 = NrMemoAsk(false, true, true, 5, 2), a8 = NrMemoAsk(true, true, true, -1, 2);
+                    const int m1 = NrMemoStart(1, 5, 5, true, -1), m2 = NrMemoStart(2, 5, 5, true, 0), m3 = NrMemoStart(1, 5, 6, true, -1), m4 = NrMemoStart(1, 5, 5, false, -1);
+                    const int m5 = NrMemoStart(1, -1, -1, true, -1), m6 = NrMemoStart(1, 5, 5, true, 0, &sp[4]), m7 = NrMemoStart(1, 5, 5, true, 1, &sp[5]);
+                    NrCutHost v; v.FeedCore(7); const int v1 = v.Step(true, pr, 1, false, true);           // first reading = the baseline
+                    v.FeedCore(7); const int v2 = v.Step(true, pr, 1, false, true);
+                    v.FeedCore(8); const int v3 = v.Step(true, pr, 1, false, true); const bool r1 = v.TakeRelease(), r2 = v.TakeRelease();
+                    const int v4 = v.Step(true, pr, 1, false, false);
+                    NrCutHost u; int us = 0; for (int i = 0; i < 60; ++i) us = u.Step(true, pr, 1, false, true);   // 1x: no cut count
+                    Source vh = low1080; vh.contentClass = 1; vh.nrCut = m1;
+                    Source vn = low1080; vn.contentClass = 1; vn.nrCut = m3;
+                    const Choice dh = Decide(na, vh, d60, {}, {}), dn = Decide(na, vn, d60, {}, {});
+                    check(a1 == 1 && !sp[0] && a2 == 1 && a3 == 0 && sp[1] && a4 == 0 && sp[2] && a5 == 0 && !sp[3] && a6 == 0 && a7 == 0 && a8 == 0 &&
+                          m1 == 1 && m2 == 2 && m3 == 0 && m4 == 0 && m5 == 0 && m6 == 0 && sp[4] && m7 == 1 && !sp[5] &&
+                          v1 == 1 && v2 == 1 && v3 == 2 && r1 && !r2 && v4 == 2 && us == 1 && dh.nr && !dn.nr,
+                          L"W4h VS NR memo hold: asked with 2 re-adds left (else the mid-shot switch-off, spent); kept for the same known file + NR Auto, a new file resets, no re-add left drops it; release at the first cut once; 1x holds",
+                          std::format(L"ask {} {} spent {} {} {}{} | no NR {} not off {} Auto off {} no file {} | start {} {} new file {} off {} no file {} left0 {}{} left1 {} | cut {} {} {} rel {}{} {} | 1x {} | Decide same file {} new file {}",
+                                      a1, a2, a3, a4, int(sp[1]), int(sp[2]), a5, a6, a7, a8, m1, m2, m3, m4, m5, m6, int(sp[4]), m7, v1, v2, v3, int(r1), int(r2), v4, us, int(dh.nr), int(dn.nr)));
+                }
                 // W4c: the learned NR cost by work size + temporal flag (NrWorkMpx / NrPlanMs), exact known answers
                 Costs leg; leg.learnedNr = true; leg.nrMs = 3.992;                         // the old key alone (this PC's value)
                 Costs same; same.nrLearnedAt[2][1] = true; same.nrPerMpx[2][1] = 2.5;      // 4K temporal-on measured
@@ -1753,7 +1776,7 @@ int main()
                       k1 && eq(m1, 20.736) && k2 && eq(m2, 4.1472 * 3.0) && k3 && eq(m3, 16.5888) && k4 && eq(m4, 2.5 * 8.2944) && k5 && eq(m5, 2.0736) && k6 && eq(m6, 3.992) && none &&
                       g4.nr && eq(g4.nrCountedMs, 3.992 * 3.0) && gc.nr && eq(gc.nrCountedMs, 3.992) && go.nr && eq(go.nrCountedMs, 3.992) &&
                       NrCostSlotName(2, true) == L"NrMpx-2160-t1" && NrCostSlotName(0, false) == L"NrMpx-1080-t0",
-                      L"W4c NR learned cost by work size + temporal: same class per Mpx (at / above the class size), nearest class x pixels never below it, temporal-off stands in for on (not modelled), old NrMs = 1080p temporal-off",
+                      L"W4c NR learned cost by work size + temporal: same class per Mpx (at / above the class size), another class by the size curve (W4g) never below it, temporal-off stands in for on (not modelled), old NrMs = 1080p temporal-off",
                       std::format(L"same {:.4f} 1080->4K {:.4f} 4K->720p {:.4f} t1->t0 {:.4f} new>old {:.4f} old t1 {:.4f} | plan 4K preset {:.4f} custom {:.4f} old core {:.4f} (x{} {:.2f}/{:.2f} ms)",
                                   m1, m2, m3, m4, m5, m6, g4.nrCountedMs, gc.nrCountedMs, go.nrCountedMs, g4.multiplier, g4.predictedMs, g4.budgetMs));
                 // W4d: the same-class branch never plans below the class (old NrMs never below itself; HEAD 58bac9e counted a 720p
