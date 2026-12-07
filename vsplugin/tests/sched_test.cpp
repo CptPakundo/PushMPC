@@ -559,9 +559,26 @@ static void TestAuto()
         CHECK(!pm::Decide(la, lowSrc, dn, costs, g).nr);
         pm::Settings lo; CHECK(ApplyOverride(lo, L"neural_rendering", L"on"));
         CHECK(pm::Decide(lo, lowSrc, dn, costs, g).nr && g.has(pm::kCapNr));
-        // NR's own Auto runs as Off until it passes its gate
+        // W3b: NR's own Auto runs its preset while the content is still measuring (class 0); the VS ToCore fills every dial
+        // per preset; hand-drawn animation (class 1, not CG) runs only for Maximum
         pm::Settings na; CHECK(ApplyOverride(na, L"neural_rendering", L"auto"));
-        CHECK(!pm::Decide(na, lowSrc, dn, costs, g).nr);
+        { const pm::Choice ca = pm::Decide(na, lowSrc, dn, costs, g); CHECK(ca.nr && ca.nrAuto && ca.nrDials == pm::NrPresetDials(pm::NrPreset::Balanced)); }
+        for (const wchar_t* w : { L"subtle", L"balanced", L"transformative", L"maximum" }) {
+            pm::Settings sp; CHECK(ApplyOverride(sp, L"neural_rendering", w));
+            pm::Source live = lowSrc; live.contentClass = 3;
+            const pm::Choice cl = pm::Decide(sp, live, dn, costs, g);
+            const PushCoreSettings pl = ToCore(sp, cl, dn, src.w, src.h, false, false, nullptr);
+            const pm::NrDials dd = pm::NrPresetDials(sp.nrPreset);
+            CHECK(pl.nr == 1 && (pl.extMask & PUSHCORE_EXT_NR_DIALS) && pl.nrIntensity == dd.intensity && pl.nrTone == dd.tone && pl.nrStructure == dd.structure &&
+                  pl.nrSkin == dd.skin && pl.nrResidualTotal == dd.residual && pl.nrStyle == uint32_t(dd.style) && pl.nrAutoMask == uint32_t(dd.autoMask) &&
+                  pl.nrTemporal == (dd.temporal ? 1u : 0u) && pl.nrSize == uint32_t(dd.size) && pl.nrModel == (dd.modelB ? 0u : 1u));
+            pm::Source drawn = lowSrc; drawn.contentClass = 1; drawn.contentCg = false;
+            const pm::Choice cd = pm::Decide(sp, drawn, dn, costs, g);
+            const PushCoreSettings pd = ToCore(sp, cd, dn, src.w, src.h, false, false, nullptr);
+            CHECK(cd.nr == (sp.nrPreset == pm::NrPreset::Maximum) && pd.nr == (cd.nr ? 1u : 0u) && ((pd.extMask & PUSHCORE_EXT_NR_DIALS) != 0) == cd.nr);
+        }
+        // Custom keeps its own look: no preset dials, no extension bit
+        { const PushCoreSettings pc = ToCore(lo, pm::Decide(lo, lowSrc, dn, costs, g), dn, src.w, src.h, false, false, nullptr); CHECK(pc.nr == 1 && !(pc.extMask & PUSHCORE_EXT_NR_DIALS)); }
     }
     // disabled: pass-through settings
     const PushCoreSettings off = ToCore(o, c, d, src.w, src.h, false, false, nullptr);

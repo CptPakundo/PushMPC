@@ -1473,16 +1473,47 @@ int main()
                 const Choice v4 = Decide({}, low4k, d4k, {}, {}), s4 = Decide(sm, low4k, d4k, {}, {});
                 check(!v1.nr && !s1.nr && !v4.nr && !s4.nr, L"NR drop-down Off: the general Auto never turns it on (Prefer visuals and Prefer smoothness, 1080p and 4K)",
                       std::format(L"{} {} {} {}", int(v1.nr), int(s1.nr), int(v4.nr), int(s4.nr)));
-                // NR's own Auto runs as Off until it passes its gate (where Custom runs); Custom: off without an NR runtime and on battery (Light)
+                // W3b: NR's own Auto runs its preset while the content is still measuring (class 0); Custom runs its own look
+                // (no preset dials); both off without an NR runtime and on battery (Light)
                 Settings na; na.cleanUp = kNrAuto;
                 Settings nc; nc.cleanUp = kNrCustom;
                 const Choice a1 = Decide(na, low1080, d60, {}, {});
                 const Choice c1 = Decide(nc, low1080, d60, {}, {});
                 const Choice cg = Decide(nc, low1080, d60, {}, Family(kGtx, L"GTX 1660"));
                 const Choice cb = Decide(nc, low1080, d60Battery, {}, {});
-                check(!a1.nr && a1.cleanNote == L"off (Auto is not ready yet)" && c1.nr && c1.cleanNote == L"on" && !cg.nr && cg.cleanNote.rfind(L"off, ", 0) == 0 && !cb.nr && cb.cleanNote == L"off (on battery)",
-                      L"NR drop-down Auto: off until it passes its gate (Custom on); Custom off without an NR runtime and on battery",
-                      a1.cleanNote + L" / " + c1.cleanNote + L" / " + cg.cleanNote + L" / " + cb.cleanNote);
+                const Choice ag = Decide(na, low1080, d60, {}, Family(kGtx, L"GTX 1660"));
+                const Choice ab = Decide(na, low1080, d60Battery, {}, {});
+                check(a1.nr && a1.nrAuto && a1.nrDials == NrPresetDials(NrPreset::Balanced) && a1.cleanNote == L"on, Balanced (content still measuring)" &&
+                      c1.nr && !c1.nrAuto && c1.cleanNote == L"on" && !cg.nr && cg.cleanNote.rfind(L"off, ", 0) == 0 && !cb.nr && cb.cleanNote == L"off (on battery)" &&
+                      !ag.nr && !ag.nrAuto && ag.cleanNote.rfind(L"off, ", 0) == 0 && !ab.nr && !ab.nrAuto && ab.cleanNote == L"off (on battery)",
+                      L"NR drop-down Auto: runs the preset while measuring (Custom: own look); off without NR runtime / on battery",
+                      a1.cleanNote + L" / " + c1.cleanNote + L" / " + cg.cleanNote + L" / " + cb.cleanNote + L" / " + ag.cleanNote + L" / " + ab.cleanNote);
+            }
+            {   // W3b: NR Auto x 4 presets x measured classes {0, 1, 1+CG, 2, 3, 4} through Decide: on / nrAuto / dials / note;
+                // hand-drawn (1, not CG) only for Maximum; the pinned Animation setting (Off / On) never changes it
+                bool ok = true; std::wstring bad;
+                struct K { int c; bool cg; };
+                for (NrPreset p : { NrPreset::Subtle, NrPreset::Balanced, NrPreset::Transformative, NrPreset::Maximum })
+                    for (K k : { K{ 0, false }, K{ 1, false }, K{ 1, true }, K{ 2, false }, K{ 3, false }, K{ 4, false } }) {
+                        Source sc = low1080; sc.contentClass = k.c; sc.contentCg = k.cg; sc.contentConf = k.c ? 0.9f : 0.0f;
+                        const bool want = !(k.c == 1 && !k.cg && p != NrPreset::Maximum);
+                        const NrAutoChoice pick = NrAutoPick(p, k.c, k.cg);
+                        const std::wstring note = want ? std::format(L"on, {} ({})", NrPresetStr(p), pick.why) : std::format(L"off, {}: {}", NrPresetStr(p), pick.why);
+                        for (int anim : { kAuto, kOff, 1 }) {
+                            Settings sa; sa.cleanUp = kNrAuto; sa.nrPreset = p; sa.animation = anim;
+                            const Choice c = Decide(sa, sc, d60, {}, {});
+                            PushCoreSettings cs{}; cs.structSize = sizeof(cs); cs.nr = c.nr ? 1 : 0; pm::NrFillCore(cs, c.nrAuto, c.nrDials, true);
+                            const NrDials d = NrPresetDials(p);
+                            const bool fillOk = want ? (cs.extMask & PUSHCORE_EXT_NR_DIALS) && cs.nrIntensity == d.intensity && cs.nrTone == d.tone &&
+                                                       cs.nrStructure == d.structure && cs.nrSkin == d.skin && cs.nrResidualTotal == d.residual &&
+                                                       cs.nrSize == uint32_t(d.size) && cs.nrTemporal == (d.temporal ? 1u : 0u)
+                                                     : cs.extMask == 0;
+                            const bool one = c.nr == want && c.nrAuto == want && (!want || c.nrDials == d) && c.cleanNote == note && fillOk;
+                            if (!one && bad.empty()) bad = std::format(L"{} class {}{} anim {}: nr {} note '{}'", NrPresetStr(p), k.c, k.cg ? L"+CG" : L"", anim, int(c.nr), c.cleanNote);
+                            ok = ok && one;
+                        }
+                    }
+                check(ok, L"NR Auto: 4 presets x 6 measured classes x 3 Animation pins -> on/off, dials, note, pushcore fill", bad);
             }
         }
         wprintf(L"  vendor paths: %d failed\n", fails);

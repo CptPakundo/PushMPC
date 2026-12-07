@@ -1380,10 +1380,20 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
 
     // --- Neural Rendering (DLSS 5 NR, the AMD ports): only when the user turns it on (and this GPU has an NR runtime).
     // The general Auto never turns it on: it changes the look of the picture and is very heavy; a legacy Auto (kAuto) is
-    // Off. Neural Rendering's own drop-down: Custom (kNrCustom) runs it. Its own Auto (kNrAuto) is kept as the user's pick
-    // but runs as Off until the tuned per-scene Auto passes its gate (NR track N2 replaces this line).
+    // Off. Neural Rendering's own drop-down: Custom (kNrCustom) runs it with its own look. Its own Auto (kNrAuto) runs the
+    // user's preset (NrAutoPick: the measured content class only, never the Animation setting or file names); pushcore gets
+    // the preset's dials (r.nrAuto / r.nrDials -> PushMpcNrWire.h NrFillCore, autopick.h ToCore)
     bool nr = false;
-    if (s.cleanUp == kNrAuto) { r.cleanNote = L"off (Auto is not ready yet)"; }
+    if (s.cleanUp == kNrAuto) {
+        if (!g.has(kCapNr)) r.cleanNote = L"off, " + g.reason[kCapNr];
+        else {
+            const NrAutoChoice a = NrAutoPick(s.nrPreset, src.contentClass, src.contentCg);
+            // TODO(W3c): a switch-off for measured hand-drawn animation applies here at the next decide; it is to be held until
+            // the next scene cut (a runtime "NR held until the cut" input into Decide, so r.nr, the FG cost and the note agree)
+            nr = a.on; r.nrAuto = a.on; r.nrDials = a.d;
+            r.cleanNote = a.on ? std::format(L"on, {} ({})", NrPresetStr(s.nrPreset), a.why) : std::format(L"off, {}: {}", NrPresetStr(s.nrPreset), a.why);
+        }
+    }
     else if (s.cleanUp != kNrCustom) { r.cleanNote = L"off"; }
     else if (!g.has(kCapNr)) { r.cleanNote = L"off, " + g.reason[kCapNr]; }
     else { nr = true; r.cleanNote = L"on"; }
@@ -1517,7 +1527,7 @@ inline Choice Decide(const Settings& s, const Source& src, const Display& d, con
         if (r.multiplier > 2) { r.multiplier = 2; r.smootherNote = std::format(L"{} 2x (on battery)", FgMethodLabel(r.fgMethod, g)); }
         if (r.sr && r.srLevel > 2) { r.srLevel = 2; r.sharperNote = std::format(L"level 2 (on battery), to {}x{}", r.outW, r.outH); }
         r.stoppedAt = L"on battery: light profile (OnBattery = Same keeps the full one)";
-        if (r.nr) { r.nr = false; r.cleanNote = L"off (on battery)"; }
+        if (r.nr) { r.nr = false; r.nrAuto = false; r.cleanNote = L"off (on battery)"; }   // the dials stay (unused with nr off)
         if (r.deband) { r.deband = false; r.debandNote = L"off (on battery)"; }
         if (r.hdr && (r.hdrBoost == HdrBoost::Medium || r.hdrBoost == HdrBoost::High)) { r.hdrBoost = HdrBoost::Low; r.rtxHdrPeak = 500; }
         if (r.guardFlow) { r.guardFlow = false; r.guardNote = L"scene score only (on battery)"; }

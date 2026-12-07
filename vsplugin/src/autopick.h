@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <string>
 #include "PushMpcAuto.h"
+#include "PushMpcNrWire.h"    // NrFillCore: an Auto preset's dials to pushcore
 #include "PushMpcLearned.h"   // the Learned key's model (pm::learned::kModel) and its rules
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/unlocks.h"
@@ -160,6 +161,10 @@ inline PushCoreSettings ToCore(const pm::Settings& s, const pm::Choice& c, const
     p.vfgQuality = c.fgMethod == pm::FgMethod::Vfg ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.fgTier = c.fgMethod == pm::FgMethod::PushFlow ? uint32_t(std::clamp(c.fgQuality, 0, 2)) : 1u;
     p.nr = c.nr ? 1 : 0;
+    // Neural Rendering's Auto presets: every dial from the preset (as the filter's ToCore). No pushcore_features2 query on
+    // this side yet: the plugin ships with its core; an older core without PUSHCORE_FEATURE2_NR_DIALS would take the
+    // preset's tone / structure with engine defaults for the other dials (the bit and those fields unread)
+    pm::NrFillCore(p, c.nrAuto, c.nrDials, true);
     // SDR to HDR: RTX Video HDR runs in pushcore; PushMPC's own curve (hdrItm) runs in the DirectShow filter only
     p.videoHdr = c.hdr && !c.hdrItm && displayHdr && !srcHdr ? 1 : 0;
     if (note && c.hdr && c.hdrItm) *note = L"SDR to HDR: PushMPC's own curve is part of the MPC-HC filter, not of the VapourSynth route: off here (RTX Video HDR works)";

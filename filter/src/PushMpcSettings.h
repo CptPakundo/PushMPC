@@ -7,8 +7,8 @@
 //   Sharper          Auto | Off | 1..4               default Auto   (RTX Video Super Resolution quality)
 //   NeuralRendering  Off | Auto | Custom             default Off    (DLSS 5 Neural Rendering, PushFPS "AI picture enhancement", NR; its own
 //                                                                    drop-down: Custom = the user's values below; Auto = Neural Rendering's own
-//                                                                    Auto with the preset in NrAutoPreset (NrPresetDials; it still runs as Off
-//                                                                    until the filter wiring lands). The general Auto never turns it on.
+//                                                                    Auto with the preset in NrAutoPreset (NrPresetDials; per measured content:
+//                                                                    NrAutoPick). The general Auto never turns it on.
 //                                                                    Absent = read the legacy CleanUp)
 //   NrAutoPreset     Subtle | Balanced | Transformative | Maximum   default Balanced (Neural Rendering Auto's preset; absent or unknown =
 //                                                                    Balanced, so a stored Auto from before the presets reads as Auto - Balanced.
