@@ -15,13 +15,13 @@
 //                                                                    Always written, so the preset survives Off and Custom)
 //   NrPriority       Visuals | Performance           default Visuals (NRS7: Neural Rendering's own priority; Performance lets Auto lower
 //                                                                    NR's work size before a frame generation step; Visuals never does)
-//   NrHdrProtect     On | Off                        default absent = kNrHdrProtectDefault (HL-1: NVIDIA NR's HDR highlight protection, both
-//                                                                    Auto presets and Custom; ignored by AMD NR. Written only when pinned.
-//                                                                    Tooltip: "On: bright areas (above about 150 nits) and strongly
-//                                                                    saturated colours stay closer to the original. Off: noise reduction
-//                                                                    works there too (measured on a bright scene: Off keeps about 9 of
-//                                                                    10 parts of the clean-up in the 150-290 nit range that On removes).
-//                                                                    NVIDIA only, HDR only.")
+//   NrHdrProtect     On | Off                        default absent = kNrHdrProtectDefault = Off (HL-1b, user 12-08: as Veyra 2.2.5).
+//                                                                    NVIDIA Neural Rendering's HDR highlight protection, both Auto presets
+//                                                                    and Custom; ignored by AMD NR. Written only when pinned. Tooltip:
+//                                                                    "On: bright HDR areas (above about 150 nits) and strongly saturated
+//                                                                    colours keep their original look; Neural Rendering fades out there.
+//                                                                    Off (default): Neural Rendering works on bright areas too, as it does
+//                                                                    in SDR. NVIDIA Neural Rendering in HDR only."
 //   CleanUp          Off | On                        legacy name, still written (Custom = On, Auto = Auto, Off = Off) so an older build
 //                                                                    never starts NR from an Auto it does not know (it reads Auto as Off). Read
 //                                                                    alone when NeuralRendering is absent: On = Custom, a stored Auto = Off; when
@@ -191,9 +191,9 @@ inline void StrengthValues(CleanStrength s, float& tone, float& structure)
     default: tone = 1.0f; structure = 1.0f; break;
     }
 }
-// HL-1 provisional default (= 2.2.4's fixed behaviour, what ships today; the user decides on a card). Its home is the Auto
-// policy data once that has a runtime reader and a default key (logic/auto/policy.h P2): ONE constant until then.
-inline constexpr bool kNrHdrProtectDefault = true;
+// HL-1b default Off (user 12-08: follow Veyra 2.2.5's developer, whose engine default is off). Its home is the Auto policy
+// data once that has a runtime reader and a default key (logic/auto/policy.h P2): ONE constant until then.
+inline constexpr bool kNrHdrProtectDefault = false;
 inline bool NrHdrProtectOn(int v) { return v == kAuto ? kNrHdrProtectDefault : v == 1; }
 inline bool NrUnit(float v) { return std::isfinite(v) && v >= 0.0f && v <= 1.0f; }
 // What Neural Rendering runs with (Custom; its own Auto runs as Off until it passes its gate): the strength preset,

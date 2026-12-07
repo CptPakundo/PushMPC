@@ -641,7 +641,7 @@ struct Choice {               // resolved values for pushcore and the filter
     int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false;
     bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
     NrDials nrDials = NrPresetDials(NrPreset::Balanced);
-    bool nrHdrProtect = true; // HL-1: NVIDIA NR's HDR highlight protection (NrHdrProtectOn of Settings.nrHdrProtect), Auto and Custom
+    bool nrHdrProtect = kNrHdrProtectDefault; // HL-1: NVIDIA Neural Rendering's HDR highlight protection (NrHdrProtectOn of Settings.nrHdrProtect), Auto and Custom
     bool nrCoreDials = true;  // W3d: Gpu.nrDials as Decide saw it (false: an Auto preset runs the engine's default look, NrFillCore)
     HdrBoost hdrBoost = HdrBoost::Off;   // resolved boost (never Auto): PushMPC's curve M, or RTX Video HDR's peak
     int rtxHdrPeak = 1000;               // RTX Video HDR peakNits for the boost (Low 500 / Medium 700 / High 1000)
