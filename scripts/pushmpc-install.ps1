@@ -1011,7 +1011,7 @@ function Add-DlssgPort([string]$dest) {
     $exp = Join-Path $dest 'runtime\experimental'
     $target = Join-Path $exp ($pin.folder -replace '/', '\')
     if ($DryRun) { Dry "would add the $port (pinned) in $target (dlssg-port-fetch.ps1)"; return }
-    # the port runs on the runtime package's dlssg-lite DLSS-G runtime (checked against the pin table above; pushcore checks pin.runtime)
+    # the port runs on the runtime package's dlssg-lite DLSS-G runtime (checked against the pin table above; pushcore checks the same row)
     $rt = Join-Path $exp ($pin.runtime.path -replace '/', '\')
     if (-not (Test-Path -LiteralPath $rt)) { Warn "The $port is not installed: it needs the DLSS-G runtime $($pin.runtime.version) in $rt, which this runtime package lacks"; return }
     Step "DLSS frame generation for RTX 20 / GTX 16 / RTX 30 ($port), from its GitHub release, pinned"

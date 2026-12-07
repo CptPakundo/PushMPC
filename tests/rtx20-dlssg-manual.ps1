@@ -38,14 +38,19 @@ $backend = @(Get-ChildItem -LiteralPath $Root -Recurse -Filter 'sm86_backend.dll
 if (-not $backend.Count) { Write-Host "The port is not installed under $Root (Setup fetches it on RTX 20 cards; check Setup's output)." -ForegroundColor Red; exit 1 }
 $port = $backend[0].Directory.Parent.Parent.FullName
 Write-Host "Port folder: $port"
-# the pins: Setup's copy of scripts\dlssg-port-pin.json in the filter folder (the runtime is the package's dlssg-lite copy)
-$pinFile = @((Join-Path $Root 'filter\dlssg-port-pin.json'), (Join-Path $PSScriptRoot '..\scripts\dlssg-port-pin.json')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if (-not $pinFile) { Write-Host 'dlssg-port-pin.json not found (filter folder or the repository''s scripts folder).' -ForegroundColor Red; exit 1 }
-$pin = Get-Content -LiteralPath $pinFile -Raw | ConvertFrom-Json
+# the pins, from Setup's copies in the filter folder (the repository's scripts folder second): the port's own files in
+# dlssg-port-pin.json; the DLSS-G runtime it runs on (the package's dlssg-lite copy) is its NVIDIA row in runtime-pins.json
+$pins = foreach ($n in 'dlssg-port-pin.json', 'runtime-pins.json') {
+    $p = @((Join-Path $Root "filter\$n"), (Join-Path $PSScriptRoot "..\scripts\$n")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $p) { Write-Host "$n not found (filter folder or the repository's scripts folder)." -ForegroundColor Red; exit 1 }
+    Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+}
+$pin = $pins[0]
+$rt = "$($pins[1].NVIDIA.('runtime/experimental/' + $pin.runtime.path))".Split(' ')[0]   # '<SHA-256> <size>'; no row = BAD below
 $exp = Split-Path -Parent (Split-Path -Parent $port)   # <runtime>\experimental: the port is in its community\dlssg-sm75
-foreach ($f in @(@{ P = Join-Path $exp $pin.runtime.path; Pin = $pin.runtime }, @{ P = Join-Path $port $pin.backend.path; Pin = $pin.backend }, @{ P = Join-Path $port $pin.kernels.path; Pin = $pin.kernels })) {
-    $ok = (Test-Path -LiteralPath $f.P) -and (Get-FileHash -LiteralPath $f.P -Algorithm SHA256).Hash -eq $f.Pin.sha256
-    Write-Host ("  {0} {1}" -f $(if ($ok) { 'ok  ' } else { 'BAD ' }), $f.Pin.path)
+foreach ($f in @(@{ P = Join-Path $exp $pin.runtime.path; Name = $pin.runtime.path; Sha = $rt }, @{ P = Join-Path $port $pin.backend.path; Name = $pin.backend.path; Sha = $pin.backend.sha256 }, @{ P = Join-Path $port $pin.kernels.path; Name = $pin.kernels.path; Sha = $pin.kernels.sha256 })) {
+    $ok = $f.Sha -and (Test-Path -LiteralPath $f.P) -and (Get-FileHash -LiteralPath $f.P -Algorithm SHA256).Hash -eq $f.Sha
+    Write-Host ("  {0} {1}" -f $(if ($ok) { 'ok  ' } else { 'BAD ' }), $f.Name)
 }
 
 $unlock = if ($rtx30) { 'AmpereDlssg' } else { 'TuringDlssg' }

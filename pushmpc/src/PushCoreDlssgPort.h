@@ -90,7 +90,8 @@ inline uint32_t RouteFlagsFor(uint32_t maxGeneratedFrames, bool lite = false)
     return kRouteLoaderBase | (maxGeneratedFrames > 1 ? kRouteMultiFrame : 0u) | (lite ? kRoutePresetC : kRoutePresetA);
 }
 
-// ---- the pinned port: one source, scripts/dlssg-port-pin.json; pushmpc/CMakeLists.txt generates dlssg_port_pin.h from it
+// ---- the pinned port: scripts/dlssg-port-pin.json (the runtime's hash: its row in scripts/runtime-pins.json); pushmpc/CMakeLists.txt
+// generates dlssg_port_pin.h from them
 // (kPortVersion, kPortFolder; kPortRuntime relative to <runtime>, kPortBackend / kPortKernels
 // relative to PortRoot) ----
 struct PinnedFile { const wchar_t* rel; uint64_t size; const char* sha256; };   // sha256 lower-case hex

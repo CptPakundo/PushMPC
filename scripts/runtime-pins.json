@@ -1,6 +1,6 @@
 {
   "note": [
-    "The Veyra runtime packages' per-file pins, for NVIDIA and AMD: <path relative to the runtime root, with /> = '<SHA-256 in upper-case hex> <size in bytes>'. Read by scripts/pushmpc-install.ps1 (Setup; it travels next to it), .github/workflows/runtime-pins.yml (checks them against the official packages), scripts/nvidia-vfx-wheel.py and tests/dlssg-port-pins.ps1 (the DLSS-G port's runtime). Provenance:",
+    "The Veyra runtime packages' per-file pins, for NVIDIA and AMD: <path relative to the runtime root, with /> = '<SHA-256 in upper-case hex> <size in bytes>'. Read by scripts/pushmpc-install.ps1 (Setup; it travels next to it), .github/workflows/runtime-pins.yml (checks them against the official packages), scripts/nvidia-vfx-wheel.py, .github/workflows/vendor-paths.yml, and for the DLSS-G port's runtime (row runtime/experimental/dlssg-lite/nvngx_dlssg.dll, its one home) pushmpc/CMakeLists.txt (pushcore's constants) and tests/rtx20-dlssg-manual.ps1. Provenance:",
     "Per-file SHA-256 and size of each package's subset (computed from the pinned packages; v2.1.9 AMD downloaded and verified",
     "2026-11-23; v2.2.1 NVIDIA read from the official package 2026-11-25: only avutil-61.dll / swscale-10.dll changed. The v2.2.1",
     "AMD values were checked against the official AMD 2.2.1 package by .github/workflows/runtime-pins.yml (2026-11-25, 684 files,",
