@@ -8,7 +8,6 @@ run/
 backup/
 harness-*/
 filter/build/
-filter/bin/
 *.pdb
 *.obj
 *.exe
