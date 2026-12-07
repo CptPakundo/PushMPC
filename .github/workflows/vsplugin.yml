@@ -60,11 +60,11 @@ name: vsplugin
 
 on:
   push:
-    paths: ['vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h',
+    paths: ['logic/**', 'vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h',
             'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', 'scripts/nvidia-vfx-*', '.github/workflows/vsplugin.yml']
   pull_request:
-    paths: ['logic/**', 'vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h',
-            'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', 'scripts/nvidia-vfx-*']
+    paths: ['logic/**', 'vsplugin/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h',
+            'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*']
   workflow_dispatch:
     inputs:
       macos:
@@ -88,7 +88,33 @@ env:
   CUDA_PKG_VERSION: '12-8'          # CUDA toolkit 12.8 (nvcc with sm_120): build time only, never on users' machines
 
 jobs:
+  changes:   # which parts this event touches (scripts/ci-changes.sh): each job below runs only when it would have as its own workflow
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.c.outputs.build }}
+      portable: ${{ steps.c.outputs.portable }}
+      gpu: ${{ steps.c.outputs.gpu }}
+      nvl: ${{ steps.c.outputs.nvl }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          scripts/ci-changes.sh \
+          'build|push pr|*|vsplugin/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml' \
+          'build|pr|*|logic/**' \
+          'portable|push pr|*|vsplugin/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml pushmpc/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
+          'portable|pr|*|logic/** pushmpc/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
+          'gpu|push|*|vsplugin/** capture/shaders/** capture/spv/** pushmpc/include/pushmpc/hud_*.h tests/hud-lock-* .github/workflows/vsplugin.yml' \
+          'nvl|push|track/nvidia-linux track/nvidia-linux-2|logic/** vsplugin/** pushmpc/include/pushmpc/hud_lock*.h pushmpc/include/pushmpc/hud_scene.h scripts/nvidia-vfx-* scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml'
+
   build:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 40
     env:
@@ -337,6 +363,8 @@ jobs:
           if-no-files-found: warn
 
   portable:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.portable != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -478,6 +506,8 @@ jobs:
           path: vsplugin/bin/pushmpc_vs.*
 
   gpu-linux:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.gpu != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
@@ -726,6 +756,8 @@ jobs:
         run: exit 1
 
   gpu-windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.gpu != 'false' }}
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -897,6 +929,8 @@ jobs:
           build/gpu_test --require
 
   nvl-linux:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.nvl != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -1126,6 +1160,8 @@ jobs:
           [ "$rc" = 2 ]
 
   nvl-pure:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.nvl != 'false' }}
     strategy:
       fail-fast: false
       matrix:

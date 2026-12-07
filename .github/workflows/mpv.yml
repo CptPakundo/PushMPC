@@ -41,7 +41,7 @@ name: mpv
 on:
   push:
     branches: ['track/mpv-native', 'track/mpv-native-*', 'track/linuxgpu', 'track/vendor-arm64', 'track/vendor-arm64-*']
-    paths: ['mpvnative/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'pushmpc/include/pushmpc/pm_names_c.h', 'vsplugin/src/**', 'vsplugin/stub/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', 'scripts/slang-pin.json', '.github/workflows/mpv.yml', '.github/workflows/pmml.yml']
+    paths: ['mpvnative/**', 'vsplugin/engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'pushmpc/include/pushmpc/pm_names_c.h', 'vsplugin/src/**', 'vsplugin/stub/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', '.github/workflows/mpv.yml', '.github/workflows/pmml.yml']
   # release.yml builds the release's native hook, mpv and the Plex proxy through this workflow (artifacts
   # mpvnative-hook-<runner>, mpvnative-windows, plexnative)
   workflow_call:
@@ -97,8 +97,27 @@ env:
   CUDA_PKG_VERSION: '12-8'
 
 jobs:
+  changes:   # which parts this event touches (scripts/ci-changes.sh): each job below runs only when it would have as its own workflow
+    if: github.event_name == 'push' && github.workflow == 'mpv'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.c.outputs.native }}
+      arm64: ${{ steps.c.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          scripts/ci-changes.sh \
+          'native|push|track/mpv-native track/mpv-native-* track/linuxgpu|mpvnative/** vsplugin/engines/** pushmpc/include/pushmpc/hud_*.h pushmpc/include/pushmpc/pm_names_c.h vsplugin/src/** vsplugin/stub/** pmml/** .github/workflows/mpv.yml' \
+          'arm64|push|track/vendor-arm64 track/vendor-arm64-*|mpvnative/** vsplugin/engines/** vsplugin/src/** pmml/** scripts/pmml-fetch.ps1 scripts/ml-runtime-pin.json scripts/pushmpc-install.ps1 scripts/runtime-pins.json scripts/nvidia-vfx-* .github/workflows/mpv.yml .github/workflows/pmml.yml'
+
   linux:
-    if: ${{ inputs.only == '' && (inputs.part != 'release') }}   # release.yml: part extra (the AppImage is a release asset)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (inputs.part != 'release') }}   # release.yml: part extra (the AppImage is a release asset)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -236,7 +255,8 @@ jobs:
         with: { name: mpvnative-appimage, path: '${{ runner.temp }}/appimage/*.AppImage', if-no-files-found: error, retention-days: 7 }
 
   windows:
-    if: ${{ inputs.only == '' && (inputs.part != 'extra') }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (inputs.part != 'extra') }}
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
@@ -452,7 +472,8 @@ jobs:
           retention-days: 7
 
   macos:
-    if: ${{ inputs.only == '' && (github.event_name == 'workflow_dispatch' && inputs.macos) }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (github.event_name == 'workflow_dispatch' && inputs.macos) }}
     runs-on: macos-15
     timeout-minutes: 90
     env:
@@ -492,7 +513,8 @@ jobs:
   # entry per architecture) and when both are there the builds are skipped and the hook job restores them instead.
   # A tag build (fresh) always builds them.
   hook-cache:
-    if: ${{ inputs.only == '' && (inputs.part != 'extra') }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (inputs.part != 'extra') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -688,7 +710,8 @@ jobs:
 
   # the Linux NVIDIA engine's kernels (was nvl-kernels.yml: nvcc + Slang, cached by source, artifact nvl-kernels); only = nvl is release.yml's call
   nvl-kernels:
-    if: ${{ inputs.only == 'nvl' || (inputs.only == '' && (!inputs.release && inputs.part != 'extra' && format('{0}', inputs.tests) != 'false')) }}
+    needs: changes
+    if: ${{ !cancelled() && (inputs.only == 'nvl' || (needs.changes.outputs.native != 'false' && inputs.only == '' && (!inputs.release && inputs.part != 'extra' && format('{0}', inputs.tests) != 'false'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -822,7 +845,8 @@ jobs:
   # One job: the FFmpeg 5.x builds (output cached by its inputs; a hit skips MSYS2 and the build), the engine, the
   # component and its tests.
   plex:
-    if: ${{ inputs.only == '' && (inputs.part != 'extra') }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (inputs.part != 'extra') }}
     runs-on: windows-2025
     # 150 / 120 (step): a build-plex-libs.sh change re-keys every tree (cfgv), so each tag configures again under MSYS2
     timeout-minutes: 150
@@ -1161,7 +1185,8 @@ jobs:
   # on Linux and, on a hit, hands it on as the plexmac artifact: no macOS runner at all. On a miss plex-macos builds it
   # (the FFmpeg build folders cached per snapshot, ffbuild-cache.sh) and saves it. A tag build (fresh) always builds it.
   plexmac-cache:
-    if: ${{ inputs.only == '' && (inputs.part != 'release' && (inputs.release || (github.event_name == 'workflow_dispatch' && inputs.plex_macos))) }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (inputs.part != 'release' && (inputs.release || (github.event_name == 'workflow_dispatch' && inputs.plex_macos))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -1427,7 +1452,8 @@ jobs:
 
   # ---- Windows on Arm (was mpv-native-arm64.yml; artifact mpvnative-windows-arm64) ----
   arm64-nvl-fatbin:
-    if: ${{ (inputs.only == 'arm64' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/track/vendor-arm64'))) }}
+    needs: changes
+    if: ${{ !cancelled() && (inputs.only == 'arm64' || needs.changes.outputs.arm64 == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1477,7 +1503,8 @@ jobs:
   # G15: PushFlow through pmml in the ARM64 engine (the QNN EP on Snapdragon): pmml's graphs (make_graphs.py, plain ONNX,
   # the same on every platform) for the portable folder, and ONNX Runtime's C API headers by their pin for the build
   arm64-pmml:
-    if: ${{ (inputs.only == 'arm64' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/track/vendor-arm64'))) }}
+    needs: changes
+    if: ${{ !cancelled() && (inputs.only == 'arm64' || needs.changes.outputs.arm64 == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1496,13 +1523,14 @@ jobs:
   # O4: PushFlow's network as int8 for the Hexagon NPU, quantised and accuracy-gated on x86_64 (pmml.yml, part qdq); the passing
   # networks go into the portable folder (pmml-qdq/). A failure there leaves them out (the fp16 NPU path stays)
   arm64-qdq:
-    if: ${{ (inputs.only == 'arm64' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/track/vendor-arm64'))) }}
+    needs: changes
+    if: ${{ !cancelled() && (inputs.only == 'arm64' || needs.changes.outputs.arm64 == 'true') }}
     uses: ./.github/workflows/pmml.yml
     with: { part: qdq }
 
   arm64-windows:
-    needs: [arm64-nvl-fatbin, arm64-pmml, arm64-qdq]
-    if: ${{ !cancelled() && (inputs.only == 'arm64' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/track/vendor-arm64'))) && needs.arm64-nvl-fatbin.result == 'success' && needs.arm64-pmml.result == 'success' }}
+    needs: [changes, arm64-nvl-fatbin, arm64-pmml, arm64-qdq]
+    if: ${{ !cancelled() && (inputs.only == 'arm64' || needs.changes.outputs.arm64 == 'true') && needs.arm64-nvl-fatbin.result == 'success' && needs.arm64-pmml.result == 'success' }}
     runs-on: windows-11-arm
     timeout-minutes: 150
     steps:
