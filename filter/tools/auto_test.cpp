@@ -5213,6 +5213,53 @@ int main()
                       L"VRR-R1b restore: NVIDIA default back through the driver, absent deleted, backup cleared",
                       std::format(L"ok {} defaults {} req {} records {}", ok, d.restoreDefaults, val(mpc, kNvVrrRequestId), s.m.size()));
             }
+            {   // VRR-R5: NVIDIA's G-SYNC app override 0x10A879CF (FORCE_OFF 1 as NVIDIA's default on its MPC profile) -> ALLOW 0, restored
+                auto mk = [&](Fake& d) { world(d); FP* mpc = &*std::next(d.ps.begin()); mpc->vals[kNvVrrAppOverrideId] = { true, true, 1 }; return mpc; };
+                const std::vector<NvTarget> t = { { hc, L"" } };
+                Fake d; FP* mpc = mk(d); Store s;
+                mpc->vals[kNvVrrModeId] = { true, false, 2 }; mpc->vals[kNvVrrRequestId] = { true, false, 2 };   // 2 / 2 but FORCE_OFF
+                const int stBlocked = StateNv(d, t, L"mpc-hc64.exe");
+                mpc->vals[kNvVrrModeId] = { true, true, 1 }; mpc->vals.erase(kNvVrrRequestId);
+                const NvApplyResult r = ApplyNv(d, s, t);
+                const int st1 = StateNv(d, t, L"mpc-hc64.exe");
+                const NvRestoreRecord rec = s.m.count(L"Media Player Classic") ? s.m[L"Media Player Classic"] : NvRestoreRecord{};
+                const NvRegVals enc = EncodeRecord(rec);
+                std::wstring encStr; for (const auto& [k, v] : enc) if (k == L"10A879CF") encStr = v.str;
+                const NvRestoreRecord back = DecodeRecord(L"Media Player Classic", enc);
+                check(r.written.size() == 1 && val(mpc, kNvVrrAppOverrideId) == 0 && !mpc->vals[kNvVrrAppOverrideId].isNvidiaDefault && rec.appOverride.origin == OldOrigin::NvidiaDefault && rec.appOverride.value == 1
+                      && encStr == L"nvidia-default:00000001" && back.appOverride.origin == OldOrigin::NvidiaDefault && back.appOverride.value == 1 && globalSame(d),
+                      L"VRR-R5 apply: NVIDIA's G-SYNC override FORCE_OFF -> ALLOW 0, recorded as nvidia-default:00000001 (round trip), global untouched",
+                      std::format(L"override {} record \"{}\" back {}", val(mpc, kNvVrrAppOverrideId), encStr, int(back.appOverride.origin)));
+                check(stBlocked == 0 && st1 == 1, L"VRR-R5 state: 2 / 2 under NVIDIA's FORCE_OFF override reads 0; after apply 1", std::format(L"{} -> {}", stBlocked, st1));
+                std::vector<std::wstring> kept;
+                const int defs0 = d.restoreDefaults;
+                const bool ok = RestoreNv(d, s, kept);
+                check(ok && d.restoreDefaults == defs0 + 2 && val(mpc, kNvVrrAppOverrideId) == 1 && mpc->vals[kNvVrrAppOverrideId].isNvidiaDefault && !mpc->vals.count(kNvVrrRequestId) && s.m.empty() && kept.empty() && globalSame(d),
+                      L"VRR-R5 restore: NVIDIA's override default (FORCE_OFF 1) back through the driver call",
+                      std::format(L"ok {} defaults {} override {}", ok, d.restoreDefaults - defs0, val(mpc, kNvVrrAppOverrideId)));
+                struct NoDef : Fake { bool RestoreDefault(void*, uint32_t) override { return false; } };
+                NoDef d2; FP* m2 = mk(d2); Store s2;
+                ApplyNv(d2, s2, t);
+                std::vector<std::wstring> kept2;
+                const bool ok2 = RestoreNv(d2, s2, kept2);
+                check(ok2 && val(m2, kNvVrrAppOverrideId) == 1 && val(m2, kNvVrrModeId) == 1 && s2.m.empty() && globalSame(d2),
+                      L"VRR-R5 restore without the driver's default call: the recorded NVIDIA value 1 is set back", std::format(L"override {}", val(m2, kNvVrrAppOverrideId)));
+                Fake d3; FP* m3 = mk(d3); Store s3;
+                ApplyNv(d3, s3, t);
+                m3->vals[kNvVrrAppOverrideId] = { true, false, 2 };   // the user picks another G-SYNC override after our write
+                std::vector<std::wstring> kept3;
+                const bool ok3 = RestoreNv(d3, s3, kept3);
+                check(ok3 && val(m3, kNvVrrAppOverrideId) == 2 && kept3.size() == 1 && val(m3, kNvVrrModeId) == 1 && globalSame(d3),
+                      L"VRR-R5 restore: a user's later override change is kept, the other ids restored", std::format(L"override {} kept {}", val(m3, kNvVrrAppOverrideId), kept3.size()));
+                Fake d4; world(d4); Store s4;   // own profile: three values of ours, still deleted on restore
+                ApplyNv(d4, s4, { { pot, L"" } });
+                FP* made = &d4.ps.back();
+                const int ov = val(made, kNvVrrAppOverrideId);
+                std::vector<std::wstring> kept4;
+                const bool ok4 = RestoreNv(d4, s4, kept4);
+                check(ok4 && ov == 0 && made->vals.size() == 3 && !made->alive && d4.deletesProfile == 1 && kept4.empty() && globalSame(d4),
+                      L"VRR-R5 restore: PushMPC's own profile with the three G-SYNC values is still deleted", std::format(L"override {} alive {}", ov, made->alive));
+            }
             {   // 3 + user value + changed since: PotPlayer without a profile; mpc-hc profile with a user value that the user changes later
                 Fake d; world(d); Store s; FP* mpc = &*std::next(d.ps.begin()); mpc->vals[kNvVrrModeId] = { true, false, 0 }; mpc->vals[kNvVrrRequestId] = { true, false, 1 };
                 const std::vector<NvTarget> t = { { hc, L"" }, { pot, L"" } };

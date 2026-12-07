@@ -99,7 +99,7 @@ int Dump(const wchar_t* file)
         if (!p) { Out(std::format(L"{}: no profile (global applies)", pl.exe)); continue; }
         nvp::ProfileFacts pf; nvp::Facts(x.a, x.s, p, pf);
         std::wstring line = std::format(L"{}: profile \"{}\" predefined {} apps {}{};", pl.exe, pf.name, pf.predefined ? 1 : 0, pf.apps, p == g ? L" GLOBAL" : L"");
-        for (uint32_t id : { kNvVrrMode, kNvVrrRequest }) {
+        for (uint32_t id : { kNvVrrMode, kNvVrrRequest, vrr::kNvVrrAppOverrideId }) {
             DrsSetting st{}; st.version = uint32_t(sizeof(DrsSetting)) | (1u << 16);
             const int r = x.a.get(x.s, p, id, &st);
             line += r == 0 ? std::format(L" {:08X}={} loc {} isDefault {} default {}", id, st.current.dword, st.location, st.predefined,
@@ -123,7 +123,7 @@ int Export(const wchar_t* file)
 }
 int One(const std::wstring& op, const wchar_t* exe, uint32_t id, uint32_t v)
 {
-    if (id != kNvVrrMode && id != kNvVrrRequest) { Out(L"refused: only the two G-SYNC values"); return 2; }
+    if (id != kNvVrrMode && id != kNvVrrRequest && id != vrr::kNvVrrAppOverrideId) { Out(L"refused: only the three G-SYNC values"); return 2; }
     Session x; if (!x.ok) { Out(L"no NVAPI session"); return 2; }
     void* p = nvp::FindProfile(x.a, x.s, exe);
     if (!p) { Out(L"no profile"); return 2; }

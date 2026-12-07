@@ -323,7 +323,9 @@ struct NvRegStore : vrr::NvBackupStore {
         HKEY k = nullptr;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, (std::wstring(kNvBackupKey) + L"\\" + key).c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
         vrr::NvRegVals vals;
-        for (const std::wstring n : { std::wstring(L"Exe"), std::wstring(L"Profile"), std::wstring(L"Created"), vrr::Hex8(vrr::kNvVrrModeId), vrr::Hex8(vrr::kNvVrrRequestId) }) {
+        std::vector<std::wstring> names = { L"Exe", L"Profile", L"Created" };
+        for (const uint32_t id : vrr::kNvIds) names.push_back(vrr::Hex8(id));
+        for (const std::wstring& n : names) {
             vrr::NvRegVal v; BYTE b[1024] = {}; DWORD sz = sizeof(b) - sizeof(wchar_t), t = 0;
             if (RegQueryValueExW(k, n.c_str(), nullptr, &t, b, &sz) == ERROR_SUCCESS) {
                 if (t == REG_DWORD && sz == sizeof(DWORD)) { v.present = v.isDword = true; v.dword = *reinterpret_cast<DWORD*>(b); }
@@ -398,6 +400,7 @@ inline std::wstring NvGsyncApply(std::wstring* detail = nullptr)
                     const int m = prof ? nvp::OwnValue(a, rs, prof, kNvVrrMode) : -1, q = prof ? nvp::OwnValue(a, rs, prof, kNvVrrRequest) : -1;
                     // the global check once (with the first player)
                     result += nvplan::VerifyNote(all[i], m, q, globMode, globReq, i == 0 ? gm : globMode, i == 0 ? gr : globReq);
+                    log += std::format(L"{} G-SYNC override {}; ", all[i], prof ? nvp::OwnValue(a, rs, prof, vrr::kNvVrrAppOverrideId) : -1);
                     if (i) done += L", ";
                     done += all[i];
                 }

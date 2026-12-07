@@ -306,7 +306,7 @@ struct NvProfileFacts { bool found = false, predefined = false, isGlobalOrBase =
 // NvidiaDefault = NVIDIA's predefined value in its own profile (restore = back to NVIDIA's default, not a plain set)
 enum class OldOrigin : uint8_t { Absent, UserSet, NvidiaDefault };
 struct OldValue { OldOrigin origin = OldOrigin::Absent; uint32_t value = 0; };
-struct NvRestoreRecord { std::wstring profileName, exe; bool created = false; OldValue mode, request; };
+struct NvRestoreRecord { std::wstring profileName, exe; bool created = false; OldValue mode, request, appOverride; };
 struct NvPlan { NvPlanKind kind = NvPlanKind::Skip; std::wstring key; bool untested = false; std::wstring why; };
 // app entry names this exe (bare or ...\exe / .../exe, case-insensitive)
 inline bool AppIsExe(const std::wstring& app, const std::wstring& exe)
@@ -352,6 +352,13 @@ inline NvRestoreStep RestoreStep(const OldValue& old, int current, uint32_t writ
 // write 2 / 2 (full screen and windowed). CreateByPath is planned but never executed until a driver test of a full-path
 // entry passes (untested): note only.
 inline constexpr uint32_t kNvVrrModeId = 0x1194F158, kNvVrrRequestId = 0x1094F1F7, kNvWritten = 2;
+// VRR_APP_OVERRIDE (NVCP "G-SYNC" per-program setting; NvApiDriverSettings.h: ALLOW 0, FORCE_OFF 1, DISALLOW 2, ULMB 3,
+// FIXED_REFRESH 4). NVIDIA's predefined "Media Player Classic" profile carries FORCE_OFF as its default, which blocks
+// G-SYNC whatever the two ids above say; we write ALLOW and restore it like the other two.
+inline constexpr uint32_t kNvVrrAppOverrideId = 0x10A879CF, kNvAppOverrideWritten = 0;
+// every id PushMPC writes, with the value written (one list for apply, restore, state and the backup record)
+inline constexpr uint32_t kNvIds[3] = { kNvVrrModeId, kNvVrrRequestId, kNvVrrAppOverrideId };
+inline constexpr uint32_t kNvWrittenOf[3] = { kNvWritten, kNvWritten, kNvAppOverrideWritten };
 struct NvRead { bool own = false, isNvidiaDefault = false; uint32_t value = 0; };   // own: a value of this profile's own
 struct NvDrsIo {
     virtual ~NvDrsIo() = default;
@@ -431,6 +438,7 @@ inline NvRegVals EncodeRecord(const NvRestoreRecord& r)
     if (r.created) { NvRegVal c; c.present = c.isDword = true; c.dword = 1; v.push_back({ L"Created", c }); }
     v.push_back({ Hex8(kNvVrrModeId), EncodeOld(r.mode) });
     v.push_back({ Hex8(kNvVrrRequestId), EncodeOld(r.request) });
+    v.push_back({ Hex8(kNvVrrAppOverrideId), EncodeOld(r.appOverride) });
     return v;
 }
 inline NvRestoreRecord DecodeRecord(const std::wstring& key, const NvRegVals& vals)
@@ -443,6 +451,7 @@ inline NvRestoreRecord DecodeRecord(const std::wstring& key, const NvRegVals& va
     r.created = created.present && created.isDword && created.dword != 0;
     r.mode = DecodeOld(get(Hex8(kNvVrrModeId)));
     r.request = DecodeOld(get(Hex8(kNvVrrRequestId)));
+    r.appOverride = DecodeOld(get(Hex8(kNvVrrAppOverrideId)));
     return r;
 }
 inline OldValue OldFrom(const NvRead& r) { return !r.own ? OldValue{} : OldValue{ r.isNvidiaDefault ? OldOrigin::NvidiaDefault : OldOrigin::UserSet, r.value }; }
@@ -471,7 +480,10 @@ inline NvApplyResult ApplyNv(NvDrsIo& io, NvBackupStore& st, const std::vector<N
         // the first record wins: this profile's, or an older per-exe one for this exe
         if (!hasKey(name) && !hasKey(exe)) {
             NvRestoreRecord r; r.profileName = name; r.exe = exe; r.created = plan.kind == NvPlanKind::CreateOwn;
-            if (prof) { NvRead m, q; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q); r.mode = OldFrom(m); r.request = OldFrom(q); }
+            if (prof) {
+                NvRead m, q, o; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q); io.Read(prof, kNvVrrAppOverrideId, o);
+                r.mode = OldFrom(m); r.request = OldFrom(q); r.appOverride = OldFrom(o);
+            }
             if (!st.Save(name, r)) { out.errors.push_back(exe + L": the backup could not be saved"); continue; }
             keys.push_back(name);
         }
@@ -479,7 +491,8 @@ inline NvApplyResult ApplyNv(NvDrsIo& io, NvBackupStore& st, const std::vector<N
             prof = io.Create(name, exe);
             if (!prof) { out.errors.push_back(exe + L": the profile could not be created"); continue; }
         }
-        if (!io.Set(prof, kNvVrrModeId, kNvWritten) || !io.Set(prof, kNvVrrRequestId, kNvWritten)) { out.errors.push_back(exe + L": the setting was refused"); continue; }
+        if (!io.Set(prof, kNvVrrModeId, kNvWritten) || !io.Set(prof, kNvVrrRequestId, kNvWritten)
+            || !io.Set(prof, kNvVrrAppOverrideId, kNvAppOverrideWritten)) { out.errors.push_back(exe + L": the setting was refused"); continue; }
         done.push_back(name);
         out.written.push_back(exe);
     }
@@ -499,27 +512,27 @@ inline bool RestoreNv(NvDrsIo& io, NvBackupStore& st, std::vector<std::wstring>&
         if (!io.Facts(prof, f, settings)) { ok = false; continue; }
         if (f.isGlobalOrBase) { kept.push_back(r.exe + L" (now in the global profile: never written)"); continue; }
         if (!r.profileName.empty() && !IEq(r.profileName, f.profileName)) { kept.push_back(r.exe + L" (moved to another profile)"); continue; }
-        NvRead m, q; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q);
-        const int cm = m.own ? int(m.value) : -1, cq = q.own ? int(q.value) : -1;
+        NvRead m, q, o; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q); io.Read(prof, kNvVrrAppOverrideId, o);
+        const int cm = m.own ? int(m.value) : -1, cq = q.own ? int(q.value) : -1, co = o.own ? int(o.value) : -1;
         if (r.created) {
             // ours only while it is not NVIDIA's and carries our name; deleted while it holds nothing but our values and one program
             const bool mine = !f.predefined && IEq(f.profileName, NvOwnProfileName(r.exe));
             if (!mine) { kept.push_back(r.exe + L" (not PushMPC's profile)"); continue; }
-            const uint32_t ourVals = (m.own ? 1u : 0u) + (q.own ? 1u : 0u);
+            const uint32_t ourVals = (m.own ? 1u : 0u) + (q.own ? 1u : 0u) + (o.own ? 1u : 0u);
             if (settings <= ourVals && f.apps.size() <= 1) { ok = io.DeleteProfile(prof) && ok; continue; }
             kept.push_back(r.exe + L" (PushMPC's profile has other settings now)");
         }
-        const uint32_t ids[] = { kNvVrrModeId, kNvVrrRequestId };
-        const OldValue olds[] = { r.created ? OldValue{} : r.mode, r.created ? OldValue{} : r.request };
-        const int cur[] = { cm, cq };
-        for (int i = 0; i < 2; ++i) {
-            switch (RestoreStep(olds[i], cur[i], kNvWritten)) {
-            case NvRestoreStep::Delete: ok = io.Delete(prof, ids[i]) && ok; break;
-            case NvRestoreStep::SetOld: ok = io.Set(prof, ids[i], olds[i].value) && ok; break;
+        const OldValue olds[] = { r.created ? OldValue{} : r.mode, r.created ? OldValue{} : r.request, r.created ? OldValue{} : r.appOverride };
+        const int cur[] = { cm, cq, co };
+        bool changed = false;
+        for (int i = 0; i < 3; ++i) {
+            switch (RestoreStep(olds[i], cur[i], kNvWrittenOf[i])) {
+            case NvRestoreStep::Delete: ok = io.Delete(prof, kNvIds[i]) && ok; break;
+            case NvRestoreStep::SetOld: ok = io.Set(prof, kNvIds[i], olds[i].value) && ok; break;
             case NvRestoreStep::RestoreNvidiaDefault:   // fallback when the driver call is missing: NVIDIA's recorded value
-                if (!io.RestoreDefault(prof, ids[i])) ok = io.Set(prof, ids[i], olds[i].value) && ok;
+                if (!io.RestoreDefault(prof, kNvIds[i])) ok = io.Set(prof, kNvIds[i], olds[i].value) && ok;
                 break;
-            case NvRestoreStep::KeepUsersChange: kept.push_back(r.exe + L" (changed since)"); break;
+            case NvRestoreStep::KeepUsersChange: if (!changed) kept.push_back(r.exe + L" (changed since)"); changed = true; break;
             }
         }
     }
@@ -541,8 +554,9 @@ inline int StateNv(NvDrsIo& io, const std::vector<NvTarget>& targets, const std:
         const NvPlan plan = PlanNv(*t.p, f, L"");
         const bool hostReads = host && prof && !f.isGlobalOrBase;
         if (!hostReads && plan.kind != NvPlanKind::UseOwn && plan.kind != NvPlanKind::WriteIntoNvidia) { if (host) state = 0; continue; }
-        NvRead m, q; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q);
+        NvRead m, q, o; io.Read(prof, kNvVrrModeId, m); io.Read(prof, kNvVrrRequestId, q); io.Read(prof, kNvVrrAppOverrideId, o);
         if (!m.own || !q.own || m.value != kNvWritten || q.value != kNvWritten) state = 0;
+        if (o.own && o.value != kNvAppOverrideWritten) state = 0;   // a G-SYNC override (e.g. NVIDIA's FORCE_OFF) blocks it
     }
     return sawHost ? state : 0;   // the host not among the targets: not known to be set
 }
