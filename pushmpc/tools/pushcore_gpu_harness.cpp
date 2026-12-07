@@ -9,6 +9,7 @@
 //
 // usage: pushcore_gpu_harness <video> <outdir> [--pushfps DIR] [--frames N] [--start S] [--paced 0|1]
 //            [--copy 0|1]
+// --root DIR: the app root pushcore resolves runtimes and user data from (default: the --pushfps folder).
 // --pushfps DIR: the folder whose pushcore.dll (and FFmpeg DLLs) the run loads. Default: the harness exe's own folder
 // (the build puts pushcore.dll next to it). The first output line names the dll loaded, with its file time and size. [--save 0,1,2,60] [--data DIR] [--sr 0|1] [--fg 0|1] [--multiplier N] [--warmup N]
 //            [--shaders DIR] [--subtitles 0|1] [--held 0|1] [--gray W]
@@ -304,7 +305,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::filesystem::path outDir = argv[2];
     // the harness's own file: its folder is the default --pushfps (the build's pushcore.dll sits next to it)
     const std::filesystem::path exe = [] { wchar_t p[MAX_PATH]{}; GetModuleFileNameW(nullptr, p, MAX_PATH); return std::filesystem::path(p); }();
-    std::wstring pushfps = exe.parent_path().wstring(), data, shaderDir;
+    std::wstring pushfps = exe.parent_path().wstring(), root, data, shaderDir;   // root: --root (default: the dll folder)
     std::string argNotes;   // notes on options, printed after the "loaded" line (that line is always the first)
     bool haveData = false;
     unsigned maxFrames = 120, warmup = 10, idleMs = 0;
@@ -426,6 +427,7 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--runtime") { runtimeOpt = v; continue; }
         if (k == L"--gray") { grayWidth = uint32_t(_wtoi(v.c_str())); continue; }
         if (k == L"--pushfps") pushfps = v;
+        else if (k == L"--root") root = v;   // the app root pushcore resolves runtimes and user data from (cfg.pushfpsDir)
         else if (k == L"--shaders") shaderDir = v;
         else if (k == L"--frames") maxFrames = unsigned(_wtoi(v.c_str()));
         else if (k == L"--start") start = _wtof(v.c_str());
@@ -464,6 +466,7 @@ int wmain(int argc, wchar_t** argv) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
     if (const char* e = std::getenv("PUSHMPC_TEST_D3D12_DEBUG"); e && *e == '1') startD3d12DebugCapture();   // test switch, see above
 
+    if (root.empty()) root = pushfps;
     // --- pushcore.dll by full path; its FFmpeg/FidelityFX imports resolve from its own folder ---
     // first output line: which pushcore.dll this run tests (full path, file time, size), so a stale dll shows at once
     const std::wstring dllPath = std::filesystem::absolute(std::filesystem::path(pushfps) / L"pushcore.dll").wstring();
@@ -513,7 +516,7 @@ int wmain(int argc, wchar_t** argv) {
         if (maxFrames != 120) SetEnvironmentVariableW(L"PUSHMPC_SELFTEST_FRAMES", std::to_wstring(maxFrames).c_str());
         std::vector<char> report(32768);
         const uint32_t flags = (warpAdapter ? PUSHCORE_SELFTEST_FLAG_WARP : 0u) | (selfTestRecord ? PUSHCORE_SELFTEST_FLAG_RECORD : 0u);
-        const int r = fn(warpAdapter ? 0 : bestLuid, pushfps.c_str(), which, flags, report.data(), uint32_t(report.size()));
+        const int r = fn(warpAdapter ? 0 : bestLuid, root.c_str(), which, flags, report.data(), uint32_t(report.size()));
         std::cout << "SELFTEST " << utf8(selfTest) << ": " << report.data() << "\n" << (r == PUSHCORE_OK ? "PASS" : "FAIL") << "\n";
         return r == PUSHCORE_OK ? 0 : 1;
     }
@@ -666,14 +669,14 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring logFile = (outDir / L"pushcore.log").wstring();
     PushCoreConfig cfg{};
     cfg.structSize = sizeof(cfg); cfg.abiVersion = PUSHCORE_ABI_VERSION;
-    cfg.pushfpsDir = pushfps.c_str();
+    cfg.pushfpsDir = root.c_str();
     if (shaderDir.empty()) {
         const auto own = exe.parent_path().parent_path() / L"shaders";
         std::error_code ec;
         if (std::filesystem::exists(own / L"VfgFourierMellin.dxil", ec)) shaderDir = own.wstring();
     }
     if (!shaderDir.empty()) cfg.shaderDir = shaderDir.c_str();
-    std::cout << "shaders " << (shaderDir.empty() ? utf8(pushfps) + "\\shaders" : utf8(shaderDir)) << "\n";
+    std::cout << "shaders " << (shaderDir.empty() ? utf8(root) + "\\shaders" : utf8(shaderDir)) << "\n";
     cfg.dataDir = haveData ? data.c_str() : nullptr;
     if (!runtimeOpt.empty()) cfg.runtimeDir = runtimeOpt.c_str();
     cfg.logFile = logFile.c_str();
@@ -1164,7 +1167,7 @@ int wmain(int argc, wchar_t** argv) {
     {
         const char* srNames[] = {"RTX VSR", "FSR", "NIS", "XeSS", "Intel VSR", "RTX VSR through ZLUDA", "anime upscaler", "plain resize"};
         std::cout << std::format("METHOD frame generation {} (fallback {}: {}), upscaler {} ({}), picks run {:#x}\n", s.fgBackend, s.fgFallback, s.fgNote, s.srMethod,
-                                 s.srMethod < std::size(srNames) ? srNames[s.srMethod] : "?", s.implRun);
+                                 s.srMethod < std::size(srNames) ? srNames[s.srMethod] : s.srMethod == PUSHCORE_SR_METHOD_NONE ? "none" : "?", s.implRun);
     }
     if (useSettings && ps.hudLock)
         std::cout << std::format("HUD LOCK asked {} state {} (0 off, 1 composing, 2 unavailable, 3 not in this graph, 4 Auto: counting, not composing); "

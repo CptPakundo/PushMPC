@@ -909,6 +909,7 @@ struct PushCore {
     // Live HUD Lock (settings.hudLock; PushCoreStats.hudLock*), read on the submit thread. Auto (2): the lock learns and
     // counts on every real frame and composes only while a static overlay over a moving picture is found (gate below)
     std::atomic<uint32_t> hudState{0}, hudPixels{0}, hudMoving{0}; uint32_t implRun = 0;   // implRun: PushCoreStats.implRun (the E-ABI picks the graph is described with)
+    bool srRuns = false;   // an upscaler runs: the graph describes an SR stage, or Intel VSR runs before the graph (feeds the NIS slot + st.srMethod)
     bool hdrSource() const { return stream.transfer == AVCOL_TRC_SMPTE2084 || stream.transfer == AVCOL_TRC_ARIB_STD_B67; }   // PQ / HLG
     uint32_t hudPoll = 0, hudOnRun = 0, hudOffRun = 0;
     bool hudAutoInit = false, hudCompose = false;
@@ -4003,8 +4004,9 @@ struct PushCore {
         // HUD lock / subtitle hold (graph FG only, not XeFG / VPL) and what each E-ABI EXT_IMPL_PICK slot runs: eabi::PicksRun (a Veyra pick
         // runs only with the setting On; one subtitle pass per graph). PushFPS's hudStill ("can soften pans") stays off.
         const bool flowFg = options.fg && (gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife || gd.frameGenerationBackend == engine::FrameGenerationBackend::PushFlow);
+        srRuns = gd.enableSr || (options.sr && runSr == PUSHCORE_SR_METHOD_IVSR);   // described = runs (same size: no SR stage)
         const auto pk = pushmpc::eabi::PicksRun(eabi, haveSettings ? settings.implPick : 0u, {haveSettings && settings.hudLock != 0, haveSettings && settings.subtitleHold != 0, gd.pushSubtitleHold,
-            flowFg, gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife, gd.enableSr && runSr == PUSHCORE_SR_METHOD_NIS, gd.videoSrQuality == engine::kVideoSrNis});   // nis: described (same size: no SR stage)
+            flowFg, gd.frameGenerationBackend == engine::FrameGenerationBackend::Rife, srRuns && runSr == PUSHCORE_SR_METHOD_NIS, gd.videoSrQuality == engine::kVideoSrNis});
         gd.pushHudLock = pk.pushHudLock; gd.hudLock = pk.hudLock; gd.dynamicHud = pk.dynamicHud; gd.subtitleHold = pk.subtitleHold; implRun = pk.run;
         if (pk.replaced) veyra::log::info("pushcore", std::format("E-ABI pick replaced (slots {:#x}): asked {:#x}, runs {:#x}; {}", pk.replaced, settings.implPick, implRun, pk.yielded
             ? "the sign hold runs PushFPS's subtitle pass (it holds signs and subtitles): the Veyra subtitle pick yielded" : "Auto drives only the gated pass"));
@@ -7597,7 +7599,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.fgBackend = core->runFg;
     core->st.fgFallback = core->fgFellBack ? 1u : 0u;
     // route C: the plain-resize tier is reported as such, not as the RTX VSR that was asked for
-    core->st.srMethod = core->runSr == PUSHCORE_SR_METHOD_RTX && core->srPlain.load(std::memory_order_relaxed) ? PUSHCORE_SR_METHOD_PLAIN : core->runSr;
+    core->st.srMethod = !core->srRuns ? PUSHCORE_SR_METHOD_NONE : core->runSr == PUSHCORE_SR_METHOD_RTX && core->srPlain.load(std::memory_order_relaxed) ? PUSHCORE_SR_METHOD_PLAIN : core->runSr;
     core->st.cutGuardActive = core->cutGuardOn ? 1u : 0u;
     // P492: the VFG fast model block (ladder rung 2): loaded = the engine really loaded it on this VFG graph (fastAsked after
     // vfgFastReady; false when the graph did not start, on every other route, and with the test switch off); fgFast is counted on submit

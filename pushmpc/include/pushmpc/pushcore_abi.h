@@ -317,6 +317,7 @@ typedef struct PushCoreSettings {
 #define PUSHCORE_SR_METHOD_PLAIN 7u /* reported only (PushCoreStats.srMethod, never a setting): RTX VSR was asked for, the NGX passes
                                       refused 8-bit textures and Video Effects was unavailable or failed to run, so the graph resizes
                                       plainly (route-C refusal ladder; from the first frame or from the frame the fallback failed) */
+#define PUSHCORE_SR_METHOD_NONE 255u /* reported only (PushCoreStats.srMethod): no upscaler runs (SR off, or no SR stage described, e.g. same size) */
 #define PUSHCORE_SR_METHOD_PMML 6u /* PUSHCORE_FEATURE_ANIME_SR: an anime upscaler (ArtCNN / CuNNy / AnimeSR, settings.animeSrModel)
                                       through pmml (ONNX Runtime: TensorRT-RTX on RTX, DirectML on any DirectX 12 GPU) in
                                       the graph's RTX VSR slot; not available or stopped: RTX VSR on NVIDIA, else FSR */
