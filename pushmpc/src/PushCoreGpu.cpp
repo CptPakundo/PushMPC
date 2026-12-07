@@ -902,8 +902,8 @@ struct PushCore {
     uint32_t subtitlePoll = 0;
     // Subtitle Hold Auto (settings.subtitleHold == 2): the pass detects on every frame, composes only while burned-in
     // text is found (gate below); counters of consecutive polls above / below the thresholds
-    bool subAutoInit = false, subCompose = false;
-    bool signsOn = false, signsCompose = false;       // anime round 5: the sign hold (the subtitle pass over the whole picture)
+    bool subCompose = false;
+    bool signsOn = false;       // anime round 5: the sign hold (the subtitle pass over the whole picture)
     bool lineNvofOn = false, lineNvofCompose = true;  // anime round 5: NVOF FG line-art protection (PushMpcLinePass)
     uint32_t subOnRun = 0, subOffRun = 0;
     // Live HUD Lock (settings.hudLock; PushCoreStats.hudLock*), read on the submit thread. Auto (2): the lock learns and
@@ -3869,7 +3869,7 @@ struct PushCore {
 #endif
         subtitleState.store(0, std::memory_order_relaxed); subtitlePixels.store(0, std::memory_order_relaxed);
         srPlain.store(false, std::memory_order_relaxed);
-        subAutoInit = false; subCompose = false; subOnRun = subOffRun = 0; signsCompose = false; lineNvofCompose = true;
+        subCompose = false; subOnRun = subOffRun = 0; lineNvofCompose = true;
         hudState.store(0, std::memory_order_relaxed); hudPixels.store(0, std::memory_order_relaxed); hudMoving.store(0, std::memory_order_relaxed);
         hudAutoInit = false; hudCompose = false; hudPoll = hudOnRun = hudOffRun = 0;
         engine::describeStages(r, options.snapshot(), gd);
@@ -5218,12 +5218,10 @@ struct PushCore {
         }
         // PushFPS Subtitle Hold: its state and the pixels it held, about twice a second at 24 fps (the pixel count reads
         // the pass's own mapped sample; PushOverlayPass::harvest runs on this thread in update(), so it is read here too)
-        if (graph && signsOn) {
-            // the sign hold composes on animation only, and it is the first thing the budget drops (holdShed, with line art)
-            const bool want = holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
-            if (want != signsCompose || !subAutoInit) { graph->setSubtitleCompose(want); signsCompose = want; subAutoInit = true; }
-        }
-        else if (graph && haveSettings && settings.subtitleHold == 2 && !subAutoInit) { graph->setSubtitleCompose(false); subAutoInit = true; }
+        // the sign part of the pass's zone list masks on animation only, and it is the first thing the budget drops (holdShed,
+        // with line art); the band part keeps Subtitle Hold's own rule (On, or the Auto gate below)
+        if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kSigns, holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed));
+        if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kBand, settings.subtitleHold != 2 || subCompose);   // Auto: the gate below
 #ifdef PUSHMPC_NVOF_LINE_PASS
         if (graph && lineNvofOn && graph->lineActive()) {
             const bool want = holdAnimNow.load(std::memory_order_relaxed) && !holdShed.load(std::memory_order_relaxed);
@@ -5231,16 +5229,16 @@ struct PushCore {
         }
 #endif
         if (graph && (++subtitlePoll % 12) == 0) {
-            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels();
+            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels(), found = graph->subtitleFoundPixels(veyra::pipeline::overlay::Rule::kBand);
             // Auto gate: burned-in subtitles (two lines over a 1080p picture upscaled to 4K) hold 78-91 k pixels of the
             // band; natural video without text held at most 6.4 k (study on four shows, eight segments, RTX 5090,
             // 2026-11-25). On at >= 0.4 % of the frame for 3 polls (~1.5 s at 24 fps), off below 0.05 % for 10 polls (~5 s).
-            if (state == 1 && haveSettings && settings.subtitleHold == 2 && !signsOn) {
+            if (state == 1 && haveSettings && settings.subtitleHold == 2) {
                 const double area = double(graph->workWidth()) * graph->workHeight();
-                subOnRun = px >= area * 0.004 ? subOnRun + 1 : 0;
-                subOffRun = px < area * 0.0005 ? subOffRun + 1 : 0;
-                if (!subCompose && subOnRun >= 3) { subCompose = true; graph->setSubtitleCompose(true); veyra::log::info("pushcore", std::format("subtitle hold Auto: burned-in text found ({} pixels): holding", px)); }
-                else if (subCompose && subOffRun >= 10) { subCompose = false; graph->setSubtitleCompose(false); veyra::log::info("pushcore", "subtitle hold Auto: no burned-in text for ~5 s: not holding"); }
+                subOnRun = found >= area * 0.004 ? subOnRun + 1 : 0;   // the band part's count, on or off (overlay::kFoundOff)
+                subOffRun = found < area * 0.0005 ? subOffRun + 1 : 0;
+                if (!subCompose && subOnRun >= 3) { subCompose = true; veyra::log::info("pushcore", std::format("subtitle hold Auto: burned-in text found ({} pixels): holding", found)); }
+                else if (subCompose && subOffRun >= 10) { subCompose = false; veyra::log::info("pushcore", "subtitle hold Auto: no burned-in text for ~5 s: not holding"); }
             }
             subtitleState.store(state == 1 && haveSettings && settings.subtitleHold == 2 && !subCompose ? 4u : state, std::memory_order_relaxed);
             subtitlePixels.store(px, std::memory_order_relaxed);

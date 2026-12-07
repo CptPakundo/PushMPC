@@ -1032,8 +1032,7 @@ function Add-DlssgPort([string]$dest) {
 # RIFE (Veyra's DirectML RIFE, SDR, 2X / 3X): the engine looks for DirectML.dll + onnxruntime.dll and the models only in
 # <userData>\components\rife and <appRoot>\runtime\rife (RifeDmlBackend.cpp); no Veyra package ships them (Veyra's own UI downloads
 # them, RifeDownload.cpp). PushMPC fills runtime\rife: the runtime's own ONNX Runtime 1.24.4 + DirectML 1.15.4 trio (AMD package:
-# runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), else PushFlow's pair (DirectML
-# 1.15.4 + ONNX Runtime 1.20.1, enough for the ONNX Runtime API version the core is built with), and the two models Veyra uses
+# runtime\amd-vfg; NVIDIA package: runtime\vfg-dml; both checked against their pins on extraction), and the two models Veyra uses
 # from vs-mlrt's external-models release (archive and model SHA-256 = RifeDownload.cpp's pins): 2X rife_v4.26, 3X rife_v4.22_lite.
 # Unpacked (LZMA 7z) by, in order: Windows' tar.exe (bsdtar, as Veyra does; reads 7z only where it was built with liblzma: this
 # Windows 11 build's does; older Windows 10 / Server 2022 / Windows 11 builds are believed not to), an installed 7-Zip, else the official 7-Zip console extractor 7zr.exe
