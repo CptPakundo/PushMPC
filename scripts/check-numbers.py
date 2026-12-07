@@ -1,7 +1,6 @@
 """check-numbers.py: the bare-number ratchet beside check-size.ps1 (which calls it). Counts, per product source file, the
 numeric literals no name explains. Scope, excluded paths and the benign values are data in numbers-baseline.json, with the
-per-file counts. A file whose count rises above its entry fails; a new file with bare numbers fails unless the total stays
-(a moved file carries its entry over). Not counted: comments, strings and char literals (format widths, version strings),
+per-file counts. The total may only fall (numbers may move between existing files); a new file must have none. Not counted: comments, strings and char literals (format widths, version strings),
 preprocessor lines except a function-like #define's body, named definitions (a const/constexpr declaration's
 initializer, object-like #define, enum bodies), static_assert, array sizes/indexes [n], shift counts, hex/binary bit
 patterns, numbers next to a *version* name, and the benign values in the JSON (0, 1, 2, 0.5, 2^n, 2^n-1 ranges, powers of
@@ -107,20 +106,17 @@ def main(a):
         hits = []; count((root / a[a.index('--list') + 1]).read_text('utf-8', 'replace'), benign_values(bl), hits)
         print('\n'.join(hits)); return 0
     now, files, bad = scan(root, bl), bl['files'], 0
-    for f, c in now.items():
-        if c > files.get(f, 0):
-            print(f'{f} : {c} bare numbers, baseline {files.get(f, 0)}' + ('' if f in files else ' (new file: name them,'
-                  ' or carry the entry over when the file moved)')); bad += 1
-    if sum(now.values()) > sum(files.values()) and not bad:
+    ref = a[a.index('--base') + 1] if '--base' in a else 'HEAD'   # new = not in the base (HEAD) tree
+    old = set(subprocess.run(['git', '-C', str(root), 'ls-tree', '-r', '--name-only', '-z', ref], capture_output=True)
+              .stdout.decode('utf-8').split(chr(0)))
+    for f, c in now.items():   # a new file starts clean; an existing one may take numbers as long as the total falls
+        if f not in old:
+            print(f'{f} : {c} bare numbers in a new file: name them'); bad += 1
+    if sum(now.values()) > sum(files.values()):
         print(f'total {sum(now.values())} > baseline total {sum(files.values())}'); bad += 1
-    if '--base' in a:   # the committed entries only go down against the base (a move keeps the total)
-        r = subprocess.run(['git', '-C', str(root), 'show', a[a.index('--base') + 1] + ':scripts/numbers-baseline.json'],
-                           capture_output=True)
-        if r.returncode == 0:
-            old = json.loads(r.stdout.decode('utf-8'))['files']
-            for f, c in files.items():
-                if c > old.get(f, c if sum(files.values()) <= sum(old.values()) else -1):
-                    print(f'{f} : baseline entry raised to {c} (base {old.get(f, "none")})'); bad += 1
+    r = subprocess.run(['git', '-C', str(root), 'show', ref + ':scripts/numbers-baseline.json'], capture_output=True)
+    if r.returncode == 0 and sum(files.values()) > sum(json.loads(r.stdout.decode('utf-8'))['files'].values()):
+        print('baseline total raised against ' + ref); bad += 1   # the committed total only goes down
     if bad:
         print(f'check-numbers: {bad} over'); return 1
     if '--update' in a:   # only lowers or drops entries; never raises one

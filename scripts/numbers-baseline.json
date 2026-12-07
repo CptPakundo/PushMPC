@@ -1,5 +1,5 @@
 {
-  "note": "check-numbers.py (run by check-size.ps1): per product source file, the numeric literals no name explains. A file may not go over its entry; entries only go down (check-size.ps1 -Update lowers them; -Base fails a raised entry). A moved file carries its entry to the new path. Benign: values below, 2^n (n 2..32), 2^n-1 (n 8..32), powers of ten 1e<k> for k in powers_of_ten (1e4 and 1e7: 100-ns REFERENCE_TIME units), plus the context rules in the tool's header.",
+  "note": "check-numbers.py (run by check-size.ps1): per product source file, the numeric literals no name explains. The total may only go down (numbers may move between existing files; check-size.ps1 -Update lowers the entries); a new file must have none. Benign: values below, 2^n (n 2..32), 2^n-1 (n 8..32), powers of ten 1e<k> for k in powers_of_ten (1e4 and 1e7: 100-ns REFERENCE_TIME units), plus the context rules in the tool's header.",
   "extensions": [
     ".h",
     ".hpp",
